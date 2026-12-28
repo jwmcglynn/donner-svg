@@ -56,6 +56,37 @@ void appendPointerField(std::string& key, const void* pointer) {
   appendField(key, std::to_string(reinterpret_cast<uintptr_t>(pointer)));
 }
 
+/// Append the identity key fields for a single \ref FontFaceSource entry.
+void AppendFontFaceSourceKey(std::string& key, const FontFaceSource& source) {
+  appendField(key, std::to_string(static_cast<int>(source.kind)));
+  appendField(key, source.trusted ? "T" : "U");
+  appendField(key, std::string_view(source.formatHint));
+  appendField(key, source.formatHintFromMime ? "M" : "H");
+  appendField(key, std::to_string(source.techHints.size()));
+  for (const RcString& tech : source.techHints) {
+    appendField(key, std::string_view(tech));
+  }
+
+  // Which alternative of the payload variant is held, tagged separately from its value so a
+  // string payload can never read as a payload of another shape. These name the variant
+  // alternative, not `FontFaceSource::Kind`; the kind is a separate field above, and a malformed
+  // source can pair any kind with either alternative.
+  if (const auto* text = std::get_if<RcString>(&source.payload)) {
+    appendField(key, "payload-string");
+    appendField(key, std::string_view(*text));
+  } else if (const auto* data =
+                 std::get_if<std::shared_ptr<const std::vector<uint8_t>>>(&source.payload)) {
+    // Payload identity, not payload contents: hashing every byte would cost more than the load
+    // this key exists to avoid, and the buffers are immutable and shared.
+    appendField(key, "payload-bytes");
+    appendPointerField(key, data->get());
+  } else {
+    // No alternative matched, which means the payload variant gained a case this key does not
+    // know how to distinguish. Tag it so it cannot collapse onto one that is known.
+    appendField(key, "payload-unknown");
+  }
+}
+
 }  // namespace
 
 double FontFace::FontStretchPercentage(int stretch) {
@@ -113,33 +144,14 @@ std::string FontFaceIdentityKey(const FontFace& face) {
     appendField(key, std::to_string(range.end));
   }
   appendField(key, std::to_string(face.sources.size()));
-
   for (const FontFaceSource& source : face.sources) {
-    appendField(key, std::to_string(static_cast<int>(source.kind)));
-    appendField(key, source.trusted ? "T" : "U");
-    appendField(key, std::string_view(source.formatHint));
-    appendField(key, std::to_string(source.techHints.size()));
-    for (const RcString& tech : source.techHints) {
-      appendField(key, std::string_view(tech));
-    }
-
-    // Which alternative of the payload variant is held, tagged separately from its value so a
-    // string payload can never read as a payload of another shape. These name the variant
-    // alternative, not `FontFaceSource::Kind`; the kind is a separate field above, and a malformed
-    // source can pair any kind with either alternative.
-    if (const auto* text = std::get_if<RcString>(&source.payload)) {
-      appendField(key, "payload-string");
-      appendField(key, std::string_view(*text));
-    } else if (const auto* data =
-                   std::get_if<std::shared_ptr<const std::vector<uint8_t>>>(&source.payload)) {
-      // Payload identity, not payload contents: hashing every byte would cost more than the load
-      // this key exists to avoid, and the buffers are immutable and shared.
-      appendField(key, "payload-bytes");
-      appendPointerField(key, data->get());
-    } else {
-      // No alternative matched, which means the payload variant gained a case this key does not
-      // know how to distinguish. Tag it so it cannot collapse onto one that is known.
-      appendField(key, "payload-unknown");
+    AppendFontFaceSourceKey(key, source);
+  }
+  appendField(key, std::to_string(face.fallbackSourceLists.size()));
+  for (const std::vector<FontFaceSource>& list : face.fallbackSourceLists) {
+    appendField(key, std::to_string(list.size()));
+    for (const FontFaceSource& source : list) {
+      AppendFontFaceSourceKey(key, source);
     }
   }
 

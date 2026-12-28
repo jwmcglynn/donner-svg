@@ -47,6 +47,10 @@ inline PreserveAspectRatio ElementPresentedPreserveAspectRatio(const Registry& r
  * @see https://www.w3.org/TR/SVG2/linking.html#SVGFragmentIdentifiers
  */
 inline PreserveAspectRatio PresentedPreserveAspectRatio(const Registry& registry, Entity entity) {
+  if (const SvgViewSpec* spec = ViewSpecOverridingRoot(registry, entity);
+      spec != nullptr && spec->preserveAspectRatio.has_value()) {
+    return *spec->preserveAspectRatio;
+  }
   if (const Entity view = ViewOverridingRoot(registry, entity);
       view != entt::null &&
       registry.any_of<PreserveAspectRatioComponent, AnimatedPreserveAspectRatioComponent>(view)) {

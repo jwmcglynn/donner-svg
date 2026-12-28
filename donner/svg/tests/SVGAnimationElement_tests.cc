@@ -1455,4 +1455,177 @@ TEST(SVGAnimationElementTests, MaskShorthandToOnlyAnimationPreservesFullBaseLaye
   EXPECT_THAT(toComputed.maskMode.get(), Optional(ElementsAre(MaskMode::MatchSource)));
 }
 
+TEST(SVGAnimationElementTests, MaskSizeMixedPxAndPercentPreservesCalcPercentages) {
+  auto document = ParseContent(R"svg(
+    <rect id="target" width="200" height="80">
+      <animate attributeName="mask-size" from="20px 0px" to="100% 100%" begin="0s" dur="2s"/>
+    </rect>)svg");
+
+  document.registry().ctx().erase<components::AnimationStyleContext>();
+  document.registry().ctx().emplace<components::AnimationStyleContext>(
+      components::AnimationStyleContext{.enabled = true});
+
+  const auto targetEl = document.querySelector("#target");
+  ASSERT_THAT(targetEl, Optional(testing::_));
+  const Entity target = targetEl->entityHandle().entity();
+
+  // At t=1s (midpoint): width is calc(10px + 50%), height is 50%.
+  components::AnimationSystem().advance(document.registry(), 1.0);
+  document.registry().remove<components::ComputedStyleComponent>(target);
+  const auto sizes = targetEl->getComputedStyle().maskSize.get();
+  ASSERT_THAT(sizes, Optional(testing::SizeIs(1)));
+  ASSERT_THAT((*sizes)[0].width, Optional(testing::_));
+  EXPECT_TRUE((*sizes)[0].width->usesPercentage());
+  const FontMetrics metrics;
+  const Box2d wideBox{{0, 0}, {200, 80}};
+  const Box2d smallBox{{0, 0}, {100, 40}};
+  EXPECT_NEAR((*sizes)[0].width->toPixels(wideBox, metrics, Lengthd::Extent::X), 110.0, 1e-6);
+  EXPECT_NEAR((*sizes)[0].width->toPixels(smallBox, metrics, Lengthd::Extent::X), 60.0, 1e-6);
+  EXPECT_THAT((*sizes)[0].height, Optional(Lengthd(50.0, Lengthd::Unit::Percent)));
+}
+
+TEST(SVGAnimationElementTests, MaskPositionMixedPxAndPercentPreservesCalcPercentages) {
+  auto document = ParseContent(R"svg(
+    <rect id="target" width="200" height="80">
+      <animate attributeName="mask-position" from="0px 20px" to="100% 100%" begin="0s" dur="2s"/>
+    </rect>)svg");
+
+  document.registry().ctx().erase<components::AnimationStyleContext>();
+  document.registry().ctx().emplace<components::AnimationStyleContext>(
+      components::AnimationStyleContext{.enabled = true});
+
+  const auto targetEl = document.querySelector("#target");
+  ASSERT_THAT(targetEl, Optional(testing::_));
+  const Entity target = targetEl->entityHandle().entity();
+
+  // At t=1s (midpoint): x is 50%, y is calc(10px + 50%).
+  components::AnimationSystem().advance(document.registry(), 1.0);
+  document.registry().remove<components::ComputedStyleComponent>(target);
+  const auto positions = targetEl->getComputedStyle().maskPosition.get();
+  ASSERT_THAT(positions, Optional(testing::SizeIs(1)));
+  EXPECT_FALSE((*positions)[0].x.fromFarEdge);
+  EXPECT_EQ((*positions)[0].x.offset, Lengthd(50.0, Lengthd::Unit::Percent));
+  EXPECT_FALSE((*positions)[0].y.fromFarEdge);
+  EXPECT_TRUE((*positions)[0].y.offset.usesPercentage());
+  const FontMetrics metrics;
+  const Box2d wideBox{{0, 0}, {200, 80}};
+  const Box2d tallBox{{0, 0}, {200, 120}};
+  EXPECT_NEAR((*positions)[0].y.offset.toPixels(wideBox, metrics, Lengthd::Extent::Y), 50.0, 1e-6);
+  EXPECT_NEAR((*positions)[0].y.offset.toPixels(tallBox, metrics, Lengthd::Extent::Y), 70.0, 1e-6);
+}
+
+TEST(SVGAnimationElementTests, MaskSizeMultiLayerAnimationPreservesCommaSeparators) {
+  auto document = ParseContent(R"svg(
+    <rect id="target" width="100" height="100">
+      <animate attributeName="mask-size" from="10px, 20px" to="30px, 40px" begin="0s" dur="2s"/>
+    </rect>)svg");
+
+  document.registry().ctx().erase<components::AnimationStyleContext>();
+  document.registry().ctx().emplace<components::AnimationStyleContext>(
+      components::AnimationStyleContext{.enabled = true});
+
+  const auto targetEl = document.querySelector("#target");
+  ASSERT_THAT(targetEl, Optional(testing::_));
+  const Entity target = targetEl->entityHandle().entity();
+
+  components::AnimationSystem().advance(document.registry(), 1.0);
+  document.registry().remove<components::ComputedStyleComponent>(target);
+  EXPECT_THAT(
+      targetEl->getComputedStyle().maskSize.get(),
+      Optional(ElementsAre(
+          MaskSize{MaskSize::Mode::Lengths, Lengthd(20.0, Lengthd::Unit::Px), std::nullopt},
+          MaskSize{MaskSize::Mode::Lengths, Lengthd(30.0, Lengthd::Unit::Px), std::nullopt})));
+}
+
+TEST(SVGAnimationElementTests, MaskPositionMultiLayerAnimationPreservesCommaSeparators) {
+  auto document = ParseContent(R"svg(
+    <rect id="target" width="100" height="100">
+      <animate attributeName="mask-position" from="10px 20px, 30px 40px"
+               to="30px 60px, 50px 80px" begin="0s" dur="2s"/>
+    </rect>)svg");
+
+  document.registry().ctx().erase<components::AnimationStyleContext>();
+  document.registry().ctx().emplace<components::AnimationStyleContext>(
+      components::AnimationStyleContext{.enabled = true});
+
+  const auto targetEl = document.querySelector("#target");
+  ASSERT_THAT(targetEl, Optional(testing::_));
+  const Entity target = targetEl->entityHandle().entity();
+
+  components::AnimationSystem().advance(document.registry(), 1.0);
+  document.registry().remove<components::ComputedStyleComponent>(target);
+  EXPECT_THAT(
+      targetEl->getComputedStyle().maskPosition.get(),
+      Optional(ElementsAre(
+          MaskPosition{RadialClipPath::Position{Lengthd(20.0, Lengthd::Unit::Px), false},
+                       RadialClipPath::Position{Lengthd(40.0, Lengthd::Unit::Px), false}},
+          MaskPosition{RadialClipPath::Position{Lengthd(40.0, Lengthd::Unit::Px), false},
+                       RadialClipPath::Position{Lengthd(60.0, Lengthd::Unit::Px), false}})));
+}
+
+TEST(SVGAnimationElementTests, MaskSizeMismatchedLayerStructureStaysDiscrete) {
+  auto document = ParseContent(R"svg(
+    <rect id="layerMismatch" width="100" height="100">
+      <animate attributeName="mask-size" from="10px 20px" to="30px, 40px" begin="0s" dur="2s"/>
+    </rect>
+    <rect id="tokenMismatch" width="100" height="100">
+      <animate attributeName="mask-size" from="10px, 20px 30px" to="20px 30px, 40px"
+               begin="0s" dur="2s"/>
+    </rect>
+    <rect id="pacedMismatch" width="100" height="100">
+      <animate attributeName="mask-size" values="10px 20px; 30px, 40px" calcMode="paced"
+               begin="0s" dur="2s"/>
+    </rect>)svg");
+
+  document.registry().ctx().erase<components::AnimationStyleContext>();
+  document.registry().ctx().emplace<components::AnimationStyleContext>(
+      components::AnimationStyleContext{.enabled = true});
+
+  const auto layerEl = document.querySelector("#layerMismatch");
+  const auto tokenEl = document.querySelector("#tokenMismatch");
+  const auto pacedEl = document.querySelector("#pacedMismatch");
+  ASSERT_THAT(layerEl, Optional(testing::_));
+  ASSERT_THAT(tokenEl, Optional(testing::_));
+  ASSERT_THAT(pacedEl, Optional(testing::_));
+
+  components::AnimationSystem().advance(document.registry(), 0.5);
+  document.registry().remove<components::ComputedStyleComponent>(layerEl->entityHandle().entity());
+  document.registry().remove<components::ComputedStyleComponent>(tokenEl->entityHandle().entity());
+  document.registry().remove<components::ComputedStyleComponent>(pacedEl->entityHandle().entity());
+  EXPECT_THAT(
+      layerEl->getComputedStyle().maskSize.get(),
+      Optional(ElementsAre(MaskSize{MaskSize::Mode::Lengths, Lengthd(10.0, Lengthd::Unit::Px),
+                                    Lengthd(20.0, Lengthd::Unit::Px)})));
+  EXPECT_THAT(tokenEl->getComputedStyle().maskSize.get(),
+              Optional(ElementsAre(
+                  MaskSize{MaskSize::Mode::Lengths, Lengthd(10.0, Lengthd::Unit::Px), std::nullopt},
+                  MaskSize{MaskSize::Mode::Lengths, Lengthd(20.0, Lengthd::Unit::Px),
+                           Lengthd(30.0, Lengthd::Unit::Px)})));
+  EXPECT_THAT(
+      pacedEl->getComputedStyle().maskSize.get(),
+      Optional(ElementsAre(MaskSize{MaskSize::Mode::Lengths, Lengthd(10.0, Lengthd::Unit::Px),
+                                    Lengthd(20.0, Lengthd::Unit::Px)})));
+
+  components::AnimationSystem().advance(document.registry(), 1.5);
+  document.registry().remove<components::ComputedStyleComponent>(layerEl->entityHandle().entity());
+  document.registry().remove<components::ComputedStyleComponent>(tokenEl->entityHandle().entity());
+  document.registry().remove<components::ComputedStyleComponent>(pacedEl->entityHandle().entity());
+  EXPECT_THAT(
+      layerEl->getComputedStyle().maskSize.get(),
+      Optional(ElementsAre(
+          MaskSize{MaskSize::Mode::Lengths, Lengthd(30.0, Lengthd::Unit::Px), std::nullopt},
+          MaskSize{MaskSize::Mode::Lengths, Lengthd(40.0, Lengthd::Unit::Px), std::nullopt})));
+  EXPECT_THAT(
+      tokenEl->getComputedStyle().maskSize.get(),
+      Optional(ElementsAre(
+          MaskSize{MaskSize::Mode::Lengths, Lengthd(20.0, Lengthd::Unit::Px),
+                   Lengthd(30.0, Lengthd::Unit::Px)},
+          MaskSize{MaskSize::Mode::Lengths, Lengthd(40.0, Lengthd::Unit::Px), std::nullopt})));
+  EXPECT_THAT(
+      pacedEl->getComputedStyle().maskSize.get(),
+      Optional(ElementsAre(
+          MaskSize{MaskSize::Mode::Lengths, Lengthd(30.0, Lengthd::Unit::Px), std::nullopt},
+          MaskSize{MaskSize::Mode::Lengths, Lengthd(40.0, Lengthd::Unit::Px), std::nullopt})));
+}
+
 }  // namespace donner::svg

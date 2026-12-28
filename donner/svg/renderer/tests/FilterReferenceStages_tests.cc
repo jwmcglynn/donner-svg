@@ -128,7 +128,7 @@ TEST(FilterReferenceStages, InvalidReferenceLeavesGroupChildrenVisible) {
                    "invalid_reference_group_visible");
 }
 
-TEST(FilterReferenceStages, AggregateNodeLimitSuppressesEntireGroup) {
+TEST(FilterReferenceStages, AggregateNodeLimitRendersGroupUnfiltered) {
   std::string primitives;
   for (int i = 0; i < 17; ++i) {
     primitives += "<feOffset/>";
@@ -137,7 +137,8 @@ TEST(FilterReferenceStages, AggregateNodeLimitSuppressesEntireGroup) {
                                        R"svg(<g filter="url(#many) url(#many)">
         <rect x="12" y="12" width="20" height="20" fill="red"/>
       </g>)svg");
-  ExpectStageImage(actual, "", "aggregate_node_limit_group");
+  ExpectStageImage(actual, R"svg(<rect x="12" y="12" width="20" height="20" fill="red"/>)svg",
+                   "aggregate_node_limit_group");
 }
 
 TEST(FilterReferenceStages, ExpandedCapturesPreserveLeafAndGroupCoordinates) {

@@ -1067,7 +1067,7 @@ void LayersPanel::render(EditorApp* liveApp, const ThumbnailTextureProvider& tex
     // Subtle hover/active tint for the row: the stock ImGui header-hover fill is
     // too bright for a dense layer list, so scale its alpha well down. These
     // derive from the EditorTheme surface ramp via the active
-    // ImGui style, preserving the W10 subtle-hover subtlety.
+    // ImGui style, keeping the subtle row hover tint.
     ImGui::PushStyleColor(ImGuiCol_HeaderHovered,
                           ImGui::GetColorU32(ImGuiCol_HeaderHovered, 0.28f));
     ImGui::PushStyleColor(ImGuiCol_HeaderActive, ImGui::GetColorU32(ImGuiCol_HeaderActive, 0.45f));

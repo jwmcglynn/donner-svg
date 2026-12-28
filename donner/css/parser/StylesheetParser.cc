@@ -238,6 +238,7 @@ std::optional<FontFaceSource> TryParseFontFaceSourceFromUrl(std::string_view url
     source.payload = std::make_shared<const std::vector<uint8_t>>(
         std::move(std::get<std::vector<uint8_t>>(parsedUrl.payload)));
     source.formatHint = parsedUrl.mimeType;
+    source.formatHintFromMime = !parsedUrl.mimeType.empty();
     return source;
   } else if (parsedUrl.kind == DataUrlParser::Result::Kind::ExternalUrl) {
     FontFaceSource source;
@@ -300,6 +301,7 @@ void ApplyFontFaceHints(std::span<const ComponentValue> items, FontFaceSource& s
     if (function->name.equalsLowercase("format")) {
       if (const auto hint = FirstFunctionString(*function)) {
         source.formatHint = *hint;
+        source.formatHintFromMime = false;
       }
       continue;
     }
@@ -342,7 +344,8 @@ std::optional<FontFaceSource> ParseFontFaceSourceItem(std::span<const ComponentV
   return source;
 }
 
-void AppendFontFaceSources(std::span<const ComponentValue> values, FontFace& fontFace) {
+void ApplyFontFaceSources(std::span<const ComponentValue> values, FontFace& fontFace) {
+  std::vector<FontFaceSource> sources;
   std::size_t itemStart = 0;
   for (std::size_t i = 0; i <= values.size(); ++i) {
     const bool atEnd = i == values.size();
@@ -352,9 +355,17 @@ void AppendFontFaceSources(std::span<const ComponentValue> values, FontFace& fon
     }
     if (auto source =
             ParseFontFaceSourceItem(SkipLeadingSpace(values.subspan(itemStart, i - itemStart)))) {
-      fontFace.sources.push_back(std::move(*source));
+      sources.push_back(std::move(*source));
     }
     itemStart = i + 1;
+  }
+  // SPEC: CSS Fonts 4 section 4.3: retain earlier valid src declarations so capability-aware
+  // layers fall back when a later src has only unsupported hints; ignore empty declarations.
+  if (!sources.empty()) {
+    if (!fontFace.sources.empty()) {
+      fontFace.fallbackSourceLists.push_back(std::move(fontFace.sources));
+    }
+    fontFace.sources = std::move(sources);
   }
 }
 
@@ -718,7 +729,9 @@ std::optional<FontFace> BuildFontFace(std::span<const Declaration> declarations)
         }
       }
     } else if (descriptor == FontFaceDescriptor::Source) {
-      AppendFontFaceSources(declaration.values, fontFace);
+      if (!declaration.important) {
+        ApplyFontFaceSources(declaration.values, fontFace);
+      }
     } else {
       ApplyFontFaceMatchingDescriptor(descriptor, declaration, fontFace);
     }

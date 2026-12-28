@@ -7,10 +7,12 @@
 #include <string>
 #include <string_view>
 #include <utility>
+#include <vector>
 
 #include "donner/base/xml/XMLNode.h"
 #include "donner/base/xml/XMLNodeTypeComponent.h"
 #include "donner/base/xml/components/TreeComponent.h"
+#include "donner/svg/components/shadow/ShadowEntityComponent.h"
 
 namespace donner::svg::components {
 namespace {
@@ -177,6 +179,50 @@ bool SplitDirectTextAtReplacedChild(EntityHandle newChild, EntityHandle oldChild
     return true;
   }
   return SplitDirectTextAtInsertedChild(newChild);
+}
+
+std::optional<RcString> TextNodeValue(EntityHandle node) {
+  if (!IsDirectTextNode(node)) {
+    return std::nullopt;
+  }
+  const std::optional<xml::XMLNode> xmlNode = xml::XMLNode::TryCast(node);
+  return xmlNode ? xmlNode->value() : std::nullopt;
+}
+
+std::string ReadTextContent(EntityHandle element, std::size_t* remainingWork) {
+  using donner::components::TreeComponent;
+
+  constexpr std::size_t kReadNodeWork = 16;
+  Registry& registry = *element.registry();
+  std::string result;
+  std::vector<Entity> stack{element.get<TreeComponent>().firstChild()};
+  while (!stack.empty()) {
+    const Entity child = stack.back();
+    stack.pop_back();
+    if (child == entt::null) {
+      continue;
+    }
+    const EntityHandle handle(registry, child);
+    stack.push_back(handle.get<TreeComponent>().nextSibling());
+    if (handle.all_of<ShadowEntityComponent>()) {
+      continue;
+    }
+    const std::optional<RcString> value = TextNodeValue(handle);
+    if (remainingWork != nullptr) {
+      const std::size_t work = kReadNodeWork + (value ? value->size() : 0);
+      if (work > *remainingWork) {
+        *remainingWork = 0;
+        break;
+      }
+      *remainingWork -= work;
+    }
+    if (value) {
+      result.append(value->data(), value->size());
+    } else if (SplitsDirectText(handle)) {
+      stack.push_back(handle.get<TreeComponent>().firstChild());
+    }
+  }
+  return result;
 }
 
 RcString JoinTextChunks(const TextComponent& text, std::size_t begin, std::size_t end) {

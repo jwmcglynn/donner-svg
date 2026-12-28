@@ -98,7 +98,10 @@ donner_cc_library(
         ":webp_enabled": ["DONNER_WEBP_ENABLED"],
         "//conditions:default": [],
     }),
-    visibility = ["//donner/svg:__subpackages__"],
+    visibility = [
+        "//donner/svg:__subpackages__",
+        "//tools/mcp-servers/editor-control:__pkg__",
+    ],
     deps = [
         ":gif_animation",
         ":image_resource",
@@ -262,7 +265,9 @@ donner_cc_library(
 donner_cc_library(
     name = "font_manager",
     srcs = ["FontManager.cc"],
-    implementation_deps = select({
+    implementation_deps = [
+        "//donner/svg/text:text_tier",
+    ] + select({
         "//donner/svg/renderer:text_full_enabled": ["//donner/base/fonts:woff2_parser"],
         "//conditions:default": [],
     }),
@@ -403,7 +408,7 @@ donner_cc_test(
 donner_cc_test(
     name = "font_catalog_tests",
     srcs = ["tests/FontCatalog_tests.cc"],
-    # Variant lanes (doc 0031 M2.3): tiny / text_full / geode
+    # Variant lanes: tiny / text_full / geode
     # wrappers run automatically under `bazel test //...`.
     variants = [
         "tiny",
@@ -461,7 +466,7 @@ donner_cc_test(
         "tests/UrlLoader_tests.cc",
         "tests/UrlReference_tests.cc",
     ],
-    # Variant lanes (doc 0031 M2.3): tiny / text_full / geode
+    # Variant lanes: tiny / text_full / geode
     # wrappers run automatically under `bazel test //...`.
     variants = [
         "tiny",
@@ -531,7 +536,7 @@ donner_cc_test(
         ":webp_enabled": {"DONNER_EXPECT_WEBP_BUILT_IN": "1"},
         "//conditions:default": {"DONNER_EXPECT_WEBP_BUILT_IN": "0"},
     }),
-    # Variant lanes (doc 0031 M2.3): tiny / text_full / geode
+    # Variant lanes: tiny / text_full / geode
     # wrappers run automatically under `bazel test //...`.
     variants = [
         "tiny",
@@ -589,6 +594,18 @@ donner_cc_test(
 )
 
 donner_cc_test(
+    name = "png_extra_data_tests",
+    srcs = ["tests/PngExtraData_tests.cc"],
+    deps = [
+        "//donner/base",
+        "//donner/editor/tests:bitmap_golden_compare",
+        "//donner/svg/renderer:renderer_image",
+        "@com_google_gtest//:gtest_main",
+        "@stb//:image",
+    ],
+)
+
+donner_cc_test(
     name = "png_short_palette_tests",
     srcs = ["tests/PngShortPalette_tests.cc"],
     # Fills local variables without an initial value, so that the test sees every such read.
@@ -615,7 +632,7 @@ donner_cc_test(
         "DONNER_AUTOMATED_LANE",
         "GITHUB_ACTIONS",
     ],
-    # Variant lanes (doc 0031 M2.3): tiny / text_full / geode
+    # Variant lanes: tiny / text_full / geode
     # wrappers run automatically under `bazel test //...`.
     variants = [
         "tiny",

@@ -5,11 +5,15 @@ cc_library(
     name = "core",
     copts = DONNER_THREADING_COPTS,
     srcs = [
+        "AccessibilityRole.cc",
+        "AccessibilityTree.cc",
         "NonScalingStroke.cc",
         "PreserveAspectRatio.cc",
         "TransformFunction.cc",
     ],
     hdrs = [
+        "AccessibilityRole.h",
+        "AccessibilityTree.h",
         "ChannelSelector.h",
         "ClipPathUnits.h",
         "ClipRule.h",
@@ -56,6 +60,7 @@ cc_library(
         "PreserveAspectRatio.h",
         "ProcessingMode.h",
         "Stroke.h",
+        "SvgViewSpec.h",
         "TextAnchor.h",
         "TextDecoration.h",
         "TextOrientation.h",

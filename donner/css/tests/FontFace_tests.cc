@@ -183,6 +183,14 @@ TEST(FontFaceIdentityKeyTest, EachSourceFieldSeparatesDeclarations) {
   withFormat.sources[0].formatHint = RcString("woff2");
   EXPECT_NE(FontFaceIdentityKey(withFormat), baseKey);
 
+  FontFace withMimeFormat = withFormat;
+  withMimeFormat.sources[0].formatHintFromMime = true;
+  EXPECT_NE(FontFaceIdentityKey(withMimeFormat), FontFaceIdentityKey(withFormat));
+
+  FontFace withFallbackList = base;
+  withFallbackList.fallbackSourceLists.push_back(base.sources);
+  EXPECT_NE(FontFaceIdentityKey(withFallbackList), baseKey);
+
   FontFace withTech = base;
   withTech.sources[0].techHints.push_back(RcString("variations"));
   EXPECT_NE(FontFaceIdentityKey(withTech), baseKey);

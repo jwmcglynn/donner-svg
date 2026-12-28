@@ -30,8 +30,8 @@ static constexpr std::array<unsigned char, 256> kLookupDigits = []() {
 }  // namespace
 
 ParseResult<IntegerParser::Result> IntegerParser::Parse(std::string_view str) {
-  constexpr uint32_t kMaxDecimal = std::numeric_limits<uint32_t>::max() / 10;       // 429496729
-  constexpr uint32_t kMaxDecimalDigit = std::numeric_limits<uint32_t>::max() % 10;  // 5
+  constexpr uint32_t kMaxDecimal = std::numeric_limits<uint32_t>::max() / 10;
+  constexpr uint32_t kMaxDecimalDigit = std::numeric_limits<uint32_t>::max() % 10;
 
   uint32_t number = 0;
   for (size_t i = 0; i < str.size(); ++i) {
@@ -48,7 +48,6 @@ ParseResult<IntegerParser::Result> IntegerParser::Parse(std::string_view str) {
       return result;
     }
 
-    // Detect overflow
     if (number > kMaxDecimal || (number == kMaxDecimal && digit > kMaxDecimalDigit)) {
       return ParseDiagnostic::Error("Integer overflow",
                                     SourceRange{FileOffset::Offset(0), FileOffset::Offset(i + 1)});
@@ -70,8 +69,8 @@ ParseResult<IntegerParser::Result> IntegerParser::Parse(std::string_view str) {
 }
 
 ParseResult<IntegerParser::Result> IntegerParser::ParseHex(std::string_view str) {
-  constexpr uint32_t kMaxHex = std::numeric_limits<uint32_t>::max() / 16;       // 268435455
-  constexpr uint32_t kMaxHexDigit = std::numeric_limits<uint32_t>::max() % 16;  // 15
+  constexpr uint32_t kMaxHex = std::numeric_limits<uint32_t>::max() / 16;
+  constexpr uint32_t kMaxHexDigit = std::numeric_limits<uint32_t>::max() % 16;
 
   uint32_t number = 0;
   for (size_t i = 0; i < str.size(); ++i) {
@@ -88,7 +87,6 @@ ParseResult<IntegerParser::Result> IntegerParser::ParseHex(std::string_view str)
       return result;
     }
 
-    // Detect overflow
     if (number > kMaxHex || (number == kMaxHex && digit > kMaxHexDigit)) {
       return ParseDiagnostic::Error("Integer overflow",
                                     SourceRange{FileOffset::Offset(0), FileOffset::Offset(i + 1)});

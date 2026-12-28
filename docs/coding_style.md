@@ -114,6 +114,22 @@ namespace donner::svg {
     */
    ```
 
+### Comments
+
+Default to no comment. A C++ comment that is not API documentation starts with the reason it exists:
+
+```cpp
+// SPEC: CSS Cascade 5, section 6.1 (Cascade Sorting Order): the last declaration wins a tie.
+// INVARIANT: Clamp before allocating, or a 20-byte file can request 4 GiB.
+// WORKAROUND: The driver never frees pipelines (#575); remove when it does.
+// ADR: docs/design_docs/0076-svg_facade_boundary.md
+```
+
+`tools/lint.sh` rejects new or edited comments without one of these prefixes, except in test files for
+now, and `TODO`, `FIXME` or `HACK` without an issue link and a removal condition anywhere. `AGENTS.md`
+"Coding Style" has the full policy: what each prefix needs, which comments are exempt, and what to
+delete or convert.
+
 ## Includes
 
 Include paths for Donner files are relative to the Donner SVG directory and use double quotes:

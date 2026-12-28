@@ -46,6 +46,10 @@ inline std::optional<Box2d> ElementPresentedViewBox(const Registry& registry, En
  * @see https://www.w3.org/TR/SVG2/linking.html#SVGFragmentIdentifiers
  */
 inline std::optional<Box2d> PresentedViewBox(const Registry& registry, Entity entity) {
+  if (const SvgViewSpec* spec = ViewSpecOverridingRoot(registry, entity);
+      spec != nullptr && spec->viewBox.has_value()) {
+    return spec->viewBox;
+  }
   if (const Entity view = ViewOverridingRoot(registry, entity); view != entt::null) {
     if (const std::optional<Box2d> viewBox = ElementPresentedViewBox(registry, view)) {
       return viewBox;

@@ -453,7 +453,10 @@ bool AppendCalcAwareItem(std::string& output, const ParsedLengthItem& first,
   if (!std::isfinite(value)) {
     return false;
   }
-  const Lengthd::Unit unit = sameUnit ? first.length.unit : Lengthd::Unit::None;
+  const Lengthd::Unit unit =
+      sameUnit ? first.length.unit
+               : ((context.mappedLengths || context.emitPxForMixedLengths) ? Lengthd::Unit::Px
+                                                                           : Lengthd::Unit::None);
   output.append(std::string_view(Lengthd(value, unit).toRcString()));
   return true;
 }
@@ -777,6 +780,104 @@ std::optional<double> ColorValueDistance(std::string_view first, std::string_vie
                     channel(ca->b) - channel(cb->b));
 }
 
+bool AppendNonEmptyLayer(std::vector<std::string_view>& layers, std::string_view raw,
+                         std::size_t maximumCount) {
+  const std::string_view layer = StringUtils::TrimWhitespace(raw);
+  if (layer.empty() || layers.size() >= maximumCount) {
+    return false;
+  }
+  layers.push_back(layer);
+  return true;
+}
+
+/// Return the offset of the next top-level comma from \p start, `input.size()` if none exists,
+/// or `std::nullopt` if parentheses are unbalanced.
+std::optional<std::size_t> FindNextTopLevelComma(std::string_view input, std::size_t start) {
+  int depth = 0;
+  for (std::size_t i = start; i < input.size(); ++i) {
+    if (input[i] == '(') {
+      ++depth;
+    } else if (input[i] == ')') {
+      if (--depth < 0) {
+        return std::nullopt;
+      }
+    } else if (input[i] == ',' && depth == 0) {
+      return i;
+    }
+  }
+  return depth == 0 ? std::optional(input.size()) : std::nullopt;
+}
+
+/// Split a CSS list on top-level commas, preserving commas inside function parentheses.
+std::optional<std::vector<std::string_view>> SplitTopLevelCommaLayers(std::string_view input,
+                                                                      std::size_t maximumCount) {
+  std::vector<std::string_view> layers;
+  std::size_t start = 0;
+  while (true) {
+    const std::optional<std::size_t> comma = FindNextTopLevelComma(input, start);
+    if (!comma || !AppendNonEmptyLayer(layers, input.substr(start, *comma - start), maximumCount)) {
+      return std::nullopt;
+    }
+    if (*comma == input.size()) {
+      return layers;
+    }
+    start = *comma + 1;
+  }
+}
+
+std::optional<std::string> TryCombineCommaLayerCalcValues(std::string_view first,
+                                                          std::string_view second,
+                                                          double firstWeight, double secondWeight,
+                                                          const AnimationValueContext& context,
+                                                          bool secondIsOffset) {
+  const parser::CssAttributeText firstText(first);
+  const parser::CssAttributeText secondText(second);
+  const auto firstLayers =
+      SplitTopLevelCommaLayers(firstText.text(), AnimationResourceBudget::kMaximumNumbersPerValue);
+  const auto secondLayers =
+      SplitTopLevelCommaLayers(secondText.text(), AnimationResourceBudget::kMaximumNumbersPerValue);
+  if (!firstLayers || !secondLayers || firstLayers->size() != secondLayers->size()) {
+    return std::nullopt;
+  }
+  std::string output;
+  for (std::size_t i = 0; i < firstLayers->size(); ++i) {
+    const auto combined = TryCombineCalcAwareValues(
+        (*firstLayers)[i], (*secondLayers)[i], firstWeight, secondWeight, context, secondIsOffset);
+    if (!combined) {
+      return std::nullopt;
+    }
+    if (i != 0) {
+      output.append(", ");
+    }
+    output.append(*combined);
+  }
+  return output;
+}
+
+std::optional<double> TryCommaLayerCalcValueDistance(std::string_view first,
+                                                     std::string_view second,
+                                                     const AnimationValueContext& context) {
+  const parser::CssAttributeText firstText(first);
+  const parser::CssAttributeText secondText(second);
+  const auto firstLayers =
+      SplitTopLevelCommaLayers(firstText.text(), AnimationResourceBudget::kMaximumNumbersPerValue);
+  const auto secondLayers =
+      SplitTopLevelCommaLayers(secondText.text(), AnimationResourceBudget::kMaximumNumbersPerValue);
+  if (!firstLayers || !secondLayers || firstLayers->size() != secondLayers->size()) {
+    return std::nullopt;
+  }
+  double distance = 0.0;
+  for (std::size_t i = 0; i < firstLayers->size(); ++i) {
+    const auto layerDistance =
+        TryCalcAwareValueDistance((*firstLayers)[i], (*secondLayers)[i], context);
+    if (!layerDistance) {
+      return std::nullopt;
+    }
+    distance = std::hypot(distance, *layerDistance);
+  }
+  return std::isfinite(distance) ? std::optional(distance) : std::nullopt;
+}
+
 std::optional<std::string> TryCombineLengthOrCalcValues(std::string_view first,
                                                         std::string_view second, double firstWeight,
                                                         double secondWeight,
@@ -857,6 +958,10 @@ std::optional<std::string> CombineAnimationValues(std::string_view first, std::s
   if (context.angleValue) {
     return CombineAngles(first, second, firstWeight, secondWeight);
   }
+  if (context.preserveCommaLayers) {
+    return TryCombineCommaLayerCalcValues(first, second, firstWeight, secondWeight, context,
+                                          secondIsOffset);
+  }
   if (auto combined = TryCombineLengthOrCalcValues(first, second, firstWeight, secondWeight,
                                                    context, secondIsOffset)) {
     return combined;
@@ -887,6 +992,9 @@ std::optional<double> AnimationValueDistance(std::string_view first, std::string
                                              const AnimationValueContext& context) {
   if (context.angleValue) {
     return AngleValueDistance(first, second);
+  }
+  if (context.preserveCommaLayers) {
+    return TryCommaLayerCalcValueDistance(first, second, context);
   }
   if (context.preserveCalcPercentage) {
     if (auto distance = TryCalcAwareValueDistance(first, second, context)) {

@@ -26,9 +26,11 @@
 #include "donner/svg/components/resources/StylesheetImportLoader.h"
 #include "donner/svg/components/resources/SubDocumentCache.h"
 #include "donner/svg/graph/Reference.h"
+#include "donner/svg/parser/SvgViewSpecParser.h"
 #include "donner/svg/resources/ImageLoader.h"
 #include "donner/svg/resources/NullResourceLoader.h"
 #include "donner/svg/resources/UrlLoader.h"
+#include "donner/svg/text/TextTier.h"
 
 namespace donner::svg::components {
 namespace {
@@ -259,8 +261,9 @@ SubDocumentCache& PrepareSubDocumentCache(Registry& registry) {
 /// The document and view that an `<image>` or `<feImage>` `href` names.
 struct ImageTarget {
   RcString url;     //!< URL to fetch, without a fragment. Also the cache key of the plain document.
-  RcString viewId;  //!< ID in the fragment, percent-decoded, or empty.
-  bool mayHaveUnescapedHash;  //!< See \ref Reference::mayHaveUnescapedHash.
+  RcString viewId;  //!< ID or `svgView(...)` in the fragment, percent-decoded, or empty.
+  std::optional<SvgViewSpec> viewSpec;  //!< Parsed `#svgView(...)` override, if valid.
+  bool mayHaveUnescapedHash;            //!< See \ref Reference::mayHaveUnescapedHash.
 
   /// Split \p reference into the URL to fetch and the view to display.
   explicit ImageTarget(const Reference& reference)
@@ -277,6 +280,12 @@ struct ImageTarget {
         }
       }
     }
+    if (std::string_view(viewId).starts_with("svgView(")) {
+      ParseResult<SvgViewSpec> parsed = parser::SvgViewSpecParser::Parse(viewId);
+      if (parsed.hasResult()) {
+        viewSpec = std::move(parsed.result());
+      }
+    }
   }
 
   /// Cache key of the document that displays the view, or \ref url without one. The URL has
@@ -290,6 +299,11 @@ bool HasView(const SVGDocumentHandle& document, const RcString& viewId) {
   return FindViewById(document->registry(), viewId) != entt::null;
 }
 
+/// True if \p target applies either a valid `#svgView(...)` spec or a `<view>` element.
+bool HasViewOverride(const SVGDocumentHandle& document, const ImageTarget& target) {
+  return target.viewSpec.has_value() || HasView(document, target.viewId);
+}
+
 bool AttachCachedSubDocument(Registry& registry, Entity entity, const ImageTarget& target) {
   auto* cache = registry.ctx().find<SubDocumentCache>();
   if (!cache || !cache->contains(target.url)) {
@@ -299,7 +313,7 @@ bool AttachCachedSubDocument(Registry& registry, Entity entity, const ImageTarge
     return false;
   }
   auto cachedDocument = cache->get(target.url);
-  if (cachedDocument && HasView(*cachedDocument, target.viewId)) {
+  if (cachedDocument && HasViewOverride(*cachedDocument, target)) {
     cachedDocument = cache->get(target.viewKey());
   }
   if (!cachedDocument) {
@@ -318,7 +332,7 @@ bool IsRefusedView(const Registry& registry, const ImageTarget& target) {
     return false;
   }
   const auto document = cache->get(target.url);
-  return document && HasView(*document, target.viewId) && !cache->get(target.viewKey());
+  return document && HasViewOverride(*document, target) && !cache->get(target.viewKey());
 }
 
 /**
@@ -330,7 +344,7 @@ std::optional<SVGDocumentHandle> ParseImageDocument(
     SubDocumentCache& cache, const ImageTarget& target, const std::vector<uint8_t>& content,
     const SubDocumentCache::ParseCallback& parseCallback, ParseWarningSink& warningSink) {
   auto document = cache.getOrParse(target.url, content, parseCallback, warningSink);
-  if (!document || !HasView(*document, target.viewId)) {
+  if (!document || !HasViewOverride(*document, target)) {
     return document;
   }
   // The plain document already reported the file's warnings.
@@ -338,7 +352,14 @@ std::optional<SVGDocumentHandle> ParseImageDocument(
   auto viewDocument = cache.getOrParse(target.viewKey(), content, parseCallback, repeatedWarnings);
   if (viewDocument) {
     const DocumentWriteAccess access = (*viewDocument)->write();
-    (*viewDocument)->registry().ctx().get<SVGDocumentContext>().currentViewId = target.viewId;
+    auto& docContext = (*viewDocument)->registry().ctx().get<SVGDocumentContext>();
+    if (target.viewSpec.has_value()) {
+      docContext.currentViewSpec = target.viewSpec;
+      docContext.currentViewId = RcString();
+    } else {
+      docContext.currentViewId = target.viewId;
+      docContext.currentViewSpec.reset();
+    }
   }
   return viewDocument;
 }
@@ -640,9 +661,42 @@ void LoadImages(Registry& registry, ResourceLoaderInterface& loader,
   }
 }
 
+bool HasSupportedFontSource(std::span<const css::FontFaceSource> sources,
+                            FontSourceCapabilities capabilities) {
+  for (const css::FontFaceSource& source : sources) {
+    if (AreFontSourceHintsSupported(source.formatHint, source.formatHintFromMime, source.techHints,
+                                    capabilities)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/// Select the most recent `src` declaration with at least one hint-supported candidate.
+void ResolveEffectiveFontFaceSources(css::FontFace& face) {
+  const FontSourceCapabilities capabilities{
+      .woff2 = IsWoff2BuiltIn(),
+      .fullText = IsFullTextBuiltIn(),
+  };
+  if (!HasSupportedFontSource(face.sources, capabilities)) {
+    for (std::size_t i = face.fallbackSourceLists.size(); i-- > 0;) {
+      if (HasSupportedFontSource(face.fallbackSourceLists[i], capabilities)) {
+        face.sources = std::move(face.fallbackSourceLists[i]);
+        break;
+      }
+    }
+  }
+  face.fallbackSourceLists.clear();
+}
+
 /**
  * The next entry of the `src` list of \p face that can be tried. This is the only place that
- * decides whether to try an entry. It does not look at the `format()` and `tech()` hints yet.
+ * decides whether to try an entry, applying CSS Fonts 4 `format()` and `tech()` hint filtering
+ * before fetching.
+ *
+ * `local()` sources are skipped because \ref FontFamilyProvider resolves CSS family names rather
+ * than full or PostScript face names, so the platform-free core engine falls through to the next
+ * source in the list.
  *
  * @param face Font face to search.
  * @param first Index of the first entry to look at.
@@ -650,7 +704,15 @@ void LoadImages(Registry& registry, ResourceLoaderInterface& loader,
  * @return Index of the entry, or the number of entries if there is none.
  */
 std::size_t NextFontSource(const css::FontFace& face, std::size_t first, bool loaderAvailable) {
-  const auto canTry = [loaderAvailable](const css::FontFaceSource& source) {
+  const FontSourceCapabilities capabilities{
+      .woff2 = IsWoff2BuiltIn(),
+      .fullText = IsFullTextBuiltIn(),
+  };
+  const auto canTry = [loaderAvailable, capabilities](const css::FontFaceSource& source) {
+    if (!AreFontSourceHintsSupported(source.formatHint, source.formatHintFromMime, source.techHints,
+                                     capabilities)) {
+      return false;
+    }
     switch (source.kind) {
       case css::FontFaceSource::Kind::Local: return false;
       case css::FontFaceSource::Kind::Url:
@@ -1564,7 +1626,9 @@ void ResourceManagerContext::addFontFaces(std::span<const css::FontFace> fontFac
     queueFontFace(fontFaces_.size());
     programmaticFontFaces_.push_back(fontFaces_.size());
     layeredFontOrderRevision_.reset();
-    fontFaces_.push_back(fontFace);
+    css::FontFace resolvedFace = fontFace;
+    ResolveEffectiveFontFaceSources(resolvedFace);
+    fontFaces_.push_back(std::move(resolvedFace));
   }
 }
 
@@ -1583,7 +1647,9 @@ std::optional<std::size_t> ResourceManagerContext::registerStylesheetFontFace(
   const std::size_t index = fontFaces_.size();
   fontFaceIndexByIdentity_.tryEmplace(std::move(identity), index);
   queueFontFace(index);
-  fontFaces_.push_back(face);
+  css::FontFace resolvedFace = face;
+  ResolveEffectiveFontFaceSources(resolvedFace);
+  fontFaces_.push_back(std::move(resolvedFace));
   ++stylesheetFontFaceCount_;
   return index;
 }

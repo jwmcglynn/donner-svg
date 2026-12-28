@@ -233,7 +233,6 @@ double DivideAndRoundToDouble(BigInt& num, const BigInt& den, int binExp, bool n
     shiftedDen.shiftRight1();
   }
 
-  // Round-to-nearest-even using exact remainder `num` vs `den / 2`.
   num.shiftLeft(1);
   const int cmp = num.compare(den);
   if (cmp > 0 || (cmp == 0 && (sig & 1ULL) != 0)) {
@@ -275,7 +274,7 @@ double ConvertDecimalExact(std::span<const uint8_t> digits, int decimalPoint, bo
  * Decimal significand digits gathered from the input string.
  *
  * Leading zeros are excluded from `digits`. Up to 768 significant digits are retained (the longest
- * exact IEEE-754 double midpoint has 752 significant digits); any non-zero digit past that sets
+ * exact IEEE-754 double midpoint has 768 significant digits); any non-zero digit past that sets
  * `truncated`, which acts as a sticky trailing digit so rounding remains exact for inputs of
  * arbitrary length.
  */
@@ -321,7 +320,8 @@ double ConvertDecimalToDouble(DecimalSignificand& sig, int decimalPoint, bool ne
   }
 
   if (sig.truncated) {
-    // Preserve strict inequality past the 768th significant digit without altering any midpoint.
+    // INVARIANT: Every binary64 midpoint fits in kMaxDigits digits, so one trailing 1 stands in for
+    // all dropped digits. Without it, a value just above a midpoint is rounded as an exact tie.
     sig.digits[sig.numDigits++] = 1;
   } else {
     while (sig.numDigits > 0 && sig.digits[sig.numDigits - 1] == 0) {
@@ -356,7 +356,6 @@ struct ParseDigitsResult {
 ParseDigitsResult ParseDigitsSaturating(std::string_view str) {
   ParseDigitsResult result;
 
-  // The largest safe place to multiply by 10 without overflow is `UINT64_MAX / 10`.
   static constexpr uint64_t kMaxBeforeMultiply = std::numeric_limits<uint64_t>::max() / 10ULL;
   bool saturated = false;
 
@@ -366,7 +365,6 @@ ParseDigitsResult ParseDigitsSaturating(std::string_view str) {
       break;
     }
 
-    // If about to overflow, saturate the result value
     if (result.value > kMaxBeforeMultiply) {
       saturated = true;
     }
@@ -378,7 +376,8 @@ ParseDigitsResult ParseDigitsSaturating(std::string_view str) {
 
     const uint64_t nextVal = result.value * 10ULL + (c - '0');
 
-    // If we detect overflow on addition, saturate
+    // INVARIANT: The multiply cannot wrap here, but adding the digit can. Without this check the
+    // exponent in "1e18446744073709551616" wraps to 0 and the number parses as 1.
     if (nextVal < result.value) {
       saturated = true;
     } else {
@@ -424,11 +423,11 @@ size_t AppendDigits(std::string_view str, bool fraction, DecimalSignificand& sig
 }
 
 /// Combines decimal scales before clamping, retaining cancellation for long integer/fraction
-/// inputs.
+/// inputs. An exponent beyond uint64_t (\p overflow) dominates the digit count of any addressable
+/// input string, so the digit counts are then ignored.
 int AdjustExponent(uint64_t magnitude, bool negative, bool overflow, size_t integerDigits,
                    size_t fractionZeros) {
   constexpr uint64_t kLimit = 20000;
-  // An exponent beyond uint64_t dominates the digit count of an addressable input string.
   if (overflow) {
     return negative ? -static_cast<int>(kLimit) : static_cast<int>(kLimit);
   }
@@ -454,26 +453,20 @@ int AdjustExponent(uint64_t magnitude, bool negative, bool overflow, size_t inte
 }  // namespace
 
 ParseResult<NumberParser::Result> NumberParser::Parse(std::string_view str, Options options) {
-  // Keep an original copy for offset calculations or error messages.
   const std::string_view originalStr = str;
 
-  // If empty => "Unexpected end of string".
   if (str.empty()) {
     return ParseDiagnostic::Error("Failed to parse number: Unexpected end of string",
                                   FileOffset::EndOfString());
   }
 
-  // Short-circuit for "0x" or "0X".
   if (str.size() >= 2 && str[0] == '0' && (str[1] == 'x' || str[1] == 'X')) {
     Result r;
     r.number = 0.0;
-    r.consumedChars = 1;  // Only the '0' is consumed
+    r.consumedChars = 1;
     return r;
   }
 
-  // Detect leading plus or minus. We do *not* finalize that sign consumption unless we find digits,
-  // but to match the existing code & partial parse behavior, we'll remove it now and handle empty
-  // below.
   const bool foundPlus = (str.front() == '+');
   const bool negative = (str.front() == '-');
   size_t signChars = 0;
@@ -482,7 +475,6 @@ ParseResult<NumberParser::Result> NumberParser::Parse(std::string_view str, Opti
     str.remove_prefix(1);
   }
 
-  // If we consumed a sign, but there's nothing left => "Unexpected character".
   if (str.empty()) {
     const size_t signPos = originalStr.size() - 1;
     return ParseDiagnostic::Error(
@@ -490,7 +482,6 @@ ParseResult<NumberParser::Result> NumberParser::Parse(std::string_view str, Opti
         SourceRange{FileOffset::Offset(signPos), FileOffset::Offset(signPos + 1)});
   }
 
-  // If we removed one sign and now see another => "Invalid sign", e.g. "+-0" or "-+0".
   {
     const bool secondPlus = (str.front() == '+');
     const bool secondMinus = (str.front() == '-');
@@ -504,7 +495,6 @@ ParseResult<NumberParser::Result> NumberParser::Parse(std::string_view str, Opti
     }
   }
 
-  // Check for Inf or NaN (case-insensitive).
   {
     if (StringUtils::StartsWith<StringComparison::IgnoreCase>(str, std::string_view("inf"))) {
       return ParseDiagnostic::Error(
@@ -519,10 +509,8 @@ ParseResult<NumberParser::Result> NumberParser::Parse(std::string_view str, Opti
     }
   }
 
-  // Parse the integer part
   size_t totalConsumed = signChars;
 
-  // Digits before decimal
   DecimalSignificand significand;
   const size_t integerChars = AppendDigits(str, /*fraction=*/false, significand);
   str.remove_prefix(integerChars);
@@ -530,9 +518,7 @@ ParseResult<NumberParser::Result> NumberParser::Parse(std::string_view str, Opti
 
   bool anyDigits = (integerChars > 0);
 
-  // Fraction part, starting with a '.'
   if (!str.empty() && str.front() == '.') {
-    // Only consume '.' if there's at least 1 digit after it
     if (str.size() > 1 && std::isdigit(static_cast<unsigned char>(str[1]))) {
       str.remove_prefix(1);
       totalConsumed++;
@@ -544,36 +530,34 @@ ParseResult<NumberParser::Result> NumberParser::Parse(std::string_view str, Opti
       assert(fractionChars > 0 && "Fraction parse should consume at least 1 digit");
       anyDigits = true;
     } else {
-      // Partial parse => don't consume '.'
+      // SPEC: CSS Syntax 3, section 4.3.13 (Consume a number): a '.' is consumed only when a digit
+      // follows it.
     }
   }
 
-  // If no digits at all => error. (Matches tests expecting "Unexpected character" for "+", "-")
   if (!anyDigits) {
     return ParseDiagnostic::Error(
         "Failed to parse number: Unexpected character",
         SourceRange{FileOffset::Offset(signChars), FileOffset::Offset(signChars + 1)});
   }
 
-  // 3) Optionally parse exponent
-  // If next char is 'e' or 'E', check if there's a digit after optional sign.
   uint64_t exponentMagnitude = 0;
   bool exponentNegative = false;
   bool exponentOverflow = false;
 
   if (!str.empty() && (str.front() == 'e' || str.front() == 'E')) {
-    // We'll only consume exponent if there's a digit after optional sign.
+    // SPEC: CSS Syntax 3, section 4.3.13 (Consume a number): 'e' starts an exponent only when a
+    // digit follows it, after an optional sign, so "1em" leaves "em" to be read as the unit.
     if (str.size() > 1) {
       bool expNeg = false;
       bool validExponent = false;
-      size_t consumeCount = 1;  // At least consume 'e' if valid
+      size_t consumeCount = 1;
 
       char nextChar = str[1];
       if (nextChar == '+' || nextChar == '-') {
-        // Only accept sign if there's a digit after that
         if (str.size() > 2 && std::isdigit(static_cast<unsigned char>(str[2]))) {
           expNeg = (nextChar == '-');
-          consumeCount = 2;  // 'e' + sign
+          consumeCount = 2;
           validExponent = true;
         }
       } else if (std::isdigit(static_cast<unsigned char>(nextChar))) {
@@ -581,11 +565,9 @@ ParseResult<NumberParser::Result> NumberParser::Parse(std::string_view str, Opti
       }
 
       if (validExponent) {
-        // Consume 'e' and optional sign
         str.remove_prefix(consumeCount);
         totalConsumed += consumeCount;
 
-        // Parse exponent digits
         const ParseDigitsResult expResult = ParseDigitsSaturating(str);
         str.remove_prefix(expResult.consumedChars);
         totalConsumed += expResult.consumedChars;
@@ -595,19 +577,16 @@ ParseResult<NumberParser::Result> NumberParser::Parse(std::string_view str, Opti
         exponentOverflow = expResult.saturated;
       }
     }
-    // else "1e" => partial parse => ignore
   }
 
   const int decimalPoint =
       AdjustExponent(exponentMagnitude, exponentNegative, exponentOverflow,
                      significand.integerSignificantDigits, significand.leadingFractionZeros);
 
-  // Do the final double computation
   const double finalVal = ConvertDecimalToDouble(significand, decimalPoint, negative);
 
   assert(!std::isnan(finalVal) && "Final value should not be NaN");
 
-  // If infinite => "Out of range"
   if (!std::isfinite(finalVal)) {
     if (options.forbidOutOfRange) {
       return ParseDiagnostic::Error(
@@ -622,7 +601,6 @@ ParseResult<NumberParser::Result> NumberParser::Parse(std::string_view str, Opti
     }
   }
 
-  // Return success
   Result out;
   out.number = finalVal;
   out.consumedChars = totalConsumed;

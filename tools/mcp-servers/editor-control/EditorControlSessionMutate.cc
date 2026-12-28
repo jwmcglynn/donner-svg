@@ -3,6 +3,7 @@
 /// (`select`, `set_attrs`, `set_styles`, `insert`, `delete`, `transform`,
 /// `group`, `ungroup`, `reorder`, `pathfinder`) recorded as a single undo step.
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstddef>
@@ -15,11 +16,13 @@
 #include <vector>
 
 #include "donner/base/MathUtils.h"
+#include "donner/base/RcString.h"
 #include "donner/base/StringUtils.h"
 #include "donner/base/Transform.h"
 #include "donner/base/Vector2.h"
 #include "donner/editor/EditorCommand.h"
 #include "donner/editor/LockState.h"
+#include "donner/editor/TransformSyntaxPreserving.h"
 #include "donner/svg/SVGCircleElement.h"
 #include "donner/svg/SVGClipPathElement.h"
 #include "donner/svg/SVGDefsElement.h"
@@ -41,6 +44,7 @@
 #include "donner/svg/SVGTSpanElement.h"
 #include "donner/svg/SVGTextElement.h"
 #include "donner/svg/SVGUseElement.h"
+#include "donner/svg/internal/TransientTransform.h"
 #include "nlohmann/json.hpp"
 #include "tools/mcp-servers/editor-control/EditorControlSessionInternal.h"
 
@@ -132,10 +136,30 @@ std::optional<EditorApp::ZOrder> ParseZOrder(std::string_view direction) {
   return std::nullopt;
 }
 
-bool ApplyAttributesToElement(EditorApp& app, const svg::SVGElement& elem, const json& attrs,
-                              bool directOnNewElement, std::string* error) {
+bool ValidateAttributes(const json& attrs, std::string* error) {
   if (!attrs.is_object()) {
     *error = "attrs must be an object";
+    return false;
+  }
+  for (const auto& [key, val] : attrs.items()) {
+    if (val.is_null()) {
+      continue;
+    }
+    if (!val.is_string()) {
+      *error = "attribute value must be a string or null: " + key;
+      return false;
+    }
+    if (IsUnsafeAttribute(key, val.get<std::string>())) {
+      *error = "disallowed attribute or external/script href: " + key;
+      return false;
+    }
+  }
+  return true;
+}
+
+bool ApplyAttributesToElement(EditorApp& app, const svg::SVGElement& elem, const json& attrs,
+                              bool directOnNewElement, std::string* error) {
+  if (!ValidateAttributes(attrs, error)) {
     return false;
   }
   svg::SVGElement mutableElem = elem;
@@ -148,15 +172,7 @@ bool ApplyAttributesToElement(EditorApp& app, const svg::SVGElement& elem, const
       }
       continue;
     }
-    if (!val.is_string()) {
-      *error = "attribute value must be a string or null: " + key;
-      return false;
-    }
     const std::string value = val.get<std::string>();
-    if (IsUnsafeAttribute(key, value)) {
-      *error = "disallowed attribute or external/script href: " + key;
-      return false;
-    }
     if (directOnNewElement) {
       if (!mutableElem.setAttribute(std::string_view(key), value)) {
         *error = "invalid attribute name: " + key;
@@ -197,7 +213,6 @@ bool ApplyStylesOnSelection(EditorApp& app, const json& styles, std::string* err
 struct MutateContext {
   EditorApp& app;
   std::function<std::optional<svg::SVGElement>(std::string_view)> query;
-  bool queuedNonStructural = false;
 };
 
 bool ResolveTargets(MutateContext& ctx, const json& opObj, std::vector<svg::SVGElement>* out,
@@ -268,7 +283,6 @@ bool OpSetAttrs(MutateContext& ctx, const json& opObj, std::string* error) {
       return false;
     }
   }
-  ctx.queuedNonStructural = true;
   return true;
 }
 
@@ -284,7 +298,6 @@ bool OpSetStyles(MutateContext& ctx, const json& opObj, std::string* error) {
   if (!ApplyStylesOnSelection(ctx.app, opObj["styles"], error)) {
     return false;
   }
-  ctx.queuedNonStructural = true;
   return true;
 }
 
@@ -342,14 +355,20 @@ bool OpInsert(MutateContext& ctx, const json& opObj, std::string* error) {
   if (!parent) {
     return false;
   }
+  // INVARIANT: `before_selector` and the attribute values are checked before the element is
+  // created, because creating it adds it to the document's registry. Later failures cancel the
+  // batch.
+  std::optional<svg::SVGElement> beforeElem;
+  if (!ResolveOptionalBeforeSibling(ctx, opObj, &beforeElem, error) ||
+      (opObj.contains("attrs") && !ValidateAttributes(opObj["attrs"], error))) {
+    return false;
+  }
   auto created = CreateTypedSvgElement(ctx.app.document().document(), tag);
   if (!created) {
     *error = "unsupported or disallowed SVG tag for insert: " + tag;
     return false;
   }
-  std::optional<svg::SVGElement> beforeElem;
-  if (!ConfigureInsertedElement(ctx.app, &*created, opObj, error) ||
-      !ResolveOptionalBeforeSibling(ctx, opObj, &beforeElem, error)) {
+  if (!ConfigureInsertedElement(ctx.app, &*created, opObj, error)) {
     return false;
   }
   ctx.app.applyMutation(EditorCommand::InsertElementCommand(*parent, *created, beforeElem));
@@ -359,7 +378,6 @@ bool OpInsert(MutateContext& ctx, const json& opObj, std::string* error) {
   if (opObj.contains("styles") && !ApplyStylesOnSelection(ctx.app, opObj["styles"], error)) {
     return false;
   }
-  ctx.queuedNonStructural = true;
   return true;
 }
 
@@ -376,7 +394,37 @@ bool OpDelete(MutateContext& ctx, const json& opObj, std::string* error) {
     ctx.app.applyMutation(EditorCommand::DeleteElementCommand(target));
   }
   ctx.app.clearSelection();
-  ctx.queuedNonStructural = true;
+  return true;
+}
+
+/// Queue \p parentFromElement as the authored transform of \p target, in its inline style if CSS
+/// sets the transform there and otherwise in its `transform` attribute.
+bool QueueAuthoredTransform(EditorApp& app, const svg::SVGElement& target,
+                            const Transform2d& parentFromElement, std::string* error) {
+  if (!std::ranges::all_of(parentFromElement.data, [](double v) { return std::isfinite(v); })) {
+    *error = "transform result is not finite";
+    return false;
+  }
+  using svg::internal::CssTransformCascade;
+  const CssTransformCascade cascade = svg::internal::ClassifyCssCascadedTransform(target);
+  if (cascade != CssTransformCascade::None) {
+    std::string value(serializeTransformForCssStyle(parentFromElement));
+    if (cascade == CssTransformCascade::Important) {
+      value += " !important";
+    }
+    const std::array<std::pair<std::string_view, std::string_view>, 1> properties{
+        {{"transform", value}}};
+    if (!app.setStylePropertiesOnElement(target, properties)) {
+      *error = "failed to apply transform style";
+      return false;
+    }
+    return true;
+  }
+  const RcString serialized =
+      serializeTransformForWriteback(target.getAttribute("transform"), parentFromElement);
+  app.applyMutation(serialized.empty() ? EditorCommand::RemoveAttributeCommand(target, "transform")
+                                       : EditorCommand::SetAttributeCommand(target, "transform",
+                                                                            serialized.str()));
   return true;
 }
 
@@ -405,10 +453,12 @@ bool OpTransform(MutateContext& ctx, const json& opObj, std::string* error) {
       *error = "transform target must be an unlocked graphics element";
       return false;
     }
+    svg::internal::RestoreUnanimatedTransform(target);
     const Transform2d nextParentFromElement = graphics->transform() * stepFromCurrent;
-    ctx.app.applyMutation(EditorCommand::SetTransformCommand(target, nextParentFromElement));
+    if (!QueueAuthoredTransform(ctx.app, target, nextParentFromElement, error)) {
+      return false;
+    }
   }
-  ctx.queuedNonStructural = true;
   return true;
 }
 
@@ -416,7 +466,6 @@ void AssignOptionalIdToSelected(EditorApp& app, const json& opObj) {
   if (opObj.contains("id") && opObj["id"].is_string() && app.selectedElement()) {
     app.applyMutation(EditorCommand::SetAttributeCommand(*app.selectedElement(), "id",
                                                          opObj["id"].get<std::string>()));
-    app.flushFrame();
   }
 }
 
@@ -445,7 +494,6 @@ bool OpUngroup(MutateContext& ctx, const json& opObj, std::string* error) {
     *error = "ungroupSelection refused for current target";
     return false;
   }
-  ctx.app.flushFrame();
   return true;
 }
 
@@ -466,7 +514,6 @@ bool OpReorder(MutateContext& ctx, const json& opObj, std::string* error) {
     *error = "reorder refused for current selection";
     return false;
   }
-  ctx.app.flushFrame();
   return true;
 }
 
@@ -554,45 +601,6 @@ const json* ValidateMutateOps(const json& arguments, std::string* error) {
   return &*opsIt;
 }
 
-void FinalizeMutateUndo(EditorApp& app, const std::string& label, const std::string& beforeSource,
-                        const std::string& afterSource, std::size_t beforeUndoCount) {
-  if (afterSource != beforeSource && app.undoTimeline().entryCount() == beforeUndoCount) {
-    if (const std::optional<UndoTextChange> change =
-            computeMinimalUndoTextChange(beforeSource, afterSource);
-        change.has_value()) {
-      UndoStep step;
-      step.origin = UndoOrigin::Canvas;
-      step.changes.push_back(*change);
-      app.undoTimeline().record(label, std::move(step));
-    }
-  }
-}
-
-std::string UndoSourceSnapshot(const EditorApp& app, const std::string& fallback) {
-  return app.document().hasSourceView() ? app.document().paneText() : fallback;
-}
-
-bool BeginMutateUndoGesture(EditorApp& app, const std::string& label) {
-  if (app.undoGestureId() != 0u || !app.document().hasSourceView()) {
-    return false;
-  }
-  app.beginUndoGesture(label);
-  return true;
-}
-
-void CompleteMutateUndo(EditorApp& app, bool openedGesture, bool queuedNonStructural,
-                        const std::string& label, const std::string& beforeUndoSource,
-                        std::size_t beforeUndoCount) {
-  if (!openedGesture && queuedNonStructural && app.undoTimeline().entryCount() == beforeUndoCount) {
-    app.recordDocumentSourceUndoOnNextFlush(label, app.document().document().svgElement(),
-                                            beforeUndoSource, false);
-  }
-  app.flushFrame();
-  if (openedGesture) {
-    app.endUndoGesture();
-  }
-}
-
 }  // namespace
 
 ToolCallResult EditorControlSession::mutateTool(const json& arguments) {
@@ -609,40 +617,33 @@ ToolCallResult EditorControlSession::mutateTool(const json& arguments) {
   if (ops == nullptr || !ReadOptionalString(arguments, "label", "MCP mutate", &label, &error)) {
     return MakeErrorResult(error);
   }
-
-  const std::string beforeSource = currentSourceText_;
-  const std::string beforeUndoSource = UndoSourceSnapshot(app_, beforeSource);
-  const std::uint64_t beforeRevision = sourceRevision_;
-  const std::string beforePath = currentSourcePath_;
-  const std::size_t beforeUndoCount = app_.undoTimeline().entryCount();
+  endLiveToolSession();
+  (void)app_.flushFrame();
 
   MutateContext ctx{
       .app = app_,
       .query = [this](std::string_view sel) { return querySelector(sel); },
   };
-  const bool openedGesture = BeginMutateUndoGesture(app_, label);
+  const bool wasDirty = app_.isDirty();
+  if (app_.undoGestureOpen()) {
+    return MakeErrorResult("another edit is still in progress");
+  }
+  app_.beginUndoGesture(label);
+  if (!app_.undoGestureOpen()) {
+    return MakeErrorResult("the document has no editable source");
+  }
   for (const json& opObj : *ops) {
     if (!DispatchMutateOp(ctx, opObj, &error)) {
-      currentSourceText_ = beforeSource;
-      sourceRevision_ = beforeRevision;
-      LoadOptions restoreOpts{
-          .canvasWidth = canvasWidth_,
-          .canvasHeight = canvasHeight_,
-          .devicePixelRatio = devicePixelRatio_,
-          .renderAfterLoad = false,
-      };
-      json ignoredInfo;
-      std::string ignoredErr;
-      (void)loadCurrentSourceText(restoreOpts, beforePath, false, &ignoredInfo, &ignoredErr);
+      cancelMutateBatch(wasDirty);
       return MakeErrorResult(error);
     }
+    // INVARIANT: No edits are queued when an op starts. Structural ops refuse to run otherwise, and
+    // selectors must see earlier ops.
+    (void)app_.flushFrame();
   }
-
-  CompleteMutateUndo(app_, openedGesture, ctx.queuedNonStructural, label, beforeUndoSource,
-                     beforeUndoCount);
+  app_.endUndoGesture();
+  (void)app_.flushFrame();
   syncSourceTextFromDocumentIfChanged();
-  FinalizeMutateUndo(app_, label, beforeUndoSource, UndoSourceSnapshot(app_, currentSourceText_),
-                     beforeUndoCount);
 
   ToolCallResult out;
   out.body = json{
@@ -653,6 +654,15 @@ ToolCallResult EditorControlSession::mutateTool(const json& arguments) {
       {"source", sourceStateJson()},
   };
   return out;
+}
+
+void EditorControlSession::cancelMutateBatch(bool wasDirty) {
+  app_.cancelUndoGesture();
+  (void)app_.flushFrame();
+  restoreSessionStateAfterReplacement();
+  if (!wasDirty) {
+    app_.markClean();
+  }
 }
 
 }  // namespace donner::editor::mcp

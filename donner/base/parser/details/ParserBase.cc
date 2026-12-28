@@ -34,17 +34,8 @@ void ParserBase::skipCommaWhitespace() {
 }
 
 bool ParserBase::isWhitespace(char ch) const {
-  // Whitespace is defined by multiple specs, but both match.
-  //
-  // - https://www.w3.org/TR/css-transforms-1/#svg-wsp
-  //   Either a U+000A LINE FEED, U+000D CARRIAGE RETURN, U+0009 CHARACTER TABULATION, or U+0020
-  //   SPACE.
-  //
-  // - https://www.w3.org/TR/xml/#NT-S
-  //   S (white space) consists of one or more space (#x20) characters, carriage returns, line
-  //   feeds, or tabs.
-  //   S ::= (#x20 | #x9 | #xD | #xA)+
-
+  // SPEC: CSS Transforms 1, section 7.2 (wsp) and XML 1.0, section 2.3 (S): form feed is not
+  // whitespace here, unlike in SVG path data.
   return ch == '\t' || ch == ' ' || ch == '\n' || ch == '\r';
 }
 

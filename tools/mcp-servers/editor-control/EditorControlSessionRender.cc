@@ -8,10 +8,15 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
+#include <filesystem>
+#include <fstream>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
+#include <system_error>
 #include <thread>
 #include <unordered_set>
 #include <utility>
@@ -31,8 +36,9 @@
 #include "donner/svg/internal/RenderingDiagnostics.h"
 #include "donner/svg/renderer/RendererImageIO.h"
 #include "donner/svg/renderer/RendererInterface.h"
+#include "donner/svg/resources/RasterImageDecoder.h"
 #include "nlohmann/json.hpp"
-#include "stb/stb_image.h"
+#include "tools/mcp-servers/editor-control/EditorControlReferenceRegion.h"
 #include "tools/mcp-servers/editor-control/EditorControlSessionInternal.h"
 
 namespace donner::editor::mcp {
@@ -271,7 +277,7 @@ ToolCallResult EditorControlSession::inspectorState(const json&) {
   if (!waitUntilIdle(&error)) {
     return MakeErrorResult(error);
   }
-  // The editor refreshes the sidebar only while the render worker is idle; mirror that.
+  // INVARIANT: The render worker must be idle here, because the snapshot reads the live document.
   inspector_.refreshSnapshot(app_);
   const std::optional<Box2d>& bounds = inspector_.inspectorBoundsForTesting();
   const std::optional<Transform2d>& parentFromEntity = inspector_.inspectorTransformForTesting();
@@ -395,7 +401,8 @@ bool EditorControlSession::drainPendingWritebacks() {
 }
 
 bool EditorControlSession::renderCurrentFrame(std::vector<CapturedRenderResult>* results,
-                                              std::string* error) {
+                                              std::string* error,
+                                              const EditorRasterViewport& rasterViewport) {
   results->clear();
   if (!ensureDocumentLoaded(error)) {
     return false;
@@ -404,10 +411,14 @@ bool EditorControlSession::renderCurrentFrame(std::vector<CapturedRenderResult>*
   const std::optional<SelectTool::ActiveDragPreview> activePreview =
       selectTool_->activeDragPreview();
   const Entity selectedEntity = SelectedGraphicsEntity(app_);
-  displayPresentation_.clearSettlingIfSelectionChanged(selectedEntity, activePreview.has_value());
+  const bool isDisplayed = rasterViewport.outputSizePx == Vector2i::Zero();
+  if (isDisplayed) {
+    displayPresentation_.clearSettlingIfSelectionChanged(selectedEntity, activePreview.has_value());
+  }
 
   RenderRequest request(renderer_, app_.document().document());
   request.captureCpuSnapshot = true;
+  request.rasterViewport = rasterViewport;
   request.version = nextRenderVersion_++;
   request.documentGeneration = app_.document().documentGeneration();
   request.selectedElements = app_.selectedElements();
@@ -441,20 +452,9 @@ bool EditorControlSession::renderCurrentFrame(std::vector<CapturedRenderResult>*
   const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(60);
   while (std::chrono::steady_clock::now() < deadline) {
     if (auto result = renderWorker_.pollResult(); result.has_value()) {
-      DisplayFrameSnapshot displayFrame = recordDisplayFrame(*result);
-      std::optional<svg::RendererBitmap> presentedBitmap = composeDisplayFrameBitmap(displayFrame);
-      results->push_back(CapturedRenderResult{
-          .renderResult = std::move(*result),
-          .displayFrame = std::move(displayFrame),
-          .presentedBitmap = std::move(presentedBitmap),
-      });
-      // A completed render can leave a deferred first-frame cache warmup queued on the
-      // worker. That warmup traverses the document from the worker thread, while the next
-      // tool call mutates the DOM from this thread through `EditorApp::flushFrame()`, which
-      // applies queued commands without taking document write access. The interactive shell
-      // absorbs the deferred work in its idle frame loop and gates every flush on
-      // `!isBusy()`; this session has no such loop, so a tool call must not return while
-      // speculative worker work is still walking the registry.
+      results->push_back(captureRenderResult(std::move(*result), isDisplayed));
+      // INVARIANT: Wait for the cache warmup that a completed render can leave on the worker. It
+      // reads the document, and the next tool call changes the document without write access.
       const auto warmupDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(60);
       while (renderWorker_.isBusy() && std::chrono::steady_clock::now() < warmupDeadline) {
         std::this_thread::sleep_for(std::chrono::milliseconds(1));
@@ -470,6 +470,27 @@ bool EditorControlSession::renderCurrentFrame(std::vector<CapturedRenderResult>*
 
   *error = "timed out waiting for async render result";
   return false;
+}
+
+EditorControlSession::CapturedRenderResult EditorControlSession::captureRenderResult(
+    RenderResult result, bool isDisplayed) {
+  if (!isDisplayed) {
+    // INVARIANT: The worker sends a tile's pixels once, so it must not count these tiles as
+    // received.
+    renderWorker_.discardUnpresentedResult(result);
+    return CapturedRenderResult{
+        .renderResult = std::move(result),
+        .displayFrame = currentDisplayFrame(),
+        .presentedBitmap = std::nullopt,
+    };
+  }
+  DisplayFrameSnapshot displayFrame = recordDisplayFrame(result);
+  std::optional<svg::RendererBitmap> presentedBitmap = composeDisplayFrameBitmap(displayFrame);
+  return CapturedRenderResult{
+      .renderResult = std::move(result),
+      .displayFrame = std::move(displayFrame),
+      .presentedBitmap = std::move(presentedBitmap),
+  };
 }
 
 std::optional<svg::RendererBitmap> EditorControlSession::composeDisplayFrameBitmap(
@@ -541,41 +562,74 @@ EditorControlSession::DisplayFrameSnapshot EditorControlSession::currentDisplayF
 
 namespace {
 
-struct DecodedRgbaImage {
-  int width = 0;
-  int height = 0;
-  std::vector<std::uint8_t> pixels;
-};
+/// Largest width or height of a rendered raster, in pixels.
+constexpr int kMaxRenderCanvasDimension = 8192;
 
-std::optional<DecodedRgbaImage> LoadRgbaPngFile(const std::string& path, std::string* error) {
-  int width = 0;
-  int height = 0;
-  int channels = 0;
-  unsigned char* data = stbi_load(path.c_str(), &width, &height, &channels, 4);
-  if (data == nullptr || width <= 0 || height <= 0) {
-    *error = "failed to decode reference PNG: " + path;
+/// Largest encoded reference file and largest decoded reference raster, in bytes. A render at the
+/// largest canvas size fits.
+constexpr std::size_t kMaxReferenceImageBytes =
+    std::size_t{kMaxRenderCanvasDimension} * std::size_t{kMaxRenderCanvasDimension} * 4u;
+
+/// Formats \ref kMaxReferenceImageBytes for an error message.
+std::string ReferenceLimitText() {
+  return std::to_string(kMaxReferenceImageBytes / (1024u * 1024u)) + " MiB";
+}
+
+std::optional<std::vector<std::uint8_t>> ReadReferenceFile(const std::string& path,
+                                                           std::string* error) {
+  std::error_code ec;
+  if (!std::filesystem::is_regular_file(path, ec)) {
+    *error = "reference PNG is not a readable file: " + path;
     return std::nullopt;
   }
-  DecodedRgbaImage image;
-  image.width = width;
-  image.height = height;
-  const std::size_t byteCount =
-      static_cast<std::size_t>(width) * static_cast<std::size_t>(height) * 4u;
-  image.pixels.assign(data, data + byteCount);
-  stbi_image_free(data);
+  const std::uintmax_t byteCount = std::filesystem::file_size(path, ec);
+  if (ec || byteCount > kMaxReferenceImageBytes) {
+    *error = "reference PNG file is larger than " + ReferenceLimitText() + ": " + path;
+    return std::nullopt;
+  }
+  std::vector<std::uint8_t> bytes(static_cast<std::size_t>(byteCount));
+  std::ifstream file(path, std::ios::binary);
+  if (!file.read(reinterpret_cast<char*>(bytes.data()),  // NOLINT, allow reinterpret_cast.
+                 static_cast<std::streamsize>(bytes.size()))) {
+    *error = "failed to read reference PNG: " + path;
+    return std::nullopt;
+  }
+  return bytes;
+}
+
+std::optional<svg::ImageResource> LoadReferenceImage(const std::string& path, std::string* error) {
+  const std::optional<std::vector<std::uint8_t>> bytes = ReadReferenceFile(path, error);
+  if (!bytes.has_value()) {
+    return std::nullopt;
+  }
+  const std::optional<svg::details::RasterImageInfo> info =
+      svg::details::InspectRasterImage(*bytes, kMaxReferenceImageBytes);
+  if (!info.has_value()) {
+    *error = "reference PNG is not a supported image or decodes to more than " +
+             ReferenceLimitText() + ": " + path;
+    return std::nullopt;
+  }
+  std::optional<svg::ImageResource> image =
+      svg::details::DecodeRasterImage(*bytes, *info, kMaxReferenceImageBytes);
+  if (!image.has_value()) {
+    *error = "failed to decode reference PNG: " + path;
+  }
   return image;
 }
 
-std::vector<std::uint8_t> PackTightRgba(const svg::RendererBitmap& bitmap) {
-  const std::size_t w = static_cast<std::size_t>(bitmap.dimensions.x);
-  const std::size_t h = static_cast<std::size_t>(bitmap.dimensions.y);
-  const std::size_t tightRow = w * 4u;
-  std::vector<std::uint8_t> packed(tightRow * h);
-  for (std::size_t y = 0; y < h; ++y) {
-    const auto* src = bitmap.pixels.data() + y * bitmap.rowBytes;
-    std::copy(src, src + tightRow, packed.data() + y * tightRow);
+/// Copies the \p rect window of an RGBA image whose rows are \p rowBytes apart into tight rows.
+std::vector<std::uint8_t> CropRgba(std::span<const std::uint8_t> pixels, std::size_t rowBytes,
+                                   const PixelRect& rect) {
+  const std::size_t tightRowBytes = static_cast<std::size_t>(rect.size.x) * 4u;
+  const std::size_t leftBytes = static_cast<std::size_t>(rect.origin.x) * 4u;
+  std::vector<std::uint8_t> cropped(tightRowBytes * static_cast<std::size_t>(rect.size.y));
+  for (int row = 0; row < rect.size.y; ++row) {
+    const std::span<const std::uint8_t> source = pixels.subspan(
+        static_cast<std::size_t>(rect.origin.y + row) * rowBytes + leftBytes, tightRowBytes);
+    std::ranges::copy(source, cropped.begin() + static_cast<std::ptrdiff_t>(
+                                                    static_cast<std::size_t>(row) * tightRowBytes));
   }
-  return packed;
+  return cropped;
 }
 
 std::string ElementSelectorLabel(const svg::SVGElement& element) {
@@ -610,22 +664,11 @@ struct TileScore {
 int ScoreSingleTile(const std::vector<std::uint8_t>& refPixels,
                     const std::vector<std::uint8_t>& actPixels, int imgWidth, int x0, int y0, int w,
                     int h, const pixelmatch::Options& options) {
-  const std::size_t tileBytes = static_cast<std::size_t>(w) * static_cast<std::size_t>(h) * 4u;
-  std::vector<std::uint8_t> refTile(tileBytes);
-  std::vector<std::uint8_t> actTile(tileBytes);
-  std::vector<std::uint8_t> diffTile(tileBytes, 0);
-  const std::size_t rowBytes = static_cast<std::size_t>(w) * 4u;
-  for (int row = 0; row < h; ++row) {
-    const std::size_t srcOffset =
-        (static_cast<std::size_t>(y0 + row) * static_cast<std::size_t>(imgWidth) +
-         static_cast<std::size_t>(x0)) *
-        4u;
-    const std::size_t dstOffset = static_cast<std::size_t>(row) * rowBytes;
-    std::copy(refPixels.data() + srcOffset, refPixels.data() + srcOffset + rowBytes,
-              refTile.data() + dstOffset);
-    std::copy(actPixels.data() + srcOffset, actPixels.data() + srcOffset + rowBytes,
-              actTile.data() + dstOffset);
-  }
+  const PixelRect tile{.origin = Vector2i(x0, y0), .size = Vector2i(w, h)};
+  const std::size_t rowBytes = static_cast<std::size_t>(imgWidth) * 4u;
+  const std::vector<std::uint8_t> refTile = CropRgba(refPixels, rowBytes, tile);
+  const std::vector<std::uint8_t> actTile = CropRgba(actPixels, rowBytes, tile);
+  std::vector<std::uint8_t> diffTile(refTile.size(), 0);
   return pixelmatch::pixelmatch(refTile, actTile, diffTile, w, h, static_cast<std::size_t>(w),
                                 options);
 }
@@ -653,100 +696,161 @@ std::vector<TileScore> ScoreTiles(const std::vector<std::uint8_t>& refPixels,
   return tiles;
 }
 
-json AttributeWorstTiles(svg::SVGDocument& document, const std::vector<TileScore>& tiles, int width,
-                         int height, int topTiles) {
-  const std::size_t limit =
-      std::min(tiles.size(), static_cast<std::size_t>(std::clamp(topTiles, 1, 32)));
-  const Box2d viewBox = DocumentViewBoxOr(document, Box2d::FromXYWH(0.0, 0.0, width, height));
-  const double docPerPxX = viewBox.width() / std::max(1, width);
-  const double docPerPxY = viewBox.height() / std::max(1, height);
-  const auto hitSnapshot = svg::DonnerController(document).captureHitTest();
-
-  json worstTiles = json::array();
-  for (std::size_t i = 0; i < limit; ++i) {
-    const TileScore& tile = tiles[i];
-    const Box2d tileDocBox = Box2d::FromXYWH(viewBox.topLeft.x + tile.x * docPerPxX,
-                                             viewBox.topLeft.y + tile.y * docPerPxY,
-                                             tile.w * docPerPxX, tile.h * docPerPxY);
-    std::vector<std::string> contributors;
-    std::unordered_set<std::string> seen;
-    if (hitSnapshot) {
-      hitSnapshot->visitTargetBounds([&](const svg::SVGElement& elem, const Box2d& elemBox) {
-        if (BoxesOverlap(tileDocBox, elemBox)) {
-          const std::string label = ElementSelectorLabel(elem);
-          if (seen.insert(label).second && contributors.size() < 8u) {
-            contributors.push_back(label);
-          }
-        }
-      });
-    }
-    worstTiles.push_back(json{
-        {"tx", tile.tx},
-        {"ty", tile.ty},
-        {"x", tile.x},
-        {"y", tile.y},
-        {"w", tile.w},
-        {"h", tile.h},
-        {"differing_pixels", tile.diffPixels},
-        {"diff_pixel_percent", tile.diffPercent},
-        {"contributors", std::move(contributors)},
-    });
-  }
-  return worstTiles;
-}
-
-json ComputePixelmatchTileComparison(svg::SVGDocument& document, const svg::RendererBitmap& actual,
-                                     const DecodedRgbaImage& reference, double threshold,
-                                     int tileSize, int topTiles, const std::string& diffPngPath,
-                                     bool allowFilesystemIo, std::string* error) {
-  const int width = actual.dimensions.x;
-  const int height = actual.dimensions.y;
-  if (width != reference.width || height != reference.height) {
-    *error = "reference PNG dimensions (" + std::to_string(reference.width) + "x" +
-             std::to_string(reference.height) + ") do not match rendered frame (" +
-             std::to_string(width) + "x" + std::to_string(height) + ")";
-    return json();
-  }
-  const std::vector<std::uint8_t> actualTight = PackTightRgba(actual);
-  std::vector<std::uint8_t> diffRgba(actualTight.size(), 0);
-  pixelmatch::Options options;
-  options.threshold = threshold;
-  options.includeAA = false;
-
-  const int totalDiff = pixelmatch::pixelmatch(reference.pixels, actualTight, diffRgba, width,
-                                               height, static_cast<std::size_t>(width), options);
-  if (totalDiff < 0) {
-    *error = "pixelmatch rejected image buffers";
-    return json();
-  }
-  if (!diffPngPath.empty() && allowFilesystemIo) {
-    (void)svg::RendererImageIO::writeRgbaPixelsToPngFile(diffPngPath.c_str(), diffRgba, width,
-                                                         height, static_cast<std::size_t>(width));
-  }
-  const std::vector<TileScore> tiles =
-      ScoreTiles(reference.pixels, actualTight, width, height, tileSize, options);
-  const double totalPixels = static_cast<double>(width) * static_cast<double>(height);
-  return json{
-      {"differing_pixels", totalDiff},
-      {"total_pixels", width * height},
-      {"diff_pixel_percent", 100.0 * static_cast<double>(totalDiff) / std::max(1.0, totalPixels)},
-      {"threshold", threshold},
-      {"worst_tiles", AttributeWorstTiles(document, tiles, width, height, topTiles)},
-  };
-}
-
 struct RenderToolOptions {
   int reqW = 0;
   int reqH = 0;
   std::string outputPngPath;
   std::string referencePngPath;
   std::string diffPngPath;
+  std::optional<Box2d> referenceRect;  ///< Document rectangle that the reference covers.
+  std::optional<Box2d> region;         ///< Document region to score.
   int tileSize = 64;
   int topTiles = 5;
   double threshold = 0.1;
   bool includeImage = false;
   std::vector<double> times;
 };
+
+/// Reference image for a comparison and the raster to render against it.
+struct ComparisonReference {
+  /// Decoded reference, or \c std::nullopt when the call compares nothing.
+  std::optional<svg::ImageResource> image;
+  /// Pixel grid of the reference, or a default viewport to render the document canvas.
+  EditorRasterViewport rasterViewport;
+};
+
+/// Where a rendered frame lies in document space, and which of its pixels to report.
+struct FrameGeometry {
+  Transform2d rasterFromDocument;     ///< Maps document space to pixels of the whole raster.
+  PixelRect pixels;                   ///< Reported pixels of the whole raster.
+  bool reportsDocumentRects = false;  ///< True if results include document-space rectangles.
+};
+
+json RectToJson(const Box2d& rect) {
+  return json{{"x", rect.topLeft.x},
+              {"y", rect.topLeft.y},
+              {"width", rect.width()},
+              {"height", rect.height()}};
+}
+
+json RectToJson(const PixelRect& rect) {
+  return json{
+      {"x", rect.origin.x}, {"y", rect.origin.y}, {"width", rect.size.x}, {"height", rect.size.y}};
+}
+
+/// Labels of the elements whose bounds overlap a tile.
+struct TileContributors {
+  std::vector<std::string> labels;
+  bool truncated = false;  ///< True if more elements overlap the tile than \ref labels holds.
+};
+
+TileContributors FindTileContributors(const svg::DonnerController::HitTestSnapshot* hitSnapshot,
+                                      const Box2d& tileDocumentRect) {
+  constexpr std::size_t kMaxContributors = 8;
+  TileContributors contributors;
+  if (hitSnapshot == nullptr) {
+    return contributors;
+  }
+  std::unordered_set<std::string> seen;
+  hitSnapshot->visitTargetBounds([&](const svg::SVGElement& element, const Box2d& elementBounds) {
+    if (!BoxesOverlap(tileDocumentRect, elementBounds)) {
+      return;
+    }
+    std::string label = ElementSelectorLabel(element);
+    if (!seen.insert(label).second) {
+      return;
+    }
+    if (contributors.labels.size() < kMaxContributors) {
+      contributors.labels.push_back(std::move(label));
+    } else {
+      contributors.truncated = true;
+    }
+  });
+  return contributors;
+}
+
+json AttributeWorstTiles(svg::SVGDocument& document, const std::vector<TileScore>& tiles,
+                         const FrameGeometry& geometry, int topTiles) {
+  const std::size_t limit =
+      std::min(tiles.size(), static_cast<std::size_t>(std::clamp(topTiles, 1, 32)));
+  const auto hitSnapshot = svg::DonnerController(document).captureHitTest();
+
+  json worstTiles = json::array();
+  for (std::size_t i = 0; i < limit; ++i) {
+    const TileScore& tile = tiles[i];
+    const PixelRect tilePixels{.origin = geometry.pixels.origin + Vector2i(tile.x, tile.y),
+                               .size = Vector2i(tile.w, tile.h)};
+    const Box2d tileDocumentRect = DocumentBoundsOfPixels(tilePixels, geometry.rasterFromDocument);
+    TileContributors contributors = FindTileContributors(hitSnapshot.get(), tileDocumentRect);
+    json tileJson{
+        {"tx", tile.tx},
+        {"ty", tile.ty},
+        {"x", tilePixels.origin.x},
+        {"y", tilePixels.origin.y},
+        {"w", tile.w},
+        {"h", tile.h},
+        {"differing_pixels", tile.diffPixels},
+        {"diff_pixel_percent", tile.diffPercent},
+        {"contributors", std::move(contributors.labels)},
+    };
+    if (geometry.reportsDocumentRects) {
+      tileJson["document_rect"] = RectToJson(tileDocumentRect);
+      tileJson["contributors_truncated"] = contributors.truncated;
+    }
+    worstTiles.push_back(std::move(tileJson));
+  }
+  return worstTiles;
+}
+
+json ComputePixelmatchTileComparison(svg::SVGDocument& document, const svg::RendererBitmap& actual,
+                                     const svg::ImageResource& reference,
+                                     const FrameGeometry& geometry, const RenderToolOptions& opts,
+                                     std::string* error) {
+  if (actual.dimensions != Vector2i(reference.width, reference.height)) {
+    *error = "reference PNG dimensions (" + std::to_string(reference.width) + "x" +
+             std::to_string(reference.height) + ") do not match rendered frame (" +
+             std::to_string(actual.dimensions.x) + "x" + std::to_string(actual.dimensions.y) + ")";
+    return json();
+  }
+  const int width = geometry.pixels.size.x;
+  const int height = geometry.pixels.size.y;
+  const std::vector<std::uint8_t> referencePixels =
+      CropRgba(reference.data, static_cast<std::size_t>(reference.width) * 4u, geometry.pixels);
+  const std::vector<std::uint8_t> actualPixels =
+      CropRgba(actual.pixels, BitmapRowBytes(actual), geometry.pixels);
+  std::vector<std::uint8_t> diffRgba(actualPixels.size(), 0);
+  pixelmatch::Options options;
+  options.threshold = opts.threshold;
+  options.includeAA = false;
+
+  const int totalDiff = pixelmatch::pixelmatch(referencePixels, actualPixels, diffRgba, width,
+                                               height, static_cast<std::size_t>(width), options);
+  if (totalDiff < 0) {
+    *error = "pixelmatch rejected image buffers";
+    return json();
+  }
+  if (!opts.diffPngPath.empty()) {
+    (void)svg::RendererImageIO::writeRgbaPixelsToPngFile(opts.diffPngPath.c_str(), diffRgba, width,
+                                                         height, static_cast<std::size_t>(width));
+  }
+  const std::vector<TileScore> tiles =
+      ScoreTiles(referencePixels, actualPixels, width, height, opts.tileSize, options);
+  const double totalPixels = static_cast<double>(width) * static_cast<double>(height);
+  json comparison{
+      {"differing_pixels", totalDiff},
+      {"total_pixels", width * height},
+      {"diff_pixel_percent", 100.0 * static_cast<double>(totalDiff) / std::max(1.0, totalPixels)},
+      {"threshold", opts.threshold},
+      {"worst_tiles", AttributeWorstTiles(document, tiles, geometry, opts.topTiles)},
+  };
+  if (geometry.reportsDocumentRects) {
+    comparison["region"] =
+        json{{"pixel_rect", RectToJson(geometry.pixels)},
+             {"document_rect",
+              RectToJson(DocumentBoundsOfPixels(geometry.pixels, geometry.rasterFromDocument))}};
+  }
+  return comparison;
+}
 
 bool IsValidNonNegativeTime(const json& entry, double* valueOut) {
   if (!entry.is_number()) {
@@ -806,8 +910,6 @@ bool ReadRenderPathOptions(const json& arguments, bool allowFilesystemIo, Render
   return true;
 }
 
-constexpr int kMaxRenderCanvasDimension = 8192;
-
 bool ValidateRenderNumericBounds(const RenderToolOptions& opts, std::string* error) {
   if (opts.reqW < 0 || opts.reqW > kMaxRenderCanvasDimension || opts.reqH < 0 ||
       opts.reqH > kMaxRenderCanvasDimension) {
@@ -832,11 +934,57 @@ bool ReadRenderNumericOptions(const json& arguments, RenderToolOptions* out, std
   return ValidateRenderNumericBounds(*out, error);
 }
 
+bool ReadOptionalDocumentRect(const json& arguments, std::string_view key,
+                              std::optional<Box2d>* out, std::string* error) {
+  const auto it = arguments.find(key);
+  if (it == arguments.end() || it->is_null()) {
+    return true;
+  }
+  std::vector<double> values;
+  for (const char* member : {"x", "y", "width", "height"}) {
+    if (it->is_object() && it->contains(member) && it->at(member).is_number()) {
+      values.push_back(it->at(member).get<double>());
+    }
+  }
+  if (values.size() != 4u || it->size() != 4u) {
+    *error = std::string(key) + " must be an object with only numeric x, y, width and height";
+    return false;
+  }
+  const Box2d rect = Box2d::FromXYWH(values[0], values[1], values[2], values[3]);
+  if (!IsUsableDocumentRect(rect)) {
+    *error = std::string(key) + " must be finite, non-empty and within 1e9 document units";
+    return false;
+  }
+  *out = rect;
+  return true;
+}
+
+/// Reads the arguments that place a comparison in document space. Call after the other options.
+bool ReadComparisonRectOptions(const json& arguments, RenderToolOptions* out, std::string* error) {
+  if (!ReadOptionalDocumentRect(arguments, "reference_rect", &out->referenceRect, error) ||
+      !ReadOptionalDocumentRect(arguments, "region", &out->region, error)) {
+    return false;
+  }
+  if (!out->referenceRect.has_value() && !out->region.has_value()) {
+    return true;
+  }
+  if (out->referencePngPath.empty() || out->times.size() != 1u) {
+    *error = "reference_rect and region need reference_png_path and a single timestamp";
+    return false;
+  }
+  if (out->referenceRect.has_value() && (out->reqW > 0 || out->reqH > 0)) {
+    *error = "reference_rect renders at the reference size; omit canvas_width and canvas_height";
+    return false;
+  }
+  return true;
+}
+
 bool ParseRenderToolOptions(const json& arguments, double currentTimeSeconds,
                             bool allowFilesystemIo, RenderToolOptions* out, std::string* error) {
   if (!ReadRenderNumericOptions(arguments, out, error) ||
       !ReadRenderPathOptions(arguments, allowFilesystemIo, out, error) ||
-      !ParseRenderTimes(arguments, currentTimeSeconds, &out->times, error)) {
+      !ParseRenderTimes(arguments, currentTimeSeconds, &out->times, error) ||
+      !ReadComparisonRectOptions(arguments, out, error)) {
     return false;
   }
   const bool defaultInclude =
@@ -844,11 +992,45 @@ bool ParseRenderToolOptions(const json& arguments, double currentTimeSeconds,
   return ReadOptionalBool(arguments, "include_image", defaultInclude, &out->includeImage, error);
 }
 
-bool FinalizeSingleRenderedFrame(svg::SVGDocument& document, const svg::RendererBitmap& bitmap,
-                                 const RenderToolOptions& opts,
-                                 const std::optional<DecodedRgbaImage>& referenceImage,
-                                 bool allowFilesystemIo, std::size_t frameIndex,
-                                 ToolCallResult* out, json* frameJson, std::string* error) {
+/// Locates a rendered frame of \p rasterSize in document space and picks the pixels to report.
+bool ResolveFrameGeometry(const svg::SVGDocument& document, const RenderToolOptions& opts,
+                          const EditorRasterViewport& rasterViewport, const Vector2i& rasterSize,
+                          FrameGeometry* out, std::string* error) {
+  out->rasterFromDocument = opts.referenceRect.has_value() ? rasterViewport.outputFromDocument
+                                                           : document.canvasFromDocumentTransform();
+  out->pixels = PixelRect{.origin = Vector2i::Zero(), .size = rasterSize};
+  out->reportsDocumentRects = opts.referenceRect.has_value() || opts.region.has_value();
+  if (!opts.region.has_value()) {
+    return true;
+  }
+  if (!IsScaleAndTranslation(out->rasterFromDocument)) {
+    *error = "region needs reference_rect when the root transform rotates or skews the document";
+    return false;
+  }
+  const std::optional<PixelRect> pixels =
+      PixelsCoveringRegion(*opts.region, out->rasterFromDocument, rasterSize);
+  if (!pixels.has_value()) {
+    *error = "region does not overlap the rendered raster";
+    return false;
+  }
+  out->pixels = *pixels;
+  return true;
+}
+
+svg::RendererBitmap CropBitmap(const svg::RendererBitmap& bitmap, const PixelRect& rect) {
+  return svg::RendererBitmap{
+      .dimensions = rect.size,
+      .pixels = CropRgba(bitmap.pixels, BitmapRowBytes(bitmap), rect),
+      .rowBytes = static_cast<std::size_t>(rect.size.x) * 4u,
+      .alphaType = bitmap.alphaType,
+  };
+}
+
+/// Writes and attaches the images that \p opts requests for \p bitmap.
+bool ReportFrameBitmap(const svg::RendererBitmap& bitmap, const RenderToolOptions& opts,
+                       std::size_t frameIndex, ToolCallResult* out, json* frameJson,
+                       std::string* error) {
+  (*frameJson)["bitmap"] = BitmapSummary(bitmap);
   if (!opts.outputPngPath.empty() && opts.times.size() == 1u) {
     const bool wrote = svg::RendererImageIO::writeRgbaPixelsToPngFile(
         opts.outputPngPath.c_str(), bitmap.pixels, bitmap.dimensions.x, bitmap.dimensions.y,
@@ -864,10 +1046,28 @@ bool FinalizeSingleRenderedFrame(svg::SVGDocument& document, const svg::Renderer
     (void)AttachBitmapImage(out, "render_" + std::to_string(frameIndex), bitmap, false, &imageMeta);
     (*frameJson)["image"] = std::move(imageMeta);
   }
-  if (referenceImage.has_value() && opts.times.size() == 1u) {
-    json comparison = ComputePixelmatchTileComparison(document, bitmap, *referenceImage,
-                                                      opts.threshold, opts.tileSize, opts.topTiles,
-                                                      opts.diffPngPath, allowFilesystemIo, error);
+  return true;
+}
+
+bool FinalizeSingleRenderedFrame(svg::SVGDocument& document, const svg::RendererBitmap& bitmap,
+                                 const RenderToolOptions& opts,
+                                 const ComparisonReference& reference, std::size_t frameIndex,
+                                 ToolCallResult* out, json* frameJson, std::string* error) {
+  FrameGeometry geometry;
+  if (!ResolveFrameGeometry(document, opts, reference.rasterViewport, bitmap.dimensions, &geometry,
+                            error)) {
+    return false;
+  }
+  const bool reported = opts.region.has_value()
+                            ? ReportFrameBitmap(CropBitmap(bitmap, geometry.pixels), opts,
+                                                frameIndex, out, frameJson, error)
+                            : ReportFrameBitmap(bitmap, opts, frameIndex, out, frameJson, error);
+  if (!reported) {
+    return false;
+  }
+  if (reference.image.has_value() && opts.times.size() == 1u) {
+    json comparison =
+        ComputePixelmatchTileComparison(document, bitmap, *reference.image, geometry, opts, error);
     if (!error->empty()) {
       return false;
     }
@@ -876,13 +1076,38 @@ bool FinalizeSingleRenderedFrame(svg::SVGDocument& document, const svg::Renderer
   return true;
 }
 
-bool LoadOptionalReferenceImage(const std::string& path, std::optional<DecodedRgbaImage>* out,
-                                std::string* error) {
-  if (path.empty()) {
+/// Loads the reference that \p opts names, if any, and the raster that \ref
+/// RenderToolOptions::referenceRect maps it to.
+bool LoadComparisonReference(const RenderToolOptions& opts, ComparisonReference* out,
+                             std::string* error) {
+  if (opts.referencePngPath.empty()) {
     return true;
   }
-  *out = LoadRgbaPngFile(path, error);
-  return out->has_value();
+  out->image = LoadReferenceImage(opts.referencePngPath, error);
+  if (!out->image.has_value()) {
+    return false;
+  }
+  if (!opts.referenceRect.has_value()) {
+    return true;
+  }
+  const Vector2i rasterSize(out->image->width, out->image->height);
+  if (rasterSize.x > kMaxRenderCanvasDimension || rasterSize.y > kMaxRenderCanvasDimension) {
+    *error = "reference PNG must be at most 8192 pixels wide and high to use reference_rect";
+    return false;
+  }
+  const std::optional<Transform2d> rasterFromDocument =
+      RasterFromDocumentRect(*opts.referenceRect, rasterSize);
+  if (!rasterFromDocument.has_value()) {
+    *error = "reference_rect gives a scale outside 1e-6 to 1e6 pixels per document unit";
+    return false;
+  }
+  out->rasterViewport = EditorRasterViewport{
+      .documentRect = *opts.referenceRect,
+      .outputSizePx = rasterSize,
+      .semanticCanvasSizePx = rasterSize,
+      .outputFromDocument = *rasterFromDocument,
+  };
+  return true;
 }
 
 void ApplyOptionalCanvasSize(svg::SVGDocument& document, int reqW, int reqH, int* canvasWidth,
@@ -903,11 +1128,11 @@ ToolCallResult EditorControlSession::renderTool(const json& arguments) {
   }
   (void)drainPendingWritebacks();
   RenderToolOptions opts;
-  std::optional<DecodedRgbaImage> referenceImage;
+  ComparisonReference reference;
   if (!waitUntilIdle(&error) ||
       !ParseRenderToolOptions(arguments, currentTimeSeconds_, options_.allowFilesystemIo, &opts,
                               &error) ||
-      !LoadOptionalReferenceImage(opts.referencePngPath, &referenceImage, &error)) {
+      !LoadComparisonReference(opts, &reference, &error)) {
     return MakeErrorResult(error);
   }
   ApplyOptionalCanvasSize(app_.document().document(), opts.reqW, opts.reqH, &canvasWidth_,
@@ -920,13 +1145,14 @@ ToolCallResult EditorControlSession::renderTool(const json& arguments) {
     (void)app_.document().setAnimationTime(t);
     currentTimeSeconds_ = t;
     std::vector<CapturedRenderResult> renderResults;
-    if (!renderCurrentFrame(&renderResults, &error) || renderResults.empty()) {
+    if (!renderCurrentFrame(&renderResults, &error, reference.rasterViewport) ||
+        renderResults.empty()) {
       return MakeErrorResult(error.empty() ? "render produced an empty frame" : error);
     }
     const svg::RendererBitmap& bitmap = renderResults.back().renderResult.bitmap;
-    json frameJson{{"time_seconds", t}, {"bitmap", BitmapSummary(bitmap)}};
-    if (!FinalizeSingleRenderedFrame(app_.document().document(), bitmap, opts, referenceImage,
-                                     options_.allowFilesystemIo, i, &out, &frameJson, &error)) {
+    json frameJson{{"time_seconds", t}};
+    if (!FinalizeSingleRenderedFrame(app_.document().document(), bitmap, opts, reference, i, &out,
+                                     &frameJson, &error)) {
       return MakeErrorResult(error);
     }
     framesJson.push_back(std::move(frameJson));

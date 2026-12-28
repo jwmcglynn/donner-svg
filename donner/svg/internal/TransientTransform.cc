@@ -10,6 +10,7 @@
 #include "donner/svg/components/style/ComputedStyleComponent.h"
 #include "donner/svg/components/style/StyleComponent.h"
 #include "donner/svg/components/style/StyleSystem.h"
+#include "donner/svg/renderer/AnimationPresentation.h"
 #include "donner/svg/renderer/ExternalUseStyleRetention.h"
 #include "donner/svg/renderer/RenderingContext.h"
 
@@ -37,6 +38,12 @@ void ClearTransientElementTransform(const SVGElement& element) {
     }
     components::LayoutSystem().invalidate(handle);
     access.bumpMutationRevision();
+  });
+}
+
+void RestoreUnanimatedTransform(const SVGElement& element) {
+  element.withWriteAccess([](DocumentWriteAccess&, EntityHandle handle) {
+    components::RestoreAnimationPresentationForMutation(*handle.registry(), handle.entity());
   });
 }
 

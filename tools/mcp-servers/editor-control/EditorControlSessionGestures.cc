@@ -530,6 +530,7 @@ bool EditorControlSession::applyHistoryAction(bool undo) {
     return false;
   }
   (void)app_.flushFrame();
+  restoreSessionStateAfterReplacement();
   (void)drainPendingWritebacks();
   syncSourceTextFromDocumentIfChanged();
   return true;

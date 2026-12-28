@@ -19,6 +19,7 @@
 #include "donner/svg/SVGDocumentHandle.h"
 #include "donner/svg/components/IdComponent.h"
 #include "donner/svg/components/NodeLifetimeComponent.h"
+#include "donner/svg/core/SvgViewSpec.h"
 
 namespace donner::svg {
 
@@ -135,6 +136,10 @@ public:
   /// ID of the \ref xml_view element whose attributes replace those of the root `<svg>`, or empty
   /// for the document's own view. Configure via \ref SVGDocument::setCurrentView.
   RcString currentViewId;
+
+  /// Parsed `#svgView(...)` overrides for the root `<svg>`, taking precedence over
+  /// \ref currentViewId when set.
+  std::optional<SvgViewSpec> currentViewSpec;
 
   /// Maximum direct content chunks projected by later incremental source edits.
   std::size_t maximumContentProjectionChunks = 4096;

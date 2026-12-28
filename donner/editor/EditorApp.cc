@@ -3434,6 +3434,39 @@ void EditorApp::endUndoGesture() {
   }
 }
 
+void EditorApp::cancelUndoGesture() {
+  if (!undoGesture_.has_value()) {
+    return;
+  }
+  PendingDocumentSourceUndo before = std::move(*undoGesture_);
+  undoGesture_.reset();
+  document_.queue().clear();
+  pendingDocumentSourceUndo_.reset();
+  pendingSelectionAfterFlush_.reset();
+  pendingReplacementSelectionAfterFlush_.reset();
+
+  const std::string pane = document_.paneText();
+  std::vector<UndoTextChange> applied = std::exchange(unrecordedCanvasChanges_, {});
+  if (!RevertsToExpectedPane(applied, pane, before.beforePane)) {
+    applied.clear();
+    if (std::optional<UndoTextChange> change =
+            computeMinimalUndoTextChange(before.beforePane, pane)) {
+      applied.push_back(std::move(*change));
+    }
+  }
+  if (applied.empty()) {
+    pendingSelectionRestoreOffsets_ = std::move(before.selectionBefore);
+    restorePendingSelectionTargets();
+    return;
+  }
+  const UndoStep step{
+      .changes = std::move(applied),
+      .selectionBefore = std::move(before.selectionBefore),
+      .restoreSelection = true,
+  };
+  applyMutation(EditorCommand::ApplyUndoStepCommand(step.reversed()));
+}
+
 void EditorApp::refreshFirstSelectionCache() {
   if (selection_.empty()) {
     cachedFirstSelection_.reset();

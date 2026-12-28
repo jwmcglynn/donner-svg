@@ -58,6 +58,9 @@ struct AnimationValueContext {
   /// properties whose parsers reject nonzero unitless lengths (such as `mask-size` and
   /// `mask-position`).
   bool emitPxForMixedLengths = false;
+  /// Preserve top-level comma layer separators and require matching per-layer structure for CSS
+  /// comma-separated layer lists (such as `mask-size` and `mask-position`).
+  bool preserveCommaLayers = false;
   bool lengthValuesAreOffsets = false;  ///< Sample operands are displacements, not positions.
   double unitlessScale = 1;             ///< User units represented by one unitless coordinate.
   double unitlessOrigin = 0;            ///< Origin added only to unitless positions.

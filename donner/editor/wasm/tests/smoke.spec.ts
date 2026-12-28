@@ -65,7 +65,7 @@ import {
   holdCanvasCompletionForTest,
   readCanvasActivity,
 } from "./surface-frame-probe";
-import { kStallGuardMs, scaledMs } from "./test-timing";
+import { kStallGuardMs, scaledMs, stallGuardFor } from "./test-timing";
 
 installBrowserStallDiagnostics(test);
 installFailureCanvasEvidence(test);
@@ -1277,7 +1277,8 @@ test("Firefox hands a blocked thumbnail renderer to a foreground sample load", a
   const fatalMessages = await openEditor(page, {
     postInitializationDwellMs: 0,
     sampleThumbnailRendererCreationRequest: 2,
-    sampleThumbnailRendererCreationDelayMs: 5000,
+    // The click's render request ends the hold. This limit only bounds a handoff that never comes.
+    sampleThumbnailRendererCreationDelayMs: 15_000,
   });
   const canvas = page.locator("canvas#canvas");
   const bounds = await canvas.boundingBox();
@@ -1307,6 +1308,10 @@ test("Firefox hands a blocked thumbnail renderer to a foreground sample load", a
   const completedBefore = await page.evaluate(
     () => window.__donnerWorkerStats?.completedResults ?? 0,
   );
+  expect(
+    await page.evaluate(() => window.__donnerSampleThumbnailStats?.foregroundHandoffWaits),
+    "no foreground request may end the hold before the click",
+  ).toBe(0);
   await page.mouse.click(bounds.x + bounds.width * 0.24, bounds.y + 282);
   await expect(canvas).toHaveAttribute("data-active-sample-id", "donner-splash", {
     timeout: scaledMs(1000),
@@ -4767,21 +4772,24 @@ function createAnimationCadenceReader(page: Page, samples: unknown[]) {
   };
 }
 
-// Deliberate fault injection: how long the app thread's event loop is held while a test dispatches
-// input. Pointer events reach that thread through its proxied event queue, so they wait behind the
-// hold; the hold must outlast the dispatch, which the helper checks rather than assumes.
-const kAppThreadInputHoldMs = 3000;
-
 // Busy-hold the app thread's event loop while `dispatch` sends input from the page, so every event
 // is still undelivered when the hold ends and the app must apply them in the order they were sent.
+// Pointer events reach that thread through its proxied event queue, so they wait behind the hold.
+// Dispatch can take seconds on a busy host, so the hold ends when it is done, not after a time.
 async function dispatchWhileAppThreadHeld(
   page: Page,
   owner: Worker,
   dispatch: () => Promise<void>,
 ) {
+  type AppModule = { HEAPU8: Uint8Array; _malloc(bytes: number): number };
   const channel = `donner-app-thread-hold-${Date.now()}`;
-  await page.evaluate((name) => {
-    const scope = window as typeof window & { __donnerAppThreadHoldStarted?: Promise<void> };
+  // A held thread receives no messages, so the page ends the hold through a word of the memory
+  // that both share. The word is not freed, because the app quits or fails after the hold.
+  const releaseAddress = await page.evaluate((name) => {
+    const scope = window as typeof window & {
+      Module: AppModule;
+      __donnerAppThreadHoldStarted?: Promise<void>;
+    };
     scope.__donnerAppThreadHoldStarted = new Promise<void>((resolve) => {
       const listener = new BroadcastChannel(name);
       listener.onmessage = () => {
@@ -4789,15 +4797,27 @@ async function dispatchWhileAppThreadHeld(
         resolve();
       };
     });
+    const address = scope.Module._malloc(Int32Array.BYTES_PER_ELEMENT);
+    if (!address) throw new Error("no memory for the app-thread hold");
+    Atomics.store(new Int32Array(scope.Module.HEAPU8.buffer, address, 1), 0, 0);
+    return address;
   }, channel);
-  const hold = owner.evaluate(({ name, holdMs }) => {
+  // Resolves to whether the page released the hold before the stall guard ended it.
+  const hold = owner.evaluate(({ name, address, limitMs }) => {
+    const { Module } = globalThis as typeof globalThis & { Module: AppModule };
+    const released = new Int32Array(Module.HEAPU8.buffer, address, 1);
     const notifier = new BroadcastChannel(name);
-    const startedEpochMs = Date.now();
+    const deadline = performance.now() + limitMs;
     notifier.postMessage("held");
-    while (Date.now() - startedEpochMs < holdMs) continue;
+    while (Atomics.load(released, 0) === 0 && performance.now() < deadline) continue;
     notifier.close();
-    return Date.now();
-  }, { name: channel, holdMs: kAppThreadInputHoldMs });
+    return Atomics.load(released, 0) !== 0;
+  }, { name: channel, address: releaseAddress, limitMs: stallGuardFor(test.info().timeout) });
+  const release = () =>
+    page.evaluate((address) => {
+      const { Module } = window as typeof window & { Module: AppModule };
+      Atomics.store(new Int32Array(Module.HEAPU8.buffer, address, 1), 0, 1);
+    }, releaseAddress);
   try {
     // A hold that fails or ends before the page sees it start must fail here, not hang.
     const holdEnded = hold.then(() => {
@@ -4812,11 +4832,10 @@ async function dispatchWhileAppThreadHeld(
       holdEnded,
     ]);
     await dispatch();
-    const dispatchedEpochMs = await page.evaluate(() => Date.now());
-    const releasedEpochMs = await hold;
-    expect(dispatchedEpochMs, "input dispatch finishes while the app thread is held")
-      .toBeLessThan(releasedEpochMs);
+    await release();
+    expect(await hold, "input dispatch finishes while the app thread is held").toBe(true);
   } finally {
+    await release().catch(() => undefined);
     await hold.catch(() => undefined);
   }
 }

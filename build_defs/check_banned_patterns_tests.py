@@ -56,6 +56,24 @@ def _write_gpu_readback_allowlist_files(root: Path) -> None:
         path.write_text(existing + calls, encoding="utf-8")
 
 
+def _write_comment_policy_files(root: Path) -> None:
+    """Create each classified path, and each TODO allowlisted file with its capped site count."""
+    for relative_path in check_banned_patterns._CLASSIFIED_COMMENT_PATHS:
+        (root / relative_path).mkdir(parents=True, exist_ok=True)
+    for relative_path, cap in check_banned_patterns._UNLINKED_TODO_ALLOWLIST.items():
+        path = root / relative_path
+        path.parent.mkdir(parents=True, exist_ok=True)
+        # Preserve the sites of a file that another allowlist also names.
+        existing = path.read_text(encoding="utf-8") if path.exists() else ""
+        path.write_text(existing + "// TODO: Later.\n\n" * cap, encoding="utf-8")
+
+
+def _write_allowlist_files(root: Path) -> None:
+    _write_xml_scan_allowlist_files(root)
+    _write_gpu_readback_allowlist_files(root)
+    _write_comment_policy_files(root)
+
+
 class CheckBannedPatternsTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -216,7 +234,8 @@ class CheckBannedPatternsTests(unittest.TestCase):
             "donner/css/parser/details/Tokenizer.cc",
         ):
             with self.subTest(path=path):
-                self.assertEqual([], self._descriptions_at_path(scan, path))
+                # The path can have a cap of another rule, which this source does not fill.
+                self.assertNotIn(self._XML_SCAN, self._descriptions_at_path(scan, path))
 
     def test_markup_scan_allowlist_caps_preexisting_sites(self):
         path = "donner/editor/SidebarPresenter.cc"
@@ -253,8 +272,7 @@ class CheckBannedPatternsTests(unittest.TestCase):
     def _run_checker_requiring_allowlisted_files(self, missing: str | None):
         with tempfile.TemporaryDirectory() as temp_dir:
             root = Path(temp_dir)
-            _write_xml_scan_allowlist_files(root)
-            _write_gpu_readback_allowlist_files(root)
+            _write_allowlist_files(root)
             if missing:
                 (root / missing).unlink()
             return subprocess.run(
@@ -453,8 +471,7 @@ class CheckBannedPatternsTests(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as temp_dir:
             root = Path(temp_dir)
-            _write_xml_scan_allowlist_files(root)
-            _write_gpu_readback_allowlist_files(root)
+            _write_allowlist_files(root)
             (root / missing).unlink()
             allowlist_only = subprocess.run(
                 [sys.executable, str(_CHECKER_PATH), "--allowlist-only"],
@@ -1056,7 +1073,8 @@ const char* text = "it's quoted";
             try:
                 os.chdir(repo)
                 baseline, renamed_id = check_banned_patterns._complexity_baseline(
-                    baseline_commit, Path("donner/base/OldWorker.cc"), renames
+                    check_banned_patterns._Baseline(baseline_commit, renames),
+                    Path("donner/base/OldWorker.cc"),
                 )
             finally:
                 os.chdir(old_cwd)
@@ -1242,6 +1260,9 @@ const char* text = "it's quoted";
         python_growth: bool = False,
         missing_allowlisted_file: str | None = None,
         lint_args: tuple[str, ...] = (),
+        baseline_comment: str = "",
+        added_comment: str = "",
+        changed_cpp: bool = False,
     ) -> subprocess.CompletedProcess[str]:
         with tempfile.TemporaryDirectory() as temp_dir:
             repo = Path(temp_dir)
@@ -1271,7 +1292,7 @@ const char* text = "it's quoted";
                     for index in range(decision_points)
                 )
                 (repo / "donner" / "base" / "Example.cc").write_text(
-                    "void Example::run(int value) {\n" + branches + "\n}\n",
+                    baseline_comment + "void Example::run(int value) {\n" + branches + "\n}\n",
                     encoding="utf-8",
                 )
                 # Exercise the real Python consumer of the same baseline too.
@@ -1293,8 +1314,7 @@ const char* text = "it's quoted";
             subprocess.run(
                 ["git", "config", "user.name", "Lint Test"], cwd=repo, check=True
             )
-            _write_xml_scan_allowlist_files(repo)
-            _write_gpu_readback_allowlist_files(repo)
+            _write_allowlist_files(repo)
             if missing_allowlisted_file:
                 (repo / missing_allowlisted_file).unlink()
             write_source(10)
@@ -1302,6 +1322,9 @@ const char* text = "it's quoted";
             subprocess.run(
                 ["git", "commit", "-m", "baseline"], cwd=repo, check=True, capture_output=True
             )
+            baseline_commit = subprocess.check_output(
+                ["git", "rev-parse", "HEAD"], cwd=repo, text=True
+            ).strip()
             if provide_origin_main:
                 subprocess.run(
                     ["git", "update-ref", "refs/remotes/origin/main", "HEAD"],
@@ -1345,6 +1368,11 @@ const char* text = "it's quoted";
                     cwd=repo, check=True,
                 )
             write_source(current_decision_points)
+            if added_comment:
+                with (repo / "donner" / "base" / "Example.cc").open("a") as source:
+                    source.write(added_comment + "void Example::added() {}\n")
+            if changed_cpp:
+                lint_args = ("--changed-cpp", baseline_commit, "donner/base/Example.cc")
             if diverged_target:
                 with (repo / "donner" / "base" / "Example.cc").open("a") as source:
                     source.write("void Example::unrelated() {}\n")
@@ -1425,6 +1453,25 @@ const char* text = "it's quoted";
         self.assertNotEqual(0, completed.returncode)
         self.assertIn("cannot resolve complexity baseline", completed.stderr)
 
+    def test_lint_rejects_only_new_unprefixed_comments(self):
+        cases = {
+            "existing and prefixed": ("// INVARIANT: Runs last, or the caller reads a stale value.\n", None),
+            "new": ("// Runs last.\n", "Example.cc:13: new or edited comment without a SPEC:"),
+        }
+        for changed_cpp in (False, True):
+            for name, (added_comment, error) in cases.items():
+                with self.subTest(name=name, changed_cpp=changed_cpp):
+                    completed = self._run_lint_in_git_repo(
+                        # One branch less makes the file part of the diff.
+                        current_decision_points=9, provide_origin_main=not changed_cpp,
+                        baseline_comment="// Existing.\n", added_comment=added_comment,
+                        changed_cpp=changed_cpp,
+                    )
+                    output = completed.stdout + completed.stderr
+                    self.assertEqual(1 if error else 0, completed.returncode, output)
+                    self.assertEqual(1 if error else 0, output.count("new or edited comment"))
+                    self.assertIn(error or "OK: 1 file(s) checked", output)
+
 
 class CommentPlanningReferencesTest(unittest.TestCase):
     def _check_temp(self, suffix: str, content: str):
@@ -1458,6 +1505,479 @@ class CommentPlanningReferencesTest(unittest.TestCase):
             "int ok() { return 0; }\n",
         )
         self.assertEqual(errors, [])
+
+
+class CommentPolicyTests(unittest.TestCase):
+    _NEW = "new or edited comment without a SPEC:/INVARIANT:/WORKAROUND:/ADR: prefix"
+    _CLASSIFIED = "unclassified comment in a path that allows none"
+    _TODO = "TODO/FIXME/HACK without an issue link and a removal condition"
+    _WORKAROUND = (
+        "`WORKAROUND:` without a link (#1234, a URL or a test name) and a `remove` condition"
+    )
+    _ADR_SHAPE = "`ADR:` is not a one-line `ADR: docs/design_docs/NNNN-name.md` pointer"
+    _ADR_PATH = "docs/design_docs/0025-2-editor_ux.md"
+
+    def _errors(
+        self, source: str, baseline: str | None = None, path: str = "donner/base/Example.cc"
+    ) -> list[tuple[int, str]]:
+        """Return the (line, description) of each error, in a tree that has one design doc."""
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            for relative_path, text in ((self._ADR_PATH, ""), (path, source)):
+                (root / relative_path).parent.mkdir(parents=True, exist_ok=True)
+                (root / relative_path).write_text(text, encoding="utf-8")
+            with mock.patch.object(check_banned_patterns.Path, "cwd", return_value=root):
+                errors = check_banned_patterns.check_file(root / path, comment_baseline=baseline)
+        return [(line, description) for line, description, _ in errors]
+
+    def _assert_each(self, expected: list[tuple[int, str]], sources, baseline: str | None = ""):
+        for source in sources:
+            with self.subTest(source=source):
+                self.assertEqual(expected, self._errors(source, baseline))
+
+    def test_new_comments_need_a_prefix(self):
+        self._assert_each([(1, self._NEW)], (
+            "// Adds one.\nint x;\n",
+            "int x;  // Adds one.\n",
+            "/* Adds one. */\nint x;\n",
+            "int x; /* Adds one. */\n",
+            "//// Adds one.\nint x;\n",
+            "/*** Adds one. */\nint x;\n",
+            "// spec: Lowercase.\nint x;\n",
+            "// INVARIANT without a colon.\nint x;\n",
+            "// See INVARIANT: not at the start.\nint x;\n",
+            # Prose where a scope closer or a file header would be exempt.
+            "}  // This releases the lock.\n",
+            "#endif  // The other branch waits.\n",
+            "int x;  // namespace donner\n",
+            "int x;  // Copyright 2026\n",
+        ))
+        self._assert_each([(2, self._NEW)], (
+            "/*\n * Adds one.\n */\nint x;\n",
+            "int x;\n// Generated by hand.\nint y;\n",
+            "#include <array>\n// Do not edit this constant.\nint x;\n",
+        ))
+
+    def test_remediation_names_the_prefixes_and_the_fix(self):
+        path = Path(tempfile.mkdtemp()) / "Example.cc"
+        path.write_text("// Adds one.\n", encoding="utf-8")
+        [(_, _, remediation)] = check_banned_patterns.check_file(path, comment_baseline="")
+        for text in ("Delete", "`SPEC:`", "`INVARIANT:`", "`WORKAROUND:`", "`ADR:`", "AGENTS.md"):
+            self.assertIn(text, remediation)
+
+    def test_only_the_start_of_a_block_needs_a_prefix(self):
+        self._assert_each([], (
+            "// INVARIANT: Stays sorted.\n//\n// The lookup is a binary search.\nint x;\n",
+            "int x;  // INVARIANT: Stays sorted, or\n        // the lookup misses.\nint y;\n",
+            "/* SPEC: CSS Cascade 5, section 6.1:\n * the last wins. */\nint x;\n",
+            "//\n// SPEC: XML 1.0, section 2.2: excludes NUL.\nint x;\n",
+        ))
+        self._assert_each([(3, self._NEW)], (
+            "// INVARIANT: Stays sorted.\n\n// Another block.\nint x;\n",
+        ))
+        # Not aligned with the trailing comment, so it describes the next line.
+        self._assert_each([(2, self._NEW)], (
+            "int x;  // INVARIANT: Stays sorted.\n// Another block.\nint y;\n",
+            "/* INVARIANT: Stays sorted. */\n// Another block.\nint y;\n",
+            "/// Documented.\n// Another block.\nint y;\n",
+        ))
+
+    def test_exempt_comments_need_no_prefix(self):
+        self._assert_each([], (
+            "/// Adds one.\nint x;  ///< One.\nint y;  //!< Two.\n",
+            "//! Adds one.\nint x;\n",
+            "/** Adds one. */\nint x;\n/*! Adds two. */\nint y;\n",
+            "#pragma once\n/// @file\n\n// Copyright 2026 Example.\n// All rights.\nint x;\n",
+            "// SPDX-License-Identifier: ISC\n#include <array>\n",
+            "#pragma once\n// Generated by tools/generate.py; do not edit.\nint x;\n",
+            "/* implicit */ Foo(int x);\n",
+            "void F(int /*unused*/, int /*other*/);\n",
+            "auto x = F(/*count=*/3, /*name=*/\n           value);\n",
+            "}  // namespace donner::svg\n",
+            "}  // namespace\n}  // anonymous namespace\n",
+            "}  // extern \"C\"\n};  // class Example\n",
+            "#else  // !__APPLE__\n#endif  // DONNER_TEXT_ENABLED\n",
+            "#endif  // defined(__APPLE__) || defined(__linux__)\n#endif  /* A_B */\n",
+            'const char* x = "// Not a comment.";\nconst char* y = R"(/* Nor this. */)";\n',
+        ))
+
+    def test_empty_comments_are_exempt_but_do_not_hide_text(self):
+        self._assert_each([], (
+            "std::array x = {\n    1,  //\n    2,  //  \n};\n",
+            "//\nint x;\n",
+            "//\n//\nint x;\n",
+            "/* */\nint x;\n",
+            "int x;  //\n        // INVARIANT: Stays sorted.\nint y;\n",
+        ))
+        self._assert_each([(2, self._NEW)], (
+            "int x;  //\n// Adds one.\nint y;\n",
+            "int x;  //\n        // Adds one.\nint y;\n",
+            "int x;  //\nint y;  // Adds one.\n",
+            "//\n// Adds one.\nint x;\n",
+        ))
+        self._assert_each([(1, self._NEW)], ("// Adds one.\n//\nint x;\n",))
+        self._assert_each(
+            [(2, self._TODO)], ("int x;  //\n        // TODO: Later.\n",), baseline=None
+        )
+
+    def test_tool_directives_need_no_prefix(self):
+        self._assert_each([], (
+            "int x;  // NOLINT\n",
+            "int x;  // NOLINT: Intentional cast\n",
+            "int x;  // NOLINT, create a copy\n",
+            "int x;  // NOLINT(runtime/int)\n",
+            "int x;  // NOLINT(runtime/int): The value is\n        // checked above.\n",
+            "// NOLINTNEXTLINE\nint x;\n",
+            "// NOLINTNEXTLINE(runtime/int): Checked above.\nint x;\n",
+            "// NOLINTBEGIN(runtime/int)\nint x;\n// NOLINTEND(runtime/int)\n",
+            "int x;  // NOLINT(banned_patterns: test-only helper)\n",
+            "// clang-format off\nint  x;\n// clang-format on\n",
+            "// clang-format off: this body is JavaScript,\n// not C++.\nint  x;\n",
+            "#include <array>  // IWYU pragma: keep, for Example\n",
+            '#include "A.h"  // IWYU pragma: export\n',
+            "int x;  // LCOV_EXCL_LINE\n// LCOV_EXCL_START: Compile-time only\n// LCOV_EXCL_STOP\n",
+            "// INVARIANT: Checked above.\n// NOLINTNEXTLINE(runtime/int)\nint x;\n",
+        ))
+
+    def test_a_directive_does_not_exempt_the_comment_beside_it(self):
+        self._assert_each([(1, self._NEW)], (
+            "// Checked above.\n// NOLINTNEXTLINE(runtime/int)\nint x;\n",
+            "// NOLINTED values.\nint x;\n",
+        ))
+        self._assert_each([(2, self._NEW)], (
+            "// clang-format on\n// Checked above.\nint x;\n",
+            "// LCOV_EXCL_STOP\n// Checked above.\nint x;\n",
+        ))
+        # Nor does adding a directive edit the comment above it.
+        self._assert_each(
+            [], ("// Checked above.\n// NOLINTNEXTLINE(runtime/int)\nint x;\n",),
+            baseline="// Checked above.\nint x;\n",
+        )
+
+    def test_banned_patterns_marker_suppresses_comment_rules(self):
+        for comment in ("// Adds one.", "// TODO: Later.", "// WORKAROUND: Slow.", "// ADR: None."):
+            source = f"{comment}\nint x;  // NOLINT(banned_patterns: example)\n"
+            with self.subTest(comment=comment):
+                self.assertEqual([], self._errors(source, ""))
+                self.assertNotEqual([], self._errors(f"{comment}\nint x;  // NOLINT\n", ""))
+
+    def test_malformed_prefixes_fail_every_scan(self):
+        cases = {
+            "// SPEC:\nint x;\n": "`SPEC:` comment without a body",
+            "// INVARIANT:\n//\nint x;\n": "`INVARIANT:` comment without a body",
+            "// WORKAROUND:\nint x;\n": "`WORKAROUND:` comment without a body",
+            "// WORKAROUND: The driver leaks.\nint x;\n": self._WORKAROUND,
+            "// WORKAROUND: The driver leaks, see #575.\nint x;\n": self._WORKAROUND,
+            "// WORKAROUND: Remove when the driver is fixed.\nint x;\n": self._WORKAROUND,
+            "// ADR:\nint x;\n": self._ADR_SHAPE,
+            "// ADR: Tiles are 256 pixels.\nint x;\n": self._ADR_SHAPE,
+        }
+        for source, description in cases.items():
+            for baseline in (None, "", source):
+                with self.subTest(source=source, baseline=baseline):
+                    self.assertEqual([(1, description)], self._errors(source, baseline))
+
+    def test_workaround_links_and_removal_conditions(self):
+        for link in ("issue #575", "(#575)", "example/repo#575", "https://example.com/575",
+                     "GeodeDevice_tests.cc", "//donner/base:base_tests",
+                     "GeodeDeviceTests.ReusesTiles", "test GeodeDevice.ReusesTiles"):
+            for condition in ("Remove when fixed.", "remove once unused."):
+                comment = f"// WORKAROUND: Leaks,\n// see {link}\n// {condition}\nint x;\n"
+                with self.subTest(comment=comment):
+                    self.assertEqual([], self._errors(comment, ""))
+        for text in ("#0 is black", "GeodeDevice.cc leaks", "the test leaks", "v1.2 leaks",
+                     "Std.Vector leaks"):
+            with self.subTest(text=text):
+                self.assertEqual(
+                    [(1, self._WORKAROUND)],
+                    self._errors(f"// WORKAROUND: {text}; remove when fixed.\nint x;\n"),
+                )
+
+    def test_adr_pointer_is_the_only_design_doc_citation(self):
+        pointer = f"ADR: {self._ADR_PATH}"
+        for source in (f"// {pointer}\nint x;\n", f"int x;  // {pointer}\n",
+                       f"/* {pointer} */\nint x;\n"):
+            with self.subTest(source=source):
+                self.assertEqual([], self._errors(source, ""))
+
+        citation = "design-doc or milestone reference in code comment (`docs/design_docs/0025`)"
+        for source in (
+            f"// See {self._ADR_PATH}\nint x;\n",
+            f"/// {pointer}\nint x;\n",
+            f"// INVARIANT: Tiled. {pointer}\nint x;\n",
+        ):
+            with self.subTest(source=source):
+                self.assertEqual([(1, citation)], self._errors(source))
+        for source, line in (
+            (f"// {pointer} explains tiles\nint x;\n", 1),
+            (f"// {pointer}\n// Tiles are cached.\nint x;\n", 1),
+            (f"// ADR:\n// {self._ADR_PATH}\nint x;\n", 2),
+        ):
+            with self.subTest(source=source):
+                self.assertEqual([(1, self._ADR_SHAPE), (line, citation)], self._errors(source))
+
+    def test_adr_pointer_exemption_is_for_that_comment_and_cpp_only(self):
+        source = f"/* ADR: {self._ADR_PATH} */ int x;  // From design 0030\n"
+        self.assertEqual(
+            [(1, "design-doc or milestone reference in code comment (`design 0030`)")],
+            self._errors(source),
+        )
+        for path, comment in (("tools/a.py", f"# ADR: {self._ADR_PATH}\n"),
+                              ("tools/a.js", f"// ADR: {self._ADR_PATH}\n")):
+            with self.subTest(path=path):
+                self.assertEqual(1, len(self._errors(comment, path=path)))
+
+    def test_adr_target_must_exist(self):
+        missing = "docs/design_docs/0025-editor_ux.md"
+        self.assertEqual(
+            [(1, f"`ADR:` names a missing file (`{missing}`)")],
+            self._errors(f"// ADR: {missing}\nint x;\n"),
+        )
+
+    def test_blocks_unlinked_todo_markers_in_every_comment(self):
+        self._assert_each([(1, self._TODO)], (
+            "// TODO: Handle colors.\nint x;\n",
+            "// TODO(name): Handle colors.\nint x;\n",
+            "// TODO handle colors\nint x;\n",
+            "// TODO\nint x;\n",
+            "// FIXME: Handle colors.\nint x;\n",
+            "// HACK: Handle colors.\nint x;\n",
+            "// TODO, handle colors.\nint x;\n",
+            "/// @todo Handle colors.\nint x;\n",
+            "/// \\todo Handle colors.\nint x;\n",
+            "// TODO: Handle colors, see #12. Do not remove this.\nint x;\n",
+            "int x;  // TODO: Handle colors.\n",
+            "int x;  //!< TODO: Handle colors.\n",
+            "/// TODO: Handle colors.\nint x;\n",
+            "F(/* TODO: Name this. */ 3);\n",
+            "// TODO: Handle colors, see #12.\nint x;\n",
+            "// TODO: Remove this.\nint x;\n",
+        ), baseline=None)
+        # Each marker needs its own link: neither another marker nor another paragraph counts.
+        self._assert_each([(2, self._TODO)], (
+            "/**\n * TODO: Handle colors.\n *\n * See #12, remove when done.\n */\nint x;\n",
+            "// INVARIANT: Sorted.\n// TODO: Handle colors.\n"
+            "// TODO: Handle sizes, see #12. Remove when done.\nint x;\n",
+        ), baseline=None)
+
+    def test_allows_linked_todos_and_prose(self):
+        self._assert_each([], (
+            "// TODO: Handle colors, see #12. Remove when parsed.\nint x;\n",
+            "// TODO(name): Handle colors.\n// See #12, remove when parsed.\nint x;\n",
+            "/// TODO/issue reference.\nint x;\n",
+            "/// Nested clips are a TODO.\nint x;\n",
+            "/// TODOs are listed.\nint x;\n",
+        ))
+        self._assert_each([], ("// Nested clips are a TODO here.\nint x;\n",), baseline=None)
+
+    def test_a_linked_todo_classifies_only_the_block_it_starts(self):
+        linked = "// TODO: Handle colors, see #12. Remove when parsed.\nint x;\n"
+        self._assert_each([(1, self._NEW)], ("// Parses a name.\n" + linked,))
+
+    def test_todo_allowlist_caps_existing_sites(self):
+        path = "donner/svg/SVGElement.cc"
+        self.assertEqual(2, check_banned_patterns._UNLINKED_TODO_ALLOWLIST[path])
+        site = "// TODO: Later.\n\n"
+        self.assertEqual([], self._errors(site * 2, path=path))
+        self.assertEqual(
+            [(line, f"{self._TODO} (3 sites, allowlist cap 2)") for line in (1, 3, 5)],
+            self._errors(site * 3, path=path),
+        )
+        for count in (0, 1):
+            with self.subTest(count=count):
+                self.assertEqual(
+                    [(1, f"stale {self._TODO} allowlist cap ({count} sites, allowlist cap 2)")],
+                    self._errors(site * count + "int x;\n", path=path),
+                )
+        # A cap leaves room for the old site only: the baseline still finds its replacement.
+        self.assertEqual(
+            [(3, self._NEW)],
+            self._errors(site + "// TODO: Other.\n", baseline=site * 2, path=path),
+        )
+
+    def _invalid_entries(self, name: str, value) -> list[str]:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            _write_allowlist_files(root)
+            with mock.patch.object(check_banned_patterns, name, value):
+                return check_banned_patterns._invalid_comment_list_entries(root)
+
+    def test_todo_allowlist_entries_must_be_positive_and_name_existing_files(self):
+        allowlist = check_banned_patterns._UNLINKED_TODO_ALLOWLIST
+        for entry, problem in (
+            ({"donner/svg/SVGElement.cc": 0}, "_UNLINKED_TODO_ALLOWLIST cap 0; remove the entry"),
+            ({"donner/svg/Gone.cc": 1}, "listed in _UNLINKED_TODO_ALLOWLIST but does not exist"),
+            ({"./donner/svg/SVGElement.cc": 1}, "is not a normalized repository-relative path"),
+        ):
+            with self.subTest(entry=entry), tempfile.TemporaryDirectory() as temp_dir:
+                root = Path(temp_dir)
+                _write_allowlist_files(root)
+                self.assertEqual([], check_banned_patterns._invalid_comment_list_entries(root))
+                with mock.patch.dict(allowlist, entry, clear=True):
+                    problems = check_banned_patterns._invalid_comment_list_entries(root)
+                self.assertEqual(1, len(problems), problems)
+                self.assertIn(problem, problems[0])
+
+    def test_classified_paths_must_name_an_existing_directory_or_file(self):
+        name = "_CLASSIFIED_COMMENT_PATHS"
+        for path in ("donner/base/parser/", "donner/svg/SVGElement.cc"):
+            with self.subTest(path=path):
+                self.assertEqual([], self._invalid_entries(name, (path,)))
+        for path, problem in (
+            ("donner/base/gone/", "does not exist"),
+            ("donner/base/Parser/", "does not exist"),
+            ("donner/base/parser", "does not exist"),
+            ("donner/svg/SVGElement.cc/", "does not exist"),
+            ("./donner/base/parser/", "is not a normalized repository-relative path"),
+        ):
+            with self.subTest(path=path):
+                problems = self._invalid_entries(name, (path,))
+                self.assertEqual(1, len(problems), problems)
+                self.assertIn(f"{path}: listed in {name} but {problem}", problems[0])
+
+    def test_list_entries_are_checked_by_both_allowlist_options(self):
+        todo_file = "donner/svg/SVGElement.cc"
+        for option in ("--require-allowlisted-files", "--allowlist-only"):
+            with self.subTest(option=option), tempfile.TemporaryDirectory() as temp_dir:
+                root = Path(temp_dir)
+                _write_allowlist_files(root)
+                command = [sys.executable, str(_CHECKER_PATH), option,
+                           "donner/svg/SVGTextContentElement.cc"]
+                present = subprocess.run(command, cwd=root, capture_output=True, text=True)
+                self.assertEqual(0, present.returncode, present.stdout + present.stderr)
+                (root / todo_file).unlink()
+                shutil.rmtree(root / "donner/base/parser")
+                missing = subprocess.run(command, cwd=root, capture_output=True, text=True)
+                self.assertEqual(1, missing.returncode, missing.stdout)
+                self.assertIn(f"{todo_file}: listed in _UNLINKED_TODO_ALLOWLIST", missing.stdout)
+                self.assertIn("donner/base/parser/: listed in _CLASSIFIED_COMMENT_PATHS",
+                              missing.stdout)
+
+    def test_existing_comments_pass_against_their_baseline(self):
+        baseline = "// Adds one to the value\n// and returns it.\nint x;\n\n// Other.\nint y;\n"
+        self._assert_each([], (
+            baseline,
+            "// Other.\nint y;\n\n// Adds one to the value\n// and returns it.\nint x;\n",
+            "// Adds one to\n// the value and\n// returns it.\nint x;\n// Other.\nint y;\n",
+            "int x;  // Adds one to the value and returns it.\n",
+            "/* Adds one to the value\n * and returns it. */\nint x;\n",
+            "int x;\n",
+        ), baseline)
+        self.assertEqual([(1, self._NEW), (5, self._NEW)], self._errors(baseline, ""))
+        self.assertEqual([], self._errors(baseline, None))
+
+    def test_duplicated_and_edited_comments_are_new(self):
+        baseline = "// Adds one.\nint x;\n"
+        self.assertEqual(
+            [(3, self._NEW)], self._errors(baseline + "// Adds one.\nint y;\n", baseline)
+        )
+        self._assert_each([(1, self._NEW)], (
+            "// Adds two.\nint x;\n",
+            "// Adds one.\n// Or two.\nint x;\n",
+        ), baseline)
+        self._assert_each([], ("// INVARIANT: Adds one.\nint x;\n",), baseline)
+        # Taking a comment out of the documentation makes it an ordinary comment.
+        self._assert_each([(1, self._NEW)], (baseline,), "/// Adds one.\nint x;\n")
+
+    def test_classified_paths_reject_old_comments_without_a_baseline(self):
+        source = "// Adds one.\nint x;\n\n// SPEC: XML 1.0, section 2.2.\nint y;\n"
+        for baseline in (None, source):
+            for path, expected in (
+                ("donner/base/parser/details/Example.cc", [(1, self._CLASSIFIED)]),
+                ("donner/base/parser/tests/Example.h", []),
+                ("donner/base/parsers/Example.cc", []),
+                ("donner/base/Example.cc", []),
+            ):
+                with self.subTest(path=path, baseline=baseline):
+                    self.assertEqual(expected, self._errors(source, baseline, path))
+        with mock.patch.object(
+            check_banned_patterns, "_CLASSIFIED_COMMENT_PATHS", ("donner/base/Example.cc",)
+        ):
+            self.assertEqual([(1, self._CLASSIFIED)], self._errors(source))
+            self.assertEqual([], self._errors(source, path="donner/base/Example.cc.h"))
+
+    def test_test_files_need_no_prefix_until_their_path_is_classified(self):
+        source = "// Adds one.\nint x;\n"
+        test_paths = ("donner/base/tests/Example.h", "donner/base/Example_tests.cc",
+                      "donner/base/Example_fuzzer.cc")
+        for path in test_paths:
+            with self.subTest(path=path):
+                self.assertEqual([], self._errors(source, "", path))
+                self.assertEqual(
+                    [(1, self._WORKAROUND), (4, self._TODO)],
+                    self._errors(
+                        "// WORKAROUND: Slow.\nint x;\n\n// TODO: Later.\n", "", path
+                    ),
+                )
+        for path in ("donner/base/TestsRunner.cc", "donner/base/latests/Example.cc"):
+            with self.subTest(path=path):
+                self.assertEqual([(1, self._NEW)], self._errors(source, "", path))
+        with mock.patch.object(
+            check_banned_patterns, "_CLASSIFIED_COMMENT_PATHS",
+            ("donner/base/tests/", "donner/base/Example_tests.cc"),
+        ):
+            for path, expected in zip(test_paths, (1, 1, 0)):
+                with self.subTest(path=path, classified=bool(expected)):
+                    self.assertEqual(
+                        [(1, self._CLASSIFIED)] * expected, self._errors(source, None, path)
+                    )
+
+    def _run_against_git_baseline(self, change, *options: str):
+        """Commit Old.cc, apply `change(root, git)`, and check every C++ file against the commit."""
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+
+            def git(*args: str) -> None:
+                subprocess.run(["git", *args], cwd=root, check=True, capture_output=True)
+
+            git("init", "-b", "main")
+            git("config", "user.email", "lint-test@example.invalid")
+            git("config", "user.name", "Lint Test")
+            (root / "Old.cc").write_text(
+                "// Existing.\n" + "".join(f"int x{i};\n" for i in range(9)), encoding="utf-8"
+            )
+            git("add", ".")
+            git("commit", "-m", "baseline")
+            change(root, git)
+            return subprocess.run(
+                [sys.executable, str(_CHECKER_PATH), *(options or ("--comment-baseline-ref=HEAD",)),
+                 "--", "."],
+                cwd=root, check=False, capture_output=True, text=True,
+            )
+
+    def test_comment_baseline_follows_file_renames(self):
+        def rename(root, git):
+            git("mv", "Old.cc", "New.cc")
+
+        def rename_and_add(root, git):
+            git("mv", "Old.cc", "New.cc")
+            with (root / "New.cc").open("a", encoding="utf-8") as source:
+                source.write("// Added.\n")
+
+        def add(root, git):
+            (root / "Added.cc").write_text("// Existing.\n", encoding="utf-8")
+
+        for change, expected in (
+            (lambda root, git: None, []),
+            (rename, []),
+            (rename_and_add, ["New.cc:11:"]),
+            (add, ["Added.cc:1:"]),
+        ):
+            with self.subTest(expected=expected):
+                completed = self._run_against_git_baseline(change)
+                found = [line.split(" ")[0] for line in completed.stdout.splitlines()
+                         if self._NEW in line]
+                self.assertEqual(expected, found, completed.stdout + completed.stderr)
+                self.assertEqual(1 if expected else 0, completed.returncode)
+
+    def test_comment_baseline_rejects_an_invalid_ref(self):
+        for ref in ("--output=/tmp/should-not-exist", "does-not-exist"):
+            with self.subTest(ref=ref):
+                completed = self._run_against_git_baseline(
+                    lambda root, git: None, f"--comment-baseline-ref={ref}"
+                )
+                self.assertEqual(1, completed.returncode, completed.stdout)
+                self.assertIn(f"invalid --comment-baseline-ref: {ref}", completed.stderr)
 
 
 if __name__ == "__main__":

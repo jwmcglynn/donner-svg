@@ -437,6 +437,9 @@ private:
       registry_.emplace_or_replace<components::MaskComponent>(target, *mask);
     }
     cloneIfPresent<components::ComputedFilterComponent>(source, target);
+    if (source.all_of<components::FilterPrimitiveLimitExceededComponent>()) {
+      registry_.emplace<components::FilterPrimitiveLimitExceededComponent>(target);
+    }
 
     return EntityHandle(registry_, target);
   }
