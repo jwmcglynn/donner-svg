@@ -1059,7 +1059,8 @@ std::optional<float> EditorShell::nextPasteErrorWake() const {
   if (app_.pasteError().empty()) {
     return std::nullopt;
   }
-  // The message waits while another popup is open, and is drawn from its second frame on.
+  // INVARIANT: Wake after another popup closes and after the first, hidden frame of the message, or
+  // it appears only at the next input.
   const bool canOpen = !ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopup);
   return canOpen || pasteErrorAppearing_ ? std::optional(0.0f) : std::nullopt;
 }
@@ -1067,7 +1068,7 @@ std::optional<float> EditorShell::nextPasteErrorWake() const {
 void EditorShell::renderPasteError() {
   constexpr const char* kPasteErrorPopup = "Paste Failed";
   constexpr float kPasteErrorTextWidth = 360.0f;
-  // Opening a popup closes the one that is open, so wait for other dialogs.
+  // INVARIANT: Wait for other dialogs, because opening a popup closes them unanswered.
   if (!app_.pasteError().empty() && !ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopup)) {
     ImGui::OpenPopup(kPasteErrorPopup);
   }
@@ -1333,7 +1334,8 @@ bool EditorShell::serviceBrowserDialogs() {
 }
 
 void EditorShell::resetFileDialogInput() {
-  // The dialog swallowed the button release, so finish a tool drag as a release would.
+  // INVARIANT: Finish a tool drag as a button release would, because the dialog swallowed the
+  // release.
   if (Tool* tool = dragTool()) {
     toolDragReplayDriven_ = false;
     lastToolDragInput_.reset();
@@ -1507,7 +1509,8 @@ void EditorShell::applyPendingHistoryActions() {
   if (pendingHistoryActions_.empty() || renderCoordinator_.renderWorker().isBusy()) {
     return;
   }
-  // A finished draft whose flush waited for the renderer lands, with its undo step, before undo.
+  // INVARIANT: A finished draft whose flush waited for the renderer lands, with its undo step,
+  // before undo.
   if (app_.document().hasPendingMutations()) {
     flushQueuedMutationAndRefreshOverlay();
   }
@@ -1516,8 +1519,8 @@ void EditorShell::applyPendingHistoryActions() {
   while (!pendingHistoryActions_.empty()) {
     const HistoryAction action = pendingHistoryActions_.front();
     pendingHistoryActions_.pop_front();
-    // Applied, not requested, is when a draft matters: one can start while a request waits for
-    // the renderer.
+    // INVARIANT: Check for a draft when the action is applied, not when it is requested. A draft
+    // can start while the request waits for the renderer.
     applied = app_.applyHistoryAction(action == HistoryAction::Undo, toolDraftLive(), [this] {
       finishToolDraftsExcept(std::nullopt);
     }) || applied;
@@ -1844,7 +1847,8 @@ void EditorShell::handleSamplePreviewResult(SampleThumbnailRenderResult result, 
       sampleThumbnailBitmaps_[index] = std::move(result.bitmap);
       sampleThumbnailTextureSnapshots_[index] = std::move(result.textureSnapshot);
       sampleThumbnailReady_[index] = false;
-      // The card draws before this poll, so the payload waits for the next frame's registration.
+      // INVARIANT: The card draws before this poll, so the payload waits for the next frame's
+      // registration.
       sampleThumbnailRegistrationPending_[index] = true;
       sampleThumbnailRegistrationFailed_[index] = false;
       samplePreviewIdentities_.insertOrAssign(
@@ -2086,7 +2090,8 @@ void EditorShell::initializeSampleThumbnailSlots(std::size_t sampleCount) {
 bool EditorShell::sampleThumbnailPresentationPending() {
   if (sampleThumbnailPresentationAdmission_.has_value()) {
     if (window_.completedPresentationAdmissionSequence() < *sampleThumbnailPresentationAdmission_) {
-      // The admission wake brings the next frame; a timer would only spin while frames stall.
+      // INVARIANT: The admission wake brings the next frame. A timer would only spin while frames
+      // stall.
       sampleThumbnailRetryPending_ = false;
       return true;
     }
@@ -2399,7 +2404,7 @@ void EditorShell::applySampleThumbnailRegistration(
   if (texture.contentAccepted) {
     sampleThumbnailReady_[index] = true;
     sampleThumbnailRegistrationPending_[index] = false;
-    // Only the GPU presentation path admits and completes submission fences.
+    // INVARIANT: Only the GPU presentation path admits and completes submission fences.
     sampleThumbnailPresentationAdmission_ = window_.presentationAdmissionSequence() + 1u;
     window_.requestWakeAfterPresentationAdmission(*sampleThumbnailPresentationAdmission_);
   }
