@@ -4002,8 +4002,8 @@ bool HasWrappingLines(const std::vector<WrappingGlyph>& flat) {
 }
 
 std::vector<std::vector<size_t>> BuildWrappedGlyphLines(const std::vector<TextRun>& runs,
-                                                       const std::vector<WrappingGlyph>& flat,
-                                                       const std::vector<bool>& finite) {
+                                                        const std::vector<WrappingGlyph>& flat,
+                                                        const std::vector<bool>& finite) {
   std::vector<std::vector<size_t>> result(runs.size());
   size_t index = 0;
   for (size_t ri = 0; ri < runs.size(); ++ri) {
