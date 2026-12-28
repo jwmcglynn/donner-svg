@@ -796,8 +796,8 @@ js_test(
     ],
     entry_point = "firefox-gpu-capability.spec.mjs",
     env = {
+        "DONNER_FIREFOX_DIRECTORY": "$(rootpath @playwright//:firefox)",
         "NODE_OPTIONS": "",
-        "PLAYWRIGHT_BROWSERS_PATH": "$(rootpath @playwright//:firefox)/../",
     },
     node_options = ["--test"],
     tags = [
@@ -1135,6 +1135,7 @@ playwright_bin.playwright_test(
         "@playwright//:firefox",
     ],
     env = {
+        "DONNER_FIREFOX_DIRECTORY": "$(rootpath @playwright//:firefox)",
         "DONNER_REFERENCE_FONT": "third_party/resvg-test-suite/fonts/NotoSans-Regular.ttf",
         "NODE_OPTIONS": "",
         "PLAYWRIGHT_BROWSERS_PATH": "$(rootpath @playwright//:chromium)/../",
