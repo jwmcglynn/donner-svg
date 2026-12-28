@@ -972,9 +972,9 @@ FontSourceVerdict FontManager::checkSource(const css::FontFaceSource& source) {
     return FontSourceVerdict::Unknown;
   }
 
-  // Validation work is never given back, so a font that no text uses must not spend the work of the
-  // fonts in use. A check that starts can use the whole limit, so a font that exceeds it is not
-  // usable at all.
+  // INVARIANT: Count this work apart. Validation work is never given back, so a font that no text
+  // uses would otherwise spend the work of the fonts in use. A check that starts can use the whole
+  // limit, so a font that exceeds it is not usable at all.
   const size_t usedValidationWork = std::exchange(budgetState->usedValidationWork, 0);
   const Entity entity = registry_.create();
   bool budgetRefused = false;

@@ -1612,8 +1612,7 @@ void ResourceManagerContext::addFontFaces(std::span<const css::FontFace> fontFac
     std::string identity = css::FontFaceIdentityKey(fontFace);
     if (const auto* it = fontFaceIndexByIdentity_.find(identity);
         it != fontFaceIndexByIdentity_.end()) {
-      // Already registered. Re-queue the stored copy so a source that has not resolved yet gets
-      // another attempt; one that already resolved is skipped by the load pass.
+      // INVARIANT: Queue a registered face again, or an entry that failed to load is never retried.
       queueFontFace(it->second);
       if (std::ranges::find(programmaticFontFaces_, it->second) == programmaticFontFaces_.end()) {
         programmaticFontFaces_.push_back(it->second);
