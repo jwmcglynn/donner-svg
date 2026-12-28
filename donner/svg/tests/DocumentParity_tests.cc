@@ -566,34 +566,66 @@ TEST(DocumentParityTests, Issue3328_RemovedXmlNodeKeepsStaleSourcePosition) {
   });
 }
 
-TEST(DocumentParityTests, Issue3409_SourceEditWithInvalidAttributeLosesChildren) {
-  ExpectKnownFailure(3409, "Issue3409_AddedElementChildren", []() {
-    SVGDocument doc =
-        MustParseSVG(R"(<svg xmlns="http://www.w3.org/2000/svg"><g id="g"><rect/></g></svg>)");
-    const std::uint64_t beforeRev = doc.handle()->revision();
-    (void)ReplaceFirstInSource(
-        doc, "<rect/>",
-        R"(<g id="a" fill="%%"><rect id="c" width="4"/></g><rect id="b" width="5"/>)");
-    ExpectParityOk(CompareEditedDocumentToFreshParse(doc, beforeRev));
-  });
+TEST(DocumentParityTests, Issue3409_SourceEditWithInvalidAttributeKeepsChildren) {
+  SVGDocument doc =
+      MustParseSVG(R"(<svg xmlns="http://www.w3.org/2000/svg"><g id="g"><rect/></g></svg>)");
+  const std::uint64_t beforeRev = doc.handle()->revision();
+  const auto res = ReplaceFirstInSource(
+      doc, "<rect/>",
+      R"(<g id="a" fill="%%"><rect id="c" width="4"/></g><rect id="b" width="5"/>)");
+  EXPECT_TRUE(res.applied);
+  EXPECT_THAT(res.diagnostic, Not(Eq(std::nullopt)));
+  EXPECT_THAT(doc.querySelector("#a > #c"), Not(Eq(std::nullopt)));
+  EXPECT_THAT(doc.querySelector("#g > #b"), Not(Eq(std::nullopt)));
+  ExpectParityOk(CompareEditedDocumentToFreshParse(doc, beforeRev));
+}
 
-  {
-    SVGDocument doc = MustParseSVG(
-        R"(<svg xmlns="http://www.w3.org/2000/svg"><g><text id="t">old</text></g></svg>)");
-    const std::uint64_t beforeRev = doc.handle()->revision();
-    (void)ReplaceFirstInSource(
-        doc, R"(<text id="t">old</text>)",
-        R"(<text id="t" fill="%%">new</text><text id="u" fill="%%">u</text>)");
-    ExpectParityOk(CompareEditedDocumentToFreshParse(doc, beforeRev));
-  }
+TEST(DocumentParityTests, Issue3409_SourceEditWithInvalidAttributesKeepsTexts) {
+  SVGDocument doc = MustParseSVG(
+      R"(<svg xmlns="http://www.w3.org/2000/svg"><g><text id="t">old</text></g></svg>)");
+  const std::uint64_t beforeRev = doc.handle()->revision();
+  (void)ReplaceFirstInSource(doc, R"(<text id="t">old</text>)",
+                             R"(<text id="t" fill="%%">new</text><text id="u" fill="%%">u</text>)");
+  ExpectParityOk(CompareEditedDocumentToFreshParse(doc, beforeRev));
+}
 
-  ExpectKnownFailure(3409, "Issue3409_NamespaceEditWithInvalidAttribute", []() {
-    SVGDocument doc = MustParseSVG(
-        R"(<svg xmlns="http://www.w3.org/2000/svg"><g xmlns="urn:x" fill="%%"><rect id="c"/></g></svg>)");
-    const std::uint64_t beforeRev = doc.handle()->revision();
-    (void)ReplaceFirstInSource(doc, R"( xmlns="urn:x")", "");
-    ExpectParityOk(CompareEditedDocumentToFreshParse(doc, beforeRev));
-  });
+TEST(DocumentParityTests, Issue3409_NestedInvalidAttributesKeepAllDescendants) {
+  SVGDocument doc = MustParseSVG(
+      R"(<svg xmlns="http://www.w3.org/2000/svg"><g id="host"><rect id="old"/><g id="kept"><rect id="inner" width="3"/></g></g></svg>)");
+  const std::optional<SVGElement> kept = doc.querySelector("#kept");
+  const std::optional<SVGElement> inner = doc.querySelector("#inner");
+  const std::uint64_t beforeRev = doc.handle()->revision();
+  const auto res = ReplaceFirstInSource(
+      doc, R"(<rect id="old"/>)",
+      R"(<g fill="%%"><g stroke="%%"><text fill="%%">a<tspan fill="%%">b</tspan></text></g><rect id="c" width="bad"/><rect id="d" width="4"/></g>)");
+  EXPECT_TRUE(res.applied);
+  EXPECT_THAT(doc.querySelector("text > tspan"), Not(Eq(std::nullopt)));
+  EXPECT_THAT(doc.querySelector("#d"), Not(Eq(std::nullopt)));
+  EXPECT_TRUE(doc.querySelector("#kept") == kept) << "The untouched group was replaced";
+  EXPECT_TRUE(doc.querySelector("#inner") == inner) << "The untouched rect was replaced";
+  ExpectParityOk(CompareEditedDocumentToFreshParse(doc, beforeRev));
+}
+
+TEST(DocumentParityTests, Issue3409_InsertedElementWithInvalidAttributeIsDrawn) {
+  SVGDocument doc = MustParseSVG(
+      R"(<svg xmlns="http://www.w3.org/2000/svg"><g><rect id="old" width="4" height="4"/></g></svg>)");
+  // Clear the dirty flags of the parse, so that only the edit can cause the next style update.
+  (void)RenderDocumentWithActiveBackend(doc);
+  const auto res = ReplaceFirstInSource(
+      doc, R"(<rect id="old")",
+      R"(<rect id="new" x="8" width="8" height="8" stroke="%%" fill="red"/><rect id="old")");
+  EXPECT_TRUE(res.applied);
+  EXPECT_THAT(res.diagnostic, Not(Eq(std::nullopt)));
+  ExpectRenderedPixelsMatchFreshParse(doc, "issue3409-invalid-attribute-insert");
+}
+
+TEST(DocumentParityTests, Issue3409_NamespaceEditWithInvalidAttribute) {
+  SVGDocument doc = MustParseSVG(
+      R"(<svg xmlns="http://www.w3.org/2000/svg"><g xmlns="urn:x" fill="%%"><rect id="c"/></g></svg>)");
+  const std::uint64_t beforeRev = doc.handle()->revision();
+  (void)ReplaceFirstInSource(doc, R"( xmlns="urn:x")", "");
+  EXPECT_THAT(doc.querySelector("#c"), Not(Eq(std::nullopt)));
+  ExpectParityOk(CompareEditedDocumentToFreshParse(doc, beforeRev));
 }
 
 TEST(DocumentParityTests, Issue3410_MovingTspanChangesWhitespaceInSource) {
