@@ -39,7 +39,6 @@ public:
   /// Destructor.
   ~Tokenizer();
 
-  // No copy or move.
   Tokenizer(const Tokenizer&) = delete;
   Tokenizer& operator=(const Tokenizer&) = delete;
   Tokenizer(Tokenizer&&) = delete;
