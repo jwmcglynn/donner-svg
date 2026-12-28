@@ -5,6 +5,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <map>
 #include <optional>
 #include <unordered_map>
 #include <utility>
@@ -624,24 +625,23 @@ struct TextBoundsContext {
   const TextStyleContext* styleContext = nullptr;
 };
 
-/// Resolves stroke widths of a text's glyphs. Glyphs of one run share the font metrics.
+/// Resolves the stroke widths of a text's glyphs, once for each style. The styles must outlive it.
 class TextStrokeWidthResolverForBounds {
 public:
   double operator()(Registry& registry, const TextBoundsContext& ctx,
                     const TextRunStyleForBounds& style) {
-    if (!resolver_ || styleEntity_ != style.styleEntity || properties_ != style.properties) {
-      styleEntity_ = style.styleEntity;
-      properties_ = style.properties;
-      resolver_.emplace(EntityHandle(registry, style.styleEntity), ctx.viewBox,
-                        ctx.strokeLengthScale, style.isPseudoElement ? style.properties : nullptr);
+    const auto [found, inserted] = widths_.try_emplace({style.styleEntity, style.properties}, 0.0);
+    if (inserted) {
+      components::StrokeLengthResolver toPixels(EntityHandle(registry, style.styleEntity),
+                                                ctx.viewBox, ctx.strokeLengthScale,
+                                                style.isPseudoElement ? style.properties : nullptr);
+      found->second = toPixels(style.properties->strokeWidth.get().value());
     }
-    return (*resolver_)(style.properties->strokeWidth.get().value());
+    return found->second;
   }
 
 private:
-  Entity styleEntity_ = entt::null;
-  const PropertyRegistry* properties_ = nullptr;
-  std::optional<components::StrokeLengthResolver> resolver_;
+  std::map<std::pair<Entity, const PropertyRegistry*>, double> widths_;
 };
 
 void AccumulateTextCharacterInkBounds(const components::ComputedTextGeometryComponent& geometry,

@@ -280,6 +280,21 @@ struct DecorationFontCache {
   std::unordered_map<EntityKey, EntityEntry, EntityKeyHash> entities;
   /// Searches of a full map for expired entries, over the lifetime of the cache.
   std::size_t sweeps = 0;
+  bool canonicalSwept = false;  ///< Whether \ref hasRoom searched \ref canonical.
+  bool entitiesSwept = false;   ///< Whether \ref hasRoom searched \ref entities.
+
+  /// Returns whether \p map can take another entry. A full map first drops the entries that
+  /// \p isExpired selects, but only once until \ref eraseRegistry or \ref clear: text with more
+  /// elements than entries would otherwise search the whole map for each of them.
+  template <typename Map, typename IsExpired>
+  bool hasRoom(Map& map, bool& swept, const IsExpired& isExpired) {
+    if (map.size() >= kMaxEntries && !swept) {
+      swept = true;
+      ++sweeps;
+      std::erase_if(map, isExpired);
+    }
+    return map.size() < kMaxEntries;
+  }
 
   /// Looks up or inserts a bounded canonical entry guarded by \p families and \p rootStyle, or
   /// returns null if the cache is full. The entry belongs to this cache and is valid until the next
@@ -294,14 +309,11 @@ struct DecorationFontCache {
       }
       canonical.erase(it);
     }
-    if (canonical.size() >= kMaxEntries) {
-      ++sweeps;
-      std::erase_if(canonical, [](const auto& item) {
-        return item.second.familiesGuard.expired() ||
-               (item.first.docContext.rootStyle != nullptr && item.second.rootStyleGuard.expired());
-      });
-    }
-    if (canonical.size() >= kMaxEntries) {
+    if (!hasRoom(canonical, canonicalSwept, [](const auto& item) {
+          return item.second.familiesGuard.expired() ||
+                 (item.first.docContext.rootStyle != nullptr &&
+                  item.second.rootStyleGuard.expired());
+        })) {
       return nullptr;
     }
     auto [it, inserted] = canonical.emplace(key, CanonicalEntry{families, rootStyle, {}});
@@ -321,13 +333,9 @@ struct DecorationFontCache {
       }
       entities.erase(it);
     }
-    if (entities.size() >= kMaxEntries) {
-      ++sweeps;
-      std::erase_if(entities, [](const auto& item) {
-        return item.first.docContext.rootStyle != nullptr && item.second.rootStyleGuard.expired();
-      });
-    }
-    if (entities.size() >= kMaxEntries) {
+    if (!hasRoom(entities, entitiesSwept, [](const auto& item) {
+          return item.first.docContext.rootStyle != nullptr && item.second.rootStyleGuard.expired();
+        })) {
       return nullptr;
     }
     auto [it, inserted] = entities.emplace(key, EntityEntry{rootStyle, {}});
@@ -341,12 +349,16 @@ struct DecorationFontCache {
                   [registry](const auto& item) { return item.first.registry == registry; });
     std::erase_if(entities,
                   [registry](const auto& item) { return item.first.registry == registry; });
+    canonicalSwept = false;
+    entitiesSwept = false;
   }
 
   /// Clears all cached decoration entries for a new frame.
   void clear() {
     canonical.clear();
     entities.clear();
+    canonicalSwept = false;
+    entitiesSwept = false;
   }
 };
 

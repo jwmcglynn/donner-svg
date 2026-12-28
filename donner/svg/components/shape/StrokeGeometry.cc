@@ -328,20 +328,15 @@ FontMetrics ResolveStrokeFontMetrics(EntityHandle style, const Box2d& viewBox,
 }  // namespace
 
 StrokeStyleOverride::StrokeStyleOverride(EntityHandle source, const PropertyRegistry& properties)
-    : source_(source.entity()),
-      properties_(properties),
+    : properties_(properties),
       toPixels_(source, LayoutSystem().getViewBox(source), /*scale=*/1.0, &properties) {}
 
-StrokeStyleOverride* StrokeStyleOverride::ForGlyph(std::optional<StrokeStyleOverride>& current,
-                                                   EntityHandle source,
-                                                   const PropertyRegistry* properties) {
+StrokeStyleOverride* StrokeStyleOverrides::forGlyph(EntityHandle source,
+                                                    const PropertyRegistry* properties) {
   if (properties == nullptr) {
     return nullptr;
   }
-  if (!current || current->source_ != source.entity() || &current->properties_ != properties) {
-    current.emplace(source, *properties);
-  }
-  return &*current;
+  return &overrides_.try_emplace({source.entity(), properties}, source, *properties).first->second;
 }
 
 double StrokeLengthResolver::operator()(const Lengthd& length) {

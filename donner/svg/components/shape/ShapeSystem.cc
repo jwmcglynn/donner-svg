@@ -1338,12 +1338,12 @@ private:
     if (geometry->objectBounds) {
       addBox(*geometry->objectBounds, worldFromText * targetFromWorld_);
     }
-    std::optional<StrokeStyleOverride> runStyle;
+    StrokeStyleOverrides runStyles;
     for (const auto& glyph : geometry->outlines) {
       const EntityHandle source(*geometryEntity.registry(), glyph.sourceEntity);
-      if (const auto bounds = StrokeBounds(
-              source, glyph.path, worldFromText, targetFromWorld_, budget_, true, failed_,
-              StrokeStyleOverride::ForGlyph(runStyle, source, glyph.strokeProperties.get()))) {
+      if (const auto bounds =
+              StrokeBounds(source, glyph.path, worldFromText, targetFromWorld_, budget_, true,
+                           failed_, runStyles.forGlyph(source, glyph.strokeProperties.get()))) {
         add(*bounds);
       }
       if (failed_) {

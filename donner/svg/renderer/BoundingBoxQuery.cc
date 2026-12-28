@@ -1100,12 +1100,11 @@ private:
       return std::nullopt;
     }
     OptionalBox box;
-    std::optional<StrokeStyleOverride> runStyle;
+    StrokeStyleOverrides runStyles;
     for (const TextEngine::GlyphOutline& glyph : geometry->outlines) {
       const EntityHandle source(registry_, glyph.sourceEntity);
       Unite(box, strokeBounds(source, glyph.path, targetFromText,
-                              StrokeStyleOverride::ForGlyph(runStyle, source,
-                                                            glyph.strokeProperties.get())));
+                              runStyles.forGlyph(source, glyph.strokeProperties.get())));
     }
     return box;
   }

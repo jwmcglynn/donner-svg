@@ -1,7 +1,9 @@
 #pragma once
 /// @file
 
+#include <map>
 #include <optional>
+#include <utility>
 #include <vector>
 
 #include "donner/base/Box.h"
@@ -49,8 +51,8 @@ private:
 
 /**
  * Style that strokes a run of text in place of the computed style of its element, because a
- * `::first-line` or `::first-letter` rule changed it. The glyphs of a run share one object, which
- * resolves the font metrics for the stroke width once.
+ * `::first-line` or `::first-letter` rule changed it. The glyphs with that style share one object,
+ * which resolves the font metrics for the stroke width once.
  */
 class StrokeStyleOverride {
 public:
@@ -73,24 +75,30 @@ public:
   /// `stroke-width` in user units.
   double strokeWidth() { return toPixels_(properties_.strokeWidth.get().value()); }
 
-  /**
-   * Returns the override for the next glyph, which is the one of the glyph before it while both
-   * have the same element and style.
-   *
-   * @param current Override of the glyph before. Receives the override of this glyph.
-   * @param source Element that the glyph comes from.
-   * @param properties Style of the glyph's run, or null if it has the style of \p source. Must
-   *   outlive \p current.
-   * @return Pointer to \p current, or null if \p properties is null.
-   */
-  static StrokeStyleOverride* ForGlyph(std::optional<StrokeStyleOverride>& current
-                                           UTILS_LIFETIME_BOUND,
-                                       EntityHandle source, const PropertyRegistry* properties);
-
 private:
-  Entity source_;
   const PropertyRegistry& properties_;
   StrokeLengthResolver toPixels_;
+};
+
+/**
+ * The \ref StrokeStyleOverride of each style in the text that one query measures. Runs with the
+ * same style need not follow each other, so all styles are kept: each one searches its fonts once.
+ */
+class StrokeStyleOverrides {
+public:
+  /**
+   * Returns the override for a glyph.
+   *
+   * @param source Element that the glyph comes from.
+   * @param properties Style of the glyph's run, or null if it has the style of \p source. Must
+   *   outlive this object, which identifies the style by its address.
+   * @return Pointer to an override that this object owns, or null if \p properties is null.
+   */
+  StrokeStyleOverride* forGlyph(EntityHandle source,
+                                const PropertyRegistry* properties) UTILS_LIFETIME_BOUND;
+
+private:
+  std::map<std::pair<Entity, const PropertyRegistry*>, StrokeStyleOverride> overrides_;
 };
 
 /// A shape's stroke lengths in the space its centerline is stroked in.
