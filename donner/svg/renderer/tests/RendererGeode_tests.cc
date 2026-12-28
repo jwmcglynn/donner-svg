@@ -8785,6 +8785,104 @@ TEST_F(RendererGeodeTest, DashWorkBudgetMatchesTinySkia) {
   }
 }
 
+/// Wraps \p body in a 100 by 100 user unit document drawn at two pixels per unit, whose shapes have
+/// a red stroke 2 wide and no fill. A blue rect follows, which is missing if \p body ends the
+/// frame.
+std::string LongDashTestDocument(std::string_view body) {
+  return std::string(
+             R"svg(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100" width="200" height="200" fill="none" stroke="red" stroke-width="2">)svg") +
+         std::string(body) +
+         R"svg(<rect x="88" y="2" width="8" height="8" fill="blue" stroke="none"/></svg>)svg";
+}
+
+/// A stroke draws the dashes in view, however many dashes the path has before and after them, and
+/// the frame goes on after it. Each reference is a short path whose dashes have the same positions
+/// in view. Dash edges are on whole pixels.
+TEST_F(RendererGeodeTest, LongDashedStrokesDrawTheDashesInView) {
+  struct LongDashCase {
+    std::string_view label;
+    std::string_view body;
+    std::string_view reference;
+  };
+  const std::array<LongDashCase, 9> cases = {{
+      {"dash_limit_in_view", R"svg(<path d="M-655310 50H100" stroke-dasharray="5"/>)svg",
+       R"svg(<path d="M-20 50H100" stroke-dasharray="5"/>)svg"},
+      {"dash_limit_before_the_view",
+       R"svg(<path d="M-1000000 50H1000000" stroke-dasharray="5"/>)svg",
+       R"svg(<path d="M-20 50H120" stroke-dasharray="5"/>)svg"},
+      {"several_lines",
+       R"svg(<path d="M-500003 40H500003M-500003 50H500003M-500003 60H500003" stroke-dasharray="8"/>)svg",
+       R"svg(<path d="M-19 40H121M-19 50H121M-19 60H121" stroke-dasharray="8"/>)svg"},
+      {"path_length_and_offset",
+       R"svg(<path d="M-1000000 50H1000000" pathLength="200000" stroke-dasharray="0.5" stroke-dashoffset="0.25"/>)svg",
+       R"svg(<path d="M-20 50H120" stroke-dasharray="5" stroke-dashoffset="2.5"/>)svg"},
+      {"cap_reaches_into_view",
+       R"svg(<path d="M-1000000 50H1000000" stroke-linecap="square" stroke-dasharray="1 9"/>)svg",
+       R"svg(<path d="M-20 50H120" stroke-linecap="square" stroke-dasharray="1 9"/>)svg"},
+      {"rotated",
+       R"svg(<path d="M-1000000 50H1000000" transform="rotate(90 50 50)" stroke-dasharray="5"/>)svg",
+       R"svg(<path d="M-20 50H120" transform="rotate(90 50 50)" stroke-dasharray="5"/>)svg"},
+      {"closed_subpath",
+       R"svg(<rect x="-400000" y="20" width="800000" height="60" stroke-dasharray="5"/>)svg",
+       R"svg(<path d="M-20 20H120M120 80H-20" stroke-dasharray="5"/>)svg"},
+      {"moved_into_view_by_a_filter",
+       R"svg(<filter id="f" filterUnits="userSpaceOnUse" x="-40" y="0" width="140" height="100" color-interpolation-filters="sRGB"><feOffset dx="20"/></filter>
+             <g filter="url(#f)"><path d="M-1000000 50H1000000" stroke-dasharray="5"/></g>)svg",
+       R"svg(<filter id="f" filterUnits="userSpaceOnUse" x="-40" y="0" width="140" height="100" color-interpolation-filters="sRGB"><feOffset dx="20"/></filter>
+             <g filter="url(#f)"><path d="M-60 50H120" stroke-dasharray="5"/></g>)svg"},
+      {"in_a_pattern_tile",
+       R"svg(<pattern id="p" patternUnits="userSpaceOnUse" width="20" height="20"><path d="M-1000000 10H1000000" stroke-dasharray="5"/></pattern>
+             <rect width="100" height="100" fill="url(#p)" stroke="none"/>)svg",
+       R"svg(<pattern id="p" patternUnits="userSpaceOnUse" width="20" height="20"><path d="M-20 10H40" stroke-dasharray="5"/></pattern>
+             <rect width="100" height="100" fill="url(#p)" stroke="none"/>)svg"},
+  }};
+  for (const LongDashCase& dashCase : cases) {
+    SCOPED_TRACE(dashCase.label);
+    ExpectGeodeMatchesTinySkia(LongDashTestDocument(dashCase.body),
+                               LongDashTestDocument(dashCase.reference),
+                               "long_dashed_stroke_" + std::string(dashCase.label),
+                               editor::tests::PixelmatchIdentityParams());
+  }
+}
+
+/// The outline of a long dashed stroke holds only the dashes near the view it was built for. A
+/// small pan reuses it, and a view that shows other dashes gets an outline of its own.
+TEST_F(RendererGeodeTest, LongDashedStrokeOutlineFollowsTheView) {
+  std::optional<SVGDocument> document;
+  ASSERT_NO_FATAL_FAILURE(ParseDocumentWithoutWarnings(
+      R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100"><path id="line" d="M-1000000 50H1000000" fill="none" stroke="red" stroke-width="2" stroke-dasharray="5"/></svg>)svg",
+      document));
+  const std::optional<SVGElement> line = document->querySelector("#line");
+  ASSERT_THAT(line.has_value(), testing::IsTrue());
+  const Entity lineEntity = line->unsafeEntityHandle().entity();
+  ParseWarningSink warningSink;
+  RendererUtils::prepareDocumentForRendering(*document, /*verbose=*/false, warningSink);
+
+  RendererGeode renderer = createRenderer();
+  const auto flattensInView = [&](const Transform2d& surfaceFromCanvas) {
+    RenderViewport viewport;
+    viewport.size = Vector2d(100.0, 100.0);
+    viewport.devicePixelRatio = 1.0;
+    RendererDriver driver(renderer);
+    driver.drawEntityRange(document->registry(), lineEntity, lineEntity, viewport,
+                           surfaceFromCanvas);
+    return renderer.lastFrameTimings().counters.strokeOutlineFlattens;
+  };
+
+  EXPECT_EQ(flattensInView(Transform2d()), 1u) << "the first view";
+  const RendererBitmap first = renderer.takeSnapshot();
+  EXPECT_THAT(PixelAt(first, 62, 50), RgbaEq(255, 0, 0, 255)) << "on the dash over [60, 65]";
+  EXPECT_THAT(PixelAt(first, 57, 50), IsTransparent()) << "in the gap over [55, 60]";
+  EXPECT_EQ(flattensInView(Transform2d()), 0u) << "the same view";
+  EXPECT_EQ(flattensInView(Transform2d::Translate(Vector2d(-20.0, 0.0))), 0u) << "a small pan";
+  editor::tests::CompareBitmapToBitmap(renderer.takeSnapshot(), first, "long_dash_small_pan",
+                                       editor::tests::PixelmatchIdentityParams());
+  EXPECT_EQ(flattensInView(Transform2d::Translate(Vector2d(-500000.0, 0.0))), 1u) << "a far pan";
+  editor::tests::CompareBitmapToBitmap(renderer.takeSnapshot(), first, "long_dash_far_pan",
+                                       editor::tests::PixelmatchIdentityParams());
+  EXPECT_EQ(flattensInView(Transform2d::Scale(0.1)), 1u) << "a view ten times as wide";
+}
+
 /// A draw the frame's geometry budget refuses keeps the draws before it too: a solid rect, then a
 /// path with more encoded items than the lowered frame limit leaves, then another rect. The frame
 /// must equal the unbounded rendering of the first rect alone.
