@@ -1372,6 +1372,14 @@ private:
   bool refreshSourceFocusAfterDocumentEdit(bool preserveSourceEditCursor);
   /// True while text typed in the source pane has not reached the document source yet.
   [[nodiscard]] bool sourcePaneTextAheadOfDocument() const;
+  /// True while the source pane shows exactly the document's text, together with the text that the
+  /// document has not accepted. Only then can positions of the two be converted.
+  [[nodiscard]] bool sourcePaneShowsDocument() const;
+  /// Range of the source pane that shows \p element, with the text that is not accepted inside it.
+  [[nodiscard]] std::optional<SourceByteRange> elementPaneRange(
+      const svg::SVGElement& element) const;
+  /// Element at a caret or pointer position of the source pane. Text that is not accepted has none.
+  [[nodiscard]] std::optional<svg::SVGElement> elementAtPaneOffset(std::size_t paneOffset) const;
   /// First source-pane line of the primary selected element, if it has a source location.
   [[nodiscard]] std::optional<int> selectedElementSourceLine() const;
   [[nodiscard]] std::vector<svg::SVGElement> sourceHoverElements() const;
@@ -1379,8 +1387,11 @@ private:
       const std::vector<svg::SVGElement>& elements) const;
   [[nodiscard]] std::vector<svg::SVGElement> referenceHighlightElements() const;
   [[nodiscard]] std::vector<svg::SVGElement> combinedSourcePreviewElements() const;
-  void beginSourceStructuralDrag(std::string_view source, int startedLine);
-  void evaluateXmlSourceStructuralDragTarget(std::string_view source, const Coordinates& target);
+  void beginSourceStructuralDrag(std::string_view paneText, int startedLine);
+  /// Choose the CSS item or element that starts at \p startedLine of the pane as the dragged item.
+  /// @return False when nothing there can be moved.
+  [[nodiscard]] bool pickSourceStructuralDragItem(std::string_view paneText, int startedLine);
+  void evaluateXmlSourceStructuralDragTarget(std::string_view paneText, const Coordinates& target);
   void updateCssSourceStructuralDrag(std::string_view source);
   void updateSourceStructuralDrag();
   void clearSourceStructuralDrag();
@@ -1441,10 +1452,13 @@ private:
   [[nodiscard]] double pointerHitTestScale() const;
   void renderRenderPaneContextMenu();
   [[nodiscard]] bool beginRenderPaneContextMenu();
-  [[nodiscard]] std::optional<StyleFocus> styleFocusAtSourceOffset(std::size_t sourceOffset) const;
+  /// Focus of the style rule at a byte offset of the source pane. Its partition has lines of the
+  /// document, as \ref applySourcePartition expects.
+  [[nodiscard]] std::optional<StyleFocus> styleFocusAtSourceOffset(std::size_t paneOffset) const;
   [[nodiscard]] std::optional<StyleFocus> styleFocusAtSourceCursor();
   void applyStyleFocus(StyleFocus styleFocus);
   void syncSelectionFromSourceCursorIfNeeded();
+  /// Show \p partition, given in lines of the document, at the lines of the source pane.
   void applySourcePartition(FocusPartition partition);
   void updateSourceFocusView(bool scrollToSelection = false);
   /// True while document edits have not reached the source pane: queued mutations or flushed source
@@ -1462,6 +1476,7 @@ private:
   void setSourceFocusMode(bool enabled);
   void toggleSourceFocusMode();
   void setSourcePaneVisible(bool visible);
+  /// Open the source pane at \p byteRange, a range of the pane's text.
   void revealSourceRange(SourceByteRange byteRange);
 
   gui::EditorWindow& window_;
