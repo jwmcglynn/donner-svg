@@ -64,6 +64,7 @@
 #include "donner/svg/resources/FontManager.h"
 #include "donner/svg/resources/ResourceLoaderInterface.h"
 #include "donner/svg/resources/UrlLoader.h"
+#include "donner/svg/tests/ParserTestUtils.h"
 #include "donner/svg/text/TextEngine.h"
 #include "donner/svg/text/tests/TextTierTestUtils.h"
 
@@ -5756,6 +5757,7 @@ TEST(RendererPublicApiTest, ManyOccurrencesOfOneHostKeepTheLendingFastPath) {
 // A bounds query between frames measures external text with the host's fonts as they are then,
 // not the overlay the last frame built: here the host's face is edited after a frame.
 TEST(RendererPublicApiTest, BoundsQueryAfterAFrameBuildsTheHostsCurrentFonts) {
+  DONNER_SKIP_UNLESS_FILTERS_BUILT_IN();
   DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
   SharedDocuments shared({{"external.svg", std::string(kHostFaceResource)}});
   SVGDocument document = shared.parse(
@@ -6309,6 +6311,7 @@ TEST(RendererPublicApiTest, FrameResourceScopeKeepsOffscreenAndRootSurfaceCharge
 }
 
 TEST(RendererPublicApiTest, FrameResourceScopeSharesFilterPreparationAcrossIndependentDrivers) {
+  DONNER_SKIP_UNLESS_FILTERS_BUILT_IN();
   std::string firstSource = R"svg(
     <svg xmlns="http://www.w3.org/2000/svg" width="1" height="1">
       <defs><filter id="f"><feFlood/></filter></defs>
@@ -6341,6 +6344,7 @@ TEST(RendererPublicApiTest, FrameResourceScopeSharesFilterPreparationAcrossIndep
 }
 
 TEST(RendererPublicApiTest, ConcurrentSnapshotCaptureSharesOuterFilterPreparationBudget) {
+  DONNER_SKIP_UNLESS_FILTERS_BUILT_IN();
   if (!kThreadingEnabled) {
     GTEST_SKIP() << "Documents have no locks without threading";
   }
@@ -6427,6 +6431,7 @@ TEST(RendererPublicApiTest, RenderElementsMatchesRenderElement) {
 }
 
 TEST(RendererPublicApiTest, ReusedElementRendererStartsFreshFilterPreparationFrames) {
+  DONNER_SKIP_UNLESS_FILTERS_BUILT_IN();
   SVGDocument document = ParseDocument(R"svg(
     <svg xmlns="http://www.w3.org/2000/svg" width="8" height="8">
       <defs><filter id="f"><feFlood flood-color="red"/></filter></defs>

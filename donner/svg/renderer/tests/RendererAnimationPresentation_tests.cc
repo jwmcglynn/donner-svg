@@ -1920,6 +1920,7 @@ TEST(RendererAnimationPresentation, TextPathSourceRestorationHasAnIndependentWor
 }
 
 TEST(RendererAnimationPresentation, RemovingAnimatedFilterImageHrefPreservesAspectRatio) {
+  DONNER_SKIP_UNLESS_FILTERS_BUILT_IN();
   auto document = ParsePresentation(R"svg(
     <defs><rect id="a" width="16" height="8"/>
       <filter id="f"><feImage id="i" href="#a" preserveAspectRatio="none"/></filter>

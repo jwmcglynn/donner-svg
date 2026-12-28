@@ -25,6 +25,14 @@ inline bool BuildHasFilters() {
   return TypeInThisBuild(ElementType::Filter) == ElementType::Filter;
 }
 
+/// Skips the current test in a build without filters.
+#define DONNER_SKIP_UNLESS_FILTERS_BUILT_IN()      \
+  do {                                             \
+    if (!::donner::svg::BuildHasFilters()) {       \
+      GTEST_SKIP() << "This build has no filters"; \
+    }                                              \
+  } while (false)
+
 template <typename ElementT = SVGElement>
 struct ParsedFragment {
   SVGDocument document;

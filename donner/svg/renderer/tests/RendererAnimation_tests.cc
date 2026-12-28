@@ -15,9 +15,6 @@
 #include "donner/base/tests/ParseResultTestUtils.h"
 #include "donner/editor/tests/BitmapGoldenCompare.h"
 #include "donner/svg/SVGClipPathElement.h"
-#include "donner/svg/SVGFEGaussianBlurElement.h"
-#include "donner/svg/SVGFEOffsetElement.h"
-#include "donner/svg/SVGFilterElement.h"
 #include "donner/svg/SVGForeignObjectElement.h"
 #include "donner/svg/SVGImageElement.h"
 #include "donner/svg/SVGLineElement.h"
@@ -167,9 +164,11 @@ TEST(RendererAnimation, AnimatedKeywordsAcceptCssTokens) {
     const auto mask = ElementComponent<AnimatedMaskComponent>(document, "mask");
     EXPECT_THAT(mask.maskUnits, testing::Optional(MaskUnits::UserSpaceOnUse));
     EXPECT_THAT(mask.maskContentUnits, testing::Optional(MaskContentUnits::ObjectBoundingBox));
-    const auto filter = ElementComponent<AnimatedFilterComponent>(document, "filter");
-    EXPECT_THAT(filter.filterUnits, testing::Optional(FilterUnits::UserSpaceOnUse));
-    EXPECT_THAT(filter.primitiveUnits, testing::Optional(PrimitiveUnits::ObjectBoundingBox));
+    if (BuildHasFilters()) {
+      const auto filter = ElementComponent<AnimatedFilterComponent>(document, "filter");
+      EXPECT_THAT(filter.filterUnits, testing::Optional(FilterUnits::UserSpaceOnUse));
+      EXPECT_THAT(filter.primitiveUnits, testing::Optional(PrimitiveUnits::ObjectBoundingBox));
+    }
     EXPECT_EQ(ElementComponent<AnimatedClipPathComponent>(document, "clip").clipPathUnits,
               ClipPathUnits::ObjectBoundingBox);
     const auto marker = ElementComponent<AnimatedMarkerComponent>(document, "marker");
@@ -477,68 +476,6 @@ TEST(RendererAnimation, AnimatedLengthsAcceptCssTokens) {
               testing::Optional(LengthIs(4.0, Lengthd::Unit::None)));
 }
 
-TEST(RendererAnimation, AnimatedFilterValuesAcceptCssTokens) {
-  using namespace components;
-  using testing::ElementsAre;
-  using testing::Optional;
-  for (const auto spell : {&WithComments, &WithEscape}) {
-    SCOPED_TRACE(spell("wrap"));
-    const auto set = [&](std::string_view name, std::string_view keyword) {
-      return SetTo(name, spell(keyword));
-    };
-    auto document =
-        parseAnimated("<filter><feGaussianBlur id='blur'>" + set("edgeMode", "wrap") +
-                      "</feGaussianBlur><feColorMatrix id='matrix'>" + set("type", "saturate") +
-                      "</feColorMatrix><feComposite id='composite'>" + set("operator", "xor") +
-                      "</feComposite><feBlend id='blend'>" + set("mode", "screen") +
-                      "</feBlend><feConvolveMatrix id='convolve'>" + set("preserveAlpha", "true") +
-                      "</feConvolveMatrix><feTurbulence id='turbulence'>" +
-                      set("stitchTiles", "stitch") + "</feTurbulence><feDisplacementMap id='map'>" +
-                      set("xChannelSelector", "G") + "</feDisplacementMap></filter>");
-    document.setTime(1);
-    (void)RendererTestUtils::renderToAsciiImage(document);
-
-    EXPECT_THAT(ElementComponent<AnimatedFEGaussianBlurComponent>(document, "blur").edgeMode,
-                Optional(FilterEdgeMode::Wrap));
-    EXPECT_THAT(ElementComponent<AnimatedFEColorMatrixComponent>(document, "matrix").type,
-                Optional(ColorMatrixType::Saturate));
-    EXPECT_THAT(ElementComponent<AnimatedFECompositeComponent>(document, "composite").op,
-                Optional(CompositeOperator::Xor));
-    EXPECT_THAT(ElementComponent<AnimatedFEBlendComponent>(document, "blend").mode,
-                Optional(MixBlendMode::Screen));
-    EXPECT_THAT(
-        ElementComponent<AnimatedFEConvolveMatrixComponent>(document, "convolve").preserveAlpha,
-        Optional(true));
-    EXPECT_THAT(ElementComponent<AnimatedFETurbulenceComponent>(document, "turbulence").stitchTiles,
-                Optional(true));
-    EXPECT_THAT(
-        ElementComponent<AnimatedFEDisplacementMapComponent>(document, "map").xChannelSelector,
-        Optional(FEDisplacementMapComponent::Channel::G));
-  }
-
-  auto document = parseAnimated(
-      "<filter><feGaussianBlur id='blur'>" + SetTo("stdDeviation", "/**/1/**/2/**/") +
-      "</feGaussianBlur><feOffset id='offset'>" + SetTo("dx", "/**/3") + SetTo("dy", "4/**/5") +
-      "</feOffset><feColorMatrix id='matrix'>" + SetTo("values", "/**/6/* 1 */7/* open") +
-      "</feColorMatrix><feMorphology id='morphology'>" + SetTo("radius", "8/**/ 9") +
-      "</feMorphology><feTurbulence id='turbulence'>" + SetTo("numOctaves", "/**/3/**/") +
-      "</feTurbulence></filter>");
-  document.setTime(1);
-  (void)RendererTestUtils::renderToAsciiImage(document);
-
-  EXPECT_THAT(ElementComponent<AnimatedFEGaussianBlurComponent>(document, "blur").stdDeviation,
-              Optional(Vector2d(1, 2)));
-  const auto offset = ElementComponent<AnimatedFEOffsetComponent>(document, "offset");
-  EXPECT_THAT(offset.dx, Optional(3.0));
-  EXPECT_THAT(offset.dy, testing::Eq(std::nullopt)) << "Two numbers are not one value";
-  EXPECT_THAT(ElementComponent<AnimatedFEColorMatrixComponent>(document, "matrix").values,
-              Optional(ElementsAre(6.0, 7.0)));
-  EXPECT_THAT(ElementComponent<AnimatedFEMorphologyComponent>(document, "morphology").radius,
-              Optional(Vector2d(8, 9)));
-  EXPECT_THAT(ElementComponent<AnimatedFETurbulenceComponent>(document, "turbulence").numOctaves,
-              Optional(3));
-}
-
 /// @test The last value of an animation is passed on as it was written, so its reader must skip the
 /// comments that the attribute accepts.
 TEST(RendererAnimation, LastAnimatedNumberAcceptsComments) {
@@ -564,10 +501,13 @@ TEST(RendererAnimation, LastAnimatedNumberAcceptsComments) {
       ASSERT_NE(pathStyle.properties(), nullptr);
       EXPECT_THAT(pathStyle.properties()->pathLength.get(),
                   Optional(LengthIs(expected, Lengthd::Unit::Px)));
-      EXPECT_THAT(ElementComponent<AnimatedFEOffsetComponent>(document, "offset").dx,
-                  Optional(expected));
-      EXPECT_THAT(ElementComponent<AnimatedFEGaussianBlurComponent>(document, "blur").stdDeviation,
-                  Optional(Vector2d(expected, expected)));
+      if (BuildHasFilters()) {
+        EXPECT_THAT(ElementComponent<AnimatedFEOffsetComponent>(document, "offset").dx,
+                    Optional(expected));
+        EXPECT_THAT(
+            ElementComponent<AnimatedFEGaussianBlurComponent>(document, "blur").stdDeviation,
+            Optional(Vector2d(expected, expected)));
+      }
     }
   }
 }
@@ -582,9 +522,11 @@ TEST(RendererAnimation, AuthoredNumberAcceptsComments) {
         "<path id='path' d='M1 8H15' pathLength" + quoted + "/><filter><feOffset id='offset' dx" +
         quoted + "/><feGaussianBlur id='blur' stdDeviation" + quoted + "/></filter>");
     EXPECT_THAT(ElementComponent<PathLengthComponent>(document, "path").value, testing::Eq(3.0));
-    EXPECT_THAT(ElementComponent<FEOffsetComponent>(document, "offset").dx, testing::Eq(3.0));
-    const auto blur = ElementComponent<FEGaussianBlurComponent>(document, "blur");
-    EXPECT_THAT((std::pair{blur.stdDeviationX, blur.stdDeviationY}), testing::Pair(3.0, 3.0));
+    if (BuildHasFilters()) {
+      EXPECT_THAT(ElementComponent<FEOffsetComponent>(document, "offset").dx, testing::Eq(3.0));
+      const auto blur = ElementComponent<FEGaussianBlurComponent>(document, "blur");
+      EXPECT_THAT((std::pair{blur.stdDeviationX, blur.stdDeviationY}), testing::Pair(3.0, 3.0));
+    }
   }
 }
 
@@ -612,7 +554,9 @@ TEST(RendererAnimation, AnimatedLengthsAcceptEscapesInUnits) {
                 fivePixels);
     EXPECT_THAT(ElementComponent<AnimatedPatternComponent>(document, "pattern").width, fivePixels);
     EXPECT_THAT(ElementComponent<AnimatedMaskComponent>(document, "mask").x, fivePixels);
-    EXPECT_THAT(ElementComponent<AnimatedFilterComponent>(document, "filter").y, fivePixels);
+    if (BuildHasFilters()) {
+      EXPECT_THAT(ElementComponent<AnimatedFilterComponent>(document, "filter").y, fivePixels);
+    }
     EXPECT_THAT(ElementComponent<AnimatedSymbolComponent>(document, "symbol").refX, fivePixels);
   }
 }
@@ -699,20 +643,24 @@ TEST(RendererAnimation, NumbersOutOfRangeAreIgnoredAsInTheAttribute) {
   inRange.setTime(20);
   (void)RendererTestUtils::renderToAsciiImage(inRange);
   EXPECT_EQ(ElementComponent<AnimatedStopComponent>(inRange, "stop").offset, 1.0f);
-  EXPECT_THAT(ElementComponent<AnimatedFEGaussianBlurComponent>(inRange, "blur").stdDeviation,
-              testing::Optional(Vector2d(1e308, 1e308)));
-  EXPECT_THAT(ElementComponent<AnimatedFEFuncComponent>(inRange, "func").tableValues,
-              testing::Optional(Numbers{1e308}));
+  if (BuildHasFilters()) {
+    EXPECT_THAT(ElementComponent<AnimatedFEGaussianBlurComponent>(inRange, "blur").stdDeviation,
+                testing::Optional(Vector2d(1e308, 1e308)));
+    EXPECT_THAT(ElementComponent<AnimatedFEFuncComponent>(inRange, "func").tableValues,
+                testing::Optional(Numbers{1e308}));
+  }
 
   auto authored = parseAnimated(
       "<linearGradient><stop id='stop' offset='1e400'/></linearGradient><filter>"
       "<feGaussianBlur id='blur' stdDeviation='1e400'/><feComponentTransfer><feFuncR id='func' "
       "type='table' tableValues='0 1e400'/></feComponentTransfer></filter>");
   EXPECT_EQ(ElementComponent<StopComponent>(authored, "stop").properties.offset, 0.0f);
-  const auto blur = ElementComponent<FEGaussianBlurComponent>(authored, "blur");
-  EXPECT_THAT(Vector2d(blur.stdDeviationX, blur.stdDeviationY), testing::Eq(Vector2d()));
-  EXPECT_THAT(authored.querySelector("#func")->entityHandle().get<FEFuncComponent>().tableValues,
-              testing::IsEmpty());
+  if (BuildHasFilters()) {
+    const auto blur = ElementComponent<FEGaussianBlurComponent>(authored, "blur");
+    EXPECT_THAT(Vector2d(blur.stdDeviationX, blur.stdDeviationY), testing::Eq(Vector2d()));
+    EXPECT_THAT(authored.querySelector("#func")->entityHandle().get<FEFuncComponent>().tableValues,
+                testing::IsEmpty());
+  }
 }
 
 TEST(RendererAnimation, LengthsOutOfRangeAreClampedAsInTheAttribute) {
@@ -1255,22 +1203,6 @@ TEST(RendererAnimation, TypedLineEditDuringPlaybackSurvivesRemoval) {
               testing::StartsWith("@@@@@@@@@@@@...."));
 }
 
-TEST(RendererAnimation, TypedFilterEditDuringPlaybackSurvivesRemoval) {
-  if (!ActiveRendererSupportsFeature(RendererBackendFeature::FilterEffects)) {
-    GTEST_SKIP() << "Filter effects are not compiled into this renderer";
-  }
-  auto document = parseAnimated(R"svg(
-    <defs><filter id="f" filterUnits="userSpaceOnUse" x="0" y="0" width="16" height="16">
-      <feOffset id="s" dx="0"><set attributeName="dx" to="4" dur="1s"/></feOffset>
-    </filter></defs><rect width="4" height="16" fill="black" filter="url(#f)"/>)svg");
-  document.setTime(0.5);
-  (void)RendererTestUtils::renderToAsciiImage(document);
-  document.querySelector("#s")->cast<SVGFEOffsetElement>().setOffset(12, 0);
-  document.setTime(2);
-  EXPECT_THAT(RendererTestUtils::renderToAsciiImage(document).generated,
-              testing::StartsWith("............@@@@"));
-}
-
 TEST(RendererAnimation, GeometryRestorationStorageSharesTheOutputBudget) {
   for (bool path : {false, true}) {
     SCOPED_TRACE(path);
@@ -1308,20 +1240,17 @@ TEST(RendererAnimation, TypedEditsEqualToPresentationBecomeNewBaseValues) {
   auto document = parseAnimated(R"svg(
     <line id="line" x2="4"><set attributeName="x2" to="8" dur="1s"/></line>
     <polygon id="poly" points="0 0 4 0 4 4"><set attributeName="points" to="0 0 8 0 8 8" dur="1s"/></polygon>
-    <filter><feOffset id="offset" dx="0"><set attributeName="dx" to="4" dur="1s"/></feOffset></filter>)svg");
+    )svg");
   document.setTime(0.5);
   (void)RendererTestUtils::renderToAsciiImage(document);
   auto line = document.querySelector("#line")->cast<SVGLineElement>();
   auto poly = document.querySelector("#poly")->cast<SVGPolygonElement>();
-  auto offset = document.querySelector("#offset")->cast<SVGFEOffsetElement>();
   line.setX2(Lengthd(8));
   poly.setPoints({{0, 0}, {8, 0}, {8, 8}});
-  offset.setOffset(4, 0);
   document.setTime(2);
   (void)RendererTestUtils::renderToAsciiImage(document);
   EXPECT_THAT(line.x2(), testing::Eq(Lengthd(8)));
   EXPECT_THAT(poly.points(), testing::ElementsAre(Vector2d(0, 0), Vector2d(8, 0), Vector2d(8, 8)));
-  EXPECT_EQ(offset.dx(), 4);
 }
 
 TEST(RendererAnimation, SetNoneClearsStrokeDashesAndRestoresAfterSeeking) {
@@ -1663,30 +1592,6 @@ void ExpectAuthoredPaintGetters(SVGDocument& document) {
   EXPECT_EQ(radial.spreadMethod(), GradientSpreadMethod::Pad);
 }
 
-void ExpectAuthoredFilterGetters(SVGDocument& document) {
-  const auto filter = document.querySelector("#flt")->cast<SVGFilterElement>();
-  EXPECT_THAT(filter.x(), LengthIs(1.0, Lengthd::Unit::None));
-  EXPECT_THAT(filter.y(), LengthIs(2.0, Lengthd::Unit::None));
-  EXPECT_THAT(filter.width(), LengthIs(12.0, Lengthd::Unit::None));
-  EXPECT_THAT(filter.height(), LengthIs(14.0, Lengthd::Unit::None));
-  EXPECT_EQ(filter.filterUnits(), FilterUnits::UserSpaceOnUse);
-  EXPECT_EQ(filter.primitiveUnits(), PrimitiveUnits::ObjectBoundingBox);
-
-  const auto feOffset = document.querySelector("#feoff")->cast<SVGFEOffsetElement>();
-  EXPECT_THAT(feOffset.x(), LengthIs(1.0, Lengthd::Unit::None));
-  EXPECT_THAT(feOffset.y(), LengthIs(2.0, Lengthd::Unit::None));
-  EXPECT_THAT(feOffset.width(), LengthIs(8.0, Lengthd::Unit::None));
-  EXPECT_THAT(feOffset.height(), LengthIs(9.0, Lengthd::Unit::None));
-  EXPECT_THAT(feOffset.result(), testing::Optional(testing::Eq(RcString("baseOff"))));
-  EXPECT_DOUBLE_EQ(feOffset.dx(), 1.0);
-  EXPECT_DOUBLE_EQ(feOffset.dy(), 2.0);
-
-  const auto feBlur = document.querySelector("#feblur")->cast<SVGFEGaussianBlurElement>();
-  EXPECT_THAT(feBlur.result(), testing::Optional(testing::Eq(RcString("baseBlur"))));
-  EXPECT_DOUBLE_EQ(feBlur.stdDeviationX(), 1.0);
-  EXPECT_DOUBLE_EQ(feBlur.stdDeviationY(), 2.0);
-}
-
 void ExpectAuthoredViewportAndMarkerGetters(SVGDocument& document) {
   const auto symbol = document.querySelector("#sym")->cast<SVGSymbolElement>();
   EXPECT_THAT(symbol.refX(), LengthIs(1.0, Lengthd::Unit::None));
@@ -1750,7 +1655,6 @@ void ExpectAuthoredTextAndGeometryGetters(SVGDocument& document) {
 void ExpectAllAuthoredAnimationAttributeGetters(SVGDocument& document, std::string_view phase) {
   SCOPED_TRACE(phase);
   ExpectAuthoredPaintGetters(document);
-  ExpectAuthoredFilterGetters(document);
   ExpectAuthoredViewportAndMarkerGetters(document);
   ExpectAuthoredTextAndGeometryGetters(document);
 }
@@ -1783,28 +1687,6 @@ TEST(RendererAnimation, AuthoredAnimationAttributeGettersPreserveBaseValuesAcros
         <set attributeName="maskUnits" to="objectBoundingBox" dur="2s"/>
         <set attributeName="maskContentUnits" to="userSpaceOnUse" dur="2s"/>
       </mask>
-      <filter id="flt" x="1" y="2" width="12" height="14" filterUnits="userSpaceOnUse"
-              primitiveUnits="objectBoundingBox">
-        <set attributeName="x" to="3" dur="2s"/>
-        <set attributeName="y" to="4" dur="2s"/>
-        <set attributeName="width" to="8" dur="2s"/>
-        <set attributeName="height" to="10" dur="2s"/>
-        <set attributeName="filterUnits" to="objectBoundingBox" dur="2s"/>
-        <set attributeName="primitiveUnits" to="userSpaceOnUse" dur="2s"/>
-        <feOffset id="feoff" x="1" y="2" width="8" height="9" dx="1" dy="2" result="baseOff">
-          <set attributeName="x" to="3" dur="2s"/>
-          <set attributeName="y" to="4" dur="2s"/>
-          <set attributeName="width" to="10" dur="2s"/>
-          <set attributeName="height" to="11" dur="2s"/>
-          <set attributeName="dx" to="5" dur="2s"/>
-          <set attributeName="dy" to="6" dur="2s"/>
-          <set attributeName="result" to="animOff" dur="2s"/>
-        </feOffset>
-        <feGaussianBlur id="feblur" stdDeviation="1 2" result="baseBlur">
-          <set attributeName="stdDeviation" to="4 5" dur="2s"/>
-          <set attributeName="result" to="animBlur" dur="2s"/>
-        </feGaussianBlur>
-      </filter>
       <linearGradient id="lg" x1="10%" y1="20%" x2="80%" y2="90%"
                       gradientUnits="objectBoundingBox" spreadMethod="pad">
         <set attributeName="x1" to="0%" dur="2s"/>
@@ -2069,30 +1951,7 @@ void VerifyAnimatedPaintMaskClipAndMarker() {
   EXPECT_THAT(marker.markerWidth(), LengthIs(2.0, Lengthd::Unit::None));
 }
 
-void VerifyAnimatedFilterAndTextIfSupported() {
-  if (ActiveRendererSupportsFeature(RendererBackendFeature::FilterEffects)) {
-    auto filterDoc = parseAnimated(R"svg(
-      <defs>
-        <filter id="flt" x="0" y="0" width="4" height="16" filterUnits="userSpaceOnUse">
-          <set attributeName="width" to="16" dur="2s"/>
-          <feOffset id="off" dx="0" dy="0">
-            <set attributeName="dx" to="6" dur="2s"/>
-          </feOffset>
-        </filter>
-      </defs>
-      <rect x="0" y="0" width="6" height="16" fill="black" filter="url(#flt)"/>)svg");
-    const auto filter = filterDoc.querySelector("#flt")->cast<SVGFilterElement>();
-    const auto feOffset = filterDoc.querySelector("#off")->cast<SVGFEOffsetElement>();
-    filterDoc.setTime(1.0);
-    auto expectedFilter =
-        parseAnimated(R"svg(<rect x="6" y="0" width="6" height="16" fill="black"/>)svg");
-    editor::tests::CompareBitmapToBitmap(
-        RenderDocumentWithActiveBackend(filterDoc), RenderDocumentWithActiveBackend(expectedFilter),
-        "animated-filter-offset-active", editor::tests::PixelmatchIdentityParams());
-    EXPECT_THAT(filter.width(), LengthIs(4.0, Lengthd::Unit::None));
-    EXPECT_DOUBLE_EQ(feOffset.dx(), 0.0);
-  }
-
+void VerifyAnimatedTextIfSupported() {
   if (ActiveRendererSupportsFeature(RendererBackendFeature::Text)) {
     auto textDoc = parseAnimated(R"svg(
       <defs><path id="guide" d="M0 10H32"/></defs>
@@ -2124,7 +1983,7 @@ void VerifyAnimatedFilterAndTextIfSupported() {
 TEST(RendererAnimation, AnimatedAttributesDriveRenderingAndQueriesWhilePreservingAuthoredGetters) {
   VerifyAnimatedViewportSymbolAndPathLength();
   VerifyAnimatedPaintMaskClipAndMarker();
-  VerifyAnimatedFilterAndTextIfSupported();
+  VerifyAnimatedTextIfSupported();
 }
 
 TEST(RendererAnimation, MutationsDuringActiveAttributeAnimationUpdateAuthoredBaseCleanly) {

@@ -6,7 +6,6 @@
 
 #include "donner/base/tests/ScopedCommaDecimalGlobalLocale.h"
 #include "donner/editor/tests/BitmapGoldenCompare.h"
-#include "donner/svg/SVGFEFloodElement.h"
 #include "donner/svg/SVGMarkerElement.h"
 #include "donner/svg/SVGPatternElement.h"
 #include "donner/svg/SVGTextPathElement.h"
@@ -255,27 +254,6 @@ TEST(RendererAnimationCoordinateContext, TextPathToOnlyUsesTypedOffset) {
   editor::tests::CompareBitmapToBitmap(
       RenderDocumentWithActiveBackend(document), RenderDocumentWithActiveBackend(restored),
       "text-path-typed-offset-restored", editor::tests::PixelmatchIdentityParams());
-}
-
-TEST(RendererAnimationCoordinateContext, FilterPrimitiveToOnlyUsesTypedRegion) {
-  if (!ActiveRendererSupportsFeature(RendererBackendFeature::FilterEffects)) {
-    GTEST_SKIP() << "Filters are disabled in this configuration";
-  }
-  const std::string prefix =
-      "<defs><filter id='f' filterUnits='userSpaceOnUse' x='0' y='0' width='16' height='16'>"
-      "<feFlood id='p' flood-color='red' x='0' y='0' height='16'";
-  const std::string suffix = "/></filter></defs><rect width='16' height='16' filter='url(#f)'/>";
-  auto document =
-      instantiateSubtree(prefix + " width='4'" + suffix +
-                             "<animate href='#p' attributeName='width' to='12' dur='2s'/>",
-                         parser::SVGParser::Options(), Vector2i(16, 16));
-  document.querySelector("#p")->cast<SVGFEFloodElement>().setWidth(Lengthd(8));
-  auto expected = instantiateSubtree(prefix + " width='10'" + suffix, parser::SVGParser::Options(),
-                                     Vector2i(16, 16));
-  document.setTime(1);
-  editor::tests::CompareBitmapToBitmap(
-      RenderDocumentWithActiveBackend(document), RenderDocumentWithActiveBackend(expected),
-      "filter-primitive-typed-region", editor::tests::PixelmatchIdentityParams());
 }
 
 TEST(RendererAnimationCoordinateContext, FilterPrimitiveUsesInheritedAndSampledUnits) {

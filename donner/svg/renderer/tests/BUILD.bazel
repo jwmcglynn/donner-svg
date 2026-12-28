@@ -91,6 +91,7 @@ donner_cc_test(
         "geode",
     ],
     deps = [
+        ":renderer_test_backend",
         "//donner/base",
         "//donner/base:base_test_utils",
         "//donner/editor/tests:bitmap_golden_compare",
@@ -320,6 +321,10 @@ donner_cc_library(
         "DONNER_GEODE_BACKEND_AVAILABLE",
         "DONNER_GEODE_WGPU_REFERENCE=1",
     ],
+    local_defines = select({
+        "//donner/svg/renderer:filters_enabled": ["DONNER_FILTERS_ENABLED"],
+        "//conditions:default": [],
+    }),
     target_compatible_with = ["@platforms//os:linux"] + select({
         "//donner/svg/renderer/geode:geode_enabled": [],
         "//conditions:default": ["@platforms//:incompatible"],
@@ -931,6 +936,7 @@ donner_cc_test(
         "//donner/svg/renderer",
         "//donner/svg/renderer:gif_encoder",
         "//donner/svg/renderer:renderer_driver",
+        "//donner/svg/tests:parser_test_utils",
         "@com_google_gtest//:gtest_main",
     ],
 )
@@ -972,6 +978,7 @@ donner_cc_test(
         "//donner/svg/components",
         "//donner/svg/renderer",
         "//donner/svg/renderer:renderer_driver",
+        "//donner/svg/tests:parser_test_utils",
         "@com_google_gtest//:gtest_main",
     ],
 )
@@ -1115,6 +1122,7 @@ donner_cc_test(
         "//donner/svg/renderer:renderer_utils",
         "//donner/svg/renderer/tests:rgba_test_matchers",
         "//donner/svg/resources:font_manager",
+        "//donner/svg/tests:parser_test_utils",
         "//donner/svg/text:text_engine",
         "//donner/svg/text:text_tier_test_utils",
         "@com_google_gtest//:gtest_main",
@@ -1235,10 +1243,7 @@ donner_cc_test(
     name = "filter_attribute_edit_tests",
     srcs = ["FilterAttributeEdit_tests.cc"],
     opens_gpu_device = True,
-    variants = [
-        "tiny",
-        "geode",
-    ],
+    variants = ["geode"],
     deps = [
         ":renderer_test_utils",
         "//donner/base:base_test_utils",
@@ -1372,17 +1377,18 @@ donner_cc_test(
 
 donner_cc_test(
     name = "renderer_animation_filter_base_tests",
-    srcs = ["RendererAnimationFilterBase_tests.cc"],
+    srcs = [
+        "RendererAnimationFilterBase_tests.cc",
+        "RendererAnimationFilterEdit_tests.cc",
+    ],
     opens_gpu_device = True,
     # Each case renders several frames and authored references.
     shard_count = 4,
-    variants = [
-        "tiny",
-        "geode",
-    ],
+    variants = ["geode"],
     deps = [
         ":renderer_test_utils",
         "//donner/base",
+        "//donner/base:base_test_utils",
         "//donner/editor/tests:bitmap_golden_compare",
         "//donner/svg",
         "//donner/svg/components",
@@ -1439,9 +1445,15 @@ donner_cc_test(
 donner_cc_test(
     name = "renderer_animation_reference_base_tests",
     srcs = ["RendererAnimationReferenceBase_tests.cc"],
+    local_defines = select({
+        "//donner/svg/renderer:filters_enabled": ["DONNER_FILTERS_ENABLED"],
+        "//conditions:default": [],
+    }),
     opens_gpu_device = True,
     # Each case renders several frames and authored references.
     shard_count = 4,
+    # Compiles with DONNER_FILTERS_ENABLED when filters are on.
+    variant_neutral = False,
     variants = [
         "tiny",
         "no_text",

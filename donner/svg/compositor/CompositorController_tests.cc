@@ -186,6 +186,7 @@ std::unique_ptr<NiceMock<MockRendererInterface>> MakeStyleAdmissionRenderer(int&
 class CompositorStyleAdmissionTest : public testing::TestWithParam<bool> {};
 
 TEST_P(CompositorStyleAdmissionTest, DirtyTilesAndSegmentsShareFrameAllowance) {
+  DONNER_SKIP_UNLESS_FILTERS_BUILT_IN();
   SVGDocument document = MakeStyleAdmissionDocument();
   int blueDraws = 0;
   auto renderer = MakeStyleAdmissionRenderer(blueDraws);
@@ -220,6 +221,7 @@ TEST_P(CompositorStyleAdmissionTest, DirtyTilesAndSegmentsShareFrameAllowance) {
 }
 
 TEST(CompositorStyleWarmupTest, DeferredWarmupHasOneIndependentAllowance) {
+  DONNER_SKIP_UNLESS_FILTERS_BUILT_IN();
   SVGDocument document = MakeStyleAdmissionDocument();
   int blueDrawCommands = 0;
   auto renderer = MakeStyleAdmissionRenderer(blueDrawCommands);
@@ -403,6 +405,7 @@ TEST_F(CompositorControllerTest, ConcurrentFlatDrawCancelsBetweenEntitiesAndRedr
 }
 
 TEST_F(CompositorControllerTest, ConcurrentLastLayerRemovalPreservesLiveTextIdentity) {
+  DONNER_SKIP_UNLESS_FILTERS_BUILT_IN();
   DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
   SVGDocument document = makeDocument(R"svg(
     <defs><filter id="blur"><feGaussianBlur stdDeviation="1"/></filter></defs>
@@ -1372,6 +1375,7 @@ TEST_F(CompositorControllerTest, SimpleFillNoFallback) {
 }
 
 TEST_F(CompositorControllerTest, FilterTriggersFallback) {
+  DONNER_SKIP_UNLESS_FILTERS_BUILT_IN();
   SVGDocument document = makeDocument(R"svg(
     <defs>
       <filter id="blur"><feGaussianBlur stdDeviation="5" /></filter>
@@ -1534,7 +1538,8 @@ TEST_F(CompositorControllerTest, PromoteDescendantUnderRawCompositingAncestorUse
               CompositorController::PromoteRefusalReason::None);
   };
 
-  expectOwningTiles(R"svg(
+  if (BuildHasFilters()) {
+    expectOwningTiles(R"svg(
     <defs>
       <filter id="blur"><feGaussianBlur stdDeviation="2" /></filter>
     </defs>
@@ -1542,6 +1547,7 @@ TEST_F(CompositorControllerTest, PromoteDescendantUnderRawCompositingAncestorUse
       <rect id="target" width="10" height="10" fill="red" />
     </g>
   )svg");
+  }
   expectOwningTiles(R"svg(
     <defs>
       <clipPath id="cp"><rect width="5" height="5" /></clipPath>
@@ -2506,6 +2512,7 @@ TEST_F(CompositorControllerTest, CancelledRenderLeavesDirtyLayerForNextFrame) {
 }
 
 TEST_F(CompositorControllerTest, IntrinsicSizeMandatoryFilterLayerHasNonZeroCanvasOffset) {
+  DONNER_SKIP_UNLESS_FILTERS_BUILT_IN();
   // Mandatory-detected filter layers rasterize
   // into an offscreen sized to their tight canvas bounds (with 1px AA
   // padding), not the full viewport. The MockRenderer's takeSnapshot
@@ -2581,6 +2588,7 @@ TEST_F(CompositorControllerTest, EditorPromotedLayerAlsoUsesIntrinsicSize) {
 }
 
 TEST_F(CompositorControllerTest, IntrinsicSizeLayerFastPathTranslationStillWorks) {
+  DONNER_SKIP_UNLESS_FILTERS_BUILT_IN();
   // The fast-path delta math is independent of bitmap size. Verify
   // that a translation applied to an in-bounds mandatory-filter parent group
   // produces the expected `canvasFromBitmap` translation on top of
@@ -2625,6 +2633,7 @@ TEST_F(CompositorControllerTest, IntrinsicSizeLayerFastPathTranslationStillWorks
 }
 
 TEST_F(CompositorControllerTest, CanvasClippedMandatoryFilterLayerRerasterizesOnTranslation) {
+  DONNER_SKIP_UNLESS_FILTERS_BUILT_IN();
   // A mandatory filter layer whose default -10% filter region starts clipped against the canvas
   // edge (at (0, 0)) must re-rasterize when translated inward rather than sliding the clipped tile.
   SVGDocument document = makeDocument(R"svg(
@@ -2658,6 +2667,7 @@ TEST_F(CompositorControllerTest, CanvasClippedMandatoryFilterLayerRerasterizesOn
 }
 
 TEST_F(CompositorControllerTest, MandatoryFilterLayerSurvivesCanvasResize) {
+  DONNER_SKIP_UNLESS_FILTERS_BUILT_IN();
   // Regression for the detector-ordering bug surfaced by the layer
   // inspector: `RenderingContext::invalidateRenderTree()`
   // (called by `SVGDocument::setCanvasSize`) clears every
@@ -2706,6 +2716,7 @@ TEST_F(CompositorControllerTest, MandatoryFilterLayerSurvivesCanvasResize) {
 }
 
 TEST_F(CompositorControllerTest, DeferredFirstFrameWarmupDoesNotDelayPresentableDraw) {
+  DONNER_SKIP_UNLESS_FILTERS_BUILT_IN();
   SVGDocument document = makeDocument(R"svg(
     <defs>
       <filter id="f"><feGaussianBlur stdDeviation="2"/></filter>
@@ -2734,6 +2745,7 @@ TEST_F(CompositorControllerTest, DeferredFirstFrameWarmupDoesNotDelayPresentable
 }
 
 TEST_F(CompositorControllerTest, SnapshotLayerInspectorRowsFormatsFallbackReasons) {
+  DONNER_SKIP_UNLESS_FILTERS_BUILT_IN();
   SVGDocument document = makeDocument(R"svg(
     <defs>
       <filter id="f"><feGaussianBlur stdDeviation="2"/></filter>
@@ -2873,6 +2885,7 @@ TEST_F(CompositorControllerTest, RemapAfterStructuralReplaceFailsWhenActiveHintI
 }
 
 TEST_F(CompositorControllerTest, RemapAfterStructuralReplaceFailsWhenMandatoryLayerIsMissing) {
+  DONNER_SKIP_UNLESS_FILTERS_BUILT_IN();
   SVGDocument document = makeDocument(R"svg(
     <defs>
       <filter id="blur"><feGaussianBlur stdDeviation="2" /></filter>
@@ -3550,6 +3563,7 @@ TEST_F(CompositorControllerCpuSnapshotTest, EmptySnapshotDestroysTheOffscreenAnd
 // An empty snapshot the surface budget refused is a budget strike, as on the texture path: two at
 // the same canvas size switch the tile to direct compose and stop further attempts.
 TEST_F(CompositorControllerCpuSnapshotTest, PersistentBudgetRefusalFallsBackToDirectCompose) {
+  DONNER_SKIP_UNLESS_FILTERS_BUILT_IN();
   SVGDocument document = makeDocument(R"svg(
     <defs><filter id="blur"><feGaussianBlur stdDeviation="1" /></filter></defs>
     <rect id="target" x="10" y="10" width="20" height="20" fill="red" filter="url(#blur)" />
@@ -3704,6 +3718,7 @@ TEST_F(CompositorControllerTest, SurfaceBudgetRejectionStopsFurtherTileAttemptsI
 }
 
 TEST_F(CompositorControllerTest, PaintOrderCompletenessRequiresBothLayerAndSegmentPayloads) {
+  DONNER_SKIP_UNLESS_FILTERS_BUILT_IN();
   for (const int failingAttempt : {1, 2}) {
     SCOPED_TRACE(failingAttempt);
     SVGDocument document = makeDocument(R"svg(
@@ -3749,6 +3764,7 @@ TEST_F(CompositorControllerTest, PaintOrderCompletenessRequiresBothLayerAndSegme
 // presented immediately (direct-drawn into the main frame) and no further
 // allocations are attempted until the canvas size changes.
 TEST_F(CompositorControllerTest, PersistentSurfaceBudgetRejectionFallsBackToDirectCompose) {
+  DONNER_SKIP_UNLESS_FILTERS_BUILT_IN();
   SVGDocument document = makeDocument(R"svg(
     <defs><filter id="blur"><feGaussianBlur stdDeviation="1" /></filter></defs>
     <rect id="target" x="10" y="10" width="20" height="20" fill="red" filter="url(#blur)" />
@@ -3836,6 +3852,7 @@ TEST_F(CompositorControllerTest, ComposeDrawsNothingIntoARefusedFrameTarget) {
 // for the incomplete tile set. A frame whose target the budget refuses holds no document and does
 // not stand in.
 TEST_F(CompositorControllerTest, ComposedFrameStandsInForTilesPresentedDirectly) {
+  DONNER_SKIP_UNLESS_FILTERS_BUILT_IN();
   SVGDocument document = makeDocument(R"svg(
     <defs><filter id="blur"><feGaussianBlur stdDeviation="1" /></filter></defs>
     <rect id="target" x="10" y="10" width="20" height="20" fill="red" filter="url(#blur)" />
@@ -3907,6 +3924,7 @@ TEST_F(CompositorControllerTest, NonBudgetAllocationFailureKeepsImmediateLayerIm
 // by a CPU upload: the compose counts it and marks the layer dirty so the next
 // frame re-rasterizes the tile.
 TEST_F(CompositorControllerTest, ComposeTextureDrawFailureMarksLayerDirtyWithoutCpuFallback) {
+  DONNER_SKIP_UNLESS_FILTERS_BUILT_IN();
   SVGDocument document = makeDocument(R"svg(
     <defs><filter id="blur"><feGaussianBlur stdDeviation="1" /></filter></defs>
     <rect id="target" x="10" y="10" width="20" height="20" fill="red" filter="url(#blur)" />
@@ -3944,6 +3962,7 @@ TEST_F(CompositorControllerTest, ComposeTextureDrawFailureMarksLayerDirtyWithout
 // A declined texture draw earns one re-rasterize; if the fresh payload is declined too, the
 // tile stops re-rasterizing rather than allocating a new texture every frame.
 TEST_F(CompositorControllerTest, RepeatedComposeDeclineStopsReRasterizingAfterTwoStrikes) {
+  DONNER_SKIP_UNLESS_FILTERS_BUILT_IN();
   SVGDocument document = makeDocument(R"svg(
     <defs><filter id="blur"><feGaussianBlur stdDeviation="1" /></filter></defs>
     <rect id="target" x="10" y="10" width="20" height="20" fill="red" filter="url(#blur)" />

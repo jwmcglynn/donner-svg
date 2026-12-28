@@ -269,6 +269,7 @@ TEST(RendererAnimationStyleBase, AnimatedLightingColorMatchesStaticLighting) {
 }
 
 TEST(RendererAnimationStyleBase, LightingColorRespectsContextPriorityAndStyleRemoval) {
+  DONNER_SKIP_UNLESS_FILTERS_BUILT_IN();
   struct Case {
     const char* name;
     const char* attributes;
@@ -481,6 +482,9 @@ TEST(RendererAnimationStyleBase, LowerInitialOpacityIsResolvedBeforeToOnlyInterp
 
 TEST(RendererAnimationStyleBase, ResourceOpacityPreservesStylesAndTypedPriority) {
   for (const bool flood : {false, true}) {
+    if (flood && !BuildHasFilters()) {
+      continue;
+    }
     for (const bool important : {false, true}) {
       for (const bool typed : {false, true}) {
         SCOPED_TRACE(flood);

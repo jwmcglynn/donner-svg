@@ -28,6 +28,7 @@
 #include "donner/svg/renderer/tests/RendererTestBackend.h"
 #include "donner/svg/renderer/tests/RgbaTestMatchers.h"
 #include "donner/svg/resources/ResourceLoaderInterface.h"
+#include "donner/svg/tests/ParserTestUtils.h"
 
 namespace donner::svg {
 namespace {
@@ -685,6 +686,7 @@ TEST(SubDocumentFiltersTest, FeImageExternalContentStaysOutOfOtherBoxes) {
 /// use the next twice measures exponentially many occurrences. Measurement is charged to its own
 /// frame allowance, which stops it at that allowance.
 TEST(SubDocumentFiltersTest, BranchingExternalUseMeasurementStaysWithinItsAllowance) {
+  DONNER_SKIP_UNLESS_FILTERS_BUILT_IN();
   constexpr int kDepth = 8;
   Documents documents;
   const std::string head = "<svg xmlns='http://www.w3.org/2000/svg' width='32' height='32'>";
@@ -716,6 +718,7 @@ TEST(SubDocumentFiltersTest, BranchingExternalUseMeasurementStaysWithinItsAllowa
 /// so they charge the measurement allowance what a single owner does. At an allowance that admits
 /// exactly that charge, both owners still bound all of the content, as they do in-document.
 TEST(SubDocumentFiltersTest, NestedBoxEffectOwnersMeasureEachExternalUseOnce) {
+  DONNER_SKIP_UNLESS_FILTERS_BUILT_IN();
   const std::string sprite =
       "<rect id='sprite' x='-2' y='-2' width='4' height='4' fill='#2050d0' "
       "transform='rotate(30)'/>";
@@ -833,6 +836,9 @@ std::string WithReference(std::string host, std::string_view prefix) {
 /// Measuring many occurrences of one large external path for a host effect retains one copy of
 /// it for the frame, which every occurrence's geometry shares.
 TEST(SubDocumentFiltersTest, ManyUsesOfOnePathRetainOneCopy) {
+  if (!ActiveRendererSupportsFeature(RendererBackendFeature::FilterEffects)) {
+    GTEST_SKIP() << "Filter effects are not compiled into this renderer";
+  }
   const Documents documents = {
       {"sheet.svg", "<svg xmlns='http://www.w3.org/2000/svg' width='32' height='32'><defs>" +
                         LargePathDefs() + "</defs></svg>"}};
@@ -929,6 +935,9 @@ std::string SizedUsesHost(int uses, bool distinct) {
 /// comparisons with each other's copies, so comparisons grow linearly with the occurrences rather
 /// than quadratically. Occurrences of the same geometry each compare with the one retained copy.
 TEST(SubDocumentFiltersTest, PathComparisonsStayLinearInTheOccurrences) {
+  if (!ActiveRendererSupportsFeature(RendererBackendFeature::FilterEffects)) {
+    GTEST_SKIP() << "Filter effects are not compiled into this renderer";
+  }
   const Documents documents = {
       {"sheet.svg",
        "<svg xmlns='http://www.w3.org/2000/svg' width='32' height='32'><defs><symbol id='s'>"
