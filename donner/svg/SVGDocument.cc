@@ -2690,7 +2690,7 @@ xml::ApplySourceEditResult SVGDocument::setElementAttributeImpl(
   xml::ApplySourceEditResult result;
   if (hasObserver) {
     std::vector<donner::components::TreeChange> group{donner::components::TreeChange::SetAttribute(
-        element.handle_.resolve(), name, RcString(value))};
+        element.handle_.resolve(), name, RcString(value), markSettledTransformPaint)};
     if (const Expected<void, DomError> ok =
             donner::components::ExecuteTreeChanges(documentState_->registry(), group);
         !ok.has_value()) {

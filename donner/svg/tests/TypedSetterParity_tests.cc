@@ -1088,6 +1088,29 @@ TEST(TypedSetterParityTests, RemoveStyleWithoutRoomForTheOtherPropertiesRemovesT
                                        editor::tests::PixelmatchIdentityParams());
 }
 
+TEST(TypedSetterParityTests, SetTransformOverPayloadLimitChangesNothing) {
+  source::SourceView view = OpenWithSmallLimit(R"(<svg xmlns="http://www.w3.org/2000/svg">)"
+                                               R"(<rect width="10" height="8"/></svg>)");
+  SVGDocument& document = view.document();
+  auto rect = document.querySelector("rect")->cast<SVGRectElement>();
+
+  // Fill the limit, so that no other attribute fits.
+  using Budget = components::ParsedPayloadResourceBudget;
+  const auto& budget = document.registry().ctx().get<Budget>();
+  const std::size_t bytesLeft = kSmallPayloadLimit - budget.securityStats().retainedBytes;
+  const std::size_t valueLength =
+      (bytesLeft - Budget::kBytesPerAttribute) / Budget::kAttributeBytesPerSourceByte -
+      std::string_view("data-x").size();
+  ASSERT_THAT(rect.setAttribute("data-x", std::string(valueLength, 'x')), Succeeds());
+  const std::string sourceBefore(view.sourceText());
+
+  rect.setTransform(Transform2d::Translate(7.0, 9.0));
+  EXPECT_THAT(view.sourceText(), testing::Eq(sourceBefore));
+  EXPECT_THAT(rect.getAttribute("transform"), testing::Eq(std::nullopt));
+  EXPECT_THAT(rect.transform(), testing::Eq(Transform2d()));
+  EXPECT_THAT(rect.width(), testing::Eq(Lengthd(10)));
+}
+
 /// Where the element of a \ref StylePayloadLimitCase is.
 enum class StylePayloadElement {
   DetachedWithSourceView,  ///< Not in the tree of a document with a source view.
