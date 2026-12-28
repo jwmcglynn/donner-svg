@@ -6106,6 +6106,7 @@ TEST_F(RendererRegressionTests, FontShorthandMatchesExpandedLonghands) {
 }
 
 TEST_F(RendererRegressionTests, VerticalAlignMatchesItsLonghands) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
   const auto render = [](std::string_view fontSize, std::string_view style) {
     SVGDocument document = instantiateSubtree(
         R"svg(<text x="10" y="80" font-family="Noto Sans" font-size="60">A<tspan font-size=")svg" +

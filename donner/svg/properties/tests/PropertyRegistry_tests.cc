@@ -3547,6 +3547,14 @@ TEST(PropertyRegistry, VerticalAlignCssWideKeywordsApplyToBothLonghands) {
                 Optional(inherits ? BaselineShift::Super() : BaselineShift()));
   }
 
+  PropertyRegistry lineAlignedParent;
+  lineAlignedParent.parseStyle("vertical-align: middle top");
+  PropertyRegistry lineAlignedChild;
+  lineAlignedChild.parseStyle("vertical-align: inherit");
+  const PropertyRegistry inheritedTop = lineAlignedChild.inheritFrom(lineAlignedParent);
+  EXPECT_THAT(inheritedTop.alignmentBaseline.get(), Optional(DominantBaseline::Middle));
+  EXPECT_THAT(inheritedTop.baselineShift.get(), Optional(BaselineShift::Top()));
+
   const PropertyRegistry undeclared = PropertyRegistry().inheritFrom(parent);
   EXPECT_THAT(undeclared.alignmentBaseline.get(), Optional(DominantBaseline::Auto));
   EXPECT_THAT(undeclared.baselineShift.get(), Optional(BaselineShift()));

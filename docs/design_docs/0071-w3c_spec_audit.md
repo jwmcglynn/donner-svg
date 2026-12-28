@@ -1443,7 +1443,8 @@ The audit introduces no runtime architecture. It adds documentation:
   "Unverified" sections.
 - `docs/spec_audit/matrix.tsv`, one line per matrix row with ledger, key, class, impact, size and
   whether a test exists. The numbers in this document were computed from it at the time of writing
-  and can be recomputed from it.
+  and can be recomputed from it. They do not equal its current counts, because some changes updated
+  only the matrix.
 
 A row is identified by its ledger and key. Keys have a kind prefix: `el:` element, `attr:` attribute
 (with `@element` where the row is element specific), `prop:` property, `val:` value of an attribute
