@@ -564,7 +564,8 @@ private:
   /// output has left.
   [[nodiscard]] tiny_skia::StrokeLimits frameStrokeLimits() const;
   /// Charges the measurement steps and outline points a stroke took under \p limits to the frame,
-  /// or rejects the draw budget when it passed a limit or the frame has no room for it.
+  /// or rejects the draw budget when it passed a limit or the frame has no room for it. Records a
+  /// refusal for a stroke that was lost without passing a limit; the rest of the frame is drawn.
   bool chargeStroke(const tiny_skia::StrokeLimits& limits);
   void resetOwnedFrameBudgets();
   void prepareRetainedClipEpochBudget(int pixelWidth, int pixelHeight);
@@ -741,6 +742,8 @@ private:
   bool failNextLocalFilterRasterAllocationForTesting_ = false;
   std::size_t frameResourceScopeDepth_ = 0;
   std::shared_ptr<DashedPathWorkBudget> dashedPathWorkBudget_;
+  /// Counts paths that TinySkia cannot draw as refusals of \ref cssMaskWorkBudget_, so a mask that
+  /// lost one hides its content.
   std::shared_ptr<tiny_skia::LinearPathBudget> polygonBudget_ =
       std::make_shared<tiny_skia::LinearPathBudget>();
   /// Most outline points one stroke expansion may emit; a stroke past it rejects the draw budget.

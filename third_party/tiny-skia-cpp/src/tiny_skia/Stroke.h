@@ -55,6 +55,10 @@ struct StrokeLimits {
   std::size_t measureSteps = 0;   ///< Curve-measurement steps taken, counted by the dasher.
   std::size_t outlinePoints = 0;  ///< Outline points emitted, counted by the stroker.
   bool exceeded = false;          ///< Set when a dash or stroke stopped at its bound.
+  /// Set when a dash or stroke within both bounds still produced no path, because it has too many
+  /// dashes or numbers that floats cannot hold. Not set for a stroke that has nothing to draw, such
+  /// as one of zero width or a path that lies in a gap.
+  bool lost = false;
 };
 
 /// Lowers \p resScale, if need be, so that the curve tolerance `toleranceAtUnitScale / resScale`

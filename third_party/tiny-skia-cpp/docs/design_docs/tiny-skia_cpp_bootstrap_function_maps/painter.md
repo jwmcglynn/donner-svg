@@ -18,9 +18,9 @@ Legend: `☐` Not started, `🧩` Stub only, `🟡` Implemented/tested (Rust com
 | `DrawTiler::Iterator::next` | `DrawTiler::next()` | 🟢 | Line-by-line audited: Row-major tile iteration matches Rust. Validated in audit 2026-03-02. |
 | `is_too_big_for_math` | `isTooBigForMath()` | 🟢 | Line-by-line audited: SCALAR_MAX * 0.25 threshold with NaN-safe comparison matches Rust. Validated in audit 2026-03-02. |
 | `treat_as_hairline` | `treatAsHairline()` | 🟢 | Line-by-line audited: Zero-width, non-AA, fastLen + ave logic matches Rust. Validated in audit 2026-03-02. |
-| `PixmapMut::fill_rect` | `fillRect()` | 🟢 | Line-by-line audited: Identity fast path and transform delegation match Rust. Validated in audit 2026-03-02. Donner addition: returns early on an [empty destination](#empty-destinations). |
-| `PixmapMut::fill_path` | `fillPath()` | 🟢 | Line-by-line audited: Identity path with tiling and transform path match Rust. Validated in audit 2026-03-02. Donner addition: returns early on an [empty destination](#empty-destinations). |
-| `PixmapMut::stroke_path` | `strokePath()` | 🟢 | Line-by-line audited: Dash, hairline detect, thick stroke via fill match Rust. Validated in audit 2026-03-02. Donner addition: native and scalar tests verify exact coverage for [eligible rectangle strokes](#rectangular-stroke-coverage). |
+| `PixmapMut::fill_rect` | `fillRect()` | 🟢 | Line-by-line audited: Identity fast path and transform delegation match Rust. Validated in audit 2026-03-02. Donner additions: returns early on an [empty destination](#empty-destinations); counts [lost paths](#lost-paths). |
+| `PixmapMut::fill_path` | `fillPath()` | 🟢 | Line-by-line audited: Identity path with tiling and transform path match Rust. Validated in audit 2026-03-02. Donner additions: returns early on an [empty destination](#empty-destinations); counts [lost paths](#lost-paths). |
+| `PixmapMut::stroke_path` | `strokePath()` | 🟢 | Line-by-line audited: Dash, hairline detect, thick stroke via fill match Rust. Validated in audit 2026-03-02. Donner additions: native and scalar tests verify exact coverage for [eligible rectangle strokes](#rectangular-stroke-coverage); counts [lost paths](#lost-paths). |
 | `PixmapMut::stroke_hairline` | `strokeHairline()` | 🟢 | Line-by-line audited: Dispatch to scan::hairline{_aa}::strokePath matches Rust. Validated in audit 2026-03-02. Donner addition: returns early on an [empty destination](#empty-destinations). |
 | `PixmapMut::draw_pixmap` | `drawPixmap()` | 🟢 | Line-by-line audited: Pattern shader + fillRect composition matches Rust. Validated in audit 2026-03-02. |
 | `PixmapMut::apply_mask` | `applyMask()` | 🟢 | Line-by-line audited: LoadMaskU8 → LoadDestination → DestinationIn → Store pipeline matches Rust. Validated in audit 2026-03-02. |
@@ -64,6 +64,24 @@ clip when the destination is empty; `drawPixmap()` reaches `fillRect()` and
   empty destination (`IntSize::isEmpty()`).
 - [x] Validate rectangle, path, stroke, hairline and pixmap draws into an empty
   pixmap in `//src/tiny_skia/tests:tiny_skia_core_tests` (native and scalar).
+
+### Lost paths
+
+Donner addition. The painter leaves out a path whose coordinates are not
+finite, pass `SCALAR_MAX * 0.25`, or span more pixels than an `IntRect` holds.
+A caller that draws an alpha or luminance mask has to know this, because the
+mask then lacks a shape that hides something.
+
+`detail::recordPathIfLost()` counts such a path in the counter given to
+`LinearPathBudget::countLostPathsIn()`, for the budget of the destination view
+or the mask fill. A path that has no area or lies outside the destination is
+not counted. What is drawn does not change. Dashes and strokes that produce no
+path set `StrokeLimits::lost` instead.
+
+- [x] Count lost fills, hairlines, stroke outlines, rectangles without
+  antialiasing and mask fills.
+- [x] Cover finite, infinite, NaN, transformed, outside and zero-area paths in
+  `//src/tiny_skia/tests:tiny_skia_core_tests` (`LostPathTest`, native and scalar).
 
 ### `third_party/tiny-skia/src/pipeline/blitter.rs` — Paint-aware factory
 | Rust function/item | C++ function/item | Status | Evidence / Notes |
