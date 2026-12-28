@@ -17,15 +17,23 @@
 #include <vector>
 
 #include "donner/base/ParseWarningSink.h"
+#include "donner/base/StringUtils.h"
 #include "donner/base/Vector2.h"
 #include "donner/base/tests/Runfiles.h"
 #include "donner/css/FontFace.h"
 #include "donner/editor/tests/BitmapGoldenCompare.h"
 #include "donner/svg/SVGDocument.h"
+#include "donner/svg/components/DocumentResourceFamilyBudget.h"
+#include "donner/svg/components/resources/ImageComponent.h"
+#include "donner/svg/compositor/CompositorController.h"
 #include "donner/svg/parser/SVGParser.h"
 #include "donner/svg/renderer/RendererDriver.h"
+#include "donner/svg/renderer/RendererUtils.h"
+#include "donner/svg/renderer/RenderingContext.h"
 #include "donner/svg/renderer/tests/RendererTestBackend.h"
+#include "donner/svg/resources/FontCatalogTypes.h"
 #include "donner/svg/resources/FontManager.h"
+#include "donner/svg/text/BitmapGlyphSilhouette.h"
 #include "donner/svg/text/TextEngine.h"
 
 namespace donner::svg {
@@ -395,6 +403,222 @@ TEST(BitmapGlyphClipTest, FeImageFragmentsShareTheDecodeLimitOfTheirRender) {
   // With the limit used up, the first one still draws, because its strike is already decoded.
   ExpectDrawsTheSame("bitmap_clip_fe_image_over_limit", SpendDecodeLimit() + decoded + other,
                      decoded);
+}
+
+/// Supplies the CBDT font to every document, including embedded ones, like an installed font.
+class InstalledBitmapFont final : public FontFamilyProvider {
+public:
+  InstalledBitmapFont() : previous_(FontManager::DefaultFontProvider()) {
+    FontManager::SetDefaultFontProvider(this);
+  }
+  ~InstalledBitmapFont() override { FontManager::SetDefaultFontProvider(previous_); }
+
+  InstalledBitmapFont(const InstalledBitmapFont&) = delete;
+  InstalledBitmapFont& operator=(const InstalledBitmapFont&) = delete;
+
+  std::vector<FontFamilyInfo> families() const override { return {{.family = "Bitmap"}}; }
+
+  bool hasFamily(std::string_view family) const override {
+    return StringUtils::Equals<StringComparison::IgnoreCase>(family, std::string_view("Bitmap"));
+  }
+
+  std::vector<std::uint8_t> loadFamilyData(std::string_view family,
+                                           const FontFaceRequest&) const override {
+    return hasFamily(family) ? LoadFont(kCbdtFont) : std::vector<std::uint8_t>();
+  }
+
+private:
+  const FontFamilyProvider* previous_;
+};
+
+/// Clips a lime rect to one CBDT glyph. \p id makes otherwise equal documents distinct.
+std::string EmojiClip(std::string_view id) {
+  return R"svg(<defs><clipPath id=")svg" + std::string(id) +
+         R"svg("><text y="110" font-family="Bitmap" font-size="109">&#x1F601;</text></clipPath>
+         </defs><rect width="136" height="136" fill="lime" clip-path="url(#)svg" +
+         std::string(id) + R"svg()"/>)svg";
+}
+
+/// An image element at \p x and of height \p height that embeds an SVG document with EmojiClip().
+/// \p rootAttributes are added to the root of the embedded document.
+std::string EmbeddedEmojiClip(std::string_view id, int x, int height,
+                              std::string_view rootAttributes) {
+  constexpr std::string_view kHexDigits = "0123456789ABCDEF";
+  const std::string source = R"svg(<svg xmlns="http://www.w3.org/2000/svg" )svg" +
+                             std::string(rootAttributes) + ">" + EmojiClip(id) + "</svg>";
+  std::string encoded;
+  for (const char character : source) {
+    const auto byte = static_cast<std::uint8_t>(character);
+    encoded += '%';
+    encoded += kHexDigits[byte >> 4];
+    encoded += kHexDigits[byte & 15];
+  }
+  return R"svg(<image x=")svg" + std::to_string(x) + R"svg(" width="136" height=")svg" +
+         std::to_string(height) + R"svg(" href="data:image/svg+xml,)svg" + encoded + R"svg("/>)svg";
+}
+
+/// A 420 by 136 document with \p body, whose document family may decode \p decodeLimit bytes for
+/// clips in one frame.
+std::optional<SVGDocument> DocumentWithDecodeLimit(std::string_view body, std::size_t decodeLimit) {
+  components::DocumentResourceFamilyBudget::Limits limits;
+  limits.clipBitmapDecodeBytes = decodeLimit;
+  SVGDocument::Settings settings;
+  settings.resourceFamilyBudget =
+      std::make_shared<components::DocumentResourceFamilyBudget>(limits);
+  ParseWarningSink warnings = ParseWarningSink::Disabled();
+  auto parsed = parser::SVGParser::ParseSVG(
+      R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="420" height="136">)svg" +
+          std::string(body) + "</svg>",
+      warnings, parser::SVGParser::Options(), std::move(settings));
+  if (parsed.hasError()) {
+    ADD_FAILURE() << "Could not parse the scene: " << parsed.error().reason;
+    return std::nullopt;
+  }
+  return std::move(parsed.result());
+}
+
+/// Bytes that the current render tree of \p document decoded for its clips.
+std::size_t DecodedBytes(const SVGDocument& document) {
+  // An embedded document accepts reads only while it is locked.
+  const DocumentReadAccess access = document.readAccess();
+  const auto* budget = document.registry().ctx().find<BitmapSilhouetteBudget>();
+  return budget ? BitmapSilhouetteBudget().decodedBytesLeft - budget->decodedBytesLeft : 0;
+}
+
+/// Sum of DecodedBytes() over the SVG documents embedded in \p document.
+std::size_t EmbeddedDecodedBytes(SVGDocument& document) {
+  std::size_t total = 0;
+  for (const auto [entity, image] :
+       document.registry().view<const components::LoadedSVGImageComponent>().each()) {
+    if (image.subDocument) {
+      total += DecodedBytes(SVGDocument::CreateFromHandle(image.subDocument));
+    }
+  }
+  return total;
+}
+
+/// Bytes that EmojiClip() decodes.
+std::size_t EmojiDecodeBytes() {
+  auto document =
+      DocumentWithDecodeLimit(EmojiClip("only"), BitmapSilhouetteBudget().decodedBytesLeft);
+  if (!document) {
+    return 0;
+  }
+  Draw(*document);
+  return DecodedBytes(*document);
+}
+
+/// Draws \p body twice with a shared limit of \p decodeLimit and expects \p expectedBody each time.
+/// Returns the bytes that the embedded documents decoded.
+std::size_t ExpectDrawsWithinDecodeLimit(std::string_view label, std::string_view body,
+                                         std::size_t decodeLimit, std::string_view expectedBody) {
+  SCOPED_TRACE(label);
+  auto document = DocumentWithDecodeLimit(body, decodeLimit);
+  auto expected = DocumentWithDecodeLimit(expectedBody, BitmapSilhouetteBudget().decodedBytesLeft);
+  if (!document || !expected) {
+    return 0;
+  }
+  const RendererBitmap expectedBitmap = Draw(*expected);
+  for (const std::string_view frame : {"_first_frame", "_second_frame"}) {
+    editor::tests::CompareBitmapToBitmap(Draw(*document), expectedBitmap,
+                                         std::string(label) + std::string(frame),
+                                         editor::tests::PixelmatchIdentityParams());
+  }
+  return EmbeddedDecodedBytes(*document);
+}
+
+TEST(BitmapGlyphClipTest, EmbeddedDocumentsShareTheDecodeLimitOfTheirFrame) {
+  const InstalledBitmapFont font;
+  const std::size_t emoji = EmojiDecodeBytes();
+  ASSERT_THAT(emoji, testing::Gt(0u));
+  constexpr std::string_view kSize = R"(width="136" height="136")";
+  const std::string firstTwo =
+      EmbeddedEmojiClip("a", 0, 136, kSize) + EmbeddedEmojiClip("b", 140, 136, kSize);
+  const std::string third = EmbeddedEmojiClip("c", 280, 136, kSize);
+
+  // All three draw when the limit has room for them.
+  EXPECT_THAT(ExpectDrawsWithinDecodeLimit("bitmap_clip_embedded_within_limit", firstTwo + third,
+                                           3 * emoji, firstTwo + third),
+              testing::Eq(3 * emoji));
+
+  EXPECT_THAT(ExpectDrawsWithinDecodeLimit("bitmap_clip_embedded_over_limit", firstTwo + third,
+                                           3 * emoji - 1, firstTwo),
+              testing::Eq(2 * emoji));
+}
+
+TEST(BitmapGlyphClipTest, RebuildsOfOneEmbeddedDocumentShareTheDecodeLimitOfTheirFrame) {
+  const InstalledBitmapFont font;
+  const std::size_t emoji = EmojiDecodeBytes();
+  ASSERT_THAT(emoji, testing::Gt(0u));
+  // Without a size of its own, the embedded document is laid out again for each image size.
+  const std::string large = EmbeddedEmojiClip("a", 0, 136, "");
+  const std::string small = EmbeddedEmojiClip("a", 140, 130, "");
+
+  ExpectDrawsWithinDecodeLimit("bitmap_clip_rebuilt_within_limit", large + small, 2 * emoji,
+                               large + small);
+  ExpectDrawsWithinDecodeLimit("bitmap_clip_rebuilt_over_limit", large + small, 2 * emoji - 1,
+                               large);
+}
+
+/// Composites two embedded documents that are in different tiles, because the element between them
+/// has a layer. Returns the bytes that they decoded.
+std::size_t CompositeEmbeddedClips(std::size_t decodeLimit) {
+  constexpr std::string_view kSize = R"(width="136" height="136")";
+  auto document = DocumentWithDecodeLimit(
+      EmbeddedEmojiClip("a", 0, 136, kSize) +
+          R"svg(<rect id="layer" x="140" width="136" height="136" fill="blue"/>)svg" +
+          EmbeddedEmojiClip("b", 280, 136, kSize),
+      decodeLimit);
+  const auto renderer = CreateActiveRendererInstance();
+  if (!document || !renderer) {
+    ADD_FAILURE() << "No document or no renderer for the active backend";
+    return 0;
+  }
+  compositor::CompositorConfig config;
+  config.complexityBucketing = false;
+  config.mandatoryHintScope = compositor::MandatoryHintScope::FilterOnly;
+  config.immediateStaticSpans = false;
+  config.dynamicImmediateStaticSpans = false;
+  compositor::CompositorController compositor(*document, *renderer, config);
+  const auto layer = document->querySelector("#layer");
+  if (!layer) {
+    ADD_FAILURE() << "The scene has no layer element";
+    return 0;
+  }
+  const auto promoted = compositor.promoteEntity(layer->unsafeEntityHandle().entity());
+  EXPECT_THAT(promoted.promotedLayer(), testing::IsTrue());
+  compositor.renderFrame(RenderViewport{Vector2i(420, 136)});
+  EXPECT_THAT(compositor.lastRenderFrameStats().immediateTileCount, testing::Eq(1))
+      << "The layer is one tile";
+  EXPECT_THAT(compositor.lastRenderFrameStats().cachedTileCount, testing::Eq(2))
+      << "The drawing before the layer and the drawing after it are separate tiles";
+  return EmbeddedDecodedBytes(*document);
+}
+
+TEST(BitmapGlyphClipTest, TilesOfACompositedFrameShareTheDecodeLimit) {
+  const InstalledBitmapFont font;
+  const std::size_t emoji = EmojiDecodeBytes();
+  ASSERT_THAT(emoji, testing::Gt(0u));
+
+  EXPECT_THAT(CompositeEmbeddedClips(2 * emoji), testing::Eq(2 * emoji));
+  EXPECT_THAT(CompositeEmbeddedClips(2 * emoji - 1), testing::Eq(emoji));
+}
+
+TEST(BitmapGlyphClipTest, EveryPreparationWithoutADrawStartsWithTheFullDecodeLimit) {
+  const InstalledBitmapFont font;
+  const std::size_t emoji = EmojiDecodeBytes();
+  ASSERT_THAT(emoji, testing::Gt(0u));
+  auto document = DocumentWithDecodeLimit(EmojiClip("only"), emoji);
+  ASSERT_THAT(document, testing::Ne(std::nullopt));
+  ParseWarningSink warnings = ParseWarningSink::Disabled();
+
+  RendererUtils::prepareDocumentForRendering(*document, /*verbose=*/false, warnings);
+  EXPECT_THAT(DecodedBytes(*document), testing::Eq(emoji));
+
+  document->registry().ctx().get<components::RenderingContext>().invalidateRenderTree();
+  ASSERT_THAT(DecodedBytes(*document), testing::Eq(0u));
+  RendererUtils::prepareDocumentForRendering(*document, /*verbose=*/false, warnings);
+  EXPECT_THAT(DecodedBytes(*document), testing::Eq(emoji));
 }
 
 }  // namespace

@@ -52,6 +52,9 @@ public:
     std::size_t textPathMeasurementWorkUnits = 32 * 1024 * 1024;
     /// Temporary style memory may exceed the logical retained-byte charge up to this ceiling.
     std::size_t stylePreparationBytes = kMaximumStylePreparationBytes;
+    /// Maximum bytes decoded for the bitmap glyphs of clip paths in one frame across the document
+    /// family, counting the decoder's own copy of the pixels.
+    std::size_t clipBitmapDecodeBytes = 64 * 1024 * 1024;
   };
 
   /// Current charges and sticky refusal state for diagnostics.
