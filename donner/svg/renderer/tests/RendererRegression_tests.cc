@@ -17506,6 +17506,36 @@ TEST_F(RendererRegressionTests, MaskOfAStrokedLineUsesItsContent) {
   }
 }
 
+/// A gradient layer that covers the element, but whose size or position is too large for the
+/// renderers, must not be missing from the stack: `subtract` hides what it covers.
+TEST_F(RendererRegressionTests, CssMaskLayerTooLargeToDrawDoesNotShowWhatItHides) {
+  struct Case {
+    const char* image;
+    const char* size;
+    const char* position;
+  };
+  for (const Case& c : {
+           Case{"radial-gradient(circle 1e39px, white, transparent)", "auto", "0 0"},
+           Case{"radial-gradient(circle 1e300px, white, transparent)", "auto", "0 0"},
+           Case{"linear-gradient(white, transparent)", "1e25px 1e25px", "0 0"},
+           Case{"linear-gradient(white 60%, transparent)", "1e25px 1e25px", "center"},
+           Case{"linear-gradient(white 60%, transparent)", "1e12px 1e12px", "center"},
+           Case{"radial-gradient(circle, white, transparent)", "1e12px 1e12px", "center"},
+           Case{"linear-gradient(white, white)", "1e25px 1e25px", "center"},
+           Case{"linear-gradient(white, white)", "1e39px 1e39px", "0 0"},
+       }) {
+    SCOPED_TRACE(testing::Message() << c.image << ", " << c.size << " at " << c.position);
+    const RendererBitmap actual = RenderFullSvgDocument64(
+        std::string(R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">
+          <rect width="64" height="64" fill="green" style="mask-composite: subtract;
+                mask-image: linear-gradient(white, white), )svg") +
+        c.image + "; mask-size: auto, " + c.size + "; mask-position: 0 0, " + c.position +
+        R"svg("/></svg>)svg");
+    EXPECT_THAT(PixelAt(actual, 32, 32), testing::ElementsAre(0, 0, 0, 0));
+    EXPECT_THAT(PixelAt(actual, 4, 60), testing::ElementsAre(0, 0, 0, 0));
+  }
+}
+
 // Percentages of gradients, patterns and markers with userSpaceOnUse resolve against the viewport
 // around their definition, ignoring any enclosing <symbol> definition.
 TEST_F(RendererRegressionTests, DefinitionViewportPercentagesForGradientsPatternsAndMarkers) {
