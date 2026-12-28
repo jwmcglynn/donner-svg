@@ -3,6 +3,7 @@
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
+#include <string>
 #include <string_view>
 
 using testing::Eq;
@@ -35,6 +36,30 @@ TEST(InlineStyleTest, NamesOfCustomPropertiesAreCaseSensitive) {
   InlineStyle style("--a: 1");
   EXPECT_TRUE(style.set("--A", "2", false));
   EXPECT_THAT(style.toText(), Eq("--a: 1; --A: 2;"));
+}
+
+TEST(InlineStyleTest, KeepsEscapedTextOfOtherProperties) {
+  InlineStyle style(R"(font-family: 'A"B', Two\ Words; --a\ b: 'c\\d')");
+  EXPECT_TRUE(style.set("fill", "red", false));
+  const std::string text = style.toText();
+  EXPECT_THAT(text, Eq(R"(font-family: "A\"B", Two\ Words; --a\ b: "c\\d"; fill: red;)"));
+  EXPECT_THAT(InlineStyle(text).toText(), Eq(text));
+}
+
+/// A space or a backslash at the end of a value must not reach the next declaration.
+TEST(InlineStyleTest, KeepsTheDeclarationAfterAnEscape) {
+  InlineStyle style("font-family: a\\ ; stroke: blue");
+  EXPECT_TRUE(style.set("fill", "red", false));
+  EXPECT_THAT(style.toText(), Eq("font-family: a\\ ; stroke: blue; fill: red;"));
+
+  InlineStyle backslash("fill: red; --a: \\");
+  EXPECT_TRUE(backslash.set("stroke", "blue", false));
+  EXPECT_THAT(backslash.toText(), Eq("fill: red; --a: \\\n; stroke: blue;"));
+  EXPECT_THAT(InlineStyle(backslash.toText()).toText(), Eq(backslash.toText()));
+}
+
+TEST(InlineStyleTest, KeepsRelativeUnits) {
+  EXPECT_THAT(InlineStyle("font-size: 2em").toText(), Eq("font-size: 2em;"));
 }
 
 /// A value cannot add another declaration or end the one that it belongs to.

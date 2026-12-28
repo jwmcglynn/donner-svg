@@ -6,6 +6,7 @@
 #include "donner/base/StringUtils.h"
 #include "donner/css/CSS.h"
 #include "donner/css/Declaration.h"
+#include "donner/css/Serialize.h"
 #include "donner/svg/properties/PropertyRegistry.h"
 
 namespace donner::script {
@@ -13,11 +14,8 @@ namespace donner::script {
 namespace {
 
 InlineStyle::Declaration FromCss(const css::Declaration& declaration) {
-  std::string text;
-  for (const css::ComponentValue& value : declaration.values) {
-    text += value.toCssText();
-  }
-  return {declaration.name, std::string(StringUtils::TrimWhitespace(text)), declaration.important};
+  return {declaration.name, css::SerializeComponentValues(declaration.values),
+          declaration.important};
 }
 
 /// Whether a declaration of the attribute counts. A property that Donner does not know stays,
@@ -87,7 +85,7 @@ std::string InlineStyle::toText() const {
     if (!result.empty()) {
       result += ' ';
     }
-    result += std::string_view(declaration.name);
+    result += css::SerializeIdentifier(declaration.name);
     result += ": " + declaration.text + (declaration.isImportant ? " !important;" : ";");
   }
   return result;
