@@ -556,7 +556,7 @@ TEST_F(SvgSuiteTest, OversizedPngRejectedBeforeDecode) {
   EXPECT_THAT(ReadPng(path).error, HasSubstr("oversized"));
 }
 
-TEST_F(SvgSuiteTest, TinyPngCannotExpandBeyondDecoderAllocationBudget) {
+TEST_F(SvgSuiteTest, PngDecoderStaysWithinAllocationBudget) {
   // A valid 1x1 IHDR followed by 128 KiB of zero-valued inflated IDAT data.
   constexpr uint8_t kOversizedInflatePng[] = {
       0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44,
@@ -578,7 +578,16 @@ TEST_F(SvgSuiteTest, TinyPngCannotExpandBeyondDecoderAllocationBudget) {
   std::ofstream input(path, std::ios::binary);
   input.write(reinterpret_cast<const char*>(kOversizedInflatePng), sizeof(kOversizedInflatePng));
   input.close();
-  const ImageResult oversized = ReadPng(path, 64u * 1024u);
+  const ImageResult extraData = ReadPng(path, 64u * 1024u);
+  EXPECT_THAT(extraData.error, IsEmpty());
+  ASSERT_THAT(extraData.image.has_value(), Eq(true));
+  EXPECT_THAT(extraData.image->data, Eq(std::vector<uint8_t>{0, 0, 0, 0}));
+
+  // The rows take 40,100 bytes with their filter types, and the pixels 40,000 more. Each fits into
+  // 64 KiB, but not both.
+  const Image large{100, 100, 100, std::vector<uint8_t>(100u * 100u * 4u)};
+  ASSERT_THAT(WritePng(directory_ / "over-budget.png", View(large)), IsEmpty());
+  const ImageResult oversized = ReadPng(directory_ / "over-budget.png", 64u * 1024u);
   EXPECT_THAT(oversized.error, Eq("PNG decoder allocation limit exceeded"));
   EXPECT_THAT(oversized.image.has_value(), Eq(false));
 
