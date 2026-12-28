@@ -116,6 +116,15 @@ SVGDocument ParseSource(std::string_view source) {
   return std::move(parsed.result());
 }
 
+/// Open \p source like the edited documents. Unlike \ref ParseSource, this keeps white space
+/// between elements as nodes.
+source::SourceView OpenSource(std::string_view source) {
+  ParseWarningSink warnings = ParseWarningSink::Disabled();
+  auto parsed = source::SourceView::Open(source, warnings);
+  EXPECT_FALSE(parsed.hasError());
+  return std::move(parsed.result());
+}
+
 void ExpectSameStyleOutputs(SVGDocument& actual, SVGDocument& reference) {
   EXPECT_THAT(PositionedStyles(actual), ::testing::ElementsAreArray(PositionedStyles(reference)));
   EXPECT_THAT(MatchedRules(actual), ::testing::ElementsAreArray(MatchedRules(reference)));
@@ -1426,7 +1435,8 @@ TEST(StyleIndexDifferential, SourceRuleEditMatchesOldAndNewSubtreesAndUseInstanc
   });
   ASSERT_THAT(edit.accepted, testing::IsTrue());
 
-  auto expected = ParseSource(actualView.sourceText());
+  source::SourceView expectedView = OpenSource(actualView.sourceText());
+  SVGDocument& expected = expectedView.document();
   Renderer reference;
   reference.draw(expected);
   renderer.draw(actual);
@@ -1467,7 +1477,8 @@ TEST(StyleIndexDifferential, WholeRuleInsertionAndDeletionMatchFreshCascade) {
     ASSERT_THAT(edit.accepted, testing::IsTrue());
     EXPECT_THAT(actual.registry().ctx().get<RenderTreeState>().needsFullStyleRecompute,
                 testing::IsFalse());
-    auto expected = ParseSource(actualView.sourceText());
+    source::SourceView expectedView = OpenSource(actualView.sourceText());
+    SVGDocument& expected = expectedView.document();
     const auto actualPass = PrepareFirstFrameWithDiagnostics(actual);
     const auto expectedPass = PrepareFirstFrameWithDiagnostics(expected);
     EXPECT_THAT((Counters(actual) - before).fullClears, testing::Eq(0u));
@@ -1503,7 +1514,8 @@ TEST(StyleIndexDifferential, StylesheetRuleScanBudgetFallsBackToFreshCascade) {
   source::SourceView limitedView = std::move(source::SourceView::Open(source, warnings).result());
   SVGDocument& unlimited = unlimitedView.document();
   SVGDocument& limited = limitedView.document();
-  auto expected = ParseSource(editedSource);
+  source::SourceView expectedView = OpenSource(editedSource);
+  SVGDocument& expected = expectedView.document();
   const auto removeUserAgentStylesheet = [](SVGDocument& document) {
     auto& registry = document.registry();
     std::vector<Entity> userAgentSheets;
@@ -1580,7 +1592,8 @@ TEST(StyleIndexDifferential, SourceCustomPropertyEditSelectivelyRestylesItsConsu
       .expectedVersion = actualView.sourceVersion(),
   });
   ASSERT_THAT(edit.accepted, testing::IsTrue());
-  auto expected = ParseSource(actualView.sourceText());
+  source::SourceView expectedView = OpenSource(actualView.sourceText());
+  SVGDocument& expected = expectedView.document();
   Renderer reference;
   reference.draw(expected);
   renderer.draw(actual);
@@ -1620,7 +1633,8 @@ TEST(StyleIndexDifferential, SourceRuleEditPreservesShiftedCustomTokenOffsets) {
       .expectedVersion = actualView.sourceVersion(),
   });
   ASSERT_THAT(edit.accepted, testing::IsTrue());
-  auto expected = ParseSource(actualView.sourceText());
+  source::SourceView expectedView = OpenSource(actualView.sourceText());
+  SVGDocument& expected = expectedView.document();
   Renderer reference;
   reference.draw(expected);
   renderer.draw(actual);
@@ -1681,7 +1695,8 @@ TEST(StyleIndexDifferential, SourceRuleEditMarksPendingOpacityTargetForGeometryR
   ASSERT_THAT(edit.accepted, testing::IsTrue());
   EXPECT_THAT(paintDirty(), testing::IsTrue());
 
-  auto expected = ParseSource(actualView.sourceText());
+  source::SourceView expectedView = OpenSource(actualView.sourceText());
+  SVGDocument& expected = expectedView.document();
   auto referenceTarget = expected.querySelector("#r");
   ASSERT_THAT(referenceTarget, testing::Optional(testing::_));
   referenceTarget->setAttribute("opacity", "0.5");
@@ -1720,7 +1735,8 @@ TEST(StyleIndexDifferential, SourceRuleEditLayerOrderUsesCanonicalFrame) {
       .expectedVersion = actualView.sourceVersion(),
   });
   ASSERT_THAT(edit.accepted, testing::IsTrue());
-  auto expected = ParseSource(actualView.sourceText());
+  source::SourceView expectedView = OpenSource(actualView.sourceText());
+  SVGDocument& expected = expectedView.document();
   Renderer reference;
   reference.draw(expected);
   renderer.draw(actual);
@@ -1757,7 +1773,8 @@ TEST(StyleIndexDifferential, SourceRuleHasEditFallsBackToCanonicalFrame) {
   });
   ASSERT_THAT(edit.accepted, testing::IsTrue());
 
-  auto expected = ParseSource(actualView.sourceText());
+  source::SourceView expectedView = OpenSource(actualView.sourceText());
+  SVGDocument& expected = expectedView.document();
   Renderer reference;
   reference.draw(expected);
   renderer.draw(actual);
@@ -1790,7 +1807,8 @@ TEST(StyleIndexDifferential, SourceRuleEditPreservesShiftedDeferredValueOffsets)
   });
   ASSERT_THAT(edit.accepted, testing::IsTrue());
 
-  auto expected = ParseSource(actualView.sourceText());
+  source::SourceView expectedView = OpenSource(actualView.sourceText());
+  SVGDocument& expected = expectedView.document();
   Renderer reference;
   reference.draw(expected);
   renderer.draw(actual);
@@ -1830,7 +1848,8 @@ TEST(StyleIndexDifferential, SourceRuleEditAfterRefusalReplaysCanonicalFrame) {
   });
   ASSERT_THAT(edit.accepted, testing::IsTrue());
 
-  auto expected = ParseSource(actualView.sourceText());
+  source::SourceView expectedView = OpenSource(actualView.sourceText());
+  SVGDocument& expected = expectedView.document();
   const auto fresh = PrepareFirstFrameWithDiagnostics(expected);
   const auto replayed = PrepareFirstFrameWithDiagnostics(actual);
   EXPECT_THAT(replayed.counters.fullClears, testing::Eq(1u));
