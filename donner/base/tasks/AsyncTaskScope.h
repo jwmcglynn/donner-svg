@@ -1,10 +1,10 @@
 #pragma once
 /// @file
-/// A task scope joined once by its creating coroutine.
+/// A task scope joined once by its creating coroutine. With threading compiled out, TaskScheduler.h
+/// defines it inline.
 
 #include "donner/base/tasks/TaskScheduler.h"
 
-// With threading compiled out, TaskScheduler.h defines this header's types inline.
 #if DONNER_THREADING_ENABLED
 
 #include <atomic>

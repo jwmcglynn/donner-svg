@@ -1122,8 +1122,6 @@ _UNLINKED_TODO_REMEDIATION = (
 )
 # Preexisting unlinked markers, capped per file like _XML_SCAN_ALLOWLIST: the list only shrinks.
 _UNLINKED_TODO_ALLOWLIST: Dict[str, int] = {
-    "donner/base/FileOffset.h": 1,
-    "donner/base/fonts/WoffParser.cc": 1,
     "donner/base/xml/tests/XMLNode_tests.cc": 1,
     "donner/base/xml/tests/XMLParser_tests.cc": 1,
     "donner/css/parser/ColorParser.cc": 2,
@@ -1160,7 +1158,13 @@ _UNLINKED_TODO_CAPS = _SiteCaps(
 # Files (`dir/File.cc`) and directories (`dir/`) with no unclassified comment left. Every scan keeps
 # them that way, with or without a baseline. Add a path once its comments are cleaned up. An entry
 # covers the test files under it only if the entry is itself a test path, such as `dir/tests/`.
-_CLASSIFIED_COMMENT_PATHS: Tuple[str, ...] = ("donner/base/parser/",)
+_CLASSIFIED_COMMENT_PATHS: Tuple[str, ...] = (
+    "donner/base/element/",
+    "donner/base/encoding/",
+    "donner/base/fonts/",
+    "donner/base/parser/",
+    "donner/base/tasks/",
+)
 
 
 def _joined_text(lines: Tuple[Tuple[int, str], ...]) -> str:

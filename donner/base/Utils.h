@@ -1,7 +1,6 @@
 #pragma once
 /// @file
 /// @hideincludedbygraph
-// This high-fan-in foundation has no useful page-sized reverse include graph.
 
 #include <cassert>
 #include <cstdio>

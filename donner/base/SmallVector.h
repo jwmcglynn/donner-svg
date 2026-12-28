@@ -382,7 +382,7 @@ public:
 
     for (std::size_t i = 0; i < vec.size(); ++i) {
       if (i > 0) {
-        os << ", ";  // Add a comma and space between elements
+        os << ", ";
       }
       os << vec[i];
     }

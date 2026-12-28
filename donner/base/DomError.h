@@ -39,7 +39,8 @@ enum class DomErrorType : std::uint8_t {
  * @param type Exception type.
  */
 inline std::string_view DomErrorName(DomErrorType type) {
-  // In the order of the enum.
+  // INVARIANT: The names are in the order of the enum, or errors get the wrong name. The assertion
+  // below checks only their count.
   static constexpr std::string_view kNames[] = {
       "IndexSizeError", "HierarchyRequestError", "WrongDocumentError", "InvalidCharacterError",
       "NotFoundError",  "NotSupportedError",     "InvalidStateError",  "SyntaxError",

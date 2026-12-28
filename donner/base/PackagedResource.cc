@@ -50,7 +50,8 @@ std::string InstalledResourceRootForExecutable(const std::filesystem::path& exec
       (!error || error == std::errc::no_such_file_or_directory)) {
     return (directory / "donner-assets").string();
   }
-  // A symlink, malformed entry or inspection error must not select another asset set.
+  // INVARIANT: Only a missing entry selects the shared directory. A symlink, a malformed entry or
+  // an inspection error must not, or the executable could load another set of assets.
   return named.string();
 }
 
@@ -189,7 +190,8 @@ ResourceBytes ReadRegularFileAt(int directory, const char* name, size_t expected
 }
 
 bool ExactDirectoryEntries(int directory, const VectorSet<std::string>& expected) {
-  // Open a fresh description so directory enumeration never changes another reader's offset.
+  // INVARIANT: Open the directory again instead of duplicating the descriptor. A duplicate shares
+  // its offset, so this enumeration would move the position of other readers.
   const int copy = openat(directory, ".", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
   if (copy < 0) {
     return false;
@@ -420,7 +422,6 @@ bool PackagedResourceSession::install(const PackagedResource& resource,
       ResourceSha256(bytes) != resource.sha256) {
     std::lock_guard lock(impl_->mutex);
     impl_->error = std::string("Invalid packaged resource: ") + resource.id;
-    // Rejected bytes never replace or invalidate bytes already verified for this digest.
     impl_->recordFailureLocked(resource.sha256);
     impl_->pending.erase(resource.sha256);
     return false;

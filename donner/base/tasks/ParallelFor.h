@@ -24,17 +24,18 @@ struct ParallelRangeSplitter {
   std::size_t grain;
   std::size_t initialPieces;
 
+  /// Spawns the right half of [\p first, \p last) until \p pieces or the grain runs out, then runs
+  /// the rest on this thread. A half that another thread takes starts again with all the initial
+  /// pieces, so that it can expose more work to thieves.
   void run(TaskScope& scope, std::size_t first, std::size_t last, std::size_t pieces) const {
     const auto owner = std::this_thread::get_id();
     while (pieces > 1 && (last - first) / 2 >= grain) {
       const std::size_t middle = first + (last - first) / 2;
       const std::size_t rightPieces = pieces / 2;
       if (!scope.trySpawn([this, &scope, owner, middle, last, rightPieces] {
-            // A range taken by another thread can expose more work to thieves.
             run(scope, middle, last,
                 std::this_thread::get_id() == owner ? rightPieces : initialPieces);
           })) {
-        // The whole remaining interval still belongs to this thread.
         break;
       }
       last = middle;
@@ -113,7 +114,8 @@ void ParallelForWithStrategy(ParallelForStrategy strategy, TaskScheduler& schedu
     return;
   }
   const ParallelRangeSplitter<F> splitter{body, effectiveGrain, pieces};
-  // The scope joins before the splitter it borrows goes out of scope.
+  // INVARIANT: Declare the scope after the splitter, so that the scope joins before the splitter
+  // that its tasks borrow is destroyed.
   TaskScope scope(scheduler);
   if (!scope.trySpawn([&] { splitter.run(scope, begin, end, pieces); })) {
     std::invoke(body, std::size_t(begin), std::size_t(end));

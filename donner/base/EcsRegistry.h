@@ -1,12 +1,11 @@
 #pragma once
 /// @file
 /// @hideincludedbygraph
-// This high-fan-in foundation has no useful page-sized reverse include graph.
 
-#include <entt/entity/entity.hpp>    // entt::entity, entt::null
-#include <entt/entity/fwd.hpp>       // Forward declarations
-#include <entt/entity/handle.hpp>    // basic_handle definition
-#include <entt/entity/registry.hpp>  // basic_registry definition
+#include <entt/entity/entity.hpp>
+#include <entt/entity/fwd.hpp>
+#include <entt/entity/handle.hpp>
+#include <entt/entity/registry.hpp>
 #include <ostream>
 
 namespace donner {

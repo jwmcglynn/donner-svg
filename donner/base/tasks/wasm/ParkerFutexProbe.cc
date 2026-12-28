@@ -78,7 +78,8 @@ extern "C" int __wrap_emscripten_futex_wake(volatile void* address, int count) {
 
 int main() {
   DisableCancellation();
-  // The parker's word is its only member, so its address is the word's.
+  // INVARIANT: The word must be the parker's only member, because the probe watches the parker's
+  // address for futex calls on the word.
   static_assert(sizeof(Parker<>) == sizeof(std::int32_t));
   Parker<> parker;
   std::atomic<bool> ready{false};
@@ -111,7 +112,6 @@ int main() {
     return Fail("the parker did not sleep once and wake once through the futex");
   }
 
-  // Both directions, many times: each side parks until the other hands it the turn.
   constexpr int kRounds = 500;
   Parker<> mainParker;
   Parker<> partnerParker;

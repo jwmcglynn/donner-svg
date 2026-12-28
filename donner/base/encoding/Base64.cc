@@ -44,7 +44,6 @@ ParseResult<std::vector<uint8_t>> DecodeBase64Data(std::string_view base64String
   for (size_t i = 0; i < base64String.size(); ++i) {
     const char ch = base64String[i];
 
-    // Skip newlines and padding '=' characters.
     if (IsWhitespace(ch) || ch == '=') {
       continue;
     }

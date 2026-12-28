@@ -443,11 +443,10 @@ constexpr CompileTimeMapResult<Key, Value, N, Hasher, KeyEqual> makeCompileTimeM
  */
 
 #ifdef __EMSCRIPTEN__
-// Emscripten's default constexpr step limit (~1M) is too low for large maps (Color.cc has 149
-// entries, PropertyRegistry.cc has 71+43). Since wasm_cc_binary transitions don't propagate
-// -fconstexpr-steps, degrade to const (runtime init) on WASM builds. The static_assert still
-// fires on native builds.
 // NOLINTBEGIN(cppcoreguidelines-macro-usage)
+/// Declares a map from \ref makeCompileTimeMap. Emscripten builds initialize it at run time, so
+/// that they compile without a higher `-fconstexpr-steps`: the default limit is too low for large
+/// maps.
 #define DONNER_CONSTEXPR_MAP const
 /// Construct a map from the supplied entry array; native builds reject invalid keys at compile
 /// time.

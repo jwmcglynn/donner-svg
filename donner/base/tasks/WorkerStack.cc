@@ -10,7 +10,9 @@ namespace donner::tasks {
 
 std::optional<StackBounds> TryCurrentThreadStackBounds() {
 #if defined(__APPLE__)
-  // The address is the top of the stack, its highest address.
+  // INVARIANT: pthread_get_stackaddr_np() returns the top of the stack, its highest address, unlike
+  // pthread_attr_getstack(), which returns the lowest. Subtract the size, or every stack check
+  // fails.
   const auto top = reinterpret_cast<std::uintptr_t>(pthread_get_stackaddr_np(pthread_self()));
   const std::size_t size = pthread_get_stacksize_np(pthread_self());
   if (size == 0 || top <= size) {

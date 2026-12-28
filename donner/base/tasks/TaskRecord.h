@@ -279,7 +279,8 @@ public:
       freeHead_ = head;
       head = next;
       ++count;
-      // A record returned twice can make the list longer than the live count.
+      // INVARIANT: Check inside the loop. A record returned twice can make the list longer than the
+      // live count, which would then underflow.
       UTILS_RELEASE_ASSERT_MSG(count <= live_, "More task records came back than were live");
     }
     live_ -= count;
@@ -390,7 +391,8 @@ public:
       UTILS_RELEASE_ASSERT_MSG(head != record, "A task record was returned twice");
       record->setNext(head);
       Hooks::BeforeReturnPublishes();
-      // Release: the returner's last writes to the record happen before the creator reuses it.
+      // INVARIANT: Release: this thread's last writes to the record must happen before the creator
+      // reuses it.
       if (returned_.compare_exchange_weak(head, record, std::memory_order_release,
                                           std::memory_order_relaxed)) {
         return;
@@ -408,7 +410,7 @@ public:
       return 0;
     }
     Hooks::BeforeOwnerTakesReturns();
-    // Acquire: pairs with each return's release compare-and-swap.
+    // INVARIANT: Acquire, paired with the release compare-and-swap of each return.
     TaskRecord* head = returned_.exchange(nullptr, std::memory_order_acquire);
     return store_.releaseList(head);
   }

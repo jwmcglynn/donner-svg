@@ -329,9 +329,6 @@ public:
    */
   template <StringLike T>
   static std::vector<std::string_view> Split(const T& str, char ch = ' ') {
-    // Ideally this would return a range directly, but if we try to move the ranges::to_vector call
-    // outside this function, it results in a compile error since the `.begin()` method cannot be
-    // resolved.
     const std::string_view strView(str.data(), str.size());
     auto splitRange = strView | std::views::split(ch) | std::views::transform([](auto&& rng) {
                         return std::string_view(&*rng.begin(), std::ranges::distance(rng));

@@ -1,6 +1,5 @@
 #include "donner/base/tasks/TaskScope.h"
 
-// The scheduler with threading compiled out is defined inline in its header.
 #if DONNER_THREADING_ENABLED
 
 #include "donner/base/Utils.h"
@@ -74,8 +73,9 @@ void TaskScope::wait() {
     }
     scheduler_.hook(SchedulerStep::ScopeWaiterBeforePrepareWait, 0);
     const Parker<>::Word token = link_.parker->prepareWait();
-    // The re-check after the waiting bit: a finisher whose change came first has its zero seen
-    // here; one whose change comes later finds the bit set and notifies.
+    // INVARIANT: Re-check the count after setting the waiting bit. A finisher whose parker change
+    // came first has its zero seen here; one whose change comes later finds the bit set and
+    // notifies. Without the re-check, the first case sleeps forever.
     if (count_.load(std::memory_order_acquire) == 0) {
       link_.parker->finishWait();
       return;

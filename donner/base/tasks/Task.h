@@ -24,7 +24,8 @@ public:
   template <typename... Args>
   explicit TaskPromiseBase(TaskScheduler& scheduler, Args&&...) noexcept
       : pool_(scheduler.framePool_) {
-    // The promise is constructed even when the compiler elides the frame allocation.
+    // INVARIANT: Count the frame here, not in operator new, which does not run when the compiler
+    // elides the allocation. The scheduler could then be destroyed with a live frame.
     pool_.trackFrame();
   }
 
@@ -34,13 +35,15 @@ public:
       : TaskPromiseBase(scheduler) {}
 
   ~TaskPromiseBase() { pool_.untrackFrame(); }
-  // The allocation happens before the coroutine body can select a scheduler.
+  /// Allocates the frame from the pool of the scheduler that is the coroutine's first argument,
+  /// because the allocation happens before the coroutine body can select one.
   template <typename... Args>
   static void* operator new(std::size_t bytes, TaskScheduler& scheduler, Args&&...) {
     return scheduler.framePool_.allocate(bytes);
   }
 
-  // A member coroutine's implicit object precedes its explicit arguments.
+  /// Allocates the frame of a member coroutine, whose implicit object precedes its explicit
+  /// arguments.
   template <typename Object, typename... Args>
     requires(!std::is_same_v<std::remove_cvref_t<Object>, TaskScheduler>)
   static void* operator new(std::size_t bytes, Object&&, TaskScheduler& scheduler, Args&&...) {

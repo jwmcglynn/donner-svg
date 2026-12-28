@@ -86,8 +86,6 @@ struct FileOffset {
    */
   [[nodiscard]] FileOffset addParentOffset(FileOffset parentOffset) const {
     assert(parentOffset.offset.has_value() && "Parent offset must be resolved.");
-    // TODO(jwmcglynn): Change this to assert offset has a value, and update callers to call
-    // resolveOffset first.
     const size_t selfOffset = offset.value_or(0);
 
     std::optional<LineInfo> newLineInfo;
@@ -101,7 +99,6 @@ struct FileOffset {
               LineInfo{parentOffset.lineInfo->line + lineInfo->line - 1, lineInfo->offsetOnLine};
         }
       } else {
-        // Parent has line info, but child does not.
         newLineInfo =
             LineInfo{parentOffset.lineInfo->line, parentOffset.lineInfo->offsetOnLine + selfOffset};
       }

@@ -70,8 +70,9 @@ struct PlatformParkerHooks {
   static void Wait(const std::atomic<Word>& word, Word token, std::memory_order order) {
 #if defined(__EMSCRIPTEN__) && defined(__EMSCRIPTEN_PTHREADS__)
     if constexpr (kDirectFutex) {
-      // The futex compares the word with the token itself, so a change before the wait returns
-      // at once; any other return re-checks.
+      // INVARIANT: Loop on the word, not on the result of the wait. The futex compares the word
+      // with the token itself, so a change before the wait returns at once, and any other return
+      // re-checks.
       while (word.load(order) == token) {
         emscripten_futex_wait(FutexAddress(word), static_cast<std::uint32_t>(token), INFINITY);
       }
@@ -216,7 +217,8 @@ public:
    * @param token The value \ref prepareWait returned.
    */
   void wait(Word token) {
-    // Sequentially consistent loads, so a return acquires the change that ended the wait.
+    // INVARIANT: Sequentially consistent loads, so that a return acquires the change that ended the
+    // wait and sees what the waker wrote before it.
     Hooks::Wait(word_, token, std::memory_order_seq_cst);
   }
 
@@ -232,7 +234,8 @@ public:
    * @return True if the waiting bit was set, so the sleeper was notified.
    */
   bool unpark() {
-    // Release: publishes what the waker wrote before the change to a sleeper that reads it.
+    // INVARIANT: Release: publishes what the waker wrote before the change to a sleeper that reads
+    // it.
     const Word replaced = word_.fetch_add(kEpochStep, std::memory_order_release);
     if ((replaced & kWaitingBit) == 0) {
       return false;

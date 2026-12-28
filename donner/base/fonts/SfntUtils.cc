@@ -14,9 +14,9 @@ namespace donner::fonts {
 namespace {
 
 constexpr uint32_t kSfntTrueType = 0x00010000;
-constexpr uint32_t kSfntCff = 0x4F54544F;    // "OTTO"
-constexpr uint32_t kSfntApple = 0x74727565;  // "true"
-constexpr uint32_t kSfntType1 = 0x74797031;  // "typ1"
+constexpr uint32_t kSfntCff = 0x4F54544F;    //!< "OTTO"
+constexpr uint32_t kSfntApple = 0x74727565;  //!< "true"
+constexpr uint32_t kSfntType1 = 0x74797031;  //!< "typ1"
 
 constexpr uint16_t kArg1And2AreWords = 0x0001;
 constexpr uint16_t kArgsAreXyValues = 0x0002;
@@ -127,9 +127,9 @@ bool ValidateSimpleGlyph(std::span<const uint8_t> glyph, uint16_t contourCount, 
     return false;
   }
 
-  // stb allocates n + 2 * contours vertices for a simple glyph. Its decode makes three passes
-  // over the points followed by one conversion pass; include the allocation/output bound as a
-  // fifth unit of work so both CPU and memory are explicitly capped.
+  // INVARIANT: stb allocates n + 2 * contours vertices for a simple glyph. Its decoder makes three
+  // passes over the points and one conversion pass. Counting the allocation as well makes this
+  // limit cover both CPU and memory.
   size_t maximumVertices = 0;
   if (!AddWithin(pointCount, static_cast<size_t>(contourCount) * 2, kMaximumExpandedGlyphVertices,
                  &maximumVertices)) {
@@ -209,9 +209,9 @@ bool ValidateDependencyGraph(std::span<const DependencyRange> ranges,
   std::vector<uint8_t> colors(ranges.size(), 0);
   std::array<DfsFrame, kMaximumCompoundGlyphDepth> stack{};
 
-  // Empty and simple glyphs have no dependency range and already carry their parsed complexity.
-  // Mark them complete so a compound parent consumes that memoized value instead of overwriting it
-  // with the no-dependency defaults during DFS finalization.
+  // INVARIANT: Empty and simple glyphs have no dependencies and already carry their parsed
+  // complexity. Mark them complete, or the traversal overwrites that complexity with the defaults
+  // and a compound parent is counted as almost free.
   for (size_t glyph = 0; glyph < ranges.size(); ++glyph) {
     if (ranges[glyph].count == 0) {
       colors[glyph] = 2;
@@ -251,8 +251,9 @@ bool ValidateDependencyGraph(std::span<const DependencyRange> ranges,
         const uint16_t child = dependencies[range.begin + i];
         const GlyphComplexity childComplexity = complexities[child];
 
-        // Memoized depth is required even for an already-black/shared child: physical DFS stack
-        // depth alone misses a new parent attached to a previously completed depth-32 tail.
+        // INVARIANT: Check the memoized depth even for a child that is already complete. The depth
+        // of the traversal stack alone misses a new parent attached to a completed chain of maximum
+        // depth.
         const size_t childDepth = static_cast<size_t>(childComplexity.depth) + 1;
         longestDepth = std::max(longestDepth, childDepth);
         if (longestDepth > kMaximumCompoundGlyphDepth) {
@@ -265,10 +266,10 @@ bool ValidateDependencyGraph(std::span<const DependencyRange> ranges,
           return false;
         }
 
-        // stb recursively decodes the child for every component occurrence, transforms every
-        // child vertex, then allocates and copies the entire accumulated prefix plus that child.
-        // Applying the memoized child cost for every dependency also captures nested/shared DAG
-        // multiplication without recursively traversing it here.
+        // INVARIANT: stb decodes the child again for every component that uses it, transforms each
+        // child vertex, then allocates and copies all vertices so far plus the child. Add the
+        // memoized child cost for every use, or shared and nested components multiply the work
+        // without reaching the limit.
         if (!AddWithin(work, childComplexity.work, kMaximumGlyphOutlineWork, &work) ||
             !AddWithin(work, childComplexity.vertices, kMaximumGlyphOutlineWork, &work) ||
             !AddWithin(work, newVertices, kMaximumGlyphOutlineWork, &work) ||

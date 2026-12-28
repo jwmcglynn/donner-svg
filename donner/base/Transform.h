@@ -53,12 +53,12 @@ struct Transform2 {
 
   /// Construct an identity transform.
   Transform2() {
-    data[0] = T(1);  // a
-    data[1] = T(0);  // b
-    data[2] = T(0);  // c
-    data[3] = T(1);  // d
-    data[4] = T(0);  // e
-    data[5] = T(0);  // f
+    data[0] = T(1);
+    data[1] = T(0);
+    data[2] = T(0);
+    data[3] = T(1);
+    data[4] = T(0);
+    data[5] = T(0);
   }
 
   /**
@@ -73,7 +73,6 @@ struct Transform2 {
   /// Destructor.
   ~Transform2() = default;
 
-  // Copyable and movable.
   /// Copy constructor.
   Transform2(const Transform2<T>&) = default;
   /// Move constructor.
@@ -93,12 +92,12 @@ struct Transform2 {
     const T cosVal = std::cos(angleRadians);
 
     Transform2<T> result(uninitialized);
-    result.data[0] = cosVal;   // a
-    result.data[1] = sinVal;   // b
-    result.data[2] = -sinVal;  // c
-    result.data[3] = cosVal;   // d
-    result.data[4] = T(0);     // e
-    result.data[5] = T(0);     // f
+    result.data[0] = cosVal;
+    result.data[1] = sinVal;
+    result.data[2] = -sinVal;
+    result.data[3] = cosVal;
+    result.data[4] = T(0);
+    result.data[5] = T(0);
     return result;
   }
 
@@ -116,12 +115,12 @@ struct Transform2 {
    */
   static Transform2 Scale(const Vector2<T>& extent) {
     Transform2<T> result(uninitialized);
-    result.data[0] = extent.x;  // a
-    result.data[1] = T(0);      // b
-    result.data[2] = T(0);      // c
-    result.data[3] = extent.y;  // d
-    result.data[4] = T(0);      // e
-    result.data[5] = T(0);      // f
+    result.data[0] = extent.x;
+    result.data[1] = T(0);
+    result.data[2] = T(0);
+    result.data[3] = extent.y;
+    result.data[4] = T(0);
+    result.data[5] = T(0);
     return result;
   }
 
@@ -141,8 +140,8 @@ struct Transform2 {
    */
   static Transform2 Translate(const Vector2<T>& offset) {
     Transform2<T> result;
-    result.data[4] = offset.x;  // e
-    result.data[5] = offset.y;  // f
+    result.data[4] = offset.x;
+    result.data[5] = offset.y;
     return result;
   }
 
@@ -165,7 +164,7 @@ struct Transform2 {
     const T shear = std::tan(theta);
 
     Transform2<T> result;
-    result.data[2] = shear;  // c
+    result.data[2] = shear;
     return result;
   }
 
@@ -180,7 +179,7 @@ struct Transform2 {
     const T shear = std::tan(theta);
 
     Transform2<T> result;
-    result.data[1] = shear;  // b
+    result.data[1] = shear;
     return result;
   }
 
@@ -281,10 +280,10 @@ struct Transform2 {
    * @param box Box to transform.
    */
   Box2<T> transformBox(const Box2<T>& box) const {
-    const Vector2<T> corners[4] = {box.topLeft,                                    //
-                                   Vector2<T>(box.bottomRight.x, box.topLeft.y),   // topRight
-                                   box.bottomRight,                                //
-                                   Vector2<T>(box.topLeft.x, box.bottomRight.y)};  // bottomLeft
+    const Vector2<T> corners[4] = {box.topLeft,                                   //
+                                   Vector2<T>(box.bottomRight.x, box.topLeft.y),  //
+                                   box.bottomRight,                               //
+                                   Vector2<T>(box.topLeft.x, box.bottomRight.y)};
 
     Box2<T> result = Box2<T>::CreateEmpty(transformPosition(corners[0]));
     result.addPoint(transformPosition(corners[1]));
@@ -372,6 +371,8 @@ using Transform2d = Transform2<double>;
  * space after the comma, matching the canonical CSS transform syntax.
  *
  * Round-trips with `donner::svg::parser::TransformParser::Parse` for every shape above.
+ *
+ * Defined out of line, so that files that include this header do not instantiate std::format.
  *
  * @param transform Transform to serialize.
  * @return Canonical SVG transform text (empty string for identity).

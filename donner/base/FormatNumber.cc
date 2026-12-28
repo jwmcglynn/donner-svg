@@ -7,7 +7,8 @@
 namespace donner::detail {
 
 std::string FormatNumberForSVG(double value) {
-  // The positive boundary is exclusive: converting INT64_MAX to double rounds up to 2^63.
+  // INVARIANT: The upper bound is exclusive, because INT64_MAX converts to the double 2^63.
+  // Accepting 2^63 would make the cast to int64_t undefined.
   constexpr double kMinimumInteger = -0x1p63;
   constexpr double kIntegerUpperBound = 0x1p63;
   if (value == std::trunc(value) && std::isfinite(value) && value >= kMinimumInteger &&

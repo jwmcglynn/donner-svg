@@ -50,14 +50,12 @@ template <>
 struct AddUnsigned<long> {
   typedef unsigned long type;
 };
-// long long is a distinct type from long even when both are 64-bit (e.g. macOS).
-// Only define this specialization when long long is not the same type as long.
 template <>
 struct AddUnsigned<long long> {     // NOLINT(banned_patterns: primitive template specialization)
   typedef unsigned long long type;  // NOLINT(banned_patterns: primitive template specialization)
 };
 
-// Don't define these, these don't have an unsigned counterpart.
+/// Left undefined, so that code using \ref AddUnsigned with `bool` or `wchar_t` does not compile.
 template <>
 struct AddUnsigned<bool>;
 template <>
@@ -263,19 +261,15 @@ template <typename T>
 QuadraticSolution<T> SolveQuadratic(T a, T b, T c) {
   QuadraticSolution<T> res;
 
-  // b^2 - 4ac.
   T sqrtContent = b * b - T(4) * a * c;
 
-  // Check to see if any solutions exist.
   if (sqrtContent < T(0) || a == T(0)) {
     res.hasSolution = false;
     return res;
   }
 
-  // Build up the equation.
   sqrtContent = sqrt(sqrtContent);
 
-  // Solve the two conditions.
   res.solution[0] = (-b + sqrtContent) / (T(2) * a);
   res.solution[1] = (-b - sqrtContent) / (T(2) * a);
   res.hasSolution = true;
