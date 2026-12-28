@@ -328,6 +328,27 @@ StepOutcome DispatchFuzzOp(uint8_t op, FuzzedDataProvider& fdp, source::SourceVi
   }
 }
 
+/// Stop unless \p condition holds.
+void Require(bool condition, std::string_view label) {
+  if (!condition) {
+    std::cerr << "Check failed: " << label << '\n';
+    std::abort();
+  }
+}
+
+/// Check that \p view has the document of a new parse of its text.
+void RequireParity(source::SourceView& view, std::uint64_t revisionBefore) {
+  DocumentParityOptions options;
+  options.checkPreparedRenderState = false;
+  options.checkRevision = false;
+  const ParityReport report = CompareEditedDocumentToFreshParse(view.document(), revisionBefore,
+                                                                view.sourceText(), options);
+  if (!report.ok()) {
+    std::cerr << report << '\n';
+    std::abort();
+  }
+}
+
 void RunStep(FuzzedDataProvider& fdp, source::SourceView& view, bool& hadArbitrarySourceEdit) {
   if (view.sourceText().size() > kMaxSourceBytes) {
     return;
@@ -344,7 +365,12 @@ void RunStep(FuzzedDataProvider& fdp, source::SourceView& view, bool& hadArbitra
   const std::uint64_t beforeRevision = doc.handle()->revision();
   const StepOutcome outcome = DispatchFuzzOp(op, fdp, view, target, hadArbitrarySourceEdit);
 
-  if (!outcome.appliedWithoutDiagnostic || !view.hasCleanSourceProjection()) {
+  Require(view.verifyLengthSumsForTesting(), "the lengths of the nodes do not add up");
+  if (view.hasDrafts()) {
+    RequireParity(view, beforeRevision);
+    return;
+  }
+  if (!outcome.appliedWithoutDiagnostic) {
     return;
   }
   if (hadArbitrarySourceEdit && !kEnableParityAfterArbitrarySourceEdits) {
@@ -362,14 +388,6 @@ void RunStep(FuzzedDataProvider& fdp, source::SourceView& view, bool& hadArbitra
   }
 }
 
-/// Stop unless \p condition holds.
-void Require(bool condition, std::string_view label) {
-  if (!condition) {
-    std::cerr << "Source size limit: " << label << '\n';
-    std::abort();
-  }
-}
-
 /// Type a comment into the source pane behind the start tag of the root.
 source::SourceEditResult TypeComment(source::SourceView& view, std::size_t size) {
   const std::size_t start = view.paneText().find('>') + 1;
@@ -378,19 +396,6 @@ source::SourceEditResult TypeComment(source::SourceView& view, std::size_t size)
       .end = start,
       .replacement = "<!--" + std::string(size - 7, 'c') + "-->",
   });
-}
-
-/// Check that \p view has the document of a new parse of its text.
-void RequireParity(source::SourceView& view, std::uint64_t revisionBefore) {
-  DocumentParityOptions options;
-  options.checkPreparedRenderState = false;
-  options.checkRevision = false;
-  const ParityReport report = CompareEditedDocumentToFreshParse(view.document(), revisionBefore,
-                                                                view.sourceText(), options);
-  if (!report.ok()) {
-    std::cerr << report << '\n';
-    std::abort();
-  }
 }
 
 /// An edit may fill the source up to its maximum size. One more byte stays typed text that is not
