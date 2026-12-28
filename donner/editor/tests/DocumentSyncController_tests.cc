@@ -1978,7 +1978,9 @@ TEST(DocumentSyncControllerStructuredTest, TransformWritebackAfterFailedParseKee
   ASSERT_TRUE(app.flushFrame());
   controller.applyPendingWritebacks(app, tool, textEditor);
 
-  EXPECT_EQ(textEditor.getText(), app.document().paneText());
+  EXPECT_THAT(textEditor.getText(), testing::Eq(pane));
+  EXPECT_THAT(app.document().paneText(), testing::Eq(pane));
+  EXPECT_THAT(app.document().sourceText(), testing::Eq(kSvg));
 }
 
 /// A source pane and a document that may have 6 nodes and has 4.
