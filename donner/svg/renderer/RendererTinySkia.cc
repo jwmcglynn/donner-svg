@@ -746,14 +746,38 @@ std::optional<tiny_skia::Rect> toTinyRect(const Box2d& box) {
                                    NarrowToFloat(box.bottomRight.y));
 }
 
-std::optional<tiny_skia::Rect> AdmittedEllipseRect(RendererDrawBudget& drawBudget,
-                                                   const tiny_skia::Pixmap& pixmap,
-                                                   const Box2d& bounds) {
-  (void)drawBudget.reserve({.drawCalls = 1, .pathCommands = 6});
-  if (pixmap.width() == 0 || pixmap.height() == 0) {
-    return std::nullopt;
+/// Whether \p box, drawn with \p deviceFromBox and \p outset past its edges, covers part of a
+/// surface of \p size pixels. A box with coordinates that are not finite has no known place, so it
+/// counts as covering the surface.
+bool CoversSurface(const Box2d& box, double outset, const Transform2d& deviceFromBox,
+                   const tiny_skia::IntSize& size) {
+  if (box.topLeft.x > box.bottomRight.x || box.topLeft.y > box.bottomRight.y) {
+    return false;
   }
-  return toTinyRect(bounds);
+  const Box2d deviceBox = deviceFromBox.transformBox(box.inflatedBy(outset));
+  const std::array edges{deviceBox.topLeft.x, deviceBox.topLeft.y, deviceBox.bottomRight.x,
+                         deviceBox.bottomRight.y};
+  if (!std::ranges::all_of(edges, [](double edge) { return std::isfinite(edge); })) {
+    return true;
+  }
+  return deviceBox.bottomRight.x > 0.0 && deviceBox.bottomRight.y > 0.0 &&
+         deviceBox.topLeft.x < size.width() && deviceBox.topLeft.y < size.height();
+}
+
+/// Converts \p box to draw it on a surface of \p size pixels. A box that covers part of the surface
+/// but does not fit in floats is counted in \p polygonBudget as a lost path.
+///
+/// @param outset Distance that the drawing goes past the edges of the box, in units of the box.
+std::optional<tiny_skia::Rect> ToDrawnRect(const Box2d& box, double outset,
+                                           const Transform2d& deviceFromBox,
+                                           const tiny_skia::IntSize& size,
+                                           tiny_skia::LinearPathBudget* polygonBudget) {
+  const std::optional<tiny_skia::Rect> rect = toTinyRect(box);
+  if (!rect.has_value() && polygonBudget != nullptr &&
+      CoversSurface(box, outset, deviceFromBox, size)) {
+    polygonBudget->recordLostPath();
+  }
+  return rect;
 }
 
 tiny_skia::FillRule toTinyFillRule(FillRule fillRule) {
@@ -1487,11 +1511,12 @@ bool paintBorrowsPattern(const tiny_skia::Paint& paint) {
 /// @param drawFresh Performs the ordinary draw.
 /// @param drawCapturing Performs the same draw through a capture, returning false when the
 ///   draw could not be recorded. The pixels are painted either way.
+/// @param work Counts the shapes that cannot be drawn. A pass that loses one is not recorded.
 template <typename DrawFresh, typename DrawCapturing>
 void drawRetainablePass(RetainedSpanSlot* slot, const RetainedSpanKey& key,
                         tiny_skia::MutablePixmapView& pixmap, const tiny_skia::Mask* mask,
-                        RetainedSpanStats& stats, DrawFresh&& drawFresh,
-                        DrawCapturing&& drawCapturing) {
+                        RetainedSpanStats& stats, const RendererCssMaskWorkBudget& work,
+                        DrawFresh&& drawFresh, DrawCapturing&& drawCapturing) {
   if (slot == nullptr) {
     ++stats.bypassedDraws;
     drawFresh();
@@ -1517,7 +1542,10 @@ void drawRetainablePass(RetainedSpanSlot* slot, const RetainedSpanKey& key,
     slot->invalidate();
   }
 
-  const bool recorded = drawCapturing(slot->capture);
+  // INVARIANT: A pass that lost a shape is drawn again in each frame. A replay would count no
+  // refusal, and a mask would then show what the lost shape hides.
+  const std::uint64_t refusalsBefore = work.refusals;
+  const bool recorded = drawCapturing(slot->capture) && work.refusals == refusalsBefore;
   if (recorded) {
     slot->valid = true;
     slot->key = key;
@@ -1602,7 +1630,8 @@ Transform2d scaleTransformOutput(const Transform2d& transform, const Vector2d& s
 
 void drawRectIntoMask(tiny_skia::Mask& mask, const Box2d& rect, const Transform2d& deviceFromRect,
                       bool antialias, tiny_skia::LinearPathBudget& polygonBudget) {
-  const std::optional<tiny_skia::Rect> tinyRect = toTinyRect(rect);
+  const std::optional<tiny_skia::Rect> tinyRect =
+      ToDrawnRect(rect, /*outset=*/0.0, deviceFromRect, mask.size(), &polygonBudget);
   if (!tinyRect.has_value()) {
     return;
   }
@@ -1966,7 +1995,9 @@ struct RendererTinySkia::DashedPathWorkBudget {
 };
 
 RendererTinySkia::RendererTinySkia(bool verbose)
-    : verbose_(verbose), dashedPathWorkBudget_(std::make_shared<DashedPathWorkBudget>()) {}
+    : verbose_(verbose), dashedPathWorkBudget_(std::make_shared<DashedPathWorkBudget>()) {
+  polygonBudget_->countLostPathsIn(&cssMaskWorkBudget_->refusals);
+}
 
 RendererTinySkia::RendererTinySkia(const RendererOptions& options)
     : RendererTinySkia(options.verbose) {
@@ -2667,7 +2698,7 @@ bool RendererTinySkia::assembleTransformedShadow(
   if (shadowReady) {
     auto paint = makePixmapPaint(deviceShadow, tiny_skia::FilterQuality::Bilinear);
     paint.blendMode = tiny_skia::BlendMode::Source;
-    auto output = deviceShadow.mutableView();
+    auto output = deviceShadow.mutableView(polygonBudget_.get());
     tiny_skia::Painter::drawPixmap(output, 0, 0, localPixmap.view(), paint,
                                    toTinyTransform(deviceFromLocal * bufferFromDevice));
     merged =
@@ -2741,7 +2772,7 @@ bool RendererTinySkia::compositeTransformedFilter(SurfaceFrame& frame) {
         makePixmapPaint(localPixmap, tiny_skia::FilterQuality::Bilinear);
     resamplePaint.opacity = 1.0f;
     resamplePaint.blendMode = tiny_skia::BlendMode::Source;
-    auto localView = localPixmap.mutableView();
+    auto localView = localPixmap.mutableView(polygonBudget_.get());
     // The capture's pixel (0, 0) is device (-offsetX, -offsetY) when the input buffer extends past
     // the viewport's top-left corner.
     const Transform2d localFromBuffer =
@@ -2876,7 +2907,11 @@ void RendererTinySkia::populateFilterPaintInputs(SurfaceFrame& frame,
   if (!paintRegion.has_value()) {
     return;
   }
-  const std::optional<tiny_skia::Rect> tinyRegion = toTinyRect(*paintRegion);
+  const std::optional<tiny_skia::Rect> tinyRegion =
+      ToDrawnRect(*paintRegion, /*outset=*/0.0, captureFromLocal,
+                  tiny_skia::IntSize(static_cast<std::uint32_t>(admission.width),
+                                     static_cast<std::uint32_t>(admission.height)),
+                  polygonBudget_.get());
   if (!tinyRegion.has_value()) {
     return;
   }
@@ -3325,7 +3360,7 @@ void RendererTinySkia::drawPathFill(const PathShape& path,
                                  ? &retained.entry->fill
                                  : nullptr;
     drawRetainablePass(
-        slot, key, pixmapView, fillMask, retainedSpanStats_,
+        slot, key, pixmapView, fillMask, retainedSpanStats_, *cssMaskWorkBudget_,
         [&] {
           tiny_skia::Painter::fillPath(
               pixmapView, tinyPath(), *fillPaint, toTinyFillRule(path.fillRule),
@@ -3423,7 +3458,7 @@ void RendererTinySkia::drawPath(const PathShape& path, const StrokeParams& strok
     RetainedSpanSlot* slot =
         (retained && !paintBorrowsPattern(*strokePaint)) ? &retained.entry->stroke : nullptr;
     drawRetainablePass(
-        slot, key, pixmapView, mask, retainedSpanStats_,
+        slot, key, pixmapView, mask, retainedSpanStats_, *cssMaskWorkBudget_,
         [&] { strokeIntoWithinLimits(pixmapView, strokePath(), *strokePaint, tinyStroke, mask); },
         [&](tiny_skia::SpanCapture& capture) {
           return captureStrokeWithinLimits(capture, pixmapView, strokePath(), *strokePaint,
@@ -3479,7 +3514,9 @@ void RendererTinySkia::drawRect(const Box2d& rect, const StrokeParams& stroke) {
   }
 
   const tiny_skia::Mask* mask = currentClipCoverage();
-  const std::optional<tiny_skia::Rect> tinyRect = toTinyRect(rect);
+  const std::optional<tiny_skia::Rect> tinyRect =
+      ToDrawnRect(rect, stroke.strokeWidth, deviceFromLocalTransform_, currentPixmap().size(),
+                  polygonBudget_.get());
   if (!tinyRect.has_value()) {
     return;
   }
@@ -3505,8 +3542,13 @@ void RendererTinySkia::drawRect(const Box2d& rect, const StrokeParams& stroke) {
 }
 
 void RendererTinySkia::drawEllipse(const Box2d& bounds, const StrokeParams& stroke) {
+  (void)drawBudget_->reserve({.drawCalls = 1, .pathCommands = 6});
+  if (currentPixmap().width() == 0 || currentPixmap().height() == 0) {
+    return;
+  }
   const std::optional<tiny_skia::Rect> oval =
-      AdmittedEllipseRect(*drawBudget_, currentPixmap(), bounds);
+      ToDrawnRect(bounds, stroke.strokeWidth, deviceFromLocalTransform_, currentPixmap().size(),
+                  polygonBudget_.get());
   if (!oval.has_value()) {
     return;
   }
@@ -3583,9 +3625,8 @@ bool TryDrawFractionalImageRect(tiny_skia::MutablePixmapView& pixmapView,
     clippedRect = IntersectClipRects(clippedRect, *clipDeviceRect);
     fillMask = nullptr;
   }
-  const std::optional<tiny_skia::Rect> tinyDeviceRect = tiny_skia::Rect::fromLTRB(
-      NarrowToFloat(clippedRect.topLeft.x), NarrowToFloat(clippedRect.topLeft.y),
-      NarrowToFloat(clippedRect.bottomRight.x), NarrowToFloat(clippedRect.bottomRight.y));
+  const std::optional<tiny_skia::Rect> tinyDeviceRect = ToDrawnRect(
+      clippedRect, /*outset=*/0.0, Transform2d(), pixmapView.size(), pixmapView.polygonBudget());
   if (!tinyDeviceRect.has_value()) {
     return true;
   }
@@ -3612,8 +3653,13 @@ bool TryDrawFractionalImageRect(tiny_skia::MutablePixmapView& pixmapView,
 
 void RendererTinySkia::drawImagePixmap(const tiny_skia::PixmapView& source, int sourceWidth,
                                        int sourceHeight, const ImageParams& params) {
-  const std::optional<tiny_skia::Rect> targetRect = toTinyRect(params.targetRect);
-  if (!targetRect.has_value() || sourceWidth <= 0 || sourceHeight <= 0) {
+  if (sourceWidth <= 0 || sourceHeight <= 0) {
+    return;
+  }
+  const std::optional<tiny_skia::Rect> targetRect =
+      ToDrawnRect(params.targetRect, /*outset=*/0.0, deviceFromLocalTransform_,
+                  currentPixmap().size(), polygonBudget_.get());
+  if (!targetRect.has_value()) {
     return;
   }
 
@@ -3705,7 +3751,9 @@ void RendererTinySkia::drawBitmap(const RendererBitmap& bitmap, const ImageParam
     return;
   }
 
-  const std::optional<tiny_skia::Rect> targetRect = toTinyRect(params.targetRect);
+  const std::optional<tiny_skia::Rect> targetRect =
+      ToDrawnRect(params.targetRect, /*outset=*/0.0, deviceFromLocalTransform_,
+                  currentPixmap().size(), polygonBudget_.get());
   if (!targetRect.has_value()) {
     return;
   }
@@ -4359,6 +4407,9 @@ bool RendererTinySkia::chargeStroke(const tiny_skia::StrokeLimits& limits) {
       !drawBudget_->reserveStrokeOutputPoints(limits.outlinePoints)) {
     drawBudget_->reject();
     return false;
+  }
+  if (limits.lost) {
+    cssMaskWorkBudget_->recordRefusal();
   }
   return true;
 }
