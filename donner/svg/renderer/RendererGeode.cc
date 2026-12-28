@@ -4480,6 +4480,8 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
     MaskComposite mode = MaskComposite::Add;
     /// \ref RendererCssMaskWorkBudget::refusals when the layer opened.
     std::uint64_t refusalsBefore = 0;
+    /// Number of clips when the layer opened. The clips above it end with the layer.
+    std::size_t clipDepth = 0;
   };
   static_assert(!std::is_copy_constructible_v<MaskCompositeStackFrame>,
                 "A copyable mask composite frame would let vector growth copy its texture.");
@@ -11794,7 +11796,14 @@ void RendererGeode::pushMaskCompositeLayer(MaskComposite mode) {
       gpu::TextureUsage::RenderAttachment | gpu::TextureUsage::Sampled |
           gpu::TextureUsage::CopySrc};
   frame.refusalsBefore = impl_->cssMaskWorkBudget->refusals;
-  frame.layerTexture = impl_->acquireTexture(frame.layerDesc);
+  frame.clipDepth = impl_->clipStack.size();
+  if (impl_->clipStack.empty()) {
+    frame.layerTexture = impl_->acquireTexture(frame.layerDesc);
+  } else {
+    // INVARIANT: No clip is active when a layer opens. An operator replaces the whole mask, and a
+    // clip around it could leave coverage that reveals content the operator hides.
+    impl_->cssMaskWorkBudget->recordRefusal();
+  }
 
   impl_->encoder->finish();
   frame.savedEncoder = std::move(impl_->encoder);
@@ -11817,6 +11826,9 @@ void RendererGeode::popMaskCompositeLayer() {
   impl_->maskCompositeStack.pop_back();
   if (!frame.savedEncoder) {
     return;
+  }
+  while (impl_->clipStack.size() > frame.clipDepth) {
+    popClip();
   }
   if (impl_->encoder) {
     impl_->retireActiveEncoder();

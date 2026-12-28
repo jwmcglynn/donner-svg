@@ -3206,9 +3206,14 @@ void RendererTinySkia::pushMaskCompositeLayer(MaskComposite mode) {
   frame.kind = SurfaceKind::MaskCompositeLayer;
   frame.maskCompositeMode = mode;
   frame.refusalsBefore = cssMaskWorkBudget_->refusals;
+  frame.clipDepth = clipStack_.size();
   const int width = static_cast<int>(currentPixmap().width());
   const int height = static_cast<int>(currentPixmap().height());
-  if (rejectedFilterDepth_ == 0 && reserveSurfaces(width, height)) {
+  if (!clipStack_.empty()) {
+    // INVARIANT: No clip is active when a layer opens. An operator replaces the whole mask, and a
+    // clip around it could leave coverage that reveals content the operator hides.
+    cssMaskWorkBudget_->recordRefusal();
+  } else if (rejectedFilterDepth_ == 0 && reserveSurfaces(width, height)) {
     frame.pixmap = createTransparentPixmap(width, height);
   }
   surfaceStack_.push_back(std::move(frame));
@@ -3223,6 +3228,9 @@ void RendererTinySkia::popMaskCompositeLayer() {
   }
   SurfaceFrame frame = std::move(surfaceStack_.back());
   surfaceStack_.pop_back();
+  while (clipStack_.size() > frame.clipDepth) {
+    popClip();
+  }
   if (lostMaskCoverage(frame.refusalsBefore)) {
     // INVARIANT: A layer that lost coverage clears the mask. Keeping the coverage below it reveals
     // content that `subtract`, `intersect` or `exclude` hides.

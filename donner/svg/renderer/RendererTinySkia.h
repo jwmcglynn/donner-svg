@@ -446,6 +446,8 @@ private:
     MaskComposite maskCompositeMode = MaskComposite::Add;
     /// \ref RendererCssMaskWorkBudget::refusals when a mask or a mask layer opened.
     std::uint64_t refusalsBefore = 0;
+    /// Number of clips when a mask layer opened. The clips above it end with the layer.
+    std::size_t clipDepth = 0;
     components::FilterGraph filterGraph;
     components::FilterExecutionBudget::Reservation filterReservation;
     std::optional<Box2d> filterRegion;

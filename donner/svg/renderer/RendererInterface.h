@@ -1877,6 +1877,15 @@ public:
    * Begin capturing an isolated alpha mask layer to be composited onto the active surface
    * when \ref popMaskCompositeLayer is called.
    *
+   * No clip may be active here. \ref pushMask sets the outer clips aside, so a layer directly
+   * inside a mask meets this. A layer that opens inside a clip of any kind is refused: it draws
+   * nothing, it counts in \ref RendererCssMaskWorkBudget::refusals, and
+   * \ref popMaskCompositeLayer clears the whole target, so the mask hides its content. The clip
+   * stays active until its own \ref popClip.
+   *
+   * A clip pushed inside the layer covers the draws of the layer. One that is still open at
+   * \ref popMaskCompositeLayer ends with the layer.
+   *
    * @param mode Porter-Duff operator combining the captured layer (source) with the existing
    *   target surface (destination), replacing the target pixels.
    */
