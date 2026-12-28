@@ -73,7 +73,6 @@ donner_cc_library(
         "//donner/base",
         "//donner/base/encoding:url_decode",
         "//donner/base/parser",
-        "@stb//:image",
     ],
 )
 
@@ -107,8 +106,9 @@ donner_cc_library(
         ":image_resource",
         ":url_loader",
         "//donner/base",
+        "//donner/base/encoding:jpeg_decoder",
+        "//donner/base/encoding:png_decoder",
         "//donner/base/parser",
-        "@stb//:image",
     ],
     # Compiles with DONNER_WEBP_ENABLED, which the variant-neutral configuration would reset.
     variant_neutral = False,
@@ -290,7 +290,6 @@ donner_cc_library(
         "//donner/css:core",
         "//donner/svg/core",
         "//third_party/public-sans",
-        "@stb//:truetype",
     ],
     # Compiles with DONNER_TEXT_WOFF2_ENABLED and the WOFF2 parser headers in the full text tier.
     variant_neutral = False,
@@ -386,7 +385,6 @@ donner_cc_test(
         "//donner/svg/text:text_tier_test_utils",
         "//third_party/public-sans",
         "@com_google_gtest//:gtest_main",
-        "@stb//:truetype",
     ],
 )
 
@@ -584,44 +582,6 @@ py_test(
 )
 
 donner_cc_test(
-    name = "jpeg_missing_data_tests",
-    srcs = ["tests/JpegMissingData_tests.cc"],
-    deps = [
-        "//donner/base",
-        "//donner/editor/tests:bitmap_golden_compare",
-        "//donner/svg/renderer:renderer_image",
-        "@com_google_gtest//:gtest_main",
-        "@stb//:image",
-    ],
-)
-
-donner_cc_test(
-    name = "png_extra_data_tests",
-    srcs = ["tests/PngExtraData_tests.cc"],
-    deps = [
-        "//donner/base",
-        "//donner/editor/tests:bitmap_golden_compare",
-        "//donner/svg/renderer:renderer_image",
-        "@com_google_gtest//:gtest_main",
-        "@stb//:image",
-    ],
-)
-
-donner_cc_test(
-    name = "png_short_palette_tests",
-    srcs = ["tests/PngShortPalette_tests.cc"],
-    # Fills local variables without an initial value, so that the test sees every such read.
-    copts = ["-ftrivial-auto-var-init=pattern"],
-    deps = [
-        "//donner/base",
-        "//donner/editor/tests:bitmap_golden_compare",
-        "//donner/svg/renderer:renderer_image",
-        "@com_google_gtest//:gtest_main",
-        "@stb//:image",
-    ],
-)
-
-donner_cc_test(
     name = "resource_loader_tests",
     srcs = [
         "tests/NullResourceLoader_tests.cc",
@@ -671,6 +631,9 @@ _IMAGE_LOADER_FUZZER_DEPS = [
     ":resource_loader_interface",
 ]
 
+# Runs a fuzzer of the image loader with the product's decode budget.
+_IMAGE_FUZZER_PRODUCTION_COPTS = ["-DDONNER_IMAGE_LOADER_FUZZ_PRODUCTION_BUDGET=1"]
+
 donner_cc_fuzzer(
     name = "image_loader_fuzzer",
     srcs = _IMAGE_LOADER_FUZZER_SRCS,
@@ -689,8 +652,110 @@ filegroup(
 donner_cc_fuzzer(
     name = "image_loader_production_fuzzer",
     srcs = _IMAGE_LOADER_FUZZER_SRCS,
-    copts = ["-DDONNER_IMAGE_LOADER_FUZZ_PRODUCTION_BUDGET=1"],
+    copts = _IMAGE_FUZZER_PRODUCTION_COPTS,
     corpus = ":image_loader_production_corpus",
     tags = ["manual"],
     deps = _IMAGE_LOADER_FUZZER_DEPS,
+)
+
+# Shared by the fuzzers below, which build an image file field by field, check what valid files
+# decode to, and damage others.
+donner_cc_library(
+    name = "image_fuzzer_utils",
+    testonly = True,
+    hdrs = ["tests/ImageFuzzerUtils.h"],
+    deps = [
+        ":image_animation",
+        ":image_loader",
+        ":image_resource",
+        ":resource_loader_interface",
+        ":url_loader",
+        "//donner/base",
+    ],
+)
+
+_IMAGE_STRUCTURED_FUZZER_DEPS = [
+    ":image_fuzzer_utils",
+    "//donner/base",
+]
+
+donner_cc_fuzzer(
+    name = "gif_image_structured_fuzzer",
+    testonly = True,
+    srcs = ["tests/GifImage_structured_fuzzer.cc"],
+    corpus = "tests/gif_image_structured_corpus",
+    deps = _IMAGE_STRUCTURED_FUZZER_DEPS,
+)
+
+donner_cc_fuzzer(
+    name = "webp_image_structured_fuzzer",
+    testonly = True,
+    srcs = ["tests/WebpImage_structured_fuzzer.cc"],
+    corpus = "tests/webp_image_structured_corpus",
+    target_compatible_with = select({
+        ":webp_enabled": [],
+        "//conditions:default": ["@platforms//:incompatible"],
+    }),
+    deps = _IMAGE_STRUCTURED_FUZZER_DEPS,
+)
+
+donner_cc_fuzzer(
+    name = "jpeg_image_structured_fuzzer",
+    testonly = True,
+    srcs = ["tests/JpegImage_structured_fuzzer.cc"],
+    corpus = "tests/jpeg_image_structured_corpus",
+    deps = _IMAGE_STRUCTURED_FUZZER_DEPS,
+)
+
+donner_cc_fuzzer(
+    name = "png_image_structured_fuzzer",
+    testonly = True,
+    srcs = ["tests/PngImage_structured_fuzzer.cc"],
+    corpus = "tests/png_image_structured_corpus",
+    deps = _IMAGE_STRUCTURED_FUZZER_DEPS + ["//donner/base/encoding:png_fuzz_file"],
+)
+
+# The same fuzzers with the product's decode budget, for the nightly Fuzz soak only.
+donner_cc_fuzzer(
+    name = "gif_image_structured_production_fuzzer",
+    testonly = True,
+    srcs = ["tests/GifImage_structured_fuzzer.cc"],
+    copts = _IMAGE_FUZZER_PRODUCTION_COPTS,
+    corpus = ":gif_image_structured_fuzzer_corpus",
+    tags = ["manual"],
+    deps = _IMAGE_STRUCTURED_FUZZER_DEPS,
+)
+
+donner_cc_fuzzer(
+    name = "webp_image_structured_production_fuzzer",
+    testonly = True,
+    srcs = ["tests/WebpImage_structured_fuzzer.cc"],
+    copts = _IMAGE_FUZZER_PRODUCTION_COPTS,
+    corpus = ":webp_image_structured_fuzzer_corpus",
+    tags = ["manual"],
+    target_compatible_with = select({
+        ":webp_enabled": [],
+        "//conditions:default": ["@platforms//:incompatible"],
+    }),
+    deps = _IMAGE_STRUCTURED_FUZZER_DEPS,
+)
+
+donner_cc_fuzzer(
+    name = "jpeg_image_structured_production_fuzzer",
+    testonly = True,
+    srcs = ["tests/JpegImage_structured_fuzzer.cc"],
+    copts = _IMAGE_FUZZER_PRODUCTION_COPTS,
+    corpus = ":jpeg_image_structured_fuzzer_corpus",
+    tags = ["manual"],
+    deps = _IMAGE_STRUCTURED_FUZZER_DEPS,
+)
+
+donner_cc_fuzzer(
+    name = "png_image_structured_production_fuzzer",
+    testonly = True,
+    srcs = ["tests/PngImage_structured_fuzzer.cc"],
+    copts = _IMAGE_FUZZER_PRODUCTION_COPTS,
+    corpus = ":png_image_structured_fuzzer_corpus",
+    tags = ["manual"],
+    deps = _IMAGE_STRUCTURED_FUZZER_DEPS + ["//donner/base/encoding:png_fuzz_file"],
 )

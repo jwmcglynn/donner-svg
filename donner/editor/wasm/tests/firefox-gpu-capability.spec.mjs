@@ -55,7 +55,7 @@ async function cleanupStep(name, work, errors) {
 }
 
 function failureDescription(stage, error) {
-  if (String(error).includes("Host system is missing dependencies")) {
+  if (String(error).includes("cannot open shared object file")) {
     return "Pinned Firefox requires browser runtime libraries absent from this runner";
   }
   return `${stage} failed (${error.name})`;
@@ -84,6 +84,7 @@ test("pinned Firefox launches and submits WebGPU work from an isolated worker", 
   });
   try {
     browserServer = await firefox.launchServer({
+      executablePath: path.resolve(process.env.DONNER_FIREFOX_DIRECTORY, "firefox/firefox"),
       host: "127.0.0.1",
       headless: true,
       timeout: 15000,
