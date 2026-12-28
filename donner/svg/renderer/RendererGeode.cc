@@ -13381,6 +13381,14 @@ void RendererGeode::injectFrameEncoderCloseFailureForTesting(std::size_t success
   impl_->failFrameEncoderCloseForTesting = successfulCloses;
 }
 
+void RendererGeode::injectFrameFirstOperationErrorForTesting() {
+  UTILS_RELEASE_ASSERT_MSG(impl_->frameGpuEncoder->recordedCommandCount() == 0,
+                           "The frame has already recorded an operation");
+  const gpu::Status refused =
+      impl_->frameGpuEncoder->copyTextureToTexture(gpu::Texture(), gpu::Texture(), gpu::Extent2d{});
+  UTILS_RELEASE_ASSERT_MSG(refused.hasError(), "A copy between two null textures must be refused");
+}
+
 void RendererGeode::setMaximumCommandBuffersPerSubmissionForTesting(std::size_t commandBuffers) {
   impl_->maxFrameCommandBuffersForTesting = commandBuffers;
 }

@@ -709,6 +709,10 @@ public:
   ///   closes that follow stays armed rather than firing.
   void injectFrameEncoderCloseFailureForTesting(std::size_t successfulCloses = 0);
 
+  /// Make the open frame's command encoder refuse its first operation. The encoder then refuses
+  /// every later one, and finishing it fails. Call before the frame records anything.
+  void injectFrameFirstOperationErrorForTesting();
+
   /// Split a frame's submission before it carries more than \p commandBuffers command buffers, on
   /// every backend, instead of at the backend's own limit.
   /// @param commandBuffers Most command buffers per submission; at least one, and at most

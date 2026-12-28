@@ -1310,6 +1310,31 @@ INSTANTIATE_TEST_SUITE_P(EveryPopThatRetires, FrameEncoderCloseFailureTest,
                            return std::string(info.param);
                          });
 
+/// An encoder that refused its first operation holds no command, like one that was never used, but
+/// everything recorded after the refusal is missing. The layer's pop has to abandon the frame.
+TEST_F(RendererGeodeTest, ARefusedFirstOperationAbandonsTheFrame) {
+  std::shared_ptr<geode::GeodeDevice> device = geode::GeodeDevice::CreateHeadless();
+  ASSERT_THAT(device, testing::NotNull());
+  RendererGeode renderer(device);
+  beginFrame(renderer);
+  ASSERT_THAT(device->counters(), testing::NotNull());
+  const geode::GeodeCounters* counters = device->counters();
+  renderer.injectFrameFirstOperationErrorForTesting();
+
+  renderer.pushIsolatedLayer(0.8, MixBlendMode::Normal);
+  renderer.setPaint(solidFill(css::RGBA(255, 255, 255, 255)));
+  renderer.drawRect(Box2d({0, 0}, {kViewportSize, kViewportSize}), StrokeParams{});
+  renderer.popIsolatedLayer();
+
+  EXPECT_THAT(renderer.deviceLost(), testing::IsTrue());
+  EXPECT_THAT(renderer.hasActiveDrawingEncoderForTesting(), testing::IsFalse());
+
+  renderer.endFrame();
+
+  EXPECT_THAT(counters->submits, testing::Eq(0u));
+  EXPECT_THAT(renderer.takeSnapshot().empty(), testing::IsTrue());
+}
+
 /// Splitting a frame mid-frame for a memory-limited filter budget has two ways to leave it with
 /// no encoder: the retire it starts with, and its own close. The caller reads a refusal as "no
 /// room for this filter" and keeps drawing, so both have to abandon rather than report through
