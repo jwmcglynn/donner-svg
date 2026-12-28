@@ -1199,7 +1199,7 @@ private:
     }
   }
 
-  /// Per SVG 2 section 7.12, never-rendered elements and their subtrees do not contribute to an
+  /// Per SVG 2 section 8.10, never-rendered elements and their subtrees do not contribute to an
   /// ancestor's bounding box, while container elements still bound their own children when queried
   /// directly (for example CSS basic-shape `clip-path` reference boxes on `<clipPath>`).
   static bool IsNonrenderedForBounds(EntityHandle child, EntityHandle light, bool isRoot) {
