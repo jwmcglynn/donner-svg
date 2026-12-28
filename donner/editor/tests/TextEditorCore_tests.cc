@@ -1288,6 +1288,25 @@ TEST_F(TextEditorCoreTests, TextTypedAfterALiteralTabKeepsItsOrder) {
   EXPECT_THAT(editor_.getText(), Eq("\tabx"));
 }
 
+TEST_F(TextEditorCoreTests, BackspaceAndUndoAfterATypedLiteralTab) {
+  editor_.setText("x");
+  editor_.setInsertSpaces(false);
+  editor_.setCursorPosition(Coordinates(0, 0));
+  editor_.enterCharacter('\t', /*shift=*/false);
+
+  editor_.backspace();
+  EXPECT_THAT(editor_.getText(), Eq("x"));
+  EXPECT_EQ(editor_.getCursorPosition(), Coordinates(0, 0));
+
+  editor_.undo();
+  EXPECT_THAT(editor_.getText(), Eq("\tx"));
+  EXPECT_EQ(editor_.getCursorPosition(), Coordinates(0, 2));
+
+  editor_.undo();
+  EXPECT_THAT(editor_.getText(), Eq("x"));
+  EXPECT_EQ(editor_.getCursorPosition(), Coordinates(0, 0));
+}
+
 TEST_F(TextEditorCoreTests, RegularCharacterHelperCanExpandTabUtf8Payload) {
   editor_.setText("x");
   editor_.setInsertSpaces(true);
