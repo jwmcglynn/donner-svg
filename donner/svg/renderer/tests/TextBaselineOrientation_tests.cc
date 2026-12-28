@@ -256,7 +256,9 @@ protected:
   }
 
   /// Lays out \p text, the first `<text>` element of a document, in the font \p fontBytes.
-  LaidOutText layoutWithFont(std::string_view text, std::vector<uint8_t> fontBytes) const {
+  /// \p fallbackBytes, when given, is the font of the family `Fallback Face`.
+  LaidOutText layoutWithFont(std::string_view text, std::vector<uint8_t> fontBytes,
+                             std::vector<uint8_t> fallbackBytes = {}) const {
     const std::string source =
         "<svg xmlns='http://www.w3.org/2000/svg' width='800' height='800' font-family='Test Face'>"
         "<path id='line' d='M0 0H500'/>" +
@@ -270,7 +272,10 @@ protected:
     SVGDocument document = std::move(parsed).result();
     Registry& registry = document.registry();
     FontManager fonts(registry);
-    addFace(fonts, std::move(fontBytes));
+    addFace(fonts, "Test Face", std::move(fontBytes));
+    if (!fallbackBytes.empty()) {
+      addFace(fonts, "Fallback Face", std::move(fallbackBytes));
+    }
     TextEngine engine(fonts, registry, makeBackend(fonts, registry));
 
     const EntityHandle root = document.querySelector("text")->unsafeEntityHandle();
@@ -298,13 +303,13 @@ private:
     return std::make_unique<TextBackendSimple>(fonts, registry);
   }
 
-  static void addFace(FontManager& fonts, std::vector<uint8_t> bytes) {
+  static void addFace(FontManager& fonts, std::string_view family, std::vector<uint8_t> bytes) {
     css::FontFaceSource source;
     source.kind = css::FontFaceSource::Kind::Data;
     source.payload = std::make_shared<const std::vector<uint8_t>>(std::move(bytes));
     source.trusted = true;
     css::FontFace face;
-    face.familyName = "Test Face";
+    face.familyName = RcString(family);
     face.sources.push_back(std::move(source));
     fonts.addFontFace(face);
   }
@@ -404,6 +409,31 @@ TEST_P(TextBaselineOrientationTest, LineRelativeShiftsAlignLayoutBoundsWithLeadi
     EXPECT_THAT(place("bottom"),
                 ElementsAre(DoubleNear(0.0, kTolerance), DoubleNear(c.bottom, kTolerance)));
   }
+}
+
+TEST_P(TextBaselineOrientationTest, NormalLineHeightEnclosesFallbackGlyphs) {
+  // U+3042 comes from M+ 1p, whose ascent is 1075 and whose descent is -320.
+  const auto place = [&](std::string_view lineHeight, std::string_view content) {
+    return layoutWithFont("<text font-family='Test Face, Fallback Face' font-size='100' " +
+                              std::string("style='line-height:") + std::string(lineHeight) + "'>" +
+                              std::string(content) + "</text>",
+                          ReadFont(kSourceSans), ReadFont(kMplus))
+        .yPositions();
+  };
+  // The fallback glyph raises the top of the line from 102.4 to 107.5.
+  constexpr std::string_view kFallbackOnLine =
+      "A&#x3042;<tspan font-size='50' baseline-shift='top'>b</tspan>";
+  EXPECT_THAT(place("normal", kFallbackOnLine),
+              ElementsAre(DoubleNear(0.0, kTolerance), DoubleNear(0.0, kTolerance),
+                          DoubleNear(-56.3, kTolerance)));
+  // The box of the fallback glyph ends 32 below its baseline, and the line 40.
+  EXPECT_THAT(place("normal", "A<tspan baseline-shift='bottom'>&#x3042;</tspan>"),
+              ElementsAre(DoubleNear(0.0, kTolerance), DoubleNear(8.0, kTolerance)));
+
+  // Any other line height uses only the first available font.
+  EXPECT_THAT(place("2", kFallbackOnLine),
+              ElementsAre(DoubleNear(0.0, kTolerance), DoubleNear(0.0, kTolerance),
+                          DoubleNear(-65.6, kTolerance)));
 }
 
 TEST_P(TextBaselineOrientationTest, LineRelativeShiftMovesNestedContentAsOneUnit) {
