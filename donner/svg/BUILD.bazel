@@ -309,6 +309,10 @@ donner_cc_library(
 
 # The classes and attribute parsing of <filter> and its children. The two libraries define the same
 # functions of FilterElements.h, and svg_core links one of them.
+#
+# Both depend on svg_system_implementations only for the link order. They pull svg_element_impl behind
+# the other dependencies of svg_core, and linkers that search each archive once, such as GNU gold,
+# need the systems after all elements that use them.
 donner_cc_library(
     name = "svg_filter_elements",
     srcs = [
@@ -344,6 +348,7 @@ donner_cc_library(
         "SVGFilterPrimitiveStandardAttributes.cc",
     ],
     copts = _SVG_ELEMENT_FASTBUILD_COPTS,
+    implementation_deps = [":svg_system_implementations"],
     pch_profile = "o1",
     deps = [
         ":element_type",
@@ -364,6 +369,7 @@ donner_cc_library(
 donner_cc_library(
     name = "svg_filter_elements_none",
     srcs = ["NoFilterElements.cc"],
+    implementation_deps = [":svg_system_implementations"],
     deps = [
         ":element_type",
         ":svg_element_impl",
