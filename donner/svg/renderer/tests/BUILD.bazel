@@ -669,7 +669,7 @@ donner_cc_test(
     ],
     deps = [
         ":mock_renderer_interface",
-        "//donner/base:base_test_utils",
+        "//donner/base:optional_test_utils",
         "//donner/svg",
         "//donner/svg/parser",
         "//donner/svg/renderer:placed_text_geometry",
