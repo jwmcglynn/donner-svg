@@ -4,6 +4,7 @@
 #include <gtest/gtest.h>
 
 #include <functional>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <ostream>
@@ -538,6 +539,61 @@ TEST_F(ScriptNestedCallTest, EndlessRecursionThroughAFunctionReachesTheStackLimi
   EXPECT_THAT(engine->run({.code = "host()"}), Eq(std::nullopt));
   EXPECT_THAT(innermost, IsException(HasSubstr("stack")));
   EXPECT_FALSE(engine->stopped());
+}
+
+/// Runs a function of the application once in a new engine.
+std::optional<ScriptError> CallOnce(ScriptEngine& engine, const std::function<void()>& function) {
+  return engine.call([&function](JSContext*) {
+    function();
+    return true;
+  });
+}
+
+TEST(ScriptEngineLimit, WrittenTextCountsForOneOutermostCall) {
+  ScriptOptions options = FixedTimeOptions();
+  options.limits.writtenBytes = 10;
+  const auto engine = ScriptEngine::Create(std::move(options));
+  EXPECT_THAT(CallOnce(*engine,
+                       [&] {
+                         EXPECT_TRUE(engine->countWritten(6));
+                         EXPECT_TRUE(engine->countWritten(4));
+                       }),
+              Eq(std::nullopt));
+  EXPECT_THAT(CallOnce(*engine,
+                       [&] {
+                         EXPECT_TRUE(engine->countWritten(6));
+                         EXPECT_FALSE(engine->countWritten(5));
+                       }),
+              IsError(ScriptErrorType::WriteLimit));
+  EXPECT_TRUE(engine->stopped());
+}
+
+/// The sum of two lengths must not wrap around.
+TEST(ScriptEngineLimit, LongestPossibleTextReachesTheLimit) {
+  const auto engine = ScriptEngine::Create(FixedTimeOptions());
+  EXPECT_THAT(
+      CallOnce(*engine,
+               [&] {
+                 EXPECT_TRUE(engine->countWritten(1));
+                 EXPECT_FALSE(engine->countWritten(std::numeric_limits<std::size_t>::max()));
+               }),
+      IsError(ScriptErrorType::WriteLimit));
+}
+
+TEST(ScriptEngineLimit, FunctionOfTheApplicationCanReachALimit) {
+  int ends = 0;
+  ScriptOptions options = FixedTimeOptions();
+  options.onEnd = [&ends] { ++ends; };
+  const auto engine = ScriptEngine::Create(std::move(options));
+  EXPECT_THAT(CallOnce(*engine,
+                       [&] {
+                         engine->reachLimit(ScriptErrorType::NodeLimit);
+                         EXPECT_FALSE(engine->checkLimits());
+                         EXPECT_THAT(ends, Eq(0));
+                       }),
+              IsError(ScriptErrorType::NodeLimit));
+  EXPECT_THAT(ends, Eq(1));
+  EXPECT_THAT(engine->memoryUsed(), Eq(0u));
 }
 
 TEST_F(ScriptEngineTest, ThreadsTakeTurns) {

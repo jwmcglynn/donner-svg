@@ -11,6 +11,8 @@
 #include <string>
 #include <string_view>
 
+#include "donner/base/Utils.h"
+
 struct JSContext;
 
 namespace donner::script {
@@ -31,6 +33,14 @@ struct ScriptLimits {
 
   std::uint32_t pendingJobs = 10'000;  ///< Promise callbacks for one outermost call.
 
+  /// Text that one outermost call writes to the document, in names and values. Counted by
+  /// \ref ScriptEngine::countWritten.
+  std::size_t writtenBytes = 16 * 1024 * 1024;
+
+  /// How many more elements, texts and comments the document can have than when the engine was
+  /// created.
+  std::size_t nodes = 20'000;
+
   /// If set, ends a script after this number of checks of the time limit instead of after
   /// \ref runTime. The result then does not depend on the speed of the computer.
   std::optional<std::uint64_t> timeChecks;
@@ -48,6 +58,10 @@ struct ScriptOptions {
 
   /// Name of the document that the scripts come from, for stack traces. All scripts share it.
   std::string sourceName = "script";
+
+  /// Called after a limit ended the engine, when all objects of the scripts are gone. It must not
+  /// use the engine.
+  std::function<void()> onEnd;
 };
 
 /// Text of a script and where it comes from.
@@ -63,6 +77,8 @@ enum class ScriptErrorType : std::uint8_t {
   MemoryLimit,      ///< \ref ScriptLimits::memoryBytes was reached. Ends the engine.
   TimeLimit,        ///< \ref ScriptLimits::runTime was reached. Ends the engine.
   PendingJobLimit,  ///< \ref ScriptLimits::pendingJobs was reached. Ends the engine.
+  WriteLimit,       ///< \ref ScriptLimits::writtenBytes was reached. Ends the engine.
+  NodeLimit,        ///< \ref ScriptLimits::nodes was reached. Ends the engine.
   Stopped,          ///< A limit was reached that another call reports.
 };
 
@@ -142,6 +158,25 @@ public:
    * change.
    */
   bool checkLimits();
+
+  /**
+   * Count text that a script is about to write to the document, within the current call.
+   *
+   * @param bytes Length of the text.
+   * @return Whether the script can go on, as for \ref checkLimits.
+   */
+  bool countWritten(std::size_t bytes);
+
+  /**
+   * Record that a script reached a limit, within the current call. The engine ends when the
+   * outermost call returns, and that call reports the limit.
+   *
+   * @param limit The limit.
+   */
+  void reachLimit(ScriptErrorType limit);
+
+  /// What the scripts can use.
+  const ScriptLimits& limits() const UTILS_LIFETIME_BOUND;
 
   /// Whether a script reached a limit that ends the engine.
   bool stopped() const;

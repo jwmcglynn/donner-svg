@@ -52,6 +52,8 @@ std::ostream& operator<<(std::ostream& os, ScriptErrorType type) {
     case ScriptErrorType::MemoryLimit: return os << "MemoryLimit";
     case ScriptErrorType::TimeLimit: return os << "TimeLimit";
     case ScriptErrorType::PendingJobLimit: return os << "PendingJobLimit";
+    case ScriptErrorType::WriteLimit: return os << "WriteLimit";
+    case ScriptErrorType::NodeLimit: return os << "NodeLimit";
     case ScriptErrorType::Stopped: return os << "Stopped";
   }
   return os << "ScriptErrorType(" << static_cast<int>(type) << ")";
@@ -151,6 +153,7 @@ public:
       JS_UpdateStackTop(runtime_);
       checks_ = 0;
       jobCount_ = 0;
+      writtenBytes_ = 0;
       deadline_ = std::chrono::steady_clock::now() + options_.limits.runTime;
     }
 
@@ -179,6 +182,8 @@ public:
     return limitError_ ? stop(*limitError_) : error;
   }
 
+  const ScriptLimits& limits() const { return options_.limits; }
+
   bool stopped() const {
     const std::scoped_lock lock(mutex_);
     return limitError_.has_value();
@@ -205,6 +210,24 @@ public:
       limitError_ = ScriptErrorType::TimeLimit;
     }
     return !limitError_;
+  }
+
+  bool countWritten(std::size_t bytes) {
+    const std::scoped_lock lock(mutex_);
+    const std::size_t limit = options_.limits.writtenBytes;
+    if (bytes > limit - writtenBytes_) {
+      reachLimit(ScriptErrorType::WriteLimit);
+      return false;
+    }
+    writtenBytes_ += bytes;
+    return checkLimits();
+  }
+
+  void reachLimit(ScriptErrorType limit) {
+    const std::scoped_lock lock(mutex_);
+    if (!limitError_) {
+      limitError_ = limit;
+    }
   }
 
 private:
@@ -344,10 +367,17 @@ private:
     runtime_ = nullptr;
     rejections_.clear();
     heap_.releaseAll();
+    if (options_.onEnd) {
+      options_.onEnd();
+    }
     switch (type) {
       case ScriptErrorType::MemoryLimit: return {type, "The script uses too much memory", {}};
       case ScriptErrorType::PendingJobLimit:
         return {type, "The script has too many promise callbacks", {}};
+      case ScriptErrorType::WriteLimit:
+        return {type, "The script writes too much text to the document", {}};
+      case ScriptErrorType::NodeLimit:
+        return {type, "The script adds too many elements or texts", {}};
       default: return {type, "The script takes too long", {}};
     }
   }
@@ -361,6 +391,7 @@ private:
   bool isActive_ = false;
   std::uint64_t checks_ = 0;
   std::uint32_t jobCount_ = 0;
+  std::size_t writtenBytes_ = 0;
   std::chrono::steady_clock::time_point deadline_;
   std::optional<ScriptErrorType> limitError_;
   std::unordered_map<void*, Rejection> rejections_;
@@ -389,6 +420,18 @@ std::optional<ScriptError> ScriptEngine::call(const std::function<bool(JSContext
 
 bool ScriptEngine::checkLimits() {
   return impl_->checkLimits();
+}
+
+bool ScriptEngine::countWritten(std::size_t bytes) {
+  return impl_->countWritten(bytes);
+}
+
+void ScriptEngine::reachLimit(ScriptErrorType limit) {
+  impl_->reachLimit(limit);
+}
+
+const ScriptLimits& ScriptEngine::limits() const {
+  return impl_->limits();
 }
 
 bool ScriptEngine::stopped() const {
