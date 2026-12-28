@@ -1107,21 +1107,21 @@ void DiffElementChildren(xml::XMLDocument& dstDoc, const xml::XMLNode& parsedPar
                          Entity existingChildrenSource, Entity targetParentForMutations,
                          const SiblingRun& run, PendingCommitState& state);
 
+/// Whether \p a and \p b both have an ID, and not the same one.
+bool HaveDifferentIds(const xml::XMLNode& a, const xml::XMLNode& b) {
+  const std::optional<RcString> idOfA = a.getAttribute("id");
+  const std::optional<RcString> idOfB = b.getAttribute("id");
+  return idOfA.has_value() && idOfB.has_value() && *idOfA != *idOfB;
+}
+
 bool MatchSameTagOrValue(Registry& reg, Entity oldEntity, const xml::XMLNode& parsed) {
   const auto oldNode = xml::XMLNode::TryCast(EntityHandle(reg, oldEntity));
   if (!oldNode.has_value() || oldNode->type() != parsed.type()) {
     return false;
   }
   if (parsed.type() == xml::XMLNode::Type::Element) {
-    if (oldNode->tagName().toString() != parsed.tagName().toString()) {
-      return false;
-    }
-    const std::optional<RcString> oldId = oldNode->getAttribute("id");
-    const std::optional<RcString> newId = parsed.getAttribute("id");
-    if (oldId.has_value() && newId.has_value() && *oldId != *newId) {
-      return false;
-    }
-    return true;
+    return oldNode->tagName().toString() == parsed.tagName().toString() &&
+           !HaveDifferentIds(*oldNode, parsed);
   }
   if (parsed.type() == xml::XMLNode::Type::ProcessingInstruction) {
     return oldNode->tagName().name == parsed.tagName().name;
@@ -1343,6 +1343,66 @@ void MatchByIdInOrder(Registry& reg, std::span<const Entity> oldSlice,
   }
 }
 
+/// The only index from \p begin to \p end that fulfills \p condition, or `std::nullopt`.
+template <typename Condition>
+std::optional<std::size_t> FindOnlyIndex(std::size_t begin, std::size_t end,
+                                         const Condition& condition) {
+  std::optional<std::size_t> found;
+  for (std::size_t i = begin; i < end; ++i) {
+    if (condition(i)) {
+      if (found.has_value()) {
+        return std::nullopt;
+      }
+      found = i;
+    }
+  }
+  return found;
+}
+
+/// Whether \p node is an element that has children.
+bool IsElementWithChildren(const std::optional<xml::XMLNode>& node) {
+  return node.has_value() && node->type() == xml::XMLNode::Type::Element &&
+         node->firstChild().has_value();
+}
+
+/// Match an element that got another name next to other changes: the only element with children
+/// between two matched nodes, before and after the edit. Its children then stay the same nodes, as
+/// if the name were the only change.
+void MatchRenamedParents(Registry& reg, std::span<const Entity> oldSlice,
+                         std::span<const xml::XMLNode> newNodes,
+                         std::vector<std::optional<std::size_t>>& matchOfNew,
+                         std::vector<bool>& matchedOld) {
+  const auto oldNode = [&](std::size_t oi) {
+    return xml::XMLNode::TryCast(EntityHandle(reg, oldSlice[oi]));
+  };
+  const auto matchBetween = [&](std::size_t oldStart, std::size_t oldEnd, std::size_t newStart,
+                                std::size_t newEnd) {
+    const std::optional<std::size_t> newIndex = FindOnlyIndex(
+        newStart, newEnd, [&](std::size_t ni) { return IsElementWithChildren(newNodes[ni]); });
+    if (!newIndex.has_value()) {
+      return;
+    }
+    const std::optional<std::size_t> oldIndex = FindOnlyIndex(
+        oldStart, oldEnd,
+        [&](std::size_t oi) { return !matchedOld[oi] && IsElementWithChildren(oldNode(oi)); });
+    if (oldIndex.has_value() && !HaveDifferentIds(*oldNode(*oldIndex), newNodes[*newIndex])) {
+      matchOfNew[*newIndex] = *oldIndex;
+      matchedOld[*oldIndex] = true;
+    }
+  };
+  std::size_t oldStart = 0;
+  std::size_t newStart = 0;
+  for (std::size_t ni = 0; ni < newNodes.size(); ++ni) {
+    if (matchOfNew[ni].has_value()) {
+      matchBetween(oldStart, *matchOfNew[ni], newStart, ni);
+      // INVARIANT: Never go back in the old nodes, or many moved nodes take quadratic time.
+      oldStart = std::max(oldStart, *matchOfNew[ni] + 1);
+      newStart = ni + 1;
+    }
+  }
+  matchBetween(oldStart, oldSlice.size(), newStart, newNodes.size());
+}
+
 void MatchRemainingNodes(Registry& reg, std::span<const Entity> oldSlice,
                          std::span<const xml::XMLNode> newNodes, const SiblingRun& run,
                          std::vector<std::optional<std::size_t>>& matchOfNew,
@@ -1362,6 +1422,10 @@ void MatchRemainingNodes(Registry& reg, std::span<const Entity> oldSlice,
       matchedOld[oldScan] = true;
       ++oldScan;
     }
+  }
+  // INVARIANT: Placeholders have no index in the old nodes, so they cannot limit the search.
+  if (run.kept.empty()) {
+    MatchRenamedParents(reg, oldSlice, newNodes, matchOfNew, matchedOld);
   }
 }
 
