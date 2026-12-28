@@ -3601,10 +3601,8 @@ void populateSharedGradientUniforms(GradientUniforms& u, const Transform2d& grad
   u.fillRule = (rule == FillRule::EvenOdd) ? 1u : 0u;
   u.spreadMode = spread;
 
-  // Pack `gradientFromPath` as two row-vectors:
-  //   row0 = (a, c, e, 0) → gx = a*px + c*py + e
-  //   row1 = (b, d, f, 0) → gy = b*px + d*py + f
-  // (Transform2d::data is column-major 2x3: [a, b, c, d, e, f].)
+  // INVARIANT: Transform2d::data is column-major, [a, b, c, d, e, f]. The shader reads the rows (a,
+  // c, e, 0) and (b, d, f, 0).
   u.row0[0] = static_cast<float>(gradientFromPath.data[0]);
   u.row0[1] = static_cast<float>(gradientFromPath.data[2]);
   u.row0[2] = static_cast<float>(gradientFromPath.data[4]);
@@ -3614,15 +3612,8 @@ void populateSharedGradientUniforms(GradientUniforms& u, const Transform2d& grad
   u.row1[2] = static_cast<float>(gradientFromPath.data[5]);
   u.row1[3] = 0.0f;
 
-  // Upload stops in STRAIGHT (unpremultiplied) alpha. The shader's
-  // `sample_stops` linearly interpolates between these values and then the
-  // fragment stage premultiplies at output before the premultiplied-alpha
-  // blend pipeline composites onto the framebuffer. This matches tiny-skia /
-  // Skia gradient behavior - e.g. `a-stop-opacity-001` transitions from
-  // white to black@0.2 and expects straight-space interpolation, not
-  // premultiplied-space mix. A gradient with more stops than the uniform
-  // carries inline leaves its stop arrays zero, and the shader reads every
-  // stop from the ramp instead.
+  // INVARIANT: Upload the stops in straight alpha. The shader interpolates them and premultiplies
+  // the result, as tiny-skia does and as the resvg case `a-stop-opacity-001` expects.
   if (stops.size() > kMaxGradientStops) {
     u.stopCount = static_cast<uint32_t>(stops.size());
     rampStops = stops;
@@ -3636,7 +3627,6 @@ void populateSharedGradientUniforms(GradientUniforms& u, const Transform2d& grad
     u.stopColors[i * 4 + 1] = s.rgba[1];
     u.stopColors[i * 4 + 2] = s.rgba[2];
     u.stopColors[i * 4 + 3] = s.rgba[3];
-    // Packed 4-per-vec4: stop i lives in stopOffsets[i/4].(x|y|z|w).
     u.stopOffsets[i] = s.offset;
   }
 }

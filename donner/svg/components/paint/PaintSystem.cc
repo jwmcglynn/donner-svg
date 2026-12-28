@@ -324,12 +324,9 @@ void PaintSystem::initializeComputedGradient(EntityHandle handle,
 
   Registry& registry = *handle.registry();
 
-  //
-  // 1. Inherit attributes following the `href` attribute inheritance chain.
-  //
-  // Apply each ancestor's own explicit attributes from the end of the pre-cycle chain back to
-  // `handle` so cyclic chains (e.g. lg1 -> ... -> lg7 -> lg3) keep every attribute discovered
-  // before the loop closes and never read half-initialized computed state from another node.
+  // INVARIANT: Apply the attributes from the end of the `href` chain back to `handle`. A cyclic
+  // chain then keeps every attribute found before the loop closes, and no computed state is read
+  // before it is complete.
   const std::vector<Entity> inheritanceChain = getInheritanceChain(handle, warningSink);
   if (handle.all_of<LinearGradientComponent>()) {
     handle.emplace_or_replace<ComputedLinearGradientComponent>();
@@ -351,17 +348,11 @@ void PaintSystem::initializeComputedGradient(EntityHandle handle,
   computedGradient.fontMetrics =
       LayoutSystem::resolveFontMetrics(registry, handle.entity(), gradientViewBox);
 
-  //
-  // 2. Find the tree containing the `<stop>` elements.
-  //
   const EntityHandle treeEntity = ResolveGradientStopSource(registry, handle, inheritanceChain);
   if (!treeEntity) {
     return;
   }
 
-  //
-  // 3. Parse GradientStop information into the computed component.
-  //
   const auto& tree = treeEntity.get<donner::components::TreeComponent>();
   for (auto cur = tree.firstChild(); cur != entt::null;
        cur = registry.get<donner::components::TreeComponent>(cur).nextSibling()) {

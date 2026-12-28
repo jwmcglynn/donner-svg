@@ -1353,8 +1353,9 @@ std::optional<tiny_skia::Shader> instantiateLinearGradientShader(
     return std::nullopt;
   }
   if (length <= tiny_skia::kDegenerateThreshold) {
-    // SVG 2 section 14.2.2.2: coinciding start/end points fill with the last stop's color and
-    // opacity for every spreadMethod (tiny-skia returns an average color for reflect/repeat).
+    // SPEC: SVG 2, section 14.2.2.2 (Notes on linear gradients): coinciding start and end points
+    // fill with the last stop's color and opacity for every spreadMethod. tiny-skia returns an
+    // average color for reflect and repeat.
     return tiny_skia::Shader(stops.back().color);
   }
   auto shader = tiny_skia::LinearGradient::create(tinyStart, tinyEnd, std::move(stops),
@@ -1386,8 +1387,9 @@ std::optional<tiny_skia::Shader> instantiateRadialGradientShader(
     return tiny_skia::Shader(stops.back().color);
   }
 
-  // A start circle that contains the end circle still paints the whole plane, which tiny-skia's
-  // two-point conical shader evaluates; only identical circles paint nothing.
+  // SPEC: SVG 2, section 14.2.3.2 (Notes on radial gradients): a start circle that fully overlaps
+  // with the end circle draws nothing. Only identical circles do that. One that contains the end
+  // circle still paints the whole plane.
   if (radialCirclesCoincide(center, radius, focalCenter, focalRadius)) {
     return std::nullopt;
   }
