@@ -333,8 +333,6 @@ public:
   /// Move assignment operator.
   RendererGeode& operator=(RendererGeode&&) noexcept;
 
-  // --- Embedded rendering ---
-
   /**
    * Set a texture this renderer's device already names as the render target for subsequent
    * frames.
@@ -378,8 +376,6 @@ public:
   /// pixel-center coverage for deterministic ASCII snapshot tests.
   /// @param antialias True to retain analytic edge coverage.
   void setAntialias(bool antialias);
-
-  // --- RendererInterface ---
 
   void draw(SVGDocument& document) override;
 

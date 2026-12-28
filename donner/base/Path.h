@@ -208,7 +208,6 @@ public:
   /// Construct an empty path.
   Path() = default;
 
-  // Copyable and movable.
   /// Copy constructor.
   Path(const Path&) = default;
   /// Move constructor.
