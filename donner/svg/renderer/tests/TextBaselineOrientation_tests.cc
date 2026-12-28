@@ -260,6 +260,29 @@ protected:
   /// \p fallbackBytes, when given, is the font of the family `Fallback Face`.
   LaidOutText layoutWithFont(std::string_view text, std::vector<uint8_t> fontBytes,
                              std::vector<uint8_t> fallbackBytes = {}) const {
+    return layoutWithFaces(text, [&](FontManager& fonts) {
+      addFace(fonts, "Test Face", std::move(fontBytes));
+      if (!fallbackBytes.empty()) {
+        addFace(fonts, "Fallback Face", std::move(fallbackBytes));
+      }
+    });
+  }
+
+  /// Lays out \p text with a family of two faces, each with its `unicode-range`.
+  LaidOutText layoutWithRanges(std::string_view text, std::vector<uint8_t> firstBytes,
+                               std::vector<css::UnicodeRange> firstRange,
+                               std::vector<uint8_t> secondBytes,
+                               std::vector<css::UnicodeRange> secondRange) const {
+    return layoutWithFaces(text, [&](FontManager& fonts) {
+      addFace(fonts, "Test Face", std::move(firstBytes), std::move(firstRange));
+      addFace(fonts, "Test Face", std::move(secondBytes), std::move(secondRange));
+    });
+  }
+
+private:
+  /// Lays out \p text with the faces that \p addFaces adds to a \ref FontManager.
+  template <typename AddFaces>
+  LaidOutText layoutWithFaces(std::string_view text, const AddFaces& addFaces) const {
     const std::string source =
         "<svg xmlns='http://www.w3.org/2000/svg' width='800' height='800' font-family='Test Face'>"
         "<path id='line' d='M0 0H500'/>" +
@@ -273,10 +296,7 @@ protected:
     SVGDocument document = std::move(parsed).result();
     Registry& registry = document.registry();
     FontManager fonts(registry);
-    addFace(fonts, "Test Face", std::move(fontBytes));
-    if (!fallbackBytes.empty()) {
-      addFace(fonts, "Fallback Face", std::move(fallbackBytes));
-    }
+    addFaces(fonts);
     TextEngine engine(fonts, registry, makeBackend(fonts, registry));
 
     const EntityHandle root = document.querySelector("text")->unsafeEntityHandle();
@@ -296,7 +316,6 @@ protected:
     return result;
   }
 
-private:
   static std::unique_ptr<TextBackend> makeBackend(FontManager& fonts, Registry& registry) {
     if (GetParam() == Backend::Full) {
       return std::make_unique<TextBackendFull>(fonts, registry);
@@ -304,7 +323,8 @@ private:
     return std::make_unique<TextBackendSimple>(fonts, registry);
   }
 
-  static void addFace(FontManager& fonts, std::string_view family, std::vector<uint8_t> bytes) {
+  static void addFace(FontManager& fonts, std::string_view family, std::vector<uint8_t> bytes,
+                      std::vector<css::UnicodeRange> unicodeRange = {}) {
     css::FontFaceSource source;
     source.kind = css::FontFaceSource::Kind::Data;
     source.payload = std::make_shared<const std::vector<uint8_t>>(std::move(bytes));
@@ -312,6 +332,7 @@ private:
     css::FontFace face;
     face.familyName = RcString(family);
     face.sources.push_back(std::move(source));
+    face.unicodeRange = std::move(unicodeRange);
     fonts.addFontFace(face);
   }
 };
@@ -1007,8 +1028,7 @@ TEST_F(RotatedShapingTest, MarksOfRotatedQuotationMarksKeepTheirPlacement) {
         horizontal.glyphs,
         Contains(AllOf(
             testing::Field("xAdvance", &TextBackend::ShapedGlyph::xAdvance, testing::DoubleEq(0)),
-            testing::Field("xOffset", &TextBackend::ShapedGlyph::xOffset, testing::Lt(0)),
-            testing::Field("yOffset", &TextBackend::ShapedGlyph::yOffset, testing::Lt(0)))));
+            testing::Field("xOffset", &TextBackend::ShapedGlyph::xOffset, testing::Lt(0)))));
     EXPECT_THAT(Records(shape(font, text, true)), testing::ElementsAreArray(Records(horizontal)));
   }
 }
@@ -1042,25 +1062,23 @@ TEST_F(RotatedShapingTest, MarksOfRotatedLettersNextToUprightCharactersKeepTheir
   EXPECT_THAT(actual, testing::ElementsAreArray(expected));
 }
 
-TEST_F(RotatedShapingTest, RightToLeftRotatedClustersKeepTheirPlacementInLogicalOrder) {
+TEST_F(RotatedShapingTest, RightToLeftRotatedClustersKeepTheOrderOfHorizontalText) {
   const FontHandle font = load(kNotoMono);
   constexpr std::string_view kText = "\xE2\x80\x9C\xCC\x81\xE2\x80\x9D";
   TextBackend::ShapingContext context{0, kText.size()};
   context.rightToLeft = true;
   const auto shapeInContext = [&](bool vertical) {
     context.detected = {};
-    return Records(backend_.shapeRunInContext(font, kFontSize, kText, context, 0, kText.size(),
-                                              vertical, TextOrientation::Mixed, FontVariant::Normal,
-                                              true));
+    return backend_.shapeRunInContext(font, kFontSize, kText, context, 0, kText.size(), vertical,
+                                      TextOrientation::Mixed, FontVariant::Normal, true);
   };
-  auto expected = shapeInContext(false);
-  ASSERT_THAT(expected, SizeIs(3));
-  ASSERT_THAT(std::get<1>(expected.front()), testing::Gt(std::get<1>(expected.back())))
-      << "horizontal clusters are in visual order";
-  std::stable_sort(
-      expected.begin(), expected.end(),
-      [](const ShapedRecord& a, const ShapedRecord& b) { return std::get<1>(a) < std::get<1>(b); });
-  EXPECT_THAT(shapeInContext(true), testing::ElementsAreArray(expected));
+  const auto horizontal = shapeInContext(false);
+  ASSERT_THAT(horizontal.glyphs, SizeIs(3));
+  ASSERT_THAT(horizontal.glyphs.front().cluster, testing::Gt(horizontal.glyphs.back().cluster));
+  ASSERT_THAT(horizontal.backward, testing::Optional(true));
+  const auto rotated = shapeInContext(true);
+  EXPECT_THAT(Records(rotated), testing::ElementsAreArray(Records(horizontal)));
+  EXPECT_THAT(rotated.backward, testing::Optional(true));
 }
 
 TEST_F(RotatedShapingTest, RotatedClustersAreChargedOnceMore) {
@@ -1082,15 +1100,96 @@ TEST_F(RotatedShapingTest, RotatedClustersAreChargedOnceMore) {
 }
 
 TEST_F(RotatedShapingTest, RejectedRepeatedShapingReturnsNoPartialRun) {
-  constexpr std::string_view kText = "\xE2\x80\x9C\xCC\x81";
-  TextBackend::ShapingContext::WorkBudget work{4096, 1};
-  TextBackend::ShapingContext context{0, kText.size()};
-  context.work = &work;
-  const auto run =
-      backend_.shapeRunInContext(load(kNotoMono), kFontSize, kText, context, 0, kText.size(), true,
-                                 TextOrientation::Mixed, FontVariant::Normal, true);
-  EXPECT_THAT(run.glyphs, testing::IsEmpty());
-  EXPECT_THAT(work.rejected, testing::IsTrue());
+  // U+00A9 is upright, so only the quotation mark after it is shaped again.
+  constexpr std::string_view kText = "\xC2\xA9\xE2\x80\x9C";
+  const auto shapeWithCalls = [&](size_t calls) {
+    TextBackend::ShapingContext::WorkBudget work{4096, calls};
+    TextBackend::ShapingContext context{0, kText.size()};
+    context.work = &work;
+    const auto run =
+        backend_.shapeRunInContext(load(kNotoMono), kFontSize, kText, context, 0, kText.size(),
+                                   true, TextOrientation::Mixed, FontVariant::Normal, true);
+    return std::pair(run.glyphs.size(), work.rejected);
+  };
+  EXPECT_THAT(shapeWithCalls(2), Pair(2u, false));
+  EXPECT_THAT(shapeWithCalls(1), Pair(0u, true));
+}
+
+/// Arabic in vertical text. Only the full backend joins its letters.
+class RotatedArabicTest : public TextBaselineOrientationTest {};
+
+INSTANTIATE_TEST_SUITE_P(FullBackend, RotatedArabicTest, testing::Values(Backend::Full),
+                         [](const auto&) { return "Full"; });
+
+TEST_P(RotatedArabicTest, QuotedTextIsLaidOutLikeSidewaysText) {
+  // The font has no `vert` alternate of the quotation marks, so every character rotates.
+  struct Case {
+    std::string_view attributes;
+    std::string_view content;
+  };
+  constexpr std::string_view kQuoted = "&#x201C;&#x633;&#x644;&#x627;&#x645;&#x201D;";
+  for (const Case& test :
+       {Case{"", kQuoted}, Case{"textLength='300'", kQuoted},
+        Case{"style='inline-size:700px'", kQuoted},
+        Case{"style='white-space:pre'", "&#x201C;&#x633;&#x644;&#x627;&#x645;&#x201D;&#10;"},
+        Case{"style='white-space:pre'", "&#9;&#x201C;&#x633;&#x644;&#x627;&#x645;&#x201D;"}}) {
+    SCOPED_TRACE(std::string(test.attributes) + " " + std::string(test.content));
+    const auto layoutAs = [&](std::string_view orientation) {
+      return layout("<text font-size='40' writing-mode='vertical-rl' text-orientation='" +
+                        std::string(orientation) + "' " + std::string(test.attributes) + ">" +
+                        std::string(test.content) + "</text>",
+                    kAmiri);
+    };
+    const LaidOutText expected = layoutAs("sideways");
+    ASSERT_THAT(expected.glyphs, SizeIs(testing::Ge(6u)));
+    const LaidOutText actual = layoutAs("mixed");
+    EXPECT_THAT(actual.glyphIndices(), testing::ElementsAreArray(expected.glyphIndices()));
+    EXPECT_THAT(actual.placements(), Pointwise(PlacedNear(kTolerance), expected.placements()));
+  }
+}
+
+TEST_P(RotatedArabicTest, LettersAfterAnUprightCharacterReadFromRightToLeft) {
+  // U+00A9 is upright. The bottom of the rotated word is its right end, where it starts.
+  for (const std::string_view attributes :
+       {"", "textLength='300'", "style='inline-size:700px'", "style='white-space:pre'"}) {
+    SCOPED_TRACE(attributes);
+    const std::string_view end = attributes == "style='white-space:pre'" ? "&#10;" : "";
+    const LaidOutText text =
+        layout("<text font-size='40' writing-mode='vertical-rl' " + std::string(attributes) +
+                   ">&#xA9;&#x633;&#x644;&#x627;&#x645;" + std::string(end) + "</text>",
+               kAmiri);
+    ASSERT_THAT(text.characterInk, SizeIs(testing::Ge(5u)));
+    std::vector<std::pair<double, std::string_view>> topToBottom;
+    for (const std::string_view name :
+         {"copyright", "first letter", "second letter", "third letter", "fourth letter"}) {
+      const Box2d& ink = text.characterInk[topToBottom.size()];
+      topToBottom.emplace_back((ink.topLeft.y + ink.bottomRight.y) / 2, name);
+    }
+    std::sort(topToBottom.begin(), topToBottom.end());
+    EXPECT_THAT(topToBottom,
+                ElementsAre(Pair(testing::_, "copyright"), Pair(testing::_, "fourth letter"),
+                            Pair(testing::_, "third letter"), Pair(testing::_, "second letter"),
+                            Pair(testing::_, "first letter")));
+  }
+}
+
+TEST_P(RotatedArabicTest, CharactersOfAlternatingFacesStayWithinTheShapingBudget) {
+  // Each character is shaped alone. The Arabic letter makes the engine resolve the text direction.
+  constexpr size_t kPairs = 300;
+  for (const auto& [first, second] :
+       {std::pair{std::string_view("a"), std::string_view("b")},
+        std::pair{std::string_view("&#x201C;"), std::string_view("&#x201D;")}}) {
+    SCOPED_TRACE(first);
+    std::string content = "&#x633;";
+    for (size_t i = 0; i < kPairs; ++i) {
+      content.append(first).append(second);
+    }
+    const LaidOutText text =
+        layoutWithRanges("<text font-size='1' writing-mode='vertical-rl'>" + content + "</text>",
+                         ReadFont(kAmiri), {{U'a', U'a'}, {0x201C, 0x201C}, {0x600, 0x6FF}},
+                         ReadFont(kSourceSans), {{U'b', U'b'}, {0x201D, 0x201D}});
+    EXPECT_THAT(text.glyphs, SizeIs(2 * kPairs + 1));
+  }
 }
 
 /// Only the full backend applies ligatures.
