@@ -1712,7 +1712,8 @@ TEST(DocumentSyncControllerStructuredTest, MultiDeltaMoveMirrorsIntoTextPane) {
   EXPECT_TRUE(app.isDirty());
 }
 
-TEST(DocumentSyncControllerStructuredTest, MirrorSourceDeltasPreservesLocalEditAndQueuesReparse) {
+TEST(DocumentSyncControllerStructuredTest,
+     MirrorSourceDeltasPreservesLocalEditAndGivesItToTheDocument) {
   EditorApp app;
   app.setStructuredEditingEnabled(true);
   ASSERT_TRUE(app.loadFromString(kTwoRectSvg));
@@ -1742,7 +1743,10 @@ TEST(DocumentSyncControllerStructuredTest, MirrorSourceDeltasPreservesLocalEditA
   EXPECT_NE(textEditor.getText().find("<!-- local -->"), std::string::npos);
   EXPECT_NE(textEditor.getText().find(R"(fill="green")"), std::string::npos);
   EXPECT_FALSE(textEditor.isTextChanged());
-  EXPECT_FALSE(app.document().queue().empty());
+  EXPECT_TRUE(app.document().queue().empty());
+  EXPECT_THAT(app.document().sourceText(), testing::Eq(textEditor.getText()));
+  EXPECT_THAT(app.document().document().querySelector("#" + std::string(rect->id().str())),
+              testing::Optional(*rect));
 }
 
 TEST(DocumentSyncControllerStructuredTest, MirrorSourceDeltasMapsBeforeLocalEdit) {
@@ -1775,7 +1779,10 @@ TEST(DocumentSyncControllerStructuredTest, MirrorSourceDeltasMapsBeforeLocalEdit
   EXPECT_NE(textEditor.getText().find("<!-- local tail -->"), std::string::npos);
   EXPECT_NE(textEditor.getText().find(R"(fill="green")"), std::string::npos);
   EXPECT_FALSE(textEditor.isTextChanged());
-  EXPECT_FALSE(app.document().queue().empty());
+  EXPECT_TRUE(app.document().queue().empty());
+  EXPECT_THAT(app.document().sourceText(), testing::Eq(textEditor.getText()));
+  EXPECT_THAT(app.document().document().querySelector("#" + std::string(rect->id().str())),
+              testing::Optional(*rect));
 }
 
 TEST(DocumentSyncControllerStructuredTest, MirrorSourceDeltasMapsAfterLocalEdit) {
@@ -1810,7 +1817,10 @@ TEST(DocumentSyncControllerStructuredTest, MirrorSourceDeltasMapsAfterLocalEdit)
   ASSERT_NE(r2Offset, std::string::npos);
   EXPECT_NE(textEditor.getText().find(R"(fill="blue")", r2Offset), std::string::npos);
   EXPECT_FALSE(textEditor.isTextChanged());
-  EXPECT_FALSE(app.document().queue().empty());
+  EXPECT_TRUE(app.document().queue().empty());
+  EXPECT_THAT(app.document().sourceText(), testing::Eq(textEditor.getText()));
+  EXPECT_THAT(app.document().document().querySelector("#" + std::string(rect->id().str())),
+              testing::Optional(*rect));
 }
 
 TEST(DocumentSyncControllerStructuredTest, MirrorSourceDeltasFallsBackWhenDeleteOverlapsLocalEdit) {
@@ -1921,6 +1931,9 @@ TEST(DocumentSyncControllerStructuredTest, MirrorSourceDeltasInsertsNewRootChild
   EXPECT_NE(textEditor.getText().find(R"(id="inserted")"), std::string::npos);
   EXPECT_LT(textEditor.getText().find("<!-- local -->"), textEditor.getText().find("</svg>"));
   EXPECT_FALSE(textEditor.isTextChanged());
+  EXPECT_THAT(app.document().sourceText(), testing::Eq(textEditor.getText()));
+  EXPECT_THAT(app.document().document().querySelector("#inserted"),
+              testing::Optional(svg::SVGElement(inserted)));
 }
 
 TEST(DocumentSyncControllerStructuredTest, InvalidSourceBackedTransformWritebackMirrorsSource) {

@@ -29,6 +29,8 @@ struct SourceDraft {
   ParseDiagnostic diagnostic;
   /// True when the draft exceeded a resource limit (blocks saving until resolved).
   bool limitExceeded = false;
+  /// Whether \ref diagnostic only says that the whole text has to be read, not what is wrong.
+  bool needsWholeText = false;
 
   /// Whether this draft covers or sits inside `[rangeStart, rangeEnd)`.
   [[nodiscard]] bool overlapsRange(std::size_t rangeStart, std::size_t rangeEnd) const {

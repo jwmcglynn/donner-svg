@@ -55,7 +55,8 @@ bool AreTouchingTexts(const xml::XMLNode& lhs, const xml::XMLNode& rhs) {
   return first && second && first->end.offset && first->end.offset == second->start.offset;
 }
 
-/// Whether \p node is a text without any characters. A parser never makes one.
+/// Whether \p node is a text without any characters. A view makes one for a reference to an empty
+/// entity that touches no other text.
 bool IsEmptyText(const xml::XMLNode& node) {
   return node.type() == xml::XMLNode::Type::Data && node.value().value_or(RcString()).empty();
 }
@@ -104,9 +105,17 @@ bool HasEmptyText(const xml::XMLNode& node) {
 void CopyEmptyTexts(const xml::XMLNode& node, xml::XMLNode parsed, xml::XMLDocument& document) {
   std::optional<xml::XMLNode> place = parsed.firstChild();
   for (const xml::XMLNode& child : ChildrenOf(node, /*emptyTexts=*/true)) {
+    const bool parsedIsEmpty = place && IsEmptyText(*place);
     if (IsEmptyText(child)) {
-      parsed.insertBefore(xml::XMLNode::CreateDataNode(document, ""), place);
+      if (parsedIsEmpty) {
+        place = place->nextSibling();
+      } else {
+        parsed.insertBefore(xml::XMLNode::CreateDataNode(document, ""), place);
+      }
       continue;
+    }
+    if (parsedIsEmpty) {
+      place = place->nextSibling();
     }
     if (!place) {
       return;
@@ -184,8 +193,7 @@ std::string ApplyToText(std::string text, const TextEdit& edit) {
   return text.replace(start, edit.needle.size(), edit.replacement);
 }
 
-SourceEditResult ApplyToPane(SourceView& view, const TextEdit& edit,
-                             bool allowFullDocumentReparse) {
+SourceEditResult ApplyToPane(SourceView& view, const TextEdit& edit, bool whileTyping) {
   const std::size_t start = view.paneText().find(edit.needle);
   if (start == std::string::npos) {
     ADD_FAILURE() << "\"" << edit.needle << "\" is not in " << view.paneText();
@@ -196,7 +204,7 @@ SourceEditResult ApplyToPane(SourceView& view, const TextEdit& edit,
       .end = start + edit.needle.size(),
       .replacement = edit.replacement,
       .expectedVersion = view.sourceVersion(),
-      .allowFullDocumentReparse = allowFullDocumentReparse,
+      .deferDraftRetry = whileTyping,
   });
 }
 
@@ -244,7 +252,10 @@ std::vector<std::string> DifferencesFromFreshParse(SourceView& view, std::uint64
   }
   std::vector<std::string> actual;
   AppendRanges(view.document().xmlDocument().root(), "", /*asParsed=*/true, actual);
-  AppendDifferentLines(actual, DescribeRanges(OpenView(view.sourceText(), options)), differences);
+  const SourceView parsed = OpenView(view.sourceText(), options);
+  std::vector<std::string> expected;
+  AppendRanges(parsed.document().xmlDocument().root(), "", /*asParsed=*/true, expected);
+  AppendDifferentLines(actual, expected, differences);
   return differences;
 }
 

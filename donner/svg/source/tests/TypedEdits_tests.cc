@@ -38,6 +38,14 @@ xml::XMLNode XmlNode(const SVGElement& element) {
   return xml::XMLNode::TryCast(element.entityHandle()).value();
 }
 
+std::string Repeat(std::string_view text, int count) {
+  std::string result;
+  for (int i = 0; i < count; ++i) {
+    result += text;
+  }
+  return result;
+}
+
 /// Everything that is wrong with \p view, whose pane must show \p text.
 std::vector<std::string> Problems(SourceView& view, const std::string& text) {
   if (view.paneText() != text) {
@@ -195,6 +203,24 @@ INSTANTIATE_TEST_SUITE_P(
             StepsCase{"ClosingTagTypedLater",
                       "<g id='e'/>",
                       {{"/>", "><rect/>"}, {"<rect/>", "<rect/></g>"}}},
+            StepsCase{"ClosingTagTypedBehindMoreElements",
+                      "<g id='e'/><b/><c/><d/>",
+                      {{"'e'/", "'e'"}, {"<d/>", "<d/></g>"}}},
+            StepsCase{"ClosingTagOfAParentTypedBehindMoreElements",
+                      "<g id='e'><b/></g><c/><d/><path/>",
+                      {{"</g>", ""}, {"<path/>", "<path/></g>"}}},
+            StepsCase{"ClosingTagAndTheSameElementTypedBehindMoreElements",
+                      "<g id='e'/><b/><c/><d/>",
+                      {{"'e'/", "'e'"}, {"<d/>", "<d/></g><b/>"}}},
+            StepsCase{"CommentTypedAroundMoreElements",
+                      "<g id='e'/><b/><c/><d/>",
+                      {{"<b/>", "<!--<b/>"}, {"<d/>", "<d/>&#;-->"}}},
+            StepsCase{"CDataTypedAroundMoreElements",
+                      "<g id='e'/><b/><c/><d/>",
+                      {{"<b/>", "<![CDATA[<b/>"}, {"<d/>", "<d/>&#;]]>"}}},
+            StepsCase{"ElementTypedAroundMoreElements",
+                      "<g id='e'/><b/><c/><d/>",
+                      {{"<b/>", "<w><b/>"}, {"<d/>", "<d/></w>"}}},
             StepsCase{"TagRepairedInFrontOfContent",
                       "<g id='e'/>",
                       {{"/>", " a><rect/></g>"}, {" a>", " a='1'>"}}},
@@ -215,6 +241,12 @@ INSTANTIATE_TEST_SUITE_P(
             StepsCase{"QuoteRetypedBeforeATagEndInAValue",
                       "<g id='e' b='1' a='x>y'/>",
                       {{"'1'", "'1"}, {"'1 a", "'1' a"}}},
+            StepsCase{"QuoteRemovedThatTheContentHas",
+                      "<g id='e' x=\"1\"><a/>\">text</g>",
+                      {{"\"1\"", "\"1"}, {"\"1", "\"1\""}}},
+            StepsCase{"ApostropheRemovedThatTheContentHas",
+                      "<g id='e' x='1'><a/>'>text</g>",
+                      {{"'1'", "'1"}, {"'1", "'1'"}}},
             StepsCase{"QuoteRetypedBehindATagEnd",
                       "<g id='e' a='x>'/>",
                       {{"x>'", "x>"}, {"x>/", "x>'/"}}},
@@ -345,22 +377,198 @@ class RootContentTest : public testing::TestWithParam<RootCase> {};
 
 TEST_P(RootContentTest, IsReadWithTheTagEnd) {
   SourceView view = OpenView(GetParam().source);
+  const SVGElement root = view.document().svgElement();
   EXPECT_THAT(ApplyToPane(view, GetParam().edit), IsAccepted());
+  EXPECT_THAT(view.document().svgElement(), IsElement(root));
   EXPECT_THAT(DifferencesAfterSourceEdits(view, 0), IsEmpty());
 }
 
 INSTANTIATE_TEST_SUITE_P(
     Edits, RootContentTest,
-    testing::Values(RootCase{"SelfClosingRoot",
-                             "<svg xmlns='http://www.w3.org/2000/svg'/>",
-                             {"/>", "><rect/></svg>"}},
-                    RootCase{"RootBecomesSelfClosing",
-                             "<svg xmlns='http://www.w3.org/2000/svg'><rect/></svg>",
-                             {"><rect/></svg>", "/>"}},
-                    RootCase{"FirstChildWithTheTagEnd",
-                             "<svg xmlns='http://www.w3.org/2000/svg'><a/></svg>",
-                             {"svg'>", "svg'><rect/>"}}),
+    testing::Values(
+        RootCase{"SelfClosingRoot",
+                 "<svg xmlns='http://www.w3.org/2000/svg'/>",
+                 {"/>", "><rect/></svg>"}},
+        RootCase{"RootBecomesSelfClosing",
+                 "<svg xmlns='http://www.w3.org/2000/svg'><rect/></svg>",
+                 {"><rect/></svg>", "/>"}},
+        RootCase{"FirstChildWithTheTagEnd",
+                 "<svg xmlns='http://www.w3.org/2000/svg'><a/></svg>",
+                 {"svg'>", "svg'><rect/>"}},
+        RootCase{"FirstChildRemovedWithTheTagEnd",
+                 "<svg xmlns='http://www.w3.org/2000/svg'><g/><a/></svg>",
+                 {"svg'><g/>", "svg'>"}},
+        RootCase{"ChildInFrontOfManyChildren",
+                 "<svg xmlns='http://www.w3.org/2000/svg'>" + Repeat("<a/>", 200) + "</svg>",
+                 {"svg'>", "svg'><rect/>"}},
+        RootCase{"FirstOfManyChildrenRemoved",
+                 "<svg xmlns='http://www.w3.org/2000/svg'>" + Repeat("<a/>", 200) + "</svg>",
+                 {"svg'><a/><a/>", "svg'>"}},
+        RootCase{"ChildFromAnEntity",
+                 "<!DOCTYPE svg [<!ENTITY e '<rect/>'>]>"
+                 "<svg xmlns='http://www.w3.org/2000/svg'><a/></svg>",
+                 {"svg'>", "svg'>&e;"}}),
     [](const testing::TestParamInfo<RootCase>& info) { return info.param.name; });
+
+struct RootStepsCase {
+  std::string name;
+  std::string source;
+  std::vector<TextEdit> steps;
+
+  friend std::ostream& operator<<(std::ostream& os, const RootStepsCase& param) {
+    return os << param.name;
+  }
+};
+
+class RootTagStepsTest : public testing::TestWithParam<RootStepsCase> {};
+
+/// The root element stays the same object.
+TEST_P(RootTagStepsTest, AreReadAtEveryStep) {
+  SourceView view = OpenView(GetParam().source);
+  const SVGElement root = view.document().svgElement();
+  for (const TextEdit& step : GetParam().steps) {
+    const std::size_t start = view.paneText().find(step.needle);
+    ASSERT_THAT(start, testing::Ne(std::string::npos)) << step.needle;
+    ApplyAndCheck(view, {start, start + step.needle.size(), step.replacement});
+    EXPECT_THAT(view.document().svgElement(), IsElement(root));
+  }
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    ContentWithTheTagEnd, RootTagStepsTest,
+    testing::Values(RootStepsCase{"FirstChildRemovedBehindABrokenAttribute",
+                                  "<svg xmlns='http://www.w3.org/2000/svg'><g/><a/></svg>",
+                                  {{"xmlns=", "xmlns"}, {"><g/", ""}, {"xmlns", "xmlns="}}},
+                    RootStepsCase{"OnlyChildRemovedBehindABrokenAttribute",
+                                  "<svg xmlns='http://www.w3.org/2000/svg'><g/></svg>",
+                                  {{"xmlns=", "xmlns"}, {"><g/", ""}, {"xmlns", "xmlns="}}},
+                    RootStepsCase{"FirstOfTwoTagEndsRemoved",
+                                  InSvg("<g/>"),
+                                  {{"svg\">", "svg\">>"}, {"svg\">", "svg\""}}},
+                    RootStepsCase{"FirstOfTwoTagEndsRemovedInFrontOfText",
+                                  InSvg("some words<g/>"),
+                                  {{"svg\">", "svg\">>"}, {"svg\">", "svg\""}}},
+                    RootStepsCase{"FirstOfTwoTagEndsRemovedInFrontOfAComment",
+                                  InSvg("a<!--c-->b<g/>"),
+                                  {{"svg\">", "svg\">>"}, {"svg\">", "svg\""}}},
+                    RootStepsCase{"TagEndInFrontOfAnAttribute",
+                                  "<svg xmlns=\"http://www.w3.org/2000/svg\" x=\"1\"><g/></svg>",
+                                  {{"svg\"", "svg\">"}, {"svg\">", "svg\""}}},
+                    RootStepsCase{"TagEndInFrontOfAnAttributeAndText",
+                                  "<svg xmlns=\"http://www.w3.org/2000/svg\" x=\"1\">text</svg>",
+                                  {{"svg\"", "svg\">"}, {"svg\">", "svg\""}}},
+                    RootStepsCase{"QuoteRemovedThatTheContentHas",
+                                  "<svg xmlns=\"http://www.w3.org/2000/svg\" x=\"1\"><g/>\"></svg>",
+                                  {{"x=\"1\"", "x=\"1"}, {"x=\"1", "x=\"1\""}}},
+                    RootStepsCase{"ApostropheRemovedThatTheContentHas",
+                                  "<svg xmlns='http://www.w3.org/2000/svg' x='1'><g/>'></svg>",
+                                  {{"x='1'", "x='1"}, {"x='1", "x='1'"}}},
+                    RootStepsCase{"CommentTypedThatTheContentEnds",
+                                  InSvg("<g/><a/>--><b/>"),
+                                  {{"svg\">", "svg\"><!--"}, {"<!--", ""}}}),
+    [](const testing::TestParamInfo<RootStepsCase>& info) { return info.param.name; });
+
+/// Without the SVG namespace on the root element, the text cannot be opened.
+class RootNamespaceEditTest : public testing::TestWithParam<RootCase> {};
+
+TEST_P(RootNamespaceEditTest, IsADraftUntilItIsUndone) {
+  const auto& [name, source, edit] = GetParam();
+  ASSERT_THAT(OpenError(ApplyToText(source, edit)), testing::Ne(std::nullopt));
+  SourceView view = OpenView(source);
+  const ViewState before = StateOf(view);
+
+  EXPECT_THAT(ApplyToPane(view, edit), IsSyntaxDraft());
+  EXPECT_THAT(view.sourceText(), Eq(before.sourceText));
+  EXPECT_THAT(view.document().handle()->revision(), Eq(before.revision));
+
+  const std::size_t start = source.find(edit.needle);
+  EXPECT_THAT(
+      view.applyEdit(SourceEdit{
+          .start = start, .end = start + edit.replacement.size(), .replacement = edit.needle}),
+      IsAccepted());
+  EXPECT_THAT(view.paneText(), Eq(source));
+  EXPECT_THAT(DifferencesAfterSourceEdits(view, 0), IsEmpty());
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    Edits, RootNamespaceEditTest,
+    testing::Values(
+        RootCase{"Removed", InSvg("<g/>"), {" xmlns=\"http://www.w3.org/2000/svg\"", ""}},
+        RootCase{"Renamed", InSvg("<g/>"), {"xmlns=", "xmln="}},
+        RootCase{"Empty", InSvg("<g/>"), {"http://www.w3.org/2000/svg", ""}},
+        RootCase{"PrefixRemoved",
+                 "<s:svg xmlns:s='http://www.w3.org/2000/svg'><s:g/></s:svg>",
+                 {" xmlns:s='http://www.w3.org/2000/svg'", ""}},
+        RootCase{"PrefixRenamed",
+                 "<s:svg xmlns:s='http://www.w3.org/2000/svg'><s:g/></s:svg>",
+                 {"xmlns:s=", "xmlns:t="}}),
+    [](const testing::TestParamInfo<RootCase>& info) { return info.param.name; });
+
+/// Inline SVG needs no declaration. The parser adds it to the element, but not to the text.
+TEST(TypedEdits, RootOfInlineSvgKeepsItsNamespace) {
+  SourceView::Options options;
+  options.parseOptions.parseAsInlineSVG = true;
+  SourceView view = OpenView("<svg fill='red'><rect/></svg>", options);
+  EXPECT_THAT(ApplyToPane(view, {"red", "blue"}), IsAccepted());
+  EXPECT_THAT(view.document().svgElement().getAttribute("xmlns"),
+              Optional(Eq("http://www.w3.org/2000/svg")));
+  EXPECT_THAT(DifferencesFromFreshParse(view, 0, options), IsEmpty());
+
+  EXPECT_THAT(ApplyToPane(view, {" fill", " xmlns='http://www.w3.org/2000/svg' fill"}),
+              IsAccepted());
+  EXPECT_THAT(ApplyToPane(view, {" xmlns='http://www.w3.org/2000/svg'", ""}), IsAccepted());
+  EXPECT_THAT(DifferencesFromFreshParse(view, 0, options), IsEmpty());
+}
+
+class RetypedTagEndTest : public testing::TestWithParam<RootStepsCase> {};
+
+/// Each step replaces only the bytes that differ, as typing does.
+TEST_P(RetypedTagEndTest, LosesNoText) {
+  SourceView view = OpenView(GetParam().source);
+  for (const TextEdit& step : GetParam().steps) {
+    const std::size_t start = view.paneText().find(step.needle);
+    ASSERT_THAT(start, testing::Ne(std::string::npos)) << step.needle;
+    const std::size_t same = static_cast<std::size_t>(
+        std::ranges::mismatch(step.needle, step.replacement).in1 - step.needle.begin());
+    std::size_t end = step.needle.size();
+    std::string replacement = step.replacement.substr(same);
+    while (end > same && !replacement.empty() && step.needle[end - 1] == replacement.back()) {
+      --end;
+      replacement.pop_back();
+    }
+    ApplyAndCheck(view, {start + same, start + end, replacement});
+  }
+  EXPECT_THAT(view.drafts().entries(), IsEmpty());
+  EXPECT_THAT(DifferencesAfterSourceEdits(view, 0), IsEmpty());
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    CutWithTheNextText, RetypedTagEndTest,
+    testing::Values(
+        RootStepsCase{
+            "RootTagEndAndLineBreak", InSvg("\n<g id='e'/>"), {{">\n<g", "<g"}, {"<g", "><g"}}},
+        RootStepsCase{"RootTagEndAndPartOfTheText",
+                      InSvg("some words<g id='e'/>"),
+                      {{">some words", "words"}, {"words", ">words"}}},
+        RootStepsCase{"RootTagEndAndElement",
+                      InSvg("<b/>\n<g id='e'/>"),
+                      {{"><b/>\n<g", "<g"}, {"<g", "><g"}}},
+        RootStepsCase{"RootQuoteTagEndAndLineBreak",
+                      InSvg("\n<g id='e'/>"),
+                      {{"\">\n<g", "<g"}, {"<g", "\"<g"}, {"\"<g", "\"><g"}}},
+        RootStepsCase{"ChildTagEndAndLineBreak",
+                      InSvg("<g>\n<a/></g><b/>"),
+                      {{"<g>\n<a", "<g<a"}, {"<g<a", "<g><a"}}},
+        RootStepsCase{"ChildTagEndAndPartOfTheText",
+                      InSvg("<g>some words<a/></g><b/>"),
+                      {{"<g>some ", "<g"}, {"<gwords", "<g>words"}}},
+        RootStepsCase{"ChildQuoteTagEndAndLineBreak",
+                      InSvg("<g id=\"e\">\n<a/></g><b/>"),
+                      {{"\"e\">\n<a", "\"e<a"}, {"\"e<a", "\"e\"<a"}, {"\"e\"<a", "\"e\"><a"}}},
+        RootStepsCase{"NestedTagEndAndLineBreak",
+                      InSvg("<g><b>\n<a/></b><c/></g>"),
+                      {{"<b>\n<a", "<b<a"}, {"<b<a", "<b><a"}}}),
+    [](const testing::TestParamInfo<RootStepsCase>& info) { return info.param.name; });
 
 TEST(TypedEdits, LineBreakBehindARemovedElementCanBeEdited) {
   SourceView view = OpenView(InSvg("\n  <g id=\"q\">\n    ab\n  </g>\n"));

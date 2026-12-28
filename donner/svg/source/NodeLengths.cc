@@ -146,9 +146,20 @@ std::optional<std::size_t> ComputeIndexedOffset(const Registry& registry, Entity
   return std::nullopt;
 }
 
+/// Whether \p childBytes at \p offset are between the tags of a parent with \p parentLengths.
+bool FitsIntoParent(const SourceNodeLengths& parentLengths, std::size_t offset,
+                    std::size_t childBytes) {
+  if (!parentLengths.tagsFit() || offset < parentLengths.openingTagBytes) {
+    return false;
+  }
+  const std::size_t contentEnd = parentLengths.totalBytes - parentLengths.closingTagBytes;
+  return offset <= contentEnd && childBytes <= contentEnd - offset;
+}
+
 std::optional<std::size_t> ComputeStartOffset(const Registry& registry, Entity rootEntity,
                                               Entity node, std::size_t prologBytes) {
-  if (!registry.valid(node) || !registry.all_of<SourceNodeLengths, TreeComponent>(node)) {
+  if (!registry.valid(node) || !registry.all_of<SourceNodeLengths, TreeComponent>(node) ||
+      !registry.get<SourceNodeLengths>(node).tagsFit()) {
     return std::nullopt;
   }
   std::size_t offset = prologBytes;
@@ -166,7 +177,9 @@ std::optional<std::size_t> ComputeStartOffset(const Registry& registry, Entity r
       return std::nullopt;
     }
     const auto relOffset = ComputeOffsetWithinParent(registry, parent, *parentLengths, current);
-    if (!relOffset.has_value()) {
+    if (!relOffset.has_value() ||
+        !FitsIntoParent(*parentLengths, *relOffset,
+                        registry.get<SourceNodeLengths>(current).totalBytes)) {
       return std::nullopt;
     }
     offset += *relOffset;
@@ -492,18 +505,28 @@ void AddTotalBytesDelta(Registry& registry, Entity rootEntity, Entity node, std:
 
 namespace {
 
-std::optional<std::pair<std::size_t, bool>> SumDirectXmlChildBytes(const Registry& registry,
-                                                                   Entity parent,
-                                                                   const TreeComponent& tree) {
+/// Take \p bytes from \p remaining, unless there are fewer.
+bool TakeBytes(std::size_t& remaining, std::size_t bytes) {
+  if (bytes > remaining) {
+    return false;
+  }
+  remaining -= bytes;
+  return true;
+}
+
+/// Whether the direct XML children of \p parent need exactly \p contentBytes. Without children, any
+/// number is right, because an entity can expand to nothing.
+bool ChildrenFillContent(const Registry& registry, Entity parent, const TreeComponent& tree,
+                         std::size_t contentBytes) {
+  std::size_t remaining = contentBytes;
   if (const auto* index = registry.try_get<ChildByteBlocks>(parent);
       index != nullptr && !index->blocks.empty()) {
-    std::size_t sum = 0;
-    for (const ChildByteBlock& block : index->blocks) {
-      sum += block.sumBytes;
-    }
-    return std::make_pair(sum, true);
+    return std::ranges::all_of(index->blocks,
+                               [&remaining](const ChildByteBlock& block) {
+                                 return TakeBytes(remaining, block.sumBytes);
+                               }) &&
+           remaining == 0;
   }
-  std::size_t sum = 0;
   bool hasXmlChildren = false;
   for (Entity child = tree.firstChild(); child != entt::null;
        child = registry.get<TreeComponent>(child).nextSibling()) {
@@ -511,13 +534,12 @@ std::optional<std::pair<std::size_t, bool>> SumDirectXmlChildBytes(const Registr
       continue;
     }
     const auto* childLengths = registry.try_get<SourceNodeLengths>(child);
-    if (childLengths == nullptr) {
-      return std::nullopt;
+    if (childLengths == nullptr || !TakeBytes(remaining, childLengths->totalBytes)) {
+      return false;
     }
     hasXmlChildren = true;
-    sum += childLengths->totalBytes;
   }
-  return std::make_pair(sum, hasXmlChildren);
+  return !hasXmlChildren || remaining == 0;
 }
 
 }  // namespace
@@ -536,17 +558,11 @@ bool VerifyDirectChildLengthSum(const Registry& registry, Entity parent) {
   if (lengths == nullptr || tree == nullptr) {
     return false;
   }
-  const auto sum = SumDirectXmlChildBytes(registry, parent, *tree);
-  if (!sum.has_value()) {
-    return false;
-  }
   if (lengths->fromEntityExpansion) {
     return lengths->openingTagBytes == 0 && lengths->closingTagBytes == 0;
   }
-  if (!sum->second) {
-    return lengths->totalBytes >= lengths->openingTagBytes + lengths->closingTagBytes;
-  }
-  return lengths->totalBytes == lengths->openingTagBytes + sum->first + lengths->closingTagBytes;
+  return lengths->tagsFit() &&
+         ChildrenFillContent(registry, parent, *tree, lengths->contentBytes());
 }
 
 std::unordered_map<std::string, std::string> CollectNamespaceBindings(const Registry& registry,

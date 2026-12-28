@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <limits>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -24,11 +25,12 @@
 #include "donner/base/xml/components/XMLDocumentContext.h"
 #include "donner/base/xml/components/XMLNamespaceContext.h"
 #include "donner/base/xml/internal/XMLDocumentRegistry.h"
+#include "donner/svg/ElementType.h"
 #include "donner/svg/SVGDocument.h"
-#include "donner/svg/components/DocumentMedia.h"
+#include "donner/svg/components/DirtyFlagsComponent.h"
 #include "donner/svg/components/ElementTypeComponent.h"
 #include "donner/svg/components/SVGDocumentContext.h"
-#include "donner/svg/parser/SVGParser.h"
+#include "donner/svg/components/StylesheetComponent.h"
 #include "donner/svg/source/SourceView.h"
 #include "donner/svg/source/SourceViewInternal.h"
 
@@ -163,6 +165,21 @@ void RecordDiagnosticFailure(const ParseDiagnostic& diagnostic, SourceEditResult
   }
 }
 
+/// Record that only a read of the whole text can decide about an edit.
+void RequireWholeText(std::size_t docStart, std::size_t docEnd, SourceEditResult& outResult) {
+  outResult.failureReason = SourceEditFailureReason::NeedsWholeText;
+  outResult.diagnostic =
+      ParseDiagnostic::Error("The edit has to wait until the whole text is read",
+                             SourceRange{FileOffset::Offset(docStart), FileOffset::Offset(docEnd)});
+}
+
+/// Whether \p reason says nothing about the text itself, so that a read of the whole text has to
+/// tell what is wrong with it.
+bool HasNoVerdictOnText(SourceEditFailureReason reason) {
+  return reason == SourceEditFailureReason::NeedsWholeText ||
+         reason == SourceEditFailureReason::IncrementalBudgetExhausted;
+}
+
 bool NeedsParentEscalation(const ParseDiagnostic& diagnostic) {
   const std::string_view reason(diagnostic.reason);
   constexpr std::array<std::string_view, 8> kEscalatingSubstrings = {
@@ -186,7 +203,10 @@ std::vector<Entity> CollectChildren(const Registry& registry, Entity parent) {
 }
 
 struct KeptPlaceholder {
+  /// Neighbors with the same parent, in document order.
   std::vector<Entity> entities;
+  /// Whether \ref entities are the children behind the run instead of nodes in it.
+  bool behindRun = false;
   std::size_t docStart = 0;
   std::size_t docEnd = 0;
   std::size_t wrappedStart = 0;
@@ -209,7 +229,12 @@ struct SiblingRun {
   std::string wrappedPrefix;
   std::string runText;
   std::string wrappedText;
+  /// Whether elements that the edit does not touch are read as placeholders.
+  bool keepsElements = true;
   bool wrapsSingleOpeningTag = false;
+  /// Whether a tag in \ref runText has no end in front of a placeholder, so that the text of the
+  /// placeholder can have it.
+  bool tagEndsInPlaceholder = false;
   Entity wrappedElement = entt::null;
 };
 
@@ -322,6 +347,13 @@ bool IsEntityExpandedNode(const Registry& reg, Entity entity) {
   return lengths != nullptr && lengths->fromEntityExpansion;
 }
 
+/// Whether \p entity can have content from the same reference as \p neighbor, a node that is next
+/// to it and comes from an entity.
+bool SharesReferenceWith(const Registry& reg, Entity entity, Entity neighbor) {
+  return IsEntityExpandedNode(reg, neighbor) &&
+         (IsEntityExpandedNode(reg, entity) || IsDataNode(reg, entity));
+}
+
 bool ShouldExpandRunLeft(const Registry& reg, const SiblingRun& run) {
   if (run.firstIndex == 0) {
     return false;
@@ -331,7 +363,7 @@ bool ShouldExpandRunLeft(const Registry& reg, const SiblingRun& run) {
     return true;
   }
   return run.firstIndex < run.lastIndex &&
-         IsEntityExpandedNode(reg, run.children[run.firstIndex]) && IsEntityExpandedNode(reg, left);
+         SharesReferenceWith(reg, run.children[run.firstIndex], left);
 }
 
 bool ShouldExpandRunRight(const Registry& reg, const SiblingRun& run) {
@@ -343,8 +375,7 @@ bool ShouldExpandRunRight(const Registry& reg, const SiblingRun& run) {
     return true;
   }
   return run.firstIndex < run.lastIndex &&
-         IsEntityExpandedNode(reg, run.children[run.lastIndex - 1]) &&
-         IsEntityExpandedNode(reg, right);
+         SharesReferenceWith(reg, run.children[run.lastIndex - 1], right);
 }
 
 void ExtendRunOverAdjacentTextAndDrafts(const Registry& reg, const SourceDraftList& drafts,
@@ -533,6 +564,9 @@ std::optional<SiblingRun> BuildRunForParent(const SourceViewImpl& impl, Entity p
     run.lastIndex = run.children.size();
   }
   ExtendRunOverAdjacentTextAndDrafts(reg, impl.drafts, run);
+  if (run.children.empty()) {
+    run.docEnd = *parentOpen->end.offset + reg.get<SourceNodeLengths>(parent).contentBytes();
+  }
   return run;
 }
 
@@ -597,9 +631,10 @@ std::string SpliceSliceWithDraftsAndEdit(const SourceViewImpl& impl, std::size_t
   return out;
 }
 
-bool ChildCanBeKeptAsPlaceholder(const SourceViewImpl& impl, Entity child, std::size_t cStart,
-                                 std::size_t cEnd, std::size_t editStart, std::size_t editEnd) {
-  if (IsEntityExpandedNode(impl.registry(), child)) {
+bool ChildCanBeKeptAsPlaceholder(const SourceViewImpl& impl, const SiblingRun& run, Entity child,
+                                 std::size_t cStart, std::size_t cEnd, std::size_t editStart,
+                                 std::size_t editEnd) {
+  if (!run.keepsElements || IsEntityExpandedNode(impl.registry(), child)) {
     return false;
   }
   const auto node =
@@ -630,6 +665,32 @@ void AppendKeptRangePlaceholder(SiblingRun& run, std::vector<Entity> entities, s
       .wrappedStart = wStart,
       .wrappedEnd = wEnd,
   });
+}
+
+/// Whether the children of \p parent need exactly the bytes from \p start to \p end. They do not if
+/// a stored length is wrong, or if an entity in the content expands to nothing.
+bool ChildrenFillRange(const Registry& reg, Entity parent, std::size_t start, std::size_t end) {
+  std::size_t remaining = end - start;
+  for (const Entity child : CollectChildren(reg, parent)) {
+    const auto* lengths = reg.try_get<SourceNodeLengths>(child);
+    if (lengths == nullptr || lengths->totalBytes > remaining) {
+      return false;
+    }
+    remaining -= lengths->totalBytes;
+  }
+  return remaining == 0;
+}
+
+/// Whether the children in \p run are behind each other in front of \p contentEnd.
+bool ChildrenEndBefore(const SiblingRun& run, std::size_t contentEnd) {
+  std::size_t cursor = run.parentOpenEnd;
+  for (std::size_t i = 0; i < run.children.size(); ++i) {
+    if (run.childStarts[i] < cursor || run.childEnds[i] < run.childStarts[i]) {
+      return false;
+    }
+    cursor = run.childEnds[i];
+  }
+  return cursor <= contentEnd;
 }
 
 void BuildOpeningTagOnlyRun(const SourceViewImpl& impl, SiblingRun& run, Entity child,
@@ -685,20 +746,31 @@ bool HasPrematureUnquotedTagClose(std::string_view tagText) {
   return false;
 }
 
+bool DraftCrossesOffset(const SourceDraftList& drafts, std::size_t offset) {
+  for (const SourceDraft& draft : drafts.entries()) {
+    if (draft.start < offset && draft.end > offset) {
+      return true;
+    }
+  }
+  return false;
+}
+
 bool TryOpeningTagOnlyOptimization(const SourceViewImpl& impl, SiblingRun& run,
                                    std::size_t docStart, std::size_t docEnd,
                                    std::string_view replacement) {
-  if (run.lastIndex != run.firstIndex + 1) {
+  if (!run.keepsElements || run.lastIndex != run.firstIndex + 1) {
     return false;
   }
   const Registry& reg = impl.registry();
   const Entity child = run.children[run.firstIndex];
   const auto open = ComputeOpeningTagRange(reg, impl.rootEntity(), child, impl.prologBytes);
   const auto close = ComputeClosingTagRange(reg, impl.rootEntity(), child, impl.prologBytes);
-  if (!open.has_value() || !close.has_value()) {
+  if (!open.has_value() || !close.has_value() ||
+      !ChildrenFillRange(reg, child, *open->end.offset, *close->start.offset) ||
+      DraftCrossesOffset(impl.drafts, *open->end.offset)) {
     return false;
   }
-  if (docStart < *open->start.offset || docEnd > *open->end.offset || docEnd == *open->end.offset) {
+  if (docStart < *open->start.offset || docEnd >= *open->end.offset) {
     return false;
   }
   if (impl.drafts.overlaps(*close->start.offset, *close->end.offset)) {
@@ -734,6 +806,8 @@ void AssembleRunText(const SourceViewImpl& impl, SiblingRun& run, std::size_t ed
       impl.doctypeDeclaration + BuildNamespaceWrapperOpen(impl.registry(), run.parent, run.runTag);
   run.runText.clear();
   run.kept.clear();
+  run.wrapsSingleOpeningTag = false;
+  run.wrappedElement = entt::null;
   if (!TryOpeningTagOnlyOptimization(impl, run, editStart, editEnd, replacement)) {
     if (run.firstIndex == run.lastIndex) {
       bool editApplied = false;
@@ -764,7 +838,7 @@ void AssembleRunText(const SourceViewImpl& impl, SiblingRun& run, std::size_t ed
         const std::size_t cStart = cursor;
         const std::size_t cEnd = cursor + lengths->totalBytes;
         cursor = cEnd;
-        if (ChildCanBeKeptAsPlaceholder(impl, child, cStart, cEnd, editStart, editEnd)) {
+        if (ChildCanBeKeptAsPlaceholder(impl, run, child, cStart, cEnd, editStart, editEnd)) {
           flushNonKept();
           if (pendingKept.empty()) {
             keptStart = cStart;
@@ -874,7 +948,7 @@ SourceNodeLengths LengthsForParsedNode(const xml::XMLNode& parsed, const Sibling
   const auto nodeLoc = parsed.getNodeLocation();
   if (!nodeLoc.has_value() || !nodeLoc->start.offset.has_value() ||
       !nodeLoc->end.offset.has_value()) {
-    return SourceNodeLengths{.fromEntityExpansion = true};
+    return SourceNodeLengths{.fromEntityExpansion = StartsInsideEntity(parsed)};
   }
   const std::size_t wStart = *nodeLoc->start.offset;
   const std::size_t wEnd = *nodeLoc->end.offset;
@@ -930,11 +1004,24 @@ xml::XMLNode CreateNodeOfType(xml::XMLDocument& dstDoc, const xml::XMLNode& src)
       CopyAttributes(src, decl);
       return decl;
     }
-    case xml::XMLNode::Type::Document:
     case xml::XMLNode::Type::DocType:
-      return xml::XMLNode::CreateCommentNode(dstDoc, src.value().value_or(RcString("")));
+      return xml::XMLNode::CreateDocTypeNode(dstDoc, src.value().value_or(RcString("")));
+    case xml::XMLNode::Type::Document: break;
   }
   return xml::XMLNode::CreateDataNode(dstDoc, "");
+}
+
+/// The children of the parsed element \p parent that the document keeps. As in a new document, a
+/// document type declaration in the content of an element has no node.
+std::vector<xml::XMLNode> CollectParsedChildren(const xml::XMLNode& parent) {
+  std::vector<xml::XMLNode> children;
+  for (std::optional<xml::XMLNode> child = parent.firstChild(); child.has_value();
+       child = child->nextSibling()) {
+    if (child->type() != xml::XMLNode::Type::DocType) {
+      children.push_back(*child);
+    }
+  }
+  return children;
 }
 
 void AppendClonedChild(xml::XMLDocument& dstDoc, const xml::XMLNode& parsedChild,
@@ -947,9 +1034,8 @@ Entity CloneParsedSubtree(xml::XMLDocument& dstDoc, const xml::XMLNode& parsed,
   const Entity entity = created.entityHandle().entity();
   state.lengthUpdates.push_back({entity, LengthsForParsedNode(parsed, run)});
   if (parsed.type() == xml::XMLNode::Type::Element) {
-    for (std::optional<xml::XMLNode> child = parsed.firstChild(); child.has_value();
-         child = child->nextSibling()) {
-      AppendClonedChild(dstDoc, *child, created, run, state);
+    for (const xml::XMLNode& child : CollectParsedChildren(parsed)) {
+      AppendClonedChild(dstDoc, child, created, run, state);
     }
     state.toProject.push_back({entity, true});
   }
@@ -1021,21 +1107,21 @@ void DiffElementChildren(xml::XMLDocument& dstDoc, const xml::XMLNode& parsedPar
                          Entity existingChildrenSource, Entity targetParentForMutations,
                          const SiblingRun& run, PendingCommitState& state);
 
+/// Whether \p a and \p b both have an ID, and not the same one.
+bool HaveDifferentIds(const xml::XMLNode& a, const xml::XMLNode& b) {
+  const std::optional<RcString> idOfA = a.getAttribute("id");
+  const std::optional<RcString> idOfB = b.getAttribute("id");
+  return idOfA.has_value() && idOfB.has_value() && *idOfA != *idOfB;
+}
+
 bool MatchSameTagOrValue(Registry& reg, Entity oldEntity, const xml::XMLNode& parsed) {
   const auto oldNode = xml::XMLNode::TryCast(EntityHandle(reg, oldEntity));
   if (!oldNode.has_value() || oldNode->type() != parsed.type()) {
     return false;
   }
   if (parsed.type() == xml::XMLNode::Type::Element) {
-    if (oldNode->tagName().toString() != parsed.tagName().toString()) {
-      return false;
-    }
-    const std::optional<RcString> oldId = oldNode->getAttribute("id");
-    const std::optional<RcString> newId = parsed.getAttribute("id");
-    if (oldId.has_value() && newId.has_value() && *oldId != *newId) {
-      return false;
-    }
-    return true;
+    return oldNode->tagName().toString() == parsed.tagName().toString() &&
+           !HaveDifferentIds(*oldNode, parsed);
   }
   if (parsed.type() == xml::XMLNode::Type::ProcessingInstruction) {
     return oldNode->tagName().name == parsed.tagName().name;
@@ -1061,24 +1147,6 @@ void DiffMatchedElement(xml::XMLDocument& dstDoc, Entity oldEntity, const xml::X
       }
     }
   }
-}
-
-bool MarkKeptEntitiesMatched(const xml::XMLNode& node, const SiblingRun& run,
-                             PendingCommitState& state,
-                             const std::vector<Entity>* oldChildren = nullptr,
-                             std::size_t* oldIdx = nullptr) {
-  const std::optional<std::size_t> keepIdx = ParseKeepIndex(node, run);
-  if (!keepIdx.has_value() || *keepIdx >= run.kept.size()) {
-    return false;
-  }
-  for (const Entity keptEntity : run.kept[*keepIdx].entities) {
-    state.matchedOld.insert(keptEntity);
-    if (oldChildren != nullptr && oldIdx != nullptr && *oldIdx < oldChildren->size() &&
-        (*oldChildren)[*oldIdx] == keptEntity) {
-      ++(*oldIdx);
-    }
-  }
-  return true;
 }
 
 void AppendUnmatchedRemovals(Registry& reg, Entity parent, std::span<const Entity> oldEntities,
@@ -1151,29 +1219,52 @@ void MatchPrefixAndSuffix(Registry& reg, std::span<const Entity> oldSlice,
   }
 }
 
-void MarkKeptInPlan(std::span<const Entity> oldSlice, std::span<const xml::XMLNode> newNodes,
-                    const SiblingRun& run, std::vector<bool>& matchedOld) {
-  std::size_t oldCursor = 0;
-  for (const xml::XMLNode& newNode : newNodes) {
-    const std::optional<std::size_t> keepIdx = ParseKeepIndex(newNode, run);
-    if (!keepIdx.has_value() || *keepIdx >= run.kept.size()) {
-      continue;
+/// The nodes that \p node keeps, or null if it is no placeholder.
+const KeptPlaceholder* FindKept(const xml::XMLNode& node, const SiblingRun& run) {
+  const std::optional<std::size_t> index = ParseKeepIndex(node, run);
+  return index.has_value() ? &run.kept[*index] : nullptr;
+}
+
+/// Whether the nodes of \p kept are in \p oldSlice, which has neighbors with the same parent.
+bool IsKeptInSlice(const Registry& reg, const KeptPlaceholder& kept,
+                   std::span<const Entity> oldSlice) {
+  return !kept.behindRun && !oldSlice.empty() &&
+         reg.get<TreeComponent>(kept.entities.front()).parent() ==
+             reg.get<TreeComponent>(oldSlice.front()).parent();
+}
+
+/// Set the flags of the nodes of \p kept in \p oldSlice to \p value. Placeholders have the order of
+/// the source, so the search goes on at \p cursor and reads \p oldSlice only once.
+void SetFlagsOfKept(const KeptPlaceholder& kept, std::span<const Entity> oldSlice, bool value,
+                    std::vector<bool>& flags, std::size_t& cursor) {
+  for (const Entity keptEntity : kept.entities) {
+    while (cursor < oldSlice.size() && oldSlice[cursor] != keptEntity) {
+      ++cursor;
     }
-    for (const Entity keptEntity : run.kept[*keepIdx].entities) {
-      while (oldCursor < oldSlice.size() && oldSlice[oldCursor] != keptEntity) {
-        ++oldCursor;
-      }
-      if (oldCursor < oldSlice.size()) {
-        matchedOld[oldCursor] = true;
-        ++oldCursor;
-      } else {
-        for (std::size_t oi = 0; oi < oldSlice.size(); ++oi) {
-          if (oldSlice[oi] == keptEntity) {
-            matchedOld[oi] = true;
-            break;
-          }
-        }
-      }
+    if (cursor < oldSlice.size()) {
+      flags[cursor] = value;
+      ++cursor;
+    }
+  }
+}
+
+/// Mark the kept nodes of \p oldSlice as matched. Those that are not in \p newNodes move into
+/// another parent, so nothing can be placed next to them, and they count as placed.
+void MarkKeptInPlan(const Registry& reg, std::span<const Entity> oldSlice,
+                    std::span<const xml::XMLNode> newNodes, const SiblingRun& run,
+                    std::vector<bool>& matchedOld, std::vector<bool>& placedOld) {
+  std::size_t cursor = 0;
+  for (const KeptPlaceholder& kept : run.kept) {
+    if (IsKeptInSlice(reg, kept, oldSlice)) {
+      SetFlagsOfKept(kept, oldSlice, true, matchedOld, cursor);
+    }
+  }
+  placedOld = matchedOld;
+  cursor = 0;
+  for (const xml::XMLNode& newNode : newNodes) {
+    if (const KeptPlaceholder* kept = FindKept(newNode, run);
+        kept != nullptr && IsKeptInSlice(reg, *kept, oldSlice)) {
+      SetFlagsOfKept(*kept, oldSlice, false, placedOld, cursor);
     }
   }
 }
@@ -1252,6 +1343,66 @@ void MatchByIdInOrder(Registry& reg, std::span<const Entity> oldSlice,
   }
 }
 
+/// The only index from \p begin to \p end that fulfills \p condition, or `std::nullopt`.
+template <typename Condition>
+std::optional<std::size_t> FindOnlyIndex(std::size_t begin, std::size_t end,
+                                         const Condition& condition) {
+  std::optional<std::size_t> found;
+  for (std::size_t i = begin; i < end; ++i) {
+    if (condition(i)) {
+      if (found.has_value()) {
+        return std::nullopt;
+      }
+      found = i;
+    }
+  }
+  return found;
+}
+
+/// Whether \p node is an element that has children.
+bool IsElementWithChildren(const std::optional<xml::XMLNode>& node) {
+  return node.has_value() && node->type() == xml::XMLNode::Type::Element &&
+         node->firstChild().has_value();
+}
+
+/// Match an element that got another name next to other changes: the only element with children
+/// between two matched nodes, before and after the edit. Its children then stay the same nodes, as
+/// if the name were the only change.
+void MatchRenamedParents(Registry& reg, std::span<const Entity> oldSlice,
+                         std::span<const xml::XMLNode> newNodes,
+                         std::vector<std::optional<std::size_t>>& matchOfNew,
+                         std::vector<bool>& matchedOld) {
+  const auto oldNode = [&](std::size_t oi) {
+    return xml::XMLNode::TryCast(EntityHandle(reg, oldSlice[oi]));
+  };
+  const auto matchBetween = [&](std::size_t oldStart, std::size_t oldEnd, std::size_t newStart,
+                                std::size_t newEnd) {
+    const std::optional<std::size_t> newIndex = FindOnlyIndex(
+        newStart, newEnd, [&](std::size_t ni) { return IsElementWithChildren(newNodes[ni]); });
+    if (!newIndex.has_value()) {
+      return;
+    }
+    const std::optional<std::size_t> oldIndex = FindOnlyIndex(
+        oldStart, oldEnd,
+        [&](std::size_t oi) { return !matchedOld[oi] && IsElementWithChildren(oldNode(oi)); });
+    if (oldIndex.has_value() && !HaveDifferentIds(*oldNode(*oldIndex), newNodes[*newIndex])) {
+      matchOfNew[*newIndex] = *oldIndex;
+      matchedOld[*oldIndex] = true;
+    }
+  };
+  std::size_t oldStart = 0;
+  std::size_t newStart = 0;
+  for (std::size_t ni = 0; ni < newNodes.size(); ++ni) {
+    if (matchOfNew[ni].has_value()) {
+      matchBetween(oldStart, *matchOfNew[ni], newStart, ni);
+      // INVARIANT: Never go back in the old nodes, or many moved nodes take quadratic time.
+      oldStart = std::max(oldStart, *matchOfNew[ni] + 1);
+      newStart = ni + 1;
+    }
+  }
+  matchBetween(oldStart, oldSlice.size(), newStart, newNodes.size());
+}
+
 void MatchRemainingNodes(Registry& reg, std::span<const Entity> oldSlice,
                          std::span<const xml::XMLNode> newNodes, const SiblingRun& run,
                          std::vector<std::optional<std::size_t>>& matchOfNew,
@@ -1271,6 +1422,10 @@ void MatchRemainingNodes(Registry& reg, std::span<const Entity> oldSlice,
       matchedOld[oldScan] = true;
       ++oldScan;
     }
+  }
+  // INVARIANT: Placeholders have no index in the old nodes, so they cannot limit the search.
+  if (run.kept.empty()) {
+    MatchRenamedParents(reg, oldSlice, newNodes, matchOfNew, matchedOld);
   }
 }
 
@@ -1296,34 +1451,16 @@ void AdvanceUnmatchedOrPlacedCursor(std::span<const Entity> oldSlice,
   }
 }
 
-void MarkOneKeptEntityPlaced(Entity keptEntity, std::span<const Entity> oldSlice,
-                             std::vector<bool>& placedOld, std::size_t& keptScan) {
-  while (keptScan < oldSlice.size() && oldSlice[keptScan] != keptEntity) {
-    ++keptScan;
-  }
-  if (keptScan < oldSlice.size()) {
-    placedOld[keptScan] = true;
-    ++keptScan;
-    return;
-  }
-  for (std::size_t oi = 0; oi < oldSlice.size(); ++oi) {
-    if (oldSlice[oi] == keptEntity) {
-      placedOld[oi] = true;
-      return;
-    }
-  }
-}
-
-bool MarkKeptPlaceholderPlaced(const xml::XMLNode& newNode, const SiblingRun& run,
-                               std::span<const Entity> oldSlice, PendingCommitState& state,
-                               std::vector<bool>& placedOld, std::size_t& keptScan) {
-  const std::optional<std::size_t> keepIdx = ParseKeepIndex(newNode, run);
-  if (!keepIdx.has_value() || *keepIdx >= run.kept.size()) {
+/// Move the nodes of \p kept into \p targetParent in front of \p ref, unless they are already
+/// its children.
+bool MoveKeptIntoParent(Registry& reg, const KeptPlaceholder& kept, Entity targetParent,
+                        EntityHandle ref, PendingCommitState& state) {
+  if (reg.get<TreeComponent>(kept.entities.front()).parent() == targetParent) {
     return false;
   }
-  for (const Entity keptEntity : run.kept[*keepIdx].entities) {
-    state.matchedOld.insert(keptEntity);
-    MarkOneKeptEntityPlaced(keptEntity, oldSlice, placedOld, keptScan);
+  for (const Entity keptEntity : kept.entities) {
+    state.changes.push_back(TreeChange::InsertNode(EntityHandle(reg, targetParent),
+                                                   EntityHandle(reg, keptEntity), ref));
   }
   return true;
 }
@@ -1359,8 +1496,8 @@ void DiffSiblingSlice(xml::XMLDocument& dstDoc, Entity targetParent,
   Registry& reg = dstDoc.registry();
   std::vector<std::optional<std::size_t>> matchOfNew(newNodes.size());
   std::vector<bool> matchedOld(oldSlice.size(), false);
-  std::vector<bool> placedOld(oldSlice.size(), false);
-  MarkKeptInPlan(oldSlice, newNodes, run, matchedOld);
+  std::vector<bool> placedOld;
+  MarkKeptInPlan(reg, oldSlice, newNodes, run, matchedOld, placedOld);
   MatchPrefixAndSuffix(reg, oldSlice, newNodes, run, matchOfNew, matchedOld);
   MatchRemainingNodes(reg, oldSlice, newNodes, run, matchOfNew, matchedOld);
 
@@ -1370,7 +1507,15 @@ void DiffSiblingSlice(xml::XMLDocument& dstDoc, Entity targetParent,
   for (std::size_t ni = 0; ni < newNodes.size(); ++ni) {
     AdvanceUnmatchedOrPlacedCursor(oldSlice, matchedOld, placedOld, oldCursor);
     const xml::XMLNode& newNode = newNodes[ni];
-    if (MarkKeptPlaceholderPlaced(newNode, run, oldSlice, state, placedOld, keptScan)) {
+    const EntityHandle ref =
+        oldCursor < oldSlice.size() ? EntityHandle(reg, oldSlice[oldCursor]) : refAfter;
+    if (const KeptPlaceholder* kept = FindKept(newNode, run)) {
+      state.matchedOld.insert(kept->entities.begin(), kept->entities.end());
+      if (IsKeptInSlice(reg, *kept, oldSlice)) {
+        SetFlagsOfKept(*kept, oldSlice, true, placedOld, keptScan);
+      } else {
+        insertedAny = MoveKeptIntoParent(reg, *kept, targetParent, ref, state) || insertedAny;
+      }
       continue;
     }
     if (matchOfNew[ni].has_value()) {
@@ -1380,8 +1525,6 @@ void DiffSiblingSlice(xml::XMLDocument& dstDoc, Entity targetParent,
       continue;
     }
     const Entity inserted = CloneParsedSubtree(dstDoc, newNode, run, state);
-    const EntityHandle ref =
-        oldCursor < oldSlice.size() ? EntityHandle(reg, oldSlice[oldCursor]) : refAfter;
     state.changes.push_back(
         TreeChange::InsertNode(EntityHandle(reg, targetParent), EntityHandle(reg, inserted), ref));
     insertedAny = true;
@@ -1400,11 +1543,7 @@ void DiffElementChildren(xml::XMLDocument& dstDoc, const xml::XMLNode& parsedPar
                          const SiblingRun& run, PendingCommitState& state) {
   Registry& reg = dstDoc.registry();
   const std::vector<Entity> oldChildren = CollectChildren(reg, existingChildrenSource);
-  std::vector<xml::XMLNode> newChildren;
-  for (std::optional<xml::XMLNode> child = parsedParent.firstChild(); child.has_value();
-       child = child->nextSibling()) {
-    newChildren.push_back(*child);
-  }
+  const std::vector<xml::XMLNode> newChildren = CollectParsedChildren(parsedParent);
   if (newChildren.size() == 1 && oldChildren.size() == 1 &&
       TryDiffSingleReplacement(dstDoc, oldChildren[0], newChildren[0], run, state)) {
     return;
@@ -1430,11 +1569,21 @@ bool HasKeptChildOf(const Registry& reg, const xml::XMLNode& newEl, Entity oldEl
   return false;
 }
 
+/// Mark \p oldEl as kept if \p kept stands for it alone. The placeholder can stand for other nodes,
+/// such as those behind the run. Then the bytes of \p oldEl are gone, and it has to go too.
+bool TryKeepSingleNode(Entity oldEl, const KeptPlaceholder& kept, PendingCommitState& state) {
+  if (kept.entities.size() != 1 || kept.entities.front() != oldEl) {
+    return false;
+  }
+  state.matchedOld.insert(oldEl);
+  return true;
+}
+
 bool TryDiffSingleReplacement(xml::XMLDocument& dstDoc, Entity oldEl, const xml::XMLNode& newEl,
                               const SiblingRun& run, PendingCommitState& state) {
   Registry& reg = dstDoc.registry();
-  if (MarkKeptEntitiesMatched(newEl, run, state)) {
-    return true;
+  if (const std::optional<std::size_t> keepIndex = ParseKeepIndex(newEl, run)) {
+    return TryKeepSingleNode(oldEl, run.kept[*keepIndex], state);
   }
   if (MatchSameTagOrValue(reg, oldEl, newEl)) {
     DiffMatchedElement(dstDoc, oldEl, newEl, run, state);
@@ -1470,11 +1619,7 @@ void BuildRunDiff(xml::XMLDocument& dstDoc, const xml::XMLNode& parsedRunRoot,
   const EntityHandle refAfter = run.lastIndex < run.children.size()
                                     ? EntityHandle(reg, run.children[run.lastIndex])
                                     : EntityHandle();
-  std::vector<xml::XMLNode> newNodes;
-  for (std::optional<xml::XMLNode> child = parsedRunRoot.firstChild(); child.has_value();
-       child = child->nextSibling()) {
-    newNodes.push_back(*child);
-  }
+  const std::vector<xml::XMLNode> newNodes = CollectParsedChildren(parsedRunRoot);
   if (newNodes.size() == 1 && oldSlice.size() == 1 &&
       TryDiffSingleReplacement(dstDoc, oldSlice[0], newNodes[0], run, state)) {
     return;
@@ -1496,6 +1641,7 @@ void RecordDraft(SourceViewImpl& impl, std::size_t docStart, std::size_t docEnd,
   draft.text = std::move(replacement);
   draft.diagnostic = diagnostic;
   draft.limitExceeded = limitExceeded;
+  draft.needsWholeText = HasNoVerdictOnText(outResult.failureReason);
   impl.drafts.insertOrMerge(impl.sourceText, std::move(draft));
   if (impl.drafts.empty()) {
     outResult.accepted = true;
@@ -1509,76 +1655,6 @@ void RecordDraft(SourceViewImpl& impl, std::size_t docStart, std::size_t docEnd,
   outResult.limitExceeded = limitExceeded;
   outResult.diagnostic = diagnostic;
   outResult.sourceVersion = impl.sourceVersion;
-}
-
-bool TryFullDocumentReparse(SourceViewImpl& impl, const std::string& candidatePaneText,
-                            SourceEditResult& outResult, ParseWarningSink& warnings) {
-  // INVARIANT: Do not replace the document inside a read access of the caller. The access refers to
-  // the state of this document, which can be freed with it.
-  if (impl.document.handle()->currentThreadHasReadAccess()) {
-    outResult.failureReason = SourceEditFailureReason::RequiresFullDocumentReparse;
-    outResult.diagnostic = ParseDiagnostic::Error(
-        "Edit requires full document reparse",
-        SourceRange{FileOffset::Offset(0), FileOffset::Offset(impl.sourceText.size())});
-    return false;
-  }
-  impl.bytesRead += candidatePaneText.size();
-  xml::XMLParser::Options fullXmlOpts = BuildFragmentXmlOptions(impl);
-  parser::SVGParser::Options parseOpts = impl.options.parseOptions;
-  parseOpts.maximumInputSize = impl.options.maximumSourceSize;
-  if (const auto* xmlCtx = impl.registry().ctx().find<xml::components::XMLDocumentContext>()) {
-    const std::size_t ctxNodes = static_cast<std::size_t>(std::min<std::uint64_t>(
-        xmlCtx->maximumSourceEditTreeNodes, std::numeric_limits<std::size_t>::max()));
-    const std::size_t ctxDepth =
-        static_cast<std::size_t>(std::max(0, xmlCtx->maximumSourceEditTreeDepth));
-    fullXmlOpts.maxElements =
-        std::min<std::uint64_t>(fullXmlOpts.maxElements, xmlCtx->maximumSourceEditTreeNodes);
-    fullXmlOpts.maxNestingDepth =
-        std::min(fullXmlOpts.maxNestingDepth, xmlCtx->maximumSourceEditTreeDepth);
-    parseOpts.maximumTreeNodes = std::min(parseOpts.maximumTreeNodes, ctxNodes);
-    parseOpts.maximumTreeDepth = std::min(parseOpts.maximumTreeDepth, ctxDepth);
-  }
-  auto xmlParsed = xml::XMLParser::Parse(candidatePaneText, fullXmlOpts);
-  if (xmlParsed.hasError()) {
-    RecordDiagnosticFailure(xmlParsed.error(), outResult);
-    return false;
-  }
-  xml::XMLDocument xmlDoc = std::move(xmlParsed.result());
-  xmlDoc.setSourceEditTreeLimits(parseOpts.maximumTreeNodes, parseOpts.maximumTreeDepth);
-  std::string ownedSource(candidatePaneText);
-  ParseResult<SVGDocument> parsed = parser::SVGParser::ParseXMLDocument(
-      std::move(xmlDoc), warnings, parseOpts, impl.buildDocumentSettings());
-  if (parsed.hasError()) {
-    RecordDiagnosticFailure(parsed.error(), outResult);
-    return false;
-  }
-  const std::uint64_t oldRevision = impl.document.handle()->revision();
-  const std::string oldSource = std::move(impl.sourceText);
-  const std::size_t oldLen = oldSource.size();
-  impl.detachObserver();
-  impl.document = std::move(parsed.result());
-  while (impl.document.handle()->revision() <= oldRevision) {
-    impl.document.handle()->bumpMutationRevision();
-  }
-  impl.sourceText = std::move(ownedSource);
-  impl.doctypeDeclaration = ExtractParsedDoctypeDeclarations(impl.registry(), impl.sourceText);
-  impl.hasDoctypeOrEntities = !impl.doctypeDeclaration.empty();
-  impl.drafts.clear();
-  impl.hasDeferredDraftRetry = false;
-  impl.attachObserver();
-  if (!impl.initializeLengthsFromSource()) {
-    impl.lengthsValid = false;
-  }
-  impl.appendPendingByteDelta(SourceByteDelta{.start = 0,
-                                              .paneStart = 0,
-                                              .oldLength = oldLen,
-                                              .newText = impl.sourceText,
-                                              .oldText = oldSource});
-  ++impl.sourceVersion;
-  ++impl.domMutationCount;
-  outResult.accepted = true;
-  outResult.sourceVersion = impl.sourceVersion;
-  return true;
 }
 
 void EraseActiveFoldedDrafts(SourceViewImpl& impl) {
@@ -1656,9 +1732,7 @@ void ClearModelHookDiagnostic(Registry& registry) {
   }
 }
 
-void ApplyRunLengthUpdates(Registry& reg, const SiblingRun& run, const PendingCommitState& state,
-                           const std::optional<std::size_t>& dirtyBlockMin,
-                           const std::optional<std::size_t>& dirtyBlockMax) {
+void StoreUpdatedLengths(Registry& reg, const PendingCommitState& state) {
   for (const auto& [entity, lengths] : state.lengthUpdates) {
     if (!reg.valid(entity)) {
       continue;
@@ -1670,6 +1744,12 @@ void ApplyRunLengthUpdates(Registry& reg, const SiblingRun& run, const PendingCo
     }
     reg.emplace_or_replace<SourceNodeLengths>(entity, updated);
   }
+}
+
+void ApplyRunLengthUpdates(Registry& reg, const SiblingRun& run, const PendingCommitState& state,
+                           const std::optional<std::size_t>& dirtyBlockMin,
+                           const std::optional<std::size_t>& dirtyBlockMax) {
+  StoreUpdatedLengths(reg, state);
   if (dirtyBlockMin.has_value() && dirtyBlockMax.has_value()) {
     RechunkDirtyChildBlocks(reg, run.parent, *dirtyBlockMin, *dirtyBlockMax);
   } else {
@@ -1708,20 +1788,6 @@ bool ParsedRunHasUnlocatedElement(const xml::XMLNode& parsedRunRoot, const Sibli
     }
   }
   return false;
-}
-
-bool PrecheckParsedRun(const SourceViewImpl& impl, const SiblingRun& run,
-                       const xml::XMLNode& parsedRunRoot, bool& hasUnlocatedElement,
-                       SourceEditResult& outResult) {
-  if (!VerifyDirectChildLengthSum(impl.registry(), run.parent)) {
-    outResult.failureReason = SourceEditFailureReason::RequiresFullDocumentReparse;
-    outResult.diagnostic = ParseDiagnostic::Error(
-        "Parent length sum mismatch before incremental commit",
-        SourceRange{FileOffset::Offset(run.docStart), FileOffset::Offset(run.docEnd)});
-    return false;
-  }
-  hasUnlocatedElement = ParsedRunHasUnlocatedElement(parsedRunRoot, run);
-  return true;
 }
 
 std::optional<std::string_view> ParentAcceptedSlice(const SourceViewImpl& impl, Entity parent) {
@@ -1816,10 +1882,7 @@ bool TryCommitParsedRun(SourceViewImpl& impl, const SiblingRun& run,
                         const xml::XMLNode& parsedRunRoot, std::size_t editDocStart,
                         std::size_t editDocEnd, std::size_t replacementSize,
                         bool insertBeforePointDraft, SourceEditResult& outResult) {
-  bool hasUnlocatedElement = false;
-  if (!PrecheckParsedRun(impl, run, parsedRunRoot, hasUnlocatedElement, outResult)) {
-    return false;
-  }
+  const bool hasUnlocatedElement = ParsedRunHasUnlocatedElement(parsedRunRoot, run);
   FreeDeferredNodesIfConfigured(impl.registry());
   xml::XMLDocument dstDoc =
       xml::internal::EnsureXMLDocumentFromRegistry(impl.document.handle()->sharedRegistry());
@@ -1947,13 +2010,110 @@ ParseDiagnostic MapWrappedDiagnostic(const SourceViewImpl& impl, const SiblingRu
   return diag;
 }
 
-bool DraftCrossesOffset(const SourceDraftList& drafts, std::size_t offset) {
-  for (const SourceDraft& draft : drafts.entries()) {
-    if (draft.start < offset && draft.end > offset) {
+/// Whether \p error is inside of a placeholder of \p run or at the end of the text. This is where a
+/// value without a closing quote fails, because it goes over the next tag.
+bool IsErrorOfTagInPlaceholder(const SiblingRun& run, const ParseDiagnostic& error) {
+  if (run.kept.empty() || IsLimitDiagnostic(error) || !error.range.start.offset.has_value()) {
+    return false;
+  }
+  const std::size_t offset = *error.range.start.offset;
+  return offset >= run.wrappedText.size() ||
+         std::ranges::any_of(run.kept, [offset](const KeptPlaceholder& kept) {
+           return offset > kept.wrappedStart && offset < kept.wrappedEnd;
+         });
+}
+
+void ClearFailure(SourceEditResult& result) {
+  result.diagnostic = std::nullopt;
+  result.failureReason = SourceEditFailureReason::None;
+  result.limitExceeded = false;
+}
+
+/// Whether every placeholder of \p run is a node below \p parsedRunRoot. One in a comment or a
+/// CDATA section is only text.
+bool AllKeptAreNodes(const xml::XMLNode& parsedRunRoot, const SiblingRun& run) {
+  std::size_t found = 0;
+  std::vector<xml::XMLNode> pending;
+  if (!run.kept.empty()) {
+    pending.push_back(parsedRunRoot);
+  }
+  while (!pending.empty()) {
+    const xml::XMLNode node = pending.back();
+    pending.pop_back();
+    for (std::optional<xml::XMLNode> child = node.firstChild(); child.has_value();
+         child = child->nextSibling()) {
+      if (ParseKeepIndex(*child, run).has_value()) {
+        ++found;
+      } else {
+        pending.push_back(*child);
+      }
+    }
+  }
+  return found == run.kept.size();
+}
+
+/// Parse the text of \p run, unless the edit has read more than \p maxBytes then.
+std::optional<xml::XMLDocument> ParseRunText(SourceViewImpl& impl, SiblingRun& run,
+                                             std::size_t maxBytes, std::size_t& bytesParsedThisEdit,
+                                             SourceEditResult& outResult) {
+  if (bytesParsedThisEdit > 0 && bytesParsedThisEdit + run.wrappedText.size() > maxBytes) {
+    outResult.failureReason = SourceEditFailureReason::IncrementalBudgetExhausted;
+    outResult.diagnostic = ParseDiagnostic::Error(
+        "Incremental parse budget exceeded",
+        SourceRange{FileOffset::Offset(run.docStart), FileOffset::Offset(run.docEnd)});
+    return std::nullopt;
+  }
+  bytesParsedThisEdit += run.wrappedText.size();
+  impl.bytesRead += run.wrappedText.size();
+  auto xmlParsed = xml::XMLParser::Parse(run.wrappedText, BuildFragmentXmlOptions(impl));
+  if (xmlParsed.hasError()) {
+    run.tagEndsInPlaceholder = IsErrorOfTagInPlaceholder(run, xmlParsed.error());
+    RecordDiagnosticFailure(MapWrappedDiagnostic(impl, run, std::move(xmlParsed.error())),
+                            outResult);
+    return std::nullopt;
+  }
+  return std::move(xmlParsed.result());
+}
+
+/// Whether \p text, which was parsed into the content of \p root, has a document type declaration
+/// in that content. It changes the meaning of all text behind it, so no part can be read alone.
+bool HasDoctypeInContent(const xml::XMLNode& root, std::string_view text) {
+  std::vector<xml::XMLNode> pending;
+  if (MightMentionDoctype(text)) {
+    pending.push_back(root);
+  }
+  while (!pending.empty()) {
+    const xml::XMLNode node = pending.back();
+    pending.pop_back();
+    if (node.type() == xml::XMLNode::Type::DocType) {
       return true;
+    }
+    for (std::optional<xml::XMLNode> child = node.firstChild(); child.has_value();
+         child = child->nextSibling()) {
+      pending.push_back(*child);
     }
   }
   return false;
+}
+
+/// The element around the text of \p run in \p parsed, or `std::nullopt` with a diagnostic if the
+/// text has an end tag for it or a document type declaration.
+std::optional<xml::XMLNode> FindWrapperOfWholeRun(const SourceViewImpl& impl, const SiblingRun& run,
+                                                  const xml::XMLDocument& parsed,
+                                                  SourceEditResult& outResult) {
+  std::optional<xml::XMLNode> wrapper = UniqueWrapperElement(parsed.root(), run.runTag);
+  if (!wrapper.has_value() ||
+      !ValidateWrapperBounds(*wrapper, impl.doctypeDeclaration.size(), run.wrappedText.size())) {
+    outResult.diagnostic = ParseDiagnostic::Error(
+        "Unexpected wrapper structure in fragment edit",
+        SourceRange{FileOffset::Offset(run.docStart), FileOffset::Offset(run.docEnd)});
+    return std::nullopt;
+  }
+  if (HasDoctypeInContent(*wrapper, run.runText)) {
+    RequireWholeText(run.docStart, run.docEnd, outResult);
+    return std::nullopt;
+  }
+  return wrapper;
 }
 
 bool TryApplyAtParent(SourceViewImpl& impl, Entity parent, std::size_t runDocStart,
@@ -1964,7 +2124,15 @@ bool TryApplyAtParent(SourceViewImpl& impl, Entity parent, std::size_t runDocSta
   const std::size_t maxIncrementalParseBytes =
       std::max<std::size_t>(singleAttemptFloor, impl.sourceText.size() * 4u);
   std::optional<SiblingRun> run = BuildRunForParent(impl, parent, runDocStart, runDocEnd);
-  if (!run.has_value()) {
+  const auto close =
+      ComputeClosingTagRange(impl.registry(), impl.rootEntity(), parent, impl.prologBytes);
+  if (!run.has_value() || !close.has_value()) {
+    return false;
+  }
+  if (!ChildrenEndBefore(*run, *close->start.offset)) {
+    outResult.diagnostic = ParseDiagnostic::Error(
+        "The stored source positions do not fit the source text",
+        SourceRange{FileOffset::Offset(run->docStart), FileOffset::Offset(run->docEnd)});
     return false;
   }
   if (DraftCrossesOffset(impl.drafts, run->docStart) ||
@@ -1975,32 +2143,21 @@ bool TryApplyAtParent(SourceViewImpl& impl, Entity parent, std::size_t runDocSta
     return false;
   }
   AssembleRunText(impl, *run, editDocStart, editDocEnd, replacement);
-  if (bytesParsedThisEdit > 0 &&
-      bytesParsedThisEdit + run->wrappedText.size() > maxIncrementalParseBytes) {
-    outResult.failureReason = SourceEditFailureReason::IncrementalBudgetExhausted;
-    outResult.diagnostic = ParseDiagnostic::Error(
-        "Incremental parse budget exceeded",
-        SourceRange{FileOffset::Offset(run->docStart), FileOffset::Offset(run->docEnd)});
-    return false;
+  std::optional<xml::XMLDocument> parsed =
+      ParseRunText(impl, *run, maxIncrementalParseBytes, bytesParsedThisEdit, outResult);
+  if (parsed.has_value() ? !AllKeptAreNodes(parsed->root(), *run) : run->tagEndsInPlaceholder) {
+    run->keepsElements = false;
+    ClearFailure(outResult);
+    AssembleRunText(impl, *run, editDocStart, editDocEnd, replacement);
+    parsed = ParseRunText(impl, *run, maxIncrementalParseBytes, bytesParsedThisEdit, outResult);
   }
-  bytesParsedThisEdit += run->wrappedText.size();
-  impl.bytesRead += run->wrappedText.size();
-  auto xmlParsed = xml::XMLParser::Parse(run->wrappedText, BuildFragmentXmlOptions(impl));
-  if (xmlParsed.hasError()) {
-    RecordDiagnosticFailure(MapWrappedDiagnostic(impl, *run, std::move(xmlParsed.error())),
-                            outResult);
+  if (!parsed.has_value()) {
     return false;
   }
   const std::optional<xml::XMLNode> parsedRoot =
-      UniqueWrapperElement(xmlParsed.result().root(), run->runTag);
-  if (!parsedRoot.has_value() || !ValidateWrapperBounds(*parsedRoot, impl.doctypeDeclaration.size(),
-                                                        run->wrappedText.size())) {
-    outResult.diagnostic = ParseDiagnostic::Error(
-        "Unexpected wrapper structure in fragment edit",
-        SourceRange{FileOffset::Offset(run->docStart), FileOffset::Offset(run->docEnd)});
-    return false;
-  }
-  return TryCommitParsedRun(impl, *run, *parsedRoot, editDocStart, editDocEnd, replacement.size(),
+      FindWrapperOfWholeRun(impl, *run, *parsed, outResult);
+  return parsedRoot.has_value() &&
+         TryCommitParsedRun(impl, *run, *parsedRoot, editDocStart, editDocEnd, replacement.size(),
                             insertBeforePointDraft, outResult);
 }
 
@@ -2048,7 +2205,8 @@ bool IsTrackedPrologNode(xml::XMLNode::Type type) {
 }
 
 bool IsTrackedEpilogNode(xml::XMLNode::Type type) {
-  return type == xml::XMLNode::Type::Comment || type == xml::XMLNode::Type::ProcessingInstruction;
+  return type == xml::XMLNode::Type::Comment || type == xml::XMLNode::Type::ProcessingInstruction ||
+         type == xml::XMLNode::Type::DocType;
 }
 
 bool SameOutsideRootNode(const xml::XMLNode& oldNode, const xml::XMLNode& newNode) {
@@ -2098,10 +2256,11 @@ void ReinsertPrologNodes(xml::XMLDocument& dstDoc, xml::XMLNode& dstRoot,
                          std::vector<xml::XMLNode>& existingDoctypes, bool* touchedPi) {
   std::size_t doctypeIdx = 0;
   for (const xml::XMLNode& srcNode : newProlog) {
+    const bool sameDoctype = srcNode.type() == xml::XMLNode::Type::DocType &&
+                             doctypeIdx < existingDoctypes.size() &&
+                             existingDoctypes[doctypeIdx].value() == srcNode.value();
     xml::XMLNode nextNode =
-        (srcNode.type() == xml::XMLNode::Type::DocType && doctypeIdx < existingDoctypes.size())
-            ? existingDoctypes[doctypeIdx++]
-            : CreateNodeOfType(dstDoc, srcNode);
+        sameDoctype ? existingDoctypes[doctypeIdx++] : CreateNodeOfType(dstDoc, srcNode);
     *touchedPi = *touchedPi || srcNode.type() == xml::XMLNode::Type::ProcessingInstruction;
     if (refSvg.has_value()) {
       dstRoot.insertBefore(nextNode, *refSvg);
@@ -2205,9 +2364,19 @@ bool HasOnlyValidPrologNodes(const xml::XMLNode& docRoot, std::string_view probe
   return sawProbe;
 }
 
+/// Take over what the parser found out about the document type declaration.
+void CopyDoctypeContext(const Registry& from, Registry& to) {
+  const auto* source = from.ctx().find<xml::components::XMLDocumentContext>();
+  auto* target = to.ctx().find<xml::components::XMLDocumentContext>();
+  if (source != nullptr && target != nullptr) {
+    target->doctypeRanges = source->doctypeRanges;
+    target->declaredDoctypeInternalSubset = source->declaredDoctypeInternalSubset;
+  }
+}
+
 bool TryApplyPrologEdit(SourceViewImpl& impl, std::size_t docStart, std::size_t docEnd,
                         std::string_view replacement, bool insertBeforePointDraft,
-                        bool& needsFullReparse, SourceEditResult& outResult) {
+                        SourceEditResult& outResult) {
   if (docEnd > impl.prologBytes || DraftCrossesOffset(impl.drafts, impl.prologBytes)) {
     return false;
   }
@@ -2230,17 +2399,10 @@ bool TryApplyPrologEdit(SourceViewImpl& impl, std::size_t docStart, std::size_t 
   }
   if (ExtractParsedDoctypeDeclarations(xmlParsed.result().registry(), probe) !=
       impl.doctypeDeclaration) {
-    needsFullReparse = true;
+    RequireWholeText(docStart, docEnd, outResult);
     return false;
   }
-  if (auto* dstXmlCtx = impl.registry().ctx().find<xml::components::XMLDocumentContext>();
-      dstXmlCtx != nullptr) {
-    if (const auto* srcXmlCtx =
-            xmlParsed.result().registry().ctx().find<xml::components::XMLDocumentContext>();
-        srcXmlCtx != nullptr) {
-      dstXmlCtx->doctypeRanges = srcXmlCtx->doctypeRanges;
-    }
-  }
+  CopyDoctypeContext(xmlParsed.result().registry(), impl.registry());
   if (SyncParsedPrologNodes(impl, xmlParsed.result())) {
     ++impl.domMutationCount;
   }
@@ -2366,9 +2528,42 @@ bool TryApplyRootClosingEdit(SourceViewImpl& impl, std::size_t docStart, std::si
   return true;
 }
 
+/// The end of the content that an edit of the opening tag of the root element reads: the end of the
+/// edit, or of a draft that starts in the tag.
+std::size_t RootOpeningContentEnd(const SourceDraftList& drafts, std::size_t docEnd,
+                                  std::size_t openEnd) {
+  std::size_t contentEnd = std::max(docEnd, openEnd);
+  for (const SourceDraft& draft : drafts.entries()) {
+    if (draft.start < openEnd) {
+      contentEnd = std::max(contentEnd, draft.end);
+    }
+  }
+  return contentEnd;
+}
+
+/// The number of text nodes at the start of the content in \p run that become a part of the opening
+/// tag or of new text, if the end of the tag moves. Zero if a draft starts in the text, because the
+/// tag can be correct while the draft is not.
+std::size_t CountLeadingText(const Registry& reg, const SourceDraftList& drafts,
+                             const SiblingRun& run) {
+  std::size_t count = 0;
+  while (count < run.children.size() && IsDataNode(reg, run.children[count]) &&
+         !IsEntityExpandedNode(reg, run.children[count])) {
+    ++count;
+  }
+  const std::size_t textEnd = count > 0 ? run.childEnds[count - 1] : run.parentOpenEnd;
+  const bool hasDraft = std::ranges::any_of(drafts.entries(), [&](const SourceDraft& draft) {
+    return draft.start >= run.parentOpenEnd && draft.start < textEnd;
+  });
+  return hasDraft ? 0 : count;
+}
+
+/// If \p readsAllContent is false, only the children that the edit reaches and the text behind the
+/// tag are read.
 SiblingRun BuildRootOpeningRun(const SourceViewImpl& impl, std::size_t docStart, std::size_t docEnd,
                                std::string_view replacement, std::size_t openStart,
-                               std::size_t openEnd, std::size_t closeStart, std::size_t closeEnd) {
+                               std::size_t openEnd, std::size_t closeStart, std::size_t closeEnd,
+                               bool readsAllContent) {
   const Registry& reg = impl.registry();
   SiblingRun run;
   run.parent = impl.rootEntity();
@@ -2378,6 +2573,7 @@ SiblingRun BuildRootOpeningRun(const SourceViewImpl& impl, std::size_t docStart,
   run.childEnds.reserve(run.children.size());
   run.firstIndex = 0;
   run.lastIndex = 0;
+  const std::size_t contentEnd = RootOpeningContentEnd(impl.drafts, docEnd, openEnd);
   std::size_t cursor = openEnd;
   for (std::size_t i = 0; i < run.children.size(); ++i) {
     const auto* lengths = reg.try_get<SourceNodeLengths>(run.children[i]);
@@ -2385,19 +2581,22 @@ SiblingRun BuildRootOpeningRun(const SourceViewImpl& impl, std::size_t docStart,
     const std::size_t childEnd = lengths != nullptr ? cursor + lengths->totalBytes : cursor;
     run.childStarts.push_back(childStart);
     run.childEnds.push_back(childEnd);
-    if (lengths != nullptr && (docEnd > cursor || impl.drafts.overlaps(cursor, childEnd))) {
-      if (docEnd > cursor) {
-        run.lastIndex = i + 1;
-      }
+    if (lengths != nullptr && contentEnd > cursor) {
+      run.lastIndex = i + 1;
     }
     cursor = childEnd;
   }
   if (run.lastIndex > 0) {
     ExtendRunOverAdjacentTextAndDrafts(reg, impl.drafts, run);
     run.firstIndex = 0;
+  } else {
+    run.lastIndex = CountLeadingText(reg, impl.drafts, run);
+  }
+  if (readsAllContent) {
+    run.lastIndex = run.children.size();
   }
   run.docStart = openStart;
-  run.docEnd = openEnd;
+  run.docEnd = run.children.empty() ? closeStart : openEnd;
   if (run.lastIndex > 0) {
     if (const auto lastRange = ComputeNodeRange(
             reg, impl.rootEntity(), run.children[run.lastIndex - 1], impl.prologBytes)) {
@@ -2405,6 +2604,9 @@ SiblingRun BuildRootOpeningRun(const SourceViewImpl& impl, std::size_t docStart,
     }
   }
   run.wrappedPrefix = impl.doctypeDeclaration;
+  run.keepTag = ChooseAbsentTag(
+      kKeepTag, std::string_view(impl.sourceText).substr(openStart, run.docEnd - openStart),
+      replacement);
   bool editApplied = false;
   run.runText = SpliceSliceWithDraftsAndEdit(impl, run.docStart, run.docEnd, docStart, docEnd,
                                              replacement, editApplied);
@@ -2412,10 +2614,26 @@ SiblingRun BuildRootOpeningRun(const SourceViewImpl& impl, std::size_t docStart,
     std::vector<Entity> trailing(run.children.begin() + static_cast<std::ptrdiff_t>(run.lastIndex),
                                  run.children.end());
     AppendKeptRangePlaceholder(run, std::move(trailing), run.docEnd, closeStart);
+    run.kept.back().behindRun = true;
   }
   run.wrappedText =
       run.wrappedPrefix + run.runText + impl.sourceText.substr(closeStart, closeEnd - closeStart);
   return run;
+}
+
+/// Bring the lengths of the root element and its descendants up to date after \p run was committed.
+void UpdateLengthsAfterRootRun(SourceViewImpl& impl, const SiblingRun& run,
+                               const xml::XMLNode& parsedRoot, const PendingCommitState& state) {
+  const std::optional<xml::XMLNode> firstChild = parsedRoot.firstChild();
+  const bool childrenChanged =
+      run.lastIndex > 0 || (firstChild.has_value() && !ParseKeepIndex(*firstChild, run));
+  if (childrenChanged) {
+    InvalidateChildByteBlocks(impl.registry(), run.parent);
+  }
+  FinalizeParentLengthsAfterRun(impl, run, state, ParsedRunHasUnlocatedElement(parsedRoot, run));
+  if (childrenChanged && impl.lengthsValid) {
+    EnsureChildByteBlocksForWideParent(impl.registry(), run.parent);
+  }
 }
 
 bool CommitRootOpeningRun(SourceViewImpl& impl, const SiblingRun& run,
@@ -2423,10 +2641,7 @@ bool CommitRootOpeningRun(SourceViewImpl& impl, const SiblingRun& run,
                           std::size_t editDocStart, std::size_t editDocEnd,
                           std::size_t editReplacementSize, bool insertBeforePointDraft,
                           SourceEditResult& outResult) {
-  if (auto* mutCtx = impl.registry().ctx().find<donner::components::TreeMutationContext>();
-      mutCtx != nullptr && mutCtx->freeRemovedNodes) {
-    mutCtx->freeRemovedNodes();
-  }
+  FreeDeferredNodesIfConfigured(impl.registry());
   xml::XMLDocument dstDoc =
       xml::internal::EnsureXMLDocumentFromRegistry(impl.document.handle()->sharedRegistry());
   PendingCommitState state;
@@ -2450,12 +2665,7 @@ bool CommitRootOpeningRun(SourceViewImpl& impl, const SiblingRun& run,
     ++impl.domMutationCount;
   }
   Registry& mutReg = impl.registry();
-  for (const auto& [entity, lengths] : state.lengthUpdates) {
-    if (mutReg.valid(entity)) {
-      InvalidateChildByteBlocks(mutReg, entity);
-      mutReg.emplace_or_replace<SourceNodeLengths>(entity, lengths);
-    }
-  }
+  StoreUpdatedLengths(mutReg, state);
   const std::string acceptedBytes = ReconstructAcceptedRunBytes(impl, run, nullptr);
   const std::size_t keptTailBytes =
       run.kept.empty() ? 0 : (run.kept.back().docEnd - run.kept.back().docStart);
@@ -2469,6 +2679,7 @@ bool CommitRootOpeningRun(SourceViewImpl& impl, const SiblingRun& run,
   rootLengths.totalBytes =
       static_cast<std::size_t>(static_cast<std::ptrdiff_t>(rootLengths.totalBytes) + delta);
   impl.sourceText.replace(run.docStart, oldLen, acceptedSlice);
+  UpdateLengthsAfterRootRun(impl, run, parsedRoot, state);
   const std::size_t runPaneStart = impl.drafts.documentToPaneOffset(run.docStart);
   impl.appendPendingByteDelta(SourceByteDelta{.start = run.docStart,
                                               .paneStart = runPaneStart,
@@ -2525,42 +2736,88 @@ bool HasExpectedRootOpeningOffset(const xml::XMLNode& parsedRoot, std::size_t ex
   return newOpenBytes > 0 && openLoc.has_value() && openLoc->start.offset == expectedStart;
 }
 
+/// Whether text behind \p run can complete the text in front of its placeholder: a tag that has no
+/// end there, or a comment, CDATA section or instruction. An element cannot continue a tag.
+bool CanContentCompleteRootRun(const Registry& reg, const SiblingRun& run,
+                               const ParseDiagnostic& error) {
+  if (run.kept.empty() || IsLimitDiagnostic(error)) {
+    return false;
+  }
+  const std::string_view reason(error.reason);
+  const KeptPlaceholder& content = run.kept.back();
+  return IsErrorOfTagInPlaceholder(run, error) ||
+         reason.find("does not end") != std::string_view::npos ||
+         (error.range.start.offset == content.wrappedStart &&
+          IsDataNode(reg, content.entities.front()));
+}
+
+/// Read the opening tag of the root element with the edit. All of the content is read only if it
+/// can complete the tag, and at most once.
+std::optional<xml::XMLDocument> ParseRootOpeningRun(SourceViewImpl& impl, std::size_t docStart,
+                                                    std::size_t docEnd,
+                                                    std::string_view replacement,
+                                                    const SourceRange& rootOpen,
+                                                    const SourceRange& rootClose, SiblingRun& run,
+                                                    SourceEditResult& outResult) {
+  for (const bool readsAllContent : {false, true}) {
+    run = BuildRootOpeningRun(impl, docStart, docEnd, replacement, *rootOpen.start.offset,
+                              *rootOpen.end.offset, *rootClose.start.offset, *rootClose.end.offset,
+                              readsAllContent);
+    impl.bytesRead += run.wrappedText.size();
+    auto xmlParsed = xml::XMLParser::Parse(run.wrappedText, BuildFragmentXmlOptions(impl));
+    if (!xmlParsed.hasError()) {
+      ClearFailure(outResult);
+      return std::move(xmlParsed.result());
+    }
+    RecordDiagnosticFailure(xmlParsed.error(), outResult);
+    if (!CanContentCompleteRootRun(impl.registry(), run, xmlParsed.error())) {
+      break;
+    }
+  }
+  return std::nullopt;
+}
+
+/// Whether \p parsedRoot is an `<svg>` element in the SVG namespace. Inline SVG needs no
+/// declaration, so the namespace is added to \p parsedRoot, as the parser does for a new document.
+bool IsSvgRoot(const SourceViewImpl& impl, xml::XMLNode& parsedRoot) {
+  const xml::XMLQualifiedNameRef tag = parsedRoot.tagName();
+  const std::optional<RcString> uri = parsedRoot.getNamespaceUri(tag.namespacePrefix);
+  if (!uri.has_value() && impl.options.parseOptions.parseAsInlineSVG) {
+    parsedRoot.setAttribute("xmlns", xml::components::kSvgNamespaceUri);
+    return tag.name == "svg";
+  }
+  return tag.name == "svg" && uri == xml::components::kSvgNamespaceUri;
+}
+
 bool TryApplyRootOpeningEdit(SourceViewImpl& impl, std::size_t docStart, std::size_t docEnd,
                              std::string_view replacement, bool insertBeforePointDraft,
-                             bool& needsFullReparse, SourceEditResult& outResult) {
+                             SourceEditResult& outResult) {
   std::optional<SourceRange> rootOpen;
   std::optional<SourceRange> rootClose;
   if (!IsRootOpeningEditSpan(impl, docStart, docEnd, rootOpen, rootClose)) {
     return false;
   }
-  const SiblingRun run =
-      BuildRootOpeningRun(impl, docStart, docEnd, replacement, *rootOpen->start.offset,
-                          *rootOpen->end.offset, *rootClose->start.offset, *rootClose->end.offset);
-  impl.bytesRead += run.wrappedText.size();
-  auto xmlParsed = xml::XMLParser::Parse(run.wrappedText, BuildFragmentXmlOptions(impl));
-  if (xmlParsed.hasError()) {
-    RecordDiagnosticFailure(xmlParsed.error(), outResult);
+  SiblingRun run;
+  const std::optional<xml::XMLDocument> xmlParsed = ParseRootOpeningRun(
+      impl, docStart, docEnd, replacement, *rootOpen, *rootClose, run, outResult);
+  if (!xmlParsed.has_value()) {
     return false;
   }
   const std::string rootTag =
       impl.registry().get<TreeComponent>(impl.rootEntity()).tagName().toString();
-  const std::optional<xml::XMLNode> parsedRoot =
-      UniqueWrapperElement(xmlParsed.result().root(), rootTag);
+  std::optional<xml::XMLNode> parsedRoot = UniqueWrapperElement(xmlParsed->root(), rootTag);
   const std::size_t newOpenBytes =
       parsedRoot.has_value() ? RangeByteLength(parsedRoot->getOpeningTagLocation()) : 0;
   if (!parsedRoot.has_value() || !HasOnlyValidEpilogSiblings(*parsedRoot) ||
-      !HasExpectedRootOpeningOffset(*parsedRoot, impl.doctypeDeclaration.size(), newOpenBytes)) {
-    needsFullReparse = true;
+      !HasExpectedRootOpeningOffset(*parsedRoot, impl.doctypeDeclaration.size(), newOpenBytes) ||
+      HasDoctypeInContent(*parsedRoot, run.runText)) {
+    RequireWholeText(docStart, docEnd, outResult);
     return false;
   }
-  const xml::XMLQualifiedNameRef parsedTag = parsedRoot->tagName();
-  const std::optional<RcString> rootNs = parsedRoot->getNamespaceUri(parsedTag.namespacePrefix);
-  if (parsedTag.name != "svg" ||
-      (rootNs.has_value() && *rootNs != xml::components::kSvgNamespaceUri)) {
+  if (!IsSvgRoot(impl, *parsedRoot)) {
     outResult.diagnostic = ParseDiagnostic::Error(
         "Root element must be in the SVG namespace",
         SourceRange{FileOffset::Offset(docStart), FileOffset::Offset(docEnd)});
-    needsFullReparse = false;
     return false;
   }
   return CommitRootOpeningRun(impl, run, *parsedRoot, newOpenBytes, docStart, docEnd,
@@ -2569,10 +2826,10 @@ bool TryApplyRootOpeningEdit(SourceViewImpl& impl, std::size_t docStart, std::si
 
 bool TryApplyRootOrOutsideEdit(SourceViewImpl& impl, std::size_t docStart, std::size_t docEnd,
                                std::string_view replacement, bool insertBeforePointDraft,
-                               bool& needsFullReparse, SourceEditResult& outResult) {
+                               SourceEditResult& outResult) {
   if (docEnd <= impl.prologBytes) {
     return TryApplyPrologEdit(impl, docStart, docEnd, replacement, insertBeforePointDraft,
-                              needsFullReparse, outResult);
+                              outResult);
   }
   const std::size_t rootEnd = impl.sourceText.size() - impl.epilogBytes;
   const Registry& reg = impl.registry();
@@ -2593,13 +2850,12 @@ bool TryApplyRootOrOutsideEdit(SourceViewImpl& impl, std::size_t docStart, std::
                                    outResult);
   }
   return TryApplyRootOpeningEdit(impl, docStart, docEnd, replacement, insertBeforePointDraft,
-                                 needsFullReparse, outResult);
+                                 outResult);
 }
 
 bool TouchesRootTagOrOutside(const SourceViewImpl& impl, std::size_t docStart, std::size_t docEnd,
                              std::string_view replacement) {
   if (docStart < impl.prologBytes || docEnd > (impl.sourceText.size() - impl.epilogBytes) ||
-      MightMentionDoctype(replacement) ||
       (impl.drafts.overlaps(0, impl.prologBytes) && ContainsEntityReference(replacement))) {
     return true;
   }
@@ -2662,32 +2918,6 @@ bool TryApplyEditAtParentOrDrafts(SourceViewImpl& impl, Entity parent, std::size
                                   insertBeforePointDraft, bytesParsedThisEdit, outResult);
 }
 
-bool TryApplyRootOrOutsideWithFallback(SourceViewImpl& impl, std::size_t docStart,
-                                       std::size_t docEnd, std::string_view replacement,
-                                       const std::string& candidatePane,
-                                       bool allowFullDocumentReparse, bool insertBeforePointDraft,
-                                       SourceEditResult& outResult, ParseWarningSink& warnings) {
-  bool needsFullReparse = docEnd > impl.prologBytes && MightMentionDoctype(replacement);
-  if (!needsFullReparse &&
-      TryApplyRootOrOutsideEdit(impl, docStart, docEnd, replacement, insertBeforePointDraft,
-                                needsFullReparse, outResult)) {
-    return true;
-  }
-  if (!allowFullDocumentReparse) {
-    if (!outResult.diagnostic.has_value()) {
-      outResult.failureReason = SourceEditFailureReason::RequiresFullDocumentReparse;
-      outResult.diagnostic = ParseDiagnostic::Error(
-          "Edit requires full document reparse",
-          SourceRange{FileOffset::Offset(docStart), FileOffset::Offset(docEnd)});
-    }
-    return false;
-  }
-  if (needsFullReparse || !outResult.diagnostic.has_value()) {
-    return TryFullDocumentReparse(impl, candidatePane, outResult, warnings);
-  }
-  return false;
-}
-
 bool IsEntityRefDelimiter(char c) {
   return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '<' || c == '>' || c == '"' ||
          c == '\'';
@@ -2748,52 +2978,9 @@ bool CheckWholeDocumentEntityBudget(SourceViewImpl& impl, std::size_t docStart, 
   return true;
 }
 
-bool HandleParentEditFailure(SourceViewImpl& impl, std::size_t docStart, std::size_t docEnd,
-                             const std::string& candidatePane, bool allowFullDocumentReparse,
-                             ParseWarningSink& warnings, SourceEditResult& outResult,
-                             bool* handled) {
-  *handled = false;
-  if (outResult.refused) {
-    *handled = true;
-    if (!allowFullDocumentReparse) {
-      return false;
-    }
-    outResult.refused = false;
-    outResult.failureReason = SourceEditFailureReason::None;
-    return TryFullDocumentReparse(impl, candidatePane, outResult, warnings);
-  }
-  if (outResult.failureReason == SourceEditFailureReason::IncrementalBudgetExhausted ||
-      outResult.failureReason == SourceEditFailureReason::RequiresFullDocumentReparse) {
-    *handled = true;
-    if (!allowFullDocumentReparse) {
-      outResult.failureReason = SourceEditFailureReason::RequiresFullDocumentReparse;
-      outResult.diagnostic = ParseDiagnostic::Error(
-          "Edit requires full document reparse",
-          SourceRange{FileOffset::Offset(docStart), FileOffset::Offset(docEnd)});
-      return false;
-    }
-    return TryFullDocumentReparse(impl, candidatePane, outResult, warnings);
-  }
-  return false;
-}
-
-bool HandleInvalidLengthsEdit(SourceViewImpl& impl, std::size_t docStart, std::size_t docEnd,
-                              const std::string& candidatePane, bool allowFullDocumentReparse,
-                              ParseWarningSink& warnings, SourceEditResult& outResult) {
-  if (!allowFullDocumentReparse) {
-    outResult.failureReason = SourceEditFailureReason::RequiresFullDocumentReparse;
-    outResult.diagnostic = ParseDiagnostic::Error(
-        "Edit requires full document reparse",
-        SourceRange{FileOffset::Offset(docStart), FileOffset::Offset(docEnd)});
-    return false;
-  }
-  return TryFullDocumentReparse(impl, candidatePane, outResult, warnings);
-}
-
 bool ApplyEditAcrossParents(SourceViewImpl& impl, std::size_t docStart, std::size_t docEnd,
-                            std::string_view replacement, const std::string& candidatePane,
-                            bool allowFullDocumentReparse, bool insertBeforePointDraft,
-                            ParseWarningSink& warnings, SourceEditResult& outResult) {
+                            std::string_view replacement, bool insertBeforePointDraft,
+                            SourceEditResult& outResult) {
   Entity parent = FindDeepestParentForRange(impl, docStart, docEnd);
   std::size_t bytesParsedThisEdit = 0;
   while (parent != entt::null) {
@@ -2801,42 +2988,68 @@ bool ApplyEditAcrossParents(SourceViewImpl& impl, std::size_t docStart, std::siz
                                      insertBeforePointDraft, bytesParsedThisEdit, outResult)) {
       return true;
     }
-    bool handled = false;
-    const bool retried =
-        HandleParentEditFailure(impl, docStart, docEnd, candidatePane, allowFullDocumentReparse,
-                                warnings, outResult, &handled);
-    if (handled) {
-      return retried;
-    }
-    if (!CanEscalateAfterFailure(outResult) || parent == impl.rootEntity()) {
+    if (HasNoVerdictOnText(outResult.failureReason) || !CanEscalateAfterFailure(outResult) ||
+        parent == impl.rootEntity()) {
       break;
     }
     parent = impl.registry().get<TreeComponent>(parent).parent();
   }
-  return allowFullDocumentReparse && CanEscalateAfterFailure(outResult) &&
-         TryFullDocumentReparse(impl, candidatePane, outResult, warnings);
+  return false;
 }
 
+/// Whether the lengths of the source, the root element, and the elements around the given range add
+/// up. Then all positions that an edit of the range needs are right.
+bool LengthsAddUpAt(const SourceViewImpl& impl, std::size_t docStart, std::size_t docEnd) {
+  const Registry& reg = impl.registry();
+  const Entity root = impl.rootEntity();
+  if (!impl.hasLengthsInsideSource() ||
+      impl.prologBytes + reg.get<SourceNodeLengths>(root).totalBytes + impl.epilogBytes !=
+          impl.sourceText.size()) {
+    return false;
+  }
+  Entity parent = FindDeepestParentForRange(impl, docStart, docEnd);
+  while (parent != root && VerifyDirectChildLengthSum(reg, parent)) {
+    parent = reg.get<TreeComponent>(parent).parent();
+  }
+  return parent == root && VerifyDirectChildLengthSum(reg, root);
+}
+
+/// Whether the document type declaration is behind the start of the root element. The parser
+/// accepts it there with a warning, and only the text behind it can use its entities.
+bool HasMisplacedDoctype(const SourceViewImpl& impl) {
+  return !impl.doctypeDeclaration.empty() && impl.lengthsValid &&
+         std::string_view(impl.sourceText)
+                 .substr(0, impl.prologBytes)
+                 .find(impl.doctypeDeclaration) == std::string_view::npos;
+}
+
+/// Apply an edit by reading only the text around it. If that is not enough to tell whether the text
+/// is valid, the reason in \p outResult is \ref SourceEditFailureReason::NeedsWholeText.
 bool ApplyResolvedEditCore(SourceViewImpl& impl, std::size_t docStart, std::size_t docEnd,
-                           std::string_view replacement, const std::string& candidatePane,
-                           bool allowFullDocumentReparse, bool insertBeforePointDraft,
+                           std::string_view replacement, bool insertBeforePointDraft,
                            SourceEditResult& outResult) {
   if (!CheckWholeDocumentEntityBudget(impl, docStart, docEnd, replacement, outResult)) {
     return false;
   }
-  ParseWarningSink warnings = ParseWarningSink::Disabled();
-  if (!impl.lengthsValid) {
-    return HandleInvalidLengthsEdit(impl, docStart, docEnd, candidatePane, allowFullDocumentReparse,
-                                    warnings, outResult);
+  if (HasMisplacedDoctype(impl)) {
+    RequireWholeText(docStart, docEnd, outResult);
+    return false;
   }
-  if (TouchesRootTagOrOutside(impl, docStart, docEnd, replacement)) {
-    return TryApplyRootOrOutsideWithFallback(impl, docStart, docEnd, replacement, candidatePane,
-                                             allowFullDocumentReparse, insertBeforePointDraft,
-                                             outResult, warnings);
+  // INVARIANT: An edit never uses positions outside of the text. Wrong lengths are read again from
+  // the accepted text. If there are none for the nodes, only the whole text can repair the nodes.
+  if (!LengthsAddUpAt(impl, docStart, docEnd) && !impl.initializeLengthsFromSource()) {
+    RequireWholeText(docStart, docEnd, outResult);
+    return false;
   }
-  return ApplyEditAcrossParents(impl, docStart, docEnd, replacement, candidatePane,
-                                allowFullDocumentReparse, insertBeforePointDraft, warnings,
-                                outResult);
+  const bool applied = TouchesRootTagOrOutside(impl, docStart, docEnd, replacement)
+                           ? TryApplyRootOrOutsideEdit(impl, docStart, docEnd, replacement,
+                                                       insertBeforePointDraft, outResult)
+                           : ApplyEditAcrossParents(impl, docStart, docEnd, replacement,
+                                                    insertBeforePointDraft, outResult);
+  if (!applied && !outResult.diagnostic.has_value()) {
+    RequireWholeText(docStart, docEnd, outResult);
+  }
+  return applied;
 }
 
 bool TryApplyDisjointWithShift(SourceViewImpl& impl, std::size_t docStart, std::size_t docEnd,
@@ -2846,12 +3059,9 @@ bool TryApplyDisjointWithShift(SourceViewImpl& impl, std::size_t docStart, std::
   SourceDraftList savedDrafts = std::move(impl.drafts);
   impl.drafts.clear();
   const std::size_t prevDeltasSize = impl.pendingByteDeltas.size();
-  std::string candidateDoc = impl.sourceText;
-  candidateDoc.replace(docStart, docEnd - docStart, replacement);
   SourceEditResult retryResult;
   retryResult.sourceVersion = impl.sourceVersion;
-  const bool applied = ApplyResolvedEditCore(impl, docStart, docEnd, replacement, candidateDoc,
-                                             /*allowFullDocumentReparse=*/false,
+  const bool applied = ApplyResolvedEditCore(impl, docStart, docEnd, replacement,
                                              /*insertBeforePointDraft=*/false, retryResult);
   if (applied) {
     for (std::size_t i = prevDeltasSize; i < impl.pendingByteDeltas.size(); ++i) {
@@ -2894,11 +3104,10 @@ bool DraftStrictlyOverlapsEdit(const SourceViewImpl& impl, std::size_t docStart,
 }
 
 bool ApplyResolvedEdit(SourceViewImpl& impl, std::size_t docStart, std::size_t docEnd,
-                       std::string_view replacement, const std::string& candidatePane,
-                       bool allowFullDocumentReparse, bool insertBeforePointDraft,
+                       std::string_view replacement, bool insertBeforePointDraft,
                        SourceEditResult& outResult) {
-  if (ApplyResolvedEditCore(impl, docStart, docEnd, replacement, candidatePane,
-                            allowFullDocumentReparse, insertBeforePointDraft, outResult)) {
+  if (ApplyResolvedEditCore(impl, docStart, docEnd, replacement, insertBeforePointDraft,
+                            outResult)) {
     return true;
   }
   const bool prologDraftBlocksEntity =
@@ -2909,6 +3118,272 @@ bool ApplyResolvedEdit(SourceViewImpl& impl, std::size_t docStart, std::size_t d
                                       outResult);
   }
   return false;
+}
+
+/// The options for a read of the whole pane text: those of a part, and the limits of the document.
+xml::XMLParser::Options BuildWholeTextXmlOptions(const SourceViewImpl& impl) {
+  xml::XMLParser::Options options = BuildFragmentXmlOptions(impl);
+  if (const auto* context = impl.registry().ctx().find<xml::components::XMLDocumentContext>()) {
+    options.maxElements =
+        std::min<std::uint64_t>(options.maxElements, context->maximumSourceEditTreeNodes);
+    options.maxNestingDepth =
+        std::min(options.maxNestingDepth, context->maximumSourceEditTreeDepth);
+  }
+  return options;
+}
+
+/// Why a new document cannot have \p element at its root, in the words of the SVG parser.
+///
+/// @param isSecond Whether there is a root element in front of it.
+ParseDiagnostic DescribeWrongRoot(const xml::XMLNode& element, bool isSecond) {
+  const xml::XMLQualifiedNameRef name = element.tagName();
+  const std::string tag = "<" + element.tagName().toString() + ">";
+  std::string reason;
+  if (isSecond || name.name != "svg") {
+    reason = "Unexpected element " + tag + " at root, first element must be <svg>";
+  } else {
+    const std::optional<RcString> uri = element.getNamespaceUri(name.namespacePrefix);
+    reason = tag + " has an " +
+             (uri.has_value() ? "unexpected namespace URI '" + uri->str() + "'. "
+                              : std::string("empty namespace URI. ")) +
+             "Expected '" + std::string(xml::components::kSvgNamespaceUri) + "'";
+  }
+  const FileOffset start = element.sourceStartOffset().value_or(FileOffset::Offset(0));
+  return ParseDiagnostic::Error(RcString(reason), SourceRange{start, start});
+}
+
+/// The root element of \p parsed, or `std::nullopt` with a diagnostic if a document cannot have
+/// this text.
+std::optional<xml::XMLNode> FindRootOfWholeText(const SourceViewImpl& impl,
+                                                const xml::XMLDocument& parsed,
+                                                SourceEditResult& outResult) {
+  std::optional<xml::XMLNode> root;
+  for (std::optional<xml::XMLNode> child = parsed.root().firstChild(); child.has_value();
+       child = child->nextSibling()) {
+    if (child->type() != xml::XMLNode::Type::Element) {
+      continue;
+    }
+    if (root.has_value() || !IsSvgRoot(impl, *child)) {
+      RecordDiagnosticFailure(DescribeWrongRoot(*child, root.has_value()), outResult);
+      return std::nullopt;
+    }
+    root = child;
+  }
+  if (!root.has_value()) {
+    RecordDiagnosticFailure(
+        ParseDiagnostic::Error("No SVG element found in document",
+                               SourceRange{FileOffset::Offset(0), FileOffset::Offset(0)}),
+        outResult);
+  }
+  return root;
+}
+
+/// Give the root element the tag name \p newName, which differs in the prefix only. Both names
+/// stand for `<svg>` in the SVG namespace, see \ref IsSvgRoot.
+void ChangeRootPrefix(SourceViewImpl& impl, const xml::XMLQualifiedNameRef& newName,
+                      PendingCommitState& state) {
+  Registry& reg = impl.registry();
+  const Entity root = impl.rootEntity();
+  if (xml::XMLQualifiedNameRef(reg.get<TreeComponent>(root).tagName()) == newName) {
+    return;
+  }
+  reg.get<TreeComponent>(root).setTagName(newName);
+  state.toProject.push_back({root, false});
+  // INVARIANT: Without this state nothing has been drawn yet, and the first drawing computes all
+  // styles.
+  if (auto* renderState = reg.ctx().find<components::RenderTreeState>()) {
+    renderState->needsFullRebuild = true;
+    renderState->requestFullStyleRecompute();
+  }
+}
+
+/// Change the root element and its content to \p parsedRoot, which was read from the whole text.
+/// Every value is compared, so that a new value of an entity reaches all of its references.
+bool ChangeTreeToWholeText(SourceViewImpl& impl, const xml::XMLNode& parsedRoot,
+                           PendingCommitState& state, SourceEditResult& outResult) {
+  FreeDeferredNodesIfConfigured(impl.registry());
+  xml::XMLDocument dstDoc =
+      xml::internal::EnsureXMLDocumentFromRegistry(impl.document.handle()->sharedRegistry());
+  Registry& reg = dstDoc.registry();
+  SiblingRun run;
+  run.parent = impl.rootEntity();
+  run.children = CollectChildren(reg, run.parent);
+  run.lastIndex = run.children.size();
+  ClearModelHookDiagnostic(reg);
+  SuppressObserverGuard guard(impl);
+  components::ScopedSuppressProjectedContentRefresh suppressRefresh(reg);
+  // INVARIANT: The prefix changes before the attributes, because each change of a namespace
+  // declaration looks up the namespace of the root element.
+  const xml::XMLQualifiedName oldName = reg.get<TreeComponent>(run.parent).tagName();
+  ChangeRootPrefix(impl, parsedRoot.tagName(), state);
+  DiffAttributes(reg, run.parent, parsedRoot, state);
+  BuildRunDiff(dstDoc, parsedRoot, run, state);
+  if (Expected<void, DomError> ok = donner::components::ExecuteTreeChanges(reg, state.changes);
+      !ok) {
+    RecordDiagnosticFailure(
+        ParseDiagnostic::Error(ok.error().message,
+                               SourceRange{FileOffset::Offset(0), FileOffset::Offset(0)}),
+        outResult);
+    reg.get<TreeComponent>(run.parent).setTagName(oldName);
+    return false;
+  }
+  return true;
+}
+
+/// The changes of the accepted text that accept every draft. Each one starts where the ones before
+/// it have moved it, so it has the same place in the accepted text and in the pane text.
+std::vector<SourceByteDelta> DeltasOfAllDrafts(const SourceViewImpl& impl) {
+  std::vector<SourceByteDelta> deltas;
+  std::size_t inserted = 0;
+  std::size_t removed = 0;
+  for (const SourceDraft& draft : impl.drafts.entries()) {
+    const std::size_t start = draft.start + inserted - removed;
+    const std::size_t oldLength = draft.end - draft.start;
+    deltas.push_back(SourceByteDelta{.start = start,
+                                     .paneStart = start,
+                                     .oldLength = oldLength,
+                                     .newText = draft.text,
+                                     .oldText = impl.sourceText.substr(draft.start, oldLength)});
+    inserted += draft.text.size();
+    removed += oldLength;
+  }
+  return deltas;
+}
+
+/// Take \p text, the whole pane text, as the accepted text after the tree was changed to it.
+void StoreWholeText(SourceViewImpl& impl, xml::XMLDocument& parsed, const xml::XMLNode& parsedRoot,
+                    const PendingCommitState& state, std::string text) {
+  Registry& reg = impl.registry();
+  StoreUpdatedLengths(reg, state);
+  CopyDoctypeContext(parsed.registry(), reg);
+  (void)SyncParsedPrologNodes(impl, parsed);
+  (void)SyncParsedEpilogNodes(impl, parsedRoot);
+  impl.sourceText = std::move(text);
+  impl.doctypeDeclaration = ExtractParsedDoctypeDeclarations(reg, impl.sourceText);
+  impl.hasDoctypeOrEntities = !impl.doctypeDeclaration.empty();
+  impl.drafts.clear();
+  impl.hasDeferredDraftRetry = false;
+  impl.lastAcceptedRetryScope = std::nullopt;
+  (void)impl.initializeLengthsFromSource();
+  ++impl.sourceVersion;
+  ++impl.domMutationCount;
+}
+
+/// Bring the parsed values of the changed elements up to date after \ref StoreWholeText.
+void ProjectWholeText(SourceViewImpl& impl, PendingCommitState& state,
+                      std::span<const SourceByteDelta> deltas, SourceEditResult& outResult) {
+  Registry& reg = impl.registry();
+  // INVARIANT: Project every stylesheet element. A draft can contain an unchanged one, and then its
+  // source positions cannot be moved.
+  for (const Entity entity :
+       reg.view<components::StylesheetComponent, components::ElementTypeComponent>()) {
+    if (reg.get<components::ElementTypeComponent>(entity).type() == ElementType::Style &&
+        impl.nodeRange(entity).has_value()) {
+      state.toProject.push_back({entity, true});
+    }
+  }
+  std::unordered_set<Entity> projectedEntities;
+  {
+    SuppressObserverGuard guard(impl);
+    outResult.diagnostic = ProjectPendingElements(impl, state, {}, projectedEntities);
+  }
+  ConsumeModelHookDiagnostic(reg, outResult);
+  for (const SourceByteDelta& delta : deltas) {
+    impl.shiftStylesheetSourceMaps(delta.start, delta.oldLength, delta.newText.size(),
+                                   &projectedEntities);
+  }
+}
+
+/// Read the whole pane text once, and if it is valid, accept every draft. The document stays the
+/// same one, and so does every node that is still in the text.
+bool TryAcceptAllDrafts(SourceViewImpl& impl, SourceEditResult& outResult) {
+  std::string text = impl.drafts.buildPaneText(impl.sourceText);
+  if (text.size() > impl.options.maximumSourceSize) {
+    return false;
+  }
+  impl.bytesRead += text.size();
+  auto parsed = xml::XMLParser::Parse(text, BuildWholeTextXmlOptions(impl));
+  if (parsed.hasError()) {
+    RecordDiagnosticFailure(parsed.error(), outResult);
+    return false;
+  }
+  const std::optional<xml::XMLNode> parsedRoot =
+      FindRootOfWholeText(impl, parsed.result(), outResult);
+  PendingCommitState state;
+  if (!parsedRoot.has_value() || !ChangeTreeToWholeText(impl, *parsedRoot, state, outResult)) {
+    return false;
+  }
+  std::vector<SourceByteDelta> deltas = DeltasOfAllDrafts(impl);
+  StoreWholeText(impl, parsed.result(), *parsedRoot, state, std::move(text));
+  ProjectWholeText(impl, state, deltas, outResult);
+  for (SourceByteDelta& delta : deltas) {
+    impl.appendPendingByteDelta(std::move(delta));
+  }
+  outResult.accepted = true;
+  outResult.keptAsDraft = false;
+  outResult.sourceVersion = impl.sourceVersion;
+  return true;
+}
+
+/// As \ref TryAcceptAllDrafts. If the text is not valid, the error goes to the drafts that have no
+/// diagnostic of their own, and to a single draft, because then the error is in that draft.
+bool AcceptAllDraftsOrExplain(SourceViewImpl& impl, SourceEditResult& outResult) {
+  impl.hasDeferredDraftRetry = false;
+  if (TryAcceptAllDrafts(impl, outResult)) {
+    return true;
+  }
+  if (!outResult.diagnostic.has_value()) {
+    return false;
+  }
+  std::vector<SourceDraft>& drafts = impl.drafts.mutableEntries();
+  for (SourceDraft& draft : drafts) {
+    if (draft.needsWholeText || (drafts.size() == 1 && !draft.limitExceeded)) {
+      draft.diagnostic = *outResult.diagnostic;
+      draft.limitExceeded = outResult.limitExceeded;
+      draft.needsWholeText = false;
+    }
+  }
+  return false;
+}
+
+/// Read the whole pane text after an edit stayed a draft.
+///
+/// @param impl View.
+/// @param result Result of the edit, which can get accepted now.
+void ReadWholeTextForDraft(SourceViewImpl& impl, SourceEditResult& result) {
+  if (!result.keptAsDraft) {
+    return;
+  }
+  const bool explain = !result.limitExceeded && (HasNoVerdictOnText(result.failureReason) ||
+                                                 impl.drafts.entries().size() == 1);
+  SourceEditResult whole;
+  if (AcceptAllDraftsOrExplain(impl, whole)) {
+    result = std::move(whole);
+  } else if (explain && whole.diagnostic.has_value()) {
+    result.diagnostic = std::move(whole.diagnostic);
+    result.failureReason = whole.failureReason;
+    result.limitExceeded = whole.limitExceeded;
+  }
+}
+
+/// Apply an edit of the accepted text, which has no drafts now, with a read of the whole text.
+///
+/// @param result Result of the attempt without that read.
+bool ApplyWithWholeText(SourceViewImpl& impl, std::size_t docStart, std::size_t docEnd,
+                        std::string_view replacement, SourceEditResult& result) {
+  if (result.refused || result.limitExceeded) {
+    return false;
+  }
+  impl.drafts.insertOrMerge(
+      impl.sourceText,
+      SourceDraft{.start = docStart, .end = docEnd, .text = std::string(replacement)});
+  SourceEditResult whole;
+  whole.sourceVersion = impl.sourceVersion;
+  const bool applied = TryAcceptAllDrafts(impl, whole);
+  if (applied || whole.diagnostic.has_value()) {
+    result = std::move(whole);
+  }
+  return applied;
 }
 
 }  // namespace
@@ -2927,36 +3402,31 @@ bool DraftInRetryScope(const SourceDraft& draft,
   return draft.end >= docScope->first && draft.start <= docScope->second;
 }
 
-bool TryRetryOneDraft(SourceViewImpl& impl, const SourceDraft& draft,
-                      const std::string& candidatePane, bool allowFullDocumentReparse) {
+bool TryRetryOneDraft(SourceViewImpl& impl, const SourceDraft& draft) {
+  const std::size_t newSize =
+      impl.sourceText.size() - (draft.end - draft.start) + draft.text.size();
+  if (newSize > impl.options.maximumSourceSize) {
+    return false;
+  }
   impl.activeFoldedDrafts.clear();
   impl.activeFoldedDrafts.emplace_back(draft.start, draft.end);
   SourceEditResult result;
-  const bool applied =
-      ApplyResolvedEditCore(impl, draft.start, draft.end, draft.text, candidatePane,
-                            allowFullDocumentReparse, /*insertBeforePointDraft=*/false, result);
+  const bool applied = ApplyResolvedEditCore(impl, draft.start, draft.end, draft.text,
+                                             /*insertBeforePointDraft=*/false, result);
   impl.activeFoldedDrafts.clear();
   return applied;
 }
 
 bool RetryOneDraftPass(SourceViewImpl& impl, std::uint64_t startBytesRead,
-                       std::uint64_t maxRetryBytes, bool allowFullDocumentReparse,
+                       std::uint64_t maxRetryBytes,
                        const std::optional<std::pair<std::size_t, std::size_t>>& docScope) {
-  std::string candidatePane;
-  if (allowFullDocumentReparse) {
-    candidatePane = impl.drafts.buildPaneText(impl.sourceText);
-    if (candidatePane.size() > impl.options.maximumSourceSize) {
-      return false;
-    }
-  }
   const std::size_t count = impl.drafts.entries().size();
   for (std::size_t i = 0; i < count && i < impl.drafts.entries().size(); ++i) {
     if ((impl.bytesRead - startBytesRead) >= maxRetryBytes) {
       return false;
     }
     const SourceDraft draft = impl.drafts.entries()[i];
-    if (DraftInRetryScope(draft, docScope) &&
-        TryRetryOneDraft(impl, draft, candidatePane, allowFullDocumentReparse)) {
+    if (DraftInRetryScope(draft, docScope) && TryRetryOneDraft(impl, draft)) {
       return true;
     }
   }
@@ -2964,7 +3434,7 @@ bool RetryOneDraftPass(SourceViewImpl& impl, std::uint64_t startBytesRead,
 }
 
 std::size_t SourceViewImpl::retryDraftsImpl(
-    bool allowFullDocumentReparse, std::optional<std::pair<std::size_t, std::size_t>> docScope) {
+    bool readWholeText, std::optional<std::pair<std::size_t, std::size_t>> docScope) {
   if (retryingDrafts || drafts.empty()) {
     return 0;
   }
@@ -2974,10 +3444,14 @@ std::size_t SourceViewImpl::retryDraftsImpl(
       256u * 1024u,
       std::max<std::uint64_t>(4096u, static_cast<std::uint64_t>(sourceText.size()) * 2u));
   std::size_t totalAccepted = 0;
-  while (
-      !drafts.empty() && (bytesRead - startBytesRead) < maxRetryBytes &&
-      RetryOneDraftPass(*this, startBytesRead, maxRetryBytes, allowFullDocumentReparse, docScope)) {
+  while (!drafts.empty() && (bytesRead - startBytesRead) < maxRetryBytes &&
+         RetryOneDraftPass(*this, startBytesRead, maxRetryBytes, docScope)) {
     ++totalAccepted;
+  }
+  if (readWholeText && !drafts.empty()) {
+    const std::size_t remaining = drafts.entries().size();
+    SourceEditResult result;
+    totalAccepted += AcceptAllDraftsOrExplain(*this, result) ? remaining : 0;
   }
   retryingDrafts = false;
   return totalAccepted;
@@ -3117,8 +3591,7 @@ std::optional<std::pair<std::size_t, std::size_t>> ConsumePendingRetryScope(Sour
 
 bool TryRestoreFoldedDraftToCleanSource(SourceViewImpl& impl,
                                         const SourceDraftList::ResolvedPaneEdit& resolved,
-                                        const std::string& candidatePane,
-                                        bool allowFullDocumentReparse, bool deferDraftRetry,
+                                        const std::string& candidatePane, bool deferDraftRetry,
                                         SourceEditResult& result) {
   if (resolved.foldedDraftRanges.empty()) {
     return false;
@@ -3144,7 +3617,7 @@ bool TryRestoreFoldedDraftToCleanSource(SourceViewImpl& impl,
   if (impl.drafts.empty()) {
     impl.hasDeferredDraftRetry = false;
   } else if (!deferDraftRetry) {
-    (void)impl.retryDraftsImpl(allowFullDocumentReparse, ConsumePendingRetryScope(impl));
+    (void)impl.retryDraftsImpl(/*readWholeText=*/true, ConsumePendingRetryScope(impl));
   }
   return true;
 }
@@ -3174,11 +3647,10 @@ bool TryApplyAdjacentCleanPaneEdit(SourceViewImpl& impl, const SourceEdit& edit,
 
 bool ApplyOrFallbackCleanEdit(SourceViewImpl& impl, const SourceEdit& edit,
                               SourceDraftList::ResolvedPaneEdit& resolved,
-                              const std::string& candidatePane, SourceEditResult& result) {
+                              SourceEditResult& result) {
   TrimCommonEdgeBytesForRootEdit(impl, resolved);
   impl.activeFoldedDrafts = resolved.foldedDraftRanges;
   bool applied = ApplyResolvedEdit(impl, resolved.docStart, resolved.docEnd, resolved.replacement,
-                                   candidatePane, edit.allowFullDocumentReparse,
                                    resolved.insertBeforePointDraft, result);
   impl.activeFoldedDrafts.clear();
   if (!applied) {
@@ -3195,7 +3667,7 @@ void FinalizeAcceptedPaneEdit(SourceViewImpl& impl, const SourceEdit& edit,
   if (impl.drafts.empty()) {
     impl.hasDeferredDraftRetry = false;
   } else if (!edit.deferDraftRetry) {
-    (void)impl.retryDraftsImpl(edit.allowFullDocumentReparse, ConsumePendingRetryScope(impl));
+    (void)impl.retryDraftsImpl(/*readWholeText=*/true, ConsumePendingRetryScope(impl));
   }
 }
 
@@ -3272,14 +3744,13 @@ void ApplyPreparedPaneEdit(SourceViewImpl& impl, const SourceEdit& edit,
     RecordEditAsDraft(impl, resolved, result);
   } else if (!resolved.foldedDraftRanges.empty() &&
              TryRestoreFoldedDraftToCleanSource(impl, resolved, ensureCandidatePane(),
-                                                edit.allowFullDocumentReparse, edit.deferDraftRetry,
-                                                result)) {
+                                                edit.deferDraftRetry, result)) {
     // Draft restored to clean document bytes.
   } else {
-    const std::string& candidateForApply = edit.allowFullDocumentReparse || !impl.drafts.empty()
-                                               ? ensureCandidatePane()
-                                               : lazyCandidatePane;
-    if (ApplyOrFallbackCleanEdit(impl, edit, resolved, candidateForApply, result)) {
+    if (!impl.drafts.empty()) {
+      (void)ensureCandidatePane();
+    }
+    if (ApplyOrFallbackCleanEdit(impl, edit, resolved, result)) {
       if (!impl.drafts.empty()) {
         FinalizeAcceptedPaneEdit(impl, edit, ensureCandidatePane());
       }
@@ -3287,6 +3758,9 @@ void ApplyPreparedPaneEdit(SourceViewImpl& impl, const SourceEdit& edit,
       return;
     } else {
       RecordEditAsDraft(impl, resolved, result);
+      if (!edit.deferDraftRetry) {
+        ReadWholeTextForDraft(impl, result);
+      }
     }
   }
   RecordDeferredRetryIfNeeded(impl, edit);
@@ -3410,16 +3884,14 @@ SourceEditResult SourceView::applyAcceptedDocumentEdit(std::size_t docStart, std
     result.accepted = true;
     return result;
   }
-  std::string candidateDoc = impl_->sourceText;
   std::string oldSlice = impl_->sourceText.substr(docStart, docEnd - docStart);
   const std::size_t prevDeltasSize = impl_->pendingByteDeltas.size();
   const bool prevDeltasOverflowed = impl_->pendingByteDeltasOverflowed;
-  candidateDoc.replace(docStart, docEnd - docStart, replacement);
   SourceDraftList savedDrafts = std::move(impl_->drafts);
   impl_->drafts.clear();
-  const bool applied = ApplyResolvedEdit(*impl_, docStart, docEnd, replacement, candidateDoc,
-                                         /*allowFullDocumentReparse=*/true,
-                                         /*insertBeforePointDraft=*/false, result);
+  const bool applied = ApplyResolvedEdit(*impl_, docStart, docEnd, replacement,
+                                         /*insertBeforePointDraft=*/false, result) ||
+                       ApplyWithWholeText(*impl_, docStart, docEnd, replacement, result);
   if (applied) {
     const std::size_t paneStart = savedDrafts.documentToPaneOffset(docStart);
     savedDrafts.shiftAfterDocumentEdit(docStart, docEnd - docStart, replacement.size());
@@ -3446,7 +3918,7 @@ std::size_t SourceView::retryDrafts() {
   const std::uint64_t prevDomMutationCount = impl_->domMutationCount;
   DocumentMutationBatch batch(access.documentState(), /*commitOnScopeExit=*/true);
   impl_->hasDeferredDraftRetry = false;
-  const std::size_t applied = impl_->retryDraftsImpl();
+  const std::size_t applied = impl_->retryDraftsImpl(/*readWholeText=*/true);
   if (impl_->domMutationCount == prevDomMutationCount) {
     batch.cancel();
   }

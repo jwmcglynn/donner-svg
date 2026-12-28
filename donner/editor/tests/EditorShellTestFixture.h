@@ -1043,6 +1043,15 @@ public:
   static void RenderFillStrokeToolbarWidget(EditorShell& shell) {
     shell.renderFillStrokeToolbarWidget();
   }
+
+  /// Click the chip of the fill, which shows the source of its paint server.
+  static void ClickFillPaintChip(EditorShell& shell) {
+    bool canEditPaint = false;
+    const internal::ToolbarPaintState paint = shell.currentToolbarPaintState(&canEditPaint);
+    shell.handleFillStrokeWidgetClick(internal::FillStrokeWidgetRegion::FillChip, paint,
+                                      canEditPaint);
+  }
+
   static const PaintPopupController& PaintPopup(const EditorShell& shell) {
     return shell.paintPopup_;
   }
@@ -1687,5 +1696,8 @@ void WriteEditorScreenshot(const svg::RendererBitmap& bitmap, std::string_view n
 svg::RendererBitmap CapturePaintWidgetFrame(gui::EditorWindow& window, EditorShell& shell,
                                             const ImVec2& cursor);
 void ClickAt(gui::EditorWindow& window, EditorShell& shell, const ImVec2& pos);
+/// Open the inspector's CSS menu for the item at the caret of the source pane, and click \p item.
+void ClickStructuredCssInspectorItem(gui::EditorWindow& window, EditorShell& shell,
+                                     const char* item);
 
 }  // namespace donner::editor

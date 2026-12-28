@@ -83,6 +83,34 @@ void ApplyTextDelta(const SourceViewImpl& impl, Pending& pending, std::size_t st
                                                .oldText = std::move(oldText)});
 }
 
+/// Length of the text in front of the root element after the changes of \p pending.
+std::size_t WorkingPrologBytes(const SourceViewImpl& impl, const Pending& pending) {
+  return static_cast<std::size_t>(static_cast<std::ptrdiff_t>(impl.prologBytes) +
+                                  pending.prologBytesDelta);
+}
+
+/// The place of the complete node \p entity, a sibling of the root element, after the changes of
+/// \p pending. The place is found in the accepted text, so each change in front of it moves it.
+std::optional<SourceRange> WorkingOutsideRootRange(const SourceViewImpl& impl,
+                                                   const Pending& pending, Entity entity) {
+  const std::optional<SourceRange> range = impl.nodeRange(entity);
+  if (!range.has_value() || !range->start.offset.has_value() || !range->end.offset.has_value()) {
+    return std::nullopt;
+  }
+  std::size_t start = *range->start.offset;
+  std::size_t end = *range->end.offset;
+  for (const SourceByteDelta& delta : pending.byteDeltas) {
+    const std::size_t oldEnd = delta.start + delta.oldLength;
+    if (delta.start < end && oldEnd <= end) {
+      end = end - delta.oldLength + delta.newText.size();
+    }
+    if (oldEnd <= start) {
+      start = start - delta.oldLength + delta.newText.size();
+    }
+  }
+  return SourceRange{FileOffset::Offset(start), FileOffset::Offset(end)};
+}
+
 std::size_t ProjectedPaneSize(const SourceDraftList& drafts, std::size_t projectedDocSize) {
   std::ptrdiff_t delta = 0;
   for (const SourceDraft& draft : drafts.entries()) {
@@ -323,7 +351,9 @@ std::optional<SourceRange> WorkingNodeRange(const Registry& registry, Pending& p
                                             std::size_t prologBytes) {
   const auto start = WorkingStartOffset(registry, pending, rootEntity, node, prologBytes);
   const auto lengths = WorkingLengths(registry, pending, node);
-  if (!start.has_value() || !lengths.has_value()) {
+  if (!start.has_value() || !lengths.has_value() || !lengths->tagsFit() ||
+      *start > pending.projectedSourceSize ||
+      lengths->totalBytes > pending.projectedSourceSize - *start) {
     return std::nullopt;
   }
   return SourceRange{FileOffset::Offset(*start), FileOffset::Offset(*start + lengths->totalBytes)};
@@ -336,12 +366,12 @@ std::optional<SourceRange> WorkingOpeningTagRange(const Registry& registry, Pend
   if (!lengths.has_value() || lengths->openingTagBytes == 0) {
     return std::nullopt;
   }
-  const auto start = WorkingStartOffset(registry, pending, rootEntity, node, prologBytes);
-  if (!start.has_value()) {
+  const auto range = WorkingNodeRange(registry, pending, rootEntity, node, prologBytes);
+  if (!range.has_value()) {
     return std::nullopt;
   }
-  return SourceRange{FileOffset::Offset(*start),
-                     FileOffset::Offset(*start + lengths->openingTagBytes)};
+  return SourceRange{range->start,
+                     FileOffset::Offset(*range->start.offset + lengths->openingTagBytes)};
 }
 
 void QueueAncestorCacheDrops(const Registry& registry, Pending& pending, Entity entity) {
@@ -677,22 +707,29 @@ std::optional<std::string> DestinationChildIndent(const Registry& registry, Enti
   return NewlineIndentValue(registry, first);
 }
 
+/// Create a text node for the line break and indentation \p text, which is written as it is.
+EntityHandle CreateIndentNode(SourceViewImpl& impl, std::string_view text) {
+  xml::XMLDocument xmlDoc =
+      xml::internal::EnsureXMLDocumentFromRegistry(impl.document.handle()->sharedRegistry());
+  const EntityHandle node = xml::XMLNode::CreateDataNode(xmlDoc, text).entityHandle();
+  // INVARIANT: Store the bytes. The writer turns a carriage return without a line feed into a
+  // character reference, to protect it in content.
+  node.emplace<RemovedNodeSourceCache>(RemovedNodeSourceCache{.rawBytes = RcString(text)});
+  return node;
+}
+
 void SpliceInsertIntoIndentedParent(SourceViewImpl& impl, const TreeChange& change,
                                     const std::string& indentText,
                                     std::vector<TreeChange>& expanded) {
   Registry& registry = impl.registry();
-  xml::XMLDocument xmlDoc =
-      xml::internal::EnsureXMLDocumentFromRegistry(impl.document.handle()->sharedRegistry());
-  xml::XMLNode indentNode = xml::XMLNode::CreateDataNode(xmlDoc, std::string_view(indentText));
+  const EntityHandle indentNode = CreateIndentNode(impl, indentText);
   if (change.reference.valid()) {
     if (NewlineIndentValue(registry, change.reference.entity()).has_value()) {
-      expanded.push_back(
-          TreeChange::InsertNode(change.node, indentNode.entityHandle(), change.reference));
+      expanded.push_back(TreeChange::InsertNode(change.node, indentNode, change.reference));
       expanded.push_back(change);
     } else {
       expanded.push_back(change);
-      expanded.push_back(
-          TreeChange::InsertNode(change.node, indentNode.entityHandle(), change.reference));
+      expanded.push_back(TreeChange::InsertNode(change.node, indentNode, change.reference));
     }
     return;
   }
@@ -700,34 +737,80 @@ void SpliceInsertIntoIndentedParent(SourceViewImpl& impl, const TreeChange& chan
   const EntityHandle ref = NewlineIndentValue(registry, last).has_value()
                                ? EntityHandle(registry, last)
                                : EntityHandle();
-  expanded.push_back(TreeChange::InsertNode(change.node, indentNode.entityHandle(), ref));
+  expanded.push_back(TreeChange::InsertNode(change.node, indentNode, ref));
   TreeChange moved = change;
   moved.reference = ref;
   expanded.push_back(std::move(moved));
+}
+
+/// The spaces and tabs in front of \p element if it is the first one on its line. The root element
+/// counts as not indented.
+std::optional<std::string> LineIndentOf(const SourceViewImpl& impl, Entity element) {
+  if (element == impl.rootEntity()) {
+    return std::string();
+  }
+  const Registry& registry = impl.registry();
+  const std::optional<std::string> text =
+      NewlineIndentValue(registry, registry.get<TreeComponent>(element).previousSibling());
+  if (!text.has_value()) {
+    return std::nullopt;
+  }
+  return text->substr(text->find_last_of("\r\n") + 1);
+}
+
+/// What the line of \p child is indented more than the line of \p parent.
+std::optional<std::string> AddedIndent(const SourceViewImpl& impl, Entity parent, Entity child) {
+  const std::optional<std::string> parentIndent = LineIndentOf(impl, parent);
+  const std::optional<std::string> childIndent = LineIndentOf(impl, child);
+  if (!parentIndent.has_value() || !childIndent.has_value() ||
+      childIndent->size() <= parentIndent->size() || !childIndent->starts_with(*parentIndent)) {
+    return std::nullopt;
+  }
+  return childIndent->substr(parentIndent->size());
+}
+
+/// The indentation of one level near \p element: that of the element in its parent, or that of the
+/// content of a sibling. If there is none, a tab for an element behind a tab, or else two spaces.
+std::string IndentUnitNear(const SourceViewImpl& impl, Entity element) {
+  const Registry& registry = impl.registry();
+  const Entity parent = registry.get<TreeComponent>(element).parent();
+  if (const std::optional<std::string> unit = AddedIndent(impl, parent, element)) {
+    return *unit;
+  }
+  for (Entity sibling = registry.get<TreeComponent>(parent).firstChild(); sibling != entt::null;
+       sibling = registry.get<TreeComponent>(sibling).nextSibling()) {
+    const Entity text = registry.get<TreeComponent>(sibling).firstChild();
+    const Entity content =
+        text != entt::null ? registry.get<TreeComponent>(text).nextSibling() : Entity(entt::null);
+    if (content == entt::null) {
+      continue;
+    }
+    if (const std::optional<std::string> unit = AddedIndent(impl, sibling, content)) {
+      return *unit;
+    }
+  }
+  return LineIndentOf(impl, element).value_or("").find('\t') != std::string::npos ? "\t" : "  ";
 }
 
 void SpliceInsertIntoEmptyMultilineParent(SourceViewImpl& impl, const TreeChange& change,
                                           const std::string& parentIndent,
                                           std::vector<TreeChange>& expanded) {
   Registry& registry = impl.registry();
-  const std::string unit = parentIndent.find('\t') != std::string::npos ? "\t" : "  ";
-  const std::string childIndent = parentIndent + unit;
-  xml::XMLDocument xmlDoc =
-      xml::internal::EnsureXMLDocumentFromRegistry(impl.document.handle()->sharedRegistry());
-  xml::XMLNode leadNode = xml::XMLNode::CreateDataNode(xmlDoc, std::string_view(childIndent));
+  const std::string childIndent = parentIndent + IndentUnitNear(impl, change.node.entity());
+  const EntityHandle leadNode = CreateIndentNode(impl, childIndent);
   const Entity last = registry.get<TreeComponent>(change.node.entity()).lastChild();
   if (NewlineIndentValue(registry, last).has_value()) {
     const EntityHandle ref(registry, last);
-    expanded.push_back(TreeChange::InsertNode(change.node, leadNode.entityHandle(), ref));
+    expanded.push_back(TreeChange::InsertNode(change.node, leadNode, ref));
     TreeChange moved = change;
     moved.reference = ref;
     expanded.push_back(std::move(moved));
     return;
   }
-  xml::XMLNode trailNode = xml::XMLNode::CreateDataNode(xmlDoc, std::string_view(parentIndent));
-  expanded.push_back(TreeChange::InsertNode(change.node, leadNode.entityHandle()));
+  const EntityHandle trailNode = CreateIndentNode(impl, parentIndent);
+  expanded.push_back(TreeChange::InsertNode(change.node, leadNode));
   expanded.push_back(change);
-  expanded.push_back(TreeChange::InsertNode(change.node, trailNode.entityHandle()));
+  expanded.push_back(TreeChange::InsertNode(change.node, trailNode));
 }
 
 void SpliceInsertIndent(SourceViewImpl& impl, const TreeChange& change,
@@ -926,9 +1009,9 @@ bool IsOutsideRootChild(const SourceViewImpl& impl, Entity entity) {
   return tree != nullptr && IsXmlDocRoot(impl.registry(), tree->parent());
 }
 
-void RecordOutsideRootDelta(const SourceViewImpl& impl, Pending& pending, std::size_t origStart,
+void RecordOutsideRootDelta(const SourceViewImpl& impl, Pending& pending, std::size_t start,
                             std::ptrdiff_t delta) {
-  if (origStart < impl.prologBytes) {
+  if (start < WorkingPrologBytes(impl, pending)) {
     pending.prologBytesDelta += delta;
   } else {
     pending.epilogBytesDelta += delta;
@@ -990,7 +1073,7 @@ Expected<void, DomError> AppendOutsideRootAttribute(SourceViewImpl& impl, Pendin
 
 Expected<void, DomError> CheckOutsideRootSetAttribute(SourceViewImpl& impl, Pending& pending,
                                                       Entity entity, const TreeChange& change) {
-  const auto range = impl.nodeRange(entity);
+  const auto range = WorkingOutsideRootRange(impl, pending, entity);
   if (!range.has_value() || !range->start.offset.has_value() || !range->end.offset.has_value()) {
     return Refuse("XML declaration has no source range");
   }
@@ -1011,7 +1094,7 @@ Expected<void, DomError> CheckOutsideRootSetAttribute(SourceViewImpl& impl, Pend
 
 Expected<void, DomError> CheckOutsideRootRemoveAttribute(SourceViewImpl& impl, Pending& pending,
                                                          Entity entity, const TreeChange& change) {
-  const auto range = impl.nodeRange(entity);
+  const auto range = WorkingOutsideRootRange(impl, pending, entity);
   if (!range.has_value() || !range->start.offset.has_value() || !range->end.offset.has_value()) {
     return {};
   }
@@ -1033,9 +1116,24 @@ Expected<void, DomError> CheckOutsideRootRemoveAttribute(SourceViewImpl& impl, P
   return {};
 }
 
+/// Whether \p attribute declares the namespace of the root element. The source can only be opened
+/// if this is the SVG namespace.
+bool DeclaresRootNamespace(const SourceViewImpl& impl, Entity entity,
+                           const xml::XMLQualifiedName& attribute) {
+  if (entity != impl.rootEntity()) {
+    return false;
+  }
+  const RcString prefix(impl.registry().get<TreeComponent>(entity).tagName().namespacePrefix);
+  return attribute.toString() == (prefix.empty() ? "xmlns" : "xmlns:" + prefix.str());
+}
+
 Expected<void, DomError> CheckSetAttribute(SourceViewImpl& impl, Pending& pending,
                                            const TreeChange& change) {
   const Entity entity = change.node.entity();
+  if (DeclaresRootNamespace(impl, entity, change.attributeName) &&
+      change.value != xml::components::kSvgNamespaceUri) {
+    return Refuse("Root element must be in the SVG namespace");
+  }
   if (IsOutsideRootChild(impl, entity)) {
     return CheckOutsideRootSetAttribute(impl, pending, entity, change);
   }
@@ -1046,8 +1144,8 @@ Expected<void, DomError> CheckSetAttribute(SourceViewImpl& impl, Pending& pendin
   if (!IsOpeningTagIntactInPane(impl, entity)) {
     return Refuse("Target element is inside an unclosed draft in the source pane");
   }
-  const std::optional<SourceRange> open =
-      WorkingOpeningTagRange(impl.registry(), pending, impl.rootEntity(), entity, impl.prologBytes);
+  const std::optional<SourceRange> open = WorkingOpeningTagRange(
+      impl.registry(), pending, impl.rootEntity(), entity, WorkingPrologBytes(impl, pending));
   if (!open.has_value() || !open->start.offset.has_value() || !open->end.offset.has_value()) {
     return Refuse("Target element has no opening tag in source");
   }
@@ -1064,6 +1162,9 @@ Expected<void, DomError> CheckSetAttribute(SourceViewImpl& impl, Pending& pendin
 Expected<void, DomError> CheckRemoveAttribute(SourceViewImpl& impl, Pending& pending,
                                               const TreeChange& change) {
   const Entity entity = change.node.entity();
+  if (DeclaresRootNamespace(impl, entity, change.attributeName)) {
+    return Refuse("Root element must be in the SVG namespace");
+  }
   if (IsOutsideRootChild(impl, entity)) {
     return CheckOutsideRootRemoveAttribute(impl, pending, entity, change);
   }
@@ -1074,10 +1175,13 @@ Expected<void, DomError> CheckRemoveAttribute(SourceViewImpl& impl, Pending& pen
   if (!IsOpeningTagIntactInPane(impl, entity)) {
     return Refuse("Target element is inside an unclosed draft in the source pane");
   }
-  const std::optional<SourceRange> open =
-      WorkingOpeningTagRange(impl.registry(), pending, impl.rootEntity(), entity, impl.prologBytes);
-  if (!open.has_value() || !open->start.offset.has_value() || !open->end.offset.has_value()) {
-    return {};
+  const std::optional<SourceRange> open = WorkingOpeningTagRange(
+      impl.registry(), pending, impl.rootEntity(), entity, WorkingPrologBytes(impl, pending));
+  if (!open.has_value()) {
+    if (WorkingLengths(impl.registry(), pending, entity)->openingTagBytes == 0) {
+      return {};
+    }
+    return Refuse("Target element has no opening tag in source");
   }
   const std::optional<LocatedAttribute> existing =
       FindAttributeInOpeningTag(CurrentSourceText(impl, pending), *open->start.offset,
@@ -1140,7 +1244,7 @@ Expected<std::string, DomError> FormatReplacedTextNode(const xml::XMLNode& node,
 
 Expected<void, DomError> CheckOutsideRootReplaceText(SourceViewImpl& impl, Pending& pending,
                                                      Entity entity, const TreeChange& change) {
-  const auto range = impl.nodeRange(entity);
+  const auto range = WorkingOutsideRootRange(impl, pending, entity);
   const auto xmlNode = xml::XMLNode::TryCast(change.node);
   if (!range.has_value() || !range->start.offset.has_value() || !range->end.offset.has_value() ||
       !xmlNode.has_value()) {
@@ -1172,8 +1276,8 @@ Expected<void, DomError> CheckReplaceText(SourceViewImpl& impl, Pending& pending
   if (!WorkingAttachedToRoot(impl.registry(), pending, impl.rootEntity(), entity)) {
     return {};
   }
-  const std::optional<SourceRange> range =
-      WorkingNodeRange(impl.registry(), pending, impl.rootEntity(), entity, impl.prologBytes);
+  const std::optional<SourceRange> range = WorkingNodeRange(
+      impl.registry(), pending, impl.rootEntity(), entity, WorkingPrologBytes(impl, pending));
   if (!range.has_value() || !range->start.offset.has_value() || !range->end.offset.has_value()) {
     return Refuse("Target text node has no source range");
   }
@@ -1235,7 +1339,7 @@ void RecordFastChildShift(const Registry& registry, Pending& pending, Entity par
 
 Expected<void, DomError> CheckOutsideRootRemoveNode(SourceViewImpl& impl, Pending& pending,
                                                     Entity child) {
-  const auto range = impl.nodeRange(child);
+  const auto range = WorkingOutsideRootRange(impl, pending, child);
   if (!range.has_value() || !range->start.offset.has_value() || !range->end.offset.has_value()) {
     return {};
   }
@@ -1271,8 +1375,8 @@ Expected<void, DomError> CheckRemoveNode(SourceViewImpl& impl, Pending& pending,
   if (!IsOpeningTagIntactInPane(impl, child)) {
     return Refuse("Target element is inside an unclosed draft in the source pane");
   }
-  const std::optional<SourceRange> range =
-      WorkingNodeRange(impl.registry(), pending, impl.rootEntity(), child, impl.prologBytes);
+  const std::optional<SourceRange> range = WorkingNodeRange(
+      impl.registry(), pending, impl.rootEntity(), child, WorkingPrologBytes(impl, pending));
   if (!range.has_value() || !range->start.offset.has_value() || !range->end.offset.has_value()) {
     return Refuse("Removed node has no source range");
   }
@@ -1299,14 +1403,28 @@ Expected<void, DomError> CheckRemoveNode(SourceViewImpl& impl, Pending& pending,
   return {};
 }
 
+/// Whether the opening tag of a parent at \p parentRange can get a closing tag. Its `/>` is behind
+/// at least `<` and a name.
+bool HasRoomForClosingTag(const SourceViewImpl& impl, const Pending& pending,
+                          const SourceRange& parentRange, const SourceNodeLengths& parentLengths) {
+  constexpr std::size_t kMinimumBytes = std::string_view("<a/>").size();
+  if (!parentLengths.isSelfClosing()) {
+    return true;
+  }
+  const std::size_t tagEnd = *parentRange.start.offset + parentLengths.openingTagBytes;
+  return parentLengths.openingTagBytes >= kMinimumBytes &&
+         std::string_view(CurrentSourceText(impl, pending)).substr(tagEnd - 2, 2) == "/>";
+}
+
 std::size_t ComputeInsertOffset(SourceViewImpl& impl, Pending& pending, Entity parent,
                                 const SourceRange& parentRange, SourceNodeLengths& parentLengths,
                                 EntityHandle reference) {
   std::size_t insertPos = *parentRange.end.offset - parentLengths.closingTagBytes;
   if (reference.valid() &&
       WorkingAttachedToRoot(impl.registry(), pending, impl.rootEntity(), reference.entity())) {
-    if (const auto refRange = WorkingNodeRange(impl.registry(), pending, impl.rootEntity(),
-                                               reference.entity(), impl.prologBytes)) {
+    if (const auto refRange =
+            WorkingNodeRange(impl.registry(), pending, impl.rootEntity(), reference.entity(),
+                             WorkingPrologBytes(impl, pending))) {
       insertPos = *refRange->start.offset;
     }
   }
@@ -1372,18 +1490,19 @@ Expected<void, DomError> CheckOutsideRootInsertNode(SourceViewImpl& impl, Pendin
   bool inProlog = false;
   if (change.reference.valid()) {
     if (change.reference.entity() == impl.rootEntity()) {
-      insertPos = impl.prologBytes;
+      insertPos = WorkingPrologBytes(impl, pending);
       inProlog = true;
-    } else if (const auto refRange = impl.nodeRange(change.reference.entity());
-               refRange.has_value() && refRange->start.offset.has_value()) {
+    } else if (const auto refRange =
+                   WorkingOutsideRootRange(impl, pending, change.reference.entity())) {
       insertPos = *refRange->start.offset;
-      inProlog = insertPos <= impl.prologBytes;
+      inProlog = insertPos <= WorkingPrologBytes(impl, pending);
     }
   }
   if (WorkingRangeOverlapsDraft(impl, pending, insertPos, insertPos)) {
     return Refuse("Insertion overlaps an unaccepted draft");
   }
   ApplyTextDelta(impl, pending, insertPos, 0, *serialized);
+  QueueSubtreeRemovalCacheDrops(impl.registry(), pending, change.child.entity());
   if (inProlog) {
     pending.prologBytesDelta += static_cast<std::ptrdiff_t>(serialized->size());
   } else {
@@ -1410,12 +1529,15 @@ Expected<void, DomError> CheckInsertNode(SourceViewImpl& impl, Pending& pending,
   if (!serialized.has_value()) {
     return Unexpected(serialized.error());
   }
-  const auto parentRange =
-      WorkingNodeRange(impl.registry(), pending, impl.rootEntity(), parent, impl.prologBytes);
+  const auto parentRange = WorkingNodeRange(impl.registry(), pending, impl.rootEntity(), parent,
+                                            WorkingPrologBytes(impl, pending));
   if (!parentRange.has_value()) {
     return Refuse("Target parent has no source range");
   }
   SourceNodeLengths parentLengths = *WorkingLengths(impl.registry(), pending, parent);
+  if (!HasRoomForClosingTag(impl, pending, *parentRange, parentLengths)) {
+    return Refuse("Target parent has no complete opening tag in source");
+  }
   const std::size_t insertPos =
       ComputeInsertOffset(impl, pending, parent, *parentRange, parentLengths, change.reference);
   if (WorkingRangeOverlapsDraft(impl, pending, insertPos, insertPos)) {
@@ -1629,6 +1751,28 @@ std::optional<std::pair<std::size_t, std::size_t>> ComputeCanvasRetryScope(
   return std::make_pair(minStart, maxEnd);
 }
 
+/// Move the stored ranges of the DOCTYPE declarations with \p delta, and drop those that it
+/// removes.
+void MoveDoctypeRanges(Registry& registry, const SourceByteDelta& delta) {
+  auto* context = registry.ctx().find<xml::components::XMLDocumentContext>();
+  if (context == nullptr) {
+    return;
+  }
+  const std::size_t oldEnd = delta.start + delta.oldLength;
+  std::erase_if(context->doctypeRanges, [&](const SourceRange& range) {
+    return delta.oldLength > 0 && delta.start <= range.start.offset.value_or(0) &&
+           range.end.offset.value_or(0) <= oldEnd;
+  });
+  for (SourceRange& range : context->doctypeRanges) {
+    if (range.start.offset.has_value() && range.end.offset.has_value() &&
+        oldEnd <= *range.start.offset) {
+      range.start =
+          FileOffset::Offset(*range.start.offset - delta.oldLength + delta.newText.size());
+      range.end = FileOffset::Offset(*range.end.offset - delta.oldLength + delta.newText.size());
+    }
+  }
+}
+
 }  // namespace
 
 Expected<void, DomError> SourceViewImpl::checkChanges(std::vector<TreeChange>& group) {
@@ -1637,6 +1781,9 @@ Expected<void, DomError> SourceViewImpl::checkChanges(std::vector<TreeChange>& g
   }
   if (!lengthsValid || hasEntityExpandedElements) {
     return Refuse("Direct tree edits are unavailable when entity declarations expand to markup");
+  }
+  if (!hasLengthsInsideSource()) {
+    return Refuse("The stored source positions do not fit the source text");
   }
   ExpandWhitespaceMoves(*this, group);
   ExpandDefaultNamespaceDeclarations(*this, group);
@@ -1679,6 +1826,7 @@ void SourceViewImpl::commitChanges() {
     if (pending.useInPlaceDeltas) {
       sourceText.replace(delta.start, delta.oldLength, delta.newText);
     }
+    MoveDoctypeRanges(reg, delta);
     shiftStylesheetSourceMaps(delta.start, delta.oldLength, delta.newText.size());
     appendPendingByteDelta(delta, commitDeltasStart);
   }
@@ -1700,8 +1848,7 @@ void SourceViewImpl::commitChanges() {
     document.handle()->bumpMutationRevision();
   }
   if (!drafts.empty() && !retryingDrafts) {
-    (void)retryDraftsImpl(/*allowFullDocumentReparse=*/false,
-                          ComputeCanvasRetryScope(pending, prologBytes));
+    (void)retryDraftsImpl(/*readWholeText=*/false, ComputeCanvasRetryScope(pending, prologBytes));
   }
 }
 

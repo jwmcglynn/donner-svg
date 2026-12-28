@@ -385,8 +385,7 @@ TEST_P(EscapedNamespaceTest, AllowsEditsBelowIt) {
   SourceView view =
       OpenView(InSvg("<g " + GetParam().declaration + "><g id=\"inner\"><rect x=\"1\"/></g></g>"));
 
-  EXPECT_THAT(ApplyToPane(view, {"x=\"1\"", "x=\"2\""}, /*allowFullDocumentReparse=*/false),
-              IsAccepted());
+  EXPECT_THAT(ApplyToPane(view, {"x=\"1\"", "x=\"2\""}, /*whileTyping=*/true), IsAccepted());
 
   EXPECT_THAT(DifferencesAfterSourceEdits(view, 0), IsEmpty());
 }

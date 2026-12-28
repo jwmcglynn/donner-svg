@@ -28,7 +28,7 @@ std::string Source() {
 
 const TextEdit kSecondReference{"<rect", "<circle stroke='&paint;'"};
 
-/// The parameter tells whether the view may read the whole text again.
+/// The parameter tells whether the user types, so that a read of the whole text has to wait.
 class EntityPolicyTest : public testing::TestWithParam<bool> {};
 
 TEST_P(EntityPolicyTest, RefusesAReferenceOverTheLimit) {
@@ -54,10 +54,27 @@ TEST_P(EntityPolicyTest, RefusesAReferenceOverTheLimit) {
   EXPECT_THAT(DifferencesInContent(view), IsEmpty());
 }
 
-INSTANTIATE_TEST_SUITE_P(FullRead, EntityPolicyTest, testing::Bool(),
+INSTANTIATE_TEST_SUITE_P(Typing, EntityPolicyTest, testing::Bool(),
                          [](const testing::TestParamInfo<bool>& info) {
-                           return info.param ? "Allowed" : "NotAllowed";
+                           return info.param ? "WhileTyping" : "AtOnce";
                          });
+
+/// Without any allowed reference, a document can declare entities, and all other edits work.
+TEST(SourceEntityPolicy, NoReferenceIsAllowed) {
+  SourceView::Options options;
+  options.maxEntitySubstitutions = 0;
+  SourceView view = OpenView("<!DOCTYPE svg [<!ENTITY paint \"red\">]>" +
+                                 InSvg("<rect id=\"shape\" class=\"&lt;\" fill=\"red\"/>"),
+                             options);
+  EXPECT_THAT(ApplyToPane(view, {"<rect", "<circle"}), IsAccepted());
+  EXPECT_THAT(ApplyToPane(view, {"fill=\"red\"", "fill=\"blue\""}), IsAccepted());
+  EXPECT_THAT(DifferencesFromFreshParse(view, 0, options), IsEmpty());
+
+  EXPECT_THAT(ApplyToPane(view, {"blue", "&paint;"}), IsLimitDraft());
+  EXPECT_THAT(view.document().querySelector("#shape")->getAttribute("fill"), Optional(Eq("blue")));
+  EXPECT_THAT(ApplyToPane(view, {"&paint;", "lime"}), IsAccepted());
+  EXPECT_THAT(DifferencesFromFreshParse(view, 0, options), IsEmpty());
+}
 
 /// The same edit is accepted without the limit, and a new view with the limit refuses the text.
 TEST(SourceEntityPolicy, LimitDecides) {

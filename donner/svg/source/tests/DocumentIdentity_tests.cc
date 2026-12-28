@@ -77,10 +77,10 @@ std::string LargeSource(const std::string& prolog) {
 class EditKeepsDocumentTest
     : public testing::TestWithParam<std::tuple<PrologCase, PlaceCase, bool>> {};
 
-/// Only the changed part is read, and all other elements stay, wherever the edit is. The editor
-/// does not allow to read the whole file while the user types.
+/// Only the changed part is read, and all other elements stay, wherever the edit is. While the user
+/// types, the editor lets everything that needs more wait for a pause.
 TEST_P(EditKeepsDocumentTest, AndReadsOnlyTheChangedPart) {
-  const auto& [prolog, place, allowFullDocumentReparse] = GetParam();
+  const auto& [prolog, place, whileTyping] = GetParam();
   SourceView view = OpenView(LargeSource(prolog.prolog));
   const SVGElement root = view.document().svgElement();
   const SVGElement many = view.document().querySelector("#many").value();
@@ -88,7 +88,7 @@ TEST_P(EditKeepsDocumentTest, AndReadsOnlyTheChangedPart) {
   const std::uint64_t revision = view.document().handle()->revision();
   view.resetBytesReadForTesting();
 
-  EXPECT_THAT(ApplyToPane(view, place.edit, allowFullDocumentReparse), IsAccepted());
+  EXPECT_THAT(ApplyToPane(view, place.edit, whileTyping), IsAccepted());
 
   EXPECT_THAT(view.bytesReadForTesting(), Le(2000u));
   EXPECT_THAT(view.document().svgElement(), IsElement(root));
@@ -99,7 +99,7 @@ TEST_P(EditKeepsDocumentTest, AndReadsOnlyTheChangedPart) {
 
 std::string PlaceName(const testing::TestParamInfo<std::tuple<PrologCase, PlaceCase, bool>>& info) {
   return std::get<0>(info.param).name + "_" + std::get<1>(info.param).name +
-         (std::get<2>(info.param) ? "_FullReadAllowed" : "_FullReadNotAllowed");
+         (std::get<2>(info.param) ? "_WhileTyping" : "_AtOnce");
 }
 
 INSTANTIATE_TEST_SUITE_P(
@@ -172,10 +172,15 @@ private:
 
 constexpr std::string_view kDoctype = "<!DOCTYPE svg [<!ENTITY e \"f\">]>";
 
-/// A new value of an entity can change every part of the file, so the whole file is read.
-const TextEdit& EditOfAnEntity() {
-  static const TextEdit kEdit = {"\"f\"", "\"g\""};
-  return kEdit;
+/// Change the value of an entity. It can change every part of the file, so the whole file is read,
+/// but the document stays the same.
+void EditTheEntity(SourceView& view) {
+  const DocumentState* const state = view.document().handle().get();
+  const SVGElement root = view.document().svgElement();
+  EXPECT_THAT(ApplyToPane(view, {"\"f\"", "\"g\""}), IsAccepted());
+  EXPECT_THAT(view.document().handle().get(), Eq(state));
+  EXPECT_THAT(view.document().svgElement(), IsElement(root));
+  EXPECT_THAT(DifferencesInNodes(view), IsEmpty());
 }
 
 TEST(DocumentSettings, KeepTheProcessingModeWhenTheWholeFileIsRead) {
@@ -186,7 +191,7 @@ TEST(DocumentSettings, KeepTheProcessingModeWhenTheWholeFileIsRead) {
   EXPECT_THAT(
       view.document().registry().ctx().get<components::ResourceManagerContext>().processingMode(),
       Eq(ProcessingMode::SecureStatic));
-  EXPECT_THAT(ApplyToPane(view, EditOfAnEntity()), IsAccepted());
+  EditTheEntity(view);
   EXPECT_THAT(
       view.document().registry().ctx().get<components::ResourceManagerContext>().processingMode(),
       Eq(ProcessingMode::SecureStatic));
@@ -201,7 +206,7 @@ TEST(DocumentSettings, KeepTheResourceLoaderWhenTheWholeFileIsRead) {
                std::move(settings));
   (void)view.document().preflightFontResourcesForElement(view.document().svgElement());
   EXPECT_THAT(*requests, Contains("a.css"));
-  EXPECT_THAT(ApplyToPane(view, EditOfAnEntity()), IsAccepted());
+  EditTheEntity(view);
   requests->clear();
   (void)view.document().preflightFontResourcesForElement(view.document().svgElement());
   EXPECT_THAT(*requests, Contains("a.css"));
@@ -215,7 +220,7 @@ TEST(DocumentSettings, KeepTheUserAgentStylesheetWhenTheWholeFileIsRead) {
       OpenView(std::string(kDoctype) + InSvg("<rect id=\"r\"/>"), {}, std::move(settings));
   EXPECT_THAT(view.document().querySelector("#r")->getComputedStyle().opacity.get(),
               Optional(0.25));
-  EXPECT_THAT(ApplyToPane(view, EditOfAnEntity()), IsAccepted());
+  EditTheEntity(view);
   EXPECT_THAT(view.document().querySelector("#r")->getComputedStyle().opacity.get(),
               Optional(0.25));
 }
@@ -228,7 +233,7 @@ TEST(DocumentSettings, KeepTheResourceBudgetWhenTheWholeFileIsRead) {
   EXPECT_THAT(
       view.document().registry().ctx().get<components::DocumentResourceFamilyContext>().budget,
       Eq(budget));
-  EXPECT_THAT(ApplyToPane(view, EditOfAnEntity()), IsAccepted());
+  EditTheEntity(view);
   EXPECT_THAT(
       view.document().registry().ctx().get<components::DocumentResourceFamilyContext>().budget,
       Eq(budget));

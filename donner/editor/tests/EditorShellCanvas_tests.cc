@@ -1759,65 +1759,6 @@ ellipse {fill:green;}
   EXPECT_FALSE(source.canUndo());
 }
 
-namespace {
-
-ImVec2 RenderStructuredCssInspectorFrame(gui::EditorWindow& window, EditorShell& shell,
-                                         ImVec2 mouse, bool pressed) {
-  ImGuiIO& io = ImGui::GetIO();
-  io.AddMousePosEvent(mouse.x, mouse.y);
-  io.AddMouseButtonEvent(0, pressed);
-  window.beginFrame();
-  ImGui::SetNextWindowPos({20.0f, 20.0f}, ImGuiCond_Always);
-  ImGui::SetNextWindowSize({220.0f, 100.0f}, ImGuiCond_Always);
-  ImGui::Begin("Structured CSS inspector fixture", nullptr,
-               ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings);
-  EditorShellTestAccess::RenderStructuredCssInspector(shell);
-  const ImVec2 min = ImGui::GetItemRectMin();
-  const ImVec2 max = ImGui::GetItemRectMax();
-  ImGui::End();
-  window.endFrame();
-  return {(min.x + max.x) * 0.5f, (min.y + max.y) * 0.5f};
-}
-
-std::optional<ImVec2> FindInspectorMenuItem(gui::EditorWindow& window, EditorShell& shell,
-                                            const char* label) {
-  const ImGuiContext& context = *ImGui::GetCurrentContext();
-  if (context.OpenPopupStack.empty() || context.OpenPopupStack.back().Window == nullptr) {
-    ADD_FAILURE() << "The CSS source button did not open an Inspector popup";
-    return std::nullopt;
-  }
-  ImGuiWindow* popup = context.OpenPopupStack.back().Window;
-  const ImGuiID item = ImHashStr("", 0, popup->GetID(label));
-  const auto rect = popup->InnerRect;
-  const float x = rect.Min.x + rect.GetWidth() / 3.0f;
-  for (float y = rect.Min.y + 1.0f; y < rect.Max.y; y += 2.0f) {
-    const ImVec2 pointer{x, y};
-    std::ignore = RenderStructuredCssInspectorFrame(window, shell, pointer, false);
-    if (context.HoveredId == item) {
-      return pointer;
-    }
-  }
-  ADD_FAILURE() << "Inspector menu item was not hoverable: " << label << " in " << rect.GetWidth()
-                << " x " << rect.GetHeight() << " popup";
-  return std::nullopt;
-}
-
-void ClickStructuredCssInspectorItem(gui::EditorWindow& window, EditorShell& shell,
-                                     const char* item) {
-  const ImVec2 button = RenderStructuredCssInspectorFrame(window, shell, {5.0f, 5.0f}, false);
-  std::ignore = RenderStructuredCssInspectorFrame(window, shell, button, false);
-  std::ignore = RenderStructuredCssInspectorFrame(window, shell, button, true);
-  for (int i = 0; i < 4; ++i) {
-    std::ignore = RenderStructuredCssInspectorFrame(window, shell, button, false);
-  }
-  const auto position = FindInspectorMenuItem(window, shell, item);
-  ASSERT_THAT(position, testing::Optional(testing::_)) << item;
-  std::ignore = RenderStructuredCssInspectorFrame(window, shell, *position, true);
-  std::ignore = RenderStructuredCssInspectorFrame(window, shell, *position, false);
-}
-
-}  // namespace
-
 TEST(EditorShellTest, StructuredCssInspectorClickMovesEncodedRuleAndUndoRestoresPaint) {
   constexpr std::string_view authored =
       R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="30" height="30">

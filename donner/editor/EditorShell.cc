@@ -3644,8 +3644,7 @@ void EditorShell::syncSelectionFromSourceCursorIfNeeded() {
     return;
   }
 
-  const std::string documentSource(app_.document().sourceText());
-  if (textEditor_.getText() != documentSource) {
+  if (!sourcePaneShowsDocument()) {
     return;
   }
 
@@ -3660,8 +3659,8 @@ void EditorShell::syncSelectionFromSourceCursorIfNeeded() {
     return;
   }
 
-  std::optional<svg::SVGElement> element =
-      FindElementAtSourceCursor(app_.document().document(), textEditor_);
+  std::optional<svg::SVGElement> element = elementAtPaneOffset(
+      textEditor_.getByteOffsetAtCoordinates(textEditor_.getCursorPosition()));
   if (!element.has_value()) {
     return;
   }

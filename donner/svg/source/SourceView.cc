@@ -17,13 +17,15 @@
 #include "donner/base/xml/components/TreeComponent.h"
 #include "donner/base/xml/components/TreeMutationContext.h"
 #include "donner/base/xml/components/XMLDocumentContext.h"
+#include "donner/base/xml/components/XMLValueComponent.h"
+#include "donner/base/xml/internal/XMLWriterEntity.h"
 #include "donner/svg/InsertedSvgNames.h"
 #include "donner/svg/SVGElement.h"
 #include "donner/svg/SVGStyleElement.h"
 #include "donner/svg/SVGWriter.h"
 #include "donner/svg/components/ElementTypeComponent.h"
+#include "donner/svg/components/SVGDocumentContext.h"
 #include "donner/svg/components/StylesheetComponent.h"
-#include "donner/svg/components/resources/ResourceManagerContext.h"
 #include "donner/svg/source/SourceViewInternal.h"
 
 namespace donner::svg::source {
@@ -57,6 +59,7 @@ struct LengthAssigner {
   std::vector<std::size_t> startOffsets;
   Entity cursorParent = entt::null;
   Entity cursorNext = entt::null;
+  Entity emptyReference = entt::null;
   bool inOpeningTag = false;
   bool checkOpeningTagName = false;
   bool inClosingTag = false;
@@ -90,6 +93,9 @@ struct LengthAssigner {
   }
 
   bool isDataNode(Entity entity) const {
+    if (entity == entt::null) {
+      return false;
+    }
     const auto node = xml::XMLNode::TryCast(EntityHandle(registry, entity));
     return node.has_value() && node->type() == xml::XMLNode::Type::Data;
   }
@@ -102,11 +108,16 @@ struct LengthAssigner {
       return len->fromEntityExpansion;
     }
     const auto node = xml::XMLNode::TryCast(EntityHandle(registry, entity));
-    if (!node.has_value() || node->type() == xml::XMLNode::Type::Data) {
-      return false;
-    }
-    const std::optional<FileOffset> startOffset = node->sourceStartOffset();
-    return !startOffset.has_value() || !startOffset->offset.has_value();
+    return node.has_value() && StartsInsideEntity(*node);
+  }
+
+  /// The next node if it is in the innermost open element. Behind the last child of that element,
+  /// the cursor is already at a node of an outer element.
+  Entity nextInOpenElement() const {
+    return cursorNext != entt::null &&
+                   registry.get<TreeComponent>(cursorNext).parent() == stack.back()
+               ? cursorNext
+               : Entity(entt::null);
   }
 
   void zeroLengthsRecursive(Entity root, bool fromEntityExpansion = false) {
@@ -123,22 +134,57 @@ struct LengthAssigner {
     }
   }
 
-  void assignEntityExpandedRunBytes(std::size_t runBytes) {
-    if (cursorNext == entt::null) {
+  /// Give the nodes from references at the cursor no bytes, and go behind them.
+  void passEntityExpandedNodes() {
+    while (cursorNext != entt::null && isEntityExpandedNode(cursorNext)) {
+      hasEntityExpandedElements = true;
+      zeroLengthsRecursive(cursorNext, /*fromEntityExpansion=*/true);
+      cursorNext = nextXmlSibling(cursorNext);
+    }
+  }
+
+  /// Give \p runBytes, the bytes of references, to the nodes from them. If \p textFollows, text of
+  /// the source continues the last node, which then belongs to that text.
+  void assignEntityExpandedRunBytes(std::size_t runBytes, bool textFollows) {
+    const Entity first = cursorNext;
+    if (first == entt::null) {
       return;
     }
-    bool first = true;
-    while (cursorNext != entt::null && isEntityExpandedNode(cursorNext)) {
-      const Entity cur = cursorNext;
-      zeroLengthsRecursive(cur, /*fromEntityExpansion=*/true);
-      if (first) {
-        registry.emplace_or_replace<SourceNodeLengths>(
-            cur, SourceNodeLengths{.totalBytes = runBytes, .fromEntityExpansion = true});
-        first = false;
-      }
-      cursorNext = nextXmlSibling(cur);
+    Entity last = first;
+    for (Entity cur = nextXmlSibling(first); isEntityExpandedNode(cur); cur = nextXmlSibling(cur)) {
+      last = cur;
+    }
+    passEntityExpandedNodes();
+    registry.emplace_or_replace<SourceNodeLengths>(
+        first, SourceNodeLengths{.totalBytes = runBytes, .fromEntityExpansion = true});
+    if (textFollows && last != first && isDataNode(last)) {
+      cursorNext = last;
     }
     popToNextSibling();
+  }
+
+  /// Give \p bytes, those of a reference to an empty entity, to a text without characters, because
+  /// the parser makes no node for it. References next to each other share one.
+  void addEmptyReference(std::size_t bytes) {
+    const Entity parent = stack.back();
+    const Entity next = nextInOpenElement();
+    const Entity previous = next != entt::null ? registry.get<TreeComponent>(next).previousSibling()
+                                               : registry.get<TreeComponent>(parent).lastChild();
+    if (previous == entt::null || previous != emptyReference) {
+      emptyReference = registry.create();
+      registry.emplace<TreeComponent>(emptyReference, xml::XMLQualifiedNameRef(""));
+      registry.emplace<xml::components::XMLNodeTypeComponent>(emptyReference,
+                                                              xml::XMLNode::Type::Data);
+      registry.emplace<xml::components::XMLValueComponent>(emptyReference);
+      registry.emplace<SourceNodeLengths>(emptyReference);
+      InvalidateChildByteBlocks(registry, parent);
+      components::ScopedSuppressProjectedContentRefresh suppressRefresh(registry);
+      const EntityHandle place = next != entt::null ? EntityHandle(registry, next) : EntityHandle();
+      const EntityHandle target(registry, parent);
+      const EntityHandle node(registry, emptyReference);
+      registry.ctx().get<TreeMutationContext>().insertBefore(target, node, place);
+    }
+    registry.get<SourceNodeLengths>(emptyReference).totalBytes += bytes;
   }
 
   void assignDataRunBytes(std::size_t runBytes) {
@@ -166,6 +212,8 @@ struct LengthAssigner {
     registry.emplace_or_replace<SourceNodeLengths>(dataRun.back(),
                                                    SourceNodeLengths{.totalBytes = remaining});
     cursorNext = nextXmlSibling(dataRun.back());
+    // INVARIANT: References next to text belong to the text, so the nodes from them have no bytes.
+    passEntityExpandedNodes();
     popToNextSibling();
   }
 
@@ -181,12 +229,14 @@ struct LengthAssigner {
     }
   }
 
-  void flushDataNode() {
+  /// Give the bytes read since the last markup to their nodes. \p textFollows says whether the next
+  /// token is text.
+  void flushDataNode(bool textFollows = false) {
     if (inEntityExpandedRun) {
       inEntityExpandedRun = false;
       const std::size_t runBytes = pendingDataBytes;
       pendingDataBytes = 0;
-      assignEntityExpandedRunBytes(runBytes);
+      assignEntityExpandedRunBytes(runBytes, textFollows);
       return;
     }
     if (!inDataNode) {
@@ -312,34 +362,41 @@ struct LengthAssigner {
   }
 
   bool tryAccumulateEntityOrData(XMLTokenType type, std::size_t start, std::size_t end) {
-    if (type == XMLTokenType::EntityRef &&
-        (inEntityExpandedRun || isEntityExpandedNode(cursorNext))) {
+    if (type == XMLTokenType::EntityRef && !inDataNode &&
+        (inEntityExpandedRun || isEntityExpandedNode(nextInOpenElement()))) {
       inEntityExpandedRun = true;
       hasEntityExpandedElements = true;
       pendingDataBytes += (end - start);
       return true;
     }
     if (inEntityExpandedRun) {
-      flushDataNode();
+      flushDataNode(/*textFollows=*/type == XMLTokenType::TextContent);
     }
     return false;
   }
 
+  void onTextToken(XMLTokenType type, std::size_t bytes) {
+    if (isDataNode(nextInOpenElement())) {
+      inDataNode = true;
+      pendingDataBytes += bytes;
+    } else if (type == XMLTokenType::EntityRef && allowEntityExpanded) {
+      addEmptyReference(bytes);
+    }
+  }
+
   void onContentToken(XMLTokenType type, std::size_t start, std::size_t end) {
-    if (stack.empty() || cursorNext == entt::null) {
+    if (stack.empty() || tryAccumulateEntityOrData(type, start, end)) {
       return;
     }
-    if (tryAccumulateEntityOrData(type, start, end) || cursorNext == entt::null) {
+    if (type == XMLTokenType::TextContent || type == XMLTokenType::EntityRef) {
+      onTextToken(type, end - start);
+      return;
+    }
+    if (cursorNext == entt::null) {
       return;
     }
     const auto node = xml::XMLNode::TryCast(EntityHandle(registry, cursorNext));
     if (!node.has_value() || node->type() == xml::XMLNode::Type::Element) {
-      return;
-    }
-    if (node->type() == xml::XMLNode::Type::Data &&
-        (type == XMLTokenType::TextContent || type == XMLTokenType::EntityRef)) {
-      inDataNode = true;
-      pendingDataBytes += (end - start);
       return;
     }
     flushDataNode();
@@ -366,14 +423,59 @@ struct LengthAssigner {
   }
 };
 
+/// Start and end of a part of a text.
+using ByteRange = std::pair<std::size_t, std::size_t>;
+
+/// The first document type declaration that the parser found, if it is in a text of \p size bytes.
+std::optional<ByteRange> ParsedDoctypeRange(const Registry& registry, std::size_t size) {
+  const auto* context = registry.ctx().find<xml::components::XMLDocumentContext>();
+  if (context == nullptr || context->doctypeRanges.empty()) {
+    return std::nullopt;
+  }
+  const SourceRange& range = context->doctypeRanges.front();
+  if (!range.start.offset.has_value() || !range.end.offset.has_value() ||
+      *range.start.offset > *range.end.offset || *range.end.offset > size) {
+    return std::nullopt;
+  }
+  return ByteRange(*range.start.offset, *range.end.offset);
+}
+
+/// Call \p sink for each token of \p source between \p start and \p end.
+template <typename Sink>
+void TokenizePart(std::string_view source, std::size_t start, std::size_t end, const Sink& sink) {
+  xml::detail::XMLTokenizerImpl tokenizer(source.substr(start, end - start));
+  tokenizer.run([&](const XMLToken& token) {
+    const SourceRange& range = token.range;
+    if (range.start.offset.has_value() && range.end.offset.has_value()) {
+      sink(XMLToken{token.type, SourceRange{FileOffset::Offset(start + *range.start.offset),
+                                            FileOffset::Offset(start + *range.end.offset)}});
+    }
+  });
+}
+
+/// Call \p sink for each token of \p source, which has a document type declaration at \p doctype.
+template <typename Sink>
+void TokenizeDocument(std::string_view source, const std::optional<ByteRange>& doctype,
+                      const Sink& sink) {
+  if (!doctype.has_value()) {
+    TokenizePart(source, 0, source.size(), sink);
+    return;
+  }
+  // INVARIANT: Do not let the tokenizer look for the end of the declaration. It counts the brackets
+  // in the values of entities, and the parser does not.
+  TokenizePart(source, 0, doctype->first, sink);
+  sink(XMLToken{XMLTokenType::Doctype, SourceRange{FileOffset::Offset(doctype->first),
+                                                   FileOffset::Offset(doctype->second)}});
+  TokenizePart(source, doctype->second, source.size(), sink);
+}
+
 bool AssignLengthsFromTokens(Registry& registry, Entity rootEntity, std::string_view source,
                              std::size_t& outPrologBytes, std::size_t& outEpilogBytes,
-                             bool allowEntityExpanded = false,
-                             bool* outHasEntityExpanded = nullptr) {
+                             bool allowEntityExpanded, bool* outHasEntityExpanded,
+                             const std::optional<ByteRange>& doctype) {
   LengthAssigner assigner{registry, rootEntity, source};
   assigner.allowEntityExpanded = allowEntityExpanded;
-  xml::detail::XMLTokenizerImpl tokenizer(source);
-  tokenizer.run([&](const XMLToken& token) { assigner.onToken(token); });
+  TokenizeDocument(source, doctype, [&](const XMLToken& token) { assigner.onToken(token); });
   if (!assigner.ok || !assigner.rootStart.has_value() || !assigner.rootEnd.has_value() ||
       !assigner.stack.empty()) {
     return false;
@@ -505,21 +607,15 @@ bool ContainsEntityReference(std::string_view fragment) {
   return found;
 }
 
+bool StartsInsideEntity(const xml::XMLNode& node) {
+  const std::optional<FileOffset> start = node.sourceStartOffset();
+  return start.has_value() ? !start->offset.has_value() : node.type() != xml::XMLNode::Type::Data;
+}
+
 std::string ExtractParsedDoctypeDeclarations(const Registry& reg, std::string_view source) {
-  const auto* xmlCtx = reg.ctx().find<xml::components::XMLDocumentContext>();
-  if (xmlCtx == nullptr || xmlCtx->doctypeRanges.empty()) {
-    return {};
-  }
-  const SourceRange& range = xmlCtx->doctypeRanges.front();
-  if (!range.start.offset.has_value() || !range.end.offset.has_value()) {
-    return {};
-  }
-  const std::size_t start = *range.start.offset;
-  const std::size_t end = *range.end.offset;
-  if (start <= end && end <= source.size()) {
-    return std::string(source.substr(start, end - start));
-  }
-  return {};
+  const std::optional<ByteRange> range = ParsedDoctypeRange(reg, source.size());
+  return range.has_value() ? std::string(source.substr(range->first, range->second - range->first))
+                           : std::string();
 }
 
 std::string ExtractDoctypeDeclaration(std::string_view prolog) {
@@ -543,24 +639,6 @@ bool MightMentionDoctype(std::string_view fragment) {
   return fragment.find("DOCTYPE") != std::string_view::npos;
 }
 
-namespace {
-
-class ForwardingResourceLoader final : public ResourceLoaderInterface {
-public:
-  explicit ForwardingResourceLoader(std::shared_ptr<ResourceLoaderInterface> target)
-      : target_(std::move(target)) {}
-
-  std::variant<std::vector<uint8_t>, ResourceLoaderError> fetchExternalResource(
-      std::string_view url) override {
-    return target_->fetchExternalResource(url);
-  }
-
-private:
-  std::shared_ptr<ResourceLoaderInterface> target_;
-};
-
-}  // namespace
-
 bool AssignSubtreeLengthsFromSource(Registry& registry, Entity rootEntity, std::string_view source,
                                     bool* outHasEntityExpanded, bool allowEntityExpanded) {
   bool rootWasBlockHead = false;
@@ -571,7 +649,8 @@ bool AssignSubtreeLengthsFromSource(Registry& registry, Entity rootEntity, std::
   std::size_t prolog = 0;
   std::size_t epilog = 0;
   const bool ok = AssignLengthsFromTokens(registry, rootEntity, source, prolog, epilog,
-                                          allowEntityExpanded, outHasEntityExpanded);
+                                          allowEntityExpanded, outHasEntityExpanded,
+                                          /*doctype=*/std::nullopt);
   if (ok && rootWasBlockHead) {
     registry.get<SourceNodeLengths>(rootEntity).isBlockHead = true;
   }
@@ -601,31 +680,16 @@ bool RegistryHasEntityExpandedNodes(const Registry& registry, Entity rootEntity)
 // --- SourceView::Impl ---
 
 SourceViewImpl::SourceViewImpl(SVGDocument doc, std::string text, std::size_t prolog,
-                               std::size_t epilog, const SourceView::Options& opts,
-                               RetainedDocumentSettings docSettings)
+                               std::size_t epilog, const SourceView::Options& opts)
     : document(std::move(doc)),
       sourceText(std::move(text)),
       prologBytes(prolog),
       epilogBytes(epilog),
       options(opts),
-      documentSettings(std::move(docSettings)),
       doctypeDeclaration(ExtractParsedDoctypeDeclarations(document.registry(), sourceText)),
       hasDoctypeOrEntities(!doctypeDeclaration.empty()),
       observer(std::make_unique<Observer>(*this)) {
   attachObserver();
-}
-
-SVGDocument::Settings SourceViewImpl::buildDocumentSettings() const {
-  SVGDocument::Settings settings;
-  settings.processingMode = documentSettings.processingMode;
-  if (documentSettings.resourceLoader != nullptr) {
-    settings.resourceLoader =
-        std::make_unique<ForwardingResourceLoader>(documentSettings.resourceLoader);
-  }
-  settings.resourceFamilyBudget = documentSettings.resourceFamilyBudget;
-  settings.userAgentStylesheet = documentSettings.userAgentStylesheet;
-  settings.svgParseCallback = documentSettings.svgParseCallback;
-  return settings;
 }
 
 SourceViewImpl::~SourceViewImpl() {
@@ -708,7 +772,8 @@ bool SourceViewImpl::initializeLengthsFromSource() {
   hasEntityExpandedElements = false;
   const bool ok =
       AssignLengthsFromTokens(registry(), rootEntity(), sourceText, prologBytes, epilogBytes,
-                              /*allowEntityExpanded=*/true, &hasEntityExpandedElements);
+                              /*allowEntityExpanded=*/true, &hasEntityExpandedElements,
+                              ParsedDoctypeRange(registry(), sourceText.size()));
   lengthsValid = ok && VerifyNodeLengthSums(registry(), rootEntity());
   if (ok) {
     doctypeDeclaration = ExtractParsedDoctypeDeclarations(registry(), sourceText);
@@ -717,14 +782,23 @@ bool SourceViewImpl::initializeLengthsFromSource() {
   return lengthsValid;
 }
 
+bool SourceViewImpl::hasLengthsInsideSource() const {
+  const auto* lengths = registry().try_get<SourceNodeLengths>(rootEntity());
+  if (!lengthsValid || lengths == nullptr || !lengths->tagsFit()) {
+    return false;
+  }
+  const std::size_t size = sourceText.size();
+  return prologBytes <= size && epilogBytes <= size - prologBytes &&
+         lengths->totalBytes <= size - prologBytes - epilogBytes;
+}
+
 std::optional<SourceRange> FindNthTokenRange(std::string_view slice, std::size_t baseOffset,
-                                             XMLTokenType wantedType, std::size_t targetIndex) {
+                                             XMLTokenType wantedType, std::size_t targetIndex,
+                                             const std::optional<ByteRange>& doctype) {
   std::size_t seen = 0;
   std::optional<SourceRange> found;
-  xml::detail::XMLTokenizerImpl tokenizer(slice);
-  tokenizer.run([&](const XMLToken& token) {
-    if (found.has_value() || token.type != wantedType || !token.range.start.offset.has_value() ||
-        !token.range.end.offset.has_value()) {
+  TokenizeDocument(slice, doctype, [&](const XMLToken& token) {
+    if (found.has_value() || token.type != wantedType) {
       return;
     }
     if (seen == targetIndex) {
@@ -795,11 +869,12 @@ std::optional<SourceRange> ComputeOutsideRootNodeRange(const SourceViewImpl& imp
   const std::size_t base = slot->inEpilog ? (impl.sourceText.size() - impl.epilogBytes) : 0;
   const std::size_t len = slot->inEpilog ? impl.epilogBytes : impl.prologBytes;
   return FindNthTokenRange(std::string_view(impl.sourceText).substr(base, len), base, *wantedType,
-                           slot->index);
+                           slot->index,
+                           slot->inEpilog ? std::nullopt : ParsedDoctypeRange(reg, len));
 }
 
 std::optional<SourceRange> SourceViewImpl::nodeRange(Entity entity) const {
-  if (!lengthsValid) {
+  if (!hasLengthsInsideSource()) {
     return std::nullopt;
   }
   if (const auto* lengths = registry().try_get<SourceNodeLengths>(entity);
@@ -813,7 +888,7 @@ std::optional<SourceRange> SourceViewImpl::nodeRange(Entity entity) const {
 }
 
 std::optional<SourceRange> SourceViewImpl::openingTagRange(Entity entity) const {
-  if (!lengthsValid) {
+  if (!hasLengthsInsideSource()) {
     return std::nullopt;
   }
   if (const auto* lengths = registry().try_get<SourceNodeLengths>(entity);
@@ -824,7 +899,7 @@ std::optional<SourceRange> SourceViewImpl::openingTagRange(Entity entity) const 
 }
 
 std::optional<SourceRange> SourceViewImpl::closingTagRange(Entity entity) const {
-  if (!lengthsValid) {
+  if (!hasLengthsInsideSource()) {
     return std::nullopt;
   }
   if (const auto* lengths = registry().try_get<SourceNodeLengths>(entity);
@@ -853,6 +928,9 @@ SourceRange WithoutDelimiters(const SourceRange& range, std::size_t open, std::s
 }  // namespace
 
 std::optional<SourceRange> SourceViewImpl::valueRange(Entity entity) const {
+  if (!hasLengthsInsideSource()) {
+    return std::nullopt;
+  }
   if (const auto* lengths = registry().try_get<SourceNodeLengths>(entity);
       lengths != nullptr && lengths->fromEntityExpansion) {
     return std::nullopt;
@@ -997,24 +1075,13 @@ ParseResult<SourceView> SourceView::Open(std::string_view text, ParseWarningSink
                                  options.parseOptions.maximumTreeDepth);
   parser::SVGParser::Options parseOpts = options.parseOptions;
   parseOpts.maximumInputSize = options.maximumSourceSize;
-  RetainedDocumentSettings retainedSettings;
-  retainedSettings.processingMode = settings.processingMode;
-  if (settings.resourceLoader != nullptr) {
-    retainedSettings.resourceLoader =
-        std::shared_ptr<ResourceLoaderInterface>(std::move(settings.resourceLoader));
-    settings.resourceLoader =
-        std::make_unique<ForwardingResourceLoader>(retainedSettings.resourceLoader);
-  }
-  retainedSettings.resourceFamilyBudget = settings.resourceFamilyBudget;
-  retainedSettings.userAgentStylesheet = settings.userAgentStylesheet;
-  retainedSettings.svgParseCallback = settings.svgParseCallback;
   ParseResult<SVGDocument> parsed = parser::SVGParser::ParseXMLDocument(
       std::move(xmlDoc), warningSink, parseOpts, std::move(settings));
   if (parsed.hasError()) {
     return std::move(parsed.error());
   }
   auto impl = std::make_unique<SourceViewImpl>(std::move(parsed.result()), std::move(ownedSource),
-                                               0, 0, options, std::move(retainedSettings));
+                                               0, 0, options);
   impl->sourceEncoding = encoding;
   if (!impl->initializeLengthsFromSource()) {
     impl->lengthsValid = false;
@@ -1036,13 +1103,8 @@ Expected<SourceView, DomError> SourceView::Attach(SVGDocument document, const Op
     return Unexpected(DomError{DomErrorType::OperationError,
                                RcString("Serialized SVG exceeds maximum configured source size")});
   }
-  RetainedDocumentSettings retainedSettings;
-  if (const auto* resourceCtx =
-          document.handle()->registry().ctx().find<components::ResourceManagerContext>()) {
-    retainedSettings.processingMode = resourceCtx->processingMode();
-  }
-  auto impl = std::make_unique<SourceViewImpl>(std::move(document), std::move(*written), 0, 0,
-                                               options, std::move(retainedSettings));
+  auto impl =
+      std::make_unique<SourceViewImpl>(std::move(document), std::move(*written), 0, 0, options);
   if (!impl->initializeLengthsFromSource()) {
     impl->lengthsValid = false;
   }
@@ -1093,6 +1155,10 @@ bool SourceView::hasCleanSourceProjection() const {
 
 bool SourceView::hasDrafts() const {
   return !impl_->drafts.empty();
+}
+
+bool SourceView::hasDeferredDraftRetry() const {
+  return impl_->hasDeferredDraftRetry && !impl_->drafts.empty();
 }
 
 bool SourceView::hasLimitError() const {
@@ -1219,20 +1285,11 @@ std::optional<SVGElement> SourceView::elementAtPaneOpeningOffset(std::size_t pan
   return elementAtOpeningOffset(docOffset);
 }
 
-bool IsValidXmlAttrNameChar(char ch) {
-  static constexpr std::string_view kForbidden = "<>\"'=/&:";
-  return static_cast<unsigned char>(ch) > 0x20 && kForbidden.find(ch) == std::string_view::npos;
-}
-
-bool IsValidXmlAttrNameSegment(std::string_view seg) {
-  return !seg.empty() && std::ranges::all_of(seg, IsValidXmlAttrNameChar);
-}
-
 std::optional<SourceByteDelta> SourceView::PlanOpeningTagAttributeChange(
     std::string_view openingTagBytes, std::size_t baseOffset, const xml::XMLQualifiedNameRef& name,
     std::optional<std::string_view> newValue) {
-  if (openingTagBytes.empty() || !IsValidXmlAttrNameSegment(name.name) ||
-      (!name.namespacePrefix.empty() && !IsValidXmlAttrNameSegment(name.namespacePrefix))) {
+  if (openingTagBytes.empty() || !xml::internal::IsValidXmlNCName(name.name) ||
+      (!name.namespacePrefix.empty() && !xml::internal::IsValidXmlNCName(name.namespacePrefix))) {
     return std::nullopt;
   }
   const std::optional<LocatedAttribute> existing =
@@ -1410,8 +1467,7 @@ std::ostream& operator<<(std::ostream& os, SourceEditFailureReason reason) {
     case SourceEditFailureReason::OverlapsDraft: return os << "OverlapsDraft";
     case SourceEditFailureReason::IncrementalBudgetExhausted:
       return os << "IncrementalBudgetExhausted";
-    case SourceEditFailureReason::RequiresFullDocumentReparse:
-      return os << "RequiresFullDocumentReparse";
+    case SourceEditFailureReason::NeedsWholeText: return os << "NeedsWholeText";
     case SourceEditFailureReason::SourceSizeLimit: return os << "SourceSizeLimit";
     case SourceEditFailureReason::TreeNodeLimit: return os << "TreeNodeLimit";
     case SourceEditFailureReason::TreeDepthLimit: return os << "TreeDepthLimit";

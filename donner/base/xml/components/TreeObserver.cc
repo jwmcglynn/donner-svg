@@ -7,6 +7,7 @@
 #include <unordered_set>
 #include <utility>
 
+#include "donner/base/xml/XMLNodeTypeComponent.h"
 #include "donner/base/xml/components/AttributesComponent.h"
 #include "donner/base/xml/components/TreeComponent.h"
 #include "donner/base/xml/components/TreeMutationContext.h"
@@ -345,17 +346,32 @@ struct AttachedStatsDelta {
   std::int64_t attributeDelta = 0;
 };
 
+/// The kind of node of \p entity. An entity that is not an XML node is an element without a value,
+/// or text with one. The value alone decides nothing, because the parser also gives elements the
+/// value of their text.
+xml::XMLNodeType NodeTypeOf(const Registry& registry, Entity entity) {
+  if (const auto* type = registry.try_get<xml::components::XMLNodeTypeComponent>(entity)) {
+    return type->type();
+  }
+  return registry.all_of<xml::components::XMLValueComponent>(entity) ? xml::XMLNodeType::Data
+                                                                     : xml::XMLNodeType::Element;
+}
+
 bool IsElementEntity(const Registry& registry, Entity entity) {
-  return !registry.all_of<xml::components::XMLValueComponent>(entity);
+  return NodeTypeOf(registry, entity) == xml::XMLNodeType::Element;
 }
 
 bool IsSignificantText(std::string_view text) {
   return text.find_first_not_of(" \t\r\n") != std::string_view::npos;
 }
 
+/// Whether \p entity counts as a node. As in the parser, only text of white space does not.
 bool IsSignificantTreeEntity(const Registry& registry, Entity entity) {
+  if (NodeTypeOf(registry, entity) != xml::XMLNodeType::Data) {
+    return true;
+  }
   const auto* value = registry.try_get<xml::components::XMLValueComponent>(entity);
-  return value == nullptr || IsSignificantText(value->value);
+  return value != nullptr && IsSignificantText(value->value);
 }
 
 void InitializeAttachedCounts(const Registry& registry,
@@ -390,7 +406,6 @@ int SimulatedElementDepth(const Registry& registry, const SimulatedTreeState& st
     return 0;
   }
   int depth = IsElementEntity(registry, entity) ? 1 : 0;
-  // Every non-root ancestor in the tree is an element, even if it also carries XMLValueComponent.
   for (Entity cur = state.parentOf(entity); cur != entt::null && cur != state.rootEntity;
        cur = state.parentOf(cur)) {
     ++depth;
@@ -510,7 +525,7 @@ Expected<void, DomError> CheckAttributeDeltas(const Registry& registry,
 void AccumulateTextSignificanceDeltas(const Registry& registry, const SimulatedTreeState& state,
                                       AttachedStatsDelta& delta) {
   for (const auto& [entity, newValue] : state.textOverrides) {
-    if (!state.isAttachedAfter(entity)) {
+    if (!state.isAttachedAfter(entity) || NodeTypeOf(registry, entity) != xml::XMLNodeType::Data) {
       continue;
     }
     const bool wasSig = IsSignificantTreeEntity(registry, entity);
@@ -619,8 +634,41 @@ void ApplyContentsToChangeEndpoints(const TreeModelHooks& hooks, const TreeChang
   }
 }
 
+bool IsTextEntity(const Registry& registry, Entity entity) {
+  const xml::XMLNodeType type = NodeTypeOf(registry, entity);
+  return type == xml::XMLNodeType::Data || type == xml::XMLNodeType::CData;
+}
+
+/// Empty the value of the parent of \p node if \p node is the last text in it and is about to
+/// leave. The value is a copy of the text, and a reader would take it for text that is still there.
+///
+/// @param node Node that is about to be removed or moved.
+/// @param newParent Parent that \p node moves to, or null if it is removed.
+void EmptyValueOfParentLeftByText(Registry& registry, Entity node, Entity newParent) {
+  const Entity parent = registry.get<TreeComponent>(node).parent();
+  if (parent == entt::null || parent == newParent || !IsTextEntity(registry, node)) {
+    return;
+  }
+  auto* value = registry.try_get<xml::components::XMLValueComponent>(parent);
+  if (value == nullptr || value->value.empty()) {
+    return;
+  }
+  for (Entity child = registry.get<TreeComponent>(parent).firstChild(); child != entt::null;
+       child = registry.get<TreeComponent>(child).nextSibling()) {
+    if (child != node && IsTextEntity(registry, child)) {
+      return;
+    }
+  }
+  value->value = RcString();
+}
+
 void ApplyNodeStructureChange(Registry& registry, const TreeModelHooks& hooks,
                               const TreeChange& change) {
+  if (change.kind != TreeChangeKind::ReplaceElementKeepingChildren) {
+    EmptyValueOfParentLeftByText(
+        registry, change.child.entity(),
+        change.kind == TreeChangeKind::InsertNode ? change.node.entity() : Entity(entt::null));
+  }
   if (change.kind == TreeChangeKind::InsertNode) {
     if (hooks.onInsert) {
       hooks.onInsert(change.node, change.child, change.reference);
@@ -691,10 +739,14 @@ Entity CurrentSimulatedParent(const Registry& registry,
   return tree != nullptr ? tree->parent() : entt::null;
 }
 
+/// The next sibling of \p entity that has a place in the source. In a tree without source, such as
+/// a removed or new element, it is the next sibling.
 Entity NextObservedSiblingInTree(Registry& registry, const TreeObserver* observer, Entity entity) {
+  const bool hasSource =
+      observer != nullptr && observer->nodeRange(EntityHandle(registry, entity)).has_value();
   for (Entity cur = registry.get<TreeComponent>(entity).nextSibling(); cur != entt::null;
        cur = registry.get<TreeComponent>(cur).nextSibling()) {
-    if (observer == nullptr || observer->nodeRange(EntityHandle(registry, cur)).has_value()) {
+    if (!hasSource || observer->nodeRange(EntityHandle(registry, cur)).has_value()) {
       return cur;
     }
   }

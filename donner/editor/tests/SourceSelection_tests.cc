@@ -57,7 +57,9 @@ TEST(SourceSelectionTest, HighlightsElementRangeResolvedFromSourceStoreOffset) {
 
   TextEditor textEditor;
   textEditor.setText(source);
-  ASSERT_TRUE(HighlightElementSource(textEditor, *target));
+  const std::optional<SourceByteRange> elementRange = ElementSourceByteRange(*target, source);
+  ASSERT_THAT(elementRange, testing::Ne(std::nullopt));
+  ASSERT_TRUE(HighlightSourceByteRange(textEditor, *elementRange));
 
   EXPECT_EQ(textEditor.getSelectedText(), expectedSelectedSource);
   EXPECT_NE(textEditor.getSelectedText().find("<rect"), std::string::npos);
@@ -166,18 +168,13 @@ TEST(SourceSelectionTest, RejectsInvalidRawSourceByteRange) {
   EXPECT_FALSE(HighlightSourceByteRange(textEditor, SourceByteRange{.start = 1, .end = 4}));
 }
 
-TEST(SourceSelectionTest, HighlightElementSourceRejectsStaleEditorText) {
+TEST(SourceSelectionTest, ElementSourceByteRangeRejectsTextWithoutTheElement) {
   EditorApp app;
   ASSERT_TRUE(app.loadFromString(kSvg));
+  const auto target = app.document().document().querySelector("#target");
+  ASSERT_THAT(target, testing::Ne(std::nullopt));
 
-  auto target = app.document().document().querySelector("#target");
-  ASSERT_TRUE(target.has_value());
-
-  TextEditor textEditor;
-  textEditor.setText("<svg/>");
-
-  EXPECT_FALSE(HighlightElementSource(textEditor, *target));
-  EXPECT_TRUE(textEditor.getSelectedText().empty());
+  EXPECT_THAT(ElementSourceByteRange(*target, "<svg/>"), testing::Eq(std::nullopt));
 }
 
 TEST(SourceSelectionTest, ExcludesSelectedElementsFromSourceHoverCandidates) {
@@ -259,12 +256,6 @@ TEST(SourceSelectionTest, CaretAfterRootClosingTagSelectsNothing) {
     const std::string source(app.document().sourceText());
     const std::size_t rootEnd = source.rfind("</svg>") + std::string_view("</svg>").size();
 
-    TextEditor textEditor;
-    textEditor.setText(source);
-    textEditor.setCursorPosition(textEditor.getCoordinatesAtByteOffset(rootEnd));
-
-    EXPECT_THAT(FindElementAtSourceCursor(app.document().document(), textEditor),
-                testing::Eq(std::nullopt));
     EXPECT_THAT(FindElementNearSourceOffset(app.document().document(), source, rootEnd),
                 testing::Eq(std::nullopt));
     EXPECT_THAT(FindElementNearSourceOffset(app.document().document(), source, source.size()),
@@ -361,45 +352,6 @@ TEST(SourceSelectionTest, FindsCurrentElementWhenPreviousSiblingIsNotAncestor) {
   EXPECT_EQ(circle->id(), "second");
 }
 
-TEST(SourceSelectionTest, FindsElementAtTextEditorCursor) {
-  EditorApp app;
-  ASSERT_TRUE(app.loadFromString(kSvg));
-  const std::string source(app.document().sourceText());
-
-  TextEditor textEditor;
-  textEditor.setText(source);
-
-  const std::size_t groupOffset = source.find("<g id=\"layer\"");
-  ASSERT_NE(groupOffset, std::string::npos);
-  textEditor.setCursorPosition(textEditor.getCoordinatesAtByteOffset(groupOffset + 2));
-
-  std::optional<svg::SVGElement> group =
-      FindElementAtSourceCursor(app.document().document(), textEditor);
-  ASSERT_TRUE(group.has_value());
-  EXPECT_EQ(group->id(), "layer");
-}
-
-TEST(SourceSelectionTest, CursorImmediatelyAfterGroupOpeningTagSelectsGroup) {
-  constexpr std::string_view source =
-      R"(<svg xmlns="http://www.w3.org/2000/svg"><g id="layer"><rect id="target"/></g></svg>)";
-
-  EditorApp app;
-  ASSERT_TRUE(app.loadFromString(source));
-  const std::string currentSource(app.document().sourceText());
-
-  TextEditor textEditor;
-  textEditor.setText(currentSource);
-
-  const std::size_t childStart = currentSource.find("<rect");
-  ASSERT_NE(childStart, std::string::npos);
-  textEditor.setCursorPosition(textEditor.getCoordinatesAtByteOffset(childStart));
-
-  std::optional<svg::SVGElement> group =
-      FindElementAtSourceCursor(app.document().document(), textEditor);
-  ASSERT_TRUE(group.has_value());
-  EXPECT_EQ(group->id(), "layer");
-}
-
 TEST(SourceSelectionTest, FindsElementNearSourceOffsetAfterGroupOpeningTag) {
   constexpr std::string_view source =
       R"(<svg xmlns="http://www.w3.org/2000/svg"><g id="layer"><rect id="target"/></g></svg>)";
@@ -417,21 +369,17 @@ TEST(SourceSelectionTest, FindsElementNearSourceOffsetAfterGroupOpeningTag) {
   EXPECT_EQ(group->id(), "layer");
 }
 
-TEST(SourceSelectionTest, CursorImmediatelyAfterGroupClosingTagSelectsGroup) {
+TEST(SourceSelectionTest, FindsElementNearSourceOffsetAfterGroupClosingTag) {
   EditorApp app;
   ASSERT_TRUE(app.loadFromString(kSvg));
   const std::string source(app.document().sourceText());
 
-  TextEditor textEditor;
-  textEditor.setText(source);
+  const std::size_t closingTag = source.find("</g>");
+  ASSERT_NE(closingTag, std::string::npos);
 
-  const std::size_t closingTagEnd = source.find("</g>");
-  ASSERT_NE(closingTagEnd, std::string::npos);
-  textEditor.setCursorPosition(textEditor.getCoordinatesAtByteOffset(closingTagEnd + 4));
-
-  std::optional<svg::SVGElement> group =
-      FindElementAtSourceCursor(app.document().document(), textEditor);
-  ASSERT_TRUE(group.has_value());
+  const std::optional<svg::SVGElement> group = FindElementNearSourceOffset(
+      app.document().document(), source, closingTag + std::string_view("</g>").size());
+  ASSERT_THAT(group, testing::Ne(std::nullopt));
   EXPECT_EQ(group->id(), "layer");
 }
 
@@ -461,7 +409,9 @@ TEST(SourceSelectionTest, HighlightsEachDonnerSplashLetterNode) {
     const std::string expectedSelectedSource =
         source.substr(*range->start.offset, *range->end.offset - *range->start.offset);
 
-    ASSERT_TRUE(HighlightElementSource(textEditor, *child));
+    const std::optional<SourceByteRange> elementRange = ElementSourceByteRange(*child, source);
+    ASSERT_THAT(elementRange, testing::Ne(std::nullopt));
+    ASSERT_TRUE(HighlightSourceByteRange(textEditor, *elementRange));
     const std::string selected = textEditor.getSelectedText();
 
     EXPECT_EQ(selected, expectedSelectedSource);

@@ -70,6 +70,7 @@ struct ValueCase {
 /// Apply the edits of \p param to \p source and compare after each one.
 void CheckValueCase(const std::string& source, const ValueCase& param) {
   SourceView view = OpenView(source);
+  const SVGElement root = view.document().svgElement();
   std::string expected = source;
   for (const TextEdit& edit : param.edits) {
     SCOPED_TRACE(edit.needle + " -> " + edit.replacement);
@@ -78,6 +79,7 @@ void CheckValueCase(const std::string& source, const ValueCase& param) {
     expected = ApplyToText(expected, edit);
     EXPECT_THAT(view.sourceText(), Eq(expected));
     EXPECT_THAT(DifferencesAfterSourceEdits(view, revision), IsEmpty());
+    EXPECT_THAT(view.document().svgElement(), IsElement(root));
   }
   EXPECT_THAT(ValueOf(view, param.id, param.attribute), Optional(Eq(param.expected)));
 }
@@ -133,6 +135,15 @@ class DoctypeEditTest : public testing::TestWithParam<ValueCase> {};
 
 TEST_P(DoctypeEditTest, HasTheValueOfAFreshParse) {
   CheckValueCase(DoctypeSource(), GetParam());
+}
+
+TEST_P(DoctypeEditTest, KeepsTheOtherElement) {
+  SourceView view = OpenView(DoctypeSource());
+  const SVGElement keep = view.document().querySelector("#keep").value();
+  for (const TextEdit& edit : GetParam().edits) {
+    EXPECT_THAT(ApplyToPane(view, edit), IsAccepted());
+  }
+  EXPECT_THAT(view.document().querySelector("#keep"), Optional(IsElement(keep)));
 }
 
 INSTANTIATE_TEST_SUITE_P(
@@ -293,6 +304,57 @@ INSTANTIATE_TEST_SUITE_P(
                     NoDoctypeCase{"InstructionWithApostrophe", "<?p the paint's name ?>", ""},
                     NoDoctypeCase{"InstructionWithQuote", "<?p 5\" wide ?>", ""}),
     CaseName<testing::TestParamInfo<NoDoctypeCase>>);
+
+struct EmptyEntityCase {
+  std::string name;
+  TextEdit edit;
+
+  friend std::ostream& operator<<(std::ostream& os, const EmptyEntityCase& param) {
+    return os << param.name;
+  }
+};
+
+/// A reference to an entity without text has bytes in the source, but no node.
+class EmptyEntityTest : public testing::TestWithParam<EmptyEntityCase> {};
+
+TEST_P(EmptyEntityTest, KeepsTheReferenceInTheSource) {
+  const std::string source =
+      "<!DOCTYPE svg [<!ENTITY n \"\">]>" + InSvg("<g id=\"g\" fill=\"red\">&n;</g>");
+  SourceView view = OpenView(source);
+  EXPECT_THAT(ApplyToPane(view, GetParam().edit), IsAccepted());
+  EXPECT_THAT(view.sourceText(), Eq(ApplyToText(source, GetParam().edit)));
+  EXPECT_THAT(DifferencesAfterSourceEdits(view, 0), IsEmpty());
+}
+
+INSTANTIATE_TEST_SUITE_P(Edits, EmptyEntityTest,
+                         testing::Values(EmptyEntityCase{"AttributeOfTheParent", {"red", "blue"}},
+                                         EmptyEntityCase{"ReferenceRemoved", {"&n;", ""}},
+                                         EmptyEntityCase{"ReferenceReplacedByAnElement",
+                                                         {"&n;", "<b/>"}},
+                                         EmptyEntityCase{"TextBehindTheReference", {"n;", "n;x"}}),
+                         CaseName<testing::TestParamInfo<EmptyEntityCase>>);
+
+/// The same in the root element.
+class EmptyEntityInRootTest : public testing::TestWithParam<EmptyEntityCase> {};
+
+TEST_P(EmptyEntityInRootTest, KeepsTheReferenceInTheSource) {
+  const std::string source =
+      "<!DOCTYPE svg [<!ENTITY n \"\">]><svg fill=\"red\" "
+      "xmlns=\"http://www.w3.org/2000/svg\">&n;</svg>";
+  SourceView view = OpenView(source);
+  const SVGElement root = view.document().svgElement();
+  EXPECT_THAT(ApplyToPane(view, GetParam().edit), IsAccepted());
+  EXPECT_THAT(view.sourceText(), Eq(ApplyToText(source, GetParam().edit)));
+  EXPECT_THAT(view.document().svgElement(), IsElement(root));
+  EXPECT_THAT(DifferencesAfterSourceEdits(view, 0), IsEmpty());
+}
+
+INSTANTIATE_TEST_SUITE_P(Edits, EmptyEntityInRootTest,
+                         testing::Values(EmptyEntityCase{"Attribute", {"red", "blue"}},
+                                         EmptyEntityCase{"RemovedWithTheTagEnd", {"\">&n;", "\">"}},
+                                         EmptyEntityCase{"ReplacedWithTheTagEnd",
+                                                         {"\">&n;", "\"><b/>"}}),
+                         CaseName<testing::TestParamInfo<EmptyEntityCase>>);
 
 /// A document with \p count references to a declared entity.
 std::string SourceWithReferences(std::size_t count) {

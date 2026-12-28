@@ -189,6 +189,33 @@ INSTANTIATE_TEST_SUITE_P(
                     BytesCase{"IntoEmptyIndentedWithTab", "\n\t<g/>\n",
                               [](SVGDocument& document) { InsertRect(document, "g"); },
                               "\n\t<g>\n\t\t<rect/>\n\t</g>\n"},
+                    BytesCase{"IntoEmptyWithWideIndentation", "\n    <a/>\n    <g/>\n",
+                              [](SVGDocument& document) { InsertRect(document, "g"); },
+                              "\n    <a/>\n    <g>\n        <rect/>\n    </g>\n"},
+                    BytesCase{"IntoEmptyAtTheSecondLevel", "\n   <a>\n      <g></g>\n   </a>\n",
+                              [](SVGDocument& document) { InsertRect(document, "g"); },
+                              "\n   <a>\n      <g>\n         <rect/>\n      </g>\n   </a>\n"},
+                    BytesCase{"IntoEmptyNextToTabs", "\n<a>\n\t<b/>\n</a>\n<g/>\n",
+                              [](SVGDocument& document) { InsertRect(document, "g"); },
+                              "\n<a>\n\t<b/>\n</a>\n<g>\n\t<rect/>\n</g>\n"},
+                    BytesCase{"IntoEmptyInFrontOfWideIndentation", "\n<g/>\n<a>\n    <b/>\n</a>\n",
+                              [](SVGDocument& document) { InsertRect(document, "g"); },
+                              "\n<g>\n    <rect/>\n</g>\n<a>\n    <b/>\n</a>\n"},
+                    BytesCase{"BetweenLinesWithCarriageReturns", "\r\n  <a/>\r\n  <g/>\r\n",
+                              [](SVGDocument& document) { InsertRect(document, "svg", "g"); },
+                              "\r\n  <a/>\r\n  <rect/>\r\n  <g/>\r\n"},
+                    BytesCase{"AtTheEndOfLinesWithCarriageReturns", "\r\n  <a/>\r\n",
+                              [](SVGDocument& document) { InsertRect(document, "svg"); },
+                              "\r\n  <a/>\r\n  <rect/>\r\n"},
+                    BytesCase{"IntoEmptyWithCarriageReturns", "\r\n  <a/>\r\n  <g/>\r\n",
+                              [](SVGDocument& document) { InsertRect(document, "g"); },
+                              "\r\n  <a/>\r\n  <g>\r\n    <rect/>\r\n  </g>\r\n"},
+                    BytesCase{"BetweenLinesWithOnlyCarriageReturns", "\r  <a/>\r  <g/>\r",
+                              [](SVGDocument& document) { InsertRect(document, "svg", "g"); },
+                              "\r  <a/>\r  <rect/>\r  <g/>\r"},
+                    BytesCase{"IntoEmptyWithOnlyCarriageReturns", "\r  <a/>\r  <g/>\r",
+                              [](SVGDocument& document) { InsertRect(document, "g"); },
+                              "\r  <a/>\r  <g>\r    <rect/>\r  </g>\r"},
                     BytesCase{"IntoEmptyWithoutIndentation", "\n<g/>\n",
                               [](SVGDocument& document) { InsertRect(document, "g"); },
                               "\n<g>\n  <rect/>\n</g>\n"}),
@@ -458,6 +485,54 @@ INSTANTIATE_TEST_SUITE_P(
                                 }}),
     [](const testing::TestParamInfo<RefusedCase>& info) { return info.param.name; });
 
+struct RootNamespaceCase {
+  std::string name;
+  std::string source;
+  xml::XMLQualifiedNameRef declaration;
+
+  friend std::ostream& operator<<(std::ostream& os, const RootNamespaceCase& param) {
+    return os << param.name;
+  }
+};
+
+/// Without the SVG namespace on the root element, the source cannot be opened again.
+class RootNamespaceTest : public testing::TestWithParam<RootNamespaceCase> {};
+
+TEST_P(RootNamespaceTest, StaysDeclared) {
+  SourceView view = OpenView(GetParam().source);
+  SVGElement root = view.document().svgElement();
+  const ViewState before = StateOf(view);
+
+  EXPECT_THAT(root.setAttribute(GetParam().declaration, "http://example.invalid/other"),
+              IsDomError(DomErrorType::OperationError));
+  EXPECT_THAT(root.setAttribute(GetParam().declaration, ""),
+              IsDomError(DomErrorType::OperationError));
+  root.removeAttribute(GetParam().declaration);
+
+  EXPECT_THAT(StateOf(view), Eq(before));
+  EXPECT_THAT(root.setAttribute(GetParam().declaration, "http://www.w3.org/2000/svg"), Succeeds());
+  EXPECT_THAT(DifferencesFromFreshParse(view, 0), IsEmpty());
+}
+
+TEST_P(RootNamespaceTest, OtherDeclarationsCanChange) {
+  SourceView view = OpenView(GetParam().source);
+  SVGElement root = view.document().svgElement();
+  const xml::XMLQualifiedNameRef other("xmlns", "other");
+  EXPECT_THAT(root.setAttribute(other, "http://example.invalid/other"), Succeeds());
+  EXPECT_THAT(root.setAttribute(other, "http://example.invalid/changed"), Succeeds());
+  EXPECT_THAT(DifferencesFromFreshParse(view, 0), IsEmpty());
+  root.removeAttribute(other);
+  EXPECT_THAT(view.sourceText(), Eq(GetParam().source));
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    Declarations, RootNamespaceTest,
+    testing::Values(RootNamespaceCase{"Default", InSvg("<g/>"), "xmlns"},
+                    RootNamespaceCase{
+                        "Prefix", "<s:svg xmlns:s=\"http://www.w3.org/2000/svg\"><s:g/></s:svg>",
+                        xml::XMLQualifiedNameRef("xmlns", "s")}),
+    [](const testing::TestParamInfo<RootNamespaceCase>& info) { return info.param.name; });
+
 /// A change of the text in front of the root element.
 struct PrologStep {
   std::string name;
@@ -564,6 +639,127 @@ INSTANTIATE_TEST_SUITE_P(
     [](const testing::TestParamInfo<DoctypeParam>& info) {
       return std::get<0>(info.param).name + "_" + std::get<1>(info.param).name;
     });
+
+class ContentBehindARemovedDoctypeTest : public testing::TestWithParam<std::string> {};
+
+/// The parameter is the comment in front of the DOCTYPE when it is removed.
+TEST_P(ContentBehindARemovedDoctypeTest, CanBeEdited) {
+  SourceView view = OpenView("<!--note-->" + std::string(kDoctype) + InSvg("<g/><rect/>"));
+  xml::XMLDocument tree = view.document().xmlDocument();
+  ChildOfType(tree, xml::XMLNode::Type::Comment).setValue(GetParam());
+  ChildOfType(tree, xml::XMLNode::Type::DocType).remove();
+  EXPECT_THAT(view.sourceText(), Eq("<!--" + GetParam() + "-->" + InSvg("<g/><rect/>")));
+
+  EXPECT_THAT(ApplyToPane(view, {"<g/>", "<g id=\"g\"/>"}), IsAccepted());
+  EXPECT_THAT(ApplyToPane(view, {"<svg ", "<svg id=\"s\" "}), IsAccepted());
+  EXPECT_THAT(DifferencesInContent(view), IsEmpty());
+}
+
+INSTANTIATE_TEST_SUITE_P(Comments, ContentBehindARemovedDoctypeTest,
+                         testing::Values("note", "n", "a longer note"),
+                         [](const testing::TestParamInfo<std::string>& info) {
+                           return "Size" + std::to_string(info.param.size());
+                         });
+
+/// The first comment in \p parent with the text \p value.
+xml::XMLNode CommentIn(const xml::XMLNode& parent, std::string_view value) {
+  std::optional<xml::XMLNode> child = parent.firstChild();
+  while (child->type() != xml::XMLNode::Type::Comment || child->value() != RcString(value)) {
+    child = child->nextSibling();
+  }
+  return *child;
+}
+
+struct OutsideMoveCase {
+  std::string name;
+  /// Move a comment in \p tree, whose root element is \p svg.
+  Expected<void, DomError> (*move)(xml::XMLNode tree, xml::XMLNode svg);
+  std::string expected;
+
+  friend std::ostream& operator<<(std::ostream& os, const OutsideMoveCase& param) {
+    return os << param.name;
+  }
+};
+
+/// Moves of comments in front of the root element, in it and behind it.
+class OutsideMoveTest : public testing::TestWithParam<OutsideMoveCase> {};
+
+TEST_P(OutsideMoveTest, MovesTheBytes) {
+  SourceView view = OpenView("<!--a--><!--bb-->" + InSvg("<g/><!--c-->") + "<!--d--><!--ee-->");
+  xml::XMLDocument tree = view.document().xmlDocument();
+  EXPECT_THAT(GetParam().move(tree.root(), ChildOfType(tree, xml::XMLNode::Type::Element)),
+              Succeeds());
+  EXPECT_THAT(view.sourceText(), Eq(GetParam().expected));
+  EXPECT_THAT(DifferencesFromFreshParse(view, 0), IsEmpty());
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    Moves, OutsideMoveTest,
+    testing::Values(
+        OutsideMoveCase{"FrontToTheRootElement",
+                        [](xml::XMLNode tree, xml::XMLNode svg) {
+                          return tree.insertBefore(CommentIn(tree, "a"), svg);
+                        },
+                        "<!--bb--><!--a-->" + InSvg("<g/><!--c-->") + "<!--d--><!--ee-->"},
+        OutsideMoveCase{"FrontToTheStart",
+                        [](xml::XMLNode tree, xml::XMLNode) {
+                          return tree.insertBefore(CommentIn(tree, "bb"), CommentIn(tree, "a"));
+                        },
+                        "<!--bb--><!--a-->" + InSvg("<g/><!--c-->") + "<!--d--><!--ee-->"},
+        OutsideMoveCase{
+            "FrontToTheEnd",
+            [](xml::XMLNode tree, xml::XMLNode) { return tree.appendChild(CommentIn(tree, "a")); },
+            "<!--bb-->" + InSvg("<g/><!--c-->") + "<!--d--><!--ee--><!--a-->"},
+        OutsideMoveCase{"FrontBetweenTheEnds",
+                        [](xml::XMLNode tree, xml::XMLNode) {
+                          return tree.insertBefore(CommentIn(tree, "a"), CommentIn(tree, "ee"));
+                        },
+                        "<!--bb-->" + InSvg("<g/><!--c-->") + "<!--d--><!--a--><!--ee-->"},
+        OutsideMoveCase{"FrontIntoTheRoot",
+                        [](xml::XMLNode tree, xml::XMLNode svg) {
+                          return svg.insertBefore(CommentIn(tree, "a"), CommentIn(svg, "c"));
+                        },
+                        "<!--bb-->" + InSvg("<g/><!--a--><!--c-->") + "<!--d--><!--ee-->"},
+        OutsideMoveCase{"RootToTheFront",
+                        [](xml::XMLNode tree, xml::XMLNode svg) {
+                          return tree.insertBefore(CommentIn(svg, "c"), svg);
+                        },
+                        "<!--a--><!--bb--><!--c-->" + InSvg("<g/>") + "<!--d--><!--ee-->"},
+        OutsideMoveCase{"RootBehindTheRoot",
+                        [](xml::XMLNode tree, xml::XMLNode svg) {
+                          return tree.insertBefore(CommentIn(svg, "c"), CommentIn(tree, "ee"));
+                        },
+                        "<!--a--><!--bb-->" + InSvg("<g/>") + "<!--d--><!--c--><!--ee-->"},
+        OutsideMoveCase{"EndToTheFront",
+                        [](xml::XMLNode tree, xml::XMLNode) {
+                          return tree.insertBefore(CommentIn(tree, "ee"), CommentIn(tree, "a"));
+                        },
+                        "<!--ee--><!--a--><!--bb-->" + InSvg("<g/><!--c-->") + "<!--d-->"},
+        OutsideMoveCase{"LastToTheFirstAtTheEnd",
+                        [](xml::XMLNode tree, xml::XMLNode) {
+                          return tree.insertBefore(CommentIn(tree, "ee"), CommentIn(tree, "d"));
+                        },
+                        "<!--a--><!--bb-->" + InSvg("<g/><!--c-->") + "<!--ee--><!--d-->"},
+        OutsideMoveCase{"EndIntoTheRoot",
+                        [](xml::XMLNode tree, xml::XMLNode svg) {
+                          return svg.appendChild(CommentIn(tree, "d"));
+                        },
+                        "<!--a--><!--bb-->" + InSvg("<g/><!--c--><!--d-->") + "<!--ee-->"}),
+    [](const testing::TestParamInfo<OutsideMoveCase>& info) { return info.param.name; });
+
+/// A comment that was in the root element before is written with its new text.
+TEST(OutsideMove, WritesTheNewText) {
+  SourceView view = OpenView("<!--a-->" + InSvg("<!--c-->"));
+  xml::XMLDocument tree = view.document().xmlDocument();
+  xml::XMLNode root = tree.root();
+  xml::XMLNode svg = ChildOfType(tree, xml::XMLNode::Type::Element);
+  xml::XMLNode comment = CommentIn(svg, "c");
+  EXPECT_THAT(root.appendChild(comment), Succeeds());
+  comment.setValue("new");
+  EXPECT_THAT(svg.appendChild(comment), Succeeds());
+  EXPECT_THAT(view.sourceText(), Eq("<!--a-->" + InSvg("<!--new-->")));
+  EXPECT_THAT(DifferencesFromFreshParse(view, 0), IsEmpty());
+}
 
 }  // namespace
 }  // namespace donner::svg::source
