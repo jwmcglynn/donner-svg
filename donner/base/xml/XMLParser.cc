@@ -2,10 +2,10 @@
 
 #include <algorithm>
 #include <atomic>
-#include <cassert>  // For assert
+#include <cassert>
 #include <cstddef>
 #include <cstdint>
-#include <cstdlib>  // For std::size_t
+#include <cstdlib>
 #include <iterator>
 #include <memory>
 #include <string>
@@ -48,7 +48,7 @@ std::atomic<std::uint64_t> gPublicParseInvocations{0};
 /// The maximum length for a string's entity resolution, to prevent "fork bomb" style attacks like
 /// "Billion Laughs".
 /// @see https://en.wikipedia.org/wiki/Billion_laughs_attack
-static constexpr size_t kMaxEntityResolutionLength = 1024 * 64;  // 64KB
+static constexpr size_t kMaxEntityResolutionLength = 1024 * 64;
 
 // LCOV_EXCL_START: Compile-time only
 template <typename Lambda>
@@ -61,22 +61,19 @@ constexpr std::array<unsigned char, 256> BuildLookupTable(Lambda lambda) {
 }
 // LCOV_EXCL_STOP
 
-/// Finds the '>' that ends <!ENTITY, skipping any '>' inside quoted text.
-/// Returns std::string_view::npos if none found.
+/// Finds the '>' that ends an entity declaration, skipping any '>' inside quoted text.
+/// @param start Offset just after "<!ENTITY".
+/// @return Offset of the '>', or std::string_view::npos if none found.
 static size_t FindEntityDeclEnd(const ChunkedString& text, size_t start) {
-  // We assume text.substr(start) begins after "<!ENTITY".
-  // We'll track whether we are in a single-quote or double-quote section.
   bool inSingleQuote = false;
   bool inDoubleQuote = false;
 
   for (size_t pos = start; pos < text.size(); ++pos) {
     const char c = text[pos];
     if (c == '\0') {
-      // Defensive check for null char
       break;
     }
     if (!inSingleQuote && !inDoubleQuote) {
-      // Not in quotes:
       if (c == '\'') {
         inSingleQuote = true;
       } else if (c == '"') {
@@ -85,12 +82,10 @@ static size_t FindEntityDeclEnd(const ChunkedString& text, size_t start) {
         return pos;
       }
     } else if (inSingleQuote) {
-      // Inside single quotes
       if (c == '\'') {
         inSingleQuote = false;
       }
     } else {
-      // Inside double quotes
       if (c == '"') {
         inDoubleQuote = false;
       }
@@ -377,8 +372,8 @@ ParseResult<std::string> TranscodeUtf16ToUtf8(std::string_view input,
 std::optional<ParseDiagnostic> ValidateXmlSource(std::string_view source) {
   size_t offset = 0;
   while (offset < source.size()) {
-    // The decoder uses an int length internally. A four-byte window avoids narrowing even
-    // when a caller allows inputs larger than INT_MAX, and preserves truncated EOF checks.
+    // INVARIANT: Pass at most four bytes. NextCodepoint() narrows the length to int, so it can
+    // reject valid input above INT_MAX bytes.
     const auto [codepoint, length] = Utf8::NextCodepoint(source.substr(offset, 4));
     const char* error = nullptr;
     if (codepoint == Utf8::kUnicodeReplacementCharacter && length == 1) {
@@ -390,7 +385,6 @@ std::optional<ParseDiagnostic> ValidateXmlSource(std::string_view source) {
       return ParseDiagnostic::Error(error, parser::LineOffsets(source).fileOffset(offset));
     }
 
-    // Nonempty valid input consumes one complete scalar; encoded U+FFFD consumes three bytes.
     offset += static_cast<size_t>(length);
   }
   return std::nullopt;
@@ -400,12 +394,11 @@ std::optional<ParseDiagnostic> ValidateXmlSource(std::string_view source) {
 std::optional<ParseDiagnostic> AppendUnicodeCharToNewString(std::uint64_t codepoint,
                                                             ChunkedString& chunkedString,
                                                             size_t offset) {
-  // Validate the codepoint per XML specs.
+  // SPEC: XML 1.0, section 4.1 (Legal Character): a character reference must match Char.
   if (!IsValidXmlCharacter(codepoint)) {
     return ParseDiagnostic::Error("Invalid numeric character entity", FileOffset::Offset(offset));
   }
 
-  // Allocate a new string, append UTF-8, and record its view.
   std::string str;
   Utf8::Append(static_cast<char32_t>(codepoint), std::back_inserter(str));
   chunkedString.append(RcString(str));
@@ -496,17 +489,8 @@ public:
   }
 
   bool isWhitespace(char ch) const {
-    // Whitespace is defined by multiple specs, but both match.
-    //
-    // - https://www.w3.org/TR/css-transforms-1/#svg-wsp
-    //   Either a U+000A LINE FEED, U+000D CARRIAGE RETURN, U+0009 CHARACTER TABULATION, or U+0020
-    //   SPACE.
-    //
-    // - https://www.w3.org/TR/xml/#NT-S
-    //   S (white space) consists of one or more space (#x20) characters, carriage returns, line
-    //   feeds, or tabs.
-    //   S ::= (#x20 | #x9 | #xD | #xA)+
-
+    // SPEC: CSS Transforms 1, section 7.2 (wsp) and XML 1.0, section 2.3 (S): form feed is not
+    // whitespace.
     return ch == '\t' || ch == ' ' || ch == '\n' || ch == '\r';
   }
 
@@ -519,28 +503,24 @@ public:
    *
    * @param sourceString Cursor into the source text.
    * @param index Character index relative to the cursor.
+   * @return Offset, or \ref FileOffset::EndOfString if the cursor is in text from an entity, whose
+   *   position in the source is not tracked.
    */
   FileOffset currentOffset(ChunkedString& sourceString, int index = 0) const {
     if (sourceString.empty()) {
       return FileOffset::Offset(str_.size());
     }
 
-    // Attempt to grab a single-character substring from the provided sourceString.
-    // This won't perform any new allocation; it's just a slice.
     ChunkedString oneChar = sourceString.substr(index, 1);
 
-    // Convert that substring to a string_view.
     std::string_view oneCharView = oneChar.firstChunk();
     assert(!oneCharView.empty());
 
-    // Check that the pointer is within [str_.data(), str_.data() + str_.size()).
-    // If not, fallback to end of string.
     if (oneCharView.data() >= str_.data() && oneCharView.data() < str_.data() + str_.size()) {
       const size_t offset = static_cast<size_t>(oneCharView.data() - str_.data());
       return FileOffset::Offset(offset);
 
     } else {
-      // Not actually pointing back into our original `str_`.
       return FileOffset::EndOfString();
     }
   }
@@ -676,12 +656,10 @@ public:
 
     assert(!remaining_.empty() && "parse() already called");
 
-    // Detect and skip the BOM, if it exists
     parseBOM();
 
     bool allowXmlDeclaration = true;
 
-    // Parse top-level nodes
     while (true) {
       skipWhitespace(remaining_);
       if (remaining_.empty() || peek(remaining_) == '\0') {
@@ -697,7 +675,8 @@ public:
           return std::move(*err);
         }
       } else {
-        // Try to parse PCData, but only accept if the first result is a node.
+        // INVARIANT: Empty text is not an error. An entity reference can expand to a node, which
+        // the next pass parses.
         auto maybeData = consumePCDataOnce();
         allowXmlDeclaration = false;
         if (maybeData.hasError()) {
@@ -708,7 +687,6 @@ public:
           return createParseError("Expected '<' to start a node", startOffset);
         }
 
-        // Try again to parse a node.
         continue;
       }
     }
@@ -717,8 +695,8 @@ public:
   }
 
   /**
-   * Used by GetAttributeLocation to re-parse just the attributes of a single element
-   * starting at `<element`.
+   * Used by GetAttributeLocation to re-parse just the attributes of a single element starting at
+   * `<element`, or of an XML declaration starting at `<?xml`.
    *
    * Returns `std::nullopt` on any malformed input - historically this function
    * `UTILS_RELEASE_ASSERT`ed that the caller had previously parsed the same element
@@ -729,22 +707,18 @@ public:
    * found" path.
    */
   std::optional<SourceRange> getElementAttributeLocation(const XMLQualifiedNameRef& name) {
-    // We assume the caller has already consumed "<", so do it here.
     if (!tryConsume(remaining_, "<")) {
       return std::nullopt;
     }
-    (void)tryConsume(remaining_, "?");  // XML declarations have attributes too.
+    (void)tryConsume(remaining_, "?");
 
-    // Extract element name
     auto maybeName = consumeQualifiedName();
     if (maybeName.hasError()) {
       return std::nullopt;
     }
 
-    // Skip whitespace between element name and attributes
     skipWhitespace(remaining_);
 
-    // Now parse attributes until we reach `>` or `/>` or we run out
     while (true) {
       ParseResult<std::optional<ParsedAttribute>> maybeAttribute = parseNextAttribute();
       if (maybeAttribute.hasError()) {
@@ -759,9 +733,8 @@ public:
 
       const ParsedAttribute& attribute = maybeAttribute.result().value();
       if (attribute.name == name) {
-        // This range is relative to the element text this instance was constructed with, and the
-        // caller shifts it back into the full document with FileOffset::addParentOffset, which
-        // needs both sides to carry line information to combine them correctly.
+        // INVARIANT: Resolve the line here. Without it, addParentOffset() assumes that the
+        // attribute is on the same line as the start of the element.
         return SourceRange{resolveLineInfo(attribute.fullRange.start),
                            resolveLineInfo(attribute.fullRange.end)};
       }
@@ -853,7 +826,6 @@ private:
    */
   template <std::output_iterator<char> OutputIterator>
   [[nodiscard]] std::optional<ParseDiagnostic> insertUtf8(char32_t ch, OutputIterator it) {
-    // Reject bad codepoints as defined by https://www.w3.org/TR/xml/#NT-Char
     if (UTILS_PREDICT_FALSE(!IsValidXmlCharacter(ch))) {
       return createParseError("Invalid numeric character entity");
     }
@@ -936,7 +908,8 @@ private:
    *
    * @param sourceString The source string.
    * @param pos The byte position to start decoding from.
-   * @return A tuple of (codepoint, byte_length). Returns (replacementChar, 1) on invalid UTF-8.
+   * @return A tuple of (codepoint, byte_length). Returns (replacementChar, 1) on invalid UTF-8,
+   *   which includes overlong encodings.
    */
   static std::tuple<char32_t, int> decodeCodepointAt(const ChunkedString& sourceString,
                                                      size_t pos) {
@@ -946,7 +919,6 @@ private:
       return {Utf8::kUnicodeReplacementCharacter, 1};
     }
 
-    // Validate continuation bytes and decode
     char32_t codepoint = 0;
     switch (seqLen) {
       case 1: codepoint = static_cast<uint8_t>(leadingByte); break;
@@ -957,7 +929,7 @@ private:
         codepoint = ((static_cast<uint8_t>(leadingByte) & 0b00011111) << 6) |
                     (static_cast<uint8_t>(sourceString[pos + 1]) & 0b00111111);
         if (codepoint < 0x80) {
-          return {Utf8::kUnicodeReplacementCharacter, 1};  // Overlong
+          return {Utf8::kUnicodeReplacementCharacter, 1};
         }
         break;
       case 3:
@@ -970,7 +942,7 @@ private:
                     ((static_cast<uint8_t>(sourceString[pos + 1]) & 0b00111111) << 6) |
                     (static_cast<uint8_t>(sourceString[pos + 2]) & 0b00111111);
         if (codepoint < 0x800) {
-          return {Utf8::kUnicodeReplacementCharacter, 1};  // Overlong
+          return {Utf8::kUnicodeReplacementCharacter, 1};
         }
         break;
       case 4:
@@ -984,7 +956,7 @@ private:
                     ((static_cast<uint8_t>(sourceString[pos + 2]) & 0b00111111) << 6) |
                     (static_cast<uint8_t>(sourceString[pos + 3]) & 0b00111111);
         if (codepoint < 0x10000) {
-          return {Utf8::kUnicodeReplacementCharacter, 1};  // Overlong
+          return {Utf8::kUnicodeReplacementCharacter, 1};
         }
         break;
       default: return {Utf8::kUnicodeReplacementCharacter, 1};
@@ -1014,26 +986,20 @@ private:
 
     size_t i = 0;
 
-    // Scoped so the reader is gone before sourceString is modified below.
+    // INVARIANT: End this scope before sourceString changes below, which invalidates `chars`.
     {
       const CharScanner chars(sourceString);
 
-      // Check NameStartChar (first character)
       {
         const char firstByte = chars[0];
         const uint8_t ub = static_cast<uint8_t>(firstByte);
         if (ub < 0x80) {
-          // ASCII fast path
           if (!IsAsciiNameStartCharNoColon(firstByte)) {
             return sourceString.substr(0, 0);
           }
           i = 1;
         } else {
-          // Multi-byte UTF-8
           auto [codepoint, seqLen] = decodeCodepointAt(sourceString, 0);
-          // ':' is handled by the caller, so use IsNameStartChar but skip the ':' case
-          // (IsNameStartChar includes ':', but we exclude it here since it's ASCII and handled
-          // above)
           if (!IsNameStartChar(codepoint)) {
             return sourceString.substr(0, 0);
           }
@@ -1041,18 +1007,15 @@ private:
         }
       }
 
-      // Consume NameChar* (subsequent characters)
       while (i < len) {
         const char byte = chars[i];
         const uint8_t ub = static_cast<uint8_t>(byte);
         if (ub < 0x80) {
-          // ASCII fast path
           if (!IsAsciiNameCharNoColon(byte)) {
             break;
           }
           ++i;
         } else {
-          // Multi-byte UTF-8
           auto [codepoint, seqLen] = decodeCodepointAt(sourceString, i);
           if (!IsNameChar(codepoint)) {
             break;
@@ -1079,11 +1042,10 @@ private:
 
     size_t i = 0;
 
-    // Scoped so the reader is gone before sourceString is modified below.
+    // INVARIANT: End this scope before sourceString changes below, which invalidates `chars`.
     {
       const CharScanner chars(sourceString);
 
-      // Check NameStartChar (first character), including ':'
       {
         const char firstByte = chars[0];
         const uint8_t ub = static_cast<uint8_t>(firstByte);
@@ -1101,7 +1063,6 @@ private:
         }
       }
 
-      // Consume NameChar* (subsequent characters), including ':'
       while (i < len) {
         const char byte = chars[i];
         const uint8_t ub = static_cast<uint8_t>(byte);
@@ -1129,6 +1090,10 @@ private:
    * Attempt to parse a built-in or numeric entity. If we successfully parse one, we append the
    * decoded text (e.g. "<") to `out` and return true. Otherwise, we return false.
    *
+   * An error in text that came from an entity can lack a usable source location, since the parser
+   * does not track where that text is in the source.
+   *
+   * @param entityOffset Offset of the reference in the source, used for errors.
    * @param sourceString The input string to parse.
    * @param out The output string to append the decoded text to.
    * @return true if we successfully parsed a built-in or numeric entity, false otherwise.
@@ -1139,7 +1104,6 @@ private:
     using std::string_view_literals::operator""sv;
     using parser::IntegerParser;
 
-    // Try built-in first
     if (tryConsume(sourceString, "&amp;")) {
       out.append("&"sv);
       return true;
@@ -1155,13 +1119,10 @@ private:
     } else if (tryConsume(sourceString, "&gt;")) {
       out.append(">"sv);
       return true;
-    }
-    // Then numeric entities: '&#' prefix
-    else if (tryConsume(sourceString, "&#")) {
+    } else if (tryConsume(sourceString, "&#")) {
       const bool hex = tryConsume(sourceString, "x");
       const FileOffset digitsOffset = currentOffset(sourceString);
 
-      // Grab all digits
       const RcString digits = consumeMatching<DigitsPredicate>(sourceString).toSingleRcString();
       if (digits.empty()) {
         return ParseDiagnostic::Error("Invalid numeric entity syntax (missing digits)",
@@ -1176,8 +1137,8 @@ private:
           err.range.start = err.range.start.addParentOffset(parentOffset);
           err.range.end = err.range.end.addParentOffset(parentOffset);
         } else {
-          // For recursive entity expansions, source information is lost.
-          // TODO: Find a way to retain this information.
+          // INVARIANT: Clear these offsets. They count from the first digit, so they would point at
+          // unrelated source text.
           err.range.start.offset = std::nullopt;
           err.range.end.offset = std::nullopt;
         }
@@ -1186,13 +1147,11 @@ private:
 
       const size_t codepoint = parseRes.result().number;
 
-      // We must see a trailing ';'
       if (!tryConsume(sourceString, ";")) {
         return ParseDiagnostic::Error("Numeric character entity missing closing ';'",
                                       resolveLineInfo(currentOffset(sourceString)));
       }
 
-      // Validate and append
       if (auto maybeErr =
               AppendUnicodeCharToNewString(codepoint, out, entityOffset.offset.value_or(0))) {
         return maybeErr.value();
@@ -1201,7 +1160,7 @@ private:
       return true;
     }
 
-    return false;  // Not a built-in or numeric entity
+    return false;
   }
 
   struct EntityExpansionState {
@@ -1296,7 +1255,6 @@ private:
       ChunkedString& sourceString, ChunkedString& decodedText, EntityExpansionState& state) {
     const std::optional<size_t> maybeEnd = findCustomEntityEnd(sourceString);
     if (!maybeEnd) {
-      // Not well-formed => treat '&' or '%' literally
       addWarning(entityPrefix == "&" ? "Malformed entity reference starting with '&'"
                                      : "Malformed parameter entity reference starting with '%'",
                  entityOffset);
@@ -1310,7 +1268,6 @@ private:
     const RcString entityNameStr = sourceString.substr(1, entPos - 1).toSingleRcString();
     auto decl = entityCtx_.getEntityDeclaration(type, entityNameStr);
     if (!decl) {
-      // Unknown entity => not supported => literal
       addWarningLazy(
           [&] {
             return "Undeclared entity reference '" + std::string(entityPrefix) +
@@ -1321,7 +1278,8 @@ private:
       return std::nullopt;
     }
     if (decl->second) {
-      // External entity => never fetched => literal
+      // INVARIANT: Never fetch an external entity, or a document can read files and use the
+      // network.
       addWarningLazy(
           [&] {
             return "External entity reference '" + std::string(entityPrefix) +
@@ -1356,7 +1314,6 @@ private:
 
     state.depth = newDepth;
     if (state.exceedsResolutionLimit(entPos + 1, decl->first.size())) {
-      // Detect too long => literal
       addWarningLazy(
           [&] {
             return "Entity expansion size limit exceeded for '" + std::string(entityPrefix) +
@@ -1369,8 +1326,8 @@ private:
 
     const size_t remainingPrependAfterConsume =
         state.totalPrependRemaining - Min(state.totalPrependRemaining, entPos + 1);
-    sourceString.remove_prefix(entPos + 1);  // Remove '&name;' or '%name;'
-    sourceString.prepend(decl->first);       // If e.g. <rect />
+    sourceString.remove_prefix(entPos + 1);
+    sourceString.prepend(decl->first);
     state.previousPrependRemaining = decl->first.size();
     state.totalPrependRemaining = remainingPrependAfterConsume + decl->first.size();
     return std::nullopt;
@@ -1381,9 +1338,7 @@ private:
                                                       ChunkedString& sourceString) {
     using std::string_view_literals::operator""sv;
 
-    // Fast path if translation is disabled.
     if (UTILS_PREDICT_FALSE(options_.disableEntityTranslation)) {
-      // Just read raw text until the first disallowed character
       return consumeMatching<MatchPredicate>(sourceString);
     }
 
@@ -1392,25 +1347,20 @@ private:
     EntityExpansionState state;
 
     while (!sourceString.empty()) {
-      // 1. Read as much raw text as possible until (no '&'/'%' or quote)
       ChunkedString rawChunk = consumeMatching<MatchPredicateNoEntity>(sourceString);
       if (!rawChunk.empty()) {
         decodedText.append(rawChunk);
         state.consumeVerbatim(rawChunk.size());
       }
 
-      // If we're at end-of-input or the predicate no longer matches (either a '<' or quote),
-      // nothing more to decode
       const std::optional<char> nextChar = peek(sourceString);
       if (!nextChar || !MatchPredicate::test(nextChar.value())) {
         break;
       }
 
-      // Otherwise, next char must be the expected entity prefix, '&' or '%'.
       assert(nextChar == kEntityPrefix[0]);
       const FileOffset entityOffset = currentOffset(sourceString);
 
-      // 2. Try built-in or numeric
       const size_t sizeBeforeBuiltIn = sourceString.size();
       const size_t decodedSizeBeforeBuiltIn = decodedText.size();
       auto parseResult = tryParseBuiltInOrNumericEntity(entityOffset, sourceString, decodedText);
@@ -1419,14 +1369,13 @@ private:
       }
 
       if (parseResult.result()) {
-        // Predefined and numeric character references cannot amplify input (XML 1.0 section 4.4)
-        // and do not count toward maxEntitySubstitutions_.
+        // INVARIANT: Do not count predefined and numeric references toward maxEntitySubstitutions_.
+        // They cannot amplify the input, and ordinary files can have thousands of them (#2681).
         state.consumeTransformed(sizeBeforeBuiltIn - sourceString.size(),
                                  decodedText.size() - decodedSizeBeforeBuiltIn);
         continue;
       }
 
-      // 3. If it's not built-in or numeric => custom entity => expand
       if (auto maybeErr = expandCustomEntityAtCursor(type, kEntityPrefix, entityOffset,
                                                      sourceString, decodedText, state)) {
         return std::move(maybeErr.value());
@@ -1465,11 +1414,11 @@ private:
     return sourceString[0];
   };
 
-  // Parse UTF-8 BOM only for native UTF-8 inputs; UTF-16 BOMs are already consumed during
-  // transcoding so a second U+FEFF is not silently swallowed.
+  // INVARIANT: Skip a BOM only in UTF-8 input. Transcoding already removed the one from UTF-16, so
+  // a U+FEFF that is still here is content and must not be dropped silently.
   void parseBOM() {
     if (detectedEncoding_ == DetectedInputEncoding::Utf8) {
-      (void)tryConsume(remaining_, "\xEF\xBB\xBF");  // Skip utf-8 bom
+      (void)tryConsume(remaining_, "\xEF\xBB\xBF");
     }
   }
 
@@ -1500,14 +1449,11 @@ private:
     if (auto maybeError = countTreeNode(startOffset)) {
       return std::move(maybeError.value());
     }
-    // Create declaration
     XMLNode declaration = XMLNode::CreateXMLDeclarationNode(document_);
     declaration.setSourceStartOffset(startOffset);
 
-    // Skip whitespace before attributes or ?>
     skipWhitespace(remaining_);
 
-    // Parse declaration attributes
     if (auto maybeError = parseNodeAttributes(declaration)) {
       return std::move(maybeError.value());
     }
@@ -1520,7 +1466,6 @@ private:
           startOffset);
     }
 
-    // Skip ?>
     if (!tryConsume(remaining_, "?>")) {
       return createParseError("XML declaration missing closing '?>'");
     }
@@ -1546,7 +1491,7 @@ private:
     }
   }
 
-  // Parse XML comment (<!--...)
+  /// Parse XML comment (<!--...)
   ParseResult<std::optional<XMLNode>> parseComment(FileOffset startOffset) {
     const FileOffset valueStartOffset = currentOffset(remaining_);
     const auto maybeComment = consumeContentsUntilEndString("-->");
@@ -1557,7 +1502,6 @@ private:
     const RcString commentBody = materializeCommentBody(maybeComment.value());
     warnIfCommentContainsDoubleHyphen(commentBody, startOffset);
 
-    // If Comment nodes are enabled
     if (options_.parseComments) {
       if (auto maybeError = countTreeNode(startOffset)) {
         return std::move(maybeError.value());
@@ -1616,18 +1560,16 @@ private:
   ParseResult<std::optional<XMLNode>> parseDoctype(FileOffset startOffset) {
     const FileOffset valueStartOffset = currentOffset(remaining_);
 
-    // We read until the first '>' at nesting level 0, while also handling the internal subset
-    // `[...]`
     int bracketLevel = 0;
     bool foundEnd = false;
     bool inInternalSubset = false;
 
     size_t i = 0;
-    // Quote state tracked only to decide whether a '[' opens the internal subset for the
-    // document-level flag below. A '[' inside a quoted external identifier, as in
-    // `<!DOCTYPE svg SYSTEM "schema[v2].dtd">`, declares nothing.
+    // INVARIANT: Track quotes, or the '[' in `<!DOCTYPE svg SYSTEM "schema[v2].dtd">` sets
+    // declaredDoctypeInternalSubset.
     char literalQuote = '\0';
-    const CharScanner chars(remaining_);  // remaining_ is only read, never modified, in this loop.
+    // INVARIANT: Do not modify remaining_ in this loop, which would invalidate `chars`.
+    const CharScanner chars(remaining_);
     while (i < remaining_.size()) {
       char c = chars[i];
       if (c == '\0') {
@@ -1637,10 +1579,9 @@ private:
       if (c == '[') {
         bracketLevel++;
         inInternalSubset = true;
-        // Only an unquoted '[' opens the internal subset. Recorded even when `parseDoctype` is
-        // off: the declarations are resolved and expanded either way, so consumers that
-        // reproduce the document from the tree must know. Accumulated with `|=` so a later
-        // quoted bracket cannot clear a subset already seen.
+        // INVARIANT: Record this even when `parseDoctype` is off. Entities are expanded either way,
+        // so code that writes the tree back out needs to know. Use `|=`, so that a later quoted '['
+        // cannot clear a subset that was already seen.
         document_.registry()
             .ctx()
             .get<components::XMLDocumentContext>()
@@ -1648,31 +1589,27 @@ private:
       } else if (c == ']') {
         bracketLevel--;
         if (bracketLevel < 0) {
-          bracketLevel = 0;  // Malformed but we won't crash
+          bracketLevel = 0;
         }
         if (bracketLevel == 0) {
           inInternalSubset = false;
         }
       } else if (c == '>' && bracketLevel == 0) {
-        // Doctype ends here
         foundEnd = true;
         break;
       } else if (options_.parseCustomEntities && inInternalSubset && i + 8 < remaining_.size() &&
                  remaining_.substr(i, 8) == std::string_view("<!ENTITY")) {
-        // Find the matching '>' that is not inside quotes
         const size_t closePos = FindEntityDeclEnd(remaining_, i + 8);
         if (closePos == std::string_view::npos) {
           return createParseError("Unterminated <!ENTITY declaration in DOCTYPE");
         }
 
-        // Grab the entire substring <!...>
         ChunkedString entityDecl = remaining_.substr(i, closePos - i + 1);
 
         if (auto maybeErr = parseEntityDeclInDoctype(entityDecl)) {
           return maybeErr.value();
         }
 
-        // Advance i to the '>' so the outer for-loop can continue
         i = closePos;
       }
 
@@ -1687,9 +1624,8 @@ private:
       }
     }
 
-    // The substring includes everything up to `i`
     ChunkedString doctypeStr = remaining_.substr(0, i);
-    remaining_.remove_prefix(i + 1);  // consume the '>' as well
+    remaining_.remove_prefix(i + 1);
 
     if (options_.parseDoctype) {
       if (auto maybeError = countTreeNode(startOffset)) {
@@ -1710,9 +1646,8 @@ private:
     }
   }
 
-  // Parse PI nodes, e.g. `<?php ... ?>`
+  /// Parse PI nodes, e.g. `<?php ... ?>`
   ParseResult<std::optional<XMLNode>> parseProcessingInstructions(FileOffset startOffset) {
-    // Extract PI target name (PI targets are full Names, which include ':')
     const ChunkedString piName = consumeNameAllowColon(remaining_);
     if (piName.empty()) {
       return createParseError("PI target does not begin with a name, e.g. '<?tag'");
@@ -1722,11 +1657,9 @@ private:
       return createParseError("Reserved PI target 'xml' is not allowed", startOffset);
     }
 
-    // Skip whitespace after the PI name.
     skipWhitespace(remaining_);
     const FileOffset valueStartOffset = currentOffset(remaining_);
 
-    // Consume contents until finding a '?>'
     const auto maybePiValue = consumeContentsUntilEndString("?>");
     if (!maybePiValue) {
       return createParseError("PI node does not end with '?>'");
@@ -1771,7 +1704,6 @@ private:
   std::optional<ParseDiagnostic> parseAndAppendData(XMLNode& node) {
     const FileOffset startOffset = currentOffset(remaining_);
 
-    // Expand all entities in the current text chunk
     auto maybeData = consumePCDataOnce();
     if (maybeData.hasError()) {
       return maybeData.error();
@@ -1795,19 +1727,16 @@ private:
         addWarning("Character data contains ']]>'", startOffset);
       }
 
-      // Create new data node
       XMLNode data = XMLNode::CreateDataNode(document_, dataStrAllocated);
       data.setSourceStartOffset(startOffset);
       data.setSourceEndOffset(endOffset);
       data.setValueLocation(SourceRange{startOffset, endOffset});
       node.appendChild(data);
 
-      // Add data to parent node as well
       node.setValue(dataStrAllocated);
       node.setValueLocation(SourceRange{startOffset, endOffset});
     }
 
-    // Return character that ends data
     return std::nullopt;
   }
 
@@ -1862,12 +1791,10 @@ private:
    * can unify this with a more thorough parser approach.
    */
   std::optional<ParseDiagnostic> parseEntityDeclInDoctype(ChunkedString& decl) {
-    // The string starts with `<!ENTITY` ... ends with '>'
     static constexpr std::string_view kPrefix = "<!ENTITY";
     assert(decl.starts_with(kPrefix) && "Expected '<!ENTITY' in parseEntityDeclInDoctype");
     decl.remove_prefix(kPrefix.size());
 
-    // Skip whitespace
     skipWhitespace(decl);
 
     components::EntityType entityType = components::EntityType::General;
@@ -1876,7 +1803,6 @@ private:
       skipWhitespace(decl);
     }
 
-    // Parse entity name
     ChunkedString entityName = consumeName(decl);
     if (entityName.empty()) {
       return createParseError("Expected entity name");
@@ -1887,7 +1813,6 @@ private:
     bool isExternal = false;
     ChunkedString entityValue;
 
-    // Check if "SYSTEM" or "PUBLIC"
     if (tryConsume(decl, "SYSTEM") || tryConsume(decl, "PUBLIC")) {
       isExternal = true;
       skipWhitespace(decl);
@@ -1895,10 +1820,8 @@ private:
 
     const char quote = decl[0];
     if (quote == '"' || quote == '\'') {
-      // Parse system identifier
       decl.remove_prefix(1);
 
-      // Read until end quote.
       if (quote == '"') {
         entityValue = consumeMatching<QuotedStringPredicate<'"'>>(decl);
       } else {
@@ -1906,10 +1829,10 @@ private:
       }
 
       assert(peek(decl) == quote);
-      decl.remove_prefix(1);  // Remove closing quote
+      decl.remove_prefix(1);
 
-      // PUBLIC declarations have a second quoted string (system literal) after the public ID.
-      // e.g., <!ENTITY e PUBLIC "pubid" "uri">
+      // SPEC: XML 1.0, section 4.2.2 (ExternalID): a system literal follows the public identifier,
+      // as in `<!ENTITY e PUBLIC "pubid" "uri">`.
       if (isExternal) {
         skipWhitespace(decl);
         if (!decl.empty() && (decl[0] == '"' || decl[0] == '\'')) {
@@ -1930,7 +1853,6 @@ private:
       return createParseError("Expected quoted string in entity decl");
     }
 
-    // Resolve parameter entity references
     auto maybePieces = consumeAndExpandEntities<AnyPredicate, NoParameterEntityPredicate>(
         components::EntityType::Parameter, entityValue);
     if (maybePieces.hasError()) {
@@ -1949,7 +1871,6 @@ private:
 
     RcString expandedEntityValue = maybePieces.result().toSingleRcString();
 
-    // Store in the entity declarations
     entityCtx_.addEntityDeclaration(entityType, entityName.toSingleRcString(), expandedEntityValue,
                                     isExternal);
     ++entityDeclarationCount_;
@@ -1964,31 +1885,25 @@ private:
    * because its contents follow.
    */
   ParseResult<std::optional<XMLNode>> parseElement(FileOffset startOffset) {
-    // Enforce the element/significant-node cap and the bounded total allocated node cap.
     if (auto maybeError = countTreeNode(startOffset)) {
       return std::move(maybeError.value());
     }
 
-    // Extract element name
     auto maybeName = consumeQualifiedName();
     if (maybeName.hasError()) {
       return ParseDiagnostic::Error(RcString("Invalid element name: " + maybeName.error().reason),
                                     maybeName.error().range.start);
     }
 
-    // Create element node
     XMLNode element = XMLNode::CreateElementNode(document_, maybeName.result());
     element.setSourceStartOffset(startOffset);
 
-    // Skip whitespace between element name and attributes or >
     skipWhitespace(remaining_);
 
-    // Parse attributes, if any
     if (auto maybeError = parseNodeAttributes(element)) {
       return std::move(maybeError.value());
     }
 
-    // Determine ending type
     if (tryConsume(remaining_, ">")) {
       element.setOpeningTagLocation(SourceRange{startOffset, currentOffset(remaining_)});
       if (std::ssize(openElements_) >= maxNestingDepth_) {
@@ -1997,7 +1912,6 @@ private:
       openElements_.push_back(element);
       return std::optional<XMLNode>(std::nullopt);
     } else if (tryConsume(remaining_, "/>")) {
-      // Self-closing tag
       element.setOpeningTagLocation(SourceRange{startOffset, currentOffset(remaining_)});
     } else {
       return createParseError("Node not closed with '>' or '/>'");
@@ -2082,40 +1996,34 @@ private:
    * contents follow, see \ref parseElement.
    */
   ParseResult<std::optional<XMLNode>> parseNode(FileOffset startOffset, bool allowXmlDeclaration) {
-    // Parse proper node type
     switch (peek(remaining_).value_or('\0')) {
       default: return parseElement(startOffset);
 
       case '?':
-        remaining_.remove_prefix(1);  // Skip '?'
+        remaining_.remove_prefix(1);
         if (startsWithXmlDeclarationTarget(remaining_)) {
           if (!allowXmlDeclaration) {
             return createParseError("XML declaration is only allowed at the start of the document",
                                     startOffset);
           }
-          remaining_.remove_prefix(3);  // Skip 'xml' (any ASCII case)
-          // '<?xml ...?>' - XML declaration
+          remaining_.remove_prefix(3);
           return parseXMLDeclaration(startOffset)
               .template map<std::optional<XMLNode>>(
                   [](auto result) { return std::make_optional(result); });
         } else {
-          // Parse PI
           return parseProcessingInstructions(startOffset);
         }
 
-        UTILS_UNREACHABLE();  // All cases above should return.
+        UTILS_UNREACHABLE();
 
       case '!':
         if (tryConsume(remaining_, "!--")) {
-          // '<!--' - XML comment
           return parseComment(startOffset);
         } else if (tryConsume(remaining_, "![CDATA[")) {
-          // '<![CDATA[' - CDATA
           return parseCData(startOffset).template map<std::optional<XMLNode>>([](auto result) {
             return std::make_optional(result);
           });
         } else if (tryConsume(remaining_, "!DOCTYPE")) {
-          // '<!DOCTYPE' - DOCTYPE
           recordDoctypePlacement(startOffset);
 
           if (!isWhitespace(peek(remaining_).value_or('\0'))) {
@@ -2128,7 +2036,7 @@ private:
           return createParseError("Unrecognized node starting with '<!'");
         }
 
-        UTILS_UNREACHABLE();  // All cases above should return.
+        UTILS_UNREACHABLE();
     }
   }
 
@@ -2139,7 +2047,6 @@ private:
     }
 
     if (tryConsume(remaining_, ":")) {
-      // Namespace prefix found
       const ChunkedString localName = consumeName(remaining_);
       if (localName.empty()) {
         return createParseError("Expected local part of name after ':', found invalid character");
@@ -2159,7 +2066,6 @@ private:
     while (!openElements_.empty()) {
       XMLNode& node = openElements_.back();
 
-      // Skip whitespace between > and node contents
       const size_t sizeBefore = remaining_.size();
       ChunkedString contentsStart = remaining_;
       skipWhitespace(remaining_);
@@ -2171,9 +2077,8 @@ private:
       }
 
       if (nextChar == '<') {
-        // Preserve whitespace-only text between elements. This is significant for SVG text
-        // content and xml:space handling, so it must not be discarded when the next token is a
-        // child element.
+        // SPEC: XML 1.0, section 2.10 (White Space Handling): keep whitespace-only text. SVG text
+        // content and xml:space need it.
         if (hadLeadingWhitespace) {
           remaining_ = contentsStart;
           if (auto maybeError = parseAndAppendData(node)) {
@@ -2182,7 +2087,7 @@ private:
           continue;
         }
 
-        if (tryConsume(remaining_, "</")) {  // Node closing
+        if (tryConsume(remaining_, "</")) {
           const FileOffset closingTagOpenStart = currentOffset(contentsStart);
           const FileOffset closingTagStart = currentOffset(remaining_);
 
@@ -2208,13 +2113,12 @@ private:
         } else {
           FileOffset startOffset = currentOffset(remaining_);
 
-          // Child node
-          remaining_.remove_prefix(1);  // Skip '<'
+          remaining_.remove_prefix(1);
 
           // INVARIANT: Do not use `node` after this call, which can add to `openElements_`.
           auto maybeNode = parseNode(startOffset, /*allowXmlDeclaration=*/false);
           if (maybeNode.hasError()) {
-            return maybeNode.error();  // Propagate error
+            return maybeNode.error();
           }
 
           if (maybeNode.result().has_value()) {
@@ -2222,12 +2126,12 @@ private:
           }
         }
       } else {
-        // Restore to before the whitespace skip so leading whitespace remains part of the text
-        // node.
+        // SPEC: XML 1.0, section 2.10 (White Space Handling): leading whitespace belongs to the
+        // text.
         remaining_ = contentsStart;
 
         if (auto maybeError = parseAndAppendData(node)) {
-          return maybeError;  // Propagate error
+          return maybeError;
         }
       }
     }
@@ -2245,12 +2149,9 @@ private:
     {
       const char nextCh = peek(remaining_).value_or('\0');
       const uint8_t ub = static_cast<uint8_t>(nextCh);
-      // Quick check: is the next character a possible NameStartChar?
-      // For ASCII, check directly. For multi-byte UTF-8 (>= 0x80), the lead byte starts a
-      // multi-byte sequence which could be a valid NameStartChar - let consumeQualifiedName handle
-      // full validation.
+      // INVARIANT: Reject only ASCII here, or attribute names that start with a non-ASCII character
+      // are lost. consumeQualifiedName() checks those.
       if (ub < 0x80 && !IsAsciiNameStartCharNoColon(nextCh)) {
-        // No more attributes to parse.
         return std::optional<ParsedAttribute>(std::nullopt);
       }
     }
@@ -2263,18 +2164,14 @@ private:
 
     const XMLQualifiedNameRef& name = maybeName.result();
 
-    // Skip whitespace after attribute name
     skipWhitespace(remaining_);
 
-    // Skip =
     if (!tryConsume(remaining_, "=")) {
       return createParseError("Attribute name without value, expected '=' followed by a string");
     }
 
-    // Skip whitespace after =
     skipWhitespace(remaining_);
 
-    // Skip quote and remember if it was ' or "
     auto maybeQuote = peek(remaining_);
     if (!maybeQuote || (*maybeQuote != '\'' && *maybeQuote != '"')) {
       return createParseError("Attribute value not enclosed in quotes, expected \" or '");
@@ -2284,7 +2181,6 @@ private:
     remaining_.remove_prefix(1);
     const FileOffset valueStartOffset = currentOffset(remaining_);
 
-    // Extract attribute value and expand char refs in it
     auto maybeValue = quote == '\'' ? consumeAttributeExpandEntities<'\''>()
                                     : consumeAttributeExpandEntities<'"'>();
     if (maybeValue.hasError()) {
@@ -2292,7 +2188,6 @@ private:
     }
     const FileOffset valueEndOffset = currentOffset(remaining_);
 
-    // Make sure that end quote is present
     if (!tryConsume(remaining_, std::string_view(&quote, 1))) {
       if (quote == '\'') {
         return createParseError("Attribute value not closed with \"'\"");
@@ -2319,7 +2214,6 @@ private:
     uint64_t attributeCount = 0;
     bool requireWhitespaceBeforeNext = false;
     bool hadWhitespaceBeforeCurrent = true;
-    // For all attributes
     while (true) {
       const FileOffset beforeAttribute = currentOffset(remaining_);
       ParseResult<std::optional<ParsedAttribute>> maybeAttribute = parseNextAttribute();
@@ -2374,7 +2268,6 @@ private:
       }
     }
 
-    // Skip whitespace after attributes.
     skipWhitespace(remaining_);
 
     return std::nullopt;
@@ -2444,7 +2337,7 @@ public:
       const std::size_t remainingBeforeWs = remaining_.size();
       skipWhitespace(remaining_);
       if (!remaining_.empty() && remaining_.size() == remainingBeforeWs) {
-        // W3C xml-stylesheet requires whitespace between adjacent pseudo-attributes.
+        // SPEC: XML Stylesheet 1.0, section 3 (PseudoAtts): whitespace separates pseudo-attributes.
         return std::nullopt;
       }
     }
@@ -2544,18 +2437,14 @@ std::optional<SourceRange> XMLParser::GetAttributeLocation(
     return std::nullopt;
   }
 
-  // Bounds-check the offset against the source length. Callers may pass an offset
-  // from a prior parse that no longer lines up with the current source (e.g. the
-  // editor's source buffer has been edited since). `string_view::substr` throws
-  // `std::out_of_range` on `pos > size()`, which under `-fno-exceptions` terminates.
-  // Degrade gracefully instead.
+  // INVARIANT: Check the offset, which can come from an older version of the source. substr() past
+  // the end terminates the process under -fno-exceptions.
   const std::size_t offset = elementStartOffset.offset.value();
   if (offset > str.size()) {
     return std::nullopt;
   }
 
   Options reparseOptions;
-  // To avoid unnecessary conversion when we're going to discard the values anyway.
   reparseOptions.disableEntityTranslation = true;
 
   const std::string_view elementToEnd = str.substr(offset);
