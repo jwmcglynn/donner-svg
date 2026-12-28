@@ -7,6 +7,7 @@
 #include <cmath>
 #include <cstdint>
 #include <functional>
+#include <initializer_list>
 #include <limits>
 #include <optional>
 #include <string>
@@ -1821,6 +1822,14 @@ struct ShapedGlyphInfo {
 
 using NominalGlyphLookup = std::function<hb_codepoint_t(uint32_t)>;
 
+/// Looks up glyphs in \p font, which must outlive the result.
+NominalGlyphLookup NominalGlyphs(hb_font_t* font) {
+  return [font](uint32_t codepoint) -> hb_codepoint_t {
+    hb_codepoint_t glyph = 0;
+    return hb_font_get_nominal_glyph(font, codepoint, &glyph) ? glyph : 0;
+  };
+}
+
 bool UsesSidewaysMetrics(TextOrientation orientation, uint32_t codepoint) {
   if (orientation == TextOrientation::Sideways) {
     return true;
@@ -1841,7 +1850,8 @@ void AdjustVerticalGlyph(TextBackend::ShapedGlyph& glyph, const ShapedGlyphInfo&
   bool sideways = UsesSidewaysMetrics(textOrientation, codepoint);
   if (textOrientation == TextOrientation::Mixed &&
       LookupVerticalOrientation(codepoint) == VerticalOrientation::Tr) {
-    // Derive `vert` substitution from the shaped run itself so script/language match shaping.
+    // INVARIANT: The shaped glyph decides, because `vert` lookups can depend on script and
+    // language.
     const hb_codepoint_t nominal = nominalGlyph(codepoint);
     sideways = (nominal == 0 || sg.info.codepoint == nominal);
     glyph.verticalTrSideways = sideways;
@@ -2330,10 +2340,39 @@ struct ShapingOrder {
 struct ShapingFeatures {
   std::array<hb_feature_t, 8> values;
   unsigned int count = 0;
+
+  /// Turns features off for the whole range.
+  void disable(std::initializer_list<hb_tag_t> tags) {
+    for (const hb_tag_t tag : tags) {
+      values[count++] = {tag, 0, 0, UINT_MAX};
+    }
+  }
 };
 
+/// Whether \p text has an emoji of several characters: a joined sequence, a skin tone, or a flag.
+bool HasEmojiSequence(std::string_view text) {
+  uint32_t previous = 0;
+  for (size_t offset = 0; offset < text.size();) {
+    const auto [codepoint, length] = Utf8::NextCodepointLenient(text.substr(offset));
+    const bool joined = previous == 0x200D && codepoint >= 0x2190 && codepoint < 0x20000;
+    const bool skinTone = codepoint >= 0x1F3FB && codepoint <= 0x1F3FF;
+    const bool flag = codepoint >= 0x1F1E6 && codepoint <= 0x1F1FF;
+    if (joined || skinTone || flag) {
+      return true;
+    }
+    previous = codepoint;
+    offset += static_cast<size_t>(std::max(length, 1));
+  }
+  return false;
+}
+
+/// @param smallCaps Whether to apply the font's small capitals.
+/// @param kerning Whether to kern.
+/// @param context Context of the shaped range, or null.
+/// @param rangeText Text of the shaped range.
 ShapingFeatures MakeShapingFeatures(bool smallCaps, bool kerning,
-                                    const TextBackend::ShapingContext* context) {
+                                    const TextBackend::ShapingContext* context,
+                                    std::string_view rangeText) {
   ShapingFeatures result;
   if (smallCaps) {
     result.values[result.count++] = {HB_TAG('s', 'm', 'c', 'p'), 1, 0, UINT_MAX};
@@ -2342,18 +2381,14 @@ ShapingFeatures MakeShapingFeatures(bool smallCaps, bool kerning,
     result.values[result.count++] = {HB_TAG('k', 'e', 'r', 'n'), 0, 0, UINT_MAX};
   }
   if (context && context->suppressOptionalSubstitutions) {
-    constexpr hb_tag_t tags[] = {HB_TAG('l', 'i', 'g', 'a'), HB_TAG('c', 'l', 'i', 'g'),
-                                 HB_TAG('c', 'a', 'l', 't'), HB_TAG('d', 'l', 'i', 'g'),
-                                 HB_TAG('h', 'l', 'i', 'g')};
-    for (hb_tag_t tag : tags) {
-      result.values[result.count++] = {tag, 0, 0, UINT_MAX};
-    }
-  } else if (context && context->suppressOptionalLigatures) {
-    constexpr hb_tag_t tags[] = {HB_TAG('l', 'i', 'g', 'a'), HB_TAG('c', 'l', 'i', 'g'),
-                                 HB_TAG('d', 'l', 'i', 'g'), HB_TAG('h', 'l', 'i', 'g')};
-    for (hb_tag_t tag : tags) {
-      result.values[result.count++] = {tag, 0, 0, UINT_MAX};
-    }
+    result.disable({HB_TAG('l', 'i', 'g', 'a'), HB_TAG('c', 'l', 'i', 'g'),
+                    HB_TAG('c', 'a', 'l', 't'), HB_TAG('d', 'l', 'i', 'g'),
+                    HB_TAG('h', 'l', 'i', 'g')});
+  } else if (context && context->suppressOptionalLigatures && !HasEmojiSequence(rangeText)) {
+    // SPEC: CSS Text 3 section 7.2 adds letter spacing between typographic character units. An
+    // emoji sequence is one unit, and some fonts compose it with `liga`.
+    result.disable({HB_TAG('l', 'i', 'g', 'a'), HB_TAG('c', 'l', 'i', 'g'),
+                    HB_TAG('d', 'l', 'i', 'g'), HB_TAG('h', 'l', 'i', 'g')});
   }
   if (context && context->suppressRligForAnalysis) {
     result.values[result.count++] = {HB_TAG('r', 'l', 'i', 'g'), 0, 0, UINT_MAX};
@@ -2473,7 +2508,8 @@ TextBackend::ShapedRun TextBackendFull::shapeRunImpl(
     hb_buffer_destroy(buf);
   };
 
-  auto features = MakeShapingFeatures(useSmcpFeature, enableKerning, featureContext);
+  auto features = MakeShapingFeatures(useSmcpFeature, enableKerning, featureContext,
+                                      std::string_view(chunkData, byteLength));
 
   if (!ShapeVariantRanges(ftFace, hbFont, fontSizePx, chunkData, byteLength, smallCaps,
                           features.values.data(), features.count, shapeRange)) {
@@ -2488,11 +2524,7 @@ TextBackend::ShapedRun TextBackendFull::shapeRunImpl(
   const HorizontalAdvance horizontalAdvance = [&](hb_codepoint_t glyph) {
     return metricAdmission.horizontalAdvance(hbFont, glyph);
   };
-  const NominalGlyphLookup nominalGlyph = [&](uint32_t codepoint) -> hb_codepoint_t {
-    hb_codepoint_t glyphId = 0;
-    return hb_font_get_nominal_glyph(hbFont, codepoint, &glyphId) ? glyphId : 0;
-  };
-  auto result = ConvertShapedRun(allGlyphs, horizontalAdvance, nominalGlyph, pixelScaleX,
+  auto result = ConvertShapedRun(allGlyphs, horizontalAdvance, NominalGlyphs(hbFont), pixelScaleX,
                                  pixelScaleY, spanText, byteOffset, isVertical, useVerticalShaping,
                                  textOrientation, forceLogicalOrder);
   if (metricAdmission.rejected()) {
