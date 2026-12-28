@@ -3144,7 +3144,7 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
       }
       --*failFrameEncoderCloseForTesting;
     }
-    if (frameGpuEncoder->recordedCommandCount() == 0) {
+    if (frameGpuEncoder->recordedCommandCount() == 0 && !frameGpuEncoder->hasRecordingError()) {
       // Finishing an encoder that recorded nothing would spend one of the submission's command
       // buffers on a buffer with no work in it, and the frame closes its encoder at every
       // boundary whether or not anything was drawn between two of them.
