@@ -85,13 +85,13 @@ private:
            !visitedTopEdges_[texelIndex(texel)];
   }
 
-  /// The direction that keeps ink on the right after reaching \p corner. Where two inked texels
+  /// The direction that keeps ink on the right after reaching \p corner. The texel ahead on the
+  /// left of \p heading is the one ahead on the right of its left turn. Where two inked texels
   /// touch only at the corner, the boundary turns away from the far one, so the two stay separate.
   Heading nextHeading(const Vector2i& corner, Heading heading) const {
     if (!isInked(TexelAheadRight(corner, heading))) {
       return TurnRight(heading);
     }
-    // The texel ahead on the left of one direction is the one ahead on the right of its left turn.
     return isInked(TexelAheadRight(corner, TurnLeft(heading))) ? TurnLeft(heading) : heading;
   }
 
