@@ -2112,6 +2112,30 @@ TEST(StylesheetParser, NamespaceMayFollowStatementsThatALimitDrops) {
   }
 }
 
+TEST(StylesheetParser, InvalidAtRuleThatALimitDropsHasNoEffectOnLaterRules) {
+  const std::array<std::string, 7> dropped = {
+      Oversized("@unknown", ";"),
+      Oversized("@unknown { x:", "; }"),
+      Oversized("@media", ";"),
+      Oversized("@supports", ";"),
+      Oversized("@font-face", ";"),
+      Oversized("@namespace p", " {}"),
+      Oversized("@import 'a.css'", " {}"),
+  };
+  for (const std::string& rule : dropped) {
+    SCOPED_TRACE(rule.substr(0, 20));
+    ParseWarningSink warnings;
+    // The layer statement would end the imports if the dropped rule counted as an import.
+    const Stylesheet sheet = StylesheetParser::Parse(
+        rule + " @layer base; @import 'x.css'; @namespace p url(urn:a); p|b { fill: red; }",
+        warnings);
+    EXPECT_THAT(sheet.securityStats().rejected, testing::IsTrue()) << "Premise: over a limit";
+    EXPECT_THAT(sheet.imports(),
+                ElementsAre(Field("url", &ImportRule::url, Eq(RcString("x.css")))));
+    EXPECT_THAT(sheet.rules(), testing::SizeIs(1)) << "The prefix must be declared";
+  }
+}
+
 TEST(StylesheetParser, DroppedRulesDoNotCountAsKeptValues) {
   const std::string big = RuleWithIdentifiers("big", kOversizedRuleIdentifiers);
   const auto keptValues = [](const std::string& source) {
