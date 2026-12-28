@@ -59,6 +59,7 @@
 #include "donner/svg/text/OpenTypeVariations.h"
 #include "donner/svg/text/SoftWrapOpportunities.h"
 #include "donner/svg/text/VerticalOrientation.h"
+#include "donner/svg/text/VisualTextLength.h"
 #ifdef DONNER_TEXT_ENABLED
 #include "donner/svg/text/ColrGlyph.h"
 #include "donner/svg/text/OpenTypeSvgGlyph.h"
@@ -2129,21 +2130,17 @@ struct OrdinaryLengthScope {
     double glyphOrigin = 0;
     double position = 0;
     size_t spacingIndex = 0;
-    std::optional<uint32_t> visualOrder;
   };
   Entity owner = entt::null;
+  size_t parent = 0;
   std::optional<Lengthd> authoredTarget;
   std::shared_ptr<const components::ContextualLengthRecipe> recipe;
   LengthAdjust adjust = LengthAdjust::Default;
   FontMetrics metrics;
   std::vector<Item> items;
-  std::optional<uint32_t> visualOrder;
   double start = 0;
   double end = 0;
   double length = 0;
-  double logicalLength = 0;
-  double minimum = 0;
-  double maximum = 0;
   double scale = 1;
   double spacing = 0;
   /// Advance that the text after this scope inherits past its end: a spacing scope's per-gap
@@ -2153,6 +2150,13 @@ struct OrdinaryLengthScope {
   double trailingAdvance = 0;
   double position = 0;
   bool absoluteReset = false;
+};
+
+/// A typographic character of reordered text and the scope that contains it.
+struct VisualLengthItem {
+  OrdinaryLengthScope::Item item;
+  size_t scope = 0;
+  uint32_t visualOrder = 0;
 };
 
 size_t LengthGroupEnd(const TextRun& run, size_t begin) {
@@ -2182,11 +2186,8 @@ std::pair<double, double> LengthGroupBounds(const TextRun& run, size_t begin, si
   return std::isfinite(left) ? std::pair(left, right) : std::pair(origin, origin);
 }
 
-bool AppendVisualLengthItems(OrdinaryLengthScope& scope, const TextRun& run, size_t runIndex,
-                             bool vertical) {
-  if (!run.glyphs.front().visualOrder) {
-    return false;
-  }
+void AppendVisualLengthItems(std::vector<VisualLengthItem>& items, size_t scope, const TextRun& run,
+                             size_t runIndex, bool vertical) {
   for (size_t begin = 0; begin < run.glyphs.size();) {
     const size_t end = LengthGroupEnd(run, begin);
     const auto [left, right] = LengthGroupBounds(run, begin, end, vertical);
@@ -2197,17 +2198,17 @@ bool AppendVisualLengthItems(OrdinaryLengthScope& scope, const TextRun& run, siz
                       })->visualOrder;
     const bool reset =
         std::any_of(first, last, [](const auto& glyph) { return glyph.absoluteInlinePosition; });
-    scope.items.push_back({.index = runIndex,
-                           .absoluteReset = reset,
-                           .glyphBegin = begin,
-                           .glyphEnd = end,
-                           .start = left,
-                           .end = right,
-                           .glyphOrigin = left,
-                           .visualOrder = rank});
+    items.push_back({.item = {.index = runIndex,
+                              .absoluteReset = reset,
+                              .glyphBegin = begin,
+                              .glyphEnd = end,
+                              .start = left,
+                              .end = right,
+                              .glyphOrigin = left},
+                     .scope = scope,
+                     .visualOrder = rank.value_or(0)});
     begin = end;
   }
-  return true;
 }
 
 size_t LengthCharacterIndex(const ByteIndexMappings& map, const TextGlyph& glyph) {
@@ -2236,9 +2237,6 @@ std::vector<size_t> LengthRunBoundaries(const TextRun& run,
 void AppendLengthRunItems(OrdinaryLengthScope& scope, const TextRun& run, size_t runIndex,
                           const components::ComputedTextComponent::TextSpan& span,
                           const RunPenExtent& extent, bool vertical) {
-  if (AppendVisualLengthItems(scope, run, runIndex, vertical)) {
-    return;
-  }
   const auto& positions = vertical ? span.yList : span.xList;
   const auto boundaries = LengthRunBoundaries(run, span, vertical);
   for (size_t segment = 0; segment + 1 < boundaries.size(); ++segment) {
@@ -2262,29 +2260,8 @@ void AppendLengthRunItems(OrdinaryLengthScope& scope, const TextRun& run, size_t
   }
 }
 
-void OrderVisualLengthItems(OrdinaryLengthScope& scope,
-                            const std::vector<OrdinaryLengthScope>& scopes) {
-  for (auto& item : scope.items) {
-    if (item.scope) {
-      item.visualOrder = scopes[item.index].visualOrder;
-    }
-  }
-  const bool visual = std::all_of(scope.items.begin(), scope.items.end(),
-                                  [](const auto& item) { return item.visualOrder.has_value(); });
-  if (!visual || scope.items.empty()) {
-    return;
-  }
-  std::stable_sort(scope.items.begin(), scope.items.end(),
-                   [](const auto& a, const auto& b) { return a.visualOrder < b.visualOrder; });
-  scope.visualOrder = scope.items.front().visualOrder;
-}
-
 size_t LengthSpacingUnits(const OrdinaryLengthScope::Item& item) {
-  return item.scope || item.path || item.visualOrder ? 1 : item.glyphEnd - item.glyphBegin;
-}
-
-size_t LengthInternalSpacingIndex(const OrdinaryLengthScope::Item& item, size_t glyph) {
-  return item.visualOrder ? 0 : glyph - item.glyphBegin;
+  return item.scope || item.path ? 1 : item.glyphEnd - item.glyphBegin;
 }
 
 /// Advance that the text after \p item inherits past the item's end. Only a child scope has one.
@@ -2353,33 +2330,29 @@ std::optional<Lengthd> SampleValidTextLengthRecipe(
   return sampled;
 }
 
-bool InitializeGlobalVisualLengthScope(OrdinaryLengthScope& scope, const TextLayoutParams& params,
-                                       const std::vector<TextRun>& runs) {
-  const bool visual = std::any_of(runs.begin(), runs.end(), [](const auto& run) {
-    return !run.glyphs.empty() && run.glyphs.front().visualOrder.has_value();
-  });
-  if (!visual || !params.textLength) {
-    return false;
-  }
-  scope.authoredTarget = params.textLength;
-  scope.adjust = params.lengthAdjust;
-  scope.metrics = params.fontMetrics;
-  return true;
+/// Whether bidi layout reordered the text, on a path or not.
+bool HasVisualOrder(const std::vector<TextRun>& runs, const std::vector<DeferredTextPath>& paths) {
+  return std::any_of(runs.begin(), runs.end(),
+                     [](const TextRun& run) {
+                       return !run.glyphs.empty() && run.glyphs.front().visualOrder.has_value();
+                     }) ||
+         std::any_of(paths.begin(), paths.end(), [](const DeferredTextPath& path) {
+           return !path.clusters.empty() && path.clusters.front().bidi.has_value();
+         });
 }
 
 using LengthAnchorIndex = std::vector<std::vector<size_t>>;
 
-LengthAnchorIndex IndexLengthAnchors(std::span<const ChunkBoundary> chunks, size_t runs) {
-  const bool visual = std::any_of(chunks.begin(), chunks.end(), [](const auto& chunk) {
-    return chunk.visualFirstGlyph.has_value();
-  });
-  if (!visual) {
-    return {};
-  }
+/// Finds the chunks of reordered text whose recorded origin moves with their first glyph. Nothing
+/// moves the origin of a first chunk without a position.
+LengthAnchorIndex IndexLengthAnchors(std::span<const ChunkBoundary> chunks, size_t runs,
+                                     bool vertical) {
   LengthAnchorIndex result(runs);
   for (size_t index = 0; index < chunks.size(); ++index) {
     const auto& chunk = chunks[index];
-    if (chunk.absoluteX || !chunk.absoluteY || !chunk.visualFirstGlyph) {
+    const bool absoluteInline = vertical ? chunk.absoluteY : chunk.absoluteX;
+    const bool absoluteBlock = vertical ? chunk.absoluteX : chunk.absoluteY;
+    if (absoluteInline || (index == 0 && !absoluteBlock) || !chunk.visualFirstGlyph) {
       continue;
     }
     result[chunk.visualFirstGlyph->first].push_back(index);
@@ -2394,9 +2367,6 @@ LengthAnchorIndex IndexLengthAnchors(std::span<const ChunkBoundary> chunks, size
 
 void MoveLengthAnchors(const OrdinaryLengthScope::Item& item, double position, double scale,
                        const LengthAnchorIndex& index, std::span<ChunkBoundary> chunks) {
-  if (index.empty()) {
-    return;
-  }
   const auto& candidates = index[item.index];
   auto first = std::lower_bound(candidates.begin(), candidates.end(), item.glyphBegin,
                                 [&](size_t candidate, size_t glyph) {
@@ -2415,8 +2385,9 @@ void MoveLengthAnchors(const OrdinaryLengthScope::Item& item, double position, d
 
 /**
  * Resolves textLength scopes from children to parents, then emits their glyph transformations.
- * A resolved child keeps its own geometry. Visual glyph groups determine measurement and spacing;
- * an authored parent target requires its resolved descendants to remain visually contiguous.
+ * A resolved child keeps its own geometry. Text in logical order measures and places each scope as
+ * a sequence of runs and child scopes. In reordered text the characters of a scope need not be next
+ * to each other, so \ref VisualTextLength adjusts them one by one.
  */
 class TextLengthOwnerPlan {
 public:
@@ -2424,7 +2395,7 @@ public:
                       const components::ComputedTextComponent& text,
                       const std::vector<RunPenExtent>& runExtents, const TextLayoutParams& params,
                       bool vertical, std::vector<DeferredTextPath>& paths,
-                      std::span<ChunkBoundary> anchors)
+                      std::span<ChunkBoundary> anchors, size_t& visualWork UTILS_LIFETIME_BOUND)
       : registry_(registry),
         runs_(runs),
         text_(text),
@@ -2433,21 +2404,29 @@ public:
         vertical_(vertical),
         paths_(paths),
         anchors_(anchors),
-        anchorIndex_(IndexLengthAnchors(anchors, runs.size())),
-        pathClustersByRun_(runs.size()) {}
+        visualWork_(visualWork),
+        visual_(HasVisualOrder(runs, paths)),
+        pathClustersByRun_(runs.size()),
+        runScopes_(runs.size()) {}
 
-  bool apply() {
-    collectPathClusters();
+  /// Returns whether the plan adjusted the text, or `std::nullopt` when the work limit is exceeded.
+  std::optional<bool> apply() {
+    if (!visual_) {
+      collectPathClusters();
+    }
     if (!collectScopes()) {
       return false;
     }
-    if (!hasSourceOwners_) {
-      hasManagedScope_ |= InitializeGlobalVisualLengthScope(scopes_.front(), params_, runs_);
+    if (visual_ && !hasSourceOwners_) {
+      initializeGlobalScope();
     }
     if (!hasManagedScope_) {
       return false;
     }
     const bool sampleRecipes = admitRecipeWork();
+    if (visual_) {
+      return applyVisual(sampleRecipes) ? std::optional(true) : std::nullopt;
+    }
     for (size_t index = scopes_.size(); index-- > 0;) {
       planScope(index, sampleRecipes);
     }
@@ -2474,9 +2453,18 @@ private:
     double previousEnd = 0;
     double previousTrailing = 0;
     size_t spacingUnits = 0;
-    double minimum = std::numeric_limits<double>::infinity();
-    double maximum = -std::numeric_limits<double>::infinity();
   };
+
+  void initializeGlobalScope() {
+    if (!params_.textLength) {
+      return;
+    }
+    OrdinaryLengthScope& scope = scopes_.front();
+    scope.authoredTarget = params_.textLength;
+    scope.adjust = params_.lengthAdjust;
+    scope.metrics = params_.fontMetrics;
+    hasManagedScope_ = true;
+  }
 
   void collectPathClusters() {
     for (size_t group = 0; group < paths_.size(); ++group) {
@@ -2536,6 +2524,7 @@ private:
 
   size_t appendScope(size_t parent, OrdinaryLengthScope candidate) {
     const size_t child = scopes_.size();
+    candidate.parent = parent;
     scopes_[parent].items.push_back({.index = child, .scope = true});
     scopes_.push_back(std::move(candidate));
     return child;
@@ -2619,9 +2608,137 @@ private:
       if (!owner) {
         return false;
       }
-      appendRunItems(*owner, run, span);
+      runScopes_[run] = *owner;
+      if (!visual_) {
+        appendRunItems(*owner, run, span);
+      }
     }
     return true;
+  }
+
+  /// Appends the clusters of a path in visual order. They take up the flat pen's inline axis where
+  /// the text before the path ends.
+  void appendVisualPathItems(std::vector<VisualLengthItem>& items, size_t group) const {
+    const auto& clusters = paths_[group].clusters;
+    if (clusters.empty()) {
+      return;
+    }
+    const double pathStart = clusters.front().pathOffset;
+    const double penStart = items.empty() ? pathStart : items.back().item.end;
+    for (size_t index = 0; index < clusters.size(); ++index) {
+      const double start = penStart + clusters[index].pathOffset - pathStart;
+      items.push_back({.item = {.index = index,
+                                .path = true,
+                                .group = group,
+                                .start = start,
+                                .end = start + clusters[index].advance},
+                       .scope = runScopes_[clusters[index].runIndex]});
+    }
+  }
+
+  /// Returns the characters of the whole text in visual order. A path separates the flat text
+  /// before it from the flat text after it.
+  std::vector<VisualLengthItem> visualItems() const {
+    std::vector<VisualLengthItem> items;
+    size_t flatBegin = 0;
+    size_t group = 0;
+    const auto startPathsBefore = [&](size_t run) {
+      for (; group < paths_.size() && paths_[group].firstRun < run; ++group) {
+        orderFlatItems(items, flatBegin);
+        appendVisualPathItems(items, group);
+        flatBegin = items.size();
+      }
+    };
+    for (size_t run = 0; run < runs_.size(); ++run) {
+      if (!runs_[run].onPath) {
+        startPathsBefore(run);
+        AppendVisualLengthItems(items, runScopes_[run], runs_[run], run, vertical_);
+      }
+    }
+    startPathsBefore(runs_.size());
+    orderFlatItems(items, flatBegin);
+    return items;
+  }
+
+  static void orderFlatItems(std::vector<VisualLengthItem>& items, size_t begin) {
+    std::stable_sort(items.begin() + static_cast<std::ptrdiff_t>(begin), items.end(),
+                     [](const auto& a, const auto& b) { return a.visualOrder < b.visualOrder; });
+  }
+
+  bool applyVisual(bool sampleRecipes) {
+    const std::vector<VisualLengthItem> items = visualItems();
+    std::vector<VisualLengthCell> cells;
+    cells.reserve(items.size());
+    std::vector<std::vector<size_t>> members(scopes_.size());
+    for (size_t index = 0; index < items.size(); ++index) {
+      const Item& item = items[index].item;
+      cells.push_back(
+          {.start = item.start, .length = item.end - item.start, .absolute = item.absoluteReset});
+      members[items[index].scope].push_back(index);
+    }
+    VisualTextLength lengths(cells, visualWork_);
+    // INVARIANT: A child scope has a larger index than its parent, so children come first.
+    for (size_t index = scopes_.size(); index-- > 0;) {
+      std::vector<size_t> own = std::move(members[index]);
+      if (own.empty()) {
+        continue;
+      }
+      donner::CompactSort(own.begin(), own.end());
+      if (!adjustVisualScope(scopes_[index], own, sampleRecipes, lengths)) {
+        return false;
+      }
+      if (index != 0) {
+        auto& parent = members[scopes_[index].parent];
+        parent.insert(parent.end(), own.begin(), own.end());
+      }
+    }
+    emitVisualItems(items, lengths.place());
+    return true;
+  }
+
+  bool adjustVisualScope(OrdinaryLengthScope& scope, std::span<const size_t> members,
+                         bool sampleRecipes, VisualTextLength& lengths) const {
+    if (!scope.authoredTarget && !scope.recipe) {
+      return true;
+    }
+    const std::optional<double> length = lengths.extent(members);
+    if (!length) {
+      return false;
+    }
+    scope.length = *length;
+    const std::optional<double> target = targetPixels(scope, sampleRecipes);
+    return !target || lengths.adjust(members, *target, scope.adjust);
+  }
+
+  void emitVisualItems(std::span<const VisualLengthItem> items,
+                       std::span<const VisualLengthCell> cells) {
+    const LengthAnchorIndex anchorIndex = IndexLengthAnchors(anchors_, runs_.size(), vertical_);
+    PathOutputOrigin origin;
+    for (size_t index = 0; index < items.size(); ++index) {
+      const Item& item = items[index].item;
+      const VisualLengthCell& cell = cells[index];
+      if (item.path) {
+        auto& cluster = paths_[item.group].clusters[item.index];
+        if (item.index == 0) {
+          origin = {cell.start, cluster.pathOffset};
+        }
+        cluster.pathOffset = origin.localOffset + cell.start - origin.output;
+        scalePathCluster(cluster, cell.scale);
+      } else {
+        emitVisualGlyphs(item, cell, anchorIndex);
+      }
+    }
+  }
+
+  void emitVisualGlyphs(const Item& item, const VisualLengthCell& cell,
+                        const LengthAnchorIndex& anchorIndex) {
+    MoveLengthAnchors(item, cell.start, cell.scale, anchorIndex, anchors_);
+    for (size_t index = item.glyphBegin; index < item.glyphEnd; ++index) {
+      auto& glyph = runs_[item.index].glyphs[index];
+      const double offset = InlinePenPosition(glyph, vertical_) - item.start;
+      PlaceStretchedGlyph(glyph, cell.start + offset * cell.scale, cell.scale, vertical_);
+      StretchGlyphAlongInlineAxis(glyph, cell.scale, vertical_);
+    }
   }
 
   bool admitRecipeWork() const {
@@ -2643,33 +2760,14 @@ private:
   }
 
   double itemLength(const Item& item) const {
-    return item.scope ? scopes_[item.index].logicalLength : item.end - item.start;
-  }
-
-  /// A child's visual envelope stays rigid while its logical endpoint carries subsequent text.
-  void includeVisualBounds(Measurement& state, const Item& item, double position,
-                           double scale) const {
-    const double left = item.scope ? scopes_[item.index].minimum : 0;
-    const double right = item.scope ? scopes_[item.index].maximum : (item.end - item.start) * scale;
-    state.minimum = std::min(state.minimum, position + left);
-    state.maximum = std::max(state.maximum, position + right);
-  }
-
-  void setScopeGeometry(OrdinaryLengthScope& scope, const Measurement& state,
-                        double logical) const {
-    scope.logicalLength = logical;
-    scope.minimum = scope.visualOrder ? state.minimum : 0;
-    scope.maximum = scope.visualOrder ? state.maximum : logical;
-    scope.length = scope.maximum - scope.minimum;
+    return item.scope ? scopes_[item.index].length : item.end - item.start;
   }
 
   void resetScope(OrdinaryLengthScope& scope) {
     std::erase_if(scope.items, [&](const Item& item) {
       return item.scope && scopes_[item.index].items.empty();
     });
-    OrderVisualLengthItems(scope, scopes_);
-    scope.start = scope.end = scope.length = scope.logicalLength = 0;
-    scope.minimum = scope.maximum = scope.spacing = scope.trailingAdvance = 0;
+    scope.start = scope.end = scope.length = scope.spacing = scope.trailingAdvance = 0;
     scope.scale = 1;
     scope.absoluteReset = false;
   }
@@ -2692,7 +2790,6 @@ private:
     item.position = state.cursor;
     item.spacingIndex = state.spacingUnits;
     const double length = itemLength(item);
-    includeVisualBounds(state, item, state.cursor, 1);
     state.cursor += length;
     state.fixedLength += item.scope ? scopes_[item.index].length : 0;
     state.spacingUnits += LengthSpacingUnits(item);
@@ -2706,7 +2803,7 @@ private:
       measureItem(scope, scope.items[index], index == 0, state);
     }
     scope.end = state.previousEnd;
-    setScopeGeometry(scope, state, state.cursor);
+    scope.length = state.cursor;
     return state;
   }
 
@@ -2730,21 +2827,26 @@ private:
     return target;
   }
 
-  void resolveAdjustment(OrdinaryLengthScope& scope, const Measurement& state,
-                         std::optional<Lengthd> target) const {
-    if (!target || scope.length <= 0) {
-      return;
+  std::optional<double> targetPixels(const OrdinaryLengthScope& scope, bool sampleRecipes) const {
+    const auto target = scopeTarget(scope, sampleRecipes);
+    if (!target) {
+      return std::nullopt;
     }
     const double pixels = target->toPixels(params_.viewBox, scope.metrics,
                                            vertical_ ? Lengthd::Extent::Y : Lengthd::Extent::X);
-    if (!std::isfinite(pixels) || pixels < 0) {
+    return std::isfinite(pixels) && pixels >= 0 ? std::optional(pixels) : std::nullopt;
+  }
+
+  void resolveAdjustment(OrdinaryLengthScope& scope, const Measurement& state,
+                         std::optional<double> pixels) const {
+    if (!pixels || scope.length <= 0) {
       return;
     }
     if (scope.adjust == LengthAdjust::Spacing && state.spacingUnits > 1) {
-      scope.spacing = (pixels - scope.length) / static_cast<double>(state.spacingUnits - 1);
+      scope.spacing = (*pixels - scope.length) / static_cast<double>(state.spacingUnits - 1);
       return;
     }
-    resolveGlyphScale(scope, state, pixels);
+    resolveGlyphScale(scope, state, *pixels);
   }
 
   void resolveGlyphScale(OrdinaryLengthScope& scope, const Measurement& state,
@@ -2760,7 +2862,7 @@ private:
   }
 
   double internalSpacing(const OrdinaryLengthScope& scope, const Item& item) const {
-    if (item.scope || item.path || item.visualOrder || item.glyphEnd - item.glyphBegin <= 1) {
+    if (item.scope || item.path || item.glyphEnd - item.glyphBegin <= 1) {
       return 0;
     }
     return scope.spacing * static_cast<double>(item.glyphEnd - item.glyphBegin - 1);
@@ -2770,7 +2872,6 @@ private:
     double cursor = 0;
     double previousEnd = scope.start;
     double previousTrailing = 0;
-    Measurement bounds;
     for (auto& item : scope.items) {
       if (item.absoluteReset) {
         cursor = item.start - scope.start;
@@ -2778,14 +2879,13 @@ private:
         cursor += (item.start - previousEnd) * scope.scale + previousTrailing;
       }
       item.position = cursor;
-      includeVisualBounds(bounds, item, cursor, scope.scale);
       const double length = itemLength(item);
       cursor += item.scope ? length : length * scope.scale;
       cursor += internalSpacing(scope, item) + scope.spacing;
       previousEnd = item.end;
       previousTrailing = TrailingAdvanceOf(scopes_, item);
     }
-    setScopeGeometry(scope, bounds, cursor - scope.spacing);
+    scope.length = cursor - scope.spacing;
     scope.trailingAdvance = scope.spacing + previousTrailing;
   }
 
@@ -2796,19 +2896,18 @@ private:
       return;
     }
     const auto state = measureScope(scope);
-    resolveAdjustment(scope, state, scopeTarget(scope, sampleRecipes));
+    resolveAdjustment(scope, state, targetPixels(scope, sampleRecipes));
     positionItems(scope);
   }
 
   void emitLeaf(const OrdinaryLengthScope& scope, const Item& item, double position) {
-    MoveLengthAnchors(item, position, scope.scale, anchorIndex_, anchors_);
     auto& run = runs_[item.index];
     const double glyphBase = position + item.glyphOrigin - item.start;
     for (size_t index = item.glyphBegin; index < item.glyphEnd; ++index) {
       auto& glyph = run.glyphs[index];
-      const double pen =
-          glyphBase + (InlinePenPosition(glyph, vertical_) - item.glyphOrigin) * scope.scale +
-          scope.spacing * static_cast<double>(LengthInternalSpacingIndex(item, index));
+      const double pen = glyphBase +
+                         (InlinePenPosition(glyph, vertical_) - item.glyphOrigin) * scope.scale +
+                         scope.spacing * static_cast<double>(index - item.glyphBegin);
       PlaceStretchedGlyph(glyph, pen, scope.scale, vertical_);
       StretchGlyphAlongInlineAxis(glyph, scope.scale, vertical_);
     }
@@ -2858,13 +2957,17 @@ private:
     const auto& origin = *origins[item.group];
     cluster.pathOffset =
         origin.localOffset + *pathOutputPositions_[item.group][item.index] - origin.output;
-    cluster.advance *= scope.scale;
+    scalePathCluster(cluster, scope.scale);
+  }
+
+  void scalePathCluster(TextPathCluster& cluster, double scale) {
+    cluster.advance *= scale;
     auto& run = runs_[cluster.runIndex];
     for (size_t index = cluster.glyphStart; index < cluster.glyphEnd; ++index) {
       auto& glyph = run.glyphs[index];
-      glyph.xPosition *= scope.scale;
-      glyph.xAdvance *= scope.scale;
-      StretchGlyphAlongInlineAxis(glyph, scope.scale, vertical_);
+      glyph.xPosition *= scale;
+      glyph.xAdvance *= scale;
+      StretchGlyphAlongInlineAxis(glyph, scale, vertical_);
     }
   }
 
@@ -2885,8 +2988,10 @@ private:
   bool vertical_;
   std::vector<DeferredTextPath>& paths_;
   std::span<ChunkBoundary> anchors_;
-  LengthAnchorIndex anchorIndex_;
+  size_t& visualWork_;
+  bool visual_;
   std::vector<std::optional<PathClusterRange>> pathClustersByRun_;
+  std::vector<size_t> runScopes_;
   std::vector<OrdinaryLengthScope> scopes_{1};
   std::unordered_map<Entity, size_t> ownerScopes_;
   bool hasManagedScope_ = false;
@@ -2899,13 +3004,15 @@ private:
   std::vector<std::vector<std::optional<double>>> pathOutputPositions_;
 };
 
-bool ApplyTextLengthOwnerPlan(Registry& registry, std::vector<TextRun>& runs,
-                              const components::ComputedTextComponent& text,
-                              const std::vector<RunPenExtent>& runExtents,
-                              const TextLayoutParams& params, bool vertical,
-                              std::vector<DeferredTextPath>& paths,
-                              std::span<ChunkBoundary> anchors) {
-  return TextLengthOwnerPlan(registry, runs, text, runExtents, params, vertical, paths, anchors)
+/// Returns whether the plan adjusted the text, or `std::nullopt` when it exceeds \p visualWork.
+std::optional<bool> ApplyTextLengthOwnerPlan(Registry& registry, std::vector<TextRun>& runs,
+                                             const components::ComputedTextComponent& text,
+                                             const std::vector<RunPenExtent>& runExtents,
+                                             const TextLayoutParams& params, bool vertical,
+                                             std::vector<DeferredTextPath>& paths,
+                                             std::span<ChunkBoundary> anchors, size_t& visualWork) {
+  return TextLengthOwnerPlan(registry, runs, text, runExtents, params, vertical, paths, anchors,
+                             visualWork)
       .apply();
 }
 
@@ -5004,237 +5111,6 @@ struct ClusterFallback {
   int stretch = 5;
 };
 
-struct LengthOwnerRange {
-  size_t begin;
-  size_t end;
-  bool spacingAndGlyphs = false;
-  bool backtracking = false;
-  size_t authoredDepth = 0;
-};
-
-struct OwnerVisualSummary {
-  size_t count = 0;
-  uint32_t minimum = UINT32_MAX;
-  uint32_t maximum = 0;
-};
-
-/// Indexes logical span intervals by their visual scalar ranks.
-class VisualOwnerIndex {
-public:
-  explicit VisualOwnerIndex(size_t spans) : spans_(spans), tree_(spans * 2) {}
-
-  void add(size_t span, uint32_t rank) { tree_[spans_ + span].push_back(rank); }
-
-  void finish() {
-    for (size_t index = spans_; index < tree_.size(); ++index) {
-      donner::CompactSort(tree_[index].begin(), tree_[index].end());
-    }
-    for (size_t index = spans_; index-- > 1;) {
-      const auto& left = tree_[index * 2];
-      const auto& right = tree_[index * 2 + 1];
-      auto& target = tree_[index];
-      target.resize(left.size() + right.size());
-      std::merge(left.begin(), left.end(), right.begin(), right.end(), target.begin());
-    }
-  }
-
-  OwnerVisualSummary summary(LengthOwnerRange range) const {
-    OwnerVisualSummary result;
-    visit(range, [&](const auto& values) {
-      if (values.empty()) {
-        return;
-      }
-      result.count += values.size();
-      result.minimum = std::min(result.minimum, values.front());
-      result.maximum = std::max(result.maximum, values.back());
-    });
-    return result;
-  }
-
-  size_t countWithin(LengthOwnerRange range, uint32_t minimum, uint32_t maximum) const {
-    size_t result = 0;
-    visit(range, [&](const auto& values) {
-      result += std::upper_bound(values.begin(), values.end(), maximum) -
-                std::lower_bound(values.begin(), values.end(), minimum);
-    });
-    return result;
-  }
-
-private:
-  template <typename Fn>
-  void visit(LengthOwnerRange range, const Fn& fn) const {
-    size_t begin = range.begin + spans_;
-    size_t end = range.end + spans_;
-    while (begin < end) {
-      if (begin % 2) {
-        fn(tree_[begin++]);
-      }
-      if (end % 2) {
-        fn(tree_[--end]);
-      }
-      begin /= 2;
-      end /= 2;
-    }
-  }
-
-  size_t spans_;
-  std::vector<std::vector<uint32_t>> tree_;
-};
-
-/// Prefix counts preserve addressable source identity across paint spans without per-owner scans.
-class AuthoredOwnerPositions {
-public:
-  template <typename Characters>
-  AuthoredOwnerPositions(const components::ComputedTextComponent& text,
-                         const Characters& characters) {
-    negative_.reserve(characters.size() + 1);
-    absolute_.reserve(characters.size() + 1);
-    addressable_.reserve(characters.size());
-    for (size_t index = 0; index < characters.size(); ++index) {
-      const auto& character = characters[index];
-      const bool visible = !BidiParagraph::IsControl(character.codepoint);
-      const auto& span = text.spans[character.span];
-      negative_.push_back(negative_.back() + (visible && negativeDx(span, character.position)));
-      absolute_.push_back(absolute_.back() + (visible && absoluteX(span, character.position)));
-      if (visible) {
-        addressable_.push_back(index);
-      }
-    }
-  }
-
-  /// Negative dx or an x reset after the descendant's first addressable source character can
-  /// invalidate a parent's additive decomposition into free geometry and a rigid child.
-  bool potentialBacktracking(size_t begin, size_t end) const {
-    const auto first = std::lower_bound(addressable_.begin(), addressable_.end(), begin);
-    if (first == addressable_.end() || *first >= end) {
-      return false;
-    }
-    return negative_[end] != negative_[begin] || absolute_[end] != absolute_[*first + 1];
-  }
-
-private:
-  static bool negativeDx(const components::ComputedTextComponent::TextSpan& span, size_t index) {
-    return index < span.dxList.size() && span.dxList[index] && span.dxList[index]->value < 0;
-  }
-
-  static bool absoluteX(const components::ComputedTextComponent::TextSpan& span, size_t index) {
-    return index < span.xList.size() && span.xList[index].has_value();
-  }
-
-  std::vector<size_t> negative_{0};
-  std::vector<size_t> absolute_{0};
-  std::vector<size_t> addressable_;
-};
-
-/// Memoizes the authored ancestry inside the text builder's complete collected-owner inventory.
-/// A node enters the cache once; a bounded pending path also rejects malformed parent cycles.
-class AuthoredOwnerDepths {
-public:
-  AuthoredOwnerDepths(Registry& registry, const components::ComputedTextComponent& text,
-                      BidiResourceBudget& budget)
-      : registry_(registry), text_(text), budget_(budget) {
-    depths_.reserve(text.ownerSpanRanges.size());
-    pending_.reserve(text.ownerSpanRanges.size());
-  }
-
-  std::optional<size_t> depth(Entity owner) {
-    if (const auto cached = depths_.find(owner); cached != depths_.end()) {
-      return cached->second;
-    }
-    pending_.clear();
-    Entity current = owner;
-    if (!trace(current)) {
-      return std::nullopt;
-    }
-    size_t next = descendantDepth(current);
-    for (auto it = pending_.rbegin(); it != pending_.rend(); ++it) {
-      depths_.emplace(*it, next++);
-    }
-    const auto result = depths_.find(owner);
-    return result == depths_.end() ? std::nullopt : std::optional(result->second);
-  }
-
-private:
-  bool trace(Entity& current) {
-    while (text_.ownerSpanRanges.contains(current) && !depths_.contains(current)) {
-      if (!appendAncestor(current)) {
-        return false;
-      }
-    }
-    return true;
-  }
-
-  bool appendAncestor(Entity& current) {
-    if (pending_.size() == text_.ownerSpanRanges.size() ||
-        !budget_.consume(budget_.remaining.ownerWork, 1)) {
-      budget_.rejected = true;
-      return false;
-    }
-    const auto* tree = registry_.try_get<donner::components::TreeComponent>(current);
-    if (!tree) {
-      budget_.rejected = true;
-      return false;
-    }
-    pending_.push_back(current);
-    current = tree->parent();
-    return true;
-  }
-
-  size_t descendantDepth(Entity parent) const {
-    const auto found = depths_.find(parent);
-    return found == depths_.end() ? 0 : found->second + 1;
-  }
-
-  Registry& registry_;
-  const components::ComputedTextComponent& text_;
-  BidiResourceBudget& budget_;
-  std::unordered_map<Entity, size_t> depths_;
-  std::vector<Entity> pending_;
-};
-
-void PruneLengthOwnerAncestors(const std::vector<LengthOwnerRange>& owners,
-                               const LengthOwnerRange& owner, std::vector<size_t>& ancestors,
-                               size_t& scalingAncestors) {
-  while (!ancestors.empty() && (owners[ancestors.back()].end < owner.end ||
-                                owner.begin >= owners[ancestors.back()].end)) {
-    scalingAncestors -= owners[ancestors.back()].spacingAndGlyphs;
-    ancestors.pop_back();
-  }
-}
-
-bool ContainsUnsupportedLengthOwner(std::vector<LengthOwnerRange> owners,
-                                    const VisualOwnerIndex& index) {
-  donner::CompactSort(owners.begin(), owners.end(), [](const auto& a, const auto& b) {
-    if (a.begin != b.begin) {
-      return a.begin < b.begin;
-    }
-    if (a.end != b.end) {
-      return a.end > b.end;
-    }
-    return a.authoredDepth < b.authoredDepth;
-  });
-  std::vector<size_t> ancestors;
-  ancestors.reserve(owners.size());
-  size_t scalingAncestors = 0;
-  for (size_t current = 0; current < owners.size(); ++current) {
-    const auto& owner = owners[current];
-    PruneLengthOwnerAncestors(owners, owner, ancestors, scalingAncestors);
-    if (owner.backtracking && scalingAncestors != 0) {
-      return true;
-    }
-    if (!ancestors.empty()) {
-      const auto child = index.summary(owner);
-      if (child.count != 0 &&
-          index.countWithin(owners[ancestors.back()], child.minimum, child.maximum) > child.count) {
-        return true;
-      }
-    }
-    ancestors.push_back(current);
-    scalingAncestors += owner.spacingAndGlyphs;
-  }
-  return false;
-}
-
 /// The orientation that places a span's glyphs. It has no effect on horizontal lines, nor on a path
 /// in the vertical typographic modes.
 TextOrientation UsedSpanOrientation(const components::ComputedTextComponent::TextSpan& span,
@@ -5295,12 +5171,9 @@ public:
 #endif
   };
 
-  explicit NormalBidiPlan(Registry& registry, size_t* candidates, bool* preserved,
+  explicit NormalBidiPlan(Registry& registry, size_t* candidates,
                           std::optional<size_t> candidateLimit)
-      : registry_(registry),
-        family_(TextPathResourceFamily(registry)),
-        candidates_(candidates),
-        preserved_(preserved) {
+      : family_(TextPathResourceFamily(registry)), candidates_(candidates) {
     if (candidateLimit) {
       budget.remaining.runCandidates = *candidateLimit;
     }
@@ -5313,12 +5186,6 @@ public:
 
   bool prepare(const components::ComputedTextComponent& text, const TextLayoutParams& params) {
 #ifdef DONNER_TEXT_ENABLED
-    if (!ordinaryScope(text, params)) {
-      return true;
-    }
-    pathOnly_ = hasLengthOwner(text, params) &&
-                std::any_of(text.spans.begin(), text.spans.end(),
-                            [](const TextSpan& span) { return span.pathSpline.has_value(); });
     vertical_ = isVertical(params.writingMode);
     writingMode_ = params.writingMode;
     layoutLines = HasLineLayout(text, params);
@@ -5347,12 +5214,6 @@ public:
       if (!resolveParagraph(paragraph, text, isVertical(params.writingMode))) {
         return reject();
       }
-    }
-    if (!applyOwnerProfile(text, params)) {
-      return false;
-    }
-    if (!enabled) {
-      return true;
     }
     work.bytes = input->bytes * 64u + 4096u;
     work.calls = input->count * 8u + 16u;
@@ -5437,10 +5298,6 @@ public:
     return result;
   }
 
-  bool appliesToSpan(const TextSpan& span) const { return enabled && spanInScope(span); }
-
-  bool appliesToFlatText() const { return enabled && !pathOnly_; }
-
   /// Orders the characters of each line on their own, once every character has its line. Ranks keep
   /// growing from one line of a paragraph to the next.
   /// SPEC: UAX #9 section 3.4, reordering applies to one line at a time, after line breaking.
@@ -5494,9 +5351,6 @@ private:
     size_t count = 0;
   };
 
-  /// Whether only text on a path is reordered. `textLength` over text that mixes a path with flat
-  /// text measures the flat pen in source order.
-  bool pathOnly_ = false;
   bool vertical_ = false;
   WritingMode writingMode_ = WritingMode::HorizontalTb;
 
@@ -5504,31 +5358,9 @@ private:
     return vertical_ && UsedSpanOrientation(span, writingMode_) == TextOrientation::Upright;
   }
 
-  bool spanInScope(const TextSpan& span) const { return !pathOnly_ || span.pathSpline.has_value(); }
-
-  bool visibleSpanInScope(const TextSpan& span) const {
-    return spanInScope(span) && !span.hidden && !span.textPathFailed;
-  }
+  static bool visibleSpan(const TextSpan& span) { return !span.hidden && !span.textPathFailed; }
 
 #ifdef DONNER_TEXT_ENABLED
-  bool ordinaryScope(const components::ComputedTextComponent& text,
-                     const TextLayoutParams& params) const {
-    return !isVertical(params.writingMode) || !hasLengthOwner(text, params);
-  }
-
-  bool hasLengthOwner(const components::ComputedTextComponent& text,
-                      const TextLayoutParams& params) const {
-    if (params.textLength && params.textLength->value >= 0) {
-      return true;
-    }
-    return std::any_of(text.spans.begin(), text.spans.end(),
-                       [](const TextSpan& span) {
-                         return span.textLength && span.textLength->value >= 0;
-                       }) ||
-           std::any_of(text.ownerSpanRanges.begin(), text.ownerSpanRanges.end(),
-                       [&](const auto& owner) { return managedLengthOwner(owner.first); });
-  }
-
   std::optional<InputSize> scanInputs(const components::ComputedTextComponent& text) {
     InputSize result;
     for (const auto& span : text.spans) {
@@ -5537,7 +5369,7 @@ private:
         return std::nullopt;
       }
       result.bytes += value.size();
-      if (!visibleSpanInScope(span)) {
+      if (!visibleSpan(span)) {
         continue;
       }
       for (size_t byte = 0; byte < value.size();) {
@@ -5913,7 +5745,7 @@ private:
   void appendSpan(const components::ComputedTextComponent& text, size_t spanIndex) {
     const TextSpan& span = text.spans[spanIndex];
     Span mapping{source.size(), source.size(), characters.size(), characters.size()};
-    if (!visibleSpanInScope(span)) {
+    if (!visibleSpan(span)) {
       spans.push_back(mapping);
       return;
     }
@@ -5950,147 +5782,6 @@ private:
     spans.push_back(mapping);
   }
 
-  bool applyOwnerProfile(const components::ComputedTextComponent& text,
-                         const TextLayoutParams& params) {
-    const auto supported = supportsLengthOwners(text, params);
-    if (!supported) {
-      return reject();
-    }
-    if (*supported) {
-      return true;
-    }
-    enabled = false;
-    if (preserved_) {
-      *preserved_ = true;
-    }
-    return true;
-  }
-
-  bool managedLengthOwner(Entity owner) const {
-    const auto* component = registry_.try_get<components::TextComponent>(owner);
-    const bool authored = component && component->textLength && component->textLength->value >= 0;
-    return authored || components::ContextualLengthFor(registry_, owner, "textLength") != nullptr;
-  }
-
-  bool admitOwnerProfile(size_t owners) {
-    const size_t spanDepth = std::bit_width(spans.size()) + 1;
-    const size_t scalarDepth = std::bit_width(characters.size()) + 1;
-    constexpr size_t kMaximumBytes = 64u * 1024u * 1024u;
-    const size_t perScalar = sizeof(uint32_t) * (spanDepth + 2) + sizeof(size_t) * 3;
-    const size_t perSpan = sizeof(std::vector<uint32_t>) * 2;
-    // Covers owner ranges, ancestor indexes, cached depth nodes/buckets and the pending path.
-    constexpr size_t kPerOwner = 192;
-    if (owners > kMaximumBytes / kPerOwner || characters.size() > kMaximumBytes / perScalar ||
-        spans.size() > kMaximumBytes / perSpan) {
-      return false;
-    }
-    const size_t bytes =
-        owners * kPerOwner + characters.size() * perScalar + spans.size() * perSpan;
-    if (bytes > kMaximumBytes - admittedBytes_) {
-      return false;
-    }
-    if (!family_->reserve(components::DocumentResourceFamilyBudget::Kind::Geometry, bytes)) {
-      return false;
-    }
-    admittedBytes_ += bytes;
-    const size_t perOwnerWork = scalarDepth * spanDepth * 4 + std::bit_width(owners) + 4;
-    const size_t perScalarWork = scalarDepth + spanDepth * 2 + 4;
-    return consumeOwnerWork(owners, perOwnerWork) &&
-           consumeOwnerWork(characters.size(), perScalarWork);
-  }
-
-  bool consumeOwnerWork(size_t count, size_t perItem) {
-    if (count > budget.remaining.ownerWork / perItem) {
-      return reject();
-    }
-    return budget.consume(budget.remaining.ownerWork, count * perItem);
-  }
-
-  static bool syntheticScalingParent(const components::ComputedTextComponent& text,
-                                     const TextLayoutParams& params) {
-    if (!text.ownerSpanRanges.empty()) {
-      return false;
-    }
-    if (!params.textLength || params.textLength->value < 0 ||
-        params.lengthAdjust != LengthAdjust::SpacingAndGlyphs) {
-      return false;
-    }
-    return std::any_of(text.spans.begin(), text.spans.end(), [](const auto& span) {
-      return span.sourceEntity == entt::null && span.textLength && span.textLength->value >= 0;
-    });
-  }
-
-  bool supportsSyntheticLengthOwners(const components::ComputedTextComponent& text,
-                                     const AuthoredOwnerPositions& positions) const {
-    for (size_t index = 0; index < spans.size(); ++index) {
-      const auto& span = text.spans[index];
-      if (span.sourceEntity == entt::null && span.textLength && span.textLength->value >= 0 &&
-          positions.potentialBacktracking(spans[index].first, spans[index].end)) {
-        return false;
-      }
-    }
-    return true;
-  }
-
-  std::optional<std::vector<LengthOwnerRange>> lengthOwners(
-      const components::ComputedTextComponent& text, const AuthoredOwnerPositions& positions) {
-    AuthoredOwnerDepths depths(registry_, text, budget);
-    std::vector<LengthOwnerRange> owners;
-    owners.reserve(text.ownerSpanRanges.size());
-    for (const auto& [owner, range] : text.ownerSpanRanges) {
-      if (!managedLengthOwner(owner) || range.begin >= range.end) {
-        continue;
-      }
-      if (range.end > spans.size()) {
-        return std::nullopt;
-      }
-      const auto depth = depths.depth(owner);
-      if (!depth) {
-        return std::nullopt;
-      }
-      const bool scaling =
-          registry_.all_of<components::TextComponent>(owner) &&
-          components::PresentedLengthAdjust(registry_, owner) == LengthAdjust::SpacingAndGlyphs;
-      owners.push_back(
-          {range.begin, range.end, scaling,
-           positions.potentialBacktracking(spans[range.begin].first, spans[range.end - 1].end),
-           *depth});
-    }
-    return owners;
-  }
-
-  std::optional<bool> supportsLengthOwners(const components::ComputedTextComponent& text,
-                                           const TextLayoutParams& params) {
-    const bool synthetic = syntheticScalingParent(text, params);
-    if (text.ownerSpanRanges.size() < 2 && !synthetic) {
-      return true;
-    }
-    const size_t owners = text.ownerSpanRanges.size() + (synthetic ? spans.size() : 0);
-    if (!admitOwnerProfile(owners)) {
-      return std::nullopt;
-    }
-    const AuthoredOwnerPositions positions(text, characters);
-    if (synthetic && !supportsSyntheticLengthOwners(text, positions)) {
-      return false;
-    }
-    auto ranges = lengthOwners(text, positions);
-    if (!ranges) {
-      return std::nullopt;
-    }
-    if (ranges->size() < 2) {
-      return true;
-    }
-    VisualOwnerIndex index(spans.size());
-    for (const auto& character : characters) {
-      if (BidiParagraph::IsControl(character.codepoint)) {
-        continue;
-      }
-      index.add(character.span, paragraphs[character.paragraph].first + character.rank);
-    }
-    index.finish();
-    return !ContainsUnsupportedLengthOwner(std::move(*ranges), index);
-  }
-
   void resolveShifts(const components::ComputedTextComponent& text,
                      const TextLayoutParams& params) {
     double dx = 0;
@@ -6122,11 +5813,9 @@ private:
     }
   }
 
-  Registry& registry_;
   std::shared_ptr<components::DocumentResourceFamilyBudget> family_;
   size_t admittedBytes_ = 0;
   size_t* candidates_ = nullptr;
-  bool* preserved_ = nullptr;
 };
 
 bool BackwardShapedGroups(const TextBackend::ShapedRun& shaped);
@@ -8100,7 +7789,6 @@ public:
                        const TextLayoutParams& params, bool* resourceRejected = nullptr,
                        std::size_t* fallbackCoverageEntries = nullptr,
                        std::size_t* bidiRunCandidates = nullptr,
-                       bool* bidiNestedOwnersPreserved = nullptr,
                        std::optional<size_t> bidiRunCandidateLimit = std::nullopt,
                        std::size_t* declaredFamilyListBuilds = nullptr,
                        std::size_t variationWorkLimit = fonts::kMaximumGlyphOutlineWork)
@@ -8112,7 +7800,7 @@ public:
         resourceRejected_(resourceRejected),
         fallbackCoverageEntries_(fallbackCoverageEntries),
         declaredFamilyListBuilds_(declaredFamilyListBuilds),
-        normalBidi_(registry, bidiRunCandidates, bidiNestedOwnersPreserved, bidiRunCandidateLimit) {
+        normalBidi_(registry, bidiRunCandidates, bidiRunCandidateLimit) {
     variationWork_.budget.glyphOutlineWork = variationWorkLimit;
   }
 
@@ -8126,7 +7814,7 @@ public:
                           return span.overflowWrap != OverflowWrap::Normal &&
                                  AllowsSoftWrap(span.whiteSpace) && !span.pathSpline;
                         });
-    if (prepareEmergency_ || (normalBidi_.appliesToFlatText() && params_.inlineSizePx > 0.0)) {
+    if (prepareEmergency_ || (normalBidi_.enabled && params_.inlineSizePx > 0.0)) {
       softWraps_ = SoftWrapOpportunities(text_);
     }
     for (const auto& span : text_.spans) {
@@ -8137,7 +7825,9 @@ public:
       return rejectLayout();
     }
     applyInlineWrap();
-    applyFinalAdjustments();
+    if (!applyFinalAdjustments()) {
+      return rejectLayout();
+    }
     ApplyPostTextPathTranslations(runs_, text_, postPathBoundaries_);
     if (params_.writingMode == WritingMode::SidewaysLr) {
       turnFlatGlyphsToSidewaysLr();
@@ -8439,7 +8129,7 @@ private:
   }
 
   bool prepareFullWidthShapingText(SpanState& state) {
-    if (normalBidi_.appliesToSpan(*state.span)) {
+    if (normalBidi_.enabled) {
       state.text = normalBidi_.spanText(state.span - text_.spans.data());
       return true;
     }
@@ -8516,7 +8206,7 @@ private:
 
   EmergencyWrapOptions* emergencyOptions(SpanState& state, size_t spanIndex) {
     const TextSpan& span = *state.span;
-    if (normalBidi_.appliesToSpan(span)) {
+    if (normalBidi_.enabled) {
       // Bidi text keeps the shapes of the unbroken text and breaks only between its clusters.
       return nullptr;
     }
@@ -8613,7 +8303,7 @@ private:
   /// when the span has none.
   std::string bidiTextWithLineFeeds(const SpanState& state) const {
     std::string result;
-    if (!normalBidi_.appliesToSpan(*state.span)) {
+    if (!normalBidi_.enabled) {
       return result;
     }
     const auto& range = normalBidi_.spans[state.span - text_.spans.data()];
@@ -8633,7 +8323,7 @@ private:
   /// ligature.
   void blockBidiLigatureBreaks(SpanState& state, size_t spanIndex, const ChunkShaper& shaper) {
     const TextSpan& span = *state.span;
-    if (!prepareEmergency_ || span.pathSpline || !normalBidi_.appliesToSpan(span) ||
+    if (!prepareEmergency_ || span.pathSpline || !normalBidi_.enabled ||
         span.overflowWrap == OverflowWrap::Normal || !AllowsSoftWrap(span.whiteSpace)) {
       return;
     }
@@ -8685,8 +8375,8 @@ private:
     const ChunkShaper shaper(backend_, variationWork_, state.run, state.text, state.vertical,
                              state.orientation, span.fontVariant, span.fontSynthesisSmallCaps,
                              state.fontKerning, fallback,
-                             normalBidi_.appliesToSpan(*state.span) ? &normalBidi_ : nullptr,
-                             spanIndex, span.openTypeLanguageTags, span.letterSpacingPx != 0.0);
+                             normalBidi_.enabled ? &normalBidi_ : nullptr, spanIndex,
+                             span.openTypeLanguageTags, span.letterSpacingPx != 0.0);
     state.shaping = shapeSpanChunks(state, spanIndex, shaper, fallback, std::move(cachedHead));
     blockBidiLigatureBreaks(state, spanIndex, shaper);
     state.run.shapedWithPreviousRun =
@@ -9121,7 +8811,7 @@ private:
   void recordBidiPlacement(const SpanState& state, const PreparedSpanChunk& prepared,
                            size_t glyphIndex, uint32_t codepoint, uint32_t positioningCluster,
                            const TextGlyph& glyph) {
-    if (!normalBidi_.appliesToFlatText() || state.span->pathSpline) {
+    if (!normalBidi_.enabled || state.span->pathSpline) {
       return;
     }
     const size_t span = state.span - text_.spans.data();
@@ -9217,7 +8907,7 @@ private:
 
   /// Records how a path span moves the flat pen. Must run before the pen advances past the span.
   void recordBidiPathPen(const SpanState& state) {
-    if (!normalBidi_.appliesToFlatText()) {
+    if (!normalBidi_.enabled) {
       return;
     }
     const Vector2d start = haveCurrentPosition_
@@ -9249,7 +8939,7 @@ private:
   /// Restore source byte indices only after shaping and path staging have consumed transformed
   /// text.
   void restoreSourceClusters(SpanState& state) const {
-    if (normalBidi_.appliesToSpan(*state.span)) {
+    if (normalBidi_.enabled) {
       const size_t span = state.span - text_.spans.data();
       for (auto& glyph : state.run.glyphs) {
         if (const auto index = normalBidi_.characterAt(span, glyph.cluster)) {
@@ -9328,7 +9018,7 @@ private:
         continue;
       }
       // Bidi text breaks in logical order, so its boundary is always the start of the cluster.
-      const uint32_t boundary = index != 0 && !normalBidi_.appliesToSpan(*state.span) &&
+      const uint32_t boundary = index != 0 && !normalBidi_.enabled &&
                                         GetPositioningCluster(state.run.glyphs[index - 1]) > cluster
                                     ? *std::upper_bound(clusters.begin(), clusters.end(), cluster)
                                     : cluster;
@@ -9591,7 +9281,7 @@ private:
 
   void applyInlineWrap() {
     // Placement of flat bidi text already breaks its lines.
-    if (runs_.empty() || normalBidi_.appliesToFlatText() || !HasLineLayout(text_, params_)) {
+    if (runs_.empty() || normalBidi_.enabled || !HasLineLayout(text_, params_)) {
       return;
     }
     const auto before = flatGlyphExtents();
@@ -9801,25 +9491,33 @@ private:
     });
   }
 
-  void applyFinalAdjustments() {
+  /// Applies `textLength`, line-relative shifts, paths and `text-anchor`. Returns false when
+  /// `textLength` exceeds its work limit.
+  bool applyFinalAdjustments() {
     if (runs_.empty()) {
-      return;
+      return true;
     }
     MarkTextChunkStarts(runs_, chunkBoundaries_);
     const bool vertical = isVertical(params_.writingMode);
-    const bool ownerHandled =
-        wrapped_ || ApplyTextLengthOwnerPlan(registry_, runs_, text_, runExtents_, params_,
-                                             vertical, deferredTextPaths_, chunkBoundaries_);
+    const std::optional<bool> ownerHandled =
+        wrapped_ ? true
+                 : ApplyTextLengthOwnerPlan(registry_, runs_, text_, runExtents_, params_, vertical,
+                                            deferredTextPaths_, chunkBoundaries_,
+                                            normalBidi_.budget.remaining.ownerWork);
     if (!ownerHandled) {
+      return false;
+    }
+    if (!*ownerHandled) {
       applyTextLength(runs_, text_, runExtents_, params_, vertical, currentPenX_, currentPenY_);
     }
     applyLineRelativeBaselineShifts();
     placeDeferredTextPaths();
-    if (wrapped_ && !normalBidi_.appliesToFlatText()) {
-      return;  // Wrapping anchored every line.
+    if (wrapped_ && !normalBidi_.enabled) {
+      return true;  // Wrapping anchored every line.
     }
     applyTextAnchor(runs_, chunkBoundaries_, text_, vertical, anchorExclusions_,
                     TextAreaIndent(params_), params_.direction == Direction::Rtl);
+    return true;
   }
 
   struct BidiPlacement {
@@ -10499,7 +10197,7 @@ private:
     if (normalBidi_.budget.rejected || normalBidi_.work.rejected) {
       return normalBidi_.reject();
     }
-    if (!normalBidi_.appliesToFlatText()) {
+    if (!normalBidi_.enabled) {
       return true;
     }
     if (!layoutBidiLines()) {
@@ -10585,8 +10283,8 @@ private:
 
   bool hasCrossSpanContinuationText(const SpanState& state, const TextSpan& nextSpan,
                                     std::string_view nextText) const {
-    if (nextSpan.hidden || nextSpan.textPathFailed || nextText.empty() ||
-        normalBidi_.appliesToSpan(nextSpan) || StartsNewKerningChunk(nextSpan, state.vertical)) {
+    if (nextSpan.hidden || nextSpan.textPathFailed || nextText.empty() || normalBidi_.enabled ||
+        StartsNewKerningChunk(nextSpan, state.vertical)) {
       return false;
     }
     const bool hasBreakingY = (!nextSpan.pathSpline || state.vertical) && nextSpan.hasExplicitY();
@@ -10737,8 +10435,8 @@ private:
   }
 
   bool canStartCrossSpanShaping(const SpanState& state, size_t spanIndex) const {
-    if (!backend_.supportsComplexShaping() || params_.inlineSizePx > 0.0 ||
-        normalBidi_.appliesToSpan(*state.span) || prepareEmergency_) {
+    if (!backend_.supportsComplexShaping() || params_.inlineSizePx > 0.0 || normalBidi_.enabled ||
+        prepareEmergency_) {
       return false;
     }
     return !state.fullWidthText && state.controlShapingText.empty() && state.fontSizePx > 0.0f &&
@@ -11077,7 +10775,6 @@ std::vector<TextRun> TextEngine::layoutWithResourceStatus(
   resourceRejected = false;
   declaredFamilyListBuilds_ = 0;
   bidiRunCandidates_ = 0;
-  bidiNestedOwnersPreserved_ = false;
   const auto wrappedText = params.inlineSizePx > 0.0 ? WithoutIgnoredPositions(text) : std::nullopt;
   const components::ComputedTextComponent& positionedText = wrappedText ? *wrappedText : text;
   std::optional<components::ComputedTextComponent> sidewaysText;
@@ -11087,8 +10784,7 @@ std::vector<TextRun> TextEngine::layoutWithResourceStatus(
   auto runs = TextLayoutInvocation(
                   registry_, fontManager_, *backend_, sidewaysText ? *sidewaysText : positionedText,
                   params, &resourceRejected, &fallbackCoverageEntries_, &bidiRunCandidates_,
-                  &bidiNestedOwnersPreserved_, bidiRunCandidateLimit_, &declaredFamilyListBuilds_,
-                  variationWorkLimit_)
+                  bidiRunCandidateLimit_, &declaredFamilyListBuilds_, variationWorkLimit_)
                   .run();
   for (size_t index = 0; index < runs.size() && index < text.spans.size(); ++index) {
     const auto& span = text.spans[index];

@@ -83,7 +83,8 @@ struct ChunkBoundary {
   bool absoluteX = false;                ///< This boundary applies an authored absolute x position.
   bool absoluteY = false;                ///< This boundary applies an authored absolute y position.
   std::optional<double> anchorPosition;  ///< Explicit inline origin, independent of run storage.
-  /// First visual glyph used to carry a y-only continuation through textLength adjustment.
+  /// First visual glyph, which carries a chunk without an absolute inline position through
+  /// `textLength` adjustment.
   std::optional<std::pair<size_t, size_t>> visualFirstGlyph;
   // Fields below stay last, so positional initializers of the earlier fields stay valid.
   /// The chunk's first span progresses right to left on its line.

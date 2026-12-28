@@ -142,11 +142,6 @@ public:
     variationWorkLimit_ = std::min(limit, fonts::kMaximumGlyphOutlineWork);
   }
 
-  /// Whether the last layout preserved legacy ordering for unsupported nested length owners.
-  [[nodiscard]] bool bidiNestedOwnersPreservedForTesting() const {
-    return bidiNestedOwnersPreserved_;
-  }
-
   /// Span bounding-box entries examined while building or answering object-box queries.
   [[nodiscard]] std::size_t objectBoundingBoxSpanVisitsForTesting() const {
     return objectBoundingBoxSpanVisits_;
@@ -427,7 +422,6 @@ private:
   std::size_t bidiRunCandidates_ = 0;
   std::optional<std::size_t> bidiRunCandidateLimit_;
   std::size_t variationWorkLimit_ = fonts::kMaximumGlyphOutlineWork;
-  bool bidiNestedOwnersPreserved_ = false;
   mutable std::size_t objectBoundingBoxSpanVisits_ = 0;
   std::size_t elementBoundsVisits_ = 0;
   mutable Mutex faceUnitsCacheMutex_;

@@ -2615,21 +2615,19 @@ TEST(TextEngineTest, BidiNormalTextLengthUsesVisualExtentAcrossRealDomPaintSpans
     ASSERT_THAT(split, SizeIs(11));
     const double trailing = adjust == "spacing" ? (100 - advance) / 3 : 0;
     EXPECT_THAT(whole[0], DoubleEq(20));
-    EXPECT_THAT(whole[1] - whole[0], DoubleEq(100));
-    EXPECT_THAT(whole[2], DoubleEq(120 + trailing));
+    EXPECT_THAT(whole[1] - whole[0], DoubleNear(100, 1e-9));
+    EXPECT_THAT(whole[2], DoubleNear(120 + trailing, 1e-9));
     for (size_t index = 0; index < whole.size(); ++index) {
       SCOPED_TRACE(index);
-      EXPECT_THAT(split[index], DoubleEq(whole[index]));
+      EXPECT_THAT(split[index], DoubleNear(whole[index], 1e-9));
     }
   }
 }
 
 struct BidiOwnerDomSnapshot {
-  bool preserved = false;
   size_t visualGlyphs = 0;
   std::vector<std::pair<double, double>> ownerCells;
   std::vector<std::pair<double, double>> rootCells;
-  std::vector<uint32_t> firstSourceClusters;
   double tailX = 0;
 };
 
@@ -2653,6 +2651,13 @@ std::pair<double, double> DomInlineBounds(const std::vector<std::pair<double, do
   return {left, right};
 }
 
+MATCHER(CellNear, "is within rounding of the expected cell") {
+  const auto& [actual, expected] = arg;
+  return testing::ExplainMatchResult(
+      testing::Pair(DoubleNear(expected.first, 1e-9), DoubleNear(expected.second, 1e-9)), actual,
+      result_listener);
+}
+
 std::string BidiOwnerDomSource(std::string_view adjust, bool nested, bool interleaved,
                                std::string_view tailAttributes) {
   const std::string parent =
@@ -2666,24 +2671,6 @@ std::string BidiOwnerDomSource(std::string_view adjust, bool nested, bool interl
          parent + ">" + leading + "<tspan id='owner' textLength='" + (nested ? "60" : "100") +
          "' lengthAdjust='" + childAdjust + "'>" + childBody + "</tspan>" + sibling +
          "<tspan id='tail' " + std::string(tailAttributes) + ">X</tspan></text></svg>";
-}
-
-std::vector<uint32_t> OwnerSourceClusters(const components::ComputedTextComponent& text,
-                                          std::span<const TextRun> runs, Entity owner) {
-  size_t ownerSpans = 0;
-  std::vector<uint32_t> result;
-  for (size_t index = 0; index < text.spans.size() && index < runs.size(); ++index) {
-    if (text.spans[index].sourceEntity != owner) {
-      continue;
-    }
-    ++ownerSpans;
-    for (const auto& glyph : runs[index].glyphs) {
-      result.push_back(glyph.cluster);
-    }
-  }
-  EXPECT_THAT(ownerSpans, Gt(0u));
-  EXPECT_THAT(result, Not(IsEmpty()));
-  return result;
 }
 
 std::optional<BidiOwnerDomSnapshot> CaptureBidiOwnerDom(std::string_view adjust, bool nested,
@@ -2719,17 +2706,12 @@ std::optional<BidiOwnerDomSnapshot> CaptureBidiOwnerDom(std::string_view adjust,
   result.ownerCells = DomInlineCells(engine, owner->unsafeEntityHandle());
   result.rootCells = DomInlineCells(engine, root->unsafeEntityHandle());
   result.tailX = ValueOrTestFailure(engine.getStartPositionOfChar(tail->unsafeEntityHandle(), 0)).x;
-  result.preserved = engine.bidiNestedOwnersPreservedForTesting();
   for (const auto& run : geometry.runs) {
     for (const auto& glyph : run.glyphs) {
       EXPECT_THAT(glyph.glyphIndex, Gt(0));
       result.visualGlyphs += glyph.visualOrder.has_value();
     }
   }
-  const auto& text =
-      registry.get<components::ComputedTextComponent>(root->unsafeEntityHandle().entity());
-  result.firstSourceClusters =
-      OwnerSourceClusters(text, geometry.runs, owner->unsafeEntityHandle().entity());
   return result;
 }
 
@@ -2738,29 +2720,33 @@ TEST(TextEngineTest, BidiNormalContiguousNestedLengthOwnersKeepTheFixedChildExte
     SCOPED_TRACE(adjust);
     const auto result = CaptureBidiOwnerDom(adjust, true, false);
     ASSERT_THAT(result.has_value(), testing::IsTrue());
-    EXPECT_THAT(result->preserved, testing::IsFalse());
     EXPECT_THAT(result->visualGlyphs, Gt(0));
     ASSERT_THAT(result->ownerCells, SizeIs(4));
     const auto [left, right] = DomInlineBounds(result->ownerCells);
-    EXPECT_THAT(right - left, DoubleEq(60));
+    EXPECT_THAT(right - left, DoubleNear(60, 1e-9));
     const auto [outerLeft, outerRight] = DomInlineBounds(result->rootCells);
     EXPECT_THAT(outerLeft, DoubleEq(20));
-    EXPECT_THAT(outerRight - outerLeft, DoubleEq(160));
+    EXPECT_THAT(outerRight - outerLeft, DoubleNear(160, 1e-9));
   }
 }
 
-TEST(TextEngineTest, BidiNormalInterleavedNestedLengthOwnerPreservesPriorLayoutCapability) {
+TEST(TextEngineTest, BidiNormalInterleavedNestedLengthOwnerFitsItsParent) {
   const auto result = CaptureBidiOwnerDom("spacingAndGlyphs", true, true);
   ASSERT_THAT(result.has_value(), testing::IsTrue());
-  EXPECT_THAT(result->preserved, testing::IsTrue());
-  EXPECT_THAT(result->visualGlyphs, Eq(0u));
-  EXPECT_THAT(result->firstSourceClusters, ElementsAre(0u, 1u, 2u, 3u, 5u));
+  // The owner is "ab " and two Hebrew letters, which its sibling's two letters separate.
+  EXPECT_THAT(result->visualGlyphs, Eq(8u));
   ASSERT_THAT(result->ownerCells, SizeIs(5));
-  const auto [left, right] = DomInlineBounds(result->ownerCells);
-  EXPECT_THAT(right - left, DoubleEq(60));
+  ASSERT_THAT(result->rootCells, SizeIs(8));
+  // Each right-to-left cell runs from its right edge to its left edge.
+  const auto left = [&](size_t index) {
+    return std::min(result->rootCells[index].first, result->rootCells[index].second);
+  };
+  const std::vector<double> visual = {left(0), left(1), left(2), left(6),
+                                      left(5), left(4), left(3), left(7)};
+  EXPECT_THAT(visual, testing::WhenSorted(testing::ElementsAreArray(visual)));
   const auto [outerLeft, outerRight] = DomInlineBounds(result->rootCells);
   EXPECT_THAT(outerLeft, DoubleEq(20));
-  EXPECT_THAT(outerRight - outerLeft, DoubleEq(160));
+  EXPECT_THAT(outerRight - outerLeft, DoubleNear(160, 1e-9));
 }
 
 TEST(TextEngineTest, BidiNormalSingleDisjointLengthOwnerKeepsItsTargetAndLogicalContinuation) {
@@ -2783,14 +2769,13 @@ TEST(TextEngineTest, BidiNormalSingleDisjointLengthOwnerKeepsItsTargetAndLogical
       SCOPED_TRACE(testing::Message() << adjust << ": " << tail);
       const auto result = CaptureBidiOwnerDom(adjust, false, true, tail);
       ASSERT_THAT(result.has_value(), testing::IsTrue());
-      EXPECT_THAT(result->preserved, testing::IsFalse());
       EXPECT_THAT(result->visualGlyphs, Gt(0));
       ASSERT_THAT(result->ownerCells, SizeIs(5));
       const auto [left, right] = DomInlineBounds(result->ownerCells);
       EXPECT_THAT(left, DoubleEq(20));
-      EXPECT_THAT(right - left, DoubleEq(100));
+      EXPECT_THAT(right - left, DoubleNear(100, 1e-9));
       const double carry = adjust == "spacing" ? (100 - natural) / 4 : 0;
-      EXPECT_THAT(result->tailX, DoubleEq(tail.front() == 'x' ? 200 : 120 + carry));
+      EXPECT_THAT(result->tailX, DoubleNear(tail.front() == 'x' ? 200 : 120 + carry, 1e-9));
     }
   }
 }
@@ -2812,15 +2797,11 @@ public:
 
 struct EqualRangeOwnerProfile {
   std::vector<std::string_view> adjustments;
-  bool preserved;
   bool negativeDx = true;
 };
 
-std::string EqualRangeOwnerSource(const EqualRangeOwnerProfile& profile, size_t precedingNodes) {
+std::string EqualRangeOwnerSource(const EqualRangeOwnerProfile& profile) {
   std::string result = "<svg xmlns='http://www.w3.org/2000/svg' viewBox='-100 0 300 200'>";
-  for (size_t index = 0; index < precedingNodes; ++index) {
-    result += "<g/>";
-  }
   for (size_t index = 0; index < profile.adjustments.size(); ++index) {
     const std::string tag = index == 0 ? "text" : "tspan";
     result += "<" + tag + " id='o" + std::to_string(index) + "' textLength='60' lengthAdjust='" +
@@ -2840,161 +2821,79 @@ std::string EqualRangeOwnerSource(const EqualRangeOwnerProfile& profile, size_t 
   return result + "</svg>";
 }
 
-/// Removing only empty spans preserves cells while making sole-child owner intervals identical.
-void RemoveEmptyOwnerSpans(components::ComputedTextComponent& text) {
-  std::vector<size_t> offsets{0};
-  decltype(text.spans) retained;
-  for (const auto& span : text.spans) {
-    if (span.start != span.end) {
-      retained.push_back(span);
-    }
-    offsets.push_back(retained.size());
-  }
-  for (auto& [owner, range] : text.ownerSpanRanges) {
-    (void)owner;
-    range = {offsets[range.begin], offsets[range.end]};
-  }
-  text.spans = std::move(retained);
-}
-
-std::vector<Entity> EqualRangeOwnerEntities(SVGDocument& document, size_t count) {
-  std::vector<Entity> owners;
-  for (size_t index = 0; index < count; ++index) {
-    const auto element = document.querySelector("#o" + std::to_string(index));
-    EXPECT_THAT(element, testing::Optional(_));
-    if (!element) {
-      return {};
-    }
-    owners.push_back(element->unsafeEntityHandle().entity());
-  }
-  return owners;
-}
-
-void ReorderEqualRangeOwners(components::ComputedTextComponent& text,
-                             std::span<const Entity> owners, std::span<const size_t> order,
-                             size_t buckets) {
-  auto original = std::move(text.ownerSpanRanges);
-  text.ownerSpanRanges.clear();
-  text.ownerSpanRanges.rehash(buckets);
-  for (const auto& [owner, range] : original) {
-    if (std::find(owners.begin(), owners.end(), owner) == owners.end()) {
-      text.ownerSpanRanges.emplace(owner, range);
-    }
-  }
-  const auto first = original.at(owners.front());
-  for (size_t index : order) {
-    const auto range = original.at(owners[index]);
-    EXPECT_THAT(range.begin, Eq(first.begin));
-    EXPECT_THAT(range.end, Eq(first.end));
-    text.ownerSpanRanges.emplace(owners[index], range);
-  }
-}
-
-std::optional<BidiOwnerDomSnapshot> CaptureEqualRangeOwnerProfile(
-    const EqualRangeOwnerProfile& profile, std::span<const size_t> order, size_t buckets,
-    size_t precedingNodes = 0) {
+BidiOwnerDomSnapshot CaptureEqualRangeOwnerProfile(const EqualRangeOwnerProfile& profile) {
   ParseWarningSink warnings;
-  auto parsed =
-      parser::SVGParser::ParseSVG(EqualRangeOwnerSource(profile, precedingNodes), warnings);
+  auto parsed = parser::SVGParser::ParseSVG(EqualRangeOwnerSource(profile), warnings);
   EXPECT_THAT(parsed, ParseResultIs(_));
   if (parsed.hasError()) {
-    return std::nullopt;
+    return {};
   }
   auto document = std::move(parsed).result();
-  const auto owners = EqualRangeOwnerEntities(document, profile.adjustments.size());
-  if (owners.size() != profile.adjustments.size()) {
-    return std::nullopt;
+  const auto root = document.querySelector("#o0");
+  EXPECT_THAT(root, testing::Optional(_));
+  if (!root) {
+    return {};
   }
   auto& registry = document.registry();
   FontManager fonts(registry);
   TextEngine engine(fonts, registry, std::make_unique<BidiBacktrackingBackend>());
-  engine.prepareForElement(EntityHandle(registry, owners.front()), warnings);
-  auto& text = registry.get<components::ComputedTextComponent>(owners.front());
-  RemoveEmptyOwnerSpans(text);
-  ReorderEqualRangeOwners(text, owners, order, buckets);
-  auto params = MakeTextParams(20);
-  params.textLength = Lengthd(60);
-  params.lengthAdjust = profile.adjustments.front() == "spacingAndGlyphs"
-                            ? LengthAdjust::SpacingAndGlyphs
-                            : LengthAdjust::Spacing;
-  const auto runs = engine.layout(text, params);
+  engine.prepareForElement(root->unsafeEntityHandle(), warnings);
+  const auto& geometry = engine.ensureComputedTextGeometryComponent(root->unsafeEntityHandle());
   BidiOwnerDomSnapshot result;
-  result.preserved = engine.bidiNestedOwnersPreservedForTesting();
-  for (const auto& run : runs) {
+  result.rootCells = DomInlineCells(engine, root->unsafeEntityHandle());
+  for (const auto& run : geometry.runs) {
     for (const auto& glyph : run.glyphs) {
       EXPECT_THAT(glyph.glyphIndex, Gt(0));
-      result.rootCells.emplace_back(glyph.xPosition, glyph.xPosition + glyph.xAdvance);
       result.visualGlyphs += glyph.visualOrder.has_value();
     }
   }
   return result;
 }
 
-void CheckEqualRangeOwnerOrders(const EqualRangeOwnerProfile& profile) {
-  std::vector<size_t> order;
-  for (size_t index = 0; index < profile.adjustments.size(); ++index) {
-    order.push_back(index);
+TEST(TextEngineTest, BidiNormalEqualRangeOwnersAdjustOnlyTheInnermostElement) {
+  // Every element has the same content and length, so an ancestor finds one resolved child.
+  const std::string_view spacing = "spacing";
+  const std::string_view scaling = "spacingAndGlyphs";
+  const std::vector<EqualRangeOwnerProfile> profiles = {
+      {{scaling, spacing}},          {{spacing, scaling}},          {{scaling, spacing}, false},
+      {{scaling, spacing, spacing}}, {{spacing, scaling, spacing}}, {{spacing, spacing, scaling}},
+  };
+  for (const auto& profile : profiles) {
+    SCOPED_TRACE(testing::Message()
+                 << testing::PrintToString(profile.adjustments) << ": " << profile.negativeDx);
+    const auto result = CaptureEqualRangeOwnerProfile(profile);
+    ASSERT_THAT(result.rootCells, SizeIs(3));
+    EXPECT_THAT(result.visualGlyphs, Eq(3u));
+    const auto [left, right] = DomInlineBounds(result.rootCells);
+    EXPECT_THAT(left, DoubleNear(0, 1e-9));
+    // Spacing moves the last letter by the missing 30, but the backward shift makes another letter
+    // the leftmost one, so only 5 of that is visible.
+    const bool backward = profile.negativeDx && profile.adjustments.back() == spacing;
+    EXPECT_THAT(right, DoubleNear(backward ? 35 : 60, 1e-9));
   }
-  do {
-    for (size_t buckets : {2u, 17u}) {
-      for (size_t precedingNodes : {0u, 1u}) {
-        SCOPED_TRACE(testing::Message()
-                     << testing::PrintToString(profile.adjustments) << ": "
-                     << testing::PrintToString(order) << ": " << buckets << ": " << precedingNodes);
-        const auto result = CaptureEqualRangeOwnerProfile(profile, order, buckets, precedingNodes);
-        ASSERT_THAT(result.has_value(), testing::IsTrue());
-        ASSERT_THAT(result->rootCells, SizeIs(3));
-        EXPECT_THAT(result->preserved, Eq(profile.preserved));
-        EXPECT_THAT(result->visualGlyphs, Eq(profile.preserved ? 0u : 3u));
-      }
-    }
-  } while (std::next_permutation(order.begin(), order.end()));
 }
 
-TEST(TextEngineTest, BidiNormalEqualRangeOwnersFollowAuthoredAncestryInEitherMapOrder) {
-  CheckEqualRangeOwnerOrders({{"spacingAndGlyphs", "spacing"}, true});
-  CheckEqualRangeOwnerOrders({{"spacing", "spacingAndGlyphs"}, false});
-  CheckEqualRangeOwnerOrders({{"spacingAndGlyphs", "spacing"}, false, false});
-}
-
-TEST(TextEngineTest, BidiNormalEqualRangeOwnersRetainMultipleManagedAncestorScopes) {
-  CheckEqualRangeOwnerOrders({{"spacingAndGlyphs", "spacing", "spacing"}, true});
-  CheckEqualRangeOwnerOrders({{"spacing", "spacingAndGlyphs", "spacing"}, true});
-  CheckEqualRangeOwnerOrders({{"spacing", "spacing", "spacingAndGlyphs"}, false});
-}
-
-TEST(TextEngineTest, BidiNormalEqualRangeDeepOwnerChainRetainsItsSupportedLeafScaling) {
-  EqualRangeOwnerProfile profile{std::vector<std::string_view>(64, "spacing"), false};
+TEST(TextEngineTest, BidiNormalEqualRangeDeepOwnerChainRetainsItsLeafScaling) {
+  EqualRangeOwnerProfile profile{std::vector<std::string_view>(64, "spacing")};
   profile.adjustments.back() = "spacingAndGlyphs";
-  std::vector<size_t> order;
-  for (size_t index = 0; index < profile.adjustments.size(); ++index) {
-    order.push_back(index);
-  }
-  for (bool reverse : {false, true}) {
-    SCOPED_TRACE(reverse);
-    if (reverse) {
-      std::reverse(order.begin(), order.end());
-    }
-    const auto result = CaptureEqualRangeOwnerProfile(profile, order, 17);
-    ASSERT_THAT(result.has_value(), testing::IsTrue());
-    EXPECT_THAT(result->preserved, testing::IsFalse());
-    EXPECT_THAT(result->rootCells, SizeIs(3));
-    EXPECT_THAT(result->visualGlyphs, Eq(3u));
-  }
+  const auto result = CaptureEqualRangeOwnerProfile(profile);
+  ASSERT_THAT(result.rootCells, SizeIs(3));
+  EXPECT_THAT(result.visualGlyphs, Eq(3u));
+  const auto [left, right] = DomInlineBounds(result.rootCells);
+  EXPECT_THAT(right - left, DoubleNear(60, 1e-9));
 }
 
-std::optional<BidiOwnerDomSnapshot> CaptureBacktrackingOwnerProfile(bool bidi,
-                                                                    bool laterPaintReset) {
-  const std::string middle = bidi ? "א" : "Z";
-  const std::string body =
-      laterPaintReset ? "A<tspan x='-10'>" + middle + "</tspan>B" : "A" + middle + "B";
+std::optional<BidiOwnerDomSnapshot> CaptureBacktrackingOwnerProfile(bool laterPaintReset,
+                                                                    std::string_view fontKerning) {
+  const std::string body = laterPaintReset ? "A<tspan x='-10'>א</tspan>B" : "AאB";
   const std::string displacement = laterPaintReset ? "" : " dx='0 -30 0'";
   ParseWarningSink warnings;
   auto parsed = parser::SVGParser::ParseSVG(
       "<svg xmlns='http://www.w3.org/2000/svg' viewBox='-100 0 300 200'>"
-      "<text id='t' x='-20' y='80' font-size='20' font-kerning='none' textLength='100'"
-      " lengthAdjust='spacingAndGlyphs'>P<tspan id='owner' textLength='60'" +
-          displacement + ">" + body + "</tspan>Q</text></svg>",
+      "<text id='t' x='-20' y='80' font-size='20' textLength='100'"
+      " lengthAdjust='spacingAndGlyphs' style='font-kerning:" +
+          std::string(fontKerning) + "'>P<tspan id='owner' textLength='60'" + displacement + ">" +
+          body + "</tspan>Q</text></svg>",
       warnings);
   EXPECT_THAT(parsed, ParseResultIs(_));
   if (parsed.hasError()) {
@@ -3014,7 +2913,6 @@ std::optional<BidiOwnerDomSnapshot> CaptureBacktrackingOwnerProfile(bool bidi,
   const auto& geometry = engine.ensureComputedTextGeometryComponent(root->unsafeEntityHandle());
   EXPECT_THAT(geometry.runs, Not(IsEmpty()));
   BidiOwnerDomSnapshot result;
-  result.preserved = engine.bidiNestedOwnersPreservedForTesting();
   result.rootCells = DomInlineCells(engine, root->unsafeEntityHandle());
   result.ownerCells = DomInlineCells(engine, owner->unsafeEntityHandle());
   for (const auto& run : geometry.runs) {
@@ -3026,30 +2924,42 @@ std::optional<BidiOwnerDomSnapshot> CaptureBacktrackingOwnerProfile(bool bidi,
   return result;
 }
 
-TEST(TextEngineTest, BidiNormalScalingParentWithPotentiallyBacktrackingChildPreservesPriorLayout) {
-  for (bool laterPaintReset : {false, true}) {
-    SCOPED_TRACE(laterPaintReset);
-    const auto legacy = CaptureBacktrackingOwnerProfile(false, laterPaintReset);
-    const auto bidi = CaptureBacktrackingOwnerProfile(true, laterPaintReset);
-    ASSERT_THAT(legacy.has_value(), testing::IsTrue());
-    ASSERT_THAT(bidi.has_value(), testing::IsTrue());
-    ASSERT_THAT(legacy->rootCells, SizeIs(5));
-    ASSERT_THAT(legacy->ownerCells, SizeIs(3));
-    EXPECT_THAT(legacy->preserved, testing::IsFalse());
-    EXPECT_THAT(bidi->preserved, testing::IsTrue());
-    EXPECT_THAT(bidi->visualGlyphs, Eq(0u));
-    // Both scripts have the same independently specified ten-pixel metrics in this fixture.
-    EXPECT_THAT(bidi->rootCells, testing::ElementsAreArray(legacy->rootCells));
-    EXPECT_THAT(bidi->ownerCells, testing::ElementsAreArray(legacy->ownerCells));
+TEST(TextEngineTest, BidiNormalScalingParentKeepsABacktrackingChild) {
+  using Cell = std::pair<double, double>;
+  // Every letter is 10 wide. The child spaces its letters by 15, or by 20 after a reset, and keeps
+  // them. That leaves 55 or 60 for what the parent scales: its own letters P and Q and, with
+  // kerning, the 3 between each of them and the child.
+  const std::vector<std::pair<std::string_view, double>> kernings = {{"none", 0}, {"normal", 3}};
+  for (const auto& [fontKerning, kern] : kernings) {
+    for (bool laterPaintReset : {false, true}) {
+      SCOPED_TRACE(testing::Message()
+                   << "kerning " << fontKerning << ", reset " << laterPaintReset);
+      const auto result = CaptureBacktrackingOwnerProfile(laterPaintReset, fontKerning);
+      ASSERT_THAT(result.has_value(), testing::IsTrue());
+      EXPECT_THAT(result->visualGlyphs, Eq(5u));
+      const double scale = (laterPaintReset ? 60 : 55) / (2 * (10 + kern));
+      const Cell first{-20, -20 + 10 * scale};
+      const Cell last{80 - 10 * scale, 80};
+      if (laterPaintReset) {
+        EXPECT_THAT(result->rootCells,
+                    testing::Pointwise(
+                        CellNear(), std::vector<Cell>{first, {10, 20}, {0, -10}, {20, 30}, last}));
+      } else {
+        EXPECT_THAT(result->rootCells,
+                    testing::Pointwise(
+                        CellNear(),
+                        std::vector<Cell>{first, {7.5, 17.5}, {12.5, 2.5}, {27.5, 37.5}, last}));
+      }
+    }
   }
 }
 
-BidiOwnerDomSnapshot CaptureSyntheticBacktrackingOwner(bool bidi) {
+TEST(TextEngineTest, BidiNormalSyntheticScalingParentKeepsABacktrackingChild) {
   Registry registry;
   FontManager fonts(registry);
   TextEngine engine(fonts, registry, std::make_unique<BidiBacktrackingBackend>());
   components::ComputedTextComponent text;
-  auto span = MakeSpan(bidi ? "AאB" : "AZB");
+  auto span = MakeSpan("AאB");
   span.xList = {Lengthd(-20)};
   span.dxList = {Lengthd(0), Lengthd(-30), Lengthd(0)};
   span.textLength = Lengthd(60);
@@ -3058,26 +2968,15 @@ BidiOwnerDomSnapshot CaptureSyntheticBacktrackingOwner(bool bidi) {
   auto params = MakeTextParams(20);
   params.textLength = Lengthd(100);
   params.lengthAdjust = LengthAdjust::SpacingAndGlyphs;
-  const auto runs = engine.layout(text, params);
-  BidiOwnerDomSnapshot result;
-  result.preserved = engine.bidiNestedOwnersPreservedForTesting();
-  for (const auto& run : runs) {
+  std::vector<std::pair<double, double>> cells;
+  for (const auto& run : engine.layout(text, params)) {
     for (const auto& glyph : run.glyphs) {
-      result.rootCells.emplace_back(glyph.xPosition, glyph.xPosition + glyph.xAdvance);
-      result.visualGlyphs += glyph.visualOrder.has_value();
+      cells.emplace_back(glyph.xPosition, glyph.xPosition + glyph.xAdvance);
     }
   }
-  return result;
-}
-
-TEST(TextEngineTest, BidiNormalSyntheticScalingParentUsesTheSameBacktrackingCapabilityBoundary) {
-  const auto legacy = CaptureSyntheticBacktrackingOwner(false);
-  const auto bidi = CaptureSyntheticBacktrackingOwner(true);
-  ASSERT_THAT(legacy.rootCells, SizeIs(3));
-  EXPECT_THAT(legacy.preserved, testing::IsFalse());
-  EXPECT_THAT(bidi.preserved, testing::IsTrue());
-  EXPECT_THAT(bidi.visualGlyphs, Eq(0u));
-  EXPECT_THAT(bidi.rootCells, testing::ElementsAreArray(legacy.rootCells));
+  // The parent has no characters of its own. Anchoring moves the leftmost letter to -20.
+  EXPECT_THAT(cells, testing::Pointwise(CellNear(), std::vector<std::pair<double, double>>{
+                                                        {-15, -5}, {-20, -10}, {5, 15}}));
 }
 
 std::vector<TextRun> BidiBacktrackingDomLayout(std::string_view adjust) {

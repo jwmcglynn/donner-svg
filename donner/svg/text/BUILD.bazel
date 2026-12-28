@@ -363,6 +363,16 @@ donner_cc_library(
 )
 
 donner_cc_library(
+    name = "visual_text_length",
+    srcs = ["VisualTextLength.cc"],
+    hdrs = ["VisualTextLength.h"],
+    deps = [
+        "//donner/base",
+        "//donner/svg/core",
+    ],
+)
+
+donner_cc_library(
     name = "text_engine",
     srcs = ["TextEngine.cc"],
     hdrs = [
@@ -406,6 +416,7 @@ donner_cc_library(
         ":text_layout_params",
         ":text_transform",
         ":text_types",
+        ":visual_text_length",
         "//donner/base",
         "//donner/base/xml/components",
         "//donner/svg/components:components_core",
@@ -683,6 +694,16 @@ donner_cc_test(
     data = ["tests/unicode/GraphemeBreakTest.txt"],
     deps = [
         ":grapheme_break",
+        "@com_google_gtest//:gtest_main",
+    ],
+)
+
+donner_cc_test(
+    name = "visual_text_length_tests",
+    srcs = ["tests/VisualTextLength_tests.cc"],
+    deps = [
+        ":visual_text_length",
+        "//donner/svg/core",
         "@com_google_gtest//:gtest_main",
     ],
 )

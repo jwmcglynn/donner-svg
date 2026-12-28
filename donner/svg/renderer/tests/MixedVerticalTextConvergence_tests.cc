@@ -889,18 +889,22 @@ TEST(MixedVerticalDecoration, MultiAdvanceClusterRetainsPreviousGlyphMarkPivot) 
       Vector2Eq(testing::DoubleNear(expected.x, 1e-6), testing::DoubleNear(expected.y, 1e-6)));
 }
 
-TEST_F(MixedVerticalTextConvergence, VerticalLengthOwnerRetainsItsExistingLayoutProfile) {
-  auto supported = document(kArabic);
-  ASSERT_THAT(TextGeometry(supported), testing::NotNull());
-  EXPECT_THAT(supported.registry().ctx().get<TextEngine>().bidiRunCandidatesForTesting(),
-              testing::Gt(0));
+TEST_F(MixedVerticalTextConvergence, VerticalLengthOwnerIsReordered) {
   auto owned = document("<tspan textLength='60' lengthAdjust='spacingAndGlyphs'>اليابان</tspan>");
   const auto* geometry = TextGeometry(owned);
   ASSERT_THAT(geometry, testing::NotNull());
-  EXPECT_THAT(owned.querySelector("#text")->cast<SVGTextElement>().getComputedTextLength(),
-              testing::DoubleNear(60, 1e-6));
-  EXPECT_THAT(owned.registry().ctx().get<TextEngine>().bidiRunCandidatesForTesting(),
-              testing::Eq(0));
+  for (const auto& run : geometry->runs) {
+    for (const auto& glyph : run.glyphs) {
+      EXPECT_THAT(glyph.visualOrder, testing::Optional(testing::_));
+    }
+  }
+  const auto text = owned.querySelector("#text")->cast<SVGTextElement>();
+  EXPECT_THAT(text.getComputedTextLength(), testing::DoubleNear(60, 1e-6));
+  const auto first = text.getStartPositionOfChar(0);
+  const auto last = text.getEndPositionOfChar(6);
+  ASSERT_THAT(first, testing::Optional(testing::_));
+  ASSERT_THAT(last, testing::Optional(testing::_));
+  EXPECT_THAT(first->y - last->y, testing::DoubleNear(60, 1e-6)) << "the text runs upward";
 }
 
 TEST_F(MixedVerticalTextConvergence, MixedSidewaysJaKeepsHorizontalKerningAcrossPaintSpans) {

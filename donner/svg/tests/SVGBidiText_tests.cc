@@ -222,6 +222,33 @@ TEST_P(DownwardVerticalBidiTest, WrappedLinesAreOrderedOnTheirOwn) {
   EXPECT_THAT(rtl.inlineSpan(6, 5).second, DoubleNear(100.0, 1e-6));
 }
 
+TEST_P(DownwardVerticalBidiTest, TextLengthKeepsTheVisualOrder) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  for (const std::string adjust : {"spacing", "spacingAndGlyphs"}) {
+    SCOPED_TRACE(adjust);
+    const std::string length = "textLength='200' lengthAdjust='" + adjust + "'";
+    const TextGeometry ltr = layOut(length, "ab CD");
+    EXPECT_THAT(ltr.visualLines("ab CD"), ElementsAre("abDC"));
+    EXPECT_THAT(ltr.inlineSpan(0, 5), Pair(DoubleNear(100.0, 1e-6), DoubleNear(300.0, 1e-6)));
+
+    const TextGeometry rtl = layOut("direction='rtl' " + length, "ab CD");
+    EXPECT_THAT(rtl.visualLines("ab CD"), ElementsAre("DCab"));
+    EXPECT_THAT(rtl.inlineSpan(0, 5), Pair(DoubleNear(-100.0, 1e-6), DoubleNear(100.0, 1e-6)));
+  }
+}
+
+TEST_P(DownwardVerticalBidiTest, TextLengthMovesTheChunkAfterAnAbsoluteX) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  for (const std::string adjust : {"spacing", "spacingAndGlyphs"}) {
+    SCOPED_TRACE(adjust);
+    // An absolute x starts a chunk and keeps the inline position.
+    const TextGeometry text =
+        layOut("textLength='200' lengthAdjust='" + adjust + "'", "ab<tspan x='150'>CD</tspan>");
+    EXPECT_THAT(text.inlineSpan(0, 4), Pair(DoubleNear(100.0, 1e-6), DoubleNear(300.0, 1e-6)));
+    EXPECT_THAT(text.inlineCenter(3), testing::Lt(text.inlineCenter(2))) << "D is above C";
+  }
+}
+
 INSTANTIATE_TEST_SUITE_P(Modes, DownwardVerticalBidiTest,
                          testing::Values("vertical-rl", "vertical-lr", "sideways-rl"),
                          [](const testing::TestParamInfo<std::string_view>& info) {
@@ -329,6 +356,64 @@ TEST(SVGBidiTextTests, ShiftsAroundAPathMatchLeftToRightText) {
     SCOPED_TRACE(index);
     EXPECT_THAT(mixed.cells[index].start,
                 Vector2Near(plain.cells[index].start.x, plain.cells[index].start.y));
+  }
+}
+
+TEST(SVGBidiTextTests, TextLengthIncludesTextOnAPathAndBesideIt) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  constexpr std::string_view kContent = "ab CD<textPath href='#p'>EF</textPath>GH ij";
+  // The text before the path, on the path and after it.
+  const auto lengths = [](const TextGeometry& text) {
+    return std::vector<double>{text.inlineLength(0, 5), text.inlineLength(5, 2),
+                               text.inlineLength(7, 5)};
+  };
+  const std::vector<double> natural = lengths(LayOut("x='50' y='40'", kContent));
+  const double total = natural[0] + natural[1] + natural[2];
+  ASSERT_THAT(total, Gt(1.0)) << "the letters have advances";
+  const TextGeometry scaled = LayOut("x='50' y='40' lengthAdjust='spacingAndGlyphs' textLength='" +
+                                         std::to_string(2.0 * total) + "'",
+                                     kContent);
+  EXPECT_THAT(scaled.visualLines("ab CDEFGH ij"), ElementsAre("abDC", "FEHGij"));
+  EXPECT_THAT(lengths(scaled),
+              ElementsAre(DoubleNear(2.0 * natural[0], 1e-3), DoubleNear(2.0 * natural[1], 1e-3),
+                          DoubleNear(2.0 * natural[2], 1e-3)));
+  EXPECT_THAT(LayOut("x='50' y='40' textLength='" + std::to_string(2.0 * total) + "'", kContent)
+                  .visualLines("ab CDEFGH ij"),
+              ElementsAre("abDC", "FEHGij"));
+}
+
+TEST(SVGBidiTextTests, NestedTextLengthMayBeSplitByReordering) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  // The child holds `b` and `C`, and `D` lies between them.
+  constexpr std::string_view kContent = "a<tspan textLength='90'>bC</tspan>De";
+  const TextGeometry child = LayOut("x='50' y='40'", kContent);
+  EXPECT_THAT(child.visualLines("abCDe"), ElementsAre("abDCe"));
+  EXPECT_THAT(child.inlineLength(1, 2), DoubleNear(90.0, 1e-6));
+
+  const auto check = [&](std::string_view attributes, std::string_view content) {
+    for (const std::string adjust : {"spacing", "spacingAndGlyphs"}) {
+      SCOPED_TRACE(testing::Message() << content << ": " << adjust);
+      const TextGeometry nested = LayOut(
+          std::string(attributes) + " textLength='250' lengthAdjust='" + adjust + "'", content);
+      EXPECT_THAT(nested.visualLines("abCDe"), ElementsAre("abDCe"));
+      EXPECT_THAT(nested.inlineSpan(0, 5), Pair(DoubleNear(100.0, 1e-6), DoubleNear(350.0, 1e-6)));
+    }
+  };
+  check("x='100' y='40'", kContent);
+  check("", "<textPath href='#p'>" + std::string(kContent) + "</textPath>");
+}
+
+TEST(SVGBidiTextTests, NestedTextLengthMayMoveBackward) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  // The shift moves the Hebrew letters of the child back over its first letter.
+  constexpr std::string_view kContent = "ab<tspan textLength='90' dx='0 -3'>cDE</tspan> f";
+  for (const std::string adjust : {"spacing", "spacingAndGlyphs"}) {
+    SCOPED_TRACE(adjust);
+    const TextGeometry text =
+        LayOut("x='50' y='40' textLength='250' lengthAdjust='" + adjust + "'", kContent);
+    EXPECT_THAT(text.visualLines("abcDE f"), ElementsAre("abcEDf"));
+    EXPECT_THAT(text.inlineLength(2, 3), DoubleNear(90.0, 1e-6)) << "the parent keeps the child";
+    EXPECT_THAT(text.inlineSpan(0, 7), Pair(DoubleNear(50.0, 1e-6), DoubleNear(300.0, 1e-6)));
   }
 }
 

@@ -43,24 +43,24 @@ The slice uses cumulative limits for source scalars, paragraphs, visual runs, lo
 traversal and placed glyphs. Resource refusal rejects the entire layout. Decorations use visual
 adjacency to split a span into consecutive segments without bridging another span's glyphs.
 
-Flat `textLength` and visually contiguous nested length owners use the existing adjustment policy,
-including fixed child lengths and the trailing-gap convention. Visual scopes measure the initial
-minimum and maximum typographic cell endpoints. Spacing distributes the target delta between
-groups; authored positions that backtrack can leave the final visual extent different from the
-requested length. Actual visual bounds and logical continuation are recorded separately.
-If an authored parent length target
-contains a resolved child whose visual glyphs form separated islands interleaved with other
-ownership, the text subtree retains its prior layout. This boundary does not exclude flat length
-adjustment or every nested owner. Prior layout is also retained for a managed
-`spacingAndGlyphs` ancestor whose resolved descendant contains a negative authored horizontal
-`dx`, or an authored `x` after that descendant's first addressable source character. This
-conservative predicate includes potential backtracking across paint spans: the additive fixed-child
-scaling profile cannot represent arbitrary overlapping child extents and logical carry. Flat
-negative positioning, spacing parents and ordinary nested scaling remain in the new path.
+Reordered text applies `textLength` to typographic cells in visual order (`VisualTextLength`), from
+children to parents, along the inline axis of any writing mode. The length of an element is the
+distance between the outer edges of its cells. Text on a path takes up the inline axis between the
+flat text before and after it.
 
-Vertical text with a `textLength` owner, and flat text beside a `textPath` in a `<text>` that has a
-`textLength` owner, also keep the existing placement. All other layouts use the new path: one-line,
-wrapped and multi-line text, vertical writing, text on a path and the text beside it.
+- `spacing` adds the same distance after every cell, the last one included, so the text that follows
+  moves too. Authored positions that move backward can leave the final extent different from the
+  requested length.
+- `spacingAndGlyphs` finds the scale that gives the requested length. The outermost cells can
+  change with the scale when cells overlap, so the search follows the length as a function of the
+  scale.
+- The cells of an adjusted child keep their size. Those next to each other keep their distance and
+  count as one unit of the parent. A child that reordering splits around other text has one unit
+  per island, so the parent can move the islands apart.
+- Text at an absolute inline position does not move.
+
+Bidi layout covers one-line, wrapped and multi-line text, vertical writing, text on a path and the
+text beside it.
 
 A second slice adds the typed inherited `direction` and non-inherited `unicode-bidi` properties.
 
@@ -110,9 +110,8 @@ A third slice injects controls for inline elements and adds `plaintext`.
 Known gaps:
 
 - Direction-aware `dx` and `textLength` carry, and visual caret movement remain separate work.
-  Vertical text with `textLength`, and text beside a `textPath` with `textLength`, are not
-  reordered. An emergency break never splits an optional ligature in bidi text. The simple tier
-  gains ordering and mirroring, not Arabic joining.
+  An emergency break never splits an optional ligature in bidi text. The simple tier gains ordering
+  and mirroring, not Arabic joining.
 
 The three normal mixed-script resvg cases are the initial convergence target; these slices do not
 complete the full design or tracking issue. Existing package and module limits remain unchanged
@@ -289,7 +288,8 @@ belongs to a later milestone (1b, 1c, or 2).
   - [x] Order right-to-left runs against the vertical inline axis.
   - [x] Analyze `inline-size` text as one paragraph and reorder each wrapped line.
   - [x] Verify textPath chunks and anchoring with direction.
-  - [ ] Reorder vertical text, and text beside a textPath, that has a `textLength` owner.
+  - [x] Reorder vertical text, text beside a textPath, and interleaved or overlapping nested
+        elements that have a `textLength` owner.
   - [x] Render `text/writing-mode/mixed-languages-with-tb-and-underline` without a comparison as
         undefined behavior: CSS Text Decoration 3 leaves underline position and thickness to the
         user agent. `MixedVerticalTextConvergence_tests.cc` covers joined mixed-script
@@ -1106,9 +1106,7 @@ property, and conformance data together.
 
 ## Open Questions
 
-1. **Interleaved length owners.** Define parent adjustment when a fixed child occupies visually
-   separated islands. The first slice preserves prior layout for this narrow case.
-2. **Future property costs.** Measure typed `direction` and `unicode-bidi` on actual editor and
+1. **Future property costs.** Measure typed `direction` and `unicode-bidi` on actual editor and
    standalone products before selecting their implementation. Historical probe headroom is not a
    current size allowance, and existing ceilings remain unchanged.
 
