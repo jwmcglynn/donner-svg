@@ -16159,17 +16159,26 @@ TEST_F(RendererRegressionTests, MaskCompositeLayersCombineWithTheCoverageBelow) 
     renderer.endFrame();
   };
 
+  const Box2d kUpperOnly = Box2d::FromXYWH(0.0, 0.0, 20.0, 64.0);
+  const Box2d kBoth = Box2d::FromXYWH(20.0, 0.0, 24.0, 64.0);
+  const Box2d kLowerOnly = Box2d::FromXYWH(44.0, 0.0, 20.0, 64.0);
   struct Case {
     const char* name;
     MaskComposite mode;
-    bool upperOnly;
-    bool both;
-    bool lowerOnly;
+    std::vector<Box2d> visible;
   };
-  for (const Case& c : {Case{"add", MaskComposite::Add, true, true, true},
-                        Case{"subtract", MaskComposite::Subtract, true, false, false},
-                        Case{"intersect", MaskComposite::Intersect, false, true, false},
-                        Case{"exclude", MaskComposite::Exclude, true, false, true}}) {
+  for (const Case& c : {Case{"add", MaskComposite::Add, {kUpperOnly, kBoth, kLowerOnly}},
+                        Case{"subtract", MaskComposite::Subtract, {kUpperOnly}},
+                        Case{"intersect", MaskComposite::Intersect, {kBoth}},
+                        Case{"exclude", MaskComposite::Exclude, {kUpperOnly, kLowerOnly}}}) {
+    const std::unique_ptr<RendererInterface> expected =
+        CreateRendererInstance(ActiveRendererBackend());
+    expected->beginFrame(RenderViewport{.size = Vector2d(64.0, 64.0), .devicePixelRatio = 1.0});
+    expected->setPaint(solid(css::RGBA(0, 128, 0, 255)));
+    for (const Box2d& box : c.visible) {
+      expected->drawRect(box, StrokeParams{});
+    }
+    expected->endFrame();
     for (const bool throughSnapshot : {false, true}) {
       SCOPED_TRACE(testing::Message() << c.name << " throughSnapshot=" << throughSnapshot);
       const std::unique_ptr<RendererInterface> renderer =
@@ -16183,15 +16192,10 @@ TEST_F(RendererRegressionTests, MaskCompositeLayersCombineWithTheCoverageBelow) 
         draw(*renderer, c.mode);
       }
 
-      const RendererBitmap actual = renderer->takeSnapshot();
-      ASSERT_EQ(actual.dimensions, Vector2i(64, 64));
-      const auto expected = [](bool visible) {
-        return visible ? std::array<std::uint8_t, 4>{0, 128, 0, 255}
-                       : std::array<std::uint8_t, 4>{0, 0, 0, 0};
-      };
-      EXPECT_THAT(PixelAt(actual, 10, 32), testing::ElementsAreArray(expected(c.upperOnly)));
-      EXPECT_THAT(PixelAt(actual, 32, 32), testing::ElementsAreArray(expected(c.both)));
-      EXPECT_THAT(PixelAt(actual, 54, 32), testing::ElementsAreArray(expected(c.lowerOnly)));
+      editor::tests::CompareBitmapToBitmap(
+          renderer->takeSnapshot(), expected->takeSnapshot(),
+          std::string("mask_composite_") + c.name + (throughSnapshot ? "_snapshot" : ""),
+          editor::tests::PixelmatchIdentityParams());
     }
   }
 }

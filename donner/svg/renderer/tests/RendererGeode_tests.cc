@@ -17278,6 +17278,15 @@ void drawThroughMaskLayers(RendererGeode& renderer, const Vector2i& size,
   renderer.endFrame();
 }
 
+/// Draws \p box in green on a transparent canvas of \p size.
+RendererBitmap drawGreenBox(RendererGeode& renderer, const Vector2i& size, const Box2d& box) {
+  renderer.beginFrame(RenderViewport{.size = Vector2d(size.x, size.y), .devicePixelRatio = 1.0});
+  renderer.setPaint(solidFill(css::RGBA(0, 128, 0, 255)));
+  renderer.drawRect(box, StrokeParams{});
+  renderer.endFrame();
+  return renderer.takeSnapshot();
+}
+
 // A layer with `add` draws its texture onto the mask below it, so it takes no filter memory. Two
 // such layers fit on a large canvas, and many of them fit on a smaller one.
 TEST_F(RendererGeodeTest, AddMaskLayersFitOnALargeCanvas) {
@@ -17285,9 +17294,11 @@ TEST_F(RendererGeodeTest, AddMaskLayersFitOnALargeCanvas) {
     Vector2i size;
     int layers;
   };
-  for (const Case& c : {Case{{2560, 1440}, 2}, Case{{1200, 900}, 6}}) {
+  for (const Case& c : {Case{{2559, 1440}, 2}, Case{{1197, 900}, 6}}) {
     SCOPED_TRACE(testing::Message() << c.size << " with " << c.layers << " layers");
-    const double layerWidth = c.size.x / static_cast<double>(c.layers + 1);
+    // The canvas has room for one more layer. Whole pixels give the layers no soft edges.
+    ASSERT_THAT(c.size.x % (c.layers + 1), testing::Eq(0));
+    const int layerWidth = c.size.x / (c.layers + 1);
     RendererGeode renderer = createRenderer();
     drawThroughMaskLayers(renderer, c.size, [&](RendererGeode& target) {
       for (int i = 0; i < c.layers; ++i) {
@@ -17296,17 +17307,11 @@ TEST_F(RendererGeodeTest, AddMaskLayersFitOnALargeCanvas) {
         target.popMaskCompositeLayer();
       }
     });
-    const RendererBitmap actual = renderer.takeSnapshot();
-    ASSERT_THAT(actual.dimensions, testing::Eq(c.size));
-    for (int i = 0; i <= c.layers; ++i) {
-      SCOPED_TRACE(i);
-      const int x = static_cast<int>((i + 0.5) * layerWidth);
-      if (i < c.layers) {
-        EXPECT_THAT(PixelAt(actual, x, c.size.y / 2), RgbaEq(0, 128, 0, 255));
-      } else {
-        EXPECT_THAT(PixelAt(actual, x, c.size.y / 2), IsTransparent());
-      }
-    }
+    RendererGeode expected = createRenderer();
+    editor::tests::CompareBitmapToBitmap(
+        renderer.takeSnapshot(),
+        drawGreenBox(expected, c.size, Box2d::FromXYWH(0.0, 0.0, c.layers * layerWidth, c.size.y)),
+        "add_mask_layers_" + std::to_string(c.layers), editor::tests::PixelmatchIdentityParams());
   }
 }
 
@@ -17331,10 +17336,11 @@ TEST_F(RendererGeodeTest, ManyMaskOperatorsOnALargeCanvasContinueInANewSubmissio
   EXPECT_THAT(renderer.filterBudgetChunksForTesting(), testing::Gt(0u));
   EXPECT_THAT(stats.filterGraphsRefused, testing::Eq(0u));
   EXPECT_FALSE(stats.filterBudgetRejected);
-  const RendererBitmap actual = renderer.takeSnapshot();
-  ASSERT_THAT(actual.dimensions, testing::Eq(kSize));
-  EXPECT_THAT(PixelAt(actual, 480, 540), IsTransparent());
-  EXPECT_THAT(PixelAt(actual, 1440, 540), RgbaEq(0, 128, 0, 255));
+  RendererGeode expected = createRenderer();
+  editor::tests::CompareBitmapToBitmap(
+      renderer.takeSnapshot(),
+      drawGreenBox(expected, kSize, Box2d::FromXYWH(kSize.x / 2, 0.0, kSize.x / 2, kSize.y)),
+      "many_mask_operators", editor::tests::PixelmatchIdentityParams());
 }
 
 }  // namespace
