@@ -7151,38 +7151,39 @@ TEST_F(RendererRegressionTests, TextSpanOwnPatternContentIsSkippedWithTheText) {
 
 TEST_F(RendererRegressionTests, DashedTextStrokeIsChargedToTheFrameDashBudget) {
   // A dashed text stroke spends the frame's dash work budget as a dashed path does. Each "l"
-  // here (an 88 x 760 font-unit rectangle, 1696 units round at font-size 1000) dashes into about
-  // 150,000 segments, so each chunk stays under the rasterizer's per-path dash limit and its
-  // expansion under the stroke output limit, while the eight together pass the frame's
-  // one-million-unit dash budget. The text is then
-  // rejected exactly as a `<path>` of the same outlines is, its fill included when the stroke is
-  // painted first. One "l" alone stays under every limit and draws.
-  if (ActiveRendererBackend() != RendererBackend::TinySkia) {
-    GTEST_SKIP() << "The dash work budget is the CPU renderer's";
-  }
+  // here (an 88 x 760 font-unit rectangle, 1696 units round at font-size 1000) takes about 12,000
+  // dashes, so each chunk stays under the limits for one stroke of both renderers, while the
+  // hundred together pass the frame's one-million-unit dash budget. The text is then rejected
+  // exactly as a `<path>` of the same outlines is, its fill included when the stroke is painted
+  // first. One "l" alone stays under every limit and draws.
+  constexpr int kGlyphs = 100;
   constexpr std::string_view kStroke =
-      R"svg(stroke="black" stroke-width="2" stroke-dasharray="0.00565")svg";
+      R"svg(stroke="black" stroke-width="2" stroke-dasharray="0.0706")svg";
   const auto render = [](const std::string& body) {
     SVGDocument document =
         instantiateSubtree(body, parser::SVGParser::Options(), Vector2i(200, 200));
     RegisterFontsFromDirectoryForTesting(document, ResvgResourceRoot() / "fonts");
-    return RenderDocumentWithBackend(document, RendererBackend::TinySkia);
+    return RenderDocumentWithBackend(document, ActiveRendererBackend());
   };
   const std::string text =
       R"svg(<text x="20" y="120" font-family="Noto Sans" font-size="1000" )svg" +
       std::string(kStroke) + R"svg( fill="none">l</text>)svg";
   AssertVisibleFixture(render(text), "dashed_text_stroke_under_budget_visible");
 
+  std::string glyphPositions;
+  for (int i = 0; i < kGlyphs; ++i) {
+    glyphPositions += std::to_string(20 + 258 * i) + " ";
+  }
   for (const std::string_view fill :
        {R"svg(fill="none")svg", R"svg(fill="green" paint-order="stroke")svg"}) {
     SCOPED_TRACE(fill);
     SVGDocument textDocument = instantiateSubtree(
-        R"svg(<text id="text" x="20 278 536 794 1052 1310 1568 1826" y="120" font-family="Noto Sans" font-size="1000" )svg" +
-            std::string(kStroke) + " " + std::string(fill) + ">llllllll</text>",
+        R"svg(<text id="text" x=")svg" + glyphPositions +
+            R"svg(" y="120" font-family="Noto Sans" font-size="1000" )svg" + std::string(kStroke) +
+            " " + std::string(fill) + ">" + std::string(kGlyphs, 'l') + "</text>",
         parser::SVGParser::Options(), Vector2i(200, 200));
     RegisterFontsFromDirectoryForTesting(textDocument, ResvgResourceRoot() / "fonts");
-    const RendererBitmap actual =
-        RenderDocumentWithBackend(textDocument, RendererBackend::TinySkia);
+    const RendererBitmap actual = RenderDocumentWithBackend(textDocument, ActiveRendererBackend());
     const RendererBitmap expected =
         render("<path d=\"" + GlyphOutlinePathData(textDocument, "#text") + "\" " +
                std::string(kStroke) + " " + std::string(fill) + "/>");
