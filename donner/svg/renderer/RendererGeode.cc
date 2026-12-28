@@ -3291,9 +3291,8 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
     const bool closed = withinBounds || flushFrameGpuEncoder();
     retireFinishedEncoder(std::move(encoder));
     if (!closed) {
-      // The frame has no encoder to record into any more, and every later push and pop records
-      // through one. Abandon here so those take their abandoned path instead of recording
-      // against nothing.
+      // INVARIANT: The frame is abandoned once it has no encoder. Every later push and pop records
+      // through one, and would record against nothing.
       device->markDeviceLost("the frame's recorded draws could not be closed");
       abandonFrameRecording();
     }
