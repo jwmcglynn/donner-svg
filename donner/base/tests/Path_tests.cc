@@ -4729,6 +4729,31 @@ TEST(Path, StrokeToFillDashBoundsIgnoreDashesThatCannotAdvanceElsewhere) {
               RefusedFor(StrokeRefusal::Cause::Geometry, testing::Gt(4u)));
 }
 
+TEST(Path, StrokeToFillDashBoundsSkipSubpathsWithoutADashSearch) {
+  // The offset is in the last of 256 entries, so finding it on all 1,100 short lines alone takes
+  // more dash steps than one stroke may take. Only the first line is in the area.
+  PathBuilder builder;
+  builder.moveTo({0, 5}).lineTo({10, 5});
+  for (int i = 0; i < 1100; ++i) {
+    builder.moveTo({0, 1000.0 + i}).lineTo({1, 1000.0 + i});
+  }
+  const Path path = builder.build();
+  const StrokeStyle style{.width = 2.0,
+                          .join = LineJoin::Bevel,
+                          .dashArray = std::vector<double>(StrokeStyle::kMaxDashEntries, 1.0),
+                          .dashOffset = 255.5};
+  StrokeRefusal refusal;
+  EXPECT_THAT(
+      path.strokeToFill(style, kFlattenTolerance, /*usedCoarserOutline=*/nullptr, &refusal).empty(),
+      testing::IsTrue());
+  EXPECT_THAT(refusal, RefusedFor(StrokeRefusal::Cause::Limit, testing::Gt(0u)));
+
+  const Path kept = path.strokeToFill(style, kFlattenTolerance, /*usedCoarserOutline=*/nullptr,
+                                      &refusal, Box2d({0, 0}, {10, 10}));
+  EXPECT_THAT(refusal, RefusedFor(StrokeRefusal::Cause::None, testing::Eq(0u)));
+  EXPECT_THAT(countSubpaths(kept), testing::Eq(5u)) << "a dash starts at 0.5 and every 2 after it";
+}
+
 TEST(Path, StrokeToFillSubnormalDashProgressIsIterationBounded) {
   const Path path = PathBuilder().moveTo({0, 0}).lineTo({1, 0}).build();
   StrokeStyle style;
