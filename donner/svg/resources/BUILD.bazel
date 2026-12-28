@@ -98,7 +98,10 @@ donner_cc_library(
         ":webp_enabled": ["DONNER_WEBP_ENABLED"],
         "//conditions:default": [],
     }),
-    visibility = ["//donner/svg:__subpackages__"],
+    visibility = [
+        "//donner/svg:__subpackages__",
+        "//tools/mcp-servers/editor-control:__pkg__",
+    ],
     deps = [
         ":gif_animation",
         ":image_resource",
@@ -581,6 +584,18 @@ py_test(
 donner_cc_test(
     name = "jpeg_missing_data_tests",
     srcs = ["tests/JpegMissingData_tests.cc"],
+    deps = [
+        "//donner/base",
+        "//donner/editor/tests:bitmap_golden_compare",
+        "//donner/svg/renderer:renderer_image",
+        "@com_google_gtest//:gtest_main",
+        "@stb//:image",
+    ],
+)
+
+donner_cc_test(
+    name = "png_extra_data_tests",
+    srcs = ["tests/PngExtraData_tests.cc"],
     deps = [
         "//donner/base",
         "//donner/editor/tests:bitmap_golden_compare",
