@@ -11,6 +11,7 @@
 #include "donner/base/ParseWarningSink.h"
 #include "donner/base/tests/ParseResultTestUtils.h"
 #include "donner/script/DomBindings.h"
+#include "donner/svg/DomEvent.h"
 #include "donner/svg/SVGDocument.h"
 #include "donner/svg/SVGGElement.h"
 #include "donner/svg/SVGSVGElement.h"
@@ -102,6 +103,44 @@ TEST_F(ScriptConcurrencyTest, CppTakesElementsThatTheScriptRemoves) {
 
   bindings.reset();
   EXPECT_THAT(document->elementCount(), Eq(4u));
+}
+
+/// Both threads send events to listeners of the script, which change the document.
+TEST_F(ScriptConcurrencyTest, BothThreadsSendEvents) {
+  ASSERT_THAT(
+      bindings->engine().run({.code = "var count = 0;"
+                                      "document.getElementById('a').addEventListener('x', (e) => {"
+                                      "  ++count; e.target.setAttribute('data-count', count); });"
+                                      "document.addEventListener('x', () => ++count);"}),
+      Eq(std::nullopt));
+  svg::SVGElement a = document->getElementById("a").value();
+  runTogether("document.getElementById('a').dispatchEvent(new Event('x', {bubbles: true}))", [&] {
+    svg::DomEvent event("x", {.bubbles = true});
+    EXPECT_TRUE(a.dispatchEvent(event).has_value());
+  });
+  EXPECT_THAT(bindings->engine().run({.code = "if (count !== 800) throw new Error(count)"}),
+              Eq(std::nullopt));
+}
+
+/// One thread sends events to elements with listeners, and removes them, while the script creates,
+/// removes and frees such elements.
+TEST_F(ScriptConcurrencyTest, CppRemovesElementsWithListeners) {
+  ASSERT_THAT(bindings->engine().run({.code = "var count = 0;"}), Eq(std::nullopt));
+  runTogether(
+      "{ const root = document.documentElement;"
+      "  document.getElementById('b')?.remove();"
+      "  const b = document.createElementNS(root.namespaceURI, 'g');"
+      "  b.id = 'b'; b.addEventListener('x', (e) => { ++count; e.currentTarget.remove(); });"
+      "  root.appendChild(b); b.dispatchEvent(new Event('x')); root.appendChild(b); }",
+      [&] {
+        if (std::optional<svg::SVGElement> b = document->getElementById("b")) {
+          svg::DomEvent event("x");
+          EXPECT_TRUE(b->dispatchEvent(event).has_value());
+          b->remove();
+        }
+      });
+  bindings.reset();
+  EXPECT_THAT(document->elementCount(), testing::AllOf(testing::Ge(2u), testing::Le(3u)));
 }
 
 }  // namespace

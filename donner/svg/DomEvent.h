@@ -1,7 +1,9 @@
 #pragma once
 /// @file
 
+#include <atomic>
 #include <cstdint>
+#include <memory>
 #include <optional>
 #include <ostream>
 #include <span>
@@ -137,10 +139,46 @@ public:
   /// Whether a listener called \ref preventDefault.
   bool defaultPrevented() const { return defaultPrevented_; }
 
+  /// Becomes true when something ends. Other threads can read it.
+  using EndFlag = std::shared_ptr<const std::atomic<bool>>;
+
+  /// Get the flag for the end of this event, for code that keeps something about an event. Every
+  /// call returns the same one.
+  EndFlag lifetime() { return lifetime_.flag(); }
+
+  /// While the event is sent, get the flag for the end of that. The events that
+  /// \ref DonnerController sends for one input have the same one, which is set after the last.
+  EndFlag input() const { return input_; }
+
 private:
   friend class DonnerController;
   friend class SVGDocument;
   friend class SVGElement;
+
+  /// Sets its flag when it is destroyed.
+  class EndSignal {
+  public:
+    EndSignal() = default;
+    EndSignal(const EndSignal&) = delete;
+    EndSignal& operator=(const EndSignal&) = delete;
+
+    ~EndSignal() {
+      if (flag_ != nullptr) {
+        *flag_ = true;
+      }
+    }
+
+    /// Get the flag, always the same one.
+    EndFlag flag() {
+      if (flag_ == nullptr) {
+        flag_ = std::make_shared<std::atomic<bool>>(false);
+      }
+      return flag_;
+    }
+
+  private:
+    std::shared_ptr<std::atomic<bool>> flag_;
+  };
 
   /// Where to send an event.
   struct Destination {
@@ -209,7 +247,9 @@ private:
   /// \overload
   /// @param documentState Document to send it in.
   /// @param scopes Its way, with at least one scope.
-  Expected<bool, DomError> dispatch(SVGDocumentHandle documentState, std::span<const Scope> scopes);
+  /// @param input Result of \ref input meanwhile.
+  Expected<bool, DomError> dispatch(SVGDocumentHandle documentState, std::span<const Scope> scopes,
+                                    EndFlag input);
 
   /// Get the elements that have a listener for the event, from the inside out.
   std::vector<Step> path(DocumentState& documentState, std::span<const Scope> scopes) const;
@@ -227,6 +267,8 @@ private:
   bool propagationStopped_ = false;
   bool immediatePropagationStopped_ = false;
   bool defaultPrevented_ = false;
+  EndSignal lifetime_;  ///< See \ref lifetime.
+  EndFlag input_;       ///< See \ref input.
 };
 
 /// Outputs the name of the phase.

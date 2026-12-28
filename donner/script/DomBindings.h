@@ -2,6 +2,7 @@
 /// @file
 
 #include <cstddef>
+#include <functional>
 #include <memory>
 
 #include "donner/base/Utils.h"
@@ -15,8 +16,8 @@ class DomObjects;
 /**
  * Gives scripts access to the elements of one document, through the global variable `document`.
  *
- * Scripts can find, change, create and remove SVG elements. The names and the errors are those of
- * the DOM standard, with these differences:
+ * Scripts can find, change, create and remove SVG elements, and listen to events. The names and the
+ * errors are those of the DOM standard, with these differences:
  *
  * - Lists of elements, such as `children` and the result of `getElementsByTagName`, are arrays.
  * They do not change when the document changes.
@@ -37,12 +38,16 @@ public:
    *
    * @param document Document that the scripts can change.
    * @param options Settings of the engine.
+   * @param onError Called with each error of an event listener, which nothing else reports. It must
+   *     not use the engine.
    * @return The bindings, or null if the memory or time limit is too small to start the engine.
    */
   static std::unique_ptr<DomBindings> Create(const svg::SVGDocument& document,
-                                             ScriptOptions options = {});
+                                             ScriptOptions options = {},
+                                             std::function<void(const ScriptError&)> onError = {});
 
-  /// Destructor. No call of the engine may be active.
+  /// Destructor. Removes the event listeners of the scripts. No call of the engine may be active,
+  /// and no other thread may be sending an event to the document.
   ~DomBindings();
 
   DomBindings(const DomBindings&) = delete;

@@ -9,10 +9,12 @@
 #include <optional>
 #include <span>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 #include "donner/script/QuickJsSymbols.h"
 #include "donner/script/ScriptEngine.h"
+#include "donner/script/ScriptEvents.h"
 #include "donner/svg/SVGDocument.h"
 #include "donner/svg/SVGElement.h"
 #include "donner/svg/SVGElementRef.h"
@@ -28,6 +30,16 @@ enum class ElementView : std::uint8_t {
 
 /// Number of values of \ref ElementView.
 inline constexpr std::size_t kElementViewCount = 2;
+
+/// A function of a script that waits for an event.
+struct ScriptListener {
+  std::uint64_t id;            ///< Never used again for another listener.
+  JSValue type;                ///< Name of the event, as a string of the engine. Owned.
+  JSValue callback;            ///< The function, or an object with `handleEvent`. Owned.
+  bool capture;                ///< See \ref svg::EventListenerOptions::capture.
+  bool once;                   ///< See \ref svg::EventListenerOptions::once.
+  svg::ListenerHandle handle;  ///< The listener in the document that calls this one.
+};
 
 /**
  * The JavaScript objects of the elements of one document.
@@ -130,6 +142,58 @@ public:
   std::optional<svg::SVGElement> viewElement(const svg::SVGDocument& document, JSValueConst value,
                                              ElementView view) const;
 
+  /// Objects of the events.
+  ScriptEvents& events() { return events_; }
+
+  /**
+   * Get the listeners that scripts added to an object.
+   *
+   * @param context Context of the engine.
+   * @param target Any value.
+   * @return The listeners, or null if \p target is not the document or an element. Valid until the
+   *     object of the element is freed.
+   */
+  std::vector<ScriptListener>* listeners(JSContext* context, JSValueConst target);
+
+  /**
+   * Get the listeners that scripts added to an element.
+   *
+   * @param element The element, or null for the document.
+   * @return The listeners, or null if the element has no object.
+   */
+  std::vector<ScriptListener>* listeners(Entity element);
+
+  /**
+   * Check that a script may add a listener. Removes elements that nothing uses if that is
+   * necessary. Reaches \ref ScriptErrorType::ListenerLimit if not.
+   *
+   * @param context Context of the engine.
+   * @param document The document.
+   * @return Whether the listener can be added.
+   */
+  bool reserveListener(JSContext* context, const svg::SVGDocument& document);
+
+  /// Add a listener to a result of \ref listeners. Takes ownership of its values.
+  void addListener(std::vector<ScriptListener>& listeners, const ScriptListener& listener);
+
+  /// Take a listener out of a result of \ref listeners and free its values.
+  void eraseListener(JSContext* context, std::vector<ScriptListener>& listeners,
+                     std::vector<ScriptListener>::iterator listener);
+
+  /// Get a number for a new listener.
+  std::uint64_t nextListenerId() { return ++lastListenerId_; }
+
+  /// Set the function that gets the errors of listeners.
+  void setErrorHandler(std::function<void(const ScriptError&)> handler) {
+    onError_ = std::move(handler);
+  }
+
+  /// Report the result of a call that the engine did not start itself.
+  void report(const std::optional<ScriptError>& error) const;
+
+  /// Points to this object until it is deleted, and then to null.
+  std::shared_ptr<DomObjects* const> link() const { return link_; }
+
   /**
    * Check that a script may add nodes. Removes elements that nothing uses if that is necessary.
    * Reaches \ref ScriptErrorType::NodeLimit if not.
@@ -167,9 +231,10 @@ private:
                                     ///< \ref collect runs.
     /// The views that a script used, by \ref ElementView. Owned.
     std::array<JSValue, kElementViewCount> views = {JS_UNDEFINED, JS_UNDEFINED};
-    JSValue next = JS_UNDEFINED;  ///< Next object in a removed tree. Owned. Only for
-                                  ///< \ref collect.
-    bool isAlive = true;          ///< Whether \ref object exists.
+    JSValue next = JS_UNDEFINED;            ///< Next object in a removed tree. Owned. Only for
+                                            ///< \ref collect.
+    std::vector<ScriptListener> listeners;  ///< In the order in which they were added.
+    bool isAlive = true;                    ///< Whether \ref object exists.
   };
 
   /// The objects of each removed tree, by the root of the tree.
@@ -205,6 +270,12 @@ private:
   std::array<JSClassID, kElementViewCount> viewClasses_ = {};
   JSValue documentObject_ = JS_UNDEFINED;
   std::unordered_map<Entity, std::unique_ptr<Node>> nodes_;
+  ScriptEvents events_;
+  std::vector<ScriptListener> documentListeners_;
+  std::size_t listenerCount_ = 0;  ///< Listeners of the document and of all \ref nodes_.
+  std::uint64_t lastListenerId_ = 0;
+  std::function<void(const ScriptError&)> onError_;
+  std::shared_ptr<DomObjects*> link_ = std::make_shared<DomObjects*>(this);
 };
 
 }  // namespace donner::script

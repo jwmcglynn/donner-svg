@@ -12,6 +12,7 @@
 #include "donner/base/xml/XMLQualifiedName.h"
 #include "donner/script/ClassBuilder.h"
 #include "donner/script/DomCall.h"
+#include "donner/script/DomEvents.h"
 #include "donner/script/DomStyle.h"
 #include "donner/svg/SVGSVGElement.h"
 
@@ -951,6 +952,7 @@ bool AddDomFunctions(JSContext* context) {
   builder.addGlobal("document", JS_DupValue(context, documentObject));
   objects.setViewPrototype(context, ElementView::ClassList, classList);
   AddStyleFunctions(builder, element);
+  AddEventFunctions(builder, eventTarget);
   objects.setElementPrototype(context, svgElement);
   JS_FreeValue(context, document);
   JS_FreeValue(context, element);

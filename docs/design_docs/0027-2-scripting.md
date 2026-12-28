@@ -310,7 +310,7 @@ application can change them.
 | -------------------------------------------- | ---------: | ------------------------------------------ | ------------------------ |
 | JavaScript memory                            |     16 MiB | Memory in use, engine included             | The allocator we supply  |
 | Native stack                                 |    256 KiB | The outermost call and all calls inside it | The engine               |
-| Time for one script, event or `setTime` call |     100 ms | The outermost call and all calls inside it | A deadline               |
+| Time for one script, input or `setTime` call |     100 ms | All its events and nested calls            | A deadline               |
 | Time to load the document's scripts          |        1 s | All `<script>` elements together           | A deadline               |
 | Length of one script                         |      1 MiB | One `<script>` element or event attribute  | Checked before compiling |
 | Pending promise jobs                         |     10,000 | Jobs that run for one outermost call       | The wrapper              |
@@ -318,6 +318,9 @@ application can change them.
 | Text and attribute bytes written by scripts  |     16 MiB | Bytes written in one outermost call        | The bindings             |
 | Listeners and pending timers                 | 4,096 each | Those that exist at the same time          | The bindings             |
 | Events sent inside a listener                |    32 deep | Calls that are active                      | The bindings             |
+
+One input is one call of `DonnerController`, such as a pointer that moves. All events that it sends share
+the limits of one call. So do all listeners of an event that the application sends itself.
 
 The engine checks a deadline while it runs. Upstream does so only in loops and calls. Most of its
 built-in functions never do, so a single call such as

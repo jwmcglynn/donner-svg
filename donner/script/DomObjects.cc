@@ -22,6 +22,7 @@ DomObjects::DomObjects(const svg::SVGDocument& document)
       maximumNodeCount_(initialNodeCount_) {}
 
 DomObjects::~DomObjects() {
+  *link_ = nullptr;
   releaseAll();
 }
 
@@ -44,7 +45,7 @@ bool DomObjects::start(JSContext* context, ScriptEngine& engine) {
   static constexpr std::array<const char*, kElementViewCount> kViewNames = {"DOMTokenList",
                                                                             "CSSStyleDeclaration"};
   JS_NewClassID(runtime, &elementClass_);
-  if (JS_NewClass(runtime, elementClass_, &kElementClass) != 0) {
+  if (!events_.start(context) || JS_NewClass(runtime, elementClass_, &kElementClass) != 0) {
     return false;
   }
   for (std::size_t i = 0; i < kElementViewCount; ++i) {
@@ -131,6 +132,56 @@ std::optional<svg::SVGElement> DomObjects::viewElement(const svg::SVGDocument& d
   return node != nullptr ? std::make_optional(node->element.get(document)) : std::nullopt;
 }
 
+std::vector<ScriptListener>* DomObjects::listeners(JSContext* context, JSValueConst target) {
+  if (isDocumentObject(context, target)) {
+    return &documentListeners_;
+  }
+  auto* node = static_cast<Node*>(JS_GetOpaque(target, elementClass_));
+  return node != nullptr ? &node->listeners : nullptr;
+}
+
+std::vector<ScriptListener>* DomObjects::listeners(Entity element) {
+  if (element == entt::null) {
+    return &documentListeners_;
+  }
+  const auto it = nodes_.find(element);
+  return it != nodes_.end() ? &it->second->listeners : nullptr;
+}
+
+bool DomObjects::reserveListener(JSContext* context, const svg::SVGDocument& document) {
+  const std::size_t limit = engine_->limits().listeners;
+  if (listenerCount_ >= limit) {
+    collect(context, document);
+  }
+  if (listenerCount_ < limit) {
+    return true;
+  }
+  engine_->reachLimit(ScriptErrorType::ListenerLimit);
+  return false;
+}
+
+void DomObjects::addListener(std::vector<ScriptListener>& listeners,
+                             const ScriptListener& listener) {
+  listeners.push_back(listener);
+  ++listenerCount_;
+}
+
+void DomObjects::eraseListener(JSContext* context, std::vector<ScriptListener>& listeners,
+                               std::vector<ScriptListener>::iterator listener) {
+  const ScriptListener erased = *listener;
+  listeners.erase(listener);
+  --listenerCount_;
+  JS_FreeValue(context, erased.type);
+  JS_FreeValue(context, erased.callback);
+}
+
+void DomObjects::report(const std::optional<ScriptError>& error) const {
+  // INVARIANT: For Stopped, another call reports the limit that was reached.
+  if (error && error->type != ScriptErrorType::Stopped && onError_) {
+    onError_(*error);
+  }
+}
+
 bool DomObjects::reserveNodes(JSContext* context, const svg::SVGDocument& document,
                               std::size_t count) {
   const auto fits = [&] {
@@ -193,6 +244,7 @@ std::vector<svg::SVGElementRef> DomObjects::takeDeadNodes() {
     if (it->second->isAlive) {
       ++it;
     } else {
+      listenerCount_ -= it->second->listeners.size();
       result.push_back(std::move(it->second->element));
       it = nodes_.erase(it);
     }
@@ -201,6 +253,7 @@ std::vector<svg::SVGElementRef> DomObjects::takeDeadNodes() {
 }
 
 void DomObjects::collect(JSContext* context, const svg::SVGDocument& document) {
+  events_.sweep(context);
   std::vector<svg::SVGElementRef> released;
   {
     // INVARIANT: Keep the access until the end. Another thread could otherwise take a reference to
@@ -222,12 +275,21 @@ void DomObjects::collect(JSContext* context, const svg::SVGDocument& document) {
 }
 
 void DomObjects::releaseAll() {
-  const std::optional<svg::SVGDocument> currentDocument = document();
+  std::optional<svg::SVGDocument> currentDocument = document();
   const auto nodes = std::exchange(nodes_, {});
+  const auto documentListeners = std::exchange(documentListeners_, {});
+  listenerCount_ = 0;
+  events_.releaseAll();
   if (!currentDocument) {
     return;
   }
+  for (const ScriptListener& listener : documentListeners) {
+    currentDocument->removeEventListener(listener.handle);
+  }
   for (const auto& [entity, node] : nodes) {
+    for (const ScriptListener& listener : node->listeners) {
+      node->element.get(*currentDocument).removeEventListener(listener.handle);
+    }
     node->element.release(*currentDocument);
   }
 }
@@ -239,6 +301,10 @@ void DomObjects::FinalizeElement(JSRuntime* runtime, JSValueConst value) {
     for (JSValue& view : node->views) {
       JS_FreeValueRT(runtime, std::exchange(view, JS_UNDEFINED));
     }
+    for (const ScriptListener& listener : node->listeners) {
+      JS_FreeValueRT(runtime, listener.type);
+      JS_FreeValueRT(runtime, listener.callback);
+    }
     JS_FreeValueRT(runtime, std::exchange(node->next, JS_UNDEFINED));
   }
 }
@@ -248,6 +314,10 @@ void DomObjects::MarkElement(JSRuntime* runtime, JSValueConst value, JS_MarkFunc
   if (const auto* node = static_cast<const Node*>(JS_GetAnyOpaque(value, &classId))) {
     for (const JSValue& view : node->views) {
       JS_MarkValue(runtime, view, mark);
+    }
+    for (const ScriptListener& listener : node->listeners) {
+      JS_MarkValue(runtime, listener.type, mark);
+      JS_MarkValue(runtime, listener.callback, mark);
     }
     JS_MarkValue(runtime, node->next, mark);
   }

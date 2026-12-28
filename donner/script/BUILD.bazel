@@ -35,12 +35,16 @@ donner_cc_library(
         "DomBindings.cc",
         "DomCall.cc",
         "DomCall.h",
+        "DomEvents.cc",
+        "DomEvents.h",
         "DomFunctions.cc",
         "DomFunctions.h",
         "DomObjects.cc",
         "DomObjects.h",
         "DomStyle.cc",
         "DomStyle.h",
+        "ScriptEvents.cc",
+        "ScriptEvents.h",
     ],
     hdrs = ["DomBindings.h"],
     implementation_deps = [
@@ -120,6 +124,7 @@ donner_cc_test(
     srcs = [
         "tests/DomBindings_tests.cc",
         "tests/InlineStyle_tests.cc",
+        "tests/ScriptEvents_tests.cc",
     ],
     shard_count = 4,
     deps = [

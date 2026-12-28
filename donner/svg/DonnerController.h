@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <functional>
 #include <map>
+#include <memory>
 #include <optional>
 #include <span>
 #include <string_view>
@@ -554,9 +555,12 @@ private:
   /// Move the focus to \p next, or take it away if empty, and send the events for it.
   void moveFocus(const std::optional<SVGElement>& next);
 
+  class InputScope;
+
   SVGDocument document_;
   std::map<int, PointerState> pointers_;  ///< By \ref PointerInput::pointerId.
   std::optional<SVGElement> focused_;     ///< Can be an element that is no longer in the document.
+  DomEvent::EndFlag input_;               ///< Exists while events for one input are sent.
 };
 
 }  // namespace donner::svg

@@ -7,6 +7,7 @@
 #include <system_error>
 #include <unordered_map>
 #include <utility>
+#include <vector>
 
 #include "donner/script/QuickJsSymbols.h"
 #include "donner/script/ScriptHeap.h"
@@ -54,6 +55,7 @@ std::ostream& operator<<(std::ostream& os, ScriptErrorType type) {
     case ScriptErrorType::PendingJobLimit: return os << "PendingJobLimit";
     case ScriptErrorType::WriteLimit: return os << "WriteLimit";
     case ScriptErrorType::NodeLimit: return os << "NodeLimit";
+    case ScriptErrorType::ListenerLimit: return os << "ListenerLimit";
     case ScriptErrorType::Stopped: return os << "Stopped";
   }
   return os << "ScriptErrorType(" << static_cast<int>(type) << ")";
@@ -143,18 +145,15 @@ public:
     });
   }
 
-  std::optional<ScriptError> call(const std::function<bool(JSContext*)>& body) {
+  std::optional<ScriptError> call(const std::function<bool(JSContext*)>& body,
+                                  const ScopeFlag& scope = {}) {
     const std::scoped_lock lock(mutex_);
     if (stopped()) {
       return ScriptError{ScriptErrorType::Stopped, "The scripts reached a limit", {}};
     }
     const bool isOutermost = !std::exchange(isActive_, true);
     if (isOutermost) {
-      JS_UpdateStackTop(runtime_);
-      checks_ = 0;
-      jobCount_ = 0;
-      writtenBytes_ = 0;
-      deadline_ = std::chrono::steady_clock::now() + options_.limits.runTime;
+      startUsage(scope);
     }
 
     std::optional<ScriptError> error;
@@ -179,6 +178,7 @@ public:
       checkLimits();
     } while (!limitError_ && (JS_IsJobPending(runtime_) || !rejections_.empty()));
     isActive_ = false;
+    keepUsage(scope);
     return limitError_ ? stop(*limitError_) : error;
   }
 
@@ -231,6 +231,49 @@ public:
   }
 
 private:
+  /// What the calls of one scope used of the limits.
+  struct Usage {
+    ScopeFlag scope;
+    std::uint64_t checks = 0;
+    std::uint32_t jobCount = 0;
+    std::size_t writtenBytes = 0;
+    std::chrono::steady_clock::duration time = {};
+  };
+
+  std::vector<Usage>::iterator findUsage(const ScopeFlag& scope) {
+    return std::ranges::find(usages_, scope, &Usage::scope);
+  }
+
+  /// Start to count for an outermost call, from what earlier calls with the same \p scope used.
+  void startUsage(const ScopeFlag& scope) {
+    std::erase_if(usages_, [](const Usage& usage) { return usage.scope->load(); });
+    const auto existing = findUsage(scope);
+    const Usage usage = existing != usages_.end() ? *existing : Usage();
+    JS_UpdateStackTop(runtime_);
+    checks_ = usage.checks;
+    jobCount_ = usage.jobCount;
+    writtenBytes_ = usage.writtenBytes;
+    deadline_ = std::chrono::steady_clock::now() + (options_.limits.runTime - usage.time);
+  }
+
+  /// Remember what the outermost call used, for the next one with the same \p scope.
+  void keepUsage(const ScopeFlag& scope) {
+    if (scope == nullptr || *scope) {
+      return;
+    }
+    Usage usage{.scope = scope,
+                .checks = checks_,
+                .jobCount = jobCount_,
+                .writtenBytes = writtenBytes_,
+                .time = options_.limits.runTime - (deadline_ - std::chrono::steady_clock::now())};
+    const auto existing = findUsage(scope);
+    if (existing != usages_.end()) {
+      *existing = std::move(usage);
+    } else {
+      usages_.push_back(std::move(usage));
+    }
+  }
+
   struct Rejection {
     JSValue promise;
     JSValue reason;
@@ -378,6 +421,8 @@ private:
         return {type, "The script writes too much text to the document", {}};
       case ScriptErrorType::NodeLimit:
         return {type, "The script adds too many elements or texts", {}};
+      case ScriptErrorType::ListenerLimit:
+        return {type, "The script adds too many event listeners", {}};
       default: return {type, "The script takes too long", {}};
     }
   }
@@ -389,6 +434,7 @@ private:
   JSContext* context_ = nullptr;
   mutable std::recursive_mutex mutex_;
   bool isActive_ = false;
+  std::vector<Usage> usages_;  ///< One for each scope that still exists.
   std::uint64_t checks_ = 0;
   std::uint32_t jobCount_ = 0;
   std::size_t writtenBytes_ = 0;
@@ -414,8 +460,9 @@ std::optional<ScriptError> ScriptEngine::run(const ScriptSource& source) {
   return impl_->run(source);
 }
 
-std::optional<ScriptError> ScriptEngine::call(const std::function<bool(JSContext*)>& body) {
-  return impl_->call(body);
+std::optional<ScriptError> ScriptEngine::call(const std::function<bool(JSContext*)>& body,
+                                              const ScopeFlag& scope) {
+  return impl_->call(body, scope);
 }
 
 bool ScriptEngine::checkLimits() {

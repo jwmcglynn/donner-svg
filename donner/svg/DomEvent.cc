@@ -122,12 +122,14 @@ std::vector<DomEvent::Step> DomEvent::path(DocumentState& documentState,
 
 Expected<bool, DomError> DomEvent::dispatch(SVGDocumentHandle documentState,
                                             const std::optional<SVGElement>& target) {
+  EndSignal end;
   return dispatch(std::move(documentState),
-                  FindScopes(Destination{.element = target, .instances = {}}, init_.relatedTarget));
+                  FindScopes(Destination{.element = target, .instances = {}}, init_.relatedTarget),
+                  end.flag());
 }
 
 Expected<bool, DomError> DomEvent::dispatch(SVGDocumentHandle documentState,
-                                            std::span<const Scope> scopes) {
+                                            std::span<const Scope> scopes, EndFlag input) {
   if (dispatching_) {
     return Unexpected(DomError{DomErrorType::InvalidStateError, "The event is already being sent"});
   }
@@ -138,6 +140,7 @@ Expected<bool, DomError> DomEvent::dispatch(SVGDocumentHandle documentState,
 
   const std::vector<Step> steps = path(*documentState, scopes);
   dispatching_ = true;
+  input_ = std::move(input);
   // SPEC: DOM, section 2.9 (Dispatching events): all capturing listeners run before the others,
   // also at the target. A `<use>` element is a target too if the event is for its content.
   for (const Step& step : steps | std::views::reverse) {
@@ -157,6 +160,7 @@ Expected<bool, DomError> DomEvent::dispatch(SVGDocumentHandle documentState,
   init_.relatedTarget = scopes.back().relatedTarget;
   currentTarget_.reset();
   dispatching_ = false;
+  input_.reset();
   propagationStopped_ = false;
   immediatePropagationStopped_ = false;
   return !defaultPrevented_;

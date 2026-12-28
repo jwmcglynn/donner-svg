@@ -16,10 +16,12 @@ DomBindings::DomBindings(std::unique_ptr<DomObjects> objects) : objects_(std::mo
 DomBindings::~DomBindings() = default;
 
 std::unique_ptr<DomBindings> DomBindings::Create(const svg::SVGDocument& document,
-                                                 ScriptOptions options) {
+                                                 ScriptOptions options,
+                                                 std::function<void(const ScriptError&)> onError) {
   std::unique_ptr<DomBindings> bindings(
       new DomBindings(std::make_unique<DomObjects>(document)));  // NOLINT: Private constructor.
   DomObjects& objects = *bindings->objects_;
+  objects.setErrorHandler(std::move(onError));
   options.onEnd = [&objects, onEnd = std::move(options.onEnd)] {
     objects.releaseAll();
     if (onEnd) {
