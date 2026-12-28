@@ -11,6 +11,49 @@ donner_cc_library(
         ":script_heap",
         "@quickjs-ng//:quickjs",
     ],
+    deps = ["//donner/base"],
+)
+
+# The declarations of a `style` attribute.
+donner_cc_library(
+    name = "inline_style",
+    srcs = ["InlineStyle.cc"],
+    hdrs = ["InlineStyle.h"],
+    implementation_deps = [
+        "//donner/css",
+        "//donner/svg",
+    ],
+    deps = ["//donner/base"],
+)
+
+# Gives scripts access to an SVG document.
+donner_cc_library(
+    name = "dom_bindings",
+    srcs = [
+        "ClassBuilder.cc",
+        "ClassBuilder.h",
+        "DomBindings.cc",
+        "DomCall.cc",
+        "DomCall.h",
+        "DomFunctions.cc",
+        "DomFunctions.h",
+        "DomObjects.cc",
+        "DomObjects.h",
+        "DomStyle.cc",
+        "DomStyle.h",
+    ],
+    hdrs = ["DomBindings.h"],
+    implementation_deps = [
+        ":inline_style",
+        ":quickjs_symbols",
+        "//donner/base/xml",
+        "@quickjs-ng//:quickjs",
+    ],
+    deps = [
+        ":script_engine",
+        "//donner/base",
+        "//donner/svg",
+    ],
 )
 
 # Compiled into @quickjs-ng (third_party/BUILD.quickjs).
@@ -48,6 +91,64 @@ donner_cc_test(
     ],
 )
 
+donner_cc_library(
+    name = "dom_bindings_test_utils",
+    testonly = 1,
+    hdrs = ["tests/DomBindingsTestUtils.h"],
+    deps = [
+        ":dom_bindings",
+        ":script_engine",
+        "//donner/base:base_test_utils",
+        "//donner/svg",
+        "//donner/svg/parser",
+        "@com_google_gtest//:gtest",
+    ],
+)
+
+donner_cc_test(
+    name = "script_lifetime_tests",
+    srcs = ["tests/ScriptLifetime_tests.cc"],
+    deps = [
+        ":dom_bindings_test_utils",
+        "//donner/svg",
+        "@com_google_gtest//:gtest_main",
+    ],
+)
+
+donner_cc_test(
+    name = "script_dom_tests",
+    srcs = [
+        "tests/DomBindings_tests.cc",
+        "tests/InlineStyle_tests.cc",
+    ],
+    shard_count = 4,
+    deps = [
+        ":dom_bindings",
+        ":dom_bindings_test_utils",
+        ":inline_style",
+        "//donner/svg",
+        "@com_google_gtest//:gtest_main",
+    ],
+)
+
+donner_cc_test(
+    name = "script_concurrency_tests",
+    srcs = ["tests/ScriptConcurrency_tests.cc"],
+    target_compatible_with = select({
+        "//donner/base:threading_disabled": ["@platforms//:incompatible"],
+        "//conditions:default": [],
+    }),
+    deps = [
+        ":dom_bindings",
+        ":script_engine",
+        "//donner/base",
+        "//donner/base:base_test_utils",
+        "//donner/svg",
+        "//donner/svg/parser",
+        "@com_google_gtest//:gtest_main",
+    ],
+)
+
 donner_cc_fuzzer(
     name = "script_engine_fuzzer",
     srcs = ["tests/ScriptEngine_fuzzer.cc"],
@@ -55,5 +156,18 @@ donner_cc_fuzzer(
     deps = [
         ":script_engine",
         "//donner/base",
+    ],
+)
+
+donner_cc_fuzzer(
+    name = "script_dom_fuzzer",
+    srcs = ["tests/ScriptDom_fuzzer.cc"],
+    corpus = "tests/script_dom_corpus",
+    deps = [
+        ":dom_bindings",
+        ":script_engine",
+        "//donner/base",
+        "//donner/svg",
+        "//donner/svg/parser",
     ],
 )

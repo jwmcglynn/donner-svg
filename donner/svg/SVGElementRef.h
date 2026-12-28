@@ -15,7 +15,7 @@ namespace donner::svg {
  * document would own itself and never be freed. Everything else should use \ref SVGElement.
  *
  * It can be destroyed after the document. If that happens before, call \ref release instead, or a
- * removed element stays in memory until the document frees other removed elements.
+ * removed element can stay in memory as long as the document.
  */
 class SVGElementRef {
 public:

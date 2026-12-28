@@ -37,8 +37,8 @@ struct ScriptLimits {
   /// \ref ScriptEngine::countWritten.
   std::size_t writtenBytes = 16 * 1024 * 1024;
 
-  /// How many more elements, texts and comments the document can have than when the engine was
-  /// created.
+  /// How many more elements, texts and comments scripts can add to the document than it had when
+  /// the engine was created. Removed nodes do not count, and what other code adds can count too.
   std::size_t nodes = 20'000;
 
   /// If set, ends a script after this number of checks of the time limit instead of after

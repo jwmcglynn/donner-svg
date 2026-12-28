@@ -1,0 +1,540 @@
+#include "donner/script/DomBindings.h"
+
+#include <gmock/gmock.h>
+#include <gtest/gtest.h>
+
+#include <memory>
+#include <optional>
+#include <set>
+#include <string>
+#include <string_view>
+
+#include "donner/script/tests/DomBindingsTestUtils.h"
+#include "donner/svg/SVGDocument.h"
+
+using testing::Eq;
+using testing::HasSubstr;
+using testing::Le;
+using testing::Ne;
+
+namespace donner::script {
+namespace {
+
+/// An expression, and its value as text.
+struct ExpressionCase {
+  std::string_view name;
+  std::string_view expression;
+  std::string_view expected;
+};
+
+std::string CaseName(const testing::TestParamInfo<ExpressionCase>& info) {
+  return std::string(info.param.name);
+}
+
+/// Expressions with this document. The variables a, b and c are the elements with these ids.
+class DomExpressionTest : public DomBindingsTest,
+                          public testing::WithParamInterface<ExpressionCase> {
+protected:
+  void SetUp() override {
+    load(R"(<g id="a" class="x y"><rect id="b" xlink:href="#h" width="5"/>)"
+         R"(<text id="c">Hi <tspan>there</tspan></text></g><g id="d" class="y"/>)");
+    ASSERT_THAT(run("const [a, b, c, d] = ['a', 'b', 'c', 'd'].map("
+                    "    (id) => document.getElementById(id));"
+                    "const svg = 'http://www.w3.org/2000/svg';"
+                    "const xlink = 'http://www.w3.org/1999/xlink';"
+                    "const ids = (list) => list.map((e) => e.id || e.tagName).join();"
+                    "const nameOfError = (f) => { try { f(); return 'none'; }"
+                    "    catch (e) { return e.name; } };"),
+                Eq(std::nullopt));
+  }
+};
+
+TEST_P(DomExpressionTest, HasValue) {
+  EXPECT_THAT(evaluate(GetParam().expression), Eq(GetParam().expected));
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    Tree, DomExpressionTest,
+    testing::Values(
+        ExpressionCase{"SameObject", "a === document.getElementById('a')", "true"},
+        ExpressionCase{"Missing", "document.getElementById('z')", "null"},
+        ExpressionCase{"Root", "document.documentElement.tagName", "svg"},
+        ExpressionCase{"RootParent", "document.documentElement.parentNode === document", "true"},
+        ExpressionCase{"RootParentElement", "document.documentElement.parentElement", "null"},
+        ExpressionCase{"Parent", "b.parentNode === a && b.parentElement === a", "true"},
+        ExpressionCase{"Children", "ids(a.children)", "b,c"},
+        ExpressionCase{"FirstAndLast", "a.firstElementChild.id + a.lastElementChild.id", "bc"},
+        ExpressionCase{"Siblings", "b.nextElementSibling.id + c.previousElementSibling.id", "cb"},
+        ExpressionCase{"NoSibling", "c.nextElementSibling", "null"},
+        ExpressionCase{"OwnerSvg", "b.ownerSVGElement === document.documentElement", "true"},
+        ExpressionCase{"OwnerDocument", "b.ownerDocument === document", "true"},
+        ExpressionCase{"Contains",
+                       "[a.contains(b), a.contains(a), b.contains(a), a.contains(null)]",
+                       "true,true,false,false"},
+        ExpressionCase{"ContainsDocument", "a.contains(document)", "false"},
+        ExpressionCase{"ContainsNothing", "nameOfError(() => a.contains())", "TypeError"},
+        ExpressionCase{"IsConnected",
+                       "[a.isConnected, document.createElementNS(svg, 'g').isConnected]",
+                       "true,false"},
+        ExpressionCase{"NodeTypes", "[a.nodeType, document.nodeType]", "1,9"},
+        ExpressionCase{"Names", "[b.localName, b.prefix, b.namespaceURI === svg]", "rect,,true"},
+        ExpressionCase{"Classes",
+                       "[a instanceof SVGElement, a instanceof Element, a instanceof Node,"
+                       " a instanceof EventTarget, a instanceof Document]",
+                       "true,true,true,true,false"}),
+    CaseName);
+
+INSTANTIATE_TEST_SUITE_P(
+    Search, DomExpressionTest,
+    testing::Values(
+        ExpressionCase{"QuerySelector", "document.querySelector('g > rect').id", "b"},
+        ExpressionCase{"QuerySelectorNone", "document.querySelector('circle')", "null"},
+        ExpressionCase{"QuerySelectorAll", "ids(document.querySelectorAll('.y'))", "a,d"},
+        ExpressionCase{"QueryBelow", "ids(a.querySelectorAll('*'))", "b,c,tspan"},
+        ExpressionCase{"Matches", "[a.matches('.x'), d.matches('.x')]", "true,false"},
+        ExpressionCase{"Closest", "[b.closest('g').id, b.closest('circle')]", "a,"},
+        ExpressionCase{"InvalidSelector", "nameOfError(() => document.querySelector('['))",
+                       "SyntaxError"},
+        ExpressionCase{"ByTagName", "ids(document.getElementsByTagName('g'))", "a,d"},
+        ExpressionCase{"ByTagNameWithRoot", "document.getElementsByTagName('svg').length", "1"},
+        ExpressionCase{"ByTagNameBelow", "ids(a.getElementsByTagName('*'))", "b,c,tspan"},
+        ExpressionCase{"ByTagNameNS", "ids(document.getElementsByTagNameNS(svg, 'rect'))", "b"},
+        ExpressionCase{"ByTagNameOtherNS", "document.getElementsByTagNameNS(xlink, '*').length",
+                       "0"},
+        ExpressionCase{"ByClassName", "ids(document.getElementsByClassName(' y  x '))", "a"},
+        ExpressionCase{"ByRepeatedClassName", "ids(document.getElementsByClassName('y y'))", "a,d"},
+        ExpressionCase{"ByNoClassName", "document.getElementsByClassName(' ').length", "0"}),
+    CaseName);
+
+INSTANTIATE_TEST_SUITE_P(
+    Attributes, DomExpressionTest,
+    testing::Values(
+        ExpressionCase{"Get", "[b.getAttribute('width'), b.getAttribute('height')]", "5,"},
+        ExpressionCase{"GetWithPrefix", "b.getAttribute('xlink:href')", "#h"},
+        ExpressionCase{"GetNS", "[b.getAttributeNS(xlink, 'href'), b.getAttributeNS(null, 'href')]",
+                       "#h,"},
+        ExpressionCase{"Has", "[b.hasAttribute('width'), b.hasAttribute('height')]", "true,false"},
+        ExpressionCase{"HasNS", "b.hasAttributeNS(xlink, 'href')", "true"},
+        ExpressionCase{"Names", "b.getAttributeNames().sort()", "id,width,xlink:href"},
+        ExpressionCase{"Set", "(b.setAttribute('width', 7), b.getAttribute('width'))", "7"},
+        ExpressionCase{"SetInvalidName", "nameOfError(() => b.setAttribute('a b', ''))",
+                       "InvalidCharacterError"},
+        ExpressionCase{"SetTooFew", "nameOfError(() => b.setAttribute('width'))", "TypeError"},
+        ExpressionCase{
+            "SetNS", "(b.setAttributeNS(xlink, 'xlink:href', '#n'), b.getAttribute('xlink:href'))",
+            "#n"},
+        ExpressionCase{"SetNSWithoutPrefix",
+                       "nameOfError(() => d.setAttributeNS(xlink, 'href', ''))",
+                       "NotSupportedError"},
+        ExpressionCase{"SetNSWithoutNamespace",
+                       "nameOfError(() => d.setAttributeNS(null, 'xlink:href', ''))",
+                       "NamespaceError"},
+        ExpressionCase{"SetNSWithNewPrefix",
+                       "(d.setAttributeNS('urn:n', 'n:x', '1'), [d.getAttributeNS('urn:n', 'x'),"
+                       " d.getAttribute('xmlns:n')])",
+                       "1,urn:n"},
+        ExpressionCase{"SetNSWithPrefixOfAnother",
+                       "nameOfError(() => d.setAttributeNS('urn:n', 'xlink:x', ''))",
+                       "NotSupportedError"},
+        ExpressionCase{"NamespaceDeclaration",
+                       "[document.documentElement.getAttributeNS("
+                       "'http://www.w3.org/2000/xmlns/', 'xmlns') === svg,"
+                       " document.documentElement.getAttributeNS(null, 'xmlns')]",
+                       "true,"},
+        ExpressionCase{"NSOnCopy",
+                       "(e => (e.setAttributeNS(xlink, 'xlink:href', '#n'),"
+                       " [e.getAttributeNS(xlink, 'href'), e.hasAttribute('xmlns:xlink')]))"
+                       "(b.cloneNode(true))",
+                       "#n,false"},
+        ExpressionCase{"NSOnRemovedElement",
+                       "(b.remove(), [b.getAttributeNS(xlink, 'href'),"
+                       " b.removeAttributeNS(xlink, 'href'), b.hasAttribute('xlink:href')])",
+                       "#h,,false"},
+        ExpressionCase{"Remove", "(b.removeAttribute('width'), b.hasAttribute('width'))", "false"},
+        ExpressionCase{"RemoveNS",
+                       "(b.removeAttributeNS(xlink, 'href'), b.hasAttribute('xlink:href'))",
+                       "false"},
+        ExpressionCase{"Toggle",
+                       "[d.toggleAttribute('z'), d.toggleAttribute('z'), d.toggleAttribute('z', "
+                       "false), d.toggleAttribute('z', true), d.getAttribute('z')]",
+                       "true,false,false,true,"},
+        ExpressionCase{"Id", "(b.id = 'n', document.getElementById('n') === b)", "true"},
+        ExpressionCase{"LoneSurrogate", "(b.id = 'x\\ud800y', b.id === 'x\\ufffdy')", "true"},
+        ExpressionCase{"Emoji", "(b.id = '\\u{1f600}', b.id === '\\u{1f600}')", "true"},
+        ExpressionCase{"TextContent", "c.textContent", "Hi there"},
+        ExpressionCase{"SetTextContent", "(c.textContent = 'a<b', [c.textContent, c.children])",
+                       "a<b,"},
+        ExpressionCase{"SetTextContentNull", "(c.textContent = null, c.textContent)", ""}),
+    CaseName);
+
+INSTANTIATE_TEST_SUITE_P(
+    ClassList, DomExpressionTest,
+    testing::Values(
+        ExpressionCase{"SameObject", "a.classList === a.classList", "true"},
+        ExpressionCase{"Items", "[a.classList.length, a.classList.item(1), a.classList.item(2)]",
+                       "2,y,"},
+        ExpressionCase{"Contains", "[a.classList.contains('x'), a.classList.contains('z')]",
+                       "true,false"},
+        ExpressionCase{"Add", "(a.classList.add('z', 'x'), a.getAttribute('class'))", "x y z"},
+        ExpressionCase{"Remove", "(a.classList.remove('x'), a.getAttribute('class'))", "y"},
+        ExpressionCase{"Toggle", "[a.classList.toggle('x'), a.classList.toggle('x')]",
+                       "false,true"},
+        ExpressionCase{"InvalidName", "nameOfError(() => a.classList.add('p q'))",
+                       "InvalidCharacterError"},
+        ExpressionCase{"EmptyName", "nameOfError(() => a.classList.add(''))", "SyntaxError"},
+        ExpressionCase{"OneInvalidNameOfSeveral",
+                       "nameOfError(() => a.classList.add('p', 'q r')) + a.getAttribute('class')",
+                       "InvalidCharacterErrorx y"},
+        ExpressionCase{"ItemWithoutIndex", "nameOfError(() => a.classList.item())", "TypeError"},
+        ExpressionCase{"Assign", "(a.classList = 'q', a.classList.value + String(a.classList))",
+                       "qq"}),
+    CaseName);
+
+INSTANTIATE_TEST_SUITE_P(
+    Style, DomExpressionTest,
+    testing::Values(
+        ExpressionCase{"SameObject", "a.style === a.style", "true"},
+        ExpressionCase{"Empty", "[a.style.length, a.style.cssText, a.style.fill]", "0,,"},
+        ExpressionCase{"SetProperty",
+                       "(a.style.fill = 'red', [a.getAttribute('style'), a.style.fill])",
+                       "fill: red;,red"},
+        ExpressionCase{"NameWithSeveralWords",
+                       "(a.style.strokeWidth = 2, [a.style.strokeWidth, a.style['stroke-width']])",
+                       "2,2"},
+        ExpressionCase{"RemoveWithEmptyText",
+                       "(a.style.fill = 'red', a.style.fill = '', a.getAttribute('style'))", ""},
+        ExpressionCase{"RemoveWithNull",
+                       "(a.style.fill = 'red', a.style.fill = null, a.getAttribute('style'))", ""},
+        ExpressionCase{"UndefinedIsNotAColor",
+                       "(a.style.fill = 'red', a.style.fill = undefined,"
+                       " a.style.setProperty('fill', undefined), a.style.fill)",
+                       "red"},
+        ExpressionCase{"SetPropertyWithoutValue",
+                       "(a.style.fill = 'red', nameOfError(() => a.style.setProperty('fill')) + "
+                       "a.style.fill)",
+                       "TypeErrorred"},
+        ExpressionCase{"InvalidValue", "(a.style.fill = '!!', a.hasAttribute('style'))", "false"},
+        ExpressionCase{"Functions",
+                       "(a.style.setProperty('fill', 'red', 'important'),"
+                       " [a.style.getPropertyValue('fill'), a.style.getPropertyPriority('fill'),"
+                       "  a.style.item(0), a.style.length, a.style.removeProperty('FILL'),"
+                       "  a.style.length])",
+                       "red,important,fill,1,red,0"},
+        ExpressionCase{"InvalidPriority",
+                       "(a.style.setProperty('fill', 'red', 'x'), a.style.length)", "0"},
+        ExpressionCase{"CustomProperty",
+                       "(a.style.setProperty('--My-x', ' 1 '), a.style.getPropertyValue('--My-x'))",
+                       "1"},
+        ExpressionCase{"CssText", "(a.style.cssText = 'fill:red;x:y', a.getAttribute('style'))",
+                       "fill: red; x: y;"},
+        ExpressionCase{"CssTextWithInvalidValue",
+                       "(a.style.cssText = 'fill: notacolor; stroke: red', a.style.cssText)",
+                       "stroke: red;"},
+        ExpressionCase{"Assign", "(a.style = 'opacity: 0.5', a.style.opacity)", "0.5"},
+        ExpressionCase{"WrongThis",
+                       "nameOfError(() => a.style.setProperty.call(a.classList, 'fill', 'red'))",
+                       "TypeError"}),
+    CaseName);
+
+INSTANTIATE_TEST_SUITE_P(
+    Changes, DomExpressionTest,
+    testing::Values(
+        ExpressionCase{"Append", "(a.appendChild(d) === d) + ids(a.children)", "trueb,c,d"},
+        ExpressionCase{"InsertBefore", "(a.insertBefore(d, c), ids(a.children))", "b,d,c"},
+        ExpressionCase{"InsertBeforeNothing", "nameOfError(() => a.insertBefore(d))", "TypeError"},
+        ExpressionCase{"InsertBeforeNull", "(a.insertBefore(d, null), ids(a.children))", "b,c,d"},
+        ExpressionCase{"Replace", "(a.replaceChild(d, b) === b) + ids(a.children)", "trued,c"},
+        ExpressionCase{"RemoveChild", "(a.removeChild(b) === b) + ids(a.children)", "truec"},
+        ExpressionCase{"Remove", "(b.remove(), [b.parentNode, ids(a.children)])", ",c"},
+        ExpressionCase{"AppendParent", "nameOfError(() => b.appendChild(a))",
+                       "HierarchyRequestError"},
+        ExpressionCase{"RemoveOther", "nameOfError(() => a.removeChild(d))", "NotFoundError"},
+        ExpressionCase{"AppendText", "nameOfError(() => a.appendChild('text'))", "TypeError"},
+        ExpressionCase{"Clone",
+                       "[a.cloneNode().children.length, a.cloneNode(true).children.length,"
+                       " a.cloneNode(true) === a]",
+                       "0,2,false"},
+        ExpressionCase{"Create",
+                       "(a.appendChild(document.createElementNS(svg, 'circle')), "
+                       "ids(document.querySelectorAll('circle')))",
+                       "circle"},
+        ExpressionCase{"CreateOther",
+                       "nameOfError(() => document.createElementNS('urn:other', 'p'))",
+                       "NotSupportedError"},
+        ExpressionCase{"CreateInvalid", "nameOfError(() => document.createElementNS(svg, '1'))",
+                       "InvalidCharacterError"},
+        ExpressionCase{"XLinkOnNewElement",
+                       "(() => { const use = document.createElementNS(svg, 'use');"
+                       " use.setAttributeNS(xlink, 'xlink:href', '#a');"
+                       " return use.getAttributeNS(xlink, 'href'); })()",
+                       "#a"}),
+    CaseName);
+
+INSTANTIATE_TEST_SUITE_P(
+    Calls, DomExpressionTest,
+    testing::Values(
+        ExpressionCase{"WrongThis", "nameOfError(() => a.getAttribute.call({}, 'id'))",
+                       "TypeError"},
+        ExpressionCase{"DocumentFunctionOnElement",
+                       "nameOfError(() => document.getElementById.call(a, 'a'))", "TypeError"},
+        ExpressionCase{"ElementFunctionOnDocument",
+                       "nameOfError(() => a.getAttribute.call(document, 'id'))", "TypeError"},
+        ExpressionCase{"GetterOnPrototype",
+                       "nameOfError(() => Object.getPrototypeOf(a).ownerSVGElement)", "TypeError"},
+        ExpressionCase{"Constructor", "nameOfError(() => new SVGElement())", "TypeError"},
+        ExpressionCase{"DOMException",
+                       "(() => { try { a.removeChild(d) } catch (e) {"
+                       " return [e instanceof DOMException, e.code] } })()",
+                       "true,8"},
+        ExpressionCase{"DocumentCannotBeReplaced", "(globalThis.document = 1, typeof document)",
+                       "object"},
+        ExpressionCase{"ArgumentThatRemovesTheElement",
+                       "(b.setAttribute('width', { toString() { b.remove(); return '9' } }),"
+                       " [b.isConnected, b.getAttribute('width')])",
+                       "false,9"}),
+    CaseName);
+
+/// Changes by scripts are in the source text, as those by C++ code.
+TEST_F(DomBindingsTest, ChangesAreWrittenToTheSource) {
+  load(R"(<rect id="a"/>)");
+  EXPECT_THAT(run("const a = document.getElementById('a');"
+                  "a.setAttribute('fill', 'red');"
+                  "const g = document.createElementNS(a.namespaceURI, 'g');"
+                  "a.parentNode.insertBefore(g, a); g.appendChild(a);"),
+              Eq(std::nullopt));
+  EXPECT_THAT(document->source(), HasSubstr(R"(<g><rect id="a" fill="red"/></g>)"));
+}
+
+TEST_F(DomBindingsTest, PropertiesOfAScriptStayOnTheElement) {
+  load(R"(<rect id="a"/>)");
+  EXPECT_THAT(run("document.getElementById('a').data = { value: 5 }"), Eq(std::nullopt));
+  bindings->collectRemovedElements();
+  EXPECT_THAT(evaluate("document.getElementById('a').data.value"), Eq("5"));
+}
+
+TEST_F(DomBindingsTest, NodeLimitCountsOnlyExistingElements) {
+  ScriptOptions options = TestOptions();
+  options.limits.nodes = 10;
+  load("<g/>", std::move(options));
+  EXPECT_THAT(run("const svg = document.documentElement;"
+                  "for (let i = 0; i < 100; ++i) {"
+                  "  document.createElementNS(svg.namespaceURI, 'g');"
+                  "}"),
+              Eq(std::nullopt));
+  EXPECT_THAT(document->elementCount(), Le(12u));
+  EXPECT_THAT(run("for (let i = 0; i < 11; ++i) {"
+                  "  svg.appendChild(document.createElementNS(svg.namespaceURI, 'g'));"
+                  "}"),
+              IsError(ScriptErrorType::NodeLimit));
+  EXPECT_THAT(document->elementCount(), Eq(12u));
+}
+
+TEST_F(DomBindingsTest, CloneCountsAllItsElements) {
+  ScriptOptions options = TestOptions();
+  options.limits.nodes = 1000;
+  load("<g><g/></g>", std::move(options));
+  EXPECT_THAT(run("const svg = document.documentElement;"
+                  "for (;;) svg.appendChild(svg.firstElementChild.cloneNode(true))"
+                  "    .appendChild(svg.firstElementChild.cloneNode(true));"),
+              IsError(ScriptErrorType::NodeLimit));
+  EXPECT_THAT(document->elementCount(), Le(1003u));
+}
+
+/// Statements that write text again and again.
+class DomWriteLimitTest : public DomBindingsTest,
+                          public testing::WithParamInterface<std::string_view> {};
+
+TEST_P(DomWriteLimitTest, ReachesTheLimit) {
+  ScriptOptions options = TestOptions();
+  options.limits.writtenBytes = 10'000;
+  load(R"(<text id="a">)" + std::string(100, 'x') + "</text>", std::move(options));
+  EXPECT_THAT(run("const a = document.getElementById('a'); const text = 'x'.repeat(100);"
+                  "for (let i = 0; i < 90; ++i) {" +
+                  std::string(GetParam()) + "}"),
+              Eq(std::nullopt));
+  EXPECT_THAT(run("for (let i = 0; i < 110; ++i) {" + std::string(GetParam()) + "}"),
+              IsError(ScriptErrorType::WriteLimit));
+}
+
+INSTANTIATE_TEST_SUITE_P(Functions, DomWriteLimitTest,
+                         testing::Values("a.id = text", "a.setAttribute('x', text)",
+                                         "a.textContent = text", "a.cloneNode(true)",
+                                         "a.classList = text", "a.style = '--a:' + text",
+                                         "a.style.setProperty('--a', text)"));
+
+TEST_F(DomBindingsTest, ElementsCannotBeNestedTooDeeply) {
+  load("");
+  EXPECT_THAT(run("let depth = 0; let last = document.documentElement;"
+                  "try { for (;;) {"
+                  "  const g = document.createElementNS(last.namespaceURI, 'g');"
+                  "  last.appendChild(g); last = g; ++depth;"
+                  "} } catch (e) { if (e.name != 'OperationError') throw e; }"),
+              Eq(std::nullopt));
+  EXPECT_THAT(run("if (depth < 100 || depth > 300) throw depth"), Eq(std::nullopt));
+}
+
+/// Creates `chain(n)`: `n` nested elements that are not in the document, as [first, last].
+constexpr std::string_view kChain =
+    "const svg = 'http://www.w3.org/2000/svg';"
+    "const chain = (n) => { const first = document.createElementNS(svg, 'g'); let last = first;"
+    "  while (--n > 0) last = last.appendChild(document.createElementNS(svg, 'g'));"
+    "  return [first, last]; };";
+
+TEST_F(DomBindingsTest, RemovedElementsCannotBeNestedTooDeeply) {
+  load("");
+  const std::string script(kChain);
+  EXPECT_THAT(run(script + "const [top, bottom] = chain(200); const [small] = chain(50);"
+                           "const [large] = chain(60); bottom.appendChild(small);"),
+              Eq(std::nullopt));
+  for (const char* code : {"bottom.appendChild(large)", "bottom.insertBefore(large, small)",
+                           "bottom.replaceChild(large, small)"}) {
+    SCOPED_TRACE(code);
+    EXPECT_THAT(evaluate("(() => { try { " + std::string(code) +
+                         "; return 'done' } catch (e) { return e.name } })()"),
+                Eq("OperationError"));
+  }
+  EXPECT_THAT(evaluate("[small.parentNode === bottom, large.parentNode]"), Eq("true,"));
+}
+
+/// Reaches the time limit at different places, also while the height of the new child is measured.
+TEST_F(DomBindingsTest, ReachingALimitDoesNotSkipTheCheckOfTheDepth) {
+  constexpr int kLevels = 150;
+  std::string deep = R"(<g id="deep"/>)";
+  std::string chain;
+  for (int i = 0; i < kLevels; ++i) {
+    deep = "<g>" + deep + "</g>";
+    chain = "<g>" + chain + "</g>";
+  }
+  std::string wide;
+  for (int i = 0; i < 10000; ++i) {
+    wide += "<g/>";
+  }
+  std::set<ScriptErrorType> errors;
+  for (std::uint64_t checks = 1; checks <= 40; ++checks) {
+    SCOPED_TRACE(checks);
+    ScriptOptions options = TestOptions();
+    options.limits.timeChecks = checks;
+    document = Parse(deep + R"(<g id="child">)" + wide + chain + "</g>");
+    bindings = DomBindings::Create(*document, std::move(options));
+    if (bindings == nullptr || run("const deep = document.getElementById('deep');"
+                                   "const child = document.documentElement.lastElementChild;")) {
+      continue;  // The limit is too small to start.
+    }
+    // The parent is not in the document, so that the limits of the source do not matter.
+    document->svgElement().firstChild()->remove();
+    const std::optional<ScriptError> error = run("deep.appendChild(child)");
+    ASSERT_THAT(error, Ne(std::nullopt));
+    errors.insert(error->type);
+    EXPECT_THAT(document->querySelector("#child")->parentElement(),
+                testing::Optional(Eq(document->svgElement())));
+  }
+  EXPECT_THAT(errors, testing::UnorderedElementsAre(ScriptErrorType::Exception,
+                                                    ScriptErrorType::TimeLimit));
+}
+
+TEST_F(DomBindingsTest, SearchForManyClassNames) {
+  ScriptOptions options = TestOptions();
+  options.limits.timeChecks = 1'000'000;
+  load(R"(<g id="a"/><g class="n1 n2"/>)", std::move(options));
+  EXPECT_THAT(run("let names = ''; for (let i = 0; i < 100000; ++i) names += 'n' + i + ' ';"
+                  "document.getElementById('a').setAttribute('class', names);"),
+              Eq(std::nullopt));
+  EXPECT_THAT(evaluate("document.getElementsByClassName(names).length"), Eq("1"));
+  EXPECT_THAT(evaluate("document.getElementsByClassName('n1 '.repeat(1000000)).length"), Eq("2"));
+}
+
+TEST_F(DomBindingsTest, SearchChecksTheLimits) {
+  ScriptOptions options = TestOptions();
+  options.limits.timeChecks = 500;
+  load("", std::move(options));
+  EXPECT_THAT(run("document.getElementsByClassName('n '.repeat(1000000))"),
+              IsError(ScriptErrorType::TimeLimit));
+}
+
+TEST_F(DomBindingsTest, NodeLimitCountsCopiedTexts) {
+  std::string text;
+  for (int i = 0; i < 90; ++i) {
+    text += "<![CDATA[x]]>";
+  }
+  ScriptOptions options = TestOptions();
+  options.limits.nodes = 1000;
+  load("<g>" + text + "</g>", std::move(options));
+  EXPECT_THAT(run("const g = document.querySelector('g'); const kept = [];"
+                  "for (let i = 0; i < 10; ++i) kept.push(g.cloneNode(true));"),
+              Eq(std::nullopt));
+  EXPECT_THAT(document->nodeCount(), Eq(92u + 910u));
+  EXPECT_THAT(run("kept.push(g.cloneNode(true))"), IsError(ScriptErrorType::NodeLimit));
+  EXPECT_THAT(document->nodeCount(), Eq(92u));
+}
+
+TEST_F(DomBindingsTest, ShallowCloneCountsOnlyOneElement) {
+  ScriptOptions options = TestOptions();
+  options.limits.nodes = 200;
+  options.limits.writtenBytes = 1000;
+  load("<text>" + std::string(500, 'x') + "</text>", std::move(options));
+  EXPECT_THAT(run("const text = document.querySelector('text');"
+                  "for (let i = 0; i < 10; ++i) text.cloneNode()"),
+              Eq(std::nullopt));
+  EXPECT_THAT(run("for (let i = 0; i < 1000; ++i) text.cloneNode()"),
+              IsError(ScriptErrorType::WriteLimit));
+}
+
+/// A script cannot go on after a limit by catching the error of a DOM function.
+TEST_F(DomBindingsTest, ScriptCannotCatchALimit) {
+  ScriptOptions options = TestOptions();
+  options.limits.writtenBytes = 100;
+  load(R"(<g id="a"/>)", std::move(options));
+  EXPECT_THAT(run("const a = document.getElementById('a');"
+                  "try { a.id = 'x'.repeat(200); } catch {} finally { a.id = 'b'; }"),
+              IsError(ScriptErrorType::WriteLimit));
+  EXPECT_THAT(document->getElementById("a"), Ne(std::nullopt));
+}
+
+/// A script keeps a removed element until a collection, so there must be one before a small limit.
+TEST_F(DomBindingsTest, SmallMemoryLimitWithManyRemovedElements) {
+  ScriptOptions options = TestOptions();
+  options.limits.memoryBytes = 2 * 1024 * 1024;
+  options.limits.nodes = 1'000'000;
+  options.limits.timeChecks = 10'000'000;
+  load("", std::move(options));
+  EXPECT_THAT(run("const uri = document.documentElement.namespaceURI;"
+                  "for (let i = 0; i < 50000; ++i) document.createElementNS(uri, 'g').data = i;"),
+              Eq(std::nullopt));
+}
+
+TEST_F(DomBindingsTest, InvalidAttributeNamesChangeNothing) {
+  load(R"(<rect id="a"/>)");
+  const std::string source(document->source());
+  EXPECT_THAT(run("const a = document.getElementById('a');"
+                  "function nameOfError(f) { try { f(); } catch (e) { return e.name; } }"),
+              Eq(std::nullopt));
+  EXPECT_THAT(evaluate("[nameOfError(() => a.setAttributeNS('urn:n', 'n:a b', '1')),"
+                       " nameOfError(() => a.setAttributeNS('', 'n:a b', '1')),"
+                       " nameOfError(() => a.toggleAttribute('a b', false)),"
+                       " a.getAttributeNames().join(' ')].join()"),
+              Eq("InvalidCharacterError,InvalidCharacterError,InvalidCharacterError,id"));
+  EXPECT_THAT(document->source(), Eq(source));
+}
+
+TEST_F(DomBindingsTest, TooLittleMemory) {
+  ScriptOptions options = TestOptions();
+  options.limits.memoryBytes = 64 * 1024;
+  EXPECT_THAT(DomBindings::Create(Parse(""), std::move(options)), testing::IsNull());
+}
+
+/// Objects for many elements do not fit, but the engine ends in an orderly way.
+TEST_F(DomBindingsTest, MemoryLimitWithElements) {
+  std::string contents;
+  for (int i = 0; i < 2000; ++i) {
+    contents += "<g/>";
+  }
+  ScriptOptions options = TestOptions();
+  options.limits.memoryBytes = 512 * 1024;
+  load(contents, std::move(options));
+  EXPECT_THAT(run("const all = document.querySelectorAll('*'); for (const g of all) g.x = 'y' + g"),
+              IsError(ScriptErrorType::MemoryLimit));
+  EXPECT_THAT(document->elementCount(), Eq(2001u));
+}
+
+}  // namespace
+}  // namespace donner::script

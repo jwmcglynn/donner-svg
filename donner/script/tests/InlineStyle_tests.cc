@@ -1,0 +1,68 @@
+#include "donner/script/InlineStyle.h"
+
+#include <gmock/gmock.h>
+#include <gtest/gtest.h>
+
+#include <string_view>
+
+using testing::Eq;
+
+namespace donner::script {
+namespace {
+
+TEST(InlineStyleTest, KeepsTheDeclarationsInOrder) {
+  EXPECT_THAT(InlineStyle("FILL:red ; stroke : url( #a )").toText(),
+              Eq("fill: red; stroke: url(#a);"));
+}
+
+TEST(InlineStyleTest, LastDeclarationOfAPropertyApplies) {
+  EXPECT_THAT(InlineStyle("fill: red; stroke: blue; fill: green").toText(),
+              Eq("stroke: blue; fill: green;"));
+}
+
+TEST(InlineStyleTest, ImportantDeclarationApplies) {
+  EXPECT_THAT(InlineStyle("fill: red !important; fill: green").toText(),
+              Eq("fill: red !important;"));
+}
+
+TEST(InlineStyleTest, SetKeepsThePlaceOfTheProperty) {
+  InlineStyle style("fill: red; stroke: blue");
+  EXPECT_TRUE(style.set("Fill", " green ", true));
+  EXPECT_THAT(style.toText(), Eq("fill: green !important; stroke: blue;"));
+}
+
+TEST(InlineStyleTest, NamesOfCustomPropertiesAreCaseSensitive) {
+  InlineStyle style("--a: 1");
+  EXPECT_TRUE(style.set("--A", "2", false));
+  EXPECT_THAT(style.toText(), Eq("--a: 1; --A: 2;"));
+}
+
+/// A value cannot add another declaration or end the one that it belongs to.
+class InlineStyleInvalidTest : public testing::TestWithParam<std::string_view> {};
+
+TEST_P(InlineStyleInvalidTest, DoesNotChangeTheStyle) {
+  InlineStyle style("fill: red");
+  EXPECT_FALSE(style.set("fill", GetParam(), false));
+  EXPECT_THAT(style.toText(), Eq("fill: red;"));
+}
+
+INSTANTIATE_TEST_SUITE_P(Values, InlineStyleInvalidTest,
+                         testing::Values("blue; stroke: red", "blue;", "blue !important",
+                                         "not a color", "url(", "blue}"));
+
+TEST(InlineStyleTest, RejectsNamesThatAreNotProperties) {
+  InlineStyle style("");
+  EXPECT_FALSE(style.set("not-a-property", "1", false));
+  EXPECT_FALSE(style.set("", "1", false));
+  EXPECT_FALSE(style.set("fill:red;stroke", "red", false));
+  EXPECT_THAT(style.toText(), Eq(""));
+}
+
+TEST(InlineStyleTest, ScriptNames) {
+  EXPECT_THAT(ScriptNameOfProperty("fill"), Eq("fill"));
+  EXPECT_THAT(ScriptNameOfProperty("stroke-width"), Eq("strokeWidth"));
+  EXPECT_THAT(ScriptNameOfProperty("marker-mid"), Eq("markerMid"));
+}
+
+}  // namespace
+}  // namespace donner::script
