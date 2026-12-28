@@ -846,11 +846,8 @@ void InvalidateReferencedResources(Registry& registry) {
 
 bool ReferencesChangedId(const Registry& registry, const Reference& reference,
                          const std::unordered_set<RcString>& changedIds) {
-  if (reference.isExternal(registry)) {
-    return false;
-  }
   const RcString id = reference.decodedFragment();
-  return !id.empty() && changedIds.contains(id);
+  return !id.empty() && changedIds.contains(id) && !reference.isExternal(registry);
 }
 
 bool OptionalReferencesChangedId(const Registry& registry,
