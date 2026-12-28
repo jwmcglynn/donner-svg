@@ -16523,6 +16523,66 @@ private:
   std::vector<std::pair<std::string, std::string>> files_;
 };
 
+/// A document over the snapshot limit is captured and then drawn directly. Each `<use>` of a text
+/// that wraps is charged for a copy of that text when its first line is measured. What the capture
+/// was charged must leave the direct draw all that a frame allows, or the clip gets the box that
+/// the text has without its `::first-line` style.
+TEST_F(RendererRegressionTests, DocumentOverTheSnapshotLimitKeepsItsFirstLineBounds) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  constexpr std::string_view kSvg =
+      R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">
+        <style>
+          #t { font-size: 8px; inline-size: 60px; }
+          #t::first-line { font-size: 32px; }
+        </style>
+        <defs>
+          <text id="t" x="2" y="40">AB CD</text>
+          <clipPath id="box" clipPathUnits="objectBoundingBox"><rect width="1" height="1"/></clipPath>
+        </defs>
+        <use href="#t" clip-path="url(#box)"/></svg>)svg";
+  RenderViewport viewport;
+  viewport.size = Vector2d(64.0, 64.0);
+  viewport.devicePixelRatio = 1.0;
+
+  using Limits = components::StyleResourceBudget::Limits;
+  struct Result {
+    RendererBitmap bitmap;
+    std::size_t copyBytes = 0;
+  };
+  const auto draw = [&](const Limits& limits, ThreadingMode mode, bool drawWithViewport) {
+    SVGDocument document = ParseSvg(kSvg);
+    document.setThreadingMode(mode);
+    document.setCanvasSize(64, 64);
+    const std::unique_ptr<RendererInterface> renderer =
+        CreateRendererInstance(ActiveRendererBackend());
+    const auto work = std::make_shared<components::StyleResourceBudget>(limits);
+    RendererDriver driver(*renderer, /*verbose=*/false, /*securityStats=*/nullptr, work);
+    driver.setMaximumSnapshotCommandsForTesting(1u);
+    if (drawWithViewport) {
+      driver.draw(document, viewport, Transform2d());
+    } else {
+      driver.draw(document);
+    }
+    return Result{renderer->takeSnapshot(), work->occurrenceTextCopyBytes()};
+  };
+
+  const Result reference = draw(Limits{}, ThreadingMode::SingleThreaded, false);
+  ExpectVisibleBitmap(reference.bitmap, "snapshot_limit_first_line_reference");
+  ASSERT_GT(reference.copyBytes, 0u) << "the draw must measure the first line of the `<use>`";
+
+  // The limit is what the document needs once.
+  const Limits limits{.occurrenceTextCopyBytes = reference.copyBytes};
+  for (const bool drawWithViewport : {false, true}) {
+    SCOPED_TRACE(testing::Message() << "drawWithViewport=" << drawWithViewport);
+    const Result actual = draw(limits, ThreadingMode::ConcurrentDom, drawWithViewport);
+    EXPECT_LE(actual.copyBytes, reference.copyBytes);
+    editor::tests::CompareBitmapToBitmap(
+        actual.bitmap, reference.bitmap,
+        drawWithViewport ? "snapshot_limit_first_line_viewport" : "snapshot_limit_first_line",
+        editor::tests::PixelmatchIdentityParams());
+  }
+}
+
 /// A document over the snapshot limit is captured and then drawn directly. Each `<use>` of another
 /// file is charged for that file when it draws and when it is measured. What the capture was
 /// charged must leave the direct draw all that a frame allows, or it loses its last `<use>`

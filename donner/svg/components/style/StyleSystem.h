@@ -390,6 +390,9 @@ public:
     return true;
   }
 
+  /// Bytes of text copied in the current frame to find the first lines of `<use>` occurrences.
+  [[nodiscard]] std::size_t occurrenceTextCopyBytes() const { return occurrenceTextCopyBytes_; }
+
   /// Count one full comparison of a measured path against a retained path copy.
   void noteExternalMeasureGeometryComparison() { ++externalMeasureGeometryComparisons_; }
 
