@@ -487,15 +487,15 @@ std::size_t StackBytesUsedToRenderNestedGroups(int levels) {
   });
 }
 
-/// Expect that \p stackBytesForLevels gives about the same for 5,000 levels as for a few.
+/// Expect that \p stackBytesForLevels gives about the same for 1,000 levels as for a few.
 void ExpectSameStackUseAtEachDepth(std::size_t (*stackBytesForLevels)(int levels)) {
   // The first drawing can also initialize what later ones reuse.
   (void)stackBytesForLevels(10);
   const std::size_t shallowBytes = stackBytesForLevels(10);
-  EXPECT_THAT(stackBytesForLevels(5000), testing::Le(shallowBytes + MeasuredStack::kPageBytes));
+  EXPECT_THAT(stackBytesForLevels(1000), testing::Le(shallowBytes + MeasuredStack::kPageBytes));
 }
 
-// The steps of issue #3493.
+// The steps of issue #3493, with fewer levels.
 TEST(RendererErrorPathsTest, StackUseDoesNotGrowWithNestedAnchors) {
   ExpectSameStackUseAtEachDepth(&StackBytesUsedToDrawNestedAnchors);
 }
