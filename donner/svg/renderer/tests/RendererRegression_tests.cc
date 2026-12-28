@@ -10488,6 +10488,93 @@ TEST_F(RendererRegressionTests, WrapEdgesReadTheOppositeRegionEdgeBeyondTheCanva
   }
 }
 
+/// `edgeMode="duplicate"`, the initial value, repeats the edge pixels of the input image. The
+/// source graphic ends at the filter region, and a previous result ends at its own primitive
+/// subregion.
+TEST_F(RendererRegressionTests, ConvolveDuplicateUsesTheLogicalInputEdge) {
+  struct Case {
+    std::string_view transform;
+    Vector2i first;  //!< First pixel of the input's first row, on the red edge.
+    Vector2i last;   //!< Last pixel of the input's first row, on the blue edge.
+  };
+  constexpr std::array<Case, 2> cases = {{
+      {"translate(0)", {10, 10}, {13, 10}},
+      {"translate(20 12) scale(2)", {40, 32}, {47, 32}},
+  }};
+  for (const Case& test : cases) {
+    SCOPED_TRACE(test.transform);
+    for (const bool named : {false, true}) {
+      SCOPED_TRACE(named ? "bounded previous result" : "source graphic");
+      for (const std::string_view edgeMode : {"", "edgeMode=\"duplicate\""}) {
+        SCOPED_TRACE(testing::Message() << "edge mode attribute '" << edgeMode << "'");
+        // Each output pixel takes the input pixel on its left, or the one on its right.
+        const auto render = [&](std::string_view kernel) {
+          const std::string convolve = "order=\"3 1\" kernelMatrix=\"" + std::string(kernel) +
+                                       "\" " + std::string(edgeMode) + "/></filter>";
+          const std::string filter =
+              named
+                  ? R"svg(<filter id="f" filterUnits="userSpaceOnUse" x="8" y="8" width="8" height="8">
+                <feOffset x="10" y="10" width="4" height="4" result="bounded"/>
+                <feConvolveMatrix in="bounded" )svg" +
+                        convolve
+                  : R"svg(<filter id="f" filterUnits="userSpaceOnUse" x="10" y="10" width="4" height="4">
+                <feConvolveMatrix )svg" +
+                        convolve;
+          SVGDocument document =
+              instantiateSubtree(filter + "<g transform=\"" + std::string(test.transform) +
+                                     R"svg("><g filter="url(#f)">
+                <rect x="10" y="10" width="1" height="4" fill="red"/>
+                <rect x="13" y="10" width="1" height="4" fill="blue"/></g></g>)svg",
+                                 {}, Vector2i(80, 64));
+          return RenderDocumentWithBackend(document, ActiveRendererBackend());
+        };
+        EXPECT_THAT(PixelAt(render("0 0 1"), test.first.x, test.first.y),
+                    test::RgbaEq(255, 0, 0, 255))
+            << "the first pixel repeats to the left of the input";
+        EXPECT_THAT(PixelAt(render("1 0 0"), test.last.x, test.last.y),
+                    test::RgbaEq(0, 0, 255, 255))
+            << "the last pixel repeats to the right of the input";
+      }
+    }
+  }
+}
+
+/// A convolution with a larger primitive subregion than its input repeats the edge pixels of the
+/// input at any distance, also when the input lies beyond the canvas. An empty input has no edge
+/// pixels to repeat.
+TEST_F(RendererRegressionTests, ConvolveDuplicateRepeatsADistantInputEdge) {
+  const auto render = [&](std::string_view inputRegion) {
+    SVGDocument document = instantiateSubtree(
+        R"svg(<filter id="f" filterUnits="userSpaceOnUse" x="-60" y="0" width="124" height="64">
+            <feOffset )svg" +
+            std::string(inputRegion) + R"svg( result="bounded"/>
+            <feConvolveMatrix in="bounded" order="3" kernelMatrix="0 0 0 0 1 0 0 0 0"
+                              x="-60" y="0" width="124" height="64"/>
+          </filter>
+          <g filter="url(#f)">
+            <rect x="-60" y="0" width="10" height="64" fill="red"/>
+            <rect x="-50" y="0" width="10" height="64" fill="lime"/>
+            <rect x="20" y="0" width="2" height="64" fill="red"/>
+            <rect x="22" y="0" width="2" height="64" fill="blue"/>
+          </g>)svg",
+        {}, Vector2i(64, 64));
+    return RenderDocumentWithBackend(document, ActiveRendererBackend());
+  };
+  const RendererBitmap inside = render(R"(x="20" y="20" width="4" height="4")");
+  EXPECT_THAT(PixelAt(inside, 0, 0), test::RgbaEq(255, 0, 0, 255));
+  EXPECT_THAT(PixelAt(inside, 10, 60), test::RgbaEq(255, 0, 0, 255));
+  EXPECT_THAT(PixelAt(inside, 63, 2), test::RgbaEq(0, 0, 255, 255));
+  EXPECT_THAT(PixelAt(inside, 40, 63), test::RgbaEq(0, 0, 255, 255));
+
+  const RendererBitmap beyondTheCanvas = render(R"(x="-60" y="20" width="20" height="4")");
+  EXPECT_THAT(PixelAt(beyondTheCanvas, 0, 0), test::RgbaEq(0, 255, 0, 255));
+  EXPECT_THAT(PixelAt(beyondTheCanvas, 63, 63), test::RgbaEq(0, 255, 0, 255));
+
+  const RendererBitmap empty = render(R"(x="20" y="20" width="0" height="4")");
+  EXPECT_THAT(PixelAt(empty, 0, 0), test::RgbaEq(0, 0, 0, 0));
+  EXPECT_THAT(PixelAt(empty, 21, 21), test::RgbaEq(0, 0, 0, 0));
+}
+
 TEST_F(RendererRegressionTests, ConvolveWrapUsesTheLogicalInputEdge) {
   constexpr std::string_view kMarkup = R"svg(
       <rect x="10" y="10" width="1" height="4" fill="red"/>

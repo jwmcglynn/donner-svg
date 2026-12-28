@@ -16487,6 +16487,85 @@ TEST_F(RendererGeodeTest, ConvolveSpreadPastATileStaysWithinTheSurfaceBudget) {
       32 * 1024 * 1024, "one_pass_convolve_kernel_unit_length");
 }
 
+/// The input of the convolution ends inside the filter region, in the first and the last tile. Each
+/// kernel moves the picture by one pixel, and the edge that it moves away from repeats.
+TEST_F(RendererGeodeTest, WideConvolveRepeatsTheEdgesOfASmallerInput) {
+  const std::string open =
+      R"svg(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 96">)svg";
+  struct Case {
+    std::string_view kernel;
+    std::string_view expected;
+  };
+  constexpr std::array<Case, 2> cases = {{
+      {"0 0 1", R"svg(<rect x="100" y="20" width="2" height="40" fill="#f00"/>
+                      <rect x="481" y="20" width="60" height="40" fill="#00f"/>)svg"},
+      {"1 0 0", R"svg(<rect x="479" y="20" width="60" height="40" fill="#00f"/>
+                      <rect x="998" y="20" width="2" height="40" fill="#00f"/>)svg"},
+  }};
+  for (const Case& test : cases) {
+    SCOPED_TRACE(testing::Message() << "kernel " << test.kernel);
+    const std::string filtered = open + R"svg(
+        <filter id="f" filterUnits="userSpaceOnUse" x="0" y="0" width="1200" height="96">
+          <feOffset x="100" y="20" width="900" height="40" result="bounded"/>
+          <feConvolveMatrix in="bounded" order="3 1" kernelMatrix=")svg" +
+                                 std::string(test.kernel) + R"svg("/>
+        </filter>
+        <g filter="url(#f)">
+          <rect x="100" y="20" width="1" height="40" fill="#f00"/>
+          <rect x="480" y="20" width="60" height="40" fill="#00f"/>
+          <rect x="999" y="20" width="1" height="40" fill="#00f"/>
+        </g></svg>)svg";
+    uint64_t tiles = 0;
+    RendererResourceStats stats;
+    const RendererBitmap actual =
+        RenderOnTiledDevice(filtered, {1200, 96}, /*maximumTileExtent=*/0, tiles, stats);
+    ASSERT_THAT(tiles, testing::Gt(1u)) << "Premise: the filter must execute in tiles";
+    const RendererBitmap expected =
+        RenderFilterCanvas(sharedDevice(), open + std::string(test.expected) + "</svg>", {1200, 96},
+                           std::nullopt, stats);
+    editor::tests::CompareBitmapToBitmap(
+        actual, expected, "wide_convolve_smaller_input_" + std::string(test.kernel.substr(0, 1)),
+        editor::tests::PixelmatchIdentityParams());
+  }
+}
+
+/// A convolution whose own subregion is larger than its input repeats the input's edges over whole
+/// tiles, so the filter runs in one pass.
+TEST_F(RendererGeodeTest, WideConvolveRepeatsADistantEdgeInOnePass) {
+  const std::string open =
+      R"svg(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 96">)svg";
+  const std::string filtered = open + R"svg(
+      <filter id="f" filterUnits="userSpaceOnUse" x="0" y="0" width="1200" height="96">
+        <feOffset x="600" y="20" width="10" height="40" result="bounded"/>
+        <feConvolveMatrix in="bounded" order="1" kernelMatrix="1" x="0" y="0" width="1200"
+                          height="96"/>
+      </filter>
+      <g filter="url(#f)">
+        <rect x="600" y="20" width="5" height="40" fill="#f00"/>
+        <rect x="605" y="20" width="5" height="40" fill="#00f"/>
+      </g></svg>)svg";
+  const std::string repeated = open + R"svg(<rect width="605" height="96" fill="#f00"/>
+      <rect x="605" width="595" height="96" fill="#00f"/></svg>)svg";
+  uint64_t tiles = 0;
+  RendererResourceStats stats;
+  const RendererBitmap actual =
+      RenderOnTiledDevice(filtered, {1200, 96}, /*maximumTileExtent=*/0, tiles, stats);
+  EXPECT_THAT(tiles, testing::Eq(1u));
+  const RendererBitmap expected =
+      RenderFilterCanvas(sharedDevice(), repeated, {1200, 96}, std::nullopt, stats);
+  editor::tests::CompareBitmapToBitmap(actual, expected, "wide_convolve_distant_edge",
+                                       editor::tests::PixelmatchIdentityParams());
+}
+
+/// The same kind of filter does not take more memory than the frame allows.
+TEST_F(RendererGeodeTest, ConvolveWithADistantEdgeStaysWithinTheSurfaceBudget) {
+  ExpectOnePassWithinTheSurfaceBudget(
+      R"(<feOffset x="10" y="10" width="20" height="20" result="bounded"/>
+         <feConvolveMatrix in="bounded" order="1" kernelMatrix="1" x="0" y="0" width="64"
+                           height="64"/>)",
+      64 * 1024 * 1024, "one_pass_convolve_distant_edge");
+}
+
 /// A graph the frame's surface budget cannot hold untiled, even in an empty frame, tries tiles at
 /// full resolution before a reduced raster: under a 24 MiB budget a 768 x 768 displacement,
 /// lighting or noise graph runs in tiles, never reduced, and equals its untiled rendering.
