@@ -31,6 +31,8 @@ struct TextLayoutParams {
   TextAnchor textAnchor = TextAnchor::Start;
   WritingMode writingMode = WritingMode::HorizontalTb;
   FontKerning fontKerning = FontKerning::Auto;
+  /// `font-size-adjust` of spans whose own style is not resolved. The box of the text element uses
+  /// \ref donner::svg::components::ComputedTextComponent::rootFontSizeAdjust instead.
   std::optional<double> fontSizeAdjust;
   double letterSpacingPx = 0.0;
   double wordSpacingPx = 0.0;

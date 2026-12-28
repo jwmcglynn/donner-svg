@@ -538,6 +538,8 @@ struct ComputedTextComponent {
   /// Baseline alignment of the text root's own content. Resolved only when some span has a
   /// line-relative `baseline-shift`, which measures the root's box on each line.
   DominantBaseline rootAlignmentBaseline = DominantBaseline::Auto;
+  /// `font-size-adjust` of the text root, resolved together with \ref rootAlignmentBaseline.
+  std::optional<double> rootFontSizeAdjust;
   /// One occurrence-resolved font size per authored text owner.
   std::unordered_map<entt::entity, Lengthd> textLengthOwnerFontSizes;
   /// Metrics of each authored textLength declaration owner, shared with spans of the same style.
