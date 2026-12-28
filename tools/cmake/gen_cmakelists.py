@@ -249,10 +249,8 @@ def extract_versions_from_module_bazel() -> Dict[str, str]:
     Returns a dict mapping dependency name to version string or git commit/tag.
     This is used to keep FetchContent declarations in sync with Bazel.
 
-    Also parses third_party/bazel/non_bcr_deps.bzl (the dev-only module
-    extension that hides Skia/HarfBuzz/WOFF2/Dawn/etc. from BCR consumers)
-    so that gen_cmakelists.py can still discover the version pins for those
-    deps when emitting FetchContent declarations for CMake users.
+    Also parses third_party/bazel/non_bcr_deps.bzl, the module extension for
+    development-only repositories.
     """
     module_path = _find_module_bazel()
     content = module_path.read_text()
@@ -269,9 +267,8 @@ def extract_versions_from_module_bazel() -> Dict[str, str]:
     # git_repository / new_git_repository blocks in MODULE.bazel proper.
     _parse_git_repositories(content, versions)
 
-    # Also scan the non_bcr_deps module extension, which is where
-    # skia/harfbuzz/woff2/dawn/resvg-test-suite/bazel_clang_tidy live now
-    # that they are hidden from BCR consumers.
+    # Also scan the non_bcr_deps module extension, which holds the
+    # development-only repositories hidden from BCR consumers.
     non_bcr_path = module_path.parent / "third_party" / "bazel" / "non_bcr_deps.bzl"
     if non_bcr_path.exists():
         _parse_git_repositories(non_bcr_path.read_text(), versions)
@@ -325,7 +322,7 @@ _HARDCODED_FETCHCONTENT = {
 }
 
 
-# Bazel fetches WOFF2 as a release tag's source archive (third_party/bazel/non_bcr_deps.bzl);
+# Bazel fetches WOFF2 as a release tag's source archive (MODULE.bazel);
 # CMake clones the commit that tag names, so the patch step runs in the decoder's own checkout.
 _WOFF2_RELEASE = ("v1.0.3", "4edca8e204ce91eb79a0d4064a3801c075bb971e")
 _WOFF2_ARCHIVE = re.compile(
@@ -335,13 +332,25 @@ _WOFF2_ARCHIVE = re.compile(
 )
 
 
-def woff2_fetchcontent_commit(non_bcr_deps: str) -> str:
+def woff2_fetchcontent_commit(module_bazel: str) -> str:
     """Return the commit CMake clones for WOFF2, failing if Bazel fetches another release."""
-    match = _WOFF2_ARCHIVE.search(non_bcr_deps)
+    match = _WOFF2_ARCHIVE.search(module_bazel)
     release = match.group(1) if match else None
     if release != _WOFF2_RELEASE[0]:
         raise RuntimeError(f"CMake commit pin for woff2 must be updated with {release}")
     return _WOFF2_RELEASE[1]
+
+
+# Bazel takes brotli from the registry, which records this same archive and digest for the release.
+_BROTLI_RELEASE = ("1.2.1", "98d35d11a78dc453aebb7d10c3748f3f73ff78c8267c0dc697b8631f67bf7e8f")
+
+
+def brotli_archive(versions: Dict[str, str]) -> Tuple[str, str]:
+    """Return brotli's release and archive SHA-256, failing if Bazel selects another release."""
+    release = versions.get("brotli")
+    if release != _BROTLI_RELEASE[0]:
+        raise RuntimeError(f"CMake archive pin for brotli must be updated with {release}")
+    return _BROTLI_RELEASE
 
 
 _LIBWEBP_ARCHIVE = re.compile(
@@ -1309,13 +1318,14 @@ def generate_root(output_dir: Path = Path(".")) -> None:
         # ── brotli + woff2 (only when WOFF2 is enabled) ───────────────
         f.write("if(DONNER_TEXT_WOFF2)\n")
         f.write("# brotli compression (required by woff2)\n")
+        brotli_version, brotli_sha256 = brotli_archive(extract_versions_from_module_bazel())
         f.write(
             "FetchContent_Declare(brotli\n"
-            "  URL https://github.com/google/brotli/archive/refs/tags/v1.2.1.tar.gz\n"
-            "  URL_HASH SHA256=98d35d11a78dc453aebb7d10c3748f3f73ff78c8267c0dc697b8631f67bf7e8f\n"
+            f"  URL https://github.com/google/brotli/archive/refs/tags/v{brotli_version}.tar.gz\n"
+            f"  URL_HASH SHA256={brotli_sha256}\n"
             # CMake 3.20 preserves archive timestamps; new object paths prevent stale decoders.
-            '  SOURCE_DIR "${FETCHCONTENT_BASE_DIR}/brotli-1.2.1-src"\n'
-            '  BINARY_DIR "${FETCHCONTENT_BASE_DIR}/brotli-1.2.1-build"\n'
+            f'  SOURCE_DIR "${{FETCHCONTENT_BASE_DIR}}/brotli-{brotli_version}-src"\n'
+            f'  BINARY_DIR "${{FETCHCONTENT_BASE_DIR}}/brotli-{brotli_version}-build"\n'
             ")\n"
         )
         f.write("FetchContent_MakeAvailable(brotli)\n")
@@ -1329,9 +1339,7 @@ def generate_root(output_dir: Path = Path(".")) -> None:
 
         f.write("# woff2 font decoding\n")
         f.write("set(CMAKE_POLICY_VERSION_MINIMUM 3.5 CACHE STRING \"\" FORCE)\n")
-        woff2_commit = woff2_fetchcontent_commit(
-            (_find_module_bazel().parent / "third_party" / "bazel" / "non_bcr_deps.bzl").read_text()
-        )
+        woff2_commit = woff2_fetchcontent_commit(_find_module_bazel().read_text())
         f.write(
             "FetchContent_Declare(woff2\n"
             "  GIT_REPOSITORY https://github.com/google/woff2.git\n"

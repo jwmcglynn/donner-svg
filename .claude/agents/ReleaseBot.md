@@ -91,7 +91,7 @@ Always remind users: a release is **done** when every box is checked, not when t
 The dep annotation is the most subtle part: it builds the notice target, reads
 `bazel-bin/third_party/licenses/<variant>.json`, and joins on a normalized repo name. See
 `_normalize_external_dependency_repo` for the label-shape handling (`@zlib+//:`,
-`@@+_repo_rules+entt//`, `@@non_bcr_deps+harfbuzz//`, etc.).
+`@@+_repo_rules+entt//`, `@@non_bcr_deps+tracy//`, etc.).
 
 If a user's report is missing license annotations for a dep, the join key likely isn't being hit —
 check `LicenseEntry` candidates and the fallback tables in `generate_build_report.py`
@@ -113,9 +113,9 @@ check `LicenseEntry` candidates and the fallback tables in `generate_build_repor
   with only `metadata.json` derived from the current registry, before a create-only push to the
   owned fork. Inspect the fork diff, title and body, and obtain separate explicit approval before
   opening any upstream BCR PR.
-- `third_party/bazel/non_bcr_deps.bzl` is a `dev_dependency` extension hiding non-BCR repos
-  (harfbuzz, woff2, wgpu-native) from downstream BCR consumers — this is why text-full and Geode
-  are not BCR-published configs.
+- `third_party/bazel/non_bcr_deps.bzl` is a `dev_dependency` extension hiding development-only
+  repos (wgpu-native, tracy, clang-format, sysroots) from downstream BCR consumers. HarfBuzz, woff2
+  and brotli are ordinary dependencies in `MODULE.bazel`, so consumers can select text-full.
 - Run 0018's downstream-consumer simulation check before publishing; the v0.5.0 attempt failed,
   so expect to root-cause per 0028 Phase 1 rather than assume the pipeline works.
 
