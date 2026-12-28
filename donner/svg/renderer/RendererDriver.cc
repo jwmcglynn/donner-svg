@@ -6859,17 +6859,13 @@ void RendererDriver::renderMaskContents(RenderingInstanceView& view, Registry& r
                     mask.subtreeInfo->lastRenderedEntity);
     } else {
       // Shared mask content has already passed the caller's forward-only draw cursor.
-      const RenderingInstanceView::SavedState savedPosition = view.save();
-      if (view.isFullSnapshot() && view.seek(mask.subtreeInfo->firstRenderedEntity)) {
-        traverseRange(view, registry, mask.subtreeInfo->firstRenderedEntity,
-                      mask.subtreeInfo->lastRenderedEntity);
-        view.restore(savedPosition);
-      } else {
-        RenderingInstanceView replay(registry);
-        replay.countWorkIn(maskContentWorkCounter());
-        traverseRange(replay, registry, mask.subtreeInfo->firstRenderedEntity,
+      RenderingInstanceView& replayView = view.fullSnapshot(registry, maskContentWorkCounter());
+      const RenderingInstanceView::SavedState savedPosition = replayView.save();
+      if (replayView.seek(mask.subtreeInfo->firstRenderedEntity)) {
+        traverseRange(replayView, registry, mask.subtreeInfo->firstRenderedEntity,
                       mask.subtreeInfo->lastRenderedEntity);
       }
+      replayView.restore(savedPosition);
     }
     maskSuppressedUntilDrawOrder_ = savedSuppressedUntil;
     currentEntityMaskSuppressed_ = savedCurrentSuppressed;
@@ -7347,19 +7343,16 @@ int RendererDriver::renderMaskLayers(RenderingInstanceView& view, Registry& regi
 
   // INVARIANT: Layers replay from a view of every instance. Mask content that an earlier element
   // shares is not in the view of a range, and the layer would lose its coverage.
-  std::optional<RenderingInstanceView> fullView;
   const bool hasMaskElement =
       std::any_of(layers.begin(), layers.end(),
                   [](const components::ResolvedMaskLayer& layer) { return layer.isMaskElement(); });
-  if (hasMaskElement && !view.isFullSnapshot()) {
-    fullView.emplace(registry);
-    fullView->countWorkIn(maskContentWorkCounter());
-  }
+  RenderingInstanceView& replayView =
+      hasMaskElement ? view.fullSnapshot(registry, maskContentWorkCounter()) : view;
 
   const std::uint64_t savedRefusals =
       std::exchange(maskRefusalsBefore_, cssMaskWorkBudget_->refusals);
   PushMaskWithColorSpace(renderer_, std::nullopt, MaskType::Alpha, ColorInterpolation::SRGB);
-  drawMaskLayers(fullView ? *fullView : view, registry, instance, layers, context);
+  drawMaskLayers(replayView, registry, instance, layers, context);
   maskRefusalsBefore_ = savedRefusals;
   renderer_.transitionMaskToContent();
   skipAheadMaskSubtrees(view, registry, instance, mask);
