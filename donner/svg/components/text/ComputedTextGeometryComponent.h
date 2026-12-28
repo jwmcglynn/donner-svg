@@ -92,6 +92,10 @@ struct ComputedTextGeometryComponent {
   /// Style of each layout run that a `::first-line` or `::first-letter` rule changed, or null for
   /// a run with the style of its source element. Empty if the text has no such rule.
   std::vector<std::shared_ptr<const PropertyRegistry>> pseudoStyleByRun;
+
+  /// Bounds of each character cell in runs on a path with `method="stretch"`, indexed by run and
+  /// then by glyph. Other runs have no entries. A glyph without a cell on the path has no bounds.
+  std::vector<std::vector<std::optional<Box2d>>> stretchedCellBounds;
 };
 
 }  // namespace donner::svg::components

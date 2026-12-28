@@ -233,9 +233,10 @@ public:
    * character's advance and the font's ascent and descent. A character whose element has
    * `pointer-events="none"`, or whose value requires it to be visible or painted when it is not, is
    * skipped. Points of the `<text>` that are on no such character, such as a gap made by `dx`,
-   * resolve to a link around the whole `<text>`, if any. Whether the `<text>` is hit at all is
-   * decided as for \ref findIntersecting. For a `<use>` hit, the nearest link in the instantiated
-   * branch takes precedence over links wrapping the `<use>`.
+   * resolve to a link around the whole `<text>`, if any. The work per query for text on a path with
+   * `method="stretch"` is limited, and characters beyond the limit are treated the same way.
+   * Whether the `<text>` is hit at all is decided as for \ref findIntersecting. For a `<use>` hit,
+   * the nearest link in the instantiated branch takes precedence over links wrapping the `<use>`.
    *
    * ```cpp
    * DonnerController controller(document);

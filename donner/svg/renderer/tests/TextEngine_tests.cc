@@ -37,6 +37,7 @@
 #include "donner/svg/text/TextBackendSimple.h"
 #include "donner/svg/text/TextEngineHelpers.h"
 #include "donner/svg/text/TextLayoutParams.h"
+#include "donner/svg/text/TextPathWarp.h"
 #include "donner/svg/text/tests/TextTierTestUtils.h"
 
 namespace donner::svg {
@@ -8717,6 +8718,148 @@ TEST(TextEngineTest,
   EXPECT_THAT(tightOcc.spans[1].pseudoStyle, testing::IsNull());
 
   pseudo->retainedStyleBytes = savedBudget;
+}
+
+/// Text laid out along a path with `method="stretch"`, with the engine that laid it out.
+struct StretchedPathText {
+  /// @param pathAttributes Attributes of the `<path>`.
+  /// @param textAttributes Attributes of the `<text>`.
+  /// @param textPathAttributes Attributes of the `<textPath>`.
+  /// @param content Content of the `<textPath>`.
+  StretchedPathText(std::string_view pathAttributes, std::string_view textAttributes,
+                    std::string_view textPathAttributes, std::string_view content)
+      : document(parse("<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 600 600'>"
+                       "<path id='p' " +
+                       std::string(pathAttributes) + "/><text id='t' font-size='20' " +
+                       std::string(textAttributes) + "><textPath href='#p' method='stretch' " +
+                       std::string(textPathAttributes) + ">" + std::string(content) +
+                       "</textPath></text></svg>")),
+        fonts(document.registry()),
+        engine(fonts, document.registry(),
+               std::make_unique<TextBackendFull>(fonts, document.registry())),
+        root(document.querySelector("#t")->unsafeEntityHandle()) {
+    ParseWarningSink warnings = ParseWarningSink::Disabled();
+    engine.prepareForElement(root, warnings);
+  }
+
+  static SVGDocument parse(const std::string& source) {
+    ParseWarningSink warnings;
+    auto parsed = parser::SVGParser::ParseSVG(source, warnings);
+    EXPECT_THAT(parsed, ParseResultIs(_));
+    return std::move(parsed).result();
+  }
+
+  const std::vector<TextRun>& runs() const {
+    return engine.ensureComputedTextGeometryComponent(root).runs;
+  }
+
+  Entity sourceOfRun(std::size_t run) const {
+    return root.get<components::ComputedTextComponent>().spans[run].sourceEntity;
+  }
+
+  /// Returns the point of a glyph's cell at fraction \p along of its advance and \p across from
+  /// the start side of the line to the end side, placed on the path.
+  std::optional<Vector2d> cellPoint(const TextRun& run, const TextGlyph& glyph, double along,
+                                    double across) const {
+    Vector2d point;
+    if (isVertical(run.writingMode) && !glyph.sideways) {
+      const double originOffset = glyph.verticalInlineOffset.value_or(glyph.verticalOriginOffset);
+      point = Vector2d((across - 0.5) * run.usedFontSizePx - glyph.verticalCrossOffset,
+                       along * glyph.xAdvance - originOffset);
+    } else {
+      const FontVMetrics metrics = engine.fontVMetrics(run.font);
+      const double scale = engine.scaleForPixelHeight(run.font, run.usedFontSizePx);
+      point = Vector2d(along * glyph.xAdvance,
+                       (across * (metrics.ascent - metrics.descent) - metrics.ascent) * scale);
+    }
+    const double rotation = glyph.textPathLocalRotateDegrees.value_or(0.0);
+    point =
+        Transform2d::Rotate(rotation * MathConstants<double>::kDegToRad).transformPosition(point);
+    return MapTextPathPoint(*run.stretchedTextPath, glyph, point);
+  }
+
+  SVGDocument document;
+  FontManager fonts;
+  TextEngine engine;
+  EntityHandle root;
+};
+
+/// @test Every stretched character is hit just inside each corner of its cell, wherever the path
+/// mapping puts those corners.
+TEST(TextEngineTest, StretchedPathCharactersAreHitNearTheirCellCorners) {
+  struct Case {
+    std::string_view name;
+    std::string_view pathAttributes;
+    std::string_view textAttributes;
+    std::string_view textPathAttributes;
+    std::string_view content;
+  };
+  constexpr std::string_view kArc = "d='M200 300A60 60 0 0 1 320 300'";
+  constexpr Case kCases[] = {
+      {"on the baseline", kArc, "", "", "MMMMM"},
+      {"offset outward", kArc, "", "", "<tspan dy='-150'>MMMMM</tspan>"},
+      {"offset inward", kArc, "", "", "<tspan dy='15'>MMMMM</tspan>"},
+      {"scaled path", "d='M60 100A20 60 0 0 1 100 100' transform='scale(4 1.5)'", "", "", "MMMMM"},
+      {"past the path start", kArc, "", "startOffset='-5'", "MMMMM"},
+      {"past the path end", kArc, "text-anchor='end'", "startOffset='193'", "MMMMM"},
+      {"rotated glyphs", kArc, "", "", "<tspan rotate='30'>MMMMM</tspan>"},
+      {"upright vertical", kArc, "style='writing-mode:vertical-rl;text-orientation:upright'", "",
+       "MMMMM"},
+      {"sideways vertical", kArc, "style='writing-mode:vertical-rl;text-orientation:sideways'", "",
+       "MMMMM"},
+  };
+  for (const Case& testCase : kCases) {
+    SCOPED_TRACE(testCase.name);
+    const StretchedPathText text(testCase.pathAttributes, testCase.textAttributes,
+                                 testCase.textPathAttributes, testCase.content);
+    std::size_t glyphCount = 0;
+    for (std::size_t runIndex = 0; runIndex < text.runs().size(); ++runIndex) {
+      const TextRun& run = text.runs()[runIndex];
+      for (const TextGlyph& glyph : run.glyphs) {
+        ASSERT_THAT(run.stretchedTextPath, testing::NotNull());
+        ASSERT_THAT(glyph.textPathOrigin, testing::Optional(_)) << "glyph " << glyphCount;
+        for (const auto& [along, across] :
+             {std::pair(0.02, 0.02), std::pair(0.98, 0.02), std::pair(0.02, 0.98),
+              std::pair(0.98, 0.98), std::pair(0.5, 0.5)}) {
+          const auto point = text.cellPoint(run, glyph, along, across);
+          ASSERT_THAT(point, testing::Optional(_));
+          EXPECT_THAT(text.engine.textSourcesAtPosition(text.root, *point),
+                      ElementsAre(text.sourceOfRun(runIndex)))
+              << "glyph " << glyphCount << " at " << along << ", " << across << ": " << *point;
+        }
+        ++glyphCount;
+      }
+    }
+    EXPECT_THAT(glyphCount, Eq(5u));
+  }
+}
+
+/// @test A character without a cell at the point is not reported, even if the bounds of its cell
+/// contain the point.
+TEST(TextEngineTest, StretchedPathCharacterIsNotHitOutsideItsCell) {
+  const StretchedPathText text("d='M200 300A60 60 0 0 1 320 300'", "", "", "MMMMM");
+  ASSERT_THAT(text.runs(), Not(IsEmpty()));
+  const TextRun& run = text.runs().front();
+  ASSERT_THAT(run.glyphs, SizeIs(5));
+  for (const double across : {-0.05, 1.05}) {
+    const auto point = text.cellPoint(run, run.glyphs[1], 0.5, across);
+    ASSERT_THAT(point, testing::Optional(_));
+    EXPECT_THAT(text.engine.textSourcesAtPosition(text.root, *point), IsEmpty()) << *point;
+  }
+}
+
+/// @test The work limit applies to cells that must be warped, and an exhausted search finds nothing
+/// more.
+TEST(TextEngineTest, StretchedPathHitTestStopsAtItsWorkLimit) {
+  const StretchedPathText text("d='M200 300A60 60 0 0 1 320 300'", "", "", "MMMMM");
+  ASSERT_THAT(text.runs(), Not(IsEmpty()));
+  const TextRun& run = text.runs().front();
+  ASSERT_THAT(run.glyphs, SizeIs(5));
+  const auto point = text.cellPoint(run, run.glyphs[2], 0.5, 0.5);
+  ASSERT_THAT(point, testing::Optional(_));
+  EXPECT_THAT(text.engine.textSourcesAtPosition(text.root, *point), SizeIs(1));
+  EXPECT_THAT(text.engine.textSourcesAtPosition(text.root, *point, nullptr, /*maximumWork=*/1),
+              IsEmpty());
 }
 
 }  // namespace

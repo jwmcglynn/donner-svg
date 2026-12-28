@@ -12405,13 +12405,79 @@ bool ReserveStretchedCacheOutline(const TextEngine& engine, Registry& registry, 
   return !persistReservation || TextGeometryBudget(registry).reserve(owner, retainedBytes);
 }
 
-std::optional<Box2d> CachedTextRunCellBounds(const TextRun& run, double emTop, double emBottom) {
+/// Returns how far the character cells of \p run reach above and below its baseline.
+std::pair<double, double> RunCellExtent(const TextEngine& engine, const TextRun& run) {
+  const float scale = run.font ? engine.scaleForPixelHeight(run.font, run.usedFontSizePx) : 0.0f;
+  if (!(scale > 0.0f)) {
+    return {static_cast<double>(run.usedFontSizePx), 0.0};
+  }
+  const FontVMetrics metrics = engine.fontVMetrics(run.font);
+  return {static_cast<double>(metrics.ascent) * scale,
+          -static_cast<double>(metrics.descent) * scale};
+}
+
+/// Whether \p glyph stands upright in vertical text, so that its cell is centered on the pen.
+bool IsUprightInVerticalText(const TextRun& run, const TextGlyph& glyph) {
+  return isVertical(run.writingMode) && !glyph.sideways;
+}
+
+/// Returns the character cell of \p glyph in glyph space, before its rotation and placement.
+Box2d GlyphCell(const TextRun& run, const TextGlyph& glyph, double emTop, double emBottom) {
+  const double advance =
+      isVertical(run.writingMode) && !run.onPath ? glyph.yAdvance : glyph.xAdvance;
+  if (IsUprightInVerticalText(run, glyph)) {
+    // INVARIANT: An upright glyph's origin is offset from the pen. The cell is centered on the pen,
+    // so without removing the offset the cell would miss half of the glyph.
+    const Vector2d pen(-glyph.verticalCrossOffset,
+                       -glyph.verticalInlineOffset.value_or(glyph.verticalOriginOffset));
+    const double halfEm = run.usedFontSizePx * 0.5;
+    return Box2d(pen - Vector2d(halfEm, 0.0), pen + Vector2d(halfEm, advance));
+  }
+  return Box2d(Vector2d(std::min(0.0, advance), -emTop * glyph.stretchScaleY),
+               Vector2d(std::max(0.0, advance), emBottom * glyph.stretchScaleY));
+}
+
+/// Returns the character cell of \p glyph warped along its stretched path. It is empty if the glyph
+/// is not on the path or has no area.
+Path PlaceStretchedCharacterCell(const TextRun& run, const TextGlyph& glyph, double emTop,
+                                 double emBottom) {
+  const Box2d cell = GlyphCell(run, glyph, emTop, emBottom);
+  if (cell.isEmpty()) {
+    return Path();
+  }
+  return IsUprightInVerticalText(run, glyph)
+             ? PlaceStretchedTextPathOutline(PathBuilder().addRect(cell).build(), run, glyph)
+             : PlaceStretchedTextPathCell(run, glyph, emTop, emBottom);
+}
+
+/// Returns the bounds of the cell that \ref PlaceStretchedCharacterCell places for \p glyph.
+/// \p objectCell is the glyph's cell for the object bounding box, which is the same one unless the
+/// glyph is upright in vertical text.
+std::optional<Box2d> StretchedCharacterCellBounds(const TextRun& run, const TextGlyph& glyph,
+                                                  double emTop, double emBottom,
+                                                  const Path& objectCell) {
+  if (IsUprightInVerticalText(run, glyph)) {
+    const Path cell = PlaceStretchedCharacterCell(run, glyph, emTop, emBottom);
+    return cell.empty() ? std::nullopt : std::optional(cell.bounds());
+  }
+  return objectCell.empty() ? std::nullopt : std::optional(objectCell.bounds());
+}
+
+/// Returns the union of the glyph cells of \p run. If the run is on a stretched path, also sets
+/// \p outStretchedCellBounds to the bounds of each glyph's character cell.
+std::optional<Box2d> CachedTextRunCellBounds(
+    const TextRun& run, double emTop, double emBottom,
+    std::vector<std::optional<Box2d>>& outStretchedCellBounds) {
   Box2d result;
   bool initialized = false;
-  for (const TextGlyph& glyph : run.glyphs) {
+  outStretchedCellBounds.assign(run.stretchedTextPath ? run.glyphs.size() : 0u, std::nullopt);
+  for (std::size_t glyphIndex = 0; glyphIndex < run.glyphs.size(); ++glyphIndex) {
+    const TextGlyph& glyph = run.glyphs[glyphIndex];
     Path cell;
     if (run.stretchedTextPath && glyph.textPathOrigin) {
       cell = PlaceStretchedTextPathCell(run, glyph, emTop, emBottom);
+      outStretchedCellBounds[glyphIndex] =
+          StretchedCharacterCellBounds(run, glyph, emTop, emBottom, cell);
     } else {
       const double geometricScaleY = glyph.stretchScaleY;
       cell = PathBuilder()
@@ -12766,14 +12832,7 @@ void PopulateCachedTextRun(TextEngine& engine, Registry& registry, FontManager& 
     return;
   }
   const float runFontSizePx = run.usedFontSizePx;
-  const float runScale = run.font ? engine.scaleForPixelHeight(run.font, runFontSizePx) : 0.0f;
-  double emTop = static_cast<double>(runFontSizePx);
-  double emBottom = 0.0;
-  if (run.font && runScale > 0.0f) {
-    const FontVMetrics metrics = engine.fontVMetrics(run.font);
-    emTop = static_cast<double>(metrics.ascent) * runScale;
-    emBottom = -static_cast<double>(metrics.descent) * runScale;
-  }
+  const auto [emTop, emBottom] = RunCellExtent(engine, run);
   const ApiCharacterIndexMappings apiMappings =
       BuildApiCharacterIndexMappings(spanText, run.glyphs);
   const size_t localCharCount = apiMappings.firstUnitByUnit.size();
@@ -12782,7 +12841,9 @@ void PopulateCachedTextRun(TextEngine& engine, Registry& registry, FontManager& 
   for (size_t i = 0; i < localCharCount; ++i) {
     cache.characters[charBaseIndex + i].sourceEntity = span.sourceEntity;
   }
-  if (const auto runEmBounds = CachedTextRunCellBounds(run, emTop, emBottom)) {
+  cache.stretchedCellBounds.resize(runIndex + 1);
+  if (const auto runEmBounds =
+          CachedTextRunCellBounds(run, emTop, emBottom, cache.stretchedCellBounds[runIndex])) {
     addBox(cache.emBoxBounds, hasEmBoxBounds, *runEmBounds);
     ++objectBoundingBoxSpanVisits;
     AddTextObjectBounds(cache, span.sourceEntity, *runEmBounds);
@@ -12998,15 +13059,6 @@ bool AppendReferenceOutline(const TextEngine& engine, FontManager& manager, cons
   return true;
 }
 
-/// Returns how far the character cells of \p run reach above and below its baseline.
-std::pair<double, double> RunCellExtent(const TextEngine& engine, const TextRun& run) {
-  const float scale = run.font ? engine.scaleForPixelHeight(run.font, run.usedFontSizePx) : 0.0f;
-  const FontVMetrics metrics = run.font ? engine.fontVMetrics(run.font) : FontVMetrics();
-  const double emTop = scale > 0.0f ? metrics.ascent * scale : run.usedFontSizePx;
-  const double emBottom = scale > 0.0f ? -metrics.descent * scale : 0.0;
-  return {emTop, emBottom};
-}
-
 bool AppendTextReferenceRun(const TextEngine& engine, FontManager& manager, const TextRun& run,
                             Entity source,
                             const std::shared_ptr<const PropertyRegistry>& strokeProperties,
@@ -13015,7 +13067,10 @@ bool AppendTextReferenceRun(const TextEngine& engine, FontManager& manager, cons
   if (!work.reserve(run.glyphs.size())) {
     return false;
   }
-  const auto [emTop, emBottom] = RunCellExtent(engine, run);
+  const float scale = run.font ? engine.scaleForPixelHeight(run.font, run.usedFontSizePx) : 0.0f;
+  const FontVMetrics metrics = run.font ? engine.fontVMetrics(run.font) : FontVMetrics();
+  const double emTop = scale > 0.0f ? metrics.ascent * scale : run.usedFontSizePx;
+  const double emBottom = scale > 0.0f ? -metrics.descent * scale : 0.0;
   for (const auto& glyph : run.glyphs) {
     if (!AddReferenceGlyphCell(result, run, glyph, emTop, emBottom, work) ||
         (includeOutlines && !AppendReferenceOutline(engine, manager, run, glyph, source,
@@ -13511,68 +13566,90 @@ std::optional<double> TextEngine::getRotationOfChar(EntityHandle handle,
 
 namespace {
 
-/// Returns the character cell of \p glyph in glyph space, before its rotation and placement.
-Box2d GlyphCell(const TextRun& run, const TextGlyph& glyph, double emTop, double emBottom) {
-  const bool vertical = isVertical(run.writingMode);
-  const double advance = vertical && !run.onPath ? glyph.yAdvance : glyph.xAdvance;
-  if (vertical && !glyph.sideways) {
-    // INVARIANT: An upright glyph's origin is offset from the pen. The cell is centered on the pen,
-    // so without removing the offset the cell would miss half of the glyph.
-    const Vector2d pen(-glyph.verticalCrossOffset,
-                       -glyph.verticalInlineOffset.value_or(glyph.verticalOriginOffset));
-    const double halfEm = run.usedFontSizePx * 0.5;
-    return Box2d(pen - Vector2d(halfEm, 0.0), pen + Vector2d(halfEm, advance));
-  }
-  return Box2d(Vector2d(std::min(0.0, advance), -emTop * glyph.stretchScaleY),
-               Vector2d(std::max(0.0, advance), emBottom * glyph.stretchScaleY));
-}
-
-/// Returns whether the placed character cell of \p glyph contains \p point, in text-local space.
+/// Returns whether the character cell of \p glyph contains \p point, in text-local space. The glyph
+/// must not be on a stretched path.
 ///
 /// On a path, layout reports a glyph that falls off the path with glyph index 0, which is also the
-/// index of a missing glyph (`.notdef`). A stretched glyph has a \ref TextGlyph::textPathOrigin
-/// only when it was placed, so the two are told apart there. With `method="align"` nothing in the
-/// layout tells them apart, so a missing glyph on such a path contains no point either.
+/// index of a missing glyph (`.notdef`). Nothing in the layout of a path with `method="align"`
+/// tells them apart, so a missing glyph on such a path contains no point either.
 bool GlyphCellContains(const TextRun& run, const TextGlyph& glyph, double emTop, double emBottom,
                        const Vector2d& point) {
   // INVARIANT: A glyph that fell off its path was never placed, so its position is meaningless and
   // must not be tested.
-  if (run.onPath && glyph.glyphIndex == 0 && !glyph.textPathOrigin) {
+  if (run.onPath && glyph.glyphIndex == 0) {
     return false;
   }
   const Box2d cell = GlyphCell(run, glyph, emTop, emBottom);
-  if (cell.isEmpty()) {
-    return false;
-  }
-  if (run.stretchedTextPath && glyph.textPathOrigin) {
-    return PlaceStretchedTextPathOutline(PathBuilder().addRect(cell).build(), run, glyph)
-        .isInside(point, FillRule::NonZero, /*boundaryTolerance=*/0.0);
-  }
-  return cell.contains(TextRootFromReferenceGlyph(glyph).inverse().transformPosition(point));
+  return !cell.isEmpty() &&
+         cell.contains(TextRootFromReferenceGlyph(glyph).inverse().transformPosition(point));
 }
 
-/// Returns whether a character cell of \p run contains \p point, in text-local space.
-bool RunCellsContain(const TextEngine& engine, const TextRun& run, const Vector2d& point) {
-  const auto [emTop, emBottom] = RunCellExtent(engine, run);
-  for (const TextGlyph& glyph : run.glyphs) {
-    if (GlyphCellContains(run, glyph, emTop, emBottom, point)) {
-      return true;
+/// Finds the character cells that contain one point, within a limit on the work for cells that must
+/// be warped along a path.
+class CharacterCellHitTester {
+public:
+  /// @param engine Engine that laid out the runs.
+  /// @param point Point in text-local space.
+  /// @param maximumWork Limit on the path commands of the warped cells that are examined.
+  CharacterCellHitTester(const TextEngine& engine, const Vector2d& point, std::size_t maximumWork)
+      : engine_(engine), point_(point), remainingWork_(maximumWork) {}
+
+  /// Returns whether a character cell of \p run contains the point. Cells that the remaining work
+  /// does not cover count as not containing it.
+  /// @param run Layout run to search.
+  /// @param stretchedCellBounds The run's entry in
+  ///   \ref components::ComputedTextGeometryComponent::stretchedCellBounds.
+  bool runContainsPoint(const TextRun& run,
+                        std::span<const std::optional<Box2d>> stretchedCellBounds) {
+    const auto [emTop, emBottom] = RunCellExtent(engine_, run);
+    if (!run.stretchedTextPath) {
+      return std::ranges::any_of(run.glyphs,
+                                 [&, top = emTop, bottom = emBottom](const auto& glyph) {
+                                   return GlyphCellContains(run, glyph, top, bottom, point_);
+                                 });
     }
+    const std::size_t count = std::min(run.glyphs.size(), stretchedCellBounds.size());
+    for (std::size_t i = 0; i < count && remainingWork_ > 0; ++i) {
+      if (stretchedCellBounds[i] && stretchedCellBounds[i]->contains(point_) &&
+          stretchedCellContainsPoint(run, run.glyphs[i], emTop, emBottom)) {
+        return true;
+      }
+    }
+    return false;
   }
-  return false;
-}
+
+private:
+  bool stretchedCellContainsPoint(const TextRun& run, const TextGlyph& glyph, double emTop,
+                                  double emBottom) {
+    const Path cell = PlaceStretchedCharacterCell(run, glyph, emTop, emBottom);
+    const std::size_t work = cell.commands().size();
+    if (work > remainingWork_) {
+      remainingWork_ = 0;
+      return false;
+    }
+    remainingWork_ -= work;
+    return cell.isInside(point_, FillRule::NonZero, /*boundaryTolerance=*/0.0);
+  }
+
+  const TextEngine& engine_;
+  Vector2d point_;
+  std::size_t remainingWork_;
+};
 
 }  // namespace
 
 std::vector<Entity> TextEngine::textSourcesAtPosition(EntityHandle handle, const Vector2d& point,
-                                                      const TextStyleContext* styleContext) const {
+                                                      const TextStyleContext* styleContext,
+                                                      std::size_t maximumWork) const {
   std::vector<Entity> result;
-  std::vector<TextRun> occurrenceRuns;
+  components::ComputedTextGeometryComponent occurrence;
   if (styleContext != nullptr) {
-    (void)occurrenceGeometry(handle, *styleContext, /*retainOutlines=*/false, &occurrenceRuns);
+    std::vector<TextRun> runs;
+    occurrence = occurrenceGeometry(handle, *styleContext, /*retainOutlines=*/false, &runs);
+    occurrence.runs = std::move(runs);
   }
-  const std::vector<TextRun>& runs =
-      styleContext != nullptr ? occurrenceRuns : ensureComputedTextGeometryComponent(handle).runs;
+  const components::ComputedTextGeometryComponent& geometry =
+      styleContext != nullptr ? occurrence : ensureComputedTextGeometryComponent(handle);
   const auto* text =
       registry_.try_get<components::ComputedTextComponent>(findTextRootEntity(handle));
   if (text == nullptr) {
@@ -13580,8 +13657,12 @@ std::vector<Entity> TextEngine::textSourcesAtPosition(EntityHandle handle, const
   }
   // INVARIANT: Layout keeps one run per span, in paint order. Scanning from the last one reports
   // the topmost text first.
-  for (std::size_t i = std::min(runs.size(), text->spans.size()); i-- > 0;) {
-    if (RunCellsContain(*this, runs[i], point)) {
+  CharacterCellHitTester tester(*this, point, maximumWork);
+  for (std::size_t i = std::min(geometry.runs.size(), text->spans.size()); i-- > 0;) {
+    const auto stretchedCellBounds = i < geometry.stretchedCellBounds.size()
+                                         ? std::span(geometry.stretchedCellBounds[i])
+                                         : std::span<const std::optional<Box2d>>();
+    if (tester.runContainsPoint(geometry.runs[i], stretchedCellBounds)) {
       result.push_back(text->spans[i].sourceEntity);
     }
   }

@@ -415,12 +415,20 @@ public:
   /// Return the elements whose own text has a character cell at a point, topmost first. A cell
   /// spans the character's advance and its font's ascent and descent, so spaces and the areas
   /// around the ink count, while added `letter-spacing` and `word-spacing` do not.
+  ///
+  /// Cells on a path with `method="stretch"` are warped to test them. Their number is limited by
+  /// \p maximumWork; when it runs out, the cells not tested yet count as not containing the point.
   /// @param handle Text content element; its whole text root is searched.
   /// @param point Point in the text root's local coordinates.
   /// @param styleContext Style mapping of a rendered `<use>` instance; null for authored text.
+  /// @param maximumWork Limit on the path commands of the warped cells.
   /// @return Authored source entities, one for each text span at \p point.
-  std::vector<Entity> textSourcesAtPosition(EntityHandle handle, const Vector2d& point,
-                                            const TextStyleContext* styleContext = nullptr) const;
+  std::vector<Entity> textSourcesAtPosition(
+      EntityHandle handle, const Vector2d& point, const TextStyleContext* styleContext = nullptr,
+      std::size_t maximumWork = kMaximumCellHitTestWork) const;
+
+  /// Default work limit of \ref textSourcesAtPosition.
+  static constexpr std::size_t kMaximumCellHitTestWork = 8192;
 
   /// Cached per-face relative unit ratios (`ex`, `cap`, `ch`, `ic`, normal `lh`).
   struct CachedFaceUnits {
