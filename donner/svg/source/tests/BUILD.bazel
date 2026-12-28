@@ -469,6 +469,23 @@ donner_cc_test(
 )
 
 donner_cc_test(
+    name = "issue_steps_tests",
+    size = "small",
+    srcs = [
+        "IssueSteps_tests.cc",
+    ],
+    deps = [
+        ":source_view_test_utils",
+        "//donner/base",
+        "//donner/base:base_test_utils",
+        "//donner/base/xml",
+        "//donner/svg",
+        "//donner/svg/source:source_view",
+        "@com_google_gtest//:gtest_main",
+    ],
+)
+
+donner_cc_test(
     name = "remove_and_insert_tests",
     size = "small",
     srcs = [
