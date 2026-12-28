@@ -3150,16 +3150,21 @@ class SecurityWorkflowPolicyTest(unittest.TestCase):
                               "--tool_deps=", "--keep_going"):
                 self.assertFalse(any(part.startswith(narrowing) for part in command.argv),
                                  command.argv)
+            # Each workspace selects its features in MODULE.bazel (tools/bcr_source_tests.py).
+            self.assertFalse(any(part.startswith("--@donner//") for part in command.argv),
+                             command.argv)
         labels = audit.argv[audit.argv.index("--labels") + 1]
         self.assertIsNotNone(query.stdout)
         self.assertEqual(query.stdout, labels, "the audit must read the file the query wrote")
         builds = [index for index, command in enumerate(plan)
                   if command.argv[:2] == ("bazelisk", "build")]
-        # The audited default configuration, then the one a consumer selects for full text.
-        self.assertEqual(len(builds), 2)
-        full_text = "--@donner//donner/svg/renderer:text_full=true"
-        self.assertEqual([full_text in plan[index].argv for index in builds], [False, True])
-        self.assertNotIn(full_text, query.argv)
+        # The audited default configuration, then Geode with full text.
+        self.assertEqual([plan[index].cwd for index in builds],
+                         [query.cwd, f"{query.cwd}-full"])
+        self.assertTrue(query.cwd.endswith("/consumer"), query.cwd)
+        self.assertEqual([command.cwd for command in plan
+                          if command.argv[:2] == ("bazelisk", "test")],
+                         [query.cwd, f"{query.cwd}-tiny"])
         self.assertLess(builds[-1], plan.index(query))
         # The audit tools and MODULE.bazel come from the source commit's checkout.
         heads = [index for index, command in enumerate(plan)
@@ -3204,9 +3209,12 @@ class SecurityWorkflowPolicyTest(unittest.TestCase):
         query = next(command for command in plan if command.argv[:2] == ("bazelisk", "cquery"))
         audit = plan[-1]
 
-        def with_query(*extra):
-            changed = dataclasses.replace(query, argv=query.argv + extra)
+        def with_changed_query(**changes):
+            changed = dataclasses.replace(query, **changes)
             return [changed if command is query else command for command in plan]
+
+        def with_query(*extra):
+            return with_changed_query(argv=query.argv + extra)
 
         labels_at = audit.argv.index("--labels") + 1
         other_labels = dataclasses.replace(audit, argv=audit.argv[:labels_at] + (
@@ -3223,6 +3231,7 @@ class SecurityWorkflowPolicyTest(unittest.TestCase):
             "semicolon true": preflight.replace(run, run[:-1] + "; true\n", 1),
             "other subcommand": preflight.replace(run, run.replace("consumer", "verify"), 1),
         }
+        full_text = "--@donner//donner/svg/renderer:text_full=true"
         weakened_plans = {
             "no implicit deps": with_query("--noimplicit_deps"),
             "no tool deps": with_query("--notool_deps"),
@@ -3231,12 +3240,19 @@ class SecurityWorkflowPolicyTest(unittest.TestCase):
             "tool deps false": with_query("--tool_deps=false"),
             "command after the audit": plan + [bcr_preflight.Command("Pass", ("true",))],
             "no audit": plan[:-1],
-            "no full text build": [command for command in plan
-                                   if bcr_preflight.FULL_TEXT_FLAG not in command.argv],
-            "audited with full text": with_query(bcr_preflight.FULL_TEXT_FLAG),
+            "no full build": [command for command in plan
+                              if command.argv[1] != "build" or not command.cwd.endswith("-full")],
+            "no tiny test": [command for command in plan
+                             if not (command.cwd or "").endswith("-tiny")],
+            "libraries built with full text": [
+                dataclasses.replace(command, argv=(
+                    *command.argv[:2], full_text, *command.argv[2:]))
+                if command.argv[:2] == ("bazelisk", "build") else command for command in plan],
+            "audited with full text": with_changed_query(
+                argv=(*query.argv[:2], full_text, *query.argv[2:])),
+            "audited with other settings": with_changed_query(cwd=f"{query.cwd}-tiny"),
             "other labels file": plan[:-1] + [other_labels],
-            "unwritten labels file": [dataclasses.replace(query, stdout=None)
-                                      if command is query else command for command in plan],
+            "unwritten labels file": with_changed_query(stdout=None),
             "no source commit check": [command for command in plan
                                        if command.expect_stdout is None],
             "query before build": sorted(plan, key=lambda command: command.argv[1] != "cquery"),

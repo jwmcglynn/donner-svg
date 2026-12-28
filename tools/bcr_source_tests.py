@@ -375,6 +375,17 @@ class SourceFixtureTest(unittest.TestCase):
         rewritten = json.loads((output / "registry/modules/donner-svg/1.0.0/source.json").read_text())
         self.assertEqual(rewritten["url"], (self.artifacts / receipt["archive"]).resolve().as_uri())
         self.assertEqual((output / "consumer/main.cc").read_text(), "fixture\n")
+        default_module = (output / "consumer/MODULE.bazel").read_text()
+        self.assertNotIn("donner_config", default_module)
+        for name, settings in {
+                "consumer-tiny": "donner.tiny()",
+                "consumer-full": 'donner.configure(renderer = "geode", text_full = True)',
+        }.items():
+            with self.subTest(name=name):
+                self.assertEqual((output / name / "main.cc").read_text(), "fixture\n")
+                module = (output / name / "MODULE.bazel").read_text()
+                self.assertTrue(module.startswith(default_module), module)
+                self.assertIn(f'\n{settings}\nuse_repo(donner, "donner_config")\n', module)
         self.assertEqual(json.loads((entry / "source.json").read_text()), original)
 
 

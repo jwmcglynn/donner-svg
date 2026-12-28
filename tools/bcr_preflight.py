@@ -14,8 +14,9 @@ $GITHUB_RUN_ATTEMPT. Permissions, attestation and artifact transfer stay in the 
                   Install the upstream BCR validator's hash-locked requirements into a private
                   virtual environment and validate the candidate entry with tools.bcr_admission.
   consumer        Resolve the candidate archive through the disposable registry from the example
-                  consumer module, test it, build the four Donner libraries, build them and
-                  their notice with full text, then audit the default configuration's closure with
+                  consumer module, test it, build the four Donner libraries, test it again with
+                  donner.tiny(), build the libraries and their notice with Geode and full text,
+                  then audit the default configuration's closure with
                   tools/bcr_dependency_closure.py.
   cli --platform PLATFORM
                   Build the release CLI, its NOTICE and the compiler identity probe twice (resolve
@@ -65,8 +66,7 @@ def native_release_flags(platform: str) -> tuple[str, ...]:
 # The Donner libraries a consumer builds, whose configured closure the consumer audit checks.
 CONSUMER_LIBRARIES = ("@donner//donner/base:base", "@donner//donner/css:css",
                       "@donner//donner/svg:svg", "@donner//donner/svg/renderer:renderer")
-# What a consumer that selects full text builds: the same libraries and the matching notice.
-FULL_TEXT_FLAG = "--@donner//donner/svg/renderer:text_full=true"
+# The notice for a consumer that selects full text.
 FULL_TEXT_NOTICE = "@donner//third_party/licenses:notice_text_full"
 PUBLIC_REGISTRY = "https://bcr.bazel.build"
 # Release platform to the short name of its CLI directories.
@@ -191,9 +191,12 @@ def consumer_plan(layout: Layout, workspace: str, commit: str) -> list[Command]:
         Command("Test the consumer", ("bazelisk", "test", *flags, "//:all"), cwd=consumer),
         Command("Build the Donner libraries",
                 ("bazelisk", "build", *flags, *CONSUMER_LIBRARIES), cwd=consumer),
-        Command("Build the Donner libraries with full text",
-                ("bazelisk", "build", *flags, FULL_TEXT_FLAG, *CONSUMER_LIBRARIES,
-                 FULL_TEXT_NOTICE), cwd=consumer),
+        Command("Test the consumer with donner.tiny()",
+                ("bazelisk", "test", *flags, "//:all"), cwd=f"{consumer}-tiny"),
+        # The machines that run this may have no GPU, so nothing is drawn here.
+        Command("Build the Donner libraries with Geode and full text",
+                ("bazelisk", "build", *flags, *CONSUMER_LIBRARIES, FULL_TEXT_NOTICE),
+                cwd=f"{consumer}-full"),
         Command("Confirm the audit tools come from the source commit",
                 ("git", "-C", workspace, "rev-parse", "HEAD"), cwd=consumer,
                 expect_stdout=commit),
