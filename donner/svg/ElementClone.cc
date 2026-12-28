@@ -30,6 +30,7 @@
 #include "donner/svg/components/PathLengthComponent.h"
 #include "donner/svg/components/PreserveAspectRatioComponent.h"
 #include "donner/svg/components/RenderingBehaviorComponent.h"
+#include "donner/svg/components/SVGDocumentContext.h"
 #include "donner/svg/components/StylesheetComponent.h"
 #include "donner/svg/components/TreeMutation.h"
 #include "donner/svg/components/animation/AnimateMotionComponent.h"
@@ -156,21 +157,23 @@ bool IsCopiedElement(EntityHandle child) {
          !child.all_of<components::ShadowTreeRootComponent>();
 }
 
-void CloneDirectTextChild(xml::XMLDocument& document, EntityHandle clone, EntityHandle child,
+/// Returns whether \p child was copied.
+bool CloneDirectTextChild(xml::XMLDocument& document, EntityHandle clone, EntityHandle child,
                           EntityHandle nextCloneElement) {
   const std::optional<xml::XMLNode> node = xml::XMLNode::TryCast(child);
   if (!node.has_value() ||
       (node->type() != xml::XMLNode::Type::Data && node->type() != xml::XMLNode::Type::CData)) {
-    return;
+    return false;
   }
   const RcString value = node->value().value_or(RcString());
   if (value.empty()) {
-    return;
+    return false;
   }
   const xml::XMLNode copy = node->type() == xml::XMLNode::Type::CData
                                 ? xml::XMLNode::CreateCDataNode(document, value)
                                 : xml::XMLNode::CreateDataNode(document, value);
   components::TreeMutation::InsertBefore(clone, copy.entityHandle(), nextCloneElement);
+  return true;
 }
 
 }  // namespace
@@ -208,18 +211,26 @@ void CopyTextNodes(xml::XMLDocument document,
         clone, [&cloneChildren](EntityHandle child) { cloneChildren.push_back(child); });
 
     std::size_t nextElementIndex = 0;
-    donner::components::ForAllChildren(source, [&](EntityHandle child) {
-      if (IsCopiedElement(child)) {
-        if (nextElementIndex < cloneChildren.size()) {
-          ++nextElementIndex;
+    bool hasText = false;
+    {
+      // INVARIANT: Update the text once at the end. Doing it for each node takes quadratic time.
+      const components::ScopedSuppressProjectedContentRefresh suppressRefresh(*clone.registry());
+      donner::components::ForAllChildren(source, [&](EntityHandle child) {
+        if (IsCopiedElement(child)) {
+          if (nextElementIndex < cloneChildren.size()) {
+            ++nextElementIndex;
+          }
+          return;
         }
-        return;
-      }
-      const EntityHandle next = nextElementIndex < cloneChildren.size()
-                                    ? cloneChildren[nextElementIndex]
-                                    : EntityHandle();
-      CloneDirectTextChild(document, clone, child, next);
-    });
+        const EntityHandle next = nextElementIndex < cloneChildren.size()
+                                      ? cloneChildren[nextElementIndex]
+                                      : EntityHandle();
+        hasText |= CloneDirectTextChild(document, clone, child, next);
+      });
+    }
+    if (hasText) {
+      components::TreeMutation::RefreshTextContent(clone);
+    }
   }
 }
 

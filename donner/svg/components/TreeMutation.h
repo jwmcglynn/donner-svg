@@ -33,6 +33,13 @@ public:
   static void InvalidateTextContentStyles(EntityHandle element);
 
   /**
+   * Update what an element keeps of its text, after its text nodes were changed while
+   * \ref ScopedSuppressProjectedContentRefresh was active.
+   * @param element Modified element; the caller holds document write access.
+   */
+  static void RefreshTextContent(EntityHandle element);
+
+  /**
    * Insert \p newNode as a child of \p parent before \p referenceNode.
    *
    * If \p referenceNode is invalid, \p newNode is appended.

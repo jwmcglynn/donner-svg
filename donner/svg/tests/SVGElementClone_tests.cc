@@ -269,6 +269,26 @@ TEST(SVGElementClone, DeepCopyHasTheText) {
   }
 }
 
+TEST(SVGElementClone, DeepCopyHasManyTexts) {
+  std::string texts;
+  std::string expected;
+  for (int i = 0; i < 2000; ++i) {
+    texts += "<![CDATA[a]]>b<tspan/>";
+    expected += "ab";
+  }
+  auto document = instantiateSubtree("<text id=\"text\">" + texts + "</text>");
+  const auto text = document.querySelector("#text")->cast<SVGTextElement>();
+  const SVGElement::TextSize size = text.directTextSize();
+  EXPECT_THAT(size.nodes, Eq(4000u));
+  EXPECT_THAT(size.bytes, Eq(4000u));
+
+  const std::size_t nodeCount = document.nodeCount();
+  const auto clone = text.cloneNode(true).cast<SVGTextElement>();
+  EXPECT_THAT(document.nodeCount(), Eq(nodeCount + 6001u));
+  EXPECT_THAT(clone.textContent(), Eq(expected));
+  EXPECT_THAT(clone.directTextSize().nodes, Eq(4000u));
+}
+
 // Most typed setters do not update the attribute, so the copy must not rely on the attributes.
 TEST(SVGElementClone, CopiesValuesFromTypedSetters) {
   auto document = instantiateSubtree(R"svg(<rect id="rect" width="1" height="2"/>)svg");

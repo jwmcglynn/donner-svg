@@ -549,7 +549,11 @@ void UpdateAfterInsertion(EntityHandle parent, EntityHandle child) {
     if (xmlNode->type() == xml::XMLNode::Type::Data ||
         xmlNode->type() == xml::XMLNode::Type::CData) {
       RefreshParentProjectedContent(parent);
-      if (HasNonWhitespaceValue(child)) {
+      // INVARIANT: A tree outside of the document needs no styles until it is inserted, which
+      // updates all of them. The check looks at every stylesheet, so do not repeat it for each text
+      // of a copy.
+      const auto* lifetime = parent.try_get<components::NodeLifetimeComponent>();
+      if ((lifetime == nullptr || lifetime->isAttached()) && HasNonWhitespaceValue(child)) {
         TreeMutation::InvalidateTextContentStyles(parent);
       }
     }
@@ -590,6 +594,10 @@ void TreeMutation::SetValue(EntityHandle node, const RcStringOrRef& value) {
       InvalidateTextContentStyles(*parent);
     }
   }
+}
+
+void TreeMutation::RefreshTextContent(EntityHandle element) {
+  RefreshParentProjectedContent(element);
 }
 
 void TreeMutation::InvalidateTextContentStyles(EntityHandle element) {
