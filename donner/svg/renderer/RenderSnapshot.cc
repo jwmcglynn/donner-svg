@@ -274,6 +274,12 @@ public:
   components::ComputedTextComponent mapComputedText(Registry& sourceRegistry,
                                                     components::ComputedTextComponent text,
                                                     bool captureFonts) {
+    if (text.firstLineRootBox) {
+      auto box =
+          std::make_shared<components::ComputedTextComponent::TextSpan>(*text.firstLineRootBox);
+      box->sourceEntity = entt::null;
+      text.firstLineRootBox = std::move(box);
+    }
     for (auto& span : text.spans) {
       span.sourceEntity = entt::null;
       span.textPathSourceEntity = entt::null;
