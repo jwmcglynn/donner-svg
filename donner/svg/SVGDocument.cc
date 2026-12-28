@@ -1065,29 +1065,17 @@ ParseResult<ProjectedStyleSize> FallbackDirectStyleSize(const xml::XMLNode& node
   return size;
 }
 
-/// Whether the style text of \p node is in the value of the element, because it has no child that
-/// holds text. An element child rules this out: the value can still have text that was removed.
-bool IsStyleTextInElementValue(const xml::XMLNode& node) {
-  for (std::optional<xml::XMLNode> child = node.firstChild(); child.has_value();
-       child = child->nextSibling()) {
-    const xml::XMLNode::Type type = child->type();
-    if (type == xml::XMLNode::Type::Data || type == xml::XMLNode::Type::CData ||
-        type == xml::XMLNode::Type::Element) {
-      return false;
-    }
-  }
-  return true;
-}
-
 ParseResult<ProjectedStyleSize> CountStyleProjection(const xml::XMLNode& node,
                                                      std::size_t maximumChunks) {
   std::size_t contentBytes = 0;
   std::size_t chunkCount = 0;
+  bool foundContentChild = false;
   for (std::optional<xml::XMLNode> child = node.firstChild(); child.has_value();
        child = child->nextSibling()) {
     if (child->type() != xml::XMLNode::Type::Data && child->type() != xml::XMLNode::Type::CData) {
       continue;
     }
+    foundContentChild = true;
     ++chunkCount;
     if (const auto value = child->value();
         value && !CheckedAddProjectionSize(contentBytes, value->size())) {
@@ -1098,9 +1086,9 @@ ParseResult<ProjectedStyleSize> CountStyleProjection(const xml::XMLNode& node,
                                     FileOffset::Offset(0));
     }
   }
-  return IsStyleTextInElementValue(node)
-             ? FallbackDirectStyleSize(node, maximumChunks)
-             : ParseResult<ProjectedStyleSize>(ProjectedStyleSize{contentBytes, chunkCount});
+  return foundContentChild
+             ? ParseResult<ProjectedStyleSize>(ProjectedStyleSize{contentBytes, chunkCount})
+             : FallbackDirectStyleSize(node, maximumChunks);
 }
 
 struct ProjectedStyleContents {
@@ -1126,14 +1114,17 @@ void AddProjectedSourceSegment(components::StylesheetSourceMap& sourceMap,
 }
 
 /// Read the child text content of \p node. Text inside other children, such as elements, is not
-/// part of it.
+/// part of it. Without a text child, the text is the value of \p node: a source edit stores text
+/// only there if the element was emptied before.
 ProjectedStyleContents ReadStyleProjection(const xml::XMLNode& node, std::size_t contentBytes) {
   std::string combined;
   combined.reserve(contentBytes);
   components::StylesheetSourceMap sourceMap;
+  bool foundTextChild = false;
   for (std::optional<xml::XMLNode> child = node.firstChild(); child.has_value();
        child = child->nextSibling()) {
     if (child->type() == xml::XMLNode::Type::Data || child->type() == xml::XMLNode::Type::CData) {
+      foundTextChild = true;
       if (std::optional<RcString> value = child->value()) {
         const std::size_t cssStartOffset = combined.size();
         combined += *value;
@@ -1147,11 +1138,8 @@ ProjectedStyleContents ReadStyleProjection(const xml::XMLNode& node, std::size_t
     }
   }
 
-  if (IsStyleTextInElementValue(node)) {
+  if (!foundTextChild) {
     combined = node.value().value_or(RcString(""));
-    // SVG style projection stores its text on the element after the original XML Data children
-    // have been consumed. A source edit therefore reparses the element value directly. Retain
-    // that value's source span so style focus and reference ropes can still find its rules.
     AddProjectedSourceSegment(sourceMap, node.getValueLocation(), 0, combined.size());
   }
   sourceMap.setCssLength(combined.size());

@@ -2264,8 +2264,14 @@ void ReplaceChildrenFromParsedNode(XMLDocument& document, XMLNode& target,
                                    std::vector<XMLMutation>* mutations, ReparseScope mutationScope,
                                    const UntouchedNodeRanges& untouched) {
   const ChildMatches matches = MatchChildren(target, parsedTarget, sourceOffsetBase, untouched);
+  const std::optional<RcString> previousValue = target.value();
   for (const XMLNode& child : matches.oldChildren) {
     target.removeChild(child);
+  }
+  // INVARIANT: SyncValueFromParsed compares the value from before the edit with the parsed one.
+  // Removing the text nodes empties it, and unchanged text would then be reported as changed.
+  if (previousValue.has_value()) {
+    target.setValue(*previousValue);
   }
 
   std::size_t position = 0;

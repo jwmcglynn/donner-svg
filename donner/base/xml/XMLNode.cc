@@ -1427,6 +1427,35 @@ bool CanInsertXmlChild(EntityHandle parent, EntityHandle newNode, EntityHandle r
   return true;
 }
 
+bool IsText(const XMLNode& node) {
+  return node.type() == XMLNode::Type::Data || node.type() == XMLNode::Type::CData;
+}
+
+/// Empty the value of the parent of \p node if \p node is the last text in it and is about to
+/// leave. The value is a copy of the text, and a reader would take it for text that is still there.
+///
+/// @param node Node that is about to be removed or moved.
+/// @param newParent Parent that \p node moves to, or null if it is removed.
+void EmptyValueOfParentLeftByText(const XMLNode& node, Entity newParent = entt::null) {
+  const std::optional<XMLNode> parent = node.parentElement();
+  if (!IsText(node) || !parent || parent->entityHandle().entity() == newParent ||
+      parent->value().value_or(RcString()).empty()) {
+    return;
+  }
+  for (auto sibling = node.nextSibling(); sibling; sibling = sibling->nextSibling()) {
+    if (IsText(*sibling)) {
+      return;
+    }
+  }
+  for (auto sibling = node.previousSibling(); sibling; sibling = sibling->previousSibling()) {
+    if (IsText(*sibling)) {
+      return;
+    }
+  }
+  const EntityHandle handle = parent->entityHandle();
+  handle.registry()->ctx().get<donner::components::TreeMutationContext>().setValue(handle, "");
+}
+
 }  // namespace
 
 // `TreeMutationContext` is an invariant of any registry created through the document facades
@@ -1444,6 +1473,7 @@ void XMLNode::insertBeforeWithoutReport(const XMLNode& newNode,
   }
   ClearTextProjectionProvenance(newHandle);
   ClearOverlappingTextProjection(newHandle, handle.entity());
+  EmptyValueOfParentLeftByText(newNode, handle.entity());
   auto& mutations = handle.registry()->ctx().get<donner::components::TreeMutationContext>();
   mutations.insertBefore(handle, newHandle, refHandle);
 }
@@ -1456,6 +1486,7 @@ void XMLNode::appendChildWithoutReport(const XMLNode& child) {
   }
   ClearTextProjectionProvenance(childHandle);
   ClearOverlappingTextProjection(childHandle, handle.entity());
+  EmptyValueOfParentLeftByText(child, handle.entity());
   auto& mutations = handle.registry()->ctx().get<donner::components::TreeMutationContext>();
   mutations.appendChild(handle, childHandle);
 }
@@ -1472,6 +1503,8 @@ void XMLNode::replaceChildWithoutReport(const XMLNode& newChild, const XMLNode& 
   ClearTextProjectionProvenance(oldHandle);
   ClearOverlappingTextProjection(newHandle, handle.entity());
   ClearOverlappingTextProjection(oldHandle, handle.entity());
+  EmptyValueOfParentLeftByText(newChild, handle.entity());
+  EmptyValueOfParentLeftByText(oldChild);
   auto& mutations = handle.registry()->ctx().get<donner::components::TreeMutationContext>();
   mutations.replaceChild(handle, newHandle, oldHandle);
 }
@@ -1530,6 +1563,7 @@ void XMLNode::removeChild(const XMLNode& child) {
   }
   ClearTextProjectionProvenance(childHandle);
   ClearOverlappingTextProjection(childHandle, handle.entity());
+  EmptyValueOfParentLeftByText(child);
   auto& mutations = handle.registry()->ctx().get<donner::components::TreeMutationContext>();
   mutations.removeChild(handle, childHandle);
 }
@@ -1538,6 +1572,7 @@ void XMLNode::remove() {
   const EntityHandle handle = liveHandle();
   ClearTextProjectionProvenance(handle);
   ClearOverlappingTextProjection(handle, handle.get<TreeComponent>().parent());
+  EmptyValueOfParentLeftByText(*this);
   auto& mutations = handle.registry()->ctx().get<donner::components::TreeMutationContext>();
   mutations.remove(handle);
 }
