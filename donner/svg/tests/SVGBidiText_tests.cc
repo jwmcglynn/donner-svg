@@ -121,15 +121,20 @@ struct TextGeometry {
   }
 };
 
-/// Lay out a text element at 20px in the default face, with a horizontal path `#p` and a closed
-/// path `#closed` available to its content.
+/// A document with the text element `#t` at 20px in the default face, with a horizontal path `#p`
+/// and a closed path `#closed` available to its content.
 /// @param attributes Attributes of the text element.
 /// @param content Markup inside it. Capitals outside tags stand for Hebrew letters.
-TextGeometry LayOut(std::string_view attributes, std::string_view content) {
-  SVGDocument document = instantiateSubtree(
+SVGDocument MakeTextDocument(std::string_view attributes, std::string_view content) {
+  return instantiateSubtree(
       "<path id='p' d='M100 150H400'/><path id='closed' d='M100 150H200V250H100Z'/>"
       "<g style='font-size:20px;line-height:24px'><text id='t' " +
       std::string(attributes) + ">" + WithHebrewCapitals(content) + "</text></g>");
+}
+
+/// Lay out the text element of \ref MakeTextDocument.
+TextGeometry LayOut(std::string_view attributes, std::string_view content) {
+  SVGDocument document = MakeTextDocument(attributes, content);
   const auto element = document.querySelector("#t");
   if (!element) {
     ADD_FAILURE() << "The fixture has no text element";
@@ -155,13 +160,21 @@ std::string WrapStyle(double measure, std::string_view declarations = "") {
          "'";
 }
 
-/// A vertical `writing-mode` whose lines run from top to bottom.
+/// A vertical `writing-mode`. Lines run from top to bottom, or are mirrored to do so.
 class DownwardVerticalBidiTest : public testing::TestWithParam<std::string_view> {
 protected:
   static TextGeometry layOut(std::string_view attributes, std::string_view content) {
-    return LayOut(
+    TextGeometry result = LayOut(
         "writing-mode='" + std::string(GetParam()) + "' x='200' y='100' " + std::string(attributes),
         content);
+    if (GetParam() == "sideways-lr") {
+      // These lines run from bottom to top. Mirror them at the start of the text.
+      for (Cell& cell : result.cells) {
+        cell.start.y = 200.0 - cell.start.y;
+        cell.end.y = 200.0 - cell.end.y;
+      }
+    }
+    return result;
   }
 };
 
@@ -250,7 +263,8 @@ TEST_P(DownwardVerticalBidiTest, TextLengthMovesTheChunkAfterAnAbsoluteX) {
 }
 
 INSTANTIATE_TEST_SUITE_P(Modes, DownwardVerticalBidiTest,
-                         testing::Values("vertical-rl", "vertical-lr", "sideways-rl"),
+                         testing::Values("vertical-rl", "vertical-lr", "sideways-rl",
+                                         "sideways-lr"),
                          [](const testing::TestParamInfo<std::string_view>& info) {
                            std::string name(info.param);
                            std::replace(name.begin(), name.end(), '-', '_');
@@ -497,6 +511,58 @@ TEST(SVGBidiTextTests, InlineOverrideContinuesOnTheNextLine) {
   const std::string style = WrapStyle(whole.inlineLength(0, 2) + whole.inlineLength(2, 2));
   EXPECT_THAT(whole.visualLines("abcd ef"), ElementsAre("abfedc"));
   EXPECT_THAT(LayOutLines(style, kContent).visualLines("abcd ef"), ElementsAre("abdc", "fe"));
+}
+
+TEST(SVGBidiTextTests, CharacterQueriesFollowTheWrappedLines) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  constexpr std::string_view kContent =
+      "ab<tspan direction='rtl' unicode-bidi='bidi-override'>cd cd</tspan>";
+  constexpr std::string_view kLabels = "abcd ef";
+  const TextGeometry whole = LayOutLines("", kContent);
+  const std::string attributes =
+      "x='200' y='40' " + WrapStyle(whole.inlineLength(0, 2) + whole.inlineLength(2, 2));
+  const TextGeometry wrapped = LayOut(attributes, kContent);
+  ASSERT_THAT(wrapped.visualLines(kLabels), ElementsAre("abdc", "fe"));
+
+  SVGDocument document = MakeTextDocument(attributes, kContent);
+  const auto element = document.querySelector("#t");
+  ASSERT_THAT(element, testing::Optional(testing::_));
+  const auto text = element->cast<SVGTextElement>();
+  for (std::size_t index = 0; index < kLabels.size(); ++index) {
+    if (kLabels[index] != ' ') {
+      const Box2d extent = ValueOrTestFailure(text.getExtentOfChar(index));
+      EXPECT_THAT(text.getCharNumAtPosition((extent.topLeft + extent.bottomRight) * 0.5),
+                  testing::Eq(static_cast<long>(index)));
+    }
+  }
+  // Both sides of the override, the characters around the line break, and all of them.
+  const std::vector<std::pair<std::size_t, std::size_t>> ranges = {{1, 2}, {3, 3}, {0, 7}};
+  for (const auto& [first, count] : ranges) {
+    double advances = 0.0;
+    for (std::size_t index = first; index < first + count; ++index) {
+      advances += wrapped.inlineLength(index, 1);
+    }
+    EXPECT_THAT(ValueOrTestFailure(text.getSubStringLength(first, count)),
+                DoubleNear(advances, 1e-6))
+        << "from " << first;
+  }
+}
+
+TEST(SVGBidiTextTests, UnmatchedControlsAndALoneMarkWrap) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  const auto lines = [](double measure, std::string_view content, std::string_view labels) {
+    return LayOutLines(WrapStyle(measure), content).visualLines(labels);
+  };
+  const double words = LayOutLines("", "ab cd").inlineLength(0, 5);
+  EXPECT_THAT(lines(words, "ab &#x202E;cd ef", "ab cd ef"), ElementsAre("abdc", "fe"))
+      << "an open override lasts until the end of the paragraph";
+  EXPECT_THAT(lines(LayOutLines("", "ab CD").inlineLength(0, 5), "ab&#x2069; CD ef", "ab CD ef"),
+              ElementsAre("abDC", "ef"))
+      << "an isolate that ends without a start has no effect";
+
+  constexpr std::string_view kLoneMark = "&#x301;AB cd";
+  EXPECT_THAT(lines(LayOutLines("", kLoneMark).inlineLength(0, 3), kLoneMark, " AB cd"),
+              ElementsAre("BA", "cd"));
 }
 
 TEST(SVGBidiTextTests, IndentIsAtTheStartEdgeOfTheFirstRtlLine) {

@@ -241,6 +241,7 @@ INSTANTIATE_TEST_SUITE_P(
         LineBreakCase{"WordJoiner", "", "漢&#x2060;字漢", {3, 1}},
         LineBreakCase{"ZeroWidthSpace", "", "ab&#x200B;cd", {3, 2}},
         LineBreakCase{"Hyphen", "", "ab-cd", {3, 2}},
+        LineBreakCase{"SoftHyphen", "", "ab&#xAD;cd", {3, 2}},
         LineBreakCase{"SpaceBeforeExclamationMark", "", "foo !", {4, 1}},
         LineBreakCase{"SpaceBeforeSlash", "", "check /etc", {6, 1, 3}},
         LineBreakCase{"SpaceBeforeIdeographicFullStop", "", "漢 。", {2, 1}},
