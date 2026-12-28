@@ -1002,11 +1002,9 @@ void ResolveAnimatedTextPositions(Registry& registry, components::ComputedTextCo
 }
 
 /// Whether a span progresses right to left on its line, which in vertical text is bottom to top,
-/// or top to bottom under `sideways-lr`. Text on a path keeps left-to-right progression: its
-/// right-to-left layout is not implemented.
-bool RightToLeftInline(const PropertyRegistry& properties, bool onPath) {
-  return !onPath &&
-         UsedDirection(properties.direction.get().value(), properties.writingMode.get().value(),
+/// or top to bottom under `sideways-lr`. On a path it progresses toward the start of the path.
+bool RightToLeftInline(const PropertyRegistry& properties) {
+  return UsedDirection(properties.direction.get().value(), properties.writingMode.get().value(),
                        properties.textOrientation.get().value()) == Direction::Rtl;
 }
 
@@ -1034,8 +1032,7 @@ void ResolveBidiEmbeddings(Registry& registry, Entity styleEntity,
         style && style->properties()) {
       const UnicodeBidi value = style->properties()->unicodeBidi.get().value();
       if (value != UnicodeBidi::Normal) {
-        span.bidiEmbeddings.push_back(
-            {element, value, RightToLeftInline(*style->properties(), /*onPath=*/false)});
+        span.bidiEmbeddings.push_back({element, value, RightToLeftInline(*style->properties())});
       }
     }
     const auto* tree = registry.try_get<donner::components::TreeComponent>(element);
@@ -1362,7 +1359,7 @@ void ResolveSpanPositioningStyle(Registry& registry,
                                  components::ComputedTextComponent::TextSpan& span,
                                  Entity styleEntity, const PropertyRegistry& properties,
                                  const TextStyleContext* styleContext) {
-  span.rightToLeftInline = RightToLeftInline(properties, span.pathSpline.has_value());
+  span.rightToLeftInline = RightToLeftInline(properties);
   ResolveBidiEmbeddings(registry, styleEntity, styleContext, span);
   span.textAnchor = PhysicalTextAnchor(properties.textAnchor.get().value(), span.rightToLeftInline);
   span.textDecoration = properties.textDecoration.get().value();
@@ -9301,7 +9298,12 @@ private:
       const auto& logical = normalBidi_.characters[*origin];
       const auto& span = text_.spans[logical.span];
       cluster.absoluteAlong = TextPathAbsoluteAlong(span, logical.position, params_);
-      cluster.circuitAnchor = span.textAnchor;
+      cluster.circuitAnchor =
+          params_.bidiPlaintext
+              ? PhysicalTextAnchor(
+                    span.textAnchor,
+                    span.rightToLeftInline != normalBidi_.paragraphs[paragraph].rightToLeft)
+              : span.textAnchor;
       if (cluster.absoluteAlong) {
         return BidiPathOrigin{
             *origin, TextPathDisplacement(span.dxList, logical.position, params_,

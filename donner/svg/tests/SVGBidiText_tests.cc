@@ -231,5 +231,41 @@ TEST(SVGBidiTextTests, UprightTextIsLeftToRight) {
       << "D starts where the upright letters end";
 }
 
+TEST(SVGBidiTextTests, RtlTextOnAnOpenPathRunsTowardThePathStart) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  // `startOffset` 100 is x 200 on the path.
+  const auto layOut = [](std::string_view attributes) {
+    return LayOut(attributes, "<textPath href='#p' startOffset='100'>ab</textPath>")
+        .inlineSpan(0, 2);
+  };
+  ASSERT_THAT(layOut("").first, DoubleNear(200.0, 1e-6));
+  EXPECT_THAT(layOut("direction='rtl'").second, DoubleNear(200.0, 1e-6));
+  EXPECT_THAT(layOut("direction='rtl' text-anchor='end'").first, DoubleNear(200.0, 1e-6));
+  const auto [left, right] = layOut("direction='rtl' text-anchor='middle'");
+  EXPECT_THAT((left + right) / 2.0, DoubleNear(200.0, 1e-6));
+}
+
+TEST(SVGBidiTextTests, PlaintextOnAPathAnchorsInTheDetectedDirection) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  const auto layOut = [](std::string_view attributes, std::string_view content) {
+    return LayOut("unicode-bidi='plaintext' " + std::string(attributes),
+                  "<textPath href='#p' startOffset='100'>" + std::string(content) + "</textPath>")
+        .inlineSpan(0, 2);
+  };
+  EXPECT_THAT(layOut("", "AB").second, DoubleNear(200.0, 1e-6));
+  EXPECT_THAT(layOut("direction='rtl'", "ab").first, DoubleNear(200.0, 1e-6));
+}
+
+TEST(SVGBidiTextTests, RtlTextOnAClosedPathEndsAtItsStart) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  // The path starts at (100, 150), and its last side runs up to that point from (100, 250).
+  const TextGeometry text = LayOut("direction='rtl'", "<textPath href='#closed'>ab</textPath>");
+  ASSERT_THAT(text.cells, testing::SizeIs(2));
+  EXPECT_THAT(text.cells[1].end, Vector2Near(100.0, 150.0));
+  EXPECT_THAT(text.cells[0].start.x, DoubleNear(100.0, 1e-6));
+  EXPECT_THAT(text.cells[0].start.y, Gt(text.cells[1].start.y));
+  EXPECT_THAT(text.cells[1].start.y, Gt(150.0));
+}
+
 }  // namespace
 }  // namespace donner::svg
