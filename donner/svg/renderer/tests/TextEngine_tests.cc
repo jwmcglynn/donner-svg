@@ -6481,8 +6481,6 @@ TEST(TextEngineTest, MixedVerticalOrientationHandlesTrWithAndWithoutVert) {
     FontManager fonts(registry);
     const FontHandle font = LoadResvgFont(fonts, "MPLUS1p-Regular.ttf", "Mplus Full Tr");
     ASSERT_THAT(static_cast<bool>(font), testing::IsTrue());
-    TextBackendFull backend(fonts, registry);
-    EXPECT_FALSE(backend.hasVerticalAlternate(font, 'A'));
     TextEngine engine(fonts, registry, std::make_unique<TextBackendFull>(fonts, registry));
     components::ComputedTextComponent text;
     auto span = MakeSpan("\xE3\x80\x8C");

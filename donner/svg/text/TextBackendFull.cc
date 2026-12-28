@@ -347,7 +347,6 @@ struct TextBackendFull::HbFontEntry {
         coordinateChanges(other.coordinateChanges),
         fontData(std::move(other.fontData)),
         declaredRanges(other.declaredRanges),
-        vertAlternateCache(std::move(other.vertAlternateCache)),
         loadComplexities(std::move(other.loadComplexities)),
         loadComplexityCoordinates(std::move(other.loadComplexityCoordinates)),
         loadComplexityVariations(std::move(other.loadComplexityVariations)) {
@@ -372,7 +371,6 @@ struct TextBackendFull::HbFontEntry {
     coordinateChanges = other.coordinateChanges;
     fontData = std::move(other.fontData);
     declaredRanges = other.declaredRanges;
-    vertAlternateCache = std::move(other.vertAlternateCache);
     loadComplexities = std::move(other.loadComplexities);
     loadComplexityCoordinates = std::move(other.loadComplexityCoordinates);
     loadComplexityVariations = std::move(other.loadComplexityVariations);
@@ -397,7 +395,6 @@ struct TextBackendFull::HbFontEntry {
       FT_Done_Face(ftFace);
       ftFace = nullptr;
     }
-    vertAlternateCache.clear();
   }
 
   hb_font_t* font = nullptr;
@@ -417,9 +414,6 @@ struct TextBackendFull::HbFontEntry {
   std::vector<std::uint8_t> fontData;
   /// Ranges of the face's `@font-face` rule, which limit automatic coordinates.
   DeclaredAxisRanges declaredRanges;
-  /// Bounded per-codepoint cache for whether `GSUB` `vert` substitutes a distinct `Tr` glyph.
-  static constexpr std::size_t kMaxVertAlternateCacheEntries = 256;
-  std::unordered_map<uint32_t, bool> vertAlternateCache;
   /// Load complexities measured at \ref loadComplexityCoordinates, including rejected glyphs.
   std::unordered_map<int, std::optional<FontManager::GlyphOutlineComplexity>> loadComplexities;
   /// Normalized 16.16 coordinates of the face when it was measured.
@@ -1482,41 +1476,6 @@ hb_language_t RunLanguage(hb_font_t* font, hb_script_t script, hb_language_t fal
 
 bool TextBackendFull::hasSmallCapsFeature(FontHandle font) const {
   return HasRunSmallCaps(getOrCreateHbFont(font), HB_SCRIPT_LATIN, HB_LANGUAGE_INVALID);
-}
-
-bool TextBackendFull::hasVerticalAlternate(FontHandle font, uint32_t codepoint) const {
-  if (LookupVerticalOrientation(codepoint) != VerticalOrientation::Tr) {
-    return false;
-  }
-  HbFontEntry* entry = getOrCreateHbFontEntry(font);
-  if (!entry || !entry->font) {
-    return false;
-  }
-  if (const auto it = entry->vertAlternateCache.find(codepoint);
-      it != entry->vertAlternateCache.end()) {
-    return it->second;
-  }
-  hb_codepoint_t nominalGlyph = 0;
-  if (!hb_font_get_nominal_glyph(entry->font, codepoint, &nominalGlyph) || nominalGlyph == 0) {
-    if (entry->vertAlternateCache.size() < HbFontEntry::kMaxVertAlternateCacheEntries) {
-      entry->vertAlternateCache.emplace(codepoint, false);
-    }
-    return false;
-  }
-  hb_buffer_t* buffer = hb_buffer_create();
-  hb_buffer_add(buffer, codepoint, 0);
-  hb_buffer_set_direction(buffer, HB_DIRECTION_TTB);
-  hb_buffer_guess_segment_properties(buffer);
-  const hb_feature_t vertFeature{HB_TAG('v', 'e', 'r', 't'), 1, 0, UINT_MAX};
-  hb_shape(entry->font, buffer, &vertFeature, 1);
-  unsigned int glyphCount = 0;
-  const hb_glyph_info_t* infos = hb_buffer_get_glyph_infos(buffer, &glyphCount);
-  const bool substituted = glyphCount == 1 && infos[0].codepoint != nominalGlyph;
-  hb_buffer_destroy(buffer);
-  if (entry->vertAlternateCache.size() < HbFontEntry::kMaxVertAlternateCacheEntries) {
-    entry->vertAlternateCache.emplace(codepoint, substituted);
-  }
-  return substituted;
 }
 
 // ---------------------------------------------------------------------------

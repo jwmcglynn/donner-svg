@@ -169,14 +169,6 @@ public:
   /// Returns whether the face has native small caps for a Latin probe in the default language.
   virtual bool hasSmallCapsFeature(FontHandle font) const = 0;
 
-  /// Returns true if the face provides an OpenType `vert` vertical alternate glyph for \p
-  /// codepoint. Used by UAX #50 `text-orientation: mixed` to decide whether `Tr` characters stay
-  /// upright (with `vert`) or fall back to sideways rotation.
-  virtual bool hasVerticalAlternate([[maybe_unused]] FontHandle font,
-                                    [[maybe_unused]] uint32_t codepoint) const {
-    return false;
-  }
-
   /// Returns true when the backend performs OpenType complex shaping (GSUB/GPOS) that can form
   /// ligatures, conjuncts, or contextual marks across adjacent `<tspan>` boundaries.
   virtual bool supportsComplexShaping() const { return false; }
@@ -269,8 +261,9 @@ public:
     double yOffset = 0;          ///< Vertical offset (GPOS mark positioning; 0 for simple).
     uint32_t cluster = 0;        ///< Byte offset into the shaped text range.
     float fontSizeScale = 1.0f;  ///< < 1.0 for synthesized small-caps glyphs.
-    /// In vertical mixed shaping, true when the shaped run resolved a UAX #50 `Tr` glyph sideways
-    /// (false when a vertical alternate kept it upright; unset when not decided during shaping).
+    /// In vertical mixed shaping, whether the UAX #50 `Tr` cluster of this glyph is sideways. False
+    /// when a vertical alternate keeps it upright. Unset, which also means sideways, when the
+    /// backend does not look for alternates.
     std::optional<bool> verticalTrSideways;
 
     /// Prints every field, for debugging and test failure messages.

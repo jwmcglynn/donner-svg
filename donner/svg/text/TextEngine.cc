@@ -1221,15 +1221,14 @@ std::optional<LineRelativeShift> FindLineRelativeShift(
   return std::nullopt;
 }
 
-bool IsMixedCodepointSideways(const TextBackend& backend, FontHandle face, uint32_t codepoint) {
-  const VerticalOrientation vo = LookupVerticalOrientation(codepoint);
-  if (vo == VerticalOrientation::R) {
-    return true;
+/// Whether `text-orientation: mixed` rotates a glyph whose cluster starts with \p codepoint.
+bool IsMixedGlyphSideways(const TextBackend::ShapedGlyph& glyph, uint32_t codepoint) {
+  if (glyph.verticalTrSideways) {
+    return *glyph.verticalTrSideways;
   }
-  if (vo == VerticalOrientation::Tr) {
-    return !backend.hasVerticalAlternate(face, codepoint);
-  }
-  return false;
+  // SPEC: UAX #50 rotates `Tr` characters that have no vertical alternate.
+  const VerticalOrientation orientation = LookupVerticalOrientation(codepoint);
+  return orientation == VerticalOrientation::R || orientation == VerticalOrientation::Tr;
 }
 
 bool IsTextRoot(Registry& registry, Entity entity, const TextStyleContext* styleContext) {
@@ -6491,12 +6490,8 @@ double EmergencyInlineAdvance(const TextBackend::ShapedGlyph& glyph, std::string
   }
   size_t byte = glyph.cluster;
   const uint32_t codepoint = byte < text.size() ? decodeUtf8(text, byte) : 0;
-  const VerticalOrientation vo = LookupVerticalOrientation(codepoint);
-  const bool mixedSideways =
-      vo == VerticalOrientation::R ||
-      (vo == VerticalOrientation::Tr && glyph.verticalTrSideways.value_or(true));
   if (options.orientation == TextOrientation::Sideways ||
-      (options.orientation == TextOrientation::Mixed && mixedSideways)) {
+      (options.orientation == TextOrientation::Mixed && IsMixedGlyphSideways(glyph, codepoint))) {
     return glyph.xAdvance > 0 ? glyph.xAdvance : glyph.yAdvance;
   }
   return glyph.yAdvance > 0 ? glyph.yAdvance : (glyph.xAdvance == 0 ? 0.0 : options.fontSizePx);
@@ -8685,11 +8680,9 @@ private:
   void orientVerticalGlyph(const SpanState& state, const TextBackend::ShapedGlyph& shapedGlyph,
                            uint32_t codepoint, unsigned int charIndex, TextGlyph& glyph) const {
     const FontHandle face = glyph.font ? glyph.font : state.font;
-    const bool mixedSideways = shapedGlyph.verticalTrSideways.has_value()
-                                   ? *shapedGlyph.verticalTrSideways
-                                   : IsMixedCodepointSideways(backend_, face, codepoint);
     const bool sideways = state.orientation == TextOrientation::Sideways ||
-                          (state.orientation == TextOrientation::Mixed && mixedSideways);
+                          (state.orientation == TextOrientation::Mixed &&
+                           IsMixedGlyphSideways(shapedGlyph, codepoint));
     if (sideways) {
       glyph.yAdvance = shapedGlyph.xAdvance > 0 ? shapedGlyph.xAdvance : shapedGlyph.yAdvance;
       glyph.xPosition -= shapedGlyph.yOffset;
