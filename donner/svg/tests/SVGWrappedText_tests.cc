@@ -12,6 +12,7 @@
 #include "donner/base/tests/OptionalTestUtils.h"
 #include "donner/svg/SVGTextElement.h"
 #include "donner/svg/tests/ParserTestUtils.h"
+#include "donner/svg/text/tests/TextTierTestUtils.h"
 
 using testing::AllOf;
 using testing::DoubleNear;
@@ -87,6 +88,7 @@ struct IgnoredPositionCase {
 class WrappedTextIgnoredPositionTest : public testing::TestWithParam<IgnoredPositionCase> {};
 
 TEST_P(WrappedTextIgnoredPositionTest, MatchesTheSameTextWithoutThem) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
   const IgnoredPositionCase& input = GetParam();
   const auto expected =
       LayoutText(input.style, input.equivalentAttributes, input.equivalentContent);
@@ -143,6 +145,7 @@ INSTANTIATE_TEST_SUITE_P(
     });
 
 TEST(SVGWrappedTextTest, FirstRenderedCharacterSetsTheInitialPosition) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
   const auto expected =
       LayoutText("inline-size:60px", "x='30' y='40'", "<tspan>AAA</tspan> BBB CCC");
   ASSERT_THAT(expected, SizeIs(11));
@@ -159,6 +162,7 @@ TEST(SVGWrappedTextTest, FirstRenderedCharacterSetsTheInitialPosition) {
 }
 
 TEST(SVGWrappedTextTest, TextOnAPathKeepsItsPositioning) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
   constexpr std::string_view kPositioned =
       "<textPath href='#p'>AA<tspan dx='20' dy='-5' rotate='30'>BB</tspan></textPath>";
   const auto expected = LayoutText("", "", kPositioned);
@@ -171,6 +175,7 @@ TEST(SVGWrappedTextTest, TextOnAPathKeepsItsPositioning) {
 }
 
 TEST(SVGWrappedTextTest, ZeroInlineSizeKeepsPositioning) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
   constexpr std::string_view kPositioned =
       "AAA <tspan x='200' y='300' dx='5' rotate='30'>BBB</tspan>";
   const auto expected = LayoutText("", "x='10' y='20'", kPositioned);
@@ -216,6 +221,7 @@ struct LineBreakCase {
 class WrappedTextLineBreakTest : public testing::TestWithParam<LineBreakCase> {};
 
 TEST_P(WrappedTextLineBreakTest, BreaksOnlyAtOpportunities) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
   EXPECT_THAT(LineLengths(GetParam().style, GetParam().content),
               testing::ElementsAreArray(GetParam().lineLengths));
 }
