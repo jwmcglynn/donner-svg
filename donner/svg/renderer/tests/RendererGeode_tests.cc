@@ -13608,6 +13608,24 @@ TEST_F(RendererGeodeTest, UseRepeatsMatchPlainGeometryAndFollowEdits) {
   }
 }
 
+/// A document of 64 green columns, each one pixel wide and masked by \p layers opaque layers that
+/// \p composite combines.
+std::string maskedColumns(int layers, std::string_view composite) {
+  std::string images = "url(#m)";
+  for (int i = 1; i < layers; ++i) {
+    images += ", url(#m)";
+  }
+  std::string svg = R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">
+      <defs><mask id="m"><rect width="64" height="64" fill="white"/></mask></defs>
+      <style>rect.masked { mask-image: )svg" +
+                    images + "; mask-composite: " + std::string(composite) + "; }</style>";
+  for (int i = 0; i < 64; ++i) {
+    svg += R"svg(<rect class="masked" width="1" height="64" fill="green" x=")svg" +
+           std::to_string(i) + R"svg("/>)svg";
+  }
+  return svg + "</svg>";
+}
+
 TEST_F(RendererGeodeTest, MultiLayerMaskCompositeChargesAndExhaustsFrameFilterBudget) {
   // Single multi-layer `exclude` mask charges the frame filter execution budget.
   {
@@ -13633,48 +13651,24 @@ TEST_F(RendererGeodeTest, MultiLayerMaskCompositeChargesAndExhaustsFrameFilterBu
     EXPECT_FALSE(stats.filterBudgetRejected);
   }
 
-  // Repeated masked elements with `exclude` layers exhaust the shared frame filter budget cleanly
-  // instead of submitting unbounded GPU filter passes.
+  // Many elements with `exclude` layers reach a limit of the frame. An odd number of layers shows
+  // an element, so the first one is visible, and those after the limit must be hidden.
   {
-    std::string images;
-    std::string composites;
-    for (int i = 0; i < 20; ++i) {
-      if (i > 0) {
-        images += ", ";
-        composites += ", ";
-      }
-      images += "url(#m)";
-      composites += "exclude";
-    }
-    std::string svg =
-        R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">
-          <defs><mask id="m"><rect width="64" height="64" fill="white"/></mask></defs>)svg";
-    for (int i = 0; i < 64; ++i) {
-      svg += R"svg(<rect width="64" height="64" fill="green" style="mask-image: )svg";
-      svg += images;
-      svg += "; mask-composite: ";
-      svg += composites;
-      svg += R"svg("/>)svg";
-    }
-    svg += "</svg>";
-
-    ParseWarningSink warnings;
-    auto maybeDoc = parser::SVGParser::ParseSVG(svg, warnings);
-    ASSERT_THAT(maybeDoc, NoParseError());
-    SVGDocument document = std::move(maybeDoc.result());
-    document.setCanvasSize(64, 64);
-
     RendererGeode renderer = createRenderer();
+    SVGDocument document = ParseDocumentOrFail(maskedColumns(/*layers=*/21, "exclude"));
     renderer.draw(document);
-    const RendererResourceStats stats = renderer.resourceStats();
-    EXPECT_TRUE(stats.filterBudgetRejected);
-    EXPECT_LE(stats.filterExecutions, components::FilterExecutionBudget::kMaximumExecutions);
+    EXPECT_THAT(renderer.cssMaskWorkBudget()->refusals, testing::Gt(0u));
+    EXPECT_LE(renderer.resourceStats().filterExecutions,
+              components::FilterExecutionBudget::kMaximumExecutions);
+    const RendererBitmap actual = renderer.takeSnapshot();
+    EXPECT_THAT(PixelAt(actual, 0, 32), RgbaEq(0, 128, 0, 255));
+    EXPECT_THAT(PixelAt(actual, 63, 32), IsTransparent());
   }
 }
 
-TEST_F(RendererGeodeTest, MultiLayerMaskNoneSkippedAndAddModeChargesFrameFilterBudget) {
+TEST_F(RendererGeodeTest, MultiLayerMaskNoneSkippedAndAddModeTakesCompositePasses) {
   // 1 valid `url(#m)` + 63 `none` layers with `add` must skip the 63 identity `none` layers and
-  // charge only 1 mask composite execution.
+  // take only 1 composite pass. `add` is a plain draw and takes nothing from the filter budget.
   {
     std::string images = "url(#m)";
     for (int i = 1; i < 64; ++i) {
@@ -13695,41 +13689,21 @@ TEST_F(RendererGeodeTest, MultiLayerMaskNoneSkippedAndAddModeChargesFrameFilterB
     RendererGeode renderer = createRenderer();
     renderer.draw(document);
     const RendererResourceStats stats = renderer.resourceStats();
-    EXPECT_EQ(stats.filterExecutions, 1u);
-    EXPECT_FALSE(stats.filterBudgetRejected);
+    EXPECT_EQ(stats.filterExecutions, 0u);
+    EXPECT_EQ(renderer.cssMaskWorkBudget()->remainingMaskCompositePasses,
+              RendererCssMaskWorkBudget::kMaxMaskCompositePassesPerFrame - 1);
   }
 
-  // Repeated `add`-mode mask composite layers across many elements must charge and exhaust the
-  // shared frame filter budget cleanly.
+  // Many elements with `add` layers use up the composite passes of the frame. The elements after
+  // the limit must be hidden.
   {
-    std::string images;
-    for (int i = 0; i < 20; ++i) {
-      if (i > 0) {
-        images += ", ";
-      }
-      images += "url(#m)";
-    }
-    std::string svg =
-        R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">
-          <defs><mask id="m"><rect width="64" height="64" fill="white"/></mask></defs>)svg";
-    for (int i = 0; i < 64; ++i) {
-      svg += R"svg(<rect width="64" height="64" fill="green" style="mask-image: )svg";
-      svg += images;
-      svg += R"svg(; mask-composite: add"/>)svg";
-    }
-    svg += "</svg>";
-
-    ParseWarningSink warnings;
-    auto maybeDoc = parser::SVGParser::ParseSVG(svg, warnings);
-    ASSERT_THAT(maybeDoc, NoParseError());
-    SVGDocument document = std::move(maybeDoc.result());
-    document.setCanvasSize(64, 64);
-
     RendererGeode renderer = createRenderer();
+    SVGDocument document = ParseDocumentOrFail(maskedColumns(/*layers=*/20, "add"));
     renderer.draw(document);
-    const RendererResourceStats stats = renderer.resourceStats();
-    EXPECT_TRUE(stats.filterBudgetRejected);
-    EXPECT_LE(stats.filterExecutions, components::FilterExecutionBudget::kMaximumExecutions);
+    EXPECT_TRUE(renderer.cssMaskWorkBudget()->maskCompositeExhausted);
+    const RendererBitmap actual = renderer.takeSnapshot();
+    EXPECT_THAT(PixelAt(actual, 0, 32), RgbaEq(0, 128, 0, 255));
+    EXPECT_THAT(PixelAt(actual, 63, 32), IsTransparent());
   }
 }
 
