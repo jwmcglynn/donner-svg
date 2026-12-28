@@ -689,6 +689,23 @@ donner_cc_test(
 )
 
 donner_cc_test(
+    name = "source_pane_keeps_document_tests",
+    srcs = ["SourcePaneKeepsDocument_tests.cc"],
+    deps = [
+        "//donner/base",
+        "//donner/editor:document_sync_controller",
+        "//donner/editor:editor_app",
+        "//donner/editor:source_edit_intent",
+        "//donner/editor:source_sync",
+        "//donner/editor:text_editor",
+        "//donner/svg",
+        "//donner/svg/source:source_view",
+        "//donner/svg/source/tests:source_view_test_utils",
+        "@com_google_gtest//:gtest_main",
+    ],
+)
+
+donner_cc_test(
     name = "source_structural_move_tests",
     srcs = ["SourceStructuralMove_tests.cc"],
     deps = [
