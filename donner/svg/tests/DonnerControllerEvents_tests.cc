@@ -610,6 +610,14 @@ TEST_P(DonnerControllerAnimationPathTest, ListenerThatRemovesTheTargetKeepsThePa
   EXPECT_THAT(startOf("forAfter"), Eq(std::nullopt));
 }
 
+/// The ID in `begin` has no element after the listener ran.
+TEST_P(DonnerControllerAnimationPathTest, AnimationDoesNotStartAtARemovedElement) {
+  element("forBefore").setAttribute("begin", "a.click");
+  element("a").addEventListener("click", [this](DomEvent&) { element("a").remove(); });
+  click();
+  EXPECT_THAT(startOf("forBefore"), Eq(std::nullopt));
+}
+
 /// Two instances of a group that has two shapes, one of them in a link.
 class DonnerControllerUseEventsTest : public DonnerControllerEventsTest {
 protected:
@@ -719,6 +727,13 @@ TEST_P(DonnerControllerUseEventsTest, ClickReportsALinkInTheInstance) {
   EXPECT_THAT(result.clicked, Optional(element("first")));
   ASSERT_TRUE(result.clickedLink.has_value());
   EXPECT_THAT(result.clickedLink->linkElement, Eq(element("inner")));
+}
+
+TEST_P(DonnerControllerUseEventsTest, ClickInAnInstanceStartsAnAnimation) {
+  document.querySelector("animate")->setAttribute("begin", "pair.click");
+  controller.dispatchPointerEvent(Action::Down, kFirstLeft);
+  controller.dispatchPointerEvent(Action::Up, kFirstLeft);
+  EXPECT_THAT(document.animationEvents(-1, 10).events, testing::SizeIs(2));
 }
 
 TEST_P(DonnerControllerUseEventsTest, MoveInsideAnInstanceStartsAnAnimation) {

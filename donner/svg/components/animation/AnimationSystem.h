@@ -131,7 +131,9 @@ public:
                      double documentTime, std::span<const Entity> instancePath = {});
 
   /**
-   * Deliver an event to declarative timing, for a path that was found before.
+   * Deliver an event to declarative timing, for a path that was found before. An ID in a timing
+   * value, as in `begin="button.click"`, stands for the element of the document that has this ID
+   * now. An element that was removed since matches no ID.
    *
    * @param registry Document storage.
    * @param path Elements that the event reaches. An element can be removed from the document.
