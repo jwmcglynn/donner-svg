@@ -110,6 +110,14 @@ void recordPathIfShaderIsLost(LinearPathBudget* budget, const Path& path, const 
                               IntSize size, float hairlineWidth = 0.0f);
 
 /// @internal
+/// Donner addition: counts \p path in \p budget if its stroke can reach a destination of \p size,
+/// but the coordinates before \p transform are not finite or too large to compute the outline. The
+/// stroker leaves out such a part without a trace, or returns no outline. Does nothing without a
+/// budget.
+void recordStrokeIfLost(LinearPathBudget* budget, const Path& path, const Stroke& stroke,
+                        const Transform& transform, IntSize size);
+
+/// @internal
 /// Determines if a stroke should be treated as a hairline.
 [[nodiscard]] std::optional<float> treatAsHairline(const Paint& paint, float strokeWidth,
                                                    Transform ts);
