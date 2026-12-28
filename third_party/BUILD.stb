@@ -84,7 +84,7 @@ stb_library(
     emit_definition_macro = "STB_HEXWAVE_IMPLEMENTATION",
 )
 
-# Donner uses stb_image only for JPEG: ImageLoader has other decoders for the remaining formats.
+# Donner's libraries do not use stb_image. tools/svg_suite compiles its header for PNG on its own.
 # Keep in sync with stb/stb_image_impl.cc, which the CMake build compiles.
 stb_library(
     name = "image",

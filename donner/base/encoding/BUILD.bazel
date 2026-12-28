@@ -49,6 +49,14 @@ donner_perf_sensitive_cc_library(
     deps = ["//third_party:zlib"],
 )
 
+# Decoding transforms and converts every sample of an image.
+donner_perf_sensitive_cc_library(
+    name = "jpeg_decoder",
+    srcs = ["JpegDecoder.cc"],
+    hdrs = ["JpegDecoder.h"],
+    visibility = donner_internal_visibility(),
+)
+
 donner_cc_test(
     name = "base64_tests",
     srcs = [
@@ -95,6 +103,17 @@ donner_cc_test(
         "//donner/base",
         "//donner/editor/tests:bitmap_golden_compare",
         "//donner/svg/renderer:renderer_image",
+        "@com_google_gtest//:gtest_main",
+    ],
+)
+
+donner_cc_test(
+    name = "jpeg_decoder_tests",
+    srcs = ["tests/JpegDecoder_tests.cc"],
+    deps = [
+        ":base64",
+        ":jpeg_decoder",
+        "//donner/base:base_test_utils",
         "@com_google_gtest//:gtest_main",
     ],
 )

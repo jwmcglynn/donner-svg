@@ -2341,8 +2341,7 @@ none is in this document's estimate.
    budget calls and warnings, so listeners and warning order do not change.
 3. **Image decode.** Fetch, header probe and budget admission stay serial in document order; the
    pixel decodes run in parallel into slots; the emplace and the failure records are committed
-   serially. Whether the failure-reason global of stb_image, which decodes JPEG, is thread-local in
-   this build is to be verified first.
+   serially. The PNG and JPEG decoders have no global state.
 
 **Unsafe, or not worth it:**
 
