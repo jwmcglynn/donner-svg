@@ -270,6 +270,33 @@ public:
   };
 
   /**
+   * One allowance for the pseudo-element styles that a whole query or preparation resolves for
+   * `<use>` occurrences. Open it once, where the query starts, and not in code that runs for each
+   * text or element: every outermost scope starts a new allowance. Inside an enclosing scope or
+   * \ref ActiveRegistryScope it does nothing, so the work counts against the outer one.
+   *
+   * Work outside any scope is charged to the document's own budget. When an allowance is used up,
+   * the remaining occurrences are measured without their pseudo-element styles, as in a draw.
+   */
+  class ScopedOccurrenceWork {
+  public:
+    /**
+     * Begin an allowance with the limits of the document's budget, if none is active.
+     * @param registry Mutable storage protected by the caller's document access.
+     */
+    explicit ScopedOccurrenceWork(Registry& registry);
+    ~ScopedOccurrenceWork();
+    ScopedOccurrenceWork(const ScopedOccurrenceWork&) = delete;
+    ScopedOccurrenceWork& operator=(const ScopedOccurrenceWork&) = delete;
+
+  private:
+    Registry* registry_ = nullptr;
+    std::unique_ptr<StyleResourceBudget> budget_;
+    bool active_ = false;
+    bool hadContext_ = false;
+  };
+
+  /**
    * Return whether mutable storage is already on this render operation's traversal stack.
    * @param registry Storage considered for child admission.
    */

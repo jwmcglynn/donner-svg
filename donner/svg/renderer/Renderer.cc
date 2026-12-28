@@ -983,6 +983,7 @@ RendererImage RenderElementSubtreeToImage(RendererInterface& offscreenRenderer, 
   ParseWarningSink warnings;
   RendererUtils::prepareDocumentForRendering(document, /*verbose=*/false, warnings,
                                              offscreenRenderer.preparationScheduler());
+  const components::StyleResourceBudget::ScopedOccurrenceWork queryStyleWork(registry);
 
   std::vector<Entity> subtreeEntities;
   CollectSubtreeEntities(element, subtreeEntities);

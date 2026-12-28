@@ -1672,6 +1672,39 @@ StyleResourceBudget::ActiveRegistryScope::~ActiveRegistryScope() {
   budget_.activeRegistries_.erase(registry_);
 }
 
+StyleResourceBudget::ScopedOccurrenceWork::ScopedOccurrenceWork(Registry& registry)
+    : registry_(&registry) {
+  auto* renderStyleWork = registry.ctx().find<ActiveRenderStyleWorkContext>();
+  if (renderStyleWork && renderStyleWork->budget != nullptr) {
+    return;
+  }
+  const StyleResourceBudget& documentBudget = GetStyleResourceBudget(registry);
+  budget_ = std::make_unique<StyleResourceBudget>(documentBudget.limits());
+  budget_->setAggregateWorkBudget(documentBudget.aggregateWork_);
+  active_ = true;
+  if (renderStyleWork) {
+    hadContext_ = true;
+    renderStyleWork->budget = budget_.get();
+  } else {
+    registry.ctx().emplace<ActiveRenderStyleWorkContext>(
+        ActiveRenderStyleWorkContext{budget_.get()});
+  }
+}
+
+StyleResourceBudget::ScopedOccurrenceWork::~ScopedOccurrenceWork() {
+  if (!active_ || registry_ == nullptr) {
+    return;
+  }
+  if (auto* renderStyleWork = registry_->ctx().find<ActiveRenderStyleWorkContext>();
+      renderStyleWork && renderStyleWork->budget == budget_.get()) {
+    if (hadContext_) {
+      renderStyleWork->budget = nullptr;
+    } else {
+      registry_->ctx().erase<ActiveRenderStyleWorkContext>();
+    }
+  }
+}
+
 namespace {
 
 constexpr std::size_t kWorkerWarningBytes = 256 * 1024;

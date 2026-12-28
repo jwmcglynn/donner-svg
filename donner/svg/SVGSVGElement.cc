@@ -19,6 +19,7 @@
 #include "donner/svg/components/layout/LayoutSystem.h"
 #include "donner/svg/components/layout/SizedElementComponent.h"
 #include "donner/svg/components/layout/ViewBoxComponent.h"
+#include "donner/svg/components/style/StyleSystem.h"
 #include "donner/svg/core/UserAgentStylesheet.h"
 #include "donner/svg/renderer/RenderingContext.h"
 
@@ -310,6 +311,7 @@ std::vector<SVGGraphicsElement> SVGSVGElement::elementsMatchingRect(
     return result;
   }
   components::RenderingContext context(*handle_.registry());
+  const components::StyleResourceBudget::ScopedOccurrenceWork queryStyleWork(*handle_.registry());
   components::StrokeHitBudget budget = components::StrokeHitBudget::ForRectQuery();
   VisitRectQueryElements(root.entityHandle(), [&](EntityHandle handle) {
     if (handle.entity() != root.entityHandle().entity() &&
@@ -332,6 +334,7 @@ bool SVGSVGElement::allContentMatchesRect(const SVGElement& element, const Box2d
     return false;
   }
   components::RenderingContext context(*handle_.registry());
+  const components::StyleResourceBudget::ScopedOccurrenceWork queryStyleWork(*handle_.registry());
   components::StrokeHitBudget budget = components::StrokeHitBudget::ForRectQuery();
   bool foundAny = false;
   bool allMatch = true;

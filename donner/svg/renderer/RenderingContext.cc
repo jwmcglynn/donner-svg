@@ -3046,6 +3046,7 @@ bool RenderingContext::instantiateRenderTreeInterruptibly(bool verbose,
     renderState.counters.contentFrameOnlyPrepares += contentFrames.any() ? 1 : 0;
     return true;
   }
+  const StyleResourceBudget::ScopedOccurrenceWork preparationStyleWork(registry_);
 
   if (renderState.hasBeenBuilt) {
     RecordUnrenderedChangesBeforePrepare(registry_, renderState);
@@ -3108,6 +3109,7 @@ bool RenderingContext::ensureComputedComponentsInterruptibly(
   if (!renderState.needsFullStyleRecompute && !renderState.needsFullRebuild && !hasDirtyEntities) {
     return true;
   }
+  const StyleResourceBudget::ScopedOccurrenceWork preparationStyleWork(registry_);
 
   if (renderState.hasBeenBuilt) {
     RecordUnrenderedChangesBeforePrepare(registry_, renderState);
@@ -3936,6 +3938,7 @@ std::optional<std::pair<Entity, Transform2d>> RenderingContext::useReference(Ent
 std::optional<Box2d> RenderingContext::useWorldBounds(Entity use) {
   ParseWarningSink sink = ParseWarningSink::Disabled();
   instantiateRenderTree(false, sink);
+  const StyleResourceBudget::ScopedOccurrenceWork queryStyleWork(registry_);
   const auto* tree = registry_.try_get<ComputedShadowTreeComponent>(use);
   if (!tree || !tree->mainBranch || tree->mainBranch->shadowRoot() == entt::null) {
     return std::nullopt;
@@ -3947,6 +3950,7 @@ std::optional<Box2d> RenderingContext::useWorldBounds(Entity use) {
 std::vector<Box2d> RenderingContext::sharedUseWorldBounds(Entity use) {
   ParseWarningSink sink = ParseWarningSink::Disabled();
   instantiateRenderTree(false, sink);
+  const StyleResourceBudget::ScopedOccurrenceWork queryStyleWork(registry_);
   std::vector<Box2d> bounds;
   const auto* tree = registry_.try_get<ComputedShadowTreeComponent>(use);
   if (!tree || tree->mainLightRoot() == entt::null) {
@@ -4017,6 +4021,7 @@ std::vector<std::optional<Box2d>> RenderingContext::useContentWorldBounds(
     Entity use, std::span<const Entity> lightEntities) {
   ParseWarningSink sink = ParseWarningSink::Disabled();
   instantiateRenderTree(false, sink);
+  const StyleResourceBudget::ScopedOccurrenceWork queryStyleWork(registry_);
   std::vector<std::optional<Box2d>> result(lightEntities.size());
   std::unordered_map<Entity, std::size_t> requested;
   requested.reserve(lightEntities.size());
@@ -4104,6 +4109,7 @@ std::vector<std::optional<Box2d>> RenderingContext::sharedUseContentWorldBounds(
     Entity use, std::span<const Entity> lightEntities) {
   ParseWarningSink sink = ParseWarningSink::Disabled();
   instantiateRenderTree(false, sink);
+  const StyleResourceBudget::ScopedOccurrenceWork queryStyleWork(registry_);
   const std::vector<Entity> occurrences = SharedUseOccurrences(registry_, use);
   return RequestedOccurrenceBounds(registry_, occurrences, lightEntities);
 }
@@ -4334,6 +4340,7 @@ std::vector<Entity> RenderingContext::findUseIntersections(Entity use, const Box
                                                            std::size_t maximumHits) {
   ParseWarningSink sink = ParseWarningSink::Disabled();
   instantiateRenderTree(false, sink);
+  const StyleResourceBudget::ScopedOccurrenceWork queryStyleWork(registry_);
   const auto* tree = registry_.try_get<ComputedShadowTreeComponent>(use);
   std::vector<Entity> hits;
   if (!tree || !tree->mainBranch || tree->mainBranch->shadowRoot() == entt::null) {
@@ -4360,6 +4367,7 @@ std::vector<Entity> RenderingContext::findUseIntersections(Entity use, const Box
 bool RenderingContext::matchesRect(Entity entity, const Box2d& rect,
                                    const Transform2d& rectFromDocument, RectMatch match,
                                    StrokeHitBudget& budget) {
+  const StyleResourceBudget::ScopedOccurrenceWork queryStyleWork(registry_);
   // Intersecting outlines needs an area in common. A negligible margin gives a line or a point one,
   // and finds shapes that only touch the rectangle, like Chromium does.
   constexpr double kTouchMargin = 1e-3;
@@ -4524,6 +4532,7 @@ std::optional<std::vector<RenderingContext::HitRecord>> RenderingContext::captur
     std::size_t maximumRecords, std::size_t maximumPathBytes) {
   ParseWarningSink sink = ParseWarningSink::Disabled();
   instantiateRenderTree(false, sink);
+  const StyleResourceBudget::ScopedOccurrenceWork queryStyleWork(registry_);
   maximumRecords = std::min<std::size_t>(maximumRecords, 65536);
   maximumPathBytes = std::min<std::size_t>(maximumPathBytes, 32 * 1024 * 1024);
   std::size_t visited = 0;
@@ -4559,6 +4568,7 @@ Entity RenderingContext::findIntersecting(const Vector2d& point, HitTestMode mod
                                           double strokeTolerance) {
   ParseWarningSink disabledSink = ParseWarningSink::Disabled();
   instantiateRenderTree(false, disabledSink);
+  const StyleResourceBudget::ScopedOccurrenceWork queryStyleWork(registry_);
 
   StrokeHitBudget budget;
   HitClipChainCache clipCache;
@@ -4579,6 +4589,7 @@ std::vector<Entity> RenderingContext::findAllIntersecting(const Vector2d& point,
                                                           double strokeTolerance) {
   ParseWarningSink disabledSink = ParseWarningSink::Disabled();
   instantiateRenderTree(false, disabledSink);
+  const StyleResourceBudget::ScopedOccurrenceWork queryStyleWork(registry_);
 
   StrokeHitBudget budget;
   HitClipChainCache clipCache;
@@ -4600,6 +4611,7 @@ std::vector<Entity> RenderingContext::findAllIntersecting(const Vector2d& point,
 std::vector<Entity> RenderingContext::findIntersectingRect(const Box2d& rect) {
   ParseWarningSink disabledSink = ParseWarningSink::Disabled();
   instantiateRenderTree(false, disabledSink);
+  const StyleResourceBudget::ScopedOccurrenceWork queryStyleWork(registry_);
 
   std::vector<Entity> results;
 
@@ -4626,6 +4638,7 @@ std::vector<Entity> RenderingContext::findIntersectingRect(const Box2d& rect) {
 std::optional<Box2d> RenderingContext::getWorldBounds(Entity entity) {
   ParseWarningSink disabledSink = ParseWarningSink::Disabled();
   instantiateRenderTree(false, disabledSink);
+  const StyleResourceBudget::ScopedOccurrenceWork queryStyleWork(registry_);
 
   const auto* instance = registry_.try_get<RenderingInstanceComponent>(entity);
   if (!instance || instance->dataEntity == entt::null) {

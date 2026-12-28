@@ -1121,6 +1121,7 @@ private:
 }  // namespace
 
 Box2d ComputeBoundingBox(EntityHandle handle, const BoundingBoxOptions& options) {
+  const StyleResourceBudget::ScopedOccurrenceWork queryStyleWork(*handle.registry());
   BoundingBoxQuery query(*handle.registry());
   const OptionalBox box = query.measure(handle, query.boxSpaceFromContent(handle), options);
   // A query that ran out of work has an incomplete result, so it reports nothing.
