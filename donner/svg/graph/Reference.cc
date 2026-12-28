@@ -2,6 +2,7 @@
 
 #include "donner/base/Utf8.h"
 #include "donner/base/encoding/UrlDecode.h"
+#include "donner/base/parser/DataUrlParser.h"
 #include "donner/svg/components/AttachedIdLookup.h"
 #include "donner/svg/components/ElementTypeComponent.h"
 #include "donner/svg/components/SVGDocumentContext.h"
@@ -43,7 +44,6 @@ bool Reference::isExternal() const {
   const RcString stripped = url();
   const std::string_view view(stripped);
 
-  // Data URLs are inline content, not external document references.
   return !view.empty() && !view.starts_with('#') && !view.starts_with(kDataScheme);
 }
 
@@ -96,7 +96,8 @@ std::optional<RcString> Reference::dataUrlFragment() const {
     return std::nullopt;
   }
 
-  // Only the data keeps its tabs and newlines, so strip the fragment as that of any other URL.
+  // INVARIANT: `url` keeps the tabs and newlines of a whole `data:` URL. Strip them from the
+  // fragment here, or a view that is named across a line break is not found.
   return StripUrlWhitespace(stripped.substr(hashPos)).substr(1);
 }
 
@@ -106,8 +107,8 @@ bool Reference::mayHaveUnescapedHash() const {
   }
 
   const RcString data = dataUrl();
-  const std::string_view view(data);
-  return !view.substr(0, view.find(',')).ends_with(";base64");
+  const std::string_view view = std::string_view(data).substr(kDataScheme.size());
+  return !donner::parser::DataUrlParser::WithoutBase64Marker(view.substr(0, view.find(',')));
 }
 
 RcString Reference::decodedFragment() const {

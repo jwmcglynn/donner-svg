@@ -11,6 +11,20 @@ namespace donner::parser {
 using testing::Eq;
 using testing::VariantWith;
 
+namespace {
+
+/// Matches the result of a `data:` URL with \p mimeType and the bytes of \p data.
+auto IsData(std::string_view mimeType, std::string_view data) {
+  return VariantWith<DataUrlParser::Result>(testing::AllOf(
+      testing::Field("kind", &DataUrlParser::Result::kind, Eq(DataUrlParser::Result::Kind::Data)),
+      testing::Field("mimeType", &DataUrlParser::Result::mimeType, Eq(std::string(mimeType))),
+      testing::Field("payload", &DataUrlParser::Result::payload,
+                     VariantWith<std::vector<uint8_t>>(testing::ElementsAreArray(
+                         std::vector<uint8_t>(data.begin(), data.end()))))));
+}
+
+}  // namespace
+
 TEST(DataUrlParser, Invalid) {
   EXPECT_THAT(DataUrlParser::Parse("data:"),
               VariantWith<DataUrlParserError>(Eq(DataUrlParserError::InvalidDataUrl)));
@@ -173,6 +187,74 @@ TEST(DataUrlParser, InvalidBase64) {
   // "!!!!" is not valid base64 and should result in an error.
   auto result = DataUrlParser::Parse("data:image/png;base64,!!!!");
   EXPECT_THAT(result, VariantWith<DataUrlParserError>(Eq(DataUrlParserError::InvalidDataUrl)));
+}
+
+/// @test that base64 data is percent-decoded once before the base64 is decoded.
+TEST(DataUrlParser, Base64DataIsPercentDecoded) {
+  for (const std::string_view data : {"dGVzdA==", "dGVzdA", "dGVzdA%3D%3D", "dGVzdA%3d%3d",
+                                      "dGVz%64A==", "dGVz%0AdA==", "%20dGVz%09%0C%0D%20dA==%0A",
+                                      "%64%47%56%7A%64%41%3D%3D", "dGVzdA%3D%3D#view"}) {
+    SCOPED_TRACE(data);
+    EXPECT_THAT(DataUrlParser::Parse("data:text/plain;base64," + std::string(data)),
+                IsData("text/plain", "test"));
+  }
+
+  for (const std::string_view data : {"+/+/", "%2B%2F%2b%2f"}) {
+    SCOPED_TRACE(data);
+    EXPECT_THAT(DataUrlParser::Parse("data:;base64," + std::string(data)),
+                IsData("", "\xFB\xFF\xBF"));
+  }
+}
+
+/// @test that the marker ignores ASCII case, spaces after the ';' and white space before the ','.
+TEST(DataUrlParser, Base64MarkerIgnoresCaseAndSpaces) {
+  for (const std::string_view marker :
+       {";base64", ";BASE64", ";bAsE64", "; base64", ";   Base64", ";base64 ", "; BASE64  "}) {
+    SCOPED_TRACE(marker);
+    const std::string end = std::string(marker) + ",dGVzdA==";
+    EXPECT_THAT(DataUrlParser::Parse("data:text/plain" + end), IsData("text/plain", "test"));
+    EXPECT_THAT(DataUrlParser::Parse("data:text/plain;charset=utf-8" + end),
+                IsData("text/plain", "test"));
+    EXPECT_THAT(DataUrlParser::Parse("data:" + end), IsData("", "test"));
+  }
+}
+
+/// @test that similar text is not a marker, so the data is only percent-decoded.
+TEST(DataUrlParser, NotABase64Marker) {
+  for (const std::string_view metadata :
+       {"text/plain", "text/plain;base64;charset=utf-8", "text/plain;base64;", "text/plain;base64x",
+        "text/plain;xbase64", "text/plain;base 64", "text/plain;base6", "text/plain;%62ase64",
+        "text/plain;charset=base64"}) {
+    SCOPED_TRACE(metadata);
+    EXPECT_THAT(DataUrlParser::Parse("data:" + std::string(metadata) + ",dGVzdA%3D="),
+                IsData("text/plain", "dGVzdA=="));
+  }
+  EXPECT_THAT(DataUrlParser::Parse("data:base64,dGVzdA%3D="), IsData("base64", "dGVzdA=="));
+  EXPECT_THAT(DataUrlParser::Parse("data:,dGVzdA%3D="), IsData("", "dGVzdA=="));
+}
+
+/// @test that data which is not base64 after one percent-decoding is an error.
+TEST(DataUrlParser, InvalidPercentEncodedBase64) {
+  for (const std::string_view url :
+       {"data:;base64,dGVzdA%", "data:;base64,dGVzdA%3", "data:;base64,dGVzdA%3G",
+        "data:;base64,dGVzdA%253D%253D", "data:;base64,dGVz%00dA==", "data:;base64,dGVz%0BdA==",
+        "data:;base64,dGVz%23dA==", "data:;base64,%2D%5F%2D%5F", "data:;base64,dGVz%C3%A9",
+        "data:;BASE64,!!!!", "data:; base64,!!!!"}) {
+    SCOPED_TRACE(url);
+    EXPECT_THAT(DataUrlParser::Parse(url),
+                VariantWith<DataUrlParserError>(Eq(DataUrlParserError::InvalidDataUrl)));
+  }
+}
+
+/// @test that the limit counts the bytes of the URL as written, not after percent-decoding.
+TEST(DataUrlParser, InputLimitCountsPercentEncodedBase64) {
+  constexpr std::string_view kUrl = "data:;base64,%64%47%56%7A";
+  DataUrlParser::Options options;
+  options.maximumInputSize = kUrl.size();
+  EXPECT_THAT(DataUrlParser::Parse(kUrl, options), IsData("", "tes"));
+  options.maximumInputSize = kUrl.size() - 1;
+  EXPECT_THAT(DataUrlParser::Parse(kUrl, options),
+              VariantWith<DataUrlParserError>(Eq(DataUrlParserError::InputTooLarge)));
 }
 
 }  // namespace donner::parser

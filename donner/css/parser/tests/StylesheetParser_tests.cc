@@ -1134,6 +1134,22 @@ TEST(StylesheetParser, FontFaceDataUrlWithFragment) {
                                              "font/woff", ElementsAre('t', 'e', 's', 't'))))));
 }
 
+/// The Fetch Standard percent-decodes the data first, and ignores case and spaces in the marker.
+TEST(StylesheetParser, FontFaceBase64DataUrlForms) {
+  for (const std::string_view url :
+       {"data:font/woff;base64,dGVzdA%3D%3D", "data:font/woff;base64,dGVz%0AdA==",
+        "data:font/woff;BASE64,dGVzdA==", "data:font/woff; base64,dGVzdA=="}) {
+    SCOPED_TRACE(url);
+    ParseWarningSink disabled = ParseWarningSink::Disabled();
+    const Stylesheet sheet = StylesheetParser::Parse(
+        "@font-face { font-family: datafont; src: url(\"" + std::string(url) + "\"); }", disabled);
+    EXPECT_THAT(
+        sheet.fontFaces(),
+        ElementsAre(FontFaceIs("datafont", ElementsAre(DataFontSourceIs(
+                                               "font/woff", ElementsAre('t', 'e', 's', 't'))))));
+  }
+}
+
 TEST(StylesheetParser, FontFaceMultipleSourcesAndHints) {
   ParseWarningSink disabled = ParseWarningSink::Disabled();
   Stylesheet sheet = StylesheetParser::Parse(R"(

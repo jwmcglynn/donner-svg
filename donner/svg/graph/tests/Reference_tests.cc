@@ -120,8 +120,10 @@ TEST(ReferenceTest, DataUrlFragment) {
 TEST(ReferenceTest, MayHaveUnescapedHash) {
   EXPECT_TRUE(Reference("data:,a#b").mayHaveUnescapedHash());
   EXPECT_TRUE(Reference("data:text/css#,a").mayHaveUnescapedHash());
+  EXPECT_TRUE(Reference("data:text/css;base64;x,a#b").mayHaveUnescapedHash());
   for (const char* href :
-       {"data:,a", "data:,a%23b", "data:text/css;base64,YQ==#b", "file.svg#a", "#a", ""}) {
+       {"data:,a", "data:,a%23b", "data:text/css;base64,YQ==#b", "data:text/css;BASE64,YQ==#b",
+        "data:text/css; base64 ,YQ%3D%3D#b", "file.svg#a", "#a", ""}) {
     SCOPED_TRACE(href);
     EXPECT_FALSE(Reference(href).mayHaveUnescapedHash());
   }
