@@ -320,9 +320,9 @@ struct ComputedTextComponent {
     /// Populated by RendererDriver from sourceEntity.
     int fontWeight = 400;
 
-    /// CSS font-style for this span (normal/italic/oblique).
+    /// CSS font-style for this span (normal, italic or oblique with its angle).
     /// Populated by RendererDriver from sourceEntity.
-    FontStyle fontStyle = FontStyle::Normal;
+    FontStyleValue fontStyle;
 
     /// CSS font-stretch for this span (condensed/normal/expanded).
     /// Populated by RendererDriver from sourceEntity.

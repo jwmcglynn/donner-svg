@@ -1614,19 +1614,25 @@ double ClampToFiniteDouble(double value) {
                     std::numeric_limits<double>::max());
 }
 
-/// Parse a CSS angle value from a Dimension token, converting to degrees.
-std::optional<double> ParseAngleDegrees(const css::Token::Dimension& dimension) {
+/// Converts a CSS angle to degrees, without a limit. Returns `std::nullopt` for any other unit.
+std::optional<double> AngleToDegrees(const css::Token::Dimension& dimension) {
   const RcString& suffix = dimension.suffixString;
   if (suffix.equalsLowercase("deg")) {
-    return ClampPeriodicAngleDegrees(dimension.value);
+    return dimension.value;
   } else if (suffix.equalsLowercase("grad")) {
-    return ClampPeriodicAngleDegrees(dimension.value / 400.0 * 360.0);
+    return dimension.value / 400.0 * 360.0;
   } else if (suffix.equalsLowercase("rad")) {
-    return ClampPeriodicAngleDegrees(dimension.value * MathConstants<double>::kRadToDeg);
+    return dimension.value * MathConstants<double>::kRadToDeg;
   } else if (suffix.equalsLowercase("turn")) {
-    return ClampPeriodicAngleDegrees(dimension.value * 360.0);
+    return dimension.value * 360.0;
   }
   return std::nullopt;
+}
+
+/// Parse a periodic CSS angle value from a Dimension token, converting to degrees.
+std::optional<double> ParseAngleDegrees(const css::Token::Dimension& dimension) {
+  const std::optional<double> degrees = AngleToDegrees(dimension);
+  return degrees ? std::make_optional(ClampPeriodicAngleDegrees(*degrees)) : std::nullopt;
 }
 
 /// Reject extra operands in a filter function that accepts at most one argument.
@@ -2331,8 +2337,47 @@ constexpr std::pair<std::string_view, FontStyle> kFontStyleKeywords[] = {
     {"oblique", FontStyle::Oblique},
 };
 
-ParseResult<FontStyle> ParseFontStyle(std::span<const css::ComponentValue> components) {
-  if (const auto value = ParseKeyword(components, kFontStyleKeywords)) {
+/// Parses the angle of `oblique`. A math function is limited to the range from -90deg to 90deg, and
+/// any other angle outside it is invalid.
+std::optional<double> ParseObliqueAngle(const css::ComponentValue& component) {
+  constexpr double kMaximumAngleDeg = 90.0;
+  if (css::parser::IsMathFunction(component)) {
+    const auto parsed =
+        css::parser::ParseMathAngleDegrees(component, -kMaximumAngleDeg, kMaximumAngleDeg);
+    return !parsed.hasError() && parsed.result().isConstant()
+               ? std::make_optional(parsed.result().constantValue)
+               : std::nullopt;
+  }
+  const auto* dimension = component.tryGetToken<css::Token::Dimension>();
+  const auto degrees = dimension ? AngleToDegrees(*dimension) : std::nullopt;
+  return degrees && std::abs(*degrees) <= kMaximumAngleDeg ? degrees : std::nullopt;
+}
+
+/// Consumes `normal | italic | oblique <angle>?` from the start of \p components.
+std::optional<FontStyleValue> ConsumeFontStyle(std::span<const css::ComponentValue>& components) {
+  if (components.empty()) {
+    return std::nullopt;
+  }
+  const auto keyword = ParseKeyword(components.first(1), kFontStyleKeywords);
+  if (!keyword) {
+    return std::nullopt;
+  }
+  components = components.subspan(1);
+  if (*keyword == FontStyle::Oblique) {
+    auto afterKeyword = components;
+    SkipWhitespace(afterKeyword);
+    const auto angle =
+        !afterKeyword.empty() ? ParseObliqueAngle(afterKeyword.front()) : std::nullopt;
+    if (angle) {
+      components = afterKeyword.subspan(1);
+      return FontStyleValue::ObliqueAngle(*angle);
+    }
+  }
+  return FontStyleValue(*keyword);
+}
+
+ParseResult<FontStyleValue> ParseFontStyle(std::span<const css::ComponentValue> components) {
+  if (const auto value = ConsumeFontStyle(components); value && components.empty()) {
     return *value;
   }
 
@@ -2577,7 +2622,7 @@ void ForEachFontProperty(PropertyRegistry& registry, Fn&& fn) {
 
 /// Parsed values are held separately until the complete shorthand is valid.
 struct FontShorthandValues {
-  FontStyle style = FontStyle::Normal;
+  FontStyleValue style;
   FontVariant variant = FontVariant::Normal;
   int weight = 400;
   int stretch = static_cast<int>(FontStretch::Normal);
@@ -2651,20 +2696,30 @@ struct FontShorthandPrefix {
   bool sawWeight = false;
   bool sawStretch = false;
 
-  bool consume(std::span<const css::ComponentValue> current) {
+  /// Consumes one optional value from the start of \p components, which must not be empty.
+  bool consume(std::span<const css::ComponentValue>& components) {
+    const auto current = components.first(1);
     const auto* ident = current.front().tryGetToken<css::Token::Ident>();
     if (ident && ident->value.equalsLowercase("normal")) {
+      components = components.subspan(1);
       return true;
     }
-    const auto style = ParseFontStyle(current);
+    if (const auto style = sawStyle ? std::nullopt : ConsumeFontStyle(components)) {
+      values.style = *style;
+      sawStyle = true;
+      return true;
+    }
     const auto variant = ParseFontVariant(current);
     const auto weight = ParseFontWeight(current);
     const auto stretch = ParseFontStretch(current);
-    return TryFontPrefixValue(style, sawStyle, values.style) ||
-           TryFontPrefixValue(variant, sawVariant, values.variant) ||
-           TryFontPrefixValue(weight, sawWeight, values.weight) ||
-           (IsAbsoluteFontStretch(stretch) &&
-            TryFontPrefixValue(stretch, sawStretch, values.stretch));
+    const bool matched =
+        TryFontPrefixValue(variant, sawVariant, values.variant) ||
+        TryFontPrefixValue(weight, sawWeight, values.weight) ||
+        (IsAbsoluteFontStretch(stretch) && TryFontPrefixValue(stretch, sawStretch, values.stretch));
+    if (matched) {
+      components = components.subspan(1);
+    }
+    return matched;
   }
 };
 
@@ -2684,10 +2739,9 @@ ParseResult<FontShorthandValues> ParseFontShorthandValues(
     if (optionalCount++ == 4) {
       break;
     }
-    if (!prefix.consume(components.first(1))) {
+    if (!prefix.consume(components)) {
       break;
     }
-    components = components.subspan(1);
     SkipWhitespace(components);
   }
   if (candidate) {

@@ -1087,7 +1087,7 @@ struct text_engine_detail::PseudoFontCache {
     double lineHeightValue = 0.0;
     Lengthd::Unit lineHeightUnit = Lengthd::Unit::None;
     int fontWeight = 400;
-    FontStyle fontStyle = FontStyle::Normal;
+    FontStyleValue fontStyle;
     int fontStretch = 100;
     bool fontOpticalSizing = true;
     bool hasFontSizeAdjust = false;
@@ -1138,7 +1138,8 @@ struct text_engine_detail::PseudoFontCache {
       combineHash(h, std::hash<double>()(key.lineHeightValue));
       combineHash(h, static_cast<std::size_t>(key.lineHeightUnit));
       combineHash(h, std::hash<int>()(key.fontWeight));
-      combineHash(h, static_cast<std::size_t>(key.fontStyle));
+      combineHash(h, static_cast<std::size_t>(key.fontStyle.style));
+      combineHash(h, std::hash<double>()(key.fontStyle.obliqueAngleDeg));
       combineHash(h, std::hash<int>()(key.fontStretch));
       combineHash(h, static_cast<std::size_t>(key.fontOpticalSizing) |
                          (static_cast<std::size_t>(key.hasFontSizeAdjust) << 1) |
@@ -6469,20 +6470,21 @@ FontHandle ResolveSpanFace(FontManager& fontManager,
                            std::span<const RcString> families, FontHandle fallback) {
   const std::span<const RcString> spanFamilies =
       span.fontFamilyList().empty() ? families : span.fontFamilyList();
+  const FontStyle faceStyle = span.fontStyle.faceStyle();
   FontHandle spanFont = FindFirstAvailableFont(fontManager, spanFamilies);
   if (!spanFont) {
     // A list that matches nothing resolves to the user agent's default family at the span's own
     // weight, style and stretch.
     spanFont = fontManager.hasDefaultFamily()
-                   ? fontManager.defaultFont(span.fontWeight, static_cast<int>(span.fontStyle),
+                   ? fontManager.defaultFont(span.fontWeight, static_cast<int>(faceStyle),
                                              static_cast<int>(span.fontStretch))
                    : fallback;
   }
-  if (span.fontWeight != 400 || span.fontStyle != FontStyle::Normal ||
+  if (span.fontWeight != 400 || faceStyle != FontStyle::Normal ||
       span.fontStretch != FontStretch::Normal) {
-    const FontHandle candidate = FindFirstAvailableFont(fontManager, spanFamilies, span.fontWeight,
-                                                        static_cast<int>(span.fontStyle),
-                                                        static_cast<int>(span.fontStretch));
+    const FontHandle candidate =
+        FindFirstAvailableFont(fontManager, spanFamilies, span.fontWeight,
+                               static_cast<int>(faceStyle), static_cast<int>(span.fontStretch));
     if (candidate) {
       spanFont = candidate;
     }
@@ -9231,10 +9233,11 @@ FontVariationSettings EffectiveFontVariations(
   if (span.fontOpticalSizing) {
     result.set(VariationTag('o', 'p', 's', 'z'), usedFontSizePx);
   }
-  if (span.fontStyle == FontStyle::Italic) {
+  if (span.fontStyle.style == FontStyle::Italic) {
     result.set(VariationTag('i', 't', 'a', 'l'), 1.0);
-  } else if (span.fontStyle == FontStyle::Oblique) {
-    result.set(VariationTag('s', 'l', 'n', 't'), -14.0);
+  } else if (span.fontStyle.style == FontStyle::Oblique) {
+    // SPEC: CSS Fonts 4 section 2.4: a positive `slnt` slants counterclockwise, unlike a CSS angle.
+    result.set(VariationTag('s', 'l', 'n', 't'), -span.fontStyle.obliqueAngleDeg);
   }
   for (const FontVariationAxis& axis : span.fontVariationSettings) {
     result.set(axis.tag, axis.value);
@@ -9288,7 +9291,8 @@ FontHandle ResolveFaceWithSharedCache(
   const FontHandle fallback = fontManager.fallbackFont();
   if (engineCache != nullptr && sharedFamilies != nullptr && !sharedFamilies->empty()) {
     const PseudoFontCache::ResolvedFaceKey key{sharedFamilies.get(), span.fontWeight,
-                                               span.fontStyle, span.fontStretch, fallback};
+                                               span.fontStyle.faceStyle(), span.fontStretch,
+                                               fallback};
     if (const auto cached = engineCache->findResolvedFace(key, sharedFamilies)) {
       fontManager.recordDependencies(cached->dependencies);
       return cached->font;
@@ -10274,7 +10278,7 @@ private:
                            declaredFamilies_,
                            families,
                            span.fontWeight,
-                           static_cast<int>(span.fontStyle),
+                           static_cast<int>(span.fontStyle.faceStyle()),
                            static_cast<int>(span.fontStretch),
                            engineCache_,
                            shared};
@@ -12126,14 +12130,15 @@ private:
   FontHandle resolveSpanFaceCached(const TextSpan& span) const {
     const SmallVector<RcString, 1>* familiesPtr =
         span.fontFamilyList().empty() ? nullptr : span.fontFamilies.get();
-    const ResolvedFaceKey key{familiesPtr, span.fontWeight, span.fontStyle, span.fontStretch};
+    const ResolvedFaceKey key{familiesPtr, span.fontWeight, span.fontStyle.faceStyle(),
+                              span.fontStretch};
     auto [found, inserted] = resolvedSpanFaces_.try_emplace(key);
     if (!inserted) {
       return found->second;
     }
     if (engineCache_ != nullptr && familiesPtr != nullptr) {
-      const PseudoFontCache::ResolvedFaceKey engineKey{familiesPtr, span.fontWeight, span.fontStyle,
-                                                       span.fontStretch, baseFont_};
+      const PseudoFontCache::ResolvedFaceKey engineKey{
+          familiesPtr, span.fontWeight, span.fontStyle.faceStyle(), span.fontStretch, baseFont_};
       if (const auto cached = engineCache_->findResolvedFace(engineKey, span.fontFamilies)) {
         fontManager_.recordDependencies(cached->dependencies);
         found->second = cached->font;
@@ -12216,7 +12221,7 @@ std::vector<TextRun> TextEngine::layoutWithResourceStatus(
     const auto& span = text.spans[index];
     const bool allow = span.fontSynthesisStyle == FontSynthesisStyle::Auto ||
                        (span.fontSynthesisStyle == FontSynthesisStyle::ObliqueOnly &&
-                        span.fontStyle == FontStyle::Oblique);
+                        span.fontStyle.style == FontStyle::Oblique);
     for (TextGlyph& glyph : runs[index].glyphs) {
       glyph.allowSyntheticOblique = allow;
     }

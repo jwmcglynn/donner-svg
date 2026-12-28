@@ -1935,7 +1935,7 @@ text_font_properties	val:font-style/italic	conformant	medium	-	yes
 text_font_properties	val:font-style/left	missing	low	S	no
 text_font_properties	val:font-style/right	missing	low	S	no
 text_font_properties	val:font-style/oblique	conformant	low	-	yes
-text_font_properties	val:font-style/oblique <angle>	missing	low	S	no
+text_font_properties	val:font-style/oblique <angle>	partial	low	S	yes
 text_font_properties	prop:font-size	partial	low	S	yes
 text_font_properties	val:font-size/xx-small	conformant	low	-	yes
 text_font_properties	val:font-size/x-small	conformant	low	-	yes

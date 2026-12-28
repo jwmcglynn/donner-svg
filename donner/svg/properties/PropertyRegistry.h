@@ -505,8 +505,8 @@ public:
 
   /// `font-style` property, which determines the style (normal/italic/oblique) for text content.
   /// Inherited. Defaults to \ref FontStyle::Normal.
-  Property<FontStyle, PropertyCascade::Inherit> fontStyle{
-      "font-style", []() -> std::optional<FontStyle> { return FontStyle::Normal; }};
+  Property<FontStyleValue, PropertyCascade::Inherit> fontStyle{
+      "font-style", []() -> std::optional<FontStyleValue> { return FontStyle::Normal; }};
 
   /// Sentinel value for the `narrower` relative keyword, resolved during cascade.
   static constexpr int kFontStretchNarrower = -1;

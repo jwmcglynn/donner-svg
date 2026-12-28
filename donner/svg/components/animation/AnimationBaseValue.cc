@@ -306,7 +306,7 @@ std::optional<std::string> SerializeValue(const T& value, const AnimationValueCo
     }
   } else if constexpr (std::is_same_v<T, Lengthd>) {
     return std::string(std::string_view(value.toRcString()));
-  } else if constexpr (std::is_enum_v<T>) {
+  } else if constexpr (std::is_enum_v<T> || std::is_same_v<T, FontStyleValue>) {
     return StreamValueToString(
         [](std::ostream& out, const void* ptr) { out << *static_cast<const T*>(ptr); }, &value);
   } else if constexpr (std::is_same_v<T, css::Color>) {

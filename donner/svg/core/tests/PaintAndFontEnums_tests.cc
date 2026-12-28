@@ -39,6 +39,24 @@ TEST(FontStyleTest, OstreamOutput) {
   EXPECT_THAT(FontStyle::Oblique, ToStringIs("oblique"));
 }
 
+/// @test Keywords and angles of \ref FontStyleValue.
+TEST(FontStyleValueTest, AnglesAndOstreamOutput) {
+  EXPECT_THAT(FontStyleValue(), ToStringIs("normal"));
+  EXPECT_THAT(FontStyleValue(FontStyle::Italic), ToStringIs("italic"));
+  EXPECT_THAT(FontStyleValue(FontStyle::Oblique), ToStringIs("oblique"));
+  EXPECT_THAT(FontStyleValue::ObliqueAngle(-7.5), ToStringIs("oblique -7.5deg"));
+  EXPECT_EQ(FontStyleValue::ObliqueAngle(14), FontStyle::Oblique);
+  EXPECT_EQ(FontStyleValue::ObliqueAngle(0), FontStyle::Normal);
+  EXPECT_NE(FontStyleValue::ObliqueAngle(10), FontStyleValue::ObliqueAngle(20));
+}
+
+/// @test A counterclockwise slant asks for the normal face.
+TEST(FontStyleValueTest, FaceStyle) {
+  EXPECT_EQ(FontStyleValue(FontStyle::Italic).faceStyle(), FontStyle::Italic);
+  EXPECT_EQ(FontStyleValue::ObliqueAngle(5).faceStyle(), FontStyle::Oblique);
+  EXPECT_EQ(FontStyleValue::ObliqueAngle(-5).faceStyle(), FontStyle::Normal);
+}
+
 /// @test Ostream output \c operator<< for all \ref FontVariant values.
 TEST(FontVariantTest, OstreamOutput) {
   EXPECT_THAT(FontVariant::Normal, ToStringIs("normal"));

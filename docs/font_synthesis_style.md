@@ -22,6 +22,9 @@ Donner currently synthesizes provider oblique outlines for its generic sans-seri
 This control applies to that existing path in Basic and Full text. It does not add synthesis to
 other document fonts, or promise synthesis wherever `auto` is specified. The property is a CSS longhand, not an SVG presentation attribute.
 
+The synthesized slant is the same for every positive `oblique` angle. A negative angle is drawn upright
+unless the font has a `slnt` axis, which follows the requested angle in both directions.
+
 `font-synthesis-weight`, `font-synthesis-position`, and the `font-synthesis` shorthand remain
 unsupported. The separate `font-synthesis-small-caps` policy continues to control small-caps synthesis.
 See [CSS Fonts 4, synthetic styles](https://www.w3.org/TR/css-fonts-4/#font-synthesis-style).

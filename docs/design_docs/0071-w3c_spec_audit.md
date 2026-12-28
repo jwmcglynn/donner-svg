@@ -1379,7 +1379,7 @@ registration cross-check rows whose tests belong to the owning ledger.
 | [animation](../spec_audit/animation.md#tests-to-create)                                       | 19              | 7                          |
 | [interactivity_accessibility](../spec_audit/interactivity_accessibility.md#tests-to-create)   | 26              | 6                          |
 | [painting_properties](../spec_audit/painting_properties.md#tests-to-create)                   | 17              | 12                         |
-| [text_font_properties](../spec_audit/text_font_properties.md#tests-to-create)                 | 280             | 5                          |
+| [text_font_properties](../spec_audit/text_font_properties.md#tests-to-create)                 | 279             | 5                          |
 | [styling_properties](../spec_audit/styling_properties.md#tests-to-create)                     | 33              | 92                         |
 | [css_syntax_values](../spec_audit/css_syntax_values.md#tests-to-create)                       | 26              | 14                         |
 | [selectors_cascade](../spec_audit/selectors_cascade.md#tests-to-create)                       | 21              | 4                          |
