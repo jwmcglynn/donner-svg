@@ -127,7 +127,6 @@ private:
                                         //!< the last child.
 };
 
-// TODO(jwmcglynn): Find a better place for this helper
 /**
  * Iterate over the given entity and its descendants recursively, calling the given functor for
  * each and skipping the descendants of any entity the functor rejects. Iterates in pre-order
@@ -154,12 +153,10 @@ void ForAllChildrenRecursivePruned(EntityHandle handle, const Func& func) {
     EntityHandle currentHandle = EntityHandle(registry, stack[stack.size() - 1]);
     stack.pop_back();
 
-    // Call the functor for the current entity, which decides whether its subtree is traversed.
     if (!func(currentHandle)) {
       continue;
     }
 
-    // Add all children to the stack
     auto& treeComponent = currentHandle.get<components::TreeComponent>();
     for (entt::entity child = treeComponent.lastChild(); child != entt::null;
          child = registry.get<components::TreeComponent>(child).previousSibling()) {
@@ -200,11 +197,9 @@ void ForAllChildren(EntityHandle handle, const Func& func) {
   assert(handle.valid());
   Registry& registry = *handle.registry();
 
-  // Add all children to the stack
   auto& treeComponent = handle.get<components::TreeComponent>();
   for (entt::entity child = treeComponent.firstChild(); child != entt::null;
        child = registry.get<components::TreeComponent>(child).nextSibling()) {
-    // Call the functor for the current entity
     func(EntityHandle(registry, child));
   }
 }

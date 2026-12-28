@@ -35,8 +35,8 @@ namespace components {
 class DocumentResourceFamilyBudget;
 }
 
-class SVGElement;     // Forward declaration, #include "donner/svg/SVGElement.h"
-class SVGSVGElement;  // Forward declaration, #include "donner/svg/SVGSVGElement.h"
+class SVGElement;
+class SVGSVGElement;
 class SVGDocumentMutation;
 
 /// A declarative animation boundary observed over a time interval.
@@ -427,8 +427,9 @@ public:
    * that is new in the source can get another prefix, as \ref SVGElement::CreateElement describes.
    * An element that moves within the source keeps its names and gets the `xmlns` attributes that
    * the names of SVG elements in it need. Prefixes that only other names use, such as that of an
-   * `xlink:href` attribute, must be declared at the new place. An element without a prefix whose own
-   * `xmlns` attribute names another namespace leaves the SVG namespace if no prefix there means it.
+   * `xlink:href` attribute, must be declared at the new place. An element without a prefix whose
+   * own `xmlns` attribute names another namespace leaves the SVG namespace if no prefix there means
+   * it.
    *
    * An element without a prefix that is outside of the SVG namespace stays outside if it is new in
    * the source. If it moves within the source, the default namespace at the new place applies.
