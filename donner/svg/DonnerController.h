@@ -455,7 +455,7 @@ private:
                                             std::size_t commonInstances) const;
 
     /// Get the part of this path that was also below the pointer when the button was pressed, so
-    /// that a click goes there. Empty if there is none.
+    /// that a click goes there. Empty if there is none, or if what was pressed was removed since.
     PointerPath commonWith(const PointerPath& pressed) const;
   };
 

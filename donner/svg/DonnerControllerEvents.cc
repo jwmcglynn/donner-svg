@@ -423,7 +423,10 @@ void DonnerController::sendEventsAfterRelease(const Vector2d& point, const Point
 DonnerController::PointerPath DonnerController::PointerPath::commonWith(
     const PointerPath& pressed) const {
   PointerPath common;
-  if (pressed.elements.empty() || !IsAttached(pressed.elements.front())) {
+  // INVARIANT: Something that was removed after the press gets no click. For an instance this is
+  // the pressed shape or a `<use>` around it, because the outermost `<use>` is still there.
+  if (pressed.elements.empty() || !IsAttached(pressed.elements.front()) ||
+      !std::ranges::all_of(pressed.instances, IsAttached)) {
     return common;
   }
   const std::unordered_set<Entity> pressedElements =
