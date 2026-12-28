@@ -1922,21 +1922,43 @@ void HandleRule(std::string_view source, Rule& rule, StylesheetParseState& state
 
 namespace {
 
+FileOffset RuleStart(const Rule& rule) {
+  if (const auto* atRule = std::get_if<AtRule>(&rule.value)) {
+    return atRule->sourceOffset;
+  }
+  if (const auto* qualified = std::get_if<QualifiedRule>(&rule.value)) {
+    return qualified->prelude.empty() ? qualified->block.sourceOffset
+                                      : qualified->prelude.front().sourceOffset();
+  }
+  return FileOffset::EndOfString();
+}
+
 Stylesheet ParseStylesheetRules(std::string_view str, std::span<Rule> rules,
                                 const RuleParser::SecurityStats& ruleStats,
                                 ParseWarningSink& warningSink,
                                 const StylesheetParserOptions& options) {
   StylesheetParseState state(options);
-  state.securityStats.rejected = ruleStats.rejected;
   state.securityStats.componentValues = ruleStats.componentValues;
   state.securityStats.rawRules = ruleStats.rules;
 
   state.nestedRulesRemaining = RuleParser::kMaximumRules - rules.size();
+  std::optional<FileOffset> firstDropped = ruleStats.firstDroppedRule;
   for (Rule& rule : rules) {
+    const FileOffset ruleStart = RuleStart(rule);
     HandleRule(str, rule, state, warningSink, RuleContext{});
     if (state.securityStats.rejected) {
+      if (!firstDropped || ruleStart.offset < firstDropped->offset) {
+        firstDropped = ruleStart;
+      }
       break;
     }
+  }
+  state.securityStats.rejected |= ruleStats.rejected;
+  if (firstDropped) {
+    warningSink.add([&] {
+      return ParseDiagnostic::Warning(
+          "CSS stylesheet exceeds a parser limit; some rules are ignored", *firstDropped);
+    });
   }
   auto layers = state.layers.nodes.empty()
                     ? nullptr
@@ -2210,7 +2232,8 @@ std::optional<Stylesheet> SpliceEditWindow(const Stylesheet& old, RuleWindow win
   const auto& oldStats = old.securityStats();
   const auto rawCount =
       UpdatedCount(oldStats.rawRules, before.rawRules, after.rawRules, RuleParser::kMaximumRules);
-  // At the raw-rule limit, a full parse can still reject trailing input, including trivia.
+  // INVARIANT: Leave a sheet at the raw-rule limit to a full parse, which alone decides whether
+  // that limit drops content.
   if (!rawCount || *rawCount == RuleParser::kMaximumRules) {
     return std::nullopt;
   }

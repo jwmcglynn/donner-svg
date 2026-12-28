@@ -108,12 +108,18 @@ style time for diagnostics and benchmarks.
 ## Safety and Resource Limits
 
 CSS and SVG text are untrusted input. Parsing, substitution, matching and retention fail closed at
-document or value boundaries; a refusal never exposes partial substituted output.
+document, rule or value boundaries; a refusal never exposes partial substituted output. A rule over
+a limit in the "One rule" row is dropped alone, and the rules around it apply. Each rule inside
+`@media`, `@supports` or `@layer` counts as its own rule. The limits in the "One stylesheet" row end
+the parse and keep the rules before that point. The parser reports one warning for a stylesheet that
+lost content to a limit.
 
 | Resource | Current limit |
 | --- | ---: |
 | One substituted value | 65,536 component values and 1 MiB source text |
-| One stylesheet | 4,096 layers, nested at most 32 deep |
+| One rule | 16,384 component values, nested at most 64 deep |
+| One stylesheet | 4,096 rules, 65,536 component values and 16,384 declarations |
+| Layers in one stylesheet | 4,096, nested at most 32 deep |
 | One document layer order | 16,384 layer nodes |
 | One import pass | depth 16, 64 loads and 2 MiB imported CSS text |
 | Rule-element candidates admitted per style pass | 1,048,576 |

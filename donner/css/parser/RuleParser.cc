@@ -17,66 +17,25 @@ public:
   RuleParserImpl(std::string_view str, RuleParser::SecurityStats* securityStats = nullptr)
       : tokenizer_(str), securityStats_(securityStats) {}
 
-  std::vector<Rule> parseStylesheet() {
-    return consumeListOfRules(tokenizer_, ListOfRulesFlags::TopLevel, securityStats_);
-  }
-
   std::vector<Rule> parseListOfRules(ListOfRulesFlags flags) {
     return consumeListOfRules(tokenizer_, flags, securityStats_);
   }
 
   std::optional<Rule> parseRule() {
-    std::optional<Rule> result;
-
-    while (true) {
-      Token token = tokenizer_.next();
-      if (token.is<Token::Whitespace>()) {
-        // While the next input token is a <whitespace-token>, consume the next input token.
-        continue;
-      } else if (details::isEndOfInput(token)) {
-        // If the next input token is an <EOF-token>, return a syntax error.
-        break;
-      } else if (token.is<Token::AtKeyword>()) {
-        // Otherwise, if the next input token is an <at-keyword-token>, consume an at-rule, and let
-        // rule be the return value.
-        auto atRule =
-            consumeAtRule(tokenizer_, std::move(token.get<Token::AtKeyword>()), ParseMode::Keep);
-        atRule.sourceOffset = token.offset();
-        if (!atRule.name.equalsLowercase("charset")) {
-          result = Rule(std::move(atRule));
-          break;
-        } else {
-          return Rule(InvalidRule());
-        }
-      } else {
-        // Otherwise, consume a qualified rule and let rule be the return value. If nothing was
-        // returned, return a syntax error.
-        if (auto maybeQualifiedRule = consumeQualifiedRule(tokenizer_, std::move(token))) {
-          result = Rule(std::move(maybeQualifiedRule.value()));
-          break;
-        } else {
-          return Rule(InvalidRule());
-        }
-      }
-    }
-
-    if (!result) {
+    Token token = nextAfterWhitespace();
+    if (details::isEndOfInput(token)) {
       return std::nullopt;
     }
 
-    while (true) {
-      Token token = tokenizer_.next();
-      if (token.is<Token::Whitespace>()) {
-        // While the next input token is a <whitespace-token>, consume the next input token.
-        continue;
-      } else if (details::isEndOfInput(token)) {
-        // If the next input token is an <EOF-token>, return rule. Otherwise, return a syntax
-        // error.
-        return std::move(result.value());
-      } else {
-        return Rule(InvalidRule(InvalidRule::Type::ExtraInput));
-      }
+    details::ComponentValueParsingBudget budget;
+    Rule result = consumeRule(tokenizer_, std::move(token), budget);
+    if (std::holds_alternative<InvalidRule>(result.value)) {
+      return result;
     }
+    if (!details::isEndOfInput(nextAfterWhitespace())) {
+      return Rule(InvalidRule(InvalidRule::Type::ExtraInput));
+    }
+    return result;
   }
 
   /// Remove a @charset token following the guidelines at
@@ -105,101 +64,93 @@ public:
   static std::vector<Rule> consumeListOfRules(details::Tokenizer& tokenizer, ListOfRulesFlags flags,
                                               RuleParser::SecurityStats* securityStats = nullptr) {
     std::vector<Rule> result;
-    details::ComponentValueParsingBudget aggregateBudget;
+    details::ComponentValueParsingBudget budget;
 
-    while (!tokenizer.isEOF()) {
-      if (result.size() >= RuleParser::kMaximumRules) {
-        if (securityStats != nullptr) {
-          securityStats->rejected = true;
-        }
-        break;
-      }
+    while (!tokenizer.isEOF() && !budget.resourceLimitExceeded()) {
       Token token = tokenizer.next();
-      if (token.is<Token::Whitespace>() || details::isEndOfInput(token)) {
-        // <whitespace-token>: Do nothing.
+      if (isBetweenRules(token, flags)) {
         continue;
-      } else if (token.is<Token::CDO>() || token.is<Token::CDC>()) {
-        if (flags == ListOfRulesFlags::TopLevel) {
-          // If the top-level flag is set, do nothing.
-          continue;
-        } else {
-          // Otherwise, reconsume the current input token. Consume a qualified rule. If anything is
-          // returned, append it to the list of rules.
-          if (auto maybeQualifiedRule =
-                  consumeQualifiedRule(tokenizer, std::move(token), &aggregateBudget)) {
-            result.emplace_back(std::move(maybeQualifiedRule.value()));
-          } else {
-            result.emplace_back(InvalidRule());
-          }
-        }
-      } else if (token.is<Token::AtKeyword>()) {
-        // <at-keyword-token>: Reconsume the current input token. Consume an at-rule, and append the
-        // returned value to the list of rules.
-        auto atRule = consumeAtRule(tokenizer, std::move(token.get<Token::AtKeyword>()),
-                                    ParseMode::Keep, &aggregateBudget);
-        atRule.sourceOffset = token.offset();
-        if (!atRule.name.equalsLowercase("charset")) {
-          result.emplace_back(std::move(atRule));
-        } else {
-          result.emplace_back(InvalidRule());
-        }
-      } else {
-        // anything else: Reconsume the current input token. Consume a qualified rule. If anything
-        // is returned, append it to the list of rules.
-        if (auto maybeQualifiedRule =
-                consumeQualifiedRule(tokenizer, std::move(token), &aggregateBudget)) {
-          result.emplace_back(std::move(maybeQualifiedRule.value()));
-        } else {
-          result.emplace_back(InvalidRule());
-        }
       }
-      if (aggregateBudget.resourceLimitExceeded()) {
-        if (securityStats != nullptr) {
-          securityStats->rejected = true;
-        }
+      if (result.size() >= RuleParser::kMaximumRules) {
+        budget.dropRule(token.offset());
         break;
       }
+      result.emplace_back(consumeRule(tokenizer, std::move(token), budget));
     }
 
     if (securityStats != nullptr) {
       securityStats->rules = result.size();
-      securityStats->componentValues = aggregateBudget.componentValues();
+      securityStats->componentValues = budget.componentValues();
+      securityStats->rejected = budget.firstDroppedRule().has_value();
+      securityStats->firstDroppedRule = budget.firstDroppedRule();
     }
     return result;
   }
 
-  static std::optional<QualifiedRule> consumeQualifiedRule(
-      details::Tokenizer& tokenizer, Token&& firstToken,
-      details::ComponentValueParsingBudget* aggregateBudget = nullptr) {
-    std::vector<ComponentValue> prelude;
-    details::ComponentValueParsingContext parsingContext(aggregateBudget);
-    Token token = std::move(firstToken);
-
-    while (true) {
-      if (details::isEndOfInput(token)) {
-        // <EOF-token>: This is a parse error. Return nothing.
-        return std::nullopt;
-      } else if (token.is<Token::CurlyBracket>()) {
-        // <{-token>: Consume a simple block and assign it to the qualified rule's block. Return the
-        // qualified rule.
-        return QualifiedRule(
-            std::move(prelude),
-            consumeSimpleBlock(tokenizer, std::move(token), ParseMode::Keep, parsingContext));
-      } else {
-        // anything else: Reconsume the current input token. Consume a component value. Append the
-        // returned value to the qualified rule's prelude.
-        auto component =
-            consumeComponentValue(tokenizer, std::move(token), ParseMode::Keep, parsingContext);
-        if (!parsingContext.resourceLimitExceeded()) {
-          prelude.emplace_back(std::move(component));
-        }
-      }
-
-      token = tokenizer.next();
+private:
+  Token nextAfterWhitespace() {
+    Token token = tokenizer_.next();
+    while (token.is<Token::Whitespace>()) {
+      token = tokenizer_.next();
     }
+    return token;
   }
 
-private:
+  static bool isBetweenRules(const Token& token, ListOfRulesFlags flags) {
+    return token.is<Token::Whitespace>() || details::isEndOfInput(token) ||
+           (flags == ListOfRulesFlags::TopLevel &&
+            (token.is<Token::CDO>() || token.is<Token::CDC>()));
+  }
+
+  /// Consume the at-rule or qualified rule that starts with \p firstToken. Returns an \ref
+  /// InvalidRule if there is no valid rule, or if the rule is over a limit.
+  static Rule consumeRule(details::Tokenizer& tokenizer, Token&& firstToken,
+                          details::ComponentValueParsingBudget& budget) {
+    if (!firstToken.is<Token::AtKeyword>()) {
+      auto maybeQualifiedRule = consumeQualifiedRule(tokenizer, std::move(firstToken), budget);
+      return maybeQualifiedRule ? Rule(std::move(*maybeQualifiedRule)) : Rule(InvalidRule());
+    }
+
+    const FileOffset ruleStart = firstToken.offset();
+    auto parsingContext = details::ComponentValueParsingContext::ForRule(budget, ruleStart);
+    AtRule atRule = consumeAtRule(tokenizer, std::move(firstToken.get<Token::AtKeyword>()),
+                                  ParseMode::Keep, parsingContext);
+    atRule.sourceOffset = ruleStart;
+    if (parsingContext.resourceLimitExceeded() || atRule.name.equalsLowercase("charset")) {
+      return Rule(InvalidRule());
+    }
+    return Rule(std::move(atRule));
+  }
+
+  /// Consume a qualified rule, per https://www.w3.org/TR/css-syntax-3/#consume-qualified-rule
+  static std::optional<QualifiedRule> consumeQualifiedRule(
+      details::Tokenizer& tokenizer, Token&& firstToken,
+      details::ComponentValueParsingBudget& budget) {
+    std::vector<ComponentValue> prelude;
+    auto parsingContext =
+        details::ComponentValueParsingContext::ForRule(budget, firstToken.offset());
+    Token token = std::move(firstToken);
+
+    while (!details::isEndOfInput(token) && !parsingContext.listBudgetExhausted()) {
+      if (token.is<Token::CurlyBracket>()) {
+        SimpleBlock block =
+            consumeSimpleBlock(tokenizer, std::move(token), ParseMode::Keep, parsingContext);
+        if (parsingContext.resourceLimitExceeded()) {
+          return std::nullopt;
+        }
+        return QualifiedRule(std::move(prelude), std::move(block));
+      }
+
+      auto component =
+          consumeComponentValue(tokenizer, std::move(token), ParseMode::Keep, parsingContext);
+      if (!parsingContext.resourceLimitExceeded()) {
+        prelude.emplace_back(std::move(component));
+      }
+      token = tokenizer.next();
+    }
+    return std::nullopt;
+  }
+
   details::Tokenizer tokenizer_;
   RuleParser::SecurityStats* securityStats_ = nullptr;
 };
@@ -213,19 +164,27 @@ std::vector<Rule> RebaseAtRuleSourceOffsets(std::vector<Rule> rules, std::size_t
   return rules;
 }
 
+std::vector<Rule> ParseRulesAfterCharset(std::string_view str, ListOfRulesFlags flags,
+                                         RuleParser::SecurityStats* securityStats) {
+  const std::string_view body = RuleParserImpl::maybeRemoveCharset(str);
+  const std::size_t prefixBytes = str.size() - body.size();
+  RuleParserImpl parser(body, securityStats);
+  auto rules = RebaseAtRuleSourceOffsets(parser.parseListOfRules(flags), prefixBytes);
+  if (securityStats != nullptr && securityStats->firstDroppedRule) {
+    securityStats->firstDroppedRule =
+        securityStats->firstDroppedRule->addParentOffset(FileOffset::Offset(prefixBytes));
+  }
+  return rules;
+}
+
 }  // namespace
 
 std::vector<Rule> RuleParser::ParseStylesheet(std::string_view str, SecurityStats* securityStats) {
-  const std::string_view body = RuleParserImpl::maybeRemoveCharset(str);
-  RuleParserImpl parser(body, securityStats);
-  return RebaseAtRuleSourceOffsets(parser.parseStylesheet(), str.size() - body.size());
+  return ParseRulesAfterCharset(str, ListOfRulesFlags::TopLevel, securityStats);
 }
 
 std::vector<Rule> RuleParser::ParseListOfRules(std::string_view str, SecurityStats* securityStats) {
-  const std::string_view body = RuleParserImpl::maybeRemoveCharset(str);
-  RuleParserImpl parser(body, securityStats);
-  return RebaseAtRuleSourceOffsets(parser.parseListOfRules(ListOfRulesFlags::None),
-                                   str.size() - body.size());
+  return ParseRulesAfterCharset(str, ListOfRulesFlags::None, securityStats);
 }
 
 std::optional<Rule> RuleParser::ParseRule(std::string_view str) {
