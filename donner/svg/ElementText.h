@@ -3,19 +3,11 @@
 
 #include <cstddef>
 #include <optional>
-#include <string>
 
 #include "donner/base/EcsRegistry.h"
 #include "donner/base/RcString.h"
 
 namespace donner::svg::details {
-
-/**
- * Get the text of an element and its descendants in document order.
- *
- * @param element Element to read.
- */
-std::string ReadTextContent(EntityHandle element);
 
 /**
  * Check whether \p element can store \p bytes of text as its only content.

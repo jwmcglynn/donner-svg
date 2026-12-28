@@ -5,8 +5,8 @@ structure	el:defs	conformant	-	-	yes
 structure	el:symbol	partial	low	S	yes
 structure	el:use	partial	low	S	yes
 structure	el:switch	partial	low	S	yes
-structure	el:desc	partial	low	M	yes
-structure	el:title	partial	low	M	yes
+structure	el:desc	conformant	-	-	yes
+structure	el:title	partial	low	S	yes
 structure	el:metadata	conformant	-	-	yes
 structure	el:style	partial	medium	M	yes
 structure	el:script	not-applicable	-	-	yes
@@ -165,7 +165,7 @@ structure	feat:svg2/foreign-namespace-elements	conformant	-	-	yes
 structure	feat:svg2/foreign-namespace-attributes	conformant	-	-	yes
 structure	feat:svg2/unknown-svg-namespace-elements	spec-ambiguity	low	-	yes
 structure	feat:svg2/html-metadata-elements	not-applicable	-	-	yes
-structure	feat:svg2/aria-and-role-attributes	not-applicable	-	-	no
+structure	feat:svg2/aria-and-role-attributes	conformant	-	-	yes
 structure	feat:svg2/never-rendered-element-types	conformant	-	-	yes
 structure	feat:svg2/non-rendered-five-situations	conformant	-	-	yes
 structure	feat:svg2/display-none-keeps-references	conformant	-	-	yes
@@ -198,8 +198,8 @@ structure	feat:svg2/fragment-media-temporal	missing	low	S	no
 structure	feat:svg2/view-element-not-rendered	conformant	-	-	yes
 structure	feat:svg2/title-desc-not-rendered	conformant	-	-	yes
 structure	feat:svg2/title-desc-text-content	conformant	-	-	yes
-structure	feat:svg2/title-desc-language-selection	missing	low	S	no
-structure	feat:svg2/title-desc-accessible-name	not-applicable	-	-	no
+structure	feat:svg2/title-desc-language-selection	conformant	-	-	yes
+structure	feat:svg2/title-desc-accessible-name	conformant	-	-	yes
 structure	feat:svg2/metadata-not-rendered	conformant	-	-	yes
 structure	feat:svg2/style-content-applied	conformant	-	-	yes
 structure	feat:svg2/style-never-rendered	conformant	-	-	yes
@@ -1453,55 +1453,55 @@ animation	feat:svg-animations/svg-playbackorder-timelinebegin	missing	low	S	no
 animation	feat:svg-animations/inheritance-of-animated-values	conformant	-	-	yes
 animation	feat:svg-animations/dom-idl	not-applicable	-	-	no
 animation	feat:svg2-animate/appendix-d	not-applicable	-	-	no
-interactivity_accessibility	attr:role@a, circle, ellipse, foreignObject, g, image, line, path, polygon, polyline, rect, svg, switch, symbol, text, textPath, tspan, use, view	partial	low	L	no
-interactivity_accessibility	attr:aria-activedescendant@a, circle, ellipse, foreignObject, g, image, line, path, polygon, polyline, rect, svg, switch, symbol, text, textPath, tspan, use, view	partial	low	L	no
-interactivity_accessibility	attr:aria-atomic@a, circle, ellipse, foreignObject, g, image, line, path, polygon, polyline, rect, svg, switch, symbol, text, textPath, tspan, use, view	partial	low	L	no
-interactivity_accessibility	attr:aria-autocomplete@a, circle, ellipse, foreignObject, g, image, line, path, polygon, polyline, rect, svg, switch, symbol, text, textPath, tspan, use, view	partial	low	L	no
-interactivity_accessibility	attr:aria-busy@a, circle, ellipse, foreignObject, g, image, line, path, polygon, polyline, rect, svg, switch, symbol, text, textPath, tspan, use, view	partial	low	L	no
-interactivity_accessibility	attr:aria-checked@a, circle, ellipse, foreignObject, g, image, line, path, polygon, polyline, rect, svg, switch, symbol, text, textPath, tspan, use, view	partial	low	L	no
-interactivity_accessibility	attr:aria-colcount@a, circle, ellipse, foreignObject, g, image, line, path, polygon, polyline, rect, svg, switch, symbol, text, textPath, tspan, use, view	partial	low	L	no
-interactivity_accessibility	attr:aria-colindex@a, circle, ellipse, foreignObject, g, image, line, path, polygon, polyline, rect, svg, switch, symbol, text, textPath, tspan, use, view	partial	low	L	no
-interactivity_accessibility	attr:aria-colspan@a, circle, ellipse, foreignObject, g, image, line, path, polygon, polyline, rect, svg, switch, symbol, text, textPath, tspan, use, view	partial	low	L	no
-interactivity_accessibility	attr:aria-controls@a, circle, ellipse, foreignObject, g, image, line, path, polygon, polyline, rect, svg, switch, symbol, text, textPath, tspan, use, view	partial	low	L	no
-interactivity_accessibility	attr:aria-current@a, circle, ellipse, foreignObject, g, image, line, path, polygon, polyline, rect, svg, switch, symbol, text, textPath, tspan, use, view	partial	low	L	no
-interactivity_accessibility	attr:aria-describedby@a, circle, ellipse, foreignObject, g, image, line, path, polygon, polyline, rect, svg, switch, symbol, text, textPath, tspan, use, view	partial	low	L	no
-interactivity_accessibility	attr:aria-details@a, circle, ellipse, foreignObject, g, image, line, path, polygon, polyline, rect, svg, switch, symbol, text, textPath, tspan, use, view	partial	low	L	no
-interactivity_accessibility	attr:aria-disabled@a, circle, ellipse, foreignObject, g, image, line, path, polygon, polyline, rect, svg, switch, symbol, text, textPath, tspan, use, view	partial	low	L	no
-interactivity_accessibility	attr:aria-dropeffect@a, circle, ellipse, foreignObject, g, image, line, path, polygon, polyline, rect, svg, switch, symbol, text, textPath, tspan, use, view	partial	low	L	no
-interactivity_accessibility	attr:aria-errormessage@a, circle, ellipse, foreignObject, g, image, line, path, polygon, polyline, rect, svg, switch, symbol, text, textPath, tspan, use, view	partial	low	L	no
-interactivity_accessibility	attr:aria-expanded@a, circle, ellipse, foreignObject, g, image, line, path, polygon, polyline, rect, svg, switch, symbol, text, textPath, tspan, use, view	partial	low	L	no
-interactivity_accessibility	attr:aria-flowto@a, circle, ellipse, foreignObject, g, image, line, path, polygon, polyline, rect, svg, switch, symbol, text, textPath, tspan, use, view	partial	low	L	no
-interactivity_accessibility	attr:aria-grabbed@a, circle, ellipse, foreignObject, g, image, line, path, polygon, polyline, rect, svg, switch, symbol, text, textPath, tspan, use, view	partial	low	L	no
-interactivity_accessibility	attr:aria-haspopup@a, circle, ellipse, foreignObject, g, image, line, path, polygon, polyline, rect, svg, switch, symbol, text, textPath, tspan, use, view	partial	low	L	no
-interactivity_accessibility	attr:aria-hidden@a, circle, ellipse, foreignObject, g, image, line, path, polygon, polyline, rect, svg, switch, symbol, text, textPath, tspan, use, view	partial	low	L	no
-interactivity_accessibility	attr:aria-invalid@a, circle, ellipse, foreignObject, g, image, line, path, polygon, polyline, rect, svg, switch, symbol, text, textPath, tspan, use, view	partial	low	L	no
-interactivity_accessibility	attr:aria-keyshortcuts@a, circle, ellipse, foreignObject, g, image, line, path, polygon, polyline, rect, svg, switch, symbol, text, textPath, tspan, use, view	partial	low	L	no
-interactivity_accessibility	attr:aria-label@a, circle, ellipse, foreignObject, g, image, line, path, polygon, polyline, rect, svg, switch, symbol, text, textPath, tspan, use, view	partial	low	L	no
-interactivity_accessibility	attr:aria-labelledby@a, circle, ellipse, foreignObject, g, image, line, path, polygon, polyline, rect, svg, switch, symbol, text, textPath, tspan, use, view	partial	low	L	no
-interactivity_accessibility	attr:aria-level@a, circle, ellipse, foreignObject, g, image, line, path, polygon, polyline, rect, svg, switch, symbol, text, textPath, tspan, use, view	partial	low	L	no
-interactivity_accessibility	attr:aria-live@a, circle, ellipse, foreignObject, g, image, line, path, polygon, polyline, rect, svg, switch, symbol, text, textPath, tspan, use, view	partial	low	L	no
-interactivity_accessibility	attr:aria-modal@a, circle, ellipse, foreignObject, g, image, line, path, polygon, polyline, rect, svg, switch, symbol, text, textPath, tspan, use, view	partial	low	L	no
-interactivity_accessibility	attr:aria-multiline@a, circle, ellipse, foreignObject, g, image, line, path, polygon, polyline, rect, svg, switch, symbol, text, textPath, tspan, use, view	partial	low	L	no
-interactivity_accessibility	attr:aria-multiselectable@a, circle, ellipse, foreignObject, g, image, line, path, polygon, polyline, rect, svg, switch, symbol, text, textPath, tspan, use, view	partial	low	L	no
-interactivity_accessibility	attr:aria-orientation@a, circle, ellipse, foreignObject, g, image, line, path, polygon, polyline, rect, svg, switch, symbol, text, textPath, tspan, use, view	partial	low	L	no
-interactivity_accessibility	attr:aria-owns@a, circle, ellipse, foreignObject, g, image, line, path, polygon, polyline, rect, svg, switch, symbol, text, textPath, tspan, use, view	partial	low	L	no
-interactivity_accessibility	attr:aria-placeholder@a, circle, ellipse, foreignObject, g, image, line, path, polygon, polyline, rect, svg, switch, symbol, text, textPath, tspan, use, view	partial	low	L	no
-interactivity_accessibility	attr:aria-posinset@a, circle, ellipse, foreignObject, g, image, line, path, polygon, polyline, rect, svg, switch, symbol, text, textPath, tspan, use, view	partial	low	L	no
-interactivity_accessibility	attr:aria-pressed@a, circle, ellipse, foreignObject, g, image, line, path, polygon, polyline, rect, svg, switch, symbol, text, textPath, tspan, use, view	partial	low	L	no
-interactivity_accessibility	attr:aria-readonly@a, circle, ellipse, foreignObject, g, image, line, path, polygon, polyline, rect, svg, switch, symbol, text, textPath, tspan, use, view	partial	low	L	no
-interactivity_accessibility	attr:aria-relevant@a, circle, ellipse, foreignObject, g, image, line, path, polygon, polyline, rect, svg, switch, symbol, text, textPath, tspan, use, view	partial	low	L	no
-interactivity_accessibility	attr:aria-required@a, circle, ellipse, foreignObject, g, image, line, path, polygon, polyline, rect, svg, switch, symbol, text, textPath, tspan, use, view	partial	low	L	no
-interactivity_accessibility	attr:aria-roledescription@a, circle, ellipse, foreignObject, g, image, line, path, polygon, polyline, rect, svg, switch, symbol, text, textPath, tspan, use, view	partial	low	L	no
-interactivity_accessibility	attr:aria-rowcount@a, circle, ellipse, foreignObject, g, image, line, path, polygon, polyline, rect, svg, switch, symbol, text, textPath, tspan, use, view	partial	low	L	no
-interactivity_accessibility	attr:aria-rowindex@a, circle, ellipse, foreignObject, g, image, line, path, polygon, polyline, rect, svg, switch, symbol, text, textPath, tspan, use, view	partial	low	L	no
-interactivity_accessibility	attr:aria-rowspan@a, circle, ellipse, foreignObject, g, image, line, path, polygon, polyline, rect, svg, switch, symbol, text, textPath, tspan, use, view	partial	low	L	no
-interactivity_accessibility	attr:aria-selected@a, circle, ellipse, foreignObject, g, image, line, path, polygon, polyline, rect, svg, switch, symbol, text, textPath, tspan, use, view	partial	low	L	no
-interactivity_accessibility	attr:aria-setsize@a, circle, ellipse, foreignObject, g, image, line, path, polygon, polyline, rect, svg, switch, symbol, text, textPath, tspan, use, view	partial	low	L	no
-interactivity_accessibility	attr:aria-sort@a, circle, ellipse, foreignObject, g, image, line, path, polygon, polyline, rect, svg, switch, symbol, text, textPath, tspan, use, view	partial	low	L	no
-interactivity_accessibility	attr:aria-valuemax@a, circle, ellipse, foreignObject, g, image, line, path, polygon, polyline, rect, svg, switch, symbol, text, textPath, tspan, use, view	partial	low	L	no
-interactivity_accessibility	attr:aria-valuemin@a, circle, ellipse, foreignObject, g, image, line, path, polygon, polyline, rect, svg, switch, symbol, text, textPath, tspan, use, view	partial	low	L	no
-interactivity_accessibility	attr:aria-valuenow@a, circle, ellipse, foreignObject, g, image, line, path, polygon, polyline, rect, svg, switch, symbol, text, textPath, tspan, use, view	partial	low	L	no
-interactivity_accessibility	attr:aria-valuetext@a, circle, ellipse, foreignObject, g, image, line, path, polygon, polyline, rect, svg, switch, symbol, text, textPath, tspan, use, view	partial	low	L	no
+interactivity_accessibility	attr:role@a, circle, ellipse, foreignObject, g, image, line, path, polygon, polyline, rect, svg, switch, symbol, text, textPath, tspan, use, view	conformant	-	-	yes
+interactivity_accessibility	attr:aria-activedescendant@a, circle, ellipse, foreignObject, g, image, line, path, polygon, polyline, rect, svg, switch, symbol, text, textPath, tspan, use, view	partial	low	S	yes
+interactivity_accessibility	attr:aria-atomic@a, circle, ellipse, foreignObject, g, image, line, path, polygon, polyline, rect, svg, switch, symbol, text, textPath, tspan, use, view	partial	low	S	yes
+interactivity_accessibility	attr:aria-autocomplete@a, circle, ellipse, foreignObject, g, image, line, path, polygon, polyline, rect, svg, switch, symbol, text, textPath, tspan, use, view	partial	low	S	yes
+interactivity_accessibility	attr:aria-busy@a, circle, ellipse, foreignObject, g, image, line, path, polygon, polyline, rect, svg, switch, symbol, text, textPath, tspan, use, view	partial	low	S	yes
+interactivity_accessibility	attr:aria-checked@a, circle, ellipse, foreignObject, g, image, line, path, polygon, polyline, rect, svg, switch, symbol, text, textPath, tspan, use, view	partial	low	S	yes
+interactivity_accessibility	attr:aria-colcount@a, circle, ellipse, foreignObject, g, image, line, path, polygon, polyline, rect, svg, switch, symbol, text, textPath, tspan, use, view	partial	low	S	yes
+interactivity_accessibility	attr:aria-colindex@a, circle, ellipse, foreignObject, g, image, line, path, polygon, polyline, rect, svg, switch, symbol, text, textPath, tspan, use, view	partial	low	S	yes
+interactivity_accessibility	attr:aria-colspan@a, circle, ellipse, foreignObject, g, image, line, path, polygon, polyline, rect, svg, switch, symbol, text, textPath, tspan, use, view	partial	low	S	yes
+interactivity_accessibility	attr:aria-controls@a, circle, ellipse, foreignObject, g, image, line, path, polygon, polyline, rect, svg, switch, symbol, text, textPath, tspan, use, view	partial	low	S	yes
+interactivity_accessibility	attr:aria-current@a, circle, ellipse, foreignObject, g, image, line, path, polygon, polyline, rect, svg, switch, symbol, text, textPath, tspan, use, view	partial	low	S	yes
+interactivity_accessibility	attr:aria-describedby@a, circle, ellipse, foreignObject, g, image, line, path, polygon, polyline, rect, svg, switch, symbol, text, textPath, tspan, use, view	partial	low	S	yes
+interactivity_accessibility	attr:aria-details@a, circle, ellipse, foreignObject, g, image, line, path, polygon, polyline, rect, svg, switch, symbol, text, textPath, tspan, use, view	partial	low	S	yes
+interactivity_accessibility	attr:aria-disabled@a, circle, ellipse, foreignObject, g, image, line, path, polygon, polyline, rect, svg, switch, symbol, text, textPath, tspan, use, view	partial	low	S	yes
+interactivity_accessibility	attr:aria-dropeffect@a, circle, ellipse, foreignObject, g, image, line, path, polygon, polyline, rect, svg, switch, symbol, text, textPath, tspan, use, view	partial	low	S	yes
+interactivity_accessibility	attr:aria-errormessage@a, circle, ellipse, foreignObject, g, image, line, path, polygon, polyline, rect, svg, switch, symbol, text, textPath, tspan, use, view	partial	low	S	yes
+interactivity_accessibility	attr:aria-expanded@a, circle, ellipse, foreignObject, g, image, line, path, polygon, polyline, rect, svg, switch, symbol, text, textPath, tspan, use, view	partial	low	S	yes
+interactivity_accessibility	attr:aria-flowto@a, circle, ellipse, foreignObject, g, image, line, path, polygon, polyline, rect, svg, switch, symbol, text, textPath, tspan, use, view	partial	low	S	yes
+interactivity_accessibility	attr:aria-grabbed@a, circle, ellipse, foreignObject, g, image, line, path, polygon, polyline, rect, svg, switch, symbol, text, textPath, tspan, use, view	partial	low	S	yes
+interactivity_accessibility	attr:aria-haspopup@a, circle, ellipse, foreignObject, g, image, line, path, polygon, polyline, rect, svg, switch, symbol, text, textPath, tspan, use, view	partial	low	S	yes
+interactivity_accessibility	attr:aria-hidden@a, circle, ellipse, foreignObject, g, image, line, path, polygon, polyline, rect, svg, switch, symbol, text, textPath, tspan, use, view	partial	low	S	yes
+interactivity_accessibility	attr:aria-invalid@a, circle, ellipse, foreignObject, g, image, line, path, polygon, polyline, rect, svg, switch, symbol, text, textPath, tspan, use, view	partial	low	S	yes
+interactivity_accessibility	attr:aria-keyshortcuts@a, circle, ellipse, foreignObject, g, image, line, path, polygon, polyline, rect, svg, switch, symbol, text, textPath, tspan, use, view	partial	low	S	yes
+interactivity_accessibility	attr:aria-label@a, circle, ellipse, foreignObject, g, image, line, path, polygon, polyline, rect, svg, switch, symbol, text, textPath, tspan, use, view	partial	low	S	yes
+interactivity_accessibility	attr:aria-labelledby@a, circle, ellipse, foreignObject, g, image, line, path, polygon, polyline, rect, svg, switch, symbol, text, textPath, tspan, use, view	partial	low	S	yes
+interactivity_accessibility	attr:aria-level@a, circle, ellipse, foreignObject, g, image, line, path, polygon, polyline, rect, svg, switch, symbol, text, textPath, tspan, use, view	partial	low	S	yes
+interactivity_accessibility	attr:aria-live@a, circle, ellipse, foreignObject, g, image, line, path, polygon, polyline, rect, svg, switch, symbol, text, textPath, tspan, use, view	partial	low	S	yes
+interactivity_accessibility	attr:aria-modal@a, circle, ellipse, foreignObject, g, image, line, path, polygon, polyline, rect, svg, switch, symbol, text, textPath, tspan, use, view	partial	low	S	yes
+interactivity_accessibility	attr:aria-multiline@a, circle, ellipse, foreignObject, g, image, line, path, polygon, polyline, rect, svg, switch, symbol, text, textPath, tspan, use, view	partial	low	S	yes
+interactivity_accessibility	attr:aria-multiselectable@a, circle, ellipse, foreignObject, g, image, line, path, polygon, polyline, rect, svg, switch, symbol, text, textPath, tspan, use, view	partial	low	S	yes
+interactivity_accessibility	attr:aria-orientation@a, circle, ellipse, foreignObject, g, image, line, path, polygon, polyline, rect, svg, switch, symbol, text, textPath, tspan, use, view	partial	low	S	yes
+interactivity_accessibility	attr:aria-owns@a, circle, ellipse, foreignObject, g, image, line, path, polygon, polyline, rect, svg, switch, symbol, text, textPath, tspan, use, view	partial	low	S	yes
+interactivity_accessibility	attr:aria-placeholder@a, circle, ellipse, foreignObject, g, image, line, path, polygon, polyline, rect, svg, switch, symbol, text, textPath, tspan, use, view	partial	low	S	yes
+interactivity_accessibility	attr:aria-posinset@a, circle, ellipse, foreignObject, g, image, line, path, polygon, polyline, rect, svg, switch, symbol, text, textPath, tspan, use, view	partial	low	S	yes
+interactivity_accessibility	attr:aria-pressed@a, circle, ellipse, foreignObject, g, image, line, path, polygon, polyline, rect, svg, switch, symbol, text, textPath, tspan, use, view	partial	low	S	yes
+interactivity_accessibility	attr:aria-readonly@a, circle, ellipse, foreignObject, g, image, line, path, polygon, polyline, rect, svg, switch, symbol, text, textPath, tspan, use, view	partial	low	S	yes
+interactivity_accessibility	attr:aria-relevant@a, circle, ellipse, foreignObject, g, image, line, path, polygon, polyline, rect, svg, switch, symbol, text, textPath, tspan, use, view	partial	low	S	yes
+interactivity_accessibility	attr:aria-required@a, circle, ellipse, foreignObject, g, image, line, path, polygon, polyline, rect, svg, switch, symbol, text, textPath, tspan, use, view	partial	low	S	yes
+interactivity_accessibility	attr:aria-roledescription@a, circle, ellipse, foreignObject, g, image, line, path, polygon, polyline, rect, svg, switch, symbol, text, textPath, tspan, use, view	partial	low	S	yes
+interactivity_accessibility	attr:aria-rowcount@a, circle, ellipse, foreignObject, g, image, line, path, polygon, polyline, rect, svg, switch, symbol, text, textPath, tspan, use, view	partial	low	S	yes
+interactivity_accessibility	attr:aria-rowindex@a, circle, ellipse, foreignObject, g, image, line, path, polygon, polyline, rect, svg, switch, symbol, text, textPath, tspan, use, view	partial	low	S	yes
+interactivity_accessibility	attr:aria-rowspan@a, circle, ellipse, foreignObject, g, image, line, path, polygon, polyline, rect, svg, switch, symbol, text, textPath, tspan, use, view	partial	low	S	yes
+interactivity_accessibility	attr:aria-selected@a, circle, ellipse, foreignObject, g, image, line, path, polygon, polyline, rect, svg, switch, symbol, text, textPath, tspan, use, view	partial	low	S	yes
+interactivity_accessibility	attr:aria-setsize@a, circle, ellipse, foreignObject, g, image, line, path, polygon, polyline, rect, svg, switch, symbol, text, textPath, tspan, use, view	partial	low	S	yes
+interactivity_accessibility	attr:aria-sort@a, circle, ellipse, foreignObject, g, image, line, path, polygon, polyline, rect, svg, switch, symbol, text, textPath, tspan, use, view	partial	low	S	yes
+interactivity_accessibility	attr:aria-valuemax@a, circle, ellipse, foreignObject, g, image, line, path, polygon, polyline, rect, svg, switch, symbol, text, textPath, tspan, use, view	partial	low	S	yes
+interactivity_accessibility	attr:aria-valuemin@a, circle, ellipse, foreignObject, g, image, line, path, polygon, polyline, rect, svg, switch, symbol, text, textPath, tspan, use, view	partial	low	S	yes
+interactivity_accessibility	attr:aria-valuenow@a, circle, ellipse, foreignObject, g, image, line, path, polygon, polyline, rect, svg, switch, symbol, text, textPath, tspan, use, view	partial	low	S	yes
+interactivity_accessibility	attr:aria-valuetext@a, circle, ellipse, foreignObject, g, image, line, path, polygon, polyline, rect, svg, switch, symbol, text, textPath, tspan, use, view	partial	low	S	yes
 interactivity_accessibility	attr:oncancel@a, animate, animateMotion, animateTransform, circle, defs, desc, ellipse, foreignObject, g, image, line, linearGradient, marker, metadata, mpath, path, pattern, polygon, polyline, radialGradient, rect, script, set, stop, style, svg, switch, symbol, text, textPath, title, tspan, use, view	not-applicable	low	-	no
 interactivity_accessibility	attr:oncanplay@a, animate, animateMotion, animateTransform, circle, defs, desc, ellipse, foreignObject, g, image, line, linearGradient, marker, metadata, mpath, path, pattern, polygon, polyline, radialGradient, rect, script, set, stop, style, svg, switch, symbol, text, textPath, title, tspan, use, view	not-applicable	low	-	no
 interactivity_accessibility	attr:oncanplaythrough@a, animate, animateMotion, animateTransform, circle, defs, desc, ellipse, foreignObject, g, image, line, linearGradient, marker, metadata, mpath, path, pattern, polygon, polyline, radialGradient, rect, script, set, stop, style, svg, switch, symbol, text, textPath, title, tspan, use, view	not-applicable	low	-	no
@@ -1645,7 +1645,7 @@ interactivity_accessibility	feat:svg2/interact-a-link-in-text	divergent	low	M	no
 interactivity_accessibility	feat:svg2/interact-focus-model	missing	low	M	no
 interactivity_accessibility	feat:svg2/interact-focus-focusable-set	missing	low	M	no
 interactivity_accessibility	feat:svg2/interact-focus-sequential-order	missing	low	M	no
-interactivity_accessibility	feat:svg2/interact-focus-tabindex-parsing	missing	low	S	no
+interactivity_accessibility	feat:svg2/interact-focus-tabindex-parsing	partial	low	S	yes
 interactivity_accessibility	feat:svg2/interact-focus-autofocus	missing	low	S	no
 interactivity_accessibility	feat:svg2/interact-focus-non-rendered	missing	low	S	no
 interactivity_accessibility	feat:svg2/interact-focus-legacy-focusable-attribute	missing	low	S	no
@@ -1673,18 +1673,18 @@ interactivity_accessibility	feat:css-ui-4/cursor-ua-link-rule	divergent	low	S	no
 interactivity_accessibility	feat:css-ui-4/cursor-image-loading	missing	low	M	no
 interactivity_accessibility	feat:css-ui-4/cursor-auto-context	not-applicable	-	-	no
 interactivity_accessibility	feat:svg2/interact-text-selection	partial	low	L	yes
-interactivity_accessibility	feat:svg2/access-title-accessible-name	partial	low	L	yes
-interactivity_accessibility	feat:svg2/access-desc-accessible-description	partial	low	L	yes
-interactivity_accessibility	feat:svg2/access-title-desc-language-selection	missing	low	S	no
+interactivity_accessibility	feat:svg2/access-title-accessible-name	conformant	-	-	yes
+interactivity_accessibility	feat:svg2/access-desc-accessible-description	conformant	-	-	yes
+interactivity_accessibility	feat:svg2/access-title-desc-language-selection	conformant	-	-	yes
 interactivity_accessibility	feat:svg2/access-title-desc-not-rendered	conformant	-	-	yes
 interactivity_accessibility	feat:svg2/access-root-title-available	partial	low	S	yes
-interactivity_accessibility	feat:svg2/access-role-token-resolution	missing	low	M	no
-interactivity_accessibility	feat:svg2/access-role-ignored-on-non-rendered	missing	low	S	no
-interactivity_accessibility	feat:svg2/access-implicit-role-defaults	missing	low	L	no
-interactivity_accessibility	feat:svg-aam-1.0/inclusion-and-exclusion	missing	low	L	no
-interactivity_accessibility	feat:svg-aam-1.0/name-and-description	missing	low	M	no
-interactivity_accessibility	feat:svg-aam-1.0/role-mapping	missing	low	XL	no
-interactivity_accessibility	feat:svg2/access-aria-attribute-processing	missing	low	L	yes
+interactivity_accessibility	feat:svg2/access-role-token-resolution	conformant	-	-	yes
+interactivity_accessibility	feat:svg2/access-role-ignored-on-non-rendered	conformant	-	-	yes
+interactivity_accessibility	feat:svg2/access-implicit-role-defaults	conformant	-	-	yes
+interactivity_accessibility	feat:svg-aam-1.0/inclusion-and-exclusion	conformant	-	-	yes
+interactivity_accessibility	feat:svg-aam-1.0/name-and-description	partial	low	S	yes
+interactivity_accessibility	feat:svg-aam-1.0/role-mapping	partial	low	XL	yes
+interactivity_accessibility	feat:svg2/access-aria-attribute-processing	partial	low	S	yes
 interactivity_accessibility	feat:svg2/access-appendix-c	not-applicable	-	-	no
 painting_properties	prop:color-interpolation	partial	low	M	yes
 painting_properties	prop:fill	conformant	-	-	yes
