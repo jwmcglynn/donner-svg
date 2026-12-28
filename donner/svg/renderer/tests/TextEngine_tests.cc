@@ -9129,6 +9129,35 @@ std::map<char, Vector2d> ScriptedLetterPositions(const std::string& svg, TextLay
 
 }  // namespace
 
+// `font-size-adjust` changes the size of the root's own box too, on every line, and a rule for the
+// first line that sets only a color changes nothing.
+TEST(TextEngineTest, LineRelativeAlignmentUsesTheAdjustedSizeOfTheRootBox) {
+  const auto topShifts = [](std::string_view firstLineRule) {
+    const auto positions = [&](std::string_view alignment) {
+      const std::string svg = std::string(R"(
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 200"><style>
+          text { white-space: pre; font-size: 20px; font-size-adjust: 1; }
+          text::first-line { )") +
+                              std::string(firstLineRule) +
+                              R"( }
+          tspan { font-size: 10px; font-size-adjust: none; vertical-align: )" +
+                              std::string(alignment) + R"(; }
+        </style><text id="t" y="100"><tspan>A&#10;B</tspan></text></svg>)";
+      TextLayoutParams params = MakeTextParams(20.0);
+      params.fontSizeAdjust = 1.0;
+      return ScriptedLetterPositions(svg, params);
+    };
+    const auto aligned = positions("top");
+    const auto baseline = positions("baseline");
+    return std::vector<double>{baseline.at('A').y - aligned.at('A').y,
+                               baseline.at('B').y - aligned.at('B').y};
+  };
+
+  // The scripted face has an x-height of half an em, so the root's box is 40px and not 20px.
+  EXPECT_THAT(topShifts(""), ElementsAre(DoubleNear(30.0, 1e-4), DoubleNear(30.0, 1e-4)));
+  EXPECT_THAT(topShifts("fill: red;"), ElementsAre(DoubleNear(30.0, 1e-4), DoubleNear(30.0, 1e-4)));
+}
+
 // A `::first-letter` that declares its own alignment is a box of its own inside the tspan.
 TEST(TextEngineTest, FirstLetterAlignsApartFromItsElement) {
   const auto layoutY = [](std::string_view firstLetterRule) {
