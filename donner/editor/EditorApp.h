@@ -753,6 +753,15 @@ public:
   /// changed since \ref beginUndoGesture. No-op when no gesture is open.
   void endUndoGesture();
 
+  /**
+   * Cancel the open undo gesture: drop its queued edits, and queue the restore of the document
+   * source and selection from \ref beginUndoGesture if any of its edits were applied. The restore
+   * takes effect on the next `flushFrame()`. The undo and redo history is unchanged, and so is
+   * \ref isDirty, which the gesture's edits may have set. Everything still queued is dropped, so
+   * the gesture must have begun with no edits waiting to be applied. No-op when no gesture is open.
+   */
+  void cancelUndoGesture();
+
   /// Record the open undo gesture's single entry now, or the entry of one that ended and waits
   /// for the next flush, applying queued edits first and waiting for the document if the renderer
   /// holds it. A drawing tool calls this before its press, so a gesture whose end is still
@@ -1002,6 +1011,8 @@ private:
   std::optional<PendingDocumentSourceUndo> undoGesture_;
   /// Identity of the last gesture opened; see \ref undoGestureId.
   std::uint64_t undoGestureId_ = 0;
+  /// Document frame version when the open gesture began; a later version means edits were applied.
+  std::uint64_t undoGestureFrameVersion_ = 0;
   std::optional<std::vector<svg::SVGElement>> pendingSelectionAfterFlush_;
   std::optional<std::vector<std::pair<svg::SVGElement, svg::SVGElement>>>
       pendingReplacementSelectionAfterFlush_;

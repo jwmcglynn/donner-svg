@@ -46,7 +46,7 @@ public:
    *
    * It contains:
    * - Optionally a sign, '-' or '+'
-   * - Zero or more decimal digits followed by a dot '.', followed by zero or more decimal digits
+   * - Zero or more decimal digits followed by a dot '.', followed by one or more decimal digits
    * - Optionally, an exponent composed of 'e' or 'E' followed by an integer.
    *
    * @param str String to parse, not all characters may be consumed.

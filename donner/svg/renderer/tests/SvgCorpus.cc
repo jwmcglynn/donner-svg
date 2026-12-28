@@ -46,12 +46,13 @@ std::vector<CorpusDocument> CorpusDocuments() {
   return documents;
 }
 
-std::optional<SVGDocument> ParseCorpusDocument(const CorpusDocument& document) {
+std::optional<SVGDocument> ParseCorpusDocument(const CorpusDocument& document,
+                                               SVGDocument::Settings settings) {
   std::ifstream file(document.path, std::ios::binary);
   std::ostringstream source;
   source << file.rdbuf();
   ParseWarningSink warnings = ParseWarningSink::Disabled();
-  auto parsed = parser::SVGParser::ParseSVG(source.str(), warnings);
+  auto parsed = parser::SVGParser::ParseSVG(source.str(), warnings, {}, std::move(settings));
   if (parsed.hasError()) {
     return std::nullopt;
   }

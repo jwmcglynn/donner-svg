@@ -31,8 +31,8 @@ std::optional<Lengthd::Unit> parseUnit(std::string_view suffix, size_t* charsCon
     return Lengthd::Unit::Percent;
   }
 
-  // Scan the entire contiguous ASCII letter unit identifier so longer CSS Values 4 units
-  // (e.g. `svmin`, `rcap`, `rlh`) never collide with shorter prefixes or trailing garbage.
+  // SPEC: CSS Syntax 3, section 4.3.3 (Consume a numeric token): a unit is a whole identifier, so
+  // "1mmm" must not match the "mm" prefix. Only the ASCII letters of the identifier are read here.
   const size_t identLen = ScanUnitIdentLength(suffix);
 
   constexpr size_t kMaxLength = 5;
@@ -164,7 +164,6 @@ public:
     }
 
     if (unitRequired(number)) {
-      // Range covers up to the end of what could be a unit (up to 5 chars for longest units).
       const size_t unitLen = std::min(remaining_.size(), size_t{5});
       return ParseDiagnostic::Error("Invalid unit", currentRange(0, static_cast<int>(unitLen)));
     } else {

@@ -1013,5 +1013,231 @@ TEST(ViewFragmentTests, ExternalPaintServerIsUnchanged) {
       PixelmatchIdentityParams());
 }
 
+TEST(ViewFragmentTests, ImageSvgViewFragmentShowsOverride) {
+  const std::string whole = "<image width=\"32\" height=\"32\" href=\"sprites.svg\"/>";
+  const RendererBitmap wholeFile = DrawHost(whole, SpriteFile(kRootAttributes));
+
+  struct Case {
+    std::string_view label;
+    std::string_view fragment;
+    std::string_view expectedRootAttributes;
+    bool expectChanges;
+  };
+  constexpr Case kCases[] = {
+      {"viewbox_left", "svgView(viewBox(0,0,16,16))", "viewBox=\"0 0 16 16\"", true},
+      {"viewbox_right_encoded", "svgView(viewBox(16%200%2016%2016))", "viewBox=\"16 0 16 16\"",
+       true},
+      {"aspect_ratio_none", "svgView(preserveAspectRatio(none))",
+       "viewBox=\"0 0 32 16\" preserveAspectRatio=\"none\"", false},
+      {"viewbox_and_par", "svgView(viewBox(16,0,8,16);preserveAspectRatio(none))",
+       "viewBox=\"16 0 8 16\" preserveAspectRatio=\"none\"", true},
+      {"transform_translate", "svgView(transform(translate(4,6)))",
+       "viewBox=\"0 0 32 16\" transform=\"translate(4 6)\"", true},
+      // svgView(transform(...)) pivots at (0, 0), not the root CSS box center (50% 50%).
+      {"combined_all",
+       "svgView(viewBox(0,0,16,16);preserveAspectRatio(none);transform(scale(0.5)))",
+       "viewBox=\"0 0 16 16\" preserveAspectRatio=\"none\" transform=\"scale(0.5)\" "
+       "style=\"transform-origin: 0 0\"",
+       true},
+  };
+  for (const Case& test : kCases) {
+    SCOPED_TRACE(test.label);
+    const RendererBitmap viewed = DrawHost("<image width=\"32\" height=\"32\" href=\"sprites.svg#" +
+                                               std::string(test.fragment) + "\"/>",
+                                           SpriteFile(kRootAttributes));
+    CompareBitmapToBitmap(viewed, DrawHost(whole, SpriteFile(test.expectedRootAttributes)),
+                          "svgview_image_" + std::string(test.label), PixelmatchIdentityParams());
+    if (test.expectChanges) {
+      int changedPixels = 0;
+      CompareBitmapToBitmap(viewed, wholeFile, "svgview_image_changes_" + std::string(test.label),
+                            kCountChangedPixels, &changedPixels);
+      EXPECT_THAT(changedPixels, Gt(0));
+    }
+  }
+}
+
+TEST(ViewFragmentTests, SvgViewOverridesRootAttributesAndKeepsUnspecified) {
+  const std::string whole = "<image width=\"32\" height=\"32\" href=\"sprites.svg\"/>";
+  // Root has preserveAspectRatio="none" and transform="translate(8 0)".
+  const std::string rootAttrs =
+      "viewBox=\"0 0 32 16\" preserveAspectRatio=\"none\" transform=\"translate(8 0)\"";
+
+  // Specifying only viewBox preserves root preserveAspectRatio and transform.
+  CompareBitmapToBitmap(
+      DrawHost(
+          "<image width=\"32\" height=\"32\" href=\"sprites.svg#svgView(viewBox(0,0,16,16))\"/>",
+          SpriteFile(rootAttrs)),
+      DrawHost(whole, SpriteFile("viewBox=\"0 0 16 16\" preserveAspectRatio=\"none\" "
+                                 "transform=\"translate(8 0)\"")),
+      "svgview_keeps_unspecified_root_attrs", PixelmatchIdentityParams());
+
+  // Specifying transform replaces root transform instead of stacking on top of it.
+  CompareBitmapToBitmap(
+      DrawHost("<image width=\"32\" height=\"32\" "
+               "href=\"sprites.svg#svgView(transform(translate(0,8)))\"/>",
+               SpriteFile(rootAttrs)),
+      DrawHost(whole, SpriteFile("viewBox=\"0 0 32 16\" preserveAspectRatio=\"none\" "
+                                 "transform=\"translate(0 8)\"")),
+      "svgview_replaces_root_transform", PixelmatchIdentityParams());
+}
+
+TEST(ViewFragmentTests, SvgViewAppliesWhenRootHasNoViewBox) {
+  const std::string rootNoViewBox = "width=\"32\" height=\"32\"";
+  const std::string whole = "<image width=\"32\" height=\"32\" href=\"sprites.svg\"/>";
+  const RendererBitmap viewed = DrawHost(
+      "<image width=\"32\" height=\"32\" href=\"sprites.svg#svgView(viewBox(16,0,16,16))\"/>",
+      SpriteFile(rootNoViewBox));
+  CompareBitmapToBitmap(viewed,
+                        DrawHost(whole, SpriteFile("width=\"32\" height=\"32\" "
+                                                   "viewBox=\"16 0 16 16\"")),
+                        "svgview_root_without_viewbox", PixelmatchIdentityParams());
+  int changedPixels = 0;
+  CompareBitmapToBitmap(viewed, DrawHost(whole, SpriteFile(rootNoViewBox)),
+                        "svgview_root_without_viewbox_changes", kCountChangedPixels,
+                        &changedPixels);
+  EXPECT_THAT(changedPixels, Gt(0));
+}
+
+TEST(ViewFragmentTests, SvgViewZeroSizeViewBoxDrawsNothing) {
+  ExpectBlankBitmap(DrawHost("<image width=\"32\" height=\"32\" "
+                             "href=\"sprites.svg#svgView(viewBox(0,0,0,16))\"/>",
+                             SpriteFile(kRootAttributes)),
+                    "svgview_zero_size_viewbox");
+}
+
+TEST(ViewFragmentTests, InvalidSvgViewFragmentShowsWholeFile) {
+  const RendererBitmap whole = DrawHost("<image width=\"32\" height=\"32\" href=\"sprites.svg\"/>",
+                                        SpriteFile(kRootAttributes));
+  int index = 0;
+  for (const std::string_view fragment : {
+           "svgView()",
+           "svgView(viewBox(0,0,-16,16))",
+           "svgView(viewBox(0,0,16))",
+           "svgView(unknown(1))",
+           "svgView(zoomAndPan(disable))",
+           "svgView(viewBox(0,0,16,16);)",
+           "svgView(viewBox(0,0,16,16)",
+       }) {
+    SCOPED_TRACE(fragment);
+    const RendererBitmap actual = DrawHost(
+        "<image width=\"32\" height=\"32\" href=\"sprites.svg#" + std::string(fragment) + "\"/>",
+        SpriteFile(kRootAttributes));
+    CompareBitmapToBitmap(actual, whole, "svgview_invalid_" + std::to_string(++index),
+                          PixelmatchIdentityParams());
+  }
+}
+
+TEST(ViewFragmentTests, ImagesOfOneFileKeepTheirOwnSvgViews) {
+  const RendererBitmap actual = DrawHost(
+      R"svg(<image width="16" height="16" href="sprites.svg#svgView(viewBox(0,0,16,16))"/>
+         <image x="16" width="16" height="16" href="sprites.svg"/>
+         <image y="16" width="16" height="16" href="sprites.svg#svgView(viewBox(16,0,16,16))"/>
+         <image x="16" y="16" width="16" height="16" href="sprites.svg#left"/>)svg",
+      SpriteFile(kRootAttributes));
+
+  SVGDocument expected = Parse(
+      R"(<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32">
+           <image width="16" height="16" href="left.svg"/>
+           <image x="16" width="16" height="16" href="whole.svg"/>
+           <image y="16" width="16" height="16" href="right.svg"/>
+           <image x="16" y="16" width="16" height="16" href="left.svg"/>
+         </svg>)",
+      {{"left.svg", SpriteFile("viewBox=\"0 0 16 16\"")},
+       {"right.svg", SpriteFile("viewBox=\"16 0 16 16\"")},
+       {"whole.svg", SpriteFile(kRootAttributes)}});
+  CompareBitmapToBitmap(actual, Draw(expected), "svgview_images_together",
+                        PixelmatchIdentityParams());
+}
+
+TEST(ViewFragmentTests, FeImageAndDataUrlSvgViewShowOverride) {
+  const std::string file = SpriteFile(kRootAttributes);
+  const auto filterContent = [](std::string_view href) {
+    return "<filter id=\"f\" x=\"0\" y=\"0\" width=\"1\" height=\"1\"><feImage href=\"" +
+           std::string(href) + "\"/></filter><rect width=\"32\" height=\"32\" filter=\"url(#f)\"/>";
+  };
+  const RendererBitmap feViewed =
+      DrawHost(filterContent("sprites.svg#svgView(viewBox(16,0,16,16))"), file);
+  CompareBitmapToBitmap(feViewed, DrawHost(filterContent("sprites.svg#right"), file),
+                        "svgview_fe_image", PixelmatchIdentityParams());
+
+  const std::string dataHref = Base64Url(file) + "#svgView(viewBox(16%200%2016%2016))";
+  const RendererBitmap dataViewed =
+      DrawHost("<image width=\"32\" height=\"32\" href=\"" + dataHref + "\"/>", file);
+  CompareBitmapToBitmap(
+      dataViewed, DrawHost("<image width=\"32\" height=\"32\" href=\"sprites.svg#right\"/>", file),
+      "svgview_data_url", PixelmatchIdentityParams());
+}
+
+TEST(ViewFragmentTests, ImageTakesItsNaturalSizeFromSvgView) {
+  const auto draw = [](std::string_view size, std::string_view fragment,
+                       std::string_view rootAttributes) {
+    const std::string transform = size.empty() ? "transform=\"scale(0.1)\" " : "";
+    return DrawHost("<image " + transform + std::string(size) + " href=\"sprites.svg" +
+                        std::string(fragment) + "\"/>",
+                    SpriteFile(rootAttributes));
+  };
+  const RendererBitmap viewed = draw("", "#svgView(viewBox(0,0,32,8))", kRootAttributes);
+  CompareBitmapToBitmap(viewed, draw("", "", "viewBox=\"0 0 32 8\""), "svgview_natural_size",
+                        PixelmatchIdentityParams());
+  int changedPixels = 0;
+  CompareBitmapToBitmap(viewed, draw("", "", kRootAttributes), "svgview_natural_size_changes",
+                        kCountChangedPixels, &changedPixels);
+  EXPECT_THAT(changedPixels, Gt(0));
+}
+
+TEST(ViewFragmentTests, SetAndClearCurrentViewOverrideSvgViewSpec) {
+  const auto loadSvgViewSubDocument = []() {
+    std::optional<SVGDocument> lastDocument;
+    SVGDocument::Settings settings;
+    settings.resourceLoader =
+        std::make_unique<InMemoryLoader>(Files{{"sprites.svg", SpriteFile(kRootAttributes)}});
+    settings.svgParseCallback =
+        [&](const std::vector<uint8_t>& content,
+            ParseWarningSink& warnings) -> std::optional<SVGDocumentHandle> {
+      const std::string_view source(reinterpret_cast<const char*>(content.data()), content.size());
+      auto parsed = parser::SVGParser::ParseSVG(source, warnings);
+      if (parsed.hasError()) {
+        return std::nullopt;
+      }
+      lastDocument.emplace(std::move(parsed).result());
+      return lastDocument->handle();
+    };
+    ParseWarningSink warnings = ParseWarningSink::Disabled();
+    auto hostParsed = parser::SVGParser::ParseSVG(
+        R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32">)svg"
+        R"svg(<image width="32" height="32" href="sprites.svg#svgView(viewBox(16,0,16,16))"/>)svg"
+        R"svg(</svg>)svg",
+        warnings, parser::SVGParser::Options(), std::move(settings));
+    EXPECT_THAT(hostParsed, NoParseError());
+    if (hostParsed.hasResult()) {
+      SVGDocument host = std::move(hostParsed).result();
+      (void)Draw(host);
+    }
+    return lastDocument;
+  };
+
+  SVGDocument right = ParseSprites("viewBox=\"16 0 16 16\"");
+  SVGDocument left = ParseSprites("viewBox=\"0 0 16 16\"");
+  SVGDocument whole = ParseSprites(kRootAttributes);
+
+  std::optional<SVGDocument> subForSet = loadSvgViewSubDocument();
+  ASSERT_THAT(subForSet, testing::Optional(testing::_));
+  subForSet->setCanvasSize(32, 32);
+  CompareBitmapToBitmap(Draw(*subForSet), Draw(right), "svgview_override_before_set",
+                        PixelmatchIdentityParams());
+  subForSet->setCurrentView("left");
+  CompareBitmapToBitmap(Draw(*subForSet), Draw(left), "svgview_override_after_set",
+                        PixelmatchIdentityParams());
+
+  std::optional<SVGDocument> subForClear = loadSvgViewSubDocument();
+  ASSERT_THAT(subForClear, testing::Optional(testing::_));
+  subForClear->setCanvasSize(32, 32);
+  CompareBitmapToBitmap(Draw(*subForClear), Draw(right), "svgview_override_before_clear",
+                        PixelmatchIdentityParams());
+  subForClear->clearCurrentView();
+  CompareBitmapToBitmap(Draw(*subForClear), Draw(whole), "svgview_override_after_clear",
+                        PixelmatchIdentityParams());
+}
+
 }  // namespace
 }  // namespace donner::svg

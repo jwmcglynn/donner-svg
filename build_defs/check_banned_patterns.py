@@ -28,6 +28,18 @@ Rules enforced:
     Existing audited sites are capped per file by _GPU_READBACK_ALLOWLIST.
   - No new or worsened supported C++ function or method definition above the local
     decision-point complexity limit
+  - C++ comments follow the comment policy in AGENTS.md "Coding Style":
+      - A comment that starts with SPEC:, INVARIANT:, WORKAROUND: or ADR: has what that prefix
+        needs: a body; for WORKAROUND: also a link and a removal condition; for ADR: only the path
+        of an existing docs/design_docs/ page, the one design-doc citation a comment may make.
+      - No TODO/FIXME/HACK marker, in Doxygen too, without an issue link and a removal condition.
+        Existing sites are capped per file by _UNLINKED_TODO_ALLOWLIST.
+      - With --comment-baseline-ref, no new or edited comment without one of the four prefixes or
+        a linked TODO. Doxygen, license and generated-code headers, argument-name comments, scope
+        closers, empty `//` comments and tool directives (NOLINT, clang-format, IWYU, LCOV) are
+        exempt.
+      - No unprefixed comment at all, old or new, under _CLASSIFIED_COMMENT_PATHS.
+      - Test files need no prefix yet, unless a _CLASSIFIED_COMMENT_PATHS entry names a test path.
 
 Usage:
   python3 build_defs/check_banned_patterns.py            # Check all files
@@ -38,12 +50,14 @@ from __future__ import annotations
 
 import argparse
 import bisect
+import functools
 import os
 import posixpath
 import re
 import subprocess
 import sys
 import unicodedata
+from collections import Counter
 from pathlib import Path
 from typing import Dict, List, NamedTuple, Tuple
 
@@ -401,28 +415,43 @@ _COMMENT_PLANNING_REMEDIATION = (
 )
 
 
-def _check_comment_planning_references(
-    raw: str, raw_lines: List[str], suffix: str, posix_path: str
-) -> List[Tuple[int, str, str]]:
-    """Flag design-doc numbers and milestone labels inside source comments."""
-    if any(posix_path.endswith(path) for path in _COMMENT_PLANNING_EXEMPT_PATHS):
-        return []
+def _comment_lexemes(raw: str, suffix: str) -> List[Tuple[int, str]]:
+    """Return the (start offset, text with its markers) of every comment."""
     if suffix in _C_COMMENT_EXTS:
         lexeme_re = _CPP_LEXEME_RE
     elif suffix in _HASH_COMMENT_EXTS:
         lexeme_re = _HASH_LEXEME_RE
     else:
         return []
+    return [
+        (lexeme.start(), lexeme.group("comment"))
+        for lexeme in lexeme_re.finditer(raw)
+        if lexeme.group("comment") is not None
+    ]
+
+
+def _check_comment_planning_references(
+    raw: str,
+    raw_lines: List[str],
+    comment_lexemes: List[Tuple[int, str]],
+    posix_path: str,
+    adr_pointer_offsets: frozenset[int],
+) -> List[Tuple[int, str, str]]:
+    """Flag design-doc numbers and milestone labels inside source comments.
+
+    `adr_pointer_offsets` are the start offsets of the comments that are only an `ADR:` pointer.
+    """
+    if any(posix_path.endswith(path) for path in _COMMENT_PLANNING_EXEMPT_PATHS):
+        return []
 
     errors: List[Tuple[int, str, str]] = []
-    for lexeme in lexeme_re.finditer(raw):
-        comment = lexeme.group("comment")
-        if comment is None:
+    for start, comment in comment_lexemes:
+        if start in adr_pointer_offsets:
             continue
         match = _COMMENT_PLANNING_REF_RE.search(comment)
         if match is None:
             continue
-        line = raw.count("\n", 0, lexeme.start() + match.start()) + 1
+        line = raw.count("\n", 0, start + match.start()) + 1
         if _is_suppressed(raw_lines, line):
             continue
         errors.append(
@@ -777,7 +806,7 @@ _XML_SCAN_EXEMPT_PATHS = (
     "donner/base/xml/XMLTokenizer.h",
     "donner/css/parser/details/Tokenizer.cc",
 )
-_XML_SCAN_TEST_PATH_RE = re.compile(
+_TEST_PATH_RE = re.compile(
     r"(?:^|/)(?:tests?|testing)/|_tests?\.[a-z]+$|_fuzzer\.[a-z]+$"
 )
 # Preexisting sites, capped per file. The cap must equal the file's current count: growth fails, and
@@ -792,6 +821,44 @@ _XML_SCAN_ALLOWLIST: Dict[str, int] = {
     "donner/editor/XmlAutocomplete.cc": 1,
     "tools/svg_suite/Provenance.cc": 3,
 }
+
+
+class _SiteCaps(NamedTuple):
+    """Preexisting sites of one rule, capped per file by a module-level allowlist."""
+
+    allowlist_name: str
+    allowlist: Dict[str, int]
+    description: str
+    remediation: str
+    # What a site in the allowlist is, for the message about a cap that is now too high.
+    site_kind: str
+
+
+_XML_SCAN_CAPS = _SiteCaps(
+    "_XML_SCAN_ALLOWLIST",
+    _XML_SCAN_ALLOWLIST,
+    _XML_SCAN_DESCRIPTION,
+    _XML_SCAN_REMEDIATION,
+    "A grandfathered site",
+)
+
+
+def _check_site_cap(caps: _SiteCaps, hits: List[int], allowed: int) -> List[Tuple[int, str, str]]:
+    """Return an error for every line in `hits` above the cap, or one for a cap above the count."""
+    if len(hits) == allowed:
+        return []
+    detail = f" ({len(hits)} sites, allowlist cap {allowed})" if allowed else ""
+    if len(hits) > allowed:
+        return [(line, caps.description + detail, caps.remediation) for line in hits]
+    action = "remove this file's entry" if not hits else f"lower this file's cap to {len(hits)}"
+    return [
+        (
+            1,
+            f"stale {caps.description} allowlist cap{detail}",
+            f"{caps.site_kind} was removed: {action} in {caps.allowlist_name} in "
+            "build_defs/check_banned_patterns.py so the cap cannot be reused.",
+        )
+    ]
 
 
 def _strip_comments_keep_literals(text: str) -> Tuple[str, List[Tuple[int, int]]]:
@@ -845,7 +912,7 @@ def _check_xml_scanning(
 ) -> List[Tuple[int, str, str]]:
     """Flag search calls over raw markup in non-test C++, beyond the file's allowlisted count."""
     exempt_paths = (posix_path.endswith(path) for path in _XML_SCAN_EXEMPT_PATHS)
-    if _XML_SCAN_TEST_PATH_RE.search(posix_path) or any(exempt_paths):
+    if _TEST_PATH_RE.search(posix_path) or any(exempt_paths):
         return []
 
     hits = [
@@ -856,61 +923,50 @@ def _check_xml_scanning(
     allowed = next(
         (count for path, count in _XML_SCAN_ALLOWLIST.items() if posix_path.endswith(path)), 0
     )
-    if len(hits) < allowed:
-        return [_stale_xml_scan_cap(len(hits), allowed)]
-    if len(hits) == allowed:
-        return []
-    detail = f" ({len(hits)} sites, allowlist cap {allowed})" if allowed else ""
-    return [(line, _XML_SCAN_DESCRIPTION + detail, _XML_SCAN_REMEDIATION) for line in hits]
+    return _check_site_cap(_XML_SCAN_CAPS, hits, allowed)
 
 
-def _stale_xml_scan_cap(hits: int, allowed: int) -> Tuple[int, str, str]:
-    action = (
-        "remove this file's entry" if hits == 0 else f"lower this file's cap to {hits}"
-    )
-    return (
-        1,
-        f"stale {_XML_SCAN_DESCRIPTION} allowlist cap ({hits} sites, allowlist cap {allowed})",
-        f"A grandfathered site was removed: {action} in _XML_SCAN_ALLOWLIST in "
-        "build_defs/check_banned_patterns.py so the cap cannot be reused.",
-    )
-
-
-def _names_existing_file(root: Path, path: str) -> bool:
-    """Return true if `path` names a file under `root`, with every component spelled as on disk."""
-    directory = root
+def _resolve_exact_path(root: Path, path: str) -> Path | None:
+    """Return `path` under `root` if it exists with every component spelled as on disk."""
+    resolved = root
     for component in path.split("/"):
-        if not directory.is_dir() or component not in os.listdir(directory):
-            return False
-        directory = directory / component
-    return directory.is_file()
+        if not resolved.is_dir() or component not in os.listdir(resolved):
+            return None
+        resolved = resolved / component
+    return resolved
 
 
 def _listed_path_problem(root: Path, path: str) -> str | None:
     if "\\" in path or path.startswith("/") or path != posixpath.normpath(path):
         return "is not a normalized repository-relative path; write it as `dir/File.cc`"
-    if not _names_existing_file(root, path):
+    resolved = _resolve_exact_path(root, path)
+    if resolved is None or not resolved.is_file():
         return "does not exist; remove the entry or move it to the new path"
     return None
 
 
-def _invalid_xml_scan_list_entries(root: Path) -> List[str]:
+def _invalid_site_cap_entries(
+    root: Path, caps: _SiteCaps, exempt_name: str = "", exempt_paths: Tuple[str, ...] = ()
+) -> List[str]:
     """Describe allowlist and exemption entries that cannot match a file under `root`."""
     problems = [
-        f"{path}: _XML_SCAN_ALLOWLIST cap {cap}; remove the entry, a cap must be positive"
-        for path, cap in _XML_SCAN_ALLOWLIST.items()
+        f"{path}: {caps.allowlist_name} cap {cap}; remove the entry, a cap must be positive"
+        for path, cap in caps.allowlist.items()
         if cap <= 0
     ]
-    for name, paths in (
-        ("_XML_SCAN_ALLOWLIST", _XML_SCAN_ALLOWLIST),
-        ("_XML_SCAN_EXEMPT_PATHS", _XML_SCAN_EXEMPT_PATHS),
-    ):
+    for name, paths in ((caps.allowlist_name, caps.allowlist), (exempt_name, exempt_paths)):
         problems.extend(
             f"{path}: listed in {name} but {problem}"
             for path in paths
             if (problem := _listed_path_problem(root, path))
         )
     return problems
+
+
+def _invalid_xml_scan_list_entries(root: Path) -> List[str]:
+    return _invalid_site_cap_entries(
+        root, _XML_SCAN_CAPS, "_XML_SCAN_EXEMPT_PATHS", _XML_SCAN_EXEMPT_PATHS
+    )
 
 
 _GPU_READBACK_SCOPE_RE = re.compile(r"(?:^|/)(?:donner/svg|donner/editor)/")
@@ -955,6 +1011,15 @@ _GPU_READBACK_ALLOWLIST: Dict[str, int] = {
 }
 
 
+_GPU_READBACK_CAPS = _SiteCaps(
+    "_GPU_READBACK_ALLOWLIST",
+    _GPU_READBACK_ALLOWLIST,
+    _GPU_READBACK_DESCRIPTION,
+    _GPU_READBACK_REMEDIATION,
+    "An audited readback site",
+)
+
+
 def _check_gpu_readbacks(stripped: str, posix_path: str) -> List[Tuple[int, str, str]]:
     """Flag unreviewed takeSnapshot[Interruptibly] member calls beyond a file's allowlist cap."""
     scope = _GPU_READBACK_SCOPE_RE.search(posix_path)
@@ -967,42 +1032,415 @@ def _check_gpu_readbacks(stripped: str, posix_path: str) -> List[Tuple[int, str,
     ]
     relative_path = posix_path[scope.start():].lstrip("/")
     allowed = _GPU_READBACK_ALLOWLIST.get(relative_path, 0)
-    if len(hits) < allowed:
-        return [_stale_gpu_readback_cap(len(hits), allowed)]
-    if len(hits) == allowed:
-        return []
-    detail = f" ({len(hits)} sites, allowlist cap {allowed})" if allowed else ""
-    return [(line, _GPU_READBACK_DESCRIPTION + detail, _GPU_READBACK_REMEDIATION) for line in hits]
-
-
-def _stale_gpu_readback_cap(hits: int, allowed: int) -> Tuple[int, str, str]:
-    action = "remove this file's entry" if hits == 0 else f"lower this file's cap to {hits}"
-    return (
-        1,
-        f"stale {_GPU_READBACK_DESCRIPTION} allowlist cap ({hits} sites, allowlist cap {allowed})",
-        f"An audited readback site was removed: {action} in _GPU_READBACK_ALLOWLIST in "
-        "build_defs/check_banned_patterns.py so the cap cannot be reused.",
-    )
+    return _check_site_cap(_GPU_READBACK_CAPS, hits, allowed)
 
 
 def _invalid_gpu_readback_list_entries(root: Path) -> List[str]:
-    """Describe GPU readback allowlist entries that cannot match a file under `root`."""
-    problems = [
-        f"{path}: _GPU_READBACK_ALLOWLIST cap {cap}; remove the entry, a cap must be positive"
-        for path, cap in _GPU_READBACK_ALLOWLIST.items()
-        if cap <= 0
+    return _invalid_site_cap_entries(root, _GPU_READBACK_CAPS)
+
+
+# A `//` or `/* */` comment, with the code beside it on its first and last lines.
+class _Comment(NamedTuple):
+    start: int
+    line: int
+    column: int
+    text: str
+    code_before: str
+    code_after: str
+
+
+class _CommentBlock(NamedTuple):
+    """Comment text that reads as one unit: adjacent `//` lines, or one `/* */` comment."""
+
+    start: int
+    # (line number, text without comment markers), without blank lines at the start.
+    lines: Tuple[Tuple[int, str], ...]
+    is_doxygen: bool
+    is_exempt: bool
+
+    @property
+    def line(self) -> int:
+        return self.lines[0][0]
+
+    @property
+    def text(self) -> str:
+        """The whitespace-normalized text, which rewrapping and moving do not change."""
+        return _joined_text(self.lines)
+
+
+# `////` and `/***` are ordinary comments to Doxygen, and `/**/` is an empty one.
+_DOXYGEN_COMMENT_RE = re.compile(r"///(?!/)|//!|/\*\*(?![*/])|/\*!")
+_COMMENT_OPENER_RE = re.compile(r"/{2,}!?<?|/\*+!?<?")
+_COMMENT_LINE_LEADER_RE = re.compile(r"\s*\*(?=\s|$)")
+# Comments that a tool reads. Text after the directive is its reason, which can wrap.
+_COMMENT_DIRECTIVE_RE = re.compile(
+    r"(?:NOLINT(?:NEXTLINE|BEGIN|END)?(?!\w)(?:\([^)]*\))?|clang-format\s+(?:on|off)\b"
+    r"|IWYU\b(?:\s+pragma:\s*\w+)?|LCOV_EXCL_\w+)\s*(?P<reason>.*)",
+    re.DOTALL,
+)
+_ARGUMENT_NAME_RE = re.compile(r"\w+\s*=")
+_SCOPE_CLOSER_CODE_RE = re.compile(r"\}[\s;),]*")
+_SCOPE_CLOSER_TEXT_RE = re.compile(
+    r"(?:end\s+)?(?:anonymous\s+)?namespace(?:\s+[\w:]+)?|extern\s+\"C\"|"
+    r"(?:end\s+)?(?:class|struct|union|enum(?:\s+class)?)\s+[\w:]+"
+)
+_CONDITIONAL_CLOSER_CODE_RE = re.compile(r"#\s*(?:else|endif)")
+# A preprocessor condition: words joined by operators, where prose has adjacent words.
+_CONDITIONAL_CLOSER_TEXT_RE = re.compile(r"(?!.*\w\s+\w)[\w!()<>=&|,\s]+")
+_FILE_HEADER_RE = re.compile(
+    r"\bcopyright\b|\bSPDX-License-Identifier\b|\blicensed under\b|@generated\b|"
+    r"\bauto-?generated\b|\bgenerated by\b",
+    re.IGNORECASE,
+)
+
+_COMMENT_PREFIX_RE = re.compile(r"(?P<prefix>SPEC|INVARIANT|WORKAROUND|ADR):\s*(?P<body>.*)")
+_ADR_POINTER_RE = re.compile(
+    r"ADR: (?P<path>docs/design_docs/\d{4}(?:-\d+)?-[A-Za-z][A-Za-z0-9_-]*\.md)"
+)
+_COMMENT_LINK_RE = re.compile(
+    # An issue or pull request number, or a URL.
+    r"(?<!\w)(?:[\w.-]+/[\w.-]+)?#[1-9]\d*\b|https?://\S+"
+    # A test file or target, `SuiteTests.Case`, or `test Suite.Case`.
+    r"|\b\w+_tests?\b|\b[A-Z]\w*Tests?\.[A-Z]\w+|\b[Tt]est [A-Z]\w+\.[A-Z]\w+"
+)
+_REMOVAL_CONDITION_RE = re.compile(r"(?<!\bnot )(?<!\bnever )\bremove\b", re.IGNORECASE)
+_TODO_MARKER_RE = re.compile(
+    r"(?:(?:TODO|FIXME|HACK)(?:\([^)]*\))?|[@\\]todo)(?=[:,.;!\s]|$)"
+)
+
+_COMMENT_POLICY_REMEDIATION = (
+    "Delete the comment if the code already says it. Otherwise start it with `SPEC:` (a "
+    "standard's requirement, with the section), `INVARIANT:` (what must hold, and what breaks if "
+    "it does not), `WORKAROUND:` (an issue, URL or test link, and when to remove it) or `ADR:` "
+    "(only the path of a docs/design_docs/ page). API documentation uses `///`. See AGENTS.md "
+    "\"Coding Style\"."
+)
+_UNLINKED_TODO_DESCRIPTION = "TODO/FIXME/HACK without an issue link and a removal condition"
+_UNLINKED_TODO_REMEDIATION = (
+    "Fix it now, or file an issue and write `// WORKAROUND: <constraint>. See #1234; remove when "
+    "<condition>.` A linked `TODO: ... #1234 ... remove when <condition>` also passes."
+)
+# Preexisting unlinked markers, capped per file like _XML_SCAN_ALLOWLIST: the list only shrinks.
+_UNLINKED_TODO_ALLOWLIST: Dict[str, int] = {
+    "donner/base/FileOffset.h": 1,
+    "donner/base/fonts/WoffParser.cc": 1,
+    "donner/base/xml/XMLNode.cc": 1,
+    "donner/base/xml/XMLParser.cc": 1,
+    "donner/base/xml/components/TreeComponent.h": 1,
+    "donner/base/xml/tests/XMLNode_tests.cc": 1,
+    "donner/base/xml/tests/XMLParser_tests.cc": 1,
+    "donner/css/parser/ColorParser.cc": 2,
+    "donner/css/parser/SelectorParser.cc": 4,
+    "donner/css/parser/details/ComponentValueParser.h": 2,
+    "donner/css/parser/tests/SelectorParser_tests.cc": 1,
+    "donner/css/selectors/TypeSelector.h": 1,
+    "donner/editor/TextBuffer.h": 2,
+    "donner/editor/TextEditor.cc": 3,
+    "donner/editor/TextEditor.h": 1,
+    "donner/svg/ElementAttributeApply.cc": 3,
+    "donner/svg/SVGElement.cc": 2,
+    "donner/svg/SVGTextContentElement.cc": 1,
+    "donner/svg/components/layout/LayoutSystem.cc": 4,
+    "donner/svg/components/paint/StopComponent.cc": 1,
+    "donner/svg/components/resources/ResourceManagerContext.cc": 1,
+    "donner/svg/components/shadow/ComputedShadowTreeComponent.h": 1,
+    "donner/svg/components/shadow/ShadowTreeSystem.cc": 2,
+    "donner/svg/components/shadow/ShadowTreeSystem.h": 1,
+    "donner/svg/components/style/StyleSystem.cc": 1,
+    "donner/svg/components/text/TextSystem.cc": 1,
+    "donner/svg/compositor/LayerResolver.cc": 1,
+    "donner/svg/core/tests/Path_tests.cc": 4,
+    "donner/svg/parser/tests/PointsListParser_tests.cc": 1,
+    "donner/svg/parser/tests/SVGParser_tests.cc": 3,
+    "donner/svg/properties/PropertyRegistry.cc": 1,
+    "donner/svg/renderer/RenderingContext.cc": 1,
+    "donner/svg/tests/SVGFilterElement_tests.cc": 2,
+    "donner/svg/tests/SVGPatternElement_tests.cc": 2,
+}
+_UNLINKED_TODO_CAPS = _SiteCaps(
+    "_UNLINKED_TODO_ALLOWLIST",
+    _UNLINKED_TODO_ALLOWLIST,
+    _UNLINKED_TODO_DESCRIPTION,
+    _UNLINKED_TODO_REMEDIATION,
+    "A grandfathered site",
+)
+# Files (`dir/File.cc`) and directories (`dir/`) with no unclassified comment left. Every scan keeps
+# them that way, with or without a baseline. Add a path once its comments are cleaned up. An entry
+# covers the test files under it only if the entry is itself a test path, such as `dir/tests/`.
+_CLASSIFIED_COMMENT_PATHS: Tuple[str, ...] = ("donner/base/parser/",)
+
+
+def _joined_text(lines: Tuple[Tuple[int, str], ...]) -> str:
+    return " ".join(" ".join(text for _, text in lines).split())
+
+
+def _comment_text_lines(comment: _Comment) -> List[Tuple[int, str]]:
+    """Split a comment into (line number, text), without its markers."""
+    is_block = comment.text.startswith("/*")
+    body = comment.text.removesuffix("*/") if is_block else comment.text
+    lines = _COMMENT_OPENER_RE.sub("", body, count=1).split("\n")
+    if is_block:
+        lines[1:] = [_COMMENT_LINE_LEADER_RE.sub("", line, count=1) for line in lines[1:]]
+    # A trailing backslash continues a `//` comment; a leading one starts a Doxygen command.
+    return [
+        (comment.line + index, line.rstrip(" \t\\").lstrip()) for index, line in enumerate(lines)
     ]
-    problems.extend(
-        f"{path}: listed in _GPU_READBACK_ALLOWLIST but {problem}"
-        for path in _GPU_READBACK_ALLOWLIST
-        if (problem := _listed_path_problem(root, path))
+
+
+def _comments(raw: str, lexemes: List[Tuple[int, str]]) -> List[_Comment]:
+    line_starts = [0] + [match.end() for match in re.finditer("\n", raw)]
+    result: List[_Comment] = []
+    for start, text in lexemes:
+        end = start + len(text)
+        line = bisect.bisect_right(line_starts, start)
+        line_start = line_starts[line - 1]
+        line_end = raw.find("\n", end)
+        result.append(
+            _Comment(
+                start=start,
+                line=line,
+                column=start - line_start,
+                text=text,
+                code_before=raw[line_start:start].strip(),
+                code_after=raw[end : None if line_end < 0 else line_end].strip(" \t\\"),
+            )
+        )
+    return result
+
+
+def _is_doxygen(comment: _Comment) -> bool:
+    return _DOXYGEN_COMMENT_RE.match(comment.text) is not None
+
+
+def _directive(comment: _Comment) -> re.Match | None:
+    if _is_doxygen(comment):
+        return None
+    return _COMMENT_DIRECTIVE_RE.match(_joined_text(tuple(_comment_text_lines(comment))))
+
+
+def _continues_comment(group: List[_Comment], comment: _Comment) -> bool:
+    """Return true if `comment` is the next line of the `//` comment in `group`."""
+    first, last = group[0], group[-1]
+    if comment.code_before or not all(c.text.startswith("//") for c in (last, comment)):
+        return False
+    if comment.line != last.line + last.text.count("\n") + 1:
+        return False
+    if _is_doxygen(first) != _is_doxygen(comment) or _directive(comment):
+        return False
+    # The line after a trailing comment continues it only when it is aligned with it.
+    if first.code_before and comment.column != first.column:
+        return False
+    directive = _directive(first)
+    return directive is None or bool(directive.group("reason"))
+
+
+def _is_scope_closer(comment: _Comment, text: str) -> bool:
+    if _SCOPE_CLOSER_CODE_RE.fullmatch(comment.code_before):
+        return _SCOPE_CLOSER_TEXT_RE.fullmatch(text) is not None
+    if _CONDITIONAL_CLOSER_CODE_RE.fullmatch(comment.code_before):
+        return _CONDITIONAL_CLOSER_TEXT_RE.fullmatch(text) is not None
+    return False
+
+
+def _is_argument_comment(comment: _Comment, text: str) -> bool:
+    """Match a one-line `/* */` before code: `/*param=*/`, `/*unused*/` or `/* implicit */`."""
+    if not comment.text.startswith("/*") or "\n" in comment.text:
+        return False
+    return bool(comment.code_after) or _ARGUMENT_NAME_RE.fullmatch(text) is not None
+
+
+def _is_file_header(raw: str, comment: _Comment, text: str) -> bool:
+    """Match a license or generated-code notice above the first declaration of the file."""
+    if comment.code_before or not _FILE_HEADER_RE.search(text):
+        return False
+    code_above = _strip_comments_and_strings(raw).split("\n")[: comment.line - 1]
+    return all(not line.strip() or line.lstrip().startswith("#") for line in code_above)
+
+
+def _comment_block(raw: str, group: List[_Comment]) -> _CommentBlock:
+    lines = [line for comment in group for line in _comment_text_lines(comment)]
+    while len(lines) > 1 and not lines[0][1]:
+        del lines[0]
+    first = group[0]
+    text = _joined_text(tuple(lines))
+    is_exempt = (
+        _is_doxygen(first)
+        # A bare `//` keeps clang-format from joining lines.
+        or not text
+        or _directive(first) is not None
+        or _is_argument_comment(first, text)
+        or _is_scope_closer(first, text)
+        or _is_file_header(raw, first, text)
     )
-    return problems
+    return _CommentBlock(first.start, tuple(lines), _is_doxygen(first), is_exempt)
+
+
+def _comment_blocks(raw: str, lexemes: List[Tuple[int, str]]) -> List[_CommentBlock]:
+    groups: List[List[_Comment]] = []
+    for comment in _comments(raw, lexemes):
+        if groups and _continues_comment(groups[-1], comment):
+            groups[-1].append(comment)
+        else:
+            groups.append([comment])
+    return [_comment_block(raw, group) for group in groups]
+
+
+def _has_link_and_removal_condition(text: str) -> bool:
+    return bool(_COMMENT_LINK_RE.search(text) and _REMOVAL_CONDITION_RE.search(text))
+
+
+def _todo_markers(block: _CommentBlock) -> List[Tuple[int, bool]]:
+    """Return the (line, is linked) of every marker; its text ends at a blank line or marker."""
+    result: List[Tuple[int, bool]] = []
+    for index, (line, text) in enumerate(block.lines):
+        if not _TODO_MARKER_RE.match(text):
+            continue
+        end = index + 1
+        while end < len(block.lines) and block.lines[end][1]:
+            if _TODO_MARKER_RE.match(block.lines[end][1]):
+                break
+            end += 1
+        linked = _has_link_and_removal_condition(_joined_text(block.lines[index:end]))
+        result.append((line, linked))
+    return result
+
+
+def _comment_prefix(block: _CommentBlock) -> re.Match | None:
+    return None if block.is_doxygen else _COMMENT_PREFIX_RE.fullmatch(block.text)
+
+
+def _adr_pointer(block: _CommentBlock) -> re.Match | None:
+    if block.is_doxygen or len(block.lines) != 1:
+        return None
+    return _ADR_POINTER_RE.fullmatch(block.text)
+
+
+def _prefix_problem(block: _CommentBlock, prefix: str, body: str) -> str | None:
+    """Describe what a prefixed comment lacks."""
+    if prefix == "ADR":
+        pointer = _adr_pointer(block)
+        if pointer is None:
+            return "`ADR:` is not a one-line `ADR: docs/design_docs/NNNN-name.md` pointer"
+        target = _resolve_exact_path(Path.cwd(), pointer.group("path"))
+        if target is None or not target.is_file():
+            return f"`ADR:` names a missing file (`{pointer.group('path')}`)"
+        return None
+    if not body:
+        return f"`{prefix}:` comment without a body"
+    if prefix == "WORKAROUND" and not _has_link_and_removal_condition(body):
+        return "`WORKAROUND:` without a link (#1234, a URL or a test name) and a `remove` condition"
+    return None
+
+
+def _is_unclassified(block: _CommentBlock) -> bool:
+    if block.is_exempt or _comment_prefix(block):
+        return False
+    markers = _todo_markers(block)
+    return not (markers and markers[0] == (block.line, True))
+
+
+def _new_comment_blocks(
+    blocks: List[_CommentBlock], baseline_blocks: List[_CommentBlock]
+) -> List[_CommentBlock]:
+    """Return the blocks whose text occurs more often than in the baseline."""
+    remaining = Counter(block.text for block in baseline_blocks)
+    result: List[_CommentBlock] = []
+    for block in blocks:
+        if remaining[block.text] > 0:
+            remaining[block.text] -= 1
+        else:
+            result.append(block)
+    return result
+
+
+def _is_classified_path(posix_path: str) -> bool:
+    is_test = _TEST_PATH_RE.search(posix_path)
+    return any(
+        ("/" + path in "/" + posix_path if path.endswith("/") else
+         ("/" + posix_path).endswith("/" + path))
+        and (not is_test or _TEST_PATH_RE.search(path))
+        for path in _CLASSIFIED_COMMENT_PATHS
+    )
+
+
+def _unclassified_comment_errors(
+    blocks: List[_CommentBlock], posix_path: str, baseline: str | None
+) -> List[Tuple[int, str, str]]:
+    unclassified = [block for block in blocks if _is_unclassified(block)]
+    if _is_classified_path(posix_path):
+        description = "unclassified comment in a path that allows none"
+    elif baseline is not None and not _TEST_PATH_RE.search(posix_path):
+        description = "new or edited comment without a SPEC:/INVARIANT:/WORKAROUND:/ADR: prefix"
+        baseline_blocks = _comment_blocks(baseline, _comment_lexemes(baseline, ".cc"))
+        unclassified = _new_comment_blocks(
+            unclassified, [block for block in baseline_blocks if _is_unclassified(block)]
+        )
+    else:
+        return []
+    return [(block.line, description, _COMMENT_POLICY_REMEDIATION) for block in unclassified]
+
+
+def _check_comment_policy(
+    blocks: List[_CommentBlock], raw_lines: List[str], posix_path: str, baseline: str | None
+) -> List[Tuple[int, str, str]]:
+    """Check comment prefixes, TODO markers, and unclassified comments.
+
+    `baseline` is the file's earlier source, empty for a new file. None disables the check for new
+    unclassified comments.
+    """
+    errors = [
+        (block.line, problem, _COMMENT_POLICY_REMEDIATION)
+        for block in blocks
+        if (prefix := _comment_prefix(block))
+        and (problem := _prefix_problem(block, prefix.group("prefix"), prefix.group("body")))
+    ]
+    errors.extend(_unclassified_comment_errors(blocks, posix_path, baseline))
+    errors = [error for error in errors if not _is_suppressed(raw_lines, error[0])]
+
+    unlinked = [
+        line
+        for block in blocks
+        for line, linked in _todo_markers(block)
+        if not linked and not _is_suppressed(raw_lines, line)
+    ]
+    allowed = next(
+        (
+            count
+            for path, count in _UNLINKED_TODO_ALLOWLIST.items()
+            if ("/" + posix_path).endswith("/" + path)
+        ),
+        0,
+    )
+    return errors + _check_site_cap(_UNLINKED_TODO_CAPS, unlinked, allowed)
+
+
+def _classified_path_problem(root: Path, path: str) -> str | None:
+    if not path.endswith("/"):
+        return _listed_path_problem(root, path)
+    directory = path[:-1]
+    if "\\" in path or path.startswith("/") or directory != posixpath.normpath(directory):
+        return "is not a normalized repository-relative path; write it as `dir/`"
+    resolved = _resolve_exact_path(root, directory)
+    if resolved is None or not resolved.is_dir():
+        return "does not exist; remove the entry or move it to the new path"
+    return None
+
+
+def _invalid_comment_list_entries(root: Path) -> List[str]:
+    return _invalid_site_cap_entries(root, _UNLINKED_TODO_CAPS) + [
+        f"{path}: listed in _CLASSIFIED_COMMENT_PATHS but {problem}"
+        for path in _CLASSIFIED_COMMENT_PATHS
+        if (problem := _classified_path_problem(root, path))
+    ]
 
 
 def _report_invalid_allowlist_entries() -> int:
     root = Path.cwd()
-    problems = _invalid_xml_scan_list_entries(root) + _invalid_gpu_readback_list_entries(root)
+    problems = (
+        _invalid_xml_scan_list_entries(root)
+        + _invalid_gpu_readback_list_entries(root)
+        + _invalid_comment_list_entries(root)
+    )
     for problem in problems:
         print(problem)
     if problems:
@@ -1025,8 +1463,12 @@ def check_file(
     check_method_complexity: bool = False,
     method_complexity_baseline: str | None = None,
     method_complexity_baseline_renamed_identifier: Tuple[str, str] | None = None,
+    comment_baseline: str | None = None,
 ) -> List[Tuple[int, str, str]]:
     """Check a single file; return list of (line_number, description, remediation).
+
+    `comment_baseline` is the earlier source that new comments are found against, empty for a new
+    file and None to accept every unclassified comment.
 
     Lines marked `// NOLINT(banned_patterns)` or `// NOLINT(banned_patterns: reason)`
     are exempted.
@@ -1038,11 +1480,19 @@ def check_file(
 
     raw_lines = raw.splitlines()
     posix_path = path.as_posix()
+    comment_lexemes = _comment_lexemes(raw, path.suffix)
+    comment_blocks = _comment_blocks(raw, comment_lexemes) if path.suffix in _CPP_EXTS else []
+    adr_pointer_offsets = frozenset(block.start for block in comment_blocks if _adr_pointer(block))
     errors = _check_banned_characters(raw, raw_lines)
-    errors.extend(_check_comment_planning_references(raw, raw_lines, path.suffix, posix_path))
+    errors.extend(
+        _check_comment_planning_references(
+            raw, raw_lines, comment_lexemes, posix_path, adr_pointer_offsets
+        )
+    )
     if path.suffix not in _CPP_EXTS:
         return sorted(errors)
 
+    errors.extend(_check_comment_policy(comment_blocks, raw_lines, posix_path, comment_baseline))
     stripped = _strip_comments_and_strings(raw)
 
     for rule in _RULES:
@@ -1118,10 +1568,18 @@ def main(argv: List[str]) -> int:
         ),
     )
     parser.add_argument(
+        "--comment-baseline-ref",
+        help=(
+            "Git ref that new comments are found against. A comment whose text is not in the "
+            "file's version at the ref needs a comment policy prefix. Moving and rewrapping keep "
+            "the text; a file renamed since the ref is compared with its baseline path."
+        ),
+    )
+    parser.add_argument(
         "--require-allowlisted-files",
         action="store_true",
         help=(
-            "Fail when an XML markup scan or GPU readback allowlist or exemption entry is "
+            "Fail when an XML markup scan, GPU readback or comment policy list entry is "
             "malformed or names no file under the working directory."
         ),
     )
@@ -1177,44 +1635,72 @@ def _renamed_sources(baseline_commit: str) -> Dict[str, str]:
     }
 
 
+class _Baseline(NamedTuple):
+    commit: str
+    # The baseline path of each C++ file renamed since `commit`, by its current path.
+    renames: Dict[str, str]
+
+
+# A file's complexity and comments are normally compared with the same version of it.
+@functools.lru_cache(maxsize=1)
+def _git_show(commit: str, path: str) -> str | None:
+    completed = subprocess.run(
+        ["git", "show", f"{commit}:{path}"], check=False, capture_output=True, text=True
+    )
+    return completed.stdout if completed.returncode == 0 else None
+
+
+def _baseline_source(baseline: _Baseline, file_path: Path) -> Tuple[str | None, str, str]:
+    """Return a C++ file's baseline source, or None if it is new, and its old and new paths."""
+    relative_path = Path(os.path.relpath(file_path, Path.cwd())).as_posix()
+    if relative_path not in baseline.renames and relative_path in baseline.renames.values():
+        return None, relative_path, relative_path
+    baseline_path = baseline.renames.get(relative_path, relative_path)
+    return _git_show(baseline.commit, baseline_path), baseline_path, relative_path
+
+
 def _complexity_baseline(
-    baseline_commit: str | None, file_path: Path, renames: Dict[str, str]
+    baseline: _Baseline | None, file_path: Path
 ) -> Tuple[str | None, Tuple[str, str] | None]:
     """Return the stripped baseline source and any class rename implied by a file rename."""
-    if baseline_commit is None or file_path.suffix not in _CPP_EXTS:
+    if baseline is None or file_path.suffix not in _CPP_EXTS:
         return None, None
-    relative_path = Path(os.path.relpath(file_path, Path.cwd())).as_posix()
-    if relative_path not in renames and relative_path in renames.values():
-        return None, None
-    baseline_path = renames.get(relative_path, relative_path)
-    completed = subprocess.run(
-        ["git", "show", f"{baseline_commit}:{baseline_path}"],
-        check=False,
-        capture_output=True,
-        text=True,
-    )
-    if completed.returncode != 0:
+    source, baseline_path, relative_path = _baseline_source(baseline, file_path)
+    if source is None:
         return None, None
     renamed_identifier = (
         _renamed_identifier(baseline_path, relative_path)
         if baseline_path != relative_path
         else None
     )
-    return _strip_comments_and_strings(completed.stdout), renamed_identifier
+    return _strip_comments_and_strings(source), renamed_identifier
 
 
-def _prepare_complexity_baseline(args) -> Tuple[str | None, Dict[str, str], bool]:
-    """Resolve the baseline commit and rename map when method-complexity baselining is active."""
-    if not (args.check_method_complexity and args.complexity_baseline_ref):
-        return None, {}, True
-    baseline_commit = _resolve_baseline_commit(args.complexity_baseline_ref)
-    if baseline_commit is None:
-        print(
-            f"ERROR: invalid --complexity-baseline-ref: {args.complexity_baseline_ref}",
-            file=sys.stderr,
-        )
-        return None, {}, False
-    return baseline_commit, _renamed_sources(baseline_commit), True
+def _comment_baseline(baseline: _Baseline | None, file_path: Path) -> str | None:
+    """Return the source that new comments are found against: None without a baseline."""
+    if baseline is None or file_path.suffix not in _CPP_EXTS:
+        return None
+    return _baseline_source(baseline, file_path)[0] or ""
+
+
+def _prepare_baselines(args) -> Dict[str, _Baseline] | None:
+    """Resolve each requested baseline by option name, or return None if a ref is invalid."""
+    requested = {"--comment-baseline-ref": args.comment_baseline_ref}
+    if args.check_method_complexity:
+        requested["--complexity-baseline-ref"] = args.complexity_baseline_ref
+    by_commit: Dict[str, _Baseline] = {}
+    result: Dict[str, _Baseline] = {}
+    for option, ref in requested.items():
+        if not ref:
+            continue
+        commit = _resolve_baseline_commit(ref)
+        if commit is None:
+            print(f"ERROR: invalid {option}: {ref}", file=sys.stderr)
+            return None
+        if commit not in by_commit:
+            by_commit[commit] = _Baseline(commit, _renamed_sources(commit))
+        result[option] = by_commit[commit]
+    return result
 
 
 def _check_requested_paths(args) -> int:
@@ -1225,16 +1711,19 @@ def _check_requested_paths(args) -> int:
         return 0
 
     total_errors = _report_invalid_allowlist_entries() if args.require_allowlisted_files else 0
-    baseline_commit, renames, baseline_ok = _prepare_complexity_baseline(args)
-    if not baseline_ok:
+    baselines = _prepare_baselines(args)
+    if baselines is None:
         return 1
     for f in files:
-        baseline, renamed_identifier = _complexity_baseline(baseline_commit, f, renames)
+        baseline, renamed_identifier = _complexity_baseline(
+            baselines.get("--complexity-baseline-ref"), f
+        )
         errors = check_file(
             f,
             check_method_complexity=args.check_method_complexity,
             method_complexity_baseline=baseline,
             method_complexity_baseline_renamed_identifier=renamed_identifier,
+            comment_baseline=_comment_baseline(baselines.get("--comment-baseline-ref"), f),
         )
         for line, desc, remediation in errors:
             total_errors += 1

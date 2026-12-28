@@ -3365,6 +3365,7 @@ void EditorApp::beginUndoGesture(std::string label) {
       .before = captureDocumentSourceSnapshot(document.svgElement(), document.source()),
   };
   undoGesture_->before.selectionTargets = CaptureSelectionTargets(selection_);
+  undoGestureFrameVersion_ = document_.currentFrameVersion();
 }
 
 void EditorApp::endUndoGesture() {
@@ -3373,6 +3374,26 @@ void EditorApp::endUndoGesture() {
   }
   pendingDocumentSourceUndo_ = std::move(undoGesture_);
   undoGesture_.reset();
+}
+
+void EditorApp::cancelUndoGesture() {
+  if (!undoGesture_.has_value()) {
+    return;
+  }
+  const UndoSnapshot before = std::move(undoGesture_->before);
+  undoGesture_.reset();
+  document_.queue().clear();
+  pendingDocumentSourceUndo_.reset();
+  pendingSelectionAfterFlush_.reset();
+  pendingReplacementSelectionAfterFlush_.reset();
+  pendingTransformWritebacks_.clear();
+  pendingElementRemoveWritebacks_.clear();
+  if (document_.currentFrameVersion() == undoGestureFrameVersion_) {
+    pendingSelectionRestoreTargets_ = before.selectionTargets;
+    restorePendingSelectionTargets();
+    return;
+  }
+  ApplyTimelineSnapshot(*this, document_, before);
 }
 
 void EditorApp::refreshFirstSelectionCache() {

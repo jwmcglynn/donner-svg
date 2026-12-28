@@ -64,9 +64,9 @@ EM_ASYNC_JS(void, YieldRasterTask, (), {
   });
 });
 
-// Opt-in, bounded test trace: the document time of each render request, recorded after this
-// worker takes document access. A test that holds this worker's task yields knows from it exactly
-// which animation sample the newest rasterized frame shows. A full trace is marked, never stale.
+/// Opt-in, bounded test trace: the document time of each render request, recorded after this worker
+/// takes document access. A test that holds this worker's task yields knows from it exactly which
+/// animation sample the newest rasterized frame shows. A full trace is marked, never stale.
 EM_JS(void, TraceRasterDocumentTime, (double seconds), {
   const trace = globalThis['__donnerRasterRenderTrace'];
   if (!Array.isArray(trace)) return;
@@ -409,8 +409,8 @@ SampleThumbnailRenderResult RenderSampleThumbnail(
       .fontWakeRevision = request.fontWakeRevision,
       .outcome = SampleThumbnailRenderOutcome::RenderError,
   };
-  // A preview's font loads run on the shared worker; a foreground render's cancellation must be
-  // able to end them as well as the drawing between them.
+  // INVARIANT: Cancellation must also end font loads. They run on this worker, so a foreground
+  // render would wait for a slow one.
   const svg::ScopedFontLoadInterruption interruptFontLoads(
       [&cancellation] { return cancellation.isCancelled(); });
   std::optional<svg::SVGDocument> document =
@@ -439,7 +439,8 @@ SampleThumbnailRenderResult RenderSampleThumbnail(
     }
 #endif
     if (cancellation.isCancelled()) {
-      // A font load interrupted during outline conversion falls back to another face.
+      // INVARIANT: Keep nothing from a cancelled preview. An interrupted font load resolves to a
+      // fallback face, so the outlines can show the wrong font.
       result.bitmap = {};
       result.textureSnapshot.reset();
       result.outlinedSvg.clear();
@@ -478,8 +479,8 @@ bool HasPixelsOnRaster(const svg::compositor::CompositorTile& tile) {
 }
 
 bool CanPublishCompositorTiles(const svg::compositor::CompositorController* compositor) {
-  // An earlier tile can succeed before a later allocation fails. Keep the prior presentation
-  // until every nonempty paint-order slot has a tile payload from the current raster.
+  // INVARIANT: Every nonempty paint-order slot needs a tile from the current raster. An allocation
+  // can fail after earlier tiles succeeded, and a partial set would replace a complete frame.
   return compositor != nullptr &&
          compositor->lastRenderFrameStats().textureAllocationFailureCount == 0 &&
          compositor->hasCompletePaintOrderTilePayloads();
@@ -500,7 +501,7 @@ private:
   svg::RendererInterface& renderer_;
 };
 
-// Captures the full-canvas texture for a result and counts an allocation failure.
+/// Captures the full-canvas texture for a result and counts an allocation failure.
 void CaptureFullCanvasTextureForResult(svg::RendererInterface& renderer,
                                        std::shared_ptr<const svg::RendererTextureSnapshot>& texture,
                                        int& allocationFailureCount) {
@@ -518,7 +519,8 @@ void CaptureFrameSnapshotsForResult(svg::RendererInterface& renderer,
   if (shouldCancel && shouldCancel()) {
     return;
   }
-  // Texture export detaches the target, so explicit CPU capture goes first.
+  // INVARIANT: Take the CPU snapshot first. takeTextureSnapshot() moves the render target out of
+  // the renderer, so nothing is left to read back.
   if (plan.captureCpuSnapshot) {
     ZoneScopedN("Renderer::takeSnapshot");
     bitmap = renderer.takeSnapshotInterruptibly(shouldCancel);
@@ -716,9 +718,8 @@ PresentationSnapshotPlan ChoosePresentationSnapshotPlan(bool hasCompositedPrevie
                                                         bool requiresTextureSnapshotPresentation,
                                                         bool captureCpuSnapshot) {
   if (!hasCompositedPreview && !fullCanvasPresentationAllowed) {
-    // Nothing may be presented in place of the missing tiles, and the frame the renderer holds is
-    // either an earlier one (drag frames skip the main compose) or composed from those same
-    // missing tiles, so it is not a faithful capture either.
+    // INVARIANT: Capture nothing here. The renderer holds an earlier frame, because drag frames can
+    // skip the main compose, or a frame composed without the missing tiles.
     return PresentationSnapshotPlan{};
   }
 
@@ -729,10 +730,8 @@ PresentationSnapshotPlan ChoosePresentationSnapshotPlan(bool hasCompositedPrevie
     };
   }
 
-  // Without a composited preview the CPU bitmap *is* the presented frame, so it is always read
-  // back. When a preview covers the frame the readback is pure overhead for presentation, but
-  // `captureCpuSnapshot` callers (replay harnesses, goldens, thumbnail and diagnostic captures)
-  // consume `RenderResult::bitmap` directly and must still receive one.
+  // INVARIANT: A caller that sets captureCpuSnapshot reads RenderResult::bitmap, so a composited
+  // preview must not suppress that readback. Without a preview the bitmap is the presented frame.
   return PresentationSnapshotPlan{
       .captureCpuSnapshot = captureCpuSnapshot || !hasCompositedPreview,
   };
@@ -791,8 +790,9 @@ void RenderWorker::start() {
     SetFatalAbortThreadRole("render-worker");
     workerLoop();
 #ifdef __EMSCRIPTEN__
-    // Send held calls while the owner still services this thread: once it sees the worker exited
-    // it may block joining it, and a round trip from the thread's exit would then never return.
+    // INVARIANT: Send held calls before setting workerExited_. The owner may then block in join()
+    // and cannot serve a round trip, and calls still held at thread exit are dropped, which can
+    // make their device fail closed.
     gpu::browser::FlushBrowserDeferredCallsOnThisThread();
 #endif
     workerExited_.store(true, std::memory_order_release);
@@ -808,9 +808,8 @@ void RenderWorker::shutdown() {
   bool initiatedShutdown = false;
   {
     std::lock_guard<donner::Mutex> lock(mutex_);
-    // Detach first so no later worker completion can copy a callback into its local wake slot. A
-    // callback copied before this lock is still safe: the join below waits for it to return while
-    // the owner and its window remain alive.
+    // INVARIANT: Clear the callback under the lock, so that no later completion can copy it. A copy
+    // made earlier is still safe: the join below waits for it while the owner and its window live.
     wakeCallback_ = {};
     if (std::holds_alternative<ShutdownState>(workerState_)) {
       return;
@@ -838,7 +837,8 @@ void RenderWorker::shutdown() {
       window['__donnerRasterShutdownRequests'] = (window['__donnerRasterShutdownRequests'] || 0) + 1;
     });
     // clang-format on
-    // The app owns GPU promises used by explicit worker captures and device initialization.
+    // INVARIANT: Do not block in join() before the worker has exited. It may wait for GPU promises
+    // that only this thread's event loop settles, in explicit captures and device initialization.
     const double deadlineMs = emscripten_get_now() + 30000.0;
     while (!workerExited_.load(std::memory_order_acquire)) {
       UTILS_RELEASE_ASSERT(emscripten_get_now() < deadlineMs);
@@ -873,8 +873,8 @@ void RenderWorker::setIdleWarmup(std::function<bool()> step) {
 }
 
 void RenderWorker::requestIdleMaintenance() {
-  // A retirement may happen while the renderer mutex is held (for example while replacing a
-  // staged document). Do not take that mutex from the mailbox callback.
+  // INVARIANT: Do not lock mutex_ here. A GPU retirement calls this, and it can come from a thread
+  // that already holds mutex_ while it drops a staged result.
   idleWakeRequested_.store(true, std::memory_order_release);
   notifyOne();
 }
@@ -888,9 +888,8 @@ void RenderWorker::noteGpuWaitOutcome(const svg::RendererReadbackStats& readback
   if (gpuWaitFailure_.deviceLost &&
       gpuWaitFailure_.timedOutWaitSite == readbackStats.timedOutWaitSite &&
       gpuWaitFailure_.timedOutWaitMs == readbackStats.timedOutWaitMs) {
-    // Device loss is sticky, so every later frame re-reports it. Leave the
-    // generation alone for a repeat so a reader publishes each distinct
-    // failure once instead of on every poll.
+    // INVARIANT: Keep the generation for a repeat. Every frame after a device loss reports it
+    // again, and readers publish a failure once per generation.
     return;
   }
   gpuWaitFailure_.deviceLost = true;
@@ -905,9 +904,8 @@ void RenderWorker::notePublishedCompositedPreview(
     return;
   }
 
-  // A full-canvas fallback replaces the split tile set in `GlTextureCache`,
-  // so future split previews must resend pixels before switching back to
-  // metadata-only updates.
+  // INVARIANT: Forget the published tiles. The full-canvas tile replaced them in GlTextureCache, so
+  // a later metadata-only tile would refer to pixels that are gone.
   if (compositedPreview->tiles.size() == 1u &&
       compositedPreview->tiles.front().id == "full-canvas") {
     publishedCompositedTiles_.clear();
@@ -959,7 +957,6 @@ bool RenderWorker::isBusyWithIdleWake() {
   std::lock_guard<donner::Mutex> lock(mutex_);
   const bool warmupBusy = pendingCompositorWarmup_ || compositorWarmupActive_;
   if (warmupBusy) {
-    // Warmup completion wakes only registered callers; render states wake on their own.
     compositorWarmupReleaseWakePending_ = true;
   }
   return warmupBusy || workerStateBusy(workerState_);
@@ -1117,8 +1114,8 @@ void RenderWorker::waitAtCompletionBarrierForTesting() {
     return;
   }
   std::unique_lock<donner::Mutex> lock(mutex_);
-  // Only a render that will publish a result waits. A cancelled, superseded or shut-down render
-  // publishes nothing, so holding it would only delay the work that replaces it.
+  // INVARIANT: Hold only a render that will publish a result. Holding a cancelled, superseded or
+  // shut-down render would delay the work that replaces it.
   const auto publishesResult = [this] {
     const auto* rendering = std::get_if<RenderingState>(&workerState_);
     return rendering != nullptr && !rendering->pendingRequest.has_value();
@@ -1128,11 +1125,12 @@ void RenderWorker::waitAtCompletionBarrierForTesting() {
       !g_completionBarrierForTesting.compare_exchange_strong(armed, CompletionBarrier::Holding)) {
     return;
   }
-  // The release is a global store that cannot notify `cv_`, so it is polled.
+  // INVARIANT: Poll here. Releasing the barrier changes a global and does not notify cv_.
   while (g_completionBarrierForTesting.load() == CompletionBarrier::Holding && publishesResult()) {
     cv_.wait_for(lock, std::chrono::milliseconds(1));
   }
-  // A render that stopped publishing leaves the barrier armed for the render that replaces it.
+  // INVARIANT: Arm the barrier again if this render stopped publishing, or the render that replaces
+  // it is not held and the test waits for nothing.
   CompletionBarrier holding = CompletionBarrier::Holding;
   g_completionBarrierForTesting.compare_exchange_strong(holding, CompletionBarrier::Armed);
 #endif
@@ -1243,30 +1241,27 @@ void RenderWorker::cancelInFlight() {
     std::lock_guard<donner::Mutex> lock(mutex_);
     pendingCompositorWarmup_ = false;
     if (compositorWarmupActive_) {
-      // Cancellation-token sampling is not an acknowledgment. The worker may have completed its
-      // final poll while it still owns DocumentWriteAccess, so remember the waiter until the
-      // active flag and guard are released together below.
+      // INVARIANT: Register for the wake even though the warmup is cancelled. It may have polled
+      // the token for the last time while it still holds document access. It clears the active flag
+      // after it releases that access, and only then wakes the waiter.
       compositorWarmupReleaseWakePending_ = true;
       cancelCompositorWarmup_.cancel();
     }
     if (std::holds_alternative<RenderingState>(workerState_)) {
-      // Worker is mid-renderFrame. Transition to `Cancelling` (not
-      // `Idle`) so the editor's `!isBusy()` gates keep gating registry reads
-      // until the worker actually observes the cancel and bails.
+      // INVARIANT: Go to CancellingState, not IdleState. isBusy() must stay true until the worker
+      // has stopped reading the document.
       workerState_ = CancellingState{};
       cancelRender_.cancel();
       signalCancel = true;
     } else if (std::holds_alternative<DoneState>(workerState_)) {
-      // Worker raced to completion before we got here. The result
-      // is already staged, but the user-input event that triggered this cancel
-      // supersedes it. Drop the result and transition to Idle directly.
+      // INVARIANT: Drop a staged result too. It would keep isBusy() true and is outdated by the
+      // input that caused this cancel.
       workerState_ = IdleState{};
     }
 
-    // `isBusy()` and `cancelInFlight()` cannot form an atomic check-then-act pair. If the worker
-    // released its guard between those calls, cancellation is already settled and the deferred
-    // input still needs a retry frame. Active render/cancellation states provide their own later
-    // completion wake; an active compositor warmup uses the durable waiter above.
+    // INVARIANT: Wake the caller if the worker is already settled. It can finish between the
+    // caller's isBusy() and this call, and then no later completion wakes the deferred input. An
+    // active render, cancellation or warmup wakes the caller when it ends.
     const bool cancellationSettled =
         !compositorWarmupActive_ && (std::holds_alternative<IdleState>(workerState_) ||
                                      std::holds_alternative<DoneState>(workerState_));
@@ -1275,8 +1270,6 @@ void RenderWorker::cancelInFlight() {
     }
   }
   if (signalCancel) {
-    // Notify in case the worker was still in `cv_.wait` when we
-    // landed - its updated predicate also wakes on `Cancelling`.
     notifyOne();
   }
   if (wakeAfterSettledCancellation) {
@@ -1374,9 +1367,8 @@ std::optional<RenderResult> RenderWorker::pollResult() {
       replayResultHoldPollCount_.fetch_add(1, std::memory_order_release);
       const std::function<void()> wake = wakeCallback_;
       lock.unlock();
-      // Wasm's expensive main-frame gate is event-driven even though its lightweight scheduler
-      // runs every rAF. Request the next UI frame explicitly; otherwise the staged surface could
-      // remain behind the prior epoch until another input event arrives.
+      // INVARIANT: Request another frame after withholding a result. The editor draws on demand, so
+      // the result would otherwise stay staged until the next input event.
       if (wake) {
         wake();
       }
@@ -1503,7 +1495,7 @@ void RenderWorker::setWakeCallback(std::function<void()> callback) {
 void RenderWorker::setSampleThumbnailRendererCreationPlanForTesting(
     int requestNumber, std::chrono::milliseconds delay) {
   constexpr int kMaximumRequestNumber = 64;
-  constexpr std::chrono::milliseconds kMaximumDelay(5000);
+  constexpr std::chrono::milliseconds kMaximumDelay(20000);
   sampleThumbnailRendererCreationRequestForTesting_.store(
       std::clamp(requestNumber, 0, kMaximumRequestNumber), std::memory_order_release);
   sampleThumbnailRendererCreationDelayMsForTesting_.store(
@@ -1526,19 +1518,19 @@ bool RenderWorker::prepareSampleThumbnailRendererForRequest(
   return forceRecreate;
 }
 
-void RenderWorker::delaySampleThumbnailRendererCreationForTesting(bool shouldDelay,
-                                                                  int constructionStart) const {
+bool RenderWorker::delaySampleThumbnailRendererCreationForTesting(bool shouldDelay,
+                                                                  int constructionStart) {
   if (!shouldDelay) {
-    return;
+    return false;
   }
   const auto delay = std::chrono::milliseconds(
       sampleThumbnailRendererCreationDelayMsForTesting_.load(std::memory_order_acquire));
   if (delay.count() <= 0) {
-    return;
+    return false;
   }
 #ifdef __EMSCRIPTEN__
-  // Posted without waiting: this worker may hold work the canvas owner is waiting for while the
-  // main thread waits on the canvas owner for a snapshot. Posts from one thread keep their order.
+  // INVARIANT: Post without waiting. This worker may hold work that the canvas owner waits for
+  // while the main thread waits for the canvas owner. Posts from one thread keep their order.
   // clang-format off: the MAIN_THREAD_ASYNC_EM_ASM bodies here are JavaScript, not C++.
   MAIN_THREAD_ASYNC_EM_ASM(
       {
@@ -1550,8 +1542,15 @@ void RenderWorker::delaySampleThumbnailRendererCreationForTesting(bool shouldDel
       constructionStart);
   // clang-format on
 #endif
+  bool expired = false;
 #if DONNER_THREADING_ENABLED
-  std::this_thread::sleep_for(delay);
+  {
+    std::unique_lock<donner::Mutex> lock(mutex_);
+    expired = !cv_.wait_for(lock, delay, [this] {
+      return foregroundHandoffCountedForRendererCreation_ ||
+             std::holds_alternative<ShutdownState>(workerState_);
+    });
+  }
 #endif
 #ifdef __EMSCRIPTEN__
   // clang-format off: the MAIN_THREAD_ASYNC_EM_ASM body here is JavaScript, not C++.
@@ -1559,6 +1558,24 @@ void RenderWorker::delaySampleThumbnailRendererCreationForTesting(bool shouldDel
       { window['__donnerSampleThumbnailRendererCreationBlocked']['blocked'] = false; });
   // clang-format on
 #endif
+  return expired;
+}
+
+void RenderWorker::enterSampleThumbnailRendererConstruction(bool shouldDelay) {
+  int constructionStart = 0;
+  {
+    std::lock_guard<donner::Mutex> lock(mutex_);
+    constructionStart =
+        static_cast<int>(++sampleThumbnailCounters_.offscreenRendererConstructionStarts);
+    sampleThumbnailCounters_.offscreenRendererConstructionBlocked = shouldDelay;
+  }
+  const bool expired =
+      delaySampleThumbnailRendererCreationForTesting(shouldDelay, constructionStart);
+  std::lock_guard<donner::Mutex> lock(mutex_);
+  sampleThumbnailCounters_.offscreenRendererConstructionBlocked = false;
+  if (expired) {
+    sampleThumbnailCounters_.offscreenRendererConstructionHoldExpired = true;
+  }
 }
 
 void RenderWorker::finishSampleThumbnailRendererCreation() {
@@ -1627,11 +1644,11 @@ void RenderWorker::runIdleWarmupStep() {
     step = idleWarmupStep_;
   }
   if (step()) {
-    // Return to the worker loop at once for the next step instead of sleeping.
     idleWakeRequested_.store(true, std::memory_order_release);
     return;
   }
-  // Release what the finished step holds outside the lock.
+  // INVARIANT: Declare `finished` before the lock. What the step captured is then destroyed after
+  // the unlock, and that can release a GPU context.
   std::function<bool()> finished;
   std::lock_guard lock(mutex_);
   finished.swap(idleWarmupStep_);
@@ -1652,7 +1669,8 @@ bool RenderWorker::waitForRenderOrIdleMaintenance(std::unique_lock<donner::Mutex
     idleWakeRequested_.store(false, std::memory_order_release);
   }
 #ifdef __EMSCRIPTEN__
-  // Yield a real browser task outside locks without the timer clamp on repeated setTimeout calls.
+  // INVARIANT: Yield to a real browser task while no lock is held. YieldRasterTask() posts a
+  // channel message, because browsers clamp repeated setTimeout() calls.
   const auto yieldStart = std::chrono::steady_clock::now();
   YieldRasterTask();
   timing.idleYieldMs = elapsedMs(yieldStart);
@@ -1681,8 +1699,8 @@ bool RenderWorker::waitForRenderOrIdleMaintenance(std::unique_lock<donner::Mutex
   if (pollWhileIdle) {
     cv_.wait_for(lock, std::chrono::milliseconds(100), wakeRequested);
   } else if (NeedsTimedIdleWake(static_cast<bool>(idlePoll))) {
-    // A sparse wake services owner callbacks and a mailbox notification racing the lock handoff
-    // without requesting another document or UI frame.
+    // INVARIANT: Keep this wait timed. requestIdleMaintenance() notifies without locking mutex_, so
+    // its wake can be lost between the predicate check and the wait.
     cv_.wait_for(lock, std::chrono::seconds(1), wakeRequested);
   } else {
     cv_.wait(lock, wakeRequested);
@@ -1875,7 +1893,6 @@ void UpdateSampleThumbnailOutcomeCounters(SampleThumbnailRenderStats& counters,
 }  // namespace
 
 void RenderWorker::runCompositorWarmupIteration() {
-  // Re-check cancellation before the first renderer dereference.
   if (compositor_ != nullptr && compositorDocument_.has_value() &&
       !cancelCompositorWarmup_.isCancelled()) {
     svg::SVGDocument& warmupDocument = *compositorDocument_;
@@ -1913,20 +1930,7 @@ std::unique_ptr<svg::RendererInterface> RenderWorker::createEmscriptenSampleThum
     bool delaySampleThumbnailRendererCreation) {
   if (workerRoot != nullptr) {
     workerRoot->setOffscreenCreationHookForTesting([this, delaySampleThumbnailRendererCreation] {
-      int constructionStart = 0;
-      {
-        std::lock_guard<donner::Mutex> lock(mutex_);
-        constructionStart =
-            static_cast<int>(++sampleThumbnailCounters_.offscreenRendererConstructionStarts);
-        sampleThumbnailCounters_.offscreenRendererConstructionBlocked =
-            delaySampleThumbnailRendererCreation;
-      }
-      delaySampleThumbnailRendererCreationForTesting(delaySampleThumbnailRendererCreation,
-                                                     constructionStart);
-      {
-        std::lock_guard<donner::Mutex> lock(mutex_);
-        sampleThumbnailCounters_.offscreenRendererConstructionBlocked = false;
-      }
+      enterSampleThumbnailRendererConstruction(delaySampleThumbnailRendererCreation);
     });
   }
   std::unique_ptr<svg::RendererInterface> created = effectiveRoot.createOffscreenInstance();
@@ -1958,12 +1962,14 @@ svg::RendererInterface* RenderWorker::acquireSampleThumbnailOffscreenRenderer(
   return sampleThumbnailRenderer_.get();
 #else
   (void)workerRoot;
-  (void)delaySampleThumbnailRendererCreation;
   svg::RendererInterface* requestedRoot = request.nativeRenderer;
   if (requestedRoot == nullptr) {
     return nullptr;
   }
   if (sampleThumbnailRenderer_ == nullptr || sampleThumbnailRendererRoot_ != requestedRoot) {
+    if (delaySampleThumbnailRendererCreation) {
+      enterSampleThumbnailRendererConstruction(true);
+    }
     sampleThumbnailRenderer_ = requestedRoot->createOffscreenInstance();
     sampleThumbnailRendererRoot_ = requestedRoot;
     if (sampleThumbnailRenderer_ != nullptr) {
@@ -2460,8 +2466,8 @@ std::optional<RenderResult::CompositedPreview> RenderWorker::buildCompositedPrev
       previewTiles.push_back(std::move(*tile));
     }
   }
-  // The set is complete here, so a set that paints nothing is a correct empty frame. Tiles that all
-  // lost their payload are a failed one.
+  // INVARIANT: An empty preview is a correct frame only if no tile has anything to paint. If tiles
+  // lost their payload, the frame failed.
   const bool completeWithoutTiles = CompositorTilesPaintNothing(compositorTiles);
   if (previewTiles.empty() && !completeWithoutTiles) {
     return std::nullopt;
@@ -2676,7 +2682,8 @@ void RenderWorker::runForegroundIteration(RenderRequest& request, svg::Renderer&
   const svg::compositor::InteractionHint desiredKind = DesiredInteractionKind(request);
   syncPromotionsForRequest(request, desiredEntities, desiredKind, interactionPromotion);
 
-  // Everything below reads the root viewport, which the animation at this time may change.
+  // INVARIANT: Prepare the animated root viewport first. Everything below reads it, and the
+  // animation can change it at this time.
   if (!svg::internal::PrepareAnimatedRootViewport(
           requestDocument, [this]() { return cancelRender_.isCancelled(); },
           requestRenderer.preparationScheduler())) {
@@ -2719,8 +2726,8 @@ void RenderWorker::runForegroundIteration(RenderRequest& request, svg::Renderer&
       compositor_ != nullptr && !desiredEntities.empty() &&
       compositor_->interactionLayersCover(compositorEntities_, desiredEntities);
 
-  // Tile offsets are relative to the document origin that the capture records, so both read the
-  // viewBox that this render presented.
+  // INVARIANT: Use the viewBox that this render presented. Tile offsets are relative to the
+  // document origin that the capture records.
   const Box2d documentViewBox = UsableDocumentViewBox(requestDocument, semanticCanvasSize);
   const auto captured = CapturePresentationForRequest(request, requestDocument, compositorEntities_,
                                                       desiredPromotionCoverageComplete);

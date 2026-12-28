@@ -23,14 +23,14 @@ std::variant<DataUrlParser::Result, DataUrlParserError> DataUrlParser::Parse(
 
   Result result;
 
-  // If the URI is of format "data:image/png;base64,...", it is a data URL.
   if (!StringUtils::StartsWith(uri, dataPrefix)) {
     result.kind = Result::Kind::ExternalUrl;
     result.payload = RcString(uri);
     return result;
   }
 
-  // The first '#' starts the fragment, which is not part of the data. A '#' in the data is "%23".
+  // SPEC: Fetch Standard, section 6 (data: URL processor): the fragment is excluded before the data
+  // is read, so the first '#' ends the data even when it comes before the comma.
   std::string_view remaining = uri.substr(dataPrefix.size());
   remaining = remaining.substr(0, remaining.find('#'));
 

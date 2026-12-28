@@ -1,8 +1,5 @@
 #include "donner/svg/ElementText.h"
 
-#include <string>
-#include <vector>
-
 #include "donner/base/xml/XMLNode.h"
 #include "donner/base/xml/components/TreeComponent.h"
 #include "donner/base/xml/internal/XMLDocumentRegistry.h"
@@ -18,7 +15,6 @@
 #include "donner/svg/components/shadow/ShadowEntityComponent.h"
 #include "donner/svg/components/style/SelectorContent.h"
 #include "donner/svg/components/text/TextComponent.h"
-#include "donner/svg/components/text/TextContentProjection.h"
 #include "donner/svg/components/text/TextInvalidation.h"
 #include "donner/svg/renderer/RenderingContext.h"
 
@@ -106,39 +102,6 @@ void ApplyElementContents(EntityHandle element, const RcString& text) {
 }
 
 }  // namespace
-
-std::string ReadTextContent(EntityHandle element) {
-  Registry& registry = *element.registry();
-  std::string result;
-  std::vector<Entity> stack{element.get<TreeComponent>().firstChild()};
-  while (!stack.empty()) {
-    const Entity child = stack.back();
-    stack.pop_back();
-    if (child == entt::null) {
-      continue;
-    }
-    const EntityHandle handle(registry, child);
-    stack.push_back(handle.get<TreeComponent>().nextSibling());
-    if (handle.all_of<components::ShadowEntityComponent>()) {
-      continue;
-    }
-    if (const std::optional<xml::XMLNode> node = xml::XMLNode::TryCast(handle)) {
-      if (node->type() == xml::XMLNode::Type::Data || node->type() == xml::XMLNode::Type::CData) {
-        if (const std::optional<RcString> value = node->value()) {
-          result.append(value->data(), value->size());
-        }
-        continue;
-      }
-      if (node->type() != xml::XMLNode::Type::Element) {
-        continue;
-      }
-    }
-    if (components::SplitsDirectText(handle)) {
-      stack.push_back(handle.get<TreeComponent>().firstChild());
-    }
-  }
-  return result;
-}
 
 std::optional<RcString> WhyTextCannotBeStored(EntityHandle element, std::size_t bytes) {
   if (bytes == 0) {

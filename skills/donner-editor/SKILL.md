@@ -28,6 +28,9 @@ bazel-bin/tools/mcp-servers/editor-control/editor_control_mcp_server --profile=a
    - Use `pick` (`x`, `y`) to inspect the paint-order hit stack at any document coordinate.
    - Use `cleanliness` before finishing to verify `clean: true` (`embedded_raster_count == 0`, named groups, compact path structure).
 3. **`mutate`** (atomic revision-guarded batch, single Undo step)
+   - Each op sees the edits of the ops before it, so a batch can insert an element, group it, and then style the group.
+   - If any op is rejected, the whole batch is: source, revision, selection, and undo/redo history stay as they were.
+   - A batch first commits an unfinished pen, shape, or text edit as its own Undo step. That step stays even if the batch is then rejected.
    - `ops`: `select`, `set_attrs`, `set_styles`, `insert`, `delete`, `transform`, `group`, `ungroup`, `reorder`, `pathfinder`.
    - Pathfinder `kind`: `union`, `intersect`, `subtract_front`, `subtract_back`, `exclude`, `unbundle`.
    - Security boundary: `<script>`, `on*` event attributes, and external `http(s)://` hrefs are rejected.
@@ -38,11 +41,14 @@ bazel-bin/tools/mcp-servers/editor-control/editor_control_mcp_server --profile=a
 5. **`render`**
    - Single frame (`time_seconds`) or multi-timestamp animation strip (`times_seconds`, up to 64 frames).
    - Reference-guided refinement: pass `reference_png_path` to run `pixelmatch` and receive `differing_pixels`, `diff_pixel_percent`, and `worst_tiles` with the intersecting SVG element selectors (`contributors`) for each tile.
+   - Cropped or rescaled references: pass `reference_rect` (`{x, y, width, height}` in document units) to say which part of the document the image covers. The document is rendered onto the image's own pixel grid, so offsets and unequal x and y scales need no resampling. Rotated or skewed references are not supported.
+   - Pass `region` (same shape) to score only part of the document. The score and tiles then cover that region, and the returned images are cropped to it. Tile `x` and `y` still count from the top left of the whole raster, so subtract `region.pixel_rect.x` and `region.pixel_rect.y` to find a tile in a cropped image. Counts at the edge of a region can differ slightly from the same pixels in a full comparison, because anti-aliasing detection looks at neighboring pixels and the crop removes them. With either argument, the comparison also reports the scored `region` and each tile's `document_rect` in document units, and `contributors_truncated` when a tile has more elements than it lists.
+   - References are limited to 256 MiB, both as a file and decoded, which fits a render at the largest canvas size (8192x8192).
 
 ## Recommended Loop
 
 1. Load or create an SVG with semantic `<g id="...">` groups and a `<style>` block (`document`).
 2. Construct geometry with primitives and `mutate` Pathfinder booleans—never embed base64 rasters (`<image href="data:image/...">`).
-3. If refining against a reference image, call `render` with `reference_png_path`, inspect `worst_tiles[0].contributors`, and patch only those selectors until `diff_pixel_percent < 1.0`.
+3. If refining against a reference image, call `render` with `reference_png_path`, inspect `worst_tiles[0].contributors` (the elements whose bounds overlap the tile, normally including the root `svg`), work out which of them differs from the reference, and patch only that element. Repeat until `diff_pixel_percent < 1.0`.
 4. For animation, call `animate` (`rig_bone` -> `pose_ik` / `set_keyframe`), then verify motion with `render` (`times_seconds: [0.0, 0.5, 1.0, 2.0]`).
 5. Run `inspect` (`op: "cleanliness"`) and `document` (`op: "save"`).

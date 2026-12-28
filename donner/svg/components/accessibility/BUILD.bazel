@@ -1,0 +1,84 @@
+load("//build_defs:rules.bzl", "donner_cc_library", "donner_cc_test")
+
+donner_cc_library(
+    name = "aria_traits",
+    srcs = ["AriaTraits.cc"],
+    hdrs = ["AriaTraits.h"],
+    deps = [
+        "//donner/base",
+        "//donner/svg/core",
+    ],
+)
+
+donner_cc_library(
+    name = "element_semantics",
+    srcs = ["ElementSemantics.cc"],
+    hdrs = ["ElementSemantics.h"],
+    deps = [
+        ":aria_traits",
+        "//donner/base",
+        "//donner/base/xml/components",
+        "//donner/svg/components:components_core",
+        "//donner/svg/components:element_type_component",
+        "//donner/svg/components/shadow:components",
+        "//donner/svg/components/text:text_content_projection",
+    ],
+)
+
+donner_cc_library(
+    name = "accessibility_system_headers",
+    hdrs = ["AccessibilitySystem.h"],
+    visibility = ["//donner/svg:__pkg__"],
+    deps = [
+        "//donner/base",
+        "//donner/svg/core",
+    ],
+)
+
+donner_cc_library(
+    name = "accessibility_system",
+    srcs = ["AccessibilitySystem.cc"],
+    visibility = ["//donner/svg:__pkg__"],
+    deps = [
+        ":accessibility_system_headers",
+        ":aria_traits",
+        ":element_semantics",
+        "//donner/base",
+        "//donner/base/xml/components",
+        "//donner/svg/components:components_core",
+        "//donner/svg/components:document_resource_family_budget",
+        "//donner/svg/components:element_type_component",
+        "//donner/svg/components:svg_document_context",
+        "//donner/svg/components/shadow:components",
+        "//donner/svg/components/shape:shape_system",
+        "//donner/svg/components/style:components",
+        "//donner/svg/components/text:components",
+        "//donner/svg/components/text:text_content_projection",
+        "//donner/svg/components/text:text_system",
+        "//donner/svg/properties:property_parsing",
+    ],
+)
+
+donner_cc_test(
+    name = "accessibility_system_tests",
+    size = "small",
+    srcs = [
+        "tests/AccessibilitySystem_tests.cc",
+    ],
+    # The tests of large documents take close to the time limit together in sanitizer builds.
+    shard_count = 4,
+    variants = [
+        "tiny",
+        "text_full",
+        "geode",
+    ],
+    deps = [
+        ":aria_traits",
+        "//donner/base:base_test_utils",
+        "//donner/svg",
+        "//donner/svg/components:document_resource_family_budget",
+        "//donner/svg/tests:parser_test_utils",
+        "//donner/svg/text:text_tier_test_utils",
+        "@com_google_gtest//:gtest_main",
+    ],
+)

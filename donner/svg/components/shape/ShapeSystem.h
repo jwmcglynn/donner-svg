@@ -252,8 +252,11 @@ public:
    *
    * @param handle Entity handle to get the bounds for
    * @param includeStroke Whether to include the styled stroke outline.
+   * @param budget Shared admission budget for several queries, or null. With a budget, text in a
+   *   vertical writing mode is rejected.
    */
-  std::optional<Box2d> getShapeWorldBounds(EntityHandle handle, bool includeStroke = false);
+  std::optional<Box2d> getShapeWorldBounds(EntityHandle handle, bool includeStroke = false,
+                                           CircleClipGeometryBudget* budget = nullptr);
 
   /**
    * Returns true if the shape's path fill intersects the given point.

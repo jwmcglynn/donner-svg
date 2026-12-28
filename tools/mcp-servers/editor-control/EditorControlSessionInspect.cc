@@ -89,23 +89,23 @@ CleanlinessStats AuditDocumentCleanliness(svg::SVGDocument& document) {
 }
 
 json InspectElementDetails(const svg::SVGElement& element, const std::optional<Box2d>& bounds) {
-  json attrs = json::object();
-  element.withReadAccess([&](svg::DocumentReadAccess&, EntityHandle) {
+  return element.withReadAccess([&](svg::DocumentReadAccess&, EntityHandle) {
+    json attrs = json::object();
     for (const auto* name : {"transform", "fill", "stroke", "stroke-width", "opacity", "d", "href",
                              "data-donner-bone-end", "data-donner-locked"}) {
       if (const auto val = element.getAttribute(name)) {
         attrs[name] = val->str();
       }
     }
+    return json{
+        {"entity", EntityToJsonValue(element.entity())},
+        {"tag", element.tagName().toString()},
+        {"id", std::string(element.id())},
+        {"class", std::string(element.className())},
+        {"world_bounds", bounds.has_value() ? BoxToJson(*bounds) : json(nullptr)},
+        {"attrs", std::move(attrs)},
+    };
   });
-  return json{
-      {"entity", EntityToJsonValue(element.entity())},
-      {"tag", element.tagName().toString()},
-      {"id", std::string(element.id())},
-      {"class", std::string(element.className())},
-      {"world_bounds", bounds.has_value() ? BoxToJson(*bounds) : json(nullptr)},
-      {"attrs", std::move(attrs)},
-  };
 }
 
 ToolCallResult BuildSummaryResult(EditorApp& app, int canvasWidth, int canvasHeight,

@@ -1,0 +1,46 @@
+load("//build_defs:rules.bzl", "donner_cc_fuzzer", "donner_cc_library", "donner_cc_test")
+load("//build_defs:visibility.bzl", "donner_internal_visibility")
+
+donner_cc_library(
+    name = "ipc",
+    srcs = [
+        "IpcError.cc",
+        "MessageCodec.cc",
+    ],
+    hdrs = [
+        "IpcError.h",
+        "MessageCodec.h",
+        "MessageSchema.h",
+    ],
+    visibility = donner_internal_visibility(),
+    deps = [
+        "//donner/base",
+    ],
+)
+
+donner_cc_library(
+    name = "test_messages",
+    hdrs = ["tests/TestMessages.h"],
+    deps = [":ipc"],
+)
+
+donner_cc_test(
+    name = "message_codec_tests",
+    size = "small",
+    srcs = ["tests/MessageCodec_tests.cc"],
+    deps = [
+        ":ipc",
+        ":test_messages",
+        "@com_google_gtest//:gtest_main",
+    ],
+)
+
+donner_cc_fuzzer(
+    name = "message_codec_fuzzer",
+    srcs = ["tests/MessageCodec_fuzzer.cc"],
+    corpus = "tests/message_codec_corpus",
+    deps = [
+        ":ipc",
+        ":test_messages",
+    ],
+)

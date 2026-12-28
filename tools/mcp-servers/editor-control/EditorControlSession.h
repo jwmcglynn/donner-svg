@@ -196,9 +196,11 @@ private:
   ToolCallResult dispatchSourcePaneEdits(const std::vector<SourceEditIntent>& intents,
                                          const LoadOptions& options);
   [[nodiscard]] bool loadCurrentSourceText(const LoadOptions& options, std::string_view sourcePath,
-                                           bool resetRenderVersion, nlohmann::json* loadInfo,
-                                           std::string* error);
+                                           nlohmann::json* loadInfo, std::string* error);
   void installFontCatalogOnDocument();
+  /// Put the session's font catalog, canvas size and animation time on the document if the last
+  /// flush replaced it, such as to restore an undo snapshot.
+  void restoreSessionStateAfterReplacement();
   [[nodiscard]] nlohmann::json sourceStateJson() const;
 
 public:
@@ -227,8 +229,21 @@ public:
   };
 
 private:
+  /// Renders the document as it is now, together with any active gesture.
+  ///
+  /// @param results Receives the captured frame.
+  /// @param error Receives the reason for a failure.
+  /// @param rasterViewport Document window and raster size to render. By default, the document
+  ///   canvas. Any other viewport leaves the displayed frame as it was.
+  /// @return True if a frame was captured.
   [[nodiscard]] bool renderCurrentFrame(std::vector<CapturedRenderResult>* results,
-                                        std::string* error);
+                                        std::string* error,
+                                        const EditorRasterViewport& rasterViewport = {});
+  /// Captures a result that was just polled from the render worker.
+  ///
+  /// @param result Polled result.
+  /// @param isDisplayed True to make the result the displayed frame. False to keep the current one.
+  [[nodiscard]] CapturedRenderResult captureRenderResult(RenderResult result, bool isDisplayed);
   [[nodiscard]] std::optional<svg::RendererBitmap> composeDisplayFrameBitmap(
       const DisplayFrameSnapshot& display) const;
   DisplayFrameSnapshot recordDisplayFrame(const RenderResult& result);
@@ -251,6 +266,9 @@ private:
   /// Undo or redo one timeline entry and flush it, as the shell does; false if none applied.
   bool applyHistoryAction(bool undo);
   void syncSourceTextFromDocumentIfChanged();
+  /// Restore the document, selection, canvas and animation time from before a rejected `mutate`
+  /// batch, and mark the document clean unless \p wasDirty. The undo history is not changed.
+  void cancelMutateBatch(bool wasDirty);
   [[nodiscard]] bool setActiveToolForReplay(std::string_view tool, std::string* error);
   /// Finish an open pen draft as a tool switch does, flushing any change.
   void endPenDraft();
