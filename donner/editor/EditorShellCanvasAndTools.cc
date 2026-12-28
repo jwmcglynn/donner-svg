@@ -1033,15 +1033,9 @@ ToolbarPaintState EditorShell::toolbarPaintStateForFrame(bool rendererBusy, bool
   const FillStrokeWidgetInteractionState interactionState = ResolveFillStrokeWidgetInteractionState(
       app_.hasDocument(), rendererBusy, authoringSuspended, paintSnapshotMatchesSelection);
   *canEditPaint = interactionState.canEdit;
-  std::string editorSource;
-  std::string documentSource;
   std::optional<std::string_view> sourceForRanges;
-  if (*canEditPaint) {
-    editorSource = textEditor_.getText();
-    documentSource = app_.document().sourceText();
-    if (editorSource == documentSource) {
-      sourceForRanges = std::string_view(editorSource);
-    }
+  if (*canEditPaint && sourcePaneShowsDocument()) {
+    sourceForRanges = app_.document().sourceText();
   }
   // INVARIANT: Reuse paint snapshots during gestures and Preview to avoid worker-owned DOM reads.
   if (interactionState.refreshPaintSnapshot) {
@@ -1129,8 +1123,11 @@ bool EditorShell::clearSelectionPaint(bool fill) {
 }
 
 void EditorShell::revealToolbarPaintChipSource(const ToolbarPaintSlotState& slot) {
-  if (slot.reference.has_value() && slot.reference->sourceRange.has_value()) {
-    revealSourceRange(*slot.reference->sourceRange);
+  if (!slot.reference.has_value() || !slot.reference->sourceRange.has_value()) {
+    return;
+  }
+  if (const std::optional<SourceByteRange> range = paneRangeOf(*slot.reference->sourceRange)) {
+    revealSourceRange(*range);
   }
 }
 

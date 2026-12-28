@@ -1378,6 +1378,9 @@ private:
   /// Range of the source pane that shows \p element, with the text that is not accepted inside it.
   [[nodiscard]] std::optional<SourceByteRange> elementPaneRange(
       const svg::SVGElement& element) const;
+  /// Range of the source pane that shows the document's \p documentRange, or `std::nullopt` while
+  /// the pane does not show the document.
+  [[nodiscard]] std::optional<SourceByteRange> paneRangeOf(SourceByteRange documentRange) const;
   /// Element at a caret or pointer position of the source pane. Text that is not accepted has none.
   [[nodiscard]] std::optional<svg::SVGElement> elementAtPaneOffset(std::size_t paneOffset) const;
   /// First source-pane line of the primary selected element, if it has a source location.

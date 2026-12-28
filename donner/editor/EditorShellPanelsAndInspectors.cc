@@ -332,6 +332,13 @@ std::optional<SourceByteRange> EditorShell::elementPaneRange(const svg::SVGEleme
   return range.has_value() ? PaneRangeForDocumentRange(view, *range) : std::nullopt;
 }
 
+std::optional<SourceByteRange> EditorShell::paneRangeOf(SourceByteRange documentRange) const {
+  if (!sourcePaneShowsDocument() || !app_.document().hasSourceView()) {
+    return std::nullopt;
+  }
+  return PaneRangeForDocumentRange(app_.document().sourceView(), documentRange);
+}
+
 std::optional<svg::SVGElement> EditorShell::elementAtPaneOffset(std::size_t paneOffset) const {
   if (!app_.hasDocument() || !app_.document().hasSourceView()) {
     return std::nullopt;
