@@ -4,6 +4,7 @@
 #include <cmath>
 #include <initializer_list>
 #include <limits>
+#include <numbers>
 #include <optional>
 #include <span>
 #include <utility>
@@ -14,10 +15,6 @@
 #include "donner/base/Utils.h"
 
 namespace donner {
-
-// ============================================================================
-// Path
-// ============================================================================
 
 std::ostream& operator<<(std::ostream& os, Path::Verb verb) {
   switch (verb) {
@@ -47,7 +44,6 @@ Box2d Path::bounds() const {
       case Verb::LineTo: box.addPoint(points_[cmd.pointIndex]); break;
 
       case Verb::QuadTo: {
-        // Find the start point (previous command's end point or the moveTo).
         const Vector2d& start =
             (cmd.pointIndex >= 2)
                 ? points_[cmd.pointIndex - 1]
@@ -258,7 +254,6 @@ std::optional<double> SubdivideCubicLength(const std::array<Vector2d, 4>& pts, d
     return std::nullopt;
   }
 
-  // De Casteljau subdivision at t=0.5.
   const Vector2d p01 = (pts[0] + pts[1]) * 0.5;
   const Vector2d p12 = (pts[1] + pts[2]) * 0.5;
   const Vector2d p23 = (pts[2] + pts[3]) * 0.5;
@@ -330,7 +325,6 @@ Vector2d endPointOfCommand(const std::vector<Path::Command>& commands,
     case Path::Verb::QuadTo: return points[cmd.pointIndex + 1];
     case Path::Verb::CurveTo: return points[cmd.pointIndex + 2];
     case Path::Verb::ClosePath: {
-      // Walk backwards to find the last MoveTo.
       for (size_t j = i; j-- > 0;) {
         if (commands[j].verb == Path::Verb::MoveTo) {
           return points[commands[j].pointIndex];
@@ -435,7 +429,9 @@ void AppendMeasuredCubic(SegmentVector& segments, ArcSampleVector& arcSamples,
     valid = false;
     return;
   }
-  // Use the same ordered cumulative length retained by the arc samples.
+  // INVARIANT: Use `cumulativeLength`, not the value of `segmentLength`. The arc samples hold the
+  // former. The other sum can round to another length, so the end of the segment would not match
+  // its last sample.
   if (!std::isfinite(cumulativeLength) ||
       cumulativeLength > std::numeric_limits<double>::max() - totalLength) {
     arcSamples.resize(firstSample);
@@ -754,7 +750,8 @@ std::optional<std::size_t> Path::commandIndexAtArcLength(double distance) const 
     return std::nullopt;
   }
   const double target = std::clamp(distance, 0.0, measured.pathLength());
-  // Every command except MoveTo has one measured segment.
+  // INVARIANT: Count a segment for every command except MoveTo, as `MeasureCommand` does.
+  // Otherwise the index is that of another command.
   double end = 0.0;
   std::size_t segmentIndex = 0;
   for (std::size_t i = 0; i < commands_.size(); ++i) {
@@ -840,7 +837,8 @@ Path::PointOnPath Path::MeasuredPath::pointAtArcLength(double distance,
     return PointOnMeasuredLine(segment, remaining, segmentLength);
   }
   if (distance == segment.endLength) {
-    // Global-to-local subtraction can round beyond the last retained sample.
+    // INVARIANT: Do not search the arc samples at the end of the segment. `remaining` can round
+    // beyond the last sample, and the point would be reported as invalid.
     const Vector2d tangent = evalMeasuredCubicTangent(segment.points, 1.0);
     return {segment.points[3], tangent, std::atan2(tangent.y, tangent.x), true};
   }
@@ -866,18 +864,16 @@ Vector2d Path::pointAt(size_t index, double t) const {
     case Verb::QuadTo: {
       const Vector2d start = startPointOfCommand(commands_, points_, index);
       const double rev_t = 1.0 - t;
-      return rev_t * rev_t * start                        // (1 - t)^2 * P0
-             + 2.0 * rev_t * t * points_[cmd.pointIndex]  // 2(1 - t)t * P1
-             + t * t * points_[cmd.pointIndex + 1];       // t^2 * P2
+      return rev_t * rev_t * start + 2.0 * rev_t * t * points_[cmd.pointIndex] +
+             t * t * points_[cmd.pointIndex + 1];
     }
 
     case Verb::CurveTo: {
       const Vector2d start = startPointOfCommand(commands_, points_, index);
       const double rev_t = 1.0 - t;
-      return rev_t * rev_t * rev_t * start                        // (1 - t)^3 * P0
-             + 3.0 * t * rev_t * rev_t * points_[cmd.pointIndex]  // 3t(1 - t)^2 * P1
-             + 3.0 * t * t * rev_t * points_[cmd.pointIndex + 1]  // 3t^2(1 - t) * P2
-             + t * t * t * points_[cmd.pointIndex + 2];           // t^3 * P3
+      return rev_t * rev_t * rev_t * start + 3.0 * t * rev_t * rev_t * points_[cmd.pointIndex] +
+             3.0 * t * t * rev_t * points_[cmd.pointIndex + 1] +
+             t * t * t * points_[cmd.pointIndex + 2];
     }
   }
 
@@ -906,14 +902,12 @@ Vector2d Path::tangentAt(size_t index, double t) const {
       const Vector2d start = startPointOfCommand(commands_, points_, index);
       const double rev_t = 1.0 - t;
 
-      // Derivative of quadratic Bézier: 2[(1-t)(P1 - P0) + t(P2 - P1)]
       const Vector2d p_1_0 = points_[cmd.pointIndex] - start;
       const Vector2d p_2_1 = points_[cmd.pointIndex + 1] - points_[cmd.pointIndex];
 
       Vector2d derivative = 2.0 * (rev_t * p_1_0 + t * p_2_1);
 
       if (NearZero(derivative.lengthSquared())) {
-        // Degenerate: control point coincides with an endpoint.
         derivative = points_[cmd.pointIndex + 1] - start;
       }
       return derivative;
@@ -923,20 +917,14 @@ Vector2d Path::tangentAt(size_t index, double t) const {
       const Vector2d start = startPointOfCommand(commands_, points_, index);
       const double rev_t = 1.0 - t;
 
-      // Derivative of cubic Bézier:
-      // 3[(1-t)^2 (P1 - P0) + 2(1-t)t(P2 - P1) + t^2(P3 - P2)]
       const Vector2d p_1_0 = points_[cmd.pointIndex] - start;
       const Vector2d p_2_1 = points_[cmd.pointIndex + 1] - points_[cmd.pointIndex];
       const Vector2d p_3_2 = points_[cmd.pointIndex + 2] - points_[cmd.pointIndex + 1];
 
-      const Vector2d derivative = 3.0 * (rev_t * rev_t * p_1_0      // (1 - t)^2 * (P1 - P0)
-                                         + 2.0 * t * rev_t * p_2_1  // 2t(1-t) * (P2 - P1)
-                                         + t * t * p_3_2            // t^2 * (P3 - P2)
-                                        );
+      const Vector2d derivative =
+          3.0 * (rev_t * rev_t * p_1_0 + 2.0 * t * rev_t * p_2_1 + t * t * p_3_2);
 
       if (NearZero(derivative.lengthSquared())) {
-        // First derivative is zero - degenerate curve with coincident control points.
-        // Adjust t slightly and retry.
         double adjustedT = t;
         if (NearEquals(t, 0.0, 0.000001)) {
           adjustedT = 0.01;
@@ -977,11 +965,10 @@ void ComputeMiter(Box2d& box, const Vector2d& currentPoint, const Vector2d& tang
                   const Vector2d& tangent1, double strokeWidth, double miterLimit) {
   const double intersectionAngle = tangent0.angleWith(-tangent1);
 
-  // If we're under the miter limit, the miter applies. However, don't apply it if the tangents are
-  // colinear, since it would not apply in a consistent direction.
+  // INVARIANT: Colinear tangents add no miter. Their difference points forwards or backwards
+  // depending on their lengths, so the point would have no consistent direction.
   const double miterLength = strokeWidth / std::sin(intersectionAngle * 0.5);
   if (miterLength < miterLimit && !NearEquals(intersectionAngle, MathConstants<double>::kPi)) {
-    // We haven't exceeded the miter limit, compute the extrema.
     const double jointAngle = (tangent0 - tangent1).angle();
     box.addPoint(currentPoint + miterLength * Vector2d(std::cos(jointAngle), std::sin(jointAngle)));
   }
@@ -1015,14 +1002,12 @@ Box2d Path::strokeMiterBounds(double strokeWidth, double miterLimit) const {
       }
       case Verb::ClosePath: {
         if (lastIndex != kNPos) {
-          // For ClosePath, start with a standard line segment.
           const Vector2d lastTangent = tangentAt(lastIndex, 1.0);
           const Vector2d tangent = tangentAt(i, 0.0);
 
           ComputeMiter(box, current, lastTangent, tangent, strokeWidth, miterLimit);
           current = points_[cmd.pointIndex];
 
-          // Then "join" it to the first segment of the subpath.
           const Vector2d joinTangent = tangentAt(lastMoveToIndex, 0.0);
           ComputeMiter(box, current, tangent, joinTangent, strokeWidth, miterLimit);
         }
@@ -1077,8 +1062,6 @@ Box2d Path::strokeMiterBounds(double strokeWidth, double miterLimit) const {
 
 namespace {
 
-// ---- Hit-testing helpers ----
-
 constexpr double kHitTestTolerance = 0.001;
 /// Distance from point \p p to the line segment (a, b).
 double DistanceFromPointToLine(const Vector2d& p, const Vector2d& a, const Vector2d& b) {
@@ -1128,7 +1111,8 @@ std::optional<Box2d> CubicQueryBounds(const Vector2d& point,
     bounds.addPoint(control);
   }
   bounds = bounds.inflatedBy(padding);
-  // Round outwards so inflation cannot discard a point at the tolerance boundary.
+  // INVARIANT: Round outwards, or the bounds can leave out a point that is exactly at the
+  // tolerance.
   constexpr double kInfinity = std::numeric_limits<double>::infinity();
   bounds.topLeft.x = std::nextafter(bounds.topLeft.x, -kInfinity);
   bounds.topLeft.y = std::nextafter(bounds.topLeft.y, -kInfinity);
@@ -1147,8 +1131,8 @@ std::optional<int> WindingNumberContributionCurve(const Vector2d& p0, const Vect
     return std::nullopt;
   }
 
-  // The positive-x winding ray cannot meet a curve outside its control hull's y-range,
-  // or a curve wholly to its left. Curves to the right can still contribute winding.
+  // INVARIANT: Do not reject a curve to the right of the point. The winding ray goes towards
+  // positive x, so such a curve can still cross it.
   if (const auto bounds = CubicQueryBounds(point, {p0, p1, p2, p3});
       bounds && (point.y < bounds->topLeft.y || point.y > bounds->bottomRight.y ||
                  point.x > bounds->bottomRight.x)) {
@@ -1454,9 +1438,9 @@ bool Path::isInside(const Vector2d& point, FillRule fillRule, double boundaryTol
   if (!std::isfinite(boundaryTolerance) || boundaryTolerance < 0.0) {
     return false;
   }
-  // A point farther than the boundary tolerance from a curve is on the same side of any chord
-  // within that tolerance, so flattening to it keeps the winding exact for every point that is not
-  // a boundary hit, and the flatness target scales with the tolerance the caller chose.
+  // INVARIANT: Do not flatten more coarsely than the boundary tolerance. A point farther than that
+  // from a curve is on the same side of any chord within it, so the winding stays exact for every
+  // point that is not a boundary hit.
   const double windingTolerance = boundaryTolerance > 0.0 ? boundaryTolerance : kHitTestTolerance;
   return IsInsideWithTolerances(commands_, points_, point, fillRule, boundaryTolerance,
                                 windingTolerance);
@@ -1474,7 +1458,8 @@ namespace {
  * If the tangents are not opposite, returns the normalized sum (the halfway direction). If one of
  * them is zero, this is the direction of the other one.
  * If the tangents are opposite (a cusp), there are two halfway directions, and SVG 2 section 13.7.4
- * does not say which one to use. Returns \p prevTangent turned by -90 degrees.
+ * does not say which one to use. Returns \p prevTangent turned by -90 degrees, like
+ * Chrome and the web-platform-tests case markers-orient-002.
  */
 Vector2d InterpolateTangents(const Vector2d& prevTangent, const Vector2d& nextTangent) {
   const Vector2d sum = prevTangent + nextTangent;
@@ -1483,7 +1468,6 @@ Vector2d InterpolateTangents(const Vector2d& prevTangent, const Vector2d& nextTa
     return sum.normalize();
   }
 
-  // This is the choice of Chrome and of the web-platform-tests case markers-orient-002.
   return Vector2d(prevTangent.y, -prevTangent.x).normalize();
 }
 
@@ -1495,7 +1479,6 @@ Vector2d tangentAtStart(const std::vector<Path::Command>& commands,
 
   switch (cmd.verb) {
     case Path::Verb::MoveTo:
-      // Tangent of a MoveTo is the tangent at the start of the next command.
       if (i + 1 < commands.size()) {
         return tangentAtStart(commands, points, i + 1);
       }
@@ -1504,20 +1487,16 @@ Vector2d tangentAtStart(const std::vector<Path::Command>& commands,
     case Path::Verb::LineTo: return points[cmd.pointIndex] - start;
 
     case Path::Verb::QuadTo: {
-      // Derivative of quadratic at t=0: 2*(P1 - P0).
       Vector2d tangent = 2.0 * (points[cmd.pointIndex] - start);
       if (NearZero(tangent.lengthSquared())) {
-        // Degenerate: control == start, use (end - start).
         tangent = points[cmd.pointIndex + 1] - start;
       }
       return tangent;
     }
 
     case Path::Verb::CurveTo: {
-      // Derivative of cubic at t=0: 3*(P1 - P0).
       Vector2d tangent = 3.0 * (points[cmd.pointIndex] - start);
       if (NearZero(tangent.lengthSquared())) {
-        // Degenerate: c1 == start, try c2.
         tangent = 3.0 * (points[cmd.pointIndex + 1] - start);
         if (NearZero(tangent.lengthSquared())) {
           tangent = points[cmd.pointIndex + 2] - start;
@@ -1527,7 +1506,6 @@ Vector2d tangentAtStart(const std::vector<Path::Command>& commands,
     }
 
     case Path::Verb::ClosePath: {
-      // ClosePath is a line from current point back to the subpath start.
       return endPointOfCommand(commands, points, i) - start;
     }
   }
@@ -1550,7 +1528,6 @@ Vector2d tangentAtEnd(const std::vector<Path::Command>& commands,
     case Path::Verb::LineTo: return points[cmd.pointIndex] - start;
 
     case Path::Verb::QuadTo: {
-      // Derivative of quadratic at t=1: 2*(P2 - P1).
       Vector2d tangent = 2.0 * (points[cmd.pointIndex + 1] - points[cmd.pointIndex]);
       if (NearZero(tangent.lengthSquared())) {
         tangent = points[cmd.pointIndex + 1] - start;
@@ -1559,7 +1536,6 @@ Vector2d tangentAtEnd(const std::vector<Path::Command>& commands,
     }
 
     case Path::Verb::CurveTo: {
-      // Derivative of cubic at t=1: 3*(P3 - P2).
       Vector2d tangent = 3.0 * (points[cmd.pointIndex + 2] - points[cmd.pointIndex + 1]);
       if (NearZero(tangent.lengthSquared())) {
         tangent = 3.0 * (points[cmd.pointIndex + 2] - points[cmd.pointIndex]);
@@ -1614,12 +1590,14 @@ public:
   /// Directions of a segment without a length at or directly after command \p i, the last one
   /// visited.
   SegmentDirections zeroLengthAfter(size_t i) {
-    // It starts in the direction of the closest segment with a length before it, and ends in the
-    // direction of the closest one after it. If there is only one of them, both directions are the
-    // same. The rules name the entire path, so other subpaths count too.
+    // SPEC: SVG 2 section 9.4 (Path directionality): the segment starts in the end direction of the
+    // closest segment with a length before it, and ends in the start direction of the closest one
+    // after it. If there is only one of them, both directions are the same. The rules name the
+    // entire path, so other subpaths count too.
     const Vector2d following = followingDirection(i + 1);
     if (preceding_ == Vector2d::Zero() && following == Vector2d::Zero()) {
-      // The entire path has no length, and points along the positive x-axis.
+      // SPEC: SVG 2 section 9.4 (Path directionality): a path without a length points along the
+      // positive x-axis.
       return {Vector2d(1.0, 0.0), Vector2d(1.0, 0.0)};
     }
     return {preceding_ != Vector2d::Zero() ? preceding_ : following,
@@ -1664,20 +1642,17 @@ std::vector<Path::Vertex> Path::vertices() const {
   std::vector<Vertex> result;
   std::optional<size_t> openPathCommand;
   bool justMoved = false;
-  // Index in `result` of the current subpath's first vertex, and the start direction of its first
-  // segment.
   size_t subpathStartVertex = 0;
   Vector2d subpathStartDirection;
   SegmentDirectionWalk directionWalk(commands_, points_);
-  // End direction of the segment before the current command. Zero after a MoveTo.
   Vector2d previousEnd;
 
   bool wasInternal = false;
   for (size_t i = 0; i < commands_.size(); ++i) {
     const Command& command = commands_[i];
 
-    // Each command places the vertex at the end of the command before it, unless that point is
-    // internal. A ClosePath also places the last vertex of its subpath.
+    // INVARIANT: A command places the vertex at its start, so the flag of the command before it
+    // counts. With its own flag, the wrong vertex would be left out.
     const bool startIsInternal = wasInternal;
     wasInternal = command.isInternal;
 
@@ -1685,8 +1660,8 @@ std::vector<Path::Vertex> Path::vertices() const {
       if (openPathCommand) {
         assert(i > 0);
 
-        // Place a vertex at the end of the previous segment. For open subpaths, the orientation is
-        // the direction of the line. Consecutive movetos have a vertex each (SVG 2 section 9.5.3).
+        // SPEC: SVG 2 section 9.5.3 (Zero-length path segments): a marker is drawn on every vertex,
+        // also when movetos follow each other.
         result.push_back(directionWalk.endOfOpenSubpath(i - 1, previousEnd));
       }
 
@@ -1700,12 +1675,13 @@ std::vector<Path::Vertex> Path::vertices() const {
     assert(i > 0);
     const SegmentDirections directions = directionWalk.visit(i);
 
-    // Place a vertex at the start of the segment. The closing line of a ClosePath is a segment even
-    // when it has zero length, so the end of the segment before it is a vertex of its own.
+    // SPEC: SVG 2 section 9.5.3 (Zero-length path segments): the end of a segment without a length
+    // is a vertex too. The closing line of a ClosePath can be such a segment, so the end of the
+    // segment before it is a vertex of its own.
     if (justMoved) {
-      // For an open subpath, the orientation is the direction of the first segment. A ClosePath
-      // changes it below. A subpath that goes on after a ClosePath without a MoveTo in the path
-      // data has no vertex here, because the last vertex of the closed subpath is at this point.
+      // INVARIANT: A subpath that goes on after a ClosePath without a moveto in the path data gets
+      // no vertex here. The last vertex of the closed subpath is at this point, so another one
+      // would draw an extra marker.
       subpathStartDirection = directions.start;
       if (!startIsInternal) {
         result.push_back(Vertex{startPointOfCommand(commands_, points_, i), directions.start});
@@ -1720,8 +1696,8 @@ std::vector<Path::Vertex> Path::vertices() const {
     if (command.verb == Verb::ClosePath) {
       assert(openPathCommand);
 
-      // The first and last vertex of a closed subpath are the same point, and both are oriented
-      // half way between the closing direction and the first direction (SVG 2 section 13.7.4).
+      // SPEC: SVG 2 section 13.7.4 (Rendering markers): the first and the last vertex of a closed
+      // subpath are oriented half way between the closing direction and the first direction.
       const Vector2d orientation = InterpolateTangents(directions.end, subpathStartDirection);
       if (!commands_[*openPathCommand].isInternal) {
         result[subpathStartVertex].orientation = orientation;
@@ -1729,8 +1705,9 @@ std::vector<Path::Vertex> Path::vertices() const {
       const Vector2d closePoint = endPointOfCommand(commands_, points_, i);
       result.push_back(Vertex{closePoint, orientation});
 
-      // A repeated closepath closes a new subpath at the same point (SVG 2 section 9.3.4). Its only
-      // segment has zero length, so its directions are those of a zero-length line after this one.
+      // SPEC: SVG 2 section 9.3.4 (The "closepath" command): the next subpath starts at the same
+      // initial point. A repeated closepath closes such a subpath, and its only segment is a line
+      // without a length.
       const SegmentDirections repeated = directionWalk.zeroLengthAfter(i);
       result.insert(result.end(), command.repeatedCloses,
                     Vertex{closePoint, InterpolateTangents(repeated.end, repeated.start)});
@@ -1739,8 +1716,8 @@ std::vector<Path::Vertex> Path::vertices() const {
     }
   }
 
-  // If the last subpath was open, place the final vertex. The point of a path of one moveto alone
-  // is both the first and the last vertex.
+  // SPEC: SVG 2 section 13.7.2 (Vertex markers): `marker-start` goes on the first vertex and
+  // `marker-end` on the last. The point of a path of one moveto alone is both.
   if (openPathCommand) {
     result.insert(result.end(), commands_.size() == 1 ? 2 : 1,
                   directionWalk.endOfOpenSubpath(commands_.size() - 1, previousEnd));
@@ -1762,7 +1739,6 @@ Vector2d findStartPoint(const std::vector<Path::Command>& commands,
   const auto& prevCmd = commands[cmdIndex - 1];
   const size_t prevPoints = Path::pointsPerVerb(prevCmd.verb);
   if (prevPoints == 0) {
-    // ClosePath: scan backwards for the last MoveTo.
     for (size_t i = cmdIndex - 1; i < cmdIndex; --i) {
       if (commands[i].verb == Path::Verb::MoveTo) {
         return points[commands[i].pointIndex];
@@ -1798,7 +1774,6 @@ Path Path::cubicToQuadratic(double tolerance) const {
         std::vector<Vector2d> quads;
         ApproximateCubicWithQuadratics(start, c1, c2, end, tolerance, quads);
 
-        // quads contains pairs of (control, end) for each quadratic.
         for (size_t j = 0; j + 1 < quads.size(); j += 2) {
           builder.quadTo(quads[j], quads[j + 1]);
         }
@@ -1815,8 +1790,6 @@ Path Path::cubicToQuadratic(double tolerance) const {
 Path Path::toMonotonic(MonotonicAxis axis) const {
   PathBuilder builder;
 
-  // Select the per-axis extrema solvers. SplitQuadratic / SplitCubic operate on a
-  // parameter `t` and are axis-agnostic, so only the extrema computation differs.
   const bool splitX = (axis == MonotonicAxis::X);
   const auto quadExtrema = [&](const Vector2d& p0, const Vector2d& p1, const Vector2d& p2) {
     return splitX ? QuadraticXExtrema(p0, p1, p2) : QuadraticYExtrema(p0, p1, p2);
@@ -1831,10 +1804,7 @@ Path Path::toMonotonic(MonotonicAxis axis) const {
     switch (cmd.verb) {
       case Verb::MoveTo: builder.moveTo(points_[cmd.pointIndex]); break;
 
-      case Verb::LineTo:
-        // Lines are always monotonic.
-        builder.lineTo(points_[cmd.pointIndex]);
-        break;
+      case Verb::LineTo: builder.lineTo(points_[cmd.pointIndex]); break;
 
       case Verb::QuadTo: {
         const Vector2d start = findStartPoint(commands_, points_, i);
@@ -1843,10 +1813,8 @@ Path Path::toMonotonic(MonotonicAxis axis) const {
 
         auto extrema = quadExtrema(start, control, end);
         if (extrema.empty()) {
-          // Already monotonic.
           builder.quadTo(control, end);
         } else {
-          // Split at the extremum.
           auto [left, right] = SplitQuadratic(start, control, end, extrema[0]);
           builder.quadTo(left[1], left[2]);
           builder.quadTo(right[1], right[2]);
@@ -1862,18 +1830,13 @@ Path Path::toMonotonic(MonotonicAxis axis) const {
 
         auto extrema = cubicExtrema(start, c1, c2, end);
         if (extrema.empty()) {
-          // Already monotonic.
           builder.curveTo(c1, c2, end);
         } else {
-          // Collect split parameters, sorted.
-          // Split the curve at each extremum. We need to adjust parameters for successive splits.
           std::vector<std::array<Vector2d, 4>> segments;
           std::array<Vector2d, 4> current = {start, c1, c2, end};
 
-          // Split at each extremum, adjusting t values for the remaining portion.
           double prevT = 0.0;
           for (double t : extrema) {
-            // Remap t to the remaining portion of the curve.
             double localT = (t - prevT) / (1.0 - prevT);
             localT = std::clamp(localT, 0.0, 1.0);
 
@@ -1916,11 +1879,13 @@ char SVGCommandLetter(Path::Verb verb) {
 
 RcString Path::toSVGPathData() const {
   std::string out;
-  out.reserve(commands_.size() * 12);  // Rough estimate: ~12 chars per command.
+  out.reserve(commands_.size() * 12);
 
   for (const auto& cmd : commands_) {
     if (cmd.verb == Verb::MoveTo && cmd.isInternal) {
-      continue;  // Not in the path data, and written out it would add a vertex.
+      // INVARIANT: Leave out a moveto that is not in the path data. Written out, it would add a
+      // vertex.
+      continue;
     }
     if (!out.empty()) {
       out += ' ';
@@ -2083,15 +2048,15 @@ void AppendReversedSubpath(PathBuilder& builder, std::span<const Path::Command> 
   const Vector2d lastPoint =
       segments.empty() ? subpathStart : CommandEndPoint(segments.back(), points);
 
-  // Forward travel of a closed subpath ends back where it started.
   builder.moveTo(closed ? subpathStart : lastPoint);
   if (closed && lastPoint != subpathStart) {
     builder.lineTo(lastPoint);
   }
 
   for (size_t i = segments.size(); i-- > 0;) {
-    // In a closed subpath the reverse of the first segment lands back on the subpath start, which
-    // the trailing ClosePath already draws when that segment is a straight line.
+    // INVARIANT: The reverse of the first segment ends at the subpath start. If it is a straight
+    // line, ClosePath draws it, and another LineTo here would leave the closing line without a
+    // length.
     const bool drawnByClosePath = closed && i == 0 && segments[i].verb == Path::Verb::LineTo;
     if (!drawnByClosePath) {
       AppendReversedSegment(builder, segments[i], points);
@@ -2106,7 +2071,6 @@ void AppendReversedSubpath(PathBuilder& builder, std::span<const Path::Command> 
 }  // namespace
 
 Path Path::reversed() const {
-  // Subpath command ranges in document order. A subpath starts at each MoveTo.
   std::vector<std::pair<size_t, size_t>> subpaths;
   for (size_t i = 0; i < commands_.size(); ++i) {
     if (subpaths.empty() || commands_[i].verb == Verb::MoveTo) {
@@ -2224,7 +2188,6 @@ namespace {
 /// Returns a unit vector pointing to the left of the segment direction.
 Vector2d segmentNormal(const Vector2d& a, const Vector2d& b) {
   const Vector2d d = b - a;
-  // Rotate 90 degrees counter-clockwise: (dx, dy) -> (-dy, dx)
   return Vector2d(-d.y, d.x).normalize();
 }
 
@@ -2258,15 +2221,10 @@ MiterResult computeMiterPoint(const Vector2d& vertex, const Vector2d& prevNormal
   const Vector2d miterDir = prevNormal + curNormal;
   const double miterDirLen = miterDir.length();
   if (NearZero(miterDirLen, 1e-10)) {
-    // 180° turn: offset lines are parallel; no finite miter.
     return result;
   }
 
   const Vector2d miterUnit = miterDir * (1.0 / miterDirLen);
-  // cosHalfAngle = cos(half the angle between the two normals) = |n1+n2|/2.
-  // Equivalently, it is sin(half the interior angle at the vertex): rotating
-  // both normals 90° yields segment-direction unit vectors, which preserves
-  // all relative angles.
   const double cosHalfAngle = miterDirLen * 0.5;
   if (NearZero(cosHalfAngle, 1e-10)) {
     return result;
@@ -2376,9 +2334,9 @@ void EmitPositiveStrokePiece(std::vector<Vector2d> points, PathBuilder& builder,
   if (builder.exceededMaximumPoints() || points.size() < 3) {
     return;
   }
-  // A piece whose corners are not finite, or whose corner products overflow so
-  // its orientation is not finite, cannot be wound or rendered. Dropping it
-  // would leave a partial stroke, so the whole outline fails closed instead.
+  // INVARIANT: Reject the whole outline if the corners of a piece or their products are not finite.
+  // Such a piece has no orientation and cannot be drawn, and without it the stroke would be
+  // partial.
   if (!StrokePieceCoordinatesFinite(points, seams)) {
     builder.rejectRemainingCommands();
     return;
@@ -2468,7 +2426,8 @@ void EmitRoundJoinPiece(const Vector2d& vertex, const Vector2d& previousOuterNor
                         double flattenTolerance, PathBuilder& builder) {
   const double alignment = previousOuterNormal.dot(currentOuterNormal);
   const double sweep = std::atan2(turn, alignment);
-  // Near-reversal sectors use the same subdivision density as round caps.
+  // INVARIANT: Divide a near reversal like a round cap, which has the same shape. Otherwise the two
+  // would be flattened differently.
   const int numSteps =
       NearZero(turn, 1e-10) && alignment < 0.0
           ? BoundedRoundStrokeSubdivisionSteps(vertex, halfWidth, sweep, halfWidth * 2.0,
@@ -2527,14 +2486,14 @@ void EmitOutsideJoinPiece(const Vector2d& vertex, const Vector2d& previousNormal
 }
 
 /// Whether \p join stays within \p flattenTolerance of the round edge that the stroke of a curve
-/// has between the unit normals \p previousNormal and \p currentNormal.
+/// has between the unit normals \p previousNormal and \p currentNormal. A bevel cuts off the height
+/// of the sector, and the tip of a miter sticks out by a little more.
 bool JoinFollowsRoundEdge(const Vector2d& previousNormal, const Vector2d& currentNormal,
                           double halfWidth, LineJoin join, double flattenTolerance) {
   if (join == LineJoin::Round) {
     return true;
   }
   const double cosHalfAngle = (previousNormal + currentNormal).length() * 0.5;
-  // A bevel cuts off the height of the sector, and the tip of a miter sticks out by a little more.
   return join == LineJoin::Bevel
              ? halfWidth * (1.0 - cosHalfAngle) <= flattenTolerance
              : halfWidth * (1.0 - cosHalfAngle) <= flattenTolerance * cosHalfAngle;
@@ -2578,8 +2537,9 @@ public:
   bool lineTo(const Vector2d& point, bool isInsideCurve) { return addPoint(point, isInsideCurve); }
 
   bool closePath() {
-    // Add the closing line back to the moveTo if needed (including zero-length `M x y Z`
-    // subpaths, which need two points to emit round/square caps).
+    // INVARIANT: A subpath without a length, such as `M x y Z`, gets its closing line too.
+    // `PopulateZeroLengthSubpathTangents` skips subpaths with fewer than two points, and a square
+    // cap would then have the wrong direction.
     if (!current_.points.empty() &&
         (current_.points.size() == 1 ||
          current_.points.back().distanceSquared(moveToPoint_) > 1e-20) &&
@@ -2654,22 +2614,22 @@ Vector2d commandExitTangent(Path::Verb verb, const Vector2d& start, std::span<co
   constexpr double kDegenerateSquared = 1e-20;
   switch (verb) {
     case Path::Verb::CurveTo: {
-      Vector2d t = pts[pointIndex + 2] - pts[pointIndex + 1];  // end - c2
+      Vector2d t = pts[pointIndex + 2] - pts[pointIndex + 1];
       if (t.lengthSquared() > kDegenerateSquared) {
         return t;
       }
-      t = pts[pointIndex + 2] - pts[pointIndex];  // end - c1
+      t = pts[pointIndex + 2] - pts[pointIndex];
       if (t.lengthSquared() > kDegenerateSquared) {
         return t;
       }
-      return pts[pointIndex + 2] - start;  // end - start
+      return pts[pointIndex + 2] - start;
     }
     case Path::Verb::QuadTo: {
-      Vector2d t = pts[pointIndex + 1] - pts[pointIndex];  // end - control
+      Vector2d t = pts[pointIndex + 1] - pts[pointIndex];
       if (t.lengthSquared() > kDegenerateSquared) {
         return t;
       }
-      return pts[pointIndex + 1] - start;  // end - start
+      return pts[pointIndex + 1] - start;
     }
     case Path::Verb::LineTo: return pts[pointIndex] - start;
     default: return Vector2d(0, 0);
@@ -2685,22 +2645,22 @@ Vector2d commandEntryTangent(Path::Verb verb, const Vector2d& start, std::span<c
   constexpr double kDegenerateSquared = 1e-20;
   switch (verb) {
     case Path::Verb::CurveTo: {
-      Vector2d t = pts[pointIndex] - start;  // c1 - start
+      Vector2d t = pts[pointIndex] - start;
       if (t.lengthSquared() > kDegenerateSquared) {
         return t;
       }
-      t = pts[pointIndex + 1] - start;  // c2 - start
+      t = pts[pointIndex + 1] - start;
       if (t.lengthSquared() > kDegenerateSquared) {
         return t;
       }
-      return pts[pointIndex + 2] - start;  // end - start
+      return pts[pointIndex + 2] - start;
     }
     case Path::Verb::QuadTo: {
-      Vector2d t = pts[pointIndex] - start;  // control - start
+      Vector2d t = pts[pointIndex] - start;
       if (t.lengthSquared() > kDegenerateSquared) {
         return t;
       }
-      return pts[pointIndex + 1] - start;  // end - start
+      return pts[pointIndex + 1] - start;
     }
     case Path::Verb::LineTo: return pts[pointIndex] - start;
     default: return Vector2d(0, 0);
@@ -2785,7 +2745,8 @@ private:
   void addCommand(const DrawnCommand& command) {
     hasCommands_ = true;
     currentPoint_ = endPoint(command);
-    // A command without a length has no direction, so the commands around it meet each other.
+    // INVARIANT: Skip a command without a length. It has no direction, and the commands around it
+    // meet each other, so their junction needs the normals.
     if (!hasLength(command)) {
       return;
     }
@@ -2814,8 +2775,9 @@ private:
   }
 
   void closeSubpath() {
-    // A path that ends elsewhere gets a closing line, so its last command does not meet the first
-    // one. This is the distance check that adds that line to the flattened subpath.
+    // INVARIANT: Use the distance check of `SubpathExtractor::closePath`. If that adds a closing
+    // line, the last command does not meet the first one, and the normals of the two would be wrong
+    // there.
     if (previous_.has_value() && currentPoint_.distanceSquared(points_[moveToIndex_]) <= 1e-20) {
       if (const auto normals = junctionNormals(*previous_, *first_)) {
         attachClosing(*normals);
@@ -2831,8 +2793,8 @@ private:
       return;
     }
     FlatSubpath& flat = subpaths_[subpathIndex_];
-    // Later overrides win when a curve flattens to one segment. Keep them in vertex order so that
-    // each such segment takes the normal at its end.
+    // INVARIANT: Keep the overrides in vertex order. The last one wins if a curve is flattened to
+    // one segment, and that segment must take the normal at its end.
     flat.tangentOverrides.insert(flat.tangentOverrides.begin(),
                                  {0, normals.incoming, normals.outgoing});
     flat.tangentOverrides.push_back({flat.points.size() - 1, normals.incoming, normals.outgoing});
@@ -2898,7 +2860,6 @@ void EmitZeroLengthStroke(const FlatSubpath& subpath, double halfWidth, const St
         builder);
     return;
   }
-  // Approximate the round point cap with the existing bounded circle subdivision.
   const int numSteps = BoundedRoundStrokeSubdivisionSteps(
       p, halfWidth, 2.0 * MathConstants<double>::kPi, halfWidth * 4.0, flattenTolerance, 16);
   std::vector<Vector2d> points;
@@ -2962,7 +2923,8 @@ bool EmitStrokeJoinPieces(const FlatSubpath& subpath, std::span<const Vector2d> 
                           std::span<const size_t> activeSegments, double halfWidth,
                           const StrokeStyle& style, double flattenTolerance, PathBuilder& builder) {
   const auto& pts = subpath.points;
-  // Whether the vertices between two segments, which coincide, are all inside the same curve.
+  // INVARIANT: Check every vertex between the two segments. The segments between them have no
+  // length, and one of these vertices can be a real corner, which needs the join of the style.
   const auto isInsideCurve = [&subpath](size_t previousSegment, size_t currentSegment) {
     if (currentSegment <= previousSegment) {
       return false;
@@ -3003,7 +2965,8 @@ void strokeSubpath(const FlatSubpath& subpath, const StrokeStyle& style, double 
   }
   const auto& pts = subpath.points;
   const size_t n = pts.size();
-  // One point is a subpath only when it is closed, as in `M x y Z`. A lone moveto has no stroke.
+  // SPEC: SVG 2 section 13.5.1 (stroke): a subpath with a moveto but no line drawing command after
+  // it is not stroked.
   if (n < 1 || (n < 2 && !subpath.closed)) {
     return;
   }
@@ -3015,10 +2978,6 @@ void strokeSubpath(const FlatSubpath& subpath, const StrokeStyle& style, double 
     return;
   }
 
-  // A stroke is the union of segment strips, exterior joins, and endpoint
-  // caps. Every piece is independently wound counter-clockwise so overlap is
-  // stable under the NonZero fill rule, including when a wide stroke engulfs
-  // an entire closed contour.
   const size_t numSegments = n - 1;
   std::vector<Vector2d> normals(numSegments);
   std::vector<double> segmentLengths(numSegments);
@@ -3059,6 +3018,8 @@ struct ResolvedDashPattern {
   double totalLength = 0.0;     ///< Sum of all entries.
   double startPhase = 0.0;      ///< Phase within [0, totalLength) to begin the walk.
   bool pointHasDash = false;    ///< Whether a subpath without a length has a dash on its point.
+  /// Only dashes that touch this box are stroked, or all of them when it is unset.
+  std::optional<Box2d> reachableBox;
 };
 
 /// Whether the entry of \p pattern at its start phase is a dash, by the rule of SVG 2 section
@@ -3066,7 +3027,8 @@ struct ResolvedDashPattern {
 /// to the dash, and the end of a gap to the gap, whatever entry follows.
 bool PointHasDash(const ResolvedDashPattern& pattern) {
   const double epsilon = pattern.totalLength * 1e-12;
-  // Rounding can leave the phase of a whole pattern just below its length.
+  // INVARIANT: Rounding can leave the phase of a whole pattern just below its length. Without this,
+  // a point would be in the last gap instead of the first dash.
   const double phase =
       pattern.totalLength - pattern.startPhase <= epsilon ? 0.0 : pattern.startPhase;
   double entryEnd = 0.0;
@@ -3079,27 +3041,11 @@ bool PointHasDash(const ResolvedDashPattern& pattern) {
   return false;
 }
 
-/// Whether \p rawDashes describes dashes. Any negative value or an all-zero pattern disables
-/// dashing per SVG, as if stroke-dasharray were none. So does a pattern of more than
-/// \ref StrokeStyle::kMaxDashEntries entries, a guardrail against pathological allocations: real
-/// arrays are rarely longer than ~16 entries.
-bool IsUsableDashArray(const std::vector<double>& rawDashes) {
-  double sum = 0.0;
-  for (double v : rawDashes) {
-    if (v < 0.0) {
-      return false;
-    }
-    sum += v;
-  }
-  return sum > 0.0 && std::isfinite(sum) && rawDashes.size() <= StrokeStyle::kMaxDashEntries;
-}
-
 /// Resolve the effective (repeat-doubled) dash pattern and the normalized
 /// dash offset. The returned pattern's total length is strictly positive
-/// (callers should check the result is non-empty). All input sanity cases
-/// (negative values, all-zero values, pathLength scaling) are handled here.
+/// (callers should check the result is non-empty).
 ///
-/// \p rawDashes is the raw stroke-dasharray.
+/// \p rawDashes is the raw stroke-dasharray of a style that \ref StrokeStyle::isDashed.
 /// \p dashOffset is the raw stroke-dashoffset.
 /// \p totalPathArc is the total arc length of the ENTIRE path (sum of all
 ///   subpath lengths). This is the reference length used together with
@@ -3110,14 +3056,11 @@ bool IsUsableDashArray(const std::vector<double>& rawDashes) {
 std::optional<ResolvedDashPattern> resolveDashPattern(const std::vector<double>& rawDashes,
                                                       double dashOffset, double totalPathArc,
                                                       double pathLength) {
-  if (!IsUsableDashArray(rawDashes)) {
-    return std::nullopt;
-  }
-
   ResolvedDashPattern result;
   result.lengths.reserve(rawDashes.size() * 2);
   result.lengths.assign(rawDashes.begin(), rawDashes.end());
-  // Per SVG spec: if the array has an odd length, it is doubled.
+  // SPEC: SVG 2 section 13.5.6 (Dashing strokes): a list with an odd number of values is repeated
+  // to give an even number.
   if ((result.lengths.size() & 1u) != 0u) {
     const size_t half = result.lengths.size();
     for (size_t i = 0; i < half; ++i) {
@@ -3125,12 +3068,9 @@ std::optional<ResolvedDashPattern> resolveDashPattern(const std::vector<double>&
     }
   }
 
-  // Apply pathLength scaling. When pathLength is set, dash distances are
-  // expressed relative to pathLength (the author-declared total length of
-  // the ENTIRE path), so we scale by totalPathArc/pathLength. The same
-  // scale factor applies to every subpath - otherwise, multi-subpath
-  // strokes would get inconsistent dash sizes. Per SVG2 §12.2 ("moving
-  // along a path", stroke-dasharray + pathLength).
+  // SPEC: SVG 2 section 9.6.1 (pathLength) scales distances along the path by its actual length
+  // divided by `pathLength`. Both lengths are those of the whole path, so every subpath gets the
+  // same factor.
   double effectiveOffset = dashOffset;
   if (pathLength > 0.0 && totalPathArc > 0.0) {
     const double scale = totalPathArc / pathLength;
@@ -3140,7 +3080,6 @@ std::optional<ResolvedDashPattern> resolveDashPattern(const std::vector<double>&
     effectiveOffset *= scale;
   }
 
-  // Recompute total after scaling.
   result.totalLength = 0.0;
   for (double v : result.lengths) {
     result.totalLength += v;
@@ -3149,8 +3088,8 @@ std::optional<ResolvedDashPattern> resolveDashPattern(const std::vector<double>&
     return std::nullopt;
   }
 
-  // Normalize the offset into [0, totalLength). Negative offsets wrap
-  // backward. std::fmod can return a negative value for negative input.
+  // INVARIANT: The phase is in [0, totalLength). `std::fmod` keeps the sign of the offset, so a
+  // negative phase moves up by one pattern length.
   double phase = std::fmod(effectiveOffset, result.totalLength);
   if (phase < 0.0) {
     phase += result.totalLength;
@@ -3172,15 +3111,47 @@ public:
 
   bool consume(std::size_t amount = 1) {
     if (amount > kMaximumIterations - iterations_) {
+      exhausted_ = true;
       return false;
     }
     iterations_ += amount;
     return true;
   }
 
+  /// Whether \ref consume has refused work.
+  [[nodiscard]] bool exhausted() const { return exhausted_; }
+
 private:
   std::size_t iterations_ = 0;
+  bool exhausted_ = false;
 };
+
+/// Part of a line or a subpath, from \ref start to \ref end.
+struct PathRange {
+  double start = 0.0;
+  double end = 0.0;
+};
+
+/// Part of the line from \p a to \p b that is in \p box, as fractions of the line, or nullopt if
+/// there is none.
+std::optional<PathRange> LineRangeInBox(const Vector2d& a, const Vector2d& b, const Box2d& box) {
+  PathRange range{0.0, 1.0};
+  const auto clipAxis = [&range](double from, double to, double low, double high) {
+    if (from == to) {
+      return from >= low && from <= high;
+    }
+    const double atLow = (low - from) / (to - from);
+    const double atHigh = (high - from) / (to - from);
+    range.start = std::max(range.start, std::min(atLow, atHigh));
+    range.end = std::min(range.end, std::max(atLow, atHigh));
+    return range.start <= range.end;
+  };
+  if (!clipAxis(a.x, b.x, box.topLeft.x, box.bottomRight.x) ||
+      !clipAxis(a.y, b.y, box.topLeft.y, box.bottomRight.y)) {
+    return std::nullopt;
+  }
+  return range;
+}
 
 /** Cumulative arc-length index for one flattened subpath. */
 class FlatSubpathArcIndex {
@@ -3226,6 +3197,31 @@ public:
     const auto segment = segmentAt(distance);
     return segment.has_value() ? subpath_.points[*segment + 1] - subpath_.points[*segment]
                                : Vector2d();
+  }
+
+  /// Arc lengths where the subpath is in \p box, in order, or all of them without a box.
+  std::vector<PathRange> rangesInBox(const std::optional<Box2d>& box) const {
+    if (!box.has_value()) {
+      return {PathRange{0.0, totalLength()}};
+    }
+    std::vector<PathRange> result;
+    for (std::size_t i = 0; i + 1 < subpath_.points.size(); ++i) {
+      const std::optional<PathRange> inLine =
+          LineRangeInBox(subpath_.points[i], subpath_.points[i + 1], *box);
+      if (!inLine.has_value()) {
+        continue;
+      }
+      const double lineStart = cumulativeLengths_[i];
+      const double lineEnd = cumulativeLengths_[i + 1];
+      const double start = std::lerp(lineStart, lineEnd, inLine->start);
+      const double end = std::lerp(lineStart, lineEnd, inLine->end);
+      if (!result.empty() && start <= result.back().end) {
+        result.back().end = std::max(result.back().end, end);
+      } else {
+        result.push_back(PathRange{start, end});
+      }
+    }
+    return result;
   }
 
   FlatSubpath extractRange(double startDistance, double endDistance) const {
@@ -3333,65 +3329,100 @@ std::optional<DashPatternStart> FindDashPatternStart(const ResolvedDashPattern& 
 }
 
 /// Walks a dash pattern along one subpath, one pattern entry per step, and strokes each ON
-/// interval as its own open subpath with its own pair of caps.
+/// interval that touches one of its visible ranges as its own open subpath with its own pair of
+/// caps.
 class DashPatternWalk {
 public:
+  /// @param visibleRanges Arc lengths to stroke the dashes of, in order.
   DashPatternWalk(const DashStrokeTarget& target, const ResolvedDashPattern& pattern,
-                  const DashPatternStart& start)
+                  const DashPatternStart& start, std::span<const PathRange> visibleRanges)
       : target_(target),
         pattern_(pattern),
+        visibleRanges_(visibleRanges),
         index_(start.index),
         remainingInEntry_(start.remainingInEntry) {}
 
   /// Arc length where the next pattern entry begins.
   double cursor() const { return cursor_; }
 
+  /// Drops the visible ranges that the walk has passed, and skips the pattern repeats that end
+  /// before the next one. Returns false when no range is left. Must return true before each call of
+  /// \ref advance.
+  bool seekVisibleRange() {
+    while (!visibleRanges_.empty() && visibleRanges_.front().end < cursor_) {
+      visibleRanges_ = visibleRanges_.subspan(1);
+    }
+    if (visibleRanges_.empty()) {
+      return false;
+    }
+    const double repeat =
+        std::floor((visibleRanges_.front().start + pattern_.startPhase) / pattern_.totalLength);
+    if (std::isfinite(repeat) && repeat > repeat_) {
+      startRepeat(repeat);
+    }
+    return true;
+  }
+
   /// Consumes one pattern entry, returning a final result when the walk must stop.
   std::optional<DashedStrokeResult> advance(double totalArc) {
     const double entryLength =
         remainingInEntry_ > 0.0 ? remainingInEntry_ : pattern_.lengths[index_];
-    const bool isOn = index_ % 2u == 0u;
-    // Only the first entry resumes partway through.
-    remainingInEntry_ = 0.0;
-    index_ = (index_ + 1u) % pattern_.lengths.size();
-    if (entryLength <= 0.0) {
-      return advanceZeroLength(isOn);
+    const std::optional<DashedStrokeResult> result =
+        entryLength > 0.0 ? advanceLength(entryLength, totalArc) : advanceZeroLength();
+    if (result.has_value()) {
+      return result;
     }
+    remainingInEntry_ = 0.0;
+    ++index_;
+    if (index_ == pattern_.lengths.size()) {
+      startRepeat(repeat_ + 1.0);
+    }
+    return std::nullopt;
+  }
+
+private:
+  /// Moves to the start of a repeat of the pattern, where zero is the one that covers the start of
+  /// the subpath.
+  void startRepeat(double repeat) {
+    // INVARIANT: The position comes from the repeat alone. A sum of the entries before it would
+    // place a dash differently, by rounding, after a skip than after a walk.
+    cursor_ = repeat * pattern_.totalLength - pattern_.startPhase;
+    repeat_ = repeat;
+    index_ = 0;
+    remainingInEntry_ = 0.0;
+  }
+
+  bool isOn() const { return index_ % 2u == 0u; }
+
+  /// Whether a dash from the cursor to arc length \p end touches the next visible range.
+  bool isVisible(double end) const { return end >= visibleRanges_.front().start; }
+
+  /// Walks over an entry with a length, and strokes it if it is a visible dash.
+  std::optional<DashedStrokeResult> advanceLength(double entryLength, double totalArc) {
     iterationsWithoutProgress_ = 0;
     const double next = cursor_ + entryLength;
     if (!std::isfinite(next) || next <= cursor_) {
       return DashedStrokeResult::Rejected;
     }
-    if (isOn) {
+    // SPEC: SVG 2 section 13.5.7 (Computing the shape of an element's stroke): dash positions end
+    // at the length of the subpath. The last dash of a closed subpath does not continue past its
+    // start.
+    const double dashEnd = std::min(next, totalArc);
+    if (isOn() && isVisible(dashEnd)) {
       if (!countDash()) {
         return DashedStrokeResult::Emitted;
       }
-      // Truncate the dash at `totalArc` for both closed and open
-      // subpaths. For closed subpaths, the first dash emitted by the
-      // loop (at `cursor == 0`) already covers the head-of-path
-      // region, so wrapping the final dash across the seam would
-      // produce two overlapping stroke polygons at arc [0, next -
-      // totalArc]. The resulting dashed path has multiple subpaths
-      // and is rendered with EvenOdd (see
-      // `RendererGeode::drawPath`'s subpath-count heuristic), so the
-      // overlap cancels out to a visible GAP at the seam - the
-      // symptom on resvg's `stroke-dasharray/even-count` where the
-      // wrap dash appears as two disconnected arcs with a butt-cap
-      // notch at angle 0°. Truncating at `totalArc` and letting the
-      // first dash cover the head region matches tiny-skia's
-      // behavior and produces the expected continuous visual.
-      strokeRange(cursor_, std::min(next, totalArc));
+      strokeRange(cursor_, dashEnd);
     }
     cursor_ = next;
     return std::nullopt;
   }
 
-private:
   /// A zero-length ON dash is invisible with butt caps, but round and square caps produce a
   /// circle or square centered at the current path position. A degenerate two-point subpath gets
   /// the zero-length-subpath cap handling of strokeSubpath without advancing the cursor.
-  std::optional<DashedStrokeResult> advanceZeroLength(bool isOn) {
-    if (isOn && target_.style.cap != LineCap::Butt) {
+  std::optional<DashedStrokeResult> advanceZeroLength() {
+    if (isOn() && target_.style.cap != LineCap::Butt && isVisible(cursor_)) {
       if (!countDash()) {
         return DashedStrokeResult::Emitted;
       }
@@ -3402,8 +3433,9 @@ private:
       dash.zeroLengthTangent = target_.arcIndex.tangentAt(cursor_);
       strokeSubpath(dash, target_.style, target_.flattenTolerance, target_.builder);
     }
-    // A full cycle of zero-length entries cannot advance the cursor, so stop rather than loop.
-    // The resolver guarantees a positive pattern length, so a full cycle plus slack suffices.
+    // INVARIANT: A cycle of zero-length entries cannot advance the cursor, so the walk stops
+    // instead of looping. The resolver guarantees a positive pattern length, so a full cycle plus
+    // slack suffices.
     if (++iterationsWithoutProgress_ >= pattern_.lengths.size() + 2) {
       return DashedStrokeResult::Rejected;
     }
@@ -3419,16 +3451,15 @@ private:
   }
 
   /// Counts one more dash, returning false once a subpath exceeds the dash limit. More dashes
-  /// than this on one subpath come from a pathological or crafted dash array.
-  bool countDash() {
-    constexpr size_t kMaxDashes = 65536;
-    return ++dashesEmitted_ <= kMaxDashes;
-  }
+  /// than this on the visible part of one subpath come from a pathological or crafted dash array.
+  bool countDash() { return ++dashesEmitted_ <= Path::kMaximumDashesPerSubpath; }
 
   const DashStrokeTarget& target_;
   const ResolvedDashPattern& pattern_;
+  std::span<const PathRange> visibleRanges_;  ///< Ranges that end at the cursor or after it.
   size_t index_;
   double remainingInEntry_;
+  double repeat_ = 0.0;  ///< Whole number of the pattern repeat that the cursor is in.
   double cursor_ = 0.0;
   size_t dashesEmitted_ = 0;
   size_t iterationsWithoutProgress_ = 0;
@@ -3446,12 +3477,17 @@ DashedStrokeResult strokeDashedSubpath(const DashStrokeTarget& target,
   if (totalArc <= 0.0) {
     return pattern.pointHasDash ? DashedStrokeResult::FallbackToSolid : DashedStrokeResult::Emitted;
   }
+  const std::vector<PathRange> visibleRanges = target.arcIndex.rangesInBox(pattern.reachableBox);
+  if (visibleRanges.empty()) {
+    return DashedStrokeResult::Emitted;
+  }
   const std::optional<DashPatternStart> start = FindDashPatternStart(pattern, workBudget);
   if (!start.has_value()) {
     return DashedStrokeResult::Rejected;
   }
-  DashPatternWalk walk(target, pattern, *start);
-  while (walk.cursor() < totalArc && !target.builder.exceededMaximumPoints()) {
+  DashPatternWalk walk(target, pattern, *start, visibleRanges);
+  while (walk.seekVisibleRange() && walk.cursor() < totalArc &&
+         !target.builder.exceededMaximumPoints()) {
     if (!workBudget.consume()) {
       return DashedStrokeResult::Rejected;
     }
@@ -3460,6 +3496,15 @@ DashedStrokeResult strokeDashedSubpath(const DashStrokeTarget& target,
     }
   }
   return DashedStrokeResult::Emitted;
+}
+
+/// Furthest that a stroke paints from its path: the corner of a square cap or the tip of a miter.
+double StrokeReach(const StrokeStyle& style) {
+  double halfWidths = style.cap == LineCap::Square ? std::numbers::sqrt2 : 1.0;
+  if (style.join == LineJoin::Miter) {
+    halfWidths = std::max(halfWidths, style.miterLimit);
+  }
+  return halfWidths * style.width * 0.5;
 }
 
 std::size_t CountSubpathPoints(std::span<const FlatSubpath> subpaths) {
@@ -3477,7 +3522,8 @@ std::optional<std::vector<FlatSubpathArcIndex>> BuildDashArcIndexes(
   if (!hasDashes) {
     return result;
   }
-  // SVG pathLength scales the entire path, so every subpath must share one total arc length.
+  // SPEC: SVG 2 section 9.6.1 (pathLength): distances are scaled by the length of the whole path,
+  // so all subpaths share one total.
   result.reserve(subpaths.size());
   for (const FlatSubpath& subpath : subpaths) {
     auto arcIndex = FlatSubpathArcIndex::Build(subpath, workBudget);
@@ -3544,7 +3590,6 @@ void PopulateZeroLengthSubpathTangents(std::span<FlatSubpath> subpaths) {
     endTangents[i] = SubpathEndTangent(subpaths[i]);
   }
 
-  // Forward pass: inherit the end direction of the closest preceding non-zero subpath.
   Vector2d lastEndTangent = Vector2d::Zero();
   for (std::size_t i = 0; i < subpaths.size(); ++i) {
     if (startTangents[i].lengthSquared() > 0.0) {
@@ -3554,8 +3599,6 @@ void PopulateZeroLengthSubpathTangents(std::span<FlatSubpath> subpaths) {
     }
   }
 
-  // Backward pass: for leading zero-length subpaths, inherit the start direction of the closest
-  // following non-zero subpath.
   Vector2d nextStartTangent = Vector2d::Zero();
   for (std::size_t i = subpaths.size(); i > 0; --i) {
     const std::size_t idx = i - 1;
@@ -3571,8 +3614,8 @@ void PopulateZeroLengthSubpathTangents(std::span<FlatSubpath> subpaths) {
 
 Path BuildStrokeOutline(const Path& originalPath, std::vector<FlatSubpath>& subpaths,
                         std::size_t maximumOutputPoints, const StrokeStyle& style,
-                        double flattenTolerance, bool& refused) {
-  refused = false;
+                        double flattenTolerance, const std::optional<Box2d>& dashBounds,
+                        StrokeRefusal& refusal) {
   computeCurveBoundaryOverrides(originalPath, subpaths);
   PopulateZeroLengthSubpathTangents(subpaths);
 
@@ -3580,21 +3623,29 @@ Path BuildStrokeOutline(const Path& originalPath, std::vector<FlatSubpath>& subp
   const bool hasDashes = !style.dashArray.empty();
   double totalPathArc = 0.0;
   DashPatternWorkBudget dashWorkBudget;
+  const auto refuse = [&] {
+    const bool reachedLimit = dashWorkBudget.exhausted() || (builder.exceededMaximumPoints() &&
+                                                             !builder.rejectedRemainingCommands());
+    refusal.cause = reachedLimit ? StrokeRefusal::Cause::Limit : StrokeRefusal::Cause::Geometry;
+    refusal.points += builder.build().points().size();
+    return Path();
+  };
   auto dashArcIndexes = BuildDashArcIndexes(subpaths, hasDashes, totalPathArc, dashWorkBudget);
   if (!dashArcIndexes.has_value()) {
-    refused = true;
-    return Path();
+    return refuse();
   }
-  const std::optional<ResolvedDashPattern> dashPattern =
-      hasDashes
+  std::optional<ResolvedDashPattern> dashPattern =
+      style.isDashed()
           ? resolveDashPattern(style.dashArray, style.dashOffset, totalPathArc, style.pathLength)
           : std::nullopt;
+  if (dashPattern.has_value() && dashBounds.has_value()) {
+    dashPattern->reachableBox = dashBounds->inflatedBy(StrokeReach(style));
+  }
   for (std::size_t i = 0; i < subpaths.size(); ++i) {
     const FlatSubpathArcIndex* arcIndex = hasDashes ? &(*dashArcIndexes)[i] : nullptr;
     if (!StrokePreparedSubpath(subpaths[i], style, flattenTolerance, arcIndex, dashPattern,
                                dashWorkBudget, builder)) {
-      refused = true;
-      return Path();
+      return refuse();
     }
   }
   return builder.build();
@@ -3765,7 +3816,8 @@ std::optional<std::size_t> ComputeArcSegmentCount(double deltaAngle) {
 ArcParameters ResolveArcParameters(const Vector2d& start, const Vector2d& radius,
                                    double rotationRadians, bool largeArc, bool sweep,
                                    const Vector2d& end) {
-  // SVG arc decomposition follows Appendix F.6 of the implementation notes.
+  // SPEC: SVG 2 sections B.2.4 and B.2.5 (Elliptical arc parameter conversion): the center and the
+  // angles come from the end points, and radii that are too small are scaled up.
   const ArcDisposition disposition = ClassifyArc(start, radius, rotationRadians, end);
   if (disposition != ArcDisposition::Cubic) {
     return ArcParameters{.disposition = disposition};
@@ -3814,6 +3866,17 @@ std::optional<ArcCubicSegment> ComputeArcCubicSegment(const ArcParameters& arc, 
 
 }  // namespace
 
+bool StrokeStyle::isDashed() const {
+  double sum = 0.0;
+  for (double v : dashArray) {
+    if (v < 0.0) {
+      return false;
+    }
+    sum += v;
+  }
+  return sum > 0.0 && std::isfinite(sum) && dashArray.size() <= kMaxDashEntries;
+}
+
 bool Path::hasCurveShorterThan(double length) const {
   for (size_t i = 0; i < commands_.size(); ++i) {
     const Command& command = commands_[i];
@@ -3849,64 +3912,58 @@ void SetOptionalFlag(bool* flag, bool value) {
 }  // namespace
 
 Path Path::strokeToFill(const StrokeStyle& style, double flattenTolerance, bool* usedCoarserOutline,
-                        bool* outlineRefused) const {
+                        StrokeRefusal* refusal, const std::optional<Box2d>& dashBounds) const {
   SetOptionalFlag(usedCoarserOutline, false);
-  SetOptionalFlag(outlineRefused, false);
+  if (refusal != nullptr) {
+    *refusal = StrokeRefusal{};
+  }
   if (commands_.empty() || !HasValidStrokeInputs(style, flattenTolerance)) {
     return Path();
   }
 
   const double halfWidth = style.width * 0.5;
-  bool refused = false;
-  Path outline = strokeFlattened(style, flattenTolerance, halfWidth, refused);
-  if (outline.empty() && refused && hasCurveShorterThan(halfWidth)) {
-    // A path with very many small curves can exceed the point budget with the finer tolerance that
-    // they get. A coarser outline is better than none.
-    outline = strokeFlattened(style, flattenTolerance, /*curveHalfWidth=*/0.0, refused);
+  StrokeRefusal result;
+  Path outline = strokeFlattened(style, flattenTolerance, halfWidth, dashBounds, result);
+  if (result.refused() && hasCurveShorterThan(halfWidth)) {
+    // INVARIANT: A path with very many small curves can exceed the point limit with the finer
+    // tolerance that they get. It then gets a coarser outline, or it would not be drawn.
+    outline = strokeFlattened(style, flattenTolerance, /*curveHalfWidth=*/0.0, dashBounds, result);
     SetOptionalFlag(usedCoarserOutline, !outline.empty());
   }
-  SetOptionalFlag(outlineRefused, outline.empty() && refused);
+  if (refusal != nullptr && outline.empty()) {
+    *refusal = result;
+  }
   return outline;
 }
 
 Path Path::strokeFlattened(const StrokeStyle& style, double flattenTolerance, double curveHalfWidth,
-                           bool& refused) const {
-  refused = false;
-  // Step 1: Flatten curves to line segments under the same aggregate geometry budget used by
-  // extraction and outline generation. Without this cap, each cubic can expand to 1024 points
-  // before the output builder has a chance to reject the stroke.
+                           const std::optional<Box2d>& dashBounds, StrokeRefusal& refusal) const {
+  refusal.cause = StrokeRefusal::Cause::None;
+  // INVARIANT: The flattened path, its subpaths and the outline share one point limit. Without the
+  // limit here, each cubic can expand to 1024 points before the outline is refused.
   PathBuilder flattenBuilder(kMaximumStrokeOutputPoints);
   std::vector<bool> endsInsideCurve;
-  if (!flattenInto(flattenBuilder, flattenTolerance, curveHalfWidth, &endsInsideCurve)) {
-    refused = true;
-    return Path();
-  }
+  const bool flattenedAll =
+      flattenInto(flattenBuilder, flattenTolerance, curveHalfWidth, &endsInsideCurve);
   const Path flattened = flattenBuilder.build();
-  if (flattened.points().size() >= kMaximumStrokeOutputPoints) {
-    refused = true;
+  refusal.points += flattened.points().size();
+  if (!flattenedAll || flattened.points().size() >= kMaximumStrokeOutputPoints) {
+    refusal.cause = StrokeRefusal::Cause::Limit;
     return Path();
   }
 
-  // Step 2: Extract subpaths.
   const std::size_t extractionBudget = kMaximumStrokeOutputPoints - flattened.points().size();
   auto maybeSubpaths = extractSubpaths(flattened, endsInsideCurve, extractionBudget);
-  if (!maybeSubpaths.has_value()) {
-    refused = true;
-    return Path();
-  }
-  std::vector<FlatSubpath> subpaths = std::move(*maybeSubpaths);
-  const std::size_t extractedPoints = CountSubpathPoints(subpaths);
+  const std::size_t extractedPoints =
+      maybeSubpaths.has_value() ? CountSubpathPoints(*maybeSubpaths) : extractionBudget;
+  refusal.points += extractedPoints;
   if (extractedPoints >= extractionBudget) {
-    refused = true;
+    refusal.cause = StrokeRefusal::Cause::Limit;
     return Path();
   }
-  return BuildStrokeOutline(*this, subpaths, extractionBudget - extractedPoints, style,
-                            flattenTolerance, refused);
+  return BuildStrokeOutline(*this, *maybeSubpaths, extractionBudget - extractedPoints, style,
+                            flattenTolerance, dashBounds, refusal);
 }
-
-// ============================================================================
-// PathBuilder
-// ============================================================================
 
 PathBuilder& PathBuilder::moveTo(const Vector2d& point) {
   if (!canAppendPoints(1)) {
@@ -3955,8 +4012,9 @@ PathBuilder& PathBuilder::curveTo(const Vector2d& c1, const Vector2d& c2, const 
 
 PathBuilder& PathBuilder::arcTo(const Vector2d& radius, double rotationRadians, bool largeArc,
                                 bool sweep, const Vector2d& end) {
-  // After a closepath the arc starts at the last moveto, not at the last point. The moveto for a
-  // new subpath is left to lineTo and curveTo, so that an arc that draws nothing adds nothing.
+  // SPEC: SVG 2 section 9.3.4 (The "closepath" command): an arc after a closepath starts at the
+  // initial point of the closed subpath, not at the last point. The moveto for the new subpath is
+  // left to lineTo and curveTo, so that an arc that draws nothing adds nothing.
   const Vector2d start = hasMoveTo_ ? currentPoint() : lastMoveTo_;
   const ArcParameters arc =
       ResolveArcParameters(start, radius, rotationRadians, largeArc, sweep, end);
@@ -3978,7 +4036,8 @@ PathBuilder& PathBuilder::arcTo(const Vector2d& radius, double rotationRadians, 
     if (exceededMaximumPoints_) {
       return *this;
     }
-    // Mark all intermediate arc segments so vertices() skips them for marker placement.
+    // INVARIANT: The points between the cubics of one arc are not vertices, or markers would be
+    // drawn there.
     if (i < arc.segmentCount - 1) {
       path_.commands_.back().isInternal = true;
     }
@@ -3992,8 +4051,8 @@ PathBuilder& PathBuilder::closePath() {
     return *this;
   }
   if (!hasMoveTo_) {
-    // The subpath is closed already. Another command would change what readers of the path do with
-    // it, such as stroking and path editing, so only count the repeat.
+    // INVARIANT: Only count a repeated closepath. Another command would change what readers of the
+    // path do with it, such as stroking and path editing.
     if (!path_.commands_.empty()) {
       uint16_t& repeats = path_.commands_.back().repeatedCloses;
       if (repeats < std::numeric_limits<uint16_t>::max()) {
@@ -4017,7 +4076,6 @@ PathBuilder& PathBuilder::addRect(const Box2d& rect) {
 }
 
 PathBuilder& PathBuilder::addRoundedRect(const Box2d& rect, double rx, double ry) {
-  // Clamp radii.
   rx = std::min(rx, rect.width() * 0.5);
   ry = std::min(ry, rect.height() * 0.5);
 
@@ -4025,7 +4083,6 @@ PathBuilder& PathBuilder::addRoundedRect(const Box2d& rect, double rx, double ry
     return addRect(rect);
   }
 
-  // Cubic Bézier approximation of quarter-circle: control point offset = radius * kappa.
   constexpr double kKappa = 0.5522847498;
   const double kx = rx * kKappa;
   const double ky = ry * kKappa;
@@ -4044,8 +4101,8 @@ PathBuilder& PathBuilder::addRoundedRect(const Box2d& rect, double rx, double ry
   curveTo(Vector2d(x0 + rx - kx, y1), Vector2d(x0, y1 - ry + ky), Vector2d(x0, y1 - ry));
   lineTo(Vector2d(x0, y0 + ry));
   curveTo(Vector2d(x0, y0 + ry - ky), Vector2d(x0 + rx - kx, y0), Vector2d(x0 + rx, y0));
-  // Like a circle, a rounded rect has two vertices at its start point (SVG 2 sections 10.1 and
-  // 13.7.2). The end of the last corner is not one of its own.
+  // SPEC: SVG 2 section 13.7.2 (Vertex markers): the last vertex of a rect is the same as the
+  // first, so its start point has two vertices. The end of the last corner is not one of its own.
   if (!exceededMaximumPoints_ && !path_.commands_.empty()) {
     path_.commands_.back().isInternal = true;
   }
@@ -4070,8 +4127,9 @@ PathBuilder& PathBuilder::addEllipse(const Box2d& bounds) {
           Vector2d(center.x, center.y - r.y));
   curveTo(Vector2d(center.x + kx, center.y - r.y), Vector2d(center.x + r.x, center.y - ky),
           Vector2d(center.x + r.x, center.y));
-  // A circle or an ellipse has two vertices at its start point, the first and the last, although
-  // its equivalent path ends with a zero-length closing line (SVG 2 sections 10.1 and 13.7.2).
+  // SPEC: SVG 2 section 13.7.2 (Vertex markers): the last vertex of a circle or an ellipse is the
+  // same as the first, so its start point has two vertices. The closing line without a length of
+  // its equivalent path does not add another one.
   if (!exceededMaximumPoints_ && !path_.commands_.empty()) {
     path_.commands_.back().isInternal = true;
   }
@@ -4087,7 +4145,8 @@ PathBuilder& PathBuilder::addPath(const Path& path) {
   for (const auto& cmd : path.commands_) {
     switch (cmd.verb) {
       case Path::Verb::MoveTo:
-        // The command after an internal MoveTo adds it again.
+        // INVARIANT: Skip an internal MoveTo. The next command adds it again with the flag, and
+        // without the flag it would be a vertex.
         if (!cmd.isInternal) {
           moveTo(path.points_[cmd.pointIndex]);
         }
@@ -4125,6 +4184,7 @@ Path PathBuilder::build() {
   moveToPointIndex_ = 0;
   hasMoveTo_ = false;
   exceededMaximumPoints_ = false;
+  rejectedRemainingCommands_ = false;
   return result;
 }
 

@@ -884,7 +884,8 @@ public:
    * Keep the replay render delay running after a cancel request, as raster work keeps the document
    * until it reaches its next cancellation check, so input can arrive while the worker holds it.
    *
-   * @param ignore True to finish every later delay even after cancellation.
+   * @param ignore True to run every later delay even after cancellation. False also ends a delay
+   *   that started while this was true, so a test can hold a render until it has sent its input.
    */
   void setReplayRenderDelayIgnoresCancellationForTesting(bool ignore) {
     replayRenderDelayIgnoresCancellationForTesting_.store(ignore, std::memory_order_release);
