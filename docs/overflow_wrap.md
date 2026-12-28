@@ -21,10 +21,17 @@ Chinese, Japanese and Korean characters. Closing punctuation does not start a li
 punctuation does not end one, and U+00A0 NO-BREAK SPACE and U+2060 WORD JOINER keep their neighbors
 together. `white-space: break-spaces` also breaks after every preserved space.
 
+Two rules extend the default algorithm:
+
+- A line can break after a run of spaces or tabs whatever follows, so `check /etc` can break before
+  the slash. Browsers do the same. U+200B and U+2060 after a space still keep to its line.
+- Donner has no dictionary to find words in Thai, Lao, Khmer, Myanmar and related scripts. As CSS
+  Text 3 section 5.5 requires in that case, a line can break between any two of their letters.
+  Combining marks and stacked consonants stay with their base.
+
 These parts of line breaking are not supported:
 
-- Dictionary segmentation. Thai, Lao, Khmer and Myanmar text breaks only next to spaces and
-  punctuation, or at emergency opportunities.
+- Dictionary segmentation. Thai, Lao, Khmer and Myanmar lines can break inside a word.
 - The `line-break`, `word-break` and `hyphens` properties, and tailoring by language.
 - Forced breaks at U+0085, U+2028 and U+2029. They only allow a line to end.
 - Breaks other than after spaces in text that is shaped right to left.

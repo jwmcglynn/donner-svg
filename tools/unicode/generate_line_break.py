@@ -26,6 +26,7 @@ EAST_ASIAN = 1 << 6
 INITIAL_QUOTE = 1 << 7
 FINAL_QUOTE = 1 << 8
 UNASSIGNED_PICTOGRAPH = 1 << 9
+DICTIONARY_LETTER = 1 << 10
 MAX_CODEPOINT = 0x10FFFF
 
 # The pairwise section of the conformance file is sampled; every sentence-like case after it is kept.
@@ -65,6 +66,8 @@ def encoded_value(line: str, width: str, category: str, emoji: str) -> int:
         value |= INITIAL_QUOTE if category == "Pi" else FINAL_QUOTE
     if emoji == "Extended_Pictographic" and category == "Cn":
         value |= UNASSIGNED_PICTOGRAPH
+    if line == "SA" and category[0] in "LN":
+        value |= DICTIONARY_LETTER
     return value
 
 
@@ -110,7 +113,9 @@ def generate(sources: dict[str, bytes]) -> str:
             ("kLineBreakInitialQuote", INITIAL_QUOTE, "Class QU with General_Category Pi"),
             ("kLineBreakFinalQuote", FINAL_QUOTE, "Class QU with General_Category Pf"),
             ("kLineBreakUnassignedPictograph", UNASSIGNED_PICTOGRAPH,
-             "Extended_Pictographic without an assigned character")):
+             "Extended_Pictographic without an assigned character"),
+            ("kLineBreakDictionaryLetter", DICTIONARY_LETTER,
+             "Line_Break is SA and General_Category is a letter or number")):
         result += f"/// {text}.\ninline constexpr uint32_t {name} = 0x{bit:x};\n"
     result += "\n/// Codepoints outside every range are AL. Hangul syllables are not listed.\n"
     result += "struct LineBreakPropertyRange {\n  uint32_t firstAndValue;\n  uint32_t last;\n};\n\n"

@@ -322,4 +322,25 @@ std::vector<bool> LineBreakOpportunities(std::u32string_view text) {
   return ParagraphBreaker(text).run();
 }
 
+std::vector<bool> DictionaryScriptOpportunities(std::u32string_view text) {
+  std::vector<bool> result(text.size(), false);
+  bool followsLetter = false;
+  for (size_t index = 0; index < text.size(); ++index) {
+    const uint32_t property = LineBreakProperty(text[index]);
+    if (static_cast<LineBreakClass>(property & detail::kLineBreakClassMask) == CM) {
+      continue;
+    }
+    const bool letter = (property & detail::kLineBreakDictionaryLetter) != 0;
+    result[index] = followsLetter && letter;
+    followsLetter = letter;
+  }
+  return result;
+}
+
+bool NeverStartsLine(char32_t codepoint) {
+  constexpr ClassSet kNoLineStart = {BK, CR, LF, NL, ZW, WJ};
+  return kNoLineStart.contains(
+      static_cast<LineBreakClass>(LineBreakProperty(codepoint) & detail::kLineBreakClassMask));
+}
+
 }  // namespace donner::svg

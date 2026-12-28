@@ -22,4 +22,22 @@ namespace donner::svg {
  */
 std::vector<bool> LineBreakOpportunities(std::u32string_view text);
 
+/**
+ * Finds the boundaries between letters of scripts that need a dictionary to find words, such as
+ * Thai, Lao, Khmer and Myanmar.
+ *
+ * Combining marks belong to the letter before them. A boundary may still lie inside a grapheme
+ * cluster, for example before the second consonant of a stacked pair.
+ *
+ * @param text Paragraph in logical order.
+ * @return One value per codepoint of \p text: whether it is such a letter and follows another one.
+ */
+std::vector<bool> DictionaryScriptOpportunities(std::u32string_view text);
+
+/**
+ * Whether no line may start with \p codepoint, even after a space. This holds for mandatory breaks,
+ * U+200B ZERO WIDTH SPACE and word joiners (UAX #14 rules LB6, LB7 and LB11).
+ */
+bool NeverStartsLine(char32_t codepoint);
+
 }  // namespace donner::svg

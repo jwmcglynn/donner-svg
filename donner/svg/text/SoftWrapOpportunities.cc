@@ -40,13 +40,32 @@ struct Paragraph {
   }
 };
 
+bool IsBreakableSpace(char32_t codepoint) {
+  return codepoint == U' ' || codepoint == U'\t';
+}
+
+/// Finds the opportunities of the default algorithm and those that CSS text adds to them.
+std::vector<bool> TailoredOpportunities(std::u32string_view text) {
+  std::vector<bool> result = LineBreakOpportunities(text);
+  // SPEC: CSS Text 3 section 5.5 requires an opportunity between two letters of a writing system
+  // whose words the user agent cannot find.
+  const std::vector<bool> letterBoundaries = DictionaryScriptOpportunities(text);
+  for (std::size_t index = 1; index < text.size(); ++index) {
+    const char32_t codepoint = text[index];
+    const bool endsSpaces = IsBreakableSpace(text[index - 1]) && !IsBreakableSpace(codepoint) &&
+                            !NeverStartsLine(codepoint);
+    result[index] = result[index] || endsSpaces || letterBoundaries[index];
+  }
+  return result;
+}
+
 }  // namespace
 
 SoftWrapOpportunities::SoftWrapOpportunities(const components::ComputedTextComponent& text)
     : offsetsBySpan_(text.spans.size()) {
   Paragraph paragraph;
   const auto finishParagraph = [this, &paragraph] {
-    const std::vector<bool> opportunities = LineBreakOpportunities(paragraph.text);
+    const std::vector<bool> opportunities = TailoredOpportunities(paragraph.text);
     GraphemeBreaker units;
     for (std::size_t index = 0; index < paragraph.text.size(); ++index) {
       const bool startsUnit = units.breakBefore(paragraph.text[index]);

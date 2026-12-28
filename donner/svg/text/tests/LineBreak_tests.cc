@@ -104,5 +104,32 @@ TEST(LineBreak, DictionaryScriptsAreUnbrokenWords) {
   EXPECT_THAT(Segments(U"ภาษาไทย ภาษา"), ElementsAre(U"ภาษาไทย ", U"ภาษา"));
 }
 
+TEST(DictionaryScriptOpportunities, SeparatesLettersWithTheirMarks) {
+  EXPECT_THAT(DictionaryScriptOpportunities(U"ที่นี่"),
+              ElementsAre(false, false, false, true, false, false));
+  EXPECT_THAT(DictionaryScriptOpportunities(U"မာမ"), ElementsAre(false, false, true));
+}
+
+TEST(DictionaryScriptOpportunities, RequiresALetterOnBothSides) {
+  EXPECT_THAT(DictionaryScriptOpportunities(U"aกb"), ElementsAre(false, false, false));
+  EXPECT_THAT(DictionaryScriptOpportunities(U"ก ก"), ElementsAre(false, false, false));
+  EXPECT_THAT(DictionaryScriptOpportunities(U"ก\u2060ก"), ElementsAre(false, false, false));
+  EXPECT_THAT(DictionaryScriptOpportunities(U"ก\u200dก"), ElementsAre(false, false, false));
+}
+
+TEST(DictionaryScriptOpportunities, AcceptsEmptyText) {
+  EXPECT_THAT(DictionaryScriptOpportunities(U""), IsEmpty());
+}
+
+TEST(NeverStartsLine, CoversHardBreaksZeroWidthSpaceAndWordJoiners) {
+  for (const char32_t codepoint :
+       {U'\n', U'\r', U'\x85', U'\u2028', U'\u2029', U'\u200b', U'\u2060', U'\ufeff'}) {
+    EXPECT_TRUE(NeverStartsLine(codepoint)) << static_cast<uint32_t>(codepoint);
+  }
+  for (const char32_t codepoint : {U'a', U'!', U'/', U'\u00a0', U'\u3002', U'\U00020000'}) {
+    EXPECT_FALSE(NeverStartsLine(codepoint)) << static_cast<uint32_t>(codepoint);
+  }
+}
+
 }  // namespace
 }  // namespace donner::svg

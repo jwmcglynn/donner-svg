@@ -13,9 +13,10 @@ namespace donner::svg {
  * The characters of computed text that may start a new line when the text wraps.
  *
  * Opportunities follow the default Unicode line breaking algorithm over the text of all rendered
- * spans, so a span boundary neither adds nor removes one. The text is analyzed after
- * `text-transform`. A line never starts inside a typographic character unit. Each run of spans on a
- * path separates the text before it from the text after it.
+ * spans, so a span boundary neither adds nor removes one. A line may also start after any space,
+ * even with punctuation, and between two letters of a script that needs a dictionary to find words.
+ * The text is analyzed after `text-transform`. A line never starts inside a typographic character
+ * unit. Each run of spans on a path separates the text before it from the text after it.
  *
  * `white-space` is not applied: a caller must still check that the text around an opportunity may
  * wrap.
