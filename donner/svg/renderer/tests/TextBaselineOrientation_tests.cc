@@ -371,6 +371,133 @@ TEST_P(TextBaselineOrientationTest, SidewaysLrIsHorizontalTextTurnedCounterclock
   }
 }
 
+/// Text over several lines, or with a line start or a span boundary inside a word. Each line of
+/// `sideways-*` text must have the glyphs, anchor and indent of the same line of horizontal text.
+constexpr SidewaysCase kSidewaysLineCases[] = {
+    {"style='inline-size:250px'", "AVAT To AV"},
+    {"style='inline-size:250px' text-anchor='middle'", "AVAT To AV"},
+    {"style='inline-size:250px' text-anchor='end'", "AVAT To AV"},
+    {"style='inline-size:250px;line-height:150px'", "AVAT To AV"},
+    {"style='inline-size:300px;text-indent:60px'", "AVAT To AV"},
+    {"style='inline-size:300px;text-indent:60px' text-anchor='middle'", "AVAT To AV"},
+    {"style='inline-size:300px;text-indent:60px' text-anchor='end'", "AVAT To AV"},
+    {"style='inline-size:250px;text-indent:-60px' text-anchor='middle'", "AVAT To AV"},
+    {"style='inline-size:300px;letter-spacing:7px;word-spacing:20px'", "AVAT To AV"},
+    {"style='white-space:pre'", "AV&#10;To&#9;A&#10;AVAT"},
+    {"style='white-space:pre' text-anchor='end'", "AV&#10;To&#9;A&#10;AVAT"},
+    {"style='white-space:pre;inline-size:500px;text-indent:60px' text-anchor='middle'",
+     "AV&#10;To&#9;A&#10;AVAT"},
+    {"style='white-space:pre-wrap;inline-size:250px' text-anchor='middle'", "AV  To   AVAT"},
+    {"style='white-space:break-spaces;inline-size:250px' text-anchor='end'", "AV  To   AVAT"},
+    {"style='overflow-wrap:anywhere;inline-size:150px'", "AVATAVAT To"},
+    {"style='overflow-wrap:anywhere;inline-size:150px;text-indent:40px' text-anchor='middle'",
+     "AVATAVAT To"},
+    {"style='overflow-wrap:anywhere;inline-size:150px'", "To AV<tspan>ATAV</tspan>AT"},
+    {"style='inline-size:250px' text-anchor='middle'",
+     "AV A<tspan fill='red'>V</tspan>AT <tspan font-size='50'>To</tspan> AV"},
+    {"style='inline-size:250px'", "AV A<tspan style='text-orientation:upright'>V</tspan>AT To AV"},
+    {"style='inline-size:250px'",
+     "AVAT <tspan font-size='50' baseline-shift='top'>To</tspan> AVAT"},
+    {"style='inline-size:250px' dominant-baseline='hanging'", "AVAT To AV"},
+};
+
+/// Spans and per-character attributes on one line that `sideways-*` lays out like horizontal text.
+constexpr SidewaysCase kSidewaysSpanCases[] = {
+    {"", "A<tspan style='text-orientation:upright'>V</tspan>AT"},
+    {"style='text-orientation:upright'", "A<tspan style='text-orientation:mixed'>V</tspan>AT"},
+    {"", "of<tspan fill='red'>f</tspan><tspan style='text-orientation:upright'>i</tspan>ce"},
+    {"text-anchor='middle'", "A<tspan textLength='200'>VA</tspan>T"},
+    {"", "A<tspan textLength='200' lengthAdjust='spacingAndGlyphs'>VA</tspan>T"},
+    {"rotate='30'", "AVA"},
+};
+
+/// A `sideways-*` mode and how it turns horizontal text about the origin.
+struct SidewaysTurn {
+  std::string_view mode;
+  double clockwise;  //!< 1 for a clockwise quarter turn, -1 for a counterclockwise one.
+
+  /// Where \p from ends up in text at (300, 200).
+  Placement operator()(const Placement& from) const {
+    return {Vector2d(300 - clockwise * from.origin.y, 200 + clockwise * from.origin.x),
+            from.degrees + clockwise * 90};
+  }
+};
+
+constexpr SidewaysTurn kSidewaysTurns[] = {{"sideways-rl", 1}, {"sideways-lr", -1}};
+
+/// Expects \p sideways to have the glyphs and character edges of \p horizontal, turned.
+void ExpectTurned(const LaidOutText& sideways, const LaidOutText& horizontal,
+                  const SidewaysTurn& turn) {
+  EXPECT_THAT(sideways.glyphIndices(), testing::ElementsAreArray(horizontal.glyphIndices()));
+  EXPECT_THAT(sideways.placements(),
+              Pointwise(PlacedNear(kTolerance), MapPlacements(horizontal.placements(), turn)));
+  EXPECT_THAT(sideways.characterEdges,
+              Pointwise(PlacedNear(kTolerance), MapPlacements(horizontal.characterEdges, turn)));
+}
+
+TEST_P(TextBaselineOrientationTest, SidewaysLinesAreHorizontalLinesTurned) {
+  for (const auto& [attributes, content] : kSidewaysLineCases) {
+    SCOPED_TRACE(std::string(attributes) + " " + std::string(content));
+    const std::string rest =
+        " font-size='100' " + std::string(attributes) + ">" + std::string(content) + "</text>";
+    const auto horizontal = layout("<text" + rest);
+    // The case covers more than one line.
+    ASSERT_THAT(horizontal.yPositions(), testing::Contains(testing::Gt(100.0)));
+    for (const SidewaysTurn& turn : kSidewaysTurns) {
+      SCOPED_TRACE(turn.mode);
+      ExpectTurned(
+          layout("<text x='300' y='200' writing-mode='" + std::string(turn.mode) + "'" + rest),
+          horizontal, turn);
+    }
+  }
+}
+
+TEST_P(TextBaselineOrientationTest, SidewaysSpansAreHorizontalSpansTurned) {
+  for (const auto& [attributes, content] : kSidewaysSpanCases) {
+    SCOPED_TRACE(std::string(attributes) + " " + std::string(content));
+    const std::string rest =
+        " font-size='100' " + std::string(attributes) + ">" + std::string(content) + "</text>";
+    const auto horizontal = layout("<text" + rest);
+    for (const SidewaysTurn& turn : kSidewaysTurns) {
+      SCOPED_TRACE(turn.mode);
+      ExpectTurned(
+          layout("<text x='300' y='200' writing-mode='" + std::string(turn.mode) + "'" + rest),
+          horizontal, turn);
+    }
+  }
+}
+
+TEST_P(TextBaselineOrientationTest, SidewaysLinesTurnAuthoredPositionsAndOffsets) {
+  // Position attributes keep the document's axes, so each mode needs its own values to reach the
+  // turned position.
+  struct Case {
+    std::string_view horizontal;
+    std::string_view sidewaysRl;
+    std::string_view sidewaysLr;
+  };
+  for (const Case& c : {Case{"dx='20' dy='30'", "dx='-30' dy='20'", "dx='30' dy='-20'"},
+                        Case{"x='40'", "y='240'", "y='160'"}, Case{"y='250'", "x='50'", "x='550'"},
+                        Case{"x='40' y='250'", "x='50' y='240'", "x='550' y='160'"}}) {
+    for (const std::string_view anchor : {"start", "middle", "end"}) {
+      SCOPED_TRACE(std::string(c.horizontal) + " " + std::string(anchor));
+      const auto place = [&](std::string_view attributes, std::string_view position) {
+        return layout("<text " + std::string(attributes) +
+                      " font-size='100' style='inline-size:250px' text-anchor='" +
+                      std::string(anchor) + "'>AV <tspan " + std::string(position) +
+                      ">AT</tspan> To AV</text>");
+      };
+      const auto horizontal = place("", c.horizontal);
+      ASSERT_THAT(horizontal.yPositions(), testing::Contains(testing::Gt(100.0)));
+      for (const SidewaysTurn& turn : kSidewaysTurns) {
+        SCOPED_TRACE(turn.mode);
+        ExpectTurned(place("x='300' y='200' writing-mode='" + std::string(turn.mode) + "'",
+                           turn.clockwise > 0 ? c.sidewaysRl : c.sidewaysLr),
+                     horizontal, turn);
+      }
+    }
+  }
+}
+
 TEST_P(TextBaselineOrientationTest, SidewaysTextKeepsAuthoredPositions) {
   const auto place = [&](std::string_view mode) {
     return layout("<text font-size='100' x='30 60' y='300 250' writing-mode='" + std::string(mode) +

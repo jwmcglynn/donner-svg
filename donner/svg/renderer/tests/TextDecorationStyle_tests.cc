@@ -108,6 +108,47 @@ TEST(TextDecorationStyle, SidewaysWritingModesTurnHorizontalDecorations) {
   }
 }
 
+/// Every line of `sideways-*` text has the decoration of a horizontal line, turned with it. The
+/// expected scene places each line in its own text, which also fixes the anchor and the indent.
+TEST(TextDecorationStyle, SidewaysLinesTurnHorizontalDecorations) {
+  struct Mode {
+    std::string_view name;
+    std::string_view position;
+    std::string_view matrix;
+  };
+  // The 10px indent leaves room for two glyphs on the first line. A line start keeps all of the
+  // indent, a line center half of it and a line end none.
+  struct Anchor {
+    std::string_view name;
+    std::string_view firstLineX;
+  };
+  for (const Mode& mode : {Mode{"sideways-rl", "x='60' y='40'", "matrix(0 1 -1 0 60 40)"},
+                           Mode{"sideways-lr", "x='40' y='60'", "matrix(0 -1 1 0 40 60)"}}) {
+    for (const Anchor& anchor :
+         {Anchor{"start", "10"}, Anchor{"middle", "5"}, Anchor{"end", "0"}}) {
+      for (const std::string_view line : {"underline", "overline", "line-through"}) {
+        const std::string name =
+            std::string(mode.name) + "_" + std::string(anchor.name) + "_" + std::string(line);
+        SCOPED_TRACE(name);
+        const std::string shared = " font-size='20' fill='red' text-decoration='" +
+                                   std::string(line) + "' text-anchor='" +
+                                   std::string(anchor.name) + "'";
+        const std::string sideways =
+            "<text " + std::string(mode.position) + " writing-mode='" + std::string(mode.name) +
+            "'" + shared +
+            " style='inline-size:35px;text-indent:10px;line-height:30px;overflow-wrap:anywhere'>"
+            "XXXXX</text>";
+        const std::string turned = "<g transform='" + std::string(mode.matrix) + "'><text x='" +
+                                   std::string(anchor.firstLineX) + "'" + shared +
+                                   ">XX</text><text y='30'" + shared + ">XXX</text></g>";
+        editor::tests::CompareBitmapToBitmap(
+            RenderDecorationScene(sideways), RenderDecorationScene(turned),
+            "decoration_lines_" + name, editor::tests::PixelmatchIdentityParams());
+      }
+    }
+  }
+}
+
 /// Path data for a unit-radius dot: four cubic quarter-circles with the standard 0.5522847498
 /// control distance. A `<circle>` element may use a backend's own circle primitive instead, so the
 /// scene spells out the curve.
