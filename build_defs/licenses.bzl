@@ -41,10 +41,20 @@ load("//build_defs:dep_audit.bzl", "ShippedClosureInfo", "shipped_closure_aspect
 
 _CollectedLicenseKeysInfo = provider(fields = ["keys"])
 
+# Donner's own repository. It has a name only if another module depends on Donner.
+_DONNER_REPO = Label("//:donner").workspace_name
+
 def _normalize_repo_name(repo):
-    if not repo:
+    """Returns the plain name of an external repository, or "" for Donner's own.
+
+    INVARIANT: Donner's own name must not be a key. Every library and every license here would have
+    it, so a notice in another module would list all licenses.
+    """
+    if not repo or repo == _DONNER_REPO:
         return ""
-    parts = [part for part in repo.split("+") if part]
+
+    # Canonical names look like `libpng+` or `+_repo_rules+harfbuzz`, with `~` in Bazel 7.
+    parts = [part for part in repo.replace("~", "+").split("+") if part]
     return parts[-1] if parts else repo
 
 def _candidate_keys_from_label(label):
@@ -88,15 +98,10 @@ _collect_license_keys_aspect = aspect(
 
 def _fallback_package_name(label):
     # Prefer the external repo name (e.g. `libpng`) for licenses declared in
-    # upstream BCR overlays that don't set `package_name`. Bazel's canonical
-    # workspace names take forms like `libpng+` (direct BCR module) or
-    # `+_repo_rules+harfbuzz` (repository rule), so take the last non-empty
-    # "+"-delimited component to get the human-readable repo name.
-    repo = label.workspace_name
+    # upstream BCR overlays that don't set `package_name`.
+    repo = _normalize_repo_name(label.workspace_name)
     if repo:
-        parts = [part for part in repo.split("+") if part]
-        if parts:
-            return parts[-1]
+        return repo
     if label.package:
         return label.package
     return label.name

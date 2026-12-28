@@ -117,7 +117,7 @@ must be scoped through document read/write access in concurrent mode.
 
 ### Rendering Backend
 
-The rendering backend traverses the internal ECS document model and instantiates rendering components such as \ref donner::svg::components::RenderingInstanceComponent "RenderingInstanceComponent", which are then consumed by the selected renderer (tiny-skia by default, or Geode with `--config=geode`).
+The rendering backend traverses the internal ECS document model and instantiates rendering components such as \ref donner::svg::components::RenderingInstanceComponent "RenderingInstanceComponent", which are then consumed by the selected renderer (Geode or tiny-skia, selected by the build; see \ref BuildingDonnerBcr).
 
 Rendering components are attached to the same entities as the document model components, which keeps the document model and the rendering backend in sync. When the document model is modified, the associated rendering components are invalidated.
 

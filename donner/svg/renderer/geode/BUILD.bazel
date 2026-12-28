@@ -63,7 +63,7 @@ exports_files(
 # backend selection and the Geode targets.
 bool_flag(
     name = "enable_geode",
-    build_setting_default = DONNER_CONFIG.get("renderer", "tiny_skia") == "geode",
+    build_setting_default = DONNER_CONFIG["renderer"] == "geode",
     visibility = ["//visibility:public"],
 )
 
@@ -76,10 +76,11 @@ config_setting(
 # Build setting that selects the Donner GPU runtime's browser backend for WebAssembly work,
 # including the editor canvas, its raster worker and the standalone Geode module. It links the
 # browser bridge into geode_device, and a binary that sets it links the bridge's JavaScript library
-# (see //donner/gpu/browser:emscripten_browser_bridge).
+# (see //donner/gpu/browser:emscripten_browser_bridge). It is the only backend for WebAssembly, so a
+# module that selects Geode gets it too.
 bool_flag(
     name = "browser_backend",
-    build_setting_default = False,
+    build_setting_default = DONNER_CONFIG["renderer"] == "geode",
     visibility = ["//visibility:public"],
 )
 

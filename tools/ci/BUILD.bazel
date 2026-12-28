@@ -205,6 +205,7 @@ test_suite(
     tests = [
         "//donner/editor/wasm:editor_wasm_transition_tests",
         "//donner/editor/wasm:wasm_dependency_audit_test",
+        "//donner/editor/wasm:wasm_no_script_dependency_audit_test",
         "//donner/svg/renderer:geode_excludes_tiny_skia_audit",
     ],
 )

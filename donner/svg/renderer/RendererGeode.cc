@@ -11254,6 +11254,12 @@ void RendererGeode::drawDocument(SVGDocument& document, ParseWarningSink* warnin
   // per-element callbacks (drawPath, pushClip, pushFilterLayer, ...)
   // dereference a null device. Matches beginFrame's existing no-op guard.
   if (!impl_->device) {
+    if (warningSink) {
+      warningSink->add([] {
+        return ParseDiagnostic::Warning("Document not drawn: Geode has no usable GPU device",
+                                        FileOffset::Offset(0));
+      });
+    }
     return;
   }
 

@@ -16,7 +16,7 @@ exports_files(
 # or via donner.configure(renderer = "...") in MODULE.bazel.
 string_flag(
     name = "renderer_backend",
-    build_setting_default = DONNER_CONFIG.get("renderer", "tiny_skia"),
+    build_setting_default = DONNER_CONFIG["renderer"],
     visibility = ["//visibility:public"],
 )
 
@@ -42,7 +42,7 @@ bool_flag(
 # Override with --//donner/svg/renderer:text_full=true or via donner.configure(text_full = True).
 bool_flag(
     name = "text_full",
-    build_setting_default = DONNER_CONFIG.get("text_full", False),
+    build_setting_default = DONNER_CONFIG["text_full"],
     visibility = ["//visibility:public"],
 )
 
