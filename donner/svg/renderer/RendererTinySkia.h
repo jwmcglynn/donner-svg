@@ -751,7 +751,8 @@ private:
   std::size_t frameResourceScopeDepth_ = 0;
   std::shared_ptr<DashedPathWorkBudget> dashedPathWorkBudget_;
   /// Counts paths that TinySkia cannot draw as refusals of \ref cssMaskWorkBudget_, so a mask that
-  /// lost one hides its content.
+  /// lost one hides its content. It points at the counter in that budget, so whatever replaces one
+  /// of the two must replace the other one too, as \ref createOffscreenInstance does.
   std::shared_ptr<tiny_skia::LinearPathBudget> polygonBudget_ =
       std::make_shared<tiny_skia::LinearPathBudget>();
   /// Most outline points one stroke expansion may emit; a stroke past it rejects the draw budget.

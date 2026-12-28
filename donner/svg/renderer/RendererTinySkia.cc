@@ -1585,8 +1585,8 @@ void drawRetainablePass(RetainedSpanSlot* slot, const RetainedSpanKey& key,
     slot->invalidate();
   }
 
-  // INVARIANT: A pass that lost a shape is drawn again in each frame. A replay would count no
-  // refusal, and a mask would then show what the lost shape hides.
+  // INVARIANT: A pass that lost a shape is not recorded, because a replay counts no refusal. This
+  // is only a precaution: a draw into a mask is never retained, so no replay reaches one.
   const std::uint64_t refusalsBefore = work.refusals;
   const bool recorded = drawCapturing(slot->capture) && work.refusals == refusalsBefore;
   if (recorded) {
@@ -3544,7 +3544,10 @@ void RendererTinySkia::drawRectFill(const Box2d& rect, const tiny_skia::Rect& ti
       paint_.drawFillComponent ? makeFillPaint(rect, rect) : std::nullopt;
   if (fillPaint) {
     const auto intersection = intersectRectangularFill(rect);
-    const auto fillRect = intersection ? toTinyRect(*intersection) : std::optional(tinyRect);
+    const auto fillRect =
+        intersection ? ToDrawnRect(*intersection, /*outset=*/0.0, deviceFromLocalTransform_,
+                                   currentPixmap().size(), polygonBudget_.get())
+                     : std::optional(tinyRect);
     if (fillRect) {
       const tiny_skia::Mask* fillMask = intersection ? nullptr : currentClipCoverage();
       auto pixmapView = currentPixmapView();
