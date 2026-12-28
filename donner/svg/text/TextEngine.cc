@@ -2545,6 +2545,38 @@ const PropertyRegistry* ResolveSpanLayoutProperties(
   return span.pseudoStyle.get();
 }
 
+/// Resolves the layout style of \p span, and writes the pseudo-element style that it uses to \p
+/// effectivePseudoStyle if that is not null.
+void ResolveSpanLayoutStyle(Registry& registry, Entity textRootEntity,
+                            const components::ComputedTextPseudoStylesComponent* pseudoStyles,
+                            components::ComputedTextComponent::TextSpan& span, const Box2d& viewBox,
+                            const TextStyleContext* styleContext,
+                            SpanFontFamilyLists& fontFamilyLists, SpanMetricsCache& metrics,
+                            OccurrenceLayoutStyleCache& occurrenceStyleCache,
+                            std::shared_ptr<const PropertyRegistry>* effectivePseudoStyle) {
+  if (span.sourceEntity == entt::null) {
+    return;
+  }
+
+  const ResolvedSpanStyle resolved = FindSpanStyle(registry, span.sourceEntity, styleContext);
+  bool pseudoOverridesBaselineShift = false;
+  const PropertyRegistry* propertiesPtr = ResolveSpanLayoutProperties(
+      registry, textRootEntity, pseudoStyles, span, resolved.entity,
+      resolved.style ? resolved.style->properties() : nullptr, metrics, occurrenceStyleCache,
+      pseudoOverridesBaselineShift, effectivePseudoStyle);
+  if (!propertiesPtr) {
+    return;
+  }
+  const PropertyRegistry& properties = *propertiesPtr;
+  ResolveSpanPositioningStyle(registry, span, resolved.entity, properties, styleContext);
+
+  ResolveSpanTypography(registry, span, resolved.entity, properties, pseudoStyles, viewBox,
+                        fontFamilyLists, metrics);
+
+  ResolveSpanBaseline(registry, span, resolved.entity, properties, styleContext, metrics,
+                      pseudoOverridesBaselineShift);
+}
+
 void ResolvePerSpanLayoutStyles(
     Registry& registry, Entity textRootEntity, components::ComputedTextComponent& text,
     const Box2d& viewBox, const FontMetrics& fontMetrics,
@@ -2564,27 +2596,8 @@ void ResolvePerSpanLayoutStyles(
 
   const auto resolveSpan = [&](components::ComputedTextComponent::TextSpan& span,
                                std::shared_ptr<const PropertyRegistry>* effectiveOut) {
-    if (span.sourceEntity == entt::null) {
-      return;
-    }
-
-    const ResolvedSpanStyle resolved = FindSpanStyle(registry, span.sourceEntity, styleContext);
-    bool pseudoOverridesBaselineShift = false;
-    const PropertyRegistry* propertiesPtr = ResolveSpanLayoutProperties(
-        registry, textRootEntity, pseudoStyles, span, resolved.entity,
-        resolved.style ? resolved.style->properties() : nullptr, metrics, occurrenceStyleCache,
-        pseudoOverridesBaselineShift, effectiveOut);
-    if (!propertiesPtr) {
-      return;
-    }
-    const PropertyRegistry& properties = *propertiesPtr;
-    ResolveSpanPositioningStyle(registry, span, resolved.entity, properties, styleContext);
-
-    ResolveSpanTypography(registry, span, resolved.entity, properties, pseudoStyles, viewBox,
-                          fontFamilyLists, metrics);
-
-    ResolveSpanBaseline(registry, span, resolved.entity, properties, styleContext, metrics,
-                        pseudoOverridesBaselineShift);
+    ResolveSpanLayoutStyle(registry, textRootEntity, pseudoStyles, span, viewBox, styleContext,
+                           fontFamilyLists, metrics, occurrenceStyleCache, effectiveOut);
   };
   for (std::size_t spanIndex = 0; spanIndex < text.spans.size(); ++spanIndex) {
     resolveSpan(text.spans[spanIndex],
