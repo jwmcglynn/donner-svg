@@ -1367,8 +1367,14 @@ TEST(LostPathTest, StrokeCountsOutlinesAndHairlinesThatCannotBeDrawn) {
   }
 }
 
-// The inverse of a very small transform is not computed, so a gradient or a pattern cannot be
-// sampled under it.
+// A small scale has an inverse, but a transform with a rotation has none when its determinant is
+// close to zero. A gradient or a pattern cannot be sampled under it.
+Transform rotatedScale(float x, float y) {
+  constexpr float kCos30 = 0.8660254f;
+  constexpr float kSin30 = 0.5f;
+  return Transform::fromRow(kCos30, kSin30, -kSin30, kCos30, 0.0f, 0.0f).preScale(x, y);
+}
+
 TEST(LostPathTest, ShaderWithATransformThatCannotBeInvertedIsCounted) {
   const auto gradient = tiny_skia::LinearGradient::create(
       Point{0.0f, 0.0f}, Point{1e8f, 0.0f},
@@ -1387,17 +1393,40 @@ TEST(LostPathTest, ShaderWithATransformThatCannotBeInvertedIsCounted) {
   struct Case {
     std::string_view label;
     tiny_skia::Shader shader;
-    float scale = 1e-7f;
+    Transform transform = rotatedScale(1e-7f, 1e-7f);
     Rect rect = Rect::fromLTRB(0.0f, 0.0f, 1e8f, 1e8f).value();
+    float hairlineWidth = 5e6f;
     tiny_skia::BlendMode blendMode = tiny_skia::BlendMode::SourceOver;
-    bool drawHairline = true;
     bool lost = false;
   };
+  const Rect small = Rect::fromLTRB(0.0f, 0.0f, 100.0f, 100.0f).value();
   const Case cases[] = {
       {.label = "gradient", .shader = gradientShader, .lost = true},
       {.label = "pattern", .shader = patternShader, .lost = true},
       {.label = "color", .shader = tiny_skia::Color::black},
-      {.label = "gradient at an ordinary scale", .shader = gradientShader, .scale = 1.0f},
+      {.label = "gradient without a rotation",
+       .shader = gradientShader,
+       .transform = Transform::fromScale(1e-7f, 1e-7f)},
+      {.label = "gradient at an ordinary scale",
+       .shader = gradientShader,
+       .transform = rotatedScale(1.0f, 1.0f),
+       .rect = small,
+       .hairlineWidth = 0.5f},
+      {.label = "gradient scaled to a point",
+       .shader = gradientShader,
+       .transform = Transform::fromScale(0.0f, 0.0f),
+       .rect = small,
+       .hairlineWidth = 1.0f},
+      {.label = "gradient scaled to a line",
+       .shader = gradientShader,
+       .transform = Transform::fromScale(1.0f, 0.0f),
+       .rect = small,
+       .hairlineWidth = 1.0f},
+      {.label = "gradient scaled to a slanted line",
+       .shader = gradientShader,
+       .transform = rotatedScale(1.0f, 0.0f),
+       .rect = small,
+       .hairlineWidth = 0.5f},
       {.label = "gradient that is not used",
        .shader = gradientShader,
        .blendMode = tiny_skia::BlendMode::Destination},
@@ -1407,7 +1436,11 @@ TEST(LostPathTest, ShaderWithATransformThatCannotBeInvertedIsCounted) {
       {.label = "gradient on a path too small to see",
        .shader = gradientShader,
        .rect = Rect::fromLTRB(0.0f, 0.0f, 1e5f, 1e5f).value(),
-       .drawHairline = false},
+       .hairlineWidth = 1e5f},
+      {.label = "gradient on a hairline too thin to see",
+       .shader = gradientShader,
+       .rect = Rect::fromLTRB(0.0f, 0.0f, 1e8f, 1e3f).value(),
+       .hairlineWidth = 1e3f},
   };
   for (const Case& c : cases) {
     SCOPED_TRACE(c.label);
@@ -1420,9 +1453,8 @@ TEST(LostPathTest, ShaderWithATransformThatCannotBeInvertedIsCounted) {
     Paint paint;
     paint.shader = c.shader;
     paint.blendMode = c.blendMode;
-    const Transform transform = Transform::fromScale(c.scale, c.scale);
 
-    tiny_skia::Painter::fillRect(view, c.rect, paint, transform);
+    tiny_skia::Painter::fillRect(view, c.rect, paint, c.transform);
     EXPECT_EQ(lost, c.lost ? 1u : 0u);
 
     lost = 0;
@@ -1430,15 +1462,13 @@ TEST(LostPathTest, ShaderWithATransformThatCannotBeInvertedIsCounted) {
     const Path line = linePath({c.rect.left(), middle}, {c.rect.right(), middle});
     Stroke stroke;
     stroke.width = c.rect.height();
-    tiny_skia::Painter::strokePath(view, line, paint, stroke, transform);
+    tiny_skia::Painter::strokePath(view, line, paint, stroke, c.transform);
     EXPECT_EQ(lost, c.lost ? 1u : 0u) << "stroke outline";
 
-    if (c.drawHairline) {
-      lost = 0;
-      stroke.width = 0.5f / c.scale;
-      tiny_skia::Painter::strokePath(view, line, paint, stroke, transform);
-      EXPECT_EQ(lost, c.lost ? 1u : 0u) << "hairline";
-    }
+    lost = 0;
+    stroke.width = c.hairlineWidth;
+    tiny_skia::Painter::strokePath(view, line, paint, stroke, c.transform);
+    EXPECT_EQ(lost, c.lost ? 1u : 0u) << "hairline";
   }
 }
 
@@ -1460,8 +1490,8 @@ TEST(LostPathTest, ShaderOfATiledDestinationIsCountedOnce) {
   Paint paint;
   paint.shader = std::get<tiny_skia::LinearGradient>(*gradient);
 
-  tiny_skia::Painter::fillPath(view, boxPath(0.0f, 0.0f, 1e12f, 1e12f), paint, FillRule::Winding,
-                               Transform::fromScale(1e-7f, 1e-7f));
+  tiny_skia::Painter::fillPath(view, boxPath(-1e12f, -1e12f, 1e12f, 1e12f), paint,
+                               FillRule::Winding, rotatedScale(1e-7f, 1e-7f));
   EXPECT_EQ(lost, 1u);
 }
 

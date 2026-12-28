@@ -16664,6 +16664,10 @@ TEST_F(RendererRegressionTests, MaskWithAShapeThatCannotBeDrawnDoesNotShowWhatIt
                       patternTransform="scale(6.4e18)">
                <rect width="1e-17" height="1e-17"/></pattern>
              <rect width="64" height="64" fill="url(#p)"/>)svg"},
+      {"pattern_tile_below_the_smallest_size_without_a_scale",
+       R"svg(<pattern id="p" width="1e-17" height="1e-17" patternUnits="userSpaceOnUse">
+               <rect width="1e-17" height="1e-17"/></pattern>
+             <rect width="64" height="64" fill="url(#p)"/>)svg"},
       {"pattern_transform_with_a_determinant_past_double",
        R"svg(<pattern id="p" width="64" height="64" patternUnits="userSpaceOnUse"
                       patternTransform="scale(1e160)"><rect width="64" height="64"/></pattern>
@@ -16743,6 +16747,24 @@ TEST_F(RendererRegressionTests, MaskWithADashListThatCannotBeFollowedDoesNotShow
   }
 }
 
+/// \ref ExpectMaskedPixelInEachFrame for \p maskElement, and again with each `rotate(0)` in it
+/// changed to `rotate(30)`. TinySkia inverts a small scale, but not a small transform with a
+/// rotation. Geode inverts neither.
+void ExpectMaskedPixelWithAndWithoutRotation(std::string maskElement,
+                                             const std::array<uint8_t, 4>& expected) {
+  constexpr std::string_view kNoRotation = "rotate(0)";
+  ExpectMaskedPixelInEachFrame(maskElement, expected);
+  std::size_t position = maskElement.find(kNoRotation);
+  if (position == std::string::npos) {
+    return;
+  }
+  SCOPED_TRACE("rotated");
+  for (; position != std::string::npos; position = maskElement.find(kNoRotation, position)) {
+    maskElement.replace(position, kNoRotation.size(), "rotate(30)");
+  }
+  ExpectMaskedPixelInEachFrame(maskElement, expected);
+}
+
 /// A black gradient that cannot be evaluated leaves its shape out of the mask, or paints it with
 /// the fallback color. A mask must not show the content that the gradient hides.
 TEST_F(RendererRegressionTests, MaskWithAGradientThatCannotBeEvaluatedDoesNotShowWhatItHides) {
@@ -16753,7 +16775,8 @@ TEST_F(RendererRegressionTests, MaskWithAGradientThatCannotBeEvaluatedDoesNotSho
   };
   constexpr std::string_view kSmallTransform =
       R"svg(<linearGradient id="g" gradientUnits="userSpaceOnUse" x2="6.4e8"
-             gradientTransform="scale(1e-7)"><stop/><stop offset="1"/></linearGradient>)svg";
+             gradientTransform="rotate(0) scale(1e-7)"><stop/>
+               <stop offset="1"/></linearGradient>)svg";
   constexpr GradientCase kCases[] = {
       {"linear_small_transform", kSmallTransform},
       {"linear_small_transform_with_a_fallback", kSmallTransform,
@@ -16771,10 +16794,12 @@ TEST_F(RendererRegressionTests, MaskWithAGradientThatCannotBeEvaluatedDoesNotSho
               text-decoration="underline"><tspan stroke="none">MM</tspan></text>)svg"},
       {"radial_small_transform",
        R"svg(<radialGradient id="g" gradientUnits="userSpaceOnUse" r="6.4e8"
-              gradientTransform="scale(1e-7)"><stop/><stop offset="1"/></radialGradient>)svg"},
+              gradientTransform="rotate(0) scale(1e-7)"><stop/>
+               <stop offset="1"/></radialGradient>)svg"},
       {"linear_transform_past_float",
        R"svg(<linearGradient id="g" gradientUnits="userSpaceOnUse" x2="1"
-              gradientTransform="scale(1e39)"><stop/><stop offset="1"/></linearGradient>)svg"},
+              gradientTransform="rotate(0) scale(1e39)"><stop/>
+               <stop offset="1"/></linearGradient>)svg"},
       {"linear_vector_past_float",
        R"svg(<linearGradient id="g" gradientUnits="userSpaceOnUse" x1="1e39" x2="0">
                <stop stop-color="white"/><stop offset="1"/></linearGradient>)svg"},
@@ -16791,11 +16816,12 @@ TEST_F(RendererRegressionTests, MaskWithAGradientThatCannotBeEvaluatedDoesNotSho
       {"shape_with_a_small_transform",
        R"svg(<linearGradient id="g" gradientUnits="userSpaceOnUse" x2="6.4e8"><stop/>
               <stop offset="1"/></linearGradient>)svg",
-       R"svg(<path d="M0 0H6.4e8V6.4e8H0Z" transform="scale(1e-7)" fill="url(#g)"/>)svg"},
+       R"svg(<path d="M-2e9 -2e9H2e9V2e9H-2e9Z" transform="rotate(0) scale(1e-7)"
+                   fill="url(#g)"/>)svg"},
   };
   for (const GradientCase& gradientCase : kCases) {
     SCOPED_TRACE(gradientCase.label);
-    ExpectMaskedPixelInEachFrame(
+    ExpectMaskedPixelWithAndWithoutRotation(
         std::string(gradientCase.gradient) + std::string(gradientCase.element), {0, 0, 0, 0});
   }
 }
@@ -16807,9 +16833,9 @@ TEST_F(RendererRegressionTests, MaskWithAFilterPaintThatCannotBeEvaluatedDoesNot
   }
   for (const std::string_view input : {"FillPaint", "StrokePaint"}) {
     SCOPED_TRACE(input);
-    ExpectMaskedPixelInEachFrame(
+    ExpectMaskedPixelWithAndWithoutRotation(
         R"svg(<linearGradient id="g" gradientUnits="userSpaceOnUse" x2="6.4e8"
-               gradientTransform="scale(1e-7)"><stop/><stop offset="1"/></linearGradient>
+               gradientTransform="rotate(0) scale(1e-7)"><stop/><stop offset="1"/></linearGradient>
               <filter id="f" filterUnits="userSpaceOnUse" x="0" y="0" width="64" height="64">
                 <feOffset in=")svg" +
             std::string(input) + R"svg("/></filter>
@@ -16843,17 +16869,40 @@ TEST_F(RendererRegressionTests, MaskWithAShapeThatHasNothingToDrawShowsItsConten
              <rect width="64" height="64" fill="url(#g)"/>)svg"},
       {"small_gradient_of_two_equal_circles",
        R"svg(<radialGradient id="g" gradientUnits="userSpaceOnUse" cx="3.2e8" cy="3.2e8" r="8e7"
-              fr="8e7" gradientTransform="scale(1e-7)"><stop/><stop offset="1"/></radialGradient>
+              fr="8e7" gradientTransform="rotate(30) scale(1e-7)"><stop/>
+               <stop offset="1"/></radialGradient>
              <rect width="64" height="64" fill="url(#g)"/>)svg"},
       {"small_gradient_on_a_shape_outside_the_surface",
        R"svg(<linearGradient id="g" gradientUnits="userSpaceOnUse" x2="6.4e8"
-              gradientTransform="scale(1e-7)"><stop/><stop offset="1"/></linearGradient>
+              gradientTransform="rotate(30) scale(1e-7)"><stop/><stop offset="1"/></linearGradient>
              <rect x="100" width="64" height="64" fill="url(#g)"/>)svg"},
       {"gradient_on_a_shape_too_small_to_see",
        R"svg(<linearGradient id="g" gradientUnits="userSpaceOnUse" x2="64"><stop/>
               <stop offset="1"/></linearGradient>
-             <rect width="64" height="64" transform="translate(32 32) scale(1e-7)"
+             <rect width="64" height="64" transform="translate(32 32) rotate(30) scale(1e-7)"
                    fill="url(#g)"/>)svg"},
+      {"gradient_on_a_line_scaled_to_a_point",
+       R"svg(<linearGradient id="g" gradientUnits="userSpaceOnUse" x2="64"><stop/>
+              <stop offset="1"/></linearGradient>
+             <path d="M0 32H64" transform="translate(32 32) scale(0)" stroke="url(#g)"/>)svg"},
+      {"gradient_on_text_scaled_to_a_point",
+       R"svg(<linearGradient id="g" gradientUnits="userSpaceOnUse" x2="64"><stop/>
+              <stop offset="1"/></linearGradient>
+             <text y="48" font-size="40" transform="translate(32 32) scale(0)" fill="url(#g)"
+                   stroke="url(#g)">MM</text>)svg"},
+      {"gradient_on_a_rect_scaled_to_a_line",
+       R"svg(<linearGradient id="g" gradientUnits="userSpaceOnUse" x2="64"><stop/>
+              <stop offset="1"/></linearGradient>
+             <rect width="64" height="64" transform="translate(0 8) scale(1 0)" fill="url(#g)"
+                   stroke="url(#g)"/>)svg"},
+      {"gradient_on_a_wide_stroke_scaled_to_a_slanted_line",
+       R"svg(<linearGradient id="g" gradientUnits="userSpaceOnUse" x2="64"><stop/>
+              <stop offset="1"/></linearGradient>
+             <path d="M0 32H64" transform="translate(0 16) rotate(45) scale(1 0)"
+                   stroke="url(#g)" stroke-width="16"/>)svg"},
+      {"dashes_on_a_line_without_a_length",
+       R"svg(<line x1="5" x2="5" y1="0" y2="0" pathLength="1" stroke="black" stroke-width="8"
+              stroke-dasharray="1"/>)svg"},
       {"pattern_without_a_tile",
        R"svg(<pattern id="p" width="0" height="64" patternUnits="userSpaceOnUse">
                <rect width="64" height="64"/></pattern>
