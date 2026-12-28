@@ -411,7 +411,7 @@ private:
 
   /// Queue the `<use>` copies of \p entity and, for a clip path or mask, the elements that use it.
   void addReferrers(Entity entity) {
-    // Only an element with an `id` can be a `<use>` target.
+    // INVARIANT: Only an element with an `id` can be the target of a `<use>`.
     if (tracksUseCopies_ && registry_.all_of<IdComponent>(entity)) {
       if (useCopies_ == nullptr) {
         useCopies_ = &CurrentUseCopies(registry_, structureChanged_);

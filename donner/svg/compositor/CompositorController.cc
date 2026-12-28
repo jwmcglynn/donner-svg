@@ -299,7 +299,7 @@ bool HasStableDamageMask(const components::RenderingInstanceComponent& instance)
   if (!layers.empty() && (layers.size() != 1 || !layers[0].isMaskElement())) {
     return false;
   }
-  // An active animation can switch the units, so read the presented mask.
+  // INVARIANT: Read the presented mask, because an animation can switch its units.
   const EntityHandle maskHandle = instance.mask->reference.handle;
   if (!maskHandle.valid()) {
     return false;

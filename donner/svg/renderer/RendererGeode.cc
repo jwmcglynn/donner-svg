@@ -11398,42 +11398,34 @@ void RendererGeode::beginFrame(const RenderViewport& viewport) {
 
 void RendererGeode::endFrame() {
   const bool hadOpenFrame = impl_->frameGenerationOpen;
-  // Flush any pending `<use>`-batch before closing out
-  // the frame. Without this, the last run of batchable draws in the
-  // frame would never emit.
   impl_->flushPendingBatch();
   impl_->countClosedLimits();
 
-  // Before anything is submitted, so a submission failure retains these tiles along with the
-  // rest of what the frame named rather than returning them to a pool.
+  // INVARIANT: Retire the tiles before the submission, so that a failed one keeps them with the
+  // rest of the frame instead of returning them to a pool.
   impl_->retireUnconsumedPatternTilesAtFrameEnd(Impl::OuterPatternState::kRestore);
   impl_->retireOpenFrameStacksAtBoundary(impl_->frameRecordingOpen &&
                                          !impl_->frameRecordingAbandoned &&
                                          !impl_->frameArenaWriteFailed);
 
   if (impl_->encoder) {
-    // Ends the open render pass without submitting - shared-mode.
     impl_->retireActiveEncoder();
   }
   if (impl_->frameArenaWriteFailed && !impl_->frameRecordingAbandoned) {
     impl_->abandonFrameRecording();
   }
 
-  // Replay the captured post-vertex Slug triangle edges only after every
-  // normal paint, layer, filter, and mask composite. This makes the debug
-  // wireframe globally topmost within the renderer's final target.
+  // INVARIANT: The overlay comes after every paint, layer, filter and mask, so that it is on top of
+  // the final target.
   impl_->emitGeometryDebugOverlay();
   if (impl_->encoder) {
     impl_->retireActiveEncoder();
   }
 
-  // Hand the frame's command buffers to the queue together. After this one submit, all recorded
-  // render passes (base + every pushed layer / filter / mask) execute on the GPU in program
-  // order.
+  // INVARIANT: One submission runs all recorded passes in the order in which they were recorded.
   if (impl_->frameRecordingOpen) {
-    // That submission re-validates every resource the frame's command buffers name, so a handle
-    // dropped anywhere in the frame fails here. Drop the frame, not the process: a document must
-    // not be able to take the renderer down.
+    // INVARIANT: The submission checks every resource again, so a handle that was dropped in the
+    // frame fails here. A document must not stop the program, so only the frame is lost.
     const bool submitted = impl_->closeFrameGpuEncoder(false) && impl_->submitFrameCommandBuffers();
     if (!submitted) {
       impl_->device->markDeviceLost("the frame's command buffers could not be submitted");
@@ -11442,34 +11434,31 @@ void RendererGeode::endFrame() {
     impl_->frameGpuEncoders.clear();
     impl_->frameFinishedEncoders.clear();
     impl_->frameCommandBuffers.clear();
-    // Every encoder that could still reach these aliases is gone, and the textures they name are
-    // about to be recycled, so drop them before any of them can be handed out again.
+    // INVARIANT: Drop the aliases before their textures are used again. No encoder can reach them
+    // now.
     impl_->frameSnapshotImports.clear();
     impl_->frameSnapshotBackings.clear();
     impl_->device->drainDeferredTextureBackings();
     impl_->device->releaseRetiredHandles();
     if (!submitted) {
-      // Whether any of what the frame recorded reached the queue is exactly what the failure
-      // leaves unknown, so nothing it named may go back to a reusable pool.
+      // INVARIANT: It is unknown whether a part of the failed frame reached the queue, so nothing
+      // that it named may return to a pool.
       impl_->retainPendingFrameReleasesAfterFailure();
       impl_->frameRecordingAbandoned = true;
     }
   }
   impl_->finishRetainedCompositeFrame();
 
-  // The frame's work is submitted, so nothing it recorded can still be waiting
-  // to read a buffer: its generation stops holding back the caches that defer
-  // recycling until every frame that touched them has submitted.
+  // INVARIANT: Close the generation only after the submission. Caches wait for it before they use a
+  // buffer again.
   impl_->closeFrameGeneration();
 
-  // Now that the command buffer is submitted, it's safe to return the
-  // frame's transient layer / filter / mask / snapshot textures to
-  // the pool. WebGPU's driver tracks texture dependencies across
-  // submits, so acquiring these on the next frame will schedule the
-  // new writes after the previous submit's GPU work completes.
+  // INVARIANT: The textures of the frame return to the pool only after the submission. The driver
+  // orders later writes after its work.
   impl_->drainPendingReleases();
 
-  // The documents the frame drew are still held, so give back what it borrowed from them now.
+  // INVARIANT: The documents of the frame are still held here, so return now what it borrowed from
+  // them.
   impl_->releaseFrameLoans();
   impl_->drainFencedTextureBackings();
 

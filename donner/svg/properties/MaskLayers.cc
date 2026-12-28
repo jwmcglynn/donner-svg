@@ -684,7 +684,8 @@ std::optional<CssRadialGradient> ParseRadialGradient(const css::Function& fn, bo
   gradient.repeating = repeating;
 
   std::size_t stopStart = 0;
-  // Try parsing first group as a color stop; if not a color stop, parse as radial prelude.
+  // SPEC: CSS Images 3, section 3.2.1 (radial-gradient() Syntax): the shape, size and position
+  // before the first stop are optional.
   std::vector<CssGradientStop> probe;
   if (!ParseGradientStop((*groups)[0], probe)) {
     if (!ParseRadialPrelude((*groups)[0], gradient)) {

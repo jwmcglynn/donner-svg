@@ -4340,7 +4340,6 @@ void RendererDriver::drawElementContent(RenderingInstanceView& view, Registry& r
   } else if (const auto* svgImage = data.try_get<components::LoadedSVGImageComponent>()) {
     drawElementSvgImage(registry, instance, entity, *svgImage);
   } else if (const auto* externalUse = data.try_get<components::ExternalUseComponent>()) {
-    // External SVG sub-document referenced by <use>.
     if (externalUse->subDocument) {
       SVGDocument subDoc = SVGDocument::CreateFromHandle(externalUse->subDocument);
       drawExternalUse(subDoc, externalUse->fragment, instance, style, registry, entity);
@@ -4464,13 +4463,9 @@ bool RendererDriver::drawPreparedEntityRange(Registry& registry, Entity firstEnt
     return false;
   }
   const bool ownsCacheWrites = beginPreparedFilterImageCacheWrites();
-  // Snapshot the entity slice [firstEntity, lastEntity] and pre-resolve filter graphs before the
-  // main traversal, for the same reason as `draw()`: `preRenderFeImageFragments` mutates
-  // `RenderingInstanceComponent` storage (emplace + sort inside `createFeImageShadowTree`), which
-  // would invalidate a live-iterating view. Also filter out OffscreenFeImage shadow instances
-  // left in the pool by a prior render's feImage pre-pass (see
-  // `collectOffscreenFeImageShadowEntities` + `draw()`); they are offscreen-only and must not be
-  // drawn as main content on a re-render (e.g. an editor partial re-draw).
+  // INVARIANT: Take the entities before the filters are prepared, because `feImage` preparation
+  // adds and sorts instances, which breaks an open view. Offscreen content of an earlier `feImage`
+  // is left out, or an update of one part would draw it as main content.
   const std::vector<Entity> rangeEntities =
       CollectMainEntities(registry, std::pair(firstEntity, lastEntity));
 
@@ -4483,17 +4478,15 @@ bool RendererDriver::drawPreparedEntityRange(Registry& registry, Entity firstEnt
 
   RenderingInstanceView view(registry, rangeEntities);
 
-  // Advance to the first entity.
   while (!view.done() && view.currentEntity() != firstEntity) {
     view.advance();
   }
 
-  // Traverse from first to last (inclusive).
   const int lastDrawOrder = DrawOrderOrLast(registry, lastEntity);
   bool reachedLast = false;
   bool& completed = cancellation.completedState();
-  // A nested glyph can observe a one-shot cancellation even on the last entity. Latch the
-  // result and let this iteration balance its layers before leaving the traversal.
+  // INVARIANT: A glyph can see a cancellation that is reported only once. Latch it, and let this
+  // entity close its layers before the traversal ends.
   std::function<bool()> cancelText = cancellation.nestedPredicate();
   const std::function<bool()>* const savedCancelPoll = activeCancelPoll_;
   activeCancelPoll_ = &cancelText;
@@ -4524,15 +4517,9 @@ bool RendererDriver::drawPreparedEntityRange(Registry& registry, Entity firstEnt
       continue;
     }
 
-    // `Transform2d::operator*` is left-first: `A * B` means "apply A,
-    // then B". The entity's coords need to go local → world via
-    // worldFromEntityTransform, then world → tight-bitmap via
-    // surfaceFromCanvasTransform_ (which is `Translate(-topLeft)` for
-    // tight-bounded segments). Had this swapped; worked when
-    // surfaceFromCanvasTransform_ was identity (non-tight) and for
-    // pure-translation element transforms (translations commute) but
-    // silently pushed rotated paths off the tight bitmap entirely -
-    // regression guarded by TightBoundsRotatedEllipseWithRotatingGradient.
+    // INVARIANT: `Transform2d::operator*` applies its left operand first. The entity is mapped to
+    // the canvas and then to the surface. TightBoundsRotatedEllipseWithRotatingGradient fails if
+    // they are swapped.
     renderer_.setTransform(instance.worldFromEntityTransform * surfaceFromCanvasTransform_);
 
     const auto* filterStages = filterStagesToDraw(entity);
@@ -4547,7 +4534,6 @@ bool RendererDriver::drawPreparedEntityRange(Registry& registry, Entity firstEnt
     }
 
     const ResolvedClip entityClip = resolveElementClip(instance, style, registry);
-    // Mask is handled separately from clip - access it directly from instance.
     const bool hasEntityClip = !entityClip.empty();
     if (hasEntityClip) {
       renderer_.pushClip(entityClip);
@@ -4602,8 +4588,8 @@ bool RendererDriver::drawPreparedEntityRange(Registry& registry, Entity firstEnt
     popEndedSubtrees(subtreeMarkers_, entity);
   }
 
-  // Pop any remaining deferred layers (handles the case where lastEntity is
-  // a subtree root whose deferred pop hasn't fired yet).
+  // INVARIANT: Close the layers that are still open. The last entity can be the root of a subtree
+  // whose end was not reached.
   while (!subtreeMarkers_.empty()) {
     const DeferredPop& deferred = subtreeMarkers_.back();
     if (deferred.hasViewportClip) {
@@ -6012,10 +5998,8 @@ double EffectiveEntityOpacity(Registry& registry,
 }  // namespace
 
 void RendererDriver::prepareFilterGraphs(Registry& registry, std::span<const Entity> entities) {
-  // Iterate a caller-provided snapshot of entity IDs so that mid-loop storage mutation (from
-  // `createFeImageShadowTree` inside `preRenderFeImageFragments`) cannot invalidate the iteration.
-  // Each iteration re-reads the component from storage via `storage.get(entity)`, so references
-  // are re-bound after any previous iteration's mutation.
+  // INVARIANT: The caller passes a copy of the entities, because `feImage` preparation adds and
+  // sorts instances. Read each instance again after that.
   for (const Entity entity : VisibleFilteredEntities(registry, entities)) {
     const std::uint64_t refusalsBefore = cssMaskWorkBudget_->refusals;
     const bool prepared = prepareFilterGraph(registry, entity);
@@ -6043,8 +6027,8 @@ bool RendererDriver::prepareFilterGraph(Registry& registry, Entity entity) {
   if (!style.properties()) {
     return true;
   }
-  // Even an empty/unsupported URL graph has completed its preparation attempt. Preserve any
-  // referenced-font dependencies until the render tree or prepared pixels are invalidated.
+  // INVARIANT: Keep the dependencies on fonts of a filter without usable content too, until the
+  // render tree or the prepared pixels are discarded.
   const CapturePaintFontDependencies captureFontDependencies(registry, entity,
                                                              /*preparesReferences=*/true);
 
@@ -6125,10 +6109,8 @@ void RendererDriver::traverse(RenderingInstanceView& view, Registry& registry) {
       continue;
     }
 
-    // Set the absolute transform for this entity. This uses setMatrix (no save/restore),
-    // so it doesn't interact with the clip/layer save stack.
-    // `Transform2d::operator*` is left-first: entity-local coords must map
-    // through entity->canvas first, then canvas->surface.
+    // INVARIANT: `Transform2d::operator*` applies its left operand first. The entity is mapped to
+    // the canvas and then to the surface.
     if (verbose_) {
       const Transform2d combined = instance.worldFromEntityTransform * surfaceFromCanvasTransform_;
       std::cout << "[traverse] entity=" << entt::to_integral(entity)
@@ -6145,13 +6127,8 @@ void RendererDriver::traverse(RenderingInstanceView& view, Registry& registry) {
     DeferredPop deferred = pushElementLayers(view, registry, entity, instance, style,
                                              filterHidesElement, filterLayerCount);
 
-    // Viewport + too-small culling. Safe to skip the draw when (a) we're not
-    // inside a filter layer (a filter can pull pixels from outside the
-    // original geometry back into view via blur / displacement, so culling
-    // filter inputs is unsafe) and (b) we can compute a tight local AABB for
-    // the drawable. Groups have no drawable content of their own, so the
-    // culling block is a no-op for them; they still push/pop their own
-    // clip/filter/isolation layers above.
+    // INVARIANT: Cull a draw only outside of a filter layer. A filter can move content from outside
+    // the surface into view.
     bool cullDraw = false;
     if (instance.visible && !filterHidesElement) {
       const bool insideFilterLayer = hasFilterLayer || hasOpenFilterLayer(subtreeMarkers_);
@@ -6344,10 +6321,9 @@ void RendererDriver::traverseRangeEntity(RenderingInstanceView& view, Registry& 
 void RendererDriver::paintRootGroupBackground(
     Registry& registry, Entity entity, const components::RenderingInstanceComponent& instance,
     const PaintParams& paint, bool filterHidesElement, bool belowFilter) {
-  // A root hidden by an unusable filter renders nothing, so its group holds no background. An
-  // OpenType SVG glyph document or external `<use>` target has no canvas and paints none. Each
-  // traversal calls this once below the filter layers and once inside them; only the call matching
-  // RootBackgroundIsBelowFilter paints.
+  // INVARIANT: A root that its filter hides has no background, and neither has a glyph document or
+  // the target of an external `<use>`, which have no canvas. Each traversal calls this below the
+  // filter layers and again inside them. Only one of the two calls may paint.
   if (isMaskedInstanceSuppressed(instance) ||
       entity != registry.ctx().get<components::SVGDocumentContext>().rootEntity ||
       filterHidesElement || drawingWithoutCanvas_ ||
@@ -6837,7 +6813,8 @@ void RendererDriver::renderMaskContents(RenderingInstanceView& view, Registry& r
       traverseRange(view, registry, mask.subtreeInfo->firstRenderedEntity,
                     mask.subtreeInfo->lastRenderedEntity);
     } else {
-      // Shared mask content has already passed the caller's forward-only draw cursor.
+      // INVARIANT: Shared mask content is behind the cursor of the caller, which only moves
+      // forward.
       RenderingInstanceView& replayView = view.fullSnapshot(registry, maskContentWorkCounter());
       const RenderingInstanceView::SavedState savedPosition = replayView.save();
       if (replayView.seek(mask.subtreeInfo->firstRenderedEntity)) {
@@ -7403,8 +7380,8 @@ void RendererDriver::renderPatternTileContents(RenderingInstanceView& view, Regi
   activePatternTiles_.push_back(ActivePatternTile{&registry, pattern});
   const ActivePatternScope activePattern{activePatternTiles_};
 
-  // A pattern tile has its own coordinate system. Neither a fragment raster window nor the
-  // owner frame's damage rectangle describes the content visible inside the tile.
+  // INVARIANT: A tile has its own coordinate system. Neither the raster window of a fragment nor
+  // the damage rectangle of the frame says what is visible in it.
   const Transform2d savedSurfaceFromCanvas =
       std::exchange(surfaceFromCanvasTransform_, surface.surfaceFromCanvas);
   const Vector2d savedRasterFromSurfaceScale =
@@ -7422,8 +7399,8 @@ void RendererDriver::renderPatternTileContents(RenderingInstanceView& view, Regi
   if (subtreeAhead) {
     traverseRange(view, registry, subtree.firstRenderedEntity, subtree.lastRenderedEntity);
   } else {
-    // Re-render the shared subtree without disturbing the caller's cursor: rewind to the start
-    // of the snapshot so traverseRange can locate the (already-passed) subtree entities.
+    // INVARIANT: The shared content can be behind the cursor of the caller. Search from the start,
+    // and put the cursor back afterwards.
     const RenderingInstanceView::SavedState savedPosition = view.save();
     view.restore(RenderingInstanceView::SavedState{0});
     traverseRange(view, registry, subtree.firstRenderedEntity, subtree.lastRenderedEntity);
@@ -7827,7 +7804,7 @@ void RendererDriver::skipUndrawnMarkerContent(
     RenderingInstanceView& view, Registry& registry,
     const components::RenderingInstanceComponent& instance, bool filterHidesElement,
     bool cullDraw) {
-  // A drawn path skips its inline marker content in drawMarkers.
+  // INVARIANT: drawMarkers skips the marker content of a path that is drawn.
   if (instance.visible && !filterHidesElement && !cullDraw &&
       !isMaskedInstanceSuppressed(instance)) {
     return;
@@ -8015,7 +7992,7 @@ void RendererDriver::drawMarker(RenderingInstanceView& view, Registry& registry,
   }
 
   components::LayoutSystem layoutSystem;
-  // Marker percentages resolve against the viewport around the marker definition.
+  // INVARIANT: The percentages of a marker refer to the viewport around its definition.
   const Box2d markerPercentViewport = layoutSystem.getViewBoxAround(markerHandle);
   const FontMetrics markerFontMetrics = components::LayoutSystem::resolveFontMetrics(
       *markerHandle.registry(), markerHandle.entity(), markerPercentViewport);
@@ -8033,11 +8010,8 @@ void RendererDriver::drawMarker(RenderingInstanceView& view, Registry& registry,
     return;
   }
 
-  // Per SVG2 §11.6.2, when the marker has a viewBox, refX/refY percentages (and the
-  // left/center/right / top/center/bottom keywords the parser maps to percentages) resolve
-  // against that viewBox's width/height. Without a viewBox there is no such basis, so they fall
-  // back to the referencing element's viewport - the same basis markerWidth/markerHeight use, and
-  // the behavior the resvg reference expects (e.g. painting/marker/percent-values).
+  // SPEC: SVG 2 section 13.7.1 (The marker element): percentages of refX and refY refer to the
+  // viewBox. A marker without one uses the viewport, as markerWidth and markerHeight do.
   const Box2d refPercentViewport = markerViewBox.value_or(markerPercentViewport);
   const Vector2d referencePoint =
       MarkerReferencePoint(marker, *markerComponent, refPercentViewport, markerFontMetrics);
@@ -8071,23 +8045,19 @@ void RendererDriver::drawMarker(RenderingInstanceView& view, Registry& registry,
       Transform2d::Scale(markerUnitsFromViewBox.data[0], markerUnitsFromViewBox.data[3]) *
       markerOffsetFromVertex * vertexFromWorld;
 
-  // Save the current layer base transform and override it for the marker subtree.
   const Transform2d savedSurfaceFromCanvas = surfaceFromCanvasTransform_;
   surfaceFromCanvasTransform_ = markerUserSpaceFromWorld;
 
-  // Apply overflow clipping if needed. The clip rect is in the marker's content coordinates, so it
-  // turns with the marker.
   const bool needsClip = MarkerNeedsOverflowClip(markerHandle);
 
   if (needsClip) {
     renderer_.setTransform(markerUserSpaceFromWorld);
     ResolvedClip markerClip;
-    // The clip is the marker's viewport (SVG 2 section 13.7.4), which differs from its viewBox
-    // whenever preserveAspectRatio letterboxes (`meet`) or crops (`slice`) the content.
+    // SPEC: SVG 2 section 13.7.4 (Rendering markers): the clip is the viewport of the marker, not
+    // its viewBox. preserveAspectRatio can make them different.
     markerClip.clipRect = markerUnitsFromViewBox.inverse().transformBox(markerSize);
-    // Where a renderer cannot intersect this clip exactly with an enclosing turned clip, it may
-    // keep the enclosing clip and clip to this viewport's device-space bounds; before the marker
-    // clip turned with the marker, it was always the device-space bounds of the viewBox rectangle.
+    // INVARIANT: A renderer that cannot intersect two turned clips may keep the outer one and use
+    // the bounds of this one on the surface.
     markerClip.boundsFallbackWhenStacked = true;
     renderer_.pushClip(markerClip);
   }
@@ -8097,10 +8067,8 @@ void RendererDriver::drawMarker(RenderingInstanceView& view, Registry& registry,
     const bool savedCurrentSuppressed = std::exchange(currentEntityMaskSuppressed_, false);
     RendererDriverTextFrameCache::ScopedRegistryOccurrence textOccurrence(*textFrameCache_,
                                                                           registry);
-    // The marker subtree may lie *behind* the caller's cursor when it is shared with an earlier
-    // instantiation (e.g. the same shape stamped through several marker branches reuses one
-    // cached offscreen subtree). Rewind to the start of the snapshot so traverseRange can locate
-    // it, then restore the caller's position - drawMarkers consumes inline subtrees separately.
+    // INVARIANT: The shared content can be behind the cursor of the caller. Search from the start,
+    // and put the cursor back afterwards.
     const RenderingInstanceView::SavedState savedPosition = view.save();
     view.restore(RenderingInstanceView::SavedState{0});
     traverseRange(view, registry, marker.subtreeInfo->firstRenderedEntity,
@@ -8689,33 +8657,27 @@ void RendererDriver::drawAdmittedSubDocument(SVGDocument& subDocument, const Box
     return;
   }
   EnsureSubDocumentOccurrenceViewport(subDocument, viewportBounds);
-  // Prepare the sub-document's render tree (styles, layout, resources).
   prepareSubDocument(subDocument);
   components::ScopedFontResourceRender fontRenderScope(
       subDocument.registry(),
       subDocument.registry().ctx().get<components::SVGDocumentContext>().rootEntity);
 
-  // Determine the sub-document's intrinsic size for preserveAspectRatio mapping.
   const Vector2i subDocSize = subDocument.canvasSize();
   const Box2d subDocRect = Box2d::WithSize(Vector2d(subDocSize.x, subDocSize.y));
 
-  // Clip to the <image> element's bounds.
   ResolvedClip imageClip;
   imageClip.clipRect = viewportBounds;
   renderer_.pushClip(imageClip);
 
-  // Each sub-document instance's worldFromEntityTransform already maps entity coordinates to the
-  // sub-document canvas, so composing hostEntityFromSubCanvas with parentAbsoluteTransform maps
-  // the sub-document canvas (including its root background) to the render surface.
+  // INVARIANT: The instances of the inner document are already mapped to its canvas, so only the
+  // canvas is mapped to the surface here.
   const Transform2d hostEntityFromSubCanvas =
       aspectRatio.elementContentFromViewBoxTransform(viewportBounds, subDocRect);
   const Transform2d surfaceFromSubCanvas = hostEntityFromSubCanvas * parentAbsoluteTransform;
 
-  // Save and override surfaceFromCanvasTransform for sub-document rendering.
   const Transform2d savedSurfaceFromCanvas = surfaceFromCanvasTransform_;
   surfaceFromCanvasTransform_ = surfaceFromSubCanvas;
 
-  // Traverse the sub-document's render tree, emitting draw calls to the same renderer.
   traverseSubDocument(subDocument.registry());
   fontRenderScope.finish();
   recordChildFontDependencies(
@@ -8735,11 +8697,9 @@ void RendererDriver::drawExternalUseInstance(SVGDocument& subDocument, std::stri
   }
   hostRegistry.get_or_emplace<components::FontPaintDependenciesComponent>(hostEntity).prepared =
       true;
-  // Prepare the sub-document's render tree.
   prepareSubDocument(subDocument);
   components::ScopedFontResourceRender fontRenderScope(subDocument.registry());
 
-  // Find the referenced element by ID.
   const Entity targetEntity =
       components::FindAttachedEntityByFragment(subDocument.registry(), RcString(fragmentId));
   if (targetEntity == entt::null) {
@@ -8751,7 +8711,6 @@ void RendererDriver::drawExternalUseInstance(SVGDocument& subDocument, std::stri
     return;
   }
 
-  // Find the target's RenderingInstanceComponent in the sub-document's render tree.
   const auto* targetInstance =
       subDocument.registry().try_get<components::RenderingInstanceComponent>(targetEntity);
   if (targetInstance == nullptr) {
@@ -8768,13 +8727,14 @@ void RendererDriver::drawExternalUseInstance(SVGDocument& subDocument, std::stri
     fontRenderScope.setCoverageRoot(targetEntity);
   }
 
-  // Layout places the instance relative to the <use> element, so its transforms map directly into
-  // the use's space.
+  // INVARIANT: The layout places the instance relative to the `<use>` element, so its transforms
+  // map into the space of that element.
   const Transform2d savedSurfaceFromCanvas = surfaceFromCanvasTransform_;
   surfaceFromCanvasTransform_ = parentAbsoluteTransform;
 
-  // The render tree holds only the instance, so a full traversal applies every layer and viewport
-  // clip a same-document instance gets. The target's viewport clip is in the <use> element's space.
+  // INVARIANT: The render tree holds only the instance, so a full traversal draws it with the
+  // layers and the viewport clip that it would have in the same document. That clip is in the space
+  // of the `<use>` element.
   renderer_.setTransform(parentAbsoluteTransform);
   const ScopedFlag subDocumentScope(drawingWithoutCanvas_);
   traverseSubDocument(subDocument.registry());
@@ -9007,7 +8967,8 @@ void RendererDriver::traverseSubDocument(Registry& registry) {
   if (shouldStopTraversal()) {
     return;
   }
-  // Snapshot before preparing filters: feImage preparation can reorder instance storage.
+  // INVARIANT: Take the entities before the filters are prepared, because `feImage` preparation can
+  // reorder the instances.
   const std::vector<Entity> entities = CollectMainEntities(registry);
   if (maskReplayDepth_ > 0) {
     const std::uint64_t subEntities =
@@ -9017,25 +8978,26 @@ void RendererDriver::traverseSubDocument(Registry& registry) {
       return;
     }
   }
-  // Bounds measured in this registry belong to the layout of another occurrence.
+  // INVARIANT: Drop the bounds, which belong to the layout of another occurrence of this document.
   forgetEffectBounds(registry);
   auto hostFilterGraphs = std::exchange(preparedFilterGraphs_, {});
   auto hostFiltersWithLostContent = std::exchange(filtersWithLostContent_, {});
   std::vector<DeferredPop> hostSubtreeMarkers = std::exchange(subtreeMarkers_, {});
-  // A filter layer the host has open can pull off-surface sub-document content into view, so the
-  // sub-document must not cull against the surface while one is open.
+  // INVARIANT: Do not cull in the inner document while a filter layer of the host is open. The
+  // filter can move content from outside the surface into view.
   const bool hostInsideFilterLayer =
       std::exchange(insideEnclosingFilterLayer_, pushedFilterLayers_ != 0);
   const int savedSuppressedUntil = std::exchange(maskSuppressedUntilDrawOrder_, -1);
   const bool savedCurrentSuppressed = std::exchange(currentEntityMaskSuppressed_, false);
-  // The feImage recursion guard holds entity ids of the registry being prepared.
+  // INVARIANT: The guard holds entities of the registry that is being prepared, so the inner
+  // document needs its own.
   std::vector<entt::id_type>* hostFeImageGuard = std::exchange(feImageFragmentGuard_, nullptr);
   prepareFilterGraphs(registry, entities);
   RenderingInstanceView view(registry, entities);
   view.setStopPredicate(&ShouldStopTraversalThunk, this);
   traverse(view, registry);
-  // A subtree whose last entity was never visited would leave its layers open; close them here so
-  // the host's layer stack stays balanced.
+  // INVARIANT: Close the layers of subtrees whose last entity was not visited, or the layers of the
+  // host would not be balanced.
   while (!subtreeMarkers_.empty()) {
     popEndedSubtrees(subtreeMarkers_, subtreeMarkers_.back().lastEntity);
   }
@@ -9066,8 +9028,8 @@ void RendererDriver::materializeSvgFeImage(SVGDocument& subDocument,
                                            Vector2i targetSize, std::uint64_t imageBytes,
                                            Registry& hostRegistry, Entity hostEntity) {
   {
-    // Key lookup and consumption of a hit must see the same revision. Leave the access
-    // scope before asking the backend to allocate an offscreen target.
+    // INVARIANT: The lookup and the use of a cached image must see the same revision. End the
+    // access before the backend allocates, because an editor can run then.
     const auto access = subDocument.writeAccess();
     SetFilterImageSourceRevision(cacheKey, subDocument.registry());
     if (reusePreparedFilterImage(cacheKey, image)) {
@@ -9113,13 +9075,12 @@ void RendererDriver::materializeSvgFeImage(SVGDocument& subDocument,
   subDriver.activeFontSubDocuments_ = activeFontSubDocuments_;
   subDriver.visitedFontSubDocuments_ = visitedFontSubDocuments_;
   {
-    // Allocation can yield to an editor. Bind publication to the revision actually rendered,
-    // under the same reentrant access as drawSubDocument. A canvas-only layout update has its
-    // own occurrence dimensions in the key. Other changes during drawing preclude reuse.
+    // INVARIANT: An editor can run while the backend allocates, so read the revision that is drawn
+    // under the access that draws it. A document that changes during the draw is not reused.
     const auto access = subDocument.writeAccess();
     SetFilterImageSourceRevision(cacheKey, subDocument.registry());
-    // Draw in user units, as for an <image>, so that layout and media queries do not depend on the
-    // size of the raster.
+    // INVARIANT: Draw in user units, as for an `<image>`, so that layout and media queries do not
+    // depend on the size of the raster.
     const Vector2d userSize = cacheKey.media.viewportSize;
     const Transform2d rasterFromUser =
         Transform2d::Scale(Vector2d(targetSize.x, targetSize.y) / userSize);
@@ -9137,7 +9098,6 @@ void RendererDriver::materializeSvgFeImage(SVGDocument& subDocument,
   finishPreparedFilterImageCandidate(dependencyObservation, ownsDependencyObservations,
                                      std::move(cacheKey), image, imageBytes);
 
-  // Clear the sub-document pointer since we've now rendered to pixels.
   image.svgSubDocument.reset();
 }
 
@@ -9240,9 +9200,9 @@ private:
   std::vector<entt::id_type> inserted_;
 };
 
-// A visible `<feImage>` target can be drawn directly only when it was laid out in the same
-// viewport as the filtered element; otherwise it needs an offscreen shadow copy at the host's
-// place so percentages resolve against the filtered element's viewport.
+/// Whether a visible `<feImage>` target can be drawn directly, because it was laid out in the
+/// viewport of the filtered element. Otherwise it needs an offscreen copy in the place of the host,
+/// so that its percentages refer to the viewport of the filtered element.
 bool CanReuseVisibleFeImageTarget(Registry& registry, Entity hostEntity, Entity targetEntity) {
   if (!registry.all_of<components::RenderingInstanceComponent>(targetEntity)) {
     return false;
@@ -9348,8 +9308,8 @@ void RendererDriver::renderFeImageFragmentNode(
       .activeDocuments = ActiveFilterImageDocumentRevisions(activeFontSubDocuments_),
       .activeFragments = std::move(activeFragments),
   };
-  // External <use> lends its inherited paints to this document without changing its revision.
-  // The same target can have a different fill even in the next occurrence of this frame.
+  // INVARIANT: An external `<use>` lends its paints to this document without a new revision, so the
+  // next occurrence can draw the same target in another color.
   const bool occurrenceStyled = registry.ctx().contains<components::ExternalUseStyleContext>();
   if (!occurrenceStyled && reusePreparedFilterImage(cacheKey, imageNode)) {
     imageNode.fragmentId = RcString();
@@ -9375,7 +9335,8 @@ void RendererDriver::renderFeImageFragmentNode(
     return;
   }
 
-  // Publish with the resolved root, never the missing identity used for a cold lookup.
+  // INVARIANT: Store the image under the root that was found, not under the missing one of the
+  // first lookup.
   cacheKey.fragmentRoot = entt::to_integral(sliceRange->first);
   PreparedFilterImageDependencyObservation dependencyObservation{
       .rootDocument = cacheKey.source.document, .cannotReuse = occurrenceStyled};
