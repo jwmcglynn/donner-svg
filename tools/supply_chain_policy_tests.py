@@ -41,20 +41,20 @@ NATIVE_DOWNLOAD_APIS = frozenset({"download", "download_and_extract"})
 REVIEWED_PLAYWRIGHT_MANIFEST = "//donner/editor/wasm/tests:browsers.1.66.1.json"
 REVIEWED_PLAYWRIGHT_MANIFEST_PATH = "donner/editor/wasm/tests/browsers.1.66.1.json"
 REVIEWED_PLAYWRIGHT_MANIFEST_SHA256 = \
-    "1f2deae1e6f0f9befec809b071e54216fa8726d4d8706709810218a278256a1a"
+    "4fb2bbcb604f63c5e23c28104089e12e29b471737d9a16b83e3ac5fc3fe16ba4"
 REVIEWED_PLAYWRIGHT_ARCHIVES = frozenset({
     'builds/ffmpeg/1013/ffmpeg-linux-arm64.zip',
     'builds/ffmpeg/1013/ffmpeg-linux.zip',
     'builds/ffmpeg/1013/ffmpeg-mac-arm64.zip',
     'builds/ffmpeg/1013/ffmpeg-mac.zip',
-    'builds/firefox/1589/firefox-debian-12-arm64.zip',
-    'builds/firefox/1589/firefox-debian-12.zip',
-    'builds/firefox/1589/firefox-mac-arm64.zip',
-    'builds/firefox/1589/firefox-mac.zip',
-    'builds/firefox/1589/firefox-ubuntu-22.04-arm64.zip',
-    'builds/firefox/1589/firefox-ubuntu-22.04.zip',
-    'builds/firefox/1589/firefox-ubuntu-24.04-arm64.zip',
-    'builds/firefox/1589/firefox-ubuntu-24.04.zip',
+    'builds/firefox/1584/firefox-debian-12-arm64.zip',
+    'builds/firefox/1584/firefox-debian-12.zip',
+    'builds/firefox/1584/firefox-mac-arm64.zip',
+    'builds/firefox/1584/firefox-mac.zip',
+    'builds/firefox/1584/firefox-ubuntu-22.04-arm64.zip',
+    'builds/firefox/1584/firefox-ubuntu-22.04.zip',
+    'builds/firefox/1584/firefox-ubuntu-24.04-arm64.zip',
+    'builds/firefox/1584/firefox-ubuntu-24.04.zip',
     'builds/webkit/2251/webkit-mac-14-arm64.zip',
     'builds/webkit/2251/webkit-mac-14.zip',
     'builds/webkit/2413/webkit-debian-12-arm64.zip',

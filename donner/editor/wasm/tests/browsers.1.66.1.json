@@ -1,6 +1,6 @@
 {
   "playwrightVersion": "1.66.1",
-  "comment": "Pinned from playwright-core 1.66.1; update with the npm lock.",
+  "comment": "Pinned from playwright-core 1.66.1; update with the npm lock. Firefox is pinned separately, see MODULE.bazel.",
   "browsers": [
     {
       "name": "chromium",
@@ -18,9 +18,9 @@
     },
     {
       "name": "firefox",
-      "revision": "1589",
+      "revision": "1584",
       "installByDefault": true,
-      "browserVersion": "162.0.1",
+      "browserVersion": "160.0",
       "title": "Firefox"
     },
     {
