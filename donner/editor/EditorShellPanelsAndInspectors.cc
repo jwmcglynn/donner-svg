@@ -128,7 +128,252 @@ void EditorShell::renderCompactRecordingButton(float targetSize, float gap) {
   }
 }
 
-namespace {}  // namespace
+namespace {
+
+/// Offset in the document of the byte that the pane shows at \p paneByte, or `std::nullopt` when
+/// that byte belongs to text the document has not accepted. The end of the pane maps to the end of
+/// the document.
+std::optional<std::size_t> DocumentOffsetOfPaneByte(const svg::source::SourceView& view,
+                                                    std::size_t paneByte) {
+  std::size_t paneCursor = 0;
+  std::size_t documentCursor = 0;
+  for (const svg::source::SourceDraft& draft : view.drafts().entries()) {
+    const std::size_t acceptedBytes = draft.start - documentCursor;
+    if (paneByte < paneCursor + acceptedBytes) {
+      break;
+    }
+    paneCursor += acceptedBytes;
+    if (paneByte < paneCursor + draft.text.size()) {
+      return std::nullopt;
+    }
+    paneCursor += draft.text.size();
+    documentCursor = draft.end;
+  }
+  return documentCursor + (paneByte - paneCursor);
+}
+
+/// Part of the document's \p range that the pane shows, or `std::nullopt` when text that is not
+/// accepted replaces all of it. A draft that begins or ends at an edge of the range stays inside.
+std::optional<SourceByteRange> ShownDocumentRange(const svg::source::SourceDraftList& drafts,
+                                                  SourceByteRange range) {
+  for (const svg::source::SourceDraft& draft : drafts.entries()) {
+    if (draft.start < draft.end && draft.start <= range.start && range.end <= draft.end) {
+      return std::nullopt;
+    }
+    if (draft.start < range.start && range.start < draft.end) {
+      range.start = draft.end;
+    }
+    if (draft.start < range.end && range.end < draft.end) {
+      range.end = draft.start;
+    }
+  }
+  return range.start < range.end ? std::make_optional(range) : std::nullopt;
+}
+
+/// Bytes that the pane shows between the document's bytes before and at \p offset.
+std::size_t DraftBytesInsertedAt(const svg::source::SourceDraftList& drafts, std::size_t offset) {
+  for (const svg::source::SourceDraft& draft : drafts.entries()) {
+    if (draft.start == offset && draft.end == offset) {
+      return draft.text.size();
+    }
+  }
+  return 0;
+}
+
+/// Range of the pane that shows the document's \p range. Text that is not accepted counts inside
+/// the range, but not directly in front of it or behind it.
+/// @return `std::nullopt` when the pane shows none of the range.
+std::optional<SourceByteRange> PaneRangeForDocumentRange(const svg::source::SourceView& view,
+                                                         SourceByteRange range) {
+  const std::optional<SourceByteRange> shown = ShownDocumentRange(view.drafts(), range);
+  if (!shown.has_value()) {
+    return std::nullopt;
+  }
+  const std::size_t draftBytesBehind = DraftBytesInsertedAt(view.drafts(), shown->end);
+  return SourceByteRange{.start = view.documentToPaneOffset(shown->start),
+                         .end = view.documentToPaneOffset(shown->end) - draftBytesBehind};
+}
+
+/// Offset of the start of each line of \p text.
+std::vector<std::size_t> LineStarts(std::string_view text) {
+  std::vector<std::size_t> starts{0};
+  for (std::size_t i = 0; i < text.size(); ++i) {
+    if (text[i] == '\n') {
+      starts.push_back(i + 1);
+    }
+  }
+  return starts;
+}
+
+int LineAtOffset(const std::vector<std::size_t>& lineStarts, std::size_t offset) {
+  const auto next = std::upper_bound(lineStarts.begin(), lineStarts.end(), offset);
+  return static_cast<int>(next - lineStarts.begin()) - 1;
+}
+
+/// Converts lines and points of the document to those of the pane.
+class PaneLineMap {
+public:
+  explicit PaneLineMap(const svg::source::SourceView& view)
+      : view_(view),
+        documentSize_(view.sourceText().size()),
+        documentLines_(LineStarts(view.sourceText())) {
+    const std::string pane = view.paneText();
+    paneSize_ = pane.size();
+    paneLines_ = LineStarts(pane);
+  }
+
+  /// Lines of the pane that show any part of each of \p ranges.
+  std::vector<LineRange> touchedLines(const std::vector<LineRange>& ranges) const {
+    std::vector<LineRange> result;
+    for (const LineRange& range : ranges) {
+      if (const std::optional<SourceByteRange> bytes = paneBytes(range)) {
+        result.push_back(LineRange{.startLine = LineAtOffset(paneLines_, bytes->start),
+                                   .endLine = LineAtOffset(paneLines_, bytes->end - 1) + 1});
+      }
+    }
+    return result;
+  }
+
+  /// Lines of the pane that lie completely in one of \p ranges. A line that it shares with other
+  /// text is left out, so that hiding the result cannot hide that text.
+  std::vector<LineRange> wholeLines(const std::vector<LineRange>& ranges) const {
+    std::vector<LineRange> result;
+    for (const LineRange& range : ranges) {
+      const std::optional<SourceByteRange> bytes = paneBytes(range);
+      if (!bytes.has_value()) {
+        continue;
+      }
+      LineRange lines{.startLine = LineAtOffset(paneLines_, bytes->start),
+                      .endLine = LineAtOffset(paneLines_, bytes->end)};
+      if (paneLines_[lines.startLine] != bytes->start) {
+        ++lines.startLine;
+      }
+      if (bytes->end == paneSize_) {
+        ++lines.endLine;
+      }
+      if (lines.startLine < lines.endLine) {
+        result.push_back(lines);
+      }
+    }
+    return result;
+  }
+
+  /// Place in the pane of the document's \p point, unless the pane does not show it.
+  std::optional<SourcePoint> panePoint(const SourcePoint& point) const {
+    if (!isDocumentLine(point.line)) {
+      return std::nullopt;
+    }
+    const std::size_t offset = documentLines_[point.line] + static_cast<std::size_t>(point.column);
+    const std::optional<SourceByteRange> bytes =
+        PaneRangeForDocumentRange(view_, SourceByteRange{.start = offset, .end = offset + 1});
+    if (!bytes.has_value()) {
+      return std::nullopt;
+    }
+    const int line = LineAtOffset(paneLines_, bytes->start);
+    return SourcePoint{.line = line, .column = static_cast<int>(bytes->start - paneLines_[line])};
+  }
+
+private:
+  bool isDocumentLine(int line) const {
+    return line >= 0 && static_cast<std::size_t>(line) < documentLines_.size();
+  }
+
+  std::optional<SourceByteRange> paneBytes(const LineRange& range) const {
+    if (!isDocumentLine(range.startLine)) {
+      return std::nullopt;
+    }
+    return PaneRangeForDocumentRange(
+        view_, SourceByteRange{.start = documentLines_[range.startLine],
+                               .end = isDocumentLine(range.endLine) ? documentLines_[range.endLine]
+                                                                    : documentSize_});
+  }
+
+  const svg::source::SourceView& view_;
+  std::size_t documentSize_;
+  std::vector<std::size_t> documentLines_;
+  std::size_t paneSize_ = 0;
+  std::vector<std::size_t> paneLines_;
+};
+
+/// Convert \p partition from lines of the document to lines of the pane.
+FocusPartition PanePartition(const svg::source::SourceView& view, FocusPartition partition) {
+  if (!view.hasDrafts() || partition.empty()) {
+    return partition;
+  }
+  const PaneLineMap map(view);
+  partition.fullColor = map.touchedLines(partition.fullColor);
+  partition.referenceColor = map.touchedLines(partition.referenceColor);
+  partition.dimmed = map.touchedLines(partition.dimmed);
+  partition.hidden = map.wholeLines(partition.hidden);
+  std::vector<FocusReferenceLink> links;
+  for (const FocusReferenceLink& link : partition.referenceLinks) {
+    const std::optional<SourcePoint> from = map.panePoint(link.from);
+    const std::optional<SourcePoint> to = map.panePoint(link.to);
+    if (from.has_value() && to.has_value()) {
+      links.push_back(FocusReferenceLink{.from = *from, .to = *to});
+    }
+  }
+  partition.referenceLinks = std::move(links);
+  return partition;
+}
+
+}  // namespace
+
+bool EditorShell::sourcePaneShowsDocument() const {
+  return app_.hasDocument() && textEditor_.getText() == app_.document().paneText();
+}
+
+std::optional<SourceByteRange> EditorShell::elementPaneRange(const svg::SVGElement& element) const {
+  if (!app_.hasDocument() || !app_.document().hasSourceView()) {
+    return std::nullopt;
+  }
+  const svg::source::SourceView& view = app_.document().sourceView();
+  const std::optional<SourceByteRange> range = ElementSourceByteRange(element, view.sourceText());
+  return range.has_value() ? PaneRangeForDocumentRange(view, *range) : std::nullopt;
+}
+
+std::optional<SourceByteRange> EditorShell::paneRangeOf(SourceByteRange documentRange) const {
+  if (!sourcePaneShowsDocument() || !app_.document().hasSourceView()) {
+    return std::nullopt;
+  }
+  return PaneRangeForDocumentRange(app_.document().sourceView(), documentRange);
+}
+
+std::optional<StructuredCssTarget> EditorShell::cssTargetAtPaneOffset(std::size_t paneOffset) {
+  if (!sourcePaneShowsDocument() || !app_.document().hasSourceView()) {
+    return std::nullopt;
+  }
+  const std::optional<std::size_t> documentOffset =
+      DocumentOffsetOfPaneByte(app_.document().sourceView(), paneOffset);
+  return documentOffset.has_value()
+             ? FindStructuredCssTarget(app_, app_.document().sourceText(), *documentOffset)
+             : std::nullopt;
+}
+
+std::optional<svg::SVGElement> EditorShell::elementAtPaneOffset(std::size_t paneOffset) const {
+  if (!app_.hasDocument() || !app_.document().hasSourceView()) {
+    return std::nullopt;
+  }
+  const svg::source::SourceView& view = app_.document().sourceView();
+  const svg::SVGDocument& document = app_.document().document();
+  const std::string_view source = view.sourceText();
+  const std::optional<std::size_t> after = DocumentOffsetOfPaneByte(view, paneOffset);
+  const std::optional<std::size_t> before =
+      paneOffset > 0 ? DocumentOffsetOfPaneByte(view, paneOffset - 1) : std::nullopt;
+  if (after.has_value() && (paneOffset == 0 || (before.has_value() && *before + 1 == *after))) {
+    return FindElementNearSourceOffset(document, source, *after);
+  }
+  // INVARIANT: At an edge of text that is not accepted, use only the byte on the accepted side. The
+  // byte that follows in the document is not next to this position in the pane.
+  if (after.has_value()) {
+    return FindElementAtSourceOffset(document, source, *after);
+  }
+  if (before.has_value() &&
+      FindElementNearSourceOffset(document, source, *before + 1).has_value()) {
+    return FindElementAtSourceOffset(document, source, *before);
+  }
+  return std::nullopt;
+}
 
 void EditorShell::renderLayerPanelContents() {
   const auto compositeTiles = renderCoordinator_.renderWorker().compositorCompositeTiles();
@@ -217,7 +462,7 @@ bool EditorShell::applyDeferredSourceFocusIfReady() {
 bool EditorShell::refreshSourceFocusAfterDocumentEdit(bool preserveSourceEditCursor) {
   if (!app_.hasDocument() || sourceFocusOriginatedInStyle_ ||
       app_.document().sourceVersion() == sourceFocusSourceVersion_ ||
-      sourcePaneTextAheadOfDocument() || textEditor_.getText() != app_.document().sourceText()) {
+      sourcePaneTextAheadOfDocument() || !sourcePaneShowsDocument()) {
     return false;
   }
 
@@ -243,23 +488,26 @@ std::optional<int> EditorShell::selectedElementSourceLine() const {
   if (!selected.has_value()) {
     return std::nullopt;
   }
-  const std::optional<SourceByteRange> range =
-      ElementSourceByteRange(*selected, textEditor_.getText());
+  const std::optional<SourceByteRange> range = elementPaneRange(*selected);
   if (!range.has_value()) {
     return std::nullopt;
   }
   return textEditor_.getCoordinatesAtByteOffset(range->start).line;
 }
 
-std::optional<StyleFocus> EditorShell::styleFocusAtSourceOffset(std::size_t sourceOffset) const {
+std::optional<StyleFocus> EditorShell::styleFocusAtSourceOffset(std::size_t paneOffset) const {
   if (!app_.document().hasSourceView()) {
     return std::nullopt;
   }
-  std::optional<StyleFocus> styleFocus = ComputeStyleFocusAtSourceOffset(
-      app_.document().sourceView(), sourceOffset, app_.selectedElements());
-  if (!styleFocus.has_value() && sourceOffset > 0) {
-    styleFocus = ComputeStyleFocusAtSourceOffset(app_.document().sourceView(), sourceOffset - 1,
-                                                 app_.selectedElements());
+  const svg::source::SourceView& view = app_.document().sourceView();
+  std::optional<StyleFocus> styleFocus;
+  if (const std::optional<std::size_t> after = DocumentOffsetOfPaneByte(view, paneOffset)) {
+    styleFocus = ComputeStyleFocusAtSourceOffset(view, *after, app_.selectedElements());
+  }
+  if (!styleFocus.has_value() && paneOffset > 0) {
+    if (const std::optional<std::size_t> before = DocumentOffsetOfPaneByte(view, paneOffset - 1)) {
+      styleFocus = ComputeStyleFocusAtSourceOffset(view, *before, app_.selectedElements());
+    }
   }
 
   return styleFocus;
@@ -275,9 +523,7 @@ std::vector<svg::SVGElement> EditorShell::sourceHoverElements() const {
     return {};
   }
 
-  const std::string documentSource(app_.document().sourceText());
-  const std::string editorSource = textEditor_.getText();
-  if (editorSource != documentSource) {
+  if (!sourcePaneShowsDocument()) {
     return {};
   }
 
@@ -289,8 +535,7 @@ std::vector<svg::SVGElement> EditorShell::sourceHoverElements() const {
         app_.document().document());
   }
 
-  std::optional<svg::SVGElement> element =
-      FindElementNearSourceOffset(app_.document().document(), editorSource, hoverOffset);
+  std::optional<svg::SVGElement> element = elementAtPaneOffset(hoverOffset);
   if (!element.has_value()) {
     return {};
   }
@@ -302,19 +547,14 @@ std::vector<svg::SVGElement> EditorShell::sourceHoverElements() const {
 
 std::vector<SourceByteRange> EditorShell::sourceHoverRangesForElements(
     const std::vector<svg::SVGElement>& elements) const {
-  if (elements.empty() || !app_.hasDocument() || textEditor_.isTextChanged()) {
-    return {};
-  }
-
-  const std::string documentSource(app_.document().sourceText());
-  if (textEditor_.getText() != documentSource) {
+  if (elements.empty() || textEditor_.isTextChanged() || !sourcePaneShowsDocument()) {
     return {};
   }
 
   std::vector<SourceByteRange> ranges;
   ranges.reserve(elements.size());
   for (const svg::SVGElement& element : elements) {
-    if (std::optional<SourceByteRange> range = ElementSourceByteRange(element, documentSource)) {
+    if (std::optional<SourceByteRange> range = elementPaneRange(element)) {
       ranges.push_back(*range);
     }
   }
@@ -351,7 +591,7 @@ std::vector<svg::SVGElement> EditorShell::combinedSourcePreviewElements() const 
   return elements;
 }
 
-void EditorShell::updateCssSourceStructuralDrag(std::string_view source) {
+void EditorShell::updateCssSourceStructuralDrag(std::string_view paneText) {
   const auto from = *sourceCssDragTarget_;
   const auto fromRange = from.declaration.value_or(from.rule);
   auto drop = textEditor_.takeSourceGutterDropTarget();
@@ -361,33 +601,38 @@ void EditorShell::updateCssSourceStructuralDrag(std::string_view source) {
   }
   const std::size_t lineStart =
       textEditor_.getByteOffsetAtCoordinates(Coordinates{position->line, 0});
-  const auto offset = FirstSourceContentOffset(source, lineStart);
-  const auto target = FindStructuredCssTarget(app_, source, offset);
-  const bool after = offset > fromRange.start;
-  const bool valid = target && CanMoveStructuredCss(app_, source, from, *target, after);
-  auto insertion = offset;
-  if (target) {
-    const auto range = target->declaration.value_or(target->rule);
-    insertion = after ? range.end : range.start;
+  std::size_t insertion = FirstSourceContentOffset(paneText, lineStart);
+  const auto target = cssTargetAtPaneOffset(insertion);
+  const SourceByteRange toRange =
+      target ? target->declaration.value_or(target->rule) : SourceByteRange{};
+  const bool after = toRange.start > fromRange.start;
+  const bool valid = target && CanMoveStructuredCss(app_, app_.document().sourceText(), from,
+                                                    *target, after);
+  if (const auto range = target ? paneRangeOf(toRange) : std::nullopt) {
+    insertion = after ? range->end : range->start;
   }
   textEditor_.setSourceStructuralMoveDecoration(TextEditor::SourceStructuralMoveDecoration{
-      .elementRange = fromRange,
+      .elementRange = paneRangeOf(fromRange).value_or(SourceByteRange{}),
       .insertionOffset = insertion,
       .valid = valid,
       .message = valid ? "Move CSS item" : "Drop by a compatible CSS item",
   });
   if (drop) {
-    if (valid) {
-      const auto before = app_.document().currentFrameVersion();
-      const bool moved =
-          MoveStructuredCss(app_, documentSyncController_, textEditor_, from, *target, after);
-      if (moved) {
-        requestRenderForAcceptedSourceEdit(before);
-      }
-    }
-    clearSourceStructuralDrag();
-    window_.wakeEventLoop();
+    dropDraggedCssItem(target, after, valid);
   }
+}
+
+void EditorShell::dropDraggedCssItem(const std::optional<StructuredCssTarget>& target, bool after,
+                                     bool valid) {
+  if (valid) {
+    const auto before = app_.document().currentFrameVersion();
+    if (MoveStructuredCss(app_, documentSyncController_, textEditor_, *sourceCssDragTarget_,
+                          *target, after)) {
+      requestRenderForAcceptedSourceEdit(before);
+    }
+  }
+  clearSourceStructuralDrag();
+  window_.wakeEventLoop();
 }
 
 void EditorShell::clearSourceStructuralDrag() {
@@ -405,73 +650,68 @@ void EditorShell::clearSourceStructuralDrag() {
   }
 }
 
-void EditorShell::beginSourceStructuralDrag(std::string_view source, int startedLine) {
+bool EditorShell::pickSourceStructuralDragItem(std::string_view paneText, int startedLine) {
+  if (!sourcePaneShowsDocument()) {
+    return false;
+  }
+  const std::size_t contentOffset = FirstSourceContentOffset(
+      paneText, textEditor_.getByteOffsetAtCoordinates(Coordinates{startedLine, 0}));
+  sourceCssDragTarget_ = cssTargetAtPaneOffset(contentOffset);
+  if (sourceCssDragTarget_) {
+    // INVARIANT: Do not start a move that cannot finish. A `<style>` element with text that is not
+    // accepted cannot be edited.
+    return CanEditStructuredCss(app_, *sourceCssDragTarget_);
+  }
+  sourceStructuralDragElement_ = elementAtPaneOffset(contentOffset);
+  return sourceStructuralDragElement_.has_value() &&
+         *sourceStructuralDragElement_ != app_.document().document().svgElement();
+}
+
+void EditorShell::beginSourceStructuralDrag(std::string_view paneText, int startedLine) {
   clearSourceStructuralDrag();
   sourceFocusModeBeforeStructuralDrag_ = sourceFocusMode_;
   sourceFocusMode_ = false;
   textEditor_.clearFocusPartition();
-  if (!app_.hasDocument() || textEditor_.isTextChanged() || app_.document().hasPendingMutations()) {
+  if (!app_.hasDocument() || textEditor_.isTextChanged() || app_.document().hasPendingMutations() ||
+      !pickSourceStructuralDragItem(paneText, startedLine)) {
     clearSourceStructuralDrag();
     textEditor_.cancelSourceGutterDrag();
-    return;
-  }
-  const std::string documentSource(app_.document().sourceText());
-  if (source != documentSource) {
-    clearSourceStructuralDrag();
-    textEditor_.cancelSourceGutterDrag();
-    return;
-  }
-  const std::size_t lineStart = textEditor_.getByteOffsetAtCoordinates(Coordinates{startedLine, 0});
-  sourceCssDragTarget_ =
-      FindStructuredCssTarget(app_, source, FirstSourceContentOffset(source, lineStart));
-  if (sourceCssDragTarget_) {
-    return;
-  }
-  sourceStructuralDragElement_ = FindElementNearSourceOffset(
-      app_.document().document(), source, FirstSourceContentOffset(source, lineStart));
-  if (!sourceStructuralDragElement_.has_value() ||
-      *sourceStructuralDragElement_ == app_.document().document().svgElement()) {
-    clearSourceStructuralDrag();
-    textEditor_.cancelSourceGutterDrag();
-    return;
   }
 }
 
-void EditorShell::evaluateXmlSourceStructuralDragTarget(std::string_view source,
+void EditorShell::evaluateXmlSourceStructuralDragTarget(std::string_view paneText,
                                                         const Coordinates& dragTarget) {
   if (!sourceStructuralDragElement_.has_value()) {
     return;
   }
   const std::size_t targetOffset =
       textEditor_.getByteOffsetAtCoordinates(Coordinates{dragTarget.line, 0});
-  sourceStructuralMoveTarget_ = FindElementNearSourceOffset(
-      app_.document().document(), source, FirstSourceContentOffset(source, targetOffset));
+  sourceStructuralMoveTarget_.reset();
   sourceStructuralMovePlan_.reset();
 
   SourceStructuralMoveEvaluation evaluation;
-  if (sourceStructuralMoveTarget_.has_value() &&
-      sourceStructuralMoveTarget_->parentElement().has_value()) {
-    evaluation = BuildSourceStructuralMovePlan(app_, source, *sourceStructuralDragElement_,
-                                               *sourceStructuralMoveTarget_->parentElement(),
-                                               sourceStructuralMoveTarget_);
+  if (!sourcePaneShowsDocument()) {
+    evaluation.status = SourceStructuralMoveStatus::StaleRevision;
   } else {
-    evaluation.status = SourceStructuralMoveStatus::InvalidReference;
+    sourceStructuralMoveTarget_ =
+        elementAtPaneOffset(FirstSourceContentOffset(paneText, targetOffset));
+    if (sourceStructuralMoveTarget_.has_value() &&
+        sourceStructuralMoveTarget_->parentElement().has_value()) {
+      evaluation = BuildSourceStructuralMovePlan(
+          app_, app_.document().sourceText(), *sourceStructuralDragElement_,
+          *sourceStructuralMoveTarget_->parentElement(), sourceStructuralMoveTarget_);
+    } else {
+      evaluation.status = SourceStructuralMoveStatus::InvalidReference;
+    }
   }
   sourceStructuralMovePlan_ = std::move(evaluation.plan);
 
-  SourceByteRange draggedRange;
-  if (sourceStructuralMovePlan_.has_value()) {
-    draggedRange = sourceStructuralMovePlan_->elementRange;
-  } else if (const std::optional<SourceByteRange> range =
-                 ElementSourceByteRange(*sourceStructuralDragElement_, source)) {
-    draggedRange = *range;
-  }
+  const SourceByteRange draggedRange =
+      elementPaneRange(*sourceStructuralDragElement_).value_or(SourceByteRange{});
   std::size_t insertionOffset = targetOffset;
-  if (sourceStructuralMovePlan_.has_value()) {
-    insertionOffset = sourceStructuralMovePlan_->insertionOffset;
-  } else if (sourceStructuralMoveTarget_.has_value()) {
+  if (sourceStructuralMoveTarget_.has_value()) {
     if (const std::optional<SourceByteRange> range =
-            ElementSourceByteRange(*sourceStructuralMoveTarget_, source)) {
+            elementPaneRange(*sourceStructuralMoveTarget_)) {
       insertionOffset = range->start;
     }
   }
@@ -504,7 +744,8 @@ void EditorShell::updateSourceStructuralDrag() {
     // INVARIANT: Sample the release coordinate because move and release can arrive between frames.
     evaluateXmlSourceStructuralDragTarget(source, *dropTarget);
     if (sourceStructuralMovePlan_.has_value() &&
-        CommitSourceStructuralMove(app_, *sourceStructuralMovePlan_, source) ==
+        CommitSourceStructuralMove(app_, *sourceStructuralMovePlan_,
+                                   app_.document().sourceText()) ==
             SourceStructuralMoveStatus::Ready) {
       app_.setSelection(sourceStructuralDragElement_);
     }
@@ -955,8 +1196,7 @@ std::optional<StyleFocus> EditorShell::styleFocusAtSourceCursor() {
   if (!app_.hasDocument() || textEditor_.isTextChanged() || app_.document().hasPendingMutations()) {
     return std::nullopt;
   }
-  const std::string documentSource(app_.document().sourceText());
-  if (textEditor_.getText() != documentSource) {
+  if (!sourcePaneShowsDocument()) {
     return std::nullopt;
   }
 
@@ -980,6 +1220,9 @@ void EditorShell::applyStyleFocus(StyleFocus styleFocus) {
 }
 
 void EditorShell::applySourcePartition(FocusPartition partition) {
+  if (app_.hasDocument() && app_.document().hasSourceView()) {
+    partition = PanePartition(app_.document().sourceView(), std::move(partition));
+  }
   if (!sourceFocusMode_) {
     partition.fullColor.clear();
     partition.dimmed.clear();
@@ -1024,7 +1267,9 @@ void EditorShell::updateSourceFocusView(bool scrollToSelection) {
   const svg::SVGElement& selected =
       app_.selectedElement() ? focusElements.front() : *app_.editingScope();
   if (scrollToSelection) {
-    std::ignore = HighlightElementSource(textEditor_, selected);
+    if (const std::optional<SourceByteRange> range = elementPaneRange(selected)) {
+      std::ignore = HighlightSourceByteRange(textEditor_, *range);
+    }
   }
 }
 
@@ -1099,7 +1344,7 @@ void EditorShell::updateSourceStyleDecorations() {
   }
 
   const std::string documentSource(app_.document().sourceText());
-  if (documentSource.empty() || textEditor_.getText() != documentSource) {
+  if (documentSource.empty() || !sourcePaneShowsDocument()) {
     clearSourceStyleDecorations(false);
     return;
   }
@@ -1170,11 +1415,17 @@ void EditorShell::adoptReadySourceStyleAnnotations() {
 
   std::vector<TextEditor::SourceStyleDecoration> decorations;
   decorations.reserve(styleSourceContributions_.size());
+  const svg::source::SourceView& view = app_.document().sourceView();
   for (const StyleSourceContribution& contribution : styleSourceContributions_) {
+    const std::optional<SourceByteRange> paneRange =
+        PaneRangeForDocumentRange(view, contribution.sourceRange);
+    if (!paneRange.has_value()) {
+      continue;
+    }
     decorations.push_back(TextEditor::SourceStyleDecoration{
         .id = contribution.id,
-        .range = contribution.sourceRange,
-        .chipRange = contribution.chipRange,
+        .range = *paneRange,
+        .chipRange = PaneRangeForDocumentRange(view, contribution.chipRange).value_or(*paneRange),
         .ineffective = !contribution.effective,
         .showChip = contribution.showChip,
         .chipCount = contribution.matchedElementCount,

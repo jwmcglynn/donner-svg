@@ -1,8 +1,11 @@
 #include "donner/editor/StructuredCssEdit.h"
 
 #include <algorithm>
+#include <cstddef>
 #include <ranges>
 #include <span>
+#include <tuple>
+#include <utility>
 #include <vector>
 
 #include "donner/base/xml/XMLDocument.h"
@@ -13,10 +16,12 @@
 #include "donner/css/parser/RuleParser.h"
 #include "donner/editor/DocumentSyncController.h"
 #include "donner/editor/EditorApp.h"
+#include "donner/editor/EditorCommand.h"
 #include "donner/editor/SourceSync.h"
 #include "donner/editor/TextEditor.h"
 #include "donner/editor/UndoTimeline.h"
 #include "donner/svg/SVGStyleQuery.h"
+#include "donner/svg/source/SourceView.h"
 
 namespace donner::editor {
 namespace {
@@ -549,12 +554,47 @@ std::optional<CssReplacement> MakeReplacement(const StructuredCssTarget& target,
   return ReplaceEncodedExtent(target, operation, replacement);
 }
 
-bool IsCurrent(EditorApp& app, std::string_view source, const StructuredCssTarget& target) {
-  return FindStructuredCssTarget(app, source, target.selectionOffset) == target;
+/// Whether \p target is still in the document as it was found, and can be edited.
+bool IsCurrentAndEditable(EditorApp& app, std::string_view source,
+                          const StructuredCssTarget& target) {
+  return FindStructuredCssTarget(app, source, target.selectionOffset) == target &&
+         CanEditStructuredCss(app, target);
 }
 
+/// Part of the document that is parsed again after an edit of \p target: the `<style>` element of a
+/// rule, or the opening tag with a `style` attribute.
+std::optional<SourceByteRange> StyleOwnerRange(const svg::SVGDocument& document,
+                                               std::size_t sourceBytes,
+                                               const StructuredCssTarget& target) {
+  const auto access = document.tryReadAccess();
+  if (!access) {
+    return std::nullopt;
+  }
+  std::optional<xml::XMLNode> owner =
+      FindNodeAtSourceOffset(document.xmlDocument().root(), target.selectionOffset);
+  while (owner.has_value() && owner->type() != xml::XMLNode::Type::Element) {
+    owner = owner->parentElement();
+  }
+  if (!owner.has_value()) {
+    return std::nullopt;
+  }
+  return ByteRange(target.inlineStyle ? owner->getOpeningTagLocation() : owner->getNodeLocation(),
+                   sourceBytes);
+}
+
+/// The document's text if \p editor shows it, together with the text that is not accepted.
+std::optional<std::string> DocumentTextInPane(const EditorApp& app, const TextEditor& editor) {
+  if (editor.getText() != app.document().paneText()) {
+    return std::nullopt;
+  }
+  return std::string(app.document().sourceText());
+}
+
+/// Edits of the pane's text that make \p edits, whose ranges are in the document's \p source.
+/// @return `std::nullopt` if the edits are not valid or change nothing.
 std::optional<std::vector<SourceEditIntent>> BuildReplacementIntents(
-    std::string_view source, std::span<const CssReplacement> edits) {
+    const svg::source::SourceView& view, std::string_view source,
+    std::span<const CssReplacement> edits) {
   std::vector<SourceEditIntent> intents;
   intents.reserve(edits.size());
   bool changesSource = false;
@@ -569,7 +609,7 @@ std::optional<std::vector<SourceEditIntent>> BuildReplacementIntents(
     if (source.substr(edit.range.start, edit.range.end - edit.range.start) != edit.bytes) {
       changesSource = true;
     }
-    intents.push_back(SourceEditIntent{.offset = edit.range.start,
+    intents.push_back(SourceEditIntent{.offset = view.documentToPaneOffset(edit.range.start),
                                        .removedLength = edit.range.end - edit.range.start,
                                        .replacement = edit.bytes});
   }
@@ -579,30 +619,63 @@ std::optional<std::vector<SourceEditIntent>> BuildReplacementIntents(
   return intents;
 }
 
+/// One change for each of \p edits of \p pane, in the order in which they are made. A single change
+/// over all of them would include unaccepted text between them, and could then not be undone.
+std::vector<UndoTextChange> UndoChangesOf(std::string pane,
+                                          std::span<const SourceEditIntent> edits) {
+  std::vector<UndoTextChange> changes;
+  std::ptrdiff_t shift = 0;
+  for (const SourceEditIntent& edit : edits) {
+    const auto offset = static_cast<std::size_t>(static_cast<std::ptrdiff_t>(edit.offset) + shift);
+    std::optional<UndoTextChange> change = computeMinimalUndoTextChange(
+        std::string_view(pane).substr(offset, edit.removedLength), edit.replacement);
+    pane.replace(offset, edit.removedLength, edit.replacement);
+    shift += static_cast<std::ptrdiff_t>(edit.replacement.size()) -
+             static_cast<std::ptrdiff_t>(edit.removedLength);
+    if (change.has_value()) {
+      change->offset += offset;
+      changes.push_back(std::move(*change));
+    }
+  }
+  return changes;
+}
+
+/// Bring back the text \p paneBefore after a refused edit. The document can keep a refused edit as
+/// unaccepted text, and lose the unaccepted text it had.
+void RestorePaneText(EditorApp& app, std::string_view paneBefore) {
+  std::optional<UndoTextChange> change =
+      computeMinimalUndoTextChange(app.document().paneText(), paneBefore);
+  if (!change.has_value()) {
+    return;
+  }
+  UndoStep step;
+  step.changes.push_back(std::move(*change));
+  app.applyMutation(EditorCommand::ApplyUndoStepCommand(std::move(step)));
+  std::ignore = app.flushFrame();
+}
+
 bool ApplyReplacements(EditorApp& app, DocumentSyncController& sync, TextEditor& editor,
                        std::string_view source, std::span<const CssReplacement> edits,
                        std::uint64_t sourceVersion) {
-  if (edits.empty() || editor.hasPendingSourceEditIntents() || sync.hasPendingSourceTextSync()) {
+  if (edits.empty() || editor.hasPendingSourceEditIntents() || sync.hasPendingSourceTextSync() ||
+      !app.document().hasSourceView()) {
     return false;
   }
   const std::optional<std::vector<SourceEditIntent>> intents =
-      BuildReplacementIntents(source, edits);
+      BuildReplacementIntents(app.document().sourceView(), source, edits);
   if (!intents.has_value()) {
     return false;
   }
-  const std::string beforeText(app.document().sourceText());
+  const std::string paneBefore = app.document().paneText();
   const auto deltas = CommitStructuredSourceEdits(app, *intents, sourceVersion);
   if (!deltas) {
+    RestorePaneText(app, paneBefore);
     return false;
   }
-  if (const std::optional<UndoTextChange> change =
-          computeMinimalUndoTextChange(beforeText, app.document().sourceText());
-      change.has_value()) {
-    UndoStep step;
-    step.origin = UndoOrigin::Canvas;
-    step.changes.push_back(*change);
-    app.undoTimeline().record("Edit CSS", std::move(step));
-  }
+  UndoStep step;
+  step.origin = UndoOrigin::Canvas;
+  step.changes = UndoChangesOf(paneBefore, *intents);
+  app.undoTimeline().record("Edit CSS", std::move(step));
   std::ignore = sync.mirrorSourceDeltas(app, editor, *deltas);
   return true;
 }
@@ -801,7 +874,7 @@ bool CompatibleMoveTargets(const StructuredCssTarget& from, const StructuredCssT
 std::vector<CssReplacement> PlanMove(EditorApp& app, std::string_view source,
                                      const StructuredCssTarget& from,
                                      const StructuredCssTarget& destination, bool after) {
-  if (!IsCurrent(app, source, from) || !IsCurrent(app, source, destination) ||
+  if (!IsCurrentAndEditable(app, source, from) || !IsCurrentAndEditable(app, source, destination) ||
       !CompatibleMoveTargets(from, destination)) {
     return {};
   }
@@ -864,25 +937,40 @@ std::optional<StructuredCssTarget> FindStructuredCssTarget(EditorApp& app, std::
   return FindStructuredCssTargetInternal(app, source, offset, /*prepareInsertion=*/false);
 }
 
+bool CanEditStructuredCss(const EditorApp& app, const StructuredCssTarget& target) {
+  if (!app.hasDocument() || !app.document().hasSourceView()) {
+    return false;
+  }
+  const svg::source::SourceView& view = app.document().sourceView();
+  if (!view.hasDrafts()) {
+    return true;
+  }
+  const std::optional<SourceByteRange> owner =
+      StyleOwnerRange(app.document().document(), view.sourceText().size(), target);
+  return owner.has_value() && !view.hasLimitError() &&
+         !view.drafts().overlaps(owner->start, owner->end);
+}
+
 bool CanInsertStructuredCssDeclaration(EditorApp& app, std::string_view source,
                                        const StructuredCssTarget& target) {
-  return PrepareDeclarationInsertion(app, source, target).has_value();
+  return PrepareDeclarationInsertion(app, source, target).has_value() &&
+         CanEditStructuredCss(app, target);
 }
 
 bool ApplyStructuredCssEdit(EditorApp& app, DocumentSyncController& sync, TextEditor& editor,
                             const StructuredCssTarget& target, StructuredCssOperation operation,
                             std::string_view replacement) {
-  const std::string source = editor.getText();
-  if (!IsCurrent(app, source, target)) {
+  const std::optional<std::string> source = DocumentTextInPane(app, editor);
+  if (!source.has_value() || !IsCurrentAndEditable(app, *source, target)) {
     return false;
   }
   if (operation == StructuredCssOperation::InsertDeclaration && !target.inlineStyle) {
-    const auto prepared = PrepareDeclarationInsertion(app, source, target);
+    const auto prepared = PrepareDeclarationInsertion(app, *source, target);
     const auto edit = prepared ? MakeReplacement(*prepared, operation, replacement) : std::nullopt;
-    return edit && ApplyReplacement(app, sync, editor, source, *edit, target.sourceVersion);
+    return edit && ApplyReplacement(app, sync, editor, *source, *edit, target.sourceVersion);
   }
   const auto edit = MakeReplacement(target, operation, replacement);
-  return edit && ApplyReplacement(app, sync, editor, source, *edit, target.sourceVersion);
+  return edit && ApplyReplacement(app, sync, editor, *source, *edit, target.sourceVersion);
 }
 
 bool CanMoveStructuredCss(EditorApp& app, std::string_view source, const StructuredCssTarget& from,
@@ -893,9 +981,12 @@ bool CanMoveStructuredCss(EditorApp& app, std::string_view source, const Structu
 bool MoveStructuredCss(EditorApp& app, DocumentSyncController& sync, TextEditor& editor,
                        const StructuredCssTarget& from, const StructuredCssTarget& destination,
                        bool after) {
-  const std::string source = editor.getText();
-  const auto edits = PlanMove(app, source, from, destination, after);
-  return !edits.empty() && ApplyReplacements(app, sync, editor, source, edits, from.sourceVersion);
+  const std::optional<std::string> source = DocumentTextInPane(app, editor);
+  if (!source.has_value()) {
+    return false;
+  }
+  const auto edits = PlanMove(app, *source, from, destination, after);
+  return !edits.empty() && ApplyReplacements(app, sync, editor, *source, edits, from.sourceVersion);
 }
 
 }  // namespace donner::editor
