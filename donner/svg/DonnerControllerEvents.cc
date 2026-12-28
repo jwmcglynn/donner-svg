@@ -58,32 +58,46 @@ std::vector<SVGElement> PathInContent(const SVGElement& element, const SVGElemen
   return {};
 }
 
-/// Get what is left of a path in the instance of a `<use>` element, after the document changed.
+/// Get where the outermost content starts in a path through nested instances, which is not empty.
+/// It is the part from the next `<use>` element, or from the innermost element, to the end.
+std::size_t OutermostContent(std::span<const SVGElement> instances) {
+  std::size_t begin = instances.size() - 1;
+  while (begin > 0 && instances[begin].type() != ElementType::Use) {
+    --begin;
+  }
+  return begin;
+}
+
+/// Get the current path to an element in the instance of a `<use>` element, after the document
+/// changed.
 /// @param use The outermost `<use>` element.
-/// @param saved The path, as in \ref DonnerController::PointerTarget::instancePath.
-/// @return The current path to the innermost element that is still in the instance.
-std::vector<SVGElement> CurrentInstances(const SVGElement& use, std::span<const SVGElement> saved) {
+/// @param saved The earlier path, as in \ref DonnerController::PointerTarget::instancePath.
+/// @return The path, empty if the innermost element is no longer in the instance.
+std::vector<SVGElement> PathInInstance(const SVGElement& use, std::span<const SVGElement> saved) {
   std::vector<SVGElement> result;
   SVGElement host = use;
   while (!saved.empty()) {
-    // INVARIANT: Start with the outermost content. If the next `<use>` element is no longer in it,
-    // everything inside of that element is gone too, even if it is still in the document.
-    std::size_t begin = saved.size() - 1;
-    while (begin > 0 && saved[begin].type() != ElementType::Use) {
-      --begin;
+    const std::size_t begin = OutermostContent(saved);
+    const std::vector<SVGElement> path = PathInContent(saved[begin], host);
+    if (path.empty()) {
+      // INVARIANT: If a `<use>` element is gone, everything inside of it is gone too, even if it is
+      // still in the document.
+      return {};
     }
-    const std::span<const SVGElement> content = saved.subspan(begin);
-    std::vector<SVGElement> path;
-    const auto innermost = std::ranges::find_if(content, [&](const SVGElement& element) {
-      path = PathInContent(element, host);
-      return !path.empty();
-    });
     result.insert(result.begin(), path.begin(), path.end());
-    if (innermost != content.begin()) {
-      break;
-    }
-    host = content.front();
+    host = saved[begin];
     saved = saved.first(begin);
+  }
+  return result;
+}
+
+/// Get the current path to the innermost element of an earlier path that is still in the instance.
+/// @see PathInInstance
+std::vector<SVGElement> CurrentInstances(const SVGElement& use, std::span<const SVGElement> saved) {
+  std::vector<SVGElement> result;
+  while (result.empty() && !saved.empty()) {
+    result = PathInInstance(use, saved);
+    saved = saved.subspan(1);
   }
   return result;
 }
@@ -134,7 +148,7 @@ std::size_t CommonInstances(const std::vector<SVGElement>& first,
   return count;
 }
 
-std::unordered_set<Entity> EntitiesOf(const std::vector<SVGElement>& elements) {
+std::unordered_set<Entity> EntitiesOf(std::span<const SVGElement> elements) {
   std::unordered_set<Entity> result;
   for (const SVGElement& element : elements) {
     result.insert(element.entity());
@@ -185,18 +199,37 @@ bool DonnerController::PointerPath::hasLostTarget(const EventTarget& current) co
 }
 
 std::vector<DonnerController::EventTarget> DonnerController::PointerPath::targetsOutside(
-    const PointerPath& other, std::size_t commonInstances) const {
+    const PointerPath& other) const {
   std::vector<EventTarget> result;
-  for (std::size_t i = 0; i + commonInstances < instances.size(); ++i) {
-    result.push_back(EventTarget{
-        .element = elements.front(),
-        .instances = {instances.begin() + static_cast<std::ptrdiff_t>(i), instances.end()}});
-  }
   const std::unordered_set<Entity> otherElements = EntitiesOf(other.elements);
   for (const SVGElement& element : elements) {
     if (!otherElements.contains(element.entity())) {
       result.push_back(EventTarget{.element = element, .instances = {}});
     }
+  }
+  // INVARIANT: Compare the content of each `<use>` element on its own. The same element at another
+  // depth is another instance of it.
+  std::span<const SVGElement> rest = instances;
+  std::span<const SVGElement> otherRest = other.instances;
+  bool hasSameHost =
+      std::ranges::equal(elements | std::views::take(1), other.elements | std::views::take(1));
+  while (!rest.empty()) {
+    const std::size_t begin = OutermostContent(rest);
+    const std::size_t otherBegin =
+        hasSameHost && !otherRest.empty() ? OutermostContent(otherRest) : otherRest.size();
+    const std::unordered_set<Entity> otherContent = EntitiesOf(otherRest.subspan(otherBegin));
+    std::vector<EventTarget> outside;
+    for (std::size_t i = begin; i < rest.size(); ++i) {
+      if (!otherContent.contains(rest[i].entity())) {
+        outside.push_back(EventTarget{
+            .element = elements.front(),
+            .instances = {instances.begin() + static_cast<std::ptrdiff_t>(i), instances.end()}});
+      }
+    }
+    result.insert(result.begin(), outside.begin(), outside.end());
+    hasSameHost = otherBegin < otherRest.size() && rest[begin] == otherRest[otherBegin];
+    rest = rest.first(begin);
+    otherRest = otherRest.first(otherBegin);
   }
   return result;
 }
@@ -282,7 +315,7 @@ void DonnerController::sendMoveToEach(std::string_view type,
       continue;
     }
     const EventTarget current{.element = target.element,
-                              .instances = CurrentInstances(*target.element, target.instances)};
+                              .instances = PathInInstance(*target.element, target.instances)};
     if (current.innermost() == target.innermost()) {
       sendMove(type, current, related, init);
     }
@@ -308,9 +341,7 @@ void DonnerController::sendBoundaryEvents(std::string_view prefix, const Pointer
   const DomEventInit notBubbling{.pointer = pointer};
   // INVARIANT: Compare the saved paths here. An element that was moved into the path since then was
   // not entered, so it is not left either.
-  const std::size_t common =
-      isSameElement ? CommonInstances(fromPath.instances, toPath.instances) : 0;
-  std::vector<EventTarget> entered = toPath.targetsOutside(fromPath, common);
+  std::vector<EventTarget> entered = toPath.targetsOutside(fromPath);
   std::ranges::reverse(entered);
 
   // SPEC: Pointer Events, section 4.1.3: if the last target was removed, the pointer counts as
@@ -318,7 +349,7 @@ void DonnerController::sendBoundaryEvents(std::string_view prefix, const Pointer
   if (!isSameTarget) {
     sendMove(name("out"), from, to, bubbling);
   }
-  sendMoveToEach(name("leave"), fromPath.targetsOutside(toPath, common), to, notBubbling);
+  sendMoveToEach(name("leave"), fromPath.targetsOutside(toPath), to, notBubbling);
   // INVARIANT: Find the target again, because the listeners above can remove it. The pointer is
   // then in the nearest ancestor that is left, which can also be the element that it came from.
   const EventTarget over = toPath.target();

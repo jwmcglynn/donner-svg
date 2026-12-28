@@ -448,14 +448,8 @@ private:
     /// reference, or if it was moved out of the referenced element.
     bool hasLostTarget(const EventTarget& current) const;
 
-    /**
-     * Get what this path has and another one does not, from the inside out.
-     *
-     * @param other Path to compare with.
-     * @param commonInstances Number of outer instances that both paths have.
-     */
-    std::vector<EventTarget> targetsOutside(const PointerPath& other,
-                                            std::size_t commonInstances) const;
+    /// Get what this path has and another one does not, from the inside out.
+    std::vector<EventTarget> targetsOutside(const PointerPath& other) const;
 
     /// Get the current path of the nearest ancestor that this target and the pressed one have in
     /// common, so that a click goes there. Empty if there is none, or if one of the targets is
