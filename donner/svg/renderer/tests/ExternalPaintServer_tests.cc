@@ -21,6 +21,7 @@
 #include "donner/editor/tests/BitmapGoldenCompare.h"
 #include "donner/svg/SVGDocument.h"
 #include "donner/svg/SVGElement.h"
+#include "donner/svg/components/DirtyFlagsComponent.h"
 #include "donner/svg/components/DocumentResourceFamilyBudget.h"
 #include "donner/svg/components/paint/LinearGradientComponent.h"
 #include "donner/svg/components/resources/SubDocumentCache.h"
@@ -30,6 +31,7 @@
 #include "donner/svg/resources/ResourceLoaderInterface.h"
 
 using testing::IsEmpty;
+using testing::Le;
 using testing::Lt;
 using testing::Optional;
 using testing::SizeIs;
@@ -438,6 +440,81 @@ TEST(ExternalPaintServerTests, ParsesEqualUrlsOnce) {
   EXPECT_EQ(CacheStats(document).parseAttempts, 1u);
   EXPECT_EQ(CacheStats(document).documents, 1u);
   EXPECT_EQ(LinearGradientCount(document), 1u);
+}
+
+/// Every frame looks up all gradients of a document, but the document is only admitted and prepared
+/// again when it changes. An application can change it, because its parser returned it.
+TEST(ExternalPaintServerTests, PreparesAnUnchangedDocumentOnce) {
+  constexpr int kGradients = 16;
+  std::string file;
+  for (int i = 0; i < kGradients; ++i) {
+    file += "<linearGradient id=\"g" + std::to_string(i) +
+            "\" gradientTransform=\"rotate(20)\"><stop stop-color=\"red\"/>"
+            "<stop offset=\"1\" stop-color=\"blue\"/></linearGradient>";
+  }
+  const auto rects = [](const std::function<std::string(const std::string&)>& paint, int width) {
+    std::string result;
+    for (int i = 0; i < kGradients; ++i) {
+      result += "<rect y=\"" + std::to_string(2 * i) + "\" width=\"" +
+                std::to_string(i == 0 ? width : 30) + "\" height=\"2\" fill=\"" +
+                paint("g" + std::to_string(i)) + "\"/>";
+    }
+    return result;
+  };
+  const auto local = [](const std::string& id) { return "url(#" + id + ")"; };
+
+  std::optional<SVGDocument> parsedDocument;
+  const auto family = std::make_shared<components::DocumentResourceFamilyBudget>();
+  SVGDocument::Settings settings;
+  settings.resourceFamilyBudget = family;
+  settings.svgParseCallback = [&parsedDocument, family](
+                                  const std::vector<uint8_t>& bytes,
+                                  ParseWarningSink& warnings) -> std::optional<SVGDocumentHandle> {
+    SVGDocument::Settings childSettings;
+    childSettings.processingMode = ProcessingMode::SecureStatic;
+    childSettings.resourceFamilyBudget = family;
+    auto parsed =
+        parser::SVGParser::ParseSVG(std::string(bytes.begin(), bytes.end()), warnings,
+                                    parser::SVGParser::Options(), std::move(childSettings));
+    if (parsed.hasError()) {
+      return std::nullopt;
+    }
+    parsedDocument = parsed.result();
+    return parsedDocument->handle();
+  };
+  SVGDocument document =
+      Parse(Host(rects([&](const std::string& id) { return PaintUrl(file, id); }, 30)),
+            std::move(settings));
+  const auto preparations = [&]() {
+    const DocumentReadAccess access = parsedDocument->readAccess();
+    return access.registry().ctx().get<components::RenderTreeState>().counters.fullRebuilds;
+  };
+  const auto admissions = [&]() {
+    const DocumentReadAccess access = document.readAccess();
+    return access.registry().ctx().get<components::SubDocumentCache>().cachedDocumentAdmissions();
+  };
+
+  Draw(document);
+  ASSERT_TRUE(parsedDocument.has_value());
+  EXPECT_EQ(LinearGradientCount(document), static_cast<size_t>(kGradients));
+  // The first preparation can make the document larger, so the next frame may admit it again.
+  Get(document, "rect").setAttribute("width", "29");
+  Draw(document);
+  const size_t admissionsBefore = admissions();
+  EXPECT_THAT(admissionsBefore, Le(1u));
+  for (const int width : {28, 27, 26}) {
+    Get(document, "rect").setAttribute("width", std::to_string(width));
+    ExpectDraws(document, file + rects(local, width), "unchanged_document");
+  }
+  EXPECT_EQ(admissions(), admissionsBefore);
+  EXPECT_EQ(preparations(), 1u);
+
+  Get(*parsedDocument, "#g0 > stop").setAttribute("stop-color", "lime");
+  Get(document, "rect").setAttribute("width", "25");
+  std::string changed = file;
+  changed.replace(changed.find("red"), 3, "lime");
+  ExpectDraws(document, changed + rects(local, 25), "changed_document");
+  EXPECT_EQ(preparations(), 2u);
 }
 
 TEST(ExternalPaintServerTests, UrlsPastTheDocumentLimitUseTheFallback) {
