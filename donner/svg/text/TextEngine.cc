@@ -5226,7 +5226,9 @@ public:
         return reject();
       }
     }
-    work.bytes = input->bytes * 64u + 4096u;
+    // INVARIANT: The allowance covers one-byte characters that are each shaped alone, twice: as
+    // vertical and then as rotated text.
+    work.bytes = input->bytes * 128u + 4096u;
     work.calls = input->count * 8u + 16u;
     resolveShifts(text, params);
     return true;
