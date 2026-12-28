@@ -507,6 +507,8 @@ bool ResourceLimitsValid(const GifEncoder::Options& options) {
          options.maximumWorkspaceBytes <= GifEncoder::kMaximumWorkspaceBytes;
 }
 
+/// Returns true if the sides fit in the 16-bit fields of the format, and a frame of 32-bit pixels
+/// in the address space.
 bool DimensionsValid(const GifEncoder::Options& options) {
   return options.width > 0 && options.height > 0 && options.width <= 0xFFFF &&
          options.height <= 0xFFFF &&
@@ -540,7 +542,6 @@ GifEncoder::GifEncoder(const Options& options) : options_(options) {
     return;
   }
 
-  // The frame buffers hold width * height 32-bit pixels, which must be addressable.
   if (!DimensionsValid(options)) {
     error_ = Error::InvalidConfiguration;
     return;
