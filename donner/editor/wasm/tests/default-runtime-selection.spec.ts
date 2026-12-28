@@ -1,5 +1,10 @@
-import { expect, test } from "@playwright/test";
+import { expect, test as sharedBrowserTest } from "@playwright/test";
+import { ownBrowserTest } from "./own-browser";
 
+// Firefox has crashed at the end of these cases, and the next case then failed in its place.
+const test = process.env.DONNER_EDITOR_BROWSER_PROJECT?.startsWith("firefox-")
+  ? ownBrowserTest
+  : sharedBrowserTest;
 const baseUrl = process.env.DONNER_WASM_BASE_URL || "http://127.0.0.1:8000";
 const runtimePath = /\/(editor(?:-asyncify)?\.(?:js|wasm))$/;
 

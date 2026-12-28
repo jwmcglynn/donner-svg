@@ -443,6 +443,16 @@ filegroup(
 )
 
 filegroup(
+    name = "editor_browser_runtime_selection_sources",
+    srcs = [
+        "own-browser.ts",
+        "own-browser-process.mjs",
+        "test-timing.cjs",
+    ],
+    tags = ["manual"],
+)
+
+filegroup(
     name = "editor_browser_firefox_surface_sources",
     srcs = [
         "browser-surface-recovery.spec.ts",
@@ -523,7 +533,7 @@ editor_browser_test(
 editor_browser_test(
     name = "chromium_editor_startup_test",
     project = "chromium-default",
-    sources = [":editor_browser_startup_sources"],
+    sources = [":editor_browser_runtime_selection_sources", ":editor_browser_startup_sources"],
     specs = ["boot-presentation.spec.ts", "browser-backend-selection.spec.ts", "default-runtime-selection.spec.ts"],
 )
 
@@ -542,6 +552,7 @@ editor_browser_test(
     sources = [
         ":editor_browser_firefox_surface_sources",
         ":editor_browser_presentation_sources",
+        ":editor_browser_runtime_selection_sources",
         ":editor_browser_smoke_sources",
         ":editor_browser_startup_sources",
     ],
@@ -557,7 +568,11 @@ editor_browser_test(
 editor_browser_test(
     name = "webkit_editor_carousel_test",
     project = "webkit-geode-carousel",
-    sources = [":editor_browser_presentation_sources", ":editor_browser_smoke_sources"],
+    sources = [
+        ":editor_browser_presentation_sources",
+        ":editor_browser_runtime_selection_sources",
+        ":editor_browser_smoke_sources",
+    ],
     specs = ["browser-presentation-regression.spec.ts", "default-runtime-selection.spec.ts", "smoke.spec.ts"],
 )
 
@@ -605,6 +620,18 @@ js_test(
         "browser-heartbeat.cjs",
     ],
     entry_point = "browser-application-heartbeat.spec.mjs",
+    node_options = ["--test"],
+)
+
+js_test(
+    name = "own_browser_process_tests",
+    size = "small",
+    copy_data_to_bin = False,
+    data = [
+        "own-browser-process.mjs",
+        "test-timing.cjs",
+    ],
+    entry_point = "own-browser-process.spec.mjs",
     node_options = ["--test"],
 )
 
