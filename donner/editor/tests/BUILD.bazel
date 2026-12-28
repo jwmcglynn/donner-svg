@@ -348,6 +348,20 @@ donner_cc_test(
 )
 
 donner_cc_test(
+    name = "editor_shell_pane_offsets_tests",
+    # Depends on Geode-only editor libraries.
+    variant_neutral = False,
+    size = "medium",
+    srcs = ["EditorShellPaneOffsets_tests.cc"],
+    opens_gpu_device = True,
+    renderer_backend = "geode",
+    deps = [
+        ":editor_shell_test_fixture",
+        "@com_google_gtest//:gtest_main",
+    ] + _EDITOR_SHELL_TEST_DEPS,
+)
+
+donner_cc_test(
     name = "editor_shell_tools_tests",
     # Depends on Geode-only editor libraries.
     variant_neutral = False,
