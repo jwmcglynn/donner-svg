@@ -371,7 +371,7 @@ TEST(SVGElementCreate, DeclarationsOverThePayloadLimitAreRefused) {
   EXPECT_THAT(document.svgElement().appendChild(ElementById(document, "e")), Succeeds());
 }
 
-TEST(SVGElementCreate, MoveWithManyPrefixesChangesTheSourceOnce) {
+TEST(SVGElementCreate, MoveWithManyPrefixesIsOneRemovalAndOneInsertion) {
   constexpr std::size_t kPrefixes = 100;
   SVGDocument document =
       ParseDocument(SourceWithReboundPrefixes(kPrefixes, R"(<g id="e">)", "</g>"));
@@ -382,8 +382,11 @@ TEST(SVGElementCreate, MoveWithManyPrefixesChangesTheSourceOnce) {
   const std::uint64_t scopesBefore = namespaces.scopeResolutionCountForTesting();
 
   const SVGElement element = ElementById(document, "e");
-  ASSERT_THAT(ElementById(document, "to").appendChild(element), Succeeds());
+  const xml::ApplySourceEditResult moved =
+      document.insertElement(ElementById(document, "to"), element);
+  ASSERT_THAT(moved.applied, testing::IsTrue());
 
+  EXPECT_THAT(moved.sourceDeltas, testing::SizeIs(2)) << "one removal and one insertion";
   EXPECT_THAT(store->resourceStats().totalAnchorUpdateWork - anchorWorkBefore,
               testing::Le(3 * anchors));
   EXPECT_THAT(namespaces.scopeResolutionCountForTesting() - scopesBefore,
@@ -411,6 +414,42 @@ TEST(SVGElementCreate, DeclarationDoesNotChangeTheNamespaceOfForeignChildren) {
   EXPECT_THAT(document.source(),
               HasSubstr(R"(<g xmlns="http://www.w3.org/2000/svg"><rect id="foreign" xmlns="">)"
                         R"(<rect xmlns="http://www.w3.org/2000/svg"/></rect></g></m>)"));
+}
+
+TEST(SVGElementCreate, DefaultNamespaceOfTheNewParentDoesNotCaptureForeignElements) {
+  SVGDocument document =
+      ParseDocument(R"(<svg xmlns="http://www.w3.org/2000/svg"><n xmlns=""><rect id="nested"/>)"
+                    R"(<rect id="root"/></n></svg>)");
+  SVGElement nested = ElementById(document, "nested");
+  SVGElement root = ElementById(document, "root");
+  nested.remove();
+  root.remove();
+  SVGGElement group = SVGGElement::Create(document);
+  ASSERT_THAT(group.appendChild(nested), Succeeds());
+  ASSERT_THAT(document.svgElement().appendChild(group), Succeeds());
+  ASSERT_THAT(document.svgElement().appendChild(root), Succeeds());
+
+  EXPECT_THAT(group, IsElement(ElementType::G, "g"));
+  EXPECT_THAT(nested, IsElement(ElementType::Unknown, "rect"));
+  EXPECT_THAT(root, IsElement(ElementType::Unknown, "rect"));
+  EXPECT_THAT(document.source(), HasSubstr(R"(<g><rect id="nested" xmlns=""/></g>)"));
+  EXPECT_THAT(document.source(), HasSubstr(R"(<rect id="root" xmlns=""/>)"));
+}
+
+TEST(SVGElementCreate, RemovedElementWithItsOwnDefaultNamespaceKeepsItsPrefix) {
+  SVGDocument document = ParseDocument(
+      R"(<svg xmlns="http://www.w3.org/2000/svg"><metadata><m id="to" xmlns="urn:m"/></metadata>)"
+      R"(<g xmlns:p="http://www.w3.org/2000/svg"><p:rect id="e" xmlns="urn:d"><p:title/><d/>)"
+      R"(</p:rect></g></svg>)");
+  SVGElement element = ElementById(document, "e");
+  element.remove();
+  ASSERT_THAT(ElementById(document, "to").appendChild(element), Succeeds());
+
+  EXPECT_THAT(element, IsElement(ElementType::Rect, "p:rect"));
+  EXPECT_THAT(element.getAttribute("xmlns"), Optional(Eq("urn:d")));
+  EXPECT_THAT(element.getAttribute({"xmlns", "p"}), Optional(Eq("http://www.w3.org/2000/svg")));
+  EXPECT_THAT(element.firstChild(), Optional(IsElement(ElementType::Title, "title")));
+  EXPECT_THAT(element.lastChild(), Optional(IsElement(ElementType::Unknown, "d")));
 }
 
 TEST(SVGElementCreate, WorksWithConcurrentDom) {
