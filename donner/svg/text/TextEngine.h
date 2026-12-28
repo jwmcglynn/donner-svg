@@ -310,6 +310,9 @@ public:
     Entity sourceEntity = entt::null;  ///< Span source entity (text/tspan) that owns this glyph.
     std::size_t run = 0;               ///< Layout run (one per text span) that placed the glyph.
     bool startsTextChunk = false;      ///< Whether a text chunk of its run starts here.
+    /// Style that a `::first-line` or `::first-letter` rule gives the run, set by
+    /// \ref referenceGeometry. Null if the run has the style of \ref sourceEntity.
+    std::shared_ptr<const PropertyRegistry> strokeProperties;
   };
 
   /// Visibility-independent reference geometry in text-root local coordinates.

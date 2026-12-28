@@ -2393,7 +2393,7 @@ struct OccurrenceLayoutStyleKeyHash {
 };
 
 struct CachedOccurrenceLayoutStyle {
-  std::optional<PropertyRegistry> merged;
+  std::shared_ptr<const PropertyRegistry> merged;
   bool overridesBaselineShift = false;
 };
 
@@ -2406,7 +2406,8 @@ const PropertyRegistry* LookupOrResolveOccurrenceLayoutStyle(
     const components::ComputedTextPseudoStylesComponent* pseudoStyles,
     const components::ComputedTextComponent::TextSpan& span, Entity styleEntity,
     const PropertyRegistry* occurrenceProperties, SpanMetricsCache& metrics,
-    OccurrenceLayoutStyleCache& occurrenceStyleCache, bool& overridesBaselineShift) {
+    OccurrenceLayoutStyleCache& occurrenceStyleCache, bool& overridesBaselineShift,
+    std::shared_ptr<const PropertyRegistry>* effectivePseudoStyle = nullptr) {
   auto firstLineMask = span.firstLineOverrideMask;
   auto firstLetterMask = span.firstLetterOverrideMask;
   const std::size_t dashIdx = StrokeDasharrayPropertyIndex();
@@ -2420,7 +2421,10 @@ const PropertyRegistry* LookupOrResolveOccurrenceLayoutStyle(
                                      firstLetterMask};
   if (const auto found = occurrenceStyleCache.find(key); found != occurrenceStyleCache.end()) {
     overridesBaselineShift = found->second.overridesBaselineShift;
-    return found->second.merged ? &*found->second.merged : occurrenceProperties;
+    if (effectivePseudoStyle != nullptr) {
+      *effectivePseudoStyle = found->second.merged;
+    }
+    return found->second.merged ? found->second.merged.get() : occurrenceProperties;
   }
   const components::StyleSystem::OccurrenceFontMetricsResolver metricsResolver =
       [&](Entity resolveEntity, const PropertyRegistry& effectiveProps,
@@ -2440,11 +2444,18 @@ const PropertyRegistry* LookupOrResolveOccurrenceLayoutStyle(
       span.hasFirstLinePseudoStyle, span.hasFirstLetterPseudoStyle, firstLineMask, firstLetterMask,
       &occMeta, &metricsResolver);
   const bool overridesBaseline = merged.has_value() && occMeta.overridesBaselineShift;
+  std::shared_ptr<const PropertyRegistry> sharedMerged;
+  if (merged.has_value()) {
+    sharedMerged = std::make_shared<const PropertyRegistry>(std::move(*merged));
+  }
   auto [inserted, ok] = occurrenceStyleCache.emplace(
-      key, CachedOccurrenceLayoutStyle{std::move(merged), overridesBaseline});
+      key, CachedOccurrenceLayoutStyle{std::move(sharedMerged), overridesBaseline});
   (void)ok;
   overridesBaselineShift = inserted->second.overridesBaselineShift;
-  return inserted->second.merged ? &*inserted->second.merged : occurrenceProperties;
+  if (effectivePseudoStyle != nullptr) {
+    *effectivePseudoStyle = inserted->second.merged;
+  }
+  return inserted->second.merged ? inserted->second.merged.get() : occurrenceProperties;
 }
 
 const PropertyRegistry* ResolveSpanLayoutProperties(
@@ -2452,8 +2463,12 @@ const PropertyRegistry* ResolveSpanLayoutProperties(
     const components::ComputedTextPseudoStylesComponent* pseudoStyles,
     const components::ComputedTextComponent::TextSpan& span, Entity styleEntity,
     const PropertyRegistry* occurrenceProperties, SpanMetricsCache& metrics,
-    OccurrenceLayoutStyleCache& occurrenceStyleCache, bool& overridesBaselineShift) {
+    OccurrenceLayoutStyleCache& occurrenceStyleCache, bool& overridesBaselineShift,
+    std::shared_ptr<const PropertyRegistry>* effectivePseudoStyle = nullptr) {
   overridesBaselineShift = false;
+  if (effectivePseudoStyle != nullptr) {
+    effectivePseudoStyle->reset();
+  }
   if (styleEntity == entt::null) {
     return nullptr;
   }
@@ -2461,21 +2476,24 @@ const PropertyRegistry* ResolveSpanLayoutProperties(
     return occurrenceProperties;
   }
   if (styleEntity != span.sourceEntity && occurrenceProperties != nullptr) {
-    return LookupOrResolveOccurrenceLayoutStyle(registry, textRootEntity, pseudoStyles, span,
-                                                styleEntity, occurrenceProperties, metrics,
-                                                occurrenceStyleCache, overridesBaselineShift);
+    return LookupOrResolveOccurrenceLayoutStyle(
+        registry, textRootEntity, pseudoStyles, span, styleEntity, occurrenceProperties, metrics,
+        occurrenceStyleCache, overridesBaselineShift, effectivePseudoStyle);
   }
   const std::size_t baselineIdx = BaselineShiftPropertyIndex();
   overridesBaselineShift = span.firstLineOverrideMask.test(baselineIdx) ||
                            span.firstLetterOverrideMask.test(baselineIdx);
+  if (effectivePseudoStyle != nullptr) {
+    *effectivePseudoStyle = span.pseudoStyle;
+  }
   return span.pseudoStyle.get();
 }
 
-void ResolvePerSpanLayoutStyles(Registry& registry, Entity textRootEntity,
-                                components::ComputedTextComponent& text, const Box2d& viewBox,
-                                const FontMetrics& fontMetrics,
-                                const TextStyleContext* styleContext = nullptr,
-                                PseudoFontCache* engineCache = nullptr) {
+void ResolvePerSpanLayoutStyles(
+    Registry& registry, Entity textRootEntity, components::ComputedTextComponent& text,
+    const Box2d& viewBox, const FontMetrics& fontMetrics,
+    const TextStyleContext* styleContext = nullptr, PseudoFontCache* engineCache = nullptr,
+    std::vector<std::shared_ptr<const PropertyRegistry>>* effectiveSpanStyles = nullptr) {
   const auto* pseudoStyles =
       registry.try_get<components::ComputedTextPseudoStylesComponent>(textRootEntity);
   std::shared_ptr<components::RetainedStyleBytes> retainedStyleBytes =
@@ -2484,18 +2502,24 @@ void ResolvePerSpanLayoutStyles(Registry& registry, Entity textRootEntity,
   SpanMetricsCache metrics(registry, viewBox, fontMetrics, engineCache);
   OccurrenceLayoutStyleCache occurrenceStyleCache;
   ResolveTextLengthOwnerStyles(registry, text, styleContext, metrics);
+  if (effectiveSpanStyles != nullptr) {
+    effectiveSpanStyles->assign(text.spans.size(), nullptr);
+  }
 
-  for (auto& span : text.spans) {
+  for (std::size_t spanIndex = 0; spanIndex < text.spans.size(); ++spanIndex) {
+    auto& span = text.spans[spanIndex];
     if (span.sourceEntity == entt::null) {
       continue;
     }
 
     const ResolvedSpanStyle resolved = FindSpanStyle(registry, span.sourceEntity, styleContext);
     bool pseudoOverridesBaselineShift = false;
-    const PropertyRegistry* propertiesPtr =
-        ResolveSpanLayoutProperties(registry, textRootEntity, pseudoStyles, span, resolved.entity,
-                                    resolved.style ? resolved.style->properties() : nullptr,
-                                    metrics, occurrenceStyleCache, pseudoOverridesBaselineShift);
+    std::shared_ptr<const PropertyRegistry>* effectiveOut =
+        effectiveSpanStyles != nullptr ? &(*effectiveSpanStyles)[spanIndex] : nullptr;
+    const PropertyRegistry* propertiesPtr = ResolveSpanLayoutProperties(
+        registry, textRootEntity, pseudoStyles, span, resolved.entity,
+        resolved.style ? resolved.style->properties() : nullptr, metrics, occurrenceStyleCache,
+        pseudoOverridesBaselineShift, effectiveOut);
     if (!propertiesPtr) {
       continue;
     }
@@ -6237,13 +6261,23 @@ bool ClearFirstLinePseudoStylesFrom(Registry& registry, Entity textRootEntity,
   return clearedAny;
 }
 
-void TrimWrappedFirstLinePseudoStyles(Registry& registry, Entity textRootEntity,
-                                      FontManager& fontManager, TextBackend& backend,
-                                      components::ComputedTextComponent& text,
-                                      const TextLayoutParams& params,
-                                      const TextStyleContext* styleContext,
-                                      std::size_t variationWorkLimit,
-                                      PseudoFontCache* engineCache = nullptr) {
+void DuplicateSplitEffectiveSpanStyle(
+    std::vector<std::shared_ptr<const PropertyRegistry>>* effectiveSpanStyles,
+    std::size_t splitIndex) {
+  if (effectiveSpanStyles == nullptr || splitIndex >= effectiveSpanStyles->size()) {
+    return;
+  }
+  const std::shared_ptr<const PropertyRegistry> splitStyle = (*effectiveSpanStyles)[splitIndex];
+  effectiveSpanStyles->insert(
+      effectiveSpanStyles->begin() + static_cast<std::ptrdiff_t>(splitIndex + 1), splitStyle);
+}
+
+void TrimWrappedFirstLinePseudoStyles(
+    Registry& registry, Entity textRootEntity, FontManager& fontManager, TextBackend& backend,
+    components::ComputedTextComponent& text, const TextLayoutParams& params,
+    const TextStyleContext* styleContext, std::size_t variationWorkLimit,
+    PseudoFontCache* engineCache = nullptr,
+    std::vector<std::shared_ptr<const PropertyRegistry>>* effectiveSpanStyles = nullptr) {
   if (!text.needsWrappedFirstLineTrim) {
     return;
   }
@@ -6262,6 +6296,7 @@ void TrimWrappedFirstLinePseudoStyles(Registry& registry, Entity textRootEntity,
   const size_t sliceSize = span.end - span.start;
   if (breakPoint->byteOffset > 0 && breakPoint->byteOffset < sliceSize) {
     SplitComputedTextSpanAtByte(registry, text, breakPoint->spanIndex, breakPoint->byteOffset);
+    DuplicateSplitEffectiveSpanStyle(effectiveSpanStyles, breakPoint->spanIndex);
     clearStartSpan = breakPoint->spanIndex + 1;
   } else if (breakPoint->byteOffset >= sliceSize) {
     clearStartSpan = breakPoint->spanIndex + 1;
@@ -6272,7 +6307,7 @@ void TrimWrappedFirstLinePseudoStyles(Registry& registry, Entity textRootEntity,
       text.spans[clearStartSpan].forceWrapBreakBefore = true;
     }
     ResolvePerSpanLayoutStyles(registry, textRootEntity, text, params.viewBox, params.fontMetrics,
-                               styleContext, engineCache);
+                               styleContext, engineCache, effectiveSpanStyles);
   }
 }
 
@@ -12843,6 +12878,7 @@ bool AdmitReferenceOutline(const TextEngine& engine, FontManager& manager, FontH
 
 bool AppendReferenceOutline(const TextEngine& engine, FontManager& manager, const TextRun& run,
                             const TextGlyph& glyph, Entity source,
+                            const std::shared_ptr<const PropertyRegistry>& strokeProperties,
                             TextEngine::ReferenceGeometry& result, TextReferenceWork& work) {
   const FontHandle font = GlyphFont(run, glyph);
   if (engine.isBitmapOnly(font)) {
@@ -12869,13 +12905,16 @@ bool AppendReferenceOutline(const TextEngine& engine, FontManager& manager, cons
   if (!IsFiniteTextPosition(bounds.topLeft) || !IsFiniteTextPosition(bounds.bottomRight)) {
     return work.reject();
   }
-  result.outlines.push_back({std::move(placed), source});
+  result.outlines.push_back(
+      TextEngine::GlyphOutline{std::move(placed), source, 0, false, strokeProperties});
   return true;
 }
 
 bool AppendTextReferenceRun(const TextEngine& engine, FontManager& manager, const TextRun& run,
-                            Entity source, bool includeOutlines,
-                            TextEngine::ReferenceGeometry& result, TextReferenceWork& work) {
+                            Entity source,
+                            const std::shared_ptr<const PropertyRegistry>& strokeProperties,
+                            bool includeOutlines, TextEngine::ReferenceGeometry& result,
+                            TextReferenceWork& work) {
   if (!work.reserve(run.glyphs.size())) {
     return false;
   }
@@ -12885,26 +12924,29 @@ bool AppendTextReferenceRun(const TextEngine& engine, FontManager& manager, cons
   const double emBottom = scale > 0.0f ? -metrics.descent * scale : 0.0;
   for (const auto& glyph : run.glyphs) {
     if (!AddReferenceGlyphCell(result, run, glyph, emTop, emBottom, work) ||
-        (includeOutlines &&
-         !AppendReferenceOutline(engine, manager, run, glyph, source, result, work))) {
+        (includeOutlines && !AppendReferenceOutline(engine, manager, run, glyph, source,
+                                                    strokeProperties, result, work))) {
       return false;
     }
   }
   return true;
 }
 
-bool AppendTextReferenceRuns(const TextEngine& engine, FontManager& manager, Registry& registry,
-                             const components::ComputedTextComponent& text,
-                             const std::vector<TextRun>& runs, Entity subtree, bool includeOutlines,
-                             TextEngine::ReferenceGeometry& result, TextReferenceWork& work) {
+bool AppendTextReferenceRuns(
+    const TextEngine& engine, FontManager& manager, Registry& registry,
+    const components::ComputedTextComponent& text, const std::vector<TextRun>& runs,
+    const std::vector<std::shared_ptr<const PropertyRegistry>>& effectiveSpanStyles, Entity subtree,
+    bool includeOutlines, TextEngine::ReferenceGeometry& result, TextReferenceWork& work) {
   if (!work.reserve(runs.size())) {
     return false;
   }
   for (std::size_t index = 0; index < runs.size() && index < text.spans.size(); ++index) {
     const Entity source = text.spans[index].sourceEntity;
+    const std::shared_ptr<const PropertyRegistry> strokeProperties =
+        index < effectiveSpanStyles.size() ? effectiveSpanStyles[index] : nullptr;
     if (ReferenceSpanIsInSubtree(registry, source, subtree, work) &&
-        !AppendTextReferenceRun(engine, manager, runs[index], source, includeOutlines, result,
-                                work)) {
+        !AppendTextReferenceRun(engine, manager, runs[index], source, strokeProperties,
+                                includeOutlines, result, work)) {
       return false;
     }
     if (work.failed()) {
@@ -13008,10 +13050,12 @@ std::optional<TextEngine::ReferenceGeometry> TextEngine::referenceGeometry(
     const TextLayoutParams params =
         buildTextLayoutParams(registry_, EntityHandle(registry_, styleRootEntity), *style, *text);
     syncPseudoFontCache();
+    std::vector<std::shared_ptr<const PropertyRegistry>> effectiveSpanStyles;
     ResolvePerSpanLayoutStyles(registry_, root, styled, params.viewBox, params.fontMetrics,
-                               styleContext, pseudoFontCache_.get());
+                               styleContext, pseudoFontCache_.get(), &effectiveSpanStyles);
     TrimWrappedFirstLinePseudoStyles(registry_, root, fontManager_, *backend_, styled, params,
-                                     styleContext, variationWorkLimit_, pseudoFontCache_.get());
+                                     styleContext, variationWorkLimit_, pseudoFontCache_.get(),
+                                     &effectiveSpanStyles);
     bool layoutResourceRejected = false;
     const auto runs = const_cast<TextEngine*>(this)->layoutWithResourceStatus(
         styled, params, layoutResourceRejected);
@@ -13019,8 +13063,8 @@ std::optional<TextEngine::ReferenceGeometry> TextEngine::referenceGeometry(
       work.reject();
       return std::nullopt;
     }
-    if (!AppendTextReferenceRuns(*this, fontManager_, registry_, styled, runs, handle.entity(),
-                                 includeOutlines, result, work)) {
+    if (!AppendTextReferenceRuns(*this, fontManager_, registry_, styled, runs, effectiveSpanStyles,
+                                 handle.entity(), includeOutlines, result, work)) {
       return std::nullopt;
     }
     if (!RemapReferenceOutlineSources(styleContext, result, work)) {

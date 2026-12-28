@@ -27,9 +27,13 @@ public:
    * @param style Entity whose font metrics resolve font-relative lengths.
    * @param viewBox Viewport that percentages and viewport-relative lengths resolve against.
    * @param scale Factor applied to every resolved length.
+   * @param fontProperties Style whose font resolves font-relative lengths, such as the style that a
+   *   `::first-letter` rule gives a run of text. Null uses the computed style of \p style. Must
+   *   outlive the resolver.
    */
-  StrokeLengthResolver(EntityHandle style, const Box2d& viewBox, double scale = 1.0)
-      : style_(style), viewBox_(viewBox), scale_(scale) {}
+  StrokeLengthResolver(EntityHandle style, const Box2d& viewBox, double scale = 1.0,
+                       const PropertyRegistry* fontProperties = nullptr)
+      : style_(style), viewBox_(viewBox), scale_(scale), fontProperties_(fontProperties) {}
 
   /// Resolves \p length to user units, multiplied by the scale.
   double operator()(const Lengthd& length);
@@ -38,7 +42,47 @@ private:
   EntityHandle style_;
   Box2d viewBox_;
   double scale_;
+  const PropertyRegistry* fontProperties_;
   std::optional<FontMetrics> metrics_;
+};
+
+/**
+ * Style that strokes a run of text in place of the computed style of its element, because a
+ * `::first-line` or `::first-letter` rule changed it. The glyphs of a run share one object, which
+ * resolves the font metrics for the stroke width once.
+ */
+class StrokeStyleOverride {
+public:
+  /**
+   * Constructor.
+   *
+   * @param source Element that the text comes from.
+   * @param properties Style of the run. Must outlive this object.
+   */
+  StrokeStyleOverride(EntityHandle source, const PropertyRegistry& properties);
+
+  /// The style of the run.
+  const PropertyRegistry& properties() const { return properties_; }
+
+  /// `stroke-width` in user units.
+  double strokeWidth() { return toPixels_(properties_.strokeWidth.get().value()); }
+
+  /**
+   * Returns the override for the next glyph, which is the one of the glyph before it while both
+   * have the same element and style.
+   *
+   * @param current Override of the glyph before. Receives the override of this glyph.
+   * @param source Element that the glyph comes from.
+   * @param properties Style of the glyph's run, or null if it has the style of \p source.
+   * @return Pointer to \p current, or null if \p properties is null.
+   */
+  static StrokeStyleOverride* ForGlyph(std::optional<StrokeStyleOverride>& current,
+                                       EntityHandle source, const PropertyRegistry* properties);
+
+private:
+  Entity source_;
+  const PropertyRegistry& properties_;
+  StrokeLengthResolver toPixels_;
 };
 
 /// A shape's stroke lengths in the space its centerline is stroked in.

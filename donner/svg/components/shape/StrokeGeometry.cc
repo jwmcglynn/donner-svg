@@ -12,6 +12,7 @@
 #include "donner/svg/components/PathLengthComponent.h"
 #include "donner/svg/components/layout/LayoutSystem.h"
 #include "donner/svg/components/layout/TransformComponent.h"
+#include "donner/svg/core/FontMetricsProvider.h"
 
 namespace donner::svg::components {
 
@@ -305,6 +306,44 @@ std::optional<double> ResolveAuthorPathLength(EntityHandle dataHandle, EntityHan
   return std::max(0.0, toPixels(*length));
 }
 
+namespace {
+
+FontMetrics ResolveStrokeFontMetrics(EntityHandle style, const Box2d& viewBox,
+                                     const PropertyRegistry* fontProperties) {
+  Registry& registry = *style.registry();
+  if (fontProperties == nullptr) {
+    return LayoutSystem::resolveFontMetrics(registry, style.entity(), viewBox);
+  }
+  if (const auto* provider = registry.ctx().find<FontMetricsProvider>();
+      provider && provider->resolveForPropertiesReadOnly) {
+    return provider->resolveForPropertiesReadOnly(registry, style.entity(), *fontProperties,
+                                                  viewBox);
+  }
+  FontMetrics metrics = LayoutSystem::resolveFontMetrics(registry, style.entity(), viewBox);
+  metrics.fontSize =
+      fontProperties->fontSize.get().value().toPixels(viewBox, metrics, Lengthd::Extent::Mixed);
+  return metrics;
+}
+
+}  // namespace
+
+StrokeStyleOverride::StrokeStyleOverride(EntityHandle source, const PropertyRegistry& properties)
+    : source_(source.entity()),
+      properties_(properties),
+      toPixels_(source, LayoutSystem().getViewBox(source), /*scale=*/1.0, &properties) {}
+
+StrokeStyleOverride* StrokeStyleOverride::ForGlyph(std::optional<StrokeStyleOverride>& current,
+                                                   EntityHandle source,
+                                                   const PropertyRegistry* properties) {
+  if (properties == nullptr) {
+    return nullptr;
+  }
+  if (!current || current->source_ != source.entity() || &current->properties_ != properties) {
+    current.emplace(source, *properties);
+  }
+  return &*current;
+}
+
 double StrokeLengthResolver::operator()(const Lengthd& length) {
   if (length.isAbsoluteSize() || length.unit == Lengthd::Unit::Percent) {
     return length.toPixels(viewBox_, FontMetrics{}, Lengthd::Extent::Mixed) * scale_;
@@ -312,7 +351,7 @@ double StrokeLengthResolver::operator()(const Lengthd& length) {
   // Most strokes have only unitless or absolute lengths. Fetch the full font and viewport
   // context once when a width or dash actually needs it.
   if (!metrics_) {
-    metrics_ = LayoutSystem::resolveFontMetrics(*style_.registry(), style_.entity(), viewBox_);
+    metrics_ = ResolveStrokeFontMetrics(style_, viewBox_, fontProperties_);
   }
   return length.toPixels(viewBox_, *metrics_, Lengthd::Extent::Mixed) * scale_;
 }
