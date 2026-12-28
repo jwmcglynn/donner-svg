@@ -2362,7 +2362,7 @@ text_font_properties	feat:css-writing-modes-4/vertical-typesetting	conformant	me
 text_font_properties	feat:css-writing-modes-4/vertical-baseline	conformant	low	-	yes
 text_font_properties	feat:css-writing-modes-4/direction-in-vertical-text	missing	low	M	yes
 text_font_properties	feat:css-writing-modes-4/box-model-and-layout-sections	not-applicable	low	-	no
-text_font_properties	prop:dominant-baseline	conformant	-	-	yes
+text_font_properties	prop:dominant-baseline	partial	low	S	yes
 text_font_properties	val:dominant-baseline/auto	conformant	low	-	yes
 text_font_properties	val:dominant-baseline/text-bottom	conformant	low	-	yes
 text_font_properties	val:dominant-baseline/alphabetic	conformant	low	-	yes
