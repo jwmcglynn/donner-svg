@@ -19,7 +19,7 @@ enum class DoctypeTokenType : std::uint8_t {
   UnterminatedComment,                ///< Error: a comment is not closed.
   UnterminatedProcessingInstruction,  ///< Error: a processing instruction is not closed.
   UnterminatedDeclaration,            ///< Error: a declaration, or a quoted value in it, is open.
-  UnexpectedMarkup,                   ///< Error: a '<' that starts no declaration, comment or PI.
+  UnexpectedMarkup,                   ///< Error: a '<' that is not allowed there.
   MissingSubsetEnd,                   ///< Error: the text ends in the internal subset.
   MissingEnd,                         ///< Error: the text ends before the '>' of the DOCTYPE.
 };
@@ -118,6 +118,8 @@ private:
         // INVARIANT: Reject this text. If a quote is not closed, a later apostrophe in the document
         // can close it, and the DOCTYPE would silently take in the elements before it.
         return DoctypeToken{DoctypeTokenType::TextAfterIdentifier, start, start};
+      } else if (ch == '<') {
+        return DoctypeToken{DoctypeTokenType::UnexpectedMarkup, start, start};
       }
     }
     return std::nullopt;
@@ -136,6 +138,9 @@ private:
     } else if (bracketLevel_ == 0) {
       if (ch == '>') {
         return DoctypeToken{DoctypeTokenType::End, start, pos_};
+      }
+      if (ch == '<') {
+        return DoctypeToken{DoctypeTokenType::UnexpectedMarkup, start, start};
       }
     } else if (ch == ']') {
       --bracketLevel_;
@@ -158,16 +163,15 @@ private:
       ++pos_;
       return skipOrFail("?>", {DoctypeTokenType::UnterminatedProcessingInstruction, start, start});
     }
-    if (!startsWith("!")) {
-      // INVARIANT: Reject this markup. If the subset is not closed, a later "]>" in the document
+    // SPEC: XML 1.0, sections 2.8 (intSubset) and 3.4: only declarations, comments and processing
+    // instructions start with '<' in the internal subset. Conditional sections, "<![", are allowed
+    // only in the external subset.
+    if (!startsWith("!") || size_ - pos_ < 2 || !isAsciiLetter(source_[pos_ + 1])) {
+      // INVARIANT: Reject other markup. If the subset is not closed, a later "]>" in the document
       // can close it, and the DOCTYPE would silently take in the elements before it.
       return DoctypeToken{DoctypeTokenType::UnexpectedMarkup, start, start};
     }
-    ++pos_;
-    if (pos_ < size_ && isAsciiLetter(source_[pos_])) {
-      return scanDeclaration(start);
-    }
-    return std::nullopt;
+    return scanDeclaration(start);
   }
 
   /// Move past the next \p terminator. Return \p error if there is none.
