@@ -58,13 +58,18 @@ inline std::size_t EstimateTextSpanCopyBytes(const ComputedTextComponent::TextSp
 }
 
 /// Bytes that a copy of \p text needs, with everything that its spans own. Data behind a shared
-/// pointer is not copied and does not count.
+/// pointer is not copied and does not count, except \ref ComputedTextComponent::firstLineRootBox,
+/// which each copy resolves for itself.
 inline std::size_t EstimateComputedTextCopyBytes(const ComputedTextComponent& text) {
   std::size_t bytes = sizeof(ComputedTextComponent);
   bytes = SaturatingAddCopyBytes(
       bytes, SaturatingMulCopyBytes(text.spans.size(), sizeof(ComputedTextComponent::TextSpan)));
   for (const auto& span : text.spans) {
     bytes = SaturatingAddCopyBytes(bytes, EstimateTextSpanCopyBytes(span));
+  }
+  if (text.firstLineRootBox) {
+    bytes = SaturatingAddCopyBytes(bytes, sizeof(ComputedTextComponent::TextSpan));
+    bytes = SaturatingAddCopyBytes(bytes, EstimateTextSpanCopyBytes(*text.firstLineRootBox));
   }
   bytes = SaturatingAddCopyBytes(
       bytes,

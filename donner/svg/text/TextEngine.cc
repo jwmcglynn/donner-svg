@@ -2157,6 +2157,44 @@ bool PseudoOverridesFontFamily(const components::ComputedTextPseudoStylesCompone
           (isOccurrence && HasUnparsedPseudoFontFamily(pseudoStyles->firstLineRaw)));
 }
 
+/// The properties that the height of an inline box depends on.
+const components::ComputedTextComponent::TextSpan::PseudoPropertyMask& LineHeightPropertyMask() {
+  static const auto kMask = []() {
+    components::ComputedTextComponent::TextSpan::PseudoPropertyMask mask;
+    const PropertyRegistry proto;
+    const std::array<const void*, 4> members = {&proto.fontFamily, &proto.fontSize,
+                                                &proto.fontSizeAdjust, &proto.lineHeight};
+    const auto tuple = proto.allProperties();
+    PropertyRegistry::forEachProperty<0, PropertyRegistry::numProperties()>([&](auto index) {
+      const void* member = &std::get<index.value>(tuple);
+      mask.set(index.value, std::find(members.begin(), members.end(), member) != members.end());
+    });
+    return mask;
+  }();
+  return kMask;
+}
+
+/// True when the `::first-letter` rule of \p span sets a property in \ref LineHeightPropertyMask. A
+/// value with `var()` may be valid only for a `<use>` occurrence, so it always counts there.
+bool FirstLetterSetsLineHeight(const components::ComputedTextPseudoStylesComponent* pseudoStyles,
+                               const components::ComputedTextComponent::TextSpan& span,
+                               Entity styleEntity) {
+  if (!span.hasFirstLetterPseudoStyle) {
+    return false;
+  }
+  if ((span.firstLetterOverrideMask & LineHeightPropertyMask()).any()) {
+    return true;
+  }
+  if (styleEntity == span.sourceEntity || !pseudoStyles || !pseudoStyles->firstLetterRaw) {
+    return false;
+  }
+  constexpr std::array<std::string_view, 5> kNames = {"font", "font-family", "font-size",
+                                                      "font-size-adjust", "line-height"};
+  const auto& unparsed = pseudoStyles->firstLetterRaw->unparsedProperties;
+  return std::any_of(kNames.begin(), kNames.end(),
+                     [&](std::string_view name) { return unparsed.contains(RcString(name)); });
+}
+
 void ResolveSpanTypography(Registry& registry, components::ComputedTextComponent::TextSpan& span,
                            Entity styleEntity, const PropertyRegistry& properties,
                            const components::ComputedTextPseudoStylesComponent* pseudoStyles,
@@ -2177,6 +2215,7 @@ void ResolveSpanTypography(Registry& registry, components::ComputedTextComponent
   span.fontSize = properties.fontSize.get().value();
   span.hasResolvedFontSize = true;
   ResolveSpanTextLength(registry, span);
+  span.firstLetterSetsLineHeight = FirstLetterSetsLineHeight(pseudoStyles, span, styleEntity);
   if (span.pseudoStyle) {
     if (!PseudoOverridesFontFamily(pseudoStyles, span, styleEntity)) {
       span.fontFamilies = fontFamilyLists.listFor(styleEntity, properties);
@@ -2518,22 +2557,20 @@ void ResolvePerSpanLayoutStyles(
     effectiveSpanStyles->assign(text.spans.size(), nullptr);
   }
 
-  for (std::size_t spanIndex = 0; spanIndex < text.spans.size(); ++spanIndex) {
-    auto& span = text.spans[spanIndex];
+  const auto resolveSpan = [&](components::ComputedTextComponent::TextSpan& span,
+                               std::shared_ptr<const PropertyRegistry>* effectiveOut) {
     if (span.sourceEntity == entt::null) {
-      continue;
+      return;
     }
 
     const ResolvedSpanStyle resolved = FindSpanStyle(registry, span.sourceEntity, styleContext);
     bool pseudoOverridesBaselineShift = false;
-    std::shared_ptr<const PropertyRegistry>* effectiveOut =
-        effectiveSpanStyles != nullptr ? &(*effectiveSpanStyles)[spanIndex] : nullptr;
     const PropertyRegistry* propertiesPtr = ResolveSpanLayoutProperties(
         registry, textRootEntity, pseudoStyles, span, resolved.entity,
         resolved.style ? resolved.style->properties() : nullptr, metrics, occurrenceStyleCache,
         pseudoOverridesBaselineShift, effectiveOut);
     if (!propertiesPtr) {
-      continue;
+      return;
     }
     const PropertyRegistry& properties = *propertiesPtr;
     ResolveSpanPositioningStyle(registry, span, resolved.entity, properties, styleContext);
@@ -2543,6 +2580,16 @@ void ResolvePerSpanLayoutStyles(
 
     ResolveSpanBaseline(registry, span, resolved.entity, properties, styleContext, metrics,
                         pseudoOverridesBaselineShift);
+  };
+  for (std::size_t spanIndex = 0; spanIndex < text.spans.size(); ++spanIndex) {
+    resolveSpan(text.spans[spanIndex],
+                effectiveSpanStyles != nullptr ? &(*effectiveSpanStyles)[spanIndex] : nullptr);
+  }
+  if (text.firstLineRootBox) {
+    auto rootBox =
+        std::make_shared<components::ComputedTextComponent::TextSpan>(*text.firstLineRootBox);
+    resolveSpan(*rootBox, nullptr);
+    text.firstLineRootBox = std::move(rootBox);
   }
 
   const auto resolveOwnerMetrics = [&](Entity owner) {
@@ -6046,6 +6093,7 @@ void ResetAllPseudoStyleFields(components::ComputedTextComponent::TextSpan& targ
   target.firstLetterOverrideMask.reset();
   target.pseudoOpacity.reset();
   target.pseudoLineHeightPx.reset();
+  target.firstLetterSetsLineHeight = false;
   target.firstLineDecorationStyle = {};
   target.firstLetterDecorationStyle = {};
   target.pseudoOverridesFill = false;
@@ -6390,6 +6438,7 @@ void TrimMeasuredFirstLinePseudoStyles(
     for (auto& span : text.spans) {
       ResetAllPseudoStyleFields(span);
     }
+    text.firstLineRootBox.reset();
     ResolvePerSpanLayoutStyles(registry, textRootEntity, text, params.viewBox, params.fontMetrics,
                                styleContext, engineCache, effectiveSpanStyles);
     return;
@@ -11170,50 +11219,42 @@ private:
     return lineHeight > 0.0 ? lineHeight : static_cast<double>(fontSizePx) * 1.2;
   }
 
-  void accumulateFirstLineSpanHeight(size_t ri, double baseLineHeight,
-                                     std::optional<double>& explicitHeight, double& maxNormalHeight,
-                                     bool& hasNormalContribution, bool& anyPseudo) const {
-    const TextSpan& span = text_.spans[ri];
-    const bool isPseudoSpan = span.hasFirstLinePseudoStyle || span.hasFirstLetterPseudoStyle;
-    anyPseudo |= isPseudoSpan;
-    if (span.pseudoLineHeightPx.has_value()) {
-      explicitHeight =
-          std::max(explicitHeight.value_or(0.0), std::max(0.0, *span.pseudoLineHeightPx));
-      return;
-    }
-    hasNormalContribution = true;
-    const FontHandle runFont = runs_[ri].font ? runs_[ri].font : baseFont_;
-    if (isPseudoSpan) {
-      maxNormalHeight =
-          std::max(maxNormalHeight, computeNormalLineHeight(runFont, runs_[ri].usedFontSizePx));
-      return;
-    }
-    maxNormalHeight = std::max(maxNormalHeight, baseLineHeight);
-    if (!params_.lineHeightPx.has_value() && runs_[ri].usedFontSizePx > baseFontSizePx_) {
-      maxNormalHeight =
-          std::max(maxNormalHeight, computeNormalLineHeight(runFont, runs_[ri].usedFontSizePx));
-    }
-  }
-
-  double resolveFirstLineHeight(double baseLineHeight,
-                                std::span<const size_t> firstLineRuns) const {
-    std::optional<double> explicitHeight;
-    double maxNormalHeight = 0.0;
-    bool hasNormalContribution = false;
-    bool anyPseudo = false;
-    for (const size_t ri : firstLineRuns) {
-      if (ri < runs_.size() && ri < text_.spans.size()) {
-        accumulateFirstLineSpanHeight(ri, baseLineHeight, explicitHeight, maxNormalHeight,
-                                      hasNormalContribution, anyPseudo);
-      }
-    }
-    if (!anyPseudo) {
+  /// The height of the text element's box on the first line. It uses the font and the size that the
+  /// height of the other lines uses, so that a `::first-line` rule without font or line height
+  /// properties changes nothing.
+  double rootBoxFirstLineHeight(double baseLineHeight) const {
+    if (!text_.firstLineRootBox) {
       return baseLineHeight;
     }
-    if (!explicitHeight.has_value()) {
-      return hasNormalContribution ? maxNormalHeight : baseLineHeight;
+    const TextSpan& box = *text_.firstLineRootBox;
+    if (box.pseudoLineHeightPx) {
+      return std::max(0.0, *box.pseudoLineHeightPx);
     }
-    return hasNormalContribution ? std::max(*explicitHeight, maxNormalHeight) : *explicitHeight;
+    const FontHandle font = FindFirstAvailableFont(fontManager_, box.fontFamilyList());
+    return computeNormalLineHeight(font ? font : baseFont_,
+                                   CheckedFontSizePx(ResolvedSpanFontSizePx(box, params_)));
+  }
+
+  /// The height of the box of `::first-letter` in run \p ri.
+  double firstLetterLineHeight(size_t ri) const {
+    const std::optional<double>& explicitHeight = text_.spans[ri].pseudoLineHeightPx;
+    return explicitHeight ? *explicitHeight
+                          : computeNormalLineHeight(runs_[ri].font ? runs_[ri].font : baseFont_,
+                                                    runs_[ri].usedFontSizePx);
+  }
+
+  /// The height of the first line, which has the runs \p firstLineRuns. A tspan does not count, as
+  /// on the other lines, but `::first-letter` does if its rule sets the height of its box.
+  double resolveFirstLineHeight(double baseLineHeight,
+                                std::span<const size_t> firstLineRuns) const {
+    double height = rootBoxFirstLineHeight(baseLineHeight);
+    for (const size_t ri : firstLineRuns) {
+      if (ri < runs_.size() && ri < text_.spans.size() &&
+          text_.spans[ri].firstLetterSetsLineHeight) {
+        height = std::max(height, firstLetterLineHeight(ri));
+      }
+    }
+    return height;
   }
 
   void applyInlineWrap() {

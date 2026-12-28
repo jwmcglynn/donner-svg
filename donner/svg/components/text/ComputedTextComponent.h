@@ -222,6 +222,9 @@ struct ComputedTextComponent {
     std::optional<double> pseudoOpacity;
     /// Optional resolved `line-height` in pixels from `::first-line` / `::first-letter`.
     std::optional<double> pseudoLineHeightPx;
+    /// True when the `::first-letter` rule of this span sets a property that the height of its box
+    /// depends on, so that the box counts in the height of the first line.
+    bool firstLetterSetsLineHeight = false;
     /// Separate decoration origin styles for `::first-line` and `::first-letter` when declared.
     PseudoDecorationStyle firstLineDecorationStyle;
     PseudoDecorationStyle firstLetterDecorationStyle;
@@ -514,8 +517,12 @@ struct ComputedTextComponent {
     OverflowWrap overflowWrap = OverflowWrap::Normal;
   };
 
-  // Computed spans with positioning data for rendering.
+  /// Computed spans with positioning data for rendering.
   SmallVector<TextSpan, 1> spans;
+  /// The box of the text element on the first line, as a span without text that has the
+  /// `::first-line` style. It sets the least height of that line, also if all text is in tspans.
+  /// Null without a `::first-line` rule.
+  std::shared_ptr<const TextSpan> firstLineRootBox;
   /// True when some span holds a \ref TextSpan::fillPatternSlot or \ref
   /// TextSpan::strokePatternSlot, so a draw that stages no span pattern has to clear them.
   bool spanPatternSlotsAssigned = false;

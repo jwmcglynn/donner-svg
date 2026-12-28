@@ -7476,6 +7476,7 @@ TEST(TextEngineTest, FirstLinePseudoFontFamilyListChargesAndFailsClosedOnRetaine
   for (auto& span : occText.spans) {
     span.fontFamilies.reset();
   }
+  occText.firstLineRootBox.reset();
   EXPECT_EQ(account->retainedBytes(), 0u);
   engine.resolvePerSpanLayoutStyles(rootHandle, occText, &styleContext);
   EXPECT_EQ(tinyAccount->retainedBytes(), 0u);
