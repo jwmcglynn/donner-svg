@@ -1912,7 +1912,10 @@ TEST_F(GeodePerfTest, RefusedStrokes_FrameStopsAtTheFirst) {
       printCounters("RefusedStrokes", c);
       EXPECT_EQ(c.strokeOutlinesRefused, refused.refusedOutlines);
       EXPECT_EQ(c.strokeOutlineFlattens, 0u);
-      EXPECT_TRUE(renderer.resourceStats().drawBudgetRejected);
+      const RendererResourceStats stats = renderer.resourceStats();
+      EXPECT_TRUE(stats.drawBudgetRejected)
+          << "geometryBudgetRejected " << stats.geometryBudgetRejected << ", dashWorkUnits "
+          << stats.dashWorkUnits;
     }
   }
 }

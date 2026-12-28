@@ -8591,6 +8591,14 @@ TEST_F(RendererGeodeTest, DrawsBeforeAGradientStopRefusalAreKept) {
   }
 }
 
+/// Matches the resource stats of a frame whose draw budget refused work.
+MATCHER(DrawBudgetRefused, "a frame whose draw budget refused work") {
+  *result_listener << "drawBudgetRejected " << arg.drawBudgetRejected << ", geometryBudgetRejected "
+                   << arg.geometryBudgetRejected << ", dashWorkUnits " << arg.dashWorkUnits
+                   << ", strokeOutputPoints " << arg.strokeOutputPoints;
+  return arg.drawBudgetRejected;
+}
+
 /// A refused stroke ends the frame as on the CPU renderer: what was drawn before it stays, its own
 /// fill included, and nothing after it is drawn.
 TEST_F(RendererGeodeTest, RefusedStrokeEndsTheFrameLikeTinySkia) {
@@ -8639,8 +8647,8 @@ TEST_F(RendererGeodeTest, RefusedStrokeEndsTheFrameLikeTinySkia) {
     RendererGeode renderer = createRenderer();
     renderer.draw(*document);
     EXPECT_THAT(renderer.deviceLost(), testing::IsFalse());
-    EXPECT_TRUE(reference.resourceStats().drawBudgetRejected);
-    EXPECT_TRUE(renderer.resourceStats().drawBudgetRejected);
+    EXPECT_THAT(reference.resourceStats(), DrawBudgetRefused());
+    EXPECT_THAT(renderer.resourceStats(), DrawBudgetRefused());
 
     const RendererBitmap actual = renderer.takeSnapshot();
     editor::tests::CompareBitmapToBitmap(actual, RenderWithTinySkia(*prefixDocument),
@@ -8661,7 +8669,7 @@ TEST_F(RendererGeodeTest, RefusedStrokeWithoutAnEntityEndsTheFrame) {
   const Path path = PathBuilder().moveTo({-1000000, 24}).lineTo({1000000, 24}).build();
   renderer.drawPath(PathShape{.path = &path},
                     StrokeParams{.strokeWidth = 8.0, .dashArray = {0.05}});
-  EXPECT_TRUE(renderer.resourceStats().drawBudgetRejected);
+  EXPECT_THAT(renderer.resourceStats(), DrawBudgetRefused());
   renderer.setPaint(solidFill(css::RGBA(0, 0, 255, 255)));
   renderer.drawRect(Box2d({0, 0}, {kViewportSize, kViewportSize}), StrokeParams{});
   renderer.endFrame();
