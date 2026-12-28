@@ -8608,7 +8608,7 @@ TEST_F(RendererGeodeTest, RefusedStrokeEndsTheFrameLikeTinySkia) {
     std::string_view fill;
     std::string_view element;
   };
-  const std::array<StrokeCase, 7> cases = {{
+  const std::array<StrokeCase, 6> cases = {{
       {"many_dashes", "",
        R"svg(<path d="M-1000000 24H1000000" stroke="red" stroke-width="8" stroke-dasharray="0.05"/>)svg"},
       {"many_dashes_of_a_filled_shape",
@@ -8618,8 +8618,6 @@ TEST_F(RendererGeodeTest, RefusedStrokeEndsTheFrameLikeTinySkia) {
        R"svg(<path d="M4 24H124" pathLength="1000000" stroke="red" stroke-width="8" stroke-dasharray="0.1"/>)svg"},
       {"many_dashes_in_a_layer", "",
        R"svg(<g opacity="0.5"><path d="M-1000000 24H1000000" stroke="red" stroke-width="8" stroke-dasharray="0.05"/></g>)svg"},
-      {"many_dashes_of_text", "",
-       R"svg(<text x="40" y="40" font-size="40" fill="none" stroke="red" stroke-dasharray="0.00001">ab</text>)svg"},
       {"dash_length_is_not_finite", "",
        R"svg(<path d="M-1e308 24H1e308" fill="none" stroke="red" stroke-width="8" stroke-dasharray="5"/>)svg"},
       {"many_outline_points", "",
@@ -8684,11 +8682,9 @@ TEST_F(RendererGeodeTest, StrokeWithoutARepresentableOutlineIsSkippedAlone) {
     std::string_view label;
     std::string_view element;
   };
-  constexpr std::array<StrokeCase, 3> kCases = {{
+  constexpr std::array<StrokeCase, 2> kCases = {{
       {"round_cap_overflows",
        R"svg(<path d="M10 10H20" fill="none" stroke="red" stroke-width="1e300" stroke-linecap="round"/>)svg"},
-      {"text_join_overflows",
-       R"svg(<text x="40" y="40" font-size="40" fill="none" stroke="red" stroke-width="1e300">ab</text>)svg"},
       {"dash_does_not_advance",
        R"svg(<path d="M0 24H2e16" fill="none" stroke="red" stroke-width="8" stroke-dasharray="1e16 1"/>)svg"},
   }};
@@ -8780,7 +8776,6 @@ TEST_F(RendererGeodeTest, DashWorkBudgetMatchesTinySkia) {
       R"svg(<rect x="70" y="4" width="20" height="20" stroke-dasharray="5 2 1"/>)svg"
       R"svg(<path d="M4 24H60M4 30H30" pathLength="50" stroke-dasharray="2 1"/>)svg"
       R"svg(<g opacity="0.5"><path d="M4 40H60" stroke-dasharray="4 2" stroke-linecap="round"/></g>)svg"
-      R"svg(<text x="96" y="40" font-size="30" stroke-width="1" stroke-dasharray="2">b</text>)svg"
       R"svg(</g><rect x="70" y="28" width="16" height="16" fill="url(#p)"/>)svg");
   std::optional<SVGDocument> uncapped;
   ASSERT_NO_FATAL_FAILURE(ParseDocumentWithoutWarnings(source, uncapped));

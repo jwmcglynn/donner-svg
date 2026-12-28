@@ -7192,6 +7192,32 @@ TEST_F(RendererRegressionTests, DashedTextStrokeIsChargedToTheFrameDashBudget) {
   }
 }
 
+TEST_F(RendererRegressionTests, TextStrokePastALimitEndsTheFrameAndAnOverflowingOneDoesNot) {
+  // A text stroke with too many dashes ends the frame, so nothing after it is drawn. A text stroke
+  // whose outline cannot be represented reaches no limit. It is skipped alone, and the shape after
+  // it is drawn. A `<path>` stroke does the same.
+  const auto render = [](const std::string& body) {
+    SVGDocument document =
+        instantiateSubtree(body, parser::SVGParser::Options(), Vector2i(200, 200));
+    RegisterFontsFromDirectoryForTesting(document, ResvgResourceRoot() / "fonts");
+    return RenderDocumentWithBackend(document, ActiveRendererBackend());
+  };
+  const auto text = [](std::string_view strokeAttributes) {
+    return R"svg(<text x="60" y="120" font-family="Noto Sans" font-size="60" fill="none" stroke="red" )svg" +
+           std::string(strokeAttributes) + ">ab</text>";
+  };
+  const std::string before = R"svg(<rect width="40" height="200" fill="blue"/>)svg";
+  const std::string after = R"svg(<rect x="160" width="40" height="200" fill="green"/>)svg";
+  AssertVisibleFixture(render(text(R"svg(stroke-width="2")svg")), "text_stroke_visible");
+
+  editor::tests::CompareBitmapToBitmap(
+      render(before + text(R"svg(stroke-dasharray="0.00001")svg") + after), render(before),
+      "text_stroke_with_too_many_dashes", editor::tests::PixelmatchIdentityParams());
+  editor::tests::CompareBitmapToBitmap(
+      render(before + text(R"svg(stroke-width="1e300")svg") + after), render(before + after),
+      "text_stroke_that_overflows", editor::tests::PixelmatchIdentityParams());
+}
+
 TEST_F(RendererRegressionTests, TextStrokeMatchesItsOutlinesWhereGlyphsMeetTheTargetEdge) {
   // The CPU backend does not expand a text chunk whose glyph strokes cannot reach the drawing
   // target. These runs place glyphs across and just beyond the target's edge, under rotation and
