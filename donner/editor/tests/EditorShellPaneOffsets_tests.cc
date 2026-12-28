@@ -330,6 +330,17 @@ TEST_P(EditorShellPaneOffsetsTest, PaintChipShowsItsGradient) {
   EXPECT_THAT(EditorShellTestAccess::Source(*shell_).getSelectedText(), testing::Eq(kPaint));
 }
 
+TEST_P(EditorShellPaneOffsetsTest, PaintChipShowsNothingWhileThePaneIsAhead) {
+  EditorShellTestAccess::App(*shell_).setSelection(ElementById(*shell_, "painted"));
+  TextEditor& source = EditorShellTestAccess::Source(*shell_);
+  source.setCursorPosition(Coordinates(0, 0));
+  source.insertText("<!-- new -->");
+
+  EditorShellTestAccess::ClickFillPaintChip(*shell_);
+
+  EXPECT_THAT(source.getSelectedText(), testing::IsEmpty());
+}
+
 TEST_P(EditorShellPaneOffsetsTest, AcceptedTextIsDrawn) {
   TextEditor& source = EditorShellTestAccess::Source(*shell_);
   source.setCursorPosition(
