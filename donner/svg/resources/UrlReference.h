@@ -32,12 +32,22 @@ namespace donner::svg {
  * Surrounding white space is dropped from both inputs. Resolving a result again, against the
  * document, does not change it.
  *
- * @param base URL of the resource containing the reference, or empty for the document.
+ * @param base URL of the resource containing the reference, empty for the document, or
+ *   `std::nullopt` for a resource whose URL is known not to be hierarchical.
  * @param reference The reference to resolve.
  * @return The resolved URL, or `std::nullopt` when \p reference is relative and \p base is a
  *   non-hierarchical URL such as a `data:` URL.
  */
-std::optional<std::string> ResolveUrlReference(std::string_view base, std::string_view reference);
+std::optional<std::string> ResolveUrlReference(std::optional<std::string_view> base,
+                                               std::string_view reference);
+
+/**
+ * Whether relative references can be resolved against \p url. They cannot for a `data:` URL, which
+ * can be megabytes long, so check it once for a resource with many references.
+ *
+ * @param url URL of the resource.
+ */
+bool IsHierarchicalUrl(std::string_view url);
 
 /// Total size of the base URLs that the functions of this file read on this thread, once for each
 /// read.
@@ -56,7 +66,7 @@ std::uint64_t BaseUrlBytesReadForTesting();
  */
 std::string ResolveDocumentUrl(std::string_view base, std::string_view reference);
 
-/// Longest reference that \ref IsSameDocumentUrl compares.
+/// Longest reference and longest document URL that \ref IsSameDocumentUrl compares.
 inline constexpr std::size_t kMaximumDocumentReferenceBytes = 4096;
 
 /**
@@ -65,8 +75,8 @@ inline constexpr std::size_t kMaximumDocumentReferenceBytes = 4096;
  * letter, are different documents, even if a server gives the same file for both.
  *
  * @param documentUrl Result of \ref ResolveDocumentUrl. If it is empty, the result is false.
- * @param reference Reference in that document. One longer than \ref kMaximumDocumentReferenceBytes
- *   is never the same document, which bounds the work.
+ * @param reference Reference in that document. If it or \p documentUrl is longer than
+ *   \ref kMaximumDocumentReferenceBytes, the result is false, which bounds the work.
  */
 bool IsSameDocumentUrl(std::string_view documentUrl, std::string_view reference);
 

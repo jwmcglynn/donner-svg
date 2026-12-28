@@ -8,6 +8,7 @@
 #include "donner/base/ParseDiagnostic.h"
 #include "donner/base/StringUtils.h"
 #include "donner/base/Utf8.h"
+#include "donner/base/Utils.h"
 #include "donner/css/parser/StylesheetParser.h"
 #include "donner/svg/components/StylesheetComponent.h"
 #include "donner/svg/graph/Reference.h"
@@ -31,13 +32,21 @@ namespace {
 
 constexpr std::string_view kUtf8Bom = "\xEF\xBB\xBF";
 
+/// The URL of a sheet if relative references in the sheet can be resolved against it.
+std::optional<std::string_view> BaseForReferences(std::string_view sheetUrl UTILS_LIFETIME_BOUND) {
+  return IsHierarchicalUrl(sheetUrl) ? std::optional(sheetUrl) : std::nullopt;
+}
+
 /**
  * Resolve the relative `url()` sources of an imported sheet's font faces against the sheet's own
  * URL, as CSS specifies. Sources that cannot be resolved are dropped rather than being resolved
  * against the document by mistake.
+ *
+ * @param sources Sources to edit.
+ * @param sheetUrl URL of the sheet, or `std::nullopt` if it is not hierarchical.
  */
 void RebaseFontFaceSourceList(std::vector<css::FontFaceSource>& sources,
-                              std::string_view sheetUrl) {
+                              std::optional<std::string_view> sheetUrl) {
   std::erase_if(sources, [&](css::FontFaceSource& source) {
     if (source.kind != css::FontFaceSource::Kind::Url) {
       return false;
@@ -52,7 +61,7 @@ void RebaseFontFaceSourceList(std::vector<css::FontFaceSource>& sources,
   });
 }
 
-void RebaseFontFaceSources(css::Stylesheet& sheet, std::string_view sheetUrl) {
+void RebaseFontFaceSources(css::Stylesheet& sheet, std::optional<std::string_view> sheetUrl) {
   sheet.editFontFaces([&](css::FontFace& fontFace) {
     RebaseFontFaceSourceList(fontFace.sources, sheetUrl);
     for (std::vector<css::FontFaceSource>& list : fontFace.fallbackSourceLists) {
@@ -66,11 +75,11 @@ void RebaseFontFaceSources(css::Stylesheet& sheet, std::string_view sheetUrl) {
 /**
  * Convert \p url, which the sheet at \p sheetUrl contains, for use in the document at
  * \p documentUrl, see \ref LoadStylesheetImports. Charges the text that a longer result adds to
- * \p remainingBytes; without enough of it, or if the sheet has no hierarchical URL, the result is
- * empty and names nothing.
+ * \p remainingBytes; without enough of it, or without \p sheetUrl, the result is empty and names
+ * nothing.
  */
-RcString RebaseUrl(const RcString& url, std::string_view sheetUrl, std::string_view documentUrl,
-                   std::size_t& remainingBytes) {
+RcString RebaseUrl(const RcString& url, std::optional<std::string_view> sheetUrl,
+                   std::string_view documentUrl, std::size_t& remainingBytes) {
   const Reference reference(url);
   if (!reference.isExternal()) {
     return url;
@@ -215,9 +224,14 @@ private:
   }
 
   /// Convert the URLs in the declarations of \p sheet, see \ref RebaseUrl.
-  void rebaseDeclarations(css::Stylesheet& sheet, std::string_view sheetUrl) {
+  void rebaseDeclarations(css::Stylesheet& sheet, std::optional<std::string_view> sheetUrl) {
     if (documentUrl_.empty()) {
       return;
+    }
+    // INVARIANT: The document chooses the sheet URL and the number of values, so the work for one
+    // value must be bounded. IsSameDocumentUrl() would refuse most results of a longer URL.
+    if (sheetUrl.has_value() && sheetUrl->size() > kMaximumDocumentReferenceBytes) {
+      sheetUrl.reset();
     }
     sheet.editDeclarations([&](css::Declaration& declaration) {
       RebaseUrlValues(declaration.values, [&](const RcString& url) {
@@ -226,7 +240,9 @@ private:
     });
   }
 
-  void loadImport(std::string_view url, std::string_view baseUrl, FileOffset offset,
+  /// Load the import of \p url in the sheet at \p baseUrl, which is empty for the root and
+  /// `std::nullopt` for a sheet whose URL is not hierarchical.
+  void loadImport(std::string_view url, std::optional<std::string_view> baseUrl, FileOffset offset,
                   std::size_t depth, std::size_t importIndex) {
     std::optional<std::string> resolved = ResolveUrlReference(baseUrl, url);
     if (!resolved.has_value()) {
@@ -265,12 +281,13 @@ private:
       return;
     }
 
-    RebaseFontFaceSources(sheet, *resolved);
-    rebaseDeclarations(sheet, *resolved);
+    const std::optional<std::string_view> sheetUrl = BaseForReferences(*resolved);
+    RebaseFontFaceSources(sheet, sheetUrl);
+    rebaseDeclarations(sheet, sheetUrl);
     path_.push_back(*resolved);
     const std::size_t firstChildEntry = result_.size();
     for (std::size_t i = 0; i < sheet.imports().size(); ++i) {
-      loadImport(sheet.imports()[i].url, path_.back(), offset, depth + 1, i);
+      loadImport(sheet.imports()[i].url, sheetUrl, offset, depth + 1, i);
     }
     path_.pop_back();
     if (origins_) {

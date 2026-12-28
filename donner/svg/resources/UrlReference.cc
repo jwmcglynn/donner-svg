@@ -237,7 +237,8 @@ std::uint64_t BaseUrlBytesReadForTesting() {
   return BaseUrlBytesRead();
 }
 
-std::optional<std::string> ResolveUrlReference(std::string_view base, std::string_view reference) {
+std::optional<std::string> ResolveUrlReference(std::optional<std::string_view> base,
+                                               std::string_view reference) {
   std::string storage;
   const std::string_view url = StripUrlWhitespace(reference, storage);
   const UrlComponents ref = SplitUrl(url);
@@ -250,9 +251,12 @@ std::optional<std::string> ResolveUrlReference(std::string_view base, std::strin
                      ref.fragment);
   }
 
-  BaseUrlBytesRead() += base.size();
+  if (!base.has_value()) {
+    return std::nullopt;
+  }
+  BaseUrlBytesRead() += base->size();
   std::string baseStorage;
-  const std::string_view strippedBase = StripUrlWhitespace(base, baseStorage);
+  const std::string_view strippedBase = StripUrlWhitespace(*base, baseStorage);
   if (IsOpaque(SplitUrl(strippedBase))) {
     return std::nullopt;
   }
@@ -278,6 +282,12 @@ std::optional<std::string> ResolveUrlReference(std::string_view base, std::strin
   return Recompose(baseUrl.scheme, baseUrl.authority, path, query, ref.fragment);
 }
 
+bool IsHierarchicalUrl(std::string_view url) {
+  BaseUrlBytesRead() += url.size();
+  std::string storage;
+  return !IsOpaque(SplitUrl(StripUrlWhitespace(url, storage)));
+}
+
 std::string ResolveDocumentUrl(std::string_view base, std::string_view reference) {
   std::string storage;
   std::string_view url = StripUrlWhitespace(reference, storage);
@@ -294,7 +304,8 @@ std::string ResolveDocumentUrl(std::string_view base, std::string_view reference
 }
 
 bool IsSameDocumentUrl(std::string_view documentUrl, std::string_view reference) {
-  return !documentUrl.empty() && reference.size() <= kMaximumDocumentReferenceBytes &&
+  return !documentUrl.empty() && documentUrl.size() <= kMaximumDocumentReferenceBytes &&
+         reference.size() <= kMaximumDocumentReferenceBytes &&
          ResolveDocumentUrl(documentUrl, reference) == documentUrl;
 }
 
