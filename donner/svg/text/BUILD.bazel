@@ -453,6 +453,16 @@ donner_cc_fuzzer(
     deps = [":text_backend"],
 )
 
+# Each seed is a whole `BASE` table, written by hand: every baseline tag in one `DFLT` script, the
+# three coordinate formats, script records without values, more tags than coordinates, and a table
+# that ends inside its last coordinate.
+donner_cc_fuzzer(
+    name = "open_type_base_table_fuzzer",
+    srcs = ["tests/OpenTypeBaseTable_fuzzer.cc"],
+    corpus = "tests/opentype_base_table_corpus",
+    deps = [":text_backend"],
+)
+
 filegroup(
     name = "bitmap_glyph_test_font",
     srcs = ["tests/font_decoder_corpus/bitmap_emoji_subset.ttf"],
