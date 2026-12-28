@@ -531,8 +531,8 @@ std::optional<std::string> TrailingColorText(std::span<const css::ComponentValue
   if (values.empty()) {
     return std::nullopt;
   }
-  // The text is rebuilt from tokens without comments, which can join two numbers into one. Only
-  // text that still parses as the same color is usable.
+  // INVARIANT: Use the text only if it still parses as the same color. It is rebuilt from tokens
+  // without comments, which can join two numbers into one.
   std::string text = values.back().toCssText();
   const auto parsed = css::parser::ColorParser::ParseString(text);
   if (!parsed.hasResult() || parsed.result() != color) {
@@ -783,8 +783,8 @@ std::size_t FirstSourceContentOffset(std::string_view source, std::size_t lineSt
 }
 
 Box2d ResolveDocumentViewBoxWithAccess(svg::SVGDocument& document) {
-  // The stage shows what the frame shows, so an animated viewBox or root size applies. A
-  // zero-size viewBox disables rendering, so ignore it here to keep an artboard to edit on.
+  // INVARIANT: Use the animated viewBox or root size, so that the stage shows what the frame shows.
+  // Ignore an empty viewBox, which disables rendering, or there is no artboard to edit on.
   if (const std::optional<Box2d> viewBox = svg::internal::PresentedRootViewBox(document);
       viewBox && !viewBox->isEmpty()) {
     return *viewBox;
@@ -997,7 +997,7 @@ void EditorShell::cutSelectedShapesToClipboard() {
   if (!app_.hasDocument() || shapeClipboard_ == nullptr) {
     return;
   }
-  // A draft in progress finishes first, so the cut takes the finished element and the draft does
+  // INVARIANT: Finish a draft first, so that the cut takes the finished element and the draft does
   // not write it back.
   finishToolDraftsExcept(std::nullopt);
   if (!app_.hasSelection()) {
