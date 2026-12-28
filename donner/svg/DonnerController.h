@@ -321,9 +321,8 @@ public:
    * - A button that is held during \ref PointerAction::Leave counts as released, without an event.
    * - Each primary pointer has its own position for the mouse events.
    * - Inside an instance of a `<use>` element, only the `<use>` and its ancestors can take the
-   * focus. A listener that is added to such an instance, or to the document, during an event might
-   * not receive that event. If an element in an instance is removed and the pointer is then over
-   * its parent, the `<use>` receives another `mouseover`.
+   *   focus. If an element in an instance is removed and the pointer is then over its parent, the
+   *   `<use>` receives another `mouseover`.
    * - \ref DomEvent::stopPropagation does not stop declarative animations that wait for the event.
    * - An element that was removed and inserted again before the next action counts as if it had
    *   stayed.

@@ -95,9 +95,8 @@ std::vector<std::shared_ptr<const EventListener>> FindEventListeners(const Regis
  *
  * @param registry Registry of the document.
  * @param target Element that the event is sent to, or null for the document.
- * @param type Name of the event.
- * @return The path, or nothing if no listener on it waits for \p type.
+ * @return The path, or nothing if nothing in the document has a listener.
  */
-std::vector<Entity> EventPath(const Registry& registry, Entity target, std::string_view type);
+std::vector<Entity> EventPath(const Registry& registry, Entity target);
 
 }  // namespace donner::svg::components
