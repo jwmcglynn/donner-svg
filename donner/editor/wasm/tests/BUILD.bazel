@@ -448,6 +448,7 @@ filegroup(
         "own-browser.ts",
         "own-browser-process.mjs",
         "test-timing.cjs",
+        "test-timing.ts",
     ],
     tags = ["manual"],
 )
