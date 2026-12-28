@@ -4884,6 +4884,34 @@ TEST(TextEngineScriptedTest, TextLengthOverTheBidiWorkLimitKeepsLogicalOrder) {
   EXPECT_THAT(glyphs.back().xPosition, Gt(100000.0)) << "textLength still applies";
 }
 
+TEST(TextEngineScriptedTest, PreservedTabsOfBidiTextMeasureTheirStopOnce) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  class TabStopBackend : public ScriptedTextBackend {
+  public:
+    mutable std::size_t zeros = 0;
+    ShapedRun shapeRun(FontHandle font, float size, std::string_view text, size_t start,
+                       size_t length, bool vertical, FontVariant variant,
+                       bool logical) const override {
+      zeros += text == "0";
+      return ScriptedTextBackend::shapeRun(font, size, text, start, length, vertical, variant,
+                                           logical);
+    }
+  };
+  Registry registry;
+  FontManager fonts(registry);
+  auto backend = std::make_unique<TabStopBackend>();
+  const auto& probe = *backend;
+  TextEngine engine(fonts, registry, std::move(backend));
+  components::ComputedTextComponent text;
+  auto span = MakeSpan("\t\t\u05D0\t\tb");
+  span.whiteSpace = WhiteSpace::Pre;
+  text.spans.push_back(std::move(span));
+  const auto runs = engine.layout(text, MakeTextParams(20));
+  ASSERT_THAT(runs, ElementsAre(RunGlyphsAre(SizeIs(6))));
+  EXPECT_THAT(CountBidiGlyphs(runs.front().glyphs), Eq(6u));
+  EXPECT_THAT(probe.zeros, Eq(1u));
+}
+
 TEST(TextEngineScriptedTest, OverflowWrapDoesNotInventLamAlefLigatures) {
   for (const char* sequence : {"لا", "لَأ"}) {
     SCOPED_TRACE(sequence);

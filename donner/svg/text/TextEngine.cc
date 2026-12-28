@@ -9841,10 +9841,6 @@ private:
     item.mode = span.whiteSpace;
     item.breakMode = span.whiteSpace;
     const bool vertical = isVertical(params_.writingMode);
-    if (source.control == U'\t') {
-      item.halfCh = HalfChAdvance(&backend_, run, vertical,
-                                  UsedSpanOrientation(span, params_.writingMode), variationWork_);
-    }
     const bool absoluteX = source.position < span.xList.size() && span.xList[source.position];
     const bool absoluteY = source.position < span.yList.size() && span.yList[source.position];
     item.resetsInline = vertical ? absoluteY : absoluteX;
@@ -9852,6 +9848,24 @@ private:
     item.emergencyBreakBefore = WrappingEmergencyFlags(span, run.glyphs[front.glyph]).boundary;
     item.softBreakBefore = bidiSoftBreakBefore(front.character);
     return item;
+  }
+
+  /// Measures the unit of tab stops in each span that has a preserved tab.
+  void measureBidiTabs(std::vector<WrappingGlyph>& items) const {
+    std::optional<size_t> measuredRun;
+    double halfCh = 0.0;
+    for (WrappingGlyph& item : items) {
+      if (item.codepoint != U'\t') {
+        continue;
+      }
+      if (measuredRun != item.run) {
+        measuredRun = item.run;
+        halfCh = HalfChAdvance(&backend_, runs_[item.run], isVertical(params_.writingMode),
+                               UsedSpanOrientation(text_.spans[item.run], params_.writingMode),
+                               variationWork_);
+      }
+      item.halfCh = halfCh;
+    }
   }
 
   BidiCells collectBidiCells() const {
@@ -9888,6 +9902,7 @@ private:
       cells.items.push_back(item);
     }
     applyBoundaryWhiteSpace(cells.items.back());
+    measureBidiTabs(cells.items);
     return cells;
   }
 
