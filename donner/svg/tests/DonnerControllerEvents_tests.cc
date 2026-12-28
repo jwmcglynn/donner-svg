@@ -769,6 +769,41 @@ TEST_P(DonnerControllerUseEventsTest, MoveAfterTheShapeMovedEntersItsNewParent) 
                                      "mouseenter at right for right"));
 }
 
+/// Another element around the content is entered, but the pointer stays in the elements inside it.
+TEST_P(DonnerControllerUseEventsTest, MoveAfterAnAncestorMovedKeepsWhatIsStillThere) {
+  document = ParseDocument(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
+      <defs>
+        <g id="pair">
+          <g id="inner">
+            <rect id="left" width="10" height="10"/>
+            <rect id="right" x="10" width="10" height="10"/>
+          </g>
+          <g id="wrapper"/>
+        </g>
+      </defs>
+      <use id="first" href="#pair"/>
+    </svg>)svg");
+  document.setThreadingMode(GetParam());
+  controller = DonnerController(document);
+  controller.dispatchPointerEvent(Action::Move, kFirstLeft);
+  for (const std::string_view id : {"right", "inner", "wrapper", "pair", "first"}) {
+    recordAt(id, {"mouseenter", "mouseleave"});
+  }
+  EXPECT_THAT(element("wrapper").appendChild(element("inner")).has_value(), Eq(true));
+  element("left").remove();
+
+  controller.dispatchPointerEvent(Action::Move, kFirstRight);
+  EXPECT_THAT(takeLog(),
+              ElementsAre("mouseenter at wrapper for wrapper", "mouseenter at right for right"));
+
+  controller.dispatchPointerEvent(Action::Leave, kFirstRight);
+  EXPECT_THAT(takeLog(),
+              ElementsAre("mouseleave at right for right", "mouseleave at inner for inner",
+                          "mouseleave at wrapper for wrapper", "mouseleave at pair for pair",
+                          "mouseleave at first for first"));
+}
+
 TEST_P(DonnerControllerUseEventsTest, MoveBetweenInstancesLeavesTheFirst) {
   controller.dispatchPointerEvent(Action::Move, kFirstLeft);
   for (const std::string_view id : {"left", "pair", "first", "second", "root"}) {
