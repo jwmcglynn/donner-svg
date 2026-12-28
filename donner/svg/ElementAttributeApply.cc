@@ -140,7 +140,6 @@ std::vector<Vector2d> ParsePoints(AttributeParseContext& context, std::string_vi
  */
 std::optional<Lengthd> ParseSymbolRefAttribute(AttributeParseContext& context,
                                                std::string_view value, bool isX) {
-  // Keyword → percentage mapping. `center` is valid on both axes.
   if (IsKeyword(value, "center")) {
     return Lengthd(50.0, Lengthd::Unit::Percent);
   } else if (isX && IsKeyword(value, "left")) {
@@ -288,7 +287,6 @@ bool ParseViewBoxPreserveAspectRatio(AttributeParseContext& context, T element,
 
 std::optional<double> ParseAngleAttribute(AttributeParseContext& context, std::string_view value) {
   value = StringUtils::TrimCssWhitespace(SkipSurroundingComments(value));
-  // Use the ValueParser to parse the string into ComponentValues
   auto componentValues = css::parser::ValueParser::Parse(value);
 
   if (componentValues.empty()) {
@@ -298,10 +296,8 @@ std::optional<double> ParseAngleAttribute(AttributeParseContext& context, std::s
     return std::nullopt;
   }
 
-  // Use the first ComponentValue to parse the angle
   const css::ComponentValue& componentValue = componentValues.front();
 
-  // Use ParseAngle with AllowBareZero to accept bare numbers as degrees
   auto parseResult =
       svg::parser::ParseAngle(componentValue, AngleParseOptions::AllowNumbersInDegrees);
 
@@ -310,7 +306,6 @@ std::optional<double> ParseAngleAttribute(AttributeParseContext& context, std::s
     return std::nullopt;
   }
 
-  // Check if there are extra tokens after the angle
   if (componentValues.size() > 1) {
     ParseDiagnostic err;
     err.reason = "Unexpected data after angle value in '" + std::string(value) + "'";
@@ -322,17 +317,10 @@ std::optional<double> ParseAngleAttribute(AttributeParseContext& context, std::s
 
 void ParsePresentationAttribute(AttributeParseContext& context, SVGElement& element,
                                 const XMLQualifiedNameRef& name, std::string_view value) {
-  // TODO: Move this logic into SVGElement::setAttribute.
-
-  // Storing the attribute already performs the presentation-attribute parse and reports both its
-  // diagnostic and whether the value was recognized, so this asks for the outcome instead of
-  // parsing the value once here and a second time inside the store.
   bool consumedAsPresentationAttribute = false;
   std::optional<ParseDiagnostic> error =
       ApplyLoadedCommonAttribute(element, name, value, &consumedAsPresentationAttribute);
 
-  // TODO: Detect the SVG namespace here and only parse elements in that namespace.
-  // For now, we only parse attributes that are not in a namespace.
   if (name.namespacePrefix.empty()) {
     if (error.has_value()) {
       context.addSubparserWarning(std::move(error.value()), value);
@@ -375,14 +363,11 @@ bool ParseConditionalProcessingAttribute(SVGElement& element, const XMLQualified
 
 void ParseUnconditionalCommonAttribute(AttributeParseContext& context, SVGElement& element,
                                        const XMLQualifiedNameRef& name, std::string_view value) {
-  // TODO: Support namespaces on presentation attributes.
-  // For now, only parse attributes that are not in a namespace as presentation attributes.
   if (IsAlwaysGenericAttribute(name)) {
     (void)ApplyLoadedCommonAttribute(element, name, value);
   } else if (name.namespacePrefix.empty() &&
              ParseConditionalProcessingAttribute(element, name, value)) {
-    // Conditional-processing attributes are stored on a component; keep the raw attribute so it
-    // round-trips through the DOM.
+    // INVARIANT: Store the attribute as well, or `getAttribute` and the saved file lose it.
     (void)ApplyLoadedCommonAttribute(element, name, value);
   } else {
     ParsePresentationAttribute(context, element, name, value);
@@ -439,11 +424,8 @@ std::optional<ParseDiagnostic> ParseCommonAttribute(AttributeParseContext& conte
                                                     SVGGeometryElement& element,
                                                     const XMLQualifiedNameRef& name,
                                                     std::string_view value) {
-  // `pathLength` is specific to geometry elements, so a runtime edit re-derives it like the
-  // attributes that each element type parses itself.
   if (name == XMLQualifiedNameRef("pathLength")) {
-    // A value that is not a non-negative number leaves the path length unset, as if the attribute
-    // were absent.
+    // SPEC: SVG 2, section 9.6.1: a negative pathLength is an error, so it has no effect.
     const auto number = ParseNumberAttributeValue(value, /*minClamp=*/0.0);
     std::optional<double> maybeNumber;
     if (number.hasResult() && number.result() >= 0.0) {
@@ -556,7 +538,6 @@ std::optional<ParseDiagnostic> ParseAttribute<SVGMaskElement>(AttributeParseCont
                                                               const XMLQualifiedNameRef& name,
                                                               std::string_view value) {
   if (ParseMaskXYWidthHeight(context, element, name, value)) {
-    // Warning already added if there was an error.
     return std::nullopt;
   } else if (name == XMLQualifiedNameRef("maskUnits")) {
     if (IsKeyword(value, "userSpaceOnUse")) {
@@ -676,10 +657,8 @@ std::optional<ParseDiagnostic> ParseAttribute<SVGPatternElement>(AttributeParseC
   auto& patternSize =
       element.entityHandle().get_or_emplace<components::PatternComponent>().sizeProperties;
   if (ParseSizedXYWidthHeight(context, patternSize, name, value)) {
-    // Warning already added if there was an error.
     return std::nullopt;
   } else if (ParseViewBoxPreserveAspectRatio(context, element, name, value)) {
-    // Warning already added if there was an error.
     return std::nullopt;
   } else if (name == XMLQualifiedNameRef("patternUnits")) {
     if (IsKeyword(value, "userSpaceOnUse")) {
@@ -792,10 +771,10 @@ std::optional<ParseDiagnostic> ParseAttribute<SVGSVGElement>(AttributeParseConte
                                                              const XMLQualifiedNameRef& name,
                                                              std::string_view value) {
   if (ParseViewBoxPreserveAspectRatio(context, element, name, value)) {
-    // Warning already added if there was an error.
     return std::nullopt;
   } else if (name.namespacePrefix == "xmlns" || name == XMLQualifiedNameRef("xmlns")) {
-    // This was already parsed by @ref ParseXmlNsAttribute.
+    // INVARIANT: A namespace declaration is not an unknown attribute. `ParseXmlNsAttribute` reads
+    // it.
   } else {
     return ParseCommonAttribute(context, element, name, value);
   }
@@ -823,8 +802,8 @@ std::optional<ParseDiagnostic> ParseAnimationElementAttribute(AttributeParseCont
                                                               SVGElement element,
                                                               const XMLQualifiedNameRef& name,
                                                               std::string_view value) {
-  // Animation state is rebuilt from the stored attributes whenever they change, see
-  // RefreshAnimationAttributes, so a runtime edit has no typed state to re-derive here.
+  // INVARIANT: `RefreshAnimationAttributes` rebuilds this state after an edit. Do not parse it here
+  // too, or the two could disagree.
   if (context.typedAttributesOnly) {
     context.noteCommonAttributeFallThrough();
     return std::nullopt;
@@ -1008,7 +987,6 @@ std::optional<ParseDiagnostic> ParseAttribute<SVGStyleElement>(AttributeParseCon
   if (name == XMLQualifiedNameRef("type")) {
     if (value.empty() ||
         StringUtils::Equals<StringComparison::IgnoreCase>(value, std::string_view("text/css"))) {
-      // The value is valid.
     } else {
       ParseDiagnostic err;
       err.reason = "Invalid <style> element type '" + std::string(value) + "'";
@@ -1034,7 +1012,7 @@ std::optional<ParseDiagnostic> ParseAttribute<SVGStyleElement>(AttributeParseCon
       }
       context.addWarning(std::move(err));
     }
-    // Storing the attribute also applies it.
+    // INVARIANT: Storing the attribute also applies it, so do not set the media query here.
     if (!context.typedAttributesOnly) {
       return ApplyLoadedCommonAttribute(element, name, value);
     }
@@ -1053,12 +1031,10 @@ std::optional<ParseDiagnostic> ParseAttribute<SVGUseElement>(AttributeParseConte
   if (IsVariableSizeAttribute(name, value)) {
     return ParseCommonAttribute(context, element, name, value);
   } else if (ParseUseWidthHeight(context, element, name, value)) {
-    // Warning already added if there was an error.
     return std::nullopt;
   } else if (IsPlainOrXLinkHref(element, name)) {
-    // The shared attribute write resolves `href` over XLink `href` regardless of attribute order,
-    // as DOM mutations and incremental reparses do. That write is the generic attribute a runtime
-    // edit already stored, so re-deriving typed state skips it.
+    // INVARIANT: Only the attribute write sets the reference. It prefers `href` over XLink `href`
+    // in any order of the attributes, which a second place that sets it could get wrong.
     if (context.typedAttributesOnly) {
       context.noteCommonAttributeFallThrough();
       return std::nullopt;
@@ -1106,12 +1082,10 @@ std::optional<ParseDiagnostic> ParseAttribute<SVGMarkerElement>(AttributeParseCo
                                                                 const XMLQualifiedNameRef& name,
                                                                 std::string_view value) {
   if (ParseViewBoxPreserveAspectRatio(context, element, name, value)) {
-    // Warning already added if there was an error.
     return std::nullopt;
   } else if (name == XMLQualifiedNameRef("markerWidth")) {
     element.entityHandle().get_or_emplace<components::MarkerComponent>().markerWidth =
         ParseLengthAttribute(context, value).value_or(components::MarkerComponent().markerWidth);
-    // Warning already added by ParseLengthAttribute on error.
   } else if (name == XMLQualifiedNameRef("markerHeight")) {
     element.entityHandle().get_or_emplace<components::MarkerComponent>().markerHeight =
         ParseLengthAttribute(context, value).value_or(components::MarkerComponent().markerHeight);
@@ -1138,7 +1112,6 @@ std::optional<ParseDiagnostic> ParseAttribute<SVGMarkerElement>(AttributeParseCo
           MarkerOrient::AutoStartReverse();
     } else {
       auto maybeAngleRadians = ParseAngleAttribute(context, value);
-      // An invalid angle, already reported by ParseAngleAttribute, takes the initial orientation.
       element.entityHandle().get_or_emplace<components::MarkerComponent>().orient =
           maybeAngleRadians ? MarkerOrient::AngleRadians(maybeAngleRadians.value())
                             : MarkerOrient();
@@ -1176,15 +1149,12 @@ std::optional<ParseDiagnostic> ParseAttribute<SVGSymbolElement>(AttributeParseCo
                                     .properties;
              ParseSizedWidthHeight(context, properties, name, value) ||
              ParseSizedXYWidthHeight(context, properties, name, value)) {
-    // Warning already added if there was an error.
     return std::nullopt;
   } else if (ParseViewBoxPreserveAspectRatio(context, element, name, value)) {
-    // Warning already added if there was an error.
     return std::nullopt;
   } else if (name == XMLQualifiedNameRef("refX")) {
     element.entityHandle().get_or_emplace<components::SymbolComponent>().refX =
         ParseSymbolRefAttribute(context, value, /*isX=*/true).value_or(Lengthd());
-    // Warning already added by ParseSymbolRefAttribute on error.
   } else if (name == XMLQualifiedNameRef("refY")) {
     element.entityHandle().get_or_emplace<components::SymbolComponent>().refY =
         ParseSymbolRefAttribute(context, value, /*isX=*/false).value_or(Lengthd());
@@ -1201,7 +1171,6 @@ std::optional<ParseDiagnostic> ParseAttribute<SVGViewElement>(AttributeParseCont
                                                               const XMLQualifiedNameRef& name,
                                                               std::string_view value) {
   if (ParseViewBoxPreserveAspectRatio(context, element, name, value)) {
-    // Warning already added if there was an error.
     return std::nullopt;
   }
 
@@ -1382,8 +1351,8 @@ std::optional<ParseDiagnostic> ParseAttribute<SVGTextPathElement>(AttributeParse
       element.entityHandle().get_or_emplace<components::TextPathComponent>().href = RcString(value);
     }
   } else if (name == XMLQualifiedNameRef("path")) {
-    // A `path` that yields no geometry is ignored so that `href` still applies, per SVG 2
-    // textPath: the referenced path is the fallback when `path` is absent or in error.
+    // SPEC: SVG 2, section 11.8.2: `href` is used only if `path` gives no valid segments. With an
+    // error after valid segments, the path up to the error is used.
     ParseResult<Path> maybePath = PathParser::Parse(value);
     std::optional<Path> inlinePath;
     if (maybePath.hasResult() && !maybePath.result().empty()) {

@@ -76,8 +76,8 @@ void InvalidateTextPathLayouts(Registry& registry, bool fullStylesheetRebuild) {
     }
     const Entity path =
         textPath.href.empty() ? Entity(entt::null) : ResolveFragment(registry, textPath.href);
-    // The record moves to the new target as it fires, so a text path whose glyphs the next layout
-    // does not place, and which therefore records nothing new, re-lays out its text only once.
+    // INVARIANT: Store the new target now. The next layout records nothing for a text path whose
+    // glyphs it does not place, and that text would be laid out again on every update.
     if (auto* laidOut = registry.try_get<TextPathLaidOutTargetComponent>(entity);
         laidOut != nullptr && laidOut->target != path) {
       laidOut->target = path;
@@ -180,8 +180,8 @@ const std::unordered_map<Entity, std::vector<Entity>>& CurrentUseCopies(Registry
   auto* state = registry.ctx().find<RenderTreeState>();
   const uint64_t fullRebuilds = state != nullptr ? state->counters.fullRebuilds : 0;
   auto* cached = registry.ctx().find<UseCopyRelation>();
-  // The pending-rebuild checks are load-bearing: a scoped restore of the render-tree state can roll
-  // `fullRebuilds` back to the value this cache was built at.
+  // INVARIANT: Check for pending rebuilds too, because a scoped restore of the render-tree state
+  // can set `fullRebuilds` back to the value of this cache.
   if (cached != nullptr && state != nullptr && !structureChanged && !state->needsFullRebuild &&
       !state->needsFullStyleRecompute && cached->fullRebuilds == fullRebuilds) {
     return cached->copies;
@@ -269,8 +269,8 @@ public:
     pending_.push_back(host);
     if (const auto* shadow = registry_.try_get<ShadowEntityComponent>(host)) {
       if (registry_.valid(shadow->lightEntity)) {
-        // Offscreen shadow roots are detached from their defining resource in the light tree, so
-        // seed the light entity too to reach enclosing patterns, masks, or clip paths.
+        // INVARIANT: An offscreen shadow root is not attached to its resource in the light tree.
+        // Add the light entity too, or enclosing patterns, masks and clip paths are missed.
         pending_.push_back(shadow->lightEntity);
       }
       markShadowHostOwner(host);
@@ -313,7 +313,6 @@ private:
 
   /// Queue the `<use>` copies of \p entity and, for a clip path or mask, the elements that use it.
   void addReferrers(Entity entity) {
-    // Only an element with an `id` can be a `<use>` target.
     if (tracksUseCopies_ && registry_.all_of<IdComponent>(entity)) {
       if (useCopies_ == nullptr) {
         useCopies_ = &CurrentUseCopies(registry_, structureChanged_);
@@ -338,8 +337,8 @@ private:
       return;
     }
     for (const Entity referrer : it->second) {
-      // A host that already holds a change, such as an ancestor of the changed element, is marked
-      // too: redrawing its own content alone would keep the old clip or mask.
+      // INVARIANT: Also mark a host that already has a change, such as an ancestor of the changed
+      // element. Redrawing only its own content keeps the old clip or mask.
       if (markHosts && registry_.all_of<RenderingInstanceComponent>(referrer)) {
         registry_.get_or_emplace<DirtyFlagsComponent>(referrer).mark(kReferencedContentFlags);
       }
@@ -833,9 +832,8 @@ void InvalidateIdRetargetedReferences(Registry& registry,
 }
 
 void InvalidateReferenceDependents(Registry& registry) {
-  // An `id` edit marks no element dirty, only a document-wide restyle, but it can retarget a text
-  // path's `href`. A stylesheet edit marks no element dirty either, only a full rebuild and
-  // document-wide restyle, which can change a referenced path's geometry.
+  // INVARIANT: Continue for a document-wide restyle even if no element is dirty. An `id` edit can
+  // change the target of a text path, and a stylesheet edit can change the geometry of its path.
   const auto* state = registry.ctx().find<RenderTreeState>();
   const bool restyle = state != nullptr && state->needsFullStyleRecompute;
   const bool fullStylesheetRebuild = restyle && state->needsFullRebuild;

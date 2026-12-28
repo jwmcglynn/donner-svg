@@ -436,9 +436,6 @@ void ParseXmlNsAttribute(SVGParserContext& context, const XMLNode& node) {
 
   for (const auto& attributeName : node.attributes()) {
     if (attributeName == "xmlns" || attributeName.namespacePrefix == "xmlns") {
-      // We need to handle the namespacePrefix special for handling for xmlns,
-      // which may be in the format of `xmlns:namespace`, swapping the name with
-      // the namespace.
       std::optional<RcString> value = node.getAttribute(attributeName);
       assert(value.has_value());
 
@@ -450,8 +447,8 @@ void ParseXmlNsAttribute(SVGParserContext& context, const XMLNode& node) {
           context.setNamespacePrefix("");
         }
       } else if (value == "http://www.w3.org/1999/xlink" || attributeName != "xmlns") {
-        // A prefixed declaration of a foreign namespace only binds a prefix: the XML tree keeps
-        // its elements and attributes, so it changes no SVG semantics.
+        // INVARIANT: A prefixed declaration of another namespace gets no warning. It changes no SVG
+        // semantics, because the XML tree keeps its elements and attributes.
       } else {
         SourceRange range = {FileOffset::Offset(0), FileOffset::Offset(0)};
         if (auto maybeRange = context.getAttributeLocation(node, attributeName)) {
@@ -500,7 +497,8 @@ bool ShouldSkipForeignNamespaceAttribute(SVGParserContext& context, SVGElement e
     return true;
   }
   if (!namespaceUri.has_value() && attributeName.namespacePrefix != "xml") {
-    // The `xml` prefix is bound by the XML Namespaces specification without a declaration.
+    // SPEC: Namespaces in XML 1.0, section 3 (Declaring Namespaces): the prefix `xml` is bound
+    // without a declaration.
     WarnRetainedAttribute(context, element, attributeName,
                           "Retaining attribute '" + attributeName.toString() +
                               "' with undeclared namespace prefix '" +
@@ -649,8 +647,8 @@ std::optional<ParseDiagnostic> ParseEditedElementContents(const SVGParser::Optio
 
   std::optional<ParseDiagnostic> error =
       ParseDescriptiveContentsWithinBudget(context, element, node);
-  // A refusal stores no new text, and a refused reservation leaves the old one in place, so
-  // restoring the old text keeps the two consistent.
+  // INVARIANT: Restore the old text after a refusal. A refused reservation leaves the old one in
+  // place, and the two must match.
   if (error.has_value() && previous.has_value()) {
     handle.emplace_or_replace<components::DescriptiveTextComponent>(std::move(*previous));
   }
@@ -802,7 +800,6 @@ public:
       return std::nullopt;
     }
     if (context_.options().parseAsInlineSVG && !maybeUri.has_value()) {
-      // Inline SVGs don't require the namespace to be set, default to SVG.
       child.setAttribute("xmlns", "http://www.w3.org/2000/svg");
       return std::nullopt;
     }
@@ -863,10 +860,8 @@ public:
                                                      std::size_t childDepth) {
     assert(document_.has_value());
 
-    // Foreign-namespace elements are retained as unknown elements rather than detached, so the
-    // shared XML tree stays complete for whole-tree consumers and their SVG-namespace children
-    // still project. The resolved answer feeds both the factory lookup and the non-rendering
-    // marking inside createElement.
+    // INVARIANT: Keep elements of other namespaces in the tree as unknown elements. Readers of the
+    // whole tree need them, and their children in the SVG namespace still project.
     const bool isSvgNamespace = resolveSvgNamespace(child, name, parent);
     const ForeignSubtreeScope foreignScope(this, !isSvgNamespace);
 
@@ -920,13 +915,6 @@ public:
     return walkChildren(maybeSvgElement.result(), child, childDepth);
   }
 
-  /**
-   * Convert \p rootNode's children into SVG elements.
-   *
-   * @param element Parent SVG element, or std::nullopt while looking for the root `<svg>`.
-   * @param rootNode XML node whose children are converted.
-   * @param parentDepth Element depth of \p rootNode, checked against the depth limit.
-   */
   static bool TryAttachPrologXmlStylesheet(bool allowXmlStylesheet, const XMLNode& child) {
     if (!allowXmlStylesheet || child.type() != XMLNode::Type::ProcessingInstruction ||
         child.tagName().name != "xml-stylesheet") {
@@ -960,6 +948,13 @@ public:
     return std::nullopt;
   }
 
+  /**
+   * Convert \p rootNode's children into SVG elements.
+   *
+   * @param element Parent SVG element, or std::nullopt while looking for the root `<svg>`.
+   * @param rootNode XML node whose children are converted.
+   * @param parentDepth Element depth of \p rootNode, checked against the depth limit.
+   */
   std::optional<ParseDiagnostic> walkChildren(std::optional<SVGElement> element,
                                               const XMLNode& rootNode, std::size_t parentDepth) {
     bool foundRootSvg = false;
@@ -1023,7 +1018,8 @@ SVGDocument::Settings PrepareDocumentSettings(const SVGParser::Options& options,
   const std::shared_ptr<components::DocumentResourceFamilyBudget> resourceFamily =
       settings.resourceFamilyBudget;
   SVGParser::Options subOptions = options;
-  // Image resources are independent documents, even when the parent was parsed inline.
+  // INVARIANT: An image is an independent document, so it needs its own namespace declaration even
+  // if the parent was parsed inline.
   subOptions.parseAsInlineSVG = false;
   settings.svgParseCallback = [resourceFamily, subOptions](
                                   const std::vector<uint8_t>& svgContent,
@@ -1041,8 +1037,8 @@ SVGDocument::Settings PrepareDocumentSettings(const SVGParser::Options& options,
     }
     SVGDocumentHandle document = result.result().handle();
 #if DONNER_THREADING_ENABLED
-    // The parent can change its mode after its images load, and then any thread that has access to
-    // the parent uses them.
+    // INVARIANT: Always use the concurrent mode. The parent can change its mode after its images
+    // load, and then any thread with access to the parent uses them.
     document->setThreadingMode(ThreadingMode::ConcurrentDom);
 #endif
     return document;

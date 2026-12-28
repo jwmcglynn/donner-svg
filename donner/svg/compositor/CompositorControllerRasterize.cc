@@ -40,22 +40,20 @@ namespace donner::svg::compositor {
 namespace {
 
 uint64_t SegmentTileId(Entity left, Entity right) {
-  // entt::null for "beyond the document start/end" is a very large
-  // sentinel value; fold to 0 so (null, X) differs from (Y, null) by
-  // which half is the sentinel, and so boundary pairs that match
-  // between old and new layer sets produce the same packed id.
+  // INVARIANT: Fold entt::null to 0. Its all-ones value would set bit 63, which is reserved for the
+  // ids of layer tiles.
   const auto normalize = [](Entity e) -> uint32_t {
     return (e == entt::null) ? 0u : static_cast<uint32_t>(entt::to_integral(e));
   };
   const uint64_t l = normalize(left);
   const uint64_t r = normalize(right);
-  return (l << 32) | r;  // bit 63 stays 0 - doesn't collide with layer ids.
+  return (l << 32) | r;
 }
 
-// Sets a layer payload from an offscreen drawn under `raster`, recording that raster with it.
-// Returns false, keeping the previous payload, when the snapshot failed: a null texture snapshot,
-// which leaves the offscreen's drawn target attached, or an empty bitmap from a failed readback or
-// a refused target.
+/// Sets a layer payload from an offscreen drawn under @p raster, and records that raster with it.
+/// Returns false and keeps the previous payload when the snapshot failed: a null texture snapshot,
+/// which leaves the offscreen's drawn target attached, or an empty bitmap from a failed readback or
+/// a refused target.
 bool SetLayerPayloadFromOffscreen(CompositorLayer& layer, RendererInterface& offscreen,
                                   const Transform2d& surfaceFromEntity,
                                   const CompositorLayer::PayloadRaster& raster) {
@@ -75,9 +73,9 @@ bool SetLayerPayloadFromOffscreen(CompositorLayer& layer, RendererInterface& off
   return true;
 }
 
-// Sets a static-segment payload from a drawn offscreen. Returns false, keeping the previous
-// payload, when the snapshot failed: a null texture snapshot, which leaves the offscreen's drawn
-// target attached, or an empty bitmap from a failed readback or a refused target.
+/// Sets a static-segment payload from a drawn offscreen. Returns false and keeps the previous
+/// payload when the snapshot failed: a null texture snapshot, which leaves the offscreen's drawn
+/// target attached, or an empty bitmap from a failed readback or a refused target.
 bool SetSegmentPayloadFromOffscreen(RendererBitmap& segment,
                                     std::shared_ptr<const RendererTextureSnapshot>& segmentTexture,
                                     RendererInterface& offscreen) {
@@ -99,9 +97,9 @@ bool SetSegmentPayloadFromOffscreen(RendererBitmap& segment,
   return true;
 }
 
-// A payload stays valid when only the surface translation changed: the layer's compose offset
-// carries the shift. A new canvas size or a new scale, rotation or skew leaves it at another
-// raster.
+/// True when a payload drawn under @p raster is still valid. A change of only the surface
+/// translation keeps it valid, because the layer's compose offset carries the shift. A new canvas
+/// size, scale, rotation or skew does not.
 bool SameRasterUpToTranslation(const CompositorLayer::PayloadRaster& raster,
                                const Vector2i& canvasSize, const Transform2d& surfaceFromCanvas) {
   if (raster.canvasSize != canvasSize) {
@@ -115,8 +113,8 @@ bool SameRasterUpToTranslation(const CompositorLayer::PayloadRaster& raster,
   return true;
 }
 
-// Size of the payload a compose step will draw: the public bitmap when present, else the
-// texture, else zero.
+/// Size of the payload that a compose step draws: the public bitmap when present, else the texture,
+/// else zero.
 Vector2i ComposePayloadDimensions(const RendererBitmap* bitmap,
                                   const std::shared_ptr<const RendererTextureSnapshot>& texture) {
   if (bitmap != nullptr && HasPublicTileBitmap(*bitmap)) {
@@ -138,8 +136,8 @@ std::optional<std::uint64_t> CheckedRgbaSurfaceBytes(const Vector2i& dims) {
   return w * h * 4u;
 }
 
-// Returns whether the renderer's per-frame surface budget has enough remaining capacity for both
-// an offscreen tile of `tileDims` and the `canvasSize` main compose target in the same frame.
+/// Returns whether the renderer's per-frame surface budget has enough remaining capacity for both
+/// an offscreen tile of @p tileDims and the @p canvasSize main compose target in the same frame.
 bool HasBudgetHeadroomForTileAndMainTarget(const RendererInterface& renderer,
                                            const Vector2i& tileDims, const Vector2i& canvasSize) {
   const RendererResourceStats stats = renderer.resourceStats();
@@ -158,8 +156,9 @@ bool HasBudgetHeadroomForTileAndMainTarget(const RendererInterface& renderer,
   return *tileBytes <= remaining && *mainTargetBytes <= remaining - *tileBytes;
 }
 
-// Returns whether a dirty offscreen tile should be drawn directly into the main compose target
-// while another slot is already direct-presented, so it cannot starve the main frame target.
+/// Returns whether a dirty offscreen tile should be drawn directly into the main compose target
+/// while another slot is already presented directly, so that it cannot starve the main frame
+/// target.
 bool ShouldDirectDrawTileForMainTarget(const RendererInterface& renderer, const Vector2i& tileDims,
                                        const Vector2i& canvasSize, bool hasExpensiveEffect) {
   const RendererResourceStats stats = renderer.resourceStats();
@@ -301,8 +300,8 @@ bool CanPatchLayerGeometry(const CompositorLayer& layer, const LayerRasterGeomet
          geometry.canvasOffset == layer.canvasOffset() && ownerSize.x > 0 && ownerSize.y > 0;
 }
 
-// Pieces drawn for a masked owner stand in for its tile only while the owner keeps the tile's size
-// and placement; full-canvas and tight tiles both qualify.
+/// True when pieces drawn for a masked owner can stand in for its tile, which needs the owner to
+/// keep the tile's size and placement. Full-canvas and tight tiles both qualify.
 bool OwnerTileGeometryUnchanged(const CompositorLayer& layer, const LayerRasterGeometry& geometry,
                                 const Vector2i& ownerSize) {
   return !geometry.interactionBoundsRejected && ownerSize.x > 0 && ownerSize.y > 0 &&
@@ -310,8 +309,8 @@ bool OwnerTileGeometryUnchanged(const CompositorLayer& layer, const LayerRasterG
          geometry.canvasOffset == layer.canvasOffset();
 }
 
-// True when @p instance renders content instantiated after its host entity, past the end of its
-// own range: a mask, markers, or pattern tiles, including a text span's own pattern tiles.
+/// True when @p instance renders content instantiated after its host entity, past the end of its
+/// own range: a mask, markers, or pattern tiles, including a text span's own pattern tiles.
 bool RendersAfterItself(const components::RenderingInstanceComponent& instance) {
   bool rendersContent = instance.mask.has_value() || instance.markerStart.has_value() ||
                         instance.markerMid.has_value() || instance.markerEnd.has_value();
@@ -319,8 +318,8 @@ bool RendersAfterItself(const components::RenderingInstanceComponent& instance) 
   return rendersContent;
 }
 
-// True when @p entity uses a non-normal mix-blend-mode (or lacks computed style properties), so
-// rasterizing it in an isolated piece against transparency would read the wrong backdrop.
+/// True when @p entity uses a non-normal mix-blend-mode or lacks computed style properties, so that
+/// rasterizing it in an isolated piece against transparency would read the wrong backdrop.
 bool HasNonNormalBlendMode(Registry& registry, Entity entity) {
   const auto* instance = registry.try_get<components::RenderingInstanceComponent>(entity);
   if (instance == nullptr) {
@@ -351,8 +350,8 @@ public:
   /// Adds the next entity in paint order; false when the owner cannot be split around the target.
   bool add(Entity entity) {
     inMask_ = inMask_ || entity == mask_.first;
-    // The mask pass replays only the mask's own range, and the runs would draw content past that
-    // range as part of the owner.
+    // INVARIANT: Reject content past the mask's own range. The mask pass does not replay it, so the
+    // runs would draw it as part of the owner.
     if (inMask_ && drawsContentOutsideMask(entity)) {
       return false;
     }
@@ -409,8 +408,8 @@ private:
   }
 
   bool addTargetEntity(Entity entity) {
-    // Content instantiated after the host lies past the end of the target's range, outside its
-    // piece; keep such targets on the full render.
+    // INVARIANT: Reject a target that renders content after itself. That content is outside the
+    // target's range, so the moved piece would leave it behind.
     const auto* instance = registry_.try_get<components::RenderingInstanceComponent>(entity);
     if (instance != nullptr && RendersAfterItself(*instance)) {
       return false;
@@ -453,8 +452,8 @@ private:
   bool targetComplete_ = false;
 };
 
-// Splits @p owner's paint order into runs before and after the @p target subtree's paint range,
-// or nullopt when the owner cannot be drawn in pieces around it.
+/// Splits @p owner's paint order into runs before and after the @p target subtree's paint range, or
+/// nullopt when the owner cannot be drawn in pieces around it.
 std::optional<OwnerRunSplit> SplitOwnerAroundTarget(Registry& registry,
                                                     const CompositorLayer& owner,
                                                     EntityRun target) {
@@ -482,9 +481,9 @@ std::optional<OwnerRunSplit> SplitOwnerAroundTarget(Registry& registry,
   return splitter.finish();
 }
 
-// True when the target's unclipped extent, with the antialiasing halo the tile bounds carry, fits
-// @p ownerTileBounds. The target piece is clipped to the owner tile, so content outside it when
-// the pieces are drawn could be dragged into view.
+/// True when the target's unclipped extent, with the antialiasing halo that the tile bounds carry,
+/// fits @p ownerTileBounds. The target piece is clipped to the owner tile, so a drag could move
+/// content into view that the piece does not hold.
 bool TargetFitsOwnerTile(RendererInterface& renderer, Registry& registry, EntityRun target,
                          const RenderViewport& viewport, const Transform2d& surfaceFromCanvas,
                          const Box2d& ownerTileBounds) {
@@ -502,7 +501,7 @@ bool TargetFitsOwnerTile(RendererInterface& renderer, Registry& registry, Entity
          targetBounds->bottomRight.y + kEdgePaddingPx <= ownerTileBounds.bottomRight.y;
 }
 
-// True when @p offsetPx is a whole number of pixels, so a shifted draw copies texels exactly.
+/// True when @p offsetPx is a whole number of pixels, so that a shifted draw copies texels exactly.
 bool IsWholePixelOffset(const Vector2d& offsetPx) {
   return std::abs(offsetPx.x - std::round(offsetPx.x)) < 1e-9 &&
          std::abs(offsetPx.y - std::round(offsetPx.y)) < 1e-9;
@@ -526,8 +525,8 @@ SpanTileBounds ComputeSpanTileBounds(RendererInterface& renderer, Registry& regi
   std::optional<Box2d> bounds =
       boundsDriver.computeEntityRangeBounds(registry, first, last, viewport, surfaceFromCanvas);
   if (!bounds.has_value()) {
-    // Clipped bounds are also absent for a span wholly outside the canvas; only the unclipped
-    // bounds tell that apart from a span that cannot be bounded.
+    // INVARIANT: Query the unclipped bounds too. Clipped bounds are absent both for a span outside
+    // the canvas and for a span that cannot be bounded, and only the first one may be skipped.
     bounds = boundsDriver.computeEntityRangeBounds(
         registry, first, last, viewport, surfaceFromCanvas,
         RendererDriver::EntityRangeBoundsOptions{.clipToCanvas = false});
@@ -537,7 +536,8 @@ SpanTileBounds ComputeSpanTileBounds(RendererInterface& renderer, Registry& regi
   if (!bounds.has_value() || canvasArea <= 0.0) {
     return result;
   }
-  // Bounds are mathematical, not pixel aligned: a 1 px halo keeps antialiased edges in the crop.
+  // INVARIANT: Bounds are geometric, not pixel aligned. Without the 1 px halo the crop cuts
+  // antialiased edges off.
   constexpr double kEdgePaddingPx = 1.0;
   result.offCanvas = PaddedBoundsMissCanvas(*bounds, kEdgePaddingPx, viewport.size);
   const Vector2d padding(kEdgePaddingPx, kEdgePaddingPx);
@@ -550,15 +550,14 @@ SpanTileBounds ComputeSpanTileBounds(RendererInterface& renderer, Registry& regi
     return result;
   }
   result.snapped = Box2d(snapTL, snapBR);
-  // Cropping costs a little at compose time; a span covering most of the canvas is not worth it.
   result.useTight = result.snapped->width() * result.snapped->height() <
                     canvasArea * kTightBoundsCoverageThreshold;
   return result;
 }
 
-// The entity's current absolute transform on the surface, which a layer payload is stamped with so
-// a later pure translation can reuse it. An entity without a rendering instance was promoted before
-// the tree was prepared and counts as drawn at the origin.
+/// The entity's current absolute transform on the surface. A layer payload is stamped with it so
+/// that a later pure translation can reuse the payload. An entity without a rendering instance was
+/// promoted before the tree was prepared and counts as drawn at the origin.
 Transform2d SurfaceFromLayerEntity(Registry& registry, Entity entity,
                                    const Transform2d& surfaceFromCanvas) {
   if (!registry.all_of<components::RenderingInstanceComponent>(entity)) {
@@ -615,17 +614,12 @@ CompositorController::TileAttempt CompositorController::noteTileAttempt() {
 
 bool CompositorController::refusedTileCannotFitAlone(const TileAttempt& attempt,
                                                      const RendererInterface& offscreen) const {
-  // A budget that latched a refusal before the tile started refuses every request after it, so
-  // the recorded request is not the tile's own and says nothing about its size: retry it.
   if (attempt.budgetLatched) {
     return false;
   }
   if (!tileAllocatedThisFrame_) {
     return true;
   }
-  // What the tile reserved before the refusal, plus the reservation that was refused, is the least
-  // the tile needs. A frame gives it at most the limit less what the frame reserved before its
-  // first tile (its target, in a frame that drew flat first), whatever other tiles take.
   const RendererResourceStats stats = offscreen.resourceStats();
   const std::uint64_t reservedByTile =
       stats.surfaceBytes > attempt.startBytes ? stats.surfaceBytes - attempt.startBytes : 0;
@@ -649,8 +643,6 @@ bool CompositorController::discardFailedOffscreen(std::unique_ptr<RendererInterf
 bool CompositorController::skipRasterizeUnderBudget(CompositorLayer& layer,
                                                     const ImmediateLayerPlan& previousPlan,
                                                     const Vector2i& canvasSize) {
-  // Direct compose presents a layer the budget rejected twice at this canvas size, so no
-  // further allocation is attempted until the size changes.
   const bool presentedDirectly =
       previousPlan.budgetImmediate && previousPlan.budgetCanvasSize == canvasSize;
   if (!presentedDirectly && hasBudgetDirectSlot(canvasSize)) {
@@ -675,10 +667,9 @@ bool CompositorController::skipRasterizeUnderBudget(CompositorLayer& layer,
     return false;
   }
   if (!presentedDirectly && !(layer.isImmediate() && layer.hasRenderablePayload())) {
-    // A latched rejection would refuse this allocation too. The layer may have reached this
-    // point only because the whole tree was dirty, which no later frame repeats, so mark it
-    // dirty explicitly. A clean immediate layer keeps its payload so the drag fast path can
-    // still reuse it.
+    // INVARIANT: Mark the layer dirty. It can be here only because the whole tree was dirty, which
+    // no later frame repeats, so the layer would never be retried. A clean immediate layer keeps
+    // its payload for the drag fast path.
     layer.markDirty();
   }
   layer.setLastRasterizeMs(0.0);
@@ -692,10 +683,6 @@ void CompositorController::recordLayerAllocationFailure(
   if (!discardFailedOffscreen(std::move(offscreen)) || !failedAlone) {
     return;
   }
-  // The layer was rejected as the frame's first tile, so it cannot fit on its own. Keep the
-  // previous plan's presentation choice and refresh only the geometry and cost estimates; a
-  // second strike at the same canvas size stops retrying and presents the layer directly so
-  // its content stays visible.
   ImmediateLayerPlan plan = previousPlan;
   plan.visible = freshPlan.visible;
   plan.boundsCanvas = freshPlan.boundsCanvas;
@@ -712,8 +699,8 @@ void CompositorController::recordLayerAllocationFailure(
   plan.budgetRejected = true;
   plan.budgetCanvasSize = canvasSize;
   if (plan.budgetImmediate) {
-    // Nothing draws a directly presented layer's retained payload; drop it so it stops
-    // holding the memory the budget ran out of.
+    // INVARIANT: Release the payload. Nothing draws it, and it holds the memory that the budget ran
+    // out of.
     layer.releasePayload();
   }
   layer.setImmediatePlan(plan);
@@ -734,8 +721,6 @@ bool CompositorController::adoptBudgetImmediateSpan(size_t slotIndex,
   if (!struckDirect && !protectMainTarget) {
     return false;
   }
-  // Immediate presentation keeps the span's content visible without starving the main compose
-  // target or repeating a rejected allocation until the canvas size changes.
   StaticSpanPlan plan = struckDirect ? previousPlan : freshPlan;
   plan.slotIndex = slotIndex;
   plan.firstEntity = freshPlan.firstEntity;
@@ -760,9 +745,8 @@ void CompositorController::recordSegmentAllocationFailure(
     size_t slotIndex, const StaticSpanPlan& previousPlan, const StaticSpanPlan& freshPlan,
     const Vector2i& canvasSize, std::unique_ptr<RendererInterface> offscreen, bool failedAlone) {
   const bool budgetRejected = discardFailedOffscreen(std::move(offscreen));
-  // The slot keeps this frame's span range whatever the cause, so the tile set reads as
-  // incomplete until the slot holds a payload. The previous plan's mode and cost telemetry
-  // survive a failure so a span that was already immediate stays so.
+  // INVARIANT: Record this frame's span range on every failure. A slot without a range counts as
+  // empty, so the tile set would read as complete without this span.
   StaticSpanPlan plan = previousPlan;
   plan.slotIndex = slotIndex;
   plan.firstEntity = freshPlan.firstEntity;
@@ -775,16 +759,14 @@ void CompositorController::recordSegmentAllocationFailure(
   plan.estimatedUsesAreaCostlyPaint = freshPlan.estimatedUsesAreaCostlyPaint;
   plan.hasExpensiveEffect = freshPlan.hasExpensiveEffect;
   if (budgetRejected && failedAlone) {
-    // A rejection as the frame's first tile is one strike; a second at the same canvas size
-    // switches the span to immediate presentation. A span rejected after other tiles of the
-    // frame took the budget is retried next frame without a strike.
     plan.budgetImmediate =
         previousPlan.budgetRejected && previousPlan.budgetCanvasSize == canvasSize;
     plan.budgetRejected = true;
     plan.budgetCanvasSize = canvasSize;
     if (plan.budgetImmediate) {
       plan.mode = StaticSpanMode::Immediate;
-      // Nothing draws an immediately presented span's retained payload; release it.
+      // INVARIANT: Release the payload. Nothing draws it, and it holds the memory that the budget
+      // ran out of.
       staticSegments_[slotIndex] = RendererBitmap{};
       staticSegmentTextures_[slotIndex].reset();
     }
@@ -844,8 +826,8 @@ void CompositorController::rasterizeLayer(CompositorLayer& layer, const RenderVi
       ComputeLayerRasterGeometry(renderer(), registry, layer.firstEntity(), layer.lastEntity(),
                                  viewport, surfaceFromCanvas, interactionLayer);
   if (geometry.interactionBoundsRejected) {
-    // An oversized full-object tile must never be silently replaced with a viewport-clipped one:
-    // the old complete presentation remains available while the interaction uses owning tiles.
+    // INVARIANT: Never replace an oversized full-object tile with a viewport-clipped one, which
+    // would show a cut object during the drag. The old complete presentation stays available.
     ++lastRenderFrameStats_.textureAllocationFailureCount;
     ++lastRenderFrameStats_.textureAllocationFailureTotal;
     surfaceBudgetExhaustedThisFrame_ = true;
@@ -853,8 +835,6 @@ void CompositorController::rasterizeLayer(CompositorLayer& layer, const RenderVi
     return;
   }
   if (geometry.offCanvas) {
-    // A placeholder stands in for the tile of a layer with nothing on this canvas, which would
-    // otherwise rasterize into a transparent canvas-sized texture.
     layer.setBitmap(
         TransparentPlaceholderBitmap(),
         SurfaceFromLayerEntity(registry, layer.entity(), surfaceFromCanvas),
@@ -899,9 +879,6 @@ void CompositorController::rasterizeLayer(CompositorLayer& layer, const RenderVi
 
   const TileAttempt attempt = noteTileAttempt();
   auto offscreen = acquireOffscreen();
-  // The offscreen-support probe in `renderFrameImpl` / `warmFirstFrameCaches`
-  // latches off before any rasterize runs when creation fails, so a null here
-  // is unreachable in practice. Keep the assert to catch pool corruption.
   UTILS_RELEASE_ASSERT(offscreen != nullptr);
 
   double deferredOpacity = 1.0;
@@ -917,8 +894,6 @@ void CompositorController::rasterizeLayer(CompositorLayer& layer, const RenderVi
     deferredOpacity = driver.deferredRootOpacity();
   }
 
-  // Stamp the payload so the fast path in `renderFrame` can tell a pure translation, which reuses
-  // it, from a shape-changing transform, which re-rasterizes.
   const Transform2d surfaceFromEntity =
       SurfaceFromLayerEntity(registry, layer.entity(), surfaceFromCanvas);
   const CompositorLayer::PayloadRaster payloadRaster{
@@ -935,16 +910,12 @@ void CompositorController::rasterizeLayer(CompositorLayer& layer, const RenderVi
     return;
   }
   tileAllocatedThisFrame_ = true;
-  // The snapshot detached the offscreen's target; the instance is clean and
-  // reusable. Cancellation paths above return without recycling, so a
-  // half-drawn frame's state is destroyed rather than pooled.
+  // INVARIANT: Recycle the offscreen only after the snapshot detached its target. The cancelled
+  // paths above return without it, so a half-drawn offscreen never reaches the pool.
   recycleOffscreen(std::move(offscreen));
-  // `setBitmap`/`setTextureSnapshot` bump a per-object generation that resets
-  // to 1 for every freshly-built layer. After a document replace reuses entity
-  // ids, that "1" collides with the generation the editor's GL texture cache
-  // already holds for the previous document's layer at the same id, so the new
-  // pixels never upload. Stamp a process-monotonic generation (shared with
-  // static segments) so each rasterization is globally unique.
+  // INVARIANT: Stamp the controller's generation. The payload setters count from 1 for each new
+  // layer, so after a document replace the count can match a cached tile of the old document at the
+  // same entity id, and the new pixels would never upload.
   layer.setGeneration(nextTileGeneration_++);
   layer.setOpacity(deferredOpacity);
   layer.setCanvasOffset(geometry.canvasOffset);
@@ -954,16 +925,11 @@ void CompositorController::rasterizeLayer(CompositorLayer& layer, const RenderVi
   const double elapsedMs = static_cast<double>(elapsedUs) / 1000.0;
   layer.setLastRasterizeMs(elapsedMs);
   immediatePlan.measuredRasterizeMs = elapsedMs;
-  // Deterministic geometry estimate drives the decision; measured time is telemetry only.
+  // INVARIANT: Decide from the geometry estimate, never from the measured time, or the presentation
+  // depends on the machine's load.
   ConfigureImmediatePresentation(immediatePlan, wasDynamicImmediate,
                                  interactionLayer || layer.entity() == splitStaticLayersEntity_);
   layer.setImmediatePlan(immediatePlan);
-  // Don't reset `canvasFromBitmap_` here - a caller may have set it
-  // explicitly (tests, editor drag hand-off paths) and expect that
-  // additional offset to apply on top of the freshly-rasterized bitmap.
-  // The fast path in `renderFrame` is what updates `canvasFromBitmap_`
-  // for DOM-driven deltas; rasterization itself just refreshes the
-  // bitmap's content and the stamped `bitmapEntityFromWorldTransform`.
   yieldBetweenTiles();
 }
 
@@ -982,8 +948,6 @@ bool CompositorController::rasterizeLayerDamage(CompositorLayer& layer,
     return false;
   }
 
-  // Crop to the union of the moved child's old and new geometry, with an AA/stroke halo. The
-  // region is in the owner's bitmap pixel space; the artboard/static tiles never grow for it.
   const std::optional<DamagePatchRect> rect =
       ComputeDamagePatchRect(damageBoundsCanvas, layer.canvasOffset(), ownerSize);
   if (!rect.has_value()) {
@@ -1087,7 +1051,6 @@ bool CompositorController::buildMaskedChildDragPieces(CompositorLayer& owner, En
     return false;
   }
 
-  // Each piece is drawn without the owner's mask into a tile of the owner's size and placement.
   std::optional<std::shared_ptr<const RendererTextureSnapshot>> below = drawMaskedChildDragPiece(
       registry, split->below, geometry.viewport, geometry.surfaceFromCanvas);
   if (!below.has_value()) {
@@ -1172,7 +1135,6 @@ bool CompositorController::drawShiftedMaskedChildDragPieces(RendererInterface& r
   if (pieces.below != nullptr) {
     composed &= renderer.drawTextureSnapshot(*pieces.below, ownerRect, 1.0, true);
   }
-  // A whole-pixel shift copies texels exactly; a fractional shift filters them.
   composed &= renderer.drawTextureSnapshot(*pieces.targetPiece, targetRect, 1.0,
                                            IsWholePixelOffset(targetOffsetPx));
   if (pieces.above != nullptr) {
@@ -1191,7 +1153,8 @@ bool CompositorController::composeMaskedOwnerFromPieces(CompositorLayer& owner,
   }
   MaskedChildDragPieces& pieces = *maskedChildDragPieces_;
   Registry& registry = document().registry();
-  // The moved child must still fit the owner's tile; a grown source bound needs the full raster.
+  // INVARIANT: Compute the geometry again. A moved child that changes the owner's tile needs the
+  // full raster.
   const LayerRasterGeometry geometry = ComputeLayerRasterGeometry(
       renderer(), registry, owner.firstEntity(), owner.lastEntity(), viewport, surfaceFromCanvas);
   if (BitmapDimensionsForViewport(geometry.viewport) != pieces.ownerSize ||
@@ -1336,10 +1299,8 @@ void CompositorController::rasterizeDirtyStaticSegments(const RenderViewport& vi
   UTILS_RELEASE_ASSERT(staticSegments_.size() == layerCount + 1);
   UTILS_RELEASE_ASSERT(staticSegmentDirty_.size() == layerCount + 1);
 
-  // Keep `staticSegmentOffsets_` parallel to `staticSegments_`. The
-  // various cache-wipe sites (`resetAllLayers`, rootDirty path,
-  // first-frame `layers_.empty()`) clear it; we grow it back here so
-  // the per-segment writes below are always in bounds.
+  // INVARIANT: Size every per-segment vector to the slots. The cache resets clear them, and the
+  // writes below would go out of bounds.
   if (staticSegmentOffsets_.size() != layerCount + 1) {
     staticSegmentOffsets_.resize(layerCount + 1, Vector2d::Zero());
   }
@@ -1361,8 +1322,6 @@ void CompositorController::rasterizeDirtyStaticSegments(const RenderViewport& vi
 
   Registry& registry = document().registry();
 
-  // Snapshot paint order once per frame. Each segment is a slice of this list,
-  // rendered by entity range without mutating registry visibility.
   std::vector<Entity> paintOrder;
   {
     ZoneScopedN("Compositor::paintOrderSnapshot");
@@ -1376,12 +1335,6 @@ void CompositorController::rasterizeDirtyStaticSegments(const RenderViewport& vi
     }
   }
 
-  // Find each promoted layer's [first, last] indices in paint order.
-  // Linear scan is fine - layerCount ≤ kMaxCompositorLayers (32) and
-  // paintOrder is typically ~100 elements. Layers may have their root
-  // entity at `firstEntity` and a subtree extending to `lastEntity`
-  // elsewhere in the paint order - `computeEntityRange` stashed the
-  // subtree's tail on the layer at `reconcileLayers` time.
   std::vector<LayerPaintRange> layerRanges(layerCount);
   for (size_t i = 0; i < layerCount; ++i) {
     layerRanges[i] = FindLayerPaintRange(registry, paintOrder, layers_[i].firstEntity(),
@@ -1395,32 +1348,19 @@ void CompositorController::rasterizeDirtyStaticSegments(const RenderViewport& vi
     if (!staticSegmentDirty_[i]) {
       continue;
     }
-    // Bail between segment rasterizes. Leaves `staticSegmentDirty_`
-    // intact for the slots we haven't reached yet so the next
-    // `renderFrame` resumes the work.
+    // INVARIANT: Keep the dirty flags of the slots not reached, so that the next frame resumes
+    // them.
     if (isCancelled()) {
       return;
     }
     ZoneScopedN("Compositor::rasterizeSegment");
     const auto segmentRasterizeStart = std::chrono::steady_clock::now();
 
-    // Snapshot the slot's prior content + offset so we can detect a
-    // no-op re-rasterize below. `Immediate`-mode segments are marked
-    // dirty every frame (they're cheap enough to redraw rather than
-    // cache), but redrawing byte-identical pixels must NOT advance the
-    // generation - the generation is the editor's GL-texture-cache
-    // invalidation key, and bumping it on unchanged content forces a
-    // pointless re-upload and breaks the
-    // SelectionToActiveDragDoesNotAdvanceUnchangedTileGenerations
-    // contract (a hint-kind re-promote re-rasterizes a stable static
-    // segment whose pixels never moved).
     RendererBitmap previousSegmentBitmap = staticSegments_[i];
     const std::shared_ptr<const RendererTextureSnapshot> previousSegmentTexture =
         staticSegmentTextures_[i];
     const Vector2d previousSegmentOffset = staticSegmentOffsets_[i];
 
-    // Segment `i` spans paint order strictly between the preceding and
-    // following present layers (exclusive on both ends).
     const auto [startIdx, endIdx] = segmentRanges[i];
     const bool segmentIsEmpty =
         paintOrder.empty() || startIdx > endIdx || startIdx >= paintOrder.size();
@@ -1442,9 +1382,6 @@ void CompositorController::rasterizeDirtyStaticSegments(const RenderViewport& vi
       ZoneScopedN("Compositor::segment::emptyBitmap");
       holdEmptySegment(i);
     } else {
-      // Try the tight-bound path before allocating pixels: a cropped offscreen draws shifted by the
-      // crop origin. `ComputeSpanTileBounds` falls back to the full canvas for a span it cannot
-      // bound; turning tight bounds off is the bisection knob for tight-bound regressions.
       SpanTileBounds tileBounds;
       if (config_.tightBoundedSegments) {
         ZoneScopedN("Compositor::segment::computeBounds");
@@ -1483,8 +1420,8 @@ void CompositorController::rasterizeDirtyStaticSegments(const RenderViewport& vi
         holdEmptySegment(i);
       } else {
         if (surfaceBudgetExhaustedThisFrame_) {
-          // The latched budget rejects every further allocation this frame; the remaining dirty
-          // slots complete in the next frame.
+          // INVARIANT: Stop on a latched budget, which refuses every further allocation of this
+          // frame. The remaining slots stay dirty for the next frame.
           return;
         }
         std::unique_ptr<RendererInterface> offscreen;
@@ -1493,7 +1430,6 @@ void CompositorController::rasterizeDirtyStaticSegments(const RenderViewport& vi
           offscreen = acquireOffscreen();
         }
         UTILS_RELEASE_ASSERT(offscreen != nullptr);
-        // A tight slot draws into a crop of the canvas shifted by the crop origin.
         RenderViewport slotViewport = viewport;
         Transform2d slotSurfaceFromCanvas = surfaceFromCanvas;
         Vector2d slotOffset = Vector2d::Zero();
@@ -1523,9 +1459,8 @@ void CompositorController::rasterizeDirtyStaticSegments(const RenderViewport& vi
       elapsedMs = *staticSpanRasterizeElapsedMsForTesting_;
     }
     spanPlan.measuredRasterizeMs = elapsedMs;
-    // Drive the immediate-vs-cached choice from a deterministic geometry estimate
-    // (not the measured `elapsedMs`) so it no longer flaps with machine load. The
-    // real time stays recorded above for telemetry / recalibration.
+    // INVARIANT: Decide from the geometry estimate, never from the measured time, or the
+    // presentation depends on the machine's load.
     const double estimatedRasterizeMs =
         EstimateStaticSpanRasterizeMs(spanPlan.estimatedDrawOps, spanPlan.estimatedPathVerbs,
                                       spanPlan.estimatedUsesAreaCostlyPaint,
@@ -1567,21 +1502,14 @@ void CompositorController::rasterizeDirtyStaticSegments(const RenderViewport& vi
       }
     }
     staticSpanPlans_[i] = spanPlan;
-    // Immediate spans were introduced to avoid retaining and re-uploading cheap CPU bitmaps.
-    // A texture snapshot has neither cost: it is already resident on the presentation device and
-    // remains valid until content is explicitly invalidated. Re-rendering it every frame would
-    // create a different snapshot identity even when the pixels are unchanged, forcing a needless
-    // generation bump and GPU cache replacement. Keep texture-backed spans until a document,
-    // transform, viewport, or topology change marks the slot dirty again.
+    // INVARIANT: Do not redraw a texture-backed immediate span every frame. A new snapshot has a
+    // new identity even with the same pixels, which would advance the generation and replace the
+    // cached GPU texture.
     staticSegmentDirty_[i] = spanPlan.mode == StaticSpanMode::Immediate &&
                              !renderer().supportsTextureSnapshotCompositing();
-    // Bump the generation only when this re-rasterize actually produced
-    // different content (or moved the segment on the canvas). An
-    // `Immediate` segment redraws every frame; if its entities and the
-    // surfaceFromCanvas transform are unchanged it produces byte-
-    // identical pixels at the same offset, and the editor's GL texture
-    // cache must keep reusing its existing upload. Only a genuine pixel/
-    // offset change is a cache-invalidation event.
+    // INVARIANT: Advance the generation only when the pixels or the offset changed. The editor
+    // uploads a tile again on a new generation, and an immediate bitmap segment is redrawn every
+    // frame. See SelectionToActiveDragDoesNotAdvanceUnchangedTileGenerations.
     if (i < staticSegmentGeneration_.size()) {
       const bool offsetUnchanged =
           (staticSegmentOffsets_[i] - previousSegmentOffset).lengthSquared() == 0.0;
@@ -1596,8 +1524,8 @@ void CompositorController::rasterizeDirtyStaticSegments(const RenderViewport& vi
       staticSegmentLastRasterizeMs_[i] = elapsedMs;
     }
     if (!segmentIsEmpty) {
-      // After the segment's timing stamp so the yield never inflates the
-      // measured rasterize time that dynamic-immediate promotion consumes.
+      // INVARIANT: Yield only after the timing stamp, or the reported rasterize time includes the
+      // yield.
       yieldBetweenTiles();
     }
   }
@@ -1614,9 +1542,6 @@ bool CompositorController::resyncSegmentsToLayerSet(const Vector2i& currentCanva
                                                     const Transform2d& surfaceFromCanvas) {
   const size_t newCount = layers_.size() + 1;
 
-  // Canvas resized - bitmap caches are sized to the old canvas and can't
-  // be reused at a different resolution (would be scaled or leave
-  // transparent gaps). Full invalidation.
   const bool canvasChanged = staticSegmentsCanvas_ != currentCanvasSize;
   const bool surfaceChanged =
       hasStaticSegmentsSurfaceFromCanvas_ &&
@@ -1635,9 +1560,6 @@ bool CompositorController::resyncSegmentsToLayerSet(const Vector2i& currentCanva
                        [](bool dirty) { return dirty; });
   }
 
-  // Compute the NEW boundary identity for each slot. Slot i sits between
-  // layers_[i-1] and layers_[i]; the edge cases at i==0 and i==N use
-  // entt::null as the "beyond the document" sentinel.
   std::vector<std::pair<Entity, Entity>> newBoundaries(newCount);
   for (size_t i = 0; i < newCount; ++i) {
     const Entity left = (i == 0) ? entt::null : layers_[i - 1].entity();
@@ -1657,8 +1579,6 @@ bool CompositorController::resyncSegmentsToLayerSet(const Vector2i& currentCanva
   std::vector<StaticSpanPlan> newPlans(newCount);
 
   if (!canvasChanged && !surfaceChanged && !staticSegments_.empty()) {
-    // Build a lookup from old boundary identity → (old slot index).
-    // Small N (kMaxCompositorLayers = 32), so a linear scan beats a hash.
     for (size_t i = 0; i < newCount; ++i) {
       const auto& [left, right] = newBoundaries[i];
       for (size_t j = 0; j < staticSegmentBoundaries_.size(); ++j) {
@@ -1674,15 +1594,12 @@ bool CompositorController::resyncSegmentsToLayerSet(const Vector2i& currentCanva
           const bool wasDirty = j < staticSegmentDirty_.size() ? staticSegmentDirty_[j] : false;
           newDirty[i] = wasDirty || (newSegments[i].empty() && newTextures[i] == nullptr);
           if (j < staticSegmentGeneration_.size()) {
-            // Preserve the old slot's generation so the editor's GL
-            // texture cache reuses the existing binding - no upload.
+            // INVARIANT: Keep the old generation, or the editor uploads an unchanged texture again.
             newGeneration[i] = staticSegmentGeneration_[j];
           }
           if (j < staticSegmentOffsets_.size()) {
-            // Preserve the tight-bound offset alongside the bitmap -
-            // the two together describe where the segment lives on
-            // the canvas. A preserved bitmap with its offset dropped
-            // would blit at (0,0) and wreck the compose.
+            // INVARIANT: Move the offset together with its bitmap, or the crop draws at the canvas
+            // origin.
             newOffsets[i] = staticSegmentOffsets_[j];
           }
           if (j < staticSegmentLastRasterizeMs_.size()) {
@@ -1698,10 +1615,6 @@ bool CompositorController::resyncSegmentsToLayerSet(const Vector2i& currentCanva
     }
   }
 
-  // Slots with no preserved generation are net-new (the drag target
-  // split an existing segment, or this is the first rasterization
-  // ever). Mint them a fresh generation; the editor's GL texture
-  // cache will see a new tileId→generation pair and upload.
   for (size_t i = 0; i < newCount; ++i) {
     if (newGeneration[i] == 0) {
       newGeneration[i] = nextTileGeneration_++;
@@ -1722,10 +1635,6 @@ bool CompositorController::resyncSegmentsToLayerSet(const Vector2i& currentCanva
   hasStaticSegmentsSurfaceFromCanvas_ = true;
   staticSegmentsLayerCount_ = layers_.size();
 
-  // bg/fg cache is ONLY reusable if every constituent bitmap survived.
-  // Any preserved-segment map-miss means at least one rasterize is
-  // pending, so bg/fg needs recompositing regardless. Caller drops the
-  // cache when we return true.
   return canvasChanged || surfaceChanged ||
          std::any_of(staticSegmentDirty_.begin(), staticSegmentDirty_.end(),
                      [](bool dirty) { return dirty; });
@@ -1733,22 +1642,8 @@ bool CompositorController::resyncSegmentsToLayerSet(const Vector2i& currentCanva
 
 std::vector<CompositorTile> CompositorController::snapshotTilesForUpload(
     CompositorTileBitmapPayload payload) const {
-  // Interleaved tile list: segment[0], layer[0], segment[1], layer[1],
-  // ..., layer[N-1], segment[N]. Matches the paint-order composition
-  // in `composeLayers` so the editor can blit tiles by iterating the
-  // vector in order.
-  //
-  // Segment tile ids encode the boundary pair (left-layer entity, right
-  // -layer entity) so they're STABLE ACROSS INDEX SHIFTS - when a drag
-  // target splits segment K into two, the segments at positions K-1
-  // and K+1 in the new set (which are preserved content from old K-1
-  // and K+1) keep the same tileId. The editor's GL texture cache keyed
-  // on `tileId` recognizes the preservation and skips re-upload even
-  // though the index position of the texture in the new interleaved
-  // list shifted by one.
-  //
-  // Layer tile ids are `(1ull << 63) | entityId` - bit 63 is the
-  // segment-vs-layer discriminator.
+  // INVARIANT: A segment's tile id comes from its two neighbor layers, not from its index. An index
+  // id changes when a drag splits a segment, and the editor would upload every later tile again.
   std::vector<CompositorTile> tiles;
   tiles.reserve(layers_.size() + staticSegments_.size());
   uint32_t paintIdx = 0;
@@ -1777,8 +1672,6 @@ std::vector<CompositorTile> CompositorController::snapshotTilesForUpload(
     return false;
   };
   for (size_t i = 0; i < layers_.size(); ++i) {
-    // Segment slot before layer[i]. Tile id = (left-neighbor entity,
-    // right-neighbor entity).
     const auto& boundary = (i < staticSegmentBoundaries_.size())
                                ? staticSegmentBoundaries_[i]
                                : std::pair<Entity, Entity>{entt::null, entt::null};
@@ -1808,7 +1701,6 @@ std::vector<CompositorTile> CompositorController::snapshotTilesForUpload(
           .immediate = immediate,
       });
     }
-    // Layer tile.
     const auto& layer = layers_[i];
     const RendererBitmap* layerBitmap = PublicLayerBitmap(layer);
     const std::shared_ptr<const RendererTextureSnapshot> layerTexture = layer.textureSnapshot();
@@ -1834,7 +1726,6 @@ std::vector<CompositorTile> CompositorController::snapshotTilesForUpload(
         .opacity = layer.opacity(),
     });
   }
-  // Trailing segment after the last layer.
   const size_t tailIdx = layers_.size();
   const auto& tailBoundary = (tailIdx < staticSegmentBoundaries_.size())
                                  ? staticSegmentBoundaries_[tailIdx]
@@ -1880,7 +1771,8 @@ bool CompositorController::hasCompletePaintOrderTilePayloads() const {
         staticSpanPlans_[index].lastEntity == entt::null) {
       continue;
     }
-    // A placeholder bitmap marks a span with nothing on this raster.
+    // INVARIANT: Count a placeholder bitmap as a payload. It marks a span with nothing on this
+    // raster, and the tile set would otherwise never be complete.
     const bool hasBitmap = index < staticSegments_.size() && !staticSegments_[index].empty();
     const bool hasTexture =
         index < staticSegmentTextures_.size() && staticSegmentTextures_[index] != nullptr;
@@ -1952,8 +1844,8 @@ bool CompositorController::spansHavePayloadOrDrawDirectly(const Vector2i& canvas
 
 void CompositorController::noteFlatFrameDrawn() {
   const RendererResourceStats stats = renderer().resourceStats();
-  // A refused frame target on the first draw in the frame scope leaves zero reserved surfaces;
-  // a downstream nested-surface refusal still leaves the allocated main frame target valid.
+  // INVARIANT: Check the surface count too, not only the refusal. A refused nested surface leaves
+  // the allocated frame target valid.
   const bool targetRefused =
       stats.surfaceBudgetSupported && stats.surfaceBudgetRejected && stats.surfaceCount == 0;
   flatFrameDrawnThisFrame_ = !targetRefused;
@@ -1978,20 +1870,17 @@ bool CompositorController::composedFrameStandsInForTiles() const {
 }
 
 bool CompositorController::beginMainCompose(const RenderViewport& viewport) {
-  // Tile-only callers do not consume the main frame. Keep the cold-frame guard and force
-  // composition when pixel verification reads the main renderer as its actual image.
   if (canSkipMainCompose(viewport)) {
     return false;
   }
   ++lastRenderFrameStats_.mainComposeCount;
-  // The compose replaces any flat frame drawn earlier this frame.
   flatFrameDrawnThisFrame_ = false;
   renderer().beginFrame(viewport);
   if (!frameTargetRefused()) {
     return true;
   }
-  // The budget refused the frame target, so there is no frame to draw into: drawing the tiles or
-  // the direct slots would write into a missing surface. Nothing is composed this frame.
+  // INVARIANT: Do not draw after a refused frame target. The draws would write into a missing
+  // surface.
   renderer().endFrame();
   mainFrameComposedThisFrame_ = false;
   mainRendererHasCachedFrame_ = false;
@@ -2004,14 +1893,12 @@ bool CompositorController::frameTargetRefused() const {
 }
 
 bool CompositorController::canSkipMainCompose(const RenderViewport& viewport) const {
-  // An owning-tiles drag repaints its target inside an ancestor's tile, so no promoted layer
-  // marks a split. Its tiles still present a frame that continues the drag once every paint-order
-  // slot has a payload. A target left in place by a selection of other entities is not held.
   const bool owningTilesPresentFrame = owningTilesDragHeldThisFrame_ &&
                                        owningTilesDragTarget_ != entt::null &&
                                        hasCompleteTileSetForPresentation();
   const bool tilesPresentFrame = hasSplitStaticLayers() || owningTilesPresentFrame;
-  // A slot presented directly after budget strikes has no tile: only the composed frame shows it.
+  // INVARIANT: Compose when a slot is presented directly. It has no tile, so only the composed
+  // frame shows it.
   return skipMainComposeDuringSplit_ && tilesPresentFrame && mainRendererHasCachedFrame_ &&
          !config_.verifyPixelIdentity &&
          !hasBudgetDirectSlot(BitmapDimensionsForViewport(viewport));
@@ -2033,8 +1920,8 @@ bool CompositorController::composePayload(
   params.targetRect = Box2d(Vector2d::Zero(), Vector2d(static_cast<double>(payloadDims.x),
                                                        static_cast<double>(payloadDims.y)));
   params.opacity = opacity;
-  // Tile blits are not element draws. Reset per-element paint so they cannot inherit styling
-  // from the previous element on a backend that consumes paint state for bitmap payloads.
+  // INVARIANT: Reset the paint. A backend that applies paint state to bitmap payloads would
+  // otherwise style the tile like the previous element.
   renderer().setPaint(PaintParams{});
   renderer().setTransform(canvasFromPayload);
   if (texture != nullptr) {
@@ -2048,16 +1935,13 @@ bool CompositorController::composePayload(
   }
   if (bitmap != nullptr && HasPublicTileBitmap(*bitmap)) {
     if (textureMode) {
-      // A CPU bitmap in texture mode comes from an offscreen that cannot produce textures, so
-      // re-rasterizing would only yield another bitmap; the payload is skipped and counted
-      // every frame rather than uploaded every frame, and the tile stays absent.
+      // INVARIANT: Do not ask for another raster of the tile. An offscreen without textures yields
+      // a bitmap again, so the tile would rasterize every frame.
       recordComposePayloadRefusal();
       return true;
     }
-    // drawBitmap consumes the premultiplied raster directly. Routing this
-    // through the unpremultiplied ImageResource contract cost two full
-    // pixel-buffer conversions plus three allocations per layer/segment per
-    // composed frame - the dominant compose cost on drag-heavy replays.
+    // INVARIANT: Keep the direct premultiplied draw. An ImageResource would convert the whole pixel
+    // buffer twice for each payload and frame.
     renderer().drawBitmap(*bitmap, params);
   }
   return true;
@@ -2066,7 +1950,8 @@ bool CompositorController::composePayload(
 void CompositorController::releaseLayerPayloadsOfAnotherRaster(
     const Vector2i& canvasSize, const Transform2d& surfaceFromCanvas) {
   for (CompositorLayer& layer : layers_) {
-    // A layer with no recorded raster holds no payload: every payload setter records one.
+    // INVARIANT: Every payload setter records a raster. A setter that does not would keep a stale
+    // payload here.
     const std::optional<CompositorLayer::PayloadRaster>& raster = layer.payloadRaster();
     if (!raster.has_value() || SameRasterUpToTranslation(*raster, canvasSize, surfaceFromCanvas)) {
       continue;
@@ -2078,9 +1963,6 @@ void CompositorController::releaseLayerPayloadsOfAnotherRaster(
 
 void CompositorController::markRefusedTilesDirty(const std::vector<Entity>& refusedLayers,
                                                  const std::vector<size_t>& refusedSegments) {
-  // A declined texture draw means the tile's backing is no longer presentable; re-rasterize it
-  // once rather than falling back to a CPU upload. The strike counts in `composeLayers` bound
-  // the retry.
   for (const Entity entity : refusedLayers) {
     if (CompositorLayer* layer = findLayer(entity)) {
       layer->markDirty();
@@ -2151,16 +2033,9 @@ void CompositorController::composeLayers(const RenderViewport& viewport,
   std::vector<Entity> refusedLayers;
   std::vector<size_t> refusedSegments;
   const auto drawLayer = [&](CompositorLayer& layer) {
-    // A clean immediate drag layer may deliberately retain its raster while a pure translation
-    // moves `canvasFromBitmap`. Direct-drawing that layer can reproduce its old pixels in the
-    // flattened frame, so translate the retained payload below. Scale and rotation keep the
-    // established direct-render path, which avoids resampling differences from transforming an
-    // already-rasterized payload. That resampling guarantee is preserved for isolated-effect
-    // layers too: they compose from their cached bitmap when the bitmap sits at its rendered
-    // transform, but a rotate or scale drag re-renders them rather than resampling the payload
-    // through a non-translation affine.
-    // isTranslation() is true for identity, so one predicate covers both
-    // at-rest cases.
+    // INVARIANT: Blit the retained payload under a pure translation, because a direct draw can show
+    // the layer at its old place. Draw isolated effects directly under a scale or rotation, because
+    // resampling their payload changes the pixels.
     const bool nonTranslationTransform = !layer.canvasFromBitmap().isTranslation();
     const bool resampleSensitiveEffect =
         (layer.fallbackReasons() & (FallbackReason::Filter | FallbackReason::ClipPath |
@@ -2185,9 +2060,8 @@ void CompositorController::composeLayers(const RenderViewport& viewport,
     if (!layer.hasRenderablePayload()) {
       return;
     }
-    // Compose = Translate(canvasOffset) * canvasFromBitmap. `canvasOffset`
-    // places intrinsic-sized layer rasters back on the canvas; `canvasFromBitmap`
-    // carries post-rasterize DOM drift. Snap pure translations to integer pixels.
+    // INVARIANT: The canvas offset applies first, then the drift since the last raster. Snap pure
+    // translations to whole pixels, or the blit resamples the payload.
     const Vector2d offset = layer.canvasOffset();
     Transform2d canvasFromBitmap = layer.canvasFromBitmap();
     if (canvasFromBitmap.isTranslation()) {
@@ -2202,8 +2076,8 @@ void CompositorController::composeLayers(const RenderViewport& viewport,
                     layer.opacity())) {
       layer.clearComposeDeclines();
     } else if (layer.recordComposeDecline() < 2) {
-      // One re-rasterize recovers a texture the renderer can draw after a device change; a
-      // second decline of the fresh payload will not converge, so stop paying for it.
+      // INVARIANT: Stop after two declines in a row. One new raster recovers from a device change,
+      // but a payload that is declined again would rasterize every frame.
       refusedLayers.push_back(layer.entity());
     }
   };
@@ -2229,9 +2103,6 @@ void CompositorController::composeLayers(const RenderViewport& viewport,
     }
   };
 
-  // Compose static segments and promoted layers in
-  // interleaved paint order. Active drag frames may skip this main-renderer
-  // compose via the `skipMainCompose` gate above.
   if (!staticSegments_.empty()) {
     for (size_t i = 0; i < layers_.size(); ++i) {
       drawSegment(i);
@@ -2242,9 +2113,8 @@ void CompositorController::composeLayers(const RenderViewport& viewport,
   markRefusedTilesDirty(refusedLayers, refusedSegments);
 
   renderer().endFrame();
-  // `beginMainCompose` already returned early when the frame target itself was refused. A
-  // downstream nested-surface budget refusal while direct-drawing into the already-allocated
-  // target still leaves the composed main frame valid for presentation.
+  // INVARIANT: Do not check the budget here. A nested surface that was refused after the frame
+  // target was allocated leaves the composed frame valid.
   mainFrameComposedThisFrame_ = true;
   lastRenderFrameStats_.mainComposeMs =
       std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - composeStart)

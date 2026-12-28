@@ -110,7 +110,7 @@ bool CopyStylesheet(EntityHandle source, EntityHandle target, bool copyText) {
   const RcString type = stylesheet->type;
   const RcString media = stylesheet->media;
   const bool disabled = stylesheet->disabled;
-  // Set type before setContents so non-CSS <style> uses the non-CSS budget path.
+  // INVARIANT: Set the type before the text, or text that is not CSS is parsed and counted as CSS.
   components::GetOrCreateStylesheet(target).type = type;
   const RcString textToCopy = copyText ? stylesheet->text : RcString();
   style->setContents(textToCopy);
@@ -176,7 +176,7 @@ void CloneDirectTextChild(xml::XMLDocument& document, EntityHandle clone, Entity
 }  // namespace
 
 bool CopyElementState(EntityHandle source, EntityHandle target, bool copyText) {
-  // A running animation can keep its value in place of the authored one.
+  // INVARIANT: Without this, the copy gets the current value of a running animation.
   components::RestoreAnimationPresentationForMutation(*source.registry(), source.entity());
 
   [&]<typename... Components>(entt::type_list<Components...>) {

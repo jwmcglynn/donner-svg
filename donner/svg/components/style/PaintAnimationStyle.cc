@@ -73,7 +73,8 @@ std::optional<std::string> SerializeBase(const std::optional<T>& value, bool inh
     return std::string{};
   }
   if constexpr (std::is_same_v<T, PaintServer>) {
-    // Preserve the inherited URL's owner; serializing it would make it a local reference.
+    // INVARIANT: An inherited URL belongs to the document it comes from. As text, it would refer to
+    // this document.
     if (inherited && !value->template is<PaintServer::Solid>()) {
       return "inherit";
     }

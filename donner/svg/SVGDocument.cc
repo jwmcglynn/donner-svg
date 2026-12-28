@@ -189,7 +189,6 @@ std::optional<components::StyleComponent> TryBuildStyleCandidate(const SVGElemen
                                                                  std::string_view attrName,
                                                                  std::string_view newValue) {
   if (attrName == "transform") {
-    // `transform` is stored in TransformComponent, not StyleComponent; never mutate live state.
     return std::nullopt;
   }
   components::StyleComponent candidate;
@@ -199,7 +198,8 @@ std::optional<components::StyleComponent> TryBuildStyleCandidate(const SVGElemen
   if (attrName == "style") {
     return candidate.setStyle(newValue) ? std::optional(std::move(candidate)) : std::nullopt;
   }
-  // Pass an empty EntityHandle so presentation-attribute preflight cannot mutate live components.
+  // INVARIANT: Pass an empty handle. This is only a preflight, and a parse with a handle can change
+  // live components.
   auto res = candidate.trySetPresentationAttribute(EntityHandle(), attrName, newValue);
   return (!res.hasError() && res.result()) ? std::optional(std::move(candidate)) : std::nullopt;
 }
@@ -290,8 +290,8 @@ std::optional<ParseDiagnostic> ReserveProjectedAttributesForAttributeSet(
     (void)budget.reserve(handle.entity(), *bytes, Budget::Category::Attribute);
     return std::nullopt;
   }
-  // If replacing a style/presentation attribute shrinks StylePayload enough to fit the larger
-  // authored attribute, release the freed StylePayload bytes before reserving Attribute.
+  // INVARIANT: Reserve a smaller style payload first. It frees the bytes that a larger attribute
+  // needs.
   const std::optional<std::size_t> nextStyleBytes =
       ProspectiveStylePayloadBytes(element, name, value);
   const std::size_t prevStyleBytes =
@@ -440,7 +440,8 @@ std::optional<ParseDiagnostic> ApplyTextValueChanged(EntityHandle handle, std::s
   if (mutation.node.type() == xml::XMLNode::Type::Element) {
     return ProjectTextValue(handle, source, mutation);
   }
-  // The value covers one text node, and the element can have others.
+  // INVARIANT: Project the whole element, because the value covers one text node and the element
+  // can have others.
   if (auto diagnostic = ProjectTextContents(handle, *mutation.node.parentElement())) {
     return diagnostic;
   }
@@ -690,7 +691,6 @@ void UpdateNamespaceMembership(const xml::XMLNode& node) {
 ProjectedElement EnsureProjectedElementComponents(EntityHandle handle, const xml::XMLNode& node) {
   const ProjectedElement projected = BuildProjectedElement(handle, node);
   if (projected.type == ElementType::Style) {
-    // The parser creates the stylesheet when it parses the contents; style projection updates it.
     [[maybe_unused]] auto& stylesheet = components::GetOrCreateStylesheet(handle);
   }
   return projected;
@@ -827,9 +827,9 @@ void MarkSubtreeReplaced(EntityHandle handle) {
 void MarkChildRemoved(EntityHandle parentHandle) {
   components::RenderTreeState& renderState = GetRenderTreeState(parentHandle);
   renderState.needsFullRebuild = true;
-  // Removing a child changes structural selector matches (:nth-child, :empty, :first-child and
-  // the sibling combinators) for the elements that remain. Per-entity dirty flags do not track
-  // those non-local dependencies, so the whole tree has to be restyled.
+  // INVARIANT: Restyle the whole tree. Removing a child can change which selectors match the
+  // remaining elements, such as `:nth-child`, `:empty` and sibling combinators, and dirty flags of
+  // single elements do not cover that.
   renderState.requestFullStyleRecompute();
 
   parentHandle.get_or_emplace<components::DirtyFlagsComponent>().mark(
@@ -1135,9 +1135,8 @@ ParseResult<ProjectedStyleContents> ReadStyleProjection(const xml::XMLNode& node
 
   if (!foundTextChild) {
     combined = node.value().value_or(RcString(""));
-    // SVG style projection stores its text on the element after the original XML Data children
-    // have been consumed. A source edit therefore reparses the element value directly. Retain
-    // that value's source span so style focus and reference ropes can still find its rules.
+    // INVARIANT: Keep the source span of the element's own value when it has no text children, or
+    // style focus and references cannot find its rules.
     AddProjectedSourceSegment(sourceMap, node.getValueLocation(), 0, combined.size());
   }
   sourceMap.setCssLength(combined.size());
@@ -1223,7 +1222,8 @@ bool TryNarrowStylesheetEdit(Registry& registry, const components::StylesheetCom
   if (previous.dependencySummary.usesHas() || projected.dependencySummary.usesHas()) {
     return false;
   }
-  // Retained deferred declarations can embed offsets into the original stylesheet.
+  // INVARIANT: Retained declarations can hold offsets into the old stylesheet text, so a change of
+  // its length needs a full restyle if such a rule comes after the edit.
   const auto oldRules = previous.stylesheet.rules();
   if (previous.text.size() != projected.text.size() &&
       std::ranges::any_of(oldRules.subspan(edit.oldBegin + edit.oldCount), RuleRetainsSource)) {
@@ -1372,14 +1372,14 @@ std::optional<ParseDiagnostic> ProjectStyleContents(EntityHandle handle, const x
   components::StylesheetComponent projected = stylesheet->withoutContents();
   const auto changed =
       ParseProjectedStylesheet(projected, *stylesheet, std::move(contents.result()), deltas);
-  // An edit elsewhere, such as a namespace declaration on an ancestor, can bring the same text
-  // here.
+  // INVARIANT: A disabled stylesheet stays disabled if its text is the same, because an edit
+  // elsewhere, such as a namespace declaration on an ancestor, can project it again.
   projected.disabled = stylesheet->disabled && projected.text == stylesheet->text;
   if (auto diagnostic = ReserveStylesheet(handle, node, sourceBytes, projected)) {
     return diagnostic;
   }
-  // An edit enables a disabled stylesheet, which brings back every rule and not only the edited
-  // ones.
+  // INVARIANT: An edit that enables a disabled stylesheet brings back every rule, so restyling only
+  // the edited rules is not enough.
   if (narrowed && changed && stylesheet->isActive() == projected.isActive()) {
     *narrowed = TryNarrowStylesheetEdit(*handle.registry(), *stylesheet, projected, *changed);
   }
@@ -1425,8 +1425,9 @@ struct RetainedNodes {
   DetachedNodeCollectionDeferral deferral;
 };
 
+/// Free the nodes that edits removed from the document. This never waits: if another thread uses
+/// the document now, a later edit frees them.
 void FreeRemovedNodes(DocumentState& state) {
-  // This never waits. If another thread uses the document now, a later edit frees the nodes.
   if (const std::optional<DocumentWriteAccess> access = state.tryWrite()) {
     components::NodeLifetimeCollector::Collect(state.registry());
   }
@@ -1451,8 +1452,8 @@ SVGDocument::SVGDocument(SVGDocumentHandle documentState, Settings settings,
                          EntityHandle ontoEntityHandle)
     : documentState_(std::move(documentState)) {
   Registry& registry = documentState_->registry();
-  // A document built on an XML tree takes its source store holder from the XML context now, while
-  // this thread is the only one that can reach the registry; see DocumentState::sourceStoreHolder.
+  // INVARIANT: Take the source store holder now, while no other thread can reach the registry. See
+  // DocumentState::sourceStoreHolder.
   if (const auto* xmlContext = registry.ctx().find<xml::components::XMLDocumentContext>()) {
     documentState_->setSourceStoreHolder(xmlContext->sourceStoreHolder);
   }
@@ -1472,10 +1473,6 @@ SVGDocument::SVGDocument(SVGDocumentHandle documentState, Settings settings,
     registry.ctx().emplace<components::ParsedPayloadResourceBudget>(
         components::ParsedPayloadResourceBudget::Limits{}, resourceFamily);
   }
-  // TreeMutationContext is now always installed (XMLDocument's ctor installs the basic-XML
-  // defaults when the registry is created via the XML path); on a fresh SVG-only registry we
-  // install it here, then override the individual callbacks with the SVG-specific implementations
-  // that layer invalidation and lifetime tracking on top of the tree mutations.
   if (!registry.ctx().contains<donner::components::TreeMutationContext>()) {
     registry.ctx().emplace<donner::components::TreeMutationContext>();
   }
@@ -1488,7 +1485,8 @@ SVGDocument::SVGDocument(SVGDocumentHandle documentState, Settings settings,
   treeMutations.setValue = components::TreeMutation::SetValue;
   InstallRemovedNodeCallbacks(treeMutations, documentState_);
   treeMutations.isRetainedWhenDetached = components::NodeLifetimeCollector::IsRetained;
-  // The registry owns this callback, so it must not keep the document alive.
+  // INVARIANT: The registry owns this callback, so a strong reference here would keep the document
+  // alive forever.
   treeMutations.directChange = [weakState = std::weak_ptr<DocumentState>(documentState_)](
                                    const std::function<void()>& change,
                                    const xml::XMLMutation& mutation) {
@@ -1626,13 +1624,8 @@ void SVGDocument::setCanvasSize(int width, int height) {
   Registry& registry = access.registry();
   auto& documentContext = registry.ctx().get<components::SVGDocumentContext>();
   if (documentContext.canvasSize == Vector2i(width, height)) {
-    // No-op when the stored explicit canvas size is unchanged: do not
-    // invalidate the render tree (that invalidation cascades into a full
-    // restyle + render-tree rebuild + full recompose on the next rendered
-    // frame) and do not commit a mutation revision. Callers (e.g. per-frame
-    // viewport sync) cannot cheaply detect this themselves: the canvasSize()
-    // getter returns the *derived* canvas-scaled document size, which does
-    // not round-trip with the value stored here.
+    // INVARIANT: An unchanged size must not invalidate the render tree. Callers can set the size on
+    // every frame, and they cannot compare it with canvasSize(), which returns the fitted size.
     PrepareRootSizingForCanvas(registry);
     mutation.cancel();
     return;
@@ -1676,8 +1669,6 @@ void SVGDocument::setTime(double seconds) {
   DocumentWriteAccess& access = mutation.access();
   Registry& registry = access.registry();
   if (registry.ctx().get<components::SVGDocumentContext>().documentTime == seconds) {
-    // No-op when the time is unchanged: avoid a spurious render-tree invalidation and mutation
-    // revision bump.
     mutation.cancel();
     return;
   }
@@ -1781,7 +1772,8 @@ bool RecordAnimationBoundary(components::AnimationStateComponent* state, bool be
                     begin ? state->eventBeginTimes : state->eventEndTimes, time)) {
     return false;
   }
-  // An end that ended no interval came before this begin, and must not end the new interval.
+  // INVARIANT: Erase an end that ended no interval. It came before this begin, and must not end the
+  // new interval.
   if (begin && std::ranges::find(state->intervals, time, &components::AnimationInterval::end) ==
                    state->intervals.end()) {
     std::erase(state->eventEndTimes, time);
@@ -1969,8 +1961,6 @@ void SVGDocument::setUserLanguages(std::vector<RcString> languages) {
     mutation.cancel();
     return;
   }
-  // Changing the language list changes which conditional-processing branches render, so the render
-  // tree (and any downstream text layout) must be rebuilt.
   components::RenderingContext(registry).invalidateRenderTree();
   documentContext.userLanguages = std::move(languages);
 }
@@ -1990,8 +1980,6 @@ void SVGDocument::setSupportedExtensions(std::vector<RcString> extensions) {
     mutation.cancel();
     return;
   }
-  // Changing the declared extensions changes which conditional-processing branches render, the
-  // same render-tree rebuild a language change needs.
   components::RenderingContext(registry).invalidateRenderTree();
   documentContext.supportedExtensions = std::move(extensions);
 }
@@ -2022,8 +2010,8 @@ void SVGDocument::setMediaSettings(const css::MediaSettings& settings) {
     mutation.cancel();
     return;
   }
-  // The images and external documents drawn by this one can depend on the settings even if its own
-  // stylesheets do not.
+  // INVARIANT: Invalidate even if no stylesheet of this document uses the settings, because the
+  // images and external documents that it draws can depend on them.
   components::RenderingContext renderingContext(registry);
   renderingContext.setMedia(usedSettings, documentContext.mediaViewport);
   renderingContext.invalidateRenderTree();
@@ -2070,7 +2058,8 @@ bool PendingRootLayoutNeedsPreparation(const Registry& registry, bool includePen
 
 bool RootSvgNeedsStyleComputation(const Registry& registry, bool includePendingFullRestyle = true) {
   if (PendingRootLayoutNeedsPreparation(registry, includePendingFullRestyle)) {
-    // A fixed canvas still fits the document's intrinsic aspect ratio.
+    // INVARIANT: A fixed canvas size needs the root style too, because the document is fitted into
+    // it with its intrinsic aspect ratio.
     return true;
   }
   const auto& ctx = registry.ctx().get<components::SVGDocumentContext>();
@@ -2188,8 +2177,9 @@ bool UpdateChildFontSnapshot(SVGDocument& nested, components::ChildFontPaintDepe
   auto rendered = traversal.cache.collect(childHandle, child.target,
                                           components::FontResourceGraph::Purpose::RenderedFrame);
   const uint64_t revision = nested.fontResourceRevision();
-  // A child registry may serve several different referenced subtrees. Its global revision
-  // alone does not make every host's pixels stale; compare the faces that this target used.
+  // INVARIANT: Compare the faces that this target used, not only the revision of the child
+  // document. Several targets can share that document, and a new revision does not change all of
+  // them.
   const bool changed = child.fontDependencies != collection.dependencies ||
                        child.needsRender != collection.needsRender ||
                        child.resourceLimit != collection.resourceLimit ||
@@ -2229,8 +2219,8 @@ bool RefreshChildFontResource(components::ChildFontPaintDependencies& child,
 
 std::vector<Entity> RefreshChildFontResources(Registry& registry, FontRefreshTraversal& traversal) {
   std::vector<Entity> changedOwners;
-  // Child documents persist in the source cache; a fresh facade must not hide their pending
-  // layouts. Resolve each shared child once, then update every parent rendering host that uses it.
+  // INVARIANT: Child documents stay in the source cache. Refresh them here, or the hosts that draw
+  // them miss their pending layouts.
   for (auto view = registry.view<components::FontPaintDependenciesComponent>();
        const Entity host : view) {
     auto& paint = view.get<components::FontPaintDependenciesComponent>(host);
@@ -2313,8 +2303,8 @@ bool HasPendingChildFonts(const Registry& registry) {
 }  // namespace
 
 bool SVGDocument::refreshFontResources() {
-  // The caller owns the idle adoption boundary. This does not publish staged global bytes and
-  // must not run concurrently with main-document or preview rendering.
+  // INVARIANT: No rendering of this document or of a preview may run at the same time, because this
+  // changes fonts and dirty flags that rendering reads.
   const auto access = writeAccess();
   auto& stats = access.registry().ctx().emplace<components::FontResourceGraphCache::Stats>();
   stats = {};
@@ -2474,8 +2464,8 @@ const xml::XMLSourceStore* CurrentSourceStore(const DocumentState& state) {
 
 }  // namespace
 
-// The three source accessors below read the store through DocumentState rather than the registry
-// context, so a thread may read the source while another holds the document's write access.
+// INVARIANT: The three source accessors below read the store through DocumentState and not through
+// the registry context, so that a thread can read the source while another has write access.
 bool SVGDocument::hasSourceStore() const {
   return CurrentSourceStore(*documentState_) != nullptr;
 }
@@ -2532,20 +2522,13 @@ xml::ApplySourceEditResult SVGDocument::applySourceEdit(const xml::XMLEditIntent
     return result;
   }
 
-  // §concurrent-dom: applySourceEdit drives a tree-shaped mutation (insertions, removes, attribute
-  // changes) through `xmlDocument().applySourceEdit` and `applyXMLMutation`; acquire write access
-  // up front so all of that runs under one guard under ThreadingMode::ConcurrentDom.
+  // INVARIANT: Take write access before the edit, or another thread can see a partly edited tree.
   DocumentMutationBatch mutation(*documentState_);
 
   xml::ApplySourceEditResult result;
   {
-    // Defer detached-node collection across the reparse. ReplaceChildrenFromParsedNode removes
-    // every child and then reuses the matching ones by re-appending, but each removeChild routes
-    // through TreeMutation::RemoveChild, which collects detached nodes synchronously. Without the
-    // deferral a child queued for reuse is destroyed mid-reparse and the reparse's still-live
-    // XMLNode handle trips an entt "set does not contain entity" assert. Reused children are
-    // re-attached by the subsequent appendChild; genuinely-removed children are swept by the
-    // Collect below once the deferral ends.
+    // INVARIANT: Keep the deferral until the mutations are projected, because they can refer to
+    // removed nodes. An earlier collection destroys nodes that applyXMLMutations still reads.
     DetachedNodeCollectionDeferral collectionDeferral =
         documentState_->deferDetachedNodeCollection();
     components::ScopedSuppressProjectedContentRefresh suppressRefresh(documentState_->registry());
@@ -2667,8 +2650,8 @@ bool SVGDocument::prepareInsertionOutsideSource(const SVGElement& parent, const 
   if (IsInSource(element.handle_) && removeElement(element).diagnostic) {
     return false;
   }
-  // Without the deferral, each handle to a child of a detached element would also search all of
-  // that element.
+  // INVARIANT: Without the deferral, each released handle to a child of a detached element can
+  // search that whole element.
   DetachedNodeCollectionDeferral collectionDeferral = documentState_->deferDetachedNodeCollection();
   xml::XMLDocument document = xmlDocument();
   (void)EnsureXMLSubtreeForSVGElement(document, element);
@@ -2733,10 +2716,8 @@ xml::ApplySourceEditResult SVGDocument::removeElementAttribute(
 xml::ApplySourceEditResult SVGDocument::insertElement(const SVGElement& parent,
                                                       const SVGElement& element,
                                                       std::optional<SVGElement> referenceElement) {
-  // §concurrent-dom: this is a mutation entry point. Acquire write access up front so the implicit
-  // `EntityHandle` conversions of `parent.handle_`, `element.handle_`, and
-  // `referenceElement->handle_` below don't fire the scoped-access assert under
-  // ThreadingMode::ConcurrentDom.
+  // INVARIANT: Take write access before converting any element handle, or the scoped-access check
+  // aborts under ThreadingMode::ConcurrentDom.
   [[maybe_unused]] DocumentWriteAccess access = writeAccess();
   xml::ApplySourceEditResult result;
   if (!hasSourceStore()) {
@@ -2768,8 +2749,8 @@ xml::ApplySourceEditResult SVGDocument::insertElement(const SVGElement& parent,
   xml::XMLDocument document = xmlDocument();
   const std::optional<SVGElement> oldParent = element.parentElement();
   {
-    // The insertion reads the element's children after it detaches them. Without the deferral,
-    // each handle to a child of a detached element would also search all of that element.
+    // INVARIANT: The insertion reads the element's children after it detaches them. Without the
+    // deferral, each released handle to a child can search that whole element.
     DetachedNodeCollectionDeferral collectionDeferral =
         documentState_->deferDetachedNodeCollection();
     const xml::XMLNode insertedNode = EnsureXMLSubtreeForSVGElement(document, element);
@@ -2789,11 +2770,10 @@ xml::ApplySourceEditResult SVGDocument::insertElement(const SVGElement& parent,
 xml::ApplySourceEditResult SVGDocument::insertNodeIntoSource(
     const xml::XMLNode& parent, const xml::XMLNode& node,
     const std::optional<xml::XMLNode>& reference) {
-  // The source has no position for a reference that is not in it, so insert before the next
-  // element that is, and then correct the order in the tree.
+  // INVARIANT: A reference that is not in the source has no position there. Insert before the next
+  // node that is, and correct the order in the tree afterwards.
   const std::optional<xml::XMLNode> sourceReference = FirstInSource(reference);
 
-  // An element that is only in the tree is written to the source as a new element.
   const EntityHandle parentHandle = parent.entityHandle();
   const EntityHandle handle = node.entityHandle();
   const auto& tree = handle.get<donner::components::TreeComponent>();
@@ -2801,6 +2781,8 @@ xml::ApplySourceEditResult SVGDocument::insertNodeIntoSource(
   const Entity treeOnlyParent =
       IsInSource(parentHandle) && !IsInSource(handle) ? tree.parent() : Entity(entt::null);
 
+  // INVARIANT: Detach an element that is only in the tree, or the insertion refuses it as a
+  // partially source-backed node.
   if (treeOnlyParent != entt::null) {
     components::TreeMutation::Remove(handle);
   }
@@ -2811,7 +2793,8 @@ xml::ApplySourceEditResult SVGDocument::insertNodeIntoSource(
     result = document.insertNode(parent, node, sourceReference);
     applyXMLMutations(result);
   }
-  // An applied insertion can still have a diagnostic, such as for an invalid attribute.
+  // INVARIANT: An applied insertion can still have a diagnostic, such as for an invalid attribute,
+  // so a diagnostic alone does not undo it.
   const bool inserted = result.applied || !result.diagnostic;
   if (!inserted && treeOnlyParent != entt::null) {
     components::TreeMutation::UndoRemove(EntityHandle(*handle.registry(), treeOnlyParent), handle,
@@ -2823,12 +2806,11 @@ xml::ApplySourceEditResult SVGDocument::insertNodeIntoSource(
 }
 
 xml::ApplySourceEditResult SVGDocument::removeElement(const SVGElement& element) {
-  // §concurrent-dom: this is a mutation entry point. Acquire write access up front so the implicit
-  // `EntityHandle` conversions of `element.handle_` and `parent.entityHandle()` below don't fire
-  // the scoped-access assert under ThreadingMode::ConcurrentDom.
+  // INVARIANT: Take write access before converting any element handle, or the scoped-access check
+  // aborts under ThreadingMode::ConcurrentDom.
   [[maybe_unused]] DocumentWriteAccess access = writeAccess();
-  // The document always has its root <svg>: layout, rendering and hit testing read the root's
-  // components unconditionally, so removing it would leave every later frame on a dead entity.
+  // INVARIANT: Never remove the root <svg>, because layout, rendering and hit testing read it
+  // unconditionally.
   if (element == svgElement()) {
     xml::ApplySourceEditResult result;
     result.scope = xml::ReparseScope::ElementSubtree;
@@ -3041,9 +3023,8 @@ xml::ApplySourceEditResult SVGDocument::revertElementInsertions(
 
 xml::ApplySourceEditResult SVGDocument::setElementTextContent(const SVGElement& element,
                                                               std::string_view text) {
-  // §concurrent-dom: this is a mutation entry point. Acquire write access up front so the implicit
-  // `EntityHandle` conversions of `element.handle_` below don't fire the scoped-access assert
-  // under ThreadingMode::ConcurrentDom.
+  // INVARIANT: Take write access before converting any element handle, or the scoped-access check
+  // aborts under ThreadingMode::ConcurrentDom.
   DocumentMutationBatch mutation(*documentState_);
   xml::ApplySourceEditResult result;
   result.scope = xml::ReparseScope::TextNode;
@@ -3208,7 +3189,8 @@ void SVGDocument::applyXMLMutations(xml::ApplySourceEditResult& result, bool sou
   std::unordered_set<Entity> projectedRoots;
   std::unordered_set<Entity> reprojectedStylesheets;
   for (const xml::XMLMutation& mutation : result.mutations) {
-    // Subtree projection already consumes the final child/value state in this XML edit batch.
+    // INVARIANT: Skip value changes below a projected subtree. Its projection already used the
+    // final children and values of this edit.
     if (HasProjectedAncestor(documentState_->registry(), mutation.node.entityHandle().entity(),
                              projectedRoots) &&
         mutation.kind == xml::XMLMutation::Kind::NodeValueChanged) {
@@ -3251,9 +3233,8 @@ std::optional<ParseDiagnostic> SVGDocument::applyXMLMutation(
     const xml::XMLMutation& mutation, std::span<const xml::XMLSourceDelta> deltas,
     bool markSettledTransformPaint) {
   if (mutation.kind == xml::XMLMutation::Kind::SourceDiagnosticChanged) {
-    // Never an edit failure: the wrapped XML result already carries this edit's own failure,
-    // while this mutation also fires when an unrelated older span shifts under a successful
-    // edit or finally clears. Propagating it would mark clean edits failed.
+    // INVARIANT: Never report this as an edit failure, because an older, unrelated error can move
+    // or clear during a successful edit. The XML result already has the failure of this edit.
     return std::nullopt;
   }
 
@@ -3398,8 +3379,6 @@ std::optional<ParseDiagnostic> SVGDocument::projectXMLAttributes(const xml::XMLN
                                                                  bool builtTypedElement) {
   const EntityHandle handle = node.entityHandle();
   SVGElement element(handle);
-  // A newly built element needs what only the parser applies, such as an image's `href` or a
-  // title's text; the generic pass below reports attribute diagnostics.
   const auto& parseBuiltElement =
       handle.registry()->ctx().get<components::SVGDocumentContext>().parseBuiltElement;
   std::optional<ParseDiagnostic> firstDiagnostic;
@@ -3427,7 +3406,8 @@ std::optional<ParseDiagnostic> SVGDocument::projectXMLAttributes(const xml::XMLN
 
 void SVGDocument::applyDirectXMLChange(const std::function<void()>& change,
                                        const xml::XMLMutation& mutation) {
-  // Hold the access until the elements are built, so that no reader sees them without a type.
+  // INVARIANT: Hold the access until the elements are built, or a reader can see elements without a
+  // type.
   [[maybe_unused]] DocumentWriteAccess access = documentState_->write();
   change();
   if (mutation.kind == xml::XMLMutation::Kind::NodeInserted) {
@@ -3467,7 +3447,8 @@ void SVGDocument::buildXMLElement(const xml::XMLNode& node) {
         (void)ApplyLoadedCommonAttribute(element, name, *value, nullptr);
       }
     }
-    // The parser also sets what depends on the element type. It stops at an error, so it is last.
+    // INVARIANT: Run the parser last, because it stops at the first error. It also sets what
+    // depends on the element type.
     const auto& parseBuiltElement =
         handle.registry()->ctx().get<components::SVGDocumentContext>().parseBuiltElement;
     if (projected.builtTypedElement && parseBuiltElement) {
@@ -3516,9 +3497,9 @@ std::optional<ParseDiagnostic> SVGDocument::projectXMLSubtreeContents(const xml:
           projectXMLAttributes(node, projected.builtTypedElement)) {
     return diagnostic;
   }
-  // A subtree reparse syncs a kept element's children and value from source, so a kept descriptive
-  // element parses its text again. Elsewhere, such as under an ancestor reprojected for an `xmlns`
-  // edit, an existing element keeps the text its parse gave it.
+  // INVARIANT: Parse the text of a kept descriptive element again only after a reparse, which takes
+  // its contents from the source. Other projections, such as for an `xmlns` edit on an ancestor,
+  // keep the text.
   if (!projected.builtTypedElement && contentsReparsed) {
     if (std::optional<ParseDiagnostic> diagnostic = reparseDescriptiveText(node)) {
       return diagnostic;

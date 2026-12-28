@@ -944,7 +944,7 @@ std::optional<std::string> SerializeMaskShorthand(const PropertyRegistry& proper
   return out;
 }
 
-// Keep registry expansion out of the caller to bound browser function-body complexity.
+/// Not inlined, because browsers limit the size of one WebAssembly function.
 [[gnu::noinline]] std::optional<std::string> StyleValue(const PropertyRegistry& properties,
                                                         std::string_view attribute,
                                                         const AnimationValueContext& context,
@@ -1044,7 +1044,7 @@ void ConfigureValueKinds(Registry& registry, Entity target, std::string_view att
   context.numberPair = HasTrait(traits, AttributeTrait::NumberPair);
   context.integerValue = HasTrait(traits, AttributeTrait::Integer);
   if (traits.name == "order") {
-    // An order above the limit stays unrounded, so it fails closed as an authored one does.
+    // INVARIANT: A value above the limit stays unrounded, so that it is refused, as in a file.
     context.maximumInteger = MaximumFilterOrder();
   }
 }
@@ -1068,8 +1068,8 @@ AnimationValueContext AnimationContextFor(Registry& registry, Entity target,
   ConfigureValueKinds(registry, target, attribute, traits, result);
   ConfigureNumericContext(registry, target, attribute, traits, result);
   const EntityHandle handle(registry, target);
-  // Percentages on a pattern, gradient, marker or mask resolve against the viewport around its
-  // definition (not its own `viewBox` or any enclosing `<symbol>` definition).
+  // INVARIANT: Percentages on these resolve against the viewport around the definition, not against
+  // their own `viewBox` or a `<symbol>` around them.
   const bool usesDefinitionViewport =
       registry.any_of<PatternComponent, GradientComponent, MarkerComponent, MaskComponent>(target);
   result.viewBox = usesDefinitionViewport ? LayoutSystem().getViewBoxAround(handle)
@@ -1140,7 +1140,7 @@ Lengthd ResolvePreservedBaseLength(const Lengthd& base, std::string_view attribu
   }
   const double evaluated =
       base.mathExpr->evaluate(context.viewBox, context.fontMetrics, context.extent);
-  // Treat 0.0 as clamped too: mathExpr may already have minClamp_ = 0.0 from property parsing.
+  // INVARIANT: Zero counts as clamped, because the parser can already have clamped the expression.
   if (nonNegative && !(evaluated > 0.0)) {
     return Lengthd(0.0, Lengthd::Unit::Px);
   }

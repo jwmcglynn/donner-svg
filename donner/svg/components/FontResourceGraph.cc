@@ -147,7 +147,8 @@ bool HasCurrentRenderExclusion(const Registry& registry, Entity entity) {
   return scope->excluded.contains(entity);
 }
 
-// Memoize ancestry across every seed, so deeply nested trees are not walked once per instance.
+/// Answers whether an entity is the target or its descendant. Memoizes ancestry across every seed,
+/// so a deeply nested tree is not walked once per instance.
 class TargetMembership {
 public:
   TargetMembership(const Registry& registry, Entity target)
@@ -234,8 +235,8 @@ bool HasRenderCoverage(const Registry& registry, Entity target) {
   return membership.contains(target) && !membership.resourceLimit();
 }
 
-// A full render assigns each instance a unique slot. Partial renders can leave gaps. Use
-// only the count of live instances for scratch, even when the greatest draw order is large.
+/// Returns the indices of \p instances in ascending draw order. A partial render can leave gaps in
+/// the draw order, so the scratch storage follows the instance count, not the greatest draw order.
 std::vector<std::size_t> DrawOrderSources(const auto& instances) {
   const std::size_t count = instances.size();
   std::vector<std::size_t> sources(count, count);
@@ -257,8 +258,9 @@ std::vector<std::size_t> DrawOrderSources(const auto& instances) {
   return sources;
 }
 
+/// Permutes \p instances in place by \p sources, moving each permutation cycle once because the
+/// records are large.
 void ApplyDrawOrder(auto& instances, std::span<std::size_t> sources) {
-  // Move each nontrivial permutation cycle once instead of sorting large instance records.
   for (std::size_t first = 0; first < sources.size(); ++first) {
     auto source = sources[first];
     if (source == first) {
@@ -418,8 +420,8 @@ void FontResourceGraph::appendPaintDependencies(Instance& instance,
   AppendDependencies(instance.renderedDependencies, paint.fontDependencies, current);
   instance.renderedResourceLimit |= paint.resourceLimit;
   for (const auto& child : paint.children) {
-    // Child snapshots are already resolved against their own registry. Never rebind them
-    // through the parent manager, even when both documents request the same family/face.
+    // INVARIANT: Pass no current faces. A child snapshot is resolved against its own registry, and
+    // the parent's face state would replace it when both documents request the same family.
     AppendDependencies(instance.dependencies, child.fontDependencies, {});
     instance.resourceLimit |= child.resourceLimit;
     instance.needsRender |= child.needsRender || child.document.expired();
@@ -531,10 +533,11 @@ void FontResourceGraph::addRange(std::size_t consumer, Entity first, Entity last
   }
 }
 
+/// Finds the text root at or above \p target. A tspan has no rendering instance of its own, so the
+/// text root that contains it owns the layout.
 std::optional<std::size_t> FontResourceGraph::containingTextRootIndex(const Registry& registry,
                                                                       Entity target,
                                                                       Collection& result) const {
-  // A tspan has no independent rendering instance; its containing text root owns the layout.
   Entity ancestor = target;
   const std::size_t maximumHops = registry.view<const donner::components::TreeComponent>().size();
   for (std::size_t hops = 0; ancestor != entt::null; ++hops) {
@@ -602,7 +605,8 @@ void FontResourceGraph::appendCollectedInstance(Collection& result, std::size_t 
           result.textRoots.end()) {
     result.textRoots.push_back(instance.geometryOwner);
   }
-  // Container effects also apply to visibility-overriding descendants.
+  // INVARIANT: Do not skip a hidden instance here. The effects of a hidden container still apply to
+  // descendants that override visibility.
   const bool rendered = purpose == Purpose::RenderedFrame;
   dependencies.append(rendered ? instance.renderedDependencies : instance.dependencies);
   result.needsRender |= rendered ? instance.renderedNeedsRender : instance.needsRender;
@@ -727,8 +731,9 @@ std::size_t CollectionWork(const Registry& registry) {
       break;
     }
   }
-  // Six fixed resolved ranges plus each instance's span pattern ranges add at most 2 log(N) edges
-  // each, plus the shared interval tree.
+  // INVARIANT: This is an upper bound. Six fixed ranges and each span pattern range add at most
+  // 2 log(N) edges each, plus the shared interval tree. A lower estimate lets a collection exceed
+  // kMaximumWork.
   return AddWork(AddWork(ScaleWork(rangeCount, 2 * WorkLevels(count)), ScaleWork(count, 12)),
                  registry.view<const donner::components::TreeComponent>().size() + 1);
 }
@@ -821,7 +826,8 @@ bool FontResourceGraphCache::prepareEntry(Entry& entry, const SVGDocumentHandle&
   }
   entry = Entry{};
   const std::size_t traversalWork = CollectionWork(registry);
-  // The pre-scan reads at most 64 child evidence records per rendered instance.
+  // INVARIANT: Reserve the metadata scan before it runs. It reads at most
+  // kMaximumFontChildDocuments (64) child records for each instance, outside of any other limit.
   if (!reserve(AddWork(traversalWork,
                        ScaleWork(registry.view<const RenderingInstanceComponent>().size(), 64)))) {
     return false;
@@ -889,7 +895,8 @@ bool HasAnyComponent(const Registry& registry) {
 /// Whether \p registry holds a component that makes its rendering depend on a font: constant
 /// time, ahead of the bounded scan in \ref ScanFontIndependence.
 bool HasFontDependentComponents(const Registry& registry) {
-  // An overflowed font dependency list is a resource limit the full collection reports.
+  // INVARIANT: Treat an overflowed dependency list as font-dependent, so that the full collection
+  // reports the resource limit.
   if (const auto* manager = registry.ctx().find<FontManager>();
       manager != nullptr && manager->fontDependenciesOverflowed()) {
     return true;
@@ -989,12 +996,11 @@ std::optional<FontResourceGraph::Collection> FontResourceGraphCache::collectFont
   if (HasFontDependentComponents(registry)) {
     return std::nullopt;
   }
-  // A spent ceiling stops the collection before it reads the document.
+  // INVARIANT: Check the spent limit before the scan, or the budget below underflows.
   if (stats_->resourceLimit || stats_->work >= kMaximumWork) {
     stats_->resourceLimit = true;
     return FontResourceGraph::Collection{.resourceLimit = true};
   }
-  // One unit for the collection itself, the rest for what the scan visits.
   ScanBudget budget{.budget = kMaximumWork - stats_->work - 1};
   const IndependenceScan scan = ScanFontIndependence(registry, budget);
   stats_->fontIndependenceScanUnits += budget.visited;
@@ -1008,8 +1014,8 @@ std::optional<FontResourceGraph::Collection> FontResourceGraphCache::collectFont
     return std::nullopt;
   }
   ++stats_->fontIndependentCollections;
-  // No dependencies and nothing unprepared, but rendered-frame evidence still covers only what the
-  // completed scope drew, exactly as the full collection reports it.
+  // INVARIANT: Rendered-frame evidence covers only what the completed scope drew. Report
+  // needsRender as the full collection does, or an undrawn target looks ready.
   return FontResourceGraph::Collection{.needsRender =
                                            purpose == FontResourceGraph::Purpose::RenderedFrame &&
                                            !HasRenderCoverage(registry, target)};
@@ -1037,8 +1043,8 @@ FontResourceGraph::Collection FontResourceGraphCache::collect(const SVGDocumentH
   const uint64_t token = scope ? scope->token : 0;
   auto& targets = entry.targets[static_cast<std::size_t>(purpose)];
   if (auto* item = targets.find(target); item != targets.end()) {
-    // prepareEntry already validated the epoch, including the completed exclusion set. Identical
-    // immutable evidence may be rebound to this completed token without rescanning the child.
+    // INVARIANT: The evidence can take the current token without a new scan only because
+    // prepareEntry validated the preparation epoch and the completed scope.
     if (!reserve(item->second.value.dependencies.size())) {
       return {.resourceLimit = true};
     }
@@ -1050,8 +1056,8 @@ FontResourceGraph::Collection FontResourceGraphCache::collect(const SVGDocumentH
     return {.resourceLimit = true};
   }
   auto result = entry.graph->collect(document->registry(), target, purpose);
-  // Layout-only root identities are not part of painted evidence. Keeping them would turn a
-  // repeated-host cache hit back into an O(child scene size) copy.
+  // INVARIANT: Drop the layout-only text roots before caching, or each cache hit copies a list as
+  // large as the child scene.
   std::vector<Entity>().swap(result.textRoots);
   targets.tryEmplace(target, Entry::TargetCollection{result, token});
   ++stats_->targetCollections;

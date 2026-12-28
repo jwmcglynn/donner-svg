@@ -96,9 +96,6 @@ bool HasCompositingBreakingAncestor(Registry& registry, Entity entity) {
   }
   Entity cursor = tree->parent();
   while (cursor != entt::null && registry.valid(cursor)) {
-    // Raw-attribute check. The parser attaches `AttributesComponent` to every
-    // XML element that has attributes; `<g filter="..." mask="..." clip-path="...">` shows up here
-    // before any resolver has run.
     if (const auto* attrs = registry.try_get<donner::components::AttributesComponent>(cursor)) {
       if (attrs->hasAttribute(xml::XMLQualifiedNameRef("filter")) ||
           attrs->hasAttribute(xml::XMLQualifiedNameRef("mask")) ||
@@ -106,8 +103,6 @@ bool HasCompositingBreakingAncestor(Registry& registry, Entity entity) {
         return true;
       }
     }
-    // Resolved-field check. Covers post-prepare state and also covers cases
-    // where the filter/mask/clip came from CSS rather than an attribute.
     if (const auto* ancestorInstance =
             registry.try_get<components::RenderingInstanceComponent>(cursor)) {
       if (ancestorInstance->hasClipPath() || ancestorInstance->mask.has_value() ||
@@ -184,8 +179,6 @@ struct LayerCanvasBounds {
   bool offCanvas = false;
 };
 
-// `computeEntityRangeBounds` already accounts for filter expansion, stroke widths, isolated-layer
-// accumulation, and clip rects - see the contract of `RendererDriver::computeEntityRangeBounds`.
 LayerCanvasBounds QueryLayerCanvasBounds(RendererInterface& renderer, Registry& registry,
                                          Entity firstEntity, Entity lastEntity,
                                          const RenderViewport& viewport,
@@ -195,9 +188,8 @@ LayerCanvasBounds QueryLayerCanvasBounds(RendererInterface& renderer, Registry& 
   bool unknown = false;
   RendererDriver::EntityRangeBoundsOptions options{
       .clipToCanvas = clipToCanvas,
-      // A mask can only remove source coverage. Bounding the unmasked source geometry is
-      // conservative, and lets expensive masked layers stay intrinsic-sized instead of
-      // allocating/rasterizing the full visible canvas on every child edit.
+      // INVARIANT: A mask only removes coverage, so the unmasked bounds are safe. Without them a
+      // masked layer falls back to a raster of the full canvas on every child edit.
       .allowMaskSuperset = true,
       .outUnknown = &unknown,
   };
@@ -211,8 +203,9 @@ LayerCanvasBounds QueryLayerCanvasBounds(RendererInterface& renderer, Registry& 
     result.offCanvas = !unknown;
     return result;
   }
-  // Clipped bounds are also absent for content that draws nothing or lies wholly outside the
-  // canvas; only the unclipped bounds tell that apart from content that cannot be bounded.
+  // INVARIANT: Query the unclipped bounds too. Clipped bounds are absent both for content without
+  // pixels on the canvas and for content that cannot be bounded, and only the first kind may be
+  // skipped.
   bool unclippedUnknown = false;
   options.clipToCanvas = false;
   options.outUnknown = &unclippedUnknown;
@@ -285,13 +278,6 @@ LayerRasterGeometry ComputeLayerRasterGeometry(RendererInterface& renderer, Regi
   result.viewport = viewport;
   result.surfaceFromCanvas = surfaceFromCanvas;
 
-  // Intrinsic-size rasterization: size the
-  // offscreen to the layer's tight canvas bounds instead of the full
-  // viewport. Editor-promoted layers go through this path too;
-  // `CompositedPreview` carries the layer's `canvasOffset()` so the
-  // editor blits the texture at its intrinsic dimensions + position
-  // (see RenderPanePresenter). This is no longer gated to
-  // mandatory-detected layers. Unbounded content falls back to canvas size.
   const LayerCanvasBounds query =
       QueryLayerCanvasBounds(renderer, registry, firstEntity, lastEntity, viewport,
                              surfaceFromCanvas, /*clipToCanvas=*/!retainFullInteractionBounds);
@@ -390,21 +376,17 @@ bool PaintUsesExpensiveResource(const components::ResolvedPaintServer& paint) {
     return true;
   }
 
-  // Gradients are still a direct path paint in both renderer backends, so they
-  // are not hard-blocked from immediate presentation. Their per-pixel cost is
-  // instead folded into the immediate rasterize-cost estimate as an area term
-  // (`PaintIsAreaCostly` + `EstimateStaticSpanRasterizeMs`), so a small gradient
-  // span can go immediate while a large one stays cached. Pattern paints and
-  // unresolved/unknown references may instantiate subtrees or need broader
-  // context, so keep those fully cached.
+  // INVARIANT: Do not count a gradient as expensive. EstimateStaticSpanRasterizeMs charges it by
+  // area, so a small gradient span can be immediate. Patterns and unresolved references can need
+  // content outside the span, so they stay cached.
   return ref->subtreeInfo.has_value() ||
          ref->reference.handle.try_get<components::ComputedGradientComponent>() == nullptr;
 }
 
 namespace {
 
-// True when @p instance paints its fill, its stroke or a text span's own paint with an expensive
-// resource (see `PaintUsesExpensiveResource`): a text span's own pattern renders a tile.
+/// True when @p instance paints its fill, its stroke or a text span's own paint with an expensive
+/// resource (see \ref PaintUsesExpensiveResource). A text span's own pattern renders a tile.
 bool InstancePaintUsesExpensiveResource(const components::RenderingInstanceComponent& instance) {
   return PaintUsesExpensiveResource(instance.resolvedFill) ||
          PaintUsesExpensiveResource(instance.resolvedStroke) || !instance.spanPatternPaints.empty();
@@ -412,12 +394,9 @@ bool InstancePaintUsesExpensiveResource(const components::RenderingInstanceCompo
 
 }  // namespace
 
-// True when @p paint is a resolved gradient - a fill whose rasterize cost scales
-// with covered pixel area (the shader evaluates per pixel) rather than with the
-// span's draw-op / path-verb counts. Used to add an area term to the immediate
-// rasterize estimate so a large gradient stays cached while a small one does not.
-// Patterns / unresolved references are already handled by
-// `PaintUsesExpensiveResource` (they force a cached tile outright).
+/// True when @p paint is a resolved gradient, whose rasterize cost scales with the covered pixel
+/// area. Patterns and unresolved references are not counted here:
+/// \ref PaintUsesExpensiveResource already keeps them cached.
 bool PaintIsAreaCostly(const components::ResolvedPaintServer& paint) {
   const auto* ref = std::get_if<components::PaintResolvedReference>(&paint);
   if (ref == nullptr || !ref->reference.valid() || ref->subtreeInfo.has_value()) {
@@ -533,8 +512,6 @@ StaticSpanPresentationCost EstimateStaticSpanPresentationCost(
   const uint64_t retainedBytes = EstimateStaticSpanRetainedBytes(boundsCanvas);
   const double retainedPixels = static_cast<double>(retainedBytes) / 4.0;
 
-  // Relative cost model: compare rerendering a simple span against the fixed
-  // bookkeeping and retained-memory cost of keeping a presentation texture.
   constexpr double kRasterPixelCost = 1.0;
   constexpr double kRasterDrawOpCost = 16.0;
   constexpr double kRasterPathVerbCost = 4.0;
@@ -562,24 +539,10 @@ bool IsCheapDirectGeometry(const StaticSpanCostEstimate& cost) {
          cost.pathVerbs <= kCheapDirectPathVerbs;
 }
 
-// Deterministic, forward-looking estimate (milliseconds) of how long it takes to
-// re-rasterize a non-promoted span (or cheap promoted layer) from its geometry.
-//
-// This replaces the previous *measured* per-render elapsed sample in the
-// immediate-vs-cached promotion decision. Measuring the wall clock and then
-// promoting if it happened to be fast made the decision flap with machine load:
-// the same span rendered immediate on an idle machine and cached under a busy
-// one, so editor presentation - and any test that asserted on it - was
-// runner-sensitive. Predicting the cost from the span's geometry instead makes
-// the choice identical on every machine.
-//
-// The model is dispatch-overhead-dominated for small spans (offscreen creation +
-// driver setup) plus a per-draw-op and per-path-verb term. Pixel-fill *area* is
-// intentionally excluded: fill is cheap on both backends and its cost belongs to
-// the cache/retained-memory side of the tradeoff (`cacheOverheadCost`), not the
-// redraw side. The constants are a first-order fit; the planner still records the
-// real `measuredRasterizeMs` for every span so the model can be recalibrated
-// against observed timings without reintroducing it into the decision.
+/// Estimates the time in milliseconds to rasterize a static span or a cheap promoted layer again.
+/// The estimate uses only the geometry, never a measured time, so the immediate-vs-cached decision
+/// is the same on every machine. @p coveredAreaPixels counts only when @p usesAreaCostlyPaint is
+/// set, because a solid fill is cheap on both backends.
 double EstimateStaticSpanRasterizeMs(int estimatedDrawOps, int estimatedPathVerbs,
                                      bool usesAreaCostlyPaint, double coveredAreaPixels) {
   constexpr double kBaseDispatchMs = 0.25;
@@ -588,20 +551,10 @@ double EstimateStaticSpanRasterizeMs(int estimatedDrawOps, int estimatedPathVerb
   double ms = kBaseDispatchMs + static_cast<double>(std::max(0, estimatedDrawOps)) * kMsPerDrawOp +
               static_cast<double>(std::max(0, estimatedPathVerbs)) * kMsPerPathVerb;
   if (usesAreaCostlyPaint) {
-    // A gradient fill evaluates its shader at every covered pixel, so unlike a
-    // solid fill its cost scales with area. Charge per covered kilopixel so a
-    // small gradient span (a letter accent) can still go immediate while a large
-    // one (a full-width cloud band) estimates over budget and stays cached -
-    // which is also what keeps a dragged gradient layer on the cached
-    // texture-transform path instead of re-rasterizing every frame.
-    // Calibrated against real splash gradient renders: the DONNER logo span
-    // (~98 kpx) rasterizes in ~1.9 ms and must stay under the ~2.08 ms budget
-    // (immediate), while #Blue_center_burst (~457 kpx) takes ~8 ms and must
-    // exceed it (cached). That brackets the per-kilopixel rate to ~0.0025-0.0083;
-    // 0.005 sits in the middle. Gradient cost isn't perfectly area-linear, but the
-    // immediate-vs-cached decision only needs the right side of the budget, and
-    // since the #633 paint-leak fix a misclassification costs at most a little
-    // perf, never pixels.
+    // INVARIANT: Charge a gradient by area, at a rate that keeps two measured spans on the correct
+    // side of the 2.08 ms budget: the DONNER logo (98 kpx, 1.9 ms) is immediate and
+    // #Blue_center_burst (457 kpx, 8 ms) is cached. Without this term a dragged large gradient
+    // rasterizes every frame.
     constexpr double kMsPerAreaCostlyKilopixel = 0.005;
     ms += std::max(0.0, coveredAreaPixels) / 1000.0 * kMsPerAreaCostlyKilopixel;
   }
@@ -609,41 +562,24 @@ double EstimateStaticSpanRasterizeMs(int estimatedDrawOps, int estimatedPathVerb
 }
 
 bool ShouldDirectComposeLayer(const CompositorLayer& layer) {
-  // Immediate layers re-render by explicit plan. External paint references
-  // may resolve against elements outside the promoted subtree, so their
-  // cached raster cannot be trusted across mutations. A non-normal
-  // mix-blend-mode must read the live backdrop at blend time, which a
-  // source-over blit cannot reproduce.
-  //
-  // Plain isolated layers (group opacity, isolation: isolate) are NOT in
-  // this list: their offscreen rasterization pushes the isolated layer
-  // itself, so the cached bitmap already holds the group composited against
-  // transparency with its opacity applied, and blitting that premultiplied
-  // raster source-over is exactly the group-opacity compositing model. They
-  // previously direct-composed here, which re-rendered the whole subtree
-  // (including any filters inside it) every composed frame. During a rotate
-  // or scale drag, composeLayers re-adds isolated-effect layers to the
-  // direct path so an already-rasterized payload is never resampled through
-  // a non-translation affine.
+  // INVARIANT: Do not blit the cached raster for these two reasons. An external paint can change
+  // with an element outside the layer, and a non-normal blend mode has to read the live backdrop.
+  // INVARIANT: Do not add plain isolated layers here. Their raster already holds the group
+  // composited against transparency, and a direct draw would render the whole subtree again every
+  // frame.
   return layer.isImmediate() ||
          (layer.fallbackReasons() & (FallbackReason::ExternalPaint | FallbackReason::BlendMode)) !=
              FallbackReason::None;
 }
 
 bool DocumentReadsFilterBackdrop(Registry& registry, Entity rootEntity) {
-  // Scan the document's computed <filter> graphs rather than the elements that reference them:
-  // there are few, and every way an element names a filter (a sole url(), a list of url() and
-  // filter functions) resolves to one of them. A defined but unused reader in the document is
-  // counted too, which only costs the layer cache; a detached one is not. CSS filter functions
-  // never read the backdrop.
   return components::AnyFilterReadsBackdrop(
       registry, [&](Entity entity) { return IsEntityInLiveTree(registry, entity, rootEntity); });
 }
 
+/// The time that immediate spans may take in one frame: a quarter of a 120 Hz frame. They draw
+/// again on every frame, and the rest is for input, presentation and the editor's own interface.
 double ImmediateStaticSpanBudgetMs() {
-  // 120 Hz leaves 8.33 ms total. Immediate spans rerender on the UI cadence,
-  // so dynamic expansion gets one quarter of that frame to leave room for
-  // input, presentation, and editor chrome.
   return (1000.0 / 120.0) * 0.25;
 }
 
@@ -667,15 +603,15 @@ bool IsBoundedMultiDrawStaticSpan(const CompositorController::StaticSpanPlan& sp
          spanPlan.estimatedRetainedBytes <= kDirectStaticSpanMaxBytes;
 }
 
-// Empty paint-order gaps are cached internally as transparent 1x1 bitmaps so
-// `RendererBitmap::empty()` can keep meaning "not rasterized yet". Public tile
-// snapshots and composition should ignore those bookkeeping placeholders.
+/// True when @p bitmap holds pixels to publish. An empty paint-order gap is cached as a transparent
+/// 1x1 placeholder, which tile snapshots and composition must ignore.
 bool HasPublicTileBitmap(const RendererBitmap& bitmap) {
   return !bitmap.empty() && !IsTransparentPlaceholderBitmap(bitmap);
 }
 
 const RendererBitmap* PublicLayerBitmap(const CompositorLayer& layer) {
-  // `hasValidBitmap` first: `bitmap()` reads a texture payload back when no CPU bitmap is held.
+  // INVARIANT: Test hasValidBitmap first. bitmap() reads a texture payload back when the layer
+  // holds no CPU bitmap.
   if (!layer.hasValidBitmap() || !HasPublicTileBitmap(layer.bitmap())) {
     return nullptr;
   }
@@ -702,10 +638,9 @@ RendererBitmap TransparentPlaceholderBitmap() {
   return placeholder;
 }
 
-// Returns true when two bitmaps are byte-for-byte identical (same format,
-// dimensions, stride, and pixel bytes). Used to detect a no-op re-rasterize
-// of a static segment so its tile generation - the editor's GL-texture-cache
-// invalidation key - isn't advanced when nothing actually changed.
+/// True when two bitmaps have the same format, dimensions, stride and pixel bytes. A static segment
+/// that rasterizes to equal pixels keeps its tile generation, so the editor does not upload it
+/// again.
 bool BitmapPixelsEqual(const RendererBitmap& a, const RendererBitmap& b) {
   return a.dimensions == b.dimensions && a.rowBytes == b.rowBytes && a.alphaType == b.alphaType &&
          a.pixels == b.pixels;

@@ -757,8 +757,8 @@ private:
   /**
    * The fonts @p host lends @p child's occurrences this frame, built at most once per host, and
    * per overlay the host was itself lent, each frame. Nothing is lent to a document without text
-   * or `<use>` elements of its own, since nothing there would read it, nor in builds without
-   * text.
+   * or `<use>` elements of its own, where only lengths in font metric units, such as `ex` and `ch`,
+   * would read them, nor in builds without text.
    */
   std::shared_ptr<const FontManager::HostFontOverlay> hostFontOverlay(Registry& host,
                                                                       Registry& child);

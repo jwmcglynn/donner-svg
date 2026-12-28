@@ -98,24 +98,20 @@ double computeProgress(double documentTime, double beginTime, double simpleDurat
                        double activeDuration, bool frozen) {
   double elapsed = documentTime - beginTime;
 
-  // Clamp to active duration.
   if (std::isfinite(activeDuration)) {
     elapsed = std::min(elapsed, activeDuration);
   }
 
-  // Compute simple time within current iteration.
   double simpleTime = elapsed;
   if (std::isfinite(simpleDuration) && simpleDuration > 0.0) {
-    // Handle repeat: simpleTime = elapsed mod simpleDuration
     simpleTime = std::fmod(elapsed, simpleDuration);
-    // At the end of the last iteration, use full duration. Decimal clock values can put the
-    // quotient a few ULPs from its mathematical integer, so exact remainder equality is unsafe.
+    // INVARIANT: Compare with a tolerance and not with an exact remainder. Decimal clock values can
+    // put the quotient a few ULPs from its integer.
     if (frozen && CompletedIterationCount(elapsed, simpleDuration)) {
       simpleTime = simpleDuration;
     }
   }
 
-  // Compute progress [0,1] within simple duration.
   double progress = 0.0;
   if (std::isfinite(simpleDuration) && simpleDuration > 0.0) {
     progress = simpleTime / simpleDuration;
@@ -1070,7 +1066,8 @@ std::optional<double> AnimationSystem::currentIntervalBegin(Registry& registry,
       !ResolveAnimationTimeline(registry, animations, time)) {
     return std::nullopt;
   }
-  // Intervals are sorted and do not overlap, so the first one still to end is active or next.
+  // INVARIANT: Intervals are sorted and do not overlap, so the first one that has not ended is the
+  // active or the next one.
   const auto& intervals = registry.get<AnimationStateComponent>(animation).intervals;
   const auto current = std::find_if(intervals.begin(), intervals.end(),
                                     [&](const auto& interval) { return time < interval.end; });
@@ -1079,7 +1076,8 @@ std::optional<double> AnimationSystem::currentIntervalBegin(Registry& registry,
 
 std::optional<double> AnimationSystem::definedSimpleDuration(const Registry& registry,
                                                              Entity animation) const {
-  // The parsed timing component may be stale, and refreshing it would need write access.
+  // INVARIANT: Read the attribute, because the parsed timing can be stale and refreshing it needs
+  // write access.
   const auto* attributes = registry.try_get<donner::components::AttributesComponent>(animation);
   const auto value = attributes ? attributes->getAttribute("dur") : std::nullopt;
   if (!value) {
@@ -1161,7 +1159,8 @@ void AnimationSystem::advance(Registry& registry, double documentTime,
   std::stable_partition(animations.begin(), animations.end(), [&](Entity entity) {
     return !registry.all_of<AnimateMotionComponent>(entity);
   });
-  // Coordinate interpolation needs the final sampled unit selection, including inherited units.
+  // INVARIANT: Sample the unit attributes before the coordinates, because interpolation needs the
+  // final units, including inherited ones.
   std::stable_partition(animations.begin(), animations.end(), [&](Entity entity) {
     return AnimatesContextAttribute(registry, entity, false);
   });

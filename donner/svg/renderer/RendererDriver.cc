@@ -154,8 +154,9 @@ struct RendererDriverTextFrameCache {
     return components::SpanPatternSlotId(found->second, instance.drawOrder, 0);
   }
 
-  // A pattern or marker can revisit text in the same registry with a different paint context.
-  // Keep its preparations separate without evicting the caller's text between effect runs.
+  /// Gives one visit of a registry its own text preparations, then restores the previous ones. A
+  /// pattern or marker can revisit text in the same registry with a different paint context while
+  /// the caller still needs its own.
   class ScopedRegistryOccurrence {
   public:
     ScopedRegistryOccurrence(RendererDriverTextFrameCache& cache, Registry& registry)
@@ -226,7 +227,8 @@ bool HasCompleteFragmentRange(const Registry& registry, Entity target,
     return instance.subtreeInfo->firstRenderedEntity == target &&
            registry.valid(instance.subtreeInfo->lastRenderedEntity);
   }
-  // A text root draws its own complete span layout without traversing child instances.
+  // INVARIANT: A text root draws its whole span layout itself, so its child elements must not make
+  // the range incomplete.
   if (registry.all_of<components::ComputedTextComponent>(instance.dataEntity)) {
     return true;
   }
@@ -275,7 +277,8 @@ private:
   RendererInterface& renderer_;
 };
 
-// A mask can consume its shadow tree while the owning group's children remain pending.
+/// Whether @p view has yet to visit part of the subtree of @p instance. A mask can consume its own
+/// shadow tree while the children of the group it masks remain.
 bool HasPendingSubtree(const RenderingInstanceView& view, const Registry& registry,
                        const components::RenderingInstanceComponent& instance) {
   if (!instance.subtreeInfo || view.done()) {
@@ -354,9 +357,6 @@ std::optional<Box2d> DeviceDrawableBoundsWithStroke(
     const Transform2d& surfaceFromCanvas) {
   const auto* path = dataHandle.try_get<components::ComputedPathComponent>();
   if (!path) {
-    // Text and <image> draws are not culled by this path: text measurement would require asking
-    // the text engine, and `<image>` bounds live on `ComputedSizedElementComponent`. Both are far
-    // rarer than paths in complex documents, where culling pays off.
     return std::nullopt;
   }
 
@@ -384,8 +384,8 @@ const TextEngine* ObjectBoxTextEngine(Registry& registry, EntityHandle handle) {
 #endif
 
 /// Collect the geometry \ref RenderingObjectBoundingBox bounds into @p collector, placed in a
-/// measurement space by @p spaceFromEntity. A text box is collected as a box; an empty text has no
-/// box and collects nothing, as in-document bounds skip it.
+/// measurement space by @p spaceFromEntity. A text box is collected as a box. An empty text and
+/// geometry that cannot be bounded collect nothing, as in-document bounds skip them.
 void CollectRenderingObjectGeometry(Registry& registry, EntityHandle handle,
                                     const Transform2d& spaceFromEntity,
                                     const components::BoundsGeometryCollector& collector) {
@@ -402,7 +402,6 @@ void CollectRenderingObjectGeometry(Registry& registry, EntityHandle handle,
   (void)registry;
 #endif
 
-  // Geometry that cannot be bounded contributes nothing, as its object bounding box would be empty.
   (void)components::ShapeSystem().collectShapeGeometry(handle, spaceFromEntity, collector);
 }
 
@@ -415,8 +414,6 @@ bool ShouldCullDeviceBox(const Box2d& deviceBox, const Box2d& renderingBounds) {
   const double maxX = deviceBox.bottomRight.x;
   const double maxY = deviceBox.bottomRight.y;
 
-  // Viewport culling: entire box is beyond one of the four edges, with a
-  // one-device-pixel slack to tolerate floating-point drift at the boundary.
   if (maxX < renderingBounds.topLeft.x - kViewportCullSlackDevicePx ||
       maxY < renderingBounds.topLeft.y - kViewportCullSlackDevicePx ||
       minX > renderingBounds.bottomRight.x + kViewportCullSlackDevicePx ||
@@ -424,9 +421,8 @@ bool ShouldCullDeviceBox(const Box2d& deviceBox, const Box2d& renderingBounds) {
     return true;
   }
 
-  // Too-small culling: both axes below the quarter-pixel threshold. One-axis
-  // line segments (extent == 0 along one axis) aren't culled here - strokes
-  // of thin lines must still render.
+  // INVARIANT: Both axes must be below the threshold. A line has no extent along one axis, and its
+  // stroke must still render.
   const double extentX = maxX - minX;
   const double extentY = maxY - minY;
   if (extentX < kMinCullableExtentDevicePx && extentY < kMinCullableExtentDevicePx) {
@@ -447,8 +443,8 @@ components::ResolvedPaintServer resolvePaintServer(Registry& registry, const Pai
 
   if (paint.is<PaintServer::ElementReference>()) {
     const auto& ref = paint.get<PaintServer::ElementReference>();
-    // Only a gradient or pattern paints; a reference to any other element takes the fallback or
-    // paints nothing, as for a shape.
+    // INVARIANT: Only a gradient or pattern paints. A reference to any other element takes the
+    // fallback or paints nothing, as it does for a shape.
     auto resolvedRef = ref.reference.resolve(registry);
     if (resolvedRef && resolvedRef->handle &&
         resolvedRef->handle.any_of<components::ComputedGradientComponent,
@@ -566,10 +562,6 @@ double ResolvedStrokeWidth(Registry& registry,
                                                       properties.strokeWidth.get().value());
 }
 
-/// Builds the decoration that \p declaringProperties declare, painted with the style of
-/// \p provider. Its stroke width resolves as the text root's does (\ref StrokeLengthResolver),
-/// against the provider's own font size, then multiplied by \p strokeScale, the text's
-/// `non-scaling-stroke` adjustment.
 /// Origin of a span's local paint for matching against staged span pattern slots.
 components::SpanPatternSource SpanPatternSourceForPaint(const PaintServer& paint) {
   if (paint.is<PaintServer::ContextFill>()) {
@@ -607,6 +599,10 @@ std::optional<std::uint64_t> ResolveDecorationPatternSlot(
   return SpanPatternSlot(patternSlots, resolved, forStroke, SpanPatternSourceForPaint(localPaint));
 }
 
+/// Builds the decoration that \p declaringProperties declare, painted with the style of
+/// \p provider. Its stroke width resolves as the text root's does (\ref StrokeLengthResolver),
+/// against the provider's own font size, then multiplied by \p strokeScale, the text's
+/// `non-scaling-stroke` adjustment.
 template <typename ResolvePaint>
 std::optional<components::TextDecorationOrigin> BuildDecorationOrigin(
     Registry& registry, Entity provider, const PropertyRegistry& declaringProperties,
@@ -632,9 +628,9 @@ std::optional<components::TextDecorationOrigin> BuildDecorationOrigin(
     origin.paintOrder = props.paintOrder.get().value();
     origin.style =
         declaringProperties.textDecorationStyle.get().value_or(TextDecorationStyle::Solid);
-    // SVG 2 section 11.11 paints the decoration with the fill and stroke where it is declared; an
-    // author-specified text-decoration-color (CSS Text Decoration 3) replaces that fill paint.
-    // currentcolor resolves against the declaring element's color.
+    // SPEC: SVG 2, section 11.11: the fill and stroke of the element that declares a decoration
+    // paint it. In Donner, a specified text-decoration-color (CSS Text Decoration 3, section 2.3)
+    // replaces that fill.
     if (const auto color = declaringProperties.textDecorationColor.get()) {
       const css::RGBA currentColor = declaringProperties.color.get()
                                          .value_or(css::Color(css::RGBA(0, 0, 0, 0xFF)))
@@ -1068,7 +1064,8 @@ std::optional<Box2d> FillAndStrokeBounds(Registry& registry,
   }
 
   const Box2d box = RenderingObjectBoundingBox(registry, styleHandle).value_or(Box2d());
-  // Glyphs can reach outside the object bounding box.
+  // INVARIANT: Glyphs can reach outside the object bounding box, so the box alone would cut their
+  // paint.
   const double reach =
       std::min(box.width(), box.height()) + TextStrokeReach(registry, instance, strokeMode);
   if (!std::isfinite(reach)) {
@@ -1115,8 +1112,8 @@ std::optional<PatternPlacement> ResolvePatternPlacement(
   }
 
   const Box2d viewBox = components::LayoutSystem().getViewBox(instance.dataHandle(registry));
-  // For paints inherited via `context-fill` / `context-stroke`, objectBoundingBox units resolve
-  // against the context element's bounding box instead of the consuming shape's.
+  // INVARIANT: Paint inherited through `context-fill` or `context-stroke` resolves
+  // objectBoundingBox units against the context element, not against the shape that consumes it.
   const Box2d pathBounds =
       ref.contextRemap
           ? ref.contextRemap->contextBounds
@@ -1137,15 +1134,13 @@ std::optional<PatternPlacement> ResolvePatternPlacement(
   const Transform2d patternContentFromPatternTile =
       PatternContentFromPatternTile(pattern, rect, pathBounds);
 
-  // Resolve the pattern's own transform (patternTransform attribute).
   const auto* maybeTransformComponent =
       target.try_get<components::ComputedLocalTransformComponent>();
   Transform2d contextFromPattern;
   if (maybeTransformComponent) {
     const Vector2d origin = maybeTransformComponent->transformOrigin;
-    // Pivot order matches shapes (LayoutSystem::getEntityFromParentTransform, #609):
-    // `Translate(-origin)*M*Translate(origin)` (left-first `operator*`). The reversed order
-    // offsets the pattern tile away from its `transform-origin` pivot (#621).
+    // INVARIANT: Translate by `-origin` first, as LayoutSystem::getEntityFromParentTransform does
+    // for shapes. The other order moves the tile away from its `transform-origin` (#621).
     const FontMetrics patternFontMetrics =
         components::LayoutSystem::resolveFontMetrics(*target.registry(), target.entity(), viewBox);
     const std::optional<Transform2d> maybeParentFromEntity =
@@ -1157,8 +1152,6 @@ std::optional<PatternPlacement> ResolvePatternPlacement(
         Transform2d::Translate(-origin) * *maybeParentFromEntity * Transform2d::Translate(origin);
   }
 
-  // Context paints are positioned in the context element's user space, then remapped into the
-  // consuming entity's local space.
   const Transform2d entityFromContextTransform =
       ref.contextRemap ? ref.contextRemap->entityFromContextTransform : Transform2d();
   const Transform2d targetFromPattern =
@@ -1222,10 +1215,9 @@ components::PaintContextRemap ComposeStrokeHostRemap(
     const Box2d& localBounds) {
   components::PaintContextRemap remap;
   if (existing) {
-    // An unresolved remap carries a placeholder transform that only the marker placement loop can
-    // fill in, and a shape's own stroke pass never runs from inside that loop. Every draw site that
-    // reaches a path stroke calls `applyDrawTimeContextRemaps` on the paint first, so the
-    // invariant holds for authored content as well as for internally built paint.
+    // INVARIANT: Only marker placement can fill in an unresolved remap. A caller that strokes a
+    // path must pass its paint through `applyDrawTimeContextRemaps` first, or this stops the
+    // process.
     UTILS_RELEASE_ASSERT_MSG(!existing->resolveAtDrawTime,
                              "host-space stroke needs a resolved paint context transform");
     remap = *existing;
@@ -1288,8 +1280,6 @@ std::optional<RootCanvasBackground> ResolveRootCanvasBackground(Registry& regist
     return std::nullopt;
   }
   const auto& properties = *style->properties();
-  // A root with `display: none` has no rendering instance and never reaches here; the check is
-  // kept so the function stays correct on its own.
   if (!properties.backgroundColor.isSpecified() || properties.display.get() == Display::None) {
     return std::nullopt;
   }
@@ -1412,7 +1402,8 @@ PaintParams toPaintParams(Registry& registry,
 }
 
 /// Outer `<clipPath>` transforms split so root-space-reset nested clips exclude the outer
-/// `<clipPath>`'s own transform.
+/// `<clipPath>`'s own transform and stay in the referencing space, as in
+/// `BoundingBoxQuery::ownClipRegion()`.
 struct OuterClipTransforms {
   Transform2d userFromObjectBox;
   Transform2d userFromClipPath;
@@ -1456,13 +1447,9 @@ ResolvedClip toResolvedClip(const components::RenderingInstanceComponent& instan
                             RendererDriver::SecurityStats* securityStats) {
   ResolvedClip clip;
   clip.clipRect = instance.clipRect;
-  // Note: mask is handled separately by the caller, not through ResolvedClip.
 
   if (const auto* clipPaths =
           instance.styleHandle(registry).try_get<components::ComputedClipPathsComponent>()) {
-    // Compute objectBoundingBox and clipPath-self transform if needed. Keep the outer
-    // `<clipPath>`'s own transform off root-space-reset nested clips so they stay in referencing
-    // space, matching BoundingBoxQuery::ownClipRegion().
     const bool needsObjectBounds =
         instance.clipPath && instance.clipPath->units == ClipPathUnits::ObjectBoundingBox;
     const OuterClipTransforms outerTransforms = ResolveOuterClipTransforms(
@@ -1490,9 +1477,8 @@ ResolvedClip toResolvedClip(const components::RenderingInstanceComponent& instan
     clipPaths->forEachClipPath([&](const components::ComputedClipPathsComponent::ClipPath& path) {
       ClipPathShape shape;
       shape.path = *path.path;
-      // Per CSS Masking 1 section 6.2, `clip-rule` applies only to graphics elements inside
-      // `<clipPath>` (and CSS basic shapes carry their own rule); the referencing element's
-      // `clip-rule` never overrides the clip path's winding rule.
+      // SPEC: CSS Masking 1, section 6.2: `clip-rule` applies to the graphics elements inside a
+      // `<clipPath>`. The value on the referencing element does not change the clip.
       shape.fillRule = path.clipRule == ClipRule::EvenOdd ? FillRule::EvenOdd : FillRule::NonZero;
       shape.parentFromEntity = FoldOuterClipShapeTransform(path, outerTransforms);
       shape.layer = path.layer;
@@ -1501,8 +1487,8 @@ ResolvedClip toResolvedClip(const components::RenderingInstanceComponent& instan
     });
   }
 
-  // If clip-path is set but has no computed paths (e.g., empty <clipPath> element),
-  // add an empty path to force a clip that hides everything.
+  // INVARIANT: A clip path without geometry, such as an empty `<clipPath>`, hides everything. An
+  // empty list would mean no clip, so add an empty path.
   if (instance.hasClipPath() && clip.clipPaths.empty()) {
     clip.clipPaths.emplace_back();
   }
@@ -1707,8 +1693,8 @@ TextParams toTextParams(Registry& registry, const components::RenderingInstanceC
     params.strokeColor = css::Color(stroke->color.resolve(currentColor, strokeOpacity));
   }
 
-  // Always populate stroke params when there's any non-none stroke (solid, gradient, or pattern),
-  // so that the renderer knows to stroke text outlines.
+  // INVARIANT: A gradient or pattern stroke needs the stroke parameters too, or its text outline is
+  // not stroked.
   if (!std::holds_alternative<PaintServer::None>(instance.resolvedStroke)) {
     params.strokeParams =
         toStrokeParams(registry, instance, style, TextNonScalingStrokeMode(instance, style));
@@ -1729,13 +1715,11 @@ TextParams toTextParams(Registry& registry, const components::RenderingInstanceC
   params.textDecoration = properties.textDecoration.get().value();
   params.writingMode = properties.writingMode.get().value();
 
-  // Resolve letter-spacing and word-spacing to pixels.
   params.letterSpacingPx = properties.letterSpacing.get().value().toPixels(
       params.viewBox, params.fontMetrics, Lengthd::Extent::X);
   params.wordSpacingPx = properties.wordSpacing.get().value().toPixels(
       params.viewBox, params.fontMetrics, Lengthd::Extent::X);
 
-  // SVG2 inline-size auto-flow measure (inline/X axis). <= 0 means no wrapping area.
   params.inlineSizePx = properties.inlineSize.get().value().toPixels(
       params.viewBox, params.fontMetrics, Lengthd::Extent::X);
 
@@ -1748,12 +1732,10 @@ TextParams toTextParams(Registry& registry, const components::RenderingInstanceC
       ResolveTextIndentPx(registry, instance.styleHandle(registry).entity(), properties,
                           params.inlineSizePx, params.viewBox, params.fontMetrics);
 
-  // Pass @font-face declarations so renderers can resolve custom fonts.
   if (auto* resourceManager = registry.ctx().find<components::ResourceManagerContext>()) {
     params.fontFaces = resourceManager->fontFaces();
   }
 
-  // Pass the text root entity for cached layout lookup.
   params.textRootEntity = textRootHandle.entity();
   params.spanEffectOwner = instance.textSpanRoot != entt::null ? instance.dataEntity : entt::null;
 
@@ -1795,7 +1777,8 @@ std::vector<TextRun> TextRootRuns(Registry& registry, TextEngine& textEngine,
   if (cached == nullptr) {
     return textEngine.layout(text, ToTextLayoutParams(params));
   }
-  // Laid out under other lent fonts, its runs may name faces this occurrence does not see.
+  // INVARIANT: Runs laid out under other lent fonts can name faces that this occurrence does not
+  // see, so lay the text out again.
   if (cached->hostFontKey != hostFontKey || cached->retryAfterTextPathWorkRejection) {
     return textEngine.ensureComputedTextGeometryComponent(textRootHandle).runs;
   }
@@ -1945,8 +1928,8 @@ void DrawInstanceText(RendererInterface& renderer, Registry& registry,
     return;
   }
 
-  // A span instance carries the span's own style, which is what its effects and paint resolve
-  // against, but the element-level layout parameters belong to the text root.
+  // INVARIANT: Element-level layout parameters come from the text root. The style of a span
+  // instance is the span's own and serves only its effects and paint.
   const auto* textRootStyle = instance.textSpanRoot != entt::null
                                   ? textRootHandle.try_get<components::ComputedStyleComponent>()
                                   : &style;
@@ -1962,10 +1945,8 @@ void DrawInstanceText(RendererInterface& renderer, Registry& registry,
   textParams.shouldCancel = shouldCancel;
   const double strokeLengthScale = TextStrokeLengthScale(instance, *textRootStyle);
 
-  // A shadow instance (from `<use>`) paints the light tree's text, but the span instances that
-  // carry `clip-path` / `mask` / `filter` were only created for the light tree, so this draw is the
-  // only one that paints the copy. Claiming spans for instances that do not exist in this copy
-  // would drop them entirely, so the copy paints every span, without the span-level effects.
+  // INVARIANT: Only the original text has span instances for `clip-path`, `mask` and `filter`. A
+  // `<use>` copy has none, so this draw must paint all of its spans, or those are lost.
   const bool spansHaveOwnEffectInstances = !instance.isShadow(registry);
 #ifdef DONNER_TEXT_ENABLED
   if (DrawPreparedInstanceText(renderer, registry, instance, textRootEntity, textRootHandle, *text,
@@ -1990,7 +1971,8 @@ void DrawInstanceText(RendererInterface& renderer, Registry& registry,
     }
     styleContext = &*found->second;
     textParams.viewBox = components::LayoutSystem().getViewBox(EntityHandle(registry, entity));
-    // Each instance can shape differently from the original text's cached geometry.
+    // INVARIANT: A copy can shape differently from the original text, so it must not use the cached
+    // geometry of that text.
     textParams.textRootEntity = entt::null;
 #endif
   }
@@ -2156,8 +2138,6 @@ std::vector<Entity> CollectRenderingSlice(Registry& registry,
     SeekToEntity(view, range->first);
   }
   bool reachedLast = false;
-  // Draw order through which the range's instances draw content. Set by the first instance, so it
-  // has a value once `range->second` is reached.
   int contentLastDrawOrder = std::numeric_limits<int>::min();
   while (!view.done()) {
     const Entity entity = view.currentEntity();
@@ -2283,8 +2263,8 @@ void RendererDriver::draw(SVGDocument& document) {
     const ScopedFrameResourceScope resourceScope(renderer_);
     RenderSnapshot snapshot = captureRenderSnapshot(document);
     if (snapshot.fontPayloadLimitExceeded()) {
-      // A bounded snapshot may omit fonts. Render directly while holding document access so
-      // ordinary draw() remains complete even when the snapshot font budget rejects capture.
+      // INVARIANT: A snapshot over its font budget omits fonts. Draw directly, under document
+      // access, so that the result is complete.
       std::optional<DocumentWriteAccess> access =
           acquireWriteAccessWithPrefetchedResources(document, {}, warningSink_);
       if (!access) {
@@ -2402,8 +2382,8 @@ RendererDriver::collectPendingExternalResources(SVGDocument& document,
   }
 
   for (;;) {
-    // Prefetch and install stylesheet @imports first so any @font-face rules inside imported
-    // sheets are visible before we inspect font sources.
+    // INVARIANT: Install stylesheet imports before looking for font sources, or the `@font-face`
+    // rules inside imported sheets are missed.
     auto pendingImports = resourceManager->collectPendingExternalFetches(
         /*includeImages=*/false, /*includeStylesheetImports=*/true, /*includeFonts=*/false);
     if (!pendingImports.urls.empty()) {
@@ -2531,9 +2511,8 @@ bool RendererDriver::drawInterruptibly(SVGDocument& document, const RenderViewpo
   if (mainEntities.empty()) {
     renderer_.beginFrame(viewport);
     syncFilterPreparationStats();
-    // No rendered entities means the root itself is not rendered (`display: none`, a false
-    // conditional processing attribute, or a zero width or height, which Donner does not render),
-    // so there is no canvas background to paint.
+    // INVARIANT: Without entities the root itself is not rendered, so it has no canvas background
+    // to paint.
     renderer_.endFrame();
     fontRenderScope.finish();
   } else {
@@ -2618,10 +2597,8 @@ void RendererDriver::drawPreparedDocument(SVGDocument& document, const RenderVie
   // an feImage fragment reference would draw the referenced fragment as if it were main content.
   const std::vector<Entity> mainEntities = CollectMainEntities(document.registry());
 
-  // Pre-pass: resolve + pre-render feImage fragments, caching per-entity. Must run before the
-  // main traverse so the main view doesn't observe the storage mutation that
-  // `createFeImageShadowTree` performs (it emplaces new rendering instances and sorts the global
-  // pool).
+  // INVARIANT: Prepare before the traversal. Preparation adds rendering instances and sorts their
+  // storage, which would invalidate the references that the traversal holds.
   prepareFilterGraphs(document.registry(), mainEntities);
 
   RenderingInstanceView view(document.registry(), mainEntities);
@@ -2696,14 +2673,14 @@ void RendererDriver::drawDocumentIntoCurrentFrame(SVGDocument& document,
   const components::StyleResourceBudget::ActiveRegistryScope activeRegistry(*externalUseStyleWork_,
                                                                             document.registry());
   const ScopedTextPathMeasurementWorkEpoch textPathWorkEpoch(document.registry());
-  // Atlas tiles never print: without a host sink their warnings are discarded even when verbose.
+  // INVARIANT: Atlas tiles never print. Without a host sink, discard their warnings even when
+  // verbose.
   ParseWarningSink disabledSink = ParseWarningSink::Disabled();
   RendererUtils::prepareDocumentForRendering(
       document, verbose_, warningSink_ != nullptr ? *warningSink_ : disabledSink, scheduler_);
 
   const std::vector<Entity> mainEntities = CollectMainEntities(document.registry());
 
-  // A root that is not rendered has no box and no canvas background; see drawInterruptibly.
   if (mainEntities.empty()) {
     return;
   }
@@ -2787,8 +2764,8 @@ bool RendererDriver::drawUnderEntityMaskIntoCurrentFrame(Registry& registry, Ent
   components::ScopedFontResourceRender fontRenderScope(registry);
   renderingSize_ = CheckedRenderingSize(viewport);
   surfaceFromCanvasTransform_ = surfaceFromCanvas;
-  // Filter preparation can reorder `RenderingInstanceComponent` storage, so the instance is
-  // looked up again afterwards.
+  // INVARIANT: Preparation can reorder the rendering instance storage, so get the instance again
+  // after it.
   prepareFilterGraphs(registry, sliceEntities);
   const auto& instance = registry.get<components::RenderingInstanceComponent>(maskedEntity);
 
@@ -2921,7 +2898,6 @@ void RendererDriver::drawElementContent(RenderingInstanceView& view, Registry& r
   } else if (const auto* svgImage = data.try_get<components::LoadedSVGImageComponent>()) {
     drawElementSvgImage(registry, instance, entity, *svgImage);
   } else if (const auto* externalUse = data.try_get<components::ExternalUseComponent>()) {
-    // External SVG sub-document referenced by <use>.
     if (externalUse->subDocument) {
       SVGDocument subDoc = SVGDocument::CreateFromHandle(externalUse->subDocument);
       drawExternalUse(subDoc, externalUse->fragment, instance, style, registry, entity);
@@ -2937,7 +2913,6 @@ void RendererDriver::drawElementSvgImage(Registry& registry,
                                          const components::RenderingInstanceComponent& instance,
                                          Entity entity,
                                          const components::LoadedSVGImageComponent& svgImage) {
-  // SVG sub-document referenced by <image>.
   if (!svgImage.subDocument) {
     return;
   }
@@ -2974,7 +2949,6 @@ void RendererDriver::drawElementImage(Registry& registry,
     renderer_.drawImage(*image.image, *imageParams);
     return;
   }
-  // The image is placed in, and clipped to, its viewport.
   ResolvedClip imageClip;
   imageClip.clipRect = sizedElement->bounds;
   renderer_.pushClip(imageClip);
@@ -3064,17 +3038,15 @@ bool RendererDriver::drawPreparedEntityRange(Registry& registry, Entity firstEnt
 
   RenderingInstanceView view(registry, rangeEntities);
 
-  // Advance to the first entity.
   while (!view.done() && view.currentEntity() != firstEntity) {
     view.advance();
   }
 
-  // Traverse from first to last (inclusive).
   const int lastDrawOrder = DrawOrderOrLast(registry, lastEntity);
   bool reachedLast = false;
   bool& completed = cancellation.completedState();
-  // A nested glyph can observe a one-shot cancellation even on the last entity. Latch the
-  // result and let this iteration balance its layers before leaving the traversal.
+  // INVARIANT: The callback can report a cancellation only once, even from a nested glyph of the
+  // last entity. Keep its result, and let this iteration close its layers before the loop ends.
   std::function<bool()> cancelText = cancellation.nestedPredicate();
   while (completed && RangeDrawContinues(view, reachedLast, lastDrawOrder)) {
     if (cancelled()) {
@@ -3098,15 +3070,9 @@ bool RendererDriver::drawPreparedEntityRange(Registry& registry, Entity firstEnt
       continue;
     }
 
-    // `Transform2d::operator*` is left-first: `A * B` means "apply A,
-    // then B". The entity's coords need to go local → world via
-    // worldFromEntityTransform, then world → tight-bitmap via
-    // surfaceFromCanvasTransform_ (which is `Translate(-topLeft)` for
-    // tight-bounded segments). Had this swapped; worked when
-    // surfaceFromCanvasTransform_ was identity (non-tight) and for
-    // pure-translation element transforms (translations commute) but
-    // silently pushed rotated paths off the tight bitmap entirely -
-    // regression guarded by TightBoundsRotatedEllipseWithRotatingGradient.
+    // INVARIANT: `Transform2d::operator*` applies its left side first: entity to canvas, then
+    // canvas to surface. The other order moves rotated shapes off a tight surface
+    // (TightBoundsRotatedEllipseWithRotatingGradient).
     renderer_.setTransform(instance.worldFromEntityTransform * surfaceFromCanvasTransform_);
 
     const std::optional<std::size_t> filterStages = preparedFilterStageCount(entity);
@@ -3121,7 +3087,6 @@ bool RendererDriver::drawPreparedEntityRange(Registry& registry, Entity firstEnt
     }
 
     const ResolvedClip entityClip = resolveElementClip(instance, style, registry);
-    // Mask is handled separately from clip - access it directly from instance.
     const bool hasEntityClip = !entityClip.empty();
     if (hasEntityClip) {
       renderer_.pushClip(entityClip);
@@ -3176,8 +3141,8 @@ bool RendererDriver::drawPreparedEntityRange(Registry& registry, Entity firstEnt
     popEndedSubtrees(subtreeMarkers_, entity);
   }
 
-  // Pop any remaining deferred layers (handles the case where lastEntity is
-  // a subtree root whose deferred pop hasn't fired yet).
+  // INVARIANT: The range can end at a subtree root whose layers are still open. Close them, or the
+  // layer stack of the renderer stays unbalanced.
   while (!subtreeMarkers_.empty()) {
     const DeferredPop& deferred = subtreeMarkers_.back();
     if (deferred.hasViewportClip) {
@@ -3226,9 +3191,11 @@ void TraceBoundBox(Entity entity, const char* kind, const Box2d& box) {
   }
 }
 
+/// The instances from @p firstEntity through @p lastEntity that the main pass draws. Content drawn
+/// for them is reached through them. feImage shadow instances are left out, even when interleaved
+/// in this storage: they render offscreen and must not expand the bounds.
 std::vector<Entity> CollectMainPaintRange(Registry& registry, Entity firstEntity,
                                           Entity lastEntity) {
-  // feImage shadow instances are offscreen-only even when interleaved in this storage.
   const std::vector<Entity> shadows = CollectOffscreenFeImageShadowEntities(registry);
   std::vector<Entity> entities;
   RenderingInstanceView view(registry);
@@ -3298,7 +3265,7 @@ RangeBoundContribution BoundPathEntity(Registry& registry, Entity entity,
                                        const Transform2d& surfaceFromCanvas,
                                        const components::ComputedPathComponent& path,
                                        bool scaleInvariant) {
-  // Marker geometry can extend beyond the path and is not bounded here.
+  // INVARIANT: Markers can reach past the path and are not bounded here, so the bounds are unknown.
   if (instance.markerStart || instance.markerMid || instance.markerEnd) {
     TraceBoundReason(entity, "marker");
     return {.unknown = true};
@@ -3309,8 +3276,6 @@ RangeBoundContribution BoundPathEntity(Registry& registry, Entity entity,
     TraceBoundReason(entity, "non-scaling stroke");
     return {.unknown = true};
   }
-  // The same stroke reach the viewport cull uses: square caps, miter-like joins and host-space
-  // widths all reach past half the stroke width.
   const std::optional<Box2d> canvas = StrokedDeviceBox(
       path.localBounds(), style, instance.resolvedStroke,
       style.properties() ? ResolvedStrokeWidth(registry, instance, *style.properties()) : 0.0,
@@ -3365,7 +3330,6 @@ RangeBoundContribution BoundVisibleEntity(Registry& registry, Entity entity,
                                           const components::ComputedStyleComponent& style,
                                           const Transform2d& surfaceFromCanvas,
                                           const RangeBoundsContext& context) {
-  // Transform2d composes left-first: entity-local → canvas → render surface.
   const Transform2d finalTransform = instance.worldFromEntityTransform * surfaceFromCanvas;
   if (instance.resolvedFilter) {
     return BoundFilteredEntity(registry, entity, instance, finalTransform, context);
@@ -3387,8 +3351,8 @@ RangeBoundContribution BoundVisibleEntity(Registry& registry, Entity entity,
   if (data.all_of<components::RenderTargetComponent>()) {
     return BoundRenderTarget(entity, data, finalTransform);
   }
-  // Every remaining entity (containers, unresolved <use>, zero-sized shapes without a computed
-  // path, unloaded <image>, etc.) draws nothing in `drawElementContent`.
+  // INVARIANT: Everything else draws nothing in `drawElementContent`. A new kind of content there
+  // must be bounded here as well, or the bounds are too small.
   return {};
 }
 
@@ -3948,9 +3912,6 @@ std::optional<Box2d> RendererDriver::computeEntityRangeBounds(Registry& registry
     return std::nullopt;
   }
 
-  // Keep the main-paint slice to the range itself, as drawPreparedEntityRange draws it: content
-  // drawn for the range's instances is reached through them. Shadow feImage instances are
-  // rendered offscreen and must not expand an owner's bounds.
   std::vector<Entity> entities = CollectMainPaintRange(registry, firstEntity, lastEntity);
   RenderingInstanceView view(registry, entities);
   if (view.done() || view.currentEntity() != firstEntity) {
@@ -3960,8 +3921,8 @@ std::optional<Box2d> RendererDriver::computeEntityRangeBounds(Registry& registry
     std::fprintf(stderr, "[bounds] --- computeEntityRangeBounds(first=%u, last=%u) ---\n",
                  static_cast<unsigned>(firstEntity), static_cast<unsigned>(lastEntity));
   }
-  // Bounds measured here describe the document as it is now, not as the last frame drew it, so
-  // the hosts' fonts are gathered again too.
+  // INVARIANT: These bounds describe the document as it is now, not as the last frame drew it, so
+  // gather the fonts of the hosts again.
   textFrameCache_->hostFonts.clear();
   const components::StyleResourceBudget::OwnerScope styleWorkScope(*externalUseStyleWork_);
   const components::StyleResourceBudget::ActiveRegistryScope activeRegistry(*externalUseStyleWork_,
@@ -4027,10 +3988,6 @@ void RendererDriver::traverse(RenderingInstanceView& view, Registry& registry) {
       continue;
     }
 
-    // Set the absolute transform for this entity. This uses setMatrix (no save/restore),
-    // so it doesn't interact with the clip/layer save stack.
-    // `Transform2d::operator*` is left-first: entity-local coords must map
-    // through entity->canvas first, then canvas->surface.
     if (verbose_) {
       const Transform2d combined = instance.worldFromEntityTransform * surfaceFromCanvasTransform_;
       std::cout << "[traverse] entity=" << entt::to_integral(entity)
@@ -4059,23 +4016,16 @@ void RendererDriver::traverse(RenderingInstanceView& view, Registry& registry) {
       maskDepth = renderMask(view, registry, instance, *instance.mask);
     }
 
-    // Clip paths are in entity-local coordinates.
-    // Per SVG spec, the rendering order is: paint → filter → clip-path → mask → opacity.
-    // Push in reverse so pop order applies the effects in spec order: mask outermost,
-    // then clip-path, then filter innermost.
+    // INVARIANT: Push the layers in reverse of the SVG effect order: isolated layer, mask, clip
+    // path, then filter. The pops then apply filter, clip-path, mask and opacity in that order.
     const ResolvedClip entityClip = resolveElementClip(instance, style, registry);
     const bool hasEntityClip = !entityClip.empty();
     if (hasEntityClip) {
       renderer_.pushClip(entityClip);
     }
 
-    // Viewport + too-small culling. Safe to skip the draw when (a) we're not
-    // inside a filter layer (a filter can pull pixels from outside the
-    // original geometry back into view via blur / displacement, so culling
-    // filter inputs is unsafe) and (b) we can compute a tight local AABB for
-    // the drawable. Groups have no drawable content of their own, so the
-    // culling block is a no-op for them; they still push/pop their own
-    // clip/filter/isolation layers above.
+    // INVARIANT: Do not cull inside a filter layer. A blur or displacement can move pixels from
+    // outside the surface into view.
     bool cullDraw = false;
     if (instance.visible && !filterHidesElement) {
       const bool insideFilterLayer = hasFilterLayer || hasOpenFilterLayer(subtreeMarkers_);
@@ -4091,9 +4041,8 @@ void RendererDriver::traverse(RenderingInstanceView& view, Registry& registry) {
       }
     }
 
-    // Render pattern subtrees and set paint before pushing filter stages so
-    // `FillPaint` and `StrokePaint` inputs can rasterize the target element's
-    // resolved fill/stroke paint across the filter region.
+    // INVARIANT: Set the paint before pushing the filter stages, whose `FillPaint` and
+    // `StrokePaint` inputs read it.
     const bool drawsElement = instance.visible && !filterHidesElement && !cullDraw;
     renderPaintPatterns(view, registry, instance, drawsElement);
 
@@ -4141,7 +4090,6 @@ void RendererDriver::traverse(RenderingInstanceView& view, Registry& registry) {
       }
     }
 
-    // Pop deferred subtree layers when we reach their last entity.
     while (!subtreeMarkers_.empty() && subtreeMarkers_.back().lastEntity == entity) {
       const DeferredPop& deferred = subtreeMarkers_.back();
       if (deferred.hasViewportClip) {
@@ -4164,15 +4112,12 @@ void RendererDriver::traverse(RenderingInstanceView& view, Registry& registry) {
 
 void RendererDriver::traverseRange(RenderingInstanceView& view, Registry& registry,
                                    Entity startEntity, Entity endEntity) {
-  // Advance to the start entity.
   while (!view.done() && view.currentEntity() != startEntity) {
     view.advance();
   }
 
-  // Use a local deferred-pop stack for the marker subtree.
   std::vector<DeferredPop> localDeferred;
 
-  // Draw until (and including) the end entity.
   bool foundEnd = false;
   while (!view.done() && !foundEnd) {
     foundEnd = view.currentEntity() == endEntity;
@@ -4193,7 +4138,6 @@ void RendererDriver::traverseRange(RenderingInstanceView& view, Registry& regist
       continue;
     }
 
-    // Apply the layer base transform composed with the entity's world transform.
     if (verbose_) {
       const Transform2d combined = instance.worldFromEntityTransform * surfaceFromCanvasTransform_;
       std::cout << "[traverseRange] entity=" << entt::to_integral(entity)
@@ -4222,20 +4166,16 @@ void RendererDriver::traverseRange(RenderingInstanceView& view, Registry& regist
       maskDepth = renderMask(view, registry, instance, *instance.mask);
     }
 
-    // Per SVG spec, apply paint → filter → clip-path → mask.
+    // INVARIANT: Push the layers in the same order as `traverse`, so that the pops apply filter,
+    // clip-path, mask and opacity in that order.
     const ResolvedClip entityClip = resolveElementClip(instance, style, registry);
     const bool hasEntityClip = !entityClip.empty();
     if (hasEntityClip) {
       renderer_.pushClip(entityClip);
     }
 
-    // Viewport + too-small culling. Safe to skip the draw when (a) we're not
-    // inside a filter layer (a filter can pull pixels from outside the
-    // original geometry back into view via blur / displacement, so culling
-    // filter inputs is unsafe) and (b) we can compute a tight local AABB for
-    // the drawable. Groups have no drawable content of their own, so the
-    // culling block is a no-op for them; they still push/pop their own
-    // clip/filter/isolation layers above.
+    // INVARIANT: Do not cull inside a filter layer. A blur or displacement can move pixels from
+    // outside the surface into view.
     bool cullDraw = false;
     if (instance.visible && !filterHidesElement) {
       const bool insideFilterLayer = hasFilterLayer || hasOpenFilterLayer(localDeferred);
@@ -4251,9 +4191,8 @@ void RendererDriver::traverseRange(RenderingInstanceView& view, Registry& regist
       }
     }
 
-    // Render pattern subtrees and set paint before pushing filter stages so
-    // `FillPaint` and `StrokePaint` inputs can rasterize the target element's
-    // resolved fill/stroke paint across the filter region.
+    // INVARIANT: Set the paint before pushing the filter stages, whose `FillPaint` and
+    // `StrokePaint` inputs read it.
     const bool drawsElement = instance.visible && !filterHidesElement && !cullDraw;
     renderPaintPatterns(view, registry, instance, drawsElement);
 
@@ -4288,10 +4227,6 @@ void RendererDriver::traverseRange(RenderingInstanceView& view, Registry& regist
 void RendererDriver::paintRootGroupBackground(
     Registry& registry, Entity entity, const components::RenderingInstanceComponent& instance,
     const PaintParams& paint, bool filterHidesElement, bool belowFilter) {
-  // A root hidden by an unusable filter renders nothing, so its group holds no background. An
-  // OpenType SVG glyph document or external `<use>` target has no canvas and paints none. Each
-  // traversal calls this once below the filter layers and once inside them; only the call matching
-  // RootBackgroundIsBelowFilter paints.
   if (entity != registry.ctx().get<components::SVGDocumentContext>().rootEntity ||
       filterHidesElement || drawingWithoutCanvas_ ||
       belowFilter != RootBackgroundIsBelowFilter(registry, instance) ||
@@ -4353,8 +4288,6 @@ Transform2d RendererDriver::resolveRemapEntityFromContextTransform(
   }
 
   if (markerPaintContexts_.empty()) {
-    // Marker content is being drawn outside a marker placement (should not happen); leave the
-    // paint in the consuming entity's own space.
     return Transform2d();
   }
 
@@ -4362,7 +4295,6 @@ Transform2d RendererDriver::resolveRemapEntityFromContextTransform(
   const Transform2d& surfaceFromContext = remap.seededFromStroke
                                               ? markerContext.surfaceFromStrokeContextTransform
                                               : markerContext.surfaceFromFillContextTransform;
-  // Context space -> surface, then surface -> entity local.
   return surfaceFromContext * surfaceFromEntity.inverse();
 }
 
@@ -4411,10 +4343,8 @@ std::optional<Box2d> MaskRegionBounds(EntityHandle maskHandle,
   const Lengthd width = mask.width.value_or(Lengthd(120.0, Lengthd::Unit::Percent));
   const Lengthd height = mask.height.value_or(Lengthd(120.0, Lengthd::Unit::Percent));
 
-  // In an objectBoundingBox coordinate system, unitless values are fractions of the target
-  // bounds and positions are relative to its origin. Percentages use the same origin, while
-  // absolute lengths retain their CSS pixel conversion. The default -10%/-10%/120%/120%
-  // region is real clipping state too, rather than an unbounded auto region.
+  // INVARIANT: With objectBoundingBox units, a unitless value is a fraction of the target bounds.
+  // Every position, percentages and absolute lengths included, is relative to their origin.
   const auto resolveMaskLength = [&](const Lengthd& length, Lengthd::Extent extent,
                                      bool isPosition) {
     const double extentPixels =
@@ -4496,8 +4426,9 @@ bool ProveMaskSegment(std::array<Vector2d, 4> points, std::size_t count, const B
     return true;
   }
   if (count == 2) {
-    // The line supporting this segment separates its hull from the rectangle even when
-    // their axis-aligned boxes overlap. Leave a small guard around the arithmetic.
+    // INVARIANT: The line through the segment can separate it from the rectangle even when their
+    // boxes overlap. Without the guard of 1e-6, rounding could accept a line that touches the
+    // rectangle.
     const Vector2d direction = points[1] - points[0];
     const Vector2d fromStart = center - points[0];
     const Vector2d halfExtent = (viewport.bottomRight - viewport.topLeft) * 0.5;
@@ -4510,7 +4441,8 @@ bool ProveMaskSegment(std::array<Vector2d, 4> points, std::size_t count, const B
     AccumulateChordWinding(points[0], points[1], center, winding);
     return true;
   }
-  // At most one de Casteljau split. An inconclusive hull always uses normal masking.
+  // INVARIANT: Split at most once, to bound the work. An inconclusive hull must fail the proof, so
+  // that the mask is drawn normally.
   std::array<Vector2d, 4> left;
   std::array<Vector2d, 4> right;
   left[0] = points[0];
@@ -4719,8 +4651,8 @@ int RendererDriver::renderRangeMask(RenderingInstanceView& view, Registry& regis
                                     const components::RenderingInstanceComponent& instance,
                                     const components::ComputedStyleComponent& style, Entity entity,
                                     Entity first, Entity last) {
-  // An opted-in complete damage owner is first on a newly cleared target. Its normal
-  // blending sees the same transparent backdrop as the mask content texture.
+  // INVARIANT: Skip the mask only for an owner that is first on a cleared target. Its blending then
+  // sees the same transparent backdrop as the mask content texture.
   if (allowDamageMaskElisionInRange_ && entity == first && !instance.clipRect &&
       HasNeutralLeafCompositing(style) && !instance.hasClipPath() && !instance.resolvedFilter &&
       instance.subtreeLastEntity == last && skipOpaqueDamageMask(view, registry, instance)) {
@@ -4779,7 +4711,8 @@ void RendererDriver::renderMaskContents(RenderingInstanceView& view, Registry& r
       traverseRange(view, registry, mask.subtreeInfo->firstRenderedEntity,
                     mask.subtreeInfo->lastRenderedEntity);
     } else {
-      // Shared mask content has already passed the caller's forward-only draw cursor.
+      // INVARIANT: The forward-only cursor has already passed shared mask content, so find it again
+      // and then restore the position of the caller.
       const RenderingInstanceView::SavedState savedPosition = view.save();
       if (view.isFullSnapshot() && view.seek(mask.subtreeInfo->firstRenderedEntity)) {
         traverseRange(view, registry, mask.subtreeInfo->firstRenderedEntity,
@@ -4810,12 +4743,11 @@ int RendererDriver::renderMask(RenderingInstanceView& view, Registry& registry,
     return 0;
   }
 
-  // Currently only a single mask is supported (no parentMask chain).
   SmallVector<const components::ResolvedMask*, 3> chain;
   chain.push_back(&mask);
 
-  // Text geometry is not a computed path, so ask for the element's object bounding box rather than
-  // the shape bounds, which would be empty for a text element or a text span.
+  // INVARIANT: Use the object bounding box. Text has no computed path, so its shape bounds would be
+  // empty.
   const Box2d shapeLocalBounds = maskObjectBounds(registry, instance, *maskComponent);
 
   for (const auto* m : chain) {
@@ -4870,8 +4802,8 @@ void RendererDriver::renderPatternTileContents(RenderingInstanceView& view, Regi
   activePatternTiles_.push_back(ActivePatternTile{&registry, pattern});
   const ActivePatternScope activePattern{activePatternTiles_};
 
-  // A pattern tile has its own coordinate system. Neither a fragment raster window nor the
-  // owner frame's damage rectangle describes the content visible inside the tile.
+  // INVARIANT: A tile has its own coordinate system. The raster window of a fragment or the damage
+  // rectangle of the frame must not cull its content.
   const Transform2d savedSurfaceFromCanvas =
       std::exchange(surfaceFromCanvasTransform_, surface.surfaceFromCanvas);
   const Vector2d savedRasterFromSurfaceScale =
@@ -4887,8 +4819,8 @@ void RendererDriver::renderPatternTileContents(RenderingInstanceView& view, Regi
   if (subtreeAhead) {
     traverseRange(view, registry, subtree.firstRenderedEntity, subtree.lastRenderedEntity);
   } else {
-    // Re-render the shared subtree without disturbing the caller's cursor: rewind to the start
-    // of the snapshot so traverseRange can locate the (already-passed) subtree entities.
+    // INVARIANT: The cursor has already passed a shared subtree, so rewind to find it and then
+    // restore the position of the caller.
     const RenderingInstanceView::SavedState savedPosition = view.save();
     view.restore(RenderingInstanceView::SavedState{0});
     traverseRange(view, registry, subtree.firstRenderedEntity, subtree.lastRenderedEntity);
@@ -5028,8 +4960,6 @@ void RendererDriver::renderPattern(RenderingInstanceView& view, Registry& regist
     return;
   }
 
-  // Resolve any draw-time context remap (`context-fill` / `context-stroke` inside marker
-  // content) into a concrete transform for this placement.
   const Transform2d surfaceFromEntity =
       instance.worldFromEntityTransform * surfaceFromCanvasTransform_;
   const components::ResolvedPaintServer resolvedPaint =
@@ -5037,9 +4967,8 @@ void RendererDriver::renderPattern(RenderingInstanceView& view, Registry& regist
   const components::PaintResolvedReference& ref =
       std::get<components::PaintResolvedReference>(resolvedPaint);
 
-  // A context paint shares the context element's pattern subtree, which sits *before* this
-  // consumer in draw order and has already been consumed from the view; only inline subtrees
-  // (ahead of the cursor) are consumed here.
+  // INVARIANT: A context paint shares the pattern subtree of the context element, which the view
+  // has already passed. Skip only a subtree that is still ahead, or the content after it is lost.
   const bool subtreeAhead =
       registry.get<components::RenderingInstanceComponent>(ref.subtreeInfo->firstRenderedEntity)
           .drawOrder > instance.drawOrder;
@@ -5049,7 +4978,7 @@ void RendererDriver::renderPattern(RenderingInstanceView& view, Registry& regist
     }
   };
 
-  // A pending host pattern would override the child's fallback paint.
+  // INVARIANT: A pending host pattern would override the fallback paint of the referenced document.
   if (instance.dataHandle(registry).all_of<components::ExternalUseComponent>()) {
     skipSubtree();
     return;
@@ -5061,7 +4990,8 @@ void RendererDriver::renderPattern(RenderingInstanceView& view, Registry& regist
     return;
   }
 
-  // A pattern already being rendered further up closes a cycle: this layer paints nothing.
+  // INVARIANT: A pattern that is already being drawn closes a cycle. Stop here, or it recurses
+  // without end.
   if (isActivePatternTile(registry, target.entity())) {
     skipSubtree();
     return;
@@ -5133,14 +5063,8 @@ void RendererDriver::drawPathWithPaintOrder(RenderingInstanceView& view, Registr
   const PathShape pathShape = toPathShape(
       components::ShapeSystem::geometryHandle(instance.styleHandle(registry)), path, style);
 
-  // `vector-effect: non-scaling-stroke` strokes the centerline in host (root canvas) space, so an
-  // anisotropic CTM or shear cannot distort the width or dash geometry. The fill still uses the
-  // element's own CTM, so the stroke is drawn as a separate pass with the centerline transformed
-  // forward into host space and its paint server remapped there.
   const bool hostSpaceStroke = UseHostSpaceStroke(instance, style, paint);
 
-  // Fast path: canonical order (fill, stroke, markers) is the common case and lets a
-  // single drawPath emit both fill and stroke together.
   if (paintOrder == PaintOrder{} && !hostSpaceStroke) {
     renderer_.drawPath(pathShape, paint.strokeParams);
     drawMarkers(view, registry, instance, path, style);
@@ -5171,18 +5095,16 @@ void RendererDriver::drawPathWithPaintOrder(RenderingInstanceView& view, Registr
         break;
       }
       case PaintComponent::Markers:
-        // Drawing markers sub-traverses the marker shadow tree, which leaves the
-        // renderer's transform pointing at the last marker child. Restore the painted
-        // shape's transform afterwards so any following fill/stroke pass draws in the
-        // correct space.
+        // INVARIANT: Drawing markers leaves the transform of the last marker child set. Restore the
+        // transform of the shape, or a fill or stroke that follows draws in the wrong space.
         drawMarkers(view, registry, instance, path, style);
         renderer_.setTransform(deviceFromLocalForShape);
         break;
     }
   }
 
-  // Restore the combined paint state so subsequent draw calls for this instance
-  // (and the post-draw bookkeeping) see the unmodified params.
+  // INVARIANT: Restore the combined paint. Later draws of this instance must not see the paint of a
+  // single pass.
   renderer_.setPaint(paint);
 }
 
@@ -5190,8 +5112,6 @@ void RendererDriver::drawHostSpaceStroke(const components::RenderingInstanceComp
                                          const components::ComputedPathComponent& path,
                                          const PathShape& pathShape,
                                          const PaintParams& strokePaint) {
-  // Draw the host-space path with the canvas-to-surface transform only, so the centerline is
-  // stroked after the element CTM has been applied.
   const Transform2d hostFromLocal = instance.worldFromEntityTransform;
   const PathShape hostShape{&path.hostSpaceSpline(hostFromLocal), pathShape.fillRule,
                             pathShape.sourceEntity, hostFromLocal, pathShape.allowDeferredGeometry};
@@ -5202,11 +5122,12 @@ void RendererDriver::drawHostSpaceStroke(const components::RenderingInstanceComp
         ComposeStrokeHostRemap(hostRef->contextRemap, hostFromLocal, path.localBounds());
   }
 
-  // The restore target is recomputed here rather than taken from the caller: it must match the
-  // composition `traverse`/`traverseRange` hand to `setTransform` for this instance, and a
-  // following fill pass under `paint-order: stroke fill` draws with whatever is left here.
+  // INVARIANT: This must equal the transform that `traverse` and `traverseRange` set for the
+  // instance. With `paint-order: stroke fill`, the fill that follows draws with it.
   const Transform2d deviceFromLocalForShape = hostFromLocal * surfaceFromCanvasTransform_;
 
+  // INVARIANT: The host-space path already includes the transform of the element, so set only the
+  // canvas-to-surface transform.
   renderer_.setTransform(surfaceFromCanvasTransform_);
   renderer_.setPaint(remappedPaint);
   renderer_.drawPath(hostShape, remappedPaint.strokeParams);
@@ -5217,7 +5138,6 @@ void RendererDriver::skipUndrawnMarkerContent(
     RenderingInstanceView& view, Registry& registry,
     const components::RenderingInstanceComponent& instance, bool filterHidesElement,
     bool cullDraw) {
-  // A drawn path skips its inline marker content in drawMarkers.
   if (instance.visible && !filterHidesElement && !cullDraw) {
     return;
   }
@@ -5230,10 +5150,6 @@ void RendererDriver::skipInlineMarkerContent(
   if (!HasMarkers(instance)) {
     return;
   }
-  // Skip past inline marker definition entities to avoid double-rendering. A subtree is inline
-  // when it was instantiated by this shape (drawOrder ahead of the shape); subtrees shared from
-  // an earlier instantiation lie behind the cursor and are left alone. Skip to the furthest
-  // inline subtree.
   int skipToDrawOrder = instance.drawOrder;
   const auto considerMarkerSubtree = [&](const std::optional<components::ResolvedMarker>& marker) {
     if (!marker.has_value() || !marker->subtreeInfo) {
@@ -5243,7 +5159,7 @@ void RendererDriver::skipInlineMarkerContent(
     if (registry
             .get<components::RenderingInstanceComponent>(marker->subtreeInfo->firstRenderedEntity)
             .drawOrder <= instance.drawOrder) {
-      return;  // Shared subtree instantiated earlier; not inline.
+      return;
     }
 
     const int lastDrawOrder =
@@ -5256,11 +5172,9 @@ void RendererDriver::skipInlineMarkerContent(
   considerMarkerSubtree(instance.markerMid);
   considerMarkerSubtree(instance.markerEnd);
 
-  // Marker render ranges intentionally exclude nested marker definitions because nested paths
-  // render those definitions through drawMarker(). Walk the active traversal snapshot in draw
-  // order and extend the cleanup frontier whenever an in-range instance owns another inline
-  // marker subtree. Do not scan the registry: it can contain offscreen filter instances that are
-  // deliberately absent from this view.
+  // INVARIANT: The range of a marker leaves out nested marker content, so extend it for every
+  // marker that an instance in the range uses. Walk the view and not the registry, which also holds
+  // offscreen filter instances.
   RenderingInstanceView nestedView = view;
   while (!nestedView.done()) {
     const auto& nestedInstance = nestedView.get();
@@ -5272,8 +5186,8 @@ void RendererDriver::skipInlineMarkerContent(
       considerMarkerSubtree(nestedInstance.markerStart);
       considerMarkerSubtree(nestedInstance.markerMid);
       considerMarkerSubtree(nestedInstance.markerEnd);
-      // Pattern and mask content drawn by marker content is instantiated after the marker
-      // subtree's last entity; it is drawn only through that content, so skip it too.
+      // INVARIANT: Pattern and mask content of marker content follows the last entity of the marker
+      // and is drawn only through that content, so skip it too, or it is drawn on its own.
       skipToDrawOrder = std::max(skipToDrawOrder, ContentLastDrawOrder(registry, nestedInstance));
     }
     nestedView.advance();
@@ -5303,17 +5217,12 @@ void RendererDriver::drawMarkers(RenderingInstanceView& view, Registry& registry
     return;
   }
 
-  // The shape referencing the markers is the context element for `context-fill` /
-  // `context-stroke` paints inside the marker content (SVG2). Record where each of the shape's
-  // paints originated - chaining through the shape's own context remap if its paint was itself
-  // inherited - so paint remaps can be resolved per marker placement.
   const Transform2d surfaceFromShape =
       instance.worldFromEntityTransform * surfaceFromCanvasTransform_;
   const auto surfaceFromPaintContext =
       [&](const components::ResolvedPaintServer& paint) -> Transform2d {
     if (const auto* ref = std::get_if<components::PaintResolvedReference>(&paint);
         ref && ref->contextRemap) {
-      // Original context -> shape local, then shape local -> surface.
       return resolveRemapEntityFromContextTransform(*ref->contextRemap, surfaceFromShape) *
              surfaceFromShape;
     }
@@ -5404,7 +5313,6 @@ void RendererDriver::drawMarker(RenderingInstanceView& view, Registry& registry,
   }
 
   components::LayoutSystem layoutSystem;
-  // Marker percentages resolve against the viewport around the marker definition.
   const Box2d markerPercentViewport = layoutSystem.getViewBoxAround(markerHandle);
   const FontMetrics markerFontMetrics = components::LayoutSystem::resolveFontMetrics(
       *markerHandle.registry(), markerHandle.entity(), markerPercentViewport);
@@ -5422,11 +5330,9 @@ void RendererDriver::drawMarker(RenderingInstanceView& view, Registry& registry,
     return;
   }
 
-  // Per SVG2 §11.6.2, when the marker has a viewBox, refX/refY percentages (and the
-  // left/center/right / top/center/bottom keywords the parser maps to percentages) resolve
-  // against that viewBox's width/height. Without a viewBox there is no such basis, so they fall
-  // back to the referencing element's viewport - the same basis markerWidth/markerHeight use, and
-  // the behavior the resvg reference expects (e.g. painting/marker/percent-values).
+  // SPEC: SVG 2, section 13.7.1: percentages of refX and refY resolve against the viewBox of the
+  // marker. The specification does not cover a marker without one. Donner then uses the viewport
+  // around the marker, as for markerWidth and markerHeight, which resvg expects as well.
   const Box2d refPercentViewport = markerViewBox.value_or(markerPercentViewport);
   const Vector2d referencePoint =
       MarkerReferencePoint(marker, *markerComponent, refPercentViewport, markerFontMetrics);
@@ -5460,23 +5366,17 @@ void RendererDriver::drawMarker(RenderingInstanceView& view, Registry& registry,
       Transform2d::Scale(markerUnitsFromViewBox.data[0], markerUnitsFromViewBox.data[3]) *
       markerOffsetFromVertex * vertexFromWorld;
 
-  // Save the current layer base transform and override it for the marker subtree.
   const Transform2d savedSurfaceFromCanvas = surfaceFromCanvasTransform_;
   surfaceFromCanvasTransform_ = markerUserSpaceFromWorld;
 
-  // Apply overflow clipping if needed. The clip rect is in the marker's content coordinates, so it
-  // turns with the marker.
   const bool needsClip = MarkerNeedsOverflowClip(markerHandle);
 
   if (needsClip) {
     renderer_.setTransform(markerUserSpaceFromWorld);
     ResolvedClip markerClip;
-    // The clip is the marker's viewport (SVG 2 section 13.7.4), which differs from its viewBox
-    // whenever preserveAspectRatio letterboxes (`meet`) or crops (`slice`) the content.
+    // SPEC: SVG 2, section 13.7.4: the clip is the viewport of the marker, not its viewBox. They
+    // differ when preserveAspectRatio letterboxes or crops the content.
     markerClip.clipRect = markerUnitsFromViewBox.inverse().transformBox(markerSize);
-    // Where a renderer cannot intersect this clip exactly with an enclosing turned clip, it may
-    // keep the enclosing clip and clip to this viewport's device-space bounds; before the marker
-    // clip turned with the marker, it was always the device-space bounds of the viewBox rectangle.
     markerClip.boundsFallbackWhenStacked = true;
     renderer_.pushClip(markerClip);
   }
@@ -5484,10 +5384,8 @@ void RendererDriver::drawMarker(RenderingInstanceView& view, Registry& registry,
   if (marker.subtreeInfo) {
     RendererDriverTextFrameCache::ScopedRegistryOccurrence textOccurrence(*textFrameCache_,
                                                                           registry);
-    // The marker subtree may lie *behind* the caller's cursor when it is shared with an earlier
-    // instantiation (e.g. the same shape stamped through several marker branches reuses one
-    // cached offscreen subtree). Rewind to the start of the snapshot so traverseRange can locate
-    // it, then restore the caller's position - drawMarkers consumes inline subtrees separately.
+    // INVARIANT: A shared marker subtree can lie behind the cursor of the caller. Rewind to find
+    // it, then restore the position, because `drawMarkers` skips inline subtrees itself.
     const RenderingInstanceView::SavedState savedPosition = view.save();
     view.restore(RenderingInstanceView::SavedState{0});
     traverseRange(view, registry, marker.subtreeInfo->firstRenderedEntity,
@@ -5515,7 +5413,8 @@ components::FontResourceGraphCache& RendererDriver::fontCollectionCache() {
 
 void RendererDriver::prepareSubDocument(SVGDocument& document) {
   Registry& registry = document.registry();
-  // One child registry can be traversed by several external uses with different context paints.
+  // INVARIANT: Several external uses with different context paints can draw this registry, so drop
+  // the text that the previous one prepared.
   textFrameCache_->roots.erase(&registry);
   textFrameCache_->shadowStyles.erase(&registry);
   details::DropStaleSubDocumentWarnings(registry);
@@ -5523,12 +5422,8 @@ void RendererDriver::prepareSubDocument(SVGDocument& document) {
   if (!state || !state->hasBeenBuilt || document.hasPendingRenderInvalidation()) {
     components::InvalidateFontResourcePreparation(registry);
   }
-  // Warnings from preparing the referenced subtree, such as an unresolved `<use>` inside it, reach
-  // the host sink once. A warning dropped by a resource limit, here or in the collecting sink,
-  // marks the host sink truncated so it does not look complete; as with any sink limit, the host
-  // sink then drops the rest of this draw's warnings. Without a collecting host sink the warnings
-  // are held for a later draw with one, and not printed even when verbose, since printing would
-  // repeat them for every traversal.
+  // INVARIANT: Without a collecting host sink, hold the warnings for a later draw that has one.
+  // Printing them, even when verbose, would repeat them for every traversal.
   const bool collecting = warningSink_ != nullptr && warningSink_->isEnabled();
   if (collecting) {
     details::DeliverHeldSubDocumentWarnings(registry, *warningSink_);
@@ -5560,7 +5455,6 @@ bool RendererDriver::prepareDocumentInterruptibly(SVGDocument& document,
     return RendererUtils::prepareDocumentForRenderingInterruptibly(
         document, verbose_, *warningSink_, shouldCancel, scheduler_);
   }
-  // Without a host sink, only verbose mode pays for formatting warnings.
   ParseWarningSink warnings = verbose_ ? ParseWarningSink() : ParseWarningSink::Disabled();
   const bool prepared = RendererUtils::prepareDocumentForRenderingInterruptibly(
       document, verbose_, warnings, shouldCancel, scheduler_);
@@ -5626,8 +5520,6 @@ bool RendererDriver::beginSubDocumentFontTraversal(const SVGDocumentHandle& chil
     visitedFontSubDocuments_ = std::make_shared<std::vector<const DocumentState*>>();
   }
   if (child) {
-    // The handle already carries the same weak identity as SVGDocumentContext. Avoid
-    // consulting a child registry before entering its document access scope.
     observePreparedFilterImageDocument(child);
   }
   if (!child || &child->registry() == &hostRegistry ||
@@ -5674,8 +5566,6 @@ public:
     manager_.setHostFontOverlay(std::move(overlay));
   }
 
-  // Restoring a non-null previous overlay is unreachable today: a document is never re-entered
-  // while one of its occurrences is drawing. It is restored anyway so nesting stays correct.
   ~ExternalUseHostFontScope() { manager_.setHostFontOverlay(std::move(previous_)); }
 
   ExternalUseHostFontScope(const ExternalUseHostFontScope&) = delete;
@@ -5775,10 +5665,8 @@ private:
 class ExternalUseInstanceScope {
 public:
   ExternalUseInstanceScope(Registry& child, Entity root, EntityHandle use) : root_(child, root) {
-    // Cached absolute transforms in the root's subtree differ between an instance, placed by the
-    // <use> with the viewport it establishes, and the document's own layout, so entering and
-    // leaving an instance drops them. Only those caches and the use-established viewport are
-    // occurrence state; skipping the drop requires a key covering the root and that viewport.
+    // INVARIANT: Absolute transforms cached below the root depend on the `<use>` that places it.
+    // Drop them on entry and on exit, or another instance or the document's own layout reuses them.
     resetInstanceLayout();
     const Box2d hostViewport = Box2d::WithSize(components::LayoutSystem().getViewBox(use).size());
     child.ctx().emplace<components::ExternalUseInstanceContext>(root, hostViewport);
@@ -5809,9 +5697,9 @@ private:
 std::shared_ptr<const FontManager::HostFontOverlay> RendererDriver::hostFontOverlay(
     Registry& host, Registry& child) {
 #ifdef DONNER_TEXT_ENABLED
-  // Text reads lent fonts, and a `<use>` may pass them on to a document it references; the check
-  // is per document and constant time. Font-relative shape lengths (`ex`, `ch`) also read fonts:
-  // in a document with neither text nor `<use>` they resolve against its own fonts only.
+  // INVARIANT: Text reads lent fonts, and a `<use>` can pass them on to a document that it
+  // references, so a document with either one needs the overlay. Lengths in font metric units, such
+  // as ex and ch, read fonts too, but in a document with neither they use only its own fonts.
   const auto* textStorage = std::as_const(child).storage<components::TextComponent>();
   const auto* shadowStorage = std::as_const(child).storage<components::ShadowTreeComponent>();
   if ((textStorage == nullptr || textStorage->empty()) &&
@@ -5850,8 +5738,8 @@ void RendererDriver::drawRenderTarget(Registry& registry,
     return;
   }
 
-  // Hold the frame for the whole draw: a host that binds a newer one replaces the component, not
-  // these pixels.
+  // INVARIANT: Keep the frame alive for the whole draw. A host that binds a newer frame replaces
+  // the component.
   const std::shared_ptr<const components::RenderTargetFrame> frame = target->frame;
   const ImageRendering imageRendering = style.properties()->imageRendering.get().value();
 
@@ -5870,7 +5758,6 @@ void RendererDriver::drawRenderTarget(Registry& registry,
     params.imageRendering = imageRendering;
     renderer_.drawImage(*frame->pixels, params);
   } else {
-    // A GPU frame is sampled where it lives; a renderer that cannot sample it draws nothing.
     drawn = renderer_.drawTextureSnapshot(
         *frame->texture, sizedElement->bounds, /*opacity=*/1.0,
         ImageSamplingKernelFor(imageRendering) == ImageSamplingKernel::Nearest);
@@ -5879,7 +5766,8 @@ void RendererDriver::drawRenderTarget(Registry& registry,
     renderer_.popClip();
   }
   if (!drawn) {
-    // Emplacing returns the counters setRenderTarget created.
+    // INVARIANT: `emplace` returns the counters that setRenderTarget created and does not reset
+    // them.
     ++registry.ctx().emplace<components::RenderTargetCounters>().skippedTextureDraws;
   }
 }
@@ -5900,7 +5788,8 @@ void SetSubDocumentMedia(SVGDocument& subDocument, const Registry& host, const V
     mutation.cancel();
     return;
   }
-  // The root element's size can depend on the rules that apply.
+  // INVARIANT: The size of the root element can depend on the rules that apply, so drop its cached
+  // boxes.
   registry.clear<components::ComputedViewBoxComponent>();
   registry.clear<components::ComputedSizedElementComponent>();
 }
@@ -6073,33 +5962,25 @@ void RendererDriver::drawAdmittedSubDocument(SVGDocument& subDocument, const Box
     return;
   }
   EnsureSubDocumentOccurrenceViewport(subDocument, viewportBounds);
-  // Prepare the sub-document's render tree (styles, layout, resources).
   prepareSubDocument(subDocument);
   components::ScopedFontResourceRender fontRenderScope(
       subDocument.registry(),
       subDocument.registry().ctx().get<components::SVGDocumentContext>().rootEntity);
 
-  // Determine the sub-document's intrinsic size for preserveAspectRatio mapping.
   const Vector2i subDocSize = subDocument.canvasSize();
   const Box2d subDocRect = Box2d::WithSize(Vector2d(subDocSize.x, subDocSize.y));
 
-  // Clip to the <image> element's bounds.
   ResolvedClip imageClip;
   imageClip.clipRect = viewportBounds;
   renderer_.pushClip(imageClip);
 
-  // Each sub-document instance's worldFromEntityTransform already maps entity coordinates to the
-  // sub-document canvas, so composing hostEntityFromSubCanvas with parentAbsoluteTransform maps
-  // the sub-document canvas (including its root background) to the render surface.
   const Transform2d hostEntityFromSubCanvas =
       aspectRatio.elementContentFromViewBoxTransform(viewportBounds, subDocRect);
   const Transform2d surfaceFromSubCanvas = hostEntityFromSubCanvas * parentAbsoluteTransform;
 
-  // Save and override surfaceFromCanvasTransform for sub-document rendering.
   const Transform2d savedSurfaceFromCanvas = surfaceFromCanvasTransform_;
   surfaceFromCanvasTransform_ = surfaceFromSubCanvas;
 
-  // Traverse the sub-document's render tree, emitting draw calls to the same renderer.
   traverseSubDocument(subDocument.registry());
   fontRenderScope.finish();
   recordChildFontDependencies(
@@ -6116,11 +5997,9 @@ void RendererDriver::drawExternalUseInstance(SVGDocument& subDocument, std::stri
                                              Registry& hostRegistry, Entity hostEntity) {
   hostRegistry.get_or_emplace<components::FontPaintDependenciesComponent>(hostEntity).prepared =
       true;
-  // Prepare the sub-document's render tree.
   prepareSubDocument(subDocument);
   components::ScopedFontResourceRender fontRenderScope(subDocument.registry());
 
-  // Find the referenced element by ID.
   const Entity targetEntity =
       components::FindAttachedEntityByFragment(subDocument.registry(), RcString(fragmentId));
   if (targetEntity == entt::null) {
@@ -6132,7 +6011,6 @@ void RendererDriver::drawExternalUseInstance(SVGDocument& subDocument, std::stri
     return;
   }
 
-  // Find the target's RenderingInstanceComponent in the sub-document's render tree.
   const auto* targetInstance =
       subDocument.registry().try_get<components::RenderingInstanceComponent>(targetEntity);
   if (targetInstance == nullptr) {
@@ -6149,13 +6027,11 @@ void RendererDriver::drawExternalUseInstance(SVGDocument& subDocument, std::stri
     fontRenderScope.setCoverageRoot(targetEntity);
   }
 
-  // Layout places the instance relative to the <use> element, so its transforms map directly into
-  // the use's space.
+  // INVARIANT: Layout already places the instance relative to the `<use>` element, so its
+  // transforms need only the parent transform.
   const Transform2d savedSurfaceFromCanvas = surfaceFromCanvasTransform_;
   surfaceFromCanvasTransform_ = parentAbsoluteTransform;
 
-  // The render tree holds only the instance, so a full traversal applies every layer and viewport
-  // clip a same-document instance gets. The target's viewport clip is in the <use> element's space.
   renderer_.setTransform(parentAbsoluteTransform);
   const ScopedFlag subDocumentScope(drawingWithoutCanvas_);
   traverseSubDocument(subDocument.registry());
@@ -6233,7 +6109,8 @@ const std::vector<std::pair<int, Entity>>& RendererDriver::externalUseInstances(
   if (!inserted || externalUses.begin() == externalUses.end()) {
     return entry->second;
   }
-  // Offscreen feImage shadows number their own draw orders and are not drawn in the main tree.
+  // INVARIANT: feImage shadows number their own draw orders and are not drawn in the main tree, so
+  // leave them out.
   const std::vector<Entity> feImageShadowEntities = CollectOffscreenFeImageShadowEntities(registry);
   for (auto view = std::as_const(registry).view<const components::RenderingInstanceComponent>();
        const Entity entity : view) {
@@ -6312,7 +6189,7 @@ const std::vector<components::BoundsGeometryPiece>& RendererDriver::externalUseG
   }
   std::vector<components::BoundsGeometryPiece> geometry =
       measureExternalUseGeometry(hostRegistry, hostEntity);
-  // Measuring can add entries for other registries, so look this one up again.
+  // INVARIANT: Measuring can add entries for other registries, so do not reuse an earlier lookup.
   return externalUseGeometryCache_[&hostRegistry][hostEntity] = std::move(geometry);
 }
 
@@ -6340,11 +6217,9 @@ std::vector<components::BoundsGeometryPiece> RendererDriver::measureExternalUseG
   if (root == entt::null || !style.properties()) {
     return {};
   }
-  // Lay the fragment out with the occurrence's styles, exactly as drawing it does. Measuring is
-  // charged to its own frame allowance rather than the external instance work drawing charges;
-  // style matching for both still shares the frame's rule budget. Measuring recurses into the
-  // occurrence's own external uses and forgets those results afterwards, so the allowance is what
-  // bounds a family of documents that each use the next several times.
+  // INVARIANT: Measuring has its own frame allowance. It recurses into the external uses of the
+  // occurrence and forgets the results, so this allowance is what bounds a family of documents that
+  // each use the next one several times.
   ExternalUseStyleScope scope(
       child, root, hostRegistry, style, instance.resolvedFill, instance.resolvedStroke,
       externalUseStyleWork_, warningSink_, verbose_,
@@ -6353,20 +6228,21 @@ std::vector<components::BoundsGeometryPiece> RendererDriver::measureExternalUseG
     return {};
   }
   const ExternalUseInstanceScope instanceScope(child, root, EntityHandle(hostRegistry, hostEntity));
-  // The render tree may hold another occurrence's instance, as drawing finds it.
+  // INVARIANT: The render tree can hold the instance of another occurrence, so prepare it for this
+  // one.
   components::ExternalUseStyleRetention::PrepareInstance(child);
   prepareSubDocument(subDocument);
-  // The instance is laid out relative to the <use> element, so its world space is the use's. Its
-  // own external uses are measured in this layout too, then forgotten with it.
+  // INVARIANT: Bounds measured in this registry belong to the layout of one occurrence, so forget
+  // them before and after.
   forgetEffectBounds(child);
   const EntityHandle target(child, root);
   std::vector<components::BoundsGeometryPiece> geometry;
   if (const auto* rootInstance = child.try_get<components::RenderingInstanceComponent>(root)) {
-    // Includes the viewBox transform of a document root, which the layout helper leaves out.
+    // INVARIANT: Use the instance transform, which includes the viewBox transform of a document
+    // root. The layout helper leaves that out.
     const Transform2d useFromRoot = rootInstance->worldFromEntityTransform;
     collectObjectGeometry(child, root, useFromRoot, geometry);
   } else {
-    // The layout helper's result maps the root into the use's space.
     const Transform2d useFromRoot = components::LayoutSystem().getEntityFromWorldTransform(target);
     (void)components::ShapeSystem().collectShapeGeometry(target, useFromRoot,
                                                          geometryCollector(geometry));
@@ -6376,21 +6252,22 @@ std::vector<components::BoundsGeometryPiece> RendererDriver::measureExternalUseG
 }
 
 void RendererDriver::traverseSubDocument(Registry& registry) {
-  // Snapshot before preparing filters: feImage preparation can reorder instance storage.
+  // INVARIANT: Copy the entities before preparing filters, which can reorder instance storage.
   const std::vector<Entity> entities = CollectMainEntities(registry);
-  // Bounds measured in this registry belong to the layout of another occurrence.
+  // INVARIANT: Cached bounds of this registry can belong to the layout of another occurrence, so
+  // forget them.
   forgetEffectBounds(registry);
   std::shared_ptr<void> hostFilters = suspendFilters();
   std::vector<DeferredPop> hostSubtreeMarkers = std::exchange(subtreeMarkers_, {});
-  // A filter layer the host has open can pull off-surface sub-document content into view, so the
-  // sub-document must not cull against the surface while one is open.
+  // INVARIANT: A filter layer that the host has open can move off-surface content into view, so the
+  // sub-document must not cull against the surface while it is open.
   const bool hostInsideFilterLayer =
       std::exchange(insideEnclosingFilterLayer_, pushedFilterLayers_ != 0);
   prepareFilterGraphs(registry, entities);
   RenderingInstanceView view(registry, entities);
   traverse(view, registry);
-  // A subtree whose last entity was never visited would leave its layers open; close them here so
-  // the host's layer stack stays balanced.
+  // INVARIANT: A subtree whose last entity was not visited leaves its layers open. Close them, or
+  // the layer stack of the host becomes unbalanced.
   while (!subtreeMarkers_.empty()) {
     popEndedSubtrees(subtreeMarkers_, subtreeMarkers_.back().lastEntity);
   }

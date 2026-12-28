@@ -119,7 +119,8 @@ double ComputedRootFontSize(const Registry& registry, Entity entity,
     if (context->rootEntity == entity) {
       return properties.fontSize.get().value().value;
     }
-    // Installed root properties avoid re-entering style computation for root-owned rem.
+    // INVARIANT: Read the installed root style. Computing it here re-enters style computation when
+    // a property of the root uses rem.
     if (const auto* root = registry.try_get<ComputedStyleComponent>(context->rootEntity);
         root && root->properties()) {
       return root->properties()->fontSize.get().value().value;
@@ -148,7 +149,8 @@ bool IsApplicableStylesheet(const Registry& registry, const StylesheetComponent&
   if (!stylesheet.isUserAgentStylesheet) {
     return true;
   }
-  // The built-in sheet has an SVG default namespace; authored namespace handling is separate.
+  // INVARIANT: The built-in sheet has an SVG default namespace, so its rules must not match an
+  // element of another namespace.
   const auto* type = registry.try_get<ElementTypeComponent>(dataEntity);
   return type && type->inSvgNamespace();
 }
@@ -212,7 +214,8 @@ bool VisitCascadeImports(const StylesheetComponent& stylesheet, const DocumentLa
       !layers->allowsImportsOf(stylesheet.stylesheet)) {
     return true;
   }
-  // Imported rules precede the importing sheet's own rules in the cascade.
+  // SPEC: CSS Cascade 5, section 6.1 (Cascade Sorting Order): imported rules come before the
+  // importing sheet's own rules.
   UTILS_RELEASE_ASSERT(stylesheet.importedRuleIndexes.size() ==
                        stylesheet.importedStylesheets.size());
   for (std::size_t i = 0; i < stylesheet.importedStylesheets.size(); ++i) {
@@ -468,7 +471,7 @@ public:
 
 private:
   using Groups = std::span<const RuleIndex::AncestorHashGroup>;
-  // Bound probes across all candidates of an element, independent of selector-list length.
+  /// Bounds the probes for all candidates of an element, whatever the length of its selector lists.
   static constexpr std::size_t kMaximumGroupsPerElement = 256;
 
   StyleAncestorFilter* filter_;
@@ -928,7 +931,6 @@ struct ShadowedElementAdapter {
   }
 
   bool isKnownType() const {
-    // XML elements without an SVG element type are matched too.
     const auto* type = registry_.get().try_get<ElementTypeComponent>(dataEntity_);
     return type != nullptr && type->type() != svg::ElementType::Unknown;
   }
@@ -1321,7 +1323,8 @@ bool CanInheritPaint(const Registry& registry, Entity parent,
          !registry.all_of<DoNotInheritFillOrStrokeTag>(parent);
 }
 
-// Authored custom names sort before the supported element-specific property names.
+/// Whether \p properties declares custom properties. Names that start with `--` sort before the
+/// supported element-specific property names, so the first entry decides.
 bool HasLocalCustomProperties(const PropertyRegistry& properties) {
   const auto& deferred = properties.unparsedProperties;
   return !deferred.empty() && std::string_view(deferred.begin()->first).starts_with("--");
@@ -1346,8 +1349,9 @@ std::optional<CustomTokens> InheritedVariable(const ComputedStyle& record, std::
   return value ? std::optional(value->tokens()) : std::nullopt;
 }
 
-// Definitions borrow the winning declarations until the graph has published all its results.
-// Each retained sequence is admitted immediately, before any subsequent expansion can reference it.
+/// Resolves the custom properties that an element declares. Definitions borrow the winning
+/// declarations until the graph has published all its results. Each retained sequence is admitted
+/// immediately, before an expansion can refer to it.
 class CustomVariableOverlay {
 public:
   void collect(const RcString& name, const css::Declaration& decl) {
@@ -1434,7 +1438,7 @@ private:
   const bool accepted = !pass.budget.rejected() && overlay.apply(record, pass, warnings);
   deferred.erase(deferred.begin(), firstOrdinary);
   if (!accepted) {
-    // A refused override must not expose the inherited value it replaced.
+    // INVARIANT: A refused override must not expose the inherited value that it replaced.
     record.customProperties.reset();
     pass.cache.clear();
     pass.budget.noteRetainedCustomPropertyRefusal();
@@ -1465,8 +1469,8 @@ void RetainComputedRecord(StyleSystem::CascadePass& pass, ComputedStyle& record,
   if (pass.budget.retainComputedStyle(record, retainedBytes)) {
     record.resourceOpacities = resourceOpacities;
   } else {
-    // Once the aggregate retained-byte budget is exhausted, use bounded initial styles for the
-    // remainder of the pass instead of retaining attacker-sized local or inherited vectors.
+    // INVARIANT: After the retained-byte budget is spent, use initial styles of bounded size for
+    // the rest of the pass, or the document keeps attacker-sized local and inherited vectors.
     computedStyle.externalFill = false;
     computedStyle.externalStroke = false;
     record.properties = PropertyRegistry();
@@ -1777,8 +1781,8 @@ struct StyleSystem::RuleTrace {
     css::Specificity specificity;
   };
 
-  // A prior full-key hit or successful insertion already set the clock bit. An insertion
-  // can move bucket entries even without evicting one, so retain the installed slot instead.
+  /// An earlier hit or insertion of the same full key, which already set the clock bit. It keeps
+  /// the installed slot, because an insertion can move bucket entries even without evicting one.
   struct CacheHit {
     const ComputedStyleComponent* installed = nullptr;
     const ComputedStyle* parent = nullptr;
@@ -1807,6 +1811,8 @@ struct StyleSystem::RuleTrace {
            canonicalContextMatches(parent, *hit);
   }
 
+  /// Whether the local parse can wait until after the late cache probe. A complete trace without
+  /// diagnostics has already parsed these inputs without a warning, so the delay reorders none.
   static bool mayDeferMaterialization(const RuleTrace* trace, const MatchedCacheState& state) {
     return trace && trace->replayed && !trace->diagnostics && !state.parentReady &&
            state.initiallyCacheable;
@@ -2010,7 +2016,8 @@ struct StyleSystem::RuleTrace {
   }
 
   std::array<Match, 4> matches{};
-  // Both traces stay in this batch until owner replay finishes.
+  /// Matches of another trace of this batch, or null. Both traces stay in the batch until owner
+  /// replay finishes.
   const Match* borrowedMatches = nullptr;
 
   const Match* recordedMatches() const {
@@ -2152,8 +2159,9 @@ private:
         !child.work.tryChargeTogether(parent->work, pass_.budget)) {
       return false;
     }
-    // The child has already paid the work that precedes parent recursion. Both probes would
-    // hit marked entries and leave the clock untouched, so install the parent before the child.
+    // INVARIANT: Keep the order of the serial cascade: the child's work before parent recursion,
+    // then the parent, then the child. Both probes would hit marked entries, so the clock stays as
+    // it is.
     child.replayAncestorWork(pass_.ancestorFilter, entity, pass_.counters);
     parent->replayAncestorWork(pass_.ancestorFilter, child.parentEntity, pass_.counters);
     parent->installPriorHit(pass_.counters);
@@ -2408,8 +2416,8 @@ private:
 
   bool hasAdmittedShadowInput(Entity data) const {
     const auto& memo = shadowStyles_[static_cast<std::uint32_t>(data) % shadowStyles_.size()];
-    // This entry was recorded after local preflight. The light entity and its declaration
-    // component are immutable for this batch, so its local proof applies to another clone.
+    // INVARIANT: The entry was recorded after local preflight. Its proof holds for another clone
+    // only because the light entity and its declarations do not change during this batch.
     return memo.trace && memo.key.data == data;
   }
 
@@ -2419,13 +2427,13 @@ private:
       return registry.try_get<StyleComponent>(entity);
     }
     const Entity data = shadow->lightEntity;
-    // If reuse fails, ordinary style computation resolves its own local component.
     return hasAdmittedShadowInput(data) ? nullptr : registry.try_get<StyleComponent>(data);
   }
 
   bool tryReuseStyle(const Registry& registry, Entity entity, const ShadowEntityComponent* shadow,
                      const StyleComponent* local, RuleTrace& trace) {
-    // A root-prefix record may have been computed without the document root's font context.
+    // INVARIANT: Do not reuse a style for the root prefix. That record may have been computed
+    // without the font context of the document root.
     if (trace.rootPrefix) {
       return false;
     }
@@ -2450,7 +2458,8 @@ private:
 
   WarningPage& warningPage() {
     if (!warnings_) {
-      // A retained weak observer may outlive the page and its reservation.
+      // INVARIANT: Do not use make_shared. A weak observer can outlive the page, and would then
+      // keep its memory after the reservation ends.
       warnings_ = std::shared_ptr<WarningPage>(new WarningPage(lease_));
     }
     return *warnings_;
@@ -2568,7 +2577,8 @@ StyleSystem::PreparedBatch::PreparedBatch(Registry& registry, std::span<const En
   UTILS_RELEASE_ASSERT(entities.size() <= kMaximumElements);
   UTILS_RELEASE_ASSERT(!registry.ctx().contains<ExternalUseStyleContext>());
   UTILS_RELEASE_ASSERT(std::as_const(registry).view<const AnimatedValuesComponent>().empty());
-  // Type IDs can be lazily numbered even when a lookup finds no context entry.
+  // INVARIANT: Number these types before the workers start. A lookup can number a type lazily, even
+  // when it finds no context entry, and that is a race between workers.
   WarmCascadeTypes<
       donner::components::TreeComponent, donner::components::AttributesComponent,
       ElementTypeComponent, IdComponent, ClassComponent, StyleComponent, StylesheetComponent,
@@ -2681,15 +2691,15 @@ bool StyleSystem::PreparedBatch::computeAt(std::size_t index, Entity entity, Wor
   const auto* shadow = registry.try_get<ShadowEntityComponent>(entity);
   const auto* local = worker.localStyleForPreflight(registry, entity, shadow);
   if (!HasShallowLocalStyle(local)) {
-    // Decline before copying a deep local CSS tree.
+    // INVARIANT: Decline a deep local CSS tree before copying it. The copy recurses, and a worker
+    // can have a small stack.
     impl_->abandoned.store(true, std::memory_order_relaxed);
     return false;
   }
   UTILS_RELEASE_ASSERT(index < impl_->traces.entries.size());
-  // The constructor validated the slots before the workers received this immutable index.
   UTILS_RELEASE_ASSERT(impl_->traces.entities().data()[index] == entity);
   auto& trace = impl_->traces.entries[index];
-  // The root prefix can reach an element before traversal visits it.
+  // INVARIANT: The root prefix can reach an element before traversal does. Do not compute it again.
   if (trace.slot->style) {
     return true;
   }
@@ -2715,9 +2725,10 @@ bool StyleSystem::PreparedBatch::computeAt(std::size_t index, Entity entity, Wor
 std::size_t StyleSystem::PreparedBatch::commit(std::span<const Entity> requests,
                                                ParseWarningSink& warnings, bool useTraces) {
   UTILS_RELEASE_ASSERT(!impl_->finished);
-  // Sharing one provisional record proves the workers compared the complete local key and
-  // ordered rule list. A canonical hit additionally requires the rebound parent/root pair.
-  // A provider can maintain additional work counters. The owner evaluates it in serial order.
+  // INVARIANT: Do not replay with CascadeAncestorFilters. Its provider can keep work counters of
+  // its own, so the owner evaluates it in serial order. Traces that share a provisional record have
+  // equal local keys and rule lists, but a canonical hit also needs the same rebound parent and
+  // root.
   const bool replay = useTraces && !impl_->registry.ctx().contains<CascadeAncestorFilters>() &&
                       !impl_->abandoned.load(std::memory_order_relaxed);
   std::vector<RuleTrace::CacheHit> hits(
@@ -2746,8 +2757,8 @@ std::size_t StyleSystem::PreparedBatch::commit(std::span<const Entity> requests,
   return cascade.countRecordedWork(GetStyleCascadeMetrics(impl_->registry));
 }
 
-// All slots share the storage's ownership block. A cache eviction cannot uncharge a record
-// still reachable from an element or from another worker's inherited cache key.
+/// Pages of staged records. All slots share the ownership block of the storage, so a cache eviction
+/// cannot uncharge a record that an element or an inherited cache key of a worker still reaches.
 struct StyleSystem::StagedRecords::Storage {
   static constexpr std::size_t kPerPage = 16;
   using Page = std::array<std::optional<ComputedStyle>, kPerPage>;
@@ -2821,7 +2832,8 @@ std::shared_ptr<const ComputedStyle> StyleSystem::StagedRecords::retain(Computed
     return nullptr;
   }
   if (!storage_) {
-    // Deallocate the record pages with their lease even if a weak observer survives.
+    // INVARIANT: Do not use make_shared. The record pages must be freed with their lease, even if a
+    // weak observer survives.
     storage_ = std::shared_ptr<Storage>(new Storage());
     storage_->lease = lease_;
   }
@@ -2944,7 +2956,8 @@ void RefreshInlineCustomPropertyLocations(PropertyRegistry& properties,
     if (winner != properties.unparsedProperties.end() &&
         winner->second.specificity.isStyleAttribute() &&
         winner->second.declaration.important == declaration.important) {
-      // The last matching declaration at the selected importance owns the authored name.
+      // SPEC: CSS Cascade 5, section 6.1 (Cascade Sorting Order): the last declaration of equal
+      // importance wins, so its location replaces that of an earlier one.
       winner->second.declaration.sourceOffset = declaration.sourceOffset;
       winner->second.declaration.nameSourceByteLength = declaration.nameSourceByteLength;
     }
@@ -2958,7 +2971,6 @@ bool StyleSystem::updateStyle(EntityHandle handle, std::string_view style,
   auto& styleComponent = handle.get_or_emplace<StyleComponent>();
   StyleComponent candidate = styleComponent;
 
-  // Merge the new style string with the existing style attribute.
   auto& attributes = handle.get_or_emplace<donner::components::AttributesComponent>();
   const std::optional<RcString> existingStyleValue =
       attributes.getAttribute(xml::XMLQualifiedNameRef("style"));
@@ -2979,8 +2991,8 @@ bool StyleSystem::updateStyle(EntityHandle handle, std::string_view style,
   }
   const std::string mergedStyle = css::mergeStyleDeclarations(
       existingDeclarations, updateDeclarations, existingSpellings, updateSpellings);
-  // Apply the update in authored order so a later invalid value cannot displace a valid
-  // predecessor. The merged attribute supplies source offsets, not another cascade pass.
+  // INVARIANT: Apply the update itself, not the merged attribute. Merging keeps one declaration for
+  // each name, so a later invalid value would displace a valid predecessor.
   if (!candidate.updateStyle(style)) {
     return false;
   }
@@ -3116,8 +3128,6 @@ void StyleSystem::applyStylesheetRules(const Registry& registry, Entity treeEnti
   const bool unindexed = registry.ctx().contains<UnindexedCascadeForTesting>();
   CandidateListScope candidateScope;
   std::vector<std::uint32_t>& candidates = candidateScope.list();
-  // Apply one sheet's candidate rules in rule order; returns false once the style budget is
-  // exhausted. Rules that cannot match are not candidates and cost nothing.
   const auto applyRules = [&](std::uint64_t sheetRevision, std::size_t sheetOrdinal,
                               const css::Stylesheet& sheet, const RuleIndex& index,
                               bool isUserAgentStylesheet) {
@@ -3486,8 +3496,8 @@ std::optional<FontMetrics> TryResolveFontMetricParentContext(const Registry& reg
   if (const auto* fsState = registry.ctx().find<FontMetricFontSizeState>()) {
     fsState->present.store(true, std::memory_order_relaxed);
   }
-  // The root's font-relative font-size is based on the initial font metrics, not on the face that
-  // the root declaration itself selects.
+  // SPEC: CSS Values 4, section 6.1.1: without a parent, font-relative units in font-size use the
+  // metrics of the initial font, not of the face that the root selects.
   if (rootCtx.isRootElement) {
     return std::nullopt;
   }
@@ -3823,8 +3833,8 @@ void StyleSystem::resolveComputedParentFonts(const Registry& registry, Entity en
                                              PropertyRegistry& properties, StagedRecords* staging) {
   if (staging && (properties.fontSize.get().value().usesFontMetricUnit() ||
                   HasFontMetricInheritedLengths(properties))) {
-    // Font backends and dependency recording are document-owner operations. Replay this record on
-    // the serial owner instead of resolving font-table units from a speculative worker.
+    // INVARIANT: Only the document owner can use font backends and record font dependencies.
+    // Decline the record so that the owner replays it, or a speculative worker reads font tables.
     staging->declined_ = true;
     return;
   }
@@ -3930,7 +3940,8 @@ void StyleSystem::resolveRelativeFontProperties(const Registry& registry, Entity
     return true;
   }
   if (pass.staging) {
-    // Retained maps and token sequences are charged in canonical document order.
+    // INVARIANT: Only the owner computes custom properties, so that retained maps and token
+    // sequences are charged in document order.
     pass.staging->declined_ = true;
     return false;
   }
@@ -3953,7 +3964,8 @@ void StyleSystem::resolveRelativeFontProperties(const Registry& registry, Entity
     return true;
   }
   if (pass.staging) {
-    // Generated work must use the canonical owner's declaration budget.
+    // INVARIANT: Only the owner resolves variables, because generated work counts against its
+    // declaration budget.
     pass.staging->declined_ = true;
     return false;
   }
@@ -4014,9 +4026,9 @@ Entity ResolveStyleInheritanceParent(const Registry& registry,
                                      const ShadowEntityComponent* shadowComponent) {
   Entity treeParent = handle.get<donner::components::TreeComponent>().parent();
   if (treeParent == entt::null && shadowComponent != nullptr) {
-    // Detached offscreen shadow roots (patterns, masks, markers) inherit CSS properties from
-    // their light element's DOM parent. The light element can already be destroyed, because the
-    // shadow tree is only rebuilt with the next frame.
+    // INVARIANT: A detached shadow root, such as a pattern, mask or marker, inherits from the DOM
+    // parent of its light element. That element can already be destroyed, because the shadow tree
+    // is only rebuilt with the next frame.
     const auto* lightTree = registry.try_get<donner::components::TreeComponent>(dataEntity);
     treeParent = lightTree != nullptr ? lightTree->parent() : Entity(entt::null);
   }
@@ -4062,7 +4074,7 @@ bool StyleSystem::beginComputeProperties(const Registry& registry, Entity entity
                                          RuleTrace* capture, ParseWarningSink* workerAfter,
                                          RuleTrace* replay, PendingStyleFrame* pendingFrame) {
   if (computedStyle.style) {
-    return true;  // Already computed.
+    return true;
   }
 
   const entt::basic_handle<const Registry> handle(registry, entity);
@@ -4101,9 +4113,6 @@ bool StyleSystem::beginComputeProperties(const Registry& registry, Entity entity
     return true;
   }
 
-  // A complete warning-free trace has already parsed these immutable inputs, or found
-  // a worker entry whose original parse produced no warnings. With an unpublished parent,
-  // defer the redundant local parse until after the ordinary late cache probe.
   const bool deferMaterialization = RuleTrace::mayDeferMaterialization(replay, cacheState);
   auto record = declarations.materializeWhenRequested(styleComponent, early, deferMaterialization);
   const bool warningBeforeParent = early.warningAttempts() != warningAttemptsBefore;
@@ -4177,9 +4186,8 @@ void StyleSystem::finishComputeProperties(const Registry& registry, PendingStyle
   const PropertyState fillState = properties.fill.state;
   const PropertyState strokeState = properties.stroke.state;
 
-  // Inherit from parent, then charge the dynamic bytes retained by the final computed style.
-  // Charging the parent's source value alone misses large locally parsed vectors and can also
-  // differ from the actual value selected by the cascade.
+  // INVARIANT: Charge the bytes of the final style, after inheritance. The parent's source value
+  // misses large locally parsed vectors and can differ from the value that the cascade selects.
   std::size_t pendingUnresolvedBaseBytes = 0;
   if (!PrepareUnresolvedAnimationBases(pass, *record, properties, pendingUnresolvedBaseBytes,
                                        [&] { pass.staging->declined_ = true; })) {
@@ -4190,10 +4198,9 @@ void StyleSystem::finishComputeProperties(const Registry& registry, PendingStyle
   record->cachePlacement = static_cast<std::uint32_t>(frame.entity);
   RetainComputedRecord(pass, *record, computedStyle, resourceOpacities, pendingUnresolvedBaseBytes);
 
-  // Resolve font-size to absolute pixels. CSS spec requires the computed value of font-size to
-  // always be an absolute length. Relative units (em, %, ex) resolve against the parent's computed
-  // font-size, and percentages resolve against the parent font-size (not the viewBox). Local
-  // text-indent em lengths compute from that result before descendants inherit them.
+  // SPEC: CSS Fonts 4, section 2.5 (font-size): the computed value is an absolute length, and
+  // percentages refer to the parent's font size. Local text-indent lengths in em compute from it
+  // here, before descendants inherit them.
   resolveComputedParentFonts(registry, frame.entity, parent, properties, pass.staging);
   const double rootFontSizePx = ComputedRootFontSize(registry, handle.entity(), properties);
   properties.resolveTextDecorationThickness(rootFontSizePx);
@@ -4260,8 +4267,8 @@ const ComputedStyleComponent* StyleSystem::SerialCascade::resumeFrame(PendingSty
     diagnostics.markBeforeFlushed();
     auto& late = diagnostics.after();
     frame.warningAttemptsAfterParent = late.warningAttempts();
-    // When beginComputeProperties deferred materialization, RuleTrace guaranteed no staged
-    // diagnostics exist, so warnings_ is the exact early sink used during phase 1.
+    // INVARIANT: warnings_ is the early sink of phase 1. When beginComputeProperties deferred
+    // materialization, the trace had no diagnostics, so none are staged elsewhere.
     finishComputeProperties(registry_, frame, pass_, warnings_, late, this, nullptr, frame.replay);
   }
   if (frame.replay) {
@@ -4599,12 +4606,13 @@ namespace {
 struct CustomPropertyWinner {
   const css::Declaration* declaration = nullptr;
   css::Specificity specificity;
-  // Two null entities represent a source-less rule.
+  /// Element whose style attribute holds the winner. Null, like \ref sheetEntity, for a rule
+  /// without a source.
   Entity inlineEntity = entt::null;
   Entity sheetEntity = entt::null;
 };
 
-// Allow a full source-focus partition to resolve its retained endpoints in one batch.
+/// Lets a full source-focus partition resolve its retained endpoints in one batch.
 constexpr std::size_t kMaximumCustomPropertyQueryNames = 1024;
 constexpr std::size_t kMaximumCustomPropertyQueryInputBytes = 64 * 1024;
 
@@ -5409,8 +5417,8 @@ private:
 
   ResourceManagerContext& resources_;
   bool refusedFace_ = false;
-  // By index into the registered faces, which stays the same while this order is built. A zero rank
-  // denotes an entry that does not participate in authored layer order.
+  /// Priority of each registered face, by its index, which stays the same while this order is
+  /// built. A zero rank means that the face takes no part in the authored layer order.
   std::vector<Priority> priorities_;
   std::size_t next_ = 0;
 };
@@ -5460,7 +5468,8 @@ void StyleSystem::synchronizeDocumentFontFaces(Registry& registry) {
     return;
   }
 
-  // The revision does not change between the edits of a mutation batch.
+  // INVARIANT: Use no revision while a mutation batch is open. It does not change between the edits
+  // of a batch, so an order from before an edit would look current.
   const auto* document = registry.ctx().find<SVGDocumentContext>();
   const auto revision = document && !document->hasUncountedMutation()
                             ? std::optional(document->mutationRevision())
@@ -6882,18 +6891,11 @@ void StyleSystem::computeAllStyles(Registry& registry, ParseWarningSink& warning
       renderState != nullptr && renderState->needsFullStyleRecompute;
   const bool hasDirtyEntities = !registry.view<DirtyFlagsComponent>().empty();
 
-  // Selective pass: recompute only the entities flagged dirty. This depends on a two-part
-  // invariant that mutation hooks must uphold together, because either half alone is inert:
-  //
-  //   1. The entity's cached ComputedStyleComponent must have been removed. computeStyle() is
-  //      memoized (see computePropertiesInto, which returns early once `style` is set), so
-  //      a Style dirty flag on an entity whose cached style is still populated does nothing.
-  //   2. The entity must be flagged DirtyFlagsComponent::Style. Removing the cached style without
-  //      flagging it leaves the entity with no computed style at all, which later passes that
-  //      walk ComputedStyleComponent would then skip or dereference.
-  //
-  // Writers that cannot bound the affected entities, such as stylesheet or structural edits,
-  // instead request RenderTreeState::needsFullStyleRecompute.
+  // INVARIANT: A mutation hook must do two things for the selective pass. Remove the cached
+  // ComputedStyleComponent, because an entity that still has a style is not computed again. Mark
+  // DirtyFlagsComponent::Style, or the entity stays without a style and later passes skip or
+  // dereference it. A writer that cannot bound the affected entities, such as a stylesheet or
+  // structural edit, requests RenderTreeState::needsFullStyleRecompute instead.
   if (hasBeenBuilt && hasDirtyEntities && !needsFullStyleRecompute) {
     computeDirtyStyles(registry, warningSink, scheduler);
   } else {
@@ -6926,9 +6928,6 @@ void StyleSystem::computeDirtyStyles(Registry& registry, ParseWarningSink& warni
 
 void StyleSystem::computeMissingStyles(Registry& registry, ParseWarningSink& warningSink,
                                        StylePassScheduler scheduler) {
-  // Create placeholder ComputedStyleComponents for all elements in the range, since creating
-  // computed style components also creates the parents, and we can't modify the component list
-  // while iterating it.
   auto view = registry.view<donner::components::TreeComponent>();
   const auto isStyleable = [&](Entity entity) {
     return registry.all_of<ElementTypeComponent>(entity) ||
@@ -6944,7 +6943,6 @@ void StyleSystem::computeMissingStyles(Registry& registry, ParseWarningSink& war
     return;
   }
   SerialCascade cascade(registry, warningSink, nullptr, true, true);
-  // Compute the styles for all elements; computeStyle returns early for computed ones.
   for (auto entity : view) {
     if (isStyleable(entity)) {
       cascade.compute(entity);
@@ -6969,8 +6967,8 @@ bool StyleSystem::invalidateFontMetricStyles(Registry& registry) {
   if (!state || !state->present.load(std::memory_order_relaxed)) {
     return false;
   }
-  // A partial rebuild can enter here with only one dirty element. Once every style is
-  // discarded, recomputing just that element would leave its clean siblings without styles.
+  // INVARIANT: Request a full recompute. A partial rebuild can enter here with only one dirty
+  // element, and recomputing just that one leaves its clean siblings without styles.
   if (auto* renderState = registry.ctx().find<RenderTreeState>()) {
     renderState->requestFullStyleRecompute();
   }
@@ -7019,8 +7017,9 @@ bool StyleSystem::anyStylesheetUsesAttributeInSelector(Registry& registry,
     if (!sheet.isDocumentLinkedStylesheet && !HasSvgNamespace(registry, stylesheetEntity)) {
       continue;
     }
-    // The UA stylesheet's `a:link, a:visited` rule only depends on `href` for `<a>` elements,
-    // whose attribute writes already request a full style recompute; `<use>` retargeting does not.
+    // INVARIANT: Skip only href in the built-in sheet. Its `a:link, a:visited` rule depends on href
+    // for `<a>`, whose attribute writes already request a full restyle. Retargeting a `<use>` does
+    // not.
     if (sheet.isUserAgentStylesheet && localName == "href") {
       continue;
     }
@@ -7073,7 +7072,8 @@ bool NeedsRuleEditProbe(const Registry& registry, Entity entity) {
   if (registry.all_of<ComputedStyleComponent>(entity)) {
     return true;
   }
-  // A prior live edit can remove the computed record before the next frame.
+  // INVARIANT: Also probe an entity whose computed style an earlier edit removed before the next
+  // frame, or its changed matches are missed.
   const auto* dirty = registry.try_get<DirtyFlagsComponent>(entity);
   return dirty && dirty->test(DirtyFlagsComponent::Style);
 }
@@ -7085,8 +7085,9 @@ bool MatchChangedRules(const Registry& registry, std::span<const css::SelectorRu
   }
   const RuleIndex index(rules);
   if (index.hasPseudoElementRules()) {
-    // Pseudo-element rules affect span splitting, pseudo style components, and offscreen
-    // pseudo-pattern branches beyond ordinary element styles; fall back to full invalidation.
+    // INVARIANT: Pseudo-element rules also affect span splitting, pseudo style components and
+    // offscreen pseudo-pattern branches. A narrow edit leaves those stale, so fall back to full
+    // invalidation.
     return false;
   }
   std::vector<std::uint32_t> candidates;
@@ -7182,8 +7183,8 @@ void StyleSystem::markEditedStyleTargets(Registry& registry, std::span<const Ent
   if (retainable) {
     state.applyLiveStyleUpdate = applyRetained;
   } else {
-    // Sizes and transforms in em follow the font size, also those of descendants. A query before
-    // the next frame must not answer from the last one.
+    // INVARIANT: Sizes and transforms in em follow the font size, also those of descendants. Mark
+    // the layout stale, or a query before the next frame answers from the last one.
     state.preRenderLayoutCurrent = false;
   }
   constexpr uint16_t kNarrowed = DirtyFlagsComponent::Style | DirtyFlagsComponent::RenderInstance |
@@ -7194,12 +7195,13 @@ void StyleSystem::markEditedStyleTargets(Registry& registry, std::span<const Ent
     StyleSystem().invalidateComputed(node);
     node.remove<ComputedStopComponent>();
     if (retainable) {
-      // The other layout stays. The retained frame computes these again, a query before it too.
+      // INVARIANT: Remove only these. The retained frame, and a query before it, computes them
+      // again, but not the other layout.
       node.remove<ComputedAbsoluteTransformComponent, ComputedSizedElementComponent>();
     }
     auto& dirty = node.get_or_emplace<DirtyFlagsComponent>();
-    // A computed-style read between edits can materialize the intermediate style.
-    // Compare against the last prepared frame's order, recorded by the first edit.
+    // INVARIANT: Record the order only for the first edit. A computed-style read between edits can
+    // materialize an intermediate style, and the frame must compare against the last prepared one.
     if (retainable && !dirty.test(DirtyFlagsComponent::NarrowedStyle)) {
       dirty.narrowedStyleOrder = oldOrder[i];
     }
@@ -7241,8 +7243,8 @@ std::uint8_t StyleSystem::styleEditDependencies(const Registry& registry,
                                                 std::string_view attribute,
                                                 std::span<const std::string_view> changedClasses) {
   if (RequiresFullStyleBudgetReplay(registry)) {
-    // Prior refusals can leave fallback values. A custom budget can also change admission order
-    // during a narrow pass even when the previous full pass succeeded.
+    // INVARIANT: Do not narrow after a refusal or with a custom budget. A refusal can leave
+    // fallback values, and a custom budget can change the admission order of a narrow pass.
     return SelectorDependency::Ancestors;
   }
   std::uint8_t relations = 0;
@@ -7312,7 +7314,8 @@ bool HasLocalDeferredStyleGeometry(const PropertyRegistry& style, ElementType ty
 
 bool HasLocalStyleTransform(const PropertyRegistry& style) {
   const auto origin = style.transformOrigin.get();
-  // The SVG user-agent sheet explicitly sets 0 0. Units do not change a zero-length origin.
+  // INVARIANT: Compare the values without units. The built-in sheet sets 0 0, and the unit of a
+  // zero-length origin has no effect.
   return origin && origin->x.value == 0 && origin->y.value == 0 &&
          style.transformBox.get() == TransformBox::ViewBox &&
          style.vectorEffect.get() == VectorEffect::None && style.isolation.get() == Isolation::Auto;
@@ -7349,7 +7352,6 @@ std::optional<uint32_t> StyleSystem::retainedStyleOrder(const Registry& registry
     return std::nullopt;
   }
 
-  // Compare order and visibility inputs without retaining the old computed style.
   return static_cast<uint32_t>(*style.display.get()) |
          (static_cast<uint32_t>(*style.visibility.get()) << 8) |
          (static_cast<uint32_t>(*style.overflow.get()) << 16) |
@@ -7373,7 +7375,6 @@ void StyleSystem::invalidateForInteractiveStateChange(EntityHandle handle) {
 
 void StyleSystem::invalidateAll(EntityHandle handle) {
   invalidateComputed(handle);
-  // TODO: Reparse attributes.
 }
 
 }  // namespace donner::svg::components

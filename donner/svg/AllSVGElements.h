@@ -1,5 +1,4 @@
 #pragma once
-// The umbrella header lists every SVG element directly; a full graph duplicates that inventory.
 /**
  * @file
  * @hideincludegraph
@@ -72,18 +71,16 @@
 #include "donner/svg/SVGTextElement.h"                 // IWYU pragma: export
 #include "donner/svg/SVGTextPathElement.h"             // IWYU pragma: export
 #include "donner/svg/SVGTitleElement.h"                // IWYU pragma: export
+#include "donner/svg/SVGUnknownElement.h"              // IWYU pragma: keep
 #include "donner/svg/SVGUseElement.h"                  // IWYU pragma: export
 #include "donner/svg/SVGViewElement.h"                 // IWYU pragma: export
-
-// Types that are not fully-fledged SVG elements by themselves, so they aren't included in \ref
-// AllSVGElements.
-#include "donner/svg/SVGUnknownElement.h"  // IWYU pragma: keep
 
 namespace donner::svg {
 
 /**
  * A type list of all SVG element types, used by \ref donner::svg::ApplyLoadedElementAttribute and
- * \ref donner::svg::parser::SVGParser.
+ * \ref donner::svg::parser::SVGParser. \ref donner::svg::SVGUnknownElement is not in it, because it
+ * has no tag name of its own.
  */
 using AllSVGElements = entt::type_list<  //
     SVGAElement,                         //

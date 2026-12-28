@@ -306,7 +306,7 @@ void InvalidateShapeOrGeometry(EntityHandle handle, ElementType type,
   auto& dirty = handle.get_or_emplace<components::DirtyFlagsComponent>();
   dirty.mark(components::DirtyFlagsComponent::Shape |
              components::DirtyFlagsComponent::RenderInstance);
-  // Editing pathLength must mark style dirty so dependent <textPath> layout refreshes (#3679).
+  // INVARIANT: `pathLength` also changes the layout of each `<textPath>` on this path (#3679).
   if (name == XMLQualifiedNameRef("pathLength")) {
     dirty.mark(components::DirtyFlagsComponent::Style | components::DirtyFlagsComponent::Paint);
     components::StyleSystem().invalidateComputed(handle);
