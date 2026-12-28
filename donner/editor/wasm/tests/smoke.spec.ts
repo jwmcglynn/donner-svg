@@ -1607,18 +1607,19 @@ async function gateRasterTaskYields(raster: Worker, leaseMs: number) {
 
 type RasterGate = Awaited<ReturnType<typeof gateRasterTaskYields>>;
 
+function snapshotPreviewPointerTrace(owner: Worker) {
+  return owner.evaluate(() => {
+    const trace = (globalThis as unknown as Record<string, unknown>)
+      .__donnerPreviewPointerTrace as (unknown[] & { generation?: number }) | undefined;
+    return {
+      generation: trace?.generation,
+      entries: Array.isArray(trace) ? [...trace] : [],
+    };
+  });
+}
+
 async function readPreviewPointerTrace(owner: Worker, deadlineAtMs: number) {
-  return awaitBefore(
-    owner.evaluate(() => {
-      const trace = (globalThis as unknown as Record<string, unknown>)
-        .__donnerPreviewPointerTrace as (unknown[] & { generation?: number }) | undefined;
-      return {
-        generation: trace?.generation,
-        entries: Array.isArray(trace) ? [...trace] : [],
-      };
-    }),
-    deadlineAtMs,
-  );
+  return awaitBefore(snapshotPreviewPointerTrace(owner), deadlineAtMs);
 }
 
 // Step a gated raster worker until its newest rasterized frame shows the expanded pulse of this
@@ -4953,6 +4954,57 @@ async function withinStallGuard<T>(work: () => Promise<T>, message: string): Pro
   return outcome.value as T;
 }
 
+// Start a new pointer trace and return the previous one. Only the canvas owner runs the editor
+// shell, which writes the trace.
+async function replacePreviewPointerTrace(owner: Worker, generation: number | null) {
+  return withinStallGuard(() =>
+    owner.evaluate((next) => {
+      const scope = globalThis as unknown as Record<string, unknown>;
+      const previous = scope.__donnerPreviewPointerTrace;
+      scope.__donnerPreviewPointerTrace = Object.assign(
+        [],
+        next === null ? {} : { generation: next },
+      );
+      return previous;
+    }, generation), "the canvas owner starts a new preview pointer trace");
+}
+
+// End a pulse probe on every path: stop its instruments and keep what they recorded.
+async function writePulseEvidence({
+  testInfo,
+  owner,
+  orbProbe,
+  removeRasterYieldDelay,
+  evidence,
+}: {
+  testInfo: TestInfo;
+  owner: Worker | null;
+  orbProbe: ReturnType<typeof createAnimationOrbProbe>;
+  removeRasterYieldDelay: (() => Promise<unknown>) | null;
+  evidence: Record<string, unknown>;
+}) {
+  orbProbe.setTraceScreenshots(false);
+  await removeRasterYieldDelay?.();
+  const pointerTrace = owner === null ? null : await boundBrowserDiagnostic(
+    owner.evaluate(() => {
+      const scope = globalThis as unknown as Record<string, unknown>;
+      const trace = scope.__donnerPreviewPointerTrace;
+      delete scope.__donnerPreviewPointerTrace;
+      return trace;
+    }),
+    1000,
+  );
+  const pulsePath = testInfo.outputPath("animation-pulse-input.json");
+  await writeFile(
+    pulsePath,
+    JSON.stringify({ ...evidence, pulseScreenshots: orbProbe.screenshots, pointerTrace }, null, 2),
+  );
+  await testInfo.attach("animation-pulse-input", {
+    contentType: "application/json",
+    path: pulsePath,
+  });
+}
+
 async function exerciseAnimationPointerPulse({
   page,
   testInfo,
@@ -4978,27 +5030,15 @@ async function exerciseAnimationPointerPulse({
   orb: (deadlineAtMs?: number) => Promise<PixelBounds>;
   start: PixelBounds;
 }) {
-  let preQueuedPointerTrace: unknown;
   let initialPulseObservation: unknown = null;
-  let queuedPulseObservation: unknown = null;
   let pulseCompletionTrace: unknown = null;
   let pulseClickStartedEpochMs: number | null = null;
   let pulseClickFinishedEpochMs: number | null = null;
-  let delayedPulseClickStartedEpochMs: number | null = null;
-  let delayedPulseClickFinishedEpochMs: number | null = null;
-  let queuedPulseSteppingEpochMs: number | null = null;
-  let heldPulseHeight: number | null = null;
-  let queuedPulseCatchUp: unknown = null;
   let removeRasterYieldDelay: (() => Promise<unknown>) | null = null;
   const initialPulseDecisions: unknown[] = [];
-  const queuedPulseDecisions: unknown[] = [];
   try {
     if (interactionCaptureOwner === null) throw new Error("animation owner is unavailable");
-    // Only the canvas owner runs the editor shell, which writes this trace.
-    await withinStallGuard(() =>
-      interactionCaptureOwner.evaluate(() => {
-        (globalThis as unknown as Record<string, unknown>).__donnerPreviewPointerTrace = [];
-      }), "the canvas owner starts a new preview pointer trace");
+    await replacePreviewPointerTrace(interactionCaptureOwner, null);
     const pad = { x: box.x + originX + 184 * scale, y: box.y + originY + 314 * scale };
     const padRegion = {
       x: box.x + originX + 80 * scale,
@@ -5094,7 +5134,7 @@ async function exerciseAnimationPointerPulse({
     pulseClickStartedEpochMs = pulseClickNotBefore;
     let initialPulseTarget: number | null = null;
     // Gate raster progress before the click; the click is dispatched at the next stepped frame,
-    // without the long stall of the queued probe below. The frame retained for capture is the one
+    // without the long stall of the queued click case. The frame retained for capture is the one
     // whose document time the raster trace names, not a later frame rasterized while a hold
     // installs.
     // Capture may take seconds in Firefox, so the gate holds that frame until pixels are read.
@@ -5164,21 +5204,98 @@ async function exerciseAnimationPointerPulse({
       intervals: [50],
       message: "First pulse returns to its base diameter",
     }).toBeLessThanOrEqual(2 * scale);
+  } finally {
+    await writePulseEvidence({
+      testInfo,
+      owner: interactionCaptureOwner,
+      orbProbe,
+      removeRasterYieldDelay,
+      evidence: {
+        pulseClickStartedEpochMs,
+        pulseClickFinishedEpochMs,
+        initialPulseObservation,
+        pulseCompletionTrace,
+        initialPulseDecisions,
+      },
+    });
+  }
+}
+
+async function exerciseQueuedAnimationPulse({
+  page,
+  testInfo,
+  pulseButton,
+  scale,
+  owner,
+  orbProbe,
+  orb,
+  start,
+}: {
+  page: Page;
+  testInfo: TestInfo;
+  pulseButton: { x: number; y: number };
+  scale: number;
+  owner: Worker;
+  orbProbe: ReturnType<typeof createAnimationOrbProbe>;
+  orb: (deadlineAtMs?: number) => Promise<PixelBounds>;
+  start: PixelBounds;
+}) {
+  let firstPulseTrace: unknown = null;
+  let queuedPulseObservation: unknown = null;
+  let delayedPulseClickStartedEpochMs: number | null = null;
+  let delayedPulseClickFinishedEpochMs: number | null = null;
+  let queuedPulseSteppingEpochMs: number | null = null;
+  let heldPulseHeight: number | null = null;
+  let queuedPulseCatchUp: unknown = null;
+  let removeRasterYieldDelay: (() => Promise<unknown>) | null = null;
+  const queuedPulseDecisions: unknown[] = [];
+  try {
+    orbProbe.setTraceScreenshots(true);
+    const raster = await findRasterTaskWorker(page);
+    if (kPulseRasterYieldDelayMs > 0 && kPulseRasterYieldDelayPhase === "all") {
+      removeRasterYieldDelay = await delayRasterTaskYields(raster, kPulseRasterYieldDelayMs);
+    }
+    // An ordinary click names the element that the queued click must reach. Its pulse must end
+    // before the stall, so that the held frame shows the base orb.
+    const firstTraceGeneration = Date.now();
+    await replacePreviewPointerTrace(owner, firstTraceGeneration);
+    const firstClickNotBefore = Date.now();
+    await withinStallGuard(
+      () => page.mouse.click(pulseButton.x, pulseButton.y),
+      "the first click is delivered to the page",
+    );
+    const kClickEvent = 0;
+    await expect.poll(async () => {
+      const { entries } = await snapshotPreviewPointerTrace(owner);
+      return dispatchedInputVersion(entries, kClickEvent, firstClickNotBefore) !== null;
+    }, {
+      timeout: stallGuardFor(testInfo.timeout),
+      intervals: [16],
+      message: "the first click reaches the preview document",
+    }).toBe(true);
+    await expect.poll(async () => {
+      const snapshot = await snapshotPreviewPointerTrace(owner);
+      firstPulseTrace = snapshot;
+      return presentedPulseCompletion(
+        snapshot,
+        firstTraceGeneration,
+        null,
+        firstClickNotBefore,
+      ) !== null;
+    }, {
+      timeout: stallGuardFor(testInfo.timeout),
+      intervals: [16],
+      message: "a frame after the first pulse is presented before the raster stall",
+    }).toBe(true);
     if (kPulseRasterYieldDelayMs > 0 && kPulseRasterYieldDelayPhase === "queued") {
       removeRasterYieldDelay = await delayRasterTaskYields(raster, kPulseRasterYieldDelayMs);
     }
     // Hold raster progress longer than the pulse before delivering another click. Its target
     // remains the displayed pad, but its begin time must use the dispatch-time preview clock.
     const pulseTraceGeneration = Date.now();
-    if (interactionCaptureOwner === null) throw new Error("animation owner is unavailable");
-    preQueuedPointerTrace = await interactionCaptureOwner.evaluate((generation) => {
-      const scope = globalThis as unknown as Record<string, unknown>;
-      const previous = scope.__donnerPreviewPointerTrace;
-      scope.__donnerPreviewPointerTrace = Object.assign([], { generation });
-      return previous;
-    }, pulseTraceGeneration);
-    const firstClick = Array.isArray(preQueuedPointerTrace)
-      ? preQueuedPointerTrace.find((row) => row[1] === 2 && row[2] === 0 && row[5] === true)
+    const previousTrace = await replacePreviewPointerTrace(owner, pulseTraceGeneration);
+    const firstClick = Array.isArray(previousTrace)
+      ? previousTrace.find((row) => row[1] === 2 && row[2] === 0 && row[5] === true)
       : undefined;
     if (!firstClick) throw new Error("the normal pulse dispatch trace is unavailable");
     // The gate holds one yield for the stall, then releases yields one at a time after the click.
@@ -5202,7 +5319,7 @@ async function exerciseAnimationPointerPulse({
           message: "raster stall exceeds the short pulse duration",
         }).toBeGreaterThanOrEqual(1000);
         delayedPulseClickStartedEpochMs = Date.now();
-        await page.mouse.click(box.x + originX + 456 * scale, pad.y);
+        await page.mouse.click(pulseButton.x, pulseButton.y);
         delayedPulseClickFinishedEpochMs = Date.now();
         const queuedPulseDeadline = performance.now() + scaledMs(5000);
         queuedPulseSteppingEpochMs = Date.now();
@@ -5243,45 +5360,21 @@ async function exerciseAnimationPointerPulse({
         }
       }), "queued pulse observation failed");
   } finally {
-    orbProbe.setTraceScreenshots(false);
-    await removeRasterYieldDelay?.();
-    const pointerTrace = interactionCaptureOwner === null ? null : await boundBrowserDiagnostic(
-      interactionCaptureOwner.evaluate(() => {
-        const scope = globalThis as unknown as Record<string, unknown>;
-        const trace = scope.__donnerPreviewPointerTrace;
-        delete scope.__donnerPreviewPointerTrace;
-        return trace;
-      }),
-      1000,
-    );
-    const pulsePath = testInfo.outputPath("animation-pulse-input.json");
-    await writeFile(
-      pulsePath,
-      JSON.stringify(
-        {
-          pulseClickStartedEpochMs,
-          pulseClickFinishedEpochMs,
-          delayedPulseClickStartedEpochMs,
-          delayedPulseClickFinishedEpochMs,
-          queuedPulseSteppingEpochMs,
-          heldPulseHeight,
-          queuedPulseCatchUp,
-          initialPulseObservation,
-          preQueuedPointerTrace,
-          queuedPulseObservation,
-          pulseCompletionTrace,
-          initialPulseDecisions,
-          queuedPulseDecisions,
-          pulseScreenshots: orbProbe.screenshots,
-          pointerTrace,
-        },
-        null,
-        2,
-      ),
-    );
-    await testInfo.attach("animation-pulse-input", {
-      contentType: "application/json",
-      path: pulsePath,
+    await writePulseEvidence({
+      testInfo,
+      owner,
+      orbProbe,
+      removeRasterYieldDelay,
+      evidence: {
+        firstPulseTrace,
+        delayedPulseClickStartedEpochMs,
+        delayedPulseClickFinishedEpochMs,
+        queuedPulseSteppingEpochMs,
+        heldPulseHeight,
+        queuedPulseCatchUp,
+        queuedPulseObservation,
+        queuedPulseDecisions,
+      },
     });
   }
 }
@@ -5884,6 +5977,36 @@ test(
       start.minX,
       0,
     );
+    expect(fatalMessages).toEqual([]);
+  },
+);
+
+// The queued click has its own Preview and budget, because its captures wait for the GPU as the
+// input checks above do.
+test(
+  "animation preview plays a click queued behind a raster stall",
+  async ({ page, browserName }, testInfo) => {
+    const {
+      box,
+      canvasOwner,
+      fatalMessages,
+      orb,
+      orbProbe,
+      originX,
+      originY,
+      scale,
+      start,
+    } = await openAnimatedPreview(page, browserName, testInfo);
+    await exerciseQueuedAnimationPulse({
+      page,
+      testInfo,
+      pulseButton: { x: box.x + originX + 456 * scale, y: box.y + originY + 314 * scale },
+      scale,
+      owner: canvasOwner,
+      orbProbe,
+      orb,
+      start,
+    });
     expect(fatalMessages).toEqual([]);
   },
 );
