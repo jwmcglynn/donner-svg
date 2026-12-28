@@ -192,6 +192,11 @@ public:
    */
   xml::ApplySourceEditResult applySourceEdit(const svg::source::SourceEdit& edit);
 
+  /// Read the drafts of the source pane again, with the whole text if needed, and publish what is
+  /// still wrong. The pane text does not change.
+  /// @return True if the document took one of them.
+  bool retryDrafts();
+
   /// Publish the diagnostic of the document's own source in place of the last one, which is about
   /// an edit that was refused and that the user has taken back.
   void discardRefusedEditDiagnostic();

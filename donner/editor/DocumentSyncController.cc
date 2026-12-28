@@ -350,7 +350,7 @@ bool FinalizeMirroredDeltaText(EditorApp& app, TextEditor& textEditor, std::stri
     return true;
   }
   if (workingText != source) {
-    QueueSourceWritebackReparse(app, workingText, previousSourceText, lastWritebackSourceText);
+    ApplySourceWriteback(app, workingText, previousSourceText, lastWritebackSourceText);
     return true;
   }
   MarkMirroredDocumentSource(app, std::string(source), previousSourceText, lastWritebackSourceText);
@@ -635,7 +635,8 @@ void RecordDispatchedSourceUndo(EditorApp& app, const DispatchSourceTextChangeRe
 }  // namespace
 
 void DocumentSyncController::dispatchTextChange(EditorApp& app, std::string_view newSource,
-                                                std::optional<std::size_t> cursorOffset) {
+                                                std::optional<std::size_t> cursorOffset,
+                                                bool whileTyping) {
   std::string mappedNewSource;
   if (DocumentNeedsPreDispatchFlush(app)) {
     mappedNewSource =
@@ -660,16 +661,25 @@ void DocumentSyncController::dispatchTextChange(EditorApp& app, std::string_view
   }
   const DispatchSourceTextChangeResult result =
       intents.empty() ? DispatchSourceTextChange(app, newSource, &previousSourceText_,
-                                                 &lastWritebackSourceText_)
+                                                 &lastWritebackSourceText_, whileTyping)
                       : DispatchSourceEditIntents(app, intents, newSource, &previousSourceText_,
-                                                  &lastWritebackSourceText_);
+                                                  &lastWritebackSourceText_, whileTyping);
   sourceTextRefused_ = result.refusedAtLimit;
   RecordDispatchedSourceUndo(app, result, wasRefused, beforePaneText, beforeText, newSource,
                              previousSourceText_, cursorOffset, &activeTypingUndoRevision_);
 }
 
+void DocumentSyncController::retryDeferredDrafts(EditorApp& app) {
+  if (RetryDeferredDrafts(app) && sourceTextRefused_ &&
+      !app.document().sourceView().hasLimitError()) {
+    previousSourceText_ = app.document().paneText();
+    sourceTextRefused_ = false;
+  }
+}
+
 void DocumentSyncController::flushPendingTextEdits(EditorApp& app, TextEditor& textEditor) {
   if (!textEditor.isTextChanged() && !textChangePending_) {
+    retryDeferredDrafts(app);
     textDispatchThrottled_ = false;
     stylesheetEditBurst_ = false;
     textChangeIdleTimer_ = 0.0f;
@@ -695,7 +705,8 @@ void DocumentSyncController::flushPendingTextEdits(EditorApp& app, TextEditor& t
   const std::size_t cursorOffset =
       textEditor.getByteOffsetAtCoordinates(textEditor.getCursorPosition());
   app.syncDirtyFromSource(newSource);
-  dispatchTextChange(app, newSource, cursorOffset);
+  dispatchTextChange(app, newSource, cursorOffset, /*whileTyping=*/false);
+  retryDeferredDrafts(app);
   textChangePending_ = false;
   textDispatchThrottled_ = false;
   stylesheetEditBurst_ = false;
@@ -725,8 +736,8 @@ void DocumentSyncController::handleTextEdits(EditorApp& app, TextEditor& textEdi
                                    std::make_move_iterator(editIntents.end()));
   app.syncDirtyFromSource(newSource);
   textEditor.resetTextChanged();
-  const bool dispatchNow =
-      !textDispatchThrottled_ || stylesheetEdit || deltaSeconds >= kTextChangeDebounceSeconds;
+  const bool whileTyping = deltaSeconds < kTextChangeDebounceSeconds;
+  const bool dispatchNow = !textDispatchThrottled_ || stylesheetEdit || !whileTyping;
   if (dispatchNow) {
     std::string dispatchSource = newSource;
     std::optional<std::size_t> dispatchCursor = cursorOffset;
@@ -743,7 +754,10 @@ void DocumentSyncController::handleTextEdits(EditorApp& app, TextEditor& textEdi
         dispatchCursor = textEditor.getByteOffsetAtCoordinates(textEditor.getCursorPosition());
       }
     }
-    dispatchTextChange(app, dispatchSource, dispatchCursor);
+    dispatchTextChange(app, dispatchSource, dispatchCursor, whileTyping);
+    if (!whileTyping) {
+      retryDeferredDrafts(app);
+    }
     textDispatchThrottled_ = true;
     textChangePending_ = false;
     stylesheetEditBurst_ = stylesheetEdit;

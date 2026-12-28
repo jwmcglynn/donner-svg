@@ -211,6 +211,10 @@ public:
   SourceEditResult applyAcceptedDocumentEdit(std::size_t docStart, std::size_t docEnd,
                                              std::string_view replacement);
 
+  /// Whether an edit with \ref SourceEdit::deferDraftRetry left drafts that no \ref retryDrafts
+  /// has read yet.
+  [[nodiscard]] bool hasDeferredDraftRetry() const;
+
   /// Retry pending drafts until none is accepted; returns the count accepted.
   std::size_t retryDrafts();
 

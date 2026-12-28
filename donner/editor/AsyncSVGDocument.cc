@@ -473,8 +473,7 @@ bool AsyncSVGDocument::applyQueuedCommand(
   }
   applyOne(command);
   if (lastFlushResult_.rolledBackReplacementBatch) {
-    // INVARIANT: Stop here. The rollback replaced the document, so the handles in later commands
-    // belong to the old one.
+    // INVARIANT: Stop here. The rollback can replace elements that later commands refer to.
     return true;
   }
   if (command.kind == EditorCommand::Kind::ReplaceDocument) {
@@ -691,6 +690,23 @@ xml::ApplySourceEditResult AsyncSVGDocument::applySourceEdit(const svg::source::
   return result;
 }
 
+bool AsyncSVGDocument::retryDrafts() {
+  if (!sourceView_.has_value()) {
+    return false;
+  }
+  const bool accepted = sourceView_->retryDrafts() > 0;
+  // INVARIANT: Drop these deltas. The source pane shows the text of the drafts already.
+  (void)sourceView_->takePendingByteDeltas();
+  lastEditExceededLimit_ = sourceView_->hasLimitError();
+  lastSourceEditKeptAsDraft_ = sourceView_->hasDrafts();
+  publishParseDiagnostics({}, sourceView_->latestDiagnostic());
+  if (accepted) {
+    frameVersion_.fetch_add(1, std::memory_order_release);
+    ++nonTransformRevision_;
+  }
+  return accepted;
+}
+
 void AsyncSVGDocument::discardRefusedEditDiagnostic() {
   lastEditExceededLimit_ = false;
   lastSourceEditFailureReason_ = svg::source::SourceEditFailureReason::None;
@@ -733,12 +749,35 @@ bool AsyncSVGDocument::loadFromString(std::string_view svgBytes) {
   return true;
 }
 
+/// The smallest edit that changes \p currentPane to \p targetPane, byte for byte.
+svg::source::SourceEdit ComputeMinimalPaneFallbackEdit(std::string_view currentPane,
+                                                       std::string_view targetPane, bool* isNoOp) {
+  std::size_t prefix = 0;
+  const std::size_t commonLimit = std::min(currentPane.size(), targetPane.size());
+  while (prefix < commonLimit && currentPane[prefix] == targetPane[prefix]) {
+    ++prefix;
+  }
+  std::size_t oldEnd = currentPane.size();
+  std::size_t newEnd = targetPane.size();
+  while (oldEnd > prefix && newEnd > prefix && currentPane[oldEnd - 1] == targetPane[newEnd - 1]) {
+    --oldEnd;
+    --newEnd;
+  }
+  *isNoOp = (prefix == oldEnd && prefix == newEnd);
+  return svg::source::SourceEdit{
+      .start = prefix,
+      .end = oldEnd,
+      .replacement = std::string(targetPane.substr(prefix, newEnd - prefix)),
+  };
+}
+
 void AsyncSVGDocument::applyReplacementBatch(const EditorCommand& command) {
   if (command.replacements.empty() || !sourceView_.has_value()) {
     return;
   }
 
   const std::string sourceBefore(sourceView_->sourceText());
+  const std::string paneBefore = sourceView_->paneText();
   const bool priorApplied = lastFlushResult_.appliedCommands;
   ReplacementBatchEdits edits = ApplyReplacementBatchEdits(*sourceView_, command, sourceBefore);
   if (!edits.failed) {
@@ -757,18 +796,15 @@ void AsyncSVGDocument::applyReplacementBatch(const EditorCommand& command) {
 
   if (!edits.sourceRestored) {
     // INVARIANT: A refused batch changes no text. If the text is different anyway, go back to
-    // sourceBefore, which has the earlier edits of this flush.
-    ParseWarningSink rollbackSink;
-    auto rollbackParsed = openSourceText(sourceBefore, rollbackSink);
-    if (rollbackParsed.hasError()) {
-      publishParseDiagnostics(CopyWarnings(rollbackSink), std::move(rollbackParsed.error()));
-      return;
+    // paneBefore, which has the earlier edits of this flush.
+    bool isNoOp = false;
+    const svg::source::SourceEdit rollback =
+        ComputeMinimalPaneFallbackEdit(sourceView_->paneText(), paneBefore, &isNoOp);
+    if (!isNoOp) {
+      (void)applySourceEdit(rollback);
     }
-    (void)setDocumentMaybeStructural(std::move(rollbackParsed).result());
-    lastFlushResult_.sourceDeltas.clear();
     recordAppliedCommand(command);
-    lastFlushResult_.replacedDocument = true;
-    lastFlushResult_.preserveUndoOnReparse = true;
+    lastFlushResult_.forceWholeSourceMirror = true;
     lastFlushResult_.rolledBackReplacementBatch = true;
     lastFlushResult_.hadPriorAppliedCommandsOnRollback = priorApplied;
   }
@@ -822,28 +858,6 @@ void AsyncSVGDocument::applyPasteShapes(const EditorCommand& command) {
                                          pasteResult.sourceDeltas.end());
   }
   lastFlushResult_.pastedElements = std::move(pasteResult.pastedElements);
-}
-
-/// The smallest edit that changes \p currentPane to \p targetPane, byte for byte.
-svg::source::SourceEdit ComputeMinimalPaneFallbackEdit(std::string_view currentPane,
-                                                       std::string_view targetPane, bool* isNoOp) {
-  std::size_t prefix = 0;
-  const std::size_t commonLimit = std::min(currentPane.size(), targetPane.size());
-  while (prefix < commonLimit && currentPane[prefix] == targetPane[prefix]) {
-    ++prefix;
-  }
-  std::size_t oldEnd = currentPane.size();
-  std::size_t newEnd = targetPane.size();
-  while (oldEnd > prefix && newEnd > prefix && currentPane[oldEnd - 1] == targetPane[newEnd - 1]) {
-    --oldEnd;
-    --newEnd;
-  }
-  *isNoOp = (prefix == oldEnd && prefix == newEnd);
-  return svg::source::SourceEdit{
-      .start = prefix,
-      .end = oldEnd,
-      .replacement = std::string(targetPane.substr(prefix, newEnd - prefix)),
-  };
 }
 
 void AsyncSVGDocument::applyReplaceDocument(const EditorCommand& command) {

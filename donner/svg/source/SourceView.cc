@@ -1156,6 +1156,10 @@ bool SourceView::hasDrafts() const {
   return !impl_->drafts.empty();
 }
 
+bool SourceView::hasDeferredDraftRetry() const {
+  return impl_->hasDeferredDraftRetry && !impl_->drafts.empty();
+}
+
 bool SourceView::hasLimitError() const {
   return impl_->drafts.hasLimitError();
 }

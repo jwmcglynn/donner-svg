@@ -63,7 +63,8 @@ public:
   ///   debounce time, all text is dispatched now. Callers that need that pass one second.
   void handleTextEdits(EditorApp& app, TextEditor& textEditor, float deltaSeconds);
 
-  /// Flush any throttled source-pane edits immediately into the document and undo timeline.
+  /// Flush any throttled source-pane edits immediately into the document and undo timeline, and
+  /// read text that stayed a draft while the user typed.
   /// Call before a canvas mutation or undo/redo so chronological history order is preserved.
   void flushPendingTextEdits(EditorApp& app, TextEditor& textEditor);
 
@@ -92,8 +93,13 @@ private:
   /// @param app Application that holds the document.
   /// @param newSource All of the text in the pane.
   /// @param cursorOffset Cursor byte offset after the edit, if known.
+  /// @param whileTyping Whether other drafts and a read of the whole text wait for a pause.
   void dispatchTextChange(EditorApp& app, std::string_view newSource,
-                          std::optional<std::size_t> cursorOffset = std::nullopt);
+                          std::optional<std::size_t> cursorOffset, bool whileTyping);
+
+  /// Read the drafts that waited for a pause.
+  /// @param app Application that holds the document.
+  void retryDeferredDrafts(EditorApp& app);
 
   /// Replace the text in the pane with the source of the document.
   /// @param app Application that holds the document.

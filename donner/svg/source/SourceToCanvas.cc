@@ -3328,6 +3328,7 @@ bool TryAcceptAllDrafts(SourceViewImpl& impl, SourceEditResult& outResult) {
 /// As \ref TryAcceptAllDrafts. If the text is not valid, the error goes to the drafts that have no
 /// diagnostic of their own, and to a single draft, because then the error is in that draft.
 bool AcceptAllDraftsOrExplain(SourceViewImpl& impl, SourceEditResult& outResult) {
+  impl.hasDeferredDraftRetry = false;
   if (TryAcceptAllDrafts(impl, outResult)) {
     return true;
   }

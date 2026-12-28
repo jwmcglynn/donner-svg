@@ -11,7 +11,6 @@
 #include "donner/base/ParseResult.h"
 #include "donner/base/ParseWarningSink.h"
 #include "donner/base/xml/XMLParser.h"
-#include "donner/base/xml/XMLTokenizer.h"
 #include "donner/editor/EditorCommand.h"
 #include "donner/editor/EditorParseOptions.h"
 #include "donner/svg/parser/SVGParser.h"
@@ -27,10 +26,11 @@ struct SourceTextEdit {
   std::string_view replacement;
 };
 
-struct StructuredApplyResult {
-  bool applied = false;
-  bool keptAsDraft = false;
-  bool refusedAtLimit = false;
+/// What the document did with an edit of the source pane.
+enum class PaneEditOutcome {
+  Taken,           ///< The pane text of the document has the edit, maybe as a draft.
+  RefusedAtLimit,  ///< A limit of the document refused the edit.
+  Locked,          ///< This thread reads the document, so it cannot change now.
 };
 
 struct SelectionRemapTarget {
@@ -166,126 +166,70 @@ std::optional<SourceTextEdit> BuildSingleSourceTextEdit(std::string_view oldSour
   };
 }
 
-std::optional<std::string> ApplySourceTextEdit(std::string_view source,
-                                               const SourceEditIntent& intent) {
-  if (intent.offset > source.size() || intent.removedLength > source.size() - intent.offset) {
-    return std::nullopt;
-  }
-
-  std::string result(source);
-  result.replace(intent.offset, intent.removedLength, intent.replacement);
-  return result;
-}
-
-bool QueueEditorSourceRecovery(EditorApp& app, std::string_view source, bool preserveUndo = true) {
-  app.applyMutation(EditorCommand::ReplaceDocumentCommand(std::string(source), preserveUndo));
-  return true;
-}
-
-bool ContainsCompleteDoctype(std::string_view text) {
-  bool found = false;
-  xml::detail::XMLTokenizerImpl tokenizer(text);
-  tokenizer.run([&](const xml::XMLToken& token) {
-    if (!found && token.type == xml::XMLTokenType::Doctype) {
-      const std::string_view tok = token.text(text);
-      if (tok.size() >= 2 && tok.back() == '>' && tok[tok.size() - 2] == ']') {
-        found = true;
-      }
-    }
-  });
-  return found;
-}
-
-bool PaneMatchesPreviousSource(const svg::source::SourceView& sourceView,
-                               std::string_view previousSource) {
-  return sourceView.hasDrafts() ? sourceView.paneText() == previousSource
-                                : sourceView.sourceText() == previousSource;
-}
-
-bool CanRunStructuredSourceEdit(const EditorApp& app, std::string_view previousSource,
-                                const SourceTextEdit& edit) {
-  (void)edit;
-  if (!app.structuredEditingEnabled() || !app.hasDocument() || !app.document().hasSourceView()) {
-    return false;
-  }
-  const svg::source::SourceView& sourceView = app.document().sourceView();
-  if (sourceView.document().xmlDocument().declaresDoctypeInternalSubset() ||
-      ContainsCompleteDoctype(edit.replacement)) {
-    return false;
-  }
-  return PaneMatchesPreviousSource(sourceView, previousSource);
-}
-
-StructuredApplyResult TryApplyStructuredSourceEdit(EditorApp& app, std::string_view previousSource,
-                                                   const SourceTextEdit& edit) {
-  if (!CanRunStructuredSourceEdit(app, previousSource, edit)) {
-    return {};
-  }
-  const svg::source::SourceView& sourceView = app.document().sourceView();
+/// Make one edit of the pane text in the document.
+///
+/// @param app Active editor document owner.
+/// @param edit Edit of the pane text of the document.
+/// @param whileTyping Whether other drafts and a read of the whole text wait for a pause.
+PaneEditOutcome ApplyPaneEdit(EditorApp& app, const SourceTextEdit& edit, bool whileTyping) {
   const std::vector<SelectionRemapTarget> selectionTargets = CaptureSelectionRemapTargets(app);
-
   const xml::ApplySourceEditResult result = app.document().applySourceEdit(svg::source::SourceEdit{
       .start = edit.offset,
       .end = edit.offset + edit.removedLength,
       .replacement = std::string(edit.replacement),
-      .expectedVersion = sourceView.sourceVersion(),
+      .deferDraftRetry = whileTyping,
   });
-
-  if (result.limitExceeded) {
-    return StructuredApplyResult{.keptAsDraft = true, .refusedAtLimit = true};
-  }
-  if (result.applied && !result.diagnostic.has_value()) {
+  if (result.applied) {
     RemapSelectionAfterStructuredSourceEdit(app, selectionTargets);
+    return PaneEditOutcome::Taken;
   }
-  return StructuredApplyResult{
-      .applied = result.applied,
-      .keptAsDraft = !result.applied && app.document().lastSourceEditKeptAsDraft()};
+  if (result.limitExceeded) {
+    return PaneEditOutcome::RefusedAtLimit;
+  }
+  return app.document().lastSourceEditKeptAsDraft() ? PaneEditOutcome::Taken
+                                                    : PaneEditOutcome::Locked;
 }
 
-std::string_view PaneBaselineForStructuredChange(const EditorApp& app,
-                                                 std::string_view previousSource,
-                                                 std::string& storage) {
-  if (!app.hasDocument() || !app.document().hasSourceView() ||
-      !app.document().sourceView().hasDrafts()) {
-    return previousSource;
+/// Change the pane text of the document to \p newSource with one edit. Without a document, open
+/// the text.
+PaneEditOutcome ApplyPaneText(EditorApp& app, std::string_view newSource, bool whileTyping) {
+  if (!app.hasDocument() || !app.document().hasSourceView()) {
+    app.applyMutation(EditorCommand::ReplaceDocumentCommand(std::string(newSource)));
+    return PaneEditOutcome::Taken;
   }
-  storage = app.document().sourceView().paneText();
-  return storage;
-}
-
-/// Apply a whole-text change as one edit through `SourceView`.
-StructuredApplyResult TryApplyStructuredSourceChange(EditorApp& app,
-                                                     std::string_view previousSource,
-                                                     std::string_view newSource) {
-  if (app.hasDocument() && app.document().hasSourceView() &&
-      app.document().sourceView().hasLimitError()) {
+  if (app.document().sourceView().hasLimitError()) {
     app.document().discardRefusedEditDiagnostic();
   }
-  std::string paneBaseline;
-  const std::string_view baseline =
-      PaneBaselineForStructuredChange(app, previousSource, paneBaseline);
-  std::optional<SourceTextEdit> edit = BuildSingleSourceTextEdit(baseline, newSource);
-  if (!edit.has_value()) {
-    return {};
-  }
-  return TryApplyStructuredSourceEdit(app, baseline, *edit);
+  const std::string pane = app.document().paneText();
+  const std::optional<SourceTextEdit> edit = BuildSingleSourceTextEdit(pane, newSource);
+  return edit.has_value() ? ApplyPaneEdit(app, *edit, whileTyping) : PaneEditOutcome::Taken;
 }
 
 }  // namespace
 
-void QueueSourceWritebackReparse(EditorApp& app, std::string_view newSource,
-                                 std::string* previousSourceText,
-                                 std::optional<std::string>* lastWritebackSourceText) {
+void ApplySourceWriteback(EditorApp& app, std::string_view newSource,
+                          std::string* previousSourceText,
+                          std::optional<std::string>* lastWritebackSourceText) {
   *previousSourceText = std::string(newSource);
   *lastWritebackSourceText = *previousSourceText;
+  (void)ApplyPaneText(app, newSource, /*whileTyping=*/false);
+}
 
-  app.applyMutation(
-      EditorCommand::ReplaceDocumentCommand(*previousSourceText, /*preserveUndoOnReparse=*/true));
+bool RetryDeferredDrafts(EditorApp& app) {
+  if (!app.hasDocument() || !app.document().hasSourceView() ||
+      !app.document().sourceView().hasDeferredDraftRetry()) {
+    return false;
+  }
+  const std::vector<SelectionRemapTarget> selectionTargets = CaptureSelectionRemapTargets(app);
+  if (app.document().retryDrafts()) {
+    RemapSelectionAfterStructuredSourceEdit(app, selectionTargets);
+  }
+  return true;
 }
 
 DispatchSourceTextChangeResult DispatchSourceTextChange(
     EditorApp& app, std::string_view newSource, std::string* previousSourceText,
-    std::optional<std::string>* lastWritebackSourceText) {
+    std::optional<std::string>* lastWritebackSourceText, bool whileTyping) {
   if (lastWritebackSourceText->has_value() && newSource == **lastWritebackSourceText) {
     *previousSourceText = std::string(newSource);
     lastWritebackSourceText->reset();
@@ -300,14 +244,12 @@ DispatchSourceTextChangeResult DispatchSourceTextChange(
   }
 
   lastWritebackSourceText->reset();
-  const StructuredApplyResult result =
-      TryApplyStructuredSourceChange(app, *previousSourceText, newSource);
-  if (result.refusedAtLimit) {
-    return DispatchSourceTextChangeResult{.refusedAtLimit = true};
-  }
-
-  if (!result.applied && !result.keptAsDraft) {
-    (void)QueueEditorSourceRecovery(app, newSource);
+  const PaneEditOutcome outcome = ApplyPaneText(app, newSource, whileTyping);
+  if (outcome != PaneEditOutcome::Taken) {
+    // INVARIANT: Keep the old baseline. The next change then differs from it and brings this text
+    // too.
+    return DispatchSourceTextChangeResult{.refusedAtLimit =
+                                              outcome == PaneEditOutcome::RefusedAtLimit};
   }
 
   *previousSourceText = std::string(newSource);
@@ -317,80 +259,57 @@ DispatchSourceTextChangeResult DispatchSourceTextChange(
   };
 }
 
-/// Apply all of a batch as one edit after a limit refused one of its edits. The result of the batch
-/// can fit although a step of it does not.
+namespace {
+
+/// Apply the edit intents to the document one by one, and then what is left of the change to
+/// \p newSource as one edit.
 ///
 /// @param app Active editor document owner.
-/// @param newSource Source text after the batch.
-/// @param workingSource Source of the document. Set to \p newSource unless the edit is refused.
-/// @return False if a limit refuses this edit too.
-bool ApplyRefusedBatchAsOneEdit(EditorApp& app, std::string_view newSource,
-                                std::string* workingSource) {
-  app.document().discardRefusedEditDiagnostic();
-  const std::optional<SourceTextEdit> edit = BuildSingleSourceTextEdit(*workingSource, newSource);
-  if (!edit.has_value()) {
-    return true;
+/// @param intents Edits of the pane text, each of the text after the ones before.
+/// @param newSource Pane text after the batch.
+/// @param whileTyping Whether other drafts and a read of the whole text wait for a pause.
+/// @param workingSource Pane text of the document. Gets the edits that it took.
+PaneEditOutcome ApplySourceIntentBatch(EditorApp& app, std::span<const SourceEditIntent> intents,
+                                       std::string_view newSource, bool whileTyping,
+                                       std::string* workingSource) {
+  if (!app.document().hasSourceView() || app.document().paneText() != *workingSource) {
+    return ApplyPaneText(app, newSource, whileTyping);
   }
-  const StructuredApplyResult result = TryApplyStructuredSourceEdit(app, *workingSource, *edit);
-  if (result.refusedAtLimit) {
-    return false;
-  }
-  if (!result.applied && !result.keptAsDraft) {
-    (void)QueueEditorSourceRecovery(app, newSource);
-  }
-  *workingSource = std::string(newSource);
-  return true;
-}
-
-bool IntentBatchRequiresFullReparse(const EditorApp& app,
-                                    const std::vector<SourceEditIntent>& intents,
-                                    std::string_view newSource) {
-  (void)intents;
-  if (!app.hasDocument() || !app.document().hasSourceView()) {
-    return false;
-  }
-  return app.document().sourceView().document().xmlDocument().declaresDoctypeInternalSubset() ||
-         ContainsCompleteDoctype(newSource);
-}
-
-/// Apply each edit intent through `SourceView`.
-bool ApplySourceIntentBatch(EditorApp& app, const std::vector<SourceEditIntent>& intents,
-                            std::string_view newSource, std::string* workingSource) {
-  if (IntentBatchRequiresFullReparse(app, intents, newSource)) {
-    (void)QueueEditorSourceRecovery(app, newSource);
-    *workingSource = std::string(newSource);
-    return true;
-  }
+  // INVARIANT: The edits of a batch reach the document together. Only the text after the last one
+  // counts, so nothing reads the whole text for one in between.
+  const bool isBatch = intents.size() > 1;
   for (const SourceEditIntent& intent : intents) {
-    std::optional<std::string> nextSource = ApplySourceTextEdit(*workingSource, intent);
-    if (!nextSource.has_value()) {
-      (void)QueueEditorSourceRecovery(app, newSource);
-      *workingSource = std::string(newSource);
-      return true;
+    if (intent.offset > workingSource->size() ||
+        intent.removedLength > workingSource->size() - intent.offset) {
+      break;
     }
-
     const SourceTextEdit edit{
         .offset = intent.offset,
         .removedLength = intent.removedLength,
         .replacement = intent.replacement,
     };
-    const StructuredApplyResult result = TryApplyStructuredSourceEdit(app, *workingSource, edit);
-    if (result.refusedAtLimit) {
-      return intents.size() > 1 && ApplyRefusedBatchAsOneEdit(app, newSource, workingSource);
+    const PaneEditOutcome outcome = ApplyPaneEdit(app, edit, whileTyping || isBatch);
+    if (outcome == PaneEditOutcome::RefusedAtLimit && isBatch) {
+      break;
     }
-    if (!result.applied && !result.keptAsDraft) {
-      (void)QueueEditorSourceRecovery(app, newSource);
-      *workingSource = std::string(newSource);
-      return true;
+    if (outcome != PaneEditOutcome::Taken) {
+      return outcome;
     }
-    *workingSource = std::move(*nextSource);
+    workingSource->replace(intent.offset, intent.removedLength, intent.replacement);
   }
-  return true;
+  const PaneEditOutcome outcome = ApplyPaneText(app, newSource, whileTyping);
+  if (!whileTyping) {
+    (void)RetryDeferredDrafts(app);
+  }
+  return outcome;
 }
+
+}  // namespace
 
 DispatchSourceTextChangeResult DispatchSourceEditIntents(
     EditorApp& app, const std::vector<SourceEditIntent>& intents, std::string_view newSource,
-    std::string* previousSourceText, std::optional<std::string>* lastWritebackSourceText) {
+    std::string* previousSourceText, std::optional<std::string>* lastWritebackSourceText,
+    bool whileTyping) {
   if (lastWritebackSourceText->has_value() && newSource == **lastWritebackSourceText) {
     *previousSourceText = std::string(newSource);
     lastWritebackSourceText->reset();
@@ -405,22 +324,21 @@ DispatchSourceTextChangeResult DispatchSourceEditIntents(
   }
 
   if (intents.empty()) {
-    return DispatchSourceTextChange(app, newSource, previousSourceText, lastWritebackSourceText);
+    return DispatchSourceTextChange(app, newSource, previousSourceText, lastWritebackSourceText,
+                                    whileTyping);
   }
 
   std::string workingSource = *previousSourceText;
   lastWritebackSourceText->reset();
-  if (!ApplySourceIntentBatch(app, intents, newSource, &workingSource)) {
+  const PaneEditOutcome outcome =
+      ApplySourceIntentBatch(app, intents, newSource, whileTyping, &workingSource);
+  if (outcome != PaneEditOutcome::Taken) {
     const bool appliedEarlierIntents = workingSource != *previousSourceText;
     *previousSourceText = std::move(workingSource);
     return DispatchSourceTextChangeResult{
         .dispatchedMutation = appliedEarlierIntents,
-        .refusedAtLimit = true,
+        .refusedAtLimit = outcome == PaneEditOutcome::RefusedAtLimit,
     };
-  }
-
-  if (workingSource != newSource) {
-    (void)QueueEditorSourceRecovery(app, newSource);
   }
 
   *previousSourceText = std::string(newSource);
@@ -465,12 +383,6 @@ bool ValidateStructuredSourceEdits(EditorApp& app, std::span<const SourceEditInt
   return true;
 }
 
-void RollbackCommittedSource(EditorApp& app, std::string_view before) {
-  if (QueueEditorSourceRecovery(app, before)) {
-    std::ignore = app.flushFrame();
-  }
-}
-
 struct CommittedSourceStepResult {
   bool ok = false;
   bool needsRollback = false;
@@ -492,7 +404,8 @@ CommittedSourceStepResult ApplyCommittedSourceEditStep(
   if (!result.applied || result.sourceDeltas.size() != 1) {
     return CommittedSourceStepResult{
         .ok = false,
-        .needsRollback = hasAppliedDeltas || result.applied,
+        .needsRollback =
+            hasAppliedDeltas || result.applied || app.document().lastSourceEditKeptAsDraft(),
     };
   }
   if (!ProjectCommittedSource(app, result, selection)) {
@@ -513,7 +426,7 @@ std::optional<std::vector<xml::XMLSourceDelta>> CommitStructuredSourceEdits(
     return std::nullopt;
   }
 
-  const std::string before(app.document().sourceText());
+  const std::string before = app.document().paneText();
   const auto selection = CaptureSelectionRemapTargets(app);
   std::vector<xml::XMLSourceDelta> deltas;
   deltas.reserve(edits.size());
@@ -525,7 +438,7 @@ std::optional<std::vector<xml::XMLSourceDelta>> CommitStructuredSourceEdits(
         app, edit, offsetShift, expectedVersion, !deltas.empty(), selection);
     if (!step.ok) {
       if (step.needsRollback) {
-        RollbackCommittedSource(app, before);
+        (void)ApplyPaneText(app, before, /*whileTyping=*/false);
       }
       return std::nullopt;
     }

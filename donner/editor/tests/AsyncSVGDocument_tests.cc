@@ -408,9 +408,8 @@ TEST(AsyncSVGDocumentTest, TypedInvalidValueIsPublishedUntilItIsRepaired) {
   replace("\"5\"", "\"not-a-length\"");
   EXPECT_FALSE(doc.hasDrafts());
   ASSERT_THAT(doc.parseDiagnostics(),
-              testing::ElementsAre(
-                  testing::Field(&ParseDiagnostic::reason,
-                                 testing::HasSubstr("Invalid length or percentage"))));
+              testing::ElementsAre(testing::Field(
+                  &ParseDiagnostic::reason, testing::HasSubstr("Invalid length or percentage"))));
   const std::string_view attribute = "width=\"not-a-length\"";
   const std::size_t start = doc.sourceText().find(attribute);
   EXPECT_THAT(doc.parseDiagnostics().front().range,

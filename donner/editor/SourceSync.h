@@ -30,41 +30,60 @@ struct DispatchSourceTextChangeResult {
   bool refusedAtLimit = false;
 };
 
-/// Queue the editor-side sync for source text that was written by the
-/// editor itself (drag-end transform writeback, delete-element patch...).
+/// Make the document take source text that the editor itself wrote into the source pane.
 ///
-/// Self-generated writebacks happen AFTER the DOM has already been
-/// mutated by the editor. Re-classifying the text patch back onto that
-/// live DOM would be redundant, and worse, it would leave every
-/// `XMLNode` source range at its pre-patch offsets. A later source edit
-/// or writeback can then map a changed byte offset onto the next
-/// sibling. Always queue a preserving reparse instead: the source ranges
-/// refresh, undo remains intact, and the compositor's structural-remap
-/// path keeps unchanged layer caches usable when the tree shape is
-/// stable.
+/// Edits that already changed the document change nothing here. The rest reaches the document as
+/// one edit, and the document stays the same object.
 ///
-/// Updates both source baselines so subsequent user edits diff against
-/// the new text, and records the exact bytes so the text-change
-/// debouncer recognizes the self-initiated `setText()` echo and
-/// suppresses a duplicate dispatch.
+/// Updates both source baselines, so that later edits are compared with the new text and
+/// \ref DispatchSourceTextChange passes over the change signal of the pane for the same bytes.
 ///
-void QueueSourceWritebackReparse(EditorApp& app, std::string_view newSource,
-                                 std::string* previousSourceText,
-                                 std::optional<std::string>* lastWritebackSourceText);
+/// @param app Active editor document owner.
+/// @param newSource Text in the source pane.
+/// @param previousSourceText Set to \p newSource.
+/// @param lastWritebackSourceText Set to \p newSource.
+void ApplySourceWriteback(EditorApp& app, std::string_view newSource,
+                          std::string* previousSourceText,
+                          std::optional<std::string>* lastWritebackSourceText);
 
-/// Route a source-pane text change through XML structured editing or full reparse.
+/// Make the document take the text of the source pane.
 ///
-/// Self-initiated writebacks recorded via `QueueSourceWritebackReparse()` are
-/// filtered out here so the source-pane change signal does not enqueue a
-/// second `ReplaceDocumentCommand` for the same bytes.
+/// The change is one edit of the pane text of the document, which stays the same object. Text that
+/// is not valid stays a draft. If there is no document yet, the text is opened with the next flush.
+/// A change that \ref ApplySourceWriteback made is skipped.
+///
+/// @param app Active editor document owner.
+/// @param newSource Text in the source pane.
+/// @param previousSourceText Text at the last call, which gets \p newSource if the document takes
+///   it.
+/// @param lastWritebackSourceText Text of the last \ref ApplySourceWriteback. Gets reset.
+/// @param whileTyping Whether other drafts and a read of the whole text wait for a pause. Call
+///   \ref RetryDeferredDrafts then.
 DispatchSourceTextChangeResult DispatchSourceTextChange(
     EditorApp& app, std::string_view newSource, std::string* previousSourceText,
-    std::optional<std::string>* lastWritebackSourceText);
+    std::optional<std::string>* lastWritebackSourceText, bool whileTyping = false);
 
-/// Route source-pane edit intents through XML structured editing or full reparse.
+/// As \ref DispatchSourceTextChange, with the edits that led to the text. The document gets each
+/// one at its place, and then what they leave of the change.
+///
+/// @param app Active editor document owner.
+/// @param intents Edits of the pane text, each of the text after the ones before.
+/// @param newSource Text in the source pane.
+/// @param previousSourceText As for \ref DispatchSourceTextChange. If a limit refuses the change,
+/// it
+///   gets the edits in front of the refused one.
+/// @param lastWritebackSourceText As for \ref DispatchSourceTextChange.
+/// @param whileTyping As for \ref DispatchSourceTextChange.
 DispatchSourceTextChangeResult DispatchSourceEditIntents(
     EditorApp& app, const std::vector<SourceEditIntent>& intents, std::string_view newSource,
-    std::string* previousSourceText, std::optional<std::string>* lastWritebackSourceText);
+    std::string* previousSourceText, std::optional<std::string>* lastWritebackSourceText,
+    bool whileTyping = false);
+
+/// Read the drafts that edits left while the user typed, with the whole text if needed. Costs
+/// nothing if there are none.
+///
+/// @return True if there were some. The document may have taken them.
+bool RetryDeferredDrafts(EditorApp& app);
 
 /// Commit a revision-bound structured source command before mirroring its delta into the editor.
 /// @param app Active editor document owner.
