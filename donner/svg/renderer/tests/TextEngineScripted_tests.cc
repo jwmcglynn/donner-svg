@@ -4809,9 +4809,9 @@ TEST(TextEngineScriptedTest, LongWrappedTextWithARightToLeftLetterStaysVisible) 
     std::size_t words;
     bool ordered;
   };
-  // The first text has 25000 Latin letters. The memory limit of bidi layout is near 80000
+  // The first text has 25000 Latin letters. The memory limit of bidi layout is just below 90000
   // characters, and the second text has more.
-  for (const Case& input : {Case{6250, true}, Case{30000, false}}) {
+  for (const Case& input : {Case{6250, true}, Case{18500, false}}) {
     SCOPED_TRACE(input.words);
     std::string value;
     for (std::size_t word = 0; word < input.words; ++word) {
@@ -4858,6 +4858,20 @@ TEST(TextEngineScriptedTest, BidiTextOverTheMemoryLimitKeepsItsLayoutInLogicalOr
     ASSERT_THAT(logical, SizeIs(5));
     EXPECT_THAT(CountBidiGlyphs(logical), Eq(0u));
     EXPECT_THAT(CountLines(logical), Eq(input.lines));
+
+    // Every letter has the same advance, so the text takes the positions of left-to-right letters,
+    // which bidi layout does not touch.
+    std::string latin = input.value;
+    latin.replace(latin.size() - 4, 4, "xy");
+    span.text = RcString(latin);
+    span.end = latin.size();
+    const auto expected = LayoutWithGeometryLimit(1024u * 1024u, span, params);
+    ASSERT_THAT(expected, SizeIs(5));
+    for (std::size_t index = 0; index < expected.size(); ++index) {
+      SCOPED_TRACE(index);
+      EXPECT_THAT(logical[index].xPosition, DoubleNear(expected[index].xPosition, 1e-6));
+      EXPECT_THAT(logical[index].yPosition, DoubleNear(expected[index].yPosition, 1e-6));
+    }
   }
 
   auto params = MakeTextParams(20);
