@@ -3159,10 +3159,10 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
       }
       --*failFrameEncoderCloseForTesting;
     }
-    if (frameGpuEncoder->recordedCommandCount() == 0) {
-      // Finishing an encoder that recorded nothing would spend one of the submission's command
-      // buffers on a buffer with no work in it, and the frame closes its encoder at every
-      // boundary whether or not anything was drawn between two of them.
+    if (frameGpuEncoder->recordedCommandCount() == 0 && !frameGpuEncoder->hasRecordingError()) {
+      // INVARIANT: An encoder that recorded nothing, and refused nothing, is not finished. The
+      // frame closes its encoder at every boundary, and each empty buffer would use up one of the
+      // submission's few.
       if (reopen) {
         return true;
       }
