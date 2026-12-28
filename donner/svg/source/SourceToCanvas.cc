@@ -540,6 +540,9 @@ std::optional<SiblingRun> BuildRunForParent(const SourceViewImpl& impl, Entity p
     run.lastIndex = run.children.size();
   }
   ExtendRunOverAdjacentTextAndDrafts(reg, impl.drafts, run);
+  if (run.children.empty()) {
+    run.docEnd = *parentOpen->end.offset + reg.get<SourceNodeLengths>(parent).contentBytes();
+  }
   return run;
 }
 
@@ -640,6 +643,32 @@ void AppendKeptRangePlaceholder(SiblingRun& run, std::vector<Entity> entities, s
   });
 }
 
+/// Whether the children of \p parent need exactly the bytes from \p start to \p end. They do not if
+/// a stored length is wrong, or if an entity in the content expands to nothing.
+bool ChildrenFillRange(const Registry& reg, Entity parent, std::size_t start, std::size_t end) {
+  std::size_t remaining = end - start;
+  for (const Entity child : CollectChildren(reg, parent)) {
+    const auto* lengths = reg.try_get<SourceNodeLengths>(child);
+    if (lengths == nullptr || lengths->totalBytes > remaining) {
+      return false;
+    }
+    remaining -= lengths->totalBytes;
+  }
+  return remaining == 0;
+}
+
+/// Whether the children in \p run are behind each other in front of \p contentEnd.
+bool ChildrenEndBefore(const SiblingRun& run, std::size_t contentEnd) {
+  std::size_t cursor = run.parentOpenEnd;
+  for (std::size_t i = 0; i < run.children.size(); ++i) {
+    if (run.childStarts[i] < cursor || run.childEnds[i] < run.childStarts[i]) {
+      return false;
+    }
+    cursor = run.childEnds[i];
+  }
+  return cursor <= contentEnd;
+}
+
 void BuildOpeningTagOnlyRun(const SourceViewImpl& impl, SiblingRun& run, Entity child,
                             std::size_t docStart, std::size_t docEnd,
                             std::string_view replacement) {
@@ -703,7 +732,8 @@ bool TryOpeningTagOnlyOptimization(const SourceViewImpl& impl, SiblingRun& run,
   const Entity child = run.children[run.firstIndex];
   const auto open = ComputeOpeningTagRange(reg, impl.rootEntity(), child, impl.prologBytes);
   const auto close = ComputeClosingTagRange(reg, impl.rootEntity(), child, impl.prologBytes);
-  if (!open.has_value() || !close.has_value()) {
+  if (!open.has_value() || !close.has_value() ||
+      !ChildrenFillRange(reg, child, *open->end.offset, *close->start.offset)) {
     return false;
   }
   if (docStart < *open->start.offset || docEnd > *open->end.offset || docEnd == *open->end.offset) {
@@ -1744,13 +1774,6 @@ bool PrecheckParsedRun(const SourceViewImpl& impl, const SiblingRun& run,
         SourceRange{FileOffset::Offset(run.docStart), FileOffset::Offset(run.docEnd)});
     return false;
   }
-  if (!VerifyDirectChildLengthSum(impl.registry(), run.parent)) {
-    outResult.failureReason = SourceEditFailureReason::RequiresFullDocumentReparse;
-    outResult.diagnostic = ParseDiagnostic::Error(
-        "Parent length sum mismatch before incremental commit",
-        SourceRange{FileOffset::Offset(run.docStart), FileOffset::Offset(run.docEnd)});
-    return false;
-  }
   hasUnlocatedElement = ParsedRunHasUnlocatedElement(parsedRunRoot, run);
   return true;
 }
@@ -2040,7 +2063,15 @@ bool TryApplyAtParent(SourceViewImpl& impl, Entity parent, std::size_t runDocSta
   const std::size_t maxIncrementalParseBytes =
       std::max<std::size_t>(singleAttemptFloor, impl.sourceText.size() * 4u);
   std::optional<SiblingRun> run = BuildRunForParent(impl, parent, runDocStart, runDocEnd);
-  if (!run.has_value()) {
+  const auto close =
+      ComputeClosingTagRange(impl.registry(), impl.rootEntity(), parent, impl.prologBytes);
+  if (!run.has_value() || !close.has_value()) {
+    return false;
+  }
+  if (!ChildrenEndBefore(*run, *close->start.offset)) {
+    outResult.diagnostic = ParseDiagnostic::Error(
+        "The stored source positions do not fit the source text",
+        SourceRange{FileOffset::Offset(run->docStart), FileOffset::Offset(run->docEnd)});
     return false;
   }
   if (DraftCrossesOffset(impl.drafts, run->docStart) ||
@@ -2895,6 +2926,23 @@ bool ApplyEditAcrossParents(SourceViewImpl& impl, std::size_t docStart, std::siz
          TryFullDocumentReparse(impl, candidatePane, outResult, warnings);
 }
 
+/// Whether the lengths of the source, the root element, and the elements around the given range add
+/// up. Then all positions that an edit of the range needs are right.
+bool LengthsAddUpAt(const SourceViewImpl& impl, std::size_t docStart, std::size_t docEnd) {
+  const Registry& reg = impl.registry();
+  const Entity root = impl.rootEntity();
+  if (!impl.hasLengthsInsideSource() ||
+      impl.prologBytes + reg.get<SourceNodeLengths>(root).totalBytes + impl.epilogBytes !=
+          impl.sourceText.size()) {
+    return false;
+  }
+  Entity parent = FindDeepestParentForRange(impl, docStart, docEnd);
+  while (parent != root && VerifyDirectChildLengthSum(reg, parent)) {
+    parent = reg.get<TreeComponent>(parent).parent();
+  }
+  return parent == root && VerifyDirectChildLengthSum(reg, root);
+}
+
 bool ApplyResolvedEditCore(SourceViewImpl& impl, std::size_t docStart, std::size_t docEnd,
                            std::string_view replacement, const std::string& candidatePane,
                            bool allowFullDocumentReparse, bool insertBeforePointDraft,
@@ -2906,6 +2954,14 @@ bool ApplyResolvedEditCore(SourceViewImpl& impl, std::size_t docStart, std::size
   if (!impl.lengthsValid) {
     return HandleInvalidLengthsEdit(impl, docStart, docEnd, candidatePane, allowFullDocumentReparse,
                                     warnings, outResult);
+  }
+  // INVARIANT: No edit makes the lengths wrong. If they are wrong nevertheless, reading them again
+  // from the accepted text keeps all nodes, and an edit never uses positions outside of the text.
+  if (!LengthsAddUpAt(impl, docStart, docEnd) && !impl.initializeLengthsFromSource()) {
+    outResult.diagnostic = ParseDiagnostic::Error(
+        "The stored source positions do not fit the source text",
+        SourceRange{FileOffset::Offset(docStart), FileOffset::Offset(docEnd)});
+    return false;
   }
   if (TouchesRootTagOrOutside(impl, docStart, docEnd, replacement)) {
     return TryApplyRootOrOutsideWithFallback(impl, docStart, docEnd, replacement, candidatePane,

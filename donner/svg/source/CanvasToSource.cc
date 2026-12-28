@@ -323,7 +323,9 @@ std::optional<SourceRange> WorkingNodeRange(const Registry& registry, Pending& p
                                             std::size_t prologBytes) {
   const auto start = WorkingStartOffset(registry, pending, rootEntity, node, prologBytes);
   const auto lengths = WorkingLengths(registry, pending, node);
-  if (!start.has_value() || !lengths.has_value()) {
+  if (!start.has_value() || !lengths.has_value() || !lengths->tagsFit() ||
+      *start > pending.projectedSourceSize ||
+      lengths->totalBytes > pending.projectedSourceSize - *start) {
     return std::nullopt;
   }
   return SourceRange{FileOffset::Offset(*start), FileOffset::Offset(*start + lengths->totalBytes)};
@@ -336,12 +338,12 @@ std::optional<SourceRange> WorkingOpeningTagRange(const Registry& registry, Pend
   if (!lengths.has_value() || lengths->openingTagBytes == 0) {
     return std::nullopt;
   }
-  const auto start = WorkingStartOffset(registry, pending, rootEntity, node, prologBytes);
-  if (!start.has_value()) {
+  const auto range = WorkingNodeRange(registry, pending, rootEntity, node, prologBytes);
+  if (!range.has_value()) {
     return std::nullopt;
   }
-  return SourceRange{FileOffset::Offset(*start),
-                     FileOffset::Offset(*start + lengths->openingTagBytes)};
+  return SourceRange{range->start,
+                     FileOffset::Offset(*range->start.offset + lengths->openingTagBytes)};
 }
 
 void QueueAncestorCacheDrops(const Registry& registry, Pending& pending, Entity entity) {
@@ -1013,8 +1015,11 @@ Expected<void, DomError> CheckRemoveAttribute(SourceViewImpl& impl, Pending& pen
   }
   const std::optional<SourceRange> open =
       WorkingOpeningTagRange(impl.registry(), pending, impl.rootEntity(), entity, impl.prologBytes);
-  if (!open.has_value() || !open->start.offset.has_value() || !open->end.offset.has_value()) {
-    return {};
+  if (!open.has_value()) {
+    if (WorkingLengths(impl.registry(), pending, entity)->openingTagBytes == 0) {
+      return {};
+    }
+    return Refuse("Target element has no opening tag in source");
   }
   const std::optional<LocatedAttribute> existing =
       FindAttributeInOpeningTag(CurrentSourceText(impl, pending), *open->start.offset,
@@ -1236,6 +1241,19 @@ Expected<void, DomError> CheckRemoveNode(SourceViewImpl& impl, Pending& pending,
   return {};
 }
 
+/// Whether the opening tag of a parent at \p parentRange can get a closing tag. Its `/>` is behind
+/// at least `<` and a name.
+bool HasRoomForClosingTag(const SourceViewImpl& impl, const Pending& pending,
+                          const SourceRange& parentRange, const SourceNodeLengths& parentLengths) {
+  constexpr std::size_t kMinimumBytes = std::string_view("<a/>").size();
+  if (!parentLengths.isSelfClosing()) {
+    return true;
+  }
+  const std::size_t tagEnd = *parentRange.start.offset + parentLengths.openingTagBytes;
+  return parentLengths.openingTagBytes >= kMinimumBytes &&
+         std::string_view(CurrentSourceText(impl, pending)).substr(tagEnd - 2, 2) == "/>";
+}
+
 std::size_t ComputeInsertOffset(SourceViewImpl& impl, Pending& pending, Entity parent,
                                 const SourceRange& parentRange, SourceNodeLengths& parentLengths,
                                 EntityHandle reference) {
@@ -1366,6 +1384,9 @@ Expected<void, DomError> CheckInsertNode(SourceViewImpl& impl, Pending& pending,
     return Refuse("Target parent has no source range");
   }
   SourceNodeLengths parentLengths = *WorkingLengths(impl.registry(), pending, parent);
+  if (!HasRoomForClosingTag(impl, pending, *parentRange, parentLengths)) {
+    return Refuse("Target parent has no complete opening tag in source");
+  }
   const std::size_t insertPos =
       ComputeInsertOffset(impl, pending, parent, *parentRange, parentLengths, change.reference);
   if (WorkingRangeOverlapsDraft(impl, pending, insertPos, insertPos)) {
@@ -1586,6 +1607,9 @@ Expected<void, DomError> SourceViewImpl::checkChanges(std::vector<TreeChange>& g
   }
   if (!lengthsValid || hasEntityExpandedElements) {
     return Refuse("Direct tree edits are unavailable when entity declarations expand to markup");
+  }
+  if (!hasLengthsInsideSource()) {
+    return Refuse("The stored source positions do not fit the source text");
   }
   ExpandWhitespaceMoves(*this, group);
   ExpandDefaultNamespaceDeclarations(*this, group);

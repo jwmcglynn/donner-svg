@@ -714,6 +714,16 @@ bool SourceViewImpl::initializeLengthsFromSource() {
   return lengthsValid;
 }
 
+bool SourceViewImpl::hasLengthsInsideSource() const {
+  const auto* lengths = registry().try_get<SourceNodeLengths>(rootEntity());
+  if (!lengthsValid || lengths == nullptr || !lengths->tagsFit()) {
+    return false;
+  }
+  const std::size_t size = sourceText.size();
+  return prologBytes <= size && epilogBytes <= size - prologBytes &&
+         lengths->totalBytes <= size - prologBytes - epilogBytes;
+}
+
 std::optional<SourceRange> FindNthTokenRange(std::string_view slice, std::size_t baseOffset,
                                              XMLTokenType wantedType, std::size_t targetIndex) {
   std::size_t seen = 0;
@@ -796,7 +806,7 @@ std::optional<SourceRange> ComputeOutsideRootNodeRange(const SourceViewImpl& imp
 }
 
 std::optional<SourceRange> SourceViewImpl::nodeRange(Entity entity) const {
-  if (!lengthsValid) {
+  if (!hasLengthsInsideSource()) {
     return std::nullopt;
   }
   if (const auto* lengths = registry().try_get<SourceNodeLengths>(entity);
@@ -810,7 +820,7 @@ std::optional<SourceRange> SourceViewImpl::nodeRange(Entity entity) const {
 }
 
 std::optional<SourceRange> SourceViewImpl::openingTagRange(Entity entity) const {
-  if (!lengthsValid) {
+  if (!hasLengthsInsideSource()) {
     return std::nullopt;
   }
   if (const auto* lengths = registry().try_get<SourceNodeLengths>(entity);
@@ -821,7 +831,7 @@ std::optional<SourceRange> SourceViewImpl::openingTagRange(Entity entity) const 
 }
 
 std::optional<SourceRange> SourceViewImpl::closingTagRange(Entity entity) const {
-  if (!lengthsValid) {
+  if (!hasLengthsInsideSource()) {
     return std::nullopt;
   }
   if (const auto* lengths = registry().try_get<SourceNodeLengths>(entity);
@@ -832,6 +842,9 @@ std::optional<SourceRange> SourceViewImpl::closingTagRange(Entity entity) const 
 }
 
 std::optional<SourceRange> SourceViewImpl::valueRange(Entity entity) const {
+  if (!hasLengthsInsideSource()) {
+    return std::nullopt;
+  }
   if (const auto* lengths = registry().try_get<SourceNodeLengths>(entity);
       lengths != nullptr && lengths->fromEntityExpansion) {
     return std::nullopt;

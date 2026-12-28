@@ -34,6 +34,11 @@ struct SourceNodeLengths {
   /// Whether this element is currently serialized in self-closing form (`<tag .../>`).
   [[nodiscard]] bool isSelfClosing() const { return openingTagBytes > 0 && closingTagBytes == 0; }
 
+  /// Whether the tags fit into \ref totalBytes.
+  [[nodiscard]] bool tagsFit() const {
+    return openingTagBytes <= totalBytes && closingTagBytes <= totalBytes - openingTagBytes;
+  }
+
   /// Byte length of the inner content between opening and closing tags.
   [[nodiscard]] std::size_t contentBytes() const {
     if (totalBytes <= openingTagBytes + closingTagBytes) {
@@ -102,7 +107,8 @@ void EnsureChildByteBlocksForWideParent(Registry& registry, Entity parent);
 void RechunkDirtyChildBlocks(Registry& registry, Entity parent, std::size_t bMin, std::size_t bMax);
 
 /// Compute the byte range of \p node inside the accepted document text.
-/// Returns `std::nullopt` if \p node is invalid, detached from \p rootEntity, or missing lengths.
+/// Returns `std::nullopt` if \p node is invalid, detached from \p rootEntity, or missing lengths,
+/// or if it does not fit into its parent. So the range is inside of the range of \p rootEntity.
 [[nodiscard]] std::optional<SourceRange> ComputeNodeRange(const Registry& registry,
                                                           Entity rootEntity, Entity node,
                                                           std::size_t prologBytes);

@@ -153,6 +153,9 @@ struct SourceViewImpl {
   void attachObserver();
   void detachObserver();
   bool initializeLengthsFromSource();
+  /// Whether there are lengths, and the root element, the text in front of it and the text behind
+  /// it fit into \ref sourceText. Then the range of every node is inside of the text.
+  [[nodiscard]] bool hasLengthsInsideSource() const;
   [[nodiscard]] SVGDocument::Settings buildDocumentSettings() const;
 
   Expected<void, DomError> checkChanges(std::vector<donner::components::TreeChange>& group);
