@@ -79,10 +79,10 @@ donner_cc_library(
         "//donner/svg/graph",
         "//donner/svg/parser:parser_core",
         "//donner/svg/resources:font_catalog_types",
+        "//donner/svg/resources:font_source_support",
         "//donner/svg/resources:image_loader",
         "//donner/svg/resources:resource_loader_interface",
         "//donner/svg/resources:url_loader",
         "//donner/svg/resources:url_reference",
-        "//donner/svg/text:text_tier",
     ],
 )

@@ -1475,10 +1475,54 @@ TEST(StylesheetParser, FontFaceSecondSrcDescriptorReplacesFirst) {
   EXPECT_THAT(sheet.fontFaces(),
               ElementsAre(FontFaceIs(
                   "Replaced", ElementsAre(UrlFontSourceIs("second.woff", "woff", IsEmpty())))));
-  ASSERT_THAT(sheet.fontFaces(), testing::SizeIs(1));
-  EXPECT_THAT(sheet.fontFaces()[0].fallbackSourceLists,
-              ElementsAre(ElementsAre(UrlFontSourceIs("first.woff2", "woff2", IsEmpty()),
-                                      LocalFontSourceIs("FirstLocal"))));
+}
+
+/// A caller of the parser that supports only WOFF 1, without any font technology.
+bool SupportsOnlyWoff(const FontFaceSource& source) {
+  return source.techHints.empty() && (source.formatHint.empty() || source.formatHintFromMime ||
+                                      source.formatHint.equalsLowercase("woff"));
+}
+
+/// CSS Fonts 4, section 4.3.1: only supported entries are in the list, and a `src` descriptor
+/// without one is a parse error, which leaves the earlier descriptor in effect.
+TEST(StylesheetParser, FontFaceSrcKeepsOnlySupportedEntries) {
+  const auto parse = [](std::string_view descriptors, SupportsFontSourceFn supportsFontSource) {
+    ParseWarningSink disabled = ParseWarningSink::Disabled();
+    return StylesheetParser::Parse(
+        "@font-face { font-family: F; " + std::string(descriptors) + " }", disabled,
+        {.supportsFontSource = supportsFontSource});
+  };
+  const auto woff = UrlFontSourceIs("b", "woff", IsEmpty());
+
+  constexpr std::string_view kList =
+      "src: url(a) format(woff2), url(b) format(woff), url(c) format(woff) tech(variations), "
+      "url(d), local(E), url(data:font/ttf,F);";
+  EXPECT_THAT(
+      parse(kList, &SupportsOnlyWoff).fontFaces(),
+      ElementsAre(FontFaceIs("F", ElementsAre(woff, UrlFontSourceIs("d"), LocalFontSourceIs("E"),
+                                              DataFontSourceIs("font/ttf", ElementsAre('F'))))));
+  EXPECT_THAT(parse(kList, nullptr).fontFaces(), ElementsAre(FontFaceIs("F", testing::SizeIs(6))));
+
+  constexpr std::string_view kUnsupportedLast =
+      "src: url(a); src: url(b) format(woff); src: url(c) format(woff2), url(d) tech(palettes);";
+  EXPECT_THAT(parse(kUnsupportedLast, &SupportsOnlyWoff).fontFaces(),
+              ElementsAre(FontFaceIs("F", ElementsAre(woff))));
+  EXPECT_THAT(parse(kUnsupportedLast, nullptr).fontFaces(),
+              ElementsAre(FontFaceIs(
+                  "F", ElementsAre(UrlFontSourceIs("c", "woff2", IsEmpty()),
+                                   UrlFontSourceIs("d", "", ElementsAre(RcString("palettes")))))));
+
+  EXPECT_THAT(parse("src: url(a) format(woff2);", &SupportsOnlyWoff).fontFaces(), IsEmpty());
+}
+
+/// Font faces in nested rules are parsed with the same options.
+TEST(StylesheetParser, NestedFontFacesKeepOnlySupportedEntries) {
+  ParseWarningSink disabled = ParseWarningSink::Disabled();
+  const Stylesheet sheet = StylesheetParser::Parse(
+      "@layer a { @media all { @font-face { font-family: F; src: url(a) format(woff2), url(b); } } "
+      "}",
+      disabled, {.supportsFontSource = &SupportsOnlyWoff});
+  EXPECT_THAT(sheet.fontFaces(), ElementsAre(FontFaceIs("F", ElementsAre(UrlFontSourceIs("b")))));
 }
 
 TEST(StylesheetParser, FontFaceInvalidOrImportantSrcDescriptorPreservesFirst) {

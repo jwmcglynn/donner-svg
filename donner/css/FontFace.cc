@@ -147,13 +147,6 @@ std::string FontFaceIdentityKey(const FontFace& face) {
   for (const FontFaceSource& source : face.sources) {
     AppendFontFaceSourceKey(key, source);
   }
-  appendField(key, std::to_string(face.fallbackSourceLists.size()));
-  for (const std::vector<FontFaceSource>& list : face.fallbackSourceLists) {
-    appendField(key, std::to_string(list.size()));
-    for (const FontFaceSource& source : list) {
-      AppendFontFaceSourceKey(key, source);
-    }
-  }
 
   return key;
 }

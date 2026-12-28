@@ -1155,15 +1155,8 @@ std::size_t EstimateFontFaceSourceBytes(const std::vector<css::FontFaceSource>& 
 
 /// Bytes of a copy of \p face. The font data that a source names stays shared.
 std::size_t EstimateFontFaceBytes(const css::FontFace& face) {
-  std::size_t bytes =
-      SumSaturating({sizeof(css::FontFace), EstimateFontFaceSourceBytes(face.sources),
-                     MultiplySaturating(face.unicodeRange.size(), sizeof(css::UnicodeRange)),
-                     MultiplySaturating(face.fallbackSourceLists.size(),
-                                        sizeof(std::vector<css::FontFaceSource>))});
-  for (const std::vector<css::FontFaceSource>& sources : face.fallbackSourceLists) {
-    bytes = AddSaturating(bytes, EstimateFontFaceSourceBytes(sources));
-  }
-  return bytes;
+  return SumSaturating({sizeof(css::FontFace), EstimateFontFaceSourceBytes(face.sources),
+                        MultiplySaturating(face.unicodeRange.size(), sizeof(css::UnicodeRange))});
 }
 
 std::size_t EstimateTextParamsBytes(const TextParams& params) {

@@ -5,19 +5,37 @@
 #include <string_view>
 
 #include "donner/base/ParseWarningSink.h"
+#include "donner/css/FontFace.h"
 #include "donner/css/MediaEnvironment.h"
 #include "donner/css/Stylesheet.h"
 #include "donner/css/parser/ConditionParser.h"
 
 namespace donner::css::parser {
 
-/// What a stylesheet's conditional rules are evaluated against.
+/// Decides whether an entry of the `src` descriptor of an `@font-face` rule is supported. The entry
+/// has a valid grammar; the decision is about its `format()` and `tech()`.
+using SupportsFontSourceFn = bool (*)(const FontFaceSource& source);
+
+/// What a stylesheet's conditional rules and `@font-face` sources are evaluated against.
 struct StylesheetParserOptions {
   /// Environment of `@media` rules and import media queries. It can be changed after parsing with
   /// \ref StylesheetParser::ApplyMediaEnvironment.
   MediaEnvironment media;
   /// Decides which declarations `@supports` reports as supported. None are if this is null.
   SupportsDeclarationFn supportsDeclaration = nullptr;
+  /**
+   * Decides which entries of an `@font-face` rule's `src` descriptor are kept. A `src` descriptor
+   * without a supported entry is invalid, so an earlier `src` descriptor of the same rule stays in
+   * effect (https://www.w3.org/TR/css-fonts-4/#font-face-src-parsing).
+   *
+   * If this is null, every entry with a valid grammar is kept, and the last `src` descriptor with
+   * such an entry is in effect. A caller that then uses only some of the entries can therefore end
+   * up with none, although an earlier `src` descriptor has one that it could use.
+   *
+   * The choice between `src` descriptors is final when parsing ends, so the answer must be the same
+   * wherever the stylesheet is used.
+   */
+  SupportsFontSourceFn supportsFontSource = nullptr;
 };
 
 /**
@@ -48,9 +66,13 @@ public:
    * \ref Stylesheet::SecurityStats::rejected is set, and \p warningSink receives one warning for
    * the stylesheet, at the first rule that is affected.
    *
+   * An entry of an `@font-face` rule's `src` descriptor that does not match the grammar of CSS
+   * Fonts 4 is dropped, and so is one that \ref StylesheetParserOptions::supportsFontSource
+   * rejects.
+   *
    * @param str Input stylesheet string.
    * @param warningSink Sink to collect warnings (e.g. invalid selectors).
-   * @param options What conditional rules are evaluated against.
+   * @param options What conditional rules and `@font-face` sources are evaluated against.
    * @return Parsed stylesheet.
    */
   static Stylesheet Parse(std::string_view str, ParseWarningSink& warningSink,

@@ -25,6 +25,7 @@
 #include "donner/svg/core/FontStretch.h"
 #include "donner/svg/core/FontStyle.h"
 #include "donner/svg/resources/FontMetadata.h"
+#include "donner/svg/resources/FontSourceSupport.h"
 #include "donner/svg/text/tests/TextTierTestUtils.h"
 #include "embed_resources/PublicSansFont.h"
 
@@ -2028,17 +2029,11 @@ TEST(FontManagerTest, CheckRespectsFormatAndTechHints) {
     SCOPED_TRACE(format);
     EXPECT_EQ(manager.checkSource(withFormat(format)), FontSourceVerdict::NotAFont);
   }
-  const FontSourceCapabilities capabilities{
-      .woff2 = IsWoff2BuiltIn(),
-      .fullText = IsFullTextBuiltIn(),
-  };
   css::FontFaceSource urlWithMimeFormat;
   urlWithMimeFormat.kind = css::FontFaceSource::Kind::Url;
   urlWithMimeFormat.payload = RcString("font.woff");
   urlWithMimeFormat.formatHint = RcString("font/woff");
-  EXPECT_FALSE(AreFontSourceHintsSupported(urlWithMimeFormat.formatHint,
-                                           urlWithMimeFormat.formatHintFromMime,
-                                           urlWithMimeFormat.techHints, capabilities));
+  EXPECT_FALSE(IsFontSourceSupported(urlWithMimeFormat));
   EXPECT_EQ(manager.checkSource(urlWithMimeFormat), FontSourceVerdict::NotAFont);
   EXPECT_EQ(manager.checkSource(withFormat("woff2")),
             IsWoff2BuiltIn() ? FontSourceVerdict::Font : FontSourceVerdict::NotAFont);

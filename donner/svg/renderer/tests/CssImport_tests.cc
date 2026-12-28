@@ -797,6 +797,22 @@ TEST_F(CssImportTest, OverriddenFontSourcesStayOverriddenIfTheWinnerIsUnresolvab
   EXPECT_THAT(requestsFor("winner.woff"), IsEmpty());
 }
 
+/// CSS Fonts 4, section 4.3.1 (Parsing the src descriptor): a `src` descriptor without a supported
+/// entry is a parse error. No build supports `tech(incremental)`.
+TEST_F(CssImportTest, UnsupportedFontSourcesDoNotOverrideEarlierOnes) {
+  const std::string sheet =
+      "@font-face { font-family: A; src: url(first.woff); src: url(next.otf) tech(incremental); }";
+  respond("sheet.css", sheet);
+  for (const std::string& style : {sheet, std::string("@import 'sheet.css';")}) {
+    SCOPED_TRACE(style);
+    state_->requests.clear();
+    SVGDocument document = parse("<style>" + style + "</style>" + std::string(kRect));
+    prepare(document);
+    EXPECT_THAT(state_->requests, Contains("first.woff"));
+    EXPECT_THAT(state_->requests, Not(Contains("next.otf")));
+  }
+}
+
 TEST_F(CssImportTest, ImportOfTheDocumentDirectoryIsIgnored) {
   SVGDocument document = parse("<style>@import '.'; @import 'a/..';</style>" + std::string(kRect));
   prepare(document);

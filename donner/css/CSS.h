@@ -39,6 +39,10 @@ public:
    * Parse a CSS stylesheet into a list of selectors and their associated declarations, which is
    * wrapped into a \ref Stylesheet object.
    *
+   * No declaration is supported in `@supports` conditions, and `@font-face` rules keep every `src`
+   * entry with a valid grammar, whatever its `format()` and `tech()`. To decide these, use
+   * \ref parser::StylesheetParser with \ref parser::StylesheetParserOptions.
+   *
    * @param str Input stylesheet string.
    * @param warningSink Sink to collect warnings (e.g. invalid selectors).
    * @return Parsed stylesheet.

@@ -27,11 +27,11 @@
 #include "donner/svg/components/resources/SubDocumentCache.h"
 #include "donner/svg/graph/Reference.h"
 #include "donner/svg/parser/SvgViewSpecParser.h"
+#include "donner/svg/resources/FontSourceSupport.h"
 #include "donner/svg/resources/ImageLoader.h"
 #include "donner/svg/resources/NullResourceLoader.h"
 #include "donner/svg/resources/UrlLoader.h"
 #include "donner/svg/resources/UrlReference.h"
-#include "donner/svg/text/TextTier.h"
 
 namespace donner::svg::components {
 namespace {
@@ -692,34 +692,6 @@ void LoadImages(Registry& registry, ResourceLoaderInterface& loader,
   }
 }
 
-bool HasSupportedFontSource(std::span<const css::FontFaceSource> sources,
-                            FontSourceCapabilities capabilities) {
-  for (const css::FontFaceSource& source : sources) {
-    if (AreFontSourceHintsSupported(source.formatHint, source.formatHintFromMime, source.techHints,
-                                    capabilities)) {
-      return true;
-    }
-  }
-  return false;
-}
-
-/// Select the most recent `src` declaration with at least one hint-supported candidate.
-void ResolveEffectiveFontFaceSources(css::FontFace& face) {
-  const FontSourceCapabilities capabilities{
-      .woff2 = IsWoff2BuiltIn(),
-      .fullText = IsFullTextBuiltIn(),
-  };
-  if (!HasSupportedFontSource(face.sources, capabilities)) {
-    for (std::size_t i = face.fallbackSourceLists.size(); i-- > 0;) {
-      if (HasSupportedFontSource(face.fallbackSourceLists[i], capabilities)) {
-        face.sources = std::move(face.fallbackSourceLists[i]);
-        break;
-      }
-    }
-  }
-  face.fallbackSourceLists.clear();
-}
-
 /**
  * The next entry of the `src` list of \p face that can be tried. This is the only place that
  * decides whether to try an entry, applying CSS Fonts 4 `format()` and `tech()` hint filtering
@@ -735,13 +707,8 @@ void ResolveEffectiveFontFaceSources(css::FontFace& face) {
  * @return Index of the entry, or the number of entries if there is none.
  */
 std::size_t NextFontSource(const css::FontFace& face, std::size_t first, bool loaderAvailable) {
-  const FontSourceCapabilities capabilities{
-      .woff2 = IsWoff2BuiltIn(),
-      .fullText = IsFullTextBuiltIn(),
-  };
-  const auto canTry = [loaderAvailable, capabilities](const css::FontFaceSource& source) {
-    if (!AreFontSourceHintsSupported(source.formatHint, source.formatHintFromMime, source.techHints,
-                                     capabilities)) {
+  const auto canTry = [loaderAvailable](const css::FontFaceSource& source) {
+    if (!IsFontSourceSupported(source)) {
       return false;
     }
     switch (source.kind) {
@@ -1659,9 +1626,7 @@ void ResourceManagerContext::addFontFaces(std::span<const css::FontFace> fontFac
     queueFontFace(fontFaces_.size());
     programmaticFontFaces_.push_back(fontFaces_.size());
     layeredFontOrderRevision_.reset();
-    css::FontFace resolvedFace = fontFace;
-    ResolveEffectiveFontFaceSources(resolvedFace);
-    fontFaces_.push_back(std::move(resolvedFace));
+    fontFaces_.push_back(fontFace);
   }
 }
 
@@ -1680,9 +1645,7 @@ std::optional<std::size_t> ResourceManagerContext::registerStylesheetFontFace(
   const std::size_t index = fontFaces_.size();
   fontFaceIndexByIdentity_.tryEmplace(std::move(identity), index);
   queueFontFace(index);
-  css::FontFace resolvedFace = face;
-  ResolveEffectiveFontFaceSources(resolvedFace);
-  fontFaces_.push_back(std::move(resolvedFace));
+  fontFaces_.push_back(face);
   ++stylesheetFontFaceCount_;
   return index;
 }
