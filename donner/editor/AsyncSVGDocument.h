@@ -264,6 +264,12 @@ public:
   /// @return True when the source parsed and replaced the document.
   [[nodiscard]] bool loadFromString(std::string_view svgBytes);
 
+  /// Encode source text of this document as the bytes of a file, in the encoding of the file that
+  /// the document was loaded from. Does not wait for access to the document.
+  /// @param sourceText Source text in UTF-8.
+  /// @return The bytes, or an error if a file with this text could not be read again.
+  [[nodiscard]] ParseResult<std::string> encodeSource(std::string_view sourceText) const;
+
   /// The diagnostic from the most recent failed `loadFromString` /
   /// `ReplaceDocumentCommand`. Cleared on every successful parse - so
   /// `has_value()` is the live "is the source pane currently invalid?"
@@ -282,10 +288,8 @@ public:
 
 private:
   std::uint64_t fontResourceRevision_ = 0;
-  // Apply a single (already-coalesced) command. SetTransform finds the
-  // target element via the document's Registry and calls
-  // LayoutSystem::setRawEntityFromParentTransform; ReplaceDocument
-  // re-parses the bytes into a fresh SVGDocument and replaces `document_`.
+  /// Apply one coalesced command. SetTransform changes only the transient layout transform;
+  /// ReplaceDocument parses the bytes into a new document that replaces \ref document_.
   void applyOne(const EditorCommand& command);
 
   /// Apply a text-outline selection as one all-or-nothing source/DOM edit.
@@ -327,7 +331,17 @@ private:
   void publishParseDiagnostics(std::vector<ParseDiagnostic> warnings,
                                std::optional<ParseDiagnostic> fatalError);
 
+  /// Parse \p sourceText, which may have the encoding declaration of the file it was decoded from.
+  ParseResult<svg::SVGDocument> parseSourceText(std::string_view sourceText,
+                                                ParseWarningSink& sink) const;
+
+  /// Set \ref document_ and \ref sourceEncoding_ from \p document.
+  void installDocument(svg::SVGDocument document);
+
   std::optional<svg::SVGDocument> document_;
+  /// Encoding of the file that the document was loaded from, which never changes. Stored so that
+  /// the UI thread can read it while the render worker writes the document.
+  xml::XMLSourceEncoding sourceEncoding_ = xml::XMLSourceEncoding::Utf8;
   struct SourceRecoveryPolicy {
     xml::XMLParser::Options parserOptions;
     xml::XMLSourceStore::ResourceLimits sourceLimits;
