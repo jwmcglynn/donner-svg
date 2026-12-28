@@ -281,6 +281,11 @@ public:
     for (auto& span : text.spans) {
       span.sourceEntity = entt::null;
       span.textPathSourceEntity = entt::null;
+      // INVARIANT: Drop the styles of pseudo-elements. The span has the values that a replay needs
+      // from them, and they count against the style limit of the document while they exist.
+      span.pseudoStyle.reset();
+      span.firstLineDecorationStyle = {};
+      span.firstLetterDecorationStyle = {};
       span.resolvedFill = mapPaint(std::move(span.resolvedFill));
       span.resolvedStroke = mapPaint(std::move(span.resolvedStroke));
       if (span.decorations) {
