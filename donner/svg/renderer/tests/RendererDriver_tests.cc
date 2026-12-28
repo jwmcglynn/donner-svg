@@ -4087,6 +4087,40 @@ TEST_F(RendererDriverTest, MultiLayerMaskReplayBudgetStopsRepeatedMaskAmplificat
   EXPECT_LT(maskCompositeLayerPushes, 1200);
 }
 
+/// Elements that share mask content must not each list or search every instance of the document to
+/// find it.
+TEST_F(RendererDriverTest, LookupsOfSharedMaskContentGrowLinearly) {
+  const auto visitedInstances = [&](std::string_view maskImage, int elements) {
+    std::string body = R"svg(<defs>
+        <mask id="a"><rect width="8" height="8" fill="white"/></mask>
+        <mask id="b"><rect width="4" height="8" fill="white"/></mask>
+      </defs>
+      <rect id="host" width="8" height="8" fill="green" style="mask-image: )svg";
+    body += std::string(maskImage) + "\"/>";
+    for (int i = 1; i < elements; ++i) {
+      body += R"svg(<use href="#host"/>)svg";
+    }
+    SVGDocument document = makeDocument(body, Vector2i(16, 16));
+    RendererCssMaskWorkBudget budget;
+    ::testing::NiceMock<MockRendererInterface> mockRenderer;
+    ON_CALL(mockRenderer, cssMaskWorkBudget()).WillByDefault(testing::Return(&budget));
+    RendererDriver::SecurityStats stats;
+    RendererDriver countingDriver(mockRenderer, /*verbose=*/false, &stats);
+    countingDriver.draw(document);
+    EXPECT_FALSE(stats.cssMaskWorkRejected);
+    return stats.maskContentInstancesVisited;
+  };
+
+  for (const std::string_view maskImage : {"url(#a)", "url(#a), url(#b)"}) {
+    SCOPED_TRACE(maskImage);
+    const std::size_t few = visitedInstances(maskImage, 32);
+    const std::size_t many = visitedInstances(maskImage, 128);
+    EXPECT_GT(few, 0u);
+    // Four times the elements have about four times the instances and four times the lookups.
+    EXPECT_LE(many, 4u * few);
+  }
+}
+
 TEST_F(RendererDriverTest, MultiLayerMaskReplayBudgetChargesMaskSubtreeTextWork) {
   // One <text> entity with 4,096 characters inside #m repeated across 64 mask layers would cost
   // only 64 entity replays without text-work accounting, yet amplify 262,144 glyphs/characters.

@@ -3637,6 +3637,7 @@ void RendererDriver::resetOwnedSecurityBudgets() {
     ownedCssMaskWorkBudget_.reset();
     if (securityStats_) {
       securityStats_->cssMaskWorkRejected = false;
+      securityStats_->maskContentInstancesVisited = 0;
     }
   }
 }
@@ -6865,6 +6866,7 @@ void RendererDriver::renderMaskContents(RenderingInstanceView& view, Registry& r
         view.restore(savedPosition);
       } else {
         RenderingInstanceView replay(registry);
+        replay.countWorkIn(maskContentWorkCounter());
         traverseRange(replay, registry, mask.subtreeInfo->firstRenderedEntity,
                       mask.subtreeInfo->lastRenderedEntity);
       }
@@ -7351,6 +7353,7 @@ int RendererDriver::renderMaskLayers(RenderingInstanceView& view, Registry& regi
                   [](const components::ResolvedMaskLayer& layer) { return layer.isMaskElement(); });
   if (hasMaskElement && !view.isFullSnapshot()) {
     fullView.emplace(registry);
+    fullView->countWorkIn(maskContentWorkCounter());
   }
 
   const std::uint64_t savedRefusals =

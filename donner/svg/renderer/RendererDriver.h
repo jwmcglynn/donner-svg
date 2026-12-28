@@ -81,6 +81,8 @@ public:
     bool clipGeometryCopyRejected = false;
     /// Whether a mask layer was not drawn because a frame limit was reached.
     bool cssMaskWorkRejected = false;
+    /// Instances listed and searched to find the content of masks, with repeats.
+    std::size_t maskContentInstancesVisited = 0;
     /// Instances scanned or skipped while measuring scale-invariant range bounds, with repeats.
     std::size_t boundsInstancesReached = 0;
     /// Clip records expanded while measuring scale-invariant range bounds.
@@ -712,6 +714,10 @@ private:
   int renderMaskLayers(RenderingInstanceView& view, Registry& registry,
                        const components::RenderingInstanceComponent& instance,
                        const components::ResolvedMask& mask);
+  /// Counter for the lookups of mask content, or null without diagnostics.
+  [[nodiscard]] std::size_t* maskContentWorkCounter() const {
+    return securityStats_ != nullptr ? &securityStats_->maskContentInstancesVisited : nullptr;
+  }
   /// Moves \p view past the content of the mask layers that comes next in draw order.
   void skipAheadMaskSubtrees(RenderingInstanceView& view, Registry& registry,
                              const components::RenderingInstanceComponent& instance,

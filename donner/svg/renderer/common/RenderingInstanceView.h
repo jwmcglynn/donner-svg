@@ -2,6 +2,7 @@
 /// @file
 
 #include <algorithm>
+#include <cstddef>
 #include <span>
 #include <vector>
 
@@ -77,6 +78,17 @@ public:
     stopContext_ = context;
   }
 
+  /**
+   * Counts the entities that this view holds, and those that it visits to find another, for
+   * diagnostics.
+   *
+   * @param counter Counter to add to, which must outlive the view. Null to count nothing.
+   */
+  void countWorkIn(std::size_t* counter) {
+    workCounter_ = counter;
+    countWork(entities_.size());
+  }
+
   /// Returns true if the view has no more elements or the stop predicate fired.
   bool done() const {
     return current_ == end_ || (stopPredicate_ != nullptr && stopPredicate_(stopContext_));
@@ -117,6 +129,7 @@ public:
    */
   bool seek(Entity entity) {
     const auto it = std::find(entities_.begin(), entities_.end(), entity);
+    countWork(static_cast<size_t>(it - entities_.begin()));
     if (it == entities_.end()) {
       return false;
     }
@@ -131,6 +144,12 @@ public:
   }
 
 private:
+  void countWork(std::size_t entities) const {
+    if (workCounter_ != nullptr) {
+      *workCounter_ += entities;
+    }
+  }
+
   // NOLINTNEXTLINE(cppcoreguidelines-avoid-const-or-ref-data-members)
   StorageType& storage_;          //!< The storage containing the components.
   std::vector<Entity> entities_;  //!< Snapshot of entity IDs in iteration order.
@@ -139,6 +158,7 @@ private:
   bool fullSnapshot_ = true;  //!< Whether all rendering instances were captured at construction.
   StopPredicate stopPredicate_ = nullptr;  //!< Optional early-termination callback.
   const void* stopContext_ = nullptr;      //!< Context pointer passed to \ref stopPredicate_.
+  std::size_t* workCounter_ = nullptr;     //!< Optional diagnostic of \ref countWorkIn.
 };
 
 }  // namespace donner::svg
