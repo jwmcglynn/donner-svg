@@ -6473,8 +6473,8 @@ FontHandle ResolveSpanFace(FontManager& fontManager,
   const FontStyle faceStyle = span.fontStyle.faceStyle();
   FontHandle spanFont = FindFirstAvailableFont(fontManager, spanFamilies);
   if (!spanFont) {
-    // A list that matches nothing resolves to the user agent's default family at the span's own
-    // weight, style and stretch.
+    // SPEC: CSS Fonts 4 section 5.2: a list that matches nothing resolves to the user agent's
+    // default font, here at the span's own weight, style and stretch.
     spanFont = fontManager.hasDefaultFamily()
                    ? fontManager.defaultFont(span.fontWeight, static_cast<int>(faceStyle),
                                              static_cast<int>(span.fontStretch))
