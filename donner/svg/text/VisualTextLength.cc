@@ -42,6 +42,12 @@ std::optional<double> VisualTextLength::startOf(size_t index) {
   return cells_[current].value.start + distance;
 }
 
+VisualTextLength::Linear VisualTextLength::gapBefore(size_t index) const {
+  const Cell& cell = cells_[index];
+  return sameBlock(index - 1, index) ? Linear{cell.gap, 0}
+                                     : Linear{cell.fixedGap, cell.gap - cell.fixedGap};
+}
+
 template <typename Fn>
 bool VisualTextLength::visit(std::span<const size_t> members, const Fn& fn) {
   const size_t first = members.front();
@@ -61,8 +67,7 @@ bool VisualTextLength::visit(std::span<const size_t> members, const Fn& fn) {
       }
       start.constant = cell.value.start - *origin;
     } else if (index != first) {
-      start = end + (sameBlock(index - 1, index) ? Linear{cell.gap, 0}
-                                                 : Linear{cell.fixedGap, cell.gap - cell.fixedGap});
+      start = end + gapBefore(index);
     }
     const bool owned = *member == index;
     const bool adjustable = owned && cell.block == kNoBlock;
@@ -102,9 +107,9 @@ std::optional<double> VisualTextLength::extent(std::span<const size_t> members) 
 }
 
 std::optional<double> VisualTextLength::scaleFor(std::span<const size_t> members, double target) {
-  // The length is a convex, piecewise linear function of the scale. Following its tangents from an
-  // infinite scale reaches the largest scale that gives the target. A single step is enough unless
-  // the outermost cells change with the scale.
+  // INVARIANT: The length is a convex, piecewise linear function of the scale, so following its
+  // tangents from an infinite scale reaches the largest scale that gives the target. A single step
+  // is enough unless the outermost cells change with the scale.
   constexpr int kMaximumSteps = 32;
   double scale = std::numeric_limits<double>::infinity();
   for (int step = 0; step < kMaximumSteps; ++step) {

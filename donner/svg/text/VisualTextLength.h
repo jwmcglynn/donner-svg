@@ -86,6 +86,8 @@ private:
 
   bool spend(size_t visits);
   bool sameBlock(size_t first, size_t second) const;
+  /// The distance from the end of the previous cell. One adjusted element keeps its inner gaps.
+  Linear gapBefore(size_t index) const;
   std::optional<double> startOf(size_t index);
 
   /// Calls \p fn with both edges of every member, relative to the start of the first one, when the
