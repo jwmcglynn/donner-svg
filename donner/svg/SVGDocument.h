@@ -1159,6 +1159,21 @@ struct SVGDocument::Settings {
   /// Optional override for the root `<svg>` user-agent stylesheet; empty uses the default SVG2
   /// user-agent stylesheet.
   RcString userAgentStylesheet;
+
+  /**
+   * URL that this document was loaded from, such as `https://example.com/icons/drawing.svg`, or
+   * empty when it has none.
+   *
+   * A reference that equals this URL, apart from its fragment, names this document: in
+   * `drawing.svg`, `drawing.svg#a` is the same as `#a`. Without a document URL only `#a` is.
+   *
+   * The URL is only compared with references. It grants no access, and \ref resourceLoader still
+   * receives references as they were authored.
+   *
+   * For a local file, percent-encode a `%`, `?` or `#` in its path. The URL may be relative, such
+   * as `drawing.svg`; its absolute form is then the URL of another document.
+   */
+  RcString documentUrl;
 };
 
 }  // namespace donner::svg
