@@ -627,7 +627,7 @@ TEST_P(TextBaselineOrientationTest, MarksTakeTheOrientationOfTheirBaseWhateverTh
     const LaidOutText uniform = layoutOriented(test.equivalentOrientation);
     ASSERT_THAT(uniform.placements(),
                 SizeIs(GetParam() == Backend::Full ? test.fullBackendGlyphs : 3u));
-    EXPECT_EQ(mixed.rotations(), uniform.rotations());
+    EXPECT_THAT(mixed.rotations(), testing::ElementsAreArray(uniform.rotations()));
     EXPECT_THAT(mixed.placements(), Pointwise(PlacedNear(kTolerance), uniform.placements()));
   }
 }
@@ -685,7 +685,7 @@ TEST_P(TextBaselineOrientationTest, RightToLeftBracketsAreMirroredWithAMarkThatI
   };
   const LaidOutText mixed = layoutOriented("mixed");
   const LaidOutText sideways = layoutOriented("sideways");
-  EXPECT_EQ(mixed.glyphIndices(), sideways.glyphIndices());
+  EXPECT_THAT(mixed.glyphIndices(), testing::ElementsAreArray(sideways.glyphIndices()));
   EXPECT_THAT(mixed.placements(), Pointwise(PlacedNear(kTolerance), sideways.placements()));
 }
 
