@@ -63,13 +63,74 @@ void RebaseFontFaceSources(css::Stylesheet& sheet, std::string_view sheetUrl) {
   });
 }
 
+/**
+ * Convert \p url, which the sheet at \p sheetUrl contains, for use in the document at
+ * \p documentUrl, see \ref LoadStylesheetImports. Charges the text that a longer result adds to
+ * \p remainingBytes; without enough of it, or if the sheet has no hierarchical URL, the result is
+ * empty and names nothing.
+ */
+RcString RebaseUrl(const RcString& url, std::string_view sheetUrl, std::string_view documentUrl,
+                   std::size_t& remainingBytes) {
+  const Reference reference(url);
+  if (!reference.isExternal()) {
+    return url;
+  }
+  const std::string resolved = ResolveUrlReference(sheetUrl, url).value_or("");
+  if (!resolved.empty() && IsSameDocumentUrl(documentUrl, resolved)) {
+    return RcString("#" + reference.fragment());
+  }
+  if (!IsSameDocumentUrl(documentUrl, url)) {
+    return url;
+  }
+  if (resolved.size() > remainingBytes) {
+    remainingBytes = 0;
+    return RcString();
+  }
+  remainingBytes -= resolved.size();
+  return RcString(resolved);
+}
+
+/// Apply \p rebase to each URL in \p values, quoted or not. The CSS parser limits the nesting.
+void RebaseUrlValues(std::vector<css::ComponentValue>& values,
+                     const std::function<RcString(const RcString&)>& rebase) {
+  for (css::ComponentValue& value : values) {
+    if (const auto* url = value.tryGetToken<css::Token::Url>()) {
+      const css::Token& token = value.get<css::Token>();
+      value = css::ComponentValue(
+          css::Token(css::Token::Url(rebase(url->value), url->payloadOffset, url->payloadLength),
+                     token.offset().offset.value(), token.sourceByteLength()));
+    } else if (value.is<css::SimpleBlock>()) {
+      RebaseUrlValues(value.get<css::SimpleBlock>().values, rebase);
+    } else if (value.is<css::Function>()) {
+      auto& function = value.get<css::Function>();
+      if (!function.name.equalsLowercase("url")) {
+        RebaseUrlValues(function.values, rebase);
+        continue;
+      }
+      for (css::ComponentValue& argument : function.values) {
+        if (const auto* string = argument.tryGetToken<css::Token::String>()) {
+          const css::Token& token = argument.get<css::Token>();
+          argument = css::ComponentValue(css::Token(css::Token::String(rebase(string->value)),
+                                                    token.offset().offset.value(),
+                                                    token.sourceByteLength()));
+        }
+      }
+    }
+  }
+}
+
 /// Depth-first loader for one root stylesheet; see \ref LoadStylesheetImports.
 class ImportLoader {
 public:
   ImportLoader(const css::MediaEnvironment& media, const StylesheetImportFetch& fetch,
                StylesheetImportBudget& budget, ParseWarningSink& warnings,
-               std::vector<StylesheetImportOrigin>* origins)
-      : media_(media), fetch_(fetch), budget_(budget), warnings_(warnings), origins_(origins) {}
+               std::vector<StylesheetImportOrigin>* origins, std::string_view documentUrl)
+      : media_(media),
+        fetch_(fetch),
+        budget_(budget),
+        warnings_(warnings),
+        origins_(origins),
+        documentUrl_(documentUrl) {}
 
   void loadRoot(const css::Stylesheet& stylesheet) {
     for (std::size_t i = 0; i < stylesheet.imports().size(); ++i) {
@@ -153,6 +214,18 @@ private:
     return true;
   }
 
+  /// Convert the URLs in the declarations of \p sheet, see \ref RebaseUrl.
+  void rebaseDeclarations(css::Stylesheet& sheet, std::string_view sheetUrl) {
+    if (documentUrl_.empty()) {
+      return;
+    }
+    sheet.editDeclarations([&](css::Declaration& declaration) {
+      RebaseUrlValues(declaration.values, [&](const RcString& url) {
+        return RebaseUrl(url, sheetUrl, documentUrl_, budget_.remainingBytes);
+      });
+    });
+  }
+
   void loadImport(std::string_view url, std::string_view baseUrl, FileOffset offset,
                   std::size_t depth, std::size_t importIndex) {
     std::optional<std::string> resolved = ResolveUrlReference(baseUrl, url);
@@ -193,6 +266,7 @@ private:
     }
 
     RebaseFontFaceSources(sheet, *resolved);
+    rebaseDeclarations(sheet, *resolved);
     path_.push_back(*resolved);
     const std::size_t firstChildEntry = result_.size();
     for (std::size_t i = 0; i < sheet.imports().size(); ++i) {
@@ -216,6 +290,7 @@ private:
   StylesheetImportBudget& budget_;
   ParseWarningSink& warnings_;
   std::vector<StylesheetImportOrigin>* origins_;
+  std::string_view documentUrl_;
   /// Resolved URLs of the stylesheets currently being loaded, outermost first.
   std::vector<std::string> path_;
   std::vector<css::Stylesheet> result_;
@@ -223,16 +298,14 @@ private:
 
 }  // namespace
 
-std::vector<css::Stylesheet> LoadStylesheetImports(const css::Stylesheet& stylesheet,
-                                                   const css::MediaEnvironment& media,
-                                                   const StylesheetImportFetch& fetch,
-                                                   StylesheetImportBudget& budget,
-                                                   ParseWarningSink& warnings,
-                                                   std::vector<StylesheetImportOrigin>* origins) {
+std::vector<css::Stylesheet> LoadStylesheetImports(
+    const css::Stylesheet& stylesheet, const css::MediaEnvironment& media,
+    const StylesheetImportFetch& fetch, StylesheetImportBudget& budget, ParseWarningSink& warnings,
+    std::vector<StylesheetImportOrigin>* origins, std::string_view documentUrl) {
   if (origins) {
     origins->clear();
   }
-  ImportLoader loader(media, fetch, budget, warnings, origins);
+  ImportLoader loader(media, fetch, budget, warnings, origins, documentUrl);
   loader.loadRoot(stylesheet);
   return loader.takeResult();
 }

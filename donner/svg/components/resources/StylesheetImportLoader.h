@@ -63,18 +63,24 @@ using StylesheetImportFetch = std::function<std::variant<UrlLoader::Result, RcSt
  * never include URLs. Diagnostics from parsing imported text are not reported, since their offsets
  * refer to another resource.
  *
+ * With a document URL, a `url()` value in an imported sheet is changed if it means something else
+ * relative to the document than relative to the sheet: `../drawing.svg#a` in `css/theme.css`, which
+ * names an element of `drawing.svg` itself, becomes `#a`, and `drawing.svg#a` becomes
+ * `css/drawing.svg#a`.
+ *
  * @param stylesheet Stylesheet whose imports should be loaded.
  * @param media Environment for the media conditions of the imported stylesheets.
  * @param fetch Callback that loads one resolved URL.
  * @param budget Document-wide budget, decremented by this call.
  * @param warnings Sink receiving load diagnostics.
  * @param origins Optional destination for source positions of successful import occurrences.
+ * @param documentUrl URL of the document as \ref ResolveDocumentUrl returns it, or empty.
  * @return Imported stylesheets in cascade order: each sheet follows the sheets it imports, in
  *   import order, and all precede \p stylesheet.
  */
 std::vector<css::Stylesheet> LoadStylesheetImports(
     const css::Stylesheet& stylesheet, const css::MediaEnvironment& media,
     const StylesheetImportFetch& fetch, StylesheetImportBudget& budget, ParseWarningSink& warnings,
-    std::vector<StylesheetImportOrigin>* origins = nullptr);
+    std::vector<StylesheetImportOrigin>* origins = nullptr, std::string_view documentUrl = {});
 
 }  // namespace donner::svg::components
