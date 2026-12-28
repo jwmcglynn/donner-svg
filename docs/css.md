@@ -240,9 +240,10 @@ document.setMediaSettings({.colorScheme = donner::css::ColorScheme::Dark, .resol
 ### Supports conditions
 
 `@supports (property: value)` is true if Donner knows the property and the value parses. A property
-that is accepted without any effect, such as `text-rendering`, is not supported. `selector()` is
-true if the selector parses. Unlike in media queries, syntax that is not understood is false, so
-`not` makes it true. A rule whose condition does not follow the grammar is ignored with a warning.
+that is accepted without being parsed, such as `glyph-orientation-horizontal`, is not supported.
+`selector()` is true if the selector parses. Unlike in media queries, syntax that is not understood
+is false, so `not` makes it true. A rule whose condition does not follow the grammar is ignored with
+a warning.
 
 ## Stylesheet Imports
 
