@@ -369,7 +369,8 @@ std::vector<xml::XMLSourceDelta> EffectiveSourceDeltasForLimitDraft(
     const EditorApp& app, bool hasRefusedLimitDraft, std::string_view previousSource,
     std::string_view targetSource, const std::vector<xml::XMLSourceDelta>& sourceDeltas) {
   std::vector<xml::XMLSourceDelta> effectiveDeltas = sourceDeltas;
-  if (hasRefusedLimitDraft && !DeltasProduceTarget(previousSource, targetSource, effectiveDeltas)) {
+  if (hasRefusedLimitDraft &&
+      !DeltasProduceTarget(std::string(previousSource), targetSource, effectiveDeltas)) {
     for (xml::XMLSourceDelta& delta : effectiveDeltas) {
       delta.offset = app.document().sourceView().paneToDocumentOffset(delta.offset);
     }

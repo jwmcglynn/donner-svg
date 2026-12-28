@@ -246,6 +246,9 @@ bool VerifySubtreeLengthSums(const Registry& registry, Entity node) {
   if (!VerifyParentChildByteBlocks(registry, node)) {
     return false;
   }
+  if (lengths->fromEntityExpansion) {
+    return lengths->openingTagBytes == 0 && lengths->closingTagBytes == 0;
+  }
   if (!hasXmlChildren) {
     return lengths->totalBytes >= lengths->openingTagBytes + lengths->closingTagBytes;
   }
@@ -543,6 +546,9 @@ bool VerifyDirectChildLengthSum(const Registry& registry, Entity parent) {
   const auto sum = SumDirectXmlChildBytes(registry, parent, *tree);
   if (!sum.has_value()) {
     return false;
+  }
+  if (lengths->fromEntityExpansion) {
+    return lengths->openingTagBytes == 0 && lengths->closingTagBytes == 0;
   }
   if (!sum->second) {
     return lengths->totalBytes >= lengths->openingTagBytes + lengths->closingTagBytes;

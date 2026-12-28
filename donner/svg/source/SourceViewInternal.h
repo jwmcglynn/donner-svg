@@ -64,7 +64,8 @@ struct LocatedAttribute {
 /// Initialize \ref SourceNodeLengths on \p rootEntity and its descendants from \p source.
 [[nodiscard]] bool AssignSubtreeLengthsFromSource(Registry& registry, Entity rootEntity,
                                                   std::string_view source,
-                                                  bool* outHasEntityExpanded = nullptr);
+                                                  bool* outHasEntityExpanded = nullptr,
+                                                  bool allowEntityExpanded = false);
 
 /// Return true if any attached node in \p registry carries `fromEntityExpansion`.
 [[nodiscard]] bool RegistryHasEntityExpandedNodes(const Registry& registry);

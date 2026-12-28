@@ -506,9 +506,7 @@ void ExpandDefaultNamespaceDeclarations(SourceViewImpl& impl, std::vector<TreeCh
     }
     expanded.push_back(std::move(change));
   }
-  if (expanded.size() != group.size()) {
-    group = std::move(expanded);
-  }
+  group = std::move(expanded);
 }
 
 const RemovedNodeSourceCache* FindPendingOrStoredRemovalCache(const Registry& registry,

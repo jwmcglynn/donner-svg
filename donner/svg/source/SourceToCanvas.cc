@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <array>
 #include <cassert>
 #include <charconv>
 #include <cstddef>
@@ -157,14 +158,16 @@ void RecordDiagnosticFailure(const ParseDiagnostic& diagnostic, SourceEditResult
 
 bool NeedsParentEscalation(const ParseDiagnostic& diagnostic) {
   const std::string_view reason(diagnostic.reason);
-  return reason.find("Unclosed") != std::string_view::npos ||
-         reason.find("Mismatched") != std::string_view::npos ||
-         reason.find("Unexpected") != std::string_view::npos ||
-         reason.find("does not end") != std::string_view::npos ||
-         reason.find("EOF") != std::string_view::npos ||
-         reason.find("end of") != std::string_view::npos ||
-         reason.find("Expected '>'") != std::string_view::npos ||
-         reason.find("quote") != std::string_view::npos;
+  if (reason.starts_with("Unexpected <style>")) {
+    return false;
+  }
+  constexpr std::array<std::string_view, 8> kEscalatingSubstrings = {
+      "Unclosed", "Mismatched", "Unexpected",   "does not end",
+      "EOF",      "end of",     "Expected '>'", "quote",
+  };
+  return std::ranges::any_of(kEscalatingSubstrings, [reason](std::string_view token) {
+    return reason.find(token) != std::string_view::npos;
+  });
 }
 
 std::vector<Entity> CollectChildren(const Registry& registry, Entity parent) {
@@ -807,7 +810,7 @@ SourceNodeLengths LengthsForParsedNode(const xml::XMLNode& parsed, const Sibling
   const auto nodeLoc = parsed.getNodeLocation();
   if (!nodeLoc.has_value() || !nodeLoc->start.offset.has_value() ||
       !nodeLoc->end.offset.has_value()) {
-    return SourceNodeLengths{};
+    return SourceNodeLengths{.fromEntityExpansion = true};
   }
   const std::size_t wStart = *nodeLoc->start.offset;
   const std::size_t wEnd = *nodeLoc->end.offset;
@@ -1577,6 +1580,11 @@ void FreeDeferredNodesIfConfigured(Registry& reg) {
   }
 }
 
+bool HasCompleteLocation(const xml::XMLNode& node) {
+  const std::optional<SourceRange> loc = node.getNodeLocation();
+  return loc.has_value() && loc->start.offset.has_value() && loc->end.offset.has_value();
+}
+
 bool ParsedRunHasUnlocatedElement(const xml::XMLNode& parsedRunRoot, const SiblingRun& run) {
   std::vector<xml::XMLNode> stack{parsedRunRoot};
   while (!stack.empty()) {
@@ -1584,13 +1592,15 @@ bool ParsedRunHasUnlocatedElement(const xml::XMLNode& parsedRunRoot, const Sibli
     stack.pop_back();
     for (std::optional<xml::XMLNode> child = cur.firstChild(); child.has_value();
          child = child->nextSibling()) {
-      if (child->type() != xml::XMLNode::Type::Element || ParseKeepIndex(*child, run).has_value()) {
+      if (child->type() == xml::XMLNode::Type::Data || ParseKeepIndex(*child, run).has_value()) {
         continue;
       }
-      if (!child->getNodeLocation().has_value()) {
+      if (!HasCompleteLocation(*child)) {
         return true;
       }
-      stack.push_back(*child);
+      if (child->type() == xml::XMLNode::Type::Element) {
+        stack.push_back(*child);
+      }
     }
   }
   return false;
@@ -1631,10 +1641,23 @@ std::optional<std::string_view> ParentAcceptedSlice(const SourceViewImpl& impl, 
   return std::string_view(impl.sourceText).substr(start, end - start);
 }
 
+bool UpdatedEntitiesHaveValidChildSums(const Registry& reg, const PendingCommitState& state) {
+  for (const auto& [entity, _] : state.lengthUpdates) {
+    if (!reg.valid(entity) || !reg.all_of<SourceNodeLengths>(entity)) {
+      continue;
+    }
+    if (!VerifyDirectChildLengthSum(reg, entity)) {
+      return false;
+    }
+  }
+  return true;
+}
+
 void FinalizeParentLengthsAfterRun(SourceViewImpl& impl, const SiblingRun& run,
-                                   bool hasUnlocatedElement) {
+                                   const PendingCommitState& state, bool hasUnlocatedElement) {
   Registry& reg = impl.registry();
-  if (!hasUnlocatedElement && VerifyDirectChildLengthSum(reg, run.parent)) {
+  if (!hasUnlocatedElement && VerifyDirectChildLengthSum(reg, run.parent) &&
+      UpdatedEntitiesHaveValidChildSums(reg, state)) {
     if (impl.hasEntityExpandedElements) {
       impl.hasEntityExpandedElements = RegistryHasEntityExpandedNodes(reg);
     }
@@ -1646,7 +1669,8 @@ void FinalizeParentLengthsAfterRun(SourceViewImpl& impl, const SiblingRun& run,
     return;
   }
   bool subHasEntityExpanded = false;
-  const bool ok = AssignSubtreeLengthsFromSource(reg, run.parent, *slice, &subHasEntityExpanded);
+  const bool ok = AssignSubtreeLengthsFromSource(reg, run.parent, *slice, &subHasEntityExpanded,
+                                                 /*allowEntityExpanded=*/true);
   if (!ok || !VerifyDirectChildLengthSum(reg, run.parent)) {
     impl.lengthsValid = false;
     return;
@@ -1736,7 +1760,7 @@ bool TryCommitParsedRun(SourceViewImpl& impl, const SiblingRun& run,
       static_cast<std::ptrdiff_t>(acceptedBytes.size()) - static_cast<std::ptrdiff_t>(oldLen);
   AddTotalBytesDelta(reg, impl.rootEntity(), run.parent, delta);
   impl.sourceText.replace(run.docStart, oldLen, acceptedBytes);
-  FinalizeParentLengthsAfterRun(impl, run, hasUnlocatedElement);
+  FinalizeParentLengthsAfterRun(impl, run, state, hasUnlocatedElement);
   UpdateLastAcceptedRetryScope(impl, run, state);
   const std::size_t runPaneStart = impl.drafts.documentToPaneOffset(run.docStart);
   impl.appendPendingByteDelta(SourceByteDelta{.start = run.docStart,
@@ -2375,6 +2399,12 @@ bool IsRootOpeningEditSpan(const SourceViewImpl& impl, std::size_t docStart, std
   return true;
 }
 
+bool HasExpectedRootOpeningOffset(const xml::XMLNode& parsedRoot, std::size_t expectedStart,
+                                  std::size_t newOpenBytes) {
+  const std::optional<SourceRange> openLoc = parsedRoot.getOpeningTagLocation();
+  return newOpenBytes > 0 && openLoc.has_value() && openLoc->start.offset == expectedStart;
+}
+
 bool TryApplyRootOpeningEdit(SourceViewImpl& impl, std::size_t docStart, std::size_t docEnd,
                              std::string_view replacement, bool& needsFullReparse,
                              SourceEditResult& outResult) {
@@ -2398,7 +2428,8 @@ bool TryApplyRootOpeningEdit(SourceViewImpl& impl, std::size_t docStart, std::si
       UniqueWrapperElement(xmlParsed.result().root(), rootTag);
   const std::size_t newOpenBytes =
       parsedRoot.has_value() ? RangeByteLength(parsedRoot->getOpeningTagLocation()) : 0;
-  if (!parsedRoot.has_value() || !HasOnlyValidEpilogSiblings(*parsedRoot) || newOpenBytes == 0) {
+  if (!parsedRoot.has_value() || !HasOnlyValidEpilogSiblings(*parsedRoot) ||
+      !HasExpectedRootOpeningOffset(*parsedRoot, impl.doctypeDeclaration.size(), newOpenBytes)) {
     needsFullReparse = true;
     return false;
   }
@@ -2602,7 +2633,8 @@ bool HandleParentEditFailure(SourceViewImpl& impl, std::size_t docStart, std::si
     outResult.failureReason = SourceEditFailureReason::None;
     return TryFullDocumentReparse(impl, candidatePane, outResult, warnings);
   }
-  if (outResult.failureReason == SourceEditFailureReason::IncrementalBudgetExhausted) {
+  if (outResult.failureReason == SourceEditFailureReason::IncrementalBudgetExhausted ||
+      outResult.failureReason == SourceEditFailureReason::RequiresFullDocumentReparse) {
     *handled = true;
     if (!allowFullDocumentReparse) {
       outResult.failureReason = SourceEditFailureReason::RequiresFullDocumentReparse;
@@ -2829,10 +2861,18 @@ bool EditTouchesRootCloseEnd(const SourceViewImpl& impl, std::size_t docStart, s
   return docStart >= *rootClose->start.offset || docEnd == *rootClose->end.offset;
 }
 
+bool ShouldTrimCommonSuffixForBoundaryEdit(const SourceViewImpl& impl, std::size_t docStart,
+                                           std::size_t docEnd) {
+  if (EditTouchesRootCloseEnd(impl, docStart, docEnd)) {
+    return true;
+  }
+  return docStart <= impl.prologBytes && docEnd > impl.prologBytes;
+}
+
 void TrimCommonEdgeBytesForRootEdit(const SourceViewImpl& impl,
                                     SourceDraftList::ResolvedPaneEdit& resolved) {
   if (!resolved.foldedDraftRanges.empty() ||
-      !EditTouchesRootCloseEnd(impl, resolved.docStart, resolved.docEnd)) {
+      !ShouldTrimCommonSuffixForBoundaryEdit(impl, resolved.docStart, resolved.docEnd)) {
     return;
   }
   const std::string_view oldSlice =

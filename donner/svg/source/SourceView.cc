@@ -95,9 +95,8 @@ struct LengthAssigner {
     if (!allowEntityExpanded || entity == entt::null) {
       return false;
     }
-    if (const auto* len = registry.try_get<SourceNodeLengths>(entity);
-        len != nullptr && len->fromEntityExpansion) {
-      return true;
+    if (const auto* len = registry.try_get<SourceNodeLengths>(entity); len != nullptr) {
+      return len->fromEntityExpansion;
     }
     const auto node = xml::XMLNode::TryCast(EntityHandle(registry, entity));
     if (!node.has_value() || node->type() == xml::XMLNode::Type::Data) {
@@ -562,12 +561,21 @@ private:
 }  // namespace
 
 bool AssignSubtreeLengthsFromSource(Registry& registry, Entity rootEntity,
-                                    std::string_view source, bool* outHasEntityExpanded) {
+                                    std::string_view source, bool* outHasEntityExpanded,
+                                    bool allowEntityExpanded) {
+  bool rootWasBlockHead = false;
+  if (const auto* existing = registry.try_get<SourceNodeLengths>(rootEntity)) {
+    rootWasBlockHead = existing->isBlockHead;
+  }
   InvalidateChildByteBlocks(registry, rootEntity);
   std::size_t prolog = 0;
   std::size_t epilog = 0;
-  return AssignLengthsFromTokens(registry, rootEntity, source, prolog, epilog,
-                                 /*allowEntityExpanded=*/true, outHasEntityExpanded);
+  const bool ok = AssignLengthsFromTokens(registry, rootEntity, source, prolog, epilog,
+                                          allowEntityExpanded, outHasEntityExpanded);
+  if (ok && rootWasBlockHead) {
+    registry.get<SourceNodeLengths>(rootEntity).isBlockHead = true;
+  }
+  return ok;
 }
 
 bool RegistryHasEntityExpandedNodes(const Registry& registry) {
