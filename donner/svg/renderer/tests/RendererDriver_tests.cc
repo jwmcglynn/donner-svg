@@ -4776,6 +4776,52 @@ TEST_F(RendererDriverTest, FirstLinePseudoSpansShareResolvedStrokeDashArray) {
   EXPECT_EQ(dashC, dashA);
 }
 
+/// Text of the root between child elements makes one span each. All of them have the same style, so
+/// a long dash list must not be converted again for each of them.
+TEST_F(RendererDriverTest, FirstLineStrokeLengthsOfUseOccurrenceAreResolvedOncePerStyle) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  constexpr int kPieces = 20;
+  std::string text;
+  for (int i = 0; i < kPieces; ++i) {
+    text += "A<tspan id=\"n" + std::to_string(i) + "\">b</tspan>";
+  }
+  SVGDocument document = makeDocument(R"svg(
+    <style>
+      #t { stroke: black; }
+      #t::first-line { stroke-dasharray: 4 2; }
+    </style>
+    <defs><text id="t" x="10" y="50">)svg" +
+                                          text +
+                                          R"svg(</text></defs>
+    <use href="#t"/>
+  )svg",
+                                      Vector2i(200, 100));
+
+  std::vector<std::vector<double>> dashesOfRootSpans;
+  EXPECT_CALL(renderer, beginFrame(_)).Times(1);
+  EXPECT_CALL(renderer, endFrame()).Times(1);
+  EXPECT_CALL(renderer, setTransform(_)).Times(AtLeast(1));
+  EXPECT_CALL(renderer, setPaint(_)).Times(AtLeast(1));
+  EXPECT_CALL(renderer, drawText(_, _, _))
+      .WillRepeatedly(
+          [&](Registry&, const components::ComputedTextComponent& drawn, const TextParams&) {
+            for (const auto& span : drawn.spans) {
+              if (span.text.str().substr(span.start, span.end - span.start) == "A") {
+                dashesOfRootSpans.push_back(span.strokeDashArray ? *span.strokeDashArray
+                                                                 : std::vector<double>());
+              }
+            }
+          });
+
+  driver.draw(document);
+
+  EXPECT_THAT(dashesOfRootSpans,
+              AllOf(SizeIs(kPieces), testing::Each(testing::ElementsAre(4.0, 2.0))));
+  // One style for the root and one for each child element.
+  EXPECT_THAT(driver.textPreparationStatsForTesting().strokeLengthResolutions,
+              testing::Le(static_cast<std::size_t>(kPieces) + 1u));
+}
+
 TEST_F(RendererDriverTest, FirstLetterDeferredStrokeWidthUsesPseudoFontMetrics) {
   DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
   SVGDocument document = makeDocument(R"svg(

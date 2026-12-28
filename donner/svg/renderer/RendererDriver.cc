@@ -2007,11 +2007,15 @@ public:
   /// The registry that the constructor received.
   Registry& registry() const UTILS_LIFETIME_BOUND { return registry_; }
 
+  /// Number of styles whose stroke lengths were converted, with repeats.
+  std::size_t resolutions() const { return resolutions_; }
+
   /// The stroke lengths of the spans styled by \p styleEntity, whose style is \p properties.
   const SpanStrokeLengths& lengthsFor(Entity styleEntity, const PropertyRegistry& properties,
                                       const Box2d& viewBox, double strokeScale) {
     auto [found, inserted] = byStyle_.try_emplace(styleEntity);
     if (inserted) {
+      ++resolutions_;
       auto [lengths, dashes] = ResolveSpanStrokeLengths(EntityHandle(registry_, styleEntity),
                                                         properties, viewBox, strokeScale);
       lengths.dashArray = share(std::move(dashes));
@@ -2030,6 +2034,7 @@ public:
       const PseudoKey key{styleEntity, stablePseudoKey};
       auto [found, inserted] = byPseudoStyle_.try_emplace(key);
       if (inserted) {
+        ++resolutions_;
         auto [lengths, dashes] =
             ResolveSpanStrokeLengths(EntityHandle(registry_, styleEntity), properties, viewBox,
                                      strokeScale, &properties, cacheCtx);
@@ -2038,6 +2043,7 @@ public:
       }
       return found->second;
     }
+    ++resolutions_;
     auto [lengths, dashes] =
         ResolveSpanStrokeLengths(EntityHandle(registry_, styleEntity), properties, viewBox,
                                  strokeScale, &properties, cacheCtx);
@@ -2080,6 +2086,7 @@ private:
   }
 
   Registry& registry_;
+  std::size_t resolutions_ = 0;
   std::unordered_map<Entity, SpanStrokeLengths> byStyle_;
   std::unordered_map<PseudoKey, SpanStrokeLengths, PseudoKeyHash> byPseudoStyle_;
   std::unordered_multimap<std::size_t, std::shared_ptr<const std::vector<double>>> distinctDashes_;
@@ -2348,6 +2355,7 @@ void resolvePerSpanStyles(Registry& registry, components::ComputedTextComponent&
                           std::span<const components::SpanPatternPaint> spanPatterns,
                           std::uint64_t spanPatternSlotBase,
                           DecorationFontCache& decorationFontCache,
+                          RendererDriver::TextPreparationStats& textPreparationStats,
                           const std::function<bool()>& shouldCancel = {},
                           const TextStyleContext* styleContext = nullptr) {
   if (refreshLayoutAndOwnership) {
@@ -2398,6 +2406,7 @@ void resolvePerSpanStyles(Registry& registry, components::ComputedTextComponent&
     ResolveSpanDecorations(registry, textRootHandle.entity(), styleEntity, span, viewBox, baseFm,
                            strokeScale, patternSlots, resolveSpanPaint, decorationCache);
   }
+  textPreparationStats.strokeLengthResolutions += strokeLengths.resolutions();
   if (updatePatternSlots) {
     text.spanPatternSlotsAssigned = !spanPatterns.empty();
   }
@@ -4589,7 +4598,8 @@ bool DrawPreparedInstanceText(RendererInterface& renderer, Registry& registry,
                          /*spansHaveOwnEffectInstances=*/true,
                          /*refreshLayoutAndOwnership=*/false, instance.spanPatternPaints,
                          textFrameCache.spanPatternSlotBase(registry, instance),
-                         textFrameCache.decorationFonts, textParams.shouldCancel);
+                         textFrameCache.decorationFonts, textPreparationStats,
+                         textParams.shouldCancel);
     if (textParams.shouldCancel && textParams.shouldCancel()) {
       return true;
     }
@@ -4711,7 +4721,8 @@ void DrawInstanceText(RendererInterface& renderer, Registry& registry,
                        paint.spanContextStroke, strokeLengthScale, spansHaveOwnEffectInstances,
                        /*refreshLayoutAndOwnership=*/true, instance.spanPatternPaints,
                        textFrameCache.spanPatternSlotBase(registry, instance),
-                       textFrameCache.decorationFonts, shouldCancel, styleContext);
+                       textFrameCache.decorationFonts, textPreparationStats, shouldCancel,
+                       styleContext);
   if (IsDrawCancelled(shouldCancel)) {
     return;
   }
