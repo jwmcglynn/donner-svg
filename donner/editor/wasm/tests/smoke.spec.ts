@@ -5862,9 +5862,6 @@ test(
       scale,
       start,
     } = await openAnimatedPreview(page, browserName, testInfo);
-    const previewCapture = await captureAnimationRegion(box);
-    await writeFile(testInfo.outputPath("animation-preview.png"), previewCapture.png);
-
     await exerciseAnimationPointerPulse({
       page,
       testInfo,
