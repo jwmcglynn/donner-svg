@@ -1,4 +1,5 @@
 load("@rules_python//python:defs.bzl", "py_test")
+load("//build_defs:rules.bzl", "ci_darwin_targets")
 load(":extensions_tests.bzl", "extensions_test_suite")
 
 # This package provides config/extensions.bzl for the donner module extension.
@@ -14,6 +15,8 @@ exports_files(
         "//tools:__pkg__",
     ],
 )
+
+ci_darwin_targets()
 
 extensions_test_suite(name = "extensions_tests")
 
