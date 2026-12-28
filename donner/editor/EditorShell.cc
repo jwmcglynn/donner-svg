@@ -989,11 +989,10 @@ EditorShell::EditorShell(gui::EditorWindow& window, EditorShellOptions options)
   if (options_.prepareFilterPrograms) {
     (void)UiGeodeDevice(window_)->filterEngine();
   }
-  // Native OS cursor objects require CPU pixels. Keep the standard platform cursor through the
-  // first completed document presentation, then perform the one explicit cursor-atlas readback.
+  // INVARIANT: Create native cursors only after the first completed document presentation. They
+  // need CPU pixels, and that readback must not delay the first frame.
   nativeCursorInitializationPending_ = window_.rawHandle() != nullptr;
 #else
-  // Browser cursors register CSS SVG data without GPU readback, so initialize them directly.
   if (!rotateCursorSet_.initialize(window_.rawHandle(), UiGeodeDevice(window_))) {
     std::fprintf(stderr, "[editor] custom rotate cursor unavailable; using fallback cursor\n");
   }
@@ -2539,7 +2538,6 @@ void EditorShell::renderSamplePicker(const ImVec2& paneOrigin, const ImVec2& con
   ImGui::SetCursorPosY(contentRegion.y < 560.0f ? 8.0f : 32.0f);
   ImGui::BeginChild("##sample_picker_content", ImVec2(contentWidth, 0.0f), ImGuiChildFlags_None,
                     ImGuiWindowFlags_NoBackground | ImGuiWindowFlags_NoSavedSettings);
-  // The presenter invokes this provider synchronously and never retains the borrowed shell.
   const SamplePickerThumbnailProvider thumbnailProvider =
       [this](const EditorSample&, std::size_t index) { return sampleThumbnailForCard(index); };
   const SamplePickerActions actions =
