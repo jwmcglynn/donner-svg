@@ -3184,7 +3184,7 @@ struct HitClipLayerEvaluator {
       const auto& shape = shapes[static_cast<std::size_t>(index--)];
       bool shapeHit = evaluateShape(shape, lowerBound, depth);
       if (hasNextAboveLayer(layer, lowerBound)) {
-        // Always consume nested shapes even when shapeHit is false so index stays aligned.
+        // INVARIANT: Consume nested shapes even when shapeHit is false, or index loses alignment.
         const bool nestedHit =
             evaluateLayer(shapes[static_cast<std::size_t>(index)].layer, lowerBound, depth + 1);
         shapeHit = shapeHit && nestedHit;
