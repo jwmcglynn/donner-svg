@@ -11,6 +11,7 @@
 #include <cmath>
 #include <cstdint>
 #include <fstream>
+#include <initializer_list>
 #include <iterator>
 #include <map>
 #include <memory>
@@ -226,6 +227,25 @@ std::vector<uint8_t> GeneratedFont(const std::map<char32_t, uint16_t>& glyphs,
       SubstitutionTable(substitutions));
 }
 
+/// A `BASE` table whose default script has a hanging baseline at 600 and a mathematical one at 350.
+std::vector<uint8_t> HangingAndMathematicalBaselines() {
+  std::vector<uint8_t> table;
+  const auto append = [&](std::initializer_list<uint16_t> values) {
+    for (const uint16_t value : values) {
+      tests::AppendBe16(table, value);
+    }
+  };
+  // The header, the horizontal axis at 8, and its tags at 12.
+  append({1, 0, 8, 0, 4, 14, 2});
+  AppendTag(table, "hang");
+  AppendTag(table, "math");
+  // The scripts at 22, the values of the only one, and two coordinates.
+  append({1});
+  AppendTag(table, "DFLT");
+  append({8, 2, 0, 2, 8, 12, 1, 600, 1, 350});
+  return table;
+}
+
 class TextBaselineOrientationTest : public testing::TestWithParam<Backend> {
 protected:
   /// Lays out \p text, the first `<text>` element of a document, in \p fontFile.
@@ -300,6 +320,24 @@ TEST_P(TextBaselineOrientationTest, IdeographicBaselineComesFromTheFont) {
                      "</text>")
                   .yPositions(),
               ElementsAre(DoubleNear(-17.0, kTolerance)));
+}
+
+TEST_P(TextBaselineOrientationTest, HangingAndMathematicalBaselinesComeFromTheFont) {
+  const auto place = [&](std::string_view baseline, std::vector<uint8_t> font) {
+    return layoutWithFont(
+               "<text font-size='100' dominant-baseline='" + std::string(baseline) + "'>A</text>",
+               std::move(font))
+        .yPositions();
+  };
+  const std::vector<uint8_t> font =
+      tests::WithSfntTable(ReadFont(kSourceSans), "BASE", HangingAndMathematicalBaselines());
+  EXPECT_THAT(place("hanging", font), ElementsAre(DoubleNear(60.0, kTolerance)));
+  EXPECT_THAT(place("mathematical", font), ElementsAre(DoubleNear(35.0, kTolerance)));
+
+  // Without them the baselines are 0.8 and 0.5 of the ascent, which is 1024.
+  EXPECT_THAT(place("hanging", ReadFont(kSourceSans)), ElementsAre(DoubleNear(81.92, kTolerance)));
+  EXPECT_THAT(place("mathematical", ReadFont(kSourceSans)),
+              ElementsAre(DoubleNear(51.2, kTolerance)));
 }
 
 TEST_P(TextBaselineOrientationTest, CentralBaselineIsHalfAnEmAboveTheIdeographicOne) {
