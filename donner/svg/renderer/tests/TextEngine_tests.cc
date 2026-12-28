@@ -8032,6 +8032,71 @@ TEST(TextEngineTest, FirstLineWrapBreakUsesLogicalClusterForRtlText) {
             std::string("\xD9\x86\xD9\x88\xD8\xB4\xD8\xAA\xD9\x86"));
 }
 
+// The text after a first line in a larger font starts a line of its own, where its smaller letters
+// fill the whole measure. It does not use up the space that is left on the first line.
+TEST(TextEngineTest, RtlTextAfterALargerFirstLineFillsItsOwnLines) {
+  DONNER_SKIP_UNLESS_FULL_TEXT_BUILT_IN();
+  constexpr std::string_view kAlef = "\xD7\x90";
+  double letterWidth = 0.0;
+  {
+    Registry registry;
+    FontManager fonts(registry);
+    ASSERT_THAT(static_cast<bool>(LoadResvgFont(fonts, "MPLUS1p-Regular.ttf", "Mplus Hebrew")),
+                testing::IsTrue());
+    TextEngine engine(fonts, registry, std::make_unique<TextBackendFull>(fonts, registry));
+    components::ComputedTextComponent text;
+    text.spans.push_back(MakeSpan(std::string(kAlef)));
+    auto params = MakeTextParams(20.0);
+    params.fontFamilies = {RcString("Mplus Hebrew")};
+    const auto runs = engine.layout(text, params);
+    ASSERT_THAT(runs, ElementsAre(RunGlyphsAre(SizeIs(1))));
+    letterWidth = runs[0].glyphs[0].xAdvance;
+    ASSERT_THAT(letterWidth, Gt(1.0));
+  }
+
+  // The first line holds two letters of double size and leaves the space of one small letter.
+  const double measure = letterWidth * 5.0 + 1.0;
+  std::ostringstream svg;
+  svg << R"(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 200"><style>
+        text { font-family: "Mplus Hebrew"; font-size: 20px; overflow-wrap: anywhere; inline-size: )"
+      << measure << R"(px; }
+        text::first-line { font-size: 40px; }
+      </style><text id="t" direction="rtl" x="200" y="50">)";
+  for (int i = 0; i < 8; ++i) {
+    svg << kAlef;
+  }
+  svg << "</text></svg>";
+  ParseWarningSink warnings;
+  auto parsed = parser::SVGParser::ParseSVG(svg.str(), warnings);
+  ASSERT_THAT(parsed, NoParseError());
+  SVGDocument document = std::move(parsed.result());
+  Registry& registry = document.registry();
+  const EntityHandle root = document.querySelector("#t")->entityHandle();
+  FontManager fonts(registry);
+  ASSERT_THAT(static_cast<bool>(LoadResvgFont(fonts, "MPLUS1p-Regular.ttf", "Mplus Hebrew")),
+              testing::IsTrue());
+  TextEngine engine(fonts, registry, std::make_unique<TextBackendFull>(fonts, registry));
+  engine.prepareForElement(root, warnings);
+  auto& text = registry.get<components::ComputedTextComponent>(root.entity());
+  engine.resolvePerSpanLayoutStyles(root, text);
+
+  auto params = MakeTextParams(20.0);
+  params.fontFamilies = {RcString("Mplus Hebrew")};
+  params.inlineSizePx = measure;
+  params.direction = Direction::Rtl;
+  std::map<double, size_t> lettersPerLine;
+  for (const auto& run : engine.layout(text, params)) {
+    for (const auto& glyph : run.glyphs) {
+      ++lettersPerLine[glyph.yPosition];
+    }
+  }
+  std::vector<size_t> counts;
+  for (const auto& [baseline, count] : lettersPerLine) {
+    counts.push_back(count);
+  }
+  EXPECT_THAT(counts, ElementsAre(2u, 5u, 1u));
+}
+
 TEST(TextEngineTest, FirstLinePseudoFontMetricsAreCachedAcrossChunks) {
   ParseWarningSink warnings;
   std::string chunks;
