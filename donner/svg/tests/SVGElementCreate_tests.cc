@@ -1,17 +1,24 @@
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
+#include <cstddef>
+#include <cstdint>
 #include <optional>
+#include <ostream>
 #include <string>
 #include <string_view>
+#include <utility>
 
 #include "donner/base/tests/BaseTestUtils.h"
 #include "donner/base/tests/DomErrorTestUtils.h"
 #include "donner/base/tests/ParseResultTestUtils.h"
+#include "donner/base/xml/XMLDocument.h"
+#include "donner/base/xml/components/XMLNamespaceContext.h"
 #include "donner/svg/AllSVGElements.h"
 #include "donner/svg/SVGCircleElement.h"
 #include "donner/svg/SVGDocument.h"
 #include "donner/svg/SVGElement.h"
+#include "donner/svg/components/ParsedPayloadResourceBudget.h"
 #include "donner/svg/parser/SVGParser.h"
 #include "donner/svg/tests/ParserTestUtils.h"
 
@@ -189,9 +196,8 @@ TEST(SVGElementCreate, InsertedElementDoesNotKeepAnUndeclaredPrefix) {
 
   SVGElement second = SVGElement::CreateElement(document, {"p", "rect"}).value();
   ASSERT_THAT(ElementById(document, "foreign").appendChild(second), Succeeds());
-  EXPECT_THAT(second, IsElement(ElementType::Rect, "p:rect"));
-  EXPECT_THAT(document.source(),
-              HasSubstr(R"(<p:rect xmlns:p="http://www.w3.org/2000/svg"/></m>)"));
+  EXPECT_THAT(second, IsElement(ElementType::Rect, "rect"));
+  EXPECT_THAT(document.source(), HasSubstr(R"(<rect xmlns="http://www.w3.org/2000/svg"/></m>)"));
 }
 
 TEST(SVGElementCreate, UnknownElementStaysInTheSvgNamespace) {
@@ -272,19 +278,140 @@ TEST(SVGElementCreate, RefusedInsertionKeepsNamesAndDeclarations) {
   }
 }
 
-TEST(SVGElementCreate, RefusedMoveKeepsTheSource) {
-  constexpr std::string_view kSource =
-      R"(<svg xmlns="http://www.w3.org/2000/svg"><metadata><m id="to" xmlns="urn:m"/></metadata>)"
-      R"(<g><rect id="e"/></g></svg>)";
-  parser::SVGParser::Options options;
-  options.maximumTreeDepth = 3;
-  SVGDocument document = ParseDocument(kSource, options);
+/// Check that `#e`, a `<rect>` of \p document, cannot move to `#to`, and that nothing changes.
+void ExpectRefusedMove(SVGDocument& document) {
+  const std::string source(document.source());
   const SVGElement element = ElementById(document, "e");
+  const std::optional<SVGElement> parent = element.parentElement();
   EXPECT_THAT(ElementById(document, "to").appendChild(element),
               IsDomError(DomErrorType::OperationError));
   EXPECT_THAT(element, IsElement(ElementType::Rect, "rect"));
   EXPECT_THAT(element.hasAttribute("xmlns"), testing::IsFalse());
+  EXPECT_THAT(element.parentElement(), Eq(parent));
+  EXPECT_THAT(document.source(), Eq(source));
+}
+
+TEST(SVGElementCreate, RefusedMoveKeepsTheSource) {
+  parser::SVGParser::Options options;
+  options.maximumTreeDepth = 3;
+  for (const std::string_view rect :
+       {R"(<rect id="e"/>)", R"(<rect id="e" />)", "<rect id=\"e\"\n    />",
+        "<rect id=\"e\"\n  ></rect>"}) {
+    SCOPED_TRACE(rect);
+    SVGDocument document = ParseDocument(
+        R"(<svg xmlns="http://www.w3.org/2000/svg"><metadata><m id="to" xmlns="urn:m"/></metadata>)"
+        R"(<g>)" +
+            std::string(rect) + "</g></svg>",
+        options);
+    ExpectRefusedMove(document);
+  }
+}
+
+TEST(SVGElementCreate, MoveWithoutRoomForTheDeclarationInTheSourceIsRefused) {
+  constexpr std::string_view kSource =
+      R"(<svg xmlns="http://www.w3.org/2000/svg"><g><rect id="e"/></g>)"
+      R"(<metadata><m id="to" xmlns="urn:m"></m></metadata></svg>)";
+  parser::SVGParser::Options options;
+  options.maximumInputSize = kSource.size() + 10;
+  SVGDocument document = ParseDocument(kSource, options);
+  ExpectRefusedMove(document);
+}
+
+/// A document where `#e` uses \p prefixCount SVG prefixes that mean another namespace at `#to`.
+/// \p openingTag and \p closingTag are the tags of `#e`.
+std::string SourceWithReboundPrefixes(std::size_t prefixCount, std::string_view openingTag,
+                                      std::string_view closingTag) {
+  std::string root = R"(<svg xmlns="http://www.w3.org/2000/svg")";
+  std::string foreign = R"(<metadata><m id="to" xmlns="urn:m")";
+  std::string moved(openingTag);
+  for (std::size_t i = 0; i < prefixCount; ++i) {
+    const std::string prefix = "p" + std::to_string(i);
+    root += " xmlns:" + prefix + R"(="http://www.w3.org/2000/svg")";
+    foreign += " xmlns:" + prefix + R"(="urn:n")";
+    moved += "<" + prefix + ":rect/>";
+  }
+  moved += closingTag;
+  return root + "><g>" + moved + "</g>" + foreign + "/></metadata></svg>";
+}
+
+TEST(SVGElementCreate, MoveThatNeedsTooManyDeclarationsIsRefused) {
+  // INVARIANT: An element can have 1000 attributes. The declarations alone fit.
+  std::string openingTag = R"(<rect id="e")";
+  for (int i = 0; i < 600; ++i) {
+    openingTag += " a" + std::to_string(i) + R"(="")";
+  }
+  SVGDocument document = ParseDocument(SourceWithReboundPrefixes(600, openingTag + ">", "</rect>"));
+  ExpectRefusedMove(document);
+}
+
+TEST(SVGElementCreate, DeclarationsOverThePayloadLimitAreRefused) {
+  constexpr std::string_view kSource =
+      R"(<svg xmlns="http://www.w3.org/2000/svg"><g><rect id="e"/></g>)"
+      R"(<metadata><m id="to" xmlns="urn:m"></m></metadata></svg>)";
+  const auto retainedBytes = [](const SVGDocument& document) {
+    return document.registry()
+        .ctx()
+        .get<components::ParsedPayloadResourceBudget>()
+        .securityStats()
+        .retainedBytes;
+  };
+  parser::SVGParser::Options options;
+  options.maximumParsedPayloadSize = retainedBytes(ParseDocument(kSource)) + 1024;
+  SVGDocument document = ParseDocument(kSource, options);
+  const std::size_t retainedBefore = retainedBytes(document);
+  ExpectRefusedMove(document);
+
+  SVGRectElement created = SVGRectElement::Create(document);
+  EXPECT_THAT(ElementById(document, "to").appendChild(created),
+              IsDomError(DomErrorType::OperationError));
+  EXPECT_THAT(created, IsElement(ElementType::Rect, "rect"));
+  EXPECT_THAT(created.attributes(), IsEmpty());
   EXPECT_THAT(document.source(), Eq(kSource));
+  EXPECT_THAT(retainedBytes(document), Eq(retainedBefore));
+
+  EXPECT_THAT(document.svgElement().appendChild(ElementById(document, "e")), Succeeds());
+}
+
+TEST(SVGElementCreate, MoveWithManyPrefixesChangesTheSourceOnce) {
+  constexpr std::size_t kPrefixes = 100;
+  SVGDocument document =
+      ParseDocument(SourceWithReboundPrefixes(kPrefixes, R"(<g id="e">)", "</g>"));
+  const auto store = document.xmlDocument().sharedSourceStore();
+  const auto& namespaces = document.registry().ctx().get<xml::components::XMLNamespaceContext>();
+  const std::uint64_t anchors = store->resourceStats().liveAnchorCount;
+  const std::uint64_t anchorWorkBefore = store->resourceStats().totalAnchorUpdateWork;
+  const std::uint64_t scopesBefore = namespaces.scopeResolutionCountForTesting();
+
+  const SVGElement element = ElementById(document, "e");
+  ASSERT_THAT(ElementById(document, "to").appendChild(element), Succeeds());
+
+  EXPECT_THAT(store->resourceStats().totalAnchorUpdateWork - anchorWorkBefore,
+              testing::Le(3 * anchors));
+  EXPECT_THAT(namespaces.scopeResolutionCountForTesting() - scopesBefore,
+              testing::Le(3 * kPrefixes));
+  EXPECT_THAT(element.attributes(), testing::SizeIs(kPrefixes + 2));
+  EXPECT_THAT(element.firstChild(), Optional(IsElement(ElementType::Rect, "p0:rect")));
+  EXPECT_THAT(element.lastChild(), Optional(IsElement(ElementType::Rect, "p99:rect")));
+}
+
+TEST(SVGElementCreate, DeclarationDoesNotChangeTheNamespaceOfForeignChildren) {
+  SVGDocument document = ParseDocument(
+      R"(<svg xmlns="http://www.w3.org/2000/svg"><metadata><m id="to" xmlns="urn:m"/>)"
+      R"(<n xmlns=""><rect id="foreign"/></n></metadata></svg>)");
+  SVGElement foreign = ElementById(document, "foreign");
+  foreign.remove();
+  SVGGElement group = SVGGElement::Create(document);
+  SVGRectElement rect = SVGRectElement::Create(document);
+  ASSERT_THAT(group.appendChild(foreign), Succeeds());
+  ASSERT_THAT(foreign.appendChild(rect), Succeeds());
+  ASSERT_THAT(ElementById(document, "to").appendChild(group), Succeeds());
+
+  EXPECT_THAT(group.type(), Eq(ElementType::G));
+  EXPECT_THAT(foreign, IsElement(ElementType::Unknown, "rect"));
+  EXPECT_THAT(rect, IsElement(ElementType::Rect, "rect"));
+  EXPECT_THAT(document.source(),
+              HasSubstr(R"(<g xmlns="http://www.w3.org/2000/svg"><rect id="foreign" xmlns="">)"
+                        R"(<rect xmlns="http://www.w3.org/2000/svg"/></rect></g></m>)"));
 }
 
 TEST(SVGElementCreate, WorksWithConcurrentDom) {
