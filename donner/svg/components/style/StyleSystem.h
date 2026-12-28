@@ -424,6 +424,7 @@ public:
     std::size_t externalMeasureGeometryBytes = 0;        ///< Path bytes measurement retains.
     std::size_t externalMeasureGeometryComparisons = 0;  ///< Full path comparisons.
     bool externalMeasureGeometryExhausted = false;       ///< Whether a path copy did not fit.
+    std::size_t occurrenceTextCopyBytes = 0;             ///< Text copied to measure first lines.
     bool rejected = false;                               ///< Whether work was refused.
   };
 

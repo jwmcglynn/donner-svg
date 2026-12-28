@@ -1638,6 +1638,7 @@ StyleResourceBudget::FrameUsage StyleResourceBudget::frameUsage() const {
       .externalMeasureGeometryBytes = externalMeasureGeometryBytes_,
       .externalMeasureGeometryComparisons = externalMeasureGeometryComparisons_,
       .externalMeasureGeometryExhausted = externalMeasureGeometryExhausted_,
+      .occurrenceTextCopyBytes = occurrenceTextCopyBytes_,
       .rejected = rejected_,
   };
 }
@@ -1655,6 +1656,7 @@ void StyleResourceBudget::restoreFrameUsage(const FrameUsage& usage) {
   externalMeasureGeometryBytes_ = usage.externalMeasureGeometryBytes;
   externalMeasureGeometryComparisons_ = usage.externalMeasureGeometryComparisons;
   externalMeasureGeometryExhausted_ = usage.externalMeasureGeometryExhausted;
+  occurrenceTextCopyBytes_ = usage.occurrenceTextCopyBytes;
   rejected_ = usage.rejected;
 }
 
