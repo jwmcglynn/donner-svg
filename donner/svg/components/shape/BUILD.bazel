@@ -103,6 +103,8 @@ cc_library(
     deps = [
         ":components",
         ":shape_system_headers",
+        ":stroke_geometry",
+        ":stroke_geometry_headers",
         "//donner/base",
         "//donner/svg/components:components_core",
         "//donner/svg/components/animation:animation_system",

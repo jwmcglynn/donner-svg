@@ -6054,6 +6054,14 @@ TEST_F(XMLDocumentTests, InsertNodeMoveForwardInsertionAtNonUtf8BoundaryFails) {
 
   EXPECT_FALSE(result.applied);
   EXPECT_THAT(result, DiagnosticReasonContains("Invalid source replacement for node move"));
+  ASSERT_EQ(result.sourceDeltas.size(), 1u);
+  EXPECT_EQ(result.sourceDeltas.front().offset, 5u);
+  EXPECT_EQ(result.sourceDeltas.front().removedLength, 4u);
+  EXPECT_EQ(result.sourceDeltas.front().insertedLength, 0u);
+  EXPECT_EQ(doc.source(), "<svg><b>\xC3\xA9<r/></b></svg>");
+  EXPECT_THAT(MutationKinds(result),
+              testing::ElementsAre(XMLMutation::Kind::SourceDiagnosticChanged));
+  EXPECT_TRUE(doc.sourceDiagnostic().has_value());
   ASSERT_TRUE(svg.firstChild().has_value());
   EXPECT_EQ(*svg.firstChild(), m);
 }
@@ -6727,7 +6735,7 @@ TEST_F(XMLDocumentTests, InsertNodeReconcilesAdjacentPublicDataChildrenIntoTextV
   EXPECT_THAT(MutationKinds(result), testing::ElementsAre(XMLMutation::Kind::NodeInserted));
 }
 
-TEST_F(XMLDocumentTests, ForwardMoveCapacityFailureReportsOnlyCommittedRemoval) {
+TEST_F(XMLDocumentTests, ForwardMoveCapacityFailureChangesNothing) {
   constexpr std::string_view kSource = "<root>\n  <move/>\n  <host/>\n</root>";
   XMLDocument doc = ParseDocument(kSource);
   XMLNode root = *doc.root().firstChild();
@@ -6742,27 +6750,19 @@ TEST_F(XMLDocumentTests, ForwardMoveCapacityFailureReportsOnlyCommittedRemoval) 
   const auto result = doc.insertNode(host, moved);
 
   EXPECT_FALSE(result.applied);
-  EXPECT_THAT(result, DiagnosticReasonContains("source replacement for node move"));
-  ASSERT_EQ(result.sourceDeltas.size(), 1u);
-  EXPECT_EQ(result.sourceDeltas.front().offset, 6u);
-  EXPECT_EQ(result.sourceDeltas.front().removedLength, 10u);
-  EXPECT_EQ(result.sourceDeltas.front().insertedLength, 0u);
-  EXPECT_EQ(doc.sourceVersion(), versionBefore + 1);
-  EXPECT_EQ(doc.source(), "<root>\n  <host/>\n</root>");
+  EXPECT_THAT(result, DiagnosticReasonContains("exceeds the document input-size limit"));
+  EXPECT_THAT(result.sourceDeltas, IsEmpty());
+  EXPECT_THAT(result.mutations, IsEmpty());
+  EXPECT_EQ(doc.sourceVersion(), versionBefore);
+  EXPECT_EQ(doc.source(), kSource);
+  EXPECT_THAT(doc.sourceDiagnostic(), Eq(std::nullopt));
   EXPECT_EQ(WriteXmlNode(root).value(), treeBefore);
   EXPECT_THAT(moved.parentElement(), Optional(Eq(root)));
   EXPECT_FALSE(host.firstChild().has_value());
-  EXPECT_THAT(MutationKinds(result),
-              testing::ElementsAre(XMLMutation::Kind::SourceDiagnosticChanged));
-  EXPECT_TRUE(doc.sourceDiagnostic().has_value());
 
-  // Restore the retained last-valid source through a full public reparse. Whole-document
-  // recovery is the caller's responsibility, rather than a narrow incremental edit.
-  doc = ParseDocument(kSource);
-  EXPECT_THAT(doc.sourceDiagnostic(), Eq(std::nullopt));
-  root = *doc.root().firstChild();
-  moved = ElementChild(root, 0);
-  host = ElementChild(root, 1);
+  // The refused move left everything in place, so it works in the same document with more room.
+  limits.maximumSourceSize = kSource.size() * 2;
+  ASSERT_TRUE(doc.sourceStore()->setResourceLimits(limits));
   const auto retry = doc.insertNode(host, moved);
   ASSERT_TRUE(retry.applied);
   EXPECT_THAT(retry.diagnostic, Eq(std::nullopt));

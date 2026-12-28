@@ -3,10 +3,11 @@
 Pin third-party dependencies to an upstream release tag or version rather than a bare commit.
 Renovate follows releases, and for a dependency it tracks, a bare commit pin makes it propose every
 upstream commit instead. Bazel modules take `bazel_dep` versions from the Bazel Central Registry.
-A dependency fetched outside the registry, in `third_party/bazel/non_bcr_deps.bzl` or, for libwebp,
-in `MODULE.bazel`, names its release tag or release asset, and is bumped by hand under the same
-rule. When one also needs a content pin, fetch the release's published asset, or its tag source
-archive if it publishes none, with its `sha256` rather than replacing the tag with a commit.
+A dependency fetched outside the registry, in `third_party/bazel/non_bcr_deps.bzl` for development
+only or in `MODULE.bazel` for libwebp, HarfBuzz and woff2, names its release tag or release asset,
+and is bumped by hand under the same rule. When one also needs a content pin, fetch the release's
+published asset, or its tag source archive if it publishes none, with its `sha256` rather than
+replacing the tag with a commit.
 
 GitHub Actions `uses:` references in `.github/` follow Renovate's digest-plus-SemVer pattern: pin
 each external action to the immutable 40-character commit SHA of its release tag with an inline
@@ -20,9 +21,9 @@ A few older pins still name a commit: the `git_override` blocks for `bloaty` and
 `third_party/google_fonts/fonts.bzl`. The CMake generator, `tools/cmake/gen_cmakelists.py`, also
 fetches every dependency by commit: googletest, nlohmann_json, zlib, rules_cc and pixelmatch-cpp17
 by the commit recorded for the release `MODULE.bazel` selects, and the generator fails if
-`MODULE.bazel` moves to another release; absl, EnTT and brotli by fixed revisions; and woff2 by the
-commit of the release tag that `non_bcr_deps.bzl` fetches, and the generator fails if
-`non_bcr_deps.bzl` moves to another release. These predate this rule; do not copy them, and ask the
+`MODULE.bazel` moves to another release; absl and EnTT by fixed revisions; brotli by its release
+archive and woff2 by the commit of its release tag, and the generator fails if `MODULE.bazel` moves
+either to another release. These predate this rule; do not copy them, and ask the
 operator before adding a dependency that has no usable release.
 
 ## Emscripten

@@ -82,6 +82,7 @@ std::optional<Path> SVGGeometryElement::computedSpline() const {
 std::optional<Box2d> SVGGeometryElement::worldBounds() const {
   [[maybe_unused]] DocumentWriteAccess access = handle_.writeAccess();
   restoreStandaloneState();
+  const components::StyleResourceBudget::ScopedOccurrenceWork queryStyleWork(*handle_.registry());
   if (!handle_.registry()->ctx().contains<FontMetricsProvider>()) {
     TextEngine::ensureDocumentFontsPrepared(*handle_.registry());
   }
@@ -109,7 +110,6 @@ GeometryQueryInputs PrepareGeometryQuery(EntityHandle handle) {
   inputs.path = components::ShapeSystem().createComputedPathIfShape(
       handle, components::LayoutSystem::resolveFontMetrics(registry, handle.entity(), Box2d()),
       disabledSink);
-  // Read the style after building the geometry, which can compute other elements' styles.
   if (const auto* style = handle.try_get<components::ComputedStyleComponent>()) {
     inputs.properties = style->properties();
   }
@@ -132,6 +132,7 @@ bool SVGGeometryElement::isPointInFill(const Vector2d& point) const {
 bool SVGGeometryElement::isPointInStroke(const Vector2d& point) const {
   [[maybe_unused]] DocumentWriteAccess access = handle_.writeAccess();
   restoreStandaloneState();
+  const components::StyleResourceBudget::ScopedOccurrenceWork queryStyleWork(*handle_.registry());
   components::LayoutSystem::preparePendingLayoutForPublicQuery(*handle_.registry());
   const Transform2d hostFromEntity = components::HostFromEntityTransform(handle_);
   const GeometryQueryInputs inputs = PrepareGeometryQuery(handle_);
@@ -155,7 +156,7 @@ Expected<Vector2d, DomError> SVGGeometryElement::getPointAtLength(double distanc
     return Unexpected(DomError{DomErrorType::InvalidStateError, "Path cannot be measured"});
   }
   if (measured.segmentCount() == 0) {
-    // A path that only moves has no length; its only point is where it starts.
+    // INVARIANT: A path that only moves has no length, so its only point is where it starts.
     return spline->points().front();
   }
   const Path::PointOnPath result =

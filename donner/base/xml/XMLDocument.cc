@@ -4,6 +4,7 @@
 #include <limits>
 #include <map>
 #include <memory>
+#include <span>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
@@ -1067,6 +1068,25 @@ std::string SerializeAttributeInsertion(std::string_view source, std::size_t ins
   return result;
 }
 
+/// Text that adds \p attributes to an opening tag at \p insertionOffset, or `std::nullopt` if XML
+/// cannot represent one of the values.
+std::optional<std::string> SerializeNewAttributes(std::string_view source,
+                                                  std::size_t insertionOffset,
+                                                  std::span<const XMLNewAttribute> attributes) {
+  std::string result;
+  for (const XMLNewAttribute& attribute : attributes) {
+    const std::optional<RcString> escapedValue = EscapeAttributeValue(attribute.value, '"');
+    if (!escapedValue.has_value()) {
+      return std::nullopt;
+    }
+    result +=
+        result.empty()
+            ? SerializeAttributeInsertion(source, insertionOffset, attribute.name, *escapedValue)
+            : SerializeAttributeInsertion(result, result.size(), attribute.name, *escapedValue);
+  }
+  return result;
+}
+
 std::optional<SourceEditRange> GetAttributeRemovalRange(const XMLDocument& document,
                                                         const XMLNode& node,
                                                         const XMLQualifiedName& name) {
@@ -1698,10 +1718,10 @@ UntouchedNodeRanges CollectUntouchedNodes(const XMLNode& root, SourceEditRange r
 }
 
 /// Ranges of all descendants of \p root in the current source, as offsets from \p base, which is
-/// not behind the start of \p root.
-UntouchedNodeRanges CollectDescendantRanges(const XMLNode& root, std::size_t base) {
-  return CollectUntouchedNodes(root, SourceEditRange{.start = 0, .end = base},
-                               /*insertedLength=*/0);
+/// not behind the start of \p root. The offsets are moved by \p insertedLength.
+UntouchedNodeRanges CollectDescendantRanges(const XMLNode& root, std::size_t base,
+                                            std::size_t insertedLength = 0) {
+  return CollectUntouchedNodes(root, SourceEditRange{.start = 0, .end = base}, insertedLength);
 }
 
 /// Pairs the existing children of an element with the children that a reparse produced for it.
@@ -4416,6 +4436,35 @@ SourceEditRange ComputeEffectiveRemovalRange(std::string_view source,
   return effectiveRemoval;
 }
 
+/// Source text of a node that moves to another place.
+struct MovedNodeSource {
+  std::string text;                 //!< Text of the node with its new attributes.
+  std::size_t attributeLength = 0;  //!< Length of the new attributes, which are in the opening tag.
+};
+
+/// Read the source of \p node at \p range and add \p attributes to its opening tag. Returns
+/// `std::nullopt` if the tag has no known place or a value cannot be written.
+std::optional<MovedNodeSource> ReadMovedNodeSource(const XMLDocument& document, const XMLNode& node,
+                                                   const SourceEditRange& range,
+                                                   std::span<const XMLNewAttribute> attributes) {
+  const std::string_view source = document.source();
+  MovedNodeSource moved{.text = std::string(source.substr(range.start, range.end - range.start))};
+  if (attributes.empty()) {
+    return moved;
+  }
+  const std::optional<std::size_t> tagEnd = GetAttributeInsertionOffset(document, node);
+  if (!tagEnd.has_value() || *tagEnd < range.start || *tagEnd > range.end) {
+    return std::nullopt;
+  }
+  const std::optional<std::string> added = SerializeNewAttributes(source, *tagEnd, attributes);
+  if (!added.has_value()) {
+    return std::nullopt;
+  }
+  moved.text.insert(*tagEnd - range.start, *added);
+  moved.attributeLength = added->size();
+  return moved;
+}
+
 bool ApplyMovedNodeSourceDeltas(XMLDocument& document, XMLSourceStore* store, XMLNode parent,
                                 const SourceEditRange& removalRange,
                                 const SourceEditRange& effectiveRemoval,
@@ -4447,6 +4496,17 @@ bool ApplyMovedNodeSourceDeltas(XMLDocument& document, XMLSourceStore* store, XM
     return true;
   }
 
+  // INVARIANT: The moved text can be longer than the removed text. Check its size before the
+  // removal, so that a refused move changes nothing.
+  const std::size_t keptLength =
+      document.source().size() - effectiveRemovalLength - appliedInsertionPlan.replacementLength;
+  if (!ProspectiveFragmentFits(keptLength, replacement.size(),
+                               store->resourceLimits().maximumSourceSize)) {
+    result.diagnostic = MakeEditDiagnostic("Structural edit exceeds the document input-size limit",
+                                           diagnosticRange);
+    return false;
+  }
+
   std::optional<XMLSourceDelta> removeDelta =
       store->replace(effectiveRemoval.start, effectiveRemovalLength, std::string_view());
   if (!removeDelta.has_value()) {
@@ -4472,154 +4532,191 @@ bool ApplyMovedNodeSourceDeltas(XMLDocument& document, XMLSourceStore* store, XM
   return true;
 }
 
+/// Where a node that moves within the source comes from and goes to.
+struct NodeMovePlan {
+  SourceEditRange removalRange;  //!< Current range of the node.
+  MovedNodeSource moved;         //!< Text for the new place.
+  NodeInsertionPlan insertion;   //!< New place, before the removal.
+};
+
+/// Why \p node cannot become a child of \p parent before \p referenceNode, if there is a reason.
+std::optional<ParseDiagnostic> InsertionArgumentError(const XMLDocument& document,
+                                                      const XMLNode& parent, const XMLNode& node,
+                                                      const std::optional<XMLNode>& referenceNode) {
+  if (!IsDocumentNode(document, parent) || !IsDocumentNode(document, node) ||
+      (referenceNode.has_value() && !IsDocumentNode(document, *referenceNode))) {
+    return MakeEditDiagnostic("Cannot insert a node from another document",
+                              MakeNodeDiagnosticRange(parent));
+  }
+  if (document.sourceStore() == nullptr) {
+    return MakeEditDiagnostic("Cannot insert source-backed node without source text",
+                              MakeNodeDiagnosticRange(parent));
+  }
+  if (parent.type() != XMLNode::Type::Element) {
+    return MakeEditDiagnostic("Cannot insert under a non-element node",
+                              MakeNodeDiagnosticRange(parent));
+  }
+  if (node.type() == XMLNode::Type::Document) {
+    return MakeEditDiagnostic("Cannot insert XML document root", MakeNodeDiagnosticRange(node));
+  }
+  return std::nullopt;
+}
+
+/// Why \p node cannot move to any other place, if there is a reason.
+std::optional<ParseDiagnostic> UnmovableNodeError(const XMLNode& node) {
+  if (!node.parentElement().has_value() || !node.getNodeLocation().has_value()) {
+    return MakeEditDiagnostic("Cannot move a partially source-backed node",
+                              MakeNodeDiagnosticRange(node));
+  }
+  if (node.type() != XMLNode::Type::Element) {
+    return MakeEditDiagnostic("Moving non-element nodes is not implemented",
+                              MakeNodeDiagnosticRange(node));
+  }
+  return std::nullopt;
+}
+
+/// Whether \p node is already the child of \p parent before \p referenceNode.
+bool IsInsertedBefore(const XMLNode& parent, const XMLNode& node,
+                      const std::optional<XMLNode>& referenceNode) {
+  return referenceNode == node ||
+         (node.parentElement() == parent && node.nextSibling() == referenceNode);
+}
+
+ParseResult<NodeMovePlan> PlanNodeMove(const XMLDocument& document, const XMLNode& parent,
+                                       const XMLNode& node,
+                                       const std::optional<XMLNode>& referenceNode,
+                                       std::span<const XMLNewAttribute> newAttributes) {
+  const std::optional<SourceEditRange> removalRange =
+      ResolveEditRange(MakeNodeDiagnosticRange(node), document.source());
+  if (!removalRange.has_value()) {
+    return MakeEditDiagnostic("Cannot move node without a source range",
+                              MakeNodeDiagnosticRange(node));
+  }
+  std::optional<MovedNodeSource> moved =
+      ReadMovedNodeSource(document, node, *removalRange, newAttributes);
+  if (!moved.has_value()) {
+    return MakeEditDiagnostic("Cannot add attributes to the moved node",
+                              MakeNodeDiagnosticRange(node));
+  }
+  std::optional<NodeInsertionPlan> insertion =
+      GetNodeInsertionPlan(document, parent, referenceNode, moved->text, ChildFormatting(parent));
+  if (!insertion.has_value()) {
+    return MakeEditDiagnostic("Cannot move node without a source insertion point",
+                              MakeNodeDiagnosticRange(parent));
+  }
+  if (removalRange->start < insertion->replacementOffset &&
+      insertion->replacementOffset < removalRange->end) {
+    return MakeEditDiagnostic("Cannot move a node inside its own source range",
+                              MakeNodeDiagnosticRange(parent));
+  }
+  return NodeMovePlan{.removalRange = *removalRange,
+                      .moved = std::move(*moved),
+                      .insertion = std::move(*insertion)};
+}
+
 }  // namespace
+
+ApplySourceEditResult XMLDocument::moveNode(XMLNode parent, XMLNode node,
+                                            std::optional<XMLNode> referenceNode,
+                                            std::span<const XMLNewAttribute> newAttributes) {
+  ApplySourceEditResult result;
+  result.scope = ReparseScope::ElementSubtree;
+
+  result.diagnostic = InsertionArgumentError(*this, parent, node, referenceNode);
+  if (!result.diagnostic.has_value()) {
+    result.diagnostic = UnmovableNodeError(node);
+  }
+  if (result.diagnostic.has_value() || IsInsertedBefore(parent, node, referenceNode)) {
+    return result;
+  }
+  if (IsAncestorOf(node, parent)) {
+    result.diagnostic =
+        MakeEditDiagnostic("Cannot move a node into its descendant", MakeNodeDiagnosticRange(node));
+    return result;
+  }
+
+  // INVARIANT: Rebuilding the children of the node removes them before it reuses or reads them.
+  // Nodes that an earlier edit removed stay until the end, because an argument can be one of them.
+  auto& treeMutations = registry_->ctx().get<donner::components::TreeMutationContext>();
+  std::shared_ptr<void> removedNodes = treeMutations.retainRemovedNodes();
+
+  ParseResult<NodeMovePlan> planned =
+      PlanNodeMove(*this, parent, node, referenceNode, newAttributes);
+  if (planned.hasError()) {
+    result.diagnostic = std::move(planned).error();
+    return result;
+  }
+  const SourceEditRange removalRange = planned.result().removalRange;
+  const MovedNodeSource& moved = planned.result().moved;
+  NodeInsertionPlan& insertion = planned.result().insertion;
+
+  // INVARIANT: Only the removal takes the newline and indentation before the node along, so that
+  // no blank line is left behind. The moved text is the node itself.
+  const SourceEditRange effectiveRemoval = ComputeEffectiveRemovalRange(
+      source(), removalRange, ChildFormatting(node.parentElement().value()));
+
+  ParseResult<StructuralReparse> parsedMoved = ParseStructuralSubtree(
+      *this, parent, node, moved.text, removalRange, MakeNodeDiagnosticRange(node),
+      "Moved source did not produce an element",
+      CollectDescendantRanges(node, removalRange.start, moved.attributeLength));
+  if (parsedMoved.hasError()) {
+    result.diagnostic = std::move(parsedMoved).error();
+    return result;
+  }
+
+  const std::string replacement = insertion.prefix + moved.text + insertion.suffix;
+  if (!ApplyMovedNodeSourceDeltas(*this, sourceStore(), parent, removalRange, effectiveRemoval,
+                                  replacement, insertion, MakeNodeDiagnosticRange(parent),
+                                  result)) {
+    return result;
+  }
+
+  result.applied = true;
+  ClearSourceLocationsRecursive(node);
+  ApplyParentInsertionPlan(parent, insertion);
+  if (parsedMoved.result().syncByPosition) {
+    SyncSourceLocationsFromParsedByPosition(node, parsedMoved.result().node,
+                                            insertion.insertedNodeOffset);
+  } else {
+    SyncMovedNode(*this, node, parsedMoved.result(), insertion.insertedNodeOffset);
+  }
+  parent.insertBeforeWithoutReport(node, referenceNode);
+  for (const XMLMutation::Kind kind :
+       {XMLMutation::Kind::NodeRemoved, XMLMutation::Kind::NodeInserted}) {
+    result.mutations.push_back(XMLMutation{
+        .kind = kind,
+        .node = node,
+        .attributeName = XMLQualifiedName(""),
+        .value = std::nullopt,
+        .scope = ReparseScope::ElementSubtree,
+    });
+  }
+  NoteConstructedSourceChange(*this, result, parent);
+  removedNodes.reset();
+  treeMutations.freeRemovedNodes();
+  return result;
+}
 
 ApplySourceEditResult XMLDocument::insertNode(XMLNode parent, XMLNode node,
                                               std::optional<XMLNode> referenceNode) {
   ApplySourceEditResult result;
   result.scope = ReparseScope::ElementSubtree;
 
+  result.diagnostic = InsertionArgumentError(*this, parent, node, referenceNode);
+  if (result.diagnostic.has_value()) {
+    return result;
+  }
+  if (node.parentElement().has_value() || node.getNodeLocation().has_value()) {
+    return moveNode(parent, node, referenceNode, {});
+  }
+
   const SourceRange diagnosticRange = MakeNodeDiagnosticRange(parent);
-  if (!IsDocumentNode(*this, parent) || !IsDocumentNode(*this, node) ||
-      (referenceNode.has_value() && !IsDocumentNode(*this, *referenceNode))) {
-    result.diagnostic =
-        MakeEditDiagnostic("Cannot insert a node from another document", diagnosticRange);
-    return result;
-  }
-
   XMLSourceStore* store = sourceStore();
-  if (store == nullptr) {
-    result.diagnostic =
-        MakeEditDiagnostic("Cannot insert source-backed node without source text", diagnosticRange);
-    return result;
-  }
 
-  if (parent.type() != XMLNode::Type::Element) {
-    result.diagnostic = MakeEditDiagnostic("Cannot insert under a non-element node",
-                                           MakeNodeDiagnosticRange(parent));
-    return result;
-  }
-
-  if (node.type() == XMLNode::Type::Document) {
-    result.diagnostic =
-        MakeEditDiagnostic("Cannot insert XML document root", MakeNodeDiagnosticRange(node));
-    return result;
-  }
-
-  // INVARIANT: Keep the removed nodes until the end. Rebuilding the children of the node removes
-  // them before it reuses or reads them. Do not free nodes that an earlier edit removed, because an
-  // argument can be one of them.
+  // INVARIANT: Rebuilding the children of the node removes them before it reuses or reads them.
+  // Nodes that an earlier edit removed stay until the end, because an argument can be one of them.
   auto& treeMutations = registry_->ctx().get<donner::components::TreeMutationContext>();
   std::shared_ptr<void> removedNodes = treeMutations.retainRemovedNodes();
-
-  std::optional<XMLNode> currentParent = node.parentElement();
-  std::optional<SourceRange> existingNodeLocation = node.getNodeLocation();
-  if (currentParent.has_value() || existingNodeLocation.has_value()) {
-    if (!currentParent.has_value() || !existingNodeLocation.has_value()) {
-      result.diagnostic = MakeEditDiagnostic("Cannot move a partially source-backed node",
-                                             MakeNodeDiagnosticRange(node));
-      return result;
-    }
-
-    if (node.type() != XMLNode::Type::Element) {
-      result.diagnostic = MakeEditDiagnostic("Moving non-element nodes is not implemented",
-                                             MakeNodeDiagnosticRange(node));
-      return result;
-    }
-
-    if (referenceNode.has_value() && *referenceNode == node) {
-      return result;
-    }
-
-    std::optional<XMLNode> nextSibling = node.nextSibling();
-    if (*currentParent == parent && ((!referenceNode.has_value() && !nextSibling.has_value()) ||
-                                     (referenceNode.has_value() && nextSibling.has_value() &&
-                                      *nextSibling == *referenceNode))) {
-      return result;
-    }
-
-    if (IsAncestorOf(node, parent)) {
-      result.diagnostic = MakeEditDiagnostic("Cannot move a node into its descendant",
-                                             MakeNodeDiagnosticRange(node));
-      return result;
-    }
-
-    std::optional<SourceEditRange> removalRange = ResolveEditRange(*existingNodeLocation, source());
-    if (!removalRange.has_value()) {
-      result.diagnostic = MakeEditDiagnostic("Cannot move node without a source range",
-                                             MakeNodeDiagnosticRange(node));
-      return result;
-    }
-
-    const std::string serialized(
-        source().substr(removalRange->start, removalRange->end - removalRange->start));
-
-    const SourceEditRange effectiveRemoval =
-        ComputeEffectiveRemovalRange(source(), *removalRange, ChildFormatting(*currentParent));
-
-    std::optional<NodeInsertionPlan> insertionPlan =
-        GetNodeInsertionPlan(*this, parent, referenceNode, serialized, ChildFormatting(parent));
-    if (!insertionPlan.has_value()) {
-      result.diagnostic =
-          MakeEditDiagnostic("Cannot move node without a source insertion point", diagnosticRange);
-      return result;
-    }
-
-    if (removalRange->start < insertionPlan->replacementOffset &&
-        insertionPlan->replacementOffset < removalRange->end) {
-      result.diagnostic =
-          MakeEditDiagnostic("Cannot move a node inside its own source range", diagnosticRange);
-      return result;
-    }
-
-    ParseResult<StructuralReparse> parsedMoved = ParseStructuralSubtree(
-        *this, parent, node, serialized, *removalRange, MakeNodeDiagnosticRange(node),
-        "Moved source did not produce an element",
-        CollectDescendantRanges(node, removalRange->start));
-    if (parsedMoved.hasError()) {
-      result.diagnostic = std::move(parsedMoved).error();
-      return result;
-    }
-    const XMLNode& parsedNode = parsedMoved.result().node;
-    const bool syncByPosition = parsedMoved.result().syncByPosition;
-
-    NodeInsertionPlan appliedInsertionPlan = *insertionPlan;
-    const std::string replacement =
-        appliedInsertionPlan.prefix + serialized + appliedInsertionPlan.suffix;
-    if (!ApplyMovedNodeSourceDeltas(*this, store, parent, *removalRange, effectiveRemoval,
-                                    replacement, appliedInsertionPlan, diagnosticRange, result)) {
-      return result;
-    }
-
-    result.applied = true;
-    ClearSourceLocationsRecursive(node);
-    ApplyParentInsertionPlan(parent, appliedInsertionPlan);
-    if (syncByPosition) {
-      SyncSourceLocationsFromParsedByPosition(node, parsedNode,
-                                              appliedInsertionPlan.insertedNodeOffset);
-    } else {
-      SyncMovedNode(*this, node, parsedMoved.result(), appliedInsertionPlan.insertedNodeOffset);
-    }
-    parent.insertBeforeWithoutReport(node, referenceNode);
-    result.mutations.push_back(XMLMutation{
-        .kind = XMLMutation::Kind::NodeRemoved,
-        .node = node,
-        .attributeName = XMLQualifiedName(""),
-        .value = std::nullopt,
-        .scope = ReparseScope::ElementSubtree,
-    });
-    result.mutations.push_back(XMLMutation{
-        .kind = XMLMutation::Kind::NodeInserted,
-        .node = node,
-        .attributeName = XMLQualifiedName(""),
-        .value = std::nullopt,
-        .scope = ReparseScope::ElementSubtree,
-    });
-    NoteConstructedSourceChange(*this, result, parent);
-    removedNodes.reset();
-    treeMutations.freeRemovedNodes();
-    return result;
-  }
 
   const Expected<std::string, WriteError> written = WriteXmlNode(node);
   if (!written.has_value()) {
