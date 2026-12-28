@@ -436,6 +436,56 @@ INSTANTIATE_TEST_SUITE_P(
                                   {{"xmlns=", "xmlns"}, {"><g/", ""}, {"xmlns", "xmlns="}}}),
     [](const testing::TestParamInfo<RootStepsCase>& info) { return info.param.name; });
 
+class RetypedTagEndTest : public testing::TestWithParam<RootStepsCase> {};
+
+/// Each step replaces only the bytes that differ, as typing does.
+TEST_P(RetypedTagEndTest, LosesNoText) {
+  SourceView view = OpenView(GetParam().source);
+  for (const TextEdit& step : GetParam().steps) {
+    const std::size_t start = view.paneText().find(step.needle);
+    ASSERT_THAT(start, testing::Ne(std::string::npos)) << step.needle;
+    const std::size_t same = static_cast<std::size_t>(
+        std::ranges::mismatch(step.needle, step.replacement).in1 - step.needle.begin());
+    std::size_t end = step.needle.size();
+    std::string replacement = step.replacement.substr(same);
+    while (end > same && !replacement.empty() && step.needle[end - 1] == replacement.back()) {
+      --end;
+      replacement.pop_back();
+    }
+    ApplyAndCheck(view, {start + same, start + end, replacement});
+  }
+  EXPECT_THAT(view.drafts().entries(), IsEmpty());
+  EXPECT_THAT(DifferencesAfterSourceEdits(view, 0), IsEmpty());
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    CutWithTheNextText, RetypedTagEndTest,
+    testing::Values(
+        RootStepsCase{
+            "RootTagEndAndLineBreak", InSvg("\n<g id='e'/>"), {{">\n<g", "<g"}, {"<g", "><g"}}},
+        RootStepsCase{"RootTagEndAndPartOfTheText",
+                      InSvg("some words<g id='e'/>"),
+                      {{">some words", "words"}, {"words", ">words"}}},
+        RootStepsCase{"RootTagEndAndElement",
+                      InSvg("<b/>\n<g id='e'/>"),
+                      {{"><b/>\n<g", "<g"}, {"<g", "><g"}}},
+        RootStepsCase{"RootQuoteTagEndAndLineBreak",
+                      InSvg("\n<g id='e'/>"),
+                      {{"\">\n<g", "<g"}, {"<g", "\"<g"}, {"\"<g", "\"><g"}}},
+        RootStepsCase{"ChildTagEndAndLineBreak",
+                      InSvg("<g>\n<a/></g><b/>"),
+                      {{"<g>\n<a", "<g<a"}, {"<g<a", "<g><a"}}},
+        RootStepsCase{"ChildTagEndAndPartOfTheText",
+                      InSvg("<g>some words<a/></g><b/>"),
+                      {{"<g>some ", "<g"}, {"<gwords", "<g>words"}}},
+        RootStepsCase{"ChildQuoteTagEndAndLineBreak",
+                      InSvg("<g id=\"e\">\n<a/></g><b/>"),
+                      {{"\"e\">\n<a", "\"e<a"}, {"\"e<a", "\"e\"<a"}, {"\"e\"<a", "\"e\"><a"}}},
+        RootStepsCase{"NestedTagEndAndLineBreak",
+                      InSvg("<g><b>\n<a/></b><c/></g>"),
+                      {{"<b>\n<a", "<b<a"}, {"<b<a", "<b><a"}}}),
+    [](const testing::TestParamInfo<RootStepsCase>& info) { return info.param.name; });
+
 TEST(TypedEdits, LineBreakBehindARemovedElementCanBeEdited) {
   SourceView view = OpenView(InSvg("\n  <g id=\"q\">\n    ab\n  </g>\n"));
   const SVGElement added = SVGElement::CreateElement(view.document(), "path").value();

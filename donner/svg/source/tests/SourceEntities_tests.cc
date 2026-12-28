@@ -323,6 +323,28 @@ INSTANTIATE_TEST_SUITE_P(Edits, EmptyEntityTest,
                                          EmptyEntityCase{"TextBehindTheReference", {"n;", "n;x"}}),
                          CaseName<testing::TestParamInfo<EmptyEntityCase>>);
 
+/// The same in the root element.
+class EmptyEntityInRootTest : public testing::TestWithParam<EmptyEntityCase> {};
+
+TEST_P(EmptyEntityInRootTest, KeepsTheReferenceInTheSource) {
+  const std::string source =
+      "<!DOCTYPE svg [<!ENTITY n \"\">]><svg fill=\"red\" "
+      "xmlns=\"http://www.w3.org/2000/svg\">&n;</svg>";
+  SourceView view = OpenView(source);
+  const SVGElement root = view.document().svgElement();
+  EXPECT_THAT(ApplyToPane(view, GetParam().edit), IsAccepted());
+  EXPECT_THAT(view.sourceText(), Eq(ApplyToText(source, GetParam().edit)));
+  EXPECT_THAT(view.document().svgElement(), IsElement(root));
+  EXPECT_THAT(DifferencesAfterSourceEdits(view, 0), IsEmpty());
+}
+
+INSTANTIATE_TEST_SUITE_P(Edits, EmptyEntityInRootTest,
+                         testing::Values(EmptyEntityCase{"Attribute", {"red", "blue"}},
+                                         EmptyEntityCase{"RemovedWithTheTagEnd", {"\">&n;", "\">"}},
+                                         EmptyEntityCase{"ReplacedWithTheTagEnd",
+                                                         {"\">&n;", "\"><b/>"}}),
+                         CaseName<testing::TestParamInfo<EmptyEntityCase>>);
+
 /// A document with \p count references to a declared entity.
 std::string SourceWithReferences(std::size_t count) {
   std::string content = "<rect id=\"r\" class=\"a\"/><g>";
