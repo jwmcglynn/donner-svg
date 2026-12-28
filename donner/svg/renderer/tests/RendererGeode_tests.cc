@@ -8089,7 +8089,8 @@ struct ClippedGroupCase {
 /// clip and the coverage of the clip, drawn as white on black, are rendered on their own. Every
 /// pixel of the clipped picture must lie between the backdrop and the unclipped picture by exactly
 /// that coverage, which also means that nothing shows outside the clip. Holds for groups in which
-/// \p clipCase draws no two overlapping elements that the clip covers one by one.
+/// \p clipCase draws no two overlapping elements that the clip covers one by one, apart from those
+/// in the color of the backdrop, which change nothing.
 /// @param device Device to render on.
 /// @param clipCase Picture under test.
 void ExpectClipCoversGroupOnce(const std::shared_ptr<geode::GeodeDevice>& device,
@@ -8166,13 +8167,18 @@ TEST_F(RendererGeodeTest, PathClipCoversIsolatedLayerContentsOnce) {
   const std::string cover = R"svg(<rect width="64" height="64" fill="rgb(20,60,250)"/>)svg";
   // Without saturated sums, plus-lighter is linear in the coverage as the other modes are.
   const std::string darkCover = R"svg(<rect width="64" height="64" fill="rgb(20,60,150)"/>)svg";
+  // CSS Masking 1 makes the clipped group a stacking context, so a blend mode inside it must not
+  // see the page. Donner does not isolate that group today. The group of each blend mode case
+  // therefore starts with a rectangle in the color of the page, which gives the blend the same
+  // backdrop either way: these cases stay right when the group becomes isolated.
+  const std::string page = R"svg(<rect width="64" height="64" fill="rgb(190,120,70)"/>)svg";
   std::vector<ClippedGroupCase> cases;
   for (const std::string_view mode :
        {"multiply", "screen", "overlay", "darken", "lighten", "color-dodge", "color-burn",
         "hard-light", "soft-light", "difference", "exclusion", "hue", "saturation", "color",
         "luminosity", "plus-lighter"}) {
     cases.push_back({std::string(mode), "<g",
-                     "><g style=\"mix-blend-mode: " + std::string(mode) + "\">" +
+                     ">" + page + "<g style=\"mix-blend-mode: " + std::string(mode) + "\">" +
                          (mode == "plus-lighter" ? darkCover : cover) + "</g></g>"});
   }
   const auto add = [&cases](std::string label, std::string content) {
@@ -8180,7 +8186,7 @@ TEST_F(RendererGeodeTest, PathClipCoversIsolatedLayerContentsOnce) {
   };
   add("opacity", R"svg(<g opacity="0.8">)svg" + cover + "</g>");
   add("blend mode with opacity",
-      R"svg(<g opacity="0.8" style="mix-blend-mode: multiply">)svg" + cover + "</g>");
+      page + R"svg(<g opacity="0.8" style="mix-blend-mode: multiply">)svg" + cover + "</g>");
   add("layer in a layer", R"svg(<g opacity="0.9"><g opacity="0.8">)svg" + cover + "</g></g>");
   add("overlapping shapes in a layer", R"svg(<g opacity="0.8">)svg" + cover + cover + "</g>");
   add("blend mode in an isolated group",
