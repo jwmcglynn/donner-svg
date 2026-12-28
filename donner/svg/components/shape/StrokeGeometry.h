@@ -11,6 +11,7 @@
 #include "donner/base/Path.h"
 #include "donner/base/RelativeLengthMetrics.h"
 #include "donner/base/Transform.h"
+#include "donner/base/Utils.h"
 #include "donner/base/Vector2.h"
 #include "donner/svg/components/shape/ComputedPathComponent.h"
 #include "donner/svg/core/NonScalingStroke.h"
@@ -32,7 +33,7 @@ public:
    *   outlive the resolver.
    */
   StrokeLengthResolver(EntityHandle style, const Box2d& viewBox, double scale = 1.0,
-                       const PropertyRegistry* fontProperties = nullptr)
+                       const PropertyRegistry* fontProperties UTILS_LIFETIME_BOUND = nullptr)
       : style_(style), viewBox_(viewBox), scale_(scale), fontProperties_(fontProperties) {}
 
   /// Resolves \p length to user units, multiplied by the scale.
@@ -59,7 +60,7 @@ public:
    * @param source Element that the text comes from.
    * @param properties Style of the run. Must outlive this object.
    */
-  StrokeStyleOverride(EntityHandle source, const PropertyRegistry& properties);
+  StrokeStyleOverride(EntityHandle source, const PropertyRegistry& properties UTILS_LIFETIME_BOUND);
 
   /// The style of the run.
   const PropertyRegistry& properties() const { return properties_; }
@@ -76,7 +77,8 @@ public:
    * @param properties Style of the glyph's run, or null if it has the style of \p source.
    * @return Pointer to \p current, or null if \p properties is null.
    */
-  static StrokeStyleOverride* ForGlyph(std::optional<StrokeStyleOverride>& current,
+  static StrokeStyleOverride* ForGlyph(std::optional<StrokeStyleOverride>& current
+                                           UTILS_LIFETIME_BOUND,
                                        EntityHandle source, const PropertyRegistry* properties);
 
 private:
