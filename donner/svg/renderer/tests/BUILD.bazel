@@ -151,8 +151,8 @@ donner_cc_test(
         "//donner/editor/tests:bitmap_golden_compare",
         "//donner/svg/renderer:gif_encoder",
         "//donner/svg/renderer:renderer_interface",
+        "//donner/svg/resources:gif_animation",
         "@com_google_gtest//:gtest_main",
-        "@stb//:image",
     ],
 )
 

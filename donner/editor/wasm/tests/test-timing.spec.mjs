@@ -36,6 +36,7 @@ test("every Playwright config bounds web-first assertions inside its test timeou
     TEST_UNDECLARED_OUTPUTS_DIR: path.join(temporary, "outputs"),
     DONNER_WASM_TEST_SERVER: "remote-webserver.mjs",
     DONNER_WASM_PACKAGE_DIR: "package",
+    DONNER_FIREFOX_DIRECTORY: "firefox",
     DONNER_WEBKIT_EXECUTABLE: "webkit",
   });
   const configs = readdirSync(testDirectory).filter((name) => /^playwright\..*config\.js$/.test(name));

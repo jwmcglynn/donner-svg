@@ -1062,9 +1062,16 @@ describe("panStream alternating legs", () => {
       momentumMs?: number;
       minProbeSamples?: number;
       maxLegs?: number;
+      /** Time that the page loses while it handles the second wheel event. */
+      stallMs?: number;
     },
-  ): Promise<{ result: Awaited<ReturnType<typeof panStream>>; wheelDeltas: number[] }> {
+  ): Promise<{
+    result: Awaited<ReturnType<typeof panStream>>;
+    wheelDeltas: number[];
+    wheelTimes: number[];
+  }> {
     const wheelDeltas: number[] = [];
+    const wheelTimes: number[] = [];
     const probe = options.hasProbe === false ? undefined : { samples: [] as number[] };
     let nowMs = 0;
     let wheelCount = 0;
@@ -1073,7 +1080,9 @@ describe("panStream alternating legs", () => {
       dispatchEvent(event: { type: string; deltaY?: number }) {
         if (event.type === "wheel") {
           wheelDeltas.push(event.deltaY ?? 0);
+          wheelTimes.push(nowMs);
           wheelCount += 1;
+          if (wheelCount === 2) nowMs += options.stallMs ?? 0;
           if (
             probe !== undefined
             && options.samplesPerLeg !== undefined
@@ -1133,7 +1142,7 @@ describe("panStream alternating legs", () => {
         minProbeSamples: options.minProbeSamples,
         maxLegs: options.maxLegs,
       });
-      return { result, wheelDeltas };
+      return { result, wheelDeltas, wheelTimes };
     } finally {
       for (const [name, descriptor] of previous) {
         if (descriptor) Object.defineProperty(globalThis, name, descriptor);
@@ -1200,6 +1209,28 @@ describe("panStream alternating legs", () => {
     });
     expect(result.legs).toBe(3);
     expect(result.activeWheelEvents).toBe(18);
+  });
+
+  for (const minProbeSamples of [undefined, 12]) {
+    const mode = minProbeSamples === undefined ? "one leg" : "alternating legs";
+
+    test(`keeps the requested rate after a page stall: ${mode}`, async () => {
+      const { result, wheelTimes } = await runWithMockPage({
+        samplesPerLeg: 6,
+        minProbeSamples,
+        stallMs: 1000,
+      });
+      const gaps = wheelTimes.slice(1).map((time, index) => time - wheelTimes[index]);
+      expect(result.activeWheelEvents).toBe(minProbeSamples === undefined ? 6 : 12);
+      expect(gaps[1]).toBeGreaterThan(1000);
+      expect(Math.min(...gaps), `gaps between wheel events: ${gaps}`).toBeGreaterThan(16);
+    });
+  }
+
+  test("returns to its schedule after a delay of about one interval", async () => {
+    const { wheelTimes } = await runWithMockPage({ stallMs: 20 });
+    expect(wheelTimes.length).toBe(6);
+    expect(wheelTimes[5]).toBeCloseTo((5 * 1000) / 60, 6);
   });
 
   test("throws when minProbeSamples is requested without an installed probe", async () => {
