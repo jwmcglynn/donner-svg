@@ -4869,6 +4869,21 @@ TEST(TextEngineScriptedTest, BidiTextOverTheMemoryLimitKeepsItsLayoutInLogicalOr
   EXPECT_THAT(vertical.back().yPosition, Gt(vertical.front().yPosition + 100.0));
 }
 
+TEST(TextEngineScriptedTest, TextOverTheCharacterLimitIsNotLaidOut) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  components::ComputedTextComponent text;
+  text.spans.push_back(MakeSpan(std::string(1000001, 'a')));
+  for (const double inlineSizePx : {0.0, 600.0}) {
+    SCOPED_TRACE(inlineSizePx);
+    Registry registry;
+    FontManager fonts(registry);
+    TextEngine engine = MakeScriptedEngine(registry, fonts);
+    auto params = MakeTextParams(20);
+    params.inlineSizePx = inlineSizePx;
+    EXPECT_THAT(engine.layout(text, params), IsEmpty());
+  }
+}
+
 TEST(TextEngineScriptedTest, TextLengthOverTheBidiWorkLimitKeepsLogicalOrder) {
   DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
   // Each of the nested elements visits all characters several times.

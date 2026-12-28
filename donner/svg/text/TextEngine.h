@@ -387,7 +387,8 @@ public:
 private:
   /**
    * Lays out all spans. Right-to-left text over the memory or work limits of bidi layout keeps its
-   * lines and positions, but its characters stay in logical order.
+   * lines and positions, but its characters stay in logical order. Text of any direction with more
+   * than 1,000,000 characters is refused.
    *
    * @param text Text to lay out.
    * @param params Layout parameters.

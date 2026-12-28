@@ -5192,6 +5192,7 @@ public:
     layoutLines = HasLineLayout(text, params);
     const auto input = scanInputs(text);
     if (!input) {
+      exceedsTextSize = true;
       return reject();
     }
     resolveParagraphDirection(params);
@@ -5352,6 +5353,8 @@ public:
   BidiResourceBudget budget;
   TextBackend::ShapingContext::WorkBudget work{0, 0};
   bool enabled = false;
+  /// Whether the text has more characters than any layout accepts, reordered or not.
+  bool exceedsTextSize = false;
   /// Whether the text is laid out in lines, which are ordered after line breaking.
   bool layoutLines = false;
   /// Base level of every paragraph: 1 for an `rtl` `<text>`, or 2 to detect it from the first
@@ -7852,9 +7855,11 @@ public:
     return std::move(runs_);
   }
 
-  /// Whether \ref run gave up because ordering the text exceeds a limit.
+  /// Whether \ref run gave up because ordering the text exceeds a limit, and the text can still be
+  /// laid out in logical order.
   bool exceedsBidiLimits() const {
-    return normalBidi_.budget.rejected || normalBidi_.work.rejected;
+    return !normalBidi_.exceedsTextSize &&
+           (normalBidi_.budget.rejected || normalBidi_.work.rejected);
   }
 
 private:
