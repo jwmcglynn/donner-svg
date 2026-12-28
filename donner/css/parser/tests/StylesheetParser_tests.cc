@@ -1950,4 +1950,82 @@ TEST(StylesheetParser, StylesheetLimitStopsManyRulesOfAnySize) {
   }
 }
 
+TEST(StylesheetParser, OversizedRuleInsideAGroupingRuleDropsOnlyItself) {
+  const std::string big = RuleWithIdentifiers("big", kOversizedRuleIdentifiers);
+  const std::string source = "@media screen { a { fill: red; } " + big +
+                             "b { fill: red; } @layer x { c { fill: red; } " + big +
+                             "d { fill: red; } } e { fill: red; } } last { fill: red; }";
+  ParseWarningSink warnings;
+  const Stylesheet sheet = StylesheetParser::Parse(source, warnings);
+  EXPECT_THAT(sheet.securityStats().rejected, testing::IsTrue());
+  EXPECT_THAT(SelectorTexts(source, sheet), ElementsAre("a", "b", "c", "d", "e", "last"));
+}
+
+TEST(StylesheetParser, OversizedRuleIsSkippedToItsRealEnd) {
+  std::string big = "big { x-values:";
+  for (std::size_t i = 0; i < kOversizedRuleIdentifiers; ++i) {
+    big += " v";
+  }
+  // Everything after the limit still belongs to the rule. A brace inside another kind of block,
+  // a function, a string or a comment does not end it.
+  big += "; & inner { fill: red; } y: [ } ] f( } ) \"}\" /* } */; stray { { } } }";
+  const std::string source = "a { fill: red; } " + big + " last { fill: red; }";
+  ParseWarningSink warnings;
+  const Stylesheet sheet = StylesheetParser::Parse(source, warnings);
+  EXPECT_THAT(SelectorTexts(source, sheet), ElementsAre("a", "last"));
+}
+
+TEST(StylesheetParser, TooDeeplyNestedRuleDropsOnlyItself) {
+  constexpr std::size_t kDepth = 100;
+  const auto repeat = [](std::string_view text) {
+    std::string result;
+    for (std::size_t i = 0; i < kDepth; ++i) {
+      result += text;
+    }
+    return result;
+  };
+  const std::array<std::string, 3> tooDeep = {
+      "big { x: " + repeat("{") + repeat("}") + " }",
+      "big { x: " + repeat("f(") + "}" + repeat(")") + " }",
+      repeat("@media screen {") + "b { fill: red; }" + repeat("}"),
+  };
+  for (const std::string& deep : tooDeep) {
+    SCOPED_TRACE(deep.substr(0, 40));
+    const std::string source = "a { fill: red; } " + deep + " last { fill: red; }";
+    ParseWarningSink warnings;
+    const Stylesheet sheet = StylesheetParser::Parse(source, warnings);
+    EXPECT_THAT(sheet.securityStats().rejected, testing::IsTrue());
+    EXPECT_THAT(warnings.warnings(), testing::SizeIs(1));
+    EXPECT_THAT(SelectorTexts(source, sheet), ElementsAre("a", "last"));
+  }
+}
+
+TEST(StylesheetParser, DroppedRulesGiveOneWarningAtTheFirstDroppedRule) {
+  for (const std::string_view prefix : {"", "@charset \"utf-8\";"}) {
+    SCOPED_TRACE(prefix);
+    const std::string before = std::string(prefix) + std::string(kSmallRules);
+    const std::string source = before + RuleWithIdentifiers("big", kOversizedRuleIdentifiers) +
+                               RuleWithIdentifiers("bigger", kOversizedRuleIdentifiers);
+    ParseWarningSink warnings;
+    std::ignore = StylesheetParser::Parse(source, warnings);
+    EXPECT_THAT(warnings.warnings(),
+                ElementsAre(ParseDiagnostic::Warning(
+                    "CSS stylesheet exceeds a parser limit; some rules are ignored",
+                    FileOffset::Offset(before.size()))));
+  }
+}
+
+TEST(StylesheetParser, WhitespaceAfterTheLastAllowedRuleDropsNothing) {
+  std::string source;
+  for (std::size_t i = 0; i < RuleParser::kMaximumRules; ++i) {
+    source += "x{}";
+  }
+  source += "\n";
+  ParseWarningSink warnings;
+  const Stylesheet sheet = StylesheetParser::Parse(source, warnings);
+  EXPECT_THAT(sheet.securityStats().rejected, testing::IsFalse());
+  EXPECT_THAT(warnings.warnings(), IsEmpty());
+  EXPECT_THAT(sheet.rules(), testing::SizeIs(RuleParser::kMaximumRules));
+}
+
 }  // namespace donner::css::parser
