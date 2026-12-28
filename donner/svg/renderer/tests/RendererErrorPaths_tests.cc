@@ -9,14 +9,18 @@
 #include <gtest/gtest.h>
 
 #include <array>
+#include <cstddef>
 #include <filesystem>
 #include <optional>
 
 #include "donner/base/ParseWarningSink.h"
+#include "donner/base/tests/StackUseTestUtils.h"
 #include "donner/base/xml/XMLDocument.h"
 #include "donner/base/xml/XMLNode.h"
 #include "donner/base/xml/components/XMLDocumentContext.h"
 #include "donner/svg/SVG.h"
+#include "donner/svg/SVGGElement.h"
+#include "donner/svg/SVGRectElement.h"
 #include "donner/svg/renderer/Renderer.h"
 #include "donner/svg/renderer/RendererImageIO.h"
 #include "donner/svg/renderer/tests/RgbaTestMatchers.h"
@@ -420,6 +424,82 @@ TEST(RendererErrorPathsTest, DeeplyNestedTypedDomElementsDrawWithoutCrash) {
   const RendererBitmap snapshot = renderer.takeSnapshot();
   ASSERT_TRUE(test::ExpectSnapshotHasPixels(snapshot));
   EXPECT_THAT(test::PixelAt(snapshot, 2, 2), test::RgbaEq(0, 255, 0, 255));
+}
+
+/// The stack that drawing a parsed document needs after \p levels nested `<a>` elements are added
+/// to it. Elements deeper than the default nesting limit have no SVG type.
+std::size_t StackBytesUsedToDrawNestedAnchors(int levels) {
+  return StackBytesUsedBy([levels](MeasuredStack& stack) {
+    SVGDocument document = ParseDocument(R"svg(
+      <svg xmlns="http://www.w3.org/2000/svg" width="4" height="4">
+        <rect width="4" height="4" fill="#00ff00"/>
+        <g id="host"/>
+      </svg>
+    )svg");
+    xml::XMLDocument xmlDocument = document.xmlDocument();
+    const std::optional<SVGElement> host = document.querySelector("#host");
+    ASSERT_TRUE(host.has_value());
+    std::optional<xml::XMLNode> hostNode = xml::XMLNode::TryCast(host->unsafeEntityHandle());
+    ASSERT_TRUE(hostNode.has_value());
+    hostNode->appendChild(BuildDeeplyNestedAnchorChain(xmlDocument, levels));
+
+    Renderer renderer;
+    stack.restart();
+    renderer.draw(document);
+    const RendererBitmap drawing = renderer.takeSnapshot();
+    ASSERT_TRUE(test::ExpectSnapshotHasPixels(drawing));
+    EXPECT_THAT(test::PixelAt(drawing, 2, 2), test::RgbaEq(0, 255, 0, 255));
+  });
+}
+
+/// The stack that drawing \p levels nested `<g>` elements needs, first as part of the document and
+/// then with \ref Renderer::renderElement.
+std::size_t StackBytesUsedToRenderNestedGroups(int levels) {
+  return StackBytesUsedBy([levels](MeasuredStack& stack) {
+    SVGDocument document;
+    document.setCanvasSize(4, 4);
+    const SVGGElement outer = SVGGElement::Create(document);
+    SVGElement parent = outer;
+    for (int i = 1; i < levels; ++i) {
+      const SVGGElement child = SVGGElement::Create(document);
+      EXPECT_TRUE(parent.appendChild(child).has_value());
+      parent = child;
+    }
+    SVGRectElement leaf = SVGRectElement::Create(document);
+    leaf.setWidth(Lengthd(4));
+    leaf.setHeight(Lengthd(4));
+    leaf.setAttribute("fill", "#00ff00");
+    EXPECT_TRUE(parent.appendChild(leaf).has_value());
+    EXPECT_TRUE(document.svgElement().appendChild(outer).has_value());
+
+    Renderer renderer;
+    stack.restart();
+    renderer.draw(document);
+    const RendererBitmap drawing = renderer.takeSnapshot();
+    ASSERT_TRUE(test::ExpectSnapshotHasPixels(drawing));
+    EXPECT_THAT(test::PixelAt(drawing, 2, 2), test::RgbaEq(0, 255, 0, 255));
+
+    const RendererBitmap element = renderer.renderElement(outer, Vector2i(4, 4)).bitmap();
+    ASSERT_TRUE(test::ExpectSnapshotHasPixels(element));
+    EXPECT_THAT(test::PixelAt(element, 2, 2), test::RgbaEq(0, 255, 0, 255));
+  });
+}
+
+/// Expect that \p stackBytesForLevels gives about the same for 5,000 levels as for a few.
+void ExpectSameStackUseAtEachDepth(std::size_t (*stackBytesForLevels)(int levels)) {
+  // The first drawing can also initialize what later ones reuse.
+  (void)stackBytesForLevels(10);
+  const std::size_t shallowBytes = stackBytesForLevels(10);
+  EXPECT_THAT(stackBytesForLevels(5000), testing::Le(shallowBytes + MeasuredStack::kPageBytes));
+}
+
+// The steps of issue #3493.
+TEST(RendererErrorPathsTest, StackUseDoesNotGrowWithNestedAnchors) {
+  ExpectSameStackUseAtEachDepth(&StackBytesUsedToDrawNestedAnchors);
+}
+
+TEST(RendererErrorPathsTest, StackUseDoesNotGrowWithNestedGroups) {
+  ExpectSameStackUseAtEachDepth(&StackBytesUsedToRenderNestedGroups);
 }
 
 }  // namespace

@@ -14,8 +14,11 @@
 #include <thread>
 
 #include "donner/base/ThreadingConfig.h"
+#include "donner/base/tests/StackUseTestUtils.h"
 #include "donner/svg/SVGDocument.h"
+#include "donner/svg/SVGGElement.h"
 #include "donner/svg/SVGGraphicsElement.h"
+#include "donner/svg/SVGRectElement.h"
 #include "donner/svg/components/DirtyFlagsComponent.h"
 #include "donner/svg/components/style/StyleSystem.h"
 #include "donner/svg/compositor/ComputedLayerAssignmentComponent.h"
@@ -2831,6 +2834,43 @@ TEST_F(CompositorControllerTest, BuildStructuralEntityRemapMapsEquivalentTrees) 
             newParent->unsafeEntityHandle().entity());
   EXPECT_EQ(remap.at(oldTarget->unsafeEntityHandle().entity()),
             newTarget->unsafeEntityHandle().entity());
+}
+
+/// A document with \p levels nested `<g>` elements and a `<rect>` in the innermost one.
+SVGDocument CreateNestedGroups(int levels) {
+  SVGDocument document;
+  document.setCanvasSize(8, 8);
+  SVGElement parent = document.svgElement();
+  for (int i = 0; i < levels; ++i) {
+    const SVGGElement child = SVGGElement::Create(document);
+    EXPECT_TRUE(parent.appendChild(child).has_value());
+    parent = child;
+  }
+  SVGRectElement leaf = SVGRectElement::Create(document);
+  leaf.setWidth(Lengthd(8));
+  leaf.setHeight(Lengthd(8));
+  EXPECT_TRUE(parent.appendChild(leaf).has_value());
+  return document;
+}
+
+TEST_F(CompositorControllerTest, StackUseDoesNotGrowWithNestedGroups) {
+  const auto measure = [](int levels) {
+    return StackBytesUsedBy([levels](MeasuredStack& stack) {
+      SVGDocument document = CreateNestedGroups(levels);
+      const SVGDocument sameDocument = CreateNestedGroups(levels);
+      NiceMock<MockRendererInterface> renderer;
+      CompositorController compositor(document, renderer);
+      compositor.renderFrame(RenderViewport{Vector2d(8, 8)});
+      const Entity group = document.svgElement().firstChild()->unsafeEntityHandle().entity();
+
+      stack.restart();
+      EXPECT_TRUE(compositor.promoteEntity(group));
+      // Each group, the rectangle and the root.
+      EXPECT_THAT(BuildStructuralEntityRemap(document, sameDocument), testing::SizeIs(levels + 2));
+    });
+  };
+  const std::size_t shallowBytes = measure(10);
+  EXPECT_THAT(measure(1000), testing::Le(shallowBytes + MeasuredStack::kPageBytes));
 }
 
 TEST_F(CompositorControllerTest, BuildStructuralEntityRemapRejectsStructuralMismatches) {
