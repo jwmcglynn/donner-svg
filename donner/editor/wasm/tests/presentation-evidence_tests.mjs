@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -723,14 +723,23 @@ test("timing a sample open starts the wait after the click and keeps its failure
 });
 
 /**
- * Run one passed case with the installed hook, on a fake clock, and return the slow opens it
- * printed.
+ * Time one sample open and run the installed hook after the case, on a fake clock. Returns the
+ * sample open records that the hook printed, by prefix, and the files in the case's output folder.
  */
-async function slowOpensOfPassedCase(t, { clickMs, waitMs, evaluate }) {
+async function sampleOpenReports(t, { clickMs, waitMs, evaluate, status = "passed", outputPath }) {
   t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: at(2900) });
   const lines = [];
   t.mock.method(console, "log", (line) => lines.push(line));
-  const testInfo = { testId: "slow-sample-open", status: "passed", expectedStatus: "passed" };
+  const outputDirectory = mkdtempSync(path.join(scratchRoot, "sample-open-"));
+  const testInfo = {
+    testId: "sample-open-report",
+    status,
+    expectedStatus: "passed",
+    timeout: 30_000,
+    errors: [],
+    outputPath: outputPath ?? ((name) => path.join(outputDirectory, name)),
+    attach: async () => {},
+  };
   let afterCase;
   installFailureCanvasEvidence({
     beforeEach: () => {},
@@ -739,7 +748,13 @@ async function slowOpensOfPassedCase(t, { clickMs, waitMs, evaluate }) {
     },
     info: () => testInfo,
   });
-  armFailureCanvasEvidence({ on: () => {}, evaluate }, testInfo);
+  const page = {
+    on: () => {},
+    evaluate,
+    screenshot: async () => Buffer.from("screenshot"),
+    workers: () => [],
+  };
+  armFailureCanvasEvidence(page, testInfo);
   await timeSampleOpen(
     testInfo,
     async () => t.mock.timers.tick(clickMs),
@@ -750,32 +765,49 @@ async function slowOpensOfPassedCase(t, { clickMs, waitMs, evaluate }) {
   await new Promise(setImmediate);
   t.mock.timers.tick(kFailureEvidenceStepMs);
   await finished;
-  const prefix = "slow-sample-open ";
-  return lines.filter((line) => line.startsWith(prefix))
-    .map((line) => JSON.parse(line.slice(prefix.length)));
+  const printed = (prefix) =>
+    lines.filter((line) => line.startsWith(prefix))
+      .map((line) => JSON.parse(line.slice(prefix.length)));
+  return {
+    slow: printed("slow-sample-open "),
+    failure: printed("failure-sample-open "),
+    files: Object.fromEntries(
+      readdirSync(outputDirectory).filter((name) => name.endsWith(".json"))
+        .map((name) => [name, JSON.parse(readFileSync(path.join(outputDirectory, name), "utf8"))]),
+    ),
+  };
 }
 
-test("a passed case prints a sample open that was slow, by its click or by its wait", async (t) => {
-  const activeSample = { sampleId: "basic-shapes", activatedAtMs: 3529 };
-  const canvasSample = { id: "basic-shapes" };
-  const evaluate = async () => ({ timeOrigin: kPageOrigin, activeSample, canvasSample });
+const kOpenedSample = {
+  activeSample: { sampleId: "basic-shapes", activatedAtMs: 3529 },
+  canvasSample: { id: "basic-shapes" },
+};
+const openedSamplePage = async () => ({ timeOrigin: kPageOrigin, ...kOpenedSample });
+
+test("a passed case prints and keeps a sample open that was slow", async (t) => {
   for (const [clickMs, waitMs] of [[1, 1000], [1000, 1]]) {
     await t.test(`click ${clickMs} ms, wait ${waitMs} ms`, async (t) => {
-      assert.deepEqual(await slowOpensOfPassedCase(t, { clickMs, waitMs, evaluate }), [{
+      const record = {
         clickSentAt: 2900,
         clickReturnedAt: 2900 + clickMs,
         waitEndedAt: 2900 + clickMs + waitMs,
-        activeSample,
-        canvasSample,
-      }]);
+        ...kOpenedSample,
+      };
+      assert.deepEqual(
+        await sampleOpenReports(t, { clickMs, waitMs, evaluate: openedSamplePage }),
+        { slow: [record], failure: [], files: { "slow-sample-open.json": record } },
+      );
     });
   }
 });
 
-test("a passed case neither prints nor reads the page for a fast sample open", async (t) => {
+test("a passed case neither reports nor reads the page for a fast sample open", async (t) => {
   let reads = 0;
   const evaluate = async () => ++reads;
-  assert.deepEqual(await slowOpensOfPassedCase(t, { clickMs: 400, waitMs: 600, evaluate }), []);
+  assert.deepEqual(
+    await sampleOpenReports(t, { clickMs: 400, waitMs: 600, evaluate }),
+    { slow: [], failure: [], files: {} },
+  );
   assert.equal(reads, 0);
 });
 
@@ -786,15 +818,62 @@ test("a page that cannot answer keeps a slow sample open from failing its case",
   };
   for (const [name, evaluate] of Object.entries(answers)) {
     await t.test(`a page that ${name}`, async (t) => {
-      assert.deepEqual(await slowOpensOfPassedCase(t, { clickMs: 500, waitMs: 501, evaluate }), [{
+      const record = {
         clickSentAt: at(2900),
         clickReturnedAt: at(3400),
         waitEndedAt: at(3901),
         activeSample: null,
         canvasSample: null,
-      }]);
+      };
+      assert.deepEqual(
+        await sampleOpenReports(t, { clickMs: 500, waitMs: 501, evaluate }),
+        { slow: [record], failure: [], files: { "slow-sample-open.json": record } },
+      );
     });
   }
+});
+
+test("a slow sample open that cannot be written does not fail its case", async (t) => {
+  const errors = t.mock.method(console, "error", () => {});
+  const outputPaths = {
+    "no output folder": () => {
+      throw new Error("no output folder");
+    },
+    "a folder that is missing": (name) => path.join(scratchRoot, "missing", name),
+  };
+  for (const [name, outputPath] of Object.entries(outputPaths)) {
+    await t.test(name, async (t) => {
+      const before = errors.mock.callCount();
+      const { slow, files } = await sampleOpenReports(t, {
+        clickMs: 500,
+        waitMs: 501,
+        evaluate: openedSamplePage,
+        outputPath,
+      });
+      assert.equal(slow.length, 1);
+      assert.deepEqual(files, {});
+      assert.equal(errors.mock.callCount(), before + 1);
+    });
+  }
+});
+
+test("a failed case keeps its slow sample open only in the failure evidence", async (t) => {
+  const answers = [await openedSamplePage(), { error: "no canvas", pngBase64: null }];
+  const { slow, failure, files } = await sampleOpenReports(t, {
+    clickMs: 500,
+    waitMs: 501,
+    evaluate: async () => answers.shift(),
+    status: "failed",
+  });
+  const record = {
+    clickSentAt: 2900,
+    clickReturnedAt: 3400,
+    waitEndedAt: 3901,
+    ...kOpenedSample,
+  };
+  assert.deepEqual({ slow, failure }, { slow: [], failure: [record] });
+  assert.deepEqual(Object.keys(files), ["failure-canvas-evidence.json"]);
+  assert.deepEqual(files["failure-canvas-evidence.json"].sampleOpen, record);
 });
 
 test("a frame account read that never settles records the account as unavailable", async () => {

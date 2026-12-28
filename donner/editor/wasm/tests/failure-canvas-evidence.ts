@@ -18,8 +18,8 @@ import {
  * direct readback of `canvas#canvas`. In Gecko a readback of a worker-presented WebGPU canvas can
  * itself come back near-empty, so an empty readback there is a data point, not a verdict.
  *
- * Nothing here runs on a passing case, except one bounded state read when a timed sample open was
- * slow. A case opts in with armFailureCanvasEvidence; the hook installed by
+ * Nothing here runs on a passing case, except the report of a slow timed sample open, which takes
+ * one bounded state read. A case opts in with armFailureCanvasEvidence; the hook installed by
  * installFailureCanvasEvidence requests no fixtures, so a test without a page starts no browser,
  * and it captures only after an armed case has already failed. A main-thread readback
  * of the worker-owned canvas, repeated every frame, has stalled Gecko (#1668), so the readback runs
@@ -75,9 +75,9 @@ export interface SampleOpenTimes {
 const sampleOpenTimes = new Map<string, SampleOpenTimes>();
 
 /**
- * A sample open that takes longer than this from the click to the end of the wait is reported, also
- * by a passing case. It is a threshold for reporting, not a limit: no wait ends and no case fails
- * because of it.
+ * A passed case whose sample open takes longer than this, from the click to the end of the wait,
+ * reports it. It is a threshold for reporting, not a limit: no wait ends and no case fails because
+ * of it. A failed case records its sample open whatever the time.
  */
 const kSlowSampleOpenMs = 1000;
 
@@ -533,15 +533,25 @@ function sampleOpenRecord(
   };
 }
 
-/** Print the record of a passed case's sample open if it took longer than kSlowSampleOpenMs. */
+/**
+ * Report a passed case's sample open if it took longer than kSlowSampleOpenMs: print the record and
+ * keep it as slow-sample-open.json in the case's output folder. An error here never fails the case.
+ */
 async function reportSlowSampleOpen(
   page: EvidencePage,
+  testInfo: Pick<TestInfo, "outputPath">,
   sampleOpen: SampleOpenTimes,
 ): Promise<void> {
   const { clickSentAt, waitEndedAt } = sampleOpen;
   if (waitEndedAt === undefined || waitEndedAt - clickSentAt <= kSlowSampleOpenMs) return;
-  const state = await readPageState(page, kFailureEvidenceStepMs);
-  console.log(`slow-sample-open ${JSON.stringify(sampleOpenRecord(sampleOpen, state))}`);
+  try {
+    const state = await readPageState(page, kFailureEvidenceStepMs);
+    const record = JSON.stringify(sampleOpenRecord(sampleOpen, state));
+    console.log(`slow-sample-open ${record}`);
+    await writeFile(testInfo.outputPath("slow-sample-open.json"), record);
+  } catch (error) {
+    console.error(`slow sample open report failed: ${String(error)}`);
+  }
 }
 
 /**
@@ -721,7 +731,8 @@ async function snapshotGpuState(page: EvidencePage, stepMs: number): Promise<unk
 }
 
 /**
- * Install the hook that captures failure evidence for armed cases. It requests no fixtures.
+ * Install the hook that captures failure evidence for armed cases that fail, and reports a slow
+ * sample open of armed cases that pass. It requests no fixtures.
  *
  * @param test The spec's test object.
  */
@@ -748,7 +759,7 @@ export function installFailureCanvasEvidence(test: typeof baseTest): void {
     sampleOpenTimes.delete(testInfo.testId);
     if (testInfo.status === testInfo.expectedStatus) {
       if (page !== undefined && sampleOpen !== undefined) {
-        await reportSlowSampleOpen(page, sampleOpen);
+        await reportSlowSampleOpen(page, testInfo, sampleOpen);
       }
       return;
     }
