@@ -10,6 +10,7 @@
 #include <cstdlib>
 #include <iostream>
 #include <map>
+#include <optional>
 #include <ostream>
 #include <sstream>
 #include <string>
@@ -1709,6 +1710,113 @@ TEST_F(CompositorGoldenTest, IdEditRetargetingFeImageAndTextPathPreservesUnrelat
   }
 }
 
+// An `id` edit that changes which gradient only a `::first-line` or `::first-letter` rule uses
+// redraws the text, or the `<use>` copy of it. The next composited frame matches a render of a
+// fresh parse, and an unrelated promoted layer keeps its tile.
+TEST_F(CompositorGoldenTest, IdEditRetargetingAPaintOfATextPseudoElementRedrawsTheText) {
+  struct Case {
+    const char* name;
+    const char* rule;     ///< The only style that names `#ref`, or a variable that does.
+    const char* content;  ///< Has `id="target"` on the element that draws the text.
+  };
+  constexpr const char* kText = R"svg(<text id="target" x="10" y="75" font-size="60">Hi</text>)svg";
+  constexpr std::array<Case, 9> kCases = {{
+      {"first_line_fill", "text::first-line { fill: url(#ref) green }", kText},
+      {"first_line_stroke", "text::first-line { stroke: url(#ref) green; stroke-width: 4 }", kText},
+      {"first_letter_fill", "text::first-letter { fill: url(#ref) green }", kText},
+      {"first_letter_stroke", "text::first-letter { stroke: url(#ref) green; stroke-width: 4 }",
+       kText},
+      {"first_line_tspan", "text::first-line { fill: url(#ref) green }",
+       R"svg(<text id="target" x="10" y="75" font-size="60"><tspan>Hi</tspan></text>)svg"},
+      {"first_letter_tspan", "text::first-letter { fill: url(#ref) green }",
+       R"svg(<text id="target" x="10" y="75" font-size="60"><tspan>Hi</tspan></text>)svg"},
+      {"use_of_defs", "text::first-line { fill: url(#ref) green }",
+       R"svg(<defs><text id="source" x="10" y="75" font-size="60">Hi</text></defs>
+         <use id="target" href="#source"/>)svg"},
+      {"use_of_drawn_text", "text::first-letter { fill: url(#ref) green }",
+       R"svg(<text id="source" x="10" y="75" font-size="60">H</text>
+         <use id="target" href="#source" x="60"/>)svg"},
+      // Only the copy has a value for the variable.
+      {"use_with_variable", "text::first-line { fill: var(--paint, blue) }",
+       R"svg(<defs><text id="source" x="10" y="75" font-size="60">Hi</text></defs>
+         <use id="target" href="#source" style="--paint: url(#ref) green"/>)svg"},
+  }};
+  struct Edit {
+    const char* name;
+    const char* initialId;  ///< The id that the red gradient has before the edit.
+    void (*apply)(SVGDocument& document);
+  };
+  const std::array<Edit, 3> edits = {{
+      {"removed", "ref", [](SVGDocument& d) { d.querySelector("#ref")->setId("a-def"); }},
+      {"moved", "ref",
+       [](SVGDocument& d) {
+         d.querySelector("#ref")->setId("a-def");
+         d.querySelector("#b-def")->setId("ref");
+       }},
+      {"added", "a-def", [](SVGDocument& d) { d.querySelector("#b-def")->setId("ref"); }},
+  }};
+
+  for (const Case& item : kCases) {
+    for (const char* promoted : {"#target", "#other"}) {
+      for (const Edit& edit : edits) {
+        const std::string label = std::string("id_retarget_pseudo_") + item.name + "_" + edit.name +
+                                  "_promoted_" + (promoted + 1);
+        SCOPED_TRACE(label);
+        SVGDocument document = parseDocument(
+            std::string(R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="200" height="100">
+              <style>)svg") +
+            item.rule + R"svg(</style><defs><linearGradient id=")svg" + edit.initialId +
+            R"svg("><stop offset="0" stop-color="red"/></linearGradient>
+              <linearGradient id="b-def"><stop offset="0" stop-color="blue"/></linearGradient></defs>
+              <rect width="200" height="100" fill="white"/>)svg" +
+            item.content +
+            R"svg(<rect id="other" x="170" y="5" width="20" height="10" fill="green"/></svg>)svg");
+        CompositorController compositor(document, renderer_);
+        compositor.renderFrame(viewport_);
+        const Entity promotedEntity =
+            document.querySelector(promoted)->unsafeEntityHandle().entity();
+        ASSERT_EQ(compositor.promoteEntity(promotedEntity, InteractionHint::Selection),
+                  CompositorController::PromoteResult::PromotedLayer);
+        compositor.renderFrame(viewport_);
+        const RendererBitmap before = renderer_.takeSnapshot();
+        const auto promotedTileGeneration = [&]() -> std::optional<uint64_t> {
+          const std::vector<CompositorTile> tiles =
+              compositor.snapshotTilesForUpload(CompositorTileBitmapPayload::MetadataOnly);
+          const auto tile = std::ranges::find(tiles, promotedEntity, &CompositorTile::layerEntity);
+          return tile != tiles.end() ? std::make_optional(tile->generation) : std::nullopt;
+        };
+        const std::optional<uint64_t> generationBefore = promotedTileGeneration();
+        ASSERT_THAT(generationBefore, testing::Ne(std::nullopt));
+
+        edit.apply(document);
+        compositor.renderFrame(viewport_);
+        if (std::string_view(promoted) == "#other") {
+          EXPECT_EQ(promotedTileGeneration(), generationBefore)
+              << "an unrelated promoted layer must not be drawn again";
+        }
+        const RendererBitmap composited = renderer_.takeSnapshot();
+
+        SVGDocument fresh = parseDocument(document.source());
+        svg::Renderer referenceRenderer;
+        RendererDriver(referenceRenderer).draw(fresh, viewport_, Transform2d());
+        const RendererBitmap reference = referenceRenderer.takeSnapshot();
+
+        int changed = -1;
+        {
+          testing::TestPartResultArray ignored;
+          testing::ScopedFakeTestPartResultReporter capture(
+              testing::ScopedFakeTestPartResultReporter::INTERCEPT_ONLY_CURRENT_THREAD, &ignored);
+          editor::tests::CompareBitmapToBitmap(before, reference, label + "_premise",
+                                               editor::tests::PixelmatchIdentityParams(), &changed);
+        }
+        ASSERT_THAT(changed, testing::Gt(0)) << "the edit must change what the text draws";
+        editor::tests::CompareBitmapToBitmap(composited, reference, label,
+                                             editor::tests::PixelmatchIdentityParams());
+      }
+    }
+  }
+}
+
 // An `id` edit that affects other elements through a non-subject CSS selector (descendant,
 // sibling, attribute `[id=...]`, or `:has()`) redraws every affected element to match a full
 // render.
@@ -2293,7 +2401,7 @@ TEST_F(CompositorGoldenTest, PaintServerContentAndStopEditsRedrawReferencingElem
     const char* editAttribute;
     const char* editValue;
   };
-  const std::array<PaintEditCase, 12> cases = {{
+  const std::array<PaintEditCase, 16> cases = {{
       {"promoted_rect_pattern_content",
        R"svg(
          <svg xmlns="http://www.w3.org/2000/svg" width="200" height="100">
@@ -2341,6 +2449,60 @@ TEST_F(CompositorGoldenTest, PaintServerContentAndStopEditsRedrawReferencingElem
            <text id="target" x="10" y="75" font-size="60" fill="black">H<tspan fill="url(#p)">i</tspan></text>
          </svg>)svg",
        "#other", "#cell", "fill", "red"},
+      {"first_line_gradient_stop",
+       R"svg(
+         <svg xmlns="http://www.w3.org/2000/svg" width="200" height="100">
+           <style>text::first-line { fill: url(#g) }</style>
+           <rect width="200" height="100" fill="white"/>
+           <rect id="other" x="170" y="5" width="20" height="10" fill="blue"/>
+           <defs><linearGradient id="g">
+             <stop id="s1" offset="0%" stop-color="green"/>
+             <stop offset="100%" stop-color="blue"/>
+           </linearGradient></defs>
+           <text id="target" x="10" y="75" font-size="60">Hi</text>
+         </svg>)svg",
+       "#target", "#s1", "stop-color", "red"},
+      {"first_letter_stroke_gradient_stop",
+       R"svg(
+         <svg xmlns="http://www.w3.org/2000/svg" width="200" height="100">
+           <style>text::first-letter { stroke: url(#g); stroke-width: 4 }</style>
+           <rect width="200" height="100" fill="white"/>
+           <rect id="other" x="170" y="5" width="20" height="10" fill="blue"/>
+           <defs><linearGradient id="g">
+             <stop id="s1" offset="0%" stop-color="green"/>
+             <stop offset="100%" stop-color="blue"/>
+           </linearGradient></defs>
+           <text id="target" x="10" y="75" font-size="60"><tspan>Hi</tspan></text>
+         </svg>)svg",
+       "#other", "#s1", "stop-color", "red"},
+      {"used_first_line_gradient_stop",
+       R"svg(
+         <svg xmlns="http://www.w3.org/2000/svg" width="200" height="100">
+           <style>text::first-line { fill: url(#g) }</style>
+           <rect width="200" height="100" fill="white"/>
+           <rect id="other" x="170" y="5" width="20" height="10" fill="blue"/>
+           <defs><linearGradient id="g">
+             <stop id="s1" offset="0%" stop-color="green"/>
+             <stop offset="100%" stop-color="blue"/>
+           </linearGradient></defs>
+           <defs><text id="source" x="10" y="75" font-size="60">Hi</text></defs>
+           <use id="target" href="#source"/>
+         </svg>)svg",
+       "#other", "#s1", "stop-color", "red"},
+      {"used_first_line_variable_gradient_stop",
+       R"svg(
+         <svg xmlns="http://www.w3.org/2000/svg" width="200" height="100">
+           <style>text::first-line { fill: var(--paint, blue) }</style>
+           <rect width="200" height="100" fill="white"/>
+           <rect id="other" x="170" y="5" width="20" height="10" fill="blue"/>
+           <defs><linearGradient id="g">
+             <stop id="s1" offset="0%" stop-color="green"/>
+             <stop offset="100%" stop-color="blue"/>
+           </linearGradient></defs>
+           <defs><text id="source" x="10" y="75" font-size="60">Hi</text></defs>
+           <use id="target" href="#source" style="--paint: url(#g)"/>
+         </svg>)svg",
+       "#other", "#s1", "stop-color", "red"},
       {"promoted_rect_linear_gradient_stop",
        R"svg(
          <svg xmlns="http://www.w3.org/2000/svg" width="200" height="100">
