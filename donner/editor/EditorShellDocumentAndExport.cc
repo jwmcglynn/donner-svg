@@ -2357,7 +2357,8 @@ void EditorShell::applySampleThumbnailRegistration(
   if (texture.contentAccepted) {
     sampleThumbnailReady_[index] = true;
     sampleThumbnailRegistrationPending_[index] = false;
-    // Only the GPU presentation path admits and completes submission fences.
+    // INVARIANT: The next admitted frame is the first that can draw this card. No other sample
+    // preview starts before the GPU has finished it, or previews pile up behind a slow GPU.
     sampleThumbnailPresentationAdmission_ = window_.presentationAdmissionSequence() + 1u;
   }
 }
