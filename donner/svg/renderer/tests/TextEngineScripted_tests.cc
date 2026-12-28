@@ -4809,8 +4809,8 @@ TEST(TextEngineScriptedTest, LongWrappedTextWithARightToLeftLetterStaysVisible) 
     std::size_t words;
     bool ordered;
   };
-  // The first text has 25000 Latin letters. The memory limit of bidi layout is just below 90000
-  // characters, and the second text has more.
+  // The first text has 25000 Latin letters. The memory limit of bidi layout is a
+  // little over 80000 characters, and the second text has 92501.
   for (const Case& input : {Case{6250, true}, Case{18500, false}}) {
     SCOPED_TRACE(input.words);
     std::string value;

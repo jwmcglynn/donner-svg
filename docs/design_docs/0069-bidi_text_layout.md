@@ -888,14 +888,16 @@ All text, control characters, nesting, and property values are untrusted.
   text subtree to 1,000,000 code points, 65,536 visual runs, and 1,000,000 placed glyphs. Injected
   controls count against the code point budget; fast-path lines count as one run each. The explicit
   depth limit is UAX #9's 125; deeper nesting is resolved by the algorithm's overflow counters,
-  never by recursion. Text that exceeds a budget is laid out again without reordering: it keeps its
-  lines and positions, but its characters stay in logical order.
+  never by recursion. Text of more than 1,000,000 code points is not drawn, whatever its direction,
+  because its glyphs are not charged against the document budget. Text that exceeds another budget
+  is laid out again without reordering: it keeps its lines and positions, but its characters stay in
+  logical order.
 - **Decoding.** One decoder (`decodeUtf8`) feeds both analysis and layout. Malformed sequences
   become U+FFFD at the same logical index in both.
 - **Allocation.** SheenBidi allocates linear storage per paragraph; budget preflight bounds the
   input before any SheenBidi call. The storage that only bidi layout needs is charged against the
   document geometry budget and capped at 64 MiB for one text element, which is enough for about
-  80,000 characters. A refusal has the effect of an exceeded budget and leaves the other text of the
+  80,000 characters. A refusal keeps the text in logical order and leaves the other text of the
   document alone.
 - **Fuzzing.** `//donner/svg/text:bidi_paragraph_fuzzer` feeds arbitrary code points, random control
   injection trees, random line splits, and random base directions to `BidiParagraph`, and asserts

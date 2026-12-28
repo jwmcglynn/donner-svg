@@ -59,8 +59,8 @@ whole-word context.
 Text that needs bidirectional layout is broken in the same logical order, and each line is then
 ordered on its own ([Bidi text layout](design_docs/0069-bidi_text_layout.md)). It keeps the shapes
 of the unbroken text and breaks only between its clusters, so an optional ligature in such text is
-not split. Text beyond the limits of bidi layout, about 80,000 characters, wraps in the same way but
-stays in logical order.
+not split. Text beyond the limits of bidi layout, about 80,000 characters, wraps in the same way
+but stays in logical order. Text of more than 1,000,000 characters is not drawn.
 Cross-span contextual shaping remains an existing limitation. Font-dependent grouping follows the
 output of each authored shaping range; grapheme boundaries still continue across spans.
 
