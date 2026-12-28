@@ -1,0 +1,235 @@
+#include <gmock/gmock.h>
+#include <gtest/gtest.h>
+
+#include <algorithm>
+#include <cstddef>
+#include <iterator>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
+
+#include "donner/base/Utf8.h"
+#include "donner/base/tests/BaseTestUtils.h"
+#include "donner/base/tests/OptionalTestUtils.h"
+#include "donner/svg/SVGTextElement.h"
+#include "donner/svg/tests/ParserTestUtils.h"
+#include "donner/svg/text/tests/TextTierTestUtils.h"
+
+using testing::DoubleNear;
+using testing::ElementsAre;
+using testing::Gt;
+using testing::Pair;
+
+namespace donner::svg {
+namespace {
+
+/// Replace every letter from `A` to `V` that is outside tags and character references with a Hebrew
+/// letter, so that a test shows right-to-left text as capitals and stays readable in any editor.
+std::string WithHebrewCapitals(std::string_view markup) {
+  std::string result;
+  char closing = 0;
+  for (const char ch : markup) {
+    if (closing == 0 && (ch == '<' || ch == '&')) {
+      closing = ch == '<' ? '>' : ';';
+    } else if (ch == closing) {
+      closing = 0;
+    }
+    if (closing == 0 && ch >= 'A' && ch <= 'V') {
+      Utf8::Append(static_cast<char32_t>(0x05D0 + (ch - 'A')), std::back_inserter(result));
+    } else {
+      result.push_back(ch);
+    }
+  }
+  return result;
+}
+
+/// The advance cell of one character, from the public DOM geometry of a text element.
+struct Cell {
+  Vector2d start;
+  Vector2d end;
+};
+
+/// The public geometry of the characters of one text element.
+struct TextGeometry {
+  std::vector<Cell> cells;
+  bool vertical = false;
+  /// Whether vertical lines stack from right to left.
+  bool leftwardLines = false;
+
+  /// The smaller and larger inline edge of the characters from \p first to \p first + \p count.
+  std::pair<double, double> inlineSpan(std::size_t first, std::size_t count) const {
+    std::vector<double> edges;
+    for (std::size_t index = first; index < std::min(first + count, cells.size()); ++index) {
+      edges.push_back(vertical ? cells[index].start.y : cells[index].start.x);
+      edges.push_back(vertical ? cells[index].end.y : cells[index].end.x);
+    }
+    if (edges.empty()) {
+      ADD_FAILURE() << "No characters at " << first;
+      return {};
+    }
+    const auto [minimum, maximum] = std::minmax_element(edges.begin(), edges.end());
+    return {*minimum, *maximum};
+  }
+
+  double inlineCenter(std::size_t index) const {
+    const auto [minimum, maximum] = inlineSpan(index, 1);
+    return (minimum + maximum) / 2.0;
+  }
+
+  /// The characters of each line, from left to right (from top to bottom in vertical text), named
+  /// by the letters of \p labels, one for each character. Lines are in block order and leave out
+  /// spaces, whose place at a line end is not visible.
+  std::vector<std::string> visualLines(std::string_view labels) const {
+    EXPECT_THAT(cells, testing::SizeIs(labels.size()));
+    struct Placed {
+      double block;
+      double center;
+      char label;
+    };
+    std::vector<Placed> placed;
+    for (std::size_t index = 0; index < std::min(labels.size(), cells.size()); ++index) {
+      if (labels[index] != ' ') {
+        const Vector2d start = cells[index].start;
+        const double block = vertical ? (leftwardLines ? -start.x : start.x) : start.y;
+        placed.push_back({block, inlineCenter(index), labels[index]});
+      }
+    }
+    std::stable_sort(placed.begin(), placed.end(),
+                     [](const Placed& a, const Placed& b) { return a.block < b.block; });
+    std::vector<std::string> lines;
+    for (std::size_t first = 0; first < placed.size();) {
+      // Lines are a full line height apart, faces on one line only a baseline offset.
+      std::size_t end = first + 1;
+      while (end < placed.size() && placed[end].block - placed[end - 1].block < 10.0) {
+        ++end;
+      }
+      std::stable_sort(placed.begin() + static_cast<std::ptrdiff_t>(first),
+                       placed.begin() + static_cast<std::ptrdiff_t>(end),
+                       [](const Placed& a, const Placed& b) { return a.center < b.center; });
+      std::string& line = lines.emplace_back();
+      for (; first < end; ++first) {
+        line.push_back(placed[first].label);
+      }
+    }
+    return lines;
+  }
+};
+
+/// Lay out a text element at 20px in the default face, with a horizontal path `#p` and a closed
+/// path `#closed` available to its content.
+/// @param attributes Attributes of the text element.
+/// @param content Markup inside it. Capitals outside tags stand for Hebrew letters.
+TextGeometry LayOut(std::string_view attributes, std::string_view content) {
+  SVGDocument document = instantiateSubtree(
+      "<path id='p' d='M100 150H400'/><path id='closed' d='M100 150H200V250H100Z'/>"
+      "<g style='font-size:20px;line-height:24px'><text id='t' " +
+      std::string(attributes) + ">" + WithHebrewCapitals(content) + "</text></g>");
+  const auto element = document.querySelector("#t");
+  if (!element) {
+    ADD_FAILURE() << "The fixture has no text element";
+    return {};
+  }
+  const auto text = element->cast<SVGTextElement>();
+  TextGeometry result;
+  result.vertical = attributes.find("vertical-") != std::string_view::npos ||
+                    attributes.find("sideways-") != std::string_view::npos;
+  result.leftwardLines = attributes.find("s-rl") != std::string_view::npos ||
+                         attributes.find("l-rl") != std::string_view::npos;
+  for (std::size_t index = 0; index < static_cast<std::size_t>(text.getNumberOfChars()); ++index) {
+    result.cells.push_back({ValueOrTestFailure(text.getStartPositionOfChar(index)),
+                            ValueOrTestFailure(text.getEndPositionOfChar(index))});
+  }
+  return result;
+}
+
+/// A vertical `writing-mode` whose lines run from top to bottom.
+class DownwardVerticalBidiTest : public testing::TestWithParam<std::string_view> {
+protected:
+  static TextGeometry layOut(std::string_view attributes, std::string_view content) {
+    return LayOut(
+        "writing-mode='" + std::string(GetParam()) + "' x='200' y='100' " + std::string(attributes),
+        content);
+  }
+};
+
+TEST_P(DownwardVerticalBidiTest, RtlTextStartsAtItsLowerEdge) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  const auto [ltrTop, ltrBottom] = layOut("", "ab").inlineSpan(0, 2);
+  ASSERT_THAT(ltrBottom - ltrTop, Gt(1.0)) << "the letters have advances";
+  EXPECT_THAT(ltrTop, DoubleNear(100.0, 1e-6));
+
+  EXPECT_THAT(layOut("direction='rtl'", "ab").inlineSpan(0, 2).second, DoubleNear(100.0, 1e-6))
+      << "`start` is the lower edge";
+  EXPECT_THAT(layOut("direction='rtl' text-anchor='end'", "ab").inlineSpan(0, 2).first,
+              DoubleNear(100.0, 1e-6))
+      << "`end` is the upper edge";
+  const auto [top, bottom] = layOut("direction='rtl' text-anchor='middle'", "ab").inlineSpan(0, 2);
+  EXPECT_THAT((top + bottom) / 2.0, DoubleNear(100.0, 1e-6));
+}
+
+TEST_P(DownwardVerticalBidiTest, RtlBaseOrdersRunsFromTheBottom) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  EXPECT_THAT(layOut("", "ab CD").visualLines("ab CD"), ElementsAre("abDC"));
+  EXPECT_THAT(layOut("direction='rtl'", "ab CD").visualLines("ab CD"), ElementsAre("DCab"));
+}
+
+TEST_P(DownwardVerticalBidiTest, RtlChunkWithoutAbsoluteYContinuesUpward) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  const TextGeometry rtl = layOut("direction='rtl'", "ab<tspan x='150'>cd</tspan>");
+  EXPECT_THAT(rtl.inlineSpan(0, 2).second, DoubleNear(100.0, 1e-6));
+  EXPECT_THAT(rtl.inlineSpan(2, 2).second, DoubleNear(rtl.inlineSpan(0, 2).first, 1e-6))
+      << "cd ends where the rtl pen left ab";
+
+  const TextGeometry ltr = layOut("", "ab<tspan x='150'>cd</tspan>");
+  EXPECT_THAT(ltr.inlineSpan(2, 2).first, DoubleNear(ltr.inlineSpan(0, 2).second, 1e-6));
+}
+
+TEST_P(DownwardVerticalBidiTest, UnicodeBidiAppliesToVerticalLines) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  EXPECT_THAT(layOut("direction='rtl' unicode-bidi='bidi-override'", "abc").visualLines("abc"),
+              ElementsAre("cba"));
+  EXPECT_THAT(layOut("", "ab<tspan direction='rtl' unicode-bidi='bidi-override'>cd</tspan>ef")
+                  .visualLines("abcdef"),
+              ElementsAre("abdcef"));
+  // The detected direction of the paragraph replaces `direction` for its anchor.
+  EXPECT_THAT(layOut("unicode-bidi='plaintext'", "AB").inlineSpan(0, 2).second,
+              DoubleNear(100.0, 1e-6));
+  EXPECT_THAT(layOut("direction='rtl' unicode-bidi='plaintext'", "ab").inlineSpan(0, 2).first,
+              DoubleNear(100.0, 1e-6));
+}
+
+INSTANTIATE_TEST_SUITE_P(Modes, DownwardVerticalBidiTest,
+                         testing::Values("vertical-rl", "vertical-lr", "sideways-rl"),
+                         [](const testing::TestParamInfo<std::string_view>& info) {
+                           std::string name(info.param);
+                           std::replace(name.begin(), name.end(), '-', '_');
+                           return name;
+                         });
+
+TEST(SVGBidiTextTests, UprightTextIsLeftToRight) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  const auto layOut = [](std::string_view attributes, std::string_view content) {
+    return LayOut("writing-mode='vertical-rl' x='200' y='100' " + std::string(attributes), content);
+  };
+  constexpr std::string_view kUpright = "text-orientation='upright'";
+  EXPECT_THAT(layOut(kUpright, "ABC").visualLines("ABC"), ElementsAre("ABC"));
+
+  // The used `direction` is `ltr`, so the anchor stays at the top edge.
+  EXPECT_THAT(layOut("direction='rtl' " + std::string(kUpright), "ab").inlineSpan(0, 2),
+              Pair(DoubleNear(layOut(kUpright, "ab").inlineSpan(0, 2).first, 1e-6),
+                   DoubleNear(layOut(kUpright, "ab").inlineSpan(0, 2).second, 1e-6)));
+
+  // Only the box that is upright changes: the sideways letters after it still run upward. The
+  // reported cell of an upright letter starts at its glyph origin, below the start of its advance,
+  // so this compares advances and not the cells of the two orientations.
+  const TextGeometry mixed = layOut("", "<tspan text-orientation='upright'>AB</tspan>CD");
+  ASSERT_THAT(mixed.cells, testing::SizeIs(4));
+  EXPECT_THAT(mixed.inlineCenter(0), testing::Lt(mixed.inlineCenter(1)));
+  EXPECT_THAT(mixed.inlineCenter(3), testing::Lt(mixed.inlineCenter(2)));
+  EXPECT_THAT(mixed.inlineSpan(2, 2).first, DoubleNear(100.0 + mixed.inlineLength(0, 2), 1e-6))
+      << "D starts where the upright letters end";
+}
+
+}  // namespace
+}  // namespace donner::svg

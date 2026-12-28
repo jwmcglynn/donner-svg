@@ -3124,7 +3124,9 @@ TextParams toTextParams(Registry& registry, const components::RenderingInstanceC
     params.lineHeightPx = params.fontMetrics.lhPx;
   }
   params.textAnchor = properties.textAnchor.get().value();
-  params.direction = properties.direction.get().value();
+  params.direction =
+      UsedDirection(properties.direction.get().value(), properties.writingMode.get().value(),
+                    properties.textOrientation.get().value());
   params.bidiOverride = OverridesBidi(properties.unicodeBidi.get().value());
   params.bidiPlaintext = properties.unicodeBidi.get().value() == UnicodeBidi::Plaintext;
   params.textDecoration = properties.textDecoration.get().value();

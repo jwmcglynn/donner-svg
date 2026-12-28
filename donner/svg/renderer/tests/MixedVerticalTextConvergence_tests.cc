@@ -1032,6 +1032,28 @@ TEST(MixedVerticalDecoration, OrientationContextsPreserveCompleteMarkSelectorAnd
   }
 }
 
+TEST(MixedVerticalDecoration, SidewaysModesShapeBidiTextSideways) {
+  for (const std::string_view mode : {"sideways-rl", "sideways-lr"}) {
+    for (const std::string_view orientation : {"mixed", "upright"}) {
+      SCOPED_TRACE(testing::Message() << mode << ", " << orientation);
+      auto document = instantiateSubtree(
+          "<text id='text' x='80' y='100' font-size='20' writing-mode='" + std::string(mode) +
+              "' text-orientation='" + std::string(orientation) + "'>日本 ب</text>",
+          {}, {200, 200});
+      auto& registry = document.registry();
+      auto& fonts = registry.ctx().emplace<FontManager>(registry);
+      auto backend = std::make_unique<ClusterContextBackend>();
+      const auto* probe = backend.get();
+      registry.ctx().emplace<TextEngine>(fonts, registry, std::move(backend));
+      ASSERT_THAT(AllPositionedGlyphs(document), testing::Not(testing::IsEmpty()));
+      ASSERT_THAT(probe->calls, testing::Not(testing::IsEmpty()));
+      EXPECT_THAT(probe->calls, testing::Each(testing::Field(
+                                    "orientation", &ClusterContextBackend::Call::orientation,
+                                    testing::Eq(TextOrientation::Sideways))));
+    }
+  }
+}
+
 TEST(MixedVerticalDecoration, OrientationContextAdmissionRejectsBeforeShapingAndReleasesCharges) {
   for (const bool constrained : {true, false}) {
     SCOPED_TRACE(constrained);

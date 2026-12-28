@@ -2223,6 +2223,48 @@ TEST(TextEngineScriptedTest, VerticalTextPathUsesOneBidiRunAcrossPaintSpans) {
   }
 }
 
+/// Lay out spans in `sideways-lr`, whose lines run upward, with the anchors that style resolution
+/// gives in left-to-right inline terms.
+std::vector<TextRun> LayoutSidewaysLr(
+    Direction direction, std::vector<components::ComputedTextComponent::TextSpan> spans) {
+  Registry registry;
+  FontManager fontManager(registry);
+  TextEngine engine = MakeScriptedEngine(registry, fontManager);
+  components::ComputedTextComponent text;
+  for (auto& span : spans) {
+    span.fontKerning = FontKerning::None;
+    span.rightToLeftInline = direction == Direction::Rtl;
+    span.textAnchor = span.rightToLeftInline ? TextAnchor::End : TextAnchor::Start;
+    text.spans.push_back(std::move(span));
+  }
+  TextLayoutParams params = MakeTextParams(20.0);
+  params.writingMode = WritingMode::SidewaysLr;
+  params.direction = direction;
+  return engine.layout(text, params);
+}
+
+TEST(TextEngineScriptedTest, SidewaysLrBidiRunsProgressUpward) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  // From the lower edge up: bet, alef, A.
+  EXPECT_THAT(LayoutSidewaysLr(Direction::Ltr, {MakeSpan("\u05D0\u05D1A")}),
+              ElementsAre(RunGlyphsAre(ElementsAre(GlyphYPositionIs(DoubleNear(-10.0, 1e-6)),
+                                                   GlyphYPositionIs(DoubleNear(0.0, 1e-6)),
+                                                   GlyphYPositionIs(DoubleNear(-20.0, 1e-6))))));
+}
+
+TEST(TextEngineScriptedTest, SidewaysLrRtlTextStartsAtItsUpperEdgeAndContinuesDownward) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  auto next = MakeSpan("CD");
+  next.xList = {Lengthd(50.0, Lengthd::Unit::None)};
+  // Each glyph extends upward from its position. The first chunk covers y 0 to 20, and the chunk
+  // without an absolute y covers 20 to 40.
+  EXPECT_THAT(LayoutSidewaysLr(Direction::Rtl, {MakeSpan("AB"), std::move(next)}),
+              ElementsAre(RunGlyphsAre(ElementsAre(GlyphYPositionIs(DoubleNear(20.0, 1e-6)),
+                                                   GlyphYPositionIs(DoubleNear(10.0, 1e-6)))),
+                          RunGlyphsAre(ElementsAre(GlyphYPositionIs(DoubleNear(40.0, 1e-6)),
+                                                   GlyphYPositionIs(DoubleNear(30.0, 1e-6))))));
+}
+
 TEST(TextEngineScriptedTest, HorizontalBidiPathAppliesDyInLogicalOrder) {
   DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
   for (const bool reverseClusters : {false, true}) {

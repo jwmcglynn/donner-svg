@@ -454,7 +454,9 @@ TextLayoutParams buildTextLayoutParams(Registry& registry, EntityHandle handle,
   }
 
   params.textAnchor = properties.textAnchor.get().value();
-  params.direction = properties.direction.get().value();
+  params.direction =
+      UsedDirection(properties.direction.get().value(), properties.writingMode.get().value(),
+                    properties.textOrientation.get().value());
   params.bidiOverride = OverridesBidi(properties.unicodeBidi.get().value());
   params.bidiPlaintext = properties.unicodeBidi.get().value() == UnicodeBidi::Plaintext;
   params.writingMode = properties.writingMode.get().value();
@@ -999,10 +1001,13 @@ void ResolveAnimatedTextPositions(Registry& registry, components::ComputedTextCo
   }
 }
 
-/// Whether a span progresses right to left on its line. Vertical lines and text on a path keep
-/// left-to-right progression: their right-to-left layout is not implemented.
-bool RightToLeftInline(Direction direction, WritingMode writingMode, bool onPath) {
-  return direction == Direction::Rtl && !isVertical(writingMode) && !onPath;
+/// Whether a span progresses right to left on its line, which in vertical text is bottom to top,
+/// or top to bottom under `sideways-lr`. Text on a path keeps left-to-right progression: its
+/// right-to-left layout is not implemented.
+bool RightToLeftInline(const PropertyRegistry& properties, bool onPath) {
+  return !onPath &&
+         UsedDirection(properties.direction.get().value(), properties.writingMode.get().value(),
+                       properties.textOrientation.get().value()) == Direction::Rtl;
 }
 
 /// The anchor edge, in left-to-right inline terms, that \p anchor names. `start` and `end` name
@@ -1030,7 +1035,7 @@ void ResolveBidiEmbeddings(Registry& registry, Entity styleEntity,
       const UnicodeBidi value = style->properties()->unicodeBidi.get().value();
       if (value != UnicodeBidi::Normal) {
         span.bidiEmbeddings.push_back(
-            {element, value, style->properties()->direction.get().value() == Direction::Rtl});
+            {element, value, RightToLeftInline(*style->properties(), /*onPath=*/false)});
       }
     }
     const auto* tree = registry.try_get<donner::components::TreeComponent>(element);
@@ -1357,9 +1362,7 @@ void ResolveSpanPositioningStyle(Registry& registry,
                                  components::ComputedTextComponent::TextSpan& span,
                                  Entity styleEntity, const PropertyRegistry& properties,
                                  const TextStyleContext* styleContext) {
-  span.rightToLeftInline =
-      RightToLeftInline(properties.direction.get().value(), properties.writingMode.get().value(),
-                        span.pathSpline.has_value());
+  span.rightToLeftInline = RightToLeftInline(properties, span.pathSpline.has_value());
   ResolveBidiEmbeddings(registry, styleEntity, styleContext, span);
   span.textAnchor = PhysicalTextAnchor(properties.textAnchor.get().value(), span.rightToLeftInline);
   span.textDecoration = properties.textDecoration.get().value();
@@ -3274,7 +3277,7 @@ bool ContributesToAnchorExtent(const TextGlyph& glyph, bool vertical) {
 /// recorded origin, less that chunk's authored shift, is trailing spacing, which the pen places on
 /// its side of travel. Between left-to-right chunks of a left-to-right paragraph the next origin
 /// keeps its recorded offset, moved by `correction`, the distance between actual and recorded
-/// origins accumulated since the last absolute x.
+/// origins accumulated since the last absolute x. Vertical text continues the same way along y.
 struct PenContinuation {
   bool paragraphRightToLeft = false;
   bool rightToLeft = false;  //!< Direction of the chunk that left this position.
@@ -3404,7 +3407,7 @@ void applyTextAnchor(std::vector<TextRun>& runs, std::vector<ChunkBoundary>& chu
   ResolveChunkStyles(runs, chunkBoundaries, text);
   std::vector<std::vector<bool>> rejected;
   double pendingIndent = firstLineIndent;
-  // A chunk without an absolute x continues from the current text position the previous chunk
+  // A chunk without an absolute inline position continues from the position the previous chunk
   // left, which differs from the recorded left-to-right pen once a right-to-left chunk ran.
   std::optional<PenContinuation> continuation;
   for (size_t ci = 0; ci < chunkBoundaries.size(); ++ci) {
@@ -3412,7 +3415,7 @@ void applyTextAnchor(std::vector<TextRun>& runs, std::vector<ChunkBoundary>& chu
         ci + 1 < chunkBoundaries.size() ? chunkBoundaries[ci + 1] : ChunkBoundary{runs.size(), 0};
     const TextAnchorRange range{chunkBoundaries[ci], end};
     const double indent = TakeFirstLineIndent(runs, range, pendingIndent);
-    const bool continues = !vertical && !range.begin.absoluteX;
+    const bool continues = !(vertical ? range.begin.absoluteY : range.begin.absoluteX);
     std::optional<PenContinuation> next;
     if (!AnchorTextRange(runs, range, vertical, exclusions, indent,
                          continues ? continuation : std::nullopt, &next, paragraphRightToLeft)) {
@@ -5213,6 +5216,14 @@ bool ContainsUnsupportedLengthOwner(std::vector<LengthOwnerRange> owners,
   return false;
 }
 
+/// The orientation that places a span's glyphs. It has no effect on horizontal lines, nor on a path
+/// in the vertical typographic modes.
+TextOrientation UsedSpanOrientation(const components::ComputedTextComponent::TextSpan& span,
+                                    WritingMode mode) {
+  const bool applies = isSidewaysWritingMode(mode) || (isVertical(mode) && !span.pathSpline);
+  return applies ? span.textOrientation : TextOrientation::Mixed;
+}
+
 /// Owns scalar, byte and span identities for one ordinary inline layout.
 class NormalBidiPlan {
 public:
@@ -5279,12 +5290,13 @@ public:
     pathOnly_ = std::any_of(text.spans.begin(), text.spans.end(),
                             [](const TextSpan& span) { return span.pathSpline.has_value(); });
     vertical_ = isVertical(params.writingMode);
+    writingMode_ = params.writingMode;
     const auto input = scanInputs(text);
     if (!input) {
       return reject();
     }
     resolveParagraphDirection(params);
-    enabled |= hasBidiEmbeddings(text, params);
+    enabled |= hasBidiEmbeddings(text);
     if (!enabled) {
       return true;
     }
@@ -5325,12 +5337,8 @@ public:
 
   /// Takes the paragraph level and override from the `<text>` element. A right-to-left base or an
   /// override reorders even text whose characters are all left-to-right, so either one needs the
-  /// paragraph plan. Vertical lines keep a left-to-right base: their right-to-left layout is not
-  /// implemented.
+  /// paragraph plan.
   void resolveParagraphDirection(const TextLayoutParams& params) {
-    if (isVertical(params.writingMode)) {
-      return;
-    }
     paragraphBase_ = params.bidiPlaintext ? 2 : (params.direction == Direction::Rtl ? 1 : 0);
     paragraphOverride_ = params.bidiOverride;
     enabled |= paragraphBase_ != 0 || paragraphOverride_;
@@ -5397,8 +5405,8 @@ public:
   BidiResourceBudget budget;
   TextBackend::ShapingContext::WorkBudget work{0, 0};
   bool enabled = false;
-  /// Base level of every paragraph: 1 for an `rtl` horizontal `<text>`, or 2 to detect it from the
-  /// first strong character under `unicode-bidi: plaintext`.
+  /// Base level of every paragraph: 1 for an `rtl` `<text>`, or 2 to detect it from the first
+  /// strong character under `unicode-bidi: plaintext`.
   uint8_t paragraphBase_ = 0;
   /// Whether the `<text>` element overrides every character to the base level.
   bool paragraphOverride_ = false;
@@ -5416,6 +5424,11 @@ private:
   /// Each path is a separate bidi scope. Flat spans keep their existing continuation pen.
   bool pathOnly_ = false;
   bool vertical_ = false;
+  WritingMode writingMode_ = WritingMode::HorizontalTb;
+
+  bool setsUpright(const TextSpan& span) const {
+    return vertical_ && UsedSpanOrientation(span, writingMode_) == TextOrientation::Upright;
+  }
 
   bool spanInScope(const TextSpan& span) const { return !pathOnly_ || span.pathSpline.has_value(); }
 
@@ -5433,9 +5446,8 @@ private:
     return params.inlineSizePx <= 0 &&
            std::none_of(text.spans.begin(), text.spans.end(), [&](const TextSpan& span) {
              const std::string_view value(span.text.data() + span.start, span.end - span.start);
-             return (vertical && span.textOrientation == TextOrientation::Upright) ||
-                    (PreservesSegmentBreaks(span.whiteSpace) &&
-                     value.find_first_of("\n\t") != std::string_view::npos);
+             return PreservesSegmentBreaks(span.whiteSpace) &&
+                    value.find_first_of("\n\t") != std::string_view::npos;
            });
   }
 
@@ -5468,7 +5480,8 @@ private:
         if (++result.count > budget.remaining.codepoints) {
           return std::nullopt;
         }
-        enabled |= BidiParagraph::NeedsAnalysis(cp) || BidiParagraph::IsControl(cp);
+        enabled |= BidiParagraph::IsControl(cp) ||
+                   (BidiParagraph::NeedsAnalysis(cp) && !setsUpright(span));
       }
     }
     return result;
@@ -5507,10 +5520,9 @@ private:
     std::vector<char32_t> codepoints;
     codepoints.reserve(paragraph.end - paragraph.first);
     for (size_t index = paragraph.first; index < paragraph.end; ++index) {
-      codepoints.push_back(characters[index].codepoint);
+      codepoints.push_back(analysisCodepoint(characters[index], text));
     }
-    const auto controls = vertical ? std::vector<BidiParagraph::InjectedControl>()
-                                   : embeddingControls(paragraph, text);
+    const auto controls = embeddingControls(paragraph, text);
     auto resolved = BidiParagraph::Analyze(std::move(codepoints), budget, paragraphBase_,
                                            /*forceAnalysis=*/false, paragraphOverride_, controls);
     if (!resolved) {
@@ -5525,12 +5537,19 @@ private:
     return prepareRuns(paragraph, text, vertical);
   }
 
-  /// Whether a horizontal line has inline elements whose `unicode-bidi` adds controls. Vertical
-  /// lines keep a left-to-right base, as for `direction`.
-  static bool hasBidiEmbeddings(const components::ComputedTextComponent& text,
-                                const TextLayoutParams& params) {
-    return !isVertical(params.writingMode) &&
-           std::any_of(text.spans.begin(), text.spans.end(),
+  /// The scalar that stands for \p character in bidi analysis. Every character of an upright box
+  /// counts as strong left to right, which any left-to-right letter expresses.
+  /// SPEC: CSS Writing Modes 4 section 5.1, `text-orientation: upright`.
+  char32_t analysisCodepoint(const Character& character,
+                             const components::ComputedTextComponent& text) const {
+    return setsUpright(text.spans[character.span]) && !BidiParagraph::IsControl(character.codepoint)
+               ? U'A'
+               : character.codepoint;
+  }
+
+  /// Whether an inline element's `unicode-bidi` adds controls.
+  static bool hasBidiEmbeddings(const components::ComputedTextComponent& text) {
+    return std::any_of(text.spans.begin(), text.spans.end(),
                        [](const TextSpan& span) { return !span.bidiEmbeddings.empty(); });
   }
 
@@ -5612,7 +5631,7 @@ private:
   std::pair<TextOrientation, bool> orientationKey(const components::ComputedTextComponent& text,
                                                   size_t index) const {
     const auto& character = characters[index];
-    const auto orientation = text.spans[character.span].textOrientation;
+    const auto orientation = UsedSpanOrientation(text.spans[character.span], writingMode_);
     // INVARIANT: `Tr` stays `Mixed`; only shaping knows whether `vert` supplies an upright glyph.
     const bool sideways =
         orientation == TextOrientation::Sideways ||
@@ -5633,9 +5652,13 @@ private:
                      (isNonSpacing(characters[next].codepoint) || candidate.second == key.second);
       ++next;
     }
-    return {next, homogeneous ? std::optional(key.second ? TextOrientation::Sideways
-                                                         : TextOrientation::Mixed)
-                              : std::nullopt};
+    if (!homogeneous) {
+      return {next, std::nullopt};
+    }
+    if (key.first == TextOrientation::Upright) {
+      return {next, TextOrientation::Upright};
+    }
+    return {next, key.second ? TextOrientation::Sideways : TextOrientation::Mixed};
   }
 
   std::pair<size_t, std::optional<TextOrientation>> nextOrientationBoundary(
@@ -8224,18 +8247,10 @@ private:
            baselineShift;
   }
 
-  /// The orientation that places a span's glyphs. It has no effect on horizontal lines, nor on a
-  /// path in the vertical typographic modes.
-  TextOrientation layoutOrientation(const TextSpan& span) const {
-    const bool applies =
-        usesCentralLineBaseline() ? !span.pathSpline.has_value() : isVertical(params_.writingMode);
-    return applies ? span.textOrientation : TextOrientation::Mixed;
-  }
-
   void prepareSpanPen(SpanState& state) {
     const TextSpan& span = *state.span;
     state.vertical = isVertical(params_.writingMode);
-    state.orientation = layoutOrientation(span);
+    state.orientation = UsedSpanOrientation(span, params_.writingMode);
     state.penX = haveCurrentPosition_ ? currentPenX_ : 0.0;
     const double baselineShift =
         computeSpanBaselineShiftPx(backend_, span, state.font, state.scale, params_);
@@ -9623,7 +9638,7 @@ private:
     applyLineRelativeBaselineShifts();
     placeDeferredTextPaths();
     applyTextAnchor(runs_, chunkBoundaries_, text_, vertical, anchorExclusions_,
-                    TextAreaIndent(params_), params_.direction == Direction::Rtl && !vertical);
+                    TextAreaIndent(params_), params_.direction == Direction::Rtl);
   }
 
   struct BidiPlacement {
@@ -9707,7 +9722,7 @@ private:
     const auto& firstVisual = bidiPlacements_[order.front()];
     chunkBoundaries_.back().visualFirstGlyph = std::pair(firstVisual.run, firstVisual.glyph);
     chunkBoundaries_.back().authoredShift = vertical ? initial.dy : initial.dx;
-    if (params_.bidiPlaintext && !vertical) {
+    if (params_.bidiPlaintext) {
       chunkBoundaries_.back().paragraphRightToLeft =
           normalBidi_.paragraphs[initial.paragraph].rightToLeft;
     }
@@ -9748,7 +9763,7 @@ private:
     return backend_.crossSpanKernWithVariations(
         priorFace, runs_[prior.run].usedFontSizePx, face, runs_[item.run].usedFontSizePx,
         priorSource.codepoint, source.codepoint, isVertical(params_.writingMode),
-        text_.spans[item.run].textOrientation,
+        UsedSpanOrientation(text_.spans[item.run], params_.writingMode),
         &normalBidi_.paragraphs[source.paragraph].contexts[source.shapingRun].shaping,
         {runs_[prior.run].fontVariationSettings, &variationWork_});
   }
@@ -10060,8 +10075,9 @@ private:
                       s.openTypeLanguageTags, s.fontWeight, s.fontStyle, s.fontStretch,
                       s.fontOpticalSizing, s.fontVariationSettings, s.visibility, s.effectOwner);
     };
-    if (layoutOrientation(nextSpan) != state.orientation || nextKerning != state.fontKerning ||
-        styleTuple(nextSpan) != styleTuple(span) || !sameDeclaredFamilies(span, nextSpan)) {
+    if (UsedSpanOrientation(nextSpan, params_.writingMode) != state.orientation ||
+        nextKerning != state.fontKerning || styleTuple(nextSpan) != styleTuple(span) ||
+        !sameDeclaredFamilies(span, nextSpan)) {
       return false;
     }
     FontHandle nextFont = ResolveSpanFace(fontManager_, nextSpan, params_.fontFamilies, baseFont_);
