@@ -579,12 +579,14 @@ TEST_P(TextBaselineOrientationTest, MarksTakeTheOrientationOfTheirBaseWhateverTh
     std::string_view font;
     std::string_view text;
     std::string_view equivalentOrientation;
+    size_t fullBackendGlyphs;
   };
   for (const Case& test : {
            // This font gives the accent an advance.
-           Case{kNotoMono, "&#xA9;&#x301;&#xA9;", "upright"},
-           // The enclosing keycap is upright by itself, and the digit is rotated.
-           Case{kNotoEmoji, "1&#x20E3;1", "sideways"},
+           Case{kNotoMono, "&#xA9;&#x301;&#xA9;", "upright", 3},
+           // The enclosing keycap is upright by itself, and the digit is rotated. The full backend
+           // applies the font's ligature for the two.
+           Case{kNotoEmoji, "1&#x20E3;1", "sideways", 2},
        }) {
     SCOPED_TRACE(test.text);
     const auto layoutOriented = [&](std::string_view orientation) {
@@ -596,7 +598,8 @@ TEST_P(TextBaselineOrientationTest, MarksTakeTheOrientationOfTheirBaseWhateverTh
     };
     const LaidOutText mixed = layoutOriented("mixed");
     const LaidOutText uniform = layoutOriented(test.equivalentOrientation);
-    ASSERT_THAT(uniform.glyphs, SizeIs(3));
+    ASSERT_THAT(uniform.placements(),
+                SizeIs(GetParam() == Backend::Full ? test.fullBackendGlyphs : 3u));
     EXPECT_EQ(mixed.rotations(), uniform.rotations());
     EXPECT_THAT(mixed.placements(), Pointwise(PlacedNear(kTolerance), uniform.placements()));
   }
@@ -640,6 +643,23 @@ TEST_P(TextBaselineOrientationTest, RightToLeftRunsReverseWhetherOrNotTheirBrack
     EXPECT_THAT(topToBottom, ElementsAre(Pair(testing::_, "U+3009"), Pair(testing::_, middleName),
                                          Pair(testing::_, "U+3008")));
   }
+}
+
+TEST_P(TextBaselineOrientationTest, RightToLeftBracketsAreMirroredWithAMarkThatIsUprightByItself) {
+  if (GetParam() == Backend::Full) {
+    GTEST_SKIP() << "The full backend has upright brackets in this font";
+  }
+  // U+202E overrides the direction of the text up to U+202C.
+  const auto layoutOriented = [&](std::string_view orientation) {
+    return layout("<text font-size='20' writing-mode='vertical-rl' text-orientation='" +
+                      std::string(orientation) +
+                      "'>&#x202E;&#x3008;&#x3099;&#x3009;&#x202C;</text>",
+                  kMplus);
+  };
+  const LaidOutText mixed = layoutOriented("mixed");
+  const LaidOutText sideways = layoutOriented("sideways");
+  EXPECT_EQ(mixed.glyphIndices(), sideways.glyphIndices());
+  EXPECT_THAT(mixed.placements(), Pointwise(PlacedNear(kTolerance), sideways.placements()));
 }
 
 /// Text content and attributes that `sideways-*` lays out like horizontal text.
