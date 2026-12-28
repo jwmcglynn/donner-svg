@@ -17152,6 +17152,111 @@ TEST_F(RendererGeodeTest, MaskWithAnImageOverTheTextureLimitDoesNotShowWhatItHid
   }
 }
 
+/// A filter that shows only an image of one pixel row, \p width pixels wide, stretched over \p
+/// region. The image is missing when \p width is 0.
+components::FilterGraph imageRowFilter(int width, std::uint8_t red, const Box2d& region) {
+  components::filter_primitive::Image image;
+  if (width > 0) {
+    ImageResource row = blackImageRow(width);
+    for (std::size_t i = 0; i < row.data.size(); i += 4) {
+      row.data[i] = red;
+    }
+    image.imageData = std::make_shared<const std::vector<uint8_t>>(std::move(row.data));
+    image.imageWidth = row.width;
+    image.imageHeight = row.height;
+  }
+  image.preserveAspectRatio = PreserveAspectRatio::None();
+  components::FilterGraph graph;
+  graph.filterRegion = region;
+  components::FilterNode node;
+  node.primitive = std::move(image);
+  graph.nodes.push_back(std::move(node));
+  return graph;
+}
+
+// The device cannot hold an `feImage` that is wider than its largest texture. It stays transparent
+// and counts as one refusal, so that a mask can tell that it lost content. An image as wide as the
+// largest texture is drawn.
+TEST_F(RendererGeodeTest, FilterImageOverTheTextureLimitCountsAsRefused) {
+  ASSERT_LT(sharedDevice()->maxTextureDimension2D(),
+            static_cast<uint32_t>(std::numeric_limits<int>::max()));
+  const int limit = static_cast<int>(sharedDevice()->maxTextureDimension2D());
+  const Box2d canvas = Box2d::FromXYWH(0.0, 0.0, 64.0, 64.0);
+  const Box2d rightHalf = Box2d::FromXYWH(32.0, 0.0, 32.0, 64.0);
+  struct Case {
+    std::string_view name;
+    int width;
+    std::uint64_t refusals;
+    bool drawn;
+  };
+  for (const Case& c : {
+           Case{"no image", 0, 0u, false},
+           Case{"at the limit", limit, 0u, true},
+           Case{"over the limit", limit + 1, 1u, false},
+       }) {
+    SCOPED_TRACE(c.name);
+    RendererGeode renderer = createRenderer();
+    renderer.beginFrame(RenderViewport{.size = canvas.size(), .devicePixelRatio = 1.0});
+    renderer.setPaint(solidFill(css::RGBA(255, 255, 255, 255)));
+    renderer.drawRect(canvas, StrokeParams{});
+    renderer.pushFilterLayer(imageRowFilter(c.width, /*red=*/255, rightHalf), rightHalf);
+    renderer.drawRect(rightHalf, StrokeParams{});
+    renderer.popFilterLayer();
+    renderer.endFrame();
+
+    EXPECT_THAT(renderer.cssMaskWorkBudget()->refusals, testing::Eq(c.refusals));
+    const RendererBitmap actual = renderer.takeSnapshot();
+    EXPECT_THAT(PixelAt(actual, 16, 32), RgbaEq(255, 255, 255, 255));
+    EXPECT_THAT(PixelAt(actual, 48, 32),
+                c.drawn ? RgbaEq(255, 0, 0, 255) : RgbaEq(255, 255, 255, 255));
+  }
+}
+
+// The black `feImage` hides the right half. A mask that loses it to the texture limit must not show
+// what it hides. A missing image hides nothing, so the mask is complete without it.
+TEST_F(RendererGeodeTest, MaskWithAFilterImageOverTheTextureLimitHidesItsContent) {
+  ASSERT_LT(sharedDevice()->maxTextureDimension2D(),
+            static_cast<uint32_t>(std::numeric_limits<int>::max()));
+  const int limit = static_cast<int>(sharedDevice()->maxTextureDimension2D());
+  const Box2d canvas = Box2d::FromXYWH(0.0, 0.0, 64.0, 64.0);
+  const Box2d rightHalf = Box2d::FromXYWH(32.0, 0.0, 32.0, 64.0);
+  const std::array<std::uint8_t, 4> kShown{0, 128, 0, 255};
+  const std::array<std::uint8_t, 4> kHidden{0, 0, 0, 0};
+  struct Case {
+    std::string_view name;
+    int width;
+    std::array<std::uint8_t, 4> left;
+    std::array<std::uint8_t, 4> right;
+  };
+  for (const Case& c : {
+           Case{"no image", 0, kShown, kShown},
+           Case{"within the limit", 4, kShown, kHidden},
+           Case{"over the limit", limit + 1, kHidden, kHidden},
+       }) {
+    SCOPED_TRACE(c.name);
+    RendererGeode renderer = createRenderer();
+    renderer.beginFrame(RenderViewport{.size = canvas.size(), .devicePixelRatio = 1.0});
+    renderer.pushMask(std::nullopt, MaskType::Luminance);
+    renderer.setPaint(solidFill(css::RGBA(255, 255, 255, 255)));
+    renderer.drawRect(canvas, StrokeParams{});
+    renderer.pushFilterLayer(imageRowFilter(c.width, /*red=*/0, rightHalf), rightHalf);
+    renderer.drawRect(rightHalf, StrokeParams{});
+    renderer.popFilterLayer();
+    renderer.transitionMaskToContent();
+    // The filter layer leaves the offset of its capture in the current transform. A document sets
+    // the transform of each element.
+    renderer.setTransform(Transform2d());
+    renderer.setPaint(solidFill(css::RGBA(0, 128, 0, 255)));
+    renderer.drawRect(canvas, StrokeParams{});
+    renderer.popMask();
+    renderer.endFrame();
+
+    const RendererBitmap actual = renderer.takeSnapshot();
+    EXPECT_THAT(PixelAt(actual, 16, 32), testing::ElementsAreArray(c.left));
+    EXPECT_THAT(PixelAt(actual, 48, 32), testing::ElementsAreArray(c.right));
+  }
+}
+
 /// Draws a green rect of \p size through a mask that \p drawLayers fills with composite layers.
 void drawThroughMaskLayers(RendererGeode& renderer, const Vector2i& size,
                            const std::function<void(RendererGeode&)>& drawLayers) {
