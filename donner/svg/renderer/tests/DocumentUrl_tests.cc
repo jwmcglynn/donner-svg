@@ -451,23 +451,53 @@ TEST_F(DocumentUrlTest, UseCanChangeBetweenTheDocumentAndAnother) {
 TEST_F(DocumentUrlTest, UrlOfAnOpenDocumentCanChange) {
   files_ = {{"other.svg", kOtherFile}};
   SVGDocument document = parse(
-      R"svg(<defs><rect id="b" width="10" height="5" fill="lime"/>
-           <linearGradient id="g"><stop stop-color="lime"/></linearGradient></defs>
+      R"svg(<defs><rect id="b" width="10" height="2" fill="lime"/>
+           <linearGradient id="g"><stop stop-color="lime"/></linearGradient>
+           <linearGradient id="t" href="other.svg#g"/></defs>
          <use href="other.svg#b"/>
-         <rect y="5" width="10" height="5" fill="url('other.svg#g')"/>)svg",
+         <rect y="2" width="10" height="2" fill="url('other.svg#g')"/>
+         <rect y="4" width="10" height="2" fill="url(#t)"/>
+         <rect id="r" y="6" width="10" height="2" fill="red"/>
+         <set href="other.svg#r" attributeName="fill" to="lime"/>)svg",
       "drawing.svg");
+  document.setTime(0.5);
   const RendererBitmap before = RenderDocumentWithActiveBackend(document);
-  EXPECT_THAT(PixelAt(before, 5, 2), IsBlue());
+  EXPECT_THAT(PixelAt(before, 5, 1), IsBlue());
+  EXPECT_THAT(PixelAt(before, 5, 7), RgbaEq(255, 0, 0, 255));
   EXPECT_FALSE(internal::SetDocumentUrl(document, "./drawing.svg"));
 
   EXPECT_TRUE(internal::SetDocumentUrl(document, "other.svg"));
   const RendererBitmap own = RenderDocumentWithActiveBackend(document);
-  EXPECT_THAT(PixelAt(own, 5, 2), IsLime());
-  EXPECT_THAT(PixelAt(own, 5, 7), IsLime());
+  EXPECT_THAT(PixelAt(own, 5, 1), IsLime()) << "use";
+  EXPECT_THAT(PixelAt(own, 5, 3), IsLime()) << "fill";
+  EXPECT_THAT(PixelAt(own, 5, 5), IsLime()) << "gradient template";
+  EXPECT_THAT(PixelAt(own, 5, 7), IsLime()) << "animation target";
 
   EXPECT_TRUE(internal::SetDocumentUrl(document, "drawing.svg"));
   CompareBitmapToBitmap(RenderDocumentWithActiveBackend(document), before, "document_url_restored",
                         PixelmatchIdentityParams());
+}
+
+TEST_F(DocumentUrlTest, TextPathFollowsTheUrlOfAnOpenDocument) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  constexpr std::string_view kBody =
+      R"svg(<path id="p" d="M0 9H10" fill="none"/>
+         <text font-size="40" fill="lime">
+           <textPath href="@#p" startOffset="-10">MM</textPath></text>)svg";
+  const auto countDrawn = [](const RendererBitmap& bitmap) {
+    return test::CountPixelsWhere(
+        bitmap, [](const std::array<uint8_t, 4>& pixel) { return pixel[3] != 0; });
+  };
+  const RendererBitmap expected = render(WithUrl(kBody, ""), "drawing.svg");
+  ASSERT_GT(countDrawn(expected), 0u);
+
+  SVGDocument document = parse(WithUrl(kBody, "other.svg"), "drawing.svg");
+  EXPECT_EQ(countDrawn(RenderDocumentWithActiveBackend(document)), 0u);
+  EXPECT_TRUE(internal::SetDocumentUrl(document, "other.svg"));
+  CompareBitmapToBitmap(RenderDocumentWithActiveBackend(document), expected,
+                        "document_url_text_path_changed", PixelmatchIdentityParams());
+  EXPECT_TRUE(internal::SetDocumentUrl(document, "drawing.svg"));
+  EXPECT_EQ(countDrawn(RenderDocumentWithActiveBackend(document)), 0u);
 }
 
 }  // namespace
