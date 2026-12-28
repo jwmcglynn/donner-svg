@@ -7226,6 +7226,51 @@ TEST_F(RendererGeodeTest, PathClipMaskClipsIsolatedLayerCompositeForTriangle) {
   EXPECT_THAT(outside, IsTransparent()) << "Outside clip should be transparent";
 }
 
+/// A clip path covers the edge pixels of an isolated layer once. The layer's draws are clipped, so
+/// clipping the composite of the layer again would make these pixels too light. Each reference
+/// draws the same picture without a layer. One level is the rounding of the extra blend.
+TEST_F(RendererGeodeTest, PathClipCoversTheEdgesOfAnIsolatedLayerOnce) {
+  struct LayerCase {
+    std::string_view label;
+    std::string_view layerAttributes;
+    std::string_view referenceAttributes;
+  };
+  constexpr std::array<LayerCase, 2> kCases = {{
+      {"opacity", R"svg(opacity="0.5")svg", R"svg(fill-opacity="0.5")svg"},
+      {"blend mode", R"svg(style="mix-blend-mode: multiply")svg", ""},
+  }};
+  const auto render = [](std::string_view attributes) {
+    return RenderOnFreshDevice(
+        R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"><clipPath id="c"><circle cx="32" cy="32" r="20.3"/></clipPath><g clip-path="url(#c)"><rect width="64" height="64" fill="blue" )svg" +
+        std::string(attributes) + "/></g></svg>");
+  };
+  for (const LayerCase& layerCase : kCases) {
+    SCOPED_TRACE(layerCase.label);
+    const RendererBitmap layer = render(layerCase.layerAttributes);
+    const RendererBitmap reference = render(layerCase.referenceAttributes);
+    ASSERT_FALSE(layer.empty());
+    ASSERT_THAT(reference.dimensions, testing::Eq(layer.dimensions));
+    int edgePixels = 0;
+    int worstDifference = 0;
+    std::string worst;
+    const int fullAlpha = PixelAt(reference, 32, 32)[3];
+    for (int y = 0; y < layer.dimensions.y; ++y) {
+      for (int x = 0; x < layer.dimensions.x; ++x) {
+        const int actual = PixelAt(layer, x, y)[3];
+        const int expected = PixelAt(reference, x, y)[3];
+        edgePixels += expected > 0 && expected < fullAlpha ? 1 : 0;
+        if (std::abs(actual - expected) > worstDifference) {
+          worstDifference = std::abs(actual - expected);
+          worst = "alpha at " + std::to_string(x) + "," + std::to_string(y) + " is " +
+                  std::to_string(actual) + ", without a layer " + std::to_string(expected);
+        }
+      }
+    }
+    EXPECT_THAT(edgePixels, testing::Gt(50)) << "the clip has partly covered edge pixels";
+    EXPECT_THAT(worstDifference, testing::Le(1)) << worst;
+  }
+}
+
 TEST_F(RendererGeodeTest, PathClipMaskClipsFilterLayerCompositeForTriangle) {
   RendererGeode renderer = createRenderer();
   beginFrame(renderer);
