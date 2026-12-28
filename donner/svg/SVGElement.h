@@ -25,7 +25,6 @@
 
 namespace donner {
 
-// Forward declaration, #include "donner/base/ParseResult.h"
 template <typename T>
 class ParseResult;
 
@@ -44,13 +43,10 @@ class CapturedPresentation;
 
 namespace donner::svg {
 
-// Forward declaration, #include "donner/svg/SVGDocument.h"
 class SVGDocument;
 
-// Forward declaration, #include "donner/svg/properties/PropertyRegistry.h"
 class PropertyRegistry;
 
-// Forward declaration, #include "donner/svg/DonnerController.h"
 class DonnerController;
 
 namespace components {
@@ -61,14 +57,12 @@ struct NodeExternalRefState;
 
 namespace parser {
 
-// Forward declaration, for friend internal data access.
 class SVGParserImpl;
 
 }  // namespace parser
 
 namespace details {
 
-// Forward declaration, for friend access to element factories.
 class ElementFactory;
 
 }  // namespace details
@@ -833,9 +827,6 @@ public:
       static_assert(std::is_same_v<std::remove_cvref_t<decltype(Derived::Type)>, ElementType>,
                     "Derived::Type must be an ElementType");
       return Derived::Type == type();
-
-      // If there is a Derived::IsBaseOf(ElementType) method, we're casting to a base class. Call it
-      // to ensure we can.
     } else if constexpr (requires { Derived::IsBaseOf(ElementType{}); }) {
       return Derived::IsBaseOf(type());
     } else {
@@ -852,7 +843,7 @@ public:
   template <typename Derived>
   Derived cast() {
     UTILS_RELEASE_ASSERT(isa<Derived>());
-    // Derived must inherit from SVGElement, and have no additional members.
+    // INVARIANT: Derived must not have members of its own, or the cast would read past this object.
     static_assert(std::is_base_of_v<SVGElement, Derived>);
     static_assert(sizeof(SVGElement) == sizeof(Derived));
     return *reinterpret_cast<Derived*>(this);  // NOLINT: Reinterpret cast validated by assert.
@@ -867,7 +858,7 @@ public:
   template <typename Derived>
   Derived cast() const {
     UTILS_RELEASE_ASSERT(isa<Derived>());
-    // Derived must inherit from SVGElement, and have no additional members.
+    // INVARIANT: Derived must not have members of its own, or the cast would read past this object.
     static_assert(std::is_base_of_v<SVGElement, Derived>);
     static_assert(sizeof(SVGElement) == sizeof(Derived));
     // NOLINTNEXTLINE: Reinterpret cast validated by assert.
