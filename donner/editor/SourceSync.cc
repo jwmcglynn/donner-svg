@@ -198,18 +198,8 @@ bool ContainsCompleteDoctype(std::string_view text) {
 
 bool PaneMatchesPreviousSource(const svg::source::SourceView& sourceView,
                                std::string_view previousSource) {
-  auto matches = [previousSource](std::string_view pane) {
-    if (pane == previousSource) {
-      return true;
-    }
-    // Allow trailing-newline omission by the editor text buffer.
-    return pane.size() == previousSource.size() + 1 && pane.back() == '\n' &&
-           pane.substr(0, previousSource.size()) == previousSource;
-  };
-  if (!sourceView.hasDrafts()) {
-    return matches(sourceView.sourceText());
-  }
-  return matches(sourceView.paneText());
+  return sourceView.hasDrafts() ? sourceView.paneText() == previousSource
+                                : sourceView.sourceText() == previousSource;
 }
 
 bool CanRunStructuredSourceEdit(const EditorApp& app, std::string_view previousSource,
@@ -259,17 +249,12 @@ StructuredApplyResult TryApplyStructuredSourceEdit(EditorApp& app, std::string_v
 
 std::string_view PaneBaselineForStructuredChange(const EditorApp& app,
                                                  std::string_view previousSource,
-                                                 std::string_view newSource, std::string& storage) {
+                                                 std::string& storage) {
   if (!app.hasDocument() || !app.document().hasSourceView() ||
       !app.document().sourceView().hasDrafts()) {
     return previousSource;
   }
   storage = app.document().sourceView().paneText();
-  if (!storage.empty() && storage.back() == '\n' &&
-      (newSource.empty() || newSource.back() != '\n') &&
-      (previousSource.empty() || previousSource.back() != '\n')) {
-    storage.pop_back();
-  }
   return storage;
 }
 
@@ -283,7 +268,7 @@ StructuredApplyResult TryApplyStructuredSourceChange(EditorApp& app,
   }
   std::string paneBaseline;
   const std::string_view baseline =
-      PaneBaselineForStructuredChange(app, previousSource, newSource, paneBaseline);
+      PaneBaselineForStructuredChange(app, previousSource, paneBaseline);
   std::optional<SourceTextEdit> edit = BuildSingleSourceTextEdit(baseline, newSource);
   if (!edit.has_value()) {
     return {};
