@@ -1143,9 +1143,12 @@ donner_cc_test(
         "//donner/base:base_test_utils",
         "//donner/base/xml",
         "//donner/base/xml/components",
+        "//donner/svg",
+        "//donner/svg/components",
         "//donner/svg/parser",
         "//donner/svg/renderer",
         "//donner/svg/renderer:renderer_image_io",
+        "//donner/svg/renderer:renderer_utils",
         "@com_google_gtest//:gtest_main",
     ],
 )

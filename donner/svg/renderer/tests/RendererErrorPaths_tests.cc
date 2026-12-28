@@ -12,6 +12,8 @@
 #include <cstddef>
 #include <filesystem>
 #include <optional>
+#include <string>
+#include <vector>
 
 #include "donner/base/ParseWarningSink.h"
 #include "donner/base/tests/StackUseTestUtils.h"
@@ -19,10 +21,21 @@
 #include "donner/base/xml/XMLNode.h"
 #include "donner/base/xml/components/XMLDocumentContext.h"
 #include "donner/svg/SVG.h"
+#include "donner/svg/SVGDefsElement.h"
 #include "donner/svg/SVGGElement.h"
+#include "donner/svg/SVGPatternElement.h"
 #include "donner/svg/SVGRectElement.h"
+#include "donner/svg/SVGStyleElement.h"
+#include "donner/svg/SVGTSpanElement.h"
+#include "donner/svg/SVGTextElement.h"
+#include "donner/svg/SVGUseElement.h"
+#include "donner/svg/components/IdComponent.h"
+#include "donner/svg/components/shadow/OffscreenShadowTreeComponent.h"
+#include "donner/svg/components/shadow/ShadowBranch.h"
+#include "donner/svg/components/shadow/ShadowEntityComponent.h"
 #include "donner/svg/renderer/Renderer.h"
 #include "donner/svg/renderer/RendererImageIO.h"
+#include "donner/svg/renderer/RendererUtils.h"
 #include "donner/svg/renderer/tests/RgbaTestMatchers.h"
 
 namespace donner::svg {
@@ -487,6 +500,63 @@ std::size_t StackBytesUsedToRenderNestedGroups(int levels) {
   });
 }
 
+/// The ids of the elements whose `<use>` copies fill their first letter with a pattern.
+std::vector<std::string> IdsWithFirstLetterPattern(SVGDocument& document) {
+  std::vector<std::string> ids;
+  Registry& registry = document.registry();
+  for (auto view = registry.view<const components::ShadowEntityComponent,
+                                 const components::OffscreenShadowTreeComponent>();
+       const Entity entity : view) {
+    if (!view.get<const components::OffscreenShadowTreeComponent>(entity).branches().contains(
+            components::ShadowBranchType::OffscreenFirstLetterFill)) {
+      continue;
+    }
+    const Entity source = view.get<const components::ShadowEntityComponent>(entity).lightEntity;
+    const auto* id = registry.try_get<components::IdComponent>(source);
+    ids.push_back(id != nullptr ? id->id().str() : std::string("(no id)"));
+  }
+  return ids;
+}
+
+/// The stack that preparing a `<use>` of the innermost of \p levels nested `<tspan>` elements
+/// needs, when `::first-letter` fills the text with a pattern.
+std::size_t StackBytesUsedToPrepareUseOfNestedSpan(int levels) {
+  return StackBytesUsedBy([levels](MeasuredStack& stack) {
+    SVGDocument document;
+    document.setCanvasSize(4, 4);
+    SVGStyleElement style = SVGStyleElement::Create(document);
+    style.setContents("text::first-letter { fill: url(#p); }");
+    EXPECT_TRUE(document.svgElement().appendChild(style).has_value());
+
+    SVGDefsElement defs = SVGDefsElement::Create(document);
+    SVGPatternElement pattern = SVGPatternElement::Create(document);
+    pattern.setId("p");
+    EXPECT_TRUE(defs.appendChild(pattern).has_value());
+    SVGTextElement text = SVGTextElement::Create(document);
+    SVGElement parent = text;
+    for (int i = 1; i < levels; ++i) {
+      const SVGTSpanElement child = SVGTSpanElement::Create(document);
+      EXPECT_TRUE(parent.appendChild(child).has_value());
+      parent = child;
+    }
+    SVGTSpanElement innermost = SVGTSpanElement::Create(document);
+    innermost.setId("innermost");
+    innermost.appendText("A");
+    EXPECT_TRUE(parent.appendChild(innermost).has_value());
+    EXPECT_TRUE(defs.appendChild(text).has_value());
+    EXPECT_TRUE(document.svgElement().appendChild(defs).has_value());
+
+    SVGUseElement use = SVGUseElement::Create(document);
+    use.setHref("#innermost");
+    EXPECT_TRUE(document.svgElement().appendChild(use).has_value());
+
+    ParseWarningSink warnings;
+    stack.restart();
+    RendererUtils::prepareDocumentForRendering(document, /*verbose=*/false, warnings);
+    EXPECT_THAT(IdsWithFirstLetterPattern(document), testing::ElementsAre("innermost"));
+  });
+}
+
 /// Expect that \p stackBytesForLevels gives about the same for 1,000 levels as for a few.
 void ExpectSameStackUseAtEachDepth(std::size_t (*stackBytesForLevels)(int levels)) {
   // The first drawing can also initialize what later ones reuse.
@@ -502,6 +572,27 @@ TEST(RendererErrorPathsTest, StackUseDoesNotGrowWithNestedAnchors) {
 
 TEST(RendererErrorPathsTest, StackUseDoesNotGrowWithNestedGroups) {
   ExpectSameStackUseAtEachDepth(&StackBytesUsedToRenderNestedGroups);
+}
+
+TEST(RendererErrorPathsTest, StackUseDoesNotGrowWithNestedSpansAroundUsedSpan) {
+  ExpectSameStackUseAtEachDepth(&StackBytesUsedToPrepareUseOfNestedSpan);
+}
+
+// The first letter with its leading punctuation can cover parts of several elements. Text before,
+// between and after child elements counts in document order.
+TEST(RendererErrorPathsTest, FirstLetterPatternOfUsedTextFollowsDocumentOrder) {
+  SVGDocument document = ParseDocument(
+      R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="4" height="4">)svg"
+      R"svg(<style>text::first-letter { fill: url(#p); }</style>)svg"
+      R"svg(<defs><pattern id="p" width="4" height="4" patternUnits="userSpaceOnUse"/>)svg"
+      R"svg(<text id="text"><tspan id="hidden" display="none">X</tspan>)svg"
+      R"svg(<tspan id="outer"><tspan id="open">(</tspan>A<tspan id="late">B</tspan></tspan>)svg"
+      R"svg(<tspan id="next">C</tspan></text></defs><use href="#text"/></svg>)svg");
+
+  ParseWarningSink warnings;
+  RendererUtils::prepareDocumentForRendering(document, /*verbose=*/false, warnings);
+
+  EXPECT_THAT(IdsWithFirstLetterPattern(document), testing::UnorderedElementsAre("open", "outer"));
 }
 
 }  // namespace
