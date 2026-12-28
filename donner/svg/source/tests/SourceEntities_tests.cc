@@ -294,6 +294,35 @@ INSTANTIATE_TEST_SUITE_P(
                     NoDoctypeCase{"InstructionWithQuote", "<?p 5\" wide ?>", ""}),
     CaseName<testing::TestParamInfo<NoDoctypeCase>>);
 
+struct EmptyEntityCase {
+  std::string name;
+  TextEdit edit;
+
+  friend std::ostream& operator<<(std::ostream& os, const EmptyEntityCase& param) {
+    return os << param.name;
+  }
+};
+
+/// A reference to an entity without text has bytes in the source, but no node.
+class EmptyEntityTest : public testing::TestWithParam<EmptyEntityCase> {};
+
+TEST_P(EmptyEntityTest, KeepsTheReferenceInTheSource) {
+  const std::string source =
+      "<!DOCTYPE svg [<!ENTITY n \"\">]>" + InSvg("<g id=\"g\" fill=\"red\">&n;</g>");
+  SourceView view = OpenView(source);
+  EXPECT_THAT(ApplyToPane(view, GetParam().edit), IsAccepted());
+  EXPECT_THAT(view.sourceText(), Eq(ApplyToText(source, GetParam().edit)));
+  EXPECT_THAT(DifferencesAfterSourceEdits(view, 0), IsEmpty());
+}
+
+INSTANTIATE_TEST_SUITE_P(Edits, EmptyEntityTest,
+                         testing::Values(EmptyEntityCase{"AttributeOfTheParent", {"red", "blue"}},
+                                         EmptyEntityCase{"ReferenceRemoved", {"&n;", ""}},
+                                         EmptyEntityCase{"ReferenceReplacedByAnElement",
+                                                         {"&n;", "<b/>"}},
+                                         EmptyEntityCase{"TextBehindTheReference", {"n;", "n;x"}}),
+                         CaseName<testing::TestParamInfo<EmptyEntityCase>>);
+
 /// A document with \p count references to a declared entity.
 std::string SourceWithReferences(std::size_t count) {
   std::string content = "<rect id=\"r\" class=\"a\"/><g>";
