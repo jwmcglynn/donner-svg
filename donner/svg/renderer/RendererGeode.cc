@@ -9226,9 +9226,9 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
     const geode::GeodeRecordSlab::Slot* recordSlotPtr = nullptr;
     const uint64_t clipVersion = encoder->clipStateVersion();
 
-    // INVARIANT: Write a solid draw's record only when the draw can join another. Two solo draws from
-    // one slot would both write its primary record and neither would read it, so a steady frame
-    // would rewrite those bytes forever.
+    // INVARIANT: Write a solid draw's record only when the draw can join another. Two solo draws
+    // from one slot would both write its primary record and neither would read it, so a steady
+    // frame would rewrite those bytes forever.
     const bool havePendingSceneBatch =
         pendingBatch.has_value() && pendingBatch->mode == PendingBatch::Mode::Scene;
     const bool haveConvertibleSingleton = pendingSingletonConvertible(clipVersion, residentSlot);
