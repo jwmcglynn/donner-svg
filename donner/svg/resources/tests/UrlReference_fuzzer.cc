@@ -13,7 +13,7 @@ namespace {
 /// document and for a resource at \p resourceUrl.
 void CheckMatcher(const std::string& documentUrl, std::string_view resourceUrl,
                   std::string_view reference) {
-  if (documentUrl.empty() || documentUrl.size() > kMaximumDocumentReferenceBytes ||
+  if (documentUrl.empty() || documentUrl.size() > kMaximumDocumentUrlBytes ||
       reference.size() > kMaximumDocumentReferenceBytes) {
     return;
   }

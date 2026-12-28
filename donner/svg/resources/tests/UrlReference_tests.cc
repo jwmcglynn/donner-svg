@@ -286,9 +286,30 @@ TEST(DocumentUrl, LongReferencesAreNotCompared) {
   EXPECT_FALSE(IsSameDocumentUrl(name, name + "#"));
 }
 
+TEST(DocumentUrl, ReferencesWithALongFileNameAreCompared) {
+  std::string name;
+  for (int i = 0; i < 85; ++i) {
+    name += "\xE3\x81\x82";
+  }
+  ASSERT_EQ(name.size(), 255u) << "the longest file name on Linux";
+  const std::string url = UrlFromFileName(name);
+  ASSERT_EQ(url.size(), 765u);
+  EXPECT_TRUE(IsSameDocumentUrl(url, name + "#a"));
+  EXPECT_TRUE(IsSameDocumentUrl(url, url + "#a"));
+  EXPECT_FALSE(IsSameDocumentUrl(url, name + ".svg#a"));
+}
+
+TEST(DocumentUrl, ShortReferencesAreComparedWithALongDocumentUrl) {
+  std::string folder = "https://example.test/";
+  const std::string name = "drawing.svg";
+  folder += std::string(kMaximumDocumentUrlBytes - folder.size() - name.size() - 1, 'a') + "/";
+  EXPECT_TRUE(IsSameDocumentUrl(folder + name, name));
+  EXPECT_FALSE(IsSameDocumentUrl(folder + "a" + name, "a" + name));
+}
+
 // Each reference in a document is compared with its URL, so a long URL must not cost anything.
 TEST(DocumentUrl, LongDocumentUrlsAreNotRead) {
-  const std::string padding(kMaximumDocumentReferenceBytes, 'a');
+  const std::string padding(kMaximumDocumentUrlBytes, 'a');
   for (const std::string& documentUrl :
        {"data:image/svg+xml," + padding, "https://example.test/drawing.svg?" + padding}) {
     SCOPED_TRACE(documentUrl.substr(0, 20));

@@ -243,7 +243,7 @@ private:
     }
     // INVARIANT: The document chooses the sheet URL, and each value that is resolved against it can
     // add that much text, so a longer URL is no base for the declarations.
-    if (sheetUrl.has_value() && sheetUrl->size() > kMaximumDocumentReferenceBytes) {
+    if (sheetUrl.has_value() && sheetUrl->size() > kMaximumDocumentUrlBytes) {
       sheetUrl.reset();
     }
     const DocumentUrlMatcher inSheet(documentUrl_, sheetUrl);

@@ -69,8 +69,15 @@ std::uint64_t BaseUrlBytesReadForTesting();
  */
 std::string ResolveDocumentUrl(std::string_view base, std::string_view reference);
 
-/// Longest reference and longest document URL that \ref IsSameDocumentUrl compares.
-inline constexpr std::size_t kMaximumDocumentReferenceBytes = 4096;
+/// Longest document URL that \ref IsSameDocumentUrl compares.
+inline constexpr std::size_t kMaximumDocumentUrlBytes = 4096;
+
+/// Longest reference that \ref IsSameDocumentUrl compares, with its fragment. A document can have
+/// tens of thousands of references, and the whole text of each one is read. A file name of 255
+/// bytes, the limit on Linux, is 765 bytes when percent-encoded and fits. On Windows, a
+/// percent-encoded name of more than about 110 Chinese or Japanese characters does not fit; the
+/// name without encoding does.
+inline constexpr std::size_t kMaximumDocumentReferenceBytes = 1024;
 
 /**
  * Finds the references in one resource that name the document, whatever their fragment is. The
@@ -79,7 +86,7 @@ inline constexpr std::size_t kMaximumDocumentReferenceBytes = 4096;
  * document URL that it can change.
  *
  * The document URL is the result of \ref ResolveDocumentUrl. If it is empty, or longer than
- * \ref kMaximumDocumentReferenceBytes, no reference matches.
+ * \ref kMaximumDocumentUrlBytes, no reference matches.
  */
 class DocumentUrlMatcher {
 public:
@@ -145,8 +152,10 @@ private:
  * documents, even if a server gives the same file for both.
  *
  * @param documentUrl Result of \ref ResolveDocumentUrl. If it is empty, the result is false.
- * @param reference Reference in that document. If it or \p documentUrl is longer than
- *   \ref kMaximumDocumentReferenceBytes, the result is false, which bounds the work.
+ *   It is also false for a URL longer than \ref kMaximumDocumentUrlBytes, which bounds the work.
+ * @param reference Reference in that document. If it is longer than
+ *   \ref kMaximumDocumentReferenceBytes, with its fragment, the result is false, for the same
+ *   reason.
  */
 bool IsSameDocumentUrl(std::string_view documentUrl, std::string_view reference);
 

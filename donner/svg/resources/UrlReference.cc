@@ -377,7 +377,7 @@ std::string ResolveDocumentUrl(std::string_view base, std::string_view reference
 }
 
 DocumentUrlMatcher::DocumentUrlMatcher(std::string_view documentUrl)
-    : comparable_(!documentUrl.empty() && documentUrl.size() <= kMaximumDocumentReferenceBytes) {
+    : comparable_(!documentUrl.empty() && documentUrl.size() <= kMaximumDocumentUrlBytes) {
   if (!comparable_) {
     return;
   }
