@@ -635,13 +635,15 @@ build one unbounded command buffer.
 The bounds exist because a bounded queue wait sees progress only when a command buffer finishes, so
 one that runs past the wait's stall bound is taken for a hang. The pixel bound adds up the target
 area of every pass and equals 16 passes at 2048x1024: the pass bound decides up to that size, and
-larger targets close a buffer sooner. Both are checked only when an encoder finishes, so a buffer can
-pass them by what its last encoder recorded.
+larger targets close a buffer sooner. Both are checked only when an encoder finishes. Path clips
+record their mask passes within one encoder, so a frame with many clips can still put all of them in
+one buffer.
 
 A masked group records three passes, so a frame of 24 sibling masks stays in one submission on
 canvases up to 2048x1024 (`SiblingSurfaces_FrameTakesOneSubmissionAndNoQueueWait`). At 4096x4096 a
 buffer closes after two or three passes, and the same frame takes two submissions with one queue
-wait between them on Vulkan (`SiblingSurfaces_HugeCanvasStillSplitsTheFrame`).
+wait between them on Vulkan (`SiblingSurfaces_HugeCanvasStillSplitsTheFrame`, which checks this on a
+small canvas with a lowered pixel bound).
 
 `RendererGeode::endFrame` submits all of the frame's command buffers together, in recording order,
 with two exceptions. A frame that already holds `kMaxFrameCommandBuffersPerSubmission` (16)
