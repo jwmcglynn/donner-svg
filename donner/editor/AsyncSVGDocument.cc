@@ -53,8 +53,8 @@ bool ExceedsReplacementBatchNodeLimit(svg::SVGDocument& document, const EditorCo
   return false;
 }
 
-// Removing each original must not be refused once its replacement is staged, so check every
-// condition removal depends on before staging anything.
+/// Whether each original of \p command can be removed after its replacement is staged. Checks every
+/// condition that removal depends on, so that no removal is refused halfway.
 bool OriginalsAreRemovable(const EditorCommand& command) {
   std::vector<Entity> originals;
   originals.reserve(command.replacements.size());
@@ -71,7 +71,8 @@ bool OriginalsAreRemovable(const EditorCommand& command) {
     }
     originals.push_back(entity);
   }
-  // A nested original's source range moves with its ancestor's removal.
+  // INVARIANT: Refuse an original inside another original. Removing the ancestor moves the source
+  // range of the nested one.
   for (const EditorCommand::ElementReplacement& replacement : command.replacements) {
     for (std::optional<svg::SVGElement> ancestor = replacement.parent; ancestor.has_value();
          ancestor = ancestor->parentElement()) {
@@ -138,8 +139,9 @@ void RemoveReplacementOriginals(svg::SVGDocument& document, const EditorCommand&
   }
 }
 
-// Reverting the exact insertion deltas also removes the indentation each insertion added, so a
-// refusal leaves byte-identical source and needs no document replacement.
+/// Undo the staged insertions. Reverting the exact insertion deltas also removes the indentation
+/// that each insertion added, so the source is the same byte for byte and the document needs no
+/// replacement.
 void RollbackStagedReplacements(svg::SVGDocument& document, const StagedReplacements& staged,
                                 ReplacementBatchEdits& edits) {
   if (staged.elements.empty() || !staged.revertible) {
@@ -157,7 +159,8 @@ ReplacementBatchEdits ApplyReplacementBatchEdits(svg::SVGDocument& document,
   StagedReplacements staged;
   staged.elements.reserve(command.replacements.size());
   staged.insertions.reserve(command.replacements.size());
-  // Nested DOM setters reuse this scope; no reader can observe a partial batch.
+  // INVARIANT: Hold write access for the whole batch, or a reader can see a partial one. Nested DOM
+  // setters reuse this access.
   [[maybe_unused]] svg::DocumentWriteAccess access = document.writeAccess();
   if (document.source() != sourceBefore) {
     edits.failed = true;
@@ -416,14 +419,16 @@ bool AsyncSVGDocument::applyQueuedCommand(
   if (DeferredCommandIsLocked(command)) {
     return false;
   }
-  // A replacement batch or paste can be refused without changing the document.
+  // INVARIANT: Do not record a replacement batch or a paste here. Either can be refused without a
+  // change to the document.
   if (command.kind != EditorCommand::Kind::ReplaceElements &&
       command.kind != EditorCommand::Kind::PasteShapes) {
     recordAppliedCommand(command);
   }
   applyOne(command);
   if (lastFlushResult_.rolledBackReplacementBatch) {
-    // The rollback replaced the document. Later handles belong to the old entity space.
+    // INVARIANT: Stop here. The rollback replaced the document, so the handles in later commands
+    // belong to the old one.
     return true;
   }
   if (command.kind == EditorCommand::Kind::ReplaceDocument) {
@@ -701,7 +706,8 @@ void AsyncSVGDocument::applyInsertText(const EditorCommand& command) {
   if (!command.parentElement.has_value() || !command.element.has_value()) {
     return;
   }
-  // Insert before setting text: projection initially serializes an empty element.
+  // INVARIANT: Insert the element before setting its text. The insertion writes an empty element,
+  // so text that is set first does not reach the source.
   svg::SVGElement textElement = *command.element;
   xml::ApplySourceEditResult result =
       document_->insertElement(*command.parentElement, textElement, command.referenceElement);
@@ -762,8 +768,8 @@ void AsyncSVGDocument::applyElementMutation(const EditorCommand& command) {
   }
   svg::SVGElement element = *command.element;
   if (command.kind == EditorCommand::Kind::SetTransform) {
-    // Per-frame drag previews update the transient layout transform without mutating document
-    // source text; mouse-up writes back the final attribute using the pre-drag source offsets.
+    // INVARIANT: Change only the transient layout transform. A drag sends one of these for each
+    // frame, and the source gets the final attribute once, after the drag.
     svg::internal::SetTransientElementTransform(element, command.transform);
     return;
   }

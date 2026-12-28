@@ -288,10 +288,8 @@ public:
 
 private:
   std::uint64_t fontResourceRevision_ = 0;
-  // Apply a single (already-coalesced) command. SetTransform finds the
-  // target element via the document's Registry and calls
-  // LayoutSystem::setRawEntityFromParentTransform; ReplaceDocument
-  // re-parses the bytes into a fresh SVGDocument and replaces `document_`.
+  /// Apply one coalesced command. SetTransform changes only the transient layout transform;
+  /// ReplaceDocument parses the bytes into a new document that replaces \ref document_.
   void applyOne(const EditorCommand& command);
 
   /// Apply a text-outline selection as one all-or-nothing source/DOM edit.
