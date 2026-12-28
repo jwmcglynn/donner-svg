@@ -13,6 +13,7 @@
 
 #include "donner/base/DomError.h"
 #include "donner/base/Expected.h"
+#include "donner/base/RcString.h"
 #include "donner/base/tests/DomErrorTestUtils.h"
 #include "donner/base/xml/XMLDocument.h"
 #include "donner/base/xml/XMLNode.h"
@@ -464,6 +465,53 @@ INSTANTIATE_TEST_SUITE_P(
     [](const testing::TestParamInfo<MoveParam>& info) {
       return std::get<0>(info.param).name + "_" + std::get<1>(info.param).name;
     });
+
+struct LastTextCase {
+  std::string name;
+  void (*change)(SourceView& view);  ///< Takes the text out of `#e`.
+
+  friend std::ostream& operator<<(std::ostream& os, const LastTextCase& param) {
+    return os << param.name;
+  }
+};
+
+/// The node of an element has a copy of its text.
+class LastTextTest : public testing::TestWithParam<LastTextCase> {
+protected:
+  static xml::XMLNode node(SourceView& view, std::string_view selector) {
+    return xml::XMLNode::TryCast(Find(view.document(), selector).entityHandle()).value();
+  }
+};
+
+TEST_P(LastTextTest, LeavesNoValue) {
+  SourceView view = OpenView(InSvg("<text id=\"e\">words</text><text id=\"to\"/>"));
+  EXPECT_THAT(node(view, "#e").value(), Optional(Eq("words")));
+  GetParam().change(view);
+  EXPECT_THAT(node(view, "#e").value().value_or(RcString()), Eq(""));
+  EXPECT_THAT(DifferencesFromFreshParse(view, 0), IsEmpty());
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    Changes, LastTextTest,
+    testing::Values(
+        LastTextCase{"Removed",
+                     [](SourceView& view) {
+                       xml::XMLNode::TryCast(Find(view.document(), "#e").entityHandle())
+                           ->firstChild()
+                           ->remove();
+                     }},
+        LastTextCase{
+            "Moved",
+            [](SourceView& view) {
+              xml::XMLNode text =
+                  *xml::XMLNode::TryCast(Find(view.document(), "#e").entityHandle())->firstChild();
+              xml::XMLNode::TryCast(Find(view.document(), "#to").entityHandle())->appendChild(text);
+            }},
+        LastTextCase{"Cleared", [](SourceView& view) { SetText(Find(view.document(), "#e"), ""); }},
+        LastTextCase{
+            "DeletedInSource",
+            [](SourceView& view) { EXPECT_THAT(ApplyToPane(view, {"words", ""}), IsAccepted()); }}),
+    [](const testing::TestParamInfo<LastTextCase>& info) { return info.param.name; });
 
 }  // namespace
 }  // namespace donner::svg::source

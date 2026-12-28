@@ -387,6 +387,64 @@ TEST(RefusedInsertions, RemovedElementGoesWhereTheDepthAllowsIt) {
   EXPECT_THAT(DifferencesFromFreshParse(view, 0), IsEmpty());
 }
 
+struct CountCase {
+  std::string name;
+  std::string content;  ///< Has an empty `#to`, which gets a new element, or the element `#e`.
+  TreeLimits limits;    ///< The lowest limits that allow the insertion.
+
+  friend std::ostream& operator<<(std::ostream& os, const CountCase& param) {
+    return os << param.name;
+  }
+};
+
+/// Elements with text or line breaks count as much as other elements.
+class CountedNodesTest : public testing::TestWithParam<CountCase> {
+protected:
+  static Result insert(SourceView& view, const TreeLimits& limits) {
+    SetLimits(view.document(), limits);
+    const std::optional<SVGElement> existing = view.document().querySelector("#e");
+    return Find(view.document(), "#to")
+        .appendChild(existing ? *existing
+                              : SVGElement::CreateElement(view.document(), "line").value());
+  }
+};
+
+TEST_P(CountedNodesTest, FitIntoTheLimit) {
+  SourceView view = OpenView(InSvg(GetParam().content));
+  EXPECT_THAT(insert(view, GetParam().limits), Succeeds());
+  EXPECT_THAT(DifferencesFromFreshParse(view, 0), IsEmpty());
+}
+
+TEST_P(CountedNodesTest, AreRefusedAboveTheLimit) {
+  TreeLimits limits = GetParam().limits;
+  // The other limit is not reached.
+  if (limits.nodes < 1000) {
+    --limits.nodes;
+  } else {
+    --limits.depth;
+  }
+  SourceView view = OpenView(InSvg(GetParam().content));
+  const ViewState before = StateOf(view);
+  EXPECT_THAT(insert(view, limits), IsDomError(DomErrorType::OperationError));
+  EXPECT_THAT(view.sourceText(), Eq(before.sourceText));
+  EXPECT_THAT(DescribeRanges(view), Eq(before.ranges));
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    Contents, CountedNodesTest,
+    testing::Values(
+        CountCase{"NodesOnOneLine", "<g><rect/><g id=\"to\"/></g>", {.nodes = 5}},
+        CountCase{"NodesOnTheirOwnLines", "\n<g>\n<rect/>\n<g id=\"to\"/>\n</g>\n", {.nodes = 5}},
+        CountCase{"NodesWithText", "<text>a</text><g id=\"to\"/>", {.nodes = 5}},
+        CountCase{"NodesWithAnEmptyComment", "<!----><g id=\"to\"/>", {.nodes = 4}},
+        CountCase{"DepthOfNewElement", "\n<g>\n<g id=\"to\"/>\n</g>\n", {.depth = 4}},
+        CountCase{
+            "DepthOfElementWithText", "<g><g id=\"to\"/></g><text id=\"e\">a</text>", {.depth = 4}},
+        CountCase{"DepthOfElementsWithTextInAMovedElement",
+                  "<g id=\"to\"/><text id=\"e\">a<tspan>b<tspan>c</tspan></tspan></text>",
+                  {.depth = 5}}),
+    [](const testing::TestParamInfo<CountCase>& info) { return info.param.name; });
+
 /// A child of a removed element stays in it when its move is refused.
 TEST(RefusedInsertions, ChildOfARemovedElementStaysInIt) {
   SourceView view =
