@@ -644,22 +644,29 @@ std::optional<std::string> DestinationChildIndent(const Registry& registry, Enti
   return NewlineIndentValue(registry, first);
 }
 
+/// Create a text node for the line break and indentation \p text, which is written as it is.
+EntityHandle CreateIndentNode(SourceViewImpl& impl, std::string_view text) {
+  xml::XMLDocument xmlDoc =
+      xml::internal::EnsureXMLDocumentFromRegistry(impl.document.handle()->sharedRegistry());
+  const EntityHandle node = xml::XMLNode::CreateDataNode(xmlDoc, text).entityHandle();
+  // INVARIANT: Store the bytes. The writer turns a carriage return without a line feed into a
+  // character reference, to protect it in content.
+  node.emplace<RemovedNodeSourceCache>(RemovedNodeSourceCache{.rawBytes = RcString(text)});
+  return node;
+}
+
 void SpliceInsertIntoIndentedParent(SourceViewImpl& impl, const TreeChange& change,
                                     const std::string& indentText,
                                     std::vector<TreeChange>& expanded) {
   Registry& registry = impl.registry();
-  xml::XMLDocument xmlDoc =
-      xml::internal::EnsureXMLDocumentFromRegistry(impl.document.handle()->sharedRegistry());
-  xml::XMLNode indentNode = xml::XMLNode::CreateDataNode(xmlDoc, std::string_view(indentText));
+  const EntityHandle indentNode = CreateIndentNode(impl, indentText);
   if (change.reference.valid()) {
     if (NewlineIndentValue(registry, change.reference.entity()).has_value()) {
-      expanded.push_back(
-          TreeChange::InsertNode(change.node, indentNode.entityHandle(), change.reference));
+      expanded.push_back(TreeChange::InsertNode(change.node, indentNode, change.reference));
       expanded.push_back(change);
     } else {
       expanded.push_back(change);
-      expanded.push_back(
-          TreeChange::InsertNode(change.node, indentNode.entityHandle(), change.reference));
+      expanded.push_back(TreeChange::InsertNode(change.node, indentNode, change.reference));
     }
     return;
   }
@@ -667,7 +674,7 @@ void SpliceInsertIntoIndentedParent(SourceViewImpl& impl, const TreeChange& chan
   const EntityHandle ref = NewlineIndentValue(registry, last).has_value()
                                ? EntityHandle(registry, last)
                                : EntityHandle();
-  expanded.push_back(TreeChange::InsertNode(change.node, indentNode.entityHandle(), ref));
+  expanded.push_back(TreeChange::InsertNode(change.node, indentNode, ref));
   TreeChange moved = change;
   moved.reference = ref;
   expanded.push_back(std::move(moved));
@@ -727,22 +734,20 @@ void SpliceInsertIntoEmptyMultilineParent(SourceViewImpl& impl, const TreeChange
                                           std::vector<TreeChange>& expanded) {
   Registry& registry = impl.registry();
   const std::string childIndent = parentIndent + IndentUnitNear(impl, change.node.entity());
-  xml::XMLDocument xmlDoc =
-      xml::internal::EnsureXMLDocumentFromRegistry(impl.document.handle()->sharedRegistry());
-  xml::XMLNode leadNode = xml::XMLNode::CreateDataNode(xmlDoc, std::string_view(childIndent));
+  const EntityHandle leadNode = CreateIndentNode(impl, childIndent);
   const Entity last = registry.get<TreeComponent>(change.node.entity()).lastChild();
   if (NewlineIndentValue(registry, last).has_value()) {
     const EntityHandle ref(registry, last);
-    expanded.push_back(TreeChange::InsertNode(change.node, leadNode.entityHandle(), ref));
+    expanded.push_back(TreeChange::InsertNode(change.node, leadNode, ref));
     TreeChange moved = change;
     moved.reference = ref;
     expanded.push_back(std::move(moved));
     return;
   }
-  xml::XMLNode trailNode = xml::XMLNode::CreateDataNode(xmlDoc, std::string_view(parentIndent));
-  expanded.push_back(TreeChange::InsertNode(change.node, leadNode.entityHandle()));
+  const EntityHandle trailNode = CreateIndentNode(impl, parentIndent);
+  expanded.push_back(TreeChange::InsertNode(change.node, leadNode));
   expanded.push_back(change);
-  expanded.push_back(TreeChange::InsertNode(change.node, trailNode.entityHandle()));
+  expanded.push_back(TreeChange::InsertNode(change.node, trailNode));
 }
 
 void SpliceInsertIndent(SourceViewImpl& impl, const TreeChange& change,
