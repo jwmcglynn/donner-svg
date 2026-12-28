@@ -4595,6 +4595,42 @@ TEST(TextEngineScriptedTest, OverflowWrapRtlTrimsNormalEndSpaceIncludingWordSpac
   }
 }
 
+/// Groups the source clusters of \p glyphs by line, in ascending order within each line. The
+/// scripted face raises ideographs by a constant that is smaller than half of the line height.
+std::vector<std::vector<uint32_t>> ClustersPerLine(const std::vector<TextGlyph>& glyphs) {
+  constexpr double kLineHeight = 20.0;
+  std::vector<std::vector<uint32_t>> lines;
+  for (const auto& glyph : glyphs) {
+    const auto line = static_cast<size_t>(std::lround(glyph.yPosition / kLineHeight));
+    lines.resize(std::max(lines.size(), line + 1));
+    lines[line].push_back(glyph.cluster);
+  }
+  for (auto& line : lines) {
+    std::sort(line.begin(), line.end());
+  }
+  return lines;
+}
+
+TEST(TextEngineScriptedTest, OverflowWrapPrefersOrdinaryOpportunitiesBetweenIdeographs) {
+  for (bool backward : {false, true}) {
+    SCOPED_TRACE(backward);
+    Registry registry;
+    FontManager fonts(registry);
+    TextEngine engine = MakeScriptedEngine(registry, fonts, backward);
+    components::ComputedTextComponent text;
+    auto span = MakeSpan("漢字AAAAA");
+    span.overflowWrap = OverflowWrap::Anywhere;
+    span.fontKerning = FontKerning::None;
+    text.spans.push_back(std::move(span));
+    auto params = MakeTextParams(20);
+    params.inlineSizePx = 31;
+    const auto runs = engine.layout(text, params);
+    ASSERT_THAT(runs, SizeIs(1));
+    EXPECT_THAT(ClustersPerLine(runs[0].glyphs),
+                ElementsAre(ElementsAre(0u, 3u), ElementsAre(6u, 7u, 8u), ElementsAre(9u, 10u)));
+  }
+}
+
 TEST(TextEngineScriptedTest, OverflowWrapStyleMutationRetainsOriginalDomText) {
   ParseWarningSink warnings;
   auto parsed = parser::SVGParser::ParseSVG(
@@ -4607,17 +4643,17 @@ TEST(TextEngineScriptedTest, OverflowWrapStyleMutationRetainsOriginalDomText) {
   Registry& registry = document.registry();
   FontManager fonts(registry);
   TextEngine engine = MakeScriptedEngine(registry, fonts);
-  for (const char* value : {"normal", "anywhere", "normal"}) {
+  for (const char* value : {"overflow-wrap:normal;white-space:nowrap", "overflow-wrap:anywhere",
+                            "overflow-wrap:normal;white-space:nowrap"}) {
     SCOPED_TRACE(value);
-    element->setStyle(std::string("inline-size:22px;text-transform:full-width;overflow-wrap:") +
-                      value);
+    element->setStyle(std::string("inline-size:22px;text-transform:full-width;") + value);
     engine.prepareForElement(handle, warnings);
     const auto& geometry = engine.ensureComputedTextGeometryComponent(handle);
     ASSERT_THAT(geometry.runs, SizeIs(1));
     ASSERT_THAT(geometry.runs[0].glyphs, SizeIs(4));
     const auto& glyphs = geometry.runs[0].glyphs;
     EXPECT_THAT(glyphs.back().yPosition > glyphs.front().yPosition,
-                Eq(std::string_view(value) == "anywhere"));
+                Eq(std::string_view(value) == "overflow-wrap:anywhere"));
     EXPECT_THAT(engine.getNumberOfChars(handle), Eq(5));
     EXPECT_THAT(engine.getStartPositionOfChar(handle, 1),
                 Eq(engine.getStartPositionOfChar(handle, 2)));

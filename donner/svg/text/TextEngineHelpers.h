@@ -141,9 +141,10 @@ void applyTextAnchor(std::vector<TextRun>& runs, std::vector<ChunkBoundary>& chu
 /// Each line/chunk uses its first addressable character's anchor; lines advance along the block
 /// axis.
 ///
-/// Soft wrapping uses spaces and tabs according to each span's white-space policy. Preserved
-/// segment breaks force new lines even without inline-size. Overflow-wrap enables bounded
-/// emergency typographic-unit breaks; there is no hyphenation or CJK per-character policy.
+/// Soft wrapping uses the default Unicode line breaking opportunities that each span's white-space
+/// policy allows. Glyphs shaped against logical order wrap only after spaces. Preserved segment
+/// breaks force new lines even without inline-size. Overflow-wrap enables bounded emergency
+/// typographic-unit breaks; there is no hyphenation or dictionary-based segmentation.
 /// Collapsible trailing spaces are removed; pre-wrap spaces may hang, while break-spaces gives each
 /// preserved space a break opportunity. Text-on-path runs are excluded: their controls are shaped
 /// as blanks without creating line boxes.

@@ -513,7 +513,7 @@ text_layout	feat:svg2/text-wrap-inline-size-zero-disables	conformant	-	-	yes
 text_layout	feat:svg2/text-wrap-initial-position	conformant	-	-	yes
 text_layout	feat:svg2/text-wrap-anchor-per-line	conformant	-	-	yes
 text_layout	feat:svg2/text-wrap-vertical	conformant	-	-	yes
-text_layout	feat:svg2/text-wrap-css-line-breaking	partial	medium	L	yes
+text_layout	feat:svg2/text-wrap-css-line-breaking	partial	medium	M	yes
 text_layout	feat:svg2/text-wrap-first-line-shift	spec-ambiguity	-	-	no
 text_layout	feat:svg2/text-wrap-broken-lines	spec-ambiguity	-	-	no
 text_layout	feat:svg2/textpath-path-over-href-precedence	conformant	-	-	yes
@@ -2186,7 +2186,7 @@ text_font_properties	feat:css-text-3/forced-line-breaks	conformant	medium	-	yes
 text_font_properties	prop:tab-size	missing	low	S	no
 text_font_properties	val:tab-size/<number [0,inf]>	missing	low	S	no
 text_font_properties	val:tab-size/<length [0,inf]>	missing	low	S	no
-text_font_properties	feat:css-text-3/line-breaking-uax14	missing	medium	L	yes
+text_font_properties	feat:css-text-3/line-breaking-uax14	partial	medium	M	yes
 text_font_properties	prop:word-break	missing	medium	M	no
 text_font_properties	val:word-break/normal	missing	low	S	no
 text_font_properties	val:word-break/break-all	missing	low	S	no

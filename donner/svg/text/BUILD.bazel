@@ -328,6 +328,19 @@ donner_cc_library(
 )
 
 donner_cc_library(
+    name = "soft_wrap_opportunities",
+    srcs = ["SoftWrapOpportunities.cc"],
+    hdrs = ["SoftWrapOpportunities.h"],
+    implementation_deps = [
+        ":grapheme_break",
+        ":line_break",
+        ":text_transform",
+        "//donner/base",
+    ],
+    deps = ["//donner/svg/components/text:components"],
+)
+
+donner_cc_library(
     name = "text_transform",
     srcs = ["TextTransform.cc"],
     hdrs = [
@@ -386,6 +399,7 @@ donner_cc_library(
         ":bidi_types",
         ":grapheme_break",
         ":open_type_variations",
+        ":soft_wrap_opportunities",
         ":text_backend",
         ":text_backend_simple",
         ":text_engine_headers",
@@ -647,6 +661,7 @@ donner_cc_test(
         ":text_engine",
         ":text_layout_params",
         ":text_types",
+        "//donner/base",
         "//donner/svg/components/text:components",
         "//donner/svg/core",
         "@com_google_gtest//:gtest_main",

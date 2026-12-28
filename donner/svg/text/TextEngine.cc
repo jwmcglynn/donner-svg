@@ -56,6 +56,7 @@
 #include "donner/svg/text/BidiParagraph.h"
 #include "donner/svg/text/GraphemeBreak.h"
 #include "donner/svg/text/OpenTypeVariations.h"
+#include "donner/svg/text/SoftWrapOpportunities.h"
 #include "donner/svg/text/VerticalOrientation.h"
 #ifdef DONNER_TEXT_ENABLED
 #include "donner/svg/text/ColrGlyph.h"
@@ -3515,6 +3516,10 @@ struct WrappingGlyph {
   double inlineDisplacement = 0;
 
   double x = 0;
+  /// Whether the text allows a line to start with this glyph. Never set for a backward glyph.
+  bool softBreakBefore = false;
+  /// Whether the glyph belongs to a sequence shaped against logical order.
+  bool backward = false;
 
   bool isSpace() const { return codepoint == ' ' || codepoint == '\t' || codepoint == 0x3000; }
   bool isBreak() const { return codepoint == '\n' && PreservesSegmentBreaks(mode); }
@@ -3582,8 +3587,22 @@ EmergencyGlyphFlags WrappingEmergencyFlags(const components::ComputedTextCompone
           enabled && glyph.emergencyLineStart, enabled && glyph.hangingBefore};
 }
 
+/// Whether glyph \p index belongs to a sequence shaped in backward order.
+bool IsBackwardGlyph(const std::vector<TextGlyph>& glyphs, size_t index) {
+  const uint32_t cluster = GetPositioningCluster(glyphs[index]);
+  return (index > 0 && GetPositioningCluster(glyphs[index - 1]) > cluster) ||
+         (index + 1 < glyphs.size() && GetPositioningCluster(glyphs[index + 1]) < cluster);
+}
+
+/// Whether glyph \p index is the first of its positioning group.
+bool StartsPositioningGroup(const std::vector<TextGlyph>& glyphs, size_t index) {
+  return index == 0 ||
+         GetPositioningCluster(glyphs[index - 1]) != GetPositioningCluster(glyphs[index]);
+}
+
 std::vector<WrappingGlyph> CollectWrappingGlyphs(const std::vector<TextRun>& runs,
                                                  const components::ComputedTextComponent& text,
+                                                 const SoftWrapOpportunities& softWraps,
                                                  bool vertical, const TextBackend* backend,
                                                  std::span<const ChunkBoundary> chunks,
                                                  TextBackend::VariationWork& variationWork) {
@@ -3617,6 +3636,10 @@ std::vector<WrappingGlyph> CollectWrappingGlyphs(const std::vector<TextRun>& run
                                             : span.whiteSpace,
            halfCh, span.textAnchor, resetsInline, resetsBlock, flags.boundary, flags.lineStart,
            flags.hanging, chunk, 0, block});
+      flat.back().backward = IsBackwardGlyph(runs[ri].glyphs, gi);
+      flat.back().softBreakBefore = !flat.back().backward &&
+                                    StartsPositioningGroup(runs[ri].glyphs, gi) &&
+                                    softWraps.allowsBreakBefore(ri, GetPositioningCluster(glyph));
     }
   }
   return flat;
@@ -3713,11 +3736,18 @@ void TrimSoftBreakSpaces(std::vector<WrappingGlyph>& flat, size_t start, size_t 
   }
 }
 
+/// Whether a soft wrap may separate item \p index from the next one. Glyphs shaped in backward
+/// order wrap only after a sequence of spaces.
 bool IsSoftBreakAfter(const std::vector<WrappingGlyph>& flat, size_t index) {
   const auto& item = flat[index];
-  const bool endOfSpaces = index + 1 == flat.size() || !flat[index + 1].isSpace();
-  return item.isSpace() && !item.hangingBefore && AllowsSoftWrap(item.breakMode) &&
-         (item.mode == WhiteSpace::BreakSpaces || endOfSpaces);
+  if (item.hangingBefore || !AllowsSoftWrap(item.breakMode) || index + 1 == flat.size()) {
+    return false;
+  }
+  if (item.isSpace() && item.mode == WhiteSpace::BreakSpaces) {
+    return true;
+  }
+  const auto& following = flat[index + 1];
+  return following.backward ? item.isSpace() && !following.isSpace() : following.softBreakBefore;
 }
 
 bool AllowsEmergencyBoundary(const std::vector<WrappingGlyph>& flat, size_t index, size_t start) {
@@ -4058,8 +4088,10 @@ bool applyInlineSizeWrap(std::vector<TextRun>& runs, const components::ComputedT
                          std::span<const InlineDisplacement> displacements,
                          AnchorExclusions* exclusions,
                          std::vector<std::vector<size_t>>* glyphLines) {
-  auto flat = CollectWrappingGlyphs(runs, text, isVertical(params.writingMode), backend, chunks,
-                                    variationWork);
+  const SoftWrapOpportunities softWraps =
+      measurePx > 0.0 ? SoftWrapOpportunities(text) : SoftWrapOpportunities();
+  auto flat = CollectWrappingGlyphs(runs, text, softWraps, isVertical(params.writingMode), backend,
+                                    chunks, variationWork);
   if (flat.empty()) {
     return false;
   }
@@ -6442,6 +6474,8 @@ struct EmergencyWrapOptions {
   bool vertical = false;
   TextOrientation orientation = TextOrientation::Mixed;
   std::vector<uint32_t> boundaries;
+  /// Ascending offsets where an ordinary soft wrap may start a line.
+  std::vector<uint32_t> softBreaks;
   std::vector<uint32_t> blocked;
   std::vector<uint32_t> visualLineStarts;
   std::vector<uint32_t> trimmed;
@@ -6456,6 +6490,11 @@ struct EmergencyWrapOptions {
   /// First-line indentation of \ref incomingLine when it is the text's first line, else zero.
   double incomingLineIndent = 0.0;
   bool rejected = false;
+
+  /// Whether an ordinary soft wrap may start a line at \p byte.
+  bool allowsSoftBreakBefore(uint32_t byte) const {
+    return std::binary_search(softBreaks.begin(), softBreaks.end(), byte);
+  }
 };
 
 /// The glyphs of \p flat's final assigned line, rebased to a standalone planning block.
@@ -6479,7 +6518,8 @@ double IncomingWordExtent(const std::vector<WrappingGlyph>& line) {
     return 0.0;
   }
   size_t start = line.size() - 1;
-  while (start > 0 && !line[start - 1].isSpace() && !line[start - 1].isBreak()) {
+  while (start > 0 && !line[start].softBreakBefore && !line[start - 1].isSpace() &&
+         !line[start - 1].isBreak()) {
     --start;
   }
   return line.back().x + line.back().advance - line[start].x;
@@ -6639,21 +6679,28 @@ std::optional<uint32_t> EmergencyWordCut(std::span<const EmergencyCluster> word,
   return first == last ? std::nullopt : std::optional<uint32_t>(*(first + (last - first) / 2));
 }
 
+/// Whether the text at \p start continues the word that the incoming line ends with.
+bool ContinuesIncomingWord(uint32_t start, const EmergencyWrapOptions& options) {
+  return start == options.incomingByte && !options.incomingLine.empty() &&
+         !options.allowsSoftBreakBefore(start);
+}
+
 /// Extent a word starting at \p start inherits from the incoming line when it continues the word
 /// that line ends with, so a span boundary inside a word does not hide that word's overflow.
 double ContinuedWordLeading(uint32_t start, const EmergencyWrapOptions& options) {
-  return start == options.incomingByte ? IncomingWordExtent(options.incomingLine) : 0.0;
+  return ContinuesIncomingWord(start, options) ? IncomingWordExtent(options.incomingLine) : 0.0;
 }
 
 /// First-line indentation that bounds a word continuing the incoming line, when that word is the
 /// first on the line and so cannot move to an unindented line as a whole.
 double ContinuedWordIndent(uint32_t start, const EmergencyWrapOptions& options) {
-  if (start != options.incomingByte || options.incomingLine.empty()) {
+  if (!ContinuesIncomingWord(start, options)) {
     return 0.0;
   }
-  const bool wordStartsLine =
-      std::none_of(options.incomingLine.begin(), options.incomingLine.end(),
-                   [](const WrappingGlyph& item) { return item.isSpace() || item.isBreak(); });
+  const bool wordStartsLine = std::none_of(
+      options.incomingLine.begin(), options.incomingLine.end(), [](const WrappingGlyph& item) {
+        return item.isSpace() || item.isBreak() || item.softBreakBefore;
+      });
   return wordStartsLine ? options.incomingLineIndent : 0.0;
 }
 
@@ -6662,6 +6709,18 @@ double ContinuedWordIndent(uint32_t start, const EmergencyWrapOptions& options) 
 double EmergencyWordMeasure(uint32_t start, const EmergencyWrapOptions& options) {
   return options.measure - (start == 0 ? options.firstLineIndent : 0.0) -
          ContinuedWordIndent(start, options);
+}
+
+/// End of the word that starts at cluster \p start: the next space or ordinary soft wrap
+/// opportunity. Returns \p start when it is a space.
+size_t EmergencyWordEnd(std::span<const EmergencyCluster> clusters, size_t start,
+                        std::string_view text, const EmergencyWrapOptions& options) {
+  size_t end = start;
+  while (end < clusters.size() && !EmergencySpace(clusters[end], text) &&
+         (end == start || !options.allowsSoftBreakBefore(clusters[end].start))) {
+    ++end;
+  }
+  return end;
 }
 
 /// Bisection bounds retries without scanning every possible prefix of an overlong word.
@@ -6676,10 +6735,7 @@ std::vector<uint32_t> EmergencySplitPoints(const TextBackend::ShapedRun& shaped,
       ++start;
       continue;
     }
-    size_t end = start + 1;
-    while (end < clusters.size() && !EmergencySpace(clusters[end], text)) {
-      ++end;
-    }
+    const size_t end = EmergencyWordEnd(clusters, start, text, options);
     const auto word = std::span(clusters).subspan(start, end - start);
     const uint32_t byteEnd = end < clusters.size() ? clusters[end].start : range.byteEnd;
     if (EmergencyWordOverflows(word, EmergencyWordMeasure(word.front().start, options),
@@ -6827,17 +6883,14 @@ private:
   bool canOverflow(const TextBackend::ShapedRun& shaped) const {
     const auto clusters = EmergencyClusters(shaped, text_, options_);
     for (size_t start = 0; start < clusters.size();) {
-      size_t end = start;
-      while (end < clusters.size() && !EmergencySpace(clusters[end], text_)) {
-        ++end;
-      }
+      const size_t end = EmergencyWordEnd(clusters, start, text_, options_);
       if (end > start &&
           EmergencyWordOverflows(std::span(clusters).subspan(start, end - start),
                                  EmergencyWordMeasure(clusters[start].start, options_),
                                  ContinuedWordLeading(clusters[start].start, options_))) {
         return true;
       }
-      start = end + 1;
+      start = std::max(end, start + 1);
     }
     return false;
   }
@@ -7019,6 +7072,7 @@ private:
       item.emergencyBreakBefore =
           std::binary_search(boundaries_.begin(), boundaries_.end(), cluster.start);
       item.halfCh = options_.halfCh;
+      item.softBreakBefore = options_.allowsSoftBreakBefore(cluster.start);
       result.push_back(item);
       pen = item.originalX + item.advance;
     }
@@ -7934,6 +7988,9 @@ public:
                           return span.overflowWrap != OverflowWrap::Normal &&
                                  AllowsSoftWrap(span.whiteSpace) && !span.pathSpline;
                         });
+    if (prepareEmergency_) {
+      softWraps_ = SoftWrapOpportunities(text_);
+    }
     for (const auto& span : text_.spans) {
       layoutSpan(span);
     }
@@ -8327,7 +8384,7 @@ private:
     return true;
   }
 
-  EmergencyWrapOptions* emergencyOptions(SpanState& state) {
+  EmergencyWrapOptions* emergencyOptions(SpanState& state, size_t spanIndex) {
     const TextSpan& span = *state.span;
     EmergencyWrapOptions* emergency = nullptr;
     if (prepareEmergency_ && span.overflowWrap != OverflowWrap::Normal &&
@@ -8356,8 +8413,14 @@ private:
       for (size_t byte = 0; byte < state.text.size();) {
         const size_t start = byte;
         decodeUtf8(state.text, byte);
-        if (state.unitStarts[state.indexMappings.byteToCharIdx[start]]) {
+        const size_t character = state.indexMappings.byteToCharIdx[start];
+        if (state.unitStarts[character]) {
           state.emergency.boundaries.push_back(static_cast<uint32_t>(start));
+        }
+        const size_t sourceByte =
+            state.fullWidthText ? state.fullWidthText->sourceByteOffsets[character] : start;
+        if (softWraps_.allowsBreakBefore(spanIndex, sourceByte)) {
+          state.emergency.softBreaks.push_back(static_cast<uint32_t>(start));
         }
       }
       emergency = &state.emergency;
@@ -8401,8 +8464,8 @@ private:
     if (startsFreshWrapLine(state) || exceedsIncomingLookback()) {
       return {};
     }
-    auto flat = CollectWrappingGlyphs(runs_, text_, isVertical(params_.writingMode), &backend_,
-                                      chunkBoundaries_, variationWork_);
+    auto flat = CollectWrappingGlyphs(runs_, text_, softWraps_, isVertical(params_.writingMode),
+                                      &backend_, chunkBoundaries_, variationWork_);
     if (flat.empty() || flat.back().isBreak()) {
       return {};
     }
@@ -9944,7 +10007,7 @@ private:
   PreparedSpanShaping shapeSpanChunks(SpanState& state, size_t spanIndex, const ChunkShaper& shaper,
                                       const ClusterFallback& fallback,
                                       std::optional<PreparedSpanChunk> cachedHead) {
-    EmergencyWrapOptions* emergency = emergencyOptions(state);
+    EmergencyWrapOptions* emergency = emergencyOptions(state, spanIndex);
     std::optional<PreparedSpanChunk> crossSpanTail;
     if (!emergency && (!cachedHead || state.chunkRanges.size() > 1)) {
       crossSpanTail = shapeCrossSpanTail(state, spanIndex, fallback);
@@ -10353,6 +10416,8 @@ private:
 
   bool firstFlatShaping_ = true;
   bool prepareEmergency_ = false;
+  /// Ordinary wrap opportunities, analyzed only when emergency breaks are prepared.
+  SoftWrapOpportunities softWraps_;
   GraphemeBreaker graphemeUnits_;
   Registry& registry_;
   FontManager& fontManager_;

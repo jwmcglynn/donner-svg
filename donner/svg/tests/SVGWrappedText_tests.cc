@@ -1,6 +1,7 @@
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
+#include <cmath>
 #include <cstddef>
 #include <ostream>
 #include <string>
@@ -179,6 +180,77 @@ TEST(SVGWrappedTextTest, ZeroInlineSizeKeepsPositioning) {
   EXPECT_THAT(LayoutText("inline-size:0", "x='10' y='20'", kPositioned),
               Pointwise(SameCharacterGeometry(), expected));
 }
+
+/// Number of UTF-16 code units on each line when text wraps at every opportunity, because no
+/// character fits the measure. The result does not depend on the advances of the font.
+std::vector<std::size_t> LineLengths(std::string_view style, std::string_view content) {
+  constexpr double kMinimumLineDistance = 10.0;
+  const auto characters =
+      LayoutText("inline-size:1px;" + std::string(style), "x='200' y='20'", content);
+  const bool vertical = style.find("vertical") != std::string_view::npos;
+  const auto blockPosition = [vertical](const CharacterGeometry& character) {
+    return vertical ? character.start.x : character.start.y;
+  };
+  std::vector<std::size_t> result;
+  for (std::size_t index = 0; index < characters.size(); ++index) {
+    if (index == 0 || std::abs(blockPosition(characters[index]) -
+                               blockPosition(characters[index - 1])) > kMinimumLineDistance) {
+      result.push_back(0);
+    }
+    ++result.back();
+  }
+  return result;
+}
+
+struct LineBreakCase {
+  std::string_view name;
+  std::string_view style;
+  std::string_view content;
+  std::vector<std::size_t> lineLengths;
+
+  friend std::ostream& operator<<(std::ostream& os, const LineBreakCase& value) {
+    return os << value.name;
+  }
+};
+
+class WrappedTextLineBreakTest : public testing::TestWithParam<LineBreakCase> {};
+
+TEST_P(WrappedTextLineBreakTest, BreaksOnlyAtOpportunities) {
+  EXPECT_THAT(LineLengths(GetParam().style, GetParam().content),
+              testing::ElementsAreArray(GetParam().lineLengths));
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    AutoWrapped, WrappedTextLineBreakTest,
+    testing::Values(
+        LineBreakCase{"Words", "", "one two", {4, 3}},
+        LineBreakCase{"Ideographs", "", "漢字かな", {1, 1, 1, 1}},
+        LineBreakCase{"IdeographsVerticalRl", "writing-mode:vertical-rl", "漢字。漢", {1, 2, 1}},
+        LineBreakCase{"IdeographsVerticalLr", "writing-mode:vertical-lr", "漢字。漢", {1, 2, 1}},
+        LineBreakCase{"SupplementaryIdeographs", "", "&#x20000;&#x20001;。", {2, 3}},
+        LineBreakCase{"ClosingPunctuation", "", "漢字。漢", {1, 2, 1}},
+        LineBreakCase{"BracketedText", "", "漢「字」漢", {1, 3, 1}},
+        LineBreakCase{"NoBreakSpaceBetweenIdeographs", "", "漢&#xA0;字漢", {3, 1}},
+        LineBreakCase{"NoBreakSpaceBetweenWords", "", "a&#xA0;b c", {4, 1}},
+        LineBreakCase{"WordJoiner", "", "漢&#x2060;字漢", {3, 1}},
+        LineBreakCase{"ZeroWidthSpace", "", "ab&#x200B;cd", {3, 2}},
+        LineBreakCase{"Hyphen", "", "ab-cd", {3, 2}},
+        LineBreakCase{"SpanBoundaryAllowsABreak", "", "漢<tspan>字</tspan>漢", {1, 1, 1}},
+        LineBreakCase{"SpanBoundaryForbidsABreak", "", "漢字<tspan>。</tspan>漢", {1, 2, 1}},
+        LineBreakCase{
+            "HiddenSpanIsIgnored", "", "漢<tspan style='display:none'>字</tspan>。漢", {2, 1}},
+        LineBreakCase{
+            "NowrapSpan", "", "漢<tspan style='white-space:nowrap'>字漢</tspan>字", {1, 2, 1}},
+        LineBreakCase{"Nowrap", "white-space:nowrap", "漢字 漢", {4}},
+        LineBreakCase{"Pre", "white-space:pre", "漢字 漢", {4}},
+        LineBreakCase{"PreWrapSpaces", "white-space:pre-wrap", "漢  字", {3, 1}},
+        LineBreakCase{"BreakSpaces", "white-space:break-spaces", "漢  字", {2, 1, 1}},
+        LineBreakCase{"PreLine", "white-space:pre-line", "漢字&#10;漢", {1, 2, 1}},
+        LineBreakCase{"UntransformedLetters", "", "ABC", {3}},
+        LineBreakCase{"FullWidthLetters", "text-transform:full-width", "ABC", {1, 1, 1}},
+        LineBreakCase{"OverflowWrapNormal", "overflow-wrap:normal", "abc漢", {3, 1}},
+        LineBreakCase{"OverflowWrapAnywhere", "overflow-wrap:anywhere", "abc漢", {1, 1, 1, 1}}),
+    [](const testing::TestParamInfo<LineBreakCase>& info) { return std::string(info.param.name); });
 
 }  // namespace
 }  // namespace donner::svg

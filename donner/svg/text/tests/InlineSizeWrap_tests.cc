@@ -9,9 +9,16 @@
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
+#include <algorithm>
+#include <cmath>
+#include <cstddef>
 #include <string>
+#include <string_view>
+#include <tuple>
+#include <utility>
 #include <vector>
 
+#include "donner/base/Utf8.h"
 #include "donner/svg/components/text/ComputedTextComponent.h"
 #include "donner/svg/core/TextAnchor.h"
 #include "donner/svg/text/TextBackend.h"
@@ -24,6 +31,7 @@ namespace {
 
 using components::ComputedTextComponent;
 using testing::DoubleNear;
+using testing::ElementsAre;
 
 constexpr double kAdvance = 10.0;  // Every synthetic glyph advances 10px.
 constexpr double kBaseline = 20.0;
@@ -60,6 +68,21 @@ Synth makeSingleSpan(std::string_view content, double originX = 0.0) {
   return s;
 }
 
+/// Like \ref makeSingleSpan, with one glyph for each codepoint of \p content.
+Synth makeCodepointSpan(std::string_view content) {
+  Synth s = makeSingleSpan(content);
+  auto& run = s.runs[0].glyphs;
+  std::vector<TextGlyph> codepoints;
+  for (size_t byte = 0; byte < content.size();) {
+    TextGlyph glyph = run[byte];
+    glyph.xPosition = static_cast<double>(codepoints.size()) * kAdvance;
+    codepoints.push_back(glyph);
+    byte += static_cast<size_t>(std::get<1>(Utf8::NextCodepointLenient(content.substr(byte))));
+  }
+  run = std::move(codepoints);
+  return s;
+}
+
 TextLayoutParams makeParams(double measurePx, TextAnchor anchor = TextAnchor::Start) {
   TextLayoutParams params;
   params.inlineSizePx = measurePx;
@@ -70,6 +93,20 @@ TextLayoutParams makeParams(double measurePx, TextAnchor anchor = TextAnchor::St
 // Convenience accessor for the (single-run) glyphs after wrapping.
 const std::vector<TextGlyph>& glyphs(const Synth& s) {
   return s.runs[0].glyphs;
+}
+
+/// Wraps \p content to \p measurePx and returns the number of glyphs on each line.
+std::vector<size_t> glyphsPerLine(std::string_view content, double measurePx) {
+  constexpr double kLineHeight = 24.0;
+  Synth s = makeCodepointSpan(content);
+  applyInlineSizeWrap(s.runs, s.text, makeParams(measurePx), measurePx, kLineHeight, s.work);
+  std::vector<size_t> result;
+  for (const TextGlyph& glyph : glyphs(s)) {
+    const auto line = static_cast<size_t>(std::lround((glyph.yPosition - kBaseline) / kLineHeight));
+    result.resize(std::max(result.size(), line + 1));
+    ++result[line];
+  }
+  return result;
 }
 
 TEST(InlineSizeWrap, FitsOnOneLineReturnsFalse) {
@@ -203,6 +240,22 @@ TEST(InlineSizeWrap, ZeroMeasureIsNoOp) {
   Synth s = makeSingleSpan("aaa bbb ccc");
   EXPECT_FALSE(applyInlineSizeWrap(s.runs, s.text, makeParams(0.0), 0.0, 24.0, s.work));
   EXPECT_THAT(glyphs(s)[10].xPosition, DoubleNear(100.0, kEps));  // unchanged
+}
+
+TEST(InlineSizeWrap, IdeographsFillEachLine) {
+  EXPECT_THAT(glyphsPerLine("漢字漢字漢", 25.0), ElementsAre(2u, 2u, 1u));
+}
+
+TEST(InlineSizeWrap, ClosingPunctuationTakesItsCharacterToTheNextLine) {
+  EXPECT_THAT(glyphsPerLine("漢字漢。字", 35.0), ElementsAre(2u, 3u));
+}
+
+TEST(InlineSizeWrap, OpeningPunctuationMovesToTheNextLine) {
+  EXPECT_THAT(glyphsPerLine("漢字「漢」", 35.0), ElementsAre(2u, 3u));
+}
+
+TEST(InlineSizeWrap, NoBreakSpaceKeepsBothSidesTogether) {
+  EXPECT_THAT(glyphsPerLine("漢字\u00a0漢字", 35.0), ElementsAre(1u, 3u, 1u));
 }
 
 }  // namespace
