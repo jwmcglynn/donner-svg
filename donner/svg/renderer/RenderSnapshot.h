@@ -35,7 +35,9 @@ public:
   /// Maximum distinct path payloads indexed for deduplication during snapshot capture.
   static constexpr std::size_t kMaximumDeduplicatedPaths = 4096;
 
-  /// Maximum renderer commands retained in one captured snapshot.
+  /// Maximum renderer commands retained in one captured snapshot. This counts commands, not bytes:
+  /// the dash arrays, clip paths and gradient stops that a command copies have no limit of their
+  /// own. Images, text, filter graphs and fonts have byte limits.
   static constexpr std::size_t kMaximumCommandCount = 512 * 1024;
 
   /// Maximum cumulative copied raster image payload bytes retained in one captured snapshot.
@@ -154,9 +156,9 @@ public:
   /// Destructor.
   ~RenderSnapshotRecorder() override;
 
-  /// Override the maximum recorded command count for unit tests.
+  /// Sets the maximum recorded command count, \ref RenderSnapshot::kMaximumCommandCount by default.
   /// @param maximumCommandCount Maximum commands accepted before failing closed.
-  void setMaximumCommandCountForTesting(std::size_t maximumCommandCount);
+  void setMaximumCommandCount(std::size_t maximumCommandCount);
 
   /// Override the maximum copied raster image payload bytes for unit tests.
   /// @param maximumBytes Maximum copied image bytes accepted before failing closed.

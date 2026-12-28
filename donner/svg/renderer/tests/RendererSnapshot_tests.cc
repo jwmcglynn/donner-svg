@@ -855,7 +855,7 @@ TEST(RendererSnapshotTests, CommandLimitExceededFailsClosedAndClearsRecordedComm
   RenderSnapshot snapshot;
   {
     RenderSnapshotRecorder recorder(snapshot, renderer);
-    recorder.setMaximumCommandCountForTesting(4u);
+    recorder.setMaximumCommandCount(4u);
     for (int i = 0; i < 10; ++i) {
       recorder.drawRect(Box2d::FromXYWH(0.0, 0.0, 4.0, 4.0), StrokeParams{});
     }

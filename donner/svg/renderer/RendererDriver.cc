@@ -3774,7 +3774,7 @@ void RendererDriver::draw(SVGDocument& document, const RenderViewport& viewport,
 
       snapshot.setSourceRevision(document.handle()->revision());
       RenderSnapshotRecorder recorder(snapshot, renderer_);
-      recorder.setMaximumCommandCountForTesting(maximumSnapshotCommands_);
+      recorder.setMaximumCommandCount(maximumSnapshotCommands_);
       RendererDriver snapshotDriver(recorder, verbose_, nullptr, externalUseStyleWork_,
                                     warningSink_);
       snapshotDriver.preparedFilterImageDependencyObservations_ =
@@ -3879,7 +3879,7 @@ RenderSnapshot RendererDriver::captureRenderSnapshot(SVGDocument& document) {
   snapshot.setSourceRevision(document.handle()->revision());
 
   RenderSnapshotRecorder recorder(snapshot, renderer_);
-  recorder.setMaximumCommandCountForTesting(maximumSnapshotCommands_);
+  recorder.setMaximumCommandCount(maximumSnapshotCommands_);
   RendererDriver snapshotDriver(recorder, verbose_, nullptr, externalUseStyleWork_, warningSink_);
   snapshotDriver.preparedFilterImageDependencyObservations_ =
       preparedFilterImageDependencyObservations_;

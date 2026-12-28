@@ -1131,7 +1131,7 @@ std::size_t EstimateCapturedFilterGraphBytes(const components::FilterGraph& filt
 
 }  // namespace
 
-void RenderSnapshotRecorder::setMaximumCommandCountForTesting(std::size_t maximumCommandCount) {
+void RenderSnapshotRecorder::setMaximumCommandCount(std::size_t maximumCommandCount) {
   snapshot_.impl_->maximumCommandCount = maximumCommandCount;
 }
 
