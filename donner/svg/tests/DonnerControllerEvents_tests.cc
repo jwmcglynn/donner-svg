@@ -721,6 +721,16 @@ TEST_P(DonnerControllerUseEventsTest, ClickOnTwoShapesGoesToTheirCommonAncestor)
   EXPECT_THAT(result.clickedLink, Eq(std::nullopt));
 }
 
+TEST_P(DonnerControllerUseEventsTest, PressedShapeThatWasRemovedIsNotClicked) {
+  for (const std::string_view id : {"right", "pair", "first", "root"}) {
+    recordAt(id, {"click"});
+  }
+  controller.dispatchPointerEvent(Action::Down, kFirstLeft);
+  element("left").remove();
+  EXPECT_THAT(controller.dispatchPointerEvent(Action::Up, kFirstRight).clicked, Eq(std::nullopt));
+  EXPECT_THAT(takeLog(), IsEmpty());
+}
+
 TEST_P(DonnerControllerUseEventsTest, ClickReportsALinkInTheInstance) {
   controller.dispatchPointerEvent(Action::Down, kFirstRight);
   const auto result = controller.dispatchPointerEvent(Action::Up, kFirstRight);
@@ -804,6 +814,16 @@ TEST_P(DonnerControllerNestedUseEventsTest, EachUseElementIsTheTargetAroundItsCo
               ElementsAre("mousedown at left for left", "mousedown at pair for left",
                           "mousedown at inner for inner", "mousedown at middle for inner",
                           "mousedown at outer for outer", "mousedown at root for outer"));
+}
+
+TEST_P(DonnerControllerNestedUseEventsTest, PressedInstanceThatWasRemovedIsNotClicked) {
+  for (const std::string_view id : {"side", "middle", "outer", "root"}) {
+    recordAt(id, {"click"});
+  }
+  controller.dispatchPointerEvent(Action::Down, kLeft);
+  element("inner").remove();
+  EXPECT_THAT(controller.dispatchPointerEvent(Action::Up, kSide).clicked, Eq(std::nullopt));
+  EXPECT_THAT(takeLog(), IsEmpty());
 }
 
 TEST_P(DonnerControllerNestedUseEventsTest, MoveInsideTheInnerInstanceStaysThere) {
