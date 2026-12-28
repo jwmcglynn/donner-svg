@@ -3136,18 +3136,16 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
     if (failFrameEncoderCloseForTesting.has_value()) {
       if (*failFrameEncoderCloseForTesting == 0) {
         failFrameEncoderCloseForTesting.reset();
-        // Refuse in the state a real handover failure leaves behind: the encoder is gone, so a
-        // caller that records afterwards without noticing has nothing to record through. Failing
-        // with one still installed would be a state this never reaches in production.
+        // INVARIANT: This leaves no encoder, like a close that fails to submit a split or to open
+        // the next encoder. With one left, a caller that misses the failure could keep recording.
         frameGpuEncoder = nullptr;
         return false;
       }
       --*failFrameEncoderCloseForTesting;
     }
     if (frameGpuEncoder->recordedCommandCount() == 0 && !frameGpuEncoder->hasRecordingError()) {
-      // Finishing an encoder that recorded nothing would spend one of the submission's command
-      // buffers on a buffer with no work in it, and the frame closes its encoder at every
-      // boundary whether or not anything was drawn between two of them.
+      // INVARIANT: An encoder without a command is finished only for the error it holds. Any other
+      // would add an empty command buffer, which counts toward the limit that splits the frame.
       if (reopen) {
         return true;
       }
