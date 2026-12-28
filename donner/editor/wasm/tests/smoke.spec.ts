@@ -6289,8 +6289,11 @@ test("leaving the page asks only while there are unsaved edits", async ({ page }
   await expect(page).toHaveTitle(/^\u25cf /);
   await expect.poll(() => asksBeforeLeaving(page)).toBe(true);
   await page.close({ runBeforeUnload: true });
-  await expect.poll(() => questions).toEqual(["beforeunload"]);
+  await expect.poll(() => questions, { message: "the leave dialog opened and was dismissed" })
+    .toEqual(["beforeunload"]);
   expect(page.isClosed()).toBe(false);
+  // The page gets frames, and with them keys, only when the browser has released it from the dialog.
+  await page.evaluate(() => new Promise<void>((resolve) => requestAnimationFrame(() => resolve())));
 
   await page.keyboard.press("Control+z");
   await expect(page).not.toHaveTitle(/^\u25cf /);
