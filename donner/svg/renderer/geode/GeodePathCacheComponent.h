@@ -156,21 +156,26 @@ struct GeodePathCacheComponent {
     /// @param tolerance Device-derived flattening tolerance of the draw.
     /// @param drawHostFromLocal Host transform of a `non-scaling-stroke` draw, or nullopt for a
     ///   local-space draw.
-    /// @param visibleBounds Area the draw can show, in the space of the stroked geometry, or
-    ///   nullopt when it is not known.
+    /// @param visibleBounds Returns the area the draw can show, in the space of the stroked
+    ///   geometry, or nullopt when it is not known. Called only for an outline that is limited to
+    ///   an area and matches the rest of the key.
+    template <typename VisibleBounds>
     bool serves(const StrokeStyle& style, double tolerance,
                 const std::optional<Transform2d>& drawHostFromLocal,
-                const std::optional<Box2d>& visibleBounds) const {
+                const VisibleBounds& visibleBounds) const {
       if (hostFromLocal.has_value() != drawHostFromLocal.has_value() ||
           (hostFromLocal.has_value() && !(*hostFromLocal == *drawHostFromLocal))) {
         return false;
       }
-      if (dashBounds.has_value() &&
-          !(visibleBounds.has_value() && dashBounds->contains(visibleBounds->topLeft) &&
-            dashBounds->contains(visibleBounds->bottomRight))) {
+      if (flattenTolerance != tolerance || !(strokeKey == style)) {
         return false;
       }
-      return flattenTolerance == tolerance && strokeKey == style;
+      if (!dashBounds.has_value()) {
+        return true;
+      }
+      const std::optional<Box2d> visible = visibleBounds();
+      return visible.has_value() && dashBounds->contains(visible->topLeft) &&
+             dashBounds->contains(visible->bottomRight);
     }
 
     /// Bytes this variant retains: the variant itself, which is allocated on its own, plus the
@@ -220,10 +225,11 @@ struct GeodePathCacheComponent {
   /// @param style Stroke parameters of the draw.
   /// @param tolerance Device-derived flattening tolerance of the draw.
   /// @param hostFromLocal Host transform of a `non-scaling-stroke` draw, or nullopt.
-  /// @param visibleBounds Area the draw can show, or nullopt; see \ref StrokeVariant::serves.
+  /// @param visibleBounds Returns the area the draw can show; see \ref StrokeVariant::serves.
+  template <typename VisibleBounds>
   std::optional<std::size_t> strokeVariantFor(const StrokeStyle& style, double tolerance,
                                               const std::optional<Transform2d>& hostFromLocal,
-                                              const std::optional<Box2d>& visibleBounds) const {
+                                              const VisibleBounds& visibleBounds) const {
     for (std::size_t i = 0; i < strokeVariants.size(); ++i) {
       if (strokeVariants[i] &&
           strokeVariants[i]->serves(style, tolerance, hostFromLocal, visibleBounds)) {

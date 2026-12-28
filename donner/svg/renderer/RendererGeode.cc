@@ -6426,12 +6426,6 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
     return localFromDevice.transformBox(Box2d(-margin, size + margin));
   }
 
-  /// Area where a draw can show dashes of \p style, or nullopt for a stroke that is not dashed or
-  /// an area that is not known.
-  [[nodiscard]] std::optional<Box2d> visibleDashBounds(const StrokeStyle& style) const {
-    return style.isDashed() ? localTargetBounds(/*padding=*/0.0) : std::nullopt;
-  }
-
   /// Area to build the dashes of a stroke for, or nullopt for all of them. Only a stroke with more
   /// dashes than one outline may hold depends on the view. It gets the dashes around the view too,
   /// so a small pan reuses the outline.
@@ -9623,8 +9617,9 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
     if (source) {
       ensureCacheInvalidationWired(*source.registry());
       auto& cache = source.get_or_emplace<geode::GeodePathCacheComponent>();
-      if (const std::optional<std::size_t> hit = cache.strokeVariantFor(
-              strokeStyle, flattenTolerance, hostFromLocal, visibleDashBounds(strokeStyle))) {
+      const auto visibleBounds = [this] { return localTargetBounds(/*padding=*/0.0); };
+      if (const std::optional<std::size_t> hit =
+              cache.strokeVariantFor(strokeStyle, flattenTolerance, hostFromLocal, visibleBounds)) {
         return reserveDashWork(cache.strokeVariants[*hit]->dashWorkUnits) ? fromVariant(cache, *hit)
                                                                           : result;
       }
