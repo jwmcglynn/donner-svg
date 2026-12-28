@@ -186,8 +186,10 @@ bool IsStillHeld(const Registry& registry, Entity root) {
          held->externalRefCount() > 0;
 }
 
-/// Free the tree of \p root, which has a \ref CreatedRootComponent, unless something holds it.
-void CollectCreatedRoot(Registry& registry, SVGDocumentContext& context, Entity root) {
+/// Free the tree of \p root unless something holds it. The root is in
+/// \ref DetachedNodeState::detachedRoots or has a \ref CreatedRootComponent.
+void CollectRoot(Registry& registry, SVGDocumentContext& context, Entity root) {
+  ++context.detachedNodeState().checkedRoots;
   if (!IsStillDetachedRoot(registry, root) ||
       !registry.all_of<donner::components::TreeComponent>(root) ||
       SubtreeContains(registry, root, context.rootEntity)) {
@@ -196,10 +198,16 @@ void CollectCreatedRoot(Registry& registry, SVGDocumentContext& context, Entity 
   Entity& heldNode = registry.get<NodeLifetimeComponent>(root).heldNode;
   const Entity start = IsInDetachedTree(registry, heldNode, root) ? heldNode : root;
   heldNode = FindHeldNode(registry, root, start);
+  DetachedNodeState& detachedNodeState = context.detachedNodeState();
+  const bool isQueued = detachedNodeState.detachedRoots.contains(root);
   if (heldNode != entt::null) {
+    if (isQueued) {
+      detachedNodeState.lastRetainedByPublicHandles.push_back(root);
+    }
     return;
   }
-  context.detachedNodeState().lastCollectedRoots.push_back(root);
+  detachedNodeState.lastCollectedRoots.push_back(root);
+  detachedNodeState.removeDetachedRoot(root);
   DestroySubtree(registry, root);
 }
 
@@ -214,7 +222,7 @@ void CollectCreatedRoots(Registry& registry, SVGDocumentContext& context) {
   }
   for (const Entity root : roots) {
     if (registry.valid(root) && registry.all_of<CreatedRootComponent>(root)) {
-      CollectCreatedRoot(registry, context, root);
+      CollectRoot(registry, context, root);
     }
   }
 }
@@ -238,14 +246,22 @@ void FreeOrPutOff(Registry& registry, SVGDocumentContext& context, Entity root) 
     }
     return;
   }
-  if (!isCreatedRoot || HasPutOffCollection(context)) {
+  if (HasPutOffCollection(context)) {
     NodeLifetimeCollector::Collect(registry);
+    if (!isCreatedRoot || !registry.valid(root)) {
+      return;
+    }
   } else {
     detachedNodeState.lastCollectedRoots.clear();
+    detachedNodeState.lastRetainedByPublicHandles.clear();
+    detachedNodeState.lastRetainedBySnapshotOrObserverEpochs.clear();
+    detachedNodeState.maxRetainedSnapshotOrObserverEpoch = 0;
   }
-  if (isCreatedRoot && registry.valid(root)) {
+  // INVARIANT: Look only at this tree. A look at all of them would make the time of many releases
+  // quadratic. A tree whose root was created as an XML node is in neither set and stays.
+  if (isCreatedRoot || detachedNodeState.detachedRoots.contains(root)) {
     detachedNodeState.isCollecting = true;
-    CollectCreatedRoot(registry, context, root);
+    CollectRoot(registry, context, root);
     detachedNodeState.isCollecting = false;
   }
 }
@@ -281,7 +297,7 @@ DetachedNodeDiagnostics NodeLifetimeCollector::Diagnostics(Registry& registry) {
   const DetachedNodeState& detachedNodeState = context->detachedNodeState();
   DetachedNodeDiagnostics result;
   result.queuedDetachedRoots = detachedNodeState.detachedRoots.size();
-  for (Entity detachedRoot : detachedNodeState.detachedRoots) {
+  for (Entity detachedRoot : detachedNodeState.detachedRoots.entities()) {
     const std::uint32_t publicHandles = MaxPublicHandlesInSubtree(registry, detachedRoot);
     if (publicHandles > 0) {
       ++result.retainedByPublicHandles;
@@ -295,6 +311,7 @@ DetachedNodeDiagnostics NodeLifetimeCollector::Diagnostics(Registry& registry) {
   result.maxRetainedSnapshotOrObserverEpoch = detachedNodeState.maxRetainedSnapshotOrObserverEpoch;
   result.collectedInLastPass = detachedNodeState.lastCollectedRoots.size();
   result.isCollecting = detachedNodeState.isCollecting;
+  result.checkedDetachedRoots = detachedNodeState.checkedRoots;
   return result;
 }
 
@@ -324,7 +341,8 @@ void NodeLifetimeCollector::Collect(Registry& registry) {
   std::vector<Entity> remainingRoots;
   remainingRoots.reserve(detachedNodeState.detachedRoots.size());
 
-  for (Entity root : detachedNodeState.detachedRoots) {
+  for (Entity root : detachedNodeState.detachedRoots.entities()) {
+    ++detachedNodeState.checkedRoots;
     if (!IsStillDetachedRoot(registry, root)) {
       continue;
     }
@@ -354,7 +372,7 @@ void NodeLifetimeCollector::Collect(Registry& registry) {
     DestroySubtree(registry, root);
   }
 
-  detachedNodeState.detachedRoots = std::move(remainingRoots);
+  detachedNodeState.detachedRoots = DetachedRootSet(std::move(remainingRoots));
   // The request is taken before the search, so that one made during the search stays.
   if (!collectionDeferred && context->takeCreatedNodeSearchRequest()) {
     CollectCreatedRoots(registry, *context);
@@ -367,6 +385,21 @@ void NodeLifetimeCollector::CollectPutOff(Registry& registry) {
   if (context != nullptr && HasPutOffCollection(*context)) {
     Collect(registry);
   }
+}
+
+void NodeLifetimeCollector::CollectRemoved(EntityHandle root) {
+  Registry& registry = *root.registry();
+  auto* context = FindDocumentContext(registry);
+  if (context == nullptr) {
+    return;
+  }
+  if (context->hasActiveDetachedNodeCollectionDeferral()) {
+    DetachedNodeState& detachedNodeState = context->detachedNodeState();
+    detachedNodeState.lastRetainedBySnapshotOrObserverEpochs = {root.entity()};
+    detachedNodeState.maxRetainedSnapshotOrObserverEpoch =
+        context->activeDetachedNodeCollectionEpoch();
+  }
+  FreeOrPutOff(registry, *context, root.entity());
 }
 
 void NodeLifetimeCollector::CollectReleased(EntityHandle node) {
@@ -414,8 +447,7 @@ void NodeLifetimeCollector::CollectLeft(Registry& registry, const DetachedNeighb
   }
   // A tree whose root was created as an XML node is in neither set and stays.
   if (!registry.all_of<CreatedRootComponent>(root) &&
-      std::ranges::find(context->detachedNodeState().detachedRoots, root) ==
-          context->detachedNodeState().detachedRoots.end()) {
+      !context->detachedNodeState().detachedRoots.contains(root)) {
     return;
   }
 

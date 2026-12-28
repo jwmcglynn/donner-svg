@@ -887,7 +887,7 @@ TEST_P(SVGRefusedInsertionTest, ChangesNothing) {
 
   EXPECT_THAT(document.source(), Eq(source));
   EXPECT_THAT(Describe(document.svgElement()), testing::ElementsAreArray(elements));
-  EXPECT_THAT(document.handle()->detachedNodeState().detachedRoots, testing::IsEmpty());
+  EXPECT_THAT(document.handle()->detachedNodeState().detachedRoots.entities(), testing::IsEmpty());
   CompareBitmapToBitmap(Render(document), bitmap, "inserted_xml_refused",
                         PixelmatchIdentityParams());
 }
@@ -1053,7 +1053,7 @@ TEST(SVGInsertedXmlElement, RefusedMoveOutOfARemovedElement) {
   SetSourceEditLimits(document, 1, 100, 100);
   document.svgElement().appendChild(span);
   EXPECT_THAT(span.parentElement(), Optional(Eq(text)));
-  EXPECT_THAT(document.handle()->detachedNodeState().detachedRoots, testing::SizeIs(1));
+  EXPECT_THAT(document.handle()->detachedNodeState().detachedRoots.entities(), testing::SizeIs(1));
 
   Find(document, "#parent").appendChild(group);
   CompareBitmapToBitmap(Render(document), bitmap, "inserted_xml_refused_removed",
@@ -1431,7 +1431,8 @@ TEST(SVGInsertedXmlElement, IsFreedAfterItIsRemovedOrReplacedInsideAReadAccess) 
     XmlNode(document.querySelector("#to").value())
         .replaceChild(xml::XMLNode::CreateElementNode(xmlDocument, "line"), rect);
     EXPECT_FALSE(access.registry().valid(replaced));
-    EXPECT_THAT(document.handle()->detachedNodeState().detachedRoots, testing::IsEmpty());
+    EXPECT_THAT(document.handle()->detachedNodeState().detachedRoots.entities(),
+                testing::IsEmpty());
     EXPECT_FALSE(document.handle()->currentThreadHasWriteAccess());
   });
   EXPECT_THAT(ChildTypes(document.querySelector("#to").value()), ElementsAre(ElementType::Line));
