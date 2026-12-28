@@ -91,7 +91,8 @@ struct StrokeStyle {
   bool operator==(const StrokeStyle& other) const = default;
 };
 
-/// Why \ref Path::strokeToFill refused an outline, and the work it did for an empty one.
+/// Why \ref Path::strokeToFill refused an outline or left out dashes, and the work it did for an
+/// empty one.
 struct StrokeRefusal {
   /// Reason for the refusal.
   enum class Cause : uint8_t {
@@ -116,6 +117,9 @@ struct StrokeRefusal {
   /// outline, for each tolerance that was tried. Counted for every empty outline, refused or not,
   /// and zero for an outline that is not empty.
   std::size_t points = 0;
+  /// Whether a subpath has more dashes than \ref Path::kMaximumDashesPerSubpath. The outline is not
+  /// refused then, but the dashes past the limit are left out of it.
+  bool leftOutDashes = false;
 
   /// Whether the outline was refused.
   [[nodiscard]] bool refused() const { return cause != Cause::None; }
@@ -596,10 +600,10 @@ public:
    * @param usedCoarserOutline If not null, set to whether the outline with the smaller tolerance
    * was refused for its size and the result is a second one without it. A caller that limits its
    * work has to count both.
-   * @param refusal If not null, set to why the outline was refused and how many points were built
-   * for an empty one. A path that legitimately has no stroke area is not refused (empty path,
-   * non-positive or non-finite width or tolerance, zero-length stroke with no caps, or a path
-   * inside a dash gap).
+   * @param refusal If not null, set to why the outline was refused, whether dashes were left out of
+   * it, and how many points were built for an empty one. A path that legitimately has no stroke
+   * area is not refused (empty path, non-positive or non-finite width or tolerance, zero-length
+   * stroke with no caps, or a path inside a dash gap).
    * @param dashBounds Area, in this path's coordinate space, that the outline of a dashed stroke is
    * needed for. Dashes that cannot paint in it are left out. Repeats of the dash pattern away from
    * it count towards no limit and cannot refuse the outline, but the flattened path and its length

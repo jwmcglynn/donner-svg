@@ -3121,9 +3121,16 @@ public:
   /// Whether \ref consume has refused work.
   [[nodiscard]] bool exhausted() const { return exhausted_; }
 
+  /// Records that a subpath has more dashes than its limit.
+  void leaveOutDashes() { leftOutDashes_ = true; }
+
+  /// Whether \ref leaveOutDashes was called.
+  [[nodiscard]] bool leftOutDashes() const { return leftOutDashes_; }
+
 private:
   std::size_t iterations_ = 0;
   bool exhausted_ = false;
+  bool leftOutDashes_ = false;
 };
 
 /// Part of a line or a subpath, from \ref start to \ref end.
@@ -3492,6 +3499,9 @@ DashedStrokeResult strokeDashedSubpath(const DashStrokeTarget& target,
       return DashedStrokeResult::Rejected;
     }
     if (const std::optional<DashedStrokeResult> result = walk.advance(totalArc)) {
+      if (*result == DashedStrokeResult::Emitted) {
+        workBudget.leaveOutDashes();
+      }
       return *result;
     }
   }
@@ -3648,6 +3658,7 @@ Path BuildStrokeOutline(const Path& originalPath, std::vector<FlatSubpath>& subp
       return refuse();
     }
   }
+  refusal.leftOutDashes = dashWorkBudget.leftOutDashes();
   return builder.build();
 }
 
@@ -3930,8 +3941,9 @@ Path Path::strokeToFill(const StrokeStyle& style, double flattenTolerance, bool*
     outline = strokeFlattened(style, flattenTolerance, /*curveHalfWidth=*/0.0, dashBounds, result);
     SetOptionalFlag(usedCoarserOutline, !outline.empty());
   }
-  if (refusal != nullptr && outline.empty()) {
+  if (refusal != nullptr) {
     *refusal = result;
+    refusal->points = outline.empty() ? result.points : 0;
   }
   return outline;
 }

@@ -4696,12 +4696,20 @@ TEST(Path, StrokeToFillDashBoundsKeepTheDashLimits) {
   // An area with too many dashes of its own is as limited as a whole path is.
   const Path path = PathBuilder().moveTo({-1000, 0}).lineTo({1000, 0}).build();
   const Box2d area({0, -10}, {500, 10});
-  const Path capped = path.strokeToFill({.width = 1.0, .dashArray = {0.001}}, kFlattenTolerance,
-                                        /*usedCoarserOutline=*/nullptr,
-                                        /*refusal=*/nullptr, area);
-  EXPECT_THAT(countSubpaths(capped), testing::Eq(Path::kMaximumDashesPerSubpath));
-
   StrokeRefusal refusal;
+  const Path capped = path.strokeToFill({.width = 1.0, .dashArray = {0.001}}, kFlattenTolerance,
+                                        /*usedCoarserOutline=*/nullptr, &refusal, area);
+  EXPECT_THAT(countSubpaths(capped), testing::Eq(Path::kMaximumDashesPerSubpath));
+  EXPECT_THAT(refusal, RefusedFor(StrokeRefusal::Cause::None, testing::Eq(0u)));
+  EXPECT_THAT(refusal.leftOutDashes, testing::IsTrue());
+
+  // This area has 5,000 dashes.
+  EXPECT_THAT(path.strokeToFill({.width = 1.0, .dashArray = {0.001}}, kFlattenTolerance,
+                                /*usedCoarserOutline=*/nullptr, &refusal, Box2d({0, -10}, {8, 10}))
+                  .empty(),
+              testing::IsFalse());
+  EXPECT_THAT(refusal.leftOutDashes, testing::IsFalse());
+
   const StrokeStyle subnormal{.width = 1.0,
                               .dashArray = {0.0, std::numeric_limits<double>::denorm_min()}};
   EXPECT_THAT(path.strokeToFill(subnormal, kFlattenTolerance, /*usedCoarserOutline=*/nullptr,
