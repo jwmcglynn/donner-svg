@@ -49,6 +49,7 @@
 #include "donner/svg/core/Gradient.h"
 #include "donner/svg/core/Stroke.h"
 #include "donner/svg/properties/PaintServer.h"
+#include "donner/svg/renderer/DashWork.h"
 #include "donner/svg/renderer/FilterRegionContext.h"
 #include "donner/svg/renderer/HeadlessDevicePool.h"
 #include "donner/svg/renderer/PatternTile.h"
@@ -2731,8 +2732,9 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
   std::shared_ptr<RendererTextMaterializationBudget> textMaterializationBudget =
       std::make_shared<RendererTextMaterializationBudget>();
   bool ownsTextMaterializationBudget = true;
-  /// Charges the frame's gradient stops under the CPU renderer's per-frame cap. Only
-  /// `gradientStops` is charged here.
+  /// Charges the frame's gradient stops and dash work under the CPU renderer's per-frame caps, and
+  /// the points of stroke outlines that were built and then discarded. Nothing else is charged
+  /// here.
   std::shared_ptr<RendererDrawBudget> drawBudget = std::make_shared<RendererDrawBudget>();
   bool ownsDrawBudget = true;
   std::size_t frameResourceScopeDepth = 0;
@@ -6363,14 +6365,109 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
     return geode::StrokeFlattenToleranceFor(deviceFromLocalTransform);
   }
 
-  /// Record a freshly flattened stroke outline for the perf/regression
-  /// counters. Cache hits do not call this, so the counter measures the
-  /// flattening work a frame actually performed - and, because the point count
-  /// scales with the flattening density, it is the observable signal that the
-  /// tolerance tracked the device scale.
-  void countStrokeOutline(const Path& strokedOutline) {
-    ++counters.strokeOutlineFlattens;
-    counters.strokeOutlinePoints += strokedOutline.points().size();
+  /// Refuses a stroke and with it the rest of the frame, as the CPU renderer does with a stroke
+  /// past one of its own limits. Two limits here are lower. A dashed stroke takes at most 262,144
+  /// lines, dashes and gaps in \ref Path::strokeToFill, which counts those of text out of view too.
+  /// The points of the flattened path count towards the points of the outline.
+  void refuseStroke() {
+    drawBudget->reject();
+    geometryBudget->reject();
+  }
+
+  /// Charges the dash work of one stroke to the frame before its outline is built, as the CPU
+  /// renderer does. Past the frame's cap the stroke is refused.
+  /// @param units Result of \ref EstimateDashWorkUnits.
+  /// @return Whether the draw may proceed.
+  bool reserveDashWork(std::optional<std::size_t> units) {
+    if (geometryBudget->rejected()) {
+      return false;
+    }
+    if (!drawBudget->reserveDashWork(units)) {
+      refuseStroke();
+      return false;
+    }
+    return true;
+  }
+
+  /// Estimates the dash work of stroking \p geometry and charges it to the frame. Once the frame's
+  /// geometry has been refused nothing is estimated, because an estimate visits the whole path.
+  /// @param geometry Path to stroke.
+  /// @param style Stroke of the path.
+  /// @return The work charged, or nullopt if the stroke is refused.
+  std::optional<std::size_t> reserveDashWork(const Path& geometry, const StrokeStyle& style) {
+    if (geometryBudget->rejected()) {
+      return std::nullopt;
+    }
+    const std::optional<std::size_t> units = EstimateDashWorkUnits(geometry, style);
+    return reserveDashWork(units) ? units : std::nullopt;
+  }
+
+  /// Charges the dash work of a text run's glyphs, the whole run before any of it is stroked.
+  /// @param glyphs Placed glyph outlines of the run.
+  /// @param style Stroke of the run.
+  /// @return Whether the run may be stroked.
+  bool reserveRunDashWork(std::span<const Path> glyphs, const StrokeStyle& style) {
+    return std::ranges::all_of(
+        glyphs, [&](const Path& glyph) { return reserveDashWork(glyph, style).has_value(); });
+  }
+
+  /// Area of the active target in the space of the geometry being drawn, or nullopt when the
+  /// current transform has no usable inverse.
+  /// @param padding Part of the target's size to add on each side.
+  [[nodiscard]] std::optional<Box2d> localTargetBounds(double padding) const {
+    const Transform2d localFromDevice = deviceFromLocalTransform.inverse();
+    if (!fitsGpuFloat(localFromDevice)) {
+      return std::nullopt;
+    }
+    constexpr double kAntialiasMargin = 1.0;
+    const gpu::Extent2d extent = targetExtent();
+    const Vector2d size(extent.width, extent.height);
+    const Vector2d margin = size * padding + Vector2d(kAntialiasMargin, kAntialiasMargin);
+    return localFromDevice.transformBox(Box2d(-margin, size + margin));
+  }
+
+  /// Area to build the dashes of a stroke for, or nullopt for all of them. Only a stroke with more
+  /// dashes than one outline may hold depends on the view. It gets the dashes around the view too,
+  /// so a small pan reuses the outline.
+  /// @param dashWorkUnits Result of \ref EstimateDashWorkUnits for the stroke.
+  [[nodiscard]] std::optional<Box2d> dashBoundsFor(std::size_t dashWorkUnits) const {
+    constexpr double kPanPadding = 0.5;
+    return dashWorkUnits > Path::kMaximumDashesPerSubpath ? localTargetBounds(kPanPadding)
+                                                          : std::nullopt;
+  }
+
+  /// Builds the stroke outline of \p geometry and records it for the perf/regression counters.
+  /// Cache hits do not call this, so the counters measure the flattening work a frame actually
+  /// performed - and, because the point count scales with the flattening density, it is the
+  /// observable signal that the tolerance tracked the device scale.
+  /// @param geometry Path to stroke.
+  /// @param style Stroke to expand.
+  /// @param flattenTolerance Tolerance in the space of \p geometry; see \ref
+  ///   strokeFlattenTolerance.
+  /// @param dashBounds Area to build the dashes for; see \ref Path::strokeToFill.
+  /// @return The outline, or an empty path when the stroke has no area or is refused. Past a limit
+  ///   for one stroke, the rest of the frame is refused too. An outline that is empty for another
+  ///   reason leaves out only its stroke, until the points discarded that way pass the frame's cap
+  ///   for stroke outlines. Nothing is built once the frame's geometry has been refused.
+  Path buildStrokeOutline(const Path& geometry, const StrokeStyle& style, double flattenTolerance,
+                          const std::optional<Box2d>& dashBounds = std::nullopt) {
+    if (geometryBudget->rejected()) {
+      return Path();
+    }
+    StrokeRefusal refusal;
+    Path outline = geometry.strokeToFill(style, flattenTolerance, /*usedCoarserOutline=*/nullptr,
+                                         &refusal, dashBounds);
+    if (outline.empty()) {
+      ++(refusal.refused() ? counters.strokeOutlinesRefused : counters.strokeOutlinesEmpty);
+      if (refusal.cause == StrokeRefusal::Cause::Limit ||
+          !drawBudget->reserveStrokeOutputPoints(refusal.points)) {
+        refuseStroke();
+      }
+    } else {
+      ++counters.strokeOutlineFlattens;
+      counters.strokeOutlinePoints += outline.points().size();
+    }
+    return outline;
   }
 
   // --------------------------------------------------------------------
@@ -7047,11 +7144,10 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
       if (geometryBudget->rejected()) {
         break;
       }
-      Path stroked = glyph.strokeToFill(style, strokeFlattenTolerance());
+      Path stroked = buildStrokeOutline(glyph, style, strokeFlattenTolerance());
       if (stroked.empty()) {
         continue;
       }
-      countStrokeOutline(stroked);
       const std::optional<std::size_t> bytes = stroked.retainedBytes();
       if (!bytes.has_value() || !geometryBudget->reserve(0u, 0u, *bytes)) {
         geometryBudget->reject();
@@ -7250,13 +7346,11 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
       if (!decorationPaint.strokeStyle.has_value()) {
         return;
       }
-      // Device-aware flattening, as in every other renderer-side stroke.
       const Path stroked =
-          path.strokeToFill(*decorationPaint.strokeStyle, strokeFlattenTolerance());
+          buildStrokeOutline(path, *decorationPaint.strokeStyle, strokeFlattenTolerance());
       if (stroked.empty()) {
         return;
       }
-      countStrokeOutline(stroked);
       const TextShape shape = textShape(shapes, stroked);
       if (decorationPaint.gradientStroke != nullptr) {
         drawPaintedPathAgainst(textBoundsPath, stroked, *decorationPaint.gradientStroke,
@@ -7275,7 +7369,6 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
                       shape.slot);
       }
     };
-    // The decoration's own fill/stroke order is the declaring element's `paint-order`.
     PaintFillAndStroke(decorationPaint.paintOrder, fillDecoration, strokeDecoration);
   }
 
@@ -7350,6 +7443,33 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
         ImageResource{std::move(bitmap.rgbaPixels), bitmap.width, bitmap.height}, bitmapRect,
         opacity, ImageRendering::Auto);
     encoder->setTransform(deviceFromLocalTransform);
+  }
+
+  /**
+   * Strokes the glyphs of one text run, one text chunk after the other. The dash work of the whole
+   * run is charged first, so a refused run draws no part of its stroke.
+   *
+   * @param glyphs Placed glyph outlines of the run.
+   * @param chunks Text chunks of the run.
+   * @param style Stroke of the run.
+   * @param shapes The text draw's retained shapes, which each drawn shape takes the next of.
+   * @param draw Paints a shape; see \ref drawTextStrokeOutlines.
+   */
+  template <typename DrawFn>
+  void strokeTextRun(std::span<const Path> glyphs, const TextChunkRanges& chunks,
+                     const StrokeStyle& style, TextShapeCursor& shapes, const DrawFn& draw) {
+    if (!reserveRunDashWork(glyphs, style)) {
+      return;
+    }
+    // INVARIANT: The glyph strokes of one text chunk share one winding and one draw, so stroke
+    // opacity applies once where they overlap. Each outline is flattened for the current transform.
+    // The GPU scales it afterwards, so a fixed tolerance would show segments at high zoom.
+    for (const auto& [begin, end] : chunks.ranges(glyphs.size())) {
+      const std::vector<Path> outlines =
+          strokeGlyphOutlines(glyphs.subspan(begin, end - begin), style);
+      drawTextStrokeOutlines(outlines, shapes, draw);
+      releaseTextStrokeOutlines(outlines);
+    }
   }
 #endif  // DONNER_TEXT_ENABLED
 
@@ -9468,18 +9588,19 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
 
   /// Stroke-side of the cache. Builds (or reuses) the `strokeToFill` output and its encode in
   /// one of `source`'s `GeodePathCacheComponent::strokeVariants`, keyed by the stroke style, the
-  /// device-derived flattening tolerance, and the host transform of a `non-scaling-stroke`
-  /// centerline. Returns a `StrokeDerived` pointing into the cached variant, or into
-  /// `strokeScratchPath` for a draw with no entity, past the document budget, or past the
-  /// variants when every one may still be read by an open frame. The caller must check
-  /// `strokedPath == nullptr` for the "zero-stroke" case.
+  /// device-derived flattening tolerance, the host transform of a `non-scaling-stroke` centerline,
+  /// and for a stroke with very many dashes the area it was built for. Returns a `StrokeDerived`
+  /// pointing into the cached variant, or into `strokeScratchPath` for a draw with no entity, past
+  /// the document budget, or past the variants when every one may still be read by an open frame.
+  /// The dash work is charged to the frame whether or not the outline is cached, so a frame is
+  /// refused or not in the same way each time it is drawn. The caller must check
+  /// `strokedPath == nullptr`, for a stroke with no area and for a refused one.
   StrokeDerived getStrokeDerived(EntityHandle source, const Path& geometry,
                                  const StrokeStyle& strokeStyle,
                                  const std::optional<Transform2d>& hostFromLocal) {
     StrokeDerived result;
-    // Device-aware flattening tolerance for this draw. Part of the cache key: a zoom change that
-    // crosses a scale bucket must re-flatten instead of serving the outline tessellated for the
-    // old scale.
+    // INVARIANT: The tolerance is part of the cache key. Otherwise a zoom that crosses a scale
+    // bucket would show the outline flattened for the old scale.
     const double flattenTolerance = strokeFlattenTolerance();
     const auto fromVariant = [&](geode::GeodePathCacheComponent& cache, std::size_t index) {
       geode::GeodePathCacheComponent::StrokeVariant& variant = *cache.strokeVariants[index];
@@ -9496,16 +9617,22 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
     if (source) {
       ensureCacheInvalidationWired(*source.registry());
       auto& cache = source.get_or_emplace<geode::GeodePathCacheComponent>();
+      const auto visibleBounds = [this] { return localTargetBounds(/*padding=*/0.0); };
       if (const std::optional<std::size_t> hit =
-              cache.strokeVariantFor(strokeStyle, flattenTolerance, hostFromLocal)) {
-        return fromVariant(cache, *hit);
+              cache.strokeVariantFor(strokeStyle, flattenTolerance, hostFromLocal, visibleBounds)) {
+        return reserveDashWork(cache.strokeVariants[*hit]->dashWorkUnits) ? fromVariant(cache, *hit)
+                                                                          : result;
       }
 
-      Path stroked = geometry.strokeToFill(strokeStyle, flattenTolerance);
-      if (stroked.empty()) {
-        return result;  // strokedPath stays null.
+      const std::optional<std::size_t> dashWorkUnits = reserveDashWork(geometry, strokeStyle);
+      if (!dashWorkUnits.has_value()) {
+        return result;
       }
-      countStrokeOutline(stroked);
+      const std::optional<Box2d> dashBounds = dashBoundsFor(*dashWorkUnits);
+      Path stroked = buildStrokeOutline(geometry, strokeStyle, flattenTolerance, dashBounds);
+      if (stroked.empty()) {
+        return result;
+      }
       const FillRule fillRule = FillRule::NonZero;
       std::optional<geode::EncodedPath> encoded = encodeGeometry(stroked, fillRule);
       if (!encoded.has_value()) {
@@ -9516,16 +9643,17 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
               .strokeKey = strokeStyle,
               .flattenTolerance = flattenTolerance,
               .hostFromLocal = hostFromLocal,
+              .dashBounds = dashBounds,
               .strokedPath = std::move(stroked),
               .strokedEncode = std::move(*encoded),
               .strokeFillRule = fillRule,
+              .dashWorkUnits = *dashWorkUnits,
           });
       if (const std::optional<std::size_t> stored = storeStrokeVariant(source, cache, candidate)) {
         return fromVariant(cache, *stored);
       }
-      // Every variant may still be read by an open frame, or the document budget refused the
-      // outline: draw from a per-frame outline and leave the cached variants and their residence
-      // in place.
+      // INVARIANT: A candidate that was not stored leaves the cached variants unchanged, because an
+      // open frame may still read them. This draw uses the scratch outline instead.
       strokeScratchPath = std::move(candidate->strokedPath);
       strokeScratchEncode = std::move(candidate->strokedEncode);
       result.strokedPath = &strokeScratchPath;
@@ -9533,12 +9661,15 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
       result.fillRule = fillRule;
       return result;
     }
-    // No-entity fallback: compute and admit into Impl-local scratch buffers.
-    strokeScratchPath = geometry.strokeToFill(strokeStyle, flattenTolerance);
+    const std::optional<std::size_t> dashWorkUnits = reserveDashWork(geometry, strokeStyle);
+    if (!dashWorkUnits.has_value()) {
+      return result;
+    }
+    strokeScratchPath =
+        buildStrokeOutline(geometry, strokeStyle, flattenTolerance, dashBoundsFor(*dashWorkUnits));
     if (strokeScratchPath.empty()) {
       return result;
     }
-    countStrokeOutline(strokeScratchPath);
     result.strokedPath = &strokeScratchPath;
     result.fillRule = FillRule::NonZero;
     strokeScratchEncode = encodeGeometry(strokeScratchPath, result.fillRule);
@@ -10696,6 +10827,10 @@ void RendererGeode::setGradientStopBudgetForTesting(std::size_t maximumStops) {
   impl_->drawBudget->setGradientStopLimitForTesting(maximumStops);
 }
 
+void RendererGeode::setDashWorkBudgetForTesting(std::size_t maximumWorkUnits) {
+  impl_->drawBudget->setDashWorkLimitForTesting(maximumWorkUnits);
+}
+
 void RendererGeode::setSurfaceBudgetForTesting(std::size_t maximumSurfaces,
                                                std::uint64_t maximumBytes) {
   impl_->surfaceBudget->setLimitsForTesting({.bytes = maximumBytes, .surfaces = maximumSurfaces});
@@ -10759,6 +10894,7 @@ RendererResourceStats RendererGeode::resourceStats() const {
       .surfaceLimitBytes = impl_->surfaceBudget->limitBytes(),
       .surfaceBudgetRejected = impl_->surfaceBudget->rejected(),
       .gradientStops = impl_->drawBudget->gradientStops(),
+      .dashWorkUnits = impl_->drawBudget->dashWorkUnits(),
       .drawBudgetRejected = impl_->drawBudget->rejected(),
       .textMaterializationBudgetSupported = true,
       .textUniqueOutlines = impl_->textMaterializationBudget->uniqueOutlines(),
@@ -12190,9 +12326,8 @@ void RendererGeode::drawText(Registry& registry, const components::ComputedTextC
                              const TextParams& params) {
   impl_->flushPendingBatch();
 #ifdef DONNER_TEXT_ENABLED
-  // INVARIANT: The element-level pattern fill and stroke slots and the span pattern slots are
-  // consumed exactly once, on every way out of this draw, so a staged pattern cannot leak onto the
-  // next shape's draw.
+  // INVARIANT: Every way out of this draw releases the staged pattern slots. A slot that stays
+  // would paint the next shape.
   struct PatternSlotRelease {
     Impl& impl;
     ~PatternSlotRelease() {
@@ -12224,8 +12359,6 @@ void RendererGeode::drawText(Registry& registry, const components::ComputedTextC
   const Path textBoundsPath =
       textBounds.isEmpty() ? Path() : PathBuilder().addRect(textBounds).build();
 
-  // INVARIANT: The driver stages the pattern of the text element in `patternFillPaint` and that of
-  // a span in a span pattern slot (see `Impl::runPatternTile`).
   const bool hasPatternFill = impl_->patternFillPaint.has_value();
   const bool hasPatternStroke = impl_->patternStrokePaint.has_value();
   const css::RGBA currentColor = impl_->paint.currentColor;
@@ -12236,27 +12369,22 @@ void RendererGeode::drawText(Registry& registry, const components::ComputedTextC
   std::optional<css::RGBA> defaultFill =
       TextSolidPaint(impl_->paint.fill, impl_->paint.fillOpacity, currentColor, hasPatternFill);
   if (!defaultFill.has_value()) {
-    // INVARIANT: A span can still have its own fill, so the draw goes on.
+    // INVARIANT: The runs are drawn without a default fill too, because a span can have a fill of
+    // its own.
     defaultFill = css::RGBA(0, 0, 0, 0);
   }
 
-  // INVARIANT: Glyph outlines are placed in the text element's local space, so the encoder keeps
-  // the element's transform.
+  // INVARIANT: The encoder holds the element's transform alone. Placed outlines are already in the
+  // element's local space, so adding a glyph's placement here would apply it twice.
   impl_->encoder->setTransform(impl_->deviceFromLocalTransform);
 
-  // INVARIANT: Per-occurrence record storage for this element's solid-fill glyphs. The ordinal
-  // advances across runs, so the element's persistent slots stay in one consecutive range and a
-  // batch can cover the whole element.
+  // INVARIANT: The ordinal advances across runs, so the element's slots stay in one consecutive
+  // range and one batch can cover the whole element.
   Impl::TextRecordCursor textRecords = impl_->beginTextRecords(registry, params.textRootEntity);
-  // INVARIANT: Shapes that the glyph cache's solid fills do not cover are kept across frames.
   Impl::TextShapeCursor textShapes = impl_->beginTextShapes(registry, params.textRootEntity);
 
-  // INVARIANT: Each draw spends at most the per-draw geometry allowance, and only what the frame
-  // has left.
   std::size_t decorationWorkRemaining = std::min(
       Path::kMaximumGeometryQueryWork, impl_->textMaterializationBudget->remainingDecorationWork());
-  // INVARIANT: SVG glyph documents are chosen under the text root's work caps, across every effect
-  // group of the root when the driver supplies the root's selection.
   OpenTypeSvgGlyphTextCache svgGlyphCache(params.svgGlyphSelector);
   for (size_t runIndex = 0; runIndex < runs.size(); ++runIndex) {
     const auto& run = runs[runIndex];
@@ -12272,7 +12400,6 @@ void RendererGeode::drawText(Registry& registry, const components::ComputedTextC
       continue;
     }
 
-    // INVARIANT: A run samples its span's own pattern, or else the text element's.
     const Impl::PatternPaintSlot* fillTile =
         impl_->runPatternTile(text, runIndex, /*forStroke=*/false);
     const Impl::PatternPaintSlot* strokeTile =
@@ -12281,10 +12408,9 @@ void RendererGeode::drawText(Registry& registry, const components::ComputedTextC
         SpanFillColor(text, runIndex, *defaultFill, currentColor, fillTile != nullptr);
     const bool hasFill = spanFill.a != 0;
 
-    // INVARIANT: A span's own fill overrides the element's, also as a gradient reference, which
-    // `SpanFillColor` does not report. Such a gradient wins over the element's pattern, which the
-    // driver staged only for the element. Both are a `PaintResolvedReference`; only the staged slot
-    // tells a pattern from a gradient. `RendererTinySkia::drawText` follows the same rules.
+    // INVARIANT: `SpanFillColor` returns the inherited color for a paint reference, so a gradient
+    // or pattern is taken from the paint server. A span's own fill wins over the element's, also
+    // over a pattern staged for the element.
     const bool spanOverridesFill = runIndex < text.spans.size() && text.spans[runIndex].ownsFill();
     const components::ResolvedPaintServer& fillServer =
         spanOverridesFill ? text.spans[runIndex].resolvedFill : impl_->paint.fill;
@@ -12298,20 +12424,15 @@ void RendererGeode::drawText(Registry& registry, const components::ComputedTextC
                                    ? text.spans[runIndex].fillOpacity * text.spans[runIndex].opacity
                                    : impl_->paint.fillOpacity;
 
-    // INVARIANT: A run paints a pattern fill only when its fill server is a paint server reference
-    // that is not a gradient, from the tile staged for it: its span's own pattern, or the text
-    // element's. A span whose own fill is a solid paints that solid, so a fully transparent one
-    // (`fill-opacity="0"`, `transparent`) paints nothing rather than the element's pattern.
-    // `!fillIsGradient` ensures a span's own gradient is drawn as a gradient (above) rather than a
-    // pattern.
+    // INVARIANT: Only a paint reference that is not a gradient samples the staged tile. A span
+    // whose own fill is a transparent solid paints nothing, not the element's pattern.
     const bool usePatternFill =
         fillTile != nullptr && !hasFill && !fillIsGradient &&
         std::holds_alternative<components::PaintResolvedReference>(fillServer);
 
-    // INVARIANT: A span's computed stroke decides how its glyphs are stroked, as in
-    // `RendererTinySkia::drawText`. Its computed style already inherits the text element's stroke
-    // properties where the span sets none of its own, so a span whose stroke computes to `none`, or
-    // whose stroke-width computes to zero, is not stroked even when the text element is.
+    // INVARIANT: A span's computed stroke already contains what the span inherits, so it decides
+    // alone. A span with the stroke `none` or a zero width is not stroked, even if the text element
+    // is.
     std::optional<css::RGBA> strokeColor;
     std::optional<StrokeStyle> strokeStyle;
     const components::ResolvedPaintServer* strokeServer = &impl_->paint.stroke;
@@ -12344,10 +12465,8 @@ void RendererGeode::drawText(Registry& registry, const components::ComputedTextC
         if (color.has_value() && color->a != 0) {
           strokeColor = color;
         }
-        // INVARIANT: Only a solid with coverage or a paint server reference strokes the run. The
-        // element's staged pattern stroke is not a stroke of its own: a span whose stroke is a
-        // fully transparent solid (`stroke-opacity="0"`, `transparent`) paints nothing rather than
-        // the element's pattern.
+        // INVARIANT: The element's staged pattern is not a stroke of its own. A span whose stroke
+        // is a transparent solid paints nothing, not that pattern.
         const bool strokeIsServer =
             std::holds_alternative<components::PaintResolvedReference>(*strokeServer);
         if (strokeColor.has_value() || strokeIsServer) {
@@ -12355,25 +12474,20 @@ void RendererGeode::drawText(Registry& registry, const components::ComputedTextC
         }
       }
     }
-    // INVARIANT: The stroke follows the precedence of the fill above: a span's own gradient wins
-    // over the element's pattern, and an element's reference is a gradient only when no pattern
-    // stroke is staged.
+    // INVARIANT: Gradients and patterns are both a `PaintResolvedReference`. The element's
+    // reference is taken as a gradient only if no pattern stroke is staged for it.
     const bool strokeIsGradient =
         strokeStyle.has_value() && !strokeColor.has_value() && !textBoundsPath.empty() &&
         (spanOverridesStroke
              ? paintReferenceIsGradient(*strokeServer)
              : (std::holds_alternative<components::PaintResolvedReference>(*strokeServer) &&
                 !impl_->patternStrokePaint.has_value()));
-    // INVARIANT: Paint a pattern stroke from the run's staged tile only when its stroke server is a
-    // paint server reference (`strokeStyle` without `strokeColor` implies one) that is not a
-    // gradient: a span's own gradient is drawn above.
     const bool usePatternStroke = strokeStyle.has_value() && !strokeColor.has_value() &&
                                   !strokeIsGradient && strokeTile != nullptr;
     const bool hasStrokePaint = strokeColor.has_value() || strokeIsGradient || usePatternStroke;
 
-    // INVARIANT: The run's gradient fill and stroke are each resolved at most once, fill first as
-    // on the CPU renderer, before the run is skipped for having nothing to paint, and every glyph
-    // of the run draws from them.
+    // INVARIANT: The gradients are resolved before a run without paint is skipped, fill first and
+    // at most once per run. The CPU renderer does the same, so both charge the same gradient stops.
     std::vector<geode::LinearGradientParams::Stop> runFillStops;
     std::vector<geode::LinearGradientParams::Stop> runStrokeStops;
     ResolvedGradientPaint runFillResolution;
@@ -12387,8 +12501,6 @@ void RendererGeode::drawText(Registry& registry, const components::ComputedTextC
 
     const TextDecoration spanDecoration =
         runIndex < text.spans.size() ? text.spans[runIndex].textDecoration : params.textDecoration;
-    // INVARIANT: The span's own computed paint, an explicit `none` included, as on the CPU
-    // renderer.
     const OpenTypeSvgGlyphContextPaint svgGlyphContext = TextRunSvgGlyphContextPaint(
         {.fill = impl_->paint.fill, .stroke = impl_->paint.stroke, .currentColor = currentColor},
         text, runIndex);
@@ -12418,15 +12530,13 @@ void RendererGeode::drawText(Registry& registry, const components::ComputedTextC
       continue;
     }
 
-    // INVARIANT: A solid fill draws each glyph from shared resident geometry: the outline is cached
-    // once per glyph identity and the occurrence contributes only a placement transform. Gradient,
-    // pattern, and stroke paint still consume a glyph outline placed in the element's local space,
-    // so those keep building placed paths.
+    // INVARIANT: Only a solid fill draws from the shared glyph geometry, with a placement transform
+    // for each occurrence. Every other paint needs outlines placed in the element's local space.
     const GlyphGeometryModes glyphModes =
         ResolveGlyphGeometryModes(hasFill, fillIsGradient, usePatternFill, hasStrokePaint,
                                   static_cast<bool>(run.stretchedTextPath));
 
-    // INVARIANT: Glyph occurrences are in paint order, parallel to `runGlyphPaths` when both are
+    // INVARIANT: The occurrences are in paint order, and parallel to `runGlyphPaths` when both are
     // filled.
     std::vector<RunGlyphOccurrence> runGlyphOccurrences;
     std::vector<Path> runGlyphPaths;
@@ -12438,8 +12548,8 @@ void RendererGeode::drawText(Registry& registry, const components::ComputedTextC
     if (glyphModes.placedPaths) {
       runGlyphPaths.reserve(run.glyphs.size());
     }
-    // INVARIANT: A run with only decoration lines has no glyph paint, and must not fetch, encode
-    // and permanently cache outlines that nothing draws.
+    // INVARIANT: A run that paints only decoration lines builds no glyph geometry. Otherwise it
+    // would encode and keep an outline for each glyph that nothing draws.
     const bool runNeedsGlyphGeometry = glyphModes.residentFill || glyphModes.placedPaths;
     const std::span<const TextGlyph> geometryGlyphs = runNeedsGlyphGeometry
                                                           ? std::span<const TextGlyph>(run.glyphs)
@@ -12451,7 +12561,7 @@ void RendererGeode::drawText(Registry& registry, const components::ComputedTextC
       const GlyphFaceScale face = ResolveGlyphFace(textEngine, run, glyph, scale, runBitmapOnly);
       if (!ShouldMaterializeVectorGlyph(svgGlyphs, colrGlyphs, bitmapGlyphs, glyphIndex, glyph,
                                         face)) {
-        // INVARIANT: Supported color resources replace the outline and spend no outline budget.
+        // INVARIANT: A supported color glyph replaces the outline, so it charges no outline budget.
         continue;
       }
       if (glyphModes.warped) {
@@ -12461,18 +12571,19 @@ void RendererGeode::drawText(Registry& registry, const components::ComputedTextC
                 geode::FillCubicToleranceFor(impl_->deviceFromLocalTransform))) {
           return;
         }
-        // INVARIANT: Spaces advance along the path without producing an outline to paint.
+        // INVARIANT: A space adds no outline, so its index is not added either.
+        // `outlineGlyphIndices` stays parallel to `runGlyphPaths`.
         if (runGlyphPaths.size() != pathCount) {
           outlineGlyphIndices.push_back(glyphIndex);
         }
         continue;
       }
 
-      // INVARIANT: PlacedTextGeometry splits outline and placement for both backends, so they
-      // cannot differ in placement: the raw outline is stretched first, then rotated and moved.
+      // INVARIANT: An outline is stretched first, then rotated and translated, as on the CPU
+      // renderer. In another order the stretch would follow the rotated axes.
       geode::GlyphGeometryKey key;
-      // INVARIANT: The font handle's entity id, versioned by entt, so a font that is unloaded and a
-      // different one loaded into the same slot cannot be mistaken for the original.
+      // INVARIANT: The entity id contains a version, so a font loaded into the slot of an unloaded
+      // font gets a different key.
       key.fontId = static_cast<uint64_t>(static_cast<uint32_t>(face.font.entity()));
       key.glyphIndex = static_cast<uint32_t>(glyph.glyphIndex);
       key.variations = runVariations.resolve(face.font);
@@ -12504,15 +12615,14 @@ void RendererGeode::drawText(Registry& registry, const components::ComputedTextC
     const auto drawRunFill = [&]() -> bool {
       const auto drawResident = [&](std::size_t outline) {
         const RunGlyphOccurrence& occurrence = runGlyphOccurrences[outline];
-        // INVARIANT: The ordinal advances even for an occurrence whose encode turns out empty (a
-        // whitespace-only outline), so an element's occurrence -> slot mapping stays stable across
-        // frames. That occurrence's slot is allocated and then left alone: the emit returns before
-        // any record is written, so the slot holds nothing and no draw reads it.
+        // INVARIANT: The ordinal advances for an outline without an encoding too, so an element's
+        // occurrences keep their slots across frames. Such a slot is never written, and no draw
+        // reads it.
         const geode::GeodeRecordSlab::Slot* recordSlot = nullptr;
         std::vector<uint8_t>* recordCache = nullptr;
         impl_->nextTextRecord(textRecords, registry, recordSlot, recordCache);
-        // INVARIANT: `Transform2d`'s product applies its left operand first, so the glyph's
-        // placement into element-local space comes before the element's device transform.
+        // INVARIANT: `Transform2d` applies its left operand first: the glyph is placed in the
+        // element's local space, then mapped to the device.
         impl_->emitGlyphFill(*occurrence.entry, spanFill,
                              occurrence.localFromGlyph * impl_->deviceFromLocalTransform,
                              recordSlot, recordCache);
@@ -12543,9 +12653,9 @@ void RendererGeode::drawText(Registry& registry, const components::ComputedTextC
                                : PaintTextGlyphFillInOrder(run.glyphs.size(), outlineGlyphIndices,
                                                            drawColors, drawPlaced);
       if (glyphModes.residentFill) {
-        // INVARIANT: Stroke, decoration, and the next run all emit straight through the encoder
-        // without flushing, so close the batch here or they would land ahead of these glyphs. The
-        // flush leaves the encoder transform at identity; restore the element's.
+        // INVARIANT: The batch ends here. Stroke, decoration and the next run are encoded at once,
+        // so they would be painted below glyphs that still wait in the batch. The flush resets the
+        // encoder's transform, so the element's is set again.
         impl_->flushPendingBatch();
         impl_->encoder->setTransform(impl_->deviceFromLocalTransform);
       }
@@ -12554,8 +12664,8 @@ void RendererGeode::drawText(Registry& registry, const components::ComputedTextC
     const auto drawStrokeShape = [&](const Path& stroked, const Impl::TextShape& shape) {
       const FillRule strokeRule = FillRule::NonZero;
       if (strokeIsGradient) {
-        // SPEC: SVG 2 resolves `objectBoundingBox` units of a stroke against the text's own box,
-        // not the box of the stroked outline.
+        // SPEC: SVG 2 section 8.10 (Bounding boxes): the object bounding box leaves out the stroke,
+        // so the gradient uses the bounds of the text and not those of the stroke outline.
         impl_->drawPaintedPathAgainst(
             textBoundsPath, stroked, *strokeServer, strokeOpacity, strokeRule, shape.encoded,
             shape.slot, Impl::TextShapeGradientSlot(shape, runStrokeGradient), runStrokeGradient);
@@ -12572,28 +12682,15 @@ void RendererGeode::drawText(Registry& registry, const components::ComputedTextC
       }
     };
     const auto drawRunStroke = [&]() {
-      if (!hasStrokePaint) {
-        return;
-      }
-      // INVARIANT: Each text chunk of the run is stroked as one shape, as resvg strokes the part of
-      // a span in one chunk: the stroke pieces share one winding and one draw, so where the strokes
-      // of adjacent glyphs overlap, stroke opacity applies once. Each glyph's stroke is expanded on
-      // its own (stroking a path strokes its contours independently), with the same device-aware
-      // tolerance as `drawPath`'s stroke: glyph outlines are submitted in text-local space and
-      // scaled on the GPU, so the flattening must track the draw transform or stroked glyphs facet
-      // at high zoom.
-      const std::span<const Path> paths(runGlyphPaths);
-      for (const auto& [begin, end] : runChunks.ranges(paths.size())) {
-        const std::vector<Path> outlines =
-            impl_->strokeGlyphOutlines(paths.subspan(begin, end - begin), *strokeStyle);
-        impl_->drawTextStrokeOutlines(outlines, textShapes, drawStrokeShape);
-        impl_->releaseTextStrokeOutlines(outlines);
+      if (hasStrokePaint) {
+        impl_->strokeTextRun(runGlyphPaths, runChunks, *strokeStyle, textShapes, drawStrokeShape);
       }
     };
 
-    // SPEC: CSS Text Decoration 3: a decoration uses the paint and font metrics of the element that
-    // declares it. Underlines and overlines paint beneath the run's glyphs, and line-throughs above
-    // them.
+    // SPEC: CSS Text Decoration 3 sections 2 and 5.1 (Painting Order of Text Decorations), adopted
+    // by SVG 2 section 11.11: underlines and overlines are painted beneath the text and
+    // line-throughs above it. The paint and the font metrics are those of the element that declares
+    // the decoration.
     const auto drawDecorations = [&](TextDecoration emittedLines) {
       if (!hasDrawableDecoration(spanDecoration) || run.glyphs.empty() ||
           runIndex >= text.spans.size()) {
@@ -12607,7 +12704,6 @@ void RendererGeode::drawText(Registry& registry, const components::ComputedTextC
                                : std::span<const components::TextDecorationOrigin>(&fallback, 1);
       const Impl::TextRunFillPaint runFill{spanFill, fillIsGradient ? &fillServer : nullptr,
                                            usePatternFill, fillTile, fillOpacity};
-      // INVARIANT: Origins with no line in this pass are skipped before their paint is resolved.
       ForEachEmittingOrigin(
           origins, emittedLines, [&](const components::TextDecorationOrigin& decoration) {
             const Impl::TextDecorationPaint decorationPaint = impl_->resolveTextDecorationPaint(

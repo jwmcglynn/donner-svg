@@ -169,7 +169,7 @@ structure	feat:svg2/aria-and-role-attributes	conformant	-	-	yes
 structure	feat:svg2/never-rendered-element-types	conformant	-	-	yes
 structure	feat:svg2/non-rendered-five-situations	conformant	-	-	yes
 structure	feat:svg2/display-none-keeps-references	conformant	-	-	yes
-structure	feat:svg2/error-processing-continue	partial	low	S	yes
+structure	feat:svg2/error-processing-continue	conformant	-	-	yes
 structure	feat:svg2/processing-mode-dynamic-interactive	partial	low	XL	yes
 structure	feat:svg2/processing-mode-animated	missing	low	S	no
 structure	feat:svg2/processing-mode-secure-animated	conformant	-	-	yes
@@ -205,7 +205,7 @@ structure	feat:svg2/style-content-applied	conformant	-	-	yes
 structure	feat:svg2/style-never-rendered	conformant	-	-	yes
 structure	feat:svg2/style-dynamic-update	conformant	-	-	yes
 structure	feat:svg2/style-multiple-sheets-order	conformant	-	-	yes
-structure	feat:svg2/style-child-element-error	divergent	low	S	yes
+structure	feat:svg2/style-child-element-error	conformant	-	-	yes
 structure	feat:svg2/xml-stylesheet-processing-instruction	partial	low	M	yes
 structure	feat:svg2/html-link-stylesheet	not-applicable	-	-	no
 structure	feat:svg2/script-not-executed	conformant	-	-	yes
