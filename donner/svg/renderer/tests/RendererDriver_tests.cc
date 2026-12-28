@@ -5633,10 +5633,10 @@ TEST_F(RendererDriverTest, UseOccurrenceTextSkipsPositionCloneAndCapsPositionedC
 TEST_F(RendererDriverTest, UseOccurrenceTextChargesTextPathStorage) {
   DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
   // The path takes at least 1.6 MB, so the 32 MB that a frame may copy hold at most 20 copies.
-  constexpr int kPoints = 100000;
+  constexpr std::size_t kPoints = 100000;
   constexpr int kUses = 40;
   std::string svg = "<defs><path id=\"line\" d=\"M0 0H1";
-  for (int i = 2; i < kPoints; ++i) {
+  for (std::size_t i = 2; i < kPoints; ++i) {
     svg += i % 2 == 0 ? "V1" : "V0";
   }
   svg += "\"/><text id=\"text\" x=\"10\"><textPath href=\"#line\">a</textPath></text></defs>";
@@ -5661,10 +5661,12 @@ TEST_F(RendererDriverTest, UseOccurrenceTextChargesTextPathStorage) {
   const auto* computed = element->entityHandle().try_get<components::ComputedTextComponent>();
   ASSERT_THAT(computed, testing::NotNull());
   EXPECT_TRUE(computed->hasAuthoredPositionLists);
-  const auto hasLongPath = [](const auto& span) {
-    return span.pathSpline.has_value() && span.pathSpline->points().size() >= kPoints;
-  };
-  ASSERT_TRUE(std::any_of(computed->spans.begin(), computed->spans.end(), hasLongPath));
+  std::vector<std::optional<std::size_t>> pathPointsOfSpans;
+  for (const auto& span : computed->spans) {
+    pathPointsOfSpans.push_back(span.pathSpline ? std::optional(span.pathSpline->points().size())
+                                                : std::nullopt);
+  }
+  ASSERT_THAT(pathPointsOfSpans, testing::Contains(testing::Optional(testing::Ge(kPoints))));
   EXPECT_THAT(drawCalls, testing::AllOf(testing::Ge(1), testing::Le(20)));
 }
 
