@@ -450,13 +450,40 @@ components::ResolvedPaintServer ResolveTextPaintServerForBounds(Registry& regist
   return PaintServer::None();
 }
 
-components::ResolvedPaintServer ResolveTextSpanStrokePaintForBounds(
+/// Style that paints one layout run of a text root.
+struct TextRunStyleForBounds {
+  Entity styleEntity = entt::null;  ///< Element that the run's lengths resolve against.
+  const PropertyRegistry* properties = nullptr;  ///< Style of the run, or null if it has none.
+  bool externalStroke = false;                   ///< Whether an external `<use>` host strokes it.
+  bool isPseudoElement = false;  ///< Whether \ref properties is not the style of the element.
+};
+
+TextRunStyleForBounds ResolveTextRunStyleForBounds(
+    Registry& registry, const TextStyleContext* styleContext,
+    const components::ComputedTextGeometryComponent& geometry, Entity sourceEntity,
+    std::size_t run) {
+  const auto [styleEntity, style] =
+      ResolveTextSpanStyleForBounds(registry, styleContext, sourceEntity);
+  if (style == nullptr || !style->properties()) {
+    return {.styleEntity = styleEntity};
+  }
+  const PropertyRegistry* pseudoStyle =
+      run < geometry.pseudoStyleByRun.size() ? geometry.pseudoStyleByRun[run].get() : nullptr;
+  const bool overridesStroke =
+      pseudoStyle != nullptr && pseudoStyle->stroke.get() != style->properties()->stroke.get();
+  return {.styleEntity = styleEntity,
+          .properties = pseudoStyle != nullptr ? pseudoStyle : style->properties(),
+          .externalStroke = style->externalStroke && !overridesStroke,
+          .isPseudoElement = pseudoStyle != nullptr};
+}
+
+components::ResolvedPaintServer ResolveTextRunStrokePaintForBounds(
     Registry& registry, const components::RenderingInstanceComponent& instance,
-    const components::ComputedStyleComponent& style) {
+    const TextRunStyleForBounds& style) {
   if (style.externalStroke) {
     return ResolveExternalTextStrokePaintForBounds(registry);
   }
-  const PaintServer strokePaint = style.properties()->stroke.get().value();
+  const PaintServer strokePaint = style.properties->stroke.get().value();
   if (strokePaint.is<PaintServer::ContextFill>()) {
     return instance.spanContextFill;
   }
@@ -595,6 +622,26 @@ struct TextBoundsContext {
   const TextStyleContext* styleContext = nullptr;
 };
 
+/// Resolves stroke widths of a text's glyphs. Glyphs of one run share the font metrics.
+class TextStrokeWidthResolverForBounds {
+public:
+  double operator()(Registry& registry, const TextBoundsContext& ctx,
+                    const TextRunStyleForBounds& style) {
+    if (!resolver_ || styleEntity_ != style.styleEntity || properties_ != style.properties) {
+      styleEntity_ = style.styleEntity;
+      properties_ = style.properties;
+      resolver_.emplace(EntityHandle(registry, style.styleEntity), ctx.viewBox,
+                        ctx.strokeLengthScale, style.isPseudoElement ? style.properties : nullptr);
+    }
+    return (*resolver_)(style.properties->strokeWidth.get().value());
+  }
+
+private:
+  Entity styleEntity_ = entt::null;
+  const PropertyRegistry* properties_ = nullptr;
+  std::optional<components::StrokeLengthResolver> resolver_;
+};
+
 void AccumulateTextCharacterInkBounds(const components::ComputedTextGeometryComponent& geometry,
                                       const TextEffectOwnerBoundsBucket& bucket,
                                       double instanceOpacity, Box2d& localBounds,
@@ -613,6 +660,7 @@ bool AccumulateTextOutlineStrokeBounds(Registry& registry,
                                        const TextEffectOwnerBoundsBucket& bucket,
                                        const TextBoundsContext& ctx, Box2d& localBounds,
                                        bool& hasLocalBounds, std::size_t& visits) {
+  TextStrokeWidthResolverForBounds resolveStrokeWidth;
   for (const IndexedSpanItemForBounds& item : bucket.glyphs) {
     ++visits;
     const double effectiveOpacity = ctx.instanceOpacity * item.layerOpacity;
@@ -622,23 +670,21 @@ bool AccumulateTextOutlineStrokeBounds(Registry& registry,
     const auto& glyph = geometry.glyphs[item.index];
     UnionLocalBounds(localBounds, hasLocalBounds, glyph.extent);
 
-    const auto [styleEntity, spanStyle] =
-        ResolveTextSpanStyleForBounds(registry, ctx.styleContext, glyph.sourceEntity);
-    if (spanStyle == nullptr || !spanStyle->properties()) {
+    const TextRunStyleForBounds runStyle = ResolveTextRunStyleForBounds(
+        registry, ctx.styleContext, geometry, glyph.sourceEntity, glyph.run);
+    if (runStyle.properties == nullptr) {
       continue;
     }
-    const auto& props = *spanStyle->properties();
+    const PropertyRegistry& props = *runStyle.properties;
     const css::RGBA currentColor =
         props.color.get().value().resolve(css::RGBA::RGB(0, 0, 0), /*opacity=*/1.0f);
     const components::ResolvedPaintServer strokePaint =
-        ResolveTextSpanStrokePaintForBounds(registry, instance, *spanStyle);
+        ResolveTextRunStrokePaintForBounds(registry, instance, runStyle);
     if (!ResolvedPaintContributesBounds(strokePaint, currentColor,
                                         effectiveOpacity * props.strokeOpacity.get().value())) {
       continue;
     }
-    components::StrokeLengthResolver strokeLengthResolver(EntityHandle(registry, styleEntity),
-                                                          ctx.viewBox, ctx.strokeLengthScale);
-    const double strokeWidth = strokeLengthResolver(props.strokeWidth.get().value());
+    const double strokeWidth = resolveStrokeWidth(registry, ctx, runStyle);
     if (!(strokeWidth > 0.0)) {
       continue;
     }
@@ -666,17 +712,16 @@ void AccumulateTextIntrinsicStrokeBounds(Registry& registry,
       continue;
     }
     const auto& intrinsic = geometry.intrinsicGlyphs[item.index];
-    const auto [styleEntity, spanStyle] =
-        ResolveTextSpanStyleForBounds(registry, ctx.styleContext, intrinsic.sourceEntity);
-    (void)styleEntity;
-    if (spanStyle == nullptr || !spanStyle->properties()) {
+    const TextRunStyleForBounds runStyle = ResolveTextRunStyleForBounds(
+        registry, ctx.styleContext, geometry, intrinsic.sourceEntity, intrinsic.run);
+    if (runStyle.properties == nullptr) {
       continue;
     }
-    const auto& props = *spanStyle->properties();
+    const PropertyRegistry& props = *runStyle.properties;
     const css::RGBA currentColor =
         props.color.get().value().resolve(css::RGBA::RGB(0, 0, 0), /*opacity=*/1.0f);
     const components::ResolvedPaintServer strokePaint =
-        ResolveTextSpanStrokePaintForBounds(registry, instance, *spanStyle);
+        ResolveTextRunStrokePaintForBounds(registry, instance, runStyle);
     if (OpenTypeSvgContextStrokeContributesBounds(strokePaint, currentColor)) {
       UnionLocalBounds(localBounds, hasLocalBounds, *intrinsic.strokedExtent);
     }

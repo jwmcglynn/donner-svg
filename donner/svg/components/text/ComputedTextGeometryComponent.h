@@ -2,6 +2,7 @@
 /// @file
 
 #include <entt/entity/entity.hpp>  // entt::entity, entt::null
+#include <memory>
 #include <optional>
 #include <unordered_map>
 #include <vector>
@@ -11,6 +12,12 @@
 #include "donner/base/Vector2.h"
 #include "donner/svg/resources/FontCatalogTypes.h"
 #include "donner/svg/text/TextTypes.h"
+
+namespace donner::svg {
+
+class PropertyRegistry;
+
+}  // namespace donner::svg
 
 namespace donner::svg::components {
 
@@ -81,6 +88,9 @@ struct ComputedTextGeometryComponent {
   double descentPx = 0.0;                       ///< Root run descent below its baseline.
   std::unordered_map<entt::entity, Box2d> objectBoundsByEntity;
   ///< Glyph-cell bounds by text content entity subtree, built once per text root.
+  /// Style of each layout run that a `::first-line` or `::first-letter` rule changed, or null for
+  /// a run with the style of its source element. Empty if the text has no such rule.
+  std::vector<std::shared_ptr<const PropertyRegistry>> pseudoStyleByRun;
 };
 
 }  // namespace donner::svg::components

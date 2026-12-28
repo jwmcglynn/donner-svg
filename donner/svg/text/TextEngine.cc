@@ -13086,6 +13086,16 @@ bool CanReuseGlyphGeometry(const components::ComputedTextGeometryComponent& exis
          (!existing.retryAfterTextPathWorkRejection || !workCanRetry);
 }
 
+/// Where layout of the text \p textRootEntity stores the style of each run, or null if the text has
+/// no pseudo-element rules. A text has one layout run per span.
+std::vector<std::shared_ptr<const PropertyRegistry>>* PseudoStyleByRunOutput(
+    const Registry& registry, Entity textRootEntity,
+    components::ComputedTextGeometryComponent& geometry) {
+  return registry.all_of<components::ComputedTextPseudoStylesComponent>(textRootEntity)
+             ? &geometry.pseudoStyleByRun
+             : nullptr;
+}
+
 }  // namespace
 
 const components::ComputedTextGeometryComponent& TextEngine::ensureComputedTextGeometryComponent(
@@ -13122,13 +13132,15 @@ const components::ComputedTextGeometryComponent& TextEngine::ensureComputedTextG
   const EntityHandle rootHandle(registry_, textRootEntity);
   const TextLayoutParams params = buildTextLayoutParams(registry_, rootHandle, *style, *textComp);
   syncPseudoFontCache();
+  components::ComputedTextGeometryComponent cache;
+  auto* pseudoStyleByRun = PseudoStyleByRunOutput(registry_, textRootEntity, cache);
   ResolvePerSpanLayoutStyles(registry_, textRootEntity, styledText, params.viewBox,
-                             params.fontMetrics, /*styleContext=*/nullptr, pseudoFontCache_.get());
+                             params.fontMetrics, /*styleContext=*/nullptr, pseudoFontCache_.get(),
+                             pseudoStyleByRun);
   TrimWrappedFirstLinePseudoStyles(registry_, textRootEntity, fontManager_, *backend_, styledText,
                                    params, /*styleContext=*/nullptr, variationWorkLimit_,
-                                   pseudoFontCache_.get());
+                                   pseudoFontCache_.get(), pseudoStyleByRun);
 
-  components::ComputedTextGeometryComponent cache;
   std::vector<TextRun> runs;
   {
     const auto capture = fontManager_.captureDependencies(cache.fontDependencies);
@@ -13286,14 +13298,16 @@ components::ComputedTextGeometryComponent TextEngine::occurrenceGeometry(
   components::ComputedTextComponent styledText = *computedText;
   const TextLayoutParams params = buildTextLayoutParams(registry_, styleRoot, *style, *textComp);
   syncPseudoFontCache();
+  components::ComputedTextGeometryComponent geometry;
+  auto* pseudoStyleByRun = PseudoStyleByRunOutput(registry_, textRootEntity, geometry);
   ResolvePerSpanLayoutStyles(registry_, textRootEntity, styledText, params.viewBox,
-                             params.fontMetrics, &styleContext, pseudoFontCache_.get());
+                             params.fontMetrics, &styleContext, pseudoFontCache_.get(),
+                             pseudoStyleByRun);
   TrimWrappedFirstLinePseudoStyles(registry_, textRootEntity, fontManager_, *backend_, styledText,
                                    params, &styleContext, variationWorkLimit_,
-                                   pseudoFontCache_.get());
+                                   pseudoFontCache_.get(), pseudoStyleByRun);
   std::vector<TextRun> runs = const_cast<TextEngine*>(this)->layout(styledText, params);
 
-  components::ComputedTextGeometryComponent geometry;
   bool hasInkBounds = false;
   bool hasEmBoxBounds = false;
   std::size_t objectBoundingBoxSpanVisits = 0;
