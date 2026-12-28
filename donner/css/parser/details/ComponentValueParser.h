@@ -101,7 +101,6 @@ struct ComponentValueParsingContext {
     }
     ~RecursionGuard() { --context_.depth_; }
 
-    // No copying or moving.
     RecursionGuard(const RecursionGuard&) = delete;
     RecursionGuard& operator=(const RecursionGuard&) = delete;
     RecursionGuard(RecursionGuard&&) = delete;
@@ -212,7 +211,6 @@ inline std::optional<TokenIndex> matchingCloser(const Token& token) {
   return std::nullopt;
 }
 
-// Forward declarations.
 template <TokenizerLike<Token> T>
 Function consumeFunction(T& tokenizer, Token::Function&& functionToken, const FileOffset& offset,
                          ParseMode mode, ComponentValueParsingContext& parsingContext);
@@ -229,12 +227,8 @@ ComponentValue consumeComponentValue(T& tokenizer, Token&& token, ParseMode mode
   }
   if (token.is<Token::CurlyBracket>() || token.is<Token::SquareBracket>() ||
       token.is<Token::Parenthesis>()) {
-    // If the current input token is a <{-token>, <[-token>, or <(-token>, consume a simple
-    // block and return it.
     return ComponentValue(consumeSimpleBlock(tokenizer, std::move(token), mode, parsingContext));
   } else if (token.is<Token::Function>()) {
-    // Otherwise, if the current input token is a <function-token>, consume a function and
-    // return it.
     return ComponentValue(consumeFunction(tokenizer, std::move(token.get<Token::Function>()),
                                           token.offset(), mode, parsingContext));
   } else {
