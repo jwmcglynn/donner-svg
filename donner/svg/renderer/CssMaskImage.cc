@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <initializer_list>
 #include <limits>
 #include <numbers>
 #include <span>
@@ -194,6 +195,18 @@ double AverageCoverage(std::span<const LineStop> stops) {
   return std::clamp(sum / total, 0.0, 1.0);
 }
 
+/// The gradient \p gradient, or an undrawable one when the points that define it are out of range.
+CssMaskGradient DrawableOrNot(CssMaskGradient gradient, std::initializer_list<Vector2d> points) {
+  // INVARIANT: A gradient's points and their squares fit in a float. A renderer otherwise has no
+  // paint for the gradient, and draws nothing where it should hide or show something.
+  constexpr double kMaxCoordinate = 1e18;
+  const bool drawable = std::all_of(points.begin(), points.end(), [](const Vector2d& point) {
+    return std::abs(point.x) <= kMaxCoordinate && std::abs(point.y) <= kMaxCoordinate;
+  });
+  return drawable ? std::move(gradient)
+                  : CssMaskGradient{.geometry = CssMaskGradient::Undrawable{}, .stops = {}};
+}
+
 CssMaskGradient UniformGradient(double coverage) {
   return CssMaskGradient{.geometry = CssMaskGradient::Uniform{coverage}, .stops = {}};
 }
@@ -280,12 +293,16 @@ CssMaskGradient ResolveLinear(const CssLinearGradient& gradient, MaskMode mode,
   }
 
   const Vector2d lineStart = tileSize * 0.5 - direction * (lineLength * 0.5);
-  return CssMaskGradient{
-      .geometry = CssMaskGradient::Linear{.start = lineStart + direction * (first * lineLength),
-                                          .end = lineStart + direction * (last * lineLength)},
-      .stops = ToOffsets(stops, first, last),
-      .spreadMethod = gradient.repeating ? GradientSpreadMethod::Repeat : GradientSpreadMethod::Pad,
-  };
+  const Vector2d start = lineStart + direction * (first * lineLength);
+  const Vector2d end = lineStart + direction * (last * lineLength);
+  return DrawableOrNot(
+      CssMaskGradient{
+          .geometry = CssMaskGradient::Linear{.start = start, .end = end},
+          .stops = ToOffsets(stops, first, last),
+          .spreadMethod =
+              gradient.repeating ? GradientSpreadMethod::Repeat : GradientSpreadMethod::Pad,
+      },
+      {start, end});
 }
 
 /// Offset of \p position from the near edge of a tile of \p size.
@@ -357,13 +374,15 @@ CssMaskGradient ResolveRadialPad(std::vector<LineStop> stops, double radius,
   if (stops[stops.size() - 2].position == last) {
     last += 1.0;
   }
-  return CssMaskGradient{
-      .geometry =
-          CssMaskGradient::Radial{
-              .innerRadius = 0.0, .outerRadius = last * radius, .tileFromCircle = tileFromCircle},
-      .stops = ToOffsets(stops, 0.0, last),
-      .spreadMethod = GradientSpreadMethod::Pad,
-  };
+  return DrawableOrNot(
+      CssMaskGradient{
+          .geometry = CssMaskGradient::Radial{.innerRadius = 0.0,
+                                              .outerRadius = last * radius,
+                                              .tileFromCircle = tileFromCircle},
+          .stops = ToOffsets(stops, 0.0, last),
+          .spreadMethod = GradientSpreadMethod::Pad,
+      },
+      {Vector2d(last * radius, 0.0), tileFromCircle.translation()});
 }
 
 CssMaskGradient ResolveRadialRepeat(const std::vector<LineStop>& stops, const Vector2d& radii,
@@ -376,13 +395,16 @@ CssMaskGradient ResolveRadialRepeat(const std::vector<LineStop>& stops, const Ve
     return UniformGradient(AverageCoverage(stops));
   }
   const double inner = std::fmod(std::fmod(first, length) + length, length);
-  return CssMaskGradient{
-      .geometry = CssMaskGradient::Radial{.innerRadius = inner * radii.x,
-                                          .outerRadius = (inner + length) * radii.x,
-                                          .tileFromCircle = tileFromCircle},
-      .stops = ToOffsets(stops, first, first + length),
-      .spreadMethod = GradientSpreadMethod::Repeat,
-  };
+  const double outerRadius = (inner + length) * radii.x;
+  return DrawableOrNot(
+      CssMaskGradient{
+          .geometry = CssMaskGradient::Radial{.innerRadius = inner * radii.x,
+                                              .outerRadius = outerRadius,
+                                              .tileFromCircle = tileFromCircle},
+          .stops = ToOffsets(stops, first, first + length),
+          .spreadMethod = GradientSpreadMethod::Repeat,
+      },
+      {Vector2d(outerRadius, 0.0), tileFromCircle.translation()});
 }
 
 /// Whether an ending shape is too flat to draw its stops.
@@ -423,8 +445,8 @@ CssMaskGradient ResolveRadial(const CssRadialGradient& gradient, MaskMode mode,
       CenterCoordinate(gradient.center.x, tileSize.x, tileBox, fontMetrics, Lengthd::Extent::X),
       CenterCoordinate(gradient.center.y, tileSize.y, tileBox, fontMetrics, Lengthd::Extent::Y));
   const Vector2d radii = EndingShapeRadii(gradient, center, tileSize, fontMetrics);
-  if (!IsDrawable(center) || !IsFinite(radii) || std::min(radii.x, radii.y) < 0.0) {
-    return UniformGradient(0.0);
+  if (!IsFinite(center) || !IsFinite(radii) || std::min(radii.x, radii.y) < 0.0) {
+    return CssMaskGradient{.geometry = CssMaskGradient::Undrawable{}, .stops = {}};
   }
   const Vector2d drawnRadii = DrawnRadii(radii, gradient.shape);
   const std::vector<LineStop> stops =
@@ -496,7 +518,7 @@ Vector2d RoundTileSize(const MaskRepeat& repeat, const Vector2d& areaSize, const
 }
 
 bool IsPositiveSize(const Vector2d& size) {
-  return IsFinite(size) && size.x > 0.0 && size.y > 0.0;
+  return size.x > 0.0 && size.y > 0.0;
 }
 
 /// Whether tiles of \p size can be counted and placed.
@@ -569,6 +591,21 @@ PaintParams GradientPaint(Registry& registry, const CssMaskGradient& gradient) {
   return paint;
 }
 
+/// Whether the extent from \p start to \p end is about as long between the nearest floats.
+bool KeepsSizeInFloat(double start, double end) {
+  // INVARIANT: Renderers draw boxes with float coordinates. Far from the origin, both edges of a
+  // box round to one coordinate, and the box draws nothing. A smaller error only moves an edge.
+  constexpr double kMaxRelativeError = 0.01;
+  constexpr double kMaxError = 0.01;
+  constexpr double kMaxFloat = std::numeric_limits<float>::max();
+  if (!(std::max(std::abs(start), std::abs(end)) <= kMaxFloat)) {
+    return false;
+  }
+  const double floatSize = static_cast<double>(static_cast<float>(end)) - static_cast<float>(start);
+  const double size = end - start;
+  return std::abs(floatSize - size) <= std::max(size * kMaxRelativeError, kMaxError);
+}
+
 /// Draws one gradient over boxes of tile space.
 class GradientPainter {
 public:
@@ -584,11 +621,18 @@ public:
     }
   }
 
-  /// Draws the gradient of the tile that \p targetFromTile places over \p tileSpaceBox.
-  void draw(const Box2d& tileSpaceBox, const Transform2d& targetFromTile) {
+  /// Draws the gradient of the tile that \p targetFromTile places over \p tileSpaceBox. Returns
+  /// false when the box is too far from the origin of the gradient to draw.
+  [[nodiscard]] bool draw(const Box2d& tileSpaceBox, const Transform2d& targetFromTile) {
+    const Box2d box = tileFromGradient_.inverse().transformBox(tileSpaceBox);
+    if (!KeepsSizeInFloat(box.topLeft.x, box.bottomRight.x) ||
+        !KeepsSizeInFloat(box.topLeft.y, box.bottomRight.y)) {
+      return false;
+    }
     renderer_.setTransform(tileFromGradient_ * targetFromTile);
     renderer_.setPaint(paint_);
-    renderer_.drawRect(tileFromGradient_.inverse().transformBox(tileSpaceBox), StrokeParams{});
+    renderer_.drawRect(box, StrokeParams{});
+    return true;
   }
 
 private:
@@ -686,6 +730,7 @@ bool DrawRepeated(RendererInterface& renderer, GradientPainter& painter,
   if (origins.empty()) {
     return false;
   }
+  bool drawn = true;
   for (const Vector2d& origin : origins) {
     if (origins.size() > 1) {
       ResolvedClip clip;
@@ -693,7 +738,7 @@ bool DrawRepeated(RendererInterface& renderer, GradientPainter& painter,
       renderer.setTransform(Transform2d());
       renderer.pushClip(clip);
     }
-    painter.draw(tileBox, Transform2d::Translate(origin));
+    drawn = painter.draw(tileBox, Transform2d::Translate(origin)) && drawn;
     if (origins.size() > 1) {
       renderer.popClip();
     }
@@ -703,7 +748,7 @@ bool DrawRepeated(RendererInterface& renderer, GradientPainter& painter,
   renderer.setTransform(placement.surfaceFromEntity);
   renderer.setPaint(WhitePaint(1.0));
   renderer.drawRect(paintBox, StrokeParams{});
-  return true;
+  return drawn;
 }
 
 /// The tile that covers all of \p box, or nullopt when \p box needs several tiles or has gaps.
@@ -788,7 +833,8 @@ bool DrawCssMaskLayer(RendererInterface& renderer, Registry& gradientRegistry,
   const std::optional<CssMaskTiling> tiling =
       ResolveCssMaskTiling(layer, placement.originBox, placement.fontMetrics);
   if (!tiling) {
-    return true;
+    // INVARIANT: Only a tile without a size covers nothing. Any other tile is out of range.
+    return !IsPositiveSize(ResolveTileSize(layer, placement.originBox, placement.fontMetrics));
   }
   const Box2d paintBox = TiledBox(*tiling, placement.paintBox);
   if (paintBox.isEmpty()) {
@@ -800,17 +846,19 @@ bool DrawCssMaskLayer(RendererInterface& renderer, Registry& gradientRegistry,
                                      Transform2d::Scale(placement.rasterFromSurfaceScale);
   const CssMaskGradient gradient = ResolveCssMaskGradient(
       layer, tiling->tile.size(), deviceFromTile, placement.fontMetrics, placement.currentColor);
+  if (std::holds_alternative<CssMaskGradient::Undrawable>(gradient.geometry)) {
+    return false;
+  }
   GradientPainter painter(renderer, gradientRegistry, gradient);
 
-  std::optional<Vector2d> tileOrigin = SingleTileOrigin(*tiling, paintBox);
-  if (!tileOrigin && std::holds_alternative<CssMaskGradient::Uniform>(gradient.geometry) &&
-      HasNoGaps(*tiling)) {
-    tileOrigin = tiling->tile.topLeft;
+  const std::optional<Vector2d> tileOrigin = SingleTileOrigin(*tiling, paintBox);
+  if (std::holds_alternative<CssMaskGradient::Uniform>(gradient.geometry) &&
+      (tileOrigin || HasNoGaps(*tiling))) {
+    return painter.draw(paintBox, placement.surfaceFromEntity);
   }
   if (tileOrigin) {
-    painter.draw(paintBox + -*tileOrigin,
-                 Transform2d::Translate(*tileOrigin) * placement.surfaceFromEntity);
-    return true;
+    return painter.draw(paintBox + -*tileOrigin,
+                        Transform2d::Translate(*tileOrigin) * placement.surfaceFromEntity);
   }
   return DrawRepeated(renderer, painter, *tiling, paintBox, placement);
 }

@@ -33,7 +33,7 @@ struct CssMaskTiling {
  * @param layer Mask layer with a CSS gradient image.
  * @param originBox Mask positioning area, from `mask-origin`.
  * @param fontMetrics Font metrics for font-relative lengths.
- * @return The tiling, or nullopt when the image has no finite, positive size and paints nothing.
+ * @return The tiling, or nullopt when the image has no size, or is too small or large to draw.
  */
 std::optional<CssMaskTiling> ResolveCssMaskTiling(const components::ResolvedMaskLayer& layer,
                                                   const Box2d& originBox,
@@ -65,7 +65,10 @@ struct CssMaskGradient {
     Transform2d tileFromCircle;  ///< Maps the circles to the ellipses of the tile.
   };
 
-  std::variant<Uniform, Linear, Radial> geometry;                 ///< Shape of the gradient.
+  /// A gradient that is too large for the renderers.
+  struct Undrawable {};
+
+  std::variant<Uniform, Linear, Radial, Undrawable> geometry;     ///< Shape of the gradient.
   std::vector<Stop> stops;                                        ///< Empty when uniform.
   GradientSpreadMethod spreadMethod = GradientSpreadMethod::Pad;  ///< Coverage outside [0, 1].
 };
@@ -112,7 +115,8 @@ struct CssMaskLayerPlacement {
  *   paint server by its registry and entity, so one registry must serve the whole frame.
  * @param layer Mask layer with a CSS gradient image.
  * @param placement Where the layer is painted.
- * @return False when the renderer could not draw the layer.
+ * @return False when the layer may cover something that was not drawn, because the renderer refused
+ *   it or because its size or position is out of range.
  */
 [[nodiscard]] bool DrawCssMaskLayer(RendererInterface& renderer, Registry& gradientRegistry,
                                     const components::ResolvedMaskLayer& layer,

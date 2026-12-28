@@ -450,10 +450,20 @@ TEST(CssMaskImageGradient, ExtremePositionsStayFinite) {
                                          AllOf(testing::Ge(0.0), testing::Le(1.0)))));
 }
 
-TEST(CssMaskImageGradient, RadialCenterThatCannotBeDrawnHidesTheLayer) {
-  CssRadialGradient gradient = Circle(10, {Stop(255), Stop(0)});
-  gradient.center.x.offset = Px(1e40);
-  EXPECT_THAT(Resolve(gradient), IsUniform(0));
+TEST(CssMaskImageGradient, GeometryOutOfRangeCannotBeDrawn) {
+  const auto isUndrawable = Field("geometry", &CssMaskGradient::geometry,
+                                  VariantWith<CssMaskGradient::Undrawable>(testing::_));
+  CssRadialGradient farCenter = Circle(10, {Stop(255), Stop(0)});
+  farCenter.center.x.offset = Px(1e40);
+  EXPECT_THAT(Resolve(farCenter), isUndrawable);
+  EXPECT_THAT(Resolve(Circle(1e39, {Stop(255), Stop(0)})), isUndrawable);
+  CssRadialGradient repeating = Circle(1e39, {Stop(255), Stop(0)});
+  repeating.repeating = true;
+  EXPECT_THAT(Resolve(repeating), isUndrawable);
+  EXPECT_THAT(Resolve(ToRight({Stop(255), Stop(0)}), Vector2d(1e30, 1e30)), isUndrawable);
+
+  // One coverage needs no geometry.
+  EXPECT_THAT(Resolve(Circle(1e39, {Stop(255), Stop(255)})), IsUniform(1));
 }
 
 TEST(CssMaskImageGradient, StopCostCoversEveryResolvedStop) {
