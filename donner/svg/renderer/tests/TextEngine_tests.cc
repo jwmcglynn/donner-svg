@@ -8334,6 +8334,58 @@ TEST(TextEngineTest, UseOccurrencesCacheExplicitLineHeightAndTwoLhAndWrapPreflig
   EXPECT_EQ(familyProvider.missingFamilyCalls, 0);
 }
 
+TEST(TextEngineTest, MeasuringUseOccurrencesOfWrappedFirstLineTextIsBounded) {
+  // The position lists of the text take about 1 MiB, and each occurrence needs its own.
+  constexpr int kCharacters = 10000;
+  constexpr int kOccurrences = 40;
+  ParseWarningSink warnings;
+  auto parsed = parser::SVGParser::ParseSVG(
+      R"(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 300 300">
+        <style>
+          #t, #u { font-size: 10px; inline-size: 2000px; overflow-wrap: anywhere; }
+          #t::first-line { font-size: 40px; }
+        </style>
+        <defs><text id="t" x="10">)" +
+          std::string(kCharacters, 'A') + R"(</text></defs>
+        <use id="u" href="#t"/>
+      </svg>)",
+      warnings);
+  ASSERT_THAT(parsed, NoParseError());
+  SVGDocument document = std::move(parsed.result());
+  Registry& registry = document.registry();
+  FontManager fontManager(registry);
+  TextEngine engine = MakeScriptedEngine(registry, fontManager);
+  const auto text = document.querySelector("#t");
+  const auto use = document.querySelector("#u");
+  ASSERT_THAT(text, testing::Optional(testing::_));
+  ASSERT_THAT(use, testing::Optional(testing::_));
+  engine.prepareForElement(text->entityHandle(), warnings);
+  components::StyleSystem().computeAllStyles(registry, warnings);
+  TextStyleContext context;
+  context.rootEntity = use->entityHandle().entity();
+  context.entities[text->entityHandle().entity()] = use->entityHandle().entity();
+
+  const auto firstCharacterHeights = [&](int count) {
+    const components::StyleResourceBudget::ScopedOccurrenceWork work(registry);
+    std::vector<double> heights;
+    for (int i = 0; i < count; ++i) {
+      const auto geometry = engine.occurrenceGeometry(text->entityHandle(), context);
+      heights.push_back(geometry.characters.empty() ? 0.0
+                                                    : geometry.characters.front().extent.size().y);
+    }
+    return heights;
+  };
+
+  const std::vector<double> heights = firstCharacterHeights(kOccurrences);
+  ASSERT_THAT(heights, testing::SizeIs(kOccurrences));
+  const double styled = heights.front();
+  ASSERT_GT(styled, 0.0);
+  EXPECT_THAT(heights.back(), testing::DoubleNear(styled / 4.0, 1e-6))
+      << "The last occurrence must be measured without its `::first-line` style";
+  EXPECT_THAT(firstCharacterHeights(1), testing::ElementsAre(testing::DoubleNear(styled, 1e-6)))
+      << "A new query starts with a new allowance";
+}
+
 TEST(TextEngineTest, FirstLineMixedCalcLetterSpacingBindsFontMetricsAtPseudoSize) {
   ParseWarningSink warnings;
   const std::string svg = R"(
