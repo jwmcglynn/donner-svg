@@ -515,9 +515,11 @@ Represent clip content as explicit boolean groups rather than integer depth tags
 the required union of sibling geometry and intersection with nested clips. Every glyph contributes a
 path: its outline, or the traced silhouette of its bitmap when it has no outline. A clip path is a
 1-bit mask apart from edge antialiasing, so the silhouette needs no alpha channel and no separate
-leaf type. Tracing is bounded by decoded bytes, decoded strikes, points per glyph and points per
-render preparation; a glyph over a limit contributes nothing. Mask commands carry the full region
-transform, content transform, alpha or luminance mode, and interpolation color space.
+leaf type. Tracing is bounded by points per glyph and, for each document's render tree with its
+`feImage` fragments, by decoded bytes, decoded strikes and points. A glyph over a limit contributes
+nothing, and text that contributes no geometry still counts as an empty shape, so it hides content
+at any nesting level. Mask commands carry the full region transform, content transform, alpha or
+luminance mode, and interpolation color space.
 
 ### General-affine non-scaling strokes
 

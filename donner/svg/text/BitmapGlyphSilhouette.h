@@ -30,10 +30,18 @@ std::optional<Path> TraceBitmapGlyphSilhouette(const TextBackend::BitmapGlyph& b
                                                std::size_t maximumPoints);
 
 /**
- * Work and storage limits shared by every bitmap glyph silhouette of one render preparation.
+ * Work and storage limits shared by every bitmap glyph silhouette of one document's render tree.
+ *
+ * The budget is stored in the registry context. Instantiating the render tree first clears it along
+ * with the computed clip paths. The fragments that `feImage` elements later add to the tree do not
+ * clear it, so they continue with what is left. A document drawn as an image or through an external
+ * `use` has its own registry, and so its own budget.
  *
  * A glyph that does not fit contributes no geometry to its clip path, so exhausting a limit hides
  * content instead of revealing it. Other glyphs and shapes of the clip path still apply.
+ *
+ * Clips take from the budget in the order they are prepared. Once a limit is reached, that order
+ * decides which glyphs are missing, so a partial update can differ from a full one.
  */
 struct BitmapSilhouetteBudget {
   /// Maximum points of one silhouette, about ten times what the most detailed 136 by 128 emoji

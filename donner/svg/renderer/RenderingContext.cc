@@ -241,9 +241,12 @@ std::optional<ClipGeometry> PrepareClipGeometry(EntityHandle entity, bool enforc
   return ClipGeometry{ShapeSystem::geometryHandle(entity), textEntity, path, style, isText};
 }
 
-/// Removes every computed clip path together with the clip geometry and record lists shared
-/// between them.
+/// Removes every computed clip path together with the clip geometry, record lists and bitmap
+/// silhouette limits shared between them.
 void ClearComputedClipPaths(Registry& registry) {
+#ifdef DONNER_TEXT_ENABLED
+  registry.ctx().erase<BitmapSilhouetteBudget>();
+#endif
   registry.clear<ComputedClipPathsComponent>();
   registry.clear<SharedClipGeometryComponent>();
   registry.clear<SharedClipPathsComponent>();
@@ -1813,8 +1816,8 @@ public:
     else if (auto* textEngine = registry_.ctx().find<TextEngine>()) {
       const auto& shared =
           sharedClipGeometry(textEntity, [&](std::vector<std::shared_ptr<const Path>>& paths) {
-            for (Path& glyphPath :
-                 textEngine->computedClipGlyphPaths(textEntity, bitmapSilhouetteBudget_)) {
+            auto& budget = registry_.ctx().emplace<BitmapSilhouetteBudget>();
+            for (Path& glyphPath : textEngine->computedClipGlyphPaths(textEntity, budget)) {
               if (!glyphPath.empty()) {
                 paths.push_back(std::make_shared<const Path>(std::move(glyphPath)));
               }
@@ -2613,11 +2616,6 @@ private:
   CircleClipGeometryBudget circleClipBudget_;  //!< Shared by all basic-shape clips in this pass.
   bool verbose_;                               //!< If true, enable verbose logging.
   bool ignoreNonrenderable_;                   //!< If true, skip the Nonrenderable behavior check.
-
-#ifdef DONNER_TEXT_ENABLED
-  /// Shared by the bitmap glyphs of all text clips in this pass.
-  BitmapSilhouetteBudget bitmapSilhouetteBudget_;
-#endif
 
   int drawOrder_ = 0;             //!< The current draw order index.
   bool feImageFragment_ = false;  //!< Whether this traversal instantiates an feImage fragment.
