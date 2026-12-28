@@ -13662,7 +13662,11 @@ TEST_F(RendererGeodeTest, MultiLayerMaskCompositeChargesAndExhaustsFrameFilterBu
   // Many elements with `exclude` layers reach a limit of the frame. An odd number of layers shows
   // an element, so the first one is visible, and those after the limit must be hidden.
   {
-    RendererGeode renderer = createRenderer();
+    // The filter engine of a device keeps its parameter buffers. As many as this frame needs would
+    // leave the later tests on the shared device less room in a small surface budget.
+    const std::shared_ptr<geode::GeodeDevice> ownDevice = geode::GeodeDevice::CreateHeadless();
+    ASSERT_THAT(ownDevice, testing::NotNull());
+    RendererGeode renderer(ownDevice);
     SVGDocument document = ParseDocumentOrFail(maskedColumns(/*layers=*/21, "exclude"));
     renderer.draw(document);
     EXPECT_THAT(renderer.cssMaskWorkBudget()->refusals, testing::Gt(0u));
