@@ -3785,6 +3785,65 @@ TEST_F(RenderingContextTest, QueriesOfReusedTextLeaveDocumentStyleBudgetUnchange
   }
 }
 
+/// Moving an element discards its cached transform, but it does not restyle the document and so
+/// does not reset the document's budget. Each query after a move needs its own allowance.
+TEST_F(RenderingContextTest, TransformQueriesAfterMovesLeaveDocumentStyleBudgetUnchanged) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  SVGDocument document = ParseSVG(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 200">
+      <style>text::first-letter { font-size: 100px; }</style>
+      <defs>
+        <text id="t" x="10" y="100" font-size="10">AAAA</text>
+        <clipPath id="clip"><rect width="50" height="50"/></clipPath>
+      </defs>
+      <g id="moved" style="transform-box: fill-box" clip-path="url(#clip)">
+        <use id="inner" href="#t"/>
+      </g>
+    </svg>
+  )svg");
+  Registry& registry = document.registry();
+  RenderingContext context(registry);
+  context.instantiateRenderTree(false, warningSink_);
+
+  SVGGraphicsElement moved = document.querySelector("#moved")->cast<SVGGraphicsElement>();
+  const SVGGraphicsElement inner = document.querySelector("#inner")->cast<SVGGraphicsElement>();
+  double offset = 0.0;
+  const auto move = [&] { moved.setTransform(Transform2d::Translate(++offset, 0.0)); };
+
+  struct Query {
+    std::string_view name;
+    std::function<void()> run;
+  };
+  const std::vector<Query> queries{
+      {"elementFromWorld",
+       [&] {
+         move();
+         (void)moved.elementFromWorld();
+       }},
+      {"localTransformForDocumentPose",
+       [&] {
+         move();
+         EXPECT_TRUE(inner.localTransformForDocumentPose(Transform2d()).has_value());
+       }},
+      {"resolvedSimpleClipPathOutline",
+       [&] {
+         move();
+         EXPECT_TRUE(moved.resolvedSimpleClipPathOutline(128, 256, 16384).has_value());
+       }},
+  };
+  for (const Query& query : queries) {
+    SCOPED_TRACE(query.name);
+    query.run();
+    const auto* documentBudget = registry.ctx().find<StyleResourceBudget>();
+    ASSERT_THAT(documentBudget, NotNull());
+    const std::size_t before = documentBudget->declarationByteWork();
+    query.run();
+    EXPECT_THAT(documentBudget->declarationByteWork(), Eq(before));
+    EXPECT_THAT(PseudoStyleBytesOf(registry, query.run), Gt(0u))
+        << "This query resolves no pseudo-element style, so the check above shows nothing.";
+  }
+}
+
 namespace {
 
 constexpr int kReusedTexts = 8;
