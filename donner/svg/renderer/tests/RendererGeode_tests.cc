@@ -17031,5 +17031,41 @@ TEST_F(RendererGeodeTest, EmptyFractionalFilterPrimitiveSubregionDrawsZeroPixels
   }
 }
 
+// A mask that lost a draw to the frame's limits must not show content that the draw would hide. An
+// image is drawn also after the frame refused a gradient, so both the white part of the mask and
+// the masked content are images here, and the black part is a gradient.
+TEST_F(RendererGeodeTest, MaskWithARefusedBlackShapeDoesNotShowWhatItHides) {
+  constexpr std::string_view kWhitePixel =
+      "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAAC0lEQVR42mP4DwQACfsD/"
+      "Wj6HMwAAAAASUVORK5CYII=";
+  const std::string source =
+      R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">
+        <defs>
+          <linearGradient id="black"><stop stop-color="black"/><stop offset="1"/></linearGradient>
+          <mask id="m" maskUnits="userSpaceOnUse" x="0" y="0" width="64" height="64">
+            <image width="64" height="64" href=")svg" +
+      std::string(kWhitePixel) + R"svg("/>
+            <rect x="32" width="32" height="64" fill="url(#black)"/>
+          </mask>
+        </defs>
+        <image width="64" height="64" mask="url(#m)" href=")svg" +
+      std::string(kWhitePixel) + R"svg("/></svg>)svg";
+
+  SVGDocument document = ParseDocumentOrFail(source);
+  RendererGeode unlimited = createRenderer();
+  unlimited.draw(document);
+  const RendererBitmap masked = unlimited.takeSnapshot();
+  ASSERT_THAT(PixelAt(masked, 16, 32), RgbaEq(255, 255, 255, 255))
+      << "Premise: the mask shows the left half";
+  ASSERT_THAT(PixelAt(masked, 48, 32), IsTransparent()) << "Premise: it hides the right half";
+
+  SVGDocument limitedDocument = ParseDocumentOrFail(source);
+  RendererGeode limited = createRenderer();
+  limited.setGradientStopBudgetForTesting(1);
+  limited.draw(limitedDocument);
+  ASSERT_TRUE(limited.resourceStats().drawBudgetRejected) << "Premise: the gradient was refused";
+  EXPECT_THAT(PixelAt(limited.takeSnapshot(), 48, 32), IsTransparent());
+}
+
 }  // namespace
 }  // namespace donner::svg

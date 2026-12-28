@@ -14,6 +14,7 @@
 #include <iostream>
 #include <limits>
 #include <memory>
+#include <optional>
 #include <set>
 #include <source_location>
 #include <span>
@@ -16192,6 +16193,200 @@ TEST_F(RendererRegressionTests, MaskCompositeLayersCombineWithTheCoverageBelow) 
       EXPECT_THAT(PixelAt(actual, 32, 32), testing::ElementsAreArray(expected(c.both)));
       EXPECT_THAT(PixelAt(actual, 54, 32), testing::ElementsAreArray(expected(c.lowerOnly)));
     }
+  }
+}
+
+/// Paint that fills with \p color and does not stroke.
+PaintParams SolidFillPaint(const css::RGBA& color) {
+  PaintParams paint;
+  paint.fill = PaintServer::Solid{css::Color(color)};
+  paint.stroke = PaintServer::None{};
+  return paint;
+}
+
+/// A filter of \p nodeCount primitives that each keep their input.
+components::FilterGraph IdentityFilterGraph(std::size_t nodeCount) {
+  components::FilterGraph graph;
+  for (std::size_t i = 0; i < nodeCount; ++i) {
+    components::FilterNode node;
+    node.primitive = components::filter_primitive::Offset{};
+    graph.nodes.push_back(std::move(node));
+  }
+  return graph;
+}
+
+/// Draws with the active renderer, directly or through a recorded snapshot.
+RendererBitmap DrawDirectlyOrThroughSnapshot(bool throughSnapshot,
+                                             const std::function<void(RendererInterface&)>& draw,
+                                             std::optional<std::size_t> maximumSurfaces = {}) {
+  const std::unique_ptr<RendererInterface> renderer =
+      CreateRendererInstance(ActiveRendererBackend());
+  if (maximumSurfaces) {
+    renderer->replaceSurfaceBudgetLimitsForTesting(
+        {.bytes = RendererSurfaceBudget::kMaximumBytes, .surfaces = *maximumSurfaces});
+  }
+  if (throughSnapshot) {
+    RenderSnapshot snapshot;
+    RenderSnapshotRecorder recorder(snapshot, *renderer);
+    draw(recorder);
+    snapshot.replay(*renderer);
+  } else {
+    draw(*renderer);
+  }
+  return renderer->takeSnapshot();
+}
+
+/// A mask whose black shape has a filter that the renderer refuses must not show the content that
+/// the shape hides.
+TEST_F(RendererRegressionTests, MaskWithARefusedFilterDoesNotShowWhatItHides) {
+  const auto draw = [](RendererInterface& renderer, std::size_t filterNodes) {
+    renderer.beginFrame(RenderViewport{.size = Vector2d(64.0, 64.0), .devicePixelRatio = 1.0});
+    renderer.pushMask(std::nullopt, MaskType::Luminance);
+    renderer.setPaint(SolidFillPaint(css::RGBA(255, 255, 255, 255)));
+    renderer.drawRect(Box2d::FromXYWH(0.0, 0.0, 64.0, 64.0), StrokeParams{});
+    renderer.pushFilterLayer(IdentityFilterGraph(filterNodes),
+                             Box2d::FromXYWH(0.0, 0.0, 64.0, 64.0));
+    renderer.setPaint(SolidFillPaint(css::RGBA(0, 0, 0, 255)));
+    renderer.drawRect(Box2d::FromXYWH(32.0, 0.0, 32.0, 64.0), StrokeParams{});
+    renderer.popFilterLayer();
+    renderer.transitionMaskToContent();
+    renderer.setPaint(SolidFillPaint(css::RGBA(0, 128, 0, 255)));
+    renderer.drawRect(Box2d::FromXYWH(0.0, 0.0, 64.0, 64.0), StrokeParams{});
+    renderer.popMask();
+    // The refusal concerns the masked content only.
+    renderer.setPaint(SolidFillPaint(css::RGBA(0, 0, 255, 255)));
+    renderer.drawRect(Box2d::FromXYWH(0.0, 0.0, 64.0, 8.0), StrokeParams{});
+    renderer.endFrame();
+  };
+  for (const bool throughSnapshot : {false, true}) {
+    SCOPED_TRACE(testing::Message() << "throughSnapshot=" << throughSnapshot);
+    const RendererBitmap admitted = DrawDirectlyOrThroughSnapshot(
+        throughSnapshot, [&](RendererInterface& renderer) { draw(renderer, 1); });
+    ASSERT_THAT(PixelAt(admitted, 16, 32), testing::ElementsAre(0, 128, 0, 255));
+    ASSERT_THAT(PixelAt(admitted, 48, 32), testing::ElementsAre(0, 0, 0, 0));
+
+    const RendererBitmap refused =
+        DrawDirectlyOrThroughSnapshot(throughSnapshot, [&](RendererInterface& renderer) {
+          draw(renderer, components::kMaximumFilterGraphNodes + 1);
+        });
+    EXPECT_THAT(PixelAt(refused, 16, 32), testing::ElementsAre(0, 0, 0, 0));
+    EXPECT_THAT(PixelAt(refused, 48, 32), testing::ElementsAre(0, 0, 0, 0));
+    EXPECT_THAT(PixelAt(refused, 48, 4), testing::ElementsAre(0, 0, 255, 255));
+  }
+}
+
+/// A mask layer whose shape has a filter that the renderer refuses must not show the content that
+/// the shape hides from the layer above it.
+TEST_F(RendererRegressionTests, MaskLayerWithARefusedFilterDoesNotShowWhatItHides) {
+  const auto draw = [](RendererInterface& renderer, std::size_t filterNodes) {
+    renderer.beginFrame(RenderViewport{.size = Vector2d(64.0, 64.0), .devicePixelRatio = 1.0});
+    renderer.pushMask(std::nullopt, MaskType::Alpha);
+    renderer.setPaint(SolidFillPaint(css::RGBA(255, 255, 255, 255)));
+    renderer.pushMaskCompositeLayer(MaskComposite::Add);
+    renderer.pushFilterLayer(IdentityFilterGraph(filterNodes),
+                             Box2d::FromXYWH(0.0, 0.0, 64.0, 64.0));
+    renderer.drawRect(Box2d::FromXYWH(32.0, 0.0, 32.0, 64.0), StrokeParams{});
+    renderer.popFilterLayer();
+    renderer.popMaskCompositeLayer();
+    renderer.pushMaskCompositeLayer(MaskComposite::Subtract);
+    renderer.drawRect(Box2d::FromXYWH(0.0, 0.0, 64.0, 64.0), StrokeParams{});
+    renderer.popMaskCompositeLayer();
+    renderer.transitionMaskToContent();
+    renderer.setPaint(SolidFillPaint(css::RGBA(0, 128, 0, 255)));
+    renderer.drawRect(Box2d::FromXYWH(0.0, 0.0, 64.0, 64.0), StrokeParams{});
+    renderer.popMask();
+    renderer.endFrame();
+  };
+  for (const bool throughSnapshot : {false, true}) {
+    SCOPED_TRACE(testing::Message() << "throughSnapshot=" << throughSnapshot);
+    const RendererBitmap admitted = DrawDirectlyOrThroughSnapshot(
+        throughSnapshot, [&](RendererInterface& renderer) { draw(renderer, 1); });
+    ASSERT_THAT(PixelAt(admitted, 16, 32), testing::ElementsAre(0, 128, 0, 255));
+    ASSERT_THAT(PixelAt(admitted, 48, 32), testing::ElementsAre(0, 0, 0, 0));
+
+    const RendererBitmap refused =
+        DrawDirectlyOrThroughSnapshot(throughSnapshot, [&](RendererInterface& renderer) {
+          draw(renderer, components::kMaximumFilterGraphNodes + 1);
+        });
+    EXPECT_THAT(PixelAt(refused, 16, 32), testing::ElementsAre(0, 0, 0, 0));
+    EXPECT_THAT(PixelAt(refused, 48, 32), testing::ElementsAre(0, 0, 0, 0));
+  }
+}
+
+/// A mask that lost a group to the surface limit must not show the content that the group hides.
+TEST_F(RendererRegressionTests, MaskWithAGroupPastTheSurfaceLimitHidesTheContent) {
+  const auto draw = [](RendererInterface& renderer) {
+    renderer.beginFrame(RenderViewport{.size = Vector2d(64.0, 64.0), .devicePixelRatio = 1.0});
+    renderer.pushMask(std::nullopt, MaskType::Luminance);
+    renderer.setPaint(SolidFillPaint(css::RGBA(255, 255, 255, 255)));
+    renderer.drawRect(Box2d::FromXYWH(0.0, 0.0, 64.0, 64.0), StrokeParams{});
+    renderer.pushIsolatedLayer(1.0, MixBlendMode::Normal);
+    renderer.setPaint(SolidFillPaint(css::RGBA(0, 0, 0, 255)));
+    renderer.drawRect(Box2d::FromXYWH(32.0, 0.0, 32.0, 64.0), StrokeParams{});
+    renderer.popIsolatedLayer();
+    renderer.transitionMaskToContent();
+    renderer.setPaint(SolidFillPaint(css::RGBA(0, 128, 0, 255)));
+    renderer.drawRect(Box2d::FromXYWH(0.0, 0.0, 64.0, 64.0), StrokeParams{});
+    renderer.popMask();
+    renderer.endFrame();
+  };
+  for (const bool throughSnapshot : {false, true}) {
+    SCOPED_TRACE(testing::Message() << "throughSnapshot=" << throughSnapshot);
+    const RendererBitmap admitted = DrawDirectlyOrThroughSnapshot(throughSnapshot, draw);
+    ASSERT_THAT(PixelAt(admitted, 16, 32), testing::ElementsAre(0, 128, 0, 255));
+    ASSERT_THAT(PixelAt(admitted, 48, 32), testing::ElementsAre(0, 0, 0, 0));
+
+    // The frame, the mask and its content take the three surfaces.
+    const RendererBitmap refused =
+        DrawDirectlyOrThroughSnapshot(throughSnapshot, draw, /*maximumSurfaces=*/3u);
+    EXPECT_THAT(PixelAt(refused, 16, 32), testing::ElementsAre(0, 0, 0, 0));
+    EXPECT_THAT(PixelAt(refused, 48, 32), testing::ElementsAre(0, 0, 0, 0));
+  }
+}
+
+/// A mask, and a mask inside a mask layer, that gets no surface hides its content instead of
+/// drawing it unmasked.
+TEST_F(RendererRegressionTests, MaskPastTheSurfaceLimitHidesItsContent) {
+  const auto drawHiddenMask = [](RendererInterface& renderer, const css::RGBA& content) {
+    renderer.pushMask(std::nullopt, MaskType::Luminance);
+    renderer.setPaint(SolidFillPaint(css::RGBA(0, 0, 0, 255)));
+    renderer.drawRect(Box2d::FromXYWH(0.0, 0.0, 64.0, 64.0), StrokeParams{});
+    renderer.transitionMaskToContent();
+    renderer.setPaint(SolidFillPaint(content));
+    renderer.drawRect(Box2d::FromXYWH(0.0, 0.0, 64.0, 64.0), StrokeParams{});
+    renderer.popMask();
+  };
+  const auto drawMask = [&](RendererInterface& renderer) {
+    renderer.beginFrame(RenderViewport{.size = Vector2d(64.0, 64.0), .devicePixelRatio = 1.0});
+    drawHiddenMask(renderer, css::RGBA(0, 128, 0, 255));
+    renderer.setPaint(SolidFillPaint(css::RGBA(0, 0, 255, 255)));
+    renderer.drawRect(Box2d::FromXYWH(0.0, 0.0, 64.0, 8.0), StrokeParams{});
+    renderer.endFrame();
+  };
+  const auto drawMaskInLayer = [&](RendererInterface& renderer) {
+    renderer.beginFrame(RenderViewport{.size = Vector2d(64.0, 64.0), .devicePixelRatio = 1.0});
+    renderer.pushMask(std::nullopt, MaskType::Alpha);
+    renderer.pushMaskCompositeLayer(MaskComposite::Add);
+    drawHiddenMask(renderer, css::RGBA(255, 255, 255, 255));
+    renderer.popMaskCompositeLayer();
+    renderer.transitionMaskToContent();
+    renderer.setPaint(SolidFillPaint(css::RGBA(0, 128, 0, 255)));
+    renderer.drawRect(Box2d::FromXYWH(0.0, 0.0, 64.0, 64.0), StrokeParams{});
+    renderer.popMask();
+    renderer.endFrame();
+  };
+  for (const bool throughSnapshot : {false, true}) {
+    SCOPED_TRACE(testing::Message() << "throughSnapshot=" << throughSnapshot);
+    // The frame and the mask take the two surfaces, so the content of the mask gets none.
+    const RendererBitmap mask =
+        DrawDirectlyOrThroughSnapshot(throughSnapshot, drawMask, /*maximumSurfaces=*/2u);
+    EXPECT_THAT(PixelAt(mask, 32, 32), testing::ElementsAre(0, 0, 0, 0));
+    EXPECT_THAT(PixelAt(mask, 32, 4), testing::ElementsAre(0, 0, 255, 255));
+
+    // The frame, the outer mask, its content and the layer take the four surfaces.
+    const RendererBitmap maskInLayer =
+        DrawDirectlyOrThroughSnapshot(throughSnapshot, drawMaskInLayer, /*maximumSurfaces=*/4u);
+    EXPECT_THAT(PixelAt(maskInLayer, 32, 32), testing::ElementsAre(0, 0, 0, 0));
   }
 }
 
