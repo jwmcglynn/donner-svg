@@ -1043,6 +1043,15 @@ public:
   static void RenderFillStrokeToolbarWidget(EditorShell& shell) {
     shell.renderFillStrokeToolbarWidget();
   }
+
+  /// Click the chip of the fill, which shows the source of its paint server.
+  static void ClickFillPaintChip(EditorShell& shell) {
+    bool canEditPaint = false;
+    const internal::ToolbarPaintState paint = shell.currentToolbarPaintState(&canEditPaint);
+    shell.handleFillStrokeWidgetClick(internal::FillStrokeWidgetRegion::FillChip, paint,
+                                      canEditPaint);
+  }
+
   static const PaintPopupController& PaintPopup(const EditorShell& shell) {
     return shell.paintPopup_;
   }

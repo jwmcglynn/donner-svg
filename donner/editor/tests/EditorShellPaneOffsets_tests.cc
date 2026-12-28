@@ -15,6 +15,10 @@ constexpr std::string_view kStyle = "<style>.a { fill: red }</style>";
 constexpr std::string_view kStyledRect = R"(<rect id="styled" class="a" width="30" height="30"/>)";
 constexpr std::string_view kMiddleRect = R"(<rect id="middle" x="40" width="30" height="30"/>)";
 constexpr std::string_view kLastRect = R"(<rect id="last" x="80" width="30" height="30"/>)";
+constexpr std::string_view kPaint =
+    R"(<linearGradient id="paint"><stop offset="0" stop-color="red"/></linearGradient>)";
+constexpr std::string_view kPaintedRect =
+    R"svg(<rect id="painted" x="120" width="30" height="30" fill="url(#paint)"/>)svg";
 /// Text that is not valid XML in front of a tag. It ends its line, so it also moves later lines.
 constexpr std::string_view kBrokenText = "<x y\n";
 
@@ -23,8 +27,8 @@ constexpr std::string_view kBrokenText = "<x y\n";
 std::string PaneSvg() {
   return std::format(
       "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"200\" height=\"200\">\n"
-      "{}\n{}\n{}\n{}\n</svg>",
-      kStyle, kStyledRect, kMiddleRect, kLastRect);
+      "{}\n{}\n{}\n{}\n{}\n{}\n</svg>",
+      kStyle, kStyledRect, kMiddleRect, kLastRect, kPaint, kPaintedRect);
 }
 
 /// Where the broken text of a test is.
@@ -270,6 +274,14 @@ TEST_P(EditorShellPaneOffsetsTest, StyleDecorationsCoverTheirDeclaration) {
   }
   EXPECT_THAT(decorated, testing::Contains(testing::StartsWith("fill: red")));
   EXPECT_THAT(chips, testing::Contains(testing::StartsWith(".a")));
+}
+
+TEST_P(EditorShellPaneOffsetsTest, PaintChipShowsItsGradient) {
+  EditorShellTestAccess::App(*shell_).setSelection(ElementById(*shell_, "painted"));
+
+  EditorShellTestAccess::ClickFillPaintChip(*shell_);
+
+  EXPECT_THAT(EditorShellTestAccess::Source(*shell_).getSelectedText(), testing::Eq(kPaint));
 }
 
 INSTANTIATE_TEST_SUITE_P(BrokenText, EditorShellPaneOffsetsTest,
