@@ -403,6 +403,46 @@ TEST(UndoParityTests, UndoOfADragInATagWithABrokenAttribute) {
   h.expectPane(kParitySvg);
 }
 
+TEST(UndoParityTests, Issue3295_UndoAfterAnInsertionInFrontRestoresTheChangedElement) {
+  constexpr std::string_view kSvg =
+      R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100"><rect x="1" width="20" height="20" display="block" transform="translate(1)"/><rect x="40" width="20" height="20"/></svg>)svg";
+  constexpr std::string_view kChangedRect = "<rect x=\"1\"";
+  constexpr std::string_view kNewRect = "<rect x=\"70\" width=\"9\" height=\"9\"/>";
+  for (const bool hide : {false, true}) {
+    SCOPED_TRACE(hide ? "hide" : "drag");
+    UndoParityHarness h(kSvg);
+    const std::optional<svg::SVGElement> rect =
+        h.app_.document().document().querySelector("rect");
+    ASSERT_THAT(rect, Ne(std::nullopt));
+
+    if (hide) {
+      h.app_.setElementVisible(*rect, false);
+      h.finishFrame();
+    } else {
+      h.dragFrom(Vector2d(10.0, 10.0), 10.0);
+    }
+    const std::string changed =
+        hide ? Replaced(std::string(kSvg), "display=\"block\"", "display=\"none\"")
+             : Replaced(std::string(kSvg), "translate(1)", "translate(11)");
+    h.expectPane(changed);
+    h.typeBefore(kChangedRect, kNewRect);
+    h.pauseTyping();
+
+    h.expectUndoAndRedoThrough({
+        std::string(kSvg),
+        changed,
+        InsertedBefore(changed, kChangedRect, kNewRect),
+    });
+    EXPECT_THAT(h.app_.document().sourceText(), Eq(h.textEditor_.getText()));
+    h.triggerUndo();
+    h.triggerUndo();
+    EXPECT_THAT(h.app_.document().sourceText(), Eq(kSvg));
+    EXPECT_THAT(h.app_.document().document().querySelector("rect"), Eq(rect));
+    EXPECT_THAT(rect->getAttribute("display"), Optional(Eq("block")));
+    EXPECT_THAT(rect->getAttribute("transform"), Optional(Eq("translate(1)")));
+  }
+}
+
 TEST(UndoParityTests, UndoPutsADeletedElementBackBehindTheBrokenTextInFrontOfIt) {
   constexpr std::string_view kSvg =
       R"svg(<svg xmlns="http://www.w3.org/2000/svg"><rect id="r1"/><circle id="c1" r="20"/></svg>)svg";
