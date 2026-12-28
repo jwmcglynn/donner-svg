@@ -789,6 +789,36 @@ TEST_F(PaintSystemTest, GradientInheritsSpreadMethodViaHref) {
   EXPECT_EQ(computed->spreadMethod, GradientSpreadMethod::Reflect);
 }
 
+/// Unlike the gradient's attributes, `color-interpolation` is never taken from the gradient that
+/// `href` names. It is an inherited property of the gradient element, so its ancestors count.
+TEST_F(PaintSystemTest, GradientColorInterpolationIsItsOwnComputedValue) {
+  auto document = ParseAndCompute(R"(
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
+      <linearGradient id="default"><stop stop-color="red"/></linearGradient>
+      <g color-interpolation="linearRGB">
+        <linearGradient id="inherited"><stop stop-color="red"/></linearGradient>
+        <radialGradient id="auto" color-interpolation="auto"/>
+      </g>
+      <linearGradient id="template" color-interpolation="linearRGB"/>
+      <linearGradient id="child" href="#template"/>
+      <radialGradient id="styled" href="#default" style="color-interpolation: linearRGB"/>
+    </svg>
+  )");
+
+  const auto colorInterpolation = [&](std::string_view selector) {
+    auto element = document.querySelector(selector);
+    const auto* computed =
+        element ? element->entityHandle().try_get<ComputedGradientComponent>() : nullptr;
+    return computed ? std::optional(computed->colorInterpolation) : std::nullopt;
+  };
+  EXPECT_THAT(colorInterpolation("#default"), testing::Optional(ColorInterpolation::SRGB));
+  EXPECT_THAT(colorInterpolation("#inherited"), testing::Optional(ColorInterpolation::LinearRGB));
+  EXPECT_THAT(colorInterpolation("#auto"), testing::Optional(ColorInterpolation::Auto));
+  EXPECT_THAT(colorInterpolation("#template"), testing::Optional(ColorInterpolation::LinearRGB));
+  EXPECT_THAT(colorInterpolation("#child"), testing::Optional(ColorInterpolation::SRGB));
+  EXPECT_THAT(colorInterpolation("#styled"), testing::Optional(ColorInterpolation::LinearRGB));
+}
+
 TEST_F(PaintSystemTest, GradientChildOverridesSpreadMethodFromHref) {
   auto document = ParseAndCompute(R"(
     <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">

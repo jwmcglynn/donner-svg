@@ -29,6 +29,7 @@
 #include "donner/svg/components/resources/ImageComponent.h"
 #include "donner/svg/components/resources/RenderTargetComponent.h"
 #include "donner/svg/components/shape/ComputedPathComponent.h"
+#include "donner/svg/core/ColorInterpolation.h"
 #include "donner/svg/core/ShapeRendering.h"
 #include "donner/svg/renderer/DashWork.h"
 #ifdef DONNER_FILTERS_ENABLED
@@ -1324,6 +1325,18 @@ std::optional<Transform2d> resolveGradientPathTransform(
   return pathFromGradientUnits;
 }
 
+/// Wraps a gradient, or the single color it degenerates to, as a shader that interpolates in
+/// \p colorInterpolation.
+template <typename GradientT>
+tiny_skia::Shader finishGradientShader(std::variant<tiny_skia::Color, GradientT>&& shader,
+                                       ColorInterpolation colorInterpolation) {
+  if (auto* gradient = std::get_if<GradientT>(&shader)) {
+    gradient->base_.setLinearLight(colorInterpolation == ColorInterpolation::LinearRGB);
+    return tiny_skia::Shader(std::move(*gradient));
+  }
+  return tiny_skia::Shader(std::get<tiny_skia::Color>(shader));
+}
+
 std::optional<tiny_skia::Shader> instantiateLinearGradientShader(
     const components::ComputedLinearGradientComponent& linear,
     const components::ComputedGradientComponent& computedGradient, const Box2d& bounds,
@@ -1344,18 +1357,14 @@ std::optional<tiny_skia::Shader> instantiateLinearGradientShader(
     // opacity for every spreadMethod (tiny-skia returns an average color for reflect/repeat).
     return tiny_skia::Shader(stops.back().color);
   }
-  const auto shader = tiny_skia::LinearGradient::create(
-      tinyStart, tinyEnd, std::move(stops), toTinySpreadMode(computedGradient.spreadMethod),
-      shaderTransform);
+  auto shader = tiny_skia::LinearGradient::create(tinyStart, tinyEnd, std::move(stops),
+                                                  toTinySpreadMode(computedGradient.spreadMethod),
+                                                  shaderTransform);
   if (!shader.has_value()) {
     return std::nullopt;
   }
 
-  return std::visit(
-      [](auto&& value) -> tiny_skia::Shader {
-        return tiny_skia::Shader(std::forward<decltype(value)>(value));
-      },
-      std::move(*shader));
+  return finishGradientShader(std::move(*shader), computedGradient.colorInterpolation);
 }
 
 std::optional<tiny_skia::Shader> instantiateRadialGradientShader(
@@ -1383,7 +1392,7 @@ std::optional<tiny_skia::Shader> instantiateRadialGradientShader(
     return std::nullopt;
   }
 
-  const auto shader = tiny_skia::RadialGradient::create(
+  auto shader = tiny_skia::RadialGradient::create(
       toTinyPoint(focalCenter), NarrowToFloat(focalRadius), toTinyPoint(center),
       NarrowToFloat(radius), std::move(stops), toTinySpreadMode(computedGradient.spreadMethod),
       shaderTransform);
@@ -1391,11 +1400,7 @@ std::optional<tiny_skia::Shader> instantiateRadialGradientShader(
     return std::nullopt;
   }
 
-  return std::visit(
-      [](auto&& value) -> tiny_skia::Shader {
-        return tiny_skia::Shader(std::forward<decltype(value)>(value));
-      },
-      std::move(*shader));
+  return finishGradientShader(std::move(*shader), computedGradient.colorInterpolation);
 }
 
 std::optional<tiny_skia::Shader> instantiateGradientShader(

@@ -341,6 +341,10 @@ void PaintSystem::initializeComputedGradient(EntityHandle handle,
     ApplyGradientAttributes(EntityHandle(registry, *it), handle, computedGradient);
   }
   InheritPaintTransform(handle, inheritanceChain);
+  if (const auto* style = handle.try_get<ComputedStyleComponent>(); style && style->properties()) {
+    computedGradient.colorInterpolation =
+        style->properties()->colorInterpolation.getOr(ColorInterpolation::Default);
+  }
   computedGradient.userSpaceViewBox = LayoutSystem().getViewBoxAround(handle);
 
   const Box2d gradientViewBox = LayoutSystem().getViewBoxAround(handle);

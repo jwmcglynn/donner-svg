@@ -327,6 +327,15 @@ void copyRecordParamsToUniform(Uniforms& u, const InstanceRecord& r) {
   u.gradientStopCount = r.gradientStopCount;
 }
 
+/// The shaders' spread selector for a gradient: its spread mode, plus a flag when its stops are in
+/// linear light.
+/// @param params A \ref LinearGradientParams or \ref RadialGradientParams.
+template <typename ParamsT>
+uint32_t spreadSelector(const ParamsT& params) {
+  return params.spreadMode |
+         (params.linearLight ? gpu::shader::programs::kSlugGradientLinearLight : 0u);
+}
+
 /// Fill one gradient paint block from resolved gradient parameters. The two
 /// gradient kinds share the block, each leaving the other's geometry rows
 /// zeroed, so a change of kind rewrites the same region.
@@ -2747,7 +2756,7 @@ void GeoEncoder::Impl::publishSlotPaint(GeodeResidentSlot& slot, const FillDrawA
     rows[2 * 4 + 2] = static_cast<float>(params.endGrad.x);
     rows[2 * 4 + 3] = static_cast<float>(params.endGrad.y);
     slot.paintMode = kPaintModeLinearGradient;
-    slot.gradientSpread = params.spreadMode;
+    slot.gradientSpread = spreadSelector(params);
     stopCount = static_cast<uint32_t>(params.stops.size());
   } else {
     const RadialGradientParams& params = *args.radialGradient;
@@ -2759,7 +2768,7 @@ void GeoEncoder::Impl::publishSlotPaint(GeodeResidentSlot& slot, const FillDrawA
     rows[4 * 4 + 0] = static_cast<float>(params.radius);
     rows[4 * 4 + 1] = static_cast<float>(params.focalRadius);
     slot.paintMode = kPaintModeRadialGradient;
-    slot.gradientSpread = params.spreadMode;
+    slot.gradientSpread = spreadSelector(params);
     stopCount = static_cast<uint32_t>(params.stops.size());
   }
   slot.gradientStopCount = std::min<uint32_t>(kMaxGradientStops, stopCount);
@@ -3581,16 +3590,16 @@ void GeoEncoder::submitFillDraw(const FillDrawArgs& args, std::span<const float>
 namespace {
 
 /// Populate the non-kind-specific fields of a `GradientUniforms` struct from
-/// the shared parameters (transform, spread mode, stops) passed to any
+/// the shared parameters (transform, spread selector, stops) passed to any
 /// gradient-fill call. The caller fills in `gradientKind` and any
 /// kind-specific fields (start/end for linear, center/focal/radii for
 /// radial) afterwards.
 template <typename StopT>
 void populateSharedGradientUniforms(GradientUniforms& u, const Transform2d& gradientFromPath,
-                                    uint32_t spreadMode, std::span<const StopT> stops,
-                                    FillRule rule, std::span<const GradientStop>& rampStops) {
+                                    uint32_t spread, std::span<const StopT> stops, FillRule rule,
+                                    std::span<const GradientStop>& rampStops) {
   u.fillRule = (rule == FillRule::EvenOdd) ? 1u : 0u;
-  u.spreadMode = spreadMode;
+  u.spreadMode = spread;
 
   // Pack `gradientFromPath` as two row-vectors:
   //   row0 = (a, c, e, 0) → gx = a*px + c*py + e
@@ -3642,7 +3651,7 @@ void GeoEncoder::Impl::buildLinearGradientUniforms(GradientUniforms& u,
   u.viewport[0] = static_cast<float>(targetWidth);
   u.viewport[1] = static_cast<float>(targetHeight);
   populateSharedGradientUniforms<LinearGradientParams::Stop>(
-      u, params.gradientFromPath, params.spreadMode, params.stops, rule, rampStops);
+      u, params.gradientFromPath, spreadSelector(params), params.stops, rule, rampStops);
   u.gradientKind = kGradientKindLinear;
   writeFractionalClip(u);
   writeClipPolygonUniforms(u.hasClipPolygon, u.clipPolygonPlanes);
@@ -3662,7 +3671,7 @@ void GeoEncoder::Impl::buildRadialGradientUniforms(GradientUniforms& u,
   u.viewport[0] = static_cast<float>(targetWidth);
   u.viewport[1] = static_cast<float>(targetHeight);
   populateSharedGradientUniforms<RadialGradientParams::Stop>(
-      u, params.gradientFromPath, params.spreadMode, params.stops, rule, rampStops);
+      u, params.gradientFromPath, spreadSelector(params), params.stops, rule, rampStops);
   u.gradientKind = kGradientKindRadial;
   writeFractionalClip(u);
   writeClipPolygonUniforms(u.hasClipPolygon, u.clipPolygonPlanes);

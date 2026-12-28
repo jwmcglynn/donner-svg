@@ -249,6 +249,10 @@ const kPaintRadialGradient: u32 = 3u;
 const kMaxStops: u32 = 16u;
 const kPaintStopColorRow: u32 = 5u;
 const kPaintStopOffsetRow: u32 = 21u;
+// The spread selector holds the mode in its low bits, and a flag for stops
+// that are in linear light rather than sRGB.
+const kGradientSpreadModeMask: u32 = 3u;
+const kGradientLinearLight: u32 = 4u;
 const kInvalidGradientT: f32 = -1e30;
 
 // Sentinel for an empty grid cell (must match EncodedPath::kNoBand).
@@ -658,7 +662,16 @@ fn gradient_t(paint: PaintParams, path_pos: vec2f) -> f32 {
   return linear_gradient_t(paint, gpos);
 }
 
-fn apply_spread(t: f32, mode: u32) -> f32 {
+// Encodes a color interpolated in linear light, which the gradient's
+// color-interpolation asks for, as the sRGB the target holds.
+fn gradient_srgb_from_linear(light: vec3f) -> vec3f {
+  return select(light * vec3f(12.92),
+                pow(light, vec3f(1.0 / 2.4)) * vec3f(1.055) - vec3f(0.055),
+                light > vec3f(0.0031308));
+}
+
+fn apply_spread(t: f32, spread: u32) -> f32 {
+  let mode = spread & kGradientSpreadModeMask;
   if (mode == 1u) {
     var r = t - 2.0 * floor(t * 0.5);
     if (r > 1.0) {
@@ -1390,6 +1403,9 @@ fn shade_gradient(paint: PaintParams, sample: vec2f, coverage: f32) -> vec4f {
     // what the CPU renderer does and what the stop-opacity conformance cases
     // expect.
     straight = sample_stops(paint, t);
+  }
+  if ((paint.gradientSpread & kGradientLinearLight) != 0u) {
+    straight = vec4f(gradient_srgb_from_linear(straight.rgb), straight.a);
   }
   return vec4f(straight.rgb * straight.a, straight.a) * coverage;
 }

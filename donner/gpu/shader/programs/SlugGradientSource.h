@@ -24,6 +24,10 @@ const kMaxStops: u32 = 16u;
 const kGradientLinear: u32 = 0u;
 const kGradientRadial: u32 = 1u;
 
+// The spread selector holds the mode in its low bits, and a flag for stops
+// that are in linear light rather than sRGB.
+const kGradientSpreadModeMask: u32 = 3u;
+const kGradientLinearLight: u32 = 4u;
 const kInvalidGradientT: f32 = -1e30;
 
 struct GradientUniforms {
@@ -631,7 +635,16 @@ fn load_stop_offset(i: u32) -> f32 {
   return v.w;
 }
 
-fn apply_spread(t: f32, mode: u32) -> f32 {
+// Encodes a color interpolated in linear light, which the gradient's
+// color-interpolation asks for, as the sRGB the target holds.
+fn gradient_srgb_from_linear(light: vec3f) -> vec3f {
+  return select(light * vec3f(12.92),
+                pow(light, vec3f(1.0 / 2.4)) * vec3f(1.055) - vec3f(0.055),
+                light > vec3f(0.0031308));
+}
+
+fn apply_spread(t: f32, spread: u32) -> f32 {
+  let mode = spread & kGradientSpreadModeMask;
   if (mode == 1u) {
     var r = t - 2.0 * floor(t * 0.5);
     if (r > 1.0) {
@@ -1092,6 +1105,9 @@ fn fs_main(in: VertexOutput) -> FragOutput {
     }
     let t = apply_spread(raw_t, uniforms.spreadMode);
     straight = sample_stops(t);
+  }
+  if ((uniforms.spreadMode & kGradientLinearLight) != 0u) {
+    straight = vec4f(gradient_srgb_from_linear(straight.rgb), straight.a);
   }
 
   var out: FragOutput;

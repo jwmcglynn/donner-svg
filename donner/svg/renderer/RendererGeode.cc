@@ -46,6 +46,7 @@
 #include "donner/svg/components/resources/ImageComponent.h"
 #include "donner/svg/components/resources/RenderTargetComponent.h"
 #include "donner/svg/components/shape/ComputedPathComponent.h"
+#include "donner/svg/core/ColorInterpolation.h"
 #include "donner/svg/core/Gradient.h"
 #include "donner/svg/core/ShapeRendering.h"
 #include "donner/svg/core/Stroke.h"
@@ -818,6 +819,17 @@ inline uint32_t toGeoSpreadMode(GradientSpreadMethod method) {
   return 0u;
 }
 
+/// Whether \p computedGradient interpolates in linear light, so that \ref buildGradientStops writes
+/// its colors decoded.
+bool interpolatesInLinearLight(const components::ComputedGradientComponent& computedGradient) {
+  return computedGradient.colorInterpolation == ColorInterpolation::LinearRGB;
+}
+
+/// Decodes an sRGB channel in [0, 1] to linear light.
+float linearLightFromSrgb(float value) {
+  return value <= 0.04045f ? value / 12.92f : std::pow((value + 0.055f) / 1.055f, 2.4f);
+}
+
 /// How a gradient resolver charges the stops it converts for one draw, and what it reports.
 struct GradientStopCharge {
   /// Charges the draw's stops to the frame before any is converted; empty to convert without
@@ -841,7 +853,8 @@ struct GradientStopCharge {
   }
 };
 
-/// Translate the gradient's stop list into the encoder wire format, every stop included.
+/// Translate the gradient's stop list into the encoder wire format, every stop included. Colors of
+/// a `linearRGB` gradient are written in linear light.
 void buildGradientStops(const components::ComputedGradientComponent& computedGradient,
                         const css::RGBA currentColor, float opacity,
                         std::vector<geode::LinearGradientParams::Stop>& stopsStorage,
@@ -872,6 +885,9 @@ void buildGradientStops(const components::ComputedGradientComponent& computedGra
     out.rgba[1] = rgba.g / 255.0f;
     out.rgba[2] = rgba.b / 255.0f;
     out.rgba[3] = rgba.a / 255.0f;
+    if (interpolatesInLinearLight(computedGradient)) {
+      std::transform(out.rgba, out.rgba + 3, out.rgba, linearLightFromSrgb);
+    }
     stopsStorage.push_back(out);
   }
 }
@@ -973,6 +989,7 @@ std::optional<geode::LinearGradientParams> resolveLinearGradientParams(
   params.endGrad = endGrad;
   params.gradientFromPath = frame->gradientFromPath;
   params.spreadMode = toGeoSpreadMode(computedGradient->spreadMethod);
+  params.linearLight = interpolatesInLinearLight(*computedGradient);
   params.stops = std::span<const geode::LinearGradientParams::Stop>(stopsStorage);
   return params;
 }
@@ -1122,6 +1139,7 @@ std::optional<ResolvedRadialGradient> resolveRadialGradientParams(
   params.focalRadius = focalRadius;
   params.gradientFromPath = frame->gradientFromPath;
   params.spreadMode = toGeoSpreadMode(computedGradient->spreadMethod);
+  params.linearLight = interpolatesInLinearLight(*computedGradient);
   params.stops = std::span<const geode::RadialGradientParams::Stop>(stopsStorage);
 
   ResolvedRadialGradient out;

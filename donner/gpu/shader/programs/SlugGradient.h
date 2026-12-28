@@ -9,12 +9,15 @@ namespace donner::gpu::shader::programs {
 /// Most gradient stops the uniform carries inline. A gradient with more reads all of its stops
 /// from the stop ramp texture instead.
 inline constexpr uint32_t kSlugGradientMaxStops = 16;
+/// Added to `SlugGradientParams::spreadMode` when the stop colors are in linear light. They
+/// interpolate as they are, and the shader encodes the result as sRGB.
+inline constexpr uint32_t kSlugGradientLinearLight = 4;
 /// Host uniform layout for dedicated Slug gradients.
 struct alignas(16) SlugGradientParams {
   float mvp[16];                                //!< Column-major transform from path to clip space.
   float viewport[2];                            //!< Render-target extent in pixels.
   uint32_t fillRule;                            //!< Zero for nonzero winding, one for even-odd.
-  uint32_t spreadMode;                          //!< Zero clamps, one reflects, two repeats.
+  uint32_t spreadMode;                          //!< Pad, reflect, repeat: 0 to 2, plus flags.
   float row0[4];                                //!< First affine row of gradientFromPath.
   float row1[4];                                //!< Second affine row of gradientFromPath.
   float startGrad[2];                           //!< Linear-gradient start in gradient space.

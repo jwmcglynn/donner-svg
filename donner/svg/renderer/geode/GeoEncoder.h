@@ -112,6 +112,9 @@ struct LinearGradientParams {
   /// Spread mode at the edges of the gradient range.
   /// 0 = pad, 1 = reflect, 2 = repeat.
   uint32_t spreadMode = 0;
+  /// Whether \ref stops are in linear light rather than sRGB. They interpolate as they are, and the
+  /// shader encodes the result as sRGB.
+  bool linearLight = false;
   /// A single gradient stop: normalized offset and STRAIGHT-alpha RGBA.
   /// Not premultiplied: the resolver writes r/g/b/a each divided by 255, and
   /// both gradient shaders interpolate stops in straight alpha and
@@ -155,6 +158,8 @@ struct RadialGradientParams {
   Transform2d gradientFromPath;
   /// Spread mode. 0 = pad, 1 = reflect, 2 = repeat.
   uint32_t spreadMode = 0;
+  /// Same as @ref LinearGradientParams::linearLight.
+  bool linearLight = false;
   /// Gradient stops. Same wire format as @ref LinearGradientParams -
   /// kept as a sibling struct so each gradient kind's C++ API reflects its
   /// natural parameter set without `std::variant`-style dispatch.
