@@ -600,25 +600,16 @@ std::pair<Entity, Entity> CompositorController::computeEntityRange(Registry& reg
   // `#Clouds_with_gradients` drag. Tracked for a follow-up - fix
   // requires making `drawEntityRange` layer-aware or refusing
   // user-promotion when descendants are already promoted.
-  using TreeComponent = donner::components::TreeComponent;
-  const auto findLastPaintingDescendant = [&registry](auto& self, Entity start) -> Entity {
-    Entity result =
-        registry.all_of<components::RenderingInstanceComponent>(start) ? start : entt::null;
-    const auto* tree = registry.try_get<TreeComponent>(start);
-    if (tree == nullptr) {
-      return result;
-    }
-    for (Entity child = tree->firstChild(); child != entt::null;) {
-      const Entity descendantLast = self(self, child);
-      if (descendantLast != entt::null) {
-        result = descendantLast;
-      }
-      child = registry.get<TreeComponent>(child).nextSibling();
-    }
-    return result;
-  };
-  const Entity lastPainting = findLastPaintingDescendant(findLastPaintingDescendant, entity);
-  return {entity, lastPainting != entt::null ? lastPainting : entity};
+  Entity lastPainting = entity;
+  if (registry.all_of<donner::components::TreeComponent>(entity)) {
+    donner::components::ForAllChildrenRecursive(
+        EntityHandle(registry, entity), [&lastPainting](EntityHandle descendant) {
+          if (descendant.all_of<components::RenderingInstanceComponent>()) {
+            lastPainting = descendant.entity();
+          }
+        });
+  }
+  return {entity, lastPainting};
 }
 
 void CompositorController::settleMaskedChildDrag() {
