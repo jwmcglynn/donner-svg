@@ -4180,6 +4180,14 @@ bool IsFilterOverPrimitiveLimit(const Registry& registry,
          registry.all_of<components::FilterPrimitiveLimitExceededComponent>(*reference);
 }
 
+/// Returns true when @p stage references a filter whose preparation failed closed.
+bool IsFilterRejected(const Registry& registry, const components::ResolvedFilterEffect& stage) {
+  const auto* reference = std::get_if<ResolvedReference>(&stage);
+  return reference != nullptr &&
+         !registry.any_of<components::ComputedFilterComponent,
+                          components::FilterPrimitiveLimitExceededComponent>(*reference);
+}
+
 /// Group adjacent CSS functions while retaining one stage per referenced filter.
 CollectedFilterStages collectFilterStages(Registry& registry,
                                           const components::ResolvedFilterEffect& filter) {
@@ -4262,6 +4270,12 @@ FilterStageResult resolveFilterStages(Registry& registry,
   const CollectedFilterStages resolved = collectFilterStages(registry, filter);
   if (resolved.status != FilterStageStatus::Resolved) {
     return {.status = resolved.status, .needsWarning = resolved.needsWarning};
+  }
+  // INVARIANT: One rejected filter hides the element wherever it is in the chain, so this comes
+  // before the primitive count, which only leaves the element unfiltered.
+  if (std::any_of(resolved.stages.begin(), resolved.stages.end(),
+                  [&](const auto& stage) { return IsFilterRejected(registry, stage); })) {
+    return {.status = FilterStageStatus::Rejected};
   }
   std::vector<components::FilterGraph> stages;
   std::size_t nodeCount = 0;

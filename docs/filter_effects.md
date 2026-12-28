@@ -183,8 +183,11 @@ Shorthand functions map to equivalent filter graph nodes internally.
   any `feFunc*` element at most 1024 values whatever its `type`, and `feConvolveMatrix` an order of
   at most 64 on each axis and at most 4096 kernel values. A filter whose authored attributes exceed
   any of those per-primitive limits fails closed with a warning naming the filter and the element it
-  applies to is not rendered. An animated value over a limit, including an animated list of more
-  than 64 numbers, is ignored and the base value renders.
+  applies to is not rendered. In a `filter` list, one such filter hides the element wherever it is
+  in the list, even when the list also exceeds the 32-primitive limit. A list of more than 32
+  entries is the exception: its entries are not examined, and the element renders unfiltered. An
+  animated value over a limit, including an animated list of more than 64 numbers, is ignored and
+  the base value renders.
 - **Invalid parameters follow the specification:** Values that are wrong rather than too large,
   such as a kernel value count that does not match its order or a color matrix with the wrong
   number of values, keep the error handling the specification defines for that primitive.
