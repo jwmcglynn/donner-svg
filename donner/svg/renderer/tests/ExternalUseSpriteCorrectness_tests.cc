@@ -1111,6 +1111,109 @@ TEST(ExternalUseRetentionTest, UsesInOtherColorsKeepTheLayoutOfTheSymbol) {
   }
 }
 
+// The same for symbols with a `viewBox`. Its transform and the clip follow the size of each use,
+// also when the color changes at the same time. The `transform` of the symbol itself is ignored, as
+// in SVG 1.1.
+TEST(ExternalUseRetentionTest, UsesInOtherColorsKeepTheLayoutOfASymbolWithAViewBox) {
+  struct Case {
+    std::string_view label;     ///< Refers to a string literal.
+    std::string_view symbol;    ///< Attributes of the symbol. Refers to a string literal.
+    std::string_view content;   ///< Refers to a string literal.
+    std::string_view uses;      ///< Refers to a string literal.
+    std::string_view expected;  ///< What the uses draw. Refers to a string literal.
+    bool keepsLayout = true;    ///< Whether no frame after the first lays out the whole file.
+  };
+  constexpr std::string_view kViewBox = R"(viewBox="0 0 4 4")";
+  constexpr std::string_view kHalf = R"svg(<rect width="50%" height="100%"/>)svg";
+  constexpr std::string_view kColors = R"svg(
+      <use href="sprites.svg#s" width="8" height="8" fill="red"/>
+      <use href="sprites.svg#s" x="16" width="8" height="8" fill="blue"/>)svg";
+  constexpr std::string_view kColorsAndSizes = R"svg(
+      <use href="sprites.svg#s" width="8" height="8" fill="red"/>
+      <use href="sprites.svg#s" x="16" width="16" height="16" fill="blue"/>)svg";
+  constexpr std::string_view kColorsAndShapes = R"svg(
+      <use href="sprites.svg#s" width="16" height="8" fill="red"/>
+      <use href="sprites.svg#s" x="16" width="8" height="16" fill="blue"/>)svg";
+  constexpr std::string_view kHalves = R"svg(<rect width="4" height="8" fill="red"/>
+      <rect x="16" width="4" height="8" fill="blue"/>)svg";
+  constexpr std::string_view kHalvesInTwoSizes = R"svg(<rect width="4" height="8" fill="red"/>
+      <rect x="16" width="8" height="16" fill="blue"/>)svg";
+  constexpr Case kCases[] = {
+      {"fill", kViewBox, kHalf, kColors, kHalves},
+      {"fill-and-size", kViewBox, kHalf, kColorsAndSizes, kHalvesInTwoSizes},
+      {"stroke", kViewBox, R"svg(<path d="M0 2H2" stroke-width="4"/>)svg",
+       R"svg(<g fill="none"><use href="sprites.svg#s" width="8" height="8" stroke="red"/>
+         <use href="sprites.svg#s" x="16" width="8" height="8" stroke="blue"/></g>)svg",
+       kHalves},
+      {"current-color", kViewBox, R"svg(<rect width="50%" height="100%" fill="currentColor"/>)svg",
+       R"svg(<use href="sprites.svg#s" width="8" height="8" color="red"/>
+         <use href="sprites.svg#s" x="16" width="8" height="8" color="blue"/>)svg",
+       kHalves},
+      {"without-and-with-a-size", kViewBox, kHalf,
+       R"svg(<use href="sprites.svg#s" fill="red"/>
+         <use href="sprites.svg#s" x="32" width="16" height="16" fill="blue"/>)svg",
+       R"svg(<rect width="32" height="64" fill="red"/>
+         <rect x="32" width="8" height="16" fill="blue"/>)svg"},
+      {"size-of-the-symbol", R"(viewBox="0 0 4 4" width="8" height="8")", kHalf,
+       R"svg(<use href="sprites.svg#s" fill="red"/>
+         <use href="sprites.svg#s" x="16" width="16" height="16" fill="blue"/>)svg",
+       kHalvesInTwoSizes},
+      {"aspect-ratio-meet", kViewBox, kHalf, kColorsAndShapes,
+       R"svg(<rect x="4" width="4" height="8" fill="red"/>
+         <rect x="16" y="4" width="4" height="8" fill="blue"/>)svg"},
+      {"aspect-ratio-slice", R"(viewBox="0 0 4 4" preserveAspectRatio="xMidYMid slice")", kHalf,
+       kColorsAndShapes, R"svg(<rect width="8" height="8" fill="red"/>
+         <rect x="16" width="4" height="16" fill="blue"/>)svg"},
+      {"aspect-ratio-none", R"(viewBox="0 0 4 4" preserveAspectRatio="none")", kHalf,
+       kColorsAndShapes, R"svg(<rect width="8" height="8" fill="red"/>
+         <rect x="16" width="4" height="16" fill="blue"/>)svg"},
+      {"clipped", kViewBox, R"svg(<rect x="-4" y="-4" width="12" height="12"/>)svg",
+       kColorsAndSizes, R"svg(<rect width="8" height="8" fill="red"/>
+         <rect x="16" width="16" height="16" fill="blue"/>)svg"},
+      {"not-clipped", R"(viewBox="0 0 4 4" overflow="visible")",
+       R"svg(<rect width="150%" height="100%"/>)svg", kColorsAndSizes,
+       R"svg(<rect width="12" height="8" fill="red"/>
+         <rect x="16" width="24" height="16" fill="blue"/>)svg"},
+      {"origin-of-the-view-box", R"(viewBox="-2 0 4 4")", R"svg(<rect width="2" height="4"/>)svg",
+       kColors, R"svg(<rect x="4" width="4" height="8" fill="red"/>
+         <rect x="20" width="4" height="8" fill="blue"/>)svg"},
+      {"reference-point", R"(viewBox="0 0 4 4" refX="50%")",
+       R"svg(<rect width="100%" height="100%"/>)svg", kColorsAndSizes, kHalvesInTwoSizes},
+      {"transform-of-the-content", kViewBox,
+       R"svg(<rect width="4" height="4" transform="scale(0.5)" transform-origin="50% 50%"/>)svg",
+       kColorsAndSizes, R"svg(<rect x="2" y="2" width="4" height="4" fill="red"/>
+         <rect x="20" y="4" width="8" height="8" fill="blue"/>)svg"},
+      {"transform-of-the-symbol",
+       R"svg(viewBox="0 0 4 4" transform="scale(0.5)" transform-origin="50% 50%")svg", kHalf,
+       R"svg(<use href="sprites.svg#s" width="16" height="16" fill="red"/>
+         <use href="sprites.svg#s" x="32" width="8" height="8" fill="blue"/>)svg",
+       R"svg(<rect width="8" height="16" fill="red"/>
+         <rect x="32" width="4" height="8" fill="blue"/>)svg"},
+      {"transform-in-two-viewports",
+       R"svg(viewBox="0 0 4 4" transform="scale(0.5)" transform-origin="50% 50%")svg", kHalf,
+       R"svg(<use href="sprites.svg#s" width="16" height="16" fill="red"/>
+         <svg x="32" width="32" height="32">
+           <use href="sprites.svg#s" width="16" height="16" fill="blue"/></svg>)svg",
+       R"svg(<rect width="8" height="16" fill="red"/>
+         <rect x="32" width="8" height="16" fill="blue"/>)svg",
+       /*keepsLayout=*/false},
+      {"empty-view-box", R"(viewBox="0 0 0 4")", R"svg(<rect width="4" height="4"/>)svg", kColors,
+       ""},
+  };
+  for (const Case& testCase : kCases) {
+    std::optional<ExternalUseDocument> host = MakeExternalUseDocument(
+        DocumentOf64(testCase.uses), SheetOfOneSymbol(testCase.content, testCase.symbol));
+    ASSERT_THAT(host, testing::Optional(testing::_));
+    Renderer renderer;
+    const std::string label = "view-box-colors-" + std::string(testCase.label);
+    if (testCase.keepsLayout) {
+      ExpectSettledFrames(*host, renderer, 3, DocumentOf64(testCase.expected), label);
+    } else {
+      ExpectFrames(host->document, renderer, 3, DocumentOf64(testCase.expected), label);
+    }
+  }
+}
+
 // One update of a symbol replaces a limited number of paths. A larger one is laid out with the
 // file.
 TEST(ExternalUseRetentionTest, SymbolWithTooManyShapesIsLaidOutWithTheFile) {

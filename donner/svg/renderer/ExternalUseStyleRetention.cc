@@ -561,19 +561,19 @@ bool IsColorOrOuterGradient(Registry& registry, Entity root,
          !IsAncestorOrSelf(registry, root, resolved->handle.entity());
 }
 
-/// Whether \p entity is \p root, a `<symbol>` without a `viewBox`, or a group or shape in it whose
-/// attributes refer to nothing but the viewport of \p root and the font.
+/// Whether \p entity is \p root, a `<symbol>`, or a group or shape in it whose attributes refer to
+/// nothing but the viewport or `viewBox` of \p root and the font.
 bool IsPlainSymbolElement(const Registry& registry, Entity root, Entity entity) {
   const auto* type = registry.try_get<ElementTypeComponent>(entity);
   if (!type) {
     return false;
   }
-  return entity == root ? type->type() == ElementType::Symbol && !PresentedViewBox(registry, entity)
+  return entity == root ? type->type() == ElementType::Symbol
                         : IsGroupOrShapeWith(registry, entity, type->type(), HasNoViewportUnit);
 }
 
 /// Whether \p entity, the `<symbol>` \p root or an element in it, is laid out from its own
-/// attributes, its computed style and the viewport of \p root alone.
+/// attributes, its computed style and the viewport or `viewBox` of \p root alone.
 bool HasOwnLayoutOnly(Registry& registry, Entity root, Entity entity) {
   const auto* style = registry.try_get<ComputedStyleComponent>(entity);
   if (!style || !style->properties() || !IsPlainSymbolElement(registry, root, entity)) {
@@ -647,6 +647,8 @@ std::vector<Entity> ElementsForSubtreeUpdate(Registry& registry,
 
 /**
  * Restyle only the retained subtree of \p occurrence, which has plain paints, and keep its layout.
+ * The layout does not hold the size of the `<use>`, the transform of a `viewBox` or the clip. Those
+ * are computed for every draw.
  *
  * @return False if the subtree has to be restyled with the document: it is not retained, or the
  *   occurrence differs in more than colors. Its styles may be dropped then.
@@ -689,13 +691,13 @@ bool TryRestyleColors(Registry& registry, ExternalUseRetainedState& state,
 /**
  * Lay out only \p root's subtree in \p viewport, with the styles it has.
  *
- * @return False if the subtree has to be laid out with the document, as it is without a viewport.
- *   Its layout may be dropped then.
+ * @return False if the subtree has to be laid out with the document, as it is without a viewport
+ *   or with a `viewBox`. Its layout may be dropped then.
  */
 bool TryRelayoutSymbol(Registry& registry, const ExternalUseRetainedState& state,
                        RenderTreeState& renderState, Entity root,
                        const std::optional<Box2d>& viewport) {
-  if (!viewport) {
+  if (!viewport || PresentedViewBox(registry, root)) {
     return false;
   }
   const std::vector<Entity> elements = ElementsForSubtreeUpdate(registry, state, renderState, root);

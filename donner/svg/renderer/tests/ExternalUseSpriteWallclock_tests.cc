@@ -76,6 +76,7 @@ FrameStats MeasureFrames(SpriteKind kind) {
 
 constexpr int kIconsInFile = 200;
 constexpr int kIconsOnPage = 8;
+constexpr int kUsesOfAnIcon = 4;
 constexpr int kIconWarmupFrames = 5;
 constexpr int kIconMeasuredFrames = 40;
 
@@ -103,18 +104,24 @@ std::string MakeIconFile(bool viewBox) {
   return out.str();
 }
 
-/// A page with \ref kIconsOnPage icons, each in two sizes and two colors.
-std::string MakeIconPage() {
+/// What two uses of one icon on a page differ in.
+enum class IconDifference : std::uint8_t { Size, Color };
+
+/// A page with \ref kIconsOnPage icons. The \ref kUsesOfAnIcon uses of each one alternate between
+/// two sizes or two colors.
+std::string MakeIconPage(IconDifference difference) {
   std::ostringstream out;
   out << R"(<svg xmlns="http://www.w3.org/2000/svg" width="256" height="128">)";
   for (int icon = 0; icon < kIconsOnPage; ++icon) {
-    for (int variant = 0; variant < 4; ++variant) {
-      const int size = variant % 2 == 0 ? 16 : 24;
-      const std::string_view color = variant < 2 ? "#333333" : "#0066cc";
+    for (int use = 0; use < kUsesOfAnIcon; ++use) {
+      const bool second = use % 2 == 1;
+      const int size = second && difference == IconDifference::Size ? 16 : 24;
+      const std::string_view color =
+          second && difference == IconDifference::Color ? "#0066cc" : "#333333";
       out << "<use href=\"" << kExternalResourceUrl << "#icon-"
-          << icon * (kIconsInFile / kIconsOnPage) << "\" x=\"" << icon * 32 << "\" y=\""
-          << variant * 32 << "\" width=\"" << size << "\" height=\"" << size << "\" fill=\""
-          << color << "\" color=\"" << color << "\"/>";
+          << icon * (kIconsInFile / kIconsOnPage) << "\" x=\"" << icon * 32 << "\" y=\"" << use * 32
+          << "\" width=\"" << size << "\" height=\"" << size << "\" fill=\"" << color
+          << "\" color=\"" << color << "\"/>";
     }
   }
   out << "</svg>";
@@ -134,41 +141,50 @@ TEST(ExternalUseSpriteWallclockTest, VectorSpritesCostComparableToBitmapSprites)
   EXPECT_LT(vector.medianMs, bitmap.medianMs * kMaximumVectorToBitmapRatio);
 }
 
-// Reports the time without a limit for it. `layouts` counts how often a frame laid out the file.
-TEST(ExternalUseSpriteWallclockTest, IconsInTwoSizesAndTwoColors) {
+/// Draws the icons of a file with or without a `viewBox` and prints the frame time. `layouts`
+/// counts how often a frame laid out the file.
+void ReportIconFrames(bool viewBox, IconDifference difference) {
+  const std::string file = MakeIconFile(viewBox);
+  std::optional<ExternalUseDocument> page = MakeExternalUseDocument(MakeIconPage(difference), file);
+  ASSERT_THAT(page, testing::Optional(testing::_));
+  Renderer renderer;
+  for (int frame = 0; frame < kIconWarmupFrames; ++frame) {
+    renderer.draw(page->document);
+  }
+  SVGDocument icons = SVGDocument::CreateFromHandle(*page->resource);
+  const auto layouts = [&]() {
+    return icons.unsafeRegistry().ctx().get<components::RenderTreeState>().counters.fullRebuilds;
+  };
+  const std::uint64_t layoutsBefore = layouts();
+  std::vector<double> frameMs;
+  frameMs.reserve(kIconMeasuredFrames);
+  for (int frame = 0; frame < kIconMeasuredFrames; ++frame) {
+    const auto start = std::chrono::steady_clock::now();
+    renderer.draw(page->document);
+    frameMs.push_back(
+        std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start)
+            .count());
+  }
+  const std::string layoutsPerFrame =
+      std::to_string((layouts() - layoutsBefore) / kIconMeasuredFrames);
+  const FrameStats stats = Summarize(std::move(frameMs));
+  const std::string scene = std::string(viewBox ? "viewBox" : "percentages") +
+                            (difference == IconDifference::Size ? "Sizes" : "Colors");
+  std::fprintf(stderr,
+               "[ExternalUseIcons] scene=%s symbols=%d bytes=%zu uses=%d frames=%d layouts=%s "
+               "median=%.3fms mean=%.3fms max=%.3fms\n",
+               scene.c_str(), kIconsInFile, file.size(), kIconsOnPage * kUsesOfAnIcon,
+               kIconMeasuredFrames, layoutsPerFrame.c_str(), stats.medianMs, stats.meanMs,
+               stats.maxMs);
+  testing::Test::RecordProperty(scene + "MedianMs", std::to_string(stats.medianMs));
+  testing::Test::RecordProperty(scene + "LayoutsPerFrame", layoutsPerFrame);
+}
+
+// Reports the times without a limit for them.
+TEST(ExternalUseSpriteWallclockTest, IconsInTwoSizesOrTwoColors) {
   for (const bool viewBox : {false, true}) {
-    const std::string file = MakeIconFile(viewBox);
-    std::optional<ExternalUseDocument> page = MakeExternalUseDocument(MakeIconPage(), file);
-    ASSERT_THAT(page, testing::Optional(testing::_));
-    Renderer renderer;
-    for (int frame = 0; frame < kIconWarmupFrames; ++frame) {
-      renderer.draw(page->document);
-    }
-    SVGDocument icons = SVGDocument::CreateFromHandle(*page->resource);
-    const auto layouts = [&]() {
-      return icons.unsafeRegistry().ctx().get<components::RenderTreeState>().counters.fullRebuilds;
-    };
-    const std::uint64_t layoutsBefore = layouts();
-    std::vector<double> frameMs;
-    frameMs.reserve(kIconMeasuredFrames);
-    for (int frame = 0; frame < kIconMeasuredFrames; ++frame) {
-      const auto start = std::chrono::steady_clock::now();
-      renderer.draw(page->document);
-      frameMs.push_back(
-          std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start)
-              .count());
-    }
-    const std::uint64_t layoutsPerFrame = (layouts() - layoutsBefore) / kIconMeasuredFrames;
-    const FrameStats stats = Summarize(std::move(frameMs));
-    const std::string scene = viewBox ? "viewBox" : "percentages";
-    std::fprintf(stderr,
-                 "[ExternalUseIcons] scene=%s symbols=%d bytes=%zu uses=%d frames=%d layouts=%s "
-                 "median=%.3fms mean=%.3fms max=%.3fms\n",
-                 scene.c_str(), kIconsInFile, file.size(), kIconsOnPage * 4, kIconMeasuredFrames,
-                 std::to_string(layoutsPerFrame).c_str(), stats.medianMs, stats.meanMs,
-                 stats.maxMs);
-    RecordProperty(scene + "MedianMs", std::to_string(stats.medianMs));
-    RecordProperty(scene + "LayoutsPerFrame", std::to_string(layoutsPerFrame));
+    ReportIconFrames(viewBox, IconDifference::Size);
+    ReportIconFrames(viewBox, IconDifference::Color);
   }
 }
 

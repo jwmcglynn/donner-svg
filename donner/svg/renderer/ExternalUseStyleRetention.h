@@ -19,9 +19,10 @@ namespace donner::svg::components {
  * referenced document's registry context.
  *
  * Restyling a subtree lays out the whole document again, and so does another size of a `<symbol>`
- * whose content depends on it. A `<symbol>` without a `viewBox` that holds only groups and shapes,
- * painted with colors or with gradients from elsewhere in the document, is updated on its own
- * instead: another size lays out the symbol, and inputs that differ in colors keep its layout.
+ * whose content depends on it. A `<symbol>` that holds only groups and shapes, painted with colors
+ * or with gradients from elsewhere in the document, is updated on its own instead: inputs that
+ * differ in colors keep its layout, and another size lays out the symbol. With a `viewBox`, its
+ * layout does not depend on the size.
  *
  * Only occurrences whose fill and stroke are none or a solid color are retained; one painted with
  * a gradient or pattern reference is restyled for every draw and restored afterwards, so no state
