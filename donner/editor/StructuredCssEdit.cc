@@ -775,8 +775,6 @@ bool ApplyStructuredCssEdit(EditorApp& app, DocumentSyncController& sync, TextEd
     return false;
   }
   if (operation == StructuredCssOperation::InsertDeclaration && !target.inlineStyle) {
-    // INVARIANT: Only the add action needs the parsed body. Selection and gutter drag use the
-    // cached ranges.
     const auto prepared = PrepareDeclarationInsertion(app, source, target);
     const auto edit = prepared ? MakeReplacement(*prepared, operation, replacement) : std::nullopt;
     return edit && ApplyReplacement(app, sync, editor, source, *edit, target.sourceVersion);
