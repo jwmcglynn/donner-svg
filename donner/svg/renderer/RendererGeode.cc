@@ -10277,6 +10277,19 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
     transientTextEncodes.clear();
   }
 
+  /// Counts each image of \p graph that is larger than a texture of the device. The filter engine
+  /// leaves such an image transparent.
+  void countFilterImagesOverTheTextureLimit(const components::FilterGraph& graph) {
+    const std::uint32_t limit = device->maxTextureDimension2D();
+    for (const components::FilterNode& node : graph.nodes) {
+      const auto* image = std::get_if<components::filter_primitive::Image>(&node.primitive);
+      if (image != nullptr &&
+          std::cmp_greater(std::max(image->imageWidth, image->imageHeight), limit)) {
+        cssMaskWorkBudget->recordRefusal();
+      }
+    }
+  }
+
   /// Counts a captured filter in the frame's reduced-raster or tiled statistics.
   void countAdmittedFilter(const GeodeFilterAdmission& admission) {
     if (admission.reducedRasterFromDevice) {
@@ -11447,6 +11460,7 @@ void RendererGeode::pushFilterLayer(const components::FilterGraph& filterGraph,
     impl_->refuseFilterLayer();
   } else {
     impl_->countAdmittedFilter(*admission);
+    impl_->countFilterImagesOverTheTextureLimit(filterGraph);
   }
 }
 
