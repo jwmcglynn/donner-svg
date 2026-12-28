@@ -9410,12 +9410,14 @@ private:
   /// Layout bounds of one glyph of a run, given those of the run's own font.
   ///
   /// SPEC: CSS Inline 3 section 5.3 encloses all glyphs, those of fallback fonts included, only
-  /// when `line-height` is `normal`. Any other value uses the first available font alone.
+  /// when `line-height` is `normal`. Any other value uses the first available font alone. A box
+  /// with only fallback glyphs also contains a strut of the first available font.
   ///
   /// @param runIndex Index of the run.
   /// @param glyph Glyph of the run.
   /// @param runBounds Layout bounds of the run's font.
-  /// @param fallback Last fallback font of the run and its layout bounds, updated here.
+  /// @param fallback Last fallback font of the run and its layout bounds with those of the run's
+  ///     font, updated here.
   LineExtent glyphLayoutBounds(size_t runIndex, const TextGlyph& glyph, const LineExtent& runBounds,
                                std::pair<FontHandle, LineExtent>& fallback) const {
     if (!glyph.font || text_.spans[runIndex].lineHeightPx) {
@@ -9424,6 +9426,7 @@ private:
     if (fallback.first != glyph.font) {
       fallback = {glyph.font, layoutBounds(glyph.font, runs_[runIndex].usedFontSizePx,
                                            runCrossShifts_[runIndex], std::nullopt)};
+      fallback.second.include(runBounds);
     }
     return fallback.second;
   }

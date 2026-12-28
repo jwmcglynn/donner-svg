@@ -94,7 +94,7 @@ or unit tests.
   resvg coverage at the default threshold. Baselines come from the font's OpenType `BASE` table;
   a baseline that the table does not define is derived from ascent and descent.
 - [x] `alignment-baseline` — per-span override of dominant-baseline
-- [x] `baseline-shift` — sub, super, top, center, bottom, `<length>`, `<percentage>`; OS/2 metrics for
+- [x] `baseline-shift`: sub, super, top, center, bottom, `<length>`, `<percentage>`; OS/2 metrics for
   sub/super; ancestor baseline-shift accumulation
 - [x] `textLength` — per-span and global, spacing and spacingAndGlyphs modes
 - [x] `lengthAdjust` — spacing (default) and spacingAndGlyphs
