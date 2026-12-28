@@ -7661,6 +7661,16 @@ bool CanShowPattern(Registry& registry, const components::RenderingInstanceCompo
   return canShow;
 }
 
+/// The reference of \p paint to a `<pattern>` with content to draw, or null.
+const components::PaintResolvedReference* DrawnPattern(
+    const components::ResolvedPaintServer& paint) {
+  const auto* ref = std::get_if<components::PaintResolvedReference>(&paint);
+  return ref != nullptr && ref->subtreeInfo &&
+                 ref->reference.handle.try_get<components::ComputedPatternComponent>()
+             ? ref
+             : nullptr;
+}
+
 }  // namespace
 
 void RendererDriver::renderPaintPatterns(RenderingInstanceView& view, Registry& registry,
@@ -7671,10 +7681,8 @@ void RendererDriver::renderPaintPatterns(RenderingInstanceView& view, Registry& 
     return !suppressed && CanShowPattern(registry, instance, drawsElement, forStroke);
   };
   for (const bool forStroke : {false, true}) {
-    const auto* ref = std::get_if<components::PaintResolvedReference>(
-        forStroke ? &instance.resolvedStroke : &instance.resolvedFill);
-    if (ref == nullptr || !ref->subtreeInfo ||
-        !ref->reference.handle.try_get<components::ComputedPatternComponent>()) {
+    const auto* ref = DrawnPattern(forStroke ? instance.resolvedStroke : instance.resolvedFill);
+    if (ref == nullptr) {
       continue;
     }
     if (canShow(forStroke)) {
