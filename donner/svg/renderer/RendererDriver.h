@@ -752,9 +752,9 @@ private:
   bool drawPatternWindow(RenderingInstanceView& view, Registry& registry,
                          const components::RenderingInstanceComponent& instance,
                          const PlacedPatternTile& tile, const Transform2d& rasterFromTile);
-  /// Whether \p pattern has a tile with an area. A tile whose size was lost counts as a refusal,
-  /// see \ref recordLostPattern.
-  bool hasPatternTile(const components::ComputedPatternComponent& pattern);
+  /// Returns whether \p pattern has a tile with an area, and records a refusal if the size of the
+  /// tile was lost, see \ref recordLostPattern.
+  bool admitPatternTile(const components::ComputedPatternComponent& pattern);
   /// Counts a pattern that cannot be placed as a refusal, so a mask that lost it hides its content.
   void recordLostPattern();
   /// Surface-space bounds that a paint of an element can reach in a full draw of the frame.

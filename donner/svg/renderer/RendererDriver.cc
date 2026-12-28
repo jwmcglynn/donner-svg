@@ -7516,7 +7516,7 @@ RendererDriver::PaintBounds RendererDriver::paintBounds(
   return PaintBounds{full, true};
 }
 
-bool RendererDriver::hasPatternTile(const components::ComputedPatternComponent& pattern) {
+bool RendererDriver::admitPatternTile(const components::ComputedPatternComponent& pattern) {
   const bool isEmpty = pattern.tileRect.width() <= 0.0 || pattern.tileRect.height() <= 0.0;
   if (isEmpty && pattern.isTileSizeLost) {
     recordLostPattern();
@@ -7649,7 +7649,7 @@ void RendererDriver::renderPattern(RenderingInstanceView& view, Registry& regist
     return;
   }
 
-  if (!hasPatternTile(*computedPattern)) {
+  if (!admitPatternTile(*computedPattern)) {
     skipSubtree();
     return;
   }

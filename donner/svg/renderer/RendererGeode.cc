@@ -7333,9 +7333,7 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
     /// Points into the entity's cache slot on hit, or into
     /// `strokeScratchPath` on the no-entity fallback.
     const Path* strokedPath = nullptr;
-    /// Precomputed encode pointer for `GeoEncoder`. Non-null only when
-    /// the stroke came from a cache slot - the no-entity fallback
-    /// leaves this null and lets `GeoEncoder` encode inline.
+    /// Encode of `strokedPath`; set whenever `strokedPath` is, with or without a cache entry.
     const geode::EncodedPath* encoded = nullptr;
     /// True when both `strokedPath` and `encoded` live in the entity cache.
     bool persistent = false;

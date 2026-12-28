@@ -106,15 +106,13 @@ struct GeodeCounters {
   uint64_t pipelineSwitches = 0;
 
   /// Number of consecutive `drawPath` calls whose source entity
-  /// matches the immediately previous call's source entity - i.e.
-  /// the draw-call savings that would be unlocked by `<use>`
-  /// instancing. A run of N consecutive same-source draws
-  /// contributes `N - 1` here.
+  /// matches the immediately previous call's source entity. A run of
+  /// N consecutive same-source draws contributes `N - 1` here,
+  /// whether or not a batch draws them in one GPU draw.
   ///
   /// Zero on fixtures without `<use>` (Lion, Tiger). Non-zero on
   /// fixtures where `<use>` elements reference the same source in
-  /// adjacent draw order, which is what the future instancing pass
-  /// will collapse into one GPU draw call per group.
+  /// adjacent draw order.
   uint64_t sameSourceDrawPairs = 0;
 
   /// `gpu::Device::writeBuffer` calls. Together with `bufferWriteBytes`
