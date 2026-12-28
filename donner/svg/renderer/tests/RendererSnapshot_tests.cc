@@ -1089,6 +1089,19 @@ TEST(RendererSnapshotTests, SnapshotTextPayloadChargesEveryListOfASpan) {
   }
 }
 
+TEST(RendererSnapshotTests, SnapshotTextPayloadChargesTheFontListOfPseudoElements) {
+  constexpr std::size_t kCount = 100;
+  SmallVector<RcString, 1> families;
+  for (std::size_t i = 0; i < kCount; ++i) {
+    families.push_back(RcString("Family"));
+  }
+  components::ComputedTextComponent text = MakeSingleSpanText();
+  text.spans[0].setFontFamilies(families);
+  const std::size_t sharedListBytes = CapturedTextPayloadBytes(text);
+  text.spans[0].hasFirstLinePseudoStyle = true;
+  EXPECT_GE(CapturedTextPayloadBytes(text), sharedListBytes + kCount * sizeof(RcString));
+}
+
 TEST(RendererSnapshotTests, SnapshotTextPayloadChargesOwnerMapsAndDrawParameters) {
   constexpr std::size_t kCount = 64;
   const std::size_t emptyBytes = CapturedTextPayloadBytes(MakeSingleSpanText());
@@ -1147,6 +1160,55 @@ TEST(RendererSnapshotTests, SnapshotReleasesThePseudoElementStylesOfText) {
   EXPECT_THAT(styles, ::testing::Each(::testing::ResultOf(
                           "expired", [](const auto& style) { return style.expired(); },
                           ::testing::IsTrue())));
+}
+
+/// The font list of a pseudo-element can be a part of its style, and then keeps all of the style.
+/// A replay needs the list to lay out the text again, so the snapshot has a copy of it.
+TEST(RendererSnapshotTests, SnapshotCopiesTheFontListOfPseudoElements) {
+  using FontList = SmallVector<RcString, 1>;
+  struct Style {
+    FontList fontFamily{RcString("First"), RcString("Second")};
+  };
+  auto style = std::make_shared<const Style>();
+  const std::weak_ptr<const Style> keptStyle = style;
+  const auto elementList = std::make_shared<const FontList>(FontList{RcString("Element")});
+
+  components::ComputedTextComponent text;
+  text.spans.resize(4);
+  text.spans[0].hasFirstLetterPseudoStyle = true;
+  text.spans[1].hasFirstLinePseudoStyle = true;
+  text.spans[2].hasFirstLinePseudoStyle = true;
+  for (std::size_t i = 0; i < 3; ++i) {
+    text.spans[i].fontFamilies =
+        std::shared_ptr<const FontList>(style, std::addressof(style->fontFamily));
+  }
+  text.spans[3].fontFamilies = elementList;
+
+  ::testing::NiceMock<MockRendererInterface> renderer;
+  RenderSnapshot snapshot;
+  {
+    RenderSnapshotRecorder recorder(snapshot, renderer, /*maximumCapturedFontBytes=*/0);
+    Registry source;
+    recorder.drawText(source, text, TextParams{});
+  }
+  text.spans.clear();
+  style.reset();
+  EXPECT_TRUE(keptStyle.expired()) << "the snapshot keeps the style of a pseudo-element";
+
+  EXPECT_CALL(renderer, drawText(_, _, _))
+      .WillOnce([&](Registry&, const components::ComputedTextComponent& replay, const TextParams&) {
+        ASSERT_THAT(replay.spans, testing::SizeIs(4));
+        for (std::size_t i = 0; i < 3; ++i) {
+          SCOPED_TRACE(testing::Message() << "span " << i);
+          EXPECT_THAT(replay.spans[i].fontFamilyList(),
+                      testing::ElementsAre(RcString("First"), RcString("Second")));
+          EXPECT_THAT(replay.spans[i].fontFamilies, testing::Eq(replay.spans[0].fontFamilies))
+              << "spans with the same list should share one copy";
+        }
+        EXPECT_THAT(replay.spans[3].fontFamilies, testing::Eq(elementList));
+      });
+  RendererDriver driver(renderer);
+  driver.draw(snapshot);
 }
 
 TEST(RendererSnapshotTests, SnapshotFilterPayloadBudgetFailsClosedWhenExceeded) {
