@@ -1254,11 +1254,47 @@ protected:
   /// Draws into a surface of the kind that the parameter names, injects \p failure, and checks
   /// that the pop abandons the frame.
   void expectPopAbandonsTheFrame(Failure failure);
+
+private:
+  /// Opens a surface of the kind that the parameter names.
+  void pushSurface(RendererGeode& renderer);
+
+  /// Closes the surface that \ref pushSurface opened.
+  void popSurface(RendererGeode& renderer);
 };
 
-void FrameEncoderCloseFailureTest::expectPopAbandonsTheFrame(Failure failure) {
-  using namespace components;
+void FrameEncoderCloseFailureTest::pushSurface(RendererGeode& renderer) {
   const std::string_view kind = GetParam();
+  if (kind == "IsolatedLayer") {
+    renderer.pushIsolatedLayer(0.8, MixBlendMode::Normal);
+  } else if (kind == "BlendedLayer") {
+    renderer.pushIsolatedLayer(0.8, MixBlendMode::Multiply);
+  } else if (kind == "Mask") {
+    renderer.pushMask(std::nullopt, MaskType::Luminance);
+  } else if (kind == "PatternTile") {
+    ASSERT_THAT(renderer.beginPatternTile(Box2d({0, 0}, {32, 32}), Transform2d()),
+                testing::IsTrue());
+  } else {
+    renderer.pushFilterLayer(components::FilterGraph{},
+                             Box2d({0, 0}, {kViewportSize, kViewportSize}));
+  }
+}
+
+void FrameEncoderCloseFailureTest::popSurface(RendererGeode& renderer) {
+  const std::string_view kind = GetParam();
+  if (kind == "Mask") {
+    renderer.transitionMaskToContent();
+    renderer.popMask();
+  } else if (kind == "PatternTile") {
+    renderer.endPatternTile(/*forStroke=*/false, std::nullopt);
+  } else if (kind == "Filter") {
+    renderer.popFilterLayer();
+  } else {
+    renderer.popIsolatedLayer();
+  }
+}
+
+void FrameEncoderCloseFailureTest::expectPopAbandonsTheFrame(Failure failure) {
   std::shared_ptr<geode::GeodeDevice> device = geode::GeodeDevice::CreateHeadless();
   ASSERT_THAT(device, testing::NotNull());
   RendererGeode renderer(device);
@@ -1275,18 +1311,7 @@ void FrameEncoderCloseFailureTest::expectPopAbandonsTheFrame(Failure failure) {
     renderer.injectFrameRecordingErrorForTesting();
   }
 
-  if (kind == "IsolatedLayer") {
-    renderer.pushIsolatedLayer(0.8, MixBlendMode::Normal);
-  } else if (kind == "BlendedLayer") {
-    renderer.pushIsolatedLayer(0.8, MixBlendMode::Multiply);
-  } else if (kind == "Mask") {
-    renderer.pushMask(std::nullopt, MaskType::Luminance);
-  } else if (kind == "PatternTile") {
-    ASSERT_THAT(renderer.beginPatternTile(Box2d({0, 0}, {32, 32}), Transform2d()),
-                testing::IsTrue());
-  } else {
-    renderer.pushFilterLayer(FilterGraph{}, Box2d({0, 0}, {kViewportSize, kViewportSize}));
-  }
+  ASSERT_NO_FATAL_FAILURE(pushSurface(renderer));
   renderer.setPaint(solidFill(css::RGBA(255, 255, 255, 255)));
   renderer.drawRect(Box2d({0, 0}, {kViewportSize, kViewportSize}), StrokeParams{});
   if (failure == Failure::Close) {
@@ -1298,16 +1323,7 @@ void FrameEncoderCloseFailureTest::expectPopAbandonsTheFrame(Failure failure) {
     ASSERT_THAT(renderer.recordedFrameCommandsForTesting(), testing::Eq(0u));
   }
 
-  if (kind == "Mask") {
-    renderer.transitionMaskToContent();
-    renderer.popMask();
-  } else if (kind == "PatternTile") {
-    renderer.endPatternTile(/*forStroke=*/false, std::nullopt);
-  } else if (kind == "Filter") {
-    renderer.popFilterLayer();
-  } else {
-    renderer.popIsolatedLayer();
-  }
+  popSurface(renderer);
 
   EXPECT_THAT(renderer.deviceLost(), testing::IsTrue());
   EXPECT_THAT(renderer.hasActiveDrawingEncoderForTesting(), testing::IsFalse());
