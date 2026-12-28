@@ -59,18 +59,13 @@ std::vector<std::uint8_t> LoadSbixFontWithoutOutlines() {
   return bytes;
 }
 
-/// A document filled with a lime rect that is clipped to #cut, whose content is \p clip.
-/// \p clipAttributes are added to the clipPath element.
-std::optional<SVGDocument> ClipDocument(std::string_view clip, std::vector<std::uint8_t> font,
-                                        std::string_view clipAttributes = {},
-                                        std::string_view rectClip = "url(#cut)") {
+/// A 256 by 256 document with \p body, whose text uses \p font at 109 units per em by default.
+std::optional<SVGDocument> DocumentWithFont(std::string_view body, std::vector<std::uint8_t> font) {
   ParseWarningSink warnings = ParseWarningSink::Disabled();
   const std::string source =
       R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256")svg"
-      R"svg( font-size="109" font-family="Bitmap"><defs><clipPath id="cut" )svg" +
-      std::string(clipAttributes) + ">" + std::string(clip) +
-      R"svg(</clipPath></defs><rect width="256" height="256" fill="lime" clip-path=")svg" +
-      std::string(rectClip) + R"svg("/></svg>)svg";
+      R"svg( font-size="109" font-family="Bitmap">)svg" +
+      std::string(body) + "</svg>";
   auto parsed = parser::SVGParser::ParseSVG(source, warnings);
   if (parsed.hasError()) {
     ADD_FAILURE() << "Could not parse the clip scene: " << parsed.error().reason;
@@ -91,6 +86,18 @@ std::optional<SVGDocument> ClipDocument(std::string_view clip, std::vector<std::
                       : registry.ctx().emplace<FontManager>(registry);
   manager.addFontFace(face);
   return document;
+}
+
+/// A document filled with a lime rect that is clipped to #cut, whose content is \p clip.
+/// \p clipAttributes are added to the clipPath element.
+std::optional<SVGDocument> ClipDocument(std::string_view clip, std::vector<std::uint8_t> font,
+                                        std::string_view clipAttributes = {},
+                                        std::string_view rectClip = "url(#cut)") {
+  return DocumentWithFont(
+      R"svg(<defs><clipPath id="cut" )svg" + std::string(clipAttributes) + ">" + std::string(clip) +
+          R"svg(</clipPath></defs><rect width="256" height="256" fill="lime" clip-path=")svg" +
+          std::string(rectClip) + R"svg("/>)svg",
+      std::move(font));
 }
 
 RendererBitmap Draw(SVGDocument& document) {
@@ -282,6 +289,112 @@ TEST(BitmapGlyphClipTest, SilhouetteIsUnitedWithSiblingShapes) {
       "bitmap_clip_sibling",
       R"(<rect x="40" y="100" width="60" height="100"/><text x="60" y="150">&#x1F601;</text>)",
       std::identity(), LoadFont(kCbdtFont), 1.0, {}, std::identity(), insideRect);
+}
+
+/// Draws \p body and \p expectedBody with the sbix font and compares the results.
+void ExpectDrawsTheSame(std::string_view label, std::string_view body,
+                        std::string_view expectedBody) {
+  SCOPED_TRACE(label);
+  auto document = DocumentWithFont(body, LoadSbixFontWithoutOutlines());
+  auto expected = DocumentWithFont(expectedBody, LoadSbixFontWithoutOutlines());
+  ASSERT_THAT(document, testing::Ne(std::nullopt));
+  ASSERT_THAT(expected, testing::Ne(std::nullopt));
+  editor::tests::CompareBitmapToBitmap(Draw(*document), Draw(*expected), label,
+                                       editor::tests::PixelmatchIdentityParams());
+}
+
+/// Compares \p body, drawn with the sbix font, with an empty picture.
+void ExpectDrawsNothing(std::string_view label, std::string_view body) {
+  ExpectDrawsTheSame(label, body, "");
+}
+
+/// Checks that \p body draws an opaque lime pixel inside the glyph of SmallGlyph().
+void ExpectDrawsSmallGlyph(std::string_view body) {
+  auto document = DocumentWithFont(body, LoadSbixFontWithoutOutlines());
+  ASSERT_THAT(document, testing::Ne(std::nullopt));
+  const RendererBitmap bitmap = Draw(*document);
+  ASSERT_THAT(bitmap.dimensions, testing::Eq(Vector2i(256, 256)));
+  const std::size_t rowBytes = bitmap.rowBytes != 0 ? bitmap.rowBytes : std::size_t{256} * 4;
+  const auto pixel = bitmap.pixels.begin() + static_cast<std::ptrdiff_t>(150 * rowBytes + 90 * 4);
+  EXPECT_THAT(std::vector<std::uint8_t>(pixel, pixel + 4), testing::ElementsAre(0, 255, 0, 255));
+}
+
+/// A text element whose only glyph is an opaque square with its lower left corner at (80, 160).
+std::string SmallGlyph(int fontSize) {
+  return R"svg(<text x="80" y="160" font-size=")svg" + std::to_string(fontSize) +
+         R"svg(">A</text>)svg";
+}
+
+/// Font sizes of the glyphs in SpendDecodeLimit(). Each size is a separate 1 MiB decode of the
+/// largest strike and counts twice, so these 32 use up the 64 MiB that one render may decode.
+constexpr int kFirstDecodedSize = 33;
+constexpr int kLastDecodedSize = 64;
+/// Font size of a glyph whose strike SpendDecodeLimit() does not decode.
+constexpr int kOtherSize = 128;
+
+/// Clips an empty group to text that uses up the decode limit.
+std::string SpendDecodeLimit() {
+  std::string glyphs;
+  for (int size = kFirstDecodedSize; size <= kLastDecodedSize; ++size) {
+    glyphs += R"svg(<tspan font-size=")svg" + std::to_string(size) + R"svg(">A</tspan>)svg";
+  }
+  return R"svg(<defs><clipPath id="spend"><text y="100">)svg" + glyphs +
+         R"svg(</text></clipPath></defs><g clip-path="url(#spend)"/>)svg";
+}
+
+/// A lime rect clipped to a rect that is itself clipped to \p inner.
+std::string NestedClip(std::string_view inner) {
+  return R"svg(<defs><clipPath id="inner">)svg" + std::string(inner) +
+         R"svg(</clipPath><clipPath id="cut">
+         <rect width="256" height="256" clip-path="url(#inner)"/></clipPath></defs>
+         <rect width="256" height="256" fill="lime" clip-path="url(#cut)"/>)svg";
+}
+
+constexpr std::string_view kSpace = R"svg(<text x="80" y="160" xml:space="preserve"> </text>)svg";
+
+TEST(BitmapGlyphClipTest, NestedClipTextOverTheDecodeLimitHidesTheOuterShape) {
+  const std::string nested = NestedClip(SmallGlyph(kOtherSize));
+  // The glyph clips normally as long as the limit is not used up.
+  ExpectDrawsSmallGlyph(nested);
+
+  ExpectDrawsNothing("bitmap_clip_nested_over_limit", SpendDecodeLimit() + nested);
+}
+
+TEST(BitmapGlyphClipTest, NestedClipTextOfOneSpaceHidesTheOuterShape) {
+  ExpectDrawsNothing("bitmap_clip_nested_space", NestedClip(kSpace));
+}
+
+TEST(BitmapGlyphClipTest, SpaceInTheClipOfAClipPathHidesItsShapes) {
+  ExpectDrawsNothing("bitmap_clip_space_on_clip_path",
+                     R"svg(<defs><clipPath id="inner">)svg" + std::string(kSpace) +
+                         R"svg(</clipPath><clipPath id="cut" clip-path="url(#inner)">
+                         <rect width="256" height="256"/></clipPath></defs>
+                         <rect width="256" height="256" fill="lime" clip-path="url(#cut)"/>)svg");
+}
+
+/// A filtered rect whose feImage element references a lime rect clipped to a glyph of \p fontSize.
+/// \p name makes the ids unique.
+std::string FeImageFragment(const std::string& name, int fontSize) {
+  return R"svg(<defs><clipPath id="cut-)svg" + name + R"svg(">)svg" + SmallGlyph(fontSize) +
+         R"svg(</clipPath><rect id="piece-)svg" + name +
+         R"svg(" width="256" height="256" fill="lime" clip-path="url(#cut-)svg" + name +
+         R"svg()"/><filter id="filter-)svg" + name +
+         R"svg(" filterUnits="userSpaceOnUse" x="0" y="0" width="256" height="256">
+         <feImage href="#piece-)svg" +
+         name + R"svg("/></filter></defs><rect width="8" height="8" filter="url(#filter-)svg" +
+         name + R"svg()"/>)svg";
+}
+
+TEST(BitmapGlyphClipTest, FeImageFragmentsShareTheDecodeLimitOfTheirRender) {
+  const std::string decoded = FeImageFragment("decoded", kLastDecodedSize);
+  const std::string other = FeImageFragment("other", kOtherSize);
+  // Both fragments draw as long as the limit is not used up.
+  ExpectDrawsSmallGlyph(decoded);
+  ExpectDrawsSmallGlyph(other);
+
+  // With the limit used up, the first one still draws, because its strike is already decoded.
+  ExpectDrawsTheSame("bitmap_clip_fe_image_over_limit", SpendDecodeLimit() + decoded + other,
+                     decoded);
 }
 
 }  // namespace

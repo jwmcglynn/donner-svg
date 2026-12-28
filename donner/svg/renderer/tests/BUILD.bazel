@@ -1705,6 +1705,8 @@ donner_variant_cc_test(
         },
     ],
     opens_gpu_device = True,
+    # Two cases use up a decode limit and take most of the time. Two shards run them apart.
+    shard_count = 2,
 )
 
 donner_cc_test(
