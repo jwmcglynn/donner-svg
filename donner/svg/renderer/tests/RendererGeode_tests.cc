@@ -12217,6 +12217,7 @@ TEST_F(RendererGeodeTest, LiveTexturesStayWithinTheLimitAfterAFrameSplits) {
     SCOPED_TRACE(testing::Message() << "limit " << test.limitBytes / kMiB << " MiB");
     std::shared_ptr<geode::GeodeDevice> device = geode::GeodeDevice::CreateHeadless();
     ASSERT_THAT(device, testing::NotNull());
+    geode::ConfigureTestGeodeDeviceBudgets(*device);
     RendererGeode renderer(device);
     renderer.setSurfaceBudgetForTesting(RendererSurfaceBudget::kMaximumSurfaces, test.limitBytes);
     uint64_t peakLive = 0;
