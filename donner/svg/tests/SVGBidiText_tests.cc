@@ -125,16 +125,20 @@ struct TextGeometry {
 /// and a closed path `#closed` available to its content.
 /// @param attributes Attributes of the text element.
 /// @param content Markup inside it. Capitals outside tags stand for Hebrew letters.
-SVGDocument MakeTextDocument(std::string_view attributes, std::string_view content) {
+/// @param rules Style sheet of the document.
+SVGDocument MakeTextDocument(std::string_view attributes, std::string_view content,
+                             std::string_view rules = "") {
   return instantiateSubtree(
-      "<path id='p' d='M100 150H400'/><path id='closed' d='M100 150H200V250H100Z'/>"
+      "<style>" + std::string(rules) +
+      "</style><path id='p' d='M100 150H400'/><path id='closed' d='M100 150H200V250H100Z'/>"
       "<g style='font-size:20px;line-height:24px'><text id='t' " +
       std::string(attributes) + ">" + WithHebrewCapitals(content) + "</text></g>");
 }
 
 /// Lay out the text element of \ref MakeTextDocument.
-TextGeometry LayOut(std::string_view attributes, std::string_view content) {
-  SVGDocument document = MakeTextDocument(attributes, content);
+TextGeometry LayOut(std::string_view attributes, std::string_view content,
+                    std::string_view rules = "") {
+  SVGDocument document = MakeTextDocument(attributes, content, rules);
   const auto element = document.querySelector("#t");
   if (!element) {
     ADD_FAILURE() << "The fixture has no text element";
@@ -160,13 +164,62 @@ std::string WrapStyle(double measure, std::string_view declarations = "") {
          "'";
 }
 
+/// Text whose `::first-line` has twice the font size and a line height of 60px, next to the same
+/// lines without a pseudo-element. The first line has room for the next word in the smaller font
+/// only, so that word may not move up when it loses the style of the first line.
+struct LargerFirstLine {
+  static constexpr std::string_view kFirst = "AB cd";
+  static constexpr std::string_view kRest = "EF gh IJ kl MN op ab CD";
+
+  TextGeometry text;   //!< Both parts with a space between them.
+  TextGeometry first;  //!< The first line on its own, in the larger font.
+  TextGeometry rest;   //!< The other lines on their own.
+
+  /// @param layOut Lays out text from its attributes, its content and a style sheet.
+  template <typename LayOutText>
+  static LargerFirstLine Make(const LayOutText& layOut, const std::string& attributes) {
+    const std::string content = std::string(kFirst) + " " + std::string(kRest);
+    const TextGeometry natural = layOut(attributes, content, "");
+    const std::string style = attributes + " " +
+                              WrapStyle(natural.inlineLength(0, kFirst.size()) * 2.0 +
+                                        natural.inlineLength(kFirst.size() + 1, 2) * 1.5);
+    return {layOut(style, content, "#t::first-line { font-size: 40px; line-height: 60px; }"),
+            layOut(attributes + " style='font-size:40px'", kFirst, ""), layOut(style, kRest, "")};
+  }
+
+  /// Expects the lines of \ref text at the inline positions of the lines on their own, and the
+  /// second line at \p distance from the first, in both axes.
+  void expectSameLines(const Vector2d& distance) const {
+    ASSERT_THAT(text.cells, testing::SizeIs(kFirst.size() + 1 + kRest.size()));
+    ASSERT_THAT(rest.visualLines(kRest), testing::SizeIs(Gt(1u))) << "the rest has several lines";
+    for (std::size_t index = 0; index < kFirst.size(); ++index) {
+      SCOPED_TRACE(testing::Message() << "character " << index << " of the first line");
+      const auto [begin, end] = first.inlineSpan(index, 1);
+      EXPECT_THAT(text.inlineSpan(index, 1), Pair(DoubleNear(begin, 1e-3), DoubleNear(end, 1e-3)));
+    }
+    for (std::size_t index = 0; index < kRest.size(); ++index) {
+      if (kRest[index] == ' ') {
+        continue;
+      }
+      SCOPED_TRACE(testing::Message() << "character " << index << " of the other lines");
+      const Cell& actual = text.cells[kFirst.size() + 1 + index];
+      const Cell& expected = rest.cells[index];
+      EXPECT_THAT(actual.start.x, DoubleNear(expected.start.x + distance.x, 1e-3));
+      EXPECT_THAT(actual.start.y, DoubleNear(expected.start.y + distance.y, 1e-3));
+      EXPECT_THAT(actual.end.x, DoubleNear(expected.end.x + distance.x, 1e-3));
+      EXPECT_THAT(actual.end.y, DoubleNear(expected.end.y + distance.y, 1e-3));
+    }
+  }
+};
+
 /// A vertical `writing-mode`. Lines run from top to bottom, or are mirrored to do so.
 class DownwardVerticalBidiTest : public testing::TestWithParam<std::string_view> {
 protected:
-  static TextGeometry layOut(std::string_view attributes, std::string_view content) {
+  static TextGeometry layOut(std::string_view attributes, std::string_view content,
+                             std::string_view rules = "") {
     TextGeometry result = LayOut(
         "writing-mode='" + std::string(GetParam()) + "' x='200' y='100' " + std::string(attributes),
-        content);
+        content, rules);
     if (GetParam() == "sideways-lr") {
       // These lines run from bottom to top. Mirror them at the start of the text.
       for (Cell& cell : result.cells) {
@@ -233,6 +286,15 @@ TEST_P(DownwardVerticalBidiTest, WrappedLinesAreOrderedOnTheirOwn) {
   EXPECT_THAT(rtl.visualLines("ab CD ef GH"), ElementsAre("DCab", "HGef"));
   EXPECT_THAT(rtl.inlineSpan(0, 5).second, DoubleNear(100.0, 1e-6));
   EXPECT_THAT(rtl.inlineSpan(6, 5).second, DoubleNear(100.0, 1e-6));
+}
+
+TEST_P(DownwardVerticalBidiTest, FirstLineStyleEndsAtTheLogicalBreak) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  for (const std::string attributes : {"", "direction='rtl'"}) {
+    SCOPED_TRACE(attributes);
+    const LargerFirstLine lines = LargerFirstLine::Make(layOut, attributes);
+    lines.expectSameLines(Vector2d(lines.text.leftwardLines ? -60.0 : 60.0, 0.0));
+  }
 }
 
 TEST_P(DownwardVerticalBidiTest, TextLengthKeepsTheVisualOrder) {
@@ -458,8 +520,9 @@ TEST(SVGBidiTextTests, ShiftOfAnEarlierRtlChunkIsNotRepeated) {
 }
 
 /// Lay out horizontal text whose first line starts at (200, 40).
-TextGeometry LayOutLines(std::string_view attributes, std::string_view content) {
-  return LayOut("x='200' y='40' " + std::string(attributes), content);
+TextGeometry LayOutLines(std::string_view attributes, std::string_view content,
+                         std::string_view rules = "") {
+  return LayOut("x='200' y='40' " + std::string(attributes), content, rules);
 }
 
 TEST(SVGBidiTextTests, WrappedLinesAreOrderedOnTheirOwn) {
@@ -477,6 +540,57 @@ TEST(SVGBidiTextTests, WrappedLinesAreOrderedOnTheirOwn) {
   const TextGeometry end = LayOutLines("direction='rtl' text-anchor='end' " + style, kContent);
   EXPECT_THAT(end.inlineSpan(0, 5).first, DoubleNear(200.0, 1e-6));
   EXPECT_THAT(end.inlineSpan(6, 5).first, DoubleNear(200.0, 1e-6));
+}
+
+TEST(SVGBidiTextTests, FirstLineStyleEndsAtTheLogicalBreak) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  for (const std::string attributes :
+       {"", "direction='rtl'", "text-anchor='middle'", "direction='rtl' text-anchor='end'"}) {
+    SCOPED_TRACE(attributes);
+    LargerFirstLine::Make(LayOutLines, attributes).expectSameLines(Vector2d(0.0, 60.0));
+  }
+}
+
+TEST(SVGBidiTextTests, PseudoElementColorsDoNotMoveWrappedText) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  constexpr std::string_view kColors =
+      "#t::first-line { fill: red; } #t::first-letter { fill: blue; }";
+  for (const std::string attributes : {"", "direction='rtl'"}) {
+    for (const std::string content :
+         {"ab AB cd CD ef EF", "abCDEFGHij", "ABCDEFGH",
+          "ab <tspan direction='rtl' unicode-bidi='bidi-override'>cdef ghij</tspan> kl"}) {
+      SCOPED_TRACE(testing::Message() << attributes << ": " << content);
+      const std::string style =
+          attributes + " " +
+          WrapStyle(LayOutLines("", content).inlineLength(0, 5), "overflow-wrap:anywhere");
+      const TextGeometry expected = LayOutLines(style, content);
+      const TextGeometry actual = LayOutLines(style, content, kColors);
+      ASSERT_THAT(actual.cells, testing::SizeIs(expected.cells.size()));
+      EXPECT_THAT(expected.cells.back().start.y, Gt(expected.cells.front().start.y));
+      for (std::size_t index = 0; index < expected.cells.size(); ++index) {
+        SCOPED_TRACE(index);
+        const Cell& cell = expected.cells[index];
+        EXPECT_THAT(actual.cells[index].start, Vector2Near(cell.start.x, cell.start.y));
+        EXPECT_THAT(actual.cells[index].end, Vector2Near(cell.end.x, cell.end.y));
+      }
+    }
+  }
+}
+
+TEST(SVGBidiTextTests, FirstLetterOfRtlTextIsTheLogicalFirstLetter) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  constexpr std::string_view kContent = "AB cd";
+  const TextGeometry natural = LayOutLines("direction='rtl'", kContent);
+  const TextGeometry styled =
+      LayOutLines("direction='rtl'", kContent, "#t::first-letter { font-size: 40px; }");
+  EXPECT_THAT(styled.visualLines(kContent), ElementsAre("cdBA"));
+  EXPECT_THAT(
+      styled.inlineSpan(0, 1),
+      Pair(DoubleNear(200.0 - natural.inlineLength(0, 1) * 2.0, 1e-3), DoubleNear(200.0, 1e-3)));
+  for (std::size_t index = 1; index < kContent.size(); ++index) {
+    EXPECT_THAT(styled.inlineLength(index, 1), DoubleNear(natural.inlineLength(index, 1), 1e-3))
+        << "character " << index;
+  }
 }
 
 TEST(SVGBidiTextTests, RtlPhraseWrapsInLogicalOrder) {
