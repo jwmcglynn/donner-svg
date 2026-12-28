@@ -6273,8 +6273,9 @@ test("leaving the page asks only while there are unsaved edits", async ({ page }
   });
   const questions: string[] = [];
   page.on("dialog", async (dialog) => {
-    questions.push(dialog.type());
+    // Report the dialog only when it is dismissed: an open one takes the keys that follow.
     await dialog.dismiss();
+    questions.push(dialog.type());
   });
   await openEditor(page, { postInitializationDwellMs: 0 });
   await page.locator("canvas#canvas").focus();
@@ -6288,8 +6289,11 @@ test("leaving the page asks only while there are unsaved edits", async ({ page }
   await expect(page).toHaveTitle(/^\u25cf /);
   await expect.poll(() => asksBeforeLeaving(page)).toBe(true);
   await page.close({ runBeforeUnload: true });
-  await expect.poll(() => questions).toEqual(["beforeunload"]);
+  await expect.poll(() => questions, { message: "the leave dialog opened and was dismissed" })
+    .toEqual(["beforeunload"]);
   expect(page.isClosed()).toBe(false);
+  // The browser gives the page neither frames nor keys until it has released it from the dialog.
+  await page.evaluate(() => new Promise<void>((resolve) => requestAnimationFrame(() => resolve())));
 
   await page.keyboard.press("Control+z");
   await expect(page).not.toHaveTitle(/^\u25cf /);
