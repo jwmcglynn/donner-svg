@@ -1,7 +1,6 @@
 load("//build_defs:rules.bzl", "donner_cc_fuzzer", "donner_cc_library", "donner_cc_test")
 
-# Runs JavaScript that is not trusted, without access to a document. See
-# docs/design_docs/0027-2-scripting.md.
+# Runs JavaScript that is not trusted, without access to a document.
 donner_cc_library(
     name = "script_engine",
     srcs = ["ScriptEngine.cc"],

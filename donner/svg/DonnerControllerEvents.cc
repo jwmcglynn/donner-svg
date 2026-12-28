@@ -224,26 +224,35 @@ bool DonnerController::send(std::string_view type, const EventTarget& target, Do
   return send(type, scopes, std::move(init));
 }
 
+std::vector<SVGElement> DonnerController::AnimationPath(std::span<const DomEvent::Scope> scopes,
+                                                        bool bubbles) {
+  std::vector<SVGElement> result;
+  for (const DomEvent::Scope& scope : scopes) {
+    result.insert(result.end(), scope.instances.begin(), scope.instances.end());
+  }
+  const DomEvent::Scope& outermost = scopes.back();
+  if (!outermost.instances.empty()) {
+    // INVARIANT: This event stays in the instance, so it does not reach the rest of the document.
+    return bubbles ? result : std::vector<SVGElement>{result.front()};
+  }
+  const std::vector<SVGElement> elements = bubbles
+                                               ? InclusiveAncestors(outermost.target.value())
+                                               : std::vector<SVGElement>{outermost.target.value()};
+  result.insert(result.end(), elements.begin(), elements.end());
+  return result;
+}
+
 bool DonnerController::send(std::string_view type, std::span<const DomEvent::Scope> scopes,
                             DomEventInit init) {
   if (scopes.empty()) {
     return true;
   }
-  const bool bubbles = init.bubbles;
+  // INVARIANT: Find the path before the listeners run. They can move or remove the target, and
+  // animations have to get the event at the same elements as listeners.
+  const std::vector<SVGElement> path = AnimationPath(scopes, init.bubbles);
   DomEvent event(type, std::move(init));
   const bool allowed = event.dispatch(document_.handle(), scopes, input_).value();
-  std::vector<SVGElement> instances;
-  for (const DomEvent::Scope& scope : scopes) {
-    instances.insert(instances.end(), scope.instances.begin(), scope.instances.end());
-  }
-  if (scopes.back().instances.empty()) {
-    document_.dispatchAnimationEvent(type, scopes.back().target.value(), bubbles, instances);
-  } else {
-    // INVARIANT: This event stays in the instance, so it does not bubble in the document.
-    document_.dispatchAnimationEvent(
-        type, instances.front(), /*bubbles=*/false,
-        bubbles ? std::span<const SVGElement>(instances) : std::span<const SVGElement>());
-  }
+  document_.dispatchAnimationEventToPath(type, path);
   return allowed;
 }
 

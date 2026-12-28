@@ -131,6 +131,20 @@ public:
                      double documentTime, std::span<const Entity> instancePath = {});
 
   /**
+   * Deliver an event to declarative timing, for a path that was found before. An ID in a timing
+   * value, as in `begin="button.click"`, stands for the element of the document that has this ID
+   * now. An element that was removed since matches no ID.
+   *
+   * @param registry Document storage.
+   * @param path Elements that the event reaches. An element can be removed from the document.
+   * @param name Event name.
+   * @param documentTime Current clock time.
+   * @return Whether a runtime instance was retained.
+   */
+  bool dispatchEventToPath(Registry& registry, std::span<const Entity> path, std::string_view name,
+                           double documentTime);
+
+  /**
    * Return the earliest document time, in seconds, at which the document's animated appearance
    * will next change.
    *
