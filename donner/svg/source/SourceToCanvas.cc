@@ -3350,11 +3350,11 @@ bool AcceptAllDraftsOrExplain(SourceViewImpl& impl, SourceEditResult& outResult)
 /// @param impl View.
 /// @param result Result of the edit, which can get accepted now.
 void ReadWholeTextForDraft(SourceViewImpl& impl, SourceEditResult& result) {
-  if (!result.keptAsDraft || result.limitExceeded) {
+  if (!result.keptAsDraft) {
     return;
   }
-  const bool explain =
-      HasNoVerdictOnText(result.failureReason) || impl.drafts.entries().size() == 1;
+  const bool explain = !result.limitExceeded && (HasNoVerdictOnText(result.failureReason) ||
+                                                 impl.drafts.entries().size() == 1);
   SourceEditResult whole;
   if (AcceptAllDraftsOrExplain(impl, whole)) {
     result = std::move(whole);

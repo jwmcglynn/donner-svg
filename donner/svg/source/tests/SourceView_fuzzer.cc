@@ -220,7 +220,10 @@ std::vector<SVGElement> ListElements(SVGDocument& document) {
 class Session {
 public:
   Session(SourceView view, const SourceView::Options& options, ByteReader& reader)
-      : view_(std::move(view)), options_(options), reader_(reader) {}
+      : view_(std::move(view)),
+        options_(options),
+        reader_(reader),
+        state_(view_.document().handle().get()) {}
 
   void run() {
     checkText();
@@ -293,6 +296,9 @@ private:
     edit.expectedVersion = view_.sourceVersion();
     edit.deferDraftRetry = deferDraftRetry;
     applyEdit(before, pane, edit, /*canBeRefused=*/false);
+    if (!deferDraftRetry) {
+      requireNoDraftInValidPane();
+    }
   }
 
   void typeWithoutVersion(const ModelText& before) {
@@ -317,7 +323,19 @@ private:
     requireUnchanged(before, "an edit at an invalid place changed the text");
   }
 
-  /// Text that a new view can open must not stay a draft.
+  /// Text that a new view can open must not stay a draft, and a draft must have a diagnostic.
+  void requireNoDraftInValidPane() {
+    require(view_.latestDiagnostic().has_value() == view_.hasDrafts(),
+            "a diagnostic without a draft, or a draft without a diagnostic");
+    if (!view_.hasDrafts()) {
+      return;
+    }
+    const std::string pane = view_.paneText();
+    comparedBytes_ += pane.size();
+    const std::optional<SourceView> fresh = open(pane);
+    require(!fresh || fresh->sourceText() != pane, "drafts in a pane that can be opened");
+  }
+
   void retryDrafts(const ModelText& before) {
     const std::string pane = before.pane();
     const std::size_t accepted = view_.retryDrafts();
@@ -326,11 +344,7 @@ private:
       require(view_.sourceText() == before.source, "a retry without a result changed the source");
     }
     checkDeltas(before, view_.takePendingByteDeltas());
-    if (view_.hasDrafts()) {
-      comparedBytes_ += pane.size();
-      const std::optional<SourceView> fresh = open(pane);
-      require(!fresh || fresh->sourceText() != pane, "drafts in a pane that can be opened");
-    }
+    requireNoDraftInValidPane();
   }
 
   void clearLimitDrafts(const ModelText& before) {
@@ -407,8 +421,7 @@ private:
     checkDomEdit(before, result);
   }
 
-  /// Insert an element that was removed before. It belongs to another document if the text was
-  /// opened again since then, and is refused.
+  /// Insert an element that was removed before.
   void reinsertElement(const ModelText& before) {
     if (detached_.empty()) {
       return;
@@ -493,6 +506,7 @@ private:
 
   void checkText() {
     const ModelText text = ReadText(view_);
+    require(view_.document().handle().get() == state_, "the document was replaced");
     require(text.hasValidDrafts(), "drafts overlap, are out of order or are outside the source");
     require(view_.paneText() == text.pane(), "pane text differs from the source with its drafts");
     checkLengths(text.source.size());
@@ -525,6 +539,7 @@ private:
   SourceView view_;
   SourceView::Options options_;
   ByteReader& reader_;
+  const DocumentState* state_;  ///< The document at the start, which no step may replace.
   std::vector<SVGElement> detached_;
   std::size_t step_ = 0;
   std::size_t comparedBytes_ = 0;
