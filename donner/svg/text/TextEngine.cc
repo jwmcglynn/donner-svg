@@ -5886,10 +5886,13 @@ size_t CountUtf8Codepoints(std::string_view text) {
 }
 
 /// Moves the entries of \p left from \p cut on into the returned list. The longer part keeps the
-/// storage, so nothing of the size of the whole list is copied.
+/// storage, so only the shorter part is copied.
 template <typename T, std::size_t N>
 SmallVector<T, N> TakeListTail(SmallVector<T, N>& left, std::size_t cut) {
   cut = std::min(cut, left.size());
+  if (cut == 0) {
+    return std::move(left);
+  }
   SmallVector<T, N> right;
   if (cut > left.size() / 2) {
     right.assign(left.begin() + static_cast<std::ptrdiff_t>(cut), left.end());
@@ -5903,35 +5906,62 @@ SmallVector<T, N> TakeListTail(SmallVector<T, N>& left, std::size_t cut) {
   return right;
 }
 
+/// The lists of a text span that have entries for each character.
+struct CharacterLists {
+  using TextSpan = components::ComputedTextComponent::TextSpan;
+
+  /// Moves the entries of \p span from character \p cut on out of its lists.
+  static CharacterLists TakeFrom(TextSpan& span, std::size_t cut) {
+    return CharacterLists{
+        .x = TakeListTail(span.xList, cut),
+        .y = TakeListTail(span.yList, cut),
+        .dx = TakeListTail(span.dxList, cut),
+        .dy = TakeListTail(span.dyList, cut),
+        .xOwners = TakeListTail(span.xListOwners, cut),
+        .yOwners = TakeListTail(span.yListOwners, cut),
+        .dxOwners = TakeListTail(span.dxListOwners, cut),
+        .dyOwners = TakeListTail(span.dyListOwners, cut),
+        .rotate = TakeListTail(span.rotateList, cut),
+    };
+  }
+
+  /// Moves these lists into \p span.
+  void moveTo(TextSpan& span) && {
+    span.xList = std::move(x);
+    span.yList = std::move(y);
+    span.dxList = std::move(dx);
+    span.dyList = std::move(dy);
+    span.xListOwners = std::move(xOwners);
+    span.yListOwners = std::move(yOwners);
+    span.dxListOwners = std::move(dxOwners);
+    span.dyListOwners = std::move(dyOwners);
+    span.rotateList = std::move(rotate);
+  }
+
+  decltype(TextSpan::xList) x;
+  decltype(TextSpan::yList) y;
+  decltype(TextSpan::dxList) dx;
+  decltype(TextSpan::dyList) dy;
+  decltype(TextSpan::xListOwners) xOwners;
+  decltype(TextSpan::yListOwners) yOwners;
+  decltype(TextSpan::dxListOwners) dxOwners;
+  decltype(TextSpan::dyListOwners) dyOwners;
+  decltype(TextSpan::rotateList) rotate;
+};
+
 /// Splits \p original after \p splitCodepoints characters and returns the second part. The caller
 /// divides the text itself.
 components::ComputedTextComponent::TextSpan SplitSpanAfterCharacters(
     components::ComputedTextComponent::TextSpan& original, size_t splitCodepoints) {
-  auto xList = TakeListTail(original.xList, splitCodepoints);
-  auto yList = TakeListTail(original.yList, splitCodepoints);
-  auto dxList = TakeListTail(original.dxList, splitCodepoints);
-  auto dyList = TakeListTail(original.dyList, splitCodepoints);
-  auto xListOwners = TakeListTail(original.xListOwners, splitCodepoints);
-  auto yListOwners = TakeListTail(original.yListOwners, splitCodepoints);
-  auto dxListOwners = TakeListTail(original.dxListOwners, splitCodepoints);
-  auto dyListOwners = TakeListTail(original.dyListOwners, splitCodepoints);
-  SmallVector<double, 1> rotateList;
-  if (splitCodepoints < original.rotateList.size()) {
-    rotateList = TakeListTail(original.rotateList, splitCodepoints);
-  } else if (!original.rotateList.empty()) {
-    rotateList.push_back(original.rotateList.back());
+  CharacterLists rest = CharacterLists::TakeFrom(original, splitCodepoints);
+  if (rest.rotate.empty() && !original.rotateList.empty()) {
+    // SPEC: SVG 2, section 11.2.1: the last `rotate` value applies to all remaining characters.
+    rest.rotate.push_back(original.rotateList.back());
   }
-
+  CharacterLists first = CharacterLists::TakeFrom(original, 0);
   auto right = original;
-  right.xList = std::move(xList);
-  right.yList = std::move(yList);
-  right.dxList = std::move(dxList);
-  right.dyList = std::move(dyList);
-  right.xListOwners = std::move(xListOwners);
-  right.yListOwners = std::move(yListOwners);
-  right.dxListOwners = std::move(dxListOwners);
-  right.dyListOwners = std::move(dyListOwners);
-  right.rotateList = std::move(rotateList);
+  std::move(first).moveTo(original);
+  std::move(rest).moveTo(right);
   return right;
 }
 

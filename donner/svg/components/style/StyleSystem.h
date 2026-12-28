@@ -281,8 +281,9 @@ public:
 
   /**
    * One allowance for the pseudo-element styles that a whole query or preparation resolves for
-   * `<use>` occurrences. Open it once, where the query starts, and not in code that runs for each
-   * text or element: every outermost scope starts a new allowance. Inside an enclosing scope or
+   * `<use>` occurrences, and for the text that it copies to find their first lines. Open it once,
+   * where the query starts, and not in code that runs for each text or element: every outermost
+   * scope starts a new allowance. Inside an enclosing scope or
    * \ref ActiveRegistryScope it does nothing, so the work counts against the outer one.
    *
    * Work outside any scope is charged to the document's own budget. When an allowance is used up,

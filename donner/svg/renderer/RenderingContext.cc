@@ -3915,6 +3915,7 @@ std::vector<Entity> RenderingContext::ShadowEventPath(const Registry& registry, 
 std::optional<std::pair<Entity, Transform2d>> RenderingContext::useReference(Entity use) {
   ParseWarningSink sink = ParseWarningSink::Disabled();
   instantiateRenderTree(false, sink);
+  const StyleResourceBudget::ScopedOccurrenceWork queryStyleWork(registry_);
   const auto* tree = registry_.try_get<ComputedShadowTreeComponent>(use);
   if (!tree || !tree->mainBranch || tree->mainBranch->shadowRoot() == entt::null) {
     return std::nullopt;
@@ -3988,6 +3989,7 @@ void AppendFiniteTransform(std::vector<Transform2d>& transforms, const Transform
 std::vector<Transform2d> RenderingContext::sharedUseTransforms(Entity use) {
   ParseWarningSink sink = ParseWarningSink::Disabled();
   instantiateRenderTree(false, sink);
+  const StyleResourceBudget::ScopedOccurrenceWork queryStyleWork(registry_);
   std::vector<Transform2d> transforms;
   const auto* tree = registry_.try_get<ComputedShadowTreeComponent>(use);
   if (!tree || tree->mainLightRoot() == entt::null) {
