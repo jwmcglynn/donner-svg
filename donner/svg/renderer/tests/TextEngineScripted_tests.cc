@@ -4765,6 +4765,125 @@ TEST(TextEngineScriptedTest, OverflowWrapRejectsMetadataBeforeShapingAndReleases
   EXPECT_THAT(text.spans[0].text.str(), Eq("ABCD"));
 }
 
+/// Number of lines of text whose glyphs are stored line by line.
+std::size_t CountLines(const std::vector<TextGlyph>& glyphs) {
+  std::size_t lines = glyphs.empty() ? 0 : 1;
+  for (std::size_t index = 1; index < glyphs.size(); ++index) {
+    lines += glyphs[index].yPosition != glyphs[index - 1].yPosition;
+  }
+  return lines;
+}
+
+/// Number of glyphs that bidi layout placed. Text in logical order has none.
+std::size_t CountBidiGlyphs(const std::vector<TextGlyph>& glyphs) {
+  return static_cast<std::size_t>(
+      std::count_if(glyphs.begin(), glyphs.end(),
+                    [](const TextGlyph& glyph) { return glyph.visualOrder.has_value(); }));
+}
+
+/// Lays out text in a document that may retain \p geometryBytes of geometry, and checks that the
+/// layout releases its memory and leaves the rest of the document usable.
+std::vector<TextGlyph> LayoutWithGeometryLimit(
+    std::size_t geometryBytes, const components::ComputedTextComponent::TextSpan& span,
+    const TextLayoutParams& params) {
+  Registry registry;
+  components::DocumentResourceFamilyBudget::Limits limits;
+  limits.geometryBytes = geometryBytes;
+  auto family = std::make_shared<components::DocumentResourceFamilyBudget>(limits);
+  registry.ctx().emplace<components::DocumentResourceFamilyContext>(family);
+  FontManager fonts(registry);
+  TextEngine engine = MakeScriptedEngine(registry, fonts);
+  components::ComputedTextComponent text;
+  text.spans.push_back(span);
+  const auto runs = engine.layout(text, params);
+  EXPECT_THAT(family->securityStats().rejected, Eq(false));
+  EXPECT_THAT(family->retainedBytes(components::DocumentResourceFamilyBudget::Kind::Geometry),
+              Eq(0u));
+  EXPECT_THAT(runs, SizeIs(1));
+  return runs.empty() ? std::vector<TextGlyph>() : runs.front().glyphs;
+}
+
+TEST(TextEngineScriptedTest, LongWrappedTextWithARightToLeftLetterStaysVisible) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  struct Case {
+    std::size_t words;
+    bool ordered;
+  };
+  // The first text has 25000 Latin letters. The memory limit of bidi layout is near 80000
+  // characters, and the second text has more.
+  for (const Case& input : {Case{6250, true}, Case{30000, false}}) {
+    SCOPED_TRACE(input.words);
+    std::string value;
+    for (std::size_t word = 0; word < input.words; ++word) {
+      value += "abcd ";
+    }
+    const std::size_t characters = value.size() + 1;
+    auto params = MakeTextParams(20);
+    params.inlineSizePx = 600;
+    const auto glyphs =
+        LayoutWithGeometryLimit(64u * 1024u * 1024u, MakeSpan(value + "\u05D0"), params);
+    ASSERT_THAT(glyphs.size(), Eq(characters));
+    EXPECT_THAT(CountBidiGlyphs(glyphs), Eq(input.ordered ? characters : 0u));
+    // A word and its space take 55 pixels, so a line holds about eleven words.
+    EXPECT_THAT(CountLines(glyphs), AllOf(Gt(input.words / 13), Lt(input.words / 9)));
+  }
+}
+
+TEST(TextEngineScriptedTest, BidiTextOverTheMemoryLimitKeepsItsLayoutInLogicalOrder) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  struct Case {
+    std::string_view name;
+    std::string value;
+    std::size_t lines;
+    double inlineSizePx = 0;
+    WhiteSpace whiteSpace = WhiteSpace::Normal;
+  };
+  const Case cases[] = {
+      {"one line", "ab \u05D0\u05D1", 1},
+      {"wrapped", "ab \u05D0\u05D1", 2, 22},
+      {"line feed", "ab\n\u05D0\u05D1", 2, 0, WhiteSpace::Pre},
+      {"tab", "ab\t\u05D0\u05D1", 1, 0, WhiteSpace::Pre},
+  };
+  for (const Case& input : cases) {
+    SCOPED_TRACE(input.name);
+    auto span = MakeSpan(input.value);
+    span.whiteSpace = input.whiteSpace;
+    auto params = MakeTextParams(20);
+    params.inlineSizePx = input.inlineSizePx;
+    const auto ordered = LayoutWithGeometryLimit(1024u * 1024u, span, params);
+    ASSERT_THAT(ordered, SizeIs(5));
+    EXPECT_THAT(CountBidiGlyphs(ordered), Eq(5u));
+
+    const auto logical = LayoutWithGeometryLimit(256, span, params);
+    ASSERT_THAT(logical, SizeIs(5));
+    EXPECT_THAT(CountBidiGlyphs(logical), Eq(0u));
+    EXPECT_THAT(CountLines(logical), Eq(input.lines));
+  }
+
+  auto params = MakeTextParams(20);
+  params.writingMode = WritingMode::VerticalRl;
+  params.textLength = Lengthd(200, Lengthd::Unit::None);
+  const auto vertical = LayoutWithGeometryLimit(256, MakeSpan("ab \u05D0\u05D1"), params);
+  ASSERT_THAT(vertical, SizeIs(5));
+  EXPECT_THAT(CountBidiGlyphs(vertical), Eq(0u));
+  EXPECT_THAT(vertical.back().yPosition, Gt(vertical.front().yPosition + 100.0));
+}
+
+TEST(TextEngineScriptedTest, TextLengthOverTheBidiWorkLimitKeepsLogicalOrder) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  // Each of the nested elements visits all characters several times.
+  constexpr std::size_t kNesting = 200;
+  constexpr std::size_t kLetters = 12000;
+  std::string content = std::string(kLetters, 'a') + "\u05D0";
+  for (std::size_t level = 0; level < kNesting; ++level) {
+    content = "<tspan textLength='200000'>" + content + "</tspan>";
+  }
+  const auto glyphs = LayoutEmergencyWrap("normal", content, "overflow-wrap", "inline-size:0");
+  ASSERT_THAT(glyphs.size(), Eq(kLetters + 1));
+  EXPECT_THAT(CountBidiGlyphs(glyphs), Eq(0u));
+  EXPECT_THAT(glyphs.back().xPosition, Gt(100000.0)) << "textLength still applies";
+}
+
 TEST(TextEngineScriptedTest, OverflowWrapDoesNotInventLamAlefLigatures) {
   for (const char* sequence : {"لا", "لَأ"}) {
     SCOPED_TRACE(sequence);

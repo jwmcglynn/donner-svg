@@ -1058,7 +1058,8 @@ TEST(MixedVerticalDecoration, SidewaysModesShapeBidiTextSideways) {
   }
 }
 
-TEST(MixedVerticalDecoration, OrientationContextAdmissionRejectsBeforeShapingAndReleasesCharges) {
+TEST(MixedVerticalDecoration,
+     OrientationContextAdmissionFallsBackToLogicalOrderAndReleasesCharges) {
   for (const bool constrained : {true, false}) {
     SCOPED_TRACE(constrained);
     Registry registry;
@@ -1083,16 +1084,12 @@ TEST(MixedVerticalDecoration, OrientationContextAdmissionRejectsBeforeShapingAnd
     params.viewBox = Box2d::FromXYWH(0, 0, 200, 200);
     params.writingMode = WritingMode::VerticalRl;
     const auto runs = engine.layout(text, params);
-    if (constrained) {
-      EXPECT_THAT(runs, testing::IsEmpty());
-      EXPECT_THAT(probe->calls, testing::IsEmpty());
-      EXPECT_THAT(family->securityStats().rejected, testing::IsTrue());
-    } else {
-      ASSERT_THAT(runs, testing::Not(testing::IsEmpty()));
-      EXPECT_THAT(runs[0].glyphs, testing::Not(testing::IsEmpty()));
-      EXPECT_THAT(probe->calls, testing::Not(testing::IsEmpty()));
-      EXPECT_THAT(family->securityStats().rejected, testing::IsFalse());
-    }
+    ASSERT_THAT(runs, testing::Not(testing::IsEmpty()));
+    ASSERT_THAT(runs[0].glyphs, testing::Not(testing::IsEmpty()));
+    EXPECT_THAT(runs[0].glyphs[0].visualOrder.has_value(), testing::Eq(!constrained));
+    // Only bidi layout shapes with orientation contexts.
+    EXPECT_THAT(probe->calls.empty(), testing::Eq(constrained));
+    EXPECT_THAT(family->securityStats().rejected, testing::IsFalse());
     EXPECT_THAT(family->retainedBytes(components::DocumentResourceFamilyBudget::Kind::Geometry),
                 testing::Eq(0));
   }

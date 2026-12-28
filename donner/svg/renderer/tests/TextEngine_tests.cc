@@ -1496,7 +1496,7 @@ TEST(TextEngineTest, BidiNormalPreparedOrdinaryDomControlHasSupplementaryAliases
               testing::Optional(testing::Field("x", &Vector2d::x, DoubleEq(144))));
 }
 
-TEST(TextEngineTest, BidiNormalResourceRefusalCannotReturnAnAdmittedPrefix) {
+TEST(TextEngineTest, BidiNormalResourceRefusalKeepsTheWholeTextInLogicalOrder) {
   Registry registry;
   components::DocumentResourceFamilyBudget::Limits limits;
   limits.geometryBytes = 1024;
@@ -1513,8 +1513,13 @@ TEST(TextEngineTest, BidiNormalResourceRefusalCannotReturnAnAdmittedPrefix) {
   text.spans.push_back(std::move(tail));
   auto params = MakeTextParams(32);
   params.fontFamilies = {RcString("Bidi Font")};
-  EXPECT_THAT(engine.layout(text, params), IsEmpty());
-  EXPECT_THAT(family->securityStats().rejected, testing::IsTrue());
+  const auto inLogicalOrder = RunGlyphsAre(
+      AllOf(Not(IsEmpty()), Each(Field("visualOrder", &TextGlyph::visualOrder, Eq(std::nullopt)))));
+  EXPECT_THAT(engine.layout(text, params), ElementsAre(inLogicalOrder, inLogicalOrder));
+  EXPECT_THAT(family->securityStats().rejected, testing::IsFalse())
+      << "the refusal must not affect other text of the document";
+  EXPECT_THAT(family->retainedBytes(components::DocumentResourceFamilyBudget::Kind::Geometry),
+              Eq(0u));
 }
 
 TEST(TextEngineTest, BidiNormalMalformedUtf8UsesTheLayoutDecoderAndOriginalByteClusters) {
@@ -2513,7 +2518,7 @@ public:
   }
 };
 
-TEST(TextEngineTest, BidiNormalCandidateRefusalStopsBeforeFurtherIntersectionsOrShaping) {
+TEST(TextEngineTest, BidiNormalCandidateRefusalStopsFurtherIntersectionsAndKeepsLogicalOrder) {
   components::ComputedTextComponent text;
   std::string value;
   for (size_t index = 0; index < 16; ++index) {
@@ -2528,9 +2533,12 @@ TEST(TextEngineTest, BidiNormalCandidateRefusalStopsBeforeFurtherIntersectionsOr
     auto* counting = backend.get();
     TextEngine engine(fonts, registry, std::move(backend));
     engine.setBidiRunCandidateLimitForTesting(limit);
-    EXPECT_THAT(engine.layout(text, MakeTextParams(20)), IsEmpty());
+    EXPECT_THAT(
+        engine.layout(text, MakeTextParams(20)),
+        ElementsAre(RunGlyphsAre(AllOf(
+            SizeIs(32), Each(Field("visualOrder", &TextGlyph::visualOrder, Eq(std::nullopt)))))));
     EXPECT_THAT(engine.bidiRunCandidatesForTesting(), Eq(limit + 1));
-    EXPECT_THAT(counting->shapeCalls, Eq(0u));
+    EXPECT_THAT(counting->shapeCalls, Eq(1u)) << "only the layout in logical order shapes";
   }
   Registry registry;
   FontManager fonts(registry);

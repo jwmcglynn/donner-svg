@@ -5200,16 +5200,16 @@ public:
       return true;
     }
     if (!reserveInputs(*input, text.spans.size())) {
-      return reject();
+      return false;
     }
-    spans.reserve(text.spans.size());
-    characters.reserve(input->count);
-    source.reserve(input->bytes * 3u);
     for (size_t index = 0; index < text.spans.size(); ++index) {
       appendSpan(text, index);
     }
     if (!characters.empty()) {
       paragraphs.back().end = characters.size();
+    }
+    if (!admit(paragraphs.size(), kParagraphBytes)) {
+      return false;
     }
     for (auto& paragraph : paragraphs) {
       if (!resolveParagraph(paragraph, text, isVertical(params.writingMode))) {
@@ -5226,6 +5226,24 @@ public:
     enabled = false;
     return true;
 #endif
+  }
+
+  /**
+   * Reserves document memory for storage that only bidi layout needs, before it is allocated.
+   *
+   * @param count Number of elements.
+   * @param bytesEach Storage of one element.
+   * @return False over the limit, which rejects the plan but no other text of the document.
+   */
+  bool admit(size_t count, size_t bytesEach) {
+    constexpr size_t kMaximumBytes = 64u * 1024u * 1024u;
+    if (count > (kMaximumBytes - admittedBytes_) / bytesEach ||
+        !family_->tryReserve(components::DocumentResourceFamilyBudget::Kind::Geometry,
+                             count * bytesEach)) {
+      return reject();
+    }
+    admittedBytes_ += count * bytesEach;
+    return true;
   }
 
   /// Takes the paragraph level and override from the `<text>` element. A right-to-left base or an
@@ -5347,6 +5365,13 @@ public:
   std::vector<Paragraph> paragraphs;
 
 private:
+  /// Analysis storage of one scalar: copies of the text, its levels, and at worst its own run.
+  static constexpr size_t kAnalysisBytes = 128u;
+  /// Storage of one paragraph, in a list that grows by doubling, with its analysis and item list.
+  static constexpr size_t kParagraphBytes = 2u * sizeof(Paragraph) + 512u;
+  /// Bytes that `text-transform: full-width` can make of one source byte.
+  static constexpr size_t kFullWidthExpansion = 3u;
+
   struct InputSize {
     size_t bytes = 0;
     size_t count = 0;
@@ -5386,30 +5411,13 @@ private:
   }
 
   bool reserveInputs(const InputSize& input, size_t spanCount) {
-    constexpr size_t kMaximumBytes = 64u * 1024u * 1024u;
-    constexpr size_t kPerByte =
-        8u * (sizeof(TextGlyph) + sizeof(TextBackend::ShapedGlyph) + sizeof(FontHandle) + 128u);
-    struct SourceIndexAllowance {
-      size_t startByte;
-      size_t endByte;
-      size_t visualIndex;
-      std::optional<TextOrientation> orientation;
-    };
-    constexpr size_t kContextStorage =
-        sizeof(TextBackend::ShapingContext) + sizeof(SourceIndexAllowance);
-    static_assert(kContextStorage >=
-                  sizeof(Paragraph::Context) + sizeof(const Paragraph::Context*));
-    constexpr size_t kPerScalar = 256u + kContextStorage;
-    if (input.bytes > kMaximumBytes / kPerByte || input.count > kMaximumBytes / kPerScalar ||
-        spanCount > kMaximumBytes / 256u) {
+    if (!admit(input.count, sizeof(Character) + kAnalysisBytes) ||
+        !admit(input.bytes, kFullWidthExpansion) || !admit(spanCount, sizeof(Span))) {
       return false;
     }
-    const size_t bytes = input.bytes * kPerByte + input.count * kPerScalar + spanCount * 256u;
-    if (bytes > kMaximumBytes ||
-        !family_->reserve(components::DocumentResourceFamilyBudget::Kind::Geometry, bytes)) {
-      return false;
-    }
-    admittedBytes_ = bytes;
+    spans.reserve(spanCount);
+    characters.reserve(input.count);
+    source.reserve(input.bytes * kFullWidthExpansion);
     return true;
   }
 
@@ -5636,6 +5644,9 @@ private:
   bool prepareRuns(Paragraph& paragraph, const components::ComputedTextComponent& text,
                    bool vertical) {
     const size_t capacity = vertical ? paragraph.end - paragraph.first : paragraph.visual.size();
+    if (!admit(capacity, sizeof(Paragraph::Context) + sizeof(const Paragraph::Context*))) {
+      return false;
+    }
     paragraph.contexts.reserve(capacity);
     paragraph.logical.reserve(capacity);
     uint32_t rank = 0;
@@ -7810,9 +7821,12 @@ public:
     variationWork_.budget.glyphOutlineWork = variationWorkLimit;
   }
 
-  std::vector<TextRun> run() {
+  /// Lays the text out.
+  /// @param orderBidiText Whether to give right-to-left text its visual order. Otherwise the text
+  ///   stays in logical order, which takes no memory beyond that of left-to-right text.
+  std::vector<TextRun> run(bool orderBidiText) {
     resolveBaseFont();
-    if (!normalBidi_.prepare(text_, params_)) {
+    if (orderBidiText && !prepareBidi()) {
       return rejectLayout();
     }
     prepareWrapping();
@@ -7838,8 +7852,17 @@ public:
     return std::move(runs_);
   }
 
+  /// Whether \ref run gave up because ordering the text exceeds a limit.
+  bool exceedsBidiLimits() const {
+    return normalBidi_.budget.rejected || normalBidi_.work.rejected;
+  }
+
 private:
   using TextSpan = components::ComputedTextComponent::TextSpan;
+
+  bool prepareBidi() {
+    return normalBidi_.prepare(text_, params_) && admitBidiGlyphs(normalBidi_.characters.size());
+  }
 
   static bool allowsEmergencyWrap(const TextSpan& span) {
     return span.overflowWrap != OverflowWrap::Normal && AllowsSoftWrap(span.whiteSpace) &&
@@ -8835,7 +8858,7 @@ private:
     }
     const size_t span = state.span - text_.spans.data();
     const auto character = normalBidi_.characterAt(span, positioningCluster);
-    if (!character || !normalBidi_.budget.consume(normalBidi_.budget.remaining.glyphs, 1)) {
+    if (!character || !admitNextBidiGlyph()) {
       normalBidi_.reject();
       return;
     }
@@ -9531,7 +9554,7 @@ private:
                                             deferredTextPaths_, chunkBoundaries_,
                                             normalBidi_.budget.remaining.ownerWork);
     if (!ownerHandled) {
-      return false;
+      return normalBidi_.reject();
     }
     if (!*ownerHandled) {
       applyTextLength(runs_, text_, runExtents_, params_, vertical, currentPenX_, currentPenY_);
@@ -9581,6 +9604,34 @@ private:
     double indent = 0;             //!< First-line indent that no paragraph has taken yet.
     std::optional<uint32_t> line;  //!< Line of the pen; unset at the start of a flow.
   };
+
+  /// Storage of one placed glyph, with the buffer that sorts it and its entry in a growing list.
+  static constexpr size_t kBidiOrderBytes = 2u * sizeof(BidiPlacement) + 3u * sizeof(size_t);
+  /// Storage of one glyph during line breaking, and while its run is sorted into lines.
+  static constexpr size_t kBidiLineBytes =
+      sizeof(WrappingGlyph) + sizeof(TextGlyph) + 6u * sizeof(size_t);
+  /// Storage of one glyph that `textLength` adjusts, after line breaking has released its own.
+  static constexpr size_t kBidiLengthBytes =
+      3u * sizeof(VisualLengthItem) + 4u * sizeof(VisualLengthCell) + 2u * sizeof(size_t);
+
+  /// Reserves memory for \p count more glyphs of bidi text.
+  bool admitBidiGlyphs(size_t count) {
+    if (!normalBidi_.admit(count, kBidiOrderBytes + std::max(kBidiLineBytes, kBidiLengthBytes))) {
+      return false;
+    }
+    admittedBidiGlyphs_ += count;
+    bidiPlacements_.reserve(admittedBidiGlyphs_);
+    return true;
+  }
+
+  /// Charges one glyph. Text can have more glyphs than characters, so this reserves memory for the
+  /// further ones in steps.
+  bool admitNextBidiGlyph() {
+    constexpr size_t kMinimumStep = 64;
+    return normalBidi_.budget.consume(normalBidi_.budget.remaining.glyphs, 1) &&
+           (bidiPlacements_.size() < admittedBidiGlyphs_ ||
+            admitBidiGlyphs(std::max(kMinimumStep, admittedBidiGlyphs_ / 2)));
+  }
 
   std::vector<std::vector<size_t>> bidiParagraphItems() const {
     std::vector<std::vector<size_t>> result(normalBidi_.paragraphs.size());
@@ -9810,6 +9861,7 @@ private:
     std::stable_sort(cells.glyphs.begin(), cells.glyphs.end(), [&](size_t a, size_t b) {
       return bidiPlacements_[a].character < bidiPlacements_[b].character;
     });
+    cells.starts.reserve(cells.glyphs.size() + 1);
     for (size_t index = 0; index < cells.glyphs.size(); ++index) {
       if (index == 0 || bidiPlacements_[cells.glyphs[index - 1]].character !=
                             bidiPlacements_[cells.glyphs[index]].character) {
@@ -9817,6 +9869,7 @@ private:
       }
     }
     cells.starts.push_back(cells.glyphs.size());
+    cells.items.reserve(cells.starts.size());
     size_t nextPath = 0;
     for (size_t index = 0; index + 1 < cells.starts.size(); ++index) {
       WrappingGlyph item = bidiWrappingItem(cells.cell(index));
@@ -10749,6 +10802,7 @@ private:
   NormalBidiPlan normalBidi_;
   std::vector<BidiPathPen> bidiPathPens_;
   std::vector<BidiPlacement> bidiPlacements_;
+  size_t admittedBidiGlyphs_ = 0;
   std::vector<PreparedSpanChunk> crossSpanShapedChunks_;
   size_t crossSpanFirstSpan_ = 0;
   size_t crossSpanNextOffset_ = 0;
@@ -10812,11 +10866,21 @@ std::vector<TextRun> TextEngine::layoutWithResourceStatus(
   if (isSidewaysWritingMode(params.writingMode)) {
     sidewaysText = MakeSidewaysLayoutText(positionedText, params);
   }
-  auto runs = TextLayoutInvocation(
-                  registry_, fontManager_, *backend_, sidewaysText ? *sidewaysText : positionedText,
-                  params, &resourceRejected, &fallbackCoverageEntries_, &bidiRunCandidates_,
-                  bidiRunCandidateLimit_, &declaredFamilyListBuilds_, variationWorkLimit_)
-                  .run();
+  bool exceedsBidiLimits = false;
+  const auto layOut = [&](bool orderBidiText) {
+    TextLayoutInvocation invocation(
+        registry_, fontManager_, *backend_, sidewaysText ? *sidewaysText : positionedText, params,
+        &resourceRejected, &fallbackCoverageEntries_, &bidiRunCandidates_, bidiRunCandidateLimit_,
+        &declaredFamilyListBuilds_, variationWorkLimit_);
+    auto result = invocation.run(orderBidiText);
+    exceedsBidiLimits = invocation.exceedsBidiLimits();
+    return result;
+  };
+  std::vector<TextRun> runs = layOut(/*orderBidiText=*/true);
+  if (exceedsBidiLimits) {
+    resourceRejected = false;
+    runs = layOut(/*orderBidiText=*/false);
+  }
   for (size_t index = 0; index < runs.size() && index < text.spans.size(); ++index) {
     const auto& span = text.spans[index];
     const bool allow = span.fontSynthesisStyle == FontSynthesisStyle::Auto ||

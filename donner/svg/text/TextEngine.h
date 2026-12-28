@@ -385,6 +385,15 @@ public:
   }
 
 private:
+  /**
+   * Lays out all spans. Right-to-left text over the memory or work limits of bidi layout keeps its
+   * lines and positions, but its characters stay in logical order.
+   *
+   * @param text Text to lay out.
+   * @param params Layout parameters.
+   * @param[out] resourceRejected Whether another limit stopped the layout.
+   * @return Positioned glyph runs, or none if a limit stopped the layout.
+   */
   std::vector<TextRun> layoutWithResourceStatus(const components::ComputedTextComponent& text,
                                                 const TextLayoutParams& params,
                                                 bool& resourceRejected);
