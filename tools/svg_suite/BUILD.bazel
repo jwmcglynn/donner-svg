@@ -13,6 +13,17 @@ cc_library(
 )
 
 
+# The stb headers of ImageCompare.cc, for other modules that compile it themselves. They cannot depend
+# on `image_compare`, because pixelmatch is only a development dependency of this module.
+cc_library(
+    name = "image_compare_stb",
+    testonly = True,
+    deps = [
+        "@stb//:image",
+        "@stb//:image_write",
+    ],
+)
+
 cc_library(
     name = "image_compare",
     testonly = True,
