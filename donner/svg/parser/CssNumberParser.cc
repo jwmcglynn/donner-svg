@@ -133,7 +133,6 @@ ParseResult<double> ParseFractionAttributeValue(std::string_view value) {
   const std::string_view source = StringUtils::TrimCssWhitespace(SkipSurroundingComments(value));
   const size_t offset = OffsetIn(value, source);
 
-  // A length without a unit is a number.
   donner::parser::LengthParser::Options options;
   options.unitOptional = true;
   options.limitUnitToPercentage = true;
@@ -160,7 +159,8 @@ ParseResult<double> CssNumberListParserBase::readCssNumber(double minClamp) {
   }
 
   const size_t offset = consumedChars();
-  // Directly after a number, the name of a function is the number's unit, as in `5calc(3)`.
+  // SPEC: CSS Syntax 3, section 4.3.3 (Consume a numeric token): an identifier directly after a
+  // number is its unit, so `5calc(3)` is not a number and a function.
   const bool isUnit =
       offset > 0 && (StringUtils::IsAsciiDigit(str_[offset - 1]) || str_[offset - 1] == '.');
   if (isUnit) {

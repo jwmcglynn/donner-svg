@@ -23,7 +23,6 @@ public:
   TextBackendFull(FontManager& fontManager, Registry& registry);
   ~TextBackendFull() override;
 
-  // Non-copyable (owns HarfBuzz/FreeType resources).
   TextBackendFull(const TextBackendFull&) = delete;
   TextBackendFull& operator=(const TextBackendFull&) = delete;
 

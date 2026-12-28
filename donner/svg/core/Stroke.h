@@ -74,15 +74,14 @@ inline std::ostream& operator<<(std::ostream& os, StrokeLinejoin value) {
  *
  * If the number of lengths is odd, the list of lengths is repeated to yield an even number of
  * lengths.
+ *
+ * Inheritance is private, and the class exports the methods that it needs, so that it does not
+ * inherit `operator<<` and can define its own ostream operator.
  */
 class StrokeDasharray : private std::vector<Lengthd> {
 public:
-  // Use private inheritance and re-export the necessary methods to avoid inheriting the
-  // `operator<<`, so we can define our own ostream operator.
-
   using std::vector<Lengthd>::vector;
 
-  // Iterator methods.
   using std::vector<Lengthd>::iterator;
   using std::vector<Lengthd>::const_iterator;
 
@@ -91,7 +90,6 @@ public:
   using std::vector<Lengthd>::begin;
   using std::vector<Lengthd>::end;
 
-  // Accessor methods.
   using std::vector<Lengthd>::at;
   using std::vector<Lengthd>::front;
   using std::vector<Lengthd>::back;
@@ -102,7 +100,6 @@ public:
   using std::vector<Lengthd>::operator[];
   using std::vector<Lengthd>::empty;
 
-  // Mutator methods.
   using std::vector<Lengthd>::push_back;
   using std::vector<Lengthd>::emplace_back;
   using std::vector<Lengthd>::insert;

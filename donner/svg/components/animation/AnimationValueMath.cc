@@ -932,7 +932,8 @@ std::string ClampCombinedAnimationValue(std::string_view attribute, std::string 
   if (!AnimationValueIsNonNegative(attribute)) {
     return value;
   }
-  // The reader of the value clamps a `calc()` sum with the font of the element.
+  // INVARIANT: Clamp only single terms here. The sign of a `calc()` sum can depend on the font of
+  // the element, so the reader of the value clamps it.
   auto sums = ReadSumList(value);
   const auto negative = [](const LengthSum& sum) {
     return sum.size() == 1 && sum.front().value < 0;

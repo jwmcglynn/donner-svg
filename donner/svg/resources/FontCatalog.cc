@@ -36,8 +36,9 @@ public:
     }
 #ifdef __EMSCRIPTEN__
     (void)request;
-    // Reuse the renderer's existing fallback face. The full text backend synthesizes missing
-    // bold and oblique on this upright font without adding another web font payload.
+    // INVARIANT: Do not embed another font here, or the web download grows. This is the fallback
+    // face of the renderer, and the full text backend synthesizes the missing bold and oblique from
+    // it.
     const ResourceLease bytes = embedded::kPublicSansMediumOtf;
 #else
     const ResourceLease bytes = request.weight >= 600 ? embedded::kNotoSansBoldTtf
@@ -80,7 +81,8 @@ std::vector<FontFamilyInfo> FontCatalog::families() const {
         group.begin(), group.end(),
         [](const FontFamilyInfo& a, const FontFamilyInfo& b) { return a.family < b.family; });
     for (FontFamilyInfo& info : group) {
-      // CSS generic families resolve through find(), but are not named faces in the picker.
+      // INVARIANT: Leave out the CSS generic family. It resolves through find(), but the picker
+      // must not list it as a named face.
       if (StringUtils::Equals<StringComparison::IgnoreCase>(info.family,
                                                             std::string_view("sans-serif"))) {
         continue;
@@ -108,14 +110,15 @@ std::vector<uint8_t> FontCatalog::loadFamilyData(std::string_view family,
   for (const auto& provider : providers_) {
     if (provider->hasFamily(family)) {
       const bool immutable = !provider->availability(family, request).contentId.empty();
-      // Metadata and admission selected the first claimant. Legacy empty-byte fallback may only
-      // reach another synchronous provider; crossing into immutable assets would bypass their
-      // identity, readiness, decode reservation, and stricter resource limits.
+      // INVARIANT: An empty result may only fall back to another synchronous provider. Metadata and
+      // admission selected the first claimant, so falling back to an immutable asset would bypass
+      // its identity, readiness, decode reservation and stricter resource limits.
       if (skippedSynchronousProvider && immutable) {
         return {};
       }
-      // Readiness must not change bundled source precedence. Preserve the historic empty-byte
-      // fallback for synchronous custom providers, whose metadata has no immutable content ID.
+      // INVARIANT: Return an immutable asset even when it has no data yet, or its readiness would
+      // change which provider supplies the family. Synchronous custom providers have no content ID
+      // and keep the fallback for empty data.
       auto data = provider->loadFamilyData(family, request);
       if (!data.empty() || immutable) {
         return data;

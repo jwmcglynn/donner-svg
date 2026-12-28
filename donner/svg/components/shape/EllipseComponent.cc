@@ -77,9 +77,8 @@ ParseResult<bool> ParseEllipsePresentationAttribute(EntityHandle handle, std::st
     if (maybeError) {
       return std::move(maybeError).value();
     } else {
-      // Property found and parsed successfully. Drop stale computed geometry so
-      // on-demand readers (computedSpline, worldBounds, editor overlay chrome)
-      // see the new values - matching SVGEllipseElement::invalidate().
+      // INVARIANT: Drop the computed geometry, as SVGEllipseElement::invalidate() does, or
+      // on-demand readers (computedSpline, worldBounds, the editor overlay) see the old values.
       handle.remove<ComputedEllipseComponent>();
       handle.remove<ComputedPathComponent>();
       return true;

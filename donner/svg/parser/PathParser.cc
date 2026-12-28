@@ -92,11 +92,9 @@ public:
   ParseResult<decltype(std::declval<Builder&>().build())> parse() {
     skipWhitespace();
     if (remaining_.empty()) {
-      // Empty string, return empty path.
       return builder_.build();
     }
 
-    // Read first command separately, since it must be a MoveTo command.
     {
       const FileOffset sourceOffset = currentOffset();
 
@@ -119,11 +117,11 @@ public:
       skipWhitespace();
     }
 
-    // Read remaining commands.
     while (!remaining_.empty()) {
       ParseResult<TokenCommand> maybeCommand = readCommand();
-      assert(maybeCommand.hasResult());  // processUntilNextCommand guarantees that the next read
-                                         // contains a command.
+      // INVARIANT: processUntilNextCommand() succeeds only at the end of the data or directly
+      // before a command, so this read cannot fail, whatever the input is.
+      assert(maybeCommand.hasResult());
 
       const TokenCommand command = maybeCommand.result();
       std::optional<ParseDiagnostic> maybeError = processUntilNextCommand(command);
@@ -191,7 +189,6 @@ private:
     }
   }
 
-  // Returns true if a comma was encountered.
   void skipCommaWhitespace() {
     bool foundComma = false;
     while (!remaining_.empty()) {
@@ -208,12 +205,8 @@ private:
   }
 
   bool isWhitespace(char ch) const {
-    // Per https://www.w3.org/TR/SVG/paths.html#PathDataBNF, whitespace is defined as the following
-    // characters:
+    // SPEC: SVG 2, section 9.3.9 (The grammar for path data):
     // wsp ::= (#x9 | #x20 | #xA | #xC | #xD)
-    //
-    // These map to the following escape sequences, see
-    // https://en.cppreference.com/w/cpp/language/escape
     return ch == '\t' || ch == ' ' || ch == '\n' || ch == '\f' || ch == '\r';
   }
 
@@ -231,7 +224,6 @@ private:
   std::optional<TokenCommand> peekCommand() {
     assert(!remaining_.empty());
 
-    // Uppercase commands are absolute; folding leaves lowercase commands and other bytes as is.
     const char ch = StringUtils::ToLowerAscii(remaining_[0]);
     const bool relative = ch == remaining_[0];
 
@@ -339,16 +331,17 @@ private:
       }
 
       if (command.token == Token::MoveTo) {
-        // After MoveTo, subsequent commands are implicitly LineTo.
+        // SPEC: SVG 2, section 9.3.3 (The "moveto" commands): further coordinate pairs are implicit
+        // lineto commands.
         command.token = Token::LineTo;
       } else if (command.token == Token::ClosePath) {
-        // A command is required after ClosePath, if it is not updated this will generate an error.
+        // SPEC: SVG 2, section 9.3.4 (The "closepath" command): closepath has no parameters, so
+        // anything but a command after it is an error.
         command.token = Token::InvalidCommand;
       }
 
       skipWhitespace();
       if (remaining_.starts_with(',')) {
-        // Skip a comma, but require the next non-whitespace to not be a command.
         const FileOffset commaOffset = currentOffset();
         remaining_.remove_prefix(1);
         skipWhitespace();
@@ -437,7 +430,6 @@ private:
     const size_t commandStart = currentOffset().offset.value();
 
     if (command.token == Token::MoveTo) {
-      // 9.3.3 "moveto": https://www.w3.org/TR/SVG/paths.html#PathDataMovetoCommands
       double coords[2];
       if (auto error = readNumbers(coords)) {
         return error;
@@ -448,13 +440,10 @@ private:
       initialPoint_ = point;
       currentPoint_ = point;
     } else if (command.token == Token::ClosePath) {
-      // 9.3.4: "closepath": https://www.w3.org/TR/SVG/paths.html#PathDataClosePathCommand
-
       builder_.closePath();
       currentPoint_ = initialPoint_;
 
     } else if (command.token == Token::LineTo) {
-      // 9.3.5 "lineto": https://www.w3.org/TR/SVG/paths.html#PathDataLinetoCommands
       double coords[2];
       if (auto error = readNumbers(coords)) {
         return error;
@@ -465,7 +454,6 @@ private:
       currentPoint_ = point;
 
     } else if (command.token == Token::HorizontalLineTo) {
-      // 9.3.5 "lineto": https://www.w3.org/TR/SVG/paths.html#PathDataLinetoCommands
       auto maybeX = readNumber();
       if (maybeX.hasError()) {
         return std::move(maybeX.error());
@@ -477,7 +465,6 @@ private:
       currentPoint_ = point;
 
     } else if (command.token == Token::VerticalLineTo) {
-      // 9.3.5 "lineto": https://www.w3.org/TR/SVG/paths.html#PathDataLinetoCommands
       auto maybeY = readNumber();
       if (maybeY.hasError()) {
         return std::move(maybeY.error());
@@ -489,7 +476,6 @@ private:
       currentPoint_ = point;
 
     } else if (command.token == Token::CurveTo) {
-      // 9.3.6: https://www.w3.org/TR/SVG/paths.html#PathDataCubicBezierCommands
       double coords[6];
       if (auto error = readNumbers(coords)) {
         return error;
@@ -507,7 +493,6 @@ private:
       currentPoint_ = end;
 
     } else if (command.token == Token::SmoothCurveTo) {
-      // 9.3.6: https://www.w3.org/TR/SVG/paths.html#PathDataCubicBezierCommands
       double coords[4];
       if (auto error = readNumbers(coords)) {
         return error;
@@ -524,7 +509,6 @@ private:
       prevControlPoint_ = point2;
       currentPoint_ = end;
     } else if (command.token == Token::QuadCurveTo) {
-      // 9.3.7: https://www.w3.org/TR/SVG/paths.html#PathDataQuadraticBezierCommands
       double coords[4];
       if (auto error = readNumbers(coords)) {
         return error;
@@ -541,7 +525,6 @@ private:
       currentPoint_ = end;
 
     } else if (command.token == Token::SmoothQuadCurveTo) {
-      // 9.3.7: https://www.w3.org/TR/SVG/paths.html#PathDataQuadraticBezierCommands
       double coords[2];
       if (auto error = readNumbers(coords)) {
         return error;
@@ -555,7 +538,6 @@ private:
       prevControlPoint_ = point1;
       currentPoint_ = end;
     } else if (command.token == Token::EllipticalArc) {
-      // 9.3.8: https://www.w3.org/TR/SVG/paths.html#PathDataEllipticalArcCommands
       double radiusAndRotation[3];
       if (auto error = readNumbers(radiusAndRotation)) {
         return error;
@@ -579,7 +561,6 @@ private:
         return error;
       }
 
-      // Only transform the end coords with makeAbsolute, the rest are independent.
       const Vector2d radius = Vector2d(radiusAndRotation[0], radiusAndRotation[1]);
       const double rotationRadians = radiusAndRotation[2] * MathConstants<double>::kDegToRad;
       const Vector2d end = makeAbsolute(command, endCoords);
@@ -606,10 +587,9 @@ private:
 
   void quadCurveTo(const Vector2d& point1, const Vector2d& end) { builder_.quadTo(point1, end); }
 
-  Vector2d reflectedControlPoint() const {
-    // Per 9.5.2: https://www.w3.org/TR/SVG/paths.html#ReflectedControlPoints
-    return 2.0 * currentPoint_ - prevControlPoint_;
-  }
+  /// The previous control point reflected about the current point. See SVG 2, section 9.5.2
+  /// (Reflected control points).
+  Vector2d reflectedControlPoint() const { return 2.0 * currentPoint_ - prevControlPoint_; }
 
   bool lastCommandWasCurveTo() const {
     return lastToken_ == Token::CurveTo || lastToken_ == Token::SmoothCurveTo;

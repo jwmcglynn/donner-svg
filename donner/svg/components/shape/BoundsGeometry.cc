@@ -25,10 +25,11 @@ std::uint64_t Avalanche(std::uint64_t value) {
 
 /// A hash of @p path's commands and points, equal for paths \ref HasIdenticalPathData matches.
 std::size_t PathDataHash(const Path& path) {
-  // Coordinates of nearby values differ mostly in their high bits, so each word is fully mixed.
+  // INVARIANT: Mix each word fully. Coordinates of nearby values differ mostly in their high bits,
+  // so a weaker hash collides often.
   std::uint64_t hash = 0;
   const auto mix = [&hash](std::uint64_t word) { hash = Avalanche(hash ^ word); };
-  // Adding zero maps -0 to +0, which compare equal.
+  // INVARIANT: Adding zero maps -0 to +0. The two compare equal, so they need the same hash.
   const auto mixCoordinate = [&mix](double value) {
     mix(std::bit_cast<std::uint64_t>(value + 0.0));
   };
@@ -78,7 +79,8 @@ bool HasIdenticalPathData(const Path& first, const Path& second) {
 std::shared_ptr<const Path> BoundsGeometryPaths::share(const Registry& registry, Entity source,
                                                        const Path& path,
                                                        StyleResourceBudget& budget) {
-  // Past the allowance nothing more is looked up or copied, so no work grows with the copies.
+  // INVARIANT: Past the allowance, look up and copy nothing more, or the work grows with the number
+  // of copies.
   if (budget.externalMeasureGeometryExhausted()) {
     return nullptr;
   }

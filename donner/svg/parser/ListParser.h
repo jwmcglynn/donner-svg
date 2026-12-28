@@ -91,7 +91,8 @@ public:
         return ParseDiagnostic::Error("List item limit exceeded", offset);
       }
 
-      // Each item has its own budget, since one for the whole value would cut a long list short.
+      // INVARIANT: Each item has its own budget, or a long valid list would exceed one budget for
+      // the whole value. kMaximumItems bounds the number of items.
       css::parser::details::ComponentValueParsingContext context;
       const css::ComponentValue item = css::parser::details::consumeComponentValue(
           tokenizer, std::move(token), css::parser::details::ParseMode::Keep, context);
