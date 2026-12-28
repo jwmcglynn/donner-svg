@@ -58,14 +58,18 @@ conservative predicate includes potential backtracking across paint spans: the a
 scaling profile cannot represent arbitrary overlapping child extents and logical carry. Flat
 negative positioning, spacing parents and ordinary nested scaling remain in the new path.
 
-Wrapped text, preserved line layout, vertical writing and textPath retain their existing placement.
+Vertical text with a `textLength` owner, and flat text beside a `textPath` in a `<text>` that has a
+`textLength` owner, also keep the existing placement. All other layouts use the new path: one-line,
+wrapped and multi-line text, vertical writing, text on a path and the text beside it.
 
 A second slice adds the typed inherited `direction` and non-inherited `unicode-bidi` properties.
 
-- A horizontal `<text>` element's `direction` sets the explicit level of each of its paragraphs.
+- A `<text>` element's `direction` sets the explicit level of each of its paragraphs. Vertical
+  text whose `text-orientation` is `upright` uses `ltr`.
 - `start` and `end` anchors name logical edges, so a chunk whose first span is `rtl` anchors at
-  its right edge on a horizontal line. This applies to all horizontal text that is not on a path,
-  including wrapped and preserved-line text, which still keep left-to-right visual order.
+  its right edge on a horizontal line, at its lower edge on a downward vertical line, and toward
+  the path start on a path. Every wrapped or preserved line anchors this way on its own, and
+  `text-indent` moves the first line away from that edge.
 - The `<text>` element's own `bidi-override` or `isolate-override` gives every character the
   paragraph level, split into script runs so each shapes with its own script.
 - A right-to-left chunk's pen runs leftward from its origin, so the current text position after
@@ -105,10 +109,10 @@ A third slice injects controls for inline elements and adds `plaintext`.
 
 Known gaps:
 
-- Right-to-left vertical text and textPath, direction-aware `dx` and `textLength` carry, and visual
-  caret movement remain separate work. Vertical lines ignore `direction` and `unicode-bidi`, and
-  `plaintext` applies only to text laid out through the paragraph plan (not wrapped, preserved-line
-  or textPath text). The simple tier gains ordering and mirroring, not Arabic joining.
+- Direction-aware `dx` and `textLength` carry, and visual caret movement remain separate work.
+  Vertical text with `textLength`, and text beside a `textPath` with `textLength`, are not
+  reordered. An emergency break never splits an optional ligature in bidi text. The simple tier
+  gains ordering and mirroring, not Arabic joining.
 
 The three normal mixed-script resvg cases are the initial convergence target; these slices do not
 complete the full design or tracking issue. Existing package and module limits remain unchanged
@@ -151,7 +155,7 @@ and must be checked on the actual configured products.
   `text/direction/rtl-with-vertical-writing-mode` row is classified as undefined behavior.
 - Arabic joining or other complex shaping in the simple text tier.
 - `selectSubString`, which remains a stub.
-- New line breaking. `inline-size` wrapping keeps its current break opportunities.
+- New line break opportunities. Reordering follows the lines that wrapping chooses.
 - A self-maintained Unicode property table or UAX #9 implementation.
 
 ## Next Steps
@@ -281,10 +285,11 @@ belongs to a later milestone (1b, 1c, or 2).
         caret from character edges instead of summed logical widths.
   - [ ] Build selection highlights from visually consecutive character cells.
 - [ ] Milestone 5: Vertical, textPath, and wrapped-line interplay (medium, about 600 lines)
-  - [ ] Treat `text-orientation: upright` boxes as strong left-to-right for bidi.
-  - [ ] Order right-to-left runs against the vertical inline axis.
-  - [ ] Analyze `inline-size` text as one paragraph and reorder each wrapped line.
-  - [ ] Verify textPath chunks and anchoring with direction.
+  - [x] Treat `text-orientation: upright` boxes as strong left-to-right for bidi.
+  - [x] Order right-to-left runs against the vertical inline axis.
+  - [x] Analyze `inline-size` text as one paragraph and reorder each wrapped line.
+  - [x] Verify textPath chunks and anchoring with direction.
+  - [ ] Reorder vertical text, and text beside a textPath, that has a `textLength` owner.
   - [x] Render `text/writing-mode/mixed-languages-with-tb-and-underline` without a comparison as
         undefined behavior: CSS Text Decoration 3 leaves underline position and thickness to the
         user agent. `MixedVerticalTextConvergence_tests.cc` covers joined mixed-script
@@ -478,7 +483,7 @@ flowchart TD
 | Unit              | Boundary                                                      | Owner           |
 | ----------------- | ------------------------------------------------------------- | --------------- |
 | Anchored chunk    | Absolute `x` or `y`, `textPath` start, wrapped line start     | `TextEngine`    |
-| Bidi paragraph    | Anchored chunk, except that wrapped lines share one paragraph | `BidiParagraph` |
+| Bidi paragraph    | Anchored chunk or preserved line; wrapped lines share one     | `BidiParagraph` |
 | Line              | The chunk, or one wrapped line under `inline-size`            | `BidiParagraph` |
 | Level run         | Maximal logical range at one resolved level                   | `BidiParagraph` |
 | Shaping item      | Level run split at span boundaries, then at fallback faces    | `ChunkShaper`   |
@@ -493,8 +498,8 @@ element's direction, which is this design's base level; and per-chunk anchoring 
 when one chunk's glyphs cannot interleave with another's. A paragraph can span several spans, so it
 is built across spans, which is new: today each span is shaped alone.
 
-**Paragraph boundaries** are therefore absolute `x` or `y` values and `textPath` starts; wrapped
-line starts are line boundaries inside one paragraph.
+**Paragraph boundaries** are therefore absolute `x` or `y` values, `textPath` starts and preserved
+line feeds; wrapped line starts are line boundaries inside one paragraph.
 
 **Current text position.** The layout uses one positioning model, the SVG 2 and Blink pipeline.
 The pen pass produces shift-free CSS positions, and a chunk without an absolute `x` (for example
@@ -758,10 +763,8 @@ the spacing rule explicitly against `text/letter-spacing/non-ASCII-character` (`
 `text/text-anchor/end-with-letter-spacing` (`end`), both compared today. The scan is a guide, not
 evidence; the run under both rules is.
 
-Within a `textPath`, anchoring is scoped to the path's characters, as in Blink. Wrapped
-`inline-size` text skips anchoring and `textLength` today (`applyFinalAdjustments` returns early);
-Milestone 1b leaves that path alone, and Milestone 5 only starts each wrapped line at its start edge
-in the paragraph direction.
+Within a `textPath`, anchoring is scoped to the path's characters, as in Blink. Text on several lines
+skips `textLength`, and each of its lines anchors at the position where the first line starts.
 
 ### Run and decoration geometry
 
@@ -833,15 +836,18 @@ Milestone 2.
   without a comparison because its underline placement is user-agent defined.
 - `text-orientation: upright` boxes are treated as strong left-to-right, per box, following CSS
   rather than current browsers.
-- `direction: rtl` in a vertical mode follows CSS: inline base direction bottom to top, which only
-  changes anchoring. SVG WG [issue 618](https://github.com/w3c/svgwg/issues/618) leaves it open, the
+- `direction: rtl` in a vertical mode follows CSS: the inline base direction is bottom to top, which
+  changes anchoring and the order of runs. SVG WG [issue 618](https://github.com/w3c/svgwg/issues/618) leaves it open, the
   resvg row's title marks it undefined behavior, and `results.csv` records every renderer as
   unknown. The row is therefore classified `UndefinedBehavior`.
 - A `textPath` starts a chunk, so it is its own paragraph. Glyphs are reordered in pen space before
   path placement, and anchoring with direction shifts the chunk along the path.
-- Under `inline-size`, the whole `<text>` is one paragraph, lines are broken in logical order as
-  today, each line gets L1 and L2 separately, and each line starts at its start edge in the
-  paragraph direction. Wrapped text keeps skipping `text-anchor` and `textLength`, as today.
+- Under `inline-size`, the whole `<text>` is one paragraph unless it preserves line feeds. Lines are
+  broken in logical order over the shaped clusters, each line gets L1 and L2 separately, and each
+  line anchors at its start edge in the paragraph direction. Wrapped text skips `textLength`.
+- A break never reshapes bidi text, so joining forms continue across it. An emergency break stays
+  outside lam-alef sequences for which the font has a required ligature.
+- A preserved tab is a segment separator, and its stops count from the start edge of the line.
 
 ### Performance
 

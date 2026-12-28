@@ -34,7 +34,6 @@ These parts of line breaking are not supported:
 - Dictionary segmentation. Thai, Lao, Khmer and Myanmar lines can break inside a word.
 - The `line-break`, `word-break` and `hyphens` properties, and tailoring by language.
 - Forced breaks at U+0085, U+2028 and U+2029. They only allow a line to end.
-- Breaks other than after spaces in text that is shaped right to left.
 
 ## Emergency opportunities
 
@@ -52,10 +51,14 @@ This conservative candidate profile does not classify every font-specific requir
 Context-dependent font units are kept together conservatively. An indivisible unit wider than the
 measure can still overflow.
 
-Fitting words retain their original shaping. Lines preserve logical source order, and a backward
-font buffer retains visual glyph order within each line. An oversized optional ligature can be
-split by contextual fragment shaping; Arabic joining forms retain whole-word context. This does
-not add CSS `direction`, `unicode-bidi`, or a full mixed-direction paragraph resolver.
+Fitting words retain their original shaping. Lines are filled in logical source order. An oversized
+optional ligature can be split by contextual fragment shaping; Arabic joining forms retain
+whole-word context.
+
+Text that needs bidirectional layout is broken in the same logical order, and each line is then
+ordered on its own ([Bidi text layout](design_docs/0069-bidi_text_layout.md)). It keeps the shapes
+of the unbroken text and breaks only between its clusters, so an optional ligature in such text is
+not split.
 Cross-span contextual shaping remains an existing limitation. Font-dependent grouping follows the
 output of each authored shaping range; grapheme boundaries still continue across spans.
 
