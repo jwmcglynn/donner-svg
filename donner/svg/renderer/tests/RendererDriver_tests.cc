@@ -858,6 +858,23 @@ TEST_F(RendererDriverTest, FirstLetterPseudoDecorationUsesPseudoPaintAndFont) {
   driver.draw(document);
 }
 
+TEST_F(RendererDriverTest, FirstLetterBlinkAddsNoDecoration) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  SVGDocument document = makeDocument(R"svg(
+    <style>text::first-letter { text-decoration: blink; }</style>
+    <text x="10" y="50">Abc</text>
+  )svg",
+                                      Vector2i(200, 100));
+
+  EXPECT_CALL(renderer, drawText(_, _, _))
+      .WillOnce([](Registry&, const components::ComputedTextComponent& text, const TextParams&) {
+        ASSERT_THAT(text.spans, testing::Not(testing::IsEmpty()));
+        EXPECT_THAT(text.spans[0].decorations, testing::IsNull());
+      });
+
+  driver.draw(document);
+}
+
 TEST_F(RendererDriverTest, FirstLineAndFirstLetterKeepSeparateDecorationOrigins) {
   DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
   SVGDocument document = makeDocument(R"svg(
