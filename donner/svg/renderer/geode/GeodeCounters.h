@@ -53,6 +53,9 @@ struct GeodeCounters {
   /// Masks retired without a matching pop at a frame boundary.
   uint64_t unclosedMaskScopes = 0;
 
+  /// Mask composite layers retired without a matching pop at a frame boundary.
+  uint64_t unclosedMaskCompositeScopes = 0;
+
   /// `gpu::Device::submit` calls. Steady-state target with the frame's command
   /// buffers submitted together: one per renderer pass regardless of layer / filter /
   /// mask push depth. The owning frame includes each of its offscreen passes. A frame that
@@ -187,7 +190,7 @@ struct GeodeCounters {
   /// Include the completed work of a nested renderer in its owning frame.
   /// @param other Counters from the nested frame, including any of its own nested work.
   void add(const GeodeCounters& other) {
-    static_assert(sizeof(GeodeCounters) == 26 * sizeof(uint64_t),
+    static_assert(sizeof(GeodeCounters) == 27 * sizeof(uint64_t),
                   "Include every counter in the frame total");
     bufferCreates += other.bufferCreates;
     bindgroupCreates += other.bindgroupCreates;
@@ -195,6 +198,7 @@ struct GeodeCounters {
     unclosedLayerScopes += other.unclosedLayerScopes;
     unclosedFilterScopes += other.unclosedFilterScopes;
     unclosedMaskScopes += other.unclosedMaskScopes;
+    unclosedMaskCompositeScopes += other.unclosedMaskCompositeScopes;
     submits += other.submits;
     commandBuffers += other.commandBuffers;
     pathEncodes += other.pathEncodes;

@@ -10169,21 +10169,34 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
     maskStack.clear();
   }
 
+  void retireOpenMaskCompositeStack(bool submitRecordedWork) {
+    for (MaskCompositeStackFrame& frame : maskCompositeStack) {
+      if (submitRecordedWork) {
+        retireFinishedEncoder(std::move(frame.savedEncoder));
+      }
+      releaseTextureAtFrameEnd(std::move(frame.layerTexture), frame.layerDesc);
+    }
+    maskCompositeStack.clear();
+  }
+
   /// Drop unclosed offscreen scopes without compositing their contents into the root target.
   /// Recorded encoders remain alive through submission; an abandoned frame can discard them.
   void retireOpenFrameStacksAtBoundary(bool submitRecordedWork) {
     releaseClipStackTexturesAtFrameEnd(clipStack);
     layerBackdropRecords.clear();
-    if (layerStack.empty() && filterStack.empty() && maskStack.empty()) {
+    if (layerStack.empty() && filterStack.empty() && maskStack.empty() &&
+        maskCompositeStack.empty()) {
       return;
     }
 
     counters.unclosedLayerScopes += layerStack.size();
     counters.unclosedFilterScopes += filterStack.size();
     counters.unclosedMaskScopes += maskStack.size();
+    counters.unclosedMaskCompositeScopes += maskCompositeStack.size();
     retireOpenLayerStack(submitRecordedWork);
     retireOpenFilterStack(submitRecordedWork);
     retireOpenMaskStack(submitRecordedWork);
+    retireOpenMaskCompositeStack(submitRecordedWork);
 
     geometryDebugEdges.clear();
     target = hostTarget.isValid() ? aliasOf(hostTarget) : aliasOf(ownedTarget);
@@ -10443,6 +10456,22 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
     }
   }
 
+  /// Drop the masks and mask composite layers that are still open, and their offscreens.
+  void releaseOpenMaskTexturesAtTeardown() {
+    for (MaskStackFrame& frame : maskStack) {
+      releaseRuntimeTexture(frame.maskTexture);
+      releaseRuntimeTexture(frame.contentTexture);
+      releaseClipStackTextures(frame.savedClipStack);
+      releaseClipStackTextures(frame.compositeRegionClip);
+    }
+    maskStack.clear();
+
+    for (MaskCompositeStackFrame& frame : maskCompositeStack) {
+      releaseRuntimeTexture(frame.layerTexture);
+    }
+    maskCompositeStack.clear();
+  }
+
   /// Drop every offscreen the open push/pop stacks still hold, and the stacks with them.
   ///
   /// Teardown, not a frame boundary: the pool these came from is going away too, so they are
@@ -10458,13 +10487,7 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
     }
     layerStack.clear();
 
-    for (MaskStackFrame& frame : maskStack) {
-      releaseRuntimeTexture(frame.maskTexture);
-      releaseRuntimeTexture(frame.contentTexture);
-      releaseClipStackTextures(frame.savedClipStack);
-      releaseClipStackTextures(frame.compositeRegionClip);
-    }
-    maskStack.clear();
+    releaseOpenMaskTexturesAtTeardown();
 
     releaseClipStackTextures(clipStack);
     for (FilterStackFrame& frame : filterStack) {

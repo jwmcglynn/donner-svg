@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <bit>
 #include <cstdint>
+#include <initializer_list>
 #include <limits>
 #include <memory>
 #include <optional>
@@ -208,8 +209,9 @@ struct SourceEntityKey {
   bool operator==(const SourceEntityKey& other) const = default;
 };
 
-// Font identities use weak ownership, so a destroyed source cannot alias a new source at the
-// same address. The pointer is used only for sources without an installed font-loading domain.
+/// Identifies the font-loading domain of a source. The weak ownership stops a destroyed source from
+/// matching a new one at the same address. The pointer is used only for a source without an
+/// installed domain.
 struct FontDomainKey {
   std::weak_ptr<const void> owner;
   Registry* uninitializedSource = nullptr;
@@ -242,8 +244,8 @@ struct FontSourceKey {
   bool operator==(const FontSourceKey& other) const = default;
 };
 
-// Conservative map-node/control-block allowances supplement the owned value sizes. The cap
-// accounts for weak keys as well as encoded bytes, including domains whose faces are refused.
+/// Conservative size of a map node or control block with its value. The limit counts weak keys as
+/// well as encoded bytes, also for domains whose faces are refused.
 template <typename Value>
 constexpr size_t SnapshotNodeBytes = sizeof(Value) + 4 * sizeof(void*);
 
@@ -360,7 +362,8 @@ public:
     if (!handle) {
       return {};
     }
-    // Entity IDs can collide across subdocuments; capture bytes once per source font.
+    // INVARIANT: Key by document and entity. Two sub-documents can use the same entity id, and one
+    // would replay with the font of the other.
     const FontSourceKey key{GetFontDomainKey(sourceRegistry), handle.entity()};
     if (const auto* it = capturedFonts_.find(key); it != capturedFonts_.end()) {
       return it->second;
@@ -394,8 +397,8 @@ public:
 #endif
 
   ResolvedClip mapClip(ResolvedClip clip) {
-    // Same rule as `drawPath`: a replayed clip must not carry a handle into the live document
-    // registry, so backends replaying a snapshot keep no per-clip state on its source entity.
+    // INVARIANT: A replayed clip carries no handle into the live registry, or a backend keeps state
+    // on an entity that can be gone.
     clip.sourceEntity = EntityHandle();
     if (clip.mask.has_value()) {
       clip.mask = mapMask(*clip.mask);
@@ -406,9 +409,9 @@ public:
   components::FilterGraph mapFilterGraph(components::FilterGraph filterGraph) {
     for (components::FilterNode& node : filterGraph.nodes) {
       if (auto* image = std::get_if<components::filter_primitive::Image>(&node.primitive)) {
-        // Snapshot replay must not lazy-render live SVG documents or same-document fragments.
-        // RendererDriver pre-renders those to imageData during capture when an offscreen backend
-        // is available; if not, replay treats the primitive as an unavailable image.
+        // INVARIANT: Drop the references of the image, or a replay renders a live document. The
+        // driver has already drawn them into `imageData` if the backend can render offscreen;
+        // otherwise the image is unavailable.
         image->svgSubDocument.reset();
         image->fragmentId = RcString();
       }
@@ -532,9 +535,8 @@ std::size_t CountReferenceToRegistry(const components::ResolvedMask& mask,
   return count;
 }
 
+/// Counts the source entity and the mask of \p clip. Its clip path shapes hold no handles.
 std::size_t CountReferenceToRegistry(const ResolvedClip& clip, const Registry& registry) {
-  // The clip's source entity and its mask chain are the only handles a clip carries; clip path
-  // shapes hold none (see `ClipPathShape`).
   std::size_t count = CountReferenceToRegistry(clip.sourceEntity, registry);
   if (clip.mask.has_value()) {
     count += CountReferenceToRegistry(*clip.mask, registry);
@@ -607,7 +609,8 @@ void LoadPreparedTextFonts(PreparedTextDraw& prepared, const DrawTextCommand& co
       if (glyphFont != command.preparedGlyphFonts.end() && glyphFont->first == glyphOrdinal) {
         glyph.font = LoadSnapshotFont(manager, glyphFont->second, domain);
         if (!glyph.font) {
-          // Without its own face, the glyph id would select an unrelated glyph of the run's face.
+          // INVARIANT: Clear the glyph id with the face, or it selects an unrelated glyph of the
+          // face of the run.
           glyph.glyphIndex = 0;
         }
         ++glyphFont;
@@ -715,8 +718,8 @@ void ReplayCommand(const RenderCommand& command, RendererInterface& renderer,
             }
           },
           [&](const DrawTextCommand& value) {
-            // A refused domain still emits the command, but cannot borrow any other face or
-            // loading namespace. It has no retained key and is isolated for this draw.
+            // INVARIANT: A draw without a captured domain gets an empty registry of its own, or it
+            // could use the faces of another document.
             auto refusedDomain =
                 value.fontDomain ? nullptr : std::make_unique<SnapshotReplayFontState::Domain>();
             auto& domain =
@@ -1101,6 +1104,21 @@ std::size_t MultiplySaturating(std::size_t lhs, std::size_t rhs) {
              : lhs * rhs;
 }
 
+/// Heap bytes that a copy of \p list allocates. A list within its inline capacity allocates none.
+template <typename T, std::size_t N>
+std::size_t SmallVectorCopyBytes(const SmallVector<T, N>& list) {
+  return list.size() > N ? MultiplySaturating(std::max(list.size(), N * 2), sizeof(T)) : 0;
+}
+
+/// Total of \p parts.
+std::size_t SumSaturating(std::initializer_list<std::size_t> parts) {
+  std::size_t total = 0;
+  for (const std::size_t part : parts) {
+    total = AddSaturating(total, part);
+  }
+  return total;
+}
+
 std::size_t EstimatePreparedTextDrawBytes(const TextParams& params) {
 #ifdef DONNER_TEXT_ENABLED
   if (!params.preparedTextDraw) {
@@ -1112,6 +1130,7 @@ std::size_t EstimatePreparedTextDrawBytes(const TextParams& params) {
   bytes = AddSaturating(bytes, runBytes);
   for (const TextRun& run : params.preparedTextDraw->runs) {
     bytes = AddSaturating(bytes, MultiplySaturating(run.glyphs.size(), sizeof(TextGlyph)));
+    bytes = AddSaturating(bytes, run.fontVariationSettings.dynamicBytes());
     for (const TextGlyph& glyph : run.glyphs) {
       if (glyph.font) {
         bytes = AddSaturating(bytes, sizeof(std::pair<std::size_t, SnapshotFont>));
@@ -1125,17 +1144,80 @@ std::size_t EstimatePreparedTextDrawBytes(const TextParams& params) {
 #endif
 }
 
+/// Heap bytes that a copy of \p span owns: its characters, its lists and its path. Members behind a
+/// shared pointer stay shared, and copied decorations have a limit of their own.
+std::size_t EstimateTextSpanHeapBytes(const components::ComputedTextComponent::TextSpan& span) {
+  std::size_t bytes = SumSaturating({
+      span.end > span.start ? span.end - span.start : 0,
+      span.fontVariationSettings.dynamicBytes(),
+      SmallVectorCopyBytes(span.ancestorBaselineShifts),
+      SmallVectorCopyBytes(span.bidiEmbeddings),
+      SmallVectorCopyBytes(span.xList),
+      SmallVectorCopyBytes(span.yList),
+      SmallVectorCopyBytes(span.dxList),
+      SmallVectorCopyBytes(span.dyList),
+      SmallVectorCopyBytes(span.xListOwners),
+      SmallVectorCopyBytes(span.yListOwners),
+      SmallVectorCopyBytes(span.dxListOwners),
+      SmallVectorCopyBytes(span.dyListOwners),
+      SmallVectorCopyBytes(span.rotateList),
+  });
+  if (span.pathSpline) {
+    bytes = SumSaturating(
+        {bytes, MultiplySaturating(span.pathSpline->commands().size(), sizeof(Path::Command)),
+         MultiplySaturating(span.pathSpline->points().size(), sizeof(Vector2d))});
+  }
+  return bytes;
+}
+
+/// Bytes of the nodes that a copy of \p map allocates.
+template <typename Map>
+std::size_t EstimateMapCopyBytes(const Map& map) {
+  return MultiplySaturating(map.size(), SnapshotNodeBytes<typename Map::value_type>);
+}
+
+std::size_t EstimateFontFaceSourceBytes(const std::vector<css::FontFaceSource>& sources) {
+  std::size_t bytes = MultiplySaturating(sources.size(), sizeof(css::FontFaceSource));
+  for (const css::FontFaceSource& source : sources) {
+    bytes = AddSaturating(bytes, MultiplySaturating(source.techHints.size(), sizeof(RcString)));
+  }
+  return bytes;
+}
+
+/// Bytes of a copy of \p face. The font data that a source names stays shared.
+std::size_t EstimateFontFaceBytes(const css::FontFace& face) {
+  std::size_t bytes =
+      SumSaturating({sizeof(css::FontFace), EstimateFontFaceSourceBytes(face.sources),
+                     MultiplySaturating(face.unicodeRange.size(), sizeof(css::UnicodeRange)),
+                     MultiplySaturating(face.fallbackSourceLists.size(),
+                                        sizeof(std::vector<css::FontFaceSource>))});
+  for (const std::vector<css::FontFaceSource>& sources : face.fallbackSourceLists) {
+    bytes = AddSaturating(bytes, EstimateFontFaceSourceBytes(sources));
+  }
+  return bytes;
+}
+
+std::size_t EstimateTextParamsBytes(const TextParams& params) {
+  std::size_t bytes = SumSaturating(
+      {MultiplySaturating(params.strokeParams.dashArray.size(), sizeof(double)),
+       SmallVectorCopyBytes(params.fontFamilies), EstimatePreparedTextDrawBytes(params)});
+  for (const css::FontFace& face : params.fontFaces) {
+    bytes = AddSaturating(bytes, EstimateFontFaceBytes(face));
+  }
+  return bytes;
+}
+
 std::size_t EstimateCapturedTextPayloadBytes(const components::ComputedTextComponent& text,
                                              const TextParams& params) {
-  std::size_t bytes =
-      MultiplySaturating(text.spans.size(), sizeof(components::ComputedTextComponent::TextSpan));
-  for (const auto& span : text.spans) {
-    if (span.end > span.start) {
-      bytes = AddSaturating(bytes, span.end - span.start);
-    }
+  std::size_t bytes = SumSaturating(
+      {MultiplySaturating(text.spans.size(), sizeof(components::ComputedTextComponent::TextSpan)),
+       EstimateMapCopyBytes(text.textLengthOwnerFontSizes),
+       EstimateMapCopyBytes(text.textLengthOwnerFontMetrics),
+       EstimateMapCopyBytes(text.ownerSpanRanges), EstimateTextParamsBytes(params)});
+  for (const components::ComputedTextComponent::TextSpan& span : text.spans) {
+    bytes = AddSaturating(bytes, EstimateTextSpanHeapBytes(span));
   }
-  bytes = AddSaturating(bytes, MultiplySaturating(params.fontFaces.size(), sizeof(css::FontFace)));
-  return AddSaturating(bytes, EstimatePreparedTextDrawBytes(params));
+  return bytes;
 }
 
 std::size_t EstimateCapturedFilterGraphBytes(const components::FilterGraph& filterGraph) {
@@ -1335,9 +1417,8 @@ void RenderSnapshotRecorder::drawPath(const PathShape& path, const StrokeParams&
   if (snapshot_.impl_->commandLimitExceeded) {
     return;
   }
-  // Share immutable snapshot-owned path payloads across repeated draws so instanced geometry does
-  // not duplicate full path buffers per command while staying valid after the source registry is
-  // gone. The source entity is dropped for the same reason.
+  // INVARIANT: The command owns its path and drops the source entity, because the source registry
+  // can be gone at replay. Repeated draws share one copy of the path.
   AppendSnapshotCommand(snapshot_.impl_->commands, snapshot_.impl_->maximumCommandCount,
                         snapshot_.impl_->commandLimitExceeded,
                         DrawPathCommand{pathDeduplicator_->intern(path), path.fillRule, stroke});
@@ -1395,9 +1476,8 @@ void RenderSnapshotRecorder::drawImage(const ImageResource& image, const ImagePa
     }
   }
   ImageParams snapshotParams = params;
-  // Same rule as `drawPath`: a replayed command must not carry a handle into the live document
-  // registry, so backends replaying a snapshot convert the image per draw instead of caching it
-  // on its source entity.
+  // INVARIANT: A replayed command carries no handle into the live registry, or a backend caches the
+  // image on an entity that can be gone.
   snapshotParams.sourceEntity = EntityHandle();
   AppendSnapshotCommand(snapshot_.impl_->commands, snapshot_.impl_->maximumCommandCount,
                         snapshot_.impl_->commandLimitExceeded,
@@ -1448,7 +1528,7 @@ void RenderSnapshotRecorder::drawText(Registry& sourceRegistry,
                               : SnapshotFont();
   };
   if (params.preparedTextDraw) {
-    // Keep the placed glyphs, but replace every source-registry font handle on replay.
+    // INVARIANT: Replace every font handle of the source registry, which can be gone at replay.
     auto prepared = std::make_shared<PreparedTextDraw>(*params.preparedTextDraw);
     command.preparedFonts.reserve(prepared->runs.size());
     size_t glyphOrdinal = 0;
@@ -1467,10 +1547,8 @@ void RenderSnapshotRecorder::drawText(Registry& sourceRegistry,
   }
   command.params.svgGlyphSelector = nullptr;
   if (params.svgGlyphSelector && command.fontDomain) {
-    // The selection names source-registry fonts. Record its order with captured faces once per
-    // root, and let every group draw of the root share the selection replay rebuilds from it.
-    // Without a font domain each replayed draw gets a temporary registry of its own, whose font
-    // entities mean nothing to another draw, so such a draw keeps a selection of its own.
+    // INVARIANT: Share a glyph selection only between draws with a font domain. A draw without one
+    // replays in a temporary registry, whose font entities mean nothing to another draw.
     auto& roots = snapshot_.impl_->svgGlyphRoots;
     const auto [root, inserted] = roots.try_emplace(params.svgGlyphSelector.get(),
                                                     snapshot_.impl_->recordedSvgGlyphRoots.size());
