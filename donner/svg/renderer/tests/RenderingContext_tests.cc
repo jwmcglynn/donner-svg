@@ -2733,6 +2733,209 @@ TEST_F(RenderingContextTest, HitTestRespectsClipPathOnText) {
               Eq(Entity(entt::null)));
 }
 
+namespace {
+
+std::size_t ClipChainDepth(const RenderingContext::HitClipNode* chain) {
+  std::size_t depth = 0;
+  for (const RenderingContext::HitClipNode* node = chain; node != nullptr;
+       node = node->parent.get()) {
+    ++depth;
+  }
+  return depth;
+}
+
+std::set<const RenderingContext::HitClipNode*> CollectUniqueClipNodes(
+    std::span<const RenderingContext::HitRecord> records) {
+  std::set<const RenderingContext::HitClipNode*> uniqueNodes;
+  for (const auto& record : records) {
+    for (const RenderingContext::HitClipNode* node = record.geometry.clipChain.get();
+         node != nullptr; node = node->parent.get()) {
+      uniqueNodes.insert(node);
+    }
+  }
+  return uniqueNodes;
+}
+
+std::size_t SumCapturedSourcePathBytes(Registry& registry,
+                                       std::span<const RenderingContext::HitRecord> records) {
+  std::size_t total = 0;
+  for (const auto& record : records) {
+    if (const auto* computed = registry.try_get<ComputedPathComponent>(record.entity)) {
+      const auto bytes = computed->spline.retainedBytes();
+      EXPECT_TRUE(bytes.has_value());
+      total += bytes.value_or(0u);
+    }
+  }
+  return total;
+}
+
+}  // namespace
+
+TEST_F(RenderingContextTest, CaptureHitGeometryChargesClipPathBytesAndDeduplicatesSharedClips) {
+  std::string d = "M 0 0";
+  for (int i = 1; i <= 120; ++i) {
+    d += " L " + std::to_string(i) + " " + std::to_string((i % 2) * 100);
+  }
+  d += " Z";
+
+  auto document = ParseSVG(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 100">
+      <defs>
+        <clipPath id="big"><path d=")svg" +
+                           d + R"svg("/></clipPath>
+      </defs>
+      <rect id="r1" x="0" y="0" width="10" height="10" fill="red" clip-path="url(#big)"/>
+      <rect id="r2" x="20" y="0" width="10" height="10" fill="red" clip-path="url(#big)"/>
+      <rect id="r3" x="40" y="0" width="10" height="10" fill="red" clip-path="url(#big)"/>
+      <rect id="r4" x="60" y="0" width="10" height="10" fill="red" clip-path="url(#big)"/>
+    </svg>
+  )svg");
+
+  RenderingContext ctx(document.registry());
+  const auto full = ctx.captureHitGeometry();
+  ASSERT_TRUE(full.has_value());
+  ASSERT_THAT(full->size(), Eq(5u));
+
+  const std::size_t totalShapeBytes = SumCapturedSourcePathBytes(document.registry(), *full);
+
+  const auto uniqueNodes = CollectUniqueClipNodes(*full);
+  ASSERT_GE(uniqueNodes.size(), 4u);
+  ASSERT_LE(uniqueNodes.size(), 5u);
+
+  const auto* r1Clip = document.registry().try_get<ComputedClipPathsComponent>(
+      document.querySelector("#r1")->unsafeEntityHandle().entity());
+  ASSERT_THAT(r1Clip, testing::NotNull());
+  std::size_t singleClipBytes = 0;
+  r1Clip->forEachClipPath([&](const ComputedClipPathsComponent::ClipPath& shape) {
+    if (shape.path != nullptr) {
+      const auto bytes = shape.path->retainedBytes();
+      ASSERT_TRUE(bytes.has_value());
+      singleClipBytes += *bytes;
+    }
+  });
+  ASSERT_GT(singleClipBytes, totalShapeBytes);
+  const std::size_t clipNodeBytes = uniqueNodes.size() * sizeof(RenderingContext::HitClipNode);
+
+  EXPECT_FALSE(ctx.captureHitGeometry(65536, totalShapeBytes + singleClipBytes + clipNodeBytes - 1)
+                   .has_value());
+  EXPECT_TRUE(
+      ctx.captureHitGeometry(65536, totalShapeBytes + singleClipBytes + clipNodeBytes).has_value());
+}
+
+TEST_F(RenderingContextTest, CaptureHitGeometryChargesBasicShapeClipPathBytes) {
+  std::string points;
+  for (int i = 0; i < 80; ++i) {
+    if (i > 0) {
+      points += ", ";
+    }
+    points += std::to_string(i) + "px " + std::to_string((i % 2) * 50) + "px";
+  }
+
+  auto document = ParseSVG(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
+      <rect id="r" x="0" y="0" width="100" height="100" fill="red"
+            style="clip-path: polygon()svg" +
+                           points + R"svg()"/>
+    </svg>
+  )svg");
+
+  RenderingContext ctx(document.registry());
+  const auto full = ctx.captureHitGeometry();
+  ASSERT_TRUE(full.has_value());
+  ASSERT_THAT(full->size(), Eq(2u));
+  const std::size_t totalShapeBytes = SumCapturedSourcePathBytes(document.registry(), *full);
+
+  const auto uniqueNodes = CollectUniqueClipNodes(*full);
+  ASSERT_GE(uniqueNodes.size(), 1u);
+  ASSERT_LE(uniqueNodes.size(), 2u);
+
+  const auto* clip = document.registry().try_get<ComputedClipPathsComponent>(
+      document.querySelector("#r")->unsafeEntityHandle().entity());
+  ASSERT_THAT(clip, testing::NotNull());
+  ASSERT_TRUE(clip->basicShape.has_value());
+  ASSERT_THAT(clip->basicShape->path, testing::NotNull());
+  const auto clipBytes = clip->basicShape->path->retainedBytes();
+  ASSERT_TRUE(clipBytes.has_value());
+  ASSERT_GT(*clipBytes, 0u);
+  const std::size_t clipNodeBytes = uniqueNodes.size() * sizeof(RenderingContext::HitClipNode);
+
+  EXPECT_FALSE(
+      ctx.captureHitGeometry(65536, totalShapeBytes + *clipBytes + clipNodeBytes - 1).has_value());
+  EXPECT_TRUE(
+      ctx.captureHitGeometry(65536, totalShapeBytes + *clipBytes + clipNodeBytes).has_value());
+}
+
+TEST_F(RenderingContextTest, CaptureHitGeometrySharesAncestorClipChainNodesAcrossSiblings) {
+  std::string svg = R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 200">
+      <defs>
+        <clipPath id="c"><rect x="0" y="0" width="100" height="100"/></clipPath>
+      </defs>
+  )svg";
+  constexpr std::size_t kNestedGroups = 64;
+  constexpr std::size_t kSiblings = 128;
+  for (std::size_t i = 0; i < kNestedGroups; ++i) {
+    svg += R"svg(<g clip-path="url(#c)">)svg";
+  }
+  for (std::size_t i = 0; i < kSiblings; ++i) {
+    svg += R"svg(<rect x="10" y="10" width="20" height="20" fill="red"/>)svg";
+  }
+  for (std::size_t i = 0; i < kNestedGroups; ++i) {
+    svg += "</g>";
+  }
+  svg += "</svg>";
+
+  auto document = ParseSVG(svg);
+  RenderingContext ctx(document.registry());
+  const auto full = ctx.captureHitGeometry();
+  ASSERT_TRUE(full.has_value());
+  ASSERT_THAT(full->size(), Eq(kSiblings + kNestedGroups + 1u));
+
+  const std::size_t totalShapeBytes = SumCapturedSourcePathBytes(document.registry(), *full);
+  std::size_t maxDepth = 0;
+  const RenderingContext::HitClipNode* sharedChain = nullptr;
+  for (const auto& record : *full) {
+    const std::size_t depth = ClipChainDepth(record.geometry.clipChain.get());
+    if (depth > maxDepth) {
+      maxDepth = depth;
+      sharedChain = record.geometry.clipChain.get();
+    }
+  }
+  ASSERT_THAT(sharedChain, testing::NotNull());
+  ASSERT_GE(maxDepth, kNestedGroups);
+  ASSERT_LE(maxDepth, kNestedGroups + 1u);
+
+  std::size_t sharedCount = 0;
+  for (const auto& record : *full) {
+    if (ClipChainDepth(record.geometry.clipChain.get()) == maxDepth) {
+      EXPECT_EQ(record.geometry.clipChain.get(), sharedChain);
+      ++sharedCount;
+    }
+  }
+  ASSERT_EQ(sharedCount, kSiblings + 1u);
+
+  const auto uniqueNodes = CollectUniqueClipNodes(*full);
+  ASSERT_GE(uniqueNodes.size(), kNestedGroups);
+  ASSERT_LE(uniqueNodes.size(), kNestedGroups + 1u);
+
+  const auto* clip = document.registry().try_get<ComputedClipPathsComponent>(
+      document.querySelector("g")->unsafeEntityHandle().entity());
+  ASSERT_THAT(clip, testing::NotNull());
+  std::size_t singleClipBytes = 0;
+  clip->forEachClipPath([&](const ComputedClipPathsComponent::ClipPath& shape) {
+    if (shape.path != nullptr) {
+      const auto bytes = shape.path->retainedBytes();
+      ASSERT_TRUE(bytes.has_value());
+      singleClipBytes += *bytes;
+    }
+  });
+  const std::size_t exactBudget = totalShapeBytes + singleClipBytes +
+                                  uniqueNodes.size() * sizeof(RenderingContext::HitClipNode);
+
+  EXPECT_FALSE(ctx.captureHitGeometry(65536, exactBudget - 1).has_value());
+  EXPECT_TRUE(ctx.captureHitGeometry(65536, exactBudget).has_value());
+}
+
 TEST_F(RenderingContextTest, FindIntersectingRectReturnsFrontToBackOrder) {
   auto document = ParseSVG(R"(
     <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">

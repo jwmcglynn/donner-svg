@@ -144,6 +144,12 @@ public:
     /// `objectBoundingBox` units box).
     bool emptyClip = false;
   };
+  /// Immutable node in a shared ancestor clip chain, safe to retain across captured snapshots.
+  struct HitClipNode {
+    HitClip clip;
+    /// Enclosing ancestor clip node, or null at the top of the chain.
+    std::shared_ptr<const HitClipNode> parent;
+  };
   /// Evaluated pointer-event geometry shared by live queries and immutable frame captures.
   struct HitGeometry {
     Box2d documentBounds;  ///< Shape bounds in document space, inflated by the stroke width.
@@ -157,8 +163,9 @@ public:
     bool testFill = false;             ///< Whether the fill area is hit-testable.
     bool testStroke = false;           ///< Whether the stroke area is hit-testable.
     bool boundsOnly = false;  ///< Whether `pointer-events: bounding-box` hits the whole bounds.
-    /// Clips from the element itself and its ancestors, evaluated as an intersection.
-    std::vector<HitClip> clips;
+    /// Shared chain of clips from the element itself up through its ancestors, evaluated as an
+    /// intersection.
+    std::shared_ptr<const HitClipNode> clipChain;
 
     /// Test a point using an optional prepared path borrowed for the duration of this call.
     /// @param point Document-space point. @param path Prepared shape path, or null for bounds.

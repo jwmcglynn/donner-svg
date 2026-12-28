@@ -13,6 +13,7 @@
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
+#include <variant>
 #include <vector>
 
 #include "donner/base/PathOps.h"
@@ -3246,11 +3247,15 @@ bool HitClipContainsPoint(const RenderingContext::HitClip& clip, const Vector2d&
   return HitClipListContainsPoint(clip, ownerPoint);
 }
 
-bool ClipsContainPoint(std::span<const RenderingContext::HitClip> clips,
+bool ClipsContainPoint(const RenderingContext::HitClipNode* clipChain,
                        const Vector2d& documentPoint) {
-  return std::ranges::all_of(clips, [&](const RenderingContext::HitClip& clip) {
-    return HitClipContainsPoint(clip, documentPoint);
-  });
+  for (const RenderingContext::HitClipNode* node = clipChain; node != nullptr;
+       node = node->parent.get()) {
+    if (!HitClipContainsPoint(node->clip, documentPoint)) {
+      return false;
+    }
+  }
+  return true;
 }
 
 bool HitGeometryContainsShape(const RenderingContext::HitGeometry& geometry, const Path& path,
@@ -3282,16 +3287,16 @@ bool RenderingContext::HitGeometry::contains(const Vector2d& point, const Path* 
                                              StrokeHitBudget& budget) const {
   const Vector2d localPoint = entityFromDocumentTransform.transformPosition(point);
   if (textBounds) {
-    return textBounds->contains(localPoint) && ClipsContainPoint(clips, point);
+    return textBounds->contains(localPoint) && ClipsContainPoint(clipChain.get(), point);
   }
   if (boundsOnly) {
-    return documentBounds.contains(point) && ClipsContainPoint(clips, point);
+    return documentBounds.contains(point) && ClipsContainPoint(clipChain.get(), point);
   }
   if (path == nullptr) {
     return false;
   }
   return HitGeometryContainsShape(*this, *path, point, localPoint, strokeTolerance, budget) &&
-         ClipsContainPoint(clips, point);
+         ClipsContainPoint(clipChain.get(), point);
 }
 
 namespace {
@@ -3474,28 +3479,87 @@ std::optional<RenderingContext::HitClip> BuildHitClipForEntity(Registry& registr
   return clip;
 }
 
-bool CollectHitClips(Registry& registry, Entity entity,
-                     std::vector<RenderingContext::HitClip>& clips) {
+/// Per-pass cache sharing immutable ancestor clip chains across sibling elements.
+struct HitClipChainCache {
+  struct Entry {
+    bool visible = true;
+    std::size_t depthFromRoot = 0;
+    std::shared_ptr<const RenderingContext::HitClipNode> chain;
+  };
+
+  std::unordered_map<Entity, Entry> byEntity;
+};
+
+void MarkInvisibleAncestors(HitClipChainCache* cache, std::span<const Entity> entities) {
+  if (cache == nullptr) {
+    return;
+  }
+  for (const Entity entity : entities) {
+    cache->byEntity[entity] = HitClipChainCache::Entry{.visible = false};
+  }
+}
+
+bool CollectUncachedClipAncestors(Registry& registry, Entity entity, HitClipChainCache* cache,
+                                  std::vector<Entity>& ancestors, std::size_t& baseDepth,
+                                  std::shared_ptr<const RenderingContext::HitClipNode>& chain) {
   const auto* documentContext = registry.ctx().find<SVGDocumentContext>();
   const Entity rootEntity =
       documentContext != nullptr ? documentContext->rootEntity : Entity(entt::null);
-  std::size_t depth = 0;
   for (Entity current = entity; current != entt::null && registry.valid(current);) {
-    if (++depth > kMaximumHitClipAncestorDepth) {
+    if (cache != nullptr) {
+      if (const auto found = cache->byEntity.find(current); found != cache->byEntity.end()) {
+        if (!found->second.visible) {
+          MarkInvisibleAncestors(cache, ancestors);
+          return false;
+        }
+        if (ancestors.size() + found->second.depthFromRoot > kMaximumHitClipAncestorDepth) {
+          return false;
+        }
+        baseDepth = found->second.depthFromRoot;
+        chain = found->second.chain;
+        return true;
+      }
+    }
+    if (ancestors.size() + 1 > kMaximumHitClipAncestorDepth) {
       return false;
     }
-    if (std::optional<RenderingContext::HitClip> clip = BuildHitClipForEntity(registry, current)) {
-      if (clip->emptyClip) {
-        return false;
-      }
-      clips.push_back(std::move(*clip));
-    }
+    ancestors.push_back(current);
     if (current == rootEntity) {
       break;
     }
     const auto* tree = registry.try_get<donner::components::TreeComponent>(current);
     current = tree != nullptr ? tree->parent() : Entity(entt::null);
   }
+  return true;
+}
+
+bool CollectHitClips(Registry& registry, Entity entity,
+                     std::shared_ptr<const RenderingContext::HitClipNode>& outChain,
+                     HitClipChainCache* cache = nullptr) {
+  std::vector<Entity> ancestors;
+  std::size_t baseDepth = 0;
+  std::shared_ptr<const RenderingContext::HitClipNode> currentChain;
+  if (!CollectUncachedClipAncestors(registry, entity, cache, ancestors, baseDepth, currentChain)) {
+    return false;
+  }
+  for (std::size_t i = ancestors.size(); i > 0; --i) {
+    const Entity anc = ancestors[i - 1];
+    ++baseDepth;
+    if (std::optional<RenderingContext::HitClip> clip = BuildHitClipForEntity(registry, anc)) {
+      if (clip->emptyClip) {
+        MarkInvisibleAncestors(cache, std::span<const Entity>(ancestors).first(i));
+        return false;
+      }
+      currentChain = std::make_shared<const RenderingContext::HitClipNode>(
+          RenderingContext::HitClipNode{std::move(*clip), std::move(currentChain)});
+    }
+    if (cache != nullptr) {
+      cache->byEntity.emplace(
+          anc, HitClipChainCache::Entry{
+                   .visible = true, .depthFromRoot = baseDepth, .chain = currentChain});
+    }
+  }
+  outChain = std::move(currentChain);
   return true;
 }
 
@@ -4004,15 +4068,18 @@ bool RenderingContext::matchesRect(Entity entity, const Box2d& rect,
   return matches;
 }
 
-bool RenderingContext::prepareHitGeometry(Entity entity, HitGeometry& geometry, const Path*& path,
-                                          HitTestMode mode) {
+namespace {
+
+bool PrepareHitGeometryWithCache(Registry& registry, Entity entity,
+                                 RenderingContext::HitGeometry& geometry, const Path*& path,
+                                 HitTestMode mode, HitClipChainCache* clipCache) {
   path = nullptr;
-  const auto* instance = registry_.try_get<RenderingInstanceComponent>(entity);
-  if (!IsHitTestableInstance(registry_, instance, entity)) {
+  const auto* instance = registry.try_get<RenderingInstanceComponent>(entity);
+  if (!IsHitTestableInstance(registry, instance, entity)) {
     return false;
   }
   ParseWarningSink sink = ParseWarningSink::Disabled();
-  const auto& style = StyleSystem().computeStyle(EntityHandle(registry_, entity), sink);
+  const auto& style = StyleSystem().computeStyle(EntityHandle(registry, entity), sink);
   const PointerEvents pointerEvents = mode == HitTestMode::EditorSelection
                                           ? PointerEvents::VisiblePainted
                                           : style.properties()->pointerEvents.get().value();
@@ -4020,30 +4087,37 @@ bool RenderingContext::prepareHitGeometry(Entity entity, HitGeometry& geometry, 
   if (pointerEvents == PointerEvents::None || (config.requireVisible && !instance->visible)) {
     return false;
   }
-  ConfigureHitPaint(registry_, entity, style, config, geometry);
+  ConfigureHitPaint(registry, entity, style, config, geometry);
   geometry.entityFromDocumentTransform =
-      LayoutSystem().getEntityFromWorldTransform(EntityHandle(registry_, entity)).inverse();
-  if (!CollectHitClips(registry_, entity, geometry.clips)) {
+      LayoutSystem().getEntityFromWorldTransform(EntityHandle(registry, entity)).inverse();
+  if (!CollectHitClips(registry, entity, geometry.clipChain, clipCache)) {
     return false;
   }
-  geometry.textBounds = LocalHitBounds(registry_, *instance, entity, pointerEvents, mode);
+  geometry.textBounds = LocalHitBounds(registry, *instance, entity, pointerEvents, mode);
   if (geometry.textBounds) {
     return !geometry.textBounds->isEmpty();
   }
-  const auto bounds = ShapeSystem().getShapeWorldBounds(EntityHandle(registry_, entity));
+  const auto bounds = ShapeSystem().getShapeWorldBounds(EntityHandle(registry, entity));
   if (!bounds) {
     return false;
   }
   geometry.documentBounds = bounds->inflatedBy(geometry.stroke.width);
   // A frame bound to a `foreignObject` paints the whole rectangle.
   geometry.boundsOnly = pointerEvents == PointerEvents::BoundingBox ||
-                        instance->dataHandle(registry_).all_of<RenderTargetComponent>();
-  if (const auto* computed = ShapeSystem().createComputedPathIfShape(
-          EntityHandle(registry_, entity), FontMetrics(), sink)) {
+                        instance->dataHandle(registry).all_of<RenderTargetComponent>();
+  if (const auto* computed = ShapeSystem().createComputedPathIfShape(EntityHandle(registry, entity),
+                                                                     FontMetrics(), sink)) {
     path = &computed->spline;
     geometry.pathBounds = computed->localBounds();
   }
   return true;
+}
+
+}  // namespace
+
+bool RenderingContext::prepareHitGeometry(Entity entity, HitGeometry& geometry, const Path*& path,
+                                          HitTestMode mode) {
+  return PrepareHitGeometryWithCache(registry_, entity, geometry, path, mode, nullptr);
 }
 
 bool RenderingContext::hitTestEntity(Entity entity, const Vector2d& point, HitTestMode mode,
@@ -4054,6 +4128,84 @@ bool RenderingContext::hitTestEntity(Entity entity, const Vector2d& point, HitTe
          geometry.contains(point, path, strokeTolerance, budget);
 }
 
+namespace {
+
+/// Tracks and deduplicates clip-chain nodes and path storage retained by captured snapshots.
+struct CapturedClipByteBudget {
+  std::size_t maximumPathBytes = 0;
+  std::size_t& retainedBytes;
+  std::unordered_set<const RenderingContext::HitClipNode*> seenNodes;
+  std::unordered_set<const Path*> seenPaths;
+  std::unordered_set<const ComputedClipPathsComponent::ClipPathList*> seenLists;
+
+  /// Charges \p path once against \ref maximumPathBytes.
+  bool chargePath(const Path* path) {
+    if (path == nullptr || !seenPaths.insert(path).second) {
+      return true;
+    }
+    const std::optional<std::size_t> bytes = path->retainedBytes();
+    if (!bytes || *bytes > maximumPathBytes - retainedBytes) {
+      return false;
+    }
+    retainedBytes += *bytes;
+    return true;
+  }
+
+  /// Charges a single clip entry or queues its nested list for traversal.
+  bool chargeEntry(const ComputedClipPathsComponent::ClipEntry& entry,
+                   std::vector<const ComputedClipPathsComponent::ClipPathList*>& stack) {
+    if (const auto* shape = std::get_if<ComputedClipPathsComponent::ClipPath>(&entry)) {
+      return chargePath(shape->path.get());
+    }
+    const auto* nested = std::get_if<ComputedClipPathsComponent::NestedClipPath>(&entry);
+    if (nested != nullptr && nested->list != nullptr &&
+        seenLists.insert(nested->list.get()).second) {
+      stack.push_back(nested->list.get());
+    }
+    return true;
+  }
+
+  /// Charges every unique path reachable from \p list without recursion.
+  bool chargeList(const ComputedClipPathsComponent::ClipPathList* list) {
+    if (list == nullptr || !seenLists.insert(list).second) {
+      return true;
+    }
+    std::vector<const ComputedClipPathsComponent::ClipPathList*> stack{list};
+    while (!stack.empty()) {
+      const ComputedClipPathsComponent::ClipPathList* current = stack.back();
+      stack.pop_back();
+      for (const auto& entry : current->entries) {
+        if (!chargeEntry(entry, stack)) {
+          return false;
+        }
+      }
+    }
+    return true;
+  }
+
+  /// Charges every unvisited node and unique path in \p node's ancestor clip chain.
+  bool chargeClipChain(const RenderingContext::HitClipNode* node) {
+    for (; node != nullptr; node = node->parent.get()) {
+      if (!seenNodes.insert(node).second) {
+        return true;
+      }
+      if (sizeof(RenderingContext::HitClipNode) > maximumPathBytes - retainedBytes) {
+        return false;
+      }
+      retainedBytes += sizeof(RenderingContext::HitClipNode);
+      if (node->clip.basicShape.has_value() && !chargePath(node->clip.basicShape->path.get())) {
+        return false;
+      }
+      if (!chargeList(node->clip.clipPathList.get())) {
+        return false;
+      }
+    }
+    return true;
+  }
+};
+
+}  // namespace
+
 std::optional<std::vector<RenderingContext::HitRecord>> RenderingContext::captureHitGeometry(
     std::size_t maximumRecords, std::size_t maximumPathBytes) {
   ParseWarningSink sink = ParseWarningSink::Disabled();
@@ -4062,6 +4214,8 @@ std::optional<std::vector<RenderingContext::HitRecord>> RenderingContext::captur
   maximumPathBytes = std::min<std::size_t>(maximumPathBytes, 32 * 1024 * 1024);
   std::size_t visited = 0;
   std::size_t retainedBytes = 0;
+  HitClipChainCache clipCache;
+  CapturedClipByteBudget clipBudget{maximumPathBytes, retainedBytes, {}, {}, {}};
   std::vector<HitRecord> records;
   auto view = registry_.view<RenderingInstanceComponent>();
   for (auto it = view.rbegin(); it != view.rend(); ++it) {
@@ -4070,7 +4224,8 @@ std::optional<std::vector<RenderingContext::HitRecord>> RenderingContext::captur
     }
     HitGeometry geometry;
     const Path* path = nullptr;
-    if (!prepareHitGeometry(*it, geometry, path)) {
+    if (!PrepareHitGeometryWithCache(registry_, *it, geometry, path, HitTestMode::SvgPointerEvents,
+                                     &clipCache)) {
       continue;
     }
     const auto bytes = path != nullptr ? path->retainedBytes() : std::optional<std::size_t>(0);
@@ -4078,7 +4233,10 @@ std::optional<std::vector<RenderingContext::HitRecord>> RenderingContext::captur
       return std::nullopt;
     }
     retainedBytes += *bytes;
-    records.push_back(HitRecord{*it, geometry, path != nullptr ? *path : Path()});
+    if (!clipBudget.chargeClipChain(geometry.clipChain.get())) {
+      return std::nullopt;
+    }
+    records.push_back(HitRecord{*it, std::move(geometry), path != nullptr ? *path : Path()});
   }
   return records;
 }
@@ -4089,10 +4247,13 @@ Entity RenderingContext::findIntersecting(const Vector2d& point, HitTestMode mod
   instantiateRenderTree(false, disabledSink);
 
   StrokeHitBudget budget;
-  // Brute-force reverse scan.
+  HitClipChainCache clipCache;
   auto view = registry_.view<RenderingInstanceComponent>();
   for (auto it = view.rbegin(); it != view.rend(); ++it) {
-    if (hitTestEntity(*it, point, mode, strokeTolerance, budget)) {
+    HitGeometry geometry;
+    const Path* path = nullptr;
+    if (PrepareHitGeometryWithCache(registry_, *it, geometry, path, mode, &clipCache) &&
+        geometry.contains(point, path, strokeTolerance, budget)) {
       return *it;
     }
   }
@@ -4106,11 +4267,15 @@ std::vector<Entity> RenderingContext::findAllIntersecting(const Vector2d& point,
   instantiateRenderTree(false, disabledSink);
 
   StrokeHitBudget budget;
+  HitClipChainCache clipCache;
   std::vector<Entity> results;
 
   auto view = registry_.view<RenderingInstanceComponent>();
   for (auto it = view.rbegin(); it != view.rend(); ++it) {
-    if (hitTestEntity(*it, point, mode, strokeTolerance, budget)) {
+    HitGeometry geometry;
+    const Path* path = nullptr;
+    if (PrepareHitGeometryWithCache(registry_, *it, geometry, path, mode, &clipCache) &&
+        geometry.contains(point, path, strokeTolerance, budget)) {
       results.push_back(*it);
     }
   }
