@@ -48,7 +48,10 @@ using testing::SizeIs;
 namespace donner::svg {
 namespace {
 
-enum class DocumentKind { Parsed, Built };
+enum class DocumentKind {
+  Parsed,  ///< Has an open source view.
+  Built,   ///< Was made without source.
+};
 
 std::ostream& operator<<(std::ostream& os, DocumentKind kind) {
   return os << (kind == DocumentKind::Parsed ? "Parsed" : "Built");
@@ -405,7 +408,8 @@ TEST(DomErrors, EveryMethodThatReturnsADomErrorIsInTheTable) {
   const std::regex declaration(R"(DomError\s*>\s+(\w+)\s*\()");
   for (const auto& entry : std::filesystem::directory_iterator(directory)) {
     const std::string name = entry.path().filename().string();
-    const bool internal = name == "SVGQuerySelector.h" || name == "FilterAttributes.h";
+    const bool internal = name == "SVGQuerySelector.h" || name == "FilterAttributes.h" ||
+                          name == "InsertedSvgNames.h";
     if (entry.path().extension() != ".h" || internal) {
       continue;
     }
