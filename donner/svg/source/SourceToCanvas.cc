@@ -3388,8 +3388,7 @@ void StoreWholeText(SourceViewImpl& impl, xml::XMLDocument& parsed, const xml::X
   (void)SyncParsedPrologNodes(impl, parsed);
   (void)SyncParsedEpilogNodes(impl, parsedRoot);
   impl.sourceText = std::move(text);
-  impl.doctypeDeclaration = ExtractParsedDoctypeDeclarations(reg, impl.sourceText);
-  impl.hasDoctypeOrEntities = !impl.doctypeDeclaration.empty();
+  impl.updateDoctypeDeclaration();
   impl.drafts.clear();
   impl.hasDeferredDraftRetry = false;
   impl.lastAcceptedRetryScope = std::nullopt;

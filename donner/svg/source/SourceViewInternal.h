@@ -187,6 +187,8 @@ struct SourceViewImpl : std::enable_shared_from_this<SourceViewImpl> {
   /// already runs on another thread keeps the object alive.
   void attachObserver();
   bool initializeLengthsFromSource();
+  /// Read \ref doctypeDeclaration from \ref sourceText again.
+  void updateDoctypeDeclaration();
   /// Whether there are lengths, and the root element, the text in front of it and the text behind
   /// it fit into \ref sourceText. Then the range of every node is inside of the text.
   [[nodiscard]] bool hasLengthsInsideSource() const;

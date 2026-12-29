@@ -836,6 +836,18 @@ void SourceViewImpl::attachObserver() {
       std::shared_ptr<donner::components::TreeObserver>(shared_from_this(), &observer);
 }
 
+void SourceViewImpl::updateDoctypeDeclaration() {
+  std::string declaration = ExtractParsedDoctypeDeclarations(registry(), sourceText);
+  if (declaration == doctypeDeclaration) {
+    return;
+  }
+  doctypeDeclaration = std::move(declaration);
+  hasDoctypeOrEntities = !doctypeDeclaration.empty();
+  // INVARIANT: The text of a removed node can have references. With other declarations they stand
+  // for other values than those of the node, so the node has to be written from its values.
+  registry().clear<RemovedNodeSourceCache>();
+}
+
 bool SourceViewImpl::initializeLengthsFromSource() {
   ClearAllChildByteBlocks(registry());
   lengthsValid = false;
@@ -846,8 +858,7 @@ bool SourceViewImpl::initializeLengthsFromSource() {
                               ParsedDoctypeRange(registry(), sourceText.size()));
   lengthsValid = ok && VerifyNodeLengthSums(registry(), rootEntity());
   if (ok) {
-    doctypeDeclaration = ExtractParsedDoctypeDeclarations(registry(), sourceText);
-    hasDoctypeOrEntities = !doctypeDeclaration.empty();
+    updateDoctypeDeclaration();
   }
   return lengthsValid;
 }

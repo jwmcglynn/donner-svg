@@ -1908,8 +1908,7 @@ void SourceViewImpl::commitChanges() {
   epilogBytes =
       static_cast<std::size_t>(static_cast<std::ptrdiff_t>(epilogBytes) + pending.epilogBytesDelta);
   if (pending.removedDoctype) {
-    doctypeDeclaration = ExtractParsedDoctypeDeclarations(reg, sourceText);
-    hasDoctypeOrEntities = !doctypeDeclaration.empty();
+    updateDoctypeDeclaration();
   }
   internal::UpdateStylesheetPositions(reg);
   ++sourceVersion;
