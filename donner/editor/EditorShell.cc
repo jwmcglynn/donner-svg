@@ -1184,7 +1184,7 @@ std::optional<float> EditorShell::nextIdleWakeSeconds() {
   }
   includeWake(nextSessionRecordingWake());
   includeWake(nextPasteErrorWake());
-  includeWake(nextSaveWarningWake());
+  includeWake(nextFileWarningWake());
   includeWake(nextDiscardChangesPromptWake());
   includeWake(nextSessionCountdownWake());
   includeWake(selectionFlyoutWakeSeconds_);
@@ -3832,7 +3832,7 @@ void EditorShell::renderMenuBarAndDialogs(bool compactUi) {
     renderSessionRecordingNotice();
   }
   renderPasteError();
-  renderSaveWarning();
+  renderFileWarning();
 }
 
 bool EditorShell::hasPendingMutationIdleWake() {

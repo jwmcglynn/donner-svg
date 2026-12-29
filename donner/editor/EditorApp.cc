@@ -2016,7 +2016,11 @@ bool EditorApp::loadFromString(std::string_view svgBytes) {
   if (!document_.loadFromString(svgBytes)) {
     return false;
   }
+  resetForLoadedDocument();
+  return true;
+}
 
+void EditorApp::resetForLoadedDocument() {
   selection_.clear();
   editingScope_.reset();
   focusedUse_.reset();
@@ -2033,25 +2037,24 @@ bool EditorApp::loadFromString(std::string_view svgBytes) {
   hiddenElementDisplayPrunedVersion_ = document_.currentFrameVersion();
   isDirty_ = false;
   clearPasteError();
-  return true;
 }
 
 void EditorApp::restoreSelectionAfterNextDocumentReplace(std::vector<std::size_t> openingOffsets) {
   pendingSelectionRestoreOffsets_ = std::move(openingOffsets);
 }
 
-bool EditorApp::revertToCleanSource() {
-  const std::string source(cleanSourceText_);
-  if (source.empty()) {
+bool EditorApp::revertToCleanSource(std::string* error) {
+  if (cleanSourceText_.empty()) {
     return false;
   }
-
-  const ParseResult<std::string> bytes = document_.encodeSource(source);
-  if (bytes.hasError() || !loadFromString(bytes.result())) {
+  if (const std::optional<ParseDiagnostic> failure =
+          document_.loadPaneText(cleanSourceText_, cleanEditsToSourceText_)) {
+    if (error != nullptr) {
+      *error = failure->reason.str();
+    }
     return false;
   }
-
-  setCleanSourceText(source);
+  resetForLoadedDocument();
   return true;
 }
 

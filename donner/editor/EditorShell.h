@@ -570,6 +570,8 @@ private:
   void consumeBrowserFileResult(BrowserFileDialog::Result result);
   void finishBrowserSave(const BrowserFileDialog::Result& result);
   void servicePendingBrowserSave();
+  /// Keep the text that the browser writes now, for \ref finishBrowserSave.
+  void rememberBrowserSavedText();
   std::optional<std::string> prepareBrowserSaveSource(std::string* error, bool* retry);
   void requestBrowserSave(bool saveAs);
   std::optional<std::string> prepareViewportExportSource(std::string* error, bool* retryWhenReady);
@@ -614,10 +616,10 @@ private:
   void renderPasteError();
   /// Asks for a frame at once when the message for a refused paste can be shown but is not yet.
   [[nodiscard]] std::optional<float> nextPasteErrorWake() const;
-  /// Shows a non-fatal warning after saving malformed SVG drafts verbatim.
-  void renderSaveWarning();
-  /// Asks for a frame at once when a save warning can be shown but is not yet.
-  [[nodiscard]] std::optional<float> nextSaveWarningWake() const;
+  /// Shows \ref EditorApp::fileWarning until the user confirms it.
+  void renderFileWarning();
+  /// Asks for a frame at once when that message can be shown but is not yet.
+  [[nodiscard]] std::optional<float> nextFileWarningWake() const;
   void renderSessionRecordingToolbar(float menuBottom);
   void renderSessionRecordingControls();
   void advanceSessionCountdown();
@@ -1702,7 +1704,7 @@ private:
   /// True in the first frame of the paste message, which ImGui uses only to measure it.
   bool pasteErrorAppearing_ = false;
   /// True in the first frame of the save warning message, which ImGui uses only to measure it.
-  bool saveWarningAppearing_ = false;
+  bool fileWarningAppearing_ = false;
   /// Chosen native save path awaiting a render/font readiness retry.
   std::optional<std::string> pendingNativeSavePath_;
   /// The document selected in the native panel; a later document must not inherit its path.
@@ -1834,7 +1836,8 @@ private:
   std::uint64_t browserSavedFrameVersion_ = 0;
   std::chrono::steady_clock::time_point browserSaveDeadline_;
   std::optional<std::string> browserSavedSource_;
-  bool browserSaveHadDrafts_ = false;
+  /// Edits that remove the drafts from \ref browserSavedSource_.
+  std::vector<svg::source::SourceEdit> browserSavedEditsToSourceText_;
   /// Owns where this frame's document pixels land. Constructed once for the
   /// session's presentation target, so the per-frame path carries no platform
   /// fork. Never null after construction.

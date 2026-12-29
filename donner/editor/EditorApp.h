@@ -153,8 +153,14 @@ public:
   /// Record the current source text as the "clean" baseline. Used after
   /// loading or saving a document so later source edits can determine
   /// whether the in-memory text has diverged from the last persisted bytes.
-  void setCleanSourceText(std::string_view sourceText) {
+  ///
+  /// @param sourceText Text of the source pane.
+  /// @param editsToSourceText If \p sourceText has drafts, what
+  ///   \ref AsyncSVGDocument::editsToSourceText returns for it, so that a revert restores them.
+  void setCleanSourceText(std::string_view sourceText,
+                          std::vector<svg::source::SourceEdit> editsToSourceText = {}) {
     cleanSourceText_.assign(sourceText);
+    cleanEditsToSourceText_ = std::move(editsToSourceText);
     isDirty_ = false;
   }
 
@@ -163,8 +169,10 @@ public:
     return cleanSourceText_;
   }
 
-  /// Reload the last clean source baseline and clear transient document state.
-  [[nodiscard]] bool revertToCleanSource();
+  /// Reload the last clean source baseline, with its drafts, and clear transient document state.
+  ///
+  /// @param error If not null, set to the reason of a failure. Then nothing changes.
+  [[nodiscard]] bool revertToCleanSource(std::string* error = nullptr);
 
   /// Recompute the dirty flag from the current source text. This allows the
   /// editor to clear the dirty indicator when the user undoes or edits back
@@ -250,15 +258,15 @@ public:
   /// Forget the refused paste once the user has seen its reason.
   void clearPasteError() { pasteError_.clear(); }
 
-  /// Non-fatal warning message produced by the last successful save (for example, saving
-  /// malformed SVG drafts verbatim). Empty when there is none.
-  [[nodiscard]] const std::string& saveWarning() const { return saveWarning_; }
+  /// Message about the last save or revert, for example that malformed SVG drafts were saved as
+  /// they are, or why a revert was not possible. Empty when there is none.
+  [[nodiscard]] const std::string& fileWarning() const { return fileWarning_; }
 
-  /// Record a non-fatal warning from a completed save.
-  void setSaveWarning(std::string warning) { saveWarning_ = std::move(warning); }
+  /// Show a message about a save or a revert.
+  void setFileWarning(std::string warning) { fileWarning_ = std::move(warning); }
 
-  /// Clear the save warning once the user has dismissed it.
-  void clearSaveWarning() { saveWarning_.clear(); }
+  /// Clear the message once the user has dismissed it.
+  void clearFileWarning() { fileWarning_.clear(); }
 
   /**
    * Delete the current selection and record one source-level undo entry. Undo restores the
@@ -836,6 +844,9 @@ public:
   [[nodiscard]] bool structuredEditingEnabled() const { return structuredEditingEnabled_; }
 
 private:
+  /// Clear the state that belongs to the document before a load.
+  void resetForLoadedDocument();
+
   /// Remap selection and undo state when a flush replaces the document.
   bool reconcileDocumentReplacement(
       const std::optional<svg::SVGDocument>& documentBeforeFlush,
@@ -926,9 +937,11 @@ private:
 
   std::optional<std::string> currentFilePath_;
   std::string cleanSourceText_;
+  /// Edits that remove the drafts from \ref cleanSourceText_.
+  std::vector<svg::source::SourceEdit> cleanEditsToSourceText_;
   bool isDirty_ = false;
   std::string pasteError_;
-  std::string saveWarning_;
+  std::string fileWarning_;
   ActivePaintStyle activePaintStyle_;
 };
 

@@ -738,6 +738,66 @@ bool AsyncSVGDocument::loadFromString(std::string_view svgBytes) {
   return true;
 }
 
+std::vector<svg::source::SourceEdit> AsyncSVGDocument::editsToSourceText() const {
+  std::vector<svg::source::SourceEdit> edits;
+  if (!sourceView_.has_value()) {
+    return edits;
+  }
+  const std::string_view source = sourceView_->sourceText();
+  std::size_t sourceEnd = 0;
+  std::size_t paneEnd = 0;
+  for (const svg::source::SourceDraft& draft : sourceView_->drafts().entries()) {
+    const std::size_t paneStart = paneEnd + (draft.start - sourceEnd);
+    sourceEnd = draft.end;
+    paneEnd = paneStart + draft.text.size();
+    edits.push_back(svg::source::SourceEdit{
+        .start = paneStart,
+        .end = paneEnd,
+        .replacement = std::string(source.substr(draft.start, draft.end - draft.start)),
+    });
+  }
+  return edits;
+}
+
+std::optional<ParseDiagnostic> AsyncSVGDocument::loadPaneText(
+    std::string_view paneText, std::span<const svg::source::SourceEdit> editsToSourceText) {
+  // INVARIANT: Go from the end to the start, because the offsets are in the pane text.
+  std::string source(paneText);
+  for (auto edit = editsToSourceText.rbegin(); edit != editsToSourceText.rend(); ++edit) {
+    source.replace(edit->start, edit->end - edit->start, edit->replacement);
+  }
+  ParseWarningSink sink;
+  ParseResult<svg::source::SourceView> opened = openSourceText(source, sink);
+  if (opened.hasError()) {
+    return std::move(opened.error());
+  }
+  svg::source::SourceView view = std::move(opened).result();
+
+  // INVARIANT: Go from the start to the end. Then the text in front of an edit is the pane text
+  // already, so the offsets fit again.
+  for (const svg::source::SourceEdit& edit : editsToSourceText) {
+    (void)view.applyEdit(svg::source::SourceEdit{
+        .start = edit.start,
+        .end = edit.start + edit.replacement.size(),
+        .replacement = std::string(paneText.substr(edit.start, edit.end - edit.start)),
+        .deferDraftRetry = true,
+    });
+  }
+  (void)view.retryDrafts();
+  if (view.paneText() != paneText) {
+    return ParseDiagnostic::Error("The text that is not valid cannot be restored",
+                                  FileOffset::Offset(0));
+  }
+  // INVARIANT: Drop these deltas. The source pane gets the whole text.
+  (void)view.takePendingByteDeltas();
+
+  setDocument(std::move(view));
+  lastSourceEditKeptAsDraft_ = sourceView_->hasDrafts();
+  publishParseDiagnostics(hasDrafts() ? std::vector<ParseDiagnostic>() : CopyWarnings(sink),
+                          sourceView_->latestDiagnostic());
+  return std::nullopt;
+}
+
 /// The smallest edit that changes \p currentPane to \p targetPane, byte for byte.
 svg::source::SourceEdit ComputeMinimalPaneFallbackEdit(std::string_view currentPane,
                                                        std::string_view targetPane, bool* isNoOp) {

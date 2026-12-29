@@ -828,7 +828,7 @@ TEST(EditorShellTest, SaveWithMalformedDraftWritesVerbatimWithWarning) {
   std::string error;
   ASSERT_TRUE(EditorShellTestAccess::TrySavePath(shell, savePath.string(), &error));
   EXPECT_EQ(error, "Saved file with malformed SVG drafts as shown.");
-  EXPECT_EQ(app.saveWarning(), "Saved file with malformed SVG drafts as shown.");
+  EXPECT_EQ(app.fileWarning(), "Saved file with malformed SVG drafts as shown.");
   EXPECT_FALSE(app.isDirty());
   EXPECT_TRUE(app.document().hasDrafts());
   EXPECT_EQ(ReadTextFile(savePath), broken);
@@ -1396,7 +1396,7 @@ TEST(EditorShellTest, RevertThatFailsSaysSoAndChangesNothing) {
   const std::uint64_t diagnostics = app.document().parseDiagnosticsRevision();
 
   EditorShellTestAccess::RequestRevert(shell);
-  EXPECT_THAT(app.saveWarning(), testing::HasSubstr("Cannot revert"));
+  EXPECT_THAT(app.fileWarning(), testing::HasSubstr("Cannot revert"));
   EXPECT_THAT(app.document().parseDiagnosticsRevision(), testing::Eq(diagnostics))
       << "the error has positions of a text that is not in the pane";
   EXPECT_THAT(app.document().lastParseError(), testing::Eq(std::nullopt));

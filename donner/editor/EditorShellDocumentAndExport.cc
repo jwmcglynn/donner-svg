@@ -496,7 +496,7 @@ void EditorShell::resetPresentationForLoadedDocument(std::string_view canonicalS
   foregroundPresentationObligation_.reset();
   window_.clearLastFullyPresentedDocumentFrame();
   documentSyncController_.resetForLoadedDocument(std::string(canonicalSource));
-  app_.setCleanSourceText(canonicalSource);
+  app_.setCleanSourceText(canonicalSource, app_.document().editsToSourceText());
   lastHighlightedSelection_.clear();
   lastTreeSelection_.reset();
   textEditor_.clearFocusPartition();
@@ -649,15 +649,15 @@ bool EditorShell::trySavePath(std::string_view path, std::string* error, bool* r
   // INVARIANT: Clear sample identity when the file obtains a backing path so the picker and
   // published active sample cannot display its old catalog identity.
   activeSampleId_.clear();
-  app_.setCleanSourceText(textEditor_.getText());
+  app_.setCleanSourceText(textEditor_.getText(), app_.document().editsToSourceText());
   if (savingDrafts) {
     constexpr std::string_view kWarning = "Saved file with malformed SVG drafts as shown.";
     if (error != nullptr) {
       *error = std::string(kWarning);
     }
-    app_.setSaveWarning(std::string(kWarning));
+    app_.setFileWarning(std::string(kWarning));
   } else {
-    app_.clearSaveWarning();
+    app_.clearFileWarning();
     dialogPresenter_.clearSaveFileError();
     documentSyncController_.resetForLoadedDocument(textEditor_.getText());
   }
@@ -1301,31 +1301,31 @@ void EditorShell::renderPasteError() {
   ImGui::EndPopup();
 }
 
-std::optional<float> EditorShell::nextSaveWarningWake() const {
+std::optional<float> EditorShell::nextFileWarningWake() const {
   const bool canOpen =
-      !app_.saveWarning().empty() && !ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopup);
-  return canOpen || saveWarningAppearing_ ? std::optional(0.0f) : std::nullopt;
+      !app_.fileWarning().empty() && !ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopup);
+  return canOpen || fileWarningAppearing_ ? std::optional(0.0f) : std::nullopt;
 }
 
-void EditorShell::renderSaveWarning() {
-  constexpr const char* kSaveWarningPopup = "Saved With Warnings";
-  constexpr float kSaveWarningTextWidth = 360.0f;
-  if (!app_.saveWarning().empty() && !ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopup)) {
-    ImGui::OpenPopup(kSaveWarningPopup);
+void EditorShell::renderFileWarning() {
+  constexpr const char* kFileWarningPopup = "File Warning";
+  constexpr float kFileWarningTextWidth = 360.0f;
+  if (!app_.fileWarning().empty() && !ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopup)) {
+    ImGui::OpenPopup(kFileWarningPopup);
   }
   ImGui::SetNextWindowSizeConstraints(ImVec2(0.0f, 0.0f), ImGui::GetMainViewport()->WorkSize);
-  saveWarningAppearing_ = false;
-  if (!ImGui::BeginPopupModal(kSaveWarningPopup, nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
+  fileWarningAppearing_ = false;
+  if (!ImGui::BeginPopupModal(kFileWarningPopup, nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
     return;
   }
-  saveWarningAppearing_ = ImGui::IsWindowAppearing();
-  ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + kSaveWarningTextWidth);
-  ImGui::TextUnformatted(app_.saveWarning().c_str());
+  fileWarningAppearing_ = ImGui::IsWindowAppearing();
+  ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + kFileWarningTextWidth);
+  ImGui::TextUnformatted(app_.fileWarning().c_str());
   ImGui::PopTextWrapPos();
   const bool confirmed = ImGui::Button("OK");
   ImGui::SetItemDefaultFocus();
-  if (confirmed || app_.saveWarning().empty()) {
-    app_.clearSaveWarning();
+  if (confirmed || app_.fileWarning().empty()) {
+    app_.clearFileWarning();
     ImGui::CloseCurrentPopup();
   }
   ImGui::EndPopup();
@@ -1419,7 +1419,10 @@ void EditorShell::requestRevert() {
   cancelPendingSampleLoad();
 
   const std::string source(app_.cleanSourceText());
-  if (!app_.revertToCleanSource()) {
+  std::string error;
+  if (!app_.revertToCleanSource(&error)) {
+    app_.setFileWarning("Cannot revert to the last saved text: " + error + ".");
+    window_.wakeEventLoop();
     return;
   }
 
@@ -1453,7 +1456,7 @@ void EditorShell::consumeBrowserFileResult(BrowserFileDialog::Result result) {
       result.status != BrowserFileDialog::Status::Downloaded) {
     browserSavePending_ = false;
     browserSavedSource_.reset();
-    browserSaveHadDrafts_ = false;
+    browserSavedEditsToSourceText_.clear();
     saveTarget_ = SaveTarget::Document;
     if (result.status == BrowserFileDialog::Status::Failed) {
       BrowserFileDialog::reportError(result.error.empty() ? "The file operation failed."
@@ -1483,18 +1486,19 @@ void EditorShell::finishBrowserSave(const BrowserFileDialog::Result& result) {
     const bool changesAfterSave = DocumentHasChangesAfterSave(
         app_.document(), documentSyncController_, browserSavedFrameVersion_);
     setSavedFilePath(result.name);
-    app_.setCleanSourceText(*browserSavedSource_);
+    const bool savedDrafts = !browserSavedEditsToSourceText_.empty();
+    app_.setCleanSourceText(*browserSavedSource_, std::move(browserSavedEditsToSourceText_));
     app_.syncDirtyFromSource(currentSource);
     if (changesAfterSave) {
       app_.markDirty();
     }
     activeSampleId_.clear();
-    if (browserSaveHadDrafts_) {
+    if (savedDrafts) {
       constexpr std::string_view kWarning = "Saved file with malformed SVG drafts as shown.";
-      app_.setSaveWarning(std::string(kWarning));
+      app_.setFileWarning(std::string(kWarning));
       BrowserFileDialog::reportError(std::string(kWarning));
     } else {
-      app_.clearSaveWarning();
+      app_.clearFileWarning();
     }
     updateWindowTitle();
   }
@@ -1502,7 +1506,7 @@ void EditorShell::finishBrowserSave(const BrowserFileDialog::Result& result) {
     sessionRecording_ = {};
   }
   browserSavedSource_.reset();
-  browserSaveHadDrafts_ = false;
+  browserSavedEditsToSourceText_.clear();
   saveTarget_ = SaveTarget::Document;
 }
 
@@ -1525,6 +1529,12 @@ std::optional<std::string> EditorShell::prepareBrowserSaveSource(std::string* er
   return prepareDocumentSaveBytes(error, retry);
 }
 
+void EditorShell::rememberBrowserSavedText() {
+  browserSavedSource_ = textEditor_.getText();
+  browserSavedEditsToSourceText_ = app_.document().editsToSourceText();
+  browserSavedFrameVersion_ = app_.document().currentFrameVersion();
+}
+
 void EditorShell::servicePendingBrowserSave() {
   if (!browserSavePending_) {
     return;
@@ -1541,9 +1551,7 @@ void EditorShell::servicePendingBrowserSave() {
   browserSavePending_ = false;
   if (source) {
     if (saveTarget_ == SaveTarget::Document) {
-      browserSavedSource_ = textEditor_.getText();
-      browserSaveHadDrafts_ = app_.document().hasDrafts();
-      browserSavedFrameVersion_ = app_.document().currentFrameVersion();
+      rememberBrowserSavedText();
     }
     if (browserDialogs_.write(*source)) {
       browserWriteUnfinished_ = true;
@@ -1553,7 +1561,7 @@ void EditorShell::servicePendingBrowserSave() {
     BrowserFileDialog::reportError(error);
   }
   browserSavedSource_.reset();
-  browserSaveHadDrafts_ = false;
+  browserSavedEditsToSourceText_.clear();
   saveTarget_ = SaveTarget::Document;
 }
 

@@ -137,6 +137,10 @@ public:
     return sourceView_.has_value() && sourceView_->hasDrafts();
   }
 
+  /// The edits that replace each draft in \ref paneText with the text that the document has there.
+  /// They are in the order of the text, and all offsets are in \ref paneText.
+  [[nodiscard]] std::vector<svg::source::SourceEdit> editsToSourceText() const;
+
   /// True when any pending source draft exceeded a resource limit (blocks saving).
   [[nodiscard]] bool hasLimitError() const {
     return lastEditExceededLimit_ || (sourceView_.has_value() && sourceView_->hasLimitError());
@@ -327,6 +331,16 @@ public:
   /// @param svgBytes SVG source bytes to parse.
   /// @return True when the source parsed and replaced the document.
   [[nodiscard]] bool loadFromString(std::string_view svgBytes);
+
+  /// Load a document from the text of a source pane that can have drafts, and keep the drafts as
+  /// drafts. The file keeps the encoding of the current document.
+  ///
+  /// @param paneText Text of the source pane.
+  /// @param editsToSourceText What \ref editsToSourceText returned for \p paneText.
+  /// @return Why the text cannot be loaded, or `std::nullopt`. After an error nothing has changed,
+  ///   and \ref parseDiagnostics does not have the error.
+  [[nodiscard]] std::optional<ParseDiagnostic> loadPaneText(
+      std::string_view paneText, std::span<const svg::source::SourceEdit> editsToSourceText);
 
   /// Encode source text of this document as the bytes of a file, in the encoding of the file that
   /// the document was loaded from. Does not wait for access to the document.
