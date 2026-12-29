@@ -482,6 +482,9 @@ std::optional<std::vector<svg::source::SourceByteDelta>> CommitStructuredSourceE
       }
       if (!reverts.empty()) {
         app.document().discardRefusedEditDiagnostic();
+        // INVARIANT: Look for the selected elements again. Taking an edit back can let the document
+        // accept other drafts, which can replace them.
+        RemapSelectionAfterStructuredSourceEdit(app, selection);
       }
       return std::nullopt;
     }
