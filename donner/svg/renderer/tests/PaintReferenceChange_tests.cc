@@ -2,7 +2,6 @@
 /// Changing which marker, pattern or mask an element references, or dropping the reference, after
 /// the document has rendered renders like a fresh parse of the edited markup.
 #include <gmock/gmock.h>
-#include <gtest/gtest-spi.h>
 #include <gtest/gtest.h>
 
 #include <memory>
@@ -59,21 +58,6 @@ void PrintTo(const EditCase& value, std::ostream* os) {
   *os << value.name;
 }
 
-/// Counts the pixels where \p actual differs from \p expected under the canonical identity
-/// comparison, without reporting the difference as a failure.
-int IdentityMismatchCount(const RendererBitmap& actual, const RendererBitmap& expected,
-                          std::string_view label) {
-  int mismatchedPixels = -1;
-  testing::TestPartResultArray differences;
-  {
-    testing::ScopedFakeTestPartResultReporter capture(
-        testing::ScopedFakeTestPartResultReporter::INTERCEPT_ONLY_CURRENT_THREAD, &differences);
-    editor::tests::CompareBitmapToBitmap(
-        actual, expected, label, editor::tests::PixelmatchIdentityParams(), &mismatchedPixels);
-  }
-  return mismatchedPixels;
-}
-
 void ApplyEdit(SVGDocument& document, const EditCase& item) {
   std::optional<SVGElement> target = document.querySelector("#p");
   ASSERT_THAT(target, Optional(testing::_)) << item.name;
@@ -92,8 +76,8 @@ TEST_P(PaintReferenceChangeTest, EditMatchesAFreshParse) {
   const RendererBitmap expected = RenderDocumentWithActiveBackend(fresh);
   {
     SVGDocument unedited = instantiateSubtree(item.body);
-    ASSERT_THAT(IdentityMismatchCount(RenderDocumentWithActiveBackend(unedited), expected,
-                                      item.name + "-premise"),
+    ASSERT_THAT(editor::tests::IdentityMismatchCount(RenderDocumentWithActiveBackend(unedited),
+                                                     expected, item.name + "-premise"),
                 Gt(0))
         << "the edit must change the rendering for this case to detect a stale reference";
   }

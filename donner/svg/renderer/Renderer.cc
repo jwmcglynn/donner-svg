@@ -89,12 +89,19 @@ private:
   RendererInterface& renderer_;
 };
 
-void CollectSubtreeEntities(const SVGElement& element, std::vector<Entity>& out) {
-  out.push_back(element.unsafeEntityHandle().entity());
-  for (std::optional<SVGElement> child = element.firstChild(); child.has_value();
-       child = child->nextSibling()) {
-    CollectSubtreeEntities(*child, out);
+std::vector<Entity> CollectSubtreeEntities(const SVGElement& root) {
+  std::vector<Entity> entities;
+  std::vector<SVGElement> pending{root};
+  while (!pending.empty()) {
+    const SVGElement element = std::move(pending.back());
+    pending.pop_back();
+    entities.push_back(element.unsafeEntityHandle().entity());
+    for (std::optional<SVGElement> child = element.firstChild(); child.has_value();
+         child = child->nextSibling()) {
+      pending.push_back(*child);
+    }
   }
+  return entities;
 }
 
 struct SubtreeRenderSpan {
@@ -1033,8 +1040,7 @@ RendererImage RenderElementSubtreeToImage(RendererInterface& offscreenRenderer, 
                                              offscreenRenderer.preparationScheduler());
   const components::StyleResourceBudget::ScopedOccurrenceWork queryStyleWork(registry);
 
-  std::vector<Entity> subtreeEntities;
-  CollectSubtreeEntities(element, subtreeEntities);
+  std::vector<Entity> subtreeEntities = CollectSubtreeEntities(element);
   std::sort(subtreeEntities.begin(), subtreeEntities.end());
   subtreeEntities.erase(std::unique(subtreeEntities.begin(), subtreeEntities.end()),
                         subtreeEntities.end());

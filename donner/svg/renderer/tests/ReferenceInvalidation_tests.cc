@@ -5,7 +5,6 @@
 #include "donner/svg/components/ReferenceInvalidation.h"
 
 #include <gmock/gmock.h>
-#include <gtest/gtest-spi.h>
 #include <gtest/gtest.h>
 
 #include <cstdint>
@@ -790,14 +789,8 @@ TEST_P(TextPathTargetChangeTest, NextFrameMatchesAFreshRender) {
 
   SVGDocument fresh = instantiateSubtree(item.expected, {}, kCanvasSize);
   const RendererBitmap expected = RenderDocumentWithActiveBackend(fresh);
-  int premise = -1;
-  {
-    testing::TestPartResultArray ignored;
-    testing::ScopedFakeTestPartResultReporter capture(
-        testing::ScopedFakeTestPartResultReporter::INTERCEPT_ONLY_CURRENT_THREAD, &ignored);
-    editor::tests::CompareBitmapToBitmap(before, expected, std::string(item.name) + "-premise",
-                                         editor::tests::PixelmatchIdentityParams(), &premise);
-  }
+  const int premise =
+      editor::tests::IdentityMismatchCount(before, expected, std::string(item.name) + "-premise");
   ASSERT_THAT(premise, testing::Gt(0)) << "the edit must change the text layout";
   editor::tests::CompareBitmapToBitmap(retained, expected, item.name,
                                        editor::tests::PixelmatchIdentityParams());

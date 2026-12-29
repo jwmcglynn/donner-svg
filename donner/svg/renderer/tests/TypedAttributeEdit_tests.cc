@@ -3,7 +3,6 @@
 /// marker's `refX` or a polyline's `points`, renders like a fresh parse of the edited markup, for
 /// every element family, with and without a source store, before the first frame and after one.
 #include <gmock/gmock.h>
-#include <gtest/gtest-spi.h>
 #include <gtest/gtest.h>
 
 #include <algorithm>
@@ -176,21 +175,6 @@ void ApplyEdit(SVGDocument& document, const EditCase& item) {
   }
 }
 
-/// Counts the pixels where \p actual differs from \p expected under the canonical identity
-/// comparison, without reporting the difference as a failure.
-int IdentityMismatchCount(const RendererBitmap& actual, const RendererBitmap& expected,
-                          std::string_view label) {
-  int mismatchedPixels = -1;
-  testing::TestPartResultArray differences;
-  {
-    testing::ScopedFakeTestPartResultReporter capture(
-        testing::ScopedFakeTestPartResultReporter::INTERCEPT_ONLY_CURRENT_THREAD, &differences);
-    editor::tests::CompareBitmapToBitmap(
-        actual, expected, label, editor::tests::PixelmatchIdentityParams(), &mismatchedPixels);
-  }
-  return mismatchedPixels;
-}
-
 class TypedAttributeEditTest : public testing::TestWithParam<std::tuple<EditCase, Source>> {};
 
 // Each edit is checked at every timing against one fresh parse of the edited markup.
@@ -206,8 +190,8 @@ TEST_P(TypedAttributeEditTest, EditMatchesAFreshParse) {
   {
     std::optional<SVGDocument> unedited = Parse(item.body, source);
     ASSERT_THAT(unedited, Optional(testing::_));
-    ASSERT_THAT(IdentityMismatchCount(RenderDocumentWithActiveBackend(*unedited), expected,
-                                      std::string(item.name) + "-premise"),
+    ASSERT_THAT(editor::tests::IdentityMismatchCount(RenderDocumentWithActiveBackend(*unedited),
+                                                     expected, std::string(item.name) + "-premise"),
                 Gt(0))
         << "the edit must change the rendering for this case to detect a stale attribute";
   }
@@ -940,7 +924,8 @@ TEST_P(TypedAttributeEditScopeTest, TextPathTypedSettersRenderLikeAFreshParse) {
     std::unique_ptr<RendererInterface> renderer = CreateActiveRendererInstance();
     renderer->draw(*document);
     const std::string label = "text-path-typed-" + std::string(attribute, 4);
-    ASSERT_THAT(IdentityMismatchCount(SnapshotActiveFrame(*renderer), expected, label + "-premise"),
+    ASSERT_THAT(editor::tests::IdentityMismatchCount(SnapshotActiveFrame(*renderer), expected,
+                                                     label + "-premise"),
                 Gt(0));
 
     SVGTextPathElement textPath = document->querySelector("#p")->cast<SVGTextPathElement>();

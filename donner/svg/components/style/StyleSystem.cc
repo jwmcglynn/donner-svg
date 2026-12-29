@@ -6222,19 +6222,6 @@ bool IsHiddenSpanForFirstLetter(Registry& registry, Entity current,
   return IsHiddenTextPathForFirstLetter(registry, current, usablePathCache);
 }
 
-Entity NextChildSplittingText(Registry& registry, Entity node, bool fromParent) {
-  const auto* tree = registry.try_get<donner::components::TreeComponent>(node);
-  Entity cur = tree ? (fromParent ? tree->firstChild() : tree->nextSibling()) : entt::null;
-  while (cur != entt::null) {
-    if (SplitsDirectText(EntityHandle(registry, cur))) {
-      return cur;
-    }
-    const auto* curTree = registry.try_get<donner::components::TreeComponent>(cur);
-    cur = curTree ? curTree->nextSibling() : entt::null;
-  }
-  return entt::null;
-}
-
 enum class FirstLetterVisitResult {
   Skip,
   FoundHere,

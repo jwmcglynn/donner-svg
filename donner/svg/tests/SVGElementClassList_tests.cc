@@ -8,6 +8,7 @@
 
 #include "donner/base/DomError.h"
 #include "donner/base/ParseWarningSink.h"
+#include "donner/base/ThreadingConfig.h"
 #include "donner/base/tests/BaseTestUtils.h"
 #include "donner/base/tests/DomErrorTestUtils.h"
 #include "donner/base/tests/ParseResultTestUtils.h"
@@ -162,6 +163,9 @@ TEST_F(SVGElementClassListTests, ParsedDocumentUpdatesSelectorsStyleAndSource) {
 }
 
 TEST_F(SVGElementClassListTests, WorksWithConcurrentDom) {
+  if (!kThreadingEnabled) {
+    GTEST_SKIP() << "Documents have no locks without threading";
+  }
   SVGElement element = createWithClass("a");
   document_.setThreadingMode(ThreadingMode::ConcurrentDom);
   EXPECT_THAT(element.addClass("b"), Succeeds());

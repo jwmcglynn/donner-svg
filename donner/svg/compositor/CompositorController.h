@@ -1808,7 +1808,8 @@ private:
   /// Returns true if the entity is currently within the layer's cached render range.
   bool layerContainsEntity(const CompositorLayer& layer, Entity entity) const;
 
-  /// Compute the entity range for a promoted entity.
+  /// Compute the entity range for a promoted entity. A known limitation: the range also contains
+  /// descendants that are promoted themselves, so they are drawn into the layer of the group too.
   static std::pair<Entity, Entity> computeEntityRange(Registry& registry, Entity entity);
 
   /// Inspect a RenderingInstanceComponent and return which fallback reasons apply.

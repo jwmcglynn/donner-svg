@@ -1,5 +1,4 @@
 #include <gmock/gmock.h>
-#include <gtest/gtest-spi.h>
 #include <gtest/gtest.h>
 
 #include <algorithm>
@@ -1259,14 +1258,8 @@ TEST_F(CompositorGoldenTest, IdEditRetargetingAReferenceRedrawsTheReferencingEle
         RendererDriver(referenceRenderer).draw(document, viewport_, Transform2d());
         const RendererBitmap reference = referenceRenderer.takeSnapshot();
 
-        int changed = -1;
-        {
-          testing::TestPartResultArray ignored;
-          testing::ScopedFakeTestPartResultReporter capture(
-              testing::ScopedFakeTestPartResultReporter::INTERCEPT_ONLY_CURRENT_THREAD, &ignored);
-          editor::tests::CompareBitmapToBitmap(before, reference, label + "_premise",
-                                               editor::tests::PixelmatchIdentityParams(), &changed);
-        }
+        const int changed =
+            editor::tests::IdentityMismatchCount(before, reference, label + "_premise");
         ASSERT_THAT(changed, testing::Gt(0)) << "the edit must change what the target draws";
         editor::tests::CompareBitmapToBitmap(composited, reference, label,
                                              editor::tests::PixelmatchIdentityParams());
@@ -1696,14 +1689,8 @@ TEST_F(CompositorGoldenTest, IdEditRetargetingFeImageAndTextPathPreservesUnrelat
       RendererDriver(referenceRenderer).draw(document, viewport_, Transform2d());
       const RendererBitmap reference = referenceRenderer.takeSnapshot();
 
-      int changed = -1;
-      {
-        testing::TestPartResultArray ignored;
-        testing::ScopedFakeTestPartResultReporter capture(
-            testing::ScopedFakeTestPartResultReporter::INTERCEPT_ONLY_CURRENT_THREAD, &ignored);
-        editor::tests::CompareBitmapToBitmap(before, reference, label + "_premise",
-                                             editor::tests::PixelmatchIdentityParams(), &changed);
-      }
+      const int changed =
+          editor::tests::IdentityMismatchCount(before, reference, label + "_premise");
       ASSERT_THAT(changed, testing::Gt(0)) << "the edit must change what the target draws";
       editor::tests::CompareBitmapToBitmap(composited, reference, label,
                                            editor::tests::PixelmatchIdentityParams());
@@ -1778,15 +1765,8 @@ TEST_F(CompositorGoldenTest, IdEditMatchingNonSubjectCssSelectorsRedrawsAffected
     RendererDriver(referenceRenderer).draw(document, viewport_, Transform2d());
     const RendererBitmap reference = referenceRenderer.takeSnapshot();
 
-    int changed = -1;
-    {
-      testing::TestPartResultArray ignored;
-      testing::ScopedFakeTestPartResultReporter capture(
-          testing::ScopedFakeTestPartResultReporter::INTERCEPT_ONLY_CURRENT_THREAD, &ignored);
-      editor::tests::CompareBitmapToBitmap(before, reference,
-                                           std::string("id_css_selector_") + item.name + "_premise",
-                                           editor::tests::PixelmatchIdentityParams(), &changed);
-    }
+    const int changed = editor::tests::IdentityMismatchCount(
+        before, reference, std::string("id_css_selector_") + item.name + "_premise");
     ASSERT_THAT(changed, testing::Gt(0)) << "the edit must change the affected element";
     editor::tests::CompareBitmapToBitmap(composited, reference,
                                          std::string("id_css_selector_") + item.name,
@@ -1835,14 +1815,8 @@ TEST_F(CompositorGoldenTest, IdEditRevealingDisplayNoneElementPreservesUnrelated
   RendererDriver(referenceRenderer).draw(document, viewport_, Transform2d());
   const RendererBitmap reference = referenceRenderer.takeSnapshot();
 
-  int changed = -1;
-  {
-    testing::TestPartResultArray ignored;
-    testing::ScopedFakeTestPartResultReporter capture(
-        testing::ScopedFakeTestPartResultReporter::INTERCEPT_ONLY_CURRENT_THREAD, &ignored);
-    editor::tests::CompareBitmapToBitmap(before, reference, "id_reveal_display_none_premise",
-                                         editor::tests::PixelmatchIdentityParams(), &changed);
-  }
+  const int changed =
+      editor::tests::IdentityMismatchCount(before, reference, "id_reveal_display_none_premise");
   ASSERT_THAT(changed, testing::Gt(0));
   editor::tests::CompareBitmapToBitmap(composited, reference, "id_reveal_display_none",
                                        editor::tests::PixelmatchIdentityParams());
@@ -1875,14 +1849,8 @@ TEST_F(CompositorGoldenTest, IdEditRetargetingSmilAnimationRedrawsTarget) {
   RendererDriver(referenceRenderer).draw(document, viewport_, Transform2d());
   const RendererBitmap reference = referenceRenderer.takeSnapshot();
 
-  int changed = -1;
-  {
-    testing::TestPartResultArray ignored;
-    testing::ScopedFakeTestPartResultReporter capture(
-        testing::ScopedFakeTestPartResultReporter::INTERCEPT_ONLY_CURRENT_THREAD, &ignored);
-    editor::tests::CompareBitmapToBitmap(before, reference, "id_smil_retarget_premise",
-                                         editor::tests::PixelmatchIdentityParams(), &changed);
-  }
+  const int changed =
+      editor::tests::IdentityMismatchCount(before, reference, "id_smil_retarget_premise");
   ASSERT_THAT(changed, testing::Gt(0));
   editor::tests::CompareBitmapToBitmap(composited, reference, "id_smil_retarget",
                                        editor::tests::PixelmatchIdentityParams());
@@ -2269,15 +2237,8 @@ TEST_F(CompositorGoldenTest, TextPathTargetChangeReLaysOutTheText) {
       driver.draw(document);
       const RendererBitmap reference = renderer_.takeSnapshot();
 
-      int changed = -1;
-      {
-        testing::TestPartResultArray ignored;
-        testing::ScopedFakeTestPartResultReporter capture(
-            testing::ScopedFakeTestPartResultReporter::INTERCEPT_ONLY_CURRENT_THREAD, &ignored);
-        editor::tests::CompareBitmapToBitmap(before, reference,
-                                             std::string("textpath_target_premise_") + edit.name,
-                                             editor::tests::PixelmatchIdentityParams(), &changed);
-      }
+      const int changed = editor::tests::IdentityMismatchCount(
+          before, reference, std::string("textpath_target_premise_") + edit.name);
       ASSERT_THAT(changed, testing::Gt(0)) << "the edit must change the text layout";
       editor::tests::CompareBitmapToBitmap(composited, reference,
                                            std::string("textpath_target_") + edit.name,
@@ -2479,15 +2440,8 @@ TEST_F(CompositorGoldenTest, PaintServerContentAndStopEditsRedrawReferencingElem
     driver.draw(document);
     const RendererBitmap reference = renderer_.takeSnapshot();
 
-    int changed = -1;
-    {
-      testing::TestPartResultArray ignored;
-      testing::ScopedFakeTestPartResultReporter capture(
-          testing::ScopedFakeTestPartResultReporter::INTERCEPT_ONLY_CURRENT_THREAD, &ignored);
-      editor::tests::CompareBitmapToBitmap(before, reference,
-                                           std::string("paint_edit_premise_") + testCase.name,
-                                           editor::tests::PixelmatchIdentityParams(), &changed);
-    }
+    const int changed = editor::tests::IdentityMismatchCount(
+        before, reference, std::string("paint_edit_premise_") + testCase.name);
     ASSERT_THAT(changed, testing::Gt(0)) << "the edit must change the rendered output";
     editor::tests::CompareBitmapToBitmap(composited, reference,
                                          std::string("paint_edit_") + testCase.name,
@@ -2594,15 +2548,8 @@ TEST_F(CompositorGoldenTest, UseInsidePatternOrMarkerPrecedingTargetLayerRedraws
       driver.draw(document);
       const RendererBitmap reference = renderer_.takeSnapshot();
 
-      int changed = -1;
-      {
-        testing::TestPartResultArray ignored;
-        testing::ScopedFakeTestPartResultReporter capture(
-            testing::ScopedFakeTestPartResultReporter::INTERCEPT_ONLY_CURRENT_THREAD, &ignored);
-        editor::tests::CompareBitmapToBitmap(initial, reference,
-                                             std::string("use_paint_premise_") + testCase.name,
-                                             editor::tests::PixelmatchIdentityParams(), &changed);
-      }
+      const int changed = editor::tests::IdentityMismatchCount(
+          initial, reference, std::string("use_paint_premise_") + testCase.name);
       ASSERT_THAT(changed, testing::Gt(0)) << "translating #target must change the rendered output";
       editor::tests::CompareBitmapToBitmap(composited, reference,
                                            std::string("use_paint_") + testCase.name,
@@ -2944,15 +2891,8 @@ TEST_F(CompositorGoldenTest, StylesheetPathGeometryEditRedrawsPathAndTextPath) {
                   testing::DoubleNear(
                       freshLabel->cast<SVGTextContentElement>().getComputedTextLength(), 1e-3));
 
-      int changed = -1;
-      {
-        testing::TestPartResultArray ignored;
-        testing::ScopedFakeTestPartResultReporter capture(
-            testing::ScopedFakeTestPartResultReporter::INTERCEPT_ONLY_CURRENT_THREAD, &ignored);
-        editor::tests::CompareBitmapToBitmap(before, reference,
-                                             std::string("style_d_premise_") + testCase.name,
-                                             editor::tests::PixelmatchIdentityParams(), &changed);
-      }
+      const int changed = editor::tests::IdentityMismatchCount(
+          before, reference, std::string("style_d_premise_") + testCase.name);
       ASSERT_THAT(changed, testing::Gt(0)) << "the edit must change the rendered output";
       editor::tests::CompareBitmapToBitmap(updated, reference,
                                            std::string("style_d_retained_") + testCase.name,
@@ -3798,21 +3738,6 @@ RendererBitmap ComposeStrokeReachScene(svg::Renderer& renderer, std::string_view
   return renderer.takeSnapshot();
 }
 
-/// Number of pixels in which @p actual differs from @p expected under identity comparison, for
-/// premises; the comparison's own failure is captured rather than reported.
-int IdentityMismatchCount(const RendererBitmap& actual, const RendererBitmap& expected,
-                          std::string_view label) {
-  int mismatchedPixels = -1;
-  testing::TestPartResultArray differences;
-  {
-    testing::ScopedFakeTestPartResultReporter capture(
-        testing::ScopedFakeTestPartResultReporter::INTERCEPT_ONLY_CURRENT_THREAD, &differences);
-    editor::tests::CompareBitmapToBitmap(
-        actual, expected, label, editor::tests::PixelmatchIdentityParams(), &mismatchedPixels);
-  }
-  return mismatchedPixels;
-}
-
 class CompositorStrokeReachTest : public testing::TestWithParam<StrokeReachCase> {
 protected:
   svg::Renderer renderer_;
@@ -3827,7 +3752,8 @@ TEST_P(CompositorStrokeReachTest, StrokeReachingOntoTheCanvasKeepsItsPixels) {
   const RendererBitmap reference = ComposeStrokeReachScene(
       renderer_, item.slot,
       R"svg(<rect x="100" y="50" width="1" height="1" fill-opacity="0"/>)svg");
-  ASSERT_THAT(IdentityMismatchCount(reference, background, std::string(item.name) + "_premise"),
+  ASSERT_THAT(editor::tests::IdentityMismatchCount(reference, background,
+                                                   std::string(item.name) + "_premise"),
               ::testing::Gt(0))
       << "The stroke must paint pixels on the canvas for this case to mean anything";
 
