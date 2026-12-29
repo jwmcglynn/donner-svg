@@ -17,6 +17,7 @@
 #include "donner/base/xml/XMLNode.h"
 #include "donner/svg/SVGDocument.h"
 #include "donner/svg/SVGTitleElement.h"
+#include "donner/svg/components/AttributePayload.h"
 #include "donner/svg/components/ParsedPayloadResourceBudget.h"
 #include "donner/svg/components/StylesheetComponent.h"
 #include "donner/svg/parser/SVGParser.h"
@@ -396,11 +397,17 @@ TEST(SVGStyleElementTests, NonCssSourceEditEnforcesParsedPayloadBudget) {
       components::ParsedPayloadResourceBudget::estimateProjectedContentBytes(7, 1);
   ASSERT_THAT(initialExpected, testing::Ne(std::nullopt));
 
+  // The new budget has the attributes and the contents of the document, and room for 64 bytes more.
   auto& registry = document.registry();
+  const std::size_t attributeBytes =
+      registry.ctx().get<components::ParsedPayloadResourceBudget>().securityStats().attributeBytes;
   registry.ctx().erase<components::ParsedPayloadResourceBudget>();
   auto& budget = registry.ctx().emplace<components::ParsedPayloadResourceBudget>(
       components::ParsedPayloadResourceBudget::Limits{.maximumRetainedBytes =
-                                                          *initialExpected + 64});
+                                                          attributeBytes + *initialExpected + 64});
+  ASSERT_TRUE(components::ReserveAttributes(document.svgElement().entityHandle()));
+  ASSERT_TRUE(components::ReserveAttributes(style.entityHandle()));
+  ASSERT_EQ(budget.securityStats().attributeBytes, attributeBytes);
   ASSERT_TRUE(budget.reserve(style.entityHandle().entity(), *initialExpected,
                              components::ParsedPayloadResourceBudget::Category::Stylesheet));
 
