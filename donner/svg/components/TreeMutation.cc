@@ -303,7 +303,7 @@ DirectTextStats MeasureDirectText(EntityHandle parent) {
     }
   }
   if (stats.chunks + stats.elements > maximumParts) {
-    CountPartsOverLimit(parent);
+    CountPartsOverLimit(parent, maximumParts);
   }
   return stats;
 }
@@ -707,7 +707,7 @@ void CountTextOfElementWithoutNode(EntityHandle parent, EntityHandle child) {
   const std::size_t reserved = budget->reservedBytes(parent.entity(), kCategory);
   if (!parent.all_of<TextPartsOverLimitComponent>() &&
       ReservedTextParts(parent, reserved).value_or(0) >= MaximumTextParts(parent)) {
-    CountPartsOverLimit(parent);
+    CountPartsOverLimit(parent, MaximumTextParts(parent));
   }
   const std::size_t size = TextNodeValue(child).value_or(RcString()).size();
   const std::size_t bytes =
@@ -773,6 +773,16 @@ void TreeMutation::SetValue(EntityHandle node, const RcStringOrRef& value) {
     if (hadText != HasNonWhitespaceValue(node)) {
       InvalidateTextContentStyles(*parent);
     }
+  }
+}
+
+void TreeMutation::UpdateTextOfCopy(EntityHandle source, EntityHandle copy) {
+  if (!source.all_of<components::TextComponent>()) {
+    return;
+  }
+  const DirectTextStats stats = MeasureDirectText(source);
+  if (stats.chunks + stats.elements > MaximumTextParts(source)) {
+    RefreshParentTextIfNeeded(copy);
   }
 }
 

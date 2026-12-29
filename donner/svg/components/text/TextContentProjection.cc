@@ -134,7 +134,7 @@ bool SplitsDirectText(EntityHandle child) {
   return type == nullptr || type->type() == xml::XMLNode::Type::Element;
 }
 
-void CountPartsOverLimit(EntityHandle element) {
+void CountPartsOverLimit(EntityHandle element, std::size_t maximumParts) {
   auto* mutations = element.registry()->ctx().find<donner::components::TreeMutationContext>();
   std::size_t parts = 0;
   donner::components::ForAllChildren(element, [&](EntityHandle child) {
@@ -145,7 +145,9 @@ void CountPartsOverLimit(EntityHandle element) {
       ++parts;
     }
   });
-  element.emplace_or_replace<TextPartsOverLimitComponent>(parts);
+  if (parts > maximumParts) {
+    element.emplace_or_replace<TextPartsOverLimitComponent>(parts);
+  }
 }
 
 Entity NextChildSplittingText(Registry& registry, Entity node, bool fromParent) {

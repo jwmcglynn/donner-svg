@@ -688,7 +688,7 @@ ParseResult<ProjectedContentSize> CountTextProjection(EntityHandle handle,
       ++size.chunks;
     }
     if (size.chunks > maximumChunks) {
-      components::CountPartsOverLimit(handle);
+      components::CountPartsOverLimit(handle, maximumChunks);
       return tooManyChunks();
     }
   }

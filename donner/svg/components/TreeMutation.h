@@ -33,6 +33,16 @@ public:
   static void InvalidateTextContentStyles(EntityHandle element);
 
   /**
+   * Update the text of a copied element that has all its children. A \p source with more texts and
+   * child elements than the limit has no text in use, but \p copy can have fewer of them. Does
+   * nothing if \p source is not over the limit.
+   *
+   * @param source Original element.
+   * @param copy Copy of \p source.
+   */
+  static void UpdateTextOfCopy(EntityHandle source, EntityHandle copy);
+
+  /**
    * Insert \p newNode as a child of \p parent before \p referenceNode.
    *
    * If \p referenceNode is invalid, \p newNode is appended.

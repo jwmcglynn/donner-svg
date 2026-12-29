@@ -199,10 +199,12 @@ void ClearText(EntityHandle handle) {
 }
 
 /// Reserve the bytes for the child elements of the text of \p handle. \ref CopyTextNodes adds the
-/// text nodes, and each one counts when it is inserted. Text without room reserves nothing.
+/// text nodes, and each one counts when it is inserted. Text without room or with too many parts
+/// reserves nothing.
 void ReserveChildElementsOfText(EntityHandle handle) {
   auto* budget = handle.registry()->ctx().find<components::ParsedPayloadResourceBudget>();
   if (budget == nullptr || !handle.all_of<components::TextComponent>() ||
+      handle.all_of<components::TextPartsOverLimitComponent>() ||
       budget->refusedContents().contains(handle.entity())) {
     return;
   }
@@ -293,6 +295,7 @@ void CopyTextNodes(xml::XMLDocument document,
                                     : EntityHandle();
       CloneDirectTextChild(document, clone, child, next);
     });
+    components::TreeMutation::UpdateTextOfCopy(source, clone);
   }
 }
 
