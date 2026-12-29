@@ -540,7 +540,7 @@ text_layout	feat:svg2/text-xml-space-index-after-processing	conformant	-	-	yes
 text_layout	feat:svg2/text-whitespace-glyph-blank	conformant	-	-	yes
 text_layout	feat:svg2/text-decoration-paint	conformant	-	-	yes
 text_layout	feat:svg2/text-decoration-paint-order	conformant	-	-	yes
-text_layout	feat:svg2/text-bbox-glyph-cells	partial	medium	S	yes
+text_layout	feat:svg2/text-bbox-glyph-cells	partial	low	S	yes
 text_layout	feat:svg2/text-selection	not-applicable	-	-	yes
 text_layout	feat:svg2/text-hit-char-at-position	conformant	-	-	yes
 text_layout	feat:svg2/text-dom-lengths-and-counts	conformant	-	-	yes

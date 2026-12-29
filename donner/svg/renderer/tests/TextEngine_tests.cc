@@ -9089,14 +9089,15 @@ struct StretchedPathText {
   /// the start side of the line to the end side, placed on the path.
   std::optional<Vector2d> cellPoint(const TextRun& run, const TextGlyph& glyph, double along,
                                     double across) const {
+    const FontVMetrics metrics = engine.fontVMetrics(run.font);
+    const double scale = engine.scaleForPixelHeight(run.font, run.usedFontSizePx);
     Vector2d point;
     if (isVertical(run.writingMode) && !glyph.sideways) {
       const double originOffset = glyph.verticalInlineOffset.value_or(glyph.verticalOriginOffset);
-      point = Vector2d((across - 0.5) * run.usedFontSizePx - glyph.verticalCrossOffset,
-                       along * glyph.xAdvance - originOffset);
+      point = Vector2d(
+          (across - 0.5) * (metrics.ascent - metrics.descent) * scale - glyph.verticalCrossOffset,
+          along * glyph.xAdvance - originOffset);
     } else {
-      const FontVMetrics metrics = engine.fontVMetrics(run.font);
-      const double scale = engine.scaleForPixelHeight(run.font, run.usedFontSizePx);
       point = Vector2d(along * glyph.xAdvance,
                        (across * (metrics.ascent - metrics.descent) - metrics.ascent) * scale);
     }

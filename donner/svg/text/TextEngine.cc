@@ -13557,7 +13557,8 @@ bool IsUprightInVerticalText(const TextRun& run, const TextGlyph& glyph) {
   return isVertical(run.writingMode) && !glyph.sideways;
 }
 
-/// Returns the character cell of \p glyph in glyph space, before its rotation and placement.
+/// Returns the character cell of \p glyph in glyph space, before its rotation and placement. Across
+/// the line, every cell is as large as the ascent and descent of the font together.
 Box2d GlyphCell(const TextRun& run, const TextGlyph& glyph, double emTop, double emBottom) {
   double advance = isVertical(run.writingMode) && !run.onPath ? glyph.yAdvance : glyph.xAdvance;
   if (run.writingMode == WritingMode::SidewaysLr && !run.onPath) {
@@ -13570,8 +13571,8 @@ Box2d GlyphCell(const TextRun& run, const TextGlyph& glyph, double emTop, double
     // so without removing the offset the cell would miss half of the glyph.
     const Vector2d pen(-glyph.verticalCrossOffset,
                        -glyph.verticalInlineOffset.value_or(glyph.verticalOriginOffset));
-    const double halfEm = run.usedFontSizePx * 0.5;
-    return Box2d(pen - Vector2d(halfEm, 0.0), pen + Vector2d(halfEm, advance));
+    const double halfWidth = (emTop + emBottom) * 0.5;
+    return Box2d(pen - Vector2d(halfWidth, 0.0), pen + Vector2d(halfWidth, advance));
   }
   return Box2d(Vector2d(std::min(0.0, advance), -emTop * glyph.stretchScaleY),
                Vector2d(std::max(0.0, advance), emBottom * glyph.stretchScaleY));
@@ -13582,25 +13583,14 @@ Box2d GlyphCell(const TextRun& run, const TextGlyph& glyph, double emTop, double
 Path PlaceStretchedCharacterCell(const TextRun& run, const TextGlyph& glyph, double emTop,
                                  double emBottom) {
   const Box2d cell = GlyphCell(run, glyph, emTop, emBottom);
-  if (cell.isEmpty()) {
-    return Path();
-  }
-  return IsUprightInVerticalText(run, glyph)
-             ? PlaceStretchedTextPathOutline(PathBuilder().addRect(cell).build(), run, glyph)
-             : PlaceStretchedTextPathCell(run, glyph, emTop, emBottom);
+  return cell.isEmpty()
+             ? Path()
+             : PlaceStretchedTextPathOutline(PathBuilder().addRect(cell).build(), run, glyph);
 }
 
-/// Returns the bounds of the cell that \ref PlaceStretchedCharacterCell places for \p glyph.
-/// \p objectCell is the glyph's cell for the object bounding box, which is the same one unless the
-/// glyph is upright in vertical text.
-std::optional<Box2d> StretchedCharacterCellBounds(const TextRun& run, const TextGlyph& glyph,
-                                                  double emTop, double emBottom,
-                                                  const Path& objectCell) {
-  if (IsUprightInVerticalText(run, glyph)) {
-    const Path cell = PlaceStretchedCharacterCell(run, glyph, emTop, emBottom);
-    return cell.empty() ? std::nullopt : std::optional(cell.bounds());
-  }
-  return objectCell.empty() ? std::nullopt : std::optional(objectCell.bounds());
+Transform2d TextRootFromReferenceGlyph(const TextGlyph& glyph) {
+  return Transform2d::Rotate(glyph.rotateDegrees * MathConstants<double>::kPi / 180.0) *
+         Transform2d::Translate(glyph.xPosition, glyph.yPosition);
 }
 
 /// Returns the union of the glyph cells of \p run. If the run is on a stretched path, also sets
@@ -13613,22 +13603,24 @@ std::optional<Box2d> CachedTextRunCellBounds(
   outStretchedCellBounds.assign(run.stretchedTextPath ? run.glyphs.size() : 0u, std::nullopt);
   for (std::size_t glyphIndex = 0; glyphIndex < run.glyphs.size(); ++glyphIndex) {
     const TextGlyph& glyph = run.glyphs[glyphIndex];
-    Path cell;
     if (run.stretchedTextPath && glyph.textPathOrigin) {
-      cell = PlaceStretchedTextPathCell(run, glyph, emTop, emBottom);
-      outStretchedCellBounds[glyphIndex] =
-          StretchedCharacterCellBounds(run, glyph, emTop, emBottom, cell);
-    } else {
-      const double geometricScaleY = glyph.stretchScaleY;
-      cell = PathBuilder()
-                 .addRect(Box2d::FromXYWH(0.0, -emTop * geometricScaleY, glyph.xAdvance,
-                                          (emTop + emBottom) * geometricScaleY))
-                 .build();
-      cell = transformPath(cell, Transform2d::Translate(glyph.xPosition, glyph.yPosition));
+      const Path cell = PlaceStretchedCharacterCell(run, glyph, emTop, emBottom);
+      if (!cell.empty()) {
+        outStretchedCellBounds[glyphIndex] = cell.bounds();
+        addBox(result, initialized, cell.bounds());
+      }
+      continue;
     }
-    if (!cell.empty()) {
-      addBox(result, initialized, cell.bounds());
+    const Box2d cell = GlyphCell(run, glyph, emTop, emBottom);
+    if (cell.isEmpty()) {
+      continue;
     }
+    // INVARIANT: Sideways glyphs are turned to stand along the line. Their cells must turn with
+    // them, or they would lie across the line.
+    const Transform2d textRootFromGlyph =
+        isVertical(run.writingMode) ? TextRootFromReferenceGlyph(glyph)
+                                    : Transform2d::Translate(glyph.xPosition, glyph.yPosition);
+    addBox(result, initialized, textRootFromGlyph.transformBox(cell));
   }
   return initialized ? std::optional(result) : std::nullopt;
 }
@@ -14193,14 +14185,10 @@ bool ReferenceSpanIsInSubtree(Registry& registry, Entity source, Entity subtree,
   return false;
 }
 
-Transform2d TextRootFromReferenceGlyph(const TextGlyph& glyph) {
-  return Transform2d::Rotate(glyph.rotateDegrees * MathConstants<double>::kPi / 180.0) *
-         Transform2d::Translate(glyph.xPosition, glyph.yPosition);
-}
-
 bool AddReferenceGlyphCell(TextEngine::ReferenceGeometry& result, const TextRun& run,
                            const TextGlyph& glyph, double emTop, double emBottom,
                            TextReferenceWork& work) {
+  const Box2d localCell = GlyphCell(run, glyph, emTop, emBottom);
   Box2d cell;
   if (run.stretchedTextPath && glyph.textPathOrigin) {
     constexpr std::size_t kCellCommandsAndPoints = 5u + 4u;
@@ -14208,15 +14196,13 @@ bool AddReferenceGlyphCell(TextEngine::ReferenceGeometry& result, const TextRun&
         !work.reserve(1u)) {
       return false;
     }
-    Path cellPath = PlaceStretchedTextPathCell(run, glyph, emTop, emBottom);
+    const Path cellPath =
+        PlaceStretchedTextPathOutline(PathBuilder().addRect(localCell).build(), run, glyph);
     if (cellPath.empty()) {
       return work.reject();
     }
     cell = cellPath.bounds();
   } else {
-    const double geometricScaleY = glyph.stretchScaleY;
-    const Box2d localCell(Vector2d(std::min(0.0, glyph.xAdvance), -emTop * geometricScaleY),
-                          Vector2d(std::max(0.0, glyph.xAdvance), emBottom * geometricScaleY));
     cell = TextRootFromReferenceGlyph(glyph).transformBox(localCell);
   }
   if (!std::isfinite(cell.topLeft.x) || !std::isfinite(cell.topLeft.y) ||

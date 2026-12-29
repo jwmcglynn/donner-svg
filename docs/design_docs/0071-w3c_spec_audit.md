@@ -45,7 +45,7 @@ The matrix has 4,141 rows in 17 ledgers:
 
 These counts are not a conformance percentage;
 [Audit Totals and How to Read Them](#audit-totals-and-how-to-read-them) explains why. Of the 1,289
-`partial`, `divergent` and `missing` rows, 2 are rated high impact, 112 medium and 1,175 low. The 2
+`partial`, `divergent` and `missing` rows, 2 are rated high impact, 111 medium and 1,176 low. The 2
 high rows are both about fonts.
 
 The findings that matter most, those against the CR's own chapters first:
@@ -532,7 +532,7 @@ Per ledger:
 | ----------------------------------------------------------------------------- | ----- | ------------ | --------------------- | --------- | ----------- | --------- | ---------------- | ---------------- | -------- | -------------------- | ------ | ----- |
 | [structure](../spec_audit/structure.md)                                       | 214   | 103          | 15                    | 35        | 5           | 14        | 38               | 3                | 1        | 0                    | 2      | 52    |
 | [shapes_paths](../spec_audit/shapes_paths.md)                                 | 156   | 123          | 12                    | 13        | 3           | 0         | 2                | 3                | 0        | 0                    | 0      | 16    |
-| [text_layout](../spec_audit/text_layout.md)                                   | 185   | 131          | 7                     | 16        | 6           | 6         | 8                | 3                | 8        | 0                    | 3      | 25    |
+| [text_layout](../spec_audit/text_layout.md)                                   | 185   | 131          | 7                     | 16        | 6           | 6         | 8                | 3                | 8        | 0                    | 2      | 26    |
 | [paint_servers_markers_images](../spec_audit/paint_servers_markers_images.md) | 199   | 144          | 11                    | 25        | 6           | 6         | 4                | 2                | 1        | 0                    | 0      | 37    |
 | [clipping_masking](../spec_audit/clipping_masking.md)                         | 192   | 80           | 2                     | 18        | 7           | 76        | 5                | 4                | 0        | 0                    | 15     | 86    |
 | [filters_core](../spec_audit/filters_core.md)                                 | 212   | 157          | 20                    | 17        | 5           | 4         | 4                | 4                | 1        | 0                    | 2      | 24    |
@@ -547,7 +547,7 @@ Per ledger:
 | [color_compositing](../spec_audit/color_compositing.md)                       | 351   | 135          | 36                    | 16        | 14          | 101       | 43               | 5                | 1        | 0                    | 6      | 125   |
 | [transforms_coordinates](../spec_audit/transforms_coordinates.md)             | 254   | 145          | 25                    | 22        | 4           | 16        | 38               | 4                | 0        | 0                    | 3      | 39    |
 | [xml_data_formats](../spec_audit/xml_data_formats.md)                         | 162   | 66           | 5                     | 31        | 29          | 19        | 10               | 2                | 0        | 0                    | 5      | 74    |
-| **Total**                                                                     | 4,141 | 2,150        | 273                   | 508       | 147         | 634       | 355              | 44               | 30       | 2                    | 112    | 1,175 |
+| **Total**                                                                     | 4,141 | 2,150        | 273                   | 508       | 147         | 634       | 355              | 44               | 30       | 2                    | 111    | 1,176 |
 
 `partial`, `divergent` and `missing` rows by impact and by the size recorded in the ledgers (S up to
 2 days, M 3 to 7, L 8 to 20, XL above 20, for the row taken alone):
@@ -555,8 +555,8 @@ Per ledger:
 | Impact | Rows  | `partial` | `divergent` | `missing` |
 | ------ | ----- | --------- | ----------- | --------- |
 | high   | 2     | 2         | 0           | 0         |
-| medium | 112   | 50        | 13          | 49        |
-| low    | 1,175 | 456       | 134         | 585       |
+| medium | 111   | 49        | 13          | 49        |
+| low    | 1,176 | 457       | 134         | 585       |
 
 | Size | S     | M   | L   | XL |
 | ---- | ----- | --- | --- | -- |
@@ -808,16 +808,15 @@ Ledger: [text_layout](../spec_audit/text_layout.md). 185 rows: 131 `conformant`,
 
 Per-character positioning lists, the layout algorithm (23 of 28 rows conformant), `textLength`, text
 on a path with `startOffset`, `side`, `method` and `path`, vertical text, and glyph-cell bounding
-boxes of horizontal text are solid on both text backends, and so is bidi reordering in every layout.
-There is no high row. The main gaps are the rules for wrapped text and the bounding box of vertical
-text.
+boxes are solid on both text backends, and so is bidi reordering in every layout. There is no high
+row. The main gap is the rules for wrapped text.
 
 | Key                                                   | Class     | Impact | Size | Gap                                                                                                               |
 | ----------------------------------------------------- | --------- | ------ | ---- | ----------------------------------------------------------------------------------------------------------------- |
 | `prop:line-height`                                    | partial   | low    | M    | Line advance uses the value of the `text` element; a larger `line-height` on a `tspan` does not grow its line.    |
 | `feat:svg2/text-wrap-css-line-breaking`               | partial   | medium | M    | UAX #14 with CSS tailoring; no `line-break`, `word-break` or `hyphens`.                                           |
 | `feat:svg2/text-font-fallback`                        | partial   | medium | M    | The basic backend replaces document fonts with the built-in face.                                                 |
-| `feat:svg2/text-bbox-glyph-cells`                     | partial   | medium | S    | Glyph cells of vertical and sideways text have no width, so its bounding box is wrong.                            |
+| `feat:svg2/text-bbox-glyph-cells`                     | partial   | low    | S    | The cells of turned glyphs in horizontal text keep their unturned shape.                                          |
 | `prop:text-overflow`                                  | missing   | low    | M    | Not implemented.                                                                                                  |
 | `feat:svg2/text-algo-textlength-not-with-inline-size` | divergent | low    | S    | `textLength` is still applied with `inline-size` when the text fits on one line.                                  |
 | `el:textPath`                                         | partial   | low    | S    | `text > a > textPath` is hidden although `a` is transparent to the content model.                                 |
@@ -982,7 +981,7 @@ Ledger: [text_font_properties](../spec_audit/text_font_properties.md). 566 rows:
 `spec-ambiguity`, 14 `legacy`.
 
 This ledger audits CSS Fonts 4, CSS Text 3, CSS Text Decoration 3, CSS Writing Modes 4, CSS Inline
-3, UAX #9, the font formats and both WOFF versions, and holds 48 of the 112 medium rows. Font
+3, UAX #9, the font formats and both WOFF versions, and holds 48 of the 111 medium rows. Font
 weight, width and style matching, `font-kerning`, `white-space` processing, text decoration lines,
 styles and colors, `writing-mode` and `text-orientation` for the Level 3 values, the UAX #9 rules
 themselves, and TrueType, CFF and WOFF decoding are conformant. Most `missing` rows are values of
@@ -1415,10 +1414,9 @@ ledger.
   `RendererRegressionTests.RadialCoincidentCirclesCurrentlyPaintNothing`; the text itself stays
   ambiguous (`feat:svg2/radial-coincident-circles`).
 - **RC5 (settled).** Paint server bounding boxes on text use glyph ink extents in the references and
-  glyph cells in Donner for horizontal text, as the CR requires (`feat:svg2/text-bbox-glyph-cells`
-  in [text_layout](../spec_audit/text_layout.md)). The cells of vertical text are wrong
-  ([#3863](https://github.com/jwmcglynn/donner/issues/3863)). The two cases compare against Firefox
-  renderings on the CPU renderer and Donner goldens on Geode.
+  glyph cells in Donner, as the CR requires (`feat:svg2/text-bbox-glyph-cells` in
+  [text_layout](../spec_audit/text_layout.md)). The two cases compare against Firefox renderings on
+  the CPU renderer and Donner goldens on Geode.
 - **RC6 (open).** Four references have an opaque white background where Donner's canvas is
   transparent; those cases compare against Donner goldens. Both renderers return a transparent
   canvas, and the pixel comparison uses straight-alpha output with no flattening, so no test can
