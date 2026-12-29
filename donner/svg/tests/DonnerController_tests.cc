@@ -973,12 +973,14 @@ TEST_F(DonnerControllerTest, InlineLinkPastTheEndOfItsPathIsNotHit) {
 /// @test Links are found in vertical text, with glyphs set sideways or upright.
 TEST_F(DonnerControllerTest, InlineLinkInVerticalText) {
   DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
-  for (const std::string orientation : {"sideways", "upright"}) {
-    SCOPED_TRACE(orientation);
+  for (const std::string style : {"writing-mode: vertical-rl; text-orientation: sideways",
+                                  "writing-mode: vertical-rl; text-orientation: upright",
+                                  "writing-mode: sideways-rl", "writing-mode: sideways-lr"}) {
+    SCOPED_TRACE(style);
     SVGDocument document = ParseSVG(R"svg(
       <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 400">
-        <text id="t" x="100" y="20" font-size="20" style="writing-mode: vertical-rl;
-          text-orientation: )svg" + orientation +
+        <text id="t" x="200" y="200" font-size="20" style=")svg" +
+                                    style +
                                     R"svg(">HHH<a id="link" href="#x">HHH</a>HHH</text>
       </svg>)svg");
     DonnerController controller(document);

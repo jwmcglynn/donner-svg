@@ -10,6 +10,7 @@
 #include <iomanip>
 #include <iterator>
 #include <limits>
+#include <map>
 #include <memory>
 #include <optional>
 #include <span>
@@ -6331,6 +6332,314 @@ TEST(TextEngineTest, RtlPreservedNewlineKeepsArabicFallbackLinesInSourceOrder) {
   EXPECT_THAT(runs[0].glyphs[3].yPosition - runs[0].glyphs[0].yPosition, DoubleNear(27.24, 1e-5));
 }
 
+TEST(TextEngineTest, BaselineShiftTopCenterBottomAlignWithinTwoSizeLine) {
+  Registry registry;
+  FontManager fonts(registry);
+  TextEngine engine(fonts, registry);
+
+  auto layoutWithKeyword = [&](BaselineShiftKeyword keyword) {
+    components::ComputedTextComponent text;
+    auto bigSpan = MakeSpan("A");
+    bigSpan.fontSize = Lengthd(40.0, Lengthd::Unit::Px);
+    bigSpan.hasResolvedFontSize = true;
+    auto smallSpan = MakeSpan("b");
+    smallSpan.fontSize = Lengthd(16.0, Lengthd::Unit::Px);
+    smallSpan.hasResolvedFontSize = true;
+    smallSpan.baselineShiftKeyword = keyword;
+    text.spans.push_back(bigSpan);
+    text.spans.push_back(smallSpan);
+    auto params = MakeTextParams(40.0);
+    return engine.layout(text, params);
+  };
+
+  const auto topRuns = layoutWithKeyword(BaselineShiftKeyword::Top);
+  const auto centerRuns = layoutWithKeyword(BaselineShiftKeyword::Center);
+  const auto bottomRuns = layoutWithKeyword(BaselineShiftKeyword::Bottom);
+  ASSERT_THAT(topRuns, ElementsAre(RunGlyphsAre(SizeIs(1)), RunGlyphsAre(SizeIs(1))));
+  ASSERT_THAT(centerRuns, ElementsAre(RunGlyphsAre(SizeIs(1)), RunGlyphsAre(SizeIs(1))));
+  ASSERT_THAT(bottomRuns, ElementsAre(RunGlyphsAre(SizeIs(1)), RunGlyphsAre(SizeIs(1))));
+
+  // The line is as high as the 40px box, so the shifts make up the difference in ascent, in descent
+  // or in the middle of both.
+  const TextBackendSimple metricsBackend(fonts, registry);
+  const FontVMetrics vm = metricsBackend.fontVMetrics(topRuns[0].font);
+  const double scaleDifference =
+      metricsBackend.scaleForEmToPixels(topRuns[0].font, topRuns[0].usedFontSizePx) -
+      metricsBackend.scaleForEmToPixels(topRuns[1].font, topRuns[1].usedFontSizePx);
+  const auto offset = [](const std::vector<TextRun>& runs) {
+    return runs[1].glyphs[0].yPosition - runs[0].glyphs[0].yPosition;
+  };
+  ASSERT_THAT(scaleDifference, testing::Gt(0.0));
+  EXPECT_THAT(offset(topRuns), DoubleNear(-vm.ascent * scaleDifference, 1e-4));
+  EXPECT_THAT(offset(centerRuns),
+              DoubleNear(-(vm.ascent + vm.descent) / 2.0 * scaleDifference, 1e-4));
+  EXPECT_THAT(offset(bottomRuns), DoubleNear(-vm.descent * scaleDifference, 1e-4));
+}
+
+TEST(TextEngineTest, ComputeBaselineShiftUsesFontBaseTableWhenPresent) {
+  FontVMetrics vm;
+  vm.ascent = 800;
+  vm.descent = -200;
+  vm.hangingBaseline = 600;
+  vm.mathematicalBaseline = 350;
+  vm.ideographicBaseline = -120;
+  vm.centralBaseline = 380;
+
+  constexpr float kScale = 0.05f;
+  EXPECT_THAT(text_engine_detail::computeBaselineShift(DominantBaseline::Hanging, vm, kScale),
+              DoubleNear(600.0 * kScale, 1e-5));
+  EXPECT_THAT(text_engine_detail::computeBaselineShift(DominantBaseline::Mathematical, vm, kScale),
+              DoubleNear(350.0 * kScale, 1e-5));
+  EXPECT_THAT(text_engine_detail::computeBaselineShift(DominantBaseline::Ideographic, vm, kScale),
+              DoubleNear(-120.0 * kScale, 1e-5));
+  EXPECT_THAT(text_engine_detail::computeBaselineShift(DominantBaseline::Central, vm, kScale),
+              DoubleNear(380.0 * kScale, 1e-5));
+}
+
+TEST(TextEngineTest, BaselineShiftTopGroupsPerWrappedLineBox) {
+  Registry registry;
+  FontManager fonts(registry);
+  TextEngine engine(fonts, registry, std::make_unique<TextBackendSimple>(fonts, registry));
+  const TextBackendSimple metricsBackend(fonts, registry);
+
+  components::ComputedTextComponent text;
+  auto line1Big = MakeSpan("A");
+  line1Big.fontSize = Lengthd(40.0, Lengthd::Unit::Px);
+  line1Big.hasResolvedFontSize = true;
+  line1Big.whiteSpace = WhiteSpace::Pre;
+
+  // The root's own 24px box is on both lines, so it must not be taller than line 2's text.
+  auto line1Small = MakeSpan("b\n");
+  line1Small.fontSize = Lengthd(16.0, Lengthd::Unit::Px);
+  line1Small.hasResolvedFontSize = true;
+  line1Small.baselineShiftKeyword = BaselineShiftKeyword::Top;
+  line1Small.whiteSpace = WhiteSpace::Pre;
+
+  auto line2Mid = MakeSpan("C");
+  line2Mid.fontSize = Lengthd(24.0, Lengthd::Unit::Px);
+  line2Mid.hasResolvedFontSize = true;
+  line2Mid.whiteSpace = WhiteSpace::Pre;
+
+  auto line2Small = MakeSpan("d");
+  line2Small.fontSize = Lengthd(12.0, Lengthd::Unit::Px);
+  line2Small.hasResolvedFontSize = true;
+  line2Small.baselineShiftKeyword = BaselineShiftKeyword::Top;
+  line2Small.whiteSpace = WhiteSpace::Pre;
+
+  constexpr double kLineHeight = 50.0;
+  text.spans = {line1Big, line1Small, line2Mid, line2Small};
+  for (auto& span : text.spans) {
+    span.lineHeightPx = kLineHeight;
+  }
+  auto params = MakeTextParams(24.0);
+  params.inlineSizePx = 200.0;
+  params.lineHeightPx = kLineHeight;
+
+  const auto runs = engine.layout(text, params);
+  ASSERT_THAT(runs, SizeIs(4));
+  ASSERT_THAT(runs[0].glyphs, SizeIs(1));
+  ASSERT_THAT(runs[1].glyphs, testing::Not(testing::IsEmpty()));
+  ASSERT_THAT(runs[2].glyphs, SizeIs(1));
+  ASSERT_THAT(runs[3].glyphs, SizeIs(1));
+
+  // Every box is as high as the line height, with its ascent and descent in the middle.
+  const FontVMetrics vm = metricsBackend.fontVMetrics(runs[0].font);
+  const auto topAboveBaseline = [&](const TextRun& run) {
+    const double scale = metricsBackend.scaleForEmToPixels(run.font, run.usedFontSizePx);
+    return (kLineHeight + (vm.ascent + vm.descent) * scale) / 2;
+  };
+  const double line1BigTop = runs[0].glyphs[0].yPosition - topAboveBaseline(runs[0]);
+  const double line1SmallTop = runs[1].glyphs[0].yPosition - topAboveBaseline(runs[1]);
+  const double line2MidTop = runs[2].glyphs[0].yPosition - topAboveBaseline(runs[2]);
+  const double line2SmallTop = runs[3].glyphs[0].yPosition - topAboveBaseline(runs[3]);
+  EXPECT_THAT(line1SmallTop, DoubleNear(line1BigTop, 1e-4));
+  EXPECT_THAT(line2SmallTop, DoubleNear(line2MidTop, 1e-4));
+  // Line 2 must not take the higher top of line 1, whose text is larger.
+  EXPECT_THAT(topAboveBaseline(runs[0]), testing::Gt(topAboveBaseline(runs[2]) + 1.0));
+}
+
+TEST(TextEngineTest, MixedVerticalOrientationFollowsUax50) {
+  Registry registry;
+  FontManager fonts(registry);
+  TextEngine engine(fonts, registry);
+  components::ComputedTextComponent text;
+  // U+00A9 COPYRIGHT SIGN has UAX #50 Vertical_Orientation = U (upright, even though < U+2E80).
+  // U+FF71 HALFWIDTH KATAKANA LETTER A has UAX #50 Vertical_Orientation = R (rotated, even though
+  // >= U+2E80).
+  auto span = MakeSpan("\xC2\xA9\xEF\xBD\xB1");
+  span.textOrientation = TextOrientation::Mixed;
+  text.spans.push_back(span);
+  auto params = MakeTextParams(20);
+  params.writingMode = WritingMode::VerticalRl;
+  const auto runs = engine.layout(text, params);
+  ASSERT_THAT(runs, ElementsAre(RunGlyphsAre(SizeIs(2))));
+  EXPECT_THAT(runs[0].glyphs[0], AllOf(Field(&TextGlyph::sideways, false),
+                                       Field(&TextGlyph::rotateDegrees, DoubleNear(0.0, 1e-5))));
+  EXPECT_THAT(runs[0].glyphs[1], AllOf(Field(&TextGlyph::sideways, true),
+                                       Field(&TextGlyph::rotateDegrees, DoubleNear(90.0, 1e-5))));
+}
+
+TEST(TextEngineTest, MixedVerticalOrientationHandlesTrWithAndWithoutVert) {
+  // Simple backend lacks OpenType `vert` substitution, so U+300C (`Tr`) rotates sideways.
+  {
+    Registry registry;
+    FontManager fonts(registry);
+    const FontHandle font = LoadResvgFont(fonts, "MPLUS1p-Regular.ttf", "Mplus Simple Tr");
+    ASSERT_THAT(static_cast<bool>(font), testing::IsTrue());
+    TextEngine engine(fonts, registry, std::make_unique<TextBackendSimple>(fonts, registry));
+    components::ComputedTextComponent text;
+    auto span = MakeSpan("\xE3\x80\x8C");
+    span.textOrientation = TextOrientation::Mixed;
+    text.spans.push_back(span);
+    auto params = MakeTextParams(20);
+    params.writingMode = WritingMode::VerticalRl;
+    params.fontFamilies = {RcString("Mplus Simple Tr")};
+    const auto runs = engine.layout(text, params);
+    ASSERT_THAT(runs, ElementsAre(RunGlyphsAre(SizeIs(1))));
+    EXPECT_THAT(runs[0].glyphs[0], AllOf(Field(&TextGlyph::sideways, true),
+                                         Field(&TextGlyph::rotateDegrees, DoubleNear(90.0, 1e-5))));
+  }
+
+  // Full backend shapes MPLUS1p-Regular.ttf with `vert`, keeping U+300C (`Tr`) upright.
+  {
+    DONNER_SKIP_UNLESS_FULL_TEXT_BUILT_IN();
+    Registry registry;
+    FontManager fonts(registry);
+    const FontHandle font = LoadResvgFont(fonts, "MPLUS1p-Regular.ttf", "Mplus Full Tr");
+    ASSERT_THAT(static_cast<bool>(font), testing::IsTrue());
+    TextEngine engine(fonts, registry, std::make_unique<TextBackendFull>(fonts, registry));
+    components::ComputedTextComponent text;
+    auto span = MakeSpan("\xE3\x80\x8C");
+    span.textOrientation = TextOrientation::Mixed;
+    text.spans.push_back(span);
+    auto params = MakeTextParams(20);
+    params.writingMode = WritingMode::VerticalRl;
+    params.fontFamilies = {RcString("Mplus Full Tr")};
+    const auto runs = engine.layout(text, params);
+    ASSERT_THAT(runs, ElementsAre(RunGlyphsAre(SizeIs(1))));
+    EXPECT_THAT(runs[0].glyphs[0], AllOf(Field(&TextGlyph::sideways, false),
+                                         Field(&TextGlyph::rotateDegrees, DoubleNear(0.0, 1e-5))));
+  }
+}
+
+TEST(TextEngineTest, LetterSpacingDisablesOptionalLigatures) {
+  DONNER_SKIP_UNLESS_FULL_TEXT_BUILT_IN();
+  Registry registry;
+  FontManager fonts(registry);
+  const FontHandle font = LoadResvgFont(fonts, "Amiri-Regular.ttf", "Amiri Ligature");
+  ASSERT_THAT(static_cast<bool>(font), testing::IsTrue());
+  TextEngine engine(fonts, registry, std::make_unique<TextBackendFull>(fonts, registry));
+
+  auto layoutFi = [&](double letterSpacingPx) {
+    components::ComputedTextComponent text;
+    auto span = MakeSpan("fi");
+    span.letterSpacingPx = letterSpacingPx;
+    text.spans.push_back(span);
+    auto params = MakeTextParams(20);
+    params.fontFamilies = {RcString("Amiri Ligature")};
+    return engine.layout(text, params);
+  };
+
+  const auto normalRuns = layoutFi(0.0);
+  ASSERT_THAT(normalRuns, ElementsAre(RunGlyphsAre(SizeIs(1))));
+
+  const auto spacedRuns = layoutFi(2.0);
+  ASSERT_THAT(spacedRuns, ElementsAre(RunGlyphsAre(SizeIs(2))));
+}
+
+TEST(TextEngineTest, SidewaysRlAndSidewaysLrOrientationAndProgression) {
+  Registry registry;
+  FontManager fonts(registry);
+  TextEngine engine(fonts, registry);
+
+  // sideways-rl: all glyphs rotated +90 deg CW (even with text-orientation: upright), advancing +Y.
+  {
+    components::ComputedTextComponent text;
+    auto span = MakeSpan("AB");
+    span.textOrientation = TextOrientation::Upright;
+    text.spans.push_back(span);
+    auto params = MakeTextParams(20);
+    params.writingMode = WritingMode::SidewaysRl;
+    const auto runs = engine.layout(text, params);
+    ASSERT_THAT(runs, ElementsAre(RunGlyphsAre(SizeIs(2))));
+    EXPECT_THAT(runs[0].glyphs[0], AllOf(Field(&TextGlyph::sideways, true),
+                                         Field(&TextGlyph::rotateDegrees, DoubleNear(90.0, 1e-5))));
+    EXPECT_THAT(runs[0].glyphs[1], AllOf(Field(&TextGlyph::sideways, true),
+                                         Field(&TextGlyph::rotateDegrees, DoubleNear(90.0, 1e-5))));
+    EXPECT_GT(runs[0].glyphs[1].yPosition, runs[0].glyphs[0].yPosition);
+  }
+
+  // sideways-lr: all glyphs rotated -90 deg CCW (even with text-orientation: upright), advancing
+  // -Y.
+  {
+    components::ComputedTextComponent text;
+    auto span = MakeSpan("AB");
+    span.textOrientation = TextOrientation::Upright;
+    text.spans.push_back(span);
+    auto params = MakeTextParams(20);
+    params.writingMode = WritingMode::SidewaysLr;
+    const auto runs = engine.layout(text, params);
+    ASSERT_THAT(runs, ElementsAre(RunGlyphsAre(SizeIs(2))));
+    EXPECT_THAT(runs[0].glyphs[0],
+                AllOf(Field(&TextGlyph::sideways, true),
+                      Field(&TextGlyph::rotateDegrees, DoubleNear(-90.0, 1e-5))));
+    EXPECT_THAT(runs[0].glyphs[1],
+                AllOf(Field(&TextGlyph::sideways, true),
+                      Field(&TextGlyph::rotateDegrees, DoubleNear(-90.0, 1e-5))));
+    EXPECT_LT(runs[0].glyphs[1].yPosition, runs[0].glyphs[0].yPosition);
+  }
+}
+
+TEST(TextEngineTest, SidewaysLrTextAnchorAndMultiLineBlockStacking) {
+  Registry registry;
+  FontManager fonts(registry);
+  TextEngine engine(fonts, registry);
+
+  auto layoutAnchor = [&](TextAnchor anchor) {
+    components::ComputedTextComponent text;
+    auto span = MakeSpan("AB");
+    span.textAnchor = anchor;
+    text.spans.push_back(span);
+    auto params = MakeTextParams(20);
+    params.writingMode = WritingMode::SidewaysLr;
+    return engine.layout(text, params);
+  };
+  const auto startRuns = layoutAnchor(TextAnchor::Start);
+  const auto middleRuns = layoutAnchor(TextAnchor::Middle);
+  const auto endRuns = layoutAnchor(TextAnchor::End);
+  ASSERT_THAT(startRuns, ElementsAre(RunGlyphsAre(SizeIs(2))));
+  ASSERT_THAT(middleRuns, ElementsAre(RunGlyphsAre(SizeIs(2))));
+  ASSERT_THAT(endRuns, ElementsAre(RunGlyphsAre(SizeIs(2))));
+  // The line runs upward from its start, so its extent is negative.
+  const TextGlyph& last = startRuns[0].glyphs[1];
+  const double extent = last.yPosition + last.yAdvance;
+  EXPECT_THAT(extent, Lt(0.0));
+  EXPECT_THAT(startRuns[0].glyphs[0].yPosition, DoubleNear(0.0, 1e-4));
+  EXPECT_THAT(middleRuns[0].glyphs[0].yPosition, DoubleNear(-extent * 0.5, 1e-4));
+  EXPECT_THAT(endRuns[0].glyphs[0].yPosition, DoubleNear(-extent, 1e-4));
+
+  auto layoutTwoLines = [&](WritingMode mode) {
+    components::ComputedTextComponent text;
+    auto span = MakeSpan("A\nB");
+    span.whiteSpace = WhiteSpace::Pre;
+    text.spans.push_back(span);
+    auto params = MakeTextParams(20);
+    params.writingMode = mode;
+    params.inlineSizePx = 200.0;
+    params.lineHeightPx = 30.0;
+    return engine.layout(text, params);
+  };
+  const auto rlLines = layoutTwoLines(WritingMode::SidewaysRl);
+  const auto lrLines = layoutTwoLines(WritingMode::SidewaysLr);
+  ASSERT_THAT(rlLines, ElementsAre(RunGlyphsAre(SizeIs(3))));
+  ASSERT_THAT(lrLines, ElementsAre(RunGlyphsAre(SizeIs(3))));
+  // Block flow: sideways-rl stacks lines right-to-left (-X); sideways-lr left-to-right (+X).
+  EXPECT_THAT(rlLines[0].glyphs[2].xPosition - rlLines[0].glyphs[0].xPosition,
+              DoubleNear(-30.0, 1e-4));
+  EXPECT_THAT(lrLines[0].glyphs[2].xPosition - lrLines[0].glyphs[0].xPosition,
+              DoubleNear(30.0, 1e-4));
+}
+
 TEST(TextEngineTest, FirstLinePseudoStyleTrimsToFirstWrappedLineWithInlineSize) {
   ParseWarningSink warnings;
   auto parsed = parser::SVGParser::ParseSVG(
@@ -7793,6 +8102,71 @@ TEST(TextEngineTest, FirstLineWrapBreakUsesLogicalClusterForRtlText) {
             std::string("\xD9\x86\xD9\x88\xD8\xB4\xD8\xAA\xD9\x86"));
 }
 
+// The text after a first line in a larger font starts a line of its own, where its smaller letters
+// fill the whole measure. It does not use up the space that is left on the first line.
+TEST(TextEngineTest, RtlTextAfterALargerFirstLineFillsItsOwnLines) {
+  DONNER_SKIP_UNLESS_FULL_TEXT_BUILT_IN();
+  constexpr std::string_view kAlef = "\xD7\x90";
+  double letterWidth = 0.0;
+  {
+    Registry registry;
+    FontManager fonts(registry);
+    ASSERT_THAT(static_cast<bool>(LoadResvgFont(fonts, "MPLUS1p-Regular.ttf", "Mplus Hebrew")),
+                testing::IsTrue());
+    TextEngine engine(fonts, registry, std::make_unique<TextBackendFull>(fonts, registry));
+    components::ComputedTextComponent text;
+    text.spans.push_back(MakeSpan(std::string(kAlef)));
+    auto params = MakeTextParams(20.0);
+    params.fontFamilies = {RcString("Mplus Hebrew")};
+    const auto runs = engine.layout(text, params);
+    ASSERT_THAT(runs, ElementsAre(RunGlyphsAre(SizeIs(1))));
+    letterWidth = runs[0].glyphs[0].xAdvance;
+    ASSERT_THAT(letterWidth, Gt(1.0));
+  }
+
+  // The first line holds two letters of double size and leaves the space of one small letter.
+  const double measure = letterWidth * 5.0 + 1.0;
+  std::ostringstream svg;
+  svg << R"(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 200"><style>
+        text { font-family: "Mplus Hebrew"; font-size: 20px; overflow-wrap: anywhere; inline-size: )"
+      << measure << R"(px; }
+        text::first-line { font-size: 40px; }
+      </style><text id="t" direction="rtl" x="200" y="50">)";
+  for (int i = 0; i < 8; ++i) {
+    svg << kAlef;
+  }
+  svg << "</text></svg>";
+  ParseWarningSink warnings;
+  auto parsed = parser::SVGParser::ParseSVG(svg.str(), warnings);
+  ASSERT_THAT(parsed, NoParseError());
+  SVGDocument document = std::move(parsed.result());
+  Registry& registry = document.registry();
+  const EntityHandle root = document.querySelector("#t")->entityHandle();
+  FontManager fonts(registry);
+  ASSERT_THAT(static_cast<bool>(LoadResvgFont(fonts, "MPLUS1p-Regular.ttf", "Mplus Hebrew")),
+              testing::IsTrue());
+  TextEngine engine(fonts, registry, std::make_unique<TextBackendFull>(fonts, registry));
+  engine.prepareForElement(root, warnings);
+  auto& text = registry.get<components::ComputedTextComponent>(root.entity());
+  engine.resolvePerSpanLayoutStyles(root, text);
+
+  auto params = MakeTextParams(20.0);
+  params.fontFamilies = {RcString("Mplus Hebrew")};
+  params.inlineSizePx = measure;
+  params.direction = Direction::Rtl;
+  std::map<double, size_t> lettersPerLine;
+  for (const auto& run : engine.layout(text, params)) {
+    for (const auto& glyph : run.glyphs) {
+      ++lettersPerLine[glyph.yPosition];
+    }
+  }
+  std::vector<size_t> counts;
+  for (const auto& [baseline, count] : lettersPerLine) {
+    counts.push_back(count);
+  }
+  EXPECT_THAT(counts, ElementsAre(2u, 5u, 1u));
+}
+
 TEST(TextEngineTest, FirstLinePseudoFontMetricsAreCachedAcrossChunks) {
   ParseWarningSink warnings;
   std::string chunks;
@@ -9201,5 +9575,199 @@ TEST(TextEngineTest, StretchedPathHitTestDoesNotLookBelowUnfinishedCells) {
 }
 
 }  // namespace
+
+namespace {
+
+/// Lays out the text `#t` of \p svg with the scripted backend. Returns the x and y position of each
+/// letter.
+std::map<char, Vector2d> ScriptedLetterPositions(const std::string& svg, TextLayoutParams params) {
+  ParseWarningSink warnings;
+  auto parsed = parser::SVGParser::ParseSVG(svg, warnings);
+  EXPECT_THAT(parsed, NoParseError());
+  SVGDocument document = std::move(parsed.result());
+  Registry& registry = document.registry();
+  const EntityHandle root = document.querySelector("#t")->entityHandle();
+
+  FontManager fontManager(registry);
+  TextEngine engine = MakeScriptedEngine(registry, fontManager);
+  engine.prepareForElement(root, warnings);
+  auto& text = registry.get<components::ComputedTextComponent>(root.entity());
+  engine.resolvePerSpanLayoutStyles(root, text);
+
+  std::map<char, Vector2d> result;
+  const auto runs = engine.layout(text, params);
+  for (size_t i = 0; i < runs.size(); ++i) {
+    for (const auto& glyph : runs[i].glyphs) {
+      const auto& span = text.spans[i];
+      const char letter = std::string_view(span.text)[span.start + glyph.cluster];
+      result.emplace(letter, Vector2d(glyph.xPosition, glyph.yPosition));
+    }
+  }
+  return result;
+}
+
+}  // namespace
+
+// The root's own box is on every line. On the first line it has the `::first-line` style, also when
+// all text is in a tspan with a style of its own.
+TEST(TextEngineTest, LineRelativeAlignmentUsesFirstLineRootBox) {
+  struct Shifts {
+    double firstLine;
+    double secondLine;
+  };
+  const auto shiftsFor = [](WritingMode mode, std::string_view firstLineRule,
+                            std::string_view alignment) {
+    const auto positions = [&](std::string_view value) {
+      std::ostringstream svg;
+      svg << R"(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 200"><style>
+            text { white-space: pre; font-size: 20px; writing-mode: )"
+          << mode << R"(; }
+            text::first-line { )"
+          << firstLineRule << R"( }
+            tspan { font-size: 10px; vertical-align: )"
+          << value << R"(; }
+          </style><text id="t" x="100" y="100"><tspan>A&#10;B</tspan></text></svg>)";
+      TextLayoutParams params = MakeTextParams(20.0);
+      params.writingMode = mode;
+      return ScriptedLetterPositions(svg.str(), params);
+    };
+    const auto aligned = positions(alignment);
+    const auto baseline = positions("baseline");
+    const auto shift = [&](char letter) {
+      const Vector2d delta = aligned.at(letter) - baseline.at(letter);
+      return isVertical(mode) ? delta.x : -delta.y;
+    };
+    return Shifts{shift('A'), shift('B')};
+  };
+  const auto shiftsAre = [](double firstLine, double secondLine) {
+    return AllOf(Field("firstLine", &Shifts::firstLine, DoubleNear(firstLine, 1e-4)),
+                 Field("secondLine", &Shifts::secondLine, DoubleNear(secondLine, 1e-4)));
+  };
+
+  // The scripted face has an ascent of 1em and a descent of 0.2em. The root's box is 40px on the
+  // first line and 20px on the second line.
+  const WritingMode horizontal = WritingMode::HorizontalTb;
+  EXPECT_THAT(shiftsFor(horizontal, "font-size: 40px;", "top"), shiftsAre(30.0, 10.0));
+  EXPECT_THAT(shiftsFor(horizontal, "font-size: 40px;", "center"), shiftsAre(12.0, 4.0));
+  EXPECT_THAT(shiftsFor(horizontal, "font-size: 40px;", "bottom"), shiftsAre(-6.0, -2.0));
+
+  // Vertical lines align central baselines, so each box extends 0.6em to both sides.
+  const WritingMode vertical = WritingMode::VerticalRl;
+  EXPECT_THAT(shiftsFor(vertical, "font-size: 40px;", "top"), shiftsAre(18.0, 6.0));
+  EXPECT_THAT(shiftsFor(vertical, "font-size: 40px;", "center"), shiftsAre(0.0, 0.0));
+  EXPECT_THAT(shiftsFor(vertical, "font-size: 40px;", "bottom"), shiftsAre(-18.0, -6.0));
+
+  // The tspan inherits the line height of the first line: (80 - 48) / 2 = 16px of leading above the
+  // root's 40px ascent, and (80 - 12) / 2 = 34px above the tspan's 10px ascent.
+  EXPECT_THAT(shiftsFor(horizontal, "font-size: 40px; line-height: 80px;", "top"),
+              shiftsAre(12.0, 10.0));
+}
+
+// `font-size-adjust` changes the size of the root's own box too, on every line, and a rule for the
+// first line that sets only a color changes nothing.
+TEST(TextEngineTest, LineRelativeAlignmentUsesTheAdjustedSizeOfTheRootBox) {
+  const auto topShifts = [](std::string_view firstLineRule) {
+    const auto positions = [&](std::string_view alignment) {
+      const std::string svg = std::string(R"(
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 200"><style>
+          text { white-space: pre; font-size: 20px; font-size-adjust: 1; }
+          text::first-line { )") +
+                              std::string(firstLineRule) +
+                              R"( }
+          tspan { font-size: 10px; font-size-adjust: none; vertical-align: )" +
+                              std::string(alignment) + R"(; }
+        </style><text id="t" y="100"><tspan>A&#10;B</tspan></text></svg>)";
+      return ScriptedLetterPositions(svg, MakeTextParams(20.0));
+    };
+    const auto aligned = positions("top");
+    const auto baseline = positions("baseline");
+    return std::vector<double>{baseline.at('A').y - aligned.at('A').y,
+                               baseline.at('B').y - aligned.at('B').y};
+  };
+
+  // The scripted face has an x-height of half an em, so the root's box is 40px and not 20px.
+  EXPECT_THAT(topShifts(""), ElementsAre(DoubleNear(30.0, 1e-4), DoubleNear(30.0, 1e-4)));
+  EXPECT_THAT(topShifts("fill: red;"), ElementsAre(DoubleNear(30.0, 1e-4), DoubleNear(30.0, 1e-4)));
+}
+
+// A `::first-letter` that declares its own alignment is a box of its own inside the tspan.
+TEST(TextEngineTest, FirstLetterAlignsApartFromItsElement) {
+  const auto layoutY = [](std::string_view firstLetterRule) {
+    const std::string svg = std::string(R"(
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 200"><style>
+        text { font-size: 40px; }
+        tspan { font-size: 10px; vertical-align: top; }
+        text::first-letter { )") +
+                            std::string(firstLetterRule) + R"( }
+      </style><text id="t" y="50"><tspan>AB</tspan></text></svg>)";
+    const auto positions = ScriptedLetterPositions(svg, MakeTextParams(40.0));
+    return std::vector<double>{positions.at('A').y, positions.at('B').y};
+  };
+
+  // The line extends from 40px above to 8px below the baseline at y = 50.
+  EXPECT_THAT(layoutY("vertical-align: bottom;"),
+              ElementsAre(DoubleNear(56.0, 1e-4), DoubleNear(20.0, 1e-4)));
+  EXPECT_THAT(layoutY("font-size: 20px; vertical-align: top;"),
+              ElementsAre(DoubleNear(30.0, 1e-4), DoubleNear(20.0, 1e-4)));
+
+  // Without its own alignment the letter shares the tspan's baseline.
+  EXPECT_THAT(layoutY("font-size: 20px;"),
+              ElementsAre(DoubleNear(30.0, 1e-4), DoubleNear(30.0, 1e-4)));
+}
+
+// `sideways-*` lines ignore `text-orientation`, also while layout looks for the end of the first
+// line.
+TEST(TextEngineTest, FirstLineOfSidewaysTextEndsWhereItsLineEnds) {
+  struct Result {
+    std::string firstLineText;
+    std::vector<double> positions;
+  };
+  const auto layoutText = [](WritingMode mode, std::string_view rule) {
+    std::ostringstream svg;
+    svg << R"(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 200"><style>
+          text { font-size: 20px; inline-size: 100px; text-orientation: upright; writing-mode: )"
+        << mode << "; }" << rule << R"(
+        </style><text id="t" x="50" y="100">aaa aaa aaa aaa</text></svg>)";
+    ParseWarningSink warnings;
+    auto parsed = parser::SVGParser::ParseSVG(svg.str(), warnings);
+    EXPECT_THAT(parsed, NoParseError());
+    SVGDocument document = std::move(parsed.result());
+    Registry& registry = document.registry();
+    const EntityHandle root = document.querySelector("#t")->entityHandle();
+
+    FontManager fontManager(registry);
+    TextEngine engine(fontManager, registry,
+                      std::make_unique<TextBackendSimple>(fontManager, registry));
+    engine.prepareForElement(root, warnings);
+    auto& text = registry.get<components::ComputedTextComponent>(root.entity());
+    engine.resolvePerSpanLayoutStyles(root, text);
+
+    TextLayoutParams params = MakeTextParams(20.0);
+    params.writingMode = mode;
+    params.inlineSizePx = 100.0;
+    Result result;
+    for (const auto& run : engine.layout(text, params)) {
+      for (const auto& glyph : run.glyphs) {
+        result.positions.push_back(glyph.xPosition);
+        result.positions.push_back(glyph.yPosition);
+      }
+    }
+    for (const auto& span : text.spans) {
+      if (span.hasFirstLinePseudoStyle) {
+        result.firstLineText +=
+            std::string_view(span.text).substr(span.start, span.end - span.start);
+      }
+    }
+    return result;
+  };
+
+  for (const WritingMode mode : {WritingMode::SidewaysRl, WritingMode::SidewaysLr}) {
+    SCOPED_TRACE(mode);
+    const Result plain = layoutText(mode, "");
+    const Result styled = layoutText(mode, "text::first-line { fill: red; }");
+    EXPECT_THAT(styled.firstLineText, Eq("aaa aaa "));
+    EXPECT_THAT(styled.positions, testing::Pointwise(DoubleNear(1e-4), plain.positions));
+  }
+}
 
 }  // namespace donner::svg
