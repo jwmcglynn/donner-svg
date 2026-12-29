@@ -866,6 +866,7 @@ void MarkSubtreeReplaced(EntityHandle handle) {
   }
 
   donner::components::ForAllChildrenRecursive(handle, [&](EntityHandle descendant) {
+    ++renderState.counters.replacedSubtreeVisits;
     if (descendant.entity() != handle.entity() &&
         descendant.all_of<components::ElementTypeComponent>()) {
       descendant.get_or_emplace<components::DirtyFlagsComponent>().mark(
