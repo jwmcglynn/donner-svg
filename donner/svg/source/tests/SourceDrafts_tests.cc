@@ -287,8 +287,8 @@ TEST(SourceDrafts, PastedDraftLetsOtherDraftsBeTriedAgain) {
   EXPECT_THAT(DifferencesAfterSourceEdits(view, 0, options), IsEmpty());
 }
 
-/// A canvas edit that makes room for typed text changes the pane, and the document then accepts text
-/// that the pane has already.
+/// A canvas edit that makes room for typed text changes the pane, and the document then accepts
+/// text that the pane has already.
 TEST(SourceDrafts, DeltasTellWhichOnesChangeThePane) {
   const std::string opened = InSvg("<rect id=\"r\" width=\"1234567890\"/><g/>");
   SourceView::Options options;
