@@ -403,8 +403,8 @@ TEST(DraftPositions, ReplacedDraftDoesNotStayNextToAnotherOne) {
 class RandomRangesTest : public testing::TestWithParam<unsigned> {};
 
 TEST_P(RandomRangesTest, ChangeThePaneLikeAString) {
-  constexpr std::string_view kTexts[] = {"<",    ">", "/>",  "\"", " x='1'", "<b",  "<d/>", "</g>",
-                                         "&", "abc", "\n", "<!--", "-->",    "",    "="};
+  constexpr std::string_view kTexts[] = {"<", ">",   "/>", "\"",   " x='1'", "<b", "<d/>", "</g>",
+                                         "&", "abc", "\n", "<!--", "-->",    "",   "="};
   constexpr unsigned kSequences = 200;
   const std::string source = InSvg("<g id=\"a\"><b x=\"1\"/></g><c y=\"2\"/>");
   for (unsigned sequence = 0; sequence < kSequences && !HasFailure(); ++sequence) {
