@@ -747,9 +747,15 @@ void ForEachDecorationGlyph(const TextRun& run, std::span<const VisualDecoration
   }
 }
 
+/// Widest gap between two text chunks that a decoration crosses, in font sizes. It is twice a usual
+/// word space, so tracked letters and justified words stay on one line but table columns do not.
+constexpr double kMaximumDecorationGapEm = 0.5;
+
 struct StraightDecorationSegment {
+  double maximumChunkGap = 0;  //!< Widest gap to another text chunk that a segment crosses.
   std::optional<uint32_t> previousOrder;
-  std::size_t chunk = 0;
+  std::size_t chunk = 0;      //!< Text chunk of the last glyph of the segment.
+  std::size_t nextChunk = 0;  //!< Text chunk of the next glyph.
   bool active = false;
   double left = 0;
   double right = 0;
@@ -764,13 +770,10 @@ struct StraightDecorationSegment {
     active = false;
   }
 
-  /// Ends the segment if the next glyph is in another text chunk than the glyphs before it.
-  template <typename Fn>
-  void enterChunk(std::size_t nextChunk, const Fn& segment) {
-    if (nextChunk != chunk) {
-      flush(segment);
-    }
-    chunk = nextChunk;
+  /// Whether a glyph from \p start to \p end is in another text chunk with a wide gap before it.
+  /// The gap can be on either side, because right-to-left chunks follow each other to the left.
+  bool leavesChunk(double start, double end) const {
+    return nextChunk != chunk && std::max(start - right, left - end) > maximumChunkGap;
   }
 
   bool consecutive(const TextGlyph& glyph) const {
@@ -787,10 +790,11 @@ struct StraightDecorationSegment {
   /// Extends the segment over \p glyph up to \p end, or starts another one.
   template <typename Fn>
   void add(const TextGlyph& glyph, double end, const Fn& segment) {
-    if (active &&
-        (std::abs(glyph.yPosition - baseline) >= 1e-6 || glyph.rotateDegrees != rotation)) {
+    if (active && (std::abs(glyph.yPosition - baseline) >= 1e-6 ||
+                   glyph.rotateDegrees != rotation || leavesChunk(glyph.xPosition, end))) {
       flush(segment);
     }
+    chunk = nextChunk;
     if (!active) {
       left = glyph.xPosition;
       right = end;
@@ -833,12 +837,13 @@ TextGlyph VerticalDecorationGlyph(WritingMode mode, TextGlyph glyph, double cent
 template <typename SegmentFn>
 void ForEachVerticalSegment(const TextRun& run, std::span<const VisualDecorationGlyph> visual,
                             double central, const SegmentFn& segment) {
-  StraightDecorationSegment current;
+  StraightDecorationSegment current{.maximumChunkGap =
+                                        kMaximumDecorationGapEm * run.usedFontSizePx};
   const auto withRotation = [&](double left, double baseline, double right) {
     segment(left, baseline, right, current.rotation);
   };
   ForEachDecorationGlyph(run, visual, [&](const TextGlyph& source, std::size_t chunk) {
-    current.enterChunk(chunk, withRotation);
+    current.nextChunk = chunk;
     const TextGlyph glyph = VerticalDecorationGlyph(run.writingMode, source, central);
     if (!visual.empty()) {
       current.advance(glyph, withRotation);
@@ -916,8 +921,8 @@ void EmitVerticalDecoration(const TextRun& run, const DecorationBand& band, doub
 }
 
 /// Calls `segment(left, baseline, right)` for each straight decoration segment of a run: one for
-/// each group of successive glyphs of a text chunk on a baseline. So each wrapped line has its own,
-/// and no segment crosses the gap between two chunks.
+/// each group of successive glyphs on a baseline. So each wrapped line has its own, and so have
+/// text chunks with a wide gap between them.
 ///
 /// \p visual holds the glyphs in visual order if the run has bidirectional text, or else nothing.
 /// Then a segment also ends where another span's glyphs come between, which the global visual order
@@ -925,9 +930,10 @@ void EmitVerticalDecoration(const TextRun& run, const DecorationBand& band, doub
 template <typename SegmentFn>
 void ForEachStraightSegment(const TextRun& run, std::span<const VisualDecorationGlyph> visual,
                             const SegmentFn& segment) {
-  StraightDecorationSegment current;
+  StraightDecorationSegment current{.maximumChunkGap =
+                                        kMaximumDecorationGapEm * run.usedFontSizePx};
   ForEachDecorationGlyph(run, visual, [&](const TextGlyph& glyph, std::size_t chunk) {
-    current.enterChunk(chunk, segment);
+    current.nextChunk = chunk;
     if (!visual.empty()) {
       current.advance(glyph, segment);
     } else if (DecorationGlyphVisible(glyph)) {
