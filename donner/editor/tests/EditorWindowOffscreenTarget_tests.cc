@@ -245,7 +245,7 @@ TEST(EditorWindowOffscreenTargetTest, AFrameReadbackWaitsForSlowWorkAndFailsAtIt
   }
   geode::GeodeDevice& device = *window.geodeFramebufferDevice();
   auto& metal = static_cast<gpu::metal::MetalDevice&>(device.runtimeDevice());
-  constexpr std::chrono::milliseconds kShortLimit(100);
+  static constexpr std::chrono::milliseconds kShortLimit(100);
 
   ASSERT_THAT(metal.pauseSubmissionsForTest(), gpu::IsOk());
   device.setDefaultQueueIdleStallBoundForTesting(6 * geode::kDefaultGpuWaitTimeout);
