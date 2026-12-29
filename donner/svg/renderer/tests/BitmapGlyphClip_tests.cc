@@ -581,11 +581,11 @@ TEST(BitmapGlyphClipTest, MaskHidesItsElementIfALimitRefusedAGlyphOfItsClips) {
   struct Case {
     std::string_view label;
     std::size_t decodeLimit;
-    std::vector<std::uint8_t> besideTheEmoji;
+    bool hidesAll;
   };
   const Case cases[] = {
-      {"within the limit", emoji, lime},
-      {"over the limit", emoji - 1, hidden},
+      {"within the limit", emoji, false},
+      {"over the limit", emoji - 1, true},
   };
   for (const Case& c : cases) {
     for (const std::string_view clip : {"url(#emoji)", "url(#outer)"}) {
@@ -605,8 +605,15 @@ TEST(BitmapGlyphClipTest, MaskHidesItsElementIfALimitRefusedAGlyphOfItsClips) {
       for (const std::string_view frame : {"first frame", "second frame"}) {
         SCOPED_TRACE(frame);
         const RendererBitmap bitmap = Draw(*document);
-        EXPECT_THAT(PixelAt(bitmap, 68, 60), testing::ElementsAreArray(hidden));
-        EXPECT_THAT(PixelAt(bitmap, 2, 2), testing::ElementsAreArray(c.besideTheEmoji));
+        if (c.hidesAll) {
+          RendererBitmap transparent = bitmap;
+          std::fill(transparent.pixels.begin(), transparent.pixels.end(), std::uint8_t{0});
+          editor::tests::CompareBitmapToBitmap(bitmap, transparent, "mask_with_a_refused_emoji",
+                                               editor::tests::PixelmatchIdentityParams());
+        } else {
+          EXPECT_THAT(PixelAt(bitmap, 68, 60), testing::ElementsAreArray(hidden));
+          EXPECT_THAT(PixelAt(bitmap, 2, 2), testing::ElementsAreArray(lime));
+        }
       }
     }
   }

@@ -18147,9 +18147,8 @@ TEST_F(RendererGeodeTest, MaskWithARefusedGradientLayerHidesAnImage) {
   limited.setGradientStopBudgetForTesting(1);
   limited.draw(limitedDocument);
   ASSERT_TRUE(limited.resourceStats().drawBudgetRejected);
-  const RendererBitmap refused = limited.takeSnapshot();
-  EXPECT_THAT(PixelAt(refused, 16, 16), IsTransparent());
-  EXPECT_THAT(PixelAt(refused, 48, 16), IsTransparent());
+  constexpr std::array<uint8_t, 4> kHidden = {0, 0, 0, 0};
+  expectHalves(limited.takeSnapshot(), kHidden, kHidden, "mask_with_a_refused_gradient_layer");
 }
 
 // A mask that lost a draw to the frame's limits must not show content that the draw would hide. An
@@ -18218,7 +18217,8 @@ TEST_F(RendererGeodeTest, MaskWithAnIncompleteFilterImageStaysHidden) {
     for (int frame = 1; frame <= 2; ++frame) {
       SCOPED_TRACE(testing::Message() << "frame " << frame);
       limited.draw(document);
-      EXPECT_THAT(PixelAt(limited.takeSnapshot(), 48, 32), IsTransparent());
+      constexpr std::array<uint8_t, 4> kHidden = {0, 0, 0, 0};
+      expectHalves(limited.takeSnapshot(), kHidden, kHidden, "mask_with_an_incomplete_image");
     }
   }
 }

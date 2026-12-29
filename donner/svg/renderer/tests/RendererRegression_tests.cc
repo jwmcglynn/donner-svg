@@ -16960,9 +16960,10 @@ TEST_F(RendererRegressionTests, CssMaskTinySkiaSurfaceRejectionStopsRemainingCom
   ASSERT_NE(renderer.cssMaskWorkBudget(), nullptr);
   EXPECT_THAT(renderer.cssMaskWorkBudget()->refusals, testing::Gt(0u));
   EXPECT_TRUE(stats.cssMaskWorkRejected);
-  const RendererBitmap actual = renderer.takeSnapshot();
-  ASSERT_EQ(actual.dimensions, Vector2i(16, 16));
-  EXPECT_THAT(PixelAt(actual, 8, 8), testing::ElementsAre(0, 0, 0, 0));
+  SVGDocument empty = instantiateSubtree("", {}, Vector2i(16, 16));
+  editor::tests::CompareBitmapToBitmap(
+      renderer.takeSnapshot(), RenderDocumentWithBackend(empty, RendererBackend::TinySkia),
+      "css_mask_surface_rejection", editor::tests::PixelmatchIdentityParams());
 }
 
 TEST_F(RendererRegressionTests, CssMaskNestedMaskBudgetExhaustionClearsEnclosingExcludeMask) {
@@ -17180,7 +17181,10 @@ TEST_F(RendererRegressionTests, CssMaskMixedStackGradientRejectionFailsClosed) {
   renderer.endFrameResourceScope();
 
   EXPECT_TRUE(stats.cssMaskWorkRejected);
-  EXPECT_THAT(PixelAt(renderer.takeSnapshot(), 16, 16), testing::ElementsAre(0, 0, 0, 0));
+  SVGDocument empty = instantiateSubtree("", {}, Vector2i(32, 32));
+  editor::tests::CompareBitmapToBitmap(
+      renderer.takeSnapshot(), RenderDocumentWithBackend(empty, RendererBackend::TinySkia),
+      "css_mask_mixed_stack_rejection", editor::tests::PixelmatchIdentityParams());
 }
 
 TEST_F(RendererRegressionTests, CssMaskRepeatSpaceLeavesEqualGapsBetweenWholeTiles) {
@@ -17931,26 +17935,26 @@ TEST_F(RendererRegressionTests, MaskWithALostPatternTileInASnapshotDoesNotShowWh
   struct PatternCase {
     std::string_view label;
     std::string_view pattern;
-    std::array<uint8_t, 4> expected;
+    std::string_view expected;  ///< Content of a document that looks the same.
   };
   constexpr PatternCase kCases[] = {
       {"ordinary_tile_with_ink_elsewhere",
        R"svg(<pattern id="p" width="64" height="64" patternUnits="userSpaceOnUse">
                <rect width="8" height="8"/></pattern>)svg",
-       {0, 128, 0, 255}},
+       R"svg(<path d="M8 0H64V64H0V8H8Z" fill="#008000"/>)svg"},
       {"tile_below_the_smallest_size",
        R"svg(<pattern id="p" width="1e-17" height="1e-17" patternUnits="userSpaceOnUse">
                <rect width="1e-17" height="1e-17"/></pattern>)svg",
-       {0, 0, 0, 0}},
+       ""},
       {"tile_past_the_exact_pixels",
        R"svg(<pattern id="p" x="1e20" width="1e5" height="64" patternUnits="userSpaceOnUse">
                <rect x="1e20" width="1e5" height="64"/></pattern>)svg",
-       {0, 0, 0, 0}},
+       ""},
       {"transform_past_double",
        R"svg(<pattern id="p" x="1e200" width="64" height="64" patternUnits="userSpaceOnUse"
                       patternTransform="scale(1e200)">
                <rect x="1e200" width="64" height="64"/></pattern>)svg",
-       {0, 0, 0, 0}},
+       ""},
   };
   for (const PatternCase& patternCase : kCases) {
     SCOPED_TRACE(patternCase.label);
@@ -17958,7 +17962,8 @@ TEST_F(RendererRegressionTests, MaskWithALostPatternTileInASnapshotDoesNotShowWh
         R"svg(<rect width="64" height="64" fill="white"/>)svg" + std::string(patternCase.pattern) +
         R"svg(<rect width="64" height="64" fill="url(#p)"/>)svg");
     document.setThreadingMode(ThreadingMode::ConcurrentDom);
-    ExpectMiddlePixelInEachFrame(document, patternCase.expected);
+    ExpectImageInEachFrame(document, ImageOf(patternCase.expected),
+                           "lost_pattern_" + std::string(patternCase.label));
   }
 }
 
@@ -19266,14 +19271,18 @@ TEST_F(RendererRegressionTests, TinySkiaMaskWithAnIncompleteFilterImageStaysHidd
     for (int frame = 1; frame <= 2; ++frame) {
       SCOPED_TRACE(testing::Message() << "frame " << frame);
       limited.draw(document);
-      EXPECT_THAT(PixelAt(limited.takeSnapshot(), 48, 32), testing::ElementsAre(0, 0, 0, 0));
+      SVGDocument empty = instantiateSubtree("", {}, Vector2i(64, 64));
+      editor::tests::CompareBitmapToBitmap(
+          limited.takeSnapshot(), RenderDocumentWithBackend(empty, RendererBackend::TinySkia),
+          "mask_with_an_incomplete_image", editor::tests::PixelmatchIdentityParams());
     }
   }
 }
 
 // An feImage whose clips need more surfaces than a frame allows loses its last shape, which hides
 // the right half. The image must not be kept: the next frame would show what the shape hides.
-// Geode reuses the surfaces of its clips, so there the image can be complete.
+// Geode reuses the surfaces of its clips, so there the image can be complete. The content is then
+// drawn as it is with one clip.
 TEST_F(RendererRegressionTests, MaskWithAFilterImageThatLostAClipStaysHidden) {
   const auto svgWithClips = [](std::size_t clipCount) {
     std::string svg = R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"><defs>
@@ -19308,14 +19317,19 @@ TEST_F(RendererRegressionTests, MaskWithAFilterImageThatLostAClipStaysHidden) {
       return frames;
     };
 
-    for (const RendererBitmap& complete : drawTwoFrames(1)) {
+    const std::vector<RendererBitmap> completeFrames = drawTwoFrames(1);
+    for (const RendererBitmap& complete : completeFrames) {
       ASSERT_THAT(PixelAt(complete, 16, 32), testing::ElementsAre(0, 128, 0, 255));
       ASSERT_THAT(PixelAt(complete, 48, 32), testing::ElementsAre(0, 0, 0, 0));
     }
     int frame = 0;
     for (const RendererBitmap& actual : drawTwoFrames(RendererSurfaceBudget::kMaximumSurfaces)) {
       SCOPED_TRACE(testing::Message() << "frame " << ++frame);
-      EXPECT_THAT(PixelAt(actual, 48, 32), testing::ElementsAre(0, 0, 0, 0));
+      const bool isComplete =
+          ActiveRendererBackend() == RendererBackend::Geode && PixelAt(actual, 16, 32)[3] != 0;
+      editor::tests::CompareBitmapToBitmap(
+          actual, isComplete ? completeFrames.front() : ImageOf(""),
+          "mask_with_an_image_that_lost_a_clip", editor::tests::PixelmatchIdentityParams());
     }
   }
 }
@@ -19600,6 +19614,8 @@ TEST_F(RendererRegressionTests, MaskWithAShapeWhoseClipWasRefusedInPreparationHi
       {"basic_shape_in_a_nested_clip_path", "url(#outer)", "url(#outer)", spent},
       {"basic_shape_in_a_clip_path_that_refers_to_itself", "url(#cyclic)", "url(#cyclic)", spent},
   };
+  const RendererBitmap shown = ImageOf(R"svg(<rect width="64" height="64" fill="#008000"/>)svg");
+  const RendererBitmap hidden = ImageOf("");
   const std::string definitions = "<defs>" + ClipPathsWithManyReferences() + "</defs>";
   const auto documentWithMask = [&](std::string_view before, std::string_view maskContent) {
     return ParseSvg(R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">)svg" +
@@ -19619,13 +19635,13 @@ TEST_F(RendererRegressionTests, MaskWithAShapeWhoseClipWasRefusedInPreparationHi
     {
       SCOPED_TRACE("a white shape within the limits");
       SVGDocument document = documentWithMask("", shape("white", c.withinLimits));
-      ExpectMiddlePixelInEachFrame(document, {0, 128, 0, 255});
+      ExpectImageInEachFrame(document, shown, "clip_within_the_limits_" + std::string(c.label));
     }
     SCOPED_TRACE("a black shape over the limit");
     SVGDocument document =
         documentWithMask(c.before, R"svg(<rect width="64" height="64" fill="white"/>)svg" +
                                        shape("black", c.refused));
-    ExpectMiddlePixelInEachFrame(document, {0, 0, 0, 0});
+    ExpectImageInEachFrame(document, hidden, "refused_clip_" + std::string(c.label));
   }
 }
 
@@ -19662,8 +19678,12 @@ TEST_F(RendererRegressionTests, AtlasDrawsTheDocumentAfterAnElementThatItsMaskHi
   const RendererBitmap atlas =
       RenderDocumentsToAtlasBitmap(*renderer, placements, Vector2i(32, 16));
 
-  EXPECT_THAT(PixelAt(atlas, 8, 8), test::Rgba(0, 0, 255, 255));
-  EXPECT_THAT(PixelAt(atlas, 24, 8), test::Rgba(0, 255, 0, 255));
+  SVGDocument expected = instantiateSubtree(
+      "<rect width='16' height='16' fill='blue'/><rect x='16' width='16' height='16' fill='lime'/>",
+      {}, Vector2i(32, 16));
+  editor::tests::CompareBitmapToBitmap(
+      atlas, RenderDocumentWithBackend(expected, ActiveRendererBackend()),
+      "atlas_after_a_hidden_element", editor::tests::PixelmatchIdentityParams());
 }
 
 /// The second range is in front of the first one in the document, so its draw order is lower.
@@ -19705,7 +19725,11 @@ TEST_F(RendererRegressionTests, FrameDrawsTheRangeAfterAnElementThatItsMaskHides
     drawElement("#before");
     renderer->endFrame();
 
-    EXPECT_THAT(PixelAt(renderer->takeSnapshot(), 8, 8), test::Rgba(0, 0, 255, 255));
+    SVGDocument expected =
+        instantiateSubtree("<rect width='16' height='16' fill='blue'/>", {}, Vector2i(16, 16));
+    editor::tests::CompareBitmapToBitmap(
+        renderer->takeSnapshot(), RenderDocumentWithBackend(expected, ActiveRendererBackend()),
+        "range_after_a_hidden_element", editor::tests::PixelmatchIdentityParams());
   }
 }
 
@@ -20097,13 +20121,13 @@ TEST_F(RendererRegressionTests, CssMaskLayerWithAShapeThatCannotBeDrawnDoesNotSh
     std::string_view layers;
     std::string_view path;
     std::string_view stroke;
-    std::array<uint8_t, 4> expected;
+    std::string_view expected;  ///< Content of a document that looks the same.
   };
   constexpr std::string_view kPastIntegers = "M-1e12 -1e12H1e12V1e12H-1e12Z";
   constexpr std::string_view kPastFloat = "M-1e300 -1e300H1e300V1e300H-1e300Z";
   constexpr std::string_view kOutside = "M1e12 1e12H2e12V2e12H1e12Z";
-  constexpr std::array<uint8_t, 4> kHidden = {0, 0, 0, 0};
-  constexpr std::array<uint8_t, 4> kShown = {0, 128, 0, 255};
+  constexpr std::string_view kHidden = "";
+  constexpr std::string_view kShown = R"svg(<rect width="64" height="64" fill="#008000"/>)svg";
   for (const Case& c : {
            Case{"subtract", "url(#all), url(#white)", kPastIntegers, "0", kHidden},
            Case{"subtract", "url(#all), url(#white)", kPastFloat, "0", kHidden},
@@ -20132,13 +20156,8 @@ TEST_F(RendererRegressionTests, CssMaskLayerWithAShapeThatCannotBeDrawnDoesNotSh
           <rect width="64" height="64" fill="#008000" style="mask-image: )svg" +
         std::string(c.layers) + "; mask-composite: " + std::string(c.composite) +
         R"svg("/></svg>)svg");
-    const std::unique_ptr<RendererInterface> renderer =
-        CreateRendererInstance(ActiveRendererBackend());
-    for (int frame = 0; frame < 3; ++frame) {
-      SCOPED_TRACE(testing::Message() << "frame=" << frame);
-      renderer->draw(document);
-      EXPECT_THAT(PixelAt(renderer->takeSnapshot(), 32, 32), testing::ElementsAreArray(c.expected));
-    }
+    ExpectImageInEachFrame(document, ImageOf(c.expected),
+                           "mask_layer_with_a_lost_shape_" + std::string(c.composite));
   }
 }
 
