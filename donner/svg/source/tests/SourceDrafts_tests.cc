@@ -264,6 +264,26 @@ INSTANTIATE_TEST_SUITE_P(
                     RoomCase{"OnCanvasNextToAnotherDraft", &RemoveRectOnCanvas, true}),
     [](const testing::TestParamInfo<RoomCase>& info) { return info.param.name; });
 
+/// An element without a closing tag is read together with the text around it. An error in another
+/// draft there is not the one of the element.
+TEST(SourceDrafts, UnclosedElementKeepsItsErrorNextToAnotherDraft) {
+  const std::string source = InSvg("<a/><b/><text>one</text>");
+  const TextEdit unclosed{"<a/>", "<a>"};
+  SourceView alone = OpenView(source);
+  const SourceEditResult expected = ApplyToPane(alone, unclosed, /*whileTyping=*/true);
+  ASSERT_THAT(expected, IsSyntaxDraft());
+  ASSERT_THAT(expected.diagnostic, testing::Ne(std::nullopt));
+
+  SourceView view = OpenView(source);
+  EXPECT_THAT(ApplyToPane(view, {"one", "&#65d"}), IsSyntaxDraft());
+  EXPECT_THAT(ApplyToPane(view, unclosed), IsSyntaxDraft());
+
+  ASSERT_THAT(view.drafts().entries(), SizeIs(2));
+  const ParseDiagnostic& diagnostic = view.drafts().entries().front().diagnostic;
+  EXPECT_THAT(diagnostic.reason, Eq(expected.diagnostic->reason));
+  EXPECT_THAT(diagnostic.kind, Eq(DiagnosticKind::UnclosedElement));
+}
+
 /// Two drafts in one text, so that each one is read together with the other. One of them is only
 /// too long. It is accepted as soon as there is room, although the other one is still not valid.
 TEST(SourceDrafts, ValidDraftIsAcceptedNextToABrokenOneInTheSameText) {
