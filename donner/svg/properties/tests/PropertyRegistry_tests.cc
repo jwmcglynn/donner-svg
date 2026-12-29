@@ -133,6 +133,9 @@ TEST(PropertyRegistryTest, KeywordValuesExposeSupportedSpellings) {
   EXPECT_THAT(PropertyRegistry::keywordValues("font-size"), testing::Contains("larger"));
   EXPECT_THAT(PropertyRegistry::keywordValues("font-weight"), testing::Contains("bolder"));
   EXPECT_THAT(PropertyRegistry::keywordValues("cursor"), testing::Contains("crosshair"));
+  EXPECT_THAT(PropertyRegistry::keywordValues("display"),
+              testing::AllOf(testing::Contains("flow-root"), testing::Contains("inline-flex"),
+                             testing::Not(testing::Contains("-webkit-box"))));
   EXPECT_THAT(PropertyRegistry::keywordValues("fill"),
               testing::ElementsAre("none", "context-fill", "context-stroke"));
   EXPECT_THAT(PropertyRegistry::keywordValues("stroke"),

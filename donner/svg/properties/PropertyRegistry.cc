@@ -215,10 +215,101 @@ constexpr std::pair<std::string_view, Display> kDisplayKeywords[] = {
     {"table-cell", Display::TableCell},
     {"table-caption", Display::TableCaption},
     {"none", Display::None},
+    {"flow", Display::Block},
+    {"flow-root", Display::FlowRoot},
+    {"flex", Display::Flex},
+    {"inline-flex", Display::InlineFlex},
+    {"grid", Display::Grid},
+    {"inline-grid", Display::InlineGrid},
+    {"ruby", Display::Ruby},
+    {"ruby-base", Display::RubyBase},
+    {"ruby-text", Display::RubyText},
+    {"ruby-base-container", Display::RubyBaseContainer},
+    {"ruby-text-container", Display::RubyTextContainer},
+    {"run-in", Display::RunIn},
 };
+
+/// Older names that browsers accept. \ref PropertyRegistry::keywordValues does not list them.
+constexpr std::pair<std::string_view, Display> kDisplayLegacyKeywords[] = {
+    {"-webkit-box", Display::WebkitBox},
+    {"-webkit-inline-box", Display::WebkitInlineBox},
+    {"-webkit-flex", Display::Flex},
+    {"-webkit-inline-flex", Display::InlineFlex},
+};
+
+/// Row of \ref kDisplayPairs and \ref kDisplayListItems for each `<display-outside>` keyword.
+constexpr std::pair<std::string_view, std::size_t> kDisplayOutsideKeywords[] = {
+    {"block", 0},
+    {"inline", 1},
+    {"run-in", 2},
+};
+
+/// Column of \ref kDisplayPairs for each `<display-inside>` keyword. The first two are also the
+/// columns of \ref kDisplayListItems.
+constexpr std::pair<std::string_view, std::size_t> kDisplayInsideKeywords[] = {
+    {"flow", 0}, {"flow-root", 1}, {"table", 2}, {"flex", 3}, {"grid", 4}, {"ruby", 5},
+};
+
+/// The value of a `<display-outside>` and a `<display-inside>` keyword together.
+constexpr std::array<std::array<Display, 6>, 3> kDisplayPairs = {{
+    {Display::Block, Display::FlowRoot, Display::Table, Display::Flex, Display::Grid,
+     Display::BlockRuby},
+    {Display::Inline, Display::InlineBlock, Display::InlineTable, Display::InlineFlex,
+     Display::InlineGrid, Display::Ruby},
+    {Display::RunIn, Display::RunInFlowRoot, Display::RunInTable, Display::RunInFlex,
+     Display::RunInGrid, Display::RunInRuby},
+}};
+
+/// The value of `list-item` together with a `<display-outside>` keyword and `flow` or `flow-root`.
+constexpr std::array<std::array<Display, 2>, 3> kDisplayListItems = {{
+    {Display::ListItem, Display::FlowRootListItem},
+    {Display::InlineListItem, Display::InlineFlowRootListItem},
+    {Display::RunInListItem, Display::RunInFlowRootListItem},
+}};
+
+/// Parses the `display` values that have two or three keywords, in any order.
+std::optional<Display> ParseMultiKeywordDisplay(std::span<const css::ComponentValue> components) {
+  std::optional<std::size_t> outside;
+  std::optional<std::size_t> inside;
+  bool listItem = false;
+  for (const css::ComponentValue& component : components) {
+    if (component.tryGetToken<css::Token::Whitespace>()) {
+      continue;
+    }
+    const auto* ident = component.tryGetToken<css::Token::Ident>();
+    if (!ident) {
+      return std::nullopt;
+    }
+    if (const auto row = LookupKeyword(ident->value, kDisplayOutsideKeywords); row && !outside) {
+      outside = row;
+    } else if (const auto column = LookupKeyword(ident->value, kDisplayInsideKeywords);
+               column && !inside) {
+      inside = column;
+    } else if (!listItem && ident->value.equalsLowercase("list-item")) {
+      listItem = true;
+    } else {
+      return std::nullopt;
+    }
+  }
+
+  // SPEC: CSS Display 3 section 2.3 (Generating Marker Boxes): only `flow` and `flow-root` combine
+  // with `list-item`. Without an inner or an outer keyword, `flow` and `block` apply.
+  if (listItem) {
+    const auto& row = kDisplayListItems[outside.value_or(0)];
+    const std::size_t column = inside.value_or(0);
+    return column < row.size() ? std::optional(row[column]) : std::nullopt;
+  }
+  return outside && inside ? std::optional(kDisplayPairs[*outside][*inside]) : std::nullopt;
+}
 
 ParseResult<Display> ParseDisplay(std::span<const css::ComponentValue> components) {
   if (const auto value = ParseKeyword(components, kDisplayKeywords)) {
+    return *value;
+  }
+  if (const auto value = ParseKeyword(components, kDisplayLegacyKeywords)) {
+    return *value;
+  }
+  if (const auto value = ParseMultiKeywordDisplay(components)) {
     return *value;
   }
 
