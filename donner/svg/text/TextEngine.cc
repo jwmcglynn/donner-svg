@@ -11511,12 +11511,17 @@ private:
         usedFont, AdjustFontSize(backend_, usedFont, specifiedSizePx, fontSizeAdjust));
   }
 
+  /// The face that the font properties of the text element select and the backend can read.
+  FontHandle textFace() const {
+    return selectBackendSafeFont(backend_, fontManager_,
+                                 ResolveFace(fontManager_, params_.fontFamilies, params_.fontWeight,
+                                             params_.fontStyle, params_.fontStretch, baseFont_));
+  }
+
   /// The `normal` line height of the text element, from the face and the size that its font
   /// properties select.
   double textNormalLineHeight() const {
-    const FontHandle font = ResolveFace(fontManager_, params_.fontFamilies, params_.fontWeight,
-                                        params_.fontStyle, params_.fontStretch, baseFont_);
-    return normalBoxLineHeight(font, baseFontSizePx_, params_.fontSizeAdjust);
+    return normalBoxLineHeight(textFace(), baseFontSizePx_, params_.fontSizeAdjust);
   }
 
   /// The height of the text element's box on the first line. It uses the font and the size that the
@@ -11656,7 +11661,7 @@ private:
                            box.fontSizeAdjust.value_or(text_.rootFontSizeAdjust),
                            box.alignmentBaseline, box.lineHeightPx);
     }
-    return rootBoxExtent(baseFont_, baseFontSizePx_, text_.rootFontSizeAdjust,
+    return rootBoxExtent(textFace(), baseFontSizePx_, text_.rootFontSizeAdjust,
                          text_.rootAlignmentBaseline, params_.lineHeightPx);
   }
 
