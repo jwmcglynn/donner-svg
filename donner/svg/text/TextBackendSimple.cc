@@ -1476,7 +1476,8 @@ void ApplyJoinedColorGlyphs(std::vector<TextBackend::ShapedGlyph>& glyphs,
     if (joined || output != i) {
       const auto* base =
           previousOrientation == TextOrientation::Upright ? &glyphs[output - 1] : nullptr;
-      glyph = metrics.glyph(scalar, orientation, previous, base,
+      const int kernedGlyph = orientation == previousOrientation ? previous : 0;
+      glyph = metrics.glyph(scalar, orientation, kernedGlyph, base,
                             joined ? joined->glyph : glyph.glyphIndex);
     }
     glyphs[output++] = glyph;
@@ -1542,7 +1543,9 @@ TextBackend::ShapedRun ShapeSimpleRun(SimpleScalarSequence& sequence,
         metrics.glyphOrientation(scalar->codepoint, previousOrientation);
     const auto* base =
         previousOrientation == TextOrientation::Upright ? &result.glyphs.back() : nullptr;
-    result.glyphs.push_back(metrics.glyph(*scalar, orientation, previousGlyph, base));
+    // INVARIANT: An upright and a rotated glyph have no common baseline and are not kerned.
+    const int kernedGlyph = orientation == previousOrientation ? previousGlyph : 0;
+    result.glyphs.push_back(metrics.glyph(*scalar, orientation, kernedGlyph, base));
     previousGlyph = result.glyphs.back().glyphIndex;
     previousOrientation = orientation;
   }

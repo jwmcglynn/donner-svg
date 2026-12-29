@@ -649,6 +649,80 @@ TEST_P(TextBaselineOrientationTest, RotatedQuotationMarksShapeLikeSidewaysText) 
   }
 }
 
+/// Two characters in one span, or in two spans that differ in their paint.
+struct PairCase {
+  std::string_view first;
+  std::string_view second;
+
+  std::string content(bool split) const {
+    return std::string(first) +
+           (split ? "<tspan fill='red'>" + std::string(second) + "</tspan>" : std::string(second));
+  }
+};
+
+/// Vertical text with \p content and \p style.
+std::string VerticalText(std::string_view content, std::string_view style) {
+  return "<text font-size='100' writing-mode='vertical-rl' style='" + std::string(style) + "'>" +
+         std::string(content) + "</text>";
+}
+
+TEST_P(TextBaselineOrientationTest, PaintSpansKeepTheKerningOfRotatedQuotationMarks) {
+  // The font kerns every pair and has no `vert` alternate of the quotation marks.
+  for (const PairCase& pair : {PairCase{"A", "&#x201D;"}, PairCase{"&#x201D;", "A"},
+                               PairCase{"A", "&#x201C;"}, PairCase{"&#x201C;", "A"}}) {
+    SCOPED_TRACE(pair.content(false));
+    const LaidOutText joined = layout(VerticalText(pair.content(false), ""));
+    ASSERT_THAT(joined.rotations(), ElementsAre(90.0, 90.0));
+    const LaidOutText unkerned = layout(VerticalText(pair.content(false), "font-kerning:none"));
+    ASSERT_THAT(unkerned.yPositions(), SizeIs(2));
+    ASSERT_THAT(joined.yPositions().back(), testing::Lt(unkerned.yPositions().back() - 5.0));
+    EXPECT_THAT(layout(VerticalText(pair.content(true), "")).placements(),
+                Pointwise(PlacedNear(kTolerance), joined.placements()));
+  }
+}
+
+TEST_P(TextBaselineOrientationTest, RotatedQuotationMarksBeforeHebrewAreKernedLikeSidewaysText) {
+  // The Hebrew letter makes the engine resolve the text direction. U+201C has the glyph of `A`,
+  // which the font kerns with U+201D on both sides.
+  const std::vector<uint8_t> font = tests::WithSfntTable(
+      ReadFont(kSourceSans), "cmap",
+      CharacterMapTable(
+          {{U' ', 1}, {U'A', 2}, {U'\u201C', 2}, {U'\u201D', 1271}, {U'\u05D0', 16}}));
+  for (const PairCase& pair :
+       {PairCase{"A", "&#x201D;"}, PairCase{"&#x201D;", "A"}, PairCase{"&#x201C;", "&#x201D;"},
+        PairCase{"&#x201D;", "&#x201C;"}}) {
+    const auto place = [&](bool split, std::string_view style) {
+      return layoutWithFont(VerticalText(pair.content(split) + "&#x5D0;", style), font);
+    };
+    const LaidOutText expected = place(false, "text-orientation:sideways");
+    const LaidOutText unkerned = place(false, "text-orientation:sideways;font-kerning:none");
+    ASSERT_THAT(expected.yPositions(), SizeIs(3));
+    ASSERT_THAT(unkerned.yPositions(), SizeIs(3));
+    ASSERT_THAT(expected.yPositions()[1], testing::Lt(unkerned.yPositions()[1] - 5.0));
+    for (const bool split : {false, true}) {
+      SCOPED_TRACE(pair.content(split));
+      EXPECT_THAT(place(split, "").placements(),
+                  Pointwise(PlacedNear(kTolerance), expected.placements()));
+    }
+  }
+}
+
+TEST_P(TextBaselineOrientationTest, UprightAndRotatedCharactersAreNotKerned) {
+  // U+00A9 is upright. It has the glyph of U+201D, which the font kerns with `A` on both sides.
+  const std::vector<uint8_t> font = tests::WithSfntTable(
+      ReadFont(kSourceSans), "cmap", CharacterMapTable({{U' ', 1}, {U'A', 2}, {U'\u00A9', 1271}}));
+  for (const PairCase& pair : {PairCase{"A", "&#xA9;"}, PairCase{"&#xA9;", "A"}}) {
+    const LaidOutText unkerned =
+        layoutWithFont(VerticalText(pair.content(false), "font-kerning:none"), font);
+    ASSERT_THAT(unkerned.rotations(), testing::UnorderedElementsAre(0.0, 90.0));
+    for (const bool split : {false, true}) {
+      SCOPED_TRACE(pair.content(split));
+      EXPECT_THAT(layoutWithFont(VerticalText(pair.content(split), ""), font).placements(),
+                  Pointwise(PlacedNear(kTolerance), unkerned.placements()));
+    }
+  }
+}
+
 TEST_P(TextBaselineOrientationTest, RightToLeftRunsReverseWhetherOrNotTheirBracketsRotate) {
   // U+202E overrides the direction of the text up to U+202C. Only the full backend has upright
   // brackets here. The second text has an upright character between them on both backends.
@@ -934,6 +1008,22 @@ TEST_P(TextSubstitutionTest, OnlyVerticalAlternatesKeepTransformedCharactersUpri
   const auto vertical = place({{"ccmp", {2}, 3}, {"vert", {3}, 4}});
   EXPECT_THAT(vertical.glyphIndices(), ElementsAre(4));
   EXPECT_THAT(vertical.rotations(), ElementsAre(0.0));
+}
+
+TEST_P(TextSubstitutionTest, VerticalAlternatesAreNotKernedWithRotatedCharacters) {
+  // The font kerns U+201D with `A` on both sides, but its `vert` alternate of U+201D is upright.
+  const std::vector<uint8_t> font =
+      GeneratedFont({{U' ', 1}, {U'A', 2}, {U'\u201D', 1271}}, {{"vert", {1271}, 1270}});
+  for (const PairCase& pair : {PairCase{"A", "&#x201D;"}, PairCase{"&#x201D;", "A"}}) {
+    const LaidOutText unkerned =
+        layoutWithFont(VerticalText(pair.content(false), "font-kerning:none"), font);
+    ASSERT_THAT(unkerned.rotations(), testing::UnorderedElementsAre(0.0, 90.0));
+    for (const bool split : {false, true}) {
+      SCOPED_TRACE(pair.content(split));
+      EXPECT_THAT(layoutWithFont(VerticalText(pair.content(split), ""), font).placements(),
+                  Pointwise(PlacedNear(kTolerance), unkerned.placements()));
+    }
+  }
 }
 
 /// Glyphs of \ref LigatureFont. Glyphs up to 10 are single characters, the others are ligatures.

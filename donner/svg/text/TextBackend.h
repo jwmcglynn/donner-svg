@@ -548,7 +548,10 @@ public:
                                float curSizePx, uint32_t prevCodepoint, uint32_t curCodepoint,
                                bool isVertical) const = 0;
 
-  /// Compute cross-span kerning with the resolved vertical orientation.
+  /// Compute cross-span kerning in the orientation of the pair's glyphs. Vertical layout passes
+  /// the orientation that shaping chose for both glyphs: \ref TextOrientation::Upright or
+  /// \ref TextOrientation::Sideways. \ref TextOrientation::Mixed decides by the current codepoint
+  /// alone, without the font's vertical alternates.
   virtual double crossSpanKern(FontHandle prevFont, float prevSizePx, FontHandle curFont,
                                float curSizePx, uint32_t prevCodepoint, uint32_t curCodepoint,
                                bool isVertical, TextOrientation textOrientation) const {
