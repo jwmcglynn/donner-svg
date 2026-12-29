@@ -224,6 +224,52 @@ private:
     return false;
   }
 
+  /// Move to the `>` that ends the entity declaration at \ref pos_. A `>` in a quoted value does
+  /// not end it.
+  /// @return Whether there is such a `>`. If not, \ref pos_ stays.
+  bool skipToEntityDeclarationEnd() {
+    char quote = '\0';
+    for (std::size_t i = pos_; i < size_; ++i) {
+      const char ch = source_[i];
+      if (quote != '\0') {
+        quote = ch == quote ? '\0' : quote;
+      } else if (ch == '"' || ch == '\'') {
+        quote = ch;
+      } else if (ch == '>') {
+        pos_ = i;
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /// Move behind the document type declaration that starts at \ref pos_, or to the end of the
+  /// source if the declaration has no end.
+  /// @return Whether the declaration has an end.
+  bool scanDoctypeEnd() {
+    constexpr std::string_view kEntity = "<!ENTITY";
+    int bracket = 0;
+    // INVARIANT: Stop looking for the ends of entity declarations after one had none, so that the
+    // rest of the source is read once and not once for each declaration.
+    bool entitiesHaveEnds = true;
+    while (pos_ < size_) {
+      const char ch = source_[pos_];
+      if (entitiesHaveEnds && bracket > 0 && ch == '<' &&
+          source_.substr(pos_, kEntity.size()) == kEntity) {
+        entitiesHaveEnds = skipToEntityDeclarationEnd();
+      } else if (ch == '[') {
+        ++bracket;
+      } else if (ch == ']') {
+        --bracket;
+      }
+      ++pos_;
+      if (ch == '>' && bracket <= 0) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   template <typename EmitFn>
   void tokenizeTextContent(EmitFn& fn) {
     std::size_t textStart = pos_;
@@ -270,21 +316,7 @@ private:
 
     // DOCTYPE: <!DOCTYPE
     if (pos_ + 8 < size_ && source_.substr(pos_, 9) == "<!DOCTYPE") {
-      pos_ += 9;
-      int bracket = 0;
-      while (pos_ < size_) {
-        if (source_[pos_] == '[') {
-          ++bracket;
-        } else if (source_[pos_] == ']') {
-          --bracket;
-        } else if (source_[pos_] == '>' && bracket <= 0) {
-          ++pos_;
-          emit(fn, T::Doctype, tagStart, pos_);
-          return;
-        }
-        ++pos_;
-      }
-      emit(fn, T::ErrorRecovery, tagStart, pos_);
+      emit(fn, scanDoctypeEnd() ? T::Doctype : T::ErrorRecovery, tagStart, pos_);
       return;
     }
 

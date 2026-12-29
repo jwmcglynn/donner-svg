@@ -461,8 +461,8 @@ void TokenizeDocument(std::string_view source, const std::optional<ByteRange>& d
     TokenizePart(source, 0, source.size(), sink);
     return;
   }
-  // INVARIANT: Do not let the tokenizer look for the end of the declaration. It counts the brackets
-  // in the values of entities, and the parser does not.
+  // INVARIANT: Use the end that the parser found. The tokenizer accepts text that is not valid, and
+  // can find another end.
   TokenizePart(source, 0, doctype->first, sink);
   sink(XMLToken{XMLTokenType::Doctype, SourceRange{FileOffset::Offset(doctype->first),
                                                    FileOffset::Offset(doctype->second)}});
