@@ -564,6 +564,7 @@ void MarkSubtreeReplaced(EntityHandle handle) {
   }
 
   donner::components::ForAllChildrenRecursive(handle, [&](EntityHandle descendant) {
+    ++renderState.counters.replacedSubtreeVisits;
     if (descendant.entity() != handle.entity() &&
         descendant.all_of<components::ElementTypeComponent>()) {
       descendant.get_or_emplace<components::DirtyFlagsComponent>().mark(
@@ -584,9 +585,11 @@ void MarkChildRemoved(EntityHandle parentHandle) {
 }
 
 void MarkDirtySubtree(EntityHandle handle, uint16_t flags) {
+  components::RenderTreeState& renderState = GetRenderTreeState(handle);
   handle.get_or_emplace<components::DirtyFlagsComponent>().mark(flags);
 
-  donner::components::ForAllChildrenRecursive(handle, [flags](EntityHandle descendant) {
+  donner::components::ForAllChildrenRecursive(handle, [&](EntityHandle descendant) {
+    ++renderState.counters.replacedSubtreeVisits;
     descendant.get_or_emplace<components::DirtyFlagsComponent>().mark(flags);
   });
 }
@@ -3529,6 +3532,9 @@ void SVGDocument::divideParsedPayloadBudget(Registry& registry) {
 
 std::optional<ParseDiagnostic> SVGDocument::projectXMLSubtree(
     const xml::XMLNode& node, bool contentsReparsed, std::span<const xml::XMLSourceDelta> deltas) {
+  if (auto* renderState = documentState_->registry().ctx().find<components::RenderTreeState>()) {
+    ++renderState->counters.replacedSubtreeVisits;
+  }
   if (node.type() == xml::XMLNode::Type::ProcessingInstruction) {
     SyncPrologXmlStylesheet(node, rootEntityHandle());
     return std::nullopt;

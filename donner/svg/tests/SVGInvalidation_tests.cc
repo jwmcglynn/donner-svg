@@ -837,6 +837,66 @@ TEST_F(SVGInvalidationTests, SourceEditStyleTextNodeInvalidatesTextLengthBoundsA
   EXPECT_TRUE(doc.hasPendingRenderInvalidation());
 }
 
+// The replacement removes each `<rect>` on its own. The number of removed elements must not decide
+// how often the whole document is visited.
+TEST_F(SVGInvalidationTests, SourceEditThatRemovesManyElementsMarksTheDocumentOnce) {
+  constexpr int kReplaced = 50;
+  constexpr int kOthers = 200;
+  std::string rects;
+  std::string paths;
+  for (int i = 0; i < kReplaced; ++i) {
+    rects += "<rect/>";
+    paths += "<path/>";
+  }
+  std::string others;
+  for (int i = 0; i < kOthers; ++i) {
+    others += "<circle/>";
+  }
+  // The edit changes the style of the circles, which are outside of the group that it changes.
+  auto view = openView(
+      "<svg xmlns='http://www.w3.org/2000/svg'>"
+      "<style>#replaced:has(rect) + #others > circle { fill: red }"
+      "#replaced:has(path) + #others > circle { fill: blue }</style>"
+      "<g id='replaced'>" +
+      rects + "</g><g id='others'>" + others + "</g></svg>");
+  SVGDocument& doc = view.document();
+  auto other = doc.querySelector("#others > circle:last-child");
+  ASSERT_TRUE(other.has_value());
+  EXPECT_THAT(
+      other->getComputedStyle().fill.get(),
+      testing::Optional(PaintServer(PaintServer::Solid(css::Color(css::RGBA(0xFF, 0, 0, 0xFF))))));
+  simulateRenderComplete(doc);
+  const auto& renderState = doc.registry().ctx().get<RenderTreeState>();
+  const uint64_t visitsBefore = renderState.counters.replacedSubtreeVisits;
+
+  const std::size_t start = view.sourceText().find(rects);
+  ASSERT_NE(start, std::string_view::npos);
+  const source::SourceEditResult result = applyEdit(view, start, start + rects.size(), paths);
+  const uint64_t visits = renderState.counters.replacedSubtreeVisits - visitsBefore;
+
+  expectNoDiagnostic(result);
+  ASSERT_TRUE(result.accepted);
+  EXPECT_FALSE(doc.querySelector("rect").has_value());
+  EXPECT_TRUE(doc.querySelector("#replaced > path:nth-child(50):last-child").has_value());
+
+  // The edit marks no element outside of the changed group. Instead, the next frame styles and
+  // builds everything again, and a query before it sees the new style.
+  EXPECT_TRUE(renderState.needsFullRebuild);
+  EXPECT_TRUE(renderState.needsFullStyleRecompute);
+  EXPECT_TRUE(doc.hasPendingRenderInvalidation());
+  EXPECT_THAT(
+      other->getComputedStyle().fill.get(),
+      testing::Optional(PaintServer(PaintServer::Solid(css::Color(css::RGBA(0, 0, 0xFF, 0xFF))))));
+
+  // The edit has to visit each removed and each new element. There is room for one visit of the
+  // whole document, one of the changed group, and one of each new element.
+  constexpr uint64_t kNeededVisits = kReplaced + kReplaced;
+  constexpr uint64_t kDocumentNodes = kReplaced + kOthers + 5;
+  constexpr uint64_t kChangedGroupNodes = kReplaced + 1;
+  EXPECT_THAT(visits, testing::AllOf(testing::Ge(kNeededVisits),
+                                     testing::Le(kDocumentNodes + kChangedGroupNodes + kReplaced)));
+}
+
 // ---------------------------------------------------------------------------
 // appendChild
 // ---------------------------------------------------------------------------

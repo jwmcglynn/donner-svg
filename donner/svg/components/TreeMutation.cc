@@ -1,6 +1,7 @@
 #include "donner/svg/components/TreeMutation.h"
 
 #include <algorithm>
+#include <cstdint>
 #include <limits>
 #include <optional>
 #include <string_view>
@@ -112,9 +113,18 @@ std::optional<DocumentMutationBatch> BeginChange(EntityHandle handle) {
   return context->mutationBatch();
 }
 
+/// Call \p func for \p root and everything in it, and count the visits in
+/// \ref RenderTreeState::Counters::replacedSubtreeVisits.
 template <typename Func>
 void ForSubtreeInclusive(EntityHandle root, const Func& func) {
-  donner::components::ForAllChildrenRecursive(root, func);
+  std::uint64_t visits = 0;
+  donner::components::ForAllChildrenRecursive(root, [&](EntityHandle node) {
+    ++visits;
+    func(node);
+  });
+  if (auto* renderState = root.registry()->ctx().find<components::RenderTreeState>()) {
+    renderState->counters.replacedSubtreeVisits += visits;
+  }
 }
 
 void MarkDirtySubtree(EntityHandle root, uint16_t flags) {
