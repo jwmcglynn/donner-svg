@@ -93,7 +93,8 @@ retained-memory limits.
 The `scripting` setting is off by default. Without it, a program that uses Donner contains no script
 engine. With it, parsing a document runs the document's scripts, unless the application sets
 `SVGParser::Options::runScripts` to false. Scripts never run in the secure processing modes, in SVG
-images, or in the editor.
+images, or in the editor. An application that parses SVG images itself, on another thread, has to set
+`runScripts` to false for them.
 
 A script is as untrusted as the rest of the document. It gets the DOM of its own document and the
 JavaScript language, and nothing else: no files, network, processes, modules, real time, or other

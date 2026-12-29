@@ -10,7 +10,8 @@ namespace donner::script {
 
 /// What scripts can use before they are ended. See \ref ScriptEngine.
 struct ScriptLimits {
-  /// Memory of the engine and all of its objects. The copies that DOM functions make of their
+  /// Memory of the engine and all of its objects. The engine can use a few times as much for a
+  /// moment, until its next check ends the script. The copies that DOM functions make of their
   /// arguments have the same limit, but are counted separately.
   std::size_t memoryBytes = 16 * 1024 * 1024;
 

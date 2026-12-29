@@ -48,7 +48,10 @@ error inside the engine itself.** See [Security](#security-and-privacy).
 - **HTML.** No `innerHTML`, `document.write` or HTML elements.
 - **Network, files and storage.** No `fetch`, `XMLHttpRequest`, `WebSocket`, `localStorage` or
   `import` of any kind. A `<script>` with `href` or `xlink:href` is skipped with a warning.
-- **Navigation, windows and dialogs.** No `window.open`, `location`, `alert` or frames.
+- **Navigation, windows and dialogs.** No `window` object, `location`, `alert` or frames. A script that
+  uses `window` ends with an error.
+- **Event handler properties.** `element.onclick = f` only sets a property of the object. Scripts use
+  `addEventListener` or the attribute.
 - **Threads.** No workers, `SharedArrayBuffer` or `Atomics`.
 - **A complete SVG DOM.** `SVGAnimatedLength` and the other typed attribute objects come after the
   first version. `getAttribute` and `setAttribute` cover the first version.
@@ -211,8 +214,8 @@ options.runScripts = false;            // <script> elements stay in the document
   however far the time moved, and functions that are added meanwhile wait for the next call. Timers
   run first, then animation frames. Moving the time back runs animation frames, but no timer: a timer
   waits until its time is reached again.
-- **Promises.** Their callbacks run at the end of the outermost call. In one call of `setTime`, they run
-  after all timers and animation frames, and not after each one as in browsers.
+- **Promises.** Their callbacks run at the end of the outermost call. In one call of `setTime`, they
+  run after each timer and each animation frame, as in browsers.
 - **Date and random numbers.** By default, `Date` starts in 1970 and follows the document's clock, and
   `Math.random` always gives the same sequence. The application can supply a real clock and a seed.
 - **Errors.** An exception ends that script or listener, and the next one runs. During parsing, errors
@@ -383,11 +386,24 @@ What happens at a limit depends on the kind:
   returns, its listeners are removed and a diagnostic names the limit. The changes already made to the
   document stay.
 
-Running out of memory needs care, because QuickJS reports it as an exception that a script can catch.
-The allocator therefore records that it refused memory. The next check of the engine then ends the
-script in a way that it cannot catch. Continuing would be risky: several of the engine's past memory
-errors are in the code that handles running out of memory. For the same reason, the wrapper does not
-ask the engine to clean up. It releases all of the engine's memory at once.
+Running out of memory needs care. If a small request for memory fails, many functions of the engine
+read or write outside of a buffer. The allocator therefore grants requests that go past the limit, and
+makes the engine check its limits at the next opportunity. That check ends the script in a way that it
+cannot catch.
+
+The allocator refuses only a new block that alone is larger than the limit, for example for a very long
+string. The script gets an exception then, and the next check ends it too. A block that grows in small
+steps is never refused, because the engine's compiler does not check each step. Long text therefore
+checks the limits itself each time that it grows.
+
+Until the next check, the engine can use more than its limit, because one call of a built-in function
+can create a few very long strings. The largest use measured is 3.4 times the limit, in more than 450
+scripts that were written to find it. This is a measurement and not a guarantee.
+
+The tests of `ScriptHeap` check which requests succeed. `ScriptMemoryLimitAnywhereTest` lets scripts
+reach the memory limit at many different points, and `TheTimeLimitCanEndTheParserAnywhere` does so for
+the time limit. Both also run with AddressSanitizer. The wrapper does not ask the engine to clean up
+after a limit. It releases all of the engine's memory at once.
 
 ## Security and Privacy
 

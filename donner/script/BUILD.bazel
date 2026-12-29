@@ -147,6 +147,7 @@ donner_cc_library(
     srcs = ["ScriptHeap.cc"],
     hdrs = ["ScriptHeap.h"],
     visibility = ["//visibility:private"],
+    deps = ["//donner/base"],
 )
 
 donner_cc_test(

@@ -146,7 +146,7 @@ public:
    * engine measures only its own.
    *
    * @return Whether the script can go on. If not, the function has to return without another
-   * change.
+   * change. Every later check fails too, and functions of the engine rely on that.
    */
   bool checkLimits();
 

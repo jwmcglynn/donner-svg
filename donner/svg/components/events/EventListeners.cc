@@ -35,8 +35,8 @@ bool HasScripts(const Registry& registry) {
 
 /// Whether there is an event attribute for events with this name.
 bool HasEventAttribute(std::string_view type) {
-  // SPEC: SVG 2, section 15.8 (Event attributes): only these names have one, so an event with a
-  // name of the application never runs an attribute.
+  // SPEC: SVG 2, section 15.8 (Event attributes). These are the names that Donner supports. An
+  // event with a name of the application never runs an attribute.
   static constexpr std::array kTypes = std::to_array<std::string_view>({
       "auxclick",   "blur",          "click",       "contextmenu",  "dblclick",     "focus",
       "focusin",    "focusout",      "keydown",     "keypress",     "keyup",        "load",

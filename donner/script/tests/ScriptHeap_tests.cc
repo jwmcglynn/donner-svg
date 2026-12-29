@@ -54,12 +54,14 @@ TEST(ScriptHeap, GoesPastTheLimitAndSaysSoOnce) {
   EXPECT_THAT(calls, Eq(1));
 }
 
+/// @test The compiler of the engine grows lists by half of their size and does not check each step.
 TEST(ScriptHeap, LetsABlockThatIsLargerThanTheLimitGrow) {
   ScriptHeap heap(1024);
   void* block = heap.allocate(1000);
-  block = heap.reallocate(block, 1500);
-  ASSERT_THAT(block, NotNull());
-  EXPECT_THAT(heap.reallocate(block, 3000), NotNull());
+  for (std::size_t size = 1500; size < 1'000'000; size += size / 2) {
+    block = heap.reallocate(block, size);
+    ASSERT_THAT(block, NotNull()) << size;
+  }
 }
 
 TEST(ScriptHeap, RefusesABlockThatIsLargerThanTheLimit) {
