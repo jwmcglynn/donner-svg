@@ -1681,6 +1681,124 @@ TEST(SVGTextElementPublicApiTests, RtlChunkInLtrParagraphContinuesRightward) {
       << "EF continues at CD's right edge";
 }
 
+// CSS Text 3 section 5.5: any character with the BK or NL line breaking class is a forced line
+// break, regardless of the `white-space` value.
+TEST(SVGTextElementPublicApiTests, UnicodeForcedBreaksStartANewLine) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  // Returns the start positions of `A` and `B`, which one separator character divides.
+  const auto layOut = [](std::string_view separator, std::string_view whiteSpace) {
+    SVGDocument document = instantiateSubtree(
+        std::string(R"-(<svg viewBox="0 0 100 100"><text id="t" x="10" y="20" )-") +
+        R"-(font-family="fallback-font" font-size="12px" white-space=")-" +
+        std::string(whiteSpace) + "\">A" + std::string(separator) + "B</text></svg>");
+    const auto text = document.querySelector("#t")->cast<SVGTextElement>();
+    return std::pair(ValueOrTestFailure(text.getStartPositionOfChar(0)),
+                     ValueOrTestFailure(text.getStartPositionOfChar(2)));
+  };
+
+  const auto expectNewLine = [&](std::string_view separator, std::string_view whiteSpace) {
+    SCOPED_TRACE(testing::Message() << separator << " with white-space: " << whiteSpace);
+    const auto [a, b] = layOut(separator, whiteSpace);
+    EXPECT_THAT(b.x, testing::DoubleNear(a.x, 1e-6)) << "B starts at the line start";
+    EXPECT_THAT(b.y, testing::Gt(a.y)) << "B is on the next line";
+  };
+
+  // A preserved line feed shows the expected placement.
+  expectNewLine("&#x0A;", "pre");
+
+  for (const std::string_view separator : {"&#x85;", "&#x2028;", "&#x2029;"}) {
+    for (const std::string_view whiteSpace : {"normal", "nowrap", "pre"}) {
+      expectNewLine(separator, whiteSpace);
+    }
+  }
+}
+
+/// Lays out \p content in a `#t` element at (50, 20) with \p attributes.
+SVGDocument LayOutTextWithBreak(std::string_view attributes, std::string_view content) {
+  return instantiateSubtree(
+      std::string(R"-(<svg viewBox="0 0 100 100"><text id="t" x="50" y="20" )-") +
+      R"-(font-family="fallback-font" font-size="12px" )-" + std::string(attributes) + ">" +
+      std::string(content) + "</text></svg>");
+}
+
+/// The start position of character \p index of the `#t` element.
+Vector2d StartOfChar(SVGDocument& document, long index) {
+  return ValueOrTestFailure(
+      document.querySelector("#t")->cast<SVGTextElement>().getStartPositionOfChar(index));
+}
+
+// CSS Text 3 section 4.1.2 removes collapsible spaces at the end and at the start of a line, also
+// those in other elements.
+TEST(SVGTextElementPublicApiTests, UnicodeForcedBreaksRemoveTheSpacesAroundThem) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  for (const std::string_view separator : {"&#x85;", "&#x2028;", "&#x2029;"}) {
+    for (const std::string& content : {"A  " + std::string(separator) + "  B",
+                                       "A <tspan> " + std::string(separator) + " </tspan> B"}) {
+      SCOPED_TRACE(content);
+      SVGDocument document = LayOutTextWithBreak("", content);
+      EXPECT_THAT(document.querySelector("#t")->cast<SVGTextElement>().getNumberOfChars(),
+                  testing::Eq(3));
+      const Vector2d a = StartOfChar(document, 0);
+      const Vector2d b = StartOfChar(document, 2);
+      EXPECT_THAT(b.x, testing::DoubleNear(a.x, 1e-6)) << "B starts at the line start";
+      EXPECT_THAT(b.y, testing::Gt(a.y)) << "B is on the next line";
+    }
+  }
+}
+
+TEST(SVGTextElementPublicApiTests, UnicodeForcedBreaksStartANewVerticalLine) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  for (const std::string_view separator : {"&#x85;", "&#x2028;", "&#x2029;"}) {
+    for (const std::string_view writingMode : {"vertical-rl", "vertical-lr"}) {
+      SCOPED_TRACE(testing::Message() << separator << " in " << writingMode);
+      SVGDocument document = LayOutTextWithBreak(
+          "writing-mode=\"" + std::string(writingMode) + "\"", "A" + std::string(separator) + "B");
+      const Vector2d a = StartOfChar(document, 0);
+      const Vector2d b = StartOfChar(document, 2);
+      EXPECT_THAT(b.y, testing::DoubleNear(a.y, 1e-6)) << "B starts at the line start";
+      const double towardNextLine = writingMode == "vertical-lr" ? 1.0 : -1.0;
+      EXPECT_THAT((b.x - a.x) * towardNextLine, testing::Gt(1.0)) << "B is on the next line";
+    }
+  }
+}
+
+// UAX #9 rule P1: U+0085 and U+2029 separate paragraphs, so `ab.` finds its own direction. U+2028
+// only separates lines, so `ab.` keeps the right-to-left direction of the Hebrew letter.
+TEST(SVGTextElementPublicApiTests, UnicodeForcedBreaksEndABidiParagraphExceptLineSeparator) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  const auto layOut = [](std::string_view separator) {
+    return LayOutTextWithBreak(R"(unicode-bidi="plaintext")",
+                               "&#x5d0;" + std::string(separator) + "ab.");
+  };
+  for (const std::string_view separator : {"&#x85;", "&#x2029;"}) {
+    SCOPED_TRACE(separator);
+    SVGDocument document = layOut(separator);
+    EXPECT_THAT(StartOfChar(document, 2).y, testing::Gt(StartOfChar(document, 0).y));
+    EXPECT_THAT(StartOfChar(document, 4).x, testing::Gt(StartOfChar(document, 3).x))
+        << "the period is on the right of the word";
+  }
+  SVGDocument document = layOut("&#x2028;");
+  EXPECT_THAT(StartOfChar(document, 2).y, testing::Gt(StartOfChar(document, 0).y));
+  EXPECT_THAT(StartOfChar(document, 4).x, testing::Lt(StartOfChar(document, 2).x))
+      << "the period is on the left of the word";
+}
+
+// SVG 2 section 11.5, "resolve text length", skips a node that has a forced line break.
+TEST(SVGTextElementPublicApiTests, TextLengthDoesNotApplyToTextWithAUnicodeForcedBreak) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  for (const std::string_view separator : {"&#x85;", "&#x2028;", "&#x2029;"}) {
+    SCOPED_TRACE(separator);
+    const std::string content = "AB" + std::string(separator) + "CD";
+    SVGDocument plain = LayOutTextWithBreak("", content);
+    SVGDocument stretched = LayOutTextWithBreak(R"(textLength="90")", content);
+    for (const long index : {0, 1, 3, 4}) {
+      EXPECT_THAT(StartOfChar(stretched, index),
+                  Vector2Near(StartOfChar(plain, index).x, StartOfChar(plain, index).y))
+          << "character " << index;
+    }
+  }
+}
+
 MATCHER(IsInIncreasingOrder, "is in increasing order") {
   return std::is_sorted(arg.begin(), arg.end());
 }
