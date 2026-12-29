@@ -278,7 +278,9 @@ public:
    * Run a callback with scoped write access to this document.
    *
    * Nested DOM setters called by the callback reuse this write access and coalesce their mutation
-   * revision bumps into one revision increment for the whole callback. Callbacks can accept either
+   * revision bumps into one revision increment for the whole callback. If the callback also changes
+   * another document, that one divides its budget for parsed values only at its next change.
+   * Callbacks can accept either
    * \ref donner::svg::DocumentWriteAccess for raw ECS work or
    * \ref donner::svg::SVGDocumentMutation for typed DOM mutation
    * helpers.
@@ -814,10 +816,14 @@ private:
   static void upgradeTreeModelHooksForLiveEditing(Registry& registry);
 
   /**
-   * Divide the budget for parsed values among the attributes of the elements in document order, as
-   * the parser does, if an element in the document is marked with
-   * \ref components::NoAttributeRoomComponent. This runs at the end of each change, see
+   * Divide the budget for parsed values among the attributes of the elements in document order, if
+   * an element in the document is marked with \ref components::NoAttributeRoomComponent and the
+   * reserved bytes changed. This runs at the end of each change, see
    * \ref DocumentState::setFinishChange.
+   *
+   * Texts and style sheets keep the bytes that they have and take no part in this. If they fill
+   * most of the budget, other elements can have room for their attributes than after a parse of the
+   * same document.
    *
    * @param registry Registry of the document.
    */
