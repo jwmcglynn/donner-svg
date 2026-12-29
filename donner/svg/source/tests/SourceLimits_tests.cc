@@ -196,6 +196,51 @@ INSTANTIATE_TEST_SUITE_P(OtherNodes, SourceEditLimitTest,
                                              {{"<g/>", "<g/><!--a-->t<?p d?><!--b-->t<rect/>"}}}),
                          CaseName<testing::TestParamInfo<GrowthCase>>);
 
+/// The parser counts the nodes in front of the root element and behind it, too.
+INSTANTIATE_TEST_SUITE_P(
+    OutsideOfTheRoot, SourceEditLimitTest,
+    testing::Values(
+        GrowthCase{"CommentInFrontOfTheRoot", Limit::Nodes, "<g/>", {{"<svg ", "<!--a--><svg "}}},
+        GrowthCase{
+            "InstructionInFrontOfTheRoot", Limit::Nodes, "<g/>", {{"<svg ", "<?p d?><svg "}}},
+        GrowthCase{"CommentBehindTheRoot", Limit::Nodes, "<g/>", {{"</svg>", "</svg><!--a-->"}}},
+        GrowthCase{"CommentTogetherWithTheClosingTag",
+                   Limit::Nodes,
+                   "<g/>",
+                   {{"</svg>", "</svg ><!--a-->"}}},
+        GrowthCase{"CommentsOnBothSides",
+                   Limit::Nodes,
+                   "<g/>",
+                   {{"<svg ", "<!--a--><svg "}, {"</svg>", "</svg><!--b-->"}}}),
+    CaseName<testing::TestParamInfo<GrowthCase>>);
+
+struct CommentPlace {
+  std::string name;
+  std::string front;
+  std::string behind;
+
+  friend std::ostream& operator<<(std::ostream& os, const CommentPlace& param) {
+    return os << param.name;
+  }
+};
+
+class CommentOutsideOfTheRootTest : public testing::TestWithParam<CommentPlace> {};
+
+/// The new text has as many nodes as the old one, so it fits.
+TEST_P(CommentOutsideOfTheRootTest, LeavesItsPlaceToAnElement) {
+  const std::string source = GetParam().front + InSvg("<g/>") + GetParam().behind;
+  const std::string changed = InSvg("<g/><rect/>");
+  SourceView view = OpenAt(source, Limit::Nodes, SmallestLimit(source, Limit::Nodes));
+  EXPECT_THAT(ApplyToPane(view, {source, changed}), IsAccepted());
+  EXPECT_THAT(view.sourceText(), Eq(changed));
+  EXPECT_THAT(DifferencesInContent(view), IsEmpty());
+}
+
+INSTANTIATE_TEST_SUITE_P(Places, CommentOutsideOfTheRootTest,
+                         testing::Values(CommentPlace{"InFront", "<!--a-->", ""},
+                                         CommentPlace{"Behind", "", "<!--a-->"}),
+                         CaseName<testing::TestParamInfo<CommentPlace>>);
+
 class ReplacementAtTheLimitTest : public testing::TestWithParam<GrowthCase> {};
 
 /// The result of each edit is as large as the source, so it fits, however often it is repeated.
