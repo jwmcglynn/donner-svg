@@ -753,6 +753,10 @@ void SourceViewImpl::attachObserver() {
     reg.ctx().emplace<TreeMutationContext>();
   }
   internal::UpgradeSvgTreeModelHooksForLiveEditing(reg);
+  if (auto* xmlContext = reg.ctx().find<xml::components::XMLDocumentContext>()) {
+    // INVARIANT: Changes that were made without an observer are not in the counts.
+    xmlContext->attachedCountsValid = false;
+  }
   reg.ctx().get<TreeMutationContext>().observer = observer.get();
 }
 
