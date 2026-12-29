@@ -2292,8 +2292,7 @@ TEST_F(DocumentSyncControllerTest,
   const auto rectBefore = app_.document().document().querySelector("#r");
   ASSERT_TRUE(rectBefore.has_value());
 
-  std::string visibleText(kSvgWithTrailingNewline);
-  visibleText.pop_back();
+  const std::string visibleText(kSvgWithTrailingNewline);
   textEditor_.setText(visibleText);
   textEditor_.resetTextChanged();
   controller_.resetForLoadedDocument(visibleText);
@@ -2307,8 +2306,9 @@ TEST_F(DocumentSyncControllerTest,
   controller_.handleTextEdits(app_, textEditor_, /*deltaSeconds=*/1.0f);
   EXPECT_FALSE(app_.flushFrame());
   EXPECT_EQ(app_.document().documentGeneration(), generationBefore);
-  EXPECT_TRUE(app_.document().paneText().ends_with('\n'));
-  EXPECT_THAT(app_.document().paneText(), testing::HasSubstr("fill=\"blue\""));
+  EXPECT_THAT(app_.document().paneText(),
+              testing::Eq(WithReplacement(visibleText, "fill=\"red\"", "fill=\"blue\"")));
+  EXPECT_THAT(textEditor_.getText(), testing::Eq(app_.document().paneText()));
   const auto rectAfter = app_.document().document().querySelector("#r");
   ASSERT_TRUE(rectAfter.has_value());
   EXPECT_EQ(rectAfter->entity(), rectBefore->entity());
