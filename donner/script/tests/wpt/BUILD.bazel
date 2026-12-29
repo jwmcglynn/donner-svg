@@ -1,0 +1,51 @@
+load("//build_defs:rules.bzl", "donner_cc_library", "donner_cc_test")
+
+# Runs the SVG tests of web-platform-tests that use testharness.js.
+donner_cc_library(
+    name = "wpt_script_runner",
+    testonly = 1,
+    srcs = [
+        "WptExpectations.cc",
+        "WptScriptRunner.cc",
+    ],
+    hdrs = [
+        "WptExpectations.h",
+        "WptScriptRunner.h",
+    ],
+    visibility = ["//visibility:private"],
+    deps = [
+        "//donner/base",
+        "//donner/base/xml",
+        "//donner/script:dom_bindings",
+        "//donner/script:script_engine",
+        "//donner/svg",
+        "//donner/svg/parser",
+        "//donner/svg/resources:sandboxed_file_resource_loader",
+    ],
+)
+
+donner_cc_test(
+    name = "wpt_script_runner_tests",
+    srcs = ["WptScriptRunner_tests.cc"],
+    data = ["//third_party/web-platform-tests:svg_script_tests"],
+    deps = [
+        ":wpt_script_runner",
+        "//donner/base:runfiles",
+        "@com_google_gtest//:gtest_main",
+    ],
+)
+
+donner_cc_test(
+    name = "wpt_script_tests",
+    srcs = ["WptScript_tests.cc"],
+    data = [
+        "expected_results.txt",
+        "//third_party/web-platform-tests:svg_script_tests",
+    ],
+    shard_count = 4,
+    deps = [
+        ":wpt_script_runner",
+        "//donner/base:runfiles",
+        "@com_google_gtest//:gtest_main",
+    ],
+)
