@@ -1908,6 +1908,7 @@ void SourceViewImpl::commitChanges() {
     doctypeDeclaration = ExtractParsedDoctypeDeclarations(reg, sourceText);
     hasDoctypeOrEntities = !doctypeDeclaration.empty();
   }
+  internal::UpdateStylesheetPositions(reg);
   ++sourceVersion;
   if (!pending.byteDeltas.empty()) {
     ++domMutationCount;

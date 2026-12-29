@@ -32,9 +32,7 @@
 #include "donner/svg/ElementType.h"
 #include "donner/svg/SVGDocument.h"
 #include "donner/svg/components/DirtyFlagsComponent.h"
-#include "donner/svg/components/ElementTypeComponent.h"
 #include "donner/svg/components/SVGDocumentContext.h"
-#include "donner/svg/components/StylesheetComponent.h"
 #include "donner/svg/source/SourceView.h"
 #include "donner/svg/source/SourceViewInternal.h"
 
@@ -2074,6 +2072,7 @@ bool TryCommitParsedRun(SourceViewImpl& impl, const SiblingRun& run,
   hookDiagnostic.reportTo(impl, outResult);
   MoveDiagnosticToPane(impl.drafts, outResult);
   impl.shiftStylesheetSourceMaps(run.docStart, oldLen, acceptedBytes.size(), &projectedEntities);
+  internal::UpdateStylesheetPositions(reg);
   outResult.accepted = true;
   outResult.keptAsDraft = false;
   outResult.limitExceeded = false;
@@ -2871,6 +2870,7 @@ bool CommitRootOpeningRun(SourceViewImpl& impl, const SiblingRun& run,
   hookDiagnostic.reportTo(impl, outResult);
   MoveDiagnosticToPane(impl.drafts, outResult);
   impl.shiftStylesheetSourceMaps(run.docStart, oldLen, acceptedSlice.size(), &projectedEntities);
+  internal::UpdateStylesheetPositions(mutReg);
   outResult.accepted = true;
   outResult.keptAsDraft = false;
   outResult.limitExceeded = false;
@@ -3375,19 +3375,9 @@ void StoreWholeText(SourceViewImpl& impl, xml::XMLDocument& parsed, const xml::X
 }
 
 /// Bring the parsed values of the changed elements up to date after \ref StoreWholeText.
-void ProjectWholeText(SourceViewImpl& impl, PendingCommitState& state,
+void ProjectWholeText(SourceViewImpl& impl, const PendingCommitState& state,
                       std::span<const SourceByteDelta> deltas, ModelHookDiagnostic& hookDiagnostic,
                       SourceEditResult& outResult) {
-  Registry& reg = impl.registry();
-  // INVARIANT: Project every stylesheet element. A draft can contain an unchanged one, and then its
-  // source positions cannot be moved.
-  for (const Entity entity :
-       reg.view<components::StylesheetComponent, components::ElementTypeComponent>()) {
-    if (reg.get<components::ElementTypeComponent>(entity).type() == ElementType::Style &&
-        impl.nodeRange(entity).has_value()) {
-      state.toProject.push_back({entity, true});
-    }
-  }
   std::unordered_set<Entity> projectedEntities;
   {
     SuppressObserverGuard guard(impl);
@@ -3398,6 +3388,7 @@ void ProjectWholeText(SourceViewImpl& impl, PendingCommitState& state,
     impl.shiftStylesheetSourceMaps(delta.start, delta.oldLength, delta.newText.size(),
                                    &projectedEntities);
   }
+  internal::UpdateStylesheetPositions(impl.registry());
 }
 
 /// Read the whole pane text once, and if it is valid, accept every draft. The document stays the

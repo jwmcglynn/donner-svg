@@ -51,6 +51,10 @@ std::optional<ParseDiagnostic> ProjectXMLSubtree(SVGDocument& document, const xm
 /// for interactive source editing.
 void UpgradeSvgTreeModelHooksForLiveEditing(Registry& registry);
 
+/// Find the text of each `<style>` element in the source again if a part of it has no known place.
+/// Call it when the positions of all nodes are up to date.
+void UpdateStylesheetPositions(Registry& registry);
+
 /// Resynchronize document-prolog `<?xml-stylesheet?>` processing instructions on \p document.
 void SyncPrologXmlStylesheets(SVGDocument& document);
 }  // namespace internal

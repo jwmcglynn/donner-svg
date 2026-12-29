@@ -58,6 +58,9 @@ public:
    */
   bool empty() const { return segments_.empty(); }
 
+  /// Whether each of the \p cssLength bytes of the CSS text has a place in the document source.
+  bool coversText(std::size_t cssLength) const;
+
   /**
    * Map a local CSS source range back to the SVG document source.
    *

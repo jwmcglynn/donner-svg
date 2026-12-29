@@ -752,31 +752,42 @@ void AddProjectedSourceSegment(components::StylesheetSourceMap& sourceMap,
   }
 }
 
-/// Read the child text content of \p node. Text inside other children, such as elements, is not
-/// part of it.
-ProjectedStyleContents ReadStyleProjection(const xml::XMLNode& node, std::size_t contentBytes) {
-  std::string combined;
-  combined.reserve(contentBytes);
+/// Find the places of the child text content of \p node in the source.
+components::StylesheetSourceMap ReadStylePositions(const xml::XMLNode& node) {
   components::StylesheetSourceMap sourceMap;
+  std::size_t cssOffset = 0;
   for (std::optional<xml::XMLNode> child = node.firstChild(); child.has_value();
        child = child->nextSibling()) {
     if (child->type() == xml::XMLNode::Type::Data || child->type() == xml::XMLNode::Type::CData) {
       if (std::optional<RcString> value = child->value()) {
-        const std::size_t cssStartOffset = combined.size();
-        combined += *value;
         std::optional<SourceRange> childValueLocation = child->getValueLocation();
         if (!childValueLocation.has_value() && child->type() == xml::XMLNode::Type::Data) {
           childValueLocation = child->getNodeLocation();
         }
 
-        AddProjectedSourceSegment(sourceMap, childValueLocation, cssStartOffset, value->size());
+        AddProjectedSourceSegment(sourceMap, childValueLocation, cssOffset, value->size());
+        cssOffset += value->size();
       }
     }
   }
+  sourceMap.setCssLength(cssOffset);
+  return sourceMap;
+}
 
-  sourceMap.setCssLength(combined.size());
-
-  return ProjectedStyleContents{std::move(combined), std::move(sourceMap)};
+/// Read the child text content of \p node. Text inside other children, such as elements, is not
+/// part of it.
+ProjectedStyleContents ReadStyleProjection(const xml::XMLNode& node, std::size_t contentBytes) {
+  std::string combined;
+  combined.reserve(contentBytes);
+  for (std::optional<xml::XMLNode> child = node.firstChild(); child.has_value();
+       child = child->nextSibling()) {
+    if (child->type() == xml::XMLNode::Type::Data || child->type() == xml::XMLNode::Type::CData) {
+      if (const std::optional<RcString> value = child->value()) {
+        combined += *value;
+      }
+    }
+  }
+  return ProjectedStyleContents{std::move(combined), ReadStylePositions(node)};
 }
 
 std::optional<css::EditedRuleWindow> ParseProjectedStylesheet(
@@ -3214,6 +3225,19 @@ std::optional<ParseDiagnostic> ProjectXMLSubtree(SVGDocument& document, const xm
 
 void UpgradeSvgTreeModelHooksForLiveEditing(Registry& registry) {
   SVGDocument::upgradeTreeModelHooksForLiveEditing(registry);
+}
+
+void UpdateStylesheetPositions(Registry& registry) {
+  for (auto view = registry.view<components::StylesheetComponent>(); const Entity entity : view) {
+    const EntityHandle handle(registry, entity);
+    components::StylesheetComponent* stylesheet = FindCssStylesheet(handle);
+    if (stylesheet == nullptr || stylesheet->sourceMap.coversText(stylesheet->text.size())) {
+      continue;
+    }
+    if (const std::optional<xml::XMLNode> node = xml::XMLNode::TryCast(handle)) {
+      stylesheet->sourceMap = ReadStylePositions(*node);
+    }
+  }
 }
 
 void SyncPrologXmlStylesheets(SVGDocument& document) {
