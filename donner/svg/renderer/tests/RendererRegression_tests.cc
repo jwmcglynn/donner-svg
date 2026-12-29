@@ -17567,6 +17567,64 @@ TEST_F(RendererRegressionTests, PatternThatOnlyAnotherElementShowsIsDrawn) {
   }
 }
 
+/// A `<tspan>` with an effect of its own shows the decorations of the elements around it with their
+/// patterns, as it does without the effect.
+TEST_F(RendererRegressionTests, DecorationWithAPatternIsDrawnOnASpanWithAnEffect) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  struct Case {
+    std::string_view label;
+    std::string_view before;  ///< The text up to the attributes of the innermost span.
+    std::string_view after;
+  };
+  constexpr Case kCases[] = {
+      {"fill, span without a fill",
+       R"svg(<text y="40" font-size="32" fill="url(#p)"><tspan fill="none" )svg", "</text>"},
+      {"fill, span with another fill",
+       R"svg(<text y="40" font-size="32" fill="url(#p)"><tspan fill="blue" )svg", "</text>"},
+      {"fill, span with another pattern",
+       R"svg(<text y="40" font-size="32" fill="url(#p)"><tspan fill="url(#q)" )svg", "</text>"},
+      {"stroke",
+       R"svg(<text y="40" font-size="32" fill="none" stroke="url(#p)" stroke-width="6"><tspan
+              stroke="none" )svg",
+       "</text>"},
+      {"fill of a span",
+       R"svg(<text y="40" font-size="32" fill="red" style="text-decoration: none"><tspan
+              fill="url(#p)" class="line"><tspan fill="none" )svg",
+       "</tspan></text>"},
+      {"fills of the text and of a span",
+       R"svg(<text y="40" font-size="32" fill="url(#q)"><tspan fill="url(#p)"
+              style="text-decoration: overline"><tspan fill="none" )svg",
+       "</tspan></text>"},
+      {"group around the text",
+       R"svg(<g class="line"><text y="40" font-size="32" fill="url(#p)"
+              style="text-decoration: none"><tspan fill="none" )svg",
+       "</text></g>"},
+  };
+  constexpr std::string_view kEffects[] = {R"svg(clip-path="url(#all)")svg",
+                                           R"svg(mask="url(#white)")svg"};
+  const auto draw = [](const Case& c, std::string_view effect) {
+    return ImageOf(R"svg(<style>text, .line { text-decoration: underline 8px }</style>
+        <clipPath id="all"><rect width="64" height="64"/></clipPath>
+        <mask id="white" maskUnits="userSpaceOnUse" x="0" y="0" width="64" height="64">
+          <rect width="64" height="64" fill="white"/></mask>
+        <pattern id="p" width="8" height="8" patternUnits="userSpaceOnUse">
+          <rect width="4" height="8" fill="green"/></pattern>
+        <pattern id="q" width="8" height="8" patternUnits="userSpaceOnUse">
+          <rect y="2" width="8" height="4" fill="blue"/></pattern>)svg" +
+                   std::string(c.before) + std::string(effect) + ">MM</tspan>" +
+                   std::string(c.after));
+  };
+  for (const Case& c : kCases) {
+    const RendererBitmap expected = draw(c, "");
+    ExpectVisibleBitmap(expected, "decoration_with_a_pattern_reference");
+    for (const std::string_view effect : kEffects) {
+      SCOPED_TRACE(testing::Message() << c.label << ", " << effect);
+      editor::tests::CompareBitmapToBitmap(draw(c, effect), expected, "decoration_with_a_pattern",
+                                           editor::tests::PixelmatchIdentityParams());
+    }
+  }
+}
+
 /// Something invisible that cannot be drawn does not hide the loss of something visible.
 TEST_F(RendererRegressionTests, MaskWithAVisibleLossNextToAnInvisibleOneDoesNotShowWhatItHides) {
   struct MixedCase {
@@ -18042,6 +18100,38 @@ TEST_F(RendererRegressionTests, MaskWithTextThatShowsALostPatternDoesNotShowWhat
        R"svg(<clipPath id="all"><rect width="64" height="64"/></clipPath>
              <text y="40" font-size="32" fill="url(#lost)" text-decoration="underline"><tspan
               fill-opacity="0" clip-path="url(#all)">MM</tspan></text>)svg"},
+      {"decoration_on_a_span_without_a_fill_with_a_clip",
+       R"svg(<clipPath id="all"><rect width="64" height="64"/></clipPath>
+             <text y="40" font-size="32" fill="url(#lost)" text-decoration="underline"><tspan
+              fill="none" clip-path="url(#all)">MM</tspan></text>)svg"},
+      {"decoration_on_a_white_span_with_a_clip",
+       R"svg(<clipPath id="all"><rect width="64" height="64"/></clipPath>
+             <text y="40" font-size="32" fill="url(#lost)" text-decoration="underline"><tspan
+              fill="white" clip-path="url(#all)">MM</tspan></text>)svg"},
+      {"decoration_stroke_on_a_span_with_a_clip",
+       R"svg(<clipPath id="all"><rect width="64" height="64"/></clipPath>
+             <text y="40" font-size="32" fill="none" stroke="url(#lost)" stroke-width="4"
+              text-decoration="underline"><tspan stroke="none" clip-path="url(#all)">MM</tspan>
+              </text>)svg"},
+      {"decoration_on_a_span_with_a_mask",
+       R"svg(<mask id="all" maskUnits="userSpaceOnUse" x="0" y="0" width="64" height="64">
+               <rect width="64" height="64" fill="white"/></mask>
+             <text y="40" font-size="32" fill="url(#lost)" text-decoration="underline"><tspan
+              fill="none" mask="url(#all)">MM</tspan></text>)svg"},
+      {"decoration_on_a_span_with_a_filter",
+       R"svg(<filter id="same" filterUnits="userSpaceOnUse" x="0" y="0" width="64" height="64">
+               <feOffset/></filter>
+             <text y="40" font-size="32" fill="url(#lost)" text-decoration="underline"><tspan
+              fill="none" filter="url(#same)">MM</tspan></text>)svg"},
+      {"decoration_of_a_span_on_a_span_with_a_clip",
+       R"svg(<clipPath id="all"><rect width="64" height="64"/></clipPath>
+             <text y="40" font-size="32" fill="none"><tspan fill="url(#lost)"
+              text-decoration="underline"><tspan fill="none"
+              clip-path="url(#all)">MM</tspan></tspan></text>)svg"},
+      {"decoration_of_a_group_on_a_span_with_a_clip",
+       R"svg(<clipPath id="all"><rect width="64" height="64"/></clipPath>
+             <g text-decoration="underline"><text y="40" font-size="32" fill="url(#lost)"><tspan
+              fill="none" clip-path="url(#all)">MM</tspan></text></g>)svg"},
       {"decoration_of_a_span",
        R"svg(<text y="40" font-size="32" fill="none"><tspan fill="url(#lost)"
               text-decoration="underline"><tspan fill="none">MM</tspan></tspan></text>)svg"},
