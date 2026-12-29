@@ -5463,9 +5463,18 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
     return finite && !fitsGpuFloat(box) ? std::optional(box) : std::nullopt;
   }
 
-  /// Size of the active target in pixels.
+  /// Size of the active target in pixels, or zero without a live target, for example in a frame
+  /// whose target was refused. Nothing is visible there, so nothing can be lost.
   [[nodiscard]] Vector2d targetSize() const {
-    const gpu::Extent2d extent = targetExtent();
+    if (!device) {
+      return Vector2d::Zero();
+    }
+    const gpu::Result<gpu::TextureDescriptor> descriptor =
+        device->runtimeDevice().textureDescriptor(target);
+    if (!descriptor.hasResult()) {
+      return Vector2d::Zero();
+    }
+    const gpu::Extent2d extent = descriptor.result().size;
     return Vector2d(extent.width, extent.height);
   }
 
