@@ -1182,16 +1182,22 @@ DomError ListTooLargeError() {
                   "The list exceeds the document's limit for parsed values"};
 }
 
+/// Set the `style` attribute in the tree only, or remove it if \p value is `std::nullopt`.
+void WriteStyleAttribute(const ElementAnchor& handle, DocumentWriteAccess& access,
+                         const std::optional<RcString>& value) {
+  auto& attrs = handle.get_or_emplace<donner::components::AttributesComponent>(access);
+  if (value.has_value()) {
+    attrs.setAttribute(access.registry(), xml::XMLQualifiedName("style"), *value);
+  } else {
+    attrs.removeAttribute(access.registry(), xml::XMLQualifiedNameRef("style"));
+  }
+}
+
 void RestoreStyleAttributeAndComponent(
     const ElementAnchor& handle, DocumentWriteAccess& access,
     const std::optional<RcString>& previousStyleAttr,
     const std::optional<components::StyleComponent>& previousStyleComponent) {
-  auto& attrs = handle.get_or_emplace<donner::components::AttributesComponent>(access);
-  if (previousStyleAttr.has_value()) {
-    attrs.setAttribute(access.registry(), xml::XMLQualifiedName("style"), *previousStyleAttr);
-  } else {
-    attrs.removeAttribute(access.registry(), xml::XMLQualifiedNameRef("style"));
-  }
+  WriteStyleAttribute(handle, access, previousStyleAttr);
   if (previousStyleComponent.has_value()) {
     handle.emplace_or_replace<components::StyleComponent>(access, *previousStyleComponent);
     (void)SyncExpandedStylePayload(handle, *previousStyleComponent);
@@ -1505,9 +1511,14 @@ void SVGElement::updateStyle(std::string_view style) {
     mutation.cancel();
     return;
   }
+  const std::optional<RcString> merged = getAttribute("style");
+  if (HasTreeObserver(access.registry())) {
+    // INVARIANT: The change of the tree writes the attribute. If it is there before, the document
+    // limits do not count it.
+    WriteStyleAttribute(handle_, access, previousStyleAttr);
+  }
   const auto* updated = handle_.try_get<components::StyleComponent>();
-  if (!CommitStyleUpdatePayloadAndXml(*this, handle_, access, previousStyleAttr,
-                                      getAttribute("style"), updated)) {
+  if (!CommitStyleUpdatePayloadAndXml(*this, handle_, access, previousStyleAttr, merged, updated)) {
     RestoreStyleAttributeAndComponent(handle_, access, previousStyleAttr, previousStyleComponent);
     mutation.cancel();
     return;
