@@ -1000,7 +1000,7 @@ EditorShell::EditorShell(gui::EditorWindow& window, EditorShellOptions options)
   PrewarmEditorIcons();
 #ifndef __EMSCRIPTEN__
   if (options_.prepareFilterPrograms) {
-    (void)UiGeodeDevice(window_)->filterEngine();
+    while (UiGeodeDevice(window_)->buildFilterEngineStep()) {}
   }
   // INVARIANT: Create native cursors only after the first completed document presentation. They
   // need CPU pixels, and that readback must not delay the first frame.

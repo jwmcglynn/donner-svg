@@ -164,12 +164,12 @@ struct GeodeDevice::Impl {
   std::unique_ptr<GeodeImagePipeline> imagePipeline;
   /// Built lazily on first `maskPipeline()` access - see the header.
   std::unique_ptr<GeodeMaskPipeline> maskPipeline;
-  /// Built on first `filterEngine()` access, or step by step before it - see the header.
+  /// Built on first `filterEngine()` access - see the header.
   std::unique_ptr<GeodeFilterEngine> filterEngine;
-  /// Guards \ref filterEngine while it is being built.
+  /// Guards the creation of \ref filterEngine.
   std::mutex filterEngineBuildMutex;
-  /// \ref filterEngine once it is complete, null before. Read without the mutex, so a texture
-  /// release never waits for a build.
+  /// \ref filterEngine once it exists, null before. Read without the mutex, so a texture release
+  /// never waits.
   std::atomic<GeodeFilterEngine*> builtFilterEngine{nullptr};
   /// Built lazily on first `snapshotReadbackPipeline()` access - see the header.
   std::unique_ptr<GeodeSnapshotReadbackPipeline> snapshotReadbackPipeline;
@@ -811,30 +811,25 @@ gpu::Device& GeodeDevice::runtimeDevice() const {
 }
 
 GeodeFilterEngine& GeodeDevice::filterEngine() const {
-  // Lazy: most documents and device-only tests never run SVG filters, so deferring compilation
-  // of the filter compute pipelines avoids paying that startup cost until first filter use.
-  while (buildFilterEngineStep()) {}
-  return *filterEngineIfBuilt();
+  if (GeodeFilterEngine* engine = filterEngineIfBuilt()) {
+    return *engine;
+  }
+  std::lock_guard<std::mutex> lock(impl_->filterEngineBuildMutex);
+  if (!impl_->filterEngine) {
+    UTILS_RELEASE_ASSERT(impl_->gpuContext.geodeDevice != nullptr);
+    impl_->filterEngine = std::make_unique<GeodeFilterEngine>(*impl_->gpuContext.geodeDevice);
+    impl_->builtFilterEngine.store(impl_->filterEngine.get(), std::memory_order_release);
+  }
+  return *impl_->filterEngine;
 }
 
 bool GeodeDevice::buildFilterEngineStep() const {
-  if (filterEngineIfBuilt() != nullptr) {
-    return false;
-  }
-  std::lock_guard<std::mutex> lock(impl_->filterEngineBuildMutex);
-  if (filterEngineIfBuilt() != nullptr) {
-    return false;
-  }
-  if (!impl_->filterEngine) {
-    UTILS_RELEASE_ASSERT(impl_->gpuContext.geodeDevice != nullptr);
-    impl_->filterEngine = std::make_unique<GeodeFilterEngine>(
-        *impl_->gpuContext.geodeDevice, /*verbose=*/false, GeodeFilterEngine::ProgramsBuiltLater{});
-  }
-  if (impl_->filterEngine->buildNextProgram()) {
-    return true;
-  }
-  impl_->builtFilterEngine.store(impl_->filterEngine.get(), std::memory_order_release);
-  return false;
+  return filterEngine().buildNextProgram();
+}
+
+bool GeodeDevice::filterProgramsBuiltForTesting() const {
+  const GeodeFilterEngine* engine = filterEngineIfBuilt();
+  return engine != nullptr && engine->hasAllProgramsForTesting();
 }
 
 GeodeFilterEngine* GeodeDevice::filterEngineIfBuilt() const {
@@ -964,7 +959,7 @@ void GeodeDevice::buildOnDemandPipelinesAheadOfUse() const {
     }
   }
   maskPipeline();
-  (void)filterEngine();
+  filterEngine().buildAllPrograms();
   checkerboardPipeline();
   if (!impl_->snapshotReadbackPipeline) {
     // Built directly rather than through `snapshotReadbackPipeline()`, which only a readback

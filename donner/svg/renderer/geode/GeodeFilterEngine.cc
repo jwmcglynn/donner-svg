@@ -1531,114 +1531,167 @@ RuntimeComputeProgram CreateReflectedProgram(gpu::Device& runtime,
 }
 
 GeodeFilterEngine::GeodeFilterEngine(GeodeDevice& device, bool verbose)
-    : GeodeFilterEngine(device, verbose, ProgramsBuiltLater{}) {
+    : device_(device), verbose_(verbose), resourceCache_(std::make_unique<FilterResourceCache>()) {
+  createColorTransferTable();
+}
+
+RuntimeComputeProgram GeodeFilterEngine::BuildProgram(FilterProgram id, gpu::Device& runtime) {
+  struct Program {
+    FilterProgram id;
+    RuntimeComputeProgram (*build)(gpu::Device&);
+  };
+  // INVARIANT: Binding slots and workgroup shapes come from the reflection of each precompiled
+  // artifact, so a shader edit that changes them cannot desynchronize the host.
+  static constexpr std::array<Program, kFilterProgramCount> kPrograms = {{
+      {FilterProgram::GaussianBlur,
+       [](gpu::Device& runtime) {
+         return CreateReflectedFilterProgram(runtime, DONNER_LINKED_SHADER_ARTIFACT(GaussianBlur),
+                                             "GaussianBlur");
+       }},
+      {FilterProgram::GaussianBlurLine,
+       [](gpu::Device& runtime) {
+         return CreateReflectedFilterProgram(
+             runtime, DONNER_LINKED_SHADER_ARTIFACT(GaussianBlurLine), "GaussianBlurLine");
+       }},
+      {FilterProgram::Offset,
+       [](gpu::Device& runtime) {
+         return CreateReflectedFilterProgram(runtime, DONNER_LINKED_SHADER_ARTIFACT(Offset),
+                                             "Offset");
+       }},
+      {FilterProgram::ColorMatrix,
+       [](gpu::Device& runtime) {
+         return CreateReflectedFilterProgram(
+             runtime, DONNER_LINKED_SHADER_ARTIFACT(FilterColorMatrix), "FilterColorMatrix");
+       }},
+      {FilterProgram::Flood,
+       [](gpu::Device& runtime) {
+         return CreateReflectedOutputProgram(runtime, DONNER_LINKED_SHADER_ARTIFACT(Flood),
+                                             "Flood");
+       }},
+      {FilterProgram::Merge,
+       [](gpu::Device& runtime) {
+         return CreateReflectedTwoInputProgram(
+             runtime, DONNER_LINKED_SHADER_ARTIFACT(Merge), "Merge",
+             {"sourceTexture", "destinationTexture", "outputTexture", ""});
+       }},
+      {FilterProgram::Composite,
+       [](gpu::Device& runtime) {
+         return CreateReflectedTwoInputProgram(runtime, DONNER_LINKED_SHADER_ARTIFACT(Composite),
+                                               "Composite",
+                                               {"sourceTexture", "destinationTexture"});
+       }},
+      {FilterProgram::Blend,
+       [](gpu::Device& runtime) {
+         return CreateReflectedTwoInputProgram(runtime, DONNER_LINKED_SHADER_ARTIFACT(FilterBlend),
+                                               "FilterBlend", {"in1_tex", "in2_tex", "output_tex"});
+       }},
+      {FilterProgram::Morphology,
+       [](gpu::Device& runtime) {
+         return CreateReflectedFilterProgram(runtime, DONNER_LINKED_SHADER_ARTIFACT(Morphology),
+                                             "Morphology");
+       }},
+      {FilterProgram::ComponentTransfer,
+       [](gpu::Device& runtime) {
+         return CreateReflectedFilterProgram(
+             runtime, DONNER_LINKED_SHADER_ARTIFACT(ComponentTransfer), "ComponentTransfer");
+       }},
+      {FilterProgram::ConvolveMatrix,
+       [](gpu::Device& runtime) {
+         return CreateReflectedFilterProgram(runtime, DONNER_LINKED_SHADER_ARTIFACT(ConvolveMatrix),
+                                             "ConvolveMatrix");
+       }},
+      {FilterProgram::Turbulence,
+       [](gpu::Device& runtime) {
+         return CreateReflectedProgram(runtime, DONNER_LINKED_SHADER_ARTIFACT(Turbulence),
+                                       "Turbulence");
+       }},
+      {FilterProgram::DisplacementMap,
+       [](gpu::Device& runtime) {
+         return CreateReflectedTwoInputProgram(runtime,
+                                               DONNER_LINKED_SHADER_ARTIFACT(DisplacementMap),
+                                               "DisplacementMap", {"sourceTexture", "mapTexture"});
+       }},
+      {FilterProgram::DiffuseLighting,
+       [](gpu::Device& runtime) {
+         return CreateReflectedFilterProgram(
+             runtime, DONNER_LINKED_SHADER_ARTIFACT(DiffuseLighting), "DiffuseLighting");
+       }},
+      {FilterProgram::SpecularLighting,
+       [](gpu::Device& runtime) {
+         return CreateReflectedFilterProgram(
+             runtime, DONNER_LINKED_SHADER_ARTIFACT(SpecularLighting), "SpecularLighting");
+       }},
+      {FilterProgram::DropShadow,
+       [](gpu::Device& runtime) {
+         return CreateReflectedTwoInputProgram(runtime, DONNER_LINKED_SHADER_ARTIFACT(DropShadow),
+                                               "DropShadow", {"sourceTexture", "blurredTexture"});
+       }},
+      {FilterProgram::Image,
+       [](gpu::Device& runtime) {
+         return CreateReflectedFilterProgram(runtime, DONNER_LINKED_SHADER_ARTIFACT(FilterImage),
+                                             "FilterImage", "imageTexture");
+       }},
+      {FilterProgram::Tile,
+       [](gpu::Device& runtime) {
+         return CreateReflectedFilterProgram(runtime, DONNER_LINKED_SHADER_ARTIFACT(Tile), "Tile");
+       }},
+      {FilterProgram::SubregionClip,
+       [](gpu::Device& runtime) {
+         return CreateReflectedFilterProgram(runtime, DONNER_LINKED_SHADER_ARTIFACT(SubregionClip),
+                                             "SubregionClip");
+       }},
+      {FilterProgram::Resolve,
+       [](gpu::Device& runtime) {
+         return CreateReflectedFilterProgram(runtime, DONNER_LINKED_SHADER_ARTIFACT(FilterResolve),
+                                             "FilterResolve");
+       }},
+      {FilterProgram::ColorSpaceConvert,
+       [](gpu::Device& runtime) {
+         return CreateReflectedFilterProgram(
+             runtime, DONNER_LINKED_SHADER_ARTIFACT(ColorSpaceConvert), "ColorSpaceConvert");
+       }},
+  }};
+  static_assert(
+      []() {
+        for (std::size_t i = 0; i < kPrograms.size(); ++i) {
+          if (kPrograms[i].id != static_cast<FilterProgram>(i)) {
+            return false;
+          }
+        }
+        return true;
+      }(),
+      "one row for each FilterProgram, in its order");
+  return kPrograms[static_cast<std::size_t>(id)].build(runtime);
+}
+
+const RuntimeComputeProgram& GeodeFilterEngine::program(FilterProgram id) {
+  std::lock_guard<std::mutex> lock(programsMutex_);
+  std::optional<RuntimeComputeProgram>& entry = programs_[static_cast<std::size_t>(id)];
+  if (!entry) {
+    entry = BuildProgram(id, device_.runtimeDevice());
+  }
+  return *entry;
+}
+
+bool GeodeFilterEngine::buildNextProgram() {
+  std::lock_guard<std::mutex> lock(programsMutex_);
+  const auto missing = [](const auto& entry) { return !entry.has_value(); };
+  const auto next = std::ranges::find_if(programs_, missing);
+  if (next == programs_.end()) {
+    return false;
+  }
+  *next =
+      BuildProgram(static_cast<FilterProgram>(next - programs_.begin()), device_.runtimeDevice());
+  return std::any_of(next, programs_.end(), missing);
+}
+
+void GeodeFilterEngine::buildAllPrograms() {
   while (buildNextProgram()) {}
 }
 
-GeodeFilterEngine::GeodeFilterEngine(GeodeDevice& device, bool verbose, ProgramsBuiltLater)
-    : device_(device), verbose_(verbose), resourceCache_(std::make_unique<FilterResourceCache>()) {}
-
-bool GeodeFilterEngine::buildNextProgram() {
-  // Every program is built from its precompiled artifact; binding slots and workgroup shapes
-  // come from reflection, so a shader edit that changes them cannot desynchronize the host.
-  using Step = void (*)(GeodeFilterEngine&, gpu::Device&);
-  static constexpr Step kSteps[] = {
-      [](GeodeFilterEngine& self, gpu::Device& runtime) {
-        self.blurProgram_ = CreateReflectedFilterProgram(
-            runtime, DONNER_LINKED_SHADER_ARTIFACT(GaussianBlur), "GaussianBlur");
-      },
-      [](GeodeFilterEngine& self, gpu::Device& runtime) {
-        self.blurLineProgram_ = CreateReflectedFilterProgram(
-            runtime, DONNER_LINKED_SHADER_ARTIFACT(GaussianBlurLine), "GaussianBlurLine");
-      },
-      [](GeodeFilterEngine& self, gpu::Device& runtime) {
-        self.offsetProgram_ =
-            CreateReflectedFilterProgram(runtime, DONNER_LINKED_SHADER_ARTIFACT(Offset), "Offset");
-      },
-      [](GeodeFilterEngine& self, gpu::Device& runtime) {
-        self.colorMatrixProgram_ = CreateReflectedFilterProgram(
-            runtime, DONNER_LINKED_SHADER_ARTIFACT(FilterColorMatrix), "FilterColorMatrix");
-      },
-      [](GeodeFilterEngine& self, gpu::Device& runtime) {
-        self.floodProgram_ =
-            CreateReflectedOutputProgram(runtime, DONNER_LINKED_SHADER_ARTIFACT(Flood), "Flood");
-      },
-      [](GeodeFilterEngine& self, gpu::Device& runtime) {
-        self.mergeProgram_ = CreateReflectedTwoInputProgram(
-            runtime, DONNER_LINKED_SHADER_ARTIFACT(Merge), "Merge",
-            {"sourceTexture", "destinationTexture", "outputTexture", ""});
-      },
-      [](GeodeFilterEngine& self, gpu::Device& runtime) {
-        self.compositeProgram_ =
-            CreateReflectedTwoInputProgram(runtime, DONNER_LINKED_SHADER_ARTIFACT(Composite),
-                                           "Composite", {"sourceTexture", "destinationTexture"});
-      },
-      [](GeodeFilterEngine& self, gpu::Device& runtime) {
-        self.blendProgram_ =
-            CreateReflectedTwoInputProgram(runtime, DONNER_LINKED_SHADER_ARTIFACT(FilterBlend),
-                                           "FilterBlend", {"in1_tex", "in2_tex", "output_tex"});
-      },
-      [](GeodeFilterEngine& self, gpu::Device& runtime) {
-        self.morphologyProgram_ = CreateReflectedFilterProgram(
-            runtime, DONNER_LINKED_SHADER_ARTIFACT(Morphology), "Morphology");
-      },
-      [](GeodeFilterEngine& self, gpu::Device& runtime) {
-        self.componentTransferProgram_ = CreateReflectedFilterProgram(
-            runtime, DONNER_LINKED_SHADER_ARTIFACT(ComponentTransfer), "ComponentTransfer");
-      },
-      [](GeodeFilterEngine& self, gpu::Device& runtime) {
-        self.convolveMatrixProgram_ = CreateReflectedFilterProgram(
-            runtime, DONNER_LINKED_SHADER_ARTIFACT(ConvolveMatrix), "ConvolveMatrix");
-      },
-      [](GeodeFilterEngine& self, gpu::Device& runtime) {
-        self.turbulenceProgram_ = CreateReflectedProgram(
-            runtime, DONNER_LINKED_SHADER_ARTIFACT(Turbulence), "Turbulence");
-      },
-      [](GeodeFilterEngine& self, gpu::Device& runtime) {
-        self.displacementMapProgram_ =
-            CreateReflectedTwoInputProgram(runtime, DONNER_LINKED_SHADER_ARTIFACT(DisplacementMap),
-                                           "DisplacementMap", {"sourceTexture", "mapTexture"});
-      },
-      [](GeodeFilterEngine& self, gpu::Device& runtime) {
-        self.diffuseLightingProgram_ = CreateReflectedFilterProgram(
-            runtime, DONNER_LINKED_SHADER_ARTIFACT(DiffuseLighting), "DiffuseLighting");
-      },
-      [](GeodeFilterEngine& self, gpu::Device& runtime) {
-        self.specularLightingProgram_ = CreateReflectedFilterProgram(
-            runtime, DONNER_LINKED_SHADER_ARTIFACT(SpecularLighting), "SpecularLighting");
-      },
-      [](GeodeFilterEngine& self, gpu::Device& runtime) {
-        self.dropShadowProgram_ =
-            CreateReflectedTwoInputProgram(runtime, DONNER_LINKED_SHADER_ARTIFACT(DropShadow),
-                                           "DropShadow", {"sourceTexture", "blurredTexture"});
-      },
-      [](GeodeFilterEngine& self, gpu::Device& runtime) {
-        self.imageProgram_ = CreateReflectedFilterProgram(
-            runtime, DONNER_LINKED_SHADER_ARTIFACT(FilterImage), "FilterImage", "imageTexture");
-      },
-      [](GeodeFilterEngine& self, gpu::Device& runtime) {
-        self.tileProgram_ =
-            CreateReflectedFilterProgram(runtime, DONNER_LINKED_SHADER_ARTIFACT(Tile), "Tile");
-      },
-      [](GeodeFilterEngine& self, gpu::Device& runtime) {
-        self.subregionClipProgram_ = CreateReflectedFilterProgram(
-            runtime, DONNER_LINKED_SHADER_ARTIFACT(SubregionClip), "SubregionClip");
-      },
-      [](GeodeFilterEngine& self, gpu::Device& runtime) {
-        self.filterResolveProgram_ = CreateReflectedFilterProgram(
-            runtime, DONNER_LINKED_SHADER_ARTIFACT(FilterResolve), "FilterResolve");
-      },
-      [](GeodeFilterEngine& self, gpu::Device& runtime) {
-        self.colorSpaceConvertProgram_ = CreateReflectedFilterProgram(
-            runtime, DONNER_LINKED_SHADER_ARTIFACT(ColorSpaceConvert), "ColorSpaceConvert");
-      },
-      [](GeodeFilterEngine& self, gpu::Device&) { self.createColorTransferTable(); },
-  };
-  if (nextProgram_ == std::size(kSteps)) {
-    return false;
-  }
-  kSteps[nextProgram_++](*this, device_.runtimeDevice());
-  return nextProgram_ < std::size(kSteps);
+bool GeodeFilterEngine::hasAllProgramsForTesting() const {
+  std::lock_guard<std::mutex> lock(programsMutex_);
+  return std::ranges::all_of(programs_, [](const auto& entry) { return entry.has_value(); });
 }
 
 void GeodeFilterEngine::createColorTransferTable() {
@@ -3067,8 +3120,8 @@ FilterTexture GeodeFilterEngine::runBlurPass(FilterResourceArena& arena, FilterT
   }
   params.pad = 0;
 
-  if (!dispatchRuntimeInputOutputParameters(arena, blurProgram_, input, output,
-                                            UniformBytes(params), "GaussianBlurPass")) {
+  if (!dispatchRuntimeInputOutputParameters(arena, program(FilterProgram::GaussianBlur), input,
+                                            output, UniformBytes(params), "GaussianBlurPass")) {
     return {};
   }
   return output;
@@ -3105,10 +3158,11 @@ FilterTexture GeodeFilterEngine::runBoxBlurPass(FilterResourceArena& arena, Filt
   const bool useLineProgram =
       allowRunningSum && *window >= gpu::shader::programs::kGaussianBlurRunningSumMinimumWindow;
   const gpu::Extent2d lineExtent = axis == 0 ? gpu::Extent2d{1, height} : gpu::Extent2d{width, 1};
-  const RuntimeComputeProgram& program = useLineProgram ? blurLineProgram_ : blurProgram_;
+  const RuntimeComputeProgram& blur =
+      program(useLineProgram ? FilterProgram::GaussianBlurLine : FilterProgram::GaussianBlur);
   const std::optional<gpu::Extent2d> dispatchExtent =
       useLineProgram ? std::optional(lineExtent) : std::nullopt;
-  if (!dispatchRuntimeInputOutputParameters(arena, program, input, output, UniformBytes(params),
+  if (!dispatchRuntimeInputOutputParameters(arena, blur, input, output, UniformBytes(params),
                                             useLineProgram ? "BoxBlurLinePass" : "BoxBlurPass",
                                             nullptr, dispatchExtent)) {
     return {};
@@ -3138,7 +3192,7 @@ FilterTexture GeodeFilterEngine::applyOffset(
 
   const OffsetParams params = gpu::shader::programs::MakeOffsetParams(primitive.dx, primitive.dy);
 
-  if (!dispatchRuntimeInputOutputParameters(arena, offsetProgram_, input, output,
+  if (!dispatchRuntimeInputOutputParameters(arena, program(FilterProgram::Offset), input, output,
                                             UniformBytes(params), "FilterOffsetPass")) {
     return {};
   }
@@ -3170,8 +3224,9 @@ FilterTexture GeodeFilterEngine::applyColorMatrix(
     return {};
   }
 
-  if (!dispatchRuntimeInputOutputParameters(arena, colorMatrixProgram_, input, output,
-                                            UniformBytes(params), "FilterColorMatrixPass")) {
+  if (!dispatchRuntimeInputOutputParameters(arena, program(FilterProgram::ColorMatrix), input,
+                                            output, UniformBytes(params),
+                                            "FilterColorMatrixPass")) {
     return {};
   }
 
@@ -3196,8 +3251,9 @@ FilterTexture GeodeFilterEngine::applySourceAlpha(FilterResourceArena& arena, Fi
   FilterColorMatrixParams params{};
   params.col3[3] = 1.0f;
 
-  if (!dispatchRuntimeInputOutputParameters(arena, colorMatrixProgram_, input, output,
-                                            UniformBytes(params), "FilterSourceAlphaPass")) {
+  if (!dispatchRuntimeInputOutputParameters(arena, program(FilterProgram::ColorMatrix), input,
+                                            output, UniformBytes(params),
+                                            "FilterSourceAlphaPass")) {
     return {};
   }
 
@@ -3207,7 +3263,8 @@ FilterTexture GeodeFilterEngine::applySourceAlpha(FilterResourceArena& arena, Fi
 FilterTexture GeodeFilterEngine::applyFlood(
     FilterResourceArena& arena, uint32_t width, uint32_t height,
     const svg::components::filter_primitive::Flood& primitive) {
-  if (!floodProgram_.pipeline.isValid()) {
+  const RuntimeComputeProgram& flood = program(FilterProgram::Flood);
+  if (!flood.pipeline.isValid()) {
     return {};
   }
 
@@ -3231,10 +3288,9 @@ FilterTexture GeodeFilterEngine::applyFlood(
     return {};
   }
 
-  // Flood has no input texture - only output + uniform, at the slots resolved at construction.
-  const auto bindings = floodProgram_.inputOutputParameterBindings;
+  const auto bindings = flood.inputOutputParameterBindings;
   const gpu::BindGroup* bindGroup = arena.createRuntimeBindGroup(
-      floodProgram_.bindGroupLayout,
+      flood.bindGroupLayout,
       {gpu::BindGroupEntry{bindings[1], gpu::TextureViewBinding{*outputView}},
        gpu::BindGroupEntry{bindings[2], gpu::BufferBinding{*uniforms.buffer, uniforms.offset,
                                                            sizeof(FloodParams)}}},
@@ -3243,8 +3299,8 @@ FilterTexture GeodeFilterEngine::applyFlood(
     return {};
   }
 
-  const gpu::WorkgroupSize workgroup = floodProgram_.workgroupSize;
-  if (!arena.dispatchComputePass("FilterFloodPass", floodProgram_.pipeline, *bindGroup,
+  const gpu::WorkgroupSize workgroup = flood.workgroupSize;
+  if (!arena.dispatchComputePass("FilterFloodPass", flood.pipeline, *bindGroup,
                                  (width + workgroup.x - 1) / workgroup.x,
                                  (height + workgroup.y - 1) / workgroup.y)) {
     return {};
@@ -3295,8 +3351,8 @@ FilterTexture GeodeFilterEngine::runMergePass(FilterResourceArena& arena, Filter
   const FilterTexture output = arena.createRuntimeTexture(gpu::TextureDescriptor{
       "FilterMergeOutput", extent, gpu::TextureFormat::RGBA32Float,
       gpu::TextureUsage::StorageBinding | gpu::TextureUsage::Sampled | gpu::TextureUsage::CopySrc});
-  if (!output || !dispatchRuntimeTwoInput(arena, mergeProgram_, src, dst, output, extent, {},
-                                          "FilterMergePass")) {
+  if (!output || !dispatchRuntimeTwoInput(arena, program(FilterProgram::Merge), src, dst, output,
+                                          extent, {}, "FilterMergePass")) {
     return {};
   }
   return output;
@@ -3326,7 +3382,7 @@ FilterTexture GeodeFilterEngine::applyComposite(
   params.k3 = static_cast<float>(primitive.k3);
   params.k4 = static_cast<float>(primitive.k4);
 
-  if (!dispatchRuntimeTwoInput(arena, compositeProgram_, in1, in2, output, extent,
+  if (!dispatchRuntimeTwoInput(arena, program(FilterProgram::Composite), in1, in2, output, extent,
                                UniformBytes(params), "FilterCompositePass")) {
     return {};
   }
@@ -3347,8 +3403,8 @@ FilterTexture GeodeFilterEngine::applyBlend(
     return {};
   }
   const BlendParams params{static_cast<uint32_t>(primitive.mode), 0, 0, 0};
-  if (!dispatchRuntimeTwoInput(arena, blendProgram_, in1, in2, output, extent, UniformBytes(params),
-                               "FilterBlendPass")) {
+  if (!dispatchRuntimeTwoInput(arena, program(FilterProgram::Blend), in1, in2, output, extent,
+                               UniformBytes(params), "FilterBlendPass")) {
     return {};
   }
   return output;
@@ -3391,8 +3447,8 @@ FilterTexture GeodeFilterEngine::applyMorphology(
       params.radiusX = axis == 0 ? radius : 0;
       params.radiusY = axis == 1 ? radius : 0;
       params.op = primitive.op == Op::Dilate ? 1u : 0u;
-      if (!dispatchRuntimeInputOutputParameters(arena, morphologyProgram_, current, output,
-                                                UniformBytes(params), kLabels[axis])) {
+      if (!dispatchRuntimeInputOutputParameters(arena, program(FilterProgram::Morphology), current,
+                                                output, UniformBytes(params), kLabels[axis])) {
         return {};
       }
       current = output;
@@ -3424,8 +3480,8 @@ FilterTexture GeodeFilterEngine::applyComponentTransfer(
   }
   const std::span<const uint8_t> bytes(reinterpret_cast<const uint8_t*>(data->data()),
                                        data->size() * sizeof(float));
-  if (!dispatchRuntimeInputOutputParameters(arena, componentTransferProgram_, input, output, bytes,
-                                            "FilterComponentTransferPass")) {
+  if (!dispatchRuntimeInputOutputParameters(arena, program(FilterProgram::ComponentTransfer), input,
+                                            output, bytes, "FilterComponentTransferPass")) {
     return {};
   }
   return output;
@@ -3601,9 +3657,10 @@ FilterTexture GeodeFilterEngine::applyConvolveMatrix(
   const std::span<const uint8_t> coefficients(
       reinterpret_cast<const uint8_t*>(dispatch->coefficients.data()),
       dispatch->coefficients.size() * sizeof(float));
-  if (!dispatchRuntimeInputOutputParameters(
-          arena, convolveMatrixProgram_, input, output, UniformBytes(dispatch->params),
-          "FilterConvolveMatrixPass", nullptr, std::nullopt, coefficients)) {
+  if (!dispatchRuntimeInputOutputParameters(arena, program(FilterProgram::ConvolveMatrix), input,
+                                            output, UniformBytes(dispatch->params),
+                                            "FilterConvolveMatrixPass", nullptr, std::nullopt,
+                                            coefficients)) {
     return {};
   }
   return output;
@@ -3653,9 +3710,10 @@ FilterTexture GeodeFilterEngine::applyTurbulence(
   if (outputView == nullptr || paramsSlot.buffer == nullptr || tablesSlot.buffer == nullptr) {
     return {};
   }
+  const RuntimeComputeProgram& turbulence = program(FilterProgram::Turbulence);
   const auto& shader = DONNER_LINKED_SHADER_ARTIFACT(Turbulence);
   const gpu::BindGroup* bindGroup = arena.createRuntimeBindGroup(
-      turbulenceProgram_.bindGroupLayout,
+      turbulence.bindGroupLayout,
       {{shader.resource("outputTexture")->binding, gpu::TextureViewBinding{*outputView}},
        {shader.resource("params")->binding,
         gpu::BufferBinding{*paramsSlot.buffer, paramsSlot.offset, sizeof(params)}},
@@ -3665,8 +3723,8 @@ FilterTexture GeodeFilterEngine::applyTurbulence(
   if (bindGroup == nullptr) {
     return {};
   }
-  const auto workgroup = turbulenceProgram_.workgroupSize;
-  if (!arena.dispatchComputePass("FilterTurbulencePass", turbulenceProgram_.pipeline, *bindGroup,
+  const auto workgroup = turbulence.workgroupSize;
+  if (!arena.dispatchComputePass("FilterTurbulencePass", turbulence.pipeline, *bindGroup,
                                  (width + workgroup.x - 1) / workgroup.x,
                                  (height + workgroup.y - 1) / workgroup.y)) {
     return {};
@@ -3711,8 +3769,8 @@ FilterTexture GeodeFilterEngine::applyDisplacementMap(
   params.scaleYX = static_cast<float>(pixelScale.yx);
   params.scaleYY = static_cast<float>(pixelScale.yy);
 
-  if (!dispatchRuntimeTwoInput(arena, displacementMapProgram_, in1, in2, output, extent,
-                               UniformBytes(params), "FilterDisplacementMapPass")) {
+  if (!dispatchRuntimeTwoInput(arena, program(FilterProgram::DisplacementMap), in1, in2, output,
+                               extent, UniformBytes(params), "FilterDisplacementMapPass")) {
     return {};
   }
   return output;
@@ -3883,8 +3941,9 @@ FilterTexture GeodeFilterEngine::applyDiffuseLighting(
   params.sampleMaxY =
       boundedCeilInt32(samplePixels.bottomRight.y, 1, static_cast<int32_t>(height)) - 1;
 
-  if (!dispatchRuntimeInputOutputParameters(arena, diffuseLightingProgram_, input, output,
-                                            UniformBytes(params), "FilterDiffuseLightingPass")) {
+  if (!dispatchRuntimeInputOutputParameters(arena, program(FilterProgram::DiffuseLighting), input,
+                                            output, UniformBytes(params),
+                                            "FilterDiffuseLightingPass")) {
     return {};
   }
   return output;
@@ -3959,8 +4018,9 @@ FilterTexture GeodeFilterEngine::applySpecularLighting(
   params.sampleMaxY =
       boundedCeilInt32(samplePixels.bottomRight.y, 1, static_cast<int32_t>(height)) - 1;
 
-  if (!dispatchRuntimeInputOutputParameters(arena, specularLightingProgram_, input, output,
-                                            UniformBytes(params), "FilterSpecularLightingPass")) {
+  if (!dispatchRuntimeInputOutputParameters(arena, program(FilterProgram::SpecularLighting), input,
+                                            output, UniformBytes(params),
+                                            "FilterSpecularLightingPass")) {
     return {};
   }
   return output;
@@ -4013,8 +4073,8 @@ FilterTexture GeodeFilterEngine::applyDropShadow(
   params.weightX = shift.weightX;
   params.weightY = shift.weightY;
 
-  if (!dispatchRuntimeTwoInput(arena, dropShadowProgram_, input, blurred, output, {width, height},
-                               UniformBytes(params), "FilterDropShadowPass")) {
+  if (!dispatchRuntimeTwoInput(arena, program(FilterProgram::DropShadow), input, blurred, output,
+                               {width, height}, UniformBytes(params), "FilterDropShadowPass")) {
     return {};
   }
   return output;
@@ -4118,7 +4178,7 @@ FilterTexture GeodeFilterEngine::renderTransparentImage(FilterResourceArena& are
   ImageParams params{};
   params.m02 = -1000.0f;
   params.m12 = -1000.0f;
-  if (!dispatchRuntimeInputOutputParameters(arena, imageProgram_, empty, output,
+  if (!dispatchRuntimeInputOutputParameters(arena, program(FilterProgram::Image), empty, output,
                                             UniformBytes(params), "FilterImageEmptyPass", nullptr,
                                             destinationExtent)) {
     return {};
@@ -4258,7 +4318,7 @@ FilterTexture GeodeFilterEngine::applyImage(
   }
 
   if (!dispatchRuntimeInputOutputParameters(
-          arena, imageProgram_, source.texture, output, UniformBytes(*params),
+          arena, program(FilterProgram::Image), source.texture, output, UniformBytes(*params),
           primitive.isFragmentReference ? "FilterImageFragRefPass" : "FilterImagePass", nullptr,
           gpu::Extent2d{width, height})) {
     return {};
@@ -4284,7 +4344,7 @@ FilterTexture GeodeFilterEngine::applyTile(FilterResourceArena& arena, FilterTex
   params.srcY = srcY;
   params.srcW = srcW;
   params.srcH = srcH;
-  if (!dispatchRuntimeInputOutputParameters(arena, tileProgram_, input, output,
+  if (!dispatchRuntimeInputOutputParameters(arena, program(FilterProgram::Tile), input, output,
                                             UniformBytes(params), "FilterTilePass")) {
     return {};
   }
@@ -4363,7 +4423,7 @@ FilterTexture GeodeFilterEngine::applyTransformedTile(FilterResourceArena& arena
   }
 
   const TileParams params = BuildTransformedTileParams(deviceFromFilter, sourceSubregion);
-  if (!dispatchRuntimeInputOutputParameters(arena, tileProgram_, input, output,
+  if (!dispatchRuntimeInputOutputParameters(arena, program(FilterProgram::Tile), input, output,
                                             UniformBytes(params), "FilterTilePass")) {
     return {};
   }
@@ -4401,8 +4461,8 @@ FilterTexture GeodeFilterEngine::applySubregionClip(FilterResourceArena& arena, 
   params.pad1 = 0;
 
   if (!dispatchRuntimeInputOutputParameters(
-          arena, resolve ? filterResolveProgram_ : subregionClipProgram_, input, output,
-          UniformBytes(params), "FilterSubregionClipPass",
+          arena, program(resolve ? FilterProgram::Resolve : FilterProgram::SubregionClip), input,
+          output, UniformBytes(params), "FilterSubregionClipPass",
           resolve ? &colorTransferTable_ : nullptr)) {
     return {};
   }
@@ -4436,9 +4496,9 @@ FilterTexture GeodeFilterEngine::applyColorSpaceConversion(FilterResourceArena& 
   params.pad2 = 0;
 
   if (!colorTransferTable_.isValid() ||
-      !dispatchRuntimeInputOutputParameters(arena, colorSpaceConvertProgram_, input, output,
-                                            UniformBytes(params), "FilterColorSpaceConvertPass",
-                                            &colorTransferTable_)) {
+      !dispatchRuntimeInputOutputParameters(arena, program(FilterProgram::ColorSpaceConvert), input,
+                                            output, UniformBytes(params),
+                                            "FilterColorSpaceConvertPass", &colorTransferTable_)) {
     return {};
   }
 

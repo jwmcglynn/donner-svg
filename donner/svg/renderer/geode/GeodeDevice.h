@@ -982,19 +982,20 @@ public:
   /// lazy path - most documents don't use `<clipPath>` and the
   /// production WASM path avoids the cost.
   GeodeMaskPipeline& maskPipeline() const;
-  /// GPU filter-graph executor. Owns 21 compute pipelines for SVG
-  /// filter primitives. Built lazily on first access so contexts that
-  /// never execute SVG filters avoid compiling filter shaders at startup.
-  /// A filter program the runtime refuses stays null, and a filter that needs it fails when it
-  /// executes. The build is serialized, so threads that both ask first get the same complete
-  /// engine, but it uses the runtime device, which no other thread may use meanwhile.
+  /// GPU filter-graph executor, created on first access. It compiles the compute program of a
+  /// filter step when a filter first runs that step, so a context pays only for what its documents
+  /// use. A program the runtime refuses stays null, and a filter that needs it fails when it
+  /// executes. Threads that both ask first get the same engine, but creating the engine and its
+  /// programs uses the runtime device, which no other thread may use meanwhile.
   GeodeFilterEngine& filterEngine() const;
-  /// Builds one more part of the filter engine, for an owner that has time before the first filter.
-  /// \ref filterEngine completes an engine left partly built.
-  /// @return True while parts are missing.
+  /// Builds one more program of the filter engine, for an owner that has time before a filter needs
+  /// it.
+  /// @return True while programs are missing.
   bool buildFilterEngineStep() const;
-  /// The filter engine if something already built it, null otherwise. Never builds it: for cache
-  /// upkeep that has nothing to do before the first filter.
+  /// Whether every filter program was built or refused, so no filter has to wait for one.
+  bool filterProgramsBuiltForTesting() const;
+  /// The filter engine if something already asked for it, null otherwise. Never creates it: for
+  /// cache upkeep that has nothing to do before the first filter.
   GeodeFilterEngine* filterEngineIfBuilt() const;
   /// Framebuffer checkerboard underlay pipeline used by the editor's direct
   /// presentation path. Built lazily on first access - only the editor draws
