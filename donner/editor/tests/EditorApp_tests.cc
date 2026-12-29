@@ -5893,15 +5893,15 @@ TEST(EditorAppFileNameReferenceTest, EveryParseOfTheFileKeepsItsUrl) {
 
     app.applyMutation(EditorCommand::ReplaceDocumentCommand(std::string(kOwnFileNameSvg)));
     ASSERT_TRUE(app.flushFrame());
-    EXPECT_EQ(IdNamedBy(app, "drawing.svg#a"), "a") << "source edit";
+    EXPECT_EQ(IdNamedBy(app, "drawing.svg#a"), "a") << "opened again";
 
     app.applyMutation(EditorCommand::ReplaceDocumentCommand("<svg"));
     (void)app.flushFrame();
     EXPECT_THAT(app.document().lastParseError(), testing::Ne(std::nullopt));
-    EXPECT_EQ(IdNamedBy(app, "drawing.svg#a"), "a") << "refused text";
+    EXPECT_EQ(IdNamedBy(app, "drawing.svg#a"), "a") << "a file that cannot be opened";
     app.applyMutation(EditorCommand::ReplaceDocumentCommand(std::string(kOwnFileNameSvg)));
     ASSERT_TRUE(app.flushFrame());
-    EXPECT_EQ(IdNamedBy(app, "drawing.svg#a"), "a") << "repaired text";
+    EXPECT_EQ(IdNamedBy(app, "drawing.svg#a"), "a") << "opened after the error";
 
     SelectById(app, "a");
     ASSERT_TRUE(app.renameSelectedElement("c"));

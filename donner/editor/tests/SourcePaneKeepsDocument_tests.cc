@@ -404,5 +404,31 @@ TEST_F(SourcePaneTest, RefusedStyleTextLeavesNoText) {
   }
 }
 
+// The document keeps the URL of its file also when the user replaces all of its text. No document is
+// opened for that, so nothing sets the URL again.
+TEST_F(SourcePaneTest, ReplacingTheWholeTextKeepsTheNameOfTheFile) {
+  load(kPlainSvg);
+  if (HasFatalFailure()) {
+    return;
+  }
+  app_.setCurrentFilePath("drawing.svg");
+  constexpr std::string_view kNewText =
+      R"(<?xml version="1.0"?>
+<svg xmlns="http://www.w3.org/2000/svg"><circle id="c"/><use href="drawing.svg#c"/></svg>)";
+  change({std::string(kPlainSvg), std::string(kNewText)});
+  frame(kWhileTyping);
+  frame(kPause);
+
+  EXPECT_THAT(app_.document().documentGeneration(), Eq(generation_));
+  expectText(kNewText);
+  EXPECT_THAT(document().resolveFragment("drawing.svg#c"), Optional(IsElement(find("#c"))));
+  EXPECT_THAT(document().resolveFragment("drawing.svg#r"), Eq(std::nullopt));
+
+  app_.undo();
+  EXPECT_TRUE(app_.flushFrame());
+  EXPECT_THAT(app_.document().documentGeneration(), Eq(generation_));
+  EXPECT_THAT(document().resolveFragment("drawing.svg#r"), Optional(IsElement(find("#r"))));
+}
+
 }  // namespace
 }  // namespace donner::editor
