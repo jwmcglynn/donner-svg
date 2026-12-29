@@ -1999,17 +1999,23 @@ EditorWindow::~EditorWindow() {
       wgpuState_->uiTextureRegistry.reset();
     }
     ImGui_ImplGlfw_Shutdown();
+    // WORKAROUND: ImGui registers its monitor callback for every window, but removes it only with
+    // the input callbacks, which a hidden window does not install. Closing the window can still
+    // deliver a display change to it. Remove this and its test when that callback of the pinned
+    // ImGui accepts a missing context, as since
+    // https://github.com/ocornut/imgui/commit/a01d3064483c.
+    glfwSetMonitorCallback(nullptr);
     ImGui::DestroyContext();
   }
   if (wgpuState_ != nullptr) {
-    // The surface is completed against a device and may name runtime resources belonging to it,
-    // so it is torn down first.
+    // INVARIANT: The surface is completed against a device and may name runtime resources belonging
+    // to it, so it is torn down first.
     if (wgpuState_->presentation != nullptr) {
       wgpuState_->presentation->shutdown();
       wgpuState_->presentation.reset();
     }
-    // The window's own target is allocated on the framebuffer device, so it goes back before
-    // that device does rather than relying on teardown order to make the release a no-op.
+    // INVARIANT: The window's own target is allocated on the framebuffer device, so it goes back
+    // before that device does rather than relying on teardown order to make the release a no-op.
     wgpuState_->offscreenTexture = gpu::Texture();
     wgpuState_->framebufferGeodeDevice.reset();
     wgpuState_->geodeDevice.reset();

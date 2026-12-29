@@ -32,7 +32,7 @@ constexpr bool kEnableStructuredTreeEdits = true;
 constexpr bool kEnableStructuredTextEdits = true;
 constexpr bool kEnableArbitrarySourceEdits = true;
 constexpr bool kEnableParityAfterArbitrarySourceEdits =
-    false;  // Blocked on #3273, #3296, #3409, #3494, #3631, #3703, #3706.
+    false;  // Blocked on #3273, #3296, #3494, #3631, #3703, #3706.
 constexpr bool kEnableElementMovesWithTrivia = true;
 constexpr bool kEnableTypedSetters = true;
 constexpr bool kEnableRawXmlNodeEdits = false;  // Blocked on #3429, #3500.
