@@ -24,9 +24,10 @@
 namespace donner::tasks {
 namespace {
 
+/// The alignment for a frame of \p bytes. The size-only coroutine allocation ABI omits the
+/// alignment, but a frame that holds an object with alignment A has at least A bytes, including
+/// padding or the object's own extent, so the largest power of two in \p bytes is always enough.
 std::align_val_t FrameAlignment(std::size_t bytes) {
-  // The size-only coroutine allocation ABI omits alignment. A spilled frame object
-  // with alignment A requires at least A bytes, including padding or its own extent.
   return std::align_val_t(std::max(alignof(std::max_align_t), std::bit_floor(bytes)));
 }
 
@@ -81,8 +82,7 @@ void* CoroutineFramePool::allocate(std::size_t frameBytes) {
     }
   }
   auto* frame = static_cast<std::byte*>(::operator new(bytes, FrameAlignment(frameBytes)));
-  // The trailer leaves the frame at the aligned base. Retention counts the requested
-  // bytes, including trailer padding; the allocator's alignment overhead is separate.
+  // INVARIANT: Put the trailer after the frame, so that the frame stays at the aligned base.
   ::new (frame + Allocation::TrailerOffset(frameBytes)) Allocation{*this, frameBytes};
   LockGuard lock(mutex_);
   ++liveAllocations_;

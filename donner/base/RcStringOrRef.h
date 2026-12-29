@@ -150,19 +150,11 @@ public:
     return compareStringViews(lhs, rhs);
   }
 
-  //
-  // Reversed comparison operators.
-  //
-
   /// Spaceship equality operator to a StringLike type such as \c std::string_view or \ref RcString.
   template <StringLike StringT>
   friend auto operator<=>(const StringT& lhs, const RcStringOrRef& rhs) {
     return compareStringViews(lhs, rhs);
   }
-
-  //
-  // For gtest, also implement operator== in terms of operator<=>.
-  //
 
   /// Equality operator to another \ref RcStringOrRef.
   friend bool operator==(const RcStringOrRef& lhs, const RcStringOrRef& rhs) {
@@ -259,8 +251,11 @@ public:
         value_);
   }
 
-  // Iterators. Each aliases this object's storage and must not outlive the \ref RcStringOrRef
-  // (annotated `UTILS_LIFETIME_BOUND`).
+  /// @name Iterators
+  /// Each aliases this object's storage and must not outlive the \ref RcStringOrRef (annotated
+  /// `UTILS_LIFETIME_BOUND`).
+  /// @{
+
   /// Begin iterator.
   const_iterator begin() const noexcept UTILS_LIFETIME_BOUND { return cbegin(); }
   /// End iterator.
@@ -269,6 +264,8 @@ public:
   const_iterator cbegin() const noexcept UTILS_LIFETIME_BOUND { return data(); }
   /// End iterator.
   const_iterator cend() const noexcept UTILS_LIFETIME_BOUND { return data() + size(); }
+
+  /// @}
 
   /**
    * Returns true if the string equals another all-lowercase string, with a case insensitive
@@ -319,7 +316,6 @@ private:
     const int retval = std::char_traits<char>::compare(
         lhs.data(), rhs.data(), sharedSize);  // NOLINT(bugprone-suspicious-stringview-data-usage)
     if (retval == 0) {
-      // The shared region matched, return a result based on which string is longer.
       if (lhsSize == rhsSize) {
         return std::strong_ordering::equal;
       } else if (lhsSize < rhsSize) {

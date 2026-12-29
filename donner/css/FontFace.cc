@@ -49,10 +49,8 @@ void AppendPercentageField(std::string& key, double percentage) {
   appendField(key, std::string_view(buffer.data(), result.ptr - buffer.data()));
 }
 
-/// Append a field holding the raw bytes of a pointer value.
+/// Append a field holding a pointer value, as a decimal number so that the key stays printable.
 void appendPointerField(std::string& key, const void* pointer) {
-  // Formatted as a number rather than raw bytes so the key stays printable, and length-prefixed
-  // like every other field so its width cannot shift the following fields.
   appendField(key, std::to_string(reinterpret_cast<uintptr_t>(pointer)));
 }
 
@@ -67,22 +65,22 @@ void AppendFontFaceSourceKey(std::string& key, const FontFaceSource& source) {
     appendField(key, std::string_view(tech));
   }
 
-  // Which alternative of the payload variant is held, tagged separately from its value so a
-  // string payload can never read as a payload of another shape. These name the variant
-  // alternative, not `FontFaceSource::Kind`; the kind is a separate field above, and a malformed
-  // source can pair any kind with either alternative.
+  // INVARIANT: Tag which payload alternative is held, or a string payload can read as a payload of
+  // another shape. The kind above is not enough, because a malformed source can pair any kind with
+  // either alternative.
   if (const auto* text = std::get_if<RcString>(&source.payload)) {
     appendField(key, "payload-string");
     appendField(key, std::string_view(*text));
   } else if (const auto* data =
                  std::get_if<std::shared_ptr<const std::vector<uint8_t>>>(&source.payload)) {
-    // Payload identity, not payload contents: hashing every byte would cost more than the load
-    // this key exists to avoid, and the buffers are immutable and shared.
+    // INVARIANT: This is the identity of the buffer, not its contents, because hashing every byte
+    // would cost more than the load that the key avoids. The buffer must stay alive for as long as
+    // the key is used, or a new buffer at the same address matches it.
     appendField(key, "payload-bytes");
     appendPointerField(key, data->get());
   } else {
-    // No alternative matched, which means the payload variant gained a case this key does not
-    // know how to distinguish. Tag it so it cannot collapse onto one that is known.
+    // INVARIANT: A new payload alternative needs a tag of its own. Until it has one, this tag keeps
+    // it apart from the known ones.
     appendField(key, "payload-unknown");
   }
 }

@@ -19,7 +19,7 @@ double CssMin(double a, double b) {
     return std::numeric_limits<double>::quiet_NaN();
   }
   if (a == 0.0 && b == 0.0) {
-    // Preserve -0.0 when either operand is -0.0.
+    // SPEC: CSS Values 4, section 10.9.1 (Infinities, NaN, and Signed Zero): -0 is less than +0.
     return (std::signbit(a) || std::signbit(b)) ? -0.0 : 0.0;
   }
   return a < b ? a : b;
@@ -30,7 +30,7 @@ double CssMax(double a, double b) {
     return std::numeric_limits<double>::quiet_NaN();
   }
   if (a == 0.0 && b == 0.0) {
-    // Preserve +0.0 when either operand is +0.0.
+    // SPEC: CSS Values 4, section 10.9.1 (Infinities, NaN, and Signed Zero): +0 is greater than -0.
     return (std::signbit(a) && std::signbit(b)) ? -0.0 : 0.0;
   }
   return a > b ? a : b;
@@ -58,7 +58,7 @@ double CssRoundFinite(CssRoundStrategy strategy, double a, double b) {
   const double step = std::abs(b);
   const double lowerB = std::floor(a / step) * step;
   double upperB = std::ceil(a / step) * step;
-  // Preserve -0.0 when rounding a negative value upward to zero.
+  // SPEC: CSS Values 4, section 10.3 (Stepped Value Functions): an upper B of zero is -0.
   if (upperB == 0.0 && a < 0.0) {
     upperB = -0.0;
   }
@@ -70,7 +70,7 @@ double CssRoundFinite(CssRoundStrategy strategy, double a, double b) {
     case CssRoundStrategy::Nearest: {
       const double distUp = std::abs(upperB - a);
       const double distDown = std::abs(a - lowerB);
-      // CSS Values 4 §10.4: ties break toward +infinity (upperB).
+      // SPEC: CSS Values 4, section 10.3 (Stepped Value Functions): a tie chooses upper B.
       return distUp <= distDown ? upperB : lowerB;
     }
   }
@@ -406,7 +406,7 @@ void ExecuteInstruction(EvalStack& stack, const CssMathExpr::Instruction& inst,
 
 struct FormattedExpr {
   std::string text;
-  int precedence = 3;  // 3 = atom/function, 2 = * or /, 1 = + or -
+  int precedence = 3;  //!< 3 for an atom or function, 2 for * or /, 1 for + or -.
   bool isFunction = false;
 };
 
