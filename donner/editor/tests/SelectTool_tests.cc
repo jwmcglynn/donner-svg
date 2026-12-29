@@ -12,6 +12,7 @@
 #include <vector>
 
 #include "donner/base/EcsRegistry.h"
+#include "donner/base/ThreadingConfig.h"
 #include "donner/base/tests/BaseTestUtils.h"
 #include "donner/editor/EditorApp.h"
 #include "donner/editor/SelectionAabb.h"
@@ -1316,11 +1317,14 @@ TEST_F(SelectToolTest, MultiSelectDragProducesWritebackForAllElements) {
   EXPECT_EQ(writeback->extras.size(), 1u) << "one extra writeback for r2";
 }
 
+#if DONNER_THREADING_ENABLED
 // A read of the document waits for a render that writes to it, on the thread of the UI.
 TEST_F(SelectToolTest, ReleaseOfADragDoesNotAccessTheDocument) {
   app.setSelection(std::vector<svg::SVGElement>{elementById("#r1"), elementById("#r2")});
   tool.onMouseDown(app, Vector2d(15.0, 15.0), MouseModifiers{});
   tool.onMouseMove(app, Vector2d(45.0, 45.0), /*buttonHeld=*/true);
+  // The document counts accesses in this mode only.
+  app.document().document().setThreadingMode(svg::ThreadingMode::ConcurrentDom);
   const auto state = app.document().document().handle();
   state->resetAccessDiagnostics();
 
@@ -1330,6 +1334,7 @@ TEST_F(SelectToolTest, ReleaseOfADragDoesNotAccessTheDocument) {
   EXPECT_EQ(state->accessDiagnostics().writeAccesses, 0u);
   EXPECT_TRUE(app.hasWaitingUndoSteps());
 }
+#endif  // DONNER_THREADING_ENABLED
 
 TEST_F(SelectToolTest, MultiSelectDragUsesGroupedCompositedPreview) {
   // Multi-element drags still use one shared document-space transform. Exposing every selected

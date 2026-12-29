@@ -371,37 +371,54 @@ std::optional<MappedSourceDelta> MapDeltaIntoWorkingText(std::string_view baseli
   return mapped;
 }
 
-/// Make the changes \p deltas of the document in the pane too.
+/// Make the changes \p deltas, which one command made in the document, in the pane too.
 ///
 /// @param hasPendingLocalTyping Whether the pane has typed text that the document does not have
-///   yet. It stays if a change is in the same place.
+///   yet. It stays if a change is in the same place, and the pane then gets none of \p deltas:
+///   only a part of them would leave a moved element in the text twice.
 /// @param baselineSource Text that the first change was made in. Gets the changes.
 /// @param workingText Text of the pane. Gets the changes.
-/// @return False if a change does not fit. The changes before it are made.
-bool ReplaySourceDeltas(TextEditor& textEditor,
-                        std::span<const svg::source::SourceByteDelta> deltas,
-                        bool hasPendingLocalTyping, std::string* baselineSource,
-                        std::string* workingText) {
+/// @return False if a change does not fit. Nothing is changed then.
+bool ReplayDeltasOfCommand(TextEditor& textEditor,
+                           std::span<const svg::source::SourceByteDelta> deltas,
+                           bool hasPendingLocalTyping, std::string* baselineSource,
+                           std::string* workingText) {
+  std::string baseline = *baselineSource;
+  std::string working = *workingText;
+  std::vector<SourceMirrorEdit> paneEdits;
+  bool conflict = false;
   for (const svg::source::SourceByteDelta& delta : deltas) {
     const SourceMirrorEdit edit{
         .offset = delta.paneStart,
         .removedLength = delta.oldText.size(),
         .replacement = delta.newText,
     };
-    if (edit.offset > baselineSource->size() ||
-        !std::string_view(*baselineSource).substr(edit.offset).starts_with(delta.oldText)) {
+    if (edit.offset > baseline.size() ||
+        !std::string_view(baseline).substr(edit.offset).starts_with(delta.oldText)) {
       return false;
     }
-    const std::optional<MappedSourceDelta> mapped =
-        MapDeltaIntoWorkingText(*baselineSource, *workingText, edit);
-    if (!mapped.has_value() && !hasPendingLocalTyping) {
-      return false;
+    if (!conflict) {
+      if (const std::optional<MappedSourceDelta> mapped =
+              MapDeltaIntoWorkingText(baseline, working, edit)) {
+        working.replace(mapped->offset, mapped->removedLength, edit.replacement);
+        paneEdits.push_back(SourceMirrorEdit{.offset = mapped->offset,
+                                             .removedLength = mapped->removedLength,
+                                             .replacement = edit.replacement});
+      } else {
+        conflict = true;
+      }
     }
-    if (mapped.has_value()) {
-      textEditor.applyExternalSourceEdit(mapped->offset, mapped->removedLength, edit.replacement);
-      workingText->replace(mapped->offset, mapped->removedLength, edit.replacement);
+    baseline.replace(edit.offset, edit.removedLength, edit.replacement);
+  }
+  if (conflict && !hasPendingLocalTyping) {
+    return false;
+  }
+  *baselineSource = std::move(baseline);
+  if (!conflict) {
+    for (const SourceMirrorEdit& edit : paneEdits) {
+      textEditor.applyExternalSourceEdit(edit.offset, edit.removedLength, edit.replacement);
     }
-    baselineSource->replace(edit.offset, edit.removedLength, edit.replacement);
+    *workingText = std::move(working);
   }
   return true;
 }
@@ -429,20 +446,24 @@ void FinalizeMirroredDeltaText(EditorApp& app, std::string_view source,
   app.syncDirtyFromSource(workingText);
 }
 
-/// @param baselineSource Pane text of the document in front of \p sourceDeltas.
+/// @param commandDeltas Changes of the document, one entry for each command.
+/// @param baselineSource Pane text of the document in front of \p commandDeltas.
 bool ApplySourceDeltasIntoTextEditor(EditorApp& app, TextEditor& textEditor,
-                                     std::span<const svg::source::SourceByteDelta> sourceDeltas,
+                                     std::span<const SourceDeltasOfCommand> commandDeltas,
                                      bool sourceTextRefused, bool hasPendingLocalTyping,
                                      std::string baselineSource, std::string* previousSourceText,
                                      std::optional<std::string>* lastWritebackSourceText) {
-  if (!app.hasDocument() || !app.document().hasSourceView() || sourceDeltas.empty()) {
+  if (!app.hasDocument() || !app.document().hasSourceView() || commandDeltas.empty()) {
     return false;
   }
   const std::string source = app.document().paneText();
   std::string workingText = textEditor.getText();
-  if (ReplaySourceDeltas(textEditor, sourceDeltas, hasPendingLocalTyping, &baselineSource,
-                         &workingText) &&
-      baselineSource == source) {
+  const bool replayed =
+      std::ranges::all_of(commandDeltas, [&](const SourceDeltasOfCommand& deltas) {
+        return ReplayDeltasOfCommand(textEditor, deltas, hasPendingLocalTyping, &baselineSource,
+                                     &workingText);
+      });
+  if (replayed && baselineSource == source) {
     FinalizeMirroredDeltaText(app, source, workingText, sourceTextRefused, hasPendingLocalTyping,
                               previousSourceText, lastWritebackSourceText);
     return true;
@@ -505,9 +526,18 @@ void DocumentSyncController::syncParseErrorMarkers(EditorApp& app, TextEditor& t
 bool DocumentSyncController::mirrorSourceDeltas(
     EditorApp& app, TextEditor& textEditor,
     std::span<const svg::source::SourceByteDelta> sourceDeltas) {
+  if (sourceDeltas.empty()) {
+    return false;
+  }
+  const SourceDeltasOfCommand deltas(sourceDeltas.begin(), sourceDeltas.end());
+  return mirrorDeltasOfCommands(app, textEditor, std::span(&deltas, 1));
+}
+
+bool DocumentSyncController::mirrorDeltasOfCommands(
+    EditorApp& app, TextEditor& textEditor, std::span<const SourceDeltasOfCommand> commandDeltas) {
   const bool hasTypedText = textChangePending_ || textEditor.isTextChanged();
   const bool mirrored = ApplySourceDeltasIntoTextEditor(
-      app, textEditor, sourceDeltas, sourceTextRefused_, hasTypedText, paneBaseline(),
+      app, textEditor, commandDeltas, sourceTextRefused_, hasTypedText, paneBaseline(),
       &previousSourceText_, &lastWritebackSourceText_);
   if (mirrored) {
     finishMirror(app, textEditor, hasTypedText);
@@ -786,15 +816,15 @@ bool DocumentSyncController::mirrorCanvasEditsBeforeDispatch(EditorApp& app,
 }
 
 bool DocumentSyncController::mirrorUnmirroredDeltas(EditorApp& app, TextEditor& textEditor) {
-  const std::optional<std::vector<svg::source::SourceByteDelta>> sourceDeltas =
+  const std::optional<std::vector<SourceDeltasOfCommand>> commandDeltas =
       app.document().takeUnmirroredSourceDeltas();
   // INVARIANT: Compare the whole source here. The document dropped its deltas because there were
   // too many, so nothing else brings those edits to the pane.
-  if (!sourceDeltas.has_value()) {
+  if (!commandDeltas.has_value()) {
     return mirrorWholeSource(app, textEditor);
   }
-  return !sourceDeltas->empty() &&
-         (mirrorSourceDeltas(app, textEditor, *sourceDeltas) || mirrorWholeSource(app, textEditor));
+  return !commandDeltas->empty() && (mirrorDeltasOfCommands(app, textEditor, *commandDeltas) ||
+                                     mirrorWholeSource(app, textEditor));
 }
 
 void DocumentSyncController::applyPendingWritebacks(EditorApp& app, SelectTool& selectTool,

@@ -32,6 +32,9 @@
 
 namespace donner::editor {
 
+/// All changes that one command made in the source pane's text, in the order in which it made them.
+using SourceDeltasOfCommand = std::vector<svg::source::SourceByteDelta>;
+
 /// Wraps an `svg::SVGDocument` and the editor's per-frame command queue.
 ///
 /// Lifetime: owned by `EditorApp` (one per editor session). All public
@@ -199,7 +202,9 @@ public:
   }
 
   /**
-   * Take the source deltas flushed since the previous call, in application order.
+   * Take the source deltas flushed since the previous call, in application order. Each entry has
+   * all deltas of one command. A command that moves an element has one that removes it and one that
+   * inserts it, and the pane must take both or none.
    *
    * Every `flushFrame()` resets `lastFlushResult()`, including a no-op flush, so a tool that
    * flushes its own edit and is followed by any other flush would otherwise lose the deltas before
@@ -210,13 +215,14 @@ public:
    * `kMaxUnmirroredSourceDeltaBytes` of text are kept. Past that the list is dropped and this
    * returns `std::nullopt` once: the caller must compare its text with the whole source instead.
    */
-  [[nodiscard]] std::optional<std::vector<svg::source::SourceByteDelta>>
-  takeUnmirroredSourceDeltas() {
+  [[nodiscard]] std::optional<std::vector<SourceDeltasOfCommand>> takeUnmirroredSourceDeltas() {
+    std::vector<SourceDeltasOfCommand> deltas = std::exchange(unmirroredSourceDeltas_, {});
+    unmirroredSourceDeltaCount_ = 0;
     unmirroredSourceDeltaBytes_ = 0;
     if (std::exchange(unmirroredSourceDeltasOverflowed_, false)) {
       return std::nullopt;
     }
-    return std::exchange(unmirroredSourceDeltas_, {});
+    return deltas;
   }
 
   /// Most flushed source deltas kept for `takeUnmirroredSourceDeltas()` before they are dropped.
@@ -385,12 +391,15 @@ private:
   std::optional<ParseDiagnostic> lastParseError_;
   std::vector<ParseDiagnostic> parseDiagnostics_;
   std::uint64_t parseDiagnosticsRevision_ = 0;
-  /// Keep `sourceDeltas` for `takeUnmirroredSourceDeltas()`, or mark the list overflowed.
-  void appendUnmirroredSourceDeltas(const std::vector<svg::source::SourceByteDelta>& sourceDeltas);
+  /// Add the deltas of one command to `lastFlushResult_`, and keep them for
+  /// `takeUnmirroredSourceDeltas()`, or mark that list overflowed.
+  void addSourceDeltasOfCommand(SourceDeltasOfCommand sourceDeltas);
 
   FlushResult lastFlushResult_;
-  /// Flushed source deltas not yet taken by `takeUnmirroredSourceDeltas()`.
-  std::vector<svg::source::SourceByteDelta> unmirroredSourceDeltas_;
+  /// Flushed source deltas not yet taken by `takeUnmirroredSourceDeltas()`, one entry per command.
+  std::vector<SourceDeltasOfCommand> unmirroredSourceDeltas_;
+  /// Number of deltas in all entries of `unmirroredSourceDeltas_`.
+  std::size_t unmirroredSourceDeltaCount_ = 0;
   /// Bytes of text in `unmirroredSourceDeltas_`.
   std::size_t unmirroredSourceDeltaBytes_ = 0;
   /// Set when more deltas accumulated than are kept and the list was dropped.

@@ -1888,7 +1888,8 @@ void EditorShell::flashRefusedPenInsertion(const MouseModifiers& modifiers) {
 }
 
 bool EditorShell::toolDraftLive() const {
-  return dragTool() != nullptr || penTool_.isDrafting();
+  // INVARIANT: Count a text session. Undo can remove the element that it edits.
+  return dragTool() != nullptr || penTool_.isDrafting() || textTool_.isEditing();
 }
 
 bool EditorShell::canvasInteractionActive() const {

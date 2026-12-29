@@ -3312,15 +3312,20 @@ bool EditorApp::finishDraftsBeforeUndo(const std::function<void()>& finishDrafts
            document_.sourceText() != sourceBefore);
 }
 
+void EditorApp::recordEditsBeforeHistoryAction() {
+  undoSteps_.endGesture();
+  if (document_.hasPendingMutations() || undoSteps_.hasWaitingSteps()) {
+    (void)flushFrame();
+  }
+  undoSteps_.recordOpenEdits();
+}
+
 bool EditorApp::applyHistoryAction(bool undo, bool draftLive,
                                    const std::function<void()>& finishDrafts) {
   if (draftLive && (!undo || !finishDraftsBeforeUndo(finishDrafts))) {
     return false;
   }
-  undoSteps_.endGesture();
-  if (document_.hasPendingMutations() || undoSteps_.hasWaitingSteps()) {
-    (void)flushFrame();
-  }
+  recordEditsBeforeHistoryAction();
   if (undo ? !canUndo() : !canRedo()) {
     return false;
   }
@@ -3333,10 +3338,7 @@ bool EditorApp::applyHistoryAction(bool undo, bool draftLive,
 }
 
 void EditorApp::undo() {
-  undoSteps_.endGesture();
-  if (document_.hasPendingMutations() || undoSteps_.hasWaitingSteps()) {
-    (void)flushFrame();
-  }
+  recordEditsBeforeHistoryAction();
   std::optional<UndoStep> step = undoTimeline_.undo();
   if (!step.has_value()) {
     return;
@@ -3345,10 +3347,7 @@ void EditorApp::undo() {
 }
 
 void EditorApp::redo() {
-  undoSteps_.endGesture();
-  if (document_.hasPendingMutations() || undoSteps_.hasWaitingSteps()) {
-    (void)flushFrame();
-  }
+  recordEditsBeforeHistoryAction();
   std::optional<UndoStep> step = undoTimeline_.redo();
   if (!step.has_value()) {
     return;

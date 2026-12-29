@@ -225,6 +225,55 @@ TEST(EditorShellTest, RedoWhileThePenDraftsDoesNothing) {
   EXPECT_TRUE(app.canRedo());
 }
 
+// Undo during a text session ends the session first, so it takes back the text and not the step
+// before it.
+TEST(EditorShellTest, UndoDuringATextSessionTakesBackItsTextFirst) {
+  gui::EditorWindow& window = AcquireReusableHiddenWindow();
+  if (!window.valid()) {
+    GTEST_SKIP() << "GL-backed hidden editor window is unavailable on this host";
+  }
+  EditorShell shell(window, OptionsWithSource(kInitialSvg));
+  ASSERT_TRUE(shell.valid());
+  EditorApp& app = EditorShellTestAccess::App(shell);
+  const std::string before(app.document().sourceText());
+  BeginReplayedRectangleDrag(shell);
+  ApplyReplayPointer(shell, {.documentPoint = Vector2d(100, 50), .leftMouseReleased = true});
+  app.flushFrame();
+  const std::string drawn(app.document().sourceText());
+  ASSERT_NE(drawn, before);
+
+  DriveGlobalShortcut(shell, {ImGuiKey_T});
+  MouseModifiers doubleClick;
+  doubleClick.doubleClick = true;
+  ApplyReplayPointer(shell, {.documentPoint = Vector2d(70, 70),
+                             .leftMouseDown = true,
+                             .leftMousePressed = true,
+                             .modifiers = doubleClick});
+  ApplyReplayPointer(shell, {.documentPoint = Vector2d(70, 70), .leftMouseReleased = true});
+  ASSERT_TRUE(EditorShellTestAccess::TextToolIsEditing(shell));
+  EditorShellTestAccess::EnterText(shell, U"Hi");
+  const std::string typed(app.document().sourceText());
+  ASSERT_THAT(typed, testing::HasSubstr("Hi</text>"));
+
+  ASSERT_TRUE(tests::WaitForNoRenderInFlight(shell.renderWorkerForReplay()));
+  EditorShellTestAccess::RequestUndo(shell);
+  app.flushFrame();
+  EXPECT_FALSE(EditorShellTestAccess::TextToolIsEditing(shell));
+  EXPECT_EQ(std::string(app.document().sourceText()), drawn);
+
+  ASSERT_TRUE(tests::WaitForNoRenderInFlight(shell.renderWorkerForReplay()));
+  EditorShellTestAccess::RequestUndo(shell);
+  app.flushFrame();
+  EXPECT_EQ(std::string(app.document().sourceText()), before);
+  ASSERT_TRUE(tests::WaitForNoRenderInFlight(shell.renderWorkerForReplay()));
+  EditorShellTestAccess::RequestRedo(shell);
+  app.flushFrame();
+  ASSERT_TRUE(tests::WaitForNoRenderInFlight(shell.renderWorkerForReplay()));
+  EditorShellTestAccess::RequestRedo(shell);
+  app.flushFrame();
+  EXPECT_EQ(std::string(app.document().sourceText()), typed);
+}
+
 // Undo with a one-anchor pen draft discards the draft, which records nothing, and that is all the
 // press does: the earlier, unrelated entry stays.
 TEST(EditorShellTest, UndoWithAOneAnchorPenDraftOnlyDiscardsTheDraft) {
