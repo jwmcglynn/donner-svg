@@ -5089,13 +5089,6 @@ const xml::XMLDecodedTextSourceMap* MapForStylesheet(Registry& registry, Entity 
   return MapForStylesheetWithObserver(registry, entity, sheet, mode, *observer);
 }
 
-bool HasCurrentSourceProjection(const Registry& registry) {
-  const auto* treeCtx = registry.ctx().find<donner::components::TreeMutationContext>();
-  const std::shared_ptr<donner::components::TreeObserver> observer =
-      treeCtx != nullptr ? treeCtx->currentObserver() : nullptr;
-  return observer == nullptr || observer->hasCleanSourceProjection();
-}
-
 std::optional<SourceRange> MapEmbeddedStylesheetRange(Registry& registry, Entity stylesheetEntity,
                                                       const SourceRange& cssRange,
                                                       StylesheetSourceMapMode mode) {
@@ -5171,7 +5164,7 @@ bool BuildCustomPropertyQueryEntries(std::span<const std::string_view> names,
 CustomPropertyQueryStatus PrepareCustomPropertyQueryEntries(
     EntityHandle handle, std::span<CustomPropertyQueryEntry> entries,
     CustomPropertyProvenanceWork& work) {
-  if (!handle || !HasCurrentSourceProjection(*handle.registry())) {
+  if (!handle) {
     return CustomPropertyQueryStatus::Unavailable;
   }
   Registry& registry = *handle.registry();
@@ -5354,7 +5347,7 @@ std::uint64_t StyleSystem::InlineStyleSourceMapProbesForTesting() {
 
 std::optional<SourceRange> StyleSystem::mapStylesheetSourceRange(
     Registry& registry, Entity stylesheetEntity, const SourceRange& cssRange) const {
-  if (!HasCurrentSourceProjection(registry) || !registry.valid(stylesheetEntity)) {
+  if (!registry.valid(stylesheetEntity)) {
     return std::nullopt;
   }
   return MapEmbeddedStylesheetRange(registry, stylesheetEntity, cssRange,
@@ -5363,7 +5356,7 @@ std::optional<SourceRange> StyleSystem::mapStylesheetSourceRange(
 
 std::optional<bool> StyleSystem::preparedCustomPropertyHasValue(EntityHandle handle,
                                                                 std::string_view name) {
-  if (!handle || !HasCurrentSourceProjection(*handle.registry())) {
+  if (!handle) {
     return std::nullopt;
   }
   const auto* budget = handle.registry()->ctx().find<StyleResourceBudget>();

@@ -112,9 +112,6 @@ public:
   /// Configured source-size limit in bytes, or `0` when no source view is attached.
   [[nodiscard]] virtual std::size_t maximumSourceSize() const { return 0; }
 
-  /// Whether the attached source view has no unaccepted edits covering the document.
-  [[nodiscard]] virtual bool hasCleanSourceProjection() const { return false; }
-
   /// Full byte range of \p node in the attached source view, if attached.
   [[nodiscard]] virtual std::optional<SourceRange> nodeRange(EntityHandle /*node*/) const {
     return std::nullopt;

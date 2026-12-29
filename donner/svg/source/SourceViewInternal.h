@@ -181,7 +181,6 @@ struct SourceViewImpl : std::enable_shared_from_this<SourceViewImpl> {
     [[nodiscard]] std::size_t maximumSourceSize() const override {
       return owner_.options.maximumSourceSize;
     }
-    [[nodiscard]] bool hasCleanSourceProjection() const override { return owner_.drafts.empty(); }
     [[nodiscard]] std::optional<SourceRange> nodeRange(EntityHandle node) const override;
     [[nodiscard]] std::optional<SourceRange> openingTagRange(EntityHandle node) const override;
     [[nodiscard]] std::optional<SourceRange> closingTagRange(EntityHandle node) const override;
