@@ -255,16 +255,20 @@ TEST(EditorShellTest, UndoDuringATextSessionTakesBackItsTextFirst) {
   const std::string typed(app.document().sourceText());
   ASSERT_THAT(typed, testing::HasSubstr("Hi</text>"));
 
+  ASSERT_TRUE(tests::WaitForNoRenderInFlight(shell.renderWorkerForReplay()));
   EditorShellTestAccess::RequestUndo(shell);
   app.flushFrame();
   EXPECT_FALSE(EditorShellTestAccess::TextToolIsEditing(shell));
   EXPECT_EQ(std::string(app.document().sourceText()), drawn);
 
+  ASSERT_TRUE(tests::WaitForNoRenderInFlight(shell.renderWorkerForReplay()));
   EditorShellTestAccess::RequestUndo(shell);
   app.flushFrame();
   EXPECT_EQ(std::string(app.document().sourceText()), before);
+  ASSERT_TRUE(tests::WaitForNoRenderInFlight(shell.renderWorkerForReplay()));
   EditorShellTestAccess::RequestRedo(shell);
   app.flushFrame();
+  ASSERT_TRUE(tests::WaitForNoRenderInFlight(shell.renderWorkerForReplay()));
   EditorShellTestAccess::RequestRedo(shell);
   app.flushFrame();
   EXPECT_EQ(std::string(app.document().sourceText()), typed);
