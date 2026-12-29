@@ -2223,13 +2223,18 @@ TEST(EditorShellTest, BrowserSaveCompletionTracksRevertOfSameFile) {
   const auto target = app.document().document().querySelector("#target");
   ASSERT_THAT(target, testing::Optional(testing::_));
   app.applyMutation(EditorCommand::SetAttributeCommand(*target, "x", "31"));
-  ASSERT_TRUE(app.flushFrame());
+  // A save writes the text of the pane, so the pane has the change first.
+  SelectTool tool;
+  FinishCanvasEdit(shell, tool);
+  const std::string saved = EditorShellTestAccess::Source(shell).getText();
+  ASSERT_THAT(saved, testing::HasSubstr("x=\"31\""));
   EditorShellTestAccess::StageBrowserSave(shell);
   EditorShellTestAccess::RequestRevert(shell);
   ASSERT_FALSE(app.isDirty());
   EditorShellTestAccess::CompleteBrowserSave(shell);
   EXPECT_TRUE(app.isDirty());
-  EXPECT_NE(app.cleanSourceText(), EditorShellTestAccess::Source(shell).getText());
+  EXPECT_EQ(app.cleanSourceText(), saved);
+  EXPECT_EQ(EditorShellTestAccess::Source(shell).getText(), kInitialSvg);
 }
 
 TEST(EditorShellTest, BrowserSaveCompletionPreservesNewEditsAndPointerGesture) {
