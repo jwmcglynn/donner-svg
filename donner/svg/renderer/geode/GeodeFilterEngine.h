@@ -613,7 +613,8 @@ private:
   /// NxM kernel convolution (feConvolveMatrix).
   /// @param input The input texture.
   /// @param primitive The feConvolveMatrix parameters.
-  /// @param wrapRegion Logical input region in the input texture's pixel coordinates.
+  /// @param wrapRegion Logical input region, whose edges are wrapped or duplicated, in the input
+  /// texture's pixel coordinates. Absent for `edgeMode="none"`.
   /// @param kernelStep Kernel cell spacing in raster pixels (default 1x1).
   /// @return The convolved texture.
   FilterTexture applyConvolveMatrix(

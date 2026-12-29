@@ -35,11 +35,7 @@ struct ConvolveMatrixParams {
 @group(0) @binding(3) var<storage, read> coefficients: array<f32>;
 
 fn sampleEdge(coord: vec2<i32>, size: vec2<i32>) -> vec4<f32> {
-  if ((params.edgeMode == 0u)) {
-    let clamped = clamp(coord, vec2<i32>(0i), (size - vec2<i32>(1i)));
-    return textureLoad(inputTexture, clamped, 0i);
-  }
-  if ((params.edgeMode == 1u)) {
+  if (((params.edgeMode == 0u) || (params.edgeMode == 1u))) {
     var origin = vec2<i32>(0i);
     var extent = size;
     if ((params.wrapWidth >= 0i)) {
@@ -50,6 +46,10 @@ fn sampleEdge(coord: vec2<i32>, size: vec2<i32>) -> vec4<f32> {
       return vec4<f32>(0f);
     }
     let relative = (coord - origin);
+    if ((params.edgeMode == 0u)) {
+      let clamped = clamp(relative, vec2<i32>(0i), (extent - vec2<i32>(1i)));
+      return textureLoad(inputTexture, (origin + clamped), 0i);
+    }
     let wrapped = vec2<i32>((((relative.x % extent.x) + extent.x) % extent.x), (((relative.y % extent.y) + extent.y) % extent.y));
     return textureLoad(inputTexture, (origin + wrapped), 0i);
   }

@@ -2049,6 +2049,8 @@ struct FilterSamplingHalo {
   }
 };
 
+/// The border in device pixels that a tile of \p graph needs around its core, or `std::nullopt`
+/// when a primitive reads its input at a distance that no border covers.
 std::optional<Vector2d> ComputeFilterSamplingHalo(const svg::components::FilterGraph& graph,
                                                   const Transform2d& transform) {
   const double scaleX = svg::FilterDeviceScaleX(transform);
@@ -2057,9 +2059,10 @@ std::optional<Vector2d> ComputeFilterSamplingHalo(const svg::components::FilterG
       graph.elementBoundingBox ? graph.elementBoundingBox->size() : Vector2d(1.0, 1.0);
   FilterSamplingHalo support{Vector2d(scaleX, scaleY), bounds, transform,
                              graph.primitiveUnits == svg::PrimitiveUnits::ObjectBoundingBox};
-  for (const auto& node : graph.nodes) {
-    if (!std::visit([&](const auto& primitive) { return support.add(primitive); },
-                    node.primitive) ||
+  for (size_t index = 0; index < graph.nodes.size(); ++index) {
+    if (svg::ConvolveRepeatsADistantEdge(graph, index) ||
+        !std::visit([&](const auto& primitive) { return support.add(primitive); },
+                    graph.nodes[index].primitive) ||
         !std::isfinite(support.halo.x) || !std::isfinite(support.halo.y)) {
       return std::nullopt;
     }
@@ -2836,7 +2839,7 @@ FilterTexture FilterNodeExecution::apply(const fp::ComponentTransfer& primitive)
 
 FilterTexture FilterNodeExecution::apply(const fp::ConvolveMatrix& primitive) {
   std::optional<Box2d> wrapRegion;
-  if (primitive.edgeMode == fp::ConvolveMatrix::EdgeMode::Wrap) {
+  if (primitive.edgeMode != fp::ConvolveMatrix::EdgeMode::None) {
     const Box2d inputRegion = coordinates.resolveInputSubregion(svg::FilterInputOrDefault(node, 0));
     const auto bounded = svg::IntersectFilterBoxes(inputRegion, coordinates.filterRegion);
     wrapRegion = bounded
