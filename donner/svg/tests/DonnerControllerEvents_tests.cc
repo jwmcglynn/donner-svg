@@ -699,6 +699,13 @@ constexpr std::string_view kDocumentWithHiddenElements = R"(
       <tspan id="span" tabindex="0">a<a id="link-in-span" href="#">b</a></tspan>
       <tspan id="hidden-span" tabindex="0" display="none"><a id="in-hidden-span" href="#">c</a></tspan>
     </text>
+    <path id="path" d="M 0 50 h 90"/>
+    <text>
+      <textPath id="text-path" tabindex="0" href="#path">e<a id="link-on-path" href="#">f</a></textPath>
+      <textPath id="without-path" tabindex="0" href="#none">g<a id="link-without-path" href="#"/></textPath>
+    </text>
+    <svg id="nested" tabindex="0"/>
+    <use id="use" tabindex="0" href="#in-defs"/>
     <rect id="no-display" tabindex="0" display="none"/>
     <g display="none">
       <rect id="in-hidden-group" tabindex="0"/>
@@ -709,7 +716,6 @@ constexpr std::string_view kDocumentWithHiddenElements = R"(
     <pattern id="pattern" tabindex="0"/>
     <g id="other-extension" tabindex="0" requiredExtensions="http://example.com/none"/>
     <tspan id="span-outside-text" tabindex="0">e</tspan>
-    <use href="#in-defs"/>
     <use href="#symbol"/>
   </svg>)";
 
@@ -720,8 +726,9 @@ TEST_P(DonnerControllerEventsTest, OnlyRenderedElementsCanTakeTheFocus) {
   document.setThreadingMode(GetParam());
   controller = DonnerController(document);
 
-  for (const std::string_view id : {"invisible", "empty-group", "link-around-nothing", "selected",
-                                    "text", "span", "link-in-span", "root"}) {
+  for (const std::string_view id :
+       {"invisible", "empty-group", "link-around-nothing", "selected", "text", "span",
+        "link-in-span", "text-path", "link-on-path", "nested", "use", "root"}) {
     EXPECT_THAT(controller.focus(element(id)), Eq(true)) << id;
     EXPECT_THAT(controller.focusedElement(), Optional(element(id)));
   }
@@ -730,8 +737,8 @@ TEST_P(DonnerControllerEventsTest, OnlyRenderedElementsCanTakeTheFocus) {
   record({"focus", "focusin", "blur", "focusout"});
   for (const std::string_view id :
        {"no-display", "in-hidden-group", "in-hidden-text", "hidden-span", "in-hidden-span",
-        "not-selected", "defs", "in-defs", "symbol", "in-symbol", "pattern", "other-extension",
-        "span-outside-text"}) {
+        "without-path", "link-without-path", "not-selected", "defs", "in-defs", "symbol",
+        "in-symbol", "pattern", "other-extension", "span-outside-text"}) {
     EXPECT_THAT(controller.focus(element(id)), Eq(false)) << id;
     EXPECT_THAT(controller.focusedElement(), Optional(element("first"))) << id;
   }
@@ -743,6 +750,17 @@ TEST_P(DonnerControllerEventsTest, ElementThatIsShownAgainCanTakeTheFocus) {
   EXPECT_THAT(controller.focus(element("link")), Eq(false));
   element("g").removeAttribute("display");
   EXPECT_THAT(controller.focus(element("link")), Eq(true));
+}
+
+TEST_P(DonnerControllerEventsTest, PressSkipsAnElementThatAListenerHides) {
+  element("a").setAttribute("tabindex", "0");
+  element("g").setAttribute("tabindex", "0");
+  element("a").addEventListener(
+      "mousedown", [this](DomEvent&) { element("a").setAttribute("display", "none"); });
+
+  controller.dispatchPointerEvent(Action::Down, kInA);
+
+  EXPECT_THAT(controller.focusedElement(), Optional(element("g")));
 }
 
 TEST_P(DonnerControllerEventsTest, ListenerForBlurCanHideTheNextElement) {
