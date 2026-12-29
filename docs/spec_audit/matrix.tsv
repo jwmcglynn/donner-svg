@@ -1647,7 +1647,7 @@ interactivity_accessibility	feat:svg2/interact-focus-focusable-set	partial	low	M
 interactivity_accessibility	feat:svg2/interact-focus-sequential-order	missing	low	M	no
 interactivity_accessibility	feat:svg2/interact-focus-tabindex-parsing	partial	low	S	yes
 interactivity_accessibility	feat:svg2/interact-focus-autofocus	missing	low	S	no
-interactivity_accessibility	feat:svg2/interact-focus-non-rendered	missing	low	S	no
+interactivity_accessibility	feat:svg2/interact-focus-non-rendered	conformant	-	-	yes
 interactivity_accessibility	feat:svg2/interact-focus-legacy-focusable-attribute	missing	low	S	no
 interactivity_accessibility	feat:svg2/interact-focus-activation-click	missing	low	M	no
 interactivity_accessibility	feat:svg2/interact-focus-scroll-into-view	not-applicable	-	-	no

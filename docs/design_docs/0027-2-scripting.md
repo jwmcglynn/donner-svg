@@ -152,7 +152,8 @@ each document.
   [SVG 2](https://www.w3.org/TR/SVG2/struct.html#UseEventHandling) requires. Outside of the instance,
   the target is the `<use>` element, and a move inside the instance is not visible. The same applies to
   each `<use>` element inside the content of another one.
-- **Focus.** The root element, links and elements with a `tabindex` can take the focus.
+- **Focus.** The root element, links and elements with a `tabindex` can take the focus if they are
+  rendered.
 - **Not included:** pointer capture, `contextmenu`, and drag and drop.
 
 A C++ function that is added twice is called twice, because two functions cannot be compared. The
