@@ -252,7 +252,8 @@ xml::ApplySourceEditResult RefusedAttributeEdit(ParseDiagnostic diagnostic) {
   return result;
 }
 
-/// Reserve the bytes of the attributes of \p handle, unless it is not in the document.
+/// Reserve the bytes of the attributes of \p handle, unless it is not in the document. An element
+/// that does not fit gets its values once there is room.
 std::optional<ParseDiagnostic> ReserveProjectedAttributes(EntityHandle handle,
                                                           const xml::XMLNode& node) {
   if (!components::IsEntityAttachedToDocument(*handle.registry(), handle.entity())) {
@@ -268,6 +269,8 @@ std::optional<ParseDiagnostic> ReserveProjectedAttributes(EntityHandle handle,
   if (!bytes.has_value()) {
     budget.recordRejection();
   }
+  handle.registry()->ctx().get<components::SVGDocumentContext>().overAttributeBudgetEntities.insert(
+      handle.entity());
   return ParseDiagnostic::Error("Attributes exceed the document parsed-payload budget",
                                 node.getNodeLocation().value_or(FallbackRange()));
 }
@@ -1441,6 +1444,8 @@ std::vector<Entity> CollectAttachedElementsPreOrder(const Registry& registry, En
   return result;
 }
 
+void ApplySvgModelContents(EntityHandle handle);
+
 /// Divide the budget for attributes among the elements in document order, as the parser does. An
 /// element that does not fit loses its attribute values, and gets them back when it fits.
 void DivideAttributeBudget(Registry& registry, components::SVGDocumentContext& context,
@@ -1466,7 +1471,20 @@ void DivideAttributeBudget(Registry& registry, components::SVGDocumentContext& c
       context.overAttributeBudgetEntities.erase(entity);
       ReapplyAllAttributesAfterBudgetRecovery(element, setAttributeFromMutation,
                                               applyTypedAttribute);
+      if (xml::XMLNode::TryCast(element).has_value()) {
+        // INVARIANT: An element that is built without room for its attributes has no contents yet.
+        ApplySvgModelContents(element);
+      }
     }
+  }
+}
+
+/// Tell the selectors whether the text of \p element is in use, after it was read.
+void FinishContents(EntityHandle element, bool hasContents, bool contentsReparsed) {
+  if (hasContents) {
+    components::CompleteSelectorContentProjection(element, contentsReparsed);
+  } else if (contentsReparsed) {
+    components::RejectSelectorContentProjection(element);
   }
 }
 
@@ -1568,13 +1586,16 @@ void ApplySvgModelAttribute(const std::weak_ptr<DocumentState>& weakState, Entit
     return;
   }
   ReserveSmallerStylePayload(handle, name);
-  if (!ReserveChangedAttributes(handle)) {
-    return;
-  }
+  const bool fits = ReserveChangedAttributes(handle);
+  // INVARIANT: A declaration has its meaning for the names of all elements inside, also if the
+  // attributes of this element do not fit.
   if (IsNamespaceDeclaration(name)) {
     if (SVGDocumentHandle state = weakState.lock()) {
       reconcileNamespace(std::move(state), handle, name);
     }
+    return;
+  }
+  if (!fits) {
     return;
   }
   if (removed) {
@@ -1594,6 +1615,22 @@ void ApplySvgModelAttribute(const std::weak_ptr<DocumentState>& weakState, Entit
   if (!consumedAsPresentationAttribute) {
     applyTypedAttribute(handle, name);
   }
+}
+
+/// Divide the attribute budget again if \p project builds an element that does not fit.
+///
+/// @param project Builds elements.
+/// @return The result of \p project.
+template <typename Project>
+auto DivideBudgetAfter(Registry& registry, const Project& project) {
+  const auto& context = registry.ctx().get<components::SVGDocumentContext>();
+  const std::size_t before = context.overAttributeBudgetEntities.size();
+  const auto result = project();
+  const auto& hooks = registry.ctx().get<donner::components::TreeMutationContext>().modelHooks;
+  if (context.overAttributeBudgetEntities.size() > before && hooks.afterChanges) {
+    hooks.afterChanges({});
+  }
+  return result;
 }
 
 /// Reserve the bytes of the attributes of the elements in \p inserted, which was just inserted
@@ -3368,11 +3405,9 @@ void SVGDocument::buildXMLElement(const xml::XMLNode& node) {
       (void)parseBuiltElement(ObserverSource(*handle.registry()).text(), element, node);
     }
   }
-  if (!attributesFit || ProjectTextContents(handle, node) || ParseNewStyleContents(handle, node)) {
-    components::RejectSelectorContentProjection(handle);
-  } else {
-    components::CompleteSelectorContentProjection(handle, /*contentsReparsed=*/true);
-  }
+  const bool hasContents =
+      attributesFit && !ProjectTextContents(handle, node) && !ParseNewStyleContents(handle, node);
+  FinishContents(handle, hasContents, /*contentsReparsed=*/true);
 }
 
 namespace internal {
@@ -3380,7 +3415,9 @@ namespace internal {
 std::optional<ParseDiagnostic> ProjectXMLSubtree(SVGDocument& document, const xml::XMLNode& node,
                                                  bool contentsReparsed,
                                                  std::span<const xml::XMLSourceDelta> deltas) {
-  return document.projectXMLSubtree(node, contentsReparsed, deltas);
+  return DivideBudgetAfter(*node.entityHandle().registry(), [&]() {
+    return document.projectXMLSubtree(node, contentsReparsed, deltas);
+  });
 }
 
 void UpgradeSvgTreeModelHooksForLiveEditing(Registry& registry) {
@@ -3514,24 +3551,22 @@ std::optional<ParseDiagnostic> SVGDocument::projectXMLSubtreeContents(
   if (updateAttributes) {
     contentDiagnostic = ReserveProjectedAttributes(handle, node);
   }
-  if (!contentDiagnostic) {
+  const bool attributesFit = !contentDiagnostic.has_value();
+  if (attributesFit) {
     if (updateAttributes) {
       attributeDiagnostic = projectXMLAttributes(node, projected.builtTypedElement);
     }
     contentDiagnostic = projectXMLNodeTextAndStyle(handle, node, projected.builtTypedElement,
                                                    contentsReparsed, deltas);
   }
-  if (contentDiagnostic) {
-    if (contentsReparsed) {
-      components::RejectSelectorContentProjection(handle);
-    }
-    return attributeDiagnostic ? attributeDiagnostic : contentDiagnostic;
+  const bool goesOnWithChildren = !contentDiagnostic.has_value() || !attributesFit;
+  FinishContents(handle, !contentDiagnostic.has_value(), contentsReparsed);
+  KeepFirstDiagnostic(attributeDiagnostic, std::move(contentDiagnostic));
+  if (!goesOnWithChildren) {
+    return attributeDiagnostic;
   }
-
-  components::CompleteSelectorContentProjection(handle, contentsReparsed);
-  std::optional<ParseDiagnostic> childDiagnostic =
-      projectXMLChildren(node, contentsReparsed, deltas);
-  return attributeDiagnostic ? attributeDiagnostic : childDiagnostic;
+  KeepFirstDiagnostic(attributeDiagnostic, projectXMLChildren(node, contentsReparsed, deltas));
+  return attributeDiagnostic;
 }
 
 std::optional<ParseDiagnostic> SVGDocument::projectXMLChildren(
@@ -3663,14 +3698,10 @@ bool SVGDocument::reprojectXMLElementNonIncremental(
         handle, node, projected.builtTypedElement || contentsReparsed);
   }
   const bool hasContents = !contentDiagnostic.has_value();
-  if (hasContents) {
-    components::CompleteSelectorContentProjection(handle, contentsReparsed);
-  } else if (contentsReparsed) {
-    components::RejectSelectorContentProjection(handle);
-  }
+  FinishContents(handle, hasContents, contentsReparsed);
   KeepFirstDiagnostic(firstDiagnostic, std::move(attributeDiagnostic));
   KeepFirstDiagnostic(firstDiagnostic, std::move(contentDiagnostic));
-  return hasContents;
+  return hasContents || IsOverAttributeBudget(handle);
 }
 
 std::optional<ParseDiagnostic> SVGDocument::reprojectXMLSubtreeNonIncremental(
