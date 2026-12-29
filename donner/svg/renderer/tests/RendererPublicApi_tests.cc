@@ -7900,6 +7900,43 @@ TEST(RendererTinySkiaSecurityTest, SiblingRectangleClipsShareOneMask) {
   renderer.endFrame();
 }
 
+/// A clip inside another one is drawn a second time, cut to the outer one, at coordinates of higher
+/// precision. With large coordinates that a translation cancels, it can then cover other pixels
+/// than the first time. The next clip that uses the mask must not show any of them.
+TEST(RendererTinySkiaSecurityTest, ReusedMaskIsEmptyAfterAClipWithLargeCoordinates) {
+  RendererTinySkia renderer;
+  renderer.beginFrame(RenderViewport{.size = Vector2d(64.0, 64.0), .devicePixelRatio = 1.0});
+  ResolvedClip outer;
+  outer.clipRect = Box2d::FromXYWH(0.0, 0.0, 64.0, 64.0);
+  renderer.pushClip(outer);
+
+  // As floats, the sides are at 0 and 8 after the translation. As doubles, they are at 3 and 11.
+  renderer.setTransform(Transform2d::Translate(-100000000.0, 0.0));
+  ResolvedClip distant;
+  distant.clipRect = Box2d::FromXYWH(100000003.0, 0.0, 8.0, 64.0);
+  renderer.pushClip(distant);
+  renderer.popClip();
+
+  renderer.setTransform(Transform2d());
+  ResolvedClip next;
+  next.clipRect = Box2d::FromXYWH(32.0, 0.0, 16.0, 64.0);
+  renderer.pushClip(next);
+  PaintParams paint;
+  paint.fill = PaintServer::Solid{css::Color(css::RGBA(0, 0, 255, 255))};
+  renderer.setPaint(paint);
+  // An ellipse needs the coverage of the clip. A rectangle can be cut without it.
+  renderer.drawEllipse(Box2d::FromXYWH(-168.0, -168.0, 400.0, 400.0), StrokeParams{});
+  renderer.popClip();
+  renderer.popClip();
+  renderer.endFrame();
+
+  const RendererBitmap bitmap = renderer.takeSnapshot();
+  EXPECT_THAT(PixelAt(bitmap, 40, 32), test::RgbaEq(0, 0, 255, 255)) << "inside the clip";
+  for (int x = 0; x < 31; ++x) {
+    EXPECT_THAT(PixelAt(bitmap, x, 32), test::RgbaEq(0, 0, 0, 0)) << "left of the clip, x=" << x;
+  }
+}
+
 TEST(RendererTinySkiaSecurityTest, NestedClipShapeMasksStopAtTheSurfaceCountCap) {
   RendererTinySkia renderer;
   renderer.beginFrame(RenderViewport{.size = Vector2d(1.0, 1.0), .devicePixelRatio = 1.0});
