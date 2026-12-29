@@ -49,6 +49,7 @@
 #include "donner/svg/properties/MaskLayers.h"
 #include "donner/svg/renderer/PixelFormatUtils.h"
 #include "donner/svg/renderer/RenderSnapshot.h"
+#include "donner/svg/renderer/Renderer.h"
 #include "donner/svg/renderer/RendererDriver.h"
 #include "donner/svg/renderer/RendererImageIO.h"
 #include "donner/svg/renderer/RendererTinySkia.h"
@@ -19306,6 +19307,86 @@ TEST_F(RendererRegressionTests, MaskThatLostAShapeToALimitHidesOnlyItsElement) {
         }
       }
     }
+  }
+}
+
+/// A document whose group `#masked` is after the rect `#before` and has \p maskImage.
+SVGDocument DocumentWithAMaskedGroup(const std::string& maskImage) {
+  return instantiateSubtree(
+      "<mask id='m'><rect width='16' height='16' fill='white'/></mask>"
+      "<rect id='before' width='16' height='16' fill='blue'/>"
+      "<g id='masked' style='mask-image:" +
+          maskImage + "'><rect width='16' height='16' fill='red'/></g>",
+      {}, Vector2i(16, 16));
+}
+
+/// A `mask-image` with one layer more than an element may have.
+std::string MaskImageOverTheLayerLimit() {
+  std::string layers = "url(#m)";
+  for (std::size_t i = 0; i < kMaxMaskLayers; ++i) {
+    layers += ",url(#m)";
+  }
+  return layers;
+}
+
+/// Draw orders restart with each document.
+TEST_F(RendererRegressionTests, AtlasDrawsTheDocumentAfterAnElementThatItsMaskHides) {
+  SVGDocument masked = DocumentWithAMaskedGroup(MaskImageOverTheLayerLimit());
+  SVGDocument plain =
+      instantiateSubtree("<rect width='16' height='16' fill='lime'/>", {}, Vector2i(16, 16));
+  const std::array<AtlasDocumentPlacement, 2> placements = {
+      {{&masked, Vector2i(0, 0)}, {&plain, Vector2i(16, 0)}}};
+  const std::unique_ptr<RendererInterface> renderer =
+      CreateRendererInstance(ActiveRendererBackend());
+  ASSERT_NE(renderer, nullptr);
+
+  const RendererBitmap atlas =
+      RenderDocumentsToAtlasBitmap(*renderer, placements, Vector2i(32, 16));
+
+  EXPECT_THAT(PixelAt(atlas, 8, 8), test::Rgba(0, 0, 255, 255));
+  EXPECT_THAT(PixelAt(atlas, 24, 8), test::Rgba(0, 255, 0, 255));
+}
+
+/// The second range is in front of the first one in the document, so its draw order is lower.
+TEST_F(RendererRegressionTests, FrameDrawsTheRangeAfterAnElementThatItsMaskHides) {
+  struct Case {
+    std::string name;
+    std::string maskImage;
+    std::uint64_t gradientStops;  ///< Gradient stops that the masks of the frame may use.
+  };
+  for (const Case& testCase : {
+           Case{"layers over the limit of one mask", MaskImageOverTheLayerLimit(),
+                RendererCssMaskWorkBudget::kMaxGradientStopsPerFrame},
+           Case{"gradient stops of the frame", "linear-gradient(white,white)", 1},
+       }) {
+    SCOPED_TRACE(testCase.name);
+    SVGDocument document = DocumentWithAMaskedGroup(testCase.maskImage);
+    const std::unique_ptr<RendererInterface> renderer =
+        CreateRendererInstance(ActiveRendererBackend());
+    ASSERT_NE(renderer, nullptr);
+    ASSERT_NE(renderer->cssMaskWorkBudget(), nullptr);
+    RendererDriver driver(*renderer);
+    RenderViewport viewport;
+    viewport.size = Vector2d(16, 16);
+    auto access = document.writeAccess();
+    ParseWarningSink warnings;
+    RendererUtils::prepareDocumentForRendering(document, false, warnings);
+    const auto drawElement = [&](std::string_view selector) {
+      const auto element = document.querySelector(selector);
+      ASSERT_TRUE(element.has_value());
+      const Entity entity = element->entityHandle().entity();
+      driver.drawEntityRangeIntoCurrentFrame(document.registry(), entity, entity, viewport,
+                                             Transform2d());
+    };
+
+    renderer->beginFrame(viewport);
+    renderer->cssMaskWorkBudget()->remainingGradientStops = testCase.gradientStops;
+    drawElement("#masked");
+    EXPECT_THAT(renderer->cssMaskWorkBudget()->refusals, testing::Gt(0u));
+    drawElement("#before");
+    renderer->endFrame();
+
+    EXPECT_THAT(PixelAt(renderer->takeSnapshot(), 8, 8), test::Rgba(0, 0, 255, 255));
   }
 }
 
