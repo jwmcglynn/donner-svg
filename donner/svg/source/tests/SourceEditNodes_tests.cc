@@ -373,7 +373,7 @@ TEST(SourceEditNodes, ReplacementInsideAReadAccessFreesTheNode) {
         .replaceChild(xml::XMLNode::CreateElementNode(tree, "line"),
                       XmlNode(Find(view.document(), "rect")));
     EXPECT_FALSE(access.registry().valid(replaced));
-    EXPECT_THAT(view.document().handle()->detachedNodeState().detachedRoots, IsEmpty());
+    EXPECT_THAT(view.document().handle()->detachedNodeState().detachedRoots.entities(), IsEmpty());
     EXPECT_FALSE(view.document().handle()->currentThreadHasWriteAccess());
   });
   view.document().setThreadingMode(ThreadingMode::SingleThreaded);

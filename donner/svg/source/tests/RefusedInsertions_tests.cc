@@ -225,7 +225,7 @@ TEST_P(InsertionAtALimitTest, ChangesNothing) {
 
   ExpectNoChange(view, insertion);
 
-  EXPECT_THAT(view.document().handle()->detachedNodeState().detachedRoots, IsEmpty());
+  EXPECT_THAT(view.document().handle()->detachedNodeState().detachedRoots.entities(), IsEmpty());
   editor::tests::CompareBitmapToBitmap(RenderDocumentWithActiveBackend(view.document()), picture,
                                        "refused-insertion-" + insertion.name + "-" + limits.name,
                                        editor::tests::PixelmatchIdentityParams());
@@ -261,7 +261,7 @@ TEST_P(InsertionAtAWrongPlaceTest, ChangesNothing) {
 
   ExpectNoChange(view, GetParam());
 
-  EXPECT_THAT(view.document().handle()->detachedNodeState().detachedRoots, IsEmpty());
+  EXPECT_THAT(view.document().handle()->detachedNodeState().detachedRoots.entities(), IsEmpty());
   editor::tests::CompareBitmapToBitmap(RenderDocumentWithActiveBackend(view.document()), picture,
                                        "refused-insertion-" + GetParam().name,
                                        editor::tests::PixelmatchIdentityParams());
@@ -383,7 +383,7 @@ TEST(RefusedInsertions, RemovedElementGoesWhereTheDepthAllowsIt) {
 
   EXPECT_THAT(view.document().svgElement().appendChild(removed), Succeeds());
   EXPECT_THAT(view.document().querySelector("svg > #a > rect"), Optional(IsElement(rect)));
-  EXPECT_THAT(view.document().handle()->detachedNodeState().detachedRoots, IsEmpty());
+  EXPECT_THAT(view.document().handle()->detachedNodeState().detachedRoots.entities(), IsEmpty());
   EXPECT_THAT(DifferencesFromFreshParse(view, 0), IsEmpty());
 }
 
@@ -458,7 +458,8 @@ TEST(RefusedInsertions, ChildOfARemovedElementStaysInIt) {
 
   EXPECT_THAT(view.document().svgElement().appendChild(span), Not(Succeeds()));
   EXPECT_THAT(span.parentElement(), Optional(IsElement(text)));
-  EXPECT_THAT(view.document().handle()->detachedNodeState().detachedRoots, testing::SizeIs(1));
+  EXPECT_THAT(view.document().handle()->detachedNodeState().detachedRoots.entities(),
+              testing::SizeIs(1));
 
   SetLimits(view.document(), {});
   EXPECT_THAT(Find(view.document(), "#parent").appendChild(group), Succeeds());

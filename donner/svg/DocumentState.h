@@ -11,6 +11,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -238,9 +239,58 @@ struct DocumentMutationLogSnapshot {
   bool missedRecords = false;                   ///< True if older records were truncated.
 };
 
+/// A set of entities. Adding, finding and removing one takes constant time.
+class DetachedRootSet {
+public:
+  /// Create an empty set.
+  DetachedRootSet() = default;
+
+  /// Create a set of \p entities, which are all different.
+  explicit DetachedRootSet(std::vector<Entity> entities) : entities_(std::move(entities)) {
+    for (std::size_t i = 0; i < entities_.size(); ++i) {
+      indices_.emplace(entities_[i], i);
+    }
+  }
+
+  /// All entities, in no particular order.
+  const std::vector<Entity>& entities() const { return entities_; }
+
+  /// Number of entities.
+  std::size_t size() const { return entities_.size(); }
+
+  /// Whether \p entity is in the set.
+  bool contains(Entity entity) const { return indices_.contains(entity); }
+
+  /// Add \p entity, if it is not in the set.
+  void insert(Entity entity) {
+    if (indices_.emplace(entity, entities_.size()).second) {
+      entities_.push_back(entity);
+    }
+  }
+
+  /// Remove \p entity, if it is in the set.
+  void erase(Entity entity) {
+    const auto it = indices_.find(entity);
+    if (it == indices_.end()) {
+      return;
+    }
+    const std::size_t index = it->second;
+    indices_.erase(it);
+    if (index + 1 != entities_.size()) {
+      entities_[index] = entities_.back();
+      indices_[entities_[index]] = index;
+    }
+    entities_.pop_back();
+  }
+
+private:
+  std::vector<Entity> entities_;
+  std::unordered_map<Entity, std::size_t> indices_;  ///< Position in \ref entities_.
+};
+
 /// Document-local detached-node collection state.
 struct DetachedNodeState {
-  std::vector<Entity> detachedRoots;                ///< Detached roots pending collection.
+  DetachedRootSet detachedRoots;                    ///< Detached roots pending collection.
   std::vector<Entity> lastCollectedRoots;           ///< Detached roots destroyed in the last pass.
   std::vector<Entity> lastRetainedByPublicHandles;  ///< Roots skipped due to public handles.
   std::vector<Entity> lastRetainedBySnapshotOrObserverEpochs;  ///< Roots skipped by epochs.
@@ -259,14 +309,7 @@ struct DetachedNodeState {
       return;
     }
 
-    for (Entity root : detachedRoots) {
-      ++checkedRoots;
-      if (root == detachedRoot) {
-        return;
-      }
-    }
-
-    detachedRoots.push_back(detachedRoot);
+    detachedRoots.insert(detachedRoot);
   }
 
   /**
@@ -274,20 +317,7 @@ struct DetachedNodeState {
    *
    * @param detachedRoot Root entity to remove.
    */
-  void removeDetachedRoot(Entity detachedRoot) {
-    if (detachedRoot == entt::null) {
-      return;
-    }
-
-    for (auto it = detachedRoots.begin(); it != detachedRoots.end();) {
-      ++checkedRoots;
-      if (*it == detachedRoot) {
-        it = detachedRoots.erase(it);
-      } else {
-        ++it;
-      }
-    }
-  }
+  void removeDetachedRoot(Entity detachedRoot) { detachedRoots.erase(detachedRoot); }
 
   /// Current detached-node collection diagnostics that do not require registry traversal.
   DetachedNodeDiagnostics diagnostics() const {

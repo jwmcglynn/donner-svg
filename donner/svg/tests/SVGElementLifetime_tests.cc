@@ -58,7 +58,7 @@ using testing::Ne;
 using testing::SizeIs;
 
 bool DetachedQueueContains(const SVGDocument& document, Entity entity) {
-  const auto& roots = document.handle()->detachedNodeState().detachedRoots;
+  const auto& roots = document.handle()->detachedNodeState().detachedRoots.entities();
   return std::find(roots.begin(), roots.end(), entity) != roots.end();
 }
 
@@ -73,25 +73,25 @@ TEST(DocumentStateTests, DetachedNodeStateQueuesUniqueNonNullRoots) {
 
   DetachedNodeState state;
   state.queueDetachedRoot(entt::null);
-  EXPECT_TRUE(state.detachedRoots.empty());
+  EXPECT_TRUE(state.detachedRoots.entities().empty());
 
   state.queueDetachedRoot(first);
   state.queueDetachedRoot(first);
   state.queueDetachedRoot(second);
   ASSERT_EQ(state.detachedRoots.size(), 2u);
-  EXPECT_EQ(state.detachedRoots[0], first);
-  EXPECT_EQ(state.detachedRoots[1], second);
+  EXPECT_EQ(state.detachedRoots.entities()[0], first);
+  EXPECT_EQ(state.detachedRoots.entities()[1], second);
 
   state.removeDetachedRoot(entt::null);
   ASSERT_EQ(state.detachedRoots.size(), 2u);
 
   state.removeDetachedRoot(first);
   ASSERT_EQ(state.detachedRoots.size(), 1u);
-  EXPECT_EQ(state.detachedRoots[0], second);
+  EXPECT_EQ(state.detachedRoots.entities()[0], second);
 
   state.removeDetachedRoot(first);
   ASSERT_EQ(state.detachedRoots.size(), 1u);
-  EXPECT_EQ(state.detachedRoots[0], second);
+  EXPECT_EQ(state.detachedRoots.entities()[0], second);
 }
 
 TEST(DocumentStateTests, DetachedNodeDiagnosticsReflectPublicState) {
@@ -102,7 +102,7 @@ TEST(DocumentStateTests, DetachedNodeDiagnosticsReflectPublicState) {
   const Entity retainedByEpoch = registry.create();
 
   DetachedNodeState state;
-  state.detachedRoots.push_back(queued);
+  state.detachedRoots.insert(queued);
   state.lastCollectedRoots.push_back(collected);
   state.lastRetainedByPublicHandles.push_back(retainedByHandle);
   state.lastRetainedBySnapshotOrObserverEpochs.push_back(retainedByEpoch);

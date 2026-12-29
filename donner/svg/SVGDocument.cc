@@ -1065,11 +1065,7 @@ struct RetainedNodes {
 /// document now, a later edit frees them.
 void FreeRemovedNodes(DocumentState& state) {
   if (const std::optional<DocumentWriteAccess> access = state.tryWrite()) {
-    if (!state.detachedNodeState().detachedRoots.empty()) {
-      components::NodeLifetimeCollector::Collect(state.registry());
-    } else {
-      components::NodeLifetimeCollector::CollectPutOff(state.registry());
-    }
+    components::NodeLifetimeCollector::CollectPutOff(state.registry());
   }
 }
 
@@ -2819,7 +2815,7 @@ xml::ApplySourceEditResult SVGDocument::insertElement(const SVGElement& parent,
     }
     result.applied = true;
   }
-  components::NodeLifetimeCollector::Collect(documentState_->registry());
+  components::NodeLifetimeCollector::CollectPutOff(documentState_->registry());
 
   if (result.applied) {
     if (oldParent.has_value() && *oldParent != parent) {
