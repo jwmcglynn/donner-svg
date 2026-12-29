@@ -49,11 +49,11 @@ std::ostream& operator<<(std::ostream& os, ShapeKind kind);
  * removes the shape, leaves no document change and no undo entry, and restores the selection the
  * drag started from.
  *
- * The tool writes only to the element it created, found again by its own place in the tree after
- * the document is reparsed; it never takes the selection for its shape. When that element is gone
- * (cut, deleted or replaced with the document), the drag ends. Pointer positions that are not
- * finite are ignored. A drag frame does not wait while another thread (the renderer) holds the
- * document: the frame's writes, and a release, wait for a later frame.
+ * The tool writes only to the element it created. It never takes the selection or another element
+ * in the same place for its shape. When that element is gone (cut, deleted, or replaced by a source
+ * edit or with the document), the drag ends. Pointer positions that are not finite are ignored. A
+ * drag frame does not wait while another thread (the renderer) holds the document: the frame's
+ * writes, and a release, wait for a later frame.
  */
 class ShapeTool : public Tool {
 public:

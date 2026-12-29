@@ -746,32 +746,13 @@ void PenTool::commitActivePathData(EditorApp& editor) {
     return;
   }
 
-  // Re-resolve the active path against the live document before writing.
-  //
-  // A reparse can replace the document mid-session: the source sync queues one
-  // when the source pane's text still differs from the document source after
-  // the pen's edits are mirrored into it (DocumentSyncController), and a
-  // source-pane edit does too. With a clean pane the mirrored edits leave the
-  // document in place, so this is not every mutation. Such a reparse swaps
-  // `document_` for a fresh one, which makes the entity handle cached in
-  // `activePath_` (and in `sessionUndoAnchor_`) stale: it names an element in
-  // the *previous* document, whose XML node has no source range in the new
-  // source store. Queueing `SetAttribute("d")` against that stale handle makes
-  // `setElementAttribute` fail to locate the element's source span and
-  // re-serialize the `<path>` at the end of the document -- AFTER the root
-  // `</svg>` -- so the shape never renders (the user-reported Pen bug).
-  //
-  // The editor keeps the *selection* fresh across that reparse (it re-resolves
-  // selection targets against the new document), and the pen keeps its active
-  // path as the sole selection. Adopt that fresh handle so the geometry write
-  // and undo anchor target a valid, source-backed element -- exactly the path
-  // that already works for the per-click commits.
+  // INVARIANT: Write to the path that is in the document now. A source edit that changes the name
+  // or namespace of an element puts another element in its place. The editor then selects the new
+  // one, and the pen keeps its path as the only selection, so the selected path is the one to write
+  // to.
   if (editor.selectedElements().size() == 1u) {
-    // §concurrent-dom: `isa`/`cast` resolve the element's EntityHandle (a raw ECS
-    // read). The live editor keeps the document in ThreadingMode::ConcurrentDom,
-    // which requires a read-access scope keyed to the element's own document
-    // state; scope the inspection off the selected element itself (the same
-    // idiom the rest of PenTool uses) so the access marker matches.
+    // INVARIANT: `isa` and `cast` read the document, which another thread can write to. Take the
+    // read access from the selected element, so that it is for the document of that element.
     const svg::SVGElement selected = editor.selectedElements().front();
     const std::optional<svg::SVGPathElement> freshPath = selected.withReadAccess(
         [&selected](svg::DocumentReadAccess&, EntityHandle) -> std::optional<svg::SVGPathElement> {

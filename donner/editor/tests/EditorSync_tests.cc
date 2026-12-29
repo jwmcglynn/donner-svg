@@ -1998,13 +1998,10 @@ TEST(EditorSyncTest, UndoSkipsAStepWhoseTextASourceEditRemoved) {
   EXPECT_THAT(app.document().paneText(), testing::Eq(kSvgAfterDelete));
 }
 
-// An incremental apply commits its source bytes before reparsing, so a failed fragment reparse
-// records an unreparsed span while the source itself is already valid. Nothing forces a later
-// edit to cover that span, so the editor must reconcile against a fresh parse whenever the new
-// source parses: otherwise emptying an element's text in the source pane leaves a stale DOM
-// behind valid source, and every consumer that fails closed on staleness (viewport export)
-// stays refused until the document is reloaded.
-TEST(EditorSyncTest, EmptiedTextInSourcePaneRemountsStaleTreeSoExportSucceeds) {
+// Emptying an element's text in the source pane is valid source, so the document takes it at once.
+// Nothing stays unaccepted, and consumers that need the accepted text, such as the viewport export,
+// work.
+TEST(EditorSyncTest, EmptiedTextInSourcePaneReachesTheDocumentSoExportSucceeds) {
   constexpr std::string_view kSource =
       "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"100\" height=\"100\">"
       "<text id=\"t\" x=\"10\" y=\"20\">hello</text>"
@@ -2020,14 +2017,12 @@ TEST(EditorSyncTest, EmptiedTextInSourcePaneRemountsStaleTreeSoExportSucceeds) {
   std::string previousSourceText(kSource);
   std::optional<std::string> lastWritebackSourceText;
 
-  // A structured apply that handles the edit in place queues no mutation, so the flush is
-  // best-effort here rather than an assertion about which path handled the keystroke.
   DispatchSourceTextChange(app, kEmptiedSource, &previousSourceText, &lastWritebackSourceText);
   (void)app.flushFrame();
 
   EXPECT_EQ(app.document().sourceText(), kEmptiedSource);
   EXPECT_FALSE(app.document().sourceView().latestDiagnostic().has_value())
-      << "valid source must leave no unreparsed span behind";
+      << "valid source must leave no unaccepted text behind";
 
   ViewportState viewport;
   viewport.paneOrigin = Vector2d::Zero();

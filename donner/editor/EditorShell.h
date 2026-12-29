@@ -543,8 +543,7 @@ private:
   void copySelectedShapesToClipboard();
   /// Copy the canvas selection, then delete it as one undo step.
   void cutSelectedShapesToClipboard();
-  /// Paste through a single PasteShapes reparse, so it is one undo step and the source pane stays
-  /// coherent.
+  /// Paste with a single `PasteShapes` command, so it is one undo step.
   void pasteShapesFromClipboard(bool inFront);
   /// Convert Text to Outlines. Runs
   /// when the selection is exactly one or more `<text>` elements. Builds the
@@ -1556,9 +1555,6 @@ private:
   /// Backing store for shape Cut/Copy/Paste. Holds the headered
   /// `# donner-shape-clipboard v1` payload (see `ShapeClipboardPayload`).
   std::unique_ptr<ClipboardInterface> shapeClipboard_;
-  /// Ids of just-pasted elements to select once the PasteShapes reparse lands.
-  /// Resolved against the new document in the next `flushFrame()` and cleared.
-  std::vector<std::string> pendingPasteSelectionIds_;
   /// Most recent "Convert Text to Outlines" failure reason, surfaced to the user
   /// (the command reports the blocking element rather than partially mutating).
   std::string lastConvertTextError_;
