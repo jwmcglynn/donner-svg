@@ -42,7 +42,8 @@ namespace donner::svg {
  */
 class DonnerController {
 public:
-  /// Character geometry resolved for one rendered text occurrence inside a `<use>`.
+  /// Character geometry resolved for one rendered text occurrence inside a `<use>`, in the user
+  /// space of the text.
   struct TextOccurrenceGeometry {
     struct Character {
       Vector2d startPosition;
@@ -73,7 +74,10 @@ public:
     double strokeMiterlimit = 4.0;
   };
   struct OccurrenceGeometry {
+    /// Path in the element's own user space.
     Path pathLocal;
+    /// Maps \ref pathLocal to document coordinates, without the root `viewBox` and the other
+    /// transforms from the document to the canvas.
     Transform2d worldFromGeometry;
     OccurrenceComputedStyle style;
   };
@@ -424,14 +428,15 @@ public:
   std::vector<std::optional<OccurrenceComputedStyle>> occurrenceComputedStyles(
       const SVGGraphicsElement& use, std::span<const SVGElement> elements);
 
-  /// Per-element geometry instantiated for one rendered `<use>` occurrence.
+  /// Per-element geometry instantiated for one rendered `<use>` occurrence, placed in document
+  /// coordinates.
   std::vector<std::vector<OccurrenceGeometry>> occurrenceGeometries(
       const SVGGraphicsElement& use, std::span<const SVGElement> elements);
 
-  /// World bounds of authored elements as instantiated inside one rendered `<use>`.
+  /// Document-space bounds of authored elements as instantiated inside one rendered `<use>`.
   std::vector<std::optional<Box2d>> occurrenceWorldBounds(const SVGGraphicsElement& use,
                                                           std::span<const SVGElement> elements);
-  /// Requested content bounds in active-then-shared occurrence order.
+  /// Requested content bounds in document coordinates, in active-then-shared occurrence order.
   std::vector<std::optional<Box2d>> sharedOccurrenceWorldBounds(
       const SVGGraphicsElement& use, std::span<const SVGElement> elements);
 

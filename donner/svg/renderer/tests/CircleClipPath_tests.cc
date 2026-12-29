@@ -5,10 +5,13 @@
 #include <string>
 #include <string_view>
 
+#include "donner/base/ParseWarningSink.h"
+#include "donner/base/Utils.h"
 #include "donner/base/tests/BaseTestUtils.h"
 #include "donner/editor/tests/BitmapGoldenCompare.h"
 #include "donner/svg/components/DocumentResourceFamilyBudget.h"
 #include "donner/svg/components/shape/ShapeSystem.h"
+#include "donner/svg/parser/SVGParser.h"
 #include "donner/svg/renderer/tests/ImageComparisonTestFixture.h"
 #include "donner/svg/renderer/tests/RgbaTestMatchers.h"
 #include "donner/svg/tests/ParserTestUtils.h"
@@ -485,6 +488,25 @@ TEST(CircleClipPath, NonScalingStrokeBoxUsesHostStrokeGeometry) {
       RenderCircleScene("<clipPath id='clip'><circle cx='16' cy='16' r='10'/></clipPath>" +
                         std::string(kShape) + "clip-path='url(#clip)'/>");
   editor::tests::CompareBitmapToBitmap(actual, expected, "circle_non_scaling_stroke_box",
+                                       editor::tests::PixelmatchIdentityParams());
+}
+
+// The root `viewBox` scales by 2, so the stroke of 8 canvas pixels reaches 2 units from the edge.
+TEST(CircleClipPath, NonScalingStrokeBoxIncludesTheRootViewBox) {
+  const auto render = [](std::string_view clip) {
+    ParseWarningSink warnings;
+    auto document = parser::SVGParser::ParseSVG(
+        R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 32 32">
+                <clipPath id="clip"><circle cx="16" cy="16" r="10"/></clipPath>
+                <rect x="8" y="8" width="16" height="16" fill="red" stroke="blue" stroke-width="8"
+                      vector-effect="non-scaling-stroke" clip-path=")svg" +
+            std::string(clip) + R"svg("/></svg>)svg",
+        warnings);
+    UTILS_RELEASE_ASSERT_MSG(document.hasResult(), "The test document does not parse");
+    return RenderDocumentWithBackend(document.result(), ActiveRendererBackend());
+  };
+  editor::tests::CompareBitmapToBitmap(render("circle() stroke-box"), render("url(#clip)"),
+                                       "circle_non_scaling_stroke_box_view_box",
                                        editor::tests::PixelmatchIdentityParams());
 }
 
