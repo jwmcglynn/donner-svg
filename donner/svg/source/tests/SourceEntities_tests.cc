@@ -405,7 +405,8 @@ struct DeclarationChange {
 class RemovedReferenceTest : public testing::TestWithParam<DeclarationChange> {};
 
 /// An element keeps the value of its attribute while it is not in the document. The reference that
-/// it had in the source stands for another value, or for none, when it comes back.
+/// it had in the source stands for another value, or for none, when it comes back. So the element
+/// is written from its values, in the order that the tree has for the attributes.
 TEST_P(RemovedReferenceTest, ElementComesBackWithItsValue) {
   SourceView view = OpenView("<!DOCTYPE svg [<!ENTITY paint \"red\">]>" +
                              InSvg("<rect id=\"r\" fill=\"&paint;\"/>"));
@@ -414,7 +415,7 @@ TEST_P(RemovedReferenceTest, ElementComesBackWithItsValue) {
   rect.remove();
   GetParam().apply(view);
   EXPECT_THAT(root.appendChild(rect), Succeeds());
-  EXPECT_THAT(std::string(view.sourceText()), testing::HasSubstr("<rect id=\"r\" fill=\"red\"/>"));
+  EXPECT_THAT(std::string(view.sourceText()), testing::HasSubstr("<rect fill=\"red\" id=\"r\"/>"));
   EXPECT_THAT(ValueOf(view, "r", "fill"), Optional(Eq("red")));
   EXPECT_THAT(DifferencesInContent(view), IsEmpty());
 }

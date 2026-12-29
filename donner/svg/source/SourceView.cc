@@ -27,7 +27,6 @@
 #include "donner/svg/SVGWriter.h"
 #include "donner/svg/components/ElementTypeComponent.h"
 #include "donner/svg/components/SVGDocumentContext.h"
-#include "donner/svg/components/StylesheetComponent.h"
 #include "donner/svg/source/SourceViewInternal.h"
 
 namespace donner::svg::source {
@@ -51,22 +50,6 @@ bool IsContentToken(XMLTokenType type) {
   return type == XMLTokenType::TextContent || type == XMLTokenType::EntityRef ||
          type == XMLTokenType::CData || type == XMLTokenType::Comment ||
          type == XMLTokenType::ProcessingInstruction || type == XMLTokenType::Doctype;
-}
-
-/// Whether the text \p value of a node starts with \p source, in which a parser replaces the line
-/// breaks.
-bool StartsWithParsed(std::string_view value, std::string_view source) {
-  std::size_t i = 0;
-  for (std::size_t s = 0; s < source.size(); ++s, ++i) {
-    const char c = source[s] == '\r' ? '\n' : source[s];
-    if (i >= value.size() || value[i] != c) {
-      return false;
-    }
-    if (source[s] == '\r' && s + 1 < source.size() && source[s + 1] == '\n') {
-      ++s;
-    }
-  }
-  return true;
 }
 
 struct LengthAssigner {
@@ -281,7 +264,13 @@ struct LengthAssigner {
       return false;
     }
     const auto node = xml::XMLNode::TryCast(EntityHandle(registry, *textBehindEntity));
-    return node.has_value() && StartsWithParsed(node->value().value_or(RcString()), token);
+    if (!node.has_value()) {
+      return false;
+    }
+    // INVARIANT: The parser keeps line breaks as they are in the source, also those with a carriage
+    // return, so the text of the source and the value have the same bytes.
+    const RcString value = node->value().value_or(RcString());
+    return std::string_view(value).starts_with(token);
   }
 
   /// The text node behind the nodes from references that follow the text at the cursor, or null.
