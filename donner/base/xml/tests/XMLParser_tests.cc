@@ -2144,6 +2144,19 @@ TEST_F(XMLParserTests, ParseDoctypeMalformed) {
   EXPECT_THAT(XMLParser::Parse(R"(<!DOCTYPE html []]>)"), NoParseError());
 }
 
+/// Matches an optional node that is a DOCTYPE whose text is \p text.
+auto IsDoctype(std::string_view text) {
+  return testing::Optional(
+      AllOf(testing::Property("type", &XMLNode::type, XMLNode::Type::DocType),
+            testing::Property("value", &XMLNode::value, testing::Optional(Eq(text)))));
+}
+
+/// Matches an optional node that is an element with the name \p tagName.
+auto IsElement(std::string_view tagName) {
+  return testing::Optional(AllOf(testing::Property("type", &XMLNode::type, XMLNode::Type::Element),
+                                 testing::Property("tagName", &XMLNode::tagName, Eq(tagName))));
+}
+
 /// @test A bracket or '>' in a quoted external identifier does not change where the DOCTYPE ends.
 TEST_F(XMLParserTests, ParseDoctypeQuotedExternalIdentifier) {
   const auto expectDoctypeThenRoot = [](std::string_view declaration) {
@@ -2152,13 +2165,8 @@ TEST_F(XMLParserTests, ParseDoctypeQuotedExternalIdentifier) {
     ASSERT_THAT(result, NoParseError());
 
     const std::optional<XMLNode> doctype = result.result().root().firstChild();
-    ASSERT_TRUE(doctype.has_value());
-    EXPECT_EQ(doctype->type(), XMLNode::Type::DocType);
-    EXPECT_THAT(doctype->value(), testing::Optional(Eq(declaration)));
-
-    const std::optional<XMLNode> root = doctype->nextSibling();
-    ASSERT_TRUE(root.has_value());
-    EXPECT_THAT(root->tagName(), Eq("svg"));
+    ASSERT_THAT(doctype, IsDoctype(declaration));
+    EXPECT_THAT(doctype->nextSibling(), IsElement("svg"));
     EXPECT_EQ(result.result().declaresDoctypeInternalSubset(), declaration.ends_with("]"));
   };
 
@@ -2235,10 +2243,8 @@ TEST_F(XMLParserTests, ParseDoctypeInternalSubsetUnpairedQuotes) {
       ASSERT_THAT(result, NoParseError());
 
       const std::optional<XMLNode> doctype = result.result().root().firstChild();
-      ASSERT_TRUE(doctype.has_value());
-      EXPECT_THAT(doctype->value(), testing::Optional(Eq(declaration)));
-      ASSERT_TRUE(doctype->nextSibling().has_value());
-      EXPECT_THAT(doctype->nextSibling()->tagName(), Eq("svg"));
+      ASSERT_THAT(doctype, IsDoctype(declaration));
+      EXPECT_THAT(doctype->nextSibling(), IsElement("svg"));
       EXPECT_TRUE(result.result().declaresDoctypeInternalSubset());
     }
   }
@@ -2252,9 +2258,10 @@ TEST_F(XMLParserTests, ParseDoctypeInternalSubsetQuotedEntityValue) {
         "<!DOCTYPE svg [" + std::string(entity) + "]><svg id=\"&e;\"/>", optionsCustomEntities());
     ASSERT_THAT(result, NoParseError());
     const std::optional<XMLNode> doctype = result.result().root().firstChild();
-    ASSERT_TRUE(doctype.has_value());
-    ASSERT_TRUE(doctype->nextSibling().has_value());
-    EXPECT_THAT(doctype->nextSibling()->getAttribute("id"), testing::Optional(Eq("a]b>c")));
+    ASSERT_THAT(doctype, IsDoctype("svg [" + std::string(entity) + "]"));
+    const std::optional<XMLNode> root = doctype->nextSibling();
+    ASSERT_THAT(root, IsElement("svg"));
+    EXPECT_THAT(root->getAttribute("id"), testing::Optional(Eq("a]b>c")));
   }
 }
 
