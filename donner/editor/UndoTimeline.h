@@ -183,7 +183,7 @@ private:
     bool inUndoChain = false;
     std::size_t undoCursor = 0;
     std::size_t chainStart = 0;
-    std::vector<std::size_t> redoStack;
+    bool isUndo = false;  ///< Whether the step was an \ref undo, not a \ref redo.
   };
 
   void enforceHistoryByteLimit();

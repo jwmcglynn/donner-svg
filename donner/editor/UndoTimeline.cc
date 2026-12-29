@@ -133,13 +133,20 @@ void UndoTimeline::enforceHistoryByteLimit() {
   }
   entries_.erase(entries_.begin(), entries_.begin() + static_cast<std::ptrdiff_t>(dropCount));
   ShiftEntryIndicesAfterDrop(entries_, redoStack_, dropCount);
-  if (inUndoChain_) {
-    chainStart_ = chainStart_ > dropCount ? chainStart_ - dropCount : 0u;
-    if (undoCursor_ != kCursorExhausted) {
-      undoCursor_ = undoCursor_ >= dropCount ? undoCursor_ - dropCount : kCursorExhausted;
+  const auto shiftChain = [dropCount](std::size_t& chainStart, std::size_t& undoCursor) {
+    chainStart = chainStart > dropCount ? chainStart - dropCount : 0u;
+    if (undoCursor != kCursorExhausted) {
+      undoCursor = undoCursor >= dropCount ? undoCursor - dropCount : kCursorExhausted;
     }
+  };
+  if (inUndoChain_) {
+    shiftChain(chainStart_, undoCursor_);
   }
-  lastTransitionBackup_.reset();
+  // INVARIANT: Keep the backup. The step of an undo or redo can still fail, and then its entry must
+  // go away.
+  if (lastTransitionBackup_.has_value() && lastTransitionBackup_->inUndoChain) {
+    shiftChain(lastTransitionBackup_->chainStart, lastTransitionBackup_->undoCursor);
+  }
 }
 
 void UndoTimeline::record(std::string_view label, UndoStep step) {
@@ -181,7 +188,7 @@ std::optional<UndoStep> UndoTimeline::undo() {
       .inUndoChain = inUndoChain_,
       .undoCursor = undoCursor_,
       .chainStart = chainStart_,
-      .redoStack = redoStack_,
+      .isUndo = true,
   };
   ++revision_;
 
@@ -223,7 +230,7 @@ std::optional<UndoStep> UndoTimeline::redo() {
       .inUndoChain = inUndoChain_,
       .undoCursor = undoCursor_,
       .chainStart = chainStart_,
-      .redoStack = redoStack_,
+      .isUndo = false,
   };
   ++revision_;
 
@@ -258,10 +265,9 @@ void UndoTimeline::skipFailedHistoryStep() {
   if (!lastTransitionBackup_.has_value() || entries_.empty()) {
     return;
   }
-  const bool wasUndo = redoStack_.size() > lastTransitionBackup_->redoStack.size();
   retainedBytes_ -= EntryByteSize(entries_.back());
   entries_.pop_back();
-  if (wasUndo) {
+  if (lastTransitionBackup_->isUndo) {
     redoStack_.pop_back();
   } else {
     inUndoChain_ = lastTransitionBackup_->inUndoChain;
