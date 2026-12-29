@@ -787,6 +787,12 @@ void TreeMutation::UpdateTextOfCopy(EntityHandle source, EntityHandle copy) {
 }
 
 void TreeMutation::InvalidateTextContentStyles(EntityHandle element) {
+  if (auto* context = element.registry()->ctx().find<SVGDocumentContext>()) {
+    if (context->skipTextContentStylesDepth > 0) {
+      return;
+    }
+    ++context->textContentStyleChecks;
+  }
   const auto stylesheets = element.registry()->view<StylesheetComponent>();
   if (std::none_of(stylesheets.begin(), stylesheets.end(), [&stylesheets](Entity entity) {
         const auto& stylesheet = stylesheets.get<StylesheetComponent>(entity);

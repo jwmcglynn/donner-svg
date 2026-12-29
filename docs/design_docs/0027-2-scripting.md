@@ -59,8 +59,7 @@ error inside the engine itself.** See [Security](#security-and-privacy).
 
 ## Next Steps
 
-- Complete Milestone 3. It does not depend on the engine.
-- Complete Milestone 4, starting with nested calls into the engine.
+- Start Milestone 6 with `DocumentScripts` and event attributes.
 
 ## Implementation Plan
 
@@ -71,21 +70,22 @@ error inside the engine itself.** See [Security](#security-and-privacy).
   - [x] QuickJS-NG from its release archive, pinned by SHA-256, with its license in the notices
   - [x] `ScriptEngine`, a C++ wrapper that owns the runtime and enforces the limits of one run, with
         `script_engine_tests` and `script_engine_fuzzer`
-- [ ] Milestone 3: `<script>` in the DOM
-  - [ ] `SVGScriptElement` in every build. It keeps its text and is never rendered:
-        `svg_script_element_tests`
-- [ ] Milestone 4: Reading and changing the document from a script
-  - [ ] Calls into the engine from inside a call, and the lifetime and threading rules:
-        `script_lifetime_tests` and `script_concurrency_tests`
-  - [ ] `document`, elements, attributes, text and tree changes
-  - [ ] Selectors, `classList` and `style`
-  - [ ] `script_dom_fuzzer`: random scripts over random documents
-- [ ] Milestone 5: Events in scripts
-  - [ ] `addEventListener`, event objects and event attributes
-  - [ ] Timers and animation frames
+- [x] Milestone 3: `<script>` in the DOM
+  - [x] `SVGScriptElement` in every build. It keeps its text and is never rendered:
+        `SVGScriptElement_tests.cc` in `svg_core_render_tests`
+- [x] Milestone 4: Reading and changing the document from a script
+  - [x] Calls into the engine from inside a call, from one thread at a time: `script_engine_tests`
+  - [x] `document`, elements, attributes, text and tree changes, with the lifetime rules:
+        `script_dom_tests`, `script_lifetime_tests` and `script_concurrency_tests`
+  - [x] Selectors, `classList` and `style`: `script_dom_tests`
+  - [x] `script_dom_fuzzer`: random sequences of DOM calls
+- [x] Milestone 5: Events in scripts
+  - [x] `addEventListener`, `dispatchEvent` and event objects: `script_dom_tests`
+  - [x] Timers and animation frames: `script_dom_tests`
 - [ ] Milestone 6: Running a document's scripts
   - [ ] `DocumentScripts` runs `<script>` elements, and `SVGParser` starts it unless
         `Options::runScripts` is false
+  - [ ] Event attributes such as `onclick`
   - [ ] The `scripting` setting and the `//donner/script:scripting` flag, off by default
   - [ ] `--no-scripts` for the `donner-svg` tool
   - [ ] Golden images for a set of interactive documents, on tiny-skia and Geode
@@ -198,9 +198,12 @@ options.runScripts = false;            // <script> elements stay in the document
   neither function runs scripts on that thread. An application that parses images on another
   thread has to set `runScripts` to false, which the documentation of the callback says.
 - **Time.** Timers and `requestAnimationFrame` run only in `setTime`, on the document's clock. Donner
-  starts no thread and no timer of its own. One call of `setTime` runs a repeating timer at most once,
-  however far the time moved. Moving the time back runs animation frames, but no timer: a timer waits
-  until its time is reached again.
+  starts no thread and no timer of its own. One call of `setTime` runs each function at most once,
+  however far the time moved, and functions that are added meanwhile wait for the next call. Timers
+  run first, then animation frames. Moving the time back runs animation frames, but no timer: a timer
+  waits until its time is reached again.
+- **Promises.** Their callbacks run at the end of the outermost call. In one call of `setTime`, they run
+  after all timers and animation frames, and not after each one as in browsers.
 - **Date and random numbers.** By default, `Date` starts in 1970 and follows the document's clock, and
   `Math.random` always gives the same sequence. The application can supply a real clock and a seed.
 - **Errors.** An exception ends that script or listener, and the next one runs. During parsing, errors
@@ -224,6 +227,8 @@ engine therefore supports calls inside a call, with these rules:
   `ThreadingMode::ConcurrentDom` has this rule, because Donner does not record access in the default
   mode, where nothing can block.
 - **One limit for the outermost call.** Calls inside it share its time, stack and promise callbacks.
+  An event from the application makes one outermost call for each script listener. These calls share
+  one limit too, except for the stack.
 - **The engine is destroyed only when the outermost call returns.** Once a limit is recorded, the
   bindings refuse every call, the engine ends the script at its next check, and every function of the
   engine that is still active returns first.
@@ -235,8 +240,8 @@ The document owns `DocumentScripts`, which owns the engine. Nothing in the engin
 or none of them would ever be freed. An `SVGElement` does own its document, so the bindings do not store
 one:
 
-- **A table in C++ holds the nodes.** Each JavaScript object for an element contains only an index into
-  that table. An entry keeps the node alive, as an `SVGElement` does, but not the document. Destroying
+- **A table in C++ holds the nodes.** Each JavaScript object for an element contains only a pointer to
+  its entry in that table. An entry keeps the node alive, as an `SVGElement` does, but not the document. Destroying
   the engine clears the table, so nothing depends on finalizers of JavaScript objects.
 - **One element always gives the same object**, so `===` works and properties that a script adds stay.
   The table keeps the object for as long as the element is in the document. After that, it exists only
@@ -244,17 +249,20 @@ one:
   tree refer to each other, and the garbage collector sees that. If C++ code holds an element of a
   removed tree, for example the path of an event that is being sent, the table keeps the objects of
   that tree. `NodeExternalRefState` already counts such handles.
-- **The object of an element owns its listeners.** The `Registry` stores only an index. In
+- **The object of an element owns its listeners.** The `Registry` stores only a number. In
   `el.addEventListener("click", () => el.remove())`, the function refers to the object and the object
   to the function. Because both references are inside the engine, its garbage collector can free them
   after the element is removed.
 - **Destroying a listener never enters the engine.** It can happen on any thread while the document is
-  locked, and also after the engine is gone. The callback in the `Registry` therefore only puts its
-  index into a queue that it shares with the engine. The next outermost call empties the queue, and
-  only then can a new listener get the index.
-- **A limit counts only what is still in use.** Before a limit on elements or listeners counts as
-  reached, the bindings collect garbage and then empty the queue. A script that creates and removes elements
-  in one long loop therefore stays within the limits.
+  locked, and also after the engine is gone. The callback in the `Registry` therefore owns only the
+  number, which is never used again, and a pointer that is null after the engine is gone.
+- **The object of an event does not own the event.** All listeners of an event get the same object. A
+  script can keep it, and it then shows the values that it had when the last listener ran.
+- **A limit counts only what is still in use.** Before a limit on elements, texts or listeners counts as
+  reached, the bindings collect garbage. A script that creates and removes elements in one long loop
+  therefore stays within the limits.
+- **`classList` and `style` belong to the object of their element.** They keep it alive, and it keeps
+  them, so they stay the same objects as well.
 - **Order of destruction.** The document destroys its `DocumentScripts` first, then the `Registry`.
   Sending an event and `setTime` hold a handle to the document, so a script that causes the
   application to release the last one does not destroy the engine that it runs in.
@@ -270,8 +278,28 @@ C++ program had made it. Style, layout and source updates follow from that. A `D
 JavaScript exception. A function that needs layout, such as `getBBox()`, brings the layout up to date
 first, as it does in C++; see [the lifetime of elements](../dom_element_lifetime.md).
 
-Scripts change `SVGDocument::source()` as well. An application that saves the user's file has to parse
-it with `runScripts = false`, or it saves what the scripts made of it.
+Scripts see some differences from a browser:
+
+- Lists of elements, such as `children` and the result of `getElementsByTagName`, are arrays that do
+  not change with the document.
+- Text and comments are not nodes. `textContent` reads and writes the text of an element.
+- `createElementNS` creates only elements in the SVG namespace, and an attribute in a namespace needs
+  a name with a prefix.
+- `style` keeps shorthand properties such as `font` as one declaration, and shows the names of the
+  CSS properties that Donner supports. A value stays as the script wrote it. Properties that Donner
+  does not know are kept.
+- Inserting an element can change its prefix or add an `xmlns` attribute to it, so that it stays in
+  the SVG namespace when the document is saved.
+- Promise callbacks of a listener run after the listener. `preventDefault` has no effect there on an
+  event from the application.
+- Events have no `timeStamp`, `composedPath` or constants such as `Event.AT_TARGET`.
+- `classList` has no `replace`, `forEach`, index or iterator.
+- An element that was removed or copied uses the namespace prefixes of the root element, if it does not
+  declare its own. `setAttributeNS` can add an `xmlns:` attribute, and refuses a prefix that already
+  stands for another namespace.
+
+Scripts change the text of a `source::SourceView` of the document as well. An application that saves
+the user's file has to parse it with `runScripts = false`, or it saves what the scripts made of it.
 
 ### Editor
 
@@ -295,23 +323,33 @@ application can change them.
 | -------------------------------------------- | ---------: | ------------------------------------------ | ------------------------ |
 | JavaScript memory                            |     16 MiB | Memory in use, engine included             | The allocator we supply  |
 | Native stack                                 |    256 KiB | The outermost call and all calls inside it | The engine               |
-| Time for one script, event or `setTime` call |     100 ms | The outermost call and all calls inside it | A deadline               |
+| Time for one script, input or `setTime` call |     100 ms | All its events, timers and nested calls    | A deadline               |
 | Time to load the document's scripts          |        1 s | All `<script>` elements together           | A deadline               |
 | Length of one script                         |      1 MiB | One `<script>` element or event attribute  | Checked before compiling |
-| Pending promise jobs                         |     10,000 | Jobs that run for one outermost call       | The wrapper              |
-| Elements created by scripts                  |     10,000 | Elements that exist at the same time       | The bindings             |
-| Text and attribute bytes written by scripts  |     16 MiB | Bytes written in one outermost call        | The bindings             |
+| Pending promise jobs                         |     10,000 | For one script, input or `setTime` call    | The wrapper              |
+| Elements and texts created by scripts        |     20,000 | Those that exist at the same time          | The bindings             |
+| Text and attribute bytes written by scripts  |     16 MiB | For one script, input or `setTime` call    | The bindings             |
+| Text and attributes added by scripts         |     16 MiB | Those that exist at the same time          | The bindings             |
+| Copies of arguments in C++                   |     16 MiB | All calls that are active                  | The bindings             |
 | Listeners and pending timers                 | 4,096 each | Those that exist at the same time          | The bindings             |
-| Events sent inside a listener                |    32 deep | Calls that are active                      | The bindings             |
+
+One input is one call of `DonnerController`, such as a pointer that moves. All events that it sends share
+the limits of one call. So do all listeners of an event that the application sends itself.
 
 The engine checks a deadline while it runs. Upstream does so only in loops and calls. Most of its
 built-in functions never do, so a single call such as
 `Array.prototype.reverse.call({length: 2 ** 53 - 1})` would run for years. Donner's build counts
 every instruction, adds checks to the built-in functions that loop over arrays, search text, sort or
 parse, and limits integers to 65,536 bits. A script can run somewhat longer than its limit, but not
-without end. The bindings check it after every call, because their work happens in C++. One call can
-still take as long as the same C++ call takes for the whole document, for example a selector query.
-The parser's own limits on the size of a document bound that.
+without end. The bindings check it after every call, because their work happens in C++. A search by
+name or class and the measuring before a copy check it on the way. A few calls run to their end first:
+one selector query, one copy, one move of an element with everything in it, or one new text. The
+limits on the document, on new elements and on
+written text bound their size.
+
+The limits for promise jobs and written text count for one script, input or `setTime` call as well.
+The limits for elements and text count what exists at the same time, so a script cannot make the
+document larger and larger with each input.
 
 The binding limits are needed because the DOM lives outside JavaScript memory: a short loop that
 creates elements uses almost none of the engine's 16 MiB. Text that a script compiles with `eval` counts
@@ -323,7 +361,8 @@ limit on the number of engine checks instead.
 What happens at a limit depends on the kind:
 
 - **Length of a script:** the script does not run. Nothing went wrong in the engine, so the others run.
-- **Stack:** the script gets a `RangeError` that it can handle, as in browsers. Other scripts go on.
+- **Stack:** the script gets a `RangeError` that it can handle, as in browsers. Other scripts go on. This
+  also ends a listener that sends its own event again without end.
 - **Everything else ends scripting for that document.** The engine is destroyed when the outermost call
   returns, its listeners are removed and a diagnostic names the limit. The changes already made to the
   document stay.
@@ -387,6 +426,9 @@ Four measures reduce the risk:
   update has to carry over. Its release notes and issue tracker are checked for memory errors before
   each Donner release.
 
+A script can set an address, for example of an image. If the application has a resource loader, Donner
+asks it for that address, as for one in the file. The loader decides what may be loaded.
+
 Callback arguments are untrusted. A binding checks the type and number of its arguments, and it
 converts strings and numbers before it reads the document, because converting an object can call back
 into the script.
@@ -403,10 +445,10 @@ end the application, which is an accepted risk; `script_engine_fuzzer` looks for
 | Each limit of one run stops the script and reports itself, also if the script catches the exception                                       | `script_engine_tests`, one test per limit                                                                                      |
 | Long built-in calls, text searches, sorting and parsing reach the time limit                                                              | `ScriptBuiltInTimeTest` in `script_engine_tests`                                                                               |
 | Each limit of the bindings does so too, and leaves the document usable                                                                    | `script_dom_tests`                                                                                                             |
-| A limit that is reached inside a nested call ends the engine only when the outermost call returns                                         | `script_lifetime_tests`                                                                                                        |
+| A limit that is reached inside a nested call ends the engine only when the outermost call returns                                         | `script_engine_tests`                                                                                                          |
 | The document is freed although a script keeps elements and listeners in global variables                                                  | `script_lifetime_tests`                                                                                                        |
-| An event reaches the script listeners of an element that is removed while the event is sent                                               | `script_lifetime_tests`                                                                                                        |
-| Creating, listening to and removing elements again and again, also in one call, stays within the limits                                   | `script_lifetime_tests`                                                                                                        |
+| An event reaches the script listeners of an element that is removed while the event is sent                                               | `script_dom_tests`                                                                                                             |
+| Creating, listening to and removing elements again and again, also in one call, stays within the limits                                   | `script_dom_tests`                                                                                                             |
 | A listener can be destroyed after the engine                                                                                              | `script_lifetime_tests` with AddressSanitizer                                                                                  |
 | One element always gives the same object, also in a removed tree                                                                          | `script_dom_tests`                                                                                                             |
 | Releasing the last handle in a callback, and removing an element that a script holds, are safe                                            | `script_lifetime_tests` with AddressSanitizer                                                                                  |
@@ -419,7 +461,7 @@ end the application, which is an accepted risk; `script_engine_fuzzer` looks for
 | Event attributes keep their place, also in copies, and `evt` and `event` both work                                                        | `document_scripts_tests`                                                                                                       |
 | With `ConcurrentDom`, `setTime` while the thread holds access runs no script and does not stop the program                                | `document_scripts_tests`                                                                                                       |
 | A script with `href`, a module, and a script added later do not run                                                                       | `document_scripts_tests`                                                                                                       |
-| Timers follow the rules for repeats and for time that moves back                                                                          | `document_scripts_tests`                                                                                                       |
+| Timers follow the rules for repeats and for time that moves back                                                                          | `script_dom_tests`                                                                                                             |
 | The editor never runs scripts of the file that is being edited                                                                            | `editor_parse_options_test`                                                                                                    |
 | `donner-svg --no-scripts` runs none                                                                                                       | `donner_svg_tool_tests`                                                                                                        |
 | No engine code without the setting, and `quickjs-libc.c` in no build                                                                      | `script_dependency_audit_test`, a `configured_dependency_audit_test`                                                           |
@@ -427,8 +469,8 @@ end the application, which is an accepted risk; `script_engine_fuzzer` looks for
 | No crash, leak or hang for any script                                                                                                     | `script_engine_fuzzer` and `script_dom_fuzzer` with AddressSanitizer                                                           |
 | Interactive documents look right                                                                                                          | Golden images on tiny-skia and Geode                                                                                           |
 
-`script_dom_fuzzer` also compares the document after each run with the same document written out and
-read again with `runScripts = false`, as `document_parity_fuzzer` does for edits.
+`script_dom_fuzzer` also checks after each run that no element is left that cannot be reached from the
+root.
 
 ## Dependencies
 
@@ -472,7 +514,7 @@ Turning the setting off is also the way back if scripting causes problems: no ot
 
 ## Open Questions
 
-- **Is 512 KiB of stack enough on every platform?** Milestone 4 measures the deepest nested call.
+- **Is 512 KiB of stack enough on every platform?** Milestone 6 measures the deepest nested call.
 
 ## Future Work
 

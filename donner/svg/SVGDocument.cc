@@ -15,6 +15,7 @@
 #include "donner/base/Utils.h"
 #include "donner/base/element/ElementTraversalGenerators.h"
 #include "donner/base/xml/XMLEscape.h"
+#include "donner/base/xml/components/AttributesComponent.h"
 #include "donner/base/xml/components/TreeComponent.h"
 #include "donner/base/xml/components/TreeMutationContext.h"
 #include "donner/base/xml/components/XMLDocumentContext.h"
@@ -1672,14 +1673,16 @@ void ApplySvgModelContents(EntityHandle handle) {
     SyncPrologXmlStylesheet(*targetNode, EntityHandle(*handle.registry(), docCtx->rootEntity));
     return;
   }
-  const auto* type = target.try_get<components::ElementTypeComponent>();
-  if (type == nullptr || target.all_of<components::NoAttributeRoomComponent>()) {
+  if (targetNode->type() != xml::XMLNode::Type::Element) {
     return;
   }
+  const auto* type = target.try_get<components::ElementTypeComponent>();
   const bool suppressed = docCtx != nullptr && docCtx->suppressProjectedContentRefreshDepth > 0;
-  if (!suppressed) {
+  if (type != nullptr && !suppressed && !target.all_of<components::NoAttributeRoomComponent>()) {
     ReadContentsInUse(target, *targetNode, type->type());
   }
+  // INVARIANT: The hooks of a group of changes leave this out, see \ref DeferredContents. So an
+  // element without attribute room needs it too.
   components::TreeMutation::InvalidateTextContentStyles(target);
 }
 
@@ -1690,6 +1693,18 @@ void ApplyChangedChildElement(EntityHandle handle) {
   UpdateDescriptiveAncestors(handle);
   components::TreeMutation::InvalidateTextContentStyles(handle);
 }
+
+/// See \ref donner::components::TreeModelHooks::deferContents.
+class DeferredContents {
+public:
+  /// Begin on \p registry.
+  explicit DeferredContents(Registry& registry)
+      : suppressRefresh_(registry), skipStyles_(registry) {}
+
+private:
+  components::ScopedSuppressProjectedContentRefresh suppressRefresh_;
+  components::ScopedSkipTextContentStyles skipStyles_;
+};
 
 void InstallTreeModelHooks(donner::components::TreeMutationContext& treeMutations,
                            const std::weak_ptr<DocumentState>& weakState,
@@ -1708,9 +1723,7 @@ void InstallTreeModelHooks(donner::components::TreeMutationContext& treeMutation
   }
   hooks.deferContents = [weakState]() -> std::shared_ptr<void> {
     const SVGDocumentHandle state = weakState.lock();
-    return state ? std::make_shared<components::ScopedSuppressProjectedContentRefresh>(
-                       state->registry())
-                 : nullptr;
+    return state ? std::make_shared<DeferredContents>(state->registry()) : nullptr;
   };
   hooks.isOnlyForDrawing = [](const Registry& registry, Entity entity) {
     return registry.all_of<components::ShadowEntityComponent>(entity);
@@ -2495,6 +2508,59 @@ bool SVGDocument::hasPendingRenderInvalidation() const {
 std::size_t SVGDocument::elementCount() const {
   return withReadAccess([](DocumentReadAccess& access) {
     return access.registry().storage<components::ElementTypeComponent>().size();
+  });
+}
+
+std::size_t SVGDocument::nodeCount() const {
+  return withReadAccess([](DocumentReadAccess& access) {
+    // INVARIANT: Other nodes than elements have a value, and elements can have one too. The
+    // entities that Donner creates for the instances of <use> have neither component.
+    const Registry& registry = access.registry();
+    std::size_t count = registry.view<const components::ElementTypeComponent>().size();
+    for (const Entity entity : registry.view<const xml::components::XMLValueComponent>()) {
+      count += registry.all_of<components::ElementTypeComponent>(entity) ? 0 : 1;
+    }
+    return count;
+  });
+}
+
+SVGDocument::ContentSize SVGDocument::contentSize() const {
+  return withReadAccess([](DocumentReadAccess& access) {
+    const Registry& registry = access.registry();
+    ContentSize result;
+    const auto addName = [&result](const xml::XMLQualifiedNameRef& name) {
+      result.bytes += name.namespacePrefix.size() + name.name.size();
+    };
+    for (const Entity entity : registry.view<const components::ElementTypeComponent>()) {
+      if (const auto* tree = registry.try_get<donner::components::TreeComponent>(entity)) {
+        addName(tree->tagName());
+      }
+      if (const auto* attributes =
+              registry.try_get<donner::components::AttributesComponent>(entity)) {
+        result.attributes += attributes->attributeCount();
+        attributes->forEachAttributeName([&](const xml::XMLQualifiedNameRef& name) {
+          addName(name);
+          result.bytes += attributes->getAttribute(name).value_or(RcString()).size();
+        });
+      }
+    }
+    // INVARIANT: The value of an element is a copy of its texts.
+    for (const auto& [entity, value] :
+         registry.view<const xml::components::XMLValueComponent>().each()) {
+      result.bytes +=
+          registry.all_of<components::ElementTypeComponent>(entity) ? 0 : value.value.size();
+    }
+    return result;
+  });
+}
+
+std::size_t SVGDocument::maximumTreeDepth() const {
+  return withReadAccess([](DocumentReadAccess& access) {
+    using xml::components::XMLDocumentContext;
+    const auto* context = access.registry().ctx().find<XMLDocumentContext>();
+    const int depth = context != nullptr ? context->maximumSourceEditTreeDepth
+                                         : XMLDocumentContext::kDefaultMaximumSourceEditTreeDepth;
+    return static_cast<std::size_t>(std::max(depth, 0));
   });
 }
 

@@ -1885,5 +1885,53 @@ TEST(SVGElementLifetimeTests, Issue3412_EditsDoNotLookAtHeldTrees) {
   }
 }
 
+/// Removing and releasing many nodes looks at each tree a few times, and not at all trees each
+/// time.
+TEST(SVGElementLifetimeTests, RemovingManyHeldNodesChecksEachTreeOnce) {
+  constexpr std::uint64_t kChildren = 500;
+  SVGDocument document;
+  SVGGElement group = SVGGElement::Create(document);
+  document.svgElement().appendChild(group);
+  std::vector<SVGElement> children;
+  for (std::uint64_t i = 0; i < kChildren; ++i) {
+    children.push_back(SVGRectElement::Create(document));
+    group.appendChild(children.back());
+  }
+  const auto checkedRoots = [&] {
+    return components::NodeLifetimeCollector::Diagnostics(document.registry()).checkedDetachedRoots;
+  };
+
+  const std::uint64_t before = checkedRoots();
+  group.remove();
+  ASSERT_THAT(group.setTextContent("").has_value(), testing::IsTrue());
+  EXPECT_THAT(document.handle()->detachedNodeState().detachedRoots.entities(),
+              SizeIs(kChildren + 1));
+  EXPECT_THAT(checkedRoots() - before, testing::Le(3 * kChildren));
+
+  children.clear();
+  EXPECT_THAT(document.handle()->detachedNodeState().detachedRoots.entities(), SizeIs(1));
+  EXPECT_THAT(checkedRoots() - before, testing::Le(5 * kChildren));
+}
+
+TEST(SVGElementLifetimeTests, NodeCountCountsEachNodeOnce) {
+  ParseWarningSink warnings = ParseWarningSink::Disabled();
+  auto parsed = parser::SVGParser::ParseSVG(
+      R"(<svg xmlns="http://www.w3.org/2000/svg"><text>a<tspan>b</tspan> </text> <!-- c -->)"
+      R"(<g id="g"><![CDATA[d]]></g><use href="#g"/></svg>)",
+      warnings);
+  ASSERT_THAT(parsed, NoParseError());
+  SVGDocument document = std::move(parsed.result());
+  std::size_t expected = 0;
+  const auto count = [&](const auto& self, const xml::XMLNode& node) -> void {
+    ++expected;
+    for (auto child = node.firstChild(); child; child = child->nextSibling()) {
+      self(self, *child);
+    }
+  };
+  count(count, *xml::XMLNode::TryCast(document.svgElement().entityHandle()));
+  EXPECT_THAT(expected, testing::Ge(9u));
+  EXPECT_THAT(document.nodeCount(), Eq(expected));
+}
+
 }  // namespace
 }  // namespace donner::svg

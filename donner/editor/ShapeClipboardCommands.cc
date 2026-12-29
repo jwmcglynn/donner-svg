@@ -272,73 +272,9 @@ std::vector<RankedStyleDeclaration> CollectAffectedDeclarations(
   return declarations;
 }
 
-/// Write \p token so that it parses as the same token. This works for a rule from an import, which
-/// has no range in the source. Token::toCssText() does not escape names and strings.
-std::string SerializeSnapshotToken(const css::Token& token) {
-  if (const auto* value = token.tryGet<css::Token::String>()) {
-    return "\"" + css::SerializeStringContents(value->value, '"') + "\"";
-  }
-  if (const auto* value = token.tryGet<css::Token::Url>()) {
-    return "url(" + css::SerializeUrlTokenValue(value->value) + ")";
-  }
-  if (const auto* value = token.tryGet<css::Token::Ident>()) {
-    return css::SerializeIdentifier(value->value);
-  }
-  if (const auto* value = token.tryGet<css::Token::Hash>()) {
-    // SPEC: CSS Syntax 3, section 9 (Serialization): an unrestricted hash, such as the color #123,
-    // needs less escaping than an ID. After the "_", a leading digit is not escaped.
-    if (value->type == css::Token::Hash::Type::Unrestricted) {
-      return "#" + css::SerializeIdentifier("_" + value->name.str()).substr(1);
-    }
-    return "#" + css::SerializeIdentifier(value->name);
-  }
-  if (const auto* value = token.tryGet<css::Token::AtKeyword>()) {
-    return "@" + css::SerializeIdentifier(value->value);
-  }
-  if (const auto* value = token.tryGet<css::Token::Dimension>()) {
-    std::string unit = css::SerializeIdentifier(value->suffixString);
-    // SPEC: CSS Syntax 3, section 9 (Serialization): a unit can need an escape, because `e` and a
-    // digit after a number read as its exponent.
-    if (unit.starts_with('e') || unit.starts_with('E')) {
-      unit.replace(0, 1, unit.front() == 'e' ? "\\65 " : "\\45 ");
-    }
-    return value->valueString.str() + unit;
-  }
-  return token.toCssText();
-}
-
-void AppendSnapshotComponents(std::string& text, std::span<const css::ComponentValue> values) {
-  bool adjacent = false;
-  for (const auto& value : values) {
-    const bool separate =
-        !value.isToken<css::Token::Whitespace>() && !value.isToken<css::Token::Comma>();
-    if (adjacent && separate) {
-      // SPEC: CSS Syntax 3, section 9 (Serialization): a comment has to separate tokens that would
-      // parse as one. Whitespace in its place could change the meaning.
-      text += "/**/";
-    }
-    adjacent = separate;
-    if (value.is<css::Token>()) {
-      text += SerializeSnapshotToken(value.get<css::Token>());
-    } else if (value.is<css::Function>()) {
-      const auto& function = value.get<css::Function>();
-      text += css::SerializeIdentifier(function.name) + "(";
-      AppendSnapshotComponents(text, function.values);
-      text += ')';
-    } else {
-      const auto& block = value.get<css::SimpleBlock>();
-      const bool square = block.associatedToken == css::Token::indexOf<css::Token::SquareBracket>();
-      const bool curly = block.associatedToken == css::Token::indexOf<css::Token::CurlyBracket>();
-      text += square ? '[' : curly ? '{' : '(';
-      AppendSnapshotComponents(text, block.values);
-      text += square ? ']' : curly ? '}' : ')';
-    }
-  }
-}
-
 std::string SerializeSnapshotDeclaration(const css::Declaration& declaration) {
-  std::string text = css::SerializeIdentifier(declaration.name) + ": ";
-  AppendSnapshotComponents(text, declaration.values);
+  std::string text = css::SerializeIdentifier(declaration.name) + ": " +
+                     css::SerializeComponentValues(declaration.values);
   if (declaration.important) {
     text += " !important";
   }

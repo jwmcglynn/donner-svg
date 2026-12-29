@@ -2075,6 +2075,14 @@ RcString ContentsInUse(const SVGElement& element) {
   return descriptive != nullptr ? descriptive->text : RcString();
 }
 
+TEST(SVGDocument, MaximumTreeDepthIsThatOfTheParser) {
+  parser::SVGParser::Options options;
+  options.maximumTreeDepth = 7;
+  EXPECT_EQ(ParseSVG(R"(<svg xmlns="http://www.w3.org/2000/svg"/>)", options).maximumTreeDepth(),
+            7u);
+  EXPECT_GT(SVGDocument().maximumTreeDepth(), 7u);
+}
+
 /// Give \p document a budget of \p bytes for parsed values.
 const components::ParsedPayloadResourceBudget& SetBudget(SVGDocument& document, std::size_t bytes) {
   auto& context = document.registry().ctx();

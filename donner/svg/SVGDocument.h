@@ -348,6 +348,24 @@ public:
   /// Return the number of SVG element entities currently owned by the document.
   std::size_t elementCount() const;
 
+  /// Count the elements, texts, comments and processing instructions that the document owns,
+  /// including those that were removed and that something still refers to.
+  std::size_t nodeCount() const;
+
+  /// Size of what the author wrote. See \ref contentSize.
+  struct ContentSize {
+    std::size_t attributes = 0;  ///< Number of attributes.
+    std::size_t bytes = 0;       ///< Length of the names of elements, all attributes and all texts.
+  };
+
+  /// Measure the nodes that \ref nodeCount counts.
+  ContentSize contentSize() const;
+
+  /// Number of levels of elements that a document can have when its source text is parsed. A
+  /// document with a \ref source::SourceView cannot get more levels. Without one, \ref
+  /// SVGElement::insertBefore and the functions like it do not check the number.
+  std::size_t maximumTreeDepth() const;
+
   /**
    * Rehydrate the underlying XML document facade over this SVG document's shared registry.
    */

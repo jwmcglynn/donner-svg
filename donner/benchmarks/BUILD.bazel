@@ -145,6 +145,20 @@ donner_cc_test(
     ],
 )
 
+# C++ memory that scripts can keep. The allocation tracker replaces the global operator new and
+# delete, so this is not part of the tests in //donner/script, which also run with AddressSanitizer.
+donner_cc_test(
+    name = "script_memory_tests",
+    srcs = [
+        "ScriptMemory_tests.cc",
+        "SvgParseAllocationTracker.h",
+    ],
+    deps = [
+        "//donner/script:dom_bindings_test_utils",
+        "@com_google_gtest//:gtest_main",
+    ],
+)
+
 donner_cc_binary(
     name = "structured_editing_perf_bench",
     srcs = ["StructuredEditingPerfBench.cpp"],

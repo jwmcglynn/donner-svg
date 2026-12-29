@@ -130,6 +130,7 @@ bool ElementPreservesWhitespaceChildren(const SVGElement& element) {
     case ElementType::Text:
     case ElementType::TSpan:
     case ElementType::TextPath:
+    case ElementType::Script:
     case ElementType::Style:
     case ElementType::Title:
     case ElementType::Desc:
@@ -1040,8 +1041,7 @@ SVGDocument::Settings PrepareDocumentSettings(const SVGParser::Options& options,
 /// structural remap after a reparse) sees only the edits made after this point.
 void ForgetParsedIdEdits(Registry& registry) {
   if (auto* state = registry.ctx().find<components::RenderTreeState>()) {
-    state->changedIds.clear();
-    state->changedIdEntities.clear();
+    state->clearChangedIds();
   }
 }
 

@@ -34,6 +34,7 @@ enum class TextStorage {
   Direct,       //!< In a \ref components::TextComponent, split at the child elements.
   Descriptive,  //!< As one string, for `<title>`, `<desc>` and `<metadata>`.
   Stylesheet,   //!< As CSS.
+  TreeOnly,     //!< Only in the XML tree, for `<script>`.
 };
 
 TextStorage StorageOf(EntityHandle element) {
@@ -46,6 +47,7 @@ TextStorage StorageOf(EntityHandle element) {
     case ElementType::Desc:
     case ElementType::Metadata: return TextStorage::Descriptive;
     case ElementType::Style: return TextStorage::Stylesheet;
+    case ElementType::Script: return TextStorage::TreeOnly;
     default: return TextStorage::None;
   }
 }
@@ -111,6 +113,7 @@ void ApplyElementContents(EntityHandle element, const RcString& text) {
       }
       break;
     }
+    case TextStorage::TreeOnly:
     case TextStorage::None: break;
   }
 }
@@ -145,6 +148,7 @@ void ReplaceContentWithText(EntityHandle element, const RcString& text) {
   const bool wasEmpty = components::IsSelectorEmpty(registry, element.entity(), nullptr);
   {
     components::ScopedSuppressProjectedContentRefresh suppressRefresh(registry);
+    components::ScopedSkipTextContentStyles skipStyles(registry);
     for (Entity child = element.get<TreeComponent>().firstChild(); child != entt::null;) {
       const Entity next = registry.get<TreeComponent>(child).nextSibling();
       if (!registry.all_of<components::ShadowEntityComponent>(child)) {
@@ -156,8 +160,8 @@ void ReplaceContentWithText(EntityHandle element, const RcString& text) {
     components::ResetSelectorTextContent(element);
     ApplyElementContents(element, text);
     if (!text.empty() && StorageOf(element) != TextStorage::None) {
-      // Stylesheet CSS path may already have replaced direct text nodes; ensure exactly one Data
-      // node.
+      // INVARIANT: For a stylesheet, ApplyElementContents can already have replaced the text nodes.
+      // There must be only one afterwards.
       bool hasDataChild = false;
       for (Entity child = element.get<TreeComponent>().firstChild(); child != entt::null;
            child = registry.get<TreeComponent>(child).nextSibling()) {
