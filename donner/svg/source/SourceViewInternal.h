@@ -8,6 +8,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <unordered_map>
 #include <unordered_set>
 #include <vector>
 
@@ -90,6 +91,17 @@ struct SourceViewImpl {
     bool isInsertion = false;
   };
 
+  /// The children of an element while a group of changes is checked. Removing a child and finding
+  /// its place take logarithmic time, because the lengths are summed up in a Fenwick tree.
+  struct WorkingChildList {
+    /// The children in order. A removed child is null.
+    std::vector<Entity> children;
+    /// Index of each child in \ref children. If it is empty, the members below are out of date.
+    std::unordered_map<Entity, std::size_t> places;
+    std::vector<std::size_t> lengthSums;  ///< Fenwick tree of the lengths.
+    std::size_t firstWithoutLength = 0;   ///< Index of the first child of unknown length.
+  };
+
   struct PendingCommit {
     std::string nextSourceText;
     SourceDraftList workingDrafts;
@@ -98,7 +110,7 @@ struct SourceViewImpl {
     std::vector<Entity> droppedRemovalCaches;
     std::unordered_map<Entity, SourceNodeLengths> workingLengths;
     std::unordered_map<Entity, Entity> workingParents;
-    std::unordered_map<Entity, std::vector<Entity>> workingChildren;
+    std::unordered_map<Entity, WorkingChildList> workingChildren;
     std::unordered_map<Entity, std::vector<PendingChildShift>> parentChildShifts;
     std::unordered_map<Entity, std::pair<std::size_t, std::size_t>> dirtyParentBlocks;
     std::unordered_set<Entity> removedChildren;
