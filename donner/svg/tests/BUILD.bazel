@@ -188,6 +188,7 @@ donner_cc_test(
 
 # Calls every method that reports an error. Without filters, it leaves out those of the filter
 # elements, which are not linked.
+# Also runs with threading compiled out, as ci_no_threads_dom_errors_tests.
 donner_cc_test(
     name = "dom_errors_tests",
     size = "small",
