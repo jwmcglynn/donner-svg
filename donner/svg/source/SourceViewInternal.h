@@ -206,7 +206,8 @@ struct SourceViewImpl : std::enable_shared_from_this<SourceViewImpl> {
   /// Nothing has to be undone at the end: the document has a weak pointer, and a change that
   /// already runs on another thread keeps the object alive.
   void attachObserver();
-  bool initializeLengthsFromSource();
+  /// @param allowEntityExpanded Whether nodes can come from references in \ref sourceText.
+  bool initializeLengthsFromSource(bool allowEntityExpanded = true);
   /// Whether the text of the pane is larger than the limit. Then no draft is tried.
   [[nodiscard]] bool isPaneTooLarge() const;
   /// Whether a change to \p newSourceSize bytes of accepted text with \p newDrafts makes a text too

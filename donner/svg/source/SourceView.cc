@@ -910,14 +910,13 @@ void SourceViewImpl::updateDoctypeDeclaration() {
   registry().clear<RemovedNodeSourceCache>();
 }
 
-bool SourceViewImpl::initializeLengthsFromSource() {
+bool SourceViewImpl::initializeLengthsFromSource(bool allowEntityExpanded) {
   ClearAllChildByteBlocks(registry());
   lengthsValid = false;
   hasEntityExpandedElements = false;
-  const bool ok =
-      AssignLengthsFromTokens(registry(), rootEntity(), sourceText, prologBytes, epilogBytes,
-                              /*allowEntityExpanded=*/true, &hasEntityExpandedElements,
-                              ParsedDoctypeRange(registry(), sourceText.size()));
+  const bool ok = AssignLengthsFromTokens(
+      registry(), rootEntity(), sourceText, prologBytes, epilogBytes, allowEntityExpanded,
+      &hasEntityExpandedElements, ParsedDoctypeRange(registry(), sourceText.size()));
   lengthsValid = ok && VerifyNodeLengthSums(registry(), rootEntity());
   if (ok) {
     updateDoctypeDeclaration();
@@ -1260,20 +1259,24 @@ std::optional<DocumentWriteAccess> WriteAccessUnlessReading(DocumentState& state
                                             : std::optional<DocumentWriteAccess>(state.write());
 }
 
-/// Set where \p text, which \ref WriteSvg wrote, has the document type declaration. The place in
-/// the file that the document was opened from is another one, and the text can have no declaration.
-static Expected<void, DomError> FindDoctypeInWrittenText(Registry& registry, std::string_view text,
-                                                         const SourceView::Options& options) {
-  if (!ParsedDoctypeRange(registry, std::string_view::npos).has_value()) {
-    return {};
+/// Set where \p text, which \ref WriteSvg wrote, has a document type declaration. The place in the
+/// file that the document was opened from is another one, and mostly the text has no declaration.
+static void FindDoctypeInWrittenText(Registry& registry, std::string_view text,
+                                     const SourceView::Options& options) {
+  auto* context = registry.ctx().find<xml::components::XMLDocumentContext>();
+  if (context == nullptr) {
+    return;
+  }
+  context->doctypeRanges.clear();
+  context->declaredDoctypeInternalSubset = false;
+  if (!MightMentionDoctype(text)) {
+    return;
   }
   auto parsed =
       xml::XMLParser::Parse(text, BuildSourceXmlOptions(options, xml::XMLSourceEncoding::Utf8));
-  if (parsed.hasError()) {
-    return Unexpected(DomError{DomErrorType::OperationError, parsed.error().reason});
+  if (!parsed.hasError()) {
+    CopyDoctypeContext(parsed.result().registry(), registry);
   }
-  CopyDoctypeContext(parsed.result().registry(), registry);
-  return {};
 }
 
 Expected<SourceView, DomError> SourceView::Attach(SVGDocument document, const Options& options) {
@@ -1301,11 +1304,7 @@ Expected<SourceView, DomError> SourceView::Attach(SVGDocument document, const Op
     return Unexpected(DomError{DomErrorType::OperationError,
                                RcString("Serialized SVG exceeds maximum configured source size")});
   }
-  if (Expected<void, DomError> found =
-          FindDoctypeInWrittenText(document.handle()->registry(), *written, options);
-      !found.has_value()) {
-    return Unexpected(std::move(found.error()));
-  }
+  FindDoctypeInWrittenText(document.handle()->registry(), *written, options);
   if (Expected<void, DomError> declared = DeclareWrittenNamespaces(
           document.handle()->registry(), document.svgElement().unsafeEntityHandle().entity());
       !declared.has_value()) {
@@ -1314,7 +1313,9 @@ Expected<SourceView, DomError> SourceView::Attach(SVGDocument document, const Op
   auto impl =
       std::make_shared<SourceViewImpl>(std::move(document), std::move(*written), 0, 0, options);
   impl->attachObserver();
-  if (!impl->initializeLengthsFromSource()) {
+  // INVARIANT: The written text has no references to entities, also not for nodes that came from
+  // one in the file.
+  if (!impl->initializeLengthsFromSource(/*allowEntityExpanded=*/false)) {
     impl->lengthsValid = false;
   }
   return SourceView(std::move(impl));
