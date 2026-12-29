@@ -1823,6 +1823,20 @@ TEST_F(XMLParserTests, MaxTotalAttributesLimitExceeded) {
               ParseErrorIs("Maximum total attribute count exceeded"));
 }
 
+/// An element has a repeated attribute once, so a change of the tree counts it once too.
+TEST_F(XMLParserTests, AttributeLimitsCountARepeatedAttributeOnce) {
+  XMLParser::Options options;
+  options.maxAttributesPerElement = 2;
+  options.maxTotalAttributes = 3;
+
+  EXPECT_THAT(XMLParser::Parse(R"(<a b="1" b="2" c="3"><b d="4" d="5"/></a>)", options),
+              NoParseError());
+  EXPECT_THAT(XMLParser::Parse(R"(<a b="1" b="2" c="3" d="4"/>)", options),
+              ParseErrorIs("Maximum attributes-per-element count exceeded"));
+  EXPECT_THAT(XMLParser::Parse(R"(<a b="1" b="2" c="3"><b d="4" e="5"/></a>)", options),
+              ParseErrorIs("Maximum total attribute count exceeded"));
+}
+
 TEST_F(XMLParserTests, MaxEntityDeclarationCountExceeded) {
   XMLParser::Options options = XMLParser::Options::ParseAll();
   options.maxEntityDeclarations = 2;
