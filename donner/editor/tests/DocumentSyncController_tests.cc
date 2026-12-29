@@ -1810,7 +1810,7 @@ TEST(DocumentSyncControllerStructuredTest, MirrorSourceDeltasMapsAfterLocalEdit)
               testing::Optional(*rect));
 }
 
-TEST(DocumentSyncControllerStructuredTest, MirrorSourceDeltasFallsBackWhenDeleteOverlapsLocalEdit) {
+TEST(DocumentSyncControllerStructuredTest, MirrorSourceDeltasKeepsLocalEditInDeletedElement) {
   EditorApp app;
   app.setStructuredEditingEnabled(true);
   ASSERT_TRUE(app.loadFromString(kTwoRectSvg));
@@ -1836,15 +1836,21 @@ TEST(DocumentSyncControllerStructuredTest, MirrorSourceDeltasFallsBackWhenDelete
   const std::vector<svg::source::SourceByteDelta> deltas = TakeSourceDeltas(app);
   ASSERT_EQ(deltas.size(), 1u);
   ASSERT_GT(deltas.front().oldLength, 0u);
+  const std::string edited = textEditor.getText();
 
   EXPECT_TRUE(controller.mirrorSourceDeltas(app, textEditor, deltas));
 
-  EXPECT_EQ(textEditor.getText(), app.document().sourceText());
-  EXPECT_EQ(textEditor.getText().find("id=\"r1\""), std::string::npos);
+  EXPECT_THAT(textEditor.getText(), testing::Eq(edited));
   EXPECT_FALSE(textEditor.isTextChanged());
+  EXPECT_TRUE(controller.hasPendingSourceTextSync());
+
+  controller.handleTextEdits(app, textEditor, /*deltaSeconds=*/0.2f);
+
+  EXPECT_THAT(textEditor.getText(), testing::Eq(edited));
+  EXPECT_THAT(app.document().sourceText(), testing::Eq(edited));
 }
 
-TEST(DocumentSyncControllerStructuredTest, MirrorSourceDeltasFallsBackWhenInsertionContextIsGone) {
+TEST(DocumentSyncControllerStructuredTest, MirrorSourceDeltasKeepsLocalDeleteAroundAnInsertion) {
   EditorApp app;
   app.setStructuredEditingEnabled(true);
   ASSERT_TRUE(app.loadFromString(kTwoRectSvg));
@@ -1856,8 +1862,8 @@ TEST(DocumentSyncControllerStructuredTest, MirrorSourceDeltasFallsBackWhenInsert
   DocumentSyncController controller{std::string(kTwoRectSvg)};
 
   // The append lands on its own line right after the last child, so delete that whole tail
-  // locally (the last <rect> through </svg>). The insertion context is now gone, and the
-  // mirror must fall back to a full resync rather than patch into a stale offset.
+  // locally (the last <rect> through </svg>). The insertion context is now gone, so the mirror
+  // must neither patch into a stale offset nor bring the deleted text back.
   const std::size_t lastRectOffset = textEditor.getText().rfind("<rect");
   ASSERT_NE(lastRectOffset, std::string::npos);
   textEditor.setSelection(textEditor.getCoordinatesAtByteOffset(lastRectOffset),
@@ -1875,12 +1881,18 @@ TEST(DocumentSyncControllerStructuredTest, MirrorSourceDeltasFallsBackWhenInsert
   const std::vector<svg::source::SourceByteDelta> deltas = TakeSourceDeltas(app);
   ASSERT_EQ(deltas.size(), 1u);
   ASSERT_EQ(deltas.front().oldLength, 0u);
+  const std::string edited = textEditor.getText();
 
   EXPECT_TRUE(controller.mirrorSourceDeltas(app, textEditor, deltas));
 
-  EXPECT_EQ(textEditor.getText(), app.document().sourceText());
-  EXPECT_NE(textEditor.getText().find("</svg>"), std::string::npos);
-  EXPECT_NE(textEditor.getText().find(R"(id="inserted")"), std::string::npos);
+  EXPECT_THAT(textEditor.getText(), testing::Eq(edited));
+  EXPECT_TRUE(controller.hasPendingSourceTextSync());
+
+  controller.handleTextEdits(app, textEditor, /*deltaSeconds=*/0.2f);
+
+  EXPECT_THAT(textEditor.getText(), testing::Eq(edited));
+  EXPECT_THAT(app.document().paneText(), testing::Eq(edited));
+  EXPECT_TRUE(app.document().hasDrafts());
 }
 
 TEST(DocumentSyncControllerStructuredTest, MirrorSourceDeltasInsertsNewRootChildIntoLocalText) {
@@ -1923,13 +1935,13 @@ TEST(DocumentSyncControllerStructuredTest, MirrorSourceDeltasInsertsNewRootChild
               testing::Optional(svg::SVGElement(inserted)));
 }
 
-TEST(DocumentSyncControllerStructuredTest, InvalidSourceBackedTransformWritebackMirrorsSource) {
+TEST(DocumentSyncControllerStructuredTest, TransformWritebackKeepsTextThatTheDocumentNeverHad) {
   EditorApp app;
   ASSERT_TRUE(app.loadFromString(kTwoRectSvg));
   app.setCleanSourceText(kTwoRectSvg);
 
   TextEditor textEditor;
-  textEditor.setText("stale text");
+  textEditor.setText("other text");
   textEditor.resetTextChanged();
   SelectTool tool;
   DocumentSyncController controller{std::string(kTwoRectSvg)};
@@ -1943,8 +1955,14 @@ TEST(DocumentSyncControllerStructuredTest, InvalidSourceBackedTransformWriteback
 
   controller.applyPendingWritebacks(app, tool, textEditor);
 
-  EXPECT_EQ(textEditor.getText(), app.document().sourceText());
+  EXPECT_THAT(textEditor.getText(), testing::Eq("other text"));
   EXPECT_FALSE(textEditor.isTextChanged());
+  EXPECT_TRUE(controller.hasPendingSourceTextSync());
+
+  controller.handleTextEdits(app, textEditor, /*deltaSeconds=*/0.2f);
+
+  EXPECT_THAT(textEditor.getText(), testing::Eq("other text"));
+  EXPECT_THAT(app.document().paneText(), testing::Eq("other text"));
 }
 
 TEST(DocumentSyncControllerStructuredTest, TransformWritebackAfterFailedParseKeepsNeighbor) {

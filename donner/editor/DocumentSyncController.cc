@@ -468,7 +468,8 @@ bool ApplySourceDeltasIntoTextEditor(EditorApp& app, TextEditor& textEditor,
                               previousSourceText, lastWritebackSourceText);
     return true;
   }
-  if (!hasPendingLocalTyping) {
+  // INVARIANT: Replace the text of the pane only if the document had all of it.
+  if (!hasPendingLocalTyping && workingText == baselineSource) {
     return MirrorDocumentSourceIntoTextEditor(app, textEditor, previousSourceText,
                                               lastWritebackSourceText);
   }
@@ -480,7 +481,7 @@ bool ApplySourceDeltasIntoTextEditor(EditorApp& app, TextEditor& textEditor,
 }  // namespace
 
 DocumentSyncController::DocumentSyncController(std::string initialSource)
-    : previousSourceText_(std::move(initialSource)) {}
+    : previousSourceText_(std::move(initialSource)), documentPaneText_(previousSourceText_) {}
 
 void DocumentSyncController::resetForLoadedDocument(const std::string& source) {
   previousSourceText_ = source;
@@ -489,7 +490,7 @@ void DocumentSyncController::resetForLoadedDocument(const std::string& source) {
   sourceDiagnostics_ = {};
   lastSyncedDiagnosticsRevision_ = std::numeric_limits<std::uint64_t>::max();
   sourceTextRefused_ = false;
-  refusedPaneBaseline_.clear();
+  documentPaneText_ = source;
   textChangePending_ = false;
   textDispatchThrottled_ = false;
   stylesheetEditBurst_ = false;
@@ -537,7 +538,7 @@ bool DocumentSyncController::mirrorDeltasOfCommands(
     EditorApp& app, TextEditor& textEditor, std::span<const SourceDeltasOfCommand> commandDeltas) {
   const bool hasTypedText = textChangePending_ || textEditor.isTextChanged();
   const bool mirrored = ApplySourceDeltasIntoTextEditor(
-      app, textEditor, commandDeltas, sourceTextRefused_, hasTypedText, paneBaseline(),
+      app, textEditor, commandDeltas, sourceTextRefused_, hasTypedText, documentPaneText_,
       &previousSourceText_, &lastWritebackSourceText_);
   if (mirrored) {
     finishMirror(app, textEditor, hasTypedText);
@@ -549,11 +550,12 @@ bool DocumentSyncController::mirrorWholeSource(EditorApp& app, TextEditor& textE
   if (!app.hasDocument() || !app.document().hasSourceView()) {
     return false;
   }
-  const bool hasTypedText = textChangePending_ || textEditor.isTextChanged();
+  // INVARIANT: Replace the text of the pane only if the document had all of it.
+  const bool hasTypedText = textChangePending_ || textEditor.isTextChanged() ||
+                            textEditor.getText() != documentPaneText_;
   if (hasTypedText) {
-    MirrorSourceAroundTypedText(app, textEditor, std::string(paneBaseline()),
-                                app.document().paneText(), &previousSourceText_,
-                                &lastWritebackSourceText_);
+    MirrorSourceAroundTypedText(app, textEditor, documentPaneText_, app.document().paneText(),
+                                &previousSourceText_, &lastWritebackSourceText_);
   } else {
     (void)MirrorDocumentSourceIntoTextEditor(app, textEditor, &previousSourceText_,
                                              &lastWritebackSourceText_);
@@ -564,18 +566,17 @@ bool DocumentSyncController::mirrorWholeSource(EditorApp& app, TextEditor& textE
 
 void DocumentSyncController::finishMirror(EditorApp& app, TextEditor& textEditor,
                                           bool hasTypedText) {
-  if (hasTypedText) {
+  documentPaneText_ = app.document().paneText();
+  const bool documentLacksText = textEditor.getText() != documentPaneText_;
+  if (hasTypedText || documentLacksText) {
     // INVARIANT: Drop the intents. Their offsets do not fit the text any more. The typed text goes
     // to the document as the difference to its source, after the pause that it waits for.
     pendingSourceEditIntents_.clear();
     (void)textEditor.takePendingSourceEditIntents();
-    if (textEditor.getText() != previousSourceText_) {
-      textChangePending_ = true;
-      textDispatchThrottled_ = true;
-    }
   }
-  if (sourceTextRefused_) {
-    refusedPaneBaseline_ = app.document().paneText();
+  if (documentLacksText) {
+    textChangePending_ = true;
+    textDispatchThrottled_ = true;
   }
   if (sourceTextRefused_ && app.document().sourceView().hasLimitError()) {
     previousSourceText_ = std::string(app.document().sourceText());
@@ -589,6 +590,7 @@ void DocumentSyncController::forgetRefusedTextIfReplaced(EditorApp& app,
                                                          const TextEditor& textEditor) {
   if (sourceTextRefused_ && textEditor.getText() == previousSourceText_) {
     if (app.hasDocument()) {
+      // INVARIANT: No limit refuses text now, so this clears the error and drops no draft.
       app.document().discardRefusedEditDiagnostic();
     }
     sourceTextRefused_ = false;
@@ -644,15 +646,27 @@ bool HasPendingCanvasOrUnmirroredDeltas(const EditorApp& app) {
                                app.document().hasUnmirroredSourceDeltas());
 }
 
+/// Drop the text that a limit refused, if the pane has the text \p previousSourceText from before
+/// it again.
+///
+/// @return False if the document still has to take \p newSource, as a change of
+///   \p previousSourceText.
 bool TryResolveRefusedRevert(EditorApp& app, std::string_view newSource,
-                             std::string_view beforePaneText, std::string_view previousSourceText,
-                             std::optional<std::size_t> cursorOffset, bool* sourceTextRefused,
+                             std::string_view beforePaneText,
+                             std::optional<std::size_t> cursorOffset,
+                             std::string* previousSourceText, bool* sourceTextRefused,
                              std::optional<std::uint64_t>* activeTypingUndoRevision) {
-  if (newSource != previousSourceText) {
+  if (newSource != *previousSourceText) {
     return false;
   }
   if (app.hasDocument()) {
     app.document().discardRefusedEditDiagnostic();
+    // INVARIANT: Compare the text with the document, which can differ from the text before the
+    // refusal. A draft that the refused text touched is gone with it.
+    if (std::string paneText = app.document().paneText(); paneText != newSource) {
+      *previousSourceText = std::move(paneText);
+      return false;
+    }
   }
   *sourceTextRefused = false;
   if (const std::optional<UndoTextChange> change =
@@ -695,8 +709,10 @@ void DocumentSyncController::dispatchTextChange(EditorApp& app, std::string_view
     // INVARIANT: Drop the intents. The pane also holds edits that the document refused, so their
     // offsets do not fit its source.
     intents.clear();
-    if (TryResolveRefusedRevert(app, newSource, beforePaneText, previousSourceText_, cursorOffset,
+    lastWritebackSourceText_.reset();
+    if (TryResolveRefusedRevert(app, newSource, beforePaneText, cursorOffset, &previousSourceText_,
                                 &sourceTextRefused_, &activeTypingUndoRevision_)) {
+      documentPaneText_ = previousSourceText_;
       return;
     }
   }
@@ -708,9 +724,9 @@ void DocumentSyncController::dispatchTextChange(EditorApp& app, std::string_view
   sourceTextRefused_ = result.refusedAtLimit;
   RecordDispatchedSourceUndo(app, result, wasRefused, beforePaneText, beforeText, newSource,
                              previousSourceText_, cursorOffset, &activeTypingUndoRevision_);
-  if (sourceTextRefused_) {
-    refusedPaneBaseline_ = app.document().paneText();
-  }
+  // INVARIANT: Read the text from the document, which may not have taken all of the pane.
+  const bool hasView = app.hasDocument() && app.document().hasSourceView();
+  documentPaneText_ = hasView ? app.document().paneText() : std::string(newSource);
 }
 
 void DocumentSyncController::retryDeferredDrafts(EditorApp& app) {
@@ -837,7 +853,6 @@ void DocumentSyncController::applyPendingWritebacks(EditorApp& app, SelectTool& 
   if (!sourceTextRefused_ && app.hasDocument() && app.document().hasSourceView() &&
       app.document().sourceView().hasLimitError()) {
     sourceTextRefused_ = true;
-    refusedPaneBaseline_ = std::move(previousSourceText_);
     previousSourceText_ = std::string(app.document().sourceText());
   }
 

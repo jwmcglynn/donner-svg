@@ -1204,6 +1204,52 @@ void ReplaceInSourcePane(EditorShell& shell, std::string_view from, std::string_
   pane.insertText(to);
 }
 
+TEST(EditorShellTest, SavedFileHasBrokenTextInFrontOfADeletedPasteOverALimit) {
+  gui::EditorWindow& window = AcquireReusableHiddenWindow();
+  if (!window.valid()) {
+    GTEST_SKIP() << "GL-backed hidden editor window is unavailable on this host";
+  }
+  EditorShell shell(window, OptionsWithSource(kTypingSvg));
+  ASSERT_TRUE(shell.valid());
+  EditorApp& app = EditorShellTestAccess::App(shell);
+  const std::string broken =
+      InsertedBefore(std::string(kTypingSvg), "<text id=\"second\"", "<g>");
+  TypeBefore(shell, "<text id=\"second\"", "<g>");
+  PauseTyping(shell);
+  ASSERT_TRUE(app.document().hasDrafts());
+
+  std::string tooDeep;
+  for (int i = 0; i < 400; ++i) {
+    tooDeep += "<g>";
+  }
+  for (int i = 0; i < 400; ++i) {
+    tooDeep += "</g>";
+  }
+  TypeBefore(shell, "<text id=\"second\"", tooDeep);
+  PauseTyping(shell);
+  ASSERT_TRUE(app.document().hasLimitError());
+  ASSERT_NO_FATAL_FAILURE(ReplaceInSourcePane(shell, tooDeep, ""));
+
+  const std::filesystem::path savePath = TempPathForTest("deleted_paste_over_a_limit.svg");
+  std::string error;
+  ASSERT_TRUE(EditorShellTestAccess::TrySavePath(shell, savePath.string(), &error)) << error;
+  EXPECT_THAT(error, testing::Eq("Saved file with malformed SVG drafts as shown."));
+  EXPECT_THAT(ReadTextFile(savePath), testing::Eq(broken));
+  ExpectPane(shell, broken);
+
+  SelectTool tool;
+  tool.onMouseDown(app, Vector2d(20.0, 60.0), MouseModifiers{});
+  tool.onMouseMove(app, Vector2d(45.0, 60.0), /*buttonHeld=*/true);
+  tool.onMouseUp(app, Vector2d(45.0, 60.0));
+  FinishCanvasEdit(shell, tool);
+
+  const std::string moved =
+      InsertedBefore(broken, "/>\n  <g><text id=\"second\"", " transform=\"translate(25)\"");
+  ExpectPane(shell, moved);
+  ASSERT_TRUE(EditorShellTestAccess::TrySavePath(shell, savePath.string(), &error)) << error;
+  EXPECT_THAT(ReadTextFile(savePath), testing::Eq(moved));
+}
+
 /// Edit the opened file, whose text is \p source, and save it.
 void ExpectEditAppliesInPlaceAndSaves(EditorShell& shell, const std::filesystem::path& path,
                                       std::string source) {
