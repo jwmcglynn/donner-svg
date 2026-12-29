@@ -722,12 +722,13 @@ INSTANTIATE_TEST_SUITE_P(
                                     }}),
     [](const testing::TestParamInfo<ReplacementCase>& info) { return info.param.name; });
 
-/// Each element of a replacement must be in the document of the view, also if the other document has
-/// an element with the same entity, or one with an entity that this document does not have.
+/// Each element of a replacement must be in the document of the view, also if the other document
+/// has an element with the same entity, or one with an entity that this document does not have.
 TEST(RefusedReplacement, WithAnElementOfAnotherDocument) {
   SourceView view = OpenView(InSvg("<g id=\"a\"/>"));
   SVGDocument document = view.document();
-  SVGDocument other = OpenView(InSvg("<g id=\"a\"/><g><g><g><g id=\"last\"/></g></g></g>")).document();
+  SVGDocument other =
+      OpenView(InSvg("<g id=\"a\"/><g><g><g><g id=\"last\"/></g></g></g>")).document();
   const SVGElement root = document.svgElement();
   const SVGElement original = Find(document, "#a");
   const ViewState before = StateOf(view);
@@ -736,9 +737,7 @@ TEST(RefusedReplacement, WithAnElementOfAnotherDocument) {
       {.parent = other.svgElement(),
        .original = original,
        .replacement = NewElement(document, "path")},
-      {.parent = root,
-       .original = Find(other, "#a"),
-       .replacement = NewElement(document, "path")},
+      {.parent = root, .original = Find(other, "#a"), .replacement = NewElement(document, "path")},
       {.parent = root,
        .original = Find(other, "#last"),
        .replacement = NewElement(document, "path")},

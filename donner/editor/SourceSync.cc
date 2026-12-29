@@ -1,6 +1,8 @@
 #include "donner/editor/SourceSync.h"
 
 #include <algorithm>
+#include <cstddef>
+#include <cstdint>
 #include <limits>
 #include <optional>
 #include <ranges>

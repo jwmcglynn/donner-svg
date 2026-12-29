@@ -166,9 +166,8 @@ TEST(AsyncSVGDocumentTest, AnAcceptedDraftMakesANewFrameAlthoughTheEditItselfIsN
   const auto replace = [&doc](std::string_view text, std::string_view replacement) {
     const std::size_t start = doc.paneText().find(text);
     return doc
-        .applySourceEdit({.start = start,
-                          .end = start + text.size(),
-                          .replacement = std::string(replacement)})
+        .applySourceEdit(
+            {.start = start, .end = start + text.size(), .replacement = std::string(replacement)})
         .applied;
   };
   const std::string longWord(20, 'b');

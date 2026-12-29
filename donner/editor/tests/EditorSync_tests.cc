@@ -1881,7 +1881,8 @@ TEST(EditorSyncTest, SelectionRemapsByIdAcrossStructuralSourceEdit) {
 /// An edit that is not valid can let the document accept other drafts. If they replace the selected
 /// element, the new one is selected.
 TEST(EditorSyncTest, SelectionFollowsAnAcceptedDraftAlthoughTheEditItselfIsNotValid) {
-  std::string pane = R"(<svg xmlns="http://www.w3.org/2000/svg"><g id="s"><path/></g><rect/></svg>)";
+  std::string pane =
+      R"(<svg xmlns="http://www.w3.org/2000/svg"><g id="s"><path/></g><rect/></svg>)";
   EditorApp app;
   ASSERT_TRUE(app.loadFromString(pane));
   app.setSelection(GetElementByIdOrDie(app.document().document(), "#s"));
@@ -1889,8 +1890,8 @@ TEST(EditorSyncTest, SelectionFollowsAnAcceptedDraftAlthoughTheEditItselfIsNotVa
   std::optional<std::string> lastWritebackSourceText;
   const auto type = [&](std::string_view text, std::string_view replacement, bool whileTyping) {
     pane.replace(pane.find(text), text.size(), replacement);
-    std::ignore = DispatchSourceTextChange(app, pane, &previousSourceText,
-                                           &lastWritebackSourceText, whileTyping);
+    std::ignore = DispatchSourceTextChange(app, pane, &previousSourceText, &lastWritebackSourceText,
+                                           whileTyping);
   };
   type("<g id", "<a id", /*whileTyping=*/true);
   type("</g>", "</a>", /*whileTyping=*/true);
