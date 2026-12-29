@@ -58,7 +58,6 @@ coalesce; everything else is emitted in queue order:
 | `SetTransform`                                                        | Collapses per target element to the most-recent transform (60 Hz drag → 1 apply) |
 | `SetAttribute`                                                        | Collapses per element and qualified name (`href`, `xlink:href` differ)           |
 | `ReplaceDocument`                                                     | Exclusive — drops every command queued before it (entities invalidated)          |
-| `PasteShapes`                                                         | ReplaceDocument-like, exclusive, with `preserveUndoOnReparse`                    |
 | All others (incl. `SetTextContent`, `InsertElement`, `DeleteElement`) | Not coalesced — passes through                                                   |
 
 Caution: the `EditorCommand.h` doc comment on `SetTextContent` claims it coalesces by element
@@ -166,16 +165,12 @@ or shape silhouette is not — render those through Donner.
   forced full reparses are banned as fixes for incremental edits (delete, pathfinder, drag,
   transform, attribute, source-writeback). They create one-frame checkerboard flashes and hide
   the real invalidation bug. Use targeted entity/tile/region invalidation, dirty flags,
-  structural remap, or an explicit render handoff. A broad clear is allowed only for true
+  or an explicit render handoff. A broad clear is allowed only for true
   document/file replacement or renderer teardown, and must be covered by a regression test or
   design note.
-- **Structural replace preserves caches**: `AsyncSVGDocument::setDocumentMaybeStructural`
-  (`donner/editor/AsyncSVGDocument.h`) builds an entity remap when the new document matches the
-  old XML shape (tag name + id at every step) and returns `ReplaceKind::Structural`, letting
-  the compositor remap instead of resetting all layers. It attempts the remap internally and
-  falls back to a full replace automatically, so default to it for every replacement that is
-  not a genuine file load/close (source writebacks, cut/paste reparses); call `setDocument`
-  directly only for true new-document loads.
+- **An edit never replaces the document**: `AsyncSVGDocument::setDocument` and
+  `ReplaceDocumentCommand` are for opening a document. An edit of the canvas or of the source pane
+  changes the live document through `SourceView`, so elements, layers and undo entries stay.
 
 ## 5. Threading model in one paragraph
 

@@ -975,7 +975,6 @@ ToolCallResult EditorControlSession::replayRnr(const json& arguments) {
       request.selectedElements = app_.selectedElements();
       request.geometryRevision = app_.document().nonTransformRevision();
       request.fontResourceRevision = app_.document().fontResourceRevision();
-      request.structuralRemap = app_.document().consumePendingStructuralRemap();
       if (app_.selectedElement().has_value()) {
         request.selection = *app_.selectedElement();
       }

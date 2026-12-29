@@ -373,7 +373,6 @@ TEST(EditorSyncTest, UserReplaceDocumentClearsUndoTimeline) {
   app.applyMutation(EditorCommand::ReplaceDocumentCommand(std::string(kCircleSvg)));
   ASSERT_TRUE(app.flushFrame());
 
-  EXPECT_FALSE(app.document().lastFlushResult().preserveUndoOnReparse);
   EXPECT_EQ(app.undoTimeline().entryCount(), 0u);
   EXPECT_FALSE(app.canUndo());
 }
@@ -398,7 +397,6 @@ TEST(EditorSyncTest, MixedWritebackAndUserReplaceDocumentClearsUndoTimeline) {
   app.applyMutation(EditorCommand::ReplaceDocumentCommand(userEditedSource));
   ASSERT_TRUE(app.flushFrame());
 
-  EXPECT_FALSE(app.document().lastFlushResult().preserveUndoOnReparse);
   EXPECT_EQ(app.undoTimeline().entryCount(), 0u);
   EXPECT_FALSE(app.canUndo());
 
@@ -1904,7 +1902,7 @@ TEST(EditorSyncTest, SelectionClearsAndDisplayedBoundsClearWhenElementDisappears
 
 // Undo after a drag and an edit in the source pane. Undo entries are text changes, so the drag can
 // be undone although the source edit came between.
-TEST(EditorSyncTest, DragThenSourceEditThenUndoReplaysAgainstFreshlyParsedElement) {
+TEST(EditorSyncTest, DragThenSourceEditThenUndoTakesBackTheDrag) {
   constexpr std::string_view kSvg = R"svg(<?xml version="1.0" encoding="UTF-8"?>
 <svg xmlns="http://www.w3.org/2000/svg" width="100" height="100">
   <rect id="r" x="10" y="10" width="20" height="20" fill="red"/>
@@ -1933,12 +1931,15 @@ TEST(EditorSyncTest, DragThenSourceEditThenUndoReplaysAgainstFreshlyParsedElemen
   constexpr std::string_view kSvgAfterEdit = R"svg(<?xml version="1.0" encoding="UTF-8"?>
 <svg xmlns="http://www.w3.org/2000/svg" width="100" height="100">
   <rect id="r" x="10" y="10" width="20" height="20" fill="red" transform="translate(25,0)"/>
+  <circle id="c" r="5"/>
 </svg>
 )svg";
-  app.applyMutation(EditorCommand::ReplaceDocumentCommand(std::string(kSvgAfterEdit),
-                                                          /*preserveUndoOnReparse=*/true));
-  ASSERT_TRUE(app.flushFrame());
-  ASSERT_TRUE(app.document().lastFlushResult().preserveUndoOnReparse);
+  std::string paneSource(app.document().sourceText());
+  std::optional<std::string> writeback;
+  ASSERT_TRUE(
+      DispatchSourceTextChange(app, kSvgAfterEdit, &paneSource, &writeback).dispatchedMutation);
+  (void)app.flushFrame();
+  ASSERT_THAT(app.document().sourceText(), testing::Eq(kSvgAfterEdit));
 
   app.undo();
   ASSERT_TRUE(app.flushFrame());
@@ -1947,10 +1948,11 @@ TEST(EditorSyncTest, DragThenSourceEditThenUndoReplaysAgainstFreshlyParsedElemen
   ASSERT_THAT(rectAfterUndo, testing::Ne(std::nullopt));
   const Transform2d finalTransform = rectAfterUndo->cast<svg::SVGGraphicsElement>().transform();
   EXPECT_TRUE(finalTransform.isIdentity())
-      << "undo after source-pane reparse failed to roll back the drag";
+      << "undo after a source edit failed to roll back the drag";
+  EXPECT_THAT(app.document().document().querySelector("#c"), testing::Ne(std::nullopt));
 }
 
-TEST(EditorSyncTest, UndoSkipsGracefullyWhenSnapshotTargetNoLongerResolvesAfterReparse) {
+TEST(EditorSyncTest, UndoSkipsAStepWhoseTextASourceEditRemoved) {
   constexpr std::string_view kSvg = R"svg(<?xml version="1.0" encoding="UTF-8"?>
 <svg xmlns="http://www.w3.org/2000/svg" width="100" height="100">
   <rect id="r" x="10" y="10" width="20" height="20" fill="red"/>
@@ -1980,9 +1982,12 @@ TEST(EditorSyncTest, UndoSkipsGracefullyWhenSnapshotTargetNoLongerResolvesAfterR
 <svg xmlns="http://www.w3.org/2000/svg" width="100" height="100">
 </svg>
 )svg";
-  app.applyMutation(EditorCommand::ReplaceDocumentCommand(std::string(kSvgAfterDelete),
-                                                          /*preserveUndoOnReparse=*/true));
-  ASSERT_TRUE(app.flushFrame());
+  std::string paneSource(app.document().sourceText());
+  std::optional<std::string> writeback;
+  ASSERT_TRUE(
+      DispatchSourceTextChange(app, kSvgAfterDelete, &paneSource, &writeback).dispatchedMutation);
+  (void)app.flushFrame();
+  ASSERT_THAT(app.document().sourceText(), testing::Eq(kSvgAfterDelete));
 
   // The step no longer fits the text, so it must not bring `#r` back or change anything else.
   app.undo();

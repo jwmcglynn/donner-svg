@@ -67,19 +67,15 @@ CommandQueue::FlushResult CommandQueue::flush() {
   // commands hold, so prior commands must be discarded.
   std::size_t startIndex = 0;
   bool hadReplaceDocument = false;
-  bool allReplaceDocumentPreserveUndo = true;
   for (std::size_t i = 0; i < pending_.size(); ++i) {
     if (IsStructuralReplace(pending_[i].kind)) {
       hadReplaceDocument = true;
-      allReplaceDocumentPreserveUndo =
-          allReplaceDocumentPreserveUndo && pending_[i].preserveUndoOnReparse;
       startIndex = i;
     }
   }
 
   FlushResult result;
   result.hadReplaceDocument = hadReplaceDocument;
-  result.preserveUndoOnReparse = hadReplaceDocument && allReplaceDocumentPreserveUndo;
   result.effectiveCommands.reserve(pending_.size() - startIndex);
 
   // Coalesce SetTransform by element identity. We walk forward and remember

@@ -2210,8 +2210,7 @@ bool EditorApp::reconcileDocumentReplacement(
   controller_.reset();
   controllerVersion_ = 0;
   unrecordedCanvasChanges_.clear();
-  if (!documentFlush.appliedUndoStep &&
-      !(documentFlush.replacedDocument && documentFlush.preserveUndoOnReparse)) {
+  if (!documentFlush.appliedUndoStep) {
     undoTimeline_.clear();
   }
   return true;

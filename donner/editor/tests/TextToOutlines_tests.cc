@@ -570,8 +570,7 @@ TEST(TextToOutlines, StrokedTranslucentRunSerializesOpacityAndStroke) {
 }
 
 // Apply path through AsyncSVGDocument: one replacement command inserts the
-// complete detached group and removes the text. A subsequent ReplaceDocument
-// with the original bytes (what undo replays) restores the live `<text>`.
+// complete detached group and removes the text. An undo step restores the text.
 TEST(TextToOutlines, AppliesThroughAsyncDocumentAndUndoRestoresText) {
   const std::string originalSource(kTextSvg);
 
@@ -597,11 +596,13 @@ TEST(TextToOutlines, AppliesThroughAsyncDocumentAndUndoRestoresText) {
   EXPECT_NE(std::string(async.sourceText()).find("logo_outlines"), std::string::npos)
       << "the DOM edits must reflect into the source";
 
-  // Undo replays the pre-conversion source. Use the same preserve-undo reparse
-  // path the undo timeline uses.
-  async.queue().push(EditorCommand::ReplaceDocumentCommand(originalSource,
-                                                           /*preserveUndoOnReparse=*/true));
+  const std::optional<UndoTextChange> change =
+      computeMinimalUndoTextChange(originalSource, async.sourceText());
+  ASSERT_THAT(change, testing::Ne(std::nullopt));
+  async.queue().push(
+      EditorCommand::ApplyUndoStepCommand(UndoStep{.changes = {*change}}.reversed()));
   ASSERT_TRUE(async.flushFrame());
+  EXPECT_THAT(async.sourceText(), Eq(originalSource));
   EXPECT_TRUE(async.document().querySelector("text").has_value())
       << "undo must restore the live <text> element";
   EXPECT_FALSE(async.document().querySelector("#logo_outlines").has_value());

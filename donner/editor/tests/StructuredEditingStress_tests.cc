@@ -685,7 +685,6 @@ protected:
     request.captureCpuSnapshot = true;
     request.version = version;
     request.documentGeneration = app_.document().documentGeneration();
-    request.structuralRemap = app_.document().consumePendingStructuralRemap();
     if (!includeInteractionState) {
       return request;
     }

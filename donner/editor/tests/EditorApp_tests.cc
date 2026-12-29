@@ -1306,11 +1306,9 @@ TEST(EditorAppTest, HiddenElementDisplayCacheClearsOnDocumentLoad) {
       << "a loaded document must not inherit hidden-display entries from the previous document";
 }
 
-// Source-pane reparses go through `ReplaceDocument`, which swaps in a fresh
-// document like a load does. The cache must not retain handles into the
-// replaced document, and Show on the reparsed element falls back to
-// `display="inline"` since the pre-reparse author value is no longer known.
-TEST(EditorAppTest, HiddenElementDisplayCacheClearsOnSourceReparse) {
+// The cache must not retain handles into a replaced document. Show on an element of the new
+// document falls back to `display="inline"`, since the author value is no longer known.
+TEST(EditorAppTest, ShowAfterTheHiddenSourceIsLoadedAgainWritesInline) {
   constexpr std::string_view kSvgWithBlockDisplay =
       R"(<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100">
            <rect id="r1" x="10" y="10" width="20" height="20" fill="red" display="block"/>
@@ -1325,23 +1323,19 @@ TEST(EditorAppTest, HiddenElementDisplayCacheClearsOnSourceReparse) {
   ASSERT_TRUE(app.flushFrame());
   ASSERT_EQ(app.hiddenElementAuthorDisplayCountForTesting(), 1u);
 
-  // Reparse the post-hide source: the fallback when a source-pane change
-  // cannot be applied incrementally.
-  app.applyMutation(
-      EditorCommand::ReplaceDocumentCommand(std::string(app.document().sourceText())));
-  ASSERT_TRUE(app.flushFrame());
+  ASSERT_TRUE(app.loadFromString(std::string(app.document().sourceText())));
   EXPECT_EQ(app.hiddenElementAuthorDisplayCountForTesting(), 0u)
-      << "a reparsed document must not inherit hidden-display entries from the previous document";
+      << "a loaded document must not inherit hidden-display entries from the previous document";
 
-  auto reparsed = app.document().document().querySelector("#r1");
-  ASSERT_TRUE(reparsed.has_value());
-  EXPECT_EQ(reparsed->getAttribute("display"), "none");
-  app.setElementVisible(*reparsed, true);
+  auto loaded = app.document().document().querySelector("#r1");
+  ASSERT_TRUE(loaded.has_value());
+  EXPECT_EQ(loaded->getAttribute("display"), "none");
+  app.setElementVisible(*loaded, true);
   ASSERT_TRUE(app.flushFrame());
-  reparsed = app.document().document().querySelector("#r1");
-  ASSERT_TRUE(reparsed.has_value());
-  EXPECT_EQ(reparsed->getAttribute("display"), "inline")
-      << "Show after a reparse has no author value to restore and must write display=inline";
+  loaded = app.document().document().querySelector("#r1");
+  ASSERT_TRUE(loaded.has_value());
+  EXPECT_EQ(loaded->getAttribute("display"), "inline")
+      << "Show after a load has no author value to restore and must write display=inline";
 }
 
 // The default structured source-edit path deletes an element incrementally: it

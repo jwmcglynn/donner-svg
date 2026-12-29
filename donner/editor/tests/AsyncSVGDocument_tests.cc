@@ -478,7 +478,6 @@ TEST(AsyncSVGDocumentTest, ReplaceDocumentSwapsTheTreeAndDropsPriorMutations) {
 
   EXPECT_TRUE(doc.flushFrame());
   EXPECT_TRUE(doc.lastFlushResult().replacedDocument);
-  EXPECT_FALSE(doc.lastFlushResult().preserveUndoOnReparse);
 
   EXPECT_FALSE(doc.document().querySelector("#r1").has_value());
   EXPECT_TRUE(doc.document().querySelector("#r2").has_value());
@@ -502,53 +501,17 @@ TEST(AsyncSVGDocumentTest, ReplaceDocumentReadsTheDecodedTextOfAUtf16File) {
   EXPECT_THAT(doc.document().querySelector("#r2"), testing::Ne(std::nullopt));
 }
 
-TEST(AsyncSVGDocumentTest, PreserveUndoMetadataSurvivesWritebackReplaceDocument) {
-  AsyncSVGDocument doc;
-  ASSERT_TRUE(doc.loadFromString(kTrivialSvg));
-
-  doc.applyMutation(EditorCommand::ReplaceDocumentCommand(std::string(kReplacementSvg), true));
-
-  EXPECT_TRUE(doc.flushFrame());
-  EXPECT_TRUE(doc.lastFlushResult().appliedCommands);
-  EXPECT_TRUE(doc.lastFlushResult().replacedDocument);
-  EXPECT_TRUE(doc.lastFlushResult().preserveUndoOnReparse);
+/// Change the whole text of the source pane to \p source with one edit.
+void EditWholeSource(AsyncSVGDocument& document, std::string_view source) {
+  EXPECT_THAT(
+      document
+          .applySourceEdit(
+              {.start = 0, .end = document.paneText().size(), .replacement = std::string(source)})
+          .applied,
+      testing::IsTrue());
 }
 
-TEST(AsyncSVGDocumentTest, CommandAfterStructuralWritebackReparseTargetsRemappedElement) {
-  constexpr std::string_view kInitialSvg =
-      R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100">
-           <path id="p" d="M 10 10 L 80 10 L 10 80 Z" style="fill: none; stroke: none"/>
-         </svg>)svg";
-  constexpr std::string_view kWritebackSvg =
-      R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100">
-           <path id="p" d="M 10 10 L 80 10 L 10 80 Z" style="fill: none; stroke: none"/>
-         </svg>)svg";
-
-  AsyncSVGDocument doc;
-  ASSERT_TRUE(doc.loadFromString(kInitialSvg));
-  auto pathBeforeReparse = doc.document().querySelector("#p");
-  ASSERT_TRUE(pathBeforeReparse.has_value());
-
-  doc.applyMutation(EditorCommand::ReplaceDocumentCommand(std::string(kWritebackSvg),
-                                                          /*preserveUndoOnReparse=*/true));
-  doc.applyMutation(EditorCommand::SetAttributeCommand(*pathBeforeReparse, "style",
-                                                       "fill: #ff0000; stroke: none"));
-
-  ASSERT_TRUE(doc.flushFrame());
-  ASSERT_TRUE(doc.lastFlushResult().replacedDocument);
-  ASSERT_TRUE(doc.lastFlushResult().preserveUndoOnReparse);
-
-  auto pathAfterReparse = doc.document().querySelector("#p");
-  ASSERT_TRUE(pathAfterReparse.has_value());
-  EXPECT_EQ(pathAfterReparse->getAttribute("style"), "fill: #ff0000; stroke: none");
-
-  const svg::RendererBitmap rendered = RenderDocument(doc.document());
-  ASSERT_FALSE(rendered.empty());
-  const std::array<std::uint8_t, 4> pixel = PixelAt(rendered, 24, 24);
-  EXPECT_THAT(pixel, Rgba(Gt(200), Lt(40), Lt(40), Gt(200)));
-}
-
-TEST(AsyncSVGDocumentTest, StructuralSourceResizeKeepsAutomaticCanvasSizing) {
+TEST(AsyncSVGDocumentTest, SourceEditOfTheSizeKeepsAutomaticCanvasSizing) {
   constexpr std::string_view first =
       R"(<svg xmlns="http://www.w3.org/2000/svg" width="400" height="100"><rect id="r1" width="50%" height="50%" fill="red"/></svg>)";
   constexpr std::string_view restyled =
@@ -559,9 +522,7 @@ TEST(AsyncSVGDocumentTest, StructuralSourceResizeKeepsAutomaticCanvasSizing) {
   ASSERT_TRUE(doc.loadFromString(first));
   EXPECT_EQ(doc.document().canvasSize(), Vector2i(400, 100));
   for (const auto source : {restyled, resized}) {
-    doc.applyMutation(EditorCommand::ReplaceDocumentCommand(std::string(source)));
-    ASSERT_TRUE(doc.flushFrame());
-    EXPECT_FALSE(doc.consumePendingStructuralRemap().empty());
+    EditWholeSource(doc, source);
   }
   EXPECT_EQ(doc.document().canvasSize(), Vector2i(800, 200));
   const auto rendered = RenderDocument(doc.document());
@@ -569,7 +530,7 @@ TEST(AsyncSVGDocumentTest, StructuralSourceResizeKeepsAutomaticCanvasSizing) {
   EXPECT_THAT(PixelAt(rendered, 350, 50), Rgba(Lt(40), Lt(40), Gt(200), Gt(200)));
 }
 
-TEST(AsyncSVGDocumentTest, StructuralSourceResizePreservesExplicitCanvasBounds) {
+TEST(AsyncSVGDocumentTest, SourceEditOfTheSizePreservesExplicitCanvasBounds) {
   constexpr std::string_view first =
       R"(<svg xmlns="http://www.w3.org/2000/svg" width="400" height="100"><rect id="r1" width="50%" height="50%"/></svg>)";
   constexpr std::string_view resized =
@@ -578,59 +539,8 @@ TEST(AsyncSVGDocumentTest, StructuralSourceResizePreservesExplicitCanvasBounds) 
   ASSERT_TRUE(doc.loadFromString(first));
   doc.document().setCanvasSize(200, 200);
   ASSERT_EQ(doc.document().canvasSize(), Vector2i(200, 50));
-  doc.applyMutation(EditorCommand::ReplaceDocumentCommand(std::string(resized)));
-  ASSERT_TRUE(doc.flushFrame());
-  EXPECT_FALSE(doc.consumePendingStructuralRemap().empty());
+  EditWholeSource(doc, resized);
   EXPECT_EQ(doc.document().canvasSize(), Vector2i(50, 200));
-}
-
-TEST(AsyncSVGDocumentTest, StructuralWritebackPreservesCanvasSize) {
-  constexpr std::string_view kMovedSameTreeSvg =
-      R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100">
-           <rect id="r1" x="0" y="0" width="10" height="10" fill="red" transform="translate(7,0)"/>
-         </svg>)svg";
-
-  AsyncSVGDocument doc;
-  ASSERT_TRUE(doc.loadFromString(kTrivialSvg));
-  doc.document().setCanvasSize(200, 200);
-
-  doc.applyMutation(EditorCommand::ReplaceDocumentCommand(std::string(kMovedSameTreeSvg),
-                                                          /*preserveUndoOnReparse=*/true));
-  ASSERT_TRUE(doc.flushFrame());
-
-  EXPECT_EQ(doc.document().canvasSize(), Vector2i(200, 200));
-  EXPECT_FALSE(doc.consumePendingStructuralRemap().empty());
-}
-
-TEST(AsyncSVGDocumentTest, SourceReplacementPreservesStructurallyEquivalentEntitySpace) {
-  constexpr std::string_view kStyledSameTreeSvg =
-      R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100">
-           <rect id="r1" x="0" y="0" width="10" height="10" fill="blue"/>
-         </svg>)svg";
-
-  AsyncSVGDocument doc;
-  ASSERT_TRUE(doc.loadFromString(kTrivialSvg));
-  doc.document().setCanvasSize(200, 200);
-
-  doc.applyMutation(EditorCommand::ReplaceDocumentCommand(std::string(kStyledSameTreeSvg),
-                                                          /*preserveUndoOnReparse=*/false));
-  ASSERT_TRUE(doc.flushFrame());
-
-  EXPECT_FALSE(doc.lastFlushResult().preserveUndoOnReparse);
-  EXPECT_EQ(doc.document().canvasSize(), Vector2i(200, 200));
-  EXPECT_FALSE(doc.consumePendingStructuralRemap().empty());
-}
-
-TEST(AsyncSVGDocumentTest, MixedReplaceDocumentBatchClearsPreserveUndoMetadata) {
-  AsyncSVGDocument doc;
-  ASSERT_TRUE(doc.loadFromString(kTrivialSvg));
-
-  doc.applyMutation(EditorCommand::ReplaceDocumentCommand(std::string(kReplacementSvg), true));
-  doc.applyMutation(EditorCommand::ReplaceDocumentCommand(std::string(kTrivialSvg)));
-
-  EXPECT_TRUE(doc.flushFrame());
-  EXPECT_TRUE(doc.lastFlushResult().replacedDocument);
-  EXPECT_FALSE(doc.lastFlushResult().preserveUndoOnReparse);
 }
 
 TEST(AsyncSVGDocumentTest, FlushIsNoOpWhenQueueIsEmpty) {

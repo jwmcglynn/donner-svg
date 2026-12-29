@@ -1162,12 +1162,6 @@ RenderRequest RenderWorker::stageRenderRequestLocked(const RenderRequest& reques
   stagedRequest.queuedAt = std::chrono::steady_clock::now();
   UTILS_RELEASE_ASSERT(nextCaptureId_ != std::numeric_limits<std::uint64_t>::max());
   stagedRequest.captureId = nextCaptureId_++;
-  if (!request.structuralRemap.empty()) {
-    retainedStructuralRemaps_[request.documentGeneration] = request.structuralRemap;
-  } else if (const auto it = retainedStructuralRemaps_.find(request.documentGeneration);
-             it != retainedStructuralRemaps_.end()) {
-    stagedRequest.structuralRemap = it->second;
-  }
   return stagedRequest;
 }
 
@@ -2076,8 +2070,6 @@ void RenderWorker::resetCompositorForOffMode() {
   compositorEntities_.clear();
   compositorInteractionKind_ = svg::compositor::InteractionHint::Selection;
   publishedCompositedTiles_.clear();
-  std::lock_guard<donner::Mutex> lock(mutex_);
-  retainedStructuralRemaps_.clear();
 }
 
 void RenderWorker::reconstructCompositorForRequest(const RenderRequest& request,
@@ -2112,45 +2104,19 @@ void RenderWorker::reconstructCompositorForRequest(const RenderRequest& request,
   compositorDocumentGeneration_ = request.documentGeneration;
   publishedCompositedTiles_.clear();
   compositorReconstructCount_.fetch_add(1, std::memory_order_release);
-  std::lock_guard<donner::Mutex> lock(mutex_);
-  retainedStructuralRemaps_.erase(request.documentGeneration);
 }
 
 void RenderWorker::handleDocumentSwapForRequest(const RenderRequest& request,
                                                 svg::SVGDocument& requestDocument) {
   assert(compositorDocument_.has_value());
   *compositorDocument_ = requestDocument;
-  bool remapped = !request.structuralRemap.empty() &&
-                  compositor_->remapAfterStructuralReplace(request.structuralRemap);
-  if (remapped && compositorEntity_ != entt::null) {
-    const auto it = request.structuralRemap.find(compositorEntity_);
-    if (it != request.structuralRemap.end()) {
-      compositorEntity_ = it->second;
-      std::vector<Entity> remappedEntities;
-      remappedEntities.reserve(compositorEntities_.size());
-      for (Entity entity : compositorEntities_) {
-        if (const auto entityIt = request.structuralRemap.find(entity);
-            entityIt != request.structuralRemap.end()) {
-          AppendUniqueEntity(&remappedEntities, entityIt->second);
-        }
-      }
-      compositorEntities_ = std::move(remappedEntities);
-    } else {
-      compositorEntity_ = entt::null;
-      remapped = false;
-    }
-  }
-  if (!remapped) {
-    compositor_->resetAllLayers(/*documentReplaced=*/true);
-    compositorEntity_ = entt::null;
-    compositorEntities_.clear();
-    compositorInteractionKind_ = svg::compositor::InteractionHint::Selection;
-    compositorResetCount_.fetch_add(1, std::memory_order_release);
-  }
+  compositor_->resetAllLayers(/*documentReplaced=*/true);
+  compositorEntity_ = entt::null;
+  compositorEntities_.clear();
+  compositorInteractionKind_ = svg::compositor::InteractionHint::Selection;
+  compositorResetCount_.fetch_add(1, std::memory_order_release);
   publishedCompositedTiles_.clear();
   compositorDocumentGeneration_ = request.documentGeneration;
-  std::lock_guard<donner::Mutex> lock(mutex_);
-  retainedStructuralRemaps_.erase(request.documentGeneration);
 }
 
 void RenderWorker::syncCompositorForRequest(const RenderRequest& request,

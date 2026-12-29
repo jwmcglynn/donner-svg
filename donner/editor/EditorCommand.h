@@ -43,8 +43,8 @@ struct EditorCommand {
     /// into the most-recently-queued one.
     SetTransform,
 
-    /// Replace the entire document by re-parsing the given bytes. Used by
-    /// file load and by the text-editor pane's typing → full-regen path.
+    /// Replace the entire document by parsing the given bytes. Used for text
+    /// that is typed while no document is open. No edit of a document uses it.
     /// Exclusive: drains the queue of every prior command (which would
     /// reference now-invalid elements).
     ReplaceDocument,
@@ -138,13 +138,6 @@ struct EditorCommand {
   /// contents) may go out of scope before the queue flushes.
   std::string bytes;
 
-  /// ReplaceDocument payload: preserve the undo timeline if this reparse
-  /// is the only ReplaceDocument in the flushed batch. Used by the
-  /// editor's self-initiated source writeback path, which reparses to
-  /// refresh XML source offsets without representing a new user-authored
-  /// document baseline.
-  bool preserveUndoOnReparse = false;
-
   /// Recheck layer locks at flush because the app could not read them while queueing geometry.
   bool deferLayerLockCheck = false;
 
@@ -204,12 +197,10 @@ struct EditorCommand {
   }
 
   /// Builds a ReplaceDocument command from owned bytes.
-  static EditorCommand ReplaceDocumentCommand(std::string bytes,
-                                              bool preserveUndoOnReparse = false) {
+  static EditorCommand ReplaceDocumentCommand(std::string bytes) {
     EditorCommand cmd;
     cmd.kind = Kind::ReplaceDocument;
     cmd.bytes = std::move(bytes);
-    cmd.preserveUndoOnReparse = preserveUndoOnReparse;
     return cmd;
   }
 

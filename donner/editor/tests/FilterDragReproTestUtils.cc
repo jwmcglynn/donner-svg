@@ -132,7 +132,6 @@ std::optional<double> DrainOneRender(RenderWorker& renderWorker, svg::Renderer& 
   RenderRequest request(renderer, document);
   request.version = version;
   request.documentGeneration = editorApp.document().documentGeneration();
-  request.structuralRemap = editorApp.document().consumePendingStructuralRemap();
   request.selectedEntity = SelectedGraphicsEntity(editorApp);
   if (auto preview = selectTool.activeDragPreview(); preview.has_value()) {
     request.dragPreview = RenderRequest::DragPreview{

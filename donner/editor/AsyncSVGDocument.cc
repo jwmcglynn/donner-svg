@@ -18,7 +18,6 @@
 #include "donner/svg/SVGGraphicsElement.h"
 #include "donner/svg/SVGStyleElement.h"
 #include "donner/svg/SVGTextContentElement.h"
-#include "donner/svg/compositor/CompositorController.h"
 #include "donner/svg/internal/AnimationSchedule.h"
 #include "donner/svg/internal/TransientTransform.h"
 #include "donner/svg/parser/SVGParser.h"
@@ -349,7 +348,6 @@ void AsyncSVGDocument::setDocument(svg::source::SourceView sourceView) {
   lastSourceEditFailureReason_ = svg::source::SourceEditFailureReason::None;
   lastSourceEditKeptAsDraft_ = false;
   publishParseDiagnostics({}, std::nullopt);
-  pendingStructuralRemap_.clear();
   frameVersion_.fetch_add(1, std::memory_order_release);
   documentGeneration_.fetch_add(1, std::memory_order_release);
   ++nonTransformRevision_;
@@ -361,57 +359,6 @@ void AsyncSVGDocument::setDocument(svg::SVGDocument document) {
   if (attachError.has_value()) {
     publishParseDiagnostics({}, std::move(attachError));
   }
-}
-
-AsyncSVGDocument::ReplaceKind AsyncSVGDocument::setDocumentMaybeStructural(
-    svg::source::SourceView newSourceView) {
-  if (!sourceView_.has_value()) {
-    setDocument(std::move(newSourceView));
-    return ReplaceKind::FullReplace;
-  }
-  const std::optional<Vector2i> preservedCanvasSize = sourceView_->document().canvasSizeOverride();
-
-  // INVARIANT: Build the remap before the swap, while both XML trees are live. This takes no lock,
-  // because only the UI thread touches the document outside a render.
-  auto remap = svg::compositor::BuildStructuralEntityRemap(sourceView_->document(),
-                                                           newSourceView.document());
-  const bool structural = !remap.empty();
-  if (structural && preservedCanvasSize.has_value()) {
-    // INVARIANT: Preserve only an explicit canvas constraint, including its original aspect-fit
-    // bounds. Copying the derived canvasSize() would freeze automatic SVG sizing across source
-    // edits.
-    newSourceView.document().setCanvasSize(preservedCanvasSize->x, preservedCanvasSize->y);
-  }
-
-  sourceView_.emplace(std::move(newSourceView));
-  queue_.clear();
-  unmirroredSourceDeltas_.clear();
-  unmirroredSourceDeltasOverflowed_ = false;
-  lastEditExceededLimit_ = false;
-  lastSourceEditFailureReason_ = svg::source::SourceEditFailureReason::None;
-  lastSourceEditKeptAsDraft_ = false;
-  publishParseDiagnostics({}, std::nullopt);
-  frameVersion_.fetch_add(1, std::memory_order_release);
-  documentGeneration_.fetch_add(1, std::memory_order_release);
-  ++nonTransformRevision_;
-
-  if (structural) {
-    pendingStructuralRemap_ = std::move(remap);
-    return ReplaceKind::Structural;
-  }
-  pendingStructuralRemap_.clear();
-  return ReplaceKind::FullReplace;
-}
-
-AsyncSVGDocument::ReplaceKind AsyncSVGDocument::setDocumentMaybeStructural(
-    svg::SVGDocument newDocument) {
-  std::optional<ParseDiagnostic> attachError;
-  const ReplaceKind kind =
-      setDocumentMaybeStructural(AttachOrFallback(std::move(newDocument), &attachError));
-  if (attachError.has_value()) {
-    publishParseDiagnostics({}, std::move(attachError));
-  }
-  return kind;
 }
 
 void AsyncSVGDocument::appendUnmirroredSourceDeltas(
@@ -446,20 +393,18 @@ bool AsyncSVGDocument::flushFrame() {
       .appliedCommands = false,
       .onlyTransformCommands = true,
       .replacedDocument = queueFlush.hadReplaceDocument,
-      .preserveUndoOnReparse = queueFlush.preserveUndoOnReparse,
   };
   const std::optional<ParseDiagnostic> diagnosticBefore =
       sourceView_.has_value() ? sourceView_->latestDiagnostic() : std::nullopt;
-  std::unordered_map<Entity, Entity> activeStructuralRemap;
   const std::span<EditorCommand> commands(queueFlush.effectiveCommands);
   for (std::size_t i = 0; i < commands.size(); ++i) {
     if (const std::size_t batchCount = countContiguousDeleteBatch(commands.subspan(i));
         batchCount >= 2) {
-      applyDeleteBatch(commands.subspan(i, batchCount), activeStructuralRemap);
+      applyDeleteBatch(commands.subspan(i, batchCount));
       i += batchCount - 1;
       continue;
     }
-    if (applyQueuedCommand(commands[i], activeStructuralRemap)) {
+    if (applyQueuedCommand(commands[i])) {
       break;
     }
   }
@@ -489,11 +434,7 @@ void AsyncSVGDocument::publishMovedDiagnostic(const std::optional<ParseDiagnosti
   }
 }
 
-bool AsyncSVGDocument::applyQueuedCommand(
-    EditorCommand& command, std::unordered_map<Entity, Entity>& activeStructuralRemap) {
-  if (!activeStructuralRemap.empty()) {
-    remapCommandTargets(&command, activeStructuralRemap);
-  }
+bool AsyncSVGDocument::applyQueuedCommand(EditorCommand& command) {
   if (DeferredCommandIsLocked(command)) {
     return false;
   }
@@ -507,9 +448,6 @@ bool AsyncSVGDocument::applyQueuedCommand(
   if (lastFlushResult_.rolledBackReplacementBatch) {
     // INVARIANT: Stop here. The rollback can replace elements that later commands refer to.
     return true;
-  }
-  if (command.kind == EditorCommand::Kind::ReplaceDocument) {
-    activeStructuralRemap = pendingStructuralRemap_;
   }
   return false;
 }
@@ -526,14 +464,10 @@ std::size_t AsyncSVGDocument::countContiguousDeleteBatch(
   return count;
 }
 
-void AsyncSVGDocument::applyDeleteBatch(
-    std::span<EditorCommand> run, const std::unordered_map<Entity, Entity>& activeStructuralRemap) {
+void AsyncSVGDocument::applyDeleteBatch(std::span<EditorCommand> run) {
   std::vector<svg::SVGElement> elements;
   elements.reserve(run.size());
   for (EditorCommand& command : run) {
-    if (!activeStructuralRemap.empty()) {
-      remapCommandTargets(&command, activeStructuralRemap);
-    }
     if (DeferredCommandIsLocked(command)) {
       continue;
     }
@@ -645,41 +579,6 @@ bool AsyncSVGDocument::refreshFontResources() {
   frameVersion_.fetch_add(1, std::memory_order_release);
   ++nonTransformRevision_;
   return true;
-}
-
-void AsyncSVGDocument::remapCommandTargets(EditorCommand* command,
-                                           const std::unordered_map<Entity, Entity>& remap) {
-  if (!sourceView_.has_value() || command == nullptr) {
-    return;
-  }
-
-  Registry& registry = sourceView_->document().unsafeRegistry();
-  auto remapElement = [&](std::optional<svg::SVGElement>* element) {
-    if (element == nullptr || !element->has_value()) {
-      return;
-    }
-
-    const Entity oldEntity = (*element)->entity();
-    auto it = remap.find(oldEntity);
-    if (it == remap.end() || it->second == entt::null || !registry.valid(it->second)) {
-      return;
-    }
-
-    *element = svg::SVGElement(EntityHandle(registry, it->second));
-  };
-
-  remapElement(&command->element);
-  remapElement(&command->parentElement);
-  remapElement(&command->referenceElement);
-  for (EditorCommand::ElementReplacement& replacement : command->replacements) {
-    std::optional<svg::SVGElement> parent = replacement.parent;
-    std::optional<svg::SVGElement> original = replacement.original;
-    std::optional<svg::SVGElement> next = replacement.replacement;
-    remapElement(&parent);
-    remapElement(&original);
-    remapElement(&next);
-    replacement = EditorCommand::ElementReplacement{*parent, *original, *next};
-  }
 }
 
 xml::ApplySourceEditResult AsyncSVGDocument::applySourceEdit(const svg::source::SourceEdit& edit) {
@@ -896,24 +795,9 @@ void AsyncSVGDocument::applyReplaceDocument(const EditorCommand& command) {
   ParseWarningSink sink;
   auto result = openSourceText(command.bytes, sink);
   if (!result.hasError()) {
-    (void)setDocumentMaybeStructural(std::move(result).result());
+    setDocument(std::move(result).result());
     publishParseDiagnostics(CopyWarnings(sink), std::nullopt);
     return;
-  }
-  if (command.preserveUndoOnReparse && sourceView_.has_value()) {
-    bool isNoOp = false;
-    svg::source::SourceEdit fallbackEdit =
-        ComputeMinimalPaneFallbackEdit(sourceView_->paneText(), command.bytes, &isNoOp);
-    lastFlushResult_.replacedDocument = false;
-    if (isNoOp && sourceView_->hasDrafts()) {
-      lastEditExceededLimit_ = sourceView_->hasLimitError();
-      publishParseDiagnostics(CopyWarnings(sink), sourceView_->latestDiagnostic());
-      return;
-    }
-    const xml::ApplySourceEditResult fallback = applySourceEdit(fallbackEdit);
-    if (fallback.applied || sourceView_->hasDrafts()) {
-      return;
-    }
   }
   lastEditExceededLimit_ = sourceView_.has_value() && sourceView_->hasLimitError();
   publishParseDiagnostics(CopyWarnings(sink), std::move(result.error()));

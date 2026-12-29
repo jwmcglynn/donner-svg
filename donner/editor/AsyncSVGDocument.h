@@ -9,7 +9,7 @@
 /// The editor now renders on a dedicated `RenderWorker` thread. The worker
 /// shares the live document registry under ConcurrentDom access guards, while
 /// frame-version and document-generation counters let the UI discard stale
-/// results and preserve valid compositor state across structural reparses.
+/// results.
 
 #include <atomic>
 #include <cstdint>
@@ -18,7 +18,6 @@
 #include <span>
 #include <string>
 #include <string_view>
-#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -47,7 +46,6 @@ public:
     /// resources; any other edit invalidates that immutable guide cache.
     bool onlyTransformCommands = false;
     bool replacedDocument = false;
-    bool preserveUndoOnReparse = false;
     /// A failed replacement batch restored its exact pre-command source.
     bool rolledBackReplacementBatch = false;
     /// A prior command in this flush still changed source before that rollback.
@@ -91,41 +89,6 @@ public:
 
   /// Replace the inner document with an already-opened \ref svg::source::SourceView.
   void setDocument(svg::source::SourceView sourceView);
-
-  /// Outcome of `setDocumentMaybeStructural`. `FullReplace` means the new
-  /// doc differs structurally from the current one (or there was no
-  /// current one) and every consumer of the old entity space must treat
-  /// their state as invalid - identical to `setDocument`'s contract.
-  /// `Structural` means the new doc has the same XML shape and element
-  /// ids, and the entity remap carried via the next `RenderRequest`
-  /// lets downstream consumers (the compositor) preserve their caches.
-  enum class ReplaceKind : uint8_t { FullReplace, Structural };
-
-  /// Like `setDocument`, but builds a structural entity remap against
-  /// the current document first. If the remap is non-empty (trees match
-  /// by tag name + id at every step), the replacement is tagged as
-  /// `Structural` - the next `RenderRequest` carries the remap so the
-  /// compositor can call `remapAfterStructuralReplace` instead of
-  /// `resetAllLayers(documentReplaced=true)`, preserving cached layer
-  /// bitmaps and segments across the swap. The current editor canvas
-  /// size is also carried forward for structural replacements so the
-  /// next render does not dirty every cache with a redundant resize.
-  /// If the trees differ (user
-  /// edited the source pane to change shape, etc.) the remap is empty
-  /// and we fall back to the standard `setDocument` path.
-  ReplaceKind setDocumentMaybeStructural(svg::SVGDocument newDocument);
-
-  /// Structural-replace overload accepting an already-opened \ref svg::source::SourceView.
-  ReplaceKind setDocumentMaybeStructural(svg::source::SourceView newSourceView);
-
-  /// Take ownership of the pending structural remap produced by the
-  /// most recent `setDocumentMaybeStructural(Structural)` call. Returns
-  /// an empty map if the last replacement was a `FullReplace` or nothing
-  /// has been replaced since the last consumption. Called by
-  /// `RenderCoordinator` when assembling the next `RenderRequest`.
-  std::unordered_map<Entity, Entity> consumePendingStructuralRemap() {
-    return std::move(pendingStructuralRemap_);
-  }
 
   /// Whether a document has been loaded yet.
   [[nodiscard]] bool hasDocument() const { return sourceView_.has_value(); }
@@ -257,7 +220,7 @@ public:
   [[nodiscard]] std::uint64_t nonTransformRevision() const { return nonTransformRevision_; }
 
   /// Generation counter bumped only when `setDocument` replaces the inner
-  /// SVGDocument (e.g. `ReplaceDocumentCommand` on source-pane edits). The
+  /// SVGDocument, as when a file is opened. An edit never does. The
   /// inner document's storage address is stable across a replacement (the
   /// optional lives inside this object), so pointer-identity is NOT a
   /// reliable "is this the same document" check - consumers that cache
@@ -376,22 +339,17 @@ private:
   void applySetTextContent(const EditorCommand& command);
 
   /// Apply an admitted queued command; return true if rollback invalidated later handles.
-  bool applyQueuedCommand(EditorCommand& command,
-                          std::unordered_map<Entity, Entity>& activeStructuralRemap);
+  bool applyQueuedCommand(EditorCommand& command);
 
   /// Count a leading contiguous run of DeleteElement commands eligible for batched removal.
   [[nodiscard]] std::size_t countContiguousDeleteBatch(
       std::span<const EditorCommand> remaining) const;
 
   /// Apply a contiguous run of DeleteElement commands in one batched source-store pass.
-  void applyDeleteBatch(std::span<EditorCommand> run,
-                        const std::unordered_map<Entity, Entity>& activeStructuralRemap);
+  void applyDeleteBatch(std::span<EditorCommand> run);
 
   /// Accumulate flush metadata only after deferred admission accepts the command.
   void recordAppliedCommand(const EditorCommand& command);
-
-  /// Remap any element handles in `command` through a structural writeback replacement.
-  void remapCommandTargets(EditorCommand* command, const std::unordered_map<Entity, Entity>& remap);
 
   void publishParseDiagnostics(std::vector<ParseDiagnostic> warnings,
                                std::optional<ParseDiagnostic> fatalError);
@@ -411,13 +369,6 @@ private:
   std::atomic<std::uint64_t> documentGeneration_{0};
   std::uint64_t nonTransformRevision_ = 0;
 
-  /// Remap from the previous document's entity ids to the current
-  /// document's entity ids, populated by `setDocumentMaybeStructural`
-  /// when the replacement was structurally equivalent. Consumed and
-  /// cleared by `consumePendingStructuralRemap`. Empty when the most
-  /// recent replacement was a `FullReplace` or there has been no
-  /// replacement since the last consumption.
-  std::unordered_map<Entity, Entity> pendingStructuralRemap_;
   std::optional<ParseDiagnostic> lastParseError_;
   std::vector<ParseDiagnostic> parseDiagnostics_;
   std::uint64_t parseDiagnosticsRevision_ = 0;
