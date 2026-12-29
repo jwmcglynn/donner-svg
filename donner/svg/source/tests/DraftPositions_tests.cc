@@ -384,7 +384,7 @@ void ReplaceInPane(SourceView& view, std::size_t start, std::size_t end, std::st
 /// The edit takes the second draft and text behind it, while the first draft keeps its tag from
 /// being valid.
 TEST(DraftPositions, ReplacedDraftDoesNotStayNextToAnotherOne) {
-  const std::string source = InSvg("<g id=\"a\"/>");
+  const std::string source = InSvg("<g id=\"a\"></g>");
   SourceView view = OpenView(source);
   const std::size_t name = source.find("id=\"a\"");
   ReplaceInPane(view, name, name, "/>");
@@ -392,11 +392,11 @@ TEST(DraftPositions, ReplacedDraftDoesNotStayNextToAnotherOne) {
   ASSERT_THAT(view.drafts().entries(), testing::SizeIs(2));
 
   ReplaceInPane(view, name + 5, name + 8, "\"");
-  EXPECT_THAT(view.paneText(), Eq(InSvg("<g />id=\"\"/>")));
+  EXPECT_THAT(view.paneText(), Eq(InSvg("<g />id=\"\"></g>")));
 
   ReplaceInPane(view, name, name + 2, "");
   EXPECT_THAT(view.drafts().entries(), IsEmpty());
-  EXPECT_THAT(view.sourceText(), Eq(InSvg("<g id=\"\"/>")));
+  EXPECT_THAT(view.sourceText(), Eq(InSvg("<g id=\"\"></g>")));
 }
 
 /// Edits of any bytes, also across the ends of drafts.
