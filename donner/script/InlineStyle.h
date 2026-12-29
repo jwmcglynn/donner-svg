@@ -31,7 +31,8 @@ public:
   std::string valueOf(std::string_view name) const;
 
   /**
-   * Set a property. An empty value removes it.
+   * Set a property. An empty value removes it. A shorthand such as `font` replaces the declarations
+   * of its longhands, for example `font-size`.
    *
    * @param name Name of the property.
    * @param value Value without `!important`.
@@ -41,7 +42,7 @@ public:
   bool set(std::string_view name, std::string_view value, bool isImportant);
 
   /**
-   * Remove a property.
+   * Remove a property. A shorthand also removes its longhands.
    *
    * @param name Name of the property.
    * @return Whether it was there.

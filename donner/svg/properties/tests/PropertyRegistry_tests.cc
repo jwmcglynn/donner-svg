@@ -6,9 +6,12 @@
 #include <array>
 #include <initializer_list>
 #include <limits>
+#include <map>
+#include <set>
 #include <sstream>
 #include <string>
 #include <string_view>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -287,6 +290,44 @@ TEST(PropertyRegistry, SupportedPropertyNamesAddTheNamesOfOtherSystems) {
 }
 
 /// Scripts get one accessor for each name, so a name must not be in two of the lists.
+/// Names of the stored values that a property sets.
+std::set<std::string_view> ValuesSetBy(std::string_view name) {
+  PropertyRegistry registry;
+  registry.parseStyle(std::string(name) + ": initial");
+  std::set<std::string_view> result;
+  const auto addIfSet = [&result](const auto& property) {
+    if (property.isSpecified()) {
+      result.insert(property.name);
+    }
+  };
+  std::apply([&addIfSet](const auto&... property) { (addIfSet(property), ...); },
+             registry.allProperties());
+  return result;
+}
+
+/// The table must know each property whose values another property sets too.
+TEST(PropertyRegistry, LonghandsOfAShorthandSetItsValues) {
+  std::map<std::string_view, std::set<std::string_view>> values;
+  for (const std::string_view name : PropertyRegistry::supportedPropertyNames()) {
+    values[name] = ValuesSetBy(name);
+  }
+  const auto isLonghand = [](std::string_view longhand, std::string_view shorthand) {
+    return std::ranges::find(PropertyRegistry::longhandsOf(shorthand), longhand) !=
+           PropertyRegistry::longhandsOf(shorthand).end();
+  };
+  for (const auto& [shorthand, all] : values) {
+    for (const std::string_view longhand : PropertyRegistry::longhandsOf(shorthand)) {
+      EXPECT_THAT(values[longhand], testing::Not(testing::IsEmpty())) << longhand;
+      EXPECT_THAT(all, testing::IsSupersetOf(values[longhand])) << shorthand << ", " << longhand;
+    }
+    for (const auto& [other, some] : values) {
+      const bool isPart = other != shorthand && !some.empty() && std::ranges::includes(all, some);
+      EXPECT_TRUE(!isPart || isLonghand(other, shorthand) || isLonghand(shorthand, other))
+          << other << " sets only values that " << shorthand << " sets";
+    }
+  }
+}
+
 TEST(PropertyRegistry, SupportedPropertyNamesAreUnique) {
   const auto names = PropertyRegistry::supportedPropertyNames();
   const auto duplicate = std::ranges::adjacent_find(names);

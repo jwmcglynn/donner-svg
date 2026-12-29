@@ -27,6 +27,12 @@ struct NameOrder {
   }
 };
 
+/// Whether \p name is one of the properties that \p shorthand sets.
+bool IsLonghandOf(std::string_view name, std::string_view shorthand) {
+  const auto longhands = svg::PropertyRegistry::longhandsOf(shorthand);
+  return std::ranges::find(longhands, name) != longhands.end();
+}
+
 /// Whether Donner accepts the declaration. Some of its parsers accept an empty list, which is not a
 /// value of the property.
 bool IsSupported(const css::Declaration& declaration) {
@@ -97,10 +103,19 @@ bool InlineStyle::set(std::string_view name, std::string_view value, bool isImpo
   }
   css::Declaration declaration = std::move(parsed.front());
   declaration.important = isImportant;
+  // SPEC: CSSOM, section 6.6.1, setProperty(): a shorthand sets each of its longhands, and the new
+  // value applies.
+  std::erase_if(declarations_, [&normalized](const css::Declaration& other) {
+    return IsLonghandOf(other.name, normalized);
+  });
   const auto it = std::ranges::find(declarations_, normalized, &css::Declaration::name);
-  if (it != declarations_.end()) {
+  const bool isReset = std::any_of(it, declarations_.end(), [&normalized](const auto& later) {
+    return IsLonghandOf(normalized, later.name);
+  });
+  if (it != declarations_.end() && !isReset) {
     *it = std::move(declaration);
   } else {
+    remove(normalized);
     declarations_.push_back(std::move(declaration));
   }
   return true;
@@ -109,7 +124,7 @@ bool InlineStyle::set(std::string_view name, std::string_view value, bool isImpo
 bool InlineStyle::remove(std::string_view name) {
   const RcString normalized = css::NormalizePropertyName(RcString(name));
   return std::erase_if(declarations_, [&normalized](const css::Declaration& declaration) {
-           return declaration.name == normalized;
+           return declaration.name == normalized || IsLonghandOf(declaration.name, normalized);
          }) != 0;
 }
 

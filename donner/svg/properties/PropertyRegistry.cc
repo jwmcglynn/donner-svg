@@ -5037,6 +5037,36 @@ std::optional<ParseDiagnostic> PropertyRegistry::parseProperty(const css::Declar
   return std::nullopt;
 }
 
+std::span<const std::string_view> PropertyRegistry::longhandsOf(std::string_view name) {
+  static constexpr std::string_view kFont[] = {
+      "font-family",  "font-size",    "font-size-adjust",
+      "font-kerning", "font-stretch", "font-optical-sizing",
+      "font-style",   "font-variant", "font-variation-settings",
+      "font-weight",  "line-height"};
+  static constexpr std::string_view kGlyphOrientation[] = {"text-orientation"};
+  static constexpr std::string_view kMarker[] = {"marker-start", "marker-mid", "marker-end"};
+  static constexpr std::string_view kMask[] = {"mask-clip",   "mask-composite", "mask-image",
+                                               "mask-mode",   "mask-origin",    "mask-position",
+                                               "mask-repeat", "mask-size"};
+  static constexpr std::string_view kTextDecoration[] = {
+      "text-decoration-color", "text-decoration-line", "text-decoration-style",
+      "text-decoration-thickness"};
+  static constexpr std::string_view kVerticalAlign[] = {"alignment-baseline", "baseline-shift"};
+  static constexpr std::string_view kWordWrap[] = {"overflow-wrap"};
+  static constexpr auto kShorthands = makeCompileTimeMap(
+      std::to_array<std::pair<std::string_view, std::span<const std::string_view>>>({
+          {"font", kFont},
+          {"glyph-orientation-vertical", kGlyphOrientation},
+          {"marker", kMarker},
+          {"mask", kMask},
+          {"text-decoration", kTextDecoration},
+          {"vertical-align", kVerticalAlign},
+          {"word-wrap", kWordWrap},
+      }));
+  const auto* longhands = kShorthands.find(name);
+  return longhands ? *longhands : std::span<const std::string_view>();
+}
+
 std::span<const std::string_view> PropertyRegistry::supportedPropertyNames() {
   static const auto names = [] {
     const std::span<const std::string_view> stored = propertyNames();
