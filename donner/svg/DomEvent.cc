@@ -153,30 +153,7 @@ Expected<bool, DomError> DomEvent::dispatch(SVGDocumentHandle documentState,
 
   const std::vector<Step> steps = path(*documentState, scopes);
   dispatching_ = true;
-  // SPEC: DOM, section 2.9 (Dispatching events): all capturing listeners run before the others,
-  // also at the target. A `<use>` element is a target too if the event is for its content.
-  std::vector<bool> prevented(steps.size());
-  for (std::size_t i = steps.size(); i > 0; --i) {
-    const Step& step = steps[i - 1];
-    phase_ = step.current == step.target ? Phase::AtTarget : Phase::Capturing;
-    prevented[i - 1] = invoke(*documentState, step, /*capture=*/true);
-  }
-  std::vector<SVGElement> observed;
-  for (std::size_t i = 0; i < steps.size(); ++i) {
-    const Step& step = steps[i];
-    const bool atTarget = step.current == step.target;
-    // SPEC: SVG 2, section 15.2 (Supported events): animations get an event only in the bubbling
-    // and target phases.
-    if (!propagationStopped_ && (atTarget || init_.bubbles)) {
-      phase_ = atTarget ? Phase::AtTarget : Phase::Bubbling;
-      const bool preventedNow = invoke(*documentState, step, /*capture=*/false);
-      // SPEC: SVG 2, section 15.5.2 (Event processing): no animation gets the event at an element
-      // that has a listener which called preventDefault().
-      if (step.current && !prevented[i] && !preventedNow) {
-        observed.push_back(*step.current);
-      }
-    }
-  }
+  const std::vector<SVGElement> observed = runListeners(*documentState, steps);
 
   phase_ = Phase::None;
   target_ = scopes.back().target;
@@ -192,6 +169,35 @@ Expected<bool, DomError> DomEvent::dispatch(SVGDocumentHandle documentState,
         .dispatchAnimationEventToPath(type_, observed);
   }
   return !defaultPrevented_;
+}
+
+std::vector<SVGElement> DomEvent::runListeners(DocumentState& documentState,
+                                               std::span<const Step> steps) {
+  // SPEC: DOM, section 2.9 (Dispatching events): all capturing listeners run before the others,
+  // also at the target. A `<use>` element is a target too if the event is for its content.
+  std::vector<bool> prevented(steps.size());
+  for (std::size_t i = steps.size(); i > 0; --i) {
+    const Step& step = steps[i - 1];
+    phase_ = step.current == step.target ? Phase::AtTarget : Phase::Capturing;
+    prevented[i - 1] = invoke(documentState, step, /*capture=*/true);
+  }
+  std::vector<SVGElement> observed;
+  for (std::size_t i = 0; i < steps.size(); ++i) {
+    const Step& step = steps[i];
+    const bool atTarget = step.current == step.target;
+    // SPEC: SVG 2, section 15.2 (Supported events): animations get an event only in the bubbling
+    // and target phases.
+    if (!propagationStopped_ && (atTarget || init_.bubbles)) {
+      phase_ = atTarget ? Phase::AtTarget : Phase::Bubbling;
+      const bool preventedNow = invoke(documentState, step, /*capture=*/false);
+      // SPEC: SVG 2, section 15.5.2 (Event processing): no animation gets the event at an element
+      // that has a listener which called preventDefault().
+      if (step.current && !prevented[i] && !preventedNow) {
+        observed.push_back(*step.current);
+      }
+    }
+  }
+  return observed;
 }
 
 bool DomEvent::invoke(DocumentState& documentState, const Step& step, bool capture) {
