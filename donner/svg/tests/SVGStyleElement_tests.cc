@@ -314,11 +314,12 @@ TEST(SVGStyleElementTests, EnablingCssTypeEnforcesParsedPayloadBudget) {
   ASSERT_THAT(styleElement, testing::Ne(std::nullopt));
   SVGStyleElement style = styleElement->cast<SVGStyleElement>();
 
+  // The attributes of the document need 3008 bytes, and parsing the CSS more than 200 KiB.
   style.setType("text/plain");
   auto& registry = document.registry();
   registry.ctx().erase<components::ParsedPayloadResourceBudget>();
   auto& budget = registry.ctx().emplace<components::ParsedPayloadResourceBudget>(
-      components::ParsedPayloadResourceBudget::Limits{.maximumRetainedBytes = 1024});
+      components::ParsedPayloadResourceBudget::Limits{.maximumRetainedBytes = 4096});
 
   const xml::ApplySourceEditResult result = document.setElementAttribute(style, "type", "text/css");
   ASSERT_THAT(result.diagnostic, testing::Ne(std::nullopt));
