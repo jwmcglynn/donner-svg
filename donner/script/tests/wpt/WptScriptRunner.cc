@@ -52,6 +52,13 @@ globalThis.wptRunner = {
       addEventListener(type, callback) {
         listeners.push({ type, callback });
       },
+      removeEventListener(type, callback) {
+        const same = (other) => other.type === type && other.callback === callback;
+        const index = listeners.findIndex(same);
+        if (index >= 0) {
+          listeners.splice(index, 1);
+        }
+      },
     };
     for (const name of Object.keys(additions)) {
       if (name in globalThis) {

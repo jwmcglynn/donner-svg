@@ -23,7 +23,7 @@ svg/animations/onrepeat.svg: OK
 svg/animations/repeat-event.svg: OK
   FAIL repeat-event
 
-svg/animations/repeat-iteration-event-001.svg: ERROR
+svg/animations/repeat-iteration-event-001.svg: OK
   FAIL repeat-iteration-event-001
 
 svg/animations/repeat-iteration-event-002.svg: OK

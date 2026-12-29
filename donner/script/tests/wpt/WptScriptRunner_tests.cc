@@ -250,6 +250,23 @@ TEST_F(WptScriptRunnerTest, TimeGoesForwardInFrames) {
               IsResult(WptFileStatus::Ok, "", ElementsAre(IsSubtest("time", WptStatus::Pass, ""))));
 }
 
+TEST_F(WptScriptRunnerTest, WindowListenersCanBeRemoved) {
+  EXPECT_THAT(runScript(R"(
+    promise_test(async (t) => {
+      let calls = 0;
+      const count = () => { ++calls; };
+      addEventListener("load", count);
+      removeEventListener("error", count);
+      addEventListener("load", assert_unreached);
+      removeEventListener("load", assert_unreached);
+      // The harness removes the listeners of a watcher when the test ends.
+      await new EventWatcher(t, window, "load").wait_for("load");
+      assert_equals(calls, 1);
+    }, "load");
+  )"),
+              IsResult(WptFileStatus::Ok, "", ElementsAre(IsSubtest("load", WptStatus::Pass, ""))));
+}
+
 TEST_F(WptScriptRunnerTest, PreludeAddsOnlyWhatTheHarnessNeeds) {
   write("svg/names.svg", R"(<svg xmlns="http://www.w3.org/2000/svg"
       xmlns:h="http://www.w3.org/1999/xhtml">
@@ -262,7 +279,8 @@ TEST_F(WptScriptRunnerTest, PreludeAddsOnlyWhatTheHarnessNeeds) {
     <h:script src="/resources/testharness.js"/>
     <h:script src="/resources/testharnessreport.js"/>
     <script>
-      const added = "wptRunner,window,self,parent,location,addEventListener";
+      const added =
+          "wptRunner,window,self,parent,location,addEventListener,removeEventListener";
       test(() => assert_equals(wptRunner.added, added), "added");
       test(() => assert_equals(location.pathname, "/svg/names.svg"), "location");
     </script></svg>)");
