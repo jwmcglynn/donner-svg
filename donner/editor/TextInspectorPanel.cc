@@ -175,8 +175,8 @@ bool ApplyTrackedAttribute(EditorApp& liveApp, const std::optional<svg::SVGEleme
 bool RenderTrackedColorField(EditorApp& liveApp,
                              const std::optional<svg::SVGElement>& trackedElement,
                              const char* title, std::array<float, 4>& color,
-                             std::optional<UndoStart>& dragStart,
-                             std::string_view undoLabel, std::string_view attrName) {
+                             std::optional<UndoStart>& dragStart, std::string_view undoLabel,
+                             std::string_view attrName) {
   bool mutated = false;
   if (ImGui::ColorEdit4(title, color.data()) && liveApp.document().hasDocument()) {
     if (!dragStart.has_value()) {
@@ -291,10 +291,9 @@ bool TextInspectorPanel::render(EditorApp* liveApp, double nowSeconds,
   queuedMutation = RenderTrackedColorField(*liveApp, trackedElement_, "Fill", fillColor_,
                                            fillDragStart_, "Change text fill", "fill") ||
                    queuedMutation;
-  queuedMutation =
-      RenderTrackedColorField(*liveApp, trackedElement_, "Stroke", strokeColor_,
-                              strokeDragStart_, "Change text stroke", "stroke") ||
-      queuedMutation;
+  queuedMutation = RenderTrackedColorField(*liveApp, trackedElement_, "Stroke", strokeColor_,
+                                           strokeDragStart_, "Change text stroke", "stroke") ||
+                   queuedMutation;
   queuedMutation =
       renderAttributeField(*liveApp, "Stroke width", strokeWidth_, ImGuiInputTextFlags_CharsDecimal,
                            "Change stroke width", "stroke-width") ||

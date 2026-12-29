@@ -816,9 +816,9 @@ TEST(UndoParityTests, TextTypedDuringARenderKeepsAReleasedDrag) {
 
 TEST(UndoParityTests, TextTypedDuringARenderKeepsAReleasedDragOfTwoShapes) {
   UndoParityHarness h;
-  const std::string moved = Replaced(Replaced(std::string(kParitySvg), "fill=\"red\"",
-                                              "fill=\"red\" transform=\"translate(25)\""),
-                                     "fill=\"blue\"", "fill=\"blue\" transform=\"translate(25)\"");
+  const std::string moved = Replaced(
+      Replaced(std::string(kParitySvg), "fill=\"red\"", "fill=\"red\" transform=\"translate(25)\""),
+      "fill=\"blue\"", "fill=\"blue\" transform=\"translate(25)\"");
   const std::string both = InsertedBefore(moved, "blue", "dark");
   const std::optional<svg::SVGElement> rect = h.app_.document().document().querySelector("#r1");
   const std::optional<svg::SVGElement> circle = h.app_.document().document().querySelector("#c1");
@@ -856,8 +856,8 @@ TEST(UndoParityTests, TypedTextThatConflictsWithOneShapeOfADragKeepsTheOtherShap
   h.typeBefore("lue\"", "right b");
   h.pauseTyping();
 
-  h.expectPane(Replaced(Replaced(std::string(kParitySvg), "x=\"10\"", "x=\"35\""), "blue",
-                        "bright blue"));
+  h.expectPane(
+      Replaced(Replaced(std::string(kParitySvg), "x=\"10\"", "x=\"35\""), "blue", "bright blue"));
 }
 
 /// Make more canvas edits than the document keeps for the source pane.
@@ -900,9 +900,8 @@ TEST(UndoParityTests, TextThatWaitsForAPauseIsKeptAfterTooManyCanvasEdits) {
   h.typeBefore("<circle", "<!--a-->");
   h.typeBefore("<circle", "<!--b-->");
   ASSERT_TRUE(h.controller_.hasPendingSourceTextSync());
-  const std::string expected =
-      MakeTooManyCanvasEdits(h, InsertedBefore(std::string(kParitySvg), "<circle",
-                                               "<!--a--><!--b-->"));
+  const std::string expected = MakeTooManyCanvasEdits(
+      h, InsertedBefore(std::string(kParitySvg), "<circle", "<!--a--><!--b-->"));
 
   h.finishFrame();
   EXPECT_THAT(h.textEditor_.getText(), Eq(expected));
@@ -939,8 +938,8 @@ TEST(UndoParityTests, TextTypedJustBeforeAWritebackReachesTheDocument) {
   h.finishFrame();
   h.pauseTyping();
 
-  h.expectPane(InsertedBefore(Replaced(std::string(kParitySvg), "x=\"10\"", "x=\"35\""),
-                              "<circle", "<!--typed-->"));
+  h.expectPane(InsertedBefore(Replaced(std::string(kParitySvg), "x=\"10\"", "x=\"35\""), "<circle",
+                              "<!--typed-->"));
 }
 
 TEST(UndoParityTests, TextTypedDuringRendersEditsTheOpenDocument) {
