@@ -536,7 +536,7 @@ Per ledger:
 | [interactivity_accessibility](../spec_audit/interactivity_accessibility.md)   | 233   | 58           | 6                     | 69        | 9           | 22        | 68               | 1                | 0        | 0                    | 5      | 95    |
 | [painting_properties](../spec_audit/painting_properties.md)                   | 191   | 144          | 12                    | 17        | 2           | 9         | 4                | 3                | 0        | 0                    | 1      | 27    |
 | [text_font_properties](../spec_audit/text_font_properties.md)                 | 566   | 168          | 5                     | 111       | 5           | 239       | 23               | 1                | 14       | 2                    | 52     | 301   |
-| [styling_properties](../spec_audit/styling_properties.md)                     | 375   | 174          | 92                    | 18        | 9           | 58        | 20               | 2                | 2        | 0                    | 6      | 79    |
+| [styling_properties](../spec_audit/styling_properties.md)                     | 375   | 204          | 92                    | 19        | 7           | 29        | 20               | 2                | 2        | 0                    | 2      | 53    |
 | [css_syntax_values](../spec_audit/css_syntax_values.md)                       | 355   | 212          | 14                    | 59        | 14          | 26        | 30               | 0                | 0        | 0                    | 6      | 93    |
 | [selectors_cascade](../spec_audit/selectors_cascade.md)                       | 200   | 99           | 4                     | 10        | 12          | 25        | 50               | 0                | 0        | 0                    | 5      | 42    |
 | [color_compositing](../spec_audit/color_compositing.md)                       | 351   | 135          | 36                    | 16        | 14          | 101       | 43               | 5                | 1        | 0                    | 6      | 125   |
@@ -1012,8 +1012,8 @@ properties that do not exist: the `font-variant` longhands (60), text alignment 
 
 ### Styling chapter and its properties
 
-Ledger: [styling_properties](../spec_audit/styling_properties.md). 375 rows: 174 `conformant`, 92
-`conformant-untested`, 18 `partial`, 9 `divergent`, 58 `missing`, 20 `not-applicable`, 2
+Ledger: [styling_properties](../spec_audit/styling_properties.md). 375 rows: 204 `conformant`, 92
+`conformant-untested`, 19 `partial`, 7 `divergent`, 29 `missing`, 20 `not-applicable`, 2
 `spec-ambiguity`, 2 `legacy`.
 
 160 of the rows are registration cross-checks, and 78 of the 92 `conformant-untested` rows are among

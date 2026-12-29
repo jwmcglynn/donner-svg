@@ -12,6 +12,7 @@
 
 #include "donner/base/ParseWarningSink.h"
 #include "donner/editor/tests/BitmapGoldenCompare.h"
+#include "donner/svg/DonnerController.h"
 #include "donner/svg/SVG.h"
 #include "donner/svg/renderer/Renderer.h"
 
@@ -269,6 +270,60 @@ TEST(DisplayContentsTests, FollowsAStyleChange) {
   group->setStyle("display: inline");
   renderer.draw(*document);
   CompareBitmapToBitmap(renderer.takeSnapshot(), moved, "change_back", PixelmatchIdentityParams());
+}
+
+TEST(DisplayContentsTests, NestedSvgFollowsAStyleChange) {
+  constexpr std::string_view kNested =
+      "<svg id='nested' x='30' y='30' width='20' height='20' viewBox='0 0 10 10'>"
+      "<rect width='5' height='5'/></svg>";
+  const RendererBitmap inViewport = Render(kNested);
+  const RendererBitmap inPlace = Render("<rect width='5' height='5'/>");
+  // Premise: the viewport moves the content.
+  ASSERT_THAT(IdentityMismatchCount(inViewport, inPlace, "nested_premise"), testing::Gt(0));
+
+  std::optional<SVGDocument> document = Parse(kNested);
+  ASSERT_THAT(document, testing::Ne(std::nullopt));
+  std::optional<SVGElement> nested = document->querySelector("#nested");
+  ASSERT_THAT(nested, testing::Ne(std::nullopt));
+
+  Renderer renderer;
+  renderer.draw(*document);
+  CompareBitmapToBitmap(renderer.takeSnapshot(), inViewport, "nested_before",
+                        PixelmatchIdentityParams());
+
+  nested->setStyle("display: contents");
+  renderer.draw(*document);
+  CompareBitmapToBitmap(renderer.takeSnapshot(), inPlace, "nested_to_contents",
+                        PixelmatchIdentityParams());
+
+  nested->setStyle("display: inline");
+  renderer.draw(*document);
+  CompareBitmapToBitmap(renderer.takeSnapshot(), inViewport, "nested_back",
+                        PixelmatchIdentityParams());
+}
+
+TEST(DisplayContentsTests, HitTestFindsTheContentInPlace) {
+  std::optional<SVGDocument> document = Parse(
+      "<g id='group' transform='translate(30)'><rect id='first' width='20' height='10'/></g>"
+      "<svg id='nested' x='30' y='30' width='20' height='20' viewBox='0 0 10 10'>"
+      "<rect id='second' y='10' width='20' height='10'/></svg>");
+  ASSERT_THAT(document, testing::Ne(std::nullopt));
+  document->querySelector("#group")->setStyle("display: contents");
+  document->querySelector("#nested")->setStyle("display: contents");
+
+  DonnerController controller(*document);
+  const auto hit = [&controller](double x, double y) -> std::string {
+    const std::optional<SVGGraphicsElement> element = controller.findIntersecting(Vector2d(x, y));
+    return element ? std::string(element->id()) : "nothing";
+  };
+  EXPECT_THAT(hit(10, 5), testing::Eq("first"));
+  EXPECT_THAT(hit(40, 5), testing::Eq("nothing"));
+  EXPECT_THAT(hit(10, 15), testing::Eq("second"));
+  EXPECT_THAT(hit(40, 40), testing::Eq("nothing"));
+
+  document->querySelector("#group")->setStyle("display: inline");
+  EXPECT_THAT(hit(10, 5), testing::Eq("nothing"));
+  EXPECT_THAT(hit(40, 5), testing::Eq("first"));
 }
 
 TEST(DisplayContentsTests, BoundingBoxLeavesTheBoxOfTheElementOut) {
