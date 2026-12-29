@@ -4,11 +4,15 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdint>
 #include <limits>
+#include <optional>
 #include <sstream>
 #include <string>
+#include <string_view>
+#include <utility>
 #include <vector>
 
 #include "donner/base/tests/BaseTestUtils.h"
@@ -103,6 +107,58 @@ TEST(Color, ByName) {
 
   // Non-existent color
   EXPECT_FALSE(Color::ByName("thisColorDoesNotExist").has_value());
+}
+
+/// @test The system colors of CSS Color 4 have the values of a light color scheme.
+TEST(Color, ByNameSystemColors) {
+  for (const auto& [name, value] : std::to_array<std::pair<std::string_view, Color>>({
+           {"accentcolor", RgbHex(0x0060DF)},   {"accentcolortext", RgbHex(0xFFFFFF)},
+           {"activetext", RgbHex(0xEE0000)},    {"buttonborder", RgbHex(0x000000)},
+           {"buttonface", RgbHex(0xEFEFEF)},    {"buttontext", RgbHex(0x000000)},
+           {"canvas", RgbHex(0xFFFFFF)},        {"canvastext", RgbHex(0x000000)},
+           {"field", RgbHex(0xFFFFFF)},         {"fieldtext", RgbHex(0x000000)},
+           {"graytext", RgbHex(0x6D6D6D)},      {"highlight", RgbHex(0x1967D2)},
+           {"highlighttext", RgbHex(0xFFFFFF)}, {"linktext", RgbHex(0x0000EE)},
+           {"mark", RgbHex(0xFFFF00)},          {"marktext", RgbHex(0x000000)},
+           {"selecteditem", RgbHex(0x1967D2)},  {"selecteditemtext", RgbHex(0xFFFFFF)},
+           {"visitedtext", RgbHex(0x551A8B)},
+       })) {
+    EXPECT_THAT(Color::ByName(name), Optional(value)) << name;
+  }
+}
+
+/// @test Each deprecated system color has the value of the system color that replaces it.
+TEST(Color, ByNameDeprecatedSystemColors) {
+  for (const auto& [name, replacement] :
+       std::to_array<std::pair<std::string_view, std::string_view>>({
+           {"activeborder", "buttonborder"},
+           {"activecaption", "canvas"},
+           {"appworkspace", "canvas"},
+           {"background", "canvas"},
+           {"buttonhighlight", "buttonface"},
+           {"buttonshadow", "buttonface"},
+           {"captiontext", "canvastext"},
+           {"inactiveborder", "buttonborder"},
+           {"inactivecaption", "canvas"},
+           {"inactivecaptiontext", "graytext"},
+           {"infobackground", "canvas"},
+           {"infotext", "canvastext"},
+           {"menu", "canvas"},
+           {"menutext", "canvastext"},
+           {"scrollbar", "canvas"},
+           {"threeddarkshadow", "buttonborder"},
+           {"threedface", "buttonface"},
+           {"threedhighlight", "buttonborder"},
+           {"threedlightshadow", "buttonborder"},
+           {"threedshadow", "buttonborder"},
+           {"window", "canvas"},
+           {"windowframe", "buttonborder"},
+           {"windowtext", "canvastext"},
+       })) {
+    const std::optional<Color> color = Color::ByName(name);
+    EXPECT_THAT(color, Ne(std::nullopt)) << name;
+    EXPECT_EQ(color, Color::ByName(replacement)) << name << " and " << replacement;
+  }
 }
 
 /// @test Color accessors, such as isCurrentColor, hasRGBA, rgba, hasHSLA, hsla
