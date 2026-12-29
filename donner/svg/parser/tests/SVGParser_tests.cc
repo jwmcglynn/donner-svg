@@ -4,9 +4,15 @@
 #include <gtest/gtest.h>
 
 #include <array>
+#include <cstddef>
+#include <functional>
+#include <numeric>
+#include <optional>
 #include <ostream>
 #include <string>
+#include <string_view>
 #include <utility>
+#include <vector>
 
 #include "donner/base/ParseWarningSink.h"
 #include "donner/base/ThreadingConfig.h"
@@ -292,6 +298,82 @@ TEST(SVGParser, CssImportDiagnosticsDoNotBypassStylesheetPayloadAdmission) {
               testing::Contains(testing::Field(&ParseDiagnostic::reason,
                                                testing::HasSubstr("parsed-payload budget"))));
   EXPECT_THAT(warnings.resourceLimitExceeded(), testing::IsFalse());
+}
+
+/// Parse an SVG with \p sheetCount style elements that each contain \p css, with a budget of 64 KiB
+/// for parsed values.
+ParseResult<SVGDocument> ParseEqualStylesheets(std::size_t sheetCount, std::string_view css) {
+  std::string source = "<svg xmlns='http://www.w3.org/2000/svg'>";
+  for (std::size_t i = 0; i < sheetCount; ++i) {
+    source.append("<style>").append(css).append("</style>");
+  }
+  source += "</svg>";
+
+  SVGParser::Options options;
+  options.maximumParsedPayloadSize = 64 * 1024;
+  ParseWarningSink warnings;
+  return SVGParser::ParseSVG(source, warnings, options);
+}
+
+/// The bytes reserved for the style sheet of each child of the root, or 0 without a reservation.
+/// Also checks that exactly the children with a style sheet in use have bytes.
+std::vector<std::size_t> StylesheetBytesOfChildren(SVGDocument& document) {
+  const auto& budget = document.registry().ctx().get<components::ParsedPayloadResourceBudget>();
+  std::vector<std::size_t> result;
+  for (std::optional<SVGElement> child = document.svgElement().firstChild(); child.has_value();
+       child = child->nextSibling()) {
+    const EntityHandle handle = child->entityHandle();
+    result.push_back(budget.reservedBytes(
+        handle.entity(), components::ParsedPayloadResourceBudget::Category::Stylesheet));
+    EXPECT_THAT(result.back() != 0, testing::Eq(handle.all_of<components::StylesheetComponent>()))
+        << "style element " << result.size() - 1;
+  }
+  return result;
+}
+
+TEST(SVGParser, StylesheetsThatAreAllTooLargeToReadHaveNoBytes) {
+  std::string css;
+  for (std::size_t i = 0; i < 16; ++i) {
+    css.append("rect{stroke-dasharray:0 0 0 0}");
+  }
+  // The room that reading one of these sheets needs is larger than the whole budget.
+  ASSERT_THAT(components::ParsedPayloadResourceBudget::estimateStylesheetPreflightBytes(css.size(),
+                                                                                        css.size()),
+              testing::Optional(testing::Gt(std::size_t{64 * 1024})));
+
+  auto result = ParseEqualStylesheets(16, css);
+  ASSERT_THAT(result, NoParseError());
+  SVGDocument document = std::move(result).result();
+  const auto& stats =
+      document.registry().ctx().get<components::ParsedPayloadResourceBudget>().securityStats();
+
+  EXPECT_THAT(stats.rejected, testing::IsTrue());
+  EXPECT_THAT(stats.retainedBytes, testing::Le(std::size_t{64 * 1024}));
+  EXPECT_THAT(stats.stylesheetBytes, testing::Eq(0u)) << "a sheet that is not in use has bytes";
+  EXPECT_THAT(StylesheetBytesOfChildren(document),
+              AllOf(testing::SizeIs(16), testing::Each(testing::Eq(0u))));
+}
+
+TEST(SVGParser, FirstStylesheetsAreUsedUntilTheBudgetIsFull) {
+  constexpr std::size_t kSheetCount = 256;
+  auto result = ParseEqualStylesheets(kSheetCount, "rect{stroke-dasharray:0 0 0 0}");
+  ASSERT_THAT(result, NoParseError());
+  SVGDocument document = std::move(result).result();
+  const auto& stats =
+      document.registry().ctx().get<components::ParsedPayloadResourceBudget>().securityStats();
+
+  EXPECT_THAT(stats.rejected, testing::IsTrue());
+  EXPECT_THAT(stats.retainedBytes, testing::Le(std::size_t{64 * 1024}));
+  EXPECT_THAT(stats.stylesheetBytes, testing::Gt(0u)) << "no sheet is in use";
+
+  const std::vector<std::size_t> bytes = StylesheetBytesOfChildren(document);
+  ASSERT_THAT(bytes, testing::SizeIs(kSheetCount));
+  EXPECT_THAT(bytes.front(), testing::Gt(0u));
+  EXPECT_THAT(bytes.back(), testing::Eq(0u));
+  EXPECT_THAT(bytes, testing::WhenSortedBy(std::greater<>(), testing::ElementsAreArray(bytes)))
+      << "a sheet is in use behind one that found no room";
+  EXPECT_THAT(std::accumulate(bytes.begin(), bytes.end(), std::size_t{0}),
+              testing::Eq(stats.stylesheetBytes));
 }
 
 TEST(SVGParser, ExpandedMaskLayersAreChargedToParsedPayloadBudget) {
