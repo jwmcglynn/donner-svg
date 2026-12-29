@@ -195,7 +195,8 @@ TEST_F(SourcePaneTest, TypingInAnEntityReadsTheWholeTextOnce) {
 TEST_F(SourcePaneTest, TypingInAStyleSheetNextToBrokenTextReadsTheWholeTextOnce) {
   std::string source = svg::source::ApplyToText(std::string(kPlainSvg),
                                                 {"<g id", "<style>rect{x:1px}</style><g id"});
-  source.insert(source.find("<g id"), std::string(20'000, ' '));
+  // Not next to the broken text, because a try of that text reads the text around it as well.
+  source.insert(source.find("<style"), std::string(20'000, ' '));
   load(source);
   if (HasFatalFailure()) {
     return;
