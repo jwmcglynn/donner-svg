@@ -465,6 +465,32 @@ bool RequiresCssLengthUnits(std::string_view name) {
          name == "text-decoration-thickness" || name == "vertical-align" || name == "inline-size";
 }
 
+/// Returns \p declaration with the unit `px` if it gives `width` or `height` a number other than
+/// zero, or `std::nullopt` if there is no unit to add.
+///
+/// This is for the `style` attribute only. Chrome and Safari read that attribute of an SVG element
+/// in quirks mode, and files rely on it. Style sheets need the unit.
+/// @see https://quirks.spec.whatwg.org/#the-unitless-length-quirk
+std::optional<css::Declaration> WithSizeUnit(const css::Declaration& declaration) {
+  if ((declaration.name != "width" && declaration.name != "height") ||
+      declaration.values.size() != 1) {
+    return std::nullopt;
+  }
+  const auto* token = std::get_if<css::Token>(&declaration.values.front().value);
+  if (token == nullptr || !token->is<css::Token::Number>()) {
+    return std::nullopt;
+  }
+  const auto& number = token->get<css::Token::Number>();
+  if (number.value == 0.0) {
+    return std::nullopt;
+  }
+  css::Declaration result = declaration;
+  result.values.front() = css::ComponentValue(css::Token(
+      css::Token::Dimension(number.value, "px", Lengthd::Unit::Px, number.valueString, number.type),
+      token->offset().offset.value_or(0), token->sourceByteLength()));
+  return result;
+}
+
 ParseDiagnostic InvalidDecoration() {
   ParseDiagnostic error;
   error.reason = "Invalid text-decoration value";
@@ -4743,7 +4769,8 @@ bool ParseExpandedVariable(PropertyRegistry& properties, const css::Declaration&
       return true;
     }
   }
-  return !properties.parseProperty(declaration, winner.specificity);
+  // INVARIANT: A size from a variable needs its unit in a `style` attribute too.
+  return !WithSizeUnit(declaration) && !properties.parseProperty(declaration, winner.specificity);
 }
 
 using DeferredPropertyValidateFn =
@@ -4931,7 +4958,9 @@ void PropertyRegistry::applyResolvedVariableGroup(const parser::UnparsedProperty
 #endif
 
 std::optional<ParseDiagnostic> PropertyRegistry::storeDeferredProperty(
-    const css::Declaration& declaration, css::Specificity specificity) {
+    const css::Declaration& written, css::Specificity specificity) {
+  const auto withUnit = specificity.isStyleAttribute() ? WithSizeUnit(written) : std::nullopt;
+  const css::Declaration& declaration = withUnit ? *withUnit : written;
   if (auto error = ValidateDeferredProperty(declaration)) {
     return error;
   }

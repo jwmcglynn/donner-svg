@@ -918,6 +918,9 @@ public:
   /**
    * Parse a single declaration, adding it to the property registry.
    *
+   * A `width` or `height` without a unit is in pixels if \p specificity is that of a `style`
+   * attribute. This is what Chrome and Safari do. In other CSS it is an error.
+   *
    * @param declaration Declaration to parse.
    * @param specificity Specificity of the declaration.
    * @return Error if the declaration had errors parsing or the property is not supported.
@@ -1111,7 +1114,7 @@ public:
   friend std::ostream& operator<<(std::ostream& os, const PropertyRegistry& registry);
 
 private:
-  std::optional<ParseDiagnostic> storeDeferredProperty(const css::Declaration& declaration,
+  std::optional<ParseDiagnostic> storeDeferredProperty(const css::Declaration& written,
                                                        css::Specificity specificity);
   void discardSupersededVariableDeclarations();
   void applyResolvedVariableGroup(const parser::UnparsedProperty& original,
