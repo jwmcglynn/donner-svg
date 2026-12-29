@@ -644,13 +644,16 @@ void ResetOverLimitTextComponent(EntityHandle handle) {
   (void)components::InvalidateTextLayout(handle);
 }
 
-std::optional<ParseDiagnostic> ProjectTextContents(EntityHandle handle, const xml::XMLNode& node) {
-  if (!handle.all_of<components::TextComponent>()) {
-    return std::nullopt;
-  }
+/// The size of the text or of the style sheet of an element.
+struct ProjectedContentSize {
+  std::size_t bytes = 0;
+  std::size_t chunks = 0;  ///< Texts, and for a text also its child elements.
+};
 
-  std::size_t contentBytes = 0;
-  std::size_t chunkCount = 0;
+/// Measure the text of \p node, whose entity is \p handle, up to the limit for its parts.
+ParseResult<ProjectedContentSize> CountTextProjection(EntityHandle handle,
+                                                      const xml::XMLNode& node) {
+  ProjectedContentSize size;
   const std::size_t maximumChunks =
       handle.registry()->ctx().get<components::SVGDocumentContext>().maximumContentProjectionChunks;
   auto& mutations = handle.registry()->ctx().get<donner::components::TreeMutationContext>();
@@ -658,23 +661,34 @@ std::optional<ParseDiagnostic> ProjectTextContents(EntityHandle handle, const xm
        child = child->nextSibling()) {
     ++mutations.textSiblingsRead;
     if (child->type() == xml::XMLNode::Type::Data || child->type() == xml::XMLNode::Type::CData) {
-      ++chunkCount;
+      ++size.chunks;
       if (const auto value = child->value();
-          value && !CheckedAddProjectionSize(contentBytes, value->size())) {
-        ResetOverLimitTextComponent(handle);
+          value && !CheckedAddProjectionSize(size.bytes, value->size())) {
         return ParseDiagnostic::Error("Text content size overflow",
                                       node.getNodeLocation().value_or(FallbackRange()));
       }
     } else if (child->type() == xml::XMLNode::Type::Element) {
-      ++chunkCount;
+      ++size.chunks;
     }
-    if (chunkCount > maximumChunks) {
-      ResetOverLimitTextComponent(handle);
+    if (size.chunks > maximumChunks) {
       return ParseDiagnostic::Error("Text content has too many chunks",
                                     node.getNodeLocation().value_or(FallbackRange()));
     }
   }
+  return size;
+}
 
+std::optional<ParseDiagnostic> ProjectTextContents(EntityHandle handle, const xml::XMLNode& node) {
+  if (!handle.all_of<components::TextComponent>()) {
+    return std::nullopt;
+  }
+
+  const ParseResult<ProjectedContentSize> size = CountTextProjection(handle, node);
+  if (size.hasError()) {
+    ResetOverLimitTextComponent(handle);
+    return size.error();
+  }
+  const auto [contentBytes, chunkCount] = size.result();
   const std::optional<std::size_t> projectedBytes = ProjectedContentBytes(contentBytes, chunkCount);
   auto& budget = handle.registry()->ctx().get<components::ParsedPayloadResourceBudget>();
   if (!projectedBytes.has_value() ||
@@ -736,16 +750,11 @@ bool ProjectIncrementalStyleEdit(components::StylesheetComponent& projected,
                                  delta.insertedLength, changed);
 }
 
-struct ProjectedStyleSize {
-  std::size_t bytes;
-  std::size_t chunks;
-};
-
-ParseResult<ProjectedStyleSize> FallbackDirectStyleSize(const xml::XMLNode& node,
-                                                        std::size_t maximumChunks) {
-  ProjectedStyleSize size{0, 0};
+ParseResult<ProjectedContentSize> FallbackDirectStyleSize(const xml::XMLNode& node,
+                                                          std::size_t maximumChunks) {
+  ProjectedContentSize size{0, 0};
   if (const std::optional<RcString> value = node.value(); value.has_value()) {
-    size = ProjectedStyleSize{value->size(), value->empty() ? std::size_t{0} : std::size_t{1}};
+    size = ProjectedContentSize{value->size(), value->empty() ? std::size_t{0} : std::size_t{1}};
   }
   if (size.chunks > maximumChunks) {
     return ParseDiagnostic::Error("Stylesheet has too many content chunks",
@@ -754,8 +763,8 @@ ParseResult<ProjectedStyleSize> FallbackDirectStyleSize(const xml::XMLNode& node
   return size;
 }
 
-ParseResult<ProjectedStyleSize> CountStyleProjection(const xml::XMLNode& node,
-                                                     std::size_t maximumChunks) {
+ParseResult<ProjectedContentSize> CountStyleProjection(const xml::XMLNode& node,
+                                                       std::size_t maximumChunks) {
   std::size_t contentBytes = 0;
   std::size_t chunkCount = 0;
   bool foundContentChild = false;
@@ -776,7 +785,7 @@ ParseResult<ProjectedStyleSize> CountStyleProjection(const xml::XMLNode& node,
     }
   }
   return foundContentChild
-             ? ParseResult<ProjectedStyleSize>(ProjectedStyleSize{contentBytes, chunkCount})
+             ? ParseResult<ProjectedContentSize>(ProjectedContentSize{contentBytes, chunkCount})
              : FallbackDirectStyleSize(node, maximumChunks);
 }
 
@@ -911,7 +920,8 @@ components::StylesheetComponent* FindCssStylesheet(EntityHandle handle) {
   return stylesheet;
 }
 
-/// Read the CSS text of \p node, if parsing it fits the limits of the document.
+/// Read the CSS text of \p node, if parsing it fits the limits of the document. After an error, the
+/// caller must call \ref ResetOverLimitStyleComponent, which also releases the bytes.
 ParseResult<ProjectedStyleContents> ReadStyleWithinLimits(EntityHandle handle,
                                                           const xml::XMLNode& node) {
   auto& context = handle.registry()->ctx();
@@ -919,8 +929,6 @@ ParseResult<ProjectedStyleContents> ReadStyleWithinLimits(EntityHandle handle,
   const auto counts = CountStyleProjection(
       node, context.get<components::SVGDocumentContext>().maximumContentProjectionChunks);
   if (counts.hasError()) {
-    (void)budget.reserve(handle.entity(), 0,
-                         components::ParsedPayloadResourceBudget::Category::Stylesheet);
     return counts.error();
   }
   const auto [contentBytes, chunkCount] = counts.result();
@@ -932,8 +940,6 @@ ParseResult<ProjectedStyleContents> ReadStyleWithinLimits(EntityHandle handle,
     if (!projectedSourceBytes.has_value()) {
       budget.recordRejection();
     }
-    (void)budget.reserve(handle.entity(), 0,
-                         components::ParsedPayloadResourceBudget::Category::Stylesheet);
     return StylesheetBudgetError(node);
   }
   const std::optional<std::size_t> preflightBytes =
@@ -942,7 +948,7 @@ ParseResult<ProjectedStyleContents> ReadStyleWithinLimits(EntityHandle handle,
   if (!preflightBytes.has_value() ||
       !budget.canReserve(handle.entity(), *preflightBytes,
                          components::ParsedPayloadResourceBudget::Category::Stylesheet)) {
-    budget.recordRejection();
+    budget.recordRefusal(components::ParsedPayloadResourceBudget::Category::Stylesheet);
     return StylesheetBudgetError(node);
   }
 
@@ -952,7 +958,8 @@ ParseResult<ProjectedStyleContents> ReadStyleWithinLimits(EntityHandle handle,
 }
 
 /// Reserve the bytes that \p projected, parsed from \p sourceBytes of \p node, keeps in memory.
-/// They replace the bytes that \p handle had reserved for its stylesheet.
+/// They replace the bytes that \p handle had reserved for its stylesheet. The same holds after an
+/// error as for \ref ReadStyleWithinLimits.
 std::optional<ParseDiagnostic> ReserveStylesheet(EntityHandle handle, const xml::XMLNode& node,
                                                  std::size_t sourceBytes,
                                                  const components::StylesheetComponent& projected) {
@@ -1019,9 +1026,13 @@ std::optional<ParseDiagnostic> MaybeSyncNonCssStylesheet(EntityHandle handle,
   return std::nullopt;
 }
 
+/// Remove the rules or the text of \p stylesheet, which belongs to \p handle, and release its
+/// bytes.
 void ResetOverLimitStyleComponent(EntityHandle handle,
                                   components::StylesheetComponent& stylesheet) {
   stylesheet = stylesheet.withoutContents();
+  (void)handle.registry()->ctx().get<components::ParsedPayloadResourceBudget>().reserve(
+      handle.entity(), 0, components::ParsedPayloadResourceBudget::Category::Stylesheet);
   MarkStylesheetChanged(handle);
 }
 
@@ -1071,8 +1082,6 @@ std::optional<ParseDiagnostic> ParseNewStyleContents(EntityHandle handle,
   }
   auto contents = ReadStyleWithinLimits(handle, node);
   if (contents.hasError()) {
-    (void)handle.registry()->ctx().get<components::ParsedPayloadResourceBudget>().reserve(
-        handle.entity(), 0, components::ParsedPayloadResourceBudget::Category::Stylesheet);
     ResetOverLimitStyleComponent(handle, *stylesheet);
     return contents.error();
   }
@@ -1081,8 +1090,6 @@ std::optional<ParseDiagnostic> ParseNewStyleContents(EntityHandle handle,
   projected.parseStylesheet(std::string_view(contents.result().text));
   projected.disabled = stylesheet->disabled && projected.text == stylesheet->text;
   if (auto diagnostic = ReserveStylesheet(handle, node, contents.result().sourceBytes, projected)) {
-    (void)handle.registry()->ctx().get<components::ParsedPayloadResourceBudget>().reserve(
-        handle.entity(), 0, components::ParsedPayloadResourceBudget::Category::Stylesheet);
     ResetOverLimitStyleComponent(handle, *stylesheet);
     return diagnostic;
   }
@@ -1363,7 +1370,8 @@ void UpdateAttributeValues(SVGElement element, bool hasValues) {
   }
 }
 
-/// Remove the text or the style rules that \p element uses, and keep its child nodes.
+/// Remove the text or the style rules that \p element uses, and keep its child nodes and the bytes
+/// of its attributes.
 void RemoveContentsInUse(EntityHandle element) {
   if (element.all_of<components::TextComponent>()) {
     ResetOverLimitTextComponent(element);
@@ -1373,9 +1381,9 @@ void RemoveContentsInUse(EntityHandle element) {
   }
   if (auto* descriptive = element.try_get<components::DescriptiveTextComponent>()) {
     descriptive->text = RcString();
+    (void)element.registry()->ctx().get<components::ParsedPayloadResourceBudget>().reserve(
+        element.entity(), 0, components::ParsedPayloadResourceBudget::Category::ProjectedText);
   }
-  element.registry()->ctx().get<components::ParsedPayloadResourceBudget>().release(
-      element.entity());
   components::TreeMutation::InvalidateTextContentStyles(element);
 }
 
@@ -1781,7 +1789,7 @@ SVGDocument::SVGDocument(SVGDocumentHandle documentState, Settings settings,
   registry.ctx().emplace<xml::components::XMLNamespaceContext>(registry);
   ensureTreeModelHooks(registry);
   if (!ontoEntityHandle) {
-    documentState_->setFinishChange(&SVGDocument::divideAttributeBudget);
+    documentState_->setFinishChange(&SVGDocument::divideParsedPayloadBudget);
   }
 }
 
@@ -3356,46 +3364,140 @@ void SVGDocument::ensureTreeModelHooks(Registry& registry) {
 
 namespace {
 
-/// Whether an element in the document has no room for its attributes, and could have room now.
-bool NeedsAttributeBudgetDivision(Registry& registry) {
+/// Whether an element in the document has no room for its attributes or its contents, and could
+/// have room now.
+bool NeedsBudgetDivision(Registry& registry) {
   const auto* budget = registry.ctx().find<components::ParsedPayloadResourceBudget>();
+  if (budget == nullptr || !budget->hasChanged()) {
+    return false;
+  }
   const auto marked = registry.view<components::NoAttributeRoomComponent>();
-  return budget != nullptr && budget->hasChanged() &&
+  return budget->hasRefusedContents() ||
          std::any_of(marked.begin(), marked.end(), [&](Entity entity) {
            return components::IsEntityAttachedToDocument(registry, entity);
          });
 }
 
-/// Release the bytes of the attributes of \p elements.
-void ReleaseAttributes(Registry& registry, const std::vector<Entity>& elements) {
+/// The category of the contents of \p element, or `std::nullopt` if the division leaves them as
+/// they are. That is a `<style>` with another type than CSS, whose text has no effect.
+std::optional<components::ParsedPayloadResourceBudget::Category> DividedContentsCategory(
+    EntityHandle element) {
+  using Category = components::ParsedPayloadResourceBudget::Category;
+  if (element.get<components::ElementTypeComponent>().type() != ElementType::Style) {
+    return Category::ProjectedText;
+  }
+  const auto* stylesheet = element.try_get<components::StylesheetComponent>();
+  return stylesheet == nullptr || stylesheet->isCssType() ? std::optional(Category::Stylesheet)
+                                                          : std::nullopt;
+}
+
+/// Release the bytes of the attributes and the contents of \p elements.
+/// @return The bytes that the contents of each element had.
+std::vector<std::size_t> ReleaseValues(Registry& registry, const std::vector<Entity>& elements) {
   auto& budget = registry.ctx().get<components::ParsedPayloadResourceBudget>();
+  std::vector<std::size_t> contentBytes;
+  contentBytes.reserve(elements.size());
   for (const Entity entity : elements) {
     auto* noRoom = registry.try_get<components::NoAttributeRoomComponent>(entity);
     if (noRoom != nullptr && budget.hasReservation(entity)) {
       noRoom->isEmptied = false;
     }
     (void)budget.reserve(entity, 0, components::ParsedPayloadResourceBudget::Category::Attribute);
+    const auto category = DividedContentsCategory(EntityHandle(registry, entity));
+    contentBytes.push_back(category ? budget.reservedBytes(entity, *category) : 0);
+    if (category) {
+      (void)budget.reserve(entity, 0, *category);
+    }
+  }
+  return contentBytes;
+}
+
+/// The bytes that must be free to read the text or the style sheet of \p element from its nodes, or
+/// `std::nullopt` if it has no nodes or is over another limit.
+std::optional<std::size_t> BytesToReadContents(EntityHandle element) {
+  const ElementType type = element.get<components::ElementTypeComponent>().type();
+  const bool hasText = element.all_of<components::TextComponent>();
+  if (!hasText && type != ElementType::Style && !IsDescriptiveElementType(type)) {
+    return 0;
+  }
+  const std::optional<xml::XMLNode> node = xml::XMLNode::TryCast(element);
+  if (!node.has_value()) {
+    return std::nullopt;
+  }
+  const auto size = hasText ? CountTextProjection(element, *node)
+                            : CountStyleProjection(*node, element.registry()
+                                                              ->ctx()
+                                                              .get<components::SVGDocumentContext>()
+                                                              .maximumContentProjectionChunks);
+  if (size.hasError()) {
+    return std::nullopt;
+  }
+  const auto [contentBytes, chunkCount] = size.result();
+  const std::optional<std::size_t> bytes = ProjectedContentBytes(contentBytes, chunkCount);
+  return type == ElementType::Style && bytes.has_value()
+             ? components::ParsedPayloadResourceBudget::estimateStylesheetPreflightBytes(
+                   contentBytes, *bytes)
+             : bytes;
+}
+
+/// Whether \p element uses the text or the style sheet in its nodes.
+///
+/// @param bytes Bytes that it had in the budget.
+bool UsesContents(EntityHandle element, std::size_t bytes) {
+  const auto* text = element.try_get<components::TextComponent>();
+  const auto* descriptive = element.try_get<components::DescriptiveTextComponent>();
+  const auto* stylesheet = element.try_get<components::StylesheetComponent>();
+  return bytes != 0 || (text != nullptr && !text->text.empty()) ||
+         (descriptive != nullptr && !descriptive->text.empty()) ||
+         (stylesheet != nullptr && !stylesheet->text.empty());
+}
+
+/// Let \p element use its text or its style sheet if there is room for it, and remove it otherwise.
+///
+/// @param bytesBefore Bytes that the contents had in the budget.
+void DivideContents(EntityHandle element, std::size_t bytesBefore) {
+  const auto category = DividedContentsCategory(element);
+  if (!category.has_value()) {
+    return;
+  }
+  auto& budget = element.registry()->ctx().get<components::ParsedPayloadResourceBudget>();
+  const bool isInUse = UsesContents(element, bytesBefore);
+  const std::size_t bytesToRead = BytesToReadContents(element).value_or(bytesBefore);
+  if (budget.canReserve(element.entity(), bytesToRead, *category) &&
+      budget.reserve(element.entity(), bytesBefore, *category)) {
+    if (!isInUse && bytesToRead != 0) {
+      components::AcceptSelectorTextValueProjection(element);
+      ApplySvgModelContents(element);
+    }
+    return;
+  }
+  budget.setHasRefusedContents(true);
+  if (isInUse) {
+    RemoveContentsInUse(element);
   }
 }
 
 }  // namespace
 
-void SVGDocument::divideAttributeBudget(Registry& registry) {
-  if (!NeedsAttributeBudgetDivision(registry)) {
+void SVGDocument::divideParsedPayloadBudget(Registry& registry) {
+  if (!NeedsBudgetDivision(registry)) {
     return;
   }
   SVGDocument document(
       registry.ctx().get<components::SVGDocumentContext>().getSharedDocumentState());
   const std::vector<Entity> elements =
       CollectAttachedElementsPreOrder(registry, document.rootEntityHandle().entity());
-  ReleaseAttributes(registry, elements);
-  for (const Entity entity : elements) {
-    const EntityHandle element(registry, entity);
+  auto& budget = registry.ctx().get<components::ParsedPayloadResourceBudget>();
+  budget.setHasRefusedContents(false);
+  const std::vector<std::size_t> contentBytes = ReleaseValues(registry, elements);
+  for (std::size_t i = 0; i < elements.size(); ++i) {
+    const EntityHandle element(registry, elements[i]);
     const auto* noRoom = element.try_get<components::NoAttributeRoomComponent>();
     const bool hadRoom = noRoom == nullptr;
     const bool isEmptied = noRoom != nullptr && noRoom->isEmptied;
     const bool hasRoom = components::ReserveAttributes(element);
     if (hadRoom && hasRoom) {
+      DivideContents(element, contentBytes[i]);
       continue;
     }
     if (!hasRoom) {
@@ -3403,6 +3505,7 @@ void SVGDocument::divideAttributeBudget(Registry& registry) {
         components::AcceptSelectorTextValueProjection(element);
         UpdateAttributeValues(SVGElement(element), /*hasValues=*/false);
         RemoveContentsInUse(element);
+        budget.release(element.entity());
       }
       element.get<components::NoAttributeRoomComponent>().isEmptied = true;
       continue;
@@ -3416,7 +3519,7 @@ void SVGDocument::divideAttributeBudget(Registry& registry) {
     }
     ApplySvgModelContents(element);
   }
-  registry.ctx().get<components::ParsedPayloadResourceBudget>().clearChanged();
+  budget.clearChanged();
 }
 
 std::optional<ParseDiagnostic> SVGDocument::projectXMLSubtree(

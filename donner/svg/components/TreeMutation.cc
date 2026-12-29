@@ -423,7 +423,7 @@ bool PreflightCssStylesheetBudget(ParsedPayloadResourceBudget& budget, Entity en
   if (!preflightBytes.has_value() ||
       !budget.canReserve(entity, *preflightBytes,
                          ParsedPayloadResourceBudget::Category::Stylesheet)) {
-    budget.recordRejection();
+    budget.recordRefusal(ParsedPayloadResourceBudget::Category::Stylesheet);
     return false;
   }
   return true;

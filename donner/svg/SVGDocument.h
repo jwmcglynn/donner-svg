@@ -816,18 +816,18 @@ private:
   static void upgradeTreeModelHooksForLiveEditing(Registry& registry);
 
   /**
-   * Divide the budget for parsed values among the attributes of the elements in document order, if
-   * an element in the document is marked with \ref components::NoAttributeRoomComponent and the
-   * reserved bytes changed. This runs at the end of each change, see
-   * \ref DocumentState::setFinishChange.
+   * Divide the budget for parsed values among the attributes and the contents of the elements in
+   * document order, as a parse does. Contents are texts and style sheets. This runs at the end of
+   * each change, see \ref DocumentState::setFinishChange, if the reserved bytes changed and an
+   * element has no room for its attributes or its contents.
    *
-   * Texts, style sheets and removed elements that are not destroyed yet keep the bytes that they
-   * have and take no part in this. If they fill most of the budget, other elements can have room
-   * for their attributes than after a parse of the same document.
+   * Removed elements that are not destroyed yet and style properties with many values keep the
+   * bytes that they have and take no part in this. If they fill most of the budget, other elements
+   * can have room than after a parse of the same document.
    *
    * @param registry Registry of the document.
    */
-  static void divideAttributeBudget(Registry& registry);
+  static void divideParsedPayloadBudget(Registry& registry);
 
   /**
    * Make a change directly on the XML tree, and build the SVG elements that it adds.

@@ -460,8 +460,10 @@ that entry is undone first.
   others stay applied.
 - On macOS, the native menu turns Undo off during a text session on the canvas, and Cmd+Z does
   nothing there until the session ends.
-- Near the size limit for parsed values, a changed document can use the attributes of other elements
-  than the same text after a parse, because texts and style sheets keep the room that they have.
+- Near the size limit for parsed values, a changed document can use the attributes, texts and style
+  sheets of other elements than the same text after a parse. Reading a style sheet needs more room
+  than keeping it, so one that is in use can stay as long as everything fits. Style properties with
+  many values, such as a long `mask`, also keep the room that they have.
 - A removed element with its attributes and contents counts for that limit as long as the
   application holds it, so that it can be inserted again. An element without room for its attributes
   can use the freed room from the next change on.

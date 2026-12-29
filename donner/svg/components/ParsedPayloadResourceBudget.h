@@ -71,7 +71,8 @@ public:
       : limits_(other.limits_),
         stats_(other.stats_),
         family_(std::move(other.family_)),
-        reservations_(std::move(other.reservations_)) {
+        reservations_(std::move(other.reservations_)),
+        hasRefusedContents_(other.hasRefusedContents_) {
     other.stats_.retainedBytes = 0;
     other.stats_.attributeBytes = 0;
     other.stats_.stylesheetBytes = 0;
@@ -106,7 +107,7 @@ public:
   bool reserve(Entity entity, std::size_t bytes, Category category) {
     changed_ = true;
     if (!canReserve(entity, bytes, category)) {
-      recordRejection();
+      recordRefusal(category);
       return false;
     }
 
@@ -117,7 +118,7 @@ public:
       const std::size_t additional = bytes - previous;
       if (family_ &&
           !family_->reserve(DocumentResourceFamilyBudget::Kind::ParsedPayload, additional)) {
-        recordRejection();
+        recordRefusal(category);
         return false;
       }
       stats_.retainedBytes += additional;
@@ -162,6 +163,13 @@ public:
   /// Let \ref hasChanged report later changes only.
   void clearChanged() { changed_ = false; }
 
+  /// Whether the text or the style sheet of an element found no room, so it is not in use. Such an
+  /// element is not marked itself.
+  [[nodiscard]] bool hasRefusedContents() const { return hasRefusedContents_; }
+
+  /// Set the value of \ref hasRefusedContents, after looking for room for all contents.
+  void setHasRefusedContents(bool value) { hasRefusedContents_ = value; }
+
   /// Release every parsed-payload reservation owned by one entity.
   void release(Entity entity) {
     for (std::size_t index = 0; index < reservations_.size(); ++index) {
@@ -203,6 +211,13 @@ public:
   void recordRejection() {
     ++stats_.rejectedReservations;
     stats_.rejected = true;
+  }
+
+  /// Record that \p category has no room for the attributes or the contents of an element.
+  void recordRefusal(Category category) {
+    recordRejection();
+    hasRefusedContents_ = hasRefusedContents_ || category == Category::Stylesheet ||
+                          category == Category::ProjectedText;
   }
 
   /// Current category accounting and cumulative rejection state.
@@ -352,7 +367,8 @@ private:
   std::shared_ptr<DocumentResourceFamilyBudget> family_;
   std::array<Reservations, 4> reservations_;
   mutable std::uint64_t lookupProbes_ = 0;
-  bool changed_ = true;  ///< See \ref hasChanged.
+  bool changed_ = true;              ///< See \ref hasChanged.
+  bool hasRefusedContents_ = false;  ///< See \ref hasRefusedContents.
 };
 
 }  // namespace donner::svg::components
