@@ -708,13 +708,7 @@ SourceViewImpl::SourceViewImpl(SVGDocument doc, std::string text, std::size_t pr
       options(opts),
       doctypeDeclaration(ExtractParsedDoctypeDeclarations(document.registry(), sourceText)),
       hasDoctypeOrEntities(!doctypeDeclaration.empty()),
-      observer(std::make_unique<Observer>(*this)) {
-  attachObserver();
-}
-
-SourceViewImpl::~SourceViewImpl() {
-  detachObserver();
-}
+      observer(*this) {}
 
 Registry& SourceViewImpl::registry() {
   return document.handle()->registry();
@@ -772,18 +766,8 @@ void SourceViewImpl::attachObserver() {
     reg.ctx().emplace<TreeMutationContext>();
   }
   internal::UpgradeSvgTreeModelHooksForLiveEditing(reg);
-  reg.ctx().get<TreeMutationContext>().observer = observer.get();
-}
-
-void SourceViewImpl::detachObserver() {
-  if (!document.handle()) {
-    return;
-  }
-  Registry& reg = registry();
-  if (auto* ctx = reg.ctx().find<TreeMutationContext>();
-      ctx != nullptr && ctx->observer == observer.get()) {
-    ctx->observer = nullptr;
-  }
+  reg.ctx().get<TreeMutationContext>().observer =
+      std::shared_ptr<donner::components::TreeObserver>(shared_from_this(), &observer);
 }
 
 bool SourceViewImpl::initializeLengthsFromSource() {
@@ -1026,7 +1010,7 @@ std::optional<SourceRange> SourceViewImpl::Observer::attributeValueRange(
   return node.valid() ? owner_.attributeValueRange(node.entity(), name) : std::nullopt;
 }
 
-SourceView::SourceView(std::unique_ptr<SourceViewImpl> impl) : impl_(std::move(impl)) {}
+SourceView::SourceView(std::shared_ptr<SourceViewImpl> impl) : impl_(std::move(impl)) {}
 SourceView::~SourceView() = default;
 SourceView::SourceView(SourceView&& other) noexcept = default;
 SourceView& SourceView::operator=(SourceView&& other) noexcept = default;
@@ -1096,8 +1080,9 @@ ParseResult<SourceView> SourceView::Open(std::string_view text, ParseWarningSink
   if (parsed.hasError()) {
     return std::move(parsed.error());
   }
-  auto impl = std::make_unique<SourceViewImpl>(std::move(parsed.result()), std::move(ownedSource),
+  auto impl = std::make_shared<SourceViewImpl>(std::move(parsed.result()), std::move(ownedSource),
                                                0, 0, options);
+  impl->attachObserver();
   impl->sourceEncoding = encoding;
   if (!impl->initializeLengthsFromSource()) {
     impl->lengthsValid = false;
@@ -1107,7 +1092,7 @@ ParseResult<SourceView> SourceView::Open(std::string_view text, ParseWarningSink
 
 Expected<SourceView, DomError> SourceView::Attach(SVGDocument document, const Options& options) {
   if (const auto* treeCtx = document.handle()->registry().ctx().find<TreeMutationContext>();
-      treeCtx != nullptr && treeCtx->observer != nullptr) {
+      treeCtx != nullptr && treeCtx->hasObserver()) {
     return Unexpected(
         DomError{DomErrorType::InvalidStateError, RcString("Document already has a SourceView")});
   }
@@ -1120,7 +1105,8 @@ Expected<SourceView, DomError> SourceView::Attach(SVGDocument document, const Op
                                RcString("Serialized SVG exceeds maximum configured source size")});
   }
   auto impl =
-      std::make_unique<SourceViewImpl>(std::move(document), std::move(*written), 0, 0, options);
+      std::make_shared<SourceViewImpl>(std::move(document), std::move(*written), 0, 0, options);
+  impl->attachObserver();
   if (!impl->initializeLengthsFromSource()) {
     impl->lengthsValid = false;
   }

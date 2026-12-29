@@ -91,9 +91,9 @@ void AppendCustomReferences(std::string_view text, std::vector<std::string_view>
 /// Return true if any attached node in \p registry carries `fromEntityExpansion`.
 [[nodiscard]] bool RegistryHasEntityExpandedNodes(const Registry& registry, Entity rootEntity);
 
-/// Internal state of \ref SourceView, heap-allocated so moving \ref SourceView keeps the
-/// registered \ref donner::components::TreeObserver pointer valid.
-struct SourceViewImpl {
+/// Internal state of \ref SourceView. The view owns it, and so does a change of the document that
+/// runs on another thread while the view is destroyed.
+struct SourceViewImpl : std::enable_shared_from_this<SourceViewImpl> {
   struct PreparedRemovalCache {
     Entity entity = entt::null;
     std::optional<RemovedNodeSourceCache> cache;
@@ -168,14 +168,15 @@ struct SourceViewImpl {
 
   SourceViewImpl(SVGDocument doc, std::string text, std::size_t prolog, std::size_t epilog,
                  const SourceView::Options& opts);
-  ~SourceViewImpl();
 
   Registry& registry();
   const Registry& registry() const;
   Entity rootEntity() const;
 
+  /// Let the document tell this object about its changes. A `std::shared_ptr` must own the object.
+  /// Nothing has to be undone at the end: the document has a weak pointer, and a change that
+  /// already runs on another thread keeps the object alive.
   void attachObserver();
-  void detachObserver();
   bool initializeLengthsFromSource();
   /// Whether there are lengths, and the root element, the text in front of it and the text behind
   /// it fit into \ref sourceText. Then the range of every node is inside of the text.
@@ -232,7 +233,7 @@ struct SourceViewImpl {
   std::optional<PendingCommit> pendingCommit;
   std::optional<std::pair<std::size_t, std::size_t>> lastAcceptedRetryScope;
   std::vector<std::pair<std::size_t, std::size_t>> activeFoldedDrafts;
-  std::unique_ptr<Observer> observer;
+  Observer observer;
 };
 
 }  // namespace donner::svg::source

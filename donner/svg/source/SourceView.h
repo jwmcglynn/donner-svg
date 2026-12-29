@@ -135,7 +135,12 @@ public:
     std::uint64_t maxEntitySubstitutions = 1'000;
   };
 
-  /// Destructor detaches the internal observer from the owned document registry.
+  /**
+   * End the view. The document stays as it is, and changes of it have no text any more.
+   *
+   * This neither waits for nor needs access to the document, so another thread can draw or change
+   * the document meanwhile.
+   */
   ~SourceView();
 
   SourceView(const SourceView&) = delete;
@@ -301,9 +306,10 @@ public:
   [[nodiscard]] bool verifyLengthSumsForTesting() const;
 
 private:
-  explicit SourceView(std::unique_ptr<SourceViewImpl> impl);
+  explicit SourceView(std::shared_ptr<SourceViewImpl> impl);
 
-  std::unique_ptr<SourceViewImpl> impl_;
+  /// A change on another thread can own this too, until it is finished.
+  std::shared_ptr<SourceViewImpl> impl_;
 };
 
 }  // namespace donner::svg::source

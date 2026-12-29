@@ -1,6 +1,7 @@
 #include "donner/base/xml/components/TreeObserver.h"
 
 #include <algorithm>
+#include <memory>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -852,7 +853,10 @@ Expected<void, DomError> ExecuteTreeChanges(Registry& registry, std::vector<Tree
   std::shared_ptr<void> writeBatch =
       ctx.modelHooks.acquireWriteBatch ? ctx.modelHooks.acquireWriteBatch() : nullptr;
 
-  NormalizeMoveChanges(registry, ctx.observer, group);
+  // INVARIANT: The observer is released before the write access ends. It can own a handle of the
+  // document, which the write batch keeps alive.
+  const std::shared_ptr<TreeObserver> observer = ctx.currentObserver();
+  NormalizeMoveChanges(registry, observer.get(), group);
   if (group.empty()) {
     return {};
   }
@@ -860,7 +864,7 @@ Expected<void, DomError> ExecuteTreeChanges(Registry& registry, std::vector<Tree
   if (!delta) {
     return Unexpected(delta.error());
   }
-  delta = CheckObserverAndRevalidate(registry, ctx.observer, group, *delta);
+  delta = CheckObserverAndRevalidate(registry, observer.get(), group, *delta);
   if (!delta) {
     return Unexpected(delta.error());
   }
@@ -872,8 +876,8 @@ Expected<void, DomError> ExecuteTreeChanges(Registry& registry, std::vector<Tree
   }
   ApplyContentsAfterStructureChanges(ctx.modelHooks, group);
   ApplyAttachedCountDelta(registry, *delta);
-  if (ctx.observer != nullptr) {
-    ctx.observer->commit();
+  if (observer != nullptr) {
+    observer->commit();
   }
   if (ctx.modelHooks.bumpRevision && group.front().node.valid()) {
     ctx.modelHooks.bumpRevision(group.front().node);

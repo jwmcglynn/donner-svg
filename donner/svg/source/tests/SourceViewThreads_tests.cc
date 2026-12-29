@@ -62,7 +62,9 @@ TEST(SourceViewThreads, DestructionLeavesADocumentInUseAlone) {
     const auto before = MutationsOf(document).observer;
     draws.set_value();
     EXPECT_THAT(destroyed.get_future().wait_for(kStuck), Eq(std::future_status::ready));
-    EXPECT_TRUE(MutationsOf(document).observer == before);
+    const auto& after = MutationsOf(document).observer;
+    EXPECT_FALSE(before.owner_before(after) || after.owner_before(before));
+    EXPECT_FALSE(MutationsOf(document).hasObserver());
   });
   draws.get_future().wait();
   view.reset();

@@ -3,6 +3,7 @@
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -48,13 +49,14 @@ struct TestTreeFixture {
   Registry registry;
   EntityHandle root;
   EntityHandle svg;
-  RecordingObserver observer;
+  std::shared_ptr<RecordingObserver> ownedObserver = std::make_shared<RecordingObserver>();
+  RecordingObserver& observer = *ownedObserver;
   int revisionBumps = 0;
   std::vector<std::string> appliedAttributes;
 
   TestTreeFixture() {
     auto& ctx = registry.ctx().emplace<TreeMutationContext>();
-    ctx.observer = &observer;
+    ctx.observer = ownedObserver;
     ctx.modelHooks.applyAttribute = [this](EntityHandle, const xml::XMLQualifiedNameRef& name,
                                            bool removed, bool) {
       appliedAttributes.push_back((removed ? "-" : "+") + name.toString());

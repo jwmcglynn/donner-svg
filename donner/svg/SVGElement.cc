@@ -78,7 +78,7 @@ namespace {
 
 bool HasTreeObserver(const Registry& registry) {
   const auto* treeCtx = registry.ctx().find<donner::components::TreeMutationContext>();
-  return treeCtx != nullptr && treeCtx->observer != nullptr;
+  return treeCtx != nullptr && treeCtx->hasObserver();
 }
 
 /// Mark an entity with dirty flags for incremental invalidation.

@@ -95,8 +95,20 @@ struct TreeMutationContext {
     node.get_or_emplace<donner::xml::components::XMLValueComponent>().value = RcString(value);
   }
 
-  /// Optional observer (for example a source view) kept in sync via \ref ExecuteTreeChanges.
-  TreeObserver* observer = nullptr;
+  /**
+   * Optional observer (for example a source view) kept in sync via \ref ExecuteTreeChanges.
+   *
+   * The pointer changes only with write access. The owner of the observer can release it at any
+   * time and on any thread, without access to the document. Whoever uses the observer holds the
+   * result of \ref currentObserver meanwhile, so that it stays alive.
+   */
+  std::weak_ptr<TreeObserver> observer;
+
+  /// The observer, or null if there is none or its owner released it.
+  [[nodiscard]] std::shared_ptr<TreeObserver> currentObserver() const { return observer.lock(); }
+
+  /// Whether there is an observer that its owner did not release.
+  [[nodiscard]] bool hasObserver() const { return !observer.expired(); }
 
   /// Optional document-layer hooks invoked by \ref ExecuteTreeChanges.
   TreeModelHooks modelHooks;

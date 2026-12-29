@@ -5032,16 +5032,19 @@ const xml::XMLDecodedTextSourceMap* MapForStylesheet(Registry& registry, Entity 
                                                      const StylesheetComponent& sheet,
                                                      StylesheetSourceMapMode mode) {
   const auto* treeCtx = registry.ctx().find<donner::components::TreeMutationContext>();
-  if (treeCtx == nullptr || treeCtx->observer == nullptr) {
+  const std::shared_ptr<donner::components::TreeObserver> observer =
+      treeCtx != nullptr ? treeCtx->currentObserver() : nullptr;
+  if (observer == nullptr) {
     return nullptr;
   }
-  return MapForStylesheetWithObserver(registry, entity, sheet, mode, *treeCtx->observer);
+  return MapForStylesheetWithObserver(registry, entity, sheet, mode, *observer);
 }
 
 bool HasCurrentSourceProjection(const Registry& registry) {
   const auto* treeCtx = registry.ctx().find<donner::components::TreeMutationContext>();
-  return treeCtx == nullptr || treeCtx->observer == nullptr ||
-         treeCtx->observer->hasCleanSourceProjection();
+  const std::shared_ptr<donner::components::TreeObserver> observer =
+      treeCtx != nullptr ? treeCtx->currentObserver() : nullptr;
+  return observer == nullptr || observer->hasCleanSourceProjection();
 }
 
 std::optional<SourceRange> MapEmbeddedStylesheetRange(Registry& registry, Entity stylesheetEntity,

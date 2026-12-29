@@ -282,14 +282,26 @@ std::optional<ParseDiagnostic> ProjectStyleContents(
 
 bool HasTreeObserver(const Registry& registry) {
   const auto* ctx = registry.ctx().find<donner::components::TreeMutationContext>();
-  return ctx != nullptr && ctx->observer != nullptr;
+  return ctx != nullptr && ctx->hasObserver();
 }
 
-std::string_view ObserverSourceText(const Registry& registry) {
-  const auto* ctx = registry.ctx().find<donner::components::TreeMutationContext>();
-  return (ctx != nullptr && ctx->observer != nullptr) ? ctx->observer->sourceText()
-                                                      : std::string_view();
-}
+/// The source text of a document, or an empty text without an observer. The text stays valid while
+/// this object exists, also if the owner of the observer releases it.
+class ObserverSource {
+public:
+  explicit ObserverSource(const Registry& registry) {
+    if (const auto* ctx = registry.ctx().find<donner::components::TreeMutationContext>()) {
+      observer_ = ctx->currentObserver();
+    }
+  }
+
+  [[nodiscard]] std::string_view text() const UTILS_LIFETIME_BOUND {
+    return observer_ != nullptr ? observer_->sourceText() : std::string_view();
+  }
+
+private:
+  std::shared_ptr<const donner::components::TreeObserver> observer_;
+};
 
 /// Whether \p handle is a `<title>`, `<desc>` or `<metadata>` element, whose text only the parser
 /// projects.
@@ -2706,7 +2718,7 @@ xml::ApplySourceEditResult ExecuteAttributeChange(Registry& registry,
   result.diagnostic = std::exchange(context.lastModelHookDiagnostic, std::nullopt);
   if (const std::optional<xml::XMLNode> node = xml::XMLNode::TryCast(element);
       node.has_value() && result.diagnostic.has_value()) {
-    result.diagnostic->range = AttributeRange(ObserverSourceText(registry), *node, name);
+    result.diagnostic->range = AttributeRange(ObserverSource(registry).text(), *node, name);
   }
   return result;
 }
@@ -3081,7 +3093,7 @@ std::optional<ParseDiagnostic> SVGDocument::reparseDescriptiveText(const xml::XM
   return documentState_->registry()
       .ctx()
       .get<components::SVGDocumentContext>()
-      .parseEditedElementContents(ObserverSourceText(documentState_->registry()),
+      .parseEditedElementContents(ObserverSource(documentState_->registry()).text(),
                                   SVGElement(node.entityHandle()), node);
 }
 
@@ -3107,7 +3119,8 @@ std::optional<ParseDiagnostic> SVGDocument::projectXMLAttributes(const xml::XMLN
   SVGElement element(handle);
   const auto& parseBuiltElement =
       handle.registry()->ctx().get<components::SVGDocumentContext>().parseBuiltElement;
-  const std::string_view src = ObserverSourceText(*handle.registry());
+  const ObserverSource source(*handle.registry());
+  const std::string_view src = source.text();
   std::optional<ParseDiagnostic> firstDiagnostic;
   if (builtTypedElement && parseBuiltElement) {
     firstDiagnostic = parseBuiltElement(src, element, node);
@@ -3177,7 +3190,7 @@ void SVGDocument::buildXMLElement(const xml::XMLNode& node) {
     const auto& parseBuiltElement =
         handle.registry()->ctx().get<components::SVGDocumentContext>().parseBuiltElement;
     if (projected.builtTypedElement && parseBuiltElement) {
-      (void)parseBuiltElement(ObserverSourceText(*handle.registry()), element, node);
+      (void)parseBuiltElement(ObserverSource(*handle.registry()).text(), element, node);
     }
   }
   if (!attributesFit || ProjectTextContents(handle, node) || ParseNewStyleContents(handle, node)) {
@@ -3395,7 +3408,8 @@ std::optional<ParseDiagnostic> SVGDocument::reprojectAttributesNonIncremental(
   SVGElement element(handle);
   const auto& parseBuiltElement =
       handle.registry()->ctx().get<components::SVGDocumentContext>().parseBuiltElement;
-  const std::string_view src = ObserverSourceText(*handle.registry());
+  const ObserverSource source(*handle.registry());
+  const std::string_view src = source.text();
   std::optional<ParseDiagnostic> firstDiagnostic;
   if (builtTypedElement && parseBuiltElement) {
     firstDiagnostic = parseBuiltElement(src, element, node);
