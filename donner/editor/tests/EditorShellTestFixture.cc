@@ -113,7 +113,6 @@ void ResetReusableHiddenWindow(gui::EditorWindow& window,
   window.setWgpuDirectRenderCallback({});
   window.setPresentationCompletionProbeForTesting({});
   window.forceUiPassFailureForTesting(false);
-  window.setFramebufferReadbackBudgetForTesting({});
   window.clearLastFullyPresentedDocumentFrame();
   if (window.rawHandle() != nullptr) {
     glfwSetWindowShouldClose(window.rawHandle(), GLFW_FALSE);

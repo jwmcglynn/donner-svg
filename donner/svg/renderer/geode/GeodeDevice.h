@@ -313,8 +313,9 @@ public:
 
   /// Override the default stall bound used when \ref waitForQueueIdle() or internal queue-idle
   /// waits (submission pacing, split-frame sync, filter chunk sync, teardown, and ordered texture
-  /// registration) wait without an explicit caller bound. Explicit caller bounds still take
-  /// precedence. Production default remains \ref kDefaultGpuWaitTimeout.
+  /// registration) wait without an explicit caller bound, and by the editor's frame readback.
+  /// Explicit caller bounds still take precedence. Production default remains
+  /// \ref kDefaultGpuWaitTimeout.
   /// @param bound Positive stall bound (clamped to `[1ms, 1h]`).
   void setDefaultQueueIdleStallBoundForTesting(std::chrono::milliseconds bound) {
     constexpr int64_t kMaxStallBoundMs =
@@ -324,7 +325,8 @@ public:
         std::memory_order_relaxed);
   }
 
-  /// Default stall bound used by queue-idle waits when no explicit bound is supplied.
+  /// Default stall bound used by queue-idle waits when no explicit bound is supplied, and by the
+  /// editor's frame readback.
   [[nodiscard]] std::chrono::milliseconds defaultQueueIdleStallBound() const;
 
   /// Number of \ref waitForQueueIdle calls on this context so far, including ones that returned at
