@@ -311,70 +311,58 @@ void BuildAccumulate(ErrorLatch& e, ModuleBuilder& builder, const IrType& rayCov
     e.ok(fn.continueStmt());
     e.ok(fn.endIf());
 
-    const IrExpr roots = e(fn.addLet(
-        "roots",
+    const IrExpr t = e(fn.addLet(
+        "t",
         e(fn.callFunction("solve_quadratic",
                           {curvePoint("p0", config.solveAxis), curvePoint("p1", config.solveAxis),
                            curvePoint("p2", config.solveAxis), sampleOnSolveAxis}))));
+    e.ok(fn.beginIf(e(Lt(t, F(0.0f)))));
+    e.ok(fn.continueStmt());
+    e.ok(fn.endIf());
 
-    const IrExpr k = e(fn.beginFor("k", I(0)));
-    e.ok(fn.forCondition(e(Lt(k, I(2)))));
-    e.ok(fn.forContinuing(k, e(Add(k, I(1)))));
-    {
-      const IrExpr t = e(fn.addLet(
-          "t", e(CallBuiltin(BuiltinFn::Select,
-                             {e(Swizzle(roots, "y")), e(Swizzle(roots, "x")), e(Eq(k, I(0)))}))));
-      e.ok(fn.beginIf(e(Lt(t, F(0.0f)))));
-      e.ok(fn.continueStmt());
-      e.ok(fn.endIf());
+    const IrExpr omt = e(fn.addLet("omt", e(Sub(F(1.0f), t))));
+    const IrExpr crossing = e(fn.addLet(
+        config.evalAxis,
+        e(Add(e(Add(e(Mul(e(Mul(omt, omt)), curvePoint("p0", config.evalAxis))),
+                    e(Mul(e(Mul(e(Mul(F(2.0f), omt)), t)), curvePoint("p1", config.evalAxis))))),
+              e(Mul(e(Mul(t, t)), curvePoint("p2", config.evalAxis)))))));
+    const IrExpr r =
+        e(fn.addLet("r", e(Mul(e(Sub(crossing, e(Swizzle(sample, config.evalAxis)))), ppem))));
+    // INVARIANT: The direction comes from the order of the ends, because the slope at the crossing
+    // can be zero.
+    const IrExpr increasing =
+        e(Gt(curvePoint("p2", config.solveAxis), curvePoint("p0", config.solveAxis)));
+    const IrExpr sign = e(fn.addLet(
+        "s", e(CallBuiltin(BuiltinFn::Select,
+                           {F(config.signWhenNegative), F(config.signWhenPositive), increasing}))));
 
-      const IrExpr omt = e(fn.addLet("omt", e(Sub(F(1.0f), t))));
-      // Evaluate the crossing position on the evaluation axis:
-      // omt^2 * p0 + 2 omt t * p1 + t^2 * p2.
-      const IrExpr crossing = e(fn.addLet(
-          config.evalAxis,
-          e(Add(e(Add(e(Mul(e(Mul(omt, omt)), curvePoint("p0", config.evalAxis))),
-                      e(Mul(e(Mul(e(Mul(F(2.0f), omt)), t)), curvePoint("p1", config.evalAxis))))),
-                e(Mul(e(Mul(t, t)), curvePoint("p2", config.evalAxis)))))));
-      // Signed pixel distance of the crossing from the pixel center.
-      const IrExpr r =
-          e(fn.addLet("r", e(Mul(e(Sub(crossing, e(Swizzle(sample, config.evalAxis)))), ppem))));
-      // Endpoint order preserves winding when the tangent derivative is zero.
-      const IrExpr increasing =
-          e(Gt(curvePoint("p2", config.solveAxis), curvePoint("p0", config.solveAxis)));
-      const IrExpr sign = e(fn.addLet(
-          "s", e(CallBuiltin(BuiltinFn::Select, {F(config.signWhenNegative),
-                                                 F(config.signWhenPositive), increasing}))));
+    const IrExpr constantCoordinate =
+        e(And(e(Eq(curvePoint("p0", config.evalAxis), curvePoint("p1", config.evalAxis))),
+              e(Eq(curvePoint("p1", config.evalAxis), curvePoint("p2", config.evalAxis)))));
+    const IrExpr eventCoordinate =
+        e(fn.addLet("eventCoordinate",
+                    e(CallBuiltin(BuiltinFn::Select, {crossing, curvePoint("p0", config.evalAxis),
+                                                      constantCoordinate}))));
+    const IrExpr eventDistance =
+        e(fn.addLet("recordedDistance",
+                    e(Mul(e(Sub(eventCoordinate, e(Swizzle(sample, config.evalAxis)))), ppem))));
+    RecordRayEvent(e, fn, events, eventDistance, sign);
+    e.ok(fn.assign(e(Member(resultVar, "winding")),
+                   e(Add(e(Member(resultVar, "winding")),
+                         e(Mul(sign, e(CallBuiltin(BuiltinFn::Select,
+                                                   {F(0.0f), F(1.0f), e(Ge(r, F(0.0f)))}))))))));
 
-      const IrExpr constantCoordinate =
-          e(And(e(Eq(curvePoint("p0", config.evalAxis), curvePoint("p1", config.evalAxis))),
-                e(Eq(curvePoint("p1", config.evalAxis), curvePoint("p2", config.evalAxis)))));
-      const IrExpr eventCoordinate =
-          e(fn.addLet("eventCoordinate",
-                      e(CallBuiltin(BuiltinFn::Select, {crossing, curvePoint("p0", config.evalAxis),
-                                                        constantCoordinate}))));
-      const IrExpr eventDistance =
-          e(fn.addLet("recordedDistance",
-                      e(Mul(e(Sub(eventCoordinate, e(Swizzle(sample, config.evalAxis)))), ppem))));
-      RecordRayEvent(e, fn, events, eventDistance, sign);
-      e.ok(fn.assign(e(Member(resultVar, "winding")),
-                     e(Add(e(Member(resultVar, "winding")),
-                           e(Mul(sign, e(CallBuiltin(BuiltinFn::Select,
-                                                     {F(0.0f), F(1.0f), e(Ge(r, F(0.0f)))}))))))));
-
-      e.ok(fn.assign(
-          e(Member(resultVar, "cov")),
-          e(Add(e(Member(resultVar, "cov")),
-                e(Mul(sign, e(CallBuiltin(BuiltinFn::Saturate, {e(Add(r, F(0.5f)))}))))))));
-      e.ok(fn.assign(
-          e(Member(resultVar, "wgt")),
-          e(CallBuiltin(BuiltinFn::Max,
-                        {e(Member(resultVar, "wgt")),
-                         e(CallBuiltin(BuiltinFn::Saturate,
-                                       {e(Sub(F(1.0f), e(Mul(e(CallBuiltin(BuiltinFn::Abs, {r})),
-                                                             F(2.0f)))))}))}))));
-    }
-    e.ok(fn.endFor());
+    e.ok(
+        fn.assign(e(Member(resultVar, "cov")),
+                  e(Add(e(Member(resultVar, "cov")),
+                        e(Mul(sign, e(CallBuiltin(BuiltinFn::Saturate, {e(Add(r, F(0.5f)))}))))))));
+    e.ok(fn.assign(
+        e(Member(resultVar, "wgt")),
+        e(CallBuiltin(BuiltinFn::Max,
+                      {e(Member(resultVar, "wgt")),
+                       e(CallBuiltin(BuiltinFn::Saturate,
+                                     {e(Sub(F(1.0f), e(Mul(e(CallBuiltin(BuiltinFn::Abs, {r})),
+                                                           F(2.0f)))))}))}))));
   }
   e.ok(fn.endFor());
 
@@ -500,14 +488,14 @@ ShaderResult<IrModule> BuildSolidFillModule() {
   BuildCurveLoader(e, builder, quadraticType, "load_h_curve", "curveData");
   BuildCurveLoader(e, builder, quadraticType, "load_v_curve", "vCurveData");
 
-  // INVARIANT: The caller checks that the monotone axis owns the sample, so the function returns at
-  // least one root for finite coordinates that are less than the largest float apart. See the Slug
+  // INVARIANT: The caller checks that the monotone axis owns the sample, so there is exactly one
+  // crossing. The function returns its parameter, or -1 if a coordinate is not finite. See the Slug
   // fill shader, which has the same steps.
   {
     auto result = builder.createFunction("solve_quadratic",
                                          {IrParam{"start", f32}, IrParam{"control", f32},
                                           IrParam{"end", f32}, IrParam{"sample", f32}},
-                                         vec2f);
+                                         f32);
     if (result.hasError()) {
       return std::move(result).error();
     }
@@ -517,20 +505,18 @@ ShaderResult<IrModule> BuildSolidFillModule() {
     const IrExpr control = e(fn.ref("control"));
     const IrExpr end = e(fn.ref("end"));
     const IrExpr sample = e(fn.ref("sample"));
-    const IrExpr roots =
-        e(fn.addVar("roots", vec2f, e(ConstructVector(vec2f, {F(-1.0f), F(-1.0f)}))));
     const IrExpr coordinates = e(ConstructVector(vec4f, {start, control, end, sample}));
     const IrExpr maximumFloat = e(ConstructVector(vec4f, {F(std::numeric_limits<float>::max())}));
     e.ok(fn.beginIf(e(Not(e(CallBuiltin(
         BuiltinFn::All, {e(Le(e(CallBuiltin(BuiltinFn::Abs, {coordinates})), maximumFloat))}))))));
-    e.ok(fn.returnValue(roots));
+    e.ok(fn.returnValue(F(-1.0f)));
     e.ok(fn.endIf());
 
     e.ok(fn.beginIf(e(Eq(sample, start))));
-    e.ok(fn.returnValue(e(ConstructVector(vec2f, {F(0.0f), F(-1.0f)}))));
+    e.ok(fn.returnValue(F(0.0f)));
     e.ok(fn.endIf());
     e.ok(fn.beginIf(e(Eq(sample, end))));
-    e.ok(fn.returnValue(e(ConstructVector(vec2f, {F(1.0f), F(-1.0f)}))));
+    e.ok(fn.returnValue(F(1.0f)));
     e.ok(fn.endIf());
 
     // INVARIANT: The coefficients are halved, which does not move the roots, or a long curve
@@ -550,7 +536,7 @@ ShaderResult<IrModule> BuildSolidFillModule() {
     const IrExpr finiteCoefficients =
         e(CallBuiltin(BuiltinFn::All, {e(Le(coefficientMagnitudes, coefficientBounds))}));
     e.ok(fn.beginIf(e(Not(finiteCoefficients))));
-    e.ok(fn.returnValue(roots));
+    e.ok(fn.returnValue(F(-1.0f)));
     e.ok(fn.endIf());
     const IrExpr coefficientScale = e(fn.addLet(
         "coefficient_scale",
@@ -568,53 +554,23 @@ ShaderResult<IrModule> BuildSolidFillModule() {
     e.ok(fn.assign(c, e(Div(c, coefficientScale))));
     e.ok(fn.endIf());
 
-    const auto clampToCurve = [&](const IrExpr& t) {
-      return e(CallBuiltin(BuiltinFn::Clamp, {t, F(0.0f), F(1.0f)}));
-    };
-    e.ok(fn.beginIf(e(Eq(a, F(0.0f)))));
-    {
-      e.ok(fn.beginIf(e(Ne(b, F(0.0f)))));
-      e.ok(fn.assign(e(Swizzle(roots, "x")), clampToCurve(e(Div(e(Neg(c)), b)))));
-      e.ok(fn.endIf());
-      e.ok(fn.returnValue(roots));
-    }
-    e.ok(fn.endIf());
-
     // INVARIANT: A sample next to the extremum of the curve has a discriminant near zero, which can
     // round to a negative number.
     const IrExpr disc = e(Sub(e(Mul(b, b)), e(Mul(e(Mul(F(4.0f), a)), c))));
-    const IrExpr sqrtDisc = e(fn.addLet(
-        "sqrt_disc",
+    const IrExpr root = e(fn.addLet(
+        "root",
         e(CallBuiltin(BuiltinFn::Sqrt, {e(CallBuiltin(BuiltinFn::Max, {disc, F(0.0f)}))}))));
-    // INVARIANT: The Citardauq form divides by the root with the larger magnitude. The other form
-    // cancels digits.
-    const IrExpr q = e(fn.addLet(
-        "q", e(Mul(F(-0.5f), e(Add(b, e(CallBuiltin(BuiltinFn::Select, {e(Neg(sqrtDisc)), sqrtDisc,
-                                                                        e(Ge(b, F(0.0f)))}))))))));
+    // INVARIANT: The slope at the crossing has the sign of `end - start`, which tells the crossing
+    // from the other solution. `b` has the same sign or is zero, so the sum cancels no digits.
+    const IrExpr signedRoot =
+        e(CallBuiltin(BuiltinFn::Select, {e(Neg(root)), root, e(Gt(end, start))}));
+    const IrExpr q = e(fn.addLet("q", e(Mul(F(-0.5f), e(Add(b, signedRoot))))));
+    // INVARIANT: `q` is zero only if the crossing is too close to the start to tell them apart.
     e.ok(fn.beginIf(e(Eq(q, F(0.0f)))));
-    e.ok(fn.assign(e(Swizzle(roots, "x")), clampToCurve(e(Mul(e(Neg(b)), e(Div(F(0.5f), a)))))));
-    e.ok(fn.returnValue(roots));
+    e.ok(fn.returnValue(F(0.0f)));
     e.ok(fn.endIf());
-    const IrExpr t0 = e(fn.addLet("t0", e(Div(q, a))));
-    const IrExpr t1 = e(fn.addLet("t1", e(Div(c, q))));
-    e.ok(fn.beginIf(e(And(e(Ge(t0, F(0.0f))), e(Le(t0, F(1.0f)))))));
-    e.ok(fn.assign(e(Swizzle(roots, "x")), t0));
-    e.ok(fn.endIf());
-    e.ok(fn.beginIf(e(And(e(Ge(t1, F(0.0f))), e(Le(t1, F(1.0f)))))));
-    e.ok(fn.assign(e(Swizzle(roots, "y")), t1));
-    e.ok(fn.endIf());
-    // INVARIANT: The crossing next to an end of the curve can round to a place past that end. The
-    // nearer root is the crossing.
-    e.ok(fn.beginIf(
-        e(And(e(Lt(e(Swizzle(roots, "x")), F(0.0f))), e(Lt(e(Swizzle(roots, "y")), F(0.0f)))))));
-    const IrExpr end0 = e(fn.addLet("end0", clampToCurve(t0)));
-    const IrExpr end1 = e(fn.addLet("end1", clampToCurve(t1)));
-    const IrExpr firstIsNearer = e(Lt(e(CallBuiltin(BuiltinFn::Abs, {e(Sub(t0, end0))})),
-                                      e(CallBuiltin(BuiltinFn::Abs, {e(Sub(t1, end1))}))));
-    e.ok(fn.assign(e(Swizzle(roots, "x")),
-                   e(CallBuiltin(BuiltinFn::Select, {end1, end0, firstIsNearer}))));
-    e.ok(fn.endIf());
-    e.ok(fn.returnValue(roots));
+    // INVARIANT: The crossing next to an end of the curve can round to a place past that end.
+    e.ok(fn.returnValue(e(CallBuiltin(BuiltinFn::Clamp, {e(Div(c, q)), F(0.0f), F(1.0f)}))));
     e.ok(fn.finish());
   }
 

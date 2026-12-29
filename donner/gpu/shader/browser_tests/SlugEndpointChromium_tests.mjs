@@ -110,7 +110,13 @@ async function runCase(page, shader, category) {
     }
 
     function boundaryInput(probe, transpose, reverse) {
-      const single = probe !== "Endpoint" && probe !== "FlatEndpoint";
+      // A curve that ends at its extremum, 2.9e-6 before the sample. Both solutions for its crossing
+      // can round to the end. The second value rounds that way with a fused multiply-add.
+      const extremum = {
+        ExtremumPastSample: [100, 5.499997138977051, 5.5],
+        FusedExtremumPastSample: [178.75119018554688, 47.49999237060547, 47.5],
+      }[probe];
+      const single = !["Endpoint", "FlatEndpoint"].includes(probe) && !extremum;
       const input = {
         curves: [
           623.76,
@@ -136,7 +142,14 @@ async function runCase(page, shader, category) {
         input.curves = [627, 4, 627, 0, 627, 0, 627, 0, 627, 0, 627, 4];
         input.sample[1] = 0;
       }
-      if (["NearLinear", "LargeQuadratic", "SmallQuadratic"].includes(probe)) {
+      if (extremum) {
+        const [start, end, sample] = extremum;
+        input.curves = [627, start, 627, end, 627, end, 627, 0, 627, 0.5 * start, 627, start];
+        input.sample[1] = sample;
+      } else if (probe === "RoundsPastEnd") {
+        input.curves = [627, 67.2, 627, 12.7, 627, 5.499997138977051];
+        input.sample[1] = 5.5;
+      } else if (["NearLinear", "LargeQuadratic", "SmallQuadratic"].includes(probe)) {
         const scale = Math.fround(
           probe === "LargeQuadratic"
             ? 1e30
@@ -330,6 +343,7 @@ ${
           "InvalidSample",
           "OwnedEndpoint",
           "FlatOwnedEndpoint",
+          "RoundsPastEnd",
         ]
       ) {
         const crosses = [
@@ -338,6 +352,7 @@ ${
           "SmallQuadratic",
           "OwnedEndpoint",
           "FlatOwnedEndpoint",
+          "RoundsPastEnd",
         ].includes(probe);
         await orientations((transpose, reverse) => boundaryInput(probe, transpose, reverse), [
           crosses ? 255 : 0,
@@ -352,6 +367,13 @@ ${
         [0, 0, 0, 255],
         "flat tangent cancellation",
       );
+      for (const probe of ["ExtremumPastSample", "FusedExtremumPastSample"]) {
+        await orientations(
+          (transpose, reverse) => boundaryInput(probe, transpose, reverse),
+          [0, 0, 0, 255],
+          probe,
+        );
+      }
     } else if (category === "nonzero") {
       await events("overlap", [[0.25, 1], [0.25, 1], [-0.25, -1]], 191, 128);
       await events("internal edge", [[1, 1], [0, 1]], 255);

@@ -18854,42 +18854,76 @@ TEST_F(RendererRegressionTests, MaskWithABoxThatCannotBeDrawnDoesNotShowWhatItHi
       {0, 0, 0, 0}, kJoinExtents);
 }
 
-/// A curve can end so close to the center of a pixel row or column that its crossing with the row
-/// rounds to a place past its end. The pixels inside the shape must stay covered.
+/// Shapes that cover the whole surface, with a curve that ends 2.9e-6 before the center of a pixel
+/// row or column.
+struct CurveEndCase {
+  std::string_view label;
+  std::string_view path;
+  std::string_view cover;  ///< Covers the hole of \ref path, if it has one.
+};
+
+/// In the first two paths, the crossing of the curve with the pixel centers rounds to a place past
+/// the end of the curve. In the others, a hole has the end at its extremum, and both solutions for
+/// the crossing round to the end.
+constexpr CurveEndCase kCurveEndCases[] = {
+    {"row", "M100 67.2Q100 12.7 100 5.499997138977051V-10H-10V100H100Z", ""},
+    {"column", "M67.2 100Q12.7 100 5.499997138977051 100H-10V-10H100V100Z", ""},
+    {"row_extremum",
+     "M-10 -10H200V200H-10Z M50 100Q50 5.499997138977051 40 5.499997138977051"
+     "Q30 5.499997138977051 30 100Z",
+     "M28 0H52V64H28Z"},
+    {"column_extremum",
+     "M-10 -10V200H200V-10Z M100 50Q5.499997138977051 50 5.499997138977051 40"
+     "Q5.499997138977051 30 100 30Z",
+     "M0 28V52H64V28Z"},
+};
+
+/// The pixels inside a shape stay covered next to the end of a curve.
 TEST_F(RendererRegressionTests, CurveThatEndsJustBeforeAPixelCenterLeavesNoGap) {
-  constexpr std::string_view kRowPath = "M100 67.2Q100 12.7 100 5.499997138977051V-10H-10V100H100Z";
-  constexpr std::string_view kColumnPath =
-      "M67.2 100Q12.7 100 5.499997138977051 100H-10V-10H100V100Z";
-  constexpr std::string_view kRectanglePath = "M-10 -10H100V100H-10Z";
   struct UseCase {
     std::string_view label;
-    std::string_view beforePath;
-    std::string_view afterPath;
+    std::string_view before;
+    std::string_view element;  ///< The start of an element, up to its path data.
+    std::string_view after;
   };
   constexpr UseCase kUses[] = {
-      {"solid_fill", R"svg(<path fill="green" d=")svg", R"svg("/>)svg"},
+      {"solid_fill", "", R"svg(<path fill="green" d=")svg", ""},
       {"gradient_fill",
        R"svg(<linearGradient id="g" gradientUnits="userSpaceOnUse" x2="64" y2="64">
-               <stop stop-color="green"/><stop offset="1" stop-color="blue"/></linearGradient>
-             <path fill="url(#g)" d=")svg",
-       R"svg("/>)svg"},
-      {"clip_path", R"svg(<clipPath id="c"><path d=")svg",
-       R"svg("/></clipPath><rect width="64" height="64" fill="green" clip-path="url(#c)"/>)svg"},
+               <stop stop-color="green"/><stop offset="1" stop-color="blue"/>
+             </linearGradient>)svg",
+       R"svg(<path fill="url(#g)" d=")svg", ""},
+      {"clip_path", R"svg(<clipPath id="c">)svg", R"svg(<path d=")svg",
+       R"svg(</clipPath><rect width="64" height="64" fill="green" clip-path="url(#c)"/>)svg"},
   };
   for (const UseCase& use : kUses) {
-    const auto draw = [&](std::string_view path) {
-      return RenderReferenceContract(std::string(use.beforePath) + std::string(path) +
-                                     std::string(use.afterPath));
+    const auto draw = [&](std::string_view path, std::string_view cover) {
+      std::string body(use.before);
+      for (const std::string_view data : {path, cover}) {
+        body += std::string(use.element) + std::string(data) + R"svg("/>)svg";
+      }
+      return RenderReferenceContract(body + std::string(use.after));
     };
-    const RendererBitmap expected = draw(kRectanglePath);
+    const RendererBitmap expected = draw("M-10 -10H100V100H-10Z", "");
     ExpectVisibleBitmap(expected, "curve_end_reference_" + std::string(use.label));
-    for (const std::string_view path : {kRowPath, kColumnPath}) {
-      SCOPED_TRACE(testing::Message() << use.label << " " << path);
+    for (const CurveEndCase& curve : kCurveEndCases) {
+      SCOPED_TRACE(testing::Message() << use.label << " " << curve.label);
       editor::tests::CompareBitmapToBitmap(
-          draw(path), expected,
-          "curve_end_" + std::string(use.label) + (path == kRowPath ? "_row" : "_column"),
+          draw(curve.path, curve.cover), expected,
+          "curve_end_" + std::string(use.label) + "_" + std::string(curve.label),
           editor::tests::PixelmatchIdentityParams());
     }
+  }
+}
+
+/// A black shape in a mask hides everything next to the end of its curve too.
+TEST_F(RendererRegressionTests, MaskWithACurveThatEndsJustBeforeAPixelCenterHidesItsElement) {
+  for (const CurveEndCase& curve : kCurveEndCases) {
+    SCOPED_TRACE(curve.label);
+    ExpectWholeMaskedImageInEachFrame(
+        R"svg(<path d=")svg" + std::string(curve.path) + R"svg("/><path d=")svg" +
+            std::string(curve.cover) + R"svg("/>)svg",
+        /*shown=*/false, "mask_curve_end_" + std::string(curve.label));
   }
 }
 
