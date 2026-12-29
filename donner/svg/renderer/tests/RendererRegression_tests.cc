@@ -19935,6 +19935,7 @@ TEST_F(RendererRegressionTests, MaskLayersCoverWhatAnEnclosingFilterMovesIntoVie
       {"two_filters_on_a_group", "url(#left200)", "url(#right100) url(#right100)", "none"},
       {"large_region", "url(#left100)", "url(#large)", "none"},
       {"below_the_surface", "url(#down100)", "url(#up100)", "none"},
+      {"tile_source_outside_the_surface", "url(#left100)", "url(#tileLeft100)", "none"},
   };
   const RendererBitmap shown = ImageOf(R"svg(<rect width="64" height="64" fill="#008000"/>)svg");
   for (const Case& c : kCases) {
@@ -19959,6 +19960,8 @@ TEST_F(RendererRegressionTests, MaskLayersCoverWhatAnEnclosingFilterMovesIntoVie
                     height="600"><feOffset dy="-100"/></filter>
             <filter id="large" filterUnits="userSpaceOnUse" x="-1e6" y="-1e6" width="2e6"
                     height="2e6"><feOffset dx="100"/></filter>
+            <filter id="tileLeft100" filterUnits="userSpaceOnUse" x="-300" y="-300" width="600"
+                    height="600"><feOffset x="-100" y="0" width="64" height="64"/><feTile/></filter>
             <mask id="m" maskUnits="userSpaceOnUse" x="-300" y="-300" width="600" height="600">
               <rect x="-300" y="-300" width="600" height="600" fill="white"/></mask>
           </defs><g)svg" +
@@ -19968,6 +19971,26 @@ TEST_F(RendererRegressionTests, MaskLayersCoverWhatAnEnclosingFilterMovesIntoVie
       ExpectImageInEachFrame(document, shown, "mask_layers_under_an_enclosing_filter");
     }
   }
+}
+
+/// A filter can have a large region and still read only the pixels next to the surface. A gradient
+/// mask without a clip must not cover the whole region then, because that takes more tiles of this
+/// size than a pattern can have, and the element is hidden.
+TEST_F(RendererRegressionTests, GradientMaskWithoutAClipCoversOnlyWhatAnEnclosingFilterReads) {
+  SVGDocument document = ParseSvg(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">
+      <filter id="f" filterUnits="userSpaceOnUse" x="-5000" y="-5000" width="10000" height="10000">
+        <feOffset dx="1"/>
+      </filter>
+      <g filter="url(#f)">
+        <rect width="64" height="64" fill="#008000"
+              style="mask-image: linear-gradient(white 90%, transparent); mask-clip: no-clip;
+                     mask-size: 2049px 2049px; mask-position: -500px -500px"/>
+      </g>
+    </svg>)svg");
+  ExpectImageInEachFrame(document,
+                         ImageOf(R"svg(<rect x="1" width="63" height="64" fill="#008000"/>)svg"),
+                         "gradient_mask_without_a_clip_under_a_filter");
 }
 
 /// A shape that cannot be drawn is no loss under a clip that leaves nothing visible. The shapes
