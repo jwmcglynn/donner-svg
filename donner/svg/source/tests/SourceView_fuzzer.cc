@@ -26,6 +26,7 @@
 #include "donner/base/Expected.h"
 #include "donner/base/FileOffset.h"
 #include "donner/base/ParseDiagnostic.h"
+#include "donner/base/ParseResult.h"
 #include "donner/base/ParseWarningSink.h"
 #include "donner/base/tests/PackagedResourceTestProvider.h"
 #include "donner/base/xml/XMLQualifiedName.h"
@@ -378,8 +379,14 @@ private:
     }
     const std::string pane = view_.paneText();
     comparedBytes_ += pane.size();
-    const std::optional<SourceView> fresh = open(pane);
-    require(!fresh || fresh->sourceText() != pane, "drafts in a pane that can be opened");
+    ParseWarningSink warnings = ParseWarningSink::Disabled();
+    const ParseResult<SourceView> fresh = SourceView::Open(pane, warnings, options_);
+    if (fresh.hasError()) {
+      require(!IsLimit(fresh.error().kind) || view_.hasLimitError(),
+              "no limit error for a pane that is over a limit");
+    } else {
+      require(fresh.result().sourceText() != pane, "drafts in a pane that can be opened");
+    }
   }
 
   void retryDrafts(const ModelText& before) {
