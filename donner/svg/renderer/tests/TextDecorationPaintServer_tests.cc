@@ -10,6 +10,7 @@
 
 #include <string>
 #include <string_view>
+#include <utility>
 
 #include "donner/editor/tests/BitmapGoldenCompare.h"
 #include "donner/svg/renderer/tests/DecorationTestScene.h"
@@ -298,6 +299,52 @@ TEST(TextDecorationPaintServer, VerticalTextMapsOntoItsGlyphCells) {
                "'>XX</text>";
       };
       ExpectSceneMatches(scene("url(#box)"), scene("url(#user)"), label);
+    }
+  }
+}
+
+/// Fills and strokes of vertical text map onto the box of all its glyph cells too, with or without
+/// decorations. Two 10px advances and a 20px em box make a box of 20x20. It is centered on x=50
+/// where the text stands on the central baseline. The `sideways-*` modes use the alphabetic
+/// baseline, so the 16px ascent is on the side that the tops of the glyphs turn to and the 4px
+/// descent is on the other side.
+TEST(TextDecorationPaintServer, VerticalFillAndStrokeMapOntoTheGlyphCells) {
+  struct Layout {
+    std::string_view style;
+    int left;
+    int top = 40;
+    std::string_view content = "XX";
+  };
+  constexpr Layout kLayouts[] = {
+      {"writing-mode:vertical-rl;text-orientation:mixed", 40},
+      {"writing-mode:vertical-rl;text-orientation:mixed", 40, 40, "X&#x4e00;"},
+      {"writing-mode:vertical-lr;text-orientation:upright", 40},
+      {"writing-mode:vertical-rl;text-orientation:sideways;dominant-baseline:central", 40},
+      {"writing-mode:sideways-rl", 46},
+      // Lines of `sideways-lr` text go up from the text position.
+      {"writing-mode:sideways-lr", 34, 20},
+  };
+  for (const Layout& layout : kLayouts) {
+    const auto range = [](int start) { return "='" + std::to_string(start) + "' "; };
+    const std::string across =
+        Gradients("", "y1='0' y2='0' x1" + range(layout.left) + "x2" + range(layout.left + 20));
+    const std::string along = Gradients(
+        "x2='0' y2='1'", "x1='0' x2='0' y1" + range(layout.top) + "y2" + range(layout.top + 20));
+    for (const auto& [axis, gradients] : {std::pair("across", across), std::pair("along", along)}) {
+      for (const std::string_view paint : {"fill", "stroke"}) {
+        const std::string label = std::string(layout.style) + " " + std::string(layout.content) +
+                                  " " + std::string(paint) + " " + axis;
+        SCOPED_TRACE(label);
+        const auto scene = [&](std::string_view server) {
+          const std::string url = "url(#" + std::string(server) + ")";
+          return gradients + "<text x='50' y='40' font-size='20' style='" +
+                 std::string(layout.style) + "' " +
+                 (paint == "fill" ? "fill='" + url + "'"
+                                  : "fill='none' stroke-width='2' stroke='" + url + "'") +
+                 ">" + std::string(layout.content) + "</text>";
+        };
+        ExpectSceneMatches(scene("box"), scene("user"), "vertical_glyph_cells");
+      }
     }
   }
 }
