@@ -13,6 +13,7 @@
 #include <vector>
 
 #include "donner/base/RcString.h"
+#include "donner/base/tests/DomErrorTestUtils.h"
 #include "donner/base/xml/XMLDocument.h"
 #include "donner/base/xml/XMLNode.h"
 #include "donner/svg/SVGDocument.h"
