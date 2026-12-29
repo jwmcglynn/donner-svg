@@ -881,7 +881,7 @@ clipping_masking	feat:css-masking-1/clippath-no-ancestor-clip-inheritance	confor
 clipping_masking	feat:css-masking-1/clippath-transform	conformant	-	-	yes
 clipping_masking	feat:css-masking-1/clippath-never-rendered-display-none	conformant	-	-	yes
 clipping_masking	feat:css-masking-1/clippath-property-inheritance	conformant	-	-	yes
-clipping_masking	feat:css-masking-1/clip-pointer-events	missing	medium	M	no
+clipping_masking	feat:css-masking-1/clip-pointer-events	conformant	-	-	yes
 clipping_masking	feat:css-masking-1/clip-does-not-change-geometry	conformant	-	-	yes
 clipping_masking	feat:css-masking-1/empty-clip-path	conformant	-	-	yes
 clipping_masking	feat:css-masking-1/invalid-clip-reference	conformant	-	-	yes
@@ -1621,13 +1621,13 @@ interactivity_accessibility	feat:svg2/interact-hit-fill-region	conformant	-	-	ye
 interactivity_accessibility	feat:svg2/interact-hit-stroke-region	partial	low	M	yes
 interactivity_accessibility	feat:svg2/interact-hit-stroke-ignores-stroke-value	conformant	-	-	yes
 interactivity_accessibility	feat:svg2/interact-hit-markers	conformant	-	-	yes
-interactivity_accessibility	feat:svg2/interact-hit-text-character-cells	divergent	medium	M	yes
-interactivity_accessibility	feat:svg2/interact-hit-text-paint-and-visibility	divergent	low	S	no
+interactivity_accessibility	feat:svg2/interact-hit-text-character-cells	conformant	-	-	yes
+interactivity_accessibility	feat:svg2/interact-hit-text-paint-and-visibility	conformant	-	-	yes
 interactivity_accessibility	feat:svg2/interact-hit-image-rectangle	conformant	-	-	yes
 interactivity_accessibility	feat:svg2/interact-hit-image-transparent-pixels	conformant	-	-	yes
-interactivity_accessibility	feat:svg2/interact-hit-foreignObject	partial	low	M	yes
-interactivity_accessibility	feat:svg2/interact-hit-clip-path	divergent	medium	M	no
-interactivity_accessibility	feat:svg2/interact-hit-overflow-clip	spec-ambiguity	low	S	no
+interactivity_accessibility	feat:svg2/interact-hit-foreignObject	conformant	-	-	yes
+interactivity_accessibility	feat:svg2/interact-hit-clip-path	conformant	-	-	yes
+interactivity_accessibility	feat:svg2/interact-hit-overflow-clip	spec-ambiguity	-	-	yes
 interactivity_accessibility	feat:svg2/interact-hit-mask	conformant-untested	-	-	no
 interactivity_accessibility	feat:svg2/interact-hit-filter	conformant-untested	-	-	no
 interactivity_accessibility	feat:svg2/interact-hit-opacity	conformant	-	-	yes

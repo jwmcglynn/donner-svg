@@ -244,7 +244,7 @@ Remaining:
 - [ ] **Spatial index**: Accelerated hit testing with incremental index updates.
 - [ ] **Region and bounds queries**: Public `DonnerController` queries for the elements
       intersecting a rectangle and for an element's world bounds.
-- [ ] `pointer-events` hit testing for text, images, and clipped content
+- [x] `pointer-events` hit testing for text, images, and clipped content
       ([#1233](https://github.com/jwmcglynn/donner/issues/1233)).
 - [ ] `cursor` base URL resolution, loading, and platform mapping
       ([#1234](https://github.com/jwmcglynn/donner/issues/1234)).
