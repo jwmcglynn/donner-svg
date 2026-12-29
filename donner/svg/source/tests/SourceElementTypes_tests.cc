@@ -222,6 +222,50 @@ TEST(SourceElementTypes, NewElementUsesTheNamespaceOfAnAttachedDocument) {
   EXPECT_THAT(DifferencesInContent(*view), IsEmpty());
 }
 
+struct RemovedDeclarationCase {
+  std::string name;
+  std::string source;
+  xml::XMLQualifiedNameRef declaration;  ///< Declaration that the root element loses.
+
+  friend std::ostream& operator<<(std::ostream& os, const RemovedDeclarationCase& param) {
+    return os << param.name;
+  }
+};
+
+class RemovedDeclarationTest : public testing::TestWithParam<RemovedDeclarationCase> {};
+
+/// Without a view, the root element can lose the declaration of its namespace. The text of a new
+/// view has it, and then the document has it too.
+TEST_P(RemovedDeclarationTest, NewViewDeclaresTheNamespaceAgain) {
+  std::optional<SourceView> opened = OpenView(GetParam().source);
+  SVGDocument document = opened->document();
+  opened.reset();
+  document.svgElement().removeAttribute(GetParam().declaration);
+  ASSERT_THAT(Find(document, "#g").type(), Eq(ElementType::Unknown));
+  SVGElement rect = SVGElement::CreateElement(document, "rect").value();
+  ASSERT_THAT(Find(document, "#m").appendChild(rect), Succeeds());
+
+  Expected<SourceView, DomError> view = SourceView::Attach(document);
+
+  ASSERT_THAT(view, Succeeds());
+  EXPECT_THAT(document.svgElement().getAttribute(GetParam().declaration),
+              testing::Optional(Eq("http://www.w3.org/2000/svg")));
+  EXPECT_THAT(Find(document, "#g").type(), Eq(ElementType::G));
+  EXPECT_THAT(rect.getAttribute("xmlns"), testing::Optional(Eq("http://www.w3.org/2000/svg")));
+  EXPECT_THAT(DifferencesInContent(*view), IsEmpty());
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    Names, RemovedDeclarationTest,
+    testing::Values(RemovedDeclarationCase{"DefaultNamespace",
+                                           InSvg("<g id=\"g\"/><m xmlns=\"urn:other\" id=\"m\"/>"),
+                                           "xmlns"},
+                    RemovedDeclarationCase{"Prefix",
+                                           "<s:svg xmlns:s=\"http://www.w3.org/2000/svg\">"
+                                           "<s:g id=\"g\"/><m id=\"m\"/></s:svg>",
+                                           xml::XMLQualifiedNameRef("xmlns", "s")}),
+    [](const testing::TestParamInfo<RemovedDeclarationCase>& info) { return info.param.name; });
+
 class AttachWithDoctypeTest : public testing::TestWithParam<std::string> {};
 
 /// The text of an attached document is a new one, without the text in front of the root element.
