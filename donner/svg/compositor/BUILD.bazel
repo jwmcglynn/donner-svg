@@ -76,6 +76,7 @@ donner_perf_sensitive_cc_library(
         "//donner/base",
         "//donner/svg",
         "//donner/svg/components",
+        "//donner/svg/components:document_resource_family_budget",
         "//donner/svg/components:reference_invalidation",
         "//donner/svg/components/filter:filter_support",
         "//donner/svg/components/resources:components",
