@@ -2292,6 +2292,16 @@ bool AllKeptAreNodes(const xml::XMLNode& parsedRunRoot, const SiblingRun& run) {
   return found == run.kept.size();
 }
 
+/// Options to parse the text of \p run. Each placeholder in it has an attribute that the document
+/// does not have.
+xml::XMLParser::Options BuildRunXmlOptions(const SourceViewImpl& impl, const SiblingRun& run) {
+  xml::XMLParser::Options options = BuildFragmentXmlOptions(impl);
+  // INVARIANT: The sum is smaller than the limit only if it does not fit. The limit stays then.
+  options.maxTotalAttributes = std::max<std::uint64_t>(
+      options.maxTotalAttributes, options.maxTotalAttributes + run.kept.size());
+  return options;
+}
+
 /// Parse the text of \p run, unless the edit has read more than \p maxBytes then.
 std::optional<xml::XMLDocument> ParseRunText(SourceViewImpl& impl, SiblingRun& run,
                                              std::size_t maxBytes, std::size_t& bytesParsedThisEdit,
@@ -2303,7 +2313,7 @@ std::optional<xml::XMLDocument> ParseRunText(SourceViewImpl& impl, SiblingRun& r
   }
   bytesParsedThisEdit += run.wrappedText.size();
   impl.bytesRead += run.wrappedText.size();
-  xml::XMLParser::Options xmlOptions = BuildFragmentXmlOptions(impl);
+  xml::XMLParser::Options xmlOptions = BuildRunXmlOptions(impl, run);
   // INVARIANT: The wrapper is no element of the document. It has the namespace declarations of all
   // elements around the run, so the limit for one element does not hold for it.
   xmlOptions.maxTopLevelAttributes = xmlOptions.maxTotalAttributes;
@@ -3015,7 +3025,7 @@ std::optional<xml::XMLDocument> ParseRootOpeningRun(SourceViewImpl& impl, std::s
                               *rootOpen.end.offset, *rootClose.start.offset, *rootClose.end.offset,
                               readsAllContent);
     impl.bytesRead += run.wrappedText.size();
-    auto xmlParsed = xml::XMLParser::Parse(run.wrappedText, BuildFragmentXmlOptions(impl));
+    auto xmlParsed = xml::XMLParser::Parse(run.wrappedText, BuildRunXmlOptions(impl, run));
     if (!xmlParsed.hasError()) {
       ClearFailure(outResult);
       return std::move(xmlParsed.result());
