@@ -149,10 +149,13 @@ The v0.8 editor parses and renders untrusted SVG in its own process. A document 
 the parser, layout, CPU decoder, GPU driver, and editor worker within that process. Process
 isolation is not a v0.8 boundary.
 
-Source-pane typing reparses incrementally when safe and compares the result with a fresh bounded
-parse. Invalid or ambiguous source preserves the last valid DOM. Clipboard fragments pass through
-the SVG parser before DOM mutation. New code must apply size limits before making unbounded
-clipboard or undo copies, not only when the final parse begins.
+Source-pane typing parses only the siblings around the edit, with the parser's limits, and checks
+the document's source size, node, depth, attribute and entity limits before it changes the DOM. If
+that is not enough, it reads the whole pane text once with the limits of a file load. Text that is
+invalid or over a limit stays a draft in the pane, and the last valid DOM stays. Only tests and
+fuzzers compare the result with a fresh parse. Clipboard fragments pass through the SVG parser
+before DOM mutation. New code must apply size limits before making unbounded clipboard or undo
+copies, not only when the final parse begins.
 
 File open, save, export, recording, and capture are local capabilities. Reads must be nonblocking,
 regular-file checked, and bounded before allocation. Writes must not follow symlinks or race through
