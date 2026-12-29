@@ -318,6 +318,31 @@ TEST(SVGImageElementTests, ComputedGeometryAppliesCss) {
   EXPECT_THAT(image->height(), Eq(std::nullopt));
 }
 
+// A CSS length needs a unit, and a CSS size cannot be negative. The attribute applies instead.
+TEST(SVGImageElementTests, ComputedGeometryIgnoresInvalidCss) {
+  for (const std::string_view style :
+       {"x: 30; y: 40; width: 10; height: 20", "width: -10px; height: -20%"}) {
+    SCOPED_TRACE(style);
+    auto image = instantiateSubtreeElementAs<SVGImageElement>(
+        R"(<image x="3" y="4" width="1" height="2" style=")" + std::string(style) + R"(" />)");
+    EXPECT_THAT(image->computedX(), LengthIs(3.0, Lengthd::Unit::None));
+    EXPECT_THAT(image->computedY(), LengthIs(4.0, Lengthd::Unit::None));
+    EXPECT_THAT(image->computedWidth(), Optional(LengthIs(1.0, Lengthd::Unit::None)));
+    EXPECT_THAT(image->computedHeight(), Optional(LengthIs(2.0, Lengthd::Unit::None)));
+  }
+}
+
+// An invalid value of a variable makes the property use its initial value.
+TEST(SVGImageElementTests, ComputedGeometryWithInvalidVariable) {
+  for (const std::string_view value : {"10", "-10px"}) {
+    SCOPED_TRACE(value);
+    auto image = instantiateSubtreeElementAs<SVGImageElement>(
+        R"svg(<image x="3" width="1" style="--a: )svg" + std::string(value) +
+        R"svg(; width: var(--a)" />)svg");
+    EXPECT_THAT(image->computedWidth(), Eq(std::nullopt));
+  }
+}
+
 /// An omitted width or height computes to `auto`, which has no value.
 TEST(SVGImageElementTests, ComputedGeometryAuto) {
   auto image = instantiateSubtreeElementAs<SVGImageElement>(R"(<image />)");

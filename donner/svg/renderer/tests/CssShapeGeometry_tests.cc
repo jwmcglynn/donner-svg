@@ -96,6 +96,31 @@ std::vector<GeometryCase> GeometryCases() {
   cases.push_back({"rect_VariableFallbackInAttributes",
                    Element("rect", "width='var(--l,9px)' height='var(--l,9px)'"),
                    Element("rect", "width='9' height='9'")});
+
+  // An invalid CSS value is ignored, so the declaration or the attribute below it applies.
+  const std::string circle = "cx='8' cy='8' r='5' ";
+  cases.push_back({"circle_NegativeRadiusInStyle", Element("circle", circle + "style='r: -5px'"),
+                   Element("circle", circle)});
+  cases.push_back(
+      {"circle_RadiusWithoutUnitAfterValidRadius",
+       "<style>circle { r: 5px } #s { r: 3 }</style>" + Element("circle", "cx='8' cy='8'"),
+       Element("circle", circle)});
+  const std::string rect = "width='12' height='12' rx='4' ";
+  cases.push_back({"rect_NegativeCornerRadiusInStyle", Element("rect", rect + "style='rx: -2px'"),
+                   Element("rect", rect)});
+  cases.push_back({"rect_InvalidSizesAfterValidSizes",
+                   "<style>rect { width: 12px; height: 12px } "
+                   "#s { width: 5; height: -1px }</style>" +
+                       Element("rect", "rx='4'"),
+                   Element("rect", rect)});
+
+  // An attribute takes a number as a length. A negative radius draws no circle, and is `auto` for
+  // the corner of a rect.
+  cases.push_back(
+      {"circle_NegativeRadiusAttribute", Element("circle", "cx='8' cy='8' r='-5'"), ""});
+  cases.push_back({"rect_NegativeCornerRadiusAttribute",
+                   Element("rect", "width='12' height='12' rx='-2' ry='4'"),
+                   Element("rect", rect)});
   return cases;
 }
 
