@@ -668,7 +668,8 @@ void CountTextOfElementWithoutNode(EntityHandle parent, EntityHandle child) {
   auto* budget = parent.registry()->ctx().find<ParsedPayloadResourceBudget>();
   if (budget == nullptr || !parent.all_of<components::TextComponent>() ||
       xml::XMLNode::TryCast(parent).has_value() ||
-      IsProjectedContentRefreshSuppressed(*parent.registry())) {
+      IsProjectedContentRefreshSuppressed(*parent.registry()) ||
+      budget->refusedContents().contains(parent.entity())) {
     return;
   }
   const std::size_t reserved = budget->reservedBytes(parent.entity(), kCategory);

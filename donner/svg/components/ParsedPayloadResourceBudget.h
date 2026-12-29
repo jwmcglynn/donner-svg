@@ -176,6 +176,13 @@ public:
   /// Remove \p entity from \ref refusedContents, before its contents are read again.
   void forgetRefusedContents(Entity entity) { refusedContents_.erase(entity); }
 
+  /// Add \p copy to \ref refusedContents if \p source is there.
+  void copyRefusedContents(Entity source, Entity copy) {
+    if (refusedContents_.contains(source)) {
+      refusedContents_.insert(copy);
+    }
+  }
+
   /// Release every parsed-payload reservation owned by one entity.
   void release(Entity entity) {
     refusedContents_.erase(entity);

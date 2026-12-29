@@ -202,10 +202,11 @@ void ClearText(EntityHandle handle) {
 }
 
 /// Reserve the bytes for the child elements of the text of \p handle. \ref CopyTextNodes adds the
-/// text nodes, and each one counts when it is inserted.
+/// text nodes, and each one counts when it is inserted. Text without room reserves nothing.
 void ReserveChildElementsOfText(EntityHandle handle) {
   auto* budget = handle.registry()->ctx().find<components::ParsedPayloadResourceBudget>();
-  if (budget == nullptr || !handle.all_of<components::TextComponent>()) {
+  if (budget == nullptr || !handle.all_of<components::TextComponent>() ||
+      budget->refusedContents().contains(handle.entity())) {
     return;
   }
   std::size_t count = 0;
@@ -256,6 +257,10 @@ bool CopyElementState(EntityHandle source, EntityHandle target, bool copyText) {
   CopyAttributes(source, target);
   if (target.get<components::ElementTypeComponent>().type() == ElementType::Use) {
     RetargetUseFromAttributes(target);
+  }
+  if (auto* budget = target.registry()->ctx().find<components::ParsedPayloadResourceBudget>();
+      budget != nullptr && copyText) {
+    budget->copyRefusedContents(source.entity(), target.entity());
   }
   const bool stylesheetAccepted = CopyStylesheet(source, target, copyText);
 
