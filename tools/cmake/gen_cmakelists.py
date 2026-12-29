@@ -94,7 +94,13 @@ _FEATURE_CONFIGS: Tuple[CMakeConfig, ...] = (
     CMakeConfig("default", (), text=True, text_full=False, filters=True),
     CMakeConfig("no_text", ("--config=no-text",), text=False, text_full=False, filters=True),
     CMakeConfig("no_filters", ("--config=no-filters",), text=True, text_full=False, filters=False),
-    CMakeConfig("tiny", ("--config=tiny",), text=False, text_full=False, filters=False),
+    CMakeConfig(
+        "no_text_no_filters",
+        ("--config=no-text", "--config=no-filters"),
+        text=False,
+        text_full=False,
+        filters=False,
+    ),
     CMakeConfig("text_full", ("--config=text-full",), text=True, text_full=True, filters=True),
     CMakeConfig(
         "text_full_no_filters",
@@ -1518,9 +1524,11 @@ def _scope_for_target(kind: str, has_concrete_sources: bool) -> str:
 
 
 def _cmake_compile_option(option: str) -> str:
-    """Keep positive Clang evaluator budgets local to compatible CMake compilers."""
+    """Pass the budgets for constant evaluation only to the compilers that know them."""
     if re.fullmatch(r"-fconstexpr-steps=[1-9][0-9]*", option):
         return f"$<$<CXX_COMPILER_ID:Clang,AppleClang>:{option}>"
+    if re.fullmatch(r"-fconstexpr-ops-limit=[1-9][0-9]*", option):
+        return f"$<$<CXX_COMPILER_ID:GNU>:{option}>"
     return option
 
 

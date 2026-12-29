@@ -10,7 +10,7 @@
 #include "donner/svg/components/animation/AnimatedValuesComponent.h"
 #include "donner/svg/components/animation/AnimationResourceBudget.h"
 #include "donner/svg/components/animation/AnimationValueSampler.h"
-#include "donner/svg/components/filter/FilterPrimitiveComponent.h"
+#include "donner/svg/components/filter/FilterSupport.h"
 #include "donner/svg/components/paint/StopComponent.h"
 #include "donner/svg/components/style/StyleSystem.h"
 #include "donner/svg/core/FontMetricsProvider.h"
@@ -181,10 +181,8 @@ Property<double> ResourceOpacityBase(const Registry& registry, Entity source, bo
   Property<double> result{flood ? "flood-opacity" : "stop-opacity",
                           []() -> std::optional<double> { return 1; }};
   if (flood) {
-    if (const auto* component = registry.try_get<FEFloodComponent>(source)) {
-      result = component->floodOpacity;
-    } else if (const auto* shadow = registry.try_get<FEDropShadowComponent>(source)) {
-      result = shadow->floodOpacity;
+    if (const Property<double>* floodOpacity = FilterFloodOpacity(registry, source)) {
+      result = *floodOpacity;
     }
   } else if (const auto* stop = registry.try_get<StopComponent>(source)) {
     result = stop->properties.stopOpacity;

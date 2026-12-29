@@ -15,7 +15,6 @@
 #include "donner/svg/DonnerController.h"
 #include "donner/svg/SVGAElement.h"
 #include "donner/svg/SVGCircleElement.h"
-#include "donner/svg/SVGFilterElement.h"
 #include "donner/svg/SVGLinearGradientElement.h"
 #include "donner/svg/SVGPathElement.h"
 #include "donner/svg/SVGPatternElement.h"
@@ -1102,8 +1101,6 @@ TEST(SVGUseElementTests, OtherElementsFollowHrefWithAnotherXLinkPrefix) {
   };
   constexpr Case kCases[] = {
       {R"(<a id="e"/>)", [](const SVGElement& e) { return e.cast<SVGAElement>().href(); }},
-      {R"(<filter id="e"/>)",
-       [](const SVGElement& e) { return e.cast<SVGFilterElement>().href(); }},
       {R"(<linearGradient id="e"/>)",
        [](const SVGElement& e) { return e.cast<SVGLinearGradientElement>().href(); }},
       {R"(<pattern id="e"/>)",

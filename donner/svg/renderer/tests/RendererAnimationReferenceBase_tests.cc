@@ -435,6 +435,7 @@ std::vector<ReferenceCase> ReferenceCases() {
              const RcStringOrRef href(value);
              element.cast<SVGPatternElement>().setHref(href);
            }},
+#ifdef DONNER_FILTERS_ENABLED
       {.name = "Filter",
        .markup =
            ThreeColors("filter", "", "<feFlood flood-color='$'/>") + "<filter id='p'@/>" + filtered,
@@ -445,6 +446,7 @@ std::vector<ReferenceCase> ReferenceCases() {
              element.cast<SVGFilterElement>().setHref(href);
            },
        .usesFilter = true},
+#endif
       {.name = "FeImageFragment",
        .markup = shapes +
                  "<filter id='f' filterUnits='userSpaceOnUse' x='0' y='0' width='16' height='16'>"

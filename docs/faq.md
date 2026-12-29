@@ -76,8 +76,8 @@ rather than drawing a tofu box, so unsupported scripts render as empty space.
 **Other ways to get invisible text:** a zero `font-size` produces a zero scale and no glyphs; an
 `@font-face` whose only source is `url()` needs a `ResourceLoaderInterface` to fetch it (with none
 provided, Donner warns and falls back); a `local()`-only `@font-face` never resolves because system
-font lookup is not implemented; and building with `--config=tiny` or `--config=no-text` compiles the
-text engine out entirely, so `<text>` renders nothing.
+font lookup is not implemented; and building with `--config=no-text` compiles the text
+engine out entirely, so `<text>` renders nothing.
 
 See \ref xml_text, \ref xml_tspan, \ref xml_textPath, and \ref elements_text.
 

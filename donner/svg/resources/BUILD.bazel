@@ -389,6 +389,7 @@ donner_cc_test(
     # Exercise each supported backend configuration under `bazel test //...`.
     variants = [
         "tiny",
+        "no_text",
         "text_full",
         "geode",
     ],
@@ -412,6 +413,7 @@ donner_cc_test(
     srcs = ["tests/CatalogEncodedFontStore_tests.cc"],
     variants = [
         "tiny",
+        "no_text",
         "text_full",
         "geode",
     ],

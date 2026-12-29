@@ -40,8 +40,7 @@
 #include "donner/svg/components/animation/AnimationBaseValue.h"
 #include "donner/svg/components/animation/AnimationSystem.h"
 #include "donner/svg/components/animation/AnimationValueMath.h"
-#include "donner/svg/components/filter/FilterComponent.h"
-#include "donner/svg/components/filter/FilterSystem.h"
+#include "donner/svg/components/filter/FilterSupport.h"
 #include "donner/svg/components/layout/LayoutSystem.h"
 #include "donner/svg/components/layout/SizedElementComponent.h"
 #include "donner/svg/components/layout/SymbolComponent.h"
@@ -517,18 +516,18 @@ public:
     return !conditional || EvaluateConditionalProcessing(*conditional, conditionalContext());
   }
 
-  /// Instantiate one tree entity and retain only the state needed while its
-  /// children are traversed. Keeping this large operation out of the recursive
-  /// DFS bounds native/WASM call-frame usage on browsers with small stacks.
   std::optional<ResolvedFilterEffect> resolveElementFilter(
       EntityHandle dataHandle, bool hasFilterEffect,
       const std::vector<FilterEffect>& filterEffects) {
     if (!hasFilterEffect || dataHandle.get<ElementTypeComponent>().type() == ElementType::Mask) {
       return std::nullopt;
     }
-    return resolveFilter(dataHandle, filterEffects);
+    return ResolveFilterEffects(dataHandle, filterEffects);
   }
 
+  /// Instantiate one tree entity and retain only the state needed while its
+  /// children are traversed. Keeping this large operation out of the recursive
+  /// DFS bounds native/WASM call-frame usage on browsers with small stacks.
   std::optional<PreparedTraversalNode> prepareTraversalNode(Entity treeEntity) {
     // INVARIANT: Take the value out, so that it applies to this entity alone. Mask, pattern and
     // marker content is instantiated from inside this function, and it is not a text span of the
@@ -2464,6 +2463,8 @@ public:
     return ResolvedClipPath{ResolvedReference{EntityHandle()}, ClipPathUnits::Default};
   }
 
+  /// Whether resolving \p maskHandle would recurse, because it or the mask of its own `mask`
+  /// property is active, or because the reference depth limit is reached.
   bool maskHasDirectCycle(EntityHandle maskHandle) const {
     const Entity maskElement = maskHandle.entity();
     if (activeMaskElements_.count(maskElement) ||
@@ -2587,26 +2588,6 @@ public:
         PresentedMarkerComponent(*resolvedRef->handle.registry(), resolvedRef->handle.entity())
             ->markerUnits,
         resolveMarkerLengths(dataHandle, resolvedRef->handle)};
-  }
-
-  ResolvedFilterEffect resolveFilter(EntityHandle dataHandle,
-                                     const std::vector<FilterEffect>& filters) {
-    // INVARIANT: Resolve a single element reference here. Only the resolved reference carries the
-    // filter region of the `<filter>` element.
-    if (filters.size() == 1 && filters.front().is<FilterEffect::ElementReference>()) {
-      const FilterEffect::ElementReference& ref =
-          filters.front().get<FilterEffect::ElementReference>();
-
-      if (auto resolvedRef = ref.reference.resolve(*dataHandle.registry());
-          resolvedRef && HasSvgNamespace(*dataHandle.registry(), *resolvedRef) &&
-          resolvedRef->handle.all_of<FilterComponent>()) {
-        return resolvedRef.value();
-      } else {
-        return std::vector<FilterEffect>();
-      }
-    }
-
-    return filters;
   }
 
 private:
@@ -3041,6 +3022,7 @@ bool RenderingContext::instantiateRenderTreeInterruptibly(bool verbose,
 
   if (IsRenderTreeCurrent(renderState, hasDirtyEntities)) {
     renderState.counters.contentFrameOnlyPrepares += contentFrames.any() ? 1 : 0;
+    ReportOmittedFilters(registry_, warningSink);
     return true;
   }
   const StyleResourceBudget::ScopedOccurrenceWork preparationStyleWork(registry_);
@@ -3068,6 +3050,7 @@ bool RenderingContext::instantiateRenderTreeInterruptibly(bool verbose,
   renderState.needsInstanceRebuild = false;
   renderState.hasBeenBuilt = true;
   renderState.markPreRenderQueriesCurrent();
+  ReportOmittedFilters(registry_, warningSink);
   return true;
 }
 
@@ -5590,9 +5573,7 @@ bool RenderingContext::instantiateComputedSubsystems(ParseWarningSink& warningSi
       [](Registry& reg, ParseWarningSink& sink) {
         PaintSystem().instantiateAllComputedComponents(reg, sink);
       },
-      [](Registry& reg, ParseWarningSink& sink) {
-        FilterSystem().instantiateAllComputedComponents(reg, sink);
-      },
+      [](Registry& reg, ParseWarningSink& sink) { InstantiateComputedFilters(reg, sink); },
   };
 
   for (const PhaseFn phase : kPhases) {
