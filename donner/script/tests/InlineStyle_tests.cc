@@ -19,7 +19,7 @@ namespace {
 
 TEST(InlineStyleTest, KeepsTheDeclarationsInOrder) {
   EXPECT_THAT(InlineStyle("FILL:red ; stroke : url( #a )").toText(),
-              Eq("fill: red; stroke: url(#a);"));
+              Eq(R"(fill: red; stroke: url("#a");)"));
 }
 
 TEST(InlineStyleTest, LastDeclarationOfAPropertyApplies) {

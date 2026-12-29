@@ -269,6 +269,10 @@ INSTANTIATE_TEST_SUITE_P(
             "  a.style.item(0), a.style.length, a.getAttribute('style')].join('|'))",
             "rgb(255, 0, 0)|5px|0px|fill: rgb(255, 0, 0); width: 5px; r: 0px;|fill|3|"
             "fill:#F00;width:5;r:0 ; x:9"},
+        ExpressionCase{"ReadingAUrlKeepsTheAttribute",
+                       "(a.setAttribute('style', 'fill:url( #a )'),"
+                       " [a.style.fill, a.style.cssText, a.getAttribute('style')].join('|'))",
+                       R"(url("#a")|fill: url("#a");|fill:url( #a ))"},
         ExpressionCase{"WritingGivesAllValuesTheirCanonicalText",
                        "(a.setAttribute('style', 'fill:#F00;other:#F00'), a.style.r = 0,"
                        " a.getAttribute('style'))",
