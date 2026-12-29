@@ -843,11 +843,10 @@ private:
 
   /**
    * Build the SVG elements for the XML elements at and below \p handle that have none, as the
-   * parser builds them. An element that has one only updates its reference if that is an `href`
-   * with a prefix, which can mean something else at the new place. Does nothing for a node outside
-   * the root `<svg>`, since the namespace of an element can depend on its ancestors. Builds no
-   * elements deeper than the document's limit for source edits, since drawing recurses into each
-   * level.
+   * parser builds them. An element that has one only updates its reference, since the prefix
+   * of an `href` can mean something else at the new place. Does nothing for a node outside the root
+   * `<svg>`, since the namespace of an element can depend on its ancestors. Builds no elements
+   * deeper than the document's limit for source edits, since drawing recurses into each level.
    *
    * @param handle Entity of the inserted node.
    */

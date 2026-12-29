@@ -27,6 +27,7 @@
 #include "donner/svg/SVGSymbolElement.h"
 #include "donner/svg/SVGTextPathElement.h"
 #include "donner/svg/components/resources/ImageComponent.h"
+#include "donner/svg/components/shadow/ComputedShadowTreeComponent.h"
 #include "donner/svg/components/shadow/ShadowEntityComponent.h"
 #include "donner/svg/components/shadow/ShadowTreeComponent.h"
 #include "donner/svg/parser/SVGParser.h"
@@ -1213,6 +1214,31 @@ TEST(SVGUseElementTests, MovedReferenceHasTheNamespaceOfItsNewPlace) {
       EXPECT_THAT(testCase.href(element), Optional(Eq(RcString("#a"))));
     }
   }
+}
+
+TEST(SVGUseElementTests, ReferenceRemovedOutsideOfTheDocumentIsNotDrawn) {
+  SVGDocument document = instantiateSubtree(
+      R"(<defs><rect id="a" width="4" height="4"/></defs><use id="e" xlink:href="#a"/>)");
+  SVGElement use = document.querySelector("#e").value();
+  ParseWarningSink warnings = ParseWarningSink::Disabled();
+  RendererUtils::prepareDocumentForRendering(document, /*verbose=*/false, warnings);
+  EXPECT_TRUE(use.entityHandle().all_of<components::ComputedShadowTreeComponent>());
+
+  use.remove();
+  use.removeAttribute({"xlink", "href"});
+  ASSERT_THAT(document.svgElement().appendChild(use), Succeeds());
+  RendererUtils::prepareDocumentForRendering(document, /*verbose=*/false, warnings);
+  EXPECT_FALSE(use.entityHandle().all_of<components::ComputedShadowTreeComponent>());
+}
+
+TEST(SVGUseElementTests, MovedImageWithTheSameReferenceIsNotLoadedAgain) {
+  SVGDocument document =
+      instantiateSubtree(R"(<g><image id="e" xlink:href="a.png"/></g>)"
+                         R"(<g id="to" xmlns:xlink="http://www.w3.org/1999/xlink"/>)");
+  const SVGElement image = document.querySelector("#e").value();
+  image.entityHandle().emplace<components::LoadedImageComponent>();
+  ASSERT_THAT(document.querySelector("#to")->appendChild(image), Succeeds());
+  EXPECT_TRUE(image.entityHandle().all_of<components::LoadedImageComponent>());
 }
 
 }  // namespace donner::svg

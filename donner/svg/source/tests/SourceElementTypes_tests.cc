@@ -264,6 +264,48 @@ INSTANTIATE_TEST_SUITE_P(
       return std::vector<std::string>{"BecomesInvalid", "BecomesValid", "StaysValid"}[info.index];
     }));
 
+/// The prefix of the removed attribute has no meaning for an element without a parent.
+TEST(SourceElementTypes, ReferenceRemovedOutsideOfTheDocumentIsNotUsed) {
+  SourceView view =
+      OpenView("<svg xmlns=\"http://www.w3.org/2000/svg\" xmlns:xlink=\"" + std::string(kXLinkUri) +
+               "\"><defs><rect id=\"a\" width=\"4\" height=\"4\"/></defs>"
+               "<use id=\"e\" xlink:href=\"#a\"/></svg>");
+  SVGElement element = Find(view.document(), "#e");
+  EXPECT_THAT(element.cast<SVGUseElement>().href(), Eq("#a"));
+  element.remove();
+  element.removeAttribute({"xlink", "href"});
+  ASSERT_THAT(view.document().svgElement().appendChild(element), Succeeds());
+  EXPECT_THAT(element.cast<SVGUseElement>().href(), Eq(""));
+  EXPECT_THAT(DifferencesFromFreshParse(view, 0), IsEmpty());
+}
+
+TEST(SourceElementTypes, ReferenceRemovedWithItsDeclarationIsNotUsed) {
+  const std::string before =
+      "<g xmlns:x=\"" + std::string(kXLinkUri) + "\"><a id=\"e\" x:href=\"#t\"/></g>";
+  SourceView view = OpenView(InSvg(before));
+  const SVGElement element = Find(view.document(), "#e");
+  EXPECT_THAT(element.cast<SVGAElement>().href(), Eq(RcString("#t")));
+  EXPECT_THAT(ApplyToPane(view, {before, "<switch><a id=\"e\"/></switch>"}), IsAccepted());
+  EXPECT_THAT(Find(view.document(), "#e"), IsElement(element));
+  EXPECT_THAT(element.cast<SVGAElement>().href(), Eq(std::nullopt));
+  EXPECT_THAT(DifferencesFromFreshParse(view, 0), IsEmpty());
+}
+
+/// The prefix changes its meaning while the element is not in the SVG namespace.
+TEST(SourceElementTypes, ElementThatComesBackHasNoOldReference) {
+  SourceView view = OpenView(InSvg("<g id=\"g\" xmlns:x=\"" + std::string(kXLinkUri) +
+                                   "\"><a id=\"e\" x:href=\"#t\"/></g>"));
+  SVGElement group = Find(view.document(), "#g");
+  const SVGElement element = Find(view.document(), "#e");
+  ASSERT_THAT(group.setAttribute("xmlns", "urn:other"), Succeeds());
+  EXPECT_THAT(element.type(), Eq(ElementType::Unknown));
+  ASSERT_THAT(group.setAttribute({"xmlns", "x"}, "urn:other"), Succeeds());
+  group.removeAttribute("xmlns");
+  EXPECT_THAT(element.type(), Eq(ElementType::A));
+  EXPECT_THAT(element.cast<SVGAElement>().href(), Eq(std::nullopt));
+  EXPECT_THAT(DifferencesFromFreshParse(view, 0), IsEmpty());
+}
+
 /// An animation of another namespace does nothing.
 TEST(SourceElementTypes, ForeignAnimationDoesNothing) {
   SourceView view = OpenView(InSvg("<g id=\"g\"/>"));

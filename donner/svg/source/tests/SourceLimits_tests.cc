@@ -28,6 +28,7 @@
 #include "donner/base/xml/XMLNode.h"
 #include "donner/base/xml/components/TreeComponent.h"
 #include "donner/base/xml/components/XMLDocumentContext.h"
+#include "donner/svg/SVGAElement.h"
 #include "donner/svg/SVGDocument.h"
 #include "donner/svg/SVGElement.h"
 #include "donner/svg/components/DescriptiveTextComponent.h"
@@ -697,6 +698,29 @@ TEST_F(SharedValueBudgetTest, RemovesTheValuesOfALaterElementWithoutRoom) {
               AllOf(IsAccepted(), Not(HasNoDiagnostic())));
   EXPECT_THAT(view.sourceText(), Eq(text(kLong)));
   expectSameAsOpened(view);
+}
+
+/// An element that loses its room has no reference, also if the prefix of its `href` got another
+/// meaning in the same edit.
+TEST_F(SharedValueBudgetTest, RemovesTheReferenceOfAMovedElementWithoutRoom) {
+  const std::string front = "<rect x=\"" + kLong + "\"/>";
+  const std::string before =
+      "<g xmlns:x=\"http://www.w3.org/1999/xlink\"><a id=\"e\" x:href=\"#t\" r=\"1\"/></g>";
+  const std::string after =
+      "<switch xmlns:x=\"urn:other\"><a id=\"e\" x:href=\"#t\" r=\"" + kLong + "\"/></switch>";
+  const std::size_t budget = SmallestBudget(InSvg(front + after), Budget::Document) - 1;
+  ParseWarningSink warnings = ParseWarningSink::Disabled();
+  SourceView view =
+      OpenWithBudget(InSvg(front + before), Budget::Document, budget, warnings).result();
+  const SVGElement element = Find(view.document(), "#e");
+  EXPECT_THAT(element.cast<SVGAElement>().href(), Eq(RcString("#t")));
+
+  EXPECT_THAT(ApplyToPane(view, {before, after}), AllOf(IsAccepted(), Not(HasNoDiagnostic())));
+
+  EXPECT_THAT(Find(view.document(), "#e"), IsElement(element));
+  EXPECT_THAT(element.cast<SVGAElement>().href(), Eq(std::nullopt));
+  ExpectSameDocument(
+      view, OpenWithBudget(InSvg(front + after), Budget::Document, budget, warnings).result());
 }
 
 /// A text that gets shorter makes room for a style sheet that the same edit adds.

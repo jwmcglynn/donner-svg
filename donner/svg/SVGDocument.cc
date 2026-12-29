@@ -91,6 +91,7 @@
 #include "donner/svg/core/FontMetricsProvider.h"
 #include "donner/svg/graph/Reference.h"
 #include "donner/svg/properties/PropertyRegistry.h"
+#include "donner/svg/renderer/AnimationPresentation.h"
 #include "donner/svg/renderer/RenderingContext.h"
 #include "donner/svg/resources/UrlReference.h"
 #include "donner/svg/text/TextEngine.h"
@@ -1136,22 +1137,28 @@ using SetAttributeFromMutationFn = void (*)(EntityHandle, const xml::XMLQualifie
                                             std::string_view, bool*, bool);
 using AttributeFromMutationFn = void (*)(EntityHandle, const xml::XMLQualifiedNameRef&);
 
-/// Whether \p element has an `href` with a prefix. The namespace of the prefix decides whether it
-/// is the reference of the element.
-bool HasPrefixedHrefAttribute(EntityHandle element) {
-  const auto* attributes = element.try_get<donner::components::AttributesComponent>();
-  return attributes != nullptr &&
-         std::ranges::any_of(attributes->attributes(), [](const xml::XMLQualifiedNameRef& name) {
-           return name.name == "href" && !name.namespacePrefix.empty();
-         });
+/// Whether the type of \p element has a component with a reference that is read from its `href`. An
+/// element that left the SVG namespace still has that component.
+bool HasReferenceType(EntityHandle element) {
+  constexpr std::array kTypes{ElementType::A,        ElementType::FeImage,
+                              ElementType::Filter,   ElementType::Image,
+                              ElementType::MPath,    ElementType::LinearGradient,
+                              ElementType::Pattern,  ElementType::RadialGradient,
+                              ElementType::TextPath, ElementType::Use};
+  const auto* type = element.try_get<components::ElementTypeComponent>();
+  return type != nullptr && std::ranges::find(kTypes, type->parsedType()) != kTypes.end();
 }
 
-std::optional<RcString> EffectiveHrefAttribute(
-    EntityHandle handle, const donner::components::AttributesComponent& attributes) {
-  if (auto plain = attributes.getAttribute(xml::XMLQualifiedNameRef("href"))) {
+/// The `href` that \p handle uses. An element without room for its attributes uses none.
+std::optional<RcString> EffectiveHrefAttribute(EntityHandle handle) {
+  const auto* attributes = handle.try_get<donner::components::AttributesComponent>();
+  if (attributes == nullptr || handle.all_of<components::NoAttributeRoomComponent>()) {
+    return std::nullopt;
+  }
+  if (auto plain = attributes->getAttribute(xml::XMLQualifiedNameRef("href"))) {
     return plain;
   }
-  return xml::components::FindXLinkAttribute(*handle.registry(), handle.entity(), attributes,
+  return xml::components::FindXLinkAttribute(*handle.registry(), handle.entity(), *attributes,
                                              "href");
 }
 
@@ -1207,12 +1214,10 @@ void ReconcilePaintOrFilterHref(EntityHandle handle, ElementType type,
 
 void ReconcileFeImageHref(EntityHandle handle, const std::optional<RcString>& href) {
   auto* feImage = handle.try_get<components::FEImageComponent>();
-  if (feImage != nullptr && feImage->href == href.value_or(RcString())) {
+  if (feImage == nullptr || feImage->href == href.value_or(RcString())) {
     return;
   }
-  if (feImage != nullptr) {
-    feImage->href = href.value_or(RcString());
-  }
+  feImage->href = href.value_or(RcString());
   ReconcileImageComponentHref(handle, href, /*removeWhenEmpty=*/true);
   details::InvalidateComputedFilters(ElementAnchor(handle));
 }
@@ -1252,17 +1257,16 @@ void ReconcileLinkOrTextHref(EntityHandle handle, ElementType type,
 /// Update the reference that \p handle uses, after the namespaces of its prefixes could change. If
 /// it is still the same, this invalidates nothing that depends on it.
 void ReconcileElementNamespaceHref(EntityHandle handle) {
-  const auto* type = handle.try_get<components::ElementTypeComponent>();
-  if (type == nullptr || !HasPrefixedHrefAttribute(handle) ||
-      handle.all_of<components::NoAttributeRoomComponent>()) {
+  // INVARIANT: Do not ask for an `href` with a prefix. If it was removed while the prefix had
+  // another meaning, the element still uses it.
+  if (!HasReferenceType(handle)) {
     return;
   }
-  const std::optional<RcString> href =
-      EffectiveHrefAttribute(handle, handle.get<donner::components::AttributesComponent>());
+  // INVARIANT: Compare with the reference of the element itself, not with that of an animation.
+  components::RestoreAnimationPresentationForMutation(*handle.registry(), handle.entity());
+  const std::optional<RcString> href = EffectiveHrefAttribute(handle);
   const std::optional<RcString> nonEmptyHref = (href && !href->empty()) ? href : std::nullopt;
-  // INVARIANT: An element that leaves the SVG namespace keeps its type and its components, and does
-  // not read its attributes again when it comes back.
-  const ElementType elementType = type->parsedType();
+  const ElementType elementType = handle.get<components::ElementTypeComponent>().parsedType();
   if (elementType == ElementType::Image) {
     ReconcileImageComponentHref(handle, href, /*removeWhenEmpty=*/false);
     return;
@@ -1314,7 +1318,7 @@ void ReconcileSubtreeNamespaceHrefs(EntityHandle root) {
   // drawing.
   std::vector<EntityHandle> elements;
   donner::components::ForAllChildrenRecursive(root, [&elements](EntityHandle node) {
-    if (node.all_of<components::ElementTypeComponent>() && HasPrefixedHrefAttribute(node)) {
+    if (HasReferenceType(node)) {
       elements.push_back(node);
     }
   });
@@ -3550,6 +3554,7 @@ void SVGDocument::divideParsedPayloadBudget(Registry& registry) {
       if (!isEmptied) {
         components::AcceptSelectorTextValueProjection(element);
         UpdateAttributeValues(SVGElement(element), /*hasValues=*/false);
+        ReconcileElementNamespaceHref(element);
         RemoveContentsInUse(element);
         budget.release(element.entity());
       }
@@ -3559,6 +3564,7 @@ void SVGDocument::divideParsedPayloadBudget(Registry& registry) {
     components::AcceptSelectorTextValueProjection(element);
     UpdateAttributeValues(SVGElement(element), /*hasValues=*/true);
     element.remove<components::NoAttributeRoomComponent>();
+    ReconcileElementNamespaceHref(element);
     if (!xml::XMLNode::TryCast(element).has_value()) {
       xml::XMLDocument xmlDocument = document.xmlDocument();
       (void)EnsureXMLSubtreeForSVGElement(xmlDocument, SVGElement(element));
