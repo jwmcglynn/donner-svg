@@ -4,6 +4,8 @@
 #include <utility>
 #include <vector>
 
+#include "donner/base/VectorUtils.h"
+
 namespace donner::script {
 
 namespace {
@@ -185,6 +187,8 @@ void DomObjects::eraseListener(JSContext* context, std::vector<ScriptListener>& 
                                std::vector<ScriptListener>::iterator listener) {
   const ScriptListener erased = *listener;
   listeners.erase(listener);
+  // INVARIANT: No limit counts the memory of a list, so it must not stay as large as it once was.
+  ReleaseSpareCapacity(listeners);
   --listenerCount_;
   JS_FreeValue(context, erased.type);
   JS_FreeValue(context, erased.callback);
