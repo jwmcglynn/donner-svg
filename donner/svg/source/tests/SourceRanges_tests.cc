@@ -13,6 +13,7 @@
 #include <vector>
 
 #include "donner/base/ParseDiagnostic.h"
+#include "donner/base/parser/LineOffsets.h"
 #include "donner/base/tests/DomErrorTestUtils.h"
 #include "donner/base/xml/XMLDocument.h"
 #include "donner/base/xml/XMLNode.h"
@@ -334,6 +335,18 @@ TEST(SourceRanges, ElementRemovedInTheSourceHasNone) {
   EXPECT_THAT(ApplyToPane(view, {"<rect id=\"a\" x=\"1\"/>", ""}), IsAccepted());
   EXPECT_THAT(view.nodeRange(removed), Eq(std::nullopt));
   EXPECT_THAT(view.attributeRange(removed, "x"), Eq(std::nullopt));
+}
+
+/// A range has byte offsets only. The line comes from the source text.
+TEST(SourceRanges, TextIsInItsLine) {
+  SourceView view = OpenView(InSvg("\n  <q id=\"q\">ab<e/>c</q>\n"));
+  const xml::XMLNode q = *xml::XMLNode::TryCast(Find(view.document(), "#q").entityHandle());
+  const std::optional<SourceRange> range = view.nodeRange(q.firstChild().value());
+  ASSERT_THAT(TextAt(view.sourceText(), range), Eq("ab"));
+
+  const donner::parser::LineOffsets lines(view.sourceText());
+  EXPECT_THAT(lines.offsetToLine(*range->start.offset), Eq(2u));
+  EXPECT_THAT(lines.offsetToLine(*range->end.offset), Eq(2u));
 }
 
 struct DiagnosticCase {
