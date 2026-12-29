@@ -17440,16 +17440,18 @@ TEST_F(RendererRegressionTests, MaskWithSomethingInvisibleThatCannotBeDrawnShows
   }
 }
 
-/// A text with a `::first-line` style is copied when it is drawn, and a frame copies at most 32 MB.
-/// Each character takes at least 100 bytes, so the long text is not drawn. It could have hidden
-/// something, so the mask hides everything, unless no one would have seen the text.
+/// A text of \p characters with a `::first-line` style, which is copied when it is drawn. Each
+/// character takes at least 100 bytes, and a frame copies at most 32 MB.
+std::string TextThatIsCopied(std::size_t characters) {
+  return R"svg(<style>text::first-line { fill: black }</style>
+      <text x="2" y="60" font-size="8" style="inline-size: 60px">A<tspan font-size="0">)svg" +
+         std::string(characters, 'b') + "</tspan></text>";
+}
+
+/// The long text is over the limit for copies, so it is not drawn. It could have hidden something,
+/// so the mask hides everything, unless no one would have seen the text.
 TEST_F(RendererRegressionTests, MaskWithATextOverTheCopyLimitDoesNotShowWhatTheTextHides) {
   DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
-  const auto textOf = [](std::size_t characters) {
-    return R"svg(<style>text::first-line { fill: black }</style>
-        <text x="2" y="60" font-size="8" style="inline-size: 60px">A<tspan font-size="0">)svg" +
-           std::string(characters, 'b') + "</tspan></text>";
-  };
   const auto imageOf = [](const std::string& content) {
     const std::string svg =
         R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">)svg" + content +
@@ -17457,8 +17459,8 @@ TEST_F(RendererRegressionTests, MaskWithATextOverTheCopyLimitDoesNotShowWhatTheT
     return R"svg(<image width="64" height="64" href="data:image/svg+xml;base64,)svg" +
            EncodeBase64Data(std::vector<uint8_t>(svg.begin(), svg.end())) + R"svg("/>)svg";
   };
-  const std::string shortText = textOf(4);
-  const std::string longText = textOf(400000);
+  const std::string shortText = TextThatIsCopied(4);
+  const std::string longText = TextThatIsCopied(400000);
   constexpr std::array<uint8_t, 4> kShown = {0, 128, 0, 255};
   constexpr std::array<uint8_t, 4> kHidden = {0, 0, 0, 0};
   struct Case {
@@ -17818,6 +17820,241 @@ TEST_F(RendererRegressionTests, MaskWithALossOutsideAnEmptyClipDoesNotShowWhatIt
                                           std::string(kEmptyClips) + std::string(c.element),
                                       /*shown=*/false, "loss_outside_" + std::string(c.label));
   }
+}
+
+/// Draws \p document with a new renderer, directly or through a captured snapshot.
+RendererBitmap ImageOfDocument(SVGDocument& document, bool throughSnapshot) {
+  const std::unique_ptr<RendererInterface> renderer =
+      CreateRendererInstance(ActiveRendererBackend());
+  RendererDriver driver(*renderer);
+  if (throughSnapshot) {
+    const RenderSnapshot snapshot = driver.captureRenderSnapshot(document);
+    EXPECT_FALSE(snapshot.commandLimitExceeded());
+    EXPECT_FALSE(snapshot.fontPayloadLimitExceeded());
+    driver.draw(snapshot);
+  } else {
+    driver.draw(document);
+  }
+  return renderer->takeSnapshot();
+}
+
+/// Expects that a mask of a white rectangle and \p maskElement shows all of its content, or, if
+/// not \p shown, none of it, in a direct drawing and through a snapshot. \p before is drawn before
+/// the masked rectangle.
+void ExpectWholeMaskedImageWithAndWithoutSnapshot(std::string_view maskElement, bool shown,
+                                                  std::string_view label,
+                                                  std::string_view before = "") {
+  const RendererBitmap expected =
+      ImageOf(shown ? R"svg(<rect width="64" height="64" fill="#008000"/>)svg" : "");
+  for (const bool throughSnapshot : {false, true}) {
+    SCOPED_TRACE(testing::Message() << label << " throughSnapshot=" << throughSnapshot);
+    SVGDocument document = ParseSvg(
+        R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">)svg" +
+        std::string(before) +
+        R"svg(<mask id="m" maskUnits="userSpaceOnUse" x="0" y="0" width="64" height="64">
+                <rect width="64" height="64" fill="white"/>)svg" +
+        std::string(maskElement) +
+        R"svg(</mask><rect width="64" height="64" fill="#008000" mask="url(#m)"/></svg>)svg");
+    editor::tests::CompareBitmapToBitmap(
+        ImageOfDocument(document, throughSnapshot), expected,
+        std::string(label) + (throughSnapshot ? "_snapshot" : "_direct"),
+        editor::tests::PixelmatchIdentityParams());
+  }
+}
+
+struct LostPattern {
+  std::string_view label;
+  std::string_view definition;  ///< Defines the pattern `lost`.
+};
+
+/// Patterns that the driver cannot draw: the size of the tile is lost next to its position, the
+/// tile is too small, or no part of the pattern can be rasterized.
+constexpr LostPattern kLostPatterns[] = {
+    {"tile_without_a_size",
+     R"svg(<pattern id="lost" x="1e20" width="8" height="8" patternUnits="userSpaceOnUse">
+             <rect width="64" height="64"/></pattern>)svg"},
+    {"tiny_tile",
+     R"svg(<pattern id="lost" width="1e-17" height="1e-17" patternUnits="userSpaceOnUse">
+             <rect width="64" height="64"/></pattern>)svg"},
+    {"far_tile",
+     R"svg(<pattern id="lost" x="1e20" width="1e5" height="64" patternUnits="userSpaceOnUse">
+             <rect x="1e20" width="1e5" height="64"/></pattern>)svg"},
+};
+
+/// What the driver cannot draw is a loss for the mask that it is in, and only for that one. This
+/// does not depend on whether the renderer draws a snapshot.
+TEST_F(RendererRegressionTests, MaskShowsTheSameThroughASnapshotIfAPatternCannotBeDrawn) {
+  struct Case {
+    std::string_view label;
+    std::string_view before;
+    std::string_view element;
+    bool shown;
+  };
+  constexpr Case kCases[] = {
+      {"in_the_mask", "", R"svg(<rect width="64" height="64" fill="url(#lost)"/>)svg", false},
+      {"in_a_tile", "",
+       R"svg(<pattern id="outer" width="64" height="64" patternUnits="userSpaceOnUse">
+               <rect width="64" height="64" fill="url(#lost)"/></pattern>
+             <rect width="64" height="64" fill="url(#outer)"/>)svg",
+       false},
+      {"in_a_transparent_group", "",
+       R"svg(<g opacity="0"><rect width="64" height="64" fill="url(#lost)"/></g>)svg", true},
+      {"under_an_empty_clip", "",
+       R"svg(<clipPath id="empty"/>
+             <rect width="64" height="64" fill="url(#lost)" clip-path="url(#empty)"/>)svg",
+       true},
+      {"before_the_mask", R"svg(<rect width="64" height="64" fill="url(#lost)"/>)svg", "", true},
+      {"in_another_mask",
+       R"svg(<mask id="other" maskUnits="userSpaceOnUse" x="0" y="0" width="64" height="64">
+               <rect width="64" height="64" fill="white"/>
+               <rect width="64" height="64" fill="url(#lost)"/></mask>
+             <rect width="64" height="64" fill="red" mask="url(#other)"/>)svg",
+       "", true},
+  };
+  for (const Case& c : kCases) {
+    for (const LostPattern& pattern : kLostPatterns) {
+      ExpectWholeMaskedImageWithAndWithoutSnapshot(
+          c.element, c.shown, std::string(c.label) + "_" + std::string(pattern.label),
+          std::string(pattern.definition) + std::string(c.before));
+    }
+  }
+}
+
+TEST_F(RendererRegressionTests, MaskShowsTheSameThroughASnapshotIfATextIsNotCopied) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  const std::string longText = TextThatIsCopied(400000);
+  ExpectWholeMaskedImageWithAndWithoutSnapshot(longText, /*shown=*/false, "long_text");
+  ExpectWholeMaskedImageWithAndWithoutSnapshot(R"svg(<g opacity="0">)svg" + longText + "</g>",
+                                               /*shown=*/true, "long_text_in_a_transparent_group");
+}
+
+struct TextPatternCase {
+  std::string_view label;
+  std::string_view element;  ///< Uses the pattern `lost`.
+};
+
+/// Draws each of \p cases in a mask, with each of \ref kLostPatterns, and expects that the mask
+/// shows all of its content, or, if not \p shown, none of it.
+void ExpectMasksOfTextWithLostPatterns(std::span<const TextPatternCase> cases, bool shown) {
+  for (const TextPatternCase& c : cases) {
+    if (c.element.find("filter=") != std::string_view::npos &&
+        !ActiveRendererSupportsFeature(RendererBackendFeature::FilterEffects)) {
+      continue;
+    }
+    for (const LostPattern& pattern : kLostPatterns) {
+      ExpectWholeMaskedImageWithAndWithoutSnapshot(
+          c.element, shown, std::string(c.label) + "_" + std::string(pattern.label),
+          pattern.definition);
+    }
+  }
+}
+
+/// A pattern that cannot be drawn is no loss for a mask if no glyph or decoration shows it.
+TEST_F(RendererRegressionTests, MaskWithTextThatDoesNotShowALostPatternShowsItsContent) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  constexpr TextPatternCase kCases[] = {
+      {"fill_opacity_0",
+       R"svg(<text y="48" font-size="40" fill="url(#lost)" fill-opacity="0">M</text>)svg"},
+      {"stroke_opacity_0",
+       R"svg(<text y="48" font-size="40" fill="none" stroke="url(#lost)" stroke-width="4"
+              stroke-opacity="0">M</text>)svg"},
+      {"stroke_without_a_width",
+       R"svg(<text y="48" font-size="40" fill="none" stroke="url(#lost)"
+              stroke-width="0">M</text>)svg"},
+      {"fill_that_no_span_uses",
+       R"svg(<text y="48" font-size="40" fill="url(#lost)"><tspan fill="none">M</tspan></text>)svg"},
+      {"stroke_that_no_span_uses",
+       R"svg(<text y="48" font-size="40" fill="none" stroke="url(#lost)" stroke-width="4"><tspan
+              stroke="none">M</tspan></text>)svg"},
+      {"fill_opacity_0_next_to_a_visible_pattern",
+       R"svg(<pattern id="clear" width="8" height="8" patternUnits="userSpaceOnUse">
+               <rect width="8" height="8" fill="none"/></pattern>
+             <text y="48" font-size="40" fill="url(#lost)" fill-opacity="0">M<tspan
+              fill="url(#clear)" fill-opacity="1">M</tspan></text>)svg"},
+      {"span_fill_opacity_0",
+       R"svg(<text y="48" font-size="40" fill="none">M<tspan fill="url(#lost)"
+              fill-opacity="0">M</tspan></text>)svg"},
+      {"span_stroke_opacity_0",
+       R"svg(<text y="48" font-size="40" fill="none">M<tspan stroke="url(#lost)" stroke-width="4"
+              stroke-opacity="0">M</tspan></text>)svg"},
+      {"span_stroke_without_a_width",
+       R"svg(<text y="48" font-size="40" fill="none">M<tspan stroke="url(#lost)"
+              stroke-width="0">M</tspan></text>)svg"},
+      {"span_opacity_0",
+       R"svg(<text y="48" font-size="40" fill="none">M<tspan fill="url(#lost)"
+              opacity="0">M</tspan></text>)svg"},
+      {"hidden_span",
+       R"svg(<text y="48" font-size="40" fill="none">M<tspan fill="url(#lost)"
+              visibility="hidden">M</tspan></text>)svg"},
+      {"span_without_text",
+       R"svg(<text y="48" font-size="40" fill="none">M<tspan fill="url(#lost)"/></text>)svg"},
+      {"span_with_a_clip_and_fill_opacity_0",
+       R"svg(<clipPath id="all"><rect width="64" height="64"/></clipPath>
+             <text y="48" font-size="40" fill="none">M<tspan fill="url(#lost)" fill-opacity="0"
+              clip-path="url(#all)">M</tspan></text>)svg"},
+      {"decoration_fill_opacity_0",
+       R"svg(<text y="40" font-size="32" fill="url(#lost)" fill-opacity="0"
+              text-decoration="underline"><tspan fill="none">MM</tspan></text>)svg"},
+      {"decoration_stroke_without_a_width",
+       R"svg(<text y="40" font-size="32" fill="none" stroke="url(#lost)" stroke-width="0"
+              text-decoration="underline"><tspan stroke="none">MM</tspan></text>)svg"},
+      {"used_text_with_fill_opacity_0",
+       R"svg(<defs><text id="t" y="48" font-size="40" fill="url(#lost)"
+              fill-opacity="0">M</text></defs><use href="#t"/>)svg"},
+      {"filter_input_with_fill_opacity_0",
+       R"svg(<filter id="paint" filterUnits="userSpaceOnUse" x="0" y="0" width="64" height="64">
+               <feOffset in="FillPaint"/></filter>
+             <text y="48" font-size="40" fill="url(#lost)" fill-opacity="0"
+              filter="url(#paint)">M</text>)svg"},
+  };
+  ExpectMasksOfTextWithLostPatterns(kCases, /*shown=*/true);
+}
+
+/// A glyph or a decoration that shows the pattern could have hidden something.
+TEST_F(RendererRegressionTests, MaskWithTextThatShowsALostPatternDoesNotShowWhatItHides) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  constexpr TextPatternCase kCases[] = {
+      {"fill", R"svg(<text y="48" font-size="40" fill="url(#lost)">M</text>)svg"},
+      {"stroke",
+       R"svg(<text y="48" font-size="40" fill="none" stroke="url(#lost)"
+              stroke-width="4">M</text>)svg"},
+      {"inherited_fill",
+       R"svg(<text y="48" font-size="40" fill="url(#lost)"><tspan>M</tspan></text>)svg"},
+      {"fill_opacity_0_only_on_the_text",
+       R"svg(<text y="48" font-size="40" fill="url(#lost)" fill-opacity="0">M<tspan
+              fill-opacity="1">M</tspan></text>)svg"},
+      {"span_fill",
+       R"svg(<text y="48" font-size="40" fill="none">M<tspan fill="url(#lost)">M</tspan></text>)svg"},
+      {"span_stroke",
+       R"svg(<text y="48" font-size="40" fill="none">M<tspan stroke="url(#lost)"
+              stroke-width="4">M</tspan></text>)svg"},
+      {"span_with_a_clip",
+       R"svg(<clipPath id="all"><rect width="64" height="64"/></clipPath>
+             <text y="48" font-size="40" fill="none">M<tspan fill="url(#lost)"
+              clip-path="url(#all)">M</tspan></text>)svg"},
+      {"decoration_of_the_text",
+       R"svg(<text y="40" font-size="32" fill="url(#lost)" text-decoration="underline"><tspan
+              fill="none">MM</tspan></text>)svg"},
+      {"decoration_stroke_of_the_text",
+       R"svg(<text y="40" font-size="32" fill="none" stroke="url(#lost)" stroke-width="4"
+              text-decoration="underline"><tspan stroke="none">MM</tspan></text>)svg"},
+      {"decoration_of_the_text_on_a_span_with_a_clip",
+       R"svg(<clipPath id="all"><rect width="64" height="64"/></clipPath>
+             <text y="40" font-size="32" fill="url(#lost)" text-decoration="underline"><tspan
+              fill-opacity="0" clip-path="url(#all)">MM</tspan></text>)svg"},
+      {"decoration_of_a_span",
+       R"svg(<text y="40" font-size="32" fill="none"><tspan fill="url(#lost)"
+              text-decoration="underline"><tspan fill="none">MM</tspan></tspan></text>)svg"},
+      {"used_text",
+       R"svg(<defs><text id="t" y="48" font-size="40" fill="url(#lost)">M</text></defs>
+             <use href="#t"/>)svg"},
+      {"filter_input",
+       R"svg(<filter id="paint" filterUnits="userSpaceOnUse" x="0" y="0" width="64" height="64">
+               <feOffset in="FillPaint"/></filter>
+             <text y="48" font-size="40" fill="url(#lost)" filter="url(#paint)"><tspan
+              fill="none">M</tspan></text>)svg"},
+  };
+  ExpectMasksOfTextWithLostPatterns(kCases, /*shown=*/false);
 }
 
 /// A drawing call that takes a box.
