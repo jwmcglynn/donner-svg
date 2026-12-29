@@ -2153,6 +2153,41 @@ TEST_F(RendererGeodeTest, FractionalClipWithoutAntialiasingKeepsPixelsWithTheirC
   EXPECT_THAT(PixelAt(actual, 20, 39), IsTransparent());
 }
 
+// A rectangle clip keeps the pixels that a rectangle with the same edges covers. The edges run
+// through pixel centers, exactly or short of them by a rounding error or a thousandth of a pixel.
+TEST_F(RendererGeodeTest, ClipWithoutAntialiasingOwnsCentersLikeAShapeWithItsEdges) {
+  for (const double shift : {0.0, 1e-7, 1e-3}) {
+    for (const bool clipped : {false, true}) {
+      SCOPED_TRACE(testing::Message() << (clipped ? "clip" : "shape") << ", shift " << shift);
+      const Box2d box({10.5 - shift, 9.5 - shift}, {40.5 - shift, 39.5 - shift});
+      RendererGeode renderer = createRenderer();
+      renderer.setAntialias(false);
+      beginFrame(renderer);
+      renderer.setPaint(solidFill(css::RGBA(0, 0, 255, 255)));
+      if (clipped) {
+        ResolvedClip clip;
+        clip.clipRect = box;
+        renderer.pushClip(clip);
+        renderer.drawRect(Box2d({0, 0}, {kViewportSize, kViewportSize}), StrokeParams{});
+        renderer.popClip();
+      } else {
+        renderer.drawRect(box, StrokeParams{});
+      }
+      renderer.endFrame();
+
+      const RendererBitmap actual = renderer.takeSnapshot();
+      EXPECT_THAT(PixelAt(actual, 10, 20), IsTransparent());
+      EXPECT_THAT(PixelAt(actual, 11, 20), RgbaEq(0, 0, 255, 255));
+      EXPECT_THAT(PixelAt(actual, 40, 20), RgbaEq(0, 0, 255, 255));
+      EXPECT_THAT(PixelAt(actual, 41, 20), IsTransparent());
+      EXPECT_THAT(PixelAt(actual, 20, 9), IsTransparent());
+      EXPECT_THAT(PixelAt(actual, 20, 10), RgbaEq(0, 0, 255, 255));
+      EXPECT_THAT(PixelAt(actual, 20, 39), RgbaEq(0, 0, 255, 255));
+      EXPECT_THAT(PixelAt(actual, 20, 40), IsTransparent());
+    }
+  }
+}
+
 // Each pushed clip folds its polygon into the fold cached on the entry below it, so the clip stack
 // performs one polygon intersection per pushed polygon that has a polygon beneath it: the
 // viewports after the first, and every marker. Popping a marker's clip, and reapplying the clip

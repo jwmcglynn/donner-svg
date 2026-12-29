@@ -12299,6 +12299,91 @@ TEST(RendererPublicApiTest, ShapeRenderingCrispEdgesAppliesToEveryPaint) {
   }
 }
 
+/// The first and last painted column and row of \p bitmap, as `{left, top, right, bottom}`. Empty
+/// when nothing is painted.
+std::vector<int> PaintedExtent(const RendererBitmap& bitmap) {
+  std::vector<int> extent;
+  for (int y = 0; y < bitmap.dimensions.y; ++y) {
+    for (int x = 0; x < bitmap.dimensions.x; ++x) {
+      if (PixelAt(bitmap, x, y)[3] == 0) {
+        continue;
+      }
+      if (extent.empty()) {
+        extent = {x, y, x, y};
+      }
+      extent[0] = std::min(extent[0], x);
+      extent[2] = std::max(extent[2], x);
+      extent[3] = y;
+    }
+  }
+  return extent;
+}
+
+/// Every edge below runs through pixel centers. A shape without antialiasing owns the centers on
+/// its right and bottom edges and not those on its left and top edges, as in the resvg reference
+/// images. The rule is about the device, so it does not turn with the shape.
+TEST(RendererPublicApiTest, ShapeRenderingCrispEdgesOwnsCentersOnRightAndBottomEdges) {
+  struct Case {
+    const char* name;
+    const char* shape;
+  };
+  constexpr std::array kCases{
+      Case{"rect", "<rect x='10.5' y='10.5' width='20' height='20' fill='green'/>"},
+      Case{"path", "<path d='M10.5 10.5H30.5V30.5H20.5V20.5H10.5Z' fill='green'/>"},
+      Case{"stroke", "<path d='M10.5 20.5H30.5' stroke='green' stroke-width='20'/>"},
+      Case{"gradient rect", "<rect x='10.5' y='10.5' width='20' height='20' fill='url(#g)'/>"},
+      Case{"gradient path", "<path d='M10.5 10.5H30.5V30.5H20.5V20.5H10.5Z' fill='url(#g)'/>"},
+      Case{"pattern", "<rect x='10.5' y='10.5' width='20' height='20' fill='url(#p)'/>"},
+      Case{"mirrored rect",
+           "<rect x='-30.5' y='-30.5' width='20' height='20' fill='green' transform='scale(-1)'/>"},
+      Case{"mirrored path",
+           "<path d='M-10.5 -10.5H-30.5V-30.5H-20.5V-20.5H-10.5Z' fill='green'"
+           " transform='scale(-1)'/>"},
+      Case{"turned path",
+           "<path d='M10.5 -10.5V-30.5H30.5V-20.5H20.5V-10.5Z' fill='green'"
+           " transform='rotate(90)'/>"},
+  };
+  for (const Case& testCase : kCases) {
+    SCOPED_TRACE(testCase.name);
+    SVGDocument document = ParseDocument(
+        std::string("<svg xmlns='http://www.w3.org/2000/svg' width='48' height='48'><defs>"
+                    "<linearGradient id='g'><stop stop-color='red'/>"
+                    "<stop offset='1' stop-color='blue'/></linearGradient>"
+                    "<pattern id='p' width='8' height='8' patternUnits='userSpaceOnUse'>"
+                    "<rect width='8' height='8' fill='green'/></pattern></defs>"
+                    "<g shape-rendering='crispEdges'>") +
+        testCase.shape + "</g></svg>");
+    const RendererBitmap bitmap = RenderDirectlyOrFromSnapshot(document, /*replaySnapshot=*/false);
+    ASSERT_THAT(bitmap.empty(), testing::IsFalse());
+    EXPECT_THAT(CountPartialAlphaPixels(bitmap, 0, 48), testing::Eq(0));
+    EXPECT_THAT(PaintedExtent(bitmap), testing::ElementsAre(11, 11, 30, 30));
+  }
+}
+
+/// A rectangle and a path share an edge that runs through pixel centers. Half opacity shows a pixel
+/// that both of them cover, or neither.
+TEST(RendererPublicApiTest, ShapeRenderingCrispEdgesOwnsCentersOnASharedEdgeOnce) {
+  SVGDocument document = ParseDocument(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="48" height="48">
+      <g shape-rendering="crispEdges" fill="green" fill-opacity="0.5">
+        <rect x="10.5" y="10.5" width="10" height="20" />
+        <path d="M20.5 10.5H30.5V30.5H25.5V28.5H20.5Z" />
+      </g>
+    </svg>
+  )svg");
+  const RendererBitmap bitmap = RenderDirectlyOrFromSnapshot(document, /*replaySnapshot=*/false);
+  ASSERT_THAT(bitmap.empty(), testing::IsFalse());
+  std::vector<int> alphas;
+  for (int x = 10; x <= 31; ++x) {
+    alphas.push_back(PixelAt(bitmap, x, 16)[3]);
+  }
+  std::vector<testing::Matcher<int>> expected(alphas.size(),
+                                              AllOf(testing::Ge(126), testing::Le(129)));
+  expected.front() = testing::Eq(0);
+  expected.back() = testing::Eq(0);
+  EXPECT_THAT(alphas, testing::ElementsAreArray(expected));
+}
+
 /// `shape-rendering` is a hint for the shape it is on, so the edge of a clip on that shape keeps
 /// its coverage.
 TEST(RendererPublicApiTest, ShapeRenderingCrispEdgesKeepsClipEdgesSmooth) {
