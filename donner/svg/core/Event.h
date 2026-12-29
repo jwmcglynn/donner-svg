@@ -5,10 +5,9 @@
 #include <functional>
 #include <ostream>
 
-#include "donner/base/EcsRegistry.h"
-#include "donner/base/Vector2.h"
-
 namespace donner::svg {
+
+class DomEvent;
 
 /**
  * Types of DOM events that can be dispatched through the SVG event system.
@@ -54,53 +53,24 @@ inline bool eventBubbles(EventType type) {
   }
 }
 
-/**
- * A DOM event object, carrying information about a user interaction.
- */
-struct Event {
-  /// The phase of event propagation.
-  enum class Phase : uint8_t {
-    None,     //!< Not yet dispatched.
-    Capture,  //!< Capture phase: root to target.
-    Target,   //!< Target phase: at the target element.
-    Bubble,   //!< Bubble phase: target parent to root.
-  };
-
-  EventType type;                     //!< The type of event.
-  Vector2d clientPosition;            //!< Position in canvas coordinates.
-  Vector2d documentPosition;          //!< Position in document coordinates.
-  int button = 0;                     //!< Mouse button (0=left, 1=middle, 2=right).
-  int buttons = 0;                    //!< Bitmask of currently pressed buttons.
-  bool ctrlKey = false;               //!< Whether the Ctrl key was held.
-  bool shiftKey = false;              //!< Whether the Shift key was held.
-  bool altKey = false;                //!< Whether the Alt key was held.
-  bool metaKey = false;               //!< Whether the Meta/Cmd key was held.
-  double deltaX = 0.0;                //!< Horizontal scroll delta.
-  double deltaY = 0.0;                //!< Vertical scroll delta.
-  Entity target = entt::null;         //!< The original event target.
-  Entity currentTarget = entt::null;  //!< The element currently handling the event.
-  Phase phase = Phase::None;          //!< Current propagation phase.
-  bool propagationStopped = false;    //!< Whether stopPropagation() was called.
-  bool defaultPrevented = false;      //!< Whether preventDefault() was called.
-
-  /// Stop the event from propagating further.
-  void stopPropagation() { propagationStopped = true; }
-
-  /// Prevent the default action associated with this event.
-  void preventDefault() { defaultPrevented = true; }
+/// Options for \ref donner::svg::SVGElement::addEventListener, as in the DOM.
+struct EventListenerOptions {
+  bool capture = false;  //!< Run on the way down to the target instead of on the way back up.
+  bool once = false;     //!< Remove the listener before its first call.
+  bool passive = false;  //!< Ignore \ref donner::svg::DomEvent::preventDefault in this listener.
 };
 
-/// Handle for removing an event listener. Returned by addEventListener.
+/// Identifies an event listener, so that it can be removed. Unique within a document.
 struct ListenerHandle {
-  uint32_t id = 0;  //!< Unique identifier for the listener.
+  std::uint64_t id = 0;  //!< Number of the listener, or 0 for none.
 
-  /// Equality comparison.
-  bool operator==(const ListenerHandle& other) const { return id == other.id; }
-  /// Inequality comparison.
-  bool operator!=(const ListenerHandle& other) const { return id != other.id; }
+  /// Whether this identifies a listener.
+  explicit operator bool() const { return id != 0; }
+  /// Equality operator.
+  friend bool operator==(const ListenerHandle& lhs, const ListenerHandle& rhs) = default;
 };
 
-/// Callback type for event listeners.
-using EventCallback = std::function<void(Event&)>;
+/// Function that an event listener calls.
+using EventCallback = std::function<void(DomEvent&)>;
 
 }  // namespace donner::svg

@@ -42,20 +42,4 @@ TEST(EventTypeTest, EventBubbles) {
   EXPECT_TRUE(eventBubbles(EventType::Wheel));
 }
 
-/// @test Event::stopPropagation and Event::preventDefault work correctly.
-TEST(EventTest, StopPropagationAndPreventDefault) {
-  Event event;
-  event.type = EventType::Click;
-
-  EXPECT_FALSE(event.propagationStopped);
-  EXPECT_FALSE(event.defaultPrevented);
-
-  event.stopPropagation();
-  EXPECT_TRUE(event.propagationStopped);
-  EXPECT_FALSE(event.defaultPrevented);
-
-  event.preventDefault();
-  EXPECT_TRUE(event.defaultPrevented);
-}
-
 }  // namespace donner::svg

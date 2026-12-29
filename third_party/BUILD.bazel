@@ -9,6 +9,7 @@ exports_files(
         "BUILD.css-parsing-tests",
         # tools/cmake/gen_cmakelists.py reads its source lists.
         "BUILD.libwebp",
+        "BUILD.quickjs",
         "BUILD.stb",
         # //tools:supply_chain_policy_tests reads every repository rule file
         # that MODULE.bazel declares.

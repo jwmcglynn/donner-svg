@@ -1,0 +1,54 @@
+load("@rules_cc//cc:defs.bzl", "cc_library")
+
+config_setting(
+    name = "opt",
+    values = {"compilation_mode": "opt"},
+)
+
+# The JavaScript engine for //donner/script:script_engine. Not compiled: quickjs-libc.c, which gives
+# scripts access to files, processes and the network.
+cc_library(
+    name = "quickjs",
+    srcs = [
+        "builtin-array-fromasync.h",
+        "builtin-iterator-zip.h",
+        "builtin-iterator-zip-keyed.h",
+        "cutils.h",
+        "dtoa.c",
+        "dtoa.h",
+        "libregexp.c",
+        "libregexp.h",
+        "libregexp-opcode.h",
+        "libunicode.c",
+        "libunicode.h",
+        "libunicode-table.h",
+        "list.h",
+        "quickjs.c",
+        "quickjs-atom.h",
+        "quickjs-c-atomics.h",
+        "quickjs-opcode.h",
+    ],
+    hdrs = ["quickjs.h"],
+    copts = [
+        "-include",
+        "donner/script/QuickJsSymbols.h",
+        "-std=gnu11",
+        "-w",
+    ] + select({
+        ":opt": [],
+        # Without optimization, each call in a script needs so much stack that ordinary scripts reach
+        # the limit.
+        "//conditions:default": ["-O2"],
+    }),
+    includes = ["."],
+    local_defines = [
+        "_GNU_SOURCE",
+        "QUICKJS_NG_BUILD",
+        # Time and time zone come only from the functions that ScriptEngine passes in.
+        "QJS_DISABLE_OS_CLOCK",
+        # A count that would overflow stays at its maximum, so its object is never freed too early.
+        "QJS_ENABLE_REF_COUNT_SATURATION",
+    ],
+    visibility = ["@donner//donner/script:__pkg__"],
+    deps = ["@donner//donner/script:quickjs_symbols"],
+)

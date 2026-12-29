@@ -235,14 +235,13 @@ executes no scripts. Available today:
 - `DonnerController::cursorAt` returns the inherited CSS `cursor` value, and `hitTestLink`
   resolves the enclosing `<a>`, including one inside text content, so the host can drive link hover
   and activation.
-- `SVGDocument::dispatchMouseEvent` and `dispatchAnimationEvent` deliver host events to declarative
-  animation begin/end triggers.
+- `SVGElement::addEventListener` and `dispatchEvent` register listeners and send events to them, and
+  `DonnerController::dispatchPointerEvent` sends the events of a pointer.
+- Every event also reaches declarative animation begin/end triggers.
+  `SVGDocument::dispatchMouseEvent` and `dispatchAnimationEvent` deliver host events only to those.
 
 Remaining:
 
-- [ ] **Event listeners**: A public API for registering listeners and dispatching pointer events
-      to them. `donner/svg/core/Event.h` defines `Event`, `ListenerHandle`, and `EventCallback`,
-      but no public API registers or dispatches to listeners yet.
 - [ ] **Spatial index**: Accelerated hit testing with incremental index updates.
 - [ ] **Region and bounds queries**: Public `DonnerController` queries for the elements
       intersecting a rectangle and for an element's world bounds.

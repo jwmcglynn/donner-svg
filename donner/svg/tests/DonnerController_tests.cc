@@ -19,6 +19,7 @@
 #include "donner/base/tests/OptionalTestUtils.h"
 #include "donner/base/tests/ParseResultTestUtils.h"
 #include "donner/svg/SVGTextContentElement.h"
+#include "donner/svg/components/style/StyleSystem.h"
 #include "donner/svg/parser/SVGParser.h"
 #include "donner/svg/renderer/Renderer.h"
 #include "donner/svg/text/tests/TextTierTestUtils.h"
@@ -1131,6 +1132,31 @@ TEST_F(DonnerControllerTest, InlineLinkAfterWrappedFirstLineIsHitOverItsOwnChara
     EXPECT_THAT(LinkIdAt(controller, firstLine + Vector2d(0.0, offset)), Eq(std::nullopt));
     EXPECT_THAT(LinkIdAt(controller, secondLine + Vector2d(0.0, offset)), Eq(std::nullopt));
     EXPECT_THAT(LinkIdAt(controller, link + Vector2d(0.0, offset)), Optional(Eq("link")));
+  }
+}
+
+/// @test Each query has its own allowance for the pseudo-element styles of an instance. Together,
+/// many queries need more than the document has for its own styles.
+TEST_F(DonnerControllerTest, ManyHitTestsOfAnInstanceKeepItsPseudoElementStyles) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  SVGDocument document = ParseSVG(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 200">
+      <style>text::first-line { fill: red; }</style>
+      <text id="t" x="20" y="40" font-size="20" fill="none" pointer-events="all"
+        >ab<a id="link" href="#x" pointer-events="painted">cd</a></text>
+      <use href="#t" y="100"/>
+    </svg>)svg");
+  DonnerController controller(document);
+  const Vector2d point = CharacterPoint(document, "#link", 0) + Vector2d(0.0, 100.0);
+  ASSERT_THAT(LinkIdAt(controller, point), Optional(Eq("link")));
+
+  components::StyleResourceBudget::Limits limits;
+  limits.declarationByteWork = 256 * 1024;
+  Registry& registry = document.registry();
+  registry.ctx().erase<components::StyleResourceBudget>();
+  registry.ctx().emplace<components::StyleResourceBudget>(limits);
+  for (int i = 0; i < 300; ++i) {
+    ASSERT_THAT(LinkIdAt(controller, point), Optional(Eq("link"))) << "query " << i;
   }
 }
 
