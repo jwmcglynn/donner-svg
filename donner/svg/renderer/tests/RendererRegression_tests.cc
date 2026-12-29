@@ -7182,9 +7182,9 @@ TEST_F(RendererRegressionTests, NormalLineHeightUsesTheFaceThatTheFontProperties
       std::vector<double> baselines;
       for (std::size_t i = 0; i < static_cast<std::size_t>(text.getNumberOfChars()); ++i) {
         const auto position = text.getStartPositionOfChar(i);
-        ASSERT_THAT(position.hasError(), testing::IsFalse()) << i;
-        if (baselines.empty() || std::abs(position.result().y - baselines.back()) > 1.0) {
-          baselines.push_back(position.result().y);
+        ASSERT_THAT(position.has_value(), testing::IsTrue()) << i;
+        if (baselines.empty() || std::abs(position->y - baselines.back()) > 1.0) {
+          baselines.push_back(position->y);
         }
       }
       ASSERT_THAT(baselines, testing::SizeIs(3));
