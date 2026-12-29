@@ -850,6 +850,25 @@ TEST(SelectionAabbTest, FocusedUseBoundsAreInDocumentSpaceUnderTheRootViewBox) {
               testing::ElementsAre(BoxNear(Box2d(Vector2d(50, 60), Vector2d(70, 70)), 1e-6)));
 }
 
+TEST(SelectionAabbTest, FocusedUseBoundsOfSymbolAndNestedUseUnderTheRootViewBox) {
+  EditorApp app;
+  ASSERT_TRUE(app.loadFromString(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="200" height="200" viewBox="0 0 100 100">
+      <defs>
+        <symbol id="badge" viewBox="0 0 10 10"><rect id="tile" width="10" height="5"/></symbol>
+        <rect id="shape" width="10" height="5"/>
+        <g id="group" transform="scale(2)"><use href="#shape" x="5"/></g>
+      </defs>
+      <use id="use-symbol" href="#badge" x="40" y="10" width="20" height="20"/>
+      <use id="use-group" href="#group" x="40" y="50"/>
+    </svg>)svg"));
+
+  EXPECT_THAT(SnapshotBoundsInUse(app, "#tile", "#use-symbol"),
+              testing::ElementsAre(BoxNear(Box2d(Vector2d(40, 10), Vector2d(60, 20)), 1e-6)));
+  EXPECT_THAT(SnapshotBoundsInUse(app, "#shape", "#use-group"),
+              testing::ElementsAre(BoxNear(Box2d(Vector2d(50, 50), Vector2d(70, 60)), 1e-6)));
+}
+
 TEST(SelectionAabbTest, XrayOutlineIsInDocumentSpaceUnderTheRootViewBox) {
   EditorApp app;
   ASSERT_TRUE(app.loadFromString(kUsesUnderViewBoxSvg));
