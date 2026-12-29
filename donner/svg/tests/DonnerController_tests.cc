@@ -1100,6 +1100,30 @@ TEST_F(DonnerControllerTest, InlineLinkInsideUseFollowsTheInstanceFontSize) {
   EXPECT_THAT(LinkIdAt(controller, link + Vector2d(0.0, 100.0)), Optional(Eq("link")));
 }
 
+/// @test A `::first-line` rule splits the text before the link where its first line ends. The link
+/// is still found over its own characters only, in the text and in an instance of it.
+TEST_F(DonnerControllerTest, InlineLinkAfterWrappedFirstLineIsHitOverItsOwnCharacters) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  SVGDocument document = ParseSVG(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 400">
+      <style>text::first-line { fill: red; }</style>
+      <text id="t" x="20" y="40" font-size="20" style="inline-size: 50px"
+        >HH HH <a id="link" href="#x">HH</a></text>
+      <use href="#t" y="200"/>
+    </svg>)svg");
+  DonnerController controller(document);
+  const Vector2d firstLine = CharacterPoint(document, "#t", 0);
+  const Vector2d secondLine = CharacterPoint(document, "#t", 3);
+  const Vector2d link = CharacterPoint(document, "#link", 0);
+  ASSERT_GT(secondLine.y, firstLine.y);
+  for (const double offset : {0.0, 200.0}) {
+    SCOPED_TRACE(testing::Message() << "offset " << offset);
+    EXPECT_THAT(LinkIdAt(controller, firstLine + Vector2d(0.0, offset)), Eq(std::nullopt));
+    EXPECT_THAT(LinkIdAt(controller, secondLine + Vector2d(0.0, offset)), Eq(std::nullopt));
+    EXPECT_THAT(LinkIdAt(controller, link + Vector2d(0.0, offset)), Optional(Eq("link")));
+  }
+}
+
 /// @test A `clip-path` on the `<text>` or on an ancestor, and the overflow clip of a nested
 /// `<svg>`, hide an inline link outside of them.
 TEST_F(DonnerControllerTest, InlineLinkIsNotHitWhereItsTextIsClipped) {
