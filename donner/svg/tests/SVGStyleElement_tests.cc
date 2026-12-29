@@ -621,23 +621,22 @@ TEST(SVGStyleElementTests, RuleInTextWithReferencesHasNoPosition) {
 }
 
 TEST(SVGStyleElementTests, CloneOverStylesheetBudgetOmitsChildNodesAndSource) {
+  // INVARIANT: Parsing CSS needs room for 512 times its size. The attributes of the document need
+  // about 3 KiB and each of the style sheets 6 KiB, so there is room for the first one only.
+  source::SourceView::Options options;
+  options.parseOptions.maximumParsedPayloadSize = 9100;
   for (const std::string_view styleBody : {".a{fill:red}", "<![CDATA[.a{fill:red}]]>"}) {
     SCOPED_TRACE(styleBody);
     const std::string svg = R"(<svg xmlns="http://www.w3.org/2000/svg"><g id="q"><style id="x">)" +
                             std::string(styleBody) + R"(</style></g><g id="t"/></svg>)";
     ParseWarningSink warnings;
-    auto opened = source::SourceView::Open(svg, warnings);
+    auto opened = source::SourceView::Open(svg, warnings, options);
     ASSERT_FALSE(opened.hasError());
     source::SourceView view = std::move(opened.result());
     SVGDocument& document = view.document();
 
-    auto& registry = document.registry();
-    registry.ctx().erase<components::ParsedPayloadResourceBudget>();
-    registry.ctx().emplace<components::ParsedPayloadResourceBudget>(
-        components::ParsedPayloadResourceBudget::Limits{.maximumRetainedBytes = 16});
-
     auto original = document.querySelector("#x")->cast<SVGStyleElement>();
-    // No attribute fits into the budget, so the change below also takes away the id of this group.
+    ASSERT_EQ(original.contents(), RcString(".a{fill:red}"));
     SVGElement target = document.querySelector("#t").value();
     SVGElement clone = original.cloneNode(true);
     ASSERT_THAT(clone.setAttribute("id", "y"), Succeeds());
