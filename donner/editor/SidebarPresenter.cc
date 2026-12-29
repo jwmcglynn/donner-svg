@@ -2530,12 +2530,13 @@ void SidebarPresenter::finishStrokeScalarEdit(EditorApp& liveApp, StrokeScalarFi
   }
   StrokeScalarEdit completed = std::move(*strokeScalarEdit_);
   strokeScalarEdit_.reset();
-  if (!completed.changed) {
-    return;
-  }
   const char* label = field == StrokeScalarField::Width        ? "Change stroke width"
                       : field == StrokeScalarField::MiterLimit ? "Change miter limit"
                                                                : "Change dash offset";
+  if (!completed.changed) {
+    liveApp.recordRestOfDividedUndoStep(label, completed.undoStart);
+    return;
+  }
   liveApp.recordUndoStep(label, completed.undoStart, /*preserveSelection=*/true);
 }
 
