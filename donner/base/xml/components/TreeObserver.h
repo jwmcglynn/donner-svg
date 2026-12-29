@@ -6,6 +6,7 @@
 #include <functional>
 #include <memory>
 #include <optional>
+#include <span>
 #include <vector>
 
 #include "donner/base/DomError.h"
@@ -155,6 +156,10 @@ struct TreeModelHooks {
   /// read without access, so it is set when the document is created and never changes.
   std::function<std::shared_ptr<void>()> acquireWriteBatch;
 
+  /// Whether \p entity is in the tree only to draw the document, such as an instance of a shared
+  /// element. Limits do not count it.
+  bool (*isOnlyForDrawing)(const Registry& registry, Entity entity) = nullptr;
+
   /// Called after an attribute is set or removed on \p element.
   std::function<void(EntityHandle element, const xml::XMLQualifiedNameRef& name, bool removed,
                      bool markSettledTransformPaint)>
@@ -162,6 +167,10 @@ struct TreeModelHooks {
 
   /// Called after text/value or structural child changes affecting \p element's contents.
   std::function<void(EntityHandle element)> applyContents;
+
+  /// Called before a group of several changes. While the returned object exists, the other hooks do
+  /// not update the contents of an element, because \ref applyContents follows for each one once.
+  std::function<std::shared_ptr<void>()> deferContents;
 
   /// Applies a validated node insertion (including document-specific invalidation and lifetimes).
   std::function<void(EntityHandle parent, EntityHandle child, EntityHandle reference)> onInsert;
@@ -171,6 +180,10 @@ struct TreeModelHooks {
 
   /// Applies a validated element replacement moving children from \p oldElement to \p newElement.
   std::function<void(EntityHandle oldElement, EntityHandle newElement)> onReplaceElement;
+
+  /// Called once when all changes of an edit are made. \p changes is empty for an attribute that is
+  /// changed without \ref ExecuteTreeChanges.
+  std::function<void(std::span<const TreeChange> changes)> afterChanges;
 
   /// Raises the document mutation revision once after a non-empty group commits.
   std::function<void(EntityHandle anchor)> bumpRevision;

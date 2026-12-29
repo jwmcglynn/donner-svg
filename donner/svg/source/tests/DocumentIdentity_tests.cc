@@ -31,6 +31,7 @@ namespace donner::svg::source {
 namespace {
 
 using testing::Contains;
+using testing::ElementsAre;
 using testing::Eq;
 using testing::IsEmpty;
 using testing::Le;
@@ -207,9 +208,10 @@ TEST(DocumentSettings, KeepTheResourceLoaderWhenTheWholeFileIsRead) {
   (void)view.document().preflightFontResourcesForElement(view.document().svgElement());
   EXPECT_THAT(*requests, Contains("a.css"));
   EditTheEntity(view);
-  requests->clear();
+  // The document stays the same, so it does not ask for the first file again.
+  EXPECT_THAT(ApplyToPane(view, {"a.css", "b.css"}), IsAccepted());
   (void)view.document().preflightFontResourcesForElement(view.document().svgElement());
-  EXPECT_THAT(*requests, Contains("a.css"));
+  EXPECT_THAT(*requests, ElementsAre("a.css", "b.css"));
 }
 
 TEST(DocumentSettings, KeepTheUserAgentStylesheetWhenTheWholeFileIsRead) {

@@ -375,6 +375,23 @@ bool IsSignificantTreeEntity(const Registry& registry, Entity entity) {
   return value != nullptr && IsSignificantText(value->value);
 }
 
+/// Call \p visit for each child of \p parent that belongs to the document.
+template <typename Visitor>
+void ForEachDocumentChild(const Registry& registry, Entity parent, const Visitor& visit) {
+  const auto* tree = registry.try_get<TreeComponent>(parent);
+  if (tree == nullptr) {
+    return;
+  }
+  const auto* context = registry.ctx().find<TreeMutationContext>();
+  const auto isOnlyForDrawing = context != nullptr ? context->modelHooks.isOnlyForDrawing : nullptr;
+  for (Entity child = tree->firstChild(); child != entt::null;
+       child = registry.get<TreeComponent>(child).nextSibling()) {
+    if (isOnlyForDrawing == nullptr || !isOnlyForDrawing(registry, child)) {
+      visit(child);
+    }
+  }
+}
+
 void InitializeAttachedCounts(const Registry& registry,
                               xml::components::XMLDocumentContext& xmlCtx) {
   std::uint64_t nodes = 0;
@@ -389,12 +406,7 @@ void InitializeAttachedCounts(const Registry& registry,
     if (const auto* attrComp = registry.try_get<AttributesComponent>(cur)) {
       attrs += attrComp->attributeCount();
     }
-    if (const auto* tree = registry.try_get<TreeComponent>(cur)) {
-      for (Entity child = tree->firstChild(); child != entt::null;
-           child = registry.get<TreeComponent>(child).nextSibling()) {
-        stack.push_back(child);
-      }
-    }
+    ForEachDocumentChild(registry, cur, [&stack](Entity child) { stack.push_back(child); });
   }
   xmlCtx.attachedSignificantNodes = nodes;
   xmlCtx.attachedTotalAttributes = attrs;
@@ -430,14 +442,11 @@ void AccumulateDetachedSubtreeDelta(const Registry& registry, const SimulatedTre
     if (const auto* attrComp = registry.try_get<AttributesComponent>(cur)) {
       delta.attributeDelta -= static_cast<std::int64_t>(attrComp->attributeCount());
     }
-    if (const auto* tree = registry.try_get<TreeComponent>(cur)) {
-      for (Entity child = tree->firstChild(); child != entt::null;
-           child = registry.get<TreeComponent>(child).nextSibling()) {
-        if (state.parentOf(child) == cur) {
-          stack.push_back(child);
-        }
+    ForEachDocumentChild(registry, cur, [&](Entity child) {
+      if (state.parentOf(child) == cur) {
+        stack.push_back(child);
       }
-    }
+    });
   }
 }
 
@@ -457,14 +466,11 @@ void AccumulateAttachedSubtreeDelta(const Registry& registry, const SimulatedTre
     if (const auto* attrComp = registry.try_get<AttributesComponent>(cur)) {
       delta.attributeDelta += static_cast<std::int64_t>(attrComp->attributeCount());
     }
-    if (const auto* tree = registry.try_get<TreeComponent>(cur)) {
-      for (Entity child = tree->firstChild(); child != entt::null;
-           child = registry.get<TreeComponent>(child).nextSibling()) {
-        if (state.parentOf(child) == cur) {
-          stack.push_back(child);
-        }
+    ForEachDocumentChild(registry, cur, [&](Entity child) {
+      if (state.parentOf(child) == cur) {
+        stack.push_back(child);
       }
-    }
+    });
   }
 }
 
@@ -473,21 +479,17 @@ int MaxSubtreeElementDepth(const Registry& registry, const SimulatedTreeState& s
   int maxDepth = IsElementEntity(registry, root) ? rootDepth : 0;
   std::vector<std::pair<Entity, int>> stack{{root, rootDepth}};
   while (!stack.empty()) {
-    const auto [cur, depth] = stack.back();
+    const Entity cur = stack.back().first;
+    const int depth = stack.back().second;
     stack.pop_back();
-    const auto* tree = registry.try_get<TreeComponent>(cur);
-    if (tree == nullptr) {
-      continue;
-    }
-    for (Entity child = tree->firstChild(); child != entt::null;
-         child = registry.get<TreeComponent>(child).nextSibling()) {
+    ForEachDocumentChild(registry, cur, [&](Entity child) {
       if (state.parentOf(child) != cur) {
-        continue;
+        return;
       }
       const int childDepth = IsElementEntity(registry, child) ? depth + 1 : depth;
       maxDepth = std::max(maxDepth, childDepth);
       stack.emplace_back(child, childDepth);
-    }
+    });
   }
   return maxDepth;
 }
@@ -623,9 +625,23 @@ void ApplyReplaceElementDefault(Registry& registry, EntityHandle oldElement,
   }
 }
 
-/// Update the contents of the nodes whose children were changed by \p group, each one once.
-void ApplyContentsAfterStructureChanges(const TreeModelHooks& hooks,
-                                        const std::vector<TreeChange>& group) {
+bool IsTextEntity(const Registry& registry, Entity entity) {
+  const xml::XMLNodeType type = NodeTypeOf(registry, entity);
+  return type == xml::XMLNodeType::Data || type == xml::XMLNodeType::CData;
+}
+
+/// The node whose contents change with \p node: the parent of a text, or else \p node.
+EntityHandle ContentsOwner(EntityHandle node) {
+  Registry& registry = *node.registry();
+  if (!node.valid() || !IsTextEntity(registry, node.entity())) {
+    return node;
+  }
+  const Entity parent = node.get<TreeComponent>().parent();
+  return parent == entt::null ? EntityHandle() : EntityHandle(registry, parent);
+}
+
+/// Update the contents of the nodes whose text or children were changed by \p group, each one once.
+void ApplyContentsAfterChanges(const TreeModelHooks& hooks, const std::vector<TreeChange>& group) {
   if (!hooks.applyContents) {
     return;
   }
@@ -633,20 +649,47 @@ void ApplyContentsAfterStructureChanges(const TreeModelHooks& hooks,
   // all children, so a read for each removed child would take quadratic time.
   std::unordered_set<Entity> updated;
   for (const TreeChange& change : group) {
-    if (change.kind != TreeChangeKind::InsertNode && change.kind != TreeChangeKind::RemoveNode) {
+    if (change.kind != TreeChangeKind::InsertNode && change.kind != TreeChangeKind::RemoveNode &&
+        change.kind != TreeChangeKind::ReplaceText) {
       continue;
     }
     for (const EntityHandle node : {change.node, change.child}) {
-      if (node.valid() && updated.insert(node.entity()).second) {
-        hooks.applyContents(node);
+      const EntityHandle owner = node ? ContentsOwner(node) : EntityHandle();
+      if (owner.valid() && updated.insert(owner.entity()).second) {
+        hooks.applyContents(owner);
       }
     }
   }
 }
 
-bool IsTextEntity(const Registry& registry, Entity entity) {
-  const xml::XMLNodeType type = NodeTypeOf(registry, entity);
-  return type == xml::XMLNodeType::Data || type == xml::XMLNodeType::CData;
+/// For each parent that a group removes texts from, a text that it had after the last one.
+using KnownTexts = std::unordered_map<Entity, Entity>;
+
+/// The first text from \p begin to the sibling \p end, or `entt::null`.
+Entity FindText(Registry& registry, Entity begin, Entity end) {
+  auto& mutations = registry.ctx().get<TreeMutationContext>();
+  for (Entity node = begin; node != end && node != entt::null;
+       node = registry.get<TreeComponent>(node).nextSibling()) {
+    ++mutations.textSiblingsRead;
+    if (IsTextEntity(registry, node)) {
+      return node;
+    }
+  }
+  return entt::null;
+}
+
+/// Whether \p parent has a text other than its child \p node. Updates \p knownTexts.
+bool HasOtherText(Registry& registry, Entity parent, Entity node, KnownTexts& knownTexts) {
+  Entity& text = knownTexts.try_emplace(parent, entt::null).first->second;
+  if (text != entt::null && text != node && registry.valid(text) &&
+      registry.get<TreeComponent>(text).parent() == parent) {
+    return true;
+  }
+  text = FindText(registry, registry.get<TreeComponent>(node).nextSibling(), entt::null);
+  if (text == entt::null) {
+    text = FindText(registry, registry.get<TreeComponent>(parent).firstChild(), node);
+  }
+  return text != entt::null;
 }
 
 /// Empty the value of the parent of \p node if \p node is the last text in it and is about to
@@ -654,7 +697,9 @@ bool IsTextEntity(const Registry& registry, Entity entity) {
 ///
 /// @param node Node that is about to be removed or moved.
 /// @param newParent Parent that \p node moves to, or null if it is removed.
-void EmptyValueOfParentLeftByText(Registry& registry, Entity node, Entity newParent) {
+/// @param knownTexts Texts from the earlier changes of the group, to not read all siblings again.
+void EmptyValueOfParentLeftByText(Registry& registry, Entity node, Entity newParent,
+                                  KnownTexts& knownTexts) {
   const Entity parent = registry.get<TreeComponent>(node).parent();
   if (parent == entt::null || parent == newParent || !IsTextEntity(registry, node)) {
     return;
@@ -663,21 +708,18 @@ void EmptyValueOfParentLeftByText(Registry& registry, Entity node, Entity newPar
   if (value == nullptr || value->value.empty()) {
     return;
   }
-  for (Entity child = registry.get<TreeComponent>(parent).firstChild(); child != entt::null;
-       child = registry.get<TreeComponent>(child).nextSibling()) {
-    if (child != node && IsTextEntity(registry, child)) {
-      return;
-    }
+  if (!HasOtherText(registry, parent, node, knownTexts)) {
+    value->value = RcString();
   }
-  value->value = RcString();
 }
 
 void ApplyNodeStructureChange(Registry& registry, const TreeModelHooks& hooks,
-                              const TreeChange& change) {
+                              const TreeChange& change, KnownTexts& knownTexts) {
   if (change.kind != TreeChangeKind::ReplaceElementKeepingChildren) {
     EmptyValueOfParentLeftByText(
         registry, change.child.entity(),
-        change.kind == TreeChangeKind::InsertNode ? change.node.entity() : Entity(entt::null));
+        change.kind == TreeChangeKind::InsertNode ? change.node.entity() : Entity(entt::null),
+        knownTexts);
   }
   if (change.kind == TreeChangeKind::InsertNode) {
     if (hooks.onInsert) {
@@ -717,20 +759,18 @@ void ApplyAttributeChange(Registry& registry, const TreeModelHooks& hooks,
   }
 }
 
-void ApplyOneChange(Registry& registry, const TreeModelHooks& hooks, const TreeChange& change) {
+void ApplyOneChange(Registry& registry, const TreeModelHooks& hooks, const TreeChange& change,
+                    KnownTexts& knownTexts) {
   switch (change.kind) {
     case TreeChangeKind::SetAttribute:
     case TreeChangeKind::RemoveAttribute: ApplyAttributeChange(registry, hooks, change); return;
     case TreeChangeKind::ReplaceText:
       TreeMutationContext::DefaultSetValue(change.node, change.value);
-      if (hooks.applyContents && change.node.valid()) {
-        hooks.applyContents(change.node);
-      }
       return;
     case TreeChangeKind::InsertNode:
     case TreeChangeKind::RemoveNode:
     case TreeChangeKind::ReplaceElementKeepingChildren:
-      ApplyNodeStructureChange(registry, hooks, change);
+      ApplyNodeStructureChange(registry, hooks, change, knownTexts);
       return;
   }
 }
@@ -747,14 +787,16 @@ Entity CurrentSimulatedParent(const Registry& registry,
   return tree != nullptr ? tree->parent() : entt::null;
 }
 
-/// The next sibling of \p entity that has a place in the source. In a tree without source, such as
-/// a removed or new element, it is the next sibling.
+/// The next sibling of \p entity that belongs to the document, if \p entity is in the source. The
+/// nodes that a document model adds, for example to draw it, have no range and no XML type. In a
+/// tree without source, such as a removed or new element, it is the next sibling.
 Entity NextObservedSiblingInTree(Registry& registry, const TreeObserver* observer, Entity entity) {
   const bool hasSource =
       observer != nullptr && observer->nodeRange(EntityHandle(registry, entity)).has_value();
   for (Entity cur = registry.get<TreeComponent>(entity).nextSibling(); cur != entt::null;
        cur = registry.get<TreeComponent>(cur).nextSibling()) {
-    if (!hasSource || observer->nodeRange(EntityHandle(registry, cur)).has_value()) {
+    if (!hasSource || registry.all_of<xml::components::XMLNodeTypeComponent>(cur) ||
+        observer->nodeRange(EntityHandle(registry, cur)).has_value()) {
       return cur;
     }
   }
@@ -843,6 +885,21 @@ void ApplyAttachedCountDelta(Registry& registry, const AttachedStatsDelta& delta
   xmlCtx->attachedTotalAttributes = nextAttrs > 0 ? static_cast<std::uint64_t>(nextAttrs) : 0;
 }
 
+void ApplyChanges(Registry& registry, const TreeModelHooks& hooks,
+                  const std::vector<TreeChange>& group) {
+  std::shared_ptr<void> deferral =
+      group.size() > 1 && hooks.deferContents ? hooks.deferContents() : nullptr;
+  KnownTexts knownTexts;
+  for (const TreeChange& change : group) {
+    ApplyOneChange(registry, hooks, change, knownTexts);
+  }
+  deferral.reset();
+  ApplyContentsAfterChanges(hooks, group);
+  if (hooks.afterChanges) {
+    hooks.afterChanges(group);
+  }
+}
+
 }  // namespace
 
 Expected<void, DomError> ExecuteTreeChanges(Registry& registry, std::vector<TreeChange>& group) {
@@ -871,10 +928,7 @@ Expected<void, DomError> ExecuteTreeChanges(Registry& registry, std::vector<Tree
   if (group.empty()) {
     return {};
   }
-  for (const TreeChange& change : group) {
-    ApplyOneChange(registry, ctx.modelHooks, change);
-  }
-  ApplyContentsAfterStructureChanges(ctx.modelHooks, group);
+  ApplyChanges(registry, ctx.modelHooks, group);
   ApplyAttachedCountDelta(registry, *delta);
   if (observer != nullptr) {
     observer->commit();

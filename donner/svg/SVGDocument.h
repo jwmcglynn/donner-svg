@@ -858,11 +858,12 @@ private:
       std::span<const xml::XMLSourceDelta> deltas = {});
   std::optional<ParseDiagnostic> reprojectAttributesNonIncremental(const xml::XMLNode& node,
                                                                    bool builtTypedElement);
+  /// Project one XML element, and set \p firstDiagnostic to its first diagnostic if there is none.
+  /// @return Whether its children have to be projected too.
+  bool reprojectXMLElementNonIncremental(const xml::XMLNode& node, bool contentsReparsed,
+                                         std::optional<ParseDiagnostic>& firstDiagnostic);
   std::optional<ParseDiagnostic> reprojectXMLSubtreeNonIncremental(const xml::XMLNode& node,
                                                                    bool contentsReparsed);
-  std::optional<ParseDiagnostic> reprojectXMLChildrenNonIncremental(
-      const xml::XMLNode& node, bool contentsReparsed,
-      std::optional<ParseDiagnostic> firstDiagnostic);
   void reconcileNamespaceMutation(const xml::XMLNode& node, const xml::XMLQualifiedNameRef& name);
 
   void assertScopedRegistryAccessAllowed() const {

@@ -237,10 +237,11 @@ struct LengthAssigner {
   }
 
   /// Give the text nodes that are left in front of the next markup no bytes, and go behind them.
-  /// Otherwise they would be taken for the next element.
+  /// Otherwise they would be taken for the next element. Their text belongs to the bytes of the
+  /// reference, so they count as nodes from it and cannot be edited on the canvas.
   void passRemainingText() {
     while (isDataNode(nextInOpenElement())) {
-      zeroLengthsRecursive(cursorNext);
+      zeroLengthsRecursive(cursorNext, /*fromEntityExpansion=*/true);
       cursorNext = nextXmlSibling(cursorNext);
       passEntityExpandedNodes();
     }
@@ -837,6 +838,10 @@ void SourceViewImpl::attachObserver() {
     reg.ctx().emplace<TreeMutationContext>();
   }
   internal::UpgradeSvgTreeModelHooksForLiveEditing(reg);
+  if (auto* xmlContext = reg.ctx().find<xml::components::XMLDocumentContext>()) {
+    // INVARIANT: Changes that were made without an observer are not in the counts.
+    xmlContext->attachedCountsValid = false;
+  }
   reg.ctx().get<TreeMutationContext>().observer =
       std::shared_ptr<donner::components::TreeObserver>(shared_from_this(), &observer);
 }
