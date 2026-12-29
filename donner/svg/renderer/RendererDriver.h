@@ -1,7 +1,6 @@
 #pragma once
 /// @file
 
-#include <array>
 #include <cstdint>
 #include <functional>
 #include <memory>
@@ -733,14 +732,29 @@ private:
 
   /// Which patterns of an instance with text something shows.
   struct ShownTextPatterns {
-    std::array<bool, 2> own = {};  ///< Those of its fill and of its stroke.
-    std::vector<bool> spans;       ///< Those of its `spanPatternPaints`.
+    /// Index in \ref shown of the first of the `spanPatternPaints`. Those of the fill and of the
+    /// stroke of the instance come before it.
+    static constexpr std::size_t kFirstSpan = 2;
+    std::uint64_t slotBase = 0;  ///< Span pattern slot of the first of the `spanPatternPaints`.
+    std::vector<bool> shown;     ///< Whether something shows each pattern.
+
+    /// The index in \ref shown of the pattern of a fill or stroke in span pattern slot \p slot, or
+    /// without a slot if \p isOwn. Returns nullopt if the instance does not have the pattern.
+    std::optional<std::size_t> indexOf(bool forStroke, const std::optional<std::uint64_t>& slot,
+                                       bool isOwn) const;
   };
   /// Finds the patterns that the glyphs, the decorations and the filter of \p instance show.
   /// Returns nullopt if it has no text or no pattern.
   std::optional<ShownTextPatterns> shownTextPatterns(
       Registry& registry, const components::RenderingInstanceComponent& instance, bool drawsElement,
       const std::function<bool()>& shouldCancel);
+  /// Records lost content if a glyph or decoration of \p text, which is drawn now, shows a pattern
+  /// that is not among \p rendered. Its instance does not have the pattern, or the text was
+  /// prepared with other styles when the tiles were rendered.
+  void recordTextPatternsWithoutTile(const PaintParams& paint,
+                                     const components::ComputedTextComponent& text,
+                                     const TextParams& params,
+                                     const std::optional<ShownTextPatterns>& rendered);
 
   /**
    * Render the pattern tiles \p instance paints with before its draw: those of its own fill and
@@ -749,10 +763,12 @@ private:
    * staged for a later draw.
    *
    * @param shouldCancel Polled while a text is prepared.
+   * @return The patterns that the text of \p instance shows, for \ref drawElementContent.
    */
-  void renderPaintPatterns(RenderingInstanceView& view, Registry& registry,
-                           const components::RenderingInstanceComponent& instance,
-                           bool drawsElement, const std::function<bool()>& shouldCancel = {});
+  std::optional<ShownTextPatterns> renderPaintPatterns(
+      RenderingInstanceView& view, Registry& registry,
+      const components::RenderingInstanceComponent& instance, bool drawsElement,
+      const std::function<bool()>& shouldCancel = {});
 
   /// Skip the tile content of the pattern \p ref names when it lies ahead of \p instance.
   void skipPatternContent(RenderingInstanceView& view, Registry& registry,
@@ -804,6 +820,7 @@ private:
   void drawElementContent(RenderingInstanceView& view, Registry& registry,
                           const components::RenderingInstanceComponent& instance, Entity entity,
                           const components::ComputedStyleComponent& style, const PaintParams& paint,
+                          const std::optional<ShownTextPatterns>& textPatterns,
                           const std::function<bool()>& shouldCancel = {});
   /// Draw the SVG document an `<image>` references into its viewport.
   void drawElementSvgImage(Registry& registry,
