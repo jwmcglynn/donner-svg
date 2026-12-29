@@ -231,6 +231,7 @@ struct SourceViewImpl : std::enable_shared_from_this<SourceViewImpl> {
   std::uint64_t domMutationCount = 0;
   std::uint64_t bytesRead = 0;
   std::uint64_t siblingsVisited = 0;
+  std::uint64_t nodesCompared = 0;
   std::string doctypeDeclaration;
   bool hasDoctypeOrEntities = false;
   bool hasEntityExpandedElements = false;

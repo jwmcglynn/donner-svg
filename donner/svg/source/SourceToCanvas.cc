@@ -1005,7 +1005,16 @@ std::size_t RangeByteLength(const std::optional<SourceRange>& range) {
   return *range->end.offset - *range->start.offset;
 }
 
-SourceNodeLengths LengthsForParsedNode(const xml::XMLNode& parsed, const SiblingRun& run) {
+struct PendingCommitState {
+  std::vector<TreeChange> changes;
+  std::vector<std::pair<Entity, SourceNodeLengths>> lengthUpdates;
+  std::vector<std::pair<Entity, bool>> toProject;
+  std::unordered_set<Entity> matchedOld;
+  std::uint64_t nodesCompared = 0;  ///< See \ref SourceView::nodesComparedForTesting.
+};
+
+SourceNodeLengths LengthsForParsedNode(const xml::XMLNode& parsed, const SiblingRun& run,
+                                       PendingCommitState& state) {
   const auto nodeLoc = parsed.getNodeLocation();
   if (!nodeLoc.has_value() || !nodeLoc->start.offset.has_value() ||
       !nodeLoc->end.offset.has_value()) {
@@ -1015,6 +1024,7 @@ SourceNodeLengths LengthsForParsedNode(const xml::XMLNode& parsed, const Sibling
   const std::size_t wEnd = *nodeLoc->end.offset;
   std::ptrdiff_t delta = 0;
   for (const KeptPlaceholder& kept : run.kept) {
+    ++state.nodesCompared;
     if (kept.wrappedStart >= wStart && kept.wrappedEnd <= wEnd) {
       delta += static_cast<std::ptrdiff_t>(kept.docEnd - kept.docStart) -
                static_cast<std::ptrdiff_t>(kept.wrappedEnd - kept.wrappedStart);
@@ -1028,13 +1038,6 @@ SourceNodeLengths LengthsForParsedNode(const xml::XMLNode& parsed, const Sibling
   }
   return lengths;
 }
-
-struct PendingCommitState {
-  std::vector<TreeChange> changes;
-  std::vector<std::pair<Entity, SourceNodeLengths>> lengthUpdates;
-  std::vector<std::pair<Entity, bool>> toProject;
-  std::unordered_set<Entity> matchedOld;
-};
 
 void CopyAttributes(const xml::XMLNode& from, xml::XMLNode& to) {
   for (const xml::XMLQualifiedNameRef& name : from.attributes()) {
@@ -1093,7 +1096,7 @@ Entity CloneParsedSubtree(xml::XMLDocument& dstDoc, const xml::XMLNode& parsed,
                           const SiblingRun& run, PendingCommitState& state) {
   xml::XMLNode created = CreateNodeOfType(dstDoc, parsed);
   const Entity entity = created.entityHandle().entity();
-  state.lengthUpdates.push_back({entity, LengthsForParsedNode(parsed, run)});
+  state.lengthUpdates.push_back({entity, LengthsForParsedNode(parsed, run, state)});
   if (parsed.type() == xml::XMLNode::Type::Element) {
     for (const xml::XMLNode& child : CollectParsedChildren(parsed)) {
       AppendClonedChild(dstDoc, child, created, run, state);
@@ -1194,7 +1197,7 @@ void DiffMatchedElement(xml::XMLDocument& dstDoc, Entity oldEntity, const xml::X
                         const SiblingRun& run, PendingCommitState& state) {
   Registry& reg = dstDoc.registry();
   state.matchedOld.insert(oldEntity);
-  state.lengthUpdates.push_back({oldEntity, LengthsForParsedNode(parsed, run)});
+  state.lengthUpdates.push_back({oldEntity, LengthsForParsedNode(parsed, run, state)});
   if (parsed.type() == xml::XMLNode::Type::Element) {
     DiffAttributes(reg, oldEntity, parsed, state);
     DiffElementChildren(dstDoc, parsed, oldEntity, oldEntity, run, state);
@@ -1352,8 +1355,10 @@ std::unordered_map<std::string, std::vector<std::size_t>> BuildUnmatchedIdMap(
 std::optional<std::size_t> FindMatchingOldIdIndex(Registry& reg, std::span<const Entity> oldSlice,
                                                   const std::vector<std::size_t>& candidates,
                                                   bool requireSameTag, std::string_view newTag,
-                                                  const std::vector<bool>& matchedOld) {
+                                                  const std::vector<bool>& matchedOld,
+                                                  PendingCommitState& state) {
   for (const std::size_t oi : candidates) {
+    ++state.nodesCompared;
     if (matchedOld[oi]) {
       continue;
     }
@@ -1371,7 +1376,7 @@ std::optional<std::size_t> FindMatchingOldIdIndex(Registry& reg, std::span<const
 void TryMatchNodeById(Registry& reg, std::span<const Entity> oldSlice, const xml::XMLNode& newNode,
                       const std::unordered_map<std::string, std::vector<std::size_t>>& byId,
                       bool requireSameTag, std::optional<std::size_t>& outMatch,
-                      std::vector<bool>& matchedOld) {
+                      std::vector<bool>& matchedOld, PendingCommitState& state) {
   if (newNode.type() != xml::XMLNode::Type::Element) {
     return;
   }
@@ -1384,8 +1389,8 @@ void TryMatchNodeById(Registry& reg, std::span<const Entity> oldSlice, const xml
     return;
   }
   const std::string newTag = requireSameTag ? newNode.tagName().toString() : std::string();
-  if (const auto oi =
-          FindMatchingOldIdIndex(reg, oldSlice, it->second, requireSameTag, newTag, matchedOld)) {
+  if (const auto oi = FindMatchingOldIdIndex(reg, oldSlice, it->second, requireSameTag, newTag,
+                                             matchedOld, state)) {
     outMatch = *oi;
     matchedOld[*oi] = true;
   }
@@ -1394,12 +1399,12 @@ void TryMatchNodeById(Registry& reg, std::span<const Entity> oldSlice, const xml
 void MatchByIdInOrder(Registry& reg, std::span<const Entity> oldSlice,
                       std::span<const xml::XMLNode> newNodes, const SiblingRun& run,
                       bool requireSameTag, std::vector<std::optional<std::size_t>>& matchOfNew,
-                      std::vector<bool>& matchedOld) {
+                      std::vector<bool>& matchedOld, PendingCommitState& state) {
   const auto byId = BuildUnmatchedIdMap(reg, oldSlice, matchedOld);
   for (std::size_t ni = 0; ni < newNodes.size(); ++ni) {
     if (!matchOfNew[ni].has_value() && !ParseKeepIndex(newNodes[ni], run).has_value()) {
       TryMatchNodeById(reg, oldSlice, newNodes[ni], byId, requireSameTag, matchOfNew[ni],
-                       matchedOld);
+                       matchedOld, state);
     }
   }
 }
@@ -1467,15 +1472,17 @@ void MatchRenamedParents(Registry& reg, std::span<const Entity> oldSlice,
 void MatchRemainingNodes(Registry& reg, std::span<const Entity> oldSlice,
                          std::span<const xml::XMLNode> newNodes, const SiblingRun& run,
                          std::vector<std::optional<std::size_t>>& matchOfNew,
-                         std::vector<bool>& matchedOld) {
-  MatchByIdInOrder(reg, oldSlice, newNodes, run, true, matchOfNew, matchedOld);
-  MatchByIdInOrder(reg, oldSlice, newNodes, run, false, matchOfNew, matchedOld);
+                         std::vector<bool>& matchedOld, PendingCommitState& state) {
+  MatchByIdInOrder(reg, oldSlice, newNodes, run, true, matchOfNew, matchedOld, state);
+  MatchByIdInOrder(reg, oldSlice, newNodes, run, false, matchOfNew, matchedOld, state);
   std::size_t oldScan = 0;
   for (std::size_t ni = 0; ni < newNodes.size(); ++ni) {
     if (matchOfNew[ni].has_value() || ParseKeepIndex(newNodes[ni], run).has_value()) {
       continue;
     }
+    ++state.nodesCompared;
     while (oldScan < oldSlice.size() && matchedOld[oldScan]) {
+      ++state.nodesCompared;
       ++oldScan;
     }
     if (oldScan < oldSlice.size() && MatchSameTagOrValue(reg, oldSlice[oldScan], newNodes[ni])) {
@@ -1496,7 +1503,7 @@ Entity EmitRenamedElement(xml::XMLDocument& dstDoc, Entity oldEl, const xml::XML
   xml::XMLNode replacement = CreateNodeOfType(dstDoc, newEl);
   const Entity replacementEntity = replacement.entityHandle().entity();
   state.matchedOld.insert(oldEl);
-  state.lengthUpdates.push_back({replacementEntity, LengthsForParsedNode(newEl, run)});
+  state.lengthUpdates.push_back({replacementEntity, LengthsForParsedNode(newEl, run, state)});
   state.changes.push_back(TreeChange::ReplaceElementKeepingChildren(EntityHandle(reg, oldEl),
                                                                     replacement.entityHandle()));
   state.toProject.push_back({replacementEntity, true});
@@ -1560,7 +1567,7 @@ void DiffSiblingSlice(xml::XMLDocument& dstDoc, Entity targetParent,
   std::vector<bool> placedOld;
   MarkKeptInPlan(reg, oldSlice, newNodes, run, matchedOld, placedOld);
   MatchPrefixAndSuffix(reg, oldSlice, newNodes, run, matchOfNew, matchedOld);
-  MatchRemainingNodes(reg, oldSlice, newNodes, run, matchOfNew, matchedOld);
+  MatchRemainingNodes(reg, oldSlice, newNodes, run, matchOfNew, matchedOld, state);
 
   std::size_t oldCursor = 0;
   std::size_t keptScan = 0;
@@ -1664,7 +1671,7 @@ bool TryDiffSingleReplacement(xml::XMLDocument& dstDoc, Entity oldEl, const xml:
   xml::XMLNode replacement = CreateNodeOfType(dstDoc, newEl);
   state.matchedOld.insert(oldEl);
   state.lengthUpdates.push_back(
-      {replacement.entityHandle().entity(), LengthsForParsedNode(newEl, run)});
+      {replacement.entityHandle().entity(), LengthsForParsedNode(newEl, run, state)});
   state.changes.push_back(TreeChange::ReplaceElementKeepingChildren(EntityHandle(reg, oldEl),
                                                                     replacement.entityHandle()));
   state.toProject.push_back({replacement.entityHandle().entity(), true});
@@ -2025,6 +2032,7 @@ bool TryCommitParsedRun(SourceViewImpl& impl, const SiblingRun& run,
     SuppressObserverGuard guard(impl);
     components::ScopedSuppressProjectedContentRefresh suppressRefresh(dstDoc.registry());
     BuildRunDiff(dstDoc, parsedRunRoot, run, state);
+    impl.nodesCompared += state.nodesCompared;
     if (Expected<void, DomError> ok =
             donner::components::ExecuteTreeChanges(dstDoc.registry(), state.changes);
         !ok) {
@@ -2821,6 +2829,7 @@ bool CommitRootOpeningRun(SourceViewImpl& impl, const SiblingRun& run,
     components::ScopedSuppressProjectedContentRefresh suppressRefresh(dstDoc.registry());
     DiffAttributes(dstDoc.registry(), impl.rootEntity(), parsedRoot, state);
     BuildRunDiff(dstDoc, parsedRoot, run, state);
+    impl.nodesCompared += state.nodesCompared;
     if (Expected<void, DomError> ok =
             donner::components::ExecuteTreeChanges(dstDoc.registry(), state.changes);
         !ok) {
@@ -3323,6 +3332,7 @@ bool ChangeTreeToWholeText(SourceViewImpl& impl, const xml::XMLNode& parsedRoot,
   ChangeRootPrefix(impl, parsedRoot.tagName(), state);
   DiffAttributes(reg, run.parent, parsedRoot, state);
   BuildRunDiff(dstDoc, parsedRoot, run, state);
+  impl.nodesCompared += state.nodesCompared;
   if (Expected<void, DomError> ok = donner::components::ExecuteTreeChanges(reg, state.changes);
       !ok) {
     RecordDiagnosticFailure(

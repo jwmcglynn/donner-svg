@@ -498,17 +498,59 @@ TEST(SourceViewTests, ReorderedIdsDiffLinearly) {
   const std::size_t end = view.sourceText().find("</g>");
   ASSERT_NE(start, std::string_view::npos);
   ASSERT_NE(end, std::string_view::npos);
-  const auto t0 = std::chrono::steady_clock::now();
   const SourceEditResult res = view.applyEdit(SourceEdit{
       .start = start,
       .end = end,
       .replacement = reversed,
   });
-  const double ms =
-      std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
   EXPECT_TRUE(res.accepted);
   EXPECT_TRUE(view.verifyLengthSumsForTesting());
-  std::cout << "| reordered-ids | " << kCount << " | " << ms << " ms |\n";
+  EXPECT_LE(view.nodesComparedForTesting(), 4 * kCount);
+}
+
+/// Equal ids are not valid, but a document can have them.
+TEST(SourceViewTests, ReorderedEqualIdsDiffLinearly) {
+  constexpr std::size_t kCount = 1000;
+  const auto element = [](std::size_t i) {
+    return R"(<rect id="same" x=")" + std::to_string(i) + R"("/>)";
+  };
+  std::string elements;
+  std::string reversed;
+  for (std::size_t i = 0; i < kCount; ++i) {
+    elements += element(i);
+    reversed += element(kCount - 1 - i);
+  }
+  SourceView view =
+      OpenOrFail(R"(<svg xmlns="http://www.w3.org/2000/svg"><g>)" + elements + "</g></svg>");
+  const std::size_t start = view.sourceText().find("<rect");
+  const SourceEditResult res = view.applyEdit(SourceEdit{
+      .start = start,
+      .end = start + elements.size(),
+      .replacement = reversed,
+  });
+  EXPECT_TRUE(res.accepted);
+  EXPECT_TRUE(view.verifyLengthSumsForTesting());
+  EXPECT_LE(view.nodesComparedForTesting(), 4 * kCount);
+}
+
+/// The elements between two drafts that become valid together are not read again. Each of the
+/// comments between them is.
+TEST(SourceViewTests, NewParentOfManyNodesDiffsInLogarithmicSteps) {
+  constexpr std::size_t kCount = 1000;
+  std::string content;
+  for (std::size_t i = 0; i < kCount; ++i) {
+    content += "<rect/><!--c-->";
+  }
+  SourceView view =
+      OpenOrFail(R"(<svg xmlns="http://www.w3.org/2000/svg"><g>)" + content + "</g></svg>");
+  const std::size_t start = view.sourceText().find("<rect");
+  EXPECT_FALSE(
+      view.applyEdit(SourceEdit{.start = start, .end = start, .replacement = "<a>"}).accepted);
+  const std::size_t end = start + std::string_view("<a>").size() + content.size();
+  EXPECT_TRUE(view.applyEdit(SourceEdit{.start = end, .end = end, .replacement = "</a>"}).accepted);
+  EXPECT_TRUE(view.verifyLengthSumsForTesting());
+  // Two binary searches in 1,000 parts take less than 25 steps.
+  EXPECT_LE(view.nodesComparedForTesting(), 30 * kCount);
 }
 
 }  // namespace

@@ -1508,6 +1508,10 @@ std::uint64_t SourceView::siblingsVisitedForTesting() const {
   return impl_->siblingsVisited;
 }
 
+std::uint64_t SourceView::nodesComparedForTesting() const {
+  return impl_->nodesCompared;
+}
+
 bool SourceView::verifyLengthSumsForTesting() const {
   return VerifyNodeLengthSums(impl_->registry(), impl_->rootEntity());
 }
