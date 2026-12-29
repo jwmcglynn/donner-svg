@@ -87,6 +87,7 @@ public:
   /**
    * Indexes \p bytes. Frames are admitted in order until a limit is reached or a block is
    * malformed (truncated, zero-size, wholly outside the logical screen, or without a color table).
+   * The trailer or a block of an unknown type ends the file.
    * Extensions other than graphic control and application blocks, plain text included, are
    * skipped; a graphic control extension applies to the next image even with such blocks between.
    *
@@ -178,7 +179,8 @@ private:
 
   /// Applies the disposal of \p frame, the one now on \p canvas.
   void disposeFrame(const GifFrame& frame, std::vector<std::uint8_t>& canvas);
-  /// Decodes \p frame's color indices into the scratch buffer. @return False on malformed data.
+  /// Decodes \p frame's color indices into the scratch buffer. @return False on malformed data, and
+  /// on data that ends before every pixel has an index, with or without an end-of-information code.
   bool decodeIndices(const GifFrame& frame);
   /// Draws the decoded indices of \p frame onto \p canvas.
   void drawIndices(const GifFrame& frame, std::vector<std::uint8_t>& canvas);

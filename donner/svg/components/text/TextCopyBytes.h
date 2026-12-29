@@ -4,7 +4,6 @@
 
 #include <cstddef>
 #include <limits>
-#include <memory>
 #include <optional>
 
 #include "donner/base/EcsRegistry.h"
@@ -57,6 +56,12 @@ inline std::size_t EstimateTextSpanCopyBytes(const ComputedTextComponent::TextSp
       bytes, SaturatingMulCopyBytes(span.bidiEmbeddings.size(), sizeof(TextSpan::BidiEmbedding)));
 }
 
+/// Bytes of the nodes that a copy of \p map allocates.
+template <typename Map>
+std::size_t EstimateMapCopyBytes(const Map& map) {
+  return SaturatingMulCopyBytes(map.size(), sizeof(typename Map::value_type) + 4 * sizeof(void*));
+}
+
 /// Bytes that a copy of \p text needs, with everything that its spans own. Data behind a shared
 /// pointer is not copied and does not count, except \ref ComputedTextComponent::firstLineRootBox,
 /// which each copy resolves for itself.
@@ -71,15 +76,9 @@ inline std::size_t EstimateComputedTextCopyBytes(const ComputedTextComponent& te
     bytes = SaturatingAddCopyBytes(bytes, sizeof(ComputedTextComponent::TextSpan));
     bytes = SaturatingAddCopyBytes(bytes, EstimateTextSpanCopyBytes(*text.firstLineRootBox));
   }
-  bytes = SaturatingAddCopyBytes(
-      bytes,
-      SaturatingMulCopyBytes(text.ownerSpanRanges.size(),
-                             sizeof(Entity) + sizeof(ComputedTextComponent::OwnerSpanRange)));
-  bytes = SaturatingAddCopyBytes(bytes, SaturatingMulCopyBytes(text.textLengthOwnerFontSizes.size(),
-                                                               sizeof(Entity) + sizeof(Lengthd)));
-  return SaturatingAddCopyBytes(
-      bytes, SaturatingMulCopyBytes(text.textLengthOwnerFontMetrics.size(),
-                                    sizeof(Entity) + sizeof(std::shared_ptr<const FontMetrics>)));
+  bytes = SaturatingAddCopyBytes(bytes, EstimateMapCopyBytes(text.ownerSpanRanges));
+  bytes = SaturatingAddCopyBytes(bytes, EstimateMapCopyBytes(text.textLengthOwnerFontSizes));
+  return SaturatingAddCopyBytes(bytes, EstimateMapCopyBytes(text.textLengthOwnerFontMetrics));
 }
 
 }  // namespace donner::svg::components

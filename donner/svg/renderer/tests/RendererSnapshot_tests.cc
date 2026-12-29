@@ -7,6 +7,8 @@
 #include <future>
 #include <memory>
 #include <optional>
+#include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -877,6 +879,396 @@ TEST(RendererSnapshotTests, DistinctPathsAtReusedAddressDoNotAlias) {
   EXPECT_NE(replayedPathPointers[0], replayedPathPointers[1]);
   EXPECT_EQ(replayedPathData[0], "M 0 0 L 10 0 L 10 10 Z");
   EXPECT_EQ(replayedPathData[1], "M 0 0 L 20 0 L 20 20 Z");
+}
+
+TEST(RendererSnapshotTests, CommandLimitExceededFailsClosedAndClearsRecordedCommands) {
+  ::testing::NiceMock<MockRendererInterface> renderer;
+  RenderSnapshot snapshot;
+  {
+    RenderSnapshotRecorder recorder(snapshot, renderer);
+    recorder.setMaximumCommandCount(4u);
+    for (int i = 0; i < 10; ++i) {
+      recorder.drawRect(Box2d::FromXYWH(0.0, 0.0, 4.0, 4.0), StrokeParams{});
+    }
+  }
+
+  EXPECT_TRUE(snapshot.commandLimitExceeded());
+  EXPECT_EQ(snapshot.commandCount(), 0u);
+  EXPECT_CALL(renderer, drawRect(_, _)).Times(0);
+  snapshot.replay(renderer);
+}
+
+TEST(RendererSnapshotTests, RepeatedMaskImageSharesDeduplicatedSnapshotPayload) {
+  SVGDocument document = MakeDocument(R"svg(
+    <rect id="host" width="8" height="8" fill="green" />
+  )svg");
+  const auto host = document.querySelector("#host");
+  ASSERT_TRUE(host.has_value());
+
+  ImageResource raster;
+  raster.width = 64;
+  raster.height = 64;
+  raster.data.assign(64u * 64u * 4u, 255u);
+
+  ::testing::NiceMock<MockRendererInterface> renderer;
+  RenderSnapshot snapshot;
+  {
+    RenderSnapshotRecorder recorder(snapshot, renderer);
+    ImageParams params;
+    params.targetRect = Box2d::FromXYWH(0.0, 0.0, 64.0, 64.0);
+    params.sourceEntity = host->unsafeEntityHandle();
+    for (int i = 0; i < 64; ++i) {
+      recorder.drawImage(raster, params);
+    }
+  }
+
+  EXPECT_FALSE(snapshot.commandLimitExceeded());
+  EXPECT_FALSE(snapshot.imagePayloadLimitExceeded());
+  EXPECT_EQ(snapshot.commandCount(), 64u);
+  EXPECT_EQ(snapshot.capturedImagePayloadBytesForTesting(), raster.data.size());
+
+  const std::uint8_t* firstReplayedData = nullptr;
+  int replayCount = 0;
+  EXPECT_CALL(renderer, drawImage(_, _))
+      .Times(64)
+      .WillRepeatedly([&](const ImageResource& replayed, const ImageParams&) {
+        if (firstReplayedData == nullptr) {
+          firstReplayedData = replayed.data.data();
+        } else {
+          EXPECT_EQ(replayed.data.data(), firstReplayedData);
+        }
+        ++replayCount;
+      });
+  snapshot.replay(renderer);
+  EXPECT_EQ(replayCount, 64);
+}
+
+TEST(RendererSnapshotTests, SnapshotImagePayloadBudgetFailsClosedWhenExceeded) {
+  ImageResource raster;
+  raster.width = 32;
+  raster.height = 32;
+  raster.data.assign(32u * 32u * 4u, 255u);
+
+  ::testing::NiceMock<MockRendererInterface> renderer;
+
+  RenderSnapshot snapshot;
+  {
+    RenderSnapshotRecorder recorder(snapshot, renderer);
+    recorder.setMaximumCapturedImageBytesForTesting(raster.data.size() * 2u);
+    ImageParams params;
+    params.targetRect = Box2d::FromXYWH(0.0, 0.0, 32.0, 32.0);
+    // Uncached draws charge each copy; the 3rd exceeds the 2x byte limit and fails closed.
+    for (int i = 0; i < 5; ++i) {
+      recorder.drawImage(raster, params);
+    }
+  }
+
+  EXPECT_TRUE(snapshot.imagePayloadLimitExceeded());
+  EXPECT_TRUE(snapshot.commandLimitExceeded());
+  EXPECT_EQ(snapshot.commandCount(), 0u);
+  EXPECT_CALL(renderer, drawImage(_, _)).Times(0);
+  snapshot.replay(renderer);
+}
+
+TEST(RendererSnapshotTests, SnapshotTextPayloadBudgetFailsClosedWhenExceeded) {
+  Registry registry;
+  components::ComputedTextComponent text;
+  components::ComputedTextComponent::TextSpan span;
+  span.text = RcString(std::string(64, 'A'));
+  span.start = 0;
+  span.end = 64;
+  text.spans.push_back(std::move(span));
+
+  TextParams params;
+  auto prepared = std::make_shared<PreparedTextDraw>();
+  TextRun run;
+  run.glyphs.resize(256);
+  prepared->runs.push_back(std::move(run));
+  params.preparedTextDraw = std::move(prepared);
+
+  ::testing::NiceMock<MockRendererInterface> renderer;
+
+  // Measure one draw's payload size, then cap at 2x so the 3rd draw exceeds the budget.
+  RenderSnapshot probeSnapshot;
+  {
+    RenderSnapshotRecorder probeRecorder(probeSnapshot, renderer);
+    probeRecorder.drawText(registry, text, params);
+  }
+  const std::size_t singleDrawBytes = probeSnapshot.capturedTextPayloadBytesForTesting();
+  ASSERT_GT(singleDrawBytes, 0u);
+
+  RenderSnapshot snapshot;
+  {
+    RenderSnapshotRecorder recorder(snapshot, renderer);
+    recorder.setMaximumCapturedTextBytesForTesting(singleDrawBytes * 2u);
+    for (int i = 0; i < 6; ++i) {
+      recorder.drawText(registry, text, params);
+    }
+  }
+
+  EXPECT_TRUE(snapshot.textPayloadLimitExceeded());
+  EXPECT_TRUE(snapshot.commandLimitExceeded());
+  EXPECT_EQ(snapshot.commandCount(), 0u);
+  EXPECT_CALL(renderer, drawText(_, _, _)).Times(0);
+  snapshot.replay(renderer);
+}
+
+/// Bytes that a draw of \p text adds to the text payload of a new snapshot.
+std::size_t CapturedTextPayloadBytes(const components::ComputedTextComponent& text,
+                                     const TextParams& params = {}) {
+  Registry registry;
+  ::testing::NiceMock<MockRendererInterface> renderer;
+  RenderSnapshot snapshot;
+  RenderSnapshotRecorder recorder(snapshot, renderer);
+  recorder.drawText(registry, text, params);
+  return snapshot.capturedTextPayloadBytesForTesting();
+}
+
+/// Text with one span that owns no heap storage.
+components::ComputedTextComponent MakeSingleSpanText() {
+  components::ComputedTextComponent text;
+  components::ComputedTextComponent::TextSpan span;
+  span.text = RcString("A");
+  span.start = 0;
+  span.end = 1;
+  text.spans.push_back(std::move(span));
+  return text;
+}
+
+TEST(RendererSnapshotTests, SnapshotTextPayloadChargesPerCharacterPositions) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  constexpr std::size_t kCharacters = 512;
+  SVGDocument document =
+      MakeDocument("<text x=\"1\" y=\"12\">" + std::string(kCharacters, 'A') + "</text>");
+  ::testing::NiceMock<MockRendererInterface> renderer;
+  RendererDriver driver(renderer);
+  (void)driver.captureRenderSnapshot(document);
+
+  const auto view = document.registry().view<components::ComputedTextComponent>();
+  ASSERT_NE(view.begin(), view.end());
+  const auto& text = view.get<components::ComputedTextComponent>(*view.begin());
+  ASSERT_EQ(text.spans.size(), 1u);
+  ASSERT_EQ(text.spans[0].xList.size(), kCharacters);
+
+  // The span and its characters fit, but the position and owner lists that the copy owns do not.
+  const std::size_t spanAndTextBytes =
+      sizeof(components::ComputedTextComponent::TextSpan) + kCharacters;
+  const std::size_t positionBytes =
+      4u * kCharacters * (sizeof(std::optional<Lengthd>) + sizeof(Entity));
+
+  RenderSnapshot snapshot;
+  {
+    RenderSnapshotRecorder recorder(snapshot, renderer);
+    recorder.setMaximumCapturedTextBytesForTesting(spanAndTextBytes + positionBytes - 1u);
+    recorder.drawText(document.registry(), text, TextParams());
+  }
+
+  EXPECT_TRUE(snapshot.textPayloadLimitExceeded());
+  EXPECT_EQ(snapshot.commandCount(), 0u);
+}
+
+TEST(RendererSnapshotTests, SnapshotTextPayloadChargesEveryListOfASpan) {
+  using TextSpan = components::ComputedTextComponent::TextSpan;
+  constexpr std::size_t kCount = 64;
+
+  struct Member {
+    std::string_view name;
+    std::size_t elementBytes;
+    void (*fill)(TextSpan& span);
+  };
+  const std::array kMembers{
+      Member{"xList", sizeof(std::optional<Lengthd>), [](TextSpan& s) { s.xList.resize(kCount); }},
+      Member{"yList", sizeof(std::optional<Lengthd>), [](TextSpan& s) { s.yList.resize(kCount); }},
+      Member{"dxList", sizeof(std::optional<Lengthd>),
+             [](TextSpan& s) { s.dxList.resize(kCount); }},
+      Member{"dyList", sizeof(std::optional<Lengthd>),
+             [](TextSpan& s) { s.dyList.resize(kCount); }},
+      Member{"xListOwners", sizeof(Entity), [](TextSpan& s) { s.xListOwners.resize(kCount); }},
+      Member{"yListOwners", sizeof(Entity), [](TextSpan& s) { s.yListOwners.resize(kCount); }},
+      Member{"dxListOwners", sizeof(Entity), [](TextSpan& s) { s.dxListOwners.resize(kCount); }},
+      Member{"dyListOwners", sizeof(Entity), [](TextSpan& s) { s.dyListOwners.resize(kCount); }},
+      Member{"rotateList", sizeof(double), [](TextSpan& s) { s.rotateList.resize(kCount); }},
+      Member{"ancestorBaselineShifts", sizeof(TextSpan::AncestorShift),
+             [](TextSpan& s) { s.ancestorBaselineShifts.resize(kCount); }},
+      Member{"bidiEmbeddings", sizeof(TextSpan::BidiEmbedding),
+             [](TextSpan& s) { s.bidiEmbeddings.resize(kCount); }},
+      Member{"pathSpline", sizeof(Path::Command) + sizeof(Vector2d),
+             [](TextSpan& s) {
+               PathBuilder builder;
+               builder.moveTo(Vector2d());
+               for (std::size_t i = 1; i < kCount; ++i) {
+                 builder.lineTo(Vector2d(static_cast<double>(i), 0.0));
+               }
+               s.pathSpline = builder.build();
+             }},
+  };
+
+  const std::size_t emptySpanBytes = CapturedTextPayloadBytes(MakeSingleSpanText());
+  for (const Member& member : kMembers) {
+    SCOPED_TRACE(member.name);
+    components::ComputedTextComponent text = MakeSingleSpanText();
+    member.fill(text.spans[0]);
+    EXPECT_GE(CapturedTextPayloadBytes(text), emptySpanBytes + kCount * member.elementBytes);
+  }
+}
+
+TEST(RendererSnapshotTests, SnapshotTextPayloadChargesTheFontListOfPseudoElements) {
+  constexpr std::size_t kCount = 100;
+  SmallVector<RcString, 1> families;
+  for (std::size_t i = 0; i < kCount; ++i) {
+    families.push_back(RcString("Family"));
+  }
+  components::ComputedTextComponent text = MakeSingleSpanText();
+  text.spans[0].setFontFamilies(families);
+  const std::size_t sharedListBytes = CapturedTextPayloadBytes(text);
+  text.spans[0].hasFirstLinePseudoStyle = true;
+  EXPECT_GE(CapturedTextPayloadBytes(text), sharedListBytes + kCount * sizeof(RcString));
+}
+
+TEST(RendererSnapshotTests, SnapshotTextPayloadChargesOwnerMapsAndDrawParameters) {
+  constexpr std::size_t kCount = 64;
+  const std::size_t emptyBytes = CapturedTextPayloadBytes(MakeSingleSpanText());
+
+  components::ComputedTextComponent text = MakeSingleSpanText();
+  for (std::size_t i = 0; i < kCount; ++i) {
+    const auto owner = static_cast<Entity>(i);
+    text.textLengthOwnerFontSizes[owner] = Lengthd();
+    text.textLengthOwnerFontMetrics[owner] = nullptr;
+    text.ownerSpanRanges[owner] = {};
+  }
+  EXPECT_GE(CapturedTextPayloadBytes(text),
+            emptyBytes + kCount * (sizeof(decltype(text.textLengthOwnerFontSizes)::value_type) +
+                                   sizeof(decltype(text.textLengthOwnerFontMetrics)::value_type) +
+                                   sizeof(decltype(text.ownerSpanRanges)::value_type)));
+
+  TextParams params;
+  params.strokeParams.dashArray.assign(kCount, 1.0);
+  params.fontFamilies.resize(kCount);
+  EXPECT_GE(CapturedTextPayloadBytes(MakeSingleSpanText(), params),
+            emptyBytes + kCount * (sizeof(double) + sizeof(RcString)));
+}
+
+/// The styles of `::first-line` and `::first-letter` count against the style limit of the document
+/// for as long as they exist, so a snapshot that a host keeps must not keep them.
+TEST(RendererSnapshotTests, SnapshotReleasesThePseudoElementStylesOfText) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  ::testing::NiceMock<MockRendererInterface> renderer;
+  RenderSnapshot snapshot;
+  std::vector<std::weak_ptr<const PropertyRegistry>> styles;
+  {
+    SVGDocument document = MakeDocument(R"svg(
+      <style>
+        text::first-line { fill: red; text-decoration: underline; }
+        text::first-letter { fill: blue; text-decoration: overline; }
+      </style>
+      <text x="1" y="12">AB</text>
+    )svg");
+    RendererDriver driver(renderer);
+    snapshot = driver.captureRenderSnapshot(document);
+
+    const auto view = document.registry().view<components::ComputedTextComponent>();
+    for (const Entity entity : view) {
+      for (const auto& span : view.get<components::ComputedTextComponent>(entity).spans) {
+        for (const auto& style : {span.pseudoStyle, span.firstLineDecorationStyle.style,
+                                  span.firstLetterDecorationStyle.style}) {
+          if (style) {
+            styles.emplace_back(style);
+          }
+        }
+      }
+    }
+  }
+  ASSERT_GT(snapshot.commandCount(), 0u);
+  ASSERT_FALSE(styles.empty());
+  EXPECT_THAT(styles, ::testing::Each(::testing::ResultOf(
+                          "expired", [](const auto& style) { return style.expired(); },
+                          ::testing::IsTrue())));
+}
+
+/// The font list of a pseudo-element can be a part of its style, and then keeps all of the style.
+/// A replay needs the list to lay out the text again, so the snapshot has a copy of it.
+TEST(RendererSnapshotTests, SnapshotCopiesTheFontListOfPseudoElements) {
+  using FontList = SmallVector<RcString, 1>;
+  struct Style {
+    FontList fontFamily{RcString("First"), RcString("Second")};
+  };
+  auto style = std::make_shared<const Style>();
+  const std::weak_ptr<const Style> keptStyle = style;
+  const auto elementList = std::make_shared<const FontList>(FontList{RcString("Element")});
+
+  components::ComputedTextComponent text;
+  text.spans.resize(4);
+  text.spans[0].hasFirstLetterPseudoStyle = true;
+  text.spans[1].hasFirstLinePseudoStyle = true;
+  text.spans[2].hasFirstLinePseudoStyle = true;
+  for (std::size_t i = 0; i < 3; ++i) {
+    text.spans[i].fontFamilies =
+        std::shared_ptr<const FontList>(style, std::addressof(style->fontFamily));
+  }
+  text.spans[3].fontFamilies = elementList;
+
+  ::testing::NiceMock<MockRendererInterface> renderer;
+  RenderSnapshot snapshot;
+  {
+    RenderSnapshotRecorder recorder(snapshot, renderer, /*maximumCapturedFontBytes=*/0);
+    Registry source;
+    recorder.drawText(source, text, TextParams{});
+  }
+  text.spans.clear();
+  style.reset();
+  EXPECT_TRUE(keptStyle.expired()) << "the snapshot keeps the style of a pseudo-element";
+
+  EXPECT_CALL(renderer, drawText(_, _, _))
+      .WillOnce([&](Registry&, const components::ComputedTextComponent& replay, const TextParams&) {
+        ASSERT_THAT(replay.spans, testing::SizeIs(4));
+        for (std::size_t i = 0; i < 3; ++i) {
+          SCOPED_TRACE(testing::Message() << "span " << i);
+          EXPECT_THAT(replay.spans[i].fontFamilyList(),
+                      testing::ElementsAre(RcString("First"), RcString("Second")));
+          EXPECT_THAT(replay.spans[i].fontFamilies, testing::Eq(replay.spans[0].fontFamilies))
+              << "spans with the same list should share one copy";
+        }
+        EXPECT_THAT(replay.spans[3].fontFamilies, testing::Eq(elementList));
+      });
+  RendererDriver driver(renderer);
+  driver.draw(snapshot);
+}
+
+TEST(RendererSnapshotTests, SnapshotFilterPayloadBudgetFailsClosedWhenExceeded) {
+  components::FilterGraph filterGraph;
+  components::FilterNode node;
+  components::filter_primitive::ConvolveMatrix convolve;
+  convolve.orderX = 64;
+  convolve.orderY = 64;
+  convolve.kernelMatrix.assign(4096, 1.0);
+  node.primitive = std::move(convolve);
+  filterGraph.nodes.push_back(std::move(node));
+
+  ::testing::NiceMock<MockRendererInterface> renderer;
+
+  RenderSnapshot probeSnapshot;
+  {
+    RenderSnapshotRecorder probeRecorder(probeSnapshot, renderer);
+    probeRecorder.pushFilterLayer(filterGraph, std::nullopt);
+  }
+  const std::size_t singleFilterBytes = probeSnapshot.capturedFilterPayloadBytesForTesting();
+  ASSERT_GE(singleFilterBytes, 4096u * sizeof(double));
+
+  RenderSnapshot snapshot;
+  {
+    RenderSnapshotRecorder recorder(snapshot, renderer);
+    recorder.setMaximumCapturedFilterBytesForTesting(singleFilterBytes * 2u);
+    for (int i = 0; i < 6; ++i) {
+      recorder.pushFilterLayer(filterGraph, std::nullopt);
+      recorder.popFilterLayer();
+    }
+  }
+
+  EXPECT_TRUE(snapshot.filterPayloadLimitExceeded());
+  EXPECT_TRUE(snapshot.commandLimitExceeded());
+  EXPECT_EQ(snapshot.commandCount(), 0u);
+  EXPECT_CALL(renderer, pushFilterLayer(_, _)).Times(0);
+  snapshot.replay(renderer);
 }
 
 }  // namespace

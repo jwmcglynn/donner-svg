@@ -1,6 +1,19 @@
 load("//build_defs:rules.bzl", "donner_cc_fuzzer", "donner_cc_test")
 
 donner_cc_test(
+    name = "stylesheet_import_loader_tests",
+    srcs = ["StylesheetImportLoader_tests.cc"],
+    deps = [
+        "//donner/base",
+        "//donner/css",
+        "//donner/css/parser",
+        "//donner/svg/components/resources:resource_manager_context",
+        "//donner/svg/resources:url_reference",
+        "@com_google_gtest//:gtest_main",
+    ],
+)
+
+donner_cc_test(
     name = "sub_document_cache_tests",
     srcs = [
         "SubDocumentCache_tests.cc",

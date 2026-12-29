@@ -42,11 +42,7 @@ constexpr uint16_t kReferencedContentFlags =
 
 /// Resolve a same-document fragment reference such as `#id`; external references resolve to null.
 Entity ResolveFragment(Registry& registry, const RcString& href) {
-  const Reference reference(href);
-  if (reference.isExternal()) {
-    return entt::null;
-  }
-  const std::optional<ResolvedReference> resolved = reference.resolve(registry);
+  const std::optional<ResolvedReference> resolved = Reference(href).resolve(registry);
   return resolved.has_value() ? resolved->handle.entity() : entt::null;
 }
 
@@ -897,58 +893,61 @@ void InvalidateReferencedResources(Registry& registry) {
   }
 }
 
-bool ReferencesChangedId(const Reference& reference,
+bool ReferencesChangedId(const Registry& registry, const Reference& reference,
                          const std::unordered_set<RcString>& changedIds) {
-  if (reference.isExternal()) {
-    return false;
-  }
   const RcString id = reference.decodedFragment();
-  return !id.empty() && changedIds.contains(id);
+  return !id.empty() && changedIds.contains(id) && !reference.isExternal(registry);
 }
 
-bool OptionalReferencesChangedId(const std::optional<Reference>& reference,
+bool OptionalReferencesChangedId(const Registry& registry,
+                                 const std::optional<Reference>& reference,
                                  const std::unordered_set<RcString>& changedIds) {
-  return reference.has_value() && ReferencesChangedId(*reference, changedIds);
+  return reference.has_value() && ReferencesChangedId(registry, *reference, changedIds);
 }
 
-bool HrefReferencesChangedId(const RcString& href, const std::unordered_set<RcString>& changedIds) {
-  return !href.empty() && ReferencesChangedId(Reference(href), changedIds);
+bool HrefReferencesChangedId(const Registry& registry, const RcString& href,
+                             const std::unordered_set<RcString>& changedIds) {
+  return !href.empty() && ReferencesChangedId(registry, Reference(href), changedIds);
 }
 
-bool PaintServerReferencesChangedId(const std::optional<PaintServer>& paint,
+bool PaintServerReferencesChangedId(const Registry& registry,
+                                    const std::optional<PaintServer>& paint,
                                     const std::unordered_set<RcString>& changedIds) {
   return paint.has_value() && paint->is<PaintServer::ElementReference>() &&
-         ReferencesChangedId(paint->get<PaintServer::ElementReference>().reference, changedIds);
+         ReferencesChangedId(registry, paint->get<PaintServer::ElementReference>().reference,
+                             changedIds);
 }
 
-bool FilterListReferencesChangedId(const std::optional<std::vector<FilterEffect>>& filters,
+bool FilterListReferencesChangedId(const Registry& registry,
+                                   const std::optional<std::vector<FilterEffect>>& filters,
                                    const std::unordered_set<RcString>& changedIds) {
   if (!filters.has_value()) {
     return false;
   }
   return std::any_of(filters->begin(), filters->end(), [&](const FilterEffect& effect) {
     return effect.is<FilterEffect::ElementReference>() &&
-           ReferencesChangedId(effect.get<FilterEffect::ElementReference>().reference, changedIds);
+           ReferencesChangedId(registry, effect.get<FilterEffect::ElementReference>().reference,
+                               changedIds);
   });
 }
 
-bool StyleReferencesChangedId(const PropertyRegistry& properties,
+bool StyleReferencesChangedId(const Registry& registry, const PropertyRegistry& properties,
                               const std::unordered_set<RcString>& changedIds) {
-  if (PaintServerReferencesChangedId(properties.fill.get(), changedIds) ||
-      PaintServerReferencesChangedId(properties.stroke.get(), changedIds)) {
+  if (PaintServerReferencesChangedId(registry, properties.fill.get(), changedIds) ||
+      PaintServerReferencesChangedId(registry, properties.stroke.get(), changedIds)) {
     return true;
   }
   if (const ClipPath* clip = properties.clipPath.getStoredValue()) {
     if (const auto* reference = std::get_if<Reference>(&clip->value);
-        reference != nullptr && ReferencesChangedId(*reference, changedIds)) {
+        reference != nullptr && ReferencesChangedId(registry, *reference, changedIds)) {
       return true;
     }
   }
-  return OptionalReferencesChangedId(properties.firstMaskUrlReference(), changedIds) ||
-         FilterListReferencesChangedId(properties.filter.get(), changedIds) ||
-         OptionalReferencesChangedId(properties.markerStart.get(), changedIds) ||
-         OptionalReferencesChangedId(properties.markerMid.get(), changedIds) ||
-         OptionalReferencesChangedId(properties.markerEnd.get(), changedIds);
+  return OptionalReferencesChangedId(registry, properties.firstMaskUrlReference(), changedIds) ||
+         FilterListReferencesChangedId(registry, properties.filter.get(), changedIds) ||
+         OptionalReferencesChangedId(registry, properties.markerStart.get(), changedIds) ||
+         OptionalReferencesChangedId(registry, properties.markerMid.get(), changedIds) ||
+         OptionalReferencesChangedId(registry, properties.markerEnd.get(), changedIds);
 }
 
 bool IsInsideResourceContainer(const Registry& registry, Entity entity) {
@@ -1007,12 +1006,13 @@ void MarkRetargetedFilterHosts(Registry& registry, const std::unordered_set<RcSt
   std::unordered_set<Entity> visited;
   std::vector<Entity> filters;
   for (const auto& [entity, filter] : registry.view<const FilterComponent>().each()) {
-    if (OptionalReferencesChangedId(filter.href, changedIds) && visited.insert(entity).second) {
+    if (OptionalReferencesChangedId(registry, filter.href, changedIds) &&
+        visited.insert(entity).second) {
       filters.push_back(entity);
     }
   }
   for (const auto& [entity, image] : registry.view<const FEImageComponent>().each()) {
-    if (!HrefReferencesChangedId(image.href, changedIds)) {
+    if (!HrefReferencesChangedId(registry, image.href, changedIds)) {
       continue;
     }
     if (const Entity filter = OwningFilter(registry, entity);
@@ -1034,12 +1034,12 @@ void MarkRetargetedFilterHosts(Registry& registry, const std::unordered_set<RcSt
 void MarkRetargetedPaintServerInheritors(Registry& registry,
                                          const std::unordered_set<RcString>& changedIds) {
   for (const auto& [entity, pattern] : registry.view<const PatternComponent>().each()) {
-    if (OptionalReferencesChangedId(pattern.href, changedIds)) {
+    if (OptionalReferencesChangedId(registry, pattern.href, changedIds)) {
       registry.get_or_emplace<DirtyFlagsComponent>(entity).mark(DirtyFlagsComponent::ContentFrame);
     }
   }
   for (const auto& [entity, gradient] : registry.view<const GradientComponent>().each()) {
-    if (OptionalReferencesChangedId(gradient.href, changedIds)) {
+    if (OptionalReferencesChangedId(registry, gradient.href, changedIds)) {
       registry.get_or_emplace<DirtyFlagsComponent>(entity).mark(DirtyFlagsComponent::ContentFrame);
     }
   }
@@ -1048,7 +1048,7 @@ void MarkRetargetedPaintServerInheritors(Registry& registry,
 void MarkRetargetedStyleHolders(Registry& registry,
                                 const std::unordered_set<RcString>& changedIds) {
   for (const auto& [entity, style] : registry.view<const ComputedStyleComponent>().each()) {
-    if (style.properties() && StyleReferencesChangedId(*style.properties(), changedIds)) {
+    if (style.properties() && StyleReferencesChangedId(registry, *style.properties(), changedIds)) {
       MarkRetargetedEntity(registry, entity);
     }
   }
@@ -1102,13 +1102,13 @@ void MarkRetargetedUseAndTextPathHolders(Registry& registry,
                                          const std::unordered_set<RcString>& changedIds) {
   for (const auto& [entity, shadowTree] : registry.view<const ShadowTreeComponent>().each()) {
     const std::optional<RcString> href = shadowTree.mainHref();
-    if (href.has_value() && HrefReferencesChangedId(*href, changedIds)) {
+    if (href.has_value() && HrefReferencesChangedId(registry, *href, changedIds)) {
       MarkRetargetedEntity(registry, entity);
     }
   }
   for (const auto& [entity, textPath] : registry.view<const TextPathComponent>().each()) {
     if ((!textPath.inlinePath.has_value() || textPath.inlinePath->empty()) &&
-        HrefReferencesChangedId(textPath.href, changedIds)) {
+        HrefReferencesChangedId(registry, textPath.href, changedIds)) {
       (void)InvalidateTextLayout(EntityHandle(registry, entity));
     }
   }

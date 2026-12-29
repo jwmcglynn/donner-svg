@@ -4,7 +4,6 @@
 #include <cmath>
 #include <cstddef>
 
-#include "donner/base/ParseWarningSink.h"
 #include "donner/base/xml/XMLNode.h"
 #include "donner/base/xml/XMLQualifiedName.h"
 #include "donner/editor/EditorParseOptions.h"
@@ -15,6 +14,7 @@
 #include "donner/svg/SVGTextContentElement.h"
 #include "donner/svg/compositor/CompositorController.h"
 #include "donner/svg/internal/AnimationSchedule.h"
+#include "donner/svg/internal/DocumentUrl.h"
 #include "donner/svg/internal/TransientTransform.h"
 #include "donner/svg/parser/SVGParser.h"
 
@@ -502,6 +502,29 @@ bool AsyncSVGDocument::dispatchMouseEvent(svg::EventType type, const svg::SVGEle
   return true;
 }
 
+bool AsyncSVGDocument::setDocumentUrl(std::string_view url) {
+  documentUrl_ = RcString(url);
+  documentUrlPending_ = true;
+  return applyPendingDocumentUrl();
+}
+
+bool AsyncSVGDocument::applyPendingDocumentUrl() {
+  if (!documentUrlPending_ || !document_) {
+    return false;
+  }
+  const auto access = document_->tryWriteAccess();
+  if (!access.has_value()) {
+    return false;
+  }
+  documentUrlPending_ = false;
+  if (!svg::internal::SetDocumentUrl(*document_, documentUrl_)) {
+    return false;
+  }
+  frameVersion_.fetch_add(1, std::memory_order_release);
+  ++nonTransformRevision_;
+  return true;
+}
+
 bool AsyncSVGDocument::restartAnimations() {
   if (!document_) {
     return false;
@@ -635,21 +658,29 @@ ParseResult<std::string> AsyncSVGDocument::encodeSource(std::string_view sourceT
   return xml::XMLParser::EncodeSource(sourceText, sourceEncoding_);
 }
 
+ParseResult<svg::SVGDocument> AsyncSVGDocument::parseBytes(std::string_view svgBytes,
+                                                           ParseWarningSink& sink) const {
+  svg::SVGDocument::Settings settings;
+  settings.documentUrl = documentUrl_;
+  return svg::parser::SVGParser::ParseSVG(svgBytes, sink, EditorParseOptions(),
+                                          std::move(settings));
+}
+
 ParseResult<svg::SVGDocument> AsyncSVGDocument::parseSourceText(std::string_view sourceText,
                                                                 ParseWarningSink& sink) const {
   if (sourceEncoding_ == xml::XMLSourceEncoding::Utf8) {
-    return svg::parser::SVGParser::ParseSVG(sourceText, sink, EditorParseOptions());
+    return parseBytes(sourceText, sink);
   }
   const ParseResult<std::string> bytes = encodeSource(sourceText);
   if (bytes.hasError()) {
     return bytes.error();
   }
-  return svg::parser::SVGParser::ParseSVG(bytes.result(), sink, EditorParseOptions());
+  return parseBytes(bytes.result(), sink);
 }
 
 bool AsyncSVGDocument::loadFromString(std::string_view svgBytes) {
   ParseWarningSink sink;
-  auto result = svg::parser::SVGParser::ParseSVG(svgBytes, sink, EditorParseOptions());
+  auto result = parseBytes(svgBytes, sink);
   if (result.hasError()) {
     // INVARIANT: Keep the existing document and its frame version, so that the user can go on
     // editing. The source pane shows the diagnostic.

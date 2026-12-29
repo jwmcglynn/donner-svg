@@ -1,5 +1,6 @@
 #include "donner/css/Stylesheet.h"
 
+#include <algorithm>
 #include <utility>
 
 namespace donner::css {
@@ -93,6 +94,20 @@ void Stylesheet::editFontFaces(const std::function<void(FontFace&)>& edit) {
     for (FontFace& fontFace : edited->fontFaces) {
       edit(fontFace);
     }
+    conditional_ = std::move(edited);
+  }
+}
+
+void Stylesheet::editDeclarations(const std::function<void(Declaration&)>& edit) {
+  const auto editRules = [&edit](std::vector<SelectorRule>& rules) {
+    for (SelectorRule& rule : rules) {
+      std::for_each(rule.declarations.begin(), rule.declarations.end(), edit);
+    }
+  };
+  editRules(rules_);
+  if (conditional_ && !conditional_->rules.empty()) {
+    auto edited = std::make_shared<ConditionalStylesheetContent>(*conditional_);
+    editRules(edited->rules);
     conditional_ = std::move(edited);
   }
 }

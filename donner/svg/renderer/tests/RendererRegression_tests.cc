@@ -43,6 +43,7 @@
 #include "donner/svg/components/shadow/ComputedShadowTreeComponent.h"
 #include "donner/svg/components/shadow/ShadowTreeSystem.h"
 #include "donner/svg/components/shape/ShapeSystem.h"
+#include "donner/svg/components/style/StyleSystem.h"
 #include "donner/svg/components/text/ComputedTextGeometryComponent.h"
 #include "donner/svg/renderer/PixelFormatUtils.h"
 #include "donner/svg/renderer/RenderSnapshot.h"
@@ -16057,6 +16058,175 @@ TEST_F(RendererRegressionTests, RecursiveUsePaintsOnlyExpectedCopies) {
       "recursive_use_mutual_dom_edit", editor::tests::PixelmatchIdentityParams());
 }
 
+/// Drawing the `feImage` takes more surfaces than the frame allows, so the image can be incomplete.
+/// The rest of the document must draw in every frame, also when the document is captured first.
+TEST_F(RendererRegressionTests, FilterImageOverTheSurfaceLimitDoesNotBlankTheDocument) {
+  std::string nested;
+  for (int i = 0; i < 8; ++i) {
+    nested += R"svg(<g opacity="0.5"><rect width="64" height="64" fill="blue"/>)svg";
+  }
+  for (int i = 0; i < 8; ++i) {
+    nested += "</g>";
+  }
+  const std::string svg =
+      R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"><defs>
+        <g id="shape">)svg" +
+      nested + R"svg(</g>
+        <filter id="image" filterUnits="userSpaceOnUse" x="32" y="0" width="32" height="64">
+          <feImage href="#shape"/>
+        </filter>
+      </defs>
+      <rect width="32" height="64" fill="green"/>
+      <rect x="32" width="32" height="64" filter="url(#image)"/></svg>)svg";
+  RenderViewport viewport;
+  viewport.size = Vector2d(64.0, 64.0);
+  viewport.devicePixelRatio = 1.0;
+
+  struct Case {
+    std::string_view name;
+    ThreadingMode mode;
+    bool drawWithViewport;
+    std::size_t maximumSnapshotCommands;
+  };
+  for (const Case& c : {
+           Case{"direct", ThreadingMode::SingleThreaded, false, 1024u},
+           Case{"snapshot", ThreadingMode::ConcurrentDom, false, 1024u},
+           Case{"snapshot with a viewport", ThreadingMode::ConcurrentDom, true, 1024u},
+           Case{"over the snapshot limit", ThreadingMode::ConcurrentDom, false, 1u},
+           Case{"over the snapshot limit with a viewport", ThreadingMode::ConcurrentDom, true, 1u},
+       }) {
+    SCOPED_TRACE(c.name);
+    SVGDocument document = ParseSvg(svg);
+    document.setThreadingMode(c.mode);
+    document.setCanvasSize(64, 64);
+    const std::unique_ptr<RendererInterface> renderer =
+        CreateRendererInstance(ActiveRendererBackend());
+    renderer->replaceSurfaceBudgetLimitsForTesting(
+        {.bytes = RendererSurfaceBudget::kMaximumBytes, .surfaces = 4});
+    RendererDriver driver(*renderer);
+    driver.setMaximumSnapshotCommandsForTesting(c.maximumSnapshotCommands);
+    for (int frame = 1; frame <= 2; ++frame) {
+      SCOPED_TRACE(testing::Message() << "frame " << frame);
+      if (c.drawWithViewport) {
+        driver.draw(document, viewport, Transform2d());
+      } else {
+        driver.draw(document);
+      }
+      if (c.mode == ThreadingMode::SingleThreaded && frame == 1) {
+        ASSERT_TRUE(renderer->resourceStats().surfaceBudgetRejected)
+            << "the image must take more surfaces than the frame allows";
+      }
+      const RendererBitmap actual = renderer->takeSnapshot();
+      EXPECT_THAT(PixelAt(actual, 16, 32), testing::ElementsAre(0, 128, 0, 255));
+    }
+  }
+}
+
+/// A document over the snapshot limit is captured and then drawn directly. The filters prepared for
+/// the capture must leave the direct draw all that a frame allows, or it loses filters.
+TEST_F(RendererRegressionTests, DocumentOverTheSnapshotLimitKeepsItsFilters) {
+  constexpr std::string_view kSvg =
+      R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"><defs>
+        <g id="shape"><rect width="64" height="64" fill="blue"/></g>
+        <filter id="image" filterUnits="userSpaceOnUse" color-interpolation-filters="sRGB"
+                x="0" y="0" width="64" height="64">
+          <feImage href="#shape"/>
+        </filter>
+        <filter id="flood" filterUnits="userSpaceOnUse" color-interpolation-filters="sRGB"
+                x="32" y="0" width="32" height="64">
+          <feFlood flood-color="green"/>
+        </filter>
+      </defs>
+      <rect width="64" height="64" filter="url(#image)"/>
+      <rect x="32" width="32" height="64" filter="url(#flood)"/></svg>)svg";
+  RenderViewport viewport;
+  viewport.size = Vector2d(64.0, 64.0);
+  viewport.devicePixelRatio = 1.0;
+
+  using Limits = RendererFilterPreparationBudget::Limits;
+  struct Case {
+    std::string_view name;
+    Limits limits;
+  };
+  // Each limit is what the document needs once.
+  for (const Case& c : {
+           Case{"image bytes", Limits{.imageBytes = 64u * 64u * 4u}},
+           Case{"graphs", Limits{.graphs = 2u}},
+       }) {
+    SCOPED_TRACE(c.name);
+    const auto draw = [&](ThreadingMode mode, bool drawWithViewport) {
+      SVGDocument document = ParseSvg(kSvg);
+      document.setThreadingMode(mode);
+      document.setCanvasSize(64, 64);
+      const std::unique_ptr<RendererInterface> renderer =
+          CreateRendererInstance(ActiveRendererBackend());
+      RendererFilterPreparationBudget* budget = renderer->filterPreparationBudget();
+      budget->setLimitsForTesting(c.limits);
+      RendererDriver driver(*renderer);
+      driver.setMaximumSnapshotCommandsForTesting(1u);
+      if (drawWithViewport) {
+        driver.draw(document, viewport, Transform2d());
+      } else {
+        driver.draw(document);
+      }
+      EXPECT_FALSE(budget->rejected());
+      EXPECT_EQ(budget->attempts(), 2u);
+      EXPECT_GT(budget->imageBytes(), 64u * 64u * 4u / 2u);
+      return renderer->takeSnapshot();
+    };
+
+    const RendererBitmap reference = draw(ThreadingMode::SingleThreaded, false);
+    ASSERT_THAT(PixelAt(reference, 16, 32), testing::ElementsAre(0, 0, 255, 255));
+    ASSERT_THAT(PixelAt(reference, 48, 32), testing::ElementsAre(0, 128, 0, 255));
+    for (const bool drawWithViewport : {false, true}) {
+      SCOPED_TRACE(testing::Message() << "drawWithViewport=" << drawWithViewport);
+      editor::tests::CompareBitmapToBitmap(
+          draw(ThreadingMode::ConcurrentDom, drawWithViewport), reference,
+          drawWithViewport ? "snapshot_limit_filters_viewport" : "snapshot_limit_filters",
+          editor::tests::PixelmatchIdentityParams());
+    }
+  }
+}
+
+/// A document that is too large for a render snapshot must still draw.
+TEST_F(RendererRegressionTests, ConcurrentDocumentOverTheSnapshotLimitDrawsDirectly) {
+  SVGDocument document = ParseSvg(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
+      <rect width="32" height="64" fill="green"/>
+      <circle cx="48" cy="32" r="12" fill="blue" opacity="0.5"/>
+    </svg>
+  )svg");
+  document.setCanvasSize(64, 64);
+
+  const std::unique_ptr<RendererInterface> reference =
+      CreateRendererInstance(ActiveRendererBackend());
+  RendererDriver(*reference).draw(document);
+  ExpectVisibleBitmap(reference->takeSnapshot(), "snapshot_limit_reference");
+
+  document.setThreadingMode(ThreadingMode::ConcurrentDom);
+  RenderViewport viewport;
+  viewport.size = Vector2d(64.0, 64.0);
+  viewport.devicePixelRatio = 1.0;
+  for (const bool drawWithViewport : {false, true}) {
+    SCOPED_TRACE(testing::Message() << "drawWithViewport=" << drawWithViewport);
+    const std::unique_ptr<RendererInterface> renderer =
+        CreateRendererInstance(ActiveRendererBackend());
+    RendererDriver driver(*renderer);
+    driver.setMaximumSnapshotCommandsForTesting(4u);
+
+    if (drawWithViewport) {
+      driver.draw(document, viewport, Transform2d());
+    } else {
+      driver.draw(document);
+    }
+
+    editor::tests::CompareBitmapToBitmap(
+        renderer->takeSnapshot(), reference->takeSnapshot(),
+        drawWithViewport ? "snapshot_limit_viewport" : "snapshot_limit",
+        editor::tests::PixelmatchIdentityParams());
+  }
+}
+
 // Percentages of gradients, patterns and markers with userSpaceOnUse resolve against the viewport
 // around their definition, ignoring any enclosing <symbol> definition.
 TEST_F(RendererRegressionTests, DefinitionViewportPercentagesForGradientsPatternsAndMarkers) {
@@ -16352,6 +16522,154 @@ public:
 private:
   std::vector<std::pair<std::string, std::string>> files_;
 };
+
+/// A document over the snapshot limit is captured and then drawn directly. Each `<use>` of a text
+/// that wraps is charged for a copy of that text when its first line is measured. What the capture
+/// was charged must leave the direct draw all that a frame allows, or the clip gets the box that
+/// the text has without its `::first-line` style.
+TEST_F(RendererRegressionTests, DocumentOverTheSnapshotLimitKeepsItsFirstLineBounds) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  constexpr std::string_view kSvg =
+      R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">
+        <style>
+          #t { font-size: 8px; inline-size: 60px; }
+          #t::first-line { font-size: 32px; }
+        </style>
+        <defs>
+          <text id="t" x="2" y="40">AB CD</text>
+          <clipPath id="box" clipPathUnits="objectBoundingBox"><rect width="1" height="1"/></clipPath>
+        </defs>
+        <use href="#t" clip-path="url(#box)"/></svg>)svg";
+  RenderViewport viewport;
+  viewport.size = Vector2d(64.0, 64.0);
+  viewport.devicePixelRatio = 1.0;
+
+  using Limits = components::StyleResourceBudget::Limits;
+  struct Result {
+    RendererBitmap bitmap;
+    std::size_t copyBytes = 0;
+  };
+  const auto draw = [&](const Limits& limits, ThreadingMode mode, bool drawWithViewport) {
+    SVGDocument document = ParseSvg(kSvg);
+    document.setThreadingMode(mode);
+    document.setCanvasSize(64, 64);
+    const std::unique_ptr<RendererInterface> renderer =
+        CreateRendererInstance(ActiveRendererBackend());
+    const auto work = std::make_shared<components::StyleResourceBudget>(limits);
+    RendererDriver driver(*renderer, /*verbose=*/false, /*securityStats=*/nullptr, work);
+    driver.setMaximumSnapshotCommandsForTesting(1u);
+    if (drawWithViewport) {
+      driver.draw(document, viewport, Transform2d());
+    } else {
+      driver.draw(document);
+    }
+    return Result{renderer->takeSnapshot(), work->occurrenceTextCopyBytes()};
+  };
+
+  const Result reference = draw(Limits{}, ThreadingMode::SingleThreaded, false);
+  ExpectVisibleBitmap(reference.bitmap, "snapshot_limit_first_line_reference");
+  ASSERT_GT(reference.copyBytes, 0u) << "the draw must measure the first line of the `<use>`";
+
+  // The limit is what the document needs once.
+  const Limits limits{.occurrenceTextCopyBytes = reference.copyBytes};
+  for (const bool drawWithViewport : {false, true}) {
+    SCOPED_TRACE(testing::Message() << "drawWithViewport=" << drawWithViewport);
+    const Result actual = draw(limits, ThreadingMode::ConcurrentDom, drawWithViewport);
+    EXPECT_LE(actual.copyBytes, reference.copyBytes);
+    editor::tests::CompareBitmapToBitmap(
+        actual.bitmap, reference.bitmap,
+        drawWithViewport ? "snapshot_limit_first_line_viewport" : "snapshot_limit_first_line",
+        editor::tests::PixelmatchIdentityParams());
+  }
+}
+
+/// A document over the snapshot limit is captured and then drawn directly. Each `<use>` of another
+/// file is charged for that file when it draws and when it is measured. What the capture was
+/// charged must leave the direct draw all that a frame allows, or it loses its last `<use>`
+/// elements.
+TEST_F(RendererRegressionTests, DocumentOverTheSnapshotLimitKeepsItsExternalUses) {
+  constexpr std::string_view kIcons =
+      R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">
+      <g id="a"><rect width="32" height="64" fill="blue"/></g>
+      <g id="b"><rect width="32" height="64" fill="green"/></g></svg>)svg";
+  // The clip needs the bounding box of the second icon, so that icon is measured as well.
+  constexpr std::string_view kHost =
+      R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">
+        <clipPath id="box" clipPathUnits="objectBoundingBox"><rect width="1" height="1"/></clipPath>
+        <use href="icons.svg#a"/>
+        <use href="icons.svg#b" x="32" clip-path="url(#box)"/></svg>)svg";
+  RenderViewport viewport;
+  viewport.size = Vector2d(64.0, 64.0);
+  viewport.devicePixelRatio = 1.0;
+
+  using Limits = components::StyleResourceBudget::Limits;
+  struct Result {
+    RendererBitmap bitmap;
+    std::size_t instanceWork = 0;
+    std::size_t measureWork = 0;
+    bool rejected = false;
+  };
+  const auto draw = [&](const Limits& limits, ThreadingMode mode, bool drawWithViewport) {
+    SVGDocument::Settings settings;
+    settings.processingMode = ProcessingMode::DynamicInteractive;
+    settings.resourceLoader = std::make_unique<MapSvgResourceLoader>(
+        std::vector<std::pair<std::string, std::string>>{{"icons.svg", std::string(kIcons)}});
+    ParseWarningSink warnings;
+    auto parsed = parser::SVGParser::ParseSVG(kHost, warnings, parser::SVGParser::Options(),
+                                              std::move(settings));
+    EXPECT_THAT(parsed, NoParseError());
+    if (parsed.hasError()) {
+      return Result{};
+    }
+    SVGDocument document = std::move(parsed.result());
+    document.setThreadingMode(mode);
+    document.setCanvasSize(64, 64);
+    const std::unique_ptr<RendererInterface> renderer =
+        CreateRendererInstance(ActiveRendererBackend());
+    const auto work = std::make_shared<components::StyleResourceBudget>(limits);
+    RendererDriver driver(*renderer, /*verbose=*/false, /*securityStats=*/nullptr, work);
+    driver.setMaximumSnapshotCommandsForTesting(1u);
+    if (drawWithViewport) {
+      driver.draw(document, viewport, Transform2d());
+    } else {
+      driver.draw(document);
+    }
+    return Result{renderer->takeSnapshot(), work->externalInstanceWork(),
+                  work->externalMeasureWork(), work->rejected()};
+  };
+
+  const Result once = draw(Limits{}, ThreadingMode::SingleThreaded, false);
+  ASSERT_GT(once.instanceWork, 0u);
+  ASSERT_GT(once.measureWork, 0u);
+
+  struct Case {
+    std::string_view name;
+    Limits limits;
+  };
+  // Each limit allows one and a half times what the document needs once.
+  for (const Case& c : {
+           Case{"drawing", Limits{.ruleElementMatches = once.instanceWork * 3u / 2u}},
+           Case{"measuring", Limits{.externalMeasureEntities = once.measureWork * 3u / 2u}},
+       }) {
+    SCOPED_TRACE(c.name);
+    const Result reference = draw(c.limits, ThreadingMode::SingleThreaded, false);
+    ASSERT_FALSE(reference.rejected);
+    ASSERT_THAT(PixelAt(reference.bitmap, 16, 32), testing::ElementsAre(0, 0, 255, 255));
+    ASSERT_THAT(PixelAt(reference.bitmap, 48, 32), testing::ElementsAre(0, 128, 0, 255));
+    for (const bool drawWithViewport : {false, true}) {
+      SCOPED_TRACE(testing::Message() << "drawWithViewport=" << drawWithViewport);
+      const Result actual = draw(c.limits, ThreadingMode::ConcurrentDom, drawWithViewport);
+      EXPECT_FALSE(actual.rejected);
+      EXPECT_EQ(actual.instanceWork, once.instanceWork);
+      EXPECT_EQ(actual.measureWork, once.measureWork);
+      editor::tests::CompareBitmapToBitmap(actual.bitmap, reference.bitmap,
+                                           drawWithViewport
+                                               ? "snapshot_limit_external_uses_viewport"
+                                               : "snapshot_limit_external_uses",
+                                           editor::tests::PixelmatchIdentityParams());
+    }
+  }
+}
 
 // Percentages on elements inside a <g> referenced by an external <use> resolve against the
 // viewport around the <use>, including when one external file is used in two different viewports.
