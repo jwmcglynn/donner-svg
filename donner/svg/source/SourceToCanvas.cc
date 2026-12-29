@@ -4024,6 +4024,12 @@ bool ValidateAcceptedDocumentEdit(const SourceViewImpl& impl, std::size_t curren
     result.diagnostic = ErrorInEdit("Document edit range is out of bounds");
     return false;
   }
+  if (impl.drafts.overlaps(docStart, docEnd)) {
+    result.refused = true;
+    result.failureReason = SourceEditFailureReason::OverlapsDraft;
+    result.diagnostic = ErrorInEdit("The text to change is part of text that is not valid");
+    return false;
+  }
   const std::size_t removed = docEnd - docStart;
   const std::size_t newDocSize = impl.sourceText.size() - removed + replacement.size();
   const std::size_t newPaneSize = currentPaneSize - removed + replacement.size();
@@ -4050,17 +4056,39 @@ void PlaceErrorAtDocumentEdit(const SourceDraftList& drafts, std::size_t docStar
   }
 }
 
-void RewindPendingByteDeltas(SourceViewImpl& impl, std::size_t prevSize, bool prevOverflowed) {
-  if (prevOverflowed || impl.pendingByteDeltasOverflowed) {
-    return;
+/// Keeps the deltas that nobody has read yet, and drops those that are added in this scope. A new
+/// delta can be joined to an old one, so the old ones have to be away.
+class DropNewByteDeltas {
+public:
+  explicit DropNewByteDeltas(SourceViewImpl& impl)
+      : impl_(impl),
+        deltas_(std::exchange(impl.pendingByteDeltas, {})),
+        bytes_(std::exchange(impl.pendingByteDeltasBytes, 0)),
+        overflowed_(std::exchange(impl.pendingByteDeltasOverflowed, false)) {}
+
+  DropNewByteDeltas(const DropNewByteDeltas&) = delete;
+  DropNewByteDeltas& operator=(const DropNewByteDeltas&) = delete;
+
+  ~DropNewByteDeltas() {
+    impl_.pendingByteDeltas = std::move(deltas_);
+    impl_.pendingByteDeltasBytes = bytes_;
+    impl_.pendingByteDeltasOverflowed = overflowed_;
   }
-  for (std::size_t i = prevSize; i < impl.pendingByteDeltas.size(); ++i) {
-    const SourceByteDelta& delta = impl.pendingByteDeltas[i];
-    const std::size_t bytes = delta.newText.size() + delta.oldText.size();
-    impl.pendingByteDeltasBytes =
-        impl.pendingByteDeltasBytes >= bytes ? impl.pendingByteDeltasBytes - bytes : 0;
-  }
-  impl.pendingByteDeltas.resize(prevSize);
+
+private:
+  SourceViewImpl& impl_;
+  std::vector<SourceByteDelta> deltas_;
+  std::size_t bytes_;
+  bool overflowed_;
+};
+
+/// Apply an edit of the accepted text while \p impl has no drafts. No delta is recorded.
+bool ApplyWithoutByteDelta(SourceViewImpl& impl, std::size_t docStart, std::size_t docEnd,
+                           std::string_view replacement, SourceEditResult& result) {
+  DropNewByteDeltas dropDeltas(impl);
+  return ApplyResolvedEdit(impl, docStart, docEnd, replacement,
+                           /*insertBeforePointDraft=*/false, result) ||
+         ApplyWithWholeText(impl, docStart, docEnd, replacement, result);
 }
 
 bool IsAcceptedDocumentNoOp(const SourceViewImpl& impl, std::size_t docStart, std::size_t docEnd,
@@ -4140,24 +4168,20 @@ SourceEditResult SourceView::applyAcceptedDocumentEdit(std::size_t docStart, std
     result.accepted = true;
     return result;
   }
+  // INVARIANT: The edit changes the source text, and \p replacement can be a part of it.
+  std::string newText(replacement);
   std::string oldSlice = impl_->sourceText.substr(docStart, docEnd - docStart);
-  const std::size_t prevDeltasSize = impl_->pendingByteDeltas.size();
-  const bool prevDeltasOverflowed = impl_->pendingByteDeltasOverflowed;
   SourceDraftList savedDrafts = std::move(impl_->drafts);
   impl_->drafts.clear();
-  const bool applied = ApplyResolvedEdit(*impl_, docStart, docEnd, replacement,
-                                         /*insertBeforePointDraft=*/false, result) ||
-                       ApplyWithWholeText(*impl_, docStart, docEnd, replacement, result);
-  if (applied) {
+  if (ApplyWithoutByteDelta(*impl_, docStart, docEnd, newText, result)) {
     const std::size_t paneStart = savedDrafts.documentToPaneOffset(docStart);
-    savedDrafts.shiftAfterDocumentEdit(docStart, docEnd - docStart, replacement.size());
-    savedDrafts.shiftDiagnosticsAfterPaneEdit(paneStart, docEnd - docStart, replacement.size());
+    savedDrafts.shiftAfterDocumentEdit(docStart, docEnd - docStart, newText.size());
+    savedDrafts.shiftDiagnosticsAfterPaneEdit(paneStart, docEnd - docStart, newText.size());
     MoveDiagnosticToPane(savedDrafts, result);
-    RewindPendingByteDeltas(*impl_, prevDeltasSize, prevDeltasOverflowed);
     impl_->appendPendingByteDelta(SourceByteDelta{.start = docStart,
                                                   .paneStart = paneStart,
                                                   .oldLength = docEnd - docStart,
-                                                  .newText = std::string(replacement),
+                                                  .newText = std::move(newText),
                                                   .oldText = std::move(oldSlice)});
   } else {
     result.accepted = false;
