@@ -458,7 +458,7 @@ void QueueSubtreeRemovalCacheDrops(const Registry& registry, Pending& pending, E
     if (!registry.valid(cur)) {
       continue;
     }
-    pending.removalCaches.push_back({cur, std::nullopt});
+    pending.removalCaches.insert_or_assign(cur, std::nullopt);
     if (const auto* tree = registry.try_get<TreeComponent>(cur)) {
       for (Entity child = tree->firstChild(); child != entt::null;
            child = registry.get<TreeComponent>(child).nextSibling()) {
@@ -670,17 +670,15 @@ std::optional<std::string> MovedNodeText(const Registry& registry, Entity child,
 }
 
 const RemovedNodeSourceCache* FindPendingOrStoredRemovalCache(const Registry& registry,
-                                                              Pending& pending, Entity child) {
-  for (auto it = pending.removalCaches.rbegin(); it != pending.removalCaches.rend(); ++it) {
-    ++pending.siblingsVisited;
-    if (it->entity == child) {
-      return it->cache.has_value() ? &*it->cache : nullptr;
-    }
+                                                              const Pending& pending,
+                                                              Entity child) {
+  if (const auto it = pending.removalCaches.find(child); it != pending.removalCaches.end()) {
+    return it->second.has_value() ? &*it->second : nullptr;
   }
   return registry.try_get<RemovedNodeSourceCache>(child);
 }
 
-Expected<std::string, DomError> SerializeNodeForInsert(Registry& registry, Pending& pending,
+Expected<std::string, DomError> SerializeNodeForInsert(Registry& registry, const Pending& pending,
                                                        Entity parent, Entity child) {
   const std::shared_ptr<const NamespaceScope> destination = NamespaceScopeOf(registry, parent);
   if (const auto* cache = FindPendingOrStoredRemovalCache(registry, pending, child)) {
@@ -1392,7 +1390,7 @@ void MaybeCacheRemovedNode(SourceViewImpl& impl, Pending& pending, Entity child,
   cache.openingTagBytes = lengths->openingTagBytes;
   cache.closingTagBytes = lengths->closingTagBytes;
   cache.namespaces = NamespaceScopeOf(impl.registry(), child);
-  pending.removalCaches.push_back({child, std::move(cache)});
+  pending.removalCaches.insert_or_assign(child, std::move(cache));
 }
 
 void RecordFastChildShift(const Registry& registry, Pending& pending, Entity parent,
@@ -1759,14 +1757,14 @@ void ApplyPendingDropsAndCaches(Registry& reg, Pending& pending) {
       reg.remove<RemovedNodeSourceCache>(entity);
     }
   }
-  for (auto& entry : pending.removalCaches) {
-    if (!reg.valid(entry.entity)) {
+  for (auto& [entity, cache] : pending.removalCaches) {
+    if (!reg.valid(entity)) {
       continue;
     }
-    if (entry.cache.has_value()) {
-      reg.emplace_or_replace<RemovedNodeSourceCache>(entry.entity, std::move(*entry.cache));
+    if (cache.has_value()) {
+      reg.emplace_or_replace<RemovedNodeSourceCache>(entity, std::move(*cache));
     } else {
-      reg.remove<RemovedNodeSourceCache>(entry.entity);
+      reg.remove<RemovedNodeSourceCache>(entity);
     }
   }
 }

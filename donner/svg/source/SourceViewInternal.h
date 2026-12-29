@@ -113,11 +113,6 @@ struct SourceViewImpl;
 /// Internal state of \ref SourceView. The view owns it, and so does a change of the document that
 /// runs on another thread while the view is destroyed.
 struct SourceViewImpl : std::enable_shared_from_this<SourceViewImpl> {
-  struct PreparedRemovalCache {
-    Entity entity = entt::null;
-    std::optional<RemovedNodeSourceCache> cache;
-  };
-
   struct PendingChildShift {
     std::size_t origOffset = 0;
     std::ptrdiff_t delta = 0;
@@ -128,7 +123,8 @@ struct SourceViewImpl : std::enable_shared_from_this<SourceViewImpl> {
     std::string nextSourceText;
     SourceDraftList workingDrafts;
     std::vector<SourceByteDelta> byteDeltas;
-    std::vector<PreparedRemovalCache> removalCaches;
+    /// The source of each removed node, or nothing for a node whose stored source gets invalid.
+    std::unordered_map<Entity, std::optional<RemovedNodeSourceCache>> removalCaches;
     std::vector<Entity> droppedRemovalCaches;
     std::unordered_map<Entity, SourceNodeLengths> workingLengths;
     std::unordered_map<Entity, Entity> workingParents;
