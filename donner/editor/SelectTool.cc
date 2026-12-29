@@ -893,13 +893,6 @@ void SelectTool::onMouseUp(EditorApp& editor, const Vector2d& /*documentPoint*/)
                                           /*multiElement=*/!dragState_->extras.empty());
     editor.recordUndoStep(undoLabel, editor.startUndoStep());
 
-    auto makeTargetInfo = [](const svg::SVGElement& el) {
-      const RcString id = el.id();
-      return CompletedDragWriteback::TargetInfo{
-          .elementId = id.empty() ? std::nullopt : std::optional<RcString>(id),
-      };
-    };
-
     const bool fullPrecision = dragState_->gestureKind != DragState::GestureKind::Move;
     std::optional<UndoTextChange> primaryChange;
     std::vector<CompletedDragWriteback> extraWritebacks;
@@ -912,7 +905,6 @@ void SelectTool::onMouseUp(EditorApp& editor, const Vector2d& /*documentPoint*/)
         primaryChange = change;
       } else {
         extraWritebacks.push_back(CompletedDragWriteback{
-            .target = makeTargetInfo(p.element),
             .change = change.value_or(UndoTextChange{}),
             .transform = p.currentTransform,
             .sourceTransformAttributeValue = p.sourceTransformAttributeValue,
@@ -939,7 +931,6 @@ void SelectTool::onMouseUp(EditorApp& editor, const Vector2d& /*documentPoint*/)
     }
 
     completedDragWriteback_ = CompletedDragWriteback{
-        .target = makeTargetInfo(dragState_->primary.element),
         .change = primaryChange.value_or(UndoTextChange{}),
         .transform = dragState_->primary.currentTransform,
         .sourceTransformAttributeValue = dragState_->primary.sourceTransformAttributeValue,

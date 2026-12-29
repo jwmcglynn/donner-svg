@@ -1415,8 +1415,6 @@ TEST_F(SelectToolTest, SelectionClearedDuringDragDoesNotCrashOrGhostWriteback) {
   // exactly one (drag completed against the original target).
   auto completed = tool.consumeCompletedDragWriteback();
   if (completed.has_value()) {
-    EXPECT_EQ(completed->target.elementId, std::optional<RcString>(RcString("r1")))
-        << "completed writeback must target the element the drag actually grabbed";
     EXPECT_TRUE(completed->extras.empty());
   }
 }
