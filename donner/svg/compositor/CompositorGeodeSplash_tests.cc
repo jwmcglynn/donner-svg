@@ -2218,8 +2218,8 @@ TEST(CompositorGeodeSplashTest, MaskedChildDragSettlesWithScaledContentInPlace) 
   compositor.renderFrame(viewport);
   const auto owner = document.querySelector("#owner");
   const auto target = document.querySelector("#target");
-  ASSERT_TRUE(owner.has_value());
-  ASSERT_TRUE(target.has_value());
+  ASSERT_THAT(owner, testing::Ne(std::nullopt));
+  ASSERT_THAT(target, testing::Ne(std::nullopt));
   ASSERT_TRUE(
       compositor.promoteEntity(target->unsafeEntityHandle().entity(), InteractionHint::ActiveDrag)
           .owningTilesRequired());
@@ -2236,7 +2236,7 @@ TEST(CompositorGeodeSplashTest, MaskedChildDragSettlesWithScaledContentInPlace) 
   const RendererBitmap reference =
       FreshOwnerTexture(kSource, "#owner", "#target", move, viewport, &referenceOffset);
   ASSERT_FALSE(reference.empty());
-  EXPECT_EQ(ownerLayer->canvasOffset(), referenceOffset);
+  EXPECT_THAT(ownerLayer->canvasOffset(), testing::Eq(referenceOffset));
   editor::tests::CompareBitmapToBitmap(ownerLayer->textureSnapshot()->takeSnapshot(), reference,
                                        "settled_masked_child_scaled_content",
                                        editor::tests::PixelmatchIdentityParams());

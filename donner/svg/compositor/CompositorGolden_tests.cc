@@ -1154,13 +1154,13 @@ protected:
 TEST_P(CompositorGroupDragChildTest, RedrawAfterGroupDragMatchesFullRender) {
   SVGDocument movedDocument = ParseCase(GetParam().movedGroup);
   auto movedGroup = movedDocument.querySelector("#group");
-  ASSERT_TRUE(movedGroup.has_value());
+  ASSERT_THAT(movedGroup, testing::Ne(std::nullopt));
   Renderer referenceRenderer;
   referenceRenderer.draw(movedDocument);
 
   SVGDocument document = ParseCase("scale(2)");
   auto group = document.querySelector("#group");
-  ASSERT_TRUE(group.has_value());
+  ASSERT_THAT(group, testing::Ne(std::nullopt));
   const Entity entity = group->unsafeEntityHandle().entity();
   CompositorController compositor(document, renderer_);
   ASSERT_TRUE(compositor.promoteEntity(entity));
