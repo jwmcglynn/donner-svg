@@ -235,6 +235,13 @@ INSTANTIATE_TEST_SUITE_P(
                               return Find(document, "#e").setAttribute("x", "1");
                             },
                             "<a id=\"a\"><g id=\"g\">one &n; two<e id=\"e\" x=\"1\"/></g></a>"},
+        NextToReferenceCase{"RemovedTextBehind",
+                            [](SVGDocument& document) {
+                              return XmlNode(Find(document, "#g"))
+                                  .removeChild(
+                                      XmlNode(Find(document, "#e")).previousSibling().value());
+                            },
+                            "<a id=\"a\"/><g id=\"g\">one &n;<e id=\"e\"/></g>"},
         NextToReferenceCase{"RemovedParent",
                             [](SVGDocument& document) {
                               Find(document, "#g").remove();
@@ -297,11 +304,11 @@ INSTANTIATE_TEST_SUITE_P(
                               xml::XMLNode group = XmlNode(Find(document, "#g"));
                               return group.removeChild(group.firstChild().value());
                             }},
-        InsideReferenceCase{"RemovedTextBehind",
+        InsideReferenceCase{"RemovedTextBetweenItsElements",
                             [](SVGDocument& document) {
                               return XmlNode(Find(document, "#g"))
                                   .removeChild(
-                                      XmlNode(Find(document, "#e")).previousSibling().value());
+                                      XmlNode(Find(document, "#d")).previousSibling().value());
                             }},
         InsideReferenceCase{"ChildOfAnElement",
                             [](SVGDocument& document) {
