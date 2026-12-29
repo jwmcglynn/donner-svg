@@ -1799,6 +1799,7 @@ donner_cc_test(
         "//donner/svg/renderer:rendering_context",
         "//donner/svg/resources:font_catalog_types",
         "//donner/svg/resources:font_manager",
+        "//donner/svg/tests:parser_test_utils",
         "//donner/svg/text:bitmap_glyph_silhouette",
         "//donner/svg/text:text_engine",
     ],
