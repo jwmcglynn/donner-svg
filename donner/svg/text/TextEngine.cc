@@ -13474,8 +13474,12 @@ bool IsUprightInVerticalText(const TextRun& run, const TextGlyph& glyph) {
 
 /// Returns the character cell of \p glyph in glyph space, before its rotation and placement.
 Box2d GlyphCell(const TextRun& run, const TextGlyph& glyph, double emTop, double emBottom) {
-  const double advance =
-      isVertical(run.writingMode) && !run.onPath ? glyph.yAdvance : glyph.xAdvance;
+  double advance = isVertical(run.writingMode) && !run.onPath ? glyph.yAdvance : glyph.xAdvance;
+  if (run.writingMode == WritingMode::SidewaysLr && !run.onPath) {
+    // INVARIANT: The advance is negative because the line goes up, but the glyph's own axis goes up
+    // too. Without the change of sign the cell would cover the preceding character.
+    advance = -advance;
+  }
   if (IsUprightInVerticalText(run, glyph)) {
     // INVARIANT: An upright glyph's origin is offset from the pen. The cell is centered on the pen,
     // so without removing the offset the cell would miss half of the glyph.
