@@ -89,13 +89,15 @@ std::vector<std::shared_ptr<const EventListener>> FindEventListeners(const Regis
                                                                      std::string_view type,
                                                                      bool capture);
 
+/// Return whether the document or one of its elements has, or had, an event listener.
+bool HasEventListeners(const Registry& registry);
+
 /**
  * Get the elements that an event reaches, from \p target up to the root of its tree. If that is the
  * root element of the document, the document follows as null.
  *
  * @param registry Registry of the document.
  * @param target Element that the event is sent to, or null for the document.
- * @return The path, or nothing if nothing in the document has a listener.
  */
 std::vector<Entity> EventPath(const Registry& registry, Entity target);
 

@@ -89,11 +89,11 @@ std::vector<std::shared_ptr<const EventListener>> FindEventListeners(const Regis
   return result;
 }
 
-std::vector<Entity> EventPath(const Registry& registry, Entity target) {
-  if (!registry.ctx().contains<DocumentEventListeners>()) {
-    return {};
-  }
+bool HasEventListeners(const Registry& registry) {
+  return registry.ctx().contains<DocumentEventListeners>();
+}
 
+std::vector<Entity> EventPath(const Registry& registry, Entity target) {
   std::vector<Entity> path;
   if (target == entt::null) {
     path.push_back(entt::null);
