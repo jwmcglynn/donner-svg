@@ -281,6 +281,18 @@ public:
   Entity textContentAt(Entity hit, const Vector2d& point);
 
   /**
+   * Return whether an element of the document tree is rendered, visible or not.
+   *
+   * It is not if `display`, conditional processing or a `<switch>` hides it or an ancestor, or if
+   * it is in or is an element such as `<defs>` or `<symbol>`, even if an instance of it is
+   * rendered.
+   *
+   * @param element Entity that is not part of a shadow tree.
+   * @see https://www.w3.org/TR/SVG2/render.html#Rendered-vs-NonRendered
+   */
+  bool isRendered(Entity element);
+
+  /**
    * Map a rendered entity to the document-tree element that receives its pointer events.
    *
    * Content instantiated by `<use>` lives in a shadow tree that is rebuilt with the render tree.
