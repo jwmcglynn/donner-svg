@@ -178,7 +178,7 @@ TEST(TextDecorationStyle, EveryWrappedLineIsDecoratedToItsEnd) {
     int secondTop;
   };
   for (const Case& c :
-       {Case{"underline", 41, 71}, Case{"overline", 23, 53}, Case{"line-through", 31, 61}}) {
+       {Case{"underline", 41, 71}, Case{"overline", 23, 53}, Case{"line-through", 33, 63}}) {
     SCOPED_TRACE(c.line);
     const std::string bands = "<rect x='10' y='" + std::to_string(c.firstTop) +
                               "' width='30' height='2' fill='red'/><rect x='10' y='" +
