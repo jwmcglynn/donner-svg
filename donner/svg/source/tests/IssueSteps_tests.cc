@@ -5,6 +5,8 @@
 #include <gtest/gtest.h>
 
 #include <cstddef>
+#include <cstdint>
+#include <map>
 #include <optional>
 #include <ostream>
 #include <string>
@@ -14,12 +16,15 @@
 
 #include "donner/base/DomError.h"
 #include "donner/base/Expected.h"
+#include "donner/base/ParseWarningSink.h"
 #include "donner/base/RcString.h"
 #include "donner/base/tests/DomErrorTestUtils.h"
+#include "donner/base/xml/XMLDocument.h"
 #include "donner/base/xml/XMLNode.h"
 #include "donner/svg/SVGDocument.h"
 #include "donner/svg/SVGElement.h"
 #include "donner/svg/SVGUseElement.h"
+#include "donner/svg/parser/SVGParser.h"
 #include "donner/svg/source/SourceView.h"
 #include "donner/svg/source/tests/SourceViewTestUtils.h"
 
@@ -29,7 +34,6 @@ namespace {
 using testing::Eq;
 using testing::IsEmpty;
 using testing::Ne;
-using testing::Optional;
 
 SVGElement Find(SVGDocument& document, std::string_view selector) {
   return document.querySelector(selector).value();
@@ -439,67 +443,261 @@ TEST(IssueSteps, Issue3279_UpdateStyleChangesTheSource) {
   }
 }
 
-/// Children of a parent in a document with a source, or in one that was built without a source.
-class ValidMoveTest : public testing::TestWithParam<bool> {
-protected:
-  ValidMoveTest() {
-    if (GetParam()) {
-      view_ = OpenView(InSvg("<rect/><circle/><path/>"));
-      return;
-    }
-    for (const std::string_view tag : {"rect", "circle", "path"}) {
-      EXPECT_THAT(built_.svgElement().appendChild(NewElement(built_, tag)), Succeeds());
-    }
-  }
-
-  SVGDocument& document() { return view_ ? view_->document() : built_; }
-
-  void expectChildren(const std::vector<std::string>& expected) {
-    std::vector<std::string> actual;
-    for (std::optional<SVGElement> child = document().svgElement().firstChild(); child;
-         child = child->nextSibling()) {
-      actual.push_back(child->tagName().toString());
-    }
-    EXPECT_THAT(actual, Eq(expected));
-    if (view_) {
-      EXPECT_THAT(DifferencesInContent(*view_), IsEmpty());
-    }
-  }
-
-private:
-  SVGDocument built_;
-  std::optional<SourceView> view_;
+enum class DocumentKind {
+  WithSource,  ///< Opened with a source view.
+  Parsed,      ///< Parsed without a source view.
+  Built,       ///< Built element by element.
 };
 
-TEST_P(ValidMoveTest, InsertBeforeItselfChangesNothing) {
-  const SVGElement circle = Find(document(), "circle");
-  EXPECT_THAT(document().svgElement().insertBefore(circle, circle), Succeeds());
-  expectChildren({"rect", "circle", "path"});
+struct OpenedDocument {
+  std::optional<SourceView> view;  ///< Only for \ref DocumentKind::WithSource.
+  SVGDocument document;
+};
+
+/// Give \p to the ID of \p from, and add copies of the elements in \p from.
+void CopyIdAndContent(const SVGElement& from, SVGElement to) {
+  EXPECT_THAT(to.setAttribute("id", from.id()), Succeeds());
+  SVGDocument document = to.ownerDocument();
+  for (std::optional<SVGElement> child = from.firstChild(); child; child = child->nextSibling()) {
+    const SVGElement copy = NewElement(document, child->tagName().name);
+    EXPECT_THAT(to.appendChild(copy), Succeeds());
+    CopyIdAndContent(*child, copy);
+  }
 }
 
-TEST_P(ValidMoveTest, NextSiblingReplacesAnElement) {
-  const SVGElement circle = Find(document(), "circle");
-  EXPECT_THAT(document().svgElement().replaceChild(circle, Find(document(), "rect")), Succeeds());
-  expectChildren({"circle", "path"});
+/// A document of the kind \p kind with the elements of \p source.
+OpenedDocument OpenDocument(DocumentKind kind, std::string_view source) {
+  OpenedDocument result;
+  if (kind == DocumentKind::WithSource) {
+    result.view = OpenView(source);
+    result.document = result.view->document();
+    return result;
+  }
+  ParseWarningSink warnings = ParseWarningSink::Disabled();
+  SVGDocument parsed = parser::SVGParser::ParseSVG(source, warnings).result();
+  if (kind == DocumentKind::Parsed) {
+    result.document = parsed;
+  } else {
+    CopyIdAndContent(parsed.svgElement(), result.document.svgElement());
+  }
+  return result;
 }
 
-TEST_P(ValidMoveTest, CycleBetweenNewElementsIsAnError) {
-  SVGElement outer = NewElement(document(), "g");
-  SVGElement inner = NewElement(document(), "g");
-  EXPECT_THAT(outer.appendChild(inner), Succeeds());
-
-  EXPECT_THAT(inner.appendChild(outer), IsDomError(DomErrorType::HierarchyRequestError));
-
-  EXPECT_THAT(outer.parentElement(), Eq(std::nullopt));
-  EXPECT_THAT(inner.parentElement(), Optional(IsElement(outer)));
-  EXPECT_THAT(inner.firstChild(), Eq(std::nullopt));
-  expectChildren({"rect", "circle", "path"});
+/// The ID of \p element, with the elements in it in parentheses.
+std::string DescribeTree(const SVGElement& element) {
+  std::string children;
+  for (std::optional<SVGElement> child = element.firstChild(); child;
+       child = child->nextSibling()) {
+    children += (children.empty() ? "" : " ") + DescribeTree(*child);
+  }
+  const std::string id = element.id().str();
+  return children.empty() ? id : id + "(" + children + ")";
 }
 
-INSTANTIATE_TEST_SUITE_P(Issue3458, ValidMoveTest, testing::Bool(),
-                         [](const testing::TestParamInfo<bool>& info) {
-                           return info.param ? "WithSource" : "WithoutSource";
-                         });
+enum class Method { AppendChild, InsertBefore, ReplaceChild, RemoveChild };
+
+/// A call that inserts or removes an element. The elements are given by their IDs.
+struct TreeCall {
+  std::string name;
+  Method method;
+  std::string_view parent;
+  std::string_view child;
+  std::string_view reference = "";  ///< Second argument, or empty for none.
+  /// Expected error, or `std::nullopt` if the call is valid.
+  std::optional<DomErrorType> error = std::nullopt;
+  /// Expected trees after a valid call.
+  std::vector<std::string> treesAfter = {};
+
+  friend std::ostream& operator<<(std::ostream& os, const TreeCall& param) {
+    return os << param.name;
+  }
+};
+
+/// Make \p call, on an `SVGElement` or an `XMLNode`.
+template <typename Node>
+Expected<void, DomError> MakeCall(const TreeCall& call, Node parent, const Node& child,
+                                  const std::optional<Node>& reference) {
+  switch (call.method) {
+    case Method::AppendChild: return parent.appendChild(child);
+    case Method::InsertBefore: return parent.insertBefore(child, reference);
+    case Method::ReplaceChild: return parent.replaceChild(child, reference.value());
+    case Method::RemoveChild: break;
+  }
+  return parent.removeChild(child);
+}
+
+using TreeCallParam = std::tuple<TreeCall, bool, DocumentKind>;
+
+/// Calls on `SVGElement`, or on `XMLNode` if the second parameter is set, in each kind of document.
+class TreeCallTest : public testing::TestWithParam<TreeCallParam> {
+protected:
+  TreeCallTest()
+      : opened_(OpenDocument(std::get<2>(GetParam()),
+                             R"(<svg xmlns="http://www.w3.org/2000/svg" id="svg"><g id="p">)"
+                             R"(<g id="a"/><circle id="b"/><path id="c"/></g>)"
+                             R"(<rect id="d"/><line id="e"/></svg>)")),
+        other_(OpenDocument(std::get<2>(GetParam()),
+                            R"(<svg xmlns="http://www.w3.org/2000/svg" id="other">)"
+                            R"(<rect id="x"/></svg>)")) {
+    elements_.emplace("svg", opened_.document.svgElement());
+    for (const std::string_view id : {"p", "a", "b", "c", "d", "e"}) {
+      elements_.emplace(id, Find(opened_.document, "#" + std::string(id)));
+    }
+    elements_.emplace("other", other_.document.svgElement());
+    elements_.emplace("x", Find(other_.document, "#x"));
+    for (const std::string_view id : {"outer", "inner"}) {
+      SVGElement group = NewElement(opened_.document, "g");
+      EXPECT_THAT(group.setAttribute("id", id), Succeeds());
+      elements_.emplace(id, group);
+    }
+    EXPECT_THAT(elements_.at("outer").appendChild(elements_.at("inner")), Succeeds());
+  }
+
+  Expected<void, DomError> run() {
+    const TreeCall& call = std::get<0>(GetParam());
+    const SVGElement& parent = elements_.at(call.parent);
+    const SVGElement& child = elements_.at(call.child);
+    std::optional<SVGElement> reference;
+    if (!call.reference.empty()) {
+      reference = elements_.at(call.reference);
+    }
+    if (std::get<1>(GetParam())) {
+      return MakeCall<xml::XMLNode>(
+          call, nodeOf(parent), nodeOf(child),
+          reference ? std::make_optional(nodeOf(*reference)) : std::nullopt);
+    }
+    return MakeCall<SVGElement>(call, parent, child, reference);
+  }
+
+  /// Both documents and all trees outside of them.
+  std::vector<std::string> describeTrees() const {
+    std::vector<std::string> trees;
+    for (const auto& [id, element] : elements_) {
+      if (!element.parentElement()) {
+        trees.push_back(DescribeTree(element));
+      }
+    }
+    return trees;
+  }
+
+  OpenedDocument opened_;
+
+private:
+  /// The XML node of \p element. Elements that were built have none before.
+  static xml::XMLNode nodeOf(SVGElement element) {
+    xml::XMLDocument document = element.ownerDocument().xmlDocument();
+    return xml::XMLNode::CreateElementNodeOn(document, element.entityHandle(), element.tagName());
+  }
+
+  OpenedDocument other_;
+  std::map<std::string_view, SVGElement> elements_;  ///< By ID.
+};
+
+TEST_P(TreeCallTest, WorksOrChangesNothing) {
+  const TreeCall& call = std::get<0>(GetParam());
+  const std::vector<std::string> treesBefore = {"other(x)", "outer(inner)", "svg(p(a b c) d e)"};
+  ASSERT_THAT(describeTrees(), Eq(treesBefore));
+  const std::uint64_t revisionBefore = opened_.document.handle()->revision();
+  std::optional<ViewState> viewBefore;
+  if (opened_.view) {
+    viewBefore = StateOf(*opened_.view);
+  }
+
+  const Expected<void, DomError> result = run();
+
+  if (!call.error) {
+    EXPECT_THAT(result, Succeeds());
+    EXPECT_THAT(describeTrees(), Eq(call.treesAfter));
+    if (opened_.view) {
+      EXPECT_THAT(DifferencesInContent(*opened_.view), IsEmpty());
+    }
+    return;
+  }
+  EXPECT_THAT(result, IsDomError(*call.error));
+  EXPECT_THAT(describeTrees(), Eq(treesBefore));
+  EXPECT_THAT(opened_.document.handle()->revision(), Eq(revisionBefore));
+  if (opened_.view) {
+    EXPECT_THAT(StateOf(*opened_.view), Eq(*viewBefore));
+  }
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    Issue3458, TreeCallTest,
+    testing::Combine(
+        testing::Values(TreeCall{.name = "AppendToItself",
+                                 .method = Method::AppendChild,
+                                 .parent = "p",
+                                 .child = "p",
+                                 .error = DomErrorType::HierarchyRequestError},
+                        TreeCall{.name = "AppendAnAncestor",
+                                 .method = Method::AppendChild,
+                                 .parent = "a",
+                                 .child = "p",
+                                 .error = DomErrorType::HierarchyRequestError},
+                        TreeCall{.name = "InsertIntoItself",
+                                 .method = Method::InsertBefore,
+                                 .parent = "p",
+                                 .child = "p",
+                                 .error = DomErrorType::HierarchyRequestError},
+                        TreeCall{.name = "CycleBetweenNewElements",
+                                 .method = Method::AppendChild,
+                                 .parent = "inner",
+                                 .child = "outer",
+                                 .error = DomErrorType::HierarchyRequestError},
+                        TreeCall{.name = "InsertBeforeAnElementThatIsNoChild",
+                                 .method = Method::InsertBefore,
+                                 .parent = "p",
+                                 .child = "e",
+                                 .reference = "d",
+                                 .error = DomErrorType::NotFoundError},
+                        TreeCall{.name = "ReplaceAnElementThatIsNoChild",
+                                 .method = Method::ReplaceChild,
+                                 .parent = "p",
+                                 .child = "e",
+                                 .reference = "d",
+                                 .error = DomErrorType::NotFoundError},
+                        TreeCall{.name = "RemoveAnElementThatIsNoChild",
+                                 .method = Method::RemoveChild,
+                                 .parent = "p",
+                                 .child = "d",
+                                 .error = DomErrorType::NotFoundError},
+                        TreeCall{.name = "AppendAnElementOfAnotherDocument",
+                                 .method = Method::AppendChild,
+                                 .parent = "p",
+                                 .child = "x",
+                                 .error = DomErrorType::WrongDocumentError},
+                        TreeCall{.name = "InsertAnElementOfAnotherDocument",
+                                 .method = Method::InsertBefore,
+                                 .parent = "p",
+                                 .child = "x",
+                                 .reference = "b",
+                                 .error = DomErrorType::WrongDocumentError},
+                        TreeCall{.name = "ReplaceByAnElementOfAnotherDocument",
+                                 .method = Method::ReplaceChild,
+                                 .parent = "p",
+                                 .child = "x",
+                                 .reference = "b",
+                                 .error = DomErrorType::WrongDocumentError},
+                        TreeCall{.name = "InsertBeforeItself",
+                                 .method = Method::InsertBefore,
+                                 .parent = "svg",
+                                 .child = "d",
+                                 .reference = "d",
+                                 .treesAfter = {"other(x)", "outer(inner)", "svg(p(a b c) d e)"}},
+                        TreeCall{
+                            .name = "ReplaceByTheNextSibling",
+                            .method = Method::ReplaceChild,
+                            .parent = "svg",
+                            .child = "d",
+                            .reference = "p",
+                            .treesAfter = {"other(x)", "outer(inner)", "p(a b c)", "svg(d e)"}}),
+        testing::Bool(),
+        testing::Values(DocumentKind::WithSource, DocumentKind::Parsed, DocumentKind::Built)),
+    [](const testing::TestParamInfo<TreeCallParam>& info) {
+      constexpr const char* kKinds[] = {"WithSource", "Parsed", "Built"};
+      return std::get<0>(info.param).name + (std::get<1>(info.param) ? "_XmlNode_" : "_Element_") +
+             kKinds[static_cast<int>(std::get<2>(info.param))];
+    });
 
 /// A way to remove many elements in one change.
 struct RemoveManyCase {

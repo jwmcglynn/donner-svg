@@ -563,7 +563,10 @@ Four open issues in the table cannot be represented solely as document-layer par
   edit): lives in `SourceSync.cc`, covered in Milestone 5.
 - `#3457` (umbrella API-shape issue for returning `Expected<..., DomError>` across DOM mutators):
   its concrete behavioral failures are exercised directly by `#3458`, `#3459`, `#3639`, and `#3704`.
-  For `#3458`, `document_parity_tests` covers the refused insertions; adopting an element of another
+  For `#3458`, `//donner/svg/source/tests:issue_steps_tests` covers the calls of the issue on
+  `SVGElement` and `XMLNode`, in documents with a source view, parsed without one, and built by
+  code. `//donner/svg/source/tests:refused_insertions_tests` also compares the picture, and
+  `document_parity_tests` covers a cycle in a plain XML document. Adopting an element of another
   document has no case, because it is not implemented.
 
 Drawing is compared for a sample of the edits, since comparing the typed state is faster and finds

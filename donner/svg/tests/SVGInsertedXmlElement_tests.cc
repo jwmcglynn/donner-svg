@@ -18,6 +18,7 @@
 #include <utility>
 #include <vector>
 
+#include "donner/base/DomError.h"
 #include "donner/base/ParseWarningSink.h"
 #include "donner/base/ThreadingConfig.h"
 #include "donner/base/tests/BaseTestUtils.h"
@@ -903,9 +904,10 @@ TEST_P(SVGForeignInsertionTest, ChangesNeitherDocument) {
   const std::vector<std::string> otherElements = Describe(other.svgElement());
 
   SVGElement parent = Find(document, "#g");
-  parent.appendChild(element);
-  parent.insertBefore(element, Find(document, "#b"));
-  parent.replaceChild(element, Find(document, "#b"));
+  const auto isWrongDocumentError = IsDomError(DomErrorType::WrongDocumentError);
+  EXPECT_THAT(parent.appendChild(element), isWrongDocumentError);
+  EXPECT_THAT(parent.insertBefore(element, Find(document, "#b")), isWrongDocumentError);
+  EXPECT_THAT(parent.replaceChild(element, Find(document, "#b")), isWrongDocumentError);
 
   EXPECT_THAT(element.parentElement(), Eq(elementParent));
   EXPECT_THAT(Describe(document.svgElement()), testing::ElementsAreArray(elements));

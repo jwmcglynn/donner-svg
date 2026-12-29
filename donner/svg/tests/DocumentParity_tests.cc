@@ -15,12 +15,15 @@
 #include <utility>
 #include <vector>
 
+#include "donner/base/DomError.h"
 #include "donner/base/Length.h"
 #include "donner/base/ParseWarningSink.h"
 #include "donner/base/Transform.h"
+#include "donner/base/tests/DomErrorTestUtils.h"
 #include "donner/base/xml/XMLDocument.h"
 #include "donner/base/xml/XMLNode.h"
 #include "donner/base/xml/XMLParser.h"
+#include "donner/base/xml/XMLWriter.h"
 #include "donner/editor/tests/BitmapGoldenCompare.h"
 #include "donner/svg/AllSVGElements.h"
 #include "donner/svg/SVGDocument.h"
@@ -832,15 +835,21 @@ TEST(DocumentParityTests, Issue3429_XmlNodeMutationUpdatesSvgState) {
   ExpectParityOk(CompareEditedDocumentToFreshParse(doc, beforeRev, view.sourceText()));
 }
 
-TEST(DocumentParityTests, Issue3458_XmlNodeAncestorAppendLeavesCycle) {
-  auto parsed = xml::XMLParser::Parse(R"(<svg><g id="p"><rect id="c"/></g></svg>)");
+TEST(DocumentParityTests, Issue3458_AppendingAnAncestorIsAnErrorAndLeavesNoCycle) {
+  constexpr std::string_view kSource = R"(<svg><g id="p"><rect id="c"/></g></svg>)";
+  auto parsed = xml::XMLParser::Parse(kSource);
   ASSERT_FALSE(parsed.hasError());
   xml::XMLDocument xmlDoc = std::move(parsed.result());
   xml::XMLNode p = xmlDoc.root().firstChild()->firstChild().value();
   xml::XMLNode c = p.firstChild().value();
-  c.appendChild(p);
-  EXPECT_THAT(c.firstChild(), Eq(std::nullopt));
+
+  EXPECT_THAT(c.appendChild(p), IsDomError(DomErrorType::HierarchyRequestError));
+
+  // With a cycle, writing the node would not end.
+  ASSERT_THAT(c.firstChild(), Eq(std::nullopt));
   EXPECT_THAT(p.firstChild(), Optional(Eq(c)));
+  EXPECT_THAT(xml::WriteXmlNode(p), HoldsValue(Eq(R"(<g id="p"><rect id="c"/></g>)")));
+  EXPECT_THAT(xml::WriteXmlDocument(xmlDoc), HoldsValue(Eq(kSource)));
 }
 
 TEST(DocumentParityTests, Issue3459_SetAttributeRejectsInvalidName) {
