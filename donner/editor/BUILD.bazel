@@ -517,6 +517,7 @@ donner_cc_library(
         "//donner/css",
         "//donner/svg",
         "//donner/svg/internal:animation_schedule",
+        "//donner/svg/internal:document_url",
         "//donner/svg/internal:transient_transform",
         "//donner/svg/parser",
         "//donner/svg/source:source_view",
@@ -1532,6 +1533,7 @@ donner_cc_library(
         "//donner/css/parser",
         "//donner/svg",
         "//donner/svg/parser:parser_core",
+        "//donner/svg/resources:url_reference",
     ],
 )
 

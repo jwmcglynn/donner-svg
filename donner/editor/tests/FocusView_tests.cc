@@ -2453,4 +2453,29 @@ TEST(FocusViewTest, PerElementTableLookupsDoNotGrowWithTheDocument) {
   }
 }
 
+TEST(FocusViewTest, ReferencesThroughTheFileNameAreLinked) {
+  constexpr std::string_view kSource = R"svg(<svg xmlns="http://www.w3.org/2000/svg">
+  <style>.t { stroke: url(drawing.svg#line) }</style>
+  <linearGradient id="paint"/>
+  <linearGradient id="line"/>
+  <rect id="shape"/>
+  <rect id="target" class="t" fill="url(drawing.svg#paint)" mask="url(other.svg#shape)"/>
+  <use id="copy" href="drawing.svg#target"/>
+</svg>)svg";
+  EditorApp app;
+  ASSERT_TRUE(app.loadFromString(kSource));
+  app.setCurrentFilePath("drawing.svg");
+  svg::SVGDocument& document = app.document().document();
+  const std::optional<svg::SVGElement> target = document.querySelector("#target");
+  ASSERT_THAT(target, testing::Ne(std::nullopt));
+
+  const ReferenceHighlightSummary summary =
+      ComputeReferenceHighlightSummary(document, std::span<const svg::SVGElement>(&*target, 1));
+
+  EXPECT_TRUE(ContainsElement(summary.referencedElements, document.querySelector("#paint")));
+  EXPECT_TRUE(ContainsElement(summary.referencedElements, document.querySelector("#line")));
+  EXPECT_FALSE(ContainsElement(summary.referencedElements, document.querySelector("#shape")));
+  EXPECT_TRUE(ContainsElement(summary.referencingElements, document.querySelector("#copy")));
+}
+
 }  // namespace donner::editor

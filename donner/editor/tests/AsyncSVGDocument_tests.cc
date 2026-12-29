@@ -124,6 +124,39 @@ TEST(AsyncSVGDocumentTest, AnimationClockRetriesContendedDocumentAccess) {
   EXPECT_EQ(doc.document().currentTime(), 0.5);
 }
 
+TEST(AsyncSVGDocumentTest, DocumentUrlWaitsForContendedDocumentAccess) {
+  AsyncSVGDocument doc;
+  ASSERT_TRUE(doc.loadFromString(kTrivialSvg));
+  doc.document().setThreadingMode(svg::ThreadingMode::ConcurrentDom);
+  const std::uint64_t version = doc.currentFrameVersion();
+  const auto idNamedByFileName = [&doc] {
+    const auto element = doc.document().resolveFragment("drawing.svg#r1");
+    return element.has_value() ? element->id().str() : std::string();
+  };
+  std::promise<void> acquired;
+  std::promise<void> release;
+  auto released = release.get_future();
+  std::jthread reader([&] {
+    const auto access = doc.document().readAccess();
+    acquired.set_value();
+    released.wait();
+  });
+  acquired.get_future().wait();
+  EXPECT_FALSE(doc.setDocumentUrl("drawing.svg"));
+  EXPECT_FALSE(doc.applyPendingDocumentUrl());
+  release.set_value();
+  reader.join();
+  EXPECT_EQ(doc.currentFrameVersion(), version);
+  EXPECT_EQ(idNamedByFileName(), "");
+
+  EXPECT_TRUE(doc.applyPendingDocumentUrl());
+  EXPECT_EQ(doc.currentFrameVersion(), version + 1);
+  EXPECT_EQ(idNamedByFileName(), "r1");
+  EXPECT_FALSE(doc.applyPendingDocumentUrl());
+  EXPECT_FALSE(doc.setDocumentUrl("./drawing.svg")) << "the same URL";
+  EXPECT_EQ(doc.currentFrameVersion(), version + 1);
+}
+
 TEST(AsyncSVGDocumentTest, NextAnimationFrameScheduleReportsBoundariesAndContention) {
   const auto scheduleIs = [](bool available, double currentTime,
                              testing::Matcher<std::optional<double>> nextFrameMatcher) {

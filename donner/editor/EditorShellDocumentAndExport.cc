@@ -556,6 +556,11 @@ bool EditorShell::synchronizeSourceBeforeSave(std::string* error, bool* retryWhe
     return false;
   }
 
+  // INVARIANT: A new URL raises the frame version. Apply a waiting one before a browser save stores
+  // that version, or the save looks older than the document.
+  if (app_.document().applyPendingDocumentUrl()) {
+    presentDocumentUrlChange();
+  }
   return true;
 }
 
@@ -640,7 +645,7 @@ bool EditorShell::trySavePath(std::string_view path, std::string* error, bool* r
     return false;
   }
 
-  app_.setCurrentFilePath(std::string(path));
+  setSavedFilePath(std::string(path));
   // INVARIANT: Clear sample identity when the file obtains a backing path so the picker and
   // published active sample cannot display its old catalog identity.
   activeSampleId_.clear();
@@ -1475,11 +1480,12 @@ void EditorShell::finishBrowserSave(const BrowserFileDialog::Result& result) {
                                  saveTarget_ == SaveTarget::Document;
   if (applyDocumentSave) {
     const std::string currentSource = textEditor_.getText();
-    app_.setCurrentFilePath(result.name);
+    const bool changesAfterSave = DocumentHasChangesAfterSave(
+        app_.document(), documentSyncController_, browserSavedFrameVersion_);
+    setSavedFilePath(result.name);
     app_.setCleanSourceText(*browserSavedSource_);
     app_.syncDirtyFromSource(currentSource);
-    if (DocumentHasChangesAfterSave(app_.document(), documentSyncController_,
-                                    browserSavedFrameVersion_)) {
+    if (changesAfterSave) {
       app_.markDirty();
     }
     activeSampleId_.clear();
