@@ -295,6 +295,42 @@ TEST(SVGBoundingBoxTests, StrokeOptionIncludesCapsOfClosedPoint) {
   EXPECT_THAT(Graphics(document, "#gap").getBBox(StrokeOnly()), IsBox(70, 70, 60, 60));
 }
 
+// A non-scaling stroke is painted 8 canvas pixels wide under any transform. The boxes are in the
+// user space of the element.
+TEST(SVGBoundingBoxTests, StrokeOptionOfNonScalingStrokes) {
+  SVGDocument document = ParseDocument(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="200" height="200">
+      <marker id="m" markerWidth="6" markerHeight="6"><rect width="6" height="6" /></marker>
+      <defs>
+        <rect id="rect" x="10" y="10" width="20" height="10" stroke="black" stroke-width="8"
+              vector-effect="non-scaling-stroke" />
+      </defs>
+      <g stroke="black" stroke-width="8">
+        <rect id="scaling" x="10" y="10" width="20" height="10" transform="scale(4)" />
+        <rect id="scaled" x="10" y="10" width="20" height="10" transform="scale(4)"
+              vector-effect="non-scaling-stroke" />
+        <rect id="uneven" x="10" y="10" width="20" height="10" transform="scale(4 2)"
+              vector-effect="non-scaling-stroke" />
+        <rect id="flat" x="10" y="10" width="20" height="10" transform="scale(4 0)"
+              vector-effect="non-scaling-stroke" />
+      </g>
+      <path id="decorated" d="M10 10H30V20H10Z" transform="scale(4)" stroke="black"
+            stroke-width="8" vector-effect="non-scaling-stroke" marker-mid="url(#m)" />
+      <use id="instance" href="#rect" x="10" transform="scale(4)" />
+    </svg>
+  )svg");
+
+  EXPECT_THAT(Graphics(document, "#scaling").getBBox({.stroke = true}), IsBox(6, 6, 28, 18));
+  EXPECT_THAT(Graphics(document, "#scaled").getBBox({.stroke = true}), IsBox(9, 9, 22, 12));
+  EXPECT_THAT(Graphics(document, "#uneven").getBBox({.stroke = true}), IsBox(9, 8, 22, 14));
+  EXPECT_THAT(Graphics(document, "#flat").getBBox(StrokeOnly()), IsBox(0, 0, 0, 0));
+  EXPECT_THAT(Graphics(document, "#instance").getBBox({.stroke = true}), IsBox(19, 9, 22, 12));
+
+  // The markers at the corners are 6 painted stroke widths wide, 12 units.
+  EXPECT_THAT(Graphics(document, "#decorated").getBBox({.stroke = true, .markers = true}),
+              IsBox(9, 9, 33, 23));
+}
+
 TEST(SVGBoundingBoxTests, MarkersOption) {
   SVGDocument document = ParseDocument(R"svg(
     <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 200">

@@ -347,13 +347,38 @@ private:
   OptionalBox strokeBounds(EntityHandle styleElement, const Path& path,
                            const Transform2d& targetFromPath,
                            StrokeStyleOverride* styleOverride = nullptr) {
+    // SPEC: SVG 2 section 13.6 (Vector effects): a non-scaling stroke is outlined in the host
+    // coordinate space, and the outline is mapped back to user space.
+    Transform2d outlineSpaceFromPath = targetFromPath;
+    Transform2d targetFromOutlineSpace;
+    if (HasNonScalingStroke(styleElement, styleOverride)) {
+      outlineSpaceFromPath = targetFromPath * hostFromTarget_;
+      if (!std::isnormal(outlineSpaceFromPath.determinant())) {
+        return std::nullopt;
+      }
+      targetFromOutlineSpace = hostFromTarget_.inverse();
+    }
     const Path outline = shapes_.strokeOutlineInWorld(
-        styleElement, path, targetFromPath, /*includeUnpainted=*/false,
+        styleElement, path, outlineSpaceFromPath, /*includeUnpainted=*/false,
         /*usedCoarserOutline=*/nullptr, /*outlineRefused=*/nullptr, styleOverride);
     if (outline.empty()) {
       return std::nullopt;
     }
-    return outline.transformedBounds(Transform2d());
+    return outline.transformedBounds(targetFromOutlineSpace);
+  }
+
+  /// Whether the style that strokes a path, that of \p styleOverride or the computed one of
+  /// \p styleElement, has `vector-effect: non-scaling-stroke`.
+  static bool HasNonScalingStroke(EntityHandle styleElement,
+                                  const StrokeStyleOverride* styleOverride) {
+    const PropertyRegistry* properties = nullptr;
+    if (styleOverride) {
+      properties = &styleOverride->properties();
+    } else if (const auto* computedStyle = styleElement.try_get<ComputedStyleComponent>()) {
+      properties = computedStyle->properties();
+    }
+    return properties &&
+           properties->vectorEffect.getOr(VectorEffect::None) == VectorEffect::NonScalingStroke;
   }
 
   /// Whether a container renders its children; one that never does, such as `defs`, still
@@ -971,7 +996,8 @@ private:
     const BoundingBoxOptions contentOptions{
         .fill = true, .stroke = true, .markers = true, .clipped = options.clipped};
     // INVARIANT: The renderer takes the marker's own coordinates as the host space of the marker's
-    // content, so measure with the same, or the markers on a shape in it get another size.
+    // content, so measure with the same, or the non-scaling strokes in it and the markers on them
+    // get another size.
     const Transform2d outerHostFromTarget = hostFromTarget_;
     hostFromTarget_ = targetFromMarkerContent.determinant() != 0.0
                           ? targetFromMarkerContent.inverse()
