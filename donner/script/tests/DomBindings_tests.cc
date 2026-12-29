@@ -202,6 +202,27 @@ INSTANTIATE_TEST_SUITE_P(
         ExpressionCase{"NameWithSeveralWords",
                        "(a.style.strokeWidth = 2, [a.style.strokeWidth, a.style['stroke-width']])",
                        "2,2"},
+        ExpressionCase{"GeometryProperty",
+                       "(a.style.cx = '4px', a.style.rx = 'auto', a.style.width = '5%',"
+                       " [a.style.cx, a.style.getPropertyValue('rx'), a.getAttribute('style')])",
+                       "4px,auto,cx: 4px; rx: auto; width: 5%;"},
+        ExpressionCase{"InvalidGeometryValue",
+                       "(a.style.r = '5px', a.style.r = '-5px', a.style.r = 7, a.style.r)", "5px"},
+        ExpressionCase{"StopOpacity",
+                       "(a.style.stopOpacity = 0.5,"
+                       " [a.style['stop-opacity'], a.style.getPropertyValue('stop-opacity')])",
+                       "0.5,0.5"},
+        ExpressionCase{"FloodOpacity", "(a.style['flood-opacity'] = '20%', a.style.floodOpacity)",
+                       "20%"},
+        ExpressionCase{"Transform",
+                       "(a.style.transform = 'scale(2)', a.style.transform = 'none 1',"
+                       " a.style.transform)",
+                       "scale(2)"},
+        ExpressionCase{"PropertiesWithoutAccessor",
+                       "['cx', 'cy', 'd', 'flood-opacity', 'floodOpacity', 'height', 'r', 'rx',"
+                       " 'ry', 'stop-opacity', 'stopOpacity', 'transform', 'width', 'x', 'y']"
+                       ".filter((name) => !(name in a.style)).join()",
+                       ""},
         ExpressionCase{"RemoveWithEmptyText",
                        "(a.style.fill = 'red', a.style.fill = '', a.getAttribute('style'))", ""},
         ExpressionCase{"RemoveWithNull",
