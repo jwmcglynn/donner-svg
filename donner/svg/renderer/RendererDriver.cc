@@ -2533,27 +2533,38 @@ void AddFilterRegions(std::span<const components::FilterGraph> stages,
   }
 }
 
-/// The part of the surface that can be drawn into a filter layer.
+/// The part of the surface that can be drawn into a filter layer: what the filter reads for the
+/// pixels of the target, inside its region.
 ///
 /// @param target The part of the surface that can be drawn into what is below the filter layer.
-/// @param filterRegion Region of the filter in user space.
+/// @param stage The filter.
 /// @param surfaceFromFilter Transform from the user space of the filter to the surface.
 /// @param rasterFromSurfaceScale Raster pixels per surface unit.
-Box2d FilterCaptureBounds(const Box2d& target, const std::optional<Box2d>& filterRegion,
+Box2d FilterCaptureBounds(const Box2d& target, const components::FilterGraph& stage,
                           const Transform2d& surfaceFromFilter,
                           const Vector2d& rasterFromSurfaceScale) {
-  if (!filterRegion) {
+  if (!stage.filterRegion) {
     return target;
   }
-  // INVARIANT: The raster of a filter layer overlaps the raster below it, and no side of it is
-  // longer than the limit. This also keeps the bounds finite for a region of any size.
-  constexpr double kMaxSide = components::kMaximumFilterSurfaceDimension;
-  const Vector2d reach(kMaxSide / rasterFromSurfaceScale.x, kMaxSide / rasterFromSurfaceScale.y);
-  const Box2d reachable(target.topLeft - reach, target.bottomRight + reach);
-  const Box2d region = surfaceFromFilter.transformBox(*filterRegion);
-  const std::optional<Box2d> captured =
+  const Transform2d rasterFromSurface = Transform2d::Scale(rasterFromSurfaceScale);
+  const Transform2d rasterFromFilter = surfaceFromFilter * rasterFromSurface;
+  const Box2d targetRaster = rasterFromSurface.transformBox(target);
+  // INVARIANT: The bounds are finite for a filter region of any size. An upright filter raster that
+  // overlaps the target cannot reach farther than its longest side. Only a raster that is turned
+  // can, by its diagonal, and a mask hides what is drawn into it there.
+  const Box2d reachable =
+      targetRaster.inflatedBy(static_cast<double>(components::kMaximumFilterSurfaceDimension));
+  const Box2d region = rasterFromFilter.transformBox(*stage.filterRegion);
+  const std::optional<Box2d> reachableRegion =
       HasKnownPlace(region) ? IntersectFilterBoxes(region, reachable) : reachable;
-  return captured ? Box2d::Union(target, *captured) : target;
+  if (!reachableRegion) {
+    return target;
+  }
+  const std::optional<Box2d> captured =
+      FilterInputRasterBox(ComputeFilterInputMargin(stage, rasterFromFilter), *reachableRegion,
+                           targetRaster, rasterFromFilter);
+  return captured ? Box2d::Union(target, rasterFromSurface.inverse().transformBox(*captured))
+                  : target;
 }
 
 /// Raster limit for a pattern under a filter, whose reach the surface of \p surfaceSize pixels does
@@ -6895,7 +6906,7 @@ void RendererDriver::pushFilterStages(Entity entity, const Transform2d& surfaceF
   for (auto it = prepared->second.rbegin(); it != prepared->second.rend(); ++it) {
     it->backdropLayerSkip = backdropLayerSkip++;
     renderer_.pushFilterLayer(*it, it->filterRegion);
-    filterCaptureBounds_.push_back(FilterCaptureBounds(targetSurfaceBounds(), it->filterRegion,
+    filterCaptureBounds_.push_back(FilterCaptureBounds(targetSurfaceBounds(), *it,
                                                        surfaceFromEntity, rasterFromSurfaceScale_));
   }
   pushedFilterLayers_ += prepared->second.size();
