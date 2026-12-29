@@ -385,6 +385,19 @@ TEST_P(NewElementAttributesTest, OneMoreIsRefused) {
   EXPECT_THAT(OpenError(view.sourceText()), Eq(std::nullopt));
 }
 
+TEST_P(NewElementAttributesTest, OneMoreOnAChildIsRefused) {
+  const std::string source = InSvg("<g id=\"old\"/>");
+  SourceView view = OpenView(source);
+  SVGElement tree = SVGElement::CreateElement(view.document(), "g").value();
+  EXPECT_THAT(tree.appendChild(NewElement(view.document(), kMaximumElementAttributes + 1)),
+              Succeeds());
+
+  EXPECT_THAT(GetParam().insert(view, tree), Not(Succeeds()));
+
+  EXPECT_THAT(FirstDifference(view.sourceText(), source), Eq(std::nullopt));
+  EXPECT_THAT(tree.parentElement(), Eq(std::nullopt));
+}
+
 INSTANTIATE_TEST_SUITE_P(Insertions, NewElementAttributesTest, testing::ValuesIn(Insertions()),
                          InsertionName);
 
