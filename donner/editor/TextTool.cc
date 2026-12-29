@@ -1456,39 +1456,38 @@ bool TextTool::commit(EditorApp& editor) {
     return false;
   }
 
-  const bool empty = content_.empty();
-  if (empty && sessionText_.has_value() && createdBySession_) {
-    // An empty session leaves the document unchanged: delete the created
-    // element (soft delete, no undo entry) and restore the prior selection.
-    editor.applyMutation(EditorCommand::DeleteElementCommand(*sessionText_));
+  finishSession(editor);
+  cancel();
+  return true;
+}
+
+void TextTool::finishSession(EditorApp& editor) {
+  if (!sessionText_.has_value()) {
+    return;
+  }
+  if (!content_.empty()) {
+    if (sessionStart_.has_value()) {
+      editor.recordUndoStep(createdBySession_ ? "Insert text" : "Edit text", *sessionStart_);
+      editor.flushFrame();
+    }
+    return;
+  }
+
+  editor.applyMutation(EditorCommand::DeleteElementCommand(*sessionText_));
+  if (!createdBySession_) {
+    editor.clearSelection();
+    if (sessionStart_.has_value()) {
+      editor.recordUndoStep("Delete text", *sessionStart_);
+    }
+  } else {
+    editor.recordRestOfDividedUndoStep("Delete text", sessionStart_);
     if (previousSelection_.empty()) {
       editor.clearSelection();
     } else {
       editor.setSelection(previousSelection_);
     }
-    editor.flushFrame();
-    editor.clearUnrecordedCanvasChanges();
-  } else if (empty && sessionText_.has_value()) {
-    // Emptying an existing element deletes it - as a real undoable edit,
-    // since the pre-session document had content here.
-    editor.applyMutation(EditorCommand::DeleteElementCommand(*sessionText_));
-    editor.clearSelection();
-    if (sessionBeforeSource_.has_value()) {
-      editor.recordDocumentSourceUndoOnNextFlush(
-          "Delete text", editor.document().document().svgElement(), *sessionBeforeSource_);
-    }
-    editor.flushFrame();
-  } else if (sessionText_.has_value() && sessionBeforeSource_.has_value() &&
-             editor.document().sourceText() != *sessionBeforeSource_) {
-    // Skip the undo entry when the session changed nothing (e.g. the user
-    // clicked into existing text and clicked away without typing).
-    editor.recordDocumentSourceUndoOnNextFlush(createdBySession_ ? "Insert text" : "Edit text",
-                                               *sessionText_, *sessionBeforeSource_);
-    editor.flushFrame();
   }
-
-  cancel();
-  return true;
+  editor.flushFrame();
 }
 
 void TextTool::cancel() {
@@ -1509,7 +1508,7 @@ void TextTool::cancel() {
   caretIndex_ = 0;
   selectionAnchorIndex_.reset();
   selectingText_ = false;
-  sessionBeforeSource_.reset();
+  sessionStart_.reset();
   previousSelection_.clear();
   pointFrameVisible_ = false;
   pointFrameFadeStart_.reset();
@@ -1751,11 +1750,11 @@ std::pair<std::size_t, std::size_t> TextTool::caretLineColumn(
 }
 
 void TextTool::beginSessionUndo(EditorApp& editor) {
-  if (sessionBeforeSource_.has_value()) {
+  if (sessionStart_.has_value()) {
     return;
   }
   if (editor.document().hasSourceView()) {
-    sessionBeforeSource_ = std::string(editor.document().sourceText());
+    sessionStart_ = editor.startUndoStep();
   }
 }
 

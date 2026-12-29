@@ -102,6 +102,9 @@ struct SourceByteDelta {
   std::string newText;
   /// Bytes removed starting at \ref start.
   std::string oldText;
+  /// False if the document accepted text that the pane had already, so that only the document
+  /// changed.
+  bool changesPane = true;
 };
 
 /// Internal implementation state of \ref SourceView.

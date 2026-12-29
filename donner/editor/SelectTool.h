@@ -102,14 +102,6 @@ public:
   /// Payload describing the byte change settled for a completed drag.
   /// For multi-element drags this is the primary; additional entries are latched in `extras`.
   struct CompletedDragWriteback {
-    /// Lightweight target identity captured at drag commit.
-    struct TargetInfo {
-      std::optional<RcString> elementId;
-    };
-
-    /// Target element identity for this settled drag writeback.
-    TargetInfo target;
-
     /// Planned pane-text byte change for this element's settled `transform` or `style` attribute.
     UndoTextChange change;
     Transform2d transform;

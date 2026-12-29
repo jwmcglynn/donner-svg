@@ -1561,12 +1561,9 @@ TEST(DocumentSyncControllerStructuredTest, MirrorSourceDeltasWithoutDocumentRetu
   textEditor.resetTextChanged();
   DocumentSyncController controller{std::string(kTwoRectSvg)};
 
-  xml::XMLSourceDelta delta;
-  delta.offset = 0;
-  delta.removedLength = 0;
-  delta.insertedLength = 1;
+  const std::vector<svg::source::SourceByteDelta> deltas = {{.newText = "a"}};
 
-  EXPECT_FALSE(controller.mirrorSourceDeltas(app, textEditor, {delta}));
+  EXPECT_FALSE(controller.mirrorSourceDeltas(app, textEditor, deltas));
   EXPECT_EQ(textEditor.getText(), std::string(kTwoRectSvg));
 }
 
@@ -1585,12 +1582,11 @@ TEST(DocumentSyncControllerStructuredTest, MirrorSourceDeltasOutOfRangeFallsBack
   // out-of-range guard, which falls back to a full document mirror rather than
   // applying a corrupt splice. The mirror still succeeds (returns true) and
   // leaves the editor text equal to the document source.
-  std::vector<xml::XMLSourceDelta> deltas;
-  xml::XMLSourceDelta delta;
-  delta.offset = 100000;
-  delta.removedLength = 5;
-  delta.insertedLength = 5;
-  deltas.push_back(delta);
+  const std::vector<svg::source::SourceByteDelta> deltas = {{.start = 100000,
+                                                             .paneStart = 100000,
+                                                             .oldLength = 5,
+                                                             .newText = "abcde",
+                                                             .oldText = "fghij"}};
 
   EXPECT_TRUE(controller.mirrorSourceDeltas(app, textEditor, deltas));
   EXPECT_EQ(textEditor.getText(), app.document().sourceText());
@@ -1661,17 +1657,8 @@ TEST(DocumentSyncControllerStructuredTest, DebouncedTrailingEditAppliesOnIdle) {
   EXPECT_EQ(rect->getAttribute("width"), std::optional<RcString>(RcString("24")));
 }
 
-std::vector<xml::XMLSourceDelta> TakeSourceDeltas(EditorApp& app) {
-  std::vector<xml::XMLSourceDelta> out;
-  for (const svg::source::SourceByteDelta& delta :
-       app.document().sourceView().takePendingByteDeltas()) {
-    out.push_back(xml::XMLSourceDelta{
-        .offset = delta.start,
-        .removedLength = delta.oldLength,
-        .insertedLength = delta.newText.size(),
-    });
-  }
-  return out;
+std::vector<svg::source::SourceByteDelta> TakeSourceDeltas(EditorApp& app) {
+  return app.document().sourceView().takePendingByteDeltas();
 }
 
 TEST(DocumentSyncControllerStructuredTest, MultiDeltaMoveMirrorsIntoTextPane) {
@@ -1696,10 +1683,10 @@ TEST(DocumentSyncControllerStructuredTest, MultiDeltaMoveMirrorsIntoTextPane) {
 
   xml::ApplySourceEditResult result = app.document().document().insertElement(*target, *moved);
   ASSERT_TRUE(result.applied);
-  const std::vector<xml::XMLSourceDelta> deltas = TakeSourceDeltas(app);
+  const std::vector<svg::source::SourceByteDelta> deltas = TakeSourceDeltas(app);
   ASSERT_GE(deltas.size(), 2u);
   EXPECT_TRUE(std::ranges::any_of(
-      deltas, [](const xml::XMLSourceDelta& delta) { return delta.insertedLength > 0; }));
+      deltas, [](const svg::source::SourceByteDelta& delta) { return !delta.newText.empty(); }));
 
   EXPECT_TRUE(controller.mirrorSourceDeltas(app, textEditor, deltas));
 
@@ -1735,7 +1722,7 @@ TEST(DocumentSyncControllerStructuredTest,
   xml::ApplySourceEditResult result =
       app.document().document().setElementAttribute(*rect, "fill", "green");
   ASSERT_TRUE(result.applied);
-  const std::vector<xml::XMLSourceDelta> deltas = TakeSourceDeltas(app);
+  const std::vector<svg::source::SourceByteDelta> deltas = TakeSourceDeltas(app);
   ASSERT_FALSE(deltas.empty());
 
   EXPECT_TRUE(controller.mirrorSourceDeltas(app, textEditor, deltas));
@@ -1771,7 +1758,7 @@ TEST(DocumentSyncControllerStructuredTest, MirrorSourceDeltasMapsBeforeLocalEdit
   xml::ApplySourceEditResult result =
       app.document().document().setElementAttribute(*rect, "fill", "green");
   ASSERT_TRUE(result.applied);
-  const std::vector<xml::XMLSourceDelta> deltas = TakeSourceDeltas(app);
+  const std::vector<svg::source::SourceByteDelta> deltas = TakeSourceDeltas(app);
   ASSERT_FALSE(deltas.empty());
 
   EXPECT_TRUE(controller.mirrorSourceDeltas(app, textEditor, deltas));
@@ -1807,7 +1794,7 @@ TEST(DocumentSyncControllerStructuredTest, MirrorSourceDeltasMapsAfterLocalEdit)
   xml::ApplySourceEditResult result =
       app.document().document().setElementAttribute(*rect, "fill", "blue");
   ASSERT_TRUE(result.applied);
-  const std::vector<xml::XMLSourceDelta> deltas = TakeSourceDeltas(app);
+  const std::vector<svg::source::SourceByteDelta> deltas = TakeSourceDeltas(app);
   ASSERT_FALSE(deltas.empty());
 
   EXPECT_TRUE(controller.mirrorSourceDeltas(app, textEditor, deltas));
@@ -1846,9 +1833,9 @@ TEST(DocumentSyncControllerStructuredTest, MirrorSourceDeltasFallsBackWhenDelete
   ASSERT_THAT(rect, testing::Ne(std::nullopt));
   xml::ApplySourceEditResult result = app.document().document().removeElement(*rect);
   ASSERT_TRUE(result.applied);
-  const std::vector<xml::XMLSourceDelta> deltas = TakeSourceDeltas(app);
+  const std::vector<svg::source::SourceByteDelta> deltas = TakeSourceDeltas(app);
   ASSERT_EQ(deltas.size(), 1u);
-  ASSERT_GT(deltas.front().removedLength, 0u);
+  ASSERT_GT(deltas.front().oldLength, 0u);
 
   EXPECT_TRUE(controller.mirrorSourceDeltas(app, textEditor, deltas));
 
@@ -1885,9 +1872,9 @@ TEST(DocumentSyncControllerStructuredTest, MirrorSourceDeltasFallsBackWhenInsert
   xml::ApplySourceEditResult result =
       app.document().document().insertElement(app.document().document().svgElement(), inserted);
   ASSERT_TRUE(result.applied);
-  const std::vector<xml::XMLSourceDelta> deltas = TakeSourceDeltas(app);
+  const std::vector<svg::source::SourceByteDelta> deltas = TakeSourceDeltas(app);
   ASSERT_EQ(deltas.size(), 1u);
-  ASSERT_EQ(deltas.front().removedLength, 0u);
+  ASSERT_EQ(deltas.front().oldLength, 0u);
 
   EXPECT_TRUE(controller.mirrorSourceDeltas(app, textEditor, deltas));
 
@@ -1920,10 +1907,10 @@ TEST(DocumentSyncControllerStructuredTest, MirrorSourceDeltasInsertsNewRootChild
   xml::ApplySourceEditResult result =
       app.document().document().insertElement(app.document().document().svgElement(), inserted);
   ASSERT_TRUE(result.applied);
-  const std::vector<xml::XMLSourceDelta> deltas = TakeSourceDeltas(app);
+  const std::vector<svg::source::SourceByteDelta> deltas = TakeSourceDeltas(app);
   ASSERT_EQ(deltas.size(), 1u);
-  ASSERT_EQ(deltas.front().removedLength, 0u);
-  ASSERT_GT(deltas.front().insertedLength, 0u);
+  ASSERT_EQ(deltas.front().oldLength, 0u);
+  ASSERT_GT(deltas.front().newText.size(), 0u);
 
   EXPECT_TRUE(controller.mirrorSourceDeltas(app, textEditor, deltas));
 

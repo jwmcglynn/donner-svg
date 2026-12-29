@@ -109,12 +109,22 @@ bool OriginalsAreRemovable(const EditorCommand& command,
   return true;
 }
 
+/// Take the changes of \p view that also change the pane. The others are of text that the pane had
+/// already when the document accepted it, so neither the pane nor the undo history gets them.
+std::vector<svg::source::SourceByteDelta> TakePaneDeltas(svg::source::SourceView& view,
+                                                         bool* overflowed) {
+  std::vector<svg::source::SourceByteDelta> deltas = view.takePendingByteDeltas(overflowed);
+  std::erase_if(deltas,
+                [](const svg::source::SourceByteDelta& delta) { return !delta.changesPane; });
+  return deltas;
+}
+
 struct ReplacementBatchEdits {
   bool failed = false;
   bool sourceRestored = false;
   bool overflowed = false;
   std::optional<ParseDiagnostic> failure;
-  std::vector<xml::XMLSourceDelta> sourceDeltas;
+  std::vector<svg::source::SourceByteDelta> sourceDeltas;
   std::vector<UndoTextChange> undoChanges;
 };
 
@@ -145,8 +155,7 @@ void AppendConvertedDeltas(ReplacementBatchEdits& edits,
         .newBytes = delta.newText,
     });
   }
-  std::vector<xml::XMLSourceDelta> converted = ConvertByteDeltas(deltas);
-  edits.sourceDeltas.insert(edits.sourceDeltas.end(), converted.begin(), converted.end());
+  edits.sourceDeltas.insert(edits.sourceDeltas.end(), deltas.begin(), deltas.end());
 }
 
 void EnsureXmlElementSubtree(svg::SVGDocument& document, svg::SVGElement root) {
@@ -210,8 +219,7 @@ ReplacementBatchEdits ApplyReplacementBatchEdits(svg::source::SourceView& source
     return edits;
   }
   bool overflowed = false;
-  const std::vector<svg::source::SourceByteDelta> deltas =
-      sourceView.takePendingByteDeltas(&overflowed);
+  const std::vector<svg::source::SourceByteDelta> deltas = TakePaneDeltas(sourceView, &overflowed);
   AppendConvertedDeltas(edits, deltas, overflowed);
   return edits;
 }
@@ -319,8 +327,7 @@ void AsyncSVGDocument::drainSourceViewDeltas(bool recordUndoChanges) {
     return;
   }
   bool overflowed = false;
-  const std::vector<svg::source::SourceByteDelta> raw =
-      sourceView_->takePendingByteDeltas(&overflowed);
+  const std::vector<svg::source::SourceByteDelta> raw = TakePaneDeltas(*sourceView_, &overflowed);
   if (overflowed) {
     lastFlushResult_.forceWholeSourceMirror = true;
     unmirroredSourceDeltasOverflowed_ = true;
@@ -334,15 +341,15 @@ void AsyncSVGDocument::drainSourceViewDeltas(bool recordUndoChanges) {
       });
     }
   }
-  const std::vector<xml::XMLSourceDelta> converted = ConvertByteDeltas(raw);
-  lastFlushResult_.sourceDeltas.insert(lastFlushResult_.sourceDeltas.end(), converted.begin(),
-                                       converted.end());
+  lastFlushResult_.sourceDeltas.insert(lastFlushResult_.sourceDeltas.end(), raw.begin(),
+                                       raw.end());
 }
 
 void AsyncSVGDocument::setDocument(svg::source::SourceView sourceView) {
   sourceView_.emplace(std::move(sourceView));
   queue_.clear();
   unmirroredSourceDeltas_.clear();
+  unmirroredSourceDeltaBytes_ = 0;
   unmirroredSourceDeltasOverflowed_ = false;
   lastEditExceededLimit_ = false;
   lastSourceEditFailureReason_ = svg::source::SourceEditFailureReason::None;
@@ -362,14 +369,19 @@ void AsyncSVGDocument::setDocument(svg::SVGDocument document) {
 }
 
 void AsyncSVGDocument::appendUnmirroredSourceDeltas(
-    const std::vector<xml::XMLSourceDelta>& sourceDeltas) {
+    const std::vector<svg::source::SourceByteDelta>& sourceDeltas) {
   if (unmirroredSourceDeltasOverflowed_) {
     return;
   }
 
-  if (unmirroredSourceDeltas_.size() + sourceDeltas.size() > kMaxUnmirroredSourceDeltas) {
+  for (const svg::source::SourceByteDelta& delta : sourceDeltas) {
+    unmirroredSourceDeltaBytes_ += delta.oldText.size() + delta.newText.size();
+  }
+  if (unmirroredSourceDeltas_.size() + sourceDeltas.size() > kMaxUnmirroredSourceDeltas ||
+      unmirroredSourceDeltaBytes_ > kMaxUnmirroredSourceDeltaBytes) {
     unmirroredSourceDeltas_.clear();
     unmirroredSourceDeltas_.shrink_to_fit();
+    unmirroredSourceDeltaBytes_ = 0;
     unmirroredSourceDeltasOverflowed_ = true;
     return;
   }
@@ -378,7 +390,8 @@ void AsyncSVGDocument::appendUnmirroredSourceDeltas(
                                  sourceDeltas.end());
 }
 
-bool AsyncSVGDocument::flushFrame() {
+bool AsyncSVGDocument::flushFrame(
+    const std::function<void(std::uint64_t position)>& onSplit) {
   lastFlushResult_ = {};
   if (queue_.empty()) {
     return false;
@@ -396,18 +409,7 @@ bool AsyncSVGDocument::flushFrame() {
   };
   const std::optional<ParseDiagnostic> diagnosticBefore =
       sourceView_.has_value() ? sourceView_->latestDiagnostic() : std::nullopt;
-  const std::span<EditorCommand> commands(queueFlush.effectiveCommands);
-  for (std::size_t i = 0; i < commands.size(); ++i) {
-    if (const std::size_t batchCount = countContiguousDeleteBatch(commands.subspan(i));
-        batchCount >= 2) {
-      applyDeleteBatch(commands.subspan(i, batchCount));
-      i += batchCount - 1;
-      continue;
-    }
-    if (applyQueuedCommand(commands[i])) {
-      break;
-    }
-  }
+  applyQueuedCommands(queueFlush, onSplit);
 
   publishMovedDiagnostic(diagnosticBefore);
 
@@ -423,6 +425,31 @@ bool AsyncSVGDocument::flushFrame() {
   appendUnmirroredSourceDeltas(lastFlushResult_.sourceDeltas);
   frameVersion_.fetch_add(1, std::memory_order_release);
   return true;
+}
+
+void AsyncSVGDocument::applyQueuedCommands(
+    CommandQueue::FlushResult& flush,
+    const std::function<void(std::uint64_t position)>& onSplit) {
+  const std::span<EditorCommand> commands(flush.effectiveCommands);
+  auto split = flush.splits.begin();
+  for (std::size_t i = 0; i < commands.size(); ++i) {
+    for (; split != flush.splits.end() && split->commandIndex <= i; ++split) {
+      if (onSplit) {
+        onSplit(split->position);
+      }
+    }
+    // INVARIANT: End a batch at the next split. The elements behind it belong to another undo step.
+    const std::size_t end = split != flush.splits.end() ? split->commandIndex : commands.size();
+    if (const std::size_t batchCount = countContiguousDeleteBatch(commands.subspan(i, end - i));
+        batchCount >= 2) {
+      applyDeleteBatch(commands.subspan(i, batchCount));
+      i += batchCount - 1;
+      continue;
+    }
+    if (applyQueuedCommand(commands[i])) {
+      break;
+    }
+  }
 }
 
 void AsyncSVGDocument::publishMovedDiagnostic(const std::optional<ParseDiagnostic>& before) {
@@ -597,7 +624,7 @@ xml::ApplySourceEditResult AsyncSVGDocument::applySourceEdit(const svg::source::
   lastSourceEditFailureReason_ = editResult.failureReason;
   lastSourceEditKeptAsDraft_ = editResult.keptAsDraft;
   bool overflowed = false;
-  result.sourceDeltas = ConvertByteDeltas(sourceView_->takePendingByteDeltas(&overflowed));
+  result.sourceDeltas = ConvertByteDeltas(TakePaneDeltas(*sourceView_, &overflowed));
   if (overflowed) {
     unmirroredSourceDeltasOverflowed_ = true;
     lastFlushResult_.forceWholeSourceMirror = true;
@@ -783,11 +810,6 @@ void AsyncSVGDocument::applyPasteShapes(const EditorCommand& command) {
   }
   recordAppliedCommand(command);
   drainSourceViewDeltas();
-  if (lastFlushResult_.sourceDeltas.empty()) {
-    lastFlushResult_.sourceDeltas.insert(lastFlushResult_.sourceDeltas.end(),
-                                         pasteResult.sourceDeltas.begin(),
-                                         pasteResult.sourceDeltas.end());
-  }
   lastFlushResult_.pastedElements = std::move(pasteResult.pastedElements);
 }
 

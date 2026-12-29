@@ -636,7 +636,7 @@ public:
       : app_(app),
         document_(app.document().document()),
         access_(document_.writeAccess()),
-        before_(app.document().sourceText()),
+        undoStart_(app.startUndoStep()),
         index_(document_),
         target_(std::move(target)),
         members_(target_),
@@ -791,8 +791,7 @@ public:
     for (const svg::SVGElement& gradient : unusedGradients()) {
       app_.applyMutation(EditorCommand::DeleteElementCommand(gradient));
     }
-    app_.recordDocumentSourceUndoOnNextFlush(std::move(label), document_.svgElement(),
-                                             std::move(before_), /*preserveSelection=*/true);
+    app_.recordUndoStep(std::move(label), undoStart_, /*preserveSelection=*/true);
     return PaintEditResult::Applied;
   }
 
@@ -1054,7 +1053,7 @@ private:
   /// elements, so under ConcurrentDom the session needs write access; taking it up front waits for
   /// other threads instead of upgrading a read scope, which fails while another thread reads.
   svg::DocumentWriteAccess access_;
-  std::string before_;
+  UndoStart undoStart_;
   PaintServerUsageIndex index_;
   PaintEditTarget target_;
   PaintEditTargetMembers members_;

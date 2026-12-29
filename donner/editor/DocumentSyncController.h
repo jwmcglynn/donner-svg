@@ -3,6 +3,7 @@
 
 #include <limits>
 #include <optional>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -11,6 +12,7 @@
 #include "donner/editor/SourceDiagnostics.h"
 #include "donner/editor/SourceEditIntent.h"
 #include "donner/editor/TextEditor.h"
+#include "donner/svg/source/SourceView.h"
 
 namespace donner::editor {
 
@@ -36,25 +38,19 @@ public:
     return sourceDiagnostics_;
   }
   /**
-   * Mirror XML-owned source deltas into the source pane.
+   * Bring changes of the document's source into the source pane.
    *
-   * Use this when a canvas/DOM operation already mutated the XML document and returned
-   * \ref xml::XMLSourceDelta records. The controller replays the deltas into \p textEditor with
-   * source-change suppression and falls back to mirroring the document source if the delta sequence
-   * cannot be applied precisely.
+   * Use this when a canvas/DOM operation already changed the document. The controller makes the
+   * changes in \p textEditor without a text change of the user. If they do not fit its text, it
+   * compares the whole source instead. Typed text that the document does not have yet stays.
    *
-   * @param app Editor app containing the source-backed document.
+   * @param app Editor app that holds the document.
    * @param textEditor Source pane to update.
-   * @param sourceDeltas Source deltas emitted by the XML document.
-   * @return True if the source pane was updated from the deltas or fallback mirror.
+   * @param sourceDeltas Changes of the source, in the order in which they were made.
+   * @return True if the source pane shows the source of the document and the typed text.
    */
   bool mirrorSourceDeltas(EditorApp& app, TextEditor& textEditor,
-                          const std::vector<xml::XMLSourceDelta>& sourceDeltas);
-
-  /// Take the document's unmirrored source deltas. When too many accumulated to keep, mirror the
-  /// whole source instead and return none.
-  std::vector<xml::XMLSourceDelta> takeSourceDeltasOrMirrorWholeSource(EditorApp& app,
-                                                                       TextEditor& textEditor);
+                          std::span<const svg::source::SourceByteDelta> sourceDeltas);
 
   /// Observe source edits and dispatch eligible document updates through the debounce policy.
   /// @param app Application receiving source changes.
@@ -101,16 +97,43 @@ private:
   /// @param app Application that holds the document.
   void retryDeferredDrafts(EditorApp& app);
 
-  /// Replace the text in the pane with the source of the document.
+  /// Compare the text in the pane with the source of the document, and take the source. Typed text
+  /// that the document does not have yet stays.
   /// @param app Application that holds the document.
   /// @param textEditor Source pane to synchronize.
   /// @return False if there is no document with a source.
   bool mirrorWholeSource(EditorApp& app, TextEditor& textEditor);
 
+  /// Bring the changes of the source since the last call into the pane. If there were too many to
+  /// keep, compare the whole source instead.
+  /// @param app Application that holds the document.
+  /// @param textEditor Source pane to synchronize.
+  /// @return True if there were changes.
+  bool mirrorUnmirroredDeltas(EditorApp& app, TextEditor& textEditor);
+
+  /// Apply the canvas edits that wait, and show them in the pane, before the typed text goes to the
+  /// document.
+  /// @param app Application that holds the document.
+  /// @param textEditor Source pane with typed text that is marked as waiting.
+  /// @return True if there were changes of the source.
+  bool mirrorCanvasEditsBeforeDispatch(EditorApp& app, TextEditor& textEditor);
+
+  /// Update the state after the pane took the source of the document.
+  /// @param app Application that holds the document.
+  /// @param textEditor Source pane.
+  /// @param hasTypedText Whether the pane had typed text that the document does not have yet.
+  void finishMirror(EditorApp& app, TextEditor& textEditor, bool hasTypedText);
+
   /// Clear the error of a refused change once the pane holds the source of the document again.
   /// @param app Application that holds the document.
   /// @param textEditor Source pane.
   void forgetRefusedTextIfReplaced(EditorApp& app, const TextEditor& textEditor);
+
+  /// Pane text of the document when the pane last took it or gave it text. Text in the pane that
+  /// differs from it was typed later, or refused.
+  [[nodiscard]] const std::string& paneBaseline() const {
+    return sourceTextRefused_ ? refusedPaneBaseline_ : previousSourceText_;
+  }
 
   std::string previousSourceText_;
   std::optional<std::string> lastWritebackSourceText_;
@@ -122,6 +145,9 @@ private:
   /// The pane holds text that the document refused at a limit; `previousSourceText_` is the source
   /// of the document.
   bool sourceTextRefused_ = false;
+  /// While \ref sourceTextRefused_ is set: the pane text of the document when the pane last took it
+  /// or gave it text. It has the drafts too, unlike `previousSourceText_`.
+  std::string refusedPaneBaseline_;
   bool textChangePending_ = false;
   bool textDispatchThrottled_ = false;
   /// Continue dispatching each keystroke through a stylesheet edit burst, even if an

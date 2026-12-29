@@ -660,6 +660,7 @@ bool ApplyReplacements(EditorApp& app, DocumentSyncController& sync, TextEditor&
   UndoStep step;
   step.origin = UndoOrigin::Canvas;
   step.changes = UndoChangesOf(paneBefore, *intents);
+  app.divideOpenUndoSteps(step.changes);
   app.undoTimeline().record("Edit CSS", std::move(step));
   std::ignore = sync.mirrorSourceDeltas(app, editor, *deltas);
   return true;
