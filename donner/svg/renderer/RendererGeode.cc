@@ -4958,7 +4958,9 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
       const ClipPathShape& shape = clip.clipPaths[s];
       const Transform2d deviceFromShape =
           shape.parentFromEntity * clip.clipPathUnitsTransform * deviceFromLocal;
-      refuseShapeBeyondFloat(shape.path.bounds(), deviceFromShape);
+      if (leaveOutPathPastFloat(shape.path, deviceFromShape)) {
+        continue;
+      }
       encoder->setTransform(deviceFromShape);
       fillClipShapeIntoMask(clip, s, shape.path, shape.fillRule, deviceFromShape);
     }
@@ -5370,9 +5372,32 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
     return fitsGpuFloat(value.x) && fitsGpuFloat(value.y);
   }
 
+  /// Whether the corners and the size of \p value fit in floats.
+  static bool fitsGpuFloat(const Box2d& value) {
+    return fitsGpuFloat(value.topLeft) && fitsGpuFloat(value.bottomRight) &&
+           fitsGpuFloat(value.size());
+  }
+
   static bool fitsGpuFloat(const Transform2d& value) {
     return std::all_of(std::begin(value.data), std::end(value.data),
                        [](double coefficient) { return fitsGpuFloat(coefficient); });
+  }
+
+  /// The box of all points of \p path, control points included, if the box is finite but too large
+  /// for floats, so that the encoder rejects the path. A path that the encoder rejects for another
+  /// reason has no such box.
+  static std::optional<Box2d> boxPastFloat(const Path& path) {
+    const std::span<const Vector2d> points = path.points();
+    if (points.empty()) {
+      return std::nullopt;
+    }
+    Box2d box = Box2d::CreateEmpty(points.front());
+    bool finite = true;
+    for (const Vector2d& point : points) {
+      finite = finite && std::isfinite(point.x) && std::isfinite(point.y);
+      box.addPoint(point);
+    }
+    return finite && !fitsGpuFloat(box) ? std::optional(box) : std::nullopt;
   }
 
   /// Whether a draw of \p bounds can place its vertices near the target.
@@ -5393,9 +5418,40 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
     const bool fits = fitsGpuFloat(deviceFromLocal) && fitsGpuFloat(deviceBox.topLeft) &&
                       fitsGpuFloat(deviceBox.bottomRight) &&
                       canPlaceNearTarget(bounds, deviceFromLocal);
-    if (fits || !(bounds.width() > 0.0 && bounds.height() > 0.0)) {
+    if (!fits) {
+      refuseShapeOnTarget(bounds, deviceFromLocal);
+    }
+  }
+
+  /// Records a refusal for a path that is drawn from its encode. In contrast to an image, a path is
+  /// also lost if its own coordinates do not fit in floats, whatever the transform makes of them.
+  /// @param pathBounds Bounds of the encode, see \ref encodeOrLeaveOut.
+  /// @param deviceFromLocal Transform that the path is drawn with.
+  void refuseEncodedPathBeyondFloat(const Box2d& pathBounds, const Transform2d& deviceFromLocal) {
+    if (fitsGpuFloat(pathBounds)) {
+      refuseShapeBeyondFloat(pathBounds, deviceFromLocal);
+    } else {
+      refuseShapeOnTarget(pathBounds, deviceFromLocal);
+    }
+  }
+
+  /// Records a refusal for \p path, as \ref refuseEncodedPathBeyondFloat does for an encode.
+  /// @return Whether the caller must not encode the path, because its coordinates do not fit in
+  ///   floats. Such a path is left out alone, as on the CPU renderer.
+  bool leaveOutPathPastFloat(const Path& path, const Transform2d& deviceFromLocal) {
+    const std::optional<Box2d> box = boxPastFloat(path);
+    refuseEncodedPathBeyondFloat(box ? *box : path.bounds(), deviceFromLocal);
+    return box.has_value();
+  }
+
+  /// Records a refusal for a shape that is not drawn, unless it is outside the target.
+  /// @param bounds Bounds of the shape in local space. A shape without an area draws nothing.
+  /// @param deviceFromLocal Transform of the shape.
+  void refuseShapeOnTarget(const Box2d& bounds, const Transform2d& deviceFromLocal) {
+    if (!(bounds.width() > 0.0 && bounds.height() > 0.0)) {
       return;
     }
+    const Box2d deviceBox = deviceFromLocal.transformBox(bounds);
     // INVARIANT: Each comparison is false for a coordinate that is not a number. Such a shape has
     // no known place, so it counts as covering the target.
     const gpu::Extent2d extent = targetExtent();
@@ -6667,7 +6723,7 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
     if (stroke.leftOutDashes) {
       cssMaskWorkBudget->recordRefusal();
     }
-    refuseShapeBeyondFloat(outlineBounds, deviceFromLocalTransform);
+    refuseEncodedPathBeyondFloat(outlineBounds, deviceFromLocalTransform);
   }
 
   /// Charges the dash work of one stroke to the frame before its outline is built, as the CPU
@@ -7393,11 +7449,28 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
         path, rule, geode::FillCubicToleranceFor(deviceFromLocalTransform), pathEncoderLimits);
   }
 
+  /// Encodes \p path like \ref encodeAtDeviceTolerance, but a path whose coordinates do not fit in
+  /// floats gets an empty encode instead of a rejected one, so only this path is left out, as on
+  /// the CPU renderer. Its bounds are the box of all points of the path. Each draw of the encode
+  /// passes them to \ref refuseEncodedPathBeyondFloat, or a mask would not notice the loss.
+  geode::EncodedPath encodeOrLeaveOut(const Path& path, FillRule rule) {
+    geode::EncodedPath encoded = encodeAtDeviceTolerance(path, rule);
+    if (encoded.rejected()) {
+      if (const std::optional<Box2d> box = boxPastFloat(path)) {
+        encoded = geode::EncodedPath();
+        encoded.pathBounds = *box;
+      }
+    }
+    return encoded;
+  }
+
+  /// Encodes \p path with \ref encodeOrLeaveOut, or refuses the rest of the frame if the encoder's
+  /// limits reject it.
   std::optional<geode::EncodedPath> encodeGeometry(const Path& path, FillRule rule) {
     if (geometryBudget->rejected()) {
       return std::nullopt;
     }
-    geode::EncodedPath encoded = encodeAtDeviceTolerance(path, rule);
+    geode::EncodedPath encoded = encodeOrLeaveOut(path, rule);
     if (encoded.rejected()) {
       geometryBudget->reject();
       return std::nullopt;
@@ -7734,8 +7807,8 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
         resolved->a =
             static_cast<uint8_t>(std::lround(static_cast<double>(resolved->a) * alphaScale));
       }
-      if (resolved && resolved->a != 0) {
-        refuseShapeBeyondFloat(layer.path.bounds(), deviceFromLocalTransform);
+      if (resolved && resolved->a != 0 &&
+          !leaveOutPathPastFloat(layer.path, deviceFromLocalTransform)) {
         emitSolidFill(layer.path, *resolved, FillRule::NonZero, nullptr, nullptr);
       }
     }
@@ -7860,8 +7933,8 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
    * Draws the stroke outlines of one text chunk's glyphs, joining each group from
    * \ref textStrokeGroups into one NonZero shape, so a pixel where the strokes of touching glyphs
    * overlap is covered once. A group the encoder rejects is drawn outline by outline, so overlaps
-   * inside it are painted twice, as when every glyph was its own shape; an outline that cannot be
-   * encoded on its own rejects the frame, as any path does.
+   * inside it are painted twice, as when every glyph was its own shape. An outline that the
+   * encoder's limits reject on its own refuses the rest of the frame, as any path does.
    *
    * @param outlines Stroke outlines of the chunk's glyphs, in run order.
    * @param shapes The text draw's retained shapes, which each drawn shape takes the next of.
@@ -8517,19 +8590,35 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
     }
   }
 
+  /// Moves the slots of \p shape to the slab of this device and document. A slot that is resident
+  /// in another slab uploads again.
+  void updateTextShapeSlabs(Registry& registry, geode::GeodeTextShapeCache::Shape& shape) {
+    std::shared_ptr<geode::GeodeResidentSlab> slab = residentSlab(registry);
+    if (shape.slot.slab.get() != slab.get()) {
+      shape.slot.reset();
+    }
+    shape.slot.slab = slab;
+    if (shape.gradientSlot.slab.get() != slab.get()) {
+      shape.gradientSlot.reset();
+    }
+    shape.gradientSlot.slab = std::move(slab);
+  }
+
   /**
    * The encode and residence of the next painted shape of a text draw, \p path in the element's
    * space: the retained shape when it holds exactly this path at the current tolerance, else a new
    * encode, retained when the element's shape cap and the document's cache budget allow and drawn
-   * for this frame only otherwise.
+   * for this frame only otherwise. A path whose coordinates do not fit in floats is left out alone.
    *
    * @param cursor The draw's shapes; see \ref beginTextShapes.
    * @param path Shape to paint.
-   * @param splittable Whether the caller can draw \p path in parts: then an encode the encoder's
-   *   limits refuse returns a null encode, leaving the frame admitted, instead of rejecting it.
+   * @param splittable Whether the caller can draw \p path in parts: then a path that the encoder
+   *   rejects returns a null encode, leaving the frame admitted.
    */
   TextShape textShape(TextShapeCursor& cursor, const Path& path, bool splittable = false) {
-    refuseShapeBeyondFloat(path.bounds(), deviceFromLocalTransform);
+    if (leaveOutPathPastFloat(path, deviceFromLocalTransform)) {
+      return {splittable ? nullptr : &emptyGeometry};
+    }
     if (!cursor.keeps) {
       return {splittable ? encodeTransientGeometryOrSplit(path, FillRule::NonZero)
                          : encodeTransientGeometry(path, FillRule::NonZero)};
@@ -8565,17 +8654,7 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
         return {&transientTextEncodes.back()};
       }
     }
-    // INVARIANT: The slots belong to the slab of this device and document. A slot that is resident
-    // in another slab uploads again.
-    std::shared_ptr<geode::GeodeResidentSlab> slab = residentSlab(*cursor.registry);
-    if (shape->slot.slab.get() != slab.get()) {
-      shape->slot.reset();
-    }
-    shape->slot.slab = slab;
-    if (shape->gradientSlot.slab.get() != slab.get()) {
-      shape->gradientSlot.reset();
-    }
-    shape->gradientSlot.slab = std::move(slab);
+    updateTextShapeSlabs(*cursor.registry, *shape);
     return {&shape->encoded, &shape->slot, &shape->gradientSlot};
   }
 
@@ -8790,10 +8869,10 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
                      const Transform2d& deviceFromGlyph,
                      const geode::GeodeRecordSlab::Slot* recordSlot,
                      std::vector<uint8_t>* recordCache) {
+    refuseEncodedPathBeyondFloat(entry.encoded.pathBounds, deviceFromGlyph);
     if (entry.encoded.empty()) {
       return;
     }
-    refuseShapeBeyondFloat(entry.encoded.pathBounds, deviceFromGlyph);
     if (tryAppendGlyphBatch(entry, color, deviceFromGlyph, recordSlot, recordCache)) {
       return;
     }
@@ -12353,7 +12432,7 @@ void RendererGeode::drawPath(const PathShape& path, const StrokeParams& stroke) 
       impl_->getFillEncodeForPaint(path.sourceEntity, drawPathGeometry, path.fillRule);
   const geode::EncodedPath* fillEncoded = fillAdmission.encoded;
   PaintLossScope fillLosses(*impl_->cssMaskWorkBudget, FillCanLeaveMark(impl_->paint));
-  impl_->refuseShapeBeyondFloat(fillEncoded->pathBounds, impl_->deviceFromLocalTransform);
+  impl_->refuseEncodedPathBeyondFloat(fillEncoded->pathBounds, impl_->deviceFromLocalTransform);
 
   const bool hasStroke = !(stroke.strokeWidth <= 0.0 ||
                            std::holds_alternative<PaintServer::None>(impl_->paint.stroke));
