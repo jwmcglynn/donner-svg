@@ -407,6 +407,37 @@ TEST(SVGBoundingBoxTests, NonScalingTextStrokesInShapeSystemStrokeBounds) {
   }
 }
 
+// The `stroke-box` reference box of a `clip-path` includes the scale of the root `viewBox`, as
+// getBBox does: 8 canvas pixels are 4 units here, or 1 unit under a further `scale(4)`.
+TEST(SVGBoundingBoxTests, NonScalingStrokesInShapeSystemStrokeBoundsUnderViewBox) {
+  SVGDocument document = ParseDocument(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="200" height="200" viewBox="0 0 100 100">
+      <g stroke="black" stroke-width="8">
+        <rect id="scaling" x="10" y="10" width="20" height="10" />
+        <rect id="plain" x="10" y="10" width="20" height="10"
+              vector-effect="non-scaling-stroke" />
+        <rect id="scaled" x="10" y="10" width="20" height="10" transform="scale(4)"
+              vector-effect="non-scaling-stroke" />
+        <g id="group"><rect x="10" y="10" width="20" height="10"
+              vector-effect="non-scaling-stroke" /></g>
+      </g>
+    </svg>
+  )svg");
+
+  components::ShapeSystem shapes;
+  const auto expectStrokeBounds = [&](std::string_view selector, const auto& matcher) {
+    SCOPED_TRACE(selector);
+    const SVGGraphicsElement element = Graphics(document, selector);
+    // This query also prepares the document.
+    EXPECT_THAT(element.getBBox({.stroke = true}), matcher);
+    EXPECT_THAT(shapes.getStrokeBounds(element.unsafeEntityHandle()), testing::Optional(matcher));
+  };
+  expectStrokeBounds("#scaling", IsBox(6, 6, 28, 18));
+  expectStrokeBounds("#plain", IsBox(8, 8, 24, 14));
+  expectStrokeBounds("#scaled", IsBox(9.5, 9.5, 21, 11));
+  expectStrokeBounds("#group", IsBox(8, 8, 24, 14));
+}
+
 TEST(SVGBoundingBoxTests, MarkersOption) {
   SVGDocument document = ParseDocument(R"svg(
     <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 200">

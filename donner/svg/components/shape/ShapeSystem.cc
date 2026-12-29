@@ -1156,7 +1156,33 @@ private:
         warningSink_);
   }
 
+  /// The space that the strokes of one element are outlined in.
+  struct StrokeSpace {
+    VectorEffect vectorEffect = VectorEffect::None;
+    Transform2d hostFromWorld;
+    Transform2d targetFromHost;
+  };
+
+  /// The stroke space of \p element, a shape or the root of a text. Bounds relative to the root
+  /// decide the transform of that root, so for them the world stands in for the host space.
+  StrokeSpace strokeSpace(EntityHandle element) const {
+    StrokeSpace space{.vectorEffect = ComputedVectorEffect(element),
+                      .hostFromWorld = Transform2d(),
+                      .targetFromHost = targetFromWorld_};
+    if (includeStroke_ && !relativeToRoot_ &&
+        space.vectorEffect == VectorEffect::NonScalingStroke) {
+      const Transform2d hostFromWorld = HostFromWorldTransform(element);
+      if (std::isnormal(hostFromWorld.determinant())) {
+        space.hostFromWorld = hostFromWorld;
+        space.targetFromHost = hostFromWorld.inverse() * targetFromWorld_;
+      }
+    }
+    return space;
+  }
+
   void accumulatePath(EntityHandle child, const Transform2d& worldFromChild) {
+    // INVARIANT: Resolve the stroke space before taking the path, because it can add components.
+    const StrokeSpace space = strokeSpace(child);
     ComputedPathComponent* path = referencePath(child);
     if (!path) {
       return;
@@ -1171,9 +1197,9 @@ private:
     if (!includeStroke_) {
       return;
     }
-    if (const auto bounds =
-            StrokeBounds(child, path->spline, worldFromChild, targetFromWorld_, budget_,
-                         relativeToRoot_, failed_, ComputedVectorEffect(child))) {
+    if (const auto bounds = StrokeBounds(child, path->spline, worldFromChild * space.hostFromWorld,
+                                         space.targetFromHost, budget_, relativeToRoot_, failed_,
+                                         space.vectorEffect)) {
       add(*bounds);
     }
   }
@@ -1341,13 +1367,14 @@ private:
     if (geometry->objectBounds) {
       addBox(*geometry->objectBounds, worldFromText * targetFromWorld_);
     }
-    const VectorEffect vectorEffect = ComputedVectorEffect(transformEntity);
+    const StrokeSpace space = strokeSpace(transformEntity);
     StrokeStyleOverrides runStyles;
     for (const auto& glyph : geometry->outlines) {
       const EntityHandle source(*geometryEntity.registry(), glyph.sourceEntity);
-      if (const auto bounds = StrokeBounds(
-              source, glyph.path, worldFromText, targetFromWorld_, budget_, true, failed_,
-              vectorEffect, runStyles.forGlyph(source, glyph.strokeProperties.get()))) {
+      if (const auto bounds =
+              StrokeBounds(source, glyph.path, worldFromText * space.hostFromWorld,
+                           space.targetFromHost, budget_, true, failed_, space.vectorEffect,
+                           runStyles.forGlyph(source, glyph.strokeProperties.get()))) {
         add(*bounds);
       }
       if (failed_) {
