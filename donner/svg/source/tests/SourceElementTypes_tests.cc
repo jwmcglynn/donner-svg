@@ -200,6 +200,28 @@ TEST(SourceElementTypes, ForeignAnimationDoesNothing) {
   EXPECT_THAT(DifferencesFromFreshParse(view, 0), IsEmpty());
 }
 
+/// The text of a document that was made by code declares the namespace, and so does the document.
+/// A new element does not declare it again.
+TEST(SourceElementTypes, NewElementUsesTheNamespaceOfAnAttachedDocument) {
+  SVGDocument document;
+  SVGElement group = SVGElement::CreateElement(document, "g").value();
+  EXPECT_THAT(document.svgElement().appendChild(group), Succeeds());
+  Expected<SourceView, DomError> view = SourceView::Attach(document);
+  ASSERT_THAT(view, Succeeds());
+  EXPECT_THAT(document.svgElement().getAttribute("xmlns"),
+              testing::Optional(Eq("http://www.w3.org/2000/svg")));
+  EXPECT_THAT(DifferencesInContent(*view), IsEmpty());
+
+  SVGElement rect = SVGElement::CreateElement(document, "rect").value();
+  EXPECT_THAT(group.appendChild(rect), Succeeds());
+  EXPECT_THAT(std::string(view->sourceText()), testing::HasSubstr("<g><rect/></g>"));
+
+  EXPECT_THAT(document.svgElement().appendChild(rect), Succeeds());
+  EXPECT_THAT(std::string(view->sourceText()), testing::HasSubstr("<rect/></svg>"));
+  EXPECT_THAT(rect.hasAttribute("xmlns"), testing::IsFalse());
+  EXPECT_THAT(DifferencesInContent(*view), IsEmpty());
+}
+
 struct PrefixedInsertionCase {
   std::string name;
   Expected<void, DomError> (*insert)(SVGDocument& document, const SVGElement& element);
