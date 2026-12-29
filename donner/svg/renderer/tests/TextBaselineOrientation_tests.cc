@@ -783,44 +783,6 @@ TEST_P(TextBaselineOrientationTest, QuotationMarksBetweenHebrewLettersAreKernedL
   }
 }
 
-TEST_P(TextBaselineOrientationTest, PaintSpansKeepTheKerningOfHebrewLetters) {
-  // The letters have the glyphs of `A` and U+201D, which the font kerns in both orders. The simple
-  // backend uses that kerning, but HarfBuzz positions Hebrew text only with a table for its script.
-  std::vector<uint8_t> font =
-      tests::WithSfntTable(ReadFont(kSourceSans), "cmap",
-                           CharacterMapTable({{U' ', 1}, {U'\u05D0', 2}, {U'\u05D1', 1271}}));
-  if (GetParam() == Backend::Full) {
-    font = tests::WithSfntTable(font, "GPOS",
-                                RightToLeftKerningTable("hebr", {{2, 1271, -120}, {1271, 2, -80}}));
-  }
-  for (const std::string_view writingMode : {"horizontal-tb", "vertical-rl"}) {
-    SCOPED_TRACE(writingMode);
-    const auto place = [&](std::string_view content, std::string_view style) {
-      std::vector<Vector2d> centers;
-      for (const Box2d& ink :
-           layoutWithFont(
-               "<text x='400' font-size='100' style='writing-mode:" + std::string(writingMode) +
-                   ";" + std::string(style) + "'>" + std::string(content) + "</text>",
-               font)
-               .characterInk) {
-        centers.push_back((ink.topLeft + ink.bottomRight) / 2);
-      }
-      return centers;
-    };
-    const auto joined = place("&#x5D0;&#x5D1;&#x5D0;", "");
-    const auto unkerned = place("&#x5D0;&#x5D1;&#x5D0;", "font-kerning:none");
-    const auto split = place("&#x5D0;<tspan fill='red'>&#x5D1;</tspan>&#x5D0;", "");
-    ASSERT_THAT(joined, SizeIs(3));
-    ASSERT_THAT(unkerned, SizeIs(3));
-    ASSERT_THAT(split, SizeIs(3));
-    for (size_t i = 1; i < joined.size(); ++i) {
-      const double distance = (joined[i] - joined[i - 1]).length();
-      ASSERT_THAT(distance, testing::Lt((unkerned[i] - unkerned[i - 1]).length() - 3.0));
-      EXPECT_THAT((split[i] - split[i - 1]).length(), DoubleNear(distance, kTolerance));
-    }
-  }
-}
-
 TEST_P(TextBaselineOrientationTest, QuotationMarksAtTheEdgeOfHebrewTextAreLaidOutLikeSidewaysText) {
   // Such a mark has the left-to-right direction of the text, so it is not kerned with the letter.
   const std::vector<uint8_t> font =
@@ -1251,13 +1213,20 @@ TEST_P(TextSubstitutionTest, LigaturesAreNotKernedLikeTheirFirstCharacter) {
   }
 }
 
+/// A font with two Arabic letters, a vowel mark and U+201D that kerns \p pairs. U+0633 has the
+/// glyph 21 at the start of a word. U+0645 has the glyph 22 inside a word and 23 at its end.
+std::vector<uint8_t> ArabicFont(const std::vector<RightToLeftKerning>& pairs) {
+  return tests::WithSfntTable(
+      GeneratedFont(
+          {{U' ', 1}, {U'\u0633', 2}, {U'\u0645', 16}, {U'\u064E', 2051}, {U'\u201D', 1271}},
+          {{"fina", {16}, 23}, {"init", {2}, 21}, {"medi", {16}, 22}}),
+      "GPOS", RightToLeftKerningTable("DFLT", pairs));
+}
+
 TEST_P(TextSubstitutionTest, QuotationMarksBetweenArabicWordsAreKernedWithJoinedLetters) {
   // Only the joined forms are kerned with U+201D: the end of the first word and the start of the
   // second one.
-  const std::vector<uint8_t> font = tests::WithSfntTable(
-      GeneratedFont({{U' ', 1}, {U'\u0633', 2}, {U'\u0645', 16}, {U'\u201D', 1271}},
-                    {{"fina", {16}, 23}, {"init", {2}, 21}}),
-      "GPOS", RightToLeftKerningTable("DFLT", {{23, 1271, -120}, {1271, 21, -80}}));
+  const std::vector<uint8_t> font = ArabicFont({{23, 1271, -120}, {1271, 21, -80}});
   const auto place = [&](bool split, std::string_view style) {
     const std::string mark = split ? "<tspan fill='red'>&#x201D;</tspan>" : "&#x201D;";
     return layoutWithFont(VerticalText("&#x633;&#x645;" + mark + "&#x633;&#x645;", style), font);
@@ -1274,6 +1243,54 @@ TEST_P(TextSubstitutionTest, QuotationMarksBetweenArabicWordsAreKernedWithJoined
   for (const bool split : {false, true}) {
     SCOPED_TRACE(split);
     EXPECT_THAT(place(split, "").inkCenters(), Pointwise(DoubleNear(kTolerance), centers));
+  }
+}
+
+TEST_P(TextSubstitutionTest, VowelMarksDoNotChangeTheLettersKernedWithAQuotationMark) {
+  // A vowel mark is between the two letters of each word, which join across it.
+  const std::vector<uint8_t> font = ArabicFont({{23, 1271, -120}, {1271, 21, -80}});
+  const auto inkCenters = [&](std::string_view style) {
+    return layoutWithFont(VerticalText("&#x633;&#x64E;&#x645;&#x201D;&#x633;&#x64E;&#x645;", style),
+                          font)
+        .inkCenters();
+  };
+  const std::vector<double> expected = inkCenters("text-orientation:sideways");
+  const std::vector<double> unkerned = inkCenters("text-orientation:sideways;font-kerning:none");
+  ASSERT_THAT(expected, SizeIs(7));
+  ASSERT_THAT(unkerned, SizeIs(7));
+  ASSERT_THAT(expected[2] - expected[3], testing::Lt(unkerned[2] - unkerned[3] - 5.0));
+  ASSERT_THAT(expected[3] - expected[4], testing::Lt(unkerned[3] - unkerned[4] - 5.0));
+  EXPECT_THAT(inkCenters(""), Pointwise(DoubleNear(kTolerance), expected));
+}
+
+TEST_P(TextSubstitutionTest, SpansOfArabicLettersAreNotKernedLikeOtherFormsOfTheLetters) {
+  // The font kerns a word of two letters. With a third letter, the second one has another glyph,
+  // which the font does not kern.
+  const std::vector<uint8_t> font = ArabicFont({{21, 23, -120}});
+  for (const std::string_view writingMode : {"horizontal-tb", "vertical-rl"}) {
+    SCOPED_TRACE(writingMode);
+    const auto place = [&](std::string_view content, std::string_view style) {
+      return layoutWithFont(
+          "<text x='400' font-size='100' style='writing-mode:" + std::string(writingMode) + ";" +
+              std::string(style) + "'>" + std::string(content) + "</text>",
+          font);
+    };
+    const auto inkDistance = [](const LaidOutText& text) {
+      EXPECT_THAT(text.characterInk, testing::Not(testing::IsEmpty()));
+      return text.characterInk.empty()
+                 ? 0.0
+                 : (text.characterInk.front().topLeft - text.characterInk.back().topLeft).length();
+    };
+    constexpr std::string_view kWord = "&#x633;&#x645;";
+    ASSERT_THAT(inkDistance(place(kWord, "")),
+                testing::Lt(inkDistance(place(kWord, "font-kerning:none")) - 5.0));
+
+    const LaidOutText joined = place("&#x633;&#x645;&#x633;", "");
+    const LaidOutText split = place("&#x633;<tspan fill='red'>&#x645;</tspan>&#x633;", "");
+    ASSERT_THAT(joined.glyphIndices(), testing::UnorderedElementsAre(21, 22, 2));
+    EXPECT_THAT(split.glyphIndices(), testing::UnorderedElementsAre(21, 22, 2));
+    EXPECT_THAT(split.placements(),
+                testing::UnorderedPointwise(PlacedNear(kTolerance), joined.placements()));
   }
 }
 
