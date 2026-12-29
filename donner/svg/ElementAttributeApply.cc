@@ -37,6 +37,7 @@
 #include "donner/svg/components/ParsedPayloadResourceBudget.h"
 #include "donner/svg/components/PathLengthComponent.h"
 #include "donner/svg/components/PreserveAspectRatioComponent.h"
+#include "donner/svg/components/SVGDocumentContext.h"
 #include "donner/svg/components/StylesheetComponent.h"
 #include "donner/svg/components/animation/AnimateMotionComponent.h"
 #include "donner/svg/components/animation/AnimateTransformComponent.h"
@@ -1467,86 +1468,6 @@ std::optional<ParseDiagnostic> ParseAttribute<SVGSetElement>(AttributeParseConte
 
 namespace {
 
-ParseDiagnostic StylePayloadBudgetDiagnostic(AttributeParseContext& context,
-                                             SVGStyleElement element,
-                                             const XMLQualifiedNameRef& name) {
-  return ParseDiagnostic::Error(
-      "Stylesheet exceeds the document parsed-payload budget",
-      context.getAttributeLocation(element, name)
-          .value_or(SourceRange{FileOffset::Offset(0), FileOffset::Offset(0)}));
-}
-
-bool PreflightEnabledStylesheet(components::ParsedPayloadResourceBudget* budget, Entity entity,
-                                std::size_t rawBytes, std::optional<std::size_t>& outSourceBytes) {
-  outSourceBytes =
-      components::ParsedPayloadResourceBudget::estimateProjectedContentBytes(rawBytes, 1);
-  if (budget == nullptr) {
-    return outSourceBytes.has_value();
-  }
-  const std::optional<std::size_t> preflightBytes =
-      outSourceBytes.has_value()
-          ? components::ParsedPayloadResourceBudget::estimateStylesheetPreflightBytes(
-                rawBytes, *outSourceBytes)
-          : std::nullopt;
-  if (!preflightBytes.has_value() ||
-      !budget->canReserve(entity, *preflightBytes,
-                          components::ParsedPayloadResourceBudget::Category::Stylesheet)) {
-    budget->recordRefusal(entity, components::ParsedPayloadResourceBudget::Category::Stylesheet);
-    return false;
-  }
-  return true;
-}
-
-bool ReserveEnabledStylesheet(components::ParsedPayloadResourceBudget* budget, Entity entity,
-                              std::size_t sourceBytes,
-                              const components::StylesheetComponent& projected) {
-  if (budget == nullptr) {
-    return true;
-  }
-  const auto& stats = projected.stylesheet.securityStats();
-  const std::optional<std::size_t> retainedBytes =
-      components::ParsedPayloadResourceBudget::estimateStylesheetBytes(
-          sourceBytes, stats.componentValues, stats.declarations, stats.rules,
-          projected.selectorCacheBytes());
-  if (!retainedBytes.has_value()) {
-    budget->recordRefusal(entity, components::ParsedPayloadResourceBudget::Category::Stylesheet);
-    return false;
-  }
-  return budget->reserve(entity, *retainedBytes,
-                         components::ParsedPayloadResourceBudget::Category::Stylesheet);
-}
-
-std::optional<ParseDiagnostic> EnableCssStylesheetWithBudget(
-    AttributeParseContext& context, SVGStyleElement element, const XMLQualifiedNameRef& name,
-    components::StylesheetComponent& stylesheet) {
-  const RcString retainedText = stylesheet.text;
-  const components::StylesheetSourceMap sourceMap = std::move(stylesheet.sourceMap);
-  const bool wasDisabled = stylesheet.disabled;
-  stylesheet = stylesheet.withoutContents();
-  stylesheet.disabled = wasDisabled;
-  if (retainedText.empty()) {
-    return std::nullopt;
-  }
-
-  const EntityHandle handle = element.unsafeEntityHandle();
-  auto* budget = handle.registry()->ctx().find<components::ParsedPayloadResourceBudget>();
-  std::optional<std::size_t> projectedSourceBytes;
-  if (!PreflightEnabledStylesheet(budget, handle.entity(), retainedText.size(),
-                                  projectedSourceBytes)) {
-    return StylePayloadBudgetDiagnostic(context, element, name);
-  }
-
-  components::StylesheetComponent projected = stylesheet.withoutContents();
-  projected.disabled = wasDisabled;
-  ParseWarningSink warnings;
-  projected.parseStylesheet(std::string_view(retainedText), sourceMap, warnings);
-  if (!ReserveEnabledStylesheet(budget, handle.entity(), *projectedSourceBytes, projected)) {
-    return StylePayloadBudgetDiagnostic(context, element, name);
-  }
-  stylesheet = std::move(projected);
-  return std::nullopt;
-}
-
 void DisableCssStylesheetWithBudget(SVGStyleElement element,
                                     components::StylesheetComponent& stylesheet) {
   const RcString retainedText = stylesheet.text;
@@ -1604,7 +1525,9 @@ std::optional<ParseDiagnostic> ParseAttribute<SVGStyleElement>(AttributeParseCon
     const bool wasCss = stylesheet.isCssType();
     stylesheet.type = RcString(value);
     if (context.typedAttributesOnly && !wasCss && stylesheet.isCssType()) {
-      return EnableCssStylesheetWithBudget(context, element, name, stylesheet);
+      const EntityHandle handle = element.unsafeEntityHandle();
+      return handle.registry()->ctx().get<components::SVGDocumentContext>().readNewCssContents(
+          handle);
     }
     if (context.typedAttributesOnly && wasCss && !stylesheet.isCssType()) {
       DisableCssStylesheetWithBudget(element, stylesheet);

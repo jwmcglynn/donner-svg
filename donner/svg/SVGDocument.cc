@@ -1526,6 +1526,17 @@ std::optional<xml::XMLNode> ResolveContentTargetNode(EntityHandle handle) {
   return node;
 }
 
+/// See \ref components::SVGDocumentContext::readNewCssContents.
+std::optional<ParseDiagnostic> ReadNewCssContents(EntityHandle element) {
+  const std::optional<xml::XMLNode> node = ResolveContentTargetNode(element);
+  if (!node.has_value()) {
+    return std::nullopt;
+  }
+  std::optional<ParseDiagnostic> diagnostic = ParseNewStyleContents(element, *node);
+  MarkStylesheetChanged(element);
+  return diagnostic;
+}
+
 bool IsDescriptiveElementType(ElementType elementType) {
   return elementType == ElementType::Title || elementType == ElementType::Desc ||
          elementType == ElementType::Metadata;
@@ -1763,6 +1774,7 @@ SVGDocument::SVGDocument(SVGDocumentHandle documentState, Settings settings,
   ctx.invalidateTextLayout = [](EntityHandle handle) {
     (void)components::InvalidateTextLayout(handle);
   };
+  ctx.readNewCssContents = &ReadNewCssContents;
   if (ontoEntityHandle) {
     ctx.rootEntity = SVGSVGElement::CreateOn(ontoEntityHandle, settings.userAgentStylesheet)
                          .unsafeEntityHandle()

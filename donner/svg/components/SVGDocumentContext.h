@@ -182,6 +182,10 @@ public:
   /// introducing a dependency cycle from `components_core` to `text_invalidation`.
   void (*invalidateTextLayout)(EntityHandle) = nullptr;
 
+  /// Reads the child nodes of a `<style>` whose type became CSS, as after a parse, and returns an
+  /// error if the style sheet exceeds a limit. Installed by \ref SVGDocument.
+  std::optional<ParseDiagnostic> (*readNewCssContents)(EntityHandle) = nullptr;
+
   /// Nesting depth of active batch mutations that project `<text>`, descriptive, or `<style>`
   /// content once after XML tree changes complete, suppressing per-child refreshes in
   /// \ref TreeMutation.
