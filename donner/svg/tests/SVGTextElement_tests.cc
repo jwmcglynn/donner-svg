@@ -469,9 +469,8 @@ TEST(SVGTextElementPublicApiTests, VerticalTextPathLengthMatchesStraightTextAdva
       ASSERT_THAT(advance, testing::Gt(0.0));
       EXPECT_THAT(onPath.getComputedTextLength(), testing::DoubleNear(advance, 1e-6));
       EXPECT_THAT(onPath.getSubStringLength(0, 1), Optional(testing::DoubleNear(advance, 1e-6)));
-      const Vector2d start = ValueOrTestFailure(onPath.getStartPositionOfChar(0));
-      EXPECT_THAT(onPath.getEndPositionOfChar(0),
-                  Optional(Vector2Near(start.x, start.y + advance)));
+      EXPECT_THAT(onPath.getStartPositionOfChar(0), Optional(Vector2Near(40.0, 10.0)));
+      EXPECT_THAT(onPath.getEndPositionOfChar(0), Optional(Vector2Near(40.0, 10.0 + advance)));
     }
   }
 }
@@ -512,6 +511,39 @@ TEST(SVGTextElementPublicApiTests, PathEndpointIncludesAuthoredRotationInBothWri
       const Vector2d start = ValueOrTestFailure(text.getStartPositionOfChar(0));
       EXPECT_THAT(text.getEndPositionOfChar(0),
                   Optional(Vector2Near(start.x - 12.0, start.y + 16.0)));
+    }
+  }
+}
+
+TEST(SVGTextElementPublicApiTests, VerticalCharacterPositionsStayOnTheTextPosition) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  // Without baseline properties, the alignment point of the first character is the text position.
+  // Each later character starts where the previous one ends, on the same vertical line.
+  struct Case {
+    std::string_view style;
+    double direction = 1.0;  ///< 1 if the line goes down, -1 if it goes up.
+  };
+  for (const Case& c : {Case{"writing-mode:vertical-rl;text-orientation:upright"},
+                        Case{"writing-mode:vertical-lr;text-orientation:upright"},
+                        Case{"writing-mode:vertical-rl;text-orientation:mixed"},
+                        Case{"writing-mode:vertical-lr;text-orientation:mixed"},
+                        Case{"writing-mode:sideways-rl"}, Case{"writing-mode:sideways-lr", -1.0}}) {
+    SCOPED_TRACE(c.style);
+    SVGDocument document = instantiateSubtree(
+        "<text id='t' x='100' y='50' font-size='20' style='" + std::string(c.style) +
+        "'>H<tspan style='text-orientation:upright'>H</tspan>H</text>");
+    auto element = document.querySelector("#t");
+    ASSERT_THAT(element, Optional(testing::_));
+    const auto text = element->cast<SVGTextElement>();
+    ASSERT_THAT(text.getNumberOfChars(), Eq(3));
+    double y = 50.0;
+    for (std::size_t index = 0; index < 3; ++index) {
+      SCOPED_TRACE(index);
+      const double advance = ValueOrTestFailure(text.getSubStringLength(index, 1));
+      ASSERT_THAT(advance, testing::Gt(0.0));
+      EXPECT_THAT(text.getStartPositionOfChar(index), Optional(Vector2Near(100.0, y)));
+      y += c.direction * advance;
+      EXPECT_THAT(text.getEndPositionOfChar(index), Optional(Vector2Near(100.0, y)));
     }
   }
 }
@@ -566,9 +598,8 @@ TEST(SVGTextElementPublicApiTests, UprightPathEndpointIncludesAuthoredRotation) 
         ASSERT_THAT(run->glyphs[1].yAdvance, testing::DoubleEq(0.0));
         EXPECT_THAT(text.getEndPositionOfChar(1), Eq(text.getEndPositionOfChar(0)));
       }
-      const Vector2d start = ValueOrTestFailure(text.getStartPositionOfChar(0));
-      EXPECT_THAT(text.getEndPositionOfChar(0),
-                  Optional(Vector2Near(start.x - 12.0, start.y + 16.0)));
+      EXPECT_THAT(text.getStartPositionOfChar(0), Optional(Vector2Near(20.0, 20.0)));
+      EXPECT_THAT(text.getEndPositionOfChar(0), Optional(Vector2Near(8.0, 36.0)));
     }
   }
 }
