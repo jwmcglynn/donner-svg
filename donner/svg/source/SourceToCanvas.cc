@@ -3521,6 +3521,16 @@ bool AcceptAllDraftsOrExplain(SourceViewImpl& impl, SourceEditResult& outResult)
   return false;
 }
 
+/// Range for \ref SourceViewImpl::retryDraftsImpl that no draft touches. Drafts over a limit are
+/// tried for every range.
+constexpr std::pair<std::size_t, std::size_t> kOnlyDraftsOverALimit{
+    std::numeric_limits<std::size_t>::max(), std::numeric_limits<std::size_t>::max()};
+
+/// Whether the text of the pane has a size that is allowed.
+bool PaneFits(const SourceViewImpl& impl) {
+  return impl.drafts.documentToPaneOffset(impl.sourceText.size()) <= impl.options.maximumSourceSize;
+}
+
 /// Whether a draft contains a part of the pane text `[paneStart, paneEnd)`, or touches it if it is
 /// empty.
 bool HasDraftInPaneRange(const SourceDraftList& drafts, std::size_t paneStart,
@@ -3540,10 +3550,16 @@ bool HasDraftInPaneRange(const SourceDraftList& drafts, std::size_t paneStart,
   return false;
 }
 
-/// Try the drafts that had to wait while the user typed, after \p edit stayed a draft.
+/// Try the drafts that had to wait while the user typed, after \p edit stayed a draft, and those
+/// over a limit if the text of the pane has a size that is allowed.
 void RetryWaitingDrafts(SourceViewImpl& impl, const SourceEdit& edit, SourceEditResult& result) {
-  if (!std::exchange(impl.hasDeferredDraftRetry, false) ||
-      impl.retryDraftsImpl(/*readWholeText=*/false) == 0) {
+  std::size_t accepted = 0;
+  if (std::exchange(impl.hasDeferredDraftRetry, false)) {
+    accepted = impl.retryDraftsImpl(/*readWholeText=*/false);
+  } else if (impl.drafts.hasLimitError() && PaneFits(impl)) {
+    accepted = impl.retryDraftsImpl(/*readWholeText=*/false, kOnlyDraftsOverALimit);
+  }
+  if (accepted == 0) {
     return;
   }
   if (!HasDraftInPaneRange(impl.drafts, edit.start, edit.start + edit.replacement.size())) {
@@ -3618,7 +3634,7 @@ bool DraftInRetryScope(const SourceDraft& draft,
 void UpdateLimitError(SourceViewImpl& impl, const SourceDraft& tried,
                       const SourceEditResult& result) {
   if (!tried.limitExceeded || result.limitExceeded || !result.diagnostic.has_value() ||
-      impl.drafts.documentToPaneOffset(impl.sourceText.size()) > impl.options.maximumSourceSize) {
+      !PaneFits(impl)) {
     return;
   }
   std::vector<SourceDraft>& drafts = impl.drafts.mutableEntries();
