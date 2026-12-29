@@ -1795,8 +1795,12 @@ bool SVGDocument::dispatchAnimationEvent(std::string_view name, const SVGElement
   return true;
 }
 
-bool SVGDocument::dispatchAnimationEventToPath(std::string_view name,
+void SVGDocument::dispatchAnimationEventToPath(std::string_view name,
                                                std::span<const SVGElement> path) {
+  if (const DocumentReadAccess access = documentState_->read();
+      !components::AnimationSystem().mayWaitForEvent(access.registry(), name)) {
+    return;
+  }
   DocumentMutationBatch mutation(*documentState_, true);
   Registry& registry = mutation.access().registry();
   std::vector<Entity> entities;
@@ -1812,10 +1816,9 @@ bool SVGDocument::dispatchAnimationEventToPath(std::string_view name,
           registry, entities, name,
           registry.ctx().get<components::SVGDocumentContext>().documentTime)) {
     mutation.cancel();
-    return false;
+    return;
   }
   components::RenderingContext(registry).invalidateRenderTree();
-  return true;
 }
 
 bool SVGDocument::beginAnimation(const SVGElement& animation, double offset) {

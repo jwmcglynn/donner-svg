@@ -326,7 +326,6 @@ public:
    * - Inside an instance of a `<use>` element, only the `<use>` and its ancestors can take the
    *   focus. If an element in an instance is removed and the pointer is then over its parent, the
    *   `<use>` receives another `mouseover`.
-   * - \ref DomEvent::stopPropagation does not stop declarative animations that wait for the event.
    * - An element that was removed and inserted again before the next action counts as if it had
    *   stayed.
    * - If a listener sends an action of the same pointer, the remaining events of the first action
@@ -484,15 +483,6 @@ private:
 
   /// Get what is at a position: the frontmost element, or the root element if there is none.
   PointerPath pathAt(const Vector2d& point);
-
-  /**
-   * Get the elements at which declarative animations get an event.
-   *
-   * @param scopes Where the event is sent, not empty.
-   * @param bubbles Whether the event bubbles.
-   */
-  static std::vector<SVGElement> AnimationPath(std::span<const DomEvent::Scope> scopes,
-                                               bool bubbles);
 
   /**
    * Send one event to listeners and to the declarative animations that wait for it.

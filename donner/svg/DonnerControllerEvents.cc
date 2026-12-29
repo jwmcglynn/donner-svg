@@ -268,36 +268,13 @@ bool DonnerController::send(std::string_view type, const EventTarget& target, Do
   return send(type, scopes, std::move(init));
 }
 
-std::vector<SVGElement> DonnerController::AnimationPath(std::span<const DomEvent::Scope> scopes,
-                                                        bool bubbles) {
-  std::vector<SVGElement> result;
-  for (const DomEvent::Scope& scope : scopes) {
-    result.insert(result.end(), scope.instances.begin(), scope.instances.end());
-  }
-  const DomEvent::Scope& outermost = scopes.back();
-  if (!outermost.instances.empty()) {
-    // INVARIANT: This event stays in the instance, so it does not reach the rest of the document.
-    return bubbles ? result : std::vector<SVGElement>{result.front()};
-  }
-  const std::vector<SVGElement> elements = bubbles
-                                               ? InclusiveAncestors(outermost.target.value())
-                                               : std::vector<SVGElement>{outermost.target.value()};
-  result.insert(result.end(), elements.begin(), elements.end());
-  return result;
-}
-
 bool DonnerController::send(std::string_view type, std::span<const DomEvent::Scope> scopes,
                             DomEventInit init) {
   if (scopes.empty()) {
     return true;
   }
-  // INVARIANT: Find the path before the listeners run. They can move or remove the target, and
-  // animations have to get the event at the same elements as listeners.
-  const std::vector<SVGElement> path = AnimationPath(scopes, init.bubbles);
   DomEvent event(type, std::move(init));
-  const bool allowed = event.dispatch(document_.handle(), scopes).value();
-  document_.dispatchAnimationEventToPath(type, path);
-  return allowed;
+  return event.dispatch(document_.handle(), scopes).value();
 }
 
 void DonnerController::sendMove(std::string_view type, const EventTarget& target,

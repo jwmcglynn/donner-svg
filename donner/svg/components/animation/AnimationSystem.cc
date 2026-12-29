@@ -1114,6 +1114,23 @@ bool AnimationSystem::dispatchEvent(Registry& registry, Entity targetEntity, std
                              documentTime);
 }
 
+bool AnimationSystem::mayWaitForEvent(const Registry& registry, std::string_view name) const {
+  // INVARIANT: Read the attributes, because the parsed timing can be stale and refreshing it needs
+  // write access.
+  const auto mentions = [name](const donner::components::AttributesComponent& attributes,
+                               std::string_view attribute) {
+    const std::optional<RcString> value = attributes.getAttribute(attribute);
+    return value.has_value() && std::string_view(*value).find(name) != std::string_view::npos;
+  };
+  const auto animations =
+      registry
+          .view<const AnimationTimingComponent, const donner::components::AttributesComponent>();
+  return std::ranges::any_of(animations, [&](Entity entity) {
+    const auto& attributes = animations.get<const donner::components::AttributesComponent>(entity);
+    return mentions(attributes, "begin") || mentions(attributes, "end");
+  });
+}
+
 bool AnimationSystem::dispatchEventToPath(Registry& registry, std::span<const Entity> path,
                                           std::string_view name, double documentTime) {
   if (name.empty() || name.size() > 128 || !std::isfinite(documentTime)) {

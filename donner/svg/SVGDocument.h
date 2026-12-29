@@ -640,17 +640,6 @@ public:
   bool dispatchAnimationEvent(std::string_view name, const SVGElement& target, bool bubbles = true,
                               std::span<const SVGElement> instancePath = {});
 
-  /**
-   * Deliver a named event to declarative timing at exactly the given elements. Use this if event
-   * listeners ran before, because they can move or remove the elements that the event reaches. An
-   * ID in a timing value stands for the element that has it when this is called.
-   *
-   * @param name Event name, at most 128 bytes.
-   * @param path Elements of this document that the event reaches, found before the listeners ran.
-   * @return Whether a runtime timing instance was retained; secure documents reject events.
-   */
-  bool dispatchAnimationEventToPath(std::string_view name, std::span<const SVGElement> path);
-
   /** Schedule a begin instance for an attached animation element. An end that was scheduled for the
    * same time before, and ended no interval, does not apply to the new one.
    * @param animation Animation element in this document.
@@ -896,6 +885,17 @@ public:
   std::optional<SVGElement> resolveFragment(const RcString& href) const;
 
 private:
+  friend class DomEvent;
+
+  /**
+   * Give an event to the declarative animations that wait for it at one of the given elements. An
+   * ID in a timing value stands for the element that has it when this is called.
+   *
+   * @param name Event name. Nothing waits for a name of more than 128 bytes.
+   * @param path Elements of this document, found before the listeners ran.
+   */
+  void dispatchAnimationEventToPath(std::string_view name, std::span<const SVGElement> path);
+
   bool scheduleAnimationBoundary(const SVGElement& animation, double offset, bool begin);
   /**
    * Apply every XML mutation in \p result to this SVG document's semantic projection, keeping the

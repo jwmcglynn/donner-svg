@@ -816,8 +816,9 @@ public:
    * bubbles, up to the document. Changes that a listener makes to the tree do not change which
    * elements the event reaches.
    *
-   * This does not start declarative animations; see
-   * \ref donner::svg::SVGDocument::dispatchAnimationEvent.
+   * Afterwards, declarative animations that wait for the event at one of the elements get it. They
+   * do not get it at an element where \ref DomEvent::stopPropagation kept it away or a listener
+   * called \ref DomEvent::preventDefault.
    *
    * @pre In \ref donner::svg::ThreadingMode::ConcurrentDom, this thread does not hold access to the
    * document.
