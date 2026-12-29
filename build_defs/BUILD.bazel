@@ -374,6 +374,17 @@ configured_dependency_audit_test(
     target = "//donner/svg/renderer",
 )
 
+# Rendering an SVG needs no JavaScript engine.
+configured_dependency_audit_test(
+    name = "renderer_no_script_dependency_test",
+    forbidden_packages = [
+        "//donner/script",
+        "@quickjs-ng//",
+    ],
+    required = ["//donner/svg:svg"],
+    target = "//donner/svg/renderer",
+)
+
 sh_test(
     name = "configured_link_input_audit_negative_tests",
     size = "small",
