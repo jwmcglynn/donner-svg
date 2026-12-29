@@ -2040,6 +2040,71 @@ TEST(SVGDocument, DescriptionWithoutAttributeRoomStaysEmpty) {
   EXPECT_THAT(description != nullptr ? description->text : RcString(), Eq(""));
 }
 
+/// An element whose text shares the budget for parsed values with the attributes of others.
+struct BudgetContentsCase {
+  std::string_view tag;
+  std::string_view text;
+};
+
+void PrintTo(const BudgetContentsCase& value, std::ostream* os) {
+  *os << value.tag;
+}
+
+constexpr std::array<BudgetContentsCase, 3> kBudgetContentsCases = {
+    BudgetContentsCase{"text", "hello"}, BudgetContentsCase{"title", "hello"},
+    BudgetContentsCase{"style", "a{x:1}"}};
+
+/// Enough bytes to read any of \ref kBudgetContentsCases.
+constexpr std::size_t kBytesToShare = 4096;
+
+/// An attribute with one letter and this value needs all of \ref kBytesToShare: 128 bytes, and 64
+/// for each byte of the name and the value.
+const std::string kValueWithAllBytes = std::string((kBytesToShare - 128) / 64 - 2, '0') + "5";
+
+/// The text or the style sheet that \p element uses, which can be empty although it has text nodes.
+RcString ContentsInUse(const SVGElement& element) {
+  const EntityHandle handle = element.entityHandle();
+  if (const auto* text = handle.try_get<components::TextComponent>()) {
+    return text->text;
+  }
+  if (const auto* stylesheet = handle.try_get<components::StylesheetComponent>()) {
+    return stylesheet->text;
+  }
+  const auto* descriptive = handle.try_get<components::DescriptiveTextComponent>();
+  return descriptive != nullptr ? descriptive->text : RcString();
+}
+
+class CreatedContentsBudgetTest : public testing::TestWithParam<BudgetContentsCase> {};
+
+/// Elements that code creates have no XML node, and lose and get their contents like others.
+TEST_P(CreatedContentsBudgetTest, UsesTheContentsAgainOnceThereIsRoom) {
+  SVGDocument document;
+  auto& context = document.registry().ctx();
+  context.erase<components::ParsedPayloadResourceBudget>();
+  context.emplace<components::ParsedPayloadResourceBudget>(
+      components::ParsedPayloadResourceBudget::Limits{.maximumRetainedBytes = kBytesToShare});
+  SVGElement element = SVGElement::CreateElement(document, GetParam().tag).value();
+  EXPECT_THAT(element.setTextContent(GetParam().text), Succeeds());
+  EXPECT_THAT(document.svgElement().appendChild(element), Succeeds());
+  EXPECT_THAT(ContentsInUse(element), Eq(GetParam().text));
+  {
+    SVGRectElement rect = SVGRectElement::Create(document);
+    EXPECT_THAT(rect.setAttribute("x", kValueWithAllBytes), Succeeds());
+    EXPECT_THAT(document.svgElement().insertBefore(rect, element), Succeeds());
+    EXPECT_THAT(rect.x(), Eq(Lengthd(5)));
+    EXPECT_THAT(ContentsInUse(element), Eq(""));
+    rect.remove();
+  }
+  document.setTime(1);
+  EXPECT_THAT(ContentsInUse(element), Eq(GetParam().text));
+  document.setTime(2);
+  EXPECT_THAT(ContentsInUse(element), Eq(GetParam().text));
+}
+
+INSTANTIATE_TEST_SUITE_P(SVGDocument, CreatedContentsBudgetTest,
+                         testing::ValuesIn(kBudgetContentsCases),
+                         [](const auto& info) { return std::string(info.param.tag); });
+
 /// The parameter tells whether there is a source view.
 class PrefixInLocalNameTest : public testing::TestWithParam<bool> {};
 
