@@ -290,12 +290,10 @@ Box2d ComputeTextBounds(const TextEngine& textEngine, const std::vector<TextRun>
 
     const float runFontSizePx = run.usedFontSizePx;
 
-    // Em-box vertical extent from font v-metrics (ascent above baseline,
-    // |descent| below), not the raw font size.
     const float runScale =
         run.font ? textEngine.scaleForPixelHeight(run.font, runFontSizePx) : 0.0f;
-    double emTop = static_cast<double>(runFontSizePx);  // fallback: full size above baseline
-    double emBottom = 0.0;                              // fallback: baseline
+    double emTop = static_cast<double>(runFontSizePx);
+    double emBottom = 0.0;
     if (run.font && runScale > 0.0f) {
       const FontVMetrics metrics = textEngine.fontVMetrics(run.font);
       emTop = static_cast<double>(metrics.ascent) * runScale;
