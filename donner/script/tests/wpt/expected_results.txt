@@ -100,7 +100,7 @@ svg/geometry/parsing/cx-invalid.svg: OK
   PASS e.style['cx'] = "10px 20px" should not set the property value
 
 svg/geometry/parsing/cx-valid.svg: OK
-  FAIL e.style['cx'] = "0" should set the property value
+  PASS e.style['cx'] = "0" should set the property value
   PASS e.style['cx'] = "-1px" should set the property value
   PASS e.style['cx'] = "calc(2em + 3ex)" should set the property value
   PASS e.style['cx'] = "4%" should set the property value
@@ -134,7 +134,7 @@ svg/geometry/parsing/cy-invalid.svg: OK
   PASS e.style['cy'] = "10px 20px" should not set the property value
 
 svg/geometry/parsing/cy-valid.svg: OK
-  FAIL e.style['cy'] = "0" should set the property value
+  PASS e.style['cy'] = "0" should set the property value
   PASS e.style['cy'] = "-1px" should set the property value
   PASS e.style['cy'] = "calc(2em + 3ex)" should set the property value
   PASS e.style['cy'] = "4%" should set the property value
@@ -257,7 +257,7 @@ svg/geometry/parsing/r-invalid.svg: OK
   PASS e.style['r'] = "-10%" should not set the property value
 
 svg/geometry/parsing/r-valid.svg: OK
-  FAIL e.style['r'] = "0" should set the property value
+  PASS e.style['r'] = "0" should set the property value
   PASS e.style['r'] = "1px" should set the property value
   PASS e.style['r'] = "calc(2em + 3ex)" should set the property value
   PASS e.style['r'] = "4%" should set the property value
@@ -295,7 +295,7 @@ svg/geometry/parsing/rx-invalid.svg: OK
 
 svg/geometry/parsing/rx-valid.svg: OK
   PASS e.style['rx'] = "auto" should set the property value
-  FAIL e.style['rx'] = "0" should set the property value
+  PASS e.style['rx'] = "0" should set the property value
   PASS e.style['rx'] = "1px" should set the property value
   PASS e.style['rx'] = "calc(2em + 3ex)" should set the property value
   PASS e.style['rx'] = "4%" should set the property value
@@ -333,7 +333,7 @@ svg/geometry/parsing/ry-invalid.svg: OK
 
 svg/geometry/parsing/ry-valid.svg: OK
   PASS e.style['ry'] = "auto" should set the property value
-  FAIL e.style['ry'] = "0" should set the property value
+  PASS e.style['ry'] = "0" should set the property value
   PASS e.style['ry'] = "1px" should set the property value
   PASS e.style['ry'] = "calc(2em + 3ex)" should set the property value
   PASS e.style['ry'] = "4%" should set the property value
@@ -434,7 +434,7 @@ svg/geometry/parsing/x-invalid.svg: OK
   PASS e.style['x'] = "10px 20px" should not set the property value
 
 svg/geometry/parsing/x-valid.svg: OK
-  FAIL e.style['x'] = "0" should set the property value
+  PASS e.style['x'] = "0" should set the property value
   PASS e.style['x'] = "-1px" should set the property value
   PASS e.style['x'] = "calc(2em + 3ex)" should set the property value
   PASS e.style['x'] = "4%" should set the property value
@@ -468,7 +468,7 @@ svg/geometry/parsing/y-invalid.svg: OK
   PASS e.style['y'] = "10px 20px" should not set the property value
 
 svg/geometry/parsing/y-valid.svg: OK
-  FAIL e.style['y'] = "0" should set the property value
+  PASS e.style['y'] = "0" should set the property value
   PASS e.style['y'] = "-1px" should set the property value
   PASS e.style['y'] = "calc(2em + 3ex)" should set the property value
   PASS e.style['y'] = "4%" should set the property value
@@ -499,9 +499,9 @@ svg/interact/parsing/pointer-events-invalid.svg: OK
 svg/interact/parsing/pointer-events-valid.svg: OK
   PASS e.style['pointer-events'] = "auto" should set the property value
   PASS e.style['pointer-events'] = "bounding-box" should set the property value
-  FAIL e.style['pointer-events'] = "visiblePainted" should set the property value
-  FAIL e.style['pointer-events'] = "visibleFill" should set the property value
-  FAIL e.style['pointer-events'] = "visibleStroke" should set the property value
+  PASS e.style['pointer-events'] = "visiblePainted" should set the property value
+  PASS e.style['pointer-events'] = "visibleFill" should set the property value
+  PASS e.style['pointer-events'] = "visibleStroke" should set the property value
   PASS e.style['pointer-events'] = "visible" should set the property value
   PASS e.style['pointer-events'] = "painted" should set the property value
   PASS e.style['pointer-events'] = "fill" should set the property value
@@ -745,9 +745,9 @@ svg/painting/parsing/fill-opacity-valid.svg: OK
   PASS e.style['fill-opacity'] = "-1" should set the property value
   PASS e.style['fill-opacity'] = "0.5" should set the property value
   PASS e.style['fill-opacity'] = "3" should set the property value
-  FAIL e.style['fill-opacity'] = "-100%" should set the property value
-  FAIL e.style['fill-opacity'] = "50%" should set the property value
-  FAIL e.style['fill-opacity'] = "300%" should set the property value
+  PASS e.style['fill-opacity'] = "-100%" should set the property value
+  PASS e.style['fill-opacity'] = "50%" should set the property value
+  PASS e.style['fill-opacity'] = "300%" should set the property value
 
 svg/painting/parsing/fill-rule-computed.svg: OK
   FAIL Property fill-rule value 'nonzero'
@@ -876,18 +876,18 @@ svg/painting/parsing/paint-order-valid.svg: OK
   PASS e.style['paint-order'] = "fill" should set the property value
   PASS e.style['paint-order'] = "stroke" should set the property value
   PASS e.style['paint-order'] = "markers" should set the property value
-  FAIL e.style['paint-order'] = "fill stroke" should set the property value
+  PASS e.style['paint-order'] = "fill stroke" should set the property value
   PASS e.style['paint-order'] = "fill markers" should set the property value
-  FAIL e.style['paint-order'] = "stroke fill" should set the property value
+  PASS e.style['paint-order'] = "stroke fill" should set the property value
   PASS e.style['paint-order'] = "stroke markers" should set the property value
-  FAIL e.style['paint-order'] = "markers fill" should set the property value
+  PASS e.style['paint-order'] = "markers fill" should set the property value
   PASS e.style['paint-order'] = "markers stroke" should set the property value
-  FAIL e.style['paint-order'] = "fill stroke markers" should set the property value
-  FAIL e.style['paint-order'] = "fill markers stroke" should set the property value
-  FAIL e.style['paint-order'] = "stroke fill markers" should set the property value
-  FAIL e.style['paint-order'] = "stroke markers fill" should set the property value
-  FAIL e.style['paint-order'] = "markers fill stroke" should set the property value
-  FAIL e.style['paint-order'] = "markers stroke fill" should set the property value
+  PASS e.style['paint-order'] = "fill stroke markers" should set the property value
+  PASS e.style['paint-order'] = "fill markers stroke" should set the property value
+  PASS e.style['paint-order'] = "stroke fill markers" should set the property value
+  PASS e.style['paint-order'] = "stroke markers fill" should set the property value
+  PASS e.style['paint-order'] = "markers fill stroke" should set the property value
+  PASS e.style['paint-order'] = "markers stroke fill" should set the property value
 
 svg/painting/parsing/shape-rendering-computed.svg: OK
   FAIL Property shape-rendering value 'auto'
@@ -937,12 +937,12 @@ svg/painting/parsing/stroke-dasharray-valid.svg: OK
   PASS e.style['stroke-dasharray'] = "10px" should set the property value
   PASS e.style['stroke-dasharray'] = "20%" should set the property value
   PASS e.style['stroke-dasharray'] = "calc(2em + 3ex)" should set the property value
-  FAIL e.style['stroke-dasharray'] = "10pt 20% 30pc 40in" should set the property value
+  PASS e.style['stroke-dasharray'] = "10pt 20% 30pc 40in" should set the property value
   PASS e.style['stroke-dasharray'] = "10vmin, 20vmax, 30em, 40ex" should set the property value
   PASS e.style['stroke-dasharray'] = "0, 5" should set the property value
   PASS e.style['stroke-dasharray'] = "calc(3)" should set the property value
-  FAIL e.style['stroke-dasharray'] = "calc(2 + 1)" should set the property value
-  FAIL e.style['stroke-dasharray'] = "calc(2 + (7 - 5))" should set the property value
+  PASS e.style['stroke-dasharray'] = "calc(2 + 1)" should set the property value
+  PASS e.style['stroke-dasharray'] = "calc(2 + (7 - 5))" should set the property value
 
 svg/painting/parsing/stroke-dashoffset-computed.svg: OK
   FAIL Property stroke-dashoffset value '10'
@@ -972,11 +972,11 @@ svg/painting/parsing/stroke-dashoffset-valid.svg: OK
   PASS e.style['stroke-dashoffset'] = "10px" should set the property value
   PASS e.style['stroke-dashoffset'] = "-20%" should set the property value
   PASS e.style['stroke-dashoffset'] = "30" should set the property value
-  FAIL e.style['stroke-dashoffset'] = "40Q" should set the property value
+  PASS e.style['stroke-dashoffset'] = "40Q" should set the property value
   PASS e.style['stroke-dashoffset'] = "calc(2em + 3ex)" should set the property value
   PASS e.style['stroke-dashoffset'] = "calc(3)" should set the property value
-  FAIL e.style['stroke-dashoffset'] = "calc(2 + 1)" should set the property value
-  FAIL e.style['stroke-dashoffset'] = "calc(2 + (7 - 5))" should set the property value
+  PASS e.style['stroke-dashoffset'] = "calc(2 + 1)" should set the property value
+  PASS e.style['stroke-dashoffset'] = "calc(2 + (7 - 5))" should set the property value
 
 svg/painting/parsing/stroke-invalid.svg: OK
   PASS e.style['stroke'] = "auto" should not set the property value
@@ -1048,9 +1048,9 @@ svg/painting/parsing/stroke-opacity-valid.svg: OK
   PASS e.style['stroke-opacity'] = "-1" should set the property value
   PASS e.style['stroke-opacity'] = "0.5" should set the property value
   PASS e.style['stroke-opacity'] = "3" should set the property value
-  FAIL e.style['stroke-opacity'] = "-100%" should set the property value
-  FAIL e.style['stroke-opacity'] = "50%" should set the property value
-  FAIL e.style['stroke-opacity'] = "300%" should set the property value
+  PASS e.style['stroke-opacity'] = "-100%" should set the property value
+  PASS e.style['stroke-opacity'] = "50%" should set the property value
+  PASS e.style['stroke-opacity'] = "300%" should set the property value
 
 svg/painting/parsing/stroke-valid.svg: OK
   PASS e.style['stroke'] = "none" should set the property value
@@ -1101,8 +1101,8 @@ svg/painting/parsing/stroke-width-valid.svg: OK
   PASS e.style['stroke-width'] = "5vmin" should set the property value
   PASS e.style['stroke-width'] = "calc(50% + 60px)" should set the property value
   PASS e.style['stroke-width'] = "calc(3)" should set the property value
-  FAIL e.style['stroke-width'] = "calc(2 + 1)" should set the property value
-  FAIL e.style['stroke-width'] = "calc(2 + (7 - 5))" should set the property value
+  PASS e.style['stroke-width'] = "calc(2 + 1)" should set the property value
+  PASS e.style['stroke-width'] = "calc(2 + (7 - 5))" should set the property value
 
 svg/painting/parsing/text-rendering-computed.svg: OK
   FAIL Property text-rendering value 'auto'
@@ -1213,11 +1213,11 @@ svg/path/parsing/path-length-invalid.tentative.svg: OK
 
 svg/path/parsing/path-length-valid.tentative.svg: OK
   PASS e.style['path-length'] = "none" should set the property value
-  FAIL e.style['path-length'] = "0" should set the property value
+  PASS e.style['path-length'] = "0" should set the property value
   PASS e.style['path-length'] = "100px" should set the property value
   PASS e.style['path-length'] = "10em" should set the property value
   PASS e.style['path-length'] = "2rem" should set the property value
-  FAIL e.style['path-length'] = "calc(1px + 2px)" should set the property value
+  PASS e.style['path-length'] = "calc(1px + 2px)" should set the property value
   FAIL e.style['path-length'] = "calc(10px + 2em)" should set the property value
 
 svg/path/property/d-interpolation-arc-zero-radius.svg: OK
@@ -1519,12 +1519,12 @@ svg/pservers/parsing/stop-color-valid.svg: OK
   PASS e.style['stop-color'] = "white" should set the property value
   PASS e.style['stop-color'] = "transparent" should set the property value
   PASS e.style['stop-color'] = "rgb(255, 255, 255)" should set the property value
-  FAIL e.style['stop-color'] = "#ffffff" should set the property value
-  FAIL e.style['stop-color'] = "rgba(255, 255, 255, 1.0)" should set the property value
+  PASS e.style['stop-color'] = "#ffffff" should set the property value
+  PASS e.style['stop-color'] = "rgba(255, 255, 255, 1.0)" should set the property value
   PASS e.style['stop-color'] = "rgba(255, 255, 255, 0.4)" should set the property value
-  FAIL e.style['stop-color'] = "hsl(0deg, 100%, 100%)" should set the property value
-  FAIL e.style['stop-color'] = "hsla(0deg, 100%, 100%, 1.0)" should set the property value
-  FAIL e.style['stop-color'] = "hsla(0deg, 100%, 100%, 0.4)" should set the property value
+  PASS e.style['stop-color'] = "hsl(0deg, 100%, 100%)" should set the property value
+  PASS e.style['stop-color'] = "hsla(0deg, 100%, 100%, 1.0)" should set the property value
+  PASS e.style['stop-color'] = "hsla(0deg, 100%, 100%, 0.4)" should set the property value
 
 svg/pservers/parsing/stop-opacity-computed.svg: OK
   FAIL Property stop-opacity value '-1'
@@ -1542,9 +1542,9 @@ svg/pservers/parsing/stop-opacity-valid.svg: OK
   PASS e.style['stop-opacity'] = "-1" should set the property value
   PASS e.style['stop-opacity'] = "0.5" should set the property value
   PASS e.style['stop-opacity'] = "3" should set the property value
-  FAIL e.style['stop-opacity'] = "-100%" should set the property value
-  FAIL e.style['stop-opacity'] = "50%" should set the property value
-  FAIL e.style['stop-opacity'] = "300%" should set the property value
+  PASS e.style['stop-opacity'] = "-100%" should set the property value
+  PASS e.style['stop-opacity'] = "50%" should set the property value
+  PASS e.style['stop-opacity'] = "300%" should set the property value
 
 svg/pservers/scripted/stop-color-inheritance-currentcolor.svg: OK
   FAIL "currentcolor" is inherited as a keyword
@@ -1737,7 +1737,7 @@ svg/text/parsing/inline-size-invalid.svg: OK
 
 svg/text/parsing/inline-size-valid.svg: OK
   PASS e.style['inline-size'] = "auto" should set the property value
-  FAIL e.style['inline-size'] = "0" should set the property value
+  PASS e.style['inline-size'] = "0" should set the property value
   PASS e.style['inline-size'] = "10px" should set the property value
   PASS e.style['inline-size'] = "20%" should set the property value
   PASS e.style['inline-size'] = "calc(2em + 3ex)" should set the property value
