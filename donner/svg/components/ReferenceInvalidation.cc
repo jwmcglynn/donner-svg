@@ -1078,7 +1078,7 @@ void MarkRetargetedPseudoElementHolders(Registry& registry,
   for (const auto& [entity, styles] :
        registry.view<const ComputedTextPseudoStylesComponent>().each()) {
     if (AnyPseudoElementPaint(styles, [&](const std::optional<PaintServer>& paint) {
-          return PaintServerReferencesChangedId(paint, changedIds);
+          return PaintServerReferencesChangedId(registry, paint, changedIds);
         })) {
       MarkRetargetedEntity(registry, entity);
       matchedTexts.insert(entity);
