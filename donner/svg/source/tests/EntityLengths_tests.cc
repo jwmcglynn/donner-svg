@@ -309,6 +309,17 @@ INSTANTIATE_TEST_SUITE_P(
             }}),
     [](const testing::TestParamInfo<InsideReferenceCase>& info) { return info.param.name; });
 
+/// The nodes from the reference are between the element and its new place.
+TEST(EntityLengths, ElementMovesBehindTheReferenceNextToIt) {
+  const std::string declaration = "<!DOCTYPE svg [<!ENTITY n \"<b/>\">]>";
+  SourceView view = OpenView(declaration + InSvg("<a id=\"a\"/>&n;<e id=\"e\"/>"));
+  SVGDocument document = view.document();
+  EXPECT_THAT(document.svgElement().insertBefore(Find(document, "#a"), Find(document, "#e")),
+              Succeeds());
+  EXPECT_THAT(view.sourceText(), Eq(declaration + InSvg("&n;<a id=\"a\"/><e id=\"e\"/>")));
+  EXPECT_THAT(DifferencesFromFreshParse(view, 0), IsEmpty());
+}
+
 /// An element that is not in the tree can always be changed.
 TEST(EntityLengths, DetachedElementCanBeChangedInADocumentWithMarkupInAnEntity) {
   const SourceView view = OpenView(std::string(kDeclaration) + InSvg(kReference));
