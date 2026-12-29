@@ -20,8 +20,8 @@ bool IsList(const xml::XMLQualifiedNameRef& name) {
 }
 
 /// Visit the reference in the entry [\p start, \p end) of \p value, if there is one.
-bool VisitEntry(std::string_view value, std::size_t start, std::size_t end,
-                const std::function<bool(const AnimatedHrefReference&)>& visit) {
+bool VisitEntry(const Registry& registry, std::string_view value, std::size_t start,
+                std::size_t end, const std::function<bool(const AnimatedHrefReference&)>& visit) {
   const std::string_view entry = value.substr(start, end - start);
   const std::size_t first = entry.find_first_not_of(kWhitespace);
   if (first == std::string_view::npos) {
@@ -32,7 +32,7 @@ bool VisitEntry(std::string_view value, std::size_t start, std::size_t end,
   if (url.size() > svg::Reference::kMaximumHrefBytes) {
     return true;
   }
-  const RcString id = svg::Reference(RcString(url)).sameDocumentId();
+  const RcString id = svg::Reference(RcString(url)).sameDocumentId(registry);
   return id.empty() || visit({.id = id, .start = start + first, .end = start + first + url.size()});
 }
 
@@ -61,14 +61,15 @@ bool IsAnimatedHrefAttribute(const xml::XMLNode& element, const xml::XMLQualifie
          element.getNamespaceUri(tag.namespacePrefix) == kSvgNamespace;
 }
 
-bool VisitAnimatedHrefReferences(const xml::XMLQualifiedNameRef& name, std::string_view value,
+bool VisitAnimatedHrefReferences(const Registry& registry, const xml::XMLQualifiedNameRef& name,
+                                 std::string_view value,
                                  const std::function<bool(const AnimatedHrefReference&)>& visit) {
   if (!IsList(name)) {
-    return VisitEntry(value, 0, value.size(), visit);
+    return VisitEntry(registry, value, 0, value.size(), visit);
   }
   for (std::size_t start = 0; start <= value.size();) {
     const std::size_t end = std::min(value.find(';', start), value.size());
-    if (!VisitEntry(value, start, end, visit)) {
+    if (!VisitEntry(registry, value, start, end, visit)) {
       return false;
     }
     start = end + 1u;
@@ -76,12 +77,14 @@ bool VisitAnimatedHrefReferences(const xml::XMLQualifiedNameRef& name, std::stri
   return true;
 }
 
-bool VisitAnimatedHrefTargets(const xml::XMLQualifiedNameRef& name, std::string_view value,
+bool VisitAnimatedHrefTargets(const Registry& registry, const xml::XMLQualifiedNameRef& name,
+                              std::string_view value,
                               const std::function<bool(const AnimatedHrefReference&)>& visit) {
   std::unordered_set<std::string> seen;
-  return VisitAnimatedHrefReferences(name, value, [&](const AnimatedHrefReference& reference) {
-    return !seen.emplace(reference.id).second || visit(reference);
-  });
+  return VisitAnimatedHrefReferences(
+      registry, name, value, [&](const AnimatedHrefReference& reference) {
+        return !seen.emplace(reference.id).second || visit(reference);
+      });
 }
 
 std::string AnimatedHrefListEntry(std::string_view url) {
@@ -97,9 +100,10 @@ std::string AnimatedHrefListEntry(std::string_view url) {
   return entry;
 }
 
-std::string AnimatedHrefForId(const xml::XMLQualifiedNameRef& name, std::string_view id) {
-  const RcString url = svg::Reference::UrlForId(id);
-  return IsList(name) ? AnimatedHrefListEntry(url) : url.str();
+std::string AnimatedHrefWithId(const xml::XMLQualifiedNameRef& name, std::string_view url,
+                               std::string_view id) {
+  const RcString result = svg::Reference(RcString(url)).withId(id);
+  return IsList(name) ? AnimatedHrefListEntry(result) : result.str();
 }
 
 }  // namespace donner::editor

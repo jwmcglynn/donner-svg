@@ -6,6 +6,7 @@
 #include <span>
 #include <string_view>
 
+#include "donner/base/EcsRegistry_fwd.h"
 #include "donner/css/ComponentValue.h"
 
 namespace donner::editor {
@@ -34,6 +35,7 @@ struct CssSourceReferenceHooks {
 /// Visit CSS references in lexical order. The visitor returns false to stop traversal.
 /// When available, the prepared-value predicate selects the active var() fallback. A missing
 /// answer leaves the fallback unvisited. Without a predicate all authored fallbacks are visited.
+/// @param registry Registry of the document that contains the CSS.
 /// @param values Parsed CSS component values to inspect.
 /// @param cssSource Authored CSS against which the components' offsets were measured.
 /// @param visit Callback for each reference. A borrowed name is valid only during the callback.
@@ -41,8 +43,8 @@ struct CssSourceReferenceHooks {
 /// @param hooks Optional callbacks to charge work and track entry to and exit from fallbacks.
 /// @return True if traversal completed, or false if the visitor or accounting stopped it.
 bool VisitCssSourceReferences(
-    std::span<const css::ComponentValue> values, std::string_view cssSource,
-    const std::function<bool(const CssSourceReference&)>& visit,
+    const Registry& registry, std::span<const css::ComponentValue> values,
+    std::string_view cssSource, const std::function<bool(const CssSourceReference&)>& visit,
     const std::function<std::optional<bool>(std::string_view)>& hasValue = {},
     const CssSourceReferenceHooks& hooks = {});
 

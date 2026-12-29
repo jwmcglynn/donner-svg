@@ -2,6 +2,21 @@
 /// @file
 /// Shared parts of the fuzzers that build an image file field by field: writing the file, damaging
 /// it, loading it within a chosen budget, and checking what holds for every image format.
+///
+/// The structured image fuzzers compare pixels themselves. This is an approved exception to the
+/// rule in `AGENTS.md` that such comparisons use pixelmatch (#3866), and it covers only these
+/// fuzzers. `CompareBitmapToBitmap` reports failures to GoogleTest, but a fuzzer has to abort, and
+/// `PngDecoder_structured_fuzzer.cc` checks the bytes of the decoder, transparent pixels included.
+/// The checks are as strict as each format allows:
+/// - PNG and GIF: every byte is equal.
+/// - JPEG: every pixel is opaque. Colors are compared where the file alone defines them: they are
+///   equal in gray and RGB files, and may differ by 1 in YCbCr, CMYK and YCCK files, because
+///   decoders round the conversion to RGB in different ways. If that does not settle every value,
+///   the pixels must also equal those of a plain file with the same coefficients.
+/// - WebP: a blended value may be rounded up or down, and other pixels are equal. The color of a
+///   pixel without any alpha does not matter.
+///
+/// Unit tests of the decoders use `CompareBitmapToBitmap` with `PixelmatchIdentityParams`.
 
 #include <fuzzer/FuzzedDataProvider.h>
 
