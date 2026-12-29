@@ -20,6 +20,7 @@
 #include "donner/base/xml/XMLParser.h"
 #include "donner/base/xml/XMLQualifiedName.h"
 #include "donner/base/xml/components/TreeObserver.h"
+#include "donner/svg/DocumentState.h"
 #include "donner/svg/SVGDocument.h"
 #include "donner/svg/source/NodeLengths.h"
 #include "donner/svg/source/SourceView.h"
@@ -90,6 +91,14 @@ void AppendCustomReferences(std::string_view text, std::vector<std::string_view>
 
 /// Return true if any attached node in \p registry carries `fromEntityExpansion`.
 [[nodiscard]] bool RegistryHasEntityExpandedNodes(const Registry& registry, Entity rootEntity);
+
+/// Message for a change that \ref WriteAccessUnlessReading refuses.
+inline constexpr std::string_view kLockedForReading =
+    "Document is currently locked for shared reading";
+
+/// Get write access to a document. Returns `std::nullopt` if this thread reads the document and
+/// another one does too, because then this thread would wait for itself.
+[[nodiscard]] std::optional<DocumentWriteAccess> WriteAccessUnlessReading(DocumentState& state);
 
 /// Internal state of \ref SourceView. The view owns it, and so does a change of the document that
 /// runs on another thread while the view is destroyed.
@@ -208,7 +217,10 @@ struct SourceViewImpl : std::enable_shared_from_this<SourceViewImpl> {
   [[nodiscard]] std::optional<SourceRange> attributeValueRange(
       Entity entity, const xml::XMLQualifiedNameRef& name) const;
 
+  /// The document of the view. It never changes.
   SVGDocument document;
+  /// The handle that \ref SourceView::document gives out. A caller can assign to it.
+  SVGDocument publicDocument;
   std::string sourceText;
   std::size_t prologBytes = 0;
   std::size_t epilogBytes = 0;

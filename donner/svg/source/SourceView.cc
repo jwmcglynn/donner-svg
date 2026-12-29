@@ -702,6 +702,7 @@ bool RegistryHasEntityExpandedNodes(const Registry& registry, Entity rootEntity)
 SourceViewImpl::SourceViewImpl(SVGDocument doc, std::string text, std::size_t prolog,
                                std::size_t epilog, const SourceView::Options& opts)
     : document(std::move(doc)),
+      publicDocument(document),
       sourceText(std::move(text)),
       prologBytes(prolog),
       epilogBytes(epilog),
@@ -1090,7 +1091,18 @@ ParseResult<SourceView> SourceView::Open(std::string_view text, ParseWarningSink
   return SourceView(std::move(impl));
 }
 
+std::optional<DocumentWriteAccess> WriteAccessUnlessReading(DocumentState& state) {
+  return state.currentThreadHasReadAccess() ? state.tryWrite()
+                                            : std::optional<DocumentWriteAccess>(state.write());
+}
+
 Expected<SourceView, DomError> SourceView::Attach(SVGDocument document, const Options& options) {
+  // INVARIANT: The check for another view and the registration of this one share one access.
+  const SVGDocumentHandle state = document.handle();
+  const std::optional<DocumentWriteAccess> access = WriteAccessUnlessReading(*state);
+  if (!access.has_value()) {
+    return Unexpected(DomError{DomErrorType::InvalidStateError, RcString(kLockedForReading)});
+  }
   if (const auto* treeCtx = document.handle()->registry().ctx().find<TreeMutationContext>();
       treeCtx != nullptr && treeCtx->hasObserver()) {
     return Unexpected(
@@ -1114,7 +1126,10 @@ Expected<SourceView, DomError> SourceView::Attach(SVGDocument document, const Op
 }
 
 SVGDocument& SourceView::document() {
-  return impl_->document;
+  if (impl_->publicDocument.handle() != impl_->document.handle()) {
+    impl_->publicDocument = impl_->document;
+  }
+  return impl_->publicDocument;
 }
 
 const SVGDocument& SourceView::document() const {
@@ -1341,8 +1356,11 @@ void EnsureXmlNodesForReplacementSubtree(xml::XMLDocument& xmlDoc, const SVGElem
 
 Expected<void, DomError> SourceView::replaceElements(
     std::span<const ElementReplacement> replacements) {
-  DocumentWriteAccess access = impl_->document.writeAccess();
-  DocumentMutationBatch batch(access.documentState(), /*commitOnScopeExit=*/true);
+  std::optional<DocumentWriteAccess> access = WriteAccessUnlessReading(*impl_->document.handle());
+  if (!access.has_value()) {
+    return Unexpected(DomError{DomErrorType::InvalidStateError, RcString(kLockedForReading)});
+  }
+  DocumentMutationBatch batch(access->documentState(), /*commitOnScopeExit=*/true);
   const std::uint64_t prevDomMutationCount = impl_->domMutationCount;
   struct CancelUnchangedBatch {
     DocumentMutationBatch& batch;

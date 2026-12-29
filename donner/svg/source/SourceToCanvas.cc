@@ -3854,18 +3854,14 @@ void ReconcilePaneMismatch(const SourceViewImpl& impl, const std::string& candid
 
 std::optional<DocumentWriteAccess> AcquireSourceViewWriteAccess(const SVGDocumentHandle& heldState,
                                                                 SourceEditResult& result) {
-  if (heldState->currentThreadHasReadAccess()) {
-    if (std::optional<DocumentWriteAccess> access = heldState->tryWrite()) {
-      return access;
-    }
+  std::optional<DocumentWriteAccess> access = WriteAccessUnlessReading(*heldState);
+  if (!access.has_value()) {
     result.refused = true;
     result.failureReason = SourceEditFailureReason::LockedByCurrentThreadReader;
-    result.diagnostic =
-        ParseDiagnostic::Error("Document is currently locked for shared reading",
-                               SourceRange{FileOffset::Offset(0), FileOffset::Offset(0)});
-    return std::nullopt;
+    result.diagnostic = ParseDiagnostic::Error(
+        RcString(kLockedForReading), SourceRange{FileOffset::Offset(0), FileOffset::Offset(0)});
   }
-  return heldState->write();
+  return access;
 }
 
 bool IsCleanNoOpEdit(const SourceViewImpl& impl, const SourceEdit& edit) {
