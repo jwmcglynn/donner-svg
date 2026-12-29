@@ -480,6 +480,55 @@ std::u32string StripHardBreak(const std::u32string& line) {
   return line.substr(0, VisibleLength(line));
 }
 
+/// Splits \p content into lines. Each line keeps the hard break at its end, so the sizes of the
+/// lines add up to an index into the content.
+std::vector<std::u32string> SplitAtHardBreaks(const std::u32string& content) {
+  std::vector<std::u32string> lines(1);
+  for (const char32_t cp : content) {
+    lines.back().push_back(cp);
+    if (IsHardBreak(cp)) {
+      lines.emplace_back();
+    }
+  }
+  return lines;
+}
+
+/// Wraps one line of the content into the width of a text box. A line breaks after its last space,
+/// or else before the character that does not fit.
+///
+/// @param hardLine Line to wrap, with the hard break at its end.
+/// @param widths Widths of the characters from the start of \p hardLine on. A character without an
+///   entry has no width.
+/// @param boxWidth Width of the box.
+/// @param output List to append the wrapped lines to.
+void AppendWrappedLines(const std::u32string& hardLine, std::span<const double> widths,
+                        double boxWidth, std::vector<std::u32string>& output) {
+  const auto widthAt = [&](std::size_t index) {
+    return index < widths.size() ? widths[index] : 0.0;
+  };
+  std::size_t lineStart = 0;
+  std::size_t afterSpace = 0;
+  double lineWidth = 0.0;
+  for (std::size_t index = 0; index < VisibleLength(hardLine); ++index) {
+    lineWidth += widthAt(index);
+    if (hardLine[index] == U' ') {
+      afterSpace = index + 1u;
+    }
+    if (lineWidth <= boxWidth || index == lineStart) {
+      continue;
+    }
+    const std::size_t nextStart =
+        afterSpace > lineStart && afterSpace <= index ? afterSpace : index;
+    output.push_back(hardLine.substr(lineStart, nextStart - lineStart));
+    lineStart = nextStart;
+    lineWidth = 0.0;
+    for (std::size_t i = lineStart; i <= index; ++i) {
+      lineWidth += widthAt(i);
+    }
+  }
+  output.push_back(hardLine.substr(lineStart));
+}
+
 struct OccurrenceCaretCell {
   std::size_t before = 0u;
   std::size_t after = 0u;
@@ -1653,71 +1702,19 @@ void TextTool::syncContentToDom(EditorApp& editor) {
 
 std::vector<std::u32string> TextTool::displayLines(EditorApp& editor) const {
   (void)editor;
-  // INVARIANT: Each stored line keeps the hard break at its end, because callers add up the sizes
-  // of the lines to get an index into the content.
-  std::vector<std::u32string> hardLines;
-  std::u32string current;
-  for (const char32_t cp : content_) {
-    current.push_back(cp);
-    if (IsHardBreak(cp)) {
-      hardLines.push_back(std::move(current));
-      current.clear();
-    }
-  }
-  hardLines.push_back(std::move(current));
-
+  std::vector<std::u32string> hardLines = SplitAtHardBreaks(content_);
   if (!boxText_.has_value() || cachedCharWidths_.empty()) {
     return hardLines;
   }
 
-  // INVARIANT: `widthIndex` counts the characters that the DOM has, which are all but '\n'. Without
-  // that, the widths after a break would belong to other characters.
-  const double boxWidth = boxText_->size().x;
   std::vector<std::u32string> wrapped;
-  std::size_t widthIndex = 0;
+  std::span<const double> widths = cachedCharWidths_;
   for (const std::u32string& hardLine : hardLines) {
-    std::u32string line;
-    double lineWidth = 0.0;
-    std::size_t lastSpaceInLine = std::u32string::npos;
-    for (const char32_t cp : hardLine) {
-      if (IsHardBreak(cp)) {
-        widthIndex += cp == U'\n' ? 0u : 1u;
-        line.push_back(cp);
-        break;
-      }
-      const double width =
-          widthIndex < cachedCharWidths_.size() ? cachedCharWidths_[widthIndex] : 0.0;
-      ++widthIndex;
-      line.push_back(cp);
-      lineWidth += width;
-      if (cp == U' ') {
-        lastSpaceInLine = line.size() - 1u;
-      }
-      if (lineWidth > boxWidth && line.size() > 1u) {
-        std::u32string remainder;
-        if (lastSpaceInLine != std::u32string::npos && lastSpaceInLine + 1u < line.size()) {
-          remainder = line.substr(lastSpaceInLine + 1u);
-          line.erase(lastSpaceInLine + 1u);
-        } else {
-          remainder.push_back(line.back());
-          line.pop_back();
-        }
-        wrapped.push_back(std::move(line));
-        line = std::move(remainder);
-        lineWidth = 0.0;
-        lastSpaceInLine = std::u32string::npos;
-        for (std::size_t i = 0; i < line.size(); ++i) {
-          const std::size_t remainderWidthIndex = widthIndex - line.size() + i;
-          lineWidth += remainderWidthIndex < cachedCharWidths_.size()
-                           ? cachedCharWidths_[remainderWidthIndex]
-                           : 0.0;
-          if (line[i] == U' ') {
-            lastSpaceInLine = i;
-          }
-        }
-      }
-    }
-    wrapped.push_back(std::move(line));
+    AppendWrappedLines(hardLine, widths, boxText_->size().x, wrapped);
+    // INVARIANT: The widths are those of the characters that the DOM has, which are all but '\n'.
+    // Without that, the widths after a break would belong to other characters.
+    const std::size_t domCharacters = hardLine.size() - (hardLine.ends_with(U'\n') ? 1u : 0u);
+    widths = widths.subspan(std::min(domCharacters, widths.size()));
   }
   return wrapped;
 }
