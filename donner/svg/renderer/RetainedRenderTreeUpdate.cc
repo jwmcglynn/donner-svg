@@ -100,7 +100,7 @@ bool IsExternalOnlyUse(const Registry& registry, Entity entity) {
     return false;
   }
   const std::optional<RcString> href = shadowTree->mainHref();
-  return href.has_value() && Reference(*href).isExternal();
+  return href.has_value() && Reference(*href).isExternal(registry);
 }
 
 bool Has(uint16_t flags, uint16_t flag) {

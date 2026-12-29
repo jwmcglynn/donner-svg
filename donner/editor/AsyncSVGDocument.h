@@ -24,6 +24,9 @@
 
 #include "donner/base/EcsRegistry.h"
 #include "donner/base/ParseDiagnostic.h"
+#include "donner/base/ParseResult.h"
+#include "donner/base/ParseWarningSink.h"
+#include "donner/base/RcString.h"
 #include "donner/base/xml/XMLDocument.h"
 #include "donner/base/xml/XMLParser.h"
 #include "donner/base/xml/XMLSourceStore.h"
@@ -224,6 +227,24 @@ public:
    */
   bool setAnimationTime(double seconds);
 
+  /**
+   * Set the URL of the document's file, which decides whether a reference with a file name names an
+   * element of this document. It also applies to every later parse of the document. The source and
+   * the undo history do not change.
+   *
+   * @param url URL, or empty for a document without a file.
+   * @return True if the URL of the open document changed, so its rendering can differ. If document
+   *   access is busy, \ref applyPendingDocumentUrl changes it later.
+   */
+  bool setDocumentUrl(std::string_view url);
+
+  /// Finish a \ref setDocumentUrl that found document access busy. Returns true if the URL of the
+  /// open document changed.
+  bool applyPendingDocumentUrl();
+
+  /// URL that parses of the document use, or empty. Set by \ref setDocumentUrl.
+  RcString documentUrl() const { return documentUrl_; }
+
   /// Start a fresh animation session without source edits; retry when document access is busy.
   bool restartAnimations();
 
@@ -331,6 +352,10 @@ private:
   void publishParseDiagnostics(std::vector<ParseDiagnostic> warnings,
                                std::optional<ParseDiagnostic> fatalError);
 
+  /// Parse the bytes of a file as the open document, with its URL. Every parse of the document goes
+  /// through this function.
+  ParseResult<svg::SVGDocument> parseBytes(std::string_view svgBytes, ParseWarningSink& sink) const;
+
   /// Parse \p sourceText, which may have the encoding declaration of the file it was decoded from.
   ParseResult<svg::SVGDocument> parseSourceText(std::string_view sourceText,
                                                 ParseWarningSink& sink) const;
@@ -342,6 +367,8 @@ private:
   /// Encoding of the file that the document was loaded from, which never changes. Stored so that
   /// the UI thread can read it while the render worker writes the document.
   xml::XMLSourceEncoding sourceEncoding_ = xml::XMLSourceEncoding::Utf8;
+  RcString documentUrl_;             //!< URL of the open document, or empty.
+  bool documentUrlPending_ = false;  //!< \ref document_ does not have \ref documentUrl_ yet.
   struct SourceRecoveryPolicy {
     xml::XMLParser::Options parserOptions;
     xml::XMLSourceStore::ResourceLimits sourceLimits;

@@ -328,8 +328,9 @@ private:
   Names names_;
   std::vector<Node> nodes_;
   SmallVector<Frame, 16> frames_;
-  // The chain tracks unmarked active frames in stack order using one-based indices. Marking
-  // a suffix unlinks its frames so later back-edges cannot visit them again.
+  /// One-based index of the last active frame that is not marked as part of a cycle, or zero. Such
+  /// frames are chained in stack order. Marking a suffix unlinks its frames, so later back-edges
+  /// cannot visit them again.
   std::size_t unmarkedEnd_ = 0;
   std::size_t validationWorkLeft_ = kMaxGraphWork;
   std::size_t graphWorkLeft_ = kMaxGraphWork;

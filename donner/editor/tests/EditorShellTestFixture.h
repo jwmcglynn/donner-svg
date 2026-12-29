@@ -635,6 +635,10 @@ public:
 
   static void ResetFileDialogInput(EditorShell& shell) { shell.resetFileDialogInput(); }
 
+  static bool SynchronizeSourceBeforeSave(EditorShell& shell, std::string* error) {
+    return shell.synchronizeSourceBeforeSave(error);
+  }
+
   static std::optional<std::string> NativeSaveRefusal(const EditorShell& shell) {
     return shell.nativeSaveRefusal();
   }

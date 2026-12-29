@@ -47,7 +47,6 @@ RcString::RcString(std::vector<char>&& data) {
   assert(data.size() <= kMaxSize);
 
   const size_t originalSize = data.size();
-  // Null-terminate so data() is safe to use with strlen/string_view(const char*).
   if (data.empty() || data.back() != '\0') {
     data.push_back('\0');
   }
@@ -82,7 +81,8 @@ void RcString::initializeStorage(std::string_view data) {
   const size_t size = data.size();
 
   if (size <= kShortStringCapacity) {
-    // Copy data before clearing, in case data points into our current storage (self-assignment).
+    // INVARIANT: `data` can point into the current storage (self-assignment), so copy it before
+    // that storage is destroyed.
     char buf[kShortStringCapacity];
     std::copy(data.begin(), data.end(), &buf[0]);
 
@@ -91,7 +91,6 @@ void RcString::initializeStorage(std::string_view data) {
   } else {
     assert(size < kMaxSize);
 
-    // Null-terminate so data() matches std::string::data() semantics.
     const bool needsNullTerminator = data.back() != '\0';
     auto storage = std::make_shared<std::vector<char>>(size + (needsNullTerminator ? 1 : 0));
     std::copy(data.begin(), data.end(), storage->begin());

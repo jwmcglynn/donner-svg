@@ -34,7 +34,8 @@ namespace {
 
 std::size_t AvailableProcessors() {
 #if defined(__linux__)
-  // The kernel can need a mask larger than cpu_set_t even when the caller may use few CPUs.
+  // INVARIANT: Grow the mask on EINVAL. The kernel can need one larger than cpu_set_t even when the
+  // caller may use few CPUs, and a fixed size would then detect no CPU at all.
   std::vector<cpu_set_t> mask(1);
   for (;;) {
     const std::size_t bytes = mask.size() * sizeof(cpu_set_t);
@@ -119,6 +120,8 @@ std::uint64_t PositiveNumber(std::string_view text) {
   return parsed.ec == std::errc{} && parsed.ptr == end ? value : 0;
 }
 
+/// Caps \p cpus at the CPU quota of one cgroup \p directory, rounded up. A v2 "max", a v1 "-1" and
+/// an absent or unreadable controller file all mean no limit.
 std::size_t ApplyQuota(std::size_t cpus, const fs::path& directory, bool unified) {
   std::string quota;
   std::string period;
@@ -131,7 +134,7 @@ std::size_t ApplyQuota(std::size_t cpus, const fs::path& directory, bool unified
   const auto runtime = PositiveNumber(quota);
   const auto interval = PositiveNumber(period);
   if (runtime == 0 || interval == 0) {
-    return cpus;  // Includes v2 "max", v1 "-1", and absent or unreadable controller files.
+    return cpus;
   }
   return static_cast<std::size_t>(
       std::min<std::uint64_t>(cpus, runtime / interval + (runtime % interval != 0)));
@@ -187,7 +190,7 @@ std::size_t ApplyMount(std::size_t cpus, std::string_view line, const Membership
   }
   std::string_view tail = attributes;
   const std::string_view type = NextWhitespaceToken(tail);
-  (void)NextWhitespaceToken(tail);  // source
+  (void)NextWhitespaceToken(tail);
   const std::string_view options = NextWhitespaceToken(tail);
   const bool unified = type == "cgroup2";
   if (!unified && (type != "cgroup" || !ContainsController(options, "cpu"))) {
@@ -235,7 +238,8 @@ std::size_t DefaultWorkerCount() {
     std::ifstream membership("/proc/thread-self/cgroup");
     std::ifstream mountInfo("/proc/thread-self/mountinfo");
     if (!membership || !mountInfo) {
-      // Use one task's namespace view for both the membership path and its mount root.
+      // INVARIANT: Read both files through the same task. A membership path from one task need not
+      // match the mount root that another sees, and the quota would then be missed.
       membership = std::ifstream("/proc/self/cgroup");
       mountInfo = std::ifstream("/proc/self/mountinfo");
     }

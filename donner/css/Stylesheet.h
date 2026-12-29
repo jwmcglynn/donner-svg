@@ -276,6 +276,14 @@ public:
   void editFontFaces(const std::function<void(FontFace&)>& edit);
 
   /**
+   * Edit every declaration of a style rule, including those of rules that do not currently apply.
+   *
+   * @param edit Called with each declaration to edit. In a sheet with media conditions, that is
+   *   twice for a rule that applies, because the sheet has a copy of it.
+   */
+  void editDeclarations(const std::function<void(Declaration&)>& edit);
+
+  /**
    * Get the `@import` rules of this stylesheet that apply, in source order. Imported rules precede
    * this stylesheet's own \ref rules in the cascade.
    */

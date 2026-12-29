@@ -20,11 +20,7 @@ namespace donner::svg::components {
 
 /// Resolve a same-document fragment reference such as `#id`; external references resolve to null.
 inline Entity ResolveFragment(Registry& registry, const RcString& href) {
-  const Reference reference(href);
-  if (reference.isExternal()) {
-    return entt::null;
-  }
-  const std::optional<ResolvedReference> resolved = reference.resolve(registry);
+  const std::optional<ResolvedReference> resolved = Reference(href).resolve(registry);
   return resolved.has_value() ? resolved->handle.entity() : entt::null;
 }
 
@@ -41,25 +37,23 @@ inline bool IsElementType(const Registry& registry, Entity entity, ElementType t
 }
 
 /// Whether \p reference names an element of its own document by an id in \p changedIds.
-inline bool ReferencesChangedId(const Reference& reference,
+inline bool ReferencesChangedId(const Registry& registry, const Reference& reference,
                                 const std::unordered_set<RcString>& changedIds) {
-  if (reference.isExternal()) {
-    return false;
-  }
   const RcString id = reference.decodedFragment();
-  return !id.empty() && changedIds.contains(id);
+  return !id.empty() && changedIds.contains(id) && !reference.isExternal(registry);
 }
 
 /// \ref ReferencesChangedId for a reference that may be absent.
-inline bool OptionalReferencesChangedId(const std::optional<Reference>& reference,
+inline bool OptionalReferencesChangedId(const Registry& registry,
+                                        const std::optional<Reference>& reference,
                                         const std::unordered_set<RcString>& changedIds) {
-  return reference.has_value() && ReferencesChangedId(*reference, changedIds);
+  return reference.has_value() && ReferencesChangedId(registry, *reference, changedIds);
 }
 
 /// \ref ReferencesChangedId for the text of an `href`, which may be empty.
-inline bool HrefReferencesChangedId(const RcString& href,
+inline bool HrefReferencesChangedId(const Registry& registry, const RcString& href,
                                     const std::unordered_set<RcString>& changedIds) {
-  return !href.empty() && ReferencesChangedId(Reference(href), changedIds);
+  return !href.empty() && ReferencesChangedId(registry, Reference(href), changedIds);
 }
 
 /// Add to \p resources those that inherit their content from one of them through `href`,
