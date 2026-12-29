@@ -2549,9 +2549,8 @@ Box2d FilterCaptureBounds(const Box2d& target, const components::FilterGraph& st
   const Transform2d rasterFromSurface = Transform2d::Scale(rasterFromSurfaceScale);
   const Transform2d rasterFromFilter = surfaceFromFilter * rasterFromSurface;
   const Box2d targetRaster = rasterFromSurface.transformBox(target);
-  // INVARIANT: The bounds are finite for a filter region of any size. An upright filter raster that
-  // overlaps the target cannot reach farther than its longest side. Only a raster that is turned
-  // can, by its diagonal, and a mask hides what is drawn into it there.
+  // INVARIANT: The bounds are finite for a filter region of any size. A filter raster that holds a
+  // mask is upright and overlaps the target, so it cannot reach farther than its longest side.
   const Box2d reachable =
       targetRaster.inflatedBy(static_cast<double>(components::kMaximumFilterSurfaceDimension));
   const Box2d region = rasterFromFilter.transformBox(*stage.filterRegion);
@@ -2563,8 +2562,14 @@ Box2d FilterCaptureBounds(const Box2d& target, const components::FilterGraph& st
   const std::optional<Box2d> captured =
       FilterInputRasterBox(ComputeFilterInputMargin(stage, rasterFromFilter), *reachableRegion,
                            targetRaster, rasterFromFilter);
-  return captured ? Box2d::Union(target, rasterFromSurface.inverse().transformBox(*captured))
-                  : target;
+  if (!captured) {
+    return target;
+  }
+  // INVARIANT: The renderers keep every pixel that the filter region touches.
+  const Box2d wholePixels(
+      Vector2d(std::floor(captured->topLeft.x), std::floor(captured->topLeft.y)),
+      Vector2d(std::ceil(captured->bottomRight.x), std::ceil(captured->bottomRight.y)));
+  return Box2d::Union(target, rasterFromSurface.inverse().transformBox(wholePixels));
 }
 
 /// Raster limit for a pattern under a filter, whose reach the surface of \p surfaceSize pixels does
