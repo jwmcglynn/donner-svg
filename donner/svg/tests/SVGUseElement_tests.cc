@@ -3,6 +3,8 @@
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
+#include <cstddef>
+#include <iterator>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -11,6 +13,7 @@
 #include "donner/base/tests/BaseTestUtils.h"
 #include "donner/base/tests/DomErrorTestUtils.h"
 #include "donner/base/tests/ParseResultTestUtils.h"
+#include "donner/base/xml/XMLNode.h"
 #include "donner/editor/tests/BitmapGoldenCompare.h"
 #include "donner/svg/DonnerController.h"
 #include "donner/svg/SVGAElement.h"
@@ -23,6 +26,7 @@
 #include "donner/svg/SVGStyleElement.h"
 #include "donner/svg/SVGSymbolElement.h"
 #include "donner/svg/SVGTextPathElement.h"
+#include "donner/svg/components/resources/ImageComponent.h"
 #include "donner/svg/components/shadow/ShadowEntityComponent.h"
 #include "donner/svg/components/shadow/ShadowTreeComponent.h"
 #include "donner/svg/parser/SVGParser.h"
@@ -1138,6 +1142,76 @@ TEST(SVGUseElementTests, OtherElementsFollowHrefWithAnotherXLinkPrefix) {
     }
     element.removeAttribute(name);
     EXPECT_THAT(testCase.href(element), Eq(std::nullopt));
+  }
+}
+
+namespace {
+
+using MoveChild = void (*)(SVGElement parent, const SVGElement& child);
+
+constexpr MoveChild kMoves[] = {
+    [](SVGElement parent, const SVGElement& child) {
+      ASSERT_THAT(parent.appendChild(child), Succeeds());
+    },
+    [](SVGElement parent, const SVGElement& child) {
+      ASSERT_TRUE(parent.ownerDocument().insertElement(parent, child).applied);
+    },
+    [](SVGElement parent, const SVGElement& child) {
+      xml::XMLNode::TryCast(parent.entityHandle())
+          ->appendChild(xml::XMLNode::TryCast(child.entityHandle()).value());
+    },
+    [](SVGElement parent, const SVGElement& child) {
+      SVGElement(child).remove();
+      ASSERT_THAT(parent.appendChild(child), Succeeds());
+    },
+};
+
+/// Two groups in which the prefix `l` has another namespace, with \p first in the first one.
+SVGDocument GroupsWithPrefix(std::string_view first) {
+  return instantiateSubtree(R"(<defs><rect id="a" width="4" height="4" fill="red"/></defs>)"
+                            R"(<g id="xlink" xmlns:l="http://www.w3.org/1999/xlink">)" +
+                            std::string(first) + R"(</g><g id="other" xmlns:l="urn:other"/>)");
+}
+
+}  // namespace
+
+TEST(SVGUseElementTests, MovedReferenceHasTheNamespaceOfItsNewPlace) {
+  struct Case {
+    std::string_view markup;
+    std::optional<RcString> (*href)(const SVGElement&);
+  };
+  constexpr Case kCases[] = {
+      {R"(<a id="e" l:href="#a"/>)",
+       [](const SVGElement& e) { return e.cast<SVGAElement>().href(); }},
+      {R"(<filter id="e" l:href="#a"/>)",
+       [](const SVGElement& e) { return e.cast<SVGFilterElement>().href(); }},
+      {R"(<linearGradient id="e" l:href="#a"/>)",
+       [](const SVGElement& e) { return e.cast<SVGLinearGradientElement>().href(); }},
+      {R"(<pattern id="e" l:href="#a"/>)",
+       [](const SVGElement& e) { return e.cast<SVGPatternElement>().href(); }},
+      {R"(<image id="e" l:href="#a"/>)",
+       [](const SVGElement& e) -> std::optional<RcString> {
+         const auto* image = e.entityHandle().try_get<components::ImageComponent>();
+         return image == nullptr || image->href.empty() ? std::nullopt
+                                                        : std::make_optional(image->href);
+       }},
+      {R"(<use id="e" l:href="#a"/>)",
+       [](const SVGElement& e) -> std::optional<RcString> {
+         const auto* shadowTree = e.entityHandle().try_get<components::ShadowTreeComponent>();
+         return shadowTree == nullptr ? std::nullopt : shadowTree->mainHref();
+       }},
+  };
+  for (const Case& testCase : kCases) {
+    for (std::size_t i = 0; i < std::size(kMoves); ++i) {
+      SCOPED_TRACE(testing::Message() << testCase.markup << ", move " << i);
+      SVGDocument document = GroupsWithPrefix(testCase.markup);
+      const SVGElement element = document.querySelector("#e").value();
+      EXPECT_THAT(testCase.href(element), Optional(Eq(RcString("#a"))));
+      kMoves[i](document.querySelector("#other").value(), element);
+      EXPECT_THAT(testCase.href(element), Eq(std::nullopt));
+      kMoves[i](document.querySelector("#xlink").value(), element);
+      EXPECT_THAT(testCase.href(element), Optional(Eq(RcString("#a"))));
+    }
   }
 }
 

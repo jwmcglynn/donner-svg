@@ -27,6 +27,7 @@
 #include "donner/svg/SVGStyleQuery.h"
 #include "donner/svg/SVGTSpanElement.h"
 #include "donner/svg/components/StylesheetComponent.h"
+#include "donner/svg/components/text/TextComponent.h"
 #include "donner/svg/properties/PropertyRegistry.h"
 #include "donner/svg/source/SourceView.h"
 #include "donner/svg/source/tests/SourceViewTestUtils.h"
@@ -34,6 +35,7 @@
 namespace donner::svg::source {
 namespace {
 
+using testing::ElementsAre;
 using testing::Eq;
 using testing::HasSubstr;
 using testing::IsEmpty;
@@ -189,51 +191,59 @@ INSTANTIATE_TEST_SUITE_P(
                      3}),
     [](const testing::TestParamInfo<LongTextCase>& info) { return info.param.name; });
 
-/// Edits that move child elements out of a text, or insert next to an element that changes too.
-struct MovedContentCase {
+/// A text that changes next to a new element is read again, although neither is a child of the
+/// other.
+struct ChangeNextToANewElementCase {
   std::string name;
   std::string content;
-  std::vector<TextEdit> edits;  ///< The text can be a draft before the last one.
+  TextEdit edit;
 
-  friend std::ostream& operator<<(std::ostream& os, const MovedContentCase& param) {
+  friend std::ostream& operator<<(std::ostream& os, const ChangeNextToANewElementCase& param) {
     return os << param.name;
   }
 };
 
-class MovedContentTest : public testing::TestWithParam<MovedContentCase> {};
+class ChangeNextToANewElementTest : public testing::TestWithParam<ChangeNextToANewElementCase> {};
 
-TEST_P(MovedContentTest, IsTheSameAsInANewDocument) {
-  std::string text = InSvg(GetParam().content);
-  SourceView view = OpenView(text);
-  for (const TextEdit& edit : GetParam().edits) {
-    (void)ApplyToPane(view, edit);
-    text = ApplyToText(text, edit);
-  }
-  EXPECT_THAT(view.sourceText(), Eq(text));
+TEST_P(ChangeNextToANewElementTest, IsTheSameAsInANewDocument) {
+  SourceView view = OpenView(InSvg(GetParam().content));
+  EXPECT_THAT(ApplyToPane(view, GetParam().edit), IsAccepted());
   EXPECT_THAT(DifferencesAfterSourceEdits(view, 0), IsEmpty());
   SourceView parsed = OpenView(view.sourceText());
   EXPECT_THAT(BytesOfParsedValues(view.document()), Eq(BytesOfParsedValues(parsed.document())));
 }
 
 INSTANTIATE_TEST_SUITE_P(
-    Edits, MovedContentTest,
-    testing::Values(MovedContentCase{"ChildMovesInFrontOfItsText",
-                                     "<text id=\"t\"><tspan>a</tspan>b</text>",
-                                     {{"<text id=\"t\">", ""},
-                                      {"</tspan>b", "</tspan><text id=\"t\">b"}}},
-                    MovedContentCase{"ChildMovesBehindItsText",
-                                     "<text id=\"t\">a<tspan>b</tspan></text>",
-                                     {{"</text>", ""}, {"a<tspan>", "a</text><tspan>"}}},
-                    MovedContentCase{"ChildMovesIntoANewGroup",
-                                     "<text id=\"t\">a<tspan>b</tspan>c</text>",
-                                     {{"</text>", "</g>"}, {"a<tspan>", "a</text><g><tspan>"}}},
-                    MovedContentCase{"NestedTextChangesNextToANewElement",
-                                     "<text>a<tspan>b</tspan></text>",
-                                     {{"b</tspan></text>", "c<a/></tspan></text><rect/>"}}},
-                    MovedContentCase{"TitleChangesNextToANewElement",
-                                     "<g><title>a</title></g>",
-                                     {{"a</title></g>", "b</title></g><rect/>"}}}),
-    [](const testing::TestParamInfo<MovedContentCase>& info) { return info.param.name; });
+    Edits, ChangeNextToANewElementTest,
+    testing::Values(
+        ChangeNextToANewElementCase{"NestedText",
+                                    "<text>a<tspan>b</tspan></text>",
+                                    {"b</tspan></text>", "c<a/></tspan></text><rect/>"}},
+        ChangeNextToANewElementCase{
+            "Title", "<g><title>a</title></g>", {"a</title></g>", "b</title></g><rect/>"}}),
+    [](const testing::TestParamInfo<ChangeNextToANewElementCase>& info) {
+      return info.param.name;
+    });
+
+/// A text whose child element moves away has the parts of its own text that are left.
+TEST(SourceContents, TextReadsItsPartsAgainAfterAKeptChildMovedAway) {
+  SourceView view = OpenView(InSvg("<text id=\"t\"><tspan>a</tspan><tspan>c</tspan>z</text>"));
+  const SVGElement text = Find(view.document(), "#t");
+  const SVGElement kept = text.lastChild().value();
+  EXPECT_THAT(ApplyToPane(view, {"a</tspan>", "a"}), IsSyntaxDraft());
+  EXPECT_THAT(ApplyToPane(view, {"z", "</tspan>z"}), IsAccepted());
+
+  EXPECT_THAT(view.sourceText(),
+              Eq(InSvg("<text id=\"t\"><tspan>a<tspan>c</tspan></tspan>z</text>")));
+  EXPECT_THAT(Find(view.document(), "#t"), IsElement(text));
+  EXPECT_THAT(Find(view.document(), "#t > tspan > tspan"), IsElement(kept));
+  EXPECT_THAT(text.firstChild(), Eq(text.lastChild()));
+  EXPECT_THAT(text.entityHandle().get<components::TextComponent>().textChunks,
+              ElementsAre(Eq(""), Eq("z")));
+  EXPECT_THAT(DifferencesAfterSourceEdits(view, 0), IsEmpty());
+  SourceView parsed = OpenView(view.sourceText());
+  EXPECT_THAT(BytesOfParsedValues(view.document()), Eq(BytesOfParsedValues(parsed.document())));
+}
 
 /// Edits of a document with stylesheets and `<rect/>`.
 struct StyleCase {

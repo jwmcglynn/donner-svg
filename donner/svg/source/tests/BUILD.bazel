@@ -577,6 +577,7 @@ donner_cc_test(
         "//donner/css:core",
         "//donner/svg",
         "//donner/svg/components",
+        "//donner/svg/components/text:text_content_projection",
         "//donner/svg/source:source_view",
         "@com_google_gtest//:gtest_main",
     ],

@@ -166,22 +166,6 @@ INSTANTIATE_TEST_SUITE_P(
                                  IsAccepted());
                    },
                    ElementType::Unknown, ElementType::Image},
-        ChangeCase{"GroupOfAnotherNamespaceRemoved", ForeignGroup(),
-                   [](SourceView& view) {
-                     (void)ApplyToPane(view, {"</g>", ""});
-                     EXPECT_THAT(
-                         ApplyToPane(view,
-                                     {"<g id=\"host\" xmlns=\"http://example.test/other\">", ""}),
-                         IsAccepted());
-                   },
-                   ElementType::Unknown, ElementType::Image},
-        ChangeCase{"GroupOfAnotherNamespaceAdded", InSvg("<image id=\"e\" width=\"4\"/>"),
-                   [](SourceView& view) {
-                     (void)ApplyToPane(view,
-                                       {"<image", "<g xmlns=\"http://example.test/other\"><image"});
-                     EXPECT_THAT(ApplyToPane(view, {"\"4\"/>", "\"4\"/></g>"}), IsAccepted());
-                   },
-                   ElementType::Image, ElementType::Unknown},
         ChangeCase{"PrefixSetOnCanvas",
                    InSvg("<g id=\"host\" xmlns:x=\"http://example.test/other\">"
                          "<x:image id=\"e\" width=\"4\" href=\"picture.png\"/></g>"),
@@ -203,6 +187,82 @@ INSTANTIATE_TEST_SUITE_P(
                    },
                    ElementType::Rect, ElementType::Unknown}),
     [](const testing::TestParamInfo<ChangeCase>& info) { return info.param.name; });
+
+/// Two edits after which the element `#e` has another parent. The text is a draft in between.
+struct MoveCase {
+  std::string name;
+  std::string source;
+  TextEdit first;
+  TextEdit second;
+
+  friend std::ostream& operator<<(std::ostream& os, const MoveCase& param) {
+    return os << param.name;
+  }
+};
+
+/// Make the edits of \p param, which must keep the element `#e`.
+/// @return That element.
+SVGElement MoveInSource(SourceView& view, const MoveCase& param) {
+  const SVGElement before = Find(view.document(), "#e");
+  EXPECT_THAT(ApplyToPane(view, param.first), IsSyntaxDraft());
+  EXPECT_THAT(ApplyToPane(view, param.second), IsAccepted());
+  const SVGElement after = Find(view.document(), "#e");
+  EXPECT_THAT(after, IsElement(before));
+  EXPECT_THAT(DifferencesFromFreshParse(view, 0), IsEmpty());
+  return after;
+}
+
+class MoveToAnotherNamespaceTest : public testing::TestWithParam<MoveCase> {};
+
+TEST_P(MoveToAnotherNamespaceTest, ChangesTheTypeOfAKeptElement) {
+  SourceView view = OpenView(GetParam().source);
+  EXPECT_THAT(Find(view.document(), "#e").type(), Eq(ElementType::Image));
+  EXPECT_THAT(MoveInSource(view, GetParam()).type(), Eq(ElementType::Unknown));
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    Moves, MoveToAnotherNamespaceTest,
+    testing::Values(MoveCase{"IntoTheElementInFront",
+                             InSvg("<g id=\"host\" xmlns=\"http://example.test/other\"><a/></g>"
+                                   "<image id=\"e\" width=\"4\"/><!--c-->"),
+                             {"</g>", ""},
+                             {"<!--c-->", "</g><!--c-->"}},
+                    MoveCase{"IntoANewElement",
+                             InSvg("<!--1--><image id=\"e\" width=\"4\"/><!--2-->"),
+                             {"<!--1-->", "<!--1--><g xmlns=\"http://example.test/other\">"},
+                             {"<!--2-->", "</g><!--2-->"}}),
+    [](const testing::TestParamInfo<MoveCase>& info) { return info.param.name; });
+
+/// The prefix of an attribute can mean another namespace at the new place of its element. The first
+/// parameter is the namespace of the prefix at the root element, and the second that at the new
+/// parent.
+class MoveOfAReferenceTest : public testing::TestWithParam<std::tuple<std::string, std::string>> {};
+
+constexpr std::string_view kXLinkUri = "http://www.w3.org/1999/xlink";
+
+TEST_P(MoveOfAReferenceTest, UsesTheNamespaceOfTheNewPlace) {
+  const auto& [rootUri, parentUri] = GetParam();
+  const auto hrefWith = [](const std::string& uri) {
+    return uri == kXLinkUri ? std::make_optional(RcString("#t")) : std::nullopt;
+  };
+  const MoveCase move{.name = "IntoANewElement",
+                      .source = "<svg xmlns=\"http://www.w3.org/2000/svg\" xmlns:x=\"" + rootUri +
+                                "\"><!--1--><a id=\"e\" x:href=\"#t\"/><!--2--></svg>",
+                      .first = {"<!--1-->", "<!--1--><g xmlns:x=\"" + parentUri + "\">"},
+                      .second = {"<!--2-->", "</g><!--2-->"}};
+  SourceView view = OpenView(move.source);
+  EXPECT_THAT(Find(view.document(), "#e").cast<SVGAElement>().href(), Eq(hrefWith(rootUri)));
+  EXPECT_THAT(MoveInSource(view, move).cast<SVGAElement>().href(), Eq(hrefWith(parentUri)));
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    Namespaces, MoveOfAReferenceTest,
+    testing::Values(std::tuple(std::string(kXLinkUri), "urn:other"),
+                    std::tuple("urn:other", std::string(kXLinkUri)),
+                    std::tuple(std::string(kXLinkUri), std::string(kXLinkUri))),
+    ([](const testing::TestParamInfo<std::tuple<std::string, std::string>>& info) {
+      return std::vector<std::string>{"BecomesInvalid", "BecomesValid", "StaysValid"}[info.index];
+    }));
 
 /// An animation of another namespace does nothing.
 TEST(SourceElementTypes, ForeignAnimationDoesNothing) {

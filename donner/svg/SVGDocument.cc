@@ -76,6 +76,7 @@
 #include "donner/svg/components/resources/ResourceManagerContext.h"
 #include "donner/svg/components/shadow/ComputedShadowTreeComponent.h"
 #include "donner/svg/components/shadow/ShadowEntityComponent.h"
+#include "donner/svg/components/shadow/ShadowTreeComponent.h"
 #include "donner/svg/components/shadow/ShadowTreeSystem.h"
 #include "donner/svg/components/shape/ComputedPathComponent.h"
 #include "donner/svg/components/style/ComputedStyleComponent.h"
@@ -1135,9 +1136,14 @@ using SetAttributeFromMutationFn = void (*)(EntityHandle, const xml::XMLQualifie
                                             std::string_view, bool*, bool);
 using AttributeFromMutationFn = void (*)(EntityHandle, const xml::XMLQualifiedNameRef&);
 
-bool HasPrefixedHrefAttribute(const donner::components::AttributesComponent& attributes,
-                              std::string_view prefix) {
-  return attributes.hasAttribute(xml::XMLQualifiedNameRef(RcString(prefix), "href"));
+/// Whether \p element has an `href` with a prefix. The namespace of the prefix decides whether it
+/// is the reference of the element.
+bool HasPrefixedHrefAttribute(EntityHandle element) {
+  const auto* attributes = element.try_get<donner::components::AttributesComponent>();
+  return attributes != nullptr &&
+         std::ranges::any_of(attributes->attributes(), [](const xml::XMLQualifiedNameRef& name) {
+           return name.name == "href" && !name.namespacePrefix.empty();
+         });
 }
 
 std::optional<RcString> EffectiveHrefAttribute(
@@ -1172,30 +1178,49 @@ void ReconcileImageComponentHref(EntityHandle handle, const std::optional<RcStri
   }
 }
 
+/// Set the reference in the component of \p handle, if it has one.
+/// @return Whether the reference changed.
+template <typename Component>
+bool UpdateReference(EntityHandle handle, const std::optional<Reference>& reference) {
+  auto* component = handle.try_get<Component>();
+  return component != nullptr && std::exchange(component->href, reference) != reference;
+}
+
 void ReconcilePaintOrFilterHref(EntityHandle handle, ElementType type,
                                 const std::optional<RcString>& nonEmptyHref) {
-  if (type == ElementType::LinearGradient || type == ElementType::RadialGradient) {
-    if (auto* gradient = handle.try_get<components::GradientComponent>()) {
-      gradient->href = nonEmptyHref;
-      components::ShadowTreeSystem().teardownInstances(handle);
-      handle.remove<components::ComputedShadowTreeComponent>();
-    }
-    return;
-  }
+  const std::optional<Reference> reference =
+      nonEmptyHref ? std::optional<Reference>(Reference(*nonEmptyHref)) : std::nullopt;
   if (type == ElementType::Filter) {
-    if (auto* filter = handle.try_get<components::FilterComponent>()) {
-      filter->href =
-          nonEmptyHref ? std::optional<Reference>(Reference(*nonEmptyHref)) : std::nullopt;
+    if (UpdateReference<components::FilterComponent>(handle, reference)) {
       details::InvalidateComputedFilters(ElementAnchor(handle));
     }
     return;
   }
-  if (type == ElementType::Pattern) {
-    if (auto* pattern = handle.try_get<components::PatternComponent>()) {
-      pattern->href = nonEmptyHref;
-      components::ShadowTreeSystem().teardownInstances(handle);
-      handle.remove<components::ComputedShadowTreeComponent>();
-    }
+  const bool changed = type == ElementType::Pattern
+                           ? UpdateReference<components::PatternComponent>(handle, reference)
+                           : UpdateReference<components::GradientComponent>(handle, reference);
+  if (changed) {
+    components::ShadowTreeSystem().teardownInstances(handle);
+    handle.remove<components::ComputedShadowTreeComponent>();
+  }
+}
+
+void ReconcileFeImageHref(EntityHandle handle, const std::optional<RcString>& href) {
+  auto* feImage = handle.try_get<components::FEImageComponent>();
+  if (feImage != nullptr && feImage->href == href.value_or(RcString())) {
+    return;
+  }
+  if (feImage != nullptr) {
+    feImage->href = href.value_or(RcString());
+  }
+  ReconcileImageComponentHref(handle, href, /*removeWhenEmpty=*/true);
+  details::InvalidateComputedFilters(ElementAnchor(handle));
+}
+
+void ReconcileUseHref(EntityHandle handle, const std::optional<RcString>& nonEmptyHref) {
+  const auto* shadowTree = handle.try_get<components::ShadowTreeComponent>();
+  if ((shadowTree != nullptr ? shadowTree->mainHref() : std::nullopt) != nonEmptyHref) {
+    RetargetUseFromAttributes(handle);
   }
 }
 
@@ -1209,8 +1234,10 @@ void ReconcileLinkOrTextHref(EntityHandle handle, ElementType type,
     return;
   }
   if (type == ElementType::TextPath) {
-    if (auto* textPath = handle.try_get<components::TextPathComponent>()) {
-      textPath->href = href.value_or(RcString());
+    auto* textPath = handle.try_get<components::TextPathComponent>();
+    const RcString nextHref = href.value_or(RcString());
+    if (textPath != nullptr && textPath->href != nextHref) {
+      textPath->href = nextHref;
       components::InvalidateTextLayout(handle);
     }
     return;
@@ -1222,29 +1249,30 @@ void ReconcileLinkOrTextHref(EntityHandle handle, ElementType type,
   }
 }
 
-void ReconcileElementNamespaceHref(EntityHandle handle, std::string_view prefix) {
+/// Update the reference that \p handle uses, after the namespaces of its prefixes could change. If
+/// it is still the same, this invalidates nothing that depends on it.
+void ReconcileElementNamespaceHref(EntityHandle handle) {
   const auto* type = handle.try_get<components::ElementTypeComponent>();
-  const auto* attributes = handle.try_get<donner::components::AttributesComponent>();
-  if (!type || !attributes || !HasPrefixedHrefAttribute(*attributes, prefix)) {
+  if (type == nullptr || !HasPrefixedHrefAttribute(handle) ||
+      handle.all_of<components::NoAttributeRoomComponent>()) {
     return;
   }
-  const std::optional<RcString> href = EffectiveHrefAttribute(handle, *attributes);
+  const std::optional<RcString> href =
+      EffectiveHrefAttribute(handle, handle.get<donner::components::AttributesComponent>());
   const std::optional<RcString> nonEmptyHref = (href && !href->empty()) ? href : std::nullopt;
-  const ElementType elementType = type->type();
+  // INVARIANT: An element that leaves the SVG namespace keeps its type and its components, and does
+  // not read its attributes again when it comes back.
+  const ElementType elementType = type->parsedType();
   if (elementType == ElementType::Image) {
     ReconcileImageComponentHref(handle, href, /*removeWhenEmpty=*/false);
     return;
   }
   if (elementType == ElementType::FeImage) {
-    if (auto* feImage = handle.try_get<components::FEImageComponent>()) {
-      feImage->href = href.value_or(RcString());
-    }
-    ReconcileImageComponentHref(handle, href, /*removeWhenEmpty=*/true);
-    details::InvalidateComputedFilters(ElementAnchor(handle));
+    ReconcileFeImageHref(handle, href);
     return;
   }
   if (elementType == ElementType::Use) {
-    RetargetUseFromAttributes(handle);
+    ReconcileUseHref(handle, nonEmptyHref);
     return;
   }
   ReconcilePaintOrFilterHref(handle, elementType, nonEmptyHref);
@@ -1281,14 +1309,18 @@ void ForEachXMLElement(const xml::XMLNode& root, const Visit& visit) {
   }
 }
 
-void ReconcileSubtreeNamespaceHrefs(const xml::XMLNode& root, std::string_view prefix) {
-  if (prefix.empty()) {
-    return;
-  }
-  ForEachXMLElement(root, [prefix](const xml::XMLNode& node) {
-    ReconcileElementNamespaceHref(node.entityHandle(), prefix);
-    return true;
+void ReconcileSubtreeNamespaceHrefs(EntityHandle root) {
+  // INVARIANT: Collect the elements first. A changed reference destroys nodes that are only for
+  // drawing.
+  std::vector<EntityHandle> elements;
+  donner::components::ForAllChildrenRecursive(root, [&elements](EntityHandle node) {
+    if (node.all_of<components::ElementTypeComponent>() && HasPrefixedHrefAttribute(node)) {
+      elements.push_back(node);
+    }
   });
+  for (const EntityHandle element : elements) {
+    ReconcileElementNamespaceHref(element);
+  }
 }
 
 /// Whether \p prefix means the SVG namespace at \p element, where its declaration was just set or
@@ -2921,6 +2953,7 @@ xml::ApplySourceEditResult SVGDocument::insertElement(const SVGElement& parent,
             xml::XMLNode::TryCast(element.unsafeEntityHandle())) {
       result.diagnostic =
           reprojectXMLSubtreeNonIncremental(*insertedNode, /*contentsReparsed=*/true);
+      buildInsertedXMLElements(insertedNode->entityHandle());
       KeepFirstDiagnostic(result.diagnostic,
                           std::exchange(context.lastModelHookDiagnostic, std::nullopt));
     }
@@ -3243,12 +3276,16 @@ void SVGDocument::applyDirectXMLChange(const std::function<void()>& change,
 }
 
 void SVGDocument::buildInsertedXMLElements(EntityHandle handle) {
-  const auto* xmlContext = registry().ctx().find<xml::components::XMLDocumentContext>();
-  if (xmlContext == nullptr || !handle.valid()) {
+  if (!handle.valid()) {
     return;
   }
   const std::optional<int> insertedDepth = AncestorCount(handle, rootEntityHandle());
   if (!insertedDepth) {
+    return;
+  }
+  ReconcileSubtreeNamespaceHrefs(handle);
+  const auto* xmlContext = registry().ctx().find<xml::components::XMLDocumentContext>();
+  if (xmlContext == nullptr) {
     return;
   }
 
@@ -3586,6 +3623,8 @@ std::optional<ParseDiagnostic> SVGDocument::projectXMLSubtreeContents(
   if (attributesFit) {
     if (isNewElement || projected.builtTypedElement || !contentsReparsed) {
       attributeDiagnostic = projectXMLAttributes(node, projected.builtTypedElement);
+    } else {
+      ReconcileElementNamespaceHref(handle);
     }
     contentDiagnostic = projectXMLNodeTextAndStyle(handle, node, projected.builtTypedElement,
                                                    contentsReparsed, deltas);
@@ -3642,7 +3681,9 @@ void SVGDocument::reconcileNamespaceMutation(const xml::XMLNode& node,
   UpdateNamespaceMembership(node.entityHandle(), prefix);
   MarkSubtreeReplaced(node.entityHandle());
   (void)reprojectXMLSubtreeNonIncremental(node, /*contentsReparsed=*/false);
-  ReconcileSubtreeNamespaceHrefs(node, prefix);
+  if (!prefix.empty()) {
+    ReconcileSubtreeNamespaceHrefs(node.entityHandle());
+  }
 }
 
 std::optional<ParseDiagnostic> SVGDocument::reprojectAttributesNonIncremental(
