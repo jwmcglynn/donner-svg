@@ -2,13 +2,19 @@
 
 #include <algorithm>
 #include <array>
+#include <charconv>
+#include <cstdint>
 #include <map>
+#include <optional>
 #include <span>
 #include <string>
+#include <string_view>
+#include <system_error>
 #include <tuple>
 #include <utility>
 #include <vector>
 
+#include "donner/base/StringUtils.h"
 #include "donner/base/xml/XMLQualifiedName.h"
 #include "donner/script/ClassBuilder.h"
 #include "donner/script/DomCall.h"
@@ -381,6 +387,41 @@ JSValue SetId(DomCall& call) {
   std::optional<SVGElement> element = call.thisElement();
   const std::optional<std::string> value = element ? call.text(0) : std::nullopt;
   return value ? call.writeAttribute(*element, "id", *value) : JS_EXCEPTION;
+}
+
+/// Parses an integer as HTML does, which ignores what follows the digits. Returns nothing if there
+/// is no number, or if it does not fit.
+std::optional<std::int32_t> ParseHtmlInteger(std::string_view text) {
+  text = StringUtils::TrimWhitespace(text);
+  if (text.starts_with('+') && !text.starts_with("+-")) {
+    text.remove_prefix(1);
+  }
+  std::int32_t result = 0;
+  const auto [end, error] = std::from_chars(text.data(), text.data() + text.size(), result);
+  return error == std::errc() ? std::make_optional(result) : std::nullopt;
+}
+
+/// Getter of `tabIndex`. https://html.spec.whatwg.org/multipage/interaction.html#dom-tabindex
+JSValue GetTabIndex(DomCall& call) {
+  const std::optional<SVGElement> element = call.thisElement();
+  if (!element) {
+    return JS_EXCEPTION;
+  }
+  const std::optional<RcString> attribute = element->getAttribute("tabindex");
+  const std::optional<std::int32_t> number =
+      attribute ? ParseHtmlInteger(*attribute) : std::nullopt;
+  // SPEC: HTML 6.6.3, tabIndex getter: 0 for every SVG `a` element, with or without a link.
+  const std::int32_t defaultNumber = element->type() == svg::ElementType::A ? 0 : -1;
+  return JS_NewInt32(call.context(), number.value_or(defaultNumber));
+}
+
+JSValue SetTabIndex(DomCall& call) {
+  std::optional<SVGElement> element = call.thisElement();
+  std::int32_t number = 0;
+  if (!element || JS_ToInt32(call.context(), &number, call.argument(0)) != 0) {
+    return JS_EXCEPTION;
+  }
+  return call.writeAttribute(*element, "tabindex", std::to_string(number));
 }
 
 JSValue GetAttribute(DomCall& call) {
@@ -919,6 +960,7 @@ constexpr std::array kElementMembers = {
 constexpr std::array kSvgElementMembers = {
     Property<&GetFromElement<&OwnerSvgOf>>("ownerSVGElement"),
     Property<&GetFromElement<&ViewportOf>>("viewportElement"),
+    WritableProperty<&GetTabIndex, &SetTabIndex>("tabIndex"),
 };
 
 constexpr std::array kClassListMembers = {
