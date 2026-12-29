@@ -806,6 +806,30 @@ TEST(CanvasLimitOfTheNextView, DoesNotCountElementsRemovedWithoutAView) {
 }
 
 /// The size of the whole pane counts, drafts included.
+/// \p count attributes with different names that start with \p prefix.
+std::string ManyAttributes(std::string_view prefix, int count) {
+  std::string attributes;
+  for (int i = 0; i < count; ++i) {
+    attributes += " " + std::string(prefix) + std::to_string(i) + "=\"u\"";
+  }
+  return attributes;
+}
+
+/// The namespaces in scope of an edit can have more declarations than one element can have. They
+/// are not attributes of an element in the edit, and those are still limited.
+TEST(SourceAttributeLimit, DoesNotCountTheNamespacesInScope) {
+  SourceView view = OpenView(InSvg("<g" + ManyAttributes("xmlns:a", 600) + "><g" +
+                                   ManyAttributes("xmlns:b", 600) + "><rect/></g></g>"));
+
+  EXPECT_THAT(ApplyToPane(view, {"<rect/>", "<rect a1:x=\"1\" b599:y=\"2\"/><path/>"}),
+              IsAccepted());
+  EXPECT_THAT(DifferencesAfterSourceEdits(view, 0), IsEmpty());
+
+  EXPECT_THAT(ApplyToPane(view, {"<path/>", "<path" + ManyAttributes("c", 1000) + "/>"}),
+              IsAccepted());
+  EXPECT_THAT(ApplyToPane(view, {"<path", "<path d=\"M0 0\""}), IsLimitDraft());
+}
+
 TEST(SourceSizeLimit, CountsDrafts) {
   const std::string source = InSvg("<rect id=\"r\" x=\"1\"/>");
   SourceView::Options options;
