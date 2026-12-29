@@ -35,6 +35,7 @@
 #include "donner/svg/components/ParsedPayloadResourceBudget.h"
 #include "donner/svg/components/StylesheetComponent.h"
 #include "donner/svg/components/text/TextComponent.h"
+#include "donner/svg/properties/PropertyRegistry.h"
 #include "donner/svg/source/SourceView.h"
 #include "donner/svg/source/tests/SourceViewTestUtils.h"
 #include "donner/svg/tests/DocumentParityCheck.h"
