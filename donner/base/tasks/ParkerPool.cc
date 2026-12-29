@@ -40,7 +40,6 @@ public:
         return entry.slot.parker;
       }
     }
-    // A new registration: first drop the pools whose schedulers are gone.
     std::erase_if(entries_, [](const Entry& entry) {
       if (!entry.pool->closed()) {
         return false;
@@ -76,7 +75,6 @@ ParkerPool::Slot ParkerPool::acquire() {
     const std::size_t first = blocks_.size() * kBlockSlots;
     blocks_.push_back(std::make_unique<Block>());
     slotInUse_.resize(blocks_.size() * kBlockSlots, false);
-    // Hand out the lowest index first.
     for (std::size_t i = kBlockSlots; i > 0; --i) {
       free_.push_back(first + i - 1);
     }
@@ -98,13 +96,13 @@ void ParkerPool::release(std::size_t index) {
 }
 
 void ParkerPool::close() {
-  // Release: called after every worker is joined, so a thread that sees the pool closed sees a
-  // pool none of whose slots a scope will use again.
+  // INVARIANT: Release, called after every worker is joined: a thread that sees the pool closed
+  // must also see that no scope uses its slots again, because it then returns its own slot.
   closed_.store(true, std::memory_order_release);
 }
 
 bool ParkerPool::closed() const {
-  // Acquire: pairs with the release in close().
+  // INVARIANT: Acquire, paired with the release in close().
   return closed_.load(std::memory_order_acquire);
 }
 

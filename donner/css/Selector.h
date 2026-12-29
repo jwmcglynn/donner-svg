@@ -23,7 +23,6 @@ struct Selector {
   /// Destructor.
   ~Selector() noexcept;
 
-  // Moveable and copyable.
   /// Move constructor.
   Selector(Selector&&) noexcept;
   /// Move assignment operator.

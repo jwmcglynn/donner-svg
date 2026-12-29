@@ -60,9 +60,9 @@ struct Bucket {
 };
 
 Bucket* Buckets() {
-  // Deliberately a plain array with static storage rather than a function-local
-  // static: the wrappers run before and after every other initializer in the
-  // program, including the guard variable a function-local static would need.
+  // INVARIANT: The buckets are constant-initialized, so this static needs no guard variable. The
+  // allocation wrappers run before and after every other initializer in the program, so they must
+  // not depend on one.
   static Bucket buckets[kHeapSizeBucketCount];
   return buckets;
 }
@@ -128,9 +128,7 @@ void RecordTag(AllocTag tag, std::int64_t usable, std::int64_t sign) {
     counters.totalAllocations.fetch_add(1, std::memory_order_relaxed);
     std::int64_t peak = counters.peakLiveBytes.load(std::memory_order_relaxed);
     while (live > peak &&
-           !counters.peakLiveBytes.compare_exchange_weak(peak, live, std::memory_order_relaxed)) {
-      // `peak` is refreshed by the failed exchange; retry against it.
-    }
+           !counters.peakLiveBytes.compare_exchange_weak(peak, live, std::memory_order_relaxed)) {}
   }
 }
 
@@ -148,24 +146,22 @@ void TrackLiveLarge(void* pointer, std::int64_t usable, std::int64_t sign) {
                                                         std::memory_order_relaxed)) {
         blocks[index].bytes.store(usable, std::memory_order_relaxed);
         blocks[index].tag.store(static_cast<std::int64_t>(tag), std::memory_order_relaxed);
-        // Counted only once the slot is claimed, so that every increment has a
-        // matching decrement when the block is freed. A table overflow shows up
-        // as tag totals that under-count the size histogram, which is a visible
-        // and checkable discrepancy; a `+1` with no possible `-1` would instead
-        // show up as a tag that appears to retain forever.
+        // INVARIANT: Count the block only after its slot is claimed, so that every increment has a
+        // matching decrement when the block is freed. Otherwise a full table makes a tag appear to
+        // retain memory forever.
         RecordTag(tag, usable, 1);
         return;
       }
     }
     g_tableOverflows.fetch_add(1, std::memory_order_relaxed);
-    return;  // Table full; the size histogram still counts the bytes.
+    return;
   }
   for (std::size_t index = 0; index < kLiveLargeBlockCount; ++index) {
     std::uintptr_t held = address;
     if (blocks[index].pointer.compare_exchange_strong(held, 0, std::memory_order_relaxed)) {
-      // Credit the release to the tag that allocated the block, not to whatever
-      // is on the stack now: a block freed under a different tag would
-      // otherwise drive one tag's live total negative and another's up forever.
+      // INVARIANT: Credit the release to the tag that allocated the block, not to the current tag.
+      // Otherwise a block freed under a different tag drives one live total negative and leaves the
+      // other too high forever.
       RecordTag(static_cast<AllocTag>(blocks[index].tag.load(std::memory_order_relaxed)), usable,
                 -1);
       blocks[index].bytes.store(0, std::memory_order_relaxed);
@@ -173,8 +169,6 @@ void TrackLiveLarge(void* pointer, std::int64_t usable, std::int64_t sign) {
       return;
     }
   }
-  // The block was allocated while the table was full, so its tag is unknown and
-  // no tag total counted it on the way in. Nothing to undo.
 }
 
 void Record(void* pointer, std::int64_t sign) {
@@ -191,9 +185,7 @@ void Record(void* pointer, std::int64_t sign) {
   if (sign > 0) {
     std::int64_t peak = bucket.peakLiveBytes.load(std::memory_order_relaxed);
     while (live > peak &&
-           !bucket.peakLiveBytes.compare_exchange_weak(peak, live, std::memory_order_relaxed)) {
-      // `peak` is refreshed by the failed exchange; retry against it.
-    }
+           !bucket.peakLiveBytes.compare_exchange_weak(peak, live, std::memory_order_relaxed)) {}
   }
 }
 
@@ -294,10 +286,8 @@ bool HeapSizeHistogramEnabled() {
 ScopedAllocTag::ScopedAllocTag(AllocTag tag) : previous_(tag) {}
 
 ScopedAllocTag::~ScopedAllocTag() {
-  // Reading the field keeps the "unused private field" diagnostic honest
-  // without an attribute: in this configuration the guard is genuinely inert,
-  // but the member still has to exist so the class layout does not change with
-  // the feature flag.
+  // INVARIANT: The field exists in every configuration, so the class layout does not depend on the
+  // feature flag. Reading it here avoids an unused private field warning.
   (void)previous_;
 }
 
@@ -307,9 +297,8 @@ ScopedAllocTag::~ScopedAllocTag() {
 
 namespace donner {
 
-// Outside the feature guard: the browser bridge publishes this name table in
-// every configuration, and a reader of a shipping build should see the tags
-// with zeroes rather than an absent key set.
+/// Defined in every configuration: the browser bridge publishes these names even when the histogram
+/// is off, so that a reader sees the tags with zeroes instead of missing keys.
 const char* AllocTagName(AllocTag tag) {
   switch (tag) {
     case AllocTag::Untagged: return "untagged";

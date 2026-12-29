@@ -80,8 +80,6 @@ ComponentValue::ComponentValue(ComponentValue::Type&& value) : value(std::move(v
 
 ComponentValue::~ComponentValue() = default;
 
-// Defaulted out-of-line so the variant<Token, Function, SimpleBlock> copy/move
-// machinery instantiates once here instead of in every TU (see ComponentValue.h).
 ComponentValue::ComponentValue(const ComponentValue&) = default;
 ComponentValue& ComponentValue::operator=(const ComponentValue&) = default;
 ComponentValue::ComponentValue(ComponentValue&&) noexcept = default;

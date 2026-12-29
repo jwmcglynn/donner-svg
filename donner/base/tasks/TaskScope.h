@@ -1,10 +1,10 @@
 #pragma once
 /// @file
-/// Synchronous scopes, joined on the thread that created them, and `Join`.
+/// Synchronous scopes, joined on the thread that created them, and `Join`. With threading compiled
+/// out, TaskScheduler.h defines both inline.
 
 #include "donner/base/tasks/TaskScheduler.h"
 
-// With threading compiled out, TaskScheduler.h defines this header's types inline.
 #if DONNER_THREADING_ENABLED
 
 #include <atomic>
