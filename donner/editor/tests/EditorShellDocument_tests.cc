@@ -2113,16 +2113,21 @@ void FocusOnTarget(EditorShell& shell) {
 /// Insert \p text at the end of the first line of the pane.
 void TypeInFirstLine(EditorShell& shell, std::string_view text) {
   TextEditor& source = EditorShellTestAccess::Source(shell);
-  source.setCursorPosition(source.getCoordinatesAtByteOffset(source.getText().find('\n')));
+  // The focus also selects the target. Select nothing, or the text would replace it.
+  const Coordinates end = source.getCoordinatesAtByteOffset(source.getText().find('\n'));
+  source.setSelection(end, end);
+  source.setCursorPosition(end);
   source.insertText(text);
 }
 
 /// Expect that the pane shows the target and folds the other lines.
 void ExpectFocusOnTarget(EditorShell& shell) {
   const TextEditor& source = EditorShellTestAccess::Source(shell);
-  const auto isShown = [&source](std::string_view needle) {
-    return source.isPositionInsideFocusRange(
-        source.getCoordinatesAtByteOffset(source.getText().find(needle)));
+  const std::string text = source.getText();
+  ASSERT_THAT(text, testing::HasSubstr(kFocusTarget));
+  ASSERT_THAT(text, testing::HasSubstr(kFocusFiller));
+  const auto isShown = [&](std::string_view needle) {
+    return source.isPositionInsideFocusRange(source.getCoordinatesAtByteOffset(text.find(needle)));
   };
   EXPECT_TRUE(isShown(kFocusTarget));
   EXPECT_FALSE(isShown(kFocusFiller));
@@ -2223,13 +2228,18 @@ TEST(EditorShellTest, BrowserSaveCompletionTracksRevertOfSameFile) {
   const auto target = app.document().document().querySelector("#target");
   ASSERT_THAT(target, testing::Optional(testing::_));
   app.applyMutation(EditorCommand::SetAttributeCommand(*target, "x", "31"));
-  ASSERT_TRUE(app.flushFrame());
+  // A save writes the text of the pane, so the pane has the change first.
+  SelectTool tool;
+  FinishCanvasEdit(shell, tool);
+  const std::string saved = EditorShellTestAccess::Source(shell).getText();
+  ASSERT_THAT(saved, testing::HasSubstr("x=\"31\""));
   EditorShellTestAccess::StageBrowserSave(shell);
   EditorShellTestAccess::RequestRevert(shell);
   ASSERT_FALSE(app.isDirty());
   EditorShellTestAccess::CompleteBrowserSave(shell);
   EXPECT_TRUE(app.isDirty());
-  EXPECT_NE(app.cleanSourceText(), EditorShellTestAccess::Source(shell).getText());
+  EXPECT_EQ(app.cleanSourceText(), saved);
+  EXPECT_EQ(EditorShellTestAccess::Source(shell).getText(), kInitialSvg);
 }
 
 TEST(EditorShellTest, BrowserSaveCompletionPreservesNewEditsAndPointerGesture) {

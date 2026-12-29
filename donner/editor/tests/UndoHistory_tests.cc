@@ -56,9 +56,6 @@ constexpr std::string_view kSource =
 </svg>
 )svg";
 
-/// Text of the source pane, which does not show the last line break of the file.
-constexpr std::string_view kPane = kSource.substr(0, kSource.size() - 1);
-
 /// What undo and redo must restore.
 struct EditorState {
   std::string source;                         ///< Accepted text.
@@ -77,13 +74,13 @@ struct EditorState {
   }
 };
 
-/// An editor with its source pane.
+/// An editor with its source pane, which shows all bytes of the file.
 class Editor {
 public:
-  Editor() : controller_(std::string(kPane)) {
-    EXPECT_TRUE(app_.loadFromString(kSource));
-    app_.setCleanSourceText(kPane);
-    textEditor_.setText(kSource);
+  explicit Editor(std::string_view source = kSource) : controller_(std::string(source)) {
+    EXPECT_TRUE(app_.loadFromString(source));
+    app_.setCleanSourceText(source);
+    textEditor_.setText(source);
     textEditor_.resetTextChanged();
   }
 
@@ -268,7 +265,7 @@ TEST_P(UndoOfEditTest, RestoresEverything) {
   const EditorState after = editor.state();
   EXPECT_THAT(after.source, Ne(before.source));
   EXPECT_THAT(after.source, EndsWith("</svg>\n"));
-  EXPECT_THAT(editor.view().paneText(), Eq(after.pane + "\n"));
+  EXPECT_THAT(editor.view().paneText(), Eq(after.pane));
   EXPECT_THAT(editor.app().undoTimeline().entryCount(), Eq(entries + 1));
 
   if (!operation.undoSelects) {
@@ -276,11 +273,11 @@ TEST_P(UndoOfEditTest, RestoresEverything) {
   }
   editor.undo();
   EXPECT_THAT(editor.state(), Eq(before));
-  EXPECT_THAT(editor.view().paneText(), Eq(before.pane + "\n"));
+  EXPECT_THAT(editor.view().paneText(), Eq(before.pane));
 
   editor.redo();
   EXPECT_THAT(editor.state(), Eq(after));
-  EXPECT_THAT(editor.view().paneText(), Eq(after.pane + "\n"));
+  EXPECT_THAT(editor.view().paneText(), Eq(after.pane));
 
   editor.undo();
   EXPECT_THAT(editor.state(), Eq(before));
@@ -332,7 +329,7 @@ protected:
   /// Compare the texts of \p editor with \p pane, and the source with the two texts it can have.
   void expectTexts(Editor& editor, const std::string& pane) {
     EXPECT_THAT(editor.state().pane, Eq(pane));
-    EXPECT_THAT(editor.view().paneText(), Eq(pane + "\n"));
+    EXPECT_THAT(editor.view().paneText(), Eq(pane));
     EXPECT_THAT(editor.state().source, testing::AnyOf(Eq(kSource), Eq(changed_)));
   }
 
@@ -343,7 +340,7 @@ protected:
 TEST_P(UndoInFrontOfInnerDraftsTest, KeepsAllBytes) {
   const auto& [operation, drafts] = GetParam();
   Editor editor;
-  std::string before(kPane);
+  std::string before(kSource);
   for (const TextEdit& edit : drafts.edits) {
     editor.type(edit);
     editor.settle();
@@ -451,9 +448,82 @@ TEST(UndoHistory, CanvasEditIsUndoneAfterADraftWasRepaired) {
   EXPECT_FALSE(editor.view().hasDrafts());
   EXPECT_THAT(editor.state().pane, Eq(dragged));
   editor.undo();
-  EXPECT_THAT(editor.state().pane, Eq(kPane));
+  EXPECT_THAT(editor.state().pane, Eq(kSource));
   EXPECT_THAT(editor.state().source, Eq(kSource));
   EXPECT_THAT(DifferencesInContent(editor.view()), IsEmpty());
+}
+
+/// Expect that the pane and the document of \p editor have the text \p expected.
+void ExpectText(Editor& editor, std::string_view expected) {
+  EXPECT_THAT(editor.state().pane, Eq(expected));
+  EXPECT_THAT(editor.view().paneText(), Eq(expected));
+  EXPECT_THAT(editor.state().source, Eq(expected));
+}
+
+/// \ref kSource with \p ending behind the root element instead of its line break.
+std::string SourceWithEnding(std::string_view ending) {
+  return std::string(kSource.substr(0, kSource.size() - 1)) + std::string(ending);
+}
+
+const TextEdit kDragOfSecondRect{
+    R"svg(<rect x="60" y="10" width="30" height="30" fill="red"/>)svg",
+    R"svg(<rect x="60" y="10" width="30" height="30" fill="red" transform="translate(5, 7)"/>)svg"};
+
+/// Drag the element that \ref kDragOfSecondRect changes.
+void DragSecondRect(Editor& editor) {
+  editor.select({kSecondRect});
+  editor.drag(Vector2d(75, 25), Vector2d(5, 7));
+  editor.settle();
+}
+
+TEST(UndoHistory, EditsAndUndoKeepTheEndingOfTheFile) {
+  for (const std::string_view ending : {"", "\n", "\n\n", "\r\n"}) {
+    SCOPED_TRACE(testing::PrintToString(ending));
+    const std::string source = SourceWithEnding(ending);
+    const std::string dragged = ApplyToText(source, kDragOfSecondRect);
+    const TextEdit recolor{"fill=\"blue\"", "fill=\"green\""};
+    const std::string recolored = ApplyToText(dragged, recolor);
+    Editor editor(source);
+
+    DragSecondRect(editor);
+    ExpectText(editor, dragged);
+    editor.type(recolor);
+    editor.settle();
+    ExpectText(editor, recolored);
+
+    editor.undo();
+    ExpectText(editor, dragged);
+    editor.undo();
+    ExpectText(editor, source);
+    editor.redo();
+    ExpectText(editor, dragged);
+    editor.redo();
+    ExpectText(editor, recolored);
+  }
+}
+
+TEST(UndoHistory, TypedEndingOfTheFileStays) {
+  const std::string with = SourceWithEnding("\n");
+  const std::string without = SourceWithEnding("");
+  for (const bool typeLineBreak : {true, false}) {
+    SCOPED_TRACE(typeLineBreak ? "line break typed" : "line break deleted");
+    const std::string& source = typeLineBreak ? without : with;
+    const std::string& typed = typeLineBreak ? with : without;
+    Editor editor(source);
+    editor.type(typeLineBreak ? TextEdit{"</svg>", "</svg>\n"} : TextEdit{"</svg>\n", "</svg>"});
+    editor.settle();
+    ExpectText(editor, typed);
+
+    DragSecondRect(editor);
+    ExpectText(editor, ApplyToText(typed, kDragOfSecondRect));
+
+    editor.undo();
+    ExpectText(editor, typed);
+    editor.undo();
+    ExpectText(editor, source);
+    editor.redo();
+    ExpectText(editor, typed);
+  }
 }
 
 UndoStep StepOf(std::string oldBytes, std::string newBytes) {

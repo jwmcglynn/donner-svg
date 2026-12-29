@@ -1693,6 +1693,7 @@ TEST_F(PenToolTest, FirstClickInDirtyTextPaneStaysInsideCurrentSvgRoot) {
       R"(<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100"></svg>)";
 
   ASSERT_TRUE(app.loadFromString(kSvgWithRect));
+  const std::uint64_t generationBefore = app.document().documentGeneration();
   TextEditor textEditor;
   textEditor.setText(kDirtySvg);
   textEditor.resetTextChanged();
@@ -1712,9 +1713,13 @@ TEST_F(PenToolTest, FirstClickInDirtyTextPaneStaysInsideCurrentSvgRoot) {
   EXPECT_LT(pathOffset, svgCloseOffset) << sourceText;
   EXPECT_EQ(sourceText.find(R"(id="old")"), std::string::npos) << sourceText;
 
-  ASSERT_TRUE(app.flushFrame());
+  // The document has taken the text of the pane in place, so no command waits for the next flush.
+  EXPECT_EQ(app.document().sourceText(), sourceText);
+  EXPECT_EQ(app.document().documentGeneration(), generationBefore);
+  EXPECT_FALSE(app.flushFrame());
   controller.applyPendingWritebacks(app, selectTool, textEditor);
 
+  EXPECT_EQ(textEditor.getText(), sourceText);
   EXPECT_EQ(textEditor.getText(), app.document().sourceText());
   EXPECT_FALSE(app.document().document().querySelector("#old").has_value());
   EXPECT_TRUE(app.document().document().querySelector("path").has_value());
