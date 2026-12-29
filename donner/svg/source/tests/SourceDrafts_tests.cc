@@ -311,7 +311,8 @@ TEST(SourceDrafts, ValidDraftIsAcceptedNextToABrokenOneInTheSameText) {
 /// While the user types, drafts are not tried again. Pasted text ends that, also if it stays a
 /// draft itself.
 TEST(SourceDrafts, PastedDraftLetsOtherDraftsBeTriedAgain) {
-  const std::string source = InSvg("<rect/><a/><path/>");
+  // The group keeps the drafts apart. Drafts that touch are one draft.
+  const std::string source = InSvg("<rect/><a/><g/><path/>");
   SourceView::Options options;
   options.parseOptions.maximumTreeNodes = 1;
   while (options.parseOptions.maximumTreeNodes < 10 && OpenError(source, options)) {
@@ -320,11 +321,11 @@ TEST(SourceDrafts, PastedDraftLetsOtherDraftsBeTriedAgain) {
   SourceView view = OpenView(source, options);
   EXPECT_THAT(ApplyToPane(view, {"<path/>", "<path/><b/>"}, /*whileTyping=*/true), IsLimitDraft());
   EXPECT_THAT(ApplyToPane(view, {"<rect/>", ""}, /*whileTyping=*/true), IsAccepted());
-  EXPECT_THAT(view.sourceText(), Eq(InSvg("<a/><path/>")));
+  EXPECT_THAT(view.sourceText(), Eq(InSvg("<a/><g/><path/>")));
 
   EXPECT_THAT(ApplyToPane(view, {"<a/>", "<a k/>"}), IsSyntaxDraft());
 
-  EXPECT_THAT(view.sourceText(), Eq(InSvg("<a/><path/><b/>")));
+  EXPECT_THAT(view.sourceText(), Eq(InSvg("<a/><g/><path/><b/>")));
   EXPECT_THAT(view.drafts().entries(), SizeIs(1));
   EXPECT_THAT(view.hasLimitError(), Eq(false));
   EXPECT_THAT(ApplyToPane(view, {"<a k/>", "<a/>"}), IsAccepted());
