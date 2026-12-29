@@ -7386,6 +7386,66 @@ TEST(TextEngineTest, FirstLineHeightExpandsForTallerPseudoFontAtSameSize) {
   EXPECT_NEAR(runs.back().glyphs.back().yPosition - runs[0].glyphs.front().yPosition, 40.0, 1e-4);
 }
 
+/// A `normal` line height comes from the used font size, which contains `font-size-adjust`. In the
+/// font of this test, `font-size-adjust: 1` doubles the size of 20px.
+TEST(TextEngineTest, NormalLineHeightContainsFontSizeAdjust) {
+  struct Case {
+    std::string_view name;
+    std::string_view textStyle;
+    std::string_view firstLineStyle;
+    std::optional<double> textAdjust;
+    double firstLineHeight;
+    double secondLineHeight;
+  };
+  for (const Case& testCase : {
+           Case{"no adjustment", "", "fill: red", std::nullopt, 20.0, 20.0},
+           Case{"text", "font-size-adjust: 1", "", 1.0, 40.0, 40.0},
+           Case{"text, and a color on the first line", "font-size-adjust: 1", "fill: red", 1.0,
+                40.0, 40.0},
+           Case{"first line", "", "font-size-adjust: 1", std::nullopt, 40.0, 20.0},
+           Case{"text, but not the first line", "font-size-adjust: 1", "font-size-adjust: none",
+                1.0, 20.0, 40.0},
+           Case{"text, and a larger first line", "font-size-adjust: 1", "font-size: 40px", 1.0,
+                80.0, 40.0},
+       }) {
+    SCOPED_TRACE(testCase.name);
+    ParseWarningSink warnings;
+    auto parsed = parser::SVGParser::ParseSVG(
+        "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 200 200'><style>"
+        "text { white-space: pre; font-size: 20px; " +
+            std::string(testCase.textStyle) + " } text::first-line { " +
+            std::string(testCase.firstLineStyle) +
+            " }</style><text id='t'>A&#10;B&#10;C</text></svg>",
+        warnings);
+    ASSERT_THAT(parsed, NoParseError());
+    SVGDocument document = std::move(parsed.result());
+    Registry& registry = document.registry();
+    const auto textElement = document.querySelector("#t");
+    ASSERT_THAT(textElement, testing::Optional(testing::_));
+    const EntityHandle rootHandle = textElement->entityHandle();
+
+    FontManager fontManager(registry);
+    TextEngine engine = MakeScriptedEngine(registry, fontManager);
+    engine.prepareForElement(rootHandle, warnings);
+    auto& text = registry.get<components::ComputedTextComponent>(rootHandle.entity());
+    engine.resolvePerSpanLayoutStyles(rootHandle, text);
+
+    TextLayoutParams params = MakeTextParams(20.0);
+    params.fontSizeAdjust = testCase.textAdjust;
+    std::vector<double> baselines;
+    for (const auto& run : engine.layout(text, params)) {
+      for (const auto& glyph : run.glyphs) {
+        if (baselines.empty() || std::abs(glyph.yPosition - baselines.back()) > 1e-3) {
+          baselines.push_back(glyph.yPosition);
+        }
+      }
+    }
+    ASSERT_THAT(baselines, SizeIs(3));
+    EXPECT_THAT(baselines[1] - baselines[0], testing::DoubleNear(testCase.firstLineHeight, 1e-3));
+    EXPECT_THAT(baselines[2] - baselines[1], testing::DoubleNear(testCase.secondLineHeight, 1e-3));
+  }
+}
+
 TEST(TextEngineTest, SoftWrapExcludesLaterLinesFromFirstLineHeight) {
   ParseWarningSink warnings;
   // Case 1: A large-font <tspan> that soft-wraps onto line 2 must not inflate line 1's height.
@@ -7663,9 +7723,16 @@ TEST(TextEngineTest, FirstLetterTypographyPreservesTspanBaselineShiftMetrics) {
   const std::vector<double> inheritedShiftY = runCase("font-size: 40px;");
   EXPECT_THAT(inheritedShiftY, ElementsAre(DoubleNear(40.0, 1e-4), DoubleNear(40.0, 1e-4)));
 
-  // When ::first-letter declares baseline-shift itself, A uses its 40px * 50% = 20px pseudo shift.
+  // SPEC: CSS Pseudo-Elements 4 section 2.2.3: the box of ::first-letter is inside the tspan. Its
+  // own shift of 40px * 50% = 20px adds to the shift of the tspan.
   const std::vector<double> pseudoShiftY = runCase("font-size: 40px; baseline-shift: 50%;");
-  EXPECT_THAT(pseudoShiftY, ElementsAre(DoubleNear(30.0, 1e-4), DoubleNear(40.0, 1e-4)));
+  EXPECT_THAT(pseudoShiftY, ElementsAre(DoubleNear(20.0, 1e-4), DoubleNear(40.0, 1e-4)));
+  EXPECT_THAT(runCase("baseline-shift: -10px;"),
+              ElementsAre(DoubleNear(50.0, 1e-4), DoubleNear(40.0, 1e-4)))
+      << "a shift down takes the letter back to the baseline of the text element";
+  EXPECT_THAT(runCase("baseline-shift: 0;"),
+              ElementsAre(DoubleNear(40.0, 1e-4), DoubleNear(40.0, 1e-4)))
+      << "a shift of zero leaves the letter on the baseline of the tspan";
 }
 
 TEST(TextEngineTest, FirstLinePseudoFontFamilyListIsSharedAcrossChunks) {
@@ -7770,6 +7837,7 @@ TEST(TextEngineTest, FirstLinePseudoFontFamilyListChargesAndFailsClosedOnRetaine
   for (auto& span : occText.spans) {
     span.fontFamilies.reset();
   }
+  occText.firstLineRootBox.reset();
   EXPECT_EQ(account->retainedBytes(), 0u);
   engine.resolvePerSpanLayoutStyles(rootHandle, occText, &styleContext);
   EXPECT_EQ(tinyAccount->retainedBytes(), 0u);
@@ -8829,6 +8897,125 @@ TEST(TextEngineTest, MeasuringUseOccurrencesOfWrappedFirstLineTextIsBounded) {
       << "A new query starts with a new allowance";
 }
 
+namespace {
+
+/// Distances between the lines of `#t`, which has the tspan `#s`, in an occurrence that takes its
+/// styles from `#u` and `#v`. The style sheet is \p rules, and \p limits bound the style work.
+std::vector<double> OccurrenceLineDistances(
+    std::string_view rules, std::string_view content,
+    const components::StyleResourceBudget::Limits& limits = {}) {
+  ParseWarningSink warnings;
+  auto parsed = parser::SVGParser::ParseSVG(
+      R"(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 300 300"><style>)" +
+          std::string(rules) + R"(</style><defs><text id="t">)" + std::string(content) +
+          R"(</text></defs><g id="u"><g id="v"/></g></svg>)",
+      warnings);
+  EXPECT_THAT(parsed, NoParseError());
+  SVGDocument document = std::move(parsed.result());
+  Registry& registry = document.registry();
+  FontManager fontManager(registry);
+  TextEngine engine = MakeScriptedEngine(registry, fontManager);
+  const auto entityOf = [&](std::string_view selector) {
+    return document.querySelector(selector)->entityHandle().entity();
+  };
+  const EntityHandle text = document.querySelector("#t")->entityHandle();
+  engine.prepareForElement(text, warnings);
+  components::StyleSystem().computeAllStyles(registry, warnings);
+  TextStyleContext context;
+  context.rootEntity = entityOf("#u");
+  context.entities = {{entityOf("#t"), entityOf("#u")}, {entityOf("#s"), entityOf("#v")}};
+
+  components::StyleResourceBudget budget(limits);
+  const components::StyleResourceBudget::OwnerScope owner(budget);
+  const components::StyleResourceBudget::ActiveRegistryScope active(budget, registry);
+  const components::ComputedTextGeometryComponent geometry =
+      engine.occurrenceGeometry(text, context);
+  std::vector<double> lines;
+  for (const auto& character : geometry.characters) {
+    if (character.rendered) {
+      lines.push_back(character.startPosition.y);
+    }
+  }
+  std::sort(lines.begin(), lines.end());
+  std::vector<double> distances;
+  for (size_t index = 1; index < lines.size(); ++index) {
+    if (const double distance = lines[index] - lines[index - 1]; distance > 1.0) {
+      distances.push_back(distance);
+    }
+  }
+  return distances;
+}
+
+/// Limits under which an occurrence has none of its pseudo-element styles.
+components::StyleResourceBudget::Limits NoStyleCopies() {
+  components::StyleResourceBudget::Limits limits;
+  limits.declarationByteWork = 1;
+  return limits;
+}
+
+/// Limits under which an occurrence has a style of its own, but no pseudo-element rule applies.
+components::StyleResourceBudget::Limits NoRuleApplications() {
+  components::StyleResourceBudget::Limits limits;
+  limits.declarationApplications = 0;
+  return limits;
+}
+
+}  // namespace
+
+TEST(TextEngineTest, RefusedFirstLetterStyleOfAUseOccurrenceDoesNotSetTheLineHeight) {
+  constexpr std::string_view kRules =
+      "#t, #u { font-size: 10px; line-height: 1.2; inline-size: 100px; }"
+      "#s, #v { font-size: 80px; }"
+      "#t::first-letter { font-size: 20px; }";
+  constexpr std::string_view kContent =
+      R"(<tspan id="s">A</tspan> several words that wrap onto lines)";
+  using testing::DoubleNear;
+  const std::vector<double> styled = OccurrenceLineDistances(kRules, kContent);
+  ASSERT_THAT(styled, testing::SizeIs(testing::Ge(2u)));
+  EXPECT_THAT(styled[0], DoubleNear(24.0, 1e-3)) << "the rule applies without a refusal";
+  EXPECT_THAT(styled[1], DoubleNear(12.0, 1e-3));
+
+  EXPECT_THAT(
+      OccurrenceLineDistances(kRules, kContent, NoStyleCopies()),
+      testing::AllOf(testing::SizeIs(testing::Ge(2u)), testing::Each(DoubleNear(12.0, 1e-3))))
+      << "the tspan's own size does not count";
+  EXPECT_THAT(
+      OccurrenceLineDistances(kRules, kContent, NoRuleApplications()),
+      testing::AllOf(testing::SizeIs(testing::Ge(2u)), testing::Each(DoubleNear(12.0, 1e-3))))
+      << "the tspan's own size does not count";
+}
+
+TEST(TextEngineTest, FirstLineOfAUseOccurrenceIsAtLeastAsTallAsTheTextElementsBoxOnIt) {
+  constexpr std::string_view kSizes =
+      "#t, #u { font-size: 40px; line-height: 1.2; inline-size: 100px; }"
+      "#s, #v { font-size: 10px; }";
+  const auto firstAndSecond = [&](std::string_view rule,
+                                  const components::StyleResourceBudget::Limits& limits = {}) {
+    std::vector<double> distances = OccurrenceLineDistances(
+        std::string(kSizes) + std::string(rule),
+        R"(<tspan id="s">several words that wrap onto a few lines</tspan>)", limits);
+    EXPECT_THAT(distances, testing::SizeIs(testing::Ge(2u)));
+    distances.resize(2);
+    return distances;
+  };
+  const auto near = [](double first, double second) {
+    return testing::ElementsAre(testing::DoubleNear(first, 1e-3),
+                                testing::DoubleNear(second, 1e-3));
+  };
+  constexpr std::string_view kLineHeightRule = "#t::first-line { line-height: 60px; }";
+
+  EXPECT_THAT(firstAndSecond(""), near(48.0, 48.0));
+  EXPECT_THAT(firstAndSecond("#t::first-line { fill: red; }"), near(48.0, 48.0));
+  EXPECT_THAT(firstAndSecond(kLineHeightRule), near(60.0, 48.0));
+
+  // Without the style of the first line, its box is the box of the other lines.
+  EXPECT_THAT(firstAndSecond(kLineHeightRule, NoStyleCopies()), near(48.0, 48.0));
+  EXPECT_THAT(firstAndSecond(kLineHeightRule, NoRuleApplications()), near(48.0, 48.0));
+  components::StyleResourceBudget::Limits noTextCopies;
+  noTextCopies.occurrenceTextCopyBytes = 1;
+  EXPECT_THAT(firstAndSecond(kLineHeightRule, noTextCopies), near(48.0, 48.0));
+}
+
 TEST(TextEngineTest, FirstLineMixedCalcLetterSpacingBindsFontMetricsAtPseudoSize) {
   ParseWarningSink warnings;
   const std::string svg = R"(
@@ -9401,6 +9588,61 @@ std::map<char, Vector2d> ScriptedLetterPositions(const std::string& svg, TextLay
 }
 
 }  // namespace
+
+// The root's own box is on every line. On the first line it has the `::first-line` style, also when
+// all text is in a tspan with a style of its own.
+TEST(TextEngineTest, LineRelativeAlignmentUsesFirstLineRootBox) {
+  struct Shifts {
+    double firstLine;
+    double secondLine;
+  };
+  const auto shiftsFor = [](WritingMode mode, std::string_view firstLineRule,
+                            std::string_view alignment) {
+    const auto positions = [&](std::string_view value) {
+      std::ostringstream svg;
+      svg << R"(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 200"><style>
+            text { white-space: pre; font-size: 20px; writing-mode: )"
+          << mode << R"(; }
+            text::first-line { )"
+          << firstLineRule << R"( }
+            tspan { font-size: 10px; vertical-align: )"
+          << value << R"(; }
+          </style><text id="t" x="100" y="100"><tspan>A&#10;B</tspan></text></svg>)";
+      TextLayoutParams params = MakeTextParams(20.0);
+      params.writingMode = mode;
+      return ScriptedLetterPositions(svg.str(), params);
+    };
+    const auto aligned = positions(alignment);
+    const auto baseline = positions("baseline");
+    const auto shift = [&](char letter) {
+      const Vector2d delta = aligned.at(letter) - baseline.at(letter);
+      return isVertical(mode) ? delta.x : -delta.y;
+    };
+    return Shifts{shift('A'), shift('B')};
+  };
+  const auto shiftsAre = [](double firstLine, double secondLine) {
+    return AllOf(Field("firstLine", &Shifts::firstLine, DoubleNear(firstLine, 1e-4)),
+                 Field("secondLine", &Shifts::secondLine, DoubleNear(secondLine, 1e-4)));
+  };
+
+  // The scripted face has an ascent of 1em and a descent of 0.2em. The root's box is 40px on the
+  // first line and 20px on the second line.
+  const WritingMode horizontal = WritingMode::HorizontalTb;
+  EXPECT_THAT(shiftsFor(horizontal, "font-size: 40px;", "top"), shiftsAre(30.0, 10.0));
+  EXPECT_THAT(shiftsFor(horizontal, "font-size: 40px;", "center"), shiftsAre(12.0, 4.0));
+  EXPECT_THAT(shiftsFor(horizontal, "font-size: 40px;", "bottom"), shiftsAre(-6.0, -2.0));
+
+  // Vertical lines align central baselines, so each box extends 0.6em to both sides.
+  const WritingMode vertical = WritingMode::VerticalRl;
+  EXPECT_THAT(shiftsFor(vertical, "font-size: 40px;", "top"), shiftsAre(18.0, 6.0));
+  EXPECT_THAT(shiftsFor(vertical, "font-size: 40px;", "center"), shiftsAre(0.0, 0.0));
+  EXPECT_THAT(shiftsFor(vertical, "font-size: 40px;", "bottom"), shiftsAre(-18.0, -6.0));
+
+  // The tspan inherits the line height of the first line: (80 - 48) / 2 = 16px of leading above the
+  // root's 40px ascent, and (80 - 12) / 2 = 34px above the tspan's 10px ascent.
+  EXPECT_THAT(shiftsFor(horizontal, "font-size: 40px; line-height: 80px;", "top"),
+              shiftsAre(12.0, 10.0));
+}
 
 // `font-size-adjust` changes the size of the root's own box too, on every line, and a rule for the
 // first line that sets only a color changes nothing.

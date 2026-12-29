@@ -33,6 +33,8 @@
 #include "donner/svg/core/ColorInterpolation.h"
 #include "donner/svg/core/ColorRendering.h"
 #include "donner/svg/core/Direction.h"
+#include "donner/svg/core/FontStretch.h"
+#include "donner/svg/core/FontStyle.h"
 #include "donner/svg/core/ImageRendering.h"
 #include "donner/svg/core/LengthAdjust.h"
 #include "donner/svg/core/MaskType.h"
@@ -1361,6 +1363,14 @@ struct TextParams {
   /// draw sees the same choices, under the same per-root caps, as a single draw of the root.
   /// Null when this draw covers the whole root.
   std::shared_ptr<OpenTypeSvgGlyphSelector> svgGlyphSelector;
+  /// `font-size-adjust` of the text element, or empty for `none`. Spans have their own values; this
+  /// one sets the `normal` line height.
+  std::optional<double> fontSizeAdjust;
+  /// `font-weight` of the text element. With \ref fontStyle and \ref fontStretch it selects the
+  /// face that sets the `normal` line height. Spans have their own values.
+  int fontWeight = 400;
+  FontStyleValue fontStyle;                       ///< `font-style` of the text element.
+  FontStretch fontStretch = FontStretch::Normal;  ///< `font-stretch` of the text element.
   /// The element's `text-rendering`. No value permits skipping bidi reordering, script shaping or
   /// SVG positioning, and a renderer may draw every value the same, as the renderers in this
   /// library do.
