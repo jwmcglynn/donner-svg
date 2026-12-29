@@ -784,14 +784,16 @@ Entity CurrentSimulatedParent(const Registry& registry,
   return tree != nullptr ? tree->parent() : entt::null;
 }
 
-/// The next sibling of \p entity that has a place in the source. In a tree without source, such as
-/// a removed or new element, it is the next sibling.
+/// The next sibling of \p entity that belongs to the document, if \p entity is in the source. The
+/// nodes that a document model adds, for example to draw it, have no range and no XML type. In a
+/// tree without source, such as a removed or new element, it is the next sibling.
 Entity NextObservedSiblingInTree(Registry& registry, const TreeObserver* observer, Entity entity) {
   const bool hasSource =
       observer != nullptr && observer->nodeRange(EntityHandle(registry, entity)).has_value();
   for (Entity cur = registry.get<TreeComponent>(entity).nextSibling(); cur != entt::null;
        cur = registry.get<TreeComponent>(cur).nextSibling()) {
-    if (!hasSource || observer->nodeRange(EntityHandle(registry, cur)).has_value()) {
+    if (!hasSource || registry.all_of<xml::components::XMLNodeTypeComponent>(cur) ||
+        observer->nodeRange(EntityHandle(registry, cur)).has_value()) {
       return cur;
     }
   }
