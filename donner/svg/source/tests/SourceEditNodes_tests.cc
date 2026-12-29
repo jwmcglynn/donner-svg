@@ -303,13 +303,16 @@ TEST_P(SourceEditRemovesTest, AndTheElementCanBeInsertedAgain) {
   EXPECT_THAT(DifferencesFromFreshParse(view_, revision), IsEmpty());
 }
 
+/// The same with the XML node, which needs the handle of the element to stay alive.
 TEST_P(SourceEditRemovesTest, AndTheNodeCanBeInsertedAgain) {
   const std::uint64_t revision = view_.document().handle()->revision();
-  const xml::XMLNode removed = XmlNode(Find(view_.document(), "#a"));
+  const SVGElement held = Find(view_.document(), "#a");
+  const xml::XMLNode removed = XmlNode(held);
   EXPECT_THAT(ApplyToPane(view_, GetParam().edit), IsAccepted());
 
-  XmlNode(Find(view_.document(), "#to")).appendChild(removed);
+  EXPECT_THAT(XmlNode(Find(view_.document(), "#to")).appendChild(removed), Succeeds());
 
+  EXPECT_THAT(view_.document().querySelector("#to > #a"), Optional(IsElement(held)));
   EXPECT_THAT(view_.document().querySelector("#to > #a > #child"), testing::Ne(std::nullopt));
   EXPECT_THAT(DifferencesFromFreshParse(view_, revision), IsEmpty());
 }

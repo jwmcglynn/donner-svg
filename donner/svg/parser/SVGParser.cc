@@ -255,14 +255,21 @@ ParseResult<ProjectedTextSize> MeasureStyleContents(SVGParserContext& context,
   return size;
 }
 
+/// Release the bytes of the style sheet of \p element, which is not in use.
+void ReleaseStylesheetPayload(const SVGStyleElement& element) {
+  const EntityHandle handle = element.unsafeEntityHandle();
+  auto& budget = handle.registry()->ctx().get<components::ParsedPayloadResourceBudget>();
+  (void)budget.reserve(handle.entity(), 0,
+                       components::ParsedPayloadResourceBudget::Category::Stylesheet);
+}
+
 template <>
 std::optional<ParseDiagnostic> ParseNodeContents<SVGStyleElement>(SVGParserContext& context,
                                                                   SVGStyleElement element,
                                                                   const XMLNode& node) {
   if (element.isCssType()) {
-    // Concatenate all text/CDATA children into a single string before parsing.
-    // Multiple Data/CData nodes can occur when whitespace text nodes are preserved
-    // between or around CDATA sections.
+    // INVARIANT: The style sheet is the text of all text and CDATA children together. There can be
+    // several, for example with white space around a CDATA section.
     ParseResult<ProjectedTextSize> measured = MeasureStyleContents(context, node);
     if (measured.hasError()) {
       return std::move(measured.error());
@@ -285,7 +292,8 @@ std::optional<ParseDiagnostic> ParseNodeContents<SVGStyleElement>(SVGParserConte
     if (!preflightBytes.has_value() ||
         !payloadBudget.canReserve(element.unsafeEntityHandle().entity(), *preflightBytes,
                                   components::ParsedPayloadResourceBudget::Category::Stylesheet)) {
-      payloadBudget.recordRejection();
+      payloadBudget.recordRefusal(components::ParsedPayloadResourceBudget::Category::Stylesheet);
+      ReleaseStylesheetPayload(element);
       ParseDiagnostic warning;
       warning.reason = "Stylesheet exceeds the document parsed-payload budget";
       context.addWarning(std::move(warning));
@@ -318,6 +326,7 @@ std::optional<ParseDiagnostic> ParseNodeContents<SVGStyleElement>(SVGParserConte
           payloadBudget.recordRejection();
         }
         stylesheetComponent = stylesheetComponent.withoutContents();
+        ReleaseStylesheetPayload(element);
         ParseDiagnostic warning;
         warning.reason = "Stylesheet exceeds the document parsed-payload budget";
         context.addWarning(std::move(warning));
@@ -766,7 +775,7 @@ public:
   std::optional<SVGDocument> finishDocument() {
     // INVARIANT: Do not divide the budget for parsed values before all nodes are read. The parser
     // gives it to the first elements itself, and each division visits all elements.
-    documentState_->setFinishChange(&SVGDocument::divideAttributeBudget);
+    documentState_->setFinishChange(&SVGDocument::divideParsedPayloadBudget);
     return document_;
   }
 

@@ -17,6 +17,7 @@
 #include "donner/base/xml/XMLNode.h"
 #include "donner/svg/SVGDocument.h"
 #include "donner/svg/SVGTitleElement.h"
+#include "donner/svg/components/AttributePayload.h"
 #include "donner/svg/components/ParsedPayloadResourceBudget.h"
 #include "donner/svg/components/StylesheetComponent.h"
 #include "donner/svg/parser/SVGParser.h"
@@ -313,11 +314,12 @@ TEST(SVGStyleElementTests, EnablingCssTypeEnforcesParsedPayloadBudget) {
   ASSERT_THAT(styleElement, testing::Ne(std::nullopt));
   SVGStyleElement style = styleElement->cast<SVGStyleElement>();
 
+  // The attributes of the document need 3008 bytes, and parsing the CSS more than 200 KiB.
   style.setType("text/plain");
   auto& registry = document.registry();
   registry.ctx().erase<components::ParsedPayloadResourceBudget>();
   auto& budget = registry.ctx().emplace<components::ParsedPayloadResourceBudget>(
-      components::ParsedPayloadResourceBudget::Limits{.maximumRetainedBytes = 1024});
+      components::ParsedPayloadResourceBudget::Limits{.maximumRetainedBytes = 4096});
 
   const xml::ApplySourceEditResult result = document.setElementAttribute(style, "type", "text/css");
   ASSERT_THAT(result.diagnostic, testing::Ne(std::nullopt));
@@ -396,11 +398,17 @@ TEST(SVGStyleElementTests, NonCssSourceEditEnforcesParsedPayloadBudget) {
       components::ParsedPayloadResourceBudget::estimateProjectedContentBytes(7, 1);
   ASSERT_THAT(initialExpected, testing::Ne(std::nullopt));
 
+  // The new budget has the attributes and the contents of the document, and room for 64 bytes more.
   auto& registry = document.registry();
+  const std::size_t attributeBytes =
+      registry.ctx().get<components::ParsedPayloadResourceBudget>().securityStats().attributeBytes;
   registry.ctx().erase<components::ParsedPayloadResourceBudget>();
   auto& budget = registry.ctx().emplace<components::ParsedPayloadResourceBudget>(
       components::ParsedPayloadResourceBudget::Limits{.maximumRetainedBytes =
-                                                          *initialExpected + 64});
+                                                          attributeBytes + *initialExpected + 64});
+  ASSERT_TRUE(components::ReserveAttributes(document.svgElement().entityHandle()));
+  ASSERT_TRUE(components::ReserveAttributes(style.entityHandle()));
+  ASSERT_EQ(budget.securityStats().attributeBytes, attributeBytes);
   ASSERT_TRUE(budget.reserve(style.entityHandle().entity(), *initialExpected,
                              components::ParsedPayloadResourceBudget::Category::Stylesheet));
 
@@ -614,23 +622,22 @@ TEST(SVGStyleElementTests, RuleInTextWithReferencesHasNoPosition) {
 }
 
 TEST(SVGStyleElementTests, CloneOverStylesheetBudgetOmitsChildNodesAndSource) {
+  // INVARIANT: Parsing CSS needs room for 512 times its size. The attributes of the document need
+  // about 3 KiB and each of the style sheets 6 KiB, so there is room for the first one only.
+  source::SourceView::Options options;
+  options.parseOptions.maximumParsedPayloadSize = 9100;
   for (const std::string_view styleBody : {".a{fill:red}", "<![CDATA[.a{fill:red}]]>"}) {
     SCOPED_TRACE(styleBody);
     const std::string svg = R"(<svg xmlns="http://www.w3.org/2000/svg"><g id="q"><style id="x">)" +
                             std::string(styleBody) + R"(</style></g><g id="t"/></svg>)";
     ParseWarningSink warnings;
-    auto opened = source::SourceView::Open(svg, warnings);
+    auto opened = source::SourceView::Open(svg, warnings, options);
     ASSERT_FALSE(opened.hasError());
     source::SourceView view = std::move(opened.result());
     SVGDocument& document = view.document();
 
-    auto& registry = document.registry();
-    registry.ctx().erase<components::ParsedPayloadResourceBudget>();
-    registry.ctx().emplace<components::ParsedPayloadResourceBudget>(
-        components::ParsedPayloadResourceBudget::Limits{.maximumRetainedBytes = 16});
-
     auto original = document.querySelector("#x")->cast<SVGStyleElement>();
-    // No attribute fits into the budget, so the change below also takes away the id of this group.
+    ASSERT_EQ(original.contents(), RcString(".a{fill:red}"));
     SVGElement target = document.querySelector("#t").value();
     SVGElement clone = original.cloneNode(true);
     ASSERT_THAT(clone.setAttribute("id", "y"), Succeeds());

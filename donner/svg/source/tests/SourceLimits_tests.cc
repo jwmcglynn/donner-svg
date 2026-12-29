@@ -30,6 +30,7 @@
 #include "donner/base/xml/components/XMLDocumentContext.h"
 #include "donner/svg/SVGDocument.h"
 #include "donner/svg/SVGElement.h"
+#include "donner/svg/components/DescriptiveTextComponent.h"
 #include "donner/svg/components/DocumentResourceFamilyBudget.h"
 #include "donner/svg/components/ParsedPayloadResourceBudget.h"
 #include "donner/svg/components/StylesheetComponent.h"
@@ -552,21 +553,31 @@ SVGElement Find(SVGDocument& document, std::string_view selector) {
   return document.querySelector(selector).value();
 }
 
-/// The contents that the `<text>` and `<style>` elements of \p document use, which can be missing
-/// although the document has the text nodes.
+/// The contents that the `<text>`, `<style>` and `<title>` elements of \p document use, which can
+/// be missing although the document has the text nodes.
 std::vector<RcString> ContentsInUse(SVGDocument& document) {
   std::vector<RcString> contents;
-  for (const SVGElement& element : document.querySelectorAll("text, style")) {
+  for (const SVGElement& element : document.querySelectorAll("text, style, title")) {
     const EntityHandle handle = element.entityHandle();
     if (const auto* text = handle.try_get<components::TextComponent>()) {
       contents.push_back(text->text);
     } else if (const auto* style = handle.try_get<components::StylesheetComponent>()) {
       contents.push_back(style->text);
+    } else if (const auto* title = handle.try_get<components::DescriptiveTextComponent>()) {
+      contents.push_back(title->text);
     } else {
       contents.emplace_back();
     }
   }
   return contents;
+}
+
+/// Expect that \p view has the same document as \p parsed.
+void ExpectSameDocument(SourceView& view, SourceView parsed) {
+  EXPECT_THAT(tests::CompareDocumentsParity(view.document(), parsed.document(), 0).mismatches,
+              IsEmpty());
+  EXPECT_THAT(ContentsInUse(view.document()), Eq(ContentsInUse(parsed.document())));
+  EXPECT_THAT(BytesOfParsedValues(view.document()), Eq(BytesOfParsedValues(parsed.document())));
 }
 
 /// A document with two elements that share the budget for parsed values.
@@ -588,11 +599,7 @@ protected:
 
   /// Expect the same document as one that opens with the text of \p view and the same budget.
   static void expectSameAsOpened(SourceView& view) {
-    SourceView parsed = open(std::string(view.sourceText()));
-    EXPECT_THAT(tests::CompareDocumentsParity(view.document(), parsed.document(), 0).mismatches,
-                IsEmpty());
-    EXPECT_THAT(ContentsInUse(view.document()), Eq(ContentsInUse(parsed.document())));
-    EXPECT_THAT(BytesOfParsedValues(view.document()), Eq(BytesOfParsedValues(parsed.document())));
+    ExpectSameDocument(view, open(std::string(view.sourceText())));
   }
 
   static inline const std::string kLong = std::string(2000, '1');
@@ -690,6 +697,77 @@ TEST_F(SharedValueBudgetTest, RemovesTheValuesOfALaterElementWithoutRoom) {
   EXPECT_THAT(view.sourceText(), Eq(text(kLong)));
   expectSameAsOpened(view);
 }
+
+/// An element whose contents share the budget for parsed values with the attributes of others.
+struct ContentsCase {
+  std::string name;
+  std::string content;
+
+  friend std::ostream& operator<<(std::ostream& os, const ContentsCase& param) {
+    return os << param.name;
+  }
+};
+
+class SharedBudgetForContentsTest : public testing::TestWithParam<ContentsCase> {
+protected:
+  /// Open \p text with a budget that is one byte too small for the contents and the attribute
+  /// `x="1"` of a `<rect>`.
+  static SourceView open(std::string_view text) {
+    const std::string all = InSvg("<rect x=\"1\"/>" + GetParam().content);
+    ParseWarningSink warnings = ParseWarningSink::Disabled();
+    ParseResult<SourceView> opened =
+        OpenWithBudget(text, Budget::Document, SmallestBudget(all, Budget::Document) - 1, warnings);
+    EXPECT_FALSE(opened.hasError());
+    return std::move(opened).result();
+  }
+};
+
+TEST_P(SharedBudgetForContentsTest, SetsTheContentsOnceThereIsRoom) {
+  SourceView view = open(InSvg("<rect x=\"1\"/>" + GetParam().content));
+  EXPECT_THAT(ContentsInUse(view.document()), testing::ElementsAre(Eq("")));
+
+  EXPECT_THAT(ApplyToPane(view, {" x=\"1\"", ""}), IsAccepted());
+  EXPECT_THAT(ContentsInUse(view.document()), testing::ElementsAre(Not(Eq(""))));
+  ExpectSameDocument(view, open(view.sourceText()));
+  EXPECT_THAT(DifferencesFromFreshParse(view, 0), IsEmpty());
+}
+
+const ContentsCase kTextContents{"Text", "<text>word</text>"};
+const ContentsCase kTitleContents{"Title", "<title>word</title>"};
+
+INSTANTIATE_TEST_SUITE_P(Contents, SharedBudgetForContentsTest,
+                         testing::Values(kTextContents, kTitleContents,
+                                         ContentsCase{"Style", "<style>a{x:1}</style>"}),
+                         CaseName<testing::TestParamInfo<ContentsCase>>);
+
+/// Contents that need as much room while they are read as afterwards.
+class SharedBudgetForTextTest : public SharedBudgetForContentsTest {};
+
+/// The first elements get the budget when a text is opened, so an attribute takes it from the
+/// contents behind it.
+TEST_P(SharedBudgetForTextTest, RemovesTheContentsBehindANewAttribute) {
+  SourceView view = open(InSvg("<rect/>" + GetParam().content));
+  EXPECT_THAT(ContentsInUse(view.document()), testing::ElementsAre(Not(Eq(""))));
+
+  EXPECT_THAT(ApplyToPane(view, {"<rect", "<rect x=\"1\""}), IsAccepted());
+  EXPECT_THAT(ContentsInUse(view.document()), testing::ElementsAre(Eq("")));
+  ExpectSameDocument(view, open(view.sourceText()));
+
+  EXPECT_THAT(ApplyToPane(view, {" x=\"1\"", ""}), IsAccepted());
+  ExpectSameDocument(view, open(view.sourceText()));
+}
+
+TEST_P(SharedBudgetForTextTest, KeepsTheContentsInFrontOfANewAttribute) {
+  SourceView view = open(InSvg(GetParam().content + "<rect/>"));
+  EXPECT_THAT(ApplyToPane(view, {"<rect", "<rect x=\"1\""}),
+              AllOf(IsAccepted(), Not(HasNoDiagnostic())));
+  EXPECT_THAT(ContentsInUse(view.document()), testing::ElementsAre(Not(Eq(""))));
+  ExpectSameDocument(view, open(view.sourceText()));
+}
+
+INSTANTIATE_TEST_SUITE_P(Contents, SharedBudgetForTextTest,
+                         testing::Values(kTextContents, kTitleContents),
+                         CaseName<testing::TestParamInfo<ContentsCase>>);
 
 /// A long value that is set on the canvas.
 struct LongValueCase {
