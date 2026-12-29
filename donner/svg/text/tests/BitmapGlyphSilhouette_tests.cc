@@ -19,6 +19,7 @@ namespace donner::svg {
 namespace {
 
 using testing::ElementsAre;
+using testing::ElementsAreArray;
 using testing::Optional;
 using testing::Property;
 
@@ -89,8 +90,8 @@ TEST(BitmapGlyphSilhouetteTest, BothFillRulesSelectTheInkedTexels) {
   const std::vector<std::string> expected(rows.begin(), rows.end());
   const auto silhouette = TraceBitmapGlyphSilhouette(Bitmap(rows), kUnlimited);
   ASSERT_THAT(silhouette, testing::Ne(std::nullopt));
-  EXPECT_EQ(FilledTexels(*silhouette, 7, 6, FillRule::NonZero), expected);
-  EXPECT_EQ(FilledTexels(*silhouette, 7, 6, FillRule::EvenOdd), expected);
+  EXPECT_THAT(FilledTexels(*silhouette, 7, 6, FillRule::NonZero), ElementsAreArray(expected));
+  EXPECT_THAT(FilledTexels(*silhouette, 7, 6, FillRule::EvenOdd), ElementsAreArray(expected));
 }
 
 TEST(BitmapGlyphSilhouetteTest, TransparentBitmapHasAnEmptySilhouette) {
