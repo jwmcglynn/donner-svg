@@ -402,6 +402,23 @@ TEST(EditorShellInternalTest, XrayPointerMovementUsesTwoScreenPixelThreshold) {
   EXPECT_TRUE(internal::XrayPointerMoved(start, start + Vector2d(4.0, 0.0), kPixelsPerDocUnit));
 }
 
+TEST(EditorShellInternalTest, XrayHoldCountsShortFramesInFullAndALongFrameInPart) {
+  const auto held = [](std::initializer_list<float> downSeconds) {
+    double result = 0.0;
+    float previous = -1.0f;
+    for (const float current : downSeconds) {
+      result = internal::AdvanceXrayHold(result, previous, current);
+      previous = current;
+    }
+    return result;
+  };
+  EXPECT_THAT(held({0.0f, 0.05f, 0.15f, 0.25f, 0.35f}), testing::DoubleNear(0.35, 1e-6));
+  EXPECT_THAT(held({0.0f, 0.7f}), testing::DoubleNear(0.1, 1e-6));
+  EXPECT_THAT(held({0.0f, 0.7f, 0.75f}), testing::DoubleNear(0.15, 1e-6));
+  EXPECT_THAT(held({0.0f, 0.1f, 0.2f, -1.0f}), testing::DoubleEq(0.0)) << "after the release";
+  EXPECT_THAT(held({0.0f, 0.1f, 0.2f, 0.0f}), testing::DoubleEq(0.0)) << "at a new press";
+}
+
 TEST(EditorShellInternalTest, ActivePaintStateUsesFillAndStrokeAttributes) {
   ActivePaintStyle style;
   style.fill = "#ff0000";

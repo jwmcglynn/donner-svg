@@ -2294,6 +2294,9 @@ void EditorShell::chooseXrayHit(std::size_t index, bool additive) {
 
 bool EditorShell::handleXrayPress(bool eligible, const Vector2d& currentPoint,
                                   double pixelsPerDocUnit) {
+  const ImGuiIO& io = ImGui::GetIO();
+  xrayHeldSeconds_ = internal::AdvanceXrayHold(xrayHeldSeconds_, io.MouseDownDurationPrev[0],
+                                               io.MouseDownDuration[0]);
   const auto& pending = interactionController_.pendingClick();
   if (!eligible || !pending || pending->modifiers.doubleClick || pending->releasedDragPoint ||
       ImGui::IsMouseDragging(ImGuiMouseButton_Left, kXrayDragThresholdScreenPx)) {
@@ -2312,10 +2315,10 @@ bool EditorShell::handleXrayPress(bool eligible, const Vector2d& currentPoint,
   if (!ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
     chooseXrayHit(0, pending->modifiers.shift);
   } else {
-    const float remaining =
-        static_cast<float>(kXrayHoldSeconds - ImGui::GetIO().MouseDownDuration[0]);
-    if (remaining > 0.0f) {
-      selectionFlyoutWakeSeconds_ = remaining;
+    const double remaining = kXrayHoldSeconds - xrayHeldSeconds_;
+    if (remaining > 0.0) {
+      selectionFlyoutWakeSeconds_ =
+          static_cast<float>(std::min(remaining, kXrayHoldMaxFrameSeconds));
       return true;
     }
     xrayAdditive_ = pending->modifiers.shift;

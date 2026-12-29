@@ -153,6 +153,17 @@ struct ToolbarPaintState {
 /// Whether a buffered X-ray press moved at least the shared two-screen-pixel drag threshold.
 [[nodiscard]] bool XrayPointerMoved(const Vector2d& start, const Vector2d& current,
                                     double pixelsPerDocUnit);
+
+/// Time that an X-ray press counts as held after one more frame.
+/// A frame adds at most `kXrayHoldMaxFrameSeconds`. Pointer moves from a longer gap between two
+/// frames can arrive after the frame that ends the gap, so the whole gap does not show a held
+/// press.
+/// @param heldSeconds Result for the frame before.
+/// @param previousDownSeconds Time since the press at the frame before, negative before the press.
+/// @param downSeconds Time since the press at this frame, negative if the button is up.
+[[nodiscard]] double AdvanceXrayHold(double heldSeconds, float previousDownSeconds,
+                                     float downSeconds);
+
 /// Copy for the canvas notice shown when an opened document could not be loaded.
 struct DocumentLoadFailureNotice {
   std::string title;   //!< One-line summary of why the canvas is empty.
@@ -394,6 +405,7 @@ inline constexpr double kTrackpadPanPixelsPerScrollUnit = 10.0;
 #endif
 inline constexpr char kXrayPopup[] = "Objects under pointer##xray";
 inline constexpr double kXrayHoldSeconds = 0.35;
+inline constexpr double kXrayHoldMaxFrameSeconds = 0.1;
 inline constexpr ImU32 kXrayGreen = IM_COL32(83, 249, 147, 255);
 inline constexpr double kXrayDragThresholdScreenPx = 2.0;
 inline constexpr double kSelectMarqueeHoldDelaySeconds = 0.20;
