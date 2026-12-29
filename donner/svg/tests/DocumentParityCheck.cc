@@ -690,12 +690,14 @@ void CompareNamedRange(std::string_view label, const std::optional<SourceRange>&
 void CompareCoalescedDataNodePositions(const LogicalChild& editedEntry,
                                        const LogicalChild& freshEntry, std::size_t sourceSize,
                                        const std::string& path, ParityReport& report) {
-  // Adjacent coalesced Data nodes: verify their raw ranges form a contiguous union equal to fresh.
-  const auto freshLoc = freshEntry.rawNodes.front().getNodeLocation();
-  if (!freshLoc) {
+  // Adjacent coalesced Data nodes: verify their raw ranges form a contiguous union equal to fresh,
+  // which can have more than one node too.
+  const auto freshFirst = freshEntry.rawNodes.front().getNodeLocation();
+  const auto freshLast = freshEntry.rawNodes.back().getNodeLocation();
+  if (!freshFirst || !freshLast) {
     return;
   }
-  std::optional<std::size_t> expectedStart = freshLoc->start.offset;
+  std::optional<std::size_t> expectedStart = freshFirst->start.offset;
   for (const XMLNode& piece : editedEntry.rawNodes) {
     const auto loc = piece.getNodeLocation();
     if (!loc || !RangeInBounds(loc, sourceSize) || loc->start.offset != expectedStart) {
@@ -705,7 +707,7 @@ void CompareCoalescedDataNodePositions(const LogicalChild& editedEntry,
     }
     expectedStart = loc->end.offset;
   }
-  if (expectedStart != freshLoc->end.offset) {
+  if (expectedStart != freshLast->end.offset) {
     Record(report, ParityMismatchCategory::NodePositions, path,
            "coalesced Data node end offset disagrees with fresh parse");
   }
