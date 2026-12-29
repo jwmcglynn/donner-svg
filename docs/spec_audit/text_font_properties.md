@@ -18,7 +18,7 @@ Two facts shape most rows and are stated once here (lines at revision `f75686728
 
 - The basic backend requires trusted font data (`donner/svg/text/TextBackendSimple.h:25`), so
   every document-supplied `@font-face` font is replaced by the embedded fallback face before
-  shaping (`donner/svg/text/TextEngine.cc:257-264`). Font rows that say "document fonts" apply
+  shaping (`donner/svg/text/TextEngine.cc:256-263`). Font rows that say "document fonts" apply
   to the full backend only.
 - A CSS declaration for an unknown property is dropped with a diagnostic
   (`donner/svg/properties/PropertyRegistry.cc:4331-4365`), which is the correct CSS error
