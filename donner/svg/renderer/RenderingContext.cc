@@ -1098,28 +1098,6 @@ public:
     collectSpanPaintPattern(styleEntity, dataEntity, forStroke, branch, *paint, walk);
   }
 
-  /// Records the patterns of the decorations that \p effectSpan, a span of \p textRoot with its own
-  /// instance, gets from the elements around it. A decoration has the paint of the span that
-  /// declares it, or of the text element if that or an element around it declares it.
-  void collectInheritedDecorationPatterns(Entity effectSpan, Entity textRoot, TextSpanWalk& walk) {
-    const auto parentOf = [&](Entity entity) {
-      const auto* tree = registry_.try_get<donner::components::TreeComponent>(entity);
-      return tree != nullptr ? tree->parent() : Entity(entt::null);
-    };
-    Entity provider = effectSpan;
-    for (Entity cur = parentOf(effectSpan); cur != entt::null; cur = parentOf(cur)) {
-      if (provider != textRoot) {
-        provider = cur;
-      }
-      const auto* style = registry_.try_get<ComputedStyleComponent>(cur);
-      if (style != nullptr && style->properties() &&
-          style->properties()->textDecoration.get().value() != TextDecoration::None) {
-        collectSpanPattern(provider, provider, /*forStroke=*/false, walk);
-        collectSpanPattern(provider, provider, /*forStroke=*/true, walk);
-      }
-    }
-  }
-
   bool isSpanOccurrenceHidden(Entity cur, Entity dataCur, bool parentHidden) const {
     if (cur != dataCur) {
       if (const auto* style = registry_.try_get<ComputedStyleComponent>(cur);
@@ -1179,11 +1157,11 @@ public:
    * span's effect would need nested layers, which the span instance does not provide yet.
    *
    * When the instance's paint is resolved, the walk also instantiates the tile content of each
-   * distinct pattern that a span's own fill or stroke, or a decoration from an element around it,
-   * references other than the instance's own, recorded in \ref
-   * RenderingInstanceComponent::spanPatternPaints. That content is instantiated before the effect
-   * span instances, right after the instance's own paint content, which is the order in which the
-   * driver renders the tiles. Text whose spans reference no other pattern records nothing.
+   * distinct pattern that a span's own fill or stroke references other than the instance's own,
+   * recorded in \ref RenderingInstanceComponent::spanPatternPaints. That content is instantiated
+   * before the effect span instances, right after the instance's own paint content, which is the
+   * order in which the driver renders the tiles. Text whose spans reference no other pattern
+   * records nothing.
    *
    * @param treeEntity The entity just instantiated.
    */
@@ -1207,11 +1185,7 @@ public:
     const Entity walkRoot =
         registry_.all_of<ShadowEntityComponent>(treeEntity) ? treeEntity : dataHandle.entity();
     if (walk.collectsPatterns) {
-      const Entity textSpanRoot = instance->textSpanRoot;
-      collectPseudoSpanPatterns(walkRoot, textSpanRoot, walk);
-      if (textSpanRoot != entt::null) {
-        collectInheritedDecorationPatterns(treeEntity, textSpanRoot, walk);
-      }
+      collectPseudoSpanPatterns(walkRoot, instance->textSpanRoot, walk);
     }
     walkTextSpans(walkRoot, walk);
 
