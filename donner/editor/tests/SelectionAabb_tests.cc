@@ -758,6 +758,152 @@ TEST(SelectionAabbTest, SnapshotBoundsPatternNonScalingStrokeUsesLocalExpansion)
                           1e-6)));
 }
 
+/// Bounds of the element with \p id, from the snapshot that the selection frame and the resize
+/// handles use.
+std::vector<Box2d> SnapshotBoundsOf(EditorApp& app, std::string_view id) {
+  const auto element = app.document().document().querySelector(id);
+  if (!element.has_value()) {
+    ADD_FAILURE() << "No element matches " << id;
+    return {};
+  }
+  const std::array<svg::SVGElement, 1> selection{*element};
+  return SnapshotSelectionWorldBounds(selection);
+}
+
+// The root viewBox scales the document by 2, so a non-scaling stroke of 8 canvas pixels reaches 2
+// document units past the edge of its shape.
+constexpr std::string_view kNonScalingUnderViewBoxSvg =
+    R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="200" height="200" viewBox="0 0 100 100">
+            <g stroke="black" stroke-width="8">
+              <rect id="r" x="10" y="10" width="20" height="10"
+                    vector-effect="non-scaling-stroke"/>
+              <use id="u" href="#r" x="40"/>
+              <rect id="plain" x="10" y="60" width="20" height="10"/>
+            </g>
+          </svg>)svg";
+
+TEST(SelectionAabbTest, NonScalingStrokeBoundsIncludeTheRootViewBox) {
+  EditorApp app;
+  ASSERT_TRUE(app.loadFromString(kNonScalingUnderViewBoxSvg));
+
+  EXPECT_THAT(SnapshotBoundsOf(app, "#r"),
+              testing::ElementsAre(BoxNear(Box2d(Vector2d(8, 8), Vector2d(32, 22)), 1e-6)));
+  EXPECT_THAT(SnapshotBoundsOf(app, "#u"),
+              testing::ElementsAre(BoxNear(Box2d(Vector2d(48, 8), Vector2d(72, 22)), 1e-6)));
+  EXPECT_THAT(SnapshotBoundsOf(app, "#plain"),
+              testing::ElementsAre(BoxNear(Box2d(Vector2d(6, 56), Vector2d(34, 74)), 1e-6)));
+}
+
+TEST(SelectionAabbTest, FocusedUseNonScalingStrokeBoundsIncludeTheRootViewBox) {
+  EditorApp app;
+  ASSERT_TRUE(app.loadFromString(kNonScalingUnderViewBoxSvg));
+  const auto rect = app.document().document().querySelector("#r");
+  const auto instance = app.document().document().querySelector("#u");
+  ASSERT_THAT(rect, testing::Ne(std::nullopt));
+  ASSERT_THAT(instance, testing::Ne(std::nullopt));
+  const auto reference = instance->cast<svg::SVGUseElement>().instanceReference();
+  ASSERT_THAT(reference, testing::Ne(std::nullopt));
+
+  const std::array<svg::SVGElement, 1> selection{*rect};
+  EXPECT_THAT(
+      SnapshotSelectionWorldBoundsForUse(selection, instance->cast<svg::SVGGraphicsElement>(),
+                                         reference->instanceFromSource),
+      testing::ElementsAre(BoxNear(Box2d(Vector2d(48, 8), Vector2d(72, 22)), 1e-6)));
+}
+
+TEST(SelectionAabbTest, ResizeBoundsKeepNonScalingStrokeWidthUnderTheRootViewBox) {
+  EditorApp app;
+  ASSERT_TRUE(app.loadFromString(kNonScalingUnderViewBoxSvg));
+  auto rect = app.document().document().querySelector("#r");
+  auto plain = app.document().document().querySelector("#plain");
+  ASSERT_THAT(rect, testing::Ne(std::nullopt));
+  ASSERT_THAT(plain, testing::Ne(std::nullopt));
+  const auto rectAfterScale =
+      CaptureSelectionBoundsAfterAxisScale(*rect, /*includeOrdinaryBounds=*/true);
+  const auto plainAfterScale =
+      CaptureSelectionBoundsAfterAxisScale(*plain, /*includeOrdinaryBounds=*/true);
+
+  EXPECT_THAT(rectAfterScale(Transform2d()),
+              testing::Optional(BoxNear(Box2d(Vector2d(8, 8), Vector2d(32, 22)), 1e-6)));
+  EXPECT_THAT(plainAfterScale(Transform2d()),
+              testing::Optional(BoxNear(Box2d(Vector2d(6, 56), Vector2d(34, 74)), 1e-6)));
+
+  // The stroke keeps its extent of 2 units on both axes, and the plain stroke scales.
+  const Transform2d resize = Transform2d::Scale(3.0, 2.0);
+  const Box2d expectedRect(Vector2d(28, 18), Vector2d(92, 42));
+  const Box2d expectedPlain(Vector2d(18, 112), Vector2d(102, 148));
+  EXPECT_THAT(rectAfterScale(resize), testing::Optional(BoxNear(expectedRect, 1e-6)));
+  EXPECT_THAT(plainAfterScale(resize), testing::Optional(BoxNear(expectedPlain, 1e-6)));
+
+  // INVARIANT: The predicted bounds are the bounds of the frame once the resize is applied.
+  rect->cast<svg::SVGGraphicsElement>().setTransform(resize);
+  plain->cast<svg::SVGGraphicsElement>().setTransform(resize);
+  EXPECT_THAT(SnapshotBoundsOf(app, "#r"), testing::ElementsAre(BoxNear(expectedRect, 1e-6)));
+  EXPECT_THAT(SnapshotBoundsOf(app, "#plain"), testing::ElementsAre(BoxNear(expectedPlain, 1e-6)));
+}
+
+TEST(SelectionAabbTest, NonScalingStrokeBoundsUnderANonUniformRootViewBox) {
+  EditorApp app;
+  ASSERT_TRUE(app.loadFromString(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="400" height="200" viewBox="0 0 100 100"
+         preserveAspectRatio="none">
+      <rect id="r" x="10" y="10" width="20" height="10" stroke="black" stroke-width="8"
+            vector-effect="non-scaling-stroke"/>
+    </svg>)svg"));
+
+  // 4 canvas pixels are 1 unit along x and 2 units along y.
+  EXPECT_THAT(SnapshotBoundsOf(app, "#r"),
+              testing::ElementsAre(BoxNear(Box2d(Vector2d(9, 8), Vector2d(31, 22)), 1e-6)));
+}
+
+TEST(SelectionAabbTest, PatternNonScalingStrokeBoundsIncludeTheRootViewBox) {
+  EditorApp app;
+  ASSERT_TRUE(app.loadFromString(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="200" height="200" viewBox="0 0 100 100">
+      <defs><pattern id="p" width="4" height="4" patternUnits="userSpaceOnUse">
+        <rect width="4" height="4" fill="black"/>
+      </pattern></defs>
+      <rect id="r" x="10" y="10" width="20" height="10" stroke="url(#p)" stroke-width="8"
+            vector-effect="non-scaling-stroke"/>
+    </svg>)svg"));
+
+  EXPECT_THAT(SnapshotBoundsOf(app, "#r"),
+              testing::ElementsAre(BoxNear(Box2d(Vector2d(8, 8), Vector2d(32, 22)), 1e-6)));
+}
+
+// The content of a mask is placed in the space of the mask, not in the canvas.
+TEST(SelectionAabbTest, NonScalingStrokeBoundsInsideAMaskIgnoreTheRootViewBox) {
+  EditorApp app;
+  ASSERT_TRUE(app.loadFromString(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="200" height="200" viewBox="0 0 100 100">
+      <mask id="m"><rect id="r" x="10" y="10" width="20" height="10" stroke="black"
+        stroke-width="8" vector-effect="non-scaling-stroke"/></mask>
+    </svg>)svg"));
+
+  EXPECT_THAT(SnapshotBoundsOf(app, "#r"),
+              testing::ElementsAre(BoxNear(Box2d(Vector2d(6, 6), Vector2d(34, 24)), 1e-6)));
+}
+
+TEST(SelectionAabbTest, TextNonScalingStrokeBoundsIncludeTheRootViewBox) {
+  EditorApp app;
+  ASSERT_TRUE(app.loadFromString(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="200" height="200" viewBox="0 0 100 100">
+      <text id="non-scaling" x="20" y="60" font-size="20" stroke="black" stroke-width="16"
+            vector-effect="non-scaling-stroke">Text</text>
+      <text id="plain" x="20" y="60" font-size="20" stroke="black" stroke-width="8">Text</text>
+    </svg>)svg"));
+  const auto nonScaling = app.document().document().querySelector("#non-scaling");
+  ASSERT_THAT(nonScaling, testing::Ne(std::nullopt));
+  const std::vector<Box2d> plainBounds = SnapshotBoundsOf(app, "#plain");
+  ASSERT_THAT(plainBounds, testing::SizeIs(1u));
+
+  // At a scale of 2, 16 canvas pixels are as wide as a plain stroke of 8 units.
+  EXPECT_THAT(SnapshotBoundsOf(app, "#non-scaling"),
+              testing::ElementsAre(BoxNear(plainBounds[0], 1e-6)));
+  EXPECT_THAT(CaptureSelectionBoundsAfterAxisScale(*nonScaling)(Transform2d()),
+              testing::Optional(BoxNear(plainBounds[0], 1e-6)));
+}
+
 TEST(SelectionAabbTest, SnapshotOccludingWorldBoundsIncludesOnlyLaterPaintedGeometry) {
   constexpr std::string_view kSvg =
       R"svg(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 200">
