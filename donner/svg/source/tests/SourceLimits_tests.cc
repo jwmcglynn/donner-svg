@@ -56,14 +56,17 @@ MATCHER(HasNoDiagnostic, "") {
 enum class Limit {
   Nodes,
   Depth,
+  AttributesOfAnElement,
+  AllAttributes,
 };
 
 SourceView::Options OptionsWith(Limit limit, std::size_t value) {
   SourceView::Options options;
-  if (limit == Limit::Nodes) {
-    options.parseOptions.maximumTreeNodes = value;
-  } else if (limit == Limit::Depth) {
-    options.parseOptions.maximumTreeDepth = value;
+  switch (limit) {
+    case Limit::Nodes: options.parseOptions.maximumTreeNodes = value; break;
+    case Limit::Depth: options.parseOptions.maximumTreeDepth = value; break;
+    case Limit::AttributesOfAnElement: options.maxAttributesPerElement = value; break;
+    case Limit::AllAttributes: options.maxTotalAttributes = value; break;
   }
   return options;
 }
@@ -186,6 +189,33 @@ INSTANTIATE_TEST_SUITE_P(
                    "<g id=\"g\"/>",
                    {{"<g id=\"g\"/>", "<g><a/></g>"}, {"<a/>", "<a><path/></a>"}}}),
     CaseName<testing::TestParamInfo<GrowthCase>>);
+
+INSTANTIATE_TEST_SUITE_P(Attributes, SourceEditLimitTest,
+                         testing::Values(GrowthCase{"OneMoreInAnElement",
+                                                    Limit::AttributesOfAnElement,
+                                                    "<g a=\"1\" b=\"2\"/>",
+                                                    {{"b=\"2\"", "b=\"2\" c=\"3\""}}},
+                                         GrowthCase{"NewElementWithMore",
+                                                    Limit::AttributesOfAnElement,
+                                                    "<g/>",
+                                                    {{"<g/>", "<g/><a b=\"1\" c=\"2\"/>"}}},
+                                         GrowthCase{"MoreInTheRoot",
+                                                    Limit::AttributesOfAnElement,
+                                                    "<g/>",
+                                                    {{"<svg ", "<svg a=\"1\" b=\"2\" "}}},
+                                         GrowthCase{"OneMoreInAll",
+                                                    Limit::AllAttributes,
+                                                    "<g a=\"1\"/>",
+                                                    {{"/>", " b=\"2\"/>"}}},
+                                         GrowthCase{"NewElementAndOneMoreInAll",
+                                                    Limit::AllAttributes,
+                                                    "<g a=\"1\"/>",
+                                                    {{"/>", "/><a b=\"2\"/>"}}},
+                                         GrowthCase{"RepeatedAndOneMoreInAll",
+                                                    Limit::AllAttributes,
+                                                    "<g a=\"1\" a=\"2\"/>",
+                                                    {{"/>", " a=\"3\"/>"}, {"/>", " b=\"4\"/>"}}}),
+                         CaseName<testing::TestParamInfo<GrowthCase>>);
 
 /// Comments, instructions and text count for an edit as they do when a file is opened (#3502).
 INSTANTIATE_TEST_SUITE_P(OtherNodes, SourceEditLimitTest,
@@ -346,6 +376,15 @@ INSTANTIATE_TEST_SUITE_P(
                    "<rect id=\"old\"/><path id=\"b\"/>",
                    {{"<rect id=\"old\"/><path id=\"b\"/>", "<path id=\"b\"/><rect id=\"old\"/>"},
                     {"<path id=\"b\"/><rect id=\"old\"/>", "<rect id=\"old\"/><path id=\"b\"/>"}}},
+        GrowthCase{"AttributesOfAnElement",
+                   Limit::AttributesOfAnElement,
+                   "<rect id=\"old\" x=\"1\"/>",
+                   {{"x=\"1\"", "y=\"1\""}, {"y=\"1\"", "x=\"1\""}}},
+        GrowthCase{"AttributesOfASubtree",
+                   Limit::AllAttributes,
+                   "<g><rect id=\"old\" x=\"1\"/></g>",
+                   {{"<rect id=\"old\" x=\"1\"/>", "<path y=\"1\"/><path y=\"2\"/>"},
+                    {"<path y=\"1\"/><path y=\"2\"/>", "<rect id=\"old\" x=\"1\"/>"}}},
         GrowthCase{"DepthOfASubtree",
                    Limit::Depth,
                    "<g><g id=\"old\"><a/></g></g>",
@@ -807,7 +846,6 @@ TEST(CanvasLimitOfTheNextView, DoesNotCountElementsRemovedWithoutAView) {
   EXPECT_THAT(AppendElement(document), Succeeds());
 }
 
-/// The size of the whole pane counts, drafts included.
 /// \p count attributes with different names that start with \p prefix.
 std::string ManyAttributes(std::string_view prefix, int count) {
   std::string attributes;
@@ -906,6 +944,19 @@ TEST(SourceSyntaxDraft, SecondRootWithTheNameOfALimit) {
   }
 }
 
+TEST(SourceAttributeLimit, HoldsForAChangeOnTheCanvas) {
+  const std::string source = InSvg("<g id=\"g\" class=\"c\"/>");
+  for (const Limit limit : {Limit::AttributesOfAnElement, Limit::AllAttributes}) {
+    SCOPED_TRACE(static_cast<int>(limit));
+    SourceView view = OpenAt(source, limit, SmallestLimit(source, limit));
+    SVGElement element = view.document().querySelector("#g").value();
+    EXPECT_THAT(element.setAttribute("x", "1"), Not(Succeeds()));
+    EXPECT_THAT(view.sourceText(), Eq(source));
+    EXPECT_THAT(element.setAttribute("class", "d"), Succeeds());
+  }
+}
+
+/// The size of the whole pane counts, drafts included.
 TEST(SourceSizeLimit, CountsDrafts) {
   const std::string source = InSvg("<rect id=\"r\" x=\"1\"/>");
   SourceView::Options options;

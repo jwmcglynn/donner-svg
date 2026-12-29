@@ -153,6 +153,13 @@ public:
     int maxEntityDepth = 64;
     /// Maximum custom entity substitutions allowed per parse.
     std::uint64_t maxEntitySubstitutions = 1'000;
+    /// Maximum attributes of an element, see \ref xml::XMLParser::Options::maxAttributesPerElement.
+    /// Like the limits of the tree in \ref parseOptions, this and \ref maxTotalAttributes hold for
+    /// changes of the document too, except in a view from \ref Attach. There the document keeps its
+    /// own limits.
+    std::uint64_t maxAttributesPerElement = 1'000;
+    /// Maximum attributes of all elements together.
+    std::uint64_t maxTotalAttributes = xml::XMLParser::Options::kDefaultMaximumTotalAttributes;
   };
 
   /**

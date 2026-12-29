@@ -1165,6 +1165,8 @@ xml::XMLParser::Options BuildSourceXmlOptions(const SourceView::Options& options
   xmlOptions.decodedFrom = encoding;
   xmlOptions.maxElements = options.parseOptions.maximumTreeNodes;
   xmlOptions.maxEntitySubstitutions = options.maxEntitySubstitutions;
+  xmlOptions.maxAttributesPerElement = options.maxAttributesPerElement;
+  xmlOptions.maxTotalAttributes = options.maxTotalAttributes;
   xmlOptions.maxNestingDepth =
       static_cast<int>(std::min(options.parseOptions.maximumTreeDepth,
                                 static_cast<std::size_t>(std::numeric_limits<int>::max())));
