@@ -2165,13 +2165,9 @@ const components::ComputedTextComponent::TextSpan::PseudoPropertyMask& LineHeigh
   static const auto kMask = []() {
     components::ComputedTextComponent::TextSpan::PseudoPropertyMask mask;
     const PropertyRegistry proto;
-    const std::array<const void*, 7> members = {
-        &proto.fontFamily, &proto.fontWeight,     &proto.fontStyle, &proto.fontStretch,
-        &proto.fontSize,   &proto.fontSizeAdjust, &proto.lineHeight};
     const auto tuple = proto.allProperties();
     PropertyRegistry::forEachProperty<0, PropertyRegistry::numProperties()>([&](auto index) {
-      const void* member = &std::get<index.value>(tuple);
-      mask.set(index.value, std::find(members.begin(), members.end(), member) != members.end());
+      mask.set(index.value, proto.isInlineBoxHeightProperty(&std::get<index.value>(tuple)));
     });
     return mask;
   }();
@@ -11245,8 +11241,8 @@ private:
     return lineHeight > 0.0 ? lineHeight : static_cast<double>(fontSizePx) * 1.2;
   }
 
-  /// The `normal` line height of the text element, from the face and the size that its own text
-  /// uses.
+  /// The `normal` line height of the text element, from the face and the size that its font
+  /// properties select.
   double textNormalLineHeight() const {
     const FontHandle font = ResolveFace(fontManager_, params_.fontFamilies, params_.fontWeight,
                                         params_.fontStyle, params_.fontStretch, baseFont_);

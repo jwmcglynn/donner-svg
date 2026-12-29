@@ -6751,18 +6751,10 @@ void RecordOccurrencePseudoDecoration(const PropertyRegistry& activeLayer,
   }
 }
 
-/// True if the height of an inline box depends on \p prop, a member of \p layer.
-template <typename PropType>
-bool SetsInlineBoxHeight(const PropertyRegistry& layer, const PropType& prop) {
-  const void* const address = &prop;
-  return address == &layer.fontFamily || address == &layer.fontSize ||
-         address == &layer.fontSizeAdjust || address == &layer.lineHeight;
-}
-
 template <typename PropType>
 void RecordOccurrencePseudoOverrideProp(const PropertyRegistry& resolvedLayer, const PropType& prop,
                                         StyleSystem::OccurrencePseudoMetadata& outMeta) {
-  outMeta.firstLetterOverridesLineHeight |= SetsInlineBoxHeight(resolvedLayer, prop);
+  outMeta.firstLetterOverridesLineHeight |= resolvedLayer.isInlineBoxHeightProperty(&prop);
   if constexpr (std::is_same_v<PropType, decltype(resolvedLayer.fill)>) {
     if (&prop == &resolvedLayer.fill) {
       outMeta.overridesFill = true;
