@@ -17584,6 +17584,55 @@ TEST_F(RendererRegressionTests, MaskWithARotatedClipThatCannotBeDrawnDoesNotShow
   }
 }
 
+/// Drawings of a large shape that is turned about a corner and whose corners are not finite. The
+/// shape covers the middle of a drawing of 64 by 64 pixels.
+/// @param attributes Attributes for the shape.
+std::vector<std::pair<std::string, std::string>> RotatedShapesPastDouble(
+    std::string_view attributes) {
+  std::vector<std::pair<std::string, std::string>> result;
+  for (const CornerRotation& rotation : kCornerRotations) {
+    for (const auto& [size, scale] : {std::pair("1e300", "1e10"), std::pair("1e10", "1e300")}) {
+      std::ostringstream transform;
+      transform << R"svg( transform="translate()svg" << rotation.corner.x << " "
+                << rotation.corner.y << ") rotate(" << rotation.degrees << ") scale(" << scale
+                << R"svg()" )svg" << attributes << "/>";
+      const std::string label = std::to_string(static_cast<int>(rotation.degrees)) +
+                                "_degrees_size_" + size + "_scale_" + scale;
+      result.emplace_back("rect_" + label, std::string(R"svg(<rect width=")svg") + size +
+                                               R"svg(" height=")svg" + size + "\"" +
+                                               transform.str());
+      result.emplace_back("path_" + label, std::string(R"svg(<path d="M0 0H)svg") + size + "V" +
+                                               size + R"svg(H0Z")svg" + transform.str());
+    }
+  }
+  return result;
+}
+
+/// The same loss for the shapes of a document. The driver must not skip them as out of view.
+TEST_F(RendererRegressionTests, MaskWithARotatedShapePastDoubleDoesNotShowWhatItHides) {
+  for (const auto& [label, element] : RotatedShapesPastDouble(R"svg(fill="black")svg")) {
+    SCOPED_TRACE(label);
+    ExpectMaskedPixelInEachFrame(element, {0, 0, 0, 0});
+  }
+}
+
+/// Outside of a mask such a shape draws nothing, and the shapes around it are drawn as before.
+TEST_F(RendererRegressionTests, RotatedShapePastDoubleDoesNotChangeOtherShapes) {
+  const auto draw = [](std::string_view element) {
+    return RenderReferenceContract(R"svg(<rect width="24" height="64" fill="blue"/>)svg" +
+                                   std::string(element) +
+                                   R"svg(<rect x="40" width="24" height="64" fill="green"/>)svg");
+  };
+  const RendererBitmap expected = draw("");
+  ExpectVisibleBitmap(expected, "rotated_shape_past_double_reference");
+  for (const auto& [label, element] : RotatedShapesPastDouble(R"svg(fill="red")svg")) {
+    SCOPED_TRACE(label);
+    editor::tests::CompareBitmapToBitmap(draw(element), expected,
+                                         "rotated_shape_past_double_" + label,
+                                         editor::tests::PixelmatchIdentityParams());
+  }
+}
+
 /// The same boxes lose nothing without a paint that leaves a mark.
 TEST_F(RendererRegressionTests, MaskWithAnInvisibleBoxThatCannotBeDrawnShowsItsContent) {
   const auto withPaint = [](components::ResolvedPaintServer fill,

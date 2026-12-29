@@ -1719,6 +1719,42 @@ TEST_F(RendererDriverTest, SurfaceTransformCullUsesEntityThenSurfaceOrder) {
          "transform before the canvas-to-surface transform.";
 }
 
+/// Culling skips a shape outside the picture, but not one whose corners are not finite, because its
+/// box does not tell where it is.
+TEST_F(RendererDriverTest, CullsAShapeOnlyIfItsPlaceIsKnown) {
+  struct Case {
+    std::string_view label;
+    std::string_view shape;
+    int draws;
+  };
+  constexpr Case kCases[] = {
+      {"inside", R"svg(<rect width="4" height="4"/>)svg", 1},
+      {"outside", R"svg(<rect x="100" width="4" height="4"/>)svg", 0},
+      {"huge and outside", R"svg(<rect x="100" width="1e300" height="1e300"/>)svg", 0},
+      {"turned past double",
+       R"svg(<rect width="1e300" height="1e300"
+                   transform="translate(10 -30) rotate(45) scale(1e10)"/>)svg",
+       1},
+  };
+  for (const Case& c : kCases) {
+    SCOPED_TRACE(c.label);
+    SVGDocument document = makeDocument(c.shape, Vector2i(20, 20));
+    int draws = 0;
+    EXPECT_CALL(renderer, beginFrame(_)).Times(1);
+    EXPECT_CALL(renderer, endFrame()).Times(1);
+    EXPECT_CALL(renderer, setPaint(_)).Times(AtLeast(1));
+    EXPECT_CALL(renderer, setTransform(_)).Times(AtLeast(1));
+    EXPECT_CALL(renderer, drawPath(_, _))
+        .WillRepeatedly([&](const PathShape&, const StrokeParams&) { ++draws; });
+
+    driver.draw(document, RenderViewport{.size = Vector2d(20, 20), .devicePixelRatio = 1.0},
+                Transform2d());
+
+    EXPECT_THAT(draws, testing::Eq(c.draws));
+    testing::Mock::VerifyAndClearExpectations(&renderer);
+  }
+}
+
 TEST_F(RendererDriverTest, CullingUsesNonScalingStrokeAdjustedWidth) {
   // Under `vector-effect: non-scaling-stroke` with a downscaling CTM the
   // effective stroke width is larger than the authored value (the draw path
