@@ -78,8 +78,9 @@ public:
   EntityHandle rootEntityHandle() const;
 
   /**
-   * Whether the parse that built this document resolved a DOCTYPE internal subset, i.e. a
-   * `<!DOCTYPE root [ ... ]>` whose bracketed declarations the parser consumed.
+   * Whether the source text of this document has a DOCTYPE internal subset, i.e. a
+   * `<!DOCTYPE root [ ... ]>` with bracketed declarations. This is the text that was parsed. If a
+   * source view is attached, it is the text of the view, which edits can change.
    */
   bool declaresDoctypeInternalSubset() const;
 

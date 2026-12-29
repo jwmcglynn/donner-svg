@@ -12,6 +12,7 @@
 #include "donner/base/ParseWarningSink.h"
 #include "donner/base/tests/DomErrorTestUtils.h"
 #include "donner/base/tests/ParseResultTestUtils.h"
+#include "donner/base/xml/XMLDocument.h"
 #include "donner/base/xml/XMLNode.h"
 #include "donner/base/xml/XMLWriter.h"
 #include "donner/base/xml/components/AttributesComponent.h"
@@ -200,6 +201,25 @@ TEST(SVGWriterTests, PreservesAttachedPrologXmlStylesheetInstructionsInOrder) {
 
   const SVGDocument reparsed = ParseOrFail(twoWritten.value());
   EXPECT_EQ(AttachedPrologXmlStylesheets(reparsed), AttachedPrologXmlStylesheets(twoDoc));
+}
+
+TEST(SVGWriterTests, WritesCommentsAndInstructionsNextToTheRoot) {
+  constexpr std::string_view kRoot = R"(<svg xmlns="http://www.w3.org/2000/svg"><rect/></svg>)";
+  SVGDocument document = ParseOrFail(kRoot);
+  xml::XMLDocument tree = document.xmlDocument();
+  xml::XMLNode top = tree.root();
+  const std::optional<xml::XMLNode> root = top.firstChild();
+  ASSERT_THAT(top.insertBefore(xml::XMLNode::CreateDocTypeNode(tree, "svg"), root), Succeeds());
+  ASSERT_THAT(top.insertBefore(xml::XMLNode::CreateCommentNode(tree, "a"), root), Succeeds());
+  ASSERT_THAT(
+      top.insertBefore(xml::XMLNode::CreateProcessingInstructionNode(tree, "foo", "a"), root),
+      Succeeds());
+  ASSERT_THAT(top.appendChild(xml::XMLNode::CreateProcessingInstructionNode(tree, "foo", "b")),
+              Succeeds());
+  ASSERT_THAT(top.appendChild(xml::XMLNode::CreateCommentNode(tree, "b")), Succeeds());
+
+  EXPECT_THAT(WriteSvg(document), HoldsValue(testing::Eq("<!--a--><?foo a?>" + std::string(kRoot) +
+                                                         "<?foo b?><!--b-->")));
 }
 
 /// Describe \p node and its subtree by resolved namespaces, leaving out the declarations.

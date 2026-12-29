@@ -1656,6 +1656,8 @@ Expected<void, DomError> CheckOutsideRootInsertNode(SourceViewImpl& impl, Pendin
                    WorkingOutsideRootRange(impl, pending, change.reference.entity())) {
       insertPos = *refRange->start.offset;
       inProlog = insertPos <= WorkingPrologBytes(impl, pending);
+    } else {
+      return Refuse("Reference node has no source range");
     }
   }
   if (const auto placeOk = CheckOutsideRootPlace(

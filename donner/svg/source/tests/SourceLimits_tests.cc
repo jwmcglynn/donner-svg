@@ -1353,6 +1353,27 @@ TEST(SourceSizeLimit, TriesAWaitingDraftBeforeABrokenOne) {
   EXPECT_THAT(view.drafts().entries(), SizeIs(1));
 }
 
+/// A long draft without room can only be refused. A short draft that has room comes first, although
+/// it is behind the long one.
+TEST(SourceSizeLimit, TriesADraftWithRoomBeforeALongerOne) {
+  const std::string longId = " id=\"" + std::string(3000, 'i') + "\"";
+  const std::string spare = "<c id=\"" + std::string(30, 'i') + "\"/>";
+  const std::string source = InSvg("<path" + longId + "/><a/><g/><a/><rect/><a/>" + spare);
+  const TextEdit valid{"<rect/>", "<rect k=\"12345678901234567890\"/>"};
+  SourceView view = OpenView(source, OptionsWithSize(source.size() + 10));
+  EXPECT_THAT(ApplyToPane(view, {longId, " b"}), IsSyntaxDraft());
+  EXPECT_THAT(ApplyToPane(view, {"<g/>", "<g k=\"" + std::string(2900, '1') + "\"/>"}),
+              IsSyntaxDraft());
+  EXPECT_THAT(ApplyToPane(view, valid), IsSyntaxDraft());
+  const std::size_t start = source.find(spare);
+  EXPECT_THAT(view.applyAcceptedDocumentEdit(start, start + spare.size(), ""), IsAccepted());
+
+  EXPECT_THAT(view.retryDrafts(), Eq(1u));
+
+  EXPECT_THAT(view.sourceText(), Eq(ApplyToText(ApplyToText(source, {spare, ""}), valid)));
+  EXPECT_THAT(view.drafts().entries(), SizeIs(2));
+}
+
 /// The text of the pane is too large, and a draft has too many nodes as well.
 TEST(SourceSizeLimit, IsReportedNextToAnotherLimit) {
   const std::string source = InSvg("<circle/><a/><path id=\"12345678901234567890\"/><a/><g/>");
@@ -1391,6 +1412,88 @@ TEST(SourceSizeLimit, WaitingDraftLosesTheErrorOfAnotherLimit) {
               Optional(Field(&ParseDiagnostic::kind, Eq(DiagnosticKind::General))));
   EXPECT_TRUE(view.hasDeferredDraftRetry());
 }
+
+/// The order in which the user types the start tag and the end tag of an element.
+struct TagOrder {
+  std::string name;
+  bool endTagFirst = false;
+  bool whileTyping = false;
+
+  friend std::ostream& operator<<(std::ostream& os, const TagOrder& param) {
+    return os << param.name;
+  }
+};
+
+/// Two drafts are the start tag and the end tag of an element. Only both together are valid, and
+/// then the text is over a limit.
+class DraftsOfOneElementTest : public testing::TestWithParam<TagOrder> {
+protected:
+  SourceView typeBoth(const SourceView::Options& options) const {
+    SourceView view = OpenView(source_, options);
+    const TextEdit& first = GetParam().endTagFirst ? endTag_ : startTag_;
+    const TextEdit& second = GetParam().endTagFirst ? startTag_ : endTag_;
+    for (const TextEdit& edit : {first, second}) {
+      EXPECT_TRUE(ApplyToPane(view, edit, GetParam().whileTyping).keptAsDraft) << edit.replacement;
+    }
+    if (GetParam().whileTyping) {
+      EXPECT_THAT(view.retryDrafts(), Eq(0u));
+    }
+    return view;
+  }
+
+  const TextEdit startTag_{"<a/>", "<g><a/>"};
+  const TextEdit endTag_{"<path/>", "<path/></g>"};
+  const std::string source_ = InSvg("<rect id=\"r\" x=\"123456789012345\"/><a/><circle/><path/>");
+  const std::string result_ = ApplyToText(ApplyToText(source_, startTag_), endTag_);
+};
+
+TEST_P(DraftsOfOneElementTest, HaveALimitErrorUntilThereIsRoom) {
+  const SourceView::Options options =
+      OptionsWith(Limit::Nodes, SmallestLimit(result_, Limit::Nodes) - 1);
+  SourceView view = typeBoth(options);
+  EXPECT_THAT(view.drafts().entries(), SizeIs(2));
+  EXPECT_TRUE(view.hasLimitError());
+
+  EXPECT_THAT(Find(view.document(), "#r").setAttribute("x", "2"), Succeeds());
+  EXPECT_TRUE(view.hasLimitError() || view.hasDeferredDraftRetry());
+  EXPECT_THAT(view.retryDrafts(), Eq(0u));
+  EXPECT_TRUE(view.hasLimitError());
+
+  Find(view.document(), "#r").remove();
+  EXPECT_THAT(view.drafts().entries(), IsEmpty());
+  EXPECT_THAT(view.sourceText(), Eq(InSvg("<g><a/><circle/><path/></g>")));
+  EXPECT_THAT(DifferencesFromFreshParse(view, 0, options), IsEmpty());
+}
+
+/// The pane has room for all drafts, because one of them is short and not valid. The accepted text
+/// has room for the element only after a change on the canvas.
+TEST_P(DraftsOfOneElementTest, AreAcceptedOnceThereIsRoomForTheirText) {
+  const TextEdit shorter{" y=\"123456789012345\"", " b"};
+  const std::string source =
+      InSvg("<rect id=\"r\" x=\"123456789012345\"/><image" + shorter.needle + "/><defs>" +
+            startTag_.needle + "<circle/>" + endTag_.needle + "</defs>");
+  SourceView view = OpenView(source, OptionsWithSize(source.size() + 5));
+  EXPECT_THAT(ApplyToPane(view, shorter), IsSyntaxDraft());
+  for (const TextEdit& edit :
+       GetParam().endTagFirst ? std::vector{endTag_, startTag_} : std::vector{startTag_, endTag_}) {
+    EXPECT_THAT(ApplyToPane(view, edit, GetParam().whileTyping), IsSyntaxDraft());
+  }
+  EXPECT_THAT(view.retryDrafts(), Eq(0u));
+  EXPECT_FALSE(view.hasLimitError());
+
+  Find(view.document(), "#r").removeAttribute("x");
+
+  EXPECT_THAT(view.sourceText(), Eq(InSvg("<rect id=\"r\"/><image" + shorter.needle +
+                                          "/><defs><g><a/><circle/><path/></g></defs>")));
+  EXPECT_THAT(view.drafts().entries(), SizeIs(1));
+}
+
+INSTANTIATE_TEST_SUITE_P(Orders, DraftsOfOneElementTest,
+                         testing::Values(TagOrder{"StartTagFirst", false, false},
+                                         TagOrder{"EndTagFirst", true, false},
+                                         TagOrder{"StartTagFirstWhileTyping", false, true},
+                                         TagOrder{"EndTagFirstWhileTyping", true, true}),
+                         CaseName<testing::TestParamInfo<TagOrder>>);
 
 /// A large draft that waits for room is not read again if the accepted text did not get shorter.
 TEST(SourceSizeLimit, WaitingDraftIsNotReadWithoutMoreRoom) {
