@@ -23,6 +23,7 @@
 #include "donner/svg/SVGDocument.h"
 #include "donner/svg/SVGElement.h"
 #include "donner/svg/SVGStyleElement.h"
+#include "donner/svg/SVGStyleQuery.h"
 #include "donner/svg/components/StylesheetComponent.h"
 #include "donner/svg/properties/PropertyRegistry.h"
 #include "donner/svg/source/SourceView.h"
@@ -414,6 +415,91 @@ INSTANTIATE_TEST_SUITE_P(Rules, RuleReuseTest,
                          [](const testing::TestParamInfo<RuleReuseCase>& info) {
                            return info.param.name;
                          });
+
+constexpr std::string_view kStyleRule = "rect{fill:red}";
+
+/// A change of a document with a `<style>` element whose text stays the same.
+struct KeptRuleCase {
+  std::string name;
+  std::string content;
+  void (*change)(SourceView& view);
+
+  friend std::ostream& operator<<(std::ostream& os, const KeptRuleCase& param) {
+    return os << param.name;
+  }
+};
+
+class KeptRuleTest : public testing::TestWithParam<KeptRuleCase> {};
+
+TEST_P(KeptRuleTest, IsFoundAtItsNewPosition) {
+  SourceView view = OpenView(InSvg(GetParam().content));
+  GetParam().change(view);
+
+  const std::size_t start = view.sourceText().find(kStyleRule);
+  ASSERT_THAT(start, Ne(std::string_view::npos)) << view.sourceText();
+  const std::optional<SVGStyleRuleAtSourceOffset> rule =
+      FindStyleRuleAtSourceOffset(view.document(), start + kStyleRule.find("fill"));
+  ASSERT_THAT(rule, Ne(std::nullopt)) << view.sourceText();
+  EXPECT_THAT(rule->ruleSourceRange.start.offset, Optional(Eq(start)));
+  EXPECT_THAT(rule->ruleSourceRange.end.offset, Optional(Eq(start + kStyleRule.size())));
+  EXPECT_THAT(DifferencesInContent(view), IsEmpty());
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    Changes, KeptRuleTest,
+    testing::Values(
+        KeptRuleCase{"AttributeOfTheParent", "<defs id=\"a\"><style>rect{fill:red}</style></defs>",
+                     [](SourceView& view) {
+                       EXPECT_THAT(ApplyToPane(view, {"\"a\"", "\"long\""}), IsAccepted());
+                     }},
+        KeptRuleCase{"AttributeOfTheStyle", "<style id=\"a\">rect{fill:red}</style>",
+                     [](SourceView& view) {
+                       EXPECT_THAT(ApplyToPane(view, {"\"a\"", "\"long\""}), IsAccepted());
+                     }},
+        KeptRuleCase{"AttributeOfTheRoot", "<style>rect{fill:red}</style>",
+                     [](SourceView& view) {
+                       EXPECT_THAT(ApplyToPane(view, {"<svg ", "<svg id=\"r\" "}), IsAccepted());
+                     }},
+        KeptRuleCase{"NewElementInFront", "<defs><a/><style>rect{fill:red}</style></defs>",
+                     [](SourceView& view) {
+                       EXPECT_THAT(ApplyToPane(view, {"<a/>", "<a/>text<g/>"}), IsAccepted());
+                     }},
+        KeptRuleCase{"PastedWithTheParent", "<g><a/><style>rect{fill:red}</style></g>",
+                     [](SourceView& view) {
+                       EXPECT_THAT(
+                           ApplyToPane(view, {"<g><a/><style>rect{fill:red}</style></g>",
+                                              "<g x=\"1\"><a/><style>rect{fill:red}</style></g>"}),
+                           IsAccepted());
+                     }},
+        KeptRuleCase{"BetweenDraftsThatBecomeValid", "<a/><style>rect{fill:red}</style><b/>",
+                     [](SourceView& view) {
+                       EXPECT_THAT(ApplyToPane(view, {"<a/>", "<g><a/>"}), Not(IsAccepted()));
+                       EXPECT_THAT(ApplyToPane(view, {"<b/>", "<b/></g>"}), IsAccepted());
+                     }},
+        KeptRuleCase{
+            "CanvasAttributeOfTheParent", "<defs id=\"a\"><style>rect{fill:red}</style></defs>",
+            [](SourceView& view) {
+              EXPECT_THAT(Find(view.document(), "#a").setAttribute("id", "long"), Succeeds());
+            }},
+        KeptRuleCase{
+            "CanvasMove", "<g><style>rect{fill:red}</style></g><defs/>",
+            [](SourceView& view) {
+              EXPECT_THAT(Find(view.document(), "defs").appendChild(Find(view.document(), "style")),
+                          Succeeds());
+            }},
+        KeptRuleCase{"CanvasText", "<g/><style>a{}</style>",
+                     [](SourceView& view) {
+                       EXPECT_THAT(Find(view.document(), "style").setTextContent(kStyleRule),
+                                   Succeeds());
+                     }},
+        KeptRuleCase{"CanvasNewStyle", "<g/><rect/>",
+                     [](SourceView& view) {
+                       SVGElement style =
+                           SVGElement::CreateElement(view.document(), "style").value();
+                       EXPECT_THAT(style.setTextContent(kStyleRule), Succeeds());
+                       EXPECT_THAT(Find(view.document(), "g").appendChild(style), Succeeds());
+                     }}),
+    [](const testing::TestParamInfo<KeptRuleCase>& info) { return info.param.name; });
 
 std::string Repeated(std::string_view text, std::size_t count) {
   std::string result;

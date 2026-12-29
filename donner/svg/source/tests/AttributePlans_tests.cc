@@ -105,6 +105,18 @@ INSTANTIATE_TEST_SUITE_P(Values, AttributePlanTest,
                                                   R"(<use xlink:href="#b"/>)"}),
                          CaseName);
 
+/// The value of the last one counts, as for the parser.
+INSTANTIATE_TEST_SUITE_P(
+    WrittenTwice, AttributePlanTest,
+    testing::Values(
+        PlanCase{"Replace", R"(<rect x="1" x="2"/>)", "x", "9", R"(<rect x="1" x="9"/>)"},
+        PlanCase{"ReplaceAmongOthers", R"(<rect x="1" y="3" x='2' fill="red"/>)", "x", "9",
+                 R"(<rect x="1" y="3" x='9' fill="red"/>)"},
+        PlanCase{"Remove", R"(<rect x="1" x="2"/>)", "x", std::nullopt, "<rect/>"},
+        PlanCase{"RemoveAmongOthers", R"(<rect x="1" y="3" x="2" fill="red" x="4" width="5"/>)",
+                 "x", std::nullopt, R"(<rect y="3" fill="red" width="5"/>)"}),
+    CaseName);
+
 INSTANTIATE_TEST_SUITE_P(
     Insertions, AttributePlanTest,
     testing::Values(

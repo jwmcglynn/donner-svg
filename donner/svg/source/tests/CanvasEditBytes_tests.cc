@@ -15,6 +15,7 @@
 
 #include "donner/base/DomError.h"
 #include "donner/base/Expected.h"
+#include "donner/base/RcString.h"
 #include "donner/base/tests/DomErrorTestUtils.h"
 #include "donner/base/xml/XMLDocument.h"
 #include "donner/base/xml/XMLNode.h"
@@ -646,7 +647,7 @@ class ContentBehindARemovedDoctypeTest : public testing::TestWithParam<std::stri
 TEST_P(ContentBehindARemovedDoctypeTest, CanBeEdited) {
   SourceView view = OpenView("<!--note-->" + std::string(kDoctype) + InSvg("<g/><rect/>"));
   xml::XMLDocument tree = view.document().xmlDocument();
-  ChildOfType(tree, xml::XMLNode::Type::Comment).setValue(GetParam());
+  ChildOfType(tree, xml::XMLNode::Type::Comment).setValue(RcString(GetParam()));
   ChildOfType(tree, xml::XMLNode::Type::DocType).remove();
   EXPECT_THAT(view.sourceText(), Eq("<!--" + GetParam() + "-->" + InSvg("<g/><rect/>")));
 

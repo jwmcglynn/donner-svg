@@ -12,6 +12,7 @@
 
 #include "donner/editor/EditorApp.h"
 #include "donner/editor/SourceEditIntent.h"
+#include "donner/svg/source/SourceView.h"
 
 namespace donner::editor {
 
@@ -91,9 +92,9 @@ bool RetryDeferredDrafts(EditorApp& app);
 ///   does not change.
 /// @param sourceVersion Expected document-source revision.
 /// @return The authoritative document delta if the command was applied.
-std::optional<xml::XMLSourceDelta> CommitStructuredSourceEdit(EditorApp& app,
-                                                              const SourceEditIntent& edit,
-                                                              std::uint64_t sourceVersion);
+std::optional<svg::source::SourceByteDelta> CommitStructuredSourceEdit(EditorApp& app,
+                                                                       const SourceEditIntent& edit,
+                                                                       std::uint64_t sourceVersion);
 
 /// Commit an ordered batch of non-overlapping structured source edits against the current document.
 ///
@@ -105,7 +106,7 @@ std::optional<xml::XMLSourceDelta> CommitStructuredSourceEdit(EditorApp& app,
 /// @param edits Non-overlapping byte edits of the pane text before the batch, in ascending order.
 /// @param sourceVersion Expected initial document-source revision.
 /// @return Authoritative document deltas in application order, or std::nullopt on failure.
-std::optional<std::vector<xml::XMLSourceDelta>> CommitStructuredSourceEdits(
+std::optional<std::vector<svg::source::SourceByteDelta>> CommitStructuredSourceEdits(
     EditorApp& app, std::span<const SourceEditIntent> edits, std::uint64_t sourceVersion);
 
 }  // namespace donner::editor

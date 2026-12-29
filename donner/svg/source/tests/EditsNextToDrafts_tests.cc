@@ -355,6 +355,89 @@ TEST(EditsNextToDrafts, RemovalAfterAQuoteIsTypedAgainKeepsTheNeighbor) {
   EXPECT_THAT(view.sourceText(), Eq(InSvg("<rect class=\"2>\"/>")));
 }
 
+/// Accepted text between two drafts, which is removed.
+struct BetweenCase {
+  std::string name;
+  std::string front;
+  std::string between;
+  std::string back;
+  bool onCanvas = false;  ///< Whether the element `#e` is removed on the canvas.
+
+  friend std::ostream& operator<<(std::ostream& os, const BetweenCase& param) {
+    return os << param.name;
+  }
+};
+
+/// An edit of `<<`, the text of both drafts.
+struct JoinedEdit {
+  std::string name;
+  std::size_t start = 0;
+  std::size_t length = 0;
+  std::string text;
+  std::string expected;
+
+  friend std::ostream& operator<<(std::ostream& os, const JoinedEdit& param) {
+    return os << param.name;
+  }
+};
+
+using JoinedParam = std::tuple<BetweenCase, JoinedEdit>;
+
+class DraftsWithoutTextBetweenTest : public testing::TestWithParam<JoinedParam> {
+protected:
+  static const BetweenCase& between() { return std::get<0>(GetParam()); }
+
+  /// The whole text with \p content between the unchanged ends.
+  static std::string textWith(const std::string& content) {
+    return InSvg(between().front + content + between().back);
+  }
+
+  /// Replace \p length bytes at \p start of the content.
+  SourceEditResult replace(std::size_t start, std::size_t length, const std::string& text) {
+    const std::size_t offset = textWith("|").find('|') + start;
+    return view_.applyEdit(
+        SourceEdit{.start = offset, .end = offset + length, .replacement = text});
+  }
+
+  SourceView view_ = OpenView(textWith(between().between));
+};
+
+TEST_P(DraftsWithoutTextBetweenTest, AreOneDraft) {
+  const auto& [removal, edit] = GetParam();
+  EXPECT_THAT(replace(0, 0, "<"), IsSyntaxDraft());
+  EXPECT_THAT(replace(1 + removal.between.size(), 0, "<"), IsSyntaxDraft());
+  ASSERT_THAT(view_.drafts().entries(), testing::SizeIs(2));
+  if (removal.onCanvas) {
+    Find(view_.document(), "#e").remove();
+  } else {
+    (void)replace(1, removal.between.size(), "");
+  }
+  EXPECT_THAT(view_.paneText(), Eq(textWith("<<")));
+  EXPECT_THAT(view_.sourceText(), Eq(textWith("")));
+  EXPECT_THAT(view_.drafts().entries(), testing::SizeIs(1));
+
+  (void)replace(edit.start, edit.length, edit.text);
+  EXPECT_THAT(view_.paneText(), Eq(textWith(edit.expected)));
+
+  EXPECT_THAT(replace(0, edit.expected.size(), ""), IsAccepted());
+  EXPECT_THAT(view_.sourceText(), Eq(textWith("")));
+  EXPECT_THAT(DifferencesFromFreshParse(view_, 0), IsEmpty());
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    All, DraftsWithoutTextBetweenTest,
+    testing::Combine(testing::Values(BetweenCase{"TextTyped", "<text>a", "q", "b</text>"},
+                                     BetweenCase{"ElementTyped", "<g>", "<rect id=\"e\"/>", "</g>"},
+                                     BetweenCase{"ElementOnCanvas", "<g>", "<rect id=\"e\"/>",
+                                                 "</g>", true}),
+                     testing::Values(JoinedEdit{"FirstRemoved", 0, 1, "", "<"},
+                                     JoinedEdit{"SecondRemoved", 1, 1, "", "<"},
+                                     JoinedEdit{"TextBetween", 1, 0, "c", "<c<"},
+                                     JoinedEdit{"SameTextBetween", 1, 0, "<", "<<<"},
+                                     JoinedEdit{"TextInFront", 0, 0, "c", "c<<"},
+                                     JoinedEdit{"TextBehind", 2, 0, "c", "<<c"})),
+    &PairName<JoinedParam>);
+
 struct RetryCase {
   std::string name;
   std::string prolog;

@@ -2180,7 +2180,7 @@ TEST(EditorSyncTest, TagRenameKeepsCustomEntityPaintOnTheActualSvgDocument) {
                                        .changes = app.document().lastFlushResult().undoChanges});
     const auto historyBefore = app.undoTimeline().entryCount();
     const std::string before(app.document().sourceText());
-    app.recordDocumentSourceUndoOnNextFlush("Rename", label, before, true);
+    app.recordUndoStep("Rename", app.startUndoStep(), /*preserveSelection=*/true);
     const std::size_t offset = before.find("<rect") + 1;
     std::string source(before);
     source.replace(offset, 4, "circle");
@@ -2333,7 +2333,7 @@ TEST(EditorSyncTest, FreshDoctypePreservesUndoTimelineAndDocument) {
   const std::string dtd = R"(<!DOCTYPE svg [<!ENTITY paint "red">]>)";
   const std::string source = dtd + before;
   std::string previous(before);
-  app.recordDocumentSourceUndoOnNextFlush("Add doctype", shape, before, true);
+  app.recordUndoStep("Add doctype", app.startUndoStep(), /*preserveSelection=*/true);
   EXPECT_TRUE(DispatchSourceEdit(
                   app, true, SourceEditIntent{.offset = 0, .removedLength = 0, .replacement = dtd},
                   source, &previous)

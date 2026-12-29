@@ -198,6 +198,10 @@ std::vector<Slot> Slots() {
       {{"<text id=\"t\""}},
       {{AttributeText("k", "1"), AttributeText("k", "4444444"), "", " k=\"<\""}, "#t", "k"},
       {{">"}},
+      // Without the second text, the drafts of the first and the third one touch.
+      {{"", "<"}},
+      {{"o", "", "yy"}},
+      {{"", "<"}},
       {{"hi", "", "one<tspan", "<tspan>x</tspan>"}},
       {{"</text></svg>"}},
   };
@@ -317,6 +321,12 @@ protected:
       return {"nobody typed this source: " + std::string(view_.sourceText())};
     }
     std::vector<std::string> result = DifferencesInNodes(view_);
+    const std::vector<SourceDraft>& drafts = view_.drafts().entries();
+    if (std::ranges::adjacent_find(drafts, [](const SourceDraft& left, const SourceDraft& right) {
+          return left.end >= right.start;
+        }) != drafts.end()) {
+      result.emplace_back("drafts that touch are not one draft");
+    }
     if (!OpenError(text)) {
       std::ranges::move(DifferencesInContent(view_), std::back_inserter(result));
     } else if (!view_.hasDrafts()) {

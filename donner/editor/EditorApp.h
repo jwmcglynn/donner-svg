@@ -34,6 +34,7 @@
 #include "donner/editor/EditorCommand.h"
 #include "donner/editor/ElementDependents.h"
 #include "donner/editor/LockState.h"
+#include "donner/editor/UndoStepRecorder.h"
 #include "donner/editor/UndoTimeline.h"
 #include "donner/svg/DonnerController.h"
 #include "donner/svg/SVGElement.h"
@@ -706,30 +707,37 @@ public:
   [[nodiscard]] const UndoTimeline& undoTimeline() const { return undoTimeline_; }
 
   /**
-   * Defer a single document-source undo entry to the next `flushFrame()`.
-   *
-   * The "before" source is captured now (by the caller, while the document is
-   * still in sync); the "after" source is captured during the next
-   * `flushFrame()` once queued geometry has been applied, and one undo entry is
-   * recorded only if the source actually changed. This lets a multi-step
-   * authoring gesture (e.g. a whole Pen-tool session) collapse into one
-   * undoable command without the tool having to flush the frame itself, so the
-   * normal per-frame source-sync path stays intact.
-   *
-   * @param label Human-readable undo label.
-   * @param anchorElement Element used to anchor the source snapshot.
-   * @param beforeSource Document source captured before the gesture began.
-   * @param preserveSelection Restore the current selection on both undo and redo.
+   * Mark the place where the edit of an undo step starts: behind all edits that are applied or
+   * queued now. Take it before the edit queues its first command, and keep it until
+   * \ref recordUndoStep, which can be many frames later, as for a whole pen session.
    */
-  void recordDocumentSourceUndoOnNextFlush(std::string label, svg::SVGElement anchorElement,
-                                           std::string beforeSource,
-                                           bool preserveSelection = false);
+  [[nodiscard]] UndoStart startUndoStep() { return undoSteps_.start(); }
 
   /**
-   * Start an undo gesture: every document-source undo entry that would be recorded until
-   * \ref endUndoGesture merges into one entry named \p label, so a drag that edits the document on
-   * each frame undoes in one step. The document source and the selection are captured now, so call
-   * this with no edits waiting to be applied. A gesture that is already open is kept.
+   * Record the edit from \p start until now as one undo step. This neither waits for the document
+   * nor applies queued commands: the step is recorded when a \ref flushFrame has applied them, and
+   * only if they changed the text. Steps that wait keep their own changes, however many are
+   * recorded before the next flush.
+   *
+   * @param label Human-readable undo label.
+   * @param start Where the edit starts, from \ref startUndoStep. Use it for one step only.
+   * @param preserveSelection Restore the current selection on both undo and redo.
+   */
+  void recordUndoStep(std::string label, const UndoStart& start, bool preserveSelection = false);
+
+  /// Record the end of an edit that took back all it did, such as a text session that leaves no
+  /// text. That needs no undo step, unless another edit came in between and the history has the
+  /// first part of the edit already.
+  void recordRestOfDividedUndoStep(std::string label, const std::optional<UndoStart>& start) {
+    if (start.has_value() && start->partRecorded()) {
+      recordUndoStep(std::move(label), *start);
+    }
+  }
+
+  /**
+   * Start an undo gesture: every undo step that would be recorded until \ref endUndoGesture merges
+   * into one step named \p label, so a drag that edits the document on each frame undoes in one
+   * step. It starts behind the edits that are queued now. A gesture that is already open is kept.
    *
    * @param label Undo label of the merged entry.
    */
@@ -743,8 +751,8 @@ public:
    * Cancel the open undo gesture: drop its queued edits, and queue the restore of the document
    * source and selection from \ref beginUndoGesture if any of its edits were applied. The restore
    * takes effect on the next `flushFrame()`. The undo and redo history is unchanged, and so is
-   * \ref isDirty, which the gesture's edits may have set. Everything still queued is dropped, so
-   * the gesture must have begun with no edits waiting to be applied. No-op when no gesture is open.
+   * \ref isDirty, which the gesture's edits may have set. Edits that were queued before the gesture
+   * stay queued. No-op when no gesture is open.
    */
   void cancelUndoGesture();
 
@@ -760,30 +768,29 @@ public:
    *
    * @param label New undo label.
    */
-  void relabelUndoGesture(std::string label) {
-    if (undoGesture_.has_value()) {
-      undoGesture_->label = std::move(label);
-    }
-  }
+  void relabelUndoGesture(std::string label) { undoSteps_.relabelGesture(std::move(label)); }
 
   /// Whether an undo gesture is open.
-  [[nodiscard]] bool undoGestureOpen() const { return undoGesture_.has_value(); }
+  [[nodiscard]] bool undoGestureOpen() const { return undoSteps_.gestureOpen(); }
 
   /// Identity of the open undo gesture, or 0 when none is open. Each gesture gets a new identity,
   /// so a caller can tell whether the gesture it opened was ended elsewhere, for example by undo,
   /// redo or a document load.
   [[nodiscard]] std::uint64_t undoGestureId() const {
-    return undoGesture_.has_value() ? undoGestureId_ : 0u;
+    return undoSteps_.gestureOpen() ? undoGestureId_ : 0u;
   }
 
-  /// Discard accumulated unrecorded canvas byte changes (e.g. when a source-pane edit records
-  /// its own step or a cancelled empty tool session reverts its temporary element).
-  void clearUnrecordedCanvasChanges() { unrecordedCanvasChanges_.clear(); }
-
-  /// Whether a deferred document-source undo entry is waiting for the next `flushFrame()`.
-  [[nodiscard]] bool hasPendingDocumentSourceUndo() const {
-    return pendingDocumentSourceUndo_.has_value();
+  /// Note an edit of the pane that did not go through the command queue, such as typed text, before
+  /// it is recorded in \ref undoTimeline. An edit that is still going on gets a step of its own for
+  /// what it changed until then, so that no later step takes back \p edit as well.
+  ///
+  /// @param edit Changes that the pane has already.
+  void divideOpenUndoSteps(std::span<const UndoTextChange> edit) {
+    undoSteps_.divideAtOtherEdit(edit);
   }
+
+  /// Whether an undo step waits for the next `flushFrame()`.
+  [[nodiscard]] bool hasWaitingUndoSteps() const { return undoSteps_.hasWaitingSteps(); }
 
   /// Whether there is an entry to undo.
   [[nodiscard]] bool canUndo() const { return undoTimeline_.canUndo(); }
@@ -852,15 +859,6 @@ private:
   /// mutation path.
   void refreshFirstSelectionCache();
 
-  /// Records the entry deferred by \ref recordDocumentSourceUndoOnNextFlush
-  /// (when the source actually changed) and clears it. Called on every
-  /// `flushFrame()`, including no-op flushes with nothing queued.
-  void consumePendingDocumentSourceUndo();
-
-  /// End an open undo gesture and record its entry now, so undo and redo act on the edits it made
-  /// instead of leaving it open over the restored document.
-  void recordOpenUndoGesture();
-
   /// Drop cached hidden-element display entries whose element is no longer
   /// attached to the live document: deleted (with or without an ancestor) via
   /// the command queue or a structured source edit, or left behind by a
@@ -876,17 +874,10 @@ private:
                         std::optional<svg::SVGElement> referenceElement,
                         std::string_view undoLabel);
 
-  /// Records a pending document-source undo baseline for a direct structural edit unless an
-  /// outer undo gesture is already open.
-  void recordDirectSelectionUndo(std::string_view label, std::span<const svg::SVGElement> selected);
-
-  struct PendingDocumentSourceUndo {
-    std::string label;
-    std::string beforeSource;
-    std::string beforePane;
-    std::vector<std::size_t> selectionBefore;
-    bool preserveSelection = true;
-  };
+  /// Record the edit that is queued next as an undo step.
+  /// @param label Label of the step.
+  /// @param selected Elements that undo selects. Redo selects what the edit left selected.
+  void recordUndoStepFromHere(std::string_view label, std::span<const svg::SVGElement> selected);
 
   AsyncSVGDocument document_;
   std::vector<svg::SVGElement> selection_;
@@ -921,11 +912,8 @@ private:
   /// runs the attachment walk once per frame-version change rather than
   /// unconditionally on every frame.
   std::uint64_t hiddenElementDisplayPrunedVersion_ = 0;
-  std::optional<PendingDocumentSourceUndo> pendingDocumentSourceUndo_;
-  /// Entry of the open undo gesture, which absorbs every entry recorded until it ends.
-  std::optional<PendingDocumentSourceUndo> undoGesture_;
-  /// Forward pane-space byte changes accumulated across flushes since the last undo entry.
-  std::vector<UndoTextChange> unrecordedCanvasChanges_;
+  /// Undo steps that wait for their commands, and the open undo gesture.
+  UndoStepRecorder undoSteps_{document_, undoTimeline_, selection_};
   /// Identity of the last gesture opened; see \ref undoGestureId.
   std::uint64_t undoGestureId_ = 0;
   std::optional<std::vector<svg::SVGElement>> pendingSelectionAfterFlush_;

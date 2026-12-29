@@ -1233,17 +1233,19 @@ Expected<void, DomError> CheckOutsideRootRemoveAttribute(SourceViewImpl& impl, P
   const std::size_t end = *range->end.offset;
   const std::string probe = MakeXmlDeclTagProbe(
       std::string_view(CurrentSourceText(impl, pending)).substr(start, end - start));
-  const auto existing = FindAttributeInOpeningTag(probe, 0, probe.size(), change.attributeName);
-  if (!existing.has_value()) {
+  const std::optional<SourceByteDelta> removal =
+      PlanAttributeRemoval(probe, 0, probe.size(), change.attributeName);
+  if (!removal.has_value()) {
     return {};
   }
-  const std::size_t rmStart = start + existing->leadingWhitespaceStart;
-  const std::size_t rmLen = *existing->fullRange.end.offset - existing->leadingWhitespaceStart;
-  if (WorkingRangeOverlapsDraft(impl, pending, rmStart, rmStart + rmLen)) {
+  const std::size_t rmStart = start + removal->start;
+  if (WorkingRangeOverlapsDraft(impl, pending, rmStart, rmStart + removal->oldLength)) {
     return Refuse("XML declaration overlaps an unaccepted draft");
   }
-  ApplyTextDelta(impl, pending, rmStart, rmLen, "");
-  RecordOutsideRootDelta(impl, pending, start, -static_cast<std::ptrdiff_t>(rmLen));
+  ApplyTextDelta(impl, pending, rmStart, removal->oldLength, removal->newText);
+  RecordOutsideRootDelta(impl, pending, start,
+                         static_cast<std::ptrdiff_t>(removal->newText.size()) -
+                             static_cast<std::ptrdiff_t>(removal->oldLength));
   return {};
 }
 
@@ -1314,19 +1316,18 @@ Expected<void, DomError> CheckRemoveAttribute(SourceViewImpl& impl, Pending& pen
     }
     return Refuse("Target element has no opening tag in source");
   }
-  const std::optional<LocatedAttribute> existing =
-      FindAttributeInOpeningTag(CurrentSourceText(impl, pending), *open->start.offset,
-                                *open->end.offset, change.attributeName);
-  if (!existing.has_value()) {
+  const std::optional<SourceByteDelta> removal =
+      PlanAttributeRemoval(CurrentSourceText(impl, pending), *open->start.offset, *open->end.offset,
+                           change.attributeName);
+  if (!removal.has_value()) {
     return {};
   }
-  const std::size_t rmStart = existing->leadingWhitespaceStart;
-  const std::size_t rmEnd = *existing->fullRange.end.offset;
-  if (WorkingRangeOverlapsDraft(impl, pending, rmStart, rmEnd)) {
+  if (WorkingRangeOverlapsDraft(impl, pending, removal->start,
+                                removal->start + removal->oldLength)) {
     return Refuse("Attribute removal overlaps an unaccepted draft");
   }
-  const std::size_t removedLen = rmEnd - rmStart;
-  ApplyTextDelta(impl, pending, rmStart, removedLen, "");
+  const std::size_t removedLen = removal->oldLength - removal->newText.size();
+  ApplyTextDelta(impl, pending, removal->start, removal->oldLength, removal->newText);
   auto lengths = *WorkingLengths(impl.registry(), pending, entity);
   lengths.openingTagBytes -= removedLen;
   pending.workingLengths[entity] = lengths;
@@ -2027,7 +2028,7 @@ Expected<void, DomError> SourceViewImpl::checkChanges(std::vector<TreeChange>& g
     return {};
   }
   if (!lengthsValid) {
-    return Refuse("The positions of the nodes in the source are not known");
+    return Refuse("The places of the nodes in the source text are not known");
   }
   if (!hasLengthsInsideSource()) {
     return Refuse("The stored source positions do not fit the source text");
@@ -2087,9 +2088,9 @@ void SourceViewImpl::commitChanges() {
   epilogBytes =
       static_cast<std::size_t>(static_cast<std::ptrdiff_t>(epilogBytes) + pending.epilogBytesDelta);
   if (pending.removedDoctype || std::ranges::any_of(pending.byteDeltas, InsertsDoctype)) {
-    doctypeDeclaration = ExtractParsedDoctypeDeclarations(reg, sourceText);
-    hasDoctypeOrEntities = !doctypeDeclaration.empty();
+    updateDoctypeDeclaration();
   }
+  internal::UpdateStylesheetPositions(reg);
   ++sourceVersion;
   if (!pending.byteDeltas.empty()) {
     ++domMutationCount;

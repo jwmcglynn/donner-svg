@@ -98,7 +98,7 @@ void AppendStyleDataNode(EntityHandle handle, std::string_view style) {
 
 bool ReplaceStyleDataNodes(EntityHandle handle, std::string_view style) {
   const auto* treeCtx = handle.registry()->ctx().find<donner::components::TreeMutationContext>();
-  if (treeCtx == nullptr || treeCtx->observer == nullptr) {
+  if (treeCtx == nullptr || !treeCtx->hasObserver()) {
     components::ResetSelectorTextContent(handle);
     AppendStyleDataNode(handle, style);
     return true;

@@ -1337,6 +1337,7 @@ donner_cc_fuzzer(
         "//donner/editor:selection_aabb",
         "//donner/editor:source_sync",
         "//donner/editor:text_editor_core",
+        "//donner/editor:undo_timeline",
         "//donner/svg",
         "//donner/svg/renderer",
     ],
@@ -1387,7 +1388,9 @@ donner_cc_fuzzer(
         "//donner/editor:shape_clipboard_commands",
         "//donner/editor:shape_clipboard_payload",
         "//donner/svg",
+        "//donner/svg:svg_writer",
         "//donner/svg/parser",
+        "//donner/svg/source:source_view",
     ],
 )
 
@@ -1679,7 +1682,9 @@ donner_cc_test(
         "//donner/editor:editor_app",
         "//donner/editor:select_tool",
         "//donner/editor:shape_tool",
+        "//donner/editor:stroke_marker_prefabs",
         "//donner/editor:text_editor",
+        "//donner/editor:text_tool",
         "//donner/editor:undo_timeline",
         "//donner/svg",
         "//donner/svg/source:source_view",

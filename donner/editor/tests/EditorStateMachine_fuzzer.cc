@@ -29,6 +29,7 @@
 #include "donner/editor/SelectionAabb.h"
 #include "donner/editor/SourceSync.h"
 #include "donner/editor/TextEditorCore.h"
+#include "donner/editor/UndoTimeline.h"
 #include "donner/svg/SVGDocument.h"
 #include "donner/svg/renderer/Renderer.h"
 
@@ -395,10 +396,6 @@ private:
   }
 
   void DeleteSelection() {
-    if (!HasSynchronizedSource()) {
-      return;
-    }
-
     (void)app_.deleteSelectionWithUndo();
     PumpEditor();
   }
@@ -476,7 +473,7 @@ private:
     DispatchPendingSourceTextChange();
     for (int i = 0; i < 4; ++i) {
       (void)app_.flushFrame();
-      DrainElementRemoveWritebacks();
+      MirrorDocumentSource();
       DispatchPendingSourceTextChange();
     }
   }
@@ -490,6 +487,12 @@ private:
     std::vector<SourceEditIntent> intents = textEditor_.takePendingSourceEditIntents();
     app_.syncDirtyFromSource(newSource);
     textEditor_.resetTextChanged();
+    if (sourceTextRefused_ && newSource == previousSourceText_) {
+      // The refused text is gone again. The document may still hold it as a draft.
+      app_.document().discardRefusedEditDiagnostic();
+      sourceTextRefused_ = false;
+      return;
+    }
     // After a refused change the intents no longer fit the source of the document.
     const DispatchSourceTextChangeResult result =
         intents.empty() || sourceTextRefused_
@@ -500,12 +503,25 @@ private:
     sourceTextRefused_ = result.refusedAtLimit;
   }
 
-  void DrainElementRemoveWritebacks() {}
+  /// Bring a change that commands made in the document into the text editor.
+  void MirrorDocumentSource() {
+    // Without a reported change, a difference between the texts stays for CheckInvariants to find.
+    const auto sourceDeltas = app_.document().takeUnmirroredSourceDeltas();
+    if (sourceDeltas.has_value() && sourceDeltas->empty() &&
+        !app_.document().lastFlushResult().forceWholeSourceMirror) {
+      return;
+    }
 
-  bool HasSynchronizedSource() const {
-    return app_.hasDocument() && !textEditor_.isTextChanged() &&
-           !app_.document().hasPendingMutations() &&
-           textEditor_.getText() == app_.document().sourceText();
+    const std::string source = app_.document().paneText();
+    if (const std::optional<UndoTextChange> change =
+            computeMinimalUndoTextChange(textEditor_.getText(), source)) {
+      textEditor_.applyExternalSourceEdit(change->offset, change->oldBytes.size(),
+                                          change->newBytes);
+    }
+    app_.syncDirtyFromSource(source);
+    previousSourceText_ = source;
+    lastWritebackSourceText_ = source;
+    sourceTextRefused_ = false;
   }
 
   std::string CurrentDocumentSource() const {
@@ -522,8 +538,10 @@ private:
     }
 
     CheckElements(app_.selectedElements());
-    if (HasSynchronizedSource()) {
-      UTILS_RELEASE_ASSERT(textEditor_.getText() == app_.document().sourceText());
+    // The document does not have to hold text that it refused at a limit.
+    if (!sourceTextRefused_) {
+      UTILS_RELEASE_ASSERT_MSG(textEditor_.getText() == app_.document().paneText(),
+                               "the text editor and the document have different source text");
     }
   }
 

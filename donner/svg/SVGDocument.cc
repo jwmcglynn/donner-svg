@@ -283,14 +283,26 @@ std::optional<ParseDiagnostic> ProjectStyleContents(
 
 bool HasTreeObserver(const Registry& registry) {
   const auto* ctx = registry.ctx().find<donner::components::TreeMutationContext>();
-  return ctx != nullptr && ctx->observer != nullptr;
+  return ctx != nullptr && ctx->hasObserver();
 }
 
-std::string_view ObserverSourceText(const Registry& registry) {
-  const auto* ctx = registry.ctx().find<donner::components::TreeMutationContext>();
-  return (ctx != nullptr && ctx->observer != nullptr) ? ctx->observer->sourceText()
-                                                      : std::string_view();
-}
+/// The source text of a document, or an empty text without an observer. The text stays valid while
+/// this object exists, also if the owner of the observer releases it.
+class ObserverSource {
+public:
+  explicit ObserverSource(const Registry& registry) {
+    if (const auto* ctx = registry.ctx().find<donner::components::TreeMutationContext>()) {
+      observer_ = ctx->currentObserver();
+    }
+  }
+
+  [[nodiscard]] std::string_view text() const UTILS_LIFETIME_BOUND {
+    return observer_ != nullptr ? observer_->sourceText() : std::string_view();
+  }
+
+private:
+  std::shared_ptr<const donner::components::TreeObserver> observer_;
+};
 
 /// Whether \p handle is a `<title>`, `<desc>` or `<metadata>` element, whose text only the parser
 /// projects.
@@ -802,31 +814,42 @@ void AddProjectedSourceSegment(components::StylesheetSourceMap& sourceMap,
   }
 }
 
-/// Read the child text content of \p node. Text inside other children, such as elements, is not
-/// part of it.
-ProjectedStyleContents ReadStyleProjection(const xml::XMLNode& node, std::size_t contentBytes) {
-  std::string combined;
-  combined.reserve(contentBytes);
+/// Find the places of the child text content of \p node in the source.
+components::StylesheetSourceMap ReadStylePositions(const xml::XMLNode& node) {
   components::StylesheetSourceMap sourceMap;
+  std::size_t cssOffset = 0;
   for (std::optional<xml::XMLNode> child = node.firstChild(); child.has_value();
        child = child->nextSibling()) {
     if (child->type() == xml::XMLNode::Type::Data || child->type() == xml::XMLNode::Type::CData) {
       if (std::optional<RcString> value = child->value()) {
-        const std::size_t cssStartOffset = combined.size();
-        combined += *value;
         std::optional<SourceRange> childValueLocation = child->getValueLocation();
         if (!childValueLocation.has_value() && child->type() == xml::XMLNode::Type::Data) {
           childValueLocation = child->getNodeLocation();
         }
 
-        AddProjectedSourceSegment(sourceMap, childValueLocation, cssStartOffset, value->size());
+        AddProjectedSourceSegment(sourceMap, childValueLocation, cssOffset, value->size());
+        cssOffset += value->size();
       }
     }
   }
+  sourceMap.setCssLength(cssOffset);
+  return sourceMap;
+}
 
-  sourceMap.setCssLength(combined.size());
-
-  return ProjectedStyleContents{std::move(combined), std::move(sourceMap)};
+/// Read the child text content of \p node. Text inside other children, such as elements, is not
+/// part of it.
+ProjectedStyleContents ReadStyleProjection(const xml::XMLNode& node, std::size_t contentBytes) {
+  std::string combined;
+  combined.reserve(contentBytes);
+  for (std::optional<xml::XMLNode> child = node.firstChild(); child.has_value();
+       child = child->nextSibling()) {
+    if (child->type() == xml::XMLNode::Type::Data || child->type() == xml::XMLNode::Type::CData) {
+      if (const std::optional<RcString> value = child->value()) {
+        combined += *value;
+      }
+    }
+  }
+  return ProjectedStyleContents{std::move(combined), ReadStylePositions(node)};
 }
 
 std::optional<css::EditedRuleWindow> ParseProjectedStylesheet(
@@ -1733,10 +1756,14 @@ void InstallTreeModelHooks(donner::components::TreeMutationContext& treeMutation
                            AttributeFromMutationFn applyTypedAttribute,
                            ReconcileNamespaceFn reconcileNamespace) {
   auto& hooks = treeMutations.modelHooks;
-  hooks.acquireWriteBatch = [weakState]() -> std::shared_ptr<void> {
-    SVGDocumentHandle state = weakState.lock();
-    return state ? std::make_shared<SvgWriteBatch>(std::move(state)) : nullptr;
-  };
+  // INVARIANT: This hook never changes after the document was created. A tree change calls it to
+  // get write access, so another thread can read it at any time.
+  if (!hooks.acquireWriteBatch) {
+    hooks.acquireWriteBatch = [weakState]() -> std::shared_ptr<void> {
+      SVGDocumentHandle state = weakState.lock();
+      return state ? std::make_shared<SvgWriteBatch>(std::move(state)) : nullptr;
+    };
+  }
   hooks.deferContents = [weakState]() -> std::shared_ptr<void> {
     const SVGDocumentHandle state = weakState.lock();
     return state ? std::make_shared<components::ScopedSuppressProjectedContentRefresh>(
@@ -2864,7 +2891,7 @@ xml::ApplySourceEditResult ExecuteAttributeChange(Registry& registry,
   result.diagnostic = std::exchange(context.lastModelHookDiagnostic, std::nullopt);
   if (const std::optional<xml::XMLNode> node = xml::XMLNode::TryCast(element);
       node.has_value() && result.diagnostic.has_value()) {
-    result.diagnostic->range = AttributeRange(ObserverSourceText(registry), *node, name);
+    result.diagnostic->range = AttributeRange(ObserverSource(registry).text(), *node, name);
   }
   return result;
 }
@@ -3242,7 +3269,7 @@ std::optional<ParseDiagnostic> SVGDocument::reparseDescriptiveText(const xml::XM
   return documentState_->registry()
       .ctx()
       .get<components::SVGDocumentContext>()
-      .parseEditedElementContents(ObserverSourceText(documentState_->registry()),
+      .parseEditedElementContents(ObserverSource(documentState_->registry()).text(),
                                   SVGElement(node.entityHandle()), node);
 }
 
@@ -3268,7 +3295,8 @@ std::optional<ParseDiagnostic> SVGDocument::projectXMLAttributes(const xml::XMLN
   SVGElement element(handle);
   const auto& parseBuiltElement =
       handle.registry()->ctx().get<components::SVGDocumentContext>().parseBuiltElement;
-  const std::string_view src = ObserverSourceText(*handle.registry());
+  const ObserverSource source(*handle.registry());
+  const std::string_view src = source.text();
   std::optional<ParseDiagnostic> firstDiagnostic;
   if (builtTypedElement && parseBuiltElement) {
     firstDiagnostic = parseBuiltElement(src, element, node);
@@ -3340,7 +3368,7 @@ void SVGDocument::buildXMLElement(const xml::XMLNode& node) {
     const auto& parseBuiltElement =
         handle.registry()->ctx().get<components::SVGDocumentContext>().parseBuiltElement;
     if (projected.builtTypedElement && parseBuiltElement) {
-      (void)parseBuiltElement(ObserverSourceText(*handle.registry()), element, node);
+      (void)parseBuiltElement(ObserverSource(*handle.registry()).text(), element, node);
     }
   }
   if (!attributesFit || ProjectTextContents(handle, node) || ParseNewStyleContents(handle, node)) {
@@ -3360,6 +3388,19 @@ std::optional<ParseDiagnostic> ProjectXMLSubtree(SVGDocument& document, const xm
 
 void UpgradeSvgTreeModelHooksForLiveEditing(Registry& registry) {
   SVGDocument::upgradeTreeModelHooksForLiveEditing(registry);
+}
+
+void UpdateStylesheetPositions(Registry& registry) {
+  for (auto view = registry.view<components::StylesheetComponent>(); const Entity entity : view) {
+    const EntityHandle handle(registry, entity);
+    components::StylesheetComponent* stylesheet = FindCssStylesheet(handle);
+    if (stylesheet == nullptr || stylesheet->sourceMap.coversText(stylesheet->text.size())) {
+      continue;
+    }
+    if (const std::optional<xml::XMLNode> node = xml::XMLNode::TryCast(handle)) {
+      stylesheet->sourceMap = ReadStylePositions(*node);
+    }
+  }
 }
 
 void SyncPrologXmlStylesheets(SVGDocument& document) {
@@ -3560,7 +3601,8 @@ std::optional<ParseDiagnostic> SVGDocument::reprojectAttributesNonIncremental(
   SVGElement element(handle);
   const auto& parseBuiltElement =
       handle.registry()->ctx().get<components::SVGDocumentContext>().parseBuiltElement;
-  const std::string_view src = ObserverSourceText(*handle.registry());
+  const ObserverSource source(*handle.registry());
+  const std::string_view src = source.text();
   std::optional<ParseDiagnostic> firstDiagnostic;
   if (builtTypedElement && parseBuiltElement) {
     firstDiagnostic = parseBuiltElement(src, element, node);

@@ -4,9 +4,15 @@
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
+#include <algorithm>
+#include <cstddef>
 #include <cstdint>
+#include <optional>
+#include <ostream>
 #include <string>
 #include <string_view>
+#include <tuple>
+#include <vector>
 
 #include "donner/svg/SVGDocument.h"
 #include "donner/svg/SVGElement.h"
@@ -84,6 +90,79 @@ TEST(SourceEntityPolicy, LimitDecides) {
   EXPECT_THAT(ApplyToPane(view, kSecondReference), IsAccepted());
   EXPECT_THAT(OpenError(view.sourceText(), options), Ne(std::nullopt));
 }
+
+/// Edits without a reference, after which the document has one more.
+struct ActivationCase {
+  std::string name;
+  std::string content;           ///< Content behind an element with the only allowed reference.
+  std::vector<TextEdit> drafts;  ///< Edits that stay drafts because of their syntax.
+  TextEdit last;
+
+  friend std::ostream& operator<<(std::ostream& os, const ActivationCase& param) {
+    return os << param.name;
+  }
+};
+
+/// The second parameter tells whether the user types.
+class ActivatedReferenceTest : public testing::TestWithParam<std::tuple<ActivationCase, bool>> {
+protected:
+  /// Replace the text of \p edit in the pane, but only the bytes that differ.
+  static SourceEditResult type(SourceView& view, const TextEdit& edit) {
+    const std::size_t start = view.paneText().find(edit.needle);
+    EXPECT_THAT(start, Ne(std::string::npos)) << edit.needle;
+    const std::size_t same = static_cast<std::size_t>(
+        std::ranges::mismatch(edit.needle, edit.replacement).in1 - edit.needle.begin());
+    return view.applyEdit(SourceEdit{.start = start + same,
+                                     .end = start + edit.needle.size(),
+                                     .replacement = edit.replacement.substr(same),
+                                     .deferDraftRetry = std::get<1>(GetParam())});
+  }
+};
+
+/// The references of the whole result count, not only those in the edit.
+TEST_P(ActivatedReferenceTest, IsRefusedOverTheLimit) {
+  const ActivationCase& param = std::get<0>(GetParam());
+  SourceView::Options options;
+  options.maxEntitySubstitutions = 1;
+  const std::string source = ApplyToText(Source(), {"</svg>", param.content + "</svg>"});
+  SourceView view = OpenView(source, options);
+  for (const TextEdit& draft : param.drafts) {
+    EXPECT_THAT(type(view, draft).keptAsDraft, Eq(true));
+  }
+
+  EXPECT_THAT(type(view, param.last), IsLimitDraft());
+  EXPECT_THAT(view.sourceText(), Eq(source));
+  EXPECT_THAT(view.hasLimitError(), Eq(true));
+  EXPECT_THAT(view.retryDrafts(), Eq(0u));
+  EXPECT_THAT(OpenError(view.paneText(), options), Ne(std::nullopt));
+
+  const std::string pane = view.paneText();
+  EXPECT_THAT(
+      view.applyEdit(SourceEdit{
+          .start = pane.rfind("&paint;"), .end = pane.rfind("&paint;") + 7, .replacement = "blue"}),
+      IsAccepted());
+  EXPECT_THAT(view.drafts().entries(), IsEmpty());
+  EXPECT_THAT(view.hasLimitError(), Eq(false));
+  EXPECT_THAT(DifferencesAfterSourceEdits(view, 0, options), IsEmpty());
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    Edits, ActivatedReferenceTest,
+    testing::Combine(
+        testing::Values(
+            ActivationCase{
+                "CommentStartRemoved", "<!--<g class=\"&paint;\"/>-->", {}, {"<!--<g", "<g"}},
+            ActivationCase{
+                "CDataStartRemoved", "<text><![CDATA[&paint;]]></text>", {}, {"<![CDATA[&", "&"}},
+            ActivationCase{"InstructionStartRemoved", "<?p &paint;?>", {}, {"<?p &", "&"}},
+            ActivationCase{"DraftIsCompletedBehindIt",
+                           "<a/><b/>",
+                           {{"<a/>", "<g class=\"&paint;\"><a/>"}},
+                           {"<b/>", "<b/></g>"}}),
+        testing::Bool()),
+    [](const testing::TestParamInfo<ActivatedReferenceTest::ParamType>& info) {
+      return std::get<0>(info.param).name + (std::get<1>(info.param) ? "_WhileTyping" : "_AtOnce");
+    });
 
 }  // namespace
 }  // namespace donner::svg::source

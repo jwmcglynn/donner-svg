@@ -374,7 +374,14 @@ TEST_F(ShapeToolTest, ShapeRemovedMidDragIsNotReinserted) {
 
   EXPECT_THAT(shapes(), IsEmpty());
   EXPECT_FALSE(ellipse.hasActiveDrag());
-  EXPECT_EQ(app.undoTimeline().entryCount(), 1u) << "only the removal is undoable";
+  EXPECT_EQ(app.undoTimeline().entryCount(), 2u) << "one for the drawing, one for the removal";
+
+  app.undo();
+  app.flushFrame();
+  EXPECT_THAT(shapes(), ElementsAre("ellipse cx=25 cy=20 rx=15 ry=10"));
+  app.undo();
+  app.flushFrame();
+  EXPECT_THAT(shapes(), IsEmpty());
 }
 
 // After the document is replaced the tool does not take an element of the new document for its

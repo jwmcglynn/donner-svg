@@ -13,6 +13,7 @@
 #include <string>
 #include <string_view>
 
+#include "donner/editor/UndoStepRecorder.h"
 #include "donner/svg/SVGElement.h"
 
 namespace donner::svg {
@@ -108,9 +109,9 @@ private:
   std::array<float, 4> fillColor_{0.0f, 0.0f, 0.0f, 1.0f};
   std::array<float, 4> strokeColor_{0.0f, 0.0f, 0.0f, 1.0f};
 
-  /// Captured pre-drag SVG source for coalescing Fill/Stroke color drags into one undo entry.
-  std::optional<std::string> fillDragBeforeSource_;
-  std::optional<std::string> strokeDragBeforeSource_;
+  /// Where the undo step of a Fill or Stroke color drag starts, which covers the whole drag.
+  std::optional<UndoStart> fillDragStart_;
+  std::optional<UndoStart> strokeDragStart_;
 
   /// Time of the last content keystroke, for debouncing.
   double contentLastEditSeconds_ = 0.0;

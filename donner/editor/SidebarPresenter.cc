@@ -1831,11 +1831,11 @@ bool SidebarPresenter::prepareStrokeScalarEdit(EditorApp* app, StrokeScalarField
     if (app == nullptr) {
       return deferStrokeFieldTransition();
     }
-    std::optional<std::string> restoredSource = restoreStrokeLengthForTransition(*app, nextLength);
+    restoreStrokeLengthForTransition(*app, nextLength);
     if (strokeScalarEdit_.has_value()) {
       finishStrokeScalarEdit(*app, strokeScalarEdit_->field);
     }
-    startStrokeScalarEdit(*app, field, std::move(restoredSource));
+    startStrokeScalarEdit(*app, field);
   } else if (app != nullptr && !strokeScalarEdit_.has_value()) {
     startStrokeScalarEdit(*app, field);
   }
@@ -1856,14 +1856,14 @@ bool SidebarPresenter::deferStrokeFieldTransition() {
   return !strokeEditSettlementPending();
 }
 
-std::optional<std::string> SidebarPresenter::restoreStrokeLengthForTransition(
-    EditorApp& app, StrokeLengthEditStart* nextLength) {
+void SidebarPresenter::restoreStrokeLengthForTransition(EditorApp& app,
+                                                        StrokeLengthEditStart* nextLength) {
   if (!strokeLengthEditStart_.has_value()) {
-    return std::nullopt;
+    return;
   }
   const StrokeLengthEditStart previous = *strokeLengthEditStart_;
   if (!settleStrokeLengthEdit(app)) {
-    return std::nullopt;
+    return;
   }
   // Rollback is queued until the frame flush. The next edit starts from the restored state,
   // not the still-visible intermediate DOM/source, so its own cancellation and undo stay separate.
@@ -1871,17 +1871,14 @@ std::optional<std::string> SidebarPresenter::restoreStrokeLengthForTransition(
     nextLength->styles = previous.styles;
     nextLength->activeWidth = previous.activeWidth;
   }
-  return strokeScalarEdit_->beforeSource;
 }
 
-void SidebarPresenter::startStrokeScalarEdit(EditorApp& app, StrokeScalarField field,
-                                             std::optional<std::string> beforeSource) {
+void SidebarPresenter::startStrokeScalarEdit(EditorApp& app, StrokeScalarField field) {
   strokeScalarEdit_ = StrokeScalarEdit{
       .owner = strokeEditOwner(&app),
       .field = field,
       .selection = app.selectedElements(),
-      .beforeSource = beforeSource.has_value() ? std::move(*beforeSource)
-                                               : std::string(app.document().sourceText()),
+      .undoStart = app.startUndoStep(),
   };
 }
 
@@ -2454,12 +2451,10 @@ bool SidebarPresenter::applyStyleProperty(EditorApp& liveApp, std::string_view p
   if (!liveApp.hasSelection() || !liveApp.document().hasDocument()) {
     return false;
   }
-  const std::string before(liveApp.document().sourceText());
+  const UndoStart start = liveApp.startUndoStep();
   const bool queued = liveApp.setStylePropertyOnSelection(property, value);
   if (queued) {
-    liveApp.recordDocumentSourceUndoOnNextFlush(std::string(undoLabel),
-                                                liveApp.document().document().svgElement(), before,
-                                                /*preserveSelection=*/true);
+    liveApp.recordUndoStep(std::string(undoLabel), start, /*preserveSelection=*/true);
   }
   return queued;
 }
@@ -2541,9 +2536,7 @@ void SidebarPresenter::finishStrokeScalarEdit(EditorApp& liveApp, StrokeScalarFi
   const char* label = field == StrokeScalarField::Width        ? "Change stroke width"
                       : field == StrokeScalarField::MiterLimit ? "Change miter limit"
                                                                : "Change dash offset";
-  liveApp.recordDocumentSourceUndoOnNextFlush(label, liveApp.document().document().svgElement(),
-                                              std::move(completed.beforeSource),
-                                              /*preserveSelection=*/true);
+  liveApp.recordUndoStep(label, completed.undoStart, /*preserveSelection=*/true);
 }
 
 void SidebarPresenter::renderTransformHeading(bool editable) const {
@@ -3270,11 +3263,7 @@ void SidebarPresenter::commitTransformEdit(EditorApp& liveApp) {
     return;
   }
 
-  if (liveApp.document().hasSourceView()) {
-    liveApp.recordDocumentSourceUndoOnNextFlush(state.undoLabel, state.element,
-                                                std::string(liveApp.document().sourceText()),
-                                                /*preserveSelection=*/true);
-  }
+  liveApp.recordUndoStep(state.undoLabel, liveApp.startUndoStep(), /*preserveSelection=*/true);
 
   EditorCommand::SettleTransformPayload payload{
       .transform = state.currentTransform,

@@ -54,6 +54,28 @@ std::optional<std::string> CommandQueue::pendingStyleAttribute(
   return std::nullopt;
 }
 
+std::uint64_t CommandQueue::split() {
+  const std::uint64_t position = endPosition();
+  if (splits_.empty() || splits_.back() != position) {
+    splits_.push_back(position);
+  }
+  return position;
+}
+
+void CommandQueue::dropFrom(std::uint64_t position) {
+  const std::size_t kept =
+      position > firstPosition_
+          ? static_cast<std::size_t>(std::min<std::uint64_t>(position - firstPosition_,
+                                                             pending_.size()))
+          : 0;
+  pending_.erase(pending_.begin() + static_cast<std::ptrdiff_t>(kept), pending_.end());
+  if (pending_.empty()) {
+    splits_.clear();
+  } else {
+    std::erase_if(splits_, [this](std::uint64_t split) { return split > endPosition(); });
+  }
+}
+
 CommandQueue::FlushResult CommandQueue::flush() {
   if (pending_.empty()) {
     return {};
@@ -82,7 +104,18 @@ CommandQueue::FlushResult CommandQueue::flush() {
   // `href` and `xlink:href` are distinct.
   std::map<AttributeSlotKey, std::size_t> setAttributeSlot;
 
+  auto split = splits_.begin();
+  const auto passSplitsBefore = [&](std::size_t index) {
+    for (; split != splits_.end() && *split <= firstPosition_ + index; ++split) {
+      result.splits.push_back(
+          Split{.position = *split, .commandIndex = result.effectiveCommands.size()});
+      setTransformSlot.clear();
+      setAttributeSlot.clear();
+    }
+  };
+
   for (std::size_t i = startIndex; i < pending_.size(); ++i) {
+    passSplitsBefore(i);
     EditorCommand& cmd = pending_[i];
     StopAttributeCoalescingAtRemoval(cmd, setAttributeSlot);
 
@@ -107,7 +140,10 @@ CommandQueue::FlushResult CommandQueue::flush() {
     }
   }
 
+  passSplitsBefore(pending_.size());
+  firstPosition_ = endPosition();
   pending_.clear();
+  splits_.clear();
   return result;
 }
 

@@ -22,9 +22,10 @@ SourceDraft MergeTwoDrafts(std::string_view documentText, const SourceDraft& lef
     merged.text.append(documentText.substr(left.end, right.start - left.end));
   }
   merged.text.append(right.text);
-  merged.diagnostic = right.diagnostic;
-  merged.limitExceeded = left.limitExceeded || right.limitExceeded;
-  merged.needsWholeText = right.needsWholeText;
+  const SourceDraft& reported = left.limitExceeded && !right.limitExceeded ? left : right;
+  merged.diagnostic = reported.diagnostic;
+  merged.limitExceeded = reported.limitExceeded;
+  merged.needsWholeText = reported.needsWholeText;
   return merged;
 }
 
@@ -104,6 +105,20 @@ void SourceDraftList::shiftAfterDocumentEdit(std::size_t offset, std::size_t old
       draft.end = static_cast<std::size_t>(static_cast<std::ptrdiff_t>(draft.end) + delta);
     }
   }
+  joinTouching();
+}
+
+void SourceDraftList::joinTouching() {
+  std::vector<SourceDraft> joined;
+  joined.reserve(drafts_.size());
+  for (SourceDraft& draft : drafts_) {
+    if (!joined.empty() && CanMergeDrafts(joined.back(), draft)) {
+      joined.back() = MergeTwoDrafts(/*documentText=*/{}, joined.back(), draft);
+    } else {
+      joined.push_back(std::move(draft));
+    }
+  }
+  drafts_ = std::move(joined);
 }
 
 void SourceDraftList::shiftDiagnosticsAfterPaneEdit(std::size_t paneStart, std::size_t oldLen,

@@ -21,6 +21,7 @@
 #include "donner/svg/components/ElementTypeComponent.h"
 #include "donner/svg/components/PreserveAspectRatioComponent.h"
 #include "donner/svg/components/SVGDocumentContext.h"
+#include "donner/svg/components/StylesheetComponent.h"
 #include "donner/svg/components/filter/FilterPrimitiveComponent.h"
 #include "donner/svg/components/shadow/ComputedShadowTreeComponent.h"
 #include "donner/svg/components/shape/PathComponent.h"
@@ -638,6 +639,37 @@ void CompareElementAttributePositions(const XMLNode& editedNode, const XMLNode& 
   }
 }
 
+/// The stylesheet of \p node if it is a `<style>` element, or null.
+const components::StylesheetComponent* StylesheetOf(const XMLNode& node) {
+  const EntityHandle handle = node.entityHandle();
+  const auto* type = handle.try_get<components::ElementTypeComponent>();
+  return type != nullptr && type->type() == ElementType::Style
+             ? handle.try_get<components::StylesheetComponent>()
+             : nullptr;
+}
+
+/// Compare where the rules of a `<style>` element are in the source. A rule without a position in
+/// the parsed document, such as one with an entity in it, is not compared.
+void CompareStyleRulePositions(const XMLNode& editedNode, const XMLNode& freshNode,
+                               const std::string& path, ParityReport& report) {
+  const components::StylesheetComponent* edited = StylesheetOf(editedNode);
+  const components::StylesheetComponent* fresh = StylesheetOf(freshNode);
+  if (edited == nullptr || fresh == nullptr) {
+    return;
+  }
+  const auto editedRules = edited->stylesheet.rulesInAnyMedia();
+  const auto freshRules = fresh->stylesheet.rulesInAnyMedia();
+  for (std::size_t i = 0; i < std::min(editedRules.size(), freshRules.size()); ++i) {
+    const auto editedRange = edited->sourceMap.mapToDocumentSource(editedRules[i].ruleSourceRange);
+    const auto freshRange = fresh->sourceMap.mapToDocumentSource(freshRules[i].ruleSourceRange);
+    if (freshRange.has_value() && !RangesHaveSameByteOffsets(editedRange, freshRange)) {
+      Record(report, ParityMismatchCategory::NodePositions, path,
+             "position of style rule " + std::to_string(i) + " mismatch: edited=" +
+                 FormatRange(editedRange) + " fresh=" + FormatRange(freshRange));
+    }
+  }
+}
+
 void CompareNamedRange(std::string_view label, const std::optional<SourceRange>& eRange,
                        const std::optional<SourceRange>& fRange, std::size_t sourceSize,
                        const std::string& path, ParityReport& report) {
@@ -698,8 +730,13 @@ void CompareSingleNodePositions(const LogicalChild& editedEntry, const LogicalCh
 
   const XMLNode& editedNode = editedEntry.rawNodes.front();
   const XMLNode& freshNode = freshEntry.rawNodes.front();
-  CompareNamedRange("nodeLocation", editedNode.getNodeLocation(), freshNode.getNodeLocation(),
-                    sourceSize, path, report);
+  // A parser knows no position for a text that starts or ends in an entity. A source view gives it
+  // the bytes of the reference.
+  if (editedEntry.type != XMLNode::Type::Data || freshNode.getNodeLocation().has_value() ||
+      !RangeInBounds(editedNode.getNodeLocation(), sourceSize)) {
+    CompareNamedRange("nodeLocation", editedNode.getNodeLocation(), freshNode.getNodeLocation(),
+                      sourceSize, path, report);
+  }
   if (editedEntry.type == XMLNode::Type::Element) {
     CompareNamedRange("openingTagLocation", editedNode.getOpeningTagLocation(),
                       freshNode.getOpeningTagLocation(), sourceSize, path, report);
@@ -708,6 +745,7 @@ void CompareSingleNodePositions(const LogicalChild& editedEntry, const LogicalCh
     CompareNamedRange("contentLocation", editedNode.getValueLocation(),
                       ContentRangeBetweenTags(freshNode), sourceSize, path, report);
     CompareElementAttributePositions(editedNode, freshNode, sourceSize, path, report);
+    CompareStyleRulePositions(editedNode, freshNode, path, report);
   }
   if (editedEntry.type == XMLNode::Type::Comment || editedEntry.type == XMLNode::Type::CData ||
       editedEntry.type == XMLNode::Type::ProcessingInstruction) {

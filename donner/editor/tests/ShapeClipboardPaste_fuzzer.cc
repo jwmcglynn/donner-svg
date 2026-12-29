@@ -19,10 +19,11 @@
 ///   - A payload that round-trips through \ref ShapeClipboardPayload::parse ->
 ///     toClipboardText -> parse must still yield a payload (the serializer must
 ///     not emit clipboard text its own parser rejects).
-///   - When \ref pasteShapes succeeds, the updated destination `source()` must
-///     re-parse cleanly with the engine parser. A crash or a re-parse failure
-///     means the paste insertion/id-rewrite produced invalid XML from untrusted
-///     content - a real injection/correctness bug.
+///   - When \ref pasteShapes succeeds, the source text of the destination must
+///     re-parse cleanly with the engine parser, and so must the text that
+///     \ref svg::WriteSvg writes for the document. A crash, a write error or a
+///     re-parse failure means the paste insertion/id-rewrite produced invalid XML
+///     from untrusted content - a real injection/correctness bug.
 ///
 /// Parse and paste refusals (malformed clipboard, missing references, etc.) are
 /// expected and never asserted on.
@@ -35,6 +36,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <utility>
 
 #include "donner/base/ParseResult.h"
 #include "donner/base/ParseWarningSink.h"
@@ -45,19 +47,20 @@
 #include "donner/svg/SVGDocument.h"
 #include "donner/svg/SVGWriter.h"
 #include "donner/svg/parser/SVGParser.h"
+#include "donner/svg/source/SourceView.h"
 
 namespace donner::editor {
 namespace {
 
 using svg::SVGDocument;
 using svg::parser::SVGParser;
+using svg::source::SourceView;
 
 /// Upper bound on the fuzzer input size.
 constexpr std::size_t kMaxInputSize = 65536;
 
-/// Fixed destination document (with an owned source store) that pastes merge
-/// into. It declares a couple of ids so the paste path exercises collision
-/// renaming and reference repair against a real destination.
+/// Fixed destination document that pastes merge into. It declares a couple of ids so the paste path
+/// exercises collision renaming and reference repair against a real destination.
 constexpr std::string_view kDestinationSvg =
     "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
     "<svg xmlns=\"http://www.w3.org/2000/svg\" "
@@ -69,16 +72,14 @@ constexpr std::string_view kDestinationSvg =
     "fill=\"url(#grad)\"/></g>\n"
     "</svg>\n";
 
-/// Parse the fixed destination document once per input. Returns std::nullopt if
-/// it somehow fails to parse (it should not); the fuzzer then no-ops.
-std::optional<SVGDocument> ParseDestination() {
+/// Open the fixed destination document with a view of its source text, as the editor does.
+SourceView OpenDestination() {
+  SourceView::Options options;
+  options.parseOptions = EditorParseOptions();
   ParseWarningSink sink = ParseWarningSink::Disabled();
-  ParseResult<SVGDocument> parsed =
-      SVGParser::ParseSVG(kDestinationSvg, sink, EditorParseOptions());
-  if (parsed.hasError()) {
-    return std::nullopt;
-  }
-  return std::move(parsed).result();
+  ParseResult<SourceView> opened = SourceView::Open(kDestinationSvg, sink, options);
+  UTILS_RELEASE_ASSERT_MSG(!opened.hasError(), "the destination document failed to open");
+  return std::move(opened).result();
 }
 
 /// Re-parse a merged paste source; assert it is valid XML the engine accepts.
@@ -116,16 +117,17 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
   // Exercise both placement modes; each inserts into a fresh DOM document.
   for (const PastePlacement placement :
        {PastePlacement::EndOfRootOffset, PastePlacement::InFrontNoOffset}) {
-    std::optional<SVGDocument> destination = ParseDestination();
-    if (!destination.has_value()) {
-      return 0;
+    SourceView destination = OpenDestination();
+    const PasteShapesResult result = pasteShapes(destination.document(), *payload, placement);
+    if (!result.ok) {
+      continue;
     }
-    const PasteShapesResult result = pasteShapes(*destination, *payload, placement);
-    if (result.ok) {
-      if (const auto written = svg::WriteSvg(*destination); written.has_value()) {
-        CheckMergedSourceReparses(written.value());
-      }
-    }
+    CheckMergedSourceReparses(destination.sourceText());
+
+    // The view refuses to insert elements that cannot be written, so no input allows an error here.
+    const auto written = svg::WriteSvg(destination.document());
+    UTILS_RELEASE_ASSERT_MSG(written.has_value(), "WriteSvg failed after a paste that succeeded");
+    CheckMergedSourceReparses(written.value());
   }
 
   return 0;

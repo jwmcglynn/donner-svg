@@ -1,6 +1,8 @@
 #include "donner/base/xml/components/TreeObserver.h"
 
 #include <algorithm>
+#include <functional>
+#include <memory>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -921,19 +923,24 @@ void ApplyChanges(Registry& registry, const TreeModelHooks& hooks,
 }
 
 /// Tell the observer and the document model that \p group is applied, and free the removed nodes.
-void FinishChanges(TreeMutationContext& ctx, const std::vector<TreeChange>& group,
-                   std::shared_ptr<void> writeBatch) {
-  if (ctx.observer != nullptr) {
-    ctx.observer->commit();
+void FinishChanges(TreeMutationContext& ctx, std::shared_ptr<TreeObserver> observer,
+                   const std::vector<TreeChange>& group, std::shared_ptr<void> writeBatch) {
+  if (observer != nullptr) {
+    observer->commit();
   }
   if (ctx.modelHooks.bumpRevision && group.front().node.valid()) {
     ctx.modelHooks.bumpRevision(group.front().node);
   }
-  if (ctx.observer != nullptr && !ctx.observer->usesRemovedNodes()) {
-    // INVARIANT: End the write batch first. It keeps the removed nodes.
-    writeBatch.reset();
-    ctx.freeRemovedNodes();
+  if (observer == nullptr || observer->usesRemovedNodes()) {
+    return;
   }
+  // INVARIANT: The write batch keeps the removed nodes, so it ends before they are freed. The
+  // document can end with it, so nothing here uses the document afterwards but the callback, which
+  // finds out whether it still exists.
+  const std::function<void()> freeRemovedNodes = ctx.freeRemovedNodes;
+  observer.reset();
+  writeBatch.reset();
+  freeRemovedNodes();
 }
 
 }  // namespace
@@ -946,7 +953,10 @@ Expected<void, DomError> ExecuteTreeChanges(Registry& registry, std::vector<Tree
   std::shared_ptr<void> writeBatch =
       ctx.modelHooks.acquireWriteBatch ? ctx.modelHooks.acquireWriteBatch() : nullptr;
 
-  NormalizeMoveChanges(registry, ctx.observer, group);
+  // INVARIANT: The observer is released before the write access ends. It can own a handle of the
+  // document, which the write batch keeps alive.
+  std::shared_ptr<TreeObserver> observer = ctx.currentObserver();
+  NormalizeMoveChanges(registry, observer.get(), group);
   if (group.empty()) {
     return {};
   }
@@ -954,7 +964,7 @@ Expected<void, DomError> ExecuteTreeChanges(Registry& registry, std::vector<Tree
   if (!delta) {
     return Unexpected(delta.error());
   }
-  delta = CheckObserverAndRevalidate(registry, ctx.observer, group, *delta);
+  delta = CheckObserverAndRevalidate(registry, observer.get(), group, *delta);
   if (!delta) {
     return Unexpected(delta.error());
   }
@@ -963,7 +973,7 @@ Expected<void, DomError> ExecuteTreeChanges(Registry& registry, std::vector<Tree
   }
   ApplyChanges(registry, ctx.modelHooks, group);
   ApplyAttachedCountDelta(registry, *delta);
-  FinishChanges(ctx, group, std::move(writeBatch));
+  FinishChanges(ctx, std::move(observer), group, std::move(writeBatch));
   return {};
 }
 

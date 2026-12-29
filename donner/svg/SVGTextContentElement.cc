@@ -309,7 +309,7 @@ void SVGTextContentElement::appendText(std::string_view text) {
   if (!text.empty()) {
     if (const auto* treeCtx =
             selectorHandle.registry()->ctx().find<donner::components::TreeMutationContext>();
-        treeCtx != nullptr && treeCtx->observer != nullptr) {
+        treeCtx != nullptr && treeCtx->hasObserver()) {
       if (!details::ExecuteChangesAndAppendText(selectorHandle, {}, RcString(text))) {
         mutation.cancel();
         return;

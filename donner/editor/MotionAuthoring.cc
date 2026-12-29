@@ -832,8 +832,7 @@ void QueueBoneRigMutations(EditorApp& app, svg::SVGDocument& doc,
   auto innerOffsetGroup = svg::SVGGElement::Create(doc);
   innerOffsetGroup.setAttribute("transform", FormatTranslate(-startLocal.x, -startLocal.y));
 
-  app.recordDocumentSourceUndoOnNextFlush("Create bone", parentContainer,
-                                          std::string(app.document().sourceText()), false);
+  app.recordUndoStep("Create bone", app.startUndoStep());
   app.applyMutation(
       EditorCommand::InsertElementCommand(parentContainer, outerGroup, referenceBefore));
   app.applyMutation(EditorCommand::InsertElementCommand(outerGroup, boneGroup));
@@ -910,8 +909,7 @@ bool BindElementsToBone(EditorApp& app, const svg::SVGElement& bone,
     SetOptionalError(error, "No unlocked non-bone graphics elements eligible to bind");
     return false;
   }
-  app.recordDocumentSourceUndoOnNextFlush("Bind artwork to bone", bone,
-                                          std::string(app.document().sourceText()), false);
+  app.recordUndoStep("Bind artwork to bone", app.startUndoStep());
   for (const auto& elem : toBind) {
     app.applyMutation(EditorCommand::InsertElementCommand(*innerOffsetGroup, elem));
   }
@@ -952,8 +950,7 @@ SolveIkPoseResult SolveAndCommitIkPose(EditorApp& app, const svg::SVGElement& ti
     return result;
   }
 
-  app.recordDocumentSourceUndoOnNextFlush("Pose IK chain", tipBone,
-                                          std::string(app.document().sourceText()), false);
+  app.recordUndoStep("Pose IK chain", app.startUndoStep());
   for (std::size_t i = 0; i < chain.size(); ++i) {
     const MotionLayer layer = SnapshotMotionLayer(chain[i].element);
     if (!layer.keys) {

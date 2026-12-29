@@ -1022,7 +1022,6 @@ void EditorShell::pasteShapesFromClipboard(bool inFront) {
     return;
   }
 
-  svg::SVGDocument& document = app_.document().document();
   if (!app_.document().hasSourceView()) {
     return;
   }
@@ -1036,8 +1035,7 @@ void EditorShell::pasteShapesFromClipboard(bool inFront) {
     }
   }
 
-  const std::string sourceBefore(app_.document().sourceText());
-  app_.recordDocumentSourceUndoOnNextFlush("Paste shapes", document.svgElement(), sourceBefore);
+  app_.recordUndoStep("Paste shapes", app_.startUndoStep());
   app_.applyMutation(
       EditorCommand::PasteShapesCommand(std::move(*payload), inFront, std::move(selectedGroup)));
 }

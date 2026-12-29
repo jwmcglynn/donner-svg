@@ -1371,8 +1371,7 @@ void EditorShell::applyPendingMotionKey() {
     clearMotionGesture();
     return;
   }
-  app_.recordDocumentSourceUndoOnNextFlush("Edit motion keys", edit.layer.target,
-                                           std::string(app_.document().sourceText()), true);
+  app_.recordUndoStep("Edit motion keys", app_.startUndoStep(), /*preserveSelection=*/true);
   ApplyPendingMotionUpdates(app_, edit);
   if (motionGesture_ && motionGesture_->moved) {
     const auto version = PostReleaseSettleTargetVersion(app_.document().currentFrameVersion(),

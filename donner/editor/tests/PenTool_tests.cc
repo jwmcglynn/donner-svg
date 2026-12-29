@@ -2746,9 +2746,9 @@ TEST_F(PenToolTest, UneditedResumeLeavesAnotherQueuedUndoInPlace) {
   ASSERT_THAT(tool.isDrafting(), ::testing::IsTrue());
 
   // Another edit queues its own undo for the same flush while the pen draft is open.
-  const std::string before(app.document().sourceText());
+  const UndoStart start = app.startUndoStep();
   app.applyMutation(EditorCommand::SetAttributeCommand(*rect, "width", "7"));
-  app.recordDocumentSourceUndoOnNextFlush("Resize rect", *rect, before);
+  app.recordUndoStep("Resize rect", start);
   tool.onKeyDown(app, ToolKey::Enter);
   (void)app.flushFrame();
 

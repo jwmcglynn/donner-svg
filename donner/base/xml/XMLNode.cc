@@ -309,7 +309,7 @@ std::optional<RcString> XMLNode::value() const {
 void XMLNode::setValue(const RcStringOrRef& value) {
   const EntityHandle handle = liveHandle();
   auto& ctx = handle.registry()->ctx().get<donner::components::TreeMutationContext>();
-  if (ctx.observer != nullptr) {
+  if (ctx.hasObserver()) {
     std::vector<donner::components::TreeChange> group{
         donner::components::TreeChange::ReplaceText(handle, RcString(value))};
     (void)ExecuteTreeChanges(*handle.registry(), group);
@@ -339,9 +339,9 @@ std::optional<RcString> XMLNode::getAttribute(const XMLQualifiedNameRef& name) c
   return attributes != nullptr ? attributes->getAttribute(name) : std::nullopt;
 }
 
-const donner::components::TreeObserver* GetTreeObserver(EntityHandle handle) {
+std::shared_ptr<const donner::components::TreeObserver> GetTreeObserver(EntityHandle handle) {
   const auto* ctx = handle.registry()->ctx().find<donner::components::TreeMutationContext>();
-  return ctx != nullptr ? ctx->observer : nullptr;
+  return ctx != nullptr ? ctx->currentObserver() : nullptr;
 }
 
 bool HasConcreteByteOffsets(const std::optional<SourceRange>& range) {
@@ -350,7 +350,7 @@ bool HasConcreteByteOffsets(const std::optional<SourceRange>& range) {
 
 std::optional<SourceRange> XMLNode::getNodeLocation() const {
   const EntityHandle handle = liveHandle();
-  if (const auto* observer = GetTreeObserver(handle)) {
+  if (const auto observer = GetTreeObserver(handle)) {
     return observer->nodeRange(handle);
   }
   if (const auto* loc = handle.try_get<ParsedNodeLocation>()) {
@@ -365,7 +365,7 @@ std::optional<SourceRange> XMLNode::getNodeLocation() const {
 
 std::optional<SourceRange> XMLNode::getOpeningTagLocation() const {
   const EntityHandle handle = liveHandle();
-  if (const auto* observer = GetTreeObserver(handle)) {
+  if (const auto observer = GetTreeObserver(handle)) {
     return observer->openingTagRange(handle);
   }
   if (const auto* loc = handle.try_get<ParsedNodeLocation>()) {
@@ -376,7 +376,7 @@ std::optional<SourceRange> XMLNode::getOpeningTagLocation() const {
 
 std::optional<SourceRange> XMLNode::getClosingTagLocation() const {
   const EntityHandle handle = liveHandle();
-  if (const auto* observer = GetTreeObserver(handle)) {
+  if (const auto observer = GetTreeObserver(handle)) {
     return observer->closingTagRange(handle);
   }
   if (const auto* loc = handle.try_get<ParsedNodeLocation>()) {
@@ -387,7 +387,7 @@ std::optional<SourceRange> XMLNode::getClosingTagLocation() const {
 
 std::optional<SourceRange> XMLNode::getValueLocation() const {
   const EntityHandle handle = liveHandle();
-  if (const auto* observer = GetTreeObserver(handle)) {
+  if (const auto observer = GetTreeObserver(handle)) {
     return observer->valueRange(handle);
   }
   if (const auto* loc = handle.try_get<ParsedNodeLocation>()) {
@@ -438,7 +438,7 @@ std::optional<XMLAttributeSourceLocation> ObserverAttributeSourceLocation(
 std::optional<XMLAttributeSourceLocation> XMLNode::getAttributeSourceLocation(
     const XMLQualifiedNameRef& name) const {
   const EntityHandle handle = liveHandle();
-  if (const auto* observer = GetTreeObserver(handle)) {
+  if (const auto observer = GetTreeObserver(handle)) {
     return ObserverAttributeSourceLocation(*observer, handle, name);
   }
   return std::nullopt;
@@ -563,7 +563,7 @@ std::optional<SourceRange> MapDecodedRange(std::string_view source, const Source
 
 std::optional<SourceRange> XMLNode::mapDecodedAttributeRange(
     const XMLQualifiedNameRef& name, const SourceRange& decodedRange) const {
-  const auto* observer = GetTreeObserver(liveHandle());
+  const auto observer = GetTreeObserver(liveHandle());
   const auto decoded = getAttribute(name);
   const auto location = getAttributeSourceLocation(name);
   return observer && decoded && location
@@ -572,7 +572,7 @@ std::optional<SourceRange> XMLNode::mapDecodedAttributeRange(
 }
 
 std::optional<SourceRange> XMLNode::mapDecodedTextRange(const SourceRange& decodedRange) const {
-  const auto* observer = GetTreeObserver(liveHandle());
+  const auto observer = GetTreeObserver(liveHandle());
   if (!observer || (type() != Type::Data && type() != Type::CData)) {
     return std::nullopt;
   }
@@ -588,7 +588,7 @@ std::optional<SourceRange> XMLNode::mapDecodedTextRange(const SourceRange& decod
 
 std::optional<SourceRange> XMLNode::mapProjectedTextRange(std::string_view decodedText,
                                                           const SourceRange& decodedRange) const {
-  const auto* observer = GetTreeObserver(liveHandle());
+  const auto observer = GetTreeObserver(liveHandle());
   const auto start = decodedRange.start.offset;
   const auto end = decodedRange.end.offset;
   if (!observer || !start || !end || *start >= *end || *end > decodedText.size()) {
@@ -738,7 +738,7 @@ std::optional<std::size_t> XMLNode::decodedAttributeSourceWork(
 std::optional<XMLDecodedTextSourceMap> XMLNode::decodedAttributeSourceMap(
     const XMLQualifiedNameRef& name) const {
   const EntityHandle handle = liveHandle();
-  const auto* observer = GetTreeObserver(handle);
+  const auto observer = GetTreeObserver(handle);
   const auto decoded = getAttribute(name);
   const auto authored = getAttributeSourceLocation(name);
   if (!observer || !decoded || !authored) {
@@ -752,7 +752,7 @@ std::optional<XMLDecodedTextSourceMap> XMLNode::decodedAttributeSourceMap(
 std::optional<XMLDecodedTextSourceMap> XMLNode::decodedTextSourceMap(
     std::string_view decodedText) const {
   const EntityHandle handle = liveHandle();
-  const auto* observer = GetTreeObserver(handle);
+  const auto observer = GetTreeObserver(handle);
   if (!observer) {
     return std::nullopt;
   }
@@ -820,7 +820,7 @@ std::optional<RcString> XMLNode::getNamespaceUri(const RcString& prefix) const {
 void XMLNode::setAttribute(const XMLQualifiedNameRef& name, std::string_view value) {
   const EntityHandle handle = liveHandle();
   auto& ctx = handle.registry()->ctx().get<donner::components::TreeMutationContext>();
-  if (ctx.observer != nullptr) {
+  if (ctx.hasObserver()) {
     std::vector<donner::components::TreeChange> group{
         donner::components::TreeChange::SetAttribute(handle, name, RcString(value))};
     (void)donner::components::ExecuteTreeChanges(*handle.registry(), group);
@@ -847,7 +847,7 @@ void XMLNode::setAttribute(const XMLQualifiedNameRef& name, std::string_view val
 void XMLNode::removeAttribute(const XMLQualifiedNameRef& name) {
   const EntityHandle handle = liveHandle();
   auto& ctx = handle.registry()->ctx().get<donner::components::TreeMutationContext>();
-  if (ctx.observer != nullptr) {
+  if (ctx.hasObserver()) {
     std::vector<donner::components::TreeChange> group{
         donner::components::TreeChange::RemoveAttribute(handle, name)};
     (void)donner::components::ExecuteTreeChanges(*handle.registry(), group);
@@ -1017,7 +1017,7 @@ Expected<void, DomError> XMLNode::insertBeforeWithoutReport(const XMLNode& newNo
     return result;
   }
   auto& mutations = handle.registry()->ctx().get<donner::components::TreeMutationContext>();
-  if (mutations.observer != nullptr) {
+  if (mutations.hasObserver()) {
     std::vector<donner::components::TreeChange> group{
         donner::components::TreeChange::InsertNode(handle, newHandle, refHandle)};
     return ExecuteTreeChanges(*handle.registry(), group);
@@ -1046,7 +1046,7 @@ Expected<void, DomError> XMLNode::appendChildWithoutReport(const XMLNode& child)
     return result;
   }
   auto& mutations = handle.registry()->ctx().get<donner::components::TreeMutationContext>();
-  if (mutations.observer != nullptr) {
+  if (mutations.hasObserver()) {
     std::vector<donner::components::TreeChange> group{
         donner::components::TreeChange::InsertNode(handle, childHandle)};
     return ExecuteTreeChanges(*handle.registry(), group);
@@ -1077,7 +1077,7 @@ Expected<void, DomError> XMLNode::replaceChildWithoutReport(const XMLNode& newCh
     return result;
   }
   auto& mutations = handle.registry()->ctx().get<donner::components::TreeMutationContext>();
-  if (mutations.observer != nullptr) {
+  if (mutations.hasObserver()) {
     Entity next = oldHandle.get<TreeComponent>().nextSibling();
     if (next == newHandle.entity()) {
       next = newHandle.get<TreeComponent>().nextSibling();
@@ -1161,7 +1161,7 @@ Expected<void, DomError> XMLNode::removeChild(const XMLNode& child) {
     return result;
   }
   auto& mutations = handle.registry()->ctx().get<donner::components::TreeMutationContext>();
-  if (mutations.observer != nullptr) {
+  if (mutations.hasObserver()) {
     std::vector<donner::components::TreeChange> group{
         donner::components::TreeChange::RemoveNode(handle, childHandle)};
     return ExecuteTreeChanges(*handle.registry(), group);
@@ -1186,7 +1186,7 @@ void XMLNode::remove() {
   const EntityHandle handle = liveHandle();
   const Entity parent = handle.get<TreeComponent>().parent();
   auto& mutations = handle.registry()->ctx().get<donner::components::TreeMutationContext>();
-  if (mutations.observer != nullptr && parent != entt::null) {
+  if (mutations.hasObserver() && parent != entt::null) {
     const EntityHandle parentHandle(*handle.registry(), parent);
     std::vector<donner::components::TreeChange> group{
         donner::components::TreeChange::RemoveNode(parentHandle, handle)};

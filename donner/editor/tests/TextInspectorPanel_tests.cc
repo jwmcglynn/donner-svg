@@ -493,8 +493,9 @@ TEST_F(TextInspectorPanelEditTest, UndoOfASetTextContentCommandRestoresChildElem
   load(TextSource("", content));
   const std::string before = source();
 
+  const UndoStart start = app_.startUndoStep();
   app_.applyMutation(EditorCommand::SetTextContentCommand(textElement(), "a & b"));
-  app_.recordDocumentSourceUndoOnNextFlush("Edit text", textElement(), before);
+  app_.recordUndoStep("Edit text", start);
   app_.flushFrame();
   EXPECT_EQ(source(), TextSource("", "a &amp; b"));
   EXPECT_EQ(elementText(), "a & b");

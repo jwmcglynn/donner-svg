@@ -93,9 +93,6 @@ struct PasteShapesResult {
 
   /// Ids of the pasted top-level elements (after id repair), in paint order.
   std::vector<std::string> pastedElementIds;
-
-  /// Authoritative source deltas emitted by `SVGDocument::insertElement`.
-  std::vector<xml::XMLSourceDelta> sourceDeltas;
 };
 
 /// Paste \p payload into \p document via DOM-first insertion.
