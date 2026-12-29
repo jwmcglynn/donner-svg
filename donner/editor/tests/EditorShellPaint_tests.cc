@@ -225,6 +225,41 @@ TEST(EditorShellTest, RedoWhileThePenDraftsDoesNothing) {
   EXPECT_TRUE(app.canRedo());
 }
 
+// Undo takes back a text session and a pen path that have no entry in the history yet, so the menu
+// has to offer it.
+TEST(EditorShellTest, MenuOffersUndoWhileADraftIsTheOnlyChange) {
+  gui::EditorWindow& window = AcquireReusableHiddenWindow();
+  if (!window.valid()) {
+    GTEST_SKIP() << "GL-backed hidden editor window is unavailable on this host";
+  }
+  struct DraftCase {
+    const char* name;
+    ImGuiKey tool;
+    bool doubleClick;
+  };
+  for (const DraftCase& test :
+       {DraftCase{"text session", ImGuiKey_T, true}, DraftCase{"pen path", ImGuiKey_P, false}}) {
+    SCOPED_TRACE(test.name);
+    EditorShell shell(window, OptionsWithSource(kInitialSvg));
+    ASSERT_TRUE(shell.valid());
+    const EditorApp& app = EditorShellTestAccess::App(shell);
+    EXPECT_FALSE(EditorShellTestAccess::MenuState(shell).canUndo);
+
+    DriveGlobalShortcut(shell, {test.tool});
+    MouseModifiers modifiers;
+    modifiers.doubleClick = test.doubleClick;
+    ApplyReplayPointer(shell, {.documentPoint = Vector2d(70, 70),
+                               .leftMouseDown = true,
+                               .leftMousePressed = true,
+                               .modifiers = modifiers});
+    ApplyReplayPointer(shell, {.documentPoint = Vector2d(70, 70), .leftMouseReleased = true});
+    ASSERT_TRUE(EditorShellTestAccess::TextToolIsEditing(shell) ||
+                EditorShellTestAccess::PenIsDrafting(shell));
+    ASSERT_FALSE(app.canUndo());
+    EXPECT_TRUE(EditorShellTestAccess::MenuState(shell).canUndo);
+  }
+}
+
 // Undo during a text session ends the session first, so it takes back the text and not the step
 // before it.
 TEST(EditorShellTest, UndoDuringATextSessionTakesBackItsTextFirst) {

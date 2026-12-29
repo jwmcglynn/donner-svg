@@ -1307,6 +1307,10 @@ public:
                                                             shell.viewportForReadback());
   }
 
+  static MenuBarState MenuState(EditorShell& shell) {
+    return shell.buildMenuBarState(/*compactUi=*/false);
+  }
+
   static bool TextToolIsEditing(const EditorShell& shell) { return shell.textTool_.isEditing(); }
 
   static bool FormatBarShouldShow(const EditorShell& shell) { return shell.formatBarShouldShow(); }
