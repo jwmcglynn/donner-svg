@@ -7042,6 +7042,28 @@ TEST_F(RendererRegressionTests, TextSpanOwnPatternPaintsInUseCopiesAndEffectSpan
                                        editor::tests::PixelmatchIdentityParams());
 }
 
+TEST_F(RendererRegressionTests, UseCopyKeepsTheLineDistancesOfAdjustedText) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  // A `normal` line height contains `font-size-adjust`, also in a `<use>` copy, which is laid out
+  // separately from the original.
+  for (const std::string_view rule : {"", "#text::first-line { fill: red }"}) {
+    SCOPED_TRACE(rule);
+    const std::string style = "<style>" + std::string(rule) + "</style>";
+    const auto text = [](std::string_view adjust) {
+      return "<text id='text' x='20' y='40' style='font-family:Noto Sans;font-size:20px;" +
+             std::string(adjust) + "white-space:pre'>A&#10;B&#10;C</text>";
+    };
+    const std::string adjusted = text("font-size-adjust:1;");
+    const RendererBitmap expected = RenderSpanPatternDocument(style + adjusted);
+    AssertVisibleFixture(expected, "adjusted_lines_visible");
+    ExpectBitmapsDiffer(expected, RenderSpanPatternDocument(style + text("")),
+                        "adjusted_lines_differ");
+    editor::tests::CompareBitmapToBitmap(
+        RenderSpanPatternDocument(style + "<defs>" + adjusted + "</defs><use href='#text'/>"),
+        expected, "adjusted_lines_use_copy", editor::tests::PixelmatchIdentityParams());
+  }
+}
+
 TEST_F(RendererRegressionTests, TextSpanOwnPatternCycleInsideThePatternPaintsNothing) {
   DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
   // A pattern whose content holds text with a span painted by the same pattern: inside the tile the
