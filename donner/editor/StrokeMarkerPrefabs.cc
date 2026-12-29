@@ -254,7 +254,7 @@ bool ApplyStrokeMarkerPrefab(EditorApp& app, std::string_view property, StrokeMa
   if (!id.has_value()) {
     return false;
   }
-  const std::string before(app.document().sourceText());
+  const UndoStart start = app.startUndoStep();
   const std::string reference = "url(#" + *id + ")";
   // The reference resolves during style application, so its definition must enter the DOM first.
   if (!existingId.has_value()) {
@@ -263,8 +263,7 @@ bool ApplyStrokeMarkerPrefab(EditorApp& app, std::string_view property, StrokeMa
   if (!app.setStylePropertyOnSelection(property, reference)) {
     return false;
   }
-  app.recordDocumentSourceUndoOnNextFlush("Change stroke marker", document.svgElement(), before,
-                                          /*preserveSelection=*/true);
+  app.recordUndoStep("Change stroke marker", start, /*preserveSelection=*/true);
   return true;
 }
 

@@ -1,6 +1,7 @@
 #pragma once
 /// @file
 
+#include <cstdint>
 #include <functional>
 #include <memory>
 
@@ -112,6 +113,10 @@ struct TreeMutationContext {
 
   /// Optional document-layer hooks invoked by \ref ExecuteTreeChanges.
   TreeModelHooks modelHooks;
+
+  /// Number of children that edits read to find the text of their parent, so that tests can compare
+  /// it with the size of an edit.
+  std::uint64_t textSiblingsRead = 0;
 
   /// Basic XML defaults - operate on \ref TreeComponent directly.
   static void DefaultInsertBefore(EntityHandle parent, EntityHandle newNode,

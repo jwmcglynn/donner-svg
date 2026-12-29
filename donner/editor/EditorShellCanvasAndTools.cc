@@ -281,16 +281,14 @@ void EditorShell::applyFormatBarActions(const FormatBarState& state,
 
   bool changed = editing && applyTextEditingFormatToggles(actions);
 
-  std::optional<std::string> sourceBeforeSelectionEdit;
+  std::optional<UndoStart> undoStart;
   if (!editing && HasSelectionFormattingAction(actions)) {
-    sourceBeforeSelectionEdit = std::string(app_.document().sourceText());
+    undoStart = app_.startUndoStep();
   }
   const bool selectionChanged =
       ApplyFormatBarActionsToSelection(actions, state, /*routeTogglesToSelection=*/!editing, app_);
-  if (selectionChanged && sourceBeforeSelectionEdit.has_value()) {
-    app_.recordDocumentSourceUndoOnNextFlush(
-        "Format selected text", app_.document().document().svgElement(), *sourceBeforeSelectionEdit,
-        /*preserveSelection=*/true);
+  if (selectionChanged && undoStart.has_value()) {
+    app_.recordUndoStep("Format selected text", *undoStart, /*preserveSelection=*/true);
   }
   changed = selectionChanged || changed;
 
@@ -346,7 +344,7 @@ void EditorShell::convertSelectedTextToOutlines() {
   if (!requireCatalogFontsForSelection()) {
     return;
   }
-  const std::string sourceBefore(app_.document().sourceText());
+  const UndoStart undoStart = app_.startUndoStep();
 
   const auto selectedElements = app_.selectedElements();
   auto batch = convertTextsToOutlines(document, selectedElements);
@@ -395,8 +393,7 @@ void EditorShell::convertSelectedTextToOutlines() {
   }
   app_.applyMutation(EditorCommand::ReplaceElementsCommand(std::move(commandReplacements)));
 
-  app_.recordDocumentSourceUndoOnNextFlush("Convert text to outlines", document.svgElement(),
-                                           sourceBefore);
+  app_.recordUndoStep("Convert text to outlines", undoStart);
   app_.selectReplacementsAfterNextFlush(std::move(selectionReplacements));
 }
 
@@ -903,14 +900,9 @@ void EditorShell::applyPaintColor(PaintTarget target, const css::RGBA& color, bo
     slot = ToolbarPaintSlotStateForActiveAttribute(svgColor);
   }
   if (app_.hasSelection()) {
-    const std::string sourceBefore =
-        recordUndo ? std::string(app_.document().sourceText()) : std::string();
+    const UndoStart undoStart = recordUndo ? app_.startUndoStep() : UndoStart();
     if (app_.setStylePropertyOnSelection(property, svgColor)) {
-      if (recordUndo) {
-        app_.recordDocumentSourceUndoOnNextFlush("Sample document color",
-                                                 app_.selectedElements().front(), sourceBefore,
-                                                 /*preserveSelection=*/true);
-      }
+      app_.recordUndoStep("Sample document color", undoStart, /*preserveSelection=*/true);
       flushQueuedMutationAndRefreshOverlay();
       return;
     }
@@ -1063,12 +1055,11 @@ void EditorShell::swapToolbarPaint(const ToolbarPaintState& paintState, bool can
     if (toolbarPaintSnapshot_ != nullptr) {
       std::swap(toolbarPaintSnapshot_->fill, toolbarPaintSnapshot_->stroke);
     }
-    const std::string sourceBefore(app_.document().sourceText());
+    const UndoStart undoStart = app_.startUndoStep();
     const std::pair<std::string_view, std::string_view> paints[] = {{"fill", strokeStr},
                                                                     {"stroke", fillStr}};
     if (app_.setStylePropertiesOnSelection(paints)) {
-      app_.recordDocumentSourceUndoOnNextFlush("Swap fill and stroke",
-                                               app_.selectedElements().front(), sourceBefore);
+      app_.recordUndoStep("Swap fill and stroke", undoStart);
       flushQueuedMutationAndRefreshOverlay();
     } else {
       window_.wakeEventLoop();
@@ -1104,11 +1095,9 @@ bool EditorShell::clearSelectionPaint(bool fill) {
   std::string label = fill ? "Set fill to none" : "Set stroke to none";
   if (app_.document().hasPendingMutations()) {
     // INVARIANT: Queued edits make the current paint classification stale.
-    std::string sourceBefore(app_.document().sourceText());
+    const UndoStart undoStart = app_.startUndoStep();
     if (app_.setStylePropertyOnSelection(fill ? "fill" : "stroke", "none")) {
-      app_.recordDocumentSourceUndoOnNextFlush(std::move(label), app_.selectedElements().front(),
-                                               std::move(sourceBefore),
-                                               /*preserveSelection=*/true);
+      app_.recordUndoStep(std::move(label), undoStart, /*preserveSelection=*/true);
       flushQueuedMutationAndRefreshOverlay();
     }
     return true;

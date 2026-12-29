@@ -646,8 +646,7 @@ TEST(TextToOutlines, CapacityRefusalKeepsEditorSelectionAndUndoUnchanged) {
   const std::string sourceBefore(app.document().sourceText());
   document.xmlDocument().setSourceEditTreeLimits(0, 128);
   app.setSelection(text);
-  app.recordDocumentSourceUndoOnNextFlush("Convert text to outlines", document.svgElement(),
-                                          sourceBefore);
+  app.recordUndoStep("Convert text to outlines", app.startUndoStep());
   app.applyMutation(SingleReplacementBatch(*parent, text, *result.outlineGroup));
   app.selectReplacementsAfterNextFlush({{text, *result.outlineGroup}});
   EXPECT_THAT(app.flushFrame(), Eq(false));
@@ -695,8 +694,7 @@ TEST(TextToOutlines, MultipleSelectionCapacityRefusalRollsBackAllText) {
   const std::string sourceBefore(app.document().sourceText());
   document.xmlDocument().setSourceEditTreeLimits(10, 128);
   app.setSelection(selected);
-  app.recordDocumentSourceUndoOnNextFlush("Convert text to outlines", document.svgElement(),
-                                          sourceBefore);
+  app.recordUndoStep("Convert text to outlines", app.startUndoStep());
   std::vector<EditorCommand::ElementReplacement> commandReplacements;
   std::vector<std::pair<svg::SVGElement, svg::SVGElement>> replacements;
   for (std::size_t i = 0; i < selected.size(); ++i) {
@@ -764,8 +762,7 @@ TEST(TextToOutlines, FormattedMultipleSelectionRefusalDoesNotReparse) {
   const std::uint64_t generationBefore = app.document().documentGeneration();
   document.xmlDocument().setSourceEditTreeLimits(10, 128);
   app.setSelection(selected);
-  app.recordDocumentSourceUndoOnNextFlush("Convert text to outlines", document.svgElement(),
-                                          sourceBefore);
+  app.recordUndoStep("Convert text to outlines", app.startUndoStep());
   std::vector<EditorCommand::ElementReplacement> commandReplacements;
   std::vector<std::pair<svg::SVGElement, svg::SVGElement>> selectionReplacements;
   for (std::size_t i = 0; i < selected.size(); ++i) {
@@ -811,8 +808,7 @@ TEST(TextToOutlines, DepthRefusalRestoresEntireSelection) {
   const std::uint64_t generationBefore = app.document().documentGeneration();
   document.xmlDocument().setSourceEditTreeLimits(8'192, 3);
   app.setSelection(selected);
-  app.recordDocumentSourceUndoOnNextFlush("Convert text to outlines", document.svgElement(),
-                                          sourceBefore);
+  app.recordUndoStep("Convert text to outlines", app.startUndoStep());
 
   std::vector<EditorCommand::ElementReplacement> commands;
   std::vector<std::pair<svg::SVGElement, svg::SVGElement>> selectionReplacements;

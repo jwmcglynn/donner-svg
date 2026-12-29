@@ -2309,6 +2309,15 @@ void InsertElementWithModelHook(EntityHandle parent, EntityHandle child, EntityH
   components::TreeMutation::InsertBefore(parent, child, reference);
 }
 
+Expected<void, DomError> InsertWithObserver(EntityHandle parent, EntityHandle child,
+                                            EntityHandle reference) {
+  std::vector<donner::components::TreeChange> group{
+      donner::components::TreeChange::InsertNode(parent, child, reference)};
+  return internal::InsertWithSvgNames({.parent = parent, .root = child}, [&]() {
+    return donner::components::ExecuteTreeChanges(*parent.registry(), group);
+  });
+}
+
 void RemoveElementWithModelHook(EntityHandle parent, EntityHandle child) {
   if (auto* ctx = parent.registry()->ctx().find<donner::components::TreeMutationContext>();
       ctx != nullptr && ctx->modelHooks.onRemove) {
@@ -2331,13 +2340,13 @@ Expected<void, DomError> SVGElement::insertBefore(const SVGElement& newNode,
   }
   SVGDocument document = ownerDocument();
   if (HasTreeObserver(*handle_.registry())) {
-    document.buildInsertedXMLElements(newNode.unsafeEntityHandle());
-    std::vector<donner::components::TreeChange> group{donner::components::TreeChange::InsertNode(
-        handle_.resolve(), newNode.handle_.resolve(),
-        referenceNode ? referenceNode->handle_.resolve() : EntityHandle())};
-    return internal::InsertWithSvgNames(
-        {.parent = handle_.resolve(), .root = newNode.handle_.resolve()},
-        [&]() { return donner::components::ExecuteTreeChanges(*handle_.registry(), group); });
+    const Expected<void, DomError> inserted =
+        InsertWithObserver(handle_.resolve(), newNode.handle_.resolve(),
+                           referenceNode ? referenceNode->handle_.resolve() : EntityHandle());
+    if (inserted) {
+      document.buildInsertedXMLElements(newNode.unsafeEntityHandle());
+    }
+    return inserted;
   }
   if (xml::XMLNode::TryCast(handle_.resolve()).has_value()) {
     xml::XMLDocument xmlDoc = document.xmlDocument();
@@ -2365,12 +2374,12 @@ Expected<void, DomError> SVGElement::appendChild(const SVGElement& child) {
   }
   SVGDocument document = ownerDocument();
   if (HasTreeObserver(*handle_.registry())) {
-    document.buildInsertedXMLElements(child.unsafeEntityHandle());
-    std::vector<donner::components::TreeChange> group{
-        donner::components::TreeChange::InsertNode(handle_.resolve(), child.handle_.resolve())};
-    return internal::InsertWithSvgNames(
-        {.parent = handle_.resolve(), .root = child.handle_.resolve()},
-        [&]() { return donner::components::ExecuteTreeChanges(*handle_.registry(), group); });
+    const Expected<void, DomError> inserted =
+        InsertWithObserver(handle_.resolve(), child.handle_.resolve(), EntityHandle());
+    if (inserted) {
+      document.buildInsertedXMLElements(child.unsafeEntityHandle());
+    }
+    return inserted;
   }
   if (xml::XMLNode::TryCast(handle_.resolve()).has_value()) {
     xml::XMLDocument xmlDoc = document.xmlDocument();
@@ -2432,8 +2441,12 @@ Expected<void, DomError> SVGElement::replaceChild(const SVGElement& newChild,
   }
   SVGDocument document = ownerDocument();
   if (HasTreeObserver(*handle_.registry())) {
-    document.buildInsertedXMLElements(newChild.unsafeEntityHandle());
-    return ReplaceChildWithObserver(document, handle_.resolve(), newChild, oldChild);
+    const Expected<void, DomError> replaced =
+        ReplaceChildWithObserver(document, handle_.resolve(), newChild, oldChild);
+    if (replaced) {
+      document.buildInsertedXMLElements(newChild.unsafeEntityHandle());
+    }
+    return replaced;
   }
   if (xml::XMLNode::TryCast(handle_.resolve()).has_value()) {
     xml::XMLDocument xmlDoc = document.xmlDocument();

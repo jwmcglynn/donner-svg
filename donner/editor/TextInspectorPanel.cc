@@ -96,8 +96,8 @@ void TextInspectorPanel::resetEdits() {
     field->active = false;
     field->changed = false;
   }
-  fillDragBeforeSource_.reset();
-  strokeDragBeforeSource_.reset();
+  fillDragStart_.reset();
+  strokeDragStart_.reset();
 }
 
 void TextInspectorPanel::refillIdleFields(const svg::SVGElement& text) {
@@ -129,31 +129,27 @@ bool TextInspectorPanel::commitPendingContent(EditorApp& liveApp) {
   if (!IsContentEditable(*trackedElement_) || ReadContent(*trackedElement_) == content_.text) {
     return false;
   }
-  const std::string beforeSource(liveApp.document().sourceText());
+  const UndoStart start = liveApp.startUndoStep();
   liveApp.applyMutation(EditorCommand::SetTextContentCommand(*trackedElement_, content_.text));
-  liveApp.recordDocumentSourceUndoOnNextFlush("Edit text", *trackedElement_, beforeSource,
-                                              /*preserveSelection=*/true);
+  liveApp.recordUndoStep("Edit text", start, /*preserveSelection=*/true);
   return true;
 }
 
 bool TextInspectorPanel::commitPendingColorEdits(EditorApp& liveApp) {
   bool committed = false;
-  if (fillDragBeforeSource_.has_value()) {
+  if (fillDragStart_.has_value()) {
     if (trackedElement_.has_value()) {
-      liveApp.recordDocumentSourceUndoOnNextFlush(
-          "Change text fill", *trackedElement_, *fillDragBeforeSource_, /*preserveSelection=*/true);
+      liveApp.recordUndoStep("Change text fill", *fillDragStart_, /*preserveSelection=*/true);
       committed = true;
     }
-    fillDragBeforeSource_.reset();
+    fillDragStart_.reset();
   }
-  if (strokeDragBeforeSource_.has_value()) {
+  if (strokeDragStart_.has_value()) {
     if (trackedElement_.has_value()) {
-      liveApp.recordDocumentSourceUndoOnNextFlush("Change text stroke", *trackedElement_,
-                                                  *strokeDragBeforeSource_,
-                                                  /*preserveSelection=*/true);
+      liveApp.recordUndoStep("Change text stroke", *strokeDragStart_, /*preserveSelection=*/true);
       committed = true;
     }
-    strokeDragBeforeSource_.reset();
+    strokeDragStart_.reset();
   }
   return committed;
 }
@@ -166,13 +162,12 @@ bool ApplyTrackedAttribute(EditorApp& liveApp, const std::optional<svg::SVGEleme
   if (!liveApp.document().hasDocument()) {
     return false;
   }
-  const std::string beforeSource(liveApp.document().sourceText());
+  const UndoStart start = liveApp.startUndoStep();
   if (!liveApp.setAttributeOnSelection(attrName, attrValue)) {
     return false;
   }
   if (trackedElement.has_value()) {
-    liveApp.recordDocumentSourceUndoOnNextFlush(std::string(label), *trackedElement, beforeSource,
-                                                /*preserveSelection=*/true);
+    liveApp.recordUndoStep(std::string(label), start, /*preserveSelection=*/true);
   }
   return true;
 }
@@ -180,22 +175,21 @@ bool ApplyTrackedAttribute(EditorApp& liveApp, const std::optional<svg::SVGEleme
 bool RenderTrackedColorField(EditorApp& liveApp,
                              const std::optional<svg::SVGElement>& trackedElement,
                              const char* title, std::array<float, 4>& color,
-                             std::optional<std::string>& dragBeforeSource,
+                             std::optional<UndoStart>& dragStart,
                              std::string_view undoLabel, std::string_view attrName) {
   bool mutated = false;
   if (ImGui::ColorEdit4(title, color.data()) && liveApp.document().hasDocument()) {
-    if (!dragBeforeSource.has_value()) {
-      dragBeforeSource = std::string(liveApp.document().sourceText());
+    if (!dragStart.has_value()) {
+      dragStart = liveApp.startUndoStep();
     }
     mutated = liveApp.setAttributeOnSelection(attrName, FormatColor(color));
   }
-  if (ImGui::IsItemDeactivatedAfterEdit() && dragBeforeSource.has_value()) {
+  if (ImGui::IsItemDeactivatedAfterEdit() && dragStart.has_value()) {
     if (trackedElement.has_value()) {
-      liveApp.recordDocumentSourceUndoOnNextFlush(std::string(undoLabel), *trackedElement,
-                                                  *dragBeforeSource, /*preserveSelection=*/true);
+      liveApp.recordUndoStep(std::string(undoLabel), *dragStart, /*preserveSelection=*/true);
       mutated = true;
     }
-    dragBeforeSource.reset();
+    dragStart.reset();
   }
   return mutated;
 }
@@ -295,11 +289,11 @@ bool TextInspectorPanel::render(EditorApp* liveApp, double nowSeconds,
                            "Change font size", "font-size") ||
       queuedMutation;
   queuedMutation = RenderTrackedColorField(*liveApp, trackedElement_, "Fill", fillColor_,
-                                           fillDragBeforeSource_, "Change text fill", "fill") ||
+                                           fillDragStart_, "Change text fill", "fill") ||
                    queuedMutation;
   queuedMutation =
       RenderTrackedColorField(*liveApp, trackedElement_, "Stroke", strokeColor_,
-                              strokeDragBeforeSource_, "Change text stroke", "stroke") ||
+                              strokeDragStart_, "Change text stroke", "stroke") ||
       queuedMutation;
   queuedMutation =
       renderAttributeField(*liveApp, "Stroke width", strokeWidth_, ImGuiInputTextFlags_CharsDecimal,

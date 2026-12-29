@@ -836,6 +836,9 @@ void XMLNode::setAttribute(const XMLQualifiedNameRef& name, std::string_view val
   if (ctx.modelHooks.applyAttribute) {
     ctx.modelHooks.applyAttribute(handle, name, false, true);
   }
+  if (ctx.modelHooks.afterChanges) {
+    ctx.modelHooks.afterChanges({});
+  }
   if (ctx.modelHooks.bumpRevision && handle.valid()) {
     ctx.modelHooks.bumpRevision(handle);
   }
@@ -850,15 +853,21 @@ void XMLNode::removeAttribute(const XMLQualifiedNameRef& name) {
     (void)donner::components::ExecuteTreeChanges(*handle.registry(), group);
     return;
   }
+  if (!hasAttribute(name)) {
+    return;
+  }
   std::shared_ptr<void> writeBatch =
       ctx.modelHooks.acquireWriteBatch ? ctx.modelHooks.acquireWriteBatch() : nullptr;
   clearAttributeSourceLocation(name);
-  handle.get_or_emplace<AttributesComponent>().removeAttribute(*handle.registry(), name);
+  handle.get<AttributesComponent>().removeAttribute(*handle.registry(), name);
   if (auto* xmlCtx = handle.registry()->ctx().find<XMLDocumentContext>()) {
     xmlCtx->attachedCountsValid = false;
   }
   if (ctx.modelHooks.applyAttribute) {
     ctx.modelHooks.applyAttribute(handle, name, true, true);
+  }
+  if (ctx.modelHooks.afterChanges) {
+    ctx.modelHooks.afterChanges({});
   }
   if (ctx.modelHooks.bumpRevision && handle.valid()) {
     ctx.modelHooks.bumpRevision(handle);

@@ -17,6 +17,7 @@
 #include "donner/base/Transform.h"
 #include "donner/base/Vector2.h"
 #include "donner/editor/Tool.h"
+#include "donner/editor/UndoStepRecorder.h"
 #include "donner/svg/ElementType.h"
 #include "donner/svg/SVGElement.h"
 
@@ -178,14 +179,12 @@ private:
   Geometry writtenGeometry_;
   /// Maps document space into the user space of the element's parent.
   Transform2d parentFromDocument_;
-  /// Document source before the shape was inserted, for the undo step.
-  std::optional<std::string> sourceBefore_;
+  /// Where the undo step starts, taken before the shape was inserted.
+  std::optional<UndoStart> undoStart_;
   /// Where the element was inserted: its parent and the child it went before. A circle and ellipse
   /// swap uses these while the insertion is still queued, when the element has no parent yet.
   std::optional<svg::SVGElement> insertParent_;
   std::optional<svg::SVGElement> insertReference_;
-  /// The undo history's revision when \ref sourceBefore_ was captured.
-  std::uint64_t historyRevision_ = 0;
   /// Document generation \ref element_ belongs to.
   std::uint64_t generation_ = 0;
   /// True once the element's insertion has been applied to the document.

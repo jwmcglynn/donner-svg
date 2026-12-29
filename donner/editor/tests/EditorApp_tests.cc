@@ -231,9 +231,9 @@ TEST(EditorAppTest, UndoGestureMergesEveryFlushedEditIntoOneEntry) {
   app.beginUndoGesture("Drag color");
   EXPECT_THAT(app.undoGestureOpen(), testing::IsTrue());
   for (const std::string_view color : {"#101010", "#202020", "#303030"}) {
-    const std::string sourceBefore(app.document().sourceText());
+    const UndoStart start = app.startUndoStep();
     ASSERT_TRUE(app.setStylePropertyOnSelection("fill", color));
-    app.recordDocumentSourceUndoOnNextFlush("Fill color", *selected, sourceBefore);
+    app.recordUndoStep("Fill color", start);
     ASSERT_TRUE(app.flushFrame());
   }
   EXPECT_THAT(app.undoTimeline().entryCount(), testing::Eq(0u));
@@ -279,8 +279,9 @@ TEST(EditorAppTest, UndoOfInvalidPresentationAttributeRestoresEarlierValue) {
     const Lengthd original(authored.empty() ? 5 : 7);
     ASSERT_THAT(strokeWidth(), testing::Optional(original));
 
+    const UndoStart start = app.startUndoStep();
     ASSERT_TRUE(app.setAttributeOnSelection("stroke-width", "bogus"));
-    app.recordDocumentSourceUndoOnNextFlush("Stroke width", *selected, before);
+    app.recordUndoStep("Stroke width", start);
     ASSERT_TRUE(app.flushFrame());
     EXPECT_THAT(strokeWidth(), testing::Optional(Lengthd(1)));
 
@@ -331,10 +332,9 @@ TEST(EditorAppTest, UndoWithAnOpenGestureAndALiveDraftKeepsThemApart) {
 
   // Finishing the draft records its own step, which is what this undo removes.
   const bool applied = app.applyHistoryAction(/*undo=*/true, /*draftLive=*/true, [&app] {
-    const std::string sourceBefore(app.document().sourceText());
+    const UndoStart start = app.startUndoStep();
     ASSERT_TRUE(app.setStylePropertyOnSelection("stroke", "#202020"));
-    app.recordDocumentSourceUndoOnNextFlush("Draw", app.document().document().svgElement(),
-                                            sourceBefore);
+    app.recordUndoStep("Draw", start);
   });
   (void)app.flushFrame();
   EXPECT_TRUE(applied);

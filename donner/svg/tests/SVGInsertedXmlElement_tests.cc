@@ -347,6 +347,63 @@ TEST(SVGInsertedXmlElement, InsertingATypedElementBuildsItsXmlChildren) {
   }
 }
 
+/// How a typed element is put into a document with a source view.
+struct TypedInsertion {
+  std::string_view name;
+  /// Puts \p element into `#to`, which contains `#old`.
+  Expected<void, DomError> (*insert)(SVGDocument& document, const SVGElement& element);
+
+  friend std::ostream& operator<<(std::ostream& os, const TypedInsertion& value) {
+    return os << value.name;
+  }
+};
+
+class SVGInsertedXmlElementViewTest : public testing::TestWithParam<TypedInsertion> {};
+
+TEST_P(SVGInsertedXmlElementViewTest, BuildsTheXmlChildrenOfATypedElement) {
+  source::SourceView view = OpenView(Source(R"(<rect id="old"/>)"));
+  SVGDocument& document = view.document();
+  const SVGGElement group = SVGGElement::Create(document);
+  xml::XMLDocument xmlDocument = document.xmlDocument();
+  xml::XMLNode wrapper = xml::XMLNode::CreateElementNode(xmlDocument, "g");
+  xml::XMLNode circle = xml::XMLNode::CreateElementNode(xmlDocument, "circle");
+  circle.setAttribute("r", "9");
+  ASSERT_THAT(wrapper.appendChild(circle), Succeeds());
+  ASSERT_THAT(xml::XMLNode::CreateElementNodeOn(xmlDocument, group.unsafeEntityHandle(), "g")
+                  .appendChild(wrapper),
+              Succeeds());
+
+  ASSERT_THAT(GetParam().insert(document, group), Succeeds());
+
+  EXPECT_THAT(view.sourceText(), testing::HasSubstr(R"(<g><g><circle r="9"/></g></g>)"));
+  ASSERT_THAT(group.firstChild(), Ne(std::nullopt));
+  EXPECT_THAT(group.firstChild()->type(), Eq(ElementType::G));
+  const std::optional<SVGElement> built = document.querySelector("circle");
+  ASSERT_THAT(built, Ne(std::nullopt));
+  ASSERT_THAT(built->type(), Eq(ElementType::Circle));
+  EXPECT_THAT(built->cast<SVGCircleElement>().r(), Eq(Lengthd(9)));
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    Insertions, SVGInsertedXmlElementViewTest,
+    testing::Values(TypedInsertion{"AppendChild",
+                                   [](SVGDocument& document, const SVGElement& element) {
+                                     return document.querySelector("#to")->appendChild(element);
+                                   }},
+                    TypedInsertion{"InsertBefore",
+                                   [](SVGDocument& document, const SVGElement& element) {
+                                     return document.querySelector("#to")->insertBefore(
+                                         element, document.querySelector("#old"));
+                                   }},
+                    TypedInsertion{"ReplaceChild",
+                                   [](SVGDocument& document, const SVGElement& element) {
+                                     return document.querySelector("#to")->replaceChild(
+                                         element, document.querySelector("#old").value());
+                                   }}),
+    [](const testing::TestParamInfo<TypedInsertion>& info) {
+      return std::string(info.param.name);
+    });
+
 // Direct XML insertions are reported through TreeMutationContext::directChange.
 TEST(SVGInsertedXmlElement, OnlyDirectInsertionsAreReported) {
   source::SourceView view = OpenView(Source(R"(<rect id="r"/>)"));
@@ -381,6 +438,38 @@ TEST(SVGInsertedXmlElement, OnlyDirectInsertionsAreReported) {
   EXPECT_THAT(reports, Eq(1));
   EXPECT_THAT(document.querySelector("title")->cast<SVGTitleElement>().textContent(),
               Eq("A title"));
+}
+
+/// A replacement and a move are reported once as well, with the node that is inserted.
+TEST(SVGInsertedXmlElement, EachDirectInsertionIsReportedOnce) {
+  source::SourceView view = OpenView(Source(R"(<rect id="r"/><circle/>)"));
+  SVGDocument& document = view.document();
+  auto& context = document.unsafeRegistry().ctx().get<donner::components::TreeMutationContext>();
+  std::vector<std::string> reports;
+  context.directChange = [&reports, next = context.directChange](
+                             const std::function<void()>& change, EntityHandle insertedNode) {
+    const xml::XMLNode node = xml::XMLNode::TryCast(insertedNode).value();
+    const bool wasInTree = node.parentElement().has_value();
+    next(change, insertedNode);
+    reports.push_back(node.tagName().toString() + (wasInTree ? " moved" : ""));
+  };
+
+  xml::XMLDocument xmlDocument = document.xmlDocument();
+  xml::XMLNode to = XmlNode(document.querySelector("#to").value());
+  const xml::XMLNode rect = XmlNode(document.querySelector("#r").value());
+  xml::XMLNode group = xml::XMLNode::CreateElementNode(xmlDocument, "g");
+  group.appendChild(xml::XMLNode::CreateElementNode(xmlDocument, "path"));
+  to.insertBefore(group, rect);
+  to.replaceChild(xml::XMLNode::CreateElementNode(xmlDocument, "line"), rect);
+  to.appendChild(group);
+  EXPECT_THAT(reports, ElementsAre("path", "g", "line", "g moved"));
+  EXPECT_THAT(view.sourceText(),
+              testing::HasSubstr(R"(<g id="to"><line/><circle/><g><path/></g></g>)"));
+
+  reports.clear();
+  to.removeChild(group);
+  to.setAttribute("opacity", "1");
+  EXPECT_THAT(reports, testing::IsEmpty());
 }
 
 TEST(SVGInsertedXmlElement, RefusedTextLeavesTheElementAndItsSiblings) {

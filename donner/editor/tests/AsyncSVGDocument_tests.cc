@@ -685,10 +685,10 @@ TEST(AsyncSVGDocumentTest, FlushFrameBatchesConsecutiveDeleteElementsIntoSingleS
   // Replaying emitted sourceDeltas against the pre-flush source reproduces the exact post-flush
   // source.
   std::string replayed = originalSource;
-  for (const xml::XMLSourceDelta& delta : doc.lastFlushResult().sourceDeltas) {
-    ASSERT_LE(delta.offset + delta.removedLength, replayed.size());
-    EXPECT_EQ(delta.insertedLength, 0u);
-    replayed.erase(delta.offset, delta.removedLength);
+  for (const svg::source::SourceByteDelta& delta : doc.lastFlushResult().sourceDeltas) {
+    ASSERT_LE(delta.start + delta.oldLength, replayed.size());
+    EXPECT_EQ(delta.newText, "");
+    replayed.erase(delta.start, delta.oldLength);
   }
   EXPECT_EQ(replayed, doc.sourceText());
 }

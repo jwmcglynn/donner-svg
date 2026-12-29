@@ -25,6 +25,7 @@
 #include "donner/svg/SVGDocument.h"
 #include "donner/svg/SVGElement.h"
 #include "donner/svg/components/DocumentResourceFamilyBudget.h"
+#include "donner/svg/components/ParsedPayloadResourceBudget.h"
 #include "donner/svg/source/SourceView.h"
 #include "donner/svg/source/tests/SourceViewTestUtils.h"
 #include "donner/svg/tests/DocumentParityCheck.h"
@@ -550,6 +551,60 @@ INSTANTIATE_TEST_SUITE_P(
                                   }}),
     CaseName<testing::TestParamInfo<LongValueCase>>);
 
+/// The attributes of a new element count when it is inserted. Then it is the same as in a document
+/// that opens with it: the text has the value, and the element does not use it.
+TEST(CanvasValueBudget, CountsTheAttributesOfANewElementWhenItIsInserted) {
+  const std::string source = InSvg("<g id=\"to\"/>");
+  const std::size_t budget = SmallestBudget(source, Budget::Document) + 100;
+  ParseWarningSink warnings = ParseWarningSink::Disabled();
+  SourceView view = OpenWithBudget(source, Budget::Document, budget, warnings).result();
+  SVGElement element = SVGElement::CreateElement(view.document(), "rect").value();
+  const std::string longValue(5000, '1');
+
+  EXPECT_THAT(element.setAttribute("x", longValue), Succeeds());
+  EXPECT_THAT(element.getAttribute("x"), Optional(Eq(longValue)));
+  EXPECT_THAT(view.sourceText(), Eq(source));
+
+  EXPECT_THAT(Find(view.document(), "#to").appendChild(element), Succeeds());
+  EXPECT_THAT(view.sourceText(), Eq(InSvg("<g id=\"to\"><rect x=\"" + longValue + "\"/></g>")));
+  SourceView parsed =
+      OpenWithBudget(view.sourceText(), Budget::Document, budget, warnings).result();
+  EXPECT_THAT(tests::CompareDocumentsParity(view.document(), parsed.document(), 0).mismatches,
+              IsEmpty());
+  EXPECT_THAT(BytesOfParsedValues(view.document()), Eq(BytesOfParsedValues(parsed.document())));
+
+  EXPECT_THAT(element.setAttribute("x", "1"), Succeeds());
+  EXPECT_THAT(DifferencesFromFreshParse(view, 0), IsEmpty());
+}
+
+/// An element that did not fit is removed, and inserted again after there is room.
+TEST_F(SharedValueBudgetTest, SetsTheValuesOfAnElementThatIsInsertedAgain) {
+  SourceView view = open(text(kLong));
+  SVGDocument& document = view.document();
+  SVGElement circle = Find(document, "circle");
+  circle.remove();
+  EXPECT_THAT(Find(document, "rect").setAttribute("x", "0"), Succeeds());
+  EXPECT_THAT(document.svgElement().appendChild(circle), Succeeds());
+  EXPECT_THAT(view.sourceText(), Eq(text("0")));
+  EXPECT_THAT(DifferencesFromFreshParse(view, 0), IsEmpty());
+}
+
+/// While an element does not fit, each edit looks once for room for it.
+TEST_F(SharedValueBudgetTest, DividesTheBudgetOncePerEdit) {
+  SourceView view = open(text(kLong));
+  const auto rejections = [&view]() {
+    return view.document()
+        .registry()
+        .ctx()
+        .get<components::ParsedPayloadResourceBudget>()
+        .securityStats()
+        .rejectedReservations;
+  };
+  const std::size_t before = rejections();
+  EXPECT_THAT(ApplyToPane(view, {"<rect ", "<rect a=\"1\" b=\"2\" c=\"3\" "}), IsAccepted());
+  EXPECT_THAT(rejections(), Eq(before + 1));
+}
+
 /// The budget counts a removed element until nothing refers to it.
 TEST(CanvasValueBudget, CountsARemovedElementWhileItCanBeUsed) {
   SourceView view = OpenView(InSvg("<text id=\"e\">" + std::string(5000, 'b') + "</text>"));
@@ -655,6 +710,46 @@ TEST(CanvasMoveLimit, ChangedTextCanBeInsertedAtTheNodeLimit) {
   EXPECT_THAT(view.sourceText(), Eq(InSvg("<g id=\"to\"><text id=\"e\">b</text></g>")));
 }
 
+/// Add a new element to the root of \p document.
+Expected<void, DomError> AppendElement(SVGDocument& document) {
+  return document.svgElement().appendChild(SVGElement::CreateElement(document, "g").value());
+}
+
+/// Elements that were added while there was no view count for the next view.
+TEST(CanvasLimitOfTheNextView, CountsElementsAddedWithoutAView) {
+  SVGDocument document;
+  document.xmlDocument().setSourceEditTreeLimits(4, 10);
+  {
+    const Expected<SourceView, DomError> view = SourceView::Attach(document);
+    ASSERT_THAT(view, Succeeds());
+    EXPECT_THAT(AppendElement(document), Succeeds());
+  }
+  EXPECT_THAT(AppendElement(document), Succeeds());
+  EXPECT_THAT(AppendElement(document), Succeeds());
+
+  const Expected<SourceView, DomError> next = SourceView::Attach(document);
+  ASSERT_THAT(next, Succeeds());
+  EXPECT_THAT(AppendElement(document), IsDomError(DomErrorType::OperationError));
+}
+
+/// Elements that were removed while there was no view do not count for the next view.
+TEST(CanvasLimitOfTheNextView, DoesNotCountElementsRemovedWithoutAView) {
+  SVGDocument document;
+  document.xmlDocument().setSourceEditTreeLimits(4, 10);
+  {
+    const Expected<SourceView, DomError> view = SourceView::Attach(document);
+    ASSERT_THAT(view, Succeeds());
+    for (int i = 0; i < 3; ++i) {
+      EXPECT_THAT(AppendElement(document), Succeeds());
+    }
+  }
+  document.svgElement().firstChild()->remove();
+
+  const Expected<SourceView, DomError> next = SourceView::Attach(document);
+  ASSERT_THAT(next, Succeeds());
+  EXPECT_THAT(AppendElement(document), Succeeds());
+}
+
 /// The size of the whole pane counts, drafts included.
 TEST(SourceSizeLimit, CountsDrafts) {
   const std::string source = InSvg("<rect id=\"r\" x=\"1\"/>");
@@ -681,6 +776,28 @@ TEST(SourceSizeLimit, AllowsCanvasEditsThatAddNoText) {
   EXPECT_THAT(document.svgElement().removeChild(Find(document, "#c")), Succeeds());
   EXPECT_THAT(view.sourceText(), Eq(InSvg("<rect id=\"r\" x=\"1\"/>")));
   EXPECT_THAT(view.paneText(), Eq(InSvg("<rect id=\"r\" x=\"" + longValue + "\"/>")));
+}
+
+/// A source that is as long as allowed can get other text of the same length, or less text.
+TEST(SourceSizeLimit, AllowsCanvasEditsThatFitExactly) {
+  const std::string source = InSvg("<rect id=\"r\" x=\"10\"/>");
+  SourceView::Options options;
+  options.maximumSourceSize = source.size();
+  SourceView view = OpenView(source, options);
+  SVGElement rect = Find(view.document(), "#r");
+  const ViewState before = StateOf(view);
+
+  EXPECT_THAT(rect.setAttribute("x", "100"), Not(Succeeds()));
+  EXPECT_THAT(StateOf(view), Eq(before));
+  EXPECT_THAT(rect.getAttribute("x"), Optional(Eq("10")));
+
+  EXPECT_THAT(rect.setAttribute("x", "20"), Succeeds());
+  EXPECT_THAT(view.sourceText(), Eq(ApplyToText(source, {"10", "20"})));
+  rect.removeAttribute("x");
+  EXPECT_THAT(view.sourceText(), Eq(InSvg("<rect id=\"r\"/>")));
+  EXPECT_THAT(rect.setAttribute("x", "30"), Succeeds());
+  EXPECT_THAT(view.sourceText(), testing::SizeIs(options.maximumSourceSize));
+  EXPECT_THAT(DifferencesInContent(view), IsEmpty());
 }
 
 }  // namespace

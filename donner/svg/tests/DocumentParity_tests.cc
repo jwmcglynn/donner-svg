@@ -456,20 +456,29 @@ TEST(DocumentParityTests, Issue3269_MoveParsedElementUndoesTypedSetter) {
   ExpectParityOk(CompareEditedDocumentToFreshParse(doc, beforeRev, view.sourceText()));
 }
 
-TEST(DocumentParityTests, Issue3273_UnbalancedQuoteLetsAttrEditRefuseCleanly) {
+/// The other quote makes one element of the two, and the rest is text. The second element is no
+/// longer in the document, so a change of it does not change the source.
+TEST(DocumentParityTests, Issue3273_OtherQuoteJoinsTwoElements) {
   source::SourceView view =
       MustOpenSVG(R"(<svg xmlns="http://www.w3.org/2000/svg"><rect a="1"/><rect b="' />"/></svg>)");
   SVGDocument& doc = view.document();
+  const std::uint64_t beforeRev = doc.handle()->revision();
   auto first = doc.svgElement().firstChild();
   ASSERT_THAT(first, Optional(testing::_));
   auto second = first->nextSibling();
   ASSERT_THAT(second, Optional(testing::_));
 
-  (void)ReplaceFirstInSource(view, R"(a="1")", R"(a='1")");
+  EXPECT_TRUE(ReplaceFirstInSource(view, R"(a="1")", R"(a='1")").accepted);
+  EXPECT_TRUE(view.hasCleanSourceProjection());
+  EXPECT_THAT(first->getAttribute("a"), Optional(Eq("1\"/><rect b=\"")));
+  EXPECT_THAT(second->parentElement(), Eq(std::nullopt));
+  ExpectParityOk(CompareEditedDocumentToFreshParse(doc, beforeRev, view.sourceText()));
+
   const std::string sourceBefore(view.sourceText());
-  const auto attrRes = doc.setElementAttribute(*second, "b", "z");
-  EXPECT_FALSE(attrRes.applied);
+  EXPECT_TRUE(doc.setElementAttribute(*second, "b", "z").applied);
+  EXPECT_THAT(second->getAttribute("b"), Optional(Eq("z")));
   EXPECT_THAT(std::string(view.sourceText()), Eq(sourceBefore));
+  ExpectParityOk(CompareEditedDocumentToFreshParse(doc, beforeRev, view.sourceText()));
 }
 
 TEST(DocumentParityTests, Issue3279_DomSettersUpdateSourceText) {
