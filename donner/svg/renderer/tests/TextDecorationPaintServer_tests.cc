@@ -272,6 +272,36 @@ TEST(TextDecorationPaintServer, TextPathAndTransformedTextMapOntoTheTextBox) {
                      "scaled");
 }
 
+// SVG 2, section 8.10, gives a glyph cell of vertical text a "width equal to the EM box" and a
+// height equal to the horizontal advance when it is typeset sideways, or else to the vertical
+// advance. CSS Writing Modes 4, section 4.2: "In vertical typographic mode, the central baseline is
+// used as the dominant baseline when text-orientation is mixed or upright", and it is "halfway
+// between the ascender (over) and descender (under) edges of the em box". Two 10px advances from
+// (50, 10) with a 20px em box therefore make a text box of 20x20 at (40, 10).
+TEST(TextDecorationPaintServer, VerticalTextMapsOntoItsGlyphCells) {
+  struct Case {
+    std::string_view label;
+    std::string gradients;
+  };
+  const Case kCases[] = {
+      {"across", Gradients("", "x1='40' x2='60' y1='0' y2='0'")},
+      {"along", Gradients("x2='0' y2='1'", "x1='0' x2='0' y1='10' y2='30'")},
+  };
+  for (const Case& testCase : kCases) {
+    for (const std::string_view orientation : {"mixed", "upright"}) {
+      const std::string label = std::string(testCase.label) + "_" + std::string(orientation);
+      SCOPED_TRACE(label);
+      const auto scene = [&](std::string_view fill) {
+        return testCase.gradients + "<text x='50' y='10' writing-mode='vertical-rl' fill='" +
+               std::string(fill) + "' " + std::string(kDecorated) +
+               ";text-decoration-line:underline;text-orientation:" + std::string(orientation) +
+               "'>XX</text>";
+      };
+      ExpectSceneMatches(scene("url(#box)"), scene("url(#user)"), label);
+    }
+  }
+}
+
 /// A pair of distinct user-space patterns `#patA` (red/yellow) and `#patB` (blue/cyan) with
 /// non-uniform tiles so tile alignment and pattern selection are both pixel-observable.
 constexpr std::string_view kPatterns =
