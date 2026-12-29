@@ -31,6 +31,7 @@
 #include "donner/svg/resources/FontSourceSupport.h"
 #include "donner/svg/resources/NullResourceLoader.h"
 #include "donner/svg/resources/UrlLoader.h"
+#include "donner/svg/tests/ParserTestUtils.h"
 #include "donner/svg/text/TextTier.h"
 
 namespace donner::svg::components {
@@ -2254,17 +2255,21 @@ SubDocumentAdmission::Stats AdmissionStats(SVGDocument& document) {
   return SubDocumentAdmission::GetStats(*AdmissionFamily(document));
 }
 
-void AddFilterSvgReference(SVGDocument& document, const SVGDocumentHandle& referenced,
-                           size_t count = 1) {
-  auto& graph =
-      document.svgElement().entityHandle().get_or_emplace<ComputedFilterComponent>().filterGraph;
-  for (size_t index = 0; index < count; ++index) {
-    filter_primitive::Image image;
-    image.svgSubDocument = referenced;
-    FilterNode node;
-    node.primitive = std::move(image);
-    graph.nodes.push_back(std::move(node));
-  }
+void AddFilterSvgReference(SVGDocument& document, const SVGDocumentHandle& referenced) {
+  filter_primitive::Image image;
+  image.svgSubDocument = referenced;
+  FilterNode node;
+  node.primitive = std::move(image);
+  document.svgElement()
+      .entityHandle()
+      .get_or_emplace<ComputedFilterComponent>()
+      .filterGraph.nodes.push_back(std::move(node));
+}
+
+/// Links \p referenced from a new entity of \p document, as an `<image>` that shows it does.
+void AddImageSvgReference(SVGDocument& document, const SVGDocumentHandle& referenced) {
+  Registry& registry = document.registry();
+  registry.emplace<LoadedSVGImageComponent>(registry.create(), referenced);
 }
 
 }  // namespace
@@ -2443,6 +2448,7 @@ TEST(SubDocumentAdmissionTest, CacheAliasesMovesAndRawRegistryOwnersRetainOneLea
 }
 
 TEST(SubDocumentAdmissionTest, ForeignFilterOnlyGraphCannotEscapeDocumentAdmission) {
+  DONNER_SKIP_UNLESS_FILTERS_BUILT_IN();
   SVGDocument root;
   auto& cache = BindAdmissionCache(root, SubDocumentCache::Limits{
                                              .maximumDocuments = 1,
@@ -2484,7 +2490,7 @@ TEST(SubDocumentAdmissionTest, CrossFamilyFailureLeavesNoPartialChargesOrMembers
       },
       warnings));
   SVGDocument foreign;
-  AddFilterSvgReference(foreign, MakeDocumentWithCanvas(8).handle());
+  AddImageSvgReference(foreign, MakeDocumentWithCanvas(8).handle());
   const auto callback = [&](const std::vector<uint8_t>&,
                             ParseWarningSink&) -> std::optional<SVGDocumentHandle> {
     return foreign.handle();
@@ -2507,7 +2513,7 @@ TEST(SubDocumentAdmissionTest, CyclicReturnedGraphAndOwnerReferenceAreRejected) 
   SVGDocument root;
   auto& cache = BindAdmissionCache(root);
   SVGDocument foreign;
-  AddFilterSvgReference(foreign, foreign.handle());
+  AddImageSvgReference(foreign, foreign.handle());
   ParseWarningSink warnings;
   EXPECT_FALSE(cache.getOrParse(
       "cycle.svg", {},
@@ -2515,7 +2521,7 @@ TEST(SubDocumentAdmissionTest, CyclicReturnedGraphAndOwnerReferenceAreRejected) 
         return foreign.handle();
       },
       warnings));
-  foreign.svgElement().entityHandle().remove<ComputedFilterComponent>();
+  foreign.registry().clear<LoadedSVGImageComponent>();
   SubDocumentCache other;
   ASSERT_TRUE(other.bindFamily(root.registry()));
   EXPECT_FALSE(other.getOrParse(
@@ -2535,7 +2541,7 @@ TEST(SubDocumentAdmissionTest, NestedReferenceToTheOwnerIsRejectedWithoutItsAcce
   SVGDocument root;
   auto& cache = BindAdmissionCache(root);
   SVGDocument foreign;
-  AddFilterSvgReference(foreign, root.handle());
+  AddImageSvgReference(foreign, root.handle());
   root.setThreadingMode(ThreadingMode::ConcurrentDom);
   foreign.setThreadingMode(ThreadingMode::ConcurrentDom);
   ParseWarningSink warnings;
@@ -2559,8 +2565,8 @@ TEST(SubDocumentAdmissionTest, WalkHoldsNoDocumentWhileItWaitsForAnother) {
   auto& cache = BindAdmissionCache(root);
   SVGDocument first;
   SVGDocument second;
-  AddFilterSvgReference(first, second.handle());
-  AddFilterSvgReference(second, first.handle());
+  AddImageSvgReference(first, second.handle());
+  AddImageSvgReference(second, first.handle());
   first.setThreadingMode(ThreadingMode::ConcurrentDom);
   second.setThreadingMode(ThreadingMode::ConcurrentDom);
 
@@ -2594,28 +2600,44 @@ TEST(SubDocumentAdmissionTest, WalkHoldsNoDocumentWhileItWaitsForAnother) {
   reader.join();
   walker.join();
   EXPECT_THAT(admitted, testing::Eq(std::nullopt));
-  // The documents own each other through their filters.
+  // The documents own each other through their images.
   const DocumentWriteAccess access = first.writeAccess();
-  first.svgElement().entityHandle().remove<ComputedFilterComponent>();
+  first.registry().clear<LoadedSVGImageComponent>();
 }
 
 TEST(SubDocumentAdmissionTest, TraversalBoundsAliasedEdgesAsWellAsDistinctDocuments) {
-  SVGDocument root;
-  auto& cache = BindAdmissionCache(root, SubDocumentCache::Limits{
-                                             .maximumDocuments = 2,
-                                             .maximumAggregateEntities = 3,
-                                         });
-  SVGDocument foreign;
-  AddFilterSvgReference(foreign, MakeDocumentWithCanvas(8).handle(), 16);
-  ParseWarningSink warnings;
-  EXPECT_FALSE(cache.getOrParse(
-      "aliases.svg", {},
-      [&](const std::vector<uint8_t>&, ParseWarningSink&) -> std::optional<SVGDocumentHandle> {
-        return foreign.handle();
-      },
-      warnings));
-  EXPECT_EQ(AdmissionStats(root).documents, 0u);
-  EXPECT_EQ(AdmissionStats(root).pending, 0u);
+  constexpr size_t kEntities = 32;
+  // Loads a document in which `references` of kEntities entities refer to one other document. The
+  // limits admit these documents and entities, so only the bound on the steps of the walk, which
+  // follows from both limits, can reject them.
+  const auto loadedDocuments = [](size_t references) {
+    SVGDocument root;
+    auto& cache = BindAdmissionCache(root, SubDocumentCache::Limits{
+                                               .maximumDocuments = 2,
+                                               .maximumAggregateEntities = 3 + kEntities,
+                                           });
+    SVGDocument foreign;
+    const SVGDocumentHandle leaf = MakeDocumentWithCanvas(8).handle();
+    for (size_t index = 0; index < kEntities; ++index) {
+      const Entity entity = foreign.registry().create();
+      if (index < references) {
+        foreign.registry().emplace<LoadedSVGImageComponent>(entity, leaf);
+      }
+    }
+    ParseWarningSink warnings;
+    const auto loaded = cache.getOrParse(
+        "aliases.svg", {},
+        [&](const std::vector<uint8_t>&, ParseWarningSink&) -> std::optional<SVGDocumentHandle> {
+          return foreign.handle();
+        },
+        warnings);
+    const SubDocumentAdmission::Stats stats = AdmissionStats(root);
+    EXPECT_EQ(loaded.has_value(), stats.documents != 0);
+    EXPECT_EQ(stats.pending, 0u);
+    return stats.documents;
+  };
+  EXPECT_EQ(loadedDocuments(1), 2u);
+  EXPECT_EQ(loadedDocuments(kEntities), 0u);
 }
 
 TEST(SubDocumentAdmissionTest, EntityHighWaterPersistsUntilRegistryRetirement) {

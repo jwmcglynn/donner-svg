@@ -416,6 +416,35 @@ TEST(RendererSnapshotTests, DecorationCopyRefusalDropsOnlyDecorations) {
   EXPECT_EQ(family->retainedBytes(DocumentResourceFamilyBudget::Kind::Geometry), 0u);
 }
 
+TEST(RendererSnapshotTests, FirstLineBoxOfTextIsCapturedWithoutItsSourceEntity) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  Registry source;
+  components::ComputedTextComponent text;
+  text.spans.emplace_back();
+  text.spans.back().text = "X";
+  text.spans.back().end = 1;
+  components::ComputedTextComponent::TextSpan box;
+  box.sourceEntity = source.create();
+  box.pseudoLineHeightPx = 30.0;
+  const Entity boxEntity = box.sourceEntity;
+  text.firstLineRootBox =
+      std::make_shared<const components::ComputedTextComponent::TextSpan>(std::move(box));
+
+  ::testing::NiceMock<MockRendererInterface> renderer;
+  RenderSnapshot snapshot;
+  RenderSnapshotRecorder recorder(snapshot, renderer);
+  recorder.drawText(source, text, TextParams{});
+  EXPECT_CALL(renderer, drawText(_, _, _))
+      .WillOnce([](Registry&, const components::ComputedTextComponent& replay, const TextParams&) {
+        ASSERT_THAT(replay.firstLineRootBox, testing::NotNull());
+        EXPECT_THAT(replay.firstLineRootBox->sourceEntity, testing::Eq(Entity(entt::null)));
+        EXPECT_THAT(replay.firstLineRootBox->pseudoLineHeightPx, testing::Optional(30.0));
+      });
+  RendererDriver driver(renderer);
+  driver.draw(snapshot);
+  EXPECT_EQ(text.firstLineRootBox->sourceEntity, boxEntity) << "the source text does not change";
+}
+
 TEST(RendererSnapshotTests, TextRootGlyphSelectionIsSharedOnlyWithinAFontDomain) {
   DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
   // Two group draws of one text root share its SVG glyph selection when recorded. Replay shares a
@@ -703,6 +732,7 @@ TEST(RendererSnapshotTests, FontPayloadLimitRejectsLaterFontWithoutRetainingItsB
 }
 
 TEST(RendererSnapshotTests, FeImageFragmentReferencesAreClearedBeforeReplay) {
+  DONNER_SKIP_UNLESS_FILTERS_BUILT_IN();
   SVGDocument document = MakeDocument(R"svg(
     <defs>
       <filter id="f">
@@ -1106,6 +1136,22 @@ TEST(RendererSnapshotTests, SnapshotTextPayloadChargesTheFontListOfPseudoElement
   EXPECT_GE(CapturedTextPayloadBytes(text), sharedListBytes + kCount * sizeof(RcString));
 }
 
+TEST(RendererSnapshotTests, SnapshotTextPayloadChargesTheFontListOfTheFirstLineBox) {
+  constexpr std::size_t kCount = 100;
+  SmallVector<RcString, 1> families;
+  for (std::size_t i = 0; i < kCount; ++i) {
+    families.push_back(RcString("Family"));
+  }
+  components::ComputedTextComponent text = MakeSingleSpanText();
+  components::ComputedTextComponent::TextSpan box{};
+  box.setFontFamilies(families);
+  text.firstLineRootBox = std::make_shared<const components::ComputedTextComponent::TextSpan>(box);
+  const std::size_t sharedListBytes = CapturedTextPayloadBytes(text);
+  box.hasFirstLinePseudoStyle = true;
+  text.firstLineRootBox = std::make_shared<const components::ComputedTextComponent::TextSpan>(box);
+  EXPECT_GE(CapturedTextPayloadBytes(text), sharedListBytes + kCount * sizeof(RcString));
+}
+
 TEST(RendererSnapshotTests, SnapshotTextPayloadChargesOwnerMapsAndDrawParameters) {
   constexpr std::size_t kCount = 64;
   const std::size_t emptyBytes = CapturedTextPayloadBytes(MakeSingleSpanText());
@@ -1130,7 +1176,8 @@ TEST(RendererSnapshotTests, SnapshotTextPayloadChargesOwnerMapsAndDrawParameters
 }
 
 /// The styles of `::first-line` and `::first-letter` count against the style limit of the document
-/// for as long as they exist, so a snapshot that a host keeps must not keep them.
+/// for as long as they exist, so a snapshot that a host keeps must not keep them. Only the copy of
+/// a `<use>` is laid out again at replay, and so only its draw has the box of the first line.
 TEST(RendererSnapshotTests, SnapshotReleasesThePseudoElementStylesOfText) {
   DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
   ::testing::NiceMock<MockRendererInterface> renderer;
@@ -1143,13 +1190,19 @@ TEST(RendererSnapshotTests, SnapshotReleasesThePseudoElementStylesOfText) {
         text::first-letter { fill: blue; text-decoration: overline; }
       </style>
       <text x="1" y="12">AB</text>
+      <text id="tspans" x="1" y="24"><tspan>CD</tspan></text>
+      <use href="#tspans" y="12"/>
     )svg");
     RendererDriver driver(renderer);
     snapshot = driver.captureRenderSnapshot(document);
 
     const auto view = document.registry().view<components::ComputedTextComponent>();
     for (const Entity entity : view) {
-      for (const auto& span : view.get<components::ComputedTextComponent>(entity).spans) {
+      const auto& text = view.get<components::ComputedTextComponent>(entity);
+      ASSERT_THAT(text.firstLineRootBox, testing::NotNull());
+      ASSERT_THAT(text.firstLineRootBox->pseudoStyle, testing::NotNull());
+      styles.emplace_back(text.firstLineRootBox->pseudoStyle);
+      for (const auto& span : text.spans) {
         for (const auto& style : {span.pseudoStyle, span.firstLineDecorationStyle.style,
                                   span.firstLetterDecorationStyle.style}) {
           if (style) {
@@ -1161,6 +1214,15 @@ TEST(RendererSnapshotTests, SnapshotReleasesThePseudoElementStylesOfText) {
   }
   ASSERT_GT(snapshot.commandCount(), 0u);
   ASSERT_FALSE(styles.empty());
+  std::size_t drawsWithBox = 0;
+  ::testing::NiceMock<MockRendererInterface> replayRenderer;
+  EXPECT_CALL(replayRenderer, drawText(_, _, _))
+      .WillRepeatedly(
+          [&](Registry&, const components::ComputedTextComponent& replay, const TextParams&) {
+            drawsWithBox += replay.firstLineRootBox != nullptr ? 1 : 0;
+          });
+  snapshot.replay(replayRenderer);
+  EXPECT_GT(drawsWithBox, 0u) << "no captured draw has the box of the first line";
   EXPECT_THAT(styles, ::testing::Each(::testing::ResultOf(
                           "expired", [](const auto& style) { return style.expired(); },
                           ::testing::IsTrue())));
@@ -1187,6 +1249,11 @@ TEST(RendererSnapshotTests, SnapshotCopiesTheFontListOfPseudoElements) {
         std::shared_ptr<const FontList>(style, std::addressof(style->fontFamily));
   }
   text.spans[3].fontFamilies = elementList;
+  components::ComputedTextComponent::TextSpan box{};
+  box.hasFirstLinePseudoStyle = true;
+  box.fontFamilies = std::shared_ptr<const FontList>(style, std::addressof(style->fontFamily));
+  text.firstLineRootBox =
+      std::make_shared<const components::ComputedTextComponent::TextSpan>(std::move(box));
 
   ::testing::NiceMock<MockRendererInterface> renderer;
   RenderSnapshot snapshot;
@@ -1196,6 +1263,7 @@ TEST(RendererSnapshotTests, SnapshotCopiesTheFontListOfPseudoElements) {
     recorder.drawText(source, text, TextParams{});
   }
   text.spans.clear();
+  text.firstLineRootBox.reset();
   style.reset();
   EXPECT_TRUE(keptStyle.expired()) << "the snapshot keeps the style of a pseudo-element";
 
@@ -1210,12 +1278,19 @@ TEST(RendererSnapshotTests, SnapshotCopiesTheFontListOfPseudoElements) {
               << "spans with the same list should share one copy";
         }
         EXPECT_THAT(replay.spans[3].fontFamilies, testing::Eq(elementList));
+        ASSERT_THAT(replay.firstLineRootBox, testing::NotNull());
+        EXPECT_THAT(replay.firstLineRootBox->fontFamilyList(),
+                    testing::ElementsAre(RcString("First"), RcString("Second")));
+        EXPECT_THAT(replay.firstLineRootBox->fontFamilies,
+                    testing::Eq(replay.spans[0].fontFamilies))
+            << "the box should share the copy of the first span";
       });
   RendererDriver driver(renderer);
   driver.draw(snapshot);
 }
 
 TEST(RendererSnapshotTests, SnapshotFilterPayloadBudgetFailsClosedWhenExceeded) {
+  DONNER_SKIP_UNLESS_FILTERS_BUILT_IN();
   components::FilterGraph filterGraph;
   components::FilterNode node;
   components::filter_primitive::ConvolveMatrix convolve;

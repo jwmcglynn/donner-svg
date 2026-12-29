@@ -27,6 +27,7 @@
 #include "donner/base/xml/XMLDocument.h"
 #include "donner/base/xml/XMLNode.h"
 #include "donner/base/xml/components/AttributesComponent.h"
+#include "donner/svg/DomEvent.h"
 #include "donner/svg/SVG.h"
 #include "donner/svg/SVGAnimateElement.h"
 #include "donner/svg/SVGFEColorMatrixElement.h"
@@ -138,6 +139,7 @@ ElementT DetachedElement(Fixture& fixture) {
   return element.cast<ElementT>();
 }
 
+#ifdef DONNER_FILTERS_ENABLED
 /// Same, with a list \p attribute that exceeds the document's default limit.
 template <typename ElementT>
 ElementT OversizedListElement(Fixture& fixture, std::string_view attribute) {
@@ -151,6 +153,7 @@ std::vector<double> OversizedNumbers() {
   constexpr std::string_view kText = "-1.2345678901234567e-300";
   return std::vector<double>(1024 * 1024 / kText.size() + 1, -1.2345678901234567e-300);
 }
+#endif
 
 std::ostream& operator<<(std::ostream& os, const ThrowingCall& call) {
   return os << call.header << " " << call.method << " " << call.type;
@@ -170,6 +173,18 @@ SVGGraphicsElement OversizedElement(Fixture& fixture) {
 
 std::vector<RcString> OversizedList() {
   return {RcString(std::string(1024 * 1024, 'x'))};
+}
+
+/// Send an event from a listener of \p target that is running for the same event.
+template <typename TargetT>
+std::optional<DomError> SendAgainFromListener(TargetT target) {
+  std::optional<DomError> error;
+  const ListenerHandle listener = target.addEventListener(
+      "test", [&](DomEvent& event) { error = ErrorOf(target.dispatchEvent(event)); });
+  DomEvent event("test");
+  EXPECT_THAT(target.dispatchEvent(event), HoldsValue(true));
+  EXPECT_TRUE(target.removeEventListener(listener));
+  return error;
 }
 
 const ThrowingCall kThrowingCalls[] = {
@@ -274,6 +289,10 @@ const ThrowingCall kThrowingCalls[] = {
      [](Fixture& f) { return ErrorOf(f.group().tryMatches("!")); }},
     {"SVGElement.h", "tryClosest", DomErrorType::SyntaxError,
      [](Fixture& f) { return ErrorOf(f.group().tryClosest("!")); }},
+    {"SVGElement.h", "dispatchEvent", DomErrorType::InvalidStateError,
+     [](Fixture& f) { return SendAgainFromListener(f.group()); }},
+    {"SVGDocument.h", "dispatchEvent", DomErrorType::InvalidStateError,
+     [](Fixture& f) { return SendAgainFromListener(f.document); }},
     {"SVGDocument.h", "tryQuerySelector", DomErrorType::SyntaxError,
      [](Fixture& f) { return ErrorOf(f.document.tryQuerySelector("!")); }},
     {"SVGDocument.h", "tryQuerySelectorAll", DomErrorType::SyntaxError,
@@ -316,6 +335,7 @@ const ThrowingCall kThrowingCalls[] = {
          return ErrorOf(mutation.removeChild(text, group));
        });
      }},
+#ifdef DONNER_FILTERS_ENABLED
     {"SVGFEColorMatrixElement.h", "values", DomErrorType::OperationError,
      [](Fixture& f) {
        return ErrorOf(OversizedListElement<SVGFEColorMatrixElement>(f, "values").values());
@@ -354,6 +374,7 @@ const ThrowingCall kThrowingCalls[] = {
      [](Fixture& f) {
        return ErrorOf(DetachedElement<SVGFEFuncRElement>(f).setTableValues({1.0, kNaN}));
      }},
+#endif
 };
 
 class DomErrorsTest : public testing::TestWithParam<std::tuple<DocumentKind, ThrowingCall>> {};
@@ -381,6 +402,9 @@ INSTANTIATE_TEST_SUITE_P(AllMethods, DomErrorsTest,
 /// Finds declarations that return `Expected<..., DomError>`, by header and method name. It cannot
 /// notice a method that should report an error and does not, or a new overload of a listed name.
 TEST(DomErrors, EveryMethodThatReturnsADomErrorIsInTheTable) {
+#ifndef DONNER_FILTERS_ENABLED
+  GTEST_SKIP() << "The table has no filter elements without filters";
+#endif
   std::set<std::string> declared;
   const std::filesystem::path directory =
       std::filesystem::path(Runfiles::instance().Rlocation("donner/svg/SVGElement.h"))
@@ -389,7 +413,9 @@ TEST(DomErrors, EveryMethodThatReturnsADomErrorIsInTheTable) {
   const std::regex declaration(R"(DomError\s*>\s+(\w+)\s*\()");
   for (const auto& entry : std::filesystem::directory_iterator(directory)) {
     const std::string name = entry.path().filename().string();
-    const bool internal = name == "SVGQuerySelector.h" || name == "FilterAttributes.h";
+    // The function in DomEvent.h is private, and both dispatchEvent methods return its result.
+    const bool internal =
+        name == "SVGQuerySelector.h" || name == "FilterAttributes.h" || name == "DomEvent.h";
     if (entry.path().extension() != ".h" || internal) {
       continue;
     }

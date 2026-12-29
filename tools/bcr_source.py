@@ -363,6 +363,13 @@ def copy_previous_versions(old: Path, target: Path, version: str) -> None:
     metadata_path.write_text(json.dumps(metadata, indent=4) + "\n")
 
 
+# The other consumer workspaces, by the settings their MODULE.bazel selects.
+CONSUMER_SETTINGS = {
+    "consumer-tiny": "donner.tiny()",
+    "consumer-full": 'donner.configure(renderer = "geode", text_full = True)',
+}
+
+
 def prepare_consumer(artifacts: Path, registry: Path, output: Path, commit: str) -> None:
     receipt = verify_archive(artifacts, commit)
     version = receipt["version"]
@@ -373,6 +380,11 @@ def prepare_consumer(artifacts: Path, registry: Path, output: Path, commit: str)
         for name in ["MODULE.bazel", "BUILD.bazel", ".bazelrc", "main.cc"]:
             member = archive.getmember(f"donner-{version}/examples/bazel_consumer/{name}")
             (consumer / name).write_bytes(archive.extractfile(member).read())
+    for name, settings in CONSUMER_SETTINGS.items():
+        shutil.copytree(consumer, output / name)
+        with (output / name / "MODULE.bazel").open("a", encoding="utf-8") as module:
+            module.write('\ndonner = use_extension("@donner//config:extensions.bzl", "donner")\n'
+                         f'{settings}\nuse_repo(donner, "donner_config")\n')
     shutil.copytree(registry, output / "registry")
     path = output / f"registry/{REGISTRY_MODULE}/{version}/source.json"
     source = json.loads(path.read_text())

@@ -21,6 +21,7 @@
 #include "donner/svg/components/RenderingInstanceComponent.h"
 #include "donner/svg/components/style/StyleCascadeMetrics.h"
 #include "donner/svg/renderer/Renderer.h"
+#include "donner/svg/renderer/tests/RendererTestBackend.h"
 #include "donner/svg/resources/ImageLoader.h"
 #include "donner/svg/resources/tests/WebpTestFile.h"
 
@@ -118,11 +119,13 @@ TEST_F(WebpPlaybackTest, UseAndFeImageShowTheFrameForTheDocumentTime) {
     CompareBitmapToBitmap(drawAt(0.15), second, label + "_frame_1", PixelmatchIdentityParams());
   };
   expectFrames("<use href='#image'/>", "webp_use");
-  expectFrames(
-      "<filter id='f' x='0' y='0' width='8' height='8' filterUnits='userSpaceOnUse'>"
-      "<feImage href='#image' x='0' y='0' width='8' height='8'/></filter>"
-      "<rect width='8' height='8' filter='url(#f)'/>",
-      "webp_fe_image");
+  if (ActiveRendererSupportsFeature(RendererBackendFeature::FilterEffects)) {
+    expectFrames(
+        "<filter id='f' x='0' y='0' width='8' height='8' filterUnits='userSpaceOnUse'>"
+        "<feImage href='#image' x='0' y='0' width='8' height='8'/></filter>"
+        "<rect width='8' height='8' filter='url(#f)'/>",
+        "webp_fe_image");
+  }
 }
 
 TEST_F(WebpPlaybackTest, FrameChangeInvalidatesOnlyTheImageContent) {
