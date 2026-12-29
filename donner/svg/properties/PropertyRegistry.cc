@@ -28,6 +28,7 @@
 #include "donner/svg/core/TransformOrigin.h"
 #include "donner/svg/parser/CssTransformParser.h"
 #include "donner/svg/parser/LengthPercentageParser.h"
+#include "donner/svg/parser/PathParser.h"
 #include "donner/svg/parser/TransformParser.h"
 #include "donner/svg/properties/PaintAttributeFastParse.h"
 #include "donner/svg/properties/PropertyParsing.h"
@@ -4723,7 +4724,11 @@ bool ParseExpandedVariable(PropertyRegistry& properties, const css::Declaration&
     } else if (declaration.name != "flood-color" && declaration.name != "stop-color" &&
                declaration.name != "lighting-color" &&
                kValidPresentationAttributes.contains(declaration.name)) {
-      return true;
+      // INVARIANT: The attribute `d` holds path data, so `path()` is invalid there.
+      return declaration.name != "d" ||
+             std::ranges::none_of(declaration.values, [](const css::ComponentValue& value) {
+               return value.is<css::Function>();
+             });
     }
   }
   return !properties.parseProperty(declaration, winner.specificity);
@@ -4751,12 +4756,31 @@ std::optional<ParseDiagnostic> ValidateDeferredAlpha(const parser::PropertyParse
   return DiagnosticIfError(parser::ParseAlphaValue(params.components()));
 }
 
+std::optional<ParseDiagnostic> ValidateDeferredPathData(
+    const parser::PropertyParseFnParams& params) {
+  const auto components = params.components();
+  auto data = parser::ParsePathDataProperty(components);
+  if (data.hasError()) {
+    return std::move(data.error());
+  }
+  // SPEC: CSS Shapes 1 section 3.1: data with an error makes `path()` invalid. SVG 2 section 9.3.2
+  // draws a string up to the error instead.
+  if (!components.front().is<css::Function>()) {
+    return std::nullopt;
+  }
+  auto path = parser::PathParser::Parse(data.result());
+  if (!path.hasError()) {
+    return std::nullopt;
+  }
+  ParseDiagnostic err;
+  err.reason = "Invalid path data: " + std::string(path.error().reason);
+  err.range.start = components.front().sourceOffset();
+  return err;
+}
+
 constexpr std::array<std::pair<std::string_view, DeferredPropertyValidateFn>, 13>
     kDeferredPropertyValidators{{
-        {"d",
-         [](const parser::PropertyParseFnParams& params) {
-           return DiagnosticIfError(parser::ParsePathDataProperty(params.components()));
-         }},
+        {"d", ValidateDeferredPathData},
         {"transform",
          [](const parser::PropertyParseFnParams& params) {
            return DiagnosticIfError(parser::CssTransformParser::Parse(params.components()));
