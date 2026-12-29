@@ -70,14 +70,14 @@ JSValue ScriptEvents::create(JSContext* context, JSValueConst prototype, JSValue
 
 void ScriptEvents::attach(JSContext* context, svg::DomEvent& event, JSValueConst object) {
   sweep(context);
-  attached_.push_back({event.lifetime(), JS_DupValue(context, object)});
+  find(object)->sent = event.status();
+  attached_.push_back({event.status(), JS_DupValue(context, object)});
 }
 
 JSValue ScriptEvents::enter(JSContext* context, DomObjects& objects, svg::DomEvent& event) {
   JSValue object = JS_UNDEFINED;
-  const svg::DomEvent::EndFlag lifetime = event.lifetime();
   for (const Attached& attached : attached_) {
-    if (attached.lifetime == lifetime) {
+    if (attached.status == event.status()) {
       object = JS_DupValue(context, attached.object);
     }
   }
@@ -112,7 +112,6 @@ JSValue ScriptEvents::enter(JSContext* context, DomObjects& objects, svg::DomEve
   }
   state.live = &event;
   state.phase = event.eventPhase();
-  state.sentPrevented = event.defaultPreventedFlag();
   return object;
 }
 
@@ -125,7 +124,7 @@ void ScriptEvents::leave(JSContext* context, JSValueConst object) {
 
 void ScriptEvents::sweep(JSContext* context) {
   std::erase_if(attached_, [context](const Attached& attached) {
-    if (!*attached.lifetime) {
+    if (!attached.status->hasEnded) {
       return false;
     }
     JS_FreeValue(context, attached.object);

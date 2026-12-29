@@ -141,19 +141,21 @@ public:
   void preventDefault();
 
   /// Whether a listener called \ref preventDefault.
-  bool defaultPrevented() const { return defaultPrevented_; }
+  bool defaultPrevented() const { return status_->defaultPrevented; }
 
-  /// Get a flag that always has the value of \ref defaultPrevented, for code that keeps something
-  /// about an event. It keeps the last value after the event ended. Other threads can read it.
-  /// Every call returns the same one.
-  std::shared_ptr<const std::atomic<bool>> defaultPreventedFlag();
+  /// What code that keeps something about an event can still read after the event ended. Other
+  /// threads can read it as well.
+  struct Status {
+    std::atomic<bool> isDispatching = false;     ///< Whether the event is being sent.
+    std::atomic<bool> defaultPrevented = false;  ///< See \ref DomEvent::defaultPrevented.
+    std::atomic<bool> hasEnded = false;          ///< Whether the event was destroyed.
+  };
+
+  /// Get the status, which follows this event until its end. Every call returns the same one.
+  std::shared_ptr<const Status> status() const { return status_; }
 
   /// Becomes true when something ends. Other threads can read it.
   using EndFlag = std::shared_ptr<const std::atomic<bool>>;
-
-  /// Get the flag for the end of this event, for code that keeps something about an event. Every
-  /// call returns the same one.
-  EndFlag lifetime() { return lifetime_.flag(); }
 
   /// While the event is sent, get the flag for the end of that. The events that
   /// \ref DonnerController sends for one input have the same one, which is set after the last.
@@ -277,15 +279,12 @@ private:
   std::optional<SVGElement> target_;
   std::optional<SVGElement> currentTarget_;
   Phase phase_ = Phase::None;
-  bool dispatching_ = false;
   bool inPassiveListener_ = false;
   bool propagationStopped_ = false;
   bool immediatePropagationStopped_ = false;
-  bool defaultPrevented_ = false;
-  std::shared_ptr<std::atomic<bool>> defaultPreventedFlag_;  ///< See \ref defaultPreventedFlag.
   bool preventedByCurrent_ = false;  ///< Whether a listener of the current step prevented it.
-  EndSignal lifetime_;               ///< See \ref lifetime.
-  EndFlag input_;                    ///< See \ref input.
+  std::shared_ptr<Status> status_ = std::make_shared<Status>();  ///< See \ref status.
+  EndFlag input_;                                                ///< See \ref input.
 };
 
 /// Outputs the name of the phase.

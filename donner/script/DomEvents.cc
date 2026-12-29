@@ -273,7 +273,6 @@ bool Dispatch(DomCall& call, const Target& target, JSValueConst object, ScriptEv
   state.isTrusted = false;
   const Expected<bool, DomError> result =
       target.element ? target.element->dispatchEvent(event) : call.document().dispatchEvent(event);
-  state.wasPrevented = event.defaultPrevented();
   if (!result.has_value()) {
     call.fail(result.error());
     return false;
@@ -290,13 +289,11 @@ JSValue DispatchEvent(DomCall& call) {
   if (state == nullptr) {
     return JS_ThrowTypeError(call.context(), "Argument 1 is not an event");
   }
-  if (state->isDispatching || state->live != nullptr) {
+  if (state->isDispatching()) {
     return call.fail({DomErrorType::InvalidStateError, "The event is already being sent"});
   }
   const JSValue object = JS_DupValue(call.context(), call.argument(0));
-  state->isDispatching = true;
   const bool succeeded = Dispatch(call, *target, object, *state);
-  state->isDispatching = false;
   state->isStopped = false;
   state->isStoppedImmediately = false;
   const bool wasPrevented = state->defaultPrevented();

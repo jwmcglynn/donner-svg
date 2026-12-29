@@ -43,21 +43,23 @@ struct ScriptEvent {
   JSValue detail = JS_NULL;           ///< Value of `detail`. Owned.
   bool bubbles = false;               ///< Value of `bubbles`.
   bool cancelable = false;            ///< Value of `cancelable`.
-  bool wasPrevented = false;          ///< Whether it was prevented outside of \ref sentPrevented.
+  bool wasPrevented = false;          ///< Whether it was prevented while no listener ran.
   bool isTrusted = false;             ///< Whether the event comes from the application.
-  bool isDispatching = false;         ///< Whether a script is sending the event.
   bool isStopped = false;             ///< Whether `stopPropagation` was called before it was sent.
   bool isStoppedImmediately = false;  ///< Same for `stopImmediatePropagation`.
   svg::DomEvent::Phase phase = svg::DomEvent::Phase::None;  ///< Value of `eventPhase`.
-  /// Whether the event that was sent last was prevented. Follows it until its end, because a
-  /// listener that is not a script can prevent it later. Null if it was not yet sent.
-  std::shared_ptr<const std::atomic<bool>> sentPrevented;
+  /// Status of the event that was sent last. It can change while no script runs. Null if this one
+  /// was not yet sent.
+  std::shared_ptr<const svg::DomEvent::Status> sent;
   std::optional<svg::DomPointerData> pointer;  ///< State of the pointer, if any.
 
   /// Value of `defaultPrevented`.
   bool defaultPrevented() const {
-    return wasPrevented || (sentPrevented != nullptr && *sentPrevented);
+    return wasPrevented || (sent != nullptr && sent->defaultPrevented);
   }
+
+  /// Whether the event is being sent, by a script or by the application.
+  bool isDispatching() const { return sent != nullptr && sent->isDispatching; }
 };
 
 /**
@@ -128,8 +130,8 @@ public:
 private:
   /// The object of an event that exists.
   struct Attached {
-    svg::DomEvent::EndFlag lifetime;  ///< See \ref svg::DomEvent::lifetime.
-    JSValue object;                   ///< Owned.
+    std::shared_ptr<const svg::DomEvent::Status> status;  ///< Status of the event.
+    JSValue object;                                       ///< Owned.
   };
 
   static void Finalize(JSRuntime* runtime, JSValueConst value);

@@ -6,7 +6,6 @@
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
-#include <atomic>
 #include <memory>
 #include <optional>
 #include <string>
@@ -192,17 +191,23 @@ TEST_P(DomEventTest, PreventDefaultNeedsACancelableEventAndAnActiveListener) {
   EXPECT_THAT(element("r").dispatchEvent(passive), HoldsValue(true));
 }
 
-TEST_P(DomEventTest, DefaultPreventedFlagOutlivesTheEvent) {
-  element("r").addEventListener("click", [](DomEvent& event) { event.preventDefault(); });
-  std::shared_ptr<const std::atomic<bool>> flag;
+TEST_P(DomEventTest, StatusFollowsTheEventToItsEnd) {
+  std::shared_ptr<const DomEvent::Status> status;
+  element("r").addEventListener("click", [&status](DomEvent& event) {
+    EXPECT_TRUE(status->isDispatching);
+    event.preventDefault();
+  });
   {
     DomEvent event("click", {.cancelable = true});
-    flag = event.defaultPreventedFlag();
-    EXPECT_FALSE(*flag);
+    status = event.status();
+    EXPECT_FALSE(status->isDispatching);
+    EXPECT_FALSE(status->defaultPrevented);
     EXPECT_THAT(element("r").dispatchEvent(event), HoldsValue(false));
-    EXPECT_EQ(event.defaultPreventedFlag(), flag);
+    EXPECT_FALSE(status->isDispatching);
+    EXPECT_FALSE(status->hasEnded);
   }
-  EXPECT_TRUE(*flag);
+  EXPECT_TRUE(status->defaultPrevented);
+  EXPECT_TRUE(status->hasEnded);
 }
 
 TEST_P(DomEventTest, OnceListenerRunsOnceEvenIfItSendsTheEventAgain) {
