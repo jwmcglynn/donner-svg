@@ -1612,7 +1612,7 @@ interactivity_accessibility	val:cursor/all-scroll	conformant	-	-	yes
 interactivity_accessibility	val:cursor/zoom-in	conformant	-	-	yes
 interactivity_accessibility	val:cursor/zoom-out	conformant	-	-	yes
 interactivity_accessibility	val:cursor/<url>	partial	low	M	yes
-interactivity_accessibility	val:cursor/<url-set>	missing	low	S	no
+interactivity_accessibility	val:cursor/<url-set>	partial	low	S	yes
 interactivity_accessibility	val:cursor/<number>{2}	conformant	-	-	yes
 interactivity_accessibility	prop:touch-action	not-applicable	-	-	no
 interactivity_accessibility	feat:svg2/interact-hit-topmost-target	conformant	-	-	yes

@@ -4,29 +4,18 @@ load("@bazel_skylib//rules:common_settings.bzl", "BuildSettingInfo")
 load("//build_defs:wasm_execution.bzl", "WASM_EXECUTION_OPTIONS", "wasm_execution_options")
 load("//build_defs:wasm_profiles.bzl", "WASM_OPTION_INPUTS", "WASM_OPTION_OUTPUTS", "wasm_profile_options")
 
+# The profile of the standalone module with the text tier on. Sharing it keeps the compile options of
+# the two modules equal, so that a CI run compiles their common sources once.
 def _geode_browser_test_transition_impl(settings, _attr):
-    return wasm_execution_options(settings) | {
-        "//donner/svg/renderer/wasm:enable_wasm": True,
-        "//donner/svg/renderer:renderer_backend": "geode",
-        "//donner/svg/renderer:text": True,
-        "//donner/svg/renderer:text_full": False,
-        "//donner/svg/renderer/geode:enable_geode": True,
-        "//donner/svg/renderer/geode:browser_backend": True,
-        "//command_line_option:compilation_mode": "opt",
-    }
+    options = wasm_profile_options(settings, "wasm-geode")
+    options.update(wasm_execution_options(settings))
+    options["//donner/svg/renderer:text"] = True
+    return options
 
 _geode_browser_test_transition = transition(
     implementation = _geode_browser_test_transition_impl,
-    inputs = WASM_EXECUTION_OPTIONS,
-    outputs = WASM_EXECUTION_OPTIONS + [
-        "//donner/svg/renderer/wasm:enable_wasm",
-        "//donner/svg/renderer:renderer_backend",
-        "//donner/svg/renderer:text",
-        "//donner/svg/renderer:text_full",
-        "//donner/svg/renderer/geode:enable_geode",
-        "//donner/svg/renderer/geode:browser_backend",
-        "//command_line_option:compilation_mode",
-    ],
+    inputs = WASM_OPTION_INPUTS + WASM_EXECUTION_OPTIONS,
+    outputs = WASM_OPTION_OUTPUTS + WASM_EXECUTION_OPTIONS,
 )
 
 def _test_package_impl(ctx):
@@ -89,11 +78,13 @@ def _geode_browser_config_probe_impl(ctx):
         "browser_backend": ctx.attr._browser[BuildSettingInfo].value,
         "renderer_wasm_enabled": ctx.attr._wasm[BuildSettingInfo].value,
         "compilation_mode": ctx.var["COMPILATION_MODE"],
+        "cxxopts": ctx.fragments.cpp.cxxopts,
     }))
     return [DefaultInfo(files = depset([output]))]
 
 geode_browser_config_probe = rule(
     implementation = _geode_browser_config_probe_impl,
+    fragments = ["cpp"],
     attrs = {
         "_renderer": attr.label(default = "//donner/svg/renderer:renderer_backend"),
         "_text": attr.label(default = "//donner/svg/renderer:text"),

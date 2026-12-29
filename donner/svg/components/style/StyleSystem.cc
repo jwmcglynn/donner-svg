@@ -6752,6 +6752,7 @@ void RecordOccurrencePseudoDecoration(const PropertyRegistry& activeLayer,
 template <typename PropType>
 void RecordOccurrencePseudoOverrideProp(const PropertyRegistry& resolvedLayer, const PropType& prop,
                                         StyleSystem::OccurrencePseudoMetadata& outMeta) {
+  outMeta.firstLetterOverridesLineHeight |= resolvedLayer.isInlineBoxHeightProperty(&prop);
   if constexpr (std::is_same_v<PropType, decltype(resolvedLayer.fill)>) {
     if (&prop == &resolvedLayer.fill) {
       outMeta.overridesFill = true;
@@ -7042,6 +7043,10 @@ std::shared_ptr<const CustomPropertyMap> ApplyOccurrenceFirstLineLayer(
       /*allowAllResolvedVars=*/isRootSpan,
       /*allowInheritedResolvedVars=*/!isRootSpan, currentCustomProperties, merged, outMeta,
       outMeta ? &outMeta->firstLineDecoration : nullptr, metricsResolver);
+  if (outMeta != nullptr) {
+    // INVARIANT: only an override by the later `::first-letter` layer counts.
+    outMeta->firstLetterOverridesLineHeight = false;
+  }
   if (GetOccurrencePseudoStyleBudget(registry).rejected()) {
     return nullptr;
   }
