@@ -1747,6 +1747,17 @@ function responsivenessPerfTarget(project) {
   return `browser_responsiveness_perf_test_${project.replaceAll("-", "_")}`;
 }
 
+// Checks that the Perf workflow's build and test commands both pass `flag`.
+function assertPerfFlag(workflow, flag) {
+  const start = workflow.indexOf("\n      PERF_FLAGS: >-\n");
+  assert.ok(start >= 0, "the Perf job must define PERF_FLAGS");
+  const flags = workflow.slice(start, workflow.indexOf("\n    steps:\n", start));
+  assert.ok(flags.split(/\n\s+/).includes(flag), `PERF_FLAGS must hold ${flag}`);
+  assert.equal(workflow.split("PERF_FLAGS:").length - 1, 1, "no step may redefine PERF_FLAGS");
+  assert.match(perfStep(workflow, "Build perf-tagged targets"), /bazelisk build \$PERF_FLAGS /);
+  assert.match(perfStep(workflow, "Test perf-tagged targets"), /bazelisk test \$PERF_FLAGS\n/);
+}
+
 // The body of the Perf workflow step named `name`, up to the next step.
 function perfStep(workflow, name) {
   const start = workflow.indexOf(`- name: ${name}`);
@@ -1762,9 +1773,9 @@ test("only the hosted macOS Perf job reports latency gates without enforcing the
     [["xcode-27", "report"], ["ubuntu-24.04", "enforce"]],
     "only the GitHub-hosted macOS entry, which runs the browser lane, may report gate misses",
   );
-  assert.match(
-    perfStep(workflow, "Test perf-tagged targets"),
-    /--test_env=DONNER_BROWSER_LATENCY_GATES=\$\{\{ matrix\.latency_gates \}\}/,
+  assertPerfFlag(
+    workflow,
+    "--test_env=DONNER_BROWSER_LATENCY_GATES=${{ matrix.latency_gates }}",
   );
   const summaryStep = perfStep(workflow, "Summarize interaction latency gates");
   assert.ok(
@@ -2095,9 +2106,9 @@ test("only the hosted macOS Perf job reports the completion checks without enfor
     perfMatrixSetting(workflow, "completion_checks"),
     [["xcode-27", "report"], ["ubuntu-24.04", "enforce"]],
   );
-  assert.match(
-    perfStep(workflow, "Test perf-tagged targets"),
-    /--test_env=DONNER_BROWSER_COMPLETION_CHECKS=\$\{\{ matrix\.completion_checks \}\}/,
+  assertPerfFlag(
+    workflow,
+    "--test_env=DONNER_BROWSER_COMPLETION_CHECKS=${{ matrix.completion_checks }}",
   );
 });
 

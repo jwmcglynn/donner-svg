@@ -2417,7 +2417,9 @@ class SecurityWorkflowPolicyTest(unittest.TestCase):
 
     def test_action_cache_save_is_the_last_step_of_every_restoring_job(self):
         # Eviction must see every Bazel command's cache use, and a job that restores without
-        # saving would freeze its namespace's snapshot on main.
+        # saving would freeze its namespace's snapshot on main. The Perf job saves earlier, as
+        # test_perf_saves_its_build_before_the_uncached_tests checks.
+        perf = ".github/workflows/perf.yml:perf"
         action = "./.github/actions/cache-bazel-actions"
         restoring = 0
         for path, text in sorted(self.supply_chain_files.items()):
@@ -2432,14 +2434,30 @@ class SecurityWorkflowPolicyTest(unittest.TestCase):
                 self.assertEqual(2, len(steps), where)
                 restore, save = steps
                 self.assertIsNone(_with_key(restore, "mode", 8), where)
+                self.assertIsNone(_step_key(restore, "if", 8), where)
                 self.assertEqual("save", _with_key(save, "mode", 8), where)
                 self.assertIsNone(_step_key(save, "if", 8), where)
                 self.assertEqual(_with_key(restore, "namespace", 8),
                                  _with_key(save, "namespace", 8), where)
+                if where == perf:
+                    continue
                 self.assertEqual(save, _steps(job)[-1], where)
                 # tools/ci_runner_loss_rerun.py treats a step of this name as post-job cleanup.
                 self.assertEqual("Save Bazel action cache", _step_key(save, "name", 8), where)
-        self.assertEqual(3, restoring)
+        self.assertEqual(4, restoring)
+
+    def test_perf_saves_its_build_before_the_uncached_tests(self):
+        # The uncached tests take as long as the build. Saving between the two keeps the build
+        # when the tests reach the job limit, because a cancelled job runs no later step.
+        job = _jobs(self.supply_chain_files[".github/workflows/perf.yml"])["perf"]
+        names = [_step_key(step, "name", 8) for step in _steps(job)]
+        at = names.index("Save Bazel action cache before the tests")
+        build, save, test = _steps(job)[at - 1:at + 2]
+        self.assertEqual(["Build perf-tagged targets", "Test perf-tagged targets"],
+                         [names[at - 1], names[at + 1]])
+        self.assertEqual("save", _with_key(save, "mode", 8))
+        self.assertIn("bazelisk build ", build)
+        self.assertIn("--nocache_test_results", test)
 
     def test_only_main_pushes_save_actions_caches(self):
         self.assertEqual([], _cache_write_violations(self.supply_chain_files))

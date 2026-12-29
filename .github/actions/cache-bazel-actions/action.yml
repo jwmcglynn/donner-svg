@@ -2,7 +2,7 @@ name: Cache Bazel action outputs
 description: >-
   Restore compatible action outputs (mode restore, before the first Bazel command) and save a
   bounded snapshot of them from the first successful main build of each six-hour period (mode
-  save, as the job's last step).
+  save, after its Bazel builds).
 inputs:
   namespace:
     description: Build family sharing compatible action outputs on this runner platform.
