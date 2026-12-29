@@ -224,7 +224,7 @@ struct KeptPlaceholder {
 struct SiblingRun {
   Entity parent = entt::null;
   std::size_t firstIndex = 0;
-  std::size_t lastIndex = 0;  // exclusive
+  std::size_t lastIndex = 0;  ///< Exclusive.
   std::size_t docStart = 0;
   std::size_t docEnd = 0;
   std::size_t parentOpenEnd = 0;
@@ -3854,11 +3854,9 @@ void ApplyPreparedPaneEdit(SourceViewImpl& impl, const SourceEdit& edit,
     result.limitExceeded = true;
     result.diagnostic = ErrorInEdit("Source text exceeds maximum configured size");
     RecordEditAsDraft(impl, edit, resolved, result);
-  } else if (!resolved.foldedDraftRanges.empty() &&
-             TryRestoreFoldedDraftToCleanSource(impl, resolved, ensureCandidatePane(),
-                                                edit.deferDraftRetry, result)) {
-    // Draft restored to clean document bytes.
-  } else {
+  } else if (resolved.foldedDraftRanges.empty() ||
+             !TryRestoreFoldedDraftToCleanSource(impl, resolved, ensureCandidatePane(),
+                                                 edit.deferDraftRetry, result)) {
     if (!impl.drafts.empty()) {
       (void)ensureCandidatePane();
     }

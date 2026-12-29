@@ -246,6 +246,12 @@ private:
       case 3: typeAtInvalidPlace(before); return;
       case 4: retryDrafts(before); return;
       case 5: clearLimitDrafts(before); return;
+      default: runCanvasStep(kind, before); return;
+    }
+  }
+
+  void runCanvasStep(std::size_t kind, const ModelText& before) {
+    switch (kind) {
       case 6: setAttribute(before); return;
       case 7: removeAttribute(before); return;
       case 8: insertNewElement(before); return;

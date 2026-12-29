@@ -36,9 +36,9 @@ std::string_view SafeSlice(std::string_view text, std::size_t start, std::size_t
 }
 
 SourceDraft MergeOverlapping(std::string_view documentText, SourceDraft acc, SourceDraft draft) {
-  // Folded drafts are erased before `insertOrMerge` is called, so any remaining draft that touches
-  // `draft` sits strictly before or after it (including two point drafts at the same offset, where
-  // `draft` was typed in front of `acc`).
+  // INVARIANT: Folded drafts are erased before `insertOrMerge` is called, so any remaining draft
+  // that touches `draft` sits strictly before or after it (including two point drafts at the same
+  // offset, where `draft` was typed in front of `acc`).
   if (draft.end <= acc.start) {
     return MergeTwoDrafts(documentText, draft, acc);
   }

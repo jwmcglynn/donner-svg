@@ -677,8 +677,6 @@ bool RegistryHasEntityExpandedNodes(const Registry& registry, Entity rootEntity)
   return false;
 }
 
-// --- SourceView::Impl ---
-
 SourceViewImpl::SourceViewImpl(SVGDocument doc, std::string text, std::size_t prolog,
                                std::size_t epilog, const SourceView::Options& opts)
     : document(std::move(doc)),
@@ -980,8 +978,6 @@ std::optional<SourceRange> SourceViewImpl::attributeValueRange(
   return attr.has_value() ? std::optional<SourceRange>(attr->valueRange) : std::nullopt;
 }
 
-// --- SourceViewImpl::Observer ---
-
 std::optional<SourceRange> SourceViewImpl::Observer::nodeRange(EntityHandle node) const {
   return node.valid() ? owner_.nodeRange(node.entity()) : std::nullopt;
 }
@@ -1007,8 +1003,6 @@ std::optional<SourceRange> SourceViewImpl::Observer::attributeValueRange(
     EntityHandle node, const xml::XMLQualifiedNameRef& name) const {
   return node.valid() ? owner_.attributeValueRange(node.entity(), name) : std::nullopt;
 }
-
-// --- SourceView public API ---
 
 SourceView::SourceView(std::unique_ptr<SourceViewImpl> impl) : impl_(std::move(impl)) {}
 SourceView::~SourceView() = default;

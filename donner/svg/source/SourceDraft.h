@@ -36,7 +36,6 @@ struct SourceDraft {
   /// Whether this draft covers or sits inside `[rangeStart, rangeEnd)`.
   [[nodiscard]] bool overlapsRange(std::size_t rangeStart, std::size_t rangeEnd) const {
     if (start == end) {
-      // Point insertion draft sits strictly inside (rangeStart, rangeEnd), or equals a point edit.
       return (rangeStart == rangeEnd) ? (start == rangeStart)
                                       : (start > rangeStart && start < rangeEnd);
     }
