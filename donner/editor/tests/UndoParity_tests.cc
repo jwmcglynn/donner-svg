@@ -784,6 +784,135 @@ TEST(UndoParityTests, TextTypedDuringARenderKeepsAReleasedDrag) {
   EXPECT_THAT(h.app_.document().sourceText(), Eq(both));
 }
 
+TEST(UndoParityTests, TextTypedDuringARenderKeepsAReleasedDragOfTwoShapes) {
+  UndoParityHarness h;
+  const std::string moved = Replaced(Replaced(std::string(kParitySvg), "fill=\"red\"",
+                                              "fill=\"red\" transform=\"translate(25)\""),
+                                     "fill=\"blue\"", "fill=\"blue\" transform=\"translate(25)\"");
+  const std::string both = InsertedBefore(moved, "blue", "dark");
+  const std::optional<svg::SVGElement> rect = h.app_.document().document().querySelector("#r1");
+  const std::optional<svg::SVGElement> circle = h.app_.document().document().querySelector("#c1");
+  ASSERT_THAT(rect, Ne(std::nullopt));
+  ASSERT_THAT(circle, Ne(std::nullopt));
+  h.app_.setSelection(std::vector<svg::SVGElement>{*circle, *rect});
+
+  // The drag starts on the circle, so its attribute is written first. The one of the rectangle is
+  // written second, and moves the text of the circle.
+  h.selectTool_.onMouseDown(h.app_, Vector2d(120.0, 120.0), MouseModifiers{});
+  h.selectTool_.onMouseMove(h.app_, Vector2d(145.0, 120.0), /*buttonHeld=*/true);
+  h.finishFrame();
+  h.selectTool_.onMouseUp(h.app_, Vector2d(145.0, 120.0));
+
+  tests::HeldDocumentAccess render(h.app_.document().document());
+  render.letEnd();
+  h.typeBefore("blue", "dark");
+  h.pauseTypingDuringRender();
+  render.release();
+  h.pauseTyping();
+
+  EXPECT_THAT(h.app_.document().sourceText(), Eq(both));
+  h.expectUndoAndRedoThrough({std::string(kParitySvg), moved, both});
+}
+
+TEST(UndoParityTests, TypedTextThatConflictsWithOneShapeOfADragKeepsTheOtherShape) {
+  UndoParityHarness h;
+  const std::optional<svg::SVGElement> rect = h.app_.document().document().querySelector("#r1");
+  const std::optional<svg::SVGElement> circle = h.app_.document().document().querySelector("#c1");
+  ASSERT_THAT(rect, Ne(std::nullopt));
+  ASSERT_THAT(circle, Ne(std::nullopt));
+  h.app_.applyMutation(EditorCommand::SetAttributeCommand(*circle, "fill", "green"));
+  h.app_.applyMutation(EditorCommand::SetAttributeCommand(*rect, "x", "35"));
+
+  h.typeBefore("lue\"", "right b");
+  h.pauseTyping();
+
+  h.expectPane(Replaced(Replaced(std::string(kParitySvg), "x=\"10\"", "x=\"35\""), "blue",
+                        "bright blue"));
+}
+
+/// Make more canvas edits than the document keeps for the source pane.
+///
+/// @return \p text with these edits.
+std::string MakeTooManyCanvasEdits(UndoParityHarness& h, std::string text) {
+  const std::optional<svg::SVGElement> rect = h.app_.document().document().querySelector("#r1");
+  const std::optional<svg::SVGElement> circle = h.app_.document().document().querySelector("#c1");
+  EXPECT_THAT(rect, Ne(std::nullopt));
+  EXPECT_THAT(circle, Ne(std::nullopt));
+  if (!rect.has_value() || !circle.has_value()) {
+    return text;
+  }
+  for (std::size_t i = 0; i <= AsyncSVGDocument::kMaxUnmirroredSourceDeltas; ++i) {
+    h.app_.applyMutation(
+        EditorCommand::SetAttributeCommand(*rect, "width", i % 2 == 0 ? "44" : "55"));
+    EXPECT_TRUE(h.app_.flushFrame());
+  }
+  h.app_.applyMutation(EditorCommand::SetAttributeCommand(*rect, "width", "666"));
+  h.app_.applyMutation(EditorCommand::SetAttributeCommand(*circle, "r", "7"));
+  EXPECT_TRUE(h.app_.flushFrame());
+  return Replaced(Replaced(std::move(text), "width=\"30\"", "width=\"666\""), "r=\"20\"",
+                  "r=\"7\"");
+}
+
+TEST(UndoParityTests, TextTypedAfterTooManyCanvasEditsIsKept) {
+  UndoParityHarness h;
+  const std::string edited = MakeTooManyCanvasEdits(h, std::string(kParitySvg));
+
+  h.typeBefore("<circle", "<!--typed-->");
+  h.pauseTyping();
+
+  h.expectPane(InsertedBefore(edited, "<circle", "<!--typed-->"));
+  h.triggerUndo();
+  h.expectPane(edited);
+}
+
+TEST(UndoParityTests, TextThatWaitsForAPauseIsKeptAfterTooManyCanvasEdits) {
+  UndoParityHarness h;
+  h.typeBefore("<circle", "<!--a-->");
+  h.typeBefore("<circle", "<!--b-->");
+  ASSERT_TRUE(h.controller_.hasPendingSourceTextSync());
+  const std::string expected =
+      MakeTooManyCanvasEdits(h, InsertedBefore(std::string(kParitySvg), "<circle",
+                                               "<!--a--><!--b-->"));
+
+  h.finishFrame();
+  EXPECT_THAT(h.textEditor_.getText(), Eq(expected));
+  const std::size_t cursor =
+      h.textEditor_.getByteOffsetAtCoordinates(h.textEditor_.getCursorPosition());
+  EXPECT_THAT(cursor, Eq(expected.find("<circle"))) << "the next key goes to another place";
+  h.pauseTyping();
+
+  h.expectPane(expected);
+}
+
+TEST(UndoParityTests, TextThatWaitsForAPauseIsKeptByAnUndo) {
+  UndoParityHarness h;
+  h.typeBefore("<circle", "<!--a-->");
+  h.app_.undo();
+  h.typeBefore("<rect", "<!--b-->");
+  ASSERT_TRUE(h.controller_.hasPendingSourceTextSync());
+
+  h.finishFrame();
+  h.pauseTyping();
+
+  h.expectPane(InsertedBefore(std::string(kParitySvg), "<rect", "<!--b-->"));
+}
+
+TEST(UndoParityTests, TextTypedJustBeforeAWritebackReachesTheDocument) {
+  UndoParityHarness h;
+  const std::optional<svg::SVGElement> rect = h.app_.document().document().querySelector("#r1");
+  ASSERT_THAT(rect, Ne(std::nullopt));
+  h.app_.applyMutation(EditorCommand::SetAttributeCommand(*rect, "x", "35"));
+  h.textEditor_.setCursorPosition(
+      h.textEditor_.getCoordinatesAtByteOffset(kParitySvg.find("<circle")));
+  h.textEditor_.insertText("<!--typed-->");
+
+  h.finishFrame();
+  h.pauseTyping();
+
+  h.expectPane(InsertedBefore(Replaced(std::string(kParitySvg), "x=\"10\"", "x=\"35\""),
+                              "<circle", "<!--typed-->"));
+}
+
 TEST(UndoParityTests, TextTypedDuringRendersEditsTheOpenDocument) {
   UndoParityHarness h;
   const std::optional<svg::SVGElement> rect = h.app_.document().document().querySelector("#r1");
