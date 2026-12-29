@@ -233,7 +233,8 @@ executes no scripts. Available today:
   `pointer-events`, and `HitTestMode::EditorSelection` tests visible painted geometry for editor
   selection. `captureHitTest` returns an immutable `HitTestSnapshot` for one rendered frame.
 - `DonnerController::cursorAt` returns the inherited CSS `cursor` value, and `hitTestLink`
-  resolves the enclosing `<a>` so the host can drive link hover and activation.
+  resolves the enclosing `<a>`, including one inside text content, so the host can drive link hover
+  and activation.
 - `SVGDocument::dispatchMouseEvent` and `dispatchAnimationEvent` deliver host events to declarative
   animation begin/end triggers.
 
@@ -247,8 +248,6 @@ Remaining:
       intersecting a rectangle and for an element's world bounds.
 - [ ] `pointer-events` hit testing for text, images, and clipped content
       ([#1233](https://github.com/jwmcglynn/donner/issues/1233)).
-- [ ] Inline `<a>` link hit testing inside text content
-      ([#1240](https://github.com/jwmcglynn/donner/issues/1240)).
 - [ ] `cursor` `image-set()`, base URL resolution, loading, and platform mapping
       ([#1234](https://github.com/jwmcglynn/donner/issues/1234)).
 - [ ] `<use>` instance interaction in the editor
