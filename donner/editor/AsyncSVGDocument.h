@@ -59,7 +59,8 @@ public:
     /// Why a `PasteShapes` command was refused; empty when none was. Set even when the flush
     /// applied nothing.
     std::string pasteError;
-    std::vector<xml::XMLSourceDelta> sourceDeltas;
+    /// Changes of the source, in the order in which they were made.
+    std::vector<svg::source::SourceByteDelta> sourceDeltas;
     /// Pane-space forward byte changes emitted by undo-recording commands in this flush.
     std::vector<UndoTextChange> undoChanges;
     /// Selection opening-tag pane offsets to restore when an `ApplyUndoStep` command ran.
@@ -201,11 +202,13 @@ public:
    * the source pane mirrors them. These accumulate until taken. Replacing the document discards
    * them, because they describe source that no longer exists.
    *
-   * Hosts without a source pane never take them, so at most `kMaxUnmirroredSourceDeltas` are kept.
-   * Past that the list is dropped and this returns `std::nullopt` once: the caller must mirror the
-   * whole source instead.
+   * Hosts without a source pane never take them, so at most `kMaxUnmirroredSourceDeltas` with
+   * `kMaxUnmirroredSourceDeltaBytes` of text are kept. Past that the list is dropped and this
+   * returns `std::nullopt` once: the caller must compare its text with the whole source instead.
    */
-  [[nodiscard]] std::optional<std::vector<xml::XMLSourceDelta>> takeUnmirroredSourceDeltas() {
+  [[nodiscard]] std::optional<std::vector<svg::source::SourceByteDelta>>
+  takeUnmirroredSourceDeltas() {
+    unmirroredSourceDeltaBytes_ = 0;
     if (std::exchange(unmirroredSourceDeltasOverflowed_, false)) {
       return std::nullopt;
     }
@@ -214,6 +217,8 @@ public:
 
   /// Most flushed source deltas kept for `takeUnmirroredSourceDeltas()` before they are dropped.
   static constexpr std::size_t kMaxUnmirroredSourceDeltas = 4096;
+  /// Most bytes of old and new text in these deltas.
+  static constexpr std::size_t kMaxUnmirroredSourceDeltaBytes = 16u * 1024u * 1024u;
 
   /// Advances on every change that can alter a clip guide without changing the selected
   /// element's transform. Unlike lastFlushResult(), survives no-op frame flushes.
@@ -373,12 +378,15 @@ private:
   std::vector<ParseDiagnostic> parseDiagnostics_;
   std::uint64_t parseDiagnosticsRevision_ = 0;
   /// Keep `sourceDeltas` for `takeUnmirroredSourceDeltas()`, or mark the list overflowed.
-  void appendUnmirroredSourceDeltas(const std::vector<xml::XMLSourceDelta>& sourceDeltas);
+  void appendUnmirroredSourceDeltas(
+      const std::vector<svg::source::SourceByteDelta>& sourceDeltas);
 
   FlushResult lastFlushResult_;
   /// Flushed source deltas not yet taken by `takeUnmirroredSourceDeltas()`.
-  std::vector<xml::XMLSourceDelta> unmirroredSourceDeltas_;
-  /// Set when more than `kMaxUnmirroredSourceDeltas` accumulated and the list was dropped.
+  std::vector<svg::source::SourceByteDelta> unmirroredSourceDeltas_;
+  /// Bytes of text in `unmirroredSourceDeltas_`.
+  std::size_t unmirroredSourceDeltaBytes_ = 0;
+  /// Set when more deltas accumulated than are kept and the list was dropped.
   bool unmirroredSourceDeltasOverflowed_ = false;
   /// True after a refused edit hit a limit until cleared or replaced.
   bool lastEditExceededLimit_ = false;

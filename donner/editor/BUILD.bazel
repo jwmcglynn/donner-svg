@@ -870,6 +870,7 @@ donner_cc_library(
         "//donner/base/xml",
         "//donner/css",
         "//donner/svg/internal:transient_transform",
+        "//donner/svg/source:source_view",
     ],
 )
 
@@ -1505,6 +1506,7 @@ donner_cc_library(
         "//donner/base/xml",
         "//donner/svg",
         "//donner/svg/parser",
+        "//donner/svg/source:source_view",
     ],
 )
 

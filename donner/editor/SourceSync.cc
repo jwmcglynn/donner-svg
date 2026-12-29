@@ -398,7 +398,7 @@ struct CommittedSourceStepResult {
   bool ok = false;
   /// Whether the pane text has the edit, also if the document did not accept it.
   bool changedText = false;
-  xml::XMLSourceDelta delta;
+  svg::source::SourceByteDelta delta;
 };
 
 std::size_t ShiftedOffset(const SourceEditIntent& edit, std::ptrdiff_t offsetShift) {
@@ -409,6 +409,7 @@ CommittedSourceStepResult ApplyCommittedSourceEditStep(
     EditorApp& app, const SourceEditIntent& edit, std::ptrdiff_t offsetShift,
     std::uint64_t expectedVersion, const std::vector<SelectionRemapTarget>& selection) {
   const std::size_t shiftedOffset = ShiftedOffset(edit, offsetShift);
+  const std::string before = app.document().paneText();
   auto result = app.document().applySourceEdit(svg::source::SourceEdit{
       .start = shiftedOffset,
       .end = shiftedOffset + edit.removedLength,
@@ -424,16 +425,24 @@ CommittedSourceStepResult ApplyCommittedSourceEditStep(
   if (!ProjectCommittedSource(app, result, selection)) {
     return CommittedSourceStepResult{.ok = false, .changedText = true};
   }
+  const xml::XMLSourceDelta& delta = result.sourceDeltas.front();
   return CommittedSourceStepResult{
       .ok = true,
       .changedText = true,
-      .delta = result.sourceDeltas.front(),
+      .delta =
+          {
+              .start = app.document().sourceView().paneToDocumentOffset(delta.offset),
+              .paneStart = delta.offset,
+              .oldLength = delta.removedLength,
+              .newText = app.document().paneText().substr(delta.offset, delta.insertedLength),
+              .oldText = before.substr(delta.offset, delta.removedLength),
+          },
   };
 }
 
 }  // namespace
 
-std::optional<std::vector<xml::XMLSourceDelta>> CommitStructuredSourceEdits(
+std::optional<std::vector<svg::source::SourceByteDelta>> CommitStructuredSourceEdits(
     EditorApp& app, std::span<const SourceEditIntent> edits, std::uint64_t sourceVersion) {
   if (!ValidateStructuredSourceEdits(app, edits)) {
     return std::nullopt;
@@ -441,7 +450,7 @@ std::optional<std::vector<xml::XMLSourceDelta>> CommitStructuredSourceEdits(
 
   const std::string before = app.document().paneText();
   const auto selection = CaptureSelectionRemapTargets(app);
-  std::vector<xml::XMLSourceDelta> deltas;
+  std::vector<svg::source::SourceByteDelta> deltas;
   deltas.reserve(edits.size());
 
   // INVARIANT: Each edit is taken back alone. One edit over all of them would contain the broken
@@ -469,19 +478,18 @@ std::optional<std::vector<xml::XMLSourceDelta>> CommitStructuredSourceEdits(
       }
       return std::nullopt;
     }
-    offsetShift += static_cast<std::ptrdiff_t>(step.delta.insertedLength) -
-                   static_cast<std::ptrdiff_t>(step.delta.removedLength);
+    offsetShift += static_cast<std::ptrdiff_t>(step.delta.newText.size()) -
+                   static_cast<std::ptrdiff_t>(step.delta.oldLength);
     expectedVersion = app.document().sourceView().sourceVersion();
     deltas.push_back(step.delta);
   }
   return deltas;
 }
 
-std::optional<xml::XMLSourceDelta> CommitStructuredSourceEdit(EditorApp& app,
-                                                              const SourceEditIntent& edit,
-                                                              std::uint64_t sourceVersion) {
+std::optional<svg::source::SourceByteDelta> CommitStructuredSourceEdit(
+    EditorApp& app, const SourceEditIntent& edit, std::uint64_t sourceVersion) {
   const SourceEditIntent single[1] = {edit};
-  std::optional<std::vector<xml::XMLSourceDelta>> deltas =
+  std::optional<std::vector<svg::source::SourceByteDelta>> deltas =
       CommitStructuredSourceEdits(app, single, sourceVersion);
   if (!deltas.has_value() || deltas->size() != 1) {
     return std::nullopt;
