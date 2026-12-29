@@ -11,7 +11,6 @@ using ::testing::Field;
 using ::testing::Gt;
 using ::testing::ResultOf;
 using tests::PollForResult;
-using tests::PollUntil;
 using tests::WaitForIdle;
 using tests::WaitForNoRenderInFlight;
 using tests::WaitUntil;
