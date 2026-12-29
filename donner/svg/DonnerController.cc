@@ -356,6 +356,7 @@ std::optional<DonnerController::TextOccurrenceGeometry> DonnerController::textOc
       !registry.ctx().contains<TextEngine>()) {
     return std::nullopt;
   }
+  const components::StyleResourceBudget::ScopedOccurrenceWork queryStyleWork(registry);
   const Entity source = text.entityHandle().entity();
   std::optional<Entity> occurrenceEntity;
   for (const Entity entity : registry.view<const components::RenderingInstanceComponent>()) {

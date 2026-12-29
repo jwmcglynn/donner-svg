@@ -9,8 +9,6 @@ Each dep listed here is load-bearing for a feature that is opt-in and NOT
 shipped over BCR:
 
 - sheenbidi_unicode_data: Unicode BiDi conformance data (tests only)
-- harfbuzz        : Text shaping                (--config=text-full)
-- woff2           : WOFF2 font format           (--config=text-full)
 - wgpu_native     : WebGPU (Geode renderer)     (--//donner/svg/renderer/geode:enable_geode=true)
 - tracy           : In-process profiling client (//donner/editor only — see check_banned_patterns.py)
 - bazel_clang_tidy: clang-tidy aspect           (--config=clang-tidy)
@@ -46,40 +44,6 @@ def _non_bcr_deps_impl(mctx):
         sha256 = "86c56014034739ba39a24c23eb00323b0bf6f737354f665786015fca842af786",
         strip_prefix = "SheenBidi-3.0.0",
         urls = ["https://github.com/Tehreer/SheenBidi/archive/refs/tags/v3.0.0.tar.gz"],
-    )
-
-    # WOFF2 text support. Gated on //donner/svg/renderer:text_full_enabled.
-    #
-    # The release tag's source archive, pinned by its SHA-256. Its `brotli` submodule is empty;
-    # the decoder builds against the `brotli` module instead.
-    http_archive(
-        name = "woff2",
-        build_file = "//third_party:BUILD.woff2",
-        sha256 = "d57762026a77a83f85f6fac7b73fbf431e3258305cdfd8497447bad5b36f36c3",
-        strip_prefix = "woff2-1.0.3",
-        patches = ["//third_party:woff2_bounded_decode.patch"],
-        patch_args = ["-p1"],
-        urls = ["https://github.com/google/woff2/archive/refs/tags/v1.0.3.tar.gz"],
-    )
-
-    # HarfBuzz text shaping. Gated on //donner/svg/renderer:text_full_enabled.
-    #
-    # Fetched as the release tag's source archive and pinned by its SHA-256, so a
-    # moved tag fails the fetch instead of changing the shipped sources. The
-    # archive holds the same tree as a checkout of the tag.
-    #
-    http_archive(
-        name = "harfbuzz",
-        build_file = "//third_party:BUILD.harfbuzz",
-        sha256 = "4e0a74d85b38a5ade5e4556e00d07fbfb9fa6b0ef24816949d46518fea89e2df",
-        strip_prefix = "harfbuzz-15.2.0",
-        patches = ["//third_party:harfbuzz_vertical_no_var_guard.patch"],
-        patch_args = ["-p1"],
-        urls = ["https://github.com/harfbuzz/harfbuzz/archive/refs/tags/15.2.0.tar.gz"],
-        patch_cmds = [
-            "cat > src/config-override.h <<'HBEOF'\n%s\nHBEOF" %
-            mctx.read(Label("//third_party:harfbuzz-config-override.h")).rstrip(),
-        ],
     )
 
     # Pinned wgpu-native archives for the Linux-only resvg pixel comparison. Ordinary native

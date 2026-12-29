@@ -408,7 +408,8 @@ uint64_t SubmitEmptyCommandBuffers(gpu::Device& runtime, size_t count) {
 /// both on the clock the case moves.
 constexpr std::chrono::milliseconds kBacklogStallBound(600);
 constexpr std::chrono::milliseconds kBacklogReleaseInterval(100);
-/// Command buffers in the backlog: as many as one split of a frame submits at once.
+/// Command buffers in the backlog: as many as one split of a frame submits at once on Metal. Vulkan
+/// submits more, which only makes its backlog longer.
 constexpr int kBacklogCommandBuffers = 16;
 
 /// How a queue-idle drain over a backlog ended.

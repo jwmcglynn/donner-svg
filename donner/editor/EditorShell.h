@@ -456,6 +456,14 @@ public:
   }
 #endif
 
+  /**
+   * Whether the host should end its frame loop. The host asks before every frame.
+   *
+   * A close request that would lose unsaved edits is withdrawn from the window, and the editor asks
+   * the user instead. Confirming repeats the request, and this then returns true.
+   */
+  [[nodiscard]] bool readyToClose();
+
 private:
   void configureClipboardCapability();
   void assignInitialFilePathIfAllowed();
@@ -465,6 +473,43 @@ private:
     Redo,
   };
 
+  /// A chosen file that waits for the user to give up the unsaved edits of the current document.
+  struct PendingFileOpen {
+    std::string name;  //!< Path of the file, or its name when a browser picker supplied the source.
+    std::optional<std::string> browserSource;  //!< SVG text read by the browser picker.
+  };
+
+  /// Whether replacing or closing the document now would lose edits, including text typed in the
+  /// source pane that is not applied yet.
+  [[nodiscard]] bool hasUnsavedEdits() const;
+  /// Whether closing now would lose unsaved edits or a save that has not finished.
+  [[nodiscard]] bool closingLosesWork() const;
+  /// Open \p path, or ask first if that would lose unsaved edits.
+  /// @param path File to open. @param error Receives the reason for a failure.
+  /// @return False if the open failed; true if it succeeded or now waits for the user.
+  bool openPathUnlessUnsaved(std::string_view path, std::string* error);
+  /// Open a file that was chosen in a native or browser dialog, or ask first if that would lose
+  /// unsaved edits.
+  /// @param file File to open.
+  void openChosenFileUnlessUnsaved(PendingFileOpen file);
+  /// Open a file that was chosen in a native or browser dialog, and report a failure.
+  /// @param file File to open.
+  void openChosenFile(const PendingFileOpen& file);
+  /// Replace every other question about unsaved edits with one about \p file.
+  /// @param file File to open after the user confirms.
+  void askBeforeOpening(PendingFileOpen file);
+  void cancelPendingFileOpen();
+  /// Draw the question about unsaved edits, if one is pending. It waits while another dialog is
+  /// open.
+  /// @return True while the question is on screen.
+  bool renderDiscardChangesPrompt();
+  [[nodiscard]] bool discardChangesPromptPending() const;
+  /// Label of the button that gives up the unsaved edits, for the request that waits.
+  [[nodiscard]] const char* discardChangesConfirmLabel() const;
+  /// When the question about unsaved edits needs its next frame, if it needs one.
+  [[nodiscard]] std::optional<float> nextDiscardChangesPromptWake() const;
+  void cancelDiscardChangesPrompt();
+  void confirmDiscardChangesPrompt();
   bool tryOpenPath(std::string_view path, std::string* error);
   bool tryLoadSource(std::string_view source, std::optional<std::string> path, std::string* error);
   /// Start creating a blank document, deferring the replacement to a safe
@@ -493,22 +538,23 @@ private:
 
 #endif
 
-  // Shape clipboard. These run when the canvas selection - not the source pane -
-  // owns Cut/Copy/Paste. Cut copies, then deletes the selection as one undo step;
-  // Paste routes a single PasteShapes reparse so it is one undo step and the
-  // source pane stays coherent.
+  /// Copy the canvas selection. The shape clipboard runs when the canvas selection, not the source
+  /// pane, owns Cut/Copy/Paste.
   void copySelectedShapesToClipboard();
+  /// Copy the canvas selection, then delete it as one undo step.
   void cutSelectedShapesToClipboard();
+  /// Paste through a single PasteShapes reparse, so it is one undo step and the source pane stays
+  /// coherent.
   void pasteShapesFromClipboard(bool inFront);
-  // Convert Text to Outlines. Runs
-  // when the selection is exactly one or more `<text>` elements. Builds the
-  // outline group via `convertTextToOutlines`, applies it as structural DOM
-  // edits (insert group + paths, delete the `<text>`), records one undo step,
-  // and selects the new outline group(s). Abandoned without mutating if any
-  // selected `<text>` fails outline generation.
+  /// Convert Text to Outlines. Runs
+  /// when the selection is exactly one or more `<text>` elements. Builds the
+  /// outline group via `convertTextToOutlines`, applies it as structural DOM
+  /// edits (insert group + paths, delete the `<text>`), records one undo step,
+  /// and selects the new outline group(s). Abandoned without mutating if any
+  /// selected `<text>` fails outline generation.
   void convertSelectedTextToOutlines();
-  // True when the canvas selection is non-empty and every selected element is a
-  // `<text>` element - the precondition for "Convert Text to Outlines".
+  /// True when the canvas selection is non-empty and every selected element is a
+  /// `<text>` element - the precondition for "Convert Text to Outlines".
   [[nodiscard]] bool selectionIsAllText() const;
   void resetPresentationForLoadedDocument(std::string_view canonicalSource);
   void requestRevert();
@@ -576,6 +622,19 @@ private:
   std::optional<float> nextSessionRecordingWake() const;
   std::optional<float> nextSessionCountdownWake() const;
   bool synchronizeSourceBeforeSave(std::string* error, bool* retryWhenReady = nullptr);
+  /// Apply pending edits and return the bytes that a save of the document writes: the text in the
+  /// source pane in the encoding of the opened file. Fails if the document does not hold that text,
+  /// because a save would lose it, or if the file could not be read again in that encoding.
+  /// @param error Set to the reason if there is nothing to write.
+  /// @param retryWhenReady Set to true if the same call can succeed later without a user action.
+  std::optional<std::string> prepareDocumentSaveBytes(std::string* error, bool* retryWhenReady);
+  /// Why the text in the source pane cannot be saved while the document does not hold it.
+  [[nodiscard]] std::string refusedSourceTextError() const;
+  /// The error that a native save request shows instead of asking for a path, if the document
+  /// refused the text in the source pane or a file with this text could not be read again.
+  [[nodiscard]] std::optional<std::string> nativeSaveRefusal() const;
+  /// Answer the pending save request with a native save panel, or with an alert if it is refused.
+  void serviceNativeSaveRequest();
   void updateWindowTitle();
   void requestHistoryAction(HistoryAction action);
   void applyPendingHistoryActions();
@@ -636,7 +695,8 @@ private:
                         ImFont* codeFont);
   void requestRenderForAcceptedSourceEdit(std::uint64_t documentVersionBeforeTextSync);
   void renderRenderPane(ImGuiWindowFlags paneFlags);
-  // Frame stages split out of `runFrame` and `renderRenderPane`, deliberately kept out of line.
+  // INVARIANT: Frame stages split out of `runFrame` and `renderRenderPane`, deliberately kept out
+  // of line.
   //
   // Those two are the editor's frame-sized functions: everything the shell does in a frame is
   // reachable from them. Folded together they compile to a single Wasm function body large enough
@@ -1736,6 +1796,8 @@ private:
   NativeDialogCoordinator nativeDialogs_;
   BrowserFileDialog browserDialogs_;
   bool browserSavePending_ = false;
+  /// Whether the browser is writing a chosen file of any kind, and has not reported the result.
+  bool browserWriteUnfinished_ = false;
   /// Logical document lifetime; source reparse and Revert keep the same file session.
   std::uint64_t documentSessionId_ = 0;
   std::uint64_t browserSaveSessionId_ = 0;
@@ -1905,6 +1967,14 @@ private:
   bool pendingNewDocument_ = false;
   bool pendingSampleLoadNeedsConfirmation_ = false;
   bool pendingSampleLoadDiscardConfirmed_ = false;
+  std::optional<PendingFileOpen> pendingFileOpen_;
+  bool closeNeedsConfirmation_ = false;
+  bool closeDiscardConfirmed_ = false;
+  bool discardChangesPromptAppearing_ = false;
+#ifdef __EMSCRIPTEN__
+  /// Whether the page was last told to warn before it is left.
+  bool pageWarnsBeforeLeaving_ = false;
+#endif
   /// Current compact sheet state. Desktop keeps the source/sidebar preferences
   /// above intact so switching profiles does not rewrite user layout choices.
   bool compactPanelVisible_ = false;

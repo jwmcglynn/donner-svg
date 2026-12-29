@@ -4,6 +4,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <optional>
+#include <string>
 #include <string_view>
 #include <vector>
 
@@ -147,9 +148,9 @@ public:
     /**
      * Maximum element nesting depth in the parsed tree. Defaults to 256. This is the
      * structural depth of `<a><b><c>...</c></b></a>`, orthogonal to \ref maxEntityDepth.
-     * Exceeding it causes parsing to fail with a resource exhaustion error - this protects
-     * both the parser (which recurses into `parseNodeContents`) and later consumers
-     * (CSS cascade, renderers) from unbounded stacks.
+     * Exceeding it causes parsing to fail with a resource exhaustion error. The parser itself does
+     * not recurse into nested elements; code that walks the tree recursively can rely on this
+     * limit.
      */
     int maxNestingDepth = kDefaultMaximumNestingDepth;
   };
@@ -187,6 +188,21 @@ public:
    */
   static ParseResult<XMLDocument> Parse(std::string_view str, ParseWarningSink& warningSink,
                                         const Options& options = Options());
+
+  /**
+   * Encode the source text of a document as the bytes of a file that \ref Parse can read again.
+   *
+   * UTF-16 without a byte order mark gets one if \p source does not start with an XML declaration,
+   * because the encoding could not be detected.
+   *
+   * @param source Source text in UTF-8, such as \ref XMLDocument::source.
+   * @param encoding Encoding of the file, such as \ref XMLDocument::sourceEncoding.
+   * @param options Options that limit the size of the result, see \ref Options::maximumInputSize.
+   * @return The bytes, or an error if the XML declaration names another encoding, \p source is not
+   *   valid UTF-8 and the file is UTF-16, or the result exceeds the size limit.
+   */
+  static ParseResult<std::string> EncodeSource(std::string_view source, XMLSourceEncoding encoding,
+                                               const Options& options = Options());
 
   /// Original source parser policy with any subsequently tightened document ceilings.
   /// Returns nullopt after source replacement or when the original policy is unavailable.

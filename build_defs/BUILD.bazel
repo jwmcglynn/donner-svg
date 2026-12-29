@@ -43,7 +43,8 @@ exports_files(
 
 py_test(
     name = "check_banned_patterns_tests",
-    size = "small",
+    # The cases start many short git and lint processes. That took 42 s on a macOS CI worker.
+    size = "medium",
     srcs = [
         "check_banned_patterns.py",
         "check_banned_patterns_tests.py",

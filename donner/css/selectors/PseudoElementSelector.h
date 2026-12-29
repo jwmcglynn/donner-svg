@@ -19,7 +19,8 @@ namespace donner::css {
  * Pseudo-elements are listed in the CSS Pseudo-Elements Module Level 4 spec:
  * https://www.w3.org/TR/css-pseudo-4/
  *
- * For SVG, there are no supported pseudo-elements, however pseudo-classes are supported.
+ * `::first-line` and `::first-letter` are supported and apply to SVG `text` elements. Other
+ * pseudo-elements parse but never match.
  */
 struct PseudoElementSelector {
   RcString ident;  //!< The identifier of the pseudo-element.

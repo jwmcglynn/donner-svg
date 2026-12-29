@@ -427,7 +427,7 @@ text_layout	val:alignment-baseline/before-edge	legacy	low	S	yes
 text_layout	val:alignment-baseline/after-edge	legacy	low	S	yes
 text_layout	prop:baseline-shift	partial	low	S	yes
 text_layout	val:baseline-shift/baseline	legacy	low	S	yes
-text_layout	prop:vertical-align	missing	low	S	no
+text_layout	prop:vertical-align	partial	low	S	yes
 text_layout	prop:glyph-orientation-horizontal	not-applicable	-	-	yes
 text_layout	prop:glyph-orientation-vertical	conformant	-	-	yes
 text_layout	val:glyph-orientation-vertical/auto	conformant	-	-	yes
@@ -532,7 +532,7 @@ text_layout	feat:svg2/textpath-line-height-not-applicable	conformant-untested	-	
 text_layout	feat:svg2/text-render-chunk-document-order	conformant	-	-	yes
 text_layout	feat:svg2/text-render-chunk-fill-stroke-as-one	partial	low	S	yes
 text_layout	feat:svg2/text-render-fill-rule-not-applied	conformant	-	-	yes
-text_layout	feat:svg2/text-pseudo-first-line-first-letter	missing	low	M	no
+text_layout	feat:svg2/text-pseudo-first-line-first-letter	partial	low	M	yes
 text_layout	feat:svg2/text-xml-space-default	divergent	low	S	yes
 text_layout	feat:svg2/text-xml-space-preserve	conformant	-	-	yes
 text_layout	feat:svg2/text-xml-space-duplicate-directives	conformant	-	-	yes
@@ -783,7 +783,7 @@ clipping_masking	val:clip-path/path()	conformant	-	-	yes
 clipping_masking	val:clip-path/shape()	missing	low	M	no
 clipping_masking	val:clip-path/fill-box	conformant	-	-	yes
 clipping_masking	val:clip-path/stroke-box	divergent	low	S	yes
-clipping_masking	val:clip-path/view-box	conformant	-	-	yes
+clipping_masking	val:clip-path/view-box	partial	low	S	yes
 clipping_masking	val:clip-path/border-box	conformant	-	-	yes
 clipping_masking	val:clip-path/margin-box	conformant	-	-	yes
 clipping_masking	val:clip-path/padding-box	conformant	-	-	yes
@@ -2401,10 +2401,10 @@ text_font_properties	val:baseline-shift/top	missing	low	S	no
 text_font_properties	val:baseline-shift/center	missing	low	S	no
 text_font_properties	val:baseline-shift/bottom	missing	low	S	no
 text_font_properties	val:baseline-shift/baseline	legacy	low	-	yes
-text_font_properties	prop:vertical-align	missing	medium	S	no
-text_font_properties	val:vertical-align/first | last	missing	low	S	no
-text_font_properties	val:vertical-align/<'alignment-baseline'>	missing	low	S	no
-text_font_properties	val:vertical-align/<'baseline-shift'>	missing	low	S	no
+text_font_properties	prop:vertical-align	partial	low	S	yes
+text_font_properties	val:vertical-align/first | last	conformant	low	-	yes
+text_font_properties	val:vertical-align/<'alignment-baseline'>	conformant	low	-	yes
+text_font_properties	val:vertical-align/<'baseline-shift'>	partial	low	S	yes
 text_font_properties	prop:baseline-source	not-applicable	low	-	no
 text_font_properties	val:baseline-source/auto	not-applicable	low	-	no
 text_font_properties	val:baseline-source/first	not-applicable	low	-	no
@@ -2413,9 +2413,9 @@ text_font_properties	feat:css-inline-3/baseline-metrics	partial	low	M	yes
 text_font_properties	feat:css-inline-3/nested-shift-accumulation	conformant	low	-	yes
 text_font_properties	prop:line-height	partial	low	M	yes
 text_font_properties	val:line-height/normal	conformant	low	-	yes
-text_font_properties	val:line-height/<number [0,inf]>	conformant-untested	low	-	no
-text_font_properties	val:line-height/<length [0,inf]>	conformant-untested	low	-	no
-text_font_properties	val:line-height/<percentage [0,inf]>	conformant-untested	low	-	no
+text_font_properties	val:line-height/<number [0,inf]>	conformant	low	-	yes
+text_font_properties	val:line-height/<length [0,inf]>	conformant	low	-	yes
+text_font_properties	val:line-height/<percentage [0,inf]>	conformant	low	-	yes
 text_font_properties	prop:line-fit-edge	missing	low	S	no
 text_font_properties	val:line-fit-edge/leading	missing	low	S	no
 text_font_properties	val:line-fit-edge/<text-edge>	missing	low	S	no
@@ -2600,7 +2600,7 @@ styling_properties	feat:svg2/styling-required/text-decoration-style	conformant-u
 styling_properties	feat:svg2/styling-required/text-decoration-color	conformant-untested	-	-	no
 styling_properties	feat:svg2/styling-required/text-align	missing	low	M	no
 styling_properties	feat:svg2/styling-required/text-align-last	missing	low	M	no
-styling_properties	feat:svg2/styling-required/vertical-align	missing	medium	M	no
+styling_properties	feat:svg2/styling-required/vertical-align	conformant	-	-	yes
 styling_properties	feat:svg2/styling-required/font-feature-settings	missing	low	M	no
 styling_properties	feat:svg2/styling-required/font-variant-ligatures	missing	low	M	no
 styling_properties	feat:svg2/styling-required/font-variant-caps	missing	low	M	no
@@ -2761,8 +2761,8 @@ styling_properties	feat:svg2/styling-css-pseudo-class-active	conformant	-	-	yes
 styling_properties	feat:svg2/styling-css-pseudo-class-focus	conformant	-	-	yes
 styling_properties	feat:svg2/styling-css-pseudo-class-lang	conformant	-	-	yes
 styling_properties	feat:svg2/styling-css-pseudo-class-first-child	conformant	-	-	yes
-styling_properties	feat:svg2/styling-css-pseudo-element-first-letter	missing	low	L	yes
-styling_properties	feat:svg2/styling-css-pseudo-element-first-line	missing	low	L	yes
+styling_properties	feat:svg2/styling-css-pseudo-element-first-letter	conformant	-	-	yes
+styling_properties	feat:svg2/styling-css-pseudo-element-first-line	conformant	-	-	yes
 styling_properties	feat:svg2/styling-css-mechanisms-required	partial	low	S	no
 styling_properties	feat:svg2/styling-style-element-content	conformant	-	-	yes
 styling_properties	feat:svg2/styling-style-element-type	conformant	-	-	yes
@@ -3287,13 +3287,13 @@ selectors_cascade	feat:selectors-4/time-dimensional-pseudo-classes	not-applicabl
 selectors_cascade	feat:selectors-4/grid-structural-pseudo-classes	not-applicable	-	-	no
 selectors_cascade	feat:selectors-4/blank	not-applicable	-	-	no
 selectors_cascade	feat:selectors-4/pseudo-element-syntax	partial	low	S	yes
-selectors_cascade	feat:selectors-4/first-line	missing	low	L	no
-selectors_cascade	feat:selectors-4/first-letter	missing	low	L	no
+selectors_cascade	feat:selectors-4/first-line	conformant	-	-	yes
+selectors_cascade	feat:selectors-4/first-letter	conformant	-	-	yes
 selectors_cascade	feat:selectors-4/before	not-applicable	-	-	no
 selectors_cascade	feat:selectors-4/after	not-applicable	-	-	no
 selectors_cascade	feat:selectors-4/selection	missing	low	M	no
 selectors_cascade	feat:selectors-4/marker	not-applicable	-	-	no
-selectors_cascade	feat:selectors-4/legacy-single-colon-pseudo-elements	partial	low	S	no
+selectors_cascade	feat:selectors-4/legacy-single-colon-pseudo-elements	partial	low	S	yes
 selectors_cascade	feat:selectors-4/specificity-id-class-type	conformant	-	-	yes
 selectors_cascade	feat:selectors-4/specificity-universal-ignored	conformant	-	-	yes
 selectors_cascade	feat:selectors-4/specificity-pseudo-element	conformant	-	-	yes
@@ -3359,7 +3359,7 @@ selectors_cascade	feat:css-cascade-5/layer-naming-and-nesting	conformant	-	-	yes
 selectors_cascade	feat:css-cascade-5/layer-ordering	conformant	-	-	yes
 selectors_cascade	feat:css-cascade-5/layer-important-reversal	conformant	-	-	yes
 selectors_cascade	feat:css-cascade-5/keyword-revert-layer	missing	low	M	no
-selectors_cascade	feat:css-cascade-5/per-fragment-value-processing	not-applicable	-	-	no
+selectors_cascade	feat:css-cascade-5/per-fragment-value-processing	conformant	-	-	yes
 selectors_cascade	feat:css-cascade-5/layer-apis	not-applicable	-	-	no
 selectors_cascade	feat:css-cascade-6/at-scope-rule	missing	low	L	no
 selectors_cascade	feat:css-cascade-6/scope-proximity	missing	low	L	no

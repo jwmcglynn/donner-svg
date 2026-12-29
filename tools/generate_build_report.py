@@ -263,7 +263,7 @@ def _normalize_external_dependency_repo(label: str) -> typing.Optional[str]:
     # Bazel canonical repo labels take several shapes:
     #   @@zlib+//:foo                          (BCR direct module)
     #   @@+_repo_rules+entt//src:entt          (local_repository via extension)
-    #   @@non_bcr_deps+harfbuzz//:harfbuzz     (module extension override)
+    #   @@non_bcr_deps+tracy//:tracy_client    (module extension override)
     # Strip a trailing "+" and take the last non-empty "+"-delimited
     # component so we end up with the human-readable repo name in each case.
     # Previously the normalizer dropped BCR-canonical labels like

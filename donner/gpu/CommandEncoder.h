@@ -311,6 +311,14 @@ public:
     return commands_.size();
   }
 
+  /// Whether an operation has failed, so that \ref finish will return that error. A caller that
+  /// ignores the status of single operations reads it to tell an encoder that refused its first
+  /// operation from one that was never used.
+  bool hasRecordingError() const {
+    const auto exclusiveUseScope = device_->enterExclusiveUse("CommandEncoder", __func__);
+    return firstError_.has_value();
+  }
+
 private:
   friend class Device;
   friend class RenderPassEncoder;

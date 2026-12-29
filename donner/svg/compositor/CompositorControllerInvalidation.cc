@@ -843,12 +843,7 @@ CompositorController::resolveMaskedChildDrag(Registry& registry, Entity target,
     return std::nullopt;
   }
   const MaskedChildDragPieces& pieces = *maskedChildDragPieces_;
-  const auto& abs =
-      components::LayoutSystem().getAbsoluteTransformComponent(EntityHandle(registry, target));
-  const Transform2d canvasFromDocument =
-      components::LayoutSystem().getCanvasFromDocumentTransform(registry);
-  const Transform2d newWorldFromEntity =
-      abs.worldFromEntity * (abs.worldIsCanvas ? canvasFromDocument : Transform2d());
+  const Transform2d newWorldFromEntity = CurrentWorldFromEntity(registry, target);
   const Transform2d ownerBitmapFromTarget = newWorldFromEntity * pieces.ownerBitmapFromCanvas;
   // Only a translation of the drawn piece can stand in for re-rendering it.
   if (!SameLinearPartNear(ownerBitmapFromTarget, pieces.ownerBitmapFromTargetAtStamp)) {

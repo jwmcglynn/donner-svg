@@ -19,6 +19,8 @@
 
 namespace donner::svg::components {
 
+class StrokeStyleOverride;
+
 /// Resolve a computed stroke width with the viewport and font metrics used by shape rendering.
 double ResolveComputedStrokeWidth(EntityHandle handle);
 
@@ -201,9 +203,11 @@ public:
   /// @param usedCoarserOutline Optional output of \ref Path::strokeToFill, for counting its work.
   /// @param outlineRefused Optional output set to true when the outline is empty because a budget
   ///   or numeric limit refused it, rather than legitimately having no stroke area.
+  /// @param styleOverride Optional style that strokes \p path in place of \p handle's own.
   Path strokeOutlineInWorld(EntityHandle handle, const Path& path, const Transform2d& worldFromPath,
                             bool includeUnpainted = false, bool* usedCoarserOutline = nullptr,
-                            bool* outlineRefused = nullptr);
+                            bool* outlineRefused = nullptr,
+                            StrokeStyleOverride* styleOverride = nullptr);
 
   /// Resolve a circle clipping shape in element-local coordinates; invalid geometry is empty.
   /// @param handle Styled element supplying reference geometry and length metrics.
@@ -298,6 +302,9 @@ private:
                                                  CircleClipGeometryBudget* budget = nullptr);
 
   /// Resolve the selected circle reference box in the element's local coordinate space.
+  /// `view-box` starts at the origin and has the size of the nearest `viewBox`, or of the nearest
+  /// viewport if that has no `viewBox`. The clip of an element that has a `viewBox` applies inside
+  /// it, so the box of such an element is its `viewBox` rectangle.
   /// @param handle Styled element supplying reference geometry.
   /// @param box Reference-box selection.
   /// @param budget Shared geometry work budget.
