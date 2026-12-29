@@ -4999,9 +4999,6 @@ private:
 };
 
 void RendererDriver::resetOwnedSecurityBudgets() {
-  maskSuppressedUntilDrawOrder_ = -1;
-  currentEntityMaskSuppressed_ = false;
-  pushedFilterStageLive_.clear();
   if (filterPreparationBudget_ == &ownedFilterPreparationBudget_) {
     ownedFilterPreparationBudget_ = {};
     if (securityStats_) {
@@ -10202,6 +10199,11 @@ void RendererDriver::forgetAllEffectBounds() {
 }
 
 void RendererDriver::resetFrameEffectState() {
+  // INVARIANT: Forget which draw orders a mask hides. The next draw into this frame can be of
+  // another document or of an earlier range, whose draw orders are lower.
+  maskSuppressedUntilDrawOrder_ = -1;
+  currentEntityMaskSuppressed_ = false;
+  pushedFilterStageLive_.clear();
   preparedFilterGraphs_.clear();
   filtersWithLostContent_.clear();
   cssMaskGradients_.clear();

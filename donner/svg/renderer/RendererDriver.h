@@ -936,7 +936,8 @@ private:
   void forgetEffectBounds(const Registry& registry);
   /// Forget bounds and instance lists measured in every registry.
   void forgetAllEffectBounds();
-  /// Reset prepared filters, measured bounds and the pushed filter layer count for a new frame.
+  /// Reset prepared filters, measured bounds, the pushed filter layers and what masks hide. Called
+  /// at the end of each draw, also if the next one draws into the same frame.
   void resetFrameEffectState();
   /// Resolve objectBoundingBox clip units of @p instance over the content external `<use>`
   /// elements in its subtree draw, which @p clip's own resolution cannot see.
