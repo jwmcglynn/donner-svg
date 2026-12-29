@@ -30,8 +30,22 @@ one runtime and keeps that choice for the session.
 
 For a single-runtime installation, build `//donner/editor/wasm:wasm_web_package_jspi`
 or `//donner/editor/wasm:wasm_web_package_asyncify` with `--config=editor-wasm`.
-The JSPI-only package reports a capability error when the worker probe fails.
+The JSPI-only package reports a capability error when the worker probe refuses the browser.
 The Asyncify-only package starts directly without the JSPI probe.
+
+A busy computer can start the probe worker late, so a missing answer does not mean that the browser
+is unsupported. After 30 seconds without an answer, the default package starts Asyncify. The
+JSPI-only package says that it is still waiting, and starts when the answer comes. The page keeps
+the outcome in the `data-jspi-probe` attribute of the `html` element, and how long it waited in
+`data-jspi-probe-ms`:
+
+| `data-jspi-probe`           | Meaning                                                                |
+| --------------------------- | ---------------------------------------------------------------------- |
+| `supported`                 | The JSPI build starts.                                                 |
+| `unsupported: <reason>`     | The page or its worker lacks something that the JSPI build needs.      |
+| `worker error: <reason>`    | The worker could not run, for example because its script did not load. |
+| `waiting for the worker`    | There is no answer yet.                                                |
+| `no answer from the worker` | There was no answer within 30 seconds.                                 |
 
 ## Serving the package
 

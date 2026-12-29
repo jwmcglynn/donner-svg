@@ -2,14 +2,22 @@
 (function () {
   "use strict";
 
+  // How long the page waits for the probe worker before it acts on a missing answer. The probe is
+  // short, but a busy machine can start the worker many seconds late. A wrong guess costs a user of
+  // the default package a larger download and slower code for the whole session, so wait much longer
+  // than a start should take.
+  const kNoAnswerMs = 30000;
+
   function hasJspi() {
     return typeof WebAssembly !== "undefined"
       && typeof WebAssembly.Suspending === "function"
       && typeof WebAssembly.promising === "function";
   }
 
+  // Resolves to true, or to the reason why this worker cannot run the JSPI build.
   async function probeWorker() {
-    if (!hasJspi() || !globalThis.crossOriginIsolated) return false;
+    if (!hasJspi()) return "the worker has no suspension API";
+    if (!globalThis.crossOriginIsolated) return "the worker is not cross-origin isolated";
 
     // (module
     //   (import "host" "wait" (func $wait (result i32)))
@@ -24,7 +32,7 @@
     ]);
     // Match the editor's shared-memory worker requirements as well as its asynchronous call.
     const memory = new WebAssembly.Memory({ initial: 1, maximum: 1, shared: true });
-    if (!(memory.buffer instanceof SharedArrayBuffer)) return false;
+    if (!(memory.buffer instanceof SharedArrayBuffer)) return "the worker has no shared memory";
     const wait = new WebAssembly.Suspending(() => new Promise((resolve) => {
       setTimeout(() => resolve(7), 0);
     }));
@@ -35,7 +43,9 @@
     return await new Promise((resolve, reject) => {
       setTimeout(() => {
         try {
-          run().then((value) => resolve(value === 7), reject);
+          run().then((value) => {
+            resolve(value === 7 || "the suspended call returned a wrong value");
+          }, reject);
         } catch (error) {
           reject(error);
         }
@@ -45,8 +55,8 @@
 
   if (typeof document === "undefined") {
     probeWorker().then(
-      (supported) => globalThis.postMessage(supported),
-      () => globalThis.postMessage(false),
+      (answer) => globalThis.postMessage(answer),
+      (error) => globalThis.postMessage("the suspended call failed: " + error),
     );
     return;
   }
@@ -57,51 +67,112 @@
     document.getElementById("capability-error").hidden = false;
   }
 
-  function showUnsupported() {
-    showFailure(
-      "This package requires browser-managed WebAssembly suspension. "
-        + "Use the standard editor package for this browser.",
-    );
-  }
-
   const selector = document.currentScript;
   const probeUrl = selector.src;
   const canFallback = selector.hasAttribute("data-asyncify-fallback");
-  function start(supported) {
-    if (!supported && !canFallback) {
-      showUnsupported();
-      return;
-    }
+
+  // Keeps the outcome on the page, so that a report or a test can tell the cases apart.
+  function record(outcome) {
+    document.documentElement.dataset.jspiProbe = outcome;
+  }
+
+  function start(runtime) {
     const bootstrap = document.createElement("script");
     bootstrap.src = new URL("editor-bootstrap.js", probeUrl).href;
-    if (!supported) bootstrap.dataset.runtime = "asyncify";
+    if (runtime) bootstrap.dataset.runtime = runtime;
     bootstrap.addEventListener("error", () => {
       showFailure("Unable to load the editor bootstrap.");
     }, { once: true });
     document.body.appendChild(bootstrap);
   }
 
-  if (!hasJspi() || !globalThis.crossOriginIsolated || typeof Worker !== "function") {
-    start(false);
+  // The browser cannot run the JSPI build.
+  function refuse(reason) {
+    record("unsupported: " + reason);
+    if (canFallback) {
+      start("asyncify");
+      return;
+    }
+    showFailure(
+      "This package requires browser-managed WebAssembly suspension. "
+        + "Use the standard editor package for this browser.",
+    );
+  }
+
+  // The probe did not run, which says nothing about the browser.
+  function reportWorkerError(reason) {
+    record("worker error: " + reason);
+    console.warn("[donner] JSPI check: worker error: " + reason);
+    if (canFallback) {
+      start("asyncify");
+      return;
+    }
+    showFailure(
+      "The check for browser-managed WebAssembly suspension could not run. "
+        + "Reload the page to try again.",
+    );
+  }
+
+  if (!hasJspi()) {
+    refuse("the page has no suspension API");
+    return;
+  }
+  if (!globalThis.crossOriginIsolated) {
+    refuse("the page is not cross-origin isolated");
+    return;
+  }
+  if (typeof Worker !== "function") {
+    refuse("the page has no workers");
     return;
   }
 
+  const startedMs = performance.now();
+  record("waiting for the worker");
   let worker;
   try {
     worker = new Worker(probeUrl);
-  } catch {
-    start(false);
+  } catch (error) {
+    reportWorkerError(error.message);
     return;
   }
+
+  const loadingDetail = document.getElementById("loading-detail");
+  const initialDetail = loadingDetail.textContent;
+  const deadline = setTimeout(() => {
+    record("no answer from the worker");
+    console.warn("[donner] JSPI check: no answer from the worker after " + kNoAnswerMs + " ms");
+    if (canFallback) {
+      settle();
+      start("asyncify");
+      return;
+    }
+    // This package has no other runtime, so a late answer is still worth more than an error.
+    loadingDetail.textContent = "The browser has not answered yet. This can take longer on a busy "
+      + "computer. If nothing changes, reload the page.";
+  }, kNoAnswerMs);
+
   let settled = false;
-  const deadline = setTimeout(() => finish(false), 5000);
-  function finish(supported) {
-    if (settled) return;
+  // Ends the wait. Returns false if it had already ended.
+  function settle() {
+    if (settled) return false;
     settled = true;
     clearTimeout(deadline);
     worker.terminate();
-    start(supported);
+    const waitedMs = Math.round(performance.now() - startedMs);
+    document.documentElement.dataset.jspiProbeMs = String(waitedMs);
+    loadingDetail.textContent = initialDetail;
+    return true;
   }
-  worker.addEventListener("message", (event) => finish(event.data === true), { once: true });
-  worker.addEventListener("error", () => finish(false), { once: true });
+  worker.addEventListener("message", (event) => {
+    if (!settle()) return;
+    if (event.data === true) {
+      record("supported");
+      start();
+    } else {
+      refuse(event.data);
+    }
+  }, { once: true });
+  worker.addEventListener("error", (event) => {
+    if (settle()) reportWorkerError(event.message || "the script did not load");
+  }, { once: true });
 })();
