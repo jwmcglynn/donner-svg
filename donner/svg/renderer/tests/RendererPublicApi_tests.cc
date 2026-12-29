@@ -782,6 +782,36 @@ TEST(RendererPublicApiTest, MediaSettingsReachTheDocumentsThatADocumentDraws) {
   }
 }
 
+TEST(RendererPublicApiTest, AnyDisplayValueButNoneShowsAShape) {
+  constexpr std::string_view kValues[] = {"inline",
+                                          "block",
+                                          "flow-root",
+                                          "flex",
+                                          "grid",
+                                          "ruby",
+                                          "list-item",
+                                          "inline-flex",
+                                          "inline-block",
+                                          "table-cell",
+                                          "ruby-text",
+                                          "run-in",
+                                          "block flex",
+                                          "inline flow-root",
+                                          "inline list-item",
+                                          "-webkit-box"};
+  for (const std::string_view value : kValues) {
+    SCOPED_TRACE(value);
+    SVGDocument document = ParseDocument(
+        "<svg xmlns='http://www.w3.org/2000/svg' width='8' height='8'><style>"
+        "rect { display: none } #shape { display: " +
+        std::string(value) + " }</style><rect id='shape' width='8' height='8' fill='lime'/></svg>");
+    Renderer renderer;
+    renderer.draw(document);
+    EXPECT_THAT(PixelAt(NormalizeSnapshot(renderer.takeSnapshot()), 4, 4),
+                test::Rgba(0, 255, 0, 255));
+  }
+}
+
 /// The center pixel of \p document drawn with a square canvas of \p canvasExtent pixels.
 auto CenterPixelAtCanvasSize(Renderer& renderer, SVGDocument& document, int canvasExtent) {
   document.setCanvasSize(canvasExtent, canvasExtent);
