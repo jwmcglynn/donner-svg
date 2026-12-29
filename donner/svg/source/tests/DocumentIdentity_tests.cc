@@ -122,6 +122,35 @@ INSTANTIATE_TEST_SUITE_P(
         testing::Bool()),
     PlaceName);
 
+class RepeatedRootTagTest : public testing::TestWithParam<PlaceCase> {};
+
+/// An edit of the text can repeat the tags of the root element. The text node stays the same too.
+TEST_P(RepeatedRootTagTest, ChangesOnlyTheText) {
+  SourceView view = OpenView(InSvg("hi"));
+  const SVGElement root = view.document().svgElement();
+  const xml::XMLNode text = xml::XMLNode::TryCast(root.entityHandle())->firstChild().value();
+  const std::uint64_t revision = view.document().handle()->revision();
+
+  EXPECT_THAT(ApplyToPane(view, GetParam().edit), IsAccepted());
+
+  EXPECT_THAT(view.sourceText(), Eq(ApplyToText(InSvg("hi"), GetParam().edit)));
+  EXPECT_THAT(view.document().svgElement(), IsElement(root));
+  EXPECT_THAT(xml::XMLNode::TryCast(root.entityHandle())->firstChild(), Optional(Eq(text)));
+  EXPECT_THAT(text.value(), Optional(Eq("yo")));
+  EXPECT_THAT(DifferencesAfterSourceEdits(view, revision), IsEmpty());
+}
+
+INSTANTIATE_TEST_SUITE_P(Edits, RepeatedRootTagTest,
+                         testing::Values(PlaceCase{"StartOfTheClosingTag", {"hi</", "yo</"}},
+                                         PlaceCase{"ClosingTag", {">hi</svg>", ">yo</svg>"}},
+                                         PlaceCase{"ClosingTagWithASpace", {"hi</svg", "yo</svg "}},
+                                         PlaceCase{
+                                             "OpeningTag",
+                                             {"<svg xmlns=\"http://www.w3.org/2000/svg\">hi",
+                                              "<svg xmlns=\"http://www.w3.org/2000/svg\">yo"}},
+                                         PlaceCase{"BothTags", {InSvg("hi"), InSvg("yo")}}),
+                         CaseName<testing::TestParamInfo<PlaceCase>>);
+
 struct DraftCase {
   std::string name;
   TextEdit typed;
