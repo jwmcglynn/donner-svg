@@ -1944,11 +1944,19 @@ bool UpdatedEntitiesHaveValidChildSums(const Registry& reg, const PendingCommitS
   return true;
 }
 
+bool HasXmlChild(const Registry& reg, Entity entity) {
+  Entity child = reg.get<TreeComponent>(entity).firstChild();
+  while (child != entt::null && !IsXmlSourceEntity(reg, child)) {
+    child = reg.get<TreeComponent>(child).nextSibling();
+  }
+  return child != entt::null;
+}
+
 /// Whether \p entity has bytes in its content but no node for them.
 bool HasContentWithoutNode(const Registry& reg, Entity entity) {
   const auto* lengths = reg.valid(entity) ? reg.try_get<SourceNodeLengths>(entity) : nullptr;
   return lengths != nullptr && !lengths->fromEntityExpansion && lengths->contentBytes() > 0 &&
-         CollectChildren(reg, entity).empty();
+         !HasXmlChild(reg, entity);
 }
 
 /// Whether an element that \p run changes needs a text without characters. The parser makes no node
