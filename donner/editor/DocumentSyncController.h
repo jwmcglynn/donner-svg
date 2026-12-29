@@ -98,8 +98,8 @@ private:
   /// @param app Application that holds the document.
   void retryDeferredDrafts(EditorApp& app);
 
-  /// Compare the text in the pane with the source of the document, and take the source. Typed text
-  /// that the document does not have yet stays.
+  /// Compare the text in the pane with the source of the document, and take the source. Text that
+  /// the document does not have stays.
   /// @param app Application that holds the document.
   /// @param textEditor Source pane to synchronize.
   /// @return False if there is no document with a source.
@@ -131,19 +131,13 @@ private:
   /// Update the state after the pane took the source of the document.
   /// @param app Application that holds the document.
   /// @param textEditor Source pane.
-  /// @param hasTypedText Whether the pane had typed text that the document does not have yet.
+  /// @param hasTypedText Whether the pane had text that the document did not have.
   void finishMirror(EditorApp& app, TextEditor& textEditor, bool hasTypedText);
 
   /// Clear the error of a refused change once the pane holds the source of the document again.
   /// @param app Application that holds the document.
   /// @param textEditor Source pane.
   void forgetRefusedTextIfReplaced(EditorApp& app, const TextEditor& textEditor);
-
-  /// Pane text of the document when the pane last took it or gave it text. Text in the pane that
-  /// differs from it was typed later, or refused.
-  [[nodiscard]] const std::string& paneBaseline() const {
-    return sourceTextRefused_ ? refusedPaneBaseline_ : previousSourceText_;
-  }
 
   std::string previousSourceText_;
   std::optional<std::string> lastWritebackSourceText_;
@@ -155,9 +149,9 @@ private:
   /// The pane holds text that the document refused at a limit; `previousSourceText_` is the source
   /// of the document.
   bool sourceTextRefused_ = false;
-  /// While \ref sourceTextRefused_ is set: the pane text of the document when the pane last took it
-  /// or gave it text. It has the drafts too, unlike `previousSourceText_`.
-  std::string refusedPaneBaseline_;
+  /// Pane text of the document, with its drafts, when the pane last took it or gave it text. Where
+  /// the pane differs from it, only the pane has the text, so no canvas edit may replace it there.
+  std::string documentPaneText_;
   bool textChangePending_ = false;
   bool textDispatchThrottled_ = false;
   /// Continue dispatching each keystroke through a stylesheet edit burst, even if an
