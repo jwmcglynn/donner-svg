@@ -347,9 +347,9 @@ using CssRangeMap = std::function<std::optional<SourceRange>(const SourceRange&)
 using VariableLinkSink =
     std::function<void(const svg::SVGElement&, std::string_view, const SourceRange&)>;
 
-void AppendParsedReferences(std::span<const css::ComponentValue> values, std::string_view cssText,
-                            const CssRangeMap& project, const svg::SVGElement* element,
-                            const VariableLinkSink& variableLink,
+void AppendParsedReferences(const Registry& registry, std::span<const css::ComponentValue> values,
+                            std::string_view cssText, const CssRangeMap& project,
+                            const svg::SVGElement* element, const VariableLinkSink& variableLink,
                             std::vector<FragmentReference>* references,
                             FocusTraversalBudget* budget) {
   const auto hasValue = [element](std::string_view name) {
@@ -360,7 +360,7 @@ void AppendParsedReferences(std::span<const css::ComponentValue> values, std::st
     hooks.consume = [&] { return budget->consume(); };
   }
   VisitCssSourceReferences(
-      values, cssText,
+      registry, values, cssText,
       [&](const CssSourceReference& ref) {
         if (references->size() >= kMaximumFocusReferenceLinks) {
           return false;
@@ -419,21 +419,24 @@ void AppendAttributeCssReferences(const xml::XMLNode& node, const xml::XMLQualif
   if (!CanInspectCssAttribute(attr, value, budget)) {
     return;
   }
+  const Registry& registry = *element.entityHandle().registry();
   const CssRangeMap project = AttributeRangeMap(node, attr, budget);
   if (attr.name == "style") {
     for (const auto& declaration :
          css::parser::DeclarationListParser::ParseOnlyDeclarations(value)) {
-      AppendParsedReferences(declaration.values, value, project, &element, variables, out, budget);
+      AppendParsedReferences(registry, declaration.values, value, project, &element, variables, out,
+                             budget);
     }
   } else {
-    AppendParsedReferences(css::parser::ValueParser::Parse(value), value, project, &element,
-                           variables, out, budget);
+    AppendParsedReferences(registry, css::parser::ValueParser::Parse(value), value, project,
+                           &element, variables, out, budget);
   }
 }
 
-void AppendHrefFragmentReference(const RcString& value, std::optional<std::size_t> valueOffset,
+void AppendHrefFragmentReference(const Registry& registry, const RcString& value,
+                                 std::optional<std::size_t> valueOffset,
                                  std::vector<FragmentReference>* references) {
-  const RcString id = svg::Reference(value).sameDocumentId();
+  const RcString id = svg::Reference(value).sameDocumentId(registry);
   if (!id.empty() && valueOffset.has_value()) {
     *valueOffset += std::string_view(value).find('#');
   }
@@ -449,16 +452,17 @@ void AppendAnimatedHrefReferences(const xml::XMLNode& node, const xml::XMLQualif
     return;
   }
   const CssRangeMap project = AttributeRangeMap(node, attr, budget);
-  VisitAnimatedHrefTargets(attr, value, [&](const AnimatedHrefReference& reference) {
-    if (references->size() >= kMaximumFocusReferenceLinks) {
-      return false;
-    }
-    const auto location =
-        project({FileOffset::Offset(reference.start), FileOffset::Offset(reference.end)});
-    AppendFragmentReference(references, reference.id,
-                            location ? location->start.offset : std::nullopt);
-    return !budget || !budget->rejected();
-  });
+  VisitAnimatedHrefTargets(
+      *node.entityHandle().registry(), attr, value, [&](const AnimatedHrefReference& reference) {
+        if (references->size() >= kMaximumFocusReferenceLinks) {
+          return false;
+        }
+        const auto location =
+            project({FileOffset::Offset(reference.start), FileOffset::Offset(reference.end)});
+        AppendFragmentReference(references, reference.id,
+                                location ? location->start.offset : std::nullopt);
+        return !budget || !budget->rejected();
+      });
 }
 
 std::vector<FragmentReference> ReferencedFragments(std::string_view source,
@@ -491,7 +495,8 @@ std::vector<FragmentReference> ReferencedFragments(std::string_view source,
     const std::string_view value = *attrValue;
     AppendAttributeCssReferences(*xmlNode, attrName, value, element, variables, &result, budget);
     if (attrName.name == "href" && (!budget || budget->consume(value.size()))) {
-      AppendHrefFragmentReference(*attrValue, valueOffset, &result);
+      AppendHrefFragmentReference(*xmlNode->entityHandle().registry(), *attrValue, valueOffset,
+                                  &result);
     }
     AppendAnimatedHrefReferences(*xmlNode, attrName, value, &result, budget);
   }
@@ -539,8 +544,10 @@ bool IndexRuleReferences(const svg::SVGStyleElement& owner, std::string_view tex
         {kind, std::string(ref.name), svg::MapStylesheetSourceRange(owner, ref.spelling)});
     return true;
   };
+  const Registry& registry = *owner.entityHandle().registry();
   for (const auto& declaration : declarations) {
-    if (!budget.consume() || !VisitCssSourceReferences(declaration.values, text, emit, {}, hooks)) {
+    if (!budget.consume() ||
+        !VisitCssSourceReferences(registry, declaration.values, text, emit, {}, hooks)) {
       budget.reject();
       return false;
     }

@@ -7,6 +7,7 @@
 #include <string>
 #include <string_view>
 
+#include "donner/base/EcsRegistry_fwd.h"
 #include "donner/base/xml/XMLNode.h"
 #include "donner/base/xml/XMLQualifiedName.h"
 
@@ -28,27 +29,33 @@ bool IsAnimatedHrefAttribute(const xml::XMLNode& element, const xml::XMLQualifie
 
 /// Visit the same-document references in the value of an attribute that
 /// \ref IsAnimatedHrefAttribute accepts, in order. The visitor returns false to stop.
+/// @param registry Registry of the document that contains the value.
 /// @param name Attribute that holds \p value; the entries of `values` are separated by `;`.
 /// @param value Decoded attribute value.
 /// @param visit Callback for each reference.
 /// @return False if the visitor stopped the walk.
-bool VisitAnimatedHrefReferences(const xml::XMLQualifiedNameRef& name, std::string_view value,
+bool VisitAnimatedHrefReferences(const Registry& registry, const xml::XMLQualifiedNameRef& name,
+                                 std::string_view value,
                                  const std::function<bool(const AnimatedHrefReference&)>& visit);
 
 /// Visit each id once that \ref VisitAnimatedHrefReferences finds in \p value, at its first
 /// reference. A track that shows a drawing at several keys refers to it once.
+/// @param registry Registry of the document that contains the value.
 /// @param name Attribute that holds \p value.
 /// @param value Decoded attribute value.
 /// @param visit Callback for each id. It returns false to stop.
 /// @return False if the visitor stopped the walk.
-bool VisitAnimatedHrefTargets(const xml::XMLQualifiedNameRef& name, std::string_view value,
+bool VisitAnimatedHrefTargets(const Registry& registry, const xml::XMLQualifiedNameRef& name,
+                              std::string_view value,
                               const std::function<bool(const AnimatedHrefReference&)>& visit);
 
 /// \p url as an entry of a `values` list, with each `;` as `%3B`. The result names the same
 /// element.
 std::string AnimatedHrefListEntry(std::string_view url);
 
-/// Reference to the element with \p id, for the attribute \p name of an animation of `href`.
-std::string AnimatedHrefForId(const xml::XMLQualifiedNameRef& name, std::string_view id);
+/// \p url with \p id as its fragment, for the attribute \p name of an animation of `href`. The part
+/// before the fragment stays as authored.
+std::string AnimatedHrefWithId(const xml::XMLQualifiedNameRef& name, std::string_view url,
+                               std::string_view id);
 
 }  // namespace donner::editor

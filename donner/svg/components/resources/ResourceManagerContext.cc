@@ -30,6 +30,7 @@
 #include "donner/svg/resources/ImageLoader.h"
 #include "donner/svg/resources/NullResourceLoader.h"
 #include "donner/svg/resources/UrlLoader.h"
+#include "donner/svg/resources/UrlReference.h"
 #include "donner/svg/text/TextTier.h"
 
 namespace donner::svg::components {
@@ -156,10 +157,30 @@ void ErasePrechargedCredit(VectorMap<std::string, size_t>* prechargedBytes, std:
   }
 }
 
+/// URL of the document of \p registry, or an empty string if it has none.
+RcString DocumentUrl(const Registry& registry) {
+  const auto* context = registry.ctx().find<const SVGDocumentContext>();
+  return context != nullptr ? context->documentUrl : RcString();
+}
+
+/// Tell \p document, which the document of \p parent loaded from \p url, its own URL. Does nothing
+/// if the file could not be parsed.
+void SetSubDocumentUrl(const Registry& parent, const RcString& url,
+                       const std::optional<SVGDocumentHandle>& document) {
+  const RcString parentUrl = DocumentUrl(parent);
+  if (!document || parentUrl.empty() || std::string_view(url).starts_with("data:")) {
+    return;
+  }
+  const DocumentWriteAccess access = (*document)->write();
+  (*document)->registry().ctx().get<SVGDocumentContext>().documentUrl =
+      RcString(ResolveDocumentUrl(parentUrl, url));
+}
+
+/// Wrap \p callback, which parses the file at \p url, with the checks that every caller needs.
 SubDocumentCache::ParseCallback GuardSvgParseCallback(
-    Registry& registry, const SubDocumentCache::ParseCallback& callback,
+    Registry& registry, const RcString& url, const SubDocumentCache::ParseCallback& callback,
     size_t& remainingResourceBytes) {
-  return [&registry, &callback, &remainingResourceBytes](
+  return [&registry, url, &callback, &remainingResourceBytes](
              const std::vector<uint8_t>& svgContent,
              ParseWarningSink& warningSink) -> std::optional<SVGDocumentHandle> {
     const auto* resources = registry.ctx().find<ResourceManagerContext>();
@@ -169,6 +190,16 @@ SubDocumentCache::ParseCallback GuardSvgParseCallback(
             ? std::optional<DetachedNodeCollectionDeferral>()
             : PrepareForUserCallback(
                   registry, "SVG parse callback must not run while document write access is held");
+
+    // INVARIANT: Only a document from the built-in callback changes here. One from the host's
+    // callback has the settings that the host chose, and other documents may already use it.
+    const auto parse = [&](const std::vector<uint8_t>& content) {
+      std::optional<SVGDocumentHandle> document = callback(content, warningSink);
+      if (isBuiltIn) {
+        SetSubDocumentUrl(registry, url, document);
+      }
+      return document;
+    };
 
     if (svgContent.size() >= 2 && svgContent[0] == 0x1f && svgContent[1] == 0x8b) {
       const size_t expandedLimit =
@@ -186,19 +217,19 @@ SubDocumentCache::ParseCallback GuardSvgParseCallback(
       std::vector<uint8_t> expandedSvg = std::move(maybeExpandedSvg).result();
       remainingResourceBytes -= expandedSvg.size();
 
-      // The production SVG parser also recognizes gzip input. Reject another gzip layer here so
-      // the callback cannot expand bytes that were never charged to this document's aggregate
-      // resource budget.
+      // INVARIANT: Donner's SVG parser also reads gzip input. Reject another gzip layer here, so
+      // that the callback cannot expand bytes that were never charged to the aggregate resource
+      // budget of this document.
       if (expandedSvg.size() >= 2 && expandedSvg[0] == 0x1f && expandedSvg[1] == 0x8b) {
         warningSink.add(ParseDiagnostic::Error("Nested gzip-compressed SVG is not supported",
                                                FileOffset::Offset(0)));
         return std::nullopt;
       }
 
-      return callback(expandedSvg, warningSink);
+      return parse(expandedSvg);
     }
 
-    return callback(svgContent, warningSink);
+    return parse(svgContent);
   };
 }
 
@@ -397,7 +428,7 @@ void LoadSvgImage(Registry& registry, Entity entity, const ImageTarget& target,
 
   auto& cache = PrepareSubDocumentCache(registry);
   auto guardedParseCallback =
-      GuardSvgParseCallback(registry, svgParseCallback, remainingResourceBytes);
+      GuardSvgParseCallback(registry, target.url, svgParseCallback, remainingResourceBytes);
   auto subDocument =
       ParseImageDocument(cache, target, svgContent.data, guardedParseCallback, warningSink);
   if (subDocument) {
@@ -1396,7 +1427,7 @@ std::optional<SVGDocumentHandle> ResourceManagerContext::loadExternalSVG(
     return std::nullopt;
   }
   const RcString boundedUrl(url);
-  // In secure modes, external resource loading is disabled.
+  // INVARIANT: The secure modes load no external resource.
   if (processingMode_ == ProcessingMode::SecureStatic ||
       processingMode_ == ProcessingMode::SecureAnimated) {
     return std::nullopt;
@@ -1418,7 +1449,6 @@ std::optional<SVGDocumentHandle> ResourceManagerContext::loadExternalSVG(
 
   auto& cache = PrepareSubDocumentCache(registry_);
 
-  // Check if already cached.
   if (auto cached = cache.get(boundedUrl)) {
     return cached;
   }
@@ -1429,7 +1459,8 @@ std::optional<SVGDocumentHandle> ResourceManagerContext::loadExternalSVG(
     return std::nullopt;
   }
 
-  // Fetch the file content using the same per-resource and aggregate budgets as images and fonts.
+  // INVARIANT: An external SVG has the same limits for one resource and for all of them as images
+  // and fonts.
   WriteAccessGuardedResourceLoader guardedLoader(registry_, *loader_);
   BudgetedCachingResourceLoader cachedLoader(
       guardedLoader, externalFetchCache_, fetchSecurityStats_, remainingResourceFetchAttempts_,
@@ -1452,7 +1483,7 @@ std::optional<SVGDocumentHandle> ResourceManagerContext::loadExternalSVG(
   }
   auto& data = std::get<UrlLoader::Result>(fetchResult).data;
   SubDocumentCache::ParseCallback guardedParseCallback =
-      GuardSvgParseCallback(registry_, svgParseCallback_, remainingResourceBytes_);
+      GuardSvgParseCallback(registry_, boundedUrl, svgParseCallback_, remainingResourceBytes_);
   return cache.getOrParse(boundedUrl, data, guardedParseCallback, warningSink);
 }
 
@@ -1491,9 +1522,9 @@ std::vector<Entity> ResourceManagerContext::importingStylesheets() const {
 }
 
 bool ResourceManagerContext::loadStylesheetImports(ParseWarningSink& warningSink) {
-  // Any author stylesheet that was reparsed (gaining or losing imports), removed, or started or
-  // stopped applying since the last pass can change how the shared budget divides among the
-  // remaining importing sheets.
+  // INVARIANT: The importing sheets share one budget. Any author stylesheet that was reparsed
+  // (gaining or losing imports), was removed, or started or stopped applying since the last pass
+  // can change how it divides among them.
   auto view = registry_.view<StylesheetComponent>();
   std::vector<Entity> importing = importingStylesheets();
   const bool pending = importRootsChanged_ || importing != importRoots_ ||
@@ -1511,8 +1542,9 @@ bool ResourceManagerContext::loadStylesheetImports(ParseWarningSink& warningSink
   importRootsChanged_ = false;
   importRoots_ = std::move(importing);
 
-  // Reload every importing stylesheet in one pass so the document-wide import budget does not
-  // depend on edit history. Repeated URLs are answered by the shared external-fetch cache.
+  // INVARIANT: Reload every importing stylesheet in one pass, so that what the import budget of the
+  // document admits does not depend on earlier edits. The shared cache of external fetches answers
+  // repeated URLs.
   StylesheetImportBudget budget;
   const StylesheetImportFetch fetch = [this](std::string_view url, size_t maximumBytes) {
     return fetchStylesheetImport(url, maximumBytes);
@@ -1531,8 +1563,9 @@ bool ResourceManagerContext::loadStylesheetImports(ParseWarningSink& warningSink
     ParseWarningSink warnings =
         warningSink.isEnabled() ? ParseWarningSink() : ParseWarningSink::Disabled();
     std::vector<StylesheetImportOrigin> origins;
-    std::vector<css::Stylesheet> imported = LoadStylesheetImports(
-        stylesheet.stylesheet, stylesheet.mediaEnvironment(), fetch, budget, warnings, &origins);
+    std::vector<css::Stylesheet> imported =
+        LoadStylesheetImports(stylesheet.stylesheet, stylesheet.mediaEnvironment(), fetch, budget,
+                              warnings, &origins, DocumentUrl(registry_));
     MapImportWarnings(warnings, stylesheet.sourceMap);
     warningSink.merge(std::move(warnings));
     stylesheet.setImportedStylesheets(std::move(imported), cacheGeneration_, std::move(origins));

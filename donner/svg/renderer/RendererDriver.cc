@@ -5044,7 +5044,7 @@ std::vector<std::string> CollectPendingExternalUseUrls(Registry& registry) {
     const auto& shadowTree = shadowView.get<const components::ShadowTreeComponent>(entity);
     if (const auto href = shadowTree.mainHref(); href && !shadowTree.mainTargetEntity(registry)) {
       const Reference ref(*href);
-      if (ref.isExternal()) {
+      if (ref.isExternal(registry)) {
         urls.emplace_back(std::string_view(ref.documentUrl()));
       }
     }
