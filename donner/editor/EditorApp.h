@@ -916,11 +916,12 @@ private:
   /// runs the attachment walk once per frame-version change rather than
   /// unconditionally on every frame.
   std::uint64_t hiddenElementDisplayPrunedVersion_ = 0;
+  /// Selection that the next flush sets, once the queued commands are applied.
+  std::optional<std::vector<svg::SVGElement>> pendingSelectionAfterFlush_;
   /// Undo steps that wait for their commands, and the open undo gesture.
-  UndoStepRecorder undoSteps_{document_, undoTimeline_, selection_};
+  UndoStepRecorder undoSteps_{document_, undoTimeline_, selection_, pendingSelectionAfterFlush_};
   /// Identity of the last gesture opened; see \ref undoGestureId.
   std::uint64_t undoGestureId_ = 0;
-  std::optional<std::vector<svg::SVGElement>> pendingSelectionAfterFlush_;
   std::optional<std::vector<std::pair<svg::SVGElement, svg::SVGElement>>>
       pendingReplacementSelectionAfterFlush_;
   std::optional<std::vector<std::size_t>> pendingSelectionRestoreOffsets_;

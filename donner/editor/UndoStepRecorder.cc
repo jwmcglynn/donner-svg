@@ -282,6 +282,11 @@ void UndoStepRecorder::reset() {
 std::shared_ptr<UndoStartState> UndoStepRecorder::newStart() {
   auto start = std::make_shared<UndoStartState>();
   if (document_.hasPendingMutations()) {
+    // INVARIANT: Note the selection here. The flush applies the commands of both edits before it
+    // updates the selection.
+    if (!waiting_.empty() && !waiting_.back().selectedAfter.has_value()) {
+      waiting_.back().selectedAfter = queuedSelection_.value_or(selection_);
+    }
     start->commandPosition = document_.queue().split();
   } else {
     recordWaitingSteps();
@@ -324,7 +329,8 @@ void UndoStepRecorder::captureSelections() {
     captureSelectionBefore(*step);
     if (step->restoreSelection && next != nullptr && next->start->reached &&
         !step->selectionAfter.has_value()) {
-      step->selectionAfter = CaptureSelectionOffsets(document_, selection_);
+      step->selectionAfter = CaptureSelectionOffsets(
+          document_, step->selectedAfter.has_value() ? *step->selectedAfter : selection_);
     }
     next = &*step;
   }

@@ -69,14 +69,19 @@ private:
  */
 class UndoStepRecorder {
 public:
-  /// Create a recorder. All three objects must outlive it.
+  /// Create a recorder. All objects must outlive it.
   ///
   /// @param document Document whose commands are recorded.
   /// @param timeline History that gets the steps.
   /// @param selection The current selection.
+  /// @param queuedSelection Selection that the queued commands lead to, if they change it.
   UndoStepRecorder(AsyncSVGDocument& document, UndoTimeline& timeline,
-                   const std::vector<svg::SVGElement>& selection)
-      : document_(document), timeline_(timeline), selection_(selection) {}
+                   const std::vector<svg::SVGElement>& selection,
+                   const std::optional<std::vector<svg::SVGElement>>& queuedSelection)
+      : document_(document),
+        timeline_(timeline),
+        selection_(selection),
+        queuedSelection_(queuedSelection) {}
 
   /// Start an edit here. Returns a start that records nothing while a gesture is open, because the
   /// gesture records all edits as one step.
@@ -161,6 +166,9 @@ private:
     std::shared_ptr<UndoStartState> start;
     /// Elements that undo selects.
     std::vector<svg::SVGElement> selected;
+    /// Elements that redo selects, if another edit started while the commands of this one were
+    /// still queued.
+    std::optional<std::vector<svg::SVGElement>> selectedAfter;
     /// Whether undo and redo change the selection.
     bool restoreSelection = false;
     /// Places in the pane of \ref selected, once the start is reached.
@@ -210,6 +218,7 @@ private:
   AsyncSVGDocument& document_;
   UndoTimeline& timeline_;
   const std::vector<svg::SVGElement>& selection_;
+  const std::optional<std::vector<svg::SVGElement>>& queuedSelection_;
 
   /// Starts of the edits that are not recorded yet, with the gesture's. An edit that its tool gave
   /// up has expired.
