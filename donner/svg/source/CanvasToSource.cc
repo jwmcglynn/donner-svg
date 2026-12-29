@@ -1907,14 +1907,14 @@ bool CheckCanvasEntityBudget(const SourceViewImpl& impl, const Pending& pending)
   return !parsed.hasError() || parsed.error().kind != DiagnosticKind::EntityLimit;
 }
 
+/// Whether \p pending makes a text too large: that of the pane, or the accepted one, which can be
+/// larger because of a draft that removes text.
 bool ExceedsMaxSourceSize(const SourceViewImpl& impl, const Pending& pending) {
-  const std::size_t currentTotal = impl.drafts.empty()
-                                       ? impl.sourceText.size()
-                                       : ProjectedPaneSize(impl.drafts, impl.sourceText.size());
+  const std::size_t currentTotal =
+      std::max(impl.sourceText.size(), ProjectedPaneSize(impl.drafts, impl.sourceText.size()));
   const std::size_t newTotal =
-      pending.workingDrafts.empty()
-          ? pending.projectedSourceSize
-          : ProjectedPaneSize(pending.workingDrafts, pending.projectedSourceSize);
+      std::max(pending.projectedSourceSize,
+               ProjectedPaneSize(pending.workingDrafts, pending.projectedSourceSize));
   return newTotal > impl.options.maximumSourceSize && newTotal > currentTotal;
 }
 
