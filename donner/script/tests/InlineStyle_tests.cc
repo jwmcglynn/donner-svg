@@ -8,6 +8,8 @@
 #include <string>
 #include <string_view>
 
+#include "donner/css/parser/DeclarationListParser.h"
+
 using testing::Eq;
 
 namespace donner::script {
@@ -25,7 +27,8 @@ TEST(InlineStyleTest, LastDeclarationOfAPropertyApplies) {
 
 /// The time limit of a script cannot interrupt the constructor.
 TEST(InlineStyleTest, WorkForManyPropertiesIsNotQuadratic) {
-  constexpr std::size_t kCount = 20'000;
+  // The parser accepts no more declarations.
+  constexpr std::size_t kCount = css::parser::DeclarationListParser::kMaximumDeclarations;
   std::string text;
   for (const std::string_view value : {"1", "2"}) {
     for (std::size_t i = 0; i < kCount / 2; ++i) {
