@@ -1,9 +1,12 @@
 #pragma once
 /// @file
 
+#include <optional>
 #include <span>
+#include <unordered_map>
 #include <vector>
 
+#include "donner/base/Box.h"
 #include "donner/base/EcsRegistry.h"
 #include "donner/base/ParseWarningSink.h"
 #include "donner/svg/components/shape/BoundsGeometry.h"
@@ -59,6 +62,34 @@ struct CircleClipGeometryBudget {
 
   std::size_t remainingWork = kMaximumWork;  ///< Work still available to this preparation.
   bool rejected = false;                     ///< Whether this budget has rejected any reservation.
+};
+
+/**
+ * World-space bounds that one query already measured. A query that needs the bounds of many
+ * elements passes the same cache each time, so that the bounds of a group come from the bounds of
+ * its children instead of from all of its descendants again.
+ *
+ * Nothing invalidates an entry. Create a cache for one query and discard it before the document can
+ * change.
+ */
+struct ShapeWorldBoundsCache {
+  /// What an element and its descendants add to the bounds of the elements around it.
+  struct SubtreeBounds {
+    /// World-space bounds, or nothing if there is no geometry.
+    std::optional<Box2d> bounds;
+    /// Whether some geometry has no finite bounds, so that no element around it has bounds either.
+    bool failed = false;
+
+    /// Add the bounds of another subtree. @param other Subtree to add.
+    void add(const SubtreeBounds& other) {
+      failed = failed || other.failed;
+      if (other.bounds) {
+        bounds = bounds ? Box2d::Union(*bounds, *other.bounds) : *other.bounds;
+      }
+    }
+  };
+
+  std::unordered_map<Entity, SubtreeBounds> byEntity;  ///< Subtrees measured so far.
 };
 
 /**
@@ -276,6 +307,15 @@ public:
                                            CircleClipGeometryBudget* budget = nullptr);
 
   /**
+   * Get the same bounds as \ref getShapeWorldBounds without the stroke and without a budget, for a
+   * query that needs them for many elements.
+   *
+   * @param handle Entity handle to get the bounds for
+   * @param cache Cache of this query, which supplies and receives the bounds of descendants
+   */
+  std::optional<Box2d> getShapeWorldBounds(EntityHandle handle, ShapeWorldBoundsCache& cache);
+
+  /**
    * Returns true if the shape's path fill intersects the given point.
    *
    * @param handle Entity handle containing the shape
@@ -308,11 +348,16 @@ private:
    *
    * @param handle Entity handle to get the bounds for
    * @param targetFromWorld Transform from world coordinates to the target coordinate system
+   * @param includeStroke Whether to include the styled stroke outline
+   * @param budget Optional work budget. No value is returned once it rejects
+   * @param cache Optional cache of world-space bounds, only for an identity \p targetFromWorld
+   *   without a stroke or a budget
    */
   std::optional<Box2d> getTransformedShapeBounds(EntityHandle handle,
                                                  const Transform2d& targetFromWorld,
                                                  bool includeStroke = false,
-                                                 CircleClipGeometryBudget* budget = nullptr);
+                                                 CircleClipGeometryBudget* budget = nullptr,
+                                                 ShapeWorldBoundsCache* cache = nullptr);
 
   /// Resolve the selected circle reference box in the element's local coordinate space.
   /// `view-box` starts at the origin and has the size of the nearest `viewBox`, or of the nearest

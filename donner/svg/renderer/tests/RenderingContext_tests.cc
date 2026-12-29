@@ -39,6 +39,7 @@
 #include "donner/svg/SVGUseElement.h"
 #include "donner/svg/components/ComputedClipPathsComponent.h"
 #include "donner/svg/components/DirtyFlagsComponent.h"
+#include "donner/svg/components/ElementTypeComponent.h"
 #include "donner/svg/components/IdComponent.h"
 #include "donner/svg/components/RenderingInstanceComponent.h"
 #include "donner/svg/components/layout/LayoutSystem.h"
@@ -3237,6 +3238,84 @@ TEST_F(RenderingContextTest, HitTestBoundsMatchTheBoundsOfEachElement) {
     }
     EXPECT_THAT(ctx.findIntersectingRect(rect), testing::ElementsAreArray(expected)) << rect;
   }
+}
+
+/// These queries go from the outside to the inside. An element whose bounds are already known is
+/// visited once more, for its own query.
+TEST_F(RenderingContextTest, RectQueriesInUseVisitNestedGroupsTwiceAtMost) {
+  constexpr int kLevels = 100;
+  SVGDocument document = ParseSVG(std::string(kSvgPrefix) + "<defs><g id=\"shared\">" +
+                                  NestedGroups(kLevels - 1) +
+                                  R"svg(</g></defs><use id="use" href="#shared"/></svg>)svg");
+  RenderingContext ctx(document.registry());
+  ctx.instantiateRenderTree(false, warningSink_);
+  const Entity use = document.querySelector("#use")->unsafeEntityHandle().entity();
+  const Box2d missedRect({4, 4}, {6, 6});
+  const std::uint64_t& visits =
+      document.registry().ctx().get<RenderTreeState>().counters.boundsVisits;
+
+  std::uint64_t before = visits;
+  EXPECT_THAT(ctx.findUseIntersections(use, missedRect, /*maximumHits=*/10), testing::IsEmpty());
+  EXPECT_THAT(visits - before, testing::AllOf(Gt(0u), testing::Le(2u * (kLevels + 1))));
+
+  before = visits;
+  StrokeHitBudget budget;
+  EXPECT_THAT(ctx.matchesRect(use, missedRect, Transform2d(), RectMatch::Intersects, budget),
+              testing::IsFalse());
+  EXPECT_THAT(visits - before, testing::AllOf(Gt(0u), testing::Le(2u * (kLevels + 1))));
+}
+
+/// Bounds do not depend on what a query measured before. That includes elements that have bounds
+/// only when they are queried themselves, such as the definitions or a part of a text.
+TEST_F(RenderingContextTest, CachedWorldBoundsAreTheSameInEveryOrder) {
+  SVGDocument document = ParseSVG(kMixedBoundsSource);
+  Registry& registry = document.registry();
+  RenderingContext(registry).instantiateRenderTree(false, warningSink_);
+  std::vector<Entity> entities;
+  for (const Entity entity : registry.view<donner::components::TreeComponent>()) {
+    if (registry.any_of<ElementTypeComponent, ShadowEntityComponent>(entity)) {
+      entities.push_back(entity);
+    }
+  }
+  ASSERT_THAT(entities, testing::SizeIs(Gt(50u)));
+
+  for (const std::string_view order : {"storage order", "reverse storage order"}) {
+    SCOPED_TRACE(order);
+    ShapeWorldBoundsCache cache;
+    for (const Entity entity : entities) {
+      const EntityHandle handle(registry, entity);
+      EXPECT_THAT(ShapeSystem().getShapeWorldBounds(handle, cache),
+                  Eq(ShapeSystem().getShapeWorldBounds(handle)))
+          << "entity " << entt::to_integral(entity);
+    }
+    std::ranges::reverse(entities);
+  }
+}
+
+/// Content whose bounds overflow leaves every element around it without bounds, also if the bounds
+/// of the content are already known.
+TEST_F(RenderingContextTest, CachedWorldBoundsKeepOverflowOfDescendants) {
+  SVGDocument document = ParseSVG(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
+      <g id="outer">
+        <g id="inner">
+          <rect id="huge" transform="scale(1e300)" width="1e10" height="1e10"/>
+        </g>
+        <g id="finite"><rect width="10" height="20"/></g>
+      </g>
+    </svg>
+  )svg");
+  Registry& registry = document.registry();
+  RenderingContext(registry).instantiateRenderTree(false, warningSink_);
+  ShapeWorldBoundsCache cache;
+  const auto bounds = [&](std::string_view selector) {
+    return ShapeSystem().getShapeWorldBounds(document.querySelector(selector)->unsafeEntityHandle(),
+                                             cache);
+  };
+  EXPECT_THAT(bounds("#huge"), Eq(std::nullopt));
+  EXPECT_THAT(bounds("#inner"), Eq(std::nullopt));
+  EXPECT_THAT(bounds("#finite"), Optional(testing::_));
+  EXPECT_THAT(bounds("#outer"), Eq(std::nullopt));
 }
 
 TEST_F(RenderingContextTest, RecursiveMarkerKeepsNestedSubtreeOutsideParentRenderRange) {

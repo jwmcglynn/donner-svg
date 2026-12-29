@@ -4350,6 +4350,61 @@ bool HitGeometryMatchesRect(EntityHandle child, const RenderingContext::HitGeome
                                                 rectFromDocument, match, budget);
 }
 
+/// What one hit test already knows about the elements that it looked at. Create one for each hit
+/// test, because it does not follow changes of the document.
+struct HitTestCache {
+  HitClipChainCache clips;
+  ShapeWorldBoundsCache bounds;
+};
+
+/// Prepare the geometry of an element for a hit test.
+/// @param registry Document registry. @param entity Rendered entity.
+/// @param geometry Receives the geometry. @param path Receives the path of a shape, or null. It is
+/// borrowed until the next document mutation.
+/// @param mode Hit eligibility policy. @param cache Cache of this hit test.
+/// @return False if the element cannot be hit.
+bool PrepareHitGeometry(Registry& registry, Entity entity, RenderingContext::HitGeometry& geometry,
+                        const Path*& path, HitTestMode mode, HitTestCache& cache) {
+  path = nullptr;
+  const auto* instance = registry.try_get<RenderingInstanceComponent>(entity);
+  if (!IsHitTestableInstance(registry, instance, entity)) {
+    return false;
+  }
+  ParseWarningSink sink = ParseWarningSink::Disabled();
+  const auto& style = StyleSystem().computeStyle(EntityHandle(registry, entity), sink);
+  const PointerEvents pointerEvents = mode == HitTestMode::EditorSelection
+                                          ? PointerEvents::VisiblePainted
+                                          : style.properties()->pointerEvents.get().value();
+  const HitTestConfig config = configFromPointerEvents(pointerEvents);
+  if (pointerEvents == PointerEvents::None || (config.requireVisible && !instance->visible)) {
+    return false;
+  }
+  ConfigureHitPaint(registry, entity, style, config, geometry);
+  geometry.entityFromDocumentTransform =
+      LayoutSystem().getEntityFromWorldTransform(EntityHandle(registry, entity)).inverse();
+  if (!CollectHitClips(registry, entity, geometry.clipChain, &cache.clips)) {
+    return false;
+  }
+  geometry.textBounds = LocalHitBounds(registry, *instance, entity, pointerEvents, mode);
+  if (geometry.textBounds) {
+    return !geometry.textBounds->isEmpty();
+  }
+  const EntityHandle handle(registry, entity);
+  const auto bounds = ShapeSystem().getShapeWorldBounds(handle, cache.bounds);
+  if (!bounds) {
+    return false;
+  }
+  geometry.documentBounds = bounds->inflatedBy(geometry.stroke.width);
+  // INVARIANT: A frame bound to a `foreignObject` paints the whole rectangle, so all of it is hit.
+  geometry.boundsOnly = pointerEvents == PointerEvents::BoundingBox ||
+                        instance->dataHandle(registry).all_of<RenderTargetComponent>();
+  if (const auto* computed = ShapeSystem().createComputedPathIfShape(handle, FontMetrics(), sink)) {
+    path = &computed->spline;
+    geometry.pathBounds = computed->localBounds();
+  }
+  return true;
+}
+
 }  // namespace
 
 std::vector<Entity> RenderingContext::findUseIntersections(Entity use, const Box2d& rect,
@@ -4363,6 +4418,7 @@ std::vector<Entity> RenderingContext::findUseIntersections(Entity use, const Box
     return hits;
   }
   StrokeHitBudget budget = StrokeHitBudget::ForRectQuery();
+  HitTestCache cache;
   donner::components::ForAllChildrenRecursivePruned(
       EntityHandle(registry_, tree->mainBranch->shadowRoot()), [&](EntityHandle child) {
         if (hits.size() >= maximumHits) {
@@ -4370,7 +4426,8 @@ std::vector<Entity> RenderingContext::findUseIntersections(Entity use, const Box
         }
         HitGeometry geometry;
         const Path* path = nullptr;
-        if (prepareHitGeometry(child.entity(), geometry, path, HitTestMode::EditorSelection) &&
+        if (PrepareHitGeometry(registry_, child.entity(), geometry, path,
+                               HitTestMode::EditorSelection, cache) &&
             HitGeometryMatchesRect(child, geometry, path, rect, Transform2d(), RectMatch::Marquee,
                                    budget)) {
           hits.push_back(child.entity());
@@ -4393,76 +4450,18 @@ bool RenderingContext::matchesRect(Entity entity, const Box2d& rect,
     root = tree->mainBranch->shadowRoot();
   }
   bool matches = false;
+  HitTestCache cache;
   donner::components::ForAllChildrenRecursivePruned(
       EntityHandle(registry_, root), [&](EntityHandle child) {
         HitGeometry geometry;
         const Path* path = nullptr;
-        matches = matches || (prepareHitGeometry(child.entity(), geometry, path) &&
+        matches = matches || (PrepareHitGeometry(registry_, child.entity(), geometry, path,
+                                                 HitTestMode::SvgPointerEvents, cache) &&
                               HitGeometryMatchesRect(child, geometry, path, testRect,
                                                      rectFromDocument, match, budget));
         return !matches;
       });
   return matches;
-}
-
-namespace {
-
-bool PrepareHitGeometryWithCache(Registry& registry, Entity entity,
-                                 RenderingContext::HitGeometry& geometry, const Path*& path,
-                                 HitTestMode mode, HitClipChainCache* clipCache) {
-  path = nullptr;
-  const auto* instance = registry.try_get<RenderingInstanceComponent>(entity);
-  if (!IsHitTestableInstance(registry, instance, entity)) {
-    return false;
-  }
-  ParseWarningSink sink = ParseWarningSink::Disabled();
-  const auto& style = StyleSystem().computeStyle(EntityHandle(registry, entity), sink);
-  const PointerEvents pointerEvents = mode == HitTestMode::EditorSelection
-                                          ? PointerEvents::VisiblePainted
-                                          : style.properties()->pointerEvents.get().value();
-  const HitTestConfig config = configFromPointerEvents(pointerEvents);
-  if (pointerEvents == PointerEvents::None || (config.requireVisible && !instance->visible)) {
-    return false;
-  }
-  ConfigureHitPaint(registry, entity, style, config, geometry);
-  geometry.entityFromDocumentTransform =
-      LayoutSystem().getEntityFromWorldTransform(EntityHandle(registry, entity)).inverse();
-  if (!CollectHitClips(registry, entity, geometry.clipChain, clipCache)) {
-    return false;
-  }
-  geometry.textBounds = LocalHitBounds(registry, *instance, entity, pointerEvents, mode);
-  if (geometry.textBounds) {
-    return !geometry.textBounds->isEmpty();
-  }
-  const auto bounds = ShapeSystem().getShapeWorldBounds(EntityHandle(registry, entity));
-  if (!bounds) {
-    return false;
-  }
-  geometry.documentBounds = bounds->inflatedBy(geometry.stroke.width);
-  // INVARIANT: A frame bound to a `foreignObject` paints the whole rectangle, so all of it is hit.
-  geometry.boundsOnly = pointerEvents == PointerEvents::BoundingBox ||
-                        instance->dataHandle(registry).all_of<RenderTargetComponent>();
-  if (const auto* computed = ShapeSystem().createComputedPathIfShape(EntityHandle(registry, entity),
-                                                                     FontMetrics(), sink)) {
-    path = &computed->spline;
-    geometry.pathBounds = computed->localBounds();
-  }
-  return true;
-}
-
-}  // namespace
-
-bool RenderingContext::prepareHitGeometry(Entity entity, HitGeometry& geometry, const Path*& path,
-                                          HitTestMode mode) {
-  return PrepareHitGeometryWithCache(registry_, entity, geometry, path, mode, nullptr);
-}
-
-bool RenderingContext::hitTestEntity(Entity entity, const Vector2d& point, HitTestMode mode,
-                                     double strokeTolerance, StrokeHitBudget& budget) {
-  HitGeometry geometry;
-  const Path* path = nullptr;
-  return prepareHitGeometry(entity, geometry, path, mode) &&
-         geometry.contains(point, path, strokeTolerance, budget);
 }
 
 namespace {
@@ -4740,7 +4739,7 @@ std::optional<std::vector<RenderingContext::HitRecord>> RenderingContext::captur
   maximumPathBytes = std::min<std::size_t>(maximumPathBytes, 32 * 1024 * 1024);
   std::size_t visited = 0;
   std::size_t retainedBytes = 0;
-  HitClipChainCache clipCache;
+  HitTestCache cache;
   CapturedClipByteBudget clipBudget{maximumPathBytes, retainedBytes, {}, {}, {}};
   std::vector<HitRecord> records;
   auto view = registry_.view<RenderingInstanceComponent>();
@@ -4750,8 +4749,7 @@ std::optional<std::vector<RenderingContext::HitRecord>> RenderingContext::captur
     }
     HitGeometry geometry;
     const Path* path = nullptr;
-    if (!PrepareHitGeometryWithCache(registry_, *it, geometry, path, HitTestMode::SvgPointerEvents,
-                                     &clipCache)) {
+    if (!PrepareHitGeometry(registry_, *it, geometry, path, HitTestMode::SvgPointerEvents, cache)) {
       continue;
     }
     const auto bytes = path != nullptr ? path->retainedBytes() : std::optional<std::size_t>(0);
@@ -4774,12 +4772,12 @@ Entity RenderingContext::findIntersecting(const Vector2d& point, HitTestMode mod
   const StyleResourceBudget::ScopedOccurrenceWork queryStyleWork(registry_);
 
   StrokeHitBudget budget;
-  HitClipChainCache clipCache;
+  HitTestCache cache;
   auto view = registry_.view<RenderingInstanceComponent>();
   for (auto it = view.rbegin(); it != view.rend(); ++it) {
     HitGeometry geometry;
     const Path* path = nullptr;
-    if (PrepareHitGeometryWithCache(registry_, *it, geometry, path, mode, &clipCache) &&
+    if (PrepareHitGeometry(registry_, *it, geometry, path, mode, cache) &&
         geometry.contains(point, path, strokeTolerance, budget)) {
       return *it;
     }
@@ -4795,14 +4793,14 @@ std::vector<Entity> RenderingContext::findAllIntersecting(const Vector2d& point,
   const StyleResourceBudget::ScopedOccurrenceWork queryStyleWork(registry_);
 
   StrokeHitBudget budget;
-  HitClipChainCache clipCache;
+  HitTestCache cache;
   std::vector<Entity> results;
 
   auto view = registry_.view<RenderingInstanceComponent>();
   for (auto it = view.rbegin(); it != view.rend(); ++it) {
     HitGeometry geometry;
     const Path* path = nullptr;
-    if (PrepareHitGeometryWithCache(registry_, *it, geometry, path, mode, &clipCache) &&
+    if (PrepareHitGeometry(registry_, *it, geometry, path, mode, cache) &&
         geometry.contains(point, path, strokeTolerance, budget)) {
       results.push_back(*it);
     }
@@ -4817,6 +4815,7 @@ std::vector<Entity> RenderingContext::findIntersectingRect(const Box2d& rect) {
   const StyleResourceBudget::ScopedOccurrenceWork queryStyleWork(registry_);
 
   std::vector<Entity> results;
+  ShapeWorldBoundsCache boundsCache;
 
   auto view = registry_.view<RenderingInstanceComponent>();
   for (auto it = view.rbegin(); it != view.rend(); ++it) {
@@ -4827,7 +4826,8 @@ std::vector<Entity> RenderingContext::findIntersectingRect(const Box2d& rect) {
       continue;
     }
 
-    const auto bounds = ShapeSystem().getShapeWorldBounds(instance.styleHandle(registry_));
+    const auto bounds =
+        ShapeSystem().getShapeWorldBounds(instance.styleHandle(registry_), boundsCache);
     if (bounds && bounds->topLeft.x <= rect.bottomRight.x &&
         bounds->bottomRight.x >= rect.topLeft.x && bounds->topLeft.y <= rect.bottomRight.y &&
         bounds->bottomRight.y >= rect.topLeft.y) {

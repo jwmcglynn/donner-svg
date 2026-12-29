@@ -29,6 +29,7 @@
 #include "donner/svg/components/shadow/ShadowEntityComponent.h"
 #include "donner/svg/components/shadow/ShadowTreeSystem.h"
 #ifdef DONNER_TEXT_ENABLED
+#include "donner/svg/components/text/TextRootComponent.h"
 #include "donner/svg/text/TextEngine.h"
 #endif
 #include "donner/svg/components/shape/ComputedPathComponent.h"
@@ -948,26 +949,61 @@ public:
       const Entity entity = stack[stack.size() - 1];
       stack.pop_back();
       const EntityHandle current(registry, entity);
-      if (!visit(current)) {
-        continue;
-      }
-      const EntityHandle light = LightElement(current);
-      const auto* type = light.try_get<ElementTypeComponent>();
-      if (type && type->type() == ElementType::Switch) {
-        const Entity selected = SelectSwitchChild(registry, entity, conditionalContext_);
-        if (selected != entt::null) {
-          stack.push_back(selected);
-        }
-        continue;
-      }
-      const auto& tree = current.get<donner::components::TreeComponent>();
-      for (Entity child = tree.lastChild(); child != entt::null;
-           child = registry.get<donner::components::TreeComponent>(child).previousSibling()) {
-        if (registry.any_of<ElementTypeComponent, ShadowEntityComponent>(child)) {
-          stack.push_back(child);
-        }
+      if (visit(current)) {
+        forEachChildFromLast(current, [&stack](Entity child) { stack.push_back(child); });
       }
     }
+  }
+
+  /// As \ref run, but take the bounds of descendants from \p cache, and add those that it does not
+  /// have yet.
+  void runWithCache(EntityHandle root, ShapeWorldBoundsCache& cache) {
+    struct Node {
+      Entity entity;
+      std::size_t parent;
+      ShapeWorldBoundsCache::SubtreeBounds subtree;
+    };
+    struct PendingEntity {
+      Entity entity;
+      std::size_t parent;
+    };
+    Registry& registry = *root.registry();
+    SmallVector<Node, 4> nodes;
+    SmallVector<PendingEntity, 8> stack;
+    stack.push_back({root.entity(), 0});
+    while (!stack.empty()) {
+      const PendingEntity pending = stack[stack.size() - 1];
+      stack.pop_back();
+      if (!nodes.empty()) {
+        if (const auto known = cache.byEntity.find(pending.entity); known != cache.byEntity.end()) {
+          nodes[pending.parent].subtree.add(known->second);
+          continue;
+        }
+      }
+      bounds_.reset();
+      failed_ = false;
+      const EntityHandle current(registry, pending.entity);
+      const bool visitChildren = visit(current);
+      const std::size_t index = nodes.size();
+      nodes.push_back({pending.entity, pending.parent, {bounds_, failed_}});
+      if (visitChildren) {
+        forEachChildFromLast(
+            current, [&stack, index](Entity child) { stack.push_back({child, index}); });
+      }
+    }
+
+    // INVARIANT: Go backwards. Every node is after its parent, so its subtree is complete once the
+    // nodes after it are added.
+    for (std::size_t i = nodes.size() - 1; i > 0; --i) {
+      cache.byEntity.insert_or_assign(nodes[i].entity, nodes[i].subtree);
+      nodes[nodes[i].parent].subtree.add(nodes[i].subtree);
+    }
+    const auto& rootSubtree = nodes[0].subtree;
+    if (addsOwnBoundsToAncestors(root)) {
+      cache.byEntity.insert_or_assign(root.entity(), rootSubtree);
+    }
+    bounds_ = rootSubtree.bounds;
+    failed_ = rootSubtree.failed;
   }
 
   void runRelativeToRoot(EntityHandle root) {
@@ -1053,6 +1089,35 @@ private:
     return true;
   }
 
+  /// Call \p visitor with each child of \p current that can add to its bounds, from last to first.
+  template <typename Visitor>
+  void forEachChildFromLast(EntityHandle current, const Visitor& visitor) const {
+    Registry& registry = *current.registry();
+    const EntityHandle light = LightElement(current);
+    const auto* type = light.try_get<ElementTypeComponent>();
+    if (type && type->type() == ElementType::Switch) {
+      const Entity selected = SelectSwitchChild(registry, current.entity(), conditionalContext_);
+      if (selected != entt::null) {
+        visitor(selected);
+      }
+      return;
+    }
+    const auto& tree = current.get<donner::components::TreeComponent>();
+    for (Entity child = tree.lastChild(); child != entt::null;
+         child = registry.get<donner::components::TreeComponent>(child).previousSibling()) {
+      if (registry.any_of<ElementTypeComponent, ShadowEntityComponent>(child)) {
+        visitor(child);
+      }
+    }
+  }
+
+  /// Whether the bounds measured for the root are also what it adds to the bounds of its ancestors.
+  /// Some elements have bounds only when they are queried themselves, such as a `<clipPath>`, an
+  /// element with a false conditional attribute, or a part of a text.
+  bool addsOwnBoundsToAncestors(EntityHandle root) {
+    return !rootIsPartOfText_ && !shouldSkipForBounds(root, LightElement(root), /*isRoot=*/false);
+  }
+
   template <typename Stack>
   void pushRelativeChild(Registry& registry, Entity childEntity, const Transform2d& rootFromContent,
                          Stack& stack) const {
@@ -1095,7 +1160,10 @@ private:
   }
 
   bool shouldSkipForBounds(EntityHandle child, EntityHandle light) {
-    const bool isRoot = child.entity() == root_.entity();
+    return shouldSkipForBounds(child, light, /*isRoot=*/child.entity() == root_.entity());
+  }
+
+  bool shouldSkipForBounds(EntityHandle child, EntityHandle light, bool isRoot) {
     if (IsNonrenderedForBounds(child, light, isRoot) || isHiddenByDisplay(child)) {
       return true;
     }
@@ -1314,11 +1382,16 @@ private:
     if (const auto* shadow = entity.try_get<ShadowEntityComponent>()) {
       geometryEntity = EntityHandle(*entity.registry(), shadow->lightEntity);
     }
-    const Entity textRoot = textEngine->textRootEntity(geometryEntity);
-    if (textRoot == entt::null ||
-        (entity.entity() != root_.entity() && geometryEntity.entity() != textRoot)) {
+    // INVARIANT: Search the ancestors only for the root of the query. A search for every descendant
+    // would make the time of a query depend on the depth of each of them.
+    if (entity.entity() != root_.entity() && !geometryEntity.all_of<TextRootComponent>()) {
       return false;
     }
+    const Entity textRoot = textEngine->textRootEntity(geometryEntity);
+    if (textRoot == entt::null) {
+      return false;
+    }
+    rootIsPartOfText_ = geometryEntity.entity() != textRoot;
     std::size_t localWork = CircleClipGeometryBudget::kMaximumWork;
     std::size_t& remainingWork = budget_ ? budget_->remainingWork : localWork;
     std::optional<TextStyleContext> styleContext;
@@ -1407,6 +1480,7 @@ private:
   ParseWarningSink warningSink_ = ParseWarningSink::Disabled();
   std::optional<Box2d> bounds_;
   bool failed_ = false;
+  bool rootIsPartOfText_ = false;
 };
 
 }  // namespace
@@ -1808,6 +1882,12 @@ std::optional<Box2d> ShapeSystem::getShapeWorldBounds(EntityHandle handle, bool 
   return getTransformedShapeBounds(handle, Transform2d(), includeStroke, budget);
 }
 
+std::optional<Box2d> ShapeSystem::getShapeWorldBounds(EntityHandle handle,
+                                                      ShapeWorldBoundsCache& cache) {
+  return getTransformedShapeBounds(handle, Transform2d(), /*includeStroke=*/false,
+                                   /*budget=*/nullptr, &cache);
+}
+
 bool ShapeSystem::pathFillIntersects(EntityHandle handle, const Vector2d& point,
                                      FillRule fillRule) {
   ParseWarningSink disabledSink = ParseWarningSink::Disabled();
@@ -1835,13 +1915,18 @@ bool ShapeSystem::pathStrokeIntersects(EntityHandle handle, const Vector2d& poin
 std::optional<Box2d> ShapeSystem::getTransformedShapeBounds(EntityHandle handle,
                                                             const Transform2d& targetFromWorld,
                                                             bool includeStroke,
-                                                            CircleClipGeometryBudget* budget) {
+                                                            CircleClipGeometryBudget* budget,
+                                                            ShapeWorldBoundsCache* cache) {
   if (!LayoutSystem().getAbsoluteTransformComponent(handle).valid) {
     return std::nullopt;
   }
   const ScopedTextPathBoundsWorkEpoch textPathWorkEpoch(*handle.registry());
   ReferenceBoundsAccumulator accumulator(*this, handle, targetFromWorld, includeStroke, budget);
-  accumulator.run(handle);
+  if (cache != nullptr) {
+    accumulator.runWithCache(handle, *cache);
+  } else {
+    accumulator.run(handle);
+  }
   return accumulator.result();
 }
 
