@@ -1250,5 +1250,32 @@ TEST(UndoParityTests, TextTypedInThePaneDuringAPaintGestureIsAStepOfItsOwn) {
   h.expectUndoAndRedoThrough(texts);
 }
 
+// The canvas edit removes the first of two attributes with the same name, so the document accepts
+// the typed one. Undo gives the pane its text back, in which the typed one is not valid again.
+TEST(UndoParityTests, UndoOfAnEditThatMakesTypedTextValidKeepsTheTypedText) {
+  UndoParityHarness h;
+  std::vector<std::string> texts{std::string(kParitySvg)};
+  h.typeBefore("/>", " fill=\"tan\"");
+  h.pauseTyping();
+  texts.push_back(h.textEditor_.getText());
+  ASSERT_TRUE(h.app_.document().hasDrafts());
+
+  h.select("#r1");
+  const UndoStart start = h.app_.startUndoStep();
+  h.app_.applyMutation(
+      EditorCommand::RemoveAttributeCommand(h.app_.selectedElements().front(), "fill"));
+  h.app_.recordUndoStep("Remove fill", start);
+  h.finishFrame();
+  texts.push_back(h.textEditor_.getText());
+  ASSERT_THAT(texts.back(), Eq(Replaced(texts[1], " fill=\"red\"", "")));
+  ASSERT_FALSE(h.app_.document().hasDrafts());
+
+  h.triggerUndo();
+  h.expectPane(texts[1]);
+  EXPECT_TRUE(h.app_.document().hasDrafts());
+  h.triggerRedo();
+  h.expectUndoAndRedoThrough(texts);
+}
+
 }  // namespace
 }  // namespace donner::editor
