@@ -17444,6 +17444,7 @@ const CornerRotation kCornerRotations[] = {
     {30.0, Vector2d(32.0, -100.0)},
     {45.0, Vector2d(32.0, -100.0)},
     {135.0, Vector2d(164.0, 32.0)},
+    {315.0, Vector2d(-100.0, 32.0)},
 };
 
 /// The corners of a rotated shape can be infinite in both directions, and one of them is then not a
