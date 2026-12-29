@@ -11245,13 +11245,22 @@ private:
     return lineHeight > 0.0 ? lineHeight : static_cast<double>(fontSizePx) * 1.2;
   }
 
+  /// The `normal` line height of a box whose font properties select \p font, which has the size
+  /// \p specifiedSizePx before \p fontSizeAdjust. It measures the face that draws the text: a
+  /// backend that cannot read a document's font uses the fallback instead.
+  double normalBoxLineHeight(FontHandle font, float specifiedSizePx,
+                             const std::optional<double>& fontSizeAdjust) const {
+    const FontHandle usedFont = selectBackendSafeFont(backend_, fontManager_, font);
+    return computeNormalLineHeight(
+        usedFont, AdjustFontSize(backend_, usedFont, specifiedSizePx, fontSizeAdjust));
+  }
+
   /// The `normal` line height of the text element, from the face and the size that its font
   /// properties select.
   double textNormalLineHeight() const {
     const FontHandle font = ResolveFace(fontManager_, params_.fontFamilies, params_.fontWeight,
                                         params_.fontStyle, params_.fontStretch, baseFont_);
-    return computeNormalLineHeight(
-        font, AdjustFontSize(backend_, font, baseFontSizePx_, params_.fontSizeAdjust));
+    return normalBoxLineHeight(font, baseFontSizePx_, params_.fontSizeAdjust);
   }
 
   /// The height of the text element's box on the first line. It uses the font and the size that the
@@ -11266,10 +11275,8 @@ private:
       return std::max(0.0, *box.pseudoLineHeightPx);
     }
     const FontHandle font = ResolveSpanFace(fontManager_, box, params_.fontFamilies, baseFont_);
-    const float specifiedSizePx = CheckedFontSizePx(ResolvedSpanFontSizePx(box, params_));
-    return computeNormalLineHeight(
-        font, AdjustFontSize(backend_, font, specifiedSizePx,
-                             box.fontSizeAdjust.value_or(params_.fontSizeAdjust)));
+    return normalBoxLineHeight(font, CheckedFontSizePx(ResolvedSpanFontSizePx(box, params_)),
+                               box.fontSizeAdjust.value_or(params_.fontSizeAdjust));
   }
 
   /// The height of the box of `::first-letter` in run \p ri.
