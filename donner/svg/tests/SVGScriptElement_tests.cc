@@ -10,6 +10,7 @@
 #include "donner/base/ParseWarningSink.h"
 #include "donner/base/tests/DomErrorTestUtils.h"
 #include "donner/base/tests/ParseResultTestUtils.h"
+#include "donner/base/xml/XMLNode.h"
 #include "donner/svg/SVGDocument.h"
 #include "donner/svg/SVGSVGElement.h"
 #include "donner/svg/parser/SVGParser.h"
@@ -89,6 +90,18 @@ TEST(SVGScriptElementTests, SourceEditChangesTheText) {
       view.applyEdit(source::SourceEdit{.start = start, .end = start + 3, .replacement = "new"})
           .accepted);
   EXPECT_THAT(script.textContent(), Eq("new()"));
+}
+
+TEST(SVGScriptElementTests, RemovingCDataKeepsTheLineBreaksWithAndWithoutAView) {
+  constexpr std::string_view kSource = "<script>\n  <![CDATA[a()]]>\n</script>";
+  const auto removeCData = [](SVGDocument& document) {
+    xml::XMLNode::TryCast(Script(document).entityHandle())->firstChild()->nextSibling()->remove();
+    return Script(document).textContent();
+  };
+  SVGDocument document = Parse(kSource);
+  EXPECT_THAT(removeCData(document), Eq("\n  \n"));
+  source::SourceView view = OpenView(kSource);
+  EXPECT_THAT(removeCData(view.document()), Eq("\n  \n"));
 }
 
 TEST(SVGScriptElementTests, CloneHasTheText) {

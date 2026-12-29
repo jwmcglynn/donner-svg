@@ -135,8 +135,8 @@ std::size_t TrailingWhitespaceBytes(std::string_view text) {
 }
 
 bool IsWhitespacePreservingTag(std::string_view tag) {
-  return tag == "text" || tag == "tspan" || tag == "textPath" || tag == "style" || tag == "title" ||
-         tag == "desc" || tag == "metadata";
+  return tag == "text" || tag == "tspan" || tag == "textPath" || tag == "script" ||
+         tag == "style" || tag == "title" || tag == "desc" || tag == "metadata";
 }
 
 /// Whether white space directly in \p element is a part of its text. Between shapes it is not, and
