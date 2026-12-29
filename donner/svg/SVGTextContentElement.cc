@@ -8,6 +8,7 @@
 #include "donner/base/xml/XMLNode.h"
 #include "donner/base/xml/components/TreeMutationContext.h"
 #include "donner/base/xml/internal/XMLDocumentRegistry.h"
+#include "donner/svg/ElementText.h"
 #include "donner/svg/NumericSetterGuards.h"
 #include "donner/svg/SVGDocument.h"
 #include "donner/svg/components/DirtyFlagsComponent.h"
@@ -306,20 +307,18 @@ void SVGTextContentElement::appendText(std::string_view text) {
       components::IsSelectorEmpty(*selectorHandle.registry(), selectorHandle.entity(), nullptr);
   bool projectedByTreeMutation = false;
   if (!text.empty()) {
-    xml::XMLDocument xmlDoc = xml::internal::EnsureXMLDocumentFromRegistry(
-        selectorHandle.registry()->ctx().get<components::SVGDocumentContext>().sharedRegistry());
-    xml::XMLNode data = xml::XMLNode::CreateDataNode(xmlDoc, text);
     if (const auto* treeCtx =
             selectorHandle.registry()->ctx().find<donner::components::TreeMutationContext>();
         treeCtx != nullptr && treeCtx->observer != nullptr) {
-      std::vector<donner::components::TreeChange> group{
-          donner::components::TreeChange::InsertNode(selectorHandle, data.entityHandle())};
-      if (!donner::components::ExecuteTreeChanges(*selectorHandle.registry(), group)) {
+      if (!details::ExecuteChangesAndAppendText(selectorHandle, {}, RcString(text))) {
         mutation.cancel();
         return;
       }
       projectedByTreeMutation = true;
     } else {
+      xml::XMLDocument xmlDoc = xml::internal::EnsureXMLDocumentFromRegistry(
+          selectorHandle.registry()->ctx().get<components::SVGDocumentContext>().sharedRegistry());
+      xml::XMLNode data = xml::XMLNode::CreateDataNode(xmlDoc, text);
       const bool parentHasXmlNode = xml::XMLNode::TryCast(selectorHandle).has_value();
       components::TreeMutation::AppendChild(selectorHandle, data.entityHandle());
       projectedByTreeMutation = parentHasXmlNode;

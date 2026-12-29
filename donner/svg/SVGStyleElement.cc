@@ -3,6 +3,7 @@
 #include "donner/base/xml/XMLNode.h"
 #include "donner/base/xml/components/TreeMutationContext.h"
 #include "donner/base/xml/internal/XMLDocumentRegistry.h"
+#include "donner/svg/ElementText.h"
 #include "donner/svg/SVGDocument.h"
 #include "donner/svg/components/DocumentMedia.h"
 #include "donner/svg/components/ParsedPayloadResourceBudget.h"
@@ -111,16 +112,8 @@ bool ReplaceStyleDataNodes(EntityHandle handle, std::string_view style) {
       }
     }
   }
-  if (!style.empty()) {
-    xml::XMLDocument xmlDoc = xml::internal::EnsureXMLDocumentFromRegistry(
-        handle.registry()->ctx().get<components::SVGDocumentContext>().sharedRegistry());
-    xml::XMLNode data = xml::XMLNode::CreateDataNode(xmlDoc, style);
-    group.push_back(donner::components::TreeChange::InsertNode(handle, data.entityHandle()));
-  }
-  if (!donner::components::ExecuteTreeChanges(*handle.registry(), group)) {
-    return false;
-  }
-  return true;
+  return details::ExecuteChangesAndAppendText(handle, std::move(group), RcString(style))
+      .has_value();
 }
 
 void ReserveZeroStylesheetBudget(Registry& registry, Entity entity) {

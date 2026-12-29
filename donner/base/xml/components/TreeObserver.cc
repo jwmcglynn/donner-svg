@@ -854,6 +854,19 @@ void NormalizeMoveChanges(Registry& registry, const TreeObserver* observer,
   group = std::move(normalized);
 }
 
+/// The nodes that \p group inserts.
+std::unordered_set<Entity> InsertedNodes(const std::vector<TreeChange>& group) {
+  std::unordered_set<Entity> nodes;
+  for (const TreeChange& change : group) {
+    if (change.kind == TreeChangeKind::InsertNode && change.child.valid()) {
+      nodes.insert(change.child.entity());
+    }
+  }
+  return nodes;
+}
+
+/// Let \p observer check \p group and add changes to it. If the group is refused, destroy the nodes
+/// that the observer made for it.
 Expected<AttachedStatsDelta, DomError> CheckObserverAndRevalidate(Registry& registry,
                                                                   TreeObserver* observer,
                                                                   std::vector<TreeChange>& group,
@@ -862,13 +875,21 @@ Expected<AttachedStatsDelta, DomError> CheckObserverAndRevalidate(Registry& regi
     return initialDelta;
   }
   const std::size_t originalSize = group.size();
+  const std::unordered_set<Entity> originalNodes = InsertedNodes(group);
+  Expected<AttachedStatsDelta, DomError> result = initialDelta;
   if (auto ok = observer->check(group); !ok) {
-    return Unexpected(ok.error());
+    result = Unexpected(ok.error());
+  } else if (!group.empty() && group.size() != originalSize) {
+    result = ValidateGroup(registry, group);
   }
-  if (!group.empty() && group.size() != originalSize) {
-    return ValidateGroup(registry, group);
+  if (!result) {
+    for (const Entity node : InsertedNodes(group)) {
+      if (!originalNodes.contains(node)) {
+        registry.destroy(node);
+      }
+    }
   }
-  return initialDelta;
+  return result;
 }
 
 void ApplyAttachedCountDelta(Registry& registry, const AttachedStatsDelta& delta) {
@@ -899,6 +920,22 @@ void ApplyChanges(Registry& registry, const TreeModelHooks& hooks,
   }
 }
 
+/// Tell the observer and the document model that \p group is applied, and free the removed nodes.
+void FinishChanges(TreeMutationContext& ctx, const std::vector<TreeChange>& group,
+                   std::shared_ptr<void> writeBatch) {
+  if (ctx.observer != nullptr) {
+    ctx.observer->commit();
+  }
+  if (ctx.modelHooks.bumpRevision && group.front().node.valid()) {
+    ctx.modelHooks.bumpRevision(group.front().node);
+  }
+  if (ctx.observer != nullptr && !ctx.observer->usesRemovedNodes()) {
+    // INVARIANT: End the write batch first. It keeps the removed nodes.
+    writeBatch.reset();
+    ctx.freeRemovedNodes();
+  }
+}
+
 }  // namespace
 
 Expected<void, DomError> ExecuteTreeChanges(Registry& registry, std::vector<TreeChange>& group) {
@@ -926,12 +963,7 @@ Expected<void, DomError> ExecuteTreeChanges(Registry& registry, std::vector<Tree
   }
   ApplyChanges(registry, ctx.modelHooks, group);
   ApplyAttachedCountDelta(registry, *delta);
-  if (ctx.observer != nullptr) {
-    ctx.observer->commit();
-  }
-  if (ctx.modelHooks.bumpRevision && group.front().node.valid()) {
-    ctx.modelHooks.bumpRevision(group.front().node);
-  }
+  FinishChanges(ctx, group, std::move(writeBatch));
   return {};
 }
 
