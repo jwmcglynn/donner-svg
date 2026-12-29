@@ -431,6 +431,7 @@ donner_cc_library(
     srcs = ["CssMaskImage.cc"],
     hdrs = ["CssMaskImage.h"],
     implementation_deps = [
+        ":paint_loss",
         "//donner/svg/components",
         "//donner/svg/properties:property_parsing",
     ],

@@ -15,6 +15,7 @@
 #include "donner/svg/components/paint/RadialGradientComponent.h"
 #include "donner/svg/properties/MaskLayers.h"
 #include "donner/svg/properties/PaintServer.h"
+#include "donner/svg/renderer/PaintLoss.h"
 
 namespace donner::svg {
 namespace {
@@ -714,13 +715,16 @@ std::vector<Vector2d> BeginCells(RendererInterface& renderer, const Box2d& cell,
   return std::move(window->tileOrigins);
 }
 
-/// Fills \p paintBox with the repeated tile.
+/// Fills \p paintBox with the repeated tile. Returns false when a part of it is lost.
 bool DrawRepeated(RendererInterface& renderer, GradientPainter& painter,
                   const CssMaskTiling& tiling, const Box2d& paintBox,
                   const CssMaskLayerPlacement& placement) {
   const Box2d cell = Box2d::WithSize(tiling.period);
   const Box2d tileBox = CellTileBox(tiling);
   Box2d visibleBox = placement.surfaceFromEntity.transformBox(paintBox);
+  if (!HasKnownPlace(visibleBox)) {
+    return false;
+  }
   if (placement.visibleSurfaceBounds) {
     visibleBox = Intersection(visibleBox, *placement.visibleSurfaceBounds);
     if (visibleBox.isEmpty()) {

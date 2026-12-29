@@ -19687,6 +19687,25 @@ TEST_F(RendererRegressionTests, CssMaskLayerTooLargeToDrawDoesNotShowWhatItHides
   }
 }
 
+/// A repeated layer whose place on the surface is past double range is lost, not out of view.
+TEST_F(RendererRegressionTests, CssMaskLayerPastDoubleDoesNotShowWhatItHides) {
+  for (const CornerRotation& rotation : kCornerRotations) {
+    SCOPED_TRACE(testing::Message() << "degrees=" << rotation.degrees);
+    std::ostringstream content;
+    content << R"svg(<g transform="translate()svg" << rotation.corner.x << " " << rotation.corner.y
+            << ") rotate(" << rotation.degrees << R"svg() scale(1e3)"
+              style="mask-composite: subtract; mask-origin: view-box;
+                     mask-image: linear-gradient(black, black),
+                                 linear-gradient(black, rgb(0 0 0 / 0.99));
+                     mask-size: auto, 0.02px 0.02px; mask-clip: view-box, border-box">
+              <rect width="1" height="1" fill="green"/>
+              <rect width="1e306" height="1e306" fill="none"/></g>)svg";
+    editor::tests::CompareBitmapToBitmap(RenderReferenceContract(content.str()),
+                                         RenderReferenceContract(""), "css_mask_layer_past_double",
+                                         editor::tests::PixelmatchIdentityParams());
+  }
+}
+
 /// A mask layer that lost a shape hides the content for each operator, whether the shape shows or
 /// hides what is below it. A shape with nothing to draw loses nothing. The later frames draw from
 /// what the renderer kept of the first.
