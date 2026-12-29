@@ -1,4 +1,4 @@
-import { expect, type Page } from "@playwright/test";
+import { expect, type Page, type TestInfo } from "@playwright/test";
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { describe, test } from "node:test";
@@ -10,17 +10,18 @@ import {
   type DrawnDragPosition,
   installCompositedPixelClassifier,
   installCompositedProbe,
+  installFrameNumberReader,
+  kFrameNumberRect,
   panMotionStats,
-  type SecondRead,
   startCompositedProbe,
+  stopCompositedProbe,
 } from "./composited-probe";
 import {
   confirmBlueBodyRegressions,
-  diagnoseStaleReadbacks,
+  judgeReadbacks,
   kOldOrderingCssPerSample,
   kOrderingDrag,
   orderingTrajectoryRegion,
-  type StaleReadbackEvidence,
 } from "./drag-ordering";
 import { panStream } from "./gesture-streams";
 
@@ -624,296 +625,555 @@ describe("dragRegressions classifier", () => {
   });
 });
 
-describe("stale read-backs", () => {
-  const kStaleIndex = 6;
-  const kSampleCount = 18;
-  /** The evidence, with the parts that the cases below change made mutable. */
-  interface Series
-    extends Omit<StaleReadbackEvidence, "engine" | "samples" | "secondReads" | "drawnDragPositions">
-  {
-    engine: string;
-    samples: CompositedSample[];
-    secondReads: SecondRead[];
-    drawnDragPositions: DrawnDragPosition[] | null;
+describe("frame numbers in the picture", () => {
+  const kWidth = 126;
+  const kHeight = 94;
+  // The cells as case g reads them: 128 by 36 CSS px at its read-back scale, between pixels.
+  const kCells = { x: 85.1, y: 1.6, width: 38.7, height: 13.95 };
+
+  /** Read-back pixels with the cells that the editor draws for `frame`. */
+  function pictureWith(frame: number): Uint8ClampedArray {
+    const pixels = new Uint8ClampedArray(kWidth * kHeight * 4);
+    for (let y = 0; y < kHeight; ++y) {
+      for (let x = 0; x < kWidth; ++x) {
+        const column = Math.floor((x + 0.5 - kCells.x) / (kCells.width / 8));
+        const row = Math.floor((y + 0.5 - kCells.y) / (kCells.height / 3));
+        if (column < 0 || column >= 8 || row < 0 || row >= 3) continue;
+        const cell = row * 8 + column;
+        const bit = (frame >> (cell % 12)) % 2 === 1;
+        const level = bit === (cell < 12) ? 255 : 0;
+        pixels.set([level, level, level, 255], (y * kWidth + x) * 4);
+      }
+    }
+    return pixels;
   }
 
-  function pictureAt(t: number, x: number, frameId: number): CompositedSample {
-    return {
-      t,
-      drawOk: true,
-      coloredPixels: 576,
-      coloredCentroidX: x,
-      coloredCentroidY: 50,
-      coloredMinX: x - 11.5,
-      coloredMinY: 38.5,
-      coloredWidth: 24,
-      coloredHeight: 24,
-      presentedFrame: { frameId },
-    } as unknown as CompositedSample;
+  function read(pixels: Uint8ClampedArray): number | null {
+    const previousWindow = Object.getOwnPropertyDescriptor(globalThis, "window");
+    const page: Pick<Window, "__donnerReadFrameNumber"> = {};
+    Object.defineProperty(globalThis, "window", { configurable: true, value: page });
+    try {
+      installFrameNumberReader();
+      return page.__donnerReadFrameNumber!(pixels, kWidth, kCells);
+    } finally {
+      if (previousWindow) Object.defineProperty(globalThis, "window", previousWindow);
+      else Reflect.deleteProperty(globalThis, "window");
+    }
   }
 
-  /** The picture of `source`, read at the time and completed frame of `at`. */
-  const pictureOf = (source: CompositedSample, at: CompositedSample): CompositedSample => ({
-    ...source,
-    t: at.t,
-    presentedFrame: at.presentedFrame,
+  test("every number reads back", () => {
+    const numbers = Array.from({ length: 4096 }, (_, frame) => frame);
+    expect(numbers.filter((frame) => read(pictureWith(frame)) !== frame)).toEqual([]);
   });
+
+  test("a covered, mixed or missing number is unreadable", () => {
+    const verdicts: Record<string, number | null> = {
+      missing: read(new Uint8ClampedArray(kWidth * kHeight * 4)),
+    };
+    // An opaque box from the corner of the cells, `width` by `height` read-back px.
+    const covered = (level: number, width: number, height: number) => {
+      const pixels = pictureWith(1234);
+      for (let y = 1; y < 1 + height; ++y) {
+        for (let x = 85; x < 85 + width; ++x) {
+          pixels.set([level, level, level, 255], (y * kWidth + x) * 4);
+        }
+      }
+      return read(pixels);
+    };
+    for (const level of [0, 128, 255]) verdicts[`covered with ${level}`] = covered(level, 12, 9);
+    // Bit 0 of 1234 is not set, so its cell is black.
+    verdicts["one black cell in gray"] = covered(128, 5, 5);
+    const blended = pictureWith(1234);
+    pictureWith(1229).forEach((value, index) => blended[index] = (blended[index] + value) / 2);
+    verdicts.blended = read(blended);
+    // The left half of one picture beside the right half of the other one.
+    const torn = pictureWith(1234);
+    const other = pictureWith(1229);
+    for (let y = 0; y < kHeight; ++y) {
+      const [from, to] = [(y * kWidth + 104) * 4, (y + 1) * kWidth * 4];
+      torn.set(other.subarray(from, to), from);
+    }
+    verdicts.torn = read(torn);
+    expect(verdicts).toEqual(
+      Object.fromEntries(Object.keys(verdicts).map((name) => [name, null])),
+    );
+  });
+
+  test("the number lies in the sampled region, clear of the shape's path", () => {
+    // Basic Shapes draws the blue rectangle at (32, 32), 180 by 120, in artboard px.
+    const blue = { x: 32, y: 32, width: 180, height: 120 };
+    const region = orderingTrajectoryRegion(blue);
+    const number = kFrameNumberRect;
+    expect(number.x).toBeGreaterThan(region.x);
+    expect(number.y).toBeGreaterThan(region.y);
+    expect(number.x + number.width).toBeLessThan(region.x + region.width);
+    const clearances = Array.from({ length: 4097 }, (_, step) => {
+      const fraction = step / 4096;
+      const swing = Math.sin(fraction * Math.PI * kOrderingDrag.reversals)
+        * kOrderingDrag.reversalAmplitudePx;
+      const right = blue.x + blue.width + kOrderingDrag.dx * fraction + swing;
+      const top = blue.y + kOrderingDrag.dy * fraction + swing * 0.5;
+      return Math.max(number.x - right, top - (number.y + number.height));
+    });
+    // The selection handles are 9 px wide, so they reach about 5 px past the shape.
+    expect(Math.min(...clearances)).toBeGreaterThan(6);
+  });
+});
+
+describe("old read-backs", () => {
+  const kSampleCount = 140;
+  const kDragMs = 1_800;
+  const kPress = { x: 408, y: 353 };
+  const kScale = { x: 0.302, y: 0.3875 };
+  const kFirstFrame = 40;
+  const kFrameMs = 16;
 
   /**
-   * A steady drag, 9 px per sample. The editor draws every position in order. Sample 6 shows the
-   * picture of sample 1 again, although a second read in the same task shows the right one.
+   * The drag of case g, with a sample of every editor frame. The frames from 10 to the end of the
+   * drag, 126, follow the pointer 50 ms late; before and after them the shape rests and the editor
+   * records no position.
    */
-  function staleSeries(): Series {
-    const trace = Array.from({ length: 61 }, (_, i) => [i * 10, 100 + i * 3, 200] as const);
-    const right = Array.from(
-      { length: kSampleCount },
-      (_, i) => pictureAt(60 + i * 30, 100 + i * 9, 40 + i),
-    );
-    const samples = [...right];
-    samples[kStaleIndex] = pictureOf(right[1], right[kStaleIndex]);
-    return {
-      engine: "firefox",
-      samples,
-      secondReads: [{
-        sampleIndex: kStaleIndex,
-        sample: { ...right[kStaleIndex], t: right[kStaleIndex].t + 4 },
-      }],
-      drawnDragPositions: right.map((sample, i) => ({
-        frameId: 40 + i,
-        presented: true,
-        // Document units at a zoom of 0.5 and 2 read-back px per CSS px. The origin is negative.
-        x: sample.coloredCentroidX - 150,
-        y: -10,
-        zoom: 0.5,
-        completedAtMs: sample.t - 5,
-        admissionSequence: 900 + i,
-      })),
-      trace,
-      readbackScale: { x: 2, y: 2 },
-      maxLatencyMs: 150,
-    };
-  }
-
-  /** Inserts a frame that the editor really submitted, so the sequence stays without gaps. */
-  function insertFrame(series: Series, index: number, position: DrawnDragPosition): void {
-    const positions = series.drawnDragPositions!;
-    positions.splice(index, 0, position);
-    positions.forEach((entry, i) => entry.admissionSequence = 900 + i);
-  }
-
-  function diagnose(change: (series: Series) => void) {
-    const series = staleSeries();
-    change(series);
-    const violations = dragRegressions(series.samples, series.trace, 1.0, 2.0, 150);
-    const beforeIndices = violations.map((violation) => violation.sampleIndex);
-    const diagnostic = diagnoseStaleReadbacks(violations, series);
-    return {
-      found: beforeIndices,
-      after: violations.map((violation) => violation.sampleIndex),
-      staleReadbackCandidate: diagnostic.staleReadbackCandidate,
-      reasons: diagnostic.reasons,
-    };
-  }
-
-  test("one stale read-back matches diagnostic without dropping the violation", () => {
-    const diagnostic = diagnose(() => {});
-    expect(diagnostic).toMatchObject({
-      found: [kStaleIndex],
-      after: [kStaleIndex],
-      reasons: [],
-      staleReadbackCandidate: {
-        sampleIndex: kStaleIndex,
-        earlierIndex: 1,
-        earlierPictureAgeMs: 150,
-        secondReadAfterMs: 4,
-        before: { centroid: [145, 50], frameId: 45 },
-        sample: { centroid: [109, 50], frameId: 46 },
-        second: { centroid: [154, 50], frameId: 46 },
-        next: { centroid: [163, 50], frameId: 47 },
-      },
+  function reversingDrag(sampleCount = kSampleCount, dragMs = kDragMs) {
+    const dragEnd = Math.ceil((160 + dragMs + 50) / kFrameMs);
+    const trace = Array.from({ length: 162 }, (_, i) => {
+      const fraction = (i + 1) / 162;
+      const swing = Math.sin(fraction * Math.PI * kOrderingDrag.reversals)
+        * kOrderingDrag.reversalAmplitudePx;
+      return [
+        160 + fraction * dragMs,
+        kPress.x + kOrderingDrag.dx * fraction + swing,
+        kPress.y + kOrderingDrag.dy * fraction + swing * 0.5,
+      ] as const;
     });
+    const layers = Array.from({ length: sampleCount }, (_, i) => {
+      const [, x, y] = trace.findLast(([t]) => t <= i * kFrameMs - 50) ?? [0, kPress.x, kPress.y];
+      return { x: Math.round(x) - 378, y: Math.round(y) - 323 };
+    });
+    const samples = layers.map((layer, i) => {
+      const right = Math.round(95.15 + layer.x * kScale.x);
+      const bottom = Math.round(67.5 + layer.y * kScale.y);
+      return {
+        t: i * kFrameMs,
+        drawOk: true,
+        meanAlpha: 137,
+        coloredPixels: 2484,
+        coloredCentroidX: 68.15 + layer.x * kScale.x,
+        coloredCentroidY: 44.5 + layer.y * kScale.y,
+        coloredMinX: right - 54,
+        coloredMinY: bottom - 46,
+        coloredWidth: 54,
+        coloredHeight: 46,
+        pictureFrame: kFirstFrame + i,
+        presentedFrame: { frameId: kFirstFrame + i },
+      } as unknown as CompositedSample;
+    });
+    const drawnDragPositions: DrawnDragPosition[] = layers.map((layer, i) => ({
+      frameId: kFirstFrame + i,
+      presented: true,
+      x: i < 10 || i > dragEnd ? null : layer.x,
+      y: i < 10 || i > dragEnd ? null : layer.y,
+      zoom: 1,
+      completedAtMs: i * kFrameMs,
+      admissionSequence: 900 + i,
+    }));
+    return {
+      samples,
+      drawnDragPositions: drawnDragPositions as DrawnDragPosition[] | null,
+      press: kPress,
+      trace,
+      readbackScale: kScale,
+    };
+  }
+  type Drag = ReturnType<typeof reversingDrag>;
+
+  /**
+   * Sample `index` returns the picture of sample `source`, with that picture's number. A negative
+   * source is a frame from before the first sample, when the shape was at rest.
+   */
+  function readOld(drag: Drag, index: number, source: number): void {
+    const { t, presentedFrame } = drag.samples[index];
+    drag.samples[index] = { ...drag.samples[Math.max(0, source)], t, presentedFrame };
+    if (source < 0) drag.samples[index].pictureFrame = kFirstFrame + source;
+  }
+
+  /** Sample `index` returns no pixels. */
+  function readBlank(drag: Drag, index: number): void {
+    Object.assign(drag.samples[index], {
+      meanAlpha: 0,
+      coloredPixels: 0,
+      coloredCentroidX: -1,
+      coloredCentroidY: -1,
+      pictureFrame: null,
+    });
+  }
+
+  const violationsOf = (samples: readonly CompositedSample[], drag: Drag) =>
+    dragRegressions(samples, drag.trace, 1.0, 2.0, 150).map(({ sampleIndex }) => sampleIndex);
+
+  function judge(change: (drag: Drag) => void, drag = reversingDrag()) {
+    change(drag);
+    const { oldReadbacks, samples, problems } = judgeReadbacks(drag);
+    return { oldReadbacks, problems, violations: violationsOf(samples, drag) };
+  }
+  const kClean = { oldReadbacks: [], problems: [], violations: [] };
+
+  test("a drag in order has no problems", () => {
+    expect(judge(() => {})).toEqual(kClean);
   });
 
-  const kStandingCases: Array<{
-    name: string;
-    change: (series: Series) => void;
-    reason: RegExp;
-    /** Other reasons that follow from the same change. */
-    also?: RegExp[];
-    found?: number[];
-  }> = [
-    {
-      name: "the editor drew the old position",
-      change: (series) => {
-        const positions = series.drawnDragPositions!;
-        positions[kStaleIndex] = { ...positions[kStaleIndex], x: positions[1].x };
-      },
-      reason: /editor drew a position the drag had already left/,
-    },
-    {
-      name: "an editor frame that no sample saw drew the old position",
-      change: (series) => {
-        const positions = series.drawnDragPositions!;
-        insertFrame(series, kStaleIndex, {
-          ...positions[1],
-          frameId: positions[kStaleIndex].frameId - 0.5,
-          completedAtMs: positions[kStaleIndex - 1].completedAtMs + 0.5,
-        });
-      },
-      reason: /editor drew a position the drag had already left/,
-    },
-    {
-      name: "a frame that completed after the next sample drew the old position",
-      change: (series) => {
-        const positions = series.drawnDragPositions!;
-        positions[kStaleIndex + 3] = { ...positions[kStaleIndex + 3], x: positions[1].x };
-      },
-      reason: /editor drew a position the drag had already left/,
-    },
-    {
-      name: "the editor record ends at the next sample",
-      change: (series) => {
-        series.drawnDragPositions!.length = kStaleIndex + 2;
-      },
-      reason: /record ends too early/,
-    },
-    {
-      name: "the editor completed an older frame",
-      change: (series) => {
-        const positions = series.drawnDragPositions!;
-        insertFrame(series, kStaleIndex + 1, {
-          ...positions[1],
-          completedAtMs: positions[kStaleIndex].completedAtMs + 1,
-        });
-      },
-      reason: /completed an older frame/,
-    },
-    {
-      name: "the canvas was old: both reads show the old picture",
-      change: (series) => {
-        series.secondReads[0].sample = series.samples[kStaleIndex];
-      },
-      reason: /second read is old as well/,
-    },
-    {
-      name: "the second read belongs to a newer frame",
-      change: (series) => {
-        series.secondReads[0].sample = pictureAt(240, 163, 47);
-      },
-      reason: /do not both have the same completed frame/,
-    },
-    {
-      name: "the old picture stays",
-      change: (series) => {
-        series.samples[kStaleIndex + 1] = pictureOf(
-          series.samples[1],
-          series.samples[kStaleIndex + 1],
-        );
-      },
-      reason: /next sample is still old/,
-    },
-    {
-      name: "the picture was never shown before",
-      change: (series) => {
-        const { t } = series.samples[kStaleIndex];
-        series.samples[kStaleIndex] = pictureAt(t, 110, 46);
-      },
-      reason: /matches no earlier picture/,
-    },
-    {
-      name: "two stale read-backs in one drag",
-      change: (series) => {
-        const right = series.samples[12];
-        series.samples[12] = pictureOf(series.samples[3], right);
-        series.secondReads.push({ sampleIndex: 12, sample: right });
-      },
-      reason: /at most one/,
-      found: [kStaleIndex, 12],
-    },
-    {
-      name: "no editor record",
-      change: (series) => {
-        series.drawnDragPositions = null;
-      },
-      reason: /recorded no positions/,
-    },
-    {
-      name: "a sampled editor frame is missing from the record",
-      change: (series) => {
-        series.drawnDragPositions!.splice(4, 1);
-      },
-      reason: /sample 4 has no recorded editor frame/,
-      also: [/record misses frames before 45/],
-    },
-    {
-      name: "an editor frame that no sample saw is missing from the record",
-      change: (series) => {
-        const positions = series.drawnDragPositions!;
-        for (const position of positions.slice(kStaleIndex)) ++position.admissionSequence;
-      },
-      reason: /record misses frames before 46/,
-    },
-    {
-      name: "an editor frame was not fully presented",
-      change: (series) => {
-        series.drawnDragPositions![kStaleIndex].presented = false;
-      },
-      reason: /editor frame 46 has no complete position/,
-    },
-    {
-      name: "an editor frame has no position",
-      change: (series) => {
-        series.drawnDragPositions![kStaleIndex].x = null;
-      },
-      reason: /editor frame 46 has no complete position/,
-    },
-    {
-      name: "no second read",
-      change: (series) => {
-        series.secondReads.length = 0;
-      },
-      reason: /no usable second read/,
-    },
-    {
-      name: "no next sample",
-      change: (series) => {
-        series.samples.length = kStaleIndex + 1;
-      },
-      reason: /no usable next sample/,
-    },
-    ...["chromium", "webkit"].map((engine) => ({
-      name: `the same series in ${engine}`,
-      change: (series: Series) => {
-        series.engine = engine;
-      },
-      reason: /only Firefox/,
-    })),
-  ];
-  test("every reason is reported", () => {
-    const diagnostic = diagnose((series) => {
-      const positions = series.drawnDragPositions!;
-      positions[kStaleIndex] = { ...positions[kStaleIndex], x: positions[1].x };
-      positions.length = kStaleIndex + 2;
-      series.secondReads[0].sample = series.samples[kStaleIndex];
+  test("one old read-back of any age is excused at every position", () => {
+    const drag = reversingDrag();
+    const failures: string[] = [];
+    // Where the position check would report the old picture: at it, or only at the next sample.
+    const reported = { atSample: 0, atNext: 0 };
+    for (const frames of [7, 16, 25, 40]) {
+      for (let index = 1; index < kSampleCount - 1; ++index) {
+        const changed = { ...drag, samples: [...drag.samples] };
+        readOld(changed, index, index - frames);
+        const raw = violationsOf(changed.samples, changed);
+        if (raw.includes(index)) ++reported.atSample;
+        else if (raw.includes(index + 1)) ++reported.atNext;
+        const verdict = judgeReadbacks(changed);
+        const [old] = verdict.oldReadbacks;
+        if (
+          verdict.oldReadbacks.length !== 1 || old.sampleIndex !== index
+          || old.ageMs !== (index < frames ? null : frames * kFrameMs)
+          || verdict.problems.length > 0
+          || violationsOf(verdict.samples, changed).length > 0
+        ) failures.push(`sample ${index}, ${frames} frames old`);
+      }
+    }
+    expect(failures).toEqual([]);
+    expect(reported.atSample).toBeGreaterThan(20);
+    expect(reported.atNext).toBeGreaterThan(20);
+  });
+
+  test("a step back between the samples around an old read-back is still reported", () => {
+    const { problems, violations } = judge((drag) => {
+      readOld(drag, 41, 20);
+      // Every later picture is of an earlier position, under a new number.
+      for (let index = 42; index < 46; ++index) {
+        const { pictureFrame } = drag.samples[index];
+        readOld(drag, index, index - 12);
+        drag.samples[index].pictureFrame = pictureFrame;
+      }
     });
-    expect(diagnostic.staleReadbackCandidate).toBeNull();
-    expect(diagnostic.reasons).toEqual([
-      "the second read is old as well",
-      "the editor record ends too early",
-      "the editor drew a position the drag had already left",
+    expect(violations).toContain(42);
+    expect(problems).toContain(
+      "sample 42 does not show the shape where the editor drew it in frame 82",
+    );
+  });
+
+  test("a blank read counts as an old one", () => {
+    expect(judge((drag) => readBlank(drag, 30))).toEqual({
+      ...kClean,
+      oldReadbacks: [{ sampleIndex: 30, frame: null, newestFrame: 69, ageMs: null }],
+    });
+    expect(judge((drag) => drag.samples[30].drawOk = false).oldReadbacks).toMatchObject([
+      { sampleIndex: 30, frame: null },
     ]);
   });
 
-  for (const { name, change, reason, also = [], found = [kStaleIndex] } of kStandingCases) {
-    test(`does not match diagnostic: ${name}`, () => {
-      expect(diagnose(change)).toEqual({
-        found,
-        after: found,
-        staleReadbackCandidate: null,
-        reasons: [reason, ...also].map((pattern) => expect.stringMatching(pattern)),
+  test("blank reads before the first picture are not judged", () => {
+    expect(judge((drag) => [0, 1, 2].forEach((index) => readBlank(drag, index)))).toEqual(kClean);
+  });
+
+  test("up to three blank reads in a row are one event", () => {
+    const blankRun = (length: number) =>
+      judge((drag) => {
+        for (let index = 30; index < 30 + length; ++index) readBlank(drag, index);
+        readOld(drag, 80, 60);
       });
+    expect(blankRun(3)).toMatchObject({ problems: [], violations: [] });
+    expect(blankRun(3).oldReadbacks).toHaveLength(4);
+    expect(blankRun(4).problems).toEqual(["more than 3 blank reads end at sample 33"]);
+  });
+
+  test("alternating old and current pictures fail from every start", () => {
+    const passes: string[] = [];
+    for (const count of [2, 3, 4]) {
+      for (let start = 1; start + 2 * count < kSampleCount; ++start) {
+        const { oldReadbacks, problems } = judge((drag) => {
+          for (let i = 0; i < count; ++i) readOld(drag, start + 2 * i, start - 7);
+        });
+        expect(oldReadbacks).toHaveLength(count);
+        if (!problems.some((problem) => problem.includes("only 1 current samples after"))) {
+          passes.push(`${count} from sample ${start}`);
+        }
+      }
+    }
+    expect(passes).toEqual([]);
+  });
+
+  test("two old read-backs need five current samples between them", () => {
+    const withGap = (current: number) =>
+      judge((drag) => {
+        readOld(drag, 40, 20);
+        readOld(drag, 41 + current, 21);
+      }).problems;
+    expect(withGap(5)).toEqual([]);
+    expect(withGap(4)).toEqual([expect.stringMatching(/sample 45 .* only 4 current samples/)]);
+  });
+
+  test("the number of old read-backs is limited by the length of the drag", () => {
+    const readOldAt = (indices: number[], drag: Drag) =>
+      judge((changed) => indices.forEach((index) => readOld(changed, index, index - 18)), drag);
+    const spread = (count: number) => Array.from({ length: count }, (_, i) => 30 + i * 40);
+    expect(readOldAt(spread(2), reversingDrag())).toMatchObject({ problems: [], violations: [] });
+    expect(readOldAt(spread(3), reversingDrag()).problems).toEqual([
+      "3 old or blank read-backs; this drag can have at most 2",
+    ]);
+    // The size of the drag that failed with two old read-backs, at the samples that it reported.
+    const longDrag = () => reversingDrag(618, 7_200);
+    expect(readOldAt([171, 401], longDrag())).toMatchObject({ problems: [], violations: [] });
+    expect(readOldAt(spread(12), longDrag()).problems).toEqual([]);
+    expect(readOldAt(spread(13), longDrag()).problems).toEqual([
+      "13 old or blank read-backs; this drag can have at most 12",
+    ]);
+  });
+
+  test("a canvas that stops showing completed frames fails", () => {
+    for (const from of [10, 60]) {
+      const { oldReadbacks, problems } = judge((drag) => {
+        for (let index = from; index < kSampleCount; ++index) readOld(drag, index, from - 1);
+      });
+      expect(oldReadbacks).toEqual([]);
+      expect(problems).toContain(
+        `the last sample shows ${kFirstFrame + from - 1} instead of frame 174 or later`,
+      );
+    }
+  });
+
+  test("the summary has the numbers behind the limits", () => {
+    const summary = (change: (drag: Drag) => void) => {
+      const drag = reversingDrag();
+      change(drag);
+      return judgeReadbacks(drag).summary;
+    };
+    expect(summary(() => {})).toBe(
+      "0 old or blank read-backs (limit 2) in 140 samples, smallest distance none,"
+        + " shown frame at most 0 samples behind the completed one",
+    );
+    expect(summary((drag) => {
+      readOld(drag, 30, 10);
+      readOld(drag, 50, 20);
+      readOld(drag, 57, 20);
+      // The canvas shows the frame of three samples ago, once.
+      for (const index of [80, 81, 82]) readOld(drag, index, 79);
+    })).toBe(
+      "3 old or blank read-backs (limit 2) in 140 samples, smallest distance 6 current samples,"
+        + " shown frame at most 3 samples behind the completed one",
+    );
+  });
+
+  test("the drag's first and last recorded positions can be away from its ends", () => {
+    // The editor drew no frame of the first or last part of the path, so the shape rests at the
+    // press until a frame shows it already displaced.
+    for (const skipped of [1, 4, 8, 12]) {
+      const late = judge((drag) => {
+        for (let index = 10; index < 13 + skipped; ++index) {
+          const { pictureFrame } = drag.samples[index];
+          readOld(drag, index, 0);
+          drag.samples[index].pictureFrame = pictureFrame;
+          drag.drawnDragPositions![index].x = null;
+        }
+      });
+      const early = judge((drag) => {
+        for (let index = 126 - skipped; index <= 126; ++index) {
+          const { pictureFrame } = drag.samples[index];
+          readOld(drag, index, kSampleCount - 1);
+          drag.samples[index].pictureFrame = pictureFrame;
+          drag.drawnDragPositions![index].x = null;
+        }
+      });
+      expect({ skipped, late, early }).toEqual({ skipped, late: kClean, early: kClean });
+    }
+  });
+
+  test("frame numbers can pass 4096", () => {
+    const wrap = (drag: Drag) => {
+      drag.samples.forEach((sample, i) => {
+        sample.pictureFrame = (4_030 + i) % 4_096;
+        sample.presentedFrame!.frameId = 4_030 + i;
+      });
+      drag.drawnDragPositions!.forEach((position, i) => position.frameId = 4_030 + i);
+    };
+    expect(judge(wrap)).toEqual(kClean);
+    expect(judge((drag) => {
+      wrap(drag);
+      readOld(drag, 70, 60);
+    })).toMatchObject({ oldReadbacks: [{ frame: 4_090, newestFrame: 4_099 }], problems: [] });
+  });
+
+  const kFailingCases: Array<{
+    name: string;
+    change: (drag: Drag) => void;
+    problems: RegExp[];
+  }> = [
+    {
+      name: "the old picture stays for two samples",
+      change: (drag) => {
+        readOld(drag, 41, 20);
+        readOld(drag, 42, 20);
+      },
+      problems: [/sample 42 shows frame 60 only 0 current samples after another/],
+    },
+    {
+      name: "the second sample in a row is old, but newer than the first",
+      change: (drag) => {
+        readOld(drag, 41, 20);
+        readOld(drag, 42, 21);
+      },
+      problems: [/sample 42 shows frame 61 only 0 current samples after another/],
+    },
+    {
+      name: "a blank read follows an old one",
+      change: (drag) => {
+        readOld(drag, 41, 20);
+        readBlank(drag, 42);
+      },
+      problems: [/sample 42 shows nothing only 0 current samples after another/],
+    },
+    {
+      name: "the drag ends with an old picture",
+      change: (drag) => readOld(drag, kSampleCount - 1, 100),
+      problems: [/the last sample shows 140 instead of frame 178 or later/],
+    },
+    {
+      name: "the drag ends with a blank read",
+      change: (drag) => readBlank(drag, kSampleCount - 1),
+      problems: [/the last sample shows nothing instead of frame 178 or later/],
+    },
+    {
+      name: "the first picture does not show the shape",
+      change: (drag) => {
+        Object.assign(drag.samples[0], { coloredPixels: 0, coloredCentroidX: -1 });
+        Object.assign(drag.samples[0], { coloredMinX: -1, coloredMinY: -1 });
+        Object.assign(drag.samples[0], { coloredWidth: 0, coloredHeight: 0 });
+      },
+      problems: [/sample 0 does not show the shape where the editor drew it in frame 40/],
+    },
+    {
+      name: "a picture has no readable number",
+      change: (drag) => drag.samples[30].pictureFrame = null,
+      problems: [/sample 30 has no readable frame number/],
+    },
+    {
+      name: "one picture shows a new number and an old position",
+      change: (drag) => {
+        const { pictureFrame } = drag.samples[41];
+        readOld(drag, 41, 20);
+        drag.samples[41].pictureFrame = pictureFrame;
+      },
+      problems: [/sample 41 does not show the shape where the editor drew it in frame 81/],
+    },
+    {
+      name: "a picture after the drag shows an old position",
+      change: (drag) => {
+        const { pictureFrame } = drag.samples[130];
+        readOld(drag, 130, 100);
+        drag.samples[130].pictureFrame = pictureFrame;
+      },
+      problems: [/sample 130 does not show the shape where the editor drew it in frame 170/],
+    },
+    {
+      name: "the editor drew one sampled frame at an old position",
+      change: (drag) => {
+        const { pictureFrame } = drag.samples[41];
+        readOld(drag, 41, 20);
+        drag.samples[41].pictureFrame = pictureFrame;
+        const { x, y } = drag.drawnDragPositions![20];
+        Object.assign(drag.drawnDragPositions![41], { x, y });
+      },
+      problems: [/editor drew frame \d+ off the pointer's path or out of order/],
+    },
+    {
+      name: "the editor drew one frame that no sample saw at an old position",
+      change: (drag) => {
+        drag.samples.splice(41, 1);
+        const { x, y } = drag.drawnDragPositions![20];
+        Object.assign(drag.drawnDragPositions![41], { x, y });
+      },
+      problems: [/editor drew frame \d+ off the pointer's path or out of order/],
+    },
+    {
+      name: "the editor completed an older frame after a newer one",
+      change: (drag) => {
+        const positions = drag.drawnDragPositions!;
+        [positions[41], positions[42]] = [positions[42], positions[41]];
+        positions.forEach((position, i) => position.admissionSequence = 900 + i);
+      },
+      problems: [
+        /editor completed frame 81 after a newer one/,
+        /editor drew frame 81 off the pointer's path or out of order/,
+      ],
+    },
+    {
+      name: "a frame that no sample saw is missing from the record",
+      change: (drag) => {
+        drag.samples.splice(41, 1);
+        drag.drawnDragPositions!.splice(41, 1);
+      },
+      problems: [/record misses frames before 82/],
+    },
+    {
+      name: "the record ends before the last picture",
+      change: (drag) => drag.drawnDragPositions!.pop(),
+      problems: [/record has no frame 179, which sample 139 shows/],
+    },
+    {
+      name: "a frame inside the drag has no position",
+      change: (drag) => {
+        drag.samples.splice(41, 1);
+        drag.drawnDragPositions![41].x = null;
+      },
+      problems: [/recorded no position for frame 81/],
+    },
+  ];
+  for (const { name, change, problems } of kFailingCases) {
+    test(`fails: ${name}`, () => {
+      expect(judge(change).problems).toEqual(
+        problems.map((problem) => expect.stringMatching(problem)),
+      );
     });
   }
+
+  test("fails: nothing was recorded or shown", () => {
+    expect(judge((drag) => drag.drawnDragPositions = null).problems[0]).toMatch(
+      /recorded no positions/,
+    );
+    expect(judge((drag) => drag.samples.forEach((_, index) => readBlank(drag, index))).problems)
+      .toEqual(["no sample shows a picture"]);
+  });
+
+  test("the probe waits for the record of the last picture", async () => {
+    const page: Record<string, unknown> = {
+      __donnerCompositedProbe: {
+        samples: [{ pictureFrame: 3 }, { pictureFrame: 4 }],
+        stop() {},
+      },
+      __donnerDrawnDragPositions: [{ frameId: 4_096 + 3 }],
+    };
+    setTimeout(() => {
+      (page.__donnerDrawnDragPositions as object[]).push({ frameId: 4_096 + 4 });
+    }, 50);
+    const previousWindow = Object.getOwnPropertyDescriptor(globalThis, "window");
+    Object.defineProperty(globalThis, "window", { configurable: true, value: page });
+    try {
+      const result = await stopCompositedProbe(
+        { evaluate: (callback: () => unknown) => callback() } as unknown as Page,
+        {
+          outputPath: (file: string) => path.join(process.env.TEST_TMPDIR!, file),
+          attach: async () => {},
+        } as unknown as TestInfo,
+        null,
+      );
+      expect(result.drawnDragPositions).toHaveLength(2);
+    } finally {
+      if (previousWindow) Object.defineProperty(globalThis, "window", previousWindow);
+      else Reflect.deleteProperty(globalThis, "window");
+    }
+  });
 });
 
 test("composited readback capture keeps exact slots and bounds retained memory", async () => {
