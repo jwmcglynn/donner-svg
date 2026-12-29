@@ -450,6 +450,10 @@ that entry is undone first.
   to the text before, it uses one change over the whole range, which includes the broken text.
 - Renaming an `id` also renames it in style sheets. If a style sheet refuses its new text, the `id`
   keeps the new name and that style sheet the old one.
+- If another edit is recorded while a pen path or a shape drag goes on, changes of the path or the
+  drag that are queued behind it in the same frame belong to the step of that edit.
+- Text typed in the place of a canvas edit that has not reached the pane yet wins: the pane takes
+  none of the changes of that command, and the document follows the pane.
 - Inserting an element of another document returns an error instead of adopting it (#3458).
 
 ## Binary Size and Memory
