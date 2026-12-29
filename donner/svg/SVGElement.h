@@ -607,6 +607,10 @@ public:
    * If this is a presentation attribute, the presentation attribute's value will be removed
    * (internally by setting the value to 'initial').
    *
+   * Without the declaration of its namespace, the root element is in no namespace, and neither are
+   * the elements that use its prefix. This is also true if the document was created without a
+   * source text and the declaration was added by \ref setAttribute.
+   *
    * @param name Name of the attribute to remove.
    */
   void removeAttribute(const xml::XMLQualifiedNameRef& name);
