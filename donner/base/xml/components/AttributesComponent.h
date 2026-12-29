@@ -176,6 +176,10 @@ struct AttributesComponent {
   /// Returns true if the element has any namespace overrides.
   bool hasNamespaceOverrides() const { return numNamespaceOverrides_ > 0; }
 
+  /// A number that changes whenever an attribute is set or removed. Lets a caller keep something
+  /// that it computed from the attributes.
+  std::uint64_t version() const { return version_; }
+
 private:
   /**
    * Returns true if the given name is a namespace override.
@@ -213,6 +217,7 @@ private:
   std::map<xml::XMLQualifiedNameRef, Storage> attributes_;
   std::set<xml::XMLQualifiedName> attrNameStorage_;  ///< Storage for XMLQualifiedName.
   int numNamespaceOverrides_ = 0;                    ///< Number of namespace overrides.
+  std::uint64_t version_ = 0;                        ///< See \ref version.
 };
 
 }  // namespace donner::components

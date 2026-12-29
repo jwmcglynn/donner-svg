@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -20,6 +21,7 @@
 #include "donner/base/xml/internal/XMLWriterEntity.h"
 #include "donner/svg/SVGDocument.h"
 #include "donner/svg/components/ElementTypeComponent.h"
+#include "donner/svg/source/NamespaceScope.h"
 #include "donner/svg/source/SourceViewInternal.h"
 
 namespace donner::svg::source {
@@ -518,17 +520,6 @@ void QueueSubtreeRemovalCacheDrops(const Registry& registry, Pending& pending, E
   }
 }
 
-bool BindingsMatch(const std::unordered_map<std::string, std::string>& saved,
-                   const std::unordered_map<std::string, std::string>& dest) {
-  for (const auto& [prefix, uri] : saved) {
-    const auto it = dest.find(prefix);
-    if (it == dest.end() || it->second != uri) {
-      return false;
-    }
-  }
-  return true;
-}
-
 bool IsSvgElementEntity(const Registry& registry, Entity entity) {
   return registry.all_of<components::ElementTypeComponent>(entity);
 }
@@ -538,14 +529,8 @@ std::optional<bool> IsInSvgNamespace(const Registry& registry, Entity entity) {
   return type != nullptr ? std::make_optional(type->inSvgNamespace()) : std::nullopt;
 }
 
-std::string DefaultNamespaceUriFromBindings(
-    const std::unordered_map<std::string, std::string>& bindings) {
-  const auto it = bindings.find("");
-  return it != bindings.end() ? it->second : std::string();
-}
-
 bool CacheMatchesDefaultNamespace(const Registry& registry, Entity child,
-                                  const std::string& destDefaultUri) {
+                                  const RcString& destDefaultUri) {
   const auto* tree = registry.try_get<TreeComponent>(child);
   const auto* type = registry.try_get<components::ElementTypeComponent>(child);
   if (tree == nullptr || type == nullptr || !tree->tagName().namespacePrefix.empty()) {
@@ -680,14 +665,11 @@ void ExpandDefaultNamespaceDeclarations(SourceViewImpl& impl, std::vector<TreeCh
   group = std::move(expanded);
 }
 
-/// Whether the names in text with \p savedBindings mean the same at a place with \p destBindings.
+/// Whether the names in the text \p cache mean the same at a place with the scope \p destination.
 bool NamesKeepTheirMeaning(const Registry& registry, Entity child,
-                           const std::unordered_map<std::string, std::string>& savedBindings,
-                           const std::unordered_map<std::string, std::string>& destBindings) {
-  const std::string destDefaultUri = DefaultNamespaceUriFromBindings(destBindings);
-  return BindingsMatch(savedBindings, destBindings) &&
-         DefaultNamespaceUriFromBindings(savedBindings) == destDefaultUri &&
-         CacheMatchesDefaultNamespace(registry, child, destDefaultUri);
+                           const RemovedNodeSourceCache& cache, const NamespaceScope* destination) {
+  return HasSameNamespaces(cache.namespaces.get(), destination) &&
+         CacheMatchesDefaultNamespace(registry, child, DefaultNamespaceIn(destination));
 }
 
 /// Insert \p attributes, which start with a space, at the end of the opening tag that \p text
@@ -706,12 +688,12 @@ void InsertIntoOpeningTag(std::string& text, std::size_t openingTagBytes,
   text.replace(*insertPos, tagEnd - *insertPos, attributes);
 }
 
-/// The original text of \p child, which moves to a place with \p bindings, or `std::nullopt` if
-/// its names would get another meaning there. A move can add namespace declarations to the element,
-/// so this adds those that the text does not have.
+/// The original text of \p child, which moves to a place with the scope \p destination, or
+/// `std::nullopt` if its names would get another meaning there. A move can add namespace
+/// declarations to the element, so this adds those that the text does not have.
 std::optional<std::string> MovedNodeText(const Registry& registry, Entity child,
                                          const RemovedNodeSourceCache& cache,
-                                         std::unordered_map<std::string, std::string> bindings) {
+                                         std::shared_ptr<const NamespaceScope> destination) {
   std::string text(cache.rawBytes);
   std::string missing;
   const auto* attrs = registry.try_get<AttributesComponent>(child);
@@ -722,14 +704,15 @@ std::optional<std::string> MovedNodeText(const Registry& registry, Entity child,
         continue;
       }
       const RcString uri = attrs->getAttribute(name).value_or(RcString());
-      bindings[isDefault ? std::string() : std::string(name.name)] = uri.str();
       if (!FindAttributeInOpeningTag(text, 0, cache.openingTagBytes, name).has_value()) {
         missing += " " + name.toString() + "=\"" +
                    xml::EscapeAttributeValue(uri, '"').value_or(RcString()).str() + "\"";
       }
     }
   }
-  if (!NamesKeepTheirMeaning(registry, child, cache.prefixBindings, bindings)) {
+  const std::shared_ptr<const NamespaceScope> scope =
+      NamespaceScopeInside(registry, child, std::move(destination));
+  if (!NamesKeepTheirMeaning(registry, child, cache, scope.get())) {
     return std::nullopt;
   }
   if (!missing.empty()) {
@@ -749,19 +732,17 @@ const RemovedNodeSourceCache* FindPendingOrStoredRemovalCache(const Registry& re
   return registry.try_get<RemovedNodeSourceCache>(child);
 }
 
-Expected<std::string, DomError> SerializeNodeForInsert(const Registry& registry,
-                                                       const Pending& pending, Entity parent,
-                                                       Entity child) {
-  const auto destBindings = CollectNamespaceBindings(registry, parent);
-  const std::string destDefaultUri = DefaultNamespaceUriFromBindings(destBindings);
+Expected<std::string, DomError> SerializeNodeForInsert(Registry& registry, const Pending& pending,
+                                                       Entity parent, Entity child) {
+  const std::shared_ptr<const NamespaceScope> destination = NamespaceScopeOf(registry, parent);
   if (const auto* cache = FindPendingOrStoredRemovalCache(registry, pending, child)) {
     // INVARIANT: Only a node that this group moves can have declarations that its text lacks. The
     // names of a node that was removed before can have changed since then.
     if (pending.removedChildren.contains(child)) {
-      if (std::optional<std::string> text = MovedNodeText(registry, child, *cache, destBindings)) {
+      if (std::optional<std::string> text = MovedNodeText(registry, child, *cache, destination)) {
         return std::move(*text);
       }
-    } else if (NamesKeepTheirMeaning(registry, child, cache->prefixBindings, destBindings)) {
+    } else if (NamesKeepTheirMeaning(registry, child, *cache, destination.get())) {
       return std::string(cache->rawBytes);
     }
   }
@@ -769,9 +750,9 @@ Expected<std::string, DomError> SerializeNodeForInsert(const Registry& registry,
   writeOpts.isElementEntity = &IsSvgElementEntity;
   writeOpts.rootNamespaceUri = xml::components::kSvgNamespaceUri;
   writeOpts.isInRootNamespace = &IsInSvgNamespace;
-  writeOpts.parentDefaultNamespaceUri = RcString(destDefaultUri);
-  Expected<std::string, xml::WriteError> written = xml::internal::WriteXmlEntity(
-      EntityHandle(const_cast<Registry&>(registry), child), writeOpts);
+  writeOpts.parentDefaultNamespaceUri = DefaultNamespaceIn(destination.get());
+  Expected<std::string, xml::WriteError> written =
+      xml::internal::WriteXmlEntity(EntityHandle(registry, child), writeOpts);
   if (!written.has_value()) {
     return Refuse(written.error().message);
   }
@@ -1447,7 +1428,7 @@ void MaybeCacheRemovedNode(SourceViewImpl& impl, Pending& pending, Entity child,
   cache.rawBytes = RcString(SliceSourceAtWorkingRange(impl, pending, start, end - start));
   cache.openingTagBytes = lengths->openingTagBytes;
   cache.closingTagBytes = lengths->closingTagBytes;
-  cache.prefixBindings = CollectNamespaceBindings(impl.registry(), child);
+  cache.namespaces = NamespaceScopeOf(impl.registry(), child);
   pending.removalCaches.push_back({child, std::move(cache)});
 }
 

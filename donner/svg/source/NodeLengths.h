@@ -2,6 +2,7 @@
 /// @file
 
 #include <cstddef>
+#include <memory>
 #include <optional>
 #include <string>
 #include <unordered_map>
@@ -10,6 +11,7 @@
 #include "donner/base/EcsRegistry.h"
 #include "donner/base/FileOffset.h"
 #include "donner/base/RcString.h"
+#include "donner/svg/source/NamespaceScope.h"
 
 namespace donner::svg::source {
 
@@ -62,8 +64,8 @@ struct RemovedNodeSourceCache {
   std::size_t openingTagBytes = 0;
   /// Closing-tag byte length of the root node in \ref rawBytes.
   std::size_t closingTagBytes = 0;
-  /// Active namespace prefix -> URI bindings captured at the removal site.
-  std::unordered_map<std::string, std::string> prefixBindings;
+  /// Namespaces in scope for the node where it was removed.
+  std::shared_ptr<const NamespaceScope> namespaces;
 };
 
 /// Summary of one contiguous block of direct XML-source children on a wide parent element.

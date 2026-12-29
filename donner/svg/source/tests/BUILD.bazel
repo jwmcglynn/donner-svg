@@ -350,6 +350,24 @@ donner_cc_test(
 )
 
 donner_cc_test(
+    name = "namespace_scope_tests",
+    size = "small",
+    srcs = [
+        "NamespaceScope_tests.cc",
+    ],
+    deps = [
+        ":source_view_test_utils",
+        "//donner/base",
+        "//donner/base:base_test_utils",
+        "//donner/base/xml:xml_qualified_name",
+        "//donner/svg",
+        "//donner/svg/source:source_view",
+        "//donner/svg/source:source_view_internal",
+        "@com_google_gtest//:gtest_main",
+    ],
+)
+
+donner_cc_test(
     name = "refused_insertions_tests",
     size = "small",
     srcs = [
