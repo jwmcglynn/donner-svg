@@ -19947,6 +19947,15 @@ std::string BlackRightHalf(std::string_view id, std::string_view attributes) {
          "/></g>";
 }
 
+/// A `mask-image` with one gradient more than an element may have layers.
+std::string GradientsOverTheLayerLimit() {
+  std::string layers = "linear-gradient(white, white)";
+  for (std::size_t i = 0; i < kMaxMaskLayers; ++i) {
+    layers += ", linear-gradient(white, white)";
+  }
+  return layers;
+}
+
 /// Filters over the limits of one primitive or of one filter, and filters whose `feImage` draws
 /// content that is over a limit. \p tooManyLayers is the `mask-image` of that content.
 std::string FiltersThatLoseContent(const std::string& tooManyLayers) {
@@ -20000,10 +20009,7 @@ std::string FiltersThatLoseContent(const std::string& tooManyLayers) {
 TEST_F(RendererRegressionTests, MaskThatLostAShapeToALimitHidesOnlyItsElement) {
   const RendererBitmap onlyTheUnmaskedElement =
       RenderReferenceContract(R"svg(<rect y="48" width="64" height="16" fill="green"/>)svg");
-  std::string tooManyLayers = "linear-gradient(white, white)";
-  for (std::size_t i = 0; i < kMaxMaskLayers; ++i) {
-    tooManyLayers += ", linear-gradient(white, white)";
-  }
+  const std::string tooManyLayers = GradientsOverTheLayerLimit();
   std::string clipPaths;
   for (std::size_t i = 0; i <= RendererDriver::kMaximumClipGeometryPaths; ++i) {
     clipPaths += R"svg(<path d="M0 0h64v64h-64z"/>)svg";
@@ -20296,10 +20302,7 @@ TEST_F(RendererRegressionTests, FrameDrawsTheRangeAfterAnElementThatItsMaskHides
 TEST_F(RendererRegressionTests, MaskLayersDrawWhatFollowsAnInvisibleLoss) {
   const RendererBitmap leftHalf =
       RenderReferenceContract(R"svg(<rect width="32" height="64" fill="green"/>)svg");
-  std::string tooManyLayers = "linear-gradient(white, white)";
-  for (std::size_t i = 0; i < kMaxMaskLayers; ++i) {
-    tooManyLayers += ", linear-gradient(white, white)";
-  }
+  const std::string tooManyLayers = GradientsOverTheLayerLimit();
   const std::string definitions =
       FiltersThatLoseContent(tooManyLayers) + std::string(kDefinitionsThatCannotBeDrawn);
   const std::string blackRightHalf = R"svg(<rect x="32" width="32" height="64"/>)svg";
@@ -20537,6 +20540,81 @@ TEST_F(RendererRegressionTests, MaskLayersDrawWhatFollowsALossUnderAnEmptyClip) 
                 R"svg("/></svg>)svg");
             document.setThreadingMode(mode);
             ExpectImageInEachFrame(document, expected, "mask_layers_with_a_loss_under_a_clip");
+          }
+        }
+      }
+    }
+  }
+}
+
+/// A loss that the driver finds, and not the renderer, hides the masked element if one could see
+/// the loss, and only then. This does not depend on whether the renderer draws a snapshot, on the
+/// kind of mask, or on whether the loss is in an embedded document.
+TEST_F(RendererRegressionTests, MaskLayersShowTheSameThroughASnapshotIfTheDriverLosesContent) {
+  struct Loss {
+    std::string_view label;
+    std::string definitions;
+    std::string attributes;  ///< Attributes of a shape that is lost.
+  };
+  const std::string tooManyLayers = GradientsOverTheLayerLimit();
+  const std::string filters = FiltersThatLoseContent(tooManyLayers);
+  const Loss losses[] = {
+      {"pattern", std::string(kDefinitionsThatCannotBeDrawn), R"svg(fill="url(#tile)")svg"},
+      {"clip", ClipPathsWithManyReferences(), R"svg(clip-path="url(#nested64)")svg"},
+      {"mask", "", R"svg(style="mask-image: )svg" + tooManyLayers + R"svg(")svg"},
+      {"filter", filters, R"svg(filter="url(#merge)")svg"},
+      {"filter_image", filters, R"svg(filter="url(#refused-image)")svg"},
+  };
+  struct Group {
+    std::string_view label;
+    std::string_view start;
+    bool shown;
+  };
+  constexpr Group kGroups[] = {
+      {"visible", "<g>", false},
+      {"transparent", R"svg(<g opacity="0">)svg", true},
+      {"under_an_empty_clip", R"svg(<g clip-path="url(#empty)">)svg", true},
+  };
+  const std::string emptyClip = R"svg(<clipPath id="empty"/>)svg";
+  const auto embed = [](const std::string& content) {
+    const std::string source =
+        R"svg(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">)svg" + content +
+        "</svg>";
+    const std::vector<uint8_t> bytes(source.begin(), source.end());
+    return R"svg(<image width="64" height="64" href="data:image/svg+xml;base64,)svg" +
+           EncodeBase64Data(bytes) + R"svg("/>)svg";
+  };
+  const RendererBitmap all = ImageOf(R"svg(<rect width="64" height="64" fill="#008000"/>)svg");
+  const RendererBitmap nothing = ImageOf("");
+  for (const Loss& loss : losses) {
+    if (NeedsFiltersThatAreNotBuiltIn(loss.attributes)) {
+      continue;
+    }
+    const std::string lost = "<defs>" + loss.definitions +
+                             R"svg(</defs><rect width="64" height="64" )svg" + loss.attributes +
+                             "/>";
+    for (const Group& group : kGroups) {
+      const std::string start = emptyClip + std::string(group.start);
+      const std::pair<std::string_view, std::string> contents[] = {
+          {"in_the_mask", start + lost + "</g>"},
+          {"in_a_document", embed(start + lost + "</g>")},
+          {"around_a_document", start + embed(lost) + "</g>"},
+      };
+      for (const auto& [place, content] : contents) {
+        for (const char* mask : {"url(#m)", "url(#m), none"}) {
+          for (const bool throughSnapshot : {false, true}) {
+            SCOPED_TRACE(testing::Message() << loss.label << ", " << group.label << ", " << place
+                                            << ", " << mask << ", snapshot " << throughSnapshot);
+            SVGDocument document = ParseSvg(
+                R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">
+                  <mask id="m" maskUnits="userSpaceOnUse" x="0" y="0" width="64" height="64">
+                    <rect width="64" height="64" fill="white"/>)svg" +
+                content +
+                R"svg(</mask><rect width="64" height="64" fill="#008000" style="mask: )svg" + mask +
+                R"svg("/></svg>)svg");
+            editor::tests::CompareBitmapToBitmap(
+                ImageOfDocument(document, throughSnapshot), group.shown ? all : nothing,
+                "mask_layers_with_a_loss_of_the_driver", editor::tests::PixelmatchIdentityParams());
           }
         }
       }
