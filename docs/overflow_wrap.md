@@ -29,10 +29,12 @@ Two rules extend the default algorithm:
   Text 3 section 5.5 requires in that case, a line can break between any two of their letters.
   Combining marks and stacked consonants stay with their base.
 
-A line always ends at U+0085 NEXT LINE, U+2028 LINE SEPARATOR and U+2029 PARAGRAPH SEPARATOR, with
-every `white-space` value and also in text without `inline-size`. A line feed does the same where
-`white-space` preserves it. Bidirectional text starts a new paragraph after U+0085, U+2029 and a
-preserved line feed, but not after U+2028.
+Outside a `textPath`, a line always ends at U+0085 NEXT LINE, U+2028 LINE SEPARATOR and U+2029
+PARAGRAPH SEPARATOR, with every `white-space` value and also in text without `inline-size`. U+000B
+LINE TABULATION and U+000C FORM FEED do the same, but XML cannot hold them, so only text that was
+changed through the DOM can have them. A line feed does the same where `white-space` preserves it.
+Bidirectional text starts a new paragraph after U+0085, U+2029 and a preserved line feed, but not
+after the others. Text in a `textPath` has one line, and each of these characters is a blank there.
 
 These parts of line breaking are not supported:
 

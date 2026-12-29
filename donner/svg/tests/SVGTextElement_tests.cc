@@ -1727,6 +1727,28 @@ Vector2d StartOfChar(SVGDocument& document, long index) {
       document.querySelector("#t")->cast<SVGTextElement>().getStartPositionOfChar(index));
 }
 
+// U+000B and U+000C have the BK line breaking class too. XML cannot hold them, so only text that the
+// DOM changes has them.
+TEST(SVGTextElementPublicApiTests, ControlCharactersSetThroughTheDomStartANewLine) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  for (const std::string_view content : {"A\vB", "A\fB"}) {
+    for (const std::string_view whiteSpace : {"normal", "nowrap", "pre"}) {
+      SCOPED_TRACE(testing::Message() << (content[1] == '\v' ? "U+000B" : "U+000C")
+                                      << " with white-space: " << whiteSpace);
+      SVGDocument document =
+          LayOutTextWithBreak("white-space=\"" + std::string(whiteSpace) + "\"", "");
+      auto text = document.querySelector("#t")->cast<SVGTextElement>();
+      text.appendText(content);
+
+      ASSERT_THAT(text.getNumberOfChars(), testing::Eq(3));
+      const Vector2d a = StartOfChar(document, 0);
+      const Vector2d b = StartOfChar(document, 2);
+      EXPECT_THAT(b.x, testing::DoubleNear(a.x, 1e-6)) << "B starts at the line start";
+      EXPECT_THAT(b.y, testing::Gt(a.y)) << "B is on the next line";
+    }
+  }
+}
+
 // CSS Text 3 section 4.1.2 removes collapsible spaces at the end and at the start of a line, also
 // those in other elements.
 TEST(SVGTextElementPublicApiTests, UnicodeForcedBreaksRemoveTheSpacesAroundThem) {
