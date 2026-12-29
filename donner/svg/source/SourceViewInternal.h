@@ -279,6 +279,9 @@ struct SourceViewImpl : std::enable_shared_from_this<SourceViewImpl> {
   Observer observer;
 };
 
+/// Make \p root and all elements in it XML nodes, unless they are already.
+void EnsureXmlElementSubtree(xml::XMLDocument& xmlDoc, Registry& reg, Entity root);
+
 /// Add the namespaces to the root element \p root and the elements in it that \ref WriteSvg
 /// declares in the text and that the document does not have. A document made by code has none, and
 /// the root element can also have lost its declaration.

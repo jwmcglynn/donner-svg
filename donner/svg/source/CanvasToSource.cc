@@ -1765,30 +1765,6 @@ void ApplyPendingDropsAndCaches(Registry& reg, Pending& pending) {
   }
 }
 
-void EnsureXmlElementSubtree(xml::XMLDocument& xmlDoc, Registry& reg, Entity root) {
-  std::vector<Entity> stack{root};
-  while (!stack.empty()) {
-    const Entity cur = stack.back();
-    stack.pop_back();
-    if (!reg.valid(cur)) {
-      continue;
-    }
-    if (reg.all_of<components::ElementTypeComponent, TreeComponent>(cur)) {
-      EntityHandle handle(reg, cur);
-      if (!xml::XMLNode::TryCast(handle).has_value()) {
-        (void)xml::XMLNode::CreateElementNodeOn(xmlDoc, handle,
-                                                reg.get<TreeComponent>(cur).tagName());
-      }
-    }
-    if (const auto* tree = reg.try_get<TreeComponent>(cur)) {
-      for (Entity child = tree->firstChild(); child != entt::null;
-           child = reg.get<TreeComponent>(child).nextSibling()) {
-        stack.push_back(child);
-      }
-    }
-  }
-}
-
 void EnsureWideParentBlocksForWorkingLengths(Registry& reg, const Pending& pending) {
   for (const auto& [entity, lengths] : pending.workingLengths) {
     if (reg.valid(entity) && !pending.dirtyParentBlocks.contains(entity) &&
@@ -1984,6 +1960,30 @@ void MoveDoctypeRanges(Registry& registry, const SourceByteDelta& delta) {
 }
 
 }  // namespace
+
+void EnsureXmlElementSubtree(xml::XMLDocument& xmlDoc, Registry& reg, Entity root) {
+  std::vector<Entity> stack{root};
+  while (!stack.empty()) {
+    const Entity cur = stack.back();
+    stack.pop_back();
+    if (!reg.valid(cur)) {
+      continue;
+    }
+    if (reg.all_of<components::ElementTypeComponent, TreeComponent>(cur)) {
+      EntityHandle handle(reg, cur);
+      if (!xml::XMLNode::TryCast(handle).has_value()) {
+        (void)xml::XMLNode::CreateElementNodeOn(xmlDoc, handle,
+                                                reg.get<TreeComponent>(cur).tagName());
+      }
+    }
+    if (const auto* tree = reg.try_get<TreeComponent>(cur)) {
+      for (Entity child = tree->firstChild(); child != entt::null;
+           child = reg.get<TreeComponent>(child).nextSibling()) {
+        stack.push_back(child);
+      }
+    }
+  }
+}
 
 Expected<void, DomError> DeclareWrittenNamespaces(Registry& registry, Entity root) {
   const RcString svgNamespace(xml::components::kSvgNamespaceUri);

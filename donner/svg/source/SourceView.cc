@@ -27,6 +27,7 @@
 #include "donner/svg/SVGWriter.h"
 #include "donner/svg/components/ElementTypeComponent.h"
 #include "donner/svg/components/SVGDocumentContext.h"
+#include "donner/svg/components/TreeMutation.h"
 #include "donner/svg/source/SourceViewInternal.h"
 
 namespace donner::svg::source {
@@ -1279,6 +1280,17 @@ static void FindDoctypeInWrittenText(Registry& registry, std::string_view text,
   }
 }
 
+/// Make the elements of \p document XML nodes and the root element a child of the document node, as
+/// the parser does. The nodes next to the root element have no order without that.
+static void EnsureXmlTree(const SVGDocument& document) {
+  xml::XMLDocument xmlDocument = document.xmlDocument();
+  const EntityHandle root = document.svgElement().unsafeEntityHandle();
+  EnsureXmlElementSubtree(xmlDocument, *root.registry(), root.entity());
+  if (root.get<TreeComponent>().parent() == entt::null) {
+    components::TreeMutation::AppendChild(xmlDocument.root().entityHandle(), root);
+  }
+}
+
 Expected<SourceView, DomError> SourceView::Attach(SVGDocument document, const Options& options) {
   // INVARIANT: The check for another view and the registration of this one share one access.
   const SVGDocumentHandle state = document.handle();
@@ -1291,6 +1303,7 @@ Expected<SourceView, DomError> SourceView::Attach(SVGDocument document, const Op
     return Unexpected(
         DomError{DomErrorType::InvalidStateError, RcString("Document already has a SourceView")});
   }
+  EnsureXmlTree(document);
   Expected<std::string, xml::WriteError> written = WriteSvg(document);
   if (!written.has_value()) {
     return Unexpected(DomError{DomErrorType::OperationError, written.error().message});
@@ -1539,22 +1552,6 @@ std::optional<SourceByteDelta> SourceView::planAttributeChange(
       newValue);
 }
 
-void EnsureXmlNodesForReplacementSubtree(xml::XMLDocument& xmlDoc, const SVGElement& root) {
-  std::vector<SVGElement> stack{root};
-  while (!stack.empty()) {
-    SVGElement cur = stack.back();
-    stack.pop_back();
-    EntityHandle handle = cur.entityHandle();
-    if (!xml::XMLNode::TryCast(handle).has_value()) {
-      (void)xml::XMLNode::CreateElementNodeOn(xmlDoc, handle, cur.tagName());
-    }
-    for (std::optional<SVGElement> child = cur.firstChild(); child.has_value();
-         child = child->nextSibling()) {
-      stack.push_back(*child);
-    }
-  }
-}
-
 namespace {
 
 /// The first sibling behind \p entity that is not in \p excluded, or an empty handle.
@@ -1650,7 +1647,7 @@ Expected<void, DomError> SourceView::replaceElements(
   }
   std::unordered_map<Entity, Entity> nextOutside;
   for (const ElementReplacement& entry : replacements) {
-    EnsureXmlNodesForReplacementSubtree(xmlDoc, entry.replacement);
+    EnsureXmlElementSubtree(xmlDoc, reg, entry.replacement.entityHandle().entity());
     const EntityHandle nextRef =
         NextSiblingOutside(reg, entry.original.entityHandle().entity(), originalEntities,
                            nextOutside, impl_->siblingsVisited);

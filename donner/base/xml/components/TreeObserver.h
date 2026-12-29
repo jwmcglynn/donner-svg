@@ -160,7 +160,7 @@ struct TreeModelHooks {
   std::function<std::shared_ptr<void>()> acquireWriteBatch;
 
   /// Root element of the document. In a document made by code it is not a child of the document
-  /// node, so the limits count its nodes from here.
+  /// node before there is an observer, so the limits count its nodes from here.
   Entity documentElement = entt::null;
 
   /// Whether \p entity is in the tree only to draw the document, such as an instance of a shared
