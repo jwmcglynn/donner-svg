@@ -210,6 +210,59 @@ TEST(TextDecorationStyle, DashesRunAcrossAWrappedLine) {
       "decoration_wrapped_dashed", editor::tests::PixelmatchIdentityParams());
 }
 
+/// A new text position starts another text chunk, and a decoration does not cross the gap to it. So
+/// chunks look like texts of their own, whether or not another line follows.
+TEST(TextDecorationStyle, DecorationEndsWithItsTextChunk) {
+  struct Chunk {
+    std::string_view position;
+    std::string_view content;
+  };
+  struct Case {
+    std::string_view label;
+    std::string_view attributes;
+    std::string_view content;
+    std::vector<Chunk> chunks;
+  };
+  const std::vector<Case> cases = {
+      {"two chunks", "x='10 60' y='40'", "XXX", {{"x='10' y='40'", "X"}, {"x='60' y='40'", "XX"}}},
+      {"two chunks and a line",
+       "x='10 60 10' y='40 40 80'",
+       "XXX",
+       {{"x='10' y='40'", "X"}, {"x='60' y='40'", "X"}, {"x='10' y='80'", "X"}}},
+      {"right to left",
+       "x='10 60' y='40'",
+       "&#x5d0;&#x5d1;&#x5d2;",
+       {{"x='10' y='40'", "&#x5d0;"}, {"x='60' y='40'", "&#x5d1;&#x5d2;"}}},
+      {"vertical",
+       "x='50' y='10 60' writing-mode='vertical-rl'",
+       "XXX",
+       {{"x='50' y='10' writing-mode='vertical-rl'", "X"},
+        {"x='50' y='60' writing-mode='vertical-rl'", "XX"}}},
+      {"vertical right to left",
+       "x='50' y='10 60' writing-mode='vertical-rl'",
+       "&#x5d0;&#x5d1;&#x5d2;",
+       {{"x='50' y='10' writing-mode='vertical-rl'", "&#x5d0;"},
+        {"x='50' y='60' writing-mode='vertical-rl'", "&#x5d1;&#x5d2;"}}},
+  };
+  for (const Case& c : cases) {
+    for (const std::string_view decoration : {"underline", "line-through dashed"}) {
+      SCOPED_TRACE(std::string(c.label) + " " + std::string(decoration));
+      const auto text = [&](std::string_view attributes, std::string_view content) {
+        return "<text " + std::string(attributes) +
+               " font-size='20' fill='red' style='text-decoration:" + std::string(decoration) +
+               ";text-decoration-thickness:2px'>" + std::string(content) + "</text>";
+      };
+      std::string expected;
+      for (const Chunk& chunk : c.chunks) {
+        expected += text(chunk.position, chunk.content);
+      }
+      editor::tests::CompareBitmapToBitmap(
+          RenderDecorationScene(text(c.attributes, c.content)), RenderDecorationScene(expected),
+          "decoration_text_chunks", editor::tests::PixelmatchIdentityParams());
+    }
+  }
+}
+
 /// Glyphs that `rotate` turns have a decoration each. The first one is the last of its line, so its
 /// decoration must not depend on where the second line starts.
 TEST(TextDecorationStyle, RotatedGlyphAtTheEndOfALineKeepsItsDecoration) {
