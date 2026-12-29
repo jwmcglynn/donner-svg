@@ -299,6 +299,7 @@ TEST_F(RendererDriverTest, ForeignObjectWithFrameAddsItsRectangleToPaintedBounds
 }
 
 TEST_F(RendererDriverTest, ScaleInvariantRangeBoundsClampsAtRangeEnd) {
+  DONNER_SKIP_UNLESS_FILTERS_BUILT_IN();
   auto document = makeDocument(R"svg(
     <defs>
       <clipPath id="clip">
@@ -2041,6 +2042,7 @@ TEST_F(RendererDriverTest, InterruptibleDocumentRedrawIgnoresFeImageShadowSentin
 }
 
 TEST_F(RendererDriverTest, FilterPreparationStopsAtAggregateGraphLimit) {
+  DONNER_SKIP_UNLESS_FILTERS_BUILT_IN();
   std::string svg = R"svg(<defs><filter id="f"><feFlood/></filter></defs>)svg";
   for (std::size_t i = 0; i < RendererDriver::kMaximumPreparedFilterGraphs + 1; ++i) {
     svg += R"svg(<rect width="1" height="1" filter="url(#f)"/>)svg";
@@ -2060,6 +2062,7 @@ TEST_F(RendererDriverTest, FilterPreparationStopsAtAggregateGraphLimit) {
 }
 
 TEST_F(RendererDriverTest, PreparedFragmentImageKeepsFamilyReservationWithSharedPixels) {
+  DONNER_SKIP_UNLESS_FILTERS_BUILT_IN();
   // The fragment raster covers the feImage subregion; pin it to the 1x1 canvas so the reservation
   // matches the mock's 1x1 snapshot.
   SVGDocument document = makeDocument(R"svg(
@@ -2152,6 +2155,7 @@ const components::filter_primitive::Image* SingleImagePrimitive(
 /// reads nothing back, and charges the texture's bytes to the frame's preparation budget and to the
 /// document's computed-filter budget for as long as the texture is held.
 TEST_F(RendererDriverTest, TextureCompositingHostKeepsTheFragmentRasterOnTheGpu) {
+  DONNER_SKIP_UNLESS_FILTERS_BUILT_IN();
   SVGDocument document = makeDocument(kOnePixelFragmentImageSvg, Vector2i(1, 1));
   auto family = std::make_shared<components::DocumentResourceFamilyBudget>();
   document.registry().ctx().emplace<components::ComputedFilterResourceBudget>(family);
@@ -2219,6 +2223,7 @@ std::size_t FilterStructureBytes(std::string_view svg) {
 /// A capture a texture-compositing host cannot use leaves the image empty, so it paints
 /// transparent, and is never read back to the CPU instead.
 TEST_F(RendererDriverTest, TextureCompositingHostLeavesAnUnusableCaptureEmpty) {
+  DONNER_SKIP_UNLESS_FILTERS_BUILT_IN();
   constexpr std::size_t kUnlimited = components::ComputedFilterResourceBudget::kMaximumBytes;
   // Admits the filter's structure and three bytes more, one short of the 1x1 raster.
   const std::size_t oneByteShort = FilterStructureBytes(kOnePixelFragmentImageSvg) + 3;
@@ -2313,6 +2318,7 @@ TEST_F(RendererDriverTest, MissingFilterImageClearsTheMaskThatContainsIt) {
 }
 
 TEST_F(RendererDriverTest, PreparedFeImageCacheReusesAndInvalidatesSoftwareRaster) {
+  DONNER_SKIP_UNLESS_FILTERS_BUILT_IN();
   SVGDocument document = makeDocument(kOnePixelFragmentImageSvg, Vector2i(1, 1));
   RendererFilterPreparationBudget budget;
   ON_CALL(renderer, filterPreparationBudget()).WillByDefault(testing::Return(&budget));
@@ -2354,6 +2360,7 @@ TEST_F(RendererDriverTest, PreparedFeImageCacheReusesAndInvalidatesSoftwareRaste
 }
 
 TEST_F(RendererDriverTest, PreparedSvgFeImageCacheTracksReferencedDocumentRevision) {
+  DONNER_SKIP_UNLESS_FILTERS_BUILT_IN();
   SVGDocument document = makeDocument(R"svg(
     <defs><filter id="filter"><feImage id="image" href="external.svg"/></filter></defs>
     <rect width="1" height="1" filter="url(#filter)"/>
@@ -2393,6 +2400,7 @@ TEST_F(RendererDriverTest, PreparedSvgFeImageUsesTheRevisionObservedAtLookupAndD
   if (!kThreadingEnabled) {
     GTEST_SKIP() << "Documents have no locks without threading";
   }
+  DONNER_SKIP_UNLESS_FILTERS_BUILT_IN();
   SVGDocument document = makeDocument(R"svg(
     <defs><filter id="filter"><feImage id="image" href="external.svg"/></filter></defs>
     <rect width="1" height="1" filter="url(#filter)"/>
@@ -2455,6 +2463,7 @@ TEST_F(RendererDriverTest, PreparedSvgFeImageUsesTheRevisionObservedAtLookupAndD
 }
 
 TEST_F(RendererDriverTest, PreparedSvgFeImageReusesDistinctOccurrenceViewports) {
+  DONNER_SKIP_UNLESS_FILTERS_BUILT_IN();
   SVGDocument referenced = makeDocument(R"svg(<rect id="source" width="100%" height="100%"/>)svg");
   referenced.svgElement().removeAttribute("width");
   referenced.svgElement().removeAttribute("height");
@@ -2509,6 +2518,7 @@ TEST_F(RendererDriverTest, PreparedSvgFeImageReusesDistinctOccurrenceViewports) 
 }
 
 TEST_F(RendererDriverTest, PreparedSvgFeImageCacheDeclinesMutableNestedDocument) {
+  DONNER_SKIP_UNLESS_FILTERS_BUILT_IN();
   SVGDocument document = makeDocument(R"svg(
     <defs><filter id="filter"><feImage id="image" href="outer.svg"/></filter></defs>
     <rect width="1" height="1" filter="url(#filter)"/>
@@ -2552,6 +2562,7 @@ TEST_F(RendererDriverTest, PreparedSvgFeImageCacheDeclinesMutableNestedDocument)
 }
 
 TEST_F(RendererDriverTest, PreparedSvgFeImageCacheDeclinesCachedNestedFeImage) {
+  DONNER_SKIP_UNLESS_FILTERS_BUILT_IN();
   SVGDocument document = makeDocument(R"svg(
     <defs><filter id="filter"><feImage id="outer-image" href="outer.svg"/></filter></defs>
     <rect width="1" height="1" filter="url(#filter)"/>
@@ -2604,6 +2615,7 @@ TEST_F(RendererDriverTest, PreparedSvgFeImageCacheDeclinesCachedNestedFeImage) {
 }
 
 TEST_F(RendererDriverTest, CancelledNestedDrawDoesNotPublishPreparedFeImageCacheEntries) {
+  DONNER_SKIP_UNLESS_FILTERS_BUILT_IN();
   SVGDocument document = makeDocument(R"svg(
     <defs>
       <rect id="inner" width="1" height="1" fill="red"/>
@@ -2707,6 +2719,7 @@ TEST(RendererFilterPreparationBudgetTest, PreparedImageCacheEvictsUnderPressureA
 }
 
 TEST_F(RendererDriverTest, LargeFeImageFragmentScalesRasterToFitPreparationBudget) {
+  DONNER_SKIP_UNLESS_FILTERS_BUILT_IN();
   SVGDocument document = makeDocument(R"svg(
     <defs>
       <filter id="filter" filterUnits="userSpaceOnUse" x="0" y="0" width="2048" height="2048">
@@ -2759,6 +2772,7 @@ TEST_F(RendererDriverTest, LargeFeImageFragmentScalesRasterToFitPreparationBudge
 }
 
 TEST_F(RendererDriverTest, LargeFeImageExternalSvgScalesRasterToFitPreparationBudget) {
+  DONNER_SKIP_UNLESS_FILTERS_BUILT_IN();
   SVGDocument document = makeDocument(R"svg(
     <defs>
       <filter id="filter" filterUnits="userSpaceOnUse" x="0" y="0" width="2048" height="2048">
@@ -2806,6 +2820,7 @@ TEST_F(RendererDriverTest, LargeFeImageExternalSvgScalesRasterToFitPreparationBu
 }
 
 TEST_F(RendererDriverTest, MultipleLargeFeImagesSharePreparationBudgetWithoutStarvation) {
+  DONNER_SKIP_UNLESS_FILTERS_BUILT_IN();
   SVGDocument document = makeDocument(R"svg(
     <defs>
       <filter id="filter" filterUnits="userSpaceOnUse" x="0" y="0" width="2048" height="2048">
@@ -2863,6 +2878,7 @@ TEST_F(RendererDriverTest, MultipleLargeFeImagesSharePreparationBudgetWithoutSta
 }
 
 TEST_F(RendererDriverTest, DegenerateZeroSizeExternalSvgFeImageDoesNotPoisonFrameBudget) {
+  DONNER_SKIP_UNLESS_FILTERS_BUILT_IN();
   SVGDocument document = makeDocument(R"svg(
     <defs>
       <filter id="zero" filterUnits="userSpaceOnUse" x="0" y="0" width="16" height="16">
@@ -2889,6 +2905,7 @@ TEST_F(RendererDriverTest, DegenerateZeroSizeExternalSvgFeImageDoesNotPoisonFram
 }
 
 TEST_F(RendererDriverTest, DrawEntityRangeConvertsCssFilterFunctionsToFilterGraph) {
+  DONNER_SKIP_UNLESS_FILTERS_BUILT_IN();
   SVGDocument document = makeDocument(R"svg(
     <rect x="10" y="20" width="40" height="10" fill="red" />
   )svg",
@@ -3029,6 +3046,7 @@ TEST_F(RendererDriverTest, DrawEntityRangeConvertsCssFilterFunctionsToFilterGrap
 }
 
 TEST_F(RendererDriverTest, DrawEntityRangeUsesResolvedFilterReferenceObjectBoundingBoxRegion) {
+  DONNER_SKIP_UNLESS_FILTERS_BUILT_IN();
   SVGDocument document = makeDocument(R"svg(
     <rect x="10" y="20" width="40" height="10" fill="red" />
   )svg",
@@ -3110,6 +3128,7 @@ TEST_F(RendererDriverTest, DrawEntityRangeUsesResolvedFilterReferenceObjectBound
 }
 
 TEST_F(RendererDriverTest, DrawPreservesDegenerateShapeObjectBoundingBoxForFilterPrimitives) {
+  DONNER_SKIP_UNLESS_FILTERS_BUILT_IN();
   SVGDocument document = makeDocument(R"svg(
     <defs>
       <filter id="offset" x="0" y="0" width="100" height="100"
@@ -3221,6 +3240,7 @@ TEST_F(RendererDriverTest, DrawUsesTextObjectBoundingBoxForClipPathUnits) {
 }
 
 TEST_F(RendererDriverTest, DrawUsesTextObjectBoundingBoxForFilterRegion) {
+  DONNER_SKIP_UNLESS_FILTERS_BUILT_IN();
   DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
   SVGDocument document = makeDocument(R"svg(
     <defs>
@@ -3457,6 +3477,7 @@ TEST_F(RendererDriverTest, TextSpansShareOneResolvedDashListPerStyle) {
 }
 
 TEST_F(RendererDriverTest, FilteredTextSpansBoundObjectBoxWorkPerRoot) {
+  DONNER_SKIP_UNLESS_FILTERS_BUILT_IN();
   DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
   constexpr int kSpanCount = 16;
   std::string body = R"svg(
@@ -3530,6 +3551,7 @@ TEST_F(RendererDriverTest, PatternFilledEffectSpansPreserveOuterTextPreparation)
 }
 
 TEST_F(RendererDriverTest, FilterSpaceCaptureRequiresDeviceIndependentSource) {
+  DONNER_SKIP_UNLESS_FILTERS_BUILT_IN();
   struct Scene {
     std::string_view child;
     bool eligible;
@@ -3561,6 +3583,7 @@ TEST_F(RendererDriverTest, FilterSpaceCaptureRequiresDeviceIndependentSource) {
 }
 
 TEST_F(RendererDriverTest, NestedFilterOnlyBlocksTheEnclosingFilterSpaceCapture) {
+  DONNER_SKIP_UNLESS_FILTERS_BUILT_IN();
   SVGDocument document = makeDocument(R"svg(
     <filter id="f" filterUnits="userSpaceOnUse" x="0" y="0" width="100" height="100">
       <feGaussianBlur stdDeviation="2"/>
@@ -3578,6 +3601,7 @@ TEST_F(RendererDriverTest, NestedFilterOnlyBlocksTheEnclosingFilterSpaceCapture)
 }
 
 TEST_F(RendererDriverTest, DrawEntityRangePreservesReferencedFilterStages) {
+  DONNER_SKIP_UNLESS_FILTERS_BUILT_IN();
   SVGDocument document = makeDocument(R"svg(
     <rect x="10" y="20" width="40" height="10" fill="red" />
   )svg",
@@ -3716,6 +3740,7 @@ TEST(SubDocumentWarningsTest, BatchesDifferingOnlyInLineInfoAreBothHeld) {
 }
 
 TEST_F(RendererDriverTest, ComputeEntityRangeBoundsDistinguishesEmptyFromUnmodeledContent) {
+  DONNER_SKIP_UNLESS_FILTERS_BUILT_IN();
   std::string overLimitPrimitives;
   for (std::size_t i = 0; i < components::kMaximumFilterGraphNodes + 1; ++i) {
     overLimitPrimitives += "<feOffset/>";
@@ -3774,6 +3799,7 @@ TEST_F(RendererDriverTest, ComputeEntityRangeBoundsDistinguishesEmptyFromUnmodel
 }
 
 TEST_F(RendererDriverTest, FilterPrimitiveLimitRendersUnfilteredAndWarns) {
+  DONNER_SKIP_UNLESS_FILTERS_BUILT_IN();
   const auto repeat = [](std::string_view item, std::size_t count) {
     std::string result;
     for (std::size_t i = 0; i < count; ++i) {

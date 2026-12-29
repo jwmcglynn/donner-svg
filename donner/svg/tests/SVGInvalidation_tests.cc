@@ -30,6 +30,7 @@
 #include "donner/svg/parser/SVGParser.h"
 #include "donner/svg/properties/PropertyRegistry.h"
 #include "donner/svg/renderer/RenderingContext.h"
+#include "donner/svg/tests/ParserTestUtils.h"
 
 namespace donner::svg {
 
@@ -583,6 +584,9 @@ TEST_F(SVGInvalidationTests, SourceEditElementSubtreeAttributeRemovalClearsPathP
 }
 
 TEST_F(SVGInvalidationTests, SourceEditFeColorMatrixValuesRemovalClearsParsedValues) {
+  if (!BuildHasFilters()) {
+    GTEST_SKIP() << "This build has no filter elements";
+  }
   const std::string input = R"SVG(
     <svg xmlns="http://www.w3.org/2000/svg">
       <defs>

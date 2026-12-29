@@ -18,6 +18,7 @@
 #include "donner/base/tests/BaseTestUtils.h"
 #include "donner/base/tests/ParseResultTestUtils.h"
 #include "donner/svg/SVGTextContentElement.h"
+#include "donner/svg/components/style/StyleSystem.h"
 #include "donner/svg/parser/SVGParser.h"
 #include "donner/svg/renderer/Renderer.h"
 #include "donner/svg/text/tests/TextTierTestUtils.h"
@@ -320,6 +321,27 @@ TEST_F(DonnerControllerTest, CursorAtReturnsInheritedTypedValue) {
   EXPECT_TRUE(initial->images.empty());
   EXPECT_EQ(initial->fallback, CursorType::Auto);
   EXPECT_EQ(controller.cursorAt(Vector2d(5, 5)), std::nullopt);
+}
+
+/// @test An `image-set()` cursor reaches the host with every option, through inheritance and
+/// `var()`.
+TEST_F(DonnerControllerTest, CursorAtReturnsImageSetOptions) {
+  SVGDocument document = ParseSVG(R"(
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
+      <style>
+        g { --large: url(large.png) 2x; cursor: image-set("small.png" 1x, var(--large)) 3 4, copy }
+      </style>
+      <g><rect x="10" y="10" width="80" height="80" fill="red"/></g>
+    </svg>
+  )");
+  DonnerController controller(document);
+
+  const Cursor expected{
+      .images = {{.hotspot = Vector2d(3.0, 4.0),
+                  .imageSet = {{.url = RcString("small.png"), .resolution = 1.0},
+                               {.url = RcString("large.png"), .resolution = 2.0}}}},
+      .fallback = CursorType::Copy};
+  EXPECT_THAT(controller.cursorAt(Vector2d(50, 50)), Optional(expected));
 }
 
 // --- Hover affordances: the app drives the same query on pointer-move ---
@@ -1121,6 +1143,31 @@ TEST_F(DonnerControllerTest, InlineLinkAfterWrappedFirstLineIsHitOverItsOwnChara
     EXPECT_THAT(LinkIdAt(controller, firstLine + Vector2d(0.0, offset)), Eq(std::nullopt));
     EXPECT_THAT(LinkIdAt(controller, secondLine + Vector2d(0.0, offset)), Eq(std::nullopt));
     EXPECT_THAT(LinkIdAt(controller, link + Vector2d(0.0, offset)), Optional(Eq("link")));
+  }
+}
+
+/// @test Each query has its own allowance for the pseudo-element styles of an instance. Together,
+/// many queries need more than the document has for its own styles.
+TEST_F(DonnerControllerTest, ManyHitTestsOfAnInstanceKeepItsPseudoElementStyles) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  SVGDocument document = ParseSVG(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 200">
+      <style>text::first-line { fill: red; }</style>
+      <text id="t" x="20" y="40" font-size="20" fill="none" pointer-events="all"
+        >ab<a id="link" href="#x" pointer-events="painted">cd</a></text>
+      <use href="#t" y="100"/>
+    </svg>)svg");
+  DonnerController controller(document);
+  const Vector2d point = CharacterPoint(document, "#link", 0) + Vector2d(0.0, 100.0);
+  ASSERT_THAT(LinkIdAt(controller, point), Optional(Eq("link")));
+
+  components::StyleResourceBudget::Limits limits;
+  limits.declarationByteWork = 256 * 1024;
+  Registry& registry = document.registry();
+  registry.ctx().erase<components::StyleResourceBudget>();
+  registry.ctx().emplace<components::StyleResourceBudget>(limits);
+  for (int i = 0; i < 300; ++i) {
+    ASSERT_THAT(LinkIdAt(controller, point), Optional(Eq("link"))) << "query " << i;
   }
 }
 

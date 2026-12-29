@@ -20,11 +20,12 @@
 #include "donner/base/xml/components/XMLDocumentContext.h"
 #include "donner/base/xml/components/XMLNamespaceContext.h"
 #include "donner/base/xml/internal/XMLDocumentRegistry.h"
+#include "donner/svg/DomEvent.h"
 #include "donner/svg/ElementAttributeApply.h"
 #include "donner/svg/ElementAttributeEdit.h"
 #include "donner/svg/ElementFactory.h"
 #include "donner/svg/ElementText.h"
-#include "donner/svg/FilterAttributes.h"
+#include "donner/svg/FilterElements.h"
 #include "donner/svg/SVGElement.h"
 #include "donner/svg/SVGQuerySelector.h"
 #include "donner/svg/SVGSVGElement.h"
@@ -55,8 +56,7 @@
 #include "donner/svg/components/animation/AnimationTimeline.h"
 #include "donner/svg/components/animation/AnimationTimingComponent.h"
 #include "donner/svg/components/animation/SetAnimationComponent.h"
-#include "donner/svg/components/filter/FilterComponent.h"
-#include "donner/svg/components/filter/FilterPrimitiveComponent.h"
+#include "donner/svg/components/events/EventListeners.h"
 #include "donner/svg/components/layout/LayoutSystem.h"
 #include "donner/svg/components/layout/SizedElementComponent.h"
 #include "donner/svg/components/layout/SymbolComponent.h"
@@ -581,21 +581,13 @@ void ReconcileImageComponentHref(EntityHandle handle, const std::optional<RcStri
   }
 }
 
-void ReconcilePaintOrFilterHref(EntityHandle handle, ElementType type,
-                                const std::optional<RcString>& nonEmptyHref) {
+void ReconcilePaintHref(EntityHandle handle, ElementType type,
+                        const std::optional<RcString>& nonEmptyHref) {
   if (type == ElementType::LinearGradient || type == ElementType::RadialGradient) {
     if (auto* gradient = handle.try_get<components::GradientComponent>()) {
       gradient->href = nonEmptyHref;
       components::ShadowTreeSystem().teardownInstances(handle);
       handle.remove<components::ComputedShadowTreeComponent>();
-    }
-    return;
-  }
-  if (type == ElementType::Filter) {
-    if (auto* filter = handle.try_get<components::FilterComponent>()) {
-      filter->href =
-          nonEmptyHref ? std::optional<Reference>(Reference(*nonEmptyHref)) : std::nullopt;
-      details::InvalidateComputedFilters(ElementAnchor(handle));
     }
     return;
   }
@@ -644,19 +636,18 @@ void ReconcileElementNamespaceHref(EntityHandle handle, std::string_view prefix)
     ReconcileImageComponentHref(handle, href, /*removeWhenEmpty=*/false);
     return;
   }
-  if (elementType == ElementType::FeImage) {
-    if (auto* feImage = handle.try_get<components::FEImageComponent>()) {
-      feImage->href = href.value_or(RcString());
+  if (IsFilterElementFamily(elementType)) {
+    if (elementType == ElementType::FeImage) {
+      ReconcileImageComponentHref(handle, href, /*removeWhenEmpty=*/true);
     }
-    ReconcileImageComponentHref(handle, href, /*removeWhenEmpty=*/true);
-    details::InvalidateComputedFilters(ElementAnchor(handle));
+    details::ReconcileFilterElementHref(handle, href);
     return;
   }
   if (elementType == ElementType::Use) {
     RetargetUseFromAttributes(handle);
     return;
   }
-  ReconcilePaintOrFilterHref(handle, elementType, nonEmptyHref);
+  ReconcilePaintHref(handle, elementType, nonEmptyHref);
   ReconcileLinkOrTextHref(handle, elementType, href, nonEmptyHref);
 }
 
@@ -699,19 +690,17 @@ ProjectedElement BuildProjectedElement(EntityHandle handle, const xml::XMLNode& 
   }
 
   if (isSvgNamespace) {
-    ProjectedElement built;
     const bool experimentalElementsEnabled =
         handle.registry()->ctx().get<components::SVGDocumentContext>().experimentalElementsEnabled;
-    if (details::ElementFactory::VisitType(
-            std::string_view(tagName.name), experimentalElementsEnabled, [&]<typename ElementT>() {
-              // INVARIANT: Remove the components of the unknown element first, or the factory adds
-              // them a second time.
-              handle.remove<components::ElementTypeComponent, components::TransformComponent,
-                            components::RenderingBehaviorComponent>();
-              (void)details::ElementFactory::CreateOn<ElementT>(handle);
-              built = {.type = ElementT::Type, .builtTypedElement = true};
-            })) {
-      return built;
+    if (const details::ElementCreator create = details::ElementFactory::FindCreator(
+            std::string_view(tagName.name), experimentalElementsEnabled)) {
+      // INVARIANT: Remove the components of the unknown element first, or the factory adds them a
+      // second time.
+      handle.remove<components::ElementTypeComponent, components::TransformComponent,
+                    components::RenderingBehaviorComponent>();
+      (void)create(handle);
+      return {.type = handle.get<components::ElementTypeComponent>().type(),
+              .builtTypedElement = true};
     }
   }
 
@@ -1726,19 +1715,36 @@ void SVGDocument::setTime(double seconds) {
   }
 }
 
+ListenerHandle SVGDocument::addEventListener(std::string_view type, EventCallback callback,
+                                             const EventListenerOptions& options) {
+  if (!callback) {
+    return ListenerHandle();
+  }
+  const DocumentWriteAccess access = documentState_->write();
+  return components::AddEventListener(access.registry(), entt::null, type, std::move(callback),
+                                      options);
+}
+
+bool SVGDocument::removeEventListener(ListenerHandle listener) {
+  std::shared_ptr<const components::EventListener> removed;
+  {
+    const DocumentWriteAccess access = documentState_->write();
+    removed = components::TakeEventListener(access.registry(), entt::null, listener);
+  }
+  return removed != nullptr;
+}
+
+Expected<bool, DomError> SVGDocument::dispatchEvent(DomEvent& event) const {
+  return event.dispatch(documentState_, std::nullopt);
+}
+
 bool SVGDocument::dispatchMouseEvent(EventType type, const SVGElement& target,
                                      std::span<const SVGElement> instancePath) {
-  return dispatchAnimationEventImpl(EventTypeName(type), target, eventBubbles(type), instancePath);
+  return dispatchAnimationEvent(EventTypeName(type), target, eventBubbles(type), instancePath);
 }
 
 bool SVGDocument::dispatchAnimationEvent(std::string_view name, const SVGElement& target,
-                                         bool bubbles) {
-  return dispatchAnimationEventImpl(name, target, bubbles, {});
-}
-
-bool SVGDocument::dispatchAnimationEventImpl(std::string_view name, const SVGElement& target,
-                                             bool bubbles,
-                                             std::span<const SVGElement> instancePath) {
+                                         bool bubbles, std::span<const SVGElement> instancePath) {
   DocumentMutationBatch mutation(*documentState_, true);
   Registry& registry = mutation.access().registry();
   if (target.handle_.unsafeRegistry() != &registry || instancePath.size() > 128) {
@@ -1778,6 +1784,32 @@ bool SVGDocument::dispatchAnimationEventImpl(std::string_view name, const SVGEle
   }
   components::RenderingContext(registry).invalidateRenderTree();
   return true;
+}
+
+void SVGDocument::dispatchAnimationEventToPath(std::string_view name,
+                                               std::span<const SVGElement> path) {
+  if (const DocumentReadAccess access = documentState_->read();
+      !components::AnimationSystem().mayWaitForEvent(access.registry(), name)) {
+    return;
+  }
+  DocumentMutationBatch mutation(*documentState_, true);
+  Registry& registry = mutation.access().registry();
+  std::vector<Entity> entities;
+  for (const SVGElement& element : path) {
+    if (element.handle_.unsafeRegistry() == &registry) {
+      entities.push_back(element.unsafeEntityHandle().entity());
+    }
+  }
+  if (entities.size() != path.size() ||
+      registry.ctx().get<components::ResourceManagerContext>().processingMode() !=
+          ProcessingMode::DynamicInteractive ||
+      !components::AnimationSystem().dispatchEventToPath(
+          registry, entities, name,
+          registry.ctx().get<components::SVGDocumentContext>().documentTime)) {
+    mutation.cancel();
+    return;
+  }
+  components::RenderingContext(registry).invalidateRenderTree();
 }
 
 bool SVGDocument::beginAnimation(const SVGElement& animation, double offset) {
@@ -3117,6 +3149,8 @@ xml::ApplySourceEditResult SVGDocument::insertNodeIntoSource(
   const Entity treeOnlyParent =
       IsInSource(parentHandle) && !IsInSource(handle) ? tree.parent() : Entity(entt::null);
 
+  // INVARIANT: Detach an element that is only in the tree, or the insertion refuses it as a
+  // partially source-backed node.
   if (treeOnlyParent != entt::null) {
     components::TreeMutation::Remove(handle);
   }

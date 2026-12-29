@@ -1612,7 +1612,7 @@ interactivity_accessibility	val:cursor/all-scroll	conformant	-	-	yes
 interactivity_accessibility	val:cursor/zoom-in	conformant	-	-	yes
 interactivity_accessibility	val:cursor/zoom-out	conformant	-	-	yes
 interactivity_accessibility	val:cursor/<url>	partial	low	M	yes
-interactivity_accessibility	val:cursor/<url-set>	missing	low	S	no
+interactivity_accessibility	val:cursor/<url-set>	partial	low	S	yes
 interactivity_accessibility	val:cursor/<number>{2}	conformant	-	-	yes
 interactivity_accessibility	prop:touch-action	not-applicable	-	-	no
 interactivity_accessibility	feat:svg2/interact-hit-topmost-target	conformant	-	-	yes
@@ -1642,12 +1642,12 @@ interactivity_accessibility	feat:svg2/interact-a-link-hit-region	conformant	-	-	
 interactivity_accessibility	feat:svg2/interact-a-nested-links-inert	divergent	low	S	yes
 interactivity_accessibility	feat:svg2/interact-a-activation	partial	low	M	yes
 interactivity_accessibility	feat:svg2/interact-a-link-in-text	partial	low	S	yes
-interactivity_accessibility	feat:svg2/interact-focus-model	missing	low	M	no
-interactivity_accessibility	feat:svg2/interact-focus-focusable-set	missing	low	M	no
+interactivity_accessibility	feat:svg2/interact-focus-model	partial	low	M	yes
+interactivity_accessibility	feat:svg2/interact-focus-focusable-set	partial	low	M	yes
 interactivity_accessibility	feat:svg2/interact-focus-sequential-order	missing	low	M	no
 interactivity_accessibility	feat:svg2/interact-focus-tabindex-parsing	partial	low	S	yes
 interactivity_accessibility	feat:svg2/interact-focus-autofocus	missing	low	S	no
-interactivity_accessibility	feat:svg2/interact-focus-non-rendered	missing	low	S	no
+interactivity_accessibility	feat:svg2/interact-focus-non-rendered	conformant	-	-	yes
 interactivity_accessibility	feat:svg2/interact-focus-legacy-focusable-attribute	missing	low	S	no
 interactivity_accessibility	feat:svg2/interact-focus-activation-click	missing	low	M	no
 interactivity_accessibility	feat:svg2/interact-focus-scroll-into-view	not-applicable	-	-	no
@@ -1657,8 +1657,8 @@ interactivity_accessibility	feat:svg2/interact-events-load	missing	low	S	no
 interactivity_accessibility	feat:svg2/interact-events-error	missing	low	S	no
 interactivity_accessibility	feat:svg2/interact-events-unload	not-applicable	-	-	no
 interactivity_accessibility	feat:svg2/interact-events-animation-events	partial	low	M	yes
-interactivity_accessibility	feat:svg2/interact-events-bubbling	conformant-untested	-	-	yes
-interactivity_accessibility	feat:svg2/interact-event-processing-order	partial	low	M	no
+interactivity_accessibility	feat:svg2/interact-events-bubbling	conformant	-	-	yes
+interactivity_accessibility	feat:svg2/interact-event-processing-order	partial	low	M	yes
 interactivity_accessibility	feat:svg2/interact-event-title-tooltip	partial	low	S	yes
 interactivity_accessibility	feat:svg2/interact-event-dynamic-pseudo-classes	conformant	-	-	no
 interactivity_accessibility	feat:svg2/interact-event-attributes-all-elements	not-applicable	-	-	yes

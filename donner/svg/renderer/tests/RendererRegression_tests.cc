@@ -8,10 +8,12 @@
 #include <cstddef>
 #include <cstdlib>
 #include <filesystem>
+#include <fstream>
 #include <functional>
 #include <initializer_list>
 #include <iomanip>
 #include <iostream>
+#include <iterator>
 #include <limits>
 #include <memory>
 #include <optional>
@@ -7332,6 +7334,162 @@ TEST_F(RendererRegressionTests, TextSpanOwnPatternPaintsInUseCopiesAndEffectSpan
                                            defs + SpanPatternText("", R"svg(fill="url(#own)")svg")),
                                        expected, "span_own_pattern_snapshot_replay",
                                        editor::tests::PixelmatchIdentityParams());
+}
+
+TEST_F(RendererRegressionTests, AdjustedTextHasTheLineDistancesOfItsUsedFontSize) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  // Noto Sans has an x-height of 0.536em, so `font-size-adjust: 1.072` doubles the font size. A
+  // `normal` line height doubles as well, in the text and in a `<use>` copy of it.
+  for (const std::string_view rule : {"", "#text::first-line { fill: red }"}) {
+    SCOPED_TRACE(rule);
+    const std::string style = "<style>" + std::string(rule) + "</style>";
+    const auto text = [](std::string_view fontSize) {
+      return "<text id='text' x='20' y='40' style='font-family:Noto Sans;white-space:pre;" +
+             std::string(fontSize) + "'>A&#10;B&#10;C</text>";
+    };
+    const std::string adjusted = text("font-size:20px;font-size-adjust:1.072");
+    const RendererBitmap expected = RenderSpanPatternDocument(style + text("font-size:40px"));
+    AssertVisibleFixture(expected, "adjusted_lines_visible");
+    editor::tests::CompareBitmapToBitmap(RenderSpanPatternDocument(style + adjusted), expected,
+                                         "adjusted_lines",
+                                         editor::tests::PixelmatchIdentityParams());
+    editor::tests::CompareBitmapToBitmap(
+        RenderSpanPatternDocument(style + "<defs>" + adjusted + "</defs><use href='#text'/>"),
+        expected, "adjusted_lines_use_copy", editor::tests::PixelmatchIdentityParams());
+  }
+}
+
+/// An `@font-face` rule for \p family with a font from the test font set, as trusted embedded data.
+std::string EmbeddedFaceRule(std::string_view family, std::string_view file,
+                             std::string_view descriptor = "") {
+  const std::filesystem::path path = ResvgResourceRoot() / "fonts" / file;
+  std::ifstream stream(path, std::ios::binary);
+  const std::vector<uint8_t> bytes((std::istreambuf_iterator<char>(stream)),
+                                   std::istreambuf_iterator<char>());
+  EXPECT_THAT(bytes, testing::Not(testing::IsEmpty())) << path;
+  return "@font-face { font-family: " + std::string(family) + "; " + std::string(descriptor) +
+         "; src: url(data:font/ttf;base64," + EncodeBase64Data(bytes) + "); }";
+}
+
+TEST_F(RendererRegressionTests, NormalLineHeightUsesTheFaceThatTheFontPropertiesSelect) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  // The `normal` line height is 1.171875em in the short face and 1.249em in the tall one.
+  constexpr double kShort = 46.875;
+  constexpr double kTall = 49.96;
+  constexpr std::string_view kShortFile = "NotoMono-Regular.ttf";
+  constexpr std::string_view kTallFile = "SedgwickAveDisplay-Regular.ttf";
+  constexpr std::string_view kNormal = "font-weight:400;font-style:normal;font-stretch:normal";
+
+  struct Case {
+    std::string_view name;
+    std::array<std::string_view, 3> styles;  ///< Of the text, `::first-line` and `::first-letter`.
+    double firstLineHeight;
+    double secondLineHeight;
+  };
+  // "tall" and "short" stand for the declarations that select these faces.
+  const std::array<Case, 7> cases = {{
+      {"text", {"tall", "", ""}, kTall, kTall},
+      {"text, and a color on the first line", {"tall", "fill:red", ""}, kTall, kTall},
+      {"adjusted text", {"font-size-adjust:0.65;tall", "", ""}, kTall, kTall},
+      {"first line", {"", "tall", ""}, kTall, kShort},
+      {"text, but not the first line", {"tall", "short", ""}, kShort, kTall},
+      {"first letter", {"", "", "tall"}, kTall, kShort},
+      {"text slanted to the left", {"font-style:oblique -20deg", "", ""}, kShort, kShort},
+  }};
+
+  const auto parse = [](const std::string& faces, std::string_view family, const Case& testCase,
+                        std::string_view tall, std::string_view shortStyle, bool copied = false) {
+    std::string rules =
+        "text{white-space:pre;font-size:40px;font-family:" + std::string(family) + "}";
+    constexpr std::array<std::string_view, 3> kSelectors = {"text", "text::first-line",
+                                                            "text::first-letter"};
+    for (std::size_t i = 0; i < kSelectors.size(); ++i) {
+      std::string style(testCase.styles[i]);
+      for (const auto& [word, declaration] :
+           {std::pair<std::string_view, std::string_view>("tall", tall), {"short", shortStyle}}) {
+        if (const std::size_t at = style.find(word); at != std::string::npos) {
+          style.replace(at, word.size(), declaration);
+        }
+      }
+      rules += std::string(kSelectors[i]) + "{" + style + "}";
+    }
+    const std::string text = "<text id='text' x='20' y='50'>Ab&#10;Cd&#10;Ef</text>";
+    SVGDocument document =
+        instantiateSubtree("<style>" + faces + rules + "</style>" +
+                               (copied ? "<defs>" + text + "</defs><use href='#text'/>" : text),
+                           parser::SVGParser::Options(), Vector2i(200, 200));
+    TrustDocumentFontFacesForTesting(document);
+    return document;
+  };
+
+  const std::string referenceFaces =
+      EmbeddedFaceRule("Short", kShortFile) + EmbeddedFaceRule("Tall", kTallFile);
+  for (const std::string_view property :
+       {"font-weight:700", "font-style:italic", "font-stretch:condensed"}) {
+    const std::string faces =
+        EmbeddedFaceRule("Pair", kShortFile) + EmbeddedFaceRule("Pair", kTallFile, property);
+    for (const Case& testCase : cases) {
+      SCOPED_TRACE(std::string(property) + ", " + std::string(testCase.name));
+      SVGDocument document = parse(faces, "Pair", testCase, property, kNormal);
+
+      const SVGTextElement text = document.querySelector("text")->cast<SVGTextElement>();
+      std::vector<double> baselines;
+      for (std::size_t i = 0; i < static_cast<std::size_t>(text.getNumberOfChars()); ++i) {
+        const auto position = text.getStartPositionOfChar(i);
+        ASSERT_THAT(position.has_value(), testing::IsTrue()) << i;
+        if (baselines.empty() || std::abs(position->y - baselines.back()) > 1.0) {
+          baselines.push_back(position->y);
+        }
+      }
+      ASSERT_THAT(baselines, testing::SizeIs(3));
+      EXPECT_THAT(baselines[1] - baselines[0], testing::DoubleNear(testCase.firstLineHeight, 1e-2));
+      EXPECT_THAT(baselines[2] - baselines[1],
+                  testing::DoubleNear(testCase.secondLineHeight, 1e-2));
+
+      // The drawn text has the same lines as text that selects each face by its own family.
+      SVGDocument reference =
+          parse(referenceFaces, "Short", testCase, "font-family:Tall", "font-family:Short");
+      const RendererBitmap expected = RenderDocumentWithBackend(reference, ActiveRendererBackend());
+      AssertVisibleFixture(expected, "face_lines_visible");
+      editor::tests::CompareBitmapToBitmap(
+          RenderDocumentWithBackend(document, ActiveRendererBackend()), expected, "face_lines",
+          editor::tests::PixelmatchIdentityParams());
+
+      SVGDocument copy = parse(faces, "Pair", testCase, property, kNormal, /*copied=*/true);
+      editor::tests::CompareBitmapToBitmap(RenderDocumentWithBackend(copy, ActiveRendererBackend()),
+                                           expected, "face_lines_use_copy",
+                                           editor::tests::PixelmatchIdentityParams());
+    }
+  }
+}
+
+TEST_F(RendererRegressionTests, NormalLineHeightUsesTheFallbackThatDrawsADocumentFont) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  if (IsFullTextBuiltIn()) {
+    GTEST_SKIP() << "Only the basic text backend draws a document's font with the fallback face";
+  }
+  const std::string face = EmbeddedFaceRule("Document", "SedgwickAveDisplay-Regular.ttf");
+  const auto render = [&face](std::string_view textStyle, std::string_view firstLineStyle) {
+    SVGDocument document = instantiateSubtree(
+        "<style>" + face + "text{white-space:pre;font-size:40px;font-family:Missing;" +
+            std::string(textStyle) + "}text::first-line{" + std::string(firstLineStyle) +
+            "}</style><text x='20' y='50'>Ab&#10;Cd&#10;Ef</text>",
+        parser::SVGParser::Options(), Vector2i(200, 200));
+    return RenderDocumentWithBackend(document, ActiveRendererBackend());
+  };
+
+  // An unknown family is drawn with the fallback face too.
+  for (const std::string adjust : {"", "font-size-adjust:0.65;"}) {
+    SCOPED_TRACE(adjust);
+    const RendererBitmap expected = render(adjust, "");
+    AssertVisibleFixture(expected, "fallback_lines_visible");
+    editor::tests::CompareBitmapToBitmap(render(adjust + "font-family:Document", ""), expected,
+                                         "fallback_lines_text",
+                                         editor::tests::PixelmatchIdentityParams());
+    editor::tests::CompareBitmapToBitmap(render(adjust, "font-family:Document"), expected,
+                                         "fallback_lines_first_line",
+                                         editor::tests::PixelmatchIdentityParams());
+  }
 }
 
 TEST_F(RendererRegressionTests, TextSpanOwnPatternCycleInsideThePatternPaintsNothing) {
@@ -17659,6 +17817,12 @@ TEST_F(RendererRegressionTests, AMaskCompositeLayerInARefusedMaskKeepsTheCanvas)
                                        editor::tests::PixelmatchIdentityParams());
 }
 
+/// Whether \p content has a `<text>` and this build draws none.
+bool NeedsTextThatIsNotBuiltIn(std::string_view content) {
+  return content.find("<text") != std::string_view::npos &&
+         !ActiveRendererSupportsFeature(RendererBackendFeature::Text);
+}
+
 /// The image of a drawing of 64 by 64 pixels that holds only \p content.
 RendererBitmap ImageOf(std::string_view content) {
   SVGDocument document =
@@ -17678,6 +17842,7 @@ constexpr std::string_view kBlueBar = R"svg(<rect width="64" height="8" fill="bl
 /// A mask whose black shape has a filter that the renderer refuses must not show the content that
 /// the shape hides.
 TEST_F(RendererRegressionTests, MaskWithARefusedFilterDoesNotShowWhatItHides) {
+  DONNER_SKIP_UNLESS_FILTERS_BUILT_IN();
   const auto draw = [](RendererInterface& renderer, std::size_t filterNodes) {
     renderer.beginFrame(RenderViewport{.size = Vector2d(64.0, 64.0), .devicePixelRatio = 1.0});
     renderer.pushMask(std::nullopt, MaskType::Luminance);
@@ -17715,6 +17880,7 @@ TEST_F(RendererRegressionTests, MaskWithARefusedFilterDoesNotShowWhatItHides) {
 /// A mask layer whose shape has a filter that the renderer refuses must not show the content that
 /// the shape hides from the layer above it.
 TEST_F(RendererRegressionTests, MaskLayerWithARefusedFilterDoesNotShowWhatItHides) {
+  DONNER_SKIP_UNLESS_FILTERS_BUILT_IN();
   const auto draw = [](RendererInterface& renderer, std::size_t filterNodes) {
     renderer.beginFrame(RenderViewport{.size = Vector2d(64.0, 64.0), .devicePixelRatio = 1.0});
     renderer.pushMask(std::nullopt, MaskType::Alpha);
@@ -17924,6 +18090,9 @@ TEST_F(RendererRegressionTests, MaskWithAShapeThatCannotBeDrawnDoesNotShowWhatIt
               transform="scale(1e39)">MMMM</text>)svg"},
   };
   for (const ShapeCase& shapeCase : kCases) {
+    if (NeedsTextThatIsNotBuiltIn(shapeCase.element)) {
+      continue;
+    }
     SCOPED_TRACE(shapeCase.label);
     ExpectMaskedPixelInEachFrame(shapeCase.element, {0, 0, 0, 0});
   }
@@ -17993,6 +18162,9 @@ TEST_F(RendererRegressionTests, ShapePastFloatDoesNotEndTheFrame) {
   const RendererBitmap expected = draw("");
   ExpectVisibleBitmap(expected, "shape_past_float_reference");
   for (const ShapeCase& shapeCase : kCases) {
+    if (NeedsTextThatIsNotBuiltIn(shapeCase.element)) {
+      continue;
+    }
     SCOPED_TRACE(shapeCase.label);
     editor::tests::CompareBitmapToBitmap(draw(shapeCase.element), expected,
                                          "shape_past_float_" + std::string(shapeCase.label),
@@ -18062,6 +18234,9 @@ TEST_F(RendererRegressionTests, MaskWithADashListThatCannotBeFollowedDoesNotShow
               stroke-dasharray="0 1e39">MM</tspan></text>)svg"},
   };
   for (const DashCase& dashCase : cases) {
+    if (NeedsTextThatIsNotBuiltIn(dashCase.element)) {
+      continue;
+    }
     SCOPED_TRACE(dashCase.label);
     ExpectPixelBehindMaskInEachFrame(dashCase.element, {0, 0, 0, 0});
   }
@@ -18140,6 +18315,9 @@ TEST_F(RendererRegressionTests, MaskWithAGradientThatCannotBeEvaluatedDoesNotSho
                    fill="url(#g)"/>)svg"},
   };
   for (const GradientCase& gradientCase : kCases) {
+    if (NeedsTextThatIsNotBuiltIn(gradientCase.element)) {
+      continue;
+    }
     SCOPED_TRACE(gradientCase.label);
     ExpectMaskedPixelWithAndWithoutRotation(
         std::string(gradientCase.gradient) + std::string(gradientCase.element), {0, 0, 0, 0});
@@ -18235,6 +18413,9 @@ TEST_F(RendererRegressionTests, MaskWithAShapeThatHasNothingToDrawShowsItsConten
              <rect width="64" height="64" fill="url(#p)"/>)svg"},
   };
   for (const ShapeCase& shapeCase : kCases) {
+    if (NeedsTextThatIsNotBuiltIn(shapeCase.element)) {
+      continue;
+    }
     SCOPED_TRACE(shapeCase.label);
     ExpectMaskedPixelInEachFrame(shapeCase.element, {0, 128, 0, 255});
   }
@@ -18365,6 +18546,9 @@ TEST_F(RendererRegressionTests, MaskWithSomethingInvisibleThatCannotBeDrawnShows
       {"marker_content", R"svg(<path d="M8 8H64" marker-start="url(#marker)"/>)svg"},
   };
   for (const InvisibleCase& invisibleCase : kCases) {
+    if (NeedsTextThatIsNotBuiltIn(invisibleCase.element)) {
+      continue;
+    }
     SCOPED_TRACE(invisibleCase.label);
     ExpectMaskedPixelInEachFrame(
         std::string(kDefinitionsThatCannotBeDrawn) + std::string(invisibleCase.element),
@@ -18537,6 +18721,9 @@ TEST_F(RendererRegressionTests, MaskWithAVisibleLossNextToAnInvisibleOneDoesNotS
              <use href="#r" fill="url(#tile)" fill-opacity="0"/>)svg"},
   };
   for (const MixedCase& mixedCase : kCases) {
+    if (NeedsTextThatIsNotBuiltIn(mixedCase.element)) {
+      continue;
+    }
     SCOPED_TRACE(mixedCase.label);
     ExpectMaskedPixelInEachFrame(
         std::string(kDefinitionsThatCannotBeDrawn) + std::string(mixedCase.element), {0, 0, 0, 0});

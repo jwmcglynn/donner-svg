@@ -19,8 +19,6 @@
 #include "donner/svg/components/animation/AnimationBaseValue.h"
 #include "donner/svg/components/animation/AnimationResourceBudget.h"
 #include "donner/svg/components/animation/AnimationSystem.h"
-#include "donner/svg/components/filter/FilterComponent.h"
-#include "donner/svg/components/filter/FilterPrimitiveComponent.h"
 #include "donner/svg/components/layout/LayoutSystem.h"
 #include "donner/svg/components/paint/GradientComponent.h"
 #include "donner/svg/components/paint/PaintSystem.h"
@@ -32,6 +30,7 @@
 #include "donner/svg/components/text/ComputedTextComponent.h"
 #include "donner/svg/components/text/TextInvalidation.h"
 #include "donner/svg/components/text/TextPathComponent.h"
+#include "donner/svg/renderer/AnimationFilterAttributes.h"
 #include "donner/svg/renderer/AnimationPresentation.h"
 
 namespace donner::svg::components {
@@ -308,11 +307,11 @@ void SetReference(Registry& registry, Entity entity, ElementType type,
       WriteReference<GradientComponent>(registry, entity, value);
       break;
     case ElementType::Pattern: WriteReference<PatternComponent>(registry, entity, value); break;
-    case ElementType::Filter: WriteReference<FilterComponent>(registry, entity, value); break;
+    case ElementType::Filter: ApplyFilterReference(registry, entity, value); break;
     case ElementType::Image: WriteReference<ImageComponent>(registry, entity, value); break;
     case ElementType::FeImage:
       WriteReference<ImageComponent>(registry, entity, value);
-      WriteReference<FEImageComponent>(registry, entity, value);
+      ApplyFilterReference(registry, entity, value);
       break;
     case ElementType::TextPath: WriteReference<TextPathComponent>(registry, entity, value); break;
     default: break;
@@ -382,7 +381,29 @@ bool ApplyReference(Registry& registry, Entity entity, ElementType type, const s
   return true;
 }
 
+/// Get the animated value of the reference of an element, or null if it is not animated.
+const std::string* AnimatedReference(Registry& registry, Entity entity,
+                                     const AnimatedValuesComponent& values) {
+  auto it = values.overrides.find("href");
+  if (it == values.overrides.end() && !RawHref(registry, entity)) {
+    it = values.overrides.find("xlink:href");
+  }
+  return it != values.overrides.end() ? &it->second : nullptr;
+}
+
 }  // namespace
+
+Entity PresentedUseContent(Registry& registry, Entity use) {
+  const auto* values = registry.try_get<AnimatedValuesComponent>(use);
+  const std::string* animated = values ? AnimatedReference(registry, use, *values) : nullptr;
+  std::optional<ResolvedReference> content;
+  if (animated && Reference(RcString(*animated)).hasSafeRepresentation()) {
+    content = Reference(RcString(*animated)).resolve(registry);
+  } else if (const auto* shadow = registry.try_get<ShadowTreeComponent>(use)) {
+    content = shadow->mainTargetEntity(registry);
+  }
+  return content ? content->handle.entity() : Entity(entt::null);
+}
 
 std::optional<RcString> AuthoredReferenceValue(EntityHandle handle) {
   if (const auto* backup = handle.try_get<AnimationReferenceBackup>()) {
@@ -427,11 +448,8 @@ bool ApplyAnimationReferences(Registry& registry) {
     if (!type) {
       continue;
     }
-    auto it = values.overrides.find("href");
-    if (it == values.overrides.end() && !RawHref(registry, entity)) {
-      it = values.overrides.find("xlink:href");
-    }
-    if (it != values.overrides.end() && !ApplyReference(registry, entity, *type, it->second)) {
+    const std::string* animated = AnimatedReference(registry, entity, values);
+    if (animated && !ApplyReference(registry, entity, *type, *animated)) {
       return false;
     }
   }

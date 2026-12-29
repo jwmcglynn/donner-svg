@@ -1,0 +1,1 @@
+(async () => { for await (const x of [1, 2]) { await x; } throw 1; })();
