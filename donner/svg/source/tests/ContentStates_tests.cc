@@ -5,6 +5,7 @@
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
+#include <cstddef>
 #include <ostream>
 #include <string>
 #include <string_view>
@@ -13,8 +14,11 @@
 #include "donner/base/tests/DomErrorTestUtils.h"
 #include "donner/base/xml/XMLDocument.h"
 #include "donner/base/xml/XMLNode.h"
+#include "donner/base/xml/XMLNodeTypeComponent.h"
 #include "donner/svg/SVGDocument.h"
 #include "donner/svg/SVGElement.h"
+#include "donner/svg/SVGStyleElement.h"
+#include "donner/svg/SVGTextElement.h"
 #include "donner/svg/source/SourceView.h"
 #include "donner/svg/source/tests/SourceViewTestUtils.h"
 
@@ -297,6 +301,91 @@ TEST(ContentStates, ElementKeepsItsTextWhenTheSourceIsBroken) {
   EXPECT_THAT(view.sourceText(), HasSubstr("<g id=\"to\"><text id=\"e\">one<tspan/></text></g>"));
   EXPECT_THAT(DifferencesFromFreshParse(view, 0), IsEmpty());
 }
+
+/// All nodes that the memory of the document has, also those outside of the tree.
+std::size_t CountNodes(SVGDocument& document) {
+  return document.registry().view<xml::components::XMLNodeTypeComponent>().size();
+}
+
+/// A change of `#e` that replaces nodes that nothing else uses.
+struct ReplacedNodesCase {
+  std::string name;
+  std::string content;
+  void (*change)(SourceView& view);
+
+  friend std::ostream& operator<<(std::ostream& os, const ReplacedNodesCase& param) {
+    return os << param.name;
+  }
+};
+
+class ReplacedNodesTest : public testing::TestWithParam<ReplacedNodesCase> {};
+
+/// The document has as many nodes as one that opens with the same text.
+TEST_P(ReplacedNodesTest, AreFreedByTheChange) {
+  SourceView view = OpenView(InSvg(GetParam().content));
+  GetParam().change(view);
+  EXPECT_THAT(view.sourceText(), testing::Ne(InSvg(GetParam().content)));
+  SourceView opened = OpenView(view.sourceText());
+  EXPECT_THAT(CountNodes(view.document()), Eq(CountNodes(opened.document())));
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    Changes, ReplacedNodesTest,
+    testing::Values(ReplacedNodesCase{"Text", "<text id=\"e\">old</text>",
+                                      [](SourceView& view) {
+                                        SetText(view, "one");
+                                        SetText(view, "two");
+                                      }},
+                    ReplacedNodesCase{
+                        "Style", "<style id=\"e\">a{x:0}</style>",
+                        [](SourceView& view) {
+                          Find(view.document(), "#e").cast<SVGStyleElement>().setContents("a{x:1}");
+                        }},
+                    ReplacedNodesCase{"Indentation",
+                                      "\n  <rect id=\"e\"/>\n  <g id=\"to\">\n    <a/>\n  </g>\n",
+                                      [](SourceView& view) { RemoveAndInsert(view); }}),
+    [](const testing::TestParamInfo<ReplacedNodesCase>& info) { return info.param.name; });
+
+/// A change that adds more text than the source may have.
+class RefusedNodesTest : public testing::TestWithParam<ReplacedNodesCase> {};
+
+TEST_P(RefusedNodesTest, LeavesNoNewNodes) {
+  const std::string source = InSvg(GetParam().content);
+  SourceView::Options options;
+  options.maximumSourceSize = source.size() + 4;
+  SourceView view = OpenView(source, options);
+  const std::size_t nodes = CountNodes(view.document());
+  GetParam().change(view);
+  EXPECT_THAT(view.sourceText(), Eq(source));
+  EXPECT_THAT(CountNodes(view.document()), Eq(nodes));
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    Changes, RefusedNodesTest,
+    testing::Values(
+        ReplacedNodesCase{"SetText", "<text id=\"e\">old</text>",
+                          [](SourceView& view) {
+                            EXPECT_THAT(Find(view.document(), "#e").setTextContent("much longer"),
+                                        Not(Succeeds()));
+                          }},
+        ReplacedNodesCase{
+            "AppendText", "<text id=\"e\">old</text>",
+            [](SourceView& view) {
+              Find(view.document(), "#e").cast<SVGTextElement>().appendText("much longer");
+            }},
+        ReplacedNodesCase{
+            "Style", "<style id=\"e\">a{x:0}</style>",
+            [](SourceView& view) {
+              Find(view.document(), "#e").cast<SVGStyleElement>().setContents("a{x:0; y:1; z:2}");
+            }},
+        ReplacedNodesCase{"Indentation", "\n  <g id=\"e\">\n    <rect/>\n  </g>\n",
+                          [](SourceView& view) {
+                            const SVGElement added =
+                                SVGElement::CreateElement(view.document(), "rect").value();
+                            EXPECT_THAT(Find(view.document(), "#e").appendChild(added),
+                                        Not(Succeeds()));
+                          }}),
+    [](const testing::TestParamInfo<ReplacedNodesCase>& info) { return info.param.name; });
 
 }  // namespace
 }  // namespace donner::svg::source

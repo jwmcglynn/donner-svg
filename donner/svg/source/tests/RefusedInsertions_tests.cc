@@ -16,6 +16,7 @@
 #include "donner/base/DomError.h"
 #include "donner/base/Expected.h"
 #include "donner/base/tests/DomErrorTestUtils.h"
+#include "donner/base/xml/XMLDocument.h"
 #include "donner/base/xml/XMLNode.h"
 #include "donner/base/xml/XMLWriter.h"
 #include "donner/base/xml/components/TreeComponent.h"
@@ -512,6 +513,26 @@ TEST(RefusedInsertions, NewElementCanBeInsertedLater) {
 
   EXPECT_THAT(group.appendChild(line), Succeeds());
   EXPECT_THAT(line.parentElement(), Optional(IsElement(group)));
+  EXPECT_THAT(DifferencesFromFreshParse(view, 0), IsEmpty());
+}
+
+/// A text or a comment has no children, and a name with a space is no name.
+TEST(RefusedXmlNodes, ChangeNothing) {
+  SourceView view = OpenView(InSvg("<text id=\"t\">a<!--b--></text>"));
+  const ViewState before = StateOf(view);
+  xml::XMLDocument document = view.document().xmlDocument();
+  xml::XMLNode text = xml::XMLNode::TryCast(Find(view.document(), "#t").entityHandle()).value();
+  const xml::XMLNode child = xml::XMLNode::CreateElementNode(document, "tspan");
+
+  EXPECT_THAT(text.firstChild()->appendChild(child),
+              IsDomError(DomErrorType::HierarchyRequestError));
+  EXPECT_THAT(text.lastChild()->appendChild(child),
+              IsDomError(DomErrorType::HierarchyRequestError));
+  EXPECT_THAT(text.appendChild(xml::XMLNode::CreateElementNode(document, "a b")),
+              IsDomError(DomErrorType::InvalidCharacterError));
+  text.setAttribute("a b", "c");
+
+  EXPECT_THAT(StateOf(view), Eq(before));
   EXPECT_THAT(DifferencesFromFreshParse(view, 0), IsEmpty());
 }
 

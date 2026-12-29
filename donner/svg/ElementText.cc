@@ -1,5 +1,8 @@
 #include "donner/svg/ElementText.h"
 
+#include <utility>
+#include <vector>
+
 #include "donner/base/xml/XMLNode.h"
 #include "donner/base/xml/components/TreeComponent.h"
 #include "donner/base/xml/internal/XMLDocumentRegistry.h"
@@ -160,6 +163,24 @@ void ReplaceContentWithText(EntityHandle element, const RcString& text) {
   if (wasEmpty != components::IsSelectorEmpty(registry, element.entity(), nullptr)) {
     components::TreeMutation::InvalidateTextContentStyles(element);
   }
+}
+
+Expected<void, DomError> ExecuteChangesAndAppendText(
+    EntityHandle element, std::vector<donner::components::TreeChange> changes,
+    const RcString& text) {
+  Registry& registry = *element.registry();
+  if (text.empty()) {
+    return donner::components::ExecuteTreeChanges(registry, changes);
+  }
+  xml::XMLDocument xmlDoc = xml::internal::EnsureXMLDocumentFromRegistry(
+      registry.ctx().get<components::SVGDocumentContext>().sharedRegistry());
+  const EntityHandle node = xml::XMLNode::CreateDataNode(xmlDoc, text).entityHandle();
+  changes.push_back(donner::components::TreeChange::InsertNode(element, node));
+  Expected<void, DomError> result = donner::components::ExecuteTreeChanges(registry, changes);
+  if (!result) {
+    registry.destroy(node.entity());
+  }
+  return result;
 }
 
 }  // namespace donner::svg::details

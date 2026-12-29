@@ -441,7 +441,7 @@ public:
    * (such as styles, selectors, and geometry). In a plain \ref XMLDocument, only the name and value
    * strings are stored.
    *
-   * @param name Name of the attribute to set.
+   * @param name Name of the attribute to set. Nothing changes if it is not a valid XML name.
    * @param value New value to set.
    */
   void setAttribute(const XMLQualifiedNameRef& name, std::string_view value);

@@ -232,6 +232,45 @@ TEST_F(XMLNodeTests, InvalidTreeChangesReturnAnErrorAndKeepTheTree) {
   EXPECT_THAT(child.lastChild(), Optional(grandchild));
 }
 
+TEST_F(XMLNodeTests, OnlyElementsAndTheDocumentHaveChildren) {
+  XMLDocument doc;
+  for (XMLNode parent : {XMLNode::CreateDataNode(doc, "a"), XMLNode::CreateCDataNode(doc, "a"),
+                         XMLNode::CreateCommentNode(doc, "a"), XMLNode::CreateDocTypeNode(doc, "a"),
+                         XMLNode::CreateProcessingInstructionNode(doc, "a", "b"),
+                         XMLNode::CreateXMLDeclarationNode(doc)}) {
+    SCOPED_TRACE(testing::Message() << parent.type());
+    const XMLNode child = XMLNode::CreateElementNode(doc, "child");
+    EXPECT_THAT(parent.appendChild(child), IsDomError(DomErrorType::HierarchyRequestError));
+    EXPECT_THAT(parent.insertBefore(child, std::nullopt),
+                IsDomError(DomErrorType::HierarchyRequestError));
+    EXPECT_THAT(parent.firstChild(), Eq(std::nullopt));
+    EXPECT_THAT(child.parentElement(), Eq(std::nullopt));
+  }
+  XMLNode element = XMLNode::CreateElementNode(doc, "element");
+  EXPECT_THAT(element.appendChild(doc.root()), IsDomError(DomErrorType::HierarchyRequestError));
+}
+
+TEST_F(XMLNodeTests, InvalidNamesChangeNothing) {
+  XMLDocument doc;
+  XMLNode parent = XMLNode::CreateElementNode(doc, "parent");
+  const XMLNode child = XMLNode::CreateElementNode(doc, "child");
+  EXPECT_THAT(parent.appendChild(child), Succeeds());
+  for (const std::string_view name : {"", "1a", "a b", "a:b:c", ":a", "a:", "a\x80"}) {
+    SCOPED_TRACE(name);
+    parent.setAttribute(XMLQualifiedNameRef(name), "v");
+    EXPECT_THAT(parent.attributes(), IsEmpty());
+    const XMLNode invalid = XMLNode::CreateElementNode(doc, XMLQualifiedNameRef(name));
+    const auto isInvalidCharacterError = IsDomError(DomErrorType::InvalidCharacterError);
+    EXPECT_THAT(parent.appendChild(invalid), isInvalidCharacterError);
+    EXPECT_THAT(parent.insertBefore(invalid, child), isInvalidCharacterError);
+    EXPECT_THAT(parent.replaceChild(invalid, child), isInvalidCharacterError);
+    EXPECT_THAT(parent.firstChild(), Optional(child));
+    EXPECT_THAT(parent.lastChild(), Optional(child));
+  }
+  parent.setAttribute(XMLQualifiedNameRef("a", "b"), "v");
+  EXPECT_THAT(parent.getAttribute(XMLQualifiedNameRef("a", "b")), Optional(Eq("v")));
+}
+
 TEST_F(XMLNodeTests, TreeChangesWithTheSameOrTheNextNodeSucceed) {
   XMLDocument doc;
   XMLNode parent = XMLNode::CreateElementNode(doc, "parent");
@@ -548,7 +587,9 @@ TEST_F(XMLNodeTests, WriteXmlNode_RefusesInvalidNames) {
   EXPECT_EQ(badElement.error().type, WriteErrorType::InvalidName);
 
   XMLNode valid = XMLNode::CreateElementNode(doc, "rect");
-  valid.setAttribute("a:b:c", "1");
+  const EntityHandle handle = valid.entityHandle();
+  handle.emplace<donner::components::AttributesComponent>().setAttribute(*handle.registry(),
+                                                                         "a:b:c", RcString("1"));
   const auto badAttr = WriteXmlNode(valid);
   ASSERT_THAT(badAttr, testing::Not(HoldsValue(testing::_)));
   EXPECT_EQ(badAttr.error().type, WriteErrorType::InvalidName);

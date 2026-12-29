@@ -2538,13 +2538,8 @@ Expected<void, DomError> ReplaceTextWithObserver(EntityHandle element, const RcS
           donner::components::TreeChange::RemoveNode(element, EntityHandle(registry, child)));
     }
   }
-  if (!newText.empty()) {
-    xml::XMLDocument xmlDoc = xml::internal::EnsureXMLDocumentFromRegistry(
-        registry.ctx().get<components::SVGDocumentContext>().sharedRegistry());
-    xml::XMLNode data = xml::XMLNode::CreateDataNode(xmlDoc, newText);
-    group.push_back(donner::components::TreeChange::InsertNode(element, data.entityHandle()));
-  }
-  Expected<void, DomError> result = donner::components::ExecuteTreeChanges(registry, group);
+  Expected<void, DomError> result =
+      details::ExecuteChangesAndAppendText(element, std::move(group), newText);
   if (result) {
     components::RestoreAnimationPresentationForMutation(registry, element.entity());
   }

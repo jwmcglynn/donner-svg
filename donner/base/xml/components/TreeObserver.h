@@ -100,6 +100,10 @@ public:
   /// Commit the changes previously prepared by \ref check. Cannot fail.
   virtual void commit() = 0;
 
+  /// Whether the caller of \ref ExecuteTreeChanges still uses the nodes that the changes remove.
+  /// Otherwise they are freed, unless something else holds them.
+  [[nodiscard]] virtual bool usesRemovedNodes() const { return false; }
+
   /// Current accepted source text, or empty when no source view is attached.
   [[nodiscard]] virtual std::string_view sourceText() const { return {}; }
 
@@ -189,11 +193,27 @@ struct TreeModelHooks {
   std::function<void(EntityHandle anchor)> bumpRevision;
 };
 
+/// Whether \p name is a valid name of an element or an attribute, with at most one prefix. The
+/// prefix can also be a part of the local name.
+[[nodiscard]] bool IsValidXmlName(const xml::XMLQualifiedNameRef& name);
+
+/**
+ * Check that a node of the type of \p parent can have a child of the type of \p child, and the name
+ * of \p child. Does not look at the descendants of \p child, which had the same check.
+ *
+ * @param registry Registry with both nodes.
+ * @param parent Node that gets the child.
+ * @param child Node to insert.
+ * @return The error if the insertion is not possible.
+ */
+[[nodiscard]] Expected<void, DomError> CheckInsertedNode(const Registry& registry, Entity parent,
+                                                         Entity child);
+
 /**
  * Validate, check with any attached \ref TreeObserver, and atomically apply \p group.
  *
- * Step 1 acquires the optional write batch and validates arguments, cycles, XML attribute names,
- * and attached-only node/depth/attribute limits sequentially across \p group. Step 2 calls
+ * Step 1 acquires the optional write batch and validates arguments, cycles, XML names, and
+ * attached-only node/depth/attribute limits sequentially across \p group. Step 2 calls
  * `observer->check(group)` if attached and re-checks limits if \p group grew. Step 3 applies all
  * changes, notifies \ref TreeModelHooks, calls `observer->commit()`, and bumps revision once.
  *

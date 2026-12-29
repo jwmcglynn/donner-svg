@@ -1,7 +1,9 @@
 #include "donner/base/xml/components/TreeObserver.h"
 
 #include <algorithm>
+#include <functional>
 #include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -166,17 +168,10 @@ bool IsValidNameToken(std::string_view name) {
   return true;
 }
 
-bool IsValidXmlAttributeName(const xml::XMLQualifiedNameRef& attributeName) {
-  const std::string name = attributeName.toString();
-  const std::string_view view = name;
-  const std::size_t colon = view.find(':');
-  if (colon == std::string_view::npos) {
-    return IsValidNameToken(view);
-  }
-  const std::string_view prefix = view.substr(0, colon);
-  const std::string_view localName = view.substr(colon + 1);
-  return localName.find(':') == std::string_view::npos && IsValidNameToken(prefix) &&
-         IsValidNameToken(localName);
+/// The type of \p entity, or `std::nullopt` if it is not an XML node.
+std::optional<xml::XMLNodeType> XmlTypeOf(const Registry& registry, Entity entity) {
+  const auto* type = registry.try_get<xml::components::XMLNodeTypeComponent>(entity);
+  return type != nullptr ? std::make_optional(type->type()) : std::nullopt;
 }
 
 struct SimulatedTreeState {
@@ -248,7 +243,7 @@ Expected<void, DomError> ValidateAttributeChange(SimulatedTreeState& state,
   if (!state.isValidInRegistry(change.node)) {
     return MakeDomError(DomErrorType::NotFoundError, "Target node is invalid");
   }
-  if (!IsValidXmlAttributeName(change.attributeName)) {
+  if (!IsValidXmlName(change.attributeName)) {
     return MakeDomError(DomErrorType::InvalidCharacterError, "Invalid attribute name");
   }
   const Entity entity = change.node.entity();
@@ -272,6 +267,10 @@ Expected<void, DomError> ValidateInsertChange(SimulatedTreeState& state, const T
   }
   if (state.rootEntity != entt::null && change.child.entity() == state.rootEntity) {
     return MakeDomError(DomErrorType::HierarchyRequestError, "Cannot insert document root");
+  }
+  if (auto ok = CheckInsertedNode(state.registry, change.node.entity(), change.child.entity());
+      !ok) {
+    return ok;
   }
   if (state.isAncestorOrSelf(change.child.entity(), change.node.entity())) {
     return MakeDomError(DomErrorType::HierarchyRequestError,
@@ -450,9 +449,41 @@ void AccumulateDetachedSubtreeDelta(const Registry& registry, const SimulatedTre
   }
 }
 
-void AccumulateAttachedSubtreeDelta(const Registry& registry, const SimulatedTreeState& state,
-                                    Entity root, std::unordered_set<Entity>& counted,
-                                    AttachedStatsDelta& delta) {
+/// How many attributes of an element a group of changes adds and removes.
+struct AttributeDelta {
+  std::size_t added = 0;
+  std::size_t removed = 0;
+};
+
+AttributeDelta AttributeDeltaOf(const SimulatedTreeState& state, Entity entity) {
+  const auto added = state.addedAttrs.find(entity);
+  const auto removed = state.removedAttrs.find(entity);
+  return {.added = added != state.addedAttrs.end() ? added->second.size() : 0,
+          .removed = removed != state.removedAttrs.end() ? removed->second.size() : 0};
+}
+
+/// Check that \p entity has at most as many attributes after the changes as the parser accepts.
+Expected<void, DomError> CheckAttributesOfElement(const Registry& registry,
+                                                  const SimulatedTreeState& state,
+                                                  const xml::components::XMLDocumentContext& xmlCtx,
+                                                  Entity entity) {
+  const auto* attributes = registry.try_get<AttributesComponent>(entity);
+  const AttributeDelta changes = AttributeDeltaOf(state, entity);
+  const std::uint64_t count =
+      (attributes != nullptr ? attributes->attributeCount() : 0) + changes.added - changes.removed;
+  if (count > xmlCtx.maximumSourceEditAttributesPerElement) {
+    return MakeDomError(DomErrorType::OperationError,
+                        "Element exceeds maximum attributes-per-element limit");
+  }
+  return {};
+}
+
+/// Add the nodes and attributes of the inserted tree \p root to \p delta, and check the number of
+/// attributes of each element in it. \p counted has the nodes that this group already added.
+Expected<void, DomError> AccumulateAttachedSubtreeDelta(
+    const Registry& registry, const SimulatedTreeState& state,
+    const xml::components::XMLDocumentContext& xmlCtx, Entity root,
+    std::unordered_set<Entity>& counted, AttachedStatsDelta& delta) {
   std::vector<Entity> stack{root};
   while (!stack.empty()) {
     const Entity cur = stack.back();
@@ -465,6 +496,9 @@ void AccumulateAttachedSubtreeDelta(const Registry& registry, const SimulatedTre
     }
     if (const auto* attrComp = registry.try_get<AttributesComponent>(cur)) {
       delta.attributeDelta += static_cast<std::int64_t>(attrComp->attributeCount());
+      if (auto ok = CheckAttributesOfElement(registry, state, xmlCtx, cur); !ok) {
+        return ok;
+      }
     }
     ForEachDocumentChild(registry, cur, [&](Entity child) {
       if (state.parentOf(child) == cur) {
@@ -472,6 +506,7 @@ void AccumulateAttachedSubtreeDelta(const Registry& registry, const SimulatedTre
       }
     });
   }
+  return {};
 }
 
 int MaxSubtreeElementDepth(const Registry& registry, const SimulatedTreeState& state, Entity root,
@@ -509,18 +544,12 @@ Expected<void, DomError> CheckAttributeDeltas(const Registry& registry,
     if (!state.isAttachedAfter(entity)) {
       continue;
     }
-    const auto* attrs = registry.try_get<AttributesComponent>(entity);
-    const std::size_t origCount = attrs != nullptr ? attrs->attributeCount() : 0;
-    const auto addIt = state.addedAttrs.find(entity);
-    const auto remIt = state.removedAttrs.find(entity);
-    const std::size_t added = addIt != state.addedAttrs.end() ? addIt->second.size() : 0;
-    const std::size_t removed = remIt != state.removedAttrs.end() ? remIt->second.size() : 0;
-    const std::uint64_t finalCount = origCount + added - removed;
-    if (finalCount > xmlCtx.maximumSourceEditAttributesPerElement) {
-      return MakeDomError(DomErrorType::OperationError,
-                          "Element exceeds maximum attributes-per-element limit");
+    if (auto ok = CheckAttributesOfElement(registry, state, xmlCtx, entity); !ok) {
+      return ok;
     }
-    delta.attributeDelta += static_cast<std::int64_t>(added) - static_cast<std::int64_t>(removed);
+    const AttributeDelta changes = AttributeDeltaOf(state, entity);
+    delta.attributeDelta +=
+        static_cast<std::int64_t>(changes.added) - static_cast<std::int64_t>(changes.removed);
   }
   return {};
 }
@@ -552,7 +581,11 @@ Expected<void, DomError> AccumulateStructureDeltas(
     if (before && !after) {
       AccumulateDetachedSubtreeDelta(registry, state, entity, countedDetached, delta);
     } else if (!before && after) {
-      AccumulateAttachedSubtreeDelta(registry, state, entity, countedAttached, delta);
+      if (auto ok = AccumulateAttachedSubtreeDelta(registry, state, xmlCtx, entity, countedAttached,
+                                                   delta);
+          !ok) {
+        return ok;
+      }
     }
     if (after && newParent != entt::null) {
       const int rootDepth = SimulatedElementDepth(registry, state, entity);
@@ -855,6 +888,19 @@ void NormalizeMoveChanges(Registry& registry, const TreeObserver* observer,
   group = std::move(normalized);
 }
 
+/// The nodes that \p group inserts.
+std::unordered_set<Entity> InsertedNodes(const std::vector<TreeChange>& group) {
+  std::unordered_set<Entity> nodes;
+  for (const TreeChange& change : group) {
+    if (change.kind == TreeChangeKind::InsertNode && change.child.valid()) {
+      nodes.insert(change.child.entity());
+    }
+  }
+  return nodes;
+}
+
+/// Let \p observer check \p group and add changes to it. If the group is refused, destroy the nodes
+/// that the observer made for it.
 Expected<AttachedStatsDelta, DomError> CheckObserverAndRevalidate(Registry& registry,
                                                                   TreeObserver* observer,
                                                                   std::vector<TreeChange>& group,
@@ -863,13 +909,21 @@ Expected<AttachedStatsDelta, DomError> CheckObserverAndRevalidate(Registry& regi
     return initialDelta;
   }
   const std::size_t originalSize = group.size();
+  const std::unordered_set<Entity> originalNodes = InsertedNodes(group);
+  Expected<AttachedStatsDelta, DomError> result = initialDelta;
   if (auto ok = observer->check(group); !ok) {
-    return Unexpected(ok.error());
+    result = Unexpected(ok.error());
+  } else if (!group.empty() && group.size() != originalSize) {
+    result = ValidateGroup(registry, group);
   }
-  if (!group.empty() && group.size() != originalSize) {
-    return ValidateGroup(registry, group);
+  if (!result) {
+    for (const Entity node : InsertedNodes(group)) {
+      if (!originalNodes.contains(node)) {
+        registry.destroy(node);
+      }
+    }
   }
-  return initialDelta;
+  return result;
 }
 
 void ApplyAttachedCountDelta(Registry& registry, const AttachedStatsDelta& delta) {
@@ -900,7 +954,59 @@ void ApplyChanges(Registry& registry, const TreeModelHooks& hooks,
   }
 }
 
+/// Tell the observer and the document model that \p group is applied, and free the removed nodes.
+void FinishChanges(TreeMutationContext& ctx, std::shared_ptr<TreeObserver> observer,
+                   const std::vector<TreeChange>& group, std::shared_ptr<void> writeBatch) {
+  if (observer != nullptr) {
+    observer->commit();
+  }
+  if (ctx.modelHooks.bumpRevision && group.front().node.valid()) {
+    ctx.modelHooks.bumpRevision(group.front().node);
+  }
+  if (observer == nullptr || observer->usesRemovedNodes()) {
+    return;
+  }
+  // INVARIANT: The write batch keeps the removed nodes, so it ends before they are freed. The
+  // document can end with it, so nothing here uses the document afterwards but the callback, which
+  // finds out whether it still exists.
+  const std::function<void()> freeRemovedNodes = ctx.freeRemovedNodes;
+  observer.reset();
+  writeBatch.reset();
+  freeRemovedNodes();
+}
+
 }  // namespace
+
+bool IsValidXmlName(const xml::XMLQualifiedNameRef& name) {
+  const std::string_view localName = name.name;
+  if (!name.namespacePrefix.empty()) {
+    return IsValidNameToken(name.namespacePrefix) && IsValidNameToken(localName);
+  }
+  const std::size_t colon = localName.find(':');
+  if (colon == std::string_view::npos) {
+    return IsValidNameToken(localName);
+  }
+  return IsValidNameToken(localName.substr(0, colon)) &&
+         IsValidNameToken(localName.substr(colon + 1));
+}
+
+Expected<void, DomError> CheckInsertedNode(const Registry& registry, Entity parent, Entity child) {
+  const std::optional<xml::XMLNodeType> parentType = XmlTypeOf(registry, parent);
+  if (parentType && parentType != xml::XMLNodeType::Element &&
+      parentType != xml::XMLNodeType::Document) {
+    return MakeDomError(DomErrorType::HierarchyRequestError,
+                        "Only an element or the document can have children");
+  }
+  const std::optional<xml::XMLNodeType> childType = XmlTypeOf(registry, child);
+  if (childType == xml::XMLNodeType::Document) {
+    return MakeDomError(DomErrorType::HierarchyRequestError, "Cannot insert a document");
+  }
+  if (childType == xml::XMLNodeType::Element &&
+      !IsValidXmlName(registry.get<TreeComponent>(child).tagName())) {
+    return MakeDomError(DomErrorType::InvalidCharacterError, "Invalid element name");
+  }
+  return {};
+}
 
 Expected<void, DomError> ExecuteTreeChanges(Registry& registry, std::vector<TreeChange>& group) {
   if (group.empty()) {
@@ -912,7 +1018,7 @@ Expected<void, DomError> ExecuteTreeChanges(Registry& registry, std::vector<Tree
 
   // INVARIANT: The observer is released before the write access ends. It can own a handle of the
   // document, which the write batch keeps alive.
-  const std::shared_ptr<TreeObserver> observer = ctx.currentObserver();
+  std::shared_ptr<TreeObserver> observer = ctx.currentObserver();
   NormalizeMoveChanges(registry, observer.get(), group);
   if (group.empty()) {
     return {};
@@ -930,12 +1036,7 @@ Expected<void, DomError> ExecuteTreeChanges(Registry& registry, std::vector<Tree
   }
   ApplyChanges(registry, ctx.modelHooks, group);
   ApplyAttachedCountDelta(registry, *delta);
-  if (observer != nullptr) {
-    observer->commit();
-  }
-  if (ctx.modelHooks.bumpRevision && group.front().node.valid()) {
-    ctx.modelHooks.bumpRevision(group.front().node);
-  }
+  FinishChanges(ctx, std::move(observer), group, std::move(writeBatch));
   return {};
 }
 
