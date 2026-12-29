@@ -20,6 +20,7 @@
 
 #include "donner/base/DomError.h"
 #include "donner/base/Expected.h"
+#include "donner/base/ParseDiagnostic.h"
 #include "donner/base/ParseResult.h"
 #include "donner/base/ParseWarningSink.h"
 #include "donner/base/tests/DomErrorTestUtils.h"
@@ -38,10 +39,12 @@ namespace {
 
 using testing::AllOf;
 using testing::Eq;
+using testing::Field;
 using testing::Gt;
 using testing::IsEmpty;
 using testing::Not;
 using testing::Optional;
+using testing::SizeIs;
 
 std::string CaseName(const auto& info) {
   return info.param.name;
@@ -968,6 +971,49 @@ TEST(SourceSizeLimit, CountsDrafts) {
   EXPECT_THAT(view.document().querySelector("#r")->getAttribute("x"), Optional(Eq("12")));
 }
 
+/// A draft that is over the limit gets another try as soon as there is room, also if the change
+/// that makes the room is not valid itself.
+class DraftWithoutRoomTest : public testing::Test {
+protected:
+  /// Fill the room with a draft that is not valid, and make \p edit, which does not fit then.
+  void editWithoutRoom(const TextEdit& edit) {
+    EXPECT_THAT(ApplyToPane(view_, {"<circle", "<circle " + longWord_}), IsSyntaxDraft());
+    EXPECT_THAT(ApplyToPane(view_, edit), IsLimitDraft());
+    EXPECT_TRUE(view_.hasLimitError());
+  }
+
+  /// Make room. The first draft is still not valid.
+  void makeRoom() { EXPECT_THAT(ApplyToPane(view_, {longWord_, "b"}), IsSyntaxDraft()); }
+
+  static SourceView::Options optionsWithRoom(std::size_t maximumSourceSize) {
+    SourceView::Options options;
+    options.maximumSourceSize = maximumSourceSize;
+    return options;
+  }
+
+  const std::string longWord_ = std::string(20, 'b');
+  const std::string source_ = InSvg("<circle/><g/><path/>");
+  SourceView view_ = OpenView(source_, optionsWithRoom(source_.size() + 30));
+};
+
+TEST_F(DraftWithoutRoomTest, GetsItsOwnErrorOnceThereIsRoom) {
+  editWithoutRoom({"<g/>", "<g k=\"123456789\" l/>"});
+  makeRoom();
+  EXPECT_FALSE(view_.hasLimitError());
+  EXPECT_THAT(view_.drafts().entries(), SizeIs(2));
+  EXPECT_THAT(view_.latestDiagnostic(),
+              Optional(Field(&ParseDiagnostic::reason,
+                             Not(Eq("Source text exceeds maximum configured size")))));
+}
+
+TEST_F(DraftWithoutRoomTest, IsAcceptedOnceThereIsRoom) {
+  editWithoutRoom({"<g/>", "<g k=\"1234567890\"/>"});
+  makeRoom();
+  EXPECT_FALSE(view_.hasLimitError());
+  EXPECT_THAT(view_.document().querySelector("g")->getAttribute("k"), Optional(Eq("1234567890")));
+  EXPECT_THAT(view_.drafts().entries(), SizeIs(1));
+}
+
 /// Whoever typed too much can still make changes on the canvas that do not add text.
 TEST(SourceSizeLimit, AllowsCanvasEditsThatAddNoText) {
   const std::string source = InSvg("<rect id=\"r\" x=\"1\"/><circle id=\"c\" r=\"2\"/>");
@@ -1002,7 +1048,7 @@ TEST(SourceSizeLimit, AllowsCanvasEditsThatFitExactly) {
   rect.removeAttribute("x");
   EXPECT_THAT(view.sourceText(), Eq(InSvg("<rect id=\"r\"/>")));
   EXPECT_THAT(rect.setAttribute("x", "30"), Succeeds());
-  EXPECT_THAT(view.sourceText(), testing::SizeIs(options.maximumSourceSize));
+  EXPECT_THAT(view.sourceText(), SizeIs(options.maximumSourceSize));
   EXPECT_THAT(DifferencesInContent(view), IsEmpty());
 }
 
