@@ -11929,21 +11929,27 @@ private:
     }
   };
 
-  /// Whether two glyphs are parts of one shaped sequence that a line keeps together. Spaces that
-  /// UAX #9 rule L1 moves to the line end leave the sequence.
+  /// Whether two glyphs next to each other are parts of one sequence that a line keeps together.
+  /// Spaces that UAX #9 rule L1 moves to the line end leave the sequence.
   static bool sameBidiSequence(const NormalBidiPlan::Character& a,
                                const NormalBidiPlan::Character& b) {
-    return a.paragraph == b.paragraph && a.shapingRun == b.shapingRun && a.level == b.level;
+    return a.paragraph == b.paragraph && a.level == b.level;
   }
 
   /// Kerning before the glyph of placement \p index, which follows \p previous on its line.
   double bidiKernBefore(size_t index, std::optional<size_t> previous) const {
     const auto& item = bidiPlacements_[index];
-    if (normalBidi_.layoutLines &&
-        (!previous || !sameBidiSequence(bidiCharacter(index), bidiCharacter(*previous)))) {
+    if (!normalBidi_.layoutLines) {
+      return item.kern + bidiCrossSpanKern(item, previous);
+    }
+    if (!previous || !sameBidiSequence(bidiCharacter(index), bidiCharacter(*previous))) {
       return 0.0;
     }
-    return item.kern + bidiCrossSpanKern(item, previous);
+    // INVARIANT: The shaped kerning of a glyph belongs to its neighbor in its own shaping context,
+    // which can be on another line.
+    const bool isShapedTogether =
+        bidiCharacter(index).shapingRun == bidiCharacter(*previous).shapingRun;
+    return (isShapedTogether ? item.kern : 0.0) + bidiCrossSpanKern(item, previous);
   }
 
   /// Distance between two cells that follow each other in logical order on one line.
