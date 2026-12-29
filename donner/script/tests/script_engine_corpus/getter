@@ -1,0 +1,2 @@
+const o = { get a() { delete this.a; return 1; }, __proto__: null };
+({ ...o }); with (o) { a; }

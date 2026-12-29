@@ -20,8 +20,10 @@ enum class ProcessingMode : uint8_t {
   /// through the document's resource loader, animation, host event dispatch and host-scheduled
   /// animation begin and end.
   DynamicInteractive,
-  /// No external resources. Authored animation timing runs, but host event dispatch and
-  /// host-scheduled animation begin and end are rejected.
+  /// No external resources. Authored animation timing runs, but host-scheduled animation begin and
+  /// end and events for animations are rejected, and \ref donner::svg::DonnerController sends no
+  /// events for input. An application can still call its own event listeners with
+  /// \ref donner::svg::SVGElement::dispatchEvent.
   SecureAnimated,
   /// No external resources and no animation: animated values never apply.
   SecureStatic,
