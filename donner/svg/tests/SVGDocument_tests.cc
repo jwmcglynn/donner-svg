@@ -2160,6 +2160,25 @@ TEST(SVGDocument, CopiedTextIsNotInUseWithoutRoom) {
   EXPECT_THAT(budget.securityStats().projectedTextBytes, Eq(bytes));
 }
 
+/// The text of a style with another type than CSS leaves its room to other elements. A copy still
+/// has the text.
+TEST(SVGDocument, CopiesAStyleOfAnotherTypeThatGaveUpItsRoom) {
+  SVGDocument document;
+  const auto& budget = SetBudget(document, kBytesToShare);
+  SVGStyleElement style = SVGStyleElement::Create(document);
+  style.setType("text/plain");
+  style.setContents("hello");
+  EXPECT_THAT(document.svgElement().appendChild(style), Succeeds());
+  EXPECT_THAT(budget.securityStats().stylesheetBytes, testing::Gt(0u));
+
+  SVGRectElement rect = SVGRectElement::Create(document);
+  EXPECT_THAT(rect.setAttribute("x", kValueWithAllBytes), Succeeds());
+  EXPECT_THAT(document.svgElement().appendChild(rect), Succeeds());
+  EXPECT_THAT(budget.securityStats().stylesheetBytes, Eq(0u));
+  EXPECT_THAT(style.textContent(), Eq("hello"));
+  EXPECT_THAT(style.cloneNode(true).textContent(), Eq("hello"));
+}
+
 /// An element whose contents have no room, because of an attribute in front of it. The second
 /// parameter tells whether there is a source view.
 class ContentsBudgetInsertionTest

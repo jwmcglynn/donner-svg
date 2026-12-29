@@ -20,6 +20,7 @@
 
 #include "donner/base/DomError.h"
 #include "donner/base/Expected.h"
+#include "donner/base/Length.h"
 #include "donner/base/ParseDiagnostic.h"
 #include "donner/base/ParseResult.h"
 #include "donner/base/ParseWarningSink.h"
@@ -29,6 +30,7 @@
 #include "donner/base/xml/components/TreeComponent.h"
 #include "donner/base/xml/components/XMLDocumentContext.h"
 #include "donner/svg/SVGAElement.h"
+#include "donner/svg/SVGCircleElement.h"
 #include "donner/svg/SVGDocument.h"
 #include "donner/svg/SVGElement.h"
 #include "donner/svg/components/DescriptiveTextComponent.h"
@@ -932,6 +934,65 @@ TEST(CanvasValueBudget, NewCssTypeUsesTheTextOfTheSource) {
 
   EXPECT_THAT(Find(view.document(), "style").setAttribute("type", "text/css"), Succeeds());
   EXPECT_THAT(Find(view.document(), "rect").getComputedStyle().opacity.get(), Optional(1.0));
+  ExpectSameDocument(
+      view, OpenWithBudget(view.sourceText(), Budget::Document, budget, warnings).result());
+}
+
+/// An edit that gives a `<style>` text of another type than CSS.
+struct OtherStyleTypeCase {
+  std::string name;
+  std::string content;
+  TextEdit edit;
+
+  friend std::ostream& operator<<(std::ostream& os, const OtherStyleTypeCase& param) {
+    return os << param.name;
+  }
+};
+
+class OtherStyleTypeBudgetTest : public testing::TestWithParam<OtherStyleTypeCase> {};
+
+/// Opening a text reserves nothing for such a style, so its text takes no room from an element that
+/// is added after the edit.
+TEST_P(OtherStyleTypeBudgetTest, LeavesTheRoomToANewElement) {
+  const TextEdit insertion{"<rect width=\"1\"/>",
+                           "<rect width=\"1\"/><circle r=\"" + std::string(99, '0') + "1\"/>"};
+  const std::string source = InSvg(GetParam().content + "<rect width=\"1\"/>");
+  const std::string result = ApplyToText(ApplyToText(source, GetParam().edit), insertion);
+  SourceView unlimited = OpenView(result);
+  const std::size_t budget = BytesOfParsedValues(unlimited.document());
+  ParseWarningSink warnings = ParseWarningSink::Disabled();
+  SourceView view = OpenWithBudget(source, Budget::Document, budget, warnings).result();
+
+  EXPECT_THAT(ApplyToPane(view, GetParam().edit), IsAccepted());
+  EXPECT_THAT(ApplyToPane(view, insertion), IsAccepted());
+
+  EXPECT_THAT(view.sourceText(), Eq(result));
+  EXPECT_THAT(Find(view.document(), "circle").cast<SVGCircleElement>().r(), Eq(Lengthd(1)));
+  ExpectSameDocument(view, OpenWithBudget(result, Budget::Document, budget, warnings).result());
+}
+
+INSTANTIATE_TEST_SUITE_P(Edits, OtherStyleTypeBudgetTest,
+                         testing::Values(OtherStyleTypeCase{"ChangedText",
+                                                            "<style type=\"text/plain\">" +
+                                                                std::string(299, 'a') + "b</style>",
+                                                            {"b</style>", "c</style>"}},
+                                         OtherStyleTypeCase{
+                                             "ChangedType",
+                                             "<style>a{x:1}</style>",
+                                             {"<style>", "<style type=\"text/plain\">"}}),
+                         CaseName<testing::TestParamInfo<OtherStyleTypeCase>>);
+
+/// The same if the style itself had no room for its attributes.
+TEST(PaneValueBudget, ReservesNothingForTheTextOfAnotherStyleTypeThatGetsRoom) {
+  const std::string longValue(100, '1');
+  const std::string source =
+      InSvg("<rect x=\"" + longValue + "\"/><style type=\"text/plain\">word</style>");
+  SourceView unlimited = OpenView(source);
+  const std::size_t budget = BytesOfParsedValues(unlimited.document()) - 1;
+  ParseWarningSink warnings = ParseWarningSink::Disabled();
+  SourceView view = OpenWithBudget(source, Budget::Document, budget, warnings).result();
+
+  EXPECT_THAT(ApplyToPane(view, {longValue, "1"}), IsAccepted());
   ExpectSameDocument(
       view, OpenWithBudget(view.sourceText(), Budget::Document, budget, warnings).result());
 }
