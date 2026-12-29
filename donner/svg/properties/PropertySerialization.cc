@@ -145,6 +145,7 @@ css::ComponentValue CanonicalDimension(const css::Token::Dimension& dimension) {
     return ComponentFrom(SerializeLength(Lengthd(dimension.value, *dimension.suffixUnit)));
   }
   css::Token::Dimension result = dimension;
+  result.valueString = RcString(SerializeNumber(dimension.value));
   result.suffixString = RcString(StringUtils::ToLowerAscii(dimension.suffixString));
   return css::ComponentValue(css::Token(std::move(result), 0));
 }
