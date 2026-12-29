@@ -18326,5 +18326,34 @@ TEST_F(RendererGeodeTest, ManyMaskOperatorsOnALargeCanvasContinueInANewSubmissio
       "many_mask_operators", editor::tests::PixelmatchIdentityParams());
 }
 
+// The path fits in floats, but twice the width of its curve does not.
+TEST_F(RendererGeodeTest, CurveAlmostAsWideAsTheLargestFloatIsDrawn) {
+  constexpr double kReach = 1.6e38;
+  const Path path = PathBuilder()
+                        .moveTo(Vector2d(-kReach, kReach))
+                        .quadTo(Vector2d(kReach, kReach), Vector2d(kReach, -kReach))
+                        .lineTo(Vector2d(-kReach, -kReach))
+                        .closePath()
+                        .build();
+  const auto draw = [&](const std::function<void(RendererGeode&)>& drawShape) {
+    RendererGeode renderer = createRenderer();
+    beginFrame(renderer);
+    renderer.setPaint(solidFill(css::RGBA(0, 128, 0, 255)));
+    drawShape(renderer);
+    renderer.endFrame();
+    return renderer.takeSnapshot();
+  };
+  const RendererBitmap expected = draw([](RendererGeode& renderer) {
+    renderer.drawRect(Box2d::FromXYWH(0.0, 0.0, kViewportSize, kViewportSize), StrokeParams{});
+  });
+  ASSERT_FALSE(expected.empty());
+  editor::tests::CompareBitmapToBitmap(draw([&](RendererGeode& renderer) {
+                                         renderer.drawPath(PathShape{.path = &path},
+                                                           StrokeParams{});
+                                       }),
+                                       expected, "curve_almost_as_wide_as_the_largest_float",
+                                       editor::tests::PixelmatchIdentityParams());
+}
+
 }  // namespace
 }  // namespace donner::svg
