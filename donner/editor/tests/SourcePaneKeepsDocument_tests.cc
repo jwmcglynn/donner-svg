@@ -404,8 +404,8 @@ TEST_F(SourcePaneTest, RefusedStyleTextLeavesNoText) {
   }
 }
 
-// The document keeps the URL of its file also when the user replaces all of its text. No document is
-// opened for that, so nothing sets the URL again.
+// The document keeps the URL of its file also when the user replaces all of its text. No document
+// is opened for that, so nothing sets the URL again.
 TEST_F(SourcePaneTest, ReplacingTheWholeTextKeepsTheNameOfTheFile) {
   load(kPlainSvg);
   if (HasFatalFailure()) {

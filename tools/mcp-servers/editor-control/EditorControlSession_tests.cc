@@ -592,8 +592,7 @@ TEST(EditorControlSessionTest, SavedNameThatHadToWaitIsAppliedWhenTheSessionIsId
   EditorControlSession session;
   const ToolCallResult load = session.handleToolCall(
       "load_svg",
-      json{{"svg_source",
-            R"svg(<svg xmlns="http://www.w3.org/2000/svg"><rect id="r"/></svg>)svg"},
+      json{{"svg_source", R"svg(<svg xmlns="http://www.w3.org/2000/svg"><rect id="r"/></svg>)svg"},
            {"render_after_load", false}});
   ASSERT_FALSE(load.isError) << load.body.dump(2);
   svg::SVGDocument& document = EditorControlSessionTestAccess::app(session).document().document();
