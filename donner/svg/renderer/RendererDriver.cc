@@ -8715,7 +8715,6 @@ void RendererDriver::drawMarker(RenderingInstanceView& view, Registry& registry,
   }
 
   components::LayoutSystem layoutSystem;
-  // Marker percentages resolve against the viewport around the marker definition.
   const Box2d markerPercentViewport = layoutSystem.getViewBoxAround(markerHandle);
   const FontMetrics markerFontMetrics = components::LayoutSystem::resolveFontMetrics(
       *markerHandle.registry(), markerHandle.entity(), markerPercentViewport);
@@ -8733,11 +8732,10 @@ void RendererDriver::drawMarker(RenderingInstanceView& view, Registry& registry,
     return;
   }
 
-  // Per SVG2 §11.6.2, when the marker has a viewBox, refX/refY percentages (and the
-  // left/center/right / top/center/bottom keywords the parser maps to percentages) resolve
-  // against that viewBox's width/height. Without a viewBox there is no such basis, so they fall
-  // back to the referencing element's viewport - the same basis markerWidth/markerHeight use, and
-  // the behavior the resvg reference expects (e.g. painting/marker/percent-values).
+  // SPEC: SVG 2 section 13.7.1 (The 'marker' element): refX and refY percentages, which the
+  // left/center/right and top/center/bottom keywords are parsed to, refer to the viewBox size.
+  // Without a viewBox it names no basis, so use that of markerWidth and markerHeight, as the resvg
+  // test painting/marker/percent-values expects.
   const Box2d refPercentViewport = markerViewBox.value_or(markerPercentViewport);
   const Vector2d referencePoint =
       MarkerReferencePoint(marker, *markerComponent, refPercentViewport, markerFontMetrics);
@@ -8750,7 +8748,12 @@ void RendererDriver::drawMarker(RenderingInstanceView& view, Registry& registry,
   double markerScale = 1.0;
   if (markerComponent->markerUnits == MarkerUnits::StrokeWidth) {
     const double strokeWidth = ResolvedStrokeWidth(registry, instance, *style.properties());
-    markerScale = strokeWidth;
+    markerScale = MarkerStrokeWidthScale(strokeWidth,
+                                         style.properties()->vectorEffect.getOr(VectorEffect::None),
+                                         instance.worldFromEntityTransform);
+    if (!(markerScale > 0.0)) {
+      return;
+    }
   }
 
   const Transform2d markerUnitsFromViewBox =
@@ -8771,23 +8774,21 @@ void RendererDriver::drawMarker(RenderingInstanceView& view, Registry& registry,
       Transform2d::Scale(markerUnitsFromViewBox.data[0], markerUnitsFromViewBox.data[3]) *
       markerOffsetFromVertex * vertexFromWorld;
 
-  // Save the current layer base transform and override it for the marker subtree.
   const Transform2d savedSurfaceFromCanvas = surfaceFromCanvasTransform_;
   surfaceFromCanvasTransform_ = markerUserSpaceFromWorld;
 
-  // Apply overflow clipping if needed. The clip rect is in the marker's content coordinates, so it
-  // turns with the marker.
   const bool needsClip = MarkerNeedsOverflowClip(markerHandle);
 
   if (needsClip) {
     renderer_.setTransform(markerUserSpaceFromWorld);
     ResolvedClip markerClip;
-    // The clip is the marker's viewport (SVG 2 section 13.7.4), which differs from its viewBox
-    // whenever preserveAspectRatio letterboxes (`meet`) or crops (`slice`) the content.
+    // SPEC: SVG 2 section 13.7.4 (Rendering markers): the clip is the marker's viewport, which
+    // differs from its viewBox whenever preserveAspectRatio letterboxes (`meet`) or crops (`slice`)
+    // the content.
     markerClip.clipRect = markerUnitsFromViewBox.inverse().transformBox(markerSize);
-    // Where a renderer cannot intersect this clip exactly with an enclosing turned clip, it may
-    // keep the enclosing clip and clip to this viewport's device-space bounds; before the marker
-    // clip turned with the marker, it was always the device-space bounds of the viewBox rectangle.
+    // INVARIANT: Let a renderer that cannot intersect this clip exactly with an enclosing turned
+    // clip keep the enclosing clip and clip to this viewport's device-space bounds, or it drops one
+    // of the two clips.
     markerClip.boundsFallbackWhenStacked = true;
     renderer_.pushClip(markerClip);
   }
@@ -8795,10 +8796,8 @@ void RendererDriver::drawMarker(RenderingInstanceView& view, Registry& registry,
   if (marker.subtreeInfo) {
     RendererDriverTextFrameCache::ScopedRegistryOccurrence textOccurrence(*textFrameCache_,
                                                                           registry);
-    // The marker subtree may lie *behind* the caller's cursor when it is shared with an earlier
-    // instantiation (e.g. the same shape stamped through several marker branches reuses one
-    // cached offscreen subtree). Rewind to the start of the snapshot so traverseRange can locate
-    // it, then restore the caller's position - drawMarkers consumes inline subtrees separately.
+    // INVARIANT: Rewind to the start of the snapshot, because a marker subtree shared with an
+    // earlier instantiation lies behind the caller's cursor and traverseRange would miss it.
     const RenderingInstanceView::SavedState savedPosition = view.save();
     view.restore(RenderingInstanceView::SavedState{0});
     traverseRange(view, registry, marker.subtreeInfo->firstRenderedEntity,
