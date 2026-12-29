@@ -5,7 +5,11 @@
 #include <utility>
 #include <vector>
 
+#include "donner/base/ParseResult.h"
+#include "donner/base/xml/XMLDocument.h"
+#include "donner/base/xml/XMLNode.h"
 #include "donner/base/xml/XMLNodeTypeComponent.h"
+#include "donner/base/xml/XMLParser.h"
 #include "donner/base/xml/components/TreeComponent.h"
 #include "donner/base/xml/components/XMLNamespaceContext.h"
 #include "donner/base/xml/internal/XMLWriterEntity.h"
@@ -69,6 +73,35 @@ std::vector<Entity> WrittenTopLevelNodes(const Registry& registry, Entity root) 
   return nodes;
 }
 
+/// Write the comment or processing instruction \p handle next to the root element. The parser
+/// accepts some that are not well-formed, such as a comment with two hyphens. Those are written as
+/// they are if the parser reads the same node back.
+Expected<std::string, xml::WriteError> WriteNodeNextToRoot(EntityHandle handle) {
+  Expected<std::string, xml::WriteError> written = xml::internal::WriteXmlEntity(handle);
+  const std::optional<xml::XMLNode> node = xml::XMLNode::TryCast(handle);
+  if (written.has_value() || !node.has_value()) {
+    return written;
+  }
+  const std::string value(node->value().value_or(RcString()).str());
+  std::string text = node->type() == xml::XMLNode::Type::Comment
+                         ? "<!--" + value + "-->"
+                         : "<?" + node->tagName().toString() + " " + value + "?>";
+  xml::XMLParser::Options options;
+  options.parseComments = true;
+  options.parseProcessingInstructions = true;
+  const ParseResult<xml::XMLDocument> parsed = xml::XMLParser::Parse(text + "<a/>", options);
+  if (parsed.hasError()) {
+    return written;
+  }
+  const std::optional<xml::XMLNode> copy = parsed.result().root().firstChild();
+  const bool isSameNode = copy.has_value() && copy->type() == node->type() &&
+                          copy->tagName() == node->tagName() && copy->value() == node->value();
+  if (isSameNode) {
+    return text;
+  }
+  return written;
+}
+
 /// Options for a tree of SVG elements, which leave generated shadow content out.
 xml::internal::XmlEntityWriteOptions SvgWriteOptions() {
   xml::internal::XmlEntityWriteOptions options;
@@ -91,7 +124,9 @@ Expected<std::string, xml::WriteError> WriteSvg(const SVGDocument& document) {
   std::string out;
   for (const Entity node : WrittenTopLevelNodes(*rootHandle.registry(), rootHandle.entity())) {
     Expected<std::string, xml::WriteError> written =
-        xml::internal::WriteXmlEntity(EntityHandle(*rootHandle.registry(), node), options);
+        node == rootHandle.entity()
+            ? xml::internal::WriteXmlEntity(rootHandle, options)
+            : WriteNodeNextToRoot(EntityHandle(*rootHandle.registry(), node));
     if (!written.has_value()) {
       return Unexpected(std::move(written.error()));
     }

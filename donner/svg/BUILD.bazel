@@ -367,6 +367,7 @@ donner_cc_library(
     srcs = ["SVGWriter.cc"],
     hdrs = ["SVGWriter.h"],
     implementation_deps = [
+        "//donner/base/xml",
         "//donner/base/xml:xml_node_type",
         "//donner/base/xml:xml_writer_entity",
         "//donner/base/xml/components",

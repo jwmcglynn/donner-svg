@@ -18,8 +18,10 @@ class SVGElement;
  * Works on both parsed documents and documents built programmatically.
  *
  * Comments and processing instructions next to the root element are written in their order, as far
- * as the document has them. An XML declaration and a document type declaration are not written: the
- * text is UTF-8, and it has the text of entities instead of references to them.
+ * as the document has them. Those that are not well-formed but that the parser accepts, such as a
+ * comment with two hyphens, are written as they are. An XML declaration and a document type
+ * declaration are not written: the text is UTF-8, and it has the text of entities instead of
+ * references to them.
  *
  * Elements without a prefix stay in or outside of the SVG namespace when the text is parsed again.
  * An element that was inserted at a place where the default namespace is another one gets an
