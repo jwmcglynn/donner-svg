@@ -13367,14 +13367,15 @@ TEST_F(RendererGeodeTest, TrimTexturePoolFreesFreeTextures) {
 
 // A trim forgets the heavy frame's working set even when rendering resumes before the idle decay:
 // the textures that frame returned after it submitted must not raise the budget again at the next
-// frame.
+// frame. Which textures the pool keeps does not depend on their pixels, so a recording device is
+// enough; TrimTexturePoolFreesFreeTextures trims on the GPU.
 TEST_F(RendererGeodeTest, TrimTexturePoolForgetsTheLastFrameReleases) {
   SVGDocument heavy = ParseDocumentOrFail(VariedGlowSource());
   SVGDocument light = ParseDocumentOrFail(GlowingPiecesSource(64, 64, 0));
   for (const RendererGeodeTexturePoolTrim level :
        {RendererGeodeTexturePoolTrim::ToFloor, RendererGeodeTexturePoolTrim::All}) {
     SCOPED_TRACE(level == RendererGeodeTexturePoolTrim::All ? "All" : "ToFloor");
-    std::shared_ptr<geode::GeodeDevice> device = geode::GeodeDevice::CreateHeadless();
+    std::shared_ptr<geode::GeodeDevice> device = geode::CreateRecordingGeodeDevice();
     ASSERT_THAT(device, testing::NotNull());
     RendererGeode renderer(device);
     for (int frame = 0; frame < 3; ++frame) {
@@ -13391,7 +13392,8 @@ TEST_F(RendererGeodeTest, TrimTexturePoolForgetsTheLastFrameReleases) {
 }
 
 // A device that stops rendering forgets its working set after two seconds, whether the next
-// event is a frame or an idle trim, so a scene rendered once does not keep its peak forever.
+// event is a frame or an idle trim, so a scene rendered once does not keep its peak forever. No
+// pixel matters here, so the frames go to a recording device.
 TEST_F(RendererGeodeTest, IdleTexturePoolReturnsToItsFloor) {
   SVGDocument heavy = ParseDocumentOrFail(VariedGlowSource());
   SVGDocument light = ParseDocumentOrFail(GlowingPiecesSource(64, 64, 0));
@@ -13399,7 +13401,7 @@ TEST_F(RendererGeodeTest, IdleTexturePoolReturnsToItsFloor) {
     SCOPED_TRACE(viaFrame ? "next frame" : "idle trim");
     // Declared first so it outlives the pool whose clock reads it.
     auto now = std::chrono::steady_clock::time_point();
-    std::shared_ptr<geode::GeodeDevice> device = geode::GeodeDevice::CreateHeadless();
+    std::shared_ptr<geode::GeodeDevice> device = geode::CreateRecordingGeodeDevice();
     ASSERT_THAT(device, testing::NotNull());
     RendererGeode renderer(device);
     renderer.setTexturePoolClockForTesting([&now] { return now; });
@@ -13446,13 +13448,14 @@ TEST_F(RendererGeodeTest, ParkedFilterTexturesStayChargedUntilTheFrameEnds) {
 }
 
 // A frame that takes longer than the idle decay is activity, not idleness: the textures it returns
-// when it ends keep the device's working set for the frame after it.
+// when it ends keep the device's working set for the frame after it. No pixel matters here, so the
+// frames go to a recording device.
 TEST_F(RendererGeodeTest, SlowFrameKeepsTheTexturePoolWorkingSet) {
   using namespace components;
   SVGDocument heavy = ParseDocumentOrFail(VariedGlowSource());
   // Declared first so it outlives the pool whose clock reads it.
   auto now = std::chrono::steady_clock::time_point();
-  std::shared_ptr<geode::GeodeDevice> device = geode::GeodeDevice::CreateHeadless();
+  std::shared_ptr<geode::GeodeDevice> device = geode::CreateRecordingGeodeDevice();
   ASSERT_THAT(device, testing::NotNull());
   RendererGeode renderer(device);
   renderer.setTexturePoolClockForTesting([&now] { return now; });
