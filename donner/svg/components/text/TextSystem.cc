@@ -300,12 +300,29 @@ std::string NormalizeSegmentBreaks(std::string_view text) {
   return out;
 }
 
-RcString CollapseSpaces(std::string_view text, bool preserveBreaks) {
+/// Replaces the characters that force a line break whatever the `white-space` value.
+std::string ReplaceForcedBreaks(std::string_view text) {
+  std::string out;
+  out.reserve(text.size());
+  while (!text.empty()) {
+    const auto [codepoint, length] = Utf8::NextCodepoint(text);
+    const std::string_view source = text.substr(0, static_cast<size_t>(length));
+    if (const char control = ForcedBreakControl(codepoint)) {
+      out.push_back(control);
+    } else {
+      out.append(source);
+    }
+    text.remove_prefix(source.size());
+  }
+  return out;
+}
+
+RcString CollapseSpaces(std::string_view text, WhiteSpace mode) {
   std::string out;
   out.reserve(text.size());
   bool previousSpace = false;
   for (char c : text) {
-    if (c == '\n' && preserveBreaks) {
+    if (ForcesLineBreak(c, mode)) {
       if (!out.empty() && out.back() == ' ') {
         out.pop_back();
       }
@@ -326,7 +343,7 @@ RcString CollapseSpaces(std::string_view text, bool preserveBreaks) {
 
 RcString collapseTextWhitespace(std::string_view text, WhiteSpace mode, bool legacyPreserve) {
   if (legacyPreserve) {
-    std::string out(text);
+    std::string out = ReplaceForcedBreaks(text);
     for (char& c : out) {
       if (c == '\t' || c == '\n' || c == '\r') {
         c = ' ';
@@ -334,9 +351,8 @@ RcString collapseTextWhitespace(std::string_view text, WhiteSpace mode, bool leg
     }
     return RcString(out);
   }
-  const std::string normalized = NormalizeSegmentBreaks(text);
-  return PreservesSpaces(mode) ? RcString(normalized)
-                               : CollapseSpaces(normalized, PreservesSegmentBreaks(mode));
+  const std::string normalized = ReplaceForcedBreaks(NormalizeSegmentBreaks(text));
+  return PreservesSpaces(mode) ? RcString(normalized) : CollapseSpaces(normalized, mode);
 }
 
 void removeLeadingSpace(RcString& text) {
@@ -749,16 +765,22 @@ void TrimAfterBreak(std::vector<PendingTextSpan>& spans, size_t index) {
   }
 }
 
+/// Whether \p c of collapsed text forces a new line. A line feed that is not preserved is a space
+/// by now.
+bool IsComputedLineBreak(char c) {
+  return ForcesLineBreak(c, WhiteSpace::Pre);
+}
+
 void NormalizePendingSpaces(std::vector<PendingTextSpan>& pendingSpans) {
   for (size_t i = 0; i < pendingSpans.size(); ++i) {
     const auto& span = pendingSpans[i];
     if (span.text.empty() || span.hidden) {
       continue;
     }
-    if (span.text.data()[0] == '\n') {
+    if (IsComputedLineBreak(span.text.data()[0])) {
       TrimBeforeBreak(pendingSpans, i);
     }
-    if (span.text.data()[span.text.size() - 1] == '\n') {
+    if (IsComputedLineBreak(span.text.data()[span.text.size() - 1])) {
       TrimAfterBreak(pendingSpans, i);
     }
   }
@@ -1470,7 +1492,7 @@ private:
         continue;
       }
       const std::string_view text(computed_.spans[i].text);
-      const std::size_t newlinePos = text.find('\n');
+      const std::size_t newlinePos = text.find_first_of("\n\v\f");
       if (newlinePos != std::string_view::npos) {
         if (newlinePos > 0) {
           splitSpanAtByte(i, newlinePos);
@@ -1540,7 +1562,7 @@ private:
     }
 
     StepResult step(char32_t cp, std::size_t spanIndex, std::size_t offset, std::size_t step) {
-      if (cp == U'\n') {
+      if (ForcesLineBreak(cp, WhiteSpace::Pre)) {
         return StepResult::Done;
       }
       if (IsBidiControlCodepoint(cp)) {

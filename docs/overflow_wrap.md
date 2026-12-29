@@ -29,12 +29,16 @@ Two rules extend the default algorithm:
   Text 3 section 5.5 requires in that case, a line can break between any two of their letters.
   Combining marks and stacked consonants stay with their base.
 
+A line always ends at U+0085 NEXT LINE, U+2028 LINE SEPARATOR and U+2029 PARAGRAPH SEPARATOR, with
+every `white-space` value and also in text without `inline-size`. A line feed does the same where
+`white-space` preserves it. Bidirectional text starts a new paragraph after U+0085, U+2029 and a
+preserved line feed, but not after U+2028.
+
 These parts of line breaking are not supported:
 
 - Dictionary segmentation. Thai, Lao, Khmer and Myanmar lines can break inside a word.
 - The `line-break`, `word-break` and `hyphens` properties, and tailoring by language.
 - The hyphen that CSS Text 3 shows where a line ends at a soft hyphen. The break adds no hyphen.
-- Forced breaks at U+0085, U+2028 and U+2029. They only allow a line to end.
 
 ## Emergency opportunities
 

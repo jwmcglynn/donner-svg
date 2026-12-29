@@ -285,9 +285,18 @@ FontHandle selectBackendSafeFont(const TextBackend& backend, FontManager& fontMa
   return font;
 }
 
-/// Existing shaping treats line feeds and tabs as blanks while retaining source byte offsets.
+/// The characters of computed text that shape as blanks and keep their byte offsets: line feeds,
+/// the forced breaks \ref kParagraphBreak and \ref kLineBreak, and tabs.
+constexpr std::string_view kBlankShapingControls = "\n\v\f\t";
+
 bool IsBlankShapingControl(char32_t cp) {
-  return cp == '\n' || cp == '\t';
+  return cp == U'\n' || cp == U'\v' || cp == U'\f' || cp == U'\t';
+}
+
+/// The first character of \p text at or after \p from that forces a new line under \p mode, or
+/// `npos`.
+size_t FindForcedLineBreak(std::string_view text, WhiteSpace mode, size_t from = 0) {
+  return text.find_first_of(PreservesSegmentBreaks(mode) ? "\n\v\f" : "\v\f", from);
 }
 
 /// Identifies the same typographic interior for shaping and paragraph boundaries.
@@ -4558,13 +4567,14 @@ double TextAreaIndent(const TextLayoutParams& params) {
   return params.inlineSizePx > 0.0 ? params.textIndentPx : 0.0;
 }
 
-/// Whether text is laid out in lines: it wraps, or it preserves a line feed or a tab.
+/// Whether text is laid out in lines: it wraps, forces a line break, or preserves a tab.
 bool HasLineLayout(const components::ComputedTextComponent& text, const TextLayoutParams& params) {
   return params.inlineSizePx > 0.0 ||
          std::any_of(text.spans.begin(), text.spans.end(), [](const auto& span) {
-           return PreservesSegmentBreaks(span.whiteSpace) &&
-                  std::string_view(span.text.data() + span.start, span.end - span.start)
-                          .find_first_of("\n\t") != std::string_view::npos;
+           const std::string_view value(span.text.data() + span.start, span.end - span.start);
+           return FindForcedLineBreak(value, span.whiteSpace) != std::string_view::npos ||
+                  (PreservesSegmentBreaks(span.whiteSpace) &&
+                   value.find('\t') != std::string_view::npos);
          });
 }
 
@@ -4843,7 +4853,7 @@ struct WrappingGlyph {
   bool backward = false;
 
   bool isSpace() const { return codepoint == ' ' || codepoint == '\t' || codepoint == 0x3000; }
-  bool isBreak() const { return codepoint == '\n' && PreservesSegmentBreaks(mode); }
+  bool isBreak() const { return ForcesLineBreak(codepoint, mode); }
 };
 
 /// The orientation that applies to a line: `text-orientation` only affects vertical text.
@@ -7291,6 +7301,11 @@ public:
     return true;
   }
 
+  /// Whether \p character is a forced line break that also ends its paragraph.
+  static bool endsParagraph(const Character& character) {
+    return character.control == U'\n' || character.control == U'\v';
+  }
+
   bool reject() {
     budget.rejected = true;
     return false;
@@ -7662,7 +7677,7 @@ private:
 
   bool startsParagraph(const TextSpan& span, size_t byte, size_t position, char32_t cp,
                        bool previousJoiner, bool pathBoundary) const {
-    if (paragraphs.empty() || pathBoundary || characters.back().control == U'\n') {
+    if (paragraphs.empty() || pathBoundary || endsParagraph(characters.back())) {
       return true;
     }
     // INVARIANT: The first addressable character owns the leading controls, including those in
@@ -7710,10 +7725,9 @@ private:
     return path != previous || (path && *path == entt::null);
   }
 
-  /// Marks the last character when it is a preserved tab or line feed of flat text.
+  /// Marks the last character when it is a preserved tab or a forced line break of flat text.
   void recordPreservedControl(const TextSpan& span, char32_t decoded) {
-    const bool preserved =
-        decoded == U'\t' || (decoded == U'\n' && PreservesSegmentBreaks(span.whiteSpace));
+    const bool preserved = decoded == U'\t' || ForcesLineBreak(decoded, span.whiteSpace);
     if (preserved && !span.pathSpline) {
       characters.back().control = decoded;
     }
@@ -8444,7 +8458,7 @@ std::vector<EmergencyAnalysisKey> EmergencyAnalysisKeys(const TextBackend::Shape
 bool EmergencySpace(const EmergencyCluster& cluster, std::string_view text) {
   size_t byte = cluster.start;
   const uint32_t cp = byte < text.size() ? decodeUtf8(text, byte) : 0;
-  return cp == ' ' || cp == '\t' || cp == '\n' || cp == 0x3000;
+  return cp == ' ' || IsBlankShapingControl(cp) || cp == 0x3000;
 }
 
 bool EmergencyWordOverflows(std::span<const EmergencyCluster> clusters, double measure,
@@ -8885,8 +8899,8 @@ private:
       return true;
     }
     const size_t next = node.range.byteEnd;
-    return next < options_.logicalText.size() && options_.logicalText[next] == '\n' &&
-           PreservesSegmentBreaks(options_.whiteSpace);
+    return next < options_.logicalText.size() &&
+           ForcesLineBreak(options_.logicalText[next], options_.whiteSpace);
   }
 
   void trimCollapsedSpaces(Node& node, std::vector<uint32_t> clusters) {
@@ -9110,15 +9124,15 @@ struct PreparedSpanChunk {
 };
 
 /// Keep forced lines in source order while each line shapes into its own visual order.
-std::vector<ChunkRange> SplitShapingRangesAtLineBreaks(std::string_view text,
+std::vector<ChunkRange> SplitShapingRangesAtLineBreaks(std::string_view text, WhiteSpace mode,
                                                        const std::vector<ChunkRange>& ranges) {
   std::vector<ChunkRange> result;
   result.reserve(ranges.size());
   for (const auto& range : ranges) {
     const auto chunk = text.substr(range.byteStart, range.byteEnd - range.byteStart);
     size_t start = 0;
-    for (size_t position = chunk.find('\n'); position != std::string_view::npos;
-         position = chunk.find('\n', position + 1)) {
+    for (size_t position = FindForcedLineBreak(chunk, mode); position != std::string_view::npos;
+         position = FindForcedLineBreak(chunk, mode, position + 1)) {
       if (position != start) {
         result.push_back({range.byteStart + start, range.byteStart + position});
       }
@@ -9137,9 +9151,8 @@ std::vector<ChunkRange> FindSpanShapingRanges(
     const SmallVector<std::optional<Lengthd>, 1>& xList,
     const SmallVector<std::optional<Lengthd>, 1>& yList) {
   auto ranges = findChunkRanges(text, xList, yList);
-  if (!span.pathSpline && PreservesSegmentBreaks(span.whiteSpace) &&
-      text.find('\n') != std::string_view::npos) {
-    return SplitShapingRangesAtLineBreaks(text, ranges);
+  if (!span.pathSpline && FindForcedLineBreak(text, span.whiteSpace) != std::string_view::npos) {
+    return SplitShapingRangesAtLineBreaks(text, span.whiteSpace, ranges);
   }
   return ranges;
 }
@@ -9148,14 +9161,14 @@ std::vector<ChunkRange> FindSpanShapingRanges(
 std::vector<bool> FindForcedShapingSeparators(
     const components::ComputedTextComponent::TextSpan& span, std::string_view text,
     const std::vector<ChunkRange>& ranges) {
-  if (span.pathSpline || !PreservesSegmentBreaks(span.whiteSpace) ||
-      text.find('\n') == std::string_view::npos) {
+  if (span.pathSpline || FindForcedLineBreak(text, span.whiteSpace) == std::string_view::npos) {
     return {};
   }
   std::vector<bool> result;
   result.reserve(ranges.size());
   for (const auto& range : ranges) {
-    result.push_back(range.byteStart < text.size() && text[range.byteStart] == '\n');
+    result.push_back(range.byteStart < text.size() &&
+                     ForcesLineBreak(text[range.byteStart], span.whiteSpace));
   }
   return result;
 }
@@ -10344,7 +10357,7 @@ private:
   }
 
   void prepareControlShapingText(SpanState& state) {
-    if (state.text.find_first_of("\n\t") != std::string_view::npos) {
+    if (state.text.find_first_of(kBlankShapingControls) != std::string_view::npos) {
       // INVARIANT: Shape controls as blank glyphs instead of removing them. Line layout and the DOM
       // methods need their byte clusters.
       state.controlShapingText = std::string(state.text);
@@ -10365,7 +10378,7 @@ private:
         continue;
       }
       return next.pathSpline.has_value() ||
-             (PreservesSegmentBreaks(next.whiteSpace) && next.text.data()[next.start] == '\n');
+             ForcesLineBreak(next.text.data()[next.start], next.whiteSpace);
     }
     return true;
   }
@@ -10468,22 +10481,23 @@ private:
     return LastWrappingLine(flat);
   }
 
-  /// The bidi text of a span with its preserved line feeds, which otherwise shape as spaces. Empty
-  /// when the span has none.
-  std::string bidiTextWithLineFeeds(const SpanState& state) const {
+  /// The bidi text of a span with the line breaks that end a paragraph, which otherwise shape as
+  /// spaces. Empty when the span has none. A line break inside a paragraph stays a space, because
+  /// layout breaks the lines of a paragraph after shaping.
+  std::string bidiTextWithParagraphBreaks(const SpanState& state) const {
     std::string result;
     if (!normalBidi_.enabled) {
       return result;
     }
     const auto& range = normalBidi_.spans[state.span - text_.spans.data()];
     for (size_t index = range.first; index < range.end; ++index) {
-      if (normalBidi_.characters[index].control != U'\n') {
+      if (!NormalBidiPlan::endsParagraph(normalBidi_.characters[index])) {
         continue;
       }
       if (result.empty()) {
         result = std::string(state.text);
       }
-      result[normalBidi_.characters[index].byte - range.byte] = '\n';
+      result[normalBidi_.characters[index].byte - range.byte] = kParagraphBreak;
     }
     return result;
   }
@@ -10513,8 +10527,8 @@ private:
   }
 
   void prepareShapingRanges(SpanState& state) const {
-    const std::string lineFeedText = bidiTextWithLineFeeds(state);
-    const std::string_view text = lineFeedText.empty() ? state.text : lineFeedText;
+    const std::string paragraphText = bidiTextWithParagraphBreaks(state);
+    const std::string_view text = paragraphText.empty() ? state.text : paragraphText;
     state.chunkRanges = FindSpanShapingRanges(*state.span, text, state.xList, state.yList);
     state.forcedSeparators = FindForcedShapingSeparators(*state.span, text, state.chunkRanges);
   }
@@ -11926,9 +11940,10 @@ private:
                : std::nullopt;
   }
 
-  bool followsBidiLineFeed(size_t paragraph) const {
+  /// Whether a forced line break ends the paragraph before \p paragraph.
+  bool followsBidiParagraphBreak(size_t paragraph) const {
     const size_t first = normalBidi_.paragraphs[paragraph].first;
-    return first > 0 && normalBidi_.characters[first - 1].control == U'\n';
+    return first > 0 && NormalBidiPlan::endsParagraph(normalBidi_.characters[first - 1]);
   }
 
   void beginBidiParagraph(std::vector<size_t>& order, const NormalBidiPlan::Character& initial,
@@ -11954,7 +11969,7 @@ private:
     if (newLine) {
       startChunkOnBidiLine(chunkBoundaries_.back());
     }
-    chunkBoundaries_.back().startsLine = followsBidiLineFeed(initial.paragraph) && !x && !y &&
+    chunkBoundaries_.back().startsLine = followsBidiParagraphBreak(initial.paragraph) && !x && !y &&
                                          !(initial.sourceByte == 0 && span.startsNewChunk);
   }
 
@@ -12747,7 +12762,7 @@ private:
     const bool hasBreakingY = (!nextSpan.pathSpline || state.vertical) && nextSpan.hasExplicitY();
     return !nextSpan.hasExplicitX() && !hasBreakingY &&
            nextSpan.textTransform != TextTransform::FullWidth &&
-           nextText.find_first_of("\n\t") == std::string_view::npos;
+           nextText.find_first_of(kBlankShapingControls) == std::string_view::npos;
   }
 
   bool matchesCrossSpanPathScope(const TextSpan& span, const TextSpan& nextSpan) const {
