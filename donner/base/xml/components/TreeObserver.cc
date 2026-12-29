@@ -969,6 +969,7 @@ void ApplyChanges(Registry& registry, const TreeModelHooks& hooks,
                   const std::vector<TreeChange>& group) {
   std::shared_ptr<void> deferral =
       group.size() > 1 && hooks.deferContents ? hooks.deferContents() : nullptr;
+  registry.ctx().get<TreeMutationContext>().parentWithCurrentText = entt::null;
   KnownTexts knownTexts;
   for (const TreeChange& change : group) {
     ApplyOneChange(registry, hooks, change, knownTexts);

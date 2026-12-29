@@ -118,6 +118,10 @@ struct TreeMutationContext {
   /// it with the size of an edit.
   std::uint64_t textSiblingsRead = 0;
 
+  /// Parent whose text is still right after the last change of the tree, which added or removed one
+  /// of its child elements. Lets \ref TreeModelHooks::applyContents skip reading its children.
+  Entity parentWithCurrentText = entt::null;
+
   /// Basic XML defaults - operate on \ref TreeComponent directly.
   static void DefaultInsertBefore(EntityHandle parent, EntityHandle newNode,
                                   EntityHandle referenceNode) {

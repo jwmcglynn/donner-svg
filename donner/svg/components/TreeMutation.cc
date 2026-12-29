@@ -240,7 +240,8 @@ bool IsTextDataNode(EntityHandle node) {
 
 struct DirectTextStats {
   std::size_t bytes = 0;
-  std::size_t chunks = 0;
+  std::size_t chunks = 0;    ///< Text and CDATA nodes.
+  std::size_t elements = 0;  ///< Child elements.
 };
 
 DirectTextStats MeasureDirectText(const xml::XMLNode& parentNode) {
@@ -255,6 +256,8 @@ DirectTextStats MeasureDirectText(const xml::XMLNode& parentNode) {
       if (const std::optional<RcString> value = child->value()) {
         stats.bytes += value->size();
       }
+    } else if (child->type() == xml::XMLNode::Type::Element) {
+      ++stats.elements;
     }
   }
   return stats;
@@ -296,6 +299,68 @@ bool TryReserveProjectedBytes(EntityHandle handle, const DirectTextStats& stats,
   return budget->reserve(handle.entity(), *estimated, category);
 }
 
+bool IsProjectedContentRefreshSuppressed(const Registry& registry) {
+  const auto* context = registry.ctx().find<const SVGDocumentContext>();
+  return context != nullptr && context->suppressProjectedContentRefreshDepth > 0;
+}
+
+/// Set whether the text of \p parent is right after a change of its children.
+void SetTextIsCurrent(EntityHandle parent, bool isCurrent) {
+  if (auto* mutations = parent.registry()->ctx().find<donner::components::TreeMutationContext>()) {
+    mutations->parentWithCurrentText = isCurrent ? parent.entity() : entt::null;
+  }
+}
+
+/// The number of texts and child elements that \p reservedBytes of the element \p parent are for,
+/// or `std::nullopt` if the bytes do not belong to its current text.
+std::optional<std::size_t> ReservedTextParts(EntityHandle parent, std::size_t reservedBytes) {
+  const std::size_t textBytes = parent.get<components::TextComponent>().text.size();
+  const std::size_t partBytes =
+      ParsedPayloadResourceBudget::estimateProjectedContentBytes(0, 1).value();
+  if (reservedBytes <= textBytes || (reservedBytes - textBytes) % partBytes != 0) {
+    return std::nullopt;
+  }
+  return (reservedBytes - textBytes) / partBytes;
+}
+
+/// Reserve the bytes for the text of \p parent, which has one child element more or less.
+/// @return False if nothing was reserved, because the children have to be read.
+bool TryReserveChangedChild(EntityHandle parent, bool added) {
+  constexpr auto kCategory = ParsedPayloadResourceBudget::Category::ProjectedText;
+  auto* budget = parent.registry()->ctx().find<ParsedPayloadResourceBudget>();
+  const auto* context = parent.registry()->ctx().find<const SVGDocumentContext>();
+  if (budget == nullptr || context == nullptr) {
+    return false;
+  }
+  const std::optional<std::size_t> before =
+      ReservedTextParts(parent, budget->reservedBytes(parent.entity(), kCategory));
+  if (!before.has_value()) {
+    return false;
+  }
+  const std::size_t parts = added ? *before + 1 : *before - 1;
+  const std::optional<std::size_t> bytes =
+      ParsedPayloadResourceBudget::estimateProjectedContentBytes(
+          parent.get<components::TextComponent>().text.size(), parts);
+  return parts <= context->maximumContentProjectionChunks && bytes.has_value() &&
+         budget->canReserve(parent.entity(), *bytes, kCategory) &&
+         budget->reserve(parent.entity(), *bytes, kCategory);
+}
+
+/// Update the bytes that \p parent reserves for its text after its child \p child was added or
+/// removed. A child element splits the text, but it does not change it, so the other children are
+/// not read.
+void CountChildElement(EntityHandle parent, EntityHandle child, bool added) {
+  SetTextIsCurrent(parent, false);
+  if (!parent.all_of<components::TextComponent>() || !SplitsDirectText(child) ||
+      !xml::XMLNode::TryCast(parent).has_value()) {
+    return;
+  }
+  // INVARIANT: Without a reservation for the new number of children, the text is not marked as
+  // current, so \ref TreeModelHooks::applyContents reads all children and applies the limits.
+  const bool isReserved = TryReserveChangedChild(parent, added);
+  SetTextIsCurrent(parent, isReserved && !IsProjectedContentRefreshSuppressed(*parent.registry()));
+}
+
 void ResetOverLimitTextInTree(EntityHandle parent, const xml::XMLNode& parentNode) {
   auto& text = parent.get<components::TextComponent>();
   text.text = RcString();
@@ -329,7 +394,8 @@ void ResetOverLimitStylesheet(EntityHandle parent, StylesheetComponent& styleshe
 
 void RefreshParentTextComponent(EntityHandle parent, const xml::XMLNode& parentNode,
                                 const DirectTextStats& stats) {
-  if (!TryReserveProjectedBytes(parent, stats,
+  const DirectTextStats parts{.bytes = stats.bytes, .chunks = stats.chunks + stats.elements};
+  if (!TryReserveProjectedBytes(parent, parts,
                                 ParsedPayloadResourceBudget::Category::ProjectedText)) {
     ResetOverLimitTextInTree(parent, parentNode);
     return;
@@ -428,11 +494,6 @@ void RefreshParentStylesheetComponent(EntityHandle parent, const xml::XMLNode& p
   stylesheet.text = RcString(CollectDirectText(parentNode, stats.bytes));
 }
 
-bool IsProjectedContentRefreshSuppressed(const Registry& registry) {
-  const auto* context = registry.ctx().find<const SVGDocumentContext>();
-  return context != nullptr && context->suppressProjectedContentRefreshDepth > 0;
-}
-
 bool IsDescriptiveElement(EntityHandle parent) {
   if (parent.all_of<components::DescriptiveTextComponent>()) {
     return true;
@@ -483,7 +544,11 @@ void RefreshParentStylesheetIfTracked(EntityHandle parent, const xml::XMLNode& p
 }
 
 void RefreshParentProjectedContent(EntityHandle parent) {
-  if (!parent.valid() || IsProjectedContentRefreshSuppressed(*parent.registry())) {
+  if (!parent.valid()) {
+    return;
+  }
+  SetTextIsCurrent(parent, false);
+  if (IsProjectedContentRefreshSuppressed(*parent.registry())) {
     return;
   }
   const auto parentNode = xml::XMLNode::TryCast(parent);
@@ -509,12 +574,43 @@ void RefreshParentProjectedContent(EntityHandle parent) {
 }
 
 void RefreshParentTextIfNeeded(EntityHandle parent) {
-  if (!parent.valid() || !parent.all_of<components::TextComponent>() ||
-      IsProjectedContentRefreshSuppressed(*parent.registry())) {
+  if (!parent.valid() || !parent.all_of<components::TextComponent>()) {
+    return;
+  }
+  SetTextIsCurrent(parent, false);
+  if (IsProjectedContentRefreshSuppressed(*parent.registry())) {
     return;
   }
   if (const auto parentNode = xml::XMLNode::TryCast(parent)) {
     RefreshParentTextComponent(parent, *parentNode, MeasureDirectText(*parentNode));
+  }
+}
+
+/// Like \ref CountChildElement, after \p newChild replaced \p oldChild. The parent of \p newChild
+/// was
+/// \p oldParent, if it had one.
+void CountReplacedChild(EntityHandle parent, EntityHandle newChild, EntityHandle oldChild,
+                        Entity oldParent) {
+  if (newChild == oldChild) {
+    return;
+  }
+  if (oldParent != entt::null) {
+    CountChildElement(EntityHandle(*parent.registry(), oldParent), newChild, /*added=*/false);
+  }
+  CountChildElement(parent, oldChild, /*added=*/false);
+  CountChildElement(parent, newChild, /*added=*/true);
+}
+
+/// Update the text of the parents after \p child was moved from \p oldParent, if it had one, to
+/// \p parent.
+void UpdateTextAfterInsertion(EntityHandle parent, EntityHandle child, Entity oldParent) {
+  if (oldParent != entt::null) {
+    CountChildElement(EntityHandle(*parent.registry(), oldParent), child, /*added=*/false);
+  }
+  if (SplitDirectTextAtInsertedChild(child)) {
+    CountChildElement(parent, child, /*added=*/true);
+  } else {
+    RefreshParentTextIfNeeded(parent);
   }
 }
 
@@ -583,6 +679,7 @@ void CheckReferenceChild(EntityHandle parent, EntityHandle referenceNode) {
 
 void TreeMutation::SetValue(EntityHandle node, const RcStringOrRef& value) {
   [[maybe_unused]] std::optional<DocumentWriteAccess> access = AcquireWriteAccess(node);
+  SetTextIsCurrent(node, false);
   if (const auto* current = node.try_get<donner::xml::components::XMLValueComponent>();
       current && std::string_view(current->value) == std::string_view(value)) {
     return;
@@ -628,9 +725,7 @@ void TreeMutation::InsertBefore(EntityHandle parent, EntityHandle newNode,
   if (movingTextNode && oldParent != entt::null && oldParent != parent.entity()) {
     RefreshParentProjectedContent(EntityHandle(*parent.registry(), oldParent));
   }
-  if (!SplitDirectTextAtInsertedChild(newNode)) {
-    RefreshParentTextIfNeeded(parent);
-  }
+  UpdateTextAfterInsertion(parent, newNode, oldParent);
   UpdateAfterInsertion(parent, newNode);
   NodeLifetimeCollector::CollectLeft(*parent.registry(), left);
 }
@@ -648,9 +743,7 @@ void TreeMutation::AppendChild(EntityHandle parent, EntityHandle child) {
   if (movingTextNode && oldParent != entt::null && oldParent != parent.entity()) {
     RefreshParentProjectedContent(EntityHandle(*parent.registry(), oldParent));
   }
-  if (!SplitDirectTextAtInsertedChild(child)) {
-    RefreshParentTextIfNeeded(parent);
-  }
+  UpdateTextAfterInsertion(parent, child, oldParent);
   UpdateAfterInsertion(parent, child);
   NodeLifetimeCollector::CollectLeft(*parent.registry(), left);
 }
@@ -672,6 +765,7 @@ void TreeMutation::ReplaceChild(EntityHandle parent, EntityHandle newChild, Enti
 
   parent.get<donner::components::TreeComponent>().replaceChild(
       *parent.registry(), newChild.entity(), oldChild.entity());
+  CountReplacedChild(parent, newChild, oldChild, oldParent);
   if (movingTextNode && oldParent != entt::null && oldParent != parent.entity()) {
     RefreshParentProjectedContent(EntityHandle(*parent.registry(), oldParent));
   }
@@ -707,6 +801,7 @@ void TreeMutation::RemoveChild(EntityHandle parent, EntityHandle child) {
   const auto left = NodeLifetimeCollector::NeighborInDetachedTree(child);
   parent.get<donner::components::TreeComponent>().removeChild(*parent.registry(), child.entity());
 
+  CountChildElement(parent, child, /*added=*/false);
   MarkChildRemoved(parent, child);
   MarkDetachedSubtree(child);
   BumpMutationRevision(parent);
@@ -727,6 +822,7 @@ void TreeMutation::Remove(EntityHandle entity) {
   const auto left = NodeLifetimeCollector::NeighborInDetachedTree(entity);
   entity.get<donner::components::TreeComponent>().remove(*entity.registry());
 
+  CountChildElement(parent, entity, /*added=*/false);
   MarkChildRemoved(parent, entity);
   MarkDetachedSubtree(entity);
   BumpMutationRevision(parent);

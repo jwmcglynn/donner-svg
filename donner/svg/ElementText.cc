@@ -66,6 +66,15 @@ void ReplaceXmlTextChildren(EntityHandle element, const RcString& text) {
   components::TreeMutation::AppendChild(element, data.entityHandle());
 }
 
+/// Reserve the bytes for the text of \p element, which becomes one node of \p size bytes.
+void ReserveDirectText(EntityHandle element, std::size_t size) {
+  if (auto* budget = element.registry()->ctx().find<Budget>()) {
+    const std::optional<std::size_t> bytes =
+        size == 0 ? std::optional<std::size_t>(0) : Budget::estimateProjectedContentBytes(size, 1);
+    (void)budget->reserve(element.entity(), bytes.value_or(0), Budget::Category::ProjectedText);
+  }
+}
+
 void ApplyElementContents(EntityHandle element, const RcString& text) {
   switch (StorageOf(element)) {
     case TextStorage::Direct: {
@@ -73,6 +82,7 @@ void ApplyElementContents(EntityHandle element, const RcString& text) {
       component.text = text;
       component.textChunks.clear();
       component.textChunks.emplace_back(text);
+      ReserveDirectText(element, text.size());
       (void)components::InvalidateTextLayout(element);
       break;
     }

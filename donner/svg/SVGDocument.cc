@@ -10,6 +10,7 @@
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
+#include <utility>
 
 #include "donner/base/Utils.h"
 #include "donner/base/element/ElementTraversalGenerators.h"
@@ -1775,6 +1776,14 @@ void ApplySvgModelContents(EntityHandle handle) {
   components::TreeMutation::InvalidateTextContentStyles(target);
 }
 
+/// Like \ref ApplySvgModelContents, after a child element of \p handle was added or removed and its
+/// text is still right.
+void ApplyChangedChildElement(EntityHandle handle) {
+  (void)components::InvalidateTextLayout(handle);
+  UpdateDescriptiveAncestors(handle);
+  components::TreeMutation::InvalidateTextContentStyles(handle);
+}
+
 void InstallTreeModelHooks(donner::components::TreeMutationContext& treeMutations,
                            const std::weak_ptr<DocumentState>& weakState,
                            SetAttributeFromMutationFn setAttributeFromMutation,
@@ -1816,7 +1825,14 @@ void InstallTreeModelHooks(donner::components::TreeMutationContext& treeMutation
                            setAttributeFromMutation, removeAttributeFromMutation,
                            applyTypedAttribute, reconcileNamespace);
   };
-  hooks.applyContents = [](EntityHandle handle) { ApplySvgModelContents(handle); };
+  hooks.applyContents = [](EntityHandle handle) {
+    auto& mutations = handle.registry()->ctx().get<donner::components::TreeMutationContext>();
+    if (std::exchange(mutations.parentWithCurrentText, entt::null) == handle.entity()) {
+      ApplyChangedChildElement(handle);
+    } else {
+      ApplySvgModelContents(handle);
+    }
+  };
   hooks.afterChanges =
       [weakState, setAttributeFromMutation, removeAttributeFromMutation,
        applyTypedAttribute](std::span<const donner::components::TreeChange> changes) {
