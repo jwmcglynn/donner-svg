@@ -1671,6 +1671,23 @@ double TextBackendSimple::crossSpanKern(FontHandle prevFont, float prevSizePx, F
   return OrientSimplePairAdjustment(adjustment, scale, isVertical, textOrientation, curCodepoint);
 }
 
+namespace {
+
+/// Whether the glyphs of a pair are the ones that \p context says are drawn, if it does.
+bool HasDrawnGlyphs(const TextBackend::ShapingContext* context, int previousGlyph,
+                    int currentGlyph) {
+  if (!context || !context->kernedPair) {
+    return true;
+  }
+  const auto isDrawn = [](int drawn, int glyph) {
+    return drawn == TextBackend::ShapingContext::ShapedPair::kAnyGlyph || drawn == glyph;
+  };
+  const auto& glyphs = context->kernedPair->glyphs;
+  return isDrawn(glyphs[0], previousGlyph) && isDrawn(glyphs[1], currentGlyph);
+}
+
+}  // namespace
+
 double TextBackendSimple::crossSpanKernWithVariations(FontHandle previousFont, float previousSize,
                                                       FontHandle currentFont, float currentSize,
                                                       uint32_t previousCodepoint,
@@ -1695,6 +1712,9 @@ double TextBackendSimple::crossSpanKernWithVariations(FontHandle previousFont, f
   }
   const int previousGlyph = stbtt_FindGlyphIndex(info, static_cast<int>(previousCodepoint));
   const int currentGlyph = stbtt_FindGlyphIndex(info, static_cast<int>(currentCodepoint));
+  if (!HasDrawnGlyphs(context, previousGlyph, currentGlyph)) {
+    return 0.0;
+  }
   TextBackend::ShapingContext::WorkBudget localVariableWork{0, 0};
   VariableShapingAdmission admission(fontManager_, previousFont, variations,
                                      SelectCallWork(context, localVariableWork));

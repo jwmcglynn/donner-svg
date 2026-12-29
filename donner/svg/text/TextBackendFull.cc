@@ -2155,31 +2155,78 @@ bool ShapeWithMetricAdmission(hb_font_t* parent, hb_buffer_t* buffer, const hb_f
   return admission.admitLayoutVariations(0, glyphs - characters) && !admission.rejected();
 }
 
-/// Returns the first advance of a bounded pair/solo probe without retaining callback state.
+/// Adds \p codepoints, in logical order, to \p buffer. The characters around the pair that
+/// \p context describes choose the joined forms of its letters.
+void AddProbeText(hb_buffer_t* buffer, std::span<const uint32_t> codepoints,
+                  const TextBackend::ShapingContext* context) {
+  if (context && context->kernedPair && codepoints.size() == 2) {
+    const auto& pair = *context->kernedPair;
+    const std::array text{pair.before, codepoints[0], codepoints[1], pair.after};
+    hb_buffer_add_codepoints(buffer, text.data(), text.size(), 1, 2);
+  } else {
+    hb_buffer_add_codepoints(buffer, codepoints.data(), codepoints.size(), 0, codepoints.size());
+  }
+}
+
+/// Whether the shaped \p buffer has the glyphs of the pair that \p context describes, if any.
+bool HasDrawnGlyphs(hb_buffer_t* buffer, const TextBackend::ShapingContext* context) {
+  if (!context || !context->kernedPair) {
+    return true;
+  }
+  using ShapedPair = TextBackend::ShapingContext::ShapedPair;
+  unsigned int count = 0;
+  const hb_glyph_info_t* infos = hb_buffer_get_glyph_infos(buffer, &count);
+  const auto& glyphs = context->kernedPair->glyphs;
+  return std::equal(glyphs.begin(), glyphs.end(), infos, infos + count,
+                    [](int glyph, const hb_glyph_info_t& info) {
+                      return glyph == ShapedPair::kAnyGlyph ||
+                             glyph == static_cast<int>(info.codepoint);
+                    });
+}
+
+/// Returns the first advance of the shaped \p buffer. With \p includesSecondOffset, returns the
+/// position of the second glyph of horizontal text instead, if there is one.
+std::optional<double> FirstAdvance(hb_buffer_t* buffer, hb_direction_t direction,
+                                   double pixelScaleX, double pixelScaleY,
+                                   bool includesSecondOffset) {
+  unsigned int count = 0;
+  const hb_glyph_position_t* positions = hb_buffer_get_glyph_positions(buffer, &count);
+  if (count == 0) {
+    return std::nullopt;
+  }
+  if (direction == HB_DIRECTION_TTB) {
+    return std::abs(static_cast<double>(positions[0].y_advance) * pixelScaleY);
+  }
+  double advance = positions[0].x_advance;
+  // INVARIANT: HarfBuzz returns right-to-left glyphs in visual order, and fonts kern such a pair by
+  // moving its logically first glyph, which is the second one here.
+  if (includesSecondOffset && count > 1) {
+    advance += positions[1].x_offset;
+  }
+  return advance * pixelScaleX;
+}
+
+/// Returns the first advance of a bounded pair/solo probe without retaining callback state. With a
+/// context, returns the position of the second glyph.
 std::optional<double> ShapeFirstAdvance(hb_font_t* font, std::span<const uint32_t> codepoints,
                                         hb_direction_t direction, double pixelScaleX,
                                         double pixelScaleY, GlyphMetricAdmission& admission,
                                         const TextBackend::ShapingContext* context = nullptr,
                                         bool enableKerning = true) {
   hb_buffer_t* buffer = hb_buffer_create();
-  hb_buffer_add_codepoints(buffer, codepoints.data(), codepoints.size(), 0, codepoints.size());
+  AddProbeText(buffer, codepoints, context);
   hb_buffer_set_direction(buffer, direction);
   hb_buffer_set_script(buffer, context ? HB_SCRIPT_INVALID : HB_SCRIPT_LATIN);
   hb_buffer_guess_segment_properties(buffer);
   const hb_feature_t withoutKerning{HB_TAG('k', 'e', 'r', 'n'), 0, 0, UINT_MAX};
   if (!ShapeWithMetricAdmission(font, buffer, enableKerning ? nullptr : &withoutKerning,
-                                enableKerning ? 0 : 1, admission)) {
+                                enableKerning ? 0 : 1, admission) ||
+      !HasDrawnGlyphs(buffer, context)) {
     hb_buffer_destroy(buffer);
     return std::nullopt;
   }
-  unsigned int count = 0;
-  const hb_glyph_position_t* positions = hb_buffer_get_glyph_positions(buffer, &count);
-  std::optional<double> advance;
-  if (count != 0) {
-    advance = direction == HB_DIRECTION_TTB
-                  ? std::abs(static_cast<double>(positions[0].y_advance) * pixelScaleY)
-                  : static_cast<double>(positions[0].x_advance) * pixelScaleX;
-  }
+  const std::optional<double> advance =
+      FirstAdvance(buffer, direction, pixelScaleX, pixelScaleY, context != nullptr);
   hb_buffer_destroy(buffer);
   return advance;
 }

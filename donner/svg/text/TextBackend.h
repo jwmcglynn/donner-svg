@@ -372,6 +372,18 @@ public:
     /// Analysis-only rlig comparison for font-dependent lam-alef candidate groups.
     bool suppressRligForAnalysis = false;
 
+    /// Two adjacent characters of shaped text.
+    struct ShapedPair {
+      static constexpr int kAnyGlyph = -1;  ///< Stands for a glyph of another face.
+
+      std::array<int, 2> glyphs{};  ///< Drawn glyph of each character, the left one first.
+      uint32_t before = 0;          ///< Character before the pair in logical order, or zero.
+      uint32_t after = 0;           ///< Character after the pair in logical order, or zero.
+    };
+    /// Limits the kerning of a pair to the glyphs that shaping chose in the text. A character that
+    /// was drawn with another glyph, such as a ligature or a small capital, is not kerned.
+    std::optional<ShapedPair> kernedPair;
+
     /// Shared admission for all primary/fallback calls while preparing contextual fragments.
     struct WorkBudget {
       size_t bytes;

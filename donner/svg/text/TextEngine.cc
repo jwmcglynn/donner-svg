@@ -11774,6 +11774,49 @@ private:
            runs_[item.run].glyphs[item.glyph].sideways;
   }
 
+  /// The glyph that \p address's cluster draws its first character with. Marks, which take no
+  /// space, can be next to it.
+  int bidiBaseGlyph(BidiGlyphAddress address) const {
+    const auto& glyphs = runs_[address.run].glyphs;
+    const auto space = [&](size_t index) {
+      return std::abs(glyphs[index].xAdvance) + std::abs(glyphs[index].yAdvance);
+    };
+    const auto isInCluster = [&](size_t index) {
+      return index < glyphs.size() && glyphs[index].cluster == glyphs[address.glyph].cluster;
+    };
+    size_t first = address.glyph;
+    while (first > 0 && isInCluster(first - 1)) {
+      --first;
+    }
+    size_t base = address.glyph;
+    for (size_t index = first; isInCluster(index); ++index) {
+      if (space(index) > space(base)) {
+        base = index;
+      }
+    }
+    return glyphs[base].glyphIndex;
+  }
+
+  /// The context to kern two adjacent glyphs in. If they were shaped in different contexts, their
+  /// kerning must not differ from that of text shaped as a whole.
+  TextBackend::ShapingContext bidiKerningContext(BidiGlyphAddress item, BidiGlyphAddress prior,
+                                                 bool isSameFace) const {
+    const auto& characters = normalBidi_.characters;
+    const auto& source = characters[item.character];
+    const auto& paragraph = normalBidi_.paragraphs[source.paragraph];
+    TextBackend::ShapingContext context = paragraph.contexts[source.shapingRun].shaping;
+    if (characters[prior.character].shapingRun != source.shapingRun) {
+      const size_t first = std::min(item.character, prior.character);
+      const size_t last = std::max(item.character, prior.character);
+      using ShapedPair = TextBackend::ShapingContext::ShapedPair;
+      context.kernedPair = ShapedPair{
+          {bidiBaseGlyph(prior), isSameFace ? bidiBaseGlyph(item) : ShapedPair::kAnyGlyph},
+          first > paragraph.first ? characters[first - 1].codepoint : 0,
+          last + 1 < paragraph.end ? characters[last + 1].codepoint : 0};
+    }
+    return context;
+  }
+
   double bidiCrossSpanKern(BidiGlyphAddress item, BidiGlyphAddress prior) const {
     const auto& source = normalBidi_.characters[item.character];
     const auto& priorSource = normalBidi_.characters[prior.character];
@@ -11798,10 +11841,10 @@ private:
                       runs_[item.run].fontVariationSettings)) {
       return 0;
     }
+    const TextBackend::ShapingContext context = bidiKerningContext(item, prior, priorFace == face);
     return backend_.crossSpanKernWithVariations(
         priorFace, runs_[prior.run].usedFontSizePx, face, runs_[item.run].usedFontSizePx,
-        priorSource.codepoint, source.codepoint, vertical, *orientation,
-        &normalBidi_.paragraphs[source.paragraph].contexts[source.shapingRun].shaping,
+        priorSource.codepoint, source.codepoint, vertical, *orientation, &context,
         {runs_[prior.run].fontVariationSettings, &variationWork_});
   }
 
