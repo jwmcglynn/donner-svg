@@ -14,6 +14,8 @@
 #include "donner/base/tests/ParseResultTestUtils.h"
 #include "donner/base/xml/XMLNode.h"
 #include "donner/base/xml/XMLWriter.h"
+#include "donner/base/xml/components/AttributesComponent.h"
+#include "donner/base/xml/components/TreeComponent.h"
 #include "donner/svg/AllSVGElements.h"
 #include "donner/svg/SVGDocument.h"
 #include "donner/svg/parser/SVGParser.h"
@@ -121,8 +123,9 @@ TEST(SVGWriterTests, RefusesInvalidElementNames) {
   SVGDocument document = ParseOrFail(R"(<svg xmlns="http://www.w3.org/2000/svg"/>)");
   xml::XMLDocument xmlDoc = document.xmlDocument();
   xml::XMLNode bad = xml::XMLNode::CreateElementNode(xmlDoc, "1invalid");
-  xml::XMLNode root = xmlDoc.root().firstChild().value();
-  root.appendChild(bad);
+  const EntityHandle root = document.svgElement().entityHandle();
+  root.get<donner::components::TreeComponent>().appendChild(*root.registry(),
+                                                            bad.entityHandle().entity());
 
   const auto written = WriteSvg(document);
   ASSERT_THAT(written, testing::Not(HoldsValue(testing::_)));
@@ -152,9 +155,9 @@ TEST(SVGWriterTests, AcceptsLexicalQualifiedAttributeNamesAndRefusesMalformedOne
   for (const std::string_view badName : {"a:b:c", ":bad", "bad:"}) {
     SCOPED_TRACE(badName);
     SVGDocument document = ParseOrFail(R"(<svg xmlns="http://www.w3.org/2000/svg"/>)");
-    xml::XMLDocument xmlDoc = document.xmlDocument();
-    xml::XMLNode root = xmlDoc.root().firstChild().value();
-    root.setAttribute(xml::XMLQualifiedNameRef(badName), "v");
+    const EntityHandle root = document.svgElement().entityHandle();
+    root.get<donner::components::AttributesComponent>().setAttribute(
+        *root.registry(), xml::XMLQualifiedNameRef(badName), RcString("v"));
 
     const auto badWritten = WriteSvg(document);
     ASSERT_THAT(badWritten, testing::Not(HoldsValue(testing::_)));
