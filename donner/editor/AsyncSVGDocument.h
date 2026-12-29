@@ -197,6 +197,12 @@ public:
   /// @return True if the document took one of them.
   bool retryDrafts();
 
+  /// Publish the diagnostic of the broken text again after commands moved it, unless a command
+  /// published something else.
+  ///
+  /// @param before Diagnostic of the broken text before the commands.
+  void publishMovedDiagnostic(const std::optional<ParseDiagnostic>& before);
+
   /// Publish the diagnostic of the document's own source in place of the last one, which is about
   /// an edit that was refused and that the user has taken back.
   void discardRefusedEditDiagnostic();

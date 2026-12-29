@@ -2089,16 +2089,51 @@ bool RevertsToExpectedPane(const std::vector<UndoTextChange>& changes, std::stri
   return reverted == expectedPane;
 }
 
-std::optional<UndoTextChange> BuildMinimalPaneUndoChange(const AsyncSVGDocument& document,
-                                                         std::string_view beforeSource) {
-  const std::optional<UndoTextChange> change =
+/// The last changes of \p changes that lead from \p beforeSource to the accepted text of
+/// \p document. Each one is at its own place in the pane, so broken text between them is in none.
+///
+/// @return The changes, or `std::nullopt` if the document changed in another way.
+std::optional<std::vector<UndoTextChange>> FindChangesSince(
+    const AsyncSVGDocument& document, const std::vector<UndoTextChange>& changes,
+    std::string_view beforeSource) {
+  std::string source(document.sourceText());
+  svg::source::SourceDraftList drafts = document.sourceView().drafts();
+  for (std::size_t i = changes.size(); i > 0; --i) {
+    const UndoTextChange& change = changes[i - 1];
+    const std::size_t offset = drafts.paneToDocumentOffset(change.offset);
+    if (offset > source.size() || source.compare(offset, change.newBytes.size(), change.newBytes)) {
+      return std::nullopt;
+    }
+    source.replace(offset, change.newBytes.size(), change.oldBytes);
+    drafts.shiftAfterDocumentEdit(offset, change.newBytes.size(), change.oldBytes.size());
+    if (source == beforeSource) {
+      return std::vector<UndoTextChange>(changes.begin() + static_cast<std::ptrdiff_t>(i - 1),
+                                         changes.end());
+    }
+  }
+  return std::nullopt;
+}
+
+/// The changes of the pane text since the accepted text was \p beforeSource.
+///
+/// @param recorded Changes that commands made, with older ones in front.
+std::vector<UndoTextChange> BuildPaneUndoChanges(const AsyncSVGDocument& document,
+                                                 const std::vector<UndoTextChange>& recorded,
+                                                 std::string_view beforeSource) {
+  std::optional<UndoTextChange> change =
       computeMinimalUndoTextChange(beforeSource, document.sourceText());
   if (!change.has_value()) {
-    return std::nullopt;
+    return {};
   }
-  UndoTextChange paneChange = *change;
-  paneChange.offset = document.sourceView().documentToPaneOffset(paneChange.offset);
-  return paneChange;
+  const svg::source::SourceView& view = document.sourceView();
+  if (view.drafts().overlaps(change->offset, change->offset + change->newBytes.size())) {
+    if (std::optional<std::vector<UndoTextChange>> changes =
+            FindChangesSince(document, recorded, beforeSource)) {
+      return *std::move(changes);
+    }
+  }
+  change->offset = view.documentToPaneOffset(change->offset);
+  return {*std::move(change)};
 }
 
 }  // namespace
@@ -2230,13 +2265,11 @@ void EditorApp::consumePendingDocumentSourceUndo() {
         RevertsToExpectedPane(unrecordedCanvasChanges_, document_.paneText(),
                               pendingDocumentSourceUndo_->beforePane)) {
       step.changes = std::exchange(unrecordedCanvasChanges_, {});
-    } else if (std::optional<UndoTextChange> paneChange =
-                   BuildMinimalPaneUndoChange(document_, pendingDocumentSourceUndo_->beforeSource);
-               paneChange.has_value()) {
-      unrecordedCanvasChanges_.clear();
-      step.changes.push_back(std::move(*paneChange));
     } else {
-      unrecordedCanvasChanges_.clear();
+      const std::vector<UndoTextChange> recorded = std::exchange(unrecordedCanvasChanges_, {});
+      step.changes = BuildPaneUndoChanges(
+          document_, flushResult.replacedDocument ? std::vector<UndoTextChange>{} : recorded,
+          pendingDocumentSourceUndo_->beforeSource);
     }
     if (!step.changes.empty()) {
       step.selectionBefore = std::move(pendingDocumentSourceUndo_->selectionBefore);
