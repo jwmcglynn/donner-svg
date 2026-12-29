@@ -547,6 +547,9 @@ bool EditorShell::synchronizeSourceBeforeSave(std::string* error, bool* retryWhe
     documentSyncController_.applyPendingWritebacks(app_, selectTool_, textEditor_);
     documentSyncController_.handleTextEdits(app_, textEditor_, /*deltaSeconds=*/1.0f);
   }
+  // INVARIANT: A canvas edit can leave drafts to check again. Do that now, because only then the
+  // document knows whether its text is over a limit and must not be saved.
+  documentSyncController_.flushPendingTextEdits(app_, textEditor_);
 
   if (!app_.document().queue().empty()) {
     if (retryWhenReady != nullptr) {
