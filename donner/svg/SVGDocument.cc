@@ -866,6 +866,7 @@ void MarkSubtreeReplaced(EntityHandle handle) {
   }
 
   donner::components::ForAllChildrenRecursive(handle, [&](EntityHandle descendant) {
+    ++renderState.counters.replacedSubtreeVisits;
     if (descendant.entity() != handle.entity() &&
         descendant.all_of<components::ElementTypeComponent>()) {
       descendant.get_or_emplace<components::DirtyFlagsComponent>().mark(
@@ -1527,6 +1528,7 @@ SVGDocument::SVGDocument(SVGDocumentHandle documentState, Settings settings,
   treeMutations.setValue = components::TreeMutation::SetValue;
   InstallRemovedNodeCallbacks(treeMutations, documentState_);
   treeMutations.isRetainedWhenDetached = components::NodeLifetimeCollector::IsRetained;
+  treeMutations.isWhitespaceText = components::TreeMutation::IsWhitespaceText;
   // INVARIANT: Capture a weak pointer. The registry owns this callback, so a strong one would keep
   // the document alive forever.
   treeMutations.directChange = [weakState = std::weak_ptr<DocumentState>(documentState_)](
@@ -3483,6 +3485,16 @@ bool HasProjectedAncestor(Registry& registry, Entity entity,
   return false;
 }
 
+/// Mark the document below \p root once, however many nodes \p mutations removed.
+void MarkDocumentIfNodesWereRemoved(std::span<const xml::XMLMutation> mutations,
+                                    EntityHandle root) {
+  if (std::ranges::any_of(mutations, [](const xml::XMLMutation& mutation) {
+        return mutation.kind == xml::XMLMutation::Kind::NodeRemoved;
+      })) {
+    MarkSubtreeReplaced(root);
+  }
+}
+
 void ShiftUnprojectedStylesheetOffsets(Registry& registry,
                                        const std::unordered_set<Entity>& projectedRoots,
                                        const std::unordered_set<Entity>& reprojectedStylesheets,
@@ -3540,6 +3552,7 @@ void SVGDocument::applyXMLMutations(xml::ApplySourceEditResult& result, bool sou
       projectedRoots.insert(mutation.node.entityHandle().entity());
     }
   }
+  MarkDocumentIfNodesWereRemoved(result.mutations, rootEntityHandle());
   ShiftUnprojectedStylesheetOffsets(documentState_->registry(), projectedRoots,
                                     reprojectedStylesheets, result.sourceDeltas);
 }
@@ -3574,17 +3587,18 @@ std::optional<ParseDiagnostic> SVGDocument::applyXMLMutation(
 
   if (mutation.kind == xml::XMLMutation::Kind::NodeRemoved) {
     RemoveLinkedStylesheet(mutation.node.entityHandle(), rootEntityHandle());
-    MarkSubtreeReplaced(rootEntityHandle());
+    // INVARIANT: Leave the document mark to applyXMLMutations(). Marking it here would visit the
+    // whole document again for each removed node.
     return std::nullopt;
   }
 
   if (mutation.kind == xml::XMLMutation::Kind::NodeInserted) {
-    if (std::optional<ParseDiagnostic> diagnostic =
-            projectXMLSubtree(mutation.node, /*contentsReparsed=*/true)) {
-      return diagnostic;
-    }
+    // INVARIANT: Mark the subtree even if there is an error. Everything except the rejected
+    // attribute or text has changed.
+    std::optional<ParseDiagnostic> diagnostic =
+        projectXMLSubtree(mutation.node, /*contentsReparsed=*/true);
     MarkSubtreeReplaced(mutation.node.entityHandle());
-    return std::nullopt;
+    return diagnostic;
   }
 
   const EntityHandle handle = mutation.node.entityHandle();
@@ -3597,12 +3611,10 @@ std::optional<ParseDiagnostic> SVGDocument::applyXMLMutation(
     return applyAttributeXMLMutation(mutation, handle, markSettledTransformPaint);
   }
   if (mutation.kind == xml::XMLMutation::Kind::SubtreeReplaced) {
-    if (std::optional<ParseDiagnostic> diagnostic =
-            projectXMLSubtree(mutation.node, /*contentsReparsed=*/true)) {
-      return diagnostic;
-    }
+    std::optional<ParseDiagnostic> diagnostic =
+        projectXMLSubtree(mutation.node, /*contentsReparsed=*/true);
     MarkSubtreeReplaced(handle);
-    return std::nullopt;
+    return diagnostic;
   }
 
   UTILS_UNREACHABLE();
@@ -3803,53 +3815,57 @@ std::optional<ParseDiagnostic> SVGDocument::projectXMLSubtree(const xml::XMLNode
     const auto rootXml = xml::XMLNode::TryCast(rootEntityHandle());
     return rootXml ? projectXMLSubtree(*rootXml, contentsReparsed) : std::nullopt;
   }
-  std::optional<ParseDiagnostic> diagnostic = projectXMLSubtreeContents(node, contentsReparsed);
-  if (diagnostic && contentsReparsed && node.type() == xml::XMLNode::Type::Element) {
-    components::RejectSelectorContentProjection(node.entityHandle());
-  }
-  return diagnostic;
-}
-
-std::optional<ParseDiagnostic> SVGDocument::projectXMLSubtreeContents(const xml::XMLNode& node,
-                                                                      bool contentsReparsed) {
   if (node.type() != xml::XMLNode::Type::Element) {
     return std::nullopt;
   }
+  return projectXMLElementSubtree(node, contentsReparsed);
+}
 
+std::optional<ParseDiagnostic> SVGDocument::projectXMLElementSubtree(const xml::XMLNode& node,
+                                                                     bool contentsReparsed) {
   const EntityHandle handle = node.entityHandle();
   const ProjectedElement projected = EnsureProjectedElementComponents(handle, node);
 
-  if (std::optional<ParseDiagnostic> diagnostic = ReserveProjectedAttributes(handle, node)) {
-    return diagnostic;
+  std::optional<ParseDiagnostic> attributeDiagnostic;
+  std::optional<ParseDiagnostic> contentDiagnostic = ReserveProjectedAttributes(handle, node);
+  if (!contentDiagnostic) {
+    attributeDiagnostic = projectXMLAttributes(node, projected.builtTypedElement);
+    contentDiagnostic = projectXMLElementText(node, projected.builtTypedElement, contentsReparsed);
+  }
+  if (contentDiagnostic) {
+    if (contentsReparsed) {
+      components::RejectSelectorContentProjection(handle);
+    }
+    return attributeDiagnostic ? attributeDiagnostic : contentDiagnostic;
   }
 
-  if (std::optional<ParseDiagnostic> diagnostic =
-          projectXMLAttributes(node, projected.builtTypedElement)) {
-    return diagnostic;
+  components::CompleteSelectorContentProjection(handle, contentsReparsed);
+  std::optional<ParseDiagnostic> firstDiagnostic = std::move(attributeDiagnostic);
+  // INVARIANT: Do not stop at an invalid attribute or at an error in a child. The XML tree already
+  // has all children, and the SVG tree would lack those that are skipped.
+  for (std::optional<xml::XMLNode> child = node.firstChild(); child.has_value();
+       child = child->nextSibling()) {
+    std::optional<ParseDiagnostic> diagnostic = projectXMLSubtree(*child, contentsReparsed);
+    if (!firstDiagnostic) {
+      firstDiagnostic = std::move(diagnostic);
+    }
   }
+  return firstDiagnostic;
+}
+
+std::optional<ParseDiagnostic> SVGDocument::projectXMLElementText(const xml::XMLNode& node,
+                                                                  bool builtTypedElement,
+                                                                  bool contentsReparsed) {
   // INVARIANT: Parse descriptive text again only if the contents were reparsed. An existing element
   // that is projected again for another reason, such as an `xmlns` edit on an ancestor, keeps its
   // text.
-  if (!projected.builtTypedElement && contentsReparsed) {
+  if (!builtTypedElement && contentsReparsed) {
     if (std::optional<ParseDiagnostic> diagnostic = reparseDescriptiveText(node)) {
       return diagnostic;
     }
   }
-
-  if (std::optional<ParseDiagnostic> diagnostic = ProjectTextAndStyleContents(
-          handle, node, projected.builtTypedElement || contentsReparsed)) {
-    return diagnostic;
-  }
-
-  components::CompleteSelectorContentProjection(handle, contentsReparsed);
-  for (std::optional<xml::XMLNode> child = node.firstChild(); child.has_value();
-       child = child->nextSibling()) {
-    if (std::optional<ParseDiagnostic> diagnostic = projectXMLSubtree(*child, contentsReparsed)) {
-      return diagnostic;
-    }
-  }
-
-  return std::nullopt;
+  return ProjectTextAndStyleContents(node.entityHandle(), node,
+                                     builtTypedElement || contentsReparsed);
 }
 
 }  // namespace donner::svg

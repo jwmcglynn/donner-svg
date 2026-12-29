@@ -1,0 +1,2 @@
+@font-face { font-family: A; src: local(Gentium Bold), local("B"), url(a) format(woff2) tech(variations, color-COLRv1), url("b" c d(1)) format("woff2-variations"); }
+@font-face { font-family: B; src: url(a); src: url(b) tech(variations) format(woff), url(c) format(), url(d) tech(,), local(inherit), url(e) format("") junk; }
