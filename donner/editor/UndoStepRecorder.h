@@ -30,7 +30,8 @@ struct UndoStartState {
   std::string pane;
   /// Number of changes in the recorder's list at the start.
   std::size_t changeIndex = 0;
-  /// True if an earlier part of the edit is a step of its own already.
+  /// True if earlier changes of the edit are not kept for its step any more, because they are in a
+  /// step of their own.
   bool partRecorded = false;
 };
 
@@ -141,6 +142,10 @@ public:
    * @param edit Changes of the other edit, which are in the pane already.
    */
   void divideAtOtherEdit(std::span<const UndoTextChange> edit);
+
+  /// Record what an edit that is still going on changed until now as a step, before an undo or redo.
+  /// The edit goes on behind it. Does nothing while commands are queued.
+  void recordOpenEdits();
 
   /// Note that another document was opened by a queued command.
   void documentReplaced();
