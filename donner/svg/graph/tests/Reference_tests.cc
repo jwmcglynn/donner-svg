@@ -148,6 +148,25 @@ TEST(ReferenceTest, SameDocumentId) {
   EXPECT_EQ(Reference("").sameDocumentId(), "");
 }
 
+TEST(ReferenceTest, OnlyFragmentsAreInARegistryWithoutADocument) {
+  const Registry registry;
+  EXPECT_FALSE(Reference("#a").isExternal(registry));
+  EXPECT_FALSE(Reference("").isExternal(registry));
+  EXPECT_FALSE(Reference("data:image/svg+xml,x").isExternal(registry));
+  EXPECT_TRUE(Reference("file.svg#a").isExternal(registry));
+  EXPECT_TRUE(Reference("file.svg").isExternal(registry));
+  EXPECT_EQ(Reference("#a").sameDocumentId(registry), "a");
+  EXPECT_EQ(Reference("file.svg#a").sameDocumentId(registry), "");
+}
+
+TEST(ReferenceTest, WithIdChangesOnlyTheFragment) {
+  EXPECT_EQ(Reference(" #a ").withId("b"), "#b");
+  EXPECT_EQ(Reference("").withId("b"), "#b");
+  EXPECT_EQ(Reference("./a b.svg?q#a").withId("a%20b"), "./a b.svg?q#a%2520b");
+  EXPECT_EQ(Reference("./a b.svg?q#a").withId("50%"), "./a b.svg?q#50%");
+  EXPECT_EQ(Reference("a.svg").withId("b"), "a.svg#b");
+}
+
 TEST(ReferenceTest, UrlForIdNamesTheId) {
   EXPECT_EQ(Reference::UrlForId("a"), "#a");
   EXPECT_EQ(Reference::UrlForId("a%20b"), "#a%2520b");

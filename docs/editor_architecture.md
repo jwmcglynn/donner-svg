@@ -288,7 +288,10 @@ Attached live-DOM writes enter through two explicit, guarded paths:
   session (including before a save), and bumps a `frameVersion` counter; full document
   replacements bump a separate `documentGeneration`. Both are atomics the render worker can
   poll. `applySourceEdit()` routes incremental XML-source edits
-  through `donner/base/xml` for structured editing.
+  through `donner/base/xml` for structured editing. `setDocumentUrl()` holds the URL of the open
+  file, which `EditorApp::setCurrentFilePath()` derives, and every parse gets it, so a reference
+  through the file name (`drawing.svg#a`) names an element of the document. Editor code that asks
+  what a reference names uses the `Reference` functions that take the document's `Registry`.
 - **`CommandQueue`** (`donner/editor/CommandQueue.h`) is UI-thread-only and
   coalesces on flush: `ReplaceDocument` is exclusive and drops earlier commands, and
   `PasteShapes` is exclusive the same way; repeated `SetTransform` on the

@@ -1351,6 +1351,30 @@ donner_cc_test(
 )
 
 donner_cc_test(
+    name = "document_url_tests",
+    srcs = ["DocumentUrl_tests.cc"],
+    opens_gpu_device = True,
+    variants = [
+        "text_full",
+        "geode",
+    ],
+    deps = [
+        ":renderer_test_utils",
+        ":rgba_test_matchers",
+        "//donner/base",
+        "//donner/base:base_test_utils",
+        "//donner/editor/tests:bitmap_golden_compare",
+        "//donner/svg",
+        "//donner/svg/internal:document_url",
+        "//donner/svg/parser",
+        "//donner/svg/resources:resource_loader_interface",
+        "//donner/svg/resources:url_reference",
+        "//donner/svg/text:text_tier_test_utils",
+        "@com_google_gtest//:gtest_main",
+    ],
+)
+
+donner_cc_test(
     name = "reference_invalidation_tests",
     srcs = ["ReferenceInvalidation_tests.cc"],
     opens_gpu_device = True,

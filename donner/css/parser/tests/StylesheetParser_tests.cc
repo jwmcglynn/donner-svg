@@ -197,6 +197,23 @@ TEST(StylesheetParser, ConditionalRulesGovernFontFaces) {
                                              FontFaceIs("C2", testing::SizeIs(1))));
 }
 
+TEST(StylesheetParser, EditDeclarationsReachesRulesThatDoNotApplyYet) {
+  constexpr std::string_view source = R"(
+    a { fill: red; }
+    @media print { b { fill: red; } }
+  )";
+  ParseWarningSink warnings;
+  Stylesheet sheet = StylesheetParser::Parse(source, warnings);
+  ASSERT_THAT(sheet.rules(), testing::SizeIs(1));
+  sheet.editDeclarations([](Declaration& declaration) { declaration.name = RcString("stroke"); });
+  const auto isStroke = testing::Field(&SelectorRule::declarations,
+                                       ElementsAre(testing::Field(&Declaration::name, "stroke")));
+  EXPECT_THAT(sheet.rules(), ElementsAre(isStroke));
+  EXPECT_TRUE(StylesheetParser::ApplyMediaEnvironment(
+      sheet, {.settings = {.mediaType = MediaType::Print}}));
+  EXPECT_THAT(sheet.rules(), ElementsAre(isStroke, isStroke));
+}
+
 TEST(StylesheetParser, ApplyMediaEnvironmentSwitchesRules) {
   constexpr std::string_view source = R"(
     a { fill: red; }

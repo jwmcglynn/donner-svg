@@ -314,7 +314,7 @@ private:
                               .pendingSubstitution = paint.pendingSubstitution});
     }
     for (const PaintServerUsageIndex::RuleDeclaration& declaration : declarations) {
-      if (declaration.reference.has_value() && !declaration.reference->isExternal()) {
+      if (declaration.reference.has_value()) {
         pinnedReferences_.push_back(*declaration.reference);
       }
     }
@@ -337,7 +337,7 @@ private:
     asPaint.name = RcString(PaintPropertyName(PaintProperty::Fill));
     const std::optional<svg::Reference> reference =
         ReferenceOf(ParseDeclarationPaint(asPaint, PaintProperty::Fill).paint);
-    if (reference.has_value() && !reference->isExternal()) {
+    if (reference.has_value()) {
       pinnedReferences_.push_back(*reference);
     }
   }
@@ -499,7 +499,7 @@ private:
   void addUser(const svg::SVGElement& element, GradientReferenceKind kind,
                std::optional<PaintProperty> property,
                const std::optional<svg::Reference>& reference) {
-    if (!reference.has_value() || reference->isExternal()) {
+    if (!reference.has_value() || reference->isExternal(document_.unsafeRegistry())) {
       return;
     }
     const std::string_view href(reference->href);
@@ -556,7 +556,7 @@ private:
 
   /// Remember the id named by an unresolved same-document \p reference.
   void recordMissingId(const svg::Reference& reference) {
-    const RcString id = reference.sameDocumentId();
+    const RcString id = reference.sameDocumentId(document_.unsafeRegistry());
     if (id.empty()) {
       return;
     }
@@ -678,7 +678,7 @@ GradientUsers PaintServerUsageIndex::usersOf(const svg::SVGElement& gradient) co
 
 std::optional<svg::SVGElement> PaintServerUsageIndex::resolve(
     const svg::Reference& reference) const {
-  if (reference.isExternal() || elementsByEntity_.empty()) {
+  if (elementsByEntity_.empty()) {
     return std::nullopt;
   }
   const svg::SVGElement& anyElement = elementsByEntity_.begin()->second;
@@ -707,7 +707,7 @@ PaintServerUsageIndex::TemplateChain PaintServerUsageIndex::templateChain(
     }
     chain.gradients.push_back(*current);
     const std::optional<svg::Reference> href = GradientHref(*current);
-    if (href.has_value() && href->isExternal()) {
+    if (href.has_value() && href->isExternal(*current->entityHandle().registry())) {
       chain.external = true;
       break;
     }
@@ -829,16 +829,18 @@ ElementPaint ClassifyGradient(const PaintServerUsageIndex& index, const svg::SVG
 
 ElementPaint ClassifyReference(const PaintServerUsageIndex& index, const svg::SVGElement& element,
                                const svg::PaintServer::ElementReference& reference) {
-  if (reference.reference.isExternal()) {
+  if (reference.reference.isExternal(*element.entityHandle().registry())) {
     return ReadOnlyPaint(element, PaintReadOnlyReason::ExternalReference);
   }
   const std::optional<svg::SVGElement> target = index.resolve(reference.reference);
   if (!target.has_value() && !index.complete()) {
-    // The walk may have stopped before reaching the target, or an unseen rule may name it.
+    // INVARIANT: In an incomplete index, a target that is not found can still exist. The walk may
+    // have stopped before it.
     return ReadOnlyPaint(element, PaintReadOnlyReason::UsersUnknown);
   }
   if (!target.has_value()) {
-    // A missing paint server renders its fallback color, or nothing.
+    // SPEC: SVG 2 section 13.2 (Specifying paint): a reference to a missing paint server renders
+    // the fallback, or nothing if there is none.
     if (reference.fallback.has_value()) {
       return ElementPaint{
           .element = element, .kind = PaintKind::Solid, .color = reference.fallback};
