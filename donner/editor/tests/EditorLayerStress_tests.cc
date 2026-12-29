@@ -83,8 +83,7 @@ Box2d TileScreenRect(const RenderResult::CompositedTile& tile, const ViewportSta
   return Box2d(topLeft, topLeft + size);
 }
 
-bool DrainDragWritebackAndQueueReparse(EditorApp& app, SelectTool& selectTool,
-                                       std::string* source) {
+bool DrainDragWriteback(EditorApp& app, SelectTool& selectTool, std::string* source) {
   auto completed = selectTool.consumeCompletedDragWriteback();
   if (!completed.has_value()) {
     return false;
@@ -93,16 +92,6 @@ bool DrainDragWritebackAndQueueReparse(EditorApp& app, SelectTool& selectTool,
     (void)app.flushFrame();
   }
   *source = std::string(app.document().sourceText());
-  app.applyMutation(EditorCommand::ReplaceDocumentCommand(*source, /*preserveUndoOnReparse=*/true));
-  return true;
-}
-
-bool DrainElementRemoveWritebacksAndQueueReparse(EditorApp& app, std::string* source) {
-  if (!app.hasDocument() || !app.document().hasSourceView()) {
-    return false;
-  }
-  *source = std::string(app.document().sourceText());
-  app.applyMutation(EditorCommand::ReplaceDocumentCommand(*source, /*preserveUndoOnReparse=*/true));
   return true;
 }
 
@@ -116,7 +105,6 @@ std::optional<RenderResult> RequestRenderAndWait(RenderWorker& renderWorker,
     request.captureCpuSnapshot = true;
     request.version = version;
     request.documentGeneration = app.document().documentGeneration();
-    request.structuralRemap = app.document().consumePendingStructuralRemap();
     request.selectedEntity = SelectedGraphicsEntity(app);
     if (auto preview = selectTool.activeDragPreview(); preview.has_value()) {
       request.dragPreview = RenderRequest::DragPreview{
@@ -265,7 +253,6 @@ protected:
     request.captureCpuSnapshot = true;
     request.version = version;
     request.documentGeneration = app_.document().documentGeneration();
-    request.structuralRemap = app_.document().consumePendingStructuralRemap();
     request.selectedEntity = SelectedGraphicsEntity(app_);
     if (auto preview = selectTool_.activeDragPreview(); preview.has_value()) {
       request.dragPreview = RenderRequest::DragPreview{
@@ -329,9 +316,8 @@ protected:
   void ReleaseWritebackAndPostSettlingRender(std::string_view phase,
                                              const Vector2d& documentPoint) {
     selectTool_.onMouseUp(app_, documentPoint);
-    ASSERT_TRUE(DrainDragWritebackAndQueueReparse(app_, selectTool_, &source_))
+    ASSERT_TRUE(DrainDragWriteback(app_, selectTool_, &source_))
         << phase << ": missing drag writeback";
-    ASSERT_TRUE(app_.flushFrame()) << phase << ": writeback reparse did not flush";
     SetCanvasSize(canvasSize_);
     renderWorker_.requestRender(BuildRenderRequest(++version_));
     ASSERT_TRUE(renderWorker_.isBusy()) << phase << ": settling render did not start";
@@ -347,9 +333,7 @@ protected:
     }
     ASSERT_TRUE(app_.flushFrame()) << phase << ": delete mutation did not flush";
 
-    ASSERT_TRUE(DrainElementRemoveWritebacksAndQueueReparse(app_, &source_))
-        << phase << ": delete source writeback failed";
-    ASSERT_TRUE(app_.flushFrame()) << phase << ": delete writeback reparse did not flush";
+    source_ = std::string(app_.document().sourceText());
     SetCanvasSize(canvasSize_);
 
     renderWorker_.requestRender(BuildRenderRequest(++version_));
@@ -485,9 +469,8 @@ protected:
 
   void ReleaseAndWriteback(std::string_view phase, const Vector2d& documentPoint) {
     selectTool_.onMouseUp(app_, documentPoint);
-    ASSERT_TRUE(DrainDragWritebackAndQueueReparse(app_, selectTool_, &source_))
+    ASSERT_TRUE(DrainDragWriteback(app_, selectTool_, &source_))
         << phase << ": missing drag writeback";
-    ASSERT_TRUE(app_.flushFrame()) << phase << ": writeback reparse did not flush";
     SetCanvasSize(canvasSize_);
     ExpectSettledMatchesReference(phase);
   }
@@ -535,7 +518,7 @@ TEST_F(EditorLayerStressTest, DragZoomWritebackStressKeepsCompositionAlignedAndD
   ExpectSettledMatchesReference("final zoomed settle");
 
   EXPECT_EQ(renderWorker_.compositorResetCountForTesting(), 0u)
-      << "structurally-equivalent drag writebacks should remap, not reset the compositor";
+      << "drag writebacks must not reset the compositor";
   EXPECT_EQ(renderWorker_.compositorReconstructCountForTesting(), 1u)
       << "stress sequence rebuilt the compositor; cached layers should survive";
 }

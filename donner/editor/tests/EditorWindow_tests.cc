@@ -469,7 +469,6 @@ std::optional<RenderResult> RenderSelectedPromotedPreview(
   RenderRequest request(renderer, app.document().document());
   request.version = version;
   request.documentGeneration = app.document().documentGeneration();
-  request.structuralRemap = app.document().consumePendingStructuralRemap();
   request.selectedEntity = selectedEntity;
   request.dragPreview = RenderRequest::DragPreview{
       .entity = selectedEntity,

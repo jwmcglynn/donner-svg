@@ -183,7 +183,6 @@ TEST_F(CommandQueueTest, EmptyFlushReturnsNothing) {
   const auto& effective = flushResult.effectiveCommands;
   EXPECT_THAT(effective, IsEmpty());
   EXPECT_FALSE(flushResult.hadReplaceDocument);
-  EXPECT_FALSE(flushResult.preserveUndoOnReparse);
   EXPECT_TRUE(queue.empty());
 }
 
@@ -240,7 +239,6 @@ TEST_F(CommandQueueTest, ReplaceDocumentDropsAllPriorCommands) {
   EXPECT_THAT(effective, ElementsAre(AllOf(CommandKindIs(EditorCommand::Kind::ReplaceDocument),
                                            CommandBytesIs("<svg/>"))));
   EXPECT_TRUE(flushResult.hadReplaceDocument);
-  EXPECT_FALSE(flushResult.preserveUndoOnReparse);
 }
 
 TEST_F(CommandQueueTest, CommandsAfterReplaceDocumentSurvive) {
@@ -272,34 +270,6 @@ TEST_F(CommandQueueTest, MultipleReplaceDocumentKeepsOnlyLatestAndCommandsAfter)
           AllOf(CommandKindIs(EditorCommand::Kind::ReplaceDocument), CommandBytesIs("second")),
           AllOf(CommandKindIs(EditorCommand::Kind::SetTransform), CommandElementIdIs("c"))));
   EXPECT_TRUE(flushResult.hadReplaceDocument);
-  EXPECT_FALSE(flushResult.preserveUndoOnReparse);
-}
-
-TEST_F(CommandQueueTest, PreserveUndoReparseSurvivesSingleReplaceDocumentBatch) {
-  CommandQueue queue;
-  queue.push(EditorCommand::ReplaceDocumentCommand("writeback", /*preserveUndoOnReparse=*/true));
-
-  const auto flushResult = queue.flush();
-  const auto& effective = flushResult.effectiveCommands;
-  EXPECT_THAT(effective,
-              ElementsAre(AllOf(
-                  CommandKindIs(EditorCommand::Kind::ReplaceDocument), CommandBytesIs("writeback"),
-                  Field("preserveUndoOnReparse", &EditorCommand::preserveUndoOnReparse, true))));
-  EXPECT_TRUE(flushResult.hadReplaceDocument);
-  EXPECT_TRUE(flushResult.preserveUndoOnReparse);
-}
-
-TEST_F(CommandQueueTest, UserReplaceInMixedBatchClearsPreserveUndoMetadata) {
-  CommandQueue queue;
-  queue.push(EditorCommand::ReplaceDocumentCommand("writeback", /*preserveUndoOnReparse=*/true));
-  queue.push(EditorCommand::ReplaceDocumentCommand("user-edit"));
-
-  const auto flushResult = queue.flush();
-  const auto& effective = flushResult.effectiveCommands;
-  EXPECT_THAT(effective, ElementsAre(AllOf(CommandKindIs(EditorCommand::Kind::ReplaceDocument),
-                                           CommandBytesIs("user-edit"))));
-  EXPECT_TRUE(flushResult.hadReplaceDocument);
-  EXPECT_FALSE(flushResult.preserveUndoOnReparse);
 }
 
 TEST_F(CommandQueueTest, ClearDropsPendingWithoutFlushing) {

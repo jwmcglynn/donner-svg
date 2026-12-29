@@ -44,11 +44,6 @@ public:
 
     /// True when any ReplaceDocument was drained from the raw pending batch.
     bool hadReplaceDocument = false;
-
-    /// True only when the drained batch contained at least one
-    /// ReplaceDocument and every drained ReplaceDocument carried the
-    /// preserve-undo marker.
-    bool preserveUndoOnReparse = false;
   };
 
   /// Push a command onto the queue. UI thread only.

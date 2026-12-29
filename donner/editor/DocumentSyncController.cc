@@ -807,9 +807,7 @@ void DocumentSyncController::applyPendingWritebacks(EditorApp& app, SelectTool& 
   // flush their own edits, and any later flush resets lastFlushResult() before this runs.
   const std::vector<xml::XMLSourceDelta> sourceDeltas =
       takeSourceDeltasOrMirrorWholeSource(app, textEditor);
-  if (lastFlush.forceWholeSourceMirror ||
-      (lastFlush.replacedDocument && lastFlush.preserveUndoOnReparse && app.hasDocument() &&
-       !app.document().lastParseError().has_value())) {
+  if (lastFlush.forceWholeSourceMirror) {
     (void)mirrorWholeSource(app, textEditor);
     if (lastFlush.undoCursorAfter.has_value()) {
       textEditor.setCursorPosition(

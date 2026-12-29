@@ -2211,7 +2211,6 @@ TEST(RenderWorkerTest, SelectedPathStyleChangePublishesFreshPromotedLayerPixels)
     RenderRequest request(renderer, app.document().document());
     request.version = version;
     request.documentGeneration = app.document().documentGeneration();
-    request.structuralRemap = app.document().consumePendingStructuralRemap();
     request.selectedEntity = entity;
     request.dragPreview = RenderRequest::DragPreview{
         .entity = entity,
@@ -2429,7 +2428,6 @@ TEST(RenderWorkerE2ETest, DragOThenSelectEDoesNotAdvanceExistingLayerGenerations
     RenderRequest request(renderer, app.document().document());
     request.version = ++renderVersion;
     request.documentGeneration = app.document().documentGeneration();
-    request.structuralRemap = app.document().consumePendingStructuralRemap();
     request.selectedEntity = SelectedGraphicsEntity(app);
     if (auto preview = selectTool.activeDragPreview(); preview.has_value()) {
       request.dragPreview = RenderRequest::DragPreview{

@@ -476,7 +476,6 @@ private:
     DispatchPendingSourceTextChange();
     for (int i = 0; i < 4; ++i) {
       (void)app_.flushFrame();
-      MirrorPreservingReparseIntoTextEditor();
       DrainElementRemoveWritebacks();
       DispatchPendingSourceTextChange();
     }
@@ -499,25 +498,6 @@ private:
             : DispatchSourceEditIntents(app_, intents, newSource, &previousSourceText_,
                                         &lastWritebackSourceText_);
     sourceTextRefused_ = result.refusedAtLimit;
-  }
-
-  void MirrorPreservingReparseIntoTextEditor() {
-    const auto& lastFlush = app_.document().lastFlushResult();
-    if (!lastFlush.replacedDocument || !lastFlush.preserveUndoOnReparse || !app_.hasDocument() ||
-        app_.document().lastParseError().has_value()) {
-      return;
-    }
-
-    const std::string source = std::string(app_.document().sourceText());
-    if (source == textEditor_.getText()) {
-      return;
-    }
-
-    textEditor_.setText(source, /*preserveScroll=*/true);
-    textEditor_.resetTextChanged();
-    previousSourceText_ = source;
-    sourceTextRefused_ = false;
-    lastWritebackSourceText_ = source;
   }
 
   void DrainElementRemoveWritebacks() {}

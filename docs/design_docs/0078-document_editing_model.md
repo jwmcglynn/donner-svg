@@ -1,8 +1,8 @@
 # Design: One Document Model for DOM and Source Editing
 
-**Status:** Implemented. All 8 milestones (parity harness, unified attributes, tree-owned text,
-pre-checked errors, `SourceView`, editor `SourceView` migration, unified byte-delta undo timeline,
-and documentation/symbol audits) are complete.
+**Status:** Implemented. The tree is the document, and the source text is an optional view of it. No
+edit in the editor replaces the document, whether it comes from the canvas or from the source pane.
+Limits that remain are under [Known limits](#known-limits).
 **Author:** Claude Opus 5.6
 **Requested by:** Jeff McGlynn
 **Created:** 2026-12-25
@@ -43,8 +43,10 @@ The aim is less code, not another layer. Each milestone deletes the mechanism th
 - **Little cost outside the editor.** Programs that do not edit source link no source-editing code.
   Programs that do not export link no writer. The size of non-editor products does not grow at any
   milestone, and drops where they link edit code today.
+- **An edit never replaces the document.** This includes edits of the document type. Selection,
+  caches and undo keep their elements.
 - **No full read of the document for an ordinary edit.** The exceptions are listed under
-  [The source view](#the-source-view).
+  [Edits that need the whole text](#edits-that-need-the-whole-text).
 
 ## Non-Goals
 
@@ -92,11 +94,12 @@ takes a test that follows its steps. #3698 is in the table and is fixed outside 
 - [x] Milestone 4: Errors before changes
   - [x] SVG DOM methods check their arguments first and return `DomError`, including selectors, text
         queries, `getPointAtLength` and `CreateElement`
-  - [x] Inserting an element of another document adopts it, or #3458 stays open for that case
+  - [x] Inserting an element of another document returns `WrongDocumentError`. #3458 stays open for
+        adopting it
   - [x] The writer in its own library under `donner/base/xml`, used by `WriteSvg` and, until
         Milestone 5, by `XMLDocument::insertNode`; delete `XMLNode::serializeToString`, which leaves
         out attributes that it cannot write
-  - [x] Closes #3457, #3459, #3704 (#3458 stays open for cross-document adoption)
+  - [x] Closes #3457, #3459, #3704
 - [x] Milestone 5: Source view, as one stack of pull requests
   - [x] `TreeChange` and `TreeObserver`; `xml::XMLNode` uses them too
   - [x] The view with lengths, compared with today's anchors in tests only
@@ -108,8 +111,8 @@ takes a test that follows its steps. #3698 is in the table and is fixed outside 
   - [x] Restore the three `--forbid=` entries in `//tools/ci:native_shipped_symbol_absence_test`
         (`SVGDocument::setElementAttribute`, `SVGDocument::removeElementAttribute`,
         `XMLDocument::setAttribute`) once `SourceView` separates source editing from `donner_svg`
-  - [x] Closes #3273, #3279, #3296, #3328, #3409, #3410, #3429, #3494, #3500, #3502, #3583, #3584,
-        #3611, #3631, #3639, #3703, #3704, #3706, #3707, #3708, #3709
+  - [x] Closes #3273, #3279, #3296, #3328, #3429, #3494, #3500, #3502, #3583, #3584, #3611, #3631,
+        #3639, #3703, #3704, #3706, #3707, #3709
 - [x] Milestone 6: Every document in the editor has a source view
   - [x] `SourceView::Attach` for documents that were loaded without source or built by code
   - [x] Delete the editor's branches for documents without source
@@ -137,20 +140,6 @@ they share. Issues in **bold** are open.
 | **`xml::XMLNode` changes the tree without the SVG layer.** | 7 | #3287, #3305, #3403, #3422, #3425, **#3429**, **#3500** |
 | **An edit stops halfway, or does not report what it did.** | 7 | #3331, **#3457**, **#3458**, **#3459**, **#3639**, #3698, **#3704** |
 | **Undo, writeback and the source pane keep their own version of an edit.** | 5 | #1978, #1983, #2007, #2285, **#3295** |
-
-The code shows the same picture:
-
-- `XMLDocument::applySourceEdit` picks one of five reparse scopes, each with its own rules. If the
-  chosen scope cannot read the new text, the source has already changed and the tree stays behind.
-  `unreparsedSpans` then records where the two disagree.
-- `SVGDocument.cc` tags elements with `TextInTreeTag` to know which of two copies of a text is
-  newer.
-- After some edits of the whole text, the editor reads the whole source again to check that its own
-  incremental result is right, and replaces the document if tag names, ids or structure differ
-  (`ReconcileWholeTextSource` in `SourceSync.cc`).
-- `setX` on a `<rect>` stores the value with a precedence above every style rule, and leaves the
-  attribute as it was. A later `setAttribute("x", ...)` stores its value below that, so it has no
-  effect.
 
 Fixing these one at a time does not converge. The number of cases is roughly the number of ways to
 edit, times the copies to update, times the ways a step can fail. Each fix handles one combination.
@@ -302,9 +291,9 @@ document-level pieces. All of them in order are the file.
 
 A position is the sum of the lengths before it. It is calculated when needed and never stored, so it
 cannot go stale. An edit changes the lengths of the nodes it touches and the totals of their
-ancestors. Today each edit moves every later anchor in the document. The position of an attribute
-comes from reading its opening tag, which is short, so attributes store nothing. Style rules keep
-offsets inside their own `<style>` text, and the view turns them into positions in the file.
+ancestors, and nothing behind them. The position of an attribute comes from reading its opening tag,
+which is short, so attributes store nothing. Style rules keep offsets inside their own `<style>`
+text, and the view turns them into positions in the file.
 
 **Canvas to source.** `check` works out the new bytes for each change:
 
@@ -316,12 +305,13 @@ offsets inside their own `<style>` text, and the view turns them into positions 
   node again puts back exactly what was there, without parsing. If the removed node is edited, or a
   prefix means something else at the new place, the view drops them and uses the writer.
 - Moving or removing a node takes the white space of its line along. Inside an element that draws
-  its white space, it does not (#3410).
+  its white space, it does not.
 - Inserting a new node uses `WriteSvg` for the node.
 
 **Source to canvas.** The source pane may hold text that the document has not accepted. Each such
-place is a **draft**: a range of the document and the text shown instead of it. All edits use the
-same steps:
+place is a **draft**: a range of the accepted text, the text that the pane shows instead of it, and
+the error that keeps it from being accepted. The pane text is the accepted text with every draft in
+its place. All edits use the same steps:
 
 1. Find the smallest run of sibling nodes that contains the edit. Extend it over text nodes next to
    it, and so that it cuts no draft in half.
@@ -339,8 +329,13 @@ same steps:
 5. Otherwise the edit stays a draft. Its range is only the changed bytes, not the run. Drafts that
    touch become one. A draft whose text equals that of the document is removed.
 6. After an accepted change, from either side, or a removed draft, try the remaining drafts again
-   until none is accepted. While the user types, this waits for a pause. Above a fixed number of
-   drafts, neighbors are merged.
+   until none is accepted. Above a fixed number of drafts, neighbors are merged.
+7. If an edit from the pane stays a draft, read the whole pane text once. If it is well formed, the
+   document takes all drafts together. If not, the error of that read explains the draft.
+
+While the user types, steps 6 and 7 wait for a pause. The editor marks such an edit with
+`SourceEdit::deferDraftRetry`, and calls `SourceView::retryDrafts()` when typing pauses, and before
+it saves. `SourceView::hasDeferredDraftRetry()` tells whether something waits.
 
 Reading only the run is enough because the reader is between two nodes at its start and at its end,
 so it reads the rest of the file as before.
@@ -362,6 +357,37 @@ matches its tree.
   today.
 - A command that makes several changes, such as the text tool, sends them as one group.
 
+#### Edits that need the whole text
+
+Some edits can change the meaning of any part of the file, or cannot be judged from a part of it:
+
+- an edit in the document type, such as the value of an entity, and adding or removing one;
+- an edit in front of or behind the root element that is more than a comment, an instruction or
+  white space;
+- an edit that changes the name or the end of the root element, such as a new prefix;
+- an edit whose run grows beyond the limit for one step.
+
+Such an edit is a draft first, and step 7 reads the whole text. The new tree is compared with the
+old one, and only the difference is committed, as one group, into **the same document**. An element
+that is still in the text stays the same element, also if an entity gave it another value. The root
+element always stays. So text whose root is not an `svg` element remains a draft.
+
+While the user types in the document type, each key extends the draft, and the canvas shows the last
+accepted state. The whole text is read once, at the pause. An edit of the canvas outside of the
+draft is applied during that time.
+
+`ReplaceDocumentCommand` exists for text that is typed while no document is open. Opening a file,
+and reverting to the saved file, replace the document too. Nothing else does.
+
+#### Diagnostics
+
+The position of every diagnostic of an edit is in the **pane text**, also if drafts stand in front of
+it. This holds for `SourceEditResult::diagnostic`, for `SourceView::latestDiagnostic()`, and for
+`applyAcceptedDocumentEdit()`, whose arguments are positions in the accepted text. The diagnostic of
+a draft moves with the text of the draft, so the marker in the pane stays at the broken text when an
+edit in front of it changes the length. `documentToPaneOffset()` and `paneToDocumentOffset()` convert
+between the two.
+
 #### Edits that need care
 
 Each of these is a case in the parity test.
@@ -374,13 +400,12 @@ Each of these is a case in the parity test.
 - **An opened comment.** Typing `<!--` before an element can turn everything up to the next `-->`
   into a comment. The run then grows, at most to the whole file. Unchanged children are still
   passed over.
-- **Outside the root element.** Only comments, white space and instructions are allowed there, there
-  is one root element, and nothing may stand before the XML declaration. An edit here uses the rules
-  of the document level and not those of element content.
+- **Outside the root element.** There is one root element, and nothing may stand before the XML
+  declaration. An edit here uses the rules of the document level and not those of element content.
 - **A changed `xmlns`** applies to the elements below it. Those whose type changes are replaced.
-- **The document type and its entities** can change any part of the file. Such an edit reads the
-  whole file again. A run that is read later uses the declarations and the entity budget of the
-  whole document.
+- **The document type and its entities** can change any part of the file, so an edit of them needs
+  [the whole text](#edits-that-need-the-whole-text). A run that is read later uses the declarations
+  and the entity budget of the whole document.
 
 Content from an entity that is declared in the file has no bytes of its own. The view treats the
 reference as one unit, and a canvas edit inside it is refused with a reason.
@@ -389,30 +414,42 @@ reference as one unit, and a canvas edit inside it is refused with a reason.
 
 An undo entry holds the position, the old bytes and the new bytes of each text change. Undo applies
 them in reverse. There is no element to look up by path, and no copy of the whole
-source per entry. Waiting writebacks, which find elements by path today, hold text changes too.
-Selection is restored by position.
+source per entry. Selection is restored by position.
 
-The canvas and the source pane have separate histories today, and the focus decides which one an undo
-uses. Positions are only right if changes are undone in the order they were made, so the two become
-one history (#3295). Positions are those of the pane text, and typing inside a draft is an entry
-like any other. Undo of a typed change is a source edit, and undo of a canvas edit is applied as a
-canvas edit. Neither is refused because of a draft that a later entry made, since that entry is
-undone first.
+Positions are only right if changes are undone in the order they were made, so the canvas and the
+source pane share one history (#3295). Positions are those of the pane text, and typing inside a
+draft is an entry like any other. Undo of a typed change is a source edit, and undo of a canvas edit
+is applied as a canvas edit. Neither is refused because of a draft that a later entry made, since
+that entry is undone first.
 
-### What goes away
+### One mechanism for each job
 
-| Today | After |
-| ----- | ----- |
-| Five reparse scopes and their checks | One algorithm |
-| Anchors for every node and attribute | Lengths per node, only in the view |
-| `unreparsedSpans`, `sourceDiagnostic`, `applied` together with a diagnostic | Drafts, outside the document |
-| Matching children by shape, by position and by `id` | Unchanged nodes are passed over |
-| `TextInTreeTag`, text copied from typed state back to the tree | Text is only in the tree |
-| `XMLNode::serializeToString`, which leaves out what it cannot write | `WriteSvg` |
-| Parser path and runtime path for typed attributes | `applyAttribute` |
-| `revertNodeInsertions` and rollback by reading the source again | A group that is checked first |
-| Fallback for documents without a source store | `SourceView::Attach` |
-| Source snapshots and element paths for undo | Text changes |
+| Job | Mechanism |
+| --- | --------- |
+| Reading an edit of the source | One algorithm over a run of siblings, and one read of the whole text for the edits that need it |
+| Positions in the source | Lengths per node, only in the view |
+| Text that is not accepted | Drafts, outside the document |
+| Keeping elements through a source edit | Unchanged nodes are passed over |
+| Text of an element | Only in the tree |
+| Export | `WriteSvg` |
+| Typed attributes, at load and later | `applyAttribute` |
+| An edit that fails | A group that is checked first |
+| A document without source text | `SourceView::Attach` |
+| Undo | Text changes |
+
+### Known limits
+
+- An edit that is not marked as typing, such as an undo of typed text, reads the whole text once if
+  it stays a draft.
+- With a document type behind the root element, every edit in the pane needs the whole text.
+- While the user types in the document type, the pane shows "The edit has to wait until the whole
+  text is read" at the draft, until the pause.
+- An edit can show the error of another draft in the same parent element.
+- Undo of an edit around broken text uses the recorded changes one by one. If they do not lead back
+  to the text before, it uses one change over the whole range, which includes the broken text.
+- Renaming an `id` also renames it in style sheets. If a style sheet refuses its new text, the `id`
+  keeps the new name and that style sheet the old one.
+- Inserting an element of another document returns an error instead of adopting it (#3458).
 
 ## Binary Size and Memory
 
@@ -457,7 +494,9 @@ Rules:
 - Finding a position adds up the siblings before each ancestor. This is linear in a very wide
   element. If measurement shows a problem there, a running total per block of children solves it.
 - An unclosed `<!--` or quote makes the run grow, at most to the whole file. While the user
-  types, this has a byte limit, and the rest waits for a pause. No nodes are built before the text is well formed.
+  types, this has a byte limit, and the rest waits for a pause. No nodes are built before the text
+  is well formed.
+- An edit that needs the whole text costs one read of it at the pause, and not one for each key.
 - The complete tree costs memory for white space and comments. Documents without a source view
   drop comments and the white space that is not drawn.
 
@@ -468,7 +507,7 @@ the test corpus and on a flat document at the node limit.
 
 SVG files and typed source are untrusted. The size, depth, node, attribute and entity limits stay,
 and apply to a source edit before anything changes. A refused edit costs no more than reading the
-edited run.
+edited run, or the whole text once if it needs that.
 
 - Drafts count towards the source size limit.
 - Growing a run is limited by the depth limit, and unchanged children are not read again.
@@ -488,8 +527,12 @@ Each rule has a test that fails when it is broken.
 | A failed edit changes nothing | `//donner/svg/tests:document_parity_tests` (`Issue3459_SetAttributeRejectsInvalidName`); `//donner/svg/tests:document_parity_fuzzer` |
 | `commit` cannot fail | `//donner/svg/source/tests:source_view_failure_tests` |
 | The document is never read whole for an ordinary edit | `//donner/svg/source/tests:source_view_tests` counts the bytes read for each kind of edit, except the listed exceptions |
+| An edit in the source pane keeps the document | `//donner/editor/tests:source_pane_keeps_document_tests` |
+| An edit that needs the whole text keeps the document and its elements, and waits for a pause while typing | `//donner/svg/source/tests:whole_text_tests` |
+| Several edits in a row, and their undo, equal a fresh load after each step | `//donner/svg/source/tests:edit_sequences_tests` |
+| Diagnostics are at their place in the pane text and follow it | `//donner/svg/source/tests:diagnostic_places_tests` |
 | If the pane loads and is within the limits, there are no drafts | `//donner/svg/tests:document_parity_fuzzer` and `//donner/svg/source/tests:source_to_canvas_tests` |
-| Node lengths add up to the file | `//donner/svg/tests:document_parity_fuzzer` and `//donner/svg/source/tests:source_view_tests` |
+| Node lengths add up to the file | `//donner/svg/tests:document_parity_fuzzer`, `//donner/svg/source/tests:source_view_tests` and, with entities, `//donner/svg/source/tests:entity_lengths_tests` |
 | Untouched bytes stay the same | `//donner/svg/source/tests:source_view_tests` |
 | Undo restores the exact bytes | `//donner/editor/tests:undo_parity_tests` (Milestone 7) |
 | Export loads to an equal document | `//donner/svg/tests:svg_writer_tests`, over the test corpus |
@@ -507,9 +550,8 @@ Four open issues in the table cannot be represented solely as document-layer par
   edit): lives in `SourceSync.cc`, covered in Milestone 5.
 - `#3457` (umbrella API-shape issue for returning `Expected<..., DomError>` across DOM mutators):
   its concrete behavioral failures are exercised directly by `#3458`, `#3459`, `#3639`, and `#3704`.
-  For `#3458`, the in-process non-crashing cases (parsed-document no-ops and `XMLNode` ancestor
-  cycles) are covered in `document_parity_tests`; the programmatic-document `UTILS_RELEASE_ASSERT`
-  process-abort paths are tracked until Milestone 4 replaces those asserts with `DomError` returns.
+  For `#3458`, `document_parity_tests` covers the refused insertions; adopting an element of another
+  document has no case, because it is not implemented.
 
 Drawing is compared for a sample of the edits, since comparing the typed state is faster and finds
 more.

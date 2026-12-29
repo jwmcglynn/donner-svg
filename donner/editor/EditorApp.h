@@ -822,14 +822,11 @@ public:
    */
   bool applyHistoryAction(bool undo, bool draftLive, const std::function<void()>& finishDrafts);
 
-  /// Enable or disable the structured-editing incremental path.
-  /// When enabled, text edits that land inside a known attribute value
-  /// dispatch to `SetAttributeCommand` instead of `ReplaceDocumentCommand`,
-  /// preserving tree identity. Defaults to `true`; the flag remains as a
-  /// runtime escape hatch while the structured-editing rollout settles.
+  /// Enable or disable edits of the source text by editor controls, such as a value of a style
+  /// rule. Text that the user types reaches the document either way. Defaults to `true`.
   void setStructuredEditingEnabled(bool enabled) { structuredEditingEnabled_ = enabled; }
 
-  /// Whether the structured-editing incremental path is active.
+  /// Whether editor controls may edit the source text, see \ref setStructuredEditingEnabled.
   [[nodiscard]] bool structuredEditingEnabled() const { return structuredEditingEnabled_; }
 
 private:

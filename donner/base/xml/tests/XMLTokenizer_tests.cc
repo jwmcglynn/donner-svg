@@ -211,6 +211,26 @@ TEST(XMLTokenizer, DoctypeWithInternalSubset) {
               ElementsAre(Tok(T::Doctype, "<!DOCTYPE test [ <!ENTITY a \"b\"> ]>")));
 }
 
+// The values of entities can have the characters that end the declaration.
+TEST(XMLTokenizer, DoctypeWithMarkupCharactersInEntityValues) {
+  for (const std::string_view value : {R"("[")", R"("]")", R"("]>")", R"("'[")", R"('"]>')"}) {
+    SCOPED_TRACE(value);
+    const std::string doctype =
+        "<!DOCTYPE svg [<!ENTITY a " + std::string(value) + "><!ENTITY b \"c\">]>";
+    EXPECT_THAT(TokenizeWithText(doctype + "<svg/>"),
+                ElementsAre(Tok(T::Doctype, doctype), Tok(T::TagOpen, "<"), Tok(T::TagName, "svg"),
+                            Tok(T::TagSelfClose, "/>")));
+  }
+}
+
+// While the user types the value of an entity, the markup behind the declaration keeps its tokens.
+TEST(XMLTokenizer, DoctypeWithUnterminatedEntityValueEndsAtItsBracket) {
+  constexpr std::string_view kDoctype = "<!DOCTYPE svg [<!ENTITY a \"b>]>";
+  EXPECT_THAT(TokenizeWithText(std::string(kDoctype) + "<svg/>"),
+              ElementsAre(Tok(T::Doctype, kDoctype), Tok(T::TagOpen, "<"), Tok(T::TagName, "svg"),
+                          Tok(T::TagSelfClose, "/>")));
+}
+
 TEST(XMLTokenizer, XmlDeclaration) {
   EXPECT_THAT(TokenizeWithText(R"(<?xml version="1.0"?>)"),
               ElementsAre(Tok(T::XmlDeclaration, R"(<?xml version="1.0"?>)")));
