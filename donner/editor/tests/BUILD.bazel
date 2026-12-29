@@ -2152,6 +2152,7 @@ donner_cc_test(
         "//donner/editor:layer_tree_model",
         "//donner/svg",
         "//donner/svg/renderer",
+        "//donner/svg/renderer/geode:test_gpu_wait_limit",
         "@com_google_gtest//:gtest_main",
     ],
 )
@@ -2174,6 +2175,7 @@ donner_cc_test(
         "//donner/svg",
         "//donner/svg/parser",
         "//donner/svg/renderer",
+        "//donner/svg/renderer/geode:test_gpu_wait_limit",
         "@com_google_gtest//:gtest_main",
     ],
 )
