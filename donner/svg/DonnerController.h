@@ -361,7 +361,8 @@ public:
   }
 
   /**
-   * Send a `wheel` event to the element at a position, or to the root element if nothing is there.
+   * Send a `wheel` event to the element at a position, as for \ref dispatchPointerEvent, or to the
+   * root element if nothing is there.
    *
    * @param point Position in document coordinates, as for \ref findIntersecting.
    * @param delta Distance to scroll, in pixels.

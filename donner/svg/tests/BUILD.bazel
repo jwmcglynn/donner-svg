@@ -397,6 +397,7 @@ donner_cc_test(
         "//donner/svg",
         "//donner/svg/components/animation:animation_system",
         "//donner/svg/components/resources:resource_manager_context",
+        "//donner/svg/components/style:style_system",
         "//donner/svg/components/text:text_content_projection",
         "//donner/svg/internal:rendering_diagnostics",
         "//donner/svg/properties:property_parsing",
