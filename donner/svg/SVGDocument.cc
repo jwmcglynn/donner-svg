@@ -252,8 +252,12 @@ xml::ApplySourceEditResult RefusedAttributeEdit(ParseDiagnostic diagnostic) {
   return result;
 }
 
+/// Reserve the bytes of the attributes of \p handle, unless it is not in the document.
 std::optional<ParseDiagnostic> ReserveProjectedAttributes(EntityHandle handle,
                                                           const xml::XMLNode& node) {
+  if (!components::IsEntityAttachedToDocument(*handle.registry(), handle.entity())) {
+    return std::nullopt;
+  }
   auto& budget = handle.registry()->ctx().get<components::ParsedPayloadResourceBudget>();
   const std::optional<std::size_t> bytes = AttributePayloadBytes(handle);
   if (bytes.has_value() &&
@@ -1481,11 +1485,11 @@ bool IsOverAttributeBudget(EntityHandle element) {
       .overAttributeBudgetEntities.contains(element.entity());
 }
 
-/// Reserve the bytes of the changed attributes of \p element. An element outside of the document
-/// tree does not count. \ref FinishAttributeBudget follows when all changes are made.
+/// Reserve the bytes of the attributes of \p element, which is in the document tree.
+/// \ref FinishAttributeBudget follows when all changes are made.
 /// @return False if the attributes do not fit.
-bool ReserveChangedAttributes(EntityHandle element) {
-  if (!IsAttachedToDocument(element) || SyncAttributeBudgetForEntity(element)) {
+bool ReserveAttachedAttributes(EntityHandle element) {
+  if (SyncAttributeBudgetForEntity(element)) {
     return true;
   }
   element.registry()
@@ -1493,6 +1497,12 @@ bool ReserveChangedAttributes(EntityHandle element) {
       .get<components::SVGDocumentContext>()
       .overAttributeBudgetEntities.insert(element.entity());
   return false;
+}
+
+/// Like \ref ReserveAttachedAttributes, for any element. One outside of the document tree does not
+/// count.
+bool ReserveChangedAttributes(EntityHandle element) {
+  return !IsAttachedToDocument(element) || ReserveAttachedAttributes(element);
 }
 
 /// Reserve the bytes of the attributes of the elements that \p changes insert into the document,
@@ -1506,11 +1516,11 @@ void FinishAttributeBudget(Registry& registry,
   for (const donner::components::TreeChange& change : changes) {
     const bool inserts = change.kind == TreeChangeKind::InsertNode ||
                          change.kind == TreeChangeKind::ReplaceElementKeepingChildren;
-    if (!inserts || !change.child.valid()) {
+    if (!inserts || !change.child.valid() || !IsAttachedToDocument(change.child)) {
       continue;
     }
     for (const Entity entity : CollectAttachedElementsPreOrder(registry, change.child.entity())) {
-      (void)ReserveChangedAttributes(EntityHandle(registry, entity));
+      (void)ReserveAttachedAttributes(EntityHandle(registry, entity));
     }
   }
   auto& context = registry.ctx().get<components::SVGDocumentContext>();
@@ -1584,6 +1594,19 @@ void ApplySvgModelAttribute(const std::weak_ptr<DocumentState>& weakState, Entit
   if (!consumedAsPresentationAttribute) {
     applyTypedAttribute(handle, name);
   }
+}
+
+/// Reserve the bytes of the attributes of the elements in \p inserted, which was just inserted
+/// without an observer. \ref donner::components::ExecuteTreeChanges does the same with one.
+void FinishInsertionWithoutObserver(EntityHandle inserted) {
+  const auto& mutations = inserted.registry()->ctx().get<donner::components::TreeMutationContext>();
+  if (mutations.hasObserver() || !mutations.modelHooks.afterChanges) {
+    return;
+  }
+  const Entity parent = inserted.get<donner::components::TreeComponent>().parent();
+  const donner::components::TreeChange change = donner::components::TreeChange::InsertNode(
+      EntityHandle(*inserted.registry(), parent), inserted);
+  mutations.modelHooks.afterChanges(std::span(&change, 1));
 }
 
 std::optional<xml::XMLNode> ResolveContentTargetNode(EntityHandle handle) {
@@ -2977,6 +3000,7 @@ xml::ApplySourceEditResult SVGDocument::insertElement(const SVGElement& parent,
       KeepFirstDiagnostic(result.diagnostic,
                           std::exchange(context.lastModelHookDiagnostic, std::nullopt));
     }
+    FinishInsertionWithoutObserver(element.handle_.resolve());
     result.applied = true;
   }
   components::NodeLifetimeCollector::CollectPutOff(documentState_->registry());
@@ -3295,8 +3319,16 @@ void SVGDocument::applyDirectXMLChange(const std::function<void()>& change,
 }
 
 void SVGDocument::buildInsertedXMLElements(EntityHandle handle) {
+  if (!handle.valid()) {
+    return;
+  }
+  buildUntypedXMLElements(handle);
+  FinishInsertionWithoutObserver(handle);
+}
+
+void SVGDocument::buildUntypedXMLElements(EntityHandle handle) {
   const auto* xmlContext = registry().ctx().find<xml::components::XMLDocumentContext>();
-  if (xmlContext == nullptr || !handle.valid()) {
+  if (xmlContext == nullptr) {
     return;
   }
   const std::optional<int> insertedDepth = AncestorCount(handle, rootEntityHandle());

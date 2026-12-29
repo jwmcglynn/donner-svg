@@ -1467,6 +1467,16 @@ bool ApplyGrowingStyleUpdate(Registry& registry, const ElementAnchor& handle,
   return true;
 }
 
+/// Bytes of the attributes of \p element with the `style` \p style. The attributes of an element
+/// that is not in the document do not count.
+std::optional<std::size_t> PayloadBytesWithStyle(const SVGElement& element,
+                                                 const ElementAnchor& handle,
+                                                 const RcString& style) {
+  return components::IsEntityAttachedToDocument(*handle.registry(), handle.entity())
+             ? ProspectiveAttributePayloadBytes(element, xml::XMLQualifiedNameRef("style"), style)
+             : std::make_optional<std::size_t>(0);
+}
+
 bool CommitStyleUpdatePayloadAndXml(const SVGElement& element, const ElementAnchor& handle,
                                     DocumentWriteAccess& access,
                                     const std::optional<RcString>& previousStyleAttr,
@@ -1480,7 +1490,7 @@ bool CommitStyleUpdatePayloadAndXml(const SVGElement& element, const ElementAnch
            (updated == nullptr || SyncExpandedStylePayload(handle, *updated));
   }
   const std::optional<std::size_t> prospectiveAttrBytes =
-      ProspectiveAttributePayloadBytes(element, xml::XMLQualifiedNameRef("style"), *merged);
+      PayloadBytesWithStyle(element, handle, *merged);
   const std::size_t newStyleBytes = updated != nullptr ? updated->complexPropertyBytes() : 0;
   if (!prospectiveAttrBytes.has_value() ||
       !FitsCombinedStyleUpdate(*budget, handle.entity(), *prospectiveAttrBytes, newStyleBytes)) {

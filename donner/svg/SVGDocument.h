@@ -822,6 +822,14 @@ private:
   void applyDirectXMLChange(const std::function<void()>& change, EntityHandle insertedNode);
 
   /**
+   * Finish the insertion of \p handle: build the missing SVG elements in it, and without a source
+   * view count its attributes against the budget for parsed values.
+   *
+   * @param handle Entity of the inserted node.
+   */
+  void buildInsertedXMLElements(EntityHandle handle);
+
+  /**
    * Build the SVG elements for the XML elements at and below \p handle that have none, as the
    * parser builds them. Elements that have one are not changed. Does nothing for a node outside the
    * root `<svg>`, since the namespace of an element can depend on its ancestors, or for elements
@@ -829,7 +837,7 @@ private:
    *
    * @param handle Entity of the inserted node.
    */
-  void buildInsertedXMLElements(EntityHandle handle);
+  void buildUntypedXMLElements(EntityHandle handle);
 
   /**
    * Build the SVG element for one XML element, without its child elements. An attribute or text

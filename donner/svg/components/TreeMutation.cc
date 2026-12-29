@@ -163,7 +163,13 @@ void MarkAttachedSubtree(EntityHandle root) {
 
 void MarkDetachedSubtree(EntityHandle root, Entity detachedRoot) {
   DetachedNodeState* detachedNodeState = FindDetachedNodeState(*root.registry());
-  ForSubtreeInclusive(root, [detachedNodeState, detachedRoot](EntityHandle node) {
+  auto* budget = root.registry()->ctx().find<ParsedPayloadResourceBudget>();
+  ForSubtreeInclusive(root, [detachedNodeState, detachedRoot, budget](EntityHandle node) {
+    if (budget != nullptr) {
+      // INVARIANT: The attributes count while the element is in the document. An insertion reserves
+      // them again.
+      (void)budget->reserve(node.entity(), 0, ParsedPayloadResourceBudget::Category::Attribute);
+    }
     auto& lifetime = node.get_or_emplace<components::NodeLifetimeComponent>();
     if (detachedNodeState != nullptr && !lifetime.isAttached()) {
       const Entity oldDetachedRoot =
