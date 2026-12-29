@@ -6,7 +6,8 @@ import sys
 import unittest
 from pathlib import Path
 
-from darwin_selection import LINUX_ONLY_TAG, darwin_roots, darwin_variants, root_query, variant
+from darwin_selection import (FULL_DARWIN_RUN_ONLY_TAG, LINUX_ONLY_TAG, darwin_roots, darwin_variants,
+                              root_query, variant)
 
 
 def _make_rule(name, rule_class="cc_test", tags=None, target_compatible_with=None,
@@ -351,24 +352,60 @@ class DarwinSelectionTests(unittest.TestCase):
                                       env=env)
                 self.assertEqual(proc.stdout.splitlines(), expected)
 
+    def test_full_run_only_tests_omitted_on_incremental_prs_only(self):
+        rules = [
+            _make_rule("//donner:portable_check_test", "threading_symbol_check_test",
+                       tags=[FULL_DARWIN_RUN_ONLY_TAG]),
+            _make_rule("//donner/gpu/shader:shader_tests", "cc_test"),
+        ]
+        jsonl = "\n".join(json.dumps({"rule": rule}) for rule in rules) + "\n"
+        script_dir = Path(__file__).resolve().parent
+        darwin = ["//donner:ci_darwin_portable_check_test", "//donner/gpu/shader:ci_darwin_shader_tests"]
+
+        for event, fallback, affected, expected in (
+            ("pull_request", "false", "//donner/...", darwin[1:]),
+            ("pull_request", "true", "//donner/...", darwin),
+            ("pull_request", "false", "//...", darwin),
+            ("push", "false", "//donner/...", darwin),
+        ):
+            with self.subTest(event=event, fallback=fallback, affected=affected):
+                env = os.environ | {"GITHUB_EVENT_NAME": event, "TARGETS_FALLBACK": fallback,
+                                    "TARGETS_AFFECTED": affected}
+                proc = subprocess.run([sys.executable, str(script_dir / "darwin_selection.py"), "variants"],
+                                      input=jsonl, text=True, capture_output=True, check=True, env=env)
+                self.assertEqual(proc.stdout.splitlines(), expected)
+
     def test_the_tag_matches_the_darwin_finalizer(self):
         bzl = Path(os.environ["TEST_SRCDIR"], os.environ["TEST_WORKSPACE"], "build_defs/ci_darwin.bzl")
         self.assertIn('LINUX_ONLY_TAG = "%s"' % LINUX_ONLY_TAG, bzl.read_text())
 
-    def test_darwin_variants_copy_shard_counts_unless_tagged_unsharded(self):
+    def test_darwin_variants_cap_shard_counts_unless_tagged_unsharded(self):
         bzl = Path(os.environ["TEST_SRCDIR"], os.environ["TEST_WORKSPACE"], "build_defs/ci_darwin.bzl")
         tree = ast.parse(bzl.read_text(), filename=str(bzl))
         kept = [node for node in tree.body
                 if (isinstance(node, ast.FunctionDef) and node.name == "_test_options")
-                or (isinstance(node, ast.Assign) and node.targets[0].id == "DARWIN_UNSHARDED_TAG")]
+                or (isinstance(node, ast.Assign)
+                    and node.targets[0].id in ("DARWIN_UNSHARDED_TAG", "DARWIN_MAX_SHARDS"))]
         scope = {}
         exec(compile(ast.Module(body=kept, type_ignores=[]), str(bzl), "exec"), scope)  # noqa: S102
         test_options = scope["_test_options"]
 
-        self.assertEqual(test_options({"size": "large", "shard_count": 8, "tags": []}),
-                         {"size": "large", "shard_count": 8})
-        self.assertEqual(test_options({"size": "large", "shard_count": 0}),
-                         {"size": "large", "shard_count": 0})
+        # Fewer shards each run more cases, so a reduced count needs a longer limit than the declared
+        # one. A test that declares no limit gets the one of its size.
+        for declared, limits, expected in [
+            (0, {"timeout": "short"}, (0, "short")),
+            (4, {"timeout": "short"}, (4, "short")),
+            (4, {"size": "small"}, (4, None)),
+            (5, {"timeout": "short"}, (4, "long")),
+            (48, {"size": "small"}, (4, "long")),
+            (16, {"timeout": "eternal"}, (4, "eternal")),
+            (16, {"size": "enormous"}, (4, None)),
+            (16, {"size": "enormous", "timeout": "long"}, (4, "long")),
+        ]:
+            with self.subTest(declared=declared, limits=limits):
+                options = test_options({"shard_count": declared, "tags": []} | limits)
+                self.assertEqual((options["shard_count"], options.get("timeout")), expected)
+        self.assertEqual(test_options({"size": "large", "shard_count": -1}), {"size": "large"})
         self.assertEqual(test_options({"size": "large", "shard_count": 8,
                                        "tags": [scope["DARWIN_UNSHARDED_TAG"]]}),
                          {"size": "large"})
