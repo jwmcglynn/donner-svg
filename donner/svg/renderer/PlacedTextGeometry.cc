@@ -542,12 +542,22 @@ bool AppendStyledDecoration(PathBuilder& builder, TextDecorationStyle style, Tex
   UTILS_UNREACHABLE();
 }
 
+/// Returns the x coordinate where the decoration of a horizontal glyph ends. That is the end of its
+/// advance, or the start of the next glyph if kerning moves that one into the advance.
 double DecorationEnd(const TextRun& run, std::size_t index) {
-  const auto& glyph = run.glyphs[index];
-  const auto next =
-      std::find_if(run.glyphs.begin() + index + 1, run.glyphs.end(), DecorationGlyphVisible);
-  return next == run.glyphs.end() ? glyph.xPosition + glyph.xAdvance
-                                  : std::min(glyph.xPosition + glyph.xAdvance, next->xPosition);
+  const double start = run.glyphs[index].xPosition;
+  const double end = start + run.glyphs[index].xAdvance;
+  for (std::size_t next = index + 1; next < run.glyphs.size(); ++next) {
+    const TextGlyph& glyph = run.glyphs[next];
+    // INVARIANT: The place of a new line or text chunk says nothing about the glyph before it.
+    if (glyph.startsLine || glyph.startsTextChunk) {
+      return end;
+    }
+    if (DecorationGlyphVisible(glyph)) {
+      return glyph.xPosition > start ? std::min(end, glyph.xPosition) : end;
+    }
+  }
+  return end;
 }
 
 double DecorationOffset(TextDecoration line, const DecorationMetrics& metrics) {
@@ -737,20 +747,26 @@ struct StraightDecorationSegment {
 
   template <typename Fn>
   void add(const TextGlyph& glyph, const Fn& segment) {
+    add(glyph, glyph.xPosition + glyph.xAdvance, segment);
+  }
+
+  /// Extends the segment over \p glyph up to \p end, or starts another one.
+  template <typename Fn>
+  void add(const TextGlyph& glyph, double end, const Fn& segment) {
     if (active &&
         (std::abs(glyph.yPosition - baseline) >= 1e-6 || glyph.rotateDegrees != rotation)) {
       flush(segment);
     }
     if (!active) {
       left = glyph.xPosition;
-      right = glyph.xPosition + glyph.xAdvance;
+      right = end;
       baseline = glyph.yPosition;
       rotation = glyph.rotateDegrees;
       active = true;
       return;
     }
     left = std::min(left, glyph.xPosition);
-    right = std::max(right, glyph.xPosition + glyph.xAdvance);
+    right = std::max(right, end);
   }
 
   template <typename Fn>
@@ -873,47 +889,25 @@ void EmitVerticalDecoration(const TextRun& run, const DecorationBand& band, doub
                          });
 }
 
-/// Global visual adjacency proves that a source span's segment contains no other span's glyphs.
-/// Zero-advance marks participate in adjacency without changing the typographic band extent.
-template <typename SegmentFn>
-void ForEachVisualStraightSegment(std::span<const TextGlyph* const> glyphs,
-                                  const SegmentFn& segment) {
-  StraightDecorationSegment current;
-  for (const auto* glyph : glyphs) {
-    current.advance(*glyph, segment);
-  }
-  current.flush(segment);
-}
-
-/// Call `segment(left, baseline, right)` for each straight decoration segment of a run: one span
-/// from the first to the last rendered glyph when they share a baseline, else one per glyph.
+/// Calls `segment(left, baseline, right)` for each straight decoration segment of a run: one for
+/// each group of successive glyphs on a baseline, so each wrapped line has its own.
+///
+/// \p visual holds the glyphs in visual order if the run has bidirectional text, or else nothing.
+/// Then a segment also ends where another span's glyphs come between, which the global visual order
+/// shows. Marks without an advance count in that order but do not change the segment.
 template <typename SegmentFn>
 void ForEachStraightSegment(const TextRun& run, std::span<const TextGlyph* const> visual,
                             const SegmentFn& segment) {
-  if (!visual.empty()) {
-    ForEachVisualStraightSegment(visual, segment);
-    return;
+  StraightDecorationSegment current;
+  for (const TextGlyph* glyph : visual) {
+    current.advance(*glyph, segment);
   }
-  const auto first = std::find_if(run.glyphs.begin(), run.glyphs.end(), DecorationGlyphVisible);
-  const auto last = std::find_if(run.glyphs.rbegin(), run.glyphs.rend(), DecorationGlyphVisible);
-  if (first == run.glyphs.end() || last == run.glyphs.rend()) {
-    return;
-  }
-  const bool sameBaseline =
-      std::all_of(run.glyphs.begin(), run.glyphs.end(), [&](const auto& glyph) {
-        return !DecorationGlyphVisible(glyph) ||
-               std::abs(glyph.yPosition - first->yPosition) < 1e-6;
-      });
-  if (sameBaseline) {
-    segment(first->xPosition, first->yPosition, last->xPosition + last->xAdvance);
-    return;
-  }
-  for (std::size_t index = 0; index < run.glyphs.size(); ++index) {
-    const auto& glyph = run.glyphs[index];
-    if (DecorationGlyphVisible(glyph)) {
-      segment(glyph.xPosition, glyph.yPosition, DecorationEnd(run, index));
+  for (std::size_t index = 0; visual.empty() && index < run.glyphs.size(); ++index) {
+    if (DecorationGlyphVisible(run.glyphs[index])) {
+      current.add(run.glyphs[index], DecorationEnd(run, index), segment);
     }
   }
+  current.flush(segment);
 }
 
 void EmitStraightDecoration(const TextRun& run, const DecorationBand& band, double top,

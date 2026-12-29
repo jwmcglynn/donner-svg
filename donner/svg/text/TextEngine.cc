@@ -4495,6 +4495,19 @@ void MarkTextChunkStarts(std::vector<TextRun>& runs, std::span<const ChunkBounda
   }
 }
 
+/// Flags the first glyph that a run has on each line after its first one.
+/// @param runs Runs to change.
+/// @param glyphLines Line of each glyph of each run.
+void MarkLineStarts(std::vector<TextRun>& runs,
+                    const std::vector<std::vector<size_t>>& glyphLines) {
+  for (size_t ri = 0; ri < std::min(runs.size(), glyphLines.size()); ++ri) {
+    const std::vector<size_t>& lines = glyphLines[ri];
+    for (size_t gi = 1; gi < std::min(runs[ri].glyphs.size(), lines.size()); ++gi) {
+      runs[ri].glyphs[gi].startsLine = lines[gi] != lines[gi - 1];
+    }
+  }
+}
+
 void CompactRejectedAnchorGlyphs(std::vector<TextRun>& runs,
                                  const std::vector<std::vector<bool>>& rejected) {
   for (size_t ri = 0; ri < rejected.size(); ++ri) {
@@ -11774,6 +11787,9 @@ private:
       return true;
     }
     MarkTextChunkStarts(runs_, chunkBoundaries_);
+    if (wrapped_) {
+      MarkLineStarts(runs_, wrappedGlyphLines_);
+    }
     const bool vertical = isVertical(params_.writingMode);
     const std::optional<bool> ownerHandled =
         wrapped_ ? true
