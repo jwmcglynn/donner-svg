@@ -38,7 +38,6 @@ struct PseudoElementSelector {
   /// Destructor.
   ~PseudoElementSelector() noexcept = default;
 
-  // Moveable and copyable.
   /// Move constructor.
   PseudoElementSelector(PseudoElementSelector&&) = default;
   /// Move assignment operator.

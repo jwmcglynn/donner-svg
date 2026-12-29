@@ -356,10 +356,16 @@ public:
   /// @param styleContext Authored-to-occurrence style mapping for the rendered instance.
   Box2d computedInkBounds(EntityHandle handle, const TextStyleContext& styleContext) const;
 
-  /// Compute transient character and frame geometry for one styled shadow occurrence.
-  components::ComputedTextGeometryComponent occurrenceGeometry(EntityHandle handle,
-                                                               const TextStyleContext& styleContext,
-                                                               bool retainOutlines = false) const;
+  /// Compute transient character and frame geometry for one styled shadow occurrence. The result
+  /// has no layout runs; pass \p outRuns to receive them.
+  /// @param handle Authored text to measure.
+  /// @param styleContext Authored-to-occurrence style mapping for the rendered instance.
+  /// @param retainOutlines Whether the result keeps the glyph outlines.
+  /// @param[out] outRuns If not null, receives the layout runs, which can hold a charge on the
+  ///   document's geometry budget for as long as they live. Unchanged if there is no geometry.
+  components::ComputedTextGeometryComponent occurrenceGeometry(
+      EntityHandle handle, const TextStyleContext& styleContext, bool retainOutlines = false,
+      std::vector<TextRun>* outRuns = nullptr) const;
 
   /// Return the object bounding box for the text subtree rooted at \p handle.
   Box2d computedObjectBoundingBox(EntityHandle handle) const;
@@ -405,6 +411,34 @@ public:
 
   /// Return the character index at the given point for the text subtree rooted at \p handle.
   long getCharNumAtPosition(EntityHandle handle, const Vector2d& point) const;
+
+  /// Text that \ref textSourcesAtPosition finds at a point.
+  struct TextHit {
+    Entity source = entt::null;  ///< Authored text content element that owns the characters.
+    /// Style that a `::first-line` or `::first-letter` rule gives the characters, or null if they
+    /// have the style of their element.
+    std::shared_ptr<const PropertyRegistry> pseudoStyle;
+  };
+
+  /// Return the elements whose own text has a character cell at a point, topmost first. A cell
+  /// spans the character's advance and its font's ascent and descent, so spaces and the areas
+  /// around the ink count, while added `letter-spacing` and `word-spacing` do not. The characters
+  /// of a ligature across the boundary of two elements divide its cell equally.
+  ///
+  /// Cells on a path with `method="stretch"` are warped to test them. The search ends when this
+  /// takes more than \p maximumWork. The result then has only the elements found until then,
+  /// because a cell that was not tested may cover the text below it.
+  /// @param handle Text content element; its whole text root is searched.
+  /// @param point Point in the text root's local coordinates.
+  /// @param styleContext Style mapping of a rendered `<use>` instance; null for authored text.
+  /// @param maximumWork Limit on the path commands of the warped cells.
+  /// @return One entry for each text span found at \p point.
+  std::vector<TextHit> textSourcesAtPosition(
+      EntityHandle handle, const Vector2d& point, const TextStyleContext* styleContext = nullptr,
+      std::size_t maximumWork = kMaximumCellHitTestWork) const;
+
+  /// Default work limit of \ref textSourcesAtPosition.
+  static constexpr std::size_t kMaximumCellHitTestWork = 4096;
 
   /// Cached per-face relative unit ratios (`ex`, `cap`, `ch`, `ic`, normal `lh`).
   struct CachedFaceUnits {

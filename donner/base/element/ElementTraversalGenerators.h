@@ -199,8 +199,6 @@ template <ElementLike T, typename Navigation = ElementTraversalNavigation<T>>
 ElementTraversalGenerator<T> allChildrenRecursiveGenerator(T element, Navigation navigation = {}) {
   SmallVector<T, 16> stack;
 
-  // Add children in reverse order, so that the children are yielded in the same order as they
-  // appear in the document.
   for (auto child = navigation.lastChild(element); child;
        child = navigation.previousSibling(*child)) {
     stack.push_back(child.value());
@@ -212,7 +210,6 @@ ElementTraversalGenerator<T> allChildrenRecursiveGenerator(T element, Navigation
 
     co_yield current;
 
-    // Add children in reverse order.
     for (auto child = navigation.lastChild(current); child;
          child = navigation.previousSibling(*child)) {
       stack.push_back(child.value());

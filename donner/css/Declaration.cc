@@ -67,7 +67,6 @@ std::string Declaration::toCssText() const {
   std::string result = std::string(name) + ":";
   for (size_t i = 0; i < values.size(); ++i) {
     const std::string text = values[i].toCssText();
-    // Ensure there's a space after the colon if the first value doesn't start with whitespace.
     if (i == 0 && !text.empty() && text[0] != ' ') {
       result += ' ';
     }
@@ -92,6 +91,8 @@ std::ostream& operator<<(std::ostream& os, const Declaration& declaration) {
 
 namespace {
 
+/// Whether \p next replaces \p previous in a style attribute. For custom properties and values that
+/// use `var()`, importance comes before source order. Otherwise the later declaration wins.
 bool ReplacesStyleDeclaration(const Declaration& previous, const Declaration& next) {
   const bool respectsImportance = std::string_view(next.name).starts_with("--") ||
                                   next.variableReferences == VariableReferences::Valid ||
@@ -108,7 +109,6 @@ StyleUpdateIndex SelectStyleUpdates(std::span<const Declaration> updates) {
     if (updates[i].variableReferences == VariableReferences::Invalid) {
       continue;
     }
-    // Custom properties and ordinary variable values retain importance before source order.
     const auto [it, inserted] =
         updateIndexByName.tryEmplace(NormalizePropertyName(updates[i].name), i);
     if (!inserted && ReplacesStyleDeclaration(updates[it->second], updates[i])) {
@@ -158,21 +158,25 @@ bool CloseRecoveredString(std::span<const ComponentValue> values, const Declarat
   return true;
 }
 
-// At EOF the name scanner decodes an incomplete escape as U+FFFD. Spell it explicitly
-// before a following semicolon or implicit closer can become the escaped character.
+/// Complete an escape that the end of the input cut short. The tokenizer decodes it as U+FFFD, so
+/// spell that out before a following semicolon or closer can become the escaped character.
 bool FinishUnterminatedEscape(const Token* token, std::string_view spelling,
                               StyleDeclarationEofClosure& result) {
   if (!token || !HasDanglingEscape(spelling)) {
     return false;
   }
   if (const auto* delim = token->tryGet<Token::Delim>(); delim && delim->value == '\\') {
-    result.suffix += '\n';  // Preserve a standalone reverse-solidus delimiter as an invalid escape.
+    // INVARIANT: The newline keeps a lone reverse solidus an invalid escape. Without it, the
+    // reverse solidus escapes the text that is appended next.
+    result.suffix += '\n';
   } else {
     result.suffix += "fffd";
   }
   return true;
 }
 
+/// Close the last token if the end of the input cut it short. An unclosed comment is not handled
+/// here, see \ref Declaration::AuthoredLayout::endsInComment.
 bool CloseRecoveredToken(std::span<const ComponentValue> values, const Declaration& declaration,
                          std::string_view spelling, StyleDeclarationEofClosure& result) {
   const auto* token = std::get_if<Token>(&values.back().value);
@@ -187,7 +191,7 @@ bool CloseRecoveredToken(std::span<const ComponentValue> values, const Declarati
     return repaired;
   }
   switch (error->type) {
-    case Token::ErrorToken::Type::EofInComment: return false;  // See AuthoredLayout::endsInComment.
+    case Token::ErrorToken::Type::EofInComment: return false;
     case Token::ErrorToken::Type::EofInUrl:
       if (HasDanglingEscape(spelling)) {
         result.suffix += "fffd";
@@ -200,9 +204,9 @@ bool CloseRecoveredToken(std::span<const ComponentValue> values, const Declarati
   return false;
 }
 
-// EOF recovery can implicitly close a token, then every unterminated parent around it. Repair the
-// trailing chain before another declaration is appended; explicitly terminated structures stay
-// byte-for-byte authored.
+/// Close the token that the end of the input cut short, then every unterminated parent around it,
+/// so that another declaration can be appended. Explicitly terminated structures keep their
+/// authored bytes.
 bool CloseRecoveredConstructs(std::span<const ComponentValue> values,
                               const Declaration& declaration, std::string_view spelling,
                               StyleDeclarationEofClosure& result) {
@@ -211,7 +215,8 @@ bool CloseRecoveredConstructs(std::span<const ComponentValue> values,
   }
   const auto& value = values.back().value;
   if (std::holds_alternative<Token>(value)) {
-    // A token before a comment is complete.
+    // INVARIANT: A comment ends the token before it, so that token is complete. Adding a closer to
+    // it would change the value.
     return !declaration.authored.endsInComment &&
            CloseRecoveredToken(values, declaration, spelling, result);
   }
@@ -290,7 +295,6 @@ std::string mergeStyleDeclarations(std::span<const Declaration> existing,
     }
   }
 
-  // Emit the selected occurrences in source order.
   for (size_t i = 0; i < updates.size(); ++i) {
     const RcString key = NormalizePropertyName(updates[i].name);
     const auto* selected = updateIndexByName.find(key);

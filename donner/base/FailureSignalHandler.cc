@@ -128,6 +128,10 @@ const char* tryDemangleIntoFixedBuffer(const char* mangled) {
 }
 
 /// Print a single backtrace frame, attempting to demangle the symbol into the fixed buffer.
+///
+/// `dladdr` names only exported symbols, so frames in an executable linked without `-rdynamic`
+/// carry no name. The printed offset from the image's load address still resolves offline against
+/// the same binary, for example with `llvm-symbolizer`.
 void printBacktraceFrame(void* frame) {
   Dl_info info{};
   if (!dladdr(frame, &info)) {
@@ -145,9 +149,6 @@ void printBacktraceFrame(void* frame) {
     writeToStderr("  ");
     writeToStderr(imageName);
   }
-  // `dladdr` names only exported symbols, so frames in an executable linked without
-  // `-rdynamic` carry no name. Their offset from the image's load address still resolves
-  // offline against the same binary, for example with `llvm-symbolizer`.
   if (info.dli_fbase != nullptr) {
     writeToStderr("+");
     writeHex(reinterpret_cast<uintptr_t>(frame) - reinterpret_cast<uintptr_t>(info.dli_fbase));
@@ -203,7 +204,8 @@ void prewarmSymbolization() {
 /// interrupted code, and it cannot always continue from there: a call through a null function
 /// pointer stops at program counter 0, which glibc drops, leaving the trace empty, and a jump to
 /// any other unmapped address faults again inside the unwinder, which ends the process before the
-/// trace prints. The registers still name the faulting call site.
+/// trace prints. The registers still name the faulting call site: on AArch64, a call leaves the
+/// caller's return address in the link register until the callee saves it.
 void printFaultRegisters(const siginfo_t* info, const void* context) {
   if (info != nullptr && (info->si_signo == SIGSEGV || info->si_signo == SIGBUS)) {
     writeToStderr("Fault address: ");
@@ -221,7 +223,6 @@ void printFaultRegisters(const siginfo_t* info, const void* context) {
 #elif defined(__linux__) && defined(__aarch64__)
   const auto* ucontext = static_cast<const ucontext_t*>(context);
   printLabelledAddress("Interrupted PC:", static_cast<uintptr_t>(ucontext->uc_mcontext.pc));
-  // A branch-and-link leaves the caller's return address in x30 until the callee saves it.
   printLabelledAddress("Link register: ", static_cast<uintptr_t>(ucontext->uc_mcontext.regs[30]));
 #endif
 }
@@ -297,13 +298,9 @@ void installHandlers() {
 }  // namespace
 
 void InstallFailureSignalHandler() {
-  // Install exactly once. A second install would record *this* handler as the
-  // "previous action", so the restore-and-re-raise at the end of
-  // `failureSignalHandler` would re-enter the handler instead of reaching the
-  // default disposition, and the process would spin printing stacks forever
-  // instead of dying. Callers can therefore install defensively: a binary that
-  // links both `//donner/base:test_crash_handler` and a `main()` that installs
-  // explicitly gets one set of handlers.
+  // INVARIANT: Install only once. A second install would record this handler as the previous
+  // action, so `failureSignalHandler` would restore and raise into itself, and the process would
+  // print stacks forever instead of ending. Callers can therefore install without checking.
   static const bool kInstalled = [] {
     installHandlers();
     return true;

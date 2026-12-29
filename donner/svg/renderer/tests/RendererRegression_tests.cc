@@ -4746,6 +4746,45 @@ TEST_F(RendererRegressionTests, FilterMergeInputLimit) {
                                        editor::tests::PixelmatchIdentityParams());
 }
 
+// A filter over a per-primitive limit hides its element wherever it is in a filter chain, also when
+// the chain is over the primitive limit, which alone leaves the element unfiltered. A reference
+// that is not to a filter disables the whole chain and never hides the element.
+TEST_F(RendererRegressionTests, FilterOverPerPrimitiveLimitHidesElementInAnyChainOrder) {
+  const std::string definitions = PrimitiveLimitFilter("over", 33) + PrimitiveLimitFilter("a", 17) +
+                                  PrimitiveLimitFilter("b", 17) +
+                                  R"svg(<filter id="rejected"><feMerge>)svg" +
+                                  RepeatJoined("<feMergeNode/>", 17, "") + "</feMerge></filter>" +
+                                  R"svg(<path id="shape" d="M0 0"/>
+                                  <filter xmlns="urn:other" id="foreign"/>)svg";
+  const RendererBitmap unfiltered = RenderPrimitiveLimitOracle({"4"});
+  AssertVisibleFixture(unfiltered, "rejected_chain_unfiltered_oracle");
+  const RendererBitmap hidden = RenderPrimitiveLimitOracle({});
+  AssertVisibleFixture(hidden, "rejected_chain_hidden_oracle");
+
+  struct Case {
+    std::string_view name;
+    std::string_view filter;
+    const RendererBitmap* expected;
+  };
+  const std::array<Case, 9> cases = {{
+      {"over_then_valid", "url(#over) url(#a)", &unfiltered},
+      {"sum_over", "url(#a) url(#b)", &unfiltered},
+      {"over_then_missing", "url(#over) url(#missing)", &unfiltered},
+      {"over_then_shape", "url(#over) url(#shape)", &unfiltered},
+      {"over_then_foreign", "url(#over) url(#foreign)", &unfiltered},
+      {"valid_then_rejected", "url(#a) url(#rejected)", &hidden},
+      {"rejected_then_over", "url(#rejected) url(#over)", &hidden},
+      {"over_then_rejected", "url(#over) url(#rejected)", &hidden},
+      {"sum_over_then_rejected", "url(#a) url(#b) url(#rejected)", &hidden},
+  }};
+  for (const Case& item : cases) {
+    SCOPED_TRACE(item.name);
+    editor::tests::CompareBitmapToBitmap(RenderPrimitiveLimitCase(definitions, item.filter),
+                                         *item.expected, "rejected_chain_" + std::string(item.name),
+                                         editor::tests::PixelmatchIdentityParams());
+  }
+}
+
 TEST_F(RendererRegressionTests, FilterTransferTableLimit) {
   const auto transfer = [](std::size_t values) {
     return ShiftedPrimitiveFilter(
