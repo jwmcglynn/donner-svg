@@ -8,6 +8,10 @@ LINUX_ONLY_TAG = "ci-linux-only"
 # device setup, and the Darwin GPU executors are too few to run the shards side by side.
 DARWIN_UNSHARDED_TAG = "ci-darwin-unsharded"
 
+# Most shards a Darwin variant runs in. A shard that waits for one of the few Darwin executors holds
+# a Bazel job that Linux work could use, so more shards than this delay the whole mixed graph.
+DARWIN_MAX_SHARDS = 4
+
 # Fixed suites that need another profile or fresh execution in the mixed graph. A `_geode` test
 # variant selects Geode itself, so its ordinary variant already covers it.
 _SPECIAL = {
@@ -38,7 +42,11 @@ _SPECIAL = {
 def _test_options(source):
     options = {key: source[key] for key in ["args", "data", "size", "timeout", "flaky"] if key in source}
     if source.get("shard_count", -1) >= 0 and DARWIN_UNSHARDED_TAG not in source.get("tags", []):
-        options["shard_count"] = source["shard_count"]
+        options["shard_count"] = min(source["shard_count"], DARWIN_MAX_SHARDS)
+        timeout = source.get("timeout") or {"enormous": "eternal"}.get(source.get("size"))
+        if source["shard_count"] > DARWIN_MAX_SHARDS and timeout != "eternal":
+            # The declared limit fits the declared shards. Each of the fewer shards runs more cases.
+            options["timeout"] = "long"
     return options
 
 def _runs_in_native_lane(tags):

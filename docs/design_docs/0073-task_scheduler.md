@@ -947,7 +947,8 @@ each collected object's undefined symbols, and the functions it defines that cre
 the C++ toolchain's `nm`, attributes each forbidden one to the function that references it with the
 toolchain's `objdump`, and fails with the library, object, function and symbol of each reference
 outside the allow list. `//donner:threading_symbol_check_test` runs it on `@donner//:donner` in its
-default configuration (tiny-skia, base text, filters) on Linux and macOS, and
+default configuration (tiny-skia, base text, filters) on Linux and macOS (a trusted pull request
+with an affected-target selection runs it on Linux only), and
 `//donner/svg/renderer/wasm:threading_symbol_check_test` on the shipped plain Wasm module in the
 Wasm CI job. No collected object may reference `pthread_create`, `pthread_once`, `pthread_cond_*`,
 `pthread_mutex_*`, `std::thread`, `std::jthread`, `std::async` and its shared states,

@@ -856,6 +856,12 @@ the pinned archive preflight, and affected headed or headless browser tests run 
 transition. The two headed Firefox cases exercise presented WebGPU pixels and require desktop
 access from the execution worker. Browser and Geode tests can overlap on the physical GPU.
 
+On a trusted pull request with an affected-target selection, the Darwin selection leaves out
+portable C++ tests, `ci_no_threads_*` variants and tests tagged `ci-darwin-full-run-only`. Linux
+still runs the portable and the tagged tests. Pushes to `main` and pull requests with the full
+selection run all of them on macOS. A Darwin variant runs in at most four shards, because the macOS
+workers are few.
+
 Affected Metal changes add full validation, preflight, offline compilation and native device
 tests. Metal, the four platform probes and the archive preflight require fresh remote results.
 Ordinary tests can reuse cached results. The job keeps the combined profile and stages failed
