@@ -38,8 +38,15 @@ struct LocatedAttribute {
   std::size_t leadingWhitespaceStart = 0;
 };
 
-/// Locate attribute \p name inside an opening tag occupying `[tagStart, tagEnd)` in \p source.
+/// Locate attribute \p name inside an opening tag occupying `[tagStart, tagEnd)` in \p source. If
+/// the tag has it more than once, this is the last one, whose value the parser takes.
 [[nodiscard]] std::optional<LocatedAttribute> FindAttributeInOpeningTag(
+    std::string_view source, std::size_t tagStart, std::size_t tagEnd,
+    const xml::XMLQualifiedNameRef& name);
+
+/// The change that removes attribute \p name from an opening tag at `[tagStart, tagEnd)` in
+/// \p source, everywhere it occurs. `std::nullopt` if the tag does not have it.
+[[nodiscard]] std::optional<SourceByteDelta> PlanAttributeRemoval(
     std::string_view source, std::size_t tagStart, std::size_t tagEnd,
     const xml::XMLQualifiedNameRef& name);
 

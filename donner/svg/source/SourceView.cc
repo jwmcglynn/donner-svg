@@ -493,14 +493,13 @@ struct AttrScanner {
   std::string_view tag;
   std::size_t tagStart;
   std::string_view targetName;
-  std::optional<LocatedAttribute> found;
+  std::vector<LocatedAttribute> found;
   std::size_t wsStart = 0;
   std::optional<std::size_t> pendingAttrStart;
   bool matched = false;
 
   void onToken(const XMLToken& token) {
-    if (found.has_value() || !token.range.start.offset.has_value() ||
-        !token.range.end.offset.has_value()) {
+    if (!token.range.start.offset.has_value() || !token.range.end.offset.has_value()) {
       return;
     }
     const std::size_t s = tagStart + *token.range.start.offset;
@@ -518,12 +517,12 @@ struct AttrScanner {
 
   void finishValue(std::size_t s, std::size_t e) {
     if (matched && e >= s + 2) {
-      found = LocatedAttribute{
+      found.push_back(LocatedAttribute{
           .fullRange = SourceRange{FileOffset::Offset(*pendingAttrStart), FileOffset::Offset(e)},
           .valueRange = SourceRange{FileOffset::Offset(s + 1), FileOffset::Offset(e - 1)},
           .quote = fullSource[s],
           .leadingWhitespaceStart = wsStart,
-      };
+      });
     }
     pendingAttrStart.reset();
     matched = false;
@@ -531,20 +530,52 @@ struct AttrScanner {
   }
 };
 
-}  // namespace
-
-std::optional<LocatedAttribute> FindAttributeInOpeningTag(std::string_view source,
-                                                          std::size_t tagStart, std::size_t tagEnd,
-                                                          const xml::XMLQualifiedNameRef& name) {
+/// All attributes with \p name in an opening tag, in order.
+std::vector<LocatedAttribute> FindAttributesInOpeningTag(std::string_view source,
+                                                         std::size_t tagStart, std::size_t tagEnd,
+                                                         const xml::XMLQualifiedNameRef& name) {
   if (tagStart >= tagEnd || tagEnd > source.size()) {
-    return std::nullopt;
+    return {};
   }
   const std::string targetName = name.toString();
   const std::string_view tag = source.substr(tagStart, tagEnd - tagStart);
   AttrScanner scanner{source, tag, tagStart, targetName};
   xml::detail::XMLTokenizerImpl tokenizer(tag);
   tokenizer.run([&](const XMLToken& token) { scanner.onToken(token); });
-  return scanner.found;
+  return std::move(scanner.found);
+}
+
+}  // namespace
+
+std::optional<LocatedAttribute> FindAttributeInOpeningTag(std::string_view source,
+                                                          std::size_t tagStart, std::size_t tagEnd,
+                                                          const xml::XMLQualifiedNameRef& name) {
+  const std::vector<LocatedAttribute> found =
+      FindAttributesInOpeningTag(source, tagStart, tagEnd, name);
+  return found.empty() ? std::nullopt : std::optional(found.back());
+}
+
+std::optional<SourceByteDelta> PlanAttributeRemoval(std::string_view source, std::size_t tagStart,
+                                                    std::size_t tagEnd,
+                                                    const xml::XMLQualifiedNameRef& name) {
+  const std::vector<LocatedAttribute> found =
+      FindAttributesInOpeningTag(source, tagStart, tagEnd, name);
+  if (found.empty()) {
+    return std::nullopt;
+  }
+  const std::size_t start = found.front().leadingWhitespaceStart;
+  std::string kept;
+  std::size_t cursor = start;
+  for (const LocatedAttribute& attribute : found) {
+    kept.append(source.substr(cursor, attribute.leadingWhitespaceStart - cursor));
+    cursor = *attribute.fullRange.end.offset;
+  }
+  return SourceByteDelta{
+      .start = start,
+      .oldLength = cursor - start,
+      .newText = std::move(kept),
+      .oldText = std::string(source.substr(start, cursor - start)),
+  };
 }
 
 std::optional<std::size_t> FindOpeningTagInsertOffset(std::string_view source, std::size_t tagStart,
@@ -1286,25 +1317,12 @@ std::optional<SourceByteDelta> SourceView::PlanOpeningTagAttributeChange(
       (!name.namespacePrefix.empty() && !xml::internal::IsValidXmlNCName(name.namespacePrefix))) {
     return std::nullopt;
   }
-  const std::optional<LocatedAttribute> existing =
-      FindAttributeInOpeningTag(openingTagBytes, 0, openingTagBytes.size(), name);
-  std::optional<SourceByteDelta> delta;
-  if (!newValue.has_value()) {
-    if (!existing.has_value()) {
-      return std::nullopt;
-    }
-    const std::size_t rmStart = existing->leadingWhitespaceStart;
-    const std::size_t rmEnd = *existing->fullRange.end.offset;
-    delta = SourceByteDelta{
-        .start = rmStart,
-        .oldLength = rmEnd - rmStart,
-        .newText = {},
-        .oldText = std::string(openingTagBytes.substr(rmStart, rmEnd - rmStart)),
-    };
-  } else {
-    delta = PlanReplaceOrInsertAttribute(openingTagBytes, 0, openingTagBytes.size(), name,
-                                         *newValue, existing);
-  }
+  std::optional<SourceByteDelta> delta =
+      newValue.has_value()
+          ? PlanReplaceOrInsertAttribute(
+                openingTagBytes, 0, openingTagBytes.size(), name, *newValue,
+                FindAttributeInOpeningTag(openingTagBytes, 0, openingTagBytes.size(), name))
+          : PlanAttributeRemoval(openingTagBytes, 0, openingTagBytes.size(), name);
   if (delta.has_value()) {
     delta->start += baseOffset;
   }
