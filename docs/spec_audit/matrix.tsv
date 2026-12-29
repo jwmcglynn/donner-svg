@@ -2127,7 +2127,7 @@ text_font_properties	feat:css-fonts-4/last-resort-fallback	conformant	medium	-	y
 text_font_properties	feat:css-fonts-4/synthetic-bold	partial	low	S	yes
 text_font_properties	feat:css-fonts-4/synthetic-oblique	partial	low	S	yes
 text_font_properties	feat:css-fonts-4/synthetic-small-caps	partial	low	S	yes
-text_font_properties	feat:css-fonts-4/default-features	conformant	medium	-	yes
+text_font_properties	feat:css-fonts-4/default-features	partial	medium	L	yes
 text_font_properties	feat:css-fonts-4/feature-precedence	missing	low	M	no
 text_font_properties	feat:css-fonts-4/language-specific-display	partial	low	S	yes
 text_font_properties	feat:css-fonts-4/font-loading-and-fetching	partial	low	S	yes
@@ -2144,7 +2144,7 @@ text_font_properties	feat:font-format/colr-v1	partial	medium	L	yes
 text_font_properties	feat:font-format/svg-table	partial	low	M	yes
 text_font_properties	feat:font-format/cbdt	partial	medium	S	yes
 text_font_properties	feat:font-format/sbix	partial	low	S	no
-text_font_properties	feat:font-format/kern-gpos-gsub	conformant	medium	-	yes
+text_font_properties	feat:font-format/kern-gpos-gsub	partial	medium	L	yes
 text_font_properties	feat:font-format/vertical-metrics	partial	low	M	yes
 text_font_properties	feat:font-format/legacy-sfnt-magic	conformant-untested	low	-	no
 text_font_properties	feat:font-format/embedded-opentype-and-svg-fonts	not-applicable	low	-	no
@@ -2358,7 +2358,7 @@ text_font_properties	prop:text-combine-upright	missing	low	M	no
 text_font_properties	val:text-combine-upright/none	missing	low	S	no
 text_font_properties	val:text-combine-upright/all	missing	low	S	no
 text_font_properties	val:text-combine-upright/digits <integer>?	missing	low	S	no
-text_font_properties	feat:css-writing-modes-4/vertical-typesetting	conformant	medium	-	yes
+text_font_properties	feat:css-writing-modes-4/vertical-typesetting	partial	medium	M	yes
 text_font_properties	feat:css-writing-modes-4/vertical-baseline	conformant	low	-	yes
 text_font_properties	feat:css-writing-modes-4/direction-in-vertical-text	missing	low	M	yes
 text_font_properties	feat:css-writing-modes-4/box-model-and-layout-sections	not-applicable	low	-	no
@@ -2441,7 +2441,7 @@ text_font_properties	feat:uax9/L2-reordering	conformant	high	-	yes
 text_font_properties	feat:uax9/L3-combining-marks	conformant	low	-	yes
 text_font_properties	feat:uax9/L4-mirroring	conformant	medium	-	yes
 text_font_properties	feat:uax9/HL3-css-embedding-controls	partial	low	M	yes
-text_font_properties	feat:uax9/shaping-with-reordering	conformant	medium	-	yes
+text_font_properties	feat:uax9/shaping-with-reordering	partial	medium	L	yes
 text_font_properties	feat:uax9/unicode-version	partial	low	S	yes
 styling_properties	feat:svg2/styling-presattr/cx	conformant-untested	-	-	no
 styling_properties	feat:svg2/styling-presattr/cy	conformant-untested	-	-	no

@@ -12,6 +12,7 @@
 #include "donner/css/parser/StylesheetParser.h"
 #include "donner/svg/components/ParsedPayloadResourceBudget.h"
 #include "donner/svg/properties/PropertyRegistry.h"
+#include "donner/svg/resources/FontSourceSupport.h"
 
 namespace donner::svg::components {
 namespace {
@@ -199,7 +200,8 @@ void StylesheetComponent::parseStylesheet(const RcStringOrRef& str,
                           css::parser::StylesheetParser::Parse(
                               str, warnings,
                               {.media = mediaEnvironment_,
-                               .supportsDeclaration = &PropertyRegistry::supportsDeclaration}));
+                               .supportsDeclaration = &PropertyRegistry::supportsDeclaration,
+                               .supportsFontSource = &IsFontSourceSupported}));
 }
 
 bool StylesheetComponent::applyTextEdit(const StylesheetComponent& previous,
