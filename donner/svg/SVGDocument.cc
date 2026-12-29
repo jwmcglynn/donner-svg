@@ -985,10 +985,8 @@ std::optional<ParseDiagnostic> ReserveStylesheet(EntityHandle handle, const xml:
 std::optional<ParseDiagnostic> SyncNonCssStylesheet(EntityHandle handle, const xml::XMLNode& node,
                                                     components::StylesheetComponent& stylesheet) {
   std::string rawText;
-  std::size_t chunkCount = 0;
   for (std::optional<xml::XMLNode> child = node.firstChild(); child; child = child->nextSibling()) {
     if (child->type() == xml::XMLNode::Type::Data || child->type() == xml::XMLNode::Type::CData) {
-      ++chunkCount;
       if (const std::optional<RcString> value = child->value()) {
         rawText.append(value->data(), value->size());
       }
@@ -1001,9 +999,9 @@ std::optional<ParseDiagnostic> SyncNonCssStylesheet(EntityHandle handle, const x
                          components::ParsedPayloadResourceBudget::Category::Stylesheet);
     return std::nullopt;
   }
+  // INVARIANT: The text is kept as one string, so it counts as one chunk for any number of nodes.
   const std::optional<std::size_t> bytes =
-      components::ParsedPayloadResourceBudget::estimateProjectedContentBytes(rawText.size(),
-                                                                             chunkCount);
+      components::ParsedPayloadResourceBudget::estimateProjectedContentBytes(rawText.size(), 1);
   // INVARIANT: The old text stays in use if the new one does not fit, so this is no refusal of the
   // contents, which would release its bytes.
   if (!bytes.has_value() ||

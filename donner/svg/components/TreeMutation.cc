@@ -502,7 +502,9 @@ void RefreshParentStylesheetComponent(EntityHandle parent, const xml::XMLNode& p
     ResetOverLimitStylesheet(parent, stylesheet, /*isCss=*/false);
     return;
   }
-  if (!TryReserveProjectedBytes(parent, stats, ParsedPayloadResourceBudget::Category::Stylesheet)) {
+  // INVARIANT: The text is kept as one string, so it counts as one chunk for any number of nodes.
+  if (!TryReserveProjectedBytes(parent, {.bytes = stats.bytes, .chunks = 1},
+                                ParsedPayloadResourceBudget::Category::Stylesheet)) {
     ResetOverLimitStylesheet(parent, stylesheet, /*isCss=*/false);
     return;
   }
