@@ -317,6 +317,12 @@ struct RenderingInstanceComponent {
    */
   ResolvedPaintServer resolvedStroke = PaintServer::None();
 
+  /// True for a `<use>` that needs no pattern tiles for its own \ref resolvedFill and
+  /// \ref resolvedStroke. It paints nothing itself, no filter reads its paint, and each shape in
+  /// its content has a tile of its own. A `<use>` inside a pattern, mask, marker or feImage
+  /// fragment stages the tiles, because shapes there have no tree for a pattern that they inherit.
+  bool contentStagesPaint = false;
+
   /**
    * For an instance that paints text, the paints a text span whose own fill or stroke is
    * `context-fill` or `context-stroke` takes: the context element's fill and stroke, resolved as
