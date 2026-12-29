@@ -7246,6 +7246,76 @@ TEST_F(RendererRegressionTests, NormalLineHeightUsesTheFallbackThatDrawsADocumen
   }
 }
 
+/// Where the characters of a small tspan start that \p alignment aligns to each of its three lines.
+/// The text has the style \p textStyle, and its first line \p firstLineStyle.
+std::vector<Vector2d> AlignedCharacterStarts(const std::string& faces, std::string_view textStyle,
+                                             std::string_view firstLineStyle,
+                                             std::string_view alignment, bool trusted) {
+  SVGDocument document = instantiateSubtree(
+      "<style>" + faces + "text{white-space:pre;font-size:40px;" + std::string(textStyle) +
+          "}text::first-line{" + std::string(firstLineStyle) +
+          "}tspan{font-size:10px;vertical-align:" + std::string(alignment) +
+          "}</style><text x='20' y='50'><tspan>Ab&#10;Cd&#10;Ef</tspan></text>",
+      parser::SVGParser::Options(), Vector2i(200, 200));
+  if (trusted) {
+    TrustDocumentFontFacesForTesting(document);
+  }
+  const SVGTextElement text = document.querySelector("text")->cast<SVGTextElement>();
+  std::vector<Vector2d> starts;
+  for (long i = 0; i < text.getNumberOfChars(); ++i) {
+    const auto position = text.getStartPositionOfChar(i);
+    EXPECT_THAT(position.has_value(), testing::IsTrue()) << i;
+    starts.push_back(position.has_value() ? *position : Vector2d());
+  }
+  return starts;
+}
+
+MATCHER(StartsAtTheSamePlace, "") {
+  const auto& [actual, expected] = arg;
+  return testing::ExplainMatchResult(Vector2Near(expected.x, expected.y), actual, result_listener);
+}
+
+TEST_F(RendererRegressionTests, LineAlignedTextUsesTheFaceThatTheFontPropertiesSelect) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  constexpr std::string_view kShortFile = "NotoMono-Regular.ttf";
+  constexpr std::string_view kTallFile = "SedgwickAveDisplay-Regular.ttf";
+  const std::string tall = EmbeddedFaceRule("Tall", kTallFile);
+  for (const std::string property :
+       {"font-weight:700", "font-style:italic", "font-stretch:condensed"}) {
+    const std::string pair =
+        EmbeddedFaceRule("Pair", kShortFile) + EmbeddedFaceRule("Pair", kTallFile, property);
+    for (const std::string_view alignment : {"top", "center", "bottom"}) {
+      const std::vector<Vector2d> expected =
+          AlignedCharacterStarts(tall, "font-family:Tall", "", alignment, /*trusted=*/true);
+      for (const std::string_view firstLineStyle : {"", "fill:red"}) {
+        SCOPED_TRACE(property + ", " + std::string(alignment) + ", " + std::string(firstLineStyle));
+        EXPECT_THAT(AlignedCharacterStarts(pair, "font-family:Pair;" + property, firstLineStyle,
+                                           alignment, /*trusted=*/true),
+                    testing::Pointwise(StartsAtTheSamePlace(), expected));
+      }
+    }
+  }
+}
+
+TEST_F(RendererRegressionTests, LineAlignedTextUsesTheFallbackThatDrawsADocumentFont) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  if (IsFullTextBuiltIn()) {
+    GTEST_SKIP() << "Only the basic text backend draws a document's font with the fallback face";
+  }
+  const std::string face = EmbeddedFaceRule("Document", "SedgwickAveDisplay-Regular.ttf");
+  for (const std::string_view alignment : {"top", "center", "bottom"}) {
+    // An unknown family is drawn with the fallback face too.
+    const std::vector<Vector2d> expected =
+        AlignedCharacterStarts(face, "font-family:Missing", "", alignment, /*trusted=*/false);
+    for (const std::string_view firstLineStyle : {"", "fill:red"}) {
+      SCOPED_TRACE(std::string(alignment) + ", " + std::string(firstLineStyle));
+      EXPECT_THAT(AlignedCharacterStarts(face, "font-family:Document", firstLineStyle, alignment,
+                                         /*trusted=*/false),
+                  testing::Pointwise(StartsAtTheSamePlace(), expected));
+    }
+  }
+}
+
 TEST_F(RendererRegressionTests, TextSpanOwnPatternCycleInsideThePatternPaintsNothing) {
   DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
   // A pattern whose content holds text with a span painted by the same pattern: inside the tile the
