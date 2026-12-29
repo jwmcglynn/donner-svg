@@ -1820,10 +1820,12 @@ double SnapToWholePixel(double edge) {
 }  // namespace
 
 void GeoEncoder::setClipRect(const Box2d& pixelRect) {
-  // Without anti-aliasing a pixel is inside when its center is: the first center at or after an
-  // edge belongs to pixel ceil(edge - 0.5).
+  // INVARIANT: Without antialiasing a clip keeps the pixels that a shape with its edges covers.
+  // Move the pixel center by the same step as `coverage_position` in the fill, gradient and mask
+  // shaders, which gives a center on an edge to the right and bottom edges. Change them together.
+  constexpr double kCoverageStep = 1.0 / 256.0;
   const auto place = [antialias = impl_->antialias](double edge) {
-    return antialias ? SnapToWholePixel(edge) : std::ceil(edge - 0.5);
+    return antialias ? SnapToWholePixel(edge) : std::ceil(edge - 0.5 + kCoverageStep);
   };
   const Box2d placed(Vector2d(place(pixelRect.topLeft.x), place(pixelRect.topLeft.y)),
                      Vector2d(place(pixelRect.bottomRight.x), place(pixelRect.bottomRight.y)));

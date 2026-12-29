@@ -292,6 +292,18 @@ fn path_position_of_pixel(pixel_center: vec2f, mapping: vec4f,
          origin_offset.zw;
 }
 
+// Path-space position at which coverage is decided for the pixel center at `sample`.
+// Without antialiasing a pixel is covered when its center is inside, and a center can
+// lie exactly on an edge. The step up and left in the target, far below what color
+// can show, gives those centers to the right and bottom edges, as tiny-skia and resvg
+// do. It is taken in the target so that no transform changes the rule.
+fn coverage_position(sample: vec2f, mapping: vec4f, antialias: u32) -> vec2f {
+  if (antialias != 0u) {
+    return sample;
+  }
+  return sample - (mapping.xy + mapping.zw) * (1.0 / 256.0);
+}
+
 // Path units spanned by one pixel along each path axis: the `fwidth` of the
 // mapping above, taken from its coefficients instead of neighbouring pixels.
 fn path_units_per_pixel(mapping: vec4f) -> vec2f {
@@ -1461,7 +1473,8 @@ fn fs_main(in: VertexOutput) -> FragOutput {
 
   let sample =
     path_position_of_pixel(in.clip_pos.xy, in.path_from_pixel, in.pixel_origin_offset);
-  let coverage = shade_coverage(paint, in, sample);
+  let coverage = shade_coverage(
+    paint, in, coverage_position(sample, in.path_from_pixel, uniforms.antialias));
   if (coverage <= 0.0) {
     discard;
   }
@@ -1508,7 +1521,8 @@ fn fs_main_batched(in: VertexOutput) -> FragOutput {
 
   let sample =
     path_position_of_pixel(in.clip_pos.xy, in.path_from_pixel, in.pixel_origin_offset);
-  let coverage = shade_coverage(paint, in, sample);
+  let coverage = shade_coverage(
+    paint, in, coverage_position(sample, in.path_from_pixel, uniforms.antialias));
   if (coverage <= 0.0) {
     discard;
   }

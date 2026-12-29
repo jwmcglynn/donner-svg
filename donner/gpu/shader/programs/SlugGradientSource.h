@@ -128,6 +128,18 @@ fn path_position_of_pixel(pixel_center: vec2f) -> vec2f {
          uniforms.pathOffset;
 }
 
+// Path-space position at which coverage is decided for the pixel center at `sample`.
+// Without antialiasing a pixel is covered when its center is inside, and a center can
+// lie exactly on an edge. The step up and left in the target, far below what color
+// can show, gives those centers to the right and bottom edges, as tiny-skia and resvg
+// do. It is taken in the target so that no transform changes the rule.
+fn coverage_position(sample: vec2f, mapping: vec4f, antialias: u32) -> vec2f {
+  if (antialias != 0u) {
+    return sample;
+  }
+  return sample - (mapping.xy + mapping.zw) * (1.0 / 256.0);
+}
+
 fn load_bounding_vertex(index: u32) -> vec2f {
   let pair = uniforms.boundingVertices[index / 2u];
   return select(pair.xy, pair.zw, (index & 1u) != 0u);
@@ -978,7 +990,8 @@ fn fs_main(in: VertexOutput) -> FragOutput {
   var box_lo = vec2f(-0.5, -0.5);
   var box_hi = vec2f(0.5, 0.5);
   // Paint is taken at the pixel center, coverage over the part of the pixel inside the clip.
-  var coverage_sample = sample;
+  let center_sample = coverage_position(sample, base_mapping, uniforms.antialias);
+  var coverage_sample = center_sample;
   var mapping = base_mapping;
   var part_area: f32 = 1.0;
   if (uniforms.hasFractionalClip != 0u) {
@@ -988,7 +1001,7 @@ fn fs_main(in: VertexOutput) -> FragOutput {
     }
     box_lo = part.offset - part.size * 0.5;
     box_hi = part.offset + part.size * 0.5;
-    coverage_sample = sample + mapping.xy * part.offset.x + mapping.zw * part.offset.y;
+    coverage_sample = center_sample + mapping.xy * part.offset.x + mapping.zw * part.offset.y;
     mapping = vec4f(mapping.xy * part.size.x, mapping.zw * part.size.y);
     part_area = part.size.x * part.size.y;
   }
@@ -1020,9 +1033,9 @@ fn fs_main(in: VertexOutput) -> FragOutput {
       var q_verts: array<vec2f, 8>;
       for (var j = 0u; j < poly.count; j = j + 1u) {
         let v = poly.verts[j];
-        q_verts[j] = sample + base_mapping.xy * v.x + base_mapping.zw * v.y;
+        q_verts[j] = center_sample + base_mapping.xy * v.x + base_mapping.zw * v.y;
       }
-      let q_center = sample + base_mapping.xy * poly.centroid.x +
+      let q_center = center_sample + base_mapping.xy * poly.centroid.x +
                      base_mapping.zw * poly.centroid.y;
       var qx_min: f32 = q_center.x;
       var qx_max: f32 = q_center.x;
