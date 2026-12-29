@@ -569,56 +569,19 @@ std::pair<Entity, Entity> CompositorController::computeEntityRange(Registry& reg
     }
   }
 
-  // No `SubtreeInfo` - the entity's RIC didn't establish an isolated
-  // rendering scope (plain `<g>`, e.g.). Walk the DOM tree to find
-  // the last RIC-bearing descendant so the promoted layer's
-  // paint-order range covers every descendant that paints.
-  //
-  // Rationale: if the range stays at {entity, entity}, the layer's
-  // bitmap rasterizes only the group root (usually a no-op draw) and
-  // the children end up in an adjacent static segment. When the
-  // group's transform mutates on drag, `consumeDirtyFlags` matches
-  // the entity against its single-entity layer range and stops;
-  // segments carrying descendants never get marked dirty, so cached
-  // bitmaps keep the children at pre-drag positions - visible as
-  // "children don't move when I drag their parent." See compositor
-  // golden `TwoPhaseDragOfPlainGroupMovesChildren`.
-  //
-  // Widening here also disables the single-entity fast path
-  // (eligibility requires `firstEntity == lastEntity == e`, see
-  // `renderFrame`), forcing `prepareDocumentForRendering` to run on
-  // the drag-start frame. That's the correct behavior: the full
-  // RIC rebuild cascades transforms to descendants. Subsequent
-  // same-entity drag frames (steady state) hit the bitmap-reuse fast
-  // path via `canvasFromBitmap`, so interactivity is preserved.
-  //
-  // Known limitation: when the subtree contains mandatory-promoted
-  // sublayers (filter groups, clip-path groups), those entities are
-  // still iterated by `drawEntityRange` and burned into this layer's
-  // bitmap AS WELL AS into their own. The double-draw produces
-  // crescent-shaped drift at gradient-orb tops on
-  // `#Clouds_with_gradients` drag. Tracked for a follow-up - fix
-  // requires making `drawEntityRange` layer-aware or refusing
-  // user-promotion when descendants are already promoted.
-  using TreeComponent = donner::components::TreeComponent;
-  const auto findLastPaintingDescendant = [&registry](auto& self, Entity start) -> Entity {
-    Entity result =
-        registry.all_of<components::RenderingInstanceComponent>(start) ? start : entt::null;
-    const auto* tree = registry.try_get<TreeComponent>(start);
-    if (tree == nullptr) {
-      return result;
-    }
-    for (Entity child = tree->firstChild(); child != entt::null;) {
-      const Entity descendantLast = self(self, child);
-      if (descendantLast != entt::null) {
-        result = descendantLast;
-      }
-      child = registry.get<TreeComponent>(child).nextSibling();
-    }
-    return result;
-  };
-  const Entity lastPainting = findLastPaintingDescendant(findLastPaintingDescendant, entity);
-  return {entity, lastPainting != entt::null ? lastPainting : entity};
+  // INVARIANT: The range of a promoted plain group ends at its last painted descendant. A shorter
+  // range leaves the children in a neighboring segment, which is not marked dirty when the group
+  // moves, so they stay behind during a drag (`TwoPhaseDragOfPlainGroupMovesChildren`).
+  Entity lastPainting = entity;
+  if (registry.all_of<donner::components::TreeComponent>(entity)) {
+    donner::components::ForAllChildrenRecursive(
+        EntityHandle(registry, entity), [&lastPainting](EntityHandle descendant) {
+          if (descendant.all_of<components::RenderingInstanceComponent>()) {
+            lastPainting = descendant.entity();
+          }
+        });
+  }
+  return {entity, lastPainting};
 }
 
 void CompositorController::settleMaskedChildDrag() {

@@ -1,5 +1,6 @@
 load("//build_defs:rules.bzl", "donner_cc_fuzzer", "donner_cc_test")
 
+# Also runs with threading compiled out, as ci_no_threads_sub_document_cache_tests.
 donner_cc_test(
     name = "stylesheet_import_loader_tests",
     srcs = ["StylesheetImportLoader_tests.cc"],

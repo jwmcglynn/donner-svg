@@ -1,7 +1,5 @@
 #include "donner/svg/renderer/tests/ImageComparisonTestFixture.h"
 
-#include <gtest/gtest-spi.h>
-
 #include <algorithm>
 #include <array>
 #include <cstdint>
@@ -791,6 +789,23 @@ std::string_view EmptyBitmapSides(const RendererBitmap& actual, const RendererBi
   return actual.empty() ? "the actual bitmap is empty" : "the expected bitmap is empty";
 }
 
+/// Whether the two bitmaps agree in dimensions, row stride and buffer size, which
+/// \ref CompareBitmapPixels requires.
+bool SameBitmapLayout(const RendererBitmap& actual, const RendererBitmap& expected) {
+  return actual.dimensions == expected.dimensions && actual.rowBytes == expected.rowBytes &&
+         actual.pixels.size() == expected.pixels.size();
+}
+
+/// Compares two bitmaps of the same layout by strict identity.
+svg_suite::ComparisonResult CompareBitmapPixels(const RendererBitmap& actual,
+                                                const RendererBitmap& expected) {
+  const int width = actual.dimensions.x;
+  const int height = actual.dimensions.y;
+  const size_t strideInPixels = actual.rowBytes / 4u;
+  return svg_suite::CompareImages({width, height, strideInPixels, expected.pixels},
+                                  {width, height, strideInPixels, actual.pixels});
+}
+
 }  // namespace
 
 std::string EscapeArtifactFilename(std::string_view filename) {
@@ -851,8 +866,7 @@ void ExpectBitmapsIdentical(const RendererBitmap& actual, const RendererBitmap& 
                   << ", so the renderer returned no pixels to compare";
     return;
   }
-  if (actual.dimensions != expected.dimensions || actual.rowBytes != expected.rowBytes ||
-      actual.pixels.size() != expected.pixels.size()) {
+  if (!SameBitmapLayout(actual, expected)) {
     ADD_FAILURE() << label << ": bitmap size mismatch (actual " << actual.dimensions.x << "x"
                   << actual.dimensions.y << " vs expected " << expected.dimensions.x << "x"
                   << expected.dimensions.y << ")";
@@ -863,8 +877,7 @@ void ExpectBitmapsIdentical(const RendererBitmap& actual, const RendererBitmap& 
   const int height = actual.dimensions.y;
   const size_t strideInPixels = actual.rowBytes / 4u;
 
-  auto comparison = svg_suite::CompareImages({width, height, strideInPixels, expected.pixels},
-                                             {width, height, strideInPixels, actual.pixels});
+  const svg_suite::ComparisonResult comparison = CompareBitmapPixels(actual, expected);
   ASSERT_TRUE(comparison.error.empty()) << comparison.error;
   ASSERT_TRUE(comparison.mismatchedPixels.has_value());
   const int mismatched = *comparison.mismatchedPixels;
@@ -893,13 +906,15 @@ void ExpectBitmapsDiffer(const RendererBitmap& actual, const RendererBitmap& exp
       !test::ExpectSnapshotHasPixels(expected, caller)) {
     return;
   }
-  testing::TestPartResultArray differences;
-  {
-    testing::ScopedFakeTestPartResultReporter capture(
-        testing::ScopedFakeTestPartResultReporter::INTERCEPT_ONLY_CURRENT_THREAD, &differences);
-    ExpectBitmapsIdentical(actual, expected, label);
+  if (!SameBitmapLayout(actual, expected)) {
+    return;
   }
-  if (differences.size() == 0) {
+  const svg_suite::ComparisonResult comparison = CompareBitmapPixels(actual, expected);
+  if (!comparison.mismatchedPixels.has_value()) {
+    ADD_FAILURE_AT(caller.file_name(), caller.line()) << label << ": " << comparison.error;
+    return;
+  }
+  if (*comparison.mismatchedPixels == 0) {
     ADD_FAILURE_AT(caller.file_name(), caller.line())
         << label << ": expected the renders to differ, but they are pixel-identical";
   }

@@ -31,7 +31,6 @@
 #include "donner/svg/renderer/RendererInterface.h"
 #include "donner/svg/renderer/tests/RendererImageTestUtils.h"
 #include "gmock/gmock.h"
-#include "gtest/gtest-spi.h"
 #include "gtest/gtest.h"
 
 namespace donner::editor {
@@ -4698,13 +4697,9 @@ TEST(GlRnrReplayTest, SourceTagUndoRestoresCanvasAndLayers) {
     const auto removed = LoadCaptureBitmap(result, frameIndex);
     ASSERT_THAT(removed, testing::Optional(testing::_));
     EXPECT_THAT(removed->dimensions, testing::Eq(before->dimensions));
-    int mismatchedPixels = -1;
-    EXPECT_NONFATAL_FAILURE(
-        tests::CompareBitmapToBitmap(CropBitmap(*removed, ellipseInterior), expectedPixels,
-                                     "source_tag_removed_" + std::to_string(frameIndex),
-                                     tests::PixelmatchIdentityParams(), &mismatchedPixels),
-        "pixels differ");
-    EXPECT_THAT(mismatchedPixels, testing::Gt(0));
+    EXPECT_THAT(tests::IdentityMismatchCount(CropBitmap(*removed, ellipseInterior), expectedPixels,
+                                             "source_tag_removed_" + std::to_string(frameIndex)),
+                testing::Gt(0));
   }
   for (const std::uint64_t frameIndex : {119u, 147u}) {
     const auto* capture = FindCapture(result, frameIndex);

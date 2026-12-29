@@ -472,51 +472,39 @@ std::unordered_map<Entity, Entity> BuildStructuralEntityRemap(const SVGDocument&
                                                               const SVGDocument& newDoc) {
   std::unordered_map<Entity, Entity> remap;
 
-  // Recursive lockstep walk. `fail` short-circuits the walk on any
-  // mismatch; callers check for an empty return map.
-  struct Walker {
-    std::unordered_map<Entity, Entity>& remap;
-    bool fail = false;
+  const auto mapTrees = [&remap](const SVGElement& oldRoot, const SVGElement& newRoot) {
+    std::vector<std::pair<SVGElement, SVGElement>> pending{{oldRoot, newRoot}};
+    while (!pending.empty()) {
+      const auto [oldElement, newElement] = std::move(pending.back());
+      pending.pop_back();
+      if (oldElement.tagName() != newElement.tagName() || oldElement.id() != newElement.id()) {
+        return false;
+      }
+      // INVARIANT: The map has every element, also those without compositor state, because they can
+      // be ancestors of a layer range.
+      remap[oldElement.unsafeEntityHandle().entity()] = newElement.unsafeEntityHandle().entity();
 
-    void step(SVGElement oldEl, SVGElement newEl) {
-      if (fail) {
-        return;
-      }
-      // Tag name must match byte-for-byte (namespace-qualified).
-      if (oldEl.tagName() != newEl.tagName()) {
-        fail = true;
-        return;
-      }
-      // `id` attribute must match. Missing id on both is fine.
-      if (oldEl.id() != newEl.id()) {
-        fail = true;
-        return;
-      }
-      // Record this mapping (even for elements without compositor state
-      // - they may be ancestors of layer ranges).
-      remap[oldEl.unsafeEntityHandle().entity()] = newEl.unsafeEntityHandle().entity();
-
-      // Walk children in lockstep.
-      auto oldChild = oldEl.firstChild();
-      auto newChild = newEl.firstChild();
-      while (oldChild.has_value() && newChild.has_value() && !fail) {
-        step(*oldChild, *newChild);
+      std::optional<SVGElement> oldChild = oldElement.firstChild();
+      std::optional<SVGElement> newChild = newElement.firstChild();
+      while (oldChild.has_value() && newChild.has_value()) {
+        pending.emplace_back(*oldChild, *newChild);
         oldChild = oldChild->nextSibling();
         newChild = newChild->nextSibling();
       }
       if (oldChild.has_value() != newChild.has_value()) {
-        // Different number of children at this level.
-        fail = true;
+        return false;
       }
     }
+    return true;
   };
 
-  Walker walker{remap};
+  bool sameStructure = false;
   oldDoc.withReadAccess([&](DocumentReadAccess&) {
-    newDoc.withReadAccess(
-        [&](DocumentReadAccess&) { walker.step(oldDoc.svgElement(), newDoc.svgElement()); });
+    newDoc.withReadAccess([&](DocumentReadAccess&) {
+      sameStructure = mapTrees(oldDoc.svgElement(), newDoc.svgElement());
+    });
   });
-  if (walker.fail) {
+  if (!sameStructure) {
     remap.clear();
   }
   return remap;

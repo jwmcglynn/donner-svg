@@ -9283,16 +9283,9 @@ TEST(RendererPublicApiTest, TinySkiaDrawBitmapBlitsAutoBilinearly) {
                                        editor::tests::PixelmatchIdentityParams());
 
   // The cubic kernel draws this upscale differently, so the identity above is not vacuous.
-  int cubicDifferences = -1;
-  testing::TestPartResultArray failures;
-  {
-    testing::ScopedFakeTestPartResultReporter capture(
-        testing::ScopedFakeTestPartResultReporter::INTERCEPT_ONLY_CURRENT_THREAD, &failures);
-    editor::tests::CompareBitmapToBitmap(
-        autoBlit, DrawScaledTinySkiaBitmap(ImageRendering::HighQuality),
-        "draw_bitmap_auto_is_not_cubic", editor::tests::PixelmatchIdentityParams(),
-        &cubicDifferences);
-  }
+  const int cubicDifferences = editor::tests::IdentityMismatchCount(
+      autoBlit, DrawScaledTinySkiaBitmap(ImageRendering::HighQuality),
+      "draw_bitmap_auto_is_not_cubic");
   EXPECT_THAT(cubicDifferences, Gt(0));
 }
 

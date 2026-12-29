@@ -1,7 +1,6 @@
 /// @file
 /// SVG 2 text-path layout controls independent of the conformance corpus.
 #include <gmock/gmock.h>
-#include <gtest/gtest-spi.h>
 #include <gtest/gtest.h>
 
 #include <fstream>
@@ -37,10 +36,9 @@ TEST(TextPathConvergence, VerticalStraightPathMatchesOrdinaryVerticalText) {
     ASSERT_THAT(actual.pixels, testing::Not(testing::IsEmpty()));
     ASSERT_THAT(expected.dimensions, testing::Eq(Vector2i(220, 200)));
     const auto transparent = RenderPathScene("");
-    EXPECT_NONFATAL_FAILURE(
-        editor::tests::CompareBitmapToBitmap(expected, transparent, "vertical_path_visible",
-                                             editor::tests::PixelmatchIdentityParams()),
-        "pixels differ");
+    EXPECT_THAT(
+        editor::tests::IdentityMismatchCount(expected, transparent, "vertical_path_visible"),
+        testing::Gt(0));
     editor::tests::CompareBitmapToBitmap(actual, expected, "vertical_path_frame",
                                          editor::tests::PixelmatchIdentityParams());
   }
@@ -97,14 +95,10 @@ TEST(TextPathConvergence, UprightCjkUsesFontVerticalOriginsOnPathsAndInFlatText)
                       "font-size='25'>\xe6\x97\xa5\xe6\x9c\xac</text>");
   ASSERT_THAT(expected.dimensions, testing::Eq(Vector2i(220, 200)));
   const auto transparent = RenderPathScene("");
-  EXPECT_NONFATAL_FAILURE(
-      editor::tests::CompareBitmapToBitmap(expected, transparent, "upright_origin_visible",
-                                           editor::tests::PixelmatchIdentityParams()),
-      "pixels differ");
-  EXPECT_NONFATAL_FAILURE(
-      editor::tests::CompareBitmapToBitmap(displaced, expected, "upright_origin_displaced",
-                                           editor::tests::PixelmatchIdentityParams()),
-      "pixels differ");
+  EXPECT_THAT(editor::tests::IdentityMismatchCount(expected, transparent, "upright_origin_visible"),
+              testing::Gt(0));
+  EXPECT_THAT(editor::tests::IdentityMismatchCount(displaced, expected, "upright_origin_displaced"),
+              testing::Gt(0));
   editor::tests::CompareBitmapToBitmap(flat, expected, "upright_origin_flat",
                                        editor::tests::PixelmatchIdentityParams());
   editor::tests::CompareBitmapToBitmap(onPath, expected, "upright_origin_path",
@@ -123,10 +117,8 @@ TEST(TextPathConvergence, MixedChildrenContinueAtEachGeometricEndpoint) {
   ASSERT_THAT(actual.pixels, testing::Not(testing::IsEmpty()));
   ASSERT_THAT(expected.dimensions, testing::Eq(Vector2i(220, 200)));
   const auto transparent = RenderPathScene("");
-  EXPECT_NONFATAL_FAILURE(
-      editor::tests::CompareBitmapToBitmap(expected, transparent, "mixed_path_visible",
-                                           editor::tests::PixelmatchIdentityParams()),
-      "pixels differ");
+  EXPECT_THAT(editor::tests::IdentityMismatchCount(expected, transparent, "mixed_path_visible"),
+              testing::Gt(0));
   editor::tests::CompareBitmapToBitmap(actual, expected, "mixed_path_endpoints",
                                        editor::tests::PixelmatchIdentityParams());
 }
