@@ -1696,7 +1696,8 @@ protected:
     EXPECT_THAT(view_.sourceText(), testing::HasSubstr(GetParam().moved));
     EXPECT_THAT(childType(), Eq(typeBefore_));
     EXPECT_THAT(entityWithId(), Eq(entityBefore_)) << "a child with an id must stay the same node";
-    EXPECT_THAT(document_.handle()->detachedNodeState().detachedRoots.entities(), testing::IsEmpty())
+    EXPECT_THAT(document_.handle()->detachedNodeState().detachedRoots.entities(),
+                testing::IsEmpty())
         << "replaced nodes must be collected once the insertion ends";
   }
 

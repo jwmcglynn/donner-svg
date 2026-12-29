@@ -297,8 +297,8 @@ struct DetachedNodeState {
   std::uint64_t maxRetainedSnapshotOrObserverEpoch = 0;        ///< Max retaining epoch.
   bool isCollecting = false;                                   ///< Reentrancy guard for collection.
   std::uint64_t checkedRoots = 0;  ///< How often a pass looked at a detached root.
-  bool collectionPutOff = false;  ///< Whether a pass over all queued roots could not run.
-  DetachedRootSet putOffRoots;    ///< Roots that could not be checked when they should be.
+  bool collectionPutOff = false;   ///< Whether a pass over all queued roots could not run.
+  DetachedRootSet putOffRoots;     ///< Roots that could not be checked when they should be.
 
   /**
    * Queue a detached root for collection.

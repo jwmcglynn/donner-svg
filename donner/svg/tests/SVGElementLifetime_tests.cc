@@ -1783,28 +1783,27 @@ TEST_P(RemovalCostTests, DoesNotGrowWithTheHeldTrees) {
 INSTANTIATE_TEST_SUITE_P(
     Issue3412, RemovalCostTests,
     testing::Combine(
-        testing::Values(RemoveAllCase{"Remove",
-                                      [](SVGDocument&, SVGElement, std::vector<SVGElement>& rects) {
-                                        for (SVGElement& rect : rects) {
-                                          rect.remove();
-                                        }
-                                      }},
-                        RemoveAllCase{"RemoveChild",
-                                      [](SVGDocument&, SVGElement group,
-                                         std::vector<SVGElement>& rects) {
-                                        for (const SVGElement& rect : rects) {
-                                          EXPECT_THAT(group.removeChild(rect), Succeeds());
-                                        }
-                                      }},
-                        RemoveAllCase{"SetTextContent",
-                                      [](SVGDocument&, SVGElement group, std::vector<SVGElement>&) {
-                                        EXPECT_THAT(group.setTextContent(""), Succeeds());
-                                      }},
-                        RemoveAllCase{"RemoveElements",
-                                      [](SVGDocument& document, SVGElement,
-                                         std::vector<SVGElement>& rects) {
-                                        EXPECT_TRUE(document.removeElements(rects).applied);
-                                      }}),
+        testing::Values(
+            RemoveAllCase{"Remove",
+                          [](SVGDocument&, SVGElement, std::vector<SVGElement>& rects) {
+                            for (SVGElement& rect : rects) {
+                              rect.remove();
+                            }
+                          }},
+            RemoveAllCase{"RemoveChild",
+                          [](SVGDocument&, SVGElement group, std::vector<SVGElement>& rects) {
+                            for (const SVGElement& rect : rects) {
+                              EXPECT_THAT(group.removeChild(rect), Succeeds());
+                            }
+                          }},
+            RemoveAllCase{"SetTextContent",
+                          [](SVGDocument&, SVGElement group, std::vector<SVGElement>&) {
+                            EXPECT_THAT(group.setTextContent(""), Succeeds());
+                          }},
+            RemoveAllCase{"RemoveElements",
+                          [](SVGDocument& document, SVGElement, std::vector<SVGElement>& rects) {
+                            EXPECT_TRUE(document.removeElements(rects).applied);
+                          }}),
         testing::Bool()),
     [](const auto& info) {
       return std::string(std::get<0>(info.param).name) +

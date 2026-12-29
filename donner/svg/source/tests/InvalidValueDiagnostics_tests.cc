@@ -81,20 +81,29 @@ TEST_P(InvalidValueTest, IsReportedUntilItIsRepaired) {
 
 INSTANTIATE_TEST_SUITE_P(
     Edits, InvalidValueTest,
-    testing::Values(
-        InvalidValueCase{"Length", "<g/><rect width=\"5\"/>", {"5", "not-a-length"},
-                         "Invalid length or percentage", "width=\"not-a-length\""},
-        InvalidValueCase{"Paint", "<g/><rect fill=\"blue\"/>", {"blue", "blu"}, "",
-                         "fill=\"blu\""},
-        InvalidValueCase{"ViewBox", "<g/><pattern viewBox=\"0 0 1 2\"/>", {"1 2", "1 -2"},
-                         "Width and height should be positive", "viewBox=\"0 0 1 -2\""},
-        InvalidValueCase{"NewElement", "<g><rect id=\"a\" width=\"5\"/><rect id=\"b\"/></g>",
-                         {"<rect id=\"a\" width=\"5\"/><rect id=\"b\"/>",
-                          "<rect id=\"c\" width=\"not-a-length\"/>"},
-                         "Invalid length or percentage", "width=\"not-a-length\""},
-        InvalidValueCase{"NewElementInANewGroup", "<g/>",
-                         {"<g/>", "<g><rect width=\"not-a-length\"/></g>"},
-                         "Invalid length or percentage", "width=\"not-a-length\""}),
+    testing::Values(InvalidValueCase{"Length",
+                                     "<g/><rect width=\"5\"/>",
+                                     {"5", "not-a-length"},
+                                     "Invalid length or percentage",
+                                     "width=\"not-a-length\""},
+                    InvalidValueCase{
+                        "Paint", "<g/><rect fill=\"blue\"/>", {"blue", "blu"}, "", "fill=\"blu\""},
+                    InvalidValueCase{"ViewBox",
+                                     "<g/><pattern viewBox=\"0 0 1 2\"/>",
+                                     {"1 2", "1 -2"},
+                                     "Width and height should be positive",
+                                     "viewBox=\"0 0 1 -2\""},
+                    InvalidValueCase{"NewElement",
+                                     "<g><rect id=\"a\" width=\"5\"/><rect id=\"b\"/></g>",
+                                     {"<rect id=\"a\" width=\"5\"/><rect id=\"b\"/>",
+                                      "<rect id=\"c\" width=\"not-a-length\"/>"},
+                                     "Invalid length or percentage",
+                                     "width=\"not-a-length\""},
+                    InvalidValueCase{"NewElementInANewGroup",
+                                     "<g/>",
+                                     {"<g/>", "<g><rect width=\"not-a-length\"/></g>"},
+                                     "Invalid length or percentage",
+                                     "width=\"not-a-length\""}),
     [](const testing::TestParamInfo<InvalidValueCase>& info) { return info.param.name; });
 
 /// \ref SVGDocument::setElementAttribute reports the same with and without a source view.

@@ -79,8 +79,7 @@ TEST_P(DrawnAnimationTest, IsNotWrittenToTheSource) {
   const TextEdit edit{"id=\"e\"", "id=\"e\" class=\"c\""};
   EXPECT_THAT(ApplyToPane(view, edit), IsAccepted());
   EXPECT_THAT(Find(view.document(), "#e").setAttribute("class", "d"), Succeeds());
-  EXPECT_THAT(view.sourceText(),
-              Eq(ApplyToText(source, {"id=\"e\"", "id=\"e\" class=\"d\""})));
+  EXPECT_THAT(view.sourceText(), Eq(ApplyToText(source, {"id=\"e\"", "id=\"e\" class=\"d\""})));
 }
 
 INSTANTIATE_TEST_SUITE_P(
