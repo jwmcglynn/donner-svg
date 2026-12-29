@@ -137,5 +137,90 @@ TEST(SourceDrafts, KeepAnEarlierCanvasChange) {
   EXPECT_THAT(view.sourceText(), Eq(InSvg("<rect id=\"e\" transform=\"translate(7 9)\"/>")));
 }
 
+/// How text elsewhere is removed, so that a draft fits into the limit again.
+struct RoomCase {
+  std::string name;
+  void (*makeRoom)(SourceView& view);
+  bool hasOtherDraft = false;  ///< Whether there is a draft with another error.
+
+  friend std::ostream& operator<<(std::ostream& os, const RoomCase& param) {
+    return os << param.name;
+  }
+};
+
+const TextEdit kRemoveRect{"<rect id=\"r\" width=\"1234567890\"/>", ""};
+
+void RemoveRectAtOnce(SourceView& view) {
+  EXPECT_THAT(ApplyToPane(view, kRemoveRect), IsAccepted());
+}
+
+void RemoveRectWhileTyping(SourceView& view) {
+  EXPECT_THAT(ApplyToPane(view, kRemoveRect, /*whileTyping=*/true), IsAccepted());
+  EXPECT_THAT(view.retryDrafts(), Eq(0u));
+}
+
+void RemoveRectOnCanvas(SourceView& view) {
+  Find(view.document(), "#r").remove();
+}
+
+class DraftThatFitsAgainTest : public testing::TestWithParam<RoomCase> {};
+
+/// The text is wrong and too long. Once there is room for it, only the other error is left, which
+/// does not stop the user from saving.
+TEST_P(DraftThatFitsAgainTest, HasNoLimitError) {
+  const std::string source = InSvg("<circle/><rect id=\"r\" width=\"1234567890\"/><a/><g/><path/>");
+  SourceView::Options options;
+  options.maximumSourceSize = source.size() + 10;
+  SourceView view = OpenView(source, options);
+  if (GetParam().hasOtherDraft) {
+    EXPECT_THAT(ApplyToPane(view, {"<circle", "<circle b"}), IsSyntaxDraft());
+  }
+  EXPECT_THAT(ApplyToPane(view, {"<g/>", "<g k=\"123456789\" l/>"}), IsLimitDraft());
+  EXPECT_THAT(view.hasLimitError(), Eq(true));
+
+  GetParam().makeRoom(view);
+
+  EXPECT_THAT(view.sourceText(), Eq(ApplyToText(source, kRemoveRect)));
+  EXPECT_THAT(view.drafts().entries(), SizeIs(GetParam().hasOtherDraft ? 2 : 1));
+  EXPECT_THAT(view.hasLimitError(), Eq(false));
+  const std::optional<ParseDiagnostic> expected =
+      OpenError(ApplyToText(ApplyToText(source, kRemoveRect), {"<g/>", "<g k=\"123456789\" l/>"}));
+  ASSERT_THAT(expected, testing::Ne(std::nullopt));
+  EXPECT_THAT(view.drafts().entries().back().diagnostic.reason, Eq(expected->reason));
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    Edits, DraftThatFitsAgainTest,
+    testing::Values(RoomCase{"AtOnce", &RemoveRectAtOnce},
+                    RoomCase{"WhileTyping", &RemoveRectWhileTyping},
+                    RoomCase{"OnCanvas", &RemoveRectOnCanvas},
+                    RoomCase{"AtOnceNextToAnotherDraft", &RemoveRectAtOnce, true},
+                    RoomCase{"WhileTypingNextToAnotherDraft", &RemoveRectWhileTyping, true},
+                    RoomCase{"OnCanvasNextToAnotherDraft", &RemoveRectOnCanvas, true}),
+    [](const testing::TestParamInfo<RoomCase>& info) { return info.param.name; });
+
+/// While the user types, drafts are not tried again. Pasted text ends that, also if it stays a
+/// draft itself.
+TEST(SourceDrafts, PastedDraftLetsOtherDraftsBeTriedAgain) {
+  const std::string source = InSvg("<rect/><a/><path/>");
+  SourceView::Options options;
+  options.parseOptions.maximumTreeNodes = 1;
+  while (options.parseOptions.maximumTreeNodes < 10 && OpenError(source, options)) {
+    ++options.parseOptions.maximumTreeNodes;
+  }
+  SourceView view = OpenView(source, options);
+  EXPECT_THAT(ApplyToPane(view, {"<path/>", "<path/><b/>"}, /*whileTyping=*/true), IsLimitDraft());
+  EXPECT_THAT(ApplyToPane(view, {"<rect/>", ""}, /*whileTyping=*/true), IsAccepted());
+  EXPECT_THAT(view.sourceText(), Eq(InSvg("<a/><path/>")));
+
+  EXPECT_THAT(ApplyToPane(view, {"<a/>", "<a k/>"}), IsSyntaxDraft());
+
+  EXPECT_THAT(view.sourceText(), Eq(InSvg("<a/><path/><b/>")));
+  EXPECT_THAT(view.drafts().entries(), SizeIs(1));
+  EXPECT_THAT(view.hasLimitError(), Eq(false));
+  EXPECT_THAT(ApplyToPane(view, {"<a k/>", "<a/>"}), IsAccepted());
+  EXPECT_THAT(DifferencesAfterSourceEdits(view, 0, options), IsEmpty());
+}
+
 }  // namespace
 }  // namespace donner::svg::source
