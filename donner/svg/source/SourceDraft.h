@@ -30,7 +30,7 @@ struct SourceDraft {
   ParseDiagnostic diagnostic;
   /// True when the draft exceeded a resource limit (blocks saving until resolved).
   bool limitExceeded = false;
-  /// Whether \ref diagnostic only says that the whole text has to be read, not what is wrong.
+  /// Whether \ref diagnostic is not about this draft. Only a read of the whole text can accept it.
   bool needsWholeText = false;
 
   /// Whether this draft covers or sits inside `[rangeStart, rangeEnd)`.

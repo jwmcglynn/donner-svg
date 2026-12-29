@@ -25,6 +25,7 @@
 #include "donner/base/DomError.h"
 #include "donner/base/Expected.h"
 #include "donner/base/FileOffset.h"
+#include "donner/base/ParseDiagnostic.h"
 #include "donner/base/ParseWarningSink.h"
 #include "donner/base/tests/PackagedResourceTestProvider.h"
 #include "donner/base/xml/XMLQualifiedName.h"
@@ -553,6 +554,7 @@ private:
     require(text.hasValidDrafts(), "drafts overlap, are out of order or are outside the source");
     require(view_.paneText() == text.pane(), "pane text differs from the source with its drafts");
     checkLengths(text.source.size());
+    checkSizeErrors();
 
     comparedBytes_ += text.source.size();
     std::optional<SourceView> fresh = open(text.source);
@@ -568,6 +570,17 @@ private:
     if (!report.ok()) {
       std::cerr << report << '\n';
       fail("the document differs from a new one with the same source text");
+    }
+  }
+
+  /// The size belongs to the whole pane, so no draft has an error because of it if the pane fits.
+  void checkSizeErrors() const {
+    if (view_.paneSize() > view_.maximumSourceSize()) {
+      return;
+    }
+    for (const SourceDraft& draft : view_.drafts().entries()) {
+      require(draft.diagnostic.kind != DiagnosticKind::SourceSizeLimit,
+              "a size error in a pane that is not too large");
     }
   }
 

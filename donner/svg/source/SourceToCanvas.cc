@@ -139,10 +139,37 @@ ParseDiagnostic ErrorInEdit(RcString reason, DiagnosticKind kind = DiagnosticKin
   return ParseDiagnostic::Error(std::move(reason), FileOffset::EndOfString(), kind);
 }
 
+/// The message for text that nothing is known to be wrong with.
+constexpr std::string_view kWaitsForWholeText = "The edit has to wait until the whole text is read";
+
 /// Record that only a read of the whole text can decide about an edit.
 void RequireWholeText(SourceEditResult& outResult) {
   outResult.failureReason = SourceEditFailureReason::NeedsWholeText;
-  outResult.diagnostic = ErrorInEdit("The edit has to wait until the whole text is read");
+  outResult.diagnostic = ErrorInEdit(RcString(kWaitsForWholeText));
+}
+
+/// The message for a pane text that is too large.
+constexpr std::string_view kExceedsMaximumSize = "Source text exceeds maximum configured size";
+
+/// Record that the text would be too large with an edit.
+void RecordTooLarge(SourceEditResult& outResult) {
+  outResult.failureReason = SourceEditFailureReason::SourceSizeLimit;
+  outResult.limitExceeded = true;
+  outResult.diagnostic =
+      ErrorInEdit(RcString(kExceedsMaximumSize), DiagnosticKind::SourceSizeLimit);
+}
+
+/// Check that the accepted text is not too large if \p oldSize bytes of it become \p newSize bytes.
+/// The pane can have room for the edit at the same time, because of a draft that removes text. Then
+/// the edit has no error, but it can only be accepted together with that draft.
+bool HasRoomInAcceptedText(const SourceViewImpl& impl, std::size_t oldSize, std::size_t newSize,
+                           SourceEditResult& outResult) {
+  if (newSize <= oldSize ||
+      impl.sourceText.size() - oldSize + newSize <= impl.options.maximumSourceSize) {
+    return true;
+  }
+  RequireWholeText(outResult);
+  return false;
 }
 
 /// Whether \p reason says nothing about the text itself, so that a read of the whole text has to
@@ -898,6 +925,23 @@ bool CheckEntityReferences(SourceViewImpl& impl, const SiblingRun& run,
     return false;
   }
   return true;
+}
+
+/// \ref HasRoomInAcceptedText for \p run.
+bool HasRoomForRun(const SourceViewImpl& impl, const SiblingRun& run, SourceEditResult& outResult) {
+  std::size_t oldSize = run.docEnd - run.docStart;
+  std::size_t newSize = run.runText.size();
+  for (const KeptPlaceholder& kept : run.kept) {
+    const std::size_t keptSize = kept.docEnd - kept.docStart;
+    newSize = newSize - (kept.wrappedEnd - kept.wrappedStart) + keptSize;
+    oldSize += kept.behindRun ? keptSize : 0;
+  }
+  return HasRoomInAcceptedText(impl, oldSize, newSize, outResult);
+}
+
+/// Check the limits that count for the whole text, and not only for \p run.
+bool CheckLimitsOfText(SourceViewImpl& impl, const SiblingRun& run, SourceEditResult& outResult) {
+  return CheckEntityReferences(impl, run, outResult) && HasRoomForRun(impl, run, outResult);
 }
 
 void ShiftLeadingPointDraftIfInsertedBefore(SourceDraftList& drafts, std::size_t sliceStart,
@@ -2406,7 +2450,7 @@ bool TryApplyAtParent(SourceViewImpl& impl, Entity parent, std::size_t runDocSta
   }
   const std::optional<xml::XMLNode> parsedRoot =
       FindWrapperOfWholeRun(impl, *run, *parsed, outResult);
-  return parsedRoot.has_value() && CheckEntityReferences(impl, *run, outResult) &&
+  return parsedRoot.has_value() && CheckLimitsOfText(impl, *run, outResult) &&
          TryCommitParsedRun(impl, *run, *parsedRoot, editDocStart, editDocEnd, replacement.size(),
                             insertBeforePointDraft, outResult);
 }
@@ -2665,7 +2709,8 @@ bool TryApplyPrologEdit(SourceViewImpl& impl, std::size_t docStart, std::size_t 
     RequireWholeText(outResult);
     return false;
   }
-  if (!ChangeProlog(impl, xmlParsed.result(), outResult)) {
+  if (!HasRoomInAcceptedText(impl, impl.prologBytes, candidateProlog.size(), outResult) ||
+      !ChangeProlog(impl, xmlParsed.result(), outResult)) {
     return false;
   }
   CopyDoctypeContext(xmlParsed.result().registry(), impl.registry());
@@ -2725,7 +2770,8 @@ bool TryApplyEpilogEdit(SourceViewImpl& impl, std::size_t docStart, std::size_t 
     outResult.diagnostic = ErrorInEdit("Unexpected content after root element");
     return false;
   }
-  if (!ChangeEpilog(impl, *parsedProbe, outResult)) {
+  if (!HasRoomInAcceptedText(impl, impl.epilogBytes, candidateEpilog.size(), outResult) ||
+      !ChangeEpilog(impl, *parsedProbe, outResult)) {
     return false;
   }
   const std::size_t oldEnd = impl.sourceText.size();
@@ -2777,7 +2823,9 @@ bool TryApplyRootClosingEdit(SourceViewImpl& impl, std::size_t docStart, std::si
   }
   const std::optional<std::size_t> newCloseBytes =
       ValidateClosingTagProbe(xmlParsed.result(), rootTag, candidateTail.size());
-  if (!newCloseBytes.has_value()) {
+  if (!newCloseBytes.has_value() ||
+      !HasRoomInAcceptedText(impl, impl.sourceText.size() - closeStart, candidateTail.size(),
+                             outResult)) {
     return false;
   }
   const std::optional<xml::XMLNode> parsedProbeRoot =
@@ -3081,7 +3129,7 @@ bool TryApplyRootOpeningEdit(SourceViewImpl& impl, std::size_t docStart, std::si
     outResult.diagnostic = ErrorInEdit("Root element must be in the SVG namespace");
     return false;
   }
-  return CheckEntityReferences(impl, run, outResult) &&
+  return CheckLimitsOfText(impl, run, outResult) &&
          CommitRootOpeningRun(impl, run, *parsedRoot, newOpenBytes, docStart, docEnd,
                               replacement.size(), insertBeforePointDraft, outResult);
 }
@@ -3177,9 +3225,19 @@ bool TryApplyEditAtParentOrDrafts(SourceViewImpl& impl, Entity parent, std::size
                        insertBeforePointDraft, bytesParsedThisEdit, outResult)) {
     return true;
   }
-  return !outResult.refused && !outResult.limitExceeded &&
-         TryApplyWithParentDrafts(impl, parent, docStart, docEnd, replacement,
-                                  insertBeforePointDraft, bytesParsedThisEdit, outResult);
+  if (outResult.refused || outResult.limitExceeded) {
+    return false;
+  }
+  SourceEditResult withDrafts = outResult;
+  const bool applied =
+      TryApplyWithParentDrafts(impl, parent, docStart, docEnd, replacement, insertBeforePointDraft,
+                               bytesParsedThisEdit, withDrafts);
+  // INVARIANT: The other drafts can be what is not valid. The edit keeps its own result, unless
+  // more text could complete it.
+  if (applied || CanEscalateAfterFailure(outResult)) {
+    outResult = std::move(withDrafts);
+  }
+  return applied;
 }
 
 bool ApplyEditAcrossParents(SourceViewImpl& impl, std::size_t docStart, std::size_t docEnd,
@@ -3512,6 +3570,12 @@ bool TryAcceptAllDrafts(SourceViewImpl& impl, SourceEditResult& outResult) {
   return true;
 }
 
+/// Whether the accepted text would be too large with \p draft and without the others.
+bool HasNoRoomForDraft(const SourceViewImpl& impl, const SourceDraft& draft) {
+  SourceEditResult ignored;
+  return !HasRoomInAcceptedText(impl, draft.end - draft.start, draft.text.size(), ignored);
+}
+
 /// As \ref TryAcceptAllDrafts. If the text is not valid, the error goes to the drafts that have no
 /// diagnostic of their own, and to a single draft, because then the error is in that draft.
 bool AcceptAllDraftsOrExplain(SourceViewImpl& impl, SourceEditResult& outResult) {
@@ -3527,7 +3591,7 @@ bool AcceptAllDraftsOrExplain(SourceViewImpl& impl, SourceEditResult& outResult)
     if (draft.needsWholeText || (drafts.size() == 1 && !draft.limitExceeded)) {
       draft.diagnostic = *outResult.diagnostic;
       draft.limitExceeded = outResult.limitExceeded;
-      draft.needsWholeText = false;
+      draft.needsWholeText = HasNoRoomForDraft(impl, draft);
     }
   }
   return false;
@@ -3541,6 +3605,30 @@ constexpr std::pair<std::size_t, std::size_t> kOnlyDraftsOverALimit{
 /// Whether the text of the pane has a size that is allowed.
 bool PaneFits(const SourceViewImpl& impl) {
   return impl.drafts.documentToPaneOffset(impl.sourceText.size()) <= impl.options.maximumSourceSize;
+}
+
+/// Whether \p draft was not read because the text of the pane was too large.
+bool IsTooLarge(const SourceDraft& draft) {
+  return draft.limitExceeded && draft.diagnostic.kind == DiagnosticKind::SourceSizeLimit;
+}
+
+/// Let the drafts without room wait to be read, once the text of the pane fits.
+///
+/// INVARIANT: The size belongs to the whole pane, not to a draft. If the pane fits, no draft has an
+/// error because of the size.
+void EndSizeErrorsIfPaneFits(SourceViewImpl& impl) {
+  if (!PaneFits(impl)) {
+    return;
+  }
+  for (SourceDraft& draft : impl.drafts.mutableEntries()) {
+    if (IsTooLarge(draft)) {
+      draft.diagnostic.reason = RcString(kWaitsForWholeText);
+      draft.diagnostic.kind = DiagnosticKind::General;
+      draft.limitExceeded = false;
+      draft.needsWholeText = true;
+      impl.hasDeferredDraftRetry = true;
+    }
+  }
 }
 
 /// Whether a draft contains a part of the pane text `[paneStart, paneEnd)`, or touches it if it is
@@ -3639,14 +3727,14 @@ bool DraftInRetryScope(const SourceDraft& draft,
     return true;
   }
   // INVARIANT: The limits count for the whole document, so a change anywhere can make room.
-  return draft.limitExceeded || (draft.end >= docScope->first && draft.start <= docScope->second);
+  return draft.limitExceeded || draft.needsWholeText ||
+         (draft.end >= docScope->first && draft.start <= docScope->second);
 }
 
-/// Give a draft over a limit its new error after another try, once it is not the limit any more.
-void UpdateLimitError(SourceViewImpl& impl, const SourceDraft& tried,
-                      const SourceEditResult& result) {
-  if (!tried.limitExceeded || result.limitExceeded || !result.diagnostic.has_value() ||
-      !PaneFits(impl)) {
+/// Give a draft its own error after another try, if it only had one because of a limit or of the
+/// whole text.
+void UpdateError(SourceViewImpl& impl, const SourceDraft& tried, const SourceEditResult& result) {
+  if ((!tried.limitExceeded && !tried.needsWholeText) || !result.diagnostic.has_value()) {
     return;
   }
   std::vector<SourceDraft>& drafts = impl.drafts.mutableEntries();
@@ -3664,7 +3752,8 @@ void UpdateLimitError(SourceViewImpl& impl, const SourceDraft& tried,
   const std::size_t paneStart =
       PaneStartOf(impl.drafts, range, tried.start, /*hasDraftsAtStart=*/false);
   draft->diagnostic = PlaceInPane(*result.diagnostic, paneStart, tried.text.size());
-  draft->limitExceeded = false;
+  draft->limitExceeded = result.limitExceeded;
+  draft->needsWholeText = false;
 }
 
 /// Apply \p draft, which failed next to the other drafts with the result \p result, as if there
@@ -3682,11 +3771,6 @@ bool ApplyWithoutOtherDrafts(SourceViewImpl& impl, const SourceDraft& draft,
 }
 
 bool TryRetryOneDraft(SourceViewImpl& impl, const SourceDraft& draft) {
-  const std::size_t newSize =
-      impl.sourceText.size() - (draft.end - draft.start) + draft.text.size();
-  if (newSize > impl.options.maximumSourceSize) {
-    return false;
-  }
   impl.activeFoldedDrafts.clear();
   impl.activeFoldedDrafts.emplace_back(draft.start, draft.end);
   SourceEditResult result;
@@ -3696,7 +3780,7 @@ bool TryRetryOneDraft(SourceViewImpl& impl, const SourceDraft& draft) {
   if (applied || ApplyWithoutOtherDrafts(impl, draft, result)) {
     return true;
   }
-  UpdateLimitError(impl, draft, result);
+  UpdateError(impl, draft, result);
   return false;
 }
 
@@ -3718,8 +3802,13 @@ bool RetryOneDraftPass(SourceViewImpl& impl, std::uint64_t startBytesRead,
 
 std::size_t SourceViewImpl::retryDraftsImpl(
     bool readWholeText, std::optional<std::pair<std::size_t, std::size_t>> docScope) {
-  if (retryingDrafts || drafts.empty()) {
+  // INVARIANT: While the text of the pane is too large, no draft is tried. Otherwise the draft with
+  // the error could be accepted, and the pane would be too large without an error.
+  if (retryingDrafts || drafts.empty() || !PaneFits(*this)) {
     return 0;
+  }
+  if (std::ranges::any_of(drafts.entries(), IsTooLarge)) {
+    docScope = std::nullopt;
   }
   retryingDrafts = true;
   const std::uint64_t startBytesRead = bytesRead;
@@ -3731,6 +3820,7 @@ std::size_t SourceViewImpl::retryDraftsImpl(
          RetryOneDraftPass(*this, startBytesRead, maxRetryBytes, docScope)) {
     ++totalAccepted;
   }
+  EndSizeErrorsIfPaneFits(*this);
   if (readWholeText && !drafts.empty()) {
     const std::size_t remaining = drafts.entries().size();
     SourceEditResult result;
@@ -4022,8 +4112,28 @@ void RecordEditAsDraft(SourceViewImpl& impl, const SourceDraftList::ResolvedPane
               resolved.foldedDraftRanges, diagnostic, result.limitExceeded, result);
 }
 
+/// Record an edit with which the text of the pane is too large.
+void RecordEditWithoutRoom(SourceViewImpl& impl, const SourceDraftList::ResolvedPaneEdit& resolved,
+                           SourceEditResult& result) {
+  RecordTooLarge(result);
+  RecordEditAsDraft(impl, resolved, result);
+  if (impl.drafts.hasLimitError()) {
+    return;
+  }
+  // INVARIANT: If the text of the pane is too large, a draft has the error. If the edit gives the
+  // accepted text back, it leaves no draft, so the drafts that add text have it.
+  for (SourceDraft& draft : impl.drafts.mutableEntries()) {
+    if (draft.text.size() > draft.end - draft.start) {
+      draft.diagnostic.reason = RcString(kExceedsMaximumSize);
+      draft.diagnostic.kind = DiagnosticKind::SourceSizeLimit;
+      draft.limitExceeded = true;
+    }
+  }
+}
+
 void RecordDeferredRetryIfNeeded(SourceViewImpl& impl, const SourceEdit& edit) {
   if (edit.deferDraftRetry && !impl.drafts.empty()) {
+    EndSizeErrorsIfPaneFits(impl);
     impl.hasDeferredDraftRetry = true;
   }
 }
@@ -4044,10 +4154,7 @@ void ApplyPreparedPaneEdit(SourceViewImpl& impl, const SourceEdit& edit,
   (void)ensureCandidatePane();
 #endif
   if (candidateSize > impl.options.maximumSourceSize) {
-    result.failureReason = SourceEditFailureReason::SourceSizeLimit;
-    result.limitExceeded = true;
-    result.diagnostic = ErrorInEdit("Source text exceeds maximum configured size");
-    RecordEditAsDraft(impl, resolved, result);
+    RecordEditWithoutRoom(impl, resolved, result);
   } else if (resolved.foldedDraftRanges.empty() ||
              !TryRestoreFoldedDraftToCleanSource(impl, resolved, ensureCandidatePane(),
                                                  edit.deferDraftRetry, result)) {
@@ -4095,9 +4202,7 @@ bool ValidateAcceptedDocumentEdit(const SourceViewImpl& impl, std::size_t curren
   const std::size_t newTotal = std::max(newDocSize, newPaneSize);
   if (newTotal > impl.options.maximumSourceSize && newTotal > currentTotal) {
     result.refused = true;
-    result.limitExceeded = true;
-    result.failureReason = SourceEditFailureReason::SourceSizeLimit;
-    result.diagnostic = ErrorInEdit("Source text exceeds maximum configured size");
+    RecordTooLarge(result);
     return false;
   }
   return true;
@@ -4251,6 +4356,7 @@ SourceEditResult SourceView::applyAcceptedDocumentEdit(std::size_t docStart, std
   impl_->drafts = std::move(savedDrafts);
   // INVARIANT: A read of the whole text forgets that drafts wait, but the saved ones still do.
   impl_->hasDeferredDraftRetry = hasDeferredDraftRetry;
+  EndSizeErrorsIfPaneFits(*impl_);
   FreeDeferredNodesIfConfigured(impl_->registry());
   return result;
 }
