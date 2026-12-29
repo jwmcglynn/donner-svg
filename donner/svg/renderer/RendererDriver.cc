@@ -6345,9 +6345,7 @@ bool RendererDriver::admitPatternTile(const components::ComputedPatternComponent
 }
 
 void RendererDriver::recordLostContent() {
-  if (RendererCssMaskWorkBudget* budget = renderer_.cssMaskWorkBudget()) {
-    budget->recordRefusal();
-  }
+  renderer_.recordLostContent();
 }
 
 bool RendererDriver::drawPatternWindow(RenderingInstanceView& view, Registry& registry,

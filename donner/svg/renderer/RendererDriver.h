@@ -706,7 +706,7 @@ private:
   /// Returns whether \p pattern has a tile with an area, and records a refusal if the size of the
   /// tile was lost, see \ref recordLostContent.
   bool admitPatternTile(const components::ComputedPatternComponent& pattern);
-  /// Counts a pattern that cannot be placed, or a text that is not drawn, as a refusal, so a mask
+  /// Tells the renderer that a pattern cannot be placed, or that a text is not drawn, so a mask
   /// that lost it hides its content.
   void recordLostContent();
   /// Surface-space bounds that a paint of an element can reach in a full draw of the frame.
