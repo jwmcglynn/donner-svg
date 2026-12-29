@@ -254,6 +254,23 @@ INSTANTIATE_TEST_SUITE_P(Contents, RepeatedAcceptedInsertionTest,
                                                                 : "Text");
                          });
 
+/// A draft that was typed waits for another try, also if the edit needs a read of the whole text.
+/// The declaration in the element is a reason for that.
+TEST(SourceOffsets, AcceptedEditLeavesTheDraftWaiting) {
+  for (const std::string_view declaration : {"", "<!DOCTYPE x>"}) {
+    SCOPED_TRACE(testing::Message() << "with \"" << declaration << "\"");
+    SourceView view = OpenView(InSvg("<g/>" + std::string(declaration) + "<b class=\"old\"/>"));
+    EXPECT_THAT(ApplyToPane(view, {"<g/>", "<g>"}, /*whileTyping=*/true), IsSyntaxDraft());
+    ASSERT_TRUE(view.hasDeferredDraftRetry());
+
+    const std::size_t start = view.sourceText().find("old");
+    EXPECT_THAT(view.applyAcceptedDocumentEdit(start, start + 3, "new"), IsAccepted());
+
+    EXPECT_TRUE(view.hasDrafts());
+    EXPECT_TRUE(view.hasDeferredDraftRetry());
+  }
+}
+
 TEST(SourceOffsets, AcceptedEditOutsideOfTheTextIsRefused) {
   SourceView view = OpenView(InSvg(kContent));
   const ViewState before = StateOf(view);
