@@ -162,6 +162,23 @@ INSTANTIATE_TEST_SUITE_P(Dasharray, CanonicalTextTest,
                                          TextCase{"stroke-dasharray", "1,2 3", "1, 2, 3"},
                                          TextCase{"stroke-dasharray", "None", "none"}));
 
+INSTANTIATE_TEST_SUITE_P(
+    ConstantMath, CanonicalTextTest,
+    testing::Values(TextCase{"stroke-width", "calc(2 + 1)", "calc(3)"},
+                    TextCase{"stroke-dashoffset", "calc(2 + (7 - 5))", "calc(4)"},
+                    TextCase{"stroke-dasharray", "calc(2 + 1) 5PX", "calc(3), 5px"},
+                    TextCase{"path-length", "calc(1px + 2px)", "calc(3px)"},
+                    TextCase{"r", "calc(1in - 100px)", "calc(-4px)"},
+                    TextCase{"cx", "min(1px, 0.1px * 3)", "calc(0.3px)"},
+                    TextCase{"width", "calc(1px / 3)", "calc(0.333333333333333px)"}));
+
+INSTANTIATE_TEST_SUITE_P(OtherMath, CanonicalTextTest,
+                         testing::Values(TextCase{"r", "calc(2em + 3ex)", "calc(2em + 3ex)"},
+                                         TextCase{"x", "calc(10% + 20%)", "calc(10% + 20%)"},
+                                         TextCase{"stroke-width", "calc(1px / 0)", "calc(1px / 0)"},
+                                         TextCase{"fill-opacity", "calc(0.2 + 0.1)",
+                                                  "calc(0.2 + 0.1)"}));
+
 /// Values without a rule, and parts that have no canonical text here.
 INSTANTIATE_TEST_SUITE_P(AsWritten, CanonicalTextTest,
                          testing::Values(TextCase{"stop-color", "lab(50% 10 20)", "lab(50% 10 20)"},
@@ -195,8 +212,8 @@ TEST(PropertySerializationTest, LengthsKeepTheirValue) {
     return parser::ParseLengthPercentage(css::parser::ValueParser::Parse(value),
                                          /*allowUserUnits=*/true);
   };
-  for (const std::string_view value :
-       {"0", "100", "-1.25", "1e-3", "40Q", "2EM", "3.5%", "7vMin"}) {
+  for (const std::string_view value : {"0", "100", "-1.25", "1e-3", "40Q", "2EM", "3.5%", "7vMin",
+                                       "calc(1in - 1px)", "calc(1px / 8)"}) {
     const auto before = parse(value);
     const auto after = parse(Canonical("width", value));
     ASSERT_THAT(before, NoParseError()) << value;
