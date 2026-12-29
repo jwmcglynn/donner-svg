@@ -3663,6 +3663,24 @@ bool ShouldTrimCommonSuffixForBoundaryEdit(const SourceViewImpl& impl, std::size
   return docStart <= impl.prologBytes && docEnd > impl.prologBytes;
 }
 
+/// How many bytes \p oldText, the text at \p docStart, and \p newText have in common at the start,
+/// up to the closing tag of the root element. Zero if this is not more than the opening tag.
+std::size_t CommonContentPrefix(const SourceViewImpl& impl, std::size_t docStart,
+                                std::string_view oldText, std::string_view newText) {
+  const Registry& reg = impl.registry();
+  const Entity root = impl.rootEntity();
+  const auto open = ComputeOpeningTagRange(reg, root, root, impl.prologBytes);
+  const auto close = ComputeClosingTagRange(reg, root, root, impl.prologBytes);
+  if (!open.has_value() || !close.has_value() || docStart > *close->start.offset) {
+    return 0;
+  }
+  const std::string_view content = oldText.substr(0, *close->start.offset - docStart);
+  const auto different =
+      std::mismatch(content.begin(), content.end(), newText.begin(), newText.end()).first;
+  const auto size = static_cast<std::size_t>(different - content.begin());
+  return docStart + size >= *open->end.offset ? size : 0;
+}
+
 void TrimCommonEdgeBytesForRootEdit(const SourceViewImpl& impl,
                                     SourceDraftList::ResolvedPaneEdit& resolved) {
   if (!resolved.foldedDraftRanges.empty() ||
@@ -3678,10 +3696,18 @@ void TrimCommonEdgeBytesForRootEdit(const SourceViewImpl& impl,
          oldSlice[oldSlice.size() - 1 - suffix] == repView[repView.size() - 1 - suffix]) {
     ++suffix;
   }
-  if (suffix > 0) {
-    resolved.docEnd -= suffix;
-    resolved.replacement = std::string(repView.substr(0, repView.size() - suffix));
+  const std::size_t shorter = std::min(oldSlice.size(), repView.size());
+  std::size_t prefix = CommonContentPrefix(impl, resolved.docStart, oldSlice, repView);
+  // INVARIANT: If the start and the end that both texts have in common overlap, the edit repeats a
+  // part of the content or removes a repeated one. The first one stays, as if it were typed.
+  if (prefix + suffix > shorter) {
+    suffix = shorter - prefix;
+  } else {
+    prefix = 0;
   }
+  resolved.docStart += prefix;
+  resolved.docEnd -= suffix;
+  resolved.replacement = std::string(repView.substr(prefix, repView.size() - prefix - suffix));
 }
 
 bool ValidateEditPreconditions(const SourceViewImpl& impl, const SourceEdit& edit,
@@ -3884,19 +3910,16 @@ bool IsCleanNoOpEdit(const SourceViewImpl& impl, const SourceEdit& edit) {
              edit.replacement;
 }
 
-void RecordEditAsDraft(SourceViewImpl& impl, const SourceEdit& edit,
-                       const SourceDraftList::ResolvedPaneEdit& resolved,
+void RecordEditAsDraft(SourceViewImpl& impl, const SourceDraftList::ResolvedPaneEdit& resolved,
                        SourceEditResult& result) {
   if (result.failureReason == SourceEditFailureReason::None) {
     result.failureReason = SourceEditFailureReason::ParseError;
   }
   ParseDiagnostic diagnostic =
       result.diagnostic.value_or(ErrorInEdit("Source edit could not be applied"));
-  const std::size_t paneStart =
-      resolved.foldedDraftRanges.empty()
-          ? edit.start
-          : PaneStartOf(impl.drafts, resolved.foldedDraftRanges, resolved.docStart,
-                        /*hasDraftsAtStart=*/false);
+  const std::size_t paneStart = PaneStartOf(
+      impl.drafts, resolved.foldedDraftRanges, resolved.docStart,
+      /*hasDraftsAtStart=*/resolved.foldedDraftRanges.empty() && resolved.insertBeforePointDraft);
   diagnostic = PlaceInPane(std::move(diagnostic), paneStart, resolved.replacement.size());
   RecordDraft(impl, resolved.docStart, resolved.docEnd, resolved.replacement,
               resolved.foldedDraftRanges, diagnostic, result.limitExceeded, result);
@@ -3927,7 +3950,7 @@ void ApplyPreparedPaneEdit(SourceViewImpl& impl, const SourceEdit& edit,
     result.failureReason = SourceEditFailureReason::SourceSizeLimit;
     result.limitExceeded = true;
     result.diagnostic = ErrorInEdit("Source text exceeds maximum configured size");
-    RecordEditAsDraft(impl, edit, resolved, result);
+    RecordEditAsDraft(impl, resolved, result);
   } else if (resolved.foldedDraftRanges.empty() ||
              !TryRestoreFoldedDraftToCleanSource(impl, resolved, ensureCandidatePane(),
                                                  edit.deferDraftRetry, result)) {
@@ -3941,7 +3964,7 @@ void ApplyPreparedPaneEdit(SourceViewImpl& impl, const SourceEdit& edit,
     } else if (result.refused) {
       return;
     } else {
-      RecordEditAsDraft(impl, edit, resolved, result);
+      RecordEditAsDraft(impl, resolved, result);
       if (!edit.deferDraftRetry) {
         ReadWholeTextForDraft(impl, edit, result);
       }
