@@ -1768,7 +1768,7 @@ TEST_F(CompositorGoldenTest, IdEditRetargetingAPaintOfATextPseudoElementRedrawsT
             << "an unrelated promoted layer must not be drawn again";
         const RendererBitmap composited = renderer_.takeSnapshot();
 
-        SVGDocument fresh = parseDocument(document.source());
+        SVGDocument fresh = parseDocument(WriteSvg(document).value());
         svg::Renderer referenceRenderer;
         RendererDriver(referenceRenderer).draw(fresh, viewport_, Transform2d());
         const RendererBitmap reference = referenceRenderer.takeSnapshot();
