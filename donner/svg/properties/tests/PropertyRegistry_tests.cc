@@ -2590,7 +2590,7 @@ TEST(PropertyRegistry, PaintOrderGrammar) {
 
 /// Checks the `none | <url>` grammar of the reference property \p name, stored in \p member.
 template <typename PropertyT>
-void ExpectReferenceGrammar(std::string_view name, PropertyT PropertyRegistry::*member) {
+void ExpectReferenceGrammar(std::string_view name, PropertyT PropertyRegistry::* member) {
   SCOPED_TRACE(name);
   const std::string property(name);
   for (const std::string value : {"url(#m)", "url(\"#m\")", "url('#m')", "url( \"#m\" )"}) {
