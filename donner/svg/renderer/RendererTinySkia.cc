@@ -759,22 +759,15 @@ std::optional<tiny_skia::Rect> toTinyRect(const Box2d& box) {
                                    NarrowToFloat(box.bottomRight.y));
 }
 
-/// Whether \p box, drawn with \p deviceFromBox and \p outset past its edges, covers part of a
-/// surface of \p size pixels. A box with coordinates that are not finite has no known place, so it
-/// counts as covering the surface.
+/// Whether \p box, drawn with \p deviceFromBox and \p outset past its edges, can cover part of a
+/// surface of \p size pixels, see \ref CanReachSurface.
 bool CoversSurface(const Box2d& box, double outset, const Transform2d& deviceFromBox,
                    const tiny_skia::IntSize& size) {
   if (box.topLeft.x > box.bottomRight.x || box.topLeft.y > box.bottomRight.y) {
     return false;
   }
-  const Box2d deviceBox = deviceFromBox.transformBox(box.inflatedBy(outset));
-  const std::array edges{deviceBox.topLeft.x, deviceBox.topLeft.y, deviceBox.bottomRight.x,
-                         deviceBox.bottomRight.y};
-  if (!std::ranges::all_of(edges, [](double edge) { return std::isfinite(edge); })) {
-    return true;
-  }
-  return deviceBox.bottomRight.x > 0.0 && deviceBox.bottomRight.y > 0.0 &&
-         deviceBox.topLeft.x < size.width() && deviceBox.topLeft.y < size.height();
+  return CanReachSurface(box.inflatedBy(outset), deviceFromBox,
+                         Vector2d(size.width(), size.height()));
 }
 
 /// Converts \p box to draw it on a surface of \p size pixels. A box that covers part of the surface

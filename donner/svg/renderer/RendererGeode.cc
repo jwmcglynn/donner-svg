@@ -5398,8 +5398,8 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
   }
 
   /// The box of all points of \p path, control points included, if the box is finite but too large
-  /// for floats, so that the encoder rejects the path. A path that the encoder rejects for another
-  /// reason has no such box.
+  /// for floats. Such a path is left out, as on the CPU renderer. A path that the encoder rejects
+  /// for another reason has no such box.
   static std::optional<Box2d> boxPastFloat(const Path& path) {
     const std::span<const Vector2d> points = path.points();
     if (points.empty()) {
@@ -5414,12 +5414,17 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
     return finite && !fitsGpuFloat(box) ? std::optional(box) : std::nullopt;
   }
 
-  /// Whether a draw of \p bounds can place its vertices near the target.
+  /// Size of the active target in pixels.
+  [[nodiscard]] Vector2d targetSize() const {
+    const gpu::Extent2d extent = targetExtent();
+    return Vector2d(extent.width, extent.height);
+  }
+
+  /// Whether a draw of \p bounds can place its vertices near the target, and they fit in floats.
   [[nodiscard]] bool canPlaceNearTarget(const Box2d& bounds,
                                         const Transform2d& deviceFromLocal) const {
-    const gpu::Extent2d extent = targetExtent();
-    return geode::ClipBoxNearTarget(bounds, deviceFromLocal, Vector2d(extent.width, extent.height))
-               .outcome != geode::TargetClip::Outcome::Lost;
+    const geode::TargetClip clip = geode::ClipBoxNearTarget(bounds, deviceFromLocal, targetSize());
+    return clip.outcome != geode::TargetClip::Outcome::Lost && fitsGpuFloat(clip.box);
   }
 
   /// Records a refusal for a shape that covers part of the target but is not drawn, because its
@@ -5439,7 +5444,7 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
 
   /// Records a refusal for a path that is drawn from its encode. In contrast to an image, a path is
   /// also lost if its own coordinates do not fit in floats, whatever the transform makes of them.
-  /// @param pathBounds Bounds of the encode, see \ref encodeOrLeaveOut.
+  /// @param pathBounds Bounds of the encode, see \ref encodeGeometry.
   /// @param deviceFromLocal Transform that the path is drawn with.
   void refuseEncodedPathBeyondFloat(const Box2d& pathBounds, const Transform2d& deviceFromLocal) {
     if (fitsGpuFloat(pathBounds)) {
@@ -5449,12 +5454,21 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
     }
   }
 
+  /// Charges the points of \p path, which \ref boxPastFloat visited, to the frame's geometry.
+  /// @return False if the frame has no room for them and draws nothing more.
+  bool chargeLeftOutPath(const Path& path) {
+    return geometryBudget->reserve(0u, path.points().size(), 0u);
+  }
+
   /// Records a refusal for \p path, as \ref refuseEncodedPathBeyondFloat does for an encode.
   /// @return Whether the caller must not encode the path, because its coordinates do not fit in
   ///   floats. Such a path is left out alone, as on the CPU renderer.
   bool leaveOutPathPastFloat(const Path& path, const Transform2d& deviceFromLocal) {
     const std::optional<Box2d> box = boxPastFloat(path);
     refuseEncodedPathBeyondFloat(box ? *box : path.bounds(), deviceFromLocal);
+    if (box.has_value()) {
+      (void)chargeLeftOutPath(path);
+    }
     return box.has_value();
   }
 
@@ -5465,14 +5479,7 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
     if (!(bounds.width() > 0.0 && bounds.height() > 0.0)) {
       return;
     }
-    const Box2d deviceBox = deviceFromLocal.transformBox(bounds);
-    // INVARIANT: Each comparison is false for a coordinate that is not a number. Such a shape has
-    // no known place, so it counts as covering the target.
-    const gpu::Extent2d extent = targetExtent();
-    const bool outside = deviceBox.bottomRight.x <= 0.0 || deviceBox.bottomRight.y <= 0.0 ||
-                         deviceBox.topLeft.x >= extent.width ||
-                         deviceBox.topLeft.y >= extent.height;
-    if (!outside) {
+    if (CanReachSurface(bounds, deviceFromLocal, targetSize())) {
       cssMaskWorkBudget->recordRefusal();
     }
   }
@@ -5642,6 +5649,18 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
     return Box2d(Vector2d(x0, y0), Vector2d(std::max(x0, x1), std::max(y0, y1)));
   }
 
+  /// Whether double precision places the edges between \p corners to a thousandth of a pixel. False
+  /// if a coordinate is not a number.
+  static bool isExactClipPolygon(std::span<const Vector2d> corners) {
+    constexpr double kLargestCoordinate = 1.0e12;
+    return std::ranges::all_of(corners, [](const Vector2d& corner) {
+      return std::abs(corner.x) <= kLargestCoordinate && std::abs(corner.y) <= kLargestCoordinate;
+    });
+  }
+
+  /// Starts \p entry with the rectangle of \p clip. A turned rectangle that is too large for exact
+  /// edges clips everything, as on the CPU renderer, and counts as lost if it can reach the target.
+  /// @return False if the clip was pushed already, because a filter around it was refused.
   bool initializeClipEntry(const ResolvedClip& clip, ClipStackEntry& entry) {
     if (rejectedFilterDepth != 0) {
       pushClipEntry(std::move(entry));
@@ -5663,7 +5682,8 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
     if (axisAligned) {
       return true;
     }
-    // The polygon clips the edges; its bounds only limit where it is tested.
+    // INVARIANT: The polygon clips the edges. Its bounds only limit where it is tested, so they are
+    // rounded outward.
     entry.pixelRect = RoundOutward(entry.pixelRect);
     const Box2d& local = *clip.clipRect;
     entry.polygonCorners[0] =
@@ -5674,6 +5694,12 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
         deviceFromClip.transformPosition(Vector2d(local.bottomRight.x, local.bottomRight.y));
     entry.polygonCorners[3] =
         deviceFromClip.transformPosition(Vector2d(local.topLeft.x, local.bottomRight.y));
+    if (!isExactClipPolygon(entry.polygonCorners)) {
+      const bool isLost = CanReachSurface(local, deviceFromClip, targetSize());
+      entry.allocationRejected = isLost;
+      entry.knownEmpty = !isLost;
+      return true;
+    }
     entry.hasPolygon = true;
     entry.boundsFallbackWhenStacked = clip.boundsFallbackWhenStacked;
     return true;
@@ -7463,28 +7489,26 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
         path, rule, geode::FillCubicToleranceFor(deviceFromLocalTransform), pathEncoderLimits);
   }
 
-  /// Encodes \p path like \ref encodeAtDeviceTolerance, but a path whose coordinates do not fit in
-  /// floats gets an empty encode instead of a rejected one, so only this path is left out, as on
-  /// the CPU renderer. Its bounds are the box of all points of the path. Each draw of the encode
-  /// passes them to \ref refuseEncodedPathBeyondFloat, or a mask would not notice the loss.
-  geode::EncodedPath encodeOrLeaveOut(const Path& path, FillRule rule) {
-    geode::EncodedPath encoded = encodeAtDeviceTolerance(path, rule);
-    if (encoded.rejected()) {
-      if (const std::optional<Box2d> box = boxPastFloat(path)) {
-        encoded = geode::EncodedPath();
-        encoded.pathBounds = *box;
-      }
-    }
-    return encoded;
-  }
-
-  /// Encodes \p path with \ref encodeOrLeaveOut, or refuses the rest of the frame if the encoder's
-  /// limits reject it.
+  /// Encodes \p path like \ref encodeAtDeviceTolerance, or refuses the rest of the frame if the
+  /// encoder's limits reject it.
+  ///
+  /// A path whose coordinates do not fit in floats gets an empty encode, so only this path is left
+  /// out, as on the CPU renderer. Its bounds are the box of all points of the path. Each draw of
+  /// the encode passes them to \ref refuseEncodedPathBeyondFloat, or a mask would not notice the
+  /// loss.
   std::optional<geode::EncodedPath> encodeGeometry(const Path& path, FillRule rule) {
     if (geometryBudget->rejected()) {
       return std::nullopt;
     }
-    geode::EncodedPath encoded = encodeOrLeaveOut(path, rule);
+    if (const std::optional<Box2d> box = boxPastFloat(path)) {
+      if (!chargeLeftOutPath(path)) {
+        return std::nullopt;
+      }
+      geode::EncodedPath leftOut;
+      leftOut.pathBounds = *box;
+      return leftOut;
+    }
+    geode::EncodedPath encoded = encodeAtDeviceTolerance(path, rule);
     if (encoded.rejected()) {
       geometryBudget->reject();
       return std::nullopt;

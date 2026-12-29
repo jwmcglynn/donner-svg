@@ -107,6 +107,20 @@ private:
 bool IsSingular(const Transform2d& transform);
 
 /**
+ * Whether the edges of \p surfaceBox, the box of a shape in surface pixels, tell where the shape
+ * is. They do not if one of them is not finite. The corners of a rotated shape can be infinite in
+ * both directions, and the box is then not reliable on any side.
+ */
+bool HasKnownPlace(const Box2d& surfaceBox);
+
+/**
+ * Whether a shape in \p box can cover a part of a surface of \p surfaceSize pixels. A shape without
+ * a known place can, see \ref HasKnownPlace.
+ */
+bool CanReachSurface(const Box2d& box, const Transform2d& deviceFromBox,
+                     const Vector2d& surfaceSize);
+
+/**
  * Whether the part of \p box on a surface of \p surfaceSize pixels covers enough area to change a
  * pixel with 8 bits per channel. A box that is not finite has no known place, so it counts as
  * visible.

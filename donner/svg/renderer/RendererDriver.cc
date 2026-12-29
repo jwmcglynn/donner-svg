@@ -848,15 +848,20 @@ bool IsNonDrawingContainer(const EntityHandle& dataHandle) {
 
 /// Returns true if the transformed AABB should be skipped because it falls
 /// outside the render target or because it's below the sub-pixel visible
-/// threshold. Device-pixel coordinates assumed.
+/// threshold. Device-pixel coordinates assumed. A box without a known place is
+/// kept, see \ref HasKnownPlace, so that the renderer can record the loss of
+/// the shape for a mask.
 bool ShouldCullDeviceBox(const Box2d& deviceBox, const Box2d& renderingBounds) {
+  if (!HasKnownPlace(deviceBox)) {
+    return false;
+  }
   const double minX = deviceBox.topLeft.x;
   const double minY = deviceBox.topLeft.y;
   const double maxX = deviceBox.bottomRight.x;
   const double maxY = deviceBox.bottomRight.y;
 
-  // Viewport culling: entire box is beyond one of the four edges, with a
-  // one-device-pixel slack to tolerate floating-point drift at the boundary.
+  // INVARIANT: A box beyond one of the four edges is culled only with a slack of one device pixel,
+  // because its coordinates can drift at the boundary.
   if (maxX < renderingBounds.topLeft.x - kViewportCullSlackDevicePx ||
       maxY < renderingBounds.topLeft.y - kViewportCullSlackDevicePx ||
       minX > renderingBounds.bottomRight.x + kViewportCullSlackDevicePx ||
@@ -864,9 +869,8 @@ bool ShouldCullDeviceBox(const Box2d& deviceBox, const Box2d& renderingBounds) {
     return true;
   }
 
-  // Too-small culling: both axes below the quarter-pixel threshold. One-axis
-  // line segments (extent == 0 along one axis) aren't culled here - strokes
-  // of thin lines must still render.
+  // INVARIANT: A box is too small only if both axes are below the threshold. A line has no extent
+  // on one axis, and its stroke must still be drawn.
   const double extentX = maxX - minX;
   const double extentY = maxY - minY;
   if (extentX < kMinCullableExtentDevicePx && extentY < kMinCullableExtentDevicePx) {

@@ -5073,6 +5073,53 @@ TEST_F(RendererGeodeTest, DegenerateEmptyGeometryDoesNotConsumeFrameBudget) {
   renderer.endFrame();
 }
 
+/// A path that is left out because its coordinates do not fit in floats is not encoded, and its
+/// points count for the frame.
+TEST_F(RendererGeodeTest, PathPastFloatConsumesFrameBudgetWithoutAnEncode) {
+  ASSERT_TRUE(sharedDevice() != nullptr);
+
+  const Path path = PathBuilder()
+                        .moveTo(Vector2d(-3e38, 0.0))
+                        .lineTo(Vector2d(3e38, 0.0))
+                        .lineTo(Vector2d(0.0, 8.0))
+                        .closePath()
+                        .build();
+  const std::size_t points = path.points().size();
+  ResolvedClip clip;
+  clip.clipPaths.push_back({.path = path, .layer = 0});
+  const std::pair<std::string_view, std::function<void(RendererGeode&)>> cases[] = {
+      {"fill", [&](RendererGeode& renderer) { renderer.drawPath({.path = &path}, {}); }},
+      {"clip",
+       [&](RendererGeode& renderer) {
+         renderer.pushClip(clip);
+         renderer.popClip();
+       }},
+  };
+  for (const auto& [label, draw] : cases) {
+    SCOPED_TRACE(label);
+    RendererGeode renderer = createRenderer();
+    renderer.setGeometryBudgetForTesting(/*maximumDraws=*/4096u, /*maximumItems=*/2u * points,
+                                         /*maximumFrameBytes=*/64u << 20,
+                                         /*maximumCacheBytes=*/64u << 20,
+                                         /*maximumResidentBytes=*/64u << 20);
+    beginFrame(renderer);
+    renderer.setPaint(solidFill(css::RGBA(255, 0, 0, 255)));
+    draw(renderer);
+    draw(renderer);
+    RendererResourceStats stats = renderer.resourceStats();
+    EXPECT_THAT(stats.geometryItems, testing::Eq(2u * points));
+    EXPECT_THAT(stats.geometryDraws, testing::Eq(0u));
+    EXPECT_THAT(stats.geometryBudgetRejected, testing::IsFalse());
+
+    draw(renderer);
+    stats = renderer.resourceStats();
+    EXPECT_THAT(stats.geometryItems, testing::Eq(2u * points));
+    EXPECT_THAT(stats.geometryBudgetRejected, testing::IsTrue());
+    EXPECT_THAT(renderer.lastFrameTimings().counters.pathEncodes, testing::Eq(0u));
+    renderer.endFrame();
+  }
+}
+
 TEST_F(RendererGeodeTest, ClipMaskGeometryUsesTheSharedSubmissionBudget) {
   ASSERT_TRUE(sharedDevice() != nullptr);
 
