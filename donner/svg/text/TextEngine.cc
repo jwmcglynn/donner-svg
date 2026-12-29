@@ -10059,6 +10059,8 @@ private:
     bool fontKerning = true;
     double defaultY = 0.0;
     double verticalBaselineOffset = 0.0;
+    /// Index in \ref run of the last glyph of vertical text that advances the pen.
+    std::optional<size_t> lastAdvancingGlyph;
     double penX = 0.0;
     double penY = 0.0;
     double initialInlineDisplacement = 0.0;
@@ -10882,15 +10884,36 @@ private:
     glyph.verticalCrossOffset = glyph.xPosition - state.penX;
     glyph.verticalInlineOffset = glyph.yPosition - state.penY;
     glyph.xPosition += state.verticalBaselineOffset;
+    rotateDetachedVerticalMark(state, glyph);
     if (state.span->pathSpline) {
       glyph.xPosition -= state.penX;
       glyph.yPosition -= state.penY;
       glyph.xKern = shapedGlyph.yKern;
     }
     recordBidiPlacement(state, prepared, glyphIndex, codepoint, positioningCluster, glyph);
+    if (glyph.yAdvance != 0.0) {
+      state.lastAdvancingGlyph = state.run.glyphs.size();
+    }
     state.run.glyphs.push_back(glyph);
     state.lastSideways = glyph.sideways;
     advanceVerticalPen(state, prepared, glyphIndex, codepoint, glyph);
+  }
+
+  /// Turns the offset of a combining mark from its base by the authored rotation, so that the mark
+  /// stays on its turned base.
+  void rotateDetachedVerticalMark(const SpanState& state, TextGlyph& glyph) const {
+    // INVARIANT: Bidirectional placement turns the marks itself, after it moved their bases.
+    // Turning them here as well would apply the rotation twice.
+    if (normalBidi_.enabled || state.span->pathSpline || glyph.yAdvance != 0.0 ||
+        glyph.rotateDegrees == (glyph.sideways ? 90.0 : 0.0)) {
+      return;
+    }
+    if (state.lastAdvancingGlyph) {
+      const TextGlyph& base = state.run.glyphs[*state.lastAdvancingGlyph];
+      if (GetPositioningCluster(base) == GetPositioningCluster(glyph)) {
+        rotateVerticalMark(glyph, base);
+      }
+    }
   }
 
   void applyHorizontalKerning(SpanState& state, size_t glyphIndex,
