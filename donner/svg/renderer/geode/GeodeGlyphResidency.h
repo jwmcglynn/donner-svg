@@ -224,9 +224,8 @@ public:
     if (budget_ && !budgetReservation_.replace(budget_, retainedBytes_ + *entryBytes)) {
       return nullptr;
     }
-    // try_emplace, not emplace: emplace constructs the node before it checks
-    // for a duplicate key and destroys it on collision, which would hand the
-    // caller a pointer into freed storage and leave the byte total crediting an
+    // INVARIANT: Create the entry only after its key is in the map. If the map refused a finished
+    // entry as a duplicate, the returned pointer would dangle and the byte totals would count an
     // entry that is not in the map.
     auto [it, inserted] = entries_.try_emplace(key);
     if (!inserted) {
@@ -318,10 +317,6 @@ public:
       return 0;
     }
 
-    // Gather the droppable entries and order them oldest-use-first. The cache
-    // holds one entry per distinct glyph outline, so this list stays small
-    // enough that a sort per over-budget frame is cheaper than maintaining an
-    // intrusive LRU list through every lookup.
     std::vector<std::pair<uint64_t, const GlyphGeometryKey*>> candidates;
     candidates.reserve(entries_.size());
     for (const auto& [key, entry] : entries_) {
@@ -549,8 +544,8 @@ public:
       shapes_.reserve(capacity);
       shapes_.resize(index + 1u);
     }
-    // A fresh shape: the old one's residence goes back through the slab's deferred free, and the
-    // new encode can never be mistaken for the old one by the slot's upload check.
+    // INVARIANT: Replace the whole shape, do not reuse it. Its slot detects a new encode by address
+    // and size, so a new encode at the old address could draw the old geometry.
     shapes_[index] = std::make_unique<Shape>();
     Shape& shape = *shapes_[index];
     shape.path = path;
@@ -571,7 +566,7 @@ public:
     }
     shapeBytes_ -= shapes_[index]->retainedBytes;
     shapes_[index].reset();
-    // Shrinking lowers the charge, which a budget never refuses.
+    // INVARIANT: Only lower the charge here. A budget never refuses that, so the result is unused.
     (void)reservation_.replace(
         budget_, static_cast<uint64_t>(shapes_.capacity()) * sizeof(ShapeOwner) + shapeBytes_);
   }
@@ -595,7 +590,7 @@ public:
       shapeBytes_ = 0;
       return;
     }
-    // Shrinking lowers the charge, which a budget never refuses.
+    // INVARIANT: Only lower the charge here. A budget never refuses that, so the result is unused.
     (void)reservation_.replace(
         budget_, static_cast<uint64_t>(shapes_.capacity()) * sizeof(ShapeOwner) + shapeBytes_);
   }

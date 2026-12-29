@@ -101,9 +101,9 @@ std::string LoadTigerSvg() {
 /// after its first frame.
 SVGDocument PreparedDocument(const std::string& svg) {
   ParseWarningSink sink = ParseWarningSink::Disabled();
-  // The benchmark scenes are first-party documents of up to 10,000 generated shapes, above
-  // the default tree-node cap, which is sized for untrusted input. State this harness's own
-  // budget explicitly so scene size is bounded by the benchmark arguments, not the default.
+  // INVARIANT: The limit must be above the largest scene, 10,000 generated shapes, or the parse
+  // fails. It is set here so that the scenes do not depend on the default, which is for untrusted
+  // input.
   SVGParser::Options options;
   options.maximumTreeNodes = 16 * 1024;
   auto result = SVGParser::ParseSVG(svg, sink, options);
@@ -175,9 +175,8 @@ BENCHMARK(BM_Prepare_Tiger);
 }  // namespace
 
 int main(int argc, char** argv) {
-  // Locating this benchmark's data dependencies needs either the RUNFILES_DIR environment
-  // variable or argv[0], and the stock benchmark main forwards neither. A binary's runfiles tree
-  // always sits next to the binary, so point the lookup there when nothing else already has.
+  // INVARIANT: Set RUNFILES_DIR before the first lookup if nothing else has. Runfiles::instance()
+  // does not know argv[0], so without this it cannot find the runfiles tree next to the binary.
   if (argc > 0 && std::getenv("RUNFILES_DIR") == nullptr) {
     const std::string runfilesDir = std::string(argv[0]) + ".runfiles";
     setenv("RUNFILES_DIR", runfilesDir.c_str(), /*overwrite=*/0);

@@ -88,8 +88,9 @@ void GeodeHandleRetirement::release() {
       textureReleaseListener(gpu::ResourceIdentity{texture.slotIndex(), texture.generation()});
     }
   }
-  // Released as the vectors go out of scope, outside the lock and on the calling thread: a release
-  // reaches the runtime device, and a retirement from another thread must not wait on it.
+  // INVARIANT: The handles are released here, as the vectors go out of scope, on the calling thread
+  // and without the lock. A release calls into the runtime device, and a thread that retires
+  // handles must not wait for that.
 }
 
 void GeodeHandleRetirement::close() {
