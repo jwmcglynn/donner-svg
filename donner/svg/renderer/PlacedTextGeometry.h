@@ -215,8 +215,9 @@ double TextWarpToleranceFor(const Transform2d& deviceFromLocal);
  * across the line as large as the ascent and descent of the font, not its ink. A `tspan` has no
  * bounding box of its own, so gradient and pattern paint on a span also maps through this box.
  *
- * Glyphs without an area and missing glyphs add nothing. Without any other glyph, the result is an
- * empty (default) `Box2d`.
+ * Glyphs without an area add nothing. Unlike in `getBBox()`, missing glyphs (`.notdef`) add nothing
+ * either, because the renderers do not draw them. Without any other glyph, the result is an empty
+ * (default) `Box2d`.
  *
  * @param textEngine Engine providing per-run scale + font v-metrics.
  * @param runs Positioned layout runs.
