@@ -13,6 +13,7 @@
 #include <cstdio>
 #include <functional>
 #include <future>
+#include <iostream>
 #include <latch>
 #include <limits>
 #include <memory>
@@ -1806,6 +1807,18 @@ std::optional<SVGDocument> ParseFilterDocument(const std::string& source) {
   return std::move(parsed.result());
 }
 
+/// Prints that \p step of the running case is done, and when. If the watchdog ends the case, the
+/// last of these lines names the step before the one that did not end, and their times tell a case
+/// that is slow throughout from one that stopped.
+/// @param step What was just done.
+void LogStep(std::string_view step) {
+  const testing::TestInfo* info = testing::UnitTest::GetInstance()->current_test_info();
+  const auto now = std::chrono::duration_cast<std::chrono::milliseconds>(
+      std::chrono::system_clock::now().time_since_epoch());
+  std::cerr << "[step] " << info->name() << ": " << step << " after "
+            << now.count() - info->result()->start_timestamp() << " ms\n";
+}
+
 /// \p source rendered once on a device of its own, whose filter engine starts with nothing cached.
 /// @param source SVG document source.
 /// @param maximumTileExtent When nonzero, the largest tile the filter engine executes, which must
@@ -1826,7 +1839,9 @@ RendererBitmap RenderOnFreshDevice(const std::string& source, uint32_t maximumTi
     EXPECT_THAT(device->filterEngine().lastExecutionMemory().tileExecutions, testing::Gt(1u))
         << "Premise: the filter must execute in tiles";
   }
-  return renderer.takeSnapshot();
+  RendererBitmap snapshot = renderer.takeSnapshot();
+  LogStep("rendered on a fresh device");
+  return snapshot;
 }
 
 // Compiling every filter program is expensive, so a device pays for it only when a filter runs.
@@ -13315,10 +13330,13 @@ TEST_F(RendererGeodeTest, VariedFilterSizesCreateNoTexturesOnceWarm) {
   std::shared_ptr<geode::GeodeDevice> device = geode::GeodeDevice::CreateHeadless();
   ASSERT_THAT(device, testing::NotNull());
   RendererGeode renderer(device);
+  LogStep("created the device");
   for (int frame = 0; frame < 3; ++frame) {
     renderer.draw(document);
+    LogStep("drew frame " + std::to_string(frame));
   }
   renderer.draw(document);
+  LogStep("drew the measured frame");
   ASSERT_THAT(renderer.deviceLost(), testing::IsFalse());
   EXPECT_THAT(renderer.resourceStats().filterExecutions, testing::Gt(0u));
   EXPECT_THAT(renderer.lastFrameTimings().counters.textureCreates, testing::Eq(0u));
@@ -13366,16 +13384,20 @@ TEST_F(RendererGeodeTest, TrimTexturePoolFreesFreeTextures) {
   std::shared_ptr<geode::GeodeDevice> device = geode::GeodeDevice::CreateHeadless();
   ASSERT_THAT(device, testing::NotNull());
   RendererGeode renderer(device);
+  LogStep("created the device");
   for (int frame = 0; frame < 3; ++frame) {
     renderer.draw(document);
+    LogStep("drew frame " + std::to_string(frame));
   }
   ASSERT_THAT(renderer.texturePoolStats().bytes, testing::Gt(kPoolFloorBytes));
 
   renderer.trimTexturePool(RendererGeodeTexturePoolTrim::ToFloor);
+  LogStep("trimmed to the floor");
   EXPECT_THAT(renderer.texturePoolStats().bytes, testing::Le(kPoolFloorBytes));
   EXPECT_THAT(renderer.texturePoolStats().budgetBytes, testing::Eq(kPoolFloorBytes));
 
   renderer.trimTexturePool(RendererGeodeTexturePoolTrim::All);
+  LogStep("trimmed everything");
   EXPECT_THAT(renderer.texturePoolStats().bytes, testing::Eq(0u));
   EXPECT_THAT(renderer.texturePoolStats().textureCount, testing::Eq(0u));
 }
