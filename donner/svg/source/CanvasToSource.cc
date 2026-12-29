@@ -549,14 +549,12 @@ RcString ResolveNodeDefaultNamespace(const Registry& registry, Entity cur,
   return decl;
 }
 
-void PrependDefaultNamespaceAttrs(Registry& registry, Entity parent, Entity child,
-                                  DefaultNamespaces& defaultOverrides,
-                                  std::vector<TreeChange>& out) {
-  if (!registry.valid(parent) || !registry.valid(child)) {
-    return;
-  }
-  std::vector<std::pair<Entity, RcString>> stack{
-      {child, DefaultNamespaceAtNode(registry, parent, defaultOverrides)}};
+/// Append the default namespaces that the elements in \p root have to declare at a place with the
+/// default namespace \p inheritedDefault.
+void AppendDefaultNamespaceAttrs(Registry& registry, Entity root, RcString inheritedDefault,
+                                 DefaultNamespaces& defaultOverrides,
+                                 std::vector<TreeChange>& out) {
+  std::vector<std::pair<Entity, RcString>> stack{{root, std::move(inheritedDefault)}};
   while (!stack.empty()) {
     auto [cur, inherited] = std::move(stack.back());
     stack.pop_back();
@@ -573,6 +571,16 @@ void PrependDefaultNamespaceAttrs(Registry& registry, Entity parent, Entity chil
          next = registry.get<TreeComponent>(next).nextSibling()) {
       stack.emplace_back(next, curDefault);
     }
+  }
+}
+
+void PrependDefaultNamespaceAttrs(Registry& registry, Entity parent, Entity child,
+                                  DefaultNamespaces& defaultOverrides,
+                                  std::vector<TreeChange>& out) {
+  if (registry.valid(parent) && registry.valid(child)) {
+    AppendDefaultNamespaceAttrs(registry, child,
+                                DefaultNamespaceAtNode(registry, parent, defaultOverrides),
+                                defaultOverrides, out);
   }
 }
 
@@ -1997,6 +2005,16 @@ void MoveDoctypeRanges(Registry& registry, const SourceByteDelta& delta) {
 }
 
 }  // namespace
+
+Expected<void, DomError> DeclareWrittenNamespaces(Registry& registry, Entity root) {
+  DefaultNamespaces declared;
+  std::vector<TreeChange> declarations;
+  AppendDefaultNamespaceAttrs(registry, root, RcString(), declared, declarations);
+  // INVARIANT: The inner declarations come first. A new declaration changes the namespace of all
+  // elements inside that do not have their own.
+  std::ranges::reverse(declarations);
+  return donner::components::ExecuteTreeChanges(registry, declarations);
+}
 
 Expected<void, DomError> SourceViewImpl::checkChanges(std::vector<TreeChange>& group) {
   if (suppressObserver) {

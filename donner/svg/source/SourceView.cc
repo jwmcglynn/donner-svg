@@ -1242,6 +1242,11 @@ Expected<SourceView, DomError> SourceView::Attach(SVGDocument document, const Op
     return Unexpected(DomError{DomErrorType::OperationError,
                                RcString("Serialized SVG exceeds maximum configured source size")});
   }
+  if (Expected<void, DomError> declared = DeclareWrittenNamespaces(
+          document.handle()->registry(), document.svgElement().unsafeEntityHandle().entity());
+      !declared.has_value()) {
+    return Unexpected(std::move(declared.error()));
+  }
   auto impl =
       std::make_shared<SourceViewImpl>(std::move(document), std::move(*written), 0, 0, options);
   impl->attachObserver();
