@@ -3738,6 +3738,19 @@ private:
     return std::nullopt;
   }
 
+  /// Reads `textLength` of \p owner into \p scope. It has no effect with `display: contents`.
+  void initializeTargetLength(OrdinaryLengthScope& scope, Entity owner) {
+    if (components::HasDisplayContents(registry_, owner)) {
+      return;
+    }
+    if (const auto* component = registry_.try_get<components::TextComponent>(owner)) {
+      scope.authoredTarget = component->textLength;
+      scope.adjust = components::PresentedLengthAdjust(registry_, owner);
+    }
+    scope.recipe = components::ContextualLengthFor(registry_, owner, "textLength");
+    hasManagedScope_ |= scope.authoredTarget.has_value() || scope.recipe != nullptr;
+  }
+
   void initializeScope(OrdinaryLengthScope& scope, Entity owner, const Span& span) {
     scope.owner = owner;
     if (const auto found = text_.textLengthOwnerFontMetrics.find(owner);
@@ -3755,15 +3768,7 @@ private:
         scope.metrics.fontSize = pixels;
       }
     }
-    if (components::HasDisplayContents(registry_, owner)) {
-      return;
-    }
-    if (const auto* component = registry_.try_get<components::TextComponent>(owner)) {
-      scope.authoredTarget = component->textLength;
-      scope.adjust = components::PresentedLengthAdjust(registry_, owner);
-    }
-    scope.recipe = components::ContextualLengthFor(registry_, owner, "textLength");
-    hasManagedScope_ |= scope.authoredTarget.has_value() || scope.recipe != nullptr;
+    initializeTargetLength(scope, owner);
   }
 
   size_t appendScope(size_t parent, OrdinaryLengthScope candidate) {

@@ -268,39 +268,63 @@ constexpr std::array<std::array<Display, 2>, 3> kDisplayListItems = {{
     {Display::RunInListItem, Display::RunInFlowRootListItem},
 }};
 
-/// Parses the `display` values that have two or three keywords, in any order.
-std::optional<Display> ParseMultiKeywordDisplay(std::span<const css::ComponentValue> components) {
-  std::optional<std::size_t> outside;
-  std::optional<std::size_t> inside;
-  bool listItem = false;
+/// The parts of a `display` value that has two or three keywords.
+struct DisplayKeywords {
+  std::optional<std::size_t> outside;  ///< Index in \ref kDisplayOutsideKeywords.
+  std::optional<std::size_t> inside;   ///< Index in \ref kDisplayInsideKeywords.
+  bool listItem = false;               ///< Whether the value contains `list-item`.
+
+  /// Adds \p keyword. Returns false if it is not a part of a `display` value or is there already.
+  bool add(const RcString& keyword) {
+    if (const auto row = LookupKeyword(keyword, kDisplayOutsideKeywords); row && !outside) {
+      outside = row;
+      return true;
+    }
+    if (const auto column = LookupKeyword(keyword, kDisplayInsideKeywords); column && !inside) {
+      inside = column;
+      return true;
+    }
+    if (!listItem && keyword.equalsLowercase("list-item")) {
+      listItem = true;
+      return true;
+    }
+    return false;
+  }
+};
+
+/// Reads the keywords of a `display` value in any order, or returns nullopt if one is not valid.
+std::optional<DisplayKeywords> ReadDisplayKeywords(
+    std::span<const css::ComponentValue> components) {
+  DisplayKeywords keywords;
   for (const css::ComponentValue& component : components) {
     if (component.tryGetToken<css::Token::Whitespace>()) {
       continue;
     }
     const auto* ident = component.tryGetToken<css::Token::Ident>();
-    if (!ident) {
+    if (!ident || !keywords.add(ident->value)) {
       return std::nullopt;
     }
-    if (const auto row = LookupKeyword(ident->value, kDisplayOutsideKeywords); row && !outside) {
-      outside = row;
-    } else if (const auto column = LookupKeyword(ident->value, kDisplayInsideKeywords);
-               column && !inside) {
-      inside = column;
-    } else if (!listItem && ident->value.equalsLowercase("list-item")) {
-      listItem = true;
-    } else {
-      return std::nullopt;
-    }
+  }
+  return keywords;
+}
+
+/// Parses the `display` values that have two or three keywords, in any order.
+std::optional<Display> ParseMultiKeywordDisplay(std::span<const css::ComponentValue> components) {
+  const std::optional<DisplayKeywords> keywords = ReadDisplayKeywords(components);
+  if (!keywords) {
+    return std::nullopt;
   }
 
   // SPEC: CSS Display 3 section 2.3 (Generating Marker Boxes): only `flow` and `flow-root` combine
   // with `list-item`. Without an inner or an outer keyword, `flow` and `block` apply.
-  if (listItem) {
-    const auto& row = kDisplayListItems[outside.value_or(0)];
-    const std::size_t column = inside.value_or(0);
+  if (keywords->listItem) {
+    const auto& row = kDisplayListItems[keywords->outside.value_or(0)];
+    const std::size_t column = keywords->inside.value_or(0);
     return column < row.size() ? std::optional(row[column]) : std::nullopt;
   }
-  return outside && inside ? std::optional(kDisplayPairs[*outside][*inside]) : std::nullopt;
+  return keywords->outside && keywords->inside
+             ? std::optional(kDisplayPairs[*keywords->outside][*keywords->inside])
+             : std::nullopt;
 }
 
 ParseResult<Display> ParseDisplay(std::span<const css::ComponentValue> components) {
