@@ -2275,6 +2275,26 @@ void RendererTinySkia::popTransform() {
   deviceFromLocalTransformStack_.pop_back();
 }
 
+std::optional<Box2d> RendererTinySkia::limitToOuterClip(const ResolvedClip& clip,
+                                                        tiny_skia::Mask& clipMask,
+                                                        const Box2d& pixels) {
+  std::optional<Box2d> deviceRect = RectangularClipInDevice(clip, deviceFromLocalTransform_);
+  if (const auto& outer = clipStack_.back()) {
+    if (deviceRect && outer->deviceRect) {
+      deviceRect = IntersectClipRects(*deviceRect, *outer->deviceRect);
+    } else {
+      intersectMaskPixels(clipMask, outer->coverage, pixels);
+      deviceRect.reset();
+    }
+  }
+  if (deviceRect && (clip.clipRect.has_value() && !clip.clipPaths.empty() || clipStack_.back())) {
+    ClearMaskPixels(clipMask, pixels);
+    drawRectIntoMask(clipMask, *deviceRect, Transform2d(), antialias_, *polygonBudget_);
+  }
+
+  return deviceRect;
+}
+
 void RendererTinySkia::pushClip(const ResolvedClip& clip) {
   clipEpochStack_.push_back(clipEpoch_);
   if (clip.empty()) {
@@ -2303,20 +2323,7 @@ void RendererTinySkia::pushClip(const ResolvedClip& clip) {
   }
   const Box2d pixels = reusablePixels.value_or(WholeMask(*clipMask));
 
-  std::optional<Box2d> deviceRect = RectangularClipInDevice(clip, deviceFromLocalTransform_);
-  if (const auto& outer = clipStack_.back()) {
-    if (deviceRect && outer->deviceRect) {
-      deviceRect = IntersectClipRects(*deviceRect, *outer->deviceRect);
-    } else {
-      intersectMaskPixels(*clipMask, outer->coverage, pixels);
-      deviceRect.reset();
-    }
-  }
-  if (deviceRect && (clip.clipRect.has_value() && !clip.clipPaths.empty() || clipStack_.back())) {
-    ClearMaskPixels(*clipMask, pixels);
-    drawRectIntoMask(*clipMask, *deviceRect, Transform2d(), antialias_, *polygonBudget_);
-  }
-
+  const std::optional<Box2d> deviceRect = limitToOuterClip(clip, *clipMask, pixels);
   currentClipMask_ = ClipMask{std::move(*clipMask), deviceRect, reusablePixels};
   // INVARIANT: `clipEpochStack_` already holds the epoch that this clip replaced, so the clip's
   // depth is one less than the size of the stack.

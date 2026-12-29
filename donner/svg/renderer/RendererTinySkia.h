@@ -573,6 +573,15 @@ private:
   /// `shape-rendering` turns it off.
   [[nodiscard]] bool shapeAntialias() const;
   [[nodiscard]] std::optional<tiny_skia::Mask> buildClipMask(const ResolvedClip& clip);
+  /// Limits the mask of a new clip to the clip that contains it, the last entry of `clipStack_`.
+  ///
+  /// @param clip New clip.
+  /// @param clipMask Mask of \p clip, which this function changes.
+  /// @param pixels Pixels of \p clipMask that the clip can cover.
+  /// @return Device rectangle that the mask now covers, or nullopt if it is not one rectangle.
+  [[nodiscard]] std::optional<Box2d> limitToOuterClip(const ResolvedClip& clip,
+                                                      tiny_skia::Mask& clipMask,
+                                                      const Box2d& pixels);
   /// Takes a mask of this size from \ref reusableClipMasks_, or returns nothing if there is none.
   [[nodiscard]] std::optional<tiny_skia::Mask> takeReusableClipMask(std::uint32_t width,
                                                                     std::uint32_t height);
