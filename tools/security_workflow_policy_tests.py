@@ -2345,14 +2345,43 @@ class SecurityWorkflowPolicyTest(unittest.TestCase):
         keys = [re.search(r"^        key: (.+)$", block, re.MULTILINE).group(1)
                 for block in (reader, writer)]
         self.assertEqual(keys[0], keys[1])
-        for dimension in ("runner.os", "runner.arch", "inputs.namespace", "github.sha"):
+        for dimension in ("runner.os", "runner.arch", "inputs.namespace",
+                          "env.BAZEL_DISK_CACHE_PERIOD"):
             self.assertIn(dimension, keys[0])
+        # A snapshot per revision fills the repository's cache storage within a day, and GitHub
+        # then evicts the nightly jobs' caches before their next run.
+        self.assertNotIn("github.sha", keys[0])
         self.assertIn("hashFiles('.bazelversion')", keys[0])
         restore = reader.split("restore-keys: |", 1)[1]
-        self.assertNotIn("github.sha", restore)
+        self.assertNotIn("BAZEL_DISK_CACHE_PERIOD", restore)
         self.assertIn("inputs.namespace", restore)
         self.assertNotIn("restore-keys", writer)
         self.assertNotIn("secrets.", action)
+
+    def test_action_cache_snapshot_period_changes_four_times_a_day(self):
+        action = self.supply_chain_files[".github/actions/cache-bazel-actions/action.yml"]
+        self.assertLess(action.index("- name: Name the snapshot period\n"),
+                        action.index("- name: Restore main action cache\n"))
+        step = action.split("    - name: Name the snapshot period\n", 1)[1].split("\n\n", 1)[0]
+        self.assertIn("if: inputs.mode == 'restore'\n", step)
+        script = textwrap.dedent(step.split("      run: |\n", 1)[1])
+        periods = []
+        with tempfile.TemporaryDirectory() as directory:
+            date = Path(directory) / "date"
+            for hour in range(24):
+                date.write_text("#!/bin/bash\n[[ $1 == -u ]] || exit 1\n"
+                                "f=${2#+}; f=${f//%%Y/2026}; f=${f//%%m/01}; f=${f//%%d/09}\n"
+                                "echo \"${f//%%H/%02d}\"\n" % hour)
+                date.chmod(0o755)
+                env = Path(directory) / ("env-%d" % hour)
+                result = subprocess.run(
+                    ["/bin/bash", "-e", "-c", script], text=True, capture_output=True,
+                    env={"PATH": directory + ":/usr/bin:/bin", "GITHUB_ENV": str(env)},
+                    timeout=test_timing.STALL_GUARD_SECONDS)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                periods.append(env.read_text())
+        self.assertEqual(["BAZEL_DISK_CACHE_PERIOD=20260109-%d\n" % (hour // 6)
+                          for hour in range(24)], periods)
 
     def _restoring_jobs(self):
         """(where, steps) for every workflow job that uses the action cache."""

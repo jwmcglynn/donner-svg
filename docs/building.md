@@ -615,9 +615,13 @@ pull requests) restore a colder snapshot. The disk action cache snapshot is boun
 of each job that restores it (`.github/actions/cache-bazel-actions` with `mode: save`) runs
 `tools/ci_disk_cache.py`, which evicts the least recently used entries in the order of Bazel's own
 disk-cache garbage collector until the snapshot fits its budget (6 GiB of uncompressed tar stream by
-default), and a `main` push then saves it. Bazel refreshes an entry's mtime whenever it stores or
-retrieves it, so the entries a build used are kept first. A snapshot that cannot be bounded is not
-saved. Other runs print what eviction would keep without deleting anything.
+default), and a `main` push then saves it. The snapshot's key names a six-hour period, so only the
+first `main` build of a period saves one. GitHub evicts the least recently used caches once the
+repository's storage limit is reached. A snapshot for every commit filled that storage in less than
+a day, which left the nightly jobs without the caches they had saved the night before. Bazel
+refreshes an entry's mtime whenever it stores or retrieves it, so the entries a build used are kept
+first. A snapshot that cannot be bounded is not saved. Other runs print what eviction would keep
+without deleting anything.
 
 **Activation.**
 
