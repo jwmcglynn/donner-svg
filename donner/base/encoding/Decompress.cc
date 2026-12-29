@@ -15,7 +15,8 @@ namespace {
  *
  * @param compressedData The data to decompress.
  * @param output The output vector to store the decompressed data.
- * @param windowBits The window bits to use for decompression, see zlib documentation for details.
+ * @param windowBits The window bits to use for decompression: `MAX_WBITS` for zlib data, or
+ *   `16 + MAX_WBITS` for gzip data. See the zlib documentation for details.
  * @return \ref ParseResult with the output vector on success, or a \ref ParseDiagnostic on failure.
  */
 ParseResult<std::vector<uint8_t>> Inflate(std::string_view compressedData, int windowBits,
@@ -50,7 +51,6 @@ ParseResult<std::vector<uint8_t>> Inflate(std::string_view compressedData, int w
   }
 
   if (outputSize) {
-    // If an output buffer is provided, decompress into it directly.
     stream.next_out = reinterpret_cast<Bytef*>(output.data());
     stream.avail_out = static_cast<uInt>(output.size());
 
@@ -68,14 +68,14 @@ ParseResult<std::vector<uint8_t>> Inflate(std::string_view compressedData, int w
       return ParseDiagnostic::Error("Zlib decompression size mismatch", FileOffset::Offset(0));
     }
   } else {
-    // If no output buffer is provided, decompress in chunks.
     constexpr size_t kChunkSize = 16384;
     int ret = Z_OK;
     while (true) {
       const size_t remaining = maximumOutputSize - output.size();
       if (remaining == 0) {
-        // zlib can require one final call to consume the gzip trailer when the output buffer was
-        // filled exactly. A one-byte probe distinguishes that from actual output beyond the cap.
+        // INVARIANT: zlib can need one more call to read the gzip trailer after the output is
+        // filled exactly. A one-byte probe tells that case apart from output beyond the limit, so
+        // valid data of exactly the maximum size is accepted and larger data is not.
         uint8_t overflowProbe = 0;
         stream.next_out = &overflowProbe;
         stream.avail_out = 1;
@@ -133,11 +133,9 @@ ParseResult<std::vector<uint8_t>> Decompress::Gzip(std::string_view compressedDa
 
   const unsigned char* data = reinterpret_cast<const unsigned char*>(compressedData.data());
   if (!(data[0] == 0x1f && data[1] == 0x8b)) {
-    // Not gzip data.
     return ParseDiagnostic::Error("Invalid gzip header", FileOffset::Offset(0));
   }
 
-  // 16 + MAX_WBITS enables gzip decoding.
   return Inflate(compressedData, 16 + MAX_WBITS, std::nullopt, maximumOutputSize);
 }
 

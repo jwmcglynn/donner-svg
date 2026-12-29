@@ -1,6 +1,5 @@
 #include "donner/base/tasks/TaskScheduler.h"
 
-// The scheduler with threading compiled out is defined inline in its header.
 #if DONNER_THREADING_ENABLED
 
 #include <algorithm>
@@ -146,8 +145,9 @@ TaskScheduler::TaskScheduler(TaskSchedulerOptions options, SchedulerTestHooks* t
       parkerPool_(std::make_shared<ParkerPool>()),
       externalPool_(globalMutex_, options.maxExternalTasks),
       framePool_(options.retainedCoroutineFrameBytes) {
-  // Worker pools, adopted slots and the shared external pool bound the number of live records.
-  // Keep a scope's counter clear of its reserved high bits.
+  // INVARIANT: The bound on live records also bounds a scope's task count. The count must stay
+  // below the join flag that AsyncTaskScope keeps in the top bit of the same word, or a large count
+  // reads as a registered join.
   constexpr std::uint64_t kCountLimit = std::uint64_t{1} << 62;
   if (options_.seed.has_value()) {
     UTILS_RELEASE_ASSERT_MSG(static_cast<std::uint64_t>(options_.maxTasksPerCreator) < kCountLimit,
@@ -158,10 +158,13 @@ TaskScheduler::TaskScheduler(TaskSchedulerOptions options, SchedulerTestHooks* t
   UTILS_RELEASE_ASSERT_MSG(LiveRecordBoundFits(options_, kCountLimit),
                            "A task scheduler's live-record bound must be below 2^62");
   if (options_.workerCount != 0) {
-    (void)WorkerStackSize(options_.workerStackBytes);  // Rejects a size the workers cannot use.
+    // INVARIANT: Call this for its release assertion, which rejects a stack size that the workers
+    // cannot use before any worker starts.
+    (void)WorkerStackSize(options_.workerStackBytes);
   }
   workers_.reserve(options_.workerCount);
-  // A new thread must see the complete, densely indexed roster before scanning its peers.
+  // INVARIANT: Hold this mutex until the roster is complete. Every new worker locks it before it
+  // scans its peers, which would otherwise race with the growth of workers_.
   std::lock_guard startup(globalMutex_);
   for (std::size_t attempt = 0; attempt < options_.workerCount; ++attempt) {
     auto worker = std::make_unique<Worker>(*this, workers_.size(), options_);
@@ -184,8 +187,9 @@ TaskScheduler::~TaskScheduler() {
   UTILS_RELEASE_ASSERT_MSG(
       liveScopes_.load(std::memory_order_relaxed) == 0,
       "A task scheduler was destroyed with a live TaskScope or AsyncTaskScope");
-  // Sequentially consistent: half of the shutdown pairing with each sleeper's state store and its
-  // re-check of this flag.
+  // INVARIANT: Sequentially consistent, as are each sleeper's state store and its re-check of this
+  // flag: either wakeWorker() sees the worker asleep, or the worker sees the flag. With weaker
+  // orders both can miss, and only the parker change is left to end the wait.
   stop_.exchange(true, std::memory_order_seq_cst);
   hook(SchedulerStep::AfterStopFlagSet, 0);
   for (const std::unique_ptr<Worker>& worker : workers_) {
@@ -212,7 +216,8 @@ TaskScheduler::~TaskScheduler() {
       globalHead_ == nullptr && globalQueued_.load(std::memory_order_relaxed) == 0,
       "A task scheduler was destroyed with queued tasks");
 
-  // Every worker is joined and no scope is live, so none of the pool's slots will be used again.
+  // INVARIANT: Close the pool only when no scope is live. A thread that still holds a slot of a
+  // closed pool returns it as soon as it registers with another scheduler.
   parkerPool_->close();
 }
 
@@ -285,7 +290,8 @@ void TaskScheduler::releaseAdoptedSlot(std::size_t index) {
   }
   *link = slot.previousOnThread;
   slot.previousOnThread = nullptr;
-  // A later claim acquires the empty deque and the pool's owner-only state.
+  // INVARIANT: Release, paired with the acquire in claimAdoptedSlot(): the next owner must see the
+  // empty deque and the owner-only state of the slot and its pool, or it races with this thread.
   claimedSlots_[index / kSlotsPerWord].fetch_and(~(std::uint64_t{1} << (index % kSlotsPerWord)),
                                                  std::memory_order_release);
 }
@@ -309,7 +315,9 @@ TaskScheduler::AdoptedSlot* TaskScheduler::currentAdoptedSlot() const {
 }
 
 void TaskScheduler::recordAdoptedBirth(ScopeLink& scope) {
-  // The stamp survives guard/slot reuse and does not retain an unrelated scheduler's storage.
+  // INVARIANT: Stamp scopes with a number that is never reused. An async scope can outlive the
+  // guard, and another thread can then hold the same slot, so a slot or scheduler pointer would
+  // match the wrong thread.
   static thread_local const std::uint64_t thread = ParkerPool::NextGeneration();
   static thread_local std::uint64_t order = 0;
   UTILS_RELEASE_ASSERT_MSG(thread != 0 && order != std::numeric_limits<std::uint64_t>::max(),
@@ -323,7 +331,6 @@ bool TaskScheduler::adoptedSubmissionNeedsGlobal(const ScopeLink* scope) {
   if (inner == nullptr || inner == scope) {
     return false;
   }
-  // The active scope chain belongs to the thread, even across scheduler boundaries.
   UTILS_RELEASE_ASSERT_MSG(scope != nullptr && scope->asyncScope != nullptr &&
                                scope->birthThread == inner->birthThread &&
                                scope->birthOrder > inner->birthOrder,
@@ -397,7 +404,9 @@ void TaskScheduler::linkGlobal(SchedulerWork* work) {
     globalTail_->next = work;
   }
   globalTail_ = work;
-  // Sequentially consistent: half of the publish pairing with a sleeper's decrement and re-check.
+  // INVARIANT: Sequentially consistent, as are the load in wakeAfterPublish() and a sleeper's
+  // decrement and re-check: either the sleeper sees this work or the publisher sees no worker
+  // awake. With weaker orders the work can stay queued while every worker sleeps.
   globalQueued_.fetch_add(1, std::memory_order_seq_cst);
 }
 
@@ -417,22 +426,24 @@ void TaskScheduler::publishResumption(CoroutineResumption& resumption) {
     linkGlobal(&resumption);
     wakeAfterPublish();
   }
-  // A consumer may now complete and release this scheduler and the suspended frame.
+  // INVARIANT: Once the mutex is released, a consumer can complete and destroy this scheduler and
+  // the suspended frame. Touch neither; the hooks pointer was copied for that reason.
   if (hooks != nullptr) {
     hooks->at(SchedulerStep::ResumptionPublished, 0);
   }
 }
 
 void TaskScheduler::wakeAfterPublish() {
-  // Sequentially consistent: the other half of the publish pairing. A count driven below zero by
-  // a defect still leads to a wake rather than to silence.
+  // INVARIANT: Sequentially consistent, the other half of the pairing in linkGlobal(). The test is
+  // `<= 0` so that a count driven below zero by a defect leads to a wake rather than to silence.
   if (awake_.load(std::memory_order_seq_cst) <= 0) {
     wakeAsleepWorker();
   }
 }
 
 SchedulerWork* TaskScheduler::takeGlobal() {
-  // A hint that skips the mutex for an empty queue; the take itself is under the mutex.
+  // INVARIANT: This relaxed load is only a hint that saves the mutex, and it can miss new work. A
+  // worker must re-check with queuedWorkVisible() before it sleeps.
   if (globalQueued_.load(std::memory_order_relaxed) == 0) {
     return nullptr;
   }
@@ -519,7 +530,6 @@ void TaskScheduler::runTask(Worker& worker, SchedulerWork* work) {
       StackRemaining(CurrentStackPosition(), worker.stack) >= kStackReserveBytes,
       "A task scheduler worker is out of stack: less than the reserve is "
       "left below the task it would run");
-  // The dispatch branch lets both queues carry frame-backed resumptions without new records.
   if (work->kind == SchedulerWork::Kind::Resumption) {
     const auto handle = static_cast<CoroutineResumption*>(work)->handle;
     handle.resume();
@@ -530,7 +540,7 @@ void TaskScheduler::runTask(Worker& worker, SchedulerWork* work) {
 
 void TaskScheduler::runRecord(CreatorRecordPool<>& localPool, std::size_t workerIndex,
                               TaskRecord* record) {
-  // Read before the record is returned: the record may be reused at once.
+  // INVARIANT: Read these before the record is returned, because its creator can reuse it at once.
   std::atomic<std::uint64_t>* const counter = record->scopeCounter();
   Parker<>* const parker = record->parker();
   AsyncTaskScope* const asyncScope = record->asyncScope();
@@ -545,12 +555,14 @@ void TaskScheduler::runRecord(CreatorRecordPool<>& localPool, std::size_t worker
     std::unique_lock lock(globalMutex_);
     externalPool_.release(record, lock);
   } else {
-    // Every other record belongs to a worker or adopted slot of this scheduler.
+    // INVARIANT: Every other record belongs to a worker or adopted slot of this scheduler, whose
+    // pools are all CreatorRecordPool. A new kind of pool needs its own branch, or this cast is
+    // wrong.
     static_cast<CreatorRecordPool<>*>(const_cast<void*>(record->pool()))
         ->returnFromOtherThread(record);
   }
-  // Last, so that a creator that sees its scope complete finds the task's closure destroyed and
-  // its record returned.
+  // INVARIANT: Finish the scope last, so that a creator that sees its scope complete finds the
+  // task's closure destroyed and its record returned.
   if (asyncScope != nullptr) {
     asyncScope->finish(workerIndex);
   } else if (counter != nullptr) {
@@ -560,21 +572,20 @@ void TaskScheduler::runRecord(CreatorRecordPool<>& localPool, std::size_t worker
 
 void TaskScheduler::finishScopeTask(std::atomic<std::uint64_t>* counter, Parker<>* parker,
                                     std::size_t workerIndex) {
-  // Acquire-release: the release half publishes the task's results to the creator; all the
-  // decrements form one release sequence. This is the task's last access to the scope, which its
-  // creator may destroy as soon as it reads zero.
+  // INVARIANT: The release half publishes the task's results to the creator, and all the decrements
+  // form one release sequence. This is the task's last access to the scope, which its creator may
+  // destroy as soon as it reads zero.
   const std::uint64_t before = counter->fetch_sub(1, std::memory_order_acq_rel);
   UTILS_RELEASE_ASSERT_MSG(before != 0, "A scope's task count went below zero");
   if (before == 1) {
     hook(SchedulerStep::ScopeFinisherAfterDecrement, workerIndex);
     if (parker == nullptr) {
-      return;  // The seeded caller runs this record itself.
+      return;
     }
-    // The parker is the scheduler's (a worker's, or in its pool), not the scope's, so it outlives
-    // the scope.
+    // INVARIANT: The scheduler owns the parker, so it outlives the scope, which can be gone by now.
+    // A creator that is a worker must be woken through wakeWorker(), which counts it awake before
+    // the parker change lets it run.
     if (Worker* creator = workerOwning(parker)) {
-      // A creator that is a worker may be asleep in its wait: the swap counts it awake before the
-      // parker change lets it run.
       wakeWorker(*creator);
     } else {
       parker->unpark();
@@ -594,7 +605,8 @@ TaskScheduler::Worker* TaskScheduler::workerOwning(const Parker<>* parker) const
 void TaskScheduler::waitOnScope(Worker& worker, const std::atomic<std::uint64_t>& count,
                                 WorkStealingDeque<SchedulerWork*>::Index watermark) {
   while (true) {
-    // The next take claims bottom - 1. The entry at the watermark belongs to this wait.
+    // INVARIANT: take() claims the entry at bottom - 1, so this comparison must be strict. The
+    // entry at the watermark belongs to this wait, and the one below it is older than the scope.
     if (worker.deque.bottom() > watermark) {
       if (const std::optional<SchedulerWork*> work = worker.deque.take()) {
         runTask(worker, *work);
@@ -602,7 +614,8 @@ void TaskScheduler::waitOnScope(Worker& worker, const std::atomic<std::uint64_t>
       }
     }
 
-    // Acquire the task results before returning to the creator.
+    // INVARIANT: Acquire, paired with the release in finishScopeTask(): the creator must see
+    // everything that the tasks wrote.
     if (count.load(std::memory_order_acquire) == 0) {
       stopSearching(worker);
       return;
@@ -621,8 +634,6 @@ void TaskScheduler::waitOnScope(Worker& worker, const std::atomic<std::uint64_t>
       case WaitSleep::ScopeComplete: return;
       case WaitSleep::Resume: break;
       case WaitSleep::RunQueuedPastMargin:
-        // Queued work was visible; another worker may have taken it since, and the rules then
-        // run again.
         if (SchedulerWork* work = takeOutside(worker)) {
           pastMarginRuns_.fetch_add(1, std::memory_order_relaxed);
           runTask(worker, work);
@@ -648,10 +659,10 @@ TaskScheduler::WaitSleep TaskScheduler::sleepWhileWaiting(Worker& worker,
   const auto sleep =
       prepareSleep(worker, pastMargin ? WorkerState::AsleepDeep : WorkerState::AsleepShallow);
 
-  // 4. Re-check. The stop flag is set only with no scope live, so a waiting creator never sees it.
   UTILS_RELEASE_ASSERT_MSG(!stop_.load(std::memory_order_seq_cst),
                            "A task scheduler was destroyed with a live TaskScope");
-  // The finisher may have decremented before swapping our state or changing our parker.
+  // INVARIANT: Re-check the count after prepareWait(). The finisher may have decremented it and
+  // changed this parker before the waiting bit was set, and then no later wake is certain.
   if (count.load(std::memory_order_acquire) == 0) {
     hook(SchedulerStep::BeforeSelfWakeSwap, worker.index);
     finishSleep(worker);
@@ -664,13 +675,16 @@ TaskScheduler::WaitSleep TaskScheduler::sleepWhileWaiting(Worker& worker,
       finishSleep(worker);
       return WaitSleep::Resume;
     }
-    // A transiently low count errs toward staying awake.
+    // INVARIANT: A waker swaps a worker's state before it counts the worker awake, so this count
+    // can be low for a moment. That errs toward staying awake, never toward leaving work queued
+    // with every worker asleep.
     const bool lastAwake =
         sleep.awakeBefore <= 1 && (testHooks_ == nullptr || testHooks_->lastAwakeRule());
     if (lastAwake) {
       if (Worker* shallow = findAsleepShallow(worker)) {
-        // The hand-off: whether or not this swap succeeds, an awake worker exists that re-checks
-        // before it next sleeps, and it runs the work from its shallow stack.
+        // INVARIANT: Whether or not this swap succeeds, a worker is awake that re-checks before it
+        // next sleeps, and it runs the work from its shallow stack. Only then may this worker sleep
+        // with work queued.
         hook(SchedulerStep::BeforeHandOff, worker.index);
         wakeWorker(*shallow);
       } else {
@@ -685,7 +699,8 @@ TaskScheduler::WaitSleep TaskScheduler::sleepWhileWaiting(Worker& worker,
   }
   hook(SchedulerStep::BeforeSleeperWaits, worker.index);
 
-  // 5. Wait; whatever ends the wait, wake through the swap before doing anything else.
+  // INVARIANT: Whatever ends the wait, call finishSleep() before anything else. Otherwise this
+  // worker runs while it is counted asleep, and a search credit reserved for it is lost.
   worker.parker.wait(sleep.token);
   finishSleep(worker);
   return WaitSleep::Resume;
@@ -704,8 +719,9 @@ bool TaskScheduler::swapToAwake(Worker& worker) {
   if (IsWorkerAwake(observed)) {
     observed = WorkerState::AsleepShallow;
   }
-  // Sequentially consistent on success and on failure: a failed swap's read is half of the
-  // shutdown pairing, and every swap is in one total order with the awake count.
+  // INVARIANT: Sequentially consistent on success and on failure. A worker seen awake here stores
+  // asleep later in that order, so its re-check sees the stop flag or the work that this thread
+  // published before the swap.
   while (!worker.state.compare_exchange_strong(
       observed, WorkerState::Awake, std::memory_order_seq_cst, std::memory_order_seq_cst)) {
     if (IsWorkerAwake(observed)) {
@@ -719,7 +735,9 @@ bool TaskScheduler::swapToAwake(Worker& worker) {
 void TaskScheduler::wakeWorker(Worker& worker) {
   swapToAwake(worker);
   hook(SchedulerStep::BetweenWakeSwapAndParkerChange, worker.index);
-  // Changed whether or not the swap succeeded: at worst a spurious wake.
+  // INVARIANT: Change the parker even if the swap failed: at worst it is a spurious wake. The
+  // worker can be between setting its waiting bit and storing asleep, and a scope's count is not
+  // sequentially consistent, so the worker's re-check alone can miss the last decrement.
   worker.parker.unpark();
 }
 
@@ -780,7 +798,8 @@ void TaskScheduler::finishSearchWithWork(Worker& worker) {
       return;
     }
   }
-  // Keep the credit counted while choosing a successor: producers cannot start a second chain.
+  // INVARIANT: Keep the credit counted until a successor is chosen, or a producer sees no searcher
+  // and starts a second chain of wakes.
   passSearchCredit();
 }
 
@@ -826,7 +845,9 @@ TaskScheduler::SleepPreparation TaskScheduler::prepareSleep(Worker& worker, Work
   const Parker<>::Word token = worker.parker.prepareWait();
   hook(SchedulerStep::AfterWaitingBit, worker.index);
 
-  // These operations pair with publishers and shutdown in the same total order.
+  // INVARIANT: Sequentially consistent. The decrement and the re-check that follows pair with
+  // linkGlobal(), pushPublished() and wakeAfterPublish(), and the state store pairs with
+  // ~TaskScheduler(). With weaker orders this worker can sleep while work is queued.
   worker.state.store(state, std::memory_order_seq_cst);
   const std::int64_t awakeBefore = awake_.fetch_sub(1, std::memory_order_seq_cst);
   hook(SchedulerStep::AfterSleeperDecrement, worker.index);
@@ -835,7 +856,6 @@ TaskScheduler::SleepPreparation TaskScheduler::prepareSleep(Worker& worker, Work
 
 bool TaskScheduler::trySleep(Worker& worker) {
   const auto sleep = prepareSleep(worker, WorkerState::AsleepShallow);
-  // 4. Re-check the stop flag and the visible queued work.
   if (stop_.load(std::memory_order_seq_cst)) {
     hook(SchedulerStep::BeforeSelfWakeSwap, worker.index);
     finishSleep(worker);
@@ -851,7 +871,8 @@ bool TaskScheduler::trySleep(Worker& worker) {
   }
   hook(SchedulerStep::BeforeSleeperWaits, worker.index);
 
-  // 5. Wait; whatever ends the wait, wake through the swap before doing anything else.
+  // INVARIANT: Whatever ends the wait, call finishSleep() before anything else. Otherwise this
+  // worker runs while it is counted asleep, and a search credit reserved for it is lost.
   worker.parker.wait(sleep.token);
   finishSleep(worker);
   return !stop_.load(std::memory_order_seq_cst);
@@ -882,7 +903,8 @@ void* TaskScheduler::WorkerEntry(void* worker) {
   Worker& self = *static_cast<Worker*>(worker);
   self.scheduler.hook(SchedulerStep::WorkerBeforeStartupBarrier, self.index);
   {
-    // Acquire the final roster and initial awake count from the constructor.
+    // INVARIANT: Wait for the constructor to release this mutex: it publishes the final roster and
+    // the initial awake count.
     std::lock_guard startup(self.scheduler.globalMutex_);
   }
   const WorkerQos qos = self.scheduler.options_.workerQos;

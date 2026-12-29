@@ -7,6 +7,7 @@
 #include <vector>
 
 #include "donner/base/ParseWarningSink.h"
+#include "donner/base/ThreadingConfig.h"
 #include "donner/base/tests/BaseTestUtils.h"
 #include "donner/base/tests/ParseResultTestUtils.h"
 #include "donner/base/xml/XMLNode.h"
@@ -347,7 +348,9 @@ TEST_F(SVGElementTests, ElementAnchorHandlesEmptyAndSelfAssignment) {
 }
 
 TEST_F(SVGElementTests, ScopedAccessExposesResolvedHandle) {
-  document_.setThreadingMode(ThreadingMode::ConcurrentDom);
+  if (kThreadingEnabled) {
+    document_.setThreadingMode(ThreadingMode::ConcurrentDom);
+  }
   SVGRectElement rect = createRect();
 
   const Entity rectEntity =

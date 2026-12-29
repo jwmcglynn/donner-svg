@@ -16,6 +16,7 @@
 #include <vector>
 
 #include "donner/base/ParseWarningSink.h"
+#include "donner/base/ThreadingConfig.h"
 #include "donner/base/Transform.h"
 #include "donner/base/encoding/Base64.h"
 #include "donner/base/tests/BaseTestUtils.h"
@@ -615,7 +616,9 @@ TEST(SVGDocument, SourceAccessorsReportSourceInstalledThroughTheXmlDocument) {
   ASSERT_TRUE(rect.has_value());
   ASSERT_TRUE(document.setElementAttribute(*rect, "width", "4").applied);
   ASSERT_EQ(document.sourceVersion(), 1u);
-  document.setThreadingMode(ThreadingMode::ConcurrentDom);
+  if (kThreadingEnabled) {
+    document.setThreadingMode(ThreadingMode::ConcurrentDom);
+  }
 
   constexpr std::string_view kReplacement =
       R"(<svg xmlns="http://www.w3.org/2000/svg"><circle r="2"/></svg>)";
@@ -641,7 +644,9 @@ TEST(SVGDocument, SourceAccessorsReportSourceInstalledOnADocumentBuiltWithoutSou
   ASSERT_THAT(parsed, NoParseError());
   SVGDocument document = std::move(parsed).result();
   ASSERT_FALSE(document.hasSourceStore());
-  document.setThreadingMode(ThreadingMode::ConcurrentDom);
+  if (kThreadingEnabled) {
+    document.setThreadingMode(ThreadingMode::ConcurrentDom);
+  }
 
   constexpr std::string_view kSource = R"(<svg xmlns="http://www.w3.org/2000/svg"/>)";
   document.withWriteAccess([&document, kSource](DocumentWriteAccess& /*access*/) {
@@ -4498,7 +4503,9 @@ TEST(SVGDocument, AnimationSystemNextFrameTimeCoversStaticSmilGifAndSecureStatic
       <image width="10" height="10"
              href="data:image/svg+xml;utf8,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20width='4'%20height='4'%3E%3Crect%20width='4'%20height='4'%20fill='green'/%3E%3C/svg%3E"/>
     </svg>)svg");
-    svgImageDoc.setThreadingMode(ThreadingMode::ConcurrentDom);
+    if (kThreadingEnabled) {
+      svgImageDoc.setThreadingMode(ThreadingMode::ConcurrentDom);
+    }
     EXPECT_THAT(NextAnimationFrameTime(svgImageDoc), testing::Eq(std::nullopt));
   }
 }
@@ -4675,7 +4682,9 @@ TEST(SVGDocument, RemoveElementsBatchesSourceFiltersForeignConcurrentDomAndSuppo
 
   // Foreign element from a ConcurrentDom document must be filtered before touching its handle.
   SVGDocument foreignDoc;
-  foreignDoc.setThreadingMode(ThreadingMode::ConcurrentDom);
+  if (kThreadingEnabled) {
+    foreignDoc.setThreadingMode(ThreadingMode::ConcurrentDom);
+  }
   SVGElement foreignRect = [&]() {
     auto writeAccess = foreignDoc.writeAccess();
     SVGRectElement rect = SVGRectElement::Create(foreignDoc);

@@ -46,6 +46,17 @@ void ForAllChildrenSplittingText(EntityHandle element, const Func& func) {
 }
 
 /**
+ * Get the next child of an element that separates its direct text, for walks that keep their own
+ * stack. The order is that of \ref ForAllChildrenSplittingText.
+ *
+ * @param registry Registry of the element.
+ * @param node The element if \p fromParent is set, or else the child to continue after.
+ * @param fromParent Whether to start at the first child of \p node.
+ * @return The child, or \c entt::null if there are no more.
+ */
+Entity NextChildSplittingText(Registry& registry, Entity node, bool fromParent);
+
+/**
  * Get the value of \p node if it is a text or CDATA node.
  *
  * @param node Child of an element.

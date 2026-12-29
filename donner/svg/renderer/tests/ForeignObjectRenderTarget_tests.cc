@@ -19,6 +19,7 @@
 #include <utility>
 
 #include "donner/base/ParseWarningSink.h"
+#include "donner/base/ThreadingConfig.h"
 #include "donner/editor/tests/BitmapGoldenCompare.h"
 #include "donner/editor/tests/ExpectedBitmap.h"
 #include "donner/svg/SVG.h"
@@ -382,6 +383,9 @@ TEST(ForeignObjectRenderTargetTests, FrameNeverRendersInAnotherDocument) {
 }
 
 TEST(ForeignObjectRenderTargetTests, DrawSamplesTheFrameBoundWhenItWasRecorded) {
+  if (!kThreadingEnabled) {
+    GTEST_SKIP() << "Documents have no locks without threading";
+  }
   // Under concurrent DOM access the driver records a draw under document access and replays it
   // without holding access, so a host can bind a new frame in between. The replay must show the
   // frame bound when the draw was recorded, whole.
