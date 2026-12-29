@@ -995,6 +995,13 @@ private:
     /// Refusals of the frame before the content of an isolated layer with opacity 0.
     std::optional<std::uint64_t> refusalsBeforeInvisibleLayer;
   };
+  /// Pushes the clip or the viewport clip of an element. A renderer drops the losses under it when
+  /// it closes, if it leaves nothing visible, so a mask replay goes on until then. The clips that
+  /// only surround an image, a marker or a tile do not need this, because their content ends before
+  /// they close.
+  void pushElementClip(const ResolvedClip& clip);
+  /// Pops a clip of \ref pushElementClip.
+  void popElementClip();
   void popEndedSubtrees(std::vector<DeferredPop>& markers, Entity entity);
   /// True when one of @p markers, or a host of the document being drawn, has a filter layer open.
   /// Surface culling is unsafe then: a filter can move content from outside the surface into view.
@@ -1167,9 +1174,10 @@ private:
   Registry cssMaskGradients_;
   /// Number of mask layers whose `<mask>` content is being drawn, one inside the other.
   int maskReplayDepth_ = 0;
-  /// Open isolated layers with opacity 0 in the innermost mask layer that is being drawn. A loss
-  /// inside them does not end the mask, because what follows them can still show or hide something.
-  int invisibleLayers_ = 0;
+  /// Element clips and isolated layers with opacity 0 that are open in the innermost mask layer
+  /// that is being drawn. A loss inside them does not end the mask, because it may not count when
+  /// they close, and what follows them can still show or hide something.
+  int openLossScopes_ = 0;
   /// Refusals of the frame when the innermost mask opened that is now being drawn.
   std::uint64_t maskRefusalsBefore_ = 0;
   /// Instances up to this draw order are hidden because their mask has no coverage.

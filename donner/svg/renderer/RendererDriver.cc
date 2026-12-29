@@ -5614,7 +5614,7 @@ bool RendererDriver::pushViewportClip(Registry& registry,
   ResolvedClip viewportClip;
   viewportClip.clipRect = instance.clipRect;
   renderer_.setTransform(instance.worldFromEntityTransform * surfaceFromCanvasTransform_);
-  renderer_.pushClip(viewportClip);
+  pushElementClip(viewportClip);
   return true;
 }
 
@@ -5640,15 +5640,25 @@ ResolvedClip RendererDriver::resolveElementClip(
   return clip;
 }
 
+void RendererDriver::pushElementClip(const ResolvedClip& clip) {
+  renderer_.pushClip(clip);
+  ++openLossScopes_;
+}
+
+void RendererDriver::popElementClip() {
+  renderer_.popClip();
+  --openLossScopes_;
+}
+
 void RendererDriver::popEndedSubtrees(std::vector<DeferredPop>& markers, Entity entity) {
   while (!markers.empty() && markers.back().lastEntity == entity) {
     const DeferredPop& deferred = markers.back();
     if (deferred.hasViewportClip) {
-      renderer_.popClip();
+      popElementClip();
     }
     popFilterStages(deferred.filterLayerCount);
     if (deferred.hasEntityClip) {
-      renderer_.popClip();
+      popElementClip();
     }
     for (int mi = 0; mi < deferred.maskDepth; ++mi) {
       renderer_.popMask();
@@ -5915,7 +5925,7 @@ bool RendererDriver::drawPreparedEntityRange(Registry& registry, Entity firstEnt
     const ResolvedClip entityClip = resolveElementClip(instance, style, registry);
     const bool hasEntityClip = !entityClip.empty();
     if (hasEntityClip) {
-      renderer_.pushClip(entityClip);
+      pushElementClip(entityClip);
     }
 
     const bool drawsElement = instance.visible && !filterHidesElement;
@@ -5950,11 +5960,11 @@ bool RendererDriver::drawPreparedEntityRange(Registry& registry, Entity firstEnt
       subtreeMarkers_.push_back(deferred);
     } else {
       if (hasViewportClip) {
-        renderer_.popClip();
+        popElementClip();
       }
       popFilterStages(filterLayerCount);
       if (hasEntityClip) {
-        renderer_.popClip();
+        popElementClip();
       }
       for (int mi = 0; mi < maskDepth; ++mi) {
         renderer_.popMask();
@@ -5972,11 +5982,11 @@ bool RendererDriver::drawPreparedEntityRange(Registry& registry, Entity firstEnt
   while (!subtreeMarkers_.empty()) {
     const DeferredPop& deferred = subtreeMarkers_.back();
     if (deferred.hasViewportClip) {
-      renderer_.popClip();
+      popElementClip();
     }
     popFilterStages(deferred.filterLayerCount);
     if (deferred.hasEntityClip) {
-      renderer_.popClip();
+      popElementClip();
     }
     for (int mi = 0; mi < deferred.maskDepth; ++mi) {
       renderer_.popMask();
@@ -7448,7 +7458,7 @@ bool IsSingleDefaultMaskLayer(const components::ResolvedMask& mask) {
 
 bool RendererDriver::shouldStopTraversal() const {
   return (activeCancelPoll_ != nullptr && *activeCancelPoll_ && (*activeCancelPoll_)()) ||
-         (maskReplayDepth_ > 0 && invisibleLayers_ == 0 && lostMaskCoverage());
+         (maskReplayDepth_ > 0 && openLossScopes_ == 0 && lostMaskCoverage());
 }
 
 bool RendererDriver::lostMaskCoverage() const {
@@ -7601,7 +7611,7 @@ RendererDriver::DeferredPop RendererDriver::pushElementLayers(
   const ResolvedClip entityClip = resolveElementClip(instance, style, registry);
   deferred.hasEntityClip = !entityClip.empty();
   if (deferred.hasEntityClip) {
-    renderer_.pushClip(entityClip);
+    pushElementClip(entityClip);
   }
   return deferred;
 }
@@ -7620,7 +7630,7 @@ void RendererDriver::pushElementIsolatedLayer(DeferredPop& deferred,
   if (opacity <= 0.0) {
     // INVARIANT: Counted after the push, because the layer itself can be refused.
     deferred.refusalsBeforeInvisibleLayer = cssMaskWorkBudget_->refusals;
-    ++invisibleLayers_;
+    ++openLossScopes_;
   }
 }
 
@@ -7634,7 +7644,7 @@ void RendererDriver::popElementIsolatedLayer(const DeferredPop& deferred) {
     // the content. A snapshot recorder does not.
     cssMaskWorkBudget_->refusals =
         std::min(cssMaskWorkBudget_->refusals, *deferred.refusalsBeforeInvisibleLayer);
-    --invisibleLayers_;
+    --openLossScopes_;
   }
 }
 
@@ -8415,7 +8425,7 @@ void RendererDriver::suppressMaskedInstance(
 bool RendererDriver::replayMaskSubtree(RenderingInstanceView& replayView, Registry& registry,
                                        const components::SubtreeInfo& subtree) {
   ++maskReplayDepth_;
-  const int savedInvisibleLayers = std::exchange(invisibleLayers_, 0);
+  const int savedLossScopes = std::exchange(openLossScopes_, 0);
   const int savedSuppressedUntil = std::exchange(maskSuppressedUntilDrawOrder_, -1);
   const bool savedCurrentSuppressed = std::exchange(currentEntityMaskSuppressed_, false);
   bool found = false;
@@ -8431,7 +8441,7 @@ bool RendererDriver::replayMaskSubtree(RenderingInstanceView& replayView, Regist
   }
   currentEntityMaskSuppressed_ = savedCurrentSuppressed;
   maskSuppressedUntilDrawOrder_ = savedSuppressedUntil;
-  invisibleLayers_ = savedInvisibleLayers;
+  openLossScopes_ = savedLossScopes;
   --maskReplayDepth_;
   return found;
 }
