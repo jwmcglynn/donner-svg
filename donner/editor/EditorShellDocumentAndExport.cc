@@ -1778,8 +1778,9 @@ void EditorShell::applyMenuHistoryActions(const MenuBarActions& menuActions,
     requestHistoryAction(HistoryAction::Redo);
   }
   if (sourcePaneFocused && app_.document().hasPendingMutations()) {
+    // INVARIANT: The flush also updates the pane. Do not do that while a render holds the document,
+    // because the writeback of a released drag would wait for it.
     flushQueuedMutationAndRefreshOverlay();
-    documentSyncController_.applyPendingWritebacks(app_, selectTool_, textEditor_);
   }
 }
 
