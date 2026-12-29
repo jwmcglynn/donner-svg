@@ -493,7 +493,7 @@ text_layout	feat:svg2/text-algo-textlength-not-with-inline-size	divergent	low	S	
 text_layout	feat:svg2/text-algo-adjust-x-y	conformant	-	-	yes
 text_layout	feat:svg2/text-algo-chunk-not-mid-typographic-character	conformant	-	-	yes
 text_layout	feat:svg2/text-algo-anchoring-extents	conformant	-	-	yes
-text_layout	feat:svg2/text-algo-anchoring-direction	partial	low	M	yes
+text_layout	feat:svg2/text-algo-anchoring-direction	conformant	-	-	yes
 text_layout	feat:svg2/text-algo-path-side-reverse	conformant	-	-	yes
 text_layout	feat:svg2/text-algo-path-offset-pathlength	conformant	-	-	yes
 text_layout	feat:svg2/text-algo-path-mid-hidden-open	conformant	-	-	yes
@@ -2360,7 +2360,7 @@ text_font_properties	val:text-combine-upright/all	missing	low	S	no
 text_font_properties	val:text-combine-upright/digits <integer>?	missing	low	S	no
 text_font_properties	feat:css-writing-modes-4/vertical-typesetting	conformant	medium	-	yes
 text_font_properties	feat:css-writing-modes-4/vertical-baseline	conformant	low	-	yes
-text_font_properties	feat:css-writing-modes-4/direction-in-vertical-text	missing	low	M	yes
+text_font_properties	feat:css-writing-modes-4/direction-in-vertical-text	partial	low	S	yes
 text_font_properties	feat:css-writing-modes-4/box-model-and-layout-sections	not-applicable	low	-	no
 text_font_properties	prop:dominant-baseline	partial	low	S	yes
 text_font_properties	val:dominant-baseline/auto	conformant	low	-	yes
