@@ -24,6 +24,10 @@ const kMaxStops: u32 = 16u;
 const kGradientLinear: u32 = 0u;
 const kGradientRadial: u32 = 1u;
 
+// The spread selector holds the mode in its low bits, and a flag for stops
+// that are in linear light rather than sRGB.
+const kGradientSpreadModeMask: u32 = 3u;
+const kGradientLinearLight: u32 = 4u;
 const kInvalidGradientT: f32 = -1e30;
 
 struct GradientUniforms {
@@ -122,6 +126,18 @@ fn path_position_of_pixel(pixel_center: vec2f) -> vec2f {
   return vec2f(uniforms.pathFromPixel.x * local.x + uniforms.pathFromPixel.z * local.y,
                uniforms.pathFromPixel.y * local.x + uniforms.pathFromPixel.w * local.y) +
          uniforms.pathOffset;
+}
+
+// Path-space position at which coverage is decided for the pixel center at `sample`.
+// Without antialiasing a pixel is covered when its center is inside, and a center can
+// lie exactly on an edge. The step up and left in the target, far below what color
+// can show, gives those centers to the right and bottom edges, as tiny-skia and resvg
+// do. It is taken in the target so that no transform changes the rule.
+fn coverage_position(sample: vec2f, mapping: vec4f, antialias: u32) -> vec2f {
+  if (antialias != 0u) {
+    return sample;
+  }
+  return sample - (mapping.xy + mapping.zw) * (1.0 / 256.0);
 }
 
 fn load_bounding_vertex(index: u32) -> vec2f {
@@ -631,7 +647,16 @@ fn load_stop_offset(i: u32) -> f32 {
   return v.w;
 }
 
-fn apply_spread(t: f32, mode: u32) -> f32 {
+// Encodes a color interpolated in linear light, which the gradient's
+// color-interpolation asks for, as the sRGB the target holds.
+fn gradient_srgb_from_linear(light: vec3f) -> vec3f {
+  return select(light * vec3f(12.92),
+                pow(light, vec3f(1.0 / 2.4)) * vec3f(1.055) - vec3f(0.055),
+                light > vec3f(0.0031308));
+}
+
+fn apply_spread(t: f32, spread: u32) -> f32 {
+  let mode = spread & kGradientSpreadModeMask;
   if (mode == 1u) {
     var r = t - 2.0 * floor(t * 0.5);
     if (r > 1.0) {
@@ -965,7 +990,8 @@ fn fs_main(in: VertexOutput) -> FragOutput {
   var box_lo = vec2f(-0.5, -0.5);
   var box_hi = vec2f(0.5, 0.5);
   // Paint is taken at the pixel center, coverage over the part of the pixel inside the clip.
-  var coverage_sample = sample;
+  let center_sample = coverage_position(sample, base_mapping, uniforms.antialias);
+  var coverage_sample = center_sample;
   var mapping = base_mapping;
   var part_area: f32 = 1.0;
   if (uniforms.hasFractionalClip != 0u) {
@@ -975,7 +1001,7 @@ fn fs_main(in: VertexOutput) -> FragOutput {
     }
     box_lo = part.offset - part.size * 0.5;
     box_hi = part.offset + part.size * 0.5;
-    coverage_sample = sample + mapping.xy * part.offset.x + mapping.zw * part.offset.y;
+    coverage_sample = center_sample + mapping.xy * part.offset.x + mapping.zw * part.offset.y;
     mapping = vec4f(mapping.xy * part.size.x, mapping.zw * part.size.y);
     part_area = part.size.x * part.size.y;
   }
@@ -1007,9 +1033,9 @@ fn fs_main(in: VertexOutput) -> FragOutput {
       var q_verts: array<vec2f, 8>;
       for (var j = 0u; j < poly.count; j = j + 1u) {
         let v = poly.verts[j];
-        q_verts[j] = sample + base_mapping.xy * v.x + base_mapping.zw * v.y;
+        q_verts[j] = center_sample + base_mapping.xy * v.x + base_mapping.zw * v.y;
       }
-      let q_center = sample + base_mapping.xy * poly.centroid.x +
+      let q_center = center_sample + base_mapping.xy * poly.centroid.x +
                      base_mapping.zw * poly.centroid.y;
       var qx_min: f32 = q_center.x;
       var qx_max: f32 = q_center.x;
@@ -1092,6 +1118,9 @@ fn fs_main(in: VertexOutput) -> FragOutput {
     }
     let t = apply_spread(raw_t, uniforms.spreadMode);
     straight = sample_stops(t);
+  }
+  if ((uniforms.spreadMode & kGradientLinearLight) != 0u) {
+    straight = vec4f(gradient_srgb_from_linear(straight.rgb), straight.a);
   }
 
   var out: FragOutput;
