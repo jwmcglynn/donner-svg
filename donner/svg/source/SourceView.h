@@ -317,6 +317,9 @@ public:
   /// Testing helper: how often tree changes looked at a sibling one by one to find a place in the
   /// source.
   [[nodiscard]] std::uint64_t siblingsVisitedForTesting() const;
+  /// Testing helper: how many bytes of the text tree changes moved, or read to find a place in a
+  /// pane with drafts.
+  [[nodiscard]] std::uint64_t textBytesVisitedForTesting() const;
   /// Testing helper: how often source edits looked at a node or at a part that stays, to find what
   /// belongs together before and after the edit.
   [[nodiscard]] std::uint64_t nodesComparedForTesting() const;

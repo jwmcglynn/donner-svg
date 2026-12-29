@@ -1445,9 +1445,11 @@ namespace {
 
 /// The first sibling behind \p entity that is not in \p excluded, or an empty handle.
 EntityHandle NextSiblingOutside(Registry& reg, Entity entity,
-                                const std::unordered_set<Entity>& excluded) {
+                                const std::unordered_set<Entity>& excluded,
+                                std::uint64_t& siblingsVisited) {
   Entity next = reg.get<TreeComponent>(entity).nextSibling();
   while (next != entt::null && excluded.contains(next)) {
+    ++siblingsVisited;
     next = reg.get<TreeComponent>(next).nextSibling();
   }
   return next == entt::null ? EntityHandle() : EntityHandle(reg, next);
@@ -1490,8 +1492,8 @@ Expected<void, DomError> SourceView::replaceElements(
   }
   for (const ElementReplacement& entry : replacements) {
     EnsureXmlNodesForReplacementSubtree(xmlDoc, entry.replacement);
-    const EntityHandle nextRef =
-        NextSiblingOutside(reg, entry.original.entityHandle().entity(), originalEntities);
+    const EntityHandle nextRef = NextSiblingOutside(reg, entry.original.entityHandle().entity(),
+                                                    originalEntities, impl_->siblingsVisited);
     group.push_back(donner::components::TreeChange::InsertNode(
         entry.parent.entityHandle(), entry.replacement.entityHandle(), nextRef));
     insertions.push_back(
@@ -1604,6 +1606,10 @@ void SourceView::resetBytesReadForTesting() {
 
 std::uint64_t SourceView::siblingsVisitedForTesting() const {
   return impl_->siblingsVisited;
+}
+
+std::uint64_t SourceView::textBytesVisitedForTesting() const {
+  return impl_->textBytesVisited;
 }
 
 std::uint64_t SourceView::nodesComparedForTesting() const {

@@ -64,6 +64,7 @@ void ApplyTextDelta(const SourceViewImpl& impl, Pending& pending, std::size_t st
   const std::size_t paneStart = pending.workingDrafts.documentToPaneOffset(start);
   pending.projectedSourceSize = pending.projectedSourceSize - oldLen + newText.size();
   if (!pending.useInPlaceDeltas) {
+    pending.textBytesVisited += pending.nextSourceText.size() - start;
     pending.nextSourceText.replace(start, oldLen, newText);
   }
   pending.workingDrafts.shiftAfterDocumentEdit(start, oldLen, newText.size());
@@ -722,9 +723,9 @@ std::optional<std::string> MovedNodeText(const Registry& registry, Entity child,
 }
 
 const RemovedNodeSourceCache* FindPendingOrStoredRemovalCache(const Registry& registry,
-                                                              const Pending& pending,
-                                                              Entity child) {
+                                                              Pending& pending, Entity child) {
   for (auto it = pending.removalCaches.rbegin(); it != pending.removalCaches.rend(); ++it) {
+    ++pending.siblingsVisited;
     if (it->entity == child) {
       return it->cache.has_value() ? &*it->cache : nullptr;
     }
@@ -732,7 +733,7 @@ const RemovedNodeSourceCache* FindPendingOrStoredRemovalCache(const Registry& re
   return registry.try_get<RemovedNodeSourceCache>(child);
 }
 
-Expected<std::string, DomError> SerializeNodeForInsert(Registry& registry, const Pending& pending,
+Expected<std::string, DomError> SerializeNodeForInsert(Registry& registry, Pending& pending,
                                                        Entity parent, Entity child) {
   const std::shared_ptr<const NamespaceScope> destination = NamespaceScopeOf(registry, parent);
   if (const auto* cache = FindPendingOrStoredRemovalCache(registry, pending, child)) {
@@ -1084,7 +1085,7 @@ std::string BuildPanePrefix(const SourceViewImpl& impl, std::size_t needBytes) {
   return prefixBuf;
 }
 
-bool IsOpeningTagIntactInPane(const SourceViewImpl& impl, Entity entity) {
+bool IsOpeningTagIntactInPane(const SourceViewImpl& impl, Pending& pending, Entity entity) {
   if (!impl.drafts.hasSyntaxDrafts()) {
     return true;
   }
@@ -1099,6 +1100,7 @@ bool IsOpeningTagIntactInPane(const SourceViewImpl& impl, Entity entity) {
   const std::size_t paneStart = impl.drafts.documentToPaneOffset(docOpenStart);
   const std::string prefixBuf = BuildPanePrefix(impl, paneStart + 1);
   const std::string_view prefix(prefixBuf);
+  pending.textBytesVisited += prefix.size();
   bool foundTagOpen = false;
   xml::detail::XMLTokenizerImpl tokenizer(prefix);
   tokenizer.run([&](const xml::XMLToken& token) {
@@ -1257,7 +1259,7 @@ Expected<void, DomError> CheckSetAttribute(SourceViewImpl& impl, Pending& pendin
   if (!WorkingAttachedToRoot(impl.registry(), pending, impl.rootEntity(), entity)) {
     return {};
   }
-  if (!IsOpeningTagIntactInPane(impl, entity)) {
+  if (!IsOpeningTagIntactInPane(impl, pending, entity)) {
     return Refuse("Target element is inside an unclosed draft in the source pane");
   }
   const std::optional<SourceRange> open = WorkingOpeningTagRange(
@@ -1288,7 +1290,7 @@ Expected<void, DomError> CheckRemoveAttribute(SourceViewImpl& impl, Pending& pen
   if (!WorkingAttachedToRoot(impl.registry(), pending, impl.rootEntity(), entity)) {
     return {};
   }
-  if (!IsOpeningTagIntactInPane(impl, entity)) {
+  if (!IsOpeningTagIntactInPane(impl, pending, entity)) {
     return Refuse("Target element is inside an unclosed draft in the source pane");
   }
   const std::optional<SourceRange> open = WorkingOpeningTagRange(
@@ -1498,7 +1500,7 @@ Expected<void, DomError> CheckRemoveNode(SourceViewImpl& impl, Pending& pending,
       !WorkingAttachedToRoot(impl.registry(), pending, impl.rootEntity(), child)) {
     return {};
   }
-  if (!IsOpeningTagIntactInPane(impl, child)) {
+  if (!IsOpeningTagIntactInPane(impl, pending, child)) {
     return Refuse("Target element is inside an unclosed draft in the source pane");
   }
   const std::optional<SourceRange> range = WorkingNodeRange(
@@ -1728,7 +1730,7 @@ Expected<void, DomError> CheckInsertNode(SourceViewImpl& impl, Pending& pending,
   if (!WorkingAttachedToRoot(impl.registry(), pending, impl.rootEntity(), parent)) {
     return {};
   }
-  if (!IsOpeningTagIntactInPane(impl, parent)) {
+  if (!IsOpeningTagIntactInPane(impl, pending, parent)) {
     return Refuse("Target element is inside an unclosed draft in the source pane");
   }
   Expected<std::string, DomError> serialized =
@@ -2034,6 +2036,7 @@ Expected<void, DomError> SourceViewImpl::checkChanges(std::vector<TreeChange>& g
     }
   }
   siblingsVisited += pending.siblingsVisited;
+  textBytesVisited += pending.textBytesVisited;
   if (ExceedsMaxSourceSize(*this, pending)) {
     return Refuse("Edit exceeds maximum configured source size");
   }

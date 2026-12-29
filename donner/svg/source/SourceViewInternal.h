@@ -141,6 +141,7 @@ struct SourceViewImpl : std::enable_shared_from_this<SourceViewImpl> {
     std::unordered_map<Entity, std::optional<std::string>> initSubtreeBytes;
     std::size_t projectedSourceSize = 0;
     std::uint64_t siblingsVisited = 0;
+    std::uint64_t textBytesVisited = 0;
     std::ptrdiff_t prologBytesDelta = 0;
     std::ptrdiff_t epilogBytesDelta = 0;
     bool trackWorkingChildren = false;
@@ -234,6 +235,7 @@ struct SourceViewImpl : std::enable_shared_from_this<SourceViewImpl> {
   std::uint64_t domMutationCount = 0;
   std::uint64_t bytesRead = 0;
   std::uint64_t siblingsVisited = 0;
+  std::uint64_t textBytesVisited = 0;
   std::uint64_t nodesCompared = 0;
   std::string doctypeDeclaration;
   bool hasDoctypeOrEntities = false;
