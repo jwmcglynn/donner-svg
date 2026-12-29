@@ -138,10 +138,9 @@ public:
     uint64_t maxElements = kDefaultMaximumElements;
 
     /**
-     * Maximum number of attributes permitted on a single element. Defaults to 1'000, which is
-     * far more than any realistic SVG needs. Refuses the "billion-attribute" expansion where
-     * an attacker piles thousands of attributes onto a single tag to amplify per-attribute
-     * callback / validation work.
+     * Maximum number of attributes with different names on a single element. Defaults to 1'000,
+     * which is far more than any realistic SVG needs. An attribute that is repeated counts once,
+     * so \ref maximumInputSize bounds the work for it.
      */
     uint64_t maxAttributesPerElement = 1'000;
 
