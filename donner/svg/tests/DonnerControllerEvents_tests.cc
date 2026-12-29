@@ -16,7 +16,9 @@
 #include "donner/svg/DonnerController.h"
 #include "donner/svg/SVGAnimationElement.h"
 #include "donner/svg/SVGDocument.h"
+#include "donner/svg/SVGTextContentElement.h"
 #include "donner/svg/parser/SVGParser.h"
+#include "donner/svg/text/tests/TextTierTestUtils.h"
 
 namespace donner::svg {
 namespace {
@@ -211,6 +213,73 @@ TEST_P(DonnerControllerEventsTest, ClickReportsTheLink) {
   // The click goes to the common ancestor, which is not in the link.
   controller.dispatchPointerEvent(Action::Down, kInA);
   EXPECT_THAT(controller.dispatchPointerEvent(Action::Up, kInB).clickedLink, Eq(std::nullopt));
+}
+
+/// Tests with a text that has a span and a link, and an instance of the text 100 units below it.
+class DonnerControllerTextEventsTest : public DonnerControllerEventsTest {
+protected:
+  void SetUp() override {
+    DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+    document = ParseDocument(R"(
+      <svg xmlns="http://www.w3.org/2000/svg" id="root" viewBox="0 0 400 200">
+        <text id="text" x="20" y="40" font-size="20"
+          >ab<tspan id="span">cd</tspan><a id="link" href="#x">ef</a></text>
+        <use id="use" href="#text" y="100"/>
+      </svg>)");
+    DonnerControllerEventsTest::SetUp();
+    controller = DonnerController(document);
+  }
+
+  /// A point on the first character of the text in an element.
+  Vector2d pointIn(std::string_view id) {
+    const auto start = element(id).cast<SVGTextContentElement>().getStartPositionOfChar(0);
+    EXPECT_TRUE(start.has_value()) << id;
+    return start ? *start + Vector2d(4, -4) : Vector2d();
+  }
+
+  DonnerController::PointerEventResult click(const Vector2d& point) {
+    controller.dispatchPointerEvent(Action::Down, point);
+    return controller.dispatchPointerEvent(Action::Up, point);
+  }
+};
+
+TEST_P(DonnerControllerTextEventsTest, EventsGoToTheElementOfTheCharacter) {
+  record({"click", "pointerover"});
+  click(pointIn("text"));
+  EXPECT_THAT(takeLog(), ElementsAre("pointerover text", "click text"));
+  click(pointIn("span"));
+  EXPECT_THAT(takeLog(), ElementsAre("pointerover span", "click span"));
+
+  // The click goes to the nearest ancestor of both elements.
+  controller.dispatchPointerEvent(Action::Down, pointIn("span"));
+  controller.dispatchPointerEvent(Action::Up, pointIn("link"));
+  EXPECT_THAT(takeLog(), ElementsAre("pointerover link", "click text"));
+}
+
+TEST_P(DonnerControllerTextEventsTest, ClickReportsTheLinkInsideTheText) {
+  EXPECT_THAT(click(pointIn("span")).clickedLink, Eq(std::nullopt));
+  const auto result = click(pointIn("link"));
+  EXPECT_THAT(result.clicked, Optional(element("link")));
+  ASSERT_TRUE(result.clickedLink.has_value());
+  EXPECT_THAT(result.clickedLink->linkElement, Eq(element("link")));
+  EXPECT_THAT(result.clickedLink->hitElement, Eq(element("text")));
+  EXPECT_THAT(controller.focusedElement(), Optional(element("link")));
+}
+
+TEST_P(DonnerControllerTextEventsTest, InstanceSendsEventsThroughTheElementOfTheCharacter) {
+  const Vector2d kInstance(0, 100);
+  for (const std::string_view id : {"text", "span", "link"}) {
+    element(id).addEventListener("click", [this](DomEvent& event) {
+      log.push_back(NameOf(event.currentTarget()) + " target " + NameOf(event.target()));
+    });
+  }
+  click(pointIn("span") + kInstance);
+  EXPECT_THAT(takeLog(), ElementsAre("span target span", "text target text"));
+  const auto result = click(pointIn("link") + kInstance);
+  EXPECT_THAT(result.clicked, Optional(element("use")));
+  ASSERT_TRUE(result.clickedLink.has_value());
+  EXPECT_THAT(result.clickedLink->linkElement, Eq(element("link")));
+  EXPECT_THAT(result.clickedLink->hitElement, Eq(element("use")));
 }
 
 TEST_P(DonnerControllerEventsTest, ListenerForClickCanChangeTheLink) {
@@ -1275,6 +1344,7 @@ TEST_P(DonnerControllerNestedUseEventsTest, MoveBetweenAnElementAndItsInstance) 
 }
 
 INSTANTIATE_TEST_SUITE_P(ThreadingModes, DonnerControllerEventsTest, kThreadingModes);
+INSTANTIATE_TEST_SUITE_P(ThreadingModes, DonnerControllerTextEventsTest, kThreadingModes);
 INSTANTIATE_TEST_SUITE_P(ThreadingModes, DonnerControllerAnimationPathTest, kThreadingModes);
 INSTANTIATE_TEST_SUITE_P(ThreadingModes, DonnerControllerUseEventsTest, kThreadingModes);
 INSTANTIATE_TEST_SUITE_P(ThreadingModes, DonnerControllerNestedUseEventsTest, kThreadingModes);
