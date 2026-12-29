@@ -5,6 +5,7 @@
 #include <utility>
 
 #include "donner/base/EcsRegistry.h"
+#include "donner/base/xml/XMLNodeTypeComponent.h"
 #include "donner/base/xml/components/TreeComponent.h"
 #include "donner/svg/SVGDocument.h"
 #include "donner/svg/components/RenderingInstanceComponent.h"
@@ -14,6 +15,17 @@
 namespace donner::svg::components {
 namespace {
 
+bool IsText(const Registry& registry, Entity entity) {
+  const auto* type = registry.try_get<xml::components::XMLNodeTypeComponent>(entity);
+  return type != nullptr && type->type() == xml::XMLNodeType::Data;
+}
+
+/// Whether \p entity is a text node directly behind another one.
+bool ContinuesText(const Registry& registry, Entity entity) {
+  const Entity previous = registry.get<donner::components::TreeComponent>(entity).previousSibling();
+  return previous != entt::null && IsText(registry, entity) && IsText(registry, previous);
+}
+
 void CollectPositionedEntities(const Registry& registry, Entity entity, const std::string& position,
                                std::vector<PositionedEntity>& entities) {
   entities.push_back(PositionedEntity{.position = position, .entity = entity});
@@ -22,6 +34,9 @@ void CollectPositionedEntities(const Registry& registry, Entity entity, const st
   for (Entity child = registry.get<donner::components::TreeComponent>(entity).firstChild();
        child != entt::null;
        child = registry.get<donner::components::TreeComponent>(child).nextSibling()) {
+    if (ContinuesText(registry, child)) {
+      continue;
+    }
     std::ostringstream childPosition;
     childPosition << position << "/"
                   << registry.get<donner::components::TreeComponent>(child).tagName() << "["

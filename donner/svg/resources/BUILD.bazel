@@ -254,6 +254,18 @@ donner_cc_library(
 )
 
 donner_cc_library(
+    name = "font_source_support",
+    srcs = ["FontSourceSupport.cc"],
+    hdrs = ["FontSourceSupport.h"],
+    implementation_deps = [
+        ":font_catalog_types",
+        "//donner/svg/text:text_tier",
+    ],
+    visibility = ["//donner/svg:__subpackages__"],
+    deps = ["//donner/css:core"],
+)
+
+donner_cc_library(
     name = "font_manager_headers",
     hdrs = ["FontManager.h"],
     visibility = [
@@ -273,7 +285,7 @@ donner_cc_library(
     name = "font_manager",
     srcs = ["FontManager.cc"],
     implementation_deps = [
-        "//donner/svg/text:text_tier",
+        ":font_source_support",
     ] + select({
         "//donner/svg/renderer:text_full_enabled": ["//donner/base/fonts:woff2_parser"],
         "//conditions:default": [],
@@ -384,6 +396,7 @@ donner_cc_test(
         ":font_catalog_types",
         ":font_manager",
         ":font_metadata",
+        ":font_source_support",
         "//donner/base:base_test_utils",
         "//donner/base/fonts:sfnt_utils",
         "//donner/css/parser",

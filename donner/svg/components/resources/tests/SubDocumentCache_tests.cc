@@ -21,12 +21,14 @@
 #include "donner/base/encoding/Base64.h"
 #include "donner/base/tests/ParseResultTestUtils.h"
 #include "donner/css/CSS.h"
+#include "donner/css/parser/StylesheetParser.h"
 #include "donner/svg/SVGDocument.h"
 #include "donner/svg/components/ParsedPayloadResourceBudget.h"
 #include "donner/svg/components/filter/FilterComponent.h"
 #include "donner/svg/components/resources/ResourceManagerContext.h"
 #include "donner/svg/components/resources/SubDocumentAdmission.h"
 #include "donner/svg/parser/SVGParser.h"
+#include "donner/svg/resources/FontSourceSupport.h"
 #include "donner/svg/resources/NullResourceLoader.h"
 #include "donner/svg/resources/UrlLoader.h"
 #include "donner/svg/text/TextTier.h"
@@ -1447,6 +1449,16 @@ protected:
     reload();
   }
 
+  /// Load the font faces of \p css, parsed as a stylesheet of a document is.
+  void loadDocumentStylesheet(std::string_view css) {
+    resourceManager_.setResourceLoader(std::make_unique<RecordingLoader>(requests_));
+    ParseWarningSink disabled = ParseWarningSink::Disabled();
+    const css::Stylesheet sheet = css::parser::StylesheetParser::Parse(
+        css, disabled, {.supportsFontSource = &IsFontSourceSupported});
+    declared_.assign(sheet.fontFaces().begin(), sheet.fontFaces().end());
+    reload();
+  }
+
   /// Announce the same font faces again, as each style pass does, and load them.
   void reload() {
     ParseWarningSink disabled = ParseWarningSink::Disabled();
@@ -1590,43 +1602,28 @@ TEST_F(FontSourceLoadingTest, SecondSrcDescriptorReplacesFirstWhenLoading) {
 }
 
 TEST_F(FontSourceLoadingTest, SecondSrcWithNoSupportedCandidatesPreservesEarlierSrc) {
-  resourceManager_.setResourceLoader(std::make_unique<RecordingLoader>(requests_));
-  ParseWarningSink disabled = ParseWarningSink::Disabled();
-  const css::Stylesheet sheet = css::CSS::ParseStylesheet(
+  loadDocumentStylesheet(
       "@font-face { font-family: A; "
       "src: url(font1) format(woff); "
-      "src: url(incremental.otf) format(opentype) tech(incremental); }",
-      disabled);
-  declared_.assign(sheet.fontFaces().begin(), sheet.fontFaces().end());
-  reload();
+      "src: url(incremental.otf) format(opentype) tech(incremental); }");
   EXPECT_THAT(requests_, testing::ElementsAre("font1"));
   EXPECT_EQ(loadedBytes(), "F");
 }
 
 TEST_F(FontSourceLoadingTest, SecondSrcWithSupportedCandidateDoesNotFallBackToEarlierSrc) {
-  resourceManager_.setResourceLoader(std::make_unique<RecordingLoader>(requests_));
-  ParseWarningSink disabled = ParseWarningSink::Disabled();
-  const css::Stylesheet sheet = css::CSS::ParseStylesheet(
+  loadDocumentStylesheet(
       "@font-face { font-family: A; "
       "src: url(font1) format(woff); "
-      "src: url(missing.woff) format(woff); }",
-      disabled);
-  declared_.assign(sheet.fontFaces().begin(), sheet.fontFaces().end());
-  reload();
+      "src: url(missing.woff) format(woff); }");
   EXPECT_THAT(requests_, testing::ElementsAre("missing.woff"));
   EXPECT_EQ(loadedBytes(), "");
 }
 
 TEST_F(FontSourceLoadingTest, DuplicateSrcSelectsMostRecentTierSupportedList) {
-  resourceManager_.setResourceLoader(std::make_unique<RecordingLoader>(requests_));
-  ParseWarningSink disabled = ParseWarningSink::Disabled();
-  const css::Stylesheet sheet = css::CSS::ParseStylesheet(
+  loadDocumentStylesheet(
       "@font-face { font-family: A; "
       "src: url(font1) format(woff); "
-      "src: url(font2) format(woff2) tech(variations); }",
-      disabled);
-  declared_.assign(sheet.fontFaces().begin(), sheet.fontFaces().end());
-  reload();
+      "src: url(font2) format(woff2) tech(variations); }");
   if (IsWoff2BuiltIn() && IsFullTextBuiltIn()) {
     EXPECT_THAT(requests_, testing::ElementsAre("font2"));
   } else {
