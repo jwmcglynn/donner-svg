@@ -148,14 +148,14 @@ Reducing the raw totals is useful, but correctness and classification are the ac
   - [ ] Verify every pointer-events value and cursor fallback path with
         `//donner/svg/properties/tests:properties_tests`,
         `//donner/svg/renderer/tests:renderer_driver_tests`, and `//donner/svg/tests:svg_tests`.
-- [ ] Milestone 6: Complete rendering hints and paint color interpolation
+- [x] Milestone 6: Complete rendering hints and paint color interpolation
   - [x] Add typed inherited values for `color-rendering`, `shape-rendering`, `text-rendering`, and
         `color-interpolation`.
   - [x] Map shape and text hints to documented antialiasing, hinting, shaping, and precision policy
         in both backends.
   - [x] Apply `color-interpolation` to gradients, masks, and other applicable non-filter paint
         interpolation while preserving the separate `color-interpolation-filters` property.
-  - [ ] Verify typed cascade, driver policy, crisp-edge output, text-quality commands, and sRGB
+  - [x] Verify typed cascade, driver policy, crisp-edge output, text-quality commands, and sRGB
         versus linearRGB interpolation with `//donner/svg/properties/tests:properties_tests`,
         `//donner/svg/renderer/tests:renderer_driver_tests`, `:renderer_tests`,
         `:renderer_geode_golden_tests`, and `:donner_svg2_suite`.
