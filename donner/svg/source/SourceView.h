@@ -188,10 +188,12 @@ public:
   /**
    * Serialize an existing embedded \ref SVGDocument with \ref WriteSvg and attach a
    * \ref SourceView while keeping every existing live element handle intact. A document made by
-   * code gets the `xmlns` attributes that its text has.
+   * code gets the `xmlns` attributes that its text has. They count toward the limits for
+   * attributes, see \ref parser::SVGParser::Options.
    *
-   * @return The view, or an error if the document already has one, its text is too large, or this
-   *   thread and another one read the document.
+   * @return The view, or an error if the document already has one, its text is too large, an added
+   *   `xmlns` attribute exceeds the limits for attributes, or this thread and another one read the
+   *   document.
    */
   static Expected<SourceView, DomError> Attach(SVGDocument document, const Options& options = {});
 
