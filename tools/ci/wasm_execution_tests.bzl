@@ -4,6 +4,7 @@ load("@bazel_skylib//lib:unittest.bzl", "analysistest", "asserts", "unittest")
 load("//build_defs:ci_darwin.bzl", "LINUX_ONLY_TAG")
 load("//build_defs:rules.bzl", "ci_platform_data")
 load("//build_defs:wasm_execution.bzl", "WASM_EXECUTION_OPTIONS", "wasm_execution_options")
+load("//build_defs:wasm_profiles.bzl", "WASM_OPTION_INPUTS", "WASM_OPTION_OUTPUTS", "wasm_profile_options")
 load(
     "//donner/editor/wasm:editor_wasm_transition.bzl",
     "editor_suspension_wasm",
@@ -122,6 +123,20 @@ def _options_test_impl(ctx):
 
 _options_test = unittest.make(_options_test_impl)
 
+def _profiles_test_impl(ctx):
+    env = unittest.begin(ctx)
+    mode = "//command_line_option:compilation_mode"
+    settings = {option: [] for option in WASM_OPTION_INPUTS} | {mode: "fastbuild"}
+    for profile in ["editor-wasm", "wasm-size", "wasm-geode"]:
+        options = wasm_profile_options(settings, profile)
+        asserts.equals(env, sorted(WASM_OPTION_OUTPUTS), sorted(options.keys()))
+
+        # One mode for every module of a run: a second one compiles all of its sources again.
+        asserts.equals(env, "opt", options[mode])
+    return unittest.end(env)
+
+_profiles_test = unittest.make(_profiles_test_impl)
+
 _EmscriptenHostsInfo = provider(
     doc = "The Emscripten archives and links of a target and its dependencies, and where the target runs.",
     fields = {
@@ -218,8 +233,9 @@ def wasm_execution_tests(name):
     )
 
     # `tools` is what a Darwin test packages from its own configuration, such as Node.
-    tests = [":{}_options_test".format(name)]
+    tests = [":{}_options_test".format(name), ":{}_profiles_test".format(name)]
     _options_test(name = "{}_options_test".format(name), size = "small", tags = [LINUX_ONLY_TAG])
+    _profiles_test(name = "{}_profiles_test".format(name), size = "small", tags = [LINUX_ONLY_TAG])
     for case, dep, mixed_lane_os in [
         ("tools", probe, "macos"),
         ("renderer", "_{}_renderer".format(name), "linux"),
