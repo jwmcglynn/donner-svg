@@ -1523,6 +1523,7 @@ donner_cc_library(
         ":requires_text_true_and_text_full_true",
         ":selection_aabb",
         ":shape_clipboard_commands",
+        ":undo_step_recorder",
         ":undo_timeline",
         "//donner/base",
         "//donner/base/parser",
@@ -1597,6 +1598,7 @@ donner_cc_library(
         ":editable_path",
         ":editor_app",
         ":tool",
+        ":undo_step_recorder",
         "//donner/base",
         "//donner/svg",
     ],
@@ -1610,6 +1612,7 @@ donner_cc_library(
         ":command_queue",
         ":editor_app",
         ":tool",
+        ":undo_step_recorder",
         "//donner/base",
         "//donner/svg",
     ],
@@ -1627,6 +1630,7 @@ donner_cc_library(
         ":selection_aabb",
         ":selection_transform_handles",
         ":tool",
+        ":undo_step_recorder",
         "//donner/base",
         "//donner/base/parser",
         "//donner/svg",
@@ -1641,6 +1645,7 @@ donner_cc_library(
         ":command_queue",
         ":editor_app",
         ":imgui_headers",
+        ":undo_step_recorder",
         "//donner/base",
         "//donner/base/xml",
         "//donner/svg",
@@ -2067,6 +2072,20 @@ donner_cc_library(
     deps = [
         "//donner/base",
         "//donner/svg",
+    ],
+)
+
+donner_cc_library(
+    name = "undo_step_recorder",
+    srcs = ["UndoStepRecorder.cc"],
+    hdrs = ["UndoStepRecorder.h"],
+    deps = [
+        ":async_svg_document",
+        ":command_queue",
+        ":undo_timeline",
+        "//donner/base",
+        "//donner/svg",
+        "//donner/svg/source:source_view",
     ],
 )
 

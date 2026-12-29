@@ -319,9 +319,8 @@ void ShapeTool::completeRelease(EditorApp& editor, bool mayBlock) {
       keepLostShape(editor);
     } else if (!IsDrawable(writtenGeometry_)) {
       removeShape(editor);
-    } else if (sourceBefore_.has_value()) {
-      editor.recordDocumentSourceUndoOnNextFlush(std::string(UndoLabel(kind_)), *element_,
-                                                 *sourceBefore_);
+    } else if (undoStart_.has_value()) {
+      editor.recordUndoStep(std::string(UndoLabel(kind_)), *undoStart_);
     }
   }
   reset();
@@ -340,8 +339,7 @@ bool ShapeTool::createElement(EditorApp& editor) {
   }
   svg::SVGDocument& document = editor.document().document();
   if (editor.document().hasSourceView()) {
-    sourceBefore_ = std::string(editor.document().sourceText());
-    historyRevision_ = editor.undoTimeline().revision();
+    undoStart_ = editor.startUndoStep();
   }
   editor.rememberSelectionPaint();
 
@@ -412,6 +410,7 @@ void ShapeTool::removeShape(EditorApp& editor) {
   }
   editor.clearSelection();
   editor.applyMutation(EditorCommand::DeleteElementCommand(*element_));
+  editor.recordRestOfDividedUndoStep(std::string(UndoLabel(kind_)), undoStart_);
   // Resolved after the removal applies, when the tree is back to its shape before the drag.
   editor.restoreSelectionAfterNextDocumentReplace(selectionBeforeOffsets_);
 }
@@ -435,15 +434,10 @@ bool ShapeTool::refreshElement(EditorApp& editor) {
 }
 
 void ShapeTool::keepLostShape(EditorApp& editor) {
-  // Whatever the drag wrote stays as the document now has it. It gets its undo step unless the
-  // history moved on meanwhile (an undo, a redo, another recorded edit or a new document), which
-  // already accounts for the document as it is.
-  if (sourceBefore_.has_value() && editor.undoTimeline().revision() == historyRevision_) {
-    svg::SVGDocument& document = editor.document().document();
-    if (editor.document().sourceText() != *sourceBefore_) {
-      editor.recordDocumentSourceUndoOnNextFlush(std::string(UndoLabel(kind_)),
-                                                 document.svgElement(), *sourceBefore_);
-    }
+  // INVARIANT: Keep what the drag wrote and record it. The step has nothing that the history has
+  // already, because an undo, a redo, another edit or a new document moves its start behind it.
+  if (undoStart_.has_value()) {
+    editor.recordUndoStep(std::string(UndoLabel(kind_)), *undoStart_);
   }
   reset();
 }
@@ -467,10 +461,9 @@ void ShapeTool::reset() {
   element_.reset();
   writtenGeometry_ = Geometry{};
   parentFromDocument_ = Transform2d();
-  sourceBefore_.reset();
+  undoStart_.reset();
   insertParent_.reset();
   insertReference_.reset();
-  historyRevision_ = 0;
   generation_ = 0;
   insertionFlushed_ = false;
   selectionBeforeOffsets_.clear();

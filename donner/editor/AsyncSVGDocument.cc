@@ -382,7 +382,8 @@ void AsyncSVGDocument::appendUnmirroredSourceDeltas(
                                  sourceDeltas.end());
 }
 
-bool AsyncSVGDocument::flushFrame() {
+bool AsyncSVGDocument::flushFrame(
+    const std::function<void(std::uint64_t position)>& onSplit) {
   lastFlushResult_ = {};
   if (queue_.empty()) {
     return false;
@@ -400,18 +401,7 @@ bool AsyncSVGDocument::flushFrame() {
   };
   const std::optional<ParseDiagnostic> diagnosticBefore =
       sourceView_.has_value() ? sourceView_->latestDiagnostic() : std::nullopt;
-  const std::span<EditorCommand> commands(queueFlush.effectiveCommands);
-  for (std::size_t i = 0; i < commands.size(); ++i) {
-    if (const std::size_t batchCount = countContiguousDeleteBatch(commands.subspan(i));
-        batchCount >= 2) {
-      applyDeleteBatch(commands.subspan(i, batchCount));
-      i += batchCount - 1;
-      continue;
-    }
-    if (applyQueuedCommand(commands[i])) {
-      break;
-    }
-  }
+  applyQueuedCommands(queueFlush, onSplit);
 
   publishMovedDiagnostic(diagnosticBefore);
 
@@ -427,6 +417,31 @@ bool AsyncSVGDocument::flushFrame() {
   appendUnmirroredSourceDeltas(lastFlushResult_.sourceDeltas);
   frameVersion_.fetch_add(1, std::memory_order_release);
   return true;
+}
+
+void AsyncSVGDocument::applyQueuedCommands(
+    CommandQueue::FlushResult& flush,
+    const std::function<void(std::uint64_t position)>& onSplit) {
+  const std::span<EditorCommand> commands(flush.effectiveCommands);
+  auto split = flush.splits.begin();
+  for (std::size_t i = 0; i < commands.size(); ++i) {
+    for (; split != flush.splits.end() && split->commandIndex <= i; ++split) {
+      if (onSplit) {
+        onSplit(split->position);
+      }
+    }
+    // INVARIANT: End a batch at the next split. The elements behind it belong to another undo step.
+    const std::size_t end = split != flush.splits.end() ? split->commandIndex : commands.size();
+    if (const std::size_t batchCount = countContiguousDeleteBatch(commands.subspan(i, end - i));
+        batchCount >= 2) {
+      applyDeleteBatch(commands.subspan(i, batchCount));
+      i += batchCount - 1;
+      continue;
+    }
+    if (applyQueuedCommand(commands[i])) {
+      break;
+    }
+  }
 }
 
 void AsyncSVGDocument::publishMovedDiagnostic(const std::optional<ParseDiagnostic>& before) {

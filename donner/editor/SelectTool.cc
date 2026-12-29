@@ -891,11 +891,7 @@ void SelectTool::onMouseUp(EditorApp& editor, const Vector2d& /*documentPoint*/)
     const char* undoLabel = DragUndoLabel(dragState_->gestureKind == DragState::GestureKind::Resize,
                                           dragState_->gestureKind == DragState::GestureKind::Rotate,
                                           /*multiElement=*/!dragState_->extras.empty());
-    if (editor.document().hasSourceView()) {
-      editor.recordDocumentSourceUndoOnNextFlush(undoLabel, dragState_->primary.element,
-                                                 std::string(editor.document().sourceText()),
-                                                 /*preserveSelection=*/false);
-    }
+    editor.recordUndoStep(undoLabel, editor.startUndoStep());
 
     auto makeTargetInfo = [](const svg::SVGElement& el) {
       const RcString id = el.id();

@@ -13,6 +13,7 @@
 
 #include <atomic>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <span>
@@ -184,7 +185,10 @@ public:
   ///
   /// Bumps the frame version when commands are applied OR when the document
   /// itself was replaced via `setDocument` since the last flush.
-  bool flushFrame();
+  ///
+  /// @param onSplit Called at each split of the queue with its position, when the commands in front
+  /// of it are applied and those behind it are not. `lastFlushResult()` has the changes until then.
+  bool flushFrame(const std::function<void(std::uint64_t position)>& onSplit = {});
 
   /// Metadata from the most recent `flushFrame()` call.
   [[nodiscard]] const FlushResult& lastFlushResult() const { return lastFlushResult_; }
@@ -342,6 +346,10 @@ private:
 
   /// Apply SetTextContent via source-preserving span edits when provided, else full text replace.
   void applySetTextContent(const EditorCommand& command);
+
+  /// Apply the commands of a flush in order, and call \p onSplit between them.
+  void applyQueuedCommands(CommandQueue::FlushResult& flush,
+                           const std::function<void(std::uint64_t position)>& onSplit);
 
   /// Apply an admitted queued command; return true if rollback invalidated later handles.
   bool applyQueuedCommand(EditorCommand& command);

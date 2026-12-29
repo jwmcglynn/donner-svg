@@ -609,10 +609,8 @@ private:
   bool prepareStrokeScalarEdit(EditorApp* app, StrokeScalarField field,
                                StrokeLengthEditStart* nextLength);
   bool deferStrokeFieldTransition();
-  std::optional<std::string> restoreStrokeLengthForTransition(EditorApp& app,
-                                                              StrokeLengthEditStart* nextLength);
-  void startStrokeScalarEdit(EditorApp& app, StrokeScalarField field,
-                             std::optional<std::string> beforeSource = std::nullopt);
+  void restoreStrokeLengthForTransition(EditorApp& app, StrokeLengthEditStart* nextLength);
+  void startStrokeScalarEdit(EditorApp& app, StrokeScalarField field);
   /// Put back the selection's styles from before typing; returns whether mutations were queued.
   bool restoreStrokeStyles(EditorApp& liveApp, const StrokeLengthEditStart& start);
   /// Unit for a bare number typed into \p field: the unit before typing began, else \p shown.
@@ -763,7 +761,7 @@ private:
     StrokeEditOwner owner;
     StrokeScalarField field;
     std::vector<svg::SVGElement> selection;
-    std::string beforeSource;
+    UndoStart undoStart;
     bool changed = false;
     bool pendingCommit = false;
   };

@@ -25,6 +25,7 @@
 #include "donner/base/Vector2.h"
 #include "donner/editor/EditablePath.h"
 #include "donner/editor/Tool.h"
+#include "donner/editor/UndoStepRecorder.h"
 #include "donner/svg/SVGPathElement.h"
 
 namespace donner::editor {
@@ -409,11 +410,8 @@ private:
   /// Hit tolerance (document units) captured with the close-path click.
   double closeClickToleranceDoc_ = 0.0;
 
-  /// Document source captured before the first pen mutation of this session,
-  /// used as the "before" side of the single finalize undo entry.
-  std::optional<std::string> sessionBeforeSource_;
-  /// Anchor element for the session undo snapshot (the active path).
-  std::optional<svg::SVGElement> sessionUndoAnchor_;
+  /// Where the undo step of this session starts, taken before its first mutation.
+  std::optional<UndoStart> sessionStart_;
   /// True when this session created `activePath_` from scratch (vs. continuing
   /// a pre-existing selected path). Escape only deletes paths we created.
   bool sessionCreatedPath_ = false;

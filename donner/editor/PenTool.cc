@@ -224,7 +224,6 @@ void PenTool::beginEditingSelectedPath(EditorApp& editor, SelectedPath selected,
   // The point-edit session finalizes into one undoable command on mouse-up.
   beginPenSession(editor);
   activePath_ = selected.element;
-  sessionUndoAnchor_ = selected.element;
   sessionCreatedPath_ = false;
   editingExistingPath_ = true;
   draft_ = std::move(selected.path);
@@ -478,6 +477,7 @@ void PenTool::cancel(EditorApp& editor) {
   if (createdPath.has_value()) {
     editor.setSelection(std::nullopt);
     editor.applyMutation(EditorCommand::DeleteElementCommand(*createdPath));
+    editor.recordRestOfDividedUndoStep("Pen path", sessionStart_);
   }
 
   cancel();
@@ -509,8 +509,7 @@ void PenTool::cancel() {
   pendingResumeDraft_ = false;
   pendingConvertAnchor_ = false;
   pendingFinalizeOnRelease_ = false;
-  sessionBeforeSource_.reset();
-  sessionUndoAnchor_.reset();
+  sessionStart_.reset();
   sessionCreatedPath_ = false;
   sessionWrotePath_ = false;
   sessionStartAnchorCount_ = 0;
@@ -611,7 +610,6 @@ void PenTool::startNewPath(EditorApp& editor, const Vector2d& documentPoint) {
   startPoint_ = point;
   currentPoint_ = point;
   activePath_ = path;
-  sessionUndoAnchor_ = path;
   sessionCreatedPath_ = true;
   beginDragLastAnchor();
 
@@ -763,9 +761,6 @@ void PenTool::commitActivePathData(EditorApp& editor) {
         });
     if (freshPath.has_value()) {
       activePath_ = *freshPath;
-      if (sessionUndoAnchor_.has_value()) {
-        sessionUndoAnchor_ = *freshPath;
-      }
     }
   }
 
@@ -939,26 +934,19 @@ bool PenTool::commitOpenPath(EditorApp& editor) {
 }
 
 void PenTool::beginPenSession(EditorApp& editor) {
-  if (sessionBeforeSource_.has_value()) {
+  if (sessionStart_.has_value()) {
     return;  // Session already open - keep the original baseline.
   }
   if (editor.document().hasSourceView()) {
-    sessionBeforeSource_ = std::string(editor.document().sourceText());
+    sessionStart_ = editor.startUndoStep();
   }
 }
 
 void PenTool::finalize(EditorApp& editor) {
-  // Defer one DocumentSource undo entry spanning the whole pen session
-  // (baseline source -> finalized source) to the editor's next flushFrame().
-  // The just-committed `SetAttribute` geometry is still queued; recording the
-  // undo on the normal flush path keeps the source-sync writeback intact and
-  // lets the entire pen session collapse into a single undoable command. Undo
-  // therefore removes the whole pen path in one step, and redo restores it.
-  // A session that wrote nothing leaves the pending undo slot to any other edit using it.
-  if ((sessionCreatedPath_ || sessionWrotePath_) && sessionBeforeSource_.has_value() &&
-      sessionUndoAnchor_.has_value()) {
-    editor.recordDocumentSourceUndoOnNextFlush("Pen path", *sessionUndoAnchor_,
-                                               *sessionBeforeSource_);
+  // INVARIANT: Do not flush here. The geometry that was just committed is still queued, and the
+  // normal flush of the frame also writes it to the source pane. The step waits for that flush.
+  if ((sessionCreatedPath_ || sessionWrotePath_) && sessionStart_.has_value()) {
+    editor.recordUndoStep("Pen path", *sessionStart_);
   }
 
   // Clear local draft state without rolling back the document - the queued

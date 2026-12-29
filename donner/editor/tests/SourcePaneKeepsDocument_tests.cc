@@ -347,12 +347,12 @@ TEST_F(BrokenTextTest, RefusedBatchKeepsIt) {
 
 // A tool can apply its edits first, and record them together at its end.
 TEST_F(BrokenTextTest, UndoOfEditsOnBothSidesKeepsIt) {
-  const std::string before(app_.document().sourceText());
+  const UndoStart start = app_.startUndoStep();
   for (const std::string_view selector : {"#r", "#g"}) {
     app_.applyMutation(EditorCommand::SetAttributeCommand(find(selector), "fill", "blue"));
     ASSERT_TRUE(app_.flushFrame());
   }
-  app_.recordDocumentSourceUndoOnNextFlush("Change fills", find("#r"), before);
+  app_.recordUndoStep("Change fills", start);
   (void)app_.flushFrame();
   ASSERT_THAT(app_.document().sourceText(), testing::Not(testing::HasSubstr("red")));
 

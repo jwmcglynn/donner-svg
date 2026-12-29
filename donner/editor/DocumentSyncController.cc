@@ -577,7 +577,7 @@ bool CanCoalesceTypingChange(const UndoTextChange& change) {
 void RecordSourceUndoChange(EditorApp& app, const UndoTextChange& change,
                             std::optional<std::size_t> cursorOffset, bool allowCoalesce,
                             std::optional<std::uint64_t>* activeTypingUndoRevision) {
-  app.clearUnrecordedCanvasChanges();
+  app.divideOpenUndoSteps(std::span(&change, 1));
   const std::size_t afterCursor = cursorOffset.value_or(change.offset + change.newBytes.size());
   const bool canCoalesce = allowCoalesce && CanCoalesceTypingChange(change);
   if (canCoalesce && activeTypingUndoRevision->has_value() &&
@@ -610,7 +610,7 @@ std::string PaneBaselineForDispatch(const EditorApp& app, bool wasRefused,
 
 bool HasPendingCanvasOrUnmirroredDeltas(const EditorApp& app) {
   return app.hasDocument() &&
-         (app.document().hasPendingMutations() || app.hasPendingDocumentSourceUndo() ||
+         (app.document().hasPendingMutations() || app.hasWaitingUndoSteps() ||
           app.document().hasUnmirroredSourceDeltas());
 }
 
