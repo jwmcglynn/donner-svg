@@ -260,7 +260,9 @@ public:
 
   /// Message about the last save or revert, for example that malformed SVG drafts were saved as
   /// they are, or why a revert was not possible. Empty when there is none.
-  [[nodiscard]] const std::string& fileWarning() const { return fileWarning_; }
+  [[nodiscard]] const std::string& fileWarning() const UTILS_LIFETIME_BOUND {
+    return fileWarning_;
+  }
 
   /// Show a message about a save or a revert.
   void setFileWarning(std::string warning) { fileWarning_ = std::move(warning); }

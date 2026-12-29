@@ -17,6 +17,7 @@
 #include "donner/base/ParseDiagnostic.h"
 #include "donner/base/ParseResult.h"
 #include "donner/base/ParseWarningSink.h"
+#include "donner/base/Utils.h"
 #include "donner/base/xml/XMLParser.h"
 #include "donner/base/xml/XMLQualifiedName.h"
 #include "donner/svg/SVGDocument.h"
@@ -137,10 +138,6 @@ public:
 
     /// Parser options used for initial load and incremental reparses.
     parser::SVGParser::Options parseOptions;
-    /// Whether to preserve XML comments in the tree and source text.
-    bool preserveComments = true;
-    /// Whether to preserve processing instructions in the tree and source text.
-    bool preserveProcessingInstructions = true;
     /// Maximum accepted source text size in bytes.
     std::size_t maximumSourceSize = parser::SVGParser::kDefaultMaximumInputSize;
     /// Whether references to declared entities stand for their values, see
@@ -200,12 +197,12 @@ public:
 
   /// Access the owned SVG document. The view keeps its document if another one is assigned to the
   /// result.
-  [[nodiscard]] SVGDocument& document();
+  [[nodiscard]] SVGDocument& document() UTILS_LIFETIME_BOUND;
   /// Access the owned SVG document.
-  [[nodiscard]] const SVGDocument& document() const;
+  [[nodiscard]] const SVGDocument& document() const UTILS_LIFETIME_BOUND;
 
   /// Accepted document text that matches the live tree byte-for-byte.
-  [[nodiscard]] std::string_view sourceText() const;
+  [[nodiscard]] std::string_view sourceText() const UTILS_LIFETIME_BOUND;
 
   /// Source-pane text with every pending draft substituted into \ref sourceText.
   [[nodiscard]] std::string paneText() const;
@@ -234,7 +231,7 @@ public:
   [[nodiscard]] bool hasLimitError() const;
 
   /// Current pending drafts in document order.
-  [[nodiscard]] const SourceDraftList& drafts() const;
+  [[nodiscard]] const SourceDraftList& drafts() const UTILS_LIFETIME_BOUND;
 
   /// Most recent draft diagnostic, if any draft is pending.
   [[nodiscard]] std::optional<ParseDiagnostic> latestDiagnostic() const;
@@ -302,8 +299,8 @@ public:
   };
 
   /// Atomically insert every replacement before its original and remove all originals in one
-  /// validated transaction. Refused if this thread and another one read the document, or if a
-  /// replacement is not new.
+  /// validated transaction. Refused if this thread and another one read the document, if an element
+  /// belongs to another document, or if a replacement is not new.
   Expected<void, DomError> replaceElements(std::span<const ElementReplacement> replacements);
 
   /// Byte range of \p node in the accepted document text.

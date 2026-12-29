@@ -27,6 +27,7 @@
 #include "donner/base/ParseResult.h"
 #include "donner/base/ParseWarningSink.h"
 #include "donner/base/RcString.h"
+#include "donner/base/Utils.h"
 #include "donner/base/xml/XMLDocument.h"
 #include "donner/base/xml/XMLParser.h"
 #include "donner/editor/CommandQueue.h"
@@ -112,13 +113,15 @@ public:
   [[nodiscard]] bool hasSourceView() const { return sourceView_.has_value(); }
 
   /// Mutable access to the owned \ref svg::source::SourceView. UI thread only.
-  [[nodiscard]] svg::source::SourceView& sourceView() { return *sourceView_; }
+  [[nodiscard]] svg::source::SourceView& sourceView() UTILS_LIFETIME_BOUND { return *sourceView_; }
 
   /// Const access to the owned \ref svg::source::SourceView. UI thread only.
-  [[nodiscard]] const svg::source::SourceView& sourceView() const { return *sourceView_; }
+  [[nodiscard]] const svg::source::SourceView& sourceView() const UTILS_LIFETIME_BOUND {
+    return *sourceView_;
+  }
 
   /// Accepted source text matching the live document tree byte-for-byte.
-  [[nodiscard]] std::string_view sourceText() const {
+  [[nodiscard]] std::string_view sourceText() const UTILS_LIFETIME_BOUND {
     return sourceView_.has_value() ? sourceView_->sourceText() : std::string_view();
   }
 

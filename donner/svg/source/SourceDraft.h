@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "donner/base/ParseDiagnostic.h"
+#include "donner/base/Utils.h"
 
 namespace donner::svg::source {
 
@@ -65,7 +66,9 @@ public:
   static constexpr std::size_t kMaxDrafts = 64;
 
   /// Current drafts sorted by accepted document byte offset.
-  [[nodiscard]] const std::vector<SourceDraft>& entries() const { return drafts_; }
+  [[nodiscard]] const std::vector<SourceDraft>& entries() const UTILS_LIFETIME_BOUND {
+    return drafts_;
+  }
 
   /// Mutable view for in-place retry passes.
   [[nodiscard]] std::vector<SourceDraft>& mutableEntries() { return drafts_; }
