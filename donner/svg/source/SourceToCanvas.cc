@@ -1852,6 +1852,22 @@ void EraseDraftsOutsideKept(SourceDraftList& drafts, const SiblingRun& run) {
   }
 }
 
+/// Each parent of \ref PendingCommitState::changedParents once, but none whose contents are read
+/// with \p elements, where the value is whether the contents are read.
+std::vector<Entity> ParentsToRead(const PendingCommitState& state,
+                                  const std::unordered_map<Entity, bool>& elements) {
+  std::vector<Entity> parents;
+  std::unordered_set<Entity> found;
+  for (const Entity parent : state.changedParents) {
+    const auto element = elements.find(parent);
+    const bool isRead = element != elements.end() && element->second;
+    if (!isRead && found.insert(parent).second) {
+      parents.push_back(parent);
+    }
+  }
+  return parents;
+}
+
 std::optional<ParseDiagnostic> ProjectPendingElements(SourceViewImpl& impl,
                                                       const PendingCommitState& state,
                                                       std::span<const xml::XMLSourceDelta> deltas) {
@@ -1882,13 +1898,13 @@ std::optional<ParseDiagnostic> ProjectPendingElements(SourceViewImpl& impl,
       }
     }
   };
+  // INVARIANT: Read the changed parents first. A text that got shorter makes room in the budget for
+  // new elements, and without that room the edit would report an error.
+  for (const Entity parent : ParentsToRead(state, deduped)) {
+    project(parent, /*contentsReparsed=*/true, /*withDescendants=*/false);
+  }
   for (const Entity entity : order) {
     project(entity, deduped[entity], /*withDescendants=*/true);
-  }
-  for (const Entity parent : state.changedParents) {
-    if (!std::exchange(deduped[parent], true)) {
-      project(parent, /*contentsReparsed=*/true, /*withDescendants=*/false);
-    }
   }
   return firstDiagnostic;
 }

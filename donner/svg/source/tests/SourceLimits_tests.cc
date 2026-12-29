@@ -699,6 +699,41 @@ TEST_F(SharedValueBudgetTest, RemovesTheValuesOfALaterElementWithoutRoom) {
   expectSameAsOpened(view);
 }
 
+/// A text that gets shorter makes room for a style sheet that the same edit adds.
+struct NewSheetCase {
+  std::string name;
+  std::string tagInFront;
+  std::string tagBehind;
+
+  friend std::ostream& operator<<(std::ostream& os, const NewSheetCase& param) {
+    return os << param.name;
+  }
+};
+
+class NewSheetNextToAShorterTextTest : public testing::TestWithParam<NewSheetCase> {};
+
+TEST_P(NewSheetNextToAShorterTextTest, HasRoomWithoutAnError) {
+  const std::string longText = "<text>" + std::string(20000, 'b') + "</text>";
+  const std::string result = GetParam().tagInFront + "<text>s</text>" + GetParam().tagBehind;
+  const std::size_t budget = SmallestBudget(InSvg(longText), Budget::Document);
+  ASSERT_THAT(SmallestBudget(InSvg(result), Budget::Document), testing::Lt(budget));
+  ParseWarningSink warnings = ParseWarningSink::Disabled();
+  SourceView view = OpenWithBudget(InSvg(longText), Budget::Document, budget, warnings).result();
+  const SVGElement text = Find(view.document(), "text");
+
+  EXPECT_THAT(ApplyToPane(view, {longText, result}), AllOf(IsAccepted(), HasNoDiagnostic()));
+
+  EXPECT_THAT(view.sourceText(), Eq(InSvg(result)));
+  EXPECT_THAT(Find(view.document(), "text"), IsElement(text));
+  ExpectSameDocument(view,
+                     OpenWithBudget(InSvg(result), Budget::Document, budget, warnings).result());
+}
+
+INSTANTIATE_TEST_SUITE_P(Places, NewSheetNextToAShorterTextTest,
+                         testing::Values(NewSheetCase{"Behind", "", "<style>a{x:1}</style>"},
+                                         NewSheetCase{"InFront", "<style>a{x:1}</style>", ""}),
+                         CaseName<testing::TestParamInfo<NewSheetCase>>);
+
 /// An element whose contents share the budget for parsed values with the attributes of others.
 struct ContentsCase {
   std::string name;
