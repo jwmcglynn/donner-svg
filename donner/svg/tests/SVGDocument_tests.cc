@@ -1952,6 +1952,21 @@ TEST_P(AttributeBudgetInsertionTest, SetsTheValuesOfAnXmlNodeInAnElement) {
 INSTANTIATE_TEST_SUITE_P(SVGDocument, AttributeBudgetInsertionTest, testing::Bool(),
                          [](const auto& info) { return info.param ? "Source" : "NoSource"; });
 
+/// An element that a declaration makes an SVG element is not in the document if its parent is not.
+TEST(SVGDocument, DeclarationOnARemovedElementCountsNoAttributes) {
+  SVGDocument document = ParseSVG(
+      R"(<svg xmlns="http://www.w3.org/2000/svg"><g xmlns:x="urn:other"><x:rect x="5"/></g></svg>)");
+  const auto& budget = document.registry().ctx().get<components::ParsedPayloadResourceBudget>();
+  SVGElement group = document.querySelector("g").value();
+  const SVGElement child = group.firstChild().value();
+  group.remove();
+  const std::size_t before = budget.securityStats().attributeBytes;
+
+  EXPECT_THAT(group.setAttribute("xmlns:x", "http://www.w3.org/2000/svg"), Succeeds());
+  EXPECT_THAT(child.type(), Eq(ElementType::Rect));
+  EXPECT_THAT(budget.securityStats().attributeBytes, Eq(before));
+}
+
 /// A child element that gets room does not give its text to a `<desc>` that has none.
 TEST(SVGDocument, DescriptionWithoutAttributeRoomStaysEmpty) {
   const std::string longValue(2000, 'a');
