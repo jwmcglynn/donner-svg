@@ -17538,6 +17538,96 @@ TEST_F(RendererRegressionTests, GradientWithOneStopThatPaintsNothingLeavesTheBac
   }
 }
 
+/// Clips that leave nothing visible. `left` and `right` do that only together.
+constexpr std::string_view kEmptyClips = R"svg(
+    <clipPath id="empty"/>
+    <clipPath id="outside"><path d="M100 0H164V64Z"/></clipPath>
+    <clipPath id="line"><path d="M0 32H64"/></clipPath>
+    <clipPath id="nested"><rect width="64" height="64" clip-path="url(#outside)"/></clipPath>
+    <clipPath id="group" clip-path="url(#outside)"><rect width="64" height="64"/></clipPath>
+    <clipPath id="left"><path d="M0 0H20V64Z"/></clipPath>
+    <clipPath id="right"><path d="M40 0H64V64Z"/></clipPath>)svg";
+
+/// Nothing under an empty clip can be seen, so a mask loses nothing if it cannot be drawn.
+TEST_F(RendererRegressionTests, MaskWithAnElementUnderAnEmptyClipThatCannotBeDrawnShowsItsContent) {
+  struct Case {
+    std::string_view label;
+    std::string_view element;
+  };
+  constexpr Case kCases[] = {
+      {"fill", R"svg(<path d="M-1e39 -1e39H1e39V1e39H-1e39Z" clip-path="url(#empty)"/>)svg"},
+      {"rect", R"svg(<rect x="-1e300" y="-1e300" width="2e300" height="2e300"
+                           clip-path="url(#empty)"/>)svg"},
+      {"stroke", R"svg(<path d="M0 32H64" stroke="black" stroke-width="1e300"
+                             clip-path="url(#empty)"/>)svg"},
+      {"dashes", R"svg(<path d="M0 32H200" stroke="black" stroke-width="64"
+                             stroke-dasharray="100 1e-15" clip-path="url(#empty)"/>)svg"},
+      {"gradient",
+       R"svg(<rect width="64" height="64" fill="url(#lost)" clip-path="url(#empty)"/>)svg"},
+      {"pattern",
+       R"svg(<rect width="64" height="64" fill="url(#tile)" clip-path="url(#empty)"/>)svg"},
+      {"image", R"svg(<image x="-1e39" y="-1e39" width="2e39" height="2e39"
+                             preserveAspectRatio="none" clip-path="url(#empty)"
+                             href="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAAC0lEQVR42mP4DwQACfsD/Wj6HMwAAAAASUVORK5CYII="/>)svg"},
+      {"group", R"svg(<g clip-path="url(#empty)"><g opacity="0.5">
+                        <path d="M-1e39 -1e39H1e39V1e39H-1e39Z"/></g></g>)svg"},
+      {"clip_outside_the_surface",
+       R"svg(<path d="M-1e39 -1e39H1e39V1e39H-1e39Z" clip-path="url(#outside)"/>)svg"},
+      {"clip_without_an_area",
+       R"svg(<path d="M-1e39 -1e39H1e39V1e39H-1e39Z" clip-path="url(#line)"/>)svg"},
+      {"clip_with_an_empty_clip_on_its_shape",
+       R"svg(<path d="M-1e39 -1e39H1e39V1e39H-1e39Z" clip-path="url(#nested)"/>)svg"},
+      {"clip_with_an_empty_clip",
+       R"svg(<path d="M-1e39 -1e39H1e39V1e39H-1e39Z" clip-path="url(#group)"/>)svg"},
+      {"clips_that_do_not_overlap",
+       R"svg(<g clip-path="url(#left)"><path d="M-1e39 -1e39H1e39V1e39H-1e39Z"
+                clip-path="url(#right)"/></g>)svg"},
+  };
+  for (const Case& c : kCases) {
+    SCOPED_TRACE(c.label);
+    ExpectWholeMaskedImageInEachFrame(std::string(kDefinitionsThatCannotBeDrawn) +
+                                          std::string(kEmptyClips) + std::string(c.element),
+                                      /*shown=*/true, "empty_clip_" + std::string(c.label));
+  }
+}
+
+TEST_F(RendererRegressionTests, MaskWithTextUnderAnEmptyClipThatCannotBeDrawnShowsItsContent) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  ExpectWholeMaskedImageInEachFrame(
+      std::string(kEmptyClips) + R"svg(<text x="-1" y="1" font-size="2" transform="scale(1e39)"
+                                             clip-path="url(#empty)">M</text>)svg",
+      /*shown=*/true, "empty_clip_text");
+}
+
+/// An empty clip drops only the losses under it.
+TEST_F(RendererRegressionTests, MaskWithALossOutsideAnEmptyClipDoesNotShowWhatItHides) {
+  struct Case {
+    std::string_view label;
+    std::string_view element;
+  };
+  constexpr Case kCases[] = {
+      {"loss_before_the_clip",
+       R"svg(<path d="M-1e39 -1e39H1e39V1e39H-1e39Z"/>
+             <path d="M-1e39 -1e39H1e39V1e39H-1e39Z" clip-path="url(#empty)"/>)svg"},
+      {"loss_after_the_clip",
+       R"svg(<path d="M-1e39 -1e39H1e39V1e39H-1e39Z" clip-path="url(#empty)"/>
+             <path d="M-1e39 -1e39H1e39V1e39H-1e39Z"/>)svg"},
+      {"loss_after_the_clip_in_a_visible_clip",
+       R"svg(<g clip-path="url(#left)"><path d="M-1e39 -1e39H1e39V1e39H-1e39Z"
+                clip-path="url(#right)"/><path d="M-1e39 -1e39H1e39V1e39H-1e39Z"/></g>)svg"},
+      {"clip_that_shows_a_part",
+       R"svg(<path d="M-1e39 -1e39H1e39V1e39H-1e39Z" clip-path="url(#left)"/>)svg"},
+      {"clip_that_cannot_be_drawn",
+       R"svg(<rect width="64" height="64" clip-path="url(#clip)"/>)svg"},
+  };
+  for (const Case& c : kCases) {
+    SCOPED_TRACE(c.label);
+    ExpectWholeMaskedImageInEachFrame(std::string(kDefinitionsThatCannotBeDrawn) +
+                                          std::string(kEmptyClips) + std::string(c.element),
+                                      /*shown=*/false, "loss_outside_" + std::string(c.label));
+  }
+}
+
 /// A drawing call that takes a box.
 struct BoxCase {
   std::string_view label;
