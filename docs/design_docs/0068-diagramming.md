@@ -86,17 +86,17 @@ text stay in sync without a full document reparse.
   - [ ] Make `SVGElement::setAttributeFromXMLMutation` skip diagram-namespace attributes the same
         way the parser does (no generic attribute storage, no full style recompute).
   - [ ] Make an `xmlns` declaration of a non-SVG namespace whose prefix is unused in the subtree
-        skip the root re-projection in `SVGDocument::applyAttributeXMLMutation`.
+        skip the root re-projection in `SVGDocument::reconcileNamespaceMutation`.
   - [ ] Carry namespace-qualified attribute names through `EditorCommand` and the
         `CommandQueue` coalescing key, resolving the document's actual prefix for the diagram URI.
   - [ ] Add a `ReplaceTextRange` editor command that applies a byte-range edit inside an element's
-        text or CDATA value through `SVGDocument::applySourceEdit` (`TextNode` scope).
+        text or CDATA value through `SourceView::applyAcceptedDocumentEdit`.
   - [ ] Add `donner/diagram` with a read-only `DiagramModel` reader over `xml::XMLNode`.
   - [ ] Add byte-exact load, edit and save round-trip tests for known and unknown diagram content.
 - [ ] Milestone 2: Node and connector editing
   - [ ] Typed diagram operations compiled to `EditorCommand` sequences.
   - [ ] Byte-exact inverse plans: capture removed or overwritten source spans with anchors, and
-        restore them through local `applySourceEdit` insertions.
+        restore them through local `SourceView::applyAcceptedDocumentEdit` insertions.
   - [ ] Inverse-command undo entries so diagram undo never restores a full source snapshot, and
         rollback of a partly applied plan by replaying the inverse of its applied prefix.
   - [ ] Port model, connector attach and detach, divergence detection and the repair command.
@@ -127,26 +127,23 @@ text stay in sync without a full document reparse.
 
 ### What ships today
 
-> **Note:** [0078-document_editing_model.md](0078-document_editing_model.md) moves source text,
-> incremental source edits, and byte-level deltas out of `applySourceEdit` and `ReparseScope` into
-> an optional `SourceView` over `TreeChange` groups. Diagram operations and `ReplaceTextRange` will
-> target that boundary as those milestones land.
+> **Note:** Source text, source edits and byte deltas belong to an optional `SourceView` over
+> `TreeChange` groups, see [0078-document_editing_model.md](0078-document_editing_model.md). Diagram
+> operations and `ReplaceTextRange` target that boundary.
 
 - **Structured editing API.** `SVGDocument::setElementAttribute`, `removeElementAttribute`,
-  `insertElement`, `removeElement` and `setElementTextContent` (`donner/svg/SVGDocument.h`) mutate
-  source-backed documents through the XML document and return an `xml::ApplySourceEditResult`
-  carrying the chosen `ReparseScope`, the committed `XMLSourceDelta`s, the emitted `XMLMutation`s
-  and any diagnostic (`donner/base/xml/XMLDocument.h`). `SVGDocument::applyXMLMutations` projects
-  those mutations back into SVG semantics.
-- **Reverse serialization.** `XMLSourceStore::replace` (`donner/base/xml/XMLSourceStore.h`) edits
-  the source bytes, repositions anchors, and returns an `XMLSourceDelta`.
+  `insertElement`, `removeElement` and `setElementTextContent` (`donner/svg/SVGDocument.h`) change
+  the tree as one group of `TreeChange`s, update the typed SVG state, and return an
+  `xml::ApplySourceEditResult` with any diagnostic (`donner/base/xml/XMLDocument.h`).
+- **Reverse serialization.** The attached `SourceView` (`donner/svg/source/SourceView.h`) works out
+  the new bytes of each group and changes only those. `SourceView::takePendingByteDeltas` returns
+  them.
   `DocumentSyncController::mirrorSourceDeltas` (`donner/editor/DocumentSyncController.h`) replays
   DOM-originated deltas into the source pane with change suppression. See
   [Structured Source Editing](../structured_source_editing.md).
-- **Incremental source edits.** `XMLDocument::applySourceEdit` classifies an edit as
-  `AttributeValue`, `OpeningTag`, `TextNode`, `ElementSubtree` or `Document` scope. Edits inside a
-  text node, CDATA section or comment classify as `TextNode` (`GetTextNodeEdit` in
-  `donner/base/xml/XMLDocument.cc`).
+- **Incremental source edits.** `SourceView::applyEdit` reads the smallest run of sibling nodes
+  that contains the edit, text nodes, CDATA sections and comments included, and commits the
+  difference. Text that is not well formed yet stays a draft.
 - **Editor write seams.** Canvas and tool writes enter through `EditorApp::applyMutation` as
   `EditorCommand`s (`donner/editor/EditorCommand.h`), which `AsyncSVGDocument` applies through the
   structured API and accumulates into `lastFlushResult_.sourceDeltas`
@@ -154,25 +151,19 @@ text stay in sync without a full document reparse.
 
 ### Full-reparse paths to stay away from
 
-Several existing editor paths replace the whole document, and diagram features must not route
-through them:
+`EditorCommand::Kind::ReplaceDocument` replaces the whole document (`AsyncSVGDocument.cc`), and
+`PasteShapes` parses the pasted markup. Diagram features must not route through them.
 
-- `EditorCommand::Kind::ReplaceDocument` and `PasteShapes`, which reparse
-  serialized bytes into a fresh document (`AsyncSVGDocument.cc`).
-- `UndoSnapshot::Kind::DocumentSource` undo entries, which restore by queuing a
-  `ReplaceDocumentCommand` (`EditorApp.cc`).
-- The source-sync fallback to a queued `ReplaceDocument` when a source-pane edit cannot be handled
-  incrementally.
-
-Templates and stencil drops therefore use `InsertElement`, and diagram undo uses inverse structured
-commands (milestone 2), never a source snapshot.
+Undo entries hold text changes, and source-pane edits always change the live document, so neither
+needs a replacement. Templates and stencil drops use `InsertElement`, and diagram undo uses inverse
+structured commands (milestone 2).
 
 ### How unknown namespaced content is preserved today
 
 Verified against the current parser and DOM:
 
-- The XML tree keeps every element and attribute regardless of namespace. Source-backed documents
-  keep the original bytes in `XMLSourceStore`, so untouched regions serialize byte-for-byte.
+- The XML tree keeps every element and attribute regardless of namespace. A `SourceView`
+  keeps the original bytes, so untouched regions stay byte-for-byte the same.
 - `ParseXmlNsAttribute` (`donner/svg/parser/SVGParser.cc`) accepts the SVG and XLink namespace
   URIs and any prefixed declaration. It emits an "Unexpected namespace" warning only for a default
   `xmlns` declaration of another URI, and keeps every declaration.
@@ -183,9 +174,8 @@ Verified against the current parser and DOM:
 - Foreign-namespace elements are retained as unknown, non-rendering elements rather than detached
   (`createElement` and `resolveSvgNamespace` in `SVGParser.cc`), so the shared XML tree stays
   complete.
-- `XMLNode::serializeToString` (`donner/base/xml/XMLNode.cc`) emits prefixed attributes and
-  foreign children like any others for programmatically created nodes. It omits only attribute
-  values that cannot be represented in well-formed XML.
+- `WriteSvg` writes prefixed attributes and foreign children like any others. It returns an error
+  for a value that XML cannot represent.
 
 Four edit-path gaps need fixing in milestone 1:
 
@@ -194,7 +184,7 @@ Four edit-path gaps need fixing in milestone 1:
   stored as a generic attribute and calls `markNeedsFullStyleRecompute`. That is asymmetric with
   the parse path and would make every metadata write (for example a waypoint drag) pay for a style
   recompute.
-- `SVGDocument::applyAttributeXMLMutation` re-projects the whole subtree when any `xmlns`
+- `SVGDocument::reconcileNamespaceMutation` re-projects the whole subtree when any `xmlns`
   attribute changes. Adding the diagram namespace declaration to the root `<svg>` would re-project
   the entire document. A declaration of a non-SVG URI whose prefix is unused below the element
   cannot change any element's SVG namespace membership, so it can skip the re-projection.
@@ -205,12 +195,10 @@ Four edit-path gaps need fixing in milestone 1:
   (`dgm`, `route-fingerprint`) attribute. `SetAttribute` and `RemoveAttribute` commands, and the
   `CommandQueue` coalescing key, need a qualified name. Because the prefix is not significant, the
   diagram writer resolves the prefix the document actually binds to the diagram URI.
-- `SVGDocument::setElementTextContent` cannot maintain a CDATA section.
-  `XMLDocument::setElementText` escapes `<`, `>` and `&` (so Mermaid's `-->` would become `--&gt;`),
-  and it replaces in place only when the element has a tracked text value range, which the parser
-  records for plain character data but not for CDATA. For a CDATA child it would insert new escaped
-  text and leave the old CDATA in place. Mermaid text therefore needs a byte-range edit inside the
-  CDATA value through `applySourceEdit`, which classifies as `TextNode` scope.
+- `SVGDocument::setElementTextContent` cannot maintain a CDATA section. It replaces everything
+  between the tags with one text node, whose text is written with escapes (so Mermaid's `-->` would
+  become `--&gt;`). Mermaid text therefore needs a byte-range edit inside the CDATA value through
+  `SourceView::applyAcceptedDocumentEdit`.
 
 ### Precedent
 
@@ -357,8 +345,8 @@ and SVG edits never delete metadata except through an explicit diagram operation
 - **`donner/diagram` (new library, no editor dependency).**
   - `DiagramModel`: a read-only index built from the `xml::XMLNode` tree: diagrams, nodes,
     connectors, ports, keys and diagnostics. It reads attributes through `XMLNode::getAttribute` and
-    source ranges through `XMLNode::getAttributeSourceLocation`, never by scanning source text.
-    It updates incrementally from the `XMLMutation` stream of each `ApplySourceEditResult`.
+    source ranges through `SourceView::attributeRange`, never by scanning source text.
+    It updates incrementally from the `TreeChange` group of each edit.
   - `DiagramOp`: typed operations (`MoveNode`, `ResizeNode`, `Connect`, `Reconnect`,
     `SetWaypoints`, `Relabel`, `AddNode`, `RemoveNode`, `ApplyTemplate`, `Relayout`,
     `RepairConnector`). Each op compiles against the model into a `DiagramEditPlan`: an ordered
@@ -382,7 +370,7 @@ flowchart LR
   plan[DiagramEditPlan]
   cmds[EditorCommand queue]
   doc[SVGDocument structured API]
-  store[XMLSourceStore deltas]
+  store[SourceView deltas]
   model[DiagramModel]
   mmdCst[Mermaid CST]
 
@@ -391,7 +379,7 @@ flowchart LR
   ops --> plan --> cmds --> doc --> store
   svgPane --> doc
   store -->|mirrorSourceDeltas| svgPane
-  doc -->|XMLMutation stream| model
+  doc -->|TreeChange groups| model
   model -->|minimal text patch| mmdCst
   mmdCst -->|CDATA range edit| doc
   model --> canvas
@@ -399,16 +387,16 @@ flowchart LR
 
 - **Canvas to everything.** A gesture becomes a `DiagramOp`, which compiles into `SetAttribute`,
   `RemoveAttribute`, `InsertElement` and `DeleteElement` commands. Their source deltas mirror into
-  the SVG pane through the existing path. The resulting `XMLMutation`s update `DiagramModel`, which
+  the SVG pane through the existing path. The resulting `TreeChange`s update `DiagramModel`, which
   asks the Mermaid printer for a minimal patch to the Mermaid text when the change is expressible
   in Mermaid.
-- **SVG source to everything.** A source-pane edit goes through `applySourceEdit` as today. Its
-  mutations update `DiagramModel`; expressible changes (such as a relabel by editing `<text>`
+- **SVG source to everything.** A source-pane edit goes through `SourceView::applyEdit` as today.
+  Its changes update `DiagramModel`; expressible changes (such as a relabel by editing `<text>`
   content) patch the Mermaid text, and everything is re-checked for divergence.
 - **Mermaid text to everything.** A Mermaid edit reparses the affected statements, the reconciler
   diffs the new syntax tree against the model, and emits a `DiagramOp` batch. The same edit is
   written into the `dgm:mermaid` CDATA content as a source edit, normally inside one section's
-  value (`ReparseScope::TextNode`; see the `ReplaceTextRange` rules below).
+  value (see the `ReplaceTextRange` rules below).
 
 All three directions are echo-suppressed the same way `mirrorSourceDeltas` already suppresses
 DOM-originated source changes: each sync records the source version it produced, and a view never
@@ -425,14 +413,12 @@ Examples of how operations compile:
   patch replacing only the label token in the Mermaid text.
 - `Reconnect(A-B, to = C#n)`: `SetAttribute(dgm:to)`, `SetAttribute(d)`,
   `SetAttribute(dgm:route-fingerprint)`.
-- `AddNode(stencil)`: one `InsertElement` of a fully built detached `<g>` subtree, serialized by
-  `XMLDocument::insertNode`. The first diagram operation in a document first declares the diagram
-  namespace on the root `<svg>`, so every later prefixed attribute or element is in scope.
+- `AddNode(stencil)`: one `InsertElement` of a fully built detached `<g>` subtree, which the
+  `SourceView` writes to the source. The first diagram operation in a document first declares the
+  diagram namespace on the root `<svg>`, so every later prefixed attribute or element is in scope.
 - `RemoveNode(B)`: `DeleteElement` of the node, plus `SetAttribute` on attached connectors to mark
-  them dangling (or `DeleteElement` when the user removes them too). Today a `NodeRemoved` mutation
-  marks the whole document's projection replaced (`MarkSubtreeReplaced(rootEntityHandle())` in
-  `SVGDocument::applyXMLMutation`); this is not a reparse, but narrowing it to the removed node's
-  parent is a performance follow-up for large diagrams.
+  them dangling (or `DeleteElement` when the user removes them too). A removal marks only the old
+  parent as changed.
 
 Multi-line labels use `<tspan>` children, which `setElementTextContent` removes. Stencils with
 multi-line labels relabel by replacing the label `<text>` element with an `InsertElement` and
@@ -441,18 +427,15 @@ multi-line labels relabel by replacing the label `<text>` element with an `Inser
 Each plan is applied as a group that the undo timeline records as one entry with the inverse plan.
 An inverse plan restores the exact original bytes, not a re-serialization. Before a removal or an
 attribute overwrite, the plan captures the affected source span from the parser's own locations
-(`XMLNode::getNodeLocation`, `getAttributeSourceLocation`) plus an `XMLSourceStore` anchor at its
-position. `XMLDocument::removeNode` clears a detached node's source locations, and reinserting it
-through `insertElement` would use the normalizing `XMLNode::serializeToString`, so undo instead
-re-inserts the captured bytes at the resolved anchor through `applySourceEdit`. That edit is parsed
-locally (`ElementSubtree` or `AttributeValue` scope) like any source-pane edit, so it involves no
-hand-written markup scanning and no document reparse. A restored node is a new entity;
+(`SourceView::nodeRange`, `attributeRange`). Undo re-inserts the captured bytes at that position
+through `SourceView::applyAcceptedDocumentEdit`. Undo runs in reverse order, so the position is
+right again when its entry is undone. That edit is parsed locally like any source-pane edit, so it
+involves no hand-written markup scanning and no document reparse. A restored node is a new entity;
 `DiagramModel` re-associates it by `dgm:key`.
 
-An `ApplySourceEditResult` may report a failure after committing some source replacements, so a
-plan that fails partway must include every committed `sourceDeltas` entry from the failing command
-in its rollback, followed by the successful prefix in reverse order. Capture inverse bytes before
-each replacement, including replacements that precede a command failure. Rollback must restore both
+Each command is checked completely before it changes anything, so a command that fails leaves no
+change. A plan that fails partway must roll back its successful prefix in reverse order. Capture
+inverse bytes before each replacement. Rollback must restore both
 source and DOM before publishing the operation or its undo entry. If inverse replay cannot itself
 be guaranteed to succeed, stage the entire plan in isolated document state and publish only on
 success. Atomic refusal remains a planned requirement, covered by injected failures after every
@@ -464,18 +447,17 @@ contains `ReplaceDocument` or `PasteShapes`, and the reparse-free invariant is t
 (see [Testing and Validation](#testing-and-validation)).
 
 Mermaid text patches use the milestone 1 `ReplaceTextRange` command: a byte range plus replacement
-bytes, applied through `SVGDocument::applySourceEdit`. Mermaid offsets are logical offsets into the
-concatenated text; the command maps them to source offsets through each CDATA node's value
-location. A patch that stays inside one CDATA node and introduces no `]]>` classifies as `TextNode`
-scope and emits a minimal source delta. A patch that introduces `]]>`, or spans a section boundary,
-is written as the re-encoded content of the `dgm:mermaid` element and classifies as
-`ElementSubtree` scope: a local reparse of that one element, never of the document.
+bytes, applied through `SourceView::applyAcceptedDocumentEdit`. Mermaid offsets are logical offsets
+into the concatenated text; the command maps them to source offsets through each CDATA node's value
+location. A patch that stays inside one CDATA node and introduces no `]]>` changes only that
+node and emits a minimal source delta. A patch that introduces `]]>`, or spans a section boundary,
+is written as the re-encoded content of the `dgm:mermaid` element: a local reparse of that one
+element, never of the document.
 
 ### Hard rules
 
-- **No full document reparse.** Diagram code never issues `ReplaceDocument`, never restores a
-  `DocumentSource` undo snapshot, and never relies on the source-sync fallback. A diagram case that
-  the incremental paths cannot express is fixed by extending the incremental path.
+- **No full document reparse.** Diagram code never issues `ReplaceDocument`, and never restores a
+  copy of the source. A diagram case that the incremental paths cannot express is fixed by extending the incremental path.
 - **No hand-rolled XML scanning.** The namespace reader uses the parsed `XMLNode` tree and its
   source-location accessors. New markup is produced only by building detached nodes and inserting
   them with `insertElement`, or by setting attribute and text values through the structured API,
@@ -523,7 +505,7 @@ flowchart TD
 The parser builds a concrete syntax tree, not an abstract one: every token keeps its byte range,
 and whitespace, line breaks and `%%` comments are retained as trivia attached to tokens. Printing an
 unmodified tree reproduces the input exactly. This is what makes minimal diagram-to-text patches
-possible, analogous to how `XMLSourceStore` preserves SVG formatting.
+possible, analogous to how `SourceView` preserves SVG formatting.
 
 ### Text to diagram
 
@@ -747,7 +729,7 @@ milestone that introduces the behavior; until then the invariant is a gap, not a
 | Removing metadata never deletes SVG, and vice versa              | _planned_ `//donner/diagram:reconcile_tests`                                  |
 | Canvas, SVG pane and Mermaid pane converge, with no echo         | _planned_ addition to `//donner/editor/tests:structured_editing_stress_tests` |
 | Source deltas mirror into the SVG pane                           | `//donner/editor/tests:document_sync_controller_tests`                        |
-| Anchors and deltas stay correct under diagram edits              | `//donner/base/xml:xml_source_store_tests`                                    |
+| Positions and deltas stay correct under diagram edits            | `//donner/svg/source/tests:source_view_tests`                                 |
 | Unmodified Mermaid prints byte-identically                       | _planned_ `//donner/diagram/mermaid:mermaid_parser_fuzzer`                    |
 | Incremental Mermaid reparse matches a fresh parse                | _planned_ `//donner/diagram/mermaid:mermaid_parser_fuzzer`                    |
 | Mermaid round trip stays parseable and equivalent                | _planned_ `//donner/diagram/mermaid:mermaid_roundtrip_fuzzer`                 |

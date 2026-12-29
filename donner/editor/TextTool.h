@@ -352,6 +352,10 @@ private:
   /// Map the caret index into (displayLine, column) against `lines`.
   [[nodiscard]] std::pair<std::size_t, std::size_t> caretLineColumn(
       const std::vector<std::u32string>& lines) const;
+  /// Apply the edits of others that wait for the document, before the session queues its own. An
+  /// undo step ends where the next one starts, so commands of the session that are queued behind
+  /// such an edit would belong to its step.
+  static void applyWaitingEdits(EditorApp& editor);
   /// Record the pre-session source baseline for the single session undo.
   void beginSessionUndo(EditorApp& editor);
   /// Restart the caret blink phase (caret becomes visible immediately).
