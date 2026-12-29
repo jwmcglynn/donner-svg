@@ -1,5 +1,4 @@
 #include <gmock/gmock.h>
-#include <gtest/gtest-spi.h>
 #include <gtest/gtest.h>
 
 #include <algorithm>
@@ -10,6 +9,7 @@
 #include <cstdlib>
 #include <iostream>
 #include <map>
+#include <optional>
 #include <ostream>
 #include <sstream>
 #include <string>
@@ -255,7 +255,7 @@ RendererBitmap NormalLimitedVerificationOutput() {
 class CompositorVerificationSourceTest : public testing::TestWithParam<bool> {};
 
 TEST_P(CompositorVerificationSourceTest, FullAllowanceMatchesLiteralSource) {
-#if !defined(DONNER_FILTERS_ENABLED) && !defined(DONNER_COMPOSITOR_TEST_GEODE)
+#ifndef DONNER_FILTERS_ENABLED
   GTEST_SKIP() << "External feImage fixture requires filter rendering";
 #endif
   SVGDocument document = MakeVerificationDocument();
@@ -285,7 +285,7 @@ INSTANTIATE_TEST_SUITE_P(Paths, CompositorVerificationSourceTest, testing::Bool(
                          });
 
 TEST(CompositorVerificationTest, LimitedUnverifiedOutputPreservesRetainedPayload) {
-#if !defined(DONNER_FILTERS_ENABLED) && !defined(DONNER_COMPOSITOR_TEST_GEODE)
+#ifndef DONNER_FILTERS_ENABLED
   GTEST_SKIP() << "External feImage fixture requires filter rendering";
 #endif
   SVGDocument document = MakeVerificationDocument();
@@ -316,7 +316,7 @@ TEST(CompositorVerificationTest, LimitedUnverifiedOutputPreservesRetainedPayload
 }
 
 TEST(CompositorVerificationTest, CompleteCachedDiagnosticReportsCompared) {
-#if !defined(DONNER_FILTERS_ENABLED) && !defined(DONNER_COMPOSITOR_TEST_GEODE)
+#ifndef DONNER_FILTERS_ENABLED
   GTEST_SKIP() << "External feImage fixture requires filter rendering";
 #endif
   SVGDocument document = MakeVerificationDocument();
@@ -332,7 +332,7 @@ TEST(CompositorVerificationTest, CompleteCachedDiagnosticReportsCompared) {
 }
 
 TEST(CompositorVerificationTest, LimitedCachedDiagnosticIsInconclusiveAndPreservesOutput) {
-#if !defined(DONNER_FILTERS_ENABLED) && !defined(DONNER_COMPOSITOR_TEST_GEODE)
+#ifndef DONNER_FILTERS_ENABLED
   GTEST_SKIP() << "External feImage fixture requires filter rendering";
 #endif
   GTEST_FLAG_SET(death_test_style, "threadsafe");
@@ -357,7 +357,7 @@ TEST(CompositorVerificationTest, LimitedCachedDiagnosticIsInconclusiveAndPreserv
 }
 
 TEST(CompositorVerificationTest, LimitedCachedReuseRemainsInconclusiveAfterBudgetReset) {
-#if !defined(DONNER_FILTERS_ENABLED) && !defined(DONNER_COMPOSITOR_TEST_GEODE)
+#ifndef DONNER_FILTERS_ENABLED
   GTEST_SKIP() << "External feImage fixture requires filter rendering";
 #endif
   GTEST_FLAG_SET(death_test_style, "threadsafe");
@@ -388,7 +388,7 @@ TEST(CompositorVerificationTest, LimitedCachedReuseRemainsInconclusiveAfterBudge
 }
 
 TEST(CompositorVerificationTest, CompleteReplacementClearsPartialPayloadProvenance) {
-#if !defined(DONNER_FILTERS_ENABLED) && !defined(DONNER_COMPOSITOR_TEST_GEODE)
+#ifndef DONNER_FILTERS_ENABLED
   GTEST_SKIP() << "External feImage fixture requires filter rendering";
 #endif
   SVGDocument document = MakeVerificationDocument();
@@ -457,7 +457,7 @@ public:
 class CompositorVerificationCaptureTest : public testing::TestWithParam<bool> {};
 
 TEST_P(CompositorVerificationCaptureTest, MissingDiagnosticCapturePreservesPresentationAndCache) {
-#if !defined(DONNER_FILTERS_ENABLED) && !defined(DONNER_COMPOSITOR_TEST_GEODE)
+#ifndef DONNER_FILTERS_ENABLED
   GTEST_SKIP() << "External feImage fixture requires filter rendering";
 #endif
   SVGDocument document = MakeVerificationDocument();
@@ -490,7 +490,7 @@ class CompositorVerificationCancellationTest : public testing::TestWithParam<boo
 
 TEST_P(CompositorVerificationCancellationTest,
        CancelledDiagnosticPreservesPresentationWithoutClaimingComparison) {
-#if !defined(DONNER_FILTERS_ENABLED) && !defined(DONNER_COMPOSITOR_TEST_GEODE)
+#ifndef DONNER_FILTERS_ENABLED
   GTEST_SKIP() << "External feImage fixture requires filter rendering";
 #endif
   GTEST_FLAG_SET(death_test_style, "threadsafe");
@@ -533,7 +533,7 @@ INSTANTIATE_TEST_SUITE_P(Stages, CompositorVerificationCancellationTest, testing
                          });
 
 TEST(CompositorVerificationTest, CompletePixelMismatchRemainsFatal) {
-#if !defined(DONNER_FILTERS_ENABLED) && !defined(DONNER_COMPOSITOR_TEST_GEODE)
+#ifndef DONNER_FILTERS_ENABLED
   GTEST_SKIP() << "External feImage fixture requires filter rendering";
 #endif
   // Re-exec before touching Metal instead of inheriting an initialized device across fork.
@@ -1257,14 +1257,8 @@ TEST_F(CompositorGoldenTest, IdEditRetargetingAReferenceRedrawsTheReferencingEle
         RendererDriver(referenceRenderer).draw(document, viewport_, Transform2d());
         const RendererBitmap reference = referenceRenderer.takeSnapshot();
 
-        int changed = -1;
-        {
-          testing::TestPartResultArray ignored;
-          testing::ScopedFakeTestPartResultReporter capture(
-              testing::ScopedFakeTestPartResultReporter::INTERCEPT_ONLY_CURRENT_THREAD, &ignored);
-          editor::tests::CompareBitmapToBitmap(before, reference, label + "_premise",
-                                               editor::tests::PixelmatchIdentityParams(), &changed);
-        }
+        const int changed =
+            editor::tests::IdentityMismatchCount(before, reference, label + "_premise");
         ASSERT_THAT(changed, testing::Gt(0)) << "the edit must change what the target draws";
         editor::tests::CompareBitmapToBitmap(composited, reference, label,
                                              editor::tests::PixelmatchIdentityParams());
@@ -1694,17 +1688,149 @@ TEST_F(CompositorGoldenTest, IdEditRetargetingFeImageAndTextPathPreservesUnrelat
       RendererDriver(referenceRenderer).draw(document, viewport_, Transform2d());
       const RendererBitmap reference = referenceRenderer.takeSnapshot();
 
-      int changed = -1;
-      {
-        testing::TestPartResultArray ignored;
-        testing::ScopedFakeTestPartResultReporter capture(
-            testing::ScopedFakeTestPartResultReporter::INTERCEPT_ONLY_CURRENT_THREAD, &ignored);
-        editor::tests::CompareBitmapToBitmap(before, reference, label + "_premise",
-                                             editor::tests::PixelmatchIdentityParams(), &changed);
-      }
+      const int changed =
+          editor::tests::IdentityMismatchCount(before, reference, label + "_premise");
       ASSERT_THAT(changed, testing::Gt(0)) << "the edit must change what the target draws";
       editor::tests::CompareBitmapToBitmap(composited, reference, label,
                                            editor::tests::PixelmatchIdentityParams());
+    }
+  }
+}
+
+// An `id` edit that changes which gradient only a `::first-line` or `::first-letter` rule uses
+// redraws the text, or the `<use>` copy of it. The next composited frame matches a render of a
+// fresh parse, and an unrelated promoted layer keeps its tile. The compositor does not promote text
+// on request, so a mask puts it in a layer.
+TEST_F(CompositorGoldenTest, IdEditRetargetingAPaintOfATextPseudoElementRedrawsTheText) {
+  struct Case {
+    const char* name;
+    const char* rule;            ///< The only style that names `#ref`, or a variable that does.
+    const char* content;         ///< Has `id="target"` on the element that draws the text.
+    bool targetIsLayer = false;  ///< Whether `#target` has a mask, so that it is a layer.
+  };
+  constexpr const char* kText = R"svg(<text id="target" x="10" y="75" font-size="60">Hi</text>)svg";
+  // Without a fill, no edge pixel is blended twice.
+  constexpr const char* kUnfilledText =
+      R"svg(<text id="target" x="10" y="75" font-size="60" fill="none">Hi</text>)svg";
+  constexpr std::array<Case, 10> kCases = {{
+      {"first_line_fill", "text::first-line { fill: url(#ref) lime }", kText},
+      {"first_line_stroke", "text::first-line { stroke: url(#ref) lime; stroke-width: 4 }",
+       kUnfilledText},
+      {"first_letter_fill", "text::first-letter { fill: url(#ref) lime }", kText},
+      {"first_letter_stroke", "text::first-letter { stroke: url(#ref) lime; stroke-width: 4 }",
+       kUnfilledText},
+      {"first_line_tspan", "text::first-line { fill: url(#ref) lime }",
+       R"svg(<text id="target" x="10" y="75" font-size="60"><tspan>Hi</tspan></text>)svg"},
+      {"first_letter_tspan", "text::first-letter { fill: url(#ref) lime }",
+       R"svg(<text id="target" x="10" y="75" font-size="60"><tspan>Hi</tspan></text>)svg"},
+      {"use_of_defs", "text::first-line { fill: url(#ref) lime }",
+       R"svg(<defs><text id="source" x="10" y="75" font-size="60">Hi</text></defs>
+         <use id="target" href="#source"/>)svg"},
+      {"use_of_drawn_text", "text::first-letter { fill: url(#ref) lime }",
+       R"svg(<text id="source" x="10" y="75" font-size="60">H</text>
+         <use id="target" href="#source" x="60"/>)svg"},
+      // Only the copy has a value for the variable.
+      {"use_with_variable", "text::first-line { fill: var(--paint, blue) }",
+       R"svg(<defs><text id="source" x="10" y="75" font-size="60">Hi</text></defs>
+         <use id="target" href="#source" style="--paint: url(#ref) lime"/>)svg"},
+      // The layer of the tspan does not contain the `<text>`.
+      {"first_line_masked_tspan", "text::first-line { fill: url(#ref) lime }",
+       R"svg(<text x="10" y="75" font-size="60"><tspan id="target" mask="url(#m)">Hi</tspan></text>)svg",
+       /*targetIsLayer=*/true},
+  }};
+  struct Edit {
+    const char* name;
+    const char* initialId;  ///< The id that the red gradient has before the edit.
+    void (*apply)(SVGDocument& document);
+  };
+  const std::array<Edit, 3> edits = {{
+      {"removed", "ref", [](SVGDocument& d) { d.querySelector("#ref")->setId("a-def"); }},
+      {"moved", "ref",
+       [](SVGDocument& d) {
+         d.querySelector("#ref")->setId("a-def");
+         d.querySelector("#b-def")->setId("ref");
+       }},
+      {"added", "a-def", [](SVGDocument& d) { d.querySelector("#b-def")->setId("ref"); }},
+  }};
+
+  CompositorConfig config;
+  config.complexityBucketing = false;
+  config.immediateStaticSpans = false;
+  config.dynamicImmediateStaticSpans = false;
+
+  for (const Case& item : kCases) {
+    for (const bool inMaskedGroup : {false, true}) {
+      if (item.targetIsLayer && inMaskedGroup) {
+        continue;
+      }
+      for (const Edit& edit : edits) {
+        const std::string label = std::string("id_retarget_pseudo_") + item.name + "_" + edit.name +
+                                  (inMaskedGroup ? "_masked_group" : "");
+        SCOPED_TRACE(label);
+        SVGDocument document = parseDocument(
+            std::string(R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="200" height="100">
+              <style>)svg") +
+            item.rule + R"svg(</style><defs>
+              <mask id="m" maskUnits="userSpaceOnUse" x="0" y="0" width="200" height="100">
+                <rect width="200" height="100" fill="white"/></mask>
+              <linearGradient id=")svg" +
+            edit.initialId + R"svg("><stop offset="0" stop-color="red"/></linearGradient>
+              <linearGradient id="b-def"><stop offset="0" stop-color="blue"/></linearGradient></defs>
+              <rect width="200" height="100" fill="white"/><g id="group")svg" +
+            (inMaskedGroup ? R"svg( mask="url(#m)">)svg" : ">") + item.content +
+            R"svg(</g><rect id="other" x="170" y="5" width="20" height="10" fill="green"/></svg>)svg");
+        const auto entityOf = [&](const char* selector) {
+          return document.querySelector(selector)->unsafeEntityHandle().entity();
+        };
+        const Entity otherEntity = entityOf("#other");
+        CompositorController compositor(document, renderer_, config);
+        compositor.renderFrame(viewport_);
+        ASSERT_EQ(compositor.promoteEntity(otherEntity, InteractionHint::Selection),
+                  CompositorController::PromoteResult::PromotedLayer);
+        compositor.renderFrame(viewport_);
+        compositor.renderFrame(viewport_);
+
+        if (item.targetIsLayer || inMaskedGroup) {
+          const Entity layerEntity = entityOf(inMaskedGroup ? "#group" : "#target");
+          const CompositorLayer* layer = compositor.findLayerForTest(layerEntity);
+          ASSERT_THAT(layer, testing::NotNull());
+          EXPECT_THAT(layer->isImmediate(), testing::IsFalse());
+          EXPECT_THAT(layer->firstEntity(), testing::Eq(layerEntity));
+          if (item.targetIsLayer) {
+            EXPECT_THAT(layer->lastEntity(), testing::Eq(layerEntity))
+                << "the layer must hold the tspan alone";
+          }
+        } else {
+          EXPECT_THAT(compositor.layerCount(), testing::Eq(1u))
+              << "only #other has a layer, so the text is in a static segment";
+        }
+        const auto otherTileGeneration = [&]() -> std::optional<uint64_t> {
+          const std::vector<CompositorTile> tiles =
+              compositor.snapshotTilesForUpload(CompositorTileBitmapPayload::MetadataOnly);
+          const auto tile = std::ranges::find(tiles, otherEntity, &CompositorTile::layerEntity);
+          return tile != tiles.end() ? std::make_optional(tile->generation) : std::nullopt;
+        };
+        const std::optional<uint64_t> generationBefore = otherTileGeneration();
+        ASSERT_THAT(generationBefore, testing::Ne(std::nullopt));
+        const RendererBitmap before = renderer_.takeSnapshot();
+
+        edit.apply(document);
+        compositor.renderFrame(viewport_);
+        EXPECT_THAT(otherTileGeneration(), testing::Eq(generationBefore))
+            << "an unrelated promoted layer must not be drawn again";
+        const RendererBitmap composited = renderer_.takeSnapshot();
+
+        SVGDocument fresh = parseDocument(document.source());
+        svg::Renderer referenceRenderer;
+        RendererDriver(referenceRenderer).draw(fresh, viewport_, Transform2d());
+        const RendererBitmap reference = referenceRenderer.takeSnapshot();
+
+        EXPECT_THAT(editor::tests::IdentityMismatchCount(before, reference, label + "_premise"),
+                    testing::Gt(0))
+            << "the edit must change what the text draws";
+        editor::tests::CompareBitmapToBitmap(composited, reference, label,
+                                             editor::tests::PixelmatchIdentityParams());
+      }
     }
   }
 }
@@ -1776,15 +1902,8 @@ TEST_F(CompositorGoldenTest, IdEditMatchingNonSubjectCssSelectorsRedrawsAffected
     RendererDriver(referenceRenderer).draw(document, viewport_, Transform2d());
     const RendererBitmap reference = referenceRenderer.takeSnapshot();
 
-    int changed = -1;
-    {
-      testing::TestPartResultArray ignored;
-      testing::ScopedFakeTestPartResultReporter capture(
-          testing::ScopedFakeTestPartResultReporter::INTERCEPT_ONLY_CURRENT_THREAD, &ignored);
-      editor::tests::CompareBitmapToBitmap(before, reference,
-                                           std::string("id_css_selector_") + item.name + "_premise",
-                                           editor::tests::PixelmatchIdentityParams(), &changed);
-    }
+    const int changed = editor::tests::IdentityMismatchCount(
+        before, reference, std::string("id_css_selector_") + item.name + "_premise");
     ASSERT_THAT(changed, testing::Gt(0)) << "the edit must change the affected element";
     editor::tests::CompareBitmapToBitmap(composited, reference,
                                          std::string("id_css_selector_") + item.name,
@@ -1833,14 +1952,8 @@ TEST_F(CompositorGoldenTest, IdEditRevealingDisplayNoneElementPreservesUnrelated
   RendererDriver(referenceRenderer).draw(document, viewport_, Transform2d());
   const RendererBitmap reference = referenceRenderer.takeSnapshot();
 
-  int changed = -1;
-  {
-    testing::TestPartResultArray ignored;
-    testing::ScopedFakeTestPartResultReporter capture(
-        testing::ScopedFakeTestPartResultReporter::INTERCEPT_ONLY_CURRENT_THREAD, &ignored);
-    editor::tests::CompareBitmapToBitmap(before, reference, "id_reveal_display_none_premise",
-                                         editor::tests::PixelmatchIdentityParams(), &changed);
-  }
+  const int changed =
+      editor::tests::IdentityMismatchCount(before, reference, "id_reveal_display_none_premise");
   ASSERT_THAT(changed, testing::Gt(0));
   editor::tests::CompareBitmapToBitmap(composited, reference, "id_reveal_display_none",
                                        editor::tests::PixelmatchIdentityParams());
@@ -1873,16 +1986,41 @@ TEST_F(CompositorGoldenTest, IdEditRetargetingSmilAnimationRedrawsTarget) {
   RendererDriver(referenceRenderer).draw(document, viewport_, Transform2d());
   const RendererBitmap reference = referenceRenderer.takeSnapshot();
 
-  int changed = -1;
-  {
-    testing::TestPartResultArray ignored;
-    testing::ScopedFakeTestPartResultReporter capture(
-        testing::ScopedFakeTestPartResultReporter::INTERCEPT_ONLY_CURRENT_THREAD, &ignored);
-    editor::tests::CompareBitmapToBitmap(before, reference, "id_smil_retarget_premise",
-                                         editor::tests::PixelmatchIdentityParams(), &changed);
-  }
+  const int changed =
+      editor::tests::IdentityMismatchCount(before, reference, "id_smil_retarget_premise");
   ASSERT_THAT(changed, testing::Gt(0));
   editor::tests::CompareBitmapToBitmap(composited, reference, "id_smil_retarget",
+                                       editor::tests::PixelmatchIdentityParams());
+}
+
+// After too many `id` edits before one frame, everything is drawn again, also what refers to an id.
+TEST_F(CompositorGoldenTest, TooManyIdEditsRedrawReferences) {
+  SVGDocument document = parseDocument(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="200" height="100">
+      <linearGradient id="g"><stop offset="0" stop-color="red"/></linearGradient>
+      <rect width="200" height="100" fill="white"/>
+      <rect x="10" y="10" width="60" height="40" fill="url(#ref) green"/>
+      <rect id="other" x="150" y="10" width="30" height="30" fill="blue"/>
+    </svg>)svg");
+  CompositorController compositor(document, renderer_);
+  compositor.renderFrame(viewport_);
+  const Entity otherEntity = document.querySelector("#other")->unsafeEntityHandle().entity();
+  ASSERT_EQ(compositor.promoteEntity(otherEntity, InteractionHint::Selection),
+            CompositorController::PromoteResult::PromotedLayer);
+  compositor.renderFrame(viewport_);
+
+  SVGElement gradient = *document.querySelector("#g");
+  for (int i = 0; i < 1100; ++i) {
+    gradient.setId("g" + std::to_string(i));
+  }
+  gradient.setId("ref");
+  ASSERT_TRUE(document.unsafeRegistry().ctx().get<components::RenderTreeState>().tooManyChangedIds);
+  compositor.renderFrame(viewport_);
+
+  svg::Renderer referenceRenderer;
+  RendererDriver(referenceRenderer).draw(document, viewport_, Transform2d());
+  editor::tests::CompareBitmapToBitmap(renderer_.takeSnapshot(), referenceRenderer.takeSnapshot(),
+                                       "too_many_id_edits",
                                        editor::tests::PixelmatchIdentityParams());
 }
 
@@ -2267,15 +2405,8 @@ TEST_F(CompositorGoldenTest, TextPathTargetChangeReLaysOutTheText) {
       driver.draw(document);
       const RendererBitmap reference = renderer_.takeSnapshot();
 
-      int changed = -1;
-      {
-        testing::TestPartResultArray ignored;
-        testing::ScopedFakeTestPartResultReporter capture(
-            testing::ScopedFakeTestPartResultReporter::INTERCEPT_ONLY_CURRENT_THREAD, &ignored);
-        editor::tests::CompareBitmapToBitmap(before, reference,
-                                             std::string("textpath_target_premise_") + edit.name,
-                                             editor::tests::PixelmatchIdentityParams(), &changed);
-      }
+      const int changed = editor::tests::IdentityMismatchCount(
+          before, reference, std::string("textpath_target_premise_") + edit.name);
       ASSERT_THAT(changed, testing::Gt(0)) << "the edit must change the text layout";
       editor::tests::CompareBitmapToBitmap(composited, reference,
                                            std::string("textpath_target_") + edit.name,
@@ -2293,7 +2424,7 @@ TEST_F(CompositorGoldenTest, PaintServerContentAndStopEditsRedrawReferencingElem
     const char* editAttribute;
     const char* editValue;
   };
-  const std::array<PaintEditCase, 12> cases = {{
+  const std::array<PaintEditCase, 16> cases = {{
       {"promoted_rect_pattern_content",
        R"svg(
          <svg xmlns="http://www.w3.org/2000/svg" width="200" height="100">
@@ -2341,6 +2472,64 @@ TEST_F(CompositorGoldenTest, PaintServerContentAndStopEditsRedrawReferencingElem
            <text id="target" x="10" y="75" font-size="60" fill="black">H<tspan fill="url(#p)">i</tspan></text>
          </svg>)svg",
        "#other", "#cell", "fill", "red"},
+      {"masked_first_line_gradient_stop",
+       R"svg(
+         <svg xmlns="http://www.w3.org/2000/svg" width="200" height="100">
+           <style>text::first-line { fill: url(#g) }</style>
+           <rect width="200" height="100" fill="white"/>
+           <defs><mask id="m" maskUnits="userSpaceOnUse" x="0" y="0" width="200" height="100">
+             <rect width="200" height="100" fill="white"/></mask></defs>
+           <defs><linearGradient id="g">
+             <stop id="s1" offset="0%" stop-color="green"/>
+             <stop offset="100%" stop-color="blue"/>
+           </linearGradient></defs>
+           <g id="target" mask="url(#m)"><text x="10" y="75" font-size="60">Hi</text></g>
+         </svg>)svg",
+       nullptr, "#s1", "stop-color", "red"},
+      {"masked_first_letter_stroke_gradient_stop",
+       R"svg(
+         <svg xmlns="http://www.w3.org/2000/svg" width="200" height="100">
+           <style>text::first-letter { stroke: url(#g); stroke-width: 4 }</style>
+           <rect width="200" height="100" fill="white"/>
+           <defs><mask id="m" maskUnits="userSpaceOnUse" x="0" y="0" width="200" height="100">
+             <rect width="200" height="100" fill="white"/></mask></defs>
+           <defs><linearGradient id="g">
+             <stop id="s1" offset="0%" stop-color="green"/>
+             <stop offset="100%" stop-color="blue"/>
+           </linearGradient></defs>
+           <g id="target" mask="url(#m)"><text x="10" y="75" font-size="60"><tspan>Hi</tspan></text></g>
+         </svg>)svg",
+       nullptr, "#s1", "stop-color", "red"},
+      {"masked_used_first_line_gradient_stop",
+       R"svg(
+         <svg xmlns="http://www.w3.org/2000/svg" width="200" height="100">
+           <style>text::first-line { fill: url(#g) }</style>
+           <rect width="200" height="100" fill="white"/>
+           <defs><mask id="m" maskUnits="userSpaceOnUse" x="0" y="0" width="200" height="100">
+             <rect width="200" height="100" fill="white"/></mask></defs>
+           <defs><linearGradient id="g">
+             <stop id="s1" offset="0%" stop-color="green"/>
+             <stop offset="100%" stop-color="blue"/>
+           </linearGradient></defs>
+           <defs><text id="source" x="10" y="75" font-size="60">Hi</text></defs>
+           <g id="target" mask="url(#m)"><use href="#source"/></g>
+         </svg>)svg",
+       nullptr, "#s1", "stop-color", "red"},
+      {"masked_used_first_line_variable_gradient_stop",
+       R"svg(
+         <svg xmlns="http://www.w3.org/2000/svg" width="200" height="100">
+           <style>text::first-line { fill: var(--paint, blue) }</style>
+           <rect width="200" height="100" fill="white"/>
+           <defs><mask id="m" maskUnits="userSpaceOnUse" x="0" y="0" width="200" height="100">
+             <rect width="200" height="100" fill="white"/></mask></defs>
+           <defs><linearGradient id="g">
+             <stop id="s1" offset="0%" stop-color="green"/>
+             <stop offset="100%" stop-color="blue"/>
+           </linearGradient></defs>
+           <defs><text id="source" x="10" y="75" font-size="60">Hi</text></defs>
+           <g id="target" mask="url(#m)"><use href="#source" style="--paint: url(#g)"/></g>
+         </svg>)svg",
+       nullptr, "#s1", "stop-color", "red"},
       {"promoted_rect_linear_gradient_stop",
        R"svg(
          <svg xmlns="http://www.w3.org/2000/svg" width="200" height="100">
@@ -2477,15 +2666,8 @@ TEST_F(CompositorGoldenTest, PaintServerContentAndStopEditsRedrawReferencingElem
     driver.draw(document);
     const RendererBitmap reference = renderer_.takeSnapshot();
 
-    int changed = -1;
-    {
-      testing::TestPartResultArray ignored;
-      testing::ScopedFakeTestPartResultReporter capture(
-          testing::ScopedFakeTestPartResultReporter::INTERCEPT_ONLY_CURRENT_THREAD, &ignored);
-      editor::tests::CompareBitmapToBitmap(before, reference,
-                                           std::string("paint_edit_premise_") + testCase.name,
-                                           editor::tests::PixelmatchIdentityParams(), &changed);
-    }
+    const int changed = editor::tests::IdentityMismatchCount(
+        before, reference, std::string("paint_edit_premise_") + testCase.name);
     ASSERT_THAT(changed, testing::Gt(0)) << "the edit must change the rendered output";
     editor::tests::CompareBitmapToBitmap(composited, reference,
                                          std::string("paint_edit_") + testCase.name,
@@ -2592,15 +2774,8 @@ TEST_F(CompositorGoldenTest, UseInsidePatternOrMarkerPrecedingTargetLayerRedraws
       driver.draw(document);
       const RendererBitmap reference = renderer_.takeSnapshot();
 
-      int changed = -1;
-      {
-        testing::TestPartResultArray ignored;
-        testing::ScopedFakeTestPartResultReporter capture(
-            testing::ScopedFakeTestPartResultReporter::INTERCEPT_ONLY_CURRENT_THREAD, &ignored);
-        editor::tests::CompareBitmapToBitmap(initial, reference,
-                                             std::string("use_paint_premise_") + testCase.name,
-                                             editor::tests::PixelmatchIdentityParams(), &changed);
-      }
+      const int changed = editor::tests::IdentityMismatchCount(
+          initial, reference, std::string("use_paint_premise_") + testCase.name);
       ASSERT_THAT(changed, testing::Gt(0)) << "translating #target must change the rendered output";
       editor::tests::CompareBitmapToBitmap(composited, reference,
                                            std::string("use_paint_") + testCase.name,
@@ -2933,15 +3108,8 @@ TEST_F(CompositorGoldenTest, StylesheetPathGeometryEditRedrawsPathAndTextPath) {
                   testing::DoubleNear(
                       freshLabel->cast<SVGTextContentElement>().getComputedTextLength(), 1e-3));
 
-      int changed = -1;
-      {
-        testing::TestPartResultArray ignored;
-        testing::ScopedFakeTestPartResultReporter capture(
-            testing::ScopedFakeTestPartResultReporter::INTERCEPT_ONLY_CURRENT_THREAD, &ignored);
-        editor::tests::CompareBitmapToBitmap(before, reference,
-                                             std::string("style_d_premise_") + testCase.name,
-                                             editor::tests::PixelmatchIdentityParams(), &changed);
-      }
+      const int changed = editor::tests::IdentityMismatchCount(
+          before, reference, std::string("style_d_premise_") + testCase.name);
       ASSERT_THAT(changed, testing::Gt(0)) << "the edit must change the rendered output";
       editor::tests::CompareBitmapToBitmap(updated, reference,
                                            std::string("style_d_retained_") + testCase.name,
@@ -3785,21 +3953,6 @@ RendererBitmap ComposeStrokeReachScene(svg::Renderer& renderer, std::string_view
   return renderer.takeSnapshot();
 }
 
-/// Number of pixels in which @p actual differs from @p expected under identity comparison, for
-/// premises; the comparison's own failure is captured rather than reported.
-int IdentityMismatchCount(const RendererBitmap& actual, const RendererBitmap& expected,
-                          std::string_view label) {
-  int mismatchedPixels = -1;
-  testing::TestPartResultArray differences;
-  {
-    testing::ScopedFakeTestPartResultReporter capture(
-        testing::ScopedFakeTestPartResultReporter::INTERCEPT_ONLY_CURRENT_THREAD, &differences);
-    editor::tests::CompareBitmapToBitmap(
-        actual, expected, label, editor::tests::PixelmatchIdentityParams(), &mismatchedPixels);
-  }
-  return mismatchedPixels;
-}
-
 class CompositorStrokeReachTest : public testing::TestWithParam<StrokeReachCase> {
 protected:
   svg::Renderer renderer_;
@@ -3814,7 +3967,8 @@ TEST_P(CompositorStrokeReachTest, StrokeReachingOntoTheCanvasKeepsItsPixels) {
   const RendererBitmap reference = ComposeStrokeReachScene(
       renderer_, item.slot,
       R"svg(<rect x="100" y="50" width="1" height="1" fill-opacity="0"/>)svg");
-  ASSERT_THAT(IdentityMismatchCount(reference, background, std::string(item.name) + "_premise"),
+  ASSERT_THAT(editor::tests::IdentityMismatchCount(reference, background,
+                                                   std::string(item.name) + "_premise"),
               ::testing::Gt(0))
       << "The stroke must paint pixels on the canvas for this case to mean anything";
 
@@ -4788,7 +4942,7 @@ TEST_F(CompositorGoldenTest, RootOpacityWithMaskedChildOnCachedRootLayer) {
 }
 
 TEST_F(CompositorGoldenTest, RootOpacityWithFilteredChildOnCachedRootLayer) {
-#if !defined(DONNER_FILTERS_ENABLED) && !defined(DONNER_COMPOSITOR_TEST_GEODE)
+#ifndef DONNER_FILTERS_ENABLED
   GTEST_SKIP() << "Filtered child case requires filter rendering";
 #endif
   for (const MandatoryHintScope scope : {MandatoryHintScope::All, MandatoryHintScope::FilterOnly}) {
@@ -4858,7 +5012,7 @@ TEST_F(CompositorGoldenTest, RootOpacityAndBackgroundColorWithEffectChildrenOnCa
            EffectCase{"filter", "filter=\"url(#blur)\"", true},
        }) {
     SCOPED_TRACE(testCase.name);
-#if !defined(DONNER_FILTERS_ENABLED) && !defined(DONNER_COMPOSITOR_TEST_GEODE)
+#ifndef DONNER_FILTERS_ENABLED
     if (testCase.requiresFilters) {
       continue;
     }
@@ -4923,7 +5077,7 @@ TEST_F(CompositorGoldenTest, GroupOpacityWithEffectChildrenDoesNotDoubleComposit
            EffectCase{"filter", "filter=\"url(#blur)\"", true},
        }) {
     SCOPED_TRACE(testCase.name);
-#if !defined(DONNER_FILTERS_ENABLED) && !defined(DONNER_COMPOSITOR_TEST_GEODE)
+#ifndef DONNER_FILTERS_ENABLED
     if (testCase.requiresFilters) {
       continue;
     }

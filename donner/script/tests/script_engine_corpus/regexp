@@ -1,0 +1,2 @@
+const s = "aaaab".replace(/(a+)+b/g, (m) => m.length);
+[..."x\u{1F600}y"].join();

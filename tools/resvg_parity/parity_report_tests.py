@@ -1488,6 +1488,8 @@ class ParityReportTests(unittest.TestCase):
                 ("    case RendererBackendFeature::FilterEffects: return true;",
                  "    case RendererBackendFeature::FilterEffects: return false;",
                  "Geode capability FilterEffects differs"),
+                ("#ifdef DONNER_FILTERS_ENABLED\n", "#ifdef DONNER_GEODE_WGPU_REFERENCE\n",
+                 "Geode capability FilterEffects differs"),
             ],
             "ImageComparisonTestFixture.cc": [
                 ("mode == ComparisonMode::GeodeGolden &&\n",

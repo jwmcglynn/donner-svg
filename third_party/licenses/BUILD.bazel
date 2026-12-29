@@ -131,6 +131,15 @@ license(
     package_version = "1.0.3",
 )
 
+license(
+    name = "quickjs-ng",
+    package_name = "QuickJS-NG",
+    license_kinds = ["@rules_license//licenses/spdx:MIT"],
+    license_text = "quickjs-ng.LICENSE.txt",
+    package_url = "https://github.com/quickjs-ng/quickjs",
+    package_version = "0.19.0",
+)
+
 # FreeType's upstream BUILD.bazel overlay only uses the legacy
 # `licenses(["notice"])` declaration and does not export `LICENSE.TXT`, so we
 # ship a local copy of FreeType's combined LICENSE.TXT + FTL.TXT text.
@@ -445,6 +454,7 @@ ALL_KNOWN_LICENSES = [
     ":libwebp",
     ":zlib",
     ":dav1d",
+    ":quickjs-ng",
 ]
 
 GEODE_EDITOR_LICENSES = [

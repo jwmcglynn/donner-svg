@@ -134,6 +134,7 @@ private:
   }
   void append(const Lengthd& value) { appendMembers<3>(value); }
   void append(const LineHeight& value) { appendMembers<4>(value); }
+  void append(const FontStyleValue& value) { appendMembers<2>(value); }
   void append(const FontVariationAxis& value) { appendMembers<3>(value); }
   void append(const Vector2d& value) { appendMembers<2>(value); }
   void append(const TransformOrigin& value) { appendMembers<2>(value); }
@@ -147,7 +148,8 @@ private:
   void append(const PaintOrder& value) { appendMembers<1>(value); }
   void append(const TextDecorationThickness& value) { appendMembers<2>(value); }
   void append(const Cursor& value) { appendMembers<2>(value); }
-  void append(const CursorImage& value) { appendMembers<2>(value); }
+  void append(const CursorImage& value) { appendMembers<3>(value); }
+  void append(const CursorImageSetOption& value) { appendMembers<3>(value); }
   void append(const FilterEffect& value) { appendMembers<1>(value); }
   void append(const FilterEffect::Blur& value) { appendMembers<2>(value); }
   void append(const FilterEffect::ElementReference& value) { appendMembers<1>(value); }

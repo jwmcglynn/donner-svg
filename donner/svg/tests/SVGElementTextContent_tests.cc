@@ -10,9 +10,11 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <tuple>
 #include <utility>
 
 #include "donner/base/ParseWarningSink.h"
+#include "donner/base/ThreadingConfig.h"
 #include "donner/base/Transform.h"
 #include "donner/base/tests/BaseTestUtils.h"
 #include "donner/base/tests/DomErrorTestUtils.h"
@@ -27,6 +29,7 @@
 #include "donner/svg/SVGTSpanElement.h"
 #include "donner/svg/SVGTextElement.h"
 #include "donner/svg/SVGTitleElement.h"
+#include "donner/svg/components/SVGDocumentContext.h"
 #include "donner/svg/components/text/TextComponent.h"
 #include "donner/svg/renderer/RenderingContext.h"
 
@@ -157,7 +160,9 @@ TEST(SVGElementTextContent, ReadsDeeplyNestedElements) {
   title.setTextContent("deep");
   parent.appendChild(title);
 
-  document.setThreadingMode(ThreadingMode::ConcurrentDom);  // The read is on another thread.
+  if (kThreadingEnabled) {
+    document.setThreadingMode(ThreadingMode::ConcurrentDom);  // The read is on another thread.
+  }
   // A read that recursed once per level would overflow this stack.
   EXPECT_THAT(TextContentOnSmallStack(top), Eq("deep"));
 }
@@ -219,6 +224,8 @@ INSTANTIATE_TEST_SUITE_P(
                     ContentCase{"Metadata", "metadata", "<x:a xmlns:x='urn:x'>b</x:a>"},
                     ContentCase{"Style", "style", "<![CDATA[rect{}]]>"},
                     ContentCase{"EmptyStyle", "style", ""},
+                    ContentCase{"Script", "script", "a<![CDATA[<b]]>"},
+                    ContentCase{"EmptyScript", "script", ""},
                     ContentCase{"EmptyCDataStyle", "style", "<![CDATA[]]>"}),
     [](const testing::TestParamInfo<ContentCase>& info) { return std::string(info.param.name); });
 
@@ -326,6 +333,54 @@ TEST(SVGElementTextContent, SetterWithAnEmptyTextMakesADetachedElementEmpty) {
   EXPECT_THAT(group.setTextContent(""), Succeeds());
 
   EXPECT_THAT(group.isEmptyForSelector(), Eq(true));
+}
+
+// Each check looks at every stylesheet.
+TEST(SVGElementTextContent, ManyTextsNeedOnlyAFewChecksOfTheStylesheets) {
+  std::string texts;
+  for (int i = 0; i < 100; ++i) {
+    texts += "<![CDATA[a]]>b<!-- c -->";
+  }
+  const auto checksFor = [](SVGDocument& document, const auto& change) {
+    const auto& context = document.registry().ctx().get<components::SVGDocumentContext>();
+    const std::uint64_t before = context.textContentStyleChecks;
+    change();
+    return context.textContentStyleChecks - before;
+  };
+  for (const std::string_view tag : {"g", "text", "title", "style", "script"}) {
+    for (const bool isRemoved : {false, true}) {
+      for (const std::string_view newText : {"", "new"}) {
+        SCOPED_TRACE(testing::Message() << tag << (isRemoved ? " removed '" : " '") << newText);
+        SVGDocument document =
+            Parse("<" + std::string(tag) + " id=\"e\">" + texts + "</" + std::string(tag) + ">");
+        SVGElement element = Get(document, "#e");
+        EXPECT_THAT(checksFor(document, [&] { std::ignore = element.cloneNode(true); }), Eq(0u));
+        if (isRemoved) {
+          element.remove();
+        }
+        EXPECT_THAT(checksFor(document, [&] { std::ignore = element.setTextContent(newText); }),
+                    testing::Le(4u));
+      }
+    }
+  }
+}
+
+// The texts around the removed element are one text in the source, so the children are built again.
+TEST(SVGElementTextContent, InsertingManyTextsNeedsOnlyAFewChecksOfTheStylesheets) {
+  std::string texts;
+  for (int i = 0; i < 100; ++i) {
+    texts += "<![CDATA[a]]>";
+  }
+  SVGDocument document = Parse(R"(<g id="g">x<a/>y)" + texts + "</g>");
+  SVGElement group = Get(document, "#g");
+  group.remove();
+  group.firstChild()->remove();
+  const auto& context = document.registry().ctx().get<components::SVGDocumentContext>();
+  const std::uint64_t before = context.textContentStyleChecks;
+  document.svgElement().appendChild(group);
+  EXPECT_THAT(context.textContentStyleChecks - before, testing::Le(4u));
+  EXPECT_THAT(group.textContent(), Eq("xy" + std::string(100, 'a')));
+  EXPECT_THAT(document.source(), testing::HasSubstr("<g id=\"g\">xy" + texts + "</g>"));
 }
 
 TEST(SVGElementTextContent, RefusedTextKeepsAnimatedValues) {
@@ -712,6 +767,9 @@ TEST(SVGElementTextContent, SetterRestylesForEmptyWithoutSource) {
 }
 
 TEST(SVGElementTextContent, SetterWorksInConcurrentDomMode) {
+  if (!kThreadingEnabled) {
+    GTEST_SKIP() << "Documents have no locks without threading";
+  }
   SVGDocument document = Parse(kMixed);
   document.setThreadingMode(ThreadingMode::ConcurrentDom);
   SVGElement text = Get(document, "#t");

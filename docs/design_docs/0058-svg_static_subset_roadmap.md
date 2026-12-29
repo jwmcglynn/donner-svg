@@ -72,8 +72,9 @@ loading, a set of masking/clipping and filter edge cases, and CPU/GPU renderer p
   - [ ] `<svg>` with no explicit size: compute bounds from content.
 - [ ] Milestone 3: Masking and clipping edge cases
   - [x] Vector text children inside `clipPath` and text objectBoundingBox clip-unit plumbing.
-  - [ ] Bitmap-only glyph clip silhouettes; keep the transformed-text oracle difference classified
-        until broader browser review is complete.
+  - [x] Bitmap-only glyph clip silhouettes.
+  - [ ] Broader browser review of the transformed-text oracle difference, which stays classified
+        until then.
   - [ ] Nested clip-path intersection (currently a GPU-backend TODO; align both backends).
   - [x] `mask-type: luminance` and `mask-type: alpha` on both renderers.
   - [ ] Remaining `maskUnits` / `maskContentUnits` edge cases, transformed regions, and

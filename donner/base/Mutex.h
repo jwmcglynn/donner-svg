@@ -2,7 +2,7 @@
 /// @file
 /// The lock, condition-variable, and once-flag types of Donner's own shared state.
 
-#include <mutex>  // std::lock_guard, std::unique_lock, and std::mutex when threaded
+#include <mutex>
 #include <tuple>
 #include <utility>
 

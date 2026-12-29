@@ -20,6 +20,7 @@
 #include "donner/base/xml/XMLQualifiedName.h"
 #include "donner/svg/ElementType.h"
 #include "donner/svg/SVGDocumentHandle.h"
+#include "donner/svg/core/Event.h"
 #include "donner/svg/core/TransformFunction.h"
 #include "donner/svg/properties/PaintServer.h"
 
@@ -126,6 +127,9 @@ public:
   Registry* unsafeRegistry() const {
     return documentHandle_ ? &documentHandle_->registry() : nullptr;
   }
+
+  /// Get the retained document storage, or null for an empty anchor.
+  const SVGDocumentHandle& documentHandle() const UTILS_LIFETIME_BOUND { return documentHandle_; }
 
   /// Acquire read access to this anchor's document.
   DocumentReadAccess readAccess() const {
@@ -262,9 +266,11 @@ private:
 class SVGElement {
   friend class donner::editor::AsyncSVGDocument;
   friend class donner::editor::CapturedPresentation;
+  friend class DomEvent;
   friend class DonnerController;
   friend class SVGUseElement;
   friend class SVGDocument;
+  friend class SVGElementRef;
   friend std::optional<ParseDiagnostic> ApplyLoadedCommonAttribute(
       SVGElement& element, const xml::XMLQualifiedNameRef& name, std::string_view value,
       bool* consumedAsPresentationAttribute);
@@ -350,6 +356,22 @@ public:
 
   /// Get the owning XML qualified tag name for this element.
   xml::XMLQualifiedName tagName() const;
+
+  /**
+   * Get the URI of the namespace that this element is in, or std::nullopt if it is in none. An
+   * element that Donner created is in the SVG namespace, also before it is inserted.
+   */
+  std::optional<RcString> namespaceUri() const;
+
+  /**
+   * Get the URI of the namespace that a prefix stands for at this element. For an element that is
+   * not in the document, this also uses the declarations of the root element of the document.
+   *
+   * @param prefix Prefix to look up. An empty prefix gives the default namespace.
+   * @return The URI, which is empty for a default namespace that `xmlns=""` turned off, or
+   * std::nullopt if nothing declares the prefix.
+   */
+  std::optional<RcString> lookupNamespaceUri(std::string_view prefix) const;
 
   /// Get the owning XML qualified tag name if this handle still has XML tree identity.
   std::optional<xml::XMLQualifiedName> tryTagName() const;
@@ -577,6 +599,14 @@ public:
   SmallVector<xml::XMLQualifiedNameRef, 10> attributes() const;
 
   /**
+   * Whether \ref setAttribute accepts a name. The prefix can be given separately or as part of the
+   * name, as in `xlink:href`.
+   *
+   * @param name Name of an attribute.
+   */
+  static bool IsValidAttributeName(const xml::XMLQualifiedNameRef& name);
+
+  /**
    * Set the value of a generic XML attribute, which may be either a presentation attribute or
    * custom user-provided attribute.
    *
@@ -777,6 +807,54 @@ public:
   void remove();
 
   /**
+   * Call a function when an event with the name \p type reaches this element. Works like the DOM's
+   * `addEventListener`, but a function that is added twice is called twice.
+   *
+   * The document owns the function until the listener or the element is removed. A handle to an
+   * element or to the document that the function keeps therefore keeps the document in memory; use
+   * \ref DomEvent::currentTarget and \ref DomEvent::target instead. The function can be destroyed
+   * while the document is changing, so the destructors of what it keeps must not use the document.
+   * Releasing handles is safe.
+   *
+   * @param type Name of the event, such as `click`, or any other name that the application sends.
+   * @param callback Function to call. It can change the document. With
+   * \ref donner::svg::ThreadingMode::ConcurrentDom, it runs on the thread that sends the event.
+   * @param options When and how to call it.
+   * @return Identifies the listener for \ref removeEventListener. Empty if \p callback is empty,
+   * which adds nothing.
+   */
+  ListenerHandle addEventListener(std::string_view type, EventCallback callback,
+                                  const EventListenerOptions& options = {});
+
+  /**
+   * Remove an event listener. If this thread is sending its event, the listener is not called any
+   * more. Another thread that is sending it can still be in the listener, or just about to call it.
+   *
+   * @param listener Result of \ref addEventListener.
+   * @return False if this element does not have this listener.
+   */
+  bool removeEventListener(ListenerHandle listener);
+
+  /**
+   * Send an event to this element and call the listeners that it reaches: first the capturing ones
+   * from the document down to this element, then the others at this element and, if the event
+   * bubbles, up to the document. Changes that a listener makes to the tree do not change which
+   * elements the event reaches.
+   *
+   * Afterwards, declarative animations that wait for the event at one of the elements get it. They
+   * do not get it at an element where \ref DomEvent::stopPropagation kept it away or a listener
+   * called \ref DomEvent::preventDefault.
+   *
+   * @pre In \ref donner::svg::ThreadingMode::ConcurrentDom, this thread does not hold access to the
+   * document.
+   *
+   * @param event Event to send. It can be sent again afterwards.
+   * @return False if a listener called \ref DomEvent::preventDefault, or `InvalidStateError` if
+   * \p event is already being sent.
+   */
+  Expected<bool, DomError> dispatchEvent(DomEvent& event) const;
+
+  /**
    * Get the text of this element and all its descendants in document order, as the DOM's
    * `textContent` does. CDATA sections count, comments and processing instructions do not.
    *
@@ -785,6 +863,18 @@ public:
    * elements there.
    */
   RcString textContent() const;
+
+  /// Size of the text directly inside an element. See \ref directTextSize.
+  struct TextSize {
+    std::size_t nodes = 0;  ///< Number of text nodes and CDATA sections.
+    std::size_t bytes = 0;  ///< Length of all of them.
+  };
+
+  /**
+   * Measure the text directly inside this element. Unlike \ref textContent, this includes text that
+   * the element does not use. \ref cloneNode copies all of it.
+   */
+  TextSize directTextSize() const;
 
   /**
    * Replace all children of this element with \p text, as the DOM's `textContent` does. This

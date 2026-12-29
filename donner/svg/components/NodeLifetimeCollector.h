@@ -52,6 +52,14 @@ public:
   static void CollectPutOff(Registry& registry);
 
   /**
+   * Free the tree of \p root if no public handle refers to a node in it. Call this after \p root
+   * was removed from its parent and queued.
+   *
+   * @param root Root of a detached tree.
+   */
+  static void CollectRemoved(EntityHandle root);
+
+  /**
    * Free the detached subtree that contains \p node if no public handle refers to a node in it.
    * Call this after the last public handle to \p node went away.
    *

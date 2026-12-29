@@ -53,6 +53,7 @@
 #include "donner/svg/core/DominantBaseline.h"
 #include "donner/svg/core/FontMetricsProvider.h"
 #include "donner/svg/text/BidiParagraph.h"
+#include "donner/svg/text/BitmapGlyphSilhouette.h"
 #include "donner/svg/text/GraphemeBreak.h"
 #include "donner/svg/text/OpenTypeVariations.h"
 #ifdef DONNER_TEXT_ENABLED
@@ -457,6 +458,9 @@ TextLayoutParams buildTextLayoutParams(Registry& registry, EntityHandle handle,
   params.writingMode = properties.writingMode.get().value();
   params.fontKerning = properties.fontKerning.get().value();
   params.fontSizeAdjust = properties.fontSizeAdjust.get().value();
+  params.fontWeight = properties.fontWeight.get().value();
+  params.fontStyle = properties.fontStyle.get().value();
+  params.fontStretch = static_cast<FontStretch>(properties.fontStretch.get().value());
   params.letterSpacingPx = properties.letterSpacing.get().value().toPixels(
       params.viewBox, params.fontMetrics, Lengthd::Extent::X);
   params.wordSpacingPx = properties.wordSpacing.get().value().toPixels(
@@ -464,9 +468,8 @@ TextLayoutParams buildTextLayoutParams(Registry& registry, EntityHandle handle,
   params.textLength = textComp.textLength;
   params.lengthAdjust = components::PresentedLengthAdjust(registry, handle.entity());
 
-  // SVG2 inline-size: resolve the length to pixels in the inline (X) axis. A value <= 0 means no
-  // wrapping area. inline-size is non-inherited and applies to the <text> root, so it is read from
-  // the root element's computed style here.
+  // SPEC: SVG 2 section 11.4.1: `inline-size` is not inherited and applies to `<text>`, so it is
+  // read from the style of the text element.
   const Lengthd inlineSize = properties.inlineSize.get().value();
   params.inlineSizePx = inlineSize.toPixels(params.viewBox, params.fontMetrics, Lengthd::Extent::X);
   params.textIndentPx =
@@ -1087,7 +1090,7 @@ struct text_engine_detail::PseudoFontCache {
     double lineHeightValue = 0.0;
     Lengthd::Unit lineHeightUnit = Lengthd::Unit::None;
     int fontWeight = 400;
-    FontStyle fontStyle = FontStyle::Normal;
+    FontStyleValue fontStyle;
     int fontStretch = 100;
     bool fontOpticalSizing = true;
     bool hasFontSizeAdjust = false;
@@ -1138,7 +1141,8 @@ struct text_engine_detail::PseudoFontCache {
       combineHash(h, std::hash<double>()(key.lineHeightValue));
       combineHash(h, static_cast<std::size_t>(key.lineHeightUnit));
       combineHash(h, std::hash<int>()(key.fontWeight));
-      combineHash(h, static_cast<std::size_t>(key.fontStyle));
+      combineHash(h, static_cast<std::size_t>(key.fontStyle.style));
+      combineHash(h, std::hash<double>()(key.fontStyle.obliqueAngleDeg));
       combineHash(h, std::hash<int>()(key.fontStretch));
       combineHash(h, static_cast<std::size_t>(key.fontOpticalSizing) |
                          (static_cast<std::size_t>(key.hasFontSizeAdjust) << 1) |
@@ -2157,6 +2161,20 @@ bool PseudoOverridesFontFamily(const components::ComputedTextPseudoStylesCompone
           (isOccurrence && HasUnparsedPseudoFontFamily(pseudoStyles->firstLineRaw)));
 }
 
+/// The properties that the height of an inline box depends on.
+const components::ComputedTextComponent::TextSpan::PseudoPropertyMask& LineHeightPropertyMask() {
+  static const auto kMask = []() {
+    components::ComputedTextComponent::TextSpan::PseudoPropertyMask mask;
+    const PropertyRegistry proto;
+    const auto tuple = proto.allProperties();
+    PropertyRegistry::forEachProperty<0, PropertyRegistry::numProperties()>([&](auto index) {
+      mask.set(index.value, proto.isInlineBoxHeightProperty(&std::get<index.value>(tuple)));
+    });
+    return mask;
+  }();
+  return kMask;
+}
+
 void ResolveSpanTypography(Registry& registry, components::ComputedTextComponent::TextSpan& span,
                            Entity styleEntity, const PropertyRegistry& properties,
                            const components::ComputedTextPseudoStylesComponent* pseudoStyles,
@@ -2222,6 +2240,9 @@ std::size_t BaselineShiftPropertyIndex() {
   return kIndex;
 }
 
+/// Resolves how \p span aligns to its line and how far it is shifted from there. The box of
+/// `::first-letter` is inside the element that contains the letter, so its shift adds to that of
+/// the element.
 void ResolveSpanBaseline(Registry& registry, components::ComputedTextComponent::TextSpan& span,
                          Entity styleEntity, const PropertyRegistry& properties,
                          const TextStyleContext* styleContext, SpanMetricsCache& metrics,
@@ -2240,7 +2261,7 @@ void ResolveSpanBaseline(Registry& registry, components::ComputedTextComponent::
     }
     return;
   }
-  if (span.pseudoStyle && !pseudoOverridesBaselineShift) {
+  if (span.pseudoStyle) {
     const auto* baseStyle = registry.try_get<components::ComputedStyleComponent>(styleEntity);
     if (baseStyle && baseStyle->properties()) {
       const PropertyRegistry& baseProps = *baseStyle->properties();
@@ -2250,6 +2271,8 @@ void ResolveSpanBaseline(Registry& registry, components::ComputedTextComponent::
            metrics.get(styleEntity,
                        LengthNeedsMeasuredFont(shift) || StyleLengthsNeedMeasuredFont(baseProps))});
     }
+  }
+  if (span.pseudoStyle && !pseudoOverridesBaselineShift) {
     span.baselineShift = Lengthd(0, Lengthd::Unit::None);
   } else {
     span.baselineShiftKeyword = SpanBaselineKeywordFor(span.baselineShift);
@@ -2394,9 +2417,16 @@ struct OccurrenceLayoutStyleKeyHash {
   }
 };
 
+/// What the pseudo-element rules that apply to a span override.
+struct PseudoLayoutOverrides {
+  bool baselineShift = false;
+  /// True if `::first-letter` overrides a property in \ref LineHeightPropertyMask.
+  bool firstLetterLineHeight = false;
+};
+
 struct CachedOccurrenceLayoutStyle {
   std::shared_ptr<const PropertyRegistry> merged;
-  bool overridesBaselineShift = false;
+  PseudoLayoutOverrides overrides;
 };
 
 using OccurrenceLayoutStyleCache =
@@ -2412,7 +2442,7 @@ const PropertyRegistry* LookupOrResolveOccurrenceLayoutStyle(
     const components::ComputedTextComponent::TextSpan& span, Entity styleEntity,
     const PropertyRegistry* occurrenceProperties UTILS_LIFETIME_BOUND, SpanMetricsCache& metrics,
     OccurrenceLayoutStyleCache& occurrenceStyleCache UTILS_LIFETIME_BOUND,
-    bool& overridesBaselineShift,
+    PseudoLayoutOverrides& overrides,
     std::shared_ptr<const PropertyRegistry>* effectivePseudoStyle = nullptr) {
   auto firstLineMask = span.firstLineOverrideMask;
   auto firstLetterMask = span.firstLetterOverrideMask;
@@ -2426,7 +2456,7 @@ const PropertyRegistry* LookupOrResolveOccurrenceLayoutStyle(
                                      firstLineMask,
                                      firstLetterMask};
   if (const auto found = occurrenceStyleCache.find(key); found != occurrenceStyleCache.end()) {
-    overridesBaselineShift = found->second.overridesBaselineShift;
+    overrides = found->second.overrides;
     if (effectivePseudoStyle != nullptr) {
       *effectivePseudoStyle = found->second.merged;
     }
@@ -2449,15 +2479,18 @@ const PropertyRegistry* LookupOrResolveOccurrenceLayoutStyle(
       registry, textRootEntity, span.sourceEntity, styleEntity, *occurrenceProperties,
       span.hasFirstLinePseudoStyle, span.hasFirstLetterPseudoStyle, firstLineMask, firstLetterMask,
       &occMeta, &metricsResolver);
-  const bool overridesBaseline = merged.has_value() && occMeta.overridesBaselineShift;
+  const PseudoLayoutOverrides applied{
+      .baselineShift = merged.has_value() && occMeta.overridesBaselineShift,
+      .firstLetterLineHeight = merged.has_value() && occMeta.firstLetterOverridesLineHeight,
+  };
   std::shared_ptr<const PropertyRegistry> sharedMerged;
   if (merged.has_value()) {
     sharedMerged = std::make_shared<const PropertyRegistry>(std::move(*merged));
   }
   auto [inserted, ok] = occurrenceStyleCache.emplace(
-      key, CachedOccurrenceLayoutStyle{std::move(sharedMerged), overridesBaseline});
+      key, CachedOccurrenceLayoutStyle{std::move(sharedMerged), applied});
   (void)ok;
-  overridesBaselineShift = inserted->second.overridesBaselineShift;
+  overrides = inserted->second.overrides;
   if (effectivePseudoStyle != nullptr) {
     *effectivePseudoStyle = inserted->second.merged;
   }
@@ -2475,9 +2508,9 @@ const PropertyRegistry* ResolveSpanLayoutProperties(
     Entity styleEntity, const PropertyRegistry* occurrenceProperties UTILS_LIFETIME_BOUND,
     SpanMetricsCache& metrics,
     OccurrenceLayoutStyleCache& occurrenceStyleCache UTILS_LIFETIME_BOUND,
-    bool& overridesBaselineShift,
+    PseudoLayoutOverrides& overrides,
     std::shared_ptr<const PropertyRegistry>* effectivePseudoStyle = nullptr) {
-  overridesBaselineShift = false;
+  overrides = {};
   if (effectivePseudoStyle != nullptr) {
     effectivePseudoStyle->reset();
   }
@@ -2490,15 +2523,52 @@ const PropertyRegistry* ResolveSpanLayoutProperties(
   if (styleEntity != span.sourceEntity && occurrenceProperties != nullptr) {
     return LookupOrResolveOccurrenceLayoutStyle(
         registry, textRootEntity, pseudoStyles, span, styleEntity, occurrenceProperties, metrics,
-        occurrenceStyleCache, overridesBaselineShift, effectivePseudoStyle);
+        occurrenceStyleCache, overrides, effectivePseudoStyle);
   }
   const std::size_t baselineIdx = BaselineShiftPropertyIndex();
-  overridesBaselineShift = span.firstLineOverrideMask.test(baselineIdx) ||
-                           span.firstLetterOverrideMask.test(baselineIdx);
+  overrides = {
+      .baselineShift = span.firstLineOverrideMask.test(baselineIdx) ||
+                       span.firstLetterOverrideMask.test(baselineIdx),
+      .firstLetterLineHeight = span.hasFirstLetterPseudoStyle &&
+                               (span.firstLetterOverrideMask & LineHeightPropertyMask()).any(),
+  };
   if (effectivePseudoStyle != nullptr) {
     *effectivePseudoStyle = span.pseudoStyle;
   }
   return span.pseudoStyle.get();
+}
+
+/// Resolves the layout style of \p span, and writes the pseudo-element style that it uses to \p
+/// effectivePseudoStyle if that is not null.
+void ResolveSpanLayoutStyle(Registry& registry, Entity textRootEntity,
+                            const components::ComputedTextPseudoStylesComponent* pseudoStyles,
+                            components::ComputedTextComponent::TextSpan& span, const Box2d& viewBox,
+                            const TextStyleContext* styleContext,
+                            SpanFontFamilyLists& fontFamilyLists, SpanMetricsCache& metrics,
+                            OccurrenceLayoutStyleCache& occurrenceStyleCache,
+                            std::shared_ptr<const PropertyRegistry>* effectivePseudoStyle) {
+  if (span.sourceEntity == entt::null) {
+    return;
+  }
+
+  const ResolvedSpanStyle resolved = FindSpanStyle(registry, span.sourceEntity, styleContext);
+  PseudoLayoutOverrides overrides;
+  const PropertyRegistry* propertiesPtr =
+      ResolveSpanLayoutProperties(registry, textRootEntity, pseudoStyles, span, resolved.entity,
+                                  resolved.style ? resolved.style->properties() : nullptr, metrics,
+                                  occurrenceStyleCache, overrides, effectivePseudoStyle);
+  if (!propertiesPtr) {
+    return;
+  }
+  const PropertyRegistry& properties = *propertiesPtr;
+  ResolveSpanPositioningStyle(registry, span, resolved.entity, properties, styleContext);
+
+  ResolveSpanTypography(registry, span, resolved.entity, properties, pseudoStyles, viewBox,
+                        fontFamilyLists, metrics);
+  span.firstLetterSetsLineHeight = overrides.firstLetterLineHeight;
+
+  ResolveSpanBaseline(registry, span, resolved.entity, properties, styleContext, metrics,
+                      overrides.baselineShift);
 }
 
 void ResolvePerSpanLayoutStyles(
@@ -2518,31 +2588,20 @@ void ResolvePerSpanLayoutStyles(
     effectiveSpanStyles->assign(text.spans.size(), nullptr);
   }
 
+  const auto resolveSpan = [&](components::ComputedTextComponent::TextSpan& span,
+                               std::shared_ptr<const PropertyRegistry>* effectiveOut) {
+    ResolveSpanLayoutStyle(registry, textRootEntity, pseudoStyles, span, viewBox, styleContext,
+                           fontFamilyLists, metrics, occurrenceStyleCache, effectiveOut);
+  };
   for (std::size_t spanIndex = 0; spanIndex < text.spans.size(); ++spanIndex) {
-    auto& span = text.spans[spanIndex];
-    if (span.sourceEntity == entt::null) {
-      continue;
-    }
-
-    const ResolvedSpanStyle resolved = FindSpanStyle(registry, span.sourceEntity, styleContext);
-    bool pseudoOverridesBaselineShift = false;
-    std::shared_ptr<const PropertyRegistry>* effectiveOut =
-        effectiveSpanStyles != nullptr ? &(*effectiveSpanStyles)[spanIndex] : nullptr;
-    const PropertyRegistry* propertiesPtr = ResolveSpanLayoutProperties(
-        registry, textRootEntity, pseudoStyles, span, resolved.entity,
-        resolved.style ? resolved.style->properties() : nullptr, metrics, occurrenceStyleCache,
-        pseudoOverridesBaselineShift, effectiveOut);
-    if (!propertiesPtr) {
-      continue;
-    }
-    const PropertyRegistry& properties = *propertiesPtr;
-    ResolveSpanPositioningStyle(registry, span, resolved.entity, properties, styleContext);
-
-    ResolveSpanTypography(registry, span, resolved.entity, properties, pseudoStyles, viewBox,
-                          fontFamilyLists, metrics);
-
-    ResolveSpanBaseline(registry, span, resolved.entity, properties, styleContext, metrics,
-                        pseudoOverridesBaselineShift);
+    resolveSpan(text.spans[spanIndex],
+                effectiveSpanStyles != nullptr ? &(*effectiveSpanStyles)[spanIndex] : nullptr);
+  }
+  if (text.firstLineRootBox) {
+    auto rootBox =
+        std::make_shared<components::ComputedTextComponent::TextSpan>(*text.firstLineRootBox);
+    resolveSpan(*rootBox, nullptr);
+    text.firstLineRootBox = std::move(rootBox);
   }
 
   const auto resolveOwnerMetrics = [&](Entity owner) {
@@ -3034,6 +3093,9 @@ void placeTextPath(const components::ComputedTextComponent& text, const TextLayo
                         path.clusters, firstSpan.textPathMethod, isVertical(params.writingMode));
   if (firstSpan.textPathMethod == components::TextPathMethod::Stretch) {
     std::vector<double> segmentEnds = path.measuredPath.segmentEndDistances();
+    // INVARIANT: Each end distance is kept once. The warper ignores repeats, but it would still
+    // visit them, and then its work would not be proportional to the commands it emits.
+    segmentEnds.erase(std::unique(segmentEnds.begin(), segmentEnds.end()), segmentEnds.end());
     auto mapping = std::make_shared<StretchedTextPath>(StretchedTextPath{
         std::move(path.measuredPath), std::move(segmentEnds), firstSpan.pathStartOffset,
         path.closed, IsStraightTextPath(*firstSpan.pathSpline),
@@ -4870,10 +4932,12 @@ double IndentForInlineReset(size_t index, size_t line, double firstLineIndent) {
   return index == 0 && line == 0 ? firstLineIndent : 0.0;
 }
 
-/// Greedy line selection prefers ordinary opportunities over emergency grapheme boundaries.
+/// Greedy line selection prefers ordinary opportunities over emergency grapheme boundaries. Text
+/// after a path gets a new line number, but it continues the first line until a line break.
 size_t AssignWrappingLines(std::vector<WrappingGlyph>& flat, double measurePx,
                            double firstLineIndent = 0.0) {
   size_t line = 0;
+  size_t firstLine = 0;
   size_t blockLine = 0;
   size_t block = flat.front().block;
   size_t start = 0;
@@ -4885,6 +4949,7 @@ size_t AssignWrappingLines(std::vector<WrappingGlyph>& flat, double measurePx,
     auto& item = flat[index];
     if (item.block != block) {
       block = item.block;
+      firstLine += static_cast<size_t>(line == firstLine);
       blockLine = ++line;
       start = index;
       width = 0.0;
@@ -4915,7 +4980,7 @@ size_t AssignWrappingLines(std::vector<WrappingGlyph>& flat, double measurePx,
     }
     width = PlaceWrappingGlyph(flat, index, start, width, line);
     item.lineOffset = line - blockLine;
-    item.blockStartsAtFirstLine = (blockLine == 0);
+    item.blockStartsAtFirstLine = (blockLine == firstLine);
     if (item.isBreak()) {
       start = ++index;
       ++line;
@@ -5062,7 +5127,8 @@ double WrappedLineOffset(const WrappingGlyph& item, double lineHeightPx, double 
     return 0.0;
   }
   if (item.blockStartsAtFirstLine) {
-    return firstLineHeightPx + static_cast<double>(item.lineOffset - 1) * lineHeightPx;
+    // INVARIANT: equal heights give an exact multiple of the line height, as for the other blocks.
+    return static_cast<double>(item.lineOffset) * lineHeightPx + (firstLineHeightPx - lineHeightPx);
   }
   return static_cast<double>(item.lineOffset) * lineHeightPx;
 }
@@ -5171,24 +5237,26 @@ bool IsEarlierWrapBreak(const std::optional<FirstWrapBreak>& current, size_t spa
          (spanIndex == current->spanIndex && byteOffset < current->byteOffset);
 }
 
+/// The index in \p flat, which must not be empty, of the first item after the first line. Text
+/// before a path, on it and after it is on one line, so only a line break ends the first line.
+size_t FirstLineEnd(const std::vector<WrappingGlyph>& flat) {
+  const auto end = std::adjacent_find(
+      flat.begin(), flat.end(), [](const WrappingGlyph& item, const WrappingGlyph& next) {
+        return item.isBreak() || (item.block == next.block && item.line != next.line);
+      });
+  return end == flat.end() ? flat.size() : static_cast<size_t>(end - flat.begin()) + 1;
+}
+
+/// Records where the second line starts in logical order, if there is one.
 void RecordFirstWrapBreak(const std::vector<TextRun>& runs, const std::vector<WrappingGlyph>& flat,
                           std::optional<FirstWrapBreak>* firstWrapBreak) {
   if (firstWrapBreak == nullptr || flat.empty()) {
     return;
   }
-  const size_t firstBlock = flat.front().block;
-  const size_t firstLine = flat.front().line;
-  std::optional<size_t> secondLine;
+  const size_t begin = FirstLineEnd(flat);
   std::optional<FirstWrapBreak> earliest;
-  for (const auto& item : flat) {
-    if (item.block != firstBlock || item.line == firstLine) {
-      continue;
-    }
-    if (!secondLine) {
-      secondLine = item.line;
-    } else if (item.line != *secondLine) {
-      break;
-    }
+  for (size_t index = begin; index < flat.size() && flat[index].line == flat[begin].line; ++index) {
+    const auto& item = flat[index];
     const size_t cluster = GetPositioningCluster(runs[item.run].glyphs[item.glyph]);
     if (IsEarlierWrapBreak(earliest, item.run, cluster)) {
       earliest = FirstWrapBreak{.spanIndex = item.run, .byteOffset = cluster};
@@ -5199,17 +5267,15 @@ void RecordFirstWrapBreak(const std::vector<TextRun>& runs, const std::vector<Wr
   }
 }
 
+/// The runs that have text on the first line outside a path.
 std::vector<size_t> FirstWrappedLineRuns(const std::vector<WrappingGlyph>& flat, size_t runCount) {
   std::vector<size_t> result;
   if (flat.empty() || runCount == 0) {
     return result;
   }
   std::vector<uint8_t> seen(runCount, 0);
-  const size_t firstBlock = flat.front().block;
-  const size_t firstLine = flat.front().line;
-  for (const auto& item : flat) {
-    if (item.block == firstBlock && item.line == firstLine && !item.isBreak() &&
-        item.run < runCount && !seen[item.run]) {
+  for (const auto& item : std::span(flat).first(FirstLineEnd(flat))) {
+    if (!item.isBreak() && item.run < runCount && !seen[item.run]) {
       seen[item.run] = 1;
       result.push_back(item.run);
     }
@@ -5384,6 +5450,69 @@ std::optional<Box2d> BitmapGlyphExtent(
   }
   const Transform2d localFromBitmap = computeLocalFromBitmapGlyph(glyph, *bitmap);
   return localFromBitmap.transformBox(Box2d::FromXYWH(0, 0, bitmap->width, bitmap->height));
+}
+
+/// The silhouette of a bitmap strike in bitmap space, decoded at most once per \p budget. Empty if
+/// the strike has no ink, cannot be decoded, or does not fit the budget or the limits of the
+/// document family.
+const Path& BitmapStrikeSilhouette(const TextEngine& engine, Registry& registry,
+                                   const TextBackend::BitmapGlyphMetrics& metrics,
+                                   BitmapSilhouetteBudget& budget) {
+  static const Path kNoSilhouette;
+  const BitmapSilhouetteBudget::StrikeKey key(static_cast<std::uint32_t>(metrics.font.entity()),
+                                              metrics.glyphIndex,
+                                              std::bit_cast<std::uint32_t>(metrics.requestedScale));
+  if (const auto known = budget.silhouettes.find(key); known != budget.silhouettes.end()) {
+    return known->second;
+  }
+  if (metrics.rgbaBytes == 0 || metrics.rgbaBytes > budget.decodedBytesLeft / 2 ||
+      budget.decodesLeft == 0) {
+    return kNoSilhouette;
+  }
+
+  const std::size_t charge = 2 * metrics.rgbaBytes;
+  const auto family = TextPathResourceFamily(registry);
+  constexpr auto kDecodedImage = components::DocumentResourceFamilyBudget::Kind::DecodedImage;
+  if (!family->tryReserve(kDecodedImage, charge)) {
+    return kNoSilhouette;
+  }
+  if (!family->tryReserveClipBitmapDecode(charge)) {
+    family->release(kDecodedImage, charge);
+    return kNoSilhouette;
+  }
+  budget.decodedBytesLeft -= charge;
+  --budget.decodesLeft;
+  std::optional<Path> silhouette;
+  if (const auto bitmap = engine.bitmapGlyph(metrics.font, metrics.glyphIndex,
+                                             metrics.requestedScale, metrics, metrics.rgbaBytes)) {
+    silhouette = TraceBitmapGlyphSilhouette(
+        *bitmap, std::min(BitmapSilhouetteBudget::kMaximumPointsPerGlyph, budget.pointsLeft));
+  }
+  family->release(kDecodedImage, charge);
+  return budget.silhouettes.emplace(key, std::move(silhouette).value_or(Path())).first->second;
+}
+
+/// The silhouette of a glyph's bitmap where the renderers draw it, or an empty path if the glyph
+/// has no bitmap or \p budget refuses it.
+Path PlacedBitmapSilhouette(const TextEngine& engine, Registry& registry, const TextRun& run,
+                            const TextGlyph& glyph, BitmapSilhouetteBudget& budget) {
+  const FontHandle font = GlyphFont(run, glyph);
+  if (!font) {
+    return Path();
+  }
+  const float scale = engine.scaleForPixelHeight(font, run.usedFontSizePx) * glyph.fontSizeScale;
+  const auto metrics = engine.bitmapGlyphMetrics(font, glyph.glyphIndex, scale);
+  if (!metrics || engine.bitmapGlyphDecodeResult(*metrics) ==
+                      TextEngine::BitmapGlyphDecodeResult::Unavailable) {
+    return Path();
+  }
+  const Path& silhouette = BitmapStrikeSilhouette(engine, registry, *metrics, budget);
+  const std::size_t points = silhouette.points().size();
+  if (points == 0 || points > budget.pointsLeft) {
+    return Path();
+  }
+  budget.pointsLeft -= points;
+  return transformPath(silhouette, computeLocalFromBitmapGlyph(glyph, *metrics));
 }
 
 struct ApiCharacterIndexMappings {
@@ -6046,6 +6175,7 @@ void ResetAllPseudoStyleFields(components::ComputedTextComponent::TextSpan& targ
   target.firstLetterOverrideMask.reset();
   target.pseudoOpacity.reset();
   target.pseudoLineHeightPx.reset();
+  target.firstLetterSetsLineHeight = false;
   target.firstLineDecorationStyle = {};
   target.firstLetterDecorationStyle = {};
   target.pseudoOverridesFill = false;
@@ -6390,6 +6520,7 @@ void TrimMeasuredFirstLinePseudoStyles(
     for (auto& span : text.spans) {
       ResetAllPseudoStyleFields(span);
     }
+    text.firstLineRootBox.reset();
     ResolvePerSpanLayoutStyles(registry, textRootEntity, text, params.viewBox, params.fontMetrics,
                                styleContext, engineCache, effectiveSpanStyles);
     return;
@@ -6463,32 +6594,38 @@ bool HasPaintedTextGlyphs(const components::ComputedTextComponent::TextSpan& spa
   return run.usedFontSizePx > 0.0f && !PaintedSpanGlyphs(span, run).empty();
 }
 
+/// Resolves the face of \p families with the given weight, style and stretch.
+/// @param fallback Face for a list that matches nothing, if there is no default family.
+FontHandle ResolveFace(FontManager& fontManager, std::span<const RcString> families, int weight,
+                       const FontStyleValue& style, FontStretch stretch, FontHandle fallback) {
+  const FontStyle faceStyle = style.faceStyle();
+  const int styleValue = static_cast<int>(faceStyle);
+  const int stretchValue = static_cast<int>(stretch);
+  FontHandle font = FindFirstAvailableFont(fontManager, families);
+  if (!font) {
+    // INVARIANT: A list that matches nothing resolves to the user agent's default family with the
+    // requested weight, style and stretch.
+    font = fontManager.hasDefaultFamily()
+               ? fontManager.defaultFont(weight, styleValue, stretchValue)
+               : fallback;
+  }
+  if (weight != 400 || faceStyle != FontStyle::Normal || stretch != FontStretch::Normal) {
+    const FontHandle candidate =
+        FindFirstAvailableFont(fontManager, families, weight, styleValue, stretchValue);
+    if (candidate) {
+      font = candidate;
+    }
+  }
+
+  return font;
+}
+
 /// Resolves a span's inherited font family and face attributes.
 FontHandle ResolveSpanFace(FontManager& fontManager,
                            const components::ComputedTextComponent::TextSpan& span,
                            std::span<const RcString> families, FontHandle fallback) {
-  const std::span<const RcString> spanFamilies =
-      span.fontFamilyList().empty() ? families : span.fontFamilyList();
-  FontHandle spanFont = FindFirstAvailableFont(fontManager, spanFamilies);
-  if (!spanFont) {
-    // A list that matches nothing resolves to the user agent's default family at the span's own
-    // weight, style and stretch.
-    spanFont = fontManager.hasDefaultFamily()
-                   ? fontManager.defaultFont(span.fontWeight, static_cast<int>(span.fontStyle),
-                                             static_cast<int>(span.fontStretch))
-                   : fallback;
-  }
-  if (span.fontWeight != 400 || span.fontStyle != FontStyle::Normal ||
-      span.fontStretch != FontStretch::Normal) {
-    const FontHandle candidate = FindFirstAvailableFont(fontManager, spanFamilies, span.fontWeight,
-                                                        static_cast<int>(span.fontStyle),
-                                                        static_cast<int>(span.fontStretch));
-    if (candidate) {
-      spanFont = candidate;
-    }
-  }
-
-  return spanFont;
+  return ResolveFace(fontManager, span.fontFamilyList().empty() ? families : span.fontFamilyList(),
+                     span.fontWeight, span.fontStyle, span.fontStretch, fallback);
 }
 
 /// Applies the requested x-height ratio after the final face has been selected.
@@ -9231,10 +9368,11 @@ FontVariationSettings EffectiveFontVariations(
   if (span.fontOpticalSizing) {
     result.set(VariationTag('o', 'p', 's', 'z'), usedFontSizePx);
   }
-  if (span.fontStyle == FontStyle::Italic) {
+  if (span.fontStyle.style == FontStyle::Italic) {
     result.set(VariationTag('i', 't', 'a', 'l'), 1.0);
-  } else if (span.fontStyle == FontStyle::Oblique) {
-    result.set(VariationTag('s', 'l', 'n', 't'), -14.0);
+  } else if (span.fontStyle.style == FontStyle::Oblique) {
+    // SPEC: CSS Fonts 4 section 2.4: a positive `slnt` slants counterclockwise, unlike a CSS angle.
+    result.set(VariationTag('s', 'l', 'n', 't'), -span.fontStyle.obliqueAngleDeg);
   }
   for (const FontVariationAxis& axis : span.fontVariationSettings) {
     result.set(axis.tag, axis.value);
@@ -9288,7 +9426,8 @@ FontHandle ResolveFaceWithSharedCache(
   const FontHandle fallback = fontManager.fallbackFont();
   if (engineCache != nullptr && sharedFamilies != nullptr && !sharedFamilies->empty()) {
     const PseudoFontCache::ResolvedFaceKey key{sharedFamilies.get(), span.fontWeight,
-                                               span.fontStyle, span.fontStretch, fallback};
+                                               span.fontStyle.faceStyle(), span.fontStretch,
+                                               fallback};
     if (const auto cached = engineCache->findResolvedFace(key, sharedFamilies)) {
       fontManager.recordDependencies(cached->dependencies);
       return cached->font;
@@ -10274,7 +10413,7 @@ private:
                            declaredFamilies_,
                            families,
                            span.fontWeight,
-                           static_cast<int>(span.fontStyle),
+                           static_cast<int>(span.fontStyle.faceStyle()),
                            static_cast<int>(span.fontStretch),
                            engineCache_,
                            shared};
@@ -10306,6 +10445,8 @@ private:
     state.shaping = shapeSpanChunks(state, spanIndex, shaper, fallback, std::move(cachedHead));
     state.run.shapedWithPreviousRun =
         !state.shaping.chunks.empty() && state.shaping.chunks.front().shapedWithPreviousSpan;
+    state.run.joinedRightToLeft = state.run.shapedWithPreviousRun &&
+                                  state.shaping.chunks.front().shaped.backward.value_or(false);
     if (state.emergency.rejected || normalBidi_.budget.rejected || normalBidi_.work.rejected) {
       return rejectEmergencySpan();
     }
@@ -11161,6 +11302,8 @@ private:
     }
   }
 
+  /// The `normal` line height of \p font at the used size \p fontSizePx, which contains
+  /// `font-size-adjust`.
   double computeNormalLineHeight(FontHandle font, float fontSizePx) const {
     const FontVMetrics metrics = backend_.fontVMetrics(font);
     const float pixelHeightScale = backend_.scaleForPixelHeight(font, fontSizePx);
@@ -11170,50 +11313,60 @@ private:
     return lineHeight > 0.0 ? lineHeight : static_cast<double>(fontSizePx) * 1.2;
   }
 
-  void accumulateFirstLineSpanHeight(size_t ri, double baseLineHeight,
-                                     std::optional<double>& explicitHeight, double& maxNormalHeight,
-                                     bool& hasNormalContribution, bool& anyPseudo) const {
-    const TextSpan& span = text_.spans[ri];
-    const bool isPseudoSpan = span.hasFirstLinePseudoStyle || span.hasFirstLetterPseudoStyle;
-    anyPseudo |= isPseudoSpan;
-    if (span.pseudoLineHeightPx.has_value()) {
-      explicitHeight =
-          std::max(explicitHeight.value_or(0.0), std::max(0.0, *span.pseudoLineHeightPx));
-      return;
-    }
-    hasNormalContribution = true;
-    const FontHandle runFont = runs_[ri].font ? runs_[ri].font : baseFont_;
-    if (isPseudoSpan) {
-      maxNormalHeight =
-          std::max(maxNormalHeight, computeNormalLineHeight(runFont, runs_[ri].usedFontSizePx));
-      return;
-    }
-    maxNormalHeight = std::max(maxNormalHeight, baseLineHeight);
-    if (!params_.lineHeightPx.has_value() && runs_[ri].usedFontSizePx > baseFontSizePx_) {
-      maxNormalHeight =
-          std::max(maxNormalHeight, computeNormalLineHeight(runFont, runs_[ri].usedFontSizePx));
-    }
+  /// The `normal` line height of a box whose font properties select \p font, which has the size
+  /// \p specifiedSizePx before \p fontSizeAdjust. It measures the face that draws the text: a
+  /// backend that cannot read a document's font uses the fallback instead.
+  double normalBoxLineHeight(FontHandle font, float specifiedSizePx,
+                             const std::optional<double>& fontSizeAdjust) const {
+    const FontHandle usedFont = selectBackendSafeFont(backend_, fontManager_, font);
+    return computeNormalLineHeight(
+        usedFont, AdjustFontSize(backend_, usedFont, specifiedSizePx, fontSizeAdjust));
   }
 
-  double resolveFirstLineHeight(double baseLineHeight,
-                                std::span<const size_t> firstLineRuns) const {
-    std::optional<double> explicitHeight;
-    double maxNormalHeight = 0.0;
-    bool hasNormalContribution = false;
-    bool anyPseudo = false;
-    for (const size_t ri : firstLineRuns) {
-      if (ri < runs_.size() && ri < text_.spans.size()) {
-        accumulateFirstLineSpanHeight(ri, baseLineHeight, explicitHeight, maxNormalHeight,
-                                      hasNormalContribution, anyPseudo);
-      }
-    }
-    if (!anyPseudo) {
+  /// The `normal` line height of the text element, from the face and the size that its font
+  /// properties select.
+  double textNormalLineHeight() const {
+    const FontHandle font = ResolveFace(fontManager_, params_.fontFamilies, params_.fontWeight,
+                                        params_.fontStyle, params_.fontStretch, baseFont_);
+    return normalBoxLineHeight(font, baseFontSizePx_, params_.fontSizeAdjust);
+  }
+
+  /// The height of the text element's box on the first line. It uses the font and the size that the
+  /// height of the other lines uses, so that a `::first-line` rule without font or line height
+  /// properties changes nothing.
+  double rootBoxFirstLineHeight(double baseLineHeight) const {
+    if (!text_.firstLineRootBox) {
       return baseLineHeight;
     }
-    if (!explicitHeight.has_value()) {
-      return hasNormalContribution ? maxNormalHeight : baseLineHeight;
+    const TextSpan& box = *text_.firstLineRootBox;
+    if (box.pseudoLineHeightPx) {
+      return std::max(0.0, *box.pseudoLineHeightPx);
     }
-    return hasNormalContribution ? std::max(*explicitHeight, maxNormalHeight) : *explicitHeight;
+    const FontHandle font = ResolveSpanFace(fontManager_, box, params_.fontFamilies, baseFont_);
+    return normalBoxLineHeight(font, CheckedFontSizePx(ResolvedSpanFontSizePx(box, params_)),
+                               box.fontSizeAdjust.value_or(params_.fontSizeAdjust));
+  }
+
+  /// The height of the box of `::first-letter` in run \p ri.
+  double firstLetterLineHeight(size_t ri) const {
+    const std::optional<double>& explicitHeight = text_.spans[ri].pseudoLineHeightPx;
+    return explicitHeight ? *explicitHeight
+                          : computeNormalLineHeight(runs_[ri].font ? runs_[ri].font : baseFont_,
+                                                    runs_[ri].usedFontSizePx);
+  }
+
+  /// The height of the first line, which has the runs \p firstLineRuns. A tspan does not count, as
+  /// on the other lines, but `::first-letter` does if its rule sets the height of its box.
+  double resolveFirstLineHeight(double baseLineHeight,
+                                std::span<const size_t> firstLineRuns) const {
+    double height = rootBoxFirstLineHeight(baseLineHeight);
+    for (const size_t ri : firstLineRuns) {
+      if (ri < runs_.size() && ri < text_.spans.size() &&
+          text_.spans[ri].firstLetterSetsLineHeight) {
+        height = std::max(height, firstLetterLineHeight(ri));
+      }
+    }
+    return height;
   }
 
   void applyInlineWrap() {
@@ -11230,7 +11383,7 @@ private:
     }
     const double lineHeight = params_.lineHeightPx.has_value()
                                   ? std::max(0.0, *params_.lineHeightPx)
-                                  : computeNormalLineHeight(baseFont_, baseFontSizePx_);
+                                  : textNormalLineHeight();
     const auto before = flatGlyphExtents();
     wrapped_ = applyInlineSizeWrapWithFirstBreak(
         runs_, text_, params_, params_.inlineSizePx, lineHeight, variationWork_, &backend_,
@@ -12126,14 +12279,15 @@ private:
   FontHandle resolveSpanFaceCached(const TextSpan& span) const {
     const SmallVector<RcString, 1>* familiesPtr =
         span.fontFamilyList().empty() ? nullptr : span.fontFamilies.get();
-    const ResolvedFaceKey key{familiesPtr, span.fontWeight, span.fontStyle, span.fontStretch};
+    const ResolvedFaceKey key{familiesPtr, span.fontWeight, span.fontStyle.faceStyle(),
+                              span.fontStretch};
     auto [found, inserted] = resolvedSpanFaces_.try_emplace(key);
     if (!inserted) {
       return found->second;
     }
     if (engineCache_ != nullptr && familiesPtr != nullptr) {
-      const PseudoFontCache::ResolvedFaceKey engineKey{familiesPtr, span.fontWeight, span.fontStyle,
-                                                       span.fontStretch, baseFont_};
+      const PseudoFontCache::ResolvedFaceKey engineKey{
+          familiesPtr, span.fontWeight, span.fontStyle.faceStyle(), span.fontStretch, baseFont_};
       if (const auto cached = engineCache_->findResolvedFace(engineKey, span.fontFamilies)) {
         fontManager_.recordDependencies(cached->dependencies);
         found->second = cached->font;
@@ -12216,7 +12370,7 @@ std::vector<TextRun> TextEngine::layoutWithResourceStatus(
     const auto& span = text.spans[index];
     const bool allow = span.fontSynthesisStyle == FontSynthesisStyle::Auto ||
                        (span.fontSynthesisStyle == FontSynthesisStyle::ObliqueOnly &&
-                        span.fontStyle == FontStyle::Oblique);
+                        span.fontStyle.style == FontStyle::Oblique);
     for (TextGlyph& glyph : runs[index].glyphs) {
       glyph.allowSyntheticOblique = allow;
     }
@@ -12405,13 +12559,79 @@ bool ReserveStretchedCacheOutline(const TextEngine& engine, Registry& registry, 
   return !persistReservation || TextGeometryBudget(registry).reserve(owner, retainedBytes);
 }
 
-std::optional<Box2d> CachedTextRunCellBounds(const TextRun& run, double emTop, double emBottom) {
+/// Returns how far the character cells of \p run reach above and below its baseline.
+std::pair<double, double> RunCellExtent(const TextEngine& engine, const TextRun& run) {
+  const float scale = run.font ? engine.scaleForPixelHeight(run.font, run.usedFontSizePx) : 0.0f;
+  if (!(scale > 0.0f)) {
+    return {static_cast<double>(run.usedFontSizePx), 0.0};
+  }
+  const FontVMetrics metrics = engine.fontVMetrics(run.font);
+  return {static_cast<double>(metrics.ascent) * scale,
+          -static_cast<double>(metrics.descent) * scale};
+}
+
+/// Whether \p glyph stands upright in vertical text, so that its cell is centered on the pen.
+bool IsUprightInVerticalText(const TextRun& run, const TextGlyph& glyph) {
+  return isVertical(run.writingMode) && !glyph.sideways;
+}
+
+/// Returns the character cell of \p glyph in glyph space, before its rotation and placement.
+Box2d GlyphCell(const TextRun& run, const TextGlyph& glyph, double emTop, double emBottom) {
+  const double advance =
+      isVertical(run.writingMode) && !run.onPath ? glyph.yAdvance : glyph.xAdvance;
+  if (IsUprightInVerticalText(run, glyph)) {
+    // INVARIANT: An upright glyph's origin is offset from the pen. The cell is centered on the pen,
+    // so without removing the offset the cell would miss half of the glyph.
+    const Vector2d pen(-glyph.verticalCrossOffset,
+                       -glyph.verticalInlineOffset.value_or(glyph.verticalOriginOffset));
+    const double halfEm = run.usedFontSizePx * 0.5;
+    return Box2d(pen - Vector2d(halfEm, 0.0), pen + Vector2d(halfEm, advance));
+  }
+  return Box2d(Vector2d(std::min(0.0, advance), -emTop * glyph.stretchScaleY),
+               Vector2d(std::max(0.0, advance), emBottom * glyph.stretchScaleY));
+}
+
+/// Returns the character cell of \p glyph warped along its stretched path. It is empty if the glyph
+/// is not on the path or has no area.
+Path PlaceStretchedCharacterCell(const TextRun& run, const TextGlyph& glyph, double emTop,
+                                 double emBottom) {
+  const Box2d cell = GlyphCell(run, glyph, emTop, emBottom);
+  if (cell.isEmpty()) {
+    return Path();
+  }
+  return IsUprightInVerticalText(run, glyph)
+             ? PlaceStretchedTextPathOutline(PathBuilder().addRect(cell).build(), run, glyph)
+             : PlaceStretchedTextPathCell(run, glyph, emTop, emBottom);
+}
+
+/// Returns the bounds of the cell that \ref PlaceStretchedCharacterCell places for \p glyph.
+/// \p objectCell is the glyph's cell for the object bounding box, which is the same one unless the
+/// glyph is upright in vertical text.
+std::optional<Box2d> StretchedCharacterCellBounds(const TextRun& run, const TextGlyph& glyph,
+                                                  double emTop, double emBottom,
+                                                  const Path& objectCell) {
+  if (IsUprightInVerticalText(run, glyph)) {
+    const Path cell = PlaceStretchedCharacterCell(run, glyph, emTop, emBottom);
+    return cell.empty() ? std::nullopt : std::optional(cell.bounds());
+  }
+  return objectCell.empty() ? std::nullopt : std::optional(objectCell.bounds());
+}
+
+/// Returns the union of the glyph cells of \p run. If the run is on a stretched path, also sets
+/// \p outStretchedCellBounds to the bounds of each glyph's character cell.
+std::optional<Box2d> CachedTextRunCellBounds(
+    const TextRun& run, double emTop, double emBottom,
+    std::vector<std::optional<Box2d>>& outStretchedCellBounds) {
   Box2d result;
   bool initialized = false;
-  for (const TextGlyph& glyph : run.glyphs) {
+  outStretchedCellBounds.assign(run.stretchedTextPath ? run.glyphs.size() : 0u, std::nullopt);
+  for (std::size_t glyphIndex = 0; glyphIndex < run.glyphs.size(); ++glyphIndex) {
+    const TextGlyph& glyph = run.glyphs[glyphIndex];
     Path cell;
     if (run.stretchedTextPath && glyph.textPathOrigin) {
       cell = PlaceStretchedTextPathCell(run, glyph, emTop, emBottom);
+      outStretchedCellBounds[glyphIndex] =
+          StretchedCharacterCellBounds(run, glyph, emTop, emBottom, cell);
     } else {
       const double geometricScaleY = glyph.stretchScaleY;
       cell = PathBuilder()
@@ -12645,6 +12865,16 @@ void RecordIntrinsicGlyph(components::ComputedTextGeometryComponent& cache, Enti
   }
 }
 
+/// Remembers a glyph without an outline, whose bitmap a clip query may decode. The renderers draw
+/// neither \c .notdef nor bitmaps along a stretched text path.
+void RecordOutlinelessGlyph(components::ComputedTextGeometryComponent& cache, Entity source,
+                            const TextRun& run, std::size_t runIndex, std::size_t glyphIndex,
+                            bool retainOutlines) {
+  if (retainOutlines && !run.stretchedTextPath && run.glyphs[glyphIndex].glyphIndex != 0) {
+    cache.outlinelessGlyphs.push_back({source, runIndex, glyphIndex});
+  }
+}
+
 void PopulateCachedGlyph(TextEngine& engine, Registry& registry, FontManager& fontManager,
                          Entity textRootEntity, const TextRun& run,
                          const components::ComputedTextComponent::TextSpan& span,
@@ -12686,14 +12916,16 @@ void PopulateCachedGlyph(TextEngine& engine, Registry& registry, FontManager& fo
       return;
     }
     const Box2d extent = transformed.bounds();
-    // The renderers draw no `.notdef`, so its outline is not cached with the ones they draw. Its
-    // extent still counts toward the ink bounds and the character's extent.
+    // INVARIANT: The renderers draw no `.notdef`, so its outline is not cached with the ones they
+    // draw. Its extent still counts toward the ink bounds and the character's extent.
     if (retainOutlines && glyph.glyphIndex != 0) {
       cache.glyphs.push_back(
           {.sourceEntity = span.sourceEntity, .path = std::move(transformed), .extent = extent});
     }
     addBox(cache.inkBounds, hasInkBounds, extent);
     addBox(charGeom.extent, charGeom.hasExtent, extent);
+  } else {
+    RecordOutlinelessGlyph(cache, span.sourceEntity, run, runIndex, glyphIndex, retainOutlines);
   }
 }
 
@@ -12742,16 +12974,82 @@ void AddInheritedClusterObjectBounds(components::ComputedTextGeometryComponent& 
   }
 }
 
-void UpdatePreviousClusterUnit(std::optional<size_t>& previousClusterUnit, size_t charBaseIndex,
-                               size_t localCharCount, const ApiCharacterIndexMappings& apiMappings,
-                               bool shapedWithPreviousRun) {
-  if (localCharCount > apiMappings.leadingInheritedUnits) {
-    previousClusterUnit = charBaseIndex + apiMappings.firstUnitByUnit.back();
-  } else if (!shapedWithPreviousRun) {
-    previousClusterUnit = localCharCount > 0
-                              ? std::optional(charBaseIndex + apiMappings.firstUnitByUnit.back())
-                              : std::nullopt;
+/// Last glyph cluster of the runs so far, which the next run can continue.
+struct PreviousCluster {
+  std::size_t unit = 0;        ///< Index of its first UTF-16 unit in the cached characters.
+  std::size_t run = 0;         ///< Run that has its glyphs.
+  std::size_t start = 0;       ///< Byte offset in the text of that run.
+  std::size_t characters = 0;  ///< Number of characters it has in that run.
+};
+
+/// Whether \p codepoint is a mark or joiner that has no advance of its own.
+bool IsMarkOrJoiner(uint32_t codepoint) {
+#ifdef DONNER_TEXT_ENABLED
+  if (BidiParagraph::IsNonspacing(codepoint)) {
+    return true;
   }
+#endif
+  return isNonSpacing(codepoint);
+}
+
+/// Returns the number of characters in \p text that take a part of a shared cluster's advance.
+/// Combining marks and joiners have no advance. A blank is not counted, because layout can remove
+/// its glyph without a ligature.
+std::size_t CountClusterCharacters(std::string_view text) {
+  std::size_t count = 0;
+  for (std::size_t position = 0; position < text.size();) {
+    const uint32_t codepoint = decodeUtf8(text, position);
+    if (!BidiParagraph::IsControl(codepoint) && !IsMarkOrJoiner(codepoint) && codepoint != ' ' &&
+        !IsBlankShapingControl(codepoint)) {
+      ++count;
+    }
+  }
+  return count;
+}
+
+/// Records which characters at the start of \p text belong to the cluster \p previous.
+void AddSharedClusterPart(components::ComputedTextGeometryComponent& cache, std::size_t runIndex,
+                          const TextRun& run, std::string_view text,
+                          const ApiCharacterIndexMappings& apiMappings,
+                          const std::optional<PreviousCluster>& previous) {
+  if (!run.shapedWithPreviousRun || !previous || apiMappings.leadingInheritedUnits == 0) {
+    return;
+  }
+  const auto end =
+      std::ranges::find(apiMappings.byteToFirstUnit, apiMappings.leadingInheritedUnits);
+  const std::size_t characters = CountClusterCharacters(
+      text.substr(0, static_cast<std::size_t>(end - apiMappings.byteToFirstUnit.begin())));
+  if (characters == 0) {
+    return;
+  }
+  auto& parts = cache.sharedClusterParts;
+  if (parts.empty() || parts.back().glyphRun != previous->run) {
+    parts.push_back({previous->run, previous->start, previous->run, previous->characters,
+                     run.joinedRightToLeft});
+  }
+  parts.push_back({previous->run, previous->start, runIndex, parts.back().endCharacter + characters,
+                   run.joinedRightToLeft});
+}
+
+void UpdatePreviousCluster(std::optional<PreviousCluster>& previous, std::size_t charBaseIndex,
+                           std::size_t runIndex, std::string_view text,
+                           const ApiCharacterIndexMappings& apiMappings,
+                           bool shapedWithPreviousRun) {
+  const std::size_t localCharCount = apiMappings.firstUnitByUnit.size();
+  if (localCharCount <= apiMappings.leadingInheritedUnits && shapedWithPreviousRun) {
+    return;
+  }
+  if (localCharCount == 0) {
+    previous.reset();
+    return;
+  }
+  const std::size_t unit = apiMappings.firstUnitByUnit.back();
+  const std::size_t start = static_cast<std::size_t>(
+      std::ranges::find(apiMappings.byteToFirstUnit, unit) - apiMappings.byteToFirstUnit.begin());
+  previous = PreviousCluster{.unit = charBaseIndex + unit,
+                             .run = runIndex,
+                             .start = start,
+                             .characters = CountClusterCharacters(text.substr(start))};
 }
 
 void PopulateCachedTextRun(TextEngine& engine, Registry& registry, FontManager& fontManager,
@@ -12759,21 +13057,15 @@ void PopulateCachedTextRun(TextEngine& engine, Registry& registry, FontManager& 
                            const components::ComputedTextComponent::TextSpan& span, bool vertical,
                            components::ComputedTextGeometryComponent& cache, bool& hasInkBounds,
                            bool& hasEmBoxBounds, std::size_t& objectBoundingBoxSpanVisits,
-                           TextGeometryWork& work, std::optional<size_t>& previousClusterUnit,
+                           TextGeometryWork& work, std::optional<PreviousCluster>& previousCluster,
                            bool retainOutlines = true, bool persistReservation = true) {
+  cache.sourceEntityByRun.resize(runIndex + 1, span.sourceEntity);
   const std::string_view spanText(span.text.data() + span.start, span.end - span.start);
   if (spanText.empty()) {
     return;
   }
   const float runFontSizePx = run.usedFontSizePx;
-  const float runScale = run.font ? engine.scaleForPixelHeight(run.font, runFontSizePx) : 0.0f;
-  double emTop = static_cast<double>(runFontSizePx);
-  double emBottom = 0.0;
-  if (run.font && runScale > 0.0f) {
-    const FontVMetrics metrics = engine.fontVMetrics(run.font);
-    emTop = static_cast<double>(metrics.ascent) * runScale;
-    emBottom = -static_cast<double>(metrics.descent) * runScale;
-  }
+  const auto [emTop, emBottom] = RunCellExtent(engine, run);
   const ApiCharacterIndexMappings apiMappings =
       BuildApiCharacterIndexMappings(spanText, run.glyphs);
   const size_t localCharCount = apiMappings.firstUnitByUnit.size();
@@ -12782,23 +13074,24 @@ void PopulateCachedTextRun(TextEngine& engine, Registry& registry, FontManager& 
   for (size_t i = 0; i < localCharCount; ++i) {
     cache.characters[charBaseIndex + i].sourceEntity = span.sourceEntity;
   }
-  if (const auto runEmBounds = CachedTextRunCellBounds(run, emTop, emBottom)) {
+  cache.stretchedCellBounds.resize(runIndex + 1);
+  if (const auto runEmBounds =
+          CachedTextRunCellBounds(run, emTop, emBottom, cache.stretchedCellBounds[runIndex])) {
     addBox(cache.emBoxBounds, hasEmBoxBounds, *runEmBounds);
     ++objectBoundingBoxSpanVisits;
     AddTextObjectBounds(cache, span.sourceEntity, *runEmBounds);
   }
   const bool hasPaintedGlyphs = HasPaintedTextGlyphs(span, run);
   CachedRunOutlineTagger tagger(runIndex);
-  // The cached outlines are the ones the renderers draw: every glyph of the run but `.notdef` (see
-  // PopulateCachedGlyph), whether or not it maps to an addressable character. A glyph that maps to
-  // none still gets its outline, against character geometry that is not kept.
+  // INVARIANT: The cached outlines are the ones the renderers draw: every glyph of the run but
+  // `.notdef` (see PopulateCachedGlyph), whether or not it maps to an addressable character. A
+  // glyph that maps to none still gets its outline, against character geometry that is not kept.
   for (std::size_t glyphIndex = 0; glyphIndex < run.glyphs.size(); ++glyphIndex) {
     const auto& glyph = run.glyphs[glyphIndex];
     tagger.noteGlyph(glyph);
     const size_t localCharIndex = glyph.cluster < apiMappings.byteToFirstUnit.size()
                                       ? apiMappings.byteToFirstUnit[glyph.cluster]
                                       : 0;
-    // Character geometry for a glyph that maps to no addressable character, which is not kept.
     components::ComputedTextGeometryComponent::CharacterGeometry unaddressedScratch;
     components::ComputedTextGeometryComponent::CharacterGeometry* charGeom = &unaddressedScratch;
     if (localCharIndex < localCharCount) {
@@ -12810,12 +13103,14 @@ void PopulateCachedTextRun(TextEngine& engine, Registry& registry, FontManager& 
                         hasInkBounds, work, retainOutlines, persistReservation);
     tagger.tagNewOutline(cache, outlinesBefore);
   }
-  const std::optional<size_t> inheritedClusterUnit =
-      run.shapedWithPreviousRun ? previousClusterUnit : std::nullopt;
+  const std::optional<size_t> inheritedClusterUnit = run.shapedWithPreviousRun && previousCluster
+                                                         ? std::optional(previousCluster->unit)
+                                                         : std::nullopt;
   ExpandApiCharacterGeometryAliases(cache, charBaseIndex, apiMappings, inheritedClusterUnit);
   AddInheritedClusterObjectBounds(cache, span.sourceEntity, apiMappings, inheritedClusterUnit);
-  UpdatePreviousClusterUnit(previousClusterUnit, charBaseIndex, localCharCount, apiMappings,
-                            run.shapedWithPreviousRun);
+  AddSharedClusterPart(cache, runIndex, run, spanText, apiMappings, previousCluster);
+  UpdatePreviousCluster(previousCluster, charBaseIndex, runIndex, spanText, apiMappings,
+                        run.shapedWithPreviousRun);
 }
 
 namespace {
@@ -13238,13 +13533,13 @@ const components::ComputedTextGeometryComponent& TextEngine::ensureComputedTextG
   bool hasInkBounds = false;
   bool hasEmBoxBounds = false;
   TextGeometryWork work;
-  std::optional<size_t> previousClusterUnit;
+  std::optional<PreviousCluster> previousCluster;
   for (size_t runIndex = 0; runIndex < runs.size() && runIndex < styledText.spans.size();
        ++runIndex) {
     PopulateCachedTextRun(const_cast<TextEngine&>(*this), registry_, fontManager_, textRootEntity,
                           runIndex, runs[runIndex], styledText.spans[runIndex],
                           isVertical(params.writingMode), cache, hasInkBounds, hasEmBoxBounds,
-                          objectBoundingBoxSpanVisits_, work, previousClusterUnit);
+                          objectBoundingBoxSpanVisits_, work, previousCluster);
   }
 
   // INVARIANT: Read the revision after the geometry pass, which can itself resolve a previously
@@ -13279,9 +13574,8 @@ std::vector<Path> TextEngine::computedGlyphPaths(EntityHandle handle) const {
   return PaintedGlyphPaths(registry_, handle.entity(), ensureComputedTextGeometryComponent(handle));
 }
 
-std::vector<Path> TextEngine::computedClipGlyphPaths(EntityHandle handle) const {
-  // Text clips use the union of the glyph silhouettes, independent of their paint order.
-  // Decode replacement contours only for clipping. Their bounds are not painted ink.
+std::vector<Path> TextEngine::computedClipGlyphPaths(EntityHandle handle,
+                                                     BitmapSilhouetteBudget& budget) const {
   const auto& cache = ensureComputedTextGeometryComponent(handle);
   auto paths = PaintedGlyphPaths(registry_, handle.entity(), cache);
   for (const auto& entry : cache.intrinsicGlyphs) {
@@ -13291,14 +13585,29 @@ std::vector<Path> TextEngine::computedClipGlyphPaths(EntityHandle handle) const 
     const TextRun& run = cache.runs[entry.run];
     const TextGlyph& glyph = run.glyphs[entry.index];
     const FontHandle font = GlyphFont(run, glyph);
-    if (!font || !glyph.glyphIndex || isBitmapOnly(font)) {
+    if (!font || !glyph.glyphIndex) {
       continue;
     }
     const float scale = scaleForEmToPixels(font, run.usedFontSizePx) * glyph.fontSizeScale;
-    Path outline = glyphOutline(font, glyph.glyphIndex, scale, glyph.allowSyntheticOblique,
-                                run.fontVariationSettings);
-    if (!outline.empty()) {
-      paths.push_back(PlaceCachedGlyphOutline(std::move(outline), run, glyph));
+    Path outline = isBitmapOnly(font)
+                       ? Path()
+                       : glyphOutline(font, glyph.glyphIndex, scale, glyph.allowSyntheticOblique,
+                                      run.fontVariationSettings);
+    Path contour = outline.empty() ? PlacedBitmapSilhouette(*this, registry_, run, glyph, budget)
+                                   : PlaceCachedGlyphOutline(std::move(outline), run, glyph);
+    if (!contour.empty()) {
+      paths.push_back(std::move(contour));
+    }
+  }
+  for (const auto& entry : cache.outlinelessGlyphs) {
+    if (!isDescendantOf(registry_, entry.sourceEntity, handle.entity())) {
+      continue;
+    }
+    const TextRun& run = cache.runs[entry.run];
+    const TextGlyph& glyph = run.glyphs[entry.index];
+    Path silhouette = PlacedBitmapSilhouette(*this, registry_, run, glyph, budget);
+    if (!silhouette.empty()) {
+      paths.push_back(std::move(silhouette));
     }
   }
   return paths;
@@ -13372,7 +13681,8 @@ void PopulateOccurrenceLineMetrics(TextEngine& engine, std::span<const TextRun> 
 }
 
 components::ComputedTextGeometryComponent TextEngine::occurrenceGeometry(
-    EntityHandle handle, const TextStyleContext& styleContext, bool retainOutlines) const {
+    EntityHandle handle, const TextStyleContext& styleContext, bool retainOutlines,
+    std::vector<TextRun>* outRuns) const {
   const ScopedTextPathMeasurementWorkEpoch textPathWorkEpoch(registry_);
   const Entity textRootEntity = findTextRootEntity(handle);
   const auto* computedText = registry_.try_get<components::ComputedTextComponent>(textRootEntity);
@@ -13400,16 +13710,19 @@ components::ComputedTextGeometryComponent TextEngine::occurrenceGeometry(
   bool hasEmBoxBounds = false;
   std::size_t objectBoundingBoxSpanVisits = 0;
   TextGeometryWork work;
-  std::optional<size_t> previousClusterUnit;
+  std::optional<PreviousCluster> previousCluster;
   for (std::size_t runIndex = 0; runIndex < runs.size() && runIndex < styledText.spans.size();
        ++runIndex) {
     PopulateCachedTextRun(const_cast<TextEngine&>(*this), registry_, fontManager_, textRootEntity,
                           runIndex, runs[runIndex], styledText.spans[runIndex],
                           isVertical(params.writingMode), geometry, hasInkBounds, hasEmBoxBounds,
-                          objectBoundingBoxSpanVisits, work, previousClusterUnit, retainOutlines,
+                          objectBoundingBoxSpanVisits, work, previousCluster, retainOutlines,
                           /*persistReservation=*/false);
   }
   PopulateOccurrenceLineMetrics(const_cast<TextEngine&>(*this), runs, geometry);
+  if (outRuns != nullptr) {
+    *outRuns = std::move(runs);
+  }
 
   return geometry;
 }
@@ -13497,6 +13810,195 @@ std::optional<double> TextEngine::getRotationOfChar(EntityHandle handle,
     return std::nullopt;
   }
   return characters[charnum]->rotation;
+}
+
+namespace {
+
+/// Returns \p point, in text-local space, in the space of \p glyph if its character cell \p cell
+/// contains the point. The glyph must not be on a stretched path.
+///
+/// On a path, layout reports a glyph that falls off the path with glyph index 0, which is also the
+/// index of a missing glyph (`.notdef`). Nothing in the layout of a path with `method="align"`
+/// tells them apart, so a missing glyph on such a path contains no point either.
+std::optional<Vector2d> PointInGlyphCell(const TextRun& run, const TextGlyph& glyph,
+                                         const Box2d& cell, const Vector2d& point) {
+  // INVARIANT: A glyph that fell off its path was never placed, so its position is meaningless and
+  // must not be tested.
+  if ((run.onPath && glyph.glyphIndex == 0) || cell.isEmpty()) {
+    return std::nullopt;
+  }
+  const Vector2d glyphPoint = TextRootFromReferenceGlyph(glyph).inverse().transformPosition(point);
+  return cell.contains(glyphPoint) ? std::optional(glyphPoint) : std::nullopt;
+}
+
+using SharedClusterPart = components::ComputedTextGeometryComponent::SharedClusterPart;
+
+/// Returns the run whose characters in a shared cluster are at \p point, in text-local space. The
+/// characters divide the length of the cluster equally.
+/// @param engine Engine that laid out \p run.
+/// @param run Run with the glyphs of the cluster. It must not be on a stretched path.
+/// @param parts Parts of the cluster, in logical order.
+/// @param point Point to look up.
+std::optional<std::size_t> SharedClusterOwnerAt(const TextEngine& engine, const TextRun& run,
+                                                std::span<const SharedClusterPart> parts,
+                                                const Vector2d& point) {
+  const auto [emTop, emBottom] = RunCellExtent(engine, run);
+  double length = 0.0;
+  std::optional<double> pointDistance;
+  for (const TextGlyph& glyph : run.glyphs) {
+    if (glyph.cluster < parts.front().clusterStart) {
+      continue;
+    }
+    const Box2d cell = GlyphCell(run, glyph, emTop, emBottom);
+    const bool upright = IsUprightInVerticalText(run, glyph);
+    if (const auto glyphPoint = PointInGlyphCell(run, glyph, cell, point)) {
+      const Vector2d fromCellStart = *glyphPoint - cell.topLeft;
+      pointDistance = length + (upright ? fromCellStart.y : fromCellStart.x);
+    }
+    length += upright ? cell.height() : cell.width();
+  }
+  if (!pointDistance) {
+    return std::nullopt;
+  }
+  const double logicalDistance =
+      parts.back().rightToLeft ? length - *pointDistance : *pointDistance;
+  const std::size_t characterCount = parts.back().endCharacter;
+  const std::size_t character =
+      std::min(static_cast<std::size_t>(std::max(0.0, logicalDistance / length) *
+                                        static_cast<double>(characterCount)),
+               characterCount - 1);
+  return std::ranges::upper_bound(parts, character, {}, &SharedClusterPart::endCharacter)->ownerRun;
+}
+
+/// Returns the parts of the cluster that run \p runIndex shares with later runs. Empty if it shares
+/// none, and for a run on a stretched path, where the run with the glyphs owns the whole cells.
+std::span<const SharedClusterPart> SharedClusterOfRun(
+    const components::ComputedTextGeometryComponent& geometry UTILS_LIFETIME_BOUND,
+    std::size_t runIndex) {
+  if (geometry.runs[runIndex].stretchedTextPath) {
+    return {};
+  }
+  const auto parts = std::ranges::equal_range(geometry.sharedClusterParts, runIndex, {},
+                                              &SharedClusterPart::glyphRun);
+  return {parts.begin(), parts.end()};
+}
+
+/// Finds the character cells that contain one point, within a limit on the work for cells that must
+/// be warped along a path.
+class CharacterCellHitTester {
+public:
+  /// @param engine Engine that laid out the runs.
+  /// @param point Point in text-local space.
+  /// @param maximumWork Limit on the path commands of the warped cells that are examined.
+  CharacterCellHitTester(const TextEngine& engine, const Vector2d& point, std::size_t maximumWork)
+      : engine_(engine), point_(point), remainingWork_(maximumWork) {}
+
+  /// Returns whether a character cell of \p run contains the point. If this returns false and
+  /// \ref exhausted is true, not every cell was examined.
+  /// @param run Layout run to search.
+  /// @param stretchedCellBounds The run's entry in
+  ///   \ref components::ComputedTextGeometryComponent::stretchedCellBounds.
+  /// @param clusterEnd Glyphs of clusters from this byte offset on are left out. Not used for a
+  ///   stretched path.
+  bool runContainsPoint(const TextRun& run,
+                        std::span<const std::optional<Box2d>> stretchedCellBounds,
+                        std::size_t clusterEnd) {
+    const auto [emTop, emBottom] = RunCellExtent(engine_, run);
+    if (!run.stretchedTextPath) {
+      return std::ranges::any_of(
+          run.glyphs, [&, top = emTop, bottom = emBottom](const auto& glyph) {
+            return glyph.cluster < clusterEnd &&
+                   PointInGlyphCell(run, glyph, GlyphCell(run, glyph, top, bottom), point_);
+          });
+    }
+    const std::size_t count = std::min(run.glyphs.size(), stretchedCellBounds.size());
+    for (std::size_t i = 0; i < count && !exhausted_; ++i) {
+      if (stretchedCellBounds[i] && stretchedCellBounds[i]->contains(point_) &&
+          stretchedCellContainsPoint(run, run.glyphs[i], emTop, emBottom)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /// Returns whether the search reached its work limit, so that its remaining cells are unknown.
+  bool exhausted() const { return exhausted_; }
+
+private:
+  bool stretchedCellContainsPoint(const TextRun& run, const TextGlyph& glyph, double emTop,
+                                  double emBottom) {
+    if (remainingWork_ == 0) {
+      exhausted_ = true;
+      return false;
+    }
+    const Path cell = PlaceStretchedCharacterCell(run, glyph, emTop, emBottom);
+    const std::size_t work = cell.commands().size();
+    // INVARIANT: The warper emits at most kMaximumTextPathWarpExpansion (256) lines for each of the
+    // rectangle's 4 points, plus a move and a close. The one cell that is warped before this check
+    // therefore exceeds the limit by fewer than 1,026 commands.
+    if (work > remainingWork_) {
+      exhausted_ = true;
+      return false;
+    }
+    remainingWork_ -= work;
+    return cell.isInside(point_, FillRule::NonZero, /*boundaryTolerance=*/0.0);
+  }
+
+  const TextEngine& engine_;
+  Vector2d point_;
+  std::size_t remainingWork_;
+  bool exhausted_ = false;
+};
+
+}  // namespace
+
+std::vector<TextEngine::TextHit> TextEngine::textSourcesAtPosition(
+    EntityHandle handle, const Vector2d& point, const TextStyleContext* styleContext,
+    std::size_t maximumWork) const {
+  std::vector<TextHit> result;
+  components::ComputedTextGeometryComponent occurrence;
+  if (styleContext != nullptr) {
+    std::vector<TextRun> runs;
+    occurrence = occurrenceGeometry(handle, *styleContext, /*retainOutlines=*/false, &runs);
+    occurrence.runs = std::move(runs);
+  }
+  const components::ComputedTextGeometryComponent& geometry =
+      styleContext != nullptr ? occurrence : ensureComputedTextGeometryComponent(handle);
+  const auto addHit = [&](std::size_t run) {
+    result.push_back({.source = geometry.sourceEntityByRun[run],
+                      .pseudoStyle = run < geometry.pseudoStyleByRun.size()
+                                         ? geometry.pseudoStyleByRun[run]
+                                         : nullptr});
+  };
+  // INVARIANT: Layout runs are in paint order. Scanning from the last one reports the topmost text
+  // first.
+  CharacterCellHitTester tester(*this, point, maximumWork);
+  for (std::size_t i = std::min(geometry.runs.size(), geometry.sourceEntityByRun.size());
+       i-- > 0;) {
+    const TextRun& run = geometry.runs[i];
+    const auto stretchedCellBounds = i < geometry.stretchedCellBounds.size()
+                                         ? std::span(geometry.stretchedCellBounds[i])
+                                         : std::span<const std::optional<Box2d>>();
+    std::size_t clusterEnd = std::numeric_limits<std::size_t>::max();
+    std::optional<std::size_t> sharedClusterOwner;
+    if (const std::span<const SharedClusterPart> parts = SharedClusterOfRun(geometry, i);
+        !parts.empty()) {
+      clusterEnd = parts.front().clusterStart;
+      sharedClusterOwner = SharedClusterOwnerAt(*this, run, parts, point);
+    }
+    if (sharedClusterOwner) {
+      addHit(*sharedClusterOwner);
+    }
+    if (sharedClusterOwner != i && tester.runContainsPoint(run, stretchedCellBounds, clusterEnd)) {
+      addHit(i);
+    }
+    // INVARIANT: A cell that was not examined may cover the text below it, so an incomplete search
+    // reports nothing further.
+    if (tester.exhausted()) {
+      break;
+    }
+  }
+  return result;
 }
 
 long TextEngine::getCharNumAtPosition(EntityHandle handle, const Vector2d& point) const {

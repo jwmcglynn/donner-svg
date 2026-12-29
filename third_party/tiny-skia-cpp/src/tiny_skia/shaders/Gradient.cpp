@@ -51,7 +51,7 @@ Gradient::Gradient(std::vector<GradientStop> stops, SpreadMode tileMode, Transfo
 }
 
 bool Gradient::tryPushFusedLinear2Stop(pipeline::RasterPipelineBuilder& p, ColorSpace cs) const {
-  if (stops_.size() != 2 || tileMode_ != SpreadMode::Pad || !hasUniformStops_) {
+  if (stops_.size() != 2 || tileMode_ != SpreadMode::Pad || !hasUniformStops_ || linearLight_) {
     return false;
   }
 
@@ -82,7 +82,7 @@ bool Gradient::tryPushFusedLinear2Stop(pipeline::RasterPipelineBuilder& p, Color
 }
 
 bool Gradient::tryPushFusedRadial2Stop(pipeline::RasterPipelineBuilder& p, ColorSpace cs) const {
-  if (stops_.size() != 2 || tileMode_ != SpreadMode::Pad || !hasUniformStops_) {
+  if (stops_.size() != 2 || tileMode_ != SpreadMode::Pad || !hasUniformStops_ || linearLight_) {
     return false;
   }
 
@@ -115,11 +115,22 @@ bool Gradient::tryPushFusedRadial2Stop(pipeline::RasterPipelineBuilder& p, Color
   return true;
 }
 
+void Gradient::pushLinearLightEncoding(pipeline::RasterPipelineBuilder& p, ColorSpace cs) const {
+  if (!linearLight_) {
+    return;
+  }
+  p.push(pipeline::Stage::GammaCompressSrgb);
+  if (const auto expand = expandStage(cs)) {
+    p.push(*expand);
+  }
+}
+
 bool Gradient::pushStages(
     pipeline::RasterPipelineBuilder& p, ColorSpace cs,
     const std::function<void(pipeline::RasterPipelineBuilder&)>& pushStagesPre,
     const std::function<void(pipeline::RasterPipelineBuilder&)>& pushStagesPost) const {
   using Stage = pipeline::Stage;
+  const ColorSpace stopColorSpace = stopSpace(cs);
 
   p.push(Stage::SeedShader);
 
@@ -148,8 +159,8 @@ bool Gradient::pushStages(
 
   // Two-stop optimization.
   if (stops_.size() == 2) {
-    const auto c0 = expandColor(cs, stops_[0].color);
-    const auto c1 = expandColor(cs, stops_[1].color);
+    const auto c0 = expandColor(stopColorSpace, stops_[0].color);
+    const auto c1 = expandColor(stopColorSpace, stops_[1].color);
 
     p.ctx().evenlySpaced2StopGradient = pipeline::EvenlySpaced2StopGradientCtx{
         .factor = pipeline::GradientColor{c1.red() - c0.red(), c1.green() - c0.green(),
@@ -177,7 +188,7 @@ bool Gradient::pushStages(
 
     float tL = stops_[firstStop].position.get();
     auto cL = ([&] {
-      const auto c = expandColor(cs, stops_[firstStop].color);
+      const auto c = expandColor(stopColorSpace, stops_[firstStop].color);
       return pipeline::GradientColor{c.red(), c.green(), c.blue(), c.alpha()};
     }());
     ctx.pushConstColor(cL);
@@ -185,7 +196,7 @@ bool Gradient::pushStages(
 
     for (std::size_t i = firstStop; i < lastStop; ++i) {
       const float tR = stops_[i + 1].position.get();
-      const auto cExpanded = expandColor(cs, stops_[i + 1].color);
+      const auto cExpanded = expandColor(stopColorSpace, stops_[i + 1].color);
       const auto cR = pipeline::GradientColor{cExpanded.red(), cExpanded.green(), cExpanded.blue(),
                                               cExpanded.alpha()};
 
@@ -217,6 +228,8 @@ bool Gradient::pushStages(
     p.push(Stage::Gradient);
     p.ctx().gradient = std::move(ctx);
   }
+
+  pushLinearLightEncoding(p, cs);
 
   if (!colorsAreOpaque_) {
     p.push(Stage::Premultiply);

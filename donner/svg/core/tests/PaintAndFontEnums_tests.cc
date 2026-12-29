@@ -6,10 +6,13 @@
 
 #include "donner/base/tests/BaseTestUtils.h"
 #include "donner/svg/core/ColorInterpolationFilters.h"
+#include "donner/svg/core/ColorRendering.h"
 #include "donner/svg/core/FontStyle.h"
 #include "donner/svg/core/FontVariant.h"
 #include "donner/svg/core/ImageRendering.h"
 #include "donner/svg/core/PaintOrder.h"
+#include "donner/svg/core/ShapeRendering.h"
+#include "donner/svg/core/TextRendering.h"
 
 namespace donner::svg {
 
@@ -32,11 +35,60 @@ TEST(ColorInterpolationFiltersTest, OstreamOutput) {
               ToStringIs("ColorInterpolationFilters(99)"));
 }
 
+/// @test Ostream output \c operator<< for all \ref ColorRendering values.
+TEST(ColorRenderingTest, OstreamOutput) {
+  EXPECT_THAT(ColorRendering::Auto, ToStringIs("auto"));
+  EXPECT_THAT(ColorRendering::OptimizeSpeed, ToStringIs("optimizeSpeed"));
+  EXPECT_THAT(ColorRendering::OptimizeQuality, ToStringIs("optimizeQuality"));
+  EXPECT_THAT(static_cast<ColorRendering>(99), ToStringIs("ColorRendering(99)"));
+}
+
+/// @test Ostream output \c operator<< and antialias policy for all \ref ShapeRendering values.
+TEST(ShapeRenderingTest, OstreamOutputAndAntialiasPolicy) {
+  EXPECT_THAT(ShapeRendering::Auto, ToStringIs("auto"));
+  EXPECT_THAT(ShapeRendering::OptimizeSpeed, ToStringIs("optimizeSpeed"));
+  EXPECT_THAT(ShapeRendering::CrispEdges, ToStringIs("crispEdges"));
+  EXPECT_THAT(ShapeRendering::GeometricPrecision, ToStringIs("geometricPrecision"));
+  EXPECT_THAT(static_cast<ShapeRendering>(99), ToStringIs("ShapeRendering(99)"));
+
+  EXPECT_TRUE(ShapeRenderingUsesAntialias(ShapeRendering::Auto));
+  EXPECT_TRUE(ShapeRenderingUsesAntialias(ShapeRendering::GeometricPrecision));
+  EXPECT_FALSE(ShapeRenderingUsesAntialias(ShapeRendering::OptimizeSpeed));
+  EXPECT_FALSE(ShapeRenderingUsesAntialias(ShapeRendering::CrispEdges));
+}
+
+/// @test Ostream output \c operator<< for all \ref TextRendering values.
+TEST(TextRenderingTest, OstreamOutput) {
+  EXPECT_THAT(TextRendering::Auto, ToStringIs("auto"));
+  EXPECT_THAT(TextRendering::OptimizeSpeed, ToStringIs("optimizeSpeed"));
+  EXPECT_THAT(TextRendering::OptimizeLegibility, ToStringIs("optimizeLegibility"));
+  EXPECT_THAT(TextRendering::GeometricPrecision, ToStringIs("geometricPrecision"));
+  EXPECT_THAT(static_cast<TextRendering>(99), ToStringIs("TextRendering(99)"));
+}
+
 /// @test Ostream output \c operator<< for all \ref FontStyle values.
 TEST(FontStyleTest, OstreamOutput) {
   EXPECT_THAT(FontStyle::Normal, ToStringIs("normal"));
   EXPECT_THAT(FontStyle::Italic, ToStringIs("italic"));
   EXPECT_THAT(FontStyle::Oblique, ToStringIs("oblique"));
+}
+
+/// @test Keywords and angles of \ref FontStyleValue.
+TEST(FontStyleValueTest, AnglesAndOstreamOutput) {
+  EXPECT_THAT(FontStyleValue(), ToStringIs("normal"));
+  EXPECT_THAT(FontStyleValue(FontStyle::Italic), ToStringIs("italic"));
+  EXPECT_THAT(FontStyleValue(FontStyle::Oblique), ToStringIs("oblique"));
+  EXPECT_THAT(FontStyleValue::ObliqueAngle(-7.5), ToStringIs("oblique -7.5deg"));
+  EXPECT_THAT(FontStyleValue::ObliqueAngle(14), testing::Eq(FontStyleValue(FontStyle::Oblique)));
+  EXPECT_THAT(FontStyleValue::ObliqueAngle(0), testing::Eq(FontStyleValue(FontStyle::Normal)));
+  EXPECT_THAT(FontStyleValue::ObliqueAngle(10), testing::Ne(FontStyleValue::ObliqueAngle(20)));
+}
+
+/// @test A counterclockwise slant asks for the normal face.
+TEST(FontStyleValueTest, FaceStyle) {
+  EXPECT_EQ(FontStyleValue(FontStyle::Italic).faceStyle(), FontStyle::Italic);
+  EXPECT_EQ(FontStyleValue::ObliqueAngle(5).faceStyle(), FontStyle::Oblique);
+  EXPECT_EQ(FontStyleValue::ObliqueAngle(-5).faceStyle(), FontStyle::Normal);
 }
 
 /// @test Ostream output \c operator<< for all \ref FontVariant values.

@@ -141,21 +141,23 @@ Reducing the raw totals is useful, but correctness and classification are the ac
         parsing, cascade, inheritance, and a DOM-shaped `DonnerController::cursorAt` query.
   - [x] Add ordered authored `url()` cursor candidates with optional hotspots and the required
         keyword fallback to the cascaded value returned by `cursorAt`.
-  - [ ] Add CSS `image-set()` cursor candidates and retain each declaration's base so computed
-        relative URLs become absolute as CSS Basic UI requires.
+  - [x] Add CSS `image-set()` cursor candidates, with every option in the value that `cursorAt`
+        returns.
+  - [ ] Retain each cursor declaration's base so computed relative URLs become absolute as CSS Basic
+        UI requires.
   - [ ] Connect `cursorAt` to editor and host resource loading, failure advancement, and platform
         cursor selection without adding paint commands.
   - [ ] Verify every pointer-events value and cursor fallback path with
         `//donner/svg/properties/tests:properties_tests`,
         `//donner/svg/renderer/tests:renderer_driver_tests`, and `//donner/svg/tests:svg_tests`.
-- [ ] Milestone 6: Complete rendering hints and paint color interpolation
-  - [ ] Add typed inherited values for `color-rendering`, `shape-rendering`, `text-rendering`, and
+- [x] Milestone 6: Complete rendering hints and paint color interpolation
+  - [x] Add typed inherited values for `color-rendering`, `shape-rendering`, `text-rendering`, and
         `color-interpolation`.
-  - [ ] Map shape and text hints to documented antialiasing, hinting, shaping, and precision policy
+  - [x] Map shape and text hints to documented antialiasing, hinting, shaping, and precision policy
         in both backends.
-  - [ ] Apply `color-interpolation` to gradients, masks, and other applicable non-filter paint
+  - [x] Apply `color-interpolation` to gradients, masks, and other applicable non-filter paint
         interpolation while preserving the separate `color-interpolation-filters` property.
-  - [ ] Verify typed cascade, driver policy, crisp-edge output, text-quality commands, and sRGB
+  - [x] Verify typed cascade, driver policy, crisp-edge output, text-quality commands, and sRGB
         versus linearRGB interpolation with `//donner/svg/properties/tests:properties_tests`,
         `//donner/svg/renderer/tests:renderer_driver_tests`, `:renderer_tests`,
         `:renderer_geode_golden_tests`, and `:donner_svg2_suite`.
@@ -169,7 +171,7 @@ Reducing the raw totals is useful, but correctness and classification are the ac
         resvg text-child cases in both TinyGolden and GeodeGolden modes. Keep a text child with its
         own nested clip fail-closed until the explicit clip-expression work below can preserve that
         child's grouping.
-  - [ ] Define and implement shared clip silhouettes for bitmap-only glyphs.
+  - [x] Define and implement shared clip silhouettes for bitmap-only glyphs.
   - [ ] Replace the integer nested-clip layer convention with an explicit union and intersection
         expression consumed identically by TinySkia and Geode.
   - [ ] Verify text clips, objectBoundingBox transforms, sibling unions, nested intersections, and
@@ -261,8 +263,8 @@ requires a feature flag to make the next slice possible.
   range, decoration, and textPath-order fix is independently revertible with its red test.
 - Host-space stroking replaces the scalar branches in `toStrokeParams` and cull-bounds adjustment
   only after path, text, clip, hit-test, and both backend consumers use the host-space outline.
-- Pointer-events changes remain internal. The `cursorAt` value lands with keyword and `url()`
-  grammar, cascade, inheritance, and controller tests. `image-set()`, declaration-base resolution,
+- Pointer-events changes remain internal. The `cursorAt` value lands with keyword, `url()`, and
+  `image-set()` grammar, cascade, inheritance, and controller tests. Declaration-base resolution,
   resource loading, and platform mapping remain.
 - Typed rendering hints remove their corresponding raw-property keys only when the live driver
   consumes the typed policy. There is no typed-but-unused intermediate state.
@@ -302,9 +304,9 @@ inspection changes several classifications:
   anisotropic transform; hit-testing still needs separate coverage.
 - `pointer-events` affects path and link hit-testing, but its complete SVG value matrix is not
   applied to every drawable kind or clipping case.
-- `cursor` has complete typed keyword parsing plus authored `url()`/hotspot lists, cascade,
-  inheritance, and a DOM-shaped point query. CSS `image-set()`, computed absolute URL resolution,
-  resource loading, failure advancement, and platform mapping remain.
+- `cursor` has complete typed keyword parsing plus authored `url()` and `image-set()` lists with
+  hotspots, cascade, inheritance, and a DOM-shaped point query. Computed absolute URL resolution,
+  `image-set()` option choice, resource loading, failure advancement, and platform mapping remain.
 - `textLength`, `lengthAdjust`, and textPath `method`, `side`, and `spacing` already have parser or
   layout components. Several skips therefore represent activation bugs rather than absent features.
 - Text clip children can reuse existing computed glyph paths, while nested clips need an explicit
@@ -443,9 +445,10 @@ value must still reach an explicit driver policy that a renderer mock can observ
 ### Clip and mask
 
 - A clipPath unions sibling child geometry and intersects each child with its nested clip. Text
-  contributes placed glyph outlines. Bitmap-only color glyphs contribute their decoded alpha
-  silhouette through a shared transformed alpha-mask clip leaf consumed by both renderers.
-  Object-bounding-box clips use the rendered object's text, image, group, or path bounds.
+  contributes placed glyph outlines. A glyph that has only a bitmap contributes the silhouette of
+  its texels that are not fully transparent, traced once into a path that both renderers consume
+  like an outline. Object-bounding-box clips use the rendered object's text, image, group, or path
+  bounds.
 - Masks resolve default region, `maskUnits`, `maskContentUnits`, transforms, non-positive
   dimensions, self-reference, and nesting. `mask-type=alpha|luminance` and
   `color-interpolation=sRGB|linearRGB` reach both backend compositors.
@@ -497,9 +500,10 @@ RendererInterface commands
 
 The property registry owns grammar, inheritance, and computed values. Interaction code consumes
 the same computed visibility, paint, clip, and stroke state as rendering. `cursorAt` currently
-returns ordered authored `url()` candidates, optional hotspots, and the final keyword for the top
-hit. Declaration-base tracking must land before calling relative URLs computed or absolute. The
-editor or embedder then tries resources in order and maps the surviving choice to platform APIs.
+returns ordered authored `url()` and `image-set()` candidates, optional hotspots, and the final
+keyword for the top hit. Declaration-base tracking must land before calling relative URLs computed
+or absolute. The editor or embedder then tries resources in order and maps the surviving choice to
+platform APIs.
 
 ### Text layout result
 
@@ -511,10 +515,15 @@ that order. Both renderers consume the same final glyph and decoration geometry.
 ### Clip and mask expressions
 
 Represent clip content as explicit boolean groups rather than integer depth tags. A group preserves
-the required union of sibling geometry and intersection with nested clips. Vector glyphs contribute
-paths; bitmap-only color glyphs contribute a `ClipLeaf::AlphaMask` containing the shared decoded
-alpha bitmap and its host transform. Mask commands carry the full region transform, content
-transform, alpha or luminance mode, and interpolation color space.
+the required union of sibling geometry and intersection with nested clips. Every glyph contributes a
+path: its outline, or the traced silhouette of its bitmap when it has no outline. A clip path is a
+1-bit mask apart from edge antialiasing, so the silhouette needs no alpha channel and no separate
+leaf type. Tracing is bounded by points per glyph and, for each document's render tree with its
+`feImage` fragments, by decoded bytes, decoded strikes and points. All documents of one frame also
+share a limit on decoded bytes. A glyph over a limit contributes nothing, and text that contributes
+no geometry still counts as an empty shape, so it hides content at any nesting level. Mask commands
+carry the full region transform, content transform, alpha or luminance mode, and interpolation color
+space.
 
 ### General-affine non-scaling strokes
 

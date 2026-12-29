@@ -830,6 +830,7 @@ public:
 
   void build() {
     computed_.spans.clear();
+    computed_.firstLineRootBox.reset();
     computed_.textLengthOwnerFontSizes.clear();
     computed_.ownerSpanRanges.clear();
     computed_.positioningListProbes = 0;
@@ -871,19 +872,6 @@ private:
     Entity nextChild = entt::null;
   };
 
-  Entity nextChildSplittingText(Entity node, bool fromParent) const {
-    const auto* tree = registry_.try_get<donner::components::TreeComponent>(node);
-    Entity cur = tree ? (fromParent ? tree->firstChild() : tree->nextSibling()) : entt::null;
-    while (cur != entt::null) {
-      if (SplitsDirectText(EntityHandle(registry_, cur))) {
-        return cur;
-      }
-      const auto* curTree = registry_.try_get<donner::components::TreeComponent>(cur);
-      cur = curTree ? curTree->nextSibling() : entt::null;
-    }
-    return entt::null;
-  }
-
   void emitFrameChunk(CollectFrame& frame, const RcString& chunk) {
     if (!frame.emittedFirstChunk || !chunk.empty()) {
       pendingSpans_.push_back(PendingTextSpan{
@@ -920,7 +908,7 @@ private:
         .mode = mode,
         .legacyPreserve = legacyPreserve,
         .preserveSpaces = legacyPreserve || PreservesSpaces(mode),
-        .nextChild = nextChildSplittingText(handle.entity(), /*fromParent=*/true),
+        .nextChild = NextChildSplittingText(registry_, handle.entity(), /*fromParent=*/true),
     };
     const auto& text = handle.get<TextComponent>();
     if (text.textChunks.empty()) {
@@ -942,7 +930,7 @@ private:
       const auto& text = frame.handle.get<TextComponent>();
       if (frame.nextChild != entt::null) {
         const EntityHandle child(registry_, frame.nextChild);
-        frame.nextChild = nextChildSplittingText(frame.nextChild, /*fromParent=*/false);
+        frame.nextChild = NextChildSplittingText(registry_, frame.nextChild, /*fromParent=*/false);
         const size_t chunkEnd = FirstChunkAfterChild(text, child, frame.chunkBegin);
         emitFrameChunk(frame, JoinTextChunks(text, frame.chunkBegin, chunkEnd));
         frame.chunkBegin = chunkEnd;
@@ -1433,17 +1421,23 @@ private:
     }
   }
 
-  ComputedTextComponent::TextSpan::PseudoDecorationStyle buildFirstLineDecorationStyle(
+  /// The box of the text element on the first line, or null if its style exceeds the budget.
+  std::shared_ptr<const ComputedTextComponent::TextSpan> buildFirstLineRootBox(
       const PropertyRegistry& firstLineProps) const {
-    if (!firstLineProps.textDecoration.isSpecified() ||
+    auto rootBox = std::make_shared<ComputedTextComponent::TextSpan>();
+    rootBox->sourceEntity = rootHandle_.entity();
+    applyPseudoStyleToSpan(*rootBox, firstLineProps, /*isFirstLine=*/true);
+    return rootBox->pseudoStyle ? rootBox : nullptr;
+  }
+
+  static ComputedTextComponent::TextSpan::PseudoDecorationStyle firstLineDecorationStyle(
+      const ComputedTextComponent::TextSpan* rootBox, const PropertyRegistry& firstLineProps) {
+    if (!rootBox || !firstLineProps.textDecoration.isSpecified() ||
         firstLineProps.textDecoration.get().value() == TextDecoration::None) {
       return {};
     }
-    ComputedTextComponent::TextSpan rootSpan;
-    rootSpan.sourceEntity = rootHandle_.entity();
-    auto merged = mergeSpanPseudoStyle(rootSpan, firstLineProps, /*isFirstLine=*/true);
-    return {std::move(merged), rootSpan.firstLineOverrideMask, rootSpan.pseudoOverridesFill,
-            rootSpan.pseudoOverridesStroke};
+    return {rootBox->pseudoStyle, rootBox->firstLineOverrideMask, rootBox->pseudoOverridesFill,
+            rootBox->pseudoOverridesStroke};
   }
 
   void applyPseudoStyleToSpan(ComputedTextComponent::TextSpan& span,
@@ -1474,7 +1468,9 @@ private:
   }
 
   void applyFirstLinePseudoStyle(const PropertyRegistry& firstLineProps) {
-    const auto firstLineDecoration = buildFirstLineDecorationStyle(firstLineProps);
+    computed_.firstLineRootBox = buildFirstLineRootBox(firstLineProps);
+    const auto firstLineDecoration =
+        firstLineDecorationStyle(computed_.firstLineRootBox.get(), firstLineProps);
     for (std::size_t i = 0; i < computed_.spans.size(); ++i) {
       if (pseudoStyleBudgetRejected_) {
         return;
@@ -1482,8 +1478,11 @@ private:
       if (!isSpanRendered(computed_.spans[i])) {
         continue;
       }
-      const std::string_view text(computed_.spans[i].text);
-      const std::size_t newlinePos = text.find('\n');
+      // SPEC: SVG 2 section 11.8: text on a path is like a single line of pre-formatted text, so a
+      // line feed in it does not end the first line.
+      const std::size_t newlinePos = computed_.spans[i].pathSpline
+                                         ? std::string_view::npos
+                                         : std::string_view(computed_.spans[i].text).find('\n');
       if (newlinePos != std::string_view::npos) {
         if (newlinePos > 0) {
           splitSpanAtByte(i, newlinePos);

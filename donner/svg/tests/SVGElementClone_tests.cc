@@ -13,6 +13,7 @@
 
 #include "donner/base/ParseWarningSink.h"
 #include "donner/base/Path.h"
+#include "donner/base/ThreadingConfig.h"
 #include "donner/base/Vector2.h"
 #include "donner/base/tests/BaseTestUtils.h"
 #include "donner/base/tests/DomErrorTestUtils.h"
@@ -87,6 +88,7 @@ constexpr std::string_view kAllElements = R"svg(
     </filter>
   </defs>
   <style type="text/css">rect { stroke: blue }</style>
+  <script type="text/javascript" href="a.js">run()</script>
   <title>A title</title><desc>A description</desc><metadata>Some data</metadata>
   <view viewBox="0 0 1 1" preserveAspectRatio="none"/>
   <g class="a b" style="opacity: 0.5" requiredExtensions="" systemLanguage="en">
@@ -199,7 +201,7 @@ TEST(SVGElementClone, DeepCopyHasTheStateOfEveryElementType) {
   }
 
   [&]<typename... Types>(entt::type_list<Types...>) {
-    ([&] { EXPECT_THAT(seen, Contains(Types::Type)) << Types::Tag; }(), ...);
+    ([&] { EXPECT_THAT(seen, Contains(TypeInThisBuild(Types::Type))) << Types::Tag; }(), ...);
   }(AllSVGElements{});
 }
 
@@ -266,6 +268,31 @@ TEST(SVGElementClone, DeepCopyHasTheText) {
     clone.setType("text/css");
     EXPECT_THAT(clone.textContent(), Eq("rect { opacity: 0.5 }"));
   }
+}
+
+TEST(SVGElementClone, DeepCopyHasManyTexts) {
+  std::string texts;
+  std::string expected;
+  for (int i = 0; i < 2000; ++i) {
+    texts += "<![CDATA[a]]>b<tspan/>";
+    expected += "ab";
+  }
+  auto document = instantiateSubtree("<text id=\"text\">" + texts + "</text>");
+  const auto text = document.querySelector("#text")->cast<SVGTextElement>();
+  const SVGElement::TextSize size = text.directTextSize();
+  EXPECT_THAT(size.nodes, Eq(4000u));
+  EXPECT_THAT(size.bytes, Eq(4000u));
+
+  const std::size_t nodeCount = document.nodeCount();
+  const SVGDocument::ContentSize content = document.contentSize();
+  const auto clone = text.cloneNode(true).cast<SVGTextElement>();
+  EXPECT_THAT(document.nodeCount(), Eq(nodeCount + 6001u));
+  EXPECT_THAT(document.contentSize().attributes, Eq(content.attributes + 1u));
+  EXPECT_THAT(document.contentSize().bytes,
+              Eq(content.bytes + 4000u + 2000 * std::string_view("tspan").size() +
+                 std::string_view("text id text").size() - 2u));
+  EXPECT_THAT(clone.textContent(), Eq(expected));
+  EXPECT_THAT(clone.directTextSize().nodes, Eq(4000u));
 }
 
 // Most typed setters do not update the attribute, so the copy must not rely on the attributes.
@@ -1005,6 +1032,9 @@ TEST(SVGElementClone, KeepsTextInOrderNextToAChildThatIsOnlyInTheTree) {
 }
 
 TEST(SVGElementClone, WorksWithConcurrentDom) {
+  if (!kThreadingEnabled) {
+    GTEST_SKIP() << "Documents have no locks without threading";
+  }
   auto document = instantiateSubtree(R"svg(<g id="g"><rect class="a"/></g>)svg");
   const SVGElement group = document.querySelector("#g").value();
   document.setThreadingMode(ThreadingMode::ConcurrentDom);

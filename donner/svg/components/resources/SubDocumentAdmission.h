@@ -74,8 +74,6 @@ private:
   struct Transaction;
   static bool CollectChildren(Snapshot& snapshot, Registry& registry,
                               std::vector<SVGDocumentHandle>& children);
-  static bool CollectFilterChildren(Snapshot& snapshot, Registry& registry,
-                                    std::vector<SVGDocumentHandle>& children);
   static bool AppendChild(Snapshot& snapshot, const SVGDocumentHandle& child,
                           std::vector<SVGDocumentHandle>& children);
   /**

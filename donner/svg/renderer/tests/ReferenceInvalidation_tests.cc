@@ -5,7 +5,6 @@
 #include "donner/svg/components/ReferenceInvalidation.h"
 
 #include <gmock/gmock.h>
-#include <gtest/gtest-spi.h>
 #include <gtest/gtest.h>
 
 #include <cstdint>
@@ -777,14 +776,8 @@ TEST_P(TextPathTargetChangeTest, NextFrameMatchesAFreshRender) {
 
   SVGDocument fresh = instantiateSubtree(item.expected, {}, kCanvasSize);
   const RendererBitmap expected = RenderDocumentWithActiveBackend(fresh);
-  int premise = -1;
-  {
-    testing::TestPartResultArray ignored;
-    testing::ScopedFakeTestPartResultReporter capture(
-        testing::ScopedFakeTestPartResultReporter::INTERCEPT_ONLY_CURRENT_THREAD, &ignored);
-    editor::tests::CompareBitmapToBitmap(before, expected, std::string(item.name) + "-premise",
-                                         editor::tests::PixelmatchIdentityParams(), &premise);
-  }
+  const int premise =
+      editor::tests::IdentityMismatchCount(before, expected, std::string(item.name) + "-premise");
   ASSERT_THAT(premise, testing::Gt(0)) << "the edit must change the text layout";
   editor::tests::CompareBitmapToBitmap(retained, expected, item.name,
                                        editor::tests::PixelmatchIdentityParams());
@@ -881,6 +874,66 @@ TEST(ReferenceInvalidationTest, RetargetOfATextPathNoLongerLaidOutInvalidatesOnc
     EXPECT_THAT(DirtyFlagsOf(document, "#t"), Eq(std::nullopt));
     renderer->draw(document);
   }
+}
+
+TEST(ReferenceInvalidationTest, IdEditMarksOnlyTextsWhosePseudoElementsUseTheId) {
+  SVGDocument document = DrawnDocument(R"svg(
+    <style>
+      #line::first-line { fill: url(#ref) }
+      #letter::first-letter { stroke: url(#ref) }
+      #other::first-line { fill: url(#unrelated) }
+      tspan::first-line, tspan::first-letter { fill: url(#ref) }
+    </style>
+    <text id="line" y="20">One</text>
+    <use href="#line"/>
+    <text id="letter" y="40"><tspan>Two</tspan></text>
+    <text id="other" y="60">Three</text>
+    <text id="spans" y="80"><tspan>Four</tspan></text>)svg");
+
+  InvalidateIdRetargetedReferences(document.unsafeRegistry(), {RcString("ref")});
+
+  EXPECT_THAT(DirtyFlagsOf(document, "#line"),
+              Optional(HasDirtyFlags(DirtyFlagsComponent::ReferencedContent |
+                                     DirtyFlagsComponent::ContentFrame)))
+      << "the `<use>` copy marks the content frame";
+  EXPECT_THAT(DirtyFlagsOf(document, "#letter"),
+              Optional(HasDirtyFlags(DirtyFlagsComponent::ReferencedContent)));
+  EXPECT_THAT(DirtyFlagsOf(document, "#other"), Eq(std::nullopt));
+  // The rules of the tspan have no effect: only a `<text>` has these pseudo-elements.
+  EXPECT_THAT(DirtyFlagsOf(document, "#spans"), Eq(std::nullopt));
+}
+
+TEST(ReferenceInvalidationTest, StopEditMarksOnlyTextsWhosePseudoElementsUseTheGradient) {
+  SVGDocument document = DrawnDocument(R"svg(
+    <style>
+      #line::first-line, #masked::first-line, #source::first-line { fill: url(#g) }
+      #letter::first-letter { stroke: url(#g) }
+      #variable::first-line { fill: var(--paint, blue) }
+      #other::first-line { fill: url(#unrelated) }
+    </style>
+    <defs>
+      <linearGradient id="g"><stop id="stop" stop-color="green"/></linearGradient>
+      <linearGradient id="unrelated"><stop stop-color="green"/></linearGradient>
+      <mask id="m"><rect width="96" height="96" fill="white"/></mask>
+      <text id="source" y="20">Source</text>
+      <text id="variable" y="20">Variable</text>
+    </defs>
+    <text id="line" y="20">One</text>
+    <text id="letter" y="40"><tspan>Two</tspan></text>
+    <text id="masked" y="60"><tspan id="span" mask="url(#m)">Three</tspan></text>
+    <use id="copy" href="#source"/>
+    <use id="variableCopy" href="#variable" style="--paint: url(#g)"/>
+    <text id="other" y="80">Four</text>)svg");
+
+  document.querySelector("#stop")->setAttribute("stop-color", "red");
+  InvalidateReferenceDependents(document.unsafeRegistry());
+
+  for (const char* selector : {"#line", "#letter", "#span", "#copy", "#variableCopy"}) {
+    EXPECT_THAT(DirtyFlagsOf(document, selector),
+                Optional(HasDirtyFlags(DirtyFlagsComponent::ReferencedContent)))
+        << selector;
+  }
+  EXPECT_THAT(DirtyFlagsOf(document, "#other"), Eq(std::nullopt));
 }
 
 TEST(ReferenceInvalidationTest, UseTargetEditRedrawsMarkerHosts) {

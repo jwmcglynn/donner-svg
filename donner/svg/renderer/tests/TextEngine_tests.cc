@@ -14,6 +14,8 @@
 #include <optional>
 #include <span>
 #include <sstream>
+#include <string>
+#include <string_view>
 #include <tuple>
 #include <utility>
 #include <vector>
@@ -26,6 +28,7 @@
 #include "donner/base/tests/Runfiles.h"
 #include "donner/base/xml/components/TreeComponent.h"
 #include "donner/css/FontFace.h"
+#include "donner/svg/DonnerController.h"
 #include "donner/svg/SVG.h"
 #include "donner/svg/components/DocumentResourceFamilyBudget.h"
 #include "donner/svg/components/style/ComputedStyleComponent.h"
@@ -37,6 +40,7 @@
 #include "donner/svg/text/TextBackendSimple.h"
 #include "donner/svg/text/TextEngineHelpers.h"
 #include "donner/svg/text/TextLayoutParams.h"
+#include "donner/svg/text/TextPathWarp.h"
 #include "donner/svg/text/tests/TextTierTestUtils.h"
 
 namespace donner::svg {
@@ -7092,6 +7096,66 @@ TEST(TextEngineTest, FirstLineHeightExpandsForTallerPseudoFontAtSameSize) {
   EXPECT_NEAR(runs.back().glyphs.back().yPosition - runs[0].glyphs.front().yPosition, 40.0, 1e-4);
 }
 
+/// A `normal` line height comes from the used font size, which contains `font-size-adjust`. In the
+/// font of this test, `font-size-adjust: 1` doubles the size of 20px.
+TEST(TextEngineTest, NormalLineHeightContainsFontSizeAdjust) {
+  struct Case {
+    std::string_view name;
+    std::string_view textStyle;
+    std::string_view firstLineStyle;
+    std::optional<double> textAdjust;
+    double firstLineHeight;
+    double secondLineHeight;
+  };
+  for (const Case& testCase : {
+           Case{"no adjustment", "", "fill: red", std::nullopt, 20.0, 20.0},
+           Case{"text", "font-size-adjust: 1", "", 1.0, 40.0, 40.0},
+           Case{"text, and a color on the first line", "font-size-adjust: 1", "fill: red", 1.0,
+                40.0, 40.0},
+           Case{"first line", "", "font-size-adjust: 1", std::nullopt, 40.0, 20.0},
+           Case{"text, but not the first line", "font-size-adjust: 1", "font-size-adjust: none",
+                1.0, 20.0, 40.0},
+           Case{"text, and a larger first line", "font-size-adjust: 1", "font-size: 40px", 1.0,
+                80.0, 40.0},
+       }) {
+    SCOPED_TRACE(testCase.name);
+    ParseWarningSink warnings;
+    auto parsed = parser::SVGParser::ParseSVG(
+        "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 200 200'><style>"
+        "text { white-space: pre; font-size: 20px; " +
+            std::string(testCase.textStyle) + " } text::first-line { " +
+            std::string(testCase.firstLineStyle) +
+            " }</style><text id='t'>A&#10;B&#10;C</text></svg>",
+        warnings);
+    ASSERT_THAT(parsed, NoParseError());
+    SVGDocument document = std::move(parsed.result());
+    Registry& registry = document.registry();
+    const auto textElement = document.querySelector("#t");
+    ASSERT_THAT(textElement, testing::Optional(testing::_));
+    const EntityHandle rootHandle = textElement->entityHandle();
+
+    FontManager fontManager(registry);
+    TextEngine engine = MakeScriptedEngine(registry, fontManager);
+    engine.prepareForElement(rootHandle, warnings);
+    auto& text = registry.get<components::ComputedTextComponent>(rootHandle.entity());
+    engine.resolvePerSpanLayoutStyles(rootHandle, text);
+
+    TextLayoutParams params = MakeTextParams(20.0);
+    params.fontSizeAdjust = testCase.textAdjust;
+    std::vector<double> baselines;
+    for (const auto& run : engine.layout(text, params)) {
+      for (const auto& glyph : run.glyphs) {
+        if (baselines.empty() || std::abs(glyph.yPosition - baselines.back()) > 1e-3) {
+          baselines.push_back(glyph.yPosition);
+        }
+      }
+    }
+    ASSERT_THAT(baselines, SizeIs(3));
+    EXPECT_THAT(baselines[1] - baselines[0], testing::DoubleNear(testCase.firstLineHeight, 1e-3));
+    EXPECT_THAT(baselines[2] - baselines[1], testing::DoubleNear(testCase.secondLineHeight, 1e-3));
+  }
+}
+
 TEST(TextEngineTest, SoftWrapExcludesLaterLinesFromFirstLineHeight) {
   ParseWarningSink warnings;
   // Case 1: A large-font <tspan> that soft-wraps onto line 2 must not inflate line 1's height.
@@ -7369,9 +7433,16 @@ TEST(TextEngineTest, FirstLetterTypographyPreservesTspanBaselineShiftMetrics) {
   const std::vector<double> inheritedShiftY = runCase("font-size: 40px;");
   EXPECT_THAT(inheritedShiftY, ElementsAre(DoubleNear(40.0, 1e-4), DoubleNear(40.0, 1e-4)));
 
-  // When ::first-letter declares baseline-shift itself, A uses its 40px * 50% = 20px pseudo shift.
+  // SPEC: CSS Pseudo-Elements 4 section 2.2.3: the box of ::first-letter is inside the tspan. Its
+  // own shift of 40px * 50% = 20px adds to the shift of the tspan.
   const std::vector<double> pseudoShiftY = runCase("font-size: 40px; baseline-shift: 50%;");
-  EXPECT_THAT(pseudoShiftY, ElementsAre(DoubleNear(30.0, 1e-4), DoubleNear(40.0, 1e-4)));
+  EXPECT_THAT(pseudoShiftY, ElementsAre(DoubleNear(20.0, 1e-4), DoubleNear(40.0, 1e-4)));
+  EXPECT_THAT(runCase("baseline-shift: -10px;"),
+              ElementsAre(DoubleNear(50.0, 1e-4), DoubleNear(40.0, 1e-4)))
+      << "a shift down takes the letter back to the baseline of the text element";
+  EXPECT_THAT(runCase("baseline-shift: 0;"),
+              ElementsAre(DoubleNear(40.0, 1e-4), DoubleNear(40.0, 1e-4)))
+      << "a shift of zero leaves the letter on the baseline of the tspan";
 }
 
 TEST(TextEngineTest, FirstLinePseudoFontFamilyListIsSharedAcrossChunks) {
@@ -7476,6 +7547,7 @@ TEST(TextEngineTest, FirstLinePseudoFontFamilyListChargesAndFailsClosedOnRetaine
   for (auto& span : occText.spans) {
     span.fontFamilies.reset();
   }
+  occText.firstLineRootBox.reset();
   EXPECT_EQ(account->retainedBytes(), 0u);
   engine.resolvePerSpanLayoutStyles(rootHandle, occText, &styleContext);
   EXPECT_EQ(tinyAccount->retainedBytes(), 0u);
@@ -8470,6 +8542,125 @@ TEST(TextEngineTest, MeasuringUseOccurrencesOfWrappedFirstLineTextIsBounded) {
       << "A new query starts with a new allowance";
 }
 
+namespace {
+
+/// Distances between the lines of `#t`, which has the tspan `#s`, in an occurrence that takes its
+/// styles from `#u` and `#v`. The style sheet is \p rules, and \p limits bound the style work.
+std::vector<double> OccurrenceLineDistances(
+    std::string_view rules, std::string_view content,
+    const components::StyleResourceBudget::Limits& limits = {}) {
+  ParseWarningSink warnings;
+  auto parsed = parser::SVGParser::ParseSVG(
+      R"(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 300 300"><style>)" +
+          std::string(rules) + R"(</style><defs><text id="t">)" + std::string(content) +
+          R"(</text></defs><g id="u"><g id="v"/></g></svg>)",
+      warnings);
+  EXPECT_THAT(parsed, NoParseError());
+  SVGDocument document = std::move(parsed.result());
+  Registry& registry = document.registry();
+  FontManager fontManager(registry);
+  TextEngine engine = MakeScriptedEngine(registry, fontManager);
+  const auto entityOf = [&](std::string_view selector) {
+    return document.querySelector(selector)->entityHandle().entity();
+  };
+  const EntityHandle text = document.querySelector("#t")->entityHandle();
+  engine.prepareForElement(text, warnings);
+  components::StyleSystem().computeAllStyles(registry, warnings);
+  TextStyleContext context;
+  context.rootEntity = entityOf("#u");
+  context.entities = {{entityOf("#t"), entityOf("#u")}, {entityOf("#s"), entityOf("#v")}};
+
+  components::StyleResourceBudget budget(limits);
+  const components::StyleResourceBudget::OwnerScope owner(budget);
+  const components::StyleResourceBudget::ActiveRegistryScope active(budget, registry);
+  const components::ComputedTextGeometryComponent geometry =
+      engine.occurrenceGeometry(text, context);
+  std::vector<double> lines;
+  for (const auto& character : geometry.characters) {
+    if (character.rendered) {
+      lines.push_back(character.startPosition.y);
+    }
+  }
+  std::sort(lines.begin(), lines.end());
+  std::vector<double> distances;
+  for (size_t index = 1; index < lines.size(); ++index) {
+    if (const double distance = lines[index] - lines[index - 1]; distance > 1.0) {
+      distances.push_back(distance);
+    }
+  }
+  return distances;
+}
+
+/// Limits under which an occurrence has none of its pseudo-element styles.
+components::StyleResourceBudget::Limits NoStyleCopies() {
+  components::StyleResourceBudget::Limits limits;
+  limits.declarationByteWork = 1;
+  return limits;
+}
+
+/// Limits under which an occurrence has a style of its own, but no pseudo-element rule applies.
+components::StyleResourceBudget::Limits NoRuleApplications() {
+  components::StyleResourceBudget::Limits limits;
+  limits.declarationApplications = 0;
+  return limits;
+}
+
+}  // namespace
+
+TEST(TextEngineTest, RefusedFirstLetterStyleOfAUseOccurrenceDoesNotSetTheLineHeight) {
+  constexpr std::string_view kRules =
+      "#t, #u { font-size: 10px; line-height: 1.2; inline-size: 100px; }"
+      "#s, #v { font-size: 80px; }"
+      "#t::first-letter { font-size: 20px; }";
+  constexpr std::string_view kContent =
+      R"(<tspan id="s">A</tspan> several words that wrap onto lines)";
+  using testing::DoubleNear;
+  const std::vector<double> styled = OccurrenceLineDistances(kRules, kContent);
+  ASSERT_THAT(styled, testing::SizeIs(testing::Ge(2u)));
+  EXPECT_THAT(styled[0], DoubleNear(24.0, 1e-3)) << "the rule applies without a refusal";
+  EXPECT_THAT(styled[1], DoubleNear(12.0, 1e-3));
+
+  EXPECT_THAT(
+      OccurrenceLineDistances(kRules, kContent, NoStyleCopies()),
+      testing::AllOf(testing::SizeIs(testing::Ge(2u)), testing::Each(DoubleNear(12.0, 1e-3))))
+      << "the tspan's own size does not count";
+  EXPECT_THAT(
+      OccurrenceLineDistances(kRules, kContent, NoRuleApplications()),
+      testing::AllOf(testing::SizeIs(testing::Ge(2u)), testing::Each(DoubleNear(12.0, 1e-3))))
+      << "the tspan's own size does not count";
+}
+
+TEST(TextEngineTest, FirstLineOfAUseOccurrenceIsAtLeastAsTallAsTheTextElementsBoxOnIt) {
+  constexpr std::string_view kSizes =
+      "#t, #u { font-size: 40px; line-height: 1.2; inline-size: 100px; }"
+      "#s, #v { font-size: 10px; }";
+  const auto firstAndSecond = [&](std::string_view rule,
+                                  const components::StyleResourceBudget::Limits& limits = {}) {
+    std::vector<double> distances = OccurrenceLineDistances(
+        std::string(kSizes) + std::string(rule),
+        R"(<tspan id="s">several words that wrap onto a few lines</tspan>)", limits);
+    EXPECT_THAT(distances, testing::SizeIs(testing::Ge(2u)));
+    distances.resize(2);
+    return distances;
+  };
+  const auto near = [](double first, double second) {
+    return testing::ElementsAre(testing::DoubleNear(first, 1e-3),
+                                testing::DoubleNear(second, 1e-3));
+  };
+  constexpr std::string_view kLineHeightRule = "#t::first-line { line-height: 60px; }";
+
+  EXPECT_THAT(firstAndSecond(""), near(48.0, 48.0));
+  EXPECT_THAT(firstAndSecond("#t::first-line { fill: red; }"), near(48.0, 48.0));
+  EXPECT_THAT(firstAndSecond(kLineHeightRule), near(60.0, 48.0));
+
+  // Without the style of the first line, its box is the box of the other lines.
+  EXPECT_THAT(firstAndSecond(kLineHeightRule, NoStyleCopies()), near(48.0, 48.0));
+  EXPECT_THAT(firstAndSecond(kLineHeightRule, NoRuleApplications()), near(48.0, 48.0));
+  components::StyleResourceBudget::Limits noTextCopies;
+  noTextCopies.occurrenceTextCopyBytes = 1;
+  EXPECT_THAT(firstAndSecond(kLineHeightRule, noTextCopies), near(48.0, 48.0));
+}
+
 TEST(TextEngineTest, FirstLineMixedCalcLetterSpacingBindsFontMetricsAtPseudoSize) {
   ParseWarningSink warnings;
   const std::string svg = R"(
@@ -8717,6 +8908,296 @@ TEST(TextEngineTest,
   EXPECT_THAT(tightOcc.spans[1].pseudoStyle, testing::IsNull());
 
   pseudo->retainedStyleBytes = savedBudget;
+}
+
+/// Text laid out along a path with `method="stretch"`, with the engine that laid it out.
+struct StretchedPathText {
+  /// @param pathAttributes Attributes of the `<path>`.
+  /// @param textAttributes Attributes of the `<text>`.
+  /// @param textPathAttributes Attributes of the `<textPath>`.
+  /// @param content Content of the `<textPath>`.
+  /// @param before Content of the `<text>` before the `<textPath>`, painted below it.
+  /// @param after Content of the `<text>` after the `<textPath>`, painted above it.
+  StretchedPathText(std::string_view pathAttributes, std::string_view textAttributes,
+                    std::string_view textPathAttributes, std::string_view content,
+                    std::string_view before = "", std::string_view after = "")
+      : document(parse("<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 600 600'>"
+                       "<path id='p' " +
+                       std::string(pathAttributes) + "/><text id='t' font-size='20' " +
+                       std::string(textAttributes) + ">" + std::string(before) +
+                       "<textPath href='#p' method='stretch' " + std::string(textPathAttributes) +
+                       ">" + std::string(content) + "</textPath>" + std::string(after) +
+                       "</text></svg>")),
+        fonts(document.registry()),
+        engine(fonts, document.registry(),
+               std::make_unique<TextBackendFull>(fonts, document.registry())),
+        root(document.querySelector("#t")->unsafeEntityHandle()) {
+    ParseWarningSink warnings = ParseWarningSink::Disabled();
+    engine.prepareForElement(root, warnings);
+  }
+
+  static SVGDocument parse(const std::string& source) {
+    ParseWarningSink warnings;
+    auto parsed = parser::SVGParser::ParseSVG(source, warnings);
+    EXPECT_THAT(parsed, ParseResultIs(_));
+    return std::move(parsed).result();
+  }
+
+  const std::vector<TextRun>& runs() const {
+    return engine.ensureComputedTextGeometryComponent(root).runs;
+  }
+
+  /// Returns the first run that has glyphs on the stretched path, or null if there is none. Text
+  /// before the `<textPath>` has its own run, even if it is empty.
+  const TextRun* stretchedRun() const {
+    const auto run = std::ranges::find_if(runs(), [](const TextRun& candidate) {
+      return candidate.stretchedTextPath != nullptr && !candidate.glyphs.empty();
+    });
+    return run != runs().end() ? &*run : nullptr;
+  }
+
+  Entity sourceOfRun(std::size_t run) const {
+    return root.get<components::ComputedTextComponent>().spans[run].sourceEntity;
+  }
+
+  /// Returns whether \p ancestor is \p entity or one of its ancestors.
+  bool isInside(Entity entity, Entity ancestor) const {
+    while (entity != entt::null && entity != ancestor) {
+      entity = root.registry()->get<donner::components::TreeComponent>(entity).parent();
+    }
+    return entity == ancestor;
+  }
+
+  /// Returns the ids of the links around the text at \p point, topmost first.
+  std::vector<std::string> linksAt(const Vector2d& point,
+                                   std::size_t maximumWork = TextEngine::kMaximumCellHitTestWork) {
+    std::vector<std::string> result;
+    for (const TextEngine::TextHit& hit :
+         engine.textSourcesAtPosition(root, point, nullptr, maximumWork)) {
+      for (const std::string_view id : {"stretched", "below", "above"}) {
+        const auto link = document.querySelector("#" + std::string(id));
+        if (link && isInside(hit.source, link->unsafeEntityHandle().entity())) {
+          result.emplace_back(id);
+        }
+      }
+    }
+    return result;
+  }
+
+  /// Returns the point of a glyph's cell at fraction \p along of its advance and \p across from
+  /// the start side of the line to the end side, placed on the path.
+  std::optional<Vector2d> cellPoint(const TextRun& run, const TextGlyph& glyph, double along,
+                                    double across) const {
+    Vector2d point;
+    if (isVertical(run.writingMode) && !glyph.sideways) {
+      const double originOffset = glyph.verticalInlineOffset.value_or(glyph.verticalOriginOffset);
+      point = Vector2d((across - 0.5) * run.usedFontSizePx - glyph.verticalCrossOffset,
+                       along * glyph.xAdvance - originOffset);
+    } else {
+      const FontVMetrics metrics = engine.fontVMetrics(run.font);
+      const double scale = engine.scaleForPixelHeight(run.font, run.usedFontSizePx);
+      point = Vector2d(along * glyph.xAdvance,
+                       (across * (metrics.ascent - metrics.descent) - metrics.ascent) * scale);
+    }
+    const double rotation = glyph.textPathLocalRotateDegrees.value_or(0.0);
+    point =
+        Transform2d::Rotate(rotation * MathConstants<double>::kDegToRad).transformPosition(point);
+    return MapTextPathPoint(*run.stretchedTextPath, glyph, point);
+  }
+
+  SVGDocument document;
+  FontManager fonts;
+  TextEngine engine;
+  EntityHandle root;
+};
+
+/// Two characters in one word, one of them in a link.
+struct LinkedCharacterCase {
+  std::string_view name;
+  std::string_view fontFile;
+  std::string_view content;         ///< Content of the `<text>`.
+  std::size_t firstCharacter;       ///< Index of the first of the two characters.
+  bool isLigature;                  ///< Whether one glyph draws both characters.
+  std::vector<double> linkPoints;   ///< Fractions of the pair's length inside the link.
+  std::vector<double> otherPoints;  ///< Fractions of the pair's length outside the link.
+};
+
+void ExpectLinkOverItsCharacter(const LinkedCharacterCase& testCase) {
+  SCOPED_TRACE(testCase.name);
+  SVGDocument document = StretchedPathText::parse(
+      "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 400 400'>"
+      "<text id='t' x='40' y='80' font-size='40' font-family='Ligatures'>" +
+      std::string(testCase.content) + "</text><use href='#t' y='200'/></svg>");
+  document.registry()
+      .ctx()
+      .emplace<FontManager>(document.registry())
+      .addFontFace(LoadResvgFontFace(std::string(testCase.fontFile), "Ligatures"));
+  const auto text = document.querySelector("#t")->cast<SVGTextElement>();
+  const auto start = text.getStartPositionOfChar(testCase.firstCharacter);
+  const auto end = text.getEndPositionOfChar(testCase.firstCharacter);
+  const auto secondStart = text.getStartPositionOfChar(testCase.firstCharacter + 1);
+  const auto secondEnd = text.getEndPositionOfChar(testCase.firstCharacter + 1);
+  ASSERT_TRUE(start.has_value() && end.has_value() && secondStart.has_value() &&
+              secondEnd.has_value());
+  // The characters of a ligature share the cell of its glyph.
+  EXPECT_EQ(*secondStart == *start, testCase.isLigature);
+  const auto [left, right] = std::minmax({start->x, end->x, secondStart->x, secondEnd->x});
+  ASSERT_GT(right - left, 10.0);
+
+  DonnerController controller(document);
+  for (const double offset : {0.0, 200.0}) {
+    const auto isLinkAt = [&, left = left, right = right](double along) {
+      const Vector2d point(left + along * (right - left), start->y - 5.0 + offset);
+      return controller.hitTestLink(point).has_value();
+    };
+    for (const double along : testCase.linkPoints) {
+      EXPECT_TRUE(isLinkAt(along)) << along << ", offset " << offset;
+    }
+    for (const double along : testCase.otherPoints) {
+      EXPECT_FALSE(isLinkAt(along)) << along << ", offset " << offset;
+    }
+  }
+}
+
+/// @test The characters of a ligature across the boundary of a link divide its cell equally, in the
+/// direction of the text. The link is found over its own characters only.
+TEST(TextEngineTest, LinkIsHitOverItsPartOfALigature) {
+  constexpr std::string_view kLatin = "Amiri-Regular.ttf";
+  constexpr std::string_view kArabic = "NotoSansArabic-Regular.ttf";
+  constexpr std::string_view kDevanagari = "NotoSansDevanagari-Regular.ttf";
+  const std::vector<double> firstHalf = {0.1, 0.45};
+  const std::vector<double> secondHalf = {0.55, 0.85};
+  const std::vector<double> leftLetter = {0.2, 0.45};
+  const std::vector<double> rightLetter = {0.6, 0.85};
+  for (const LinkedCharacterCase& testCase : std::vector<LinkedCharacterCase>{
+           {"second half", kLatin, "f<a href='#x'>i</a>", 0, true, secondHalf, firstHalf},
+           {"first half", kLatin, "<a href='#x'>f</a>i", 0, true, firstHalf, secondHalf},
+           {"more text around the ligature", kLatin, "ab f<a href='#x'>i</a> cd", 3, true,
+            secondHalf, firstHalf},
+           {"three elements", kLatin, "f<a href='#x'>f</a>i", 0, true, {0.4, 0.6}, {0.1, 0.3, 0.7}},
+           {"conjunct with a combining mark in the link", kDevanagari,
+            "&#x915;<a href='#x'>&#x94D;&#x937;</a>", 0, true, secondHalf, firstHalf},
+           {"right to left", kArabic, "&#x644;<a href='#x'>&#x627;</a>", 0, false, leftLetter,
+            rightLetter},
+           // A preserved line break turns off bidirectional layout, and the letters are joined.
+           {"right to left ligature", kArabic,
+            "<tspan style='white-space: pre'>x&#10;y</tspan>&#x644;<a href='#x'>&#x627;</a>", 3,
+            true, firstHalf, secondHalf},
+       }) {
+    ExpectLinkOverItsCharacter(testCase);
+  }
+}
+
+/// @test Every stretched character is hit just inside each corner of its cell, wherever the path
+/// mapping puts those corners.
+TEST(TextEngineTest, StretchedPathCharactersAreHitNearTheirCellCorners) {
+  struct Case {
+    std::string_view name;
+    std::string_view pathAttributes;
+    std::string_view textAttributes;
+    std::string_view textPathAttributes;
+    std::string_view content;
+  };
+  constexpr std::string_view kArc = "d='M200 300A60 60 0 0 1 320 300'";
+  constexpr Case kCases[] = {
+      {"on the baseline", kArc, "", "", "MMMMM"},
+      {"offset outward", kArc, "", "", "<tspan dy='-150'>MMMMM</tspan>"},
+      {"offset inward", kArc, "", "", "<tspan dy='15'>MMMMM</tspan>"},
+      {"scaled path", "d='M60 100A20 60 0 0 1 100 100' transform='scale(4 1.5)'", "", "", "MMMMM"},
+      {"past the path start", kArc, "", "startOffset='-5'", "MMMMM"},
+      {"past the path end", kArc, "text-anchor='end'", "startOffset='193'", "MMMMM"},
+      {"rotated glyphs", kArc, "", "", "<tspan rotate='30'>MMMMM</tspan>"},
+      {"upright vertical", kArc, "style='writing-mode:vertical-rl;text-orientation:upright'", "",
+       "MMMMM"},
+      {"sideways vertical", kArc, "style='writing-mode:vertical-rl;text-orientation:sideways'", "",
+       "MMMMM"},
+  };
+  for (const Case& testCase : kCases) {
+    SCOPED_TRACE(testCase.name);
+    const StretchedPathText text(testCase.pathAttributes, testCase.textAttributes,
+                                 testCase.textPathAttributes, testCase.content);
+    std::size_t glyphCount = 0;
+    for (std::size_t runIndex = 0; runIndex < text.runs().size(); ++runIndex) {
+      const TextRun& run = text.runs()[runIndex];
+      for (const TextGlyph& glyph : run.glyphs) {
+        ASSERT_THAT(run.stretchedTextPath, testing::NotNull());
+        ASSERT_THAT(glyph.textPathOrigin, testing::Optional(_)) << "glyph " << glyphCount;
+        for (const auto& [along, across] :
+             {std::pair(0.02, 0.02), std::pair(0.98, 0.02), std::pair(0.02, 0.98),
+              std::pair(0.98, 0.98), std::pair(0.5, 0.5)}) {
+          const auto point = text.cellPoint(run, glyph, along, across);
+          ASSERT_THAT(point, testing::Optional(_));
+          EXPECT_THAT(text.engine.textSourcesAtPosition(text.root, *point),
+                      ElementsAre(testing::Field("source", &TextEngine::TextHit::source,
+                                                 text.sourceOfRun(runIndex))))
+              << "glyph " << glyphCount << " at " << along << ", " << across << ": " << *point;
+        }
+        ++glyphCount;
+      }
+    }
+    EXPECT_THAT(glyphCount, Eq(5u));
+  }
+}
+
+/// @test A character without a cell at the point is not reported, even if the bounds of its cell
+/// contain the point.
+TEST(TextEngineTest, StretchedPathCharacterIsNotHitOutsideItsCell) {
+  const StretchedPathText text("d='M200 300A60 60 0 0 1 320 300'", "", "", "MMMMM");
+  const TextRun* run = text.stretchedRun();
+  ASSERT_THAT(run, testing::NotNull()) << "no run has glyphs on the stretched path";
+  ASSERT_THAT(run->glyphs, SizeIs(5));
+  for (const double across : {-0.05, 1.05}) {
+    const auto point = text.cellPoint(*run, run->glyphs[1], 0.5, across);
+    ASSERT_THAT(point, testing::Optional(_));
+    EXPECT_THAT(text.engine.textSourcesAtPosition(text.root, *point), IsEmpty()) << *point;
+  }
+}
+
+/// @test The work limit applies to cells that must be warped.
+TEST(TextEngineTest, StretchedPathHitTestStopsAtItsWorkLimit) {
+  const StretchedPathText text("d='M200 300A60 60 0 0 1 320 300'", "", "", "MMMMM");
+  const TextRun* run = text.stretchedRun();
+  ASSERT_THAT(run, testing::NotNull()) << "no run has glyphs on the stretched path";
+  ASSERT_THAT(run->glyphs, SizeIs(5));
+  const auto point = text.cellPoint(*run, run->glyphs[2], 0.5, 0.5);
+  ASSERT_THAT(point, testing::Optional(_));
+  EXPECT_THAT(text.engine.textSourcesAtPosition(text.root, *point), SizeIs(1));
+  EXPECT_THAT(text.engine.textSourcesAtPosition(text.root, *point, nullptr, /*maximumWork=*/1),
+              IsEmpty());
+}
+
+/// @test A search that reaches its work limit keeps the text above the unfinished cells and does
+/// not report text below them.
+TEST(TextEngineTest, StretchedPathHitTestDoesNotLookBelowUnfinishedCells) {
+  constexpr std::string_view kArc = "d='M200 300A60 60 0 0 1 320 300'";
+  constexpr std::string_view kStretched = "<a id='stretched' href='#s'>MMMMM</a>";
+  constexpr std::string_view kBelow =
+      "<a id='below' href='#b' font-size='120'><tspan x='150' y='300'>MM</tspan></a>";
+  constexpr std::string_view kAbove =
+      "<a id='above' href='#a' font-size='120'><tspan x='150' y='300'>MM</tspan></a>";
+  struct Case {
+    std::string_view name;
+    std::string_view above;
+    std::vector<std::string> allLinks;
+    std::vector<std::string> linksWithinLimit;
+  };
+  const Case kCases[] = {
+      {"nothing above", "", {"stretched", "below"}, {}},
+      {"text above", kAbove, {"above", "stretched", "below"}, {"above"}},
+  };
+  for (const Case& testCase : kCases) {
+    SCOPED_TRACE(testCase.name);
+    StretchedPathText text(kArc, "", "", kStretched, kBelow, testCase.above);
+    const TextRun* run = text.stretchedRun();
+    ASSERT_THAT(run, testing::NotNull()) << "no run has glyphs on the stretched path";
+    ASSERT_THAT(run->glyphs, SizeIs(5));
+    const auto point = text.cellPoint(*run, run->glyphs[2], 0.5, 0.5);
+    ASSERT_THAT(point, testing::Optional(_));
+    EXPECT_THAT(text.linksAt(*point), testing::ElementsAreArray(testCase.allLinks)) << *point;
+    EXPECT_THAT(text.linksAt(*point, /*maximumWork=*/1),
+                testing::ElementsAreArray(testCase.linksWithinLimit))
+        << *point;
+  }
 }
 
 }  // namespace

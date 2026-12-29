@@ -327,6 +327,23 @@ public:
   /// Return the number of SVG element entities currently owned by the document.
   std::size_t elementCount() const;
 
+  /// Count the elements, texts, comments and processing instructions that the document owns,
+  /// including those that were removed and that something still refers to.
+  std::size_t nodeCount() const;
+
+  /// Size of what the author wrote. See \ref contentSize.
+  struct ContentSize {
+    std::size_t attributes = 0;  ///< Number of attributes.
+    std::size_t bytes = 0;       ///< Length of the names of elements, all attributes and all texts.
+  };
+
+  /// Measure the nodes that \ref nodeCount counts.
+  ContentSize contentSize() const;
+
+  /// Number of levels of elements that a document can have when its source text is parsed or
+  /// edited. Editing the tree does not check it.
+  std::size_t maximumTreeDepth() const;
+
   /**
    * Return the current XML source text owned by this parsed SVG document.
    *
@@ -577,6 +594,47 @@ public:
   void restartAnimations();
 
   /**
+   * Call a function when an event with the name \p type reaches the document. Works like the DOM's
+   * `addEventListener`, but a function that is added twice is called twice.
+   *
+   * The document owns the function until the listener is removed. A handle to an
+   * element or to the document that the function keeps therefore keeps the document in memory; use
+   * \ref DomEvent::currentTarget and \ref DomEvent::target instead. The function can be destroyed
+   * while the document is changing, so the destructors of what it keeps must not use the document.
+   * Releasing handles is safe.
+   *
+   * @param type Name of the event, such as `click`, or any other name that the application sends.
+   * @param callback Function to call. It can change the document. With
+   * \ref donner::svg::ThreadingMode::ConcurrentDom, it runs on the thread that sends the event.
+   * @param options When and how to call it.
+   * @return Identifies the listener for \ref removeEventListener. Empty if \p callback is empty,
+   * which adds nothing.
+   */
+  ListenerHandle addEventListener(std::string_view type, EventCallback callback,
+                                  const EventListenerOptions& options = {});
+
+  /**
+   * Remove an event listener. If this thread is sending its event, the listener is not called any
+   * more. Another thread that is sending it can still be in the listener, or just about to call it.
+   *
+   * @param listener Result of \ref addEventListener.
+   * @return False if the document does not have this listener.
+   */
+  bool removeEventListener(ListenerHandle listener);
+
+  /**
+   * Send an event to the document itself, for example `load`. Its target is empty. To send an event
+   * to an element, use \ref donner::svg::SVGElement::dispatchEvent.
+   *
+   * @pre In \ref donner::svg::ThreadingMode::ConcurrentDom, this thread does not hold access to the
+   * document.
+   *
+   * @param event Event to send. It can be sent again afterwards.
+   * @return The same as \ref donner::svg::SVGElement::dispatchEvent.
+   */
+  Expected<bool, DomError> dispatchEvent(DomEvent& event) const;
+
+  /**
    * Deliver a mouse event to declarative SVG animation begin/end triggers.
    * Supports event names such as `click` and `mouseover`, optionally prefixed by an element ID
    * (`button.click`). Bubbling events also reach ancestors. Does not execute scripts or edit
@@ -593,9 +651,11 @@ public:
    * @param name Event name, at most 128 bytes.
    * @param target Attached target belonging to this document.
    * @param bubbles Whether the event also reaches ancestors.
+   * @param instancePath Authored nodes on the hit's shadow path, as captured by DonnerController.
    * @return Whether a runtime timing instance was retained; secure documents reject events.
    */
-  bool dispatchAnimationEvent(std::string_view name, const SVGElement& target, bool bubbles = true);
+  bool dispatchAnimationEvent(std::string_view name, const SVGElement& target, bool bubbles = true,
+                              std::span<const SVGElement> instancePath = {});
 
   /** Schedule a begin instance for an attached animation element. An end that was scheduled for the
    * same time before, and ended no interval, does not apply to the new one.
@@ -842,8 +902,17 @@ public:
   std::optional<SVGElement> resolveFragment(const RcString& href) const;
 
 private:
-  bool dispatchAnimationEventImpl(std::string_view name, const SVGElement& target, bool bubbles,
-                                  std::span<const SVGElement> instancePath);
+  friend class DomEvent;
+
+  /**
+   * Give an event to the declarative animations that wait for it at one of the given elements. An
+   * ID in a timing value stands for the element that has it when this is called.
+   *
+   * @param name Event name. Nothing waits for a name of more than 128 bytes.
+   * @param path Elements of this document, found before the listeners ran.
+   */
+  void dispatchAnimationEventToPath(std::string_view name, std::span<const SVGElement> path);
+
   bool scheduleAnimationBoundary(const SVGElement& animation, double offset, bool begin);
   /**
    * Apply every XML mutation in \p result to this SVG document's semantic projection, keeping the
@@ -937,6 +1006,7 @@ private:
    * @param node XML element subtree root.
    * @param contentsReparsed Whether a subtree reparse just synced the subtree from source, so an
    *   existing `<title>`, `<desc>` or `<metadata>` element in it parses its text again.
+   * @return The first error. An invalid attribute does not stop the projection.
    */
   std::optional<ParseDiagnostic> projectXMLSubtree(const xml::XMLNode& node, bool contentsReparsed);
 
@@ -1002,11 +1072,28 @@ private:
    */
   void buildXMLElement(const xml::XMLNode& node);
 
-  /// Project the subtree while the caller handles selector authority on a rejected projection.
-  /// @param node XML element subtree root.
-  /// @param contentsReparsed Whether authored contents were replaced from source.
-  std::optional<ParseDiagnostic> projectXMLSubtreeContents(const xml::XMLNode& node,
-                                                           bool contentsReparsed);
+  /**
+   * Project an XML element and everything in it, as \ref projectXMLSubtree describes. An attribute
+   * that cannot be parsed, or an error in a child, does not affect the rest. If the attributes,
+   * text or styles of an element exceed a limit, the element is left without its new children.
+   *
+   * @param node XML element.
+   * @param contentsReparsed Whether the contents were read from the source again.
+   * @return The first error.
+   */
+  std::optional<ParseDiagnostic> projectXMLElementSubtree(const xml::XMLNode& node,
+                                                          bool contentsReparsed);
+
+  /**
+   * Project the text and styles that are directly in an XML element.
+   *
+   * @param node XML element.
+   * @param builtTypedElement Whether the projection just built the element's type.
+   * @param contentsReparsed Whether the contents were read from the source again.
+   */
+  std::optional<ParseDiagnostic> projectXMLElementText(const xml::XMLNode& node,
+                                                       bool builtTypedElement,
+                                                       bool contentsReparsed);
 
   void assertScopedRegistryAccessAllowed() const {
     UTILS_RELEASE_ASSERT_MSG(
