@@ -613,21 +613,37 @@ TEST(SVGElementNamespace, DeclaringAPrefixKeepsARemovedElement) {
   EXPECT_THAT(view.sourceText(), HasSubstr(R"(<g id="e"><rect/></g>)"));
 }
 
+/// Add \p chains times \p chainLength nested `<g>` elements to \p top.
+/// @return The innermost one.
+SVGElement AppendNestedGroups(SVGDocument& document, const SVGElement& top, int chains,
+                              int chainLength) {
+  SVGElement innermost = top;
+  for (int i = 0; i < chains; ++i) {
+    // An insertion visits every ancestor of the parent, so join short chains instead of adding one
+    // element at a time to a deep tree, which takes quadratic time.
+    const SVGElement chain = SVGGElement::Create(document);
+    SVGElement last = chain;
+    for (int j = 1; j < chainLength; ++j) {
+      const SVGElement child = SVGGElement::Create(document);
+      EXPECT_THAT(last.appendChild(child), Succeeds());
+      last = child;
+    }
+    EXPECT_THAT(innermost.appendChild(chain), Succeeds());
+    innermost = last;
+  }
+  return innermost;
+}
+
 /// The depth of the tree must not decide whether an edit works, so nothing may use the call stack
 /// for each level.
 TEST(SVGElementNamespace, DeclaringAPrefixAboveVeryDeepElements) {
-  constexpr int kDepth = 20000;
   for (const bool isAttached : {true, false}) {
     SCOPED_TRACE(isAttached ? "in the document" : "without a parent");
     SVGDocument document;
     const SVGElement top =
         isAttached ? SVGElement(document.svgElement()) : SVGElement(SVGGElement::Create(document));
-    SVGElement innermost = top;
-    for (int i = 0; i < kDepth; ++i) {
-      const SVGGElement child = SVGGElement::Create(document);
-      ASSERT_THAT(innermost.appendChild(child), Succeeds());
-      innermost = child;
-    }
+    const SVGElement innermost =
+        AppendNestedGroups(document, top, /*chains=*/200, /*chainLength=*/100);
 
     ASSERT_THAT(SVGElement(top).setAttribute(XlinkDeclaration(), kXlinkUri), Succeeds());
     EXPECT_THAT(innermost, IsElement(ElementType::G, "g"));
