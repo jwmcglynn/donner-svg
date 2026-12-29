@@ -431,6 +431,10 @@ private:
     tiny_skia::Mask coverage;
     /// Present only while coverage represents a single device-space rectangle.
     std::optional<Box2d> deviceRect;
+    /// Holds everything that can be drawn under this clip and the clips around it.
+    Box2d bounds;
+    /// Count of refusals for the masks when the clip was in place.
+    std::uint64_t refusalsBefore = 0;
   };
 
   struct SurfaceFrame {

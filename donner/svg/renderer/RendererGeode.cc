@@ -748,13 +748,22 @@ std::optional<Transform2d> resolveGradientPathTransform(
   return pathFromGradient;
 }
 
+/// Whether \p bounds has no size on an axis, so that objectBoundingBox units do not exist in it.
+bool HasNoObjectBoundingBox(const Box2d& bounds) {
+  constexpr double kDegenerateBBoxTolerance = 1e-6;
+  return std::abs(bounds.width()) < kDegenerateBBoxTolerance ||
+         std::abs(bounds.height()) < kDegenerateBBoxTolerance;
+}
+
 /// Resolve the gradient's coordinate frame and `gradientFromPath` transform.
 /// Returns nullopt for malformed or degenerate frames (degenerate
 /// objectBoundingBox bounds, singular gradientTransform). Shared by the
 /// linear and radial resolvers - they only differ in which start/end /
 /// center/radius fields they then read from the typed gradient component.
 /// @param[out] lost Set if there is no frame only because its transform is not
-///   finite or has no usable inverse, although it is not singular.
+///   finite or has no usable inverse, although it is not singular. A gradient
+///   with one stop is never lost. Its `gradientFromPath` is not resolved, see
+///   \ref UseFiniteVectorForOneStop.
 std::optional<ResolvedGradientFrame> resolveGradientFrame(
     const EntityHandle handle, const components::ComputedGradientComponent& computedGradient,
     const Box2d& pathBounds, const Box2d& viewBox,
@@ -767,9 +776,7 @@ std::optional<ResolvedGradientFrame> resolveGradientFrame(
 
   // SPEC: SVG 2 section 8.11 (Object bounding box units): the units do not apply to an element
   // without width or height.
-  constexpr double kDegenerateBBoxTolerance = 1e-6;
-  if (objectBoundingBox && (std::abs(referenceBounds.width()) < kDegenerateBBoxTolerance ||
-                            std::abs(referenceBounds.height()) < kDegenerateBBoxTolerance)) {
+  if (objectBoundingBox && HasNoObjectBoundingBox(referenceBounds)) {
     return std::nullopt;
   }
 
@@ -777,6 +784,13 @@ std::optional<ResolvedGradientFrame> resolveGradientFrame(
   const std::optional<Transform2d> maybePathFromGradient =
       resolveGradientPathTransform(handle, objectBoundingBox, referenceBounds, userSpaceViewBox,
                                    contextRemap, computedGradient.fontMetrics);
+  ResolvedGradientFrame frame;
+  frame.coordBounds = objectBoundingBox ? kUnitPathBounds : userSpaceViewBox;
+  frame.numbersArePercent = objectBoundingBox;
+  if (computedGradient.stops.size() == 1) {
+    return IsSingular(maybePathFromGradient.value_or(Transform2d())) ? std::nullopt
+                                                                     : std::optional(frame);
+  }
   if (!maybePathFromGradient.has_value()) {
     lost = true;
     return std::nullopt;
@@ -788,15 +802,36 @@ std::optional<ResolvedGradientFrame> resolveGradientFrame(
     return std::nullopt;
   }
 
-  ResolvedGradientFrame frame;
   frame.gradientFromPath = pathFromGradient.inverse();
   if (!IsFiniteGradientTransform(frame.gradientFromPath)) {
     lost = true;
     return std::nullopt;
   }
-  frame.coordBounds = objectBoundingBox ? kUnitPathBounds : userSpaceViewBox;
-  frame.numbersArePercent = objectBoundingBox;
   return frame;
+}
+
+/// Gives \p params a vector that the shader can compute if there is one stop. The transform maps
+/// every point to the start of the vector.
+///
+/// SPEC: SVG 2, section 14.2.4 (Gradient stops): one stop is painted as a solid fill, so the vector
+/// does not matter, whatever its range is.
+void UseFiniteVectorForOneStop(geode::LinearGradientParams& params) {
+  if (params.stops.size() == 1) {
+    params.startGrad = Vector2d::Zero();
+    params.endGrad = Vector2d(1.0, 0.0);
+    params.gradientFromPath = Transform2d::Scale(0.0);
+  }
+}
+
+/// \ref UseFiniteVectorForOneStop for a radial gradient.
+void UseFiniteVectorForOneStop(geode::RadialGradientParams& params) {
+  if (params.stops.size() == 1) {
+    params.center = Vector2d::Zero();
+    params.focalCenter = Vector2d::Zero();
+    params.radius = 1.0;
+    params.focalRadius = 0.0;
+    params.gradientFromPath = Transform2d::Scale(0.0);
+  }
 }
 
 /// Map an SVG `GradientSpreadMethod` to the encoder's `spreadMode` integer.
@@ -980,6 +1015,7 @@ std::optional<geode::LinearGradientParams> resolveLinearGradientParams(
   params.spreadMode = toGeoSpreadMode(computedGradient->spreadMethod);
   params.linearLight = interpolatesInLinearLight(*computedGradient);
   params.stops = std::span<const geode::LinearGradientParams::Stop>(stopsStorage);
+  UseFiniteVectorForOneStop(params);
   return params;
 }
 
@@ -1137,6 +1173,7 @@ std::optional<ResolvedRadialGradient> resolveRadialGradientParams(
   params.spreadMode = toGeoSpreadMode(computedGradient->spreadMethod);
   params.linearLight = interpolatesInLinearLight(*computedGradient);
   params.stops = std::span<const geode::RadialGradientParams::Stop>(stopsStorage);
+  UseFiniteVectorForOneStop(params);
 
   ResolvedRadialGradient out;
   out.gradient = std::move(params);
@@ -4766,6 +4803,8 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
     bool drawsNothing = false;
     /// Intersection of every valid `pixelRect`; none when no entry has one.
     std::optional<Box2d> scissor;
+    /// Intersection of the \ref ClipStackEntry::bounds of every entry.
+    Box2d bounds = UnclippedBounds();
     ActiveClipPolygon polygon;
     /// Mask of the topmost entry that has one; both null when none does. They name the same
     /// objects as that entry's \ref ClipStackEntry::maskResolveTextureHandle and view, which stay
@@ -4795,6 +4834,10 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
     bool boundsFallbackWhenStacked = false;
     /// The clip's bounded geometry is proven disjoint from the active target.
     bool knownEmpty = false;
+    /// The \ref ClipBounds of the clip, which tell whether something under it can be seen.
+    Box2d bounds = UnclippedBounds();
+    /// Count of refusals for the masks when the clip was in place.
+    std::uint64_t refusalsBefore = 0;
     /// The clip's coverage could not be produced, so nothing under it draws.
     bool allocationRejected = false;
     Vector2d polygonCorners[4];
@@ -6561,10 +6604,10 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
   static ClipFold FoldClipEntry(const ClipFold& below, const ClipStackEntry& entry,
                                 uint64_t& intersections, ClipVertices* overflowPolygon = nullptr) {
     ClipFold fold = below;
+    fold.bounds = intersectRectangles(fold.bounds, entry.bounds);
     if (entry.maskResolveViewHandle != nullptr) {
-      // Only the topmost path-clip mask is bound; nested path-clip intersections are a TODO
-      // (would need multiple clip-mask bindings in the fragment shader or a per-clip
-      // compositing pass).
+      // INVARIANT: A clip mask is built with the coverage of the mask below it, so the topmost one
+      // stands for all of them.
       fold.maskTexture = entry.maskResolveTextureHandle;
       fold.maskView = entry.maskResolveViewHandle;
     }
@@ -6588,7 +6631,6 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
     }
     FoldClipPolygon(fold.polygon, entry, intersections, overflowPolygon);
     if (fold.polygon.empty) {
-      // The stacked polygons do not overlap, so nothing under them draws.
       fold.drawsNothing = true;
     }
     return fold;
@@ -11587,25 +11629,13 @@ void RendererGeode::popTransform() {
 }
 
 void RendererGeode::pushClip(const ResolvedClip& clip) {
-  // Flush the batch before a state change - a subsequent
-  // drawPath inside the new clip is no longer "batch-compatible"
-  // with the pending run from the outer clip region.
+  // INVARIANT: Draw the batch first. It belongs to the outer clips, and its refusals must not count
+  // as refusals under this one.
   impl_->flushPendingBatch();
 
-  // Rectangular clip (the nested-`<svg>` viewport, `overflow: hidden`, and
-  // `<image>` dest-rect cases) is implemented via the WebGPU scissor rect, with
-  // the shaders covering the pixels that edges between pixels cross
-  // (plus the convex polygon clip for non-axis-aligned ancestors).
-  // A clip-path that is one rectangle along the pixel grid joins them; every other one is
-  // implemented via the mask pipeline below.
-  // `<mask>` alpha masks run through the mask
-  // blit pipeline via `pushMaskLayer` - by the time `pushClip` runs the
-  // mask is already composed upstream, so there's nothing to do for
-  // `clip.mask` here.
-
-  // Compose the incoming clip rect (in user-space) with the current
-  // transform to get pixel-space coordinates, then push onto the stack.
-  // The active scissor is the INTERSECTION of everything on the stack.
+  // INVARIANT: The clip rectangle and a clip path that is one rectangle along the pixel grid become
+  // the scissor rectangle, or a polygon if the rectangle is turned. Every other clip path becomes a
+  // mask texture. `clip.mask` is not used, because the driver draws masks with `pushMask`.
   Impl::ClipStackEntry entry;
   if (!impl_->initializeClipEntry(clip, entry)) {
     return;
@@ -11628,18 +11658,24 @@ void RendererGeode::pushClip(const ResolvedClip& clip) {
     }
   }
 
+  entry.bounds = ClipBounds(clip, impl_->deviceFromLocalTransform);
   impl_->pushClipEntry(std::move(entry));
+  impl_->clipStack.back().refusalsBefore = impl_->cssMaskWorkBudget->refusals;
   impl_->updateEncoderScissor();
 }
 
 void RendererGeode::popClip() {
-  // Flush before popping so the batched draws stay
-  // inside the clip region they were accumulated under.
+  // INVARIANT: Draw the batch first, because it belongs to this clip.
   impl_->flushPendingBatch();
 
   if (!impl_->clipStack.empty()) {
-    // Every draw under this clip is recorded, so a later clip of this frame may take its masks.
+    // INVARIANT: Every draw under this clip is recorded, so a later clip of this frame may take its
+    // masks, and the count of refusals has all of the draws.
     Impl::ClipStackEntry& entry = impl_->clipStack.back();
+    const PaintLossScope losses(
+        *impl_->cssMaskWorkBudget,
+        IsVisibleOnSurface(entry.fold.bounds, Transform2d(), impl_->targetSize()),
+        entry.refusalsBefore);
     for (auto& release : entry.maskLayerTextures) {
       if (impl_->frameRecordingAbandoned) {
         impl_->retainTextureAfterAbandonedFrame(std::move(release.texture), release.desc);

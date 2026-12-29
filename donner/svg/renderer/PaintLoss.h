@@ -129,6 +129,19 @@ bool IsVisibleOnSurface(const Box2d& box, const Transform2d& deviceFromBox,
                         const Vector2d& surfaceSize);
 
 /**
+ * Box that holds everything that can be drawn under \p clip, in surface pixels. It has no size if
+ * the clip leaves nothing, and no limits if the place of the clip is not known. It is a box, so it
+ * can be larger than the clip, but never smaller.
+ *
+ * @param clip Clip rectangle and clip paths. Its mask is not looked at.
+ * @param surfaceFromLocal Transform from the space of the clipped element to the surface.
+ */
+Box2d ClipBounds(const ResolvedClip& clip, const Transform2d& surfaceFromLocal);
+
+/// The \ref ClipBounds of a clip that leaves everything.
+Box2d UnclippedBounds();
+
+/**
  * Whether a pattern tile that cannot be rasterized is lost, rather than empty or behind a singular
  * transform. Its size does not matter, because the tile repeats.
  *

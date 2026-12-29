@@ -1364,12 +1364,16 @@ tiny_skia::Shader finishGradientShader(std::variant<tiny_skia::Color, GradientT>
   return tiny_skia::Shader(std::get<tiny_skia::Color>(shader));
 }
 
-/// @param[out] lost Set if the gradient cannot be evaluated in floats.
+/// @param[out] lost Set if the gradient cannot be evaluated in floats. One stop is a solid fill, so
+///   it can be.
 std::optional<tiny_skia::Shader> instantiateLinearGradientShader(
     const components::ComputedLinearGradientComponent& linear,
     const components::ComputedGradientComponent& computedGradient, const Box2d& bounds,
     bool numbersArePercent, std::vector<tiny_skia::GradientStop> stops,
     const tiny_skia::Transform& shaderTransform, bool& lost) {
+  if (stops.size() == 1) {
+    return tiny_skia::Shader(stops.front().color);
+  }
   const Vector2d start = resolveGradientCoords(linear.x1, linear.y1, bounds, numbersArePercent,
                                                computedGradient.fontMetrics);
   const Vector2d end = resolveGradientCoords(linear.x2, linear.y2, bounds, numbersArePercent,
@@ -1399,7 +1403,8 @@ std::optional<tiny_skia::Shader> instantiateLinearGradientShader(
 }
 
 /// @param[out] lost Set if the gradient cannot be evaluated in floats. A radius past them still
-///   gives a shader, which does not have the right colors.
+///   gives a shader, which does not have the right colors. One stop is a solid fill, so it can be
+///   evaluated.
 std::optional<tiny_skia::Shader> instantiateRadialGradientShader(
     const components::ComputedRadialGradientComponent& radial,
     const components::ComputedGradientComponent& computedGradient, const Box2d& bounds,
@@ -1424,6 +1429,9 @@ std::optional<tiny_skia::Shader> instantiateRadialGradientShader(
   // circle still paints the whole plane.
   if (radialCirclesCoincide(center, radius, focalCenter, focalRadius)) {
     return std::nullopt;
+  }
+  if (stops.size() == 1) {
+    return tiny_skia::Shader(stops.front().color);
   }
 
   auto shader = tiny_skia::RadialGradient::create(
@@ -1454,7 +1462,8 @@ bool GradientPaintsNothing(EntityHandle handle,
   return radial != nullptr && (radial->r.value < 0.0 || radial->fr.value < 0.0);
 }
 
-/// Makes the shader of the linear or radial gradient \p handle from its converted \p stops.
+/// Makes the shader of the linear or radial gradient \p handle from its converted \p stops. One
+/// stop with a singular transform gives none, like more stops.
 ///
 /// @param userSpaceViewBox View box that the lengths of a `userSpaceOnUse` gradient refer to.
 /// @param[out] lost Set if the shader cannot be made although \p pathFromGradientUnits is not
@@ -1463,6 +1472,10 @@ std::optional<tiny_skia::Shader> MakeLinearOrRadialShader(
     EntityHandle handle, const components::ComputedGradientComponent& gradient,
     const Box2d& userSpaceViewBox, const Transform2d& pathFromGradientUnits,
     std::vector<tiny_skia::GradientStop> stops, bool& lost) {
+  const bool singular = IsSingular(pathFromGradientUnits);
+  if (singular && stops.size() == 1) {
+    return std::nullopt;
+  }
   const bool objectBoundingBox = gradient.gradientUnits == GradientUnits::ObjectBoundingBox;
   const Box2d& bounds = objectBoundingBox ? kUnitPathBounds : userSpaceViewBox;
   const tiny_skia::Transform shaderTransform = toTinyTransform(pathFromGradientUnits);
@@ -1475,7 +1488,7 @@ std::optional<tiny_skia::Shader> MakeLinearOrRadialShader(
     shader = instantiateRadialGradientShader(*radial, gradient, bounds, objectBoundingBox,
                                              std::move(stops), shaderTransform, lost);
   }
-  lost = lost && !IsSingular(pathFromGradientUnits);
+  lost = lost && !singular;
   return shader;
 }
 
@@ -1509,7 +1522,7 @@ std::optional<tiny_skia::Shader> instantiateGradientShader(
   const std::optional<Transform2d> pathFromGradientUnits =
       resolveGradientPathTransform(handle, ref, objectBoundingBox, referenceBounds,
                                    userSpaceViewBox, computedGradient->fontMetrics);
-  if (!pathFromGradientUnits.has_value()) {
+  if (!pathFromGradientUnits.has_value() && computedGradient->stops.size() != 1) {
     lost = true;
     return std::nullopt;
   }
@@ -1524,12 +1537,9 @@ std::optional<tiny_skia::Shader> instantiateGradientShader(
         stop.offset, toTinyColor(stop.color.resolve(currentColor, stop.opacity * opacity))));
   }
 
-  if (stops.size() == 1) {
-    return tiny_skia::Shader(stops.front().color);
-  }
-
   return MakeLinearOrRadialShader(handle, *computedGradient, userSpaceViewBox,
-                                  *pathFromGradientUnits, std::move(stops), lost);
+                                  pathFromGradientUnits.value_or(Transform2d()), std::move(stops),
+                                  lost);
 }
 
 /// Bounds of \p path, or an empty box if \p paint has no reference to a paint server, which is all
@@ -2314,7 +2324,9 @@ void RendererTinySkia::pushClip(const ResolvedClip& clip) {
   }
 
   std::optional<Box2d> deviceRect = RectangularClipInDevice(clip, deviceFromLocalTransform_);
+  Box2d bounds = ClipBounds(clip, deviceFromLocalTransform_);
   if (const auto& outer = clipStack_.back()) {
+    bounds = IntersectClipRects(bounds, outer->bounds);
     if (deviceRect && outer->deviceRect) {
       deviceRect = IntersectClipRects(*deviceRect, *outer->deviceRect);
     } else {
@@ -2327,7 +2339,8 @@ void RendererTinySkia::pushClip(const ResolvedClip& clip) {
     drawRectIntoMask(*clipMask, *deviceRect, Transform2d(), antialias_, *polygonBudget_);
   }
 
-  currentClipMask_ = ClipMask{std::move(*clipMask), deviceRect};
+  currentClipMask_ =
+      ClipMask{std::move(*clipMask), deviceRect, bounds, cssMaskWorkBudget_->refusals};
   // INVARIANT: clipEpochStack_ already holds the epoch that this clip replaced, so the depth of the
   // clip is one less than its size.
   clipEpoch_ = assignClipEpoch(clipEpochStack_.size() - 1);
@@ -2341,6 +2354,13 @@ void RendererTinySkia::popClip() {
   }
 
   if (clipRestoreStack_.back()) {
+    if (currentClipMask_.has_value()) {
+      const PaintLossScope losses(
+          *cssMaskWorkBudget_,
+          IsVisibleOnSurface(currentClipMask_->bounds, Transform2d(),
+                             Vector2d(currentPixmap().width(), currentPixmap().height())),
+          currentClipMask_->refusalsBefore);
+    }
     currentClipMask_ = std::move(clipStack_.back());
   }
   clipStack_.pop_back();

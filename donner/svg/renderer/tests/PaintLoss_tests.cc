@@ -5,11 +5,14 @@
 
 #include <initializer_list>
 #include <limits>
+#include <optional>
 #include <string_view>
 #include <utility>
+#include <vector>
 
 #include "donner/base/EcsRegistry.h"
 #include "donner/base/MathUtils.h"
+#include "donner/base/Path.h"
 #include "donner/css/Color.h"
 #include "donner/svg/components/paint/GradientComponent.h"
 #include "donner/svg/renderer/RendererInterface.h"
@@ -251,6 +254,88 @@ TEST(PaintLoss, ATextRunUsesThePaintOfItsSpan) {
   text.spans[0].hasComputedPaint = false;
   EXPECT_THAT(TextElementFillIsUsed(text, 3), testing::IsTrue());
   EXPECT_THAT(leavesMark(0), testing::Pair(true, false));
+}
+
+/// A shape of a clip that is the rectangle of \p width by \p height at \p x.
+ClipPathShape ClipRectangle(double x, double width, double height, int layer = 0) {
+  ClipPathShape shape;
+  shape.path = PathBuilder().addRect(Box2d::FromXYWH(x, 0.0, width, height)).build();
+  shape.layer = layer;
+  return shape;
+}
+
+/// The record that ends a group of \p count records.
+ClipPathShape ClipGroup(std::size_t count, int layer = 0) {
+  ClipPathShape shape;
+  shape.layer = layer;
+  shape.groupPathCount = count;
+  return shape;
+}
+
+TEST(PaintLoss, ClipBoundsHoldWhatTheClipShows) {
+  struct Case {
+    std::string_view label;
+    std::optional<Box2d> clipRect;
+    std::vector<ClipPathShape> clipPaths;
+    Box2d expected;
+  };
+  const Case cases[] = {
+      {"no_clip", std::nullopt, {}, UnclippedBounds()},
+      {"rectangle", Box2d::FromXYWH(1, 2, 3, 4), {}, Box2d::FromXYWH(1, 2, 3, 4)},
+      {"empty_path", std::nullopt, {ClipPathShape()}, Box2d()},
+      {"path_without_an_area", std::nullopt, {ClipRectangle(8, 8, 0)}, Box2d()},
+      {"two_shapes",
+       std::nullopt,
+       {ClipRectangle(0, 8, 8), ClipRectangle(32, 8, 16)},
+       Box2d::FromXYWH(0, 0, 40, 16)},
+      {"rectangle_and_path",
+       Box2d::FromXYWH(4, 0, 64, 4),
+       {ClipRectangle(0, 8, 8)},
+       Box2d::FromXYWH(4, 0, 4, 4)},
+      {"rectangle_beside_the_path",
+       Box2d::FromXYWH(16, 0, 8, 8),
+       {ClipRectangle(0, 8, 8)},
+       Box2d()},
+      {"shape_with_its_own_clip",
+       std::nullopt,
+       {ClipRectangle(0, 8, 8), ClipRectangle(36, 64, 8, 1), ClipRectangle(32, 8, 8)},
+       Box2d::FromXYWH(0, 0, 40, 8)},
+      {"shape_with_its_own_clip_beside_it",
+       std::nullopt,
+       {ClipRectangle(0, 8, 8), ClipRectangle(64, 8, 8, 1), ClipRectangle(32, 8, 8)},
+       Box2d::FromXYWH(0, 0, 8, 8)},
+      {"shape_with_an_empty_clip_two_levels_down",
+       std::nullopt,
+       {ClipRectangle(64, 8, 8, 2), ClipRectangle(0, 8, 8, 1), ClipRectangle(0, 8, 8)},
+       Box2d()},
+      {"group_with_its_own_clip",
+       std::nullopt,
+       {ClipRectangle(4, 8, 8, 1), ClipRectangle(0, 8, 8, 1), ClipRectangle(8, 8, 8, 1),
+        ClipGroup(2)},
+       Box2d::FromXYWH(4, 0, 8, 8)},
+      {"group_with_its_own_clip_beside_it",
+       std::nullopt,
+       {ClipRectangle(64, 8, 8, 1), ClipRectangle(0, 8, 8, 1), ClipGroup(1)},
+       Box2d()},
+      {"rectangle_without_a_known_place",
+       Box2d(Vector2d(0, 0), Vector2d(kInfinity, 1)),
+       {},
+       UnclippedBounds()},
+  };
+  for (const Case& c : cases) {
+    SCOPED_TRACE(c.label);
+    ResolvedClip clip;
+    clip.clipRect = c.clipRect;
+    clip.clipPaths = c.clipPaths;
+    EXPECT_THAT(ClipBounds(clip, Transform2d()), testing::Eq(c.expected));
+  }
+
+  ResolvedClip moved;
+  moved.clipPaths = {ClipRectangle(0, 8, 8)};
+  moved.clipPaths.front().parentFromEntity = Transform2d::Translate(1, 0);
+  moved.clipPathUnitsTransform = Transform2d::Scale(2);
+  EXPECT_THAT(ClipBounds(moved, Transform2d::Translate(0, 100)),
+              testing::Eq(Box2d::FromXYWH(2, 100, 16, 16)));
 }
 
 TEST(PaintLoss, OnlyAScopeThatLeavesNoMarkDropsItsRefusals) {
