@@ -518,6 +518,13 @@ protected:
     return std::move(opened).result();
   }
 
+  /// Expect the same document as one that opens with the text of \p view and the same budget.
+  static void expectSameAsOpened(SourceView& view) {
+    SourceView parsed = open(std::string(view.sourceText()));
+    EXPECT_THAT(tests::CompareDocumentsParity(view.document(), parsed.document(), 0).mismatches,
+                IsEmpty());
+  }
+
   static inline const std::string kLong = std::string(2000, '1');
 };
 
@@ -528,6 +535,66 @@ TEST_F(SharedValueBudgetTest, SetsTheValuesOfALaterElementOnceThereIsRoom) {
   EXPECT_THAT(view.sourceText(), Eq(text("0")));
   EXPECT_THAT(DifferencesFromFreshParse(view, 0), IsEmpty());
 }
+
+/// A declaration has its meaning for the elements below, also if the attributes do not fit.
+TEST_F(SharedValueBudgetTest, UsesTheDeclarationOfAnElementWithoutRoom) {
+  const auto source = [](const std::string& declaration) {
+    return InSvg("<rect x=\"" + kLong + "\"/><g" + declaration + " fill=\"red\" r=\"" + kLong +
+                 "\"><circle r=\"1\"/></g>");
+  };
+  const std::string declaration = " xmlns=\"http://example.test/other\"";
+  SourceView view = open(source(""));
+  EXPECT_THAT(ApplyToPane(view, {"<g", "<g" + declaration}), IsAccepted());
+  EXPECT_THAT(view.sourceText(), Eq(source(declaration)));
+  expectSameAsOpened(view);
+
+  EXPECT_THAT(ApplyToPane(view, {declaration, ""}), IsAccepted());
+  EXPECT_THAT(view.sourceText(), Eq(source("")));
+  expectSameAsOpened(view);
+
+  EXPECT_THAT(ApplyToPane(view, {"<g", "<g" + declaration}), IsAccepted());
+  EXPECT_THAT(ApplyToPane(view, {"x=\"" + kLong, "x=\"0"}), IsAccepted());
+  EXPECT_THAT(DifferencesFromFreshParse(view, 0), IsEmpty());
+}
+
+/// An element with contents that shares the budget for parsed values with one before it.
+class SharedValueBudgetWithContentsTest : public SharedValueBudgetTest,
+                                          public testing::WithParamInterface<std::string> {
+protected:
+  /// Like \ref SharedValueBudgetTest::text, with the tag and the contents of the parameter.
+  static std::string text(const std::string& x) {
+    const std::string& tag = GetParam();
+    const std::string contents = tag == "style" ? "rect{fill:red}" : "<tspan>a</tspan>b<title/>";
+    return InSvg("<rect x=\"" + x + "\"/><" + tag + " fill=\"red\" r=\"" + kLong + "\">" +
+                 contents + "</" + tag + ">");
+  }
+};
+
+TEST_P(SharedValueBudgetWithContentsTest, SetsTheValuesOfAnOpenedElementOnceThereIsRoom) {
+  SourceView view = open(text(kLong));
+  EXPECT_THAT(ApplyToPane(view, {"x=\"" + kLong, "x=\"0"}), IsAccepted());
+  EXPECT_THAT(view.sourceText(), Eq(text("0")));
+  EXPECT_THAT(DifferencesFromFreshParse(view, 0), IsEmpty());
+}
+
+TEST_P(SharedValueBudgetWithContentsTest, SetsTheValuesOfATypedElementOnceThereIsRoom) {
+  const std::string before = "<rect x=\"" + kLong + "\"/>";
+  const std::string after = text(kLong);
+  SourceView view = open(InSvg(before));
+  const std::size_t start = after.find(before) + before.size();
+  const std::string added = after.substr(start, after.rfind("</svg>") - start);
+  EXPECT_THAT(ApplyToPane(view, {before, before + added}),
+              AllOf(IsAccepted(), Not(HasNoDiagnostic())));
+  EXPECT_THAT(view.sourceText(), Eq(after));
+  expectSameAsOpened(view);
+
+  EXPECT_THAT(ApplyToPane(view, {"x=\"" + kLong, "x=\"0"}), IsAccepted());
+  EXPECT_THAT(DifferencesFromFreshParse(view, 0), IsEmpty());
+}
+
+INSTANTIATE_TEST_SUITE_P(Elements, SharedValueBudgetWithContentsTest,
+                         testing::Values("g", "text", "style"),
+                         [](const auto& info) { return info.param; });
 
 /// The first elements get the budget when a text is opened, so a value that grows takes it from the
 /// elements behind it.
