@@ -16,6 +16,7 @@
 #include "donner/svg/components/shape/RectComponent.h"
 #include "donner/svg/components/style/ComputedStyleComponent.h"
 #include "donner/svg/components/style/StyleSystem.h"
+#include "donner/svg/core/VectorEffect.h"
 
 namespace donner::svg::components {
 
@@ -23,6 +24,15 @@ class StrokeStyleOverride;
 
 /// Resolve a computed stroke width with the viewport and font metrics used by shape rendering.
 double ResolveComputedStrokeWidth(EntityHandle handle);
+
+/**
+ * Returns the computed `vector-effect` of \p element, or `none` without a computed style.
+ *
+ * The property is not inherited and applies to a text as a whole: for a glyph, pass the text root
+ * it is drawn in, not the `tspan` whose style strokes it. For the text in a `<use>` copy, that is
+ * the root of the copy.
+ */
+VectorEffect ComputedVectorEffect(EntityHandle element);
 
 /// Shared work limit for resolving basic-shape reference geometry during one render preparation.
 struct CircleClipGeometryBudget {
@@ -204,10 +214,13 @@ public:
   /// @param outlineRefused Optional output set to true when the outline is empty because a budget
   ///   or numeric limit refused it, rather than legitimately having no stroke area.
   /// @param styleOverride Optional style that strokes \p path in place of \p handle's own.
+  /// @param vectorEffect Optional `vector-effect` in place of \p handle's own, which a glyph needs:
+  ///   see \ref ComputedVectorEffect.
   Path strokeOutlineInWorld(EntityHandle handle, const Path& path, const Transform2d& worldFromPath,
                             bool includeUnpainted = false, bool* usedCoarserOutline = nullptr,
                             bool* outlineRefused = nullptr,
-                            StrokeStyleOverride* styleOverride = nullptr);
+                            StrokeStyleOverride* styleOverride = nullptr,
+                            std::optional<VectorEffect> vectorEffect = std::nullopt);
 
   /// Resolve a circle clipping shape in element-local coordinates; invalid geometry is empty.
   /// @param handle Styled element supplying reference geometry and length metrics.

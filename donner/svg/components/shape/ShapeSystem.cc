@@ -271,14 +271,15 @@ std::optional<StrokeOutline> MakeStrokeOutline(EntityHandle styleHandle, const P
                                                const Transform2d& worldFromGeometry,
                                                CircleClipGeometryBudget* budget,
                                                bool geometryMustStayLocal, bool includeUnpainted,
-                                               bool& failed, StrokeStyleOverride* styleOverride) {
+                                               bool& failed, VectorEffect vectorEffect,
+                                               StrokeStyleOverride* styleOverride) {
   const PropertyRegistry* properties = EffectiveStrokeProperties(styleHandle, styleOverride);
   if (properties == nullptr ||
       (!includeUnpainted && properties->stroke.get().value() == PaintServer::None())) {
     return std::nullopt;
   }
-  const NonScalingStrokeMode mode = ResolveNonScalingStrokeMode(
-      properties->vectorEffect.getOr(VectorEffect::None), worldFromGeometry, geometryMustStayLocal);
+  const NonScalingStrokeMode mode =
+      ResolveNonScalingStrokeMode(vectorEffect, worldFromGeometry, geometryMustStayLocal);
   const double authoredWidthScale = mode == NonScalingStrokeMode::ScaledLocal
                                         ? EffectiveStrokeWidth(1.0, mode, worldFromGeometry)
                                         : 1.0;
@@ -317,10 +318,11 @@ std::optional<Box2d> StrokeBounds(EntityHandle styleHandle, const Path& centerli
                                   const Transform2d& worldFromGeometry,
                                   const Transform2d& targetFromWorld,
                                   CircleClipGeometryBudget* budget, bool geometryMustStayLocal,
-                                  bool& failed, StrokeStyleOverride* styleOverride = nullptr) {
+                                  bool& failed, VectorEffect vectorEffect,
+                                  StrokeStyleOverride* styleOverride = nullptr) {
   const auto outline =
       MakeStrokeOutline(styleHandle, centerline, worldFromGeometry, budget, geometryMustStayLocal,
-                        /*includeUnpainted=*/false, failed, styleOverride);
+                        /*includeUnpainted=*/false, failed, vectorEffect, styleOverride);
   if (!outline) {
     return std::nullopt;
   }
@@ -1169,8 +1171,9 @@ private:
     if (!includeStroke_) {
       return;
     }
-    if (const auto bounds = StrokeBounds(child, path->spline, worldFromChild, targetFromWorld_,
-                                         budget_, relativeToRoot_, failed_)) {
+    if (const auto bounds =
+            StrokeBounds(child, path->spline, worldFromChild, targetFromWorld_, budget_,
+                         relativeToRoot_, failed_, ComputedVectorEffect(child))) {
       add(*bounds);
     }
   }
@@ -1338,12 +1341,13 @@ private:
     if (geometry->objectBounds) {
       addBox(*geometry->objectBounds, worldFromText * targetFromWorld_);
     }
+    const VectorEffect vectorEffect = ComputedVectorEffect(transformEntity);
     StrokeStyleOverrides runStyles;
     for (const auto& glyph : geometry->outlines) {
       const EntityHandle source(*geometryEntity.registry(), glyph.sourceEntity);
-      if (const auto bounds =
-              StrokeBounds(source, glyph.path, worldFromText, targetFromWorld_, budget_, true,
-                           failed_, runStyles.forGlyph(source, glyph.strokeProperties.get()))) {
+      if (const auto bounds = StrokeBounds(
+              source, glyph.path, worldFromText, targetFromWorld_, budget_, true, failed_,
+              vectorEffect, runStyles.forGlyph(source, glyph.strokeProperties.get()))) {
         add(*bounds);
       }
       if (failed_) {
@@ -1376,6 +1380,12 @@ double ResolveComputedStrokeWidth(EntityHandle handle) {
   }
   return LayoutSystem::resolveStrokeWidth(handle, handle,
                                           style->properties()->strokeWidth.get().value());
+}
+
+VectorEffect ComputedVectorEffect(EntityHandle element) {
+  const auto* style = element.try_get<ComputedStyleComponent>();
+  return style && style->properties() ? style->properties()->vectorEffect.getOr(VectorEffect::None)
+                                      : VectorEffect::None;
 }
 
 EntityHandle ShapeSystem::geometryHandle(EntityHandle instance) {
@@ -1556,11 +1566,13 @@ bool ShapeSystem::collectShapeGeometry(EntityHandle handle, const Transform2d& s
 Path ShapeSystem::strokeOutlineInWorld(EntityHandle handle, const Path& path,
                                        const Transform2d& worldFromPath, bool includeUnpainted,
                                        bool* usedCoarserOutline, bool* outlineRefused,
-                                       StrokeStyleOverride* styleOverride) {
+                                       StrokeStyleOverride* styleOverride,
+                                       std::optional<VectorEffect> vectorEffect) {
   bool failed = false;
   const auto outline =
       MakeStrokeOutline(handle, path, worldFromPath, nullptr,
-                        /*geometryMustStayLocal=*/false, includeUnpainted, failed, styleOverride);
+                        /*geometryMustStayLocal=*/false, includeUnpainted, failed,
+                        vectorEffect.value_or(ComputedVectorEffect(handle)), styleOverride);
   if (usedCoarserOutline != nullptr) {
     *usedCoarserOutline = outline && outline->usedCoarserOutline;
   }

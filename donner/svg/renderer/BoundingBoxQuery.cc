@@ -335,7 +335,8 @@ private:
       box = path->spline.transformedBounds(targetFromElement);
     }
     if (options.stroke) {
-      Unite(box, strokeBounds(element, path->spline, targetFromElement));
+      Unite(box,
+            strokeBounds(element, path->spline, targetFromElement, ComputedVectorEffect(element)));
     }
     if (options.markers) {
       Unite(box, measureMarkers(element, path->spline, targetFromElement, options));
@@ -344,14 +345,15 @@ private:
   }
 
   /// The stroke shape of \p path, ignoring the dash pattern; an unpainted stroke adds nothing.
+  /// \p vectorEffect is that of the shape or of the text root, see \ref ComputedVectorEffect.
   OptionalBox strokeBounds(EntityHandle styleElement, const Path& path,
-                           const Transform2d& targetFromPath,
+                           const Transform2d& targetFromPath, VectorEffect vectorEffect,
                            StrokeStyleOverride* styleOverride = nullptr) {
     // SPEC: SVG 2 section 13.6 (Vector effects): a non-scaling stroke is outlined in the host
     // coordinate space, and the outline is mapped back to user space.
     Transform2d outlineSpaceFromPath = targetFromPath;
     Transform2d targetFromOutlineSpace;
-    if (HasNonScalingStroke(styleElement, styleOverride)) {
+    if (vectorEffect == VectorEffect::NonScalingStroke) {
       outlineSpaceFromPath = targetFromPath * hostFromTarget_;
       if (!std::isnormal(outlineSpaceFromPath.determinant())) {
         return std::nullopt;
@@ -360,25 +362,11 @@ private:
     }
     const Path outline = shapes_.strokeOutlineInWorld(
         styleElement, path, outlineSpaceFromPath, /*includeUnpainted=*/false,
-        /*usedCoarserOutline=*/nullptr, /*outlineRefused=*/nullptr, styleOverride);
+        /*usedCoarserOutline=*/nullptr, /*outlineRefused=*/nullptr, styleOverride, vectorEffect);
     if (outline.empty()) {
       return std::nullopt;
     }
     return outline.transformedBounds(targetFromOutlineSpace);
-  }
-
-  /// Whether the style that strokes a path, that of \p styleOverride or the computed one of
-  /// \p styleElement, has `vector-effect: non-scaling-stroke`.
-  static bool HasNonScalingStroke(EntityHandle styleElement,
-                                  const StrokeStyleOverride* styleOverride) {
-    const PropertyRegistry* properties = nullptr;
-    if (styleOverride) {
-      properties = &styleOverride->properties();
-    } else if (const auto* computedStyle = styleElement.try_get<ComputedStyleComponent>()) {
-      properties = computedStyle->properties();
-    }
-    return properties &&
-           properties->vectorEffect.getOr(VectorEffect::None) == VectorEffect::NonScalingStroke;
   }
 
   /// Whether a container renders its children; one that never does, such as `defs`, still
@@ -1116,7 +1104,9 @@ private:
       box = textFillBounds(*textEngine, data, occurrence->targetFromText, styleContextPtr);
     }
     if (options.stroke) {
-      Unite(box, textStrokeBounds(*textEngine, data, occurrence->targetFromText, styleContextPtr));
+      Unite(box,
+            textStrokeBounds(*textEngine, data, occurrence->targetFromText,
+                             ComputedVectorEffect(occurrence->rootOccurrence), styleContextPtr));
     }
     return box;
   }
@@ -1136,9 +1126,10 @@ private:
     return targetFromText.transformBox(cells);
   }
 
-  /// The stroke shapes of a text element's glyph outlines.
+  /// The stroke shapes of a text element's glyph outlines. \p vectorEffect is that of the text
+  /// root, which the renderer applies to the glyphs of every span.
   OptionalBox textStrokeBounds(TextEngine& textEngine, EntityHandle data,
-                               const Transform2d& targetFromText,
+                               const Transform2d& targetFromText, VectorEffect vectorEffect,
                                const TextStyleContext* styleContext) {
     std::size_t remainingWork = CircleClipGeometryBudget::kMaximumWork;
     const std::optional<TextEngine::ReferenceGeometry> geometry =
@@ -1150,7 +1141,7 @@ private:
     StrokeStyleOverrides runStyles;
     for (const TextEngine::GlyphOutline& glyph : geometry->outlines) {
       const EntityHandle source(registry_, glyph.sourceEntity);
-      Unite(box, strokeBounds(source, glyph.path, targetFromText,
+      Unite(box, strokeBounds(source, glyph.path, targetFromText, vectorEffect,
                               runStyles.forGlyph(source, glyph.strokeProperties.get())));
     }
     return box;

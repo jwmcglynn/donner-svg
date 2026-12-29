@@ -331,6 +331,82 @@ TEST(SVGBoundingBoxTests, StrokeOptionOfNonScalingStrokes) {
               IsBox(9, 9, 33, 23));
 }
 
+// Text in which the stroke of the "H" is 8 canvas pixels wide, so 2 units under `scale(4)`, or 8
+// units wide if it scales. The "H" has only straight edges, so equal strokes have equal boxes.
+SVGDocument ParseNonScalingTextStrokes() {
+  return ParseDocument(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="400" height="400">
+      <defs>
+        <text id="definition" x="10" y="30" vector-effect="non-scaling-stroke"><tspan>H</tspan></text>
+        <text id="scalingDefinition" x="10" y="30"><tspan
+              vector-effect="non-scaling-stroke">H</tspan></text>
+        <text id="inheritingDefinition" x="10" y="30"
+              vector-effect="inherit"><tspan>H</tspan></text>
+      </defs>
+      <g font-size="20" stroke="black" stroke-width="8">
+        <text id="thin" x="10" y="30" transform="scale(4)" stroke-width="2">H</text>
+        <text id="wide" x="10" y="30" transform="scale(4)">H</text>
+
+        <text id="plain" x="10" y="30" transform="scale(4)"
+              vector-effect="non-scaling-stroke">H</text>
+        <text id="textEffect" x="10" y="30" transform="scale(4)"
+              vector-effect="non-scaling-stroke"><tspan id="span">H</tspan></text>
+        <text id="spanEffect" x="10" y="30" transform="scale(4)"><tspan
+              id="effectSpan" vector-effect="non-scaling-stroke">H</tspan></text>
+
+        <use id="use" href="#definition" transform="scale(4)" />
+        <use id="scalingUse" href="#scalingDefinition" transform="scale(4)" />
+        <use id="inheritingUse" href="#inheritingDefinition" transform="scale(4)"
+             vector-effect="non-scaling-stroke" />
+      </g>
+    </svg>
+  )svg");
+}
+
+// `vector-effect` is not inherited, and the one of the text root applies to the glyphs of every
+// span, whatever the span itself says.
+TEST(SVGBoundingBoxTests, StrokeOptionOfNonScalingTextStrokes) {
+  SVGDocument document = ParseNonScalingTextStrokes();
+  const Box2d thin = Graphics(document, "#thin").getBBox(StrokeOnly());
+  const Box2d wide = Graphics(document, "#wide").getBBox(StrokeOnly());
+  ASSERT_THAT(thin, IsNonEmptyBox());
+  ASSERT_THAT(wide,
+              IsBox(thin.topLeft.x - 3, thin.topLeft.y - 3, thin.width() + 6, thin.height() + 6));
+
+  for (const std::string_view selector :
+       {"#plain", "#textEffect", "#span", "#use", "#inheritingUse"}) {
+    EXPECT_THAT(Graphics(document, selector).getBBox(StrokeOnly()), MatchesBox(thin)) << selector;
+  }
+  for (const std::string_view selector : {"#spanEffect", "#effectSpan", "#scalingUse"}) {
+    EXPECT_THAT(Graphics(document, selector).getBBox(StrokeOnly()), MatchesBox(wide)) << selector;
+  }
+}
+
+// The same for the bounds that are the `stroke-box` reference box of a `clip-path`.
+TEST(SVGBoundingBoxTests, NonScalingTextStrokesInShapeSystemStrokeBounds) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  SVGDocument document = ParseNonScalingTextStrokes();
+  // The first query prepares the document.
+  ASSERT_THAT(Graphics(document, "#thin").getBBox(StrokeOnly()), IsNonEmptyBox());
+  components::ShapeSystem shapes;
+  const auto strokeBounds = [&](std::string_view selector) {
+    return shapes.getStrokeBounds(Graphics(document, selector).unsafeEntityHandle());
+  };
+  const std::optional<Box2d> thin = strokeBounds("#thin");
+  const std::optional<Box2d> wide = strokeBounds("#wide");
+  ASSERT_THAT(thin, testing::Optional(IsNonEmptyBox()));
+  ASSERT_THAT(wide, testing::Optional(IsNonEmptyBox()));
+  ASSERT_THAT(wide->width(), testing::Gt(thin->width()));
+
+  for (const std::string_view selector :
+       {"#plain", "#textEffect", "#span", "#use", "#inheritingUse"}) {
+    EXPECT_THAT(strokeBounds(selector), testing::Optional(MatchesBox(*thin))) << selector;
+  }
+  for (const std::string_view selector : {"#spanEffect", "#effectSpan", "#scalingUse"}) {
+    EXPECT_THAT(strokeBounds(selector), testing::Optional(MatchesBox(*wide))) << selector;
+  }
+}
+
 TEST(SVGBoundingBoxTests, MarkersOption) {
   SVGDocument document = ParseDocument(R"svg(
     <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 200">
