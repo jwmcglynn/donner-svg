@@ -72,6 +72,7 @@
 #include "donner/svg/components/resources/ImageComponent.h"
 #include "donner/svg/components/resources/ResourceManagerContext.h"
 #include "donner/svg/components/shadow/ComputedShadowTreeComponent.h"
+#include "donner/svg/components/shadow/ShadowEntityComponent.h"
 #include "donner/svg/components/shadow/ShadowTreeSystem.h"
 #include "donner/svg/components/shape/ComputedPathComponent.h"
 #include "donner/svg/components/style/ComputedStyleComponent.h"
@@ -319,6 +320,59 @@ bool CanReparseDescriptiveText(const xml::XMLNode& node) {
 
 std::optional<ParseDiagnostic> ProjectTextContents(EntityHandle handle, const xml::XMLNode& node);
 
+bool IsEntityAttachedToDocumentRoot(const Registry& registry, Entity rootEntity, Entity entity) {
+  for (Entity cur = entity; cur != entt::null && registry.valid(cur);) {
+    if (cur == rootEntity) {
+      return true;
+    }
+    const auto* tree = registry.try_get<donner::components::TreeComponent>(cur);
+    if (tree == nullptr) {
+      break;
+    }
+    cur = tree->parent();
+  }
+  return false;
+}
+
+/**
+ * Whether \p prefix means the SVG namespace at \p handle.
+ *
+ * A document made by code declares no namespace, and its writer declares the one of the root
+ * element. There, the prefix of the root element means the namespace of the root element.
+ *
+ * @param handle Entity at the place of the name.
+ * @param prefix Prefix of an element name, empty for the default namespace.
+ * @return `std::nullopt` if nothing declares \p prefix and \p handle is not in the document tree.
+ */
+std::optional<bool> MeansSvgNamespace(EntityHandle handle, const RcString& prefix) {
+  const Registry& registry = *handle.registry();
+  if (const std::optional<RcString> uri =
+          registry.ctx().get<xml::components::XMLNamespaceContext>().getNamespaceUri(
+              registry, handle.entity(), prefix)) {
+    return *uri == xml::components::kSvgNamespaceUri;
+  }
+  const Entity root = registry.ctx().get<components::SVGDocumentContext>().rootEntity;
+  if (!IsEntityAttachedToDocumentRoot(registry, root, handle.entity())) {
+    return std::nullopt;
+  }
+  return registry.get<donner::components::TreeComponent>(root).tagName().namespacePrefix ==
+             prefix &&
+         registry.get<components::ElementTypeComponent>(root).inSvgNamespace();
+}
+
+/// Whether the XML element at \p handle is in the SVG namespace. An SVG element keeps its
+/// namespace, because its prefix can have no declaration in a document made by code or in a removed
+/// element.
+///
+/// @return `std::nullopt` if there is no SVG element yet and its name does not say it.
+std::optional<bool> IsInSvgNamespace(EntityHandle handle) {
+  if (const auto* type = handle.try_get<components::ElementTypeComponent>()) {
+    return type->inSvgNamespace();
+  }
+  return MeansSvgNamespace(
+      handle, handle.get<donner::components::TreeComponent>().tagName().namespacePrefix);
+}
+
 /// Element type of a projected node, and whether this projection just built its SVG element.
 struct ProjectedElement {
   ElementType type = ElementType::Unknown;  //!< Retained element type.
@@ -336,11 +390,11 @@ struct ProjectedElement {
  *
  * @param handle Entity of \p node.
  * @param node XML element to project.
+ * @param isSvgNamespace Whether \p node is in the SVG namespace.
  */
-ProjectedElement BuildProjectedElement(EntityHandle handle, const xml::XMLNode& node) {
+ProjectedElement BuildProjectedElement(EntityHandle handle, const xml::XMLNode& node,
+                                       bool isSvgNamespace) {
   const xml::XMLQualifiedName tagName(node.tagName());
-  const bool isSvgNamespace =
-      node.getNamespaceUri(tagName.namespacePrefix) == "http://www.w3.org/2000/svg";
   if (auto* current = handle.try_get<components::ElementTypeComponent>();
       current != nullptr && current->parsedType() != ElementType::Unknown) {
     current->setInSvgNamespace(isSvgNamespace);
@@ -371,8 +425,9 @@ ProjectedElement BuildProjectedElement(EntityHandle handle, const xml::XMLNode& 
   return {.type = ElementType::Unknown};
 }
 
-ProjectedElement EnsureProjectedElementComponents(EntityHandle handle, const xml::XMLNode& node) {
-  const ProjectedElement projected = BuildProjectedElement(handle, node);
+ProjectedElement EnsureProjectedElementComponents(EntityHandle handle, const xml::XMLNode& node,
+                                                  bool isSvgNamespace) {
+  const ProjectedElement projected = BuildProjectedElement(handle, node, isSvgNamespace);
   if (projected.type == ElementType::Style) {
     // INVARIANT: Create the stylesheet, as the parser does for a `<style>` that it loads.
     // ProjectStyleContents() only updates an existing one and would skip the rules.
@@ -1214,18 +1269,45 @@ void ReconcileSubtreeNamespaceHrefs(const xml::XMLNode& node, std::string_view p
   }
 }
 
-void UpdateNamespaceMembership(const xml::XMLNode& node) {
-  if (node.type() != xml::XMLNode::Type::Element) {
+/// Whether \p prefix means the SVG namespace at \p element, where its declaration was just set or
+/// removed, or `std::nullopt` if the elements with that prefix keep their namespace.
+std::optional<bool> MeansSvgNamespaceAfterChange(EntityHandle element, const RcString& prefix) {
+  const Registry& registry = *element.registry();
+  const Entity root = registry.ctx().get<components::SVGDocumentContext>().rootEntity;
+  const bool isDeclared = registry.ctx()
+                              .get<xml::components::XMLNamespaceContext>()
+                              .getNamespaceUri(registry, element.entity(), prefix)
+                              .has_value();
+  // INVARIANT: The root element without its declaration is in no namespace. Nothing else in the
+  // document says which one its prefix means.
+  return element.entity() == root && !isDeclared ? std::make_optional(false)
+                                                 : MeansSvgNamespace(element, prefix);
+}
+
+/// Update which elements at and below \p element are in the SVG namespace, after its attribute
+/// \p declaration was set or removed. An element with another prefix keeps its namespace, and so
+/// does everything below another declaration of the same prefix.
+void UpdateNamespaceMembership(EntityHandle element, const xml::XMLQualifiedNameRef& declaration) {
+  const RcString prefix =
+      declaration.namespacePrefix.empty() ? RcString() : RcString(declaration.name);
+  const std::optional<bool> isSvgNamespace = MeansSvgNamespaceAfterChange(element, prefix);
+  if (!isSvgNamespace.has_value()) {
     return;
   }
-  if (auto* type = node.entityHandle().try_get<components::ElementTypeComponent>()) {
-    const xml::XMLQualifiedName name(node.tagName());
-    type->setInSvgNamespace(node.getNamespaceUri(name.namespacePrefix) ==
-                            "http://www.w3.org/2000/svg");
-  }
-  for (auto child = node.firstChild(); child; child = child->nextSibling()) {
-    UpdateNamespaceMembership(*child);
-  }
+  donner::components::ForAllChildrenRecursivePruned(element, [&](EntityHandle node) {
+    const auto* attributes = node.try_get<donner::components::AttributesComponent>();
+    if (node.all_of<components::ShadowEntityComponent>() ||
+        (node != element && attributes != nullptr && attributes->hasNamespaceOverrides() &&
+         attributes->hasAttribute(declaration))) {
+      return false;
+    }
+    if (auto* type = node.try_get<components::ElementTypeComponent>();
+        type != nullptr &&
+        node.get<donner::components::TreeComponent>().tagName().namespacePrefix == prefix) {
+      type->setInSvgNamespace(*isSvgNamespace);
+    }
+    return true;
+  });
 }
 
 using ReconcileNamespaceFn = void (*)(SVGDocumentHandle, EntityHandle,
@@ -1361,20 +1443,6 @@ bool RebalanceDocumentAttributeBudgets(Registry& registry, Entity targetEntity,
     }
   }
   return !docCtx->overAttributeBudgetEntities.contains(targetEntity);
-}
-
-bool IsEntityAttachedToDocumentRoot(const Registry& registry, Entity rootEntity, Entity entity) {
-  for (Entity cur = entity; cur != entt::null && registry.valid(cur);) {
-    if (cur == rootEntity) {
-      return true;
-    }
-    const auto* tree = registry.try_get<donner::components::TreeComponent>(cur);
-    if (tree == nullptr) {
-      break;
-    }
-    cur = tree->parent();
-  }
-  return false;
 }
 
 bool EnsureAttributeBudgetOrClear(EntityHandle handle,
@@ -2768,10 +2836,11 @@ xml::ApplySourceEditResult SVGDocument::removeElementAttribute(
 
   xml::ApplySourceEditResult result;
   SVGElement mutableElement(element.handle_);
+  const bool removesDeclaration = IsNamespaceDeclaration(name) && mutableElement.hasAttribute(name);
   mutableElement.removeAttributeFromXMLMutation(name);
   result.diagnostic = ApplyEditedTypedAttribute(mutableElement, name);
   SyncAttributeBudgetForEntity(element.handle_.resolve());
-  if (IsNamespaceDeclaration(name)) {
+  if (removesDeclaration) {
     xml::XMLDocument xmlDoc = xmlDocument();
     const xml::XMLNode node = EnsureXMLSubtreeForSVGElement(xmlDoc, mutableElement);
     reconcileNamespaceMutation(node, name);
@@ -3163,7 +3232,9 @@ void SVGDocument::buildInsertedXMLElements(EntityHandle handle) {
 
 void SVGDocument::buildXMLElement(const xml::XMLNode& node) {
   const EntityHandle handle = node.entityHandle();
-  const ProjectedElement projected = EnsureProjectedElementComponents(handle, node);
+  const RcString prefix(node.tagName().namespacePrefix);
+  const ProjectedElement projected = EnsureProjectedElementComponents(
+      handle, node, MeansSvgNamespace(handle, prefix).value_or(false));
   const bool attributesFit = !ReserveProjectedAttributes(handle, node).has_value();
   if (attributesFit) {
     SVGElement element(handle);
@@ -3317,7 +3388,9 @@ std::optional<ParseDiagnostic> SVGDocument::projectXMLSubtreeContents(
 
   const EntityHandle handle = node.entityHandle();
   const bool isNewElement = !handle.all_of<components::ElementTypeComponent>();
-  const ProjectedElement projected = EnsureProjectedElementComponents(handle, node);
+  const RcString prefix(node.tagName().namespacePrefix);
+  const ProjectedElement projected = EnsureProjectedElementComponents(
+      handle, node, MeansSvgNamespace(handle, prefix).value_or(false));
   std::optional<ParseDiagnostic> attributeDiagnostic;
   std::optional<ParseDiagnostic> contentDiagnostic;
   const bool updateAttributes = isNewElement || projected.builtTypedElement || !contentsReparsed;
@@ -3377,11 +3450,18 @@ std::optional<ParseDiagnostic> ProjectTextAndNewStyleNonIncremental(EntityHandle
   return std::nullopt;
 }
 
+void KeepFirstDiagnostic(std::optional<ParseDiagnostic>& first,
+                         std::optional<ParseDiagnostic> diagnostic) {
+  if (!first.has_value()) {
+    first = std::move(diagnostic);
+  }
+}
+
 }  // namespace
 
 void SVGDocument::reconcileNamespaceMutation(const xml::XMLNode& node,
                                              const xml::XMLQualifiedNameRef& name) {
-  UpdateNamespaceMembership(node);
+  UpdateNamespaceMembership(node.entityHandle(), name);
   MarkSubtreeReplaced(node.entityHandle());
   (void)reprojectXMLSubtreeNonIncremental(node, /*contentsReparsed=*/false);
   if (name.namespacePrefix == "xmlns") {
@@ -3419,33 +3499,48 @@ std::optional<ParseDiagnostic> SVGDocument::reprojectAttributesNonIncremental(
   return firstDiagnostic;
 }
 
-std::optional<ParseDiagnostic> SVGDocument::reprojectXMLSubtreeNonIncremental(
-    const xml::XMLNode& node, bool contentsReparsed) {
-  if (node.type() != xml::XMLNode::Type::Element) {
-    return std::nullopt;
-  }
+bool SVGDocument::reprojectXMLElementNonIncremental(
+    const xml::XMLNode& node, bool contentsReparsed,
+    std::optional<ParseDiagnostic>& firstDiagnostic) {
   const EntityHandle handle = node.entityHandle();
   const bool isNewElement = !handle.all_of<components::ElementTypeComponent>();
-  const ProjectedElement projected = EnsureProjectedElementComponents(handle, node);
-  const bool updateAttributes = isNewElement || projected.builtTypedElement || !contentsReparsed;
-  std::optional<ParseDiagnostic> contentDiagnostic =
-      updateAttributes ? ReserveProjectedAttributes(handle, node) : std::nullopt;
+  const std::optional<bool> isSvgNamespace = IsInSvgNamespace(handle);
+  if (!isSvgNamespace.has_value()) {
+    return false;
+  }
+  const ProjectedElement projected =
+      EnsureProjectedElementComponents(handle, node, *isSvgNamespace);
+  std::optional<ParseDiagnostic> contentDiagnostic;
   std::optional<ParseDiagnostic> attributeDiagnostic;
-  if (!contentDiagnostic) {
-    if (updateAttributes) {
+  if (isNewElement || projected.builtTypedElement || !contentsReparsed) {
+    contentDiagnostic = ReserveProjectedAttributes(handle, node);
+    if (!contentDiagnostic) {
       attributeDiagnostic = reprojectAttributesNonIncremental(node, projected.builtTypedElement);
     }
+  }
+  if (!contentDiagnostic) {
     contentDiagnostic = ProjectTextAndNewStyleNonIncremental(
         handle, node, projected.builtTypedElement || contentsReparsed);
   }
-  if (contentDiagnostic) {
-    if (contentsReparsed) {
-      components::RejectSelectorContentProjection(handle);
-    }
-    return attributeDiagnostic ? attributeDiagnostic : contentDiagnostic;
+  const bool hasContents = !contentDiagnostic.has_value();
+  if (hasContents) {
+    components::CompleteSelectorContentProjection(handle, contentsReparsed);
+  } else if (contentsReparsed) {
+    components::RejectSelectorContentProjection(handle);
   }
-  components::CompleteSelectorContentProjection(handle, contentsReparsed);
-  return reprojectXMLChildrenNonIncremental(node, contentsReparsed, std::move(attributeDiagnostic));
+  KeepFirstDiagnostic(firstDiagnostic, std::move(attributeDiagnostic));
+  KeepFirstDiagnostic(firstDiagnostic, std::move(contentDiagnostic));
+  return hasContents;
+}
+
+std::optional<ParseDiagnostic> SVGDocument::reprojectXMLSubtreeNonIncremental(
+    const xml::XMLNode& node, bool contentsReparsed) {
+  std::optional<ParseDiagnostic> firstDiagnostic;
+  if (node.type() != xml::XMLNode::Type::Element ||
+      !reprojectXMLElementNonIncremental(node, contentsReparsed, firstDiagnostic)) {
+    return firstDiagnostic;
+  }
+  return reprojectXMLChildrenNonIncremental(node, contentsReparsed, std::move(firstDiagnostic));
 }
 
 std::optional<ParseDiagnostic> SVGDocument::reprojectXMLChildrenNonIncremental(
