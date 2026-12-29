@@ -1,12 +1,18 @@
 #include <gtest/gtest.h>
 
 #include <cmath>
+#include <cstdint>
 #include <optional>
+#include <type_traits>
 #include <utility>
+#include <variant>
 #include <vector>
 
 #include "tiny_skia/Color.h"
+#include "tiny_skia/Geom.h"
 #include "tiny_skia/Math.h"
+#include "tiny_skia/Painter.h"
+#include "tiny_skia/Pixmap.h"
 #include "tiny_skia/Point.h"
 #include "tiny_skia/pipeline/Pipeline.h"
 #include "tiny_skia/shaders/Shaders.h"
@@ -466,6 +472,82 @@ TEST(LinearGradientTest, TranslucentTwoStopSpreadUsesHighPrecisionOnlyWhenNeeded
   EXPECT_EQ(pipelineKind(twoStops(transparent, translucent), SpreadMode::Pad), PipelineKind::Low);
   EXPECT_EQ(pipelineKind(twoStops(Color::black, opaque), SpreadMode::Reflect), PipelineKind::Low);
   EXPECT_EQ(pipelineKind(threeStops(), SpreadMode::Reflect), PipelineKind::Low);
+}
+
+// ---------------------------------------------------------------------------
+// Interpolation in linear light
+// ---------------------------------------------------------------------------
+
+/// The pixel halfway along a gradient from black to white over 100 pixels, whose last stop keeps
+/// \p endAlpha.
+template <typename GradientT>
+tiny_skia::PremultipliedColorU8 middleOfBlackToWhite(bool linearLight, SpreadMode spread,
+                                                     std::uint8_t endAlpha,
+                                                     ColorSpace paintSpace = ColorSpace::Linear) {
+  std::vector<GradientStop> stops{
+      GradientStop::create(0.0f, Color::fromRgba8(0, 0, 0, endAlpha)),
+      GradientStop::create(1.0f, Color::fromRgba8(255, 255, 255, endAlpha))};
+  auto gradient = [&] {
+    if constexpr (std::is_same_v<GradientT, LinearGradient>) {
+      return LinearGradient::create(Point::fromXY(0, 0), Point::fromXY(100, 0), std::move(stops),
+                                    spread, Transform::identity());
+    } else {
+      return RadialGradient::create(Point::fromXY(0, 0.5f), 0.0f, Point::fromXY(0, 0.5f), 100.0f,
+                                    std::move(stops), spread, Transform::identity());
+    }
+  }();
+  auto& shader = std::get<GradientT>(*gradient);
+  shader.base_.setLinearLight(linearLight);
+
+  tiny_skia::Paint paint;
+  paint.colorspace = paintSpace;
+  paint.shader = shader;
+  auto pixmap = tiny_skia::Pixmap::fromSize(100, 1);
+  auto view = pixmap->mutableView();
+  tiny_skia::Painter::fillRect(view, *tiny_skia::Rect::fromXYWH(0, 0, 100, 1), paint);
+  return *pixmap->pixel(50, 0);
+}
+
+template <typename GradientT>
+class LinearLightGradientTest : public testing::Test {};
+using LinearLightGradientTypes = testing::Types<LinearGradient, RadialGradient>;
+TYPED_TEST_SUITE(LinearLightGradientTest, LinearLightGradientTypes);
+
+/// Half the light of white is 188 in sRGB; halfway between the stored values is 128.
+TYPED_TEST(LinearLightGradientTest, InterpolatesLightRatherThanStoredValues) {
+  for (const SpreadMode spread : {SpreadMode::Pad, SpreadMode::Reflect, SpreadMode::Repeat}) {
+    EXPECT_NEAR(middleOfBlackToWhite<TypeParam>(false, spread, 255).red(), 128, 1);
+    EXPECT_NEAR(middleOfBlackToWhite<TypeParam>(true, spread, 255).red(), 188, 1);
+  }
+}
+
+/// The curve applies to the color, before it is multiplied by its alpha.
+TYPED_TEST(LinearLightGradientTest, PremultipliesTheEncodedColor) {
+  const auto pixel = middleOfBlackToWhite<TypeParam>(true, SpreadMode::Pad, 128);
+  EXPECT_EQ(pixel.alpha(), 128);
+  EXPECT_NEAR(pixel.red(), 188 * 128 / 255, 1);
+}
+
+/// A paint that blends in another color space gets the same gradient colors.
+TYPED_TEST(LinearLightGradientTest, KeepsColorsInAnyPaintColorSpace) {
+  for (const ColorSpace paintSpace : {ColorSpace::Gamma2, ColorSpace::FullSRGBGamma}) {
+    EXPECT_NEAR(middleOfBlackToWhite<TypeParam>(true, SpreadMode::Pad, 255, paintSpace).red(), 188,
+                1);
+  }
+}
+
+TEST(LinearGradientTest, LinearLightIsPartOfEquality) {
+  const auto create = [](bool linearLight) {
+    auto result = LinearGradient::create(
+        Point::fromXY(0, 0), Point::fromXY(100, 0),
+        {GradientStop::create(0.0f, Color::white), GradientStop::create(1.0f, Color::black)},
+        SpreadMode::Pad, Transform::identity());
+    auto gradient = std::get<LinearGradient>(*result);
+    gradient.base_.setLinearLight(linearLight);
+    return gradient;
+  };
+  EXPECT_EQ(create(true), create(true));
+  EXPECT_FALSE(create(true) == create(false));
 }
 
 // ---------------------------------------------------------------------------

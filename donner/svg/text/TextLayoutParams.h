@@ -67,7 +67,7 @@ struct TextLayoutParams {
   /// `font-weight` of the `<text>` element. With \ref fontStyle and \ref fontStretch it selects the
   /// face that sets the `normal` line height. Spans have their own values.
   int fontWeight = 400;
-  FontStyle fontStyle = FontStyle::Normal;        ///< `font-style` of the `<text>` element.
+  FontStyleValue fontStyle;                       ///< `font-style` of the `<text>` element.
   FontStretch fontStretch = FontStretch::Normal;  ///< `font-stretch` of the `<text>` element.
 };
 

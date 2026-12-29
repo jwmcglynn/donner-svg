@@ -7134,13 +7134,14 @@ TEST_F(RendererRegressionTests, NormalLineHeightUsesTheFaceThatTheFontProperties
     double secondLineHeight;
   };
   // "tall" and "short" stand for the declarations that select these faces.
-  const std::array<Case, 6> cases = {{
+  const std::array<Case, 7> cases = {{
       {"text", {"tall", "", ""}, kTall, kTall},
       {"text, and a color on the first line", {"tall", "fill:red", ""}, kTall, kTall},
       {"adjusted text", {"font-size-adjust:0.65;tall", "", ""}, kTall, kTall},
       {"first line", {"", "tall", ""}, kTall, kShort},
       {"text, but not the first line", {"tall", "short", ""}, kShort, kTall},
       {"first letter", {"", "", "tall"}, kTall, kShort},
+      {"text slanted to the left", {"font-style:oblique -20deg", "", ""}, kShort, kShort},
   }};
 
   const auto parse = [](const std::string& faces, std::string_view family, const Case& testCase,

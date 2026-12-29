@@ -31,6 +31,7 @@
 #include "donner/svg/components/style/StylePassScheduler.h"
 #include "donner/svg/components/text/ComputedTextComponent.h"
 #include "donner/svg/core/ColorInterpolation.h"
+#include "donner/svg/core/ColorRendering.h"
 #include "donner/svg/core/Direction.h"
 #include "donner/svg/core/FontStretch.h"
 #include "donner/svg/core/FontStyle.h"
@@ -38,8 +39,10 @@
 #include "donner/svg/core/LengthAdjust.h"
 #include "donner/svg/core/MaskType.h"
 #include "donner/svg/core/MixBlendMode.h"
+#include "donner/svg/core/ShapeRendering.h"
 #include "donner/svg/core/TextAnchor.h"
 #include "donner/svg/core/TextDecoration.h"
+#include "donner/svg/core/TextRendering.h"
 #include "donner/svg/core/WritingMode.h"
 #include "donner/svg/renderer/DashWork.h"
 #include "donner/svg/renderer/PixelFormatUtils.h"
@@ -1204,6 +1207,13 @@ struct PaintParams {
   bool drawFillComponent = true;
   /// @see drawFillComponent
   bool drawStrokeComponent = true;
+  /// The shape's `shape-rendering`. Paths, rectangles and ellipses drawn with `crispEdges` or
+  /// `optimizeSpeed` are not antialiased; see \ref ShapeRenderingUsesAntialias. Text and clips
+  /// ignore it.
+  ShapeRendering shapeRendering = ShapeRendering::Auto;
+  /// The element's `color-rendering`. A renderer may convert colors accurately for every value, as
+  /// the renderers in this library do.
+  ColorRendering colorRendering = ColorRendering::Auto;
 };
 
 /**
@@ -1359,8 +1369,15 @@ struct TextParams {
   /// `font-weight` of the text element. With \ref fontStyle and \ref fontStretch it selects the
   /// face that sets the `normal` line height. Spans have their own values.
   int fontWeight = 400;
-  FontStyle fontStyle = FontStyle::Normal;        ///< `font-style` of the text element.
+  FontStyleValue fontStyle;                       ///< `font-style` of the text element.
   FontStretch fontStretch = FontStretch::Normal;  ///< `font-stretch` of the text element.
+  /// The element's `text-rendering`. No value permits skipping bidi reordering, script shaping or
+  /// SVG positioning, and a renderer may draw every value the same, as the renderers in this
+  /// library do.
+  TextRendering textRendering = TextRendering::Auto;
+  /// The element's `color-rendering`. A renderer may convert colors accurately for every value, as
+  /// the renderers in this library do.
+  ColorRendering colorRendering = ColorRendering::Auto;
 };
 
 /**

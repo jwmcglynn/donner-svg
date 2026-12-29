@@ -40,6 +40,10 @@ normalized; a scalar is equivalent to a range with equal endpoints, and width ke
 equivalent to their CSS percentages (for example, `condensed` is `75%`). An omitted descriptor
 uses its normal value. The last valid occurrence wins; invalid or `!important` descriptors are ignored.
 
+A `src` entry is dropped if it does not follow the CSS grammar, or if the build does not support its
+`format()` or `tech()`. A `src` descriptor without an entry left is invalid, so an earlier one in the
+same rule stays in effect.
+
 Face matching filters width before style and weight, follows the CSS weight search direction,
 and uses the last declared face when matching descriptors tie. On a variable font, a declared weight
 or width range also limits the axis value that `font-weight` or `font-stretch` selects. It does not

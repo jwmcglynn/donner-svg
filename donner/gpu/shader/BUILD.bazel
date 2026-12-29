@@ -794,6 +794,8 @@ donner_cc_test(
         "tests/SpirvValValidation_tests.cc",
     ],
     data = ["@spirv_tools//:spirv-val"],
+    # The validator and the modules it reads do not depend on the host.
+    tags = ["ci-darwin-full-run-only"],
     deps = [
         ":checkerboard_test_artifact",
         ":color_space_convert_test_artifact",

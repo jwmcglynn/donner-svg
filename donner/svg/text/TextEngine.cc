@@ -53,6 +53,7 @@
 #include "donner/svg/core/DominantBaseline.h"
 #include "donner/svg/core/FontMetricsProvider.h"
 #include "donner/svg/text/BidiParagraph.h"
+#include "donner/svg/text/BitmapGlyphSilhouette.h"
 #include "donner/svg/text/GraphemeBreak.h"
 #include "donner/svg/text/OpenTypeVariations.h"
 #ifdef DONNER_TEXT_ENABLED
@@ -1089,7 +1090,7 @@ struct text_engine_detail::PseudoFontCache {
     double lineHeightValue = 0.0;
     Lengthd::Unit lineHeightUnit = Lengthd::Unit::None;
     int fontWeight = 400;
-    FontStyle fontStyle = FontStyle::Normal;
+    FontStyleValue fontStyle;
     int fontStretch = 100;
     bool fontOpticalSizing = true;
     bool hasFontSizeAdjust = false;
@@ -1140,7 +1141,8 @@ struct text_engine_detail::PseudoFontCache {
       combineHash(h, std::hash<double>()(key.lineHeightValue));
       combineHash(h, static_cast<std::size_t>(key.lineHeightUnit));
       combineHash(h, std::hash<int>()(key.fontWeight));
-      combineHash(h, static_cast<std::size_t>(key.fontStyle));
+      combineHash(h, static_cast<std::size_t>(key.fontStyle.style));
+      combineHash(h, std::hash<double>()(key.fontStyle.obliqueAngleDeg));
       combineHash(h, std::hash<int>()(key.fontStretch));
       combineHash(h, static_cast<std::size_t>(key.fontOpticalSizing) |
                          (static_cast<std::size_t>(key.hasFontSizeAdjust) << 1) |
@@ -5450,6 +5452,69 @@ std::optional<Box2d> BitmapGlyphExtent(
   return localFromBitmap.transformBox(Box2d::FromXYWH(0, 0, bitmap->width, bitmap->height));
 }
 
+/// The silhouette of a bitmap strike in bitmap space, decoded at most once per \p budget. Empty if
+/// the strike has no ink, cannot be decoded, or does not fit the budget or the limits of the
+/// document family.
+const Path& BitmapStrikeSilhouette(const TextEngine& engine, Registry& registry,
+                                   const TextBackend::BitmapGlyphMetrics& metrics,
+                                   BitmapSilhouetteBudget& budget) {
+  static const Path kNoSilhouette;
+  const BitmapSilhouetteBudget::StrikeKey key(static_cast<std::uint32_t>(metrics.font.entity()),
+                                              metrics.glyphIndex,
+                                              std::bit_cast<std::uint32_t>(metrics.requestedScale));
+  if (const auto known = budget.silhouettes.find(key); known != budget.silhouettes.end()) {
+    return known->second;
+  }
+  if (metrics.rgbaBytes == 0 || metrics.rgbaBytes > budget.decodedBytesLeft / 2 ||
+      budget.decodesLeft == 0) {
+    return kNoSilhouette;
+  }
+
+  const std::size_t charge = 2 * metrics.rgbaBytes;
+  const auto family = TextPathResourceFamily(registry);
+  constexpr auto kDecodedImage = components::DocumentResourceFamilyBudget::Kind::DecodedImage;
+  if (!family->tryReserve(kDecodedImage, charge)) {
+    return kNoSilhouette;
+  }
+  if (!family->tryReserveClipBitmapDecode(charge)) {
+    family->release(kDecodedImage, charge);
+    return kNoSilhouette;
+  }
+  budget.decodedBytesLeft -= charge;
+  --budget.decodesLeft;
+  std::optional<Path> silhouette;
+  if (const auto bitmap = engine.bitmapGlyph(metrics.font, metrics.glyphIndex,
+                                             metrics.requestedScale, metrics, metrics.rgbaBytes)) {
+    silhouette = TraceBitmapGlyphSilhouette(
+        *bitmap, std::min(BitmapSilhouetteBudget::kMaximumPointsPerGlyph, budget.pointsLeft));
+  }
+  family->release(kDecodedImage, charge);
+  return budget.silhouettes.emplace(key, std::move(silhouette).value_or(Path())).first->second;
+}
+
+/// The silhouette of a glyph's bitmap where the renderers draw it, or an empty path if the glyph
+/// has no bitmap or \p budget refuses it.
+Path PlacedBitmapSilhouette(const TextEngine& engine, Registry& registry, const TextRun& run,
+                            const TextGlyph& glyph, BitmapSilhouetteBudget& budget) {
+  const FontHandle font = GlyphFont(run, glyph);
+  if (!font) {
+    return Path();
+  }
+  const float scale = engine.scaleForPixelHeight(font, run.usedFontSizePx) * glyph.fontSizeScale;
+  const auto metrics = engine.bitmapGlyphMetrics(font, glyph.glyphIndex, scale);
+  if (!metrics || engine.bitmapGlyphDecodeResult(*metrics) ==
+                      TextEngine::BitmapGlyphDecodeResult::Unavailable) {
+    return Path();
+  }
+  const Path& silhouette = BitmapStrikeSilhouette(engine, registry, *metrics, budget);
+  const std::size_t points = silhouette.points().size();
+  if (points == 0 || points > budget.pointsLeft) {
+    return Path();
+  }
+  budget.pointsLeft -= points;
+  return transformPath(silhouette, computeLocalFromBitmapGlyph(glyph, *metrics));
+}
+
 struct ApiCharacterIndexMappings {
   std::vector<size_t> byteToFirstUnit;
   std::vector<size_t> firstUnitByUnit;
@@ -6532,8 +6597,9 @@ bool HasPaintedTextGlyphs(const components::ComputedTextComponent::TextSpan& spa
 /// Resolves the face of \p families with the given weight, style and stretch.
 /// @param fallback Face for a list that matches nothing, if there is no default family.
 FontHandle ResolveFace(FontManager& fontManager, std::span<const RcString> families, int weight,
-                       FontStyle style, FontStretch stretch, FontHandle fallback) {
-  const int styleValue = static_cast<int>(style);
+                       const FontStyleValue& style, FontStretch stretch, FontHandle fallback) {
+  const FontStyle faceStyle = style.faceStyle();
+  const int styleValue = static_cast<int>(faceStyle);
   const int stretchValue = static_cast<int>(stretch);
   FontHandle font = FindFirstAvailableFont(fontManager, families);
   if (!font) {
@@ -6543,7 +6609,7 @@ FontHandle ResolveFace(FontManager& fontManager, std::span<const RcString> famil
                ? fontManager.defaultFont(weight, styleValue, stretchValue)
                : fallback;
   }
-  if (weight != 400 || style != FontStyle::Normal || stretch != FontStretch::Normal) {
+  if (weight != 400 || faceStyle != FontStyle::Normal || stretch != FontStretch::Normal) {
     const FontHandle candidate =
         FindFirstAvailableFont(fontManager, families, weight, styleValue, stretchValue);
     if (candidate) {
@@ -9302,10 +9368,11 @@ FontVariationSettings EffectiveFontVariations(
   if (span.fontOpticalSizing) {
     result.set(VariationTag('o', 'p', 's', 'z'), usedFontSizePx);
   }
-  if (span.fontStyle == FontStyle::Italic) {
+  if (span.fontStyle.style == FontStyle::Italic) {
     result.set(VariationTag('i', 't', 'a', 'l'), 1.0);
-  } else if (span.fontStyle == FontStyle::Oblique) {
-    result.set(VariationTag('s', 'l', 'n', 't'), -14.0);
+  } else if (span.fontStyle.style == FontStyle::Oblique) {
+    // SPEC: CSS Fonts 4 section 2.4: a positive `slnt` slants counterclockwise, unlike a CSS angle.
+    result.set(VariationTag('s', 'l', 'n', 't'), -span.fontStyle.obliqueAngleDeg);
   }
   for (const FontVariationAxis& axis : span.fontVariationSettings) {
     result.set(axis.tag, axis.value);
@@ -9359,7 +9426,8 @@ FontHandle ResolveFaceWithSharedCache(
   const FontHandle fallback = fontManager.fallbackFont();
   if (engineCache != nullptr && sharedFamilies != nullptr && !sharedFamilies->empty()) {
     const PseudoFontCache::ResolvedFaceKey key{sharedFamilies.get(), span.fontWeight,
-                                               span.fontStyle, span.fontStretch, fallback};
+                                               span.fontStyle.faceStyle(), span.fontStretch,
+                                               fallback};
     if (const auto cached = engineCache->findResolvedFace(key, sharedFamilies)) {
       fontManager.recordDependencies(cached->dependencies);
       return cached->font;
@@ -10345,7 +10413,7 @@ private:
                            declaredFamilies_,
                            families,
                            span.fontWeight,
-                           static_cast<int>(span.fontStyle),
+                           static_cast<int>(span.fontStyle.faceStyle()),
                            static_cast<int>(span.fontStretch),
                            engineCache_,
                            shared};
@@ -12211,14 +12279,15 @@ private:
   FontHandle resolveSpanFaceCached(const TextSpan& span) const {
     const SmallVector<RcString, 1>* familiesPtr =
         span.fontFamilyList().empty() ? nullptr : span.fontFamilies.get();
-    const ResolvedFaceKey key{familiesPtr, span.fontWeight, span.fontStyle, span.fontStretch};
+    const ResolvedFaceKey key{familiesPtr, span.fontWeight, span.fontStyle.faceStyle(),
+                              span.fontStretch};
     auto [found, inserted] = resolvedSpanFaces_.try_emplace(key);
     if (!inserted) {
       return found->second;
     }
     if (engineCache_ != nullptr && familiesPtr != nullptr) {
-      const PseudoFontCache::ResolvedFaceKey engineKey{familiesPtr, span.fontWeight, span.fontStyle,
-                                                       span.fontStretch, baseFont_};
+      const PseudoFontCache::ResolvedFaceKey engineKey{
+          familiesPtr, span.fontWeight, span.fontStyle.faceStyle(), span.fontStretch, baseFont_};
       if (const auto cached = engineCache_->findResolvedFace(engineKey, span.fontFamilies)) {
         fontManager_.recordDependencies(cached->dependencies);
         found->second = cached->font;
@@ -12301,7 +12370,7 @@ std::vector<TextRun> TextEngine::layoutWithResourceStatus(
     const auto& span = text.spans[index];
     const bool allow = span.fontSynthesisStyle == FontSynthesisStyle::Auto ||
                        (span.fontSynthesisStyle == FontSynthesisStyle::ObliqueOnly &&
-                        span.fontStyle == FontStyle::Oblique);
+                        span.fontStyle.style == FontStyle::Oblique);
     for (TextGlyph& glyph : runs[index].glyphs) {
       glyph.allowSyntheticOblique = allow;
     }
@@ -12796,6 +12865,16 @@ void RecordIntrinsicGlyph(components::ComputedTextGeometryComponent& cache, Enti
   }
 }
 
+/// Remembers a glyph without an outline, whose bitmap a clip query may decode. The renderers draw
+/// neither \c .notdef nor bitmaps along a stretched text path.
+void RecordOutlinelessGlyph(components::ComputedTextGeometryComponent& cache, Entity source,
+                            const TextRun& run, std::size_t runIndex, std::size_t glyphIndex,
+                            bool retainOutlines) {
+  if (retainOutlines && !run.stretchedTextPath && run.glyphs[glyphIndex].glyphIndex != 0) {
+    cache.outlinelessGlyphs.push_back({source, runIndex, glyphIndex});
+  }
+}
+
 void PopulateCachedGlyph(TextEngine& engine, Registry& registry, FontManager& fontManager,
                          Entity textRootEntity, const TextRun& run,
                          const components::ComputedTextComponent::TextSpan& span,
@@ -12837,14 +12916,16 @@ void PopulateCachedGlyph(TextEngine& engine, Registry& registry, FontManager& fo
       return;
     }
     const Box2d extent = transformed.bounds();
-    // The renderers draw no `.notdef`, so its outline is not cached with the ones they draw. Its
-    // extent still counts toward the ink bounds and the character's extent.
+    // INVARIANT: The renderers draw no `.notdef`, so its outline is not cached with the ones they
+    // draw. Its extent still counts toward the ink bounds and the character's extent.
     if (retainOutlines && glyph.glyphIndex != 0) {
       cache.glyphs.push_back(
           {.sourceEntity = span.sourceEntity, .path = std::move(transformed), .extent = extent});
     }
     addBox(cache.inkBounds, hasInkBounds, extent);
     addBox(charGeom.extent, charGeom.hasExtent, extent);
+  } else {
+    RecordOutlinelessGlyph(cache, span.sourceEntity, run, runIndex, glyphIndex, retainOutlines);
   }
 }
 
@@ -13493,9 +13574,8 @@ std::vector<Path> TextEngine::computedGlyphPaths(EntityHandle handle) const {
   return PaintedGlyphPaths(registry_, handle.entity(), ensureComputedTextGeometryComponent(handle));
 }
 
-std::vector<Path> TextEngine::computedClipGlyphPaths(EntityHandle handle) const {
-  // Text clips use the union of the glyph silhouettes, independent of their paint order.
-  // Decode replacement contours only for clipping. Their bounds are not painted ink.
+std::vector<Path> TextEngine::computedClipGlyphPaths(EntityHandle handle,
+                                                     BitmapSilhouetteBudget& budget) const {
   const auto& cache = ensureComputedTextGeometryComponent(handle);
   auto paths = PaintedGlyphPaths(registry_, handle.entity(), cache);
   for (const auto& entry : cache.intrinsicGlyphs) {
@@ -13505,14 +13585,29 @@ std::vector<Path> TextEngine::computedClipGlyphPaths(EntityHandle handle) const 
     const TextRun& run = cache.runs[entry.run];
     const TextGlyph& glyph = run.glyphs[entry.index];
     const FontHandle font = GlyphFont(run, glyph);
-    if (!font || !glyph.glyphIndex || isBitmapOnly(font)) {
+    if (!font || !glyph.glyphIndex) {
       continue;
     }
     const float scale = scaleForEmToPixels(font, run.usedFontSizePx) * glyph.fontSizeScale;
-    Path outline = glyphOutline(font, glyph.glyphIndex, scale, glyph.allowSyntheticOblique,
-                                run.fontVariationSettings);
-    if (!outline.empty()) {
-      paths.push_back(PlaceCachedGlyphOutline(std::move(outline), run, glyph));
+    Path outline = isBitmapOnly(font)
+                       ? Path()
+                       : glyphOutline(font, glyph.glyphIndex, scale, glyph.allowSyntheticOblique,
+                                      run.fontVariationSettings);
+    Path contour = outline.empty() ? PlacedBitmapSilhouette(*this, registry_, run, glyph, budget)
+                                   : PlaceCachedGlyphOutline(std::move(outline), run, glyph);
+    if (!contour.empty()) {
+      paths.push_back(std::move(contour));
+    }
+  }
+  for (const auto& entry : cache.outlinelessGlyphs) {
+    if (!isDescendantOf(registry_, entry.sourceEntity, handle.entity())) {
+      continue;
+    }
+    const TextRun& run = cache.runs[entry.run];
+    const TextGlyph& glyph = run.glyphs[entry.index];
+    Path silhouette = PlacedBitmapSilhouette(*this, registry_, run, glyph, budget);
+    if (!silhouette.empty()) {
+      paths.push_back(std::move(silhouette));
     }
   }
   return paths;

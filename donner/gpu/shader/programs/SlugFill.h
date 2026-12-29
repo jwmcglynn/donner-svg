@@ -43,7 +43,7 @@ struct alignas(16) SlugFillParams {
   float clipRect[4];             //!< Half-open pixel-space clip rectangle.
   uint32_t clipRectActive;       //!< Zero without a clip, one on whole pixels, two between them.
   uint32_t paintBase;            //!< Base element in gradient paint rows.
-  uint32_t gradientSpread;       //!< Pad, reflect or repeat spread selector.
+  uint32_t gradientSpread;       //!< Spread selector; see `SlugGradientParams::spreadMode`.
   uint32_t gradientStopCount;    //!< Number of active gradient stops.
   float pathFromPixel[4];        //!< Inverse linear transform, two columns, pixel to path.
   float pixelOrigin[2];          //!< Integer pixel the mapping is taken relative to.
@@ -81,7 +81,7 @@ struct alignas(16) SlugFillInstance {
   float clipRect[4];              //!< Half-open pixel-space clip rectangle.
   uint32_t clipRectActive;        //!< Zero without a clip, one on whole pixels, two between them.
   uint32_t paintBase;             //!< Base element in gradient paint rows.
-  uint32_t gradientSpread;        //!< Pad, reflect or repeat spread selector.
+  uint32_t gradientSpread;        //!< Spread selector; see `SlugGradientParams::spreadMode`.
   uint32_t gradientStopCount;     //!< Number of active gradient stops.
   float pathFromPixel[4];         //!< Inverse linear transform, two columns, pixel to path.
 };
