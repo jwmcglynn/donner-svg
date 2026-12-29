@@ -1259,14 +1259,44 @@ void ReconcileElementNamespaceHref(EntityHandle handle, std::string_view prefix)
   ReconcileLinkOrTextHref(handle, elementType, href, nonEmptyHref);
 }
 
-void ReconcileSubtreeNamespaceHrefs(const xml::XMLNode& node, std::string_view prefix) {
-  if (prefix.empty() || node.type() != xml::XMLNode::Type::Element) {
+/// The node behind \p node in document order, or `std::nullopt` behind the last one in \p root.
+///
+/// @param withChildren Whether the children of \p node come next, if it has any.
+std::optional<xml::XMLNode> NextNodeInSubtree(const xml::XMLNode& root, const xml::XMLNode& node,
+                                              bool withChildren) {
+  if (std::optional<xml::XMLNode> child = node.firstChild(); withChildren && child.has_value()) {
+    return child;
+  }
+  std::optional<xml::XMLNode> current = node;
+  while (current.has_value() && *current != root) {
+    if (std::optional<xml::XMLNode> sibling = current->nextSibling()) {
+      return sibling;
+    }
+    current = current->parentElement();
+  }
+  return std::nullopt;
+}
+
+/// Call \p visit for each XML element in \p root in document order. If it returns false, the
+/// content of that element is left out.
+template <typename Visit>
+void ForEachXMLElement(const xml::XMLNode& root, const Visit& visit) {
+  // INVARIANT: Use no call stack per level. Trees made by code can be deeper than it.
+  std::optional<xml::XMLNode> node = root;
+  while (node.has_value()) {
+    const bool withChildren = node->type() == xml::XMLNode::Type::Element && visit(*node);
+    node = NextNodeInSubtree(root, *node, withChildren);
+  }
+}
+
+void ReconcileSubtreeNamespaceHrefs(const xml::XMLNode& root, std::string_view prefix) {
+  if (prefix.empty()) {
     return;
   }
-  ReconcileElementNamespaceHref(node.entityHandle(), prefix);
-  for (auto child = node.firstChild(); child; child = child->nextSibling()) {
-    ReconcileSubtreeNamespaceHrefs(*child, prefix);
-  }
+  ForEachXMLElement(root, [prefix](const xml::XMLNode& node) {
+    ReconcileElementNamespaceHref(node.entityHandle(), prefix);
+    return true;
+  });
 }
 
 /// Whether \p prefix means the SVG namespace at \p element, where its declaration was just set or
@@ -3542,23 +3572,9 @@ bool SVGDocument::reprojectXMLElementNonIncremental(
 std::optional<ParseDiagnostic> SVGDocument::reprojectXMLSubtreeNonIncremental(
     const xml::XMLNode& node, bool contentsReparsed) {
   std::optional<ParseDiagnostic> firstDiagnostic;
-  if (node.type() != xml::XMLNode::Type::Element ||
-      !reprojectXMLElementNonIncremental(node, contentsReparsed, firstDiagnostic)) {
-    return firstDiagnostic;
-  }
-  return reprojectXMLChildrenNonIncremental(node, contentsReparsed, std::move(firstDiagnostic));
-}
-
-std::optional<ParseDiagnostic> SVGDocument::reprojectXMLChildrenNonIncremental(
-    const xml::XMLNode& node, bool contentsReparsed,
-    std::optional<ParseDiagnostic> firstDiagnostic) {
-  for (std::optional<xml::XMLNode> child = node.firstChild(); child.has_value();
-       child = child->nextSibling()) {
-    if (auto diag = reprojectXMLSubtreeNonIncremental(*child, contentsReparsed);
-        diag && !firstDiagnostic) {
-      firstDiagnostic = std::move(diag);
-    }
-  }
+  ForEachXMLElement(node, [&](const xml::XMLNode& element) {
+    return reprojectXMLElementNonIncremental(element, contentsReparsed, firstDiagnostic);
+  });
   return firstDiagnostic;
 }
 

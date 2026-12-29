@@ -860,9 +860,6 @@ private:
                                          std::optional<ParseDiagnostic>& firstDiagnostic);
   std::optional<ParseDiagnostic> reprojectXMLSubtreeNonIncremental(const xml::XMLNode& node,
                                                                    bool contentsReparsed);
-  std::optional<ParseDiagnostic> reprojectXMLChildrenNonIncremental(
-      const xml::XMLNode& node, bool contentsReparsed,
-      std::optional<ParseDiagnostic> firstDiagnostic);
   void reconcileNamespaceMutation(const xml::XMLNode& node, const xml::XMLQualifiedNameRef& name);
 
   void assertScopedRegistryAccessAllowed() const {
