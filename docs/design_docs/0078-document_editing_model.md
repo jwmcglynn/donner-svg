@@ -454,6 +454,8 @@ that entry is undone first.
   drag that are queued behind it in the same frame belong to the step of that edit.
 - Text typed in the place of a canvas edit that has not reached the pane yet wins: the pane takes
   none of the changes of that command, and the document follows the pane.
+- Group, Ungroup and Rename consist of several commands. If typed text wins over one of them, the
+  others stay applied.
 - Inserting an element of another document returns an error instead of adopting it (#3458).
 
 ## Binary Size and Memory
@@ -593,7 +595,8 @@ Each of these changes something that users of Donner or of the editor can notice
    Keeping the source by default would leave the cost with every program that never edits it.
 3. **Saving text that the document has not accepted (Milestone 5).** Text that is not well formed is
    saved as the pane shows it, with a message, so that no work is lost. Text that a limit refuses is
-   not saved, and the save reports the limit (#3583).
+   not saved, and the save reports the limit (#3583). Reverting to such a file opens the text without
+   the broken parts and restores these as drafts.
 4. **One undo history for canvas and source (Milestone 7).** Undo no longer depends on the focus.
 5. **Canvas edits stay possible while the source has an error (Milestone 5),** outside the broken
    text. Blocking all of them until the error is fixed would be simpler, but interrupts more.
