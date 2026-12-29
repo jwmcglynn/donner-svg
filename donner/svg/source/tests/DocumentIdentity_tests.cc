@@ -8,6 +8,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <ostream>
 #include <string>
 #include <string_view>
@@ -16,6 +17,8 @@
 #include <variant>
 #include <vector>
 
+#include "donner/base/tests/DomErrorTestUtils.h"
+#include "donner/base/xml/XMLDocument.h"
 #include "donner/base/xml/XMLNode.h"
 #include "donner/svg/SVGDocument.h"
 #include "donner/svg/SVGElement.h"
@@ -305,6 +308,80 @@ INSTANTIATE_TEST_SUITE_P(Nodes, RefusedValueOfDataNodeTest,
                                          RefusedValueCase{"EndOfInstruction", "<?p a?>",
                                                           "b?><c/>"}),
                          CaseName<testing::TestParamInfo<RefusedValueCase>>);
+
+/// Gives the opacity of a `<rect>` for the URLs `quarter.css` and `half.css`.
+class OpacityLoader final : public ResourceLoaderInterface {
+public:
+  std::variant<std::vector<uint8_t>, ResourceLoaderError> fetchExternalResource(
+      std::string_view url) override {
+    const std::string_view css =
+        url == "quarter.css" ? "rect { opacity: 0.25 }" : "rect { opacity: 0.5 }";
+    return std::vector<uint8_t>(css.begin(), css.end());
+  }
+};
+
+/// The parameter tells whether the document has a source view.
+class StylesheetInstructionTest : public testing::TestWithParam<bool> {
+protected:
+  void open(std::string_view prolog) {
+    SVGDocument::Settings settings;
+    settings.resourceLoader = std::make_unique<OpacityLoader>();
+    view_.emplace(
+        OpenView(std::string(prolog) + InSvg("<rect id=\"r\"/>"), {}, std::move(settings)));
+    document_ = view_->document();
+    if (!GetParam()) {
+      view_.reset();
+    }
+  }
+
+  SVGDocument& document() { return *document_; }
+
+  xml::XMLNode documentNode() { return document_->xmlDocument().root(); }
+
+  double opacity() {
+    (void)document_->preflightFontResourcesForElement(document_->svgElement());
+    return document_->querySelector("#r")->getComputedStyle().opacity.get().value();
+  }
+
+  static constexpr std::string_view kQuarter = "<?xml-stylesheet href=\"quarter.css\"?>";
+
+private:
+  std::optional<SourceView> view_;
+  std::optional<SVGDocument> document_;
+};
+
+TEST_P(StylesheetInstructionTest, ANewValueChangesTheStyle) {
+  open(kQuarter);
+  EXPECT_THAT(opacity(), Eq(0.25));
+  documentNode().firstChild()->setValue("href=\"half.css\"");
+  EXPECT_THAT(opacity(), Eq(0.5));
+  documentNode().firstChild()->setValue("none");
+  EXPECT_THAT(opacity(), Eq(1.0));
+}
+
+TEST_P(StylesheetInstructionTest, RemovingItRemovesTheStyle) {
+  open(kQuarter);
+  EXPECT_THAT(opacity(), Eq(0.25));
+  documentNode().firstChild()->remove();
+  EXPECT_THAT(opacity(), Eq(1.0));
+}
+
+TEST_P(StylesheetInstructionTest, InsertingItAddsTheStyle) {
+  open("");
+  EXPECT_THAT(opacity(), Eq(1.0));
+  xml::XMLNode parent = documentNode();
+  xml::XMLDocument xmlDocument = document().xmlDocument();
+  EXPECT_THAT(parent.insertBefore(xml::XMLNode::CreateProcessingInstructionNode(
+                                      xmlDocument, "xml-stylesheet", "href=\"half.css\""),
+                                  parent.firstChild()),
+              Succeeds());
+  EXPECT_THAT(opacity(), Eq(0.5));
+}
+
+INSTANTIATE_TEST_SUITE_P(Documents, StylesheetInstructionTest, testing::Bool(),
+                         [](const testing::TestParamInfo<bool>& info) {
+                           return info.param ? "WithView" : "WithoutView";
+                         });
 
 }  // namespace
 }  // namespace donner::svg::source
