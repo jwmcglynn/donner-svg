@@ -1844,8 +1844,11 @@ Expected<void, DomError> SourceViewImpl::checkChanges(std::vector<TreeChange>& g
   if (suppressObserver) {
     return {};
   }
-  if (!lengthsValid || hasEntityExpandedElements) {
+  if (hasEntityExpandedElements) {
     return Refuse("Direct tree edits are unavailable when entity declarations expand to markup");
+  }
+  if (!lengthsValid) {
+    return Refuse("The places of the nodes in the source text are not known");
   }
   if (!hasLengthsInsideSource()) {
     return Refuse("The stored source positions do not fit the source text");

@@ -1273,7 +1273,9 @@ void MatchPrefixAndSuffix(Registry& reg, std::span<const Entity> oldSlice,
                           std::vector<bool>& matchedOld) {
   std::size_t oldFront = 0;
   std::size_t newFront = 0;
-  while (oldFront < oldSlice.size() && newFront < newNodes.size() &&
+  // INVARIANT: Leave out the nodes of placeholders, which \p matchedOld has from the start. They
+  // can move into another parent, and an equal new node must not take their place.
+  while (oldFront < oldSlice.size() && newFront < newNodes.size() && !matchedOld[oldFront] &&
          !ParseKeepIndex(newNodes[newFront], run).has_value() &&
          ExactNodeMatch(reg, oldSlice[oldFront], newNodes[newFront])) {
     matchOfNew[newFront] = oldFront;
@@ -1283,7 +1285,7 @@ void MatchPrefixAndSuffix(Registry& reg, std::span<const Entity> oldSlice,
   }
   std::size_t oldBack = oldSlice.size();
   std::size_t newBack = newNodes.size();
-  while (oldBack > oldFront && newBack > newFront &&
+  while (oldBack > oldFront && newBack > newFront && !matchedOld[oldBack - 1] &&
          !ParseKeepIndex(newNodes[newBack - 1], run).has_value() &&
          ExactNodeMatch(reg, oldSlice[oldBack - 1], newNodes[newBack - 1])) {
     --oldBack;
