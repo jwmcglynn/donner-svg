@@ -505,7 +505,9 @@ ShaderResult<IrModule> BuildSolidFillModule() {
   BuildCurveLoader(e, builder, quadraticType, "load_h_curve", "curveData");
   BuildCurveLoader(e, builder, quadraticType, "load_v_curve", "vCurveData");
 
-  // Endpoint ownership is already checked by the monotone-axis caller.
+  // INVARIANT: The caller checks that the monotone axis owns the sample, so the function returns at
+  // least one root for finite coordinates that are less than the largest float apart. See the Slug
+  // fill shader, which has the same steps.
   {
     auto result = builder.createFunction("solve_quadratic",
                                          {IrParam{"start", f32}, IrParam{"control", f32},
@@ -529,7 +531,6 @@ ShaderResult<IrModule> BuildSolidFillModule() {
     e.ok(fn.returnValue(roots));
     e.ok(fn.endIf());
 
-    // Preserve endpoint identity before coefficient rounding can move a root outside [0, 1].
     e.ok(fn.beginIf(e(Eq(sample, start))));
     e.ok(fn.returnValue(e(ConstructVector(vec2f, {F(0.0f), F(-1.0f)}))));
     e.ok(fn.endIf());
@@ -537,9 +538,15 @@ ShaderResult<IrModule> BuildSolidFillModule() {
     e.ok(fn.returnValue(e(ConstructVector(vec2f, {F(1.0f), F(-1.0f)}))));
     e.ok(fn.endIf());
 
-    const IrExpr a = e(fn.addVar("a", f32, e(Add(e(Sub(start, control)), e(Sub(end, control))))));
-    const IrExpr b = e(fn.addVar("b", f32, e(Mul(F(2.0f), e(Sub(control, start))))));
-    const IrExpr c = e(fn.addVar("c", f32, e(Sub(start, sample))));
+    // INVARIANT: The coefficients are halved, which does not move the roots, or a long curve
+    // overflows them.
+    const auto halfDifference = [&](const IrExpr& left, const IrExpr& right) {
+      return e(Sub(e(Mul(F(0.5f), left)), e(Mul(F(0.5f), right))));
+    };
+    const IrExpr a = e(
+        fn.addVar("a", f32, e(Add(halfDifference(start, control), halfDifference(end, control)))));
+    const IrExpr b = e(fn.addVar("b", f32, e(Sub(control, start))));
+    const IrExpr c = e(fn.addVar("c", f32, halfDifference(start, sample)));
     const IrType vec3f = IrType::Vec3f();
     const IrExpr coefficients = e(ConstructVector(vec3f, {a, b, c}));
     const IrExpr coefficientMagnitudes = e(CallBuiltin(BuiltinFn::Abs, {coefficients}));
@@ -556,7 +563,8 @@ ShaderResult<IrModule> BuildSolidFillModule() {
                       {e(CallBuiltin(BuiltinFn::Max, {e(CallBuiltin(BuiltinFn::Abs, {a})),
                                                       e(CallBuiltin(BuiltinFn::Abs, {b}))})),
                        e(CallBuiltin(BuiltinFn::Abs, {c}))}))));
-    // Rescale extreme coefficients before squaring to avoid overflow and underflow.
+    // INVARIANT: Extreme coefficients are rescaled before squaring, or the squares overflow or
+    // underflow.
     e.ok(fn.beginIf(
         e(Or(e(Gt(coefficientScale, F(1e15f))),
              e(And(e(Gt(coefficientScale, F(0.0f))), e(Lt(coefficientScale, F(1e-15f)))))))));
@@ -565,34 +573,31 @@ ShaderResult<IrModule> BuildSolidFillModule() {
     e.ok(fn.assign(c, e(Div(c, coefficientScale))));
     e.ok(fn.endIf());
 
+    const auto clampToCurve = [&](const IrExpr& t) {
+      return e(CallBuiltin(BuiltinFn::Clamp, {t, F(0.0f), F(1.0f)}));
+    };
     e.ok(fn.beginIf(e(Eq(a, F(0.0f)))));
     {
       e.ok(fn.beginIf(e(Ne(b, F(0.0f)))));
-      {
-        const IrExpr t = e(fn.addLet("t", e(Div(e(Neg(c)), b))));
-        e.ok(fn.beginIf(e(And(e(Ge(t, F(0.0f))), e(Le(t, F(1.0f)))))));
-        e.ok(fn.assign(e(Swizzle(roots, "x")), t));
-        e.ok(fn.endIf());
-      }
+      e.ok(fn.assign(e(Swizzle(roots, "x")), clampToCurve(e(Div(e(Neg(c)), b)))));
       e.ok(fn.endIf());
       e.ok(fn.returnValue(roots));
     }
     e.ok(fn.endIf());
 
-    const IrExpr disc = e(fn.addLet("disc", e(Sub(e(Mul(b, b)), e(Mul(e(Mul(F(4.0f), a)), c))))));
-    e.ok(fn.beginIf(e(Not(e(Ge(disc, F(0.0f)))))));
-    e.ok(fn.returnValue(roots));
-    e.ok(fn.endIf());
-    const IrExpr sqrtDisc = e(fn.addLet("sqrt_disc", e(CallBuiltin(BuiltinFn::Sqrt, {disc}))));
-    // Citardauq: divide by the larger-magnitude root to avoid catastrophic cancellation.
+    // INVARIANT: A sample next to the extremum of the curve has a discriminant near zero, which can
+    // round to a negative number.
+    const IrExpr disc = e(Sub(e(Mul(b, b)), e(Mul(e(Mul(F(4.0f), a)), c))));
+    const IrExpr sqrtDisc = e(fn.addLet(
+        "sqrt_disc",
+        e(CallBuiltin(BuiltinFn::Sqrt, {e(CallBuiltin(BuiltinFn::Max, {disc, F(0.0f)}))}))));
+    // INVARIANT: The Citardauq form divides by the root with the larger magnitude. The other form
+    // cancels digits.
     const IrExpr q = e(fn.addLet(
         "q", e(Mul(F(-0.5f), e(Add(b, e(CallBuiltin(BuiltinFn::Select, {e(Neg(sqrtDisc)), sqrtDisc,
                                                                         e(Ge(b, F(0.0f)))}))))))));
     e.ok(fn.beginIf(e(Eq(q, F(0.0f)))));
-    const IrExpr repeated = e(fn.addLet("t", e(Mul(e(Neg(b)), e(Div(F(0.5f), a))))));
-    e.ok(fn.beginIf(e(And(e(Ge(repeated, F(0.0f))), e(Le(repeated, F(1.0f)))))));
-    e.ok(fn.assign(e(Swizzle(roots, "x")), repeated));
-    e.ok(fn.endIf());
+    e.ok(fn.assign(e(Swizzle(roots, "x")), clampToCurve(e(Mul(e(Neg(b)), e(Div(F(0.5f), a)))))));
     e.ok(fn.returnValue(roots));
     e.ok(fn.endIf());
     const IrExpr t0 = e(fn.addLet("t0", e(Div(q, a))));
@@ -602,6 +607,17 @@ ShaderResult<IrModule> BuildSolidFillModule() {
     e.ok(fn.endIf());
     e.ok(fn.beginIf(e(And(e(Ge(t1, F(0.0f))), e(Le(t1, F(1.0f)))))));
     e.ok(fn.assign(e(Swizzle(roots, "y")), t1));
+    e.ok(fn.endIf());
+    // INVARIANT: The crossing next to an end of the curve can round to a place past that end. The
+    // nearer root is the crossing.
+    e.ok(fn.beginIf(
+        e(And(e(Lt(e(Swizzle(roots, "x")), F(0.0f))), e(Lt(e(Swizzle(roots, "y")), F(0.0f)))))));
+    const IrExpr end0 = e(fn.addLet("end0", clampToCurve(t0)));
+    const IrExpr end1 = e(fn.addLet("end1", clampToCurve(t1)));
+    const IrExpr firstIsNearer = e(Lt(e(CallBuiltin(BuiltinFn::Abs, {e(Sub(t0, end0))})),
+                                      e(CallBuiltin(BuiltinFn::Abs, {e(Sub(t1, end1))}))));
+    e.ok(fn.assign(e(Swizzle(roots, "x")),
+                   e(CallBuiltin(BuiltinFn::Select, {end1, end0, firstIsNearer}))));
     e.ok(fn.endIf());
     e.ok(fn.returnValue(roots));
     e.ok(fn.finish());
