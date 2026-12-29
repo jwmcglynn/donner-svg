@@ -7209,6 +7209,35 @@ TEST_F(RendererRegressionTests, NormalLineHeightUsesTheFaceThatTheFontProperties
   }
 }
 
+TEST_F(RendererRegressionTests, NormalLineHeightUsesTheFallbackThatDrawsADocumentFont) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  if (IsFullTextBuiltIn()) {
+    GTEST_SKIP() << "Only the basic text backend draws a document's font with the fallback face";
+  }
+  const std::string face = EmbeddedFaceRule("Document", "SedgwickAveDisplay-Regular.ttf");
+  const auto render = [&face](std::string_view textStyle, std::string_view firstLineStyle) {
+    SVGDocument document = instantiateSubtree(
+        "<style>" + face + "text{white-space:pre;font-size:40px;font-family:Missing;" +
+            std::string(textStyle) + "}text::first-line{" + std::string(firstLineStyle) +
+            "}</style><text x='20' y='50'>Ab&#10;Cd&#10;Ef</text>",
+        parser::SVGParser::Options(), Vector2i(200, 200));
+    return RenderDocumentWithBackend(document, ActiveRendererBackend());
+  };
+
+  // An unknown family is drawn with the fallback face too.
+  for (const std::string adjust : {"", "font-size-adjust:0.65;"}) {
+    SCOPED_TRACE(adjust);
+    const RendererBitmap expected = render(adjust, "");
+    AssertVisibleFixture(expected, "fallback_lines_visible");
+    editor::tests::CompareBitmapToBitmap(render(adjust + "font-family:Document", ""), expected,
+                                         "fallback_lines_text",
+                                         editor::tests::PixelmatchIdentityParams());
+    editor::tests::CompareBitmapToBitmap(render(adjust, "font-family:Document"), expected,
+                                         "fallback_lines_first_line",
+                                         editor::tests::PixelmatchIdentityParams());
+  }
+}
+
 TEST_F(RendererRegressionTests, TextSpanOwnPatternCycleInsideThePatternPaintsNothing) {
   DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
   // A pattern whose content holds text with a span painted by the same pattern: inside the tile the
