@@ -334,8 +334,6 @@ it.
 
 ## Future Work
 
-- [ ] Apply progressive staging to `setDocumentMaybeStructural` (post-
-      source-reparse first frame) — same root cause, same fix shape.
 - [ ] Use the intermediate-result mechanism to also surface partial
       composited tiles when a per-layer rasterize takes longer than a
       budget (e.g. complex filter chains). Out of scope for this doc;

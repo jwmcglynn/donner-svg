@@ -139,7 +139,6 @@ flowchart TB
 
   input -->|"canvas and tool commands"| commandSeam
   sourceSync -->|"incremental source edit"| sourceSeam
-  sourceSync -.->|"fallback ReplaceDocument<br/>and writeback reparse"| commandSeam
   commandSeam --> queue
   queue -->|"idle-frame flush"| document
   sourceSeam -->|"immediate update under<br/>document write guard"| document
@@ -195,7 +194,7 @@ sequenceDiagram
 
   User->>Host: pointer, keyboard, or source edit
   Host->>Shell: wake and runFrame
-  alt canvas/tool command or source fallback
+  alt canvas/tool command
     Shell->>Model: applyMutation(command)
     Model-->>Shell: command queued, document dirty
   else incremental source edit
@@ -278,9 +277,10 @@ Attached live-DOM writes enter through two explicit, guarded paths:
   live document together through `svg::source::SourceView`, under `SVGDocument`'s concurrent-DOM
   write guard, then advances the frame version. Because source dispatch is immediate rather than
   queued, it can block the UI thread
-  while an in-flight render holds the document guard. If an edit cannot be handled incrementally,
-  source sync falls back to a queued `ReplaceDocument` command through
-  `EditorApp::applyMutation()`.
+  while an in-flight render holds the document guard. Text that the document cannot accept yet stays
+  a draft in the `SourceView`. An edit that only the whole text can explain, such as one in the
+  doctype, waits for a pause in typing, and then changes the same document. Source sync queues a
+  `ReplaceDocument` command only for text that is typed while no document is open.
 
 - **`AsyncSVGDocument`** (`donner/editor/AsyncSVGDocument.h`) wraps `svg::SVGDocument`, queues
   command-based writes in a UI-thread-only per-frame `CommandQueue`, and exposes the guarded
@@ -291,18 +291,17 @@ Attached live-DOM writes enter through two explicit, guarded paths:
   poll. `applySourceEdit()` routes incremental source edits
   through `svg::source::SourceView`.
 - **`CommandQueue`** (`donner/editor/CommandQueue.h`) is UI-thread-only and
-  coalesces on flush: `ReplaceDocument` is exclusive and drops earlier commands, and
-  `PasteShapes` is exclusive the same way; repeated `SetTransform` on the
-  same entity collapse to the latest (a 60 fps drag flushes as a single `setTransform`);
-  repeated `SetAttribute` on the same element and attribute collapses to the latest value until
-  a `RemoveAttribute` of that attribute; structural `Insert`/`Delete` never coalesce; commands
-  are never reordered across entities. When a command is built, `pendingStyleAttribute()` lets a
-  new style edit start from the latest queued style for that element, so consecutive edits
-  compose.
-- **`setDocumentMaybeStructural`** builds an entity remap against the current
-  document; when the new tree matches by tag + id, the replacement is tagged
-  `Structural` and the remap rides the next render request so the compositor
-  preserves cached layer bitmaps instead of resetting them.
+  coalesces on flush: `ReplaceDocument` is exclusive and drops earlier commands; repeated
+  `SetTransform` on the same entity collapse to the latest (a 60 fps drag flushes as a single
+  `setTransform`); repeated `SetAttribute` on the same element and attribute collapses to the
+  latest value until a `RemoveAttribute` of that attribute; structural `Insert`/`Delete` never
+  coalesce; commands are never reordered across entities. When a command is built,
+  `pendingStyleAttribute()` lets a new style edit start from the latest queued style for that
+  element, so consecutive edits compose.
+- **An edit never replaces the document.** `AsyncSVGDocument::setDocument` installs a new document
+  when a file is opened or reverted to its saved state, and only then `documentGeneration` changes
+  and the compositor starts without cached layers.
+  `//donner/editor/tests:source_pane_keeps_document_tests` checks this for edits in the source pane.
 - **Undo/redo** goes through `UndoTimeline`; restored transforms are re-applied as
   commands. Canvas-to-source writebacks (transform, element removal) are queued on
   `EditorApp` and drained each frame by `DocumentSyncController`.

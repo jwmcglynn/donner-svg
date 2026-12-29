@@ -13,7 +13,8 @@ edited in both directions through `donner::svg::source::SourceView` (`//donner/s
   identities. If the edited text is temporarily malformed, the unaccepted edit is
   held as a draft (`SourceDraftList`) while the rest of the document remains
   interactive on the canvas; once the syntax is repaired, pending drafts are
-  retried and applied.
+  retried and applied. An edit that only the whole text can explain, such as one
+  in the doctype, reads it once and applies the difference to the same document.
 - **Canvas to source.** Canvas and DOM operations (drag transforms, element
   insertion/removal, attribute and style edits, and raw `xml::XMLNode` mutations)
   mutate the tree directly through `TreeChange` / `TreeObserver`. `SourceView`
@@ -31,6 +32,12 @@ edited in both directions through `donner::svg::source::SourceView` (`//donner/s
 
 Guarantees callers can rely on:
 
+- **An edit never replaces the document.** Edits of the canvas and of the source
+  pane, doctype edits included, change the live document, so elements that are
+  still in the text stay the same elements. Only opening a file and reverting to
+  the saved one install a new document.
+  `//donner/editor/tests:source_pane_keeps_document_tests` enforces this for the
+  source pane.
 - **One document model.** `SVGDocument` holds only the live DOM and attributes
   (no retained source buffer or anchor table in embedded builds). `SourceView`
   wraps an `SVGDocument` when an editor or tool needs live source projection, and
@@ -52,6 +59,9 @@ Guarantees callers can rely on:
   `SourceView::paneText()` and can be saved verbatim with a non-fatal warning;
   edits that exceed a resource limit set `SourceView::hasLimitError()` and block
   saving until resolved.
+- **Diagnostics in pane positions.** Diagnostics of edits carry byte positions in
+  `SourceView::paneText()`, also when drafts stand in front of them. The
+  diagnostic of a draft moves with its text.
 - **Revision-bound structural gestures.** A source move records document
   generation, frame version, and source hash. Any intervening source or DOM edit
   rejects the drop instead of applying it to stale elements or offsets.
@@ -71,7 +81,10 @@ Guarantees callers can rely on:
   while keeping every existing live element handle intact.
 - `SourceView::applyEdit(SourceEdit)` applies a pane-space byte edit, returning
   a `SourceEditResult` (`accepted`, `keptAsDraft`, `limitExceeded`, `refused`,
-  `diagnostic`, `sourceVersion`).
+  `failureReason`, `diagnostic`, `sourceVersion`).
+- `SourceEdit::deferDraftRetry` marks an edit as typing: retrying drafts and
+  reading the whole text wait until `SourceView::retryDrafts()`, and
+  `SourceView::hasDeferredDraftRetry()` tells whether something waits.
 - `SourceView::takePendingByteDeltas()` drains `SourceByteDelta` records
   (`start`, `oldLength`, `oldText`, `newText`) emitted by accepted DOM or source
   mutations.
@@ -80,8 +93,9 @@ Guarantees callers can rely on:
 
 - `AsyncSVGDocument` always owns a `SourceView` when a document is loaded and
   drains `SourceView` byte deltas during `flushFrame()`.
-- `DocumentSyncController` owns source-pane typing debounce, parse-error markers,
-  source-origin `UndoStep` recording, and mirroring `SourceView` deltas (or full
+- `DocumentSyncController` owns source-pane typing debounce, the retry of drafts
+  when typing pauses, parse-error markers, source-origin `UndoStep` recording, and
+  mirroring `SourceView` deltas (or full
   pane text after undo/redo) back into `TextEditor`.
 - `UndoTimeline` stores chronological byte-delta `UndoStep` entries
   (`UndoOrigin::Canvas` and `UndoOrigin::Source`) with selection opening-tag
@@ -111,8 +125,12 @@ bool hasLimitError() const;
 SourceEditResult applyEdit(const SourceEdit& edit);
 SourceEditResult applyAcceptedDocumentEdit(std::size_t docStart, std::size_t docEnd,
                                            std::string_view replacement);
+bool hasDeferredDraftRetry() const;
 std::size_t retryDrafts();
 void clearLimitDrafts();
+std::optional<ParseDiagnostic> latestDiagnostic() const;
+std::size_t documentToPaneOffset(std::size_t docOffset) const;
+std::size_t paneToDocumentOffset(std::size_t paneOffset) const;
 
 std::optional<SourceRange> nodeRange(const SVGElement& element) const;
 std::optional<SourceRange> openingTagRange(const SVGElement& element) const;
@@ -144,6 +162,10 @@ moves used by source dragging.
   `SourceView::Open` / `Attach`, canvas-to-source reflection, bounded
   source-to-canvas reparsing, draft tracking and retry, limit refusal, and
   length-sum invariants.
+- **`//donner/svg/source/tests:whole_text_tests`**,
+  **`//donner/svg/source/tests:edit_sequences_tests`** and
+  **`//donner/svg/source/tests:diagnostic_places_tests`** cover edits that need the
+  whole text, edits in a row with their undo, and the positions of diagnostics.
 - **`//donner/svg:svg_excludes_source_view_audit_test`** and
   **`//tools/ci:native_shipped_symbol_absence_test`** verify that embedded
   non-editor products never depend on or link `//donner/svg/source` or
@@ -153,8 +175,11 @@ moves used by source dragging.
   canvas + source undo/redo regardless of focus, broken draft undo/redo, Emacs
   non-destructive undo chains, and throttled typing flushes.
 - **`//donner/editor/tests:document_sync_controller_tests`** covers bidirectional
-  sync: source-pane debounce, delta mirroring with suppression, fallback
-  mirroring, parse-error markers, and transform writebacks.
+  sync: source-pane debounce, delta mirroring with suppression, mirroring of the
+  whole text, parse-error markers, and transform writebacks.
+- **`//donner/editor/tests:source_pane_keeps_document_tests`** covers that no edit
+  in the source pane replaces the document, and that typing in the doctype reads
+  the whole text once, at the pause.
 - **`//donner/editor/tests:structured_editing_stress_tests`** exercises the editor
   sync path under the deterministic replay/stress harness (see
   [Deterministic Replay Testing](deterministic_replay_testing.md)).
@@ -170,8 +195,11 @@ moves used by source dragging.
 ## Limitations and Future Extensions
 
 - When a source edit cannot be reparsed within a bounded local run (for example,
-  doctype internal subset and custom entity declaration edits), `SourceView`
-  falls back to reparsing the document under the same resource budgets.
+  edits of the doctype internal subset and of entity declarations), `SourceView`
+  reads the whole text under the same resource budgets and commits the difference
+  into the same document. While the user types, the edit stays a draft until typing
+  pauses, and the canvas shows the last accepted state.
+- With a doctype behind the root element, every source edit reads the whole text.
 - Structural source dragging currently moves one complete element before
   another source-backed element. Arbitrary text drag/drop and cross-document
   moves are not supported.
