@@ -616,13 +616,15 @@ ToolCallResult EditorControlSession::documentTool(const json& arguments) {
   if (op != "save") {
     return MakeErrorResult("unknown document op: " + op);
   }
+  return saveDocument(arguments);
+}
+
+ToolCallResult EditorControlSession::saveDocument(const json& arguments) {
   if (!options_.allowFilesystemIo) {
     return MakeErrorResult("filesystem I/O is disabled in this session");
   }
-  if (!ensureDocumentLoaded(&error)) {
-    return MakeErrorResult(error);
-  }
-  if (!waitUntilIdle(&error)) {
+  std::string error;
+  if (!ensureDocumentLoaded(&error) || !waitUntilIdle(&error)) {
     return MakeErrorResult(error);
   }
   (void)drainPendingWritebacks();
