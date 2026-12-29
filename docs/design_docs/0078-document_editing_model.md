@@ -464,9 +464,11 @@ that entry is undone first.
   sheets of other elements than the same text after a parse. Reading a style sheet needs more room
   than keeping it, so one that is in use can stay as long as everything fits. Style properties with
   many values, such as a long `mask`, also keep the room that they have.
+- While an element in the document has no room for its attributes or its contents, each change that
+  sets, inserts or destroys parsed values looks at all elements to find room for it.
 - A removed element with its attributes and contents counts for that limit as long as the
   application holds it, so that it can be inserted again. An element without room for its attributes
-  can use the freed room from the next change on.
+  or contents can use the freed room from the next change on.
 - Inserting an element of another document returns an error instead of adopting it (#3458).
 
 ## Binary Size and Memory

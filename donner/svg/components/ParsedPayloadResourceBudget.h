@@ -10,6 +10,7 @@
 #include <optional>
 #include <string_view>
 #include <unordered_map>
+#include <unordered_set>
 
 #include "donner/base/EcsRegistry_fwd.h"
 #include "donner/base/StringUtils.h"
@@ -72,7 +73,7 @@ public:
         stats_(other.stats_),
         family_(std::move(other.family_)),
         reservations_(std::move(other.reservations_)),
-        hasRefusedContents_(other.hasRefusedContents_) {
+        refusedContents_(std::move(other.refusedContents_)) {
     other.stats_.retainedBytes = 0;
     other.stats_.attributeBytes = 0;
     other.stats_.stylesheetBytes = 0;
@@ -107,7 +108,7 @@ public:
   bool reserve(Entity entity, std::size_t bytes, Category category) {
     changed_ = true;
     if (!canReserve(entity, bytes, category)) {
-      recordRefusal(category);
+      recordRefusal(entity, category);
       return false;
     }
 
@@ -118,7 +119,7 @@ public:
       const std::size_t additional = bytes - previous;
       if (family_ &&
           !family_->reserve(DocumentResourceFamilyBudget::Kind::ParsedPayload, additional)) {
-        recordRefusal(category);
+        recordRefusal(entity, category);
         return false;
       }
       stats_.retainedBytes += additional;
@@ -136,6 +137,9 @@ public:
       categoryReservations.erase(entity);
     } else {
       categoryReservations.insert_or_assign(entity, bytes);
+      if (isForContents(category)) {
+        refusedContents_.erase(entity);
+      }
     }
     return true;
   }
@@ -163,15 +167,18 @@ public:
   /// Let \ref hasChanged report later changes only.
   void clearChanged() { changed_ = false; }
 
-  /// Whether the text or the style sheet of an element found no room, so it is not in use. Such an
-  /// element is not marked itself.
-  [[nodiscard]] bool hasRefusedContents() const { return hasRefusedContents_; }
+  /// The elements whose text or style sheet found no room, in the document or removed from it. An
+  /// element stays here until it reserves bytes for contents or is destroyed.
+  [[nodiscard]] const std::unordered_set<Entity>& refusedContents() const {
+    return refusedContents_;
+  }
 
-  /// Set the value of \ref hasRefusedContents, after looking for room for all contents.
-  void setHasRefusedContents(bool value) { hasRefusedContents_ = value; }
+  /// Remove \p entity from \ref refusedContents, before its contents are read again.
+  void forgetRefusedContents(Entity entity) { refusedContents_.erase(entity); }
 
   /// Release every parsed-payload reservation owned by one entity.
   void release(Entity entity) {
+    refusedContents_.erase(entity);
     for (std::size_t index = 0; index < reservations_.size(); ++index) {
       auto& categoryReservations = reservations_[index];
       if (auto it = categoryReservations.find(entity); it != categoryReservations.end()) {
@@ -213,11 +220,12 @@ public:
     stats_.rejected = true;
   }
 
-  /// Record that \p category has no room for the attributes or the contents of an element.
-  void recordRefusal(Category category) {
+  /// Record that there is no room for the bytes of \p entity in \p category.
+  void recordRefusal(Entity entity, Category category) {
     recordRejection();
-    hasRefusedContents_ = hasRefusedContents_ || category == Category::Stylesheet ||
-                          category == Category::ProjectedText;
+    if (isForContents(category)) {
+      refusedContents_.insert(entity);
+    }
   }
 
   /// Current category accounting and cumulative rejection state.
@@ -344,6 +352,11 @@ private:
   /// One reservation per element with parsed attributes, so lookups must not scan the table.
   using Reservations = std::unordered_map<Entity, std::size_t>;
 
+  /// Whether \p category is for texts or style sheets.
+  static bool isForContents(Category category) {
+    return category == Category::Stylesheet || category == Category::ProjectedText;
+  }
+
   std::size_t reservedBytes(const Reservations& reservations, Entity entity) const {
     if (reservations.bucket_count() != 0) {
       lookupProbes_ += reservations.bucket_size(reservations.bucket(entity));
@@ -367,8 +380,8 @@ private:
   std::shared_ptr<DocumentResourceFamilyBudget> family_;
   std::array<Reservations, 4> reservations_;
   mutable std::uint64_t lookupProbes_ = 0;
-  bool changed_ = true;              ///< See \ref hasChanged.
-  bool hasRefusedContents_ = false;  ///< See \ref hasRefusedContents.
+  std::unordered_set<Entity> refusedContents_;  ///< See \ref refusedContents.
+  bool changed_ = true;                         ///< See \ref hasChanged.
 };
 
 }  // namespace donner::svg::components

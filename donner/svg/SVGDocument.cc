@@ -948,7 +948,8 @@ ParseResult<ProjectedStyleContents> ReadStyleWithinLimits(EntityHandle handle,
   if (!preflightBytes.has_value() ||
       !budget.canReserve(handle.entity(), *preflightBytes,
                          components::ParsedPayloadResourceBudget::Category::Stylesheet)) {
-    budget.recordRefusal(components::ParsedPayloadResourceBudget::Category::Stylesheet);
+    budget.recordRefusal(handle.entity(),
+                         components::ParsedPayloadResourceBudget::Category::Stylesheet);
     return StylesheetBudgetError(node);
   }
 
@@ -3371,11 +3372,12 @@ bool NeedsBudgetDivision(Registry& registry) {
   if (budget == nullptr || !budget->hasChanged()) {
     return false;
   }
+  const auto isAttached = [&registry](Entity entity) {
+    return components::IsEntityAttachedToDocument(registry, entity);
+  };
   const auto marked = registry.view<components::NoAttributeRoomComponent>();
-  return budget->hasRefusedContents() ||
-         std::any_of(marked.begin(), marked.end(), [&](Entity entity) {
-           return components::IsEntityAttachedToDocument(registry, entity);
-         });
+  return std::any_of(marked.begin(), marked.end(), isAttached) ||
+         std::ranges::any_of(budget->refusedContents(), isAttached);
 }
 
 /// The category of the contents of \p element, or `std::nullopt` if the division leaves them as
@@ -3440,19 +3442,8 @@ std::optional<std::size_t> BytesToReadContents(EntityHandle element) {
              : bytes;
 }
 
-/// Whether \p element uses the text or the style sheet in its nodes.
-///
-/// @param bytes Bytes that it had in the budget.
-bool UsesContents(EntityHandle element, std::size_t bytes) {
-  const auto* text = element.try_get<components::TextComponent>();
-  const auto* descriptive = element.try_get<components::DescriptiveTextComponent>();
-  const auto* stylesheet = element.try_get<components::StylesheetComponent>();
-  return bytes != 0 || (text != nullptr && !text->text.empty()) ||
-         (descriptive != nullptr && !descriptive->text.empty()) ||
-         (stylesheet != nullptr && !stylesheet->text.empty());
-}
-
-/// Let \p element use its text or its style sheet if there is room for it, and remove it otherwise.
+/// Keep the text or the style sheet of \p element in use if there is room for it, and remove it
+/// otherwise. If it is not in use because it had no room, use it once there is room.
 ///
 /// @param bytesBefore Bytes that the contents had in the budget.
 void DivideContents(EntityHandle element, std::size_t bytesBefore) {
@@ -3461,18 +3452,19 @@ void DivideContents(EntityHandle element, std::size_t bytesBefore) {
     return;
   }
   auto& budget = element.registry()->ctx().get<components::ParsedPayloadResourceBudget>();
-  const bool isInUse = UsesContents(element, bytesBefore);
-  const std::size_t bytesToRead = BytesToReadContents(element).value_or(bytesBefore);
-  if (budget.canReserve(element.entity(), bytesToRead, *category) &&
-      budget.reserve(element.entity(), bytesBefore, *category)) {
-    if (!isInUse && bytesToRead != 0) {
+  const Entity entity = element.entity();
+  const std::optional<std::size_t> bytesToRead = BytesToReadContents(element);
+  if (budget.refusedContents().contains(entity)) {
+    if (bytesToRead.has_value() && budget.canReserve(entity, *bytesToRead, *category)) {
+      budget.forgetRefusedContents(entity);
       components::AcceptSelectorTextValueProjection(element);
       ApplySvgModelContents(element);
     }
     return;
   }
-  budget.setHasRefusedContents(true);
-  if (isInUse) {
+  if (!budget.canReserve(entity, bytesToRead.value_or(bytesBefore), *category) ||
+      !budget.reserve(entity, bytesBefore, *category)) {
+    budget.recordRefusal(entity, *category);
     RemoveContentsInUse(element);
   }
 }
@@ -3488,7 +3480,6 @@ void SVGDocument::divideParsedPayloadBudget(Registry& registry) {
   const std::vector<Entity> elements =
       CollectAttachedElementsPreOrder(registry, document.rootEntityHandle().entity());
   auto& budget = registry.ctx().get<components::ParsedPayloadResourceBudget>();
-  budget.setHasRefusedContents(false);
   const std::vector<std::size_t> contentBytes = ReleaseValues(registry, elements);
   for (std::size_t i = 0; i < elements.size(); ++i) {
     const EntityHandle element(registry, elements[i]);

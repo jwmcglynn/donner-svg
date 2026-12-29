@@ -292,7 +292,8 @@ std::optional<ParseDiagnostic> ParseNodeContents<SVGStyleElement>(SVGParserConte
     if (!preflightBytes.has_value() ||
         !payloadBudget.canReserve(element.unsafeEntityHandle().entity(), *preflightBytes,
                                   components::ParsedPayloadResourceBudget::Category::Stylesheet)) {
-      payloadBudget.recordRefusal(components::ParsedPayloadResourceBudget::Category::Stylesheet);
+      payloadBudget.recordRefusal(element.unsafeEntityHandle().entity(),
+                                  components::ParsedPayloadResourceBudget::Category::Stylesheet);
       ReleaseStylesheetPayload(element);
       ParseDiagnostic warning;
       warning.reason = "Stylesheet exceeds the document parsed-payload budget";
