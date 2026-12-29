@@ -350,7 +350,8 @@ ParseResult<std::string> TranscodeUtf16ToUtf8(std::string_view input, XMLSourceE
     }
 
     if (Utf8EncodedLength(codepoint) > maximumOutputSize - output.size()) {
-      return ParseDiagnostic::Error("XML source exceeds maximum input size", FileOffset::Offset(0));
+      return ParseDiagnostic::Error("XML source exceeds maximum input size", FileOffset::Offset(0),
+                                    DiagnosticKind::SourceSizeLimit);
     }
     Utf8::Append(codepoint, std::back_inserter(output));
   }
@@ -390,7 +391,8 @@ ParseResult<std::string> TranscodeUtf8ToUtf16(std::string_view source, XMLSource
       AppendUtf16CodeUnit(output, static_cast<uint16_t>(codepoint), littleEndian);
     }
     if (output.size() > maximumOutputSize) {
-      return ParseDiagnostic::Error("XML source exceeds maximum input size", FileOffset::Offset(0));
+      return ParseDiagnostic::Error("XML source exceeds maximum input size", FileOffset::Offset(0),
+                                    DiagnosticKind::SourceSizeLimit);
     }
     offset += static_cast<std::size_t>(length);
   }
@@ -823,15 +825,17 @@ private:
   }
 
   ParseDiagnostic createParseError(std::string_view reason,
-                                   std::optional<FileOffset> location = std::nullopt) {
-    return ParseDiagnostic::Error(RcString(reason),
-                                  resolveLineInfo(location.value_or(currentOffset(remaining_))));
+                                   std::optional<FileOffset> location = std::nullopt,
+                                   DiagnosticKind kind = DiagnosticKind::General) {
+    return ParseDiagnostic::Error(
+        RcString(reason), resolveLineInfo(location.value_or(currentOffset(remaining_))), kind);
   }
 
   [[nodiscard]] std::optional<ParseDiagnostic> recordEntitySubstitution(
       const FileOffset& entityOffset) {
     if (entitySubstitutionCount_ >= maxEntitySubstitutions_) {
-      return createParseError("Entity substitution limit exceeded", entityOffset);
+      return createParseError("Entity substitution limit exceeded", entityOffset,
+                              DiagnosticKind::EntityLimit);
     }
 
     ++entitySubstitutionCount_;
@@ -1558,7 +1562,8 @@ private:
     const FileOffset valueStartOffset = currentOffset(remaining_);
     const auto maybeComment = consumeContentsUntilEndString("-->");
     if (!maybeComment) {
-      return createParseError("Comment node does not end with '-->'");
+      return createParseError("Comment node does not end with '-->'", std::nullopt,
+                              DiagnosticKind::UnclosedSection);
     }
 
     const RcString commentBody = materializeCommentBody(maybeComment.value());
@@ -1709,7 +1714,8 @@ private:
 
     const auto maybePiValue = consumeContentsUntilEndString("?>");
     if (!maybePiValue) {
-      return createParseError("PI node does not end with '?>'");
+      return createParseError("PI node does not end with '?>'", std::nullopt,
+                              DiagnosticKind::UnclosedSection);
     }
 
     const ChunkedString& piValue = maybePiValue.value();
@@ -1800,7 +1806,8 @@ private:
   ParseResult<XMLNode> parseCData(FileOffset startOffset) {
     auto maybeCData = consumeContentsUntilEndString("]]>");
     if (!maybeCData) {
-      return createParseError("CDATA node does not end with ']]>'");
+      return createParseError("CDATA node does not end with ']]>'", std::nullopt,
+                              DiagnosticKind::UnclosedSection);
     }
 
     if (auto maybeError = countTreeNode(startOffset)) {
@@ -1898,7 +1905,8 @@ private:
     const uint64_t declarationBytes = entityName.size() + maybePieces.result().size();
     if (entityDeclarationCount_ >= maxEntityDeclarations_ ||
         declarationBytes > maxEntityDeclarationBytes_ - entityDeclarationBytes_) {
-      return createParseError("Maximum entity declaration budget exceeded");
+      return createParseError("Maximum entity declaration budget exceeded", std::nullopt,
+                              DiagnosticKind::EntityLimit);
     }
 
     RcString expandedEntityValue = maybePieces.result().toSingleRcString();
@@ -1947,7 +1955,8 @@ private:
     if (tryConsume(remaining_, ">")) {
       recordOpeningTagLocation(element, startOffset);
       if (std::ssize(openElements_) >= maxNestingDepth_) {
-        return createParseError("Maximum element nesting depth exceeded", startOffset);
+        return createParseError("Maximum element nesting depth exceeded", startOffset,
+                                DiagnosticKind::DepthLimit);
       }
       openElements_.push_back(element);
       return std::optional<XMLNode>(std::nullopt);
@@ -1979,7 +1988,7 @@ private:
   /// processing instruction, or XML declaration.
   [[nodiscard]] std::optional<ParseDiagnostic> countTreeNode(const FileOffset& where) {
     if (elementCount_ >= maxElements_ || totalAllocatedNodes_ >= maxTotalAllocatedNodes_) {
-      return createParseError("Maximum element count exceeded", where);
+      return createParseError("Maximum element count exceeded", where, DiagnosticKind::NodeLimit);
     }
     ++elementCount_;
     ++totalAllocatedNodes_;
@@ -1992,7 +2001,7 @@ private:
   /// `elementCount_`.
   [[nodiscard]] std::optional<ParseDiagnostic> countWhitespaceDataNode(const FileOffset& where) {
     if (totalAllocatedNodes_ >= maxTotalAllocatedNodes_) {
-      return createParseError("Maximum element count exceeded", where);
+      return createParseError("Maximum element count exceeded", where, DiagnosticKind::NodeLimit);
     }
     ++totalAllocatedNodes_;
     return std::nullopt;
@@ -2118,7 +2127,8 @@ private:
       std::optional<char> nextChar = peek(remaining_);
 
       if (!nextChar || nextChar == '\0') {
-        return createParseError("Unexpected end of data parsing node contents");
+        return createParseError("Unexpected end of data parsing node contents", std::nullopt,
+                                DiagnosticKind::UnclosedElement);
       }
 
       if (nextChar == '<') {
@@ -2144,13 +2154,15 @@ private:
           }
 
           if (node.tagName() != maybeClosingName.result()) {
-            return createParseError("Mismatched closing tag", closingTagStart);
+            return createParseError("Mismatched closing tag", closingTagStart,
+                                    DiagnosticKind::UnclosedElement);
           }
 
           skipWhitespace(remaining_);
 
           if (!tryConsume(remaining_, ">")) {
-            return createParseError("Expected '>' for closing tag");
+            return createParseError("Expected '>' for closing tag", std::nullopt,
+                                    DiagnosticKind::UnclosedElement);
           }
 
           if (options_.trackSourceOffsets) {
@@ -2221,7 +2233,8 @@ private:
 
     auto maybeQuote = peek(remaining_);
     if (!maybeQuote || (*maybeQuote != '\'' && *maybeQuote != '"')) {
-      return createParseError("Attribute value not enclosed in quotes, expected \" or '");
+      return createParseError("Attribute value not enclosed in quotes, expected \" or '",
+                              std::nullopt, DiagnosticKind::UnclosedElement);
     }
 
     const char quote = maybeQuote.value();
@@ -2280,10 +2293,12 @@ private:
           addWarning("Expected whitespace between attributes", beforeAttribute);
         }
         if (attributeCount >= maxAttributes) {
-          return createParseError("Maximum attributes-per-element count exceeded", beforeAttribute);
+          return createParseError("Maximum attributes-per-element count exceeded", beforeAttribute,
+                                  DiagnosticKind::AttributeLimit);
         }
         if (totalAttributeCount_ >= maxTotalAttributes_) {
-          return createParseError("Maximum total attribute count exceeded", beforeAttribute);
+          return createParseError("Maximum total attribute count exceeded", beforeAttribute,
+                                  DiagnosticKind::AttributeLimit);
         }
         ++attributeCount;
         ++totalAttributeCount_;
@@ -2451,7 +2466,8 @@ ParseResult<std::string> XMLParser::EncodeSource(std::string_view source,
     return TranscodeUtf8ToUtf16(source, encoding, options.maximumInputSize);
   }
   if (source.size() > options.maximumInputSize) {
-    return ParseDiagnostic::Error("XML source exceeds maximum input size", FileOffset::Offset(0));
+    return ParseDiagnostic::Error("XML source exceeds maximum input size", FileOffset::Offset(0),
+                                  DiagnosticKind::SourceSizeLimit);
   }
   return std::string(source);
 }
@@ -2465,7 +2481,8 @@ ParseResult<XMLDocument> XMLParser::Parse(std::string_view str, ParseWarningSink
                                           const Options& options) {
   gPublicParseInvocations.fetch_add(1, std::memory_order_relaxed);
   if (str.size() > options.maximumInputSize) {
-    return ParseDiagnostic::Error("XML source exceeds maximum input size", FileOffset::Offset(0));
+    return ParseDiagnostic::Error("XML source exceeds maximum input size", FileOffset::Offset(0),
+                                  DiagnosticKind::SourceSizeLimit);
   }
 
   const XMLSourceEncoding detectedEncoding = DetectInputEncoding(str);
@@ -2511,7 +2528,8 @@ XMLSourceEncoding XMLParser::DetectEncoding(std::string_view bytes) {
 ParseResult<std::optional<std::string>> XMLParser::TranscodeToUtf8(std::string_view str,
                                                                    std::size_t maximumInputSize) {
   if (str.size() > maximumInputSize) {
-    return ParseDiagnostic::Error("XML source exceeds maximum input size", FileOffset::Offset(0));
+    return ParseDiagnostic::Error("XML source exceeds maximum input size", FileOffset::Offset(0),
+                                  DiagnosticKind::SourceSizeLimit);
   }
   const XMLSourceEncoding detectedEncoding = DetectInputEncoding(str);
   if (detectedEncoding != XMLSourceEncoding::Utf8) {

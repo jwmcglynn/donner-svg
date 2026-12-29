@@ -8,6 +8,7 @@
 #include <array>
 #include <cstddef>
 #include <limits>
+#include <ostream>
 #include <span>
 #include <string>
 #include <string_view>
@@ -1720,6 +1721,59 @@ TEST_F(XMLParserTests, MaxElementsLimitAllowsRealisticDocuments) {
   )");
   EXPECT_TRUE(result.hasResult()) << result.error();
 }
+
+/// Text that does not parse with the limits of the test below, and the kind of the error.
+struct ErrorKindCase {
+  std::string name;
+  std::string source;
+  DiagnosticKind kind;
+
+  friend std::ostream& operator<<(std::ostream& os, const ErrorKindCase& param) {
+    return os << param.name;
+  }
+};
+
+class XMLParserErrorKindTest : public testing::TestWithParam<ErrorKindCase> {};
+
+TEST_P(XMLParserErrorKindTest, DependsOnTheErrorOnly) {
+  XMLParser::Options options = XMLParser::Options::ParseAll();
+  options.maximumInputSize = 100;
+  options.maxEntitySubstitutions = 1;
+  options.maxEntityDeclarations = 1;
+  options.maxElements = 4;
+  options.maxNestingDepth = 3;
+  options.maxAttributesPerElement = 2;
+  options.maxTotalAttributes = 3;
+
+  const auto result = XMLParser::Parse(GetParam().source, options);
+  ASSERT_TRUE(result.hasError());
+  EXPECT_THAT(result.error().kind, testing::Eq(GetParam().kind)) << result.error();
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    Errors, XMLParserErrorKindTest,
+    testing::Values(
+        ErrorKindCase{"NamesLikeLimits", "<limit><maximum depth/></limit>",
+                      DiagnosticKind::General},
+        ErrorKindCase{"Comment", "<a><!-- b</a>", DiagnosticKind::UnclosedSection},
+        ErrorKindCase{"CData", "<a><![CDATA[b</a>", DiagnosticKind::UnclosedSection},
+        ErrorKindCase{"Instruction", "<a><?b</a>", DiagnosticKind::UnclosedSection},
+        ErrorKindCase{"NoEndTag", "<a><b>", DiagnosticKind::UnclosedElement},
+        ErrorKindCase{"OtherEndTag", "<a><b></a>", DiagnosticKind::UnclosedElement},
+        ErrorKindCase{"HalfEndTag", "<a><b></b", DiagnosticKind::UnclosedElement},
+        ErrorKindCase{"NoQuotes", "<a b=c/>", DiagnosticKind::UnclosedElement},
+        ErrorKindCase{"Size", "<a>" + std::string(100, 'b') + "</a>",
+                      DiagnosticKind::SourceSizeLimit},
+        ErrorKindCase{"References", "<!DOCTYPE a [<!ENTITY e \"f\">]><a>&e;&e;</a>",
+                      DiagnosticKind::EntityLimit},
+        ErrorKindCase{"Declarations", "<!DOCTYPE a [<!ENTITY e \"f\"><!ENTITY g \"h\">]><a/>",
+                      DiagnosticKind::EntityLimit},
+        ErrorKindCase{"Nodes", "<a><b/><b/><b/><b/></a>", DiagnosticKind::NodeLimit},
+        ErrorKindCase{"Depth", "<a><b><c><d></d></c></b></a>", DiagnosticKind::DepthLimit},
+        ErrorKindCase{"Attributes", "<a b=\"\" c=\"\" d=\"\"/>", DiagnosticKind::AttributeLimit},
+        ErrorKindCase{"AllAttributes", "<a b=\"\" c=\"\"><b d=\"\" e=\"\"/></a>",
+                      DiagnosticKind::AttributeLimit}),
+    [](const testing::TestParamInfo<ErrorKindCase>& info) { return info.param.name; });
 
 TEST_F(XMLParserTests, MaxAttributesPerElementLimitExceeded) {
   XMLParser::Options options;
