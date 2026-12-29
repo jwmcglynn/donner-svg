@@ -25,7 +25,8 @@ struct SourceDraft {
   std::size_t end = 0;
   /// Text displayed in the source pane instead of `[start, end)`.
   std::string text;
-  /// Diagnostic describing why the draft has not been accepted into the tree.
+  /// Diagnostic describing why the draft has not been accepted into the tree. Its range is in the
+  /// text of the source pane.
   ParseDiagnostic diagnostic;
   /// True when the draft exceeded a resource limit (blocks saving until resolved).
   bool limitExceeded = false;
@@ -96,6 +97,10 @@ public:
   /// that draft forward instead of leaving it at \p offset.
   void shiftAfterDocumentEdit(std::size_t offset, std::size_t oldLen, std::size_t newLen,
                               bool insertBeforePointDraft = false);
+
+  /// Move the diagnostics with their text after \p newLen bytes replaced `[paneStart, paneStart +
+  /// oldLen)` in the source pane.
+  void shiftDiagnosticsAfterPaneEdit(std::size_t paneStart, std::size_t oldLen, std::size_t newLen);
 
   /// Build the full source-pane text by substituting every draft into \p documentText.
   [[nodiscard]] std::string buildPaneText(std::string_view documentText) const;

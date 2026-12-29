@@ -64,6 +64,7 @@ void ApplyTextDelta(const SourceViewImpl& impl, Pending& pending, std::size_t st
     pending.nextSourceText.replace(start, oldLen, newText);
   }
   pending.workingDrafts.shiftAfterDocumentEdit(start, oldLen, newText.size());
+  pending.workingDrafts.shiftDiagnosticsAfterPaneEdit(paneStart, oldLen, newText.size());
   if (pending.workingDrafts.empty() && !pending.byteDeltas.empty()) {
     SourceByteDelta& back = pending.byteDeltas.back();
     if (back.newText.empty() && newText.empty() && back.start == start) {
