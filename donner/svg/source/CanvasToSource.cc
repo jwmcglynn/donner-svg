@@ -558,9 +558,12 @@ bool CacheMatchesDefaultNamespace(const Registry& registry, Entity child,
   return type->inSvgNamespace() == (destDefaultUri == xml::components::kSvgNamespaceUri);
 }
 
-std::string DefaultNamespaceAtNode(
-    const Registry& registry, Entity node,
-    const std::unordered_map<Entity, std::string>& defaultOverrides) {
+// INVARIANT: Default namespaces are passed as `RcString`, which shares its text. A namespace name
+// can be as long as the document, and a moved tree can have many elements.
+using DefaultNamespaces = std::unordered_map<Entity, RcString>;
+
+RcString DefaultNamespaceAtNode(const Registry& registry, Entity node,
+                                const DefaultNamespaces& defaultOverrides) {
   for (Entity cur = node; cur != entt::null && registry.valid(cur);
        cur = registry.get<TreeComponent>(cur).parent()) {
     if (const auto it = defaultOverrides.find(cur); it != defaultOverrides.end()) {
@@ -568,22 +571,22 @@ std::string DefaultNamespaceAtNode(
     }
     const auto* attrs = registry.try_get<AttributesComponent>(cur);
     if (attrs != nullptr && attrs->hasAttribute("xmlns")) {
-      return attrs->getAttribute("xmlns").value_or(RcString()).str();
+      return attrs->getAttribute("xmlns").value_or(RcString());
     }
   }
   return {};
 }
 
-std::string ResolveNodeDefaultNamespace(const Registry& registry, Entity cur,
-                                        const std::string& inheritedDefault,
-                                        std::unordered_map<Entity, std::string>& defaultOverrides,
-                                        std::vector<TreeChange>& out) {
+RcString ResolveNodeDefaultNamespace(const Registry& registry, Entity cur,
+                                     const RcString& inheritedDefault,
+                                     DefaultNamespaces& defaultOverrides,
+                                     std::vector<TreeChange>& out) {
   if (const auto it = defaultOverrides.find(cur); it != defaultOverrides.end()) {
     return it->second;
   }
   const auto* attrs = registry.try_get<AttributesComponent>(cur);
   if (attrs != nullptr && attrs->hasAttribute("xmlns")) {
-    return attrs->getAttribute("xmlns").value_or(RcString()).str();
+    return attrs->getAttribute("xmlns").value_or(RcString());
   }
   const auto* tree = registry.try_get<TreeComponent>(cur);
   const auto* type = registry.try_get<components::ElementTypeComponent>(cur);
@@ -594,29 +597,29 @@ std::string ResolveNodeDefaultNamespace(const Registry& registry, Entity cur,
   if (type->inSvgNamespace() == inheritsSvg) {
     return inheritedDefault;
   }
-  const std::string decl =
-      type->inSvgNamespace() ? std::string(xml::components::kSvgNamespaceUri) : std::string();
+  const RcString decl =
+      type->inSvgNamespace() ? RcString(xml::components::kSvgNamespaceUri) : RcString();
   defaultOverrides[cur] = decl;
   out.push_back(TreeChange::SetAttribute(EntityHandle(const_cast<Registry&>(registry), cur),
-                                         xml::XMLQualifiedNameRef("xmlns"), RcString(decl)));
+                                         xml::XMLQualifiedNameRef("xmlns"), decl));
   return decl;
 }
 
 void PrependDefaultNamespaceAttrs(Registry& registry, Entity parent, Entity child,
-                                  std::unordered_map<Entity, std::string>& defaultOverrides,
+                                  DefaultNamespaces& defaultOverrides,
                                   std::vector<TreeChange>& out) {
   if (!registry.valid(parent) || !registry.valid(child)) {
     return;
   }
-  const std::string parentDefault = DefaultNamespaceAtNode(registry, parent, defaultOverrides);
-  std::vector<std::pair<Entity, std::string>> stack{{child, parentDefault}};
+  std::vector<std::pair<Entity, RcString>> stack{
+      {child, DefaultNamespaceAtNode(registry, parent, defaultOverrides)}};
   while (!stack.empty()) {
     auto [cur, inherited] = std::move(stack.back());
     stack.pop_back();
     if (!registry.valid(cur)) {
       continue;
     }
-    const std::string curDefault =
+    const RcString curDefault =
         ResolveNodeDefaultNamespace(registry, cur, inherited, defaultOverrides, out);
     const auto* tree = registry.try_get<TreeComponent>(cur);
     if (tree == nullptr) {
@@ -629,14 +632,13 @@ void PrependDefaultNamespaceAttrs(Registry& registry, Entity parent, Entity chil
   }
 }
 
-void RecordXmlnsOverride(std::unordered_map<Entity, std::string>& defaultOverrides,
-                         const TreeChange& change) {
+void RecordXmlnsOverride(DefaultNamespaces& defaultOverrides, const TreeChange& change) {
   if (!change.node.valid() || !change.attributeName.namespacePrefix.empty() ||
       change.attributeName.name != "xmlns") {
     return;
   }
   if (change.kind == TreeChangeKind::SetAttribute) {
-    defaultOverrides[change.node.entity()] = change.value.str();
+    defaultOverrides[change.node.entity()] = change.value;
   } else if (change.kind == TreeChangeKind::RemoveAttribute) {
     defaultOverrides.erase(change.node.entity());
   }
@@ -655,7 +657,7 @@ bool IsAttachedToRootInGroup(const Registry& registry, Entity rootEntity, Entity
 
 void ExpandDefaultNamespaceDeclarations(SourceViewImpl& impl, std::vector<TreeChange>& group) {
   Registry& registry = impl.registry();
-  std::unordered_map<Entity, std::string> defaultOverrides;
+  DefaultNamespaces defaultOverrides;
   std::unordered_set<Entity> attachedInGroup;
   std::vector<TreeChange> expanded;
   expanded.reserve(group.size());
