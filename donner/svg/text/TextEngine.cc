@@ -12760,8 +12760,8 @@ void PopulateCachedGlyph(TextEngine& engine, Registry& registry, FontManager& fo
       return;
     }
     const Box2d extent = transformed.bounds();
-    // The renderers draw no `.notdef`, so its outline is not cached with the ones they draw. Its
-    // extent still counts toward the ink bounds and the character's extent.
+    // INVARIANT: The renderers draw no `.notdef`, so its outline is not cached with the ones they
+    // draw. Its extent still counts toward the ink bounds and the character's extent.
     if (retainOutlines && glyph.glyphIndex != 0) {
       cache.glyphs.push_back(
           {.sourceEntity = span.sourceEntity, .path = std::move(transformed), .extent = extent});
@@ -13357,8 +13357,6 @@ std::vector<Path> TextEngine::computedGlyphPaths(EntityHandle handle) const {
 
 std::vector<Path> TextEngine::computedClipGlyphPaths(EntityHandle handle,
                                                      BitmapSilhouetteBudget& budget) const {
-  // Text clips use the union of the glyph silhouettes, independent of their paint order.
-  // Decode replacement contours only for clipping. Their bounds are not painted ink.
   const auto& cache = ensureComputedTextGeometryComponent(handle);
   auto paths = PaintedGlyphPaths(registry_, handle.entity(), cache);
   for (const auto& entry : cache.intrinsicGlyphs) {
