@@ -93,6 +93,10 @@ struct ComputedTextGeometryComponent {
   /// a run with the style of its source element. Empty if the text has no such rule.
   std::vector<std::shared_ptr<const PropertyRegistry>> pseudoStyleByRun;
 
+  /// Text content entity that owns each layout run. A `::first-line` rule can split a span where
+  /// the line wraps, so the runs can outnumber the spans of \ref ComputedTextComponent.
+  std::vector<entt::entity> sourceEntityByRun;
+
   /// Bounds of each character cell in runs on a path with `method="stretch"`, indexed by run and
   /// then by glyph. Other runs have no entries. A glyph without a cell on the path has no bounds.
   std::vector<std::vector<std::optional<Box2d>>> stretchedCellBounds;

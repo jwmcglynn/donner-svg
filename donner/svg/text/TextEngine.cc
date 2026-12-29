@@ -12830,6 +12830,7 @@ void PopulateCachedTextRun(TextEngine& engine, Registry& registry, FontManager& 
                            bool& hasEmBoxBounds, std::size_t& objectBoundingBoxSpanVisits,
                            TextGeometryWork& work, std::optional<size_t>& previousClusterUnit,
                            bool retainOutlines = true, bool persistReservation = true) {
+  cache.sourceEntityByRun.resize(runIndex + 1, span.sourceEntity);
   const std::string_view spanText(span.text.data() + span.start, span.end - span.start);
   if (spanText.empty()) {
     return;
@@ -13663,20 +13664,16 @@ std::vector<Entity> TextEngine::textSourcesAtPosition(EntityHandle handle, const
   }
   const components::ComputedTextGeometryComponent& geometry =
       styleContext != nullptr ? occurrence : ensureComputedTextGeometryComponent(handle);
-  const auto* text =
-      registry_.try_get<components::ComputedTextComponent>(findTextRootEntity(handle));
-  if (text == nullptr) {
-    return result;
-  }
-  // INVARIANT: Layout keeps one run per span, in paint order. Scanning from the last one reports
-  // the topmost text first.
+  // INVARIANT: Layout runs are in paint order. Scanning from the last one reports the topmost text
+  // first.
   CharacterCellHitTester tester(*this, point, maximumWork);
-  for (std::size_t i = std::min(geometry.runs.size(), text->spans.size()); i-- > 0;) {
+  for (std::size_t i = std::min(geometry.runs.size(), geometry.sourceEntityByRun.size());
+       i-- > 0;) {
     const auto stretchedCellBounds = i < geometry.stretchedCellBounds.size()
                                          ? std::span(geometry.stretchedCellBounds[i])
                                          : std::span<const std::optional<Box2d>>();
     if (tester.runContainsPoint(geometry.runs[i], stretchedCellBounds)) {
-      result.push_back(text->spans[i].sourceEntity);
+      result.push_back(geometry.sourceEntityByRun[i]);
     }
     // INVARIANT: A cell that was not examined may cover the text below it, so an incomplete search
     // reports nothing further.
