@@ -765,6 +765,18 @@ public:
   auto allPropertiesMutable() { return details::as_mutable(allProperties()); }
 
   /**
+   * Return true if the height of an inline box of text depends on a property: the ones that select
+   * the face and its size, and `line-height`.
+   *
+   * @param property Address of a property member of this registry.
+   */
+  bool isInlineBoxHeightProperty(const void* property) const {
+    return property == &fontFamily || property == &fontWeight || property == &fontStyle ||
+           property == &fontStretch || property == &fontSize || property == &fontSizeAdjust ||
+           property == &lineHeight;
+  }
+
+  /**
    * Return the size of the tuple returned by \ref allProperties().
    */
   static constexpr size_t numProperties() {

@@ -249,20 +249,28 @@ bool HasPseudoElementFontList(const components::ComputedTextComponent::TextSpan&
   return span.fontFamilies && (span.hasFirstLinePseudoStyle || span.hasFirstLetterPseudoStyle);
 }
 
-/// Gives \p text its own copies of the font lists of pseudo-elements. Neighboring spans that share
-/// a list share the copy.
-void CopyPseudoElementFontLists(components::ComputedTextComponent& text) {
+/// Gives \p spans and \p firstLineRootBox, which can be null, their own copies of the font lists of
+/// pseudo-elements. Neighboring spans that share a list share the copy, and so do the box and the
+/// first span with such a list.
+void CopyPseudoElementFontLists(std::span<components::ComputedTextComponent::TextSpan> spans,
+                                components::ComputedTextComponent::TextSpan* firstLineRootBox) {
   std::shared_ptr<const SmallVector<RcString, 1>> source;
   std::shared_ptr<const SmallVector<RcString, 1>> copy;
-  for (components::ComputedTextComponent::TextSpan& span : text.spans) {
+  const auto copyList = [&](components::ComputedTextComponent::TextSpan& span) {
     if (!HasPseudoElementFontList(span)) {
-      continue;
+      return;
     }
     if (span.fontFamilies != source) {
       source = span.fontFamilies;
       copy = std::make_shared<const SmallVector<RcString, 1>>(*source);
     }
     span.fontFamilies = copy;
+  };
+  if (firstLineRootBox != nullptr) {
+    copyList(*firstLineRootBox);
+  }
+  for (components::ComputedTextComponent::TextSpan& span : spans) {
+    copyList(span);
   }
 }
 
@@ -302,7 +310,15 @@ public:
   components::ComputedTextComponent mapComputedText(Registry& sourceRegistry,
                                                     components::ComputedTextComponent text,
                                                     bool captureFonts) {
-    CopyPseudoElementFontLists(text);
+    std::shared_ptr<components::ComputedTextComponent::TextSpan> firstLineRootBox;
+    if (text.firstLineRootBox) {
+      firstLineRootBox =
+          std::make_shared<components::ComputedTextComponent::TextSpan>(*text.firstLineRootBox);
+      firstLineRootBox->sourceEntity = entt::null;
+      firstLineRootBox->pseudoStyle.reset();
+    }
+    CopyPseudoElementFontLists(text.spans, firstLineRootBox.get());
+    text.firstLineRootBox = std::move(firstLineRootBox);
     for (auto& span : text.spans) {
       span.sourceEntity = entt::null;
       span.textPathSourceEntity = entt::null;
@@ -1180,11 +1196,17 @@ std::size_t EstimateCapturedTextPayloadBytes(const components::ComputedTextCompo
     bytes = AddSaturating(bytes, span.end > span.start ? span.end - span.start : 0);
   }
   const SmallVector<RcString, 1>* previous = nullptr;
-  for (const components::ComputedTextComponent::TextSpan& span : text.spans) {
+  const auto addList = [&](const components::ComputedTextComponent::TextSpan& span) {
     if (HasPseudoElementFontList(span) && span.fontFamilies.get() != previous) {
       previous = span.fontFamilies.get();
       bytes = SumSaturating({bytes, sizeof(*previous), SmallVectorCopyBytes(*previous)});
     }
+  };
+  if (text.firstLineRootBox) {
+    addList(*text.firstLineRootBox);
+  }
+  for (const components::ComputedTextComponent::TextSpan& span : text.spans) {
+    addList(span);
   }
   return bytes;
 }
