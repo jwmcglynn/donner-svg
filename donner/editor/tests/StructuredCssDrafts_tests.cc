@@ -152,6 +152,39 @@ TEST_F(StructuredCssDraftsTest, BrokenTextInATagProtectsOnlyItsStyleAttribute) {
              Replaced(pane, "fill: red", "fill: tan"));
 }
 
+TEST_F(StructuredCssDraftsTest, EachPartOfAStyleAttributeFindsItsValue) {
+  constexpr std::string_view kValue = "stroke: red; opacity: 1";
+  constexpr std::string_view kSpacedSvg = R"svg(<svg xmlns="http://www.w3.org/2000/svg">
+<g style = 'stroke: red; opacity: 1'/>
+</svg>)svg";
+  for (const std::string_view svg : {kSvg, kSpacedSvg}) {
+    ASSERT_TRUE(app_.loadFromString(svg));
+    const std::size_t nameStart = svg.find("style", svg.find("<g "));
+    const std::size_t valueStart = svg.find(kValue);
+    const std::size_t valueEnd = valueStart + kValue.size();
+    const SourceByteRange valueRange{valueStart, valueEnd};
+    // From the first letter of the name to the closing quote.
+    for (std::size_t offset = nameStart; offset <= valueEnd; ++offset) {
+      EXPECT_THAT(FindStructuredCssTarget(app_, svg, offset),
+                  testing::Optional(
+                      testing::AllOf(testing::Field(&StructuredCssTarget::inlineStyle, true),
+                                     testing::Field(&StructuredCssTarget::rule, valueRange))))
+          << "offset " << offset << ": " << svg.substr(nameStart, offset + 1 - nameStart);
+    }
+  }
+}
+
+TEST_F(StructuredCssDraftsTest, TextOutsideAStyleAttributeFindsNothing) {
+  const std::size_t nameStart = kSvg.find("style=");
+  const std::size_t behindQuote = kSvg.find("><rect");
+  const std::size_t betweenElements = kSvg.find("\n<g id");
+  for (const std::size_t offset :
+       {kSvg.find("id=\"a\""), nameStart - 1, behindQuote, betweenElements}) {
+    EXPECT_THAT(FindStructuredCssTarget(app_, kSvg, offset), testing::Eq(std::nullopt))
+        << "offset " << offset << ": " << kSvg.substr(offset, 10);
+  }
+}
+
 TEST_F(StructuredCssDraftsTest, RefusedEditChangesNothing) {
   expectThatATooLargeValueChangesNothing();
 }
