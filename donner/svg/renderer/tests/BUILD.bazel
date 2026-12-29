@@ -488,6 +488,7 @@ donner_cc_test(
     name = "paint_loss_tests",
     srcs = ["PaintLoss_tests.cc"],
     deps = [
+        "//donner/base",
         "//donner/css:core",
         "//donner/svg/components",
         "//donner/svg/renderer:paint_loss",

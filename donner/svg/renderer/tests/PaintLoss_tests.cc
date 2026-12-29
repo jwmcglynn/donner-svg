@@ -9,6 +9,7 @@
 #include <utility>
 
 #include "donner/base/EcsRegistry.h"
+#include "donner/base/MathUtils.h"
 #include "donner/css/Color.h"
 #include "donner/svg/components/paint/GradientComponent.h"
 #include "donner/svg/renderer/RendererInterface.h"
@@ -86,6 +87,37 @@ TEST(PaintLoss, OnlyThePartOnTheSurfaceIsVisible) {
   EXPECT_THAT(
       IsVisibleOnSurface(Box2d::FromXYWH(-1e300, -1e300, 2e300, 2e300), Transform2d(), surface),
       testing::IsTrue());
+}
+
+TEST(PaintLoss, ABoxWithoutAKnownPlaceCanReachTheSurface) {
+  struct Case {
+    std::string_view label;
+    Box2d box;
+    Transform2d deviceFromBox;
+    bool reaches;
+  };
+  const auto rotated = [](double degrees, double scale, const Vector2d& corner) {
+    return Transform2d::Scale(scale) *
+           Transform2d::Rotate(degrees * MathConstants<double>::kDegToRad) *
+           Transform2d::Translate(corner);
+  };
+  const Box2d huge = Box2d::FromXYWH(0.0, 0.0, 1e300, 1e300);
+  const Box2d ordinary = Box2d::FromXYWH(0.0, 0.0, 10.0, 10.0);
+  const Case cases[] = {
+      {"on the surface", ordinary, Transform2d(), true},
+      {"outside", ordinary, Transform2d::Translate(100.0, 0.0), false},
+      {"huge and outside", huge, Transform2d::Translate(100.0, 0.0), false},
+      {"rotated by 30 degrees", huge, rotated(30.0, 1e10, {32.0, -100.0}), true},
+      {"rotated by 45 degrees", huge, rotated(45.0, 1e10, {32.0, -100.0}), true},
+      {"rotated by 135 degrees", huge, rotated(135.0, 1e10, {164.0, 32.0}), true},
+      {"rotated with a huge scale", Box2d::FromXYWH(0.0, 0.0, 1e10, 1e10),
+       rotated(45.0, 1e300, {32.0, -100.0}), true},
+  };
+  for (const Case& c : cases) {
+    SCOPED_TRACE(c.label);
+    EXPECT_THAT(CanReachSurface(c.box, c.deviceFromBox, Vector2d(64.0, 64.0)),
+                testing::Eq(c.reaches));
+  }
 }
 
 TEST(PaintLoss, EmptyPatternTilesAndFlatPatternsAreNotLost) {

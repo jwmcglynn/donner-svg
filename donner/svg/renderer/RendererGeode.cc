@@ -5400,12 +5400,17 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
     return finite && !fitsGpuFloat(box) ? std::optional(box) : std::nullopt;
   }
 
-  /// Whether a draw of \p bounds can place its vertices near the target.
+  /// Size of the active target in pixels.
+  [[nodiscard]] Vector2d targetSize() const {
+    const gpu::Extent2d extent = targetExtent();
+    return Vector2d(extent.width, extent.height);
+  }
+
+  /// Whether a draw of \p bounds can place its vertices near the target, and they fit in floats.
   [[nodiscard]] bool canPlaceNearTarget(const Box2d& bounds,
                                         const Transform2d& deviceFromLocal) const {
-    const gpu::Extent2d extent = targetExtent();
-    return geode::ClipBoxNearTarget(bounds, deviceFromLocal, Vector2d(extent.width, extent.height))
-               .outcome != geode::TargetClip::Outcome::Lost;
+    const geode::TargetClip clip = geode::ClipBoxNearTarget(bounds, deviceFromLocal, targetSize());
+    return clip.outcome != geode::TargetClip::Outcome::Lost && fitsGpuFloat(clip.box);
   }
 
   /// Records a refusal for a shape that covers part of the target but is not drawn, because its
@@ -5451,14 +5456,7 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
     if (!(bounds.width() > 0.0 && bounds.height() > 0.0)) {
       return;
     }
-    const Box2d deviceBox = deviceFromLocal.transformBox(bounds);
-    // INVARIANT: Each comparison is false for a coordinate that is not a number. Such a shape has
-    // no known place, so it counts as covering the target.
-    const gpu::Extent2d extent = targetExtent();
-    const bool outside = deviceBox.bottomRight.x <= 0.0 || deviceBox.bottomRight.y <= 0.0 ||
-                         deviceBox.topLeft.x >= extent.width ||
-                         deviceBox.topLeft.y >= extent.height;
-    if (!outside) {
+    if (CanReachSurface(bounds, deviceFromLocal, targetSize())) {
       cssMaskWorkBudget->recordRefusal();
     }
   }
@@ -5628,6 +5626,18 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
     return Box2d(Vector2d(x0, y0), Vector2d(std::max(x0, x1), std::max(y0, y1)));
   }
 
+  /// Whether double precision places the edges between \p corners to a thousandth of a pixel. False
+  /// if a coordinate is not a number.
+  static bool isExactClipPolygon(std::span<const Vector2d> corners) {
+    constexpr double kLargestCoordinate = 1.0e12;
+    return std::ranges::all_of(corners, [](const Vector2d& corner) {
+      return std::abs(corner.x) <= kLargestCoordinate && std::abs(corner.y) <= kLargestCoordinate;
+    });
+  }
+
+  /// Starts \p entry with the rectangle of \p clip. A turned rectangle that is too large for exact
+  /// edges clips everything, as on the CPU renderer, and counts as lost if it can reach the target.
+  /// @return False if the clip was pushed already, because a filter around it was refused.
   bool initializeClipEntry(const ResolvedClip& clip, ClipStackEntry& entry) {
     if (rejectedFilterDepth != 0) {
       pushClipEntry(std::move(entry));
@@ -5649,7 +5659,8 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
     if (axisAligned) {
       return true;
     }
-    // The polygon clips the edges; its bounds only limit where it is tested.
+    // INVARIANT: The polygon clips the edges. Its bounds only limit where it is tested, so they are
+    // rounded outward.
     entry.pixelRect = RoundOutward(entry.pixelRect);
     const Box2d& local = *clip.clipRect;
     entry.polygonCorners[0] =
@@ -5660,6 +5671,12 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
         deviceFromClip.transformPosition(Vector2d(local.bottomRight.x, local.bottomRight.y));
     entry.polygonCorners[3] =
         deviceFromClip.transformPosition(Vector2d(local.topLeft.x, local.bottomRight.y));
+    if (!isExactClipPolygon(entry.polygonCorners)) {
+      const bool isLost = CanReachSurface(local, deviceFromClip, targetSize());
+      entry.allocationRejected = isLost;
+      entry.knownEmpty = !isLost;
+      return true;
+    }
     entry.hasPolygon = true;
     entry.boundsFallbackWhenStacked = clip.boundsFallbackWhenStacked;
     return true;

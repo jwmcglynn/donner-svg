@@ -18,11 +18,6 @@ Vector2d Normalized(const Vector2d& value) {
   return largest == 0.0 ? value : Vector2d(value.x / largest, value.y / largest);
 }
 
-bool IsFinite(const Box2d& box) {
-  return std::isfinite(box.topLeft.x) && std::isfinite(box.topLeft.y) &&
-         std::isfinite(box.bottomRight.x) && std::isfinite(box.bottomRight.y);
-}
-
 /// Whether an area of \p size device pixels can change a pixel. A pixel that is covered by less
 /// than half of a level keeps its value.
 bool HasVisibleArea(const Vector2d& size) {
@@ -124,10 +119,23 @@ bool IsSingular(const Transform2d& transform) {
   return std::abs(xAxis.x * yAxis.y - xAxis.y * yAxis.x) < kTolerance;
 }
 
+bool HasKnownPlace(const Box2d& surfaceBox) {
+  return std::isfinite(surfaceBox.topLeft.x) && std::isfinite(surfaceBox.topLeft.y) &&
+         std::isfinite(surfaceBox.bottomRight.x) && std::isfinite(surfaceBox.bottomRight.y);
+}
+
+bool CanReachSurface(const Box2d& box, const Transform2d& deviceFromBox,
+                     const Vector2d& surfaceSize) {
+  const Box2d deviceBox = deviceFromBox.transformBox(box);
+  return !HasKnownPlace(deviceBox) ||
+         (deviceBox.bottomRight.x > 0.0 && deviceBox.bottomRight.y > 0.0 &&
+          deviceBox.topLeft.x < surfaceSize.x && deviceBox.topLeft.y < surfaceSize.y);
+}
+
 bool IsVisibleOnSurface(const Box2d& box, const Transform2d& deviceFromBox,
                         const Vector2d& surfaceSize) {
   const Box2d deviceBox = deviceFromBox.transformBox(box);
-  if (!IsFinite(deviceBox)) {
+  if (!HasKnownPlace(deviceBox)) {
     return true;
   }
   const Vector2d topLeft(std::max(deviceBox.topLeft.x, 0.0), std::max(deviceBox.topLeft.y, 0.0));
