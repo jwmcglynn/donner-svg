@@ -383,6 +383,38 @@ TEST(SVGInsertedXmlElement, OnlyDirectInsertionsAreReported) {
               Eq("A title"));
 }
 
+/// A replacement and a move are reported once as well, with the node that is inserted.
+TEST(SVGInsertedXmlElement, EachDirectInsertionIsReportedOnce) {
+  source::SourceView view = OpenView(Source(R"(<rect id="r"/><circle/>)"));
+  SVGDocument& document = view.document();
+  auto& context = document.unsafeRegistry().ctx().get<donner::components::TreeMutationContext>();
+  std::vector<std::string> reports;
+  context.directChange = [&reports, next = context.directChange](
+                             const std::function<void()>& change, EntityHandle insertedNode) {
+    const xml::XMLNode node = xml::XMLNode::TryCast(insertedNode).value();
+    const bool wasInTree = node.parentElement().has_value();
+    next(change, insertedNode);
+    reports.push_back(node.tagName().toString() + (wasInTree ? " moved" : ""));
+  };
+
+  xml::XMLDocument xmlDocument = document.xmlDocument();
+  xml::XMLNode to = XmlNode(document.querySelector("#to").value());
+  const xml::XMLNode rect = XmlNode(document.querySelector("#r").value());
+  xml::XMLNode group = xml::XMLNode::CreateElementNode(xmlDocument, "g");
+  group.appendChild(xml::XMLNode::CreateElementNode(xmlDocument, "path"));
+  to.insertBefore(group, rect);
+  to.replaceChild(xml::XMLNode::CreateElementNode(xmlDocument, "line"), rect);
+  to.appendChild(group);
+  EXPECT_THAT(reports, ElementsAre("path", "g", "line", "g moved"));
+  EXPECT_THAT(view.sourceText(),
+              testing::HasSubstr(R"(<g id="to"><line/><circle/><g><path/></g></g>)"));
+
+  reports.clear();
+  to.removeChild(group);
+  to.setAttribute("opacity", "1");
+  EXPECT_THAT(reports, testing::IsEmpty());
+}
+
 TEST(SVGInsertedXmlElement, RefusedTextLeavesTheElementAndItsSiblings) {
   parser::SVGParser::Options options;
   options.maximumContentProjectionChunks = 2;
