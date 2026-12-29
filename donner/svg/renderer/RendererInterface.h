@@ -1351,6 +1351,9 @@ struct TextParams {
   /// draw sees the same choices, under the same per-root caps, as a single draw of the root.
   /// Null when this draw covers the whole root.
   std::shared_ptr<OpenTypeSvgGlyphSelector> svgGlyphSelector;
+  /// `font-size-adjust` of the text element, or empty for `none`. Spans have their own values; this
+  /// one sets the `normal` line height.
+  std::optional<double> fontSizeAdjust;
 };
 
 /**
