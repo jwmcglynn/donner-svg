@@ -12828,12 +12828,16 @@ void RendererGeode::drawText(Registry& registry, const components::ComputedTextC
     std::vector<geode::LinearGradientParams::Stop> runStrokeStops;
     ResolvedGradientPaint runFillResolution;
     ResolvedGradientPaint runStrokeResolution;
+    // INVARIANT: A run without glyphs paints nothing, so its paints are no loss for a mask. The
+    // text element itself has such a run if all of its text is in spans.
+    PaintLossScope runPaintLosses(*impl_->cssMaskWorkBudget, !run.glyphs.empty());
     const ResolvedGradientPaint* runFillGradient =
         impl_->runGradientPaint(true, spanOverridesFill, fillServer, textBounds, fillOpacity,
                                 runFillStops, runFillResolution, elementGradients.fill);
     const ResolvedGradientPaint* runStrokeGradient = impl_->runGradientPaint(
         strokeStyle.has_value(), spanOverridesStroke, *strokeServer, textBounds, strokeOpacity,
         runStrokeStops, runStrokeResolution, elementGradients.stroke);
+    runPaintLosses.end();
 
     const TextDecoration spanDecoration =
         runIndex < text.spans.size() ? text.spans[runIndex].textDecoration : params.textDecoration;

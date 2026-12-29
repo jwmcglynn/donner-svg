@@ -578,10 +578,11 @@ private:
   /// @return The dashes, or nullopt for a solid stroke.
   [[nodiscard]] std::optional<tiny_skia::StrokeDash> makePathStrokeDash(
       const StrokeParams& stroke, const StrokeParams& adjustedStroke, bool& onlyZeroLengthGaps);
-  /// Counts a stroke as a refusal of \ref cssMaskWorkBudget_ if \p lengths stand for dashes, but
-  /// \p dash has none because a value does not fit in floats.
+  /// Counts a stroke of \p outlines glyph outlines as a refusal of \ref cssMaskWorkBudget_ if
+  /// \p lengths stand for dashes, but \p dash has none because a value does not fit in floats.
+  /// Without an outline, no dash is lost.
   void recordLostDashes(const std::optional<tiny_skia::StrokeDash>& dash,
-                        std::span<const double> lengths);
+                        std::span<const double> lengths, std::size_t outlines);
   /// Fills \p path.
   /// @param pathBounds Bounds of the path; used only for a paint server.
   /// @param tinyPath Converts the path when it is needed.
