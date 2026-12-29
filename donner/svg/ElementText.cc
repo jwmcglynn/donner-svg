@@ -67,7 +67,7 @@ void ReplaceXmlTextChildren(EntityHandle element, const RcString& text) {
 }
 
 /// Reserve the bytes for the text of \p element, which becomes one node of \p size bytes.
-void ReserveDirectText(EntityHandle element, std::size_t size) {
+void ReserveTextNode(EntityHandle element, std::size_t size) {
   if (auto* budget = element.registry()->ctx().find<Budget>()) {
     const std::optional<std::size_t> bytes =
         size == 0 ? std::optional<std::size_t>(0) : Budget::estimateProjectedContentBytes(size, 1);
@@ -82,12 +82,13 @@ void ApplyElementContents(EntityHandle element, const RcString& text) {
       component.text = text;
       component.textChunks.clear();
       component.textChunks.emplace_back(text);
-      ReserveDirectText(element, text.size());
+      ReserveTextNode(element, text.size());
       (void)components::InvalidateTextLayout(element);
       break;
     }
     case TextStorage::Descriptive:
       element.get_or_emplace<components::DescriptiveTextComponent>().text = text;
+      ReserveTextNode(element, text.size());
       break;
     case TextStorage::Stylesheet: {
       auto& stylesheetComponent = components::GetOrCreateStylesheet(element);

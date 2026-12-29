@@ -3413,14 +3413,14 @@ std::vector<std::size_t> ReleaseValues(Registry& registry, const std::vector<Ent
 }
 
 /// The bytes that must be free to read the text or the style sheet of \p element from its nodes, or
-/// `std::nullopt` if it has no nodes or is over another limit.
+/// `std::nullopt` if it is over another limit.
 std::optional<std::size_t> BytesToReadContents(EntityHandle element) {
   const ElementType type = element.get<components::ElementTypeComponent>().type();
   const bool hasText = element.all_of<components::TextComponent>();
   if (!hasText && type != ElementType::Style && !IsDescriptiveElementType(type)) {
     return 0;
   }
-  const std::optional<xml::XMLNode> node = xml::XMLNode::TryCast(element);
+  const std::optional<xml::XMLNode> node = ResolveContentTargetNode(element);
   if (!node.has_value()) {
     return std::nullopt;
   }
