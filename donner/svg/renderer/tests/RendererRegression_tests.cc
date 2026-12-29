@@ -43,6 +43,7 @@
 #include "donner/svg/components/shadow/ComputedShadowTreeComponent.h"
 #include "donner/svg/components/shadow/ShadowTreeSystem.h"
 #include "donner/svg/components/shape/ShapeSystem.h"
+#include "donner/svg/components/style/StyleSystem.h"
 #include "donner/svg/components/text/ComputedTextGeometryComponent.h"
 #include "donner/svg/renderer/PixelFormatUtils.h"
 #include "donner/svg/renderer/RenderSnapshot.h"
@@ -272,9 +273,8 @@ ImageComparisonParams GoldenParams() {
   return params;
 }
 
-/// Uses the existing pixelmatch assertion to reject a vacuous empty-bitmap identity result. An
-/// empty render fails here, outside the captured comparison, because its failure there would read
-/// as visible content.
+/// Requires \p bitmap to differ from a transparent one, so that an identity check cannot pass with
+/// two blank renders. A render that was not read back fails at the line of the caller.
 void ExpectVisibleBitmap(const RendererBitmap& bitmap, std::string_view label,
                          std::source_location caller = std::source_location::current()) {
   if (!ExpectSnapshotHasPixels(bitmap, caller)) {
@@ -282,13 +282,8 @@ void ExpectVisibleBitmap(const RendererBitmap& bitmap, std::string_view label,
   }
   RendererBitmap empty = bitmap;
   std::fill(empty.pixels.begin(), empty.pixels.end(), 0);
-  testing::TestPartResultArray differences;
-  {
-    testing::ScopedFakeTestPartResultReporter capture(
-        testing::ScopedFakeTestPartResultReporter::INTERCEPT_ONLY_CURRENT_THREAD, &differences);
-    ExpectBitmapsIdentical(bitmap, empty, label);
-  }
-  EXPECT_THAT(differences.size(), testing::Eq(1)) << "Expected visible rendered content";
+  EXPECT_THAT(editor::tests::IdentityMismatchCount(bitmap, empty, label), testing::Gt(0))
+      << "Expected visible rendered content";
 }
 
 /// A renderer that could not read its frame back returns an empty bitmap, which has no content to
@@ -308,14 +303,7 @@ void AssertVisibleFixture(const RendererBitmap& bitmap, std::string_view label) 
   ASSERT_THAT(bitmap.empty(), testing::IsFalse());
   RendererBitmap empty = bitmap;
   std::fill(empty.pixels.begin(), empty.pixels.end(), 0);
-  int visiblePixels = -1;
-  testing::TestPartResultArray differences;
-  {
-    testing::ScopedFakeTestPartResultReporter capture(
-        testing::ScopedFakeTestPartResultReporter::INTERCEPT_ONLY_CURRENT_THREAD, &differences);
-    editor::tests::CompareBitmapToBitmap(bitmap, empty, label,
-                                         editor::tests::PixelmatchIdentityParams(), &visiblePixels);
-  }
+  const int visiblePixels = editor::tests::IdentityMismatchCount(bitmap, empty, label);
   EXPECT_THAT(visiblePixels, testing::Gt(0));
 }
 
@@ -2743,22 +2731,10 @@ TEST_F(RendererRegressionTests, GlyphOrientationVerticalZeroDrawsUprightGlyphs) 
 
   // An empty or unreadable render leaves the count at -1, so it cannot pass as a difference.
   const auto sideways = render("");
-  int sidewaysMismatchedPixels = -1;
-  testing::TestPartResultArray sidewaysDifferences;
-  {
-    testing::ScopedFakeTestPartResultReporter capture(
-        testing::ScopedFakeTestPartResultReporter::INTERCEPT_ONLY_CURRENT_THREAD,
-        &sidewaysDifferences);
-    editor::tests::CompareBitmapToBitmap(
-        alias, sideways, "glyph_orientation_vertical_zero_not_sideways",
-        editor::tests::PixelmatchIdentityParams(), &sidewaysMismatchedPixels);
-  }
-  std::ostringstream captured;
-  for (int i = 0; i < sidewaysDifferences.size(); ++i) {
-    captured << "\n" << sidewaysDifferences.GetTestPartResult(i).message();
-  }
+  const int sidewaysMismatchedPixels = editor::tests::IdentityMismatchCount(
+      alias, sideways, "glyph_orientation_vertical_zero_not_sideways");
   EXPECT_THAT(sidewaysMismatchedPixels, testing::Gt(0))
-      << "The alias must not draw like the default sideways Latin" << captured.str();
+      << "The alias must not draw like the default sideways Latin";
 }
 
 TEST_F(RendererRegressionTests, ReferenceContractStyleFontShorthandMatchesLonghands) {
@@ -3281,17 +3257,9 @@ TEST_F(RendererRegressionTests, DisplacementMapScaleFollowsTheDeviceScale) {
           render(R"svg(<rect x="30" y="70" width="100" height="100" fill="seagreen"/>)svg");
       AssertVisibleFixture(moved, "displacement_expected_visible");
       {
-        int unmovedPixels = -1;
-        testing::TestPartResultArray differences;
-        {
-          testing::ScopedFakeTestPartResultReporter capture(
-              testing::ScopedFakeTestPartResultReporter::INTERCEPT_ONLY_CURRENT_THREAD,
-              &differences);
-          editor::tests::CompareBitmapToBitmap(
-              render(R"svg(<rect x="50" y="50" width="100" height="100" fill="seagreen"/>)svg"),
-              moved, "displacement_premise", editor::tests::PixelmatchIdentityParams(),
-              &unmovedPixels);
-        }
+        const int unmovedPixels = editor::tests::IdentityMismatchCount(
+            render(R"svg(<rect x="50" y="50" width="100" height="100" fill="seagreen"/>)svg"),
+            moved, "displacement_premise");
         ASSERT_THAT(unmovedPixels, testing::Gt(0)) << "the displacement must move the rect";
       }
       for (std::string_view opacity : {"1", "0.5"}) {
@@ -6131,12 +6099,9 @@ TEST_F(RendererRegressionTests, VerticalAlignMatchesItsLonghands) {
     SCOPED_TRACE(shorthand);
     const RendererBitmap unaligned = render(fontSize, "");
     const RendererBitmap expected = render(fontSize, longhands);
-    int mismatchedPixels = -1;
-    EXPECT_NONFATAL_FAILURE(editor::tests::CompareBitmapToBitmap(
-                                expected, unaligned, std::string("vertical_align_control_") + name,
-                                editor::tests::PixelmatchIdentityParams(), &mismatchedPixels),
-                            "pixels differ");
-    EXPECT_THAT(mismatchedPixels, testing::Gt(0));
+    EXPECT_THAT(editor::tests::IdentityMismatchCount(expected, unaligned,
+                                                     std::string("vertical_align_control_") + name),
+                testing::Gt(0));
     editor::tests::CompareBitmapToBitmap(
         render(fontSize, std::string("vertical-align: ") + shorthand), expected,
         std::string("vertical_align_") + name, editor::tests::PixelmatchIdentityParams());
@@ -9445,22 +9410,6 @@ std::string UserSpaceClipOnMiddleOf(const Box2d& box) {
   return clipPath.str();
 }
 
-/// Counts the pixels where \p actual differs from \p expected under the canonical identity
-/// comparison, without reporting the difference as a failure. Returns -1 when the two bitmaps
-/// cannot be compared, for example because their sizes differ.
-int IdentityMismatchCount(const RendererBitmap& actual, const RendererBitmap& expected,
-                          std::string_view label) {
-  int mismatchedPixels = -1;
-  testing::TestPartResultArray differences;
-  {
-    testing::ScopedFakeTestPartResultReporter capture(
-        testing::ScopedFakeTestPartResultReporter::INTERCEPT_ONLY_CURRENT_THREAD, &differences);
-    editor::tests::CompareBitmapToBitmap(
-        actual, expected, label, editor::tests::PixelmatchIdentityParams(), &mismatchedPixels);
-  }
-  return mismatchedPixels;
-}
-
 // An objectBoundingBox clip on text with a `transform` maps the unit square onto the text's
 // object bounding box in the text's own user space, which the transform then places on the
 // canvas. For text that box is the union of the glyph cells: each glyph's advance by the font's
@@ -9488,9 +9437,9 @@ TEST_F(RendererRegressionTests, ObjectBoundingBoxClipOnTransformedTextUsesLocalG
 
   const ClippedTextRender inkUserSpace =
       RenderTransformedClippedText(UserSpaceClipOnMiddleOf(objectUnits.inkBox));
-  EXPECT_THAT(
-      IdentityMismatchCount(objectUnits.bitmap, inkUserSpace.bitmap, "obb_clip_versus_ink_clip"),
-      testing::Gt(0))
+  EXPECT_THAT(editor::tests::IdentityMismatchCount(objectUnits.bitmap, inkUserSpace.bitmap,
+                                                   "obb_clip_versus_ink_clip"),
+              testing::Gt(0))
       << "a clip on the ink extents must render differently";
 }
 
@@ -9564,17 +9513,9 @@ TEST_F(RendererRegressionTests, TextRadialFillAndStrokeUseGlyphCellsRatherThanIn
     }};
     for (const auto& [control, label] : negativeControls) {
       SCOPED_TRACE(label);
-      int mismatchCount = -1;
-      testing::TestPartResultArray differences;
-      {
-        testing::ScopedFakeTestPartResultReporter capture(
-            testing::ScopedFakeTestPartResultReporter::INTERCEPT_ONLY_CURRENT_THREAD, &differences);
-        editor::tests::CompareBitmapToBitmap(objectUnits.bitmap, *control, label,
-                                             editor::tests::PixelmatchIdentityParams(),
-                                             &mismatchCount);
-      }
+      const int mismatchCount =
+          editor::tests::IdentityMismatchCount(objectUnits.bitmap, *control, label);
       EXPECT_THAT(mismatchCount, testing::Gt(0));
-      EXPECT_THAT(differences.size(), testing::Eq(1));
     }
   }
 }
@@ -11321,13 +11262,14 @@ TEST_F(RendererRegressionTests, BitmapGlyphUnderSpanOpacityMatchesSoftwareRender
   for (const RendererBackend backend : {RendererBackend::Geode, RendererBackend::TinySkia}) {
     SCOPED_TRACE(RendererBackendName(backend));
     const RendererBitmap halfOpacity = RenderBitmapGlyphScene(kHalfOpacity, backend);
-    EXPECT_THAT(IdentityMismatchCount(halfOpacity, RenderBitmapGlyphScene(kWithoutEmoji, backend),
-                                      "span_opacity_emoji_removed"),
-                testing::Gt(kMinimumEmojiPixels));
+    const std::string suffix = "_" + std::string(RendererBackendName(backend));
+    editor::tests::ExpectMismatchCountAbove(
+        halfOpacity, RenderBitmapGlyphScene(kWithoutEmoji, backend),
+        "span_opacity_emoji_removed" + suffix, kMinimumEmojiPixels);
     // The opacity applies: the strike at full opacity differs nearly everywhere it covers.
-    EXPECT_THAT(IdentityMismatchCount(halfOpacity, RenderBitmapGlyphScene(kFullOpacity, backend),
-                                      "span_opacity_applied"),
-                testing::Gt(kMinimumEmojiPixels));
+    editor::tests::ExpectMismatchCountAbove(halfOpacity,
+                                            RenderBitmapGlyphScene(kFullOpacity, backend),
+                                            "span_opacity_applied" + suffix, kMinimumEmojiPixels);
   }
 }
 
@@ -11405,10 +11347,12 @@ TEST_F(RendererRegressionTests, BitmapGlyphsMatchTheirStrikesDrawnAsImages) {
                                                std::string(RendererBackendName(backend)) + "_" +
                                                std::string(scene.label),
                                            editor::tests::PixelmatchIdentityParams());
-      EXPECT_THAT(IdentityMismatchCount(RenderBitmapGlyphScene(scene.text, backend),
-                                        RenderBitmapGlyphScene(withoutEmoji, backend),
-                                        "bitmap_glyph_removed_" + std::string(scene.label)),
-                  testing::Gt(kMinimumEmojiPixels));
+      editor::tests::ExpectMismatchCountAbove(RenderBitmapGlyphScene(scene.text, backend),
+                                              RenderBitmapGlyphScene(withoutEmoji, backend),
+                                              "bitmap_glyph_removed_" +
+                                                  std::string(RendererBackendName(backend)) + "_" +
+                                                  std::string(scene.label),
+                                              kMinimumEmojiPixels);
     }
   }
 }
@@ -11462,10 +11406,9 @@ TEST_F(RendererRegressionTests, BitmapGlyphOfAFallbackFaceMatchesItsStrikeDrawnA
                                        editor::tests::PixelmatchIdentityParams());
   for (const RendererBackend backend : {ActiveRendererBackend(), RendererBackend::TinySkia}) {
     SCOPED_TRACE(RendererBackendName(backend));
-    EXPECT_THAT(IdentityMismatchCount(RenderBitmapGlyphScene(kScene, backend),
-                                      RenderBitmapGlyphScene(outlines.str(), backend),
-                                      "bitmap_glyph_removed_fallback_face"),
-                testing::Gt(500));
+    editor::tests::ExpectMismatchCountAbove(
+        RenderBitmapGlyphScene(kScene, backend), RenderBitmapGlyphScene(outlines.str(), backend),
+        "bitmap_glyph_removed_fallback_face_" + std::string(RendererBackendName(backend)), 500);
   }
 }
 
@@ -16065,6 +16008,175 @@ TEST_F(RendererRegressionTests, RecursiveUsePaintsOnlyExpectedCopies) {
       "recursive_use_mutual_dom_edit", editor::tests::PixelmatchIdentityParams());
 }
 
+/// Drawing the `feImage` takes more surfaces than the frame allows, so the image can be incomplete.
+/// The rest of the document must draw in every frame, also when the document is captured first.
+TEST_F(RendererRegressionTests, FilterImageOverTheSurfaceLimitDoesNotBlankTheDocument) {
+  std::string nested;
+  for (int i = 0; i < 8; ++i) {
+    nested += R"svg(<g opacity="0.5"><rect width="64" height="64" fill="blue"/>)svg";
+  }
+  for (int i = 0; i < 8; ++i) {
+    nested += "</g>";
+  }
+  const std::string svg =
+      R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"><defs>
+        <g id="shape">)svg" +
+      nested + R"svg(</g>
+        <filter id="image" filterUnits="userSpaceOnUse" x="32" y="0" width="32" height="64">
+          <feImage href="#shape"/>
+        </filter>
+      </defs>
+      <rect width="32" height="64" fill="green"/>
+      <rect x="32" width="32" height="64" filter="url(#image)"/></svg>)svg";
+  RenderViewport viewport;
+  viewport.size = Vector2d(64.0, 64.0);
+  viewport.devicePixelRatio = 1.0;
+
+  struct Case {
+    std::string_view name;
+    ThreadingMode mode;
+    bool drawWithViewport;
+    std::size_t maximumSnapshotCommands;
+  };
+  for (const Case& c : {
+           Case{"direct", ThreadingMode::SingleThreaded, false, 1024u},
+           Case{"snapshot", ThreadingMode::ConcurrentDom, false, 1024u},
+           Case{"snapshot with a viewport", ThreadingMode::ConcurrentDom, true, 1024u},
+           Case{"over the snapshot limit", ThreadingMode::ConcurrentDom, false, 1u},
+           Case{"over the snapshot limit with a viewport", ThreadingMode::ConcurrentDom, true, 1u},
+       }) {
+    SCOPED_TRACE(c.name);
+    SVGDocument document = ParseSvg(svg);
+    document.setThreadingMode(c.mode);
+    document.setCanvasSize(64, 64);
+    const std::unique_ptr<RendererInterface> renderer =
+        CreateRendererInstance(ActiveRendererBackend());
+    renderer->replaceSurfaceBudgetLimitsForTesting(
+        {.bytes = RendererSurfaceBudget::kMaximumBytes, .surfaces = 4});
+    RendererDriver driver(*renderer);
+    driver.setMaximumSnapshotCommandsForTesting(c.maximumSnapshotCommands);
+    for (int frame = 1; frame <= 2; ++frame) {
+      SCOPED_TRACE(testing::Message() << "frame " << frame);
+      if (c.drawWithViewport) {
+        driver.draw(document, viewport, Transform2d());
+      } else {
+        driver.draw(document);
+      }
+      if (c.mode == ThreadingMode::SingleThreaded && frame == 1) {
+        ASSERT_TRUE(renderer->resourceStats().surfaceBudgetRejected)
+            << "the image must take more surfaces than the frame allows";
+      }
+      const RendererBitmap actual = renderer->takeSnapshot();
+      EXPECT_THAT(PixelAt(actual, 16, 32), testing::ElementsAre(0, 128, 0, 255));
+    }
+  }
+}
+
+/// A document over the snapshot limit is captured and then drawn directly. The filters prepared for
+/// the capture must leave the direct draw all that a frame allows, or it loses filters.
+TEST_F(RendererRegressionTests, DocumentOverTheSnapshotLimitKeepsItsFilters) {
+  constexpr std::string_view kSvg =
+      R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"><defs>
+        <g id="shape"><rect width="64" height="64" fill="blue"/></g>
+        <filter id="image" filterUnits="userSpaceOnUse" color-interpolation-filters="sRGB"
+                x="0" y="0" width="64" height="64">
+          <feImage href="#shape"/>
+        </filter>
+        <filter id="flood" filterUnits="userSpaceOnUse" color-interpolation-filters="sRGB"
+                x="32" y="0" width="32" height="64">
+          <feFlood flood-color="green"/>
+        </filter>
+      </defs>
+      <rect width="64" height="64" filter="url(#image)"/>
+      <rect x="32" width="32" height="64" filter="url(#flood)"/></svg>)svg";
+  RenderViewport viewport;
+  viewport.size = Vector2d(64.0, 64.0);
+  viewport.devicePixelRatio = 1.0;
+
+  using Limits = RendererFilterPreparationBudget::Limits;
+  struct Case {
+    std::string_view name;
+    Limits limits;
+  };
+  // Each limit is what the document needs once.
+  for (const Case& c : {
+           Case{"image bytes", Limits{.imageBytes = 64u * 64u * 4u}},
+           Case{"graphs", Limits{.graphs = 2u}},
+       }) {
+    SCOPED_TRACE(c.name);
+    const auto draw = [&](ThreadingMode mode, bool drawWithViewport) {
+      SVGDocument document = ParseSvg(kSvg);
+      document.setThreadingMode(mode);
+      document.setCanvasSize(64, 64);
+      const std::unique_ptr<RendererInterface> renderer =
+          CreateRendererInstance(ActiveRendererBackend());
+      RendererFilterPreparationBudget* budget = renderer->filterPreparationBudget();
+      budget->setLimitsForTesting(c.limits);
+      RendererDriver driver(*renderer);
+      driver.setMaximumSnapshotCommandsForTesting(1u);
+      if (drawWithViewport) {
+        driver.draw(document, viewport, Transform2d());
+      } else {
+        driver.draw(document);
+      }
+      EXPECT_FALSE(budget->rejected());
+      EXPECT_EQ(budget->attempts(), 2u);
+      EXPECT_GT(budget->imageBytes(), 64u * 64u * 4u / 2u);
+      return renderer->takeSnapshot();
+    };
+
+    const RendererBitmap reference = draw(ThreadingMode::SingleThreaded, false);
+    ASSERT_THAT(PixelAt(reference, 16, 32), testing::ElementsAre(0, 0, 255, 255));
+    ASSERT_THAT(PixelAt(reference, 48, 32), testing::ElementsAre(0, 128, 0, 255));
+    for (const bool drawWithViewport : {false, true}) {
+      SCOPED_TRACE(testing::Message() << "drawWithViewport=" << drawWithViewport);
+      editor::tests::CompareBitmapToBitmap(
+          draw(ThreadingMode::ConcurrentDom, drawWithViewport), reference,
+          drawWithViewport ? "snapshot_limit_filters_viewport" : "snapshot_limit_filters",
+          editor::tests::PixelmatchIdentityParams());
+    }
+  }
+}
+
+/// A document that is too large for a render snapshot must still draw.
+TEST_F(RendererRegressionTests, ConcurrentDocumentOverTheSnapshotLimitDrawsDirectly) {
+  SVGDocument document = ParseSvg(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
+      <rect width="32" height="64" fill="green"/>
+      <circle cx="48" cy="32" r="12" fill="blue" opacity="0.5"/>
+    </svg>
+  )svg");
+  document.setCanvasSize(64, 64);
+
+  const std::unique_ptr<RendererInterface> reference =
+      CreateRendererInstance(ActiveRendererBackend());
+  RendererDriver(*reference).draw(document);
+  ExpectVisibleBitmap(reference->takeSnapshot(), "snapshot_limit_reference");
+
+  document.setThreadingMode(ThreadingMode::ConcurrentDom);
+  RenderViewport viewport;
+  viewport.size = Vector2d(64.0, 64.0);
+  viewport.devicePixelRatio = 1.0;
+  for (const bool drawWithViewport : {false, true}) {
+    SCOPED_TRACE(testing::Message() << "drawWithViewport=" << drawWithViewport);
+    const std::unique_ptr<RendererInterface> renderer =
+        CreateRendererInstance(ActiveRendererBackend());
+    RendererDriver driver(*renderer);
+    driver.setMaximumSnapshotCommandsForTesting(4u);
+
+    if (drawWithViewport) {
+      driver.draw(document, viewport, Transform2d());
+    } else {
+      driver.draw(document);
+    }
+
+    editor::tests::CompareBitmapToBitmap(
+        renderer->takeSnapshot(), reference->takeSnapshot(),
+        drawWithViewport ? "snapshot_limit_viewport" : "snapshot_limit",
+        editor::tests::PixelmatchIdentityParams());
+  }
+}
+
 // Percentages of gradients, patterns and markers with userSpaceOnUse resolve against the viewport
 // around their definition, ignoring any enclosing <symbol> definition.
 TEST_F(RendererRegressionTests, DefinitionViewportPercentagesForGradientsPatternsAndMarkers) {
@@ -16360,6 +16472,154 @@ public:
 private:
   std::vector<std::pair<std::string, std::string>> files_;
 };
+
+/// A document over the snapshot limit is captured and then drawn directly. Each `<use>` of a text
+/// that wraps is charged for a copy of that text when its first line is measured. What the capture
+/// was charged must leave the direct draw all that a frame allows, or the clip gets the box that
+/// the text has without its `::first-line` style.
+TEST_F(RendererRegressionTests, DocumentOverTheSnapshotLimitKeepsItsFirstLineBounds) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  constexpr std::string_view kSvg =
+      R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">
+        <style>
+          #t { font-size: 8px; inline-size: 60px; }
+          #t::first-line { font-size: 32px; }
+        </style>
+        <defs>
+          <text id="t" x="2" y="40">AB CD</text>
+          <clipPath id="box" clipPathUnits="objectBoundingBox"><rect width="1" height="1"/></clipPath>
+        </defs>
+        <use href="#t" clip-path="url(#box)"/></svg>)svg";
+  RenderViewport viewport;
+  viewport.size = Vector2d(64.0, 64.0);
+  viewport.devicePixelRatio = 1.0;
+
+  using Limits = components::StyleResourceBudget::Limits;
+  struct Result {
+    RendererBitmap bitmap;
+    std::size_t copyBytes = 0;
+  };
+  const auto draw = [&](const Limits& limits, ThreadingMode mode, bool drawWithViewport) {
+    SVGDocument document = ParseSvg(kSvg);
+    document.setThreadingMode(mode);
+    document.setCanvasSize(64, 64);
+    const std::unique_ptr<RendererInterface> renderer =
+        CreateRendererInstance(ActiveRendererBackend());
+    const auto work = std::make_shared<components::StyleResourceBudget>(limits);
+    RendererDriver driver(*renderer, /*verbose=*/false, /*securityStats=*/nullptr, work);
+    driver.setMaximumSnapshotCommandsForTesting(1u);
+    if (drawWithViewport) {
+      driver.draw(document, viewport, Transform2d());
+    } else {
+      driver.draw(document);
+    }
+    return Result{renderer->takeSnapshot(), work->occurrenceTextCopyBytes()};
+  };
+
+  const Result reference = draw(Limits{}, ThreadingMode::SingleThreaded, false);
+  ExpectVisibleBitmap(reference.bitmap, "snapshot_limit_first_line_reference");
+  ASSERT_GT(reference.copyBytes, 0u) << "the draw must measure the first line of the `<use>`";
+
+  // The limit is what the document needs once.
+  const Limits limits{.occurrenceTextCopyBytes = reference.copyBytes};
+  for (const bool drawWithViewport : {false, true}) {
+    SCOPED_TRACE(testing::Message() << "drawWithViewport=" << drawWithViewport);
+    const Result actual = draw(limits, ThreadingMode::ConcurrentDom, drawWithViewport);
+    EXPECT_LE(actual.copyBytes, reference.copyBytes);
+    editor::tests::CompareBitmapToBitmap(
+        actual.bitmap, reference.bitmap,
+        drawWithViewport ? "snapshot_limit_first_line_viewport" : "snapshot_limit_first_line",
+        editor::tests::PixelmatchIdentityParams());
+  }
+}
+
+/// A document over the snapshot limit is captured and then drawn directly. Each `<use>` of another
+/// file is charged for that file when it draws and when it is measured. What the capture was
+/// charged must leave the direct draw all that a frame allows, or it loses its last `<use>`
+/// elements.
+TEST_F(RendererRegressionTests, DocumentOverTheSnapshotLimitKeepsItsExternalUses) {
+  constexpr std::string_view kIcons =
+      R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">
+      <g id="a"><rect width="32" height="64" fill="blue"/></g>
+      <g id="b"><rect width="32" height="64" fill="green"/></g></svg>)svg";
+  // The clip needs the bounding box of the second icon, so that icon is measured as well.
+  constexpr std::string_view kHost =
+      R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">
+        <clipPath id="box" clipPathUnits="objectBoundingBox"><rect width="1" height="1"/></clipPath>
+        <use href="icons.svg#a"/>
+        <use href="icons.svg#b" x="32" clip-path="url(#box)"/></svg>)svg";
+  RenderViewport viewport;
+  viewport.size = Vector2d(64.0, 64.0);
+  viewport.devicePixelRatio = 1.0;
+
+  using Limits = components::StyleResourceBudget::Limits;
+  struct Result {
+    RendererBitmap bitmap;
+    std::size_t instanceWork = 0;
+    std::size_t measureWork = 0;
+    bool rejected = false;
+  };
+  const auto draw = [&](const Limits& limits, ThreadingMode mode, bool drawWithViewport) {
+    SVGDocument::Settings settings;
+    settings.processingMode = ProcessingMode::DynamicInteractive;
+    settings.resourceLoader = std::make_unique<MapSvgResourceLoader>(
+        std::vector<std::pair<std::string, std::string>>{{"icons.svg", std::string(kIcons)}});
+    ParseWarningSink warnings;
+    auto parsed = parser::SVGParser::ParseSVG(kHost, warnings, parser::SVGParser::Options(),
+                                              std::move(settings));
+    EXPECT_THAT(parsed, NoParseError());
+    if (parsed.hasError()) {
+      return Result{};
+    }
+    SVGDocument document = std::move(parsed.result());
+    document.setThreadingMode(mode);
+    document.setCanvasSize(64, 64);
+    const std::unique_ptr<RendererInterface> renderer =
+        CreateRendererInstance(ActiveRendererBackend());
+    const auto work = std::make_shared<components::StyleResourceBudget>(limits);
+    RendererDriver driver(*renderer, /*verbose=*/false, /*securityStats=*/nullptr, work);
+    driver.setMaximumSnapshotCommandsForTesting(1u);
+    if (drawWithViewport) {
+      driver.draw(document, viewport, Transform2d());
+    } else {
+      driver.draw(document);
+    }
+    return Result{renderer->takeSnapshot(), work->externalInstanceWork(),
+                  work->externalMeasureWork(), work->rejected()};
+  };
+
+  const Result once = draw(Limits{}, ThreadingMode::SingleThreaded, false);
+  ASSERT_GT(once.instanceWork, 0u);
+  ASSERT_GT(once.measureWork, 0u);
+
+  struct Case {
+    std::string_view name;
+    Limits limits;
+  };
+  // Each limit allows one and a half times what the document needs once.
+  for (const Case& c : {
+           Case{"drawing", Limits{.ruleElementMatches = once.instanceWork * 3u / 2u}},
+           Case{"measuring", Limits{.externalMeasureEntities = once.measureWork * 3u / 2u}},
+       }) {
+    SCOPED_TRACE(c.name);
+    const Result reference = draw(c.limits, ThreadingMode::SingleThreaded, false);
+    ASSERT_FALSE(reference.rejected);
+    ASSERT_THAT(PixelAt(reference.bitmap, 16, 32), testing::ElementsAre(0, 0, 255, 255));
+    ASSERT_THAT(PixelAt(reference.bitmap, 48, 32), testing::ElementsAre(0, 128, 0, 255));
+    for (const bool drawWithViewport : {false, true}) {
+      SCOPED_TRACE(testing::Message() << "drawWithViewport=" << drawWithViewport);
+      const Result actual = draw(c.limits, ThreadingMode::ConcurrentDom, drawWithViewport);
+      EXPECT_FALSE(actual.rejected);
+      EXPECT_EQ(actual.instanceWork, once.instanceWork);
+      EXPECT_EQ(actual.measureWork, once.measureWork);
+      editor::tests::CompareBitmapToBitmap(actual.bitmap, reference.bitmap,
+                                           drawWithViewport
+                                               ? "snapshot_limit_external_uses_viewport"
+                                               : "snapshot_limit_external_uses",
+                                           editor::tests::PixelmatchIdentityParams());
+    }
+  }
+}
 
 // Percentages on elements inside a <g> referenced by an external <use> resolve against the
 // viewport around the <use>, including when one external file is used in two different viewports.

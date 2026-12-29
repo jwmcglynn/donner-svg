@@ -8,7 +8,6 @@
 /// changing or destroying.
 
 #include <gmock/gmock.h>
-#include <gtest/gtest-spi.h>
 #include <gtest/gtest.h>
 
 #include <algorithm>
@@ -1672,21 +1671,6 @@ constexpr std::string_view kPaintedTextSvg = R"svg(
     </g>
   </svg>)svg";
 
-/// Pixels in which \p actual and \p expected differ, counted by the canonical comparison with its
-/// mismatch report captured, for premises that two renderings must differ.
-int IdentityMismatchCount(const RendererBitmap& actual, const RendererBitmap& expected,
-                          std::string_view label) {
-  int mismatchedPixels = -1;
-  testing::TestPartResultArray differences;
-  {
-    testing::ScopedFakeTestPartResultReporter capture(
-        testing::ScopedFakeTestPartResultReporter::INTERCEPT_ONLY_CURRENT_THREAD, &differences);
-    editor::tests::CompareBitmapToBitmap(
-        actual, expected, label, editor::tests::PixelmatchIdentityParams(), &mismatchedPixels);
-  }
-  return mismatchedPixels;
-}
-
 /// Sets the text content of the text content element \p selector of \p document to \p text.
 void SetTextOf(SVGDocument& document, const char* selector, std::string_view text) {
   std::optional<SVGElement> element = document.querySelector(selector);
@@ -1768,8 +1752,8 @@ TEST_F(GeodeDocumentResidencyTest, TextPaintEditsReachTheNextFrameOfAWarmRendere
     fresh.draw(reference);
     const RendererBitmap expected = fresh.takeSnapshot();
     if (beforeEdit.dimensions == expected.dimensions) {
-      ASSERT_THAT(IdentityMismatchCount(beforeEdit, expected,
-                                        std::string("text_paint_edit_premise_") + edit.name),
+      ASSERT_THAT(editor::tests::IdentityMismatchCount(
+                      beforeEdit, expected, std::string("text_paint_edit_premise_") + edit.name),
                   Gt(0))
           << "Premise: the edit must change the rendering, or a stale shape would pass unnoticed";
     }

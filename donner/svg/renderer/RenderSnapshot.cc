@@ -1,7 +1,10 @@
 #include "donner/svg/renderer/RenderSnapshot.h"
 
+#include <algorithm>
 #include <bit>
 #include <cstdint>
+#include <initializer_list>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <span>
@@ -18,6 +21,7 @@
 #include "donner/svg/components/paint/MaskComponent.h"
 #include "donner/svg/components/paint/PatternComponent.h"
 #include "donner/svg/components/paint/RadialGradientComponent.h"
+#include "donner/svg/components/text/TextCopyBytes.h"
 
 #ifdef DONNER_TEXT_ENABLED
 #include "donner/svg/renderer/PlacedTextGeometry.h"
@@ -124,7 +128,7 @@ struct DrawEllipseCommand {
 };
 
 struct DrawImageCommand {
-  ImageResource image;
+  std::shared_ptr<const ImageResource> image;
   ImageParams params;
 };
 
@@ -199,8 +203,9 @@ struct SourceEntityKey {
   bool operator==(const SourceEntityKey& other) const = default;
 };
 
-// Font identities use weak ownership, so a destroyed source cannot alias a new source at the
-// same address. The pointer is used only for sources without an installed font-loading domain.
+/// Identifies the font-loading domain of a source. The weak ownership stops a destroyed source from
+/// matching a new one at the same address. The pointer is used only for a source without an
+/// installed domain.
 struct FontDomainKey {
   std::weak_ptr<const void> owner;
   Registry* uninitializedSource = nullptr;
@@ -233,10 +238,33 @@ struct FontSourceKey {
   bool operator==(const FontSourceKey& other) const = default;
 };
 
-// Conservative map-node/control-block allowances supplement the owned value sizes. The cap
-// accounts for weak keys as well as encoded bytes, including domains whose faces are refused.
+/// Conservative size of a map node or control block with its value. The limit counts weak keys as
+/// well as encoded bytes, also for domains whose faces are refused.
 template <typename Value>
 constexpr size_t SnapshotNodeBytes = sizeof(Value) + 4 * sizeof(void*);
+
+/// True if \p span has the font list of a pseudo-element. Such a list can be a part of the style of
+/// the pseudo-element, and then keeps all of that style, or count against the same limit.
+bool HasPseudoElementFontList(const components::ComputedTextComponent::TextSpan& span) {
+  return span.fontFamilies && (span.hasFirstLinePseudoStyle || span.hasFirstLetterPseudoStyle);
+}
+
+/// Gives \p text its own copies of the font lists of pseudo-elements. Neighboring spans that share
+/// a list share the copy.
+void CopyPseudoElementFontLists(components::ComputedTextComponent& text) {
+  std::shared_ptr<const SmallVector<RcString, 1>> source;
+  std::shared_ptr<const SmallVector<RcString, 1>> copy;
+  for (components::ComputedTextComponent::TextSpan& span : text.spans) {
+    if (!HasPseudoElementFontList(span)) {
+      continue;
+    }
+    if (span.fontFamilies != source) {
+      source = span.fontFamilies;
+      copy = std::make_shared<const SmallVector<RcString, 1>>(*source);
+    }
+    span.fontFamilies = copy;
+  }
+}
 
 class SnapshotResourceMapper {
 public:
@@ -274,9 +302,15 @@ public:
   components::ComputedTextComponent mapComputedText(Registry& sourceRegistry,
                                                     components::ComputedTextComponent text,
                                                     bool captureFonts) {
+    CopyPseudoElementFontLists(text);
     for (auto& span : text.spans) {
       span.sourceEntity = entt::null;
       span.textPathSourceEntity = entt::null;
+      // INVARIANT: Drop the styles of pseudo-elements. The span has the values that a replay needs
+      // from them, and they count against the style limit of the document while they exist.
+      span.pseudoStyle.reset();
+      span.firstLineDecorationStyle = {};
+      span.firstLetterDecorationStyle = {};
       span.resolvedFill = mapPaint(std::move(span.resolvedFill));
       span.resolvedStroke = mapPaint(std::move(span.resolvedStroke));
       if (span.decorations) {
@@ -351,7 +385,8 @@ public:
     if (!handle) {
       return {};
     }
-    // Entity IDs can collide across subdocuments; capture bytes once per source font.
+    // INVARIANT: Key by document and entity. Two sub-documents can use the same entity id, and one
+    // would replay with the font of the other.
     const FontSourceKey key{GetFontDomainKey(sourceRegistry), handle.entity()};
     if (const auto* it = capturedFonts_.find(key); it != capturedFonts_.end()) {
       return it->second;
@@ -385,8 +420,8 @@ public:
 #endif
 
   ResolvedClip mapClip(ResolvedClip clip) {
-    // Same rule as `drawPath`: a replayed clip must not carry a handle into the live document
-    // registry, so backends replaying a snapshot keep no per-clip state on its source entity.
+    // INVARIANT: A replayed clip carries no handle into the live registry, or a backend keeps state
+    // on an entity that can be gone.
     clip.sourceEntity = EntityHandle();
     if (clip.mask.has_value()) {
       clip.mask = mapMask(*clip.mask);
@@ -397,9 +432,9 @@ public:
   components::FilterGraph mapFilterGraph(components::FilterGraph filterGraph) {
     for (components::FilterNode& node : filterGraph.nodes) {
       if (auto* image = std::get_if<components::filter_primitive::Image>(&node.primitive)) {
-        // Snapshot replay must not lazy-render live SVG documents or same-document fragments.
-        // RendererDriver pre-renders those to imageData during capture when an offscreen backend
-        // is available; if not, replay treats the primitive as an unavailable image.
+        // INVARIANT: Drop the references of the image, or a replay renders a live document. The
+        // driver has already drawn them into `imageData` if the backend can render offscreen;
+        // otherwise the image is unavailable.
         image->svgSubDocument.reset();
         image->fragmentId = RcString();
       }
@@ -505,9 +540,8 @@ std::size_t CountReferenceToRegistry(const components::ResolvedMask& mask,
   return CountReferenceToRegistry(mask.reference, registry);
 }
 
+/// Counts the source entity and the mask of \p clip. Its clip path shapes hold no handles.
 std::size_t CountReferenceToRegistry(const ResolvedClip& clip, const Registry& registry) {
-  // The clip's source entity and its mask chain are the only handles a clip carries; clip path
-  // shapes hold none (see `ClipPathShape`).
   std::size_t count = CountReferenceToRegistry(clip.sourceEntity, registry);
   if (clip.mask.has_value()) {
     count += CountReferenceToRegistry(*clip.mask, registry);
@@ -580,7 +614,8 @@ void LoadPreparedTextFonts(PreparedTextDraw& prepared, const DrawTextCommand& co
       if (glyphFont != command.preparedGlyphFonts.end() && glyphFont->first == glyphOrdinal) {
         glyph.font = LoadSnapshotFont(manager, glyphFont->second, domain);
         if (!glyph.font) {
-          // Without its own face, the glyph id would select an unrelated glyph of the run's face.
+          // INVARIANT: Clear the glyph id with the face, or it selects an unrelated glyph of the
+          // face of the run.
           glyph.glyphIndex = 0;
         }
         ++glyphFont;
@@ -678,10 +713,14 @@ void ReplayCommand(const RenderCommand& command, RendererInterface& renderer,
           [&](const DrawEllipseCommand& value) {
             renderer.drawEllipse(value.bounds, value.stroke);
           },
-          [&](const DrawImageCommand& value) { renderer.drawImage(value.image, value.params); },
+          [&](const DrawImageCommand& value) {
+            if (value.image != nullptr) {
+              renderer.drawImage(*value.image, value.params);
+            }
+          },
           [&](const DrawTextCommand& value) {
-            // A refused domain still emits the command, but cannot borrow any other face or
-            // loading namespace. It has no retained key and is isolated for this draw.
+            // INVARIANT: A draw without a captured domain gets an empty registry of its own, or it
+            // could use the faces of another document.
             auto refusedDomain =
                 value.fontDomain ? nullptr : std::make_unique<SnapshotReplayFontState::Domain>();
             auto& domain =
@@ -730,6 +769,17 @@ struct RenderSnapshot::Impl {
   Registry resourceRegistry;
   SnapshotResourceMapper resourceMapper{resourceRegistry};
   std::vector<RenderCommand> commands;
+  std::size_t maximumCommandCount = RenderSnapshot::kMaximumCommandCount;
+  bool commandLimitExceeded = false;
+  std::size_t maximumCapturedImageBytes = RenderSnapshot::kMaximumCapturedImageBytes;
+  std::size_t capturedImageBytes = 0;
+  bool imagePayloadLimitExceeded = false;
+  std::size_t maximumCapturedTextBytes = RenderSnapshot::kMaximumCapturedTextBytes;
+  std::size_t capturedTextBytes = 0;
+  bool textPayloadLimitExceeded = false;
+  std::size_t maximumCapturedFilterBytes = RenderSnapshot::kMaximumCapturedFilterBytes;
+  std::size_t capturedFilterBytes = 0;
+  bool filterPayloadLimitExceeded = false;
 #ifdef DONNER_TEXT_ENABLED
   /// Number of each text root whose shared SVG glyph selection was recorded. The recorded
   /// selections are kept for the snapshot's life, so that no other root's selection can reuse an
@@ -771,7 +821,38 @@ bool RenderSnapshot::fontPayloadLimitExceeded() const {
   return impl_->resourceMapper.fontPayloadLimitExceeded();
 }
 
+bool RenderSnapshot::commandLimitExceeded() const {
+  return impl_->commandLimitExceeded;
+}
+
+bool RenderSnapshot::imagePayloadLimitExceeded() const {
+  return impl_->imagePayloadLimitExceeded;
+}
+
+std::size_t RenderSnapshot::capturedImagePayloadBytesForTesting() const {
+  return impl_->capturedImageBytes;
+}
+
+bool RenderSnapshot::textPayloadLimitExceeded() const {
+  return impl_->textPayloadLimitExceeded;
+}
+
+std::size_t RenderSnapshot::capturedTextPayloadBytesForTesting() const {
+  return impl_->capturedTextBytes;
+}
+
+bool RenderSnapshot::filterPayloadLimitExceeded() const {
+  return impl_->filterPayloadLimitExceeded;
+}
+
+std::size_t RenderSnapshot::capturedFilterPayloadBytesForTesting() const {
+  return impl_->capturedFilterBytes;
+}
+
 void RenderSnapshot::replay(RendererInterface& renderer) const {
+  if (impl_->commandLimitExceeded) {
+    return;
+  }
   SnapshotReplayFontState replayFonts;
   std::size_t rejectedPatternDepth = 0;
   for (const RenderCommand& command : impl_->commands) {
@@ -932,9 +1013,39 @@ struct RenderSnapshotRecorder::PathDeduplicator {
     return owned;
   }
 
+  struct EntityImageKey {
+    const Registry* registry = nullptr;
+    Entity entity = entt::null;
+    const std::uint8_t* dataPtr = nullptr;
+    std::size_t dataSize = 0;
+    int width = 0;
+    int height = 0;
+
+    bool operator==(const EntityImageKey& other) const = default;
+  };
+
+  struct EntityImageKeyHash {
+    std::size_t operator()(const EntityImageKey& key) const noexcept {
+      std::uint64_t hash = 14695981039346656037ULL;
+      const auto mix = [&](std::uint64_t value) {
+        hash ^= value;
+        hash *= 1099511628211ULL;
+      };
+      mix(reinterpret_cast<std::uintptr_t>(key.registry));
+      mix(static_cast<std::uint64_t>(entt::to_integral(key.entity)));
+      mix(reinterpret_cast<std::uintptr_t>(key.dataPtr));
+      mix(static_cast<std::uint64_t>(key.dataSize));
+      mix(static_cast<std::uint64_t>(key.width));
+      mix(static_cast<std::uint64_t>(key.height));
+      return static_cast<std::size_t>(hash ^ (hash >> 32));
+    }
+  };
+
   std::shared_ptr<const Path> emptyPath = std::make_shared<const Path>();
   std::unordered_map<EntityPathKey, std::shared_ptr<const Path>, EntityPathKeyHash> entityPaths;
   std::unordered_map<std::uint64_t, std::vector<std::shared_ptr<const Path>>> contentPaths;
+  std::unordered_map<EntityImageKey, std::shared_ptr<const ImageResource>, EntityImageKeyHash>
+      entityImages;
   std::size_t contentPathEntries = 0;
 };
 
@@ -963,51 +1074,251 @@ int RenderSnapshotRecorder::height() const {
   return offscreenFactory_.height();
 }
 
+namespace {
+
+bool AppendSnapshotCommand(std::vector<RenderCommand>& commands, std::size_t maximumCommandCount,
+                           bool& commandLimitExceeded, RenderCommand&& command) {
+  if (commandLimitExceeded || commands.size() >= maximumCommandCount) {
+    if (!commandLimitExceeded) {
+      commandLimitExceeded = true;
+      commands.clear();
+      commands.shrink_to_fit();
+    }
+    return false;
+  }
+  commands.push_back(std::move(command));
+  return true;
+}
+
+std::size_t AddSaturating(std::size_t lhs, std::size_t rhs) {
+  return rhs > (std::numeric_limits<std::size_t>::max() - lhs)
+             ? std::numeric_limits<std::size_t>::max()
+             : lhs + rhs;
+}
+
+std::size_t MultiplySaturating(std::size_t lhs, std::size_t rhs) {
+  if (lhs == 0 || rhs == 0) {
+    return 0;
+  }
+  return lhs > (std::numeric_limits<std::size_t>::max() / rhs)
+             ? std::numeric_limits<std::size_t>::max()
+             : lhs * rhs;
+}
+
+/// Heap bytes that a copy of \p list allocates. A list within its inline capacity allocates none.
+template <typename T, std::size_t N>
+std::size_t SmallVectorCopyBytes(const SmallVector<T, N>& list) {
+  return list.size() > N ? MultiplySaturating(std::max(list.size(), N * 2), sizeof(T)) : 0;
+}
+
+/// Total of \p parts.
+std::size_t SumSaturating(std::initializer_list<std::size_t> parts) {
+  std::size_t total = 0;
+  for (const std::size_t part : parts) {
+    total = AddSaturating(total, part);
+  }
+  return total;
+}
+
+std::size_t EstimatePreparedTextDrawBytes(const TextParams& params) {
+#ifdef DONNER_TEXT_ENABLED
+  if (!params.preparedTextDraw) {
+    return 0;
+  }
+  std::size_t bytes = sizeof(PreparedTextDraw);
+  const std::size_t runBytes = MultiplySaturating(params.preparedTextDraw->runs.size(),
+                                                  sizeof(TextRun) + sizeof(SnapshotFont));
+  bytes = AddSaturating(bytes, runBytes);
+  for (const TextRun& run : params.preparedTextDraw->runs) {
+    bytes = AddSaturating(bytes, MultiplySaturating(run.glyphs.size(), sizeof(TextGlyph)));
+    bytes = AddSaturating(bytes, run.fontVariationSettings.dynamicBytes());
+    for (const TextGlyph& glyph : run.glyphs) {
+      if (glyph.font) {
+        bytes = AddSaturating(bytes, sizeof(std::pair<std::size_t, SnapshotFont>));
+      }
+    }
+  }
+  return bytes;
+#else
+  (void)params;
+  return 0;
+#endif
+}
+
+std::size_t EstimateFontFaceSourceBytes(const std::vector<css::FontFaceSource>& sources) {
+  std::size_t bytes = MultiplySaturating(sources.size(), sizeof(css::FontFaceSource));
+  for (const css::FontFaceSource& source : sources) {
+    bytes = AddSaturating(bytes, MultiplySaturating(source.techHints.size(), sizeof(RcString)));
+  }
+  return bytes;
+}
+
+/// Bytes of a copy of \p face. The font data that a source names stays shared.
+std::size_t EstimateFontFaceBytes(const css::FontFace& face) {
+  std::size_t bytes =
+      SumSaturating({sizeof(css::FontFace), EstimateFontFaceSourceBytes(face.sources),
+                     MultiplySaturating(face.unicodeRange.size(), sizeof(css::UnicodeRange)),
+                     MultiplySaturating(face.fallbackSourceLists.size(),
+                                        sizeof(std::vector<css::FontFaceSource>))});
+  for (const std::vector<css::FontFaceSource>& sources : face.fallbackSourceLists) {
+    bytes = AddSaturating(bytes, EstimateFontFaceSourceBytes(sources));
+  }
+  return bytes;
+}
+
+std::size_t EstimateTextParamsBytes(const TextParams& params) {
+  std::size_t bytes = SumSaturating(
+      {MultiplySaturating(params.strokeParams.dashArray.size(), sizeof(double)),
+       SmallVectorCopyBytes(params.fontFamilies), EstimatePreparedTextDrawBytes(params)});
+  for (const css::FontFace& face : params.fontFaces) {
+    bytes = AddSaturating(bytes, EstimateFontFaceBytes(face));
+  }
+  return bytes;
+}
+
+/// Bytes that a captured draw of \p text owns, with the characters. Members behind a shared pointer
+/// stay shared, except the font lists of pseudo-elements. Copied decorations have a limit of their
+/// own.
+std::size_t EstimateCapturedTextPayloadBytes(const components::ComputedTextComponent& text,
+                                             const TextParams& params) {
+  std::size_t bytes = AddSaturating(components::EstimateComputedTextCopyBytes(text),
+                                    EstimateTextParamsBytes(params));
+  for (const components::ComputedTextComponent::TextSpan& span : text.spans) {
+    bytes = AddSaturating(bytes, span.end > span.start ? span.end - span.start : 0);
+  }
+  const SmallVector<RcString, 1>* previous = nullptr;
+  for (const components::ComputedTextComponent::TextSpan& span : text.spans) {
+    if (HasPseudoElementFontList(span) && span.fontFamilies.get() != previous) {
+      previous = span.fontFamilies.get();
+      bytes = SumSaturating({bytes, sizeof(*previous), SmallVectorCopyBytes(*previous)});
+    }
+  }
+  return bytes;
+}
+
+std::size_t EstimateCapturedFilterGraphBytes(const components::FilterGraph& filterGraph) {
+  std::size_t bytes = sizeof(components::FilterGraph);
+  const std::size_t nodeBytes =
+      MultiplySaturating(filterGraph.nodes.size(), sizeof(components::FilterNode));
+  bytes = AddSaturating(bytes, nodeBytes);
+  for (const components::FilterNode& node : filterGraph.nodes) {
+    const std::size_t inputBytes =
+        MultiplySaturating(node.inputs.size(), sizeof(components::FilterInput));
+    bytes = AddSaturating(bytes, inputBytes);
+    const std::uint64_t primitiveBytes = components::FilterPrimitivePayloadBytes(node.primitive);
+    const std::size_t clampedPrimitiveBytes = static_cast<std::size_t>(
+        std::min<std::uint64_t>(primitiveBytes, std::numeric_limits<std::size_t>::max()));
+    bytes = AddSaturating(bytes, clampedPrimitiveBytes);
+    if (node.result.has_value()) {
+      bytes = AddSaturating(bytes, node.result->size());
+    }
+  }
+  return bytes;
+}
+
+}  // namespace
+
+void RenderSnapshotRecorder::setMaximumCommandCount(std::size_t maximumCommandCount) {
+  snapshot_.impl_->maximumCommandCount = maximumCommandCount;
+}
+
+void RenderSnapshotRecorder::setMaximumCapturedImageBytesForTesting(std::size_t maximumBytes) {
+  snapshot_.impl_->maximumCapturedImageBytes = maximumBytes;
+}
+
+void RenderSnapshotRecorder::setMaximumCapturedTextBytesForTesting(std::size_t maximumBytes) {
+  snapshot_.impl_->maximumCapturedTextBytes = maximumBytes;
+}
+
+void RenderSnapshotRecorder::setMaximumCapturedFilterBytesForTesting(std::size_t maximumBytes) {
+  snapshot_.impl_->maximumCapturedFilterBytes = maximumBytes;
+}
+
 void RenderSnapshotRecorder::beginFrame(const RenderViewport& viewport) {
-  snapshot_.impl_->commands.push_back(BeginFrameCommand{viewport});
+  AppendSnapshotCommand(snapshot_.impl_->commands, snapshot_.impl_->maximumCommandCount,
+                        snapshot_.impl_->commandLimitExceeded, BeginFrameCommand{viewport});
 }
 
 void RenderSnapshotRecorder::endFrame() {
-  snapshot_.impl_->commands.push_back(EndFrameCommand{});
+  AppendSnapshotCommand(snapshot_.impl_->commands, snapshot_.impl_->maximumCommandCount,
+                        snapshot_.impl_->commandLimitExceeded, EndFrameCommand{});
 }
 
 void RenderSnapshotRecorder::setTransform(const Transform2d& transform) {
-  snapshot_.impl_->commands.push_back(SetTransformCommand{transform});
+  AppendSnapshotCommand(snapshot_.impl_->commands, snapshot_.impl_->maximumCommandCount,
+                        snapshot_.impl_->commandLimitExceeded, SetTransformCommand{transform});
 }
 
 void RenderSnapshotRecorder::pushTransform(const Transform2d& transform) {
-  snapshot_.impl_->commands.push_back(PushTransformCommand{transform});
+  AppendSnapshotCommand(snapshot_.impl_->commands, snapshot_.impl_->maximumCommandCount,
+                        snapshot_.impl_->commandLimitExceeded, PushTransformCommand{transform});
 }
 
 void RenderSnapshotRecorder::popTransform() {
-  snapshot_.impl_->commands.push_back(PopTransformCommand{});
+  AppendSnapshotCommand(snapshot_.impl_->commands, snapshot_.impl_->maximumCommandCount,
+                        snapshot_.impl_->commandLimitExceeded, PopTransformCommand{});
 }
 
 void RenderSnapshotRecorder::pushClip(const ResolvedClip& clip) {
-  snapshot_.impl_->commands.push_back(
-      PushClipCommand{snapshot_.impl_->resourceMapper.mapClip(clip)});
+  if (snapshot_.impl_->commandLimitExceeded) {
+    return;
+  }
+  AppendSnapshotCommand(snapshot_.impl_->commands, snapshot_.impl_->maximumCommandCount,
+                        snapshot_.impl_->commandLimitExceeded,
+                        PushClipCommand{snapshot_.impl_->resourceMapper.mapClip(clip)});
 }
 
 void RenderSnapshotRecorder::popClip() {
-  snapshot_.impl_->commands.push_back(PopClipCommand{});
+  AppendSnapshotCommand(snapshot_.impl_->commands, snapshot_.impl_->maximumCommandCount,
+                        snapshot_.impl_->commandLimitExceeded, PopClipCommand{});
 }
 
 void RenderSnapshotRecorder::pushIsolatedLayer(double opacity, MixBlendMode blendMode) {
-  snapshot_.impl_->commands.push_back(PushIsolatedLayerCommand{opacity, blendMode});
+  AppendSnapshotCommand(snapshot_.impl_->commands, snapshot_.impl_->maximumCommandCount,
+                        snapshot_.impl_->commandLimitExceeded,
+                        PushIsolatedLayerCommand{opacity, blendMode});
 }
 
 void RenderSnapshotRecorder::popIsolatedLayer() {
-  snapshot_.impl_->commands.push_back(PopIsolatedLayerCommand{});
+  AppendSnapshotCommand(snapshot_.impl_->commands, snapshot_.impl_->maximumCommandCount,
+                        snapshot_.impl_->commandLimitExceeded, PopIsolatedLayerCommand{});
+}
+
+bool RenderSnapshotRecorder::reserveCapturedFilterPayload(
+    const components::FilterGraph& filterGraph) {
+  if (snapshot_.impl_->commandLimitExceeded) {
+    return false;
+  }
+  const std::size_t payloadBytes = EstimateCapturedFilterGraphBytes(filterGraph);
+  if (snapshot_.impl_->capturedFilterBytes > snapshot_.impl_->maximumCapturedFilterBytes ||
+      payloadBytes >
+          snapshot_.impl_->maximumCapturedFilterBytes - snapshot_.impl_->capturedFilterBytes) {
+    snapshot_.impl_->filterPayloadLimitExceeded = true;
+    snapshot_.impl_->commandLimitExceeded = true;
+    snapshot_.impl_->commands.clear();
+    snapshot_.impl_->commands.shrink_to_fit();
+    pathDeduplicator_->entityImages.clear();
+    return false;
+  }
+  snapshot_.impl_->capturedFilterBytes += payloadBytes;
+  return true;
 }
 
 void RenderSnapshotRecorder::pushFilterLayer(const components::FilterGraph& filterGraph,
                                              const std::optional<Box2d>& filterRegion) {
-  snapshot_.impl_->commands.push_back(PushFilterLayerCommand{
-      snapshot_.impl_->resourceMapper.mapFilterGraph(filterGraph), filterRegion});
+  if (!reserveCapturedFilterPayload(filterGraph)) {
+    return;
+  }
+  AppendSnapshotCommand(
+      snapshot_.impl_->commands, snapshot_.impl_->maximumCommandCount,
+      snapshot_.impl_->commandLimitExceeded,
+      PushFilterLayerCommand{snapshot_.impl_->resourceMapper.mapFilterGraph(filterGraph),
+                             filterRegion});
 }
 
 void RenderSnapshotRecorder::popFilterLayer() {
-  snapshot_.impl_->commands.push_back(PopFilterLayerCommand{});
+  AppendSnapshotCommand(snapshot_.impl_->commands, snapshot_.impl_->maximumCommandCount,
+                        snapshot_.impl_->commandLimitExceeded, PopFilterLayerCommand{});
 }
 
 void RenderSnapshotRecorder::pushMask(const std::optional<Box2d>& maskBounds) {
@@ -1020,69 +1331,145 @@ void RenderSnapshotRecorder::pushMask(const std::optional<Box2d>& maskBounds, Ma
 
 void RenderSnapshotRecorder::pushMask(const std::optional<Box2d>& maskBounds, MaskType maskType,
                                       ColorInterpolation colorInterpolation) {
-  snapshot_.impl_->commands.push_back(PushMaskCommand{maskBounds, maskType, colorInterpolation});
+  AppendSnapshotCommand(snapshot_.impl_->commands, snapshot_.impl_->maximumCommandCount,
+                        snapshot_.impl_->commandLimitExceeded,
+                        PushMaskCommand{maskBounds, maskType, colorInterpolation});
 }
 
 void RenderSnapshotRecorder::transitionMaskToContent() {
-  snapshot_.impl_->commands.push_back(TransitionMaskToContentCommand{});
+  AppendSnapshotCommand(snapshot_.impl_->commands, snapshot_.impl_->maximumCommandCount,
+                        snapshot_.impl_->commandLimitExceeded, TransitionMaskToContentCommand{});
 }
 
 void RenderSnapshotRecorder::popMask() {
-  snapshot_.impl_->commands.push_back(PopMaskCommand{});
+  AppendSnapshotCommand(snapshot_.impl_->commands, snapshot_.impl_->maximumCommandCount,
+                        snapshot_.impl_->commandLimitExceeded, PopMaskCommand{});
 }
 
 bool RenderSnapshotRecorder::beginPatternTile(const Box2d& tileRect,
                                               const Transform2d& targetFromPattern) {
-  snapshot_.impl_->commands.push_back(
-      BeginPatternTileCommand{tileRect, targetFromPattern, std::nullopt});
-  return true;
+  return AppendSnapshotCommand(snapshot_.impl_->commands, snapshot_.impl_->maximumCommandCount,
+                               snapshot_.impl_->commandLimitExceeded,
+                               BeginPatternTileCommand{tileRect, targetFromPattern, std::nullopt});
 }
 
 bool RenderSnapshotRecorder::beginPatternWindow(const Box2d& windowRect,
                                                 const Transform2d& targetFromWindow,
                                                 const Vector2i& rasterSize) {
-  snapshot_.impl_->commands.push_back(
-      BeginPatternTileCommand{windowRect, targetFromWindow, rasterSize});
-  return true;
+  return AppendSnapshotCommand(snapshot_.impl_->commands, snapshot_.impl_->maximumCommandCount,
+                               snapshot_.impl_->commandLimitExceeded,
+                               BeginPatternTileCommand{windowRect, targetFromWindow, rasterSize});
 }
 
 void RenderSnapshotRecorder::endPatternTile(bool forStroke, std::optional<std::uint64_t> spanSlot) {
-  snapshot_.impl_->commands.push_back(EndPatternTileCommand{forStroke, spanSlot});
+  AppendSnapshotCommand(snapshot_.impl_->commands, snapshot_.impl_->maximumCommandCount,
+                        snapshot_.impl_->commandLimitExceeded,
+                        EndPatternTileCommand{forStroke, spanSlot});
 }
 
 void RenderSnapshotRecorder::setPaint(const PaintParams& paint) {
-  snapshot_.impl_->commands.push_back(
-      SetPaintCommand{snapshot_.impl_->resourceMapper.mapPaintParams(paint)});
+  if (snapshot_.impl_->commandLimitExceeded) {
+    return;
+  }
+  AppendSnapshotCommand(snapshot_.impl_->commands, snapshot_.impl_->maximumCommandCount,
+                        snapshot_.impl_->commandLimitExceeded,
+                        SetPaintCommand{snapshot_.impl_->resourceMapper.mapPaintParams(paint)});
 }
 
 void RenderSnapshotRecorder::drawPath(const PathShape& path, const StrokeParams& stroke) {
-  // Share immutable snapshot-owned path payloads across repeated draws so instanced geometry does
-  // not duplicate full path buffers per command while staying valid after the source registry is
-  // gone. The source entity is dropped for the same reason.
-  snapshot_.impl_->commands.push_back(
-      DrawPathCommand{pathDeduplicator_->intern(path), path.fillRule, stroke});
+  if (snapshot_.impl_->commandLimitExceeded) {
+    return;
+  }
+  // INVARIANT: The command owns its path and drops the source entity, because the source registry
+  // can be gone at replay. Repeated draws share one copy of the path.
+  AppendSnapshotCommand(snapshot_.impl_->commands, snapshot_.impl_->maximumCommandCount,
+                        snapshot_.impl_->commandLimitExceeded,
+                        DrawPathCommand{pathDeduplicator_->intern(path), path.fillRule, stroke});
 }
 
 void RenderSnapshotRecorder::drawRect(const Box2d& rect, const StrokeParams& stroke) {
-  snapshot_.impl_->commands.push_back(DrawRectCommand{rect, stroke});
+  AppendSnapshotCommand(snapshot_.impl_->commands, snapshot_.impl_->maximumCommandCount,
+                        snapshot_.impl_->commandLimitExceeded, DrawRectCommand{rect, stroke});
 }
 
 void RenderSnapshotRecorder::drawEllipse(const Box2d& bounds, const StrokeParams& stroke) {
-  snapshot_.impl_->commands.push_back(DrawEllipseCommand{bounds, stroke});
+  AppendSnapshotCommand(snapshot_.impl_->commands, snapshot_.impl_->maximumCommandCount,
+                        snapshot_.impl_->commandLimitExceeded, DrawEllipseCommand{bounds, stroke});
 }
 
 void RenderSnapshotRecorder::drawImage(const ImageResource& image, const ImageParams& params) {
+  if (snapshot_.impl_->commandLimitExceeded) {
+    return;
+  }
+  std::shared_ptr<const ImageResource> sharedImage;
+  const bool cacheable = params.sourceEntity.valid();
+  PathDeduplicator::EntityImageKey key;
+  if (cacheable) {
+    key = PathDeduplicator::EntityImageKey{
+        .registry = params.sourceEntity.registry(),
+        .entity = params.sourceEntity.entity(),
+        .dataPtr = image.data.data(),
+        .dataSize = image.data.size(),
+        .width = image.width,
+        .height = image.height,
+    };
+    if (const auto it = pathDeduplicator_->entityImages.find(key);
+        it != pathDeduplicator_->entityImages.end()) {
+      sharedImage = it->second;
+    }
+  }
+  if (sharedImage == nullptr) {
+    const std::size_t payloadBytes = image.data.size();
+    if (payloadBytes >
+        snapshot_.impl_->maximumCapturedImageBytes - snapshot_.impl_->capturedImageBytes) {
+      snapshot_.impl_->imagePayloadLimitExceeded = true;
+      snapshot_.impl_->commandLimitExceeded = true;
+      snapshot_.impl_->commands.clear();
+      snapshot_.impl_->commands.shrink_to_fit();
+      pathDeduplicator_->entityImages.clear();
+      return;
+    }
+    snapshot_.impl_->capturedImageBytes += payloadBytes;
+    sharedImage = std::make_shared<const ImageResource>(image);
+    if (cacheable) {
+      pathDeduplicator_->entityImages.emplace(key, sharedImage);
+    }
+  }
   ImageParams snapshotParams = params;
-  // Same rule as `drawPath`: a replayed command must not carry a handle into the live document
-  // registry, so backends replaying a snapshot convert the image per draw instead of caching it
-  // on its source entity.
+  // INVARIANT: A replayed command carries no handle into the live registry, or a backend caches the
+  // image on an entity that can be gone.
   snapshotParams.sourceEntity = EntityHandle();
-  snapshot_.impl_->commands.push_back(DrawImageCommand{image, std::move(snapshotParams)});
+  AppendSnapshotCommand(snapshot_.impl_->commands, snapshot_.impl_->maximumCommandCount,
+                        snapshot_.impl_->commandLimitExceeded,
+                        DrawImageCommand{std::move(sharedImage), std::move(snapshotParams)});
+}
+
+bool RenderSnapshotRecorder::reserveCapturedTextPayload(
+    const components::ComputedTextComponent& text, const TextParams& params) {
+  if (snapshot_.impl_->commandLimitExceeded) {
+    return false;
+  }
+  const std::size_t payloadBytes = EstimateCapturedTextPayloadBytes(text, params);
+  if (snapshot_.impl_->capturedTextBytes > snapshot_.impl_->maximumCapturedTextBytes ||
+      payloadBytes >
+          snapshot_.impl_->maximumCapturedTextBytes - snapshot_.impl_->capturedTextBytes) {
+    snapshot_.impl_->textPayloadLimitExceeded = true;
+    snapshot_.impl_->commandLimitExceeded = true;
+    snapshot_.impl_->commands.clear();
+    snapshot_.impl_->commands.shrink_to_fit();
+    pathDeduplicator_->entityImages.clear();
+    return false;
+  }
+  snapshot_.impl_->capturedTextBytes += payloadBytes;
+  return true;
 }
 
 void RenderSnapshotRecorder::drawText(Registry& sourceRegistry,
                                       const components::ComputedTextComponent& text,
                                       const TextParams& params) {
+  if (!reserveCapturedTextPayload(text, params)) {
+    return;
+  }
   DrawTextCommand command;
   command.fontDomain = snapshot_.impl_->resourceMapper.captureTextDomain(sourceRegistry);
   command.text = snapshot_.impl_->resourceMapper.mapComputedText(sourceRegistry, text,
@@ -1098,7 +1485,7 @@ void RenderSnapshotRecorder::drawText(Registry& sourceRegistry,
                               : SnapshotFont();
   };
   if (params.preparedTextDraw) {
-    // Keep the placed glyphs, but replace every source-registry font handle on replay.
+    // INVARIANT: Replace every font handle of the source registry, which can be gone at replay.
     auto prepared = std::make_shared<PreparedTextDraw>(*params.preparedTextDraw);
     command.preparedFonts.reserve(prepared->runs.size());
     size_t glyphOrdinal = 0;
@@ -1117,10 +1504,8 @@ void RenderSnapshotRecorder::drawText(Registry& sourceRegistry,
   }
   command.params.svgGlyphSelector = nullptr;
   if (params.svgGlyphSelector && command.fontDomain) {
-    // The selection names source-registry fonts. Record its order with captured faces once per
-    // root, and let every group draw of the root share the selection replay rebuilds from it.
-    // Without a font domain each replayed draw gets a temporary registry of its own, whose font
-    // entities mean nothing to another draw, so such a draw keeps a selection of its own.
+    // INVARIANT: Share a glyph selection only between draws with a font domain. A draw without one
+    // replays in a temporary registry, whose font entities mean nothing to another draw.
     auto& roots = snapshot_.impl_->svgGlyphRoots;
     const auto [root, inserted] = roots.try_emplace(params.svgGlyphSelector.get(),
                                                     snapshot_.impl_->recordedSvgGlyphRoots.size());
@@ -1133,7 +1518,8 @@ void RenderSnapshotRecorder::drawText(Registry& sourceRegistry,
     command.svgGlyphRoot = root->second;
   }
 #endif
-  snapshot_.impl_->commands.push_back(std::move(command));
+  AppendSnapshotCommand(snapshot_.impl_->commands, snapshot_.impl_->maximumCommandCount,
+                        snapshot_.impl_->commandLimitExceeded, std::move(command));
 }
 
 RendererBitmap RenderSnapshotRecorder::takeSnapshot() const {

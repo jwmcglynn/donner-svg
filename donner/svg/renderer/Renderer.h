@@ -214,6 +214,7 @@ public:
 
   void beginFrameResourceScope() override;
   void endFrameResourceScope() override;
+  [[nodiscard]] std::function<void()> frameUsageRestorer() override;
 
   /**
    * Begins a render pass for the given viewport.
@@ -416,6 +417,7 @@ public:
   /// Forwards bounded-resource diagnostics to the active backend.
   [[nodiscard]] RendererResourceStats resourceStats() const override;
 
+  [[nodiscard]] RendererSurfaceBudget* surfaceBudget() override;
   [[nodiscard]] RendererFilterPreparationBudget* filterPreparationBudget() override;
 
   /// Creates an offscreen renderer of the active backend type.
@@ -466,14 +468,13 @@ public:
   [[nodiscard]] int height() const override;
 
 private:
-  // The public constructor selects the scheduler in the caller, always inlined, so a caller whose
-  // options are constant and select no scheduler (such as `RendererThreading::Serial`) links
-  // neither the default scheduler nor the scheduled style pass. A size-optimized build would not
-  // inline it otherwise, and the editor's WebAssembly module, whose renderers are serial, would
-  // carry both. The options must reach this constructor at the call site: forwarding them through
-  // `std::make_unique` or `std::optional::emplace` keeps both branches, so construct the renderer
-  // there and move it. `//donner/editor/wasm:wasm_geode_package_size_tests` fails if the editor's
-  // module links either.
+  /// Creates the backend with the scheduler that the public constructor selected. That constructor
+  /// is always inlined, so a caller with constant options that select no scheduler (such as
+  /// `RendererThreading::Serial`) links neither the default scheduler nor the scheduled style pass.
+  /// The options must be visible at the call site: `std::make_unique` and `std::optional::emplace`
+  /// forward them and keep both branches, so construct the renderer there and move it.
+  /// `//donner/editor/wasm:wasm_geode_package_size_tests` fails if the module of the editor links
+  /// either.
   Renderer(const RendererOptions& options, StylePassScheduler preparationScheduler);
 
 #if DONNER_THREADING_ENABLED

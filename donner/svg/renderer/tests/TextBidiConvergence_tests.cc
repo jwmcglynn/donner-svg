@@ -1,7 +1,6 @@
 /// @file
 /// Independent outline controls for ordinary mixed-direction text.
 #include <gmock/gmock.h>
-#include <gtest/gtest-spi.h>
 #include <gtest/gtest.h>
 
 #include <algorithm>
@@ -167,10 +166,9 @@ TEST_F(TextBidiConvergence, LatinOutlineControlMatchesText) {
   SCOPED_TRACE(ActiveRendererBackendName());
   ASSERT_THAT(actual.dimensions, testing::Eq(Vector2i(260, 100)));
   ASSERT_THAT(expected.pixels, testing::Not(testing::IsEmpty()));
-  EXPECT_NONFATAL_FAILURE(
-      editor::tests::CompareBitmapToBitmap(expected, empty, "bidi_latin_outline_control_visible",
-                                           editor::tests::PixelmatchIdentityParams()),
-      "pixels differ");
+  EXPECT_THAT(
+      editor::tests::IdentityMismatchCount(expected, empty, "bidi_latin_outline_control_visible"),
+      testing::Gt(0));
   editor::tests::CompareBitmapToBitmap(actual, expected, "bidi_latin_outline_control",
                                        editor::tests::PixelmatchIdentityParams());
 }
@@ -185,10 +183,9 @@ TEST_F(TextBidiConvergence, LatinArabicAndPunctuationKeepTheirOwnDirectionsWithS
   SCOPED_TRACE(ActiveRendererBackendName());
   ASSERT_THAT(actual.dimensions, testing::Eq(Vector2i(260, 100)));
   ASSERT_THAT(expected.pixels, testing::Not(testing::IsEmpty()));
-  EXPECT_NONFATAL_FAILURE(
-      editor::tests::CompareBitmapToBitmap(expected, empty, "bidi_mixed_scripts_spacing_visible",
-                                           editor::tests::PixelmatchIdentityParams()),
-      "pixels differ");
+  EXPECT_THAT(
+      editor::tests::IdentityMismatchCount(expected, empty, "bidi_mixed_scripts_spacing_visible"),
+      testing::Gt(0));
   editor::tests::CompareBitmapToBitmap(actual, expected, "bidi_mixed_scripts_spacing",
                                        editor::tests::PixelmatchIdentityParams());
 }
@@ -202,10 +199,9 @@ TEST_F(TextBidiConvergence, ArabicFirstKeepsLatinAndPunctuationInLeftToRightPara
   SCOPED_TRACE(ActiveRendererBackendName());
   ASSERT_THAT(actual.dimensions, testing::Eq(Vector2i(260, 100)));
   ASSERT_THAT(expected.pixels, testing::Not(testing::IsEmpty()));
-  EXPECT_NONFATAL_FAILURE(
-      editor::tests::CompareBitmapToBitmap(expected, empty, "bidi_arabic_first_paragraph_visible",
-                                           editor::tests::PixelmatchIdentityParams()),
-      "pixels differ");
+  EXPECT_THAT(
+      editor::tests::IdentityMismatchCount(expected, empty, "bidi_arabic_first_paragraph_visible"),
+      testing::Gt(0));
   editor::tests::CompareBitmapToBitmap(actual, expected, "bidi_arabic_first_paragraph",
                                        editor::tests::PixelmatchIdentityParams());
 }
@@ -218,10 +214,9 @@ TEST_F(TextBidiConvergence, ArabicJoiningAcrossPaintSpansPreservesSourceColors) 
   SCOPED_TRACE(ActiveRendererBackendName());
   ASSERT_THAT(actual.dimensions, testing::Eq(Vector2i(260, 100)));
   ASSERT_THAT(expected.pixels, testing::Not(testing::IsEmpty()));
-  EXPECT_NONFATAL_FAILURE(
-      editor::tests::CompareBitmapToBitmap(expected, empty, "bidi_arabic_span_paint_visible",
-                                           editor::tests::PixelmatchIdentityParams()),
-      "pixels differ");
+  EXPECT_THAT(
+      editor::tests::IdentityMismatchCount(expected, empty, "bidi_arabic_span_paint_visible"),
+      testing::Gt(0));
   editor::tests::CompareBitmapToBitmap(actual, expected, "bidi_arabic_span_paint",
                                        editor::tests::PixelmatchIdentityParams());
 }
@@ -237,10 +232,8 @@ TEST_F(TextBidiConvergence, InlineOverrideKeepsArabicJoiningInMixedScripts) {
   const auto empty = renderEmpty();
   SCOPED_TRACE(ActiveRendererBackendName());
   ASSERT_THAT(expected.pixels, testing::Not(testing::IsEmpty()));
-  EXPECT_NONFATAL_FAILURE(
-      editor::tests::CompareBitmapToBitmap(expected, empty, "bidi_inline_override_visible",
-                                           editor::tests::PixelmatchIdentityParams()),
-      "pixels differ");
+  EXPECT_THAT(editor::tests::IdentityMismatchCount(expected, empty, "bidi_inline_override_visible"),
+              testing::Gt(0));
   for (const std::string_view unicodeBidi : {"bidi-override", "isolate-override"}) {
     SCOPED_TRACE(unicodeBidi);
     const auto actual = renderText("X<tspan direction='rtl' unicode-bidi='" +
@@ -258,10 +251,8 @@ TEST_F(TextBidiConvergence, PositionOnJoinerDoesNotDiscardFollowingVisibleGlyphs
   const auto expected = renderText("<tspan x='20 60'>אב\u200dג</tspan>", 0, "MPLUS1p-Regular.ttf");
   const auto empty = renderEmpty();
   SCOPED_TRACE(ActiveRendererBackendName());
-  EXPECT_NONFATAL_FAILURE(
-      editor::tests::CompareBitmapToBitmap(expected, empty, "bidi_joiner_expected_visible",
-                                           editor::tests::PixelmatchIdentityParams()),
-      "pixels differ");
+  EXPECT_THAT(editor::tests::IdentityMismatchCount(expected, empty, "bidi_joiner_expected_visible"),
+              testing::Gt(0));
   editor::tests::CompareBitmapToBitmap(actual, expected, "bidi_joiner_position_boundary",
                                        editor::tests::PixelmatchIdentityParams());
 }

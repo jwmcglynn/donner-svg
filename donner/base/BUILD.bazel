@@ -243,6 +243,7 @@ donner_cc_library(
         "tests/ScopedEnvironmentVariable.h",
         "tests/ScopedCommaDecimalGlobalLocale.h",
         "tests/ScopedCommaDecimalNumericLocale.h",
+        "tests/StackUseTestUtils.h",
         "tests/TestTempDir.h",
     ],
     copts = ["-frtti"],

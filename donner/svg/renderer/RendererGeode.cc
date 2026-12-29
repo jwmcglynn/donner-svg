@@ -10992,6 +10992,16 @@ void RendererGeode::endFrameResourceScope() {
   --impl_->frameResourceScopeDepth;
 }
 
+std::function<void()> RendererGeode::frameUsageRestorer() {
+  return [impl = impl_.get(), draws = *impl_->drawBudget, geometry = *impl_->geometryBudget,
+          text = *impl_->textMaterializationBudget, filters = *impl_->filterExecutionBudget] {
+    *impl->drawBudget = draws;
+    *impl->geometryBudget = geometry;
+    *impl->textMaterializationBudget = text;
+    *impl->filterExecutionBudget = filters;
+  };
+}
+
 int RendererGeode::width() const {
   return impl_->pixelWidth;
 }
@@ -12794,6 +12804,10 @@ std::unique_ptr<RendererInterface> RendererGeode::createOffscreenInstance() cons
   renderer->impl_->documentGeometryLimits = impl_->documentGeometryLimits;
   renderer->impl_->documentGeometryFrameState = impl_->documentGeometryFrameState;
   return renderer;
+}
+
+RendererSurfaceBudget* RendererGeode::surfaceBudget() {
+  return impl_->surfaceBudget.get();
 }
 
 RendererFilterPreparationBudget* RendererGeode::filterPreparationBudget() {
