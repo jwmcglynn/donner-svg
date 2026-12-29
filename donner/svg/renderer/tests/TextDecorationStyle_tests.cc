@@ -149,6 +149,81 @@ TEST(TextDecorationStyle, SidewaysLinesTurnHorizontalDecorations) {
   }
 }
 
+/// CSS Text Decoration 3, section 2: an inline box with a decoration applies it "to all its
+/// fragments", and the lines "are drawn across all text (including white space, letter spacing, and
+/// word spacing) except spacing (white space, letter spacing, and word spacing) at the beginning
+/// and end of a line". Five glyphs in a 35px wide area give a line from x=10 to x=40 and one from
+/// x=10 to x=30, so each has a band of that length.
+TEST(TextDecorationStyle, EveryWrappedLineIsDecoratedToItsEnd) {
+  const auto wrappedText = [](std::string_view decoration) {
+    return "<text x='10' y='40' font-size='20' fill='red' style='inline-size:35px;"
+           "line-height:30px;overflow-wrap:anywhere;text-decoration:" +
+           std::string(decoration) + ";text-decoration-thickness:2px'>XXXXX</text>";
+  };
+  std::string glyphs;
+  for (const std::string_view position :
+       {"x='10' y='38'", "x='20' y='38'", "x='30' y='38'", "x='10' y='68'", "x='20' y='68'"}) {
+    glyphs += "<rect " + std::string(position) + " width='1' height='2' fill='red'/>";
+  }
+  {
+    SCOPED_TRACE("Premise: the text has three glyphs on its first line and two on its second");
+    editor::tests::CompareBitmapToBitmap(RenderDecorationScene(wrappedText("none")),
+                                         RenderDecorationScene(glyphs), "decoration_wrapped_glyphs",
+                                         editor::tests::PixelmatchIdentityParams());
+  }
+
+  struct Case {
+    std::string_view line;
+    int firstTop;
+    int secondTop;
+  };
+  for (const Case& c :
+       {Case{"underline", 41, 71}, Case{"overline", 23, 53}, Case{"line-through", 31, 61}}) {
+    SCOPED_TRACE(c.line);
+    const std::string bands = "<rect x='10' y='" + std::to_string(c.firstTop) +
+                              "' width='30' height='2' fill='red'/><rect x='10' y='" +
+                              std::to_string(c.secondTop) + "' width='20' height='2' fill='red'/>";
+    editor::tests::CompareBitmapToBitmap(
+        RenderDecorationScene(wrappedText(c.line)), RenderDecorationScene(bands + glyphs),
+        "decoration_wrapped_" + std::string(c.line), editor::tests::PixelmatchIdentityParams());
+  }
+}
+
+/// CSS Text Decoration 3, section 2, draws one line across all text of a line box, so the dashes
+/// do not start again at each glyph. A 4px thickness gives 12px dashes, one every 20px.
+TEST(TextDecorationStyle, DashesRunAcrossAWrappedLine) {
+  const std::string glyphs =
+      "<rect x='10' y='38' width='1' height='2' fill='red'/>"
+      "<rect x='20' y='38' width='1' height='2' fill='red'/>"
+      "<rect x='30' y='38' width='1' height='2' fill='red'/>"
+      "<rect x='10' y='68' width='1' height='2' fill='red'/>"
+      "<rect x='20' y='68' width='1' height='2' fill='red'/>";
+  editor::tests::CompareBitmapToBitmap(
+      RenderDecorationScene(
+          "<text x='10' y='40' font-size='20' fill='red' style='inline-size:35px;line-height:30px;"
+          "overflow-wrap:anywhere;text-decoration:underline dashed;"
+          "text-decoration-thickness:4px'>XXXXX</text>"),
+      RenderDecorationScene("<rect x='10' y='40' width='12' height='4' fill='red'/>"
+                            "<rect x='30' y='40' width='10' height='4' fill='red'/>"
+                            "<rect x='10' y='70' width='12' height='4' fill='red'/>" +
+                            glyphs),
+      "decoration_wrapped_dashed", editor::tests::PixelmatchIdentityParams());
+}
+
+/// Glyphs that `rotate` turns have a decoration each. The first one is the last of its line, so its
+/// decoration must not depend on where the second line starts.
+TEST(TextDecorationStyle, RotatedGlyphAtTheEndOfALineKeepsItsDecoration) {
+  editor::tests::CompareBitmapToBitmap(
+      RenderDecorationScene(
+          "<text x='10 10' y='40 70' rotate='0 90' font-size='20' fill='red' "
+          "style='text-decoration:underline;text-decoration-thickness:2px'>XX</text>"),
+      RenderDecorationScene("<rect x='10' y='41' width='10' height='2' fill='red'/>"
+                            "<rect x='10' y='38' width='1' height='2' fill='red'/>"
+                            "<rect x='7' y='70' width='2' height='10' fill='red'/>"
+                            "<rect x='10' y='70' width='2' height='1' fill='red'/>"),
+      "decoration_rotated_line_end", editor::tests::PixelmatchIdentityParams());
+}
+
 /// Path data for a unit-radius dot: four cubic quarter-circles with the standard 0.5522847498
 /// control distance. A `<circle>` element may use a backend's own circle primitive instead, so the
 /// scene spells out the curve.
