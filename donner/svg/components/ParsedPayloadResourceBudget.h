@@ -164,7 +164,6 @@ public:
 
   /// Release every parsed-payload reservation owned by one entity.
   void release(Entity entity) {
-    changed_ = true;
     for (std::size_t index = 0; index < reservations_.size(); ++index) {
       auto& categoryReservations = reservations_[index];
       if (auto it = categoryReservations.find(entity); it != categoryReservations.end()) {
@@ -175,6 +174,7 @@ public:
           family_->release(DocumentResourceFamilyBudget::Kind::ParsedPayload, bytes);
         }
         categoryReservations.erase(it);
+        changed_ = true;
       }
     }
   }

@@ -36,8 +36,9 @@ std::optional<std::size_t> AttributePayloadBytes(
 
 /**
  * Reserve the bytes of the attributes that \p element has now, or mark it with \ref
- * NoAttributeRoomComponent if they do not fit. An element outside of the document tree reserves
- * nothing.
+ * NoAttributeRoomComponent if they do not fit. The bytes stay reserved until the element is
+ * destroyed, also if it is removed from the document. Does nothing for an element outside of the
+ * document tree.
  *
  * @param element Element whose attributes were set, or that was inserted.
  * @return False if the attributes do not fit.

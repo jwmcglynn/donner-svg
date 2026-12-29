@@ -821,9 +821,9 @@ private:
    * reserved bytes changed. This runs at the end of each change, see
    * \ref DocumentState::setFinishChange.
    *
-   * Texts and style sheets keep the bytes that they have and take no part in this. If they fill
-   * most of the budget, other elements can have room for their attributes than after a parse of the
-   * same document.
+   * Texts, style sheets and removed elements that are not destroyed yet keep the bytes that they
+   * have and take no part in this. If they fill most of the budget, other elements can have room
+   * for their attributes than after a parse of the same document.
    *
    * @param registry Registry of the document.
    */
