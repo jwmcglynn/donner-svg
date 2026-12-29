@@ -2,7 +2,6 @@
 /// An animated filter value is presented without replacing the authored one: getters and typed
 /// state keep the authored value, edits during playback change it, and it returns afterwards.
 #include <gmock/gmock.h>
-#include <gtest/gtest-spi.h>
 #include <gtest/gtest.h>
 
 #include <functional>
@@ -84,12 +83,7 @@ RendererBitmap RenderAuthored(std::string_view primitives) {
 void ExpectPixelsDiffer(const RendererBitmap& actual, const RendererBitmap& expected,
                         std::string_view label) {
   SCOPED_TRACE(label);
-  int mismatchedPixels = -1;
-  EXPECT_NONFATAL_FAILURE(
-      editor::tests::CompareBitmapToBitmap(
-          actual, expected, label, editor::tests::PixelmatchIdentityParams(), &mismatchedPixels),
-      "pixels differ");
-  EXPECT_GT(mismatchedPixels, 0);
+  EXPECT_THAT(editor::tests::IdentityMismatchCount(actual, expected, label), testing::Gt(0));
 }
 
 /// The element `#p` of \p document.

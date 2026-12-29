@@ -15,11 +15,11 @@ using css::Token;
 
 class ReferenceVisitor {
 public:
-  ReferenceVisitor(std::string_view source,
+  ReferenceVisitor(const Registry& registry, std::string_view source,
                    const std::function<bool(const CssSourceReference&)>& visit,
                    const std::function<std::optional<bool>(std::string_view)>& hasValue,
                    const CssSourceReferenceHooks& hooks)
-      : source_(source), visit_(visit), hasValue_(hasValue), hooks_(hooks) {}
+      : registry_(registry), source_(source), visit_(visit), hasValue_(hasValue), hooks_(hooks) {}
 
   bool walk(std::span<const ComponentValue> values, std::size_t depth = 0) {
     if (depth > css::parser::details::ComponentValueParsingContext::kMaximumNestingDepth) {
@@ -64,7 +64,7 @@ private:
   }
 
   bool fragment(const RcString& url, std::size_t start, std::size_t length) const {
-    const RcString id = svg::Reference(url).sameDocumentId();
+    const RcString id = svg::Reference(url).sameDocumentId(registry_);
     if (id.empty() || !length || start > source_.size() || length > source_.size() - start) {
       return true;
     }
@@ -159,6 +159,7 @@ private:
     return fragment(url->value, *token.offset().offset + url->payloadOffset, url->payloadLength);
   }
 
+  const Registry& registry_;
   std::string_view source_;
   const std::function<bool(const CssSourceReference&)>& visit_;
   const std::function<std::optional<bool>(std::string_view)>& hasValue_;
@@ -168,12 +169,12 @@ private:
 };
 }  // namespace
 
-bool VisitCssSourceReferences(std::span<const css::ComponentValue> values,
+bool VisitCssSourceReferences(const Registry& registry, std::span<const css::ComponentValue> values,
                               std::string_view cssSource,
                               const std::function<bool(const CssSourceReference&)>& visit,
                               const std::function<std::optional<bool>(std::string_view)>& hasValue,
                               const CssSourceReferenceHooks& hooks) {
-  return ReferenceVisitor(cssSource, visit, hasValue, hooks).walk(values);
+  return ReferenceVisitor(registry, cssSource, visit, hasValue, hooks).walk(values);
 }
 
 }  // namespace donner::editor

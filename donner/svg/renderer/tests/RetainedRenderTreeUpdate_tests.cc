@@ -21,6 +21,7 @@
 #include <vector>
 
 #include "donner/base/ParseWarningSink.h"
+#include "donner/base/ThreadingConfig.h"
 #include "donner/base/Transform.h"
 #include "donner/base/tests/OptionalTestUtils.h"
 #include "donner/editor/tests/BitmapGoldenCompare.h"
@@ -835,6 +836,9 @@ TEST(RetainedRenderTreeUpdateTest, GameFramesMatchFullRebuild) {
 }
 
 TEST(RetainedRenderTreeUpdateTest, ConcurrentDomFramesMatchFullRebuild) {
+  if (!kThreadingEnabled) {
+    GTEST_SKIP() << "Documents have no locks without threading";
+  }
   // Fetching an external document while a renderer holds the document is refused in ConcurrentDom
   // mode, so this covers a same-document scene.
   SVGDocument retained = Parse(kOpacityScene);

@@ -1775,8 +1775,10 @@ class CommentPolicyTests(unittest.TestCase):
         self._assert_each([(1, self._NEW)], ("// Parses a name.\n" + linked,))
 
     def test_todo_allowlist_caps_existing_sites(self):
-        path = "donner/svg/components/shadow/ShadowTreeSystem.cc"
-        self.assertEqual(2, check_banned_patterns._UNLINKED_TODO_ALLOWLIST[path])
+        path = "donner/svg/Example.cc"
+        patcher = mock.patch.dict(check_banned_patterns._UNLINKED_TODO_ALLOWLIST, {path: 2})
+        patcher.start()
+        self.addCleanup(patcher.stop)
         site = "// TODO: Later.\n\n"
         self.assertEqual([], self._errors(site * 2, path=path))
         self.assertEqual(

@@ -5,6 +5,8 @@
 #include "donner/base/parser/DataUrlParser.h"
 #include "donner/svg/components/AttachedIdLookup.h"
 #include "donner/svg/components/ElementTypeComponent.h"
+#include "donner/svg/components/SVGDocumentContext.h"
+#include "donner/svg/resources/UrlReference.h"
 
 namespace donner::svg {
 
@@ -43,6 +45,14 @@ bool Reference::isExternal() const {
   const std::string_view view(stripped);
 
   return !view.empty() && !view.starts_with('#') && !view.starts_with(kDataScheme);
+}
+
+bool Reference::isExternal(const Registry& registry) const {
+  if (!isExternal()) {
+    return false;
+  }
+  const auto* context = registry.ctx().find<const components::SVGDocumentContext>();
+  return context == nullptr || !IsSameDocumentUrl(context->documentUrl, href);
 }
 
 bool Reference::hasSafeRepresentation() const {
@@ -109,8 +119,19 @@ RcString Reference::sameDocumentId() const {
   return isExternal() ? RcString() : decodedFragment();
 }
 
+RcString Reference::sameDocumentId(const Registry& registry) const {
+  return isExternal(registry) ? RcString() : decodedFragment();
+}
+
+RcString Reference::withId(std::string_view id) const {
+  const RcString stripped = url();
+  const std::string_view view(stripped);
+  return RcString(std::string(view.substr(0, FindFragmentDelimiter(stripped))) +
+                  UrlForId(id).str());
+}
+
 std::optional<ResolvedReference> Reference::resolve(Registry& registry) const {
-  return isExternal() ? std::nullopt : resolveFragment(registry);
+  return isExternal(registry) ? std::nullopt : resolveFragment(registry);
 }
 
 std::optional<ResolvedReference> Reference::resolveFragment(Registry& registry) const {

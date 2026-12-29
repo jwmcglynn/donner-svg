@@ -254,7 +254,8 @@ private:
     }
   }
 
-  // A union is about a third smaller in code than `std::variant` here, and has no third state.
+  /// Holds the value or the error, as `hasValue_` selects. A union generates less code here than
+  /// `std::variant` and has no valueless state.
   union {
     T value_;
     E error_;

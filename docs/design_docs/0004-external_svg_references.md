@@ -58,6 +58,8 @@ loading set, it returns `std::nullopt`.
 Parses href strings into their document URL and fragment components. Supports same-document
 (`#id`), external whole-document (`file.svg`), and external fragment (`file.svg#id`) references.
 Data URLs are treated as non-external.
+In a document with a URL (`SVGDocument::Settings::documentUrl`), a reference to that URL is also
+same-document. `Reference::isExternal(const Registry&)` compares them.
 
 **`ProcessingMode`** (`donner/svg/core/ProcessingMode.h`)
 
@@ -112,10 +114,11 @@ bool isLoading(const RcString& resolvedUrl) const;
 
 ```cpp
 bool isExternal() const;                   // true for "file.svg" or "file.svg#id"
+bool isExternal(const Registry&) const;    // the same, but false for the URL of the document
 std::string_view documentUrl() const;      // "file.svg" from "file.svg#id"
 std::string_view fragment() const;         // "id" from "file.svg#id" or "#id"
 
-// Resolve same-document "#id" references.
+// Resolve same-document references such as "#id".
 std::optional<ResolvedReference> resolve(Registry& registry) const;
 
 // Resolve fragment against an external document's registry.

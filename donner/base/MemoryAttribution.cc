@@ -48,9 +48,7 @@ ProbeState& State() {
 void RaiseHighWater(std::atomic<std::uint64_t>& highWater, std::uint64_t value) {
   std::uint64_t previous = highWater.load(std::memory_order_relaxed);
   while (value > previous &&
-         !highWater.compare_exchange_weak(previous, value, std::memory_order_relaxed)) {
-    // `previous` is refreshed by the failed exchange; retry against it.
-  }
+         !highWater.compare_exchange_weak(previous, value, std::memory_order_relaxed)) {}
 }
 
 /// Bytes in allocated malloc blocks right now, or -1 where the platform does
@@ -70,8 +68,8 @@ void FillProcessTotals(MemoryAttributionSample& sample) {
 #ifdef __EMSCRIPTEN__
   sample.wasmHeapBytes = static_cast<std::uint64_t>(emscripten_get_heap_size());
   const struct mallinfo info = mallinfo();
-  // `mallinfo` fields are `int`; the editor's ceiling is 512 MiB so they cannot
-  // wrap, but clamp negatives rather than sign-extending them into the sample.
+  // INVARIANT: `mallinfo` fields are `int`. Clamp negative values, or sign extension reports a
+  // wrapped count as almost 2^64 bytes.
   const auto nonNegative = [](int value) {
     return value < 0 ? std::uint64_t{0} : static_cast<std::uint64_t>(value);
   };
@@ -208,7 +206,7 @@ ScopedHeapDelta::ScopedHeapDelta(MemoryStage stage)
 
 ScopedHeapDelta::~ScopedHeapDelta() {
   if (startLiveBytes_ < 0) {
-    return;  // Platform does not expose live heap bytes; nothing to attribute.
+    return;
   }
   const std::int64_t delta = LiveHeapBytes() - startLiveBytes_;
   StageCounters& counters = State().stages[static_cast<std::size_t>(stage_)];
@@ -216,9 +214,7 @@ ScopedHeapDelta::~ScopedHeapDelta() {
   counters.cumulativeNet.fetch_add(delta, std::memory_order_relaxed);
   std::int64_t previousMax = counters.maxNet.load(std::memory_order_relaxed);
   while (delta > previousMax &&
-         !counters.maxNet.compare_exchange_weak(previousMax, delta, std::memory_order_relaxed)) {
-    // `previousMax` is refreshed by the failed exchange; retry against it.
-  }
+         !counters.maxNet.compare_exchange_weak(previousMax, delta, std::memory_order_relaxed)) {}
 }
 
 }  // namespace donner
