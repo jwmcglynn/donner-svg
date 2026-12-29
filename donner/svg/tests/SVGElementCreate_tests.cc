@@ -524,6 +524,167 @@ TEST(SVGElementCreate, RemovedElementWithItsOwnDefaultNamespaceKeepsItsPrefix) {
   EXPECT_THAT(element.lastChild(), Optional(IsElement(ElementType::Unknown, "d")));
 }
 
+constexpr std::string_view kXlinkUri = "http://www.w3.org/1999/xlink";
+
+xml::XMLQualifiedName XlinkDeclaration() {
+  return xml::XMLQualifiedName("xmlns", "xlink");
+}
+
+/// An element of a document made by code, which has no namespace declaration, with a `<rect>`.
+struct GroupWithRect {
+  explicit GroupWithRect(SVGDocument& document)
+      : group(SVGGElement::Create(document)), rect(SVGRectElement::Create(document)) {
+    EXPECT_THAT(group.appendChild(rect), Succeeds());
+  }
+
+  SVGGElement group;
+  SVGRectElement rect;
+};
+
+TEST(SVGElementNamespace, DeclaringAPrefixKeepsADocumentMadeByCode) {
+  SVGDocument document;
+  GroupWithRect elements(document);
+  SVGSVGElement root = document.svgElement();
+  ASSERT_THAT(root.appendChild(elements.group), Succeeds());
+
+  ASSERT_THAT(root.setAttribute(XlinkDeclaration(), kXlinkUri), Succeeds());
+  EXPECT_THAT(root, IsElement(ElementType::SVG, "svg"));
+  EXPECT_THAT(elements.group, IsElement(ElementType::G, "g"));
+  EXPECT_THAT(elements.rect, IsElement(ElementType::Rect, "rect"));
+
+  root.removeAttribute(XlinkDeclaration());
+  EXPECT_THAT(root, IsElement(ElementType::SVG, "svg"));
+  EXPECT_THAT(elements.rect, IsElement(ElementType::Rect, "rect"));
+}
+
+TEST(SVGElementNamespace, RemovingADeclarationThatIsNotThereChangesNothing) {
+  SVGDocument document;
+  GroupWithRect elements(document);
+  SVGSVGElement root = document.svgElement();
+  ASSERT_THAT(root.appendChild(elements.group), Succeeds());
+
+  root.removeAttribute("xmlns");
+  EXPECT_THAT(root, IsElement(ElementType::SVG, "svg"));
+  EXPECT_THAT(elements.rect, IsElement(ElementType::Rect, "rect"));
+
+  ASSERT_THAT(root.setAttribute(XlinkDeclaration(), kXlinkUri), Succeeds());
+  xml::XMLNode::TryCast(root.unsafeEntityHandle())->removeAttribute("xmlns");
+  EXPECT_THAT(root, IsElement(ElementType::SVG, "svg"));
+  EXPECT_THAT(elements.rect, IsElement(ElementType::Rect, "rect"));
+}
+
+TEST(SVGElementNamespace, DeclaringAPrefixKeepsAnElementWithoutAParent) {
+  for (const bool hasView : {false, true}) {
+    SCOPED_TRACE(hasView ? "with a view" : "without a view");
+    std::optional<source::SourceView> view;
+    if (hasView) {
+      view = OpenDocument(R"(<svg xmlns="http://www.w3.org/2000/svg"/>)");
+    }
+    SVGDocument document = hasView ? view->document() : SVGDocument();
+    GroupWithRect elements(document);
+
+    ASSERT_THAT(elements.group.setAttribute({"xmlns", "a"}, "urn:a"), Succeeds());
+    EXPECT_THAT(elements.group, IsElement(ElementType::G, "g"));
+    EXPECT_THAT(elements.rect, IsElement(ElementType::Rect, "rect"));
+
+    ASSERT_THAT(document.svgElement().appendChild(elements.group), Succeeds());
+    EXPECT_THAT(elements.group, IsElement(ElementType::G, "g"));
+    EXPECT_THAT(elements.group.getAttribute("xmlns"), Eq(std::nullopt));
+    if (hasView) {
+      EXPECT_THAT(view->sourceText(), HasSubstr(R"(<g xmlns:a="urn:a"><rect/></g>)"));
+    }
+  }
+}
+
+TEST(SVGElementNamespace, DeclaringAPrefixKeepsARemovedElement) {
+  source::SourceView view =
+      OpenDocument(R"(<svg xmlns="http://www.w3.org/2000/svg"><g id="e"><rect/></g></svg>)");
+  SVGElement group = ElementById(view.document(), "e");
+  const SVGElement rect = group.firstChild().value();
+  group.remove();
+
+  ASSERT_THAT(group.setAttribute(XlinkDeclaration(), kXlinkUri), Succeeds());
+  EXPECT_THAT(group, IsElement(ElementType::G, "g"));
+  EXPECT_THAT(rect, IsElement(ElementType::Rect, "rect"));
+  group.removeAttribute(XlinkDeclaration());
+  EXPECT_THAT(rect, IsElement(ElementType::Rect, "rect"));
+
+  ASSERT_THAT(view.document().svgElement().appendChild(group), Succeeds());
+  EXPECT_THAT(view.sourceText(), HasSubstr(R"(<g id="e"><rect/></g>)"));
+}
+
+TEST(SVGElementNamespace, ADeclarationOfTheOwnPrefixChangesTheElement) {
+  SVGDocument document;
+  GroupWithRect elements(document);
+  ASSERT_THAT(document.svgElement().appendChild(elements.group), Succeeds());
+
+  ASSERT_THAT(elements.group.setAttribute("xmlns", "urn:other"), Succeeds());
+  EXPECT_THAT(elements.group, IsElement(ElementType::Unknown, "g"));
+  EXPECT_THAT(elements.rect, IsElement(ElementType::Unknown, "rect"));
+  EXPECT_THAT(document.svgElement(), IsElement(ElementType::SVG, "svg"));
+
+  elements.group.removeAttribute("xmlns");
+  EXPECT_THAT(elements.group, IsElement(ElementType::G, "g"));
+  EXPECT_THAT(elements.rect, IsElement(ElementType::Rect, "rect"));
+}
+
+TEST(SVGElementNamespace, InsertElementKeepsTheNamespaceWithoutADeclaration) {
+  SVGDocument document;
+  GroupWithRect elements(document);
+  ASSERT_THAT(document.insertElement(document.svgElement(), elements.group).applied,
+              testing::IsTrue());
+  EXPECT_THAT(elements.group, IsElement(ElementType::G, "g"));
+  EXPECT_THAT(elements.rect, IsElement(ElementType::Rect, "rect"));
+
+  const SVGGElement parent = SVGGElement::Create(document);
+  SVGCircleElement circle = SVGCircleElement::Create(document);
+  ASSERT_THAT(document.insertElement(parent, circle).applied, testing::IsTrue());
+  EXPECT_THAT(circle, IsElement(ElementType::Circle, "circle"));
+}
+
+TEST(SVGElementNamespace, InsertElementKeepsTheNamespaceInAParentWithoutAParent) {
+  source::SourceView view =
+      OpenDocument(R"(<svg xmlns="http://www.w3.org/2000/svg"><g id="e"/></svg>)");
+  SVGDocument& document = view.document();
+  const SVGGElement parent = SVGGElement::Create(document);
+  GroupWithRect elements(document);
+  ASSERT_THAT(document.insertElement(parent, elements.group).applied, testing::IsTrue());
+  EXPECT_THAT(elements.group, IsElement(ElementType::G, "g"));
+  EXPECT_THAT(elements.rect, IsElement(ElementType::Rect, "rect"));
+
+  ASSERT_THAT(ElementById(document, "e").appendChild(parent), Succeeds());
+  EXPECT_THAT(view.sourceText(), HasSubstr(R"(<g id="e"><g><g><rect/></g></g></g>)"));
+}
+
+// The namespace of an XML element is known when it is in the document.
+TEST(SVGElementNamespace, XmlChildrenOfADetachedElementGetTheirTypesInTheDocument) {
+  SVGDocument document = OpenDocument(R"(<svg xmlns="http://www.w3.org/2000/svg"/>)").document();
+  SVGGElement parent = SVGGElement::Create(document);
+  const SVGGElement group = SVGGElement::Create(document);
+  ASSERT_THAT(document.insertElement(parent, group).applied, testing::IsTrue());
+  xml::XMLDocument xmlDocument = document.xmlDocument();
+  xml::XMLNode groupNode = xml::XMLNode::TryCast(group.unsafeEntityHandle()).value();
+  ASSERT_THAT(groupNode.appendChild(xml::XMLNode::CreateElementNode(xmlDocument, "circle")),
+              Succeeds());
+
+  ASSERT_THAT(parent.setAttribute(XlinkDeclaration(), kXlinkUri), Succeeds());
+  ASSERT_THAT(document.insertElement(document.svgElement(), parent).applied, testing::IsTrue());
+  EXPECT_THAT(group.firstChild(), Optional(IsElement(ElementType::Circle, "circle")));
+}
+
+TEST(SVGElementNamespace, XmlElementsInADocumentMadeByCodeAreSvgElements) {
+  SVGDocument document;
+  ASSERT_THAT(document.svgElement().setAttribute(XlinkDeclaration(), kXlinkUri), Succeeds());
+  xml::XMLDocument xmlDocument = document.xmlDocument();
+  xml::XMLNode root = xml::XMLNode::TryCast(document.svgElement().unsafeEntityHandle()).value();
+  ASSERT_THAT(root.appendChild(xml::XMLNode::CreateElementNode(xmlDocument, "rect")), Succeeds());
+  ASSERT_THAT(root.appendChild(xml::XMLNode::CreateElementNode(xmlDocument, {"x", "rect"})),
+              Succeeds());
+  EXPECT_THAT(document.svgElement().firstChild(), Optional(IsElement(ElementType::Rect, "rect")));
+  EXPECT_THAT(document.svgElement().lastChild(),
+              Optional(IsElement(ElementType::Unknown, "x:rect")));
+}
+
 TEST(SVGElementCreate, WorksWithConcurrentDom) {
   SVGDocument document;
   document.setThreadingMode(ThreadingMode::ConcurrentDom);
