@@ -2509,6 +2509,14 @@ TEST(TextEngineScriptedTest, VerticalTextPathLengthScalesInlineOffsetsWithoutSca
                 GlyphRotateDegreesIs(DoubleNear(0.0, 1e-9))),
           AllOf(GlyphXPositionIs(DoubleNear(2.0, 1e-9)), GlyphYPositionIs(DoubleNear(34.0, 1e-9)),
                 GlyphRotateDegreesIs(DoubleNear(0.0, 1e-9)))))));
+  // The offsets that a glyph records from its pen are those of its placement.
+  EXPECT_THAT(
+      runs,
+      ElementsAre(RunGlyphsAre(testing::Each(AllOf(
+          Field("verticalInlineOffset", &TextGlyph::verticalInlineOffset,
+                ::testing::Optional(DoubleNear(6.0, 1e-9))),
+          Field("verticalOriginOffset", &TextGlyph::verticalOriginOffset, DoubleNear(6.0, 1e-9)),
+          Field("verticalCrossOffset", &TextGlyph::verticalCrossOffset, DoubleNear(2.0, 1e-9)))))));
 }
 
 TEST(TextEngineScriptedTest, TextPathLengthAdjustsAdvancesBeforeCurvedPlacement) {
@@ -3838,12 +3846,13 @@ TEST(TextEngineScriptedTest, VerticalTextPathCachedLengthUsesOneInlineAdvance) {
       const double advance = adjusted ? 24.0 : 12.0;
       EXPECT_THAT(engine.getComputedTextLength(handle), DoubleEq(advance));
       EXPECT_THAT(engine.getSubStringLength(handle, 0, 1), ::testing::Optional(DoubleEq(advance)));
-      if (method == components::TextPathMethod::Stretch) {
-        EXPECT_THAT(engine.getStartPositionOfChar(handle, 0),
-                    ::testing::Optional(Vector2Near(0.0, 0.0)));
-        EXPECT_THAT(engine.getEndPositionOfChar(handle, 0),
-                    ::testing::Optional(Vector2Near(0.0, advance)));
-      }
+      EXPECT_THAT(engine.getStartPositionOfChar(handle, 0),
+                  ::testing::Optional(Vector2Near(0.0, 0.0)));
+      EXPECT_THAT(engine.getEndPositionOfChar(handle, 0),
+                  ::testing::Optional(Vector2Near(0.0, advance)));
+      EXPECT_THAT(engine.computedObjectBoundingBox(handle),
+                  BoxEq(Field("y", &Vector2d::y, DoubleNear(0.0, 1e-6)),
+                        Field("y", &Vector2d::y, DoubleNear(advance, 1e-6))));
       const auto& cached = registry.get<components::ComputedTextGeometryComponent>(root);
       ASSERT_THAT(cached.runs, SizeIs(1));
       EXPECT_THAT(cached.runs.front().glyphs, ElementsAre(AllOf(GlyphXAdvanceIs(DoubleEq(advance)),
