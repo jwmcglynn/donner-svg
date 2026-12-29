@@ -216,6 +216,22 @@ INSTANTIATE_TEST_SUITE_P(
                                   Append(Find(view.document(), "#to"), text);
                                 },
                                 "<text>a</text>"},
+                    ContentCase{"TextWithLineBreakAndNewSpan", "",
+                                [](SourceView& view) {
+                                  SVGDocument& document = view.document();
+                                  const SVGElement text = NewElement(document, "text");
+                                  SetText(text, "a\n");
+                                  Append(Find(document, "#from"), text);
+                                  SVGElement span = NewElement(document, "tspan");
+                                  Append(text, span);
+                                  Append(Find(document, "#to"), text);
+                                  EXPECT_THAT(view.sourceText(),
+                                              testing::HasSubstr("<text>a\n<tspan/></text>"));
+                                  EXPECT_THAT(document.querySelector("tspan"),
+                                              Optional(IsElement(span)));
+                                  EXPECT_THAT(span.setAttribute("fill", "red"), Succeeds());
+                                },
+                                "<text>a\n<tspan fill=\"red\"/></text>"},
                     ContentCase{"GroupWithTextChangedAfterwards", "",
                                 [](SourceView& view) {
                                   const SVGElement group = NewElement(view.document(), "g");

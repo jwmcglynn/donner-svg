@@ -7,7 +7,6 @@
 #include <sstream>
 #include <string>
 #include <string_view>
-#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -16,14 +15,11 @@
 #include "donner/base/xml/XMLDocument.h"
 #include "donner/base/xml/XMLNode.h"
 #include "donner/base/xml/XMLParser.h"
-#include "donner/base/xml/components/TreeComponent.h"
 #include "donner/svg/AllSVGElements.h"
 #include "donner/svg/components/ElementTypeComponent.h"
 #include "donner/svg/components/PreserveAspectRatioComponent.h"
-#include "donner/svg/components/SVGDocumentContext.h"
 #include "donner/svg/components/StylesheetComponent.h"
 #include "donner/svg/components/filter/FilterPrimitiveComponent.h"
-#include "donner/svg/components/shadow/ComputedShadowTreeComponent.h"
 #include "donner/svg/components/shape/PathComponent.h"
 #include "donner/svg/renderer/RenderingContext.h"
 #include "donner/svg/renderer/tests/ComputedStyleSnapshot.h"
@@ -932,83 +928,6 @@ std::string FormatRenderInstancesDiff(
   return os.str();
 }
 
-enum class ParityDataChildKind { NotData, EmptyData, NonEmptyData };
-
-ParityDataChildKind ClassifyParityDataChild(const Registry& registry, Entity child) {
-  const std::optional<xml::XMLNode> node =
-      xml::XMLNode::TryCast(EntityHandle(const_cast<Registry&>(registry), child));
-  if (!node.has_value() || node->type() != xml::XMLNode::Type::Data) {
-    return ParityDataChildKind::NotData;
-  }
-  return node->value().value_or(RcString()).empty() ? ParityDataChildKind::EmptyData
-                                                    : ParityDataChildKind::NonEmptyData;
-}
-
-// Build a map from raw ComputedStyleSnapshot entity paths to logical-child paths where empty
-// Data nodes are skipped and touching Data siblings share one index (matching CompareSubtree).
-// After a canvas removal of an element between two text runs, the DOM keeps both Data siblings
-// separate whereas a fresh XML parse merges them into one Data node.
-void BuildLogicalPositionMap(const Registry& registry, Entity entity, const std::string& rawPos,
-                             const std::string& logicalPos,
-                             std::unordered_map<std::string, std::string>& outMap) {
-  outMap.emplace(rawPos, logicalPos);
-  int rawIndex = 0;
-  int logicalIndex = 0;
-  bool prevWasData = false;
-  for (Entity child = registry.get<donner::components::TreeComponent>(entity).firstChild();
-       child != entt::null;
-       child = registry.get<donner::components::TreeComponent>(child).nextSibling()) {
-    const std::string tag =
-        registry.get<donner::components::TreeComponent>(child).tagName().toString();
-    const std::string childRaw = rawPos + "/" + tag + "[" + std::to_string(rawIndex++) + "]";
-    const ParityDataChildKind dataKind = ClassifyParityDataChild(registry, child);
-    if (dataKind == ParityDataChildKind::EmptyData) {
-      continue;
-    }
-    if (dataKind == ParityDataChildKind::NonEmptyData && prevWasData) {
-      continue;
-    }
-    prevWasData = (dataKind == ParityDataChildKind::NonEmptyData);
-    const std::string childLogical =
-        logicalPos + "/" + tag + "[" + std::to_string(logicalIndex++) + "]";
-    BuildLogicalPositionMap(registry, child, childRaw, childLogical, outMap);
-  }
-  if (const auto* shadow = registry.try_get<components::ComputedShadowTreeComponent>(entity)) {
-    for (std::size_t branch = 0; branch < shadow->offscreenShadowCount(); ++branch) {
-      if (const Entity root = shadow->offscreenShadowRoot(branch); root != entt::null) {
-        const std::string suffix = "~branch " + std::to_string(branch);
-        BuildLogicalPositionMap(registry, root, rawPos + suffix, logicalPos + suffix, outMap);
-      }
-    }
-  }
-}
-
-std::string MapLogicalPosition(const std::unordered_map<std::string, std::string>& map,
-                               const std::string& rawPos) {
-  const auto it = map.find(rawPos);
-  return it != map.end() ? it->second : rawPos;
-}
-
-void NormalizePreparedPositions(SVGDocument& doc, std::vector<components::PositionedStyle>& styles,
-                                std::vector<components::PositionedRenderInstance>& instances) {
-  const Registry& registry = doc.registry();
-  std::unordered_map<std::string, std::string> posMap;
-  BuildLogicalPositionMap(registry, registry.ctx().get<components::SVGDocumentContext>().rootEntity,
-                          "svg", "svg", posMap);
-  for (components::PositionedStyle& entry : styles) {
-    entry.position = MapLogicalPosition(posMap, entry.position);
-  }
-  for (components::PositionedRenderInstance& entry : instances) {
-    std::get<0>(entry) = MapLogicalPosition(posMap, std::get<0>(entry));
-    std::get<4>(entry) = MapLogicalPosition(posMap, std::get<4>(entry));
-    for (std::string& ref : std::get<6>(entry)) {
-      if (!ref.empty()) {
-        ref = MapLogicalPosition(posMap, ref);
-      }
-    }
-  }
-}
-
 void ComparePreparedRenderState(SVGDocument& edited, SVGDocument& fresh, ParityReport& report) {
   PrepareRenderTree(edited);
   PrepareRenderTree(fresh);
@@ -1023,8 +942,6 @@ void ComparePreparedRenderState(SVGDocument& edited, SVGDocument& fresh, ParityR
 
   auto editedInstances = components::PositionedRenderInstances(edited);
   auto freshInstances = components::PositionedRenderInstances(fresh);
-  NormalizePreparedPositions(edited, editedStyles, editedInstances);
-  NormalizePreparedPositions(fresh, freshStyles, freshInstances);
 
   if (editedStyles != freshStyles) {
     Record(report, ParityMismatchCategory::TypedState, "render/styles",

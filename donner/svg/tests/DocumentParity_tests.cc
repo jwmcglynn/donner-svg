@@ -35,7 +35,9 @@ namespace donner::svg::tests {
 namespace {
 
 using testing::Eq;
+using testing::HasSubstr;
 using testing::IsEmpty;
+using testing::Not;
 using testing::Optional;
 
 /// Open \p source through SourceView with \p options and assert no fatal parse error.
@@ -375,8 +377,10 @@ TEST(DocumentParityTests, CareCase_TextThatBecomesOneEntityReference) {
 }
 
 TEST(DocumentParityTests, CareCase_AdjacentTextNodesEqualSingleCoalescedTextNode) {
-  SVGDocument edited = MustParseSVG(R"(<svg xmlns="http://www.w3.org/2000/svg"><g id="g"/></svg>)");
-  SVGDocument fresh = MustParseSVG(R"(<svg xmlns="http://www.w3.org/2000/svg"><g id="g"/></svg>)");
+  SVGDocument edited =
+      MustParseSVG(R"(<svg xmlns="http://www.w3.org/2000/svg"><g id="g"><rect/></g></svg>)");
+  SVGDocument fresh =
+      MustParseSVG(R"(<svg xmlns="http://www.w3.org/2000/svg"><g id="g"><rect/></g></svg>)");
 
   auto editedG = edited.xmlDocument().root().firstChild()->firstChild();
   auto freshG = fresh.xmlDocument().root().firstChild()->firstChild();
@@ -385,12 +389,16 @@ TEST(DocumentParityTests, CareCase_AdjacentTextNodesEqualSingleCoalescedTextNode
 
   xml::XMLDocument editedXml = edited.xmlDocument();
   xml::XMLDocument freshXml = fresh.xmlDocument();
-  editedG->appendChild(xml::XMLNode::CreateDataNode(editedXml, "hel"));
-  editedG->appendChild(xml::XMLNode::CreateDataNode(editedXml, "lo"));
-  freshG->appendChild(xml::XMLNode::CreateDataNode(freshXml, "hello"));
+  const auto editedRect = editedG->firstChild();
+  EXPECT_TRUE(editedG->insertBefore(xml::XMLNode::CreateDataNode(editedXml, "hel"), editedRect)
+                  .has_value());
+  EXPECT_TRUE(
+      editedG->insertBefore(xml::XMLNode::CreateDataNode(editedXml, "lo"), editedRect).has_value());
+  EXPECT_TRUE(
+      freshG->insertBefore(xml::XMLNode::CreateDataNode(freshXml, "hello"), freshG->firstChild())
+          .has_value());
 
   DocumentParityOptions opts;
-  opts.checkPreparedRenderState = false;
   opts.checkNodePositions = false;
   opts.checkRevision = false;
   ExpectParityOk(CompareDocumentsParity(edited, fresh, edited.handle()->revision(), opts));
@@ -405,6 +413,7 @@ TEST(DocumentParityTests, CareCase_OpenedCommentSwallowsFollowingElements) {
   const auto res = ReplaceFirstInSource(view, R"(</svg>)", R"(--></svg>)");
   EXPECT_TRUE(res.accepted);
   EXPECT_TRUE(view.hasCleanSourceProjection());
+  EXPECT_THAT(doc.querySelector("rect"), Eq(std::nullopt));
   ExpectParityOk(CompareEditedDocumentToFreshParse(doc, beforeCloseRev, view.sourceText()));
 }
 
@@ -553,44 +562,245 @@ TEST(DocumentParityTests, Issue3328_RemovedElementHasNoSourcePosition) {
 }
 
 TEST(DocumentParityTests, Issue3409_SourceEditWithInvalidAttributeKeepsChildren) {
-  {
+  source::SourceView view =
+      MustOpenSVG(R"(<svg xmlns="http://www.w3.org/2000/svg"><g id="g"><rect/></g></svg>)");
+  SVGDocument& doc = view.document();
+  const std::uint64_t beforeRev = doc.handle()->revision();
+  const auto res = ReplaceFirstInSource(
+      view, "<rect/>",
+      R"(<g id="a" fill="%%"><rect id="c" width="4"/></g><rect id="b" width="5"/>)");
+  EXPECT_TRUE(res.accepted);
+  EXPECT_THAT(res.diagnostic, Not(Eq(std::nullopt)));
+  EXPECT_THAT(doc.querySelector("#a > #c"), Not(Eq(std::nullopt)));
+  EXPECT_THAT(doc.querySelector("#g > #b"), Not(Eq(std::nullopt)));
+  ExpectParityOk(CompareEditedDocumentToFreshParse(doc, beforeRev, view.sourceText()));
+}
+
+TEST(DocumentParityTests, Issue3409_SourceEditWithInvalidAttributesKeepsTexts) {
+  source::SourceView view = MustOpenSVG(
+      R"(<svg xmlns="http://www.w3.org/2000/svg"><g><text id="t">old</text></g></svg>)");
+  SVGDocument& doc = view.document();
+  const std::uint64_t beforeRev = doc.handle()->revision();
+  const auto res =
+      ReplaceFirstInSource(view, R"(<text id="t">old</text>)",
+                           R"(<text id="t" fill="%%">new</text><text id="u" fill="%%">u</text>)");
+  EXPECT_TRUE(res.accepted);
+  ExpectParityOk(CompareEditedDocumentToFreshParse(doc, beforeRev, view.sourceText()));
+}
+
+TEST(DocumentParityTests, Issue3409_NestedInvalidAttributesKeepAllDescendants) {
+  source::SourceView view = MustOpenSVG(
+      R"(<svg xmlns="http://www.w3.org/2000/svg"><g id="host"><rect id="old"/><g id="kept"><rect id="inner" width="3"/></g></g></svg>)");
+  SVGDocument& doc = view.document();
+  const std::optional<SVGElement> kept = doc.querySelector("#kept");
+  const std::optional<SVGElement> inner = doc.querySelector("#inner");
+  const std::uint64_t beforeRev = doc.handle()->revision();
+  const auto res = ReplaceFirstInSource(
+      view, R"(<rect id="old"/>)",
+      R"(<g fill="%%"><g stroke="%%"><text fill="%%">a<tspan fill="%%">b</tspan></text></g><rect id="c" width="bad"/><rect id="d" width="4"/></g>)");
+  EXPECT_TRUE(res.accepted);
+  EXPECT_THAT(doc.querySelector("text > tspan"), Not(Eq(std::nullopt)));
+  EXPECT_THAT(doc.querySelector("#d"), Not(Eq(std::nullopt)));
+  EXPECT_TRUE(doc.querySelector("#kept") == kept) << "The untouched group was replaced";
+  EXPECT_TRUE(doc.querySelector("#inner") == inner) << "The untouched rect was replaced";
+  ExpectParityOk(CompareEditedDocumentToFreshParse(doc, beforeRev, view.sourceText()));
+}
+
+TEST(DocumentParityTests, Issue3409_InsertedElementWithInvalidAttributeIsDrawn) {
+  source::SourceView view = MustOpenSVG(
+      R"(<svg xmlns="http://www.w3.org/2000/svg"><g><rect id="old" width="4" height="4"/></g></svg>)");
+  // Clear the dirty flags of the parse, so that only the edit can cause the next style update.
+  (void)RenderDocumentWithActiveBackend(view.document());
+  const auto res = ReplaceFirstInSource(
+      view, R"(<rect id="old")",
+      R"(<rect id="new" x="8" width="8" height="8" stroke="%%" fill="red"/><rect id="old")");
+  EXPECT_TRUE(res.accepted);
+  EXPECT_THAT(res.diagnostic, Not(Eq(std::nullopt)));
+  ExpectRenderedPixelsMatchFreshParse(view, "issue3409-invalid-attribute-insert");
+}
+
+TEST(DocumentParityTests, Issue3409_NamespaceEditWithInvalidAttribute) {
+  source::SourceView view = MustOpenSVG(
+      R"(<svg xmlns="http://www.w3.org/2000/svg"><g xmlns="urn:x" fill="%%"><rect id="c"/></g></svg>)");
+  SVGDocument& doc = view.document();
+  const std::uint64_t beforeRev = doc.handle()->revision();
+  (void)ReplaceFirstInSource(view, R"( xmlns="urn:x")", "");
+  EXPECT_THAT(doc.querySelector("#c"), Not(Eq(std::nullopt)));
+  ExpectParityOk(CompareEditedDocumentToFreshParse(doc, beforeRev, view.sourceText()));
+}
+
+/// The element that \p selector matches. The test ends if there is none.
+SVGElement Find(source::SourceView& view, std::string_view selector) {
+  return view.document().querySelector(selector).value();
+}
+
+/// Create a `<tspan>` with \p id that is not in the document yet.
+SVGTSpanElement CreateTSpan(source::SourceView& view, std::string_view id) {
+  SVGTSpanElement span = SVGTSpanElement::Create(view.document());
+  EXPECT_TRUE(span.setAttribute("id", id).has_value());
+  return span;
+}
+
+/// Attributes of a `<text>` that change how it draws white space. With each of them, a line break
+/// between two words is visible.
+constexpr std::string_view kWhitespaceAttributes[] = {
+    "",
+    R"(xml:space="preserve")",
+    R"(xml:space="default")",
+    R"(style="white-space: pre")",
+    R"(style="white-space: nowrap")",
+};
+
+TEST(DocumentParityTests, Issue3410_MovingTspanKeepsWhitespaceInSource) {
+  for (const std::string_view attribute : kWhitespaceAttributes) {
+    SCOPED_TRACE(attribute);
     source::SourceView view =
-        MustOpenSVG(R"(<svg xmlns="http://www.w3.org/2000/svg"><g id="g"><rect/></g></svg>)");
+        MustOpenSVG("<svg xmlns=\"http://www.w3.org/2000/svg\"><text id=\"t\" x=\"10\" y=\"40\" " +
+                    std::string(attribute) +
+                    ">Hel\n  <tspan id=\"b\">x</tspan>you</text><text id=\"o\"/></svg>");
     SVGDocument& doc = view.document();
+    const SVGElement span = Find(view, "#b");
     const std::uint64_t beforeRev = doc.handle()->revision();
-    (void)ReplaceFirstInSource(
-        view, "<rect/>",
-        R"(<g id="a" fill="%%"><rect id="c" width="4"/></g><rect id="b" width="5"/>)");
-    ExpectParityOk(CompareEditedDocumentToFreshParse(doc, beforeRev, view.sourceText()));
-  }
-  {
-    source::SourceView view = MustOpenSVG(
-        R"(<svg xmlns="http://www.w3.org/2000/svg"><g><text id="t">old</text></g></svg>)");
-    SVGDocument& doc = view.document();
-    const std::uint64_t beforeRev = doc.handle()->revision();
-    (void)ReplaceFirstInSource(
-        view, R"(<text id="t">old</text>)",
-        R"(<text id="t" fill="%%">new</text><text id="u" fill="%%">u</text>)");
-    ExpectParityOk(CompareEditedDocumentToFreshParse(doc, beforeRev, view.sourceText()));
-  }
-  {
-    source::SourceView view = MustOpenSVG(
-        R"(<svg xmlns="http://www.w3.org/2000/svg"><g xmlns="urn:x" fill="%%"><rect id="c"/></g></svg>)");
-    SVGDocument& doc = view.document();
-    const std::uint64_t beforeRev = doc.handle()->revision();
-    (void)ReplaceFirstInSource(view, R"( xmlns="urn:x")", "");
+    EXPECT_TRUE(Find(view, "#o").appendChild(span).has_value());
+    EXPECT_THAT(Find(view, "#t").textContent(), Eq("Hel\n  you"));
+    EXPECT_THAT(view.sourceText(), HasSubstr(">Hel\n  you</text>"));
+    EXPECT_TRUE(doc.querySelector("#o > #b") == span) << "The moved element was replaced";
     ExpectParityOk(CompareEditedDocumentToFreshParse(doc, beforeRev, view.sourceText()));
   }
 }
 
-TEST(DocumentParityTests, Issue3410_MovingTspanPreservesWhitespaceInSource) {
+TEST(DocumentParityTests, Issue3410_InsertingTspanKeepsWhitespaceInSource) {
+  for (const std::string_view attribute : kWhitespaceAttributes) {
+    SCOPED_TRACE(attribute);
+    source::SourceView view = MustOpenSVG(
+        "<svg xmlns=\"http://www.w3.org/2000/svg\">\n  <text id=\"t\" x=\"10\" y=\"40\" " +
+        std::string(attribute) + ">a\n    <tspan id=\"b\">b</tspan>\n  </text>\n" +
+        "  <text id=\"empty\"/>\n</svg>");
+    SVGDocument& doc = view.document();
+    const std::uint64_t beforeRev = doc.handle()->revision();
+    SVGElement text = Find(view, "#t");
+    const RcString content = text.textContent();
+    EXPECT_TRUE(text.insertBefore(CreateTSpan(view, "first"), Find(view, "#b")).has_value());
+    EXPECT_TRUE(text.appendChild(CreateTSpan(view, "last")).has_value());
+    EXPECT_TRUE(Find(view, "#empty").appendChild(CreateTSpan(view, "only")).has_value());
+    EXPECT_THAT(text.textContent(), Eq(content));
+    ExpectParityOk(CompareEditedDocumentToFreshParse(doc, beforeRev, view.sourceText()));
+  }
+}
+
+TEST(DocumentParityTests, Issue3410_LinkInTextKeepsWhitespaceInSource) {
   source::SourceView view = MustOpenSVG(
-      "<svg xmlns=\"http://www.w3.org/2000/svg\"><text id=\"t\" x=\"10\" y=\"40\">Hel\n"
-      "  <tspan id=\"b\">x</tspan>you</text><text id=\"o\"/></svg>");
+      "<svg xmlns=\"http://www.w3.org/2000/svg\"><text id=\"t\" x=\"10\" y=\"40\">x\n"
+      "  <a id=\"a\">y\n    <tspan id=\"b\">b</tspan>z\n  </a></text><text id=\"o\"/></svg>");
   SVGDocument& doc = view.document();
   const std::uint64_t beforeRev = doc.handle()->revision();
-  ASSERT_TRUE(doc.querySelector("#o")->appendChild(*doc.querySelector("#b")).has_value());
+  SVGElement link = Find(view, "#a");
+  EXPECT_TRUE(link.insertBefore(CreateTSpan(view, "first"), Find(view, "#b")).has_value());
+  EXPECT_TRUE(link.appendChild(CreateTSpan(view, "last")).has_value());
+  EXPECT_THAT(view.sourceText(),
+              HasSubstr(">y\n    <tspan id=\"first\"/><tspan id=\"b\">b</tspan>z\n"
+                        "  <tspan id=\"last\"/></a>"));
   ExpectParityOk(CompareEditedDocumentToFreshParse(doc, beforeRev, view.sourceText()));
+
+  const std::uint64_t beforeMove = doc.handle()->revision();
+  EXPECT_TRUE(Find(view, "#o").appendChild(Find(view, "#b")).has_value());
+  EXPECT_THAT(view.sourceText(),
+              HasSubstr(">y\n    <tspan id=\"first\"/>z\n  <tspan id=\"last\"/></a>"));
+  ExpectParityOk(CompareEditedDocumentToFreshParse(doc, beforeMove, view.sourceText()));
+}
+
+TEST(DocumentParityTests, Issue3410_ElementsWithoutDrawnTextKeepWhitespaceInSource) {
+  for (const std::string_view tag : {"title", "desc", "metadata", "style"}) {
+    SCOPED_TRACE(tag);
+    const std::string name(tag);
+    source::SourceView view = MustOpenSVG("<svg xmlns=\"http://www.w3.org/2000/svg\"><" + name +
+                                          " id=\"d\">a{}\n</" + name + "></svg>");
+    SVGElement description = Find(view, "#d");
+    EXPECT_TRUE(description.appendChild(CreateTSpan(view, "s")).has_value());
+    EXPECT_THAT(description.textContent(), Eq("a{}\n"));
+    SVGDocument fresh = MustParseSVG(view.sourceText());
+    EXPECT_THAT(fresh.querySelector("#d")->textContent(), Eq("a{}\n"));
+  }
+}
+
+TEST(DocumentParityTests, Issue3410_MovingTspanOutOfTextAndBackRestoresSource) {
+  source::SourceView view = MustOpenSVG(
+      "<svg xmlns=\"http://www.w3.org/2000/svg\">\n  <text id=\"t\" x=\"10\" y=\"40\">Hel\n"
+      "    <tspan id=\"b\">x</tspan><tspan id=\"c\"/></text>\n"
+      "  <g id=\"g\">\n    <rect/>\n  </g>\n</svg>");
+  SVGDocument& doc = view.document();
+  const std::string sourceBefore(view.sourceText());
+  const SVGElement span = Find(view, "#b");
+  EXPECT_TRUE(Find(view, "#g").appendChild(span).has_value());
+  EXPECT_THAT(view.sourceText(), HasSubstr("<rect/>\n    <tspan id=\"b\">"));
+  EXPECT_THAT(view.sourceText(), HasSubstr("Hel\n    <tspan id=\"c\"/>"));
+
+  const std::uint64_t beforeUndo = doc.handle()->revision();
+  EXPECT_TRUE(Find(view, "#t").insertBefore(span, Find(view, "#c")).has_value());
+  EXPECT_THAT(view.sourceText(), Eq(sourceBefore));
+  EXPECT_TRUE(doc.querySelector("#t > #b") == span) << "The moved element was replaced";
+  ExpectParityOk(CompareEditedDocumentToFreshParse(doc, beforeUndo, view.sourceText()));
+}
+
+TEST(DocumentParityTests, Issue3410_MovedTspanWithNewNamespaceDeclarationKeepsWhitespace) {
+  // The prefix of the tspan has another meaning in `#to`, so the move adds a declaration. The
+  // invalid attribute must not stop the update of the tspan in it.
+  const std::string from =
+      "<text id=\"t\" x=\"10\" y=\"40\">Hel\n  <s:tspan id=\"b\" fill=\"%%\">"
+      "<s:tspan id=\"c\">x</s:tspan></s:tspan>you</text>";
+  const std::string to =
+      "<text id=\"to\" x=\"10\" y=\"80\" xmlns:s=\"urn:n\">a\n  <tspan id=\"d\">d</tspan>\n</text>";
+  for (const std::string& texts : {from + to, to + from}) {
+    SCOPED_TRACE(texts);
+    source::SourceView view = MustOpenSVG(
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" xmlns:s=\"http://www.w3.org/2000/svg\">" +
+        texts + "</svg>");
+    SVGDocument& doc = view.document();
+    const SVGElement span = Find(view, "#b");
+    const std::uint64_t beforeRev = doc.handle()->revision();
+    EXPECT_TRUE(Find(view, "#to").insertBefore(span, Find(view, "#d")).has_value());
+    EXPECT_THAT(view.sourceText(), HasSubstr(">Hel\n  you</text>"));
+    EXPECT_THAT(view.sourceText(),
+                HasSubstr(">a\n  <s:tspan id=\"b\" fill=\"%%\" "
+                          "xmlns:s=\"http://www.w3.org/2000/svg\"><s:tspan id=\"c\">x</s:tspan>"
+                          "</s:tspan><tspan id=\"d\">d</tspan>\n</text>"));
+    EXPECT_TRUE(doc.querySelector("#to > #b") == span) << "The moved element was replaced";
+    ExpectParityOk(CompareEditedDocumentToFreshParse(doc, beforeRev, view.sourceText()));
+  }
+}
+
+TEST(DocumentParityTests, Issue3410_InsertedTspanWithNewPrefixKeepsWhitespace) {
+  source::SourceView view = MustOpenSVG(
+      "<s:svg xmlns:s=\"http://www.w3.org/2000/svg\"><s:text id=\"t\" x=\"10\" y=\"40\">a\n"
+      "  <s:tspan id=\"b\">b</s:tspan>\n</s:text></s:svg>");
+  SVGDocument& doc = view.document();
+  const std::uint64_t beforeRev = doc.handle()->revision();
+  SVGTSpanElement outer = CreateTSpan(view, "outer");
+  EXPECT_TRUE(outer.setAttribute("fill", "%%").has_value());
+  EXPECT_TRUE(outer.appendChild(CreateTSpan(view, "inner")).has_value());
+  EXPECT_TRUE(Find(view, "#t").insertBefore(outer, Find(view, "#b")).has_value());
+  EXPECT_THAT(view.sourceText(), HasSubstr(">a\n  <s:tspan "));
+  EXPECT_THAT(view.sourceText(),
+              HasSubstr("<s:tspan id=\"inner\"/></s:tspan><s:tspan id=\"b\">b</s:tspan>\n<"));
+  ExpectParityOk(CompareEditedDocumentToFreshParse(doc, beforeRev, view.sourceText()));
+}
+
+/// White space between shapes is not drawn, whatever `xml:space` says.
+TEST(DocumentParityTests, Issue3410_InsertedShapeKeepsItsOwnLine) {
+  for (const std::string_view attribute : {"", R"( xml:space="preserve")"}) {
+    SCOPED_TRACE(attribute);
+    source::SourceView view =
+        MustOpenSVG("<svg xmlns=\"http://www.w3.org/2000/svg\"" + std::string(attribute) +
+                    ">\n  <a id=\"a\">\n    <rect id=\"r\"/>\n  </a>\n</svg>");
+    SVGDocument& doc = view.document();
+    const std::uint64_t beforeRev = doc.handle()->revision();
+    SVGRectElement rect = SVGRectElement::Create(doc);
+    EXPECT_TRUE(rect.setAttribute("id", "n").has_value());
+    EXPECT_TRUE(Find(view, "#a").insertBefore(rect, Find(view, "#r")).has_value());
+    EXPECT_THAT(view.sourceText(), HasSubstr("\n    <rect id=\"n\"/>\n    <rect id=\"r\"/>\n"));
+    EXPECT_THAT(doc.querySelector("#a > #n + #r"), Not(Eq(std::nullopt)));
+    ExpectParityOk(CompareEditedDocumentToFreshParse(doc, beforeRev, view.sourceText()));
+  }
 }
 
 TEST(DocumentParityTests, Issue3411_TextOverContentLimitMatchesFreshParse) {

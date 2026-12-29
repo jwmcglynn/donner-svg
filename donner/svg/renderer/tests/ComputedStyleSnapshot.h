@@ -50,7 +50,9 @@ struct PositionedEntity {
 
 /**
  * Every entity reachable from the root of \p document through the document tree and the shadow
- * trees, in the order and with the positions \ref PositionedStyles uses.
+ * trees, in the order and with the positions \ref PositionedStyles uses. Adjacent text nodes count
+ * as one and empty ones do not count, because an edit can leave them where a parse makes one text
+ * or none.
  *
  * @param document Document to walk.
  */
