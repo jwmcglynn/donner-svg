@@ -1311,6 +1311,137 @@ INSTANTIATE_TEST_SUITE_P(EveryPopThatRetires, FrameEncoderCloseFailureTest,
                            return std::string(info.param);
                          });
 
+/// A clip of the box from the origin to \p extent.
+ResolvedClip SquareClip(double extent) {
+  ResolvedClip clip;
+  clip.clipRect = Box2d({0.0, 0.0}, {extent, extent});
+  return clip;
+}
+
+/// Pushes a turned clip that is too large for exact edges, which needs the size of the target.
+void PushHugeTurnedClip(RendererGeode& renderer) {
+  renderer.setTransform(Transform2d::Rotate(0.5));
+  renderer.pushClip(SquareClip(1e13));
+  renderer.setTransform(Transform2d());
+}
+
+/// Opens each kind of scope in a frame that draws nothing, and closes it again.
+///
+/// The first parameter is the kind of scope, the second is why the frame draws nothing.
+class ScopeInALostFrameTest
+    : public RendererGeodeTest,
+      public testing::WithParamInterface<std::tuple<const char*, const char*>> {
+protected:
+  /// Opens the scope. Returns whether \ref closeScope must close it.
+  static bool openScope(RendererGeode& renderer, std::string_view kind) {
+    if (kind == "Clip") {
+      renderer.pushClip(SquareClip(48.0));
+    } else if (kind == "HugeTurnedClip") {
+      PushHugeTurnedClip(renderer);
+    } else if (kind == "Layer") {
+      renderer.pushIsolatedLayer(0.8, MixBlendMode::Normal);
+    } else if (kind == "BlendedLayer") {
+      renderer.pushIsolatedLayer(0.8, MixBlendMode::Multiply);
+    } else if (kind == "Filter") {
+      renderer.pushFilterLayer(components::FilterGraph{},
+                               Box2d({0, 0}, {kViewportSize, kViewportSize}));
+    } else if (kind == "PatternTile") {
+      return renderer.beginPatternTile(Box2d({0, 0}, {32, 32}), Transform2d());
+    } else {
+      renderer.pushMask(std::nullopt, MaskType::Luminance);
+      if (kind == "MaskComposite") {
+        renderer.pushMaskCompositeLayer(MaskComposite::Intersect);
+      }
+    }
+    return true;
+  }
+
+  static void closeScope(RendererGeode& renderer, std::string_view kind) {
+    if (kind == "Clip" || kind == "HugeTurnedClip") {
+      renderer.popClip();
+    } else if (kind == "Layer" || kind == "BlendedLayer") {
+      renderer.popIsolatedLayer();
+    } else if (kind == "Filter") {
+      renderer.popFilterLayer();
+    } else if (kind == "PatternTile") {
+      renderer.endPatternTile(/*forStroke=*/false, std::nullopt);
+    } else {
+      if (kind == "MaskComposite") {
+        renderer.popMaskCompositeLayer();
+      }
+      renderer.transitionMaskToContent();
+      renderer.popMask();
+    }
+  }
+};
+
+TEST_P(ScopeInALostFrameTest, ClosesWithoutALiveTarget) {
+  const auto [kind, reason] = GetParam();
+  std::shared_ptr<geode::GeodeDevice> device = geode::GeodeDevice::CreateHeadless();
+  ASSERT_THAT(device, testing::NotNull());
+  RendererGeode renderer(device);
+  const bool abandonedInScope = std::string_view(reason) == "AbandonedInScope";
+  if (std::string_view(reason) == "RefusedTarget") {
+    renderer.replaceSurfaceBudgetLimitsForTesting({.bytes = 1u});
+  } else if (!abandonedInScope) {
+    renderer.injectDeviceLossForTesting();
+  }
+  beginFrame(renderer);
+  ASSERT_THAT(renderer.hasActiveDrawingEncoderForTesting(), testing::Eq(abandonedInScope));
+
+  renderer.pushClip(SquareClip(60.0));
+  const bool opened = openScope(renderer, kind);
+  renderer.pushClip(SquareClip(40.0));
+  renderer.setPaint(solidFill(css::RGBA(255, 255, 255, 255)));
+  renderer.drawRect(Box2d({0, 0}, {kViewportSize, kViewportSize}), StrokeParams{});
+  if (abandonedInScope) {
+    renderer.pushIsolatedLayer(0.8, MixBlendMode::Normal);
+    renderer.injectFrameEncoderCloseFailureForTesting();
+    renderer.popIsolatedLayer();
+    ASSERT_THAT(renderer.deviceLost(), testing::IsTrue());
+  }
+  renderer.popClip();
+  if (opened) {
+    closeScope(renderer, kind);
+  }
+  renderer.popClip();
+  EXPECT_THAT(renderer.hasActiveDrawingEncoderForTesting(), testing::IsFalse());
+  renderer.endFrame();
+  EXPECT_THAT(renderer.takeSnapshot().empty(), testing::IsTrue());
+
+  if (!device->isDeviceLost()) {
+    renderer.replaceSurfaceBudgetLimitsForTesting({});
+    beginFrame(renderer);
+    renderer.setPaint(solidFill(css::RGBA(255, 0, 0, 255)));
+    renderer.drawRect(Box2d({0, 0}, {kViewportSize, kViewportSize}), StrokeParams{});
+    renderer.endFrame();
+    EXPECT_THAT(PixelAt(renderer.takeSnapshot(), 62, 62), RgbaEq(255, 0, 0, 255))
+        << "The next frame must have a target again and no clip of the lost one";
+  }
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    EveryScope, ScopeInALostFrameTest,
+    testing::Combine(testing::Values("Clip", "HugeTurnedClip", "Layer", "BlendedLayer", "Filter",
+                                     "PatternTile", "Mask", "MaskComposite"),
+                     testing::Values("RefusedTarget", "LostDevice", "AbandonedInScope")),
+    [](const testing::TestParamInfo<std::tuple<const char*, const char*>>& info) {
+      return std::string(std::get<0>(info.param)) + "_" + std::get<1>(info.param);
+    });
+
+/// A renderer that never began a frame has no target, and may have no device.
+TEST_F(RendererGeodeTest, ClipsOutsideAFrameNeedNoTarget) {
+  for (const bool hasDevice : {true, false}) {
+    SCOPED_TRACE(testing::Message() << "hasDevice=" << hasDevice);
+    RendererGeode renderer(hasDevice ? sharedDevice() : nullptr);
+    renderer.pushClip(SquareClip(48.0));
+    PushHugeTurnedClip(renderer);
+    renderer.popClip();
+    renderer.popClip();
+    EXPECT_THAT(renderer.hasActiveDrawingEncoderForTesting(), testing::IsFalse());
+  }
+}
+
 /// An encoder that refused its first operation holds no command, like one that was never used, but
 /// everything recorded after the refusal is missing. The layer's pop has to abandon the frame.
 TEST_F(RendererGeodeTest, ARefusedFirstOperationAbandonsTheFrame) {
@@ -1919,26 +2050,24 @@ std::string ManyInputMerges(bool repeated, const std::string& misreadChild = "")
   return primitives + MergeOf(squares);
 }
 
-// A named input reads the latest earlier primitive with that result name, and a name no earlier
-// primitive has reads the previous result, the source graphic for the first primitive. A keyword
-// input reads the standard input even when a primitive's result has the keyword's name. The engine
-// resolves each name to the position of the primitive that produces it once per execution and
-// keeps results by that position, so each graph here must render exactly like the same graph with
-// every result named once, whole and split into tiles, which start their results afresh. The
-// input-derived default subregion follows the same resolution, and a graph with more inputs than
-// the execution keeps inline resolves the same way. Each case also differs from what a wrong
-// resolution would draw, or it could not tell the two apart.
-TEST_F(RendererGeodeTest, NamedInputsReadTheLatestEarlierPrimitiveWithThatName) {
-  struct Case {
-    std::string_view name;
-    std::string_view sharedNames;  //!< Graph whose result names repeat or are missing.
-    std::string_view uniqueNames;  //!< The same graph with every result named once.
-    std::string_view misread;      //!< What a wrong resolution of the names would draw.
-  };
+/// One graph for \ref NamedFilterInputTest.
+struct NamedInputsCase {
+  std::string name;
+  std::string sharedNames;  //!< Graph whose result names repeat or are missing.
+  std::string uniqueNames;  //!< The same graph with every result named once.
+  std::string misread;      //!< What a wrong resolution of the names would draw.
+
+  /// Prints the name of the graph.
+  friend std::ostream& operator<<(std::ostream& os, const NamedInputsCase& value) {
+    return os << value.name;
+  }
+};
+
+std::vector<NamedInputsCase> NamedInputsCases() {
   const std::string manyInputs = ManyInputMerges(/*repeated=*/true);
   const std::string fewInputs = ManyInputMerges(/*repeated=*/false);
   const std::string manyInputsMisread = ManyInputMerges(/*repeated=*/false, "square0");
-  const std::array<Case, 8> cases = {{
+  return {
       {"redefined_name",
        R"(<feOffset in="SourceGraphic" dx="6" dy="2" result="a"/>
           <feGaussianBlur in="SourceGraphic" stdDeviation="1.5" result="a"/>
@@ -2015,38 +2144,55 @@ TEST_F(RendererGeodeTest, NamedInputsReadTheLatestEarlierPrimitiveWithThatName) 
           <feMorphology operator="dilate" radius="1"/>
           <feOffset dx="3" dy="1" result="chain"/>
           <feComposite in="chain" in2="chain" operator="arithmetic" k2="0.5" k3="0.7"/>)"},
-  }};
-  constexpr uint32_t kTileExtent = 32;
-  for (const Case& testCase : cases) {
-    SCOPED_TRACE(testCase.name);
-    const std::string label(testCase.name);
-    const RendererBitmap expected = RenderOnFreshDevice(FilteredShapesSvg(testCase.uniqueNames));
-    editor::tests::BitmapGoldenCompareParams signalParams =
-        editor::tests::PixelmatchIdentityParams();
-    signalParams.maxMismatchedPixels = std::numeric_limits<int>::max();
-    RendererBitmap transparent = expected;
-    std::fill(transparent.pixels.begin(), transparent.pixels.end(), uint8_t{0});
-    int drawnPixels = -1;
-    editor::tests::CompareBitmapToBitmap(expected, transparent, "named_inputs_drawn_" + label,
-                                         signalParams, &drawnPixels);
-    ASSERT_THAT(drawnPixels, testing::Gt(0))
-        << "Premise: the graph with every result named once must draw";
-    int misreadPixels = -1;
-    editor::tests::CompareBitmapToBitmap(RenderOnFreshDevice(FilteredShapesSvg(testCase.misread)),
-                                         expected, "named_inputs_premise_" + label, signalParams,
-                                         &misreadPixels);
-    ASSERT_THAT(misreadPixels, testing::Gt(0))
-        << "Premise: a wrong resolution of the names must change the rendering";
-
-    editor::tests::CompareBitmapToBitmap(
-        RenderOnFreshDevice(FilteredShapesSvg(testCase.sharedNames)), expected,
-        "named_inputs_" + label, editor::tests::PixelmatchIdentityParams());
-    editor::tests::CompareBitmapToBitmap(
-        RenderOnFreshDevice(FilteredShapesSvg(testCase.sharedNames), kTileExtent),
-        RenderOnFreshDevice(FilteredShapesSvg(testCase.uniqueNames), kTileExtent),
-        "named_inputs_tiled_" + label, editor::tests::PixelmatchIdentityParams());
-  }
+  };
 }
+
+class NamedFilterInputTest : public RendererGeodeTest,
+                             public testing::WithParamInterface<NamedInputsCase> {};
+
+// A named input reads the latest earlier primitive with that result name, and a name no earlier
+// primitive has reads the previous result, the source graphic for the first primitive. A keyword
+// input reads the standard input even when a primitive's result has the keyword's name. The engine
+// resolves each name to the position of the primitive that produces it once per execution and
+// keeps results by that position, so each graph here must render exactly like the same graph with
+// every result named once, whole and split into tiles, which start their results afresh. The
+// input-derived default subregion follows the same resolution, and a graph with more inputs than
+// the execution keeps inline resolves the same way. Each case also differs from what a wrong
+// resolution would draw, or it could not tell the two apart.
+TEST_P(NamedFilterInputTest, NamedInputsReadTheLatestEarlierPrimitiveWithThatName) {
+  const NamedInputsCase& testCase = GetParam();
+  const std::string& label = testCase.name;
+  constexpr uint32_t kTileExtent = 32;
+  const RendererBitmap expected = RenderOnFreshDevice(FilteredShapesSvg(testCase.uniqueNames));
+  editor::tests::BitmapGoldenCompareParams signalParams = editor::tests::PixelmatchIdentityParams();
+  signalParams.maxMismatchedPixels = std::numeric_limits<int>::max();
+  RendererBitmap transparent = expected;
+  std::fill(transparent.pixels.begin(), transparent.pixels.end(), uint8_t{0});
+  int drawnPixels = -1;
+  editor::tests::CompareBitmapToBitmap(expected, transparent, "named_inputs_drawn_" + label,
+                                       signalParams, &drawnPixels);
+  ASSERT_THAT(drawnPixels, testing::Gt(0))
+      << "Premise: the graph with every result named once must draw";
+  int misreadPixels = -1;
+  editor::tests::CompareBitmapToBitmap(RenderOnFreshDevice(FilteredShapesSvg(testCase.misread)),
+                                       expected, "named_inputs_premise_" + label, signalParams,
+                                       &misreadPixels);
+  ASSERT_THAT(misreadPixels, testing::Gt(0))
+      << "Premise: a wrong resolution of the names must change the rendering";
+
+  editor::tests::CompareBitmapToBitmap(RenderOnFreshDevice(FilteredShapesSvg(testCase.sharedNames)),
+                                       expected, "named_inputs_" + label,
+                                       editor::tests::PixelmatchIdentityParams());
+  editor::tests::CompareBitmapToBitmap(
+      RenderOnFreshDevice(FilteredShapesSvg(testCase.sharedNames), kTileExtent),
+      RenderOnFreshDevice(FilteredShapesSvg(testCase.uniqueNames), kTileExtent),
+      "named_inputs_tiled_" + label, editor::tests::PixelmatchIdentityParams());
+}
+
+INSTANTIATE_TEST_SUITE_P(Graphs, NamedFilterInputTest, testing::ValuesIn(NamedInputsCases()),
+                         [](const testing::TestParamInfo<NamedInputsCase>& info) {
+                           return info.param.name;
+                         });
 
 /// A document whose markers sit inside \p depth nested viewports turned by one rotation, one
 /// marker on each of the \p placements vertices of a polyline. Every viewport and every marker
