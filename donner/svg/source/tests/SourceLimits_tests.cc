@@ -806,6 +806,24 @@ TEST(CanvasLimitOfTheNextView, DoesNotCountElementsRemovedWithoutAView) {
   EXPECT_THAT(AppendElement(document), Succeeds());
 }
 
+/// Elements that were added while there was no view can exceed the limit. Then no more can be
+/// added, but the others can still be changed and removed.
+TEST(CanvasLimitOfTheNextView, AllowsOtherChangesOverTheLimit) {
+  SVGDocument document;
+  document.xmlDocument().setSourceEditTreeLimits(4, 10);
+  for (int i = 0; i < 5; ++i) {
+    EXPECT_THAT(AppendElement(document), Succeeds());
+  }
+  const Expected<SourceView, DomError> view = SourceView::Attach(document);
+  ASSERT_THAT(view, Succeeds());
+
+  EXPECT_THAT(AppendElement(document), IsDomError(DomErrorType::OperationError));
+  EXPECT_THAT(document.svgElement().setAttribute("class", "a"), Succeeds());
+  SVGElement first = document.svgElement().firstChild().value();
+  EXPECT_THAT(document.svgElement().removeChild(first), Succeeds());
+  EXPECT_THAT(document.svgElement().appendChild(first), IsDomError(DomErrorType::OperationError));
+}
+
 /// The size of the whole pane counts, drafts included.
 TEST(SourceSizeLimit, CountsDrafts) {
   const std::string source = InSvg("<rect id=\"r\" x=\"1\"/>");
