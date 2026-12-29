@@ -222,6 +222,48 @@ TEST(SourceElementTypes, NewElementUsesTheNamespaceOfAnAttachedDocument) {
   EXPECT_THAT(DifferencesInContent(*view), IsEmpty());
 }
 
+class AttachWithDoctypeTest : public testing::TestWithParam<std::string> {};
+
+/// The text of an attached document is a new one, without the text in front of the root element.
+/// The declaration is not at its place in the file.
+TEST_P(AttachWithDoctypeTest, CanBeEditedOnBothSides) {
+  std::optional<SourceView> opened = OpenView(GetParam());
+  SVGDocument document = opened->document();
+  opened.reset();
+
+  Expected<SourceView, DomError> view = SourceView::Attach(document);
+
+  ASSERT_THAT(view, Succeeds());
+  EXPECT_THAT(view->verifyLengthSumsForTesting(), testing::IsTrue());
+  EXPECT_THAT(Find(document, "#g").setAttribute("x", "1"), Succeeds());
+  EXPECT_THAT(ApplyToPane(*view, {"x=\"1\"", "x=\"2\""}, /*whileTyping=*/true), IsAccepted());
+  EXPECT_THAT(Find(document, "#g").getAttribute("x"), testing::Optional(Eq("2")));
+  EXPECT_THAT(std::string(view->sourceText()), Eq(WriteSvg(document).value()));
+}
+
+INSTANTIATE_TEST_SUITE_P(Sources, AttachWithDoctypeTest,
+                         testing::Values("<!DOCTYPE svg>" + InSvg("<g id=\"g\"/>"),
+                                         " \n<!DOCTYPE svg [<!ENTITY e \"v\">]>\n" +
+                                             InSvg("<g id=\"g\"/><text>&e;</text>")),
+                         [](const testing::TestParamInfo<std::string>& info) {
+                           return info.index == 0 ? "AtTheStart" : "BehindWhiteSpace";
+                         });
+
+/// A declaration in an element is written with it, but the comment in front of the root is not.
+TEST(SourceElementTypes, AttachFindsADeclarationInTheContent) {
+  std::optional<SourceView> opened =
+      OpenView("<!--comment-->" + InSvg("<g id=\"g\"><!DOCTYPE x></g><a/>"));
+  SVGDocument document = opened->document();
+  opened.reset();
+
+  Expected<SourceView, DomError> view = SourceView::Attach(document);
+
+  ASSERT_THAT(view, Succeeds());
+  EXPECT_THAT(view->verifyLengthSumsForTesting(), testing::IsTrue());
+  EXPECT_THAT(ApplyToPane(*view, {"<a/>", "<a x=\"1\"/>"}), IsAccepted());
+  EXPECT_THAT(std::string(view->sourceText()), Eq(WriteSvg(document).value()));
+}
+
 struct PrefixedInsertionCase {
   std::string name;
   Expected<void, DomError> (*insert)(SVGDocument& document, const SVGElement& element);
