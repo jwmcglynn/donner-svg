@@ -120,6 +120,10 @@ INSTANTIATE_TEST_SUITE_P(
                                "<!ENTITY n \"text<b/>\">",
                                "<g>&n;</g>" + std::string(kElement),
                                {{"</g>", "<c/></g>"}, {"&n;<c/>", "&n; more<c/>"}}},
+                    EntityCase{"TextFirstAndTextBehind",
+                               "<!ENTITY n \"text<b/>\">",
+                               "<g>&n;\r\nmore &amp; more<c/>&n;end</g>" + std::string(kElement),
+                               {{"end", "END"}, {"more<", "less<"}}},
                     EntityCase{
                         "BetweenTexts",
                         "<!ENTITY n \"in<b/>side\">",

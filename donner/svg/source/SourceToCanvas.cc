@@ -1942,11 +1942,30 @@ bool UpdatedEntitiesHaveValidChildSums(const Registry& reg, const PendingCommitS
   return true;
 }
 
+/// Whether \p entity has bytes in its content but no node for them.
+bool HasContentWithoutNode(const Registry& reg, Entity entity) {
+  const auto* lengths = reg.valid(entity) ? reg.try_get<SourceNodeLengths>(entity) : nullptr;
+  return lengths != nullptr && !lengths->fromEntityExpansion && lengths->contentBytes() > 0 &&
+         CollectChildren(reg, entity).empty();
+}
+
+/// Whether an element that \p run changes needs a text without characters. The parser makes no node
+/// for a reference to an empty entity. Without one, a new child would get the wrong place.
+bool NeedsEmptyText(const SourceViewImpl& impl, const SiblingRun& run,
+                    const PendingCommitState& state) {
+  const Registry& reg = impl.registry();
+  return impl.hasDoctypeOrEntities &&
+         (HasContentWithoutNode(reg, run.parent) ||
+          std::ranges::any_of(state.lengthUpdates, [&](const auto& update) {
+            return HasContentWithoutNode(reg, update.first);
+          }));
+}
+
 void FinalizeParentLengthsAfterRun(SourceViewImpl& impl, const SiblingRun& run,
                                    const PendingCommitState& state, bool hasUnlocatedElement) {
   Registry& reg = impl.registry();
   if (!hasUnlocatedElement && VerifyDirectChildLengthSum(reg, run.parent) &&
-      UpdatedEntitiesHaveValidChildSums(reg, state)) {
+      UpdatedEntitiesHaveValidChildSums(reg, state) && !NeedsEmptyText(impl, run, state)) {
     if (impl.hasEntityExpandedElements) {
       impl.hasEntityExpandedElements = RegistryHasEntityExpandedNodes(reg, impl.rootEntity());
     }

@@ -730,8 +730,13 @@ void CompareSingleNodePositions(const LogicalChild& editedEntry, const LogicalCh
 
   const XMLNode& editedNode = editedEntry.rawNodes.front();
   const XMLNode& freshNode = freshEntry.rawNodes.front();
-  CompareNamedRange("nodeLocation", editedNode.getNodeLocation(), freshNode.getNodeLocation(),
-                    sourceSize, path, report);
+  // A parser knows no position for a text that starts or ends in an entity. A source view gives it
+  // the bytes of the reference.
+  if (editedEntry.type != XMLNode::Type::Data || freshNode.getNodeLocation().has_value() ||
+      !RangeInBounds(editedNode.getNodeLocation(), sourceSize)) {
+    CompareNamedRange("nodeLocation", editedNode.getNodeLocation(), freshNode.getNodeLocation(),
+                      sourceSize, path, report);
+  }
   if (editedEntry.type == XMLNode::Type::Element) {
     CompareNamedRange("openingTagLocation", editedNode.getOpeningTagLocation(),
                       freshNode.getOpeningTagLocation(), sourceSize, path, report);

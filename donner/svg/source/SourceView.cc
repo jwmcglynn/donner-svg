@@ -51,6 +51,22 @@ bool IsContentToken(XMLTokenType type) {
          type == XMLTokenType::ProcessingInstruction;
 }
 
+/// Whether the text \p value of a node starts with \p source, in which a parser replaces the line
+/// breaks.
+bool StartsWithParsed(std::string_view value, std::string_view source) {
+  std::size_t i = 0;
+  for (std::size_t s = 0; s < source.size(); ++s, ++i) {
+    const char c = source[s] == '\r' ? '\n' : source[s];
+    if (i >= value.size() || value[i] != c) {
+      return false;
+    }
+    if (source[s] == '\r' && s + 1 < source.size() && source[s + 1] == '\n') {
+      ++s;
+    }
+  }
+  return true;
+}
+
 struct LengthAssigner {
   Registry& registry;
   Entity rootEntity;
@@ -214,7 +230,38 @@ struct LengthAssigner {
     cursorNext = nextXmlSibling(dataRun.back());
     // INVARIANT: References next to text belong to the text, so the nodes from them have no bytes.
     passEntityExpandedNodes();
+    // INVARIANT: No text can be left here, or it would be taken for the next element.
+    if (allowEntityExpanded && !textBehindReference) {
+      while (isDataNode(nextInOpenElement())) {
+        zeroLengthsRecursive(cursorNext);
+        cursorNext = nextXmlSibling(cursorNext);
+        passEntityExpandedNodes();
+      }
+    }
     popToNextSibling();
+  }
+
+  /// Whether \p token, text of the source behind a reference, starts another text node than the
+  /// reference: the entity has text and ends with an element.
+  bool startsTextBehindEntity(std::string_view token) {
+    if (!textBehindEntity.has_value()) {
+      textBehindEntity = findTextBehindEntity();
+    }
+    const auto node = xml::XMLNode::TryCast(EntityHandle(registry, *textBehindEntity));
+    return node.has_value() && StartsWithParsed(node->value().value_or(RcString()), token);
+  }
+
+  /// The text node behind the nodes from references that follow the text at the cursor, or null.
+  Entity findTextBehindEntity() const {
+    Entity next = cursorNext;
+    while (next != entt::null && isDataNode(next)) {
+      next = nextXmlSibling(next);
+    }
+    const Entity firstExpanded = next;
+    while (next != entt::null && isEntityExpandedNode(next)) {
+      next = nextXmlSibling(next);
+    }
+    return next != firstExpanded && isDataNode(next) ? next : Entity(entt::null);
   }
 
   void skipEmptyDataNodes() {
@@ -244,12 +291,19 @@ struct LengthAssigner {
       return;
     }
     inDataNode = false;
+    textBehindEntity.reset();
     const std::size_t runBytes = pendingDataBytes;
     pendingDataBytes = 0;
     assignDataRunBytes(runBytes);
   }
 
   std::size_t pendingDataBytes = 0;
+  /// Type of the last text or reference. Only valid if \ref inDataNode is true.
+  XMLTokenType lastTextToken = XMLTokenType::TextContent;
+  /// Whether the text in front of the current token ends at a reference, and more text follows.
+  bool textBehindReference = false;
+  /// Result of \ref findTextBehindEntity for the current text.
+  std::optional<Entity> textBehindEntity;
 
   void popToNextSibling() {
     while (cursorNext == entt::null && cursorParent != entt::null && cursorParent != rootEntity) {
@@ -375,7 +429,15 @@ struct LengthAssigner {
     return false;
   }
 
-  void onTextToken(XMLTokenType type, std::size_t bytes) {
+  void onTextToken(XMLTokenType type, std::size_t start, std::size_t end) {
+    const std::size_t bytes = end - start;
+    if (inDataNode && lastTextToken == XMLTokenType::EntityRef &&
+        type == XMLTokenType::TextContent && startsTextBehindEntity(source.substr(start, bytes))) {
+      textBehindReference = true;
+      flushDataNode();
+      textBehindReference = false;
+    }
+    lastTextToken = type;
     if (isDataNode(nextInOpenElement())) {
       inDataNode = true;
       pendingDataBytes += bytes;
@@ -389,7 +451,7 @@ struct LengthAssigner {
       return;
     }
     if (type == XMLTokenType::TextContent || type == XMLTokenType::EntityRef) {
-      onTextToken(type, end - start);
+      onTextToken(type, start, end);
       return;
     }
     if (cursorNext == entt::null) {
