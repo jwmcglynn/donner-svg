@@ -16739,6 +16739,12 @@ TEST_F(RendererRegressionTests, AMaskCompositeLayerInARefusedMaskKeepsTheCanvas)
                                        editor::tests::PixelmatchIdentityParams());
 }
 
+/// Whether \p content has a `<text>` and this build draws none.
+bool NeedsTextThatIsNotBuiltIn(std::string_view content) {
+  return content.find("<text") != std::string_view::npos &&
+         !ActiveRendererSupportsFeature(RendererBackendFeature::Text);
+}
+
 /// The image of a drawing of 64 by 64 pixels that holds only \p content.
 RendererBitmap ImageOf(std::string_view content) {
   SVGDocument document =
@@ -16758,6 +16764,7 @@ constexpr std::string_view kBlueBar = R"svg(<rect width="64" height="8" fill="bl
 /// A mask whose black shape has a filter that the renderer refuses must not show the content that
 /// the shape hides.
 TEST_F(RendererRegressionTests, MaskWithARefusedFilterDoesNotShowWhatItHides) {
+  DONNER_SKIP_UNLESS_FILTERS_BUILT_IN();
   const auto draw = [](RendererInterface& renderer, std::size_t filterNodes) {
     renderer.beginFrame(RenderViewport{.size = Vector2d(64.0, 64.0), .devicePixelRatio = 1.0});
     renderer.pushMask(std::nullopt, MaskType::Luminance);
@@ -16795,6 +16802,7 @@ TEST_F(RendererRegressionTests, MaskWithARefusedFilterDoesNotShowWhatItHides) {
 /// A mask layer whose shape has a filter that the renderer refuses must not show the content that
 /// the shape hides from the layer above it.
 TEST_F(RendererRegressionTests, MaskLayerWithARefusedFilterDoesNotShowWhatItHides) {
+  DONNER_SKIP_UNLESS_FILTERS_BUILT_IN();
   const auto draw = [](RendererInterface& renderer, std::size_t filterNodes) {
     renderer.beginFrame(RenderViewport{.size = Vector2d(64.0, 64.0), .devicePixelRatio = 1.0});
     renderer.pushMask(std::nullopt, MaskType::Alpha);
@@ -17004,6 +17012,9 @@ TEST_F(RendererRegressionTests, MaskWithAShapeThatCannotBeDrawnDoesNotShowWhatIt
               transform="scale(1e39)">MMMM</text>)svg"},
   };
   for (const ShapeCase& shapeCase : kCases) {
+    if (NeedsTextThatIsNotBuiltIn(shapeCase.element)) {
+      continue;
+    }
     SCOPED_TRACE(shapeCase.label);
     ExpectMaskedPixelInEachFrame(shapeCase.element, {0, 0, 0, 0});
   }
@@ -17035,6 +17046,9 @@ TEST_F(RendererRegressionTests, ShapePastFloatDoesNotEndTheFrame) {
   const RendererBitmap expected = draw("");
   ExpectVisibleBitmap(expected, "shape_past_float_reference");
   for (const ShapeCase& shapeCase : kCases) {
+    if (NeedsTextThatIsNotBuiltIn(shapeCase.element)) {
+      continue;
+    }
     SCOPED_TRACE(shapeCase.label);
     editor::tests::CompareBitmapToBitmap(draw(shapeCase.element), expected,
                                          "shape_past_float_" + std::string(shapeCase.label),
@@ -17104,6 +17118,9 @@ TEST_F(RendererRegressionTests, MaskWithADashListThatCannotBeFollowedDoesNotShow
               stroke-dasharray="0 1e39">MM</tspan></text>)svg"},
   };
   for (const DashCase& dashCase : cases) {
+    if (NeedsTextThatIsNotBuiltIn(dashCase.element)) {
+      continue;
+    }
     SCOPED_TRACE(dashCase.label);
     ExpectPixelBehindMaskInEachFrame(dashCase.element, {0, 0, 0, 0});
   }
@@ -17182,6 +17199,9 @@ TEST_F(RendererRegressionTests, MaskWithAGradientThatCannotBeEvaluatedDoesNotSho
                    fill="url(#g)"/>)svg"},
   };
   for (const GradientCase& gradientCase : kCases) {
+    if (NeedsTextThatIsNotBuiltIn(gradientCase.element)) {
+      continue;
+    }
     SCOPED_TRACE(gradientCase.label);
     ExpectMaskedPixelWithAndWithoutRotation(
         std::string(gradientCase.gradient) + std::string(gradientCase.element), {0, 0, 0, 0});
@@ -17277,6 +17297,9 @@ TEST_F(RendererRegressionTests, MaskWithAShapeThatHasNothingToDrawShowsItsConten
              <rect width="64" height="64" fill="url(#p)"/>)svg"},
   };
   for (const ShapeCase& shapeCase : kCases) {
+    if (NeedsTextThatIsNotBuiltIn(shapeCase.element)) {
+      continue;
+    }
     SCOPED_TRACE(shapeCase.label);
     ExpectMaskedPixelInEachFrame(shapeCase.element, {0, 128, 0, 255});
   }
@@ -17407,6 +17430,9 @@ TEST_F(RendererRegressionTests, MaskWithSomethingInvisibleThatCannotBeDrawnShows
       {"marker_content", R"svg(<path d="M8 8H64" marker-start="url(#marker)"/>)svg"},
   };
   for (const InvisibleCase& invisibleCase : kCases) {
+    if (NeedsTextThatIsNotBuiltIn(invisibleCase.element)) {
+      continue;
+    }
     SCOPED_TRACE(invisibleCase.label);
     ExpectMaskedPixelInEachFrame(
         std::string(kDefinitionsThatCannotBeDrawn) + std::string(invisibleCase.element),
@@ -17579,6 +17605,9 @@ TEST_F(RendererRegressionTests, MaskWithAVisibleLossNextToAnInvisibleOneDoesNotS
              <use href="#r" fill="url(#tile)" fill-opacity="0"/>)svg"},
   };
   for (const MixedCase& mixedCase : kCases) {
+    if (NeedsTextThatIsNotBuiltIn(mixedCase.element)) {
+      continue;
+    }
     SCOPED_TRACE(mixedCase.label);
     ExpectMaskedPixelInEachFrame(
         std::string(kDefinitionsThatCannotBeDrawn) + std::string(mixedCase.element), {0, 0, 0, 0});
