@@ -1887,6 +1887,40 @@ TEST_P(AttributeBudgetInsertionTest, SetsTheValuesOfACopy) {
   EXPECT_THAT(copy.cast<SVGCircleElement>().r(), Eq(Lengthd(5)));
 }
 
+/// The same for a copy that is inserted when there already is room.
+TEST_P(AttributeBudgetInsertionTest, SetsTheValuesOfACopyThatHasRoom) {
+  const SVGElement copy = circle_.cloneNode(true);
+  circle_.remove();
+  rect_.remove();
+  EXPECT_THAT(document_.svgElement().appendChild(copy), Succeeds());
+  EXPECT_THAT(copy.cast<SVGCircleElement>().r(), Eq(Lengthd(5)));
+}
+
+/// A value that is set on an element without room for the others is not used either.
+TEST_P(AttributeBudgetInsertionTest, UsesNoValueOfAnElementWithoutRoom) {
+  (void)circle_.trySetPresentationAttribute("cx", "3");
+  EXPECT_THAT(circle_.cx(), Eq(Lengthd(0)));
+
+  EXPECT_THAT(rect_.setAttribute("y", "1"), Succeeds());
+  (void)circle_.trySetPresentationAttribute("cx", "4");
+  EXPECT_THAT(circle_.cx(), Eq(Lengthd(0)));
+}
+
+/// A change that gives no room to an element without room needs no new styles for the document.
+TEST_P(AttributeBudgetInsertionTest, KeepsTheStylesIfAnElementStaysWithoutRoom) {
+  document_.setTime(1);
+  auto& renderState = EnsureRenderTreeState(document_.registry());
+  renderState.hasBeenBuilt = true;
+
+  renderState.needsFullStyleRecompute = false;
+  document_.setTime(2);
+  EXPECT_FALSE(renderState.needsFullStyleRecompute) << "after a change of the time";
+
+  EXPECT_THAT(rect_.setAttribute("transform", "translate(1)"), Succeeds());
+  EXPECT_FALSE(renderState.needsFullStyleRecompute) << "after a move of another element";
+  EXPECT_THAT(circle_.r(), Eq(Lengthd(0)));
+}
+
 /// The first elements get the budget, also if they are XML nodes when they are inserted.
 TEST_P(AttributeBudgetInsertionTest, SetsTheValuesOfAnXmlNodeInFrontOfTheOthers) {
   xml::XMLDocument xmlDocument = document_.xmlDocument();
@@ -1917,6 +1951,27 @@ TEST_P(AttributeBudgetInsertionTest, SetsTheValuesOfAnXmlNodeInAnElement) {
 
 INSTANTIATE_TEST_SUITE_P(SVGDocument, AttributeBudgetInsertionTest, testing::Bool(),
                          [](const auto& info) { return info.param ? "Source" : "NoSource"; });
+
+/// A child element that gets room does not give its text to a `<desc>` that has none.
+TEST(SVGDocument, DescriptionWithoutAttributeRoomStaysEmpty) {
+  const std::string longValue(2000, 'a');
+  parser::SVGParser::Options options;
+  options.maximumParsedPayloadSize = longValue.size() * 64 * 3 / 2;
+  SVGDocument document = ParseSVG(R"(<svg xmlns="http://www.w3.org/2000/svg"><rect class=")" +
+                                      longValue + R"("/><desc class=")" + longValue + longValue +
+                                      R"(">Text<g class=")" + longValue + R"("/></desc></svg>)",
+                                  options);
+  const SVGElement group = document.querySelector("g").value();
+  EXPECT_THAT(group.className(), Eq(""));
+
+  document.querySelector("rect")->remove();
+  EXPECT_THAT(group.className(), Eq(longValue));
+
+  const auto* description = document.querySelector("desc")
+                                ->entityHandle()
+                                .try_get<components::DescriptiveTextComponent>();
+  EXPECT_THAT(description != nullptr ? description->text : RcString(), Eq(""));
+}
 
 /// The parameter tells whether there is a source view.
 class PrefixInLocalNameTest : public testing::TestWithParam<bool> {};
