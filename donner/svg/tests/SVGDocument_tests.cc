@@ -2105,6 +2105,62 @@ INSTANTIATE_TEST_SUITE_P(SVGDocument, CreatedContentsBudgetTest,
                          testing::ValuesIn(kBudgetContentsCases),
                          [](const auto& info) { return std::string(info.param.tag); });
 
+/// An element whose contents have no room, because of an attribute in front of it. The second
+/// parameter tells whether there is a source view.
+class ContentsBudgetInsertionTest
+    : public testing::TestWithParam<std::tuple<BudgetContentsCase, bool>> {
+protected:
+  ContentsBudgetInsertionTest() {
+    if (std::get<1>(GetParam())) {
+      auto attached = source::SourceView::Attach(document_);
+      EXPECT_TRUE(attached.has_value()) << attached.error().message;
+      view_.emplace(std::move(*attached));
+    }
+    EXPECT_THAT(ContentsInUse(element_), Eq(""));
+  }
+
+  static SVGDocument parse() {
+    // INVARIANT: The declaration in `<svg>` needs 128 bytes, and 64 for each of its 31 bytes.
+    parser::SVGParser::Options options;
+    options.maximumParsedPayloadSize = 128 + 64 * 31 + kBytesToShare;
+    const BudgetContentsCase& param = std::get<0>(GetParam());
+    const std::string tag(param.tag);
+    return ParseSVG(R"(<svg xmlns="http://www.w3.org/2000/svg"><rect x=")" + kValueWithAllBytes +
+                        R"("/><g><)" + tag + ">" + std::string(param.text) + "</" + tag +
+                        "></g></svg>",
+                    options);
+  }
+
+  /// Remove \p removed, make room for the contents, and insert it again.
+  void insertAgainWithRoom(SVGElement removed) {
+    SVGElement parent = removed.parentElement().value();
+    removed.remove();
+    EXPECT_THAT(document_.querySelector("rect")->setAttribute("x", "5"), Succeeds());
+    EXPECT_THAT(parent.appendChild(removed), Succeeds());
+  }
+
+  SVGDocument document_ = parse();
+  SVGElement element_ = document_.querySelector(std::get<0>(GetParam()).tag).value();
+  std::optional<source::SourceView> view_;
+};
+
+TEST_P(ContentsBudgetInsertionTest, UsesTheContentsOfAnElementThatIsInsertedAgain) {
+  insertAgainWithRoom(element_);
+  EXPECT_THAT(ContentsInUse(element_), Eq(std::get<0>(GetParam()).text));
+}
+
+TEST_P(ContentsBudgetInsertionTest, UsesTheContentsInASubtreeThatIsInsertedAgain) {
+  insertAgainWithRoom(document_.querySelector("g").value());
+  EXPECT_THAT(ContentsInUse(element_), Eq(std::get<0>(GetParam()).text));
+}
+
+INSTANTIATE_TEST_SUITE_P(SVGDocument, ContentsBudgetInsertionTest,
+                         testing::Combine(testing::ValuesIn(kBudgetContentsCases), testing::Bool()),
+                         [](const auto& info) {
+                           return std::string(std::get<0>(info.param).tag) +
+                                  (std::get<1>(info.param) ? "_Source" : "_NoSource");
+                         });
+
 /// The parameter tells whether there is a source view.
 class PrefixInLocalNameTest : public testing::TestWithParam<bool> {};
 
