@@ -1233,8 +1233,9 @@ void ReconcileLinkOrTextHref(EntityHandle handle, ElementType type,
                              const std::optional<RcString>& href,
                              const std::optional<RcString>& nonEmptyHref) {
   if (type == ElementType::A) {
-    if (auto* link = handle.try_get<components::HyperlinkComponent>()) {
-      link->href = href.value_or(RcString());
+    // INVARIANT: An `<a>` has this component only once it had a valid `href`.
+    if (href || handle.all_of<components::HyperlinkComponent>()) {
+      handle.get_or_emplace<components::HyperlinkComponent>().href = href.value_or(RcString());
     }
     return;
   }

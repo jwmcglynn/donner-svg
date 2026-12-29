@@ -26,6 +26,8 @@
 #include "donner/svg/SVGStyleElement.h"
 #include "donner/svg/SVGSymbolElement.h"
 #include "donner/svg/SVGTextPathElement.h"
+#include "donner/svg/components/animation/AnimateMotionComponent.h"
+#include "donner/svg/components/filter/FilterPrimitiveComponent.h"
 #include "donner/svg/components/resources/ImageComponent.h"
 #include "donner/svg/components/shadow/ComputedShadowTreeComponent.h"
 #include "donner/svg/components/shadow/ShadowEntityComponent.h"
@@ -1167,11 +1169,12 @@ constexpr MoveChild kMoves[] = {
     },
 };
 
-/// Two groups in which the prefix `l` has another namespace, with \p first in the first one.
-SVGDocument GroupsWithPrefix(std::string_view first) {
+/// Two groups in which the prefix `l` has another namespace. It means XLink in the first one.
+SVGDocument GroupsWithPrefix(std::string_view first, std::string_view second) {
   return instantiateSubtree(R"(<defs><rect id="a" width="4" height="4" fill="red"/></defs>)"
                             R"(<g id="xlink" xmlns:l="http://www.w3.org/1999/xlink">)" +
-                            std::string(first) + R"(</g><g id="other" xmlns:l="urn:other"/>)");
+                            std::string(first) + R"(</g><g id="other" xmlns:l="urn:other">)" +
+                            std::string(second) + "</g>");
 }
 
 }  // namespace
@@ -1201,17 +1204,36 @@ TEST(SVGUseElementTests, MovedReferenceHasTheNamespaceOfItsNewPlace) {
          const auto* shadowTree = e.entityHandle().try_get<components::ShadowTreeComponent>();
          return shadowTree == nullptr ? std::nullopt : shadowTree->mainHref();
        }},
+      {R"(<textPath id="e" l:href="#a"/>)",
+       [](const SVGElement& e) { return e.cast<SVGTextPathElement>().href(); }},
+      {R"(<feImage id="e" l:href="#a"/>)",
+       [](const SVGElement& e) -> std::optional<RcString> {
+         const RcString& href = e.entityHandle().get<components::FEImageComponent>().href;
+         return href.empty() ? std::nullopt : std::make_optional(href);
+       }},
+      {R"(<mpath id="e" l:href="#a"/>)",
+       [](const SVGElement& e) -> std::optional<RcString> {
+         const std::string& href = e.entityHandle().get<components::MPathComponent>().href;
+         return href.empty() ? std::nullopt : std::make_optional(RcString(href));
+       }},
+  };
+  const auto expectMovesToWork = [](const Case& testCase, MoveChild move, bool startsValid) {
+    SCOPED_TRACE(startsValid ? "starts valid" : "was never valid");
+    SVGDocument document =
+        startsValid ? GroupsWithPrefix(testCase.markup, "") : GroupsWithPrefix("", testCase.markup);
+    const SVGElement element = document.querySelector("#e").value();
+    const std::optional<RcString> valid = RcString("#a");
+    EXPECT_THAT(testCase.href(element), Eq(startsValid ? valid : std::nullopt));
+    for (const bool isValid : {!startsValid, startsValid}) {
+      move(document.querySelector(isValid ? "#xlink" : "#other").value(), element);
+      EXPECT_THAT(testCase.href(element), Eq(isValid ? valid : std::nullopt));
+    }
   };
   for (const Case& testCase : kCases) {
     for (std::size_t i = 0; i < std::size(kMoves); ++i) {
       SCOPED_TRACE(testing::Message() << testCase.markup << ", move " << i);
-      SVGDocument document = GroupsWithPrefix(testCase.markup);
-      const SVGElement element = document.querySelector("#e").value();
-      EXPECT_THAT(testCase.href(element), Optional(Eq(RcString("#a"))));
-      kMoves[i](document.querySelector("#other").value(), element);
-      EXPECT_THAT(testCase.href(element), Eq(std::nullopt));
-      kMoves[i](document.querySelector("#xlink").value(), element);
-      EXPECT_THAT(testCase.href(element), Optional(Eq(RcString("#a"))));
+      expectMovesToWork(testCase, kMoves[i], /*startsValid=*/true);
+      expectMovesToWork(testCase, kMoves[i], /*startsValid=*/false);
     }
   }
 }
