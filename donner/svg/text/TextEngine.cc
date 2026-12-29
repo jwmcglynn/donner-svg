@@ -457,6 +457,9 @@ TextLayoutParams buildTextLayoutParams(Registry& registry, EntityHandle handle,
   params.writingMode = properties.writingMode.get().value();
   params.fontKerning = properties.fontKerning.get().value();
   params.fontSizeAdjust = properties.fontSizeAdjust.get().value();
+  params.fontWeight = properties.fontWeight.get().value();
+  params.fontStyle = properties.fontStyle.get().value();
+  params.fontStretch = static_cast<FontStretch>(properties.fontStretch.get().value());
   params.letterSpacingPx = properties.letterSpacing.get().value().toPixels(
       params.viewBox, params.fontMetrics, Lengthd::Extent::X);
   params.wordSpacingPx = properties.wordSpacing.get().value().toPixels(
@@ -2162,8 +2165,9 @@ const components::ComputedTextComponent::TextSpan::PseudoPropertyMask& LineHeigh
   static const auto kMask = []() {
     components::ComputedTextComponent::TextSpan::PseudoPropertyMask mask;
     const PropertyRegistry proto;
-    const std::array<const void*, 4> members = {&proto.fontFamily, &proto.fontSize,
-                                                &proto.fontSizeAdjust, &proto.lineHeight};
+    const std::array<const void*, 7> members = {
+        &proto.fontFamily, &proto.fontWeight,     &proto.fontStyle, &proto.fontStretch,
+        &proto.fontSize,   &proto.fontSizeAdjust, &proto.lineHeight};
     const auto tuple = proto.allProperties();
     PropertyRegistry::forEachProperty<0, PropertyRegistry::numProperties()>([&](auto index) {
       const void* member = &std::get<index.value>(tuple);
@@ -6527,32 +6531,37 @@ bool HasPaintedTextGlyphs(const components::ComputedTextComponent::TextSpan& spa
   return run.usedFontSizePx > 0.0f && !PaintedSpanGlyphs(span, run).empty();
 }
 
+/// Resolves the face of \p families with the given weight, style and stretch.
+/// @param fallback Face for a list that matches nothing, if there is no default family.
+FontHandle ResolveFace(FontManager& fontManager, std::span<const RcString> families, int weight,
+                       FontStyle style, FontStretch stretch, FontHandle fallback) {
+  const int styleValue = static_cast<int>(style);
+  const int stretchValue = static_cast<int>(stretch);
+  FontHandle font = FindFirstAvailableFont(fontManager, families);
+  if (!font) {
+    // INVARIANT: A list that matches nothing resolves to the user agent's default family with the
+    // requested weight, style and stretch.
+    font = fontManager.hasDefaultFamily()
+               ? fontManager.defaultFont(weight, styleValue, stretchValue)
+               : fallback;
+  }
+  if (weight != 400 || style != FontStyle::Normal || stretch != FontStretch::Normal) {
+    const FontHandle candidate =
+        FindFirstAvailableFont(fontManager, families, weight, styleValue, stretchValue);
+    if (candidate) {
+      font = candidate;
+    }
+  }
+
+  return font;
+}
+
 /// Resolves a span's inherited font family and face attributes.
 FontHandle ResolveSpanFace(FontManager& fontManager,
                            const components::ComputedTextComponent::TextSpan& span,
                            std::span<const RcString> families, FontHandle fallback) {
-  const std::span<const RcString> spanFamilies =
-      span.fontFamilyList().empty() ? families : span.fontFamilyList();
-  FontHandle spanFont = FindFirstAvailableFont(fontManager, spanFamilies);
-  if (!spanFont) {
-    // A list that matches nothing resolves to the user agent's default family at the span's own
-    // weight, style and stretch.
-    spanFont = fontManager.hasDefaultFamily()
-                   ? fontManager.defaultFont(span.fontWeight, static_cast<int>(span.fontStyle),
-                                             static_cast<int>(span.fontStretch))
-                   : fallback;
-  }
-  if (span.fontWeight != 400 || span.fontStyle != FontStyle::Normal ||
-      span.fontStretch != FontStretch::Normal) {
-    const FontHandle candidate = FindFirstAvailableFont(fontManager, spanFamilies, span.fontWeight,
-                                                        static_cast<int>(span.fontStyle),
-                                                        static_cast<int>(span.fontStretch));
-    if (candidate) {
-      spanFont = candidate;
-    }
-  }
-
-  return spanFont;
+  return ResolveFace(fontManager, span.fontFamilyList().empty() ? families : span.fontFamilyList(),
+                     span.fontWeight, span.fontStyle, span.fontStretch, fallback);
 }
 
 /// Applies the requested x-height ratio after the final face has been selected.
@@ -11236,6 +11245,15 @@ private:
     return lineHeight > 0.0 ? lineHeight : static_cast<double>(fontSizePx) * 1.2;
   }
 
+  /// The `normal` line height of the text element, from the face and the size that its own text
+  /// uses.
+  double textNormalLineHeight() const {
+    const FontHandle font = ResolveFace(fontManager_, params_.fontFamilies, params_.fontWeight,
+                                        params_.fontStyle, params_.fontStretch, baseFont_);
+    return computeNormalLineHeight(
+        font, AdjustFontSize(backend_, font, baseFontSizePx_, params_.fontSizeAdjust));
+  }
+
   /// The height of the text element's box on the first line. It uses the font and the size that the
   /// height of the other lines uses, so that a `::first-line` rule without font or line height
   /// properties changes nothing.
@@ -11247,8 +11265,7 @@ private:
     if (box.pseudoLineHeightPx) {
       return std::max(0.0, *box.pseudoLineHeightPx);
     }
-    const FontHandle boxFont = FindFirstAvailableFont(fontManager_, box.fontFamilyList());
-    const FontHandle font = boxFont ? boxFont : baseFont_;
+    const FontHandle font = ResolveSpanFace(fontManager_, box, params_.fontFamilies, baseFont_);
     const float specifiedSizePx = CheckedFontSizePx(ResolvedSpanFontSizePx(box, params_));
     return computeNormalLineHeight(
         font, AdjustFontSize(backend_, font, specifiedSizePx,
@@ -11289,12 +11306,9 @@ private:
         })) {
       return;
     }
-    const double lineHeight =
-        params_.lineHeightPx.has_value()
-            ? std::max(0.0, *params_.lineHeightPx)
-            : computeNormalLineHeight(
-                  baseFont_,
-                  AdjustFontSize(backend_, baseFont_, baseFontSizePx_, params_.fontSizeAdjust));
+    const double lineHeight = params_.lineHeightPx.has_value()
+                                  ? std::max(0.0, *params_.lineHeightPx)
+                                  : textNormalLineHeight();
     const auto before = flatGlyphExtents();
     wrapped_ = applyInlineSizeWrapWithFirstBreak(
         runs_, text_, params_, params_.inlineSizePx, lineHeight, variationWork_, &backend_,

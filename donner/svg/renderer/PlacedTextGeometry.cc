@@ -22,6 +22,9 @@ TextLayoutParams ToTextLayoutParams(const TextParams& params) {
   layoutParams.viewBox = params.viewBox;
   layoutParams.fontMetrics = params.fontMetrics;
   layoutParams.fontSizeAdjust = params.fontSizeAdjust;
+  layoutParams.fontWeight = params.fontWeight;
+  layoutParams.fontStyle = params.fontStyle;
+  layoutParams.fontStretch = params.fontStretch;
   layoutParams.textAnchor = params.textAnchor;
   layoutParams.direction = params.direction;
   layoutParams.bidiOverride = params.bidiOverride;

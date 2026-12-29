@@ -32,6 +32,8 @@
 #include "donner/svg/components/text/ComputedTextComponent.h"
 #include "donner/svg/core/ColorInterpolation.h"
 #include "donner/svg/core/Direction.h"
+#include "donner/svg/core/FontStretch.h"
+#include "donner/svg/core/FontStyle.h"
 #include "donner/svg/core/ImageRendering.h"
 #include "donner/svg/core/LengthAdjust.h"
 #include "donner/svg/core/MaskType.h"
@@ -1354,6 +1356,11 @@ struct TextParams {
   /// `font-size-adjust` of the text element, or empty for `none`. Spans have their own values; this
   /// one sets the `normal` line height.
   std::optional<double> fontSizeAdjust;
+  /// `font-weight` of the text element. With \ref fontStyle and \ref fontStretch it selects the
+  /// face that sets the `normal` line height. Spans have their own values.
+  int fontWeight = 400;
+  FontStyle fontStyle = FontStyle::Normal;        ///< `font-style` of the text element.
+  FontStretch fontStretch = FontStretch::Normal;  ///< `font-stretch` of the text element.
 };
 
 /**

@@ -4418,6 +4418,9 @@ TextParams toTextParams(Registry& registry, const components::RenderingInstanceC
   params.fontFamilies = properties.fontFamily.get().value();
   params.fontSize = properties.fontSize.get().value();
   params.fontSizeAdjust = properties.fontSizeAdjust.get().value();
+  params.fontWeight = properties.fontWeight.get().value();
+  params.fontStyle = properties.fontStyle.get().value();
+  params.fontStretch = static_cast<FontStretch>(properties.fontStretch.get().value());
   params.viewBox = components::LayoutSystem().getViewBox(textRootHandle);
   params.fontMetrics = components::LayoutSystem::resolveFontMetrics(
       registry, instance.styleHandle(registry).entity(), params.viewBox);
