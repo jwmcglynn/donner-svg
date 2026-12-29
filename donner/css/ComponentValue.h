@@ -142,10 +142,9 @@ struct ComponentValue {
   /// Destructor.
   ~ComponentValue();
 
-  // Copy and move members are declared here and defaulted in ComponentValue.cc: an
-  // in-class `= default` is inline, which instantiates the variant<Token, Function,
-  // SimpleBlock> copy/move machinery in every including translation unit.
-  /// Copy constructor.
+  /// Copy constructor. Like the other special members, it is defined in ComponentValue.cc, so that
+  /// the `std::variant` members are not instantiated in every translation unit that includes this
+  /// file.
   ComponentValue(const ComponentValue&);
   /// Copy assignment operator.
   ComponentValue& operator=(const ComponentValue&);

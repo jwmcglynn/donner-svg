@@ -1342,6 +1342,11 @@ test("the sample picker publishes whether its thumbnail lane has drained", () =>
   const publisher = bodyOf("void EditorShell::publishSampleThumbnailStats() const {");
   assert.match(publisher, /sampleThumbnailLaneDrained\(stats\) \? 1 : 0/);
   assert.match(editorShellSource, /'drained' : Boolean\(\$12\)/);
+  // The two flags of a held renderer creation share one argument.
+  assert.match(
+    publisher,
+    /ConstructionBlocked \? 1 : 0\) \|\s*\(stats\.offscreenRendererConstructionHoldExpired \? 2 : 0\)/,
+  );
   // Every visible sample finished and none set aside for a font: the idle counters alone also read
   // idle between two attempts and while a font-blocked thumbnail waits for its retry.
   const drained = bodyOf(
@@ -1379,10 +1384,18 @@ test("thumbnail publication keeps drained state separate from explicit readback 
     callback[1],
   );
   const window = {};
-  for (const [drained, readbackCount] of [[1, 37], [0, 41]]) {
+  for (
+    const [drained, readbackCount, offscreenRendererConstructionHold, blocked, expired] of [
+      [1, 37, 0, false, false],
+      [0, 41, 1, true, false],
+      [0, 41, 2, false, true],
+      [0, 41, 3, true, true],
+    ]
+  ) {
     const values = {
       drained,
       readbackCount,
+      offscreenRendererConstructionHold,
       completed: 5,
       cardCounts: 5 + 4096 * 6 + 4096 ** 2 * 2 + 4096 ** 3 * 1,
       fontPreviewObligations: 3,
@@ -1390,6 +1403,11 @@ test("thumbnail publication keeps drained state separate from explicit readback 
     publish(window, { now: () => 123 }, ...argumentNames.map((name) => values[name] ?? 0));
     assert.equal(window.__donnerSampleThumbnailStats.drained, Boolean(drained));
     assert.equal(window.__donnerSampleThumbnailStats.explicitPreviewReadbackTotal, readbackCount);
+    assert.equal(window.__donnerSampleThumbnailStats.offscreenRendererConstructionBlocked, blocked);
+    assert.equal(
+      window.__donnerSampleThumbnailStats.offscreenRendererConstructionHoldExpired,
+      expired,
+    );
     assert.equal(window.__donnerSampleThumbnailStats.visible, 6);
     assert.equal(window.__donnerSampleThumbnailStats.registrationPending, 2);
     assert.equal(window.__donnerSampleThumbnailStats.registrationFailed, 1);

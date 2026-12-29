@@ -419,5 +419,31 @@ TEST_F(PaintServerUsersTest, ClassifySelectionPaintUsesTheEditorSelection) {
   EXPECT_THAT(ClassifySelectionPaint(app_, PaintProperty::Fill).elements, IsEmpty());
 }
 
+TEST_F(PaintServerUsersTest, FollowsReferencesThroughTheFileName) {
+  load(R"svg(<svg xmlns="http://www.w3.org/2000/svg">
+    <style>.never { fill: url(drawing.svg#ruled) }</style>
+    <linearGradient id="g"><stop offset="0" stop-color="red"/></linearGradient>
+    <linearGradient id="ruled"/>
+    <linearGradient id="leaf" href="drawing.svg#g"/>
+    <linearGradient id="outer" href="other.svg#g"/>
+    <rect id="local" width="5" height="5" fill="url(drawing.svg#g)" stroke="url(other.svg#g)"/>
+    <rect id="chained" width="5" height="5" fill="url(drawing.svg#leaf)"/>
+    <rect id="chainedOut" width="5" height="5" fill="url(drawing.svg#outer)"/>
+  </svg>)svg");
+  app_.setCurrentFilePath("drawing.svg");
+
+  EXPECT_THAT(
+      usersOf("g").users,
+      UnorderedElementsAre(User("leaf", GradientReferenceKind::Href, kNoProperty),
+                           User("local", GradientReferenceKind::PresentationAttribute, kFill),
+                           User("chained", GradientReferenceKind::PresentationAttribute, kFill)));
+  EXPECT_TRUE(PaintServerUsageIndex(app_.document().document()).pinned(element("ruled")));
+  EXPECT_EQ(classify({"local"}, PaintProperty::Fill).kind, PaintKind::LinearGradient);
+  EXPECT_EQ(classify({"local"}, PaintProperty::Stroke).readOnlyReason,
+            PaintReadOnlyReason::ExternalReference);
+  EXPECT_EQ(classify({"chained"}, PaintProperty::Fill).kind, PaintKind::LinearGradient);
+  EXPECT_NE(classify({"chainedOut"}, PaintProperty::Fill).kind, PaintKind::LinearGradient);
+}
+
 }  // namespace
 }  // namespace donner::editor

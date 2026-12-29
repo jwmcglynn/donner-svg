@@ -155,7 +155,8 @@ Comparison Flip(Comparison comparison) {
 }
 
 bool Compare(double feature, Comparison comparison, double value) {
-  // Unit conversion of a length such as 2.54cm is not exact.
+  // INVARIANT: Compare with a tolerance. Unit conversion of a length such as 2.54cm is not exact,
+  // so an exact comparison with 96px can fail.
   const bool equal = NearEquals(feature, value, 1e-6);
   switch (comparison) {
     case Comparison::Less: return !equal && feature < value;
@@ -300,7 +301,8 @@ private:
       return std::nullopt;
     }
     if (!result) {
-      // The grammar reserves every other function and block for future use, with an unknown value.
+      // SPEC: Media Queries 4, section 3.1 (Evaluating Media Queries): any other function or block
+      // is <general-enclosed>, which is unknown rather than invalid.
       hasUnknownPart_ = true;
       return Truth::Unknown;
     }
@@ -327,7 +329,8 @@ private:
         {"color-index", Type::Integer, 0.0},
         {"monochrome", Type::Integer, 0.0},
         {"grid", Type::Flag, 0.0},
-        // Deprecated, but still required. The viewport is the only output size a document knows.
+        // SPEC: Media Queries 4, Appendix A (Deprecated Media Features): these are deprecated but
+        // still required. The viewport is the only output size that a document knows.
         {"device-width", Type::Length, viewport.x},
         {"device-height", Type::Length, viewport.y},
         {"device-aspect-ratio", Type::Ratio, viewport.x / viewport.y},
@@ -607,7 +610,8 @@ std::optional<Truth> EvaluateSupportsInParens(const ComponentValue& value,
   if (!contents) {
     return std::nullopt;
   }
-  // The grammar reserves blocks that are neither a condition nor a declaration, as false.
+  // SPEC: CSS Conditional 3, section 6 (Feature queries): a block that is neither a condition nor a
+  // declaration is <general-enclosed>, which is false rather than invalid.
   return ToTruth(EvaluateImportSupports(*contents, supportsDeclaration).value_or(false));
 }
 

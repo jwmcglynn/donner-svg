@@ -34,6 +34,26 @@ donner_cc_library(
 )
 
 donner_cc_library(
+    name = "document_url",
+    srcs = ["DocumentUrl.cc"],
+    hdrs = ["DocumentUrl.h"],
+    visibility = [
+        "//donner/editor:__pkg__",
+        "//donner/svg/renderer/tests:__pkg__",
+    ],
+    deps = [
+        "//donner/base",
+        "//donner/svg",
+        "//donner/svg/components",
+        "//donner/svg/components/layout:layout_system",
+        "//donner/svg/components/resources:resource_manager_context",
+        "//donner/svg/renderer:rendering_context",
+        "//donner/svg/renderer:rendering_context_headers",
+        "//donner/svg/resources:url_reference",
+    ],
+)
+
+donner_cc_library(
     name = "presented_root_viewport",
     srcs = ["PresentedRootViewport.cc"],
     hdrs = ["PresentedRootViewport.h"],

@@ -1,6 +1,7 @@
 #pragma once
 /// @file
 
+#include <cstddef>
 #include <memory>
 
 #include "donner/base/EcsRegistry.h"
@@ -12,6 +13,10 @@ namespace donner::svg::renderer_detail {
 
 /// Whether snapshots of this build record filter layers.
 bool SnapshotsRecordFilters();
+
+/// Bytes that a copy of \p graph needs, for the limit on the filters of a snapshot. Zero when
+/// snapshots do not record filters.
+std::size_t FilterGraphCopyBytes(const components::FilterGraph& graph);
 
 /**
  * Copy of \p graph that a snapshot can replay after its document is gone, or null when snapshots do

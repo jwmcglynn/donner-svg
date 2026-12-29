@@ -6,6 +6,7 @@
 #include <string>
 #include <vector>
 
+#include "donner/base/EcsRegistry.h"
 #include "donner/css/CSS.h"
 
 namespace donner::editor {
@@ -25,12 +26,14 @@ TEST(CssSourceReferences, RetainsSpellingAndVisitsOnlyTheSelectedFallback) {
     found.emplace_back(ref.name, source.substr(begin, *ref.spelling.end.offset - begin));
     return true;
   };
-  EXPECT_TRUE(VisitCssSourceReferences(components, source, collect, [](auto) { return true; }));
+  EXPECT_TRUE(
+      VisitCssSourceReferences(Registry(), components, source, collect, [](auto) { return true; }));
   using Pair = std::pair<std::string, std::string>;
   EXPECT_THAT(found, testing::ElementsAre(Pair("--paint", R"(--p\61 int)"),
                                           Pair("spectrum", R"(#s\70 ectrum)")));
   found.clear();
-  EXPECT_TRUE(VisitCssSourceReferences(components, source, collect, [](auto) { return false; }));
+  EXPECT_TRUE(VisitCssSourceReferences(Registry(), components, source, collect,
+                                       [](auto) { return false; }));
   EXPECT_THAT(found,
               testing::ElementsAre(Pair("--paint", R"(--p\61 int)"), Pair("fallback", "#fallback"),
                                    Pair("spectrum", R"(#s\70 ectrum)")));
@@ -45,7 +48,8 @@ TEST(CssSourceReferences, NamesTheElementThatTheRendererFollows) {
   ASSERT_THAT(sheet.rules()[0].declarations, testing::SizeIs(1));
   std::vector<std::pair<std::string, std::string>> found;
   EXPECT_TRUE(VisitCssSourceReferences(
-      sheet.rules()[0].declarations[0].values, source, [&](const CssSourceReference& ref) {
+      Registry(), sheet.rules()[0].declarations[0].values, source,
+      [&](const CssSourceReference& ref) {
         const auto begin = *ref.spelling.start.offset;
         found.emplace_back(ref.name, source.substr(begin, *ref.spelling.end.offset - begin));
         return true;

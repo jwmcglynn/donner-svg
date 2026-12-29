@@ -16,6 +16,7 @@
 #include <utility>
 #include <vector>
 
+#include "donner/base/ThreadingConfig.h"
 #include "donner/base/xml/components/TreeComponent.h"
 #include "donner/css/Specificity.h"
 #include "donner/svg/SVGForeignObjectElement.h"
@@ -451,6 +452,9 @@ TEST_F(RendererDriverTest, DrawPathBorrowsTheEntitySplineInsteadOfCopyingIt) {
 }
 
 TEST_F(RendererDriverTest, ConcurrentDomDrawReplaysBackendCallbacksOutsideWriteAccess) {
+  if (!kThreadingEnabled) {
+    GTEST_SKIP() << "Documents have no locks without threading";
+  }
   SVGDocument document = makeDocument(R"svg(
     <rect width="8" height="6" fill="red" />
   )svg");
@@ -2303,6 +2307,9 @@ TEST_F(RendererDriverTest, PreparedSvgFeImageCacheTracksReferencedDocumentRevisi
 }
 
 TEST_F(RendererDriverTest, PreparedSvgFeImageUsesTheRevisionObservedAtLookupAndDraw) {
+  if (!kThreadingEnabled) {
+    GTEST_SKIP() << "Documents have no locks without threading";
+  }
   DONNER_SKIP_UNLESS_FILTERS_BUILT_IN();
   SVGDocument document = makeDocument(R"svg(
     <defs><filter id="filter"><feImage id="image" href="external.svg"/></filter></defs>

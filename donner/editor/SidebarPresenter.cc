@@ -508,6 +508,14 @@ RcString MarkerReferenceId(std::string_view reference) {
   return svg::Reference(RcString(reference.substr(4, reference.size() - 5))).sameDocumentId();
 }
 
+/// The marker property value for \p marker, with `#id` in place of a reference that names a marker
+/// through the URL of the document of \p registry.
+std::string MarkerPropertyValue(const Registry& registry, const svg::Reference& marker) {
+  const RcString id = marker.isExternal() ? marker.sameDocumentId(registry) : RcString();
+  const RcString url = id.empty() ? marker.href : svg::Reference::UrlForId(id);
+  return "url(" + url.str() + ")";
+}
+
 /// Whether \p element is a `<path>` whose data has more than one subpath.
 bool IsCompoundPath(const svg::SVGElement& element) {
   if (!element.isa<svg::SVGPathElement>()) {
@@ -1200,13 +1208,14 @@ void SidebarPresenter::captureStrokeSnapshot(const EditorApp& app,
   if (!hasSelection) {
     return;
   }
+  const Registry& registry = *selection.front().entityHandle().registry();
   const auto& stroke = selection.front().getComputedStyle();
   inspector.strokeLinecap = static_cast<int>(stroke.strokeLinecap.get().value());
   inspector.strokeLinejoin = static_cast<int>(stroke.strokeLinejoin.get().value());
   inspector.strokeMiterlimit = stroke.strokeMiterlimit.get().value();
   if (const auto dasharray = stroke.strokeDasharray.get(); dasharray.has_value()) {
-    // This text is written back as `stroke-dasharray`, so it must not follow the global locale.
-    // Six significant digits keep the inspector text short.
+    // INVARIANT: This text is written back as `stroke-dasharray`, so it must not follow the global
+    // locale. Six significant digits keep it short.
     std::string formatted;
     for (std::size_t i = 0; i < dasharray->size(); ++i) {
       if (i > 0) {
@@ -1217,12 +1226,12 @@ void SidebarPresenter::captureStrokeSnapshot(const EditorApp& app,
     inspector.strokeDasharray = std::move(formatted);
   }
   if (const auto marker = stroke.markerStart.get(); marker.has_value()) {
-    inspector.markerStart = "url(" + std::string(std::string_view(marker->href)) + ")";
+    inspector.markerStart = MarkerPropertyValue(registry, *marker);
   }
   if (const auto marker = stroke.markerEnd.get(); marker.has_value()) {
-    inspector.markerEnd = "url(" + std::string(std::string_view(marker->href)) + ")";
+    inspector.markerEnd = MarkerPropertyValue(registry, *marker);
   }
-  // Resolving a calc() may recompute styles, so `stroke` is not used after this.
+  // INVARIANT: Resolving a calc() may recompute styles, so do not use `stroke` after this.
   const svg::SVGElement& element = selection.front();
   inspector.strokeDashoffset =
       InspectorStrokeLength(element, AuthoredOrComputedStrokeDashoffset(element));

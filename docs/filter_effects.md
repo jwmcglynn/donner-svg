@@ -189,9 +189,17 @@ Shorthand functions map to equivalent filter graph nodes internally.
   any of those per-primitive limits fails closed with a warning naming the filter and the element it
   applies to is not rendered. An animated value over a limit, including an animated list of more
   than 64 numbers, is ignored and the base value renders.
-- **Invalid parameters follow the specification:** Values that are wrong rather than too large,
-  such as a kernel value count that does not match its order or a color matrix with the wrong
-  number of values, keep the error handling the specification defines for that primitive.
+- **Document budgets:** Two budgets shared by the filters of a document also fail closed, so the
+  element is not rendered. Filter inheritance through `href` follows at most 64 references for
+  one filter and 65,536 in total, and going over that reports a warning. The prepared filters
+  of a document, with the images they use, take at most 16 MiB; going over that reports no warning.
+- **Filter lists:** In a `filter` list, one filter that fails closed hides the element wherever it
+  is in the list, even when the list also exceeds the 32-primitive limit. A list of more than 32
+  entries is the exception: its entries are not examined, and the element renders unfiltered.
+- **Invalid parameters are not limits:** Values that are wrong rather than too large do not make
+  the filter fail closed. A color matrix with the wrong number of values and a convolution whose
+  kernel value count does not match its order pass their input through, as the specification
+  defines.
 - **`feImage` fetching:** Same-document fragment references use a recursion guard.
   External `href` follows the existing resource loading policy.
 - **`feDisplacementMap`:** Cross-origin `in2` produces transparent black per spec.

@@ -93,7 +93,6 @@ struct TypeSelector {
   /// Destructor.
   ~TypeSelector() noexcept = default;
 
-  // Moveable and copyable.
   /// Move constructor.
   TypeSelector(TypeSelector&&) = default;
   /// Move assignment operator.
@@ -106,11 +105,9 @@ struct TypeSelector {
   /// Returns true if this is a universal selector.
   bool isUniversal() const { return matcher.name == "*"; }
 
-  /// Returns true if this is a valid selector.
-  bool isValid() const {
-    // TODO(jwmcglynn): Error out if the namespace has not been registered.
-    return true;
-  }
+  /// Returns true if this is a valid selector. This does not check that the namespace prefix is
+  /// declared, which the stylesheet parser does.
+  bool isValid() const { return true; }
 
   /**
    * Returns true if the provided element matches this selector.
@@ -121,7 +118,6 @@ struct TypeSelector {
   bool matches(const T& element) const {
     const xml::XMLQualifiedName elementName(element.tagName());
 
-    // Match namespace.
     const bool namespaceMatched = [&]() {
       if (namespaceUri.has_value()) {
         if constexpr (HasElementNamespaceUri<T>) {
@@ -150,7 +146,6 @@ struct TypeSelector {
       return false;
     }
 
-    // Match type name.
     if (isUniversal()) {
       return true;
     }
