@@ -103,11 +103,7 @@ struct FontFaceSource {
  */
 struct FontFace {
   RcString familyName;                  ///< font-family descriptor
-  std::vector<FontFaceSource> sources;  ///< latest valid ordered src list
-  /// Earlier valid, non-`!important` `src` declarations, in declaration order. Kept so higher
-  /// layers can fall back to the most recent declaration with a supported candidate when
-  /// \ref sources contains only unsupported `format()`/`tech()` entries.
-  std::vector<std::vector<FontFaceSource>> fallbackSourceLists;
+  std::vector<FontFaceSource> sources;  ///< Entries of the last valid src descriptor, in order.
   int fontWeight = 400;  ///< First weight endpoint (integer 1-1000, 400=normal, 700=bold)
   int fontStyle = 0;     ///< font-style descriptor (0=normal, 1=italic, 2=oblique)
   int fontStretch = 5;   ///< font-stretch descriptor (1-9, 5=normal, matching FontStretch enum)
