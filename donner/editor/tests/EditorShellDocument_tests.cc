@@ -1999,47 +1999,104 @@ TEST(EditorShellTest, SaveUnderAnotherNameKeepsTheDraftAndTheDocument) {
   EXPECT_EQ(named->id(), "a");
 }
 
-// The pane moves its focus with the typed text. A new name must not set the focus from the text of
-// the document, which does not have the typed lines yet.
-TEST(EditorShellTest, SaveUnderAnotherNameKeepsTheFocusOnTextThatIsStillTyped) {
-  gui::EditorWindow& window = AcquireReusableHiddenWindow();
-  ASSERT_TRUE(window.valid());
-  std::string svg = "<svg xmlns=\"http://www.w3.org/2000/svg\">\n  <rect id=\"target\"/>\n";
+namespace {
+
+constexpr std::string_view kFocusTarget = "<rect id=\"target\"";
+constexpr std::string_view kFocusFiller = "<rect id=\"filler5\"";
+
+/// A document with \ref kFocusTarget and enough other lines to fold.
+std::string SourceToFocus() {
+  std::string svg =
+      "<svg xmlns=\"http://www.w3.org/2000/svg\">\n  " + std::string(kFocusTarget) + "/>\n";
   for (int i = 0; i < 12; ++i) {
     svg += "  <rect id=\"filler" + std::to_string(i) + "\"/>\n";
   }
-  svg += "</svg>";
-  EditorShell shell(window, OptionsWithSource(svg, "first.svg"));
-  ASSERT_TRUE(shell.valid());
+  return svg + "</svg>";
+}
+
+/// Select the target and focus the pane on it.
+void FocusOnTarget(EditorShell& shell) {
   EditorApp& app = EditorShellTestAccess::App(shell);
-  TextEditor& source = EditorShellTestAccess::Source(shell);
-  const auto isShown = [&source](std::string_view needle) {
-    return source.isPositionInsideFocusRange(
-        source.getCoordinatesAtByteOffset(source.getText().find(needle)));
-  };
   const auto target = app.document().document().querySelector("#target");
   ASSERT_THAT(target, testing::Ne(std::nullopt));
   app.setSelection(*target);
   EditorShellTestAccess::SetSourceFocusMode(shell, true);
   ASSERT_TRUE(EditorShellTestAccess::HighlightSelectionSourceIfNeeded(shell));
+}
+
+/// Insert \p text at the end of the first line of the pane.
+void TypeInFirstLine(EditorShell& shell, std::string_view text) {
+  TextEditor& source = EditorShellTestAccess::Source(shell);
+  source.setCursorPosition(source.getCoordinatesAtByteOffset(source.getText().find('\n')));
+  source.insertText(text);
+}
+
+/// Expect that the pane shows the target and folds the other lines.
+void ExpectFocusOnTarget(EditorShell& shell) {
+  const TextEditor& source = EditorShellTestAccess::Source(shell);
+  const auto isShown = [&source](std::string_view needle) {
+    return source.isPositionInsideFocusRange(
+        source.getCoordinatesAtByteOffset(source.getText().find(needle)));
+  };
+  EXPECT_TRUE(isShown(kFocusTarget));
+  EXPECT_FALSE(isShown(kFocusFiller));
+}
+
+}  // namespace
+
+// The pane moves its focus with the typed text. A new name must not set the focus from the text of
+// the document, which does not have the typed lines yet.
+TEST(EditorShellTest, SaveUnderAnotherNameKeepsTheFocusOnTextThatIsStillTyped) {
+  gui::EditorWindow& window = AcquireReusableHiddenWindow();
+  ASSERT_TRUE(window.valid());
+  EditorShell shell(window, OptionsWithSource(SourceToFocus(), "first.svg"));
+  ASSERT_TRUE(shell.valid());
+  EditorApp& app = EditorShellTestAccess::App(shell);
+  ASSERT_NO_FATAL_FAILURE(FocusOnTarget(shell));
   EditorShellTestAccess::StageBrowserSave(shell);
-  source.setCursorPosition(source.getCoordinatesAtByteOffset(svg.find('\n')));
-  source.insertText("\n\n\n");
-  ASSERT_TRUE(source.isTextChanged());
-  ASSERT_TRUE(isShown("<rect id=\"target\""));
-  ASSERT_FALSE(isShown("<rect id=\"filler5\""));
+  TypeInFirstLine(shell, "\n\n\n");
+  ASSERT_TRUE(EditorShellTestAccess::Source(shell).isTextChanged());
+  ExpectFocusOnTarget(shell);
 
   EditorShellTestAccess::CompleteBrowserSave(shell);
   EXPECT_THAT(app.currentFilePath(), testing::Optional(testing::StrEq("saved.svg")));
-  EXPECT_TRUE(isShown("<rect id=\"target\""));
-  EXPECT_FALSE(isShown("<rect id=\"filler5\""));
+  ExpectFocusOnTarget(shell);
 
-  EditorShellTestAccess::SyncController(shell).handleTextEdits(app, source, /*deltaSeconds=*/1.0f);
+  EditorShellTestAccess::SyncController(shell).handleTextEdits(
+      app, EditorShellTestAccess::Source(shell), /*deltaSeconds=*/1.0f);
   (void)app.flushFrame();
   EXPECT_TRUE(EditorShellTestAccess::HighlightSelectionSourceIfNeeded(shell))
       << "the focus is set again when the document has the text";
-  EXPECT_TRUE(isShown("<rect id=\"target\""));
-  EXPECT_FALSE(isShown("<rect id=\"filler5\""));
+  ExpectFocusOnTarget(shell);
+}
+
+// The pane keeps text that the document refused at a limit, also when the document dropped it.
+TEST(EditorShellTest, SaveUnderAnotherNameKeepsTheFocusOnRefusedText) {
+  gui::EditorWindow& window = AcquireReusableHiddenWindow();
+  ASSERT_TRUE(window.valid());
+  EditorShell shell(window, OptionsWithSource(SourceToFocus(), "first.svg"));
+  ASSERT_TRUE(shell.valid());
+  EditorApp& app = EditorShellTestAccess::App(shell);
+  ASSERT_NO_FATAL_FAILURE(FocusOnTarget(shell));
+  EditorShellTestAccess::StageBrowserSave(shell);
+  std::string tooDeep = "\n\n\n";
+  for (int i = 0; i < 400; ++i) {
+    tooDeep += "<g>";
+  }
+  for (int i = 0; i < 400; ++i) {
+    tooDeep += "</g>";
+  }
+  TypeInFirstLine(shell, tooDeep);
+  PauseTyping(shell);
+  ASSERT_TRUE(app.document().hasLimitError());
+  app.document().discardRefusedEditDiagnostic();
+  ASSERT_FALSE(EditorShellTestAccess::Source(shell).isTextChanged());
+  ASSERT_FALSE(EditorShellTestAccess::SyncController(shell).hasPendingSourceTextSync());
+  ExpectFocusOnTarget(shell);
+
+  EditorShellTestAccess::CompleteBrowserSave(shell);
+  EXPECT_THAT(app.currentFilePath(), testing::Optional(testing::StrEq("saved.svg")));
+  ExpectFocusOnTarget(shell);
 }
 
 TEST(EditorShellTest, BrowserSaveCompletionDoesNotRenameAReplacementDocument) {
