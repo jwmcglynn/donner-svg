@@ -6,6 +6,7 @@
 #include <initializer_list>
 #include <limits>
 #include <memory>
+#include <span>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
@@ -223,9 +224,8 @@ std::optional<ParseDiagnostic> CheckAttributePayloadBudget(
   return std::nullopt;
 }
 
-/// Like \ref CheckAttributePayloadBudget, for a removed or new element of a document without a
-/// source view. Its attribute text is not reserved, so only the values whose parsed form is
-/// reserved can be refused.
+/// Like \ref CheckAttributePayloadBudget, for a removed or new element. Its attribute text is
+/// reserved when it is inserted, so only the values whose parsed form is reserved can be refused.
 std::optional<ParseDiagnostic> CheckStylePayloadBudget(const SVGElement& element,
                                                        const xml::XMLQualifiedNameRef& name,
                                                        std::string_view newValue) {
@@ -332,6 +332,13 @@ bool IsEntityAttachedToDocumentRoot(const Registry& registry, Entity rootEntity,
     cur = tree->parent();
   }
   return false;
+}
+
+/// Whether \p element is in the document tree.
+bool IsAttachedToDocument(EntityHandle element) {
+  const Registry& registry = *element.registry();
+  return IsEntityAttachedToDocumentRoot(
+      registry, registry.ctx().get<components::SVGDocumentContext>().rootEntity, element.entity());
 }
 
 /**
@@ -1444,58 +1451,91 @@ std::vector<Entity> CollectAttachedElementsPreOrder(const Registry& registry, En
   return result;
 }
 
-bool RebalanceDocumentAttributeBudgets(Registry& registry, Entity targetEntity,
-                                       SetAttributeFromMutationFn setAttributeFromMutation,
-                                       AttributeFromMutationFn removeAttributeFromMutation,
-                                       AttributeFromMutationFn applyTypedAttribute) {
-  auto* docCtx = registry.ctx().find<components::SVGDocumentContext>();
-  if (docCtx == nullptr) {
-    return false;
-  }
+/// Divide the budget for attributes among the elements in document order, as the parser does. An
+/// element that does not fit loses its attribute values, and gets them back when it fits.
+void DivideAttributeBudget(Registry& registry, components::SVGDocumentContext& context,
+                           SetAttributeFromMutationFn setAttributeFromMutation,
+                           AttributeFromMutationFn removeAttributeFromMutation,
+                           AttributeFromMutationFn applyTypedAttribute) {
   auto& budget = registry.ctx().get<components::ParsedPayloadResourceBudget>();
   const std::vector<Entity> elements =
-      CollectAttachedElementsPreOrder(registry, docCtx->rootEntity);
-  const std::unordered_set<Entity> attachedElements(elements.begin(), elements.end());
-  std::erase_if(docCtx->overAttributeBudgetEntities,
-                [&](Entity entity) { return !attachedElements.contains(entity); });
+      CollectAttachedElementsPreOrder(registry, context.rootEntity);
+  std::erase_if(context.overAttributeBudgetEntities,
+                [&](Entity entity) { return !registry.valid(entity); });
   for (const Entity entity : elements) {
     (void)budget.reserve(entity, 0, components::ParsedPayloadResourceBudget::Category::Attribute);
   }
   for (const Entity entity : elements) {
-    const EntityHandle h(registry, entity);
-    if (SyncAttributeBudgetForEntity(h, /*recordDiagnostic=*/true)) {
-      if (docCtx->overAttributeBudgetEntities.erase(entity) > 0) {
-        ReapplyAllAttributesAfterBudgetRecovery(h, setAttributeFromMutation, applyTypedAttribute);
-      }
-    } else {
-      docCtx->overAttributeBudgetEntities.insert(entity);
-      ClearTypedAttributesForOverBudgetEntity(h, removeAttributeFromMutation, applyTypedAttribute);
+    const EntityHandle element(registry, entity);
+    const bool wasOverBudget = context.overAttributeBudgetEntities.contains(entity);
+    if (!SyncAttributeBudgetForEntity(element, /*recordDiagnostic=*/!wasOverBudget)) {
+      context.overAttributeBudgetEntities.insert(entity);
+      ClearTypedAttributesForOverBudgetEntity(element, removeAttributeFromMutation,
+                                              applyTypedAttribute);
+    } else if (wasOverBudget) {
+      context.overAttributeBudgetEntities.erase(entity);
+      ReapplyAllAttributesAfterBudgetRecovery(element, setAttributeFromMutation,
+                                              applyTypedAttribute);
     }
   }
-  return !docCtx->overAttributeBudgetEntities.contains(targetEntity);
 }
 
-bool EnsureAttributeBudgetOrClear(EntityHandle handle,
-                                  SetAttributeFromMutationFn setAttributeFromMutation,
-                                  AttributeFromMutationFn removeAttributeFromMutation,
-                                  AttributeFromMutationFn applyTypedAttribute) {
-  auto* docCtx = handle.registry()->ctx().find<components::SVGDocumentContext>();
-  if (docCtx != nullptr &&
-      !IsEntityAttachedToDocumentRoot(*handle.registry(), docCtx->rootEntity, handle.entity())) {
-    if (!SyncAttributeBudgetForEntity(handle, /*recordDiagnostic=*/true)) {
-      ClearTypedAttributesForOverBudgetEntity(handle, removeAttributeFromMutation,
-                                              applyTypedAttribute);
-      return false;
-    }
+void KeepFirstDiagnostic(std::optional<ParseDiagnostic>& first,
+                         std::optional<ParseDiagnostic> diagnostic) {
+  if (!first.has_value()) {
+    first = std::move(diagnostic);
+  }
+}
+
+/// Whether \p element has no attribute values because its attributes do not fit into the budget.
+bool IsOverAttributeBudget(EntityHandle element) {
+  return element.registry()
+      ->ctx()
+      .get<components::SVGDocumentContext>()
+      .overAttributeBudgetEntities.contains(element.entity());
+}
+
+/// Reserve the bytes of the changed attributes of \p element. An element outside of the document
+/// tree does not count. \ref FinishAttributeBudget follows when all changes are made.
+/// @return False if the attributes do not fit.
+bool ReserveChangedAttributes(EntityHandle element) {
+  if (!IsAttachedToDocument(element) || SyncAttributeBudgetForEntity(element)) {
     return true;
   }
-  if (!SyncAttributeBudgetForEntity(handle, /*recordDiagnostic=*/false) ||
-      (docCtx != nullptr && !docCtx->overAttributeBudgetEntities.empty())) {
-    return RebalanceDocumentAttributeBudgets(*handle.registry(), handle.entity(),
-                                             setAttributeFromMutation, removeAttributeFromMutation,
-                                             applyTypedAttribute);
+  element.registry()
+      ->ctx()
+      .get<components::SVGDocumentContext>()
+      .overAttributeBudgetEntities.insert(element.entity());
+  return false;
+}
+
+/// Reserve the bytes of the attributes of the elements that \p changes insert into the document,
+/// and divide the budget again if an element does not fit.
+void FinishAttributeBudget(Registry& registry,
+                           std::span<const donner::components::TreeChange> changes,
+                           SetAttributeFromMutationFn setAttributeFromMutation,
+                           AttributeFromMutationFn removeAttributeFromMutation,
+                           AttributeFromMutationFn applyTypedAttribute) {
+  using donner::components::TreeChangeKind;
+  for (const donner::components::TreeChange& change : changes) {
+    const bool inserts = change.kind == TreeChangeKind::InsertNode ||
+                         change.kind == TreeChangeKind::ReplaceElementKeepingChildren;
+    if (!inserts || !change.child.valid()) {
+      continue;
+    }
+    for (const Entity entity : CollectAttachedElementsPreOrder(registry, change.child.entity())) {
+      (void)ReserveChangedAttributes(EntityHandle(registry, entity));
+    }
   }
-  return true;
+  auto& context = registry.ctx().get<components::SVGDocumentContext>();
+  const bool isOverBudget =
+      std::ranges::any_of(context.overAttributeBudgetEntities, [&](Entity entity) {
+        return IsEntityAttachedToDocumentRoot(registry, context.rootEntity, entity);
+      });
+  if (isOverBudget) {
+    DivideAttributeBudget(registry, context, setAttributeFromMutation, removeAttributeFromMutation,
+                          applyTypedAttribute);
+  }
 }
 
 /// Reserve the bytes of the style that the new value of \p name gives to \p handle, if the style
@@ -1532,8 +1572,7 @@ void ApplySvgModelAttribute(const std::weak_ptr<DocumentState>& weakState, Entit
     return;
   }
   ReserveSmallerStylePayload(handle, name);
-  if (!EnsureAttributeBudgetOrClear(handle, setAttributeFromMutation, removeAttributeFromMutation,
-                                    applyTypedAttribute)) {
+  if (!ReserveChangedAttributes(handle)) {
     return;
   }
   if (IsNamespaceDeclaration(name)) {
@@ -1721,6 +1760,14 @@ void InstallTreeModelHooks(donner::components::TreeMutationContext& treeMutation
                            applyTypedAttribute, reconcileNamespace);
   };
   hooks.applyContents = [](EntityHandle handle) { ApplySvgModelContents(handle); };
+  hooks.afterChanges =
+      [weakState, setAttributeFromMutation, removeAttributeFromMutation,
+       applyTypedAttribute](std::span<const donner::components::TreeChange> changes) {
+        if (const SVGDocumentHandle state = weakState.lock()) {
+          FinishAttributeBudget(state->registry(), changes, setAttributeFromMutation,
+                                removeAttributeFromMutation, applyTypedAttribute);
+        }
+      };
   hooks.bumpRevision = [weakState](EntityHandle) {
     if (const SVGDocumentHandle state = weakState.lock()) {
       state->bumpMutationRevision();
@@ -2830,18 +2877,14 @@ xml::ApplySourceEditResult SVGDocument::setElementAttributeImpl(
     const SVGElement& element, const xml::XMLQualifiedNameRef& name, std::string_view value,
     bool markSettledTransformPaint) {
   DocumentMutationBatch mutation(*documentState_, /*commitOnScopeExit=*/false);
-  const bool hasObserver = HasTreeObserver(documentState_->registry());
-  const bool isAttached = IsEntityAttachedToDocumentRoot(
-      documentState_->registry(),
-      documentState_->registry().ctx().get<components::SVGDocumentContext>().rootEntity,
-      element.handle_.entity());
+  const bool isAttached = IsAttachedToDocument(element.handle_.resolve());
   if (std::optional<ParseDiagnostic> refusal =
-          hasObserver || isAttached ? CheckAttributePayloadBudget(element, name, value)
-                                    : CheckStylePayloadBudget(element, name, value)) {
+          isAttached ? CheckAttributePayloadBudget(element, name, value)
+                     : CheckStylePayloadBudget(element, name, value)) {
     return RefusedAttributeEdit(*std::move(refusal));
   }
 
-  if (hasObserver) {
+  if (HasTreeObserver(documentState_->registry())) {
     return ExecuteAttributeChange(
         documentState_->registry(),
         donner::components::TreeChange::SetAttribute(element.handle_.resolve(), name,
@@ -2878,7 +2921,9 @@ xml::ApplySourceEditResult SVGDocument::removeElementAttribute(
   const bool removesDeclaration = IsNamespaceDeclaration(name) && mutableElement.hasAttribute(name);
   mutableElement.removeAttributeFromXMLMutation(name);
   result.diagnostic = ApplyEditedTypedAttribute(mutableElement, name);
-  SyncAttributeBudgetForEntity(element.handle_.resolve());
+  if (IsAttachedToDocument(element.handle_.resolve())) {
+    SyncAttributeBudgetForEntity(element.handle_.resolve());
+  }
   if (removesDeclaration) {
     xml::XMLDocument xmlDoc = xmlDocument();
     const xml::XMLNode node = EnsureXMLSubtreeForSVGElement(xmlDoc, mutableElement);
@@ -2903,6 +2948,8 @@ xml::ApplySourceEditResult SVGDocument::insertElement(const SVGElement& parent,
 
   const std::optional<SVGElement> oldParent = element.parentElement();
   xml::XMLDocument document = xmlDocument();
+  auto& context = documentState_->registry().ctx().get<components::SVGDocumentContext>();
+  context.lastModelHookDiagnostic.reset();
   {
     DetachedNodeCollectionDeferral collectionDeferral =
         documentState_->deferDetachedNodeCollection();
@@ -2931,6 +2978,8 @@ xml::ApplySourceEditResult SVGDocument::insertElement(const SVGElement& parent,
             xml::XMLNode::TryCast(element.unsafeEntityHandle())) {
       result.diagnostic =
           reprojectXMLSubtreeNonIncremental(*insertedNode, /*contentsReparsed=*/true);
+      KeepFirstDiagnostic(result.diagnostic,
+                          std::exchange(context.lastModelHookDiagnostic, std::nullopt));
     }
     result.applied = true;
   }
@@ -3489,13 +3538,6 @@ std::optional<ParseDiagnostic> ProjectTextAndNewStyleNonIncremental(EntityHandle
   return std::nullopt;
 }
 
-void KeepFirstDiagnostic(std::optional<ParseDiagnostic>& first,
-                         std::optional<ParseDiagnostic> diagnostic) {
-  if (!first.has_value()) {
-    first = std::move(diagnostic);
-  }
-}
-
 }  // namespace
 
 void SVGDocument::reconcileNamespaceMutation(const xml::XMLNode& node,
@@ -3581,7 +3623,7 @@ bool SVGDocument::reprojectXMLElementNonIncremental(
     if (!contentDiagnostic) {
       attributeDiagnostic = reprojectAttributesNonIncremental(node, projected.builtTypedElement);
     }
-  } else {
+  } else if (!IsOverAttributeBudget(handle)) {
     attributeDiagnostic = CheckCommonAttributes(node);
   }
   if (!contentDiagnostic) {

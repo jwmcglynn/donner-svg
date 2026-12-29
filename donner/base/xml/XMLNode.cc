@@ -836,6 +836,9 @@ void XMLNode::setAttribute(const XMLQualifiedNameRef& name, std::string_view val
   if (ctx.modelHooks.applyAttribute) {
     ctx.modelHooks.applyAttribute(handle, name, false, true);
   }
+  if (ctx.modelHooks.afterChanges) {
+    ctx.modelHooks.afterChanges({});
+  }
   if (ctx.modelHooks.bumpRevision && handle.valid()) {
     ctx.modelHooks.bumpRevision(handle);
   }
@@ -862,6 +865,9 @@ void XMLNode::removeAttribute(const XMLQualifiedNameRef& name) {
   }
   if (ctx.modelHooks.applyAttribute) {
     ctx.modelHooks.applyAttribute(handle, name, true, true);
+  }
+  if (ctx.modelHooks.afterChanges) {
+    ctx.modelHooks.afterChanges({});
   }
   if (ctx.modelHooks.bumpRevision && handle.valid()) {
     ctx.modelHooks.bumpRevision(handle);

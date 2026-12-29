@@ -894,6 +894,9 @@ void ApplyChanges(Registry& registry, const TreeModelHooks& hooks,
   }
   deferral.reset();
   ApplyContentsAfterChanges(hooks, group);
+  if (hooks.afterChanges) {
+    hooks.afterChanges(group);
+  }
 }
 
 }  // namespace
