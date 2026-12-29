@@ -1016,6 +1016,8 @@ struct PendingCommitState {
   std::vector<std::pair<Entity, SourceNodeLengths>> lengthUpdates;
   std::vector<std::pair<Entity, bool>> toProject;
   std::unordered_set<Entity> matchedOld;
+  /// Whether \ref changes has a processing instruction in front of the root element.
+  bool changesPrologInstructions = false;
   std::uint64_t nodesCompared = 0;  ///< See \ref SourceView::nodesComparedForTesting.
 };
 
@@ -2424,19 +2426,6 @@ bool SameOutsideRootNode(const xml::XMLNode& oldNode, const xml::XMLNode& newNod
   return oldNode.value() == newNode.value();
 }
 
-bool OutsideRootListsEqual(const std::vector<xml::XMLNode>& oldNodes,
-                           const std::vector<xml::XMLNode>& newNodes) {
-  if (oldNodes.size() != newNodes.size()) {
-    return false;
-  }
-  for (std::size_t i = 0; i < oldNodes.size(); ++i) {
-    if (!SameOutsideRootNode(oldNodes[i], newNodes[i])) {
-      return false;
-    }
-  }
-  return true;
-}
-
 std::vector<xml::XMLNode> CollectPrologNodes(const xml::XMLNode& root, Entity stopEntity,
                                              bool stopAtAnyElement) {
   std::vector<xml::XMLNode> nodes;
@@ -2452,94 +2441,124 @@ std::vector<xml::XMLNode> CollectPrologNodes(const xml::XMLNode& root, Entity st
   return nodes;
 }
 
-void ReinsertPrologNodes(xml::XMLDocument& dstDoc, xml::XMLNode& dstRoot,
-                         const std::optional<xml::XMLNode>& refSvg,
-                         const std::vector<xml::XMLNode>& newProlog,
-                         std::vector<xml::XMLNode>& existingDoctypes, bool* touchedPi) {
-  std::size_t doctypeIdx = 0;
-  for (const xml::XMLNode& srcNode : newProlog) {
-    const bool sameDoctype = srcNode.type() == xml::XMLNode::Type::DocType &&
-                             doctypeIdx < existingDoctypes.size() &&
-                             existingDoctypes[doctypeIdx].value() == srcNode.value();
-    xml::XMLNode nextNode =
-        sameDoctype ? existingDoctypes[doctypeIdx++] : CreateNodeOfType(dstDoc, srcNode);
-    *touchedPi = *touchedPi || srcNode.type() == xml::XMLNode::Type::ProcessingInstruction;
-    if (refSvg.has_value()) {
-      dstRoot.insertBefore(nextNode, *refSvg);
-    } else {
-      dstRoot.appendChild(nextNode);
+/// Add the changes from \p oldNodes to \p newNodes, which are all in front of the root element or
+/// all behind it, to \p state.
+///
+/// @param reference Node behind the new nodes, or an empty handle.
+/// @return Whether there is a change.
+bool DiffNodesOutsideRoot(xml::XMLDocument& dstDoc, std::span<const xml::XMLNode> oldNodes,
+                          std::span<const xml::XMLNode> newNodes, EntityHandle reference,
+                          PendingCommitState& state) {
+  if (std::ranges::equal(oldNodes, newNodes, SameOutsideRootNode)) {
+    return false;
+  }
+  const EntityHandle documentNode = dstDoc.root().entityHandle();
+  std::vector<xml::XMLNode> doctypes;
+  for (const xml::XMLNode& oldNode : oldNodes) {
+    if (oldNode.type() == xml::XMLNode::Type::DocType) {
+      doctypes.push_back(oldNode);
     }
+    state.changes.push_back(TreeChange::RemoveNode(documentNode, oldNode.entityHandle()));
+  }
+  std::size_t nextDoctype = 0;
+  for (const xml::XMLNode& newNode : newNodes) {
+    const bool sameDoctype = newNode.type() == xml::XMLNode::Type::DocType &&
+                             nextDoctype < doctypes.size() &&
+                             doctypes[nextDoctype].value() == newNode.value();
+    const xml::XMLNode node =
+        sameDoctype ? doctypes[nextDoctype++] : CreateNodeOfType(dstDoc, newNode);
+    state.changes.push_back(TreeChange::InsertNode(documentNode, node.entityHandle(), reference));
+  }
+  return true;
+}
+
+/// Add the changes from the nodes in front of the root element to those of \p parsed to \p state.
+void DiffPrologNodes(const SourceViewImpl& impl, xml::XMLDocument& dstDoc,
+                     const xml::XMLDocument& parsed, PendingCommitState& state) {
+  const std::vector<xml::XMLNode> oldNodes =
+      CollectPrologNodes(dstDoc.root(), impl.rootEntity(), false);
+  const std::vector<xml::XMLNode> newNodes = CollectPrologNodes(parsed.root(), entt::null, true);
+  if (!DiffNodesOutsideRoot(dstDoc, oldNodes, newNodes,
+                            EntityHandle(dstDoc.registry(), impl.rootEntity()), state)) {
+    return;
+  }
+  const auto isInstruction = [](const xml::XMLNode& node) {
+    return node.type() == xml::XMLNode::Type::ProcessingInstruction;
+  };
+  state.changesPrologInstructions =
+      std::ranges::any_of(oldNodes, isInstruction) || std::ranges::any_of(newNodes, isInstruction);
+}
+
+/// The comments, instructions and document type declarations behind \p root.
+std::vector<xml::XMLNode> CollectEpilogNodes(const xml::XMLNode& root) {
+  std::vector<xml::XMLNode> nodes;
+  for (std::optional<xml::XMLNode> node = root.nextSibling(); node; node = node->nextSibling()) {
+    if (IsTrackedEpilogNode(node->type())) {
+      nodes.push_back(*node);
+    }
+  }
+  return nodes;
+}
+
+/// Add the changes from the nodes behind the root element to those behind \p parsedRoot to
+/// \p state.
+void DiffEpilogNodes(const SourceViewImpl& impl, xml::XMLDocument& dstDoc,
+                     const xml::XMLNode& parsedRoot, PendingCommitState& state) {
+  const std::optional<xml::XMLNode> root =
+      xml::XMLNode::TryCast(EntityHandle(dstDoc.registry(), impl.rootEntity()));
+  if (root.has_value()) {
+    (void)DiffNodesOutsideRoot(dstDoc, CollectEpilogNodes(*root), CollectEpilogNodes(parsedRoot),
+                               EntityHandle(), state);
   }
 }
 
-bool SyncParsedPrologNodes(SourceViewImpl& impl, const xml::XMLDocument& parsedProbe) {
-  SuppressObserverGuard guard(impl);
-  [[maybe_unused]] DocumentWriteAccess access = impl.document.writeAccess();
-  xml::XMLDocument dstDoc =
-      xml::internal::EnsureXMLDocumentFromRegistry(impl.document.handle()->sharedRegistry());
-  xml::XMLNode dstRoot = dstDoc.root();
-  const Entity svgRoot = impl.rootEntity();
-  std::vector<xml::XMLNode> oldProlog = CollectPrologNodes(dstRoot, svgRoot, false);
-  const std::vector<xml::XMLNode> newProlog =
-      CollectPrologNodes(parsedProbe.root(), entt::null, true);
-  if (OutsideRootListsEqual(oldProlog, newProlog)) {
-    return false;
-  }
-  std::vector<xml::XMLNode> existingDoctypes;
-  for (xml::XMLNode& oldNode : oldProlog) {
-    if (oldNode.type() == xml::XMLNode::Type::DocType) {
-      existingDoctypes.push_back(oldNode);
-    }
-    dstRoot.removeChild(oldNode);
-  }
-  const std::optional<xml::XMLNode> refSvg =
-      xml::XMLNode::TryCast(EntityHandle(dstDoc.registry(), svgRoot));
-  bool touchedPi = false;
-  ReinsertPrologNodes(dstDoc, dstRoot, refSvg, newProlog, existingDoctypes, &touchedPi);
-  if (touchedPi || std::ranges::any_of(oldProlog, [](const xml::XMLNode& node) {
-        return node.type() == xml::XMLNode::Type::ProcessingInstruction;
-      })) {
+void UpdatePrologStylesheets(SourceViewImpl& impl, const PendingCommitState& state) {
+  if (state.changesPrologInstructions) {
+    SuppressObserverGuard guard(impl);
+    [[maybe_unused]] DocumentWriteAccess access = impl.document.writeAccess();
     internal::SyncPrologXmlStylesheets(impl.document);
   }
+}
+
+/// Make the changes in \p state, which are all outside of the root element. If they are refused,
+/// \p outResult has the reason.
+bool ChangeNodesOutsideRoot(SourceViewImpl& impl, PendingCommitState& state,
+                            SourceEditResult& outResult) {
+  if (state.changes.empty()) {
+    return true;
+  }
+  {
+    SuppressObserverGuard guard(impl);
+    if (Expected<void, DomError> ok =
+            donner::components::ExecuteTreeChanges(impl.registry(), state.changes);
+        !ok) {
+      RecordDiagnosticFailure(ErrorInEdit(ok.error().message), outResult);
+      return false;
+    }
+  }
+  UpdatePrologStylesheets(impl, state);
+  ++impl.domMutationCount;
   return true;
 }
 
-bool SyncParsedEpilogNodes(SourceViewImpl& impl, const xml::XMLNode& parsedProbeRoot) {
-  SuppressObserverGuard guard(impl);
-  [[maybe_unused]] DocumentWriteAccess access = impl.document.writeAccess();
+/// As \ref ChangeNodesOutsideRoot, for the nodes in front of the root element in \p parsed.
+bool ChangeProlog(SourceViewImpl& impl, const xml::XMLDocument& parsed,
+                  SourceEditResult& outResult) {
   xml::XMLDocument dstDoc =
       xml::internal::EnsureXMLDocumentFromRegistry(impl.document.handle()->sharedRegistry());
-  xml::XMLNode dstRoot = dstDoc.root();
-  const Entity svgRoot = impl.rootEntity();
-  bool pastSvg = false;
-  std::vector<xml::XMLNode> oldEpilog;
-  for (auto child = dstRoot.firstChild(); child.has_value(); child = child->nextSibling()) {
-    if (child->entityHandle().entity() == svgRoot) {
-      pastSvg = true;
-      continue;
-    }
-    if (pastSvg && IsTrackedEpilogNode(child->type())) {
-      oldEpilog.push_back(*child);
-    }
-  }
-  std::vector<xml::XMLNode> newEpilog;
-  for (auto sibling = parsedProbeRoot.nextSibling(); sibling.has_value();
-       sibling = sibling->nextSibling()) {
-    if (IsTrackedEpilogNode(sibling->type())) {
-      newEpilog.push_back(*sibling);
-    }
-  }
-  if (OutsideRootListsEqual(oldEpilog, newEpilog)) {
-    return false;
-  }
-  for (xml::XMLNode& oldNode : oldEpilog) {
-    dstRoot.removeChild(oldNode);
-  }
-  for (const xml::XMLNode& srcNode : newEpilog) {
-    xml::XMLNode cloned = CreateNodeOfType(dstDoc, srcNode);
-    dstRoot.appendChild(cloned);
-  }
-  return true;
+  PendingCommitState state;
+  DiffPrologNodes(impl, dstDoc, parsed, state);
+  return ChangeNodesOutsideRoot(impl, state, outResult);
+}
+
+/// As \ref ChangeNodesOutsideRoot, for the nodes behind \p parsedRoot.
+bool ChangeEpilog(SourceViewImpl& impl, const xml::XMLNode& parsedRoot,
+                  SourceEditResult& outResult) {
+  xml::XMLDocument dstDoc =
+      xml::internal::EnsureXMLDocumentFromRegistry(impl.document.handle()->sharedRegistry());
+  PendingCommitState state;
+  DiffEpilogNodes(impl, dstDoc, parsedRoot, state);
+  return ChangeNodesOutsideRoot(impl, state, outResult);
 }
 
 bool HasOnlyValidPrologNodes(const xml::XMLNode& docRoot, std::string_view probeTag) {
@@ -2602,10 +2621,10 @@ bool TryApplyPrologEdit(SourceViewImpl& impl, std::size_t docStart, std::size_t 
     RequireWholeText(outResult);
     return false;
   }
-  CopyDoctypeContext(xmlParsed.result().registry(), impl.registry());
-  if (SyncParsedPrologNodes(impl, xmlParsed.result())) {
-    ++impl.domMutationCount;
+  if (!ChangeProlog(impl, xmlParsed.result(), outResult)) {
+    return false;
   }
+  CopyDoctypeContext(xmlParsed.result().registry(), impl.registry());
   const std::size_t oldProlog = impl.prologBytes;
   impl.prologBytes = candidateProlog.size();
   CommitSimpleSourceSlice(impl, 0, oldProlog, candidateProlog, docStart, docEnd, replacement.size(),
@@ -2662,8 +2681,8 @@ bool TryApplyEpilogEdit(SourceViewImpl& impl, std::size_t docStart, std::size_t 
     outResult.diagnostic = ErrorInEdit("Unexpected content after root element");
     return false;
   }
-  if (SyncParsedEpilogNodes(impl, *parsedProbe)) {
-    ++impl.domMutationCount;
+  if (!ChangeEpilog(impl, *parsedProbe, outResult)) {
+    return false;
   }
   const std::size_t oldEnd = impl.sourceText.size();
   impl.epilogBytes = candidateEpilog.size();
@@ -2719,8 +2738,8 @@ bool TryApplyRootClosingEdit(SourceViewImpl& impl, std::size_t docStart, std::si
   }
   const std::optional<xml::XMLNode> parsedProbeRoot =
       UniqueWrapperElement(xmlParsed.result().root(), rootTag);
-  if (parsedProbeRoot.has_value() && SyncParsedEpilogNodes(impl, *parsedProbeRoot)) {
-    ++impl.domMutationCount;
+  if (parsedProbeRoot.has_value() && !ChangeEpilog(impl, *parsedProbeRoot, outResult)) {
+    return false;
   }
   auto& lengths = impl.registry().get<SourceNodeLengths>(impl.rootEntity());
   const std::ptrdiff_t closeDelta = static_cast<std::ptrdiff_t>(*newCloseBytes) -
@@ -3341,10 +3360,11 @@ void ChangeRootPrefix(SourceViewImpl& impl, const xml::XMLQualifiedNameRef& newN
   }
 }
 
-/// Change the root element and its content to \p parsedRoot, which was read from the whole text.
+/// Change the document to \p parsed with the root element \p parsedRoot, read from the whole text.
 /// Every value is compared, so that a new value of an entity reaches all of its references.
-bool ChangeTreeToWholeText(SourceViewImpl& impl, const xml::XMLNode& parsedRoot,
-                           PendingCommitState& state, SourceEditResult& outResult) {
+bool ChangeTreeToWholeText(SourceViewImpl& impl, const xml::XMLDocument& parsed,
+                           const xml::XMLNode& parsedRoot, PendingCommitState& state,
+                           SourceEditResult& outResult) {
   FreeDeferredNodesIfConfigured(impl.registry());
   xml::XMLDocument dstDoc =
       xml::internal::EnsureXMLDocumentFromRegistry(impl.document.handle()->sharedRegistry());
@@ -3358,6 +3378,10 @@ bool ChangeTreeToWholeText(SourceViewImpl& impl, const xml::XMLNode& parsedRoot,
   // INVARIANT: The prefix changes before the attributes, because each change of a namespace
   // declaration looks up the namespace of the root element.
   const xml::XMLQualifiedName oldName = reg.get<TreeComponent>(run.parent).tagName();
+  // INVARIANT: All changes are in one group. A node that goes outside of the root element makes
+  // room for one in it, and the other way around.
+  DiffPrologNodes(impl, dstDoc, parsed, state);
+  DiffEpilogNodes(impl, dstDoc, parsedRoot, state);
   ChangeRootPrefix(impl, parsedRoot.tagName(), state);
   DiffAttributes(reg, run.parent, parsedRoot, state);
   BuildRunDiff(dstDoc, parsedRoot, run, state);
@@ -3395,13 +3419,12 @@ std::vector<SourceByteDelta> DeltasOfAllDrafts(const SourceViewImpl& impl) {
 }
 
 /// Take \p text, the whole pane text, as the accepted text after the tree was changed to it.
-void StoreWholeText(SourceViewImpl& impl, xml::XMLDocument& parsed, const xml::XMLNode& parsedRoot,
+void StoreWholeText(SourceViewImpl& impl, const xml::XMLDocument& parsed,
                     const PendingCommitState& state, std::string text) {
   Registry& reg = impl.registry();
   StoreUpdatedLengths(reg, state);
   CopyDoctypeContext(parsed.registry(), reg);
-  (void)SyncParsedPrologNodes(impl, parsed);
-  (void)SyncParsedEpilogNodes(impl, parsedRoot);
+  UpdatePrologStylesheets(impl, state);
   impl.sourceText = std::move(text);
   impl.updateDoctypeDeclaration();
   impl.drafts.clear();
@@ -3446,11 +3469,12 @@ bool TryAcceptAllDrafts(SourceViewImpl& impl, SourceEditResult& outResult) {
       FindRootOfWholeText(impl, parsed.result(), outResult);
   PendingCommitState state;
   ModelHookDiagnostic hookDiagnostic(impl.registry());
-  if (!parsedRoot.has_value() || !ChangeTreeToWholeText(impl, *parsedRoot, state, outResult)) {
+  if (!parsedRoot.has_value() ||
+      !ChangeTreeToWholeText(impl, parsed.result(), *parsedRoot, state, outResult)) {
     return false;
   }
   std::vector<SourceByteDelta> deltas = DeltasOfAllDrafts(impl);
-  StoreWholeText(impl, parsed.result(), *parsedRoot, state, std::move(text));
+  StoreWholeText(impl, parsed.result(), state, std::move(text));
   ProjectWholeText(impl, state, deltas, hookDiagnostic, outResult);
   for (SourceByteDelta& delta : deltas) {
     impl.appendPendingByteDelta(std::move(delta));
