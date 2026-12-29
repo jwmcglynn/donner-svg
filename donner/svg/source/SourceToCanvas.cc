@@ -1,5 +1,4 @@
 #include <algorithm>
-#include <array>
 #include <cassert>
 #include <charconv>
 #include <cstddef>
@@ -44,6 +43,7 @@ namespace {
 
 using donner::components::AttributesComponent;
 using donner::components::TreeChange;
+using donner::components::TreeChangeError;
 using donner::components::TreeChangeKind;
 using donner::components::TreeComponent;
 
@@ -112,68 +112,31 @@ bool IsNamespaceAttr(const xml::XMLQualifiedNameRef& attr) {
          (attr.namespacePrefix.empty() && std::string_view(attr.name).starts_with("xmlns:"));
 }
 
-bool IsEntityLimitReason(std::string_view reason) {
-  return reason.find("limit") != std::string_view::npos ||
-         reason.find("exceeded") != std::string_view::npos ||
-         reason.find("budget") != std::string_view::npos ||
-         reason.find("Maximum") != std::string_view::npos;
-}
-
-SourceEditFailureReason ClassifyLimitDiagnostic(const ParseDiagnostic& diagnostic) {
-  const std::string_view reason(diagnostic.reason);
-  auto hasAny = [reason](std::string_view a, std::string_view b) {
-    return reason.find(a) != std::string_view::npos || reason.find(b) != std::string_view::npos;
-  };
-  if (hasAny("entity", "Entity") && IsEntityLimitReason(reason)) {
-    return SourceEditFailureReason::EntitySubstitutionLimit;
+/// The reason of an edit that fails with an error of \p kind.
+SourceEditFailureReason FailureReasonOf(DiagnosticKind kind) {
+  switch (kind) {
+    case DiagnosticKind::SourceSizeLimit: return SourceEditFailureReason::SourceSizeLimit;
+    case DiagnosticKind::EntityLimit: return SourceEditFailureReason::EntitySubstitutionLimit;
+    case DiagnosticKind::NodeLimit: return SourceEditFailureReason::TreeNodeLimit;
+    case DiagnosticKind::DepthLimit: return SourceEditFailureReason::TreeDepthLimit;
+    case DiagnosticKind::AttributeLimit: return SourceEditFailureReason::ParsedPayloadLimit;
+    case DiagnosticKind::General:
+    case DiagnosticKind::UnclosedSection:
+    case DiagnosticKind::UnclosedElement: return SourceEditFailureReason::ParseError;
   }
-  if (hasAny("depth", "nesting")) {
-    return SourceEditFailureReason::TreeDepthLimit;
-  }
-  if (reason.find("node limit") != std::string_view::npos ||
-      hasAny("maximum element", "Maximum element")) {
-    return SourceEditFailureReason::TreeNodeLimit;
-  }
-  if (hasAny("payload", "budget")) {
-    return SourceEditFailureReason::ParsedPayloadLimit;
-  }
-  if (hasAny("source size", "input size") ||
-      reason.find("Input exceeds") != std::string_view::npos) {
-    return SourceEditFailureReason::SourceSizeLimit;
-  }
-  return SourceEditFailureReason::None;
-}
-
-bool IsLimitDiagnostic(const ParseDiagnostic& diagnostic) {
-  if (ClassifyLimitDiagnostic(diagnostic) != SourceEditFailureReason::None) {
-    return true;
-  }
-  const std::string_view reason(diagnostic.reason);
-  return reason.find("limit") != std::string_view::npos ||
-         reason.find("maximum") != std::string_view::npos ||
-         reason.find("Maximum") != std::string_view::npos ||
-         reason.find("exceeds") != std::string_view::npos ||
-         reason.find("exceeded") != std::string_view::npos;
+  return SourceEditFailureReason::ParseError;
 }
 
 void RecordDiagnosticFailure(const ParseDiagnostic& diagnostic, SourceEditResult& outResult) {
   outResult.diagnostic = diagnostic;
-  const SourceEditFailureReason classified = ClassifyLimitDiagnostic(diagnostic);
-  if (classified != SourceEditFailureReason::None) {
-    outResult.limitExceeded = true;
-    outResult.failureReason = classified;
-  } else if (IsLimitDiagnostic(diagnostic)) {
-    outResult.limitExceeded = true;
-    outResult.failureReason = SourceEditFailureReason::ParsedPayloadLimit;
-  } else {
-    outResult.failureReason = SourceEditFailureReason::ParseError;
-  }
+  outResult.failureReason = FailureReasonOf(diagnostic.kind);
+  outResult.limitExceeded = outResult.limitExceeded || IsLimit(diagnostic.kind);
 }
 
 /// An error about an edit as a whole. It has no place until \ref RecordEditAsDraft or
 /// \ref SourceView::applyAcceptedDocumentEdit gives it the place of the edit.
-ParseDiagnostic ErrorInEdit(RcString reason) {
-  return ParseDiagnostic::Error(std::move(reason), FileOffset::EndOfString());
+ParseDiagnostic ErrorInEdit(RcString reason, DiagnosticKind kind = DiagnosticKind::General) {
+  return ParseDiagnostic::Error(std::move(reason), FileOffset::EndOfString(), kind);
 }
 
 /// Record that only a read of the whole text can decide about an edit.
@@ -187,17 +150,6 @@ void RequireWholeText(SourceEditResult& outResult) {
 bool HasNoVerdictOnText(SourceEditFailureReason reason) {
   return reason == SourceEditFailureReason::NeedsWholeText ||
          reason == SourceEditFailureReason::IncrementalBudgetExhausted;
-}
-
-bool NeedsParentEscalation(const ParseDiagnostic& diagnostic) {
-  const std::string_view reason(diagnostic.reason);
-  constexpr std::array<std::string_view, 8> kEscalatingSubstrings = {
-      "Unclosed", "Mismatched", "Unexpected",   "does not end",
-      "EOF",      "end of",     "Expected '>'", "quote",
-  };
-  return std::ranges::any_of(kEscalatingSubstrings, [reason](std::string_view token) {
-    return reason.find(token) != std::string_view::npos;
-  });
 }
 
 std::vector<Entity> CollectChildren(const Registry& registry, Entity parent) {
@@ -280,42 +232,32 @@ const KeptPlaceholder* FindKept(const xml::XMLNode& node, const SiblingRun& run)
   return index.has_value() ? &run.kept[*index] : nullptr;
 }
 
-std::string BuildNamespaceWrapperOpen(const Registry& registry, Entity parent,
+/// \p value of an attribute with quotes, so that a view with \p options reads the same value.
+/// `std::nullopt` if no text has this value.
+std::optional<std::string> QuoteAttributeValue(const SourceView::Options& options,
+                                               const std::string& value) {
+  if (options.disableEntityTranslation) {
+    // INVARIANT: The value is the text between the quotes in the source, so it does not have both
+    // kinds of quotes.
+    const char quote = value.find('"') == std::string::npos ? '"' : '\'';
+    return quote + value + quote;
+  }
+  const std::optional<RcString> escaped = xml::EscapeAttributeValue(value, '"');
+  return escaped.has_value() ? std::make_optional("\"" + escaped->str() + "\"") : std::nullopt;
+}
+
+std::string BuildNamespaceWrapperOpen(const SourceViewImpl& impl, Entity parent,
                                       std::string_view runTag) {
-  const auto bindings = CollectNamespaceBindings(registry, parent);
   std::string tag = "<";
   tag.append(runTag);
-  for (const auto& [prefix, uri] : bindings) {
-    const std::optional<RcString> escaped = xml::EscapeAttributeValue(uri, '"');
-    if (!escaped.has_value()) {
-      continue;
+  for (const auto& [prefix, uri] : CollectNamespaceBindings(impl.registry(), parent)) {
+    if (const std::optional<std::string> quoted = QuoteAttributeValue(impl.options, uri)) {
+      tag.append(prefix.empty() ? " xmlns=" : " xmlns:" + prefix + "=");
+      tag.append(*quoted);
     }
-    tag.push_back(' ');
-    tag.append(prefix.empty() ? std::string("xmlns") : ("xmlns:" + prefix));
-    tag.append("=\"");
-    tag.append(*escaped);
-    tag.push_back('"');
   }
   tag.push_back('>');
   return tag;
-}
-
-xml::XMLParser::Options BuildFragmentXmlOptions(const SourceViewImpl& impl) {
-  const SourceView::Options& options = impl.options;
-  xml::XMLParser::Options xmlOptions;
-  xmlOptions.parseComments = true;
-  xmlOptions.parseProcessingInstructions = true;
-  xmlOptions.parseDoctype = true;
-  xmlOptions.parseCustomEntities = true;
-  xmlOptions.trackSourceOffsets = true;
-  xmlOptions.decodedFrom = impl.sourceEncoding;
-  xmlOptions.maximumInputSize = std::numeric_limits<std::size_t>::max();
-  xmlOptions.maxElements = options.parseOptions.maximumTreeNodes;
-  xmlOptions.maxEntitySubstitutions = options.maxEntitySubstitutions;
-  xmlOptions.maxNestingDepth =
-      static_cast<int>(std::min(options.parseOptions.maximumTreeDepth,
-                                static_cast<std::size_t>(std::numeric_limits<int>::max())));
-  return xmlOptions;
 }
 
 bool RangeOverlaps(std::size_t aStart, std::size_t aEnd, std::size_t bStart, std::size_t bEnd) {
@@ -823,7 +765,7 @@ void AssembleRunText(const SourceViewImpl& impl, SiblingRun& run, std::size_t ed
   run.runTag = ChooseAbsentTag(kRunTag, origRunSlice, replacement);
   run.keepTag = ChooseAbsentTag(kKeepTag, origRunSlice, replacement);
   run.wrappedPrefix =
-      impl.doctypeDeclaration + BuildNamespaceWrapperOpen(impl.registry(), run.parent, run.runTag);
+      impl.doctypeDeclaration + BuildNamespaceWrapperOpen(impl, run.parent, run.runTag);
   run.runText.clear();
   run.kept.clear();
   run.keptDeltas.assign(1, 0);
@@ -951,8 +893,8 @@ bool CheckEntityReferences(SourceViewImpl& impl, const SiblingRun& run,
   candidate.replace(run.docStart, end - run.docStart, ReconstructAcceptedRunBytes(impl, run));
   impl.bytesRead += candidate.size();
   const auto parsed = xml::XMLParser::Parse(candidate, BuildFragmentXmlOptions(impl));
-  if (parsed.hasError() && IsLimitDiagnostic(parsed.error())) {
-    RecordDiagnosticFailure(ErrorInEdit(parsed.error().reason), outResult);
+  if (parsed.hasError() && IsLimit(parsed.error().kind)) {
+    RecordDiagnosticFailure(ErrorInEdit(parsed.error().reason, parsed.error().kind), outResult);
     return false;
   }
   return true;
@@ -1033,8 +975,8 @@ struct PendingCommitState {
 };
 
 /// Make the changes of \p state. If the document refuses them, free the new nodes.
-Expected<void, DomError> ExecuteChanges(Registry& reg, PendingCommitState& state) {
-  Expected<void, DomError> result = donner::components::ExecuteTreeChanges(reg, state.changes);
+Expected<void, TreeChangeError> ExecuteChanges(Registry& reg, PendingCommitState& state) {
+  Expected<void, TreeChangeError> result = donner::components::TryTreeChanges(reg, state.changes);
   if (result.has_value()) {
     return result;
   }
@@ -2157,8 +2099,8 @@ bool TryCommitParsedRun(SourceViewImpl& impl, const SiblingRun& run,
     components::ScopedSuppressProjectedContentRefresh suppressRefresh(dstDoc.registry());
     BuildRunDiff(dstDoc, parsedRunRoot, run, state);
     impl.nodesCompared += state.nodesCompared;
-    if (Expected<void, DomError> ok = ExecuteChanges(dstDoc.registry(), state); !ok) {
-      RecordDiagnosticFailure(ErrorInEdit(ok.error().message), outResult);
+    if (Expected<void, TreeChangeError> ok = ExecuteChanges(dstDoc.registry(), state); !ok) {
+      RecordDiagnosticFailure(ErrorInEdit(ok.error().error.message, ok.error().kind), outResult);
       return false;
     }
   }
@@ -2313,7 +2255,7 @@ ParseDiagnostic MapWrappedDiagnostic(const SourceViewImpl& impl, const SiblingRu
 /// Whether \p error is inside of a placeholder of \p run or at the end of the text. This is where a
 /// value without a closing quote fails, because it goes over the next tag.
 bool IsErrorOfTagInPlaceholder(const SiblingRun& run, const ParseDiagnostic& error) {
-  if (run.kept.empty() || IsLimitDiagnostic(error) || !error.range.start.offset.has_value()) {
+  if (run.kept.empty() || IsLimit(error.kind) || !error.range.start.offset.has_value()) {
     return false;
   }
   const std::size_t offset = *error.range.start.offset;
@@ -2352,6 +2294,16 @@ bool AllKeptAreNodes(const xml::XMLNode& parsedRunRoot, const SiblingRun& run) {
   return found == run.kept.size();
 }
 
+/// Options to parse the text of \p run. Each placeholder in it has an attribute that the document
+/// does not have.
+xml::XMLParser::Options BuildRunXmlOptions(const SourceViewImpl& impl, const SiblingRun& run) {
+  xml::XMLParser::Options options = BuildFragmentXmlOptions(impl);
+  // INVARIANT: The sum is smaller than the limit only if it does not fit. The limit stays then.
+  options.maxTotalAttributes = std::max<std::uint64_t>(
+      options.maxTotalAttributes, options.maxTotalAttributes + run.kept.size());
+  return options;
+}
+
 /// Parse the text of \p run, unless the edit has read more than \p maxBytes then.
 std::optional<xml::XMLDocument> ParseRunText(SourceViewImpl& impl, SiblingRun& run,
                                              std::size_t maxBytes, std::size_t& bytesParsedThisEdit,
@@ -2363,7 +2315,11 @@ std::optional<xml::XMLDocument> ParseRunText(SourceViewImpl& impl, SiblingRun& r
   }
   bytesParsedThisEdit += run.wrappedText.size();
   impl.bytesRead += run.wrappedText.size();
-  auto xmlParsed = xml::XMLParser::Parse(run.wrappedText, BuildFragmentXmlOptions(impl));
+  xml::XMLParser::Options xmlOptions = BuildRunXmlOptions(impl, run);
+  // INVARIANT: The wrapper is no element of the document. It has the namespace declarations of all
+  // elements around the run, so the limit for one element does not hold for it.
+  xmlOptions.maxTopLevelAttributes = xmlOptions.maxTotalAttributes;
+  auto xmlParsed = xml::XMLParser::Parse(run.wrappedText, xmlOptions);
   if (xmlParsed.hasError()) {
     run.tagEndsInPlaceholder = IsErrorOfTagInPlaceholder(run, xmlParsed.error());
     RecordDiagnosticFailure(MapWrappedDiagnostic(impl, run, std::move(xmlParsed.error())),
@@ -2402,7 +2358,8 @@ std::optional<xml::XMLNode> FindWrapperOfWholeRun(const SourceViewImpl& impl, co
   std::optional<xml::XMLNode> wrapper = UniqueWrapperElement(parsed.root(), run.runTag);
   if (!wrapper.has_value() ||
       !ValidateWrapperBounds(*wrapper, impl.doctypeDeclaration.size(), run.wrappedText.size())) {
-    outResult.diagnostic = ErrorInEdit("Unexpected wrapper structure in fragment edit");
+    outResult.diagnostic = ErrorInEdit("Unexpected wrapper structure in fragment edit",
+                                       DiagnosticKind::UnclosedElement);
     return std::nullopt;
   }
   if (HasDoctypeInContent(*wrapper, run.runText)) {
@@ -2431,7 +2388,8 @@ bool TryApplyAtParent(SourceViewImpl& impl, Entity parent, std::size_t runDocSta
   }
   if (DraftCrossesOffset(impl.drafts, run->docStart) ||
       DraftCrossesOffset(impl.drafts, run->docEnd)) {
-    outResult.diagnostic = ErrorInEdit("Unclosed draft crosses element boundary");
+    outResult.diagnostic =
+        ErrorInEdit("Unclosed draft crosses element boundary", DiagnosticKind::UnclosedElement);
     return false;
   }
   AssembleRunText(impl, *run, editDocStart, editDocEnd, replacement);
@@ -2617,8 +2575,8 @@ bool ChangeNodesOutsideRoot(SourceViewImpl& impl, PendingCommitState& state,
   }
   {
     SuppressObserverGuard guard(impl);
-    if (Expected<void, DomError> ok = ExecuteChanges(impl.registry(), state); !ok) {
-      RecordDiagnosticFailure(ErrorInEdit(ok.error().message), outResult);
+    if (Expected<void, TreeChangeError> ok = ExecuteChanges(impl.registry(), state); !ok) {
+      RecordDiagnosticFailure(ErrorInEdit(ok.error().error.message, ok.error().kind), outResult);
       return false;
     }
   }
@@ -2964,8 +2922,8 @@ bool CommitRootOpeningRun(SourceViewImpl& impl, const SiblingRun& run,
     DiffAttributes(dstDoc.registry(), impl.rootEntity(), parsedRoot, state);
     BuildRunDiff(dstDoc, parsedRoot, run, state);
     impl.nodesCompared += state.nodesCompared;
-    if (Expected<void, DomError> ok = ExecuteChanges(dstDoc.registry(), state); !ok) {
-      RecordDiagnosticFailure(ErrorInEdit(ok.error().message), outResult);
+    if (Expected<void, TreeChangeError> ok = ExecuteChanges(dstDoc.registry(), state); !ok) {
+      RecordDiagnosticFailure(ErrorInEdit(ok.error().error.message, ok.error().kind), outResult);
       return false;
     }
   }
@@ -3047,13 +3005,11 @@ bool HasExpectedRootOpeningOffset(const xml::XMLNode& parsedRoot, std::size_t ex
 /// end there, or a comment, CDATA section or instruction. An element cannot continue a tag.
 bool CanContentCompleteRootRun(const Registry& reg, const SiblingRun& run,
                                const ParseDiagnostic& error) {
-  if (run.kept.empty() || IsLimitDiagnostic(error)) {
+  if (run.kept.empty() || IsLimit(error.kind)) {
     return false;
   }
-  const std::string_view reason(error.reason);
   const KeptPlaceholder& content = run.kept.back();
-  return IsErrorOfTagInPlaceholder(run, error) ||
-         reason.find("does not end") != std::string_view::npos ||
+  return IsErrorOfTagInPlaceholder(run, error) || error.kind == DiagnosticKind::UnclosedSection ||
          (error.range.start.offset == content.wrappedStart &&
           IsDataNode(reg, content.entities.front()));
 }
@@ -3071,7 +3027,7 @@ std::optional<xml::XMLDocument> ParseRootOpeningRun(SourceViewImpl& impl, std::s
                               *rootOpen.end.offset, *rootClose.start.offset, *rootClose.end.offset,
                               readsAllContent);
     impl.bytesRead += run.wrappedText.size();
-    auto xmlParsed = xml::XMLParser::Parse(run.wrappedText, BuildFragmentXmlOptions(impl));
+    auto xmlParsed = xml::XMLParser::Parse(run.wrappedText, BuildRunXmlOptions(impl, run));
     if (!xmlParsed.hasError()) {
       ClearFailure(outResult);
       return std::move(xmlParsed.result());
@@ -3206,9 +3162,11 @@ bool TryApplyWithParentDrafts(SourceViewImpl& impl, Entity parent, std::size_t d
                           insertBeforePointDraft, bytesParsedThisEdit, outResult);
 }
 
+/// Whether text around the part that \p result is about can complete it.
 bool CanEscalateAfterFailure(const SourceEditResult& result) {
   return !result.limitExceeded && result.diagnostic.has_value() &&
-         NeedsParentEscalation(*result.diagnostic);
+         (result.diagnostic->kind == DiagnosticKind::UnclosedSection ||
+          result.diagnostic->kind == DiagnosticKind::UnclosedElement);
 }
 
 bool TryApplyEditAtParentOrDrafts(SourceViewImpl& impl, Entity parent, std::size_t docStart,
@@ -3462,10 +3420,11 @@ bool ChangeTreeToWholeText(SourceViewImpl& impl, const xml::XMLDocument& parsed,
   DiffAttributes(reg, run.parent, parsedRoot, state);
   BuildRunDiff(dstDoc, parsedRoot, run, state);
   impl.nodesCompared += state.nodesCompared;
-  if (Expected<void, DomError> ok = ExecuteChanges(reg, state); !ok) {
+  if (Expected<void, TreeChangeError> ok = ExecuteChanges(reg, state); !ok) {
     RecordDiagnosticFailure(
-        ParseDiagnostic::Error(ok.error().message,
-                               SourceRange{FileOffset::Offset(0), FileOffset::Offset(0)}),
+        ParseDiagnostic::Error(ok.error().error.message,
+                               SourceRange{FileOffset::Offset(0), FileOffset::Offset(0)},
+                               ok.error().kind),
         outResult);
     reg.get<TreeComponent>(run.parent).setTagName(oldName);
     return false;
@@ -3574,6 +3533,16 @@ bool AcceptAllDraftsOrExplain(SourceViewImpl& impl, SourceEditResult& outResult)
   return false;
 }
 
+/// Range for \ref SourceViewImpl::retryDraftsImpl that no draft touches. Drafts over a limit are
+/// tried for every range.
+constexpr std::pair<std::size_t, std::size_t> kOnlyDraftsOverALimit{
+    std::numeric_limits<std::size_t>::max(), std::numeric_limits<std::size_t>::max()};
+
+/// Whether the text of the pane has a size that is allowed.
+bool PaneFits(const SourceViewImpl& impl) {
+  return impl.drafts.documentToPaneOffset(impl.sourceText.size()) <= impl.options.maximumSourceSize;
+}
+
 /// Whether a draft contains a part of the pane text `[paneStart, paneEnd)`, or touches it if it is
 /// empty.
 bool HasDraftInPaneRange(const SourceDraftList& drafts, std::size_t paneStart,
@@ -3593,10 +3562,16 @@ bool HasDraftInPaneRange(const SourceDraftList& drafts, std::size_t paneStart,
   return false;
 }
 
-/// Try the drafts that had to wait while the user typed, after \p edit stayed a draft.
+/// Try the drafts that had to wait while the user typed, after \p edit stayed a draft, and those
+/// over a limit if the text of the pane has a size that is allowed.
 void RetryWaitingDrafts(SourceViewImpl& impl, const SourceEdit& edit, SourceEditResult& result) {
-  if (!std::exchange(impl.hasDeferredDraftRetry, false) ||
-      impl.retryDraftsImpl(/*readWholeText=*/false) == 0) {
+  std::size_t accepted = 0;
+  if (std::exchange(impl.hasDeferredDraftRetry, false)) {
+    accepted = impl.retryDraftsImpl(/*readWholeText=*/false);
+  } else if (impl.drafts.hasLimitError() && PaneFits(impl)) {
+    accepted = impl.retryDraftsImpl(/*readWholeText=*/false, kOnlyDraftsOverALimit);
+  }
+  if (accepted == 0) {
     return;
   }
   if (!HasDraftInPaneRange(impl.drafts, edit.start, edit.start + edit.replacement.size())) {
@@ -3671,7 +3646,7 @@ bool DraftInRetryScope(const SourceDraft& draft,
 void UpdateLimitError(SourceViewImpl& impl, const SourceDraft& tried,
                       const SourceEditResult& result) {
   if (!tried.limitExceeded || result.limitExceeded || !result.diagnostic.has_value() ||
-      impl.drafts.documentToPaneOffset(impl.sourceText.size()) > impl.options.maximumSourceSize) {
+      !PaneFits(impl)) {
     return;
   }
   std::vector<SourceDraft>& drafts = impl.drafts.mutableEntries();
@@ -4256,6 +4231,7 @@ SourceEditResult SourceView::applyAcceptedDocumentEdit(std::size_t docStart, std
   std::string newText(replacement);
   std::string oldSlice = impl_->sourceText.substr(docStart, docEnd - docStart);
   SourceDraftList savedDrafts = std::move(impl_->drafts);
+  const bool hasDeferredDraftRetry = impl_->hasDeferredDraftRetry;
   impl_->drafts.clear();
   if (ApplyWithoutByteDelta(*impl_, docStart, docEnd, newText, result)) {
     const std::size_t paneStart = savedDrafts.documentToPaneOffset(docStart);
@@ -4273,6 +4249,8 @@ SourceEditResult SourceView::applyAcceptedDocumentEdit(std::size_t docStart, std
     PlaceErrorAtDocumentEdit(savedDrafts, docStart, docEnd, result);
   }
   impl_->drafts = std::move(savedDrafts);
+  // INVARIANT: A read of the whole text forgets that drafts wait, but the saved ones still do.
+  impl_->hasDeferredDraftRetry = hasDeferredDraftRetry;
   FreeDeferredNodesIfConfigured(impl_->registry());
   return result;
 }

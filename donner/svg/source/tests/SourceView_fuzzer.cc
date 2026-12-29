@@ -109,12 +109,27 @@ private:
   std::string_view bytes_;
 };
 
+/// The bits at the top of the last two bytes are 0 for the default of a limit.
 SourceView::Options ReadLimits(ByteReader& reader) {
   SourceView::Options options;
   options.maximumSourceSize = 256 + reader.byte() * 16;
   options.parseOptions.maximumTreeNodes = 1 + reader.byte() % 128;
-  options.parseOptions.maximumTreeDepth = 1 + reader.byte() % 32;
-  options.maxEntitySubstitutions = reader.byte() % 16;
+
+  const std::size_t depthAndPayload = reader.byte();
+  options.parseOptions.maximumTreeDepth = 1 + depthAndPayload % 32;
+  if (const std::size_t payload = depthAndPayload / 32; payload != 0) {
+    options.parseOptions.maximumParsedPayloadSize = std::size_t{512} << payload;
+  }
+
+  const std::size_t entitiesAndCounts = reader.byte();
+  options.maxEntitySubstitutions = entitiesAndCounts % 16;
+  if (const std::size_t attributes = entitiesAndCounts / 16 % 4; attributes != 0) {
+    options.maxAttributesPerElement = 2 * attributes;
+    options.maxTotalAttributes = 4 * attributes;
+  }
+  if (const std::size_t textParts = entitiesAndCounts / 64; textParts != 0) {
+    options.parseOptions.maximumContentProjectionChunks = textParts;
+  }
   return options;
 }
 

@@ -75,11 +75,10 @@ LineJoin ToLineJoin(svg::StrokeLinejoin join) {
   return LineJoin::Miter;
 }
 
-// INVARIANT: Resolving external fragments against this document could pick an unrelated pattern.
 bool StrokeIsPatternPainted(const svg::PropertyRegistry& style, svg::SVGElement element) {
   const svg::PaintServer stroke = style.stroke.get().value();
   const auto* reference = std::get_if<svg::PaintServer::ElementReference>(&stroke.value);
-  if (reference == nullptr || reference->reference.isExternal()) {
+  if (reference == nullptr) {
     return false;
   }
 

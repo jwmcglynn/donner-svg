@@ -441,6 +441,7 @@ donner_cc_test(
         "//donner/base:base_test_utils",
         "//donner/base/xml",
         "//donner/svg",
+        "//donner/svg/parser",
         "//donner/svg/source:source_view",
         "@com_google_gtest//:gtest_main",
     ],
@@ -669,6 +670,7 @@ donner_cc_test(
     ],
     deps = [
         ":source_view_test_utils",
+        "//donner/base:base_test_utils",
         "//donner/svg",
         "//donner/svg/source:source_view",
         "@com_google_gtest//:gtest_main",

@@ -10,6 +10,7 @@
 #include <utility>
 #include <vector>
 
+#include "donner/base/FileOffset.h"
 #include "donner/base/ParseWarningSink.h"
 #include "donner/base/tests/DomErrorTestUtils.h"
 #include "donner/base/xml/XMLDocument.h"
@@ -35,6 +36,22 @@ std::string MakeManyRulesStylesheet(std::size_t ruleCount, std::string_view fina
   }
   css.append(finalRule);
   return css;
+}
+
+/// The text of \p source at the position that \p positions has for each rule of \p sheet, or
+/// "none" for a rule without a position.
+std::vector<std::string> RuleTexts(std::string_view source,
+                                   const components::StylesheetComponent& sheet,
+                                   const components::StylesheetSourceMap& positions) {
+  std::vector<std::string> texts;
+  for (const css::SelectorRule& rule : sheet.stylesheet.rules()) {
+    const std::optional<SourceRange> range = positions.mapToDocumentSource(rule.ruleSourceRange);
+    texts.push_back(range.has_value() ? std::string(source.substr(range->start.offset.value(),
+                                                                  range->end.offset.value() -
+                                                                      range->start.offset.value()))
+                                      : "none");
+  }
+  return texts;
 }
 
 TEST(SVGStyleElementTests, ContentsAreOnlyTheStylesheet) {
@@ -564,11 +581,36 @@ TEST(SVGStyleElementTests,
   EXPECT_THAT(edit.diagnostic, testing::Eq(std::nullopt));
   const auto& sheet = style.entityHandle().get<components::StylesheetComponent>();
   EXPECT_EQ(sheet.stylesheet.rules().size(), 2u);
-  EXPECT_FALSE(components::FindStylesheetPositions(*style.entityHandle().registry(),
-                                                   style.entityHandle().entity(), sheet)
-                   .empty());
+  EXPECT_THAT(RuleTexts(view.sourceText(), sheet,
+                        components::FindStylesheetPositions(*style.entityHandle().registry(),
+                                                            style.entityHandle().entity(), sheet)),
+              testing::ElementsAre("rect { fill: blue; }", "circle { fill: green; }"));
   EXPECT_EQ(doc.querySelector("#r")->getComputedStyle().fill.get(),
             PaintServer(PaintServer::Solid(css::Color(css::RGBA(0, 0, 0xFF, 0xFF)))));
+}
+
+/// The text has as many bytes as its value, but one reference is longer than what it stands for,
+/// and the other one is shorter.
+TEST(SVGStyleElementTests, RuleInTextWithReferencesHasNoPosition) {
+  constexpr std::string_view kSource =
+      R"(<!DOCTYPE svg [<!ENTITY e "purple">]><svg xmlns="http://www.w3.org/2000/svg">)"
+      R"(<style>rect{fill:&e;}/*&lt;*/</style><rect/></svg>)";
+  const auto ruleTexts = [&](SVGDocument& document) {
+    const SVGElement style = document.querySelector("style").value();
+    const auto& sheet = style.entityHandle().get<components::StylesheetComponent>();
+    EXPECT_THAT(sheet.text, testing::Eq("rect{fill:purple}/*<*/"));
+    return RuleTexts(kSource, sheet,
+                     components::FindStylesheetPositions(*style.entityHandle().registry(),
+                                                         style.entityHandle().entity(), sheet));
+  };
+  ParseWarningSink warnings;
+  auto parsed = parser::SVGParser::ParseSVG(kSource, warnings);
+  ASSERT_FALSE(parsed.hasError());
+  EXPECT_THAT(ruleTexts(parsed.result()), testing::ElementsAre("none"));
+
+  auto opened = source::SourceView::Open(kSource, warnings);
+  ASSERT_FALSE(opened.hasError());
+  EXPECT_THAT(ruleTexts(opened.result().document()), testing::ElementsAre("none"));
 }
 
 TEST(SVGStyleElementTests, CloneOverStylesheetBudgetOmitsChildNodesAndSource) {

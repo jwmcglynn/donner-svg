@@ -1294,9 +1294,10 @@ bool EditorShell::ensureStyleSourceAnnotationsReady(const std::string& documentS
     styleSourceAnnotationPendingDocumentGeneration_ = documentGeneration;
     styleSourceAnnotationPendingSourceVersion_ = sourceVersion;
     styleSourceAnnotationsFuture_ =
-        std::async(std::launch::async, [source = documentSource]() mutable {
-          return ComputeDetachedStyleSourceAnnotations(std::move(source));
-        });
+        std::async(std::launch::async,
+                   [source = documentSource, url = app_.document().documentUrl()]() mutable {
+                     return ComputeDetachedStyleSourceAnnotations(std::move(source), url);
+                   });
     window_.wakeEventLoop();
     return false;
   }
@@ -1312,7 +1313,8 @@ bool EditorShell::ensureStyleSourceAnnotationsReady(const std::string& documentS
       styleSourceAnnotationPendingSourceVersion_ != sourceVersion) {
     styleSourceAnnotationPendingDocumentGeneration_ = documentGeneration;
     styleSourceAnnotationPendingSourceVersion_ = sourceVersion;
-    pendingStyleSourceAnnotations_ = ComputeDetachedStyleSourceAnnotations(documentSource);
+    pendingStyleSourceAnnotations_ =
+        ComputeDetachedStyleSourceAnnotations(documentSource, app_.document().documentUrl());
   }
   return true;
 #endif

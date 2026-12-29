@@ -138,12 +138,18 @@ public:
     uint64_t maxElements = kDefaultMaximumElements;
 
     /**
-     * Maximum number of attributes permitted on a single element. Defaults to 1'000, which is
-     * far more than any realistic SVG needs. Refuses the "billion-attribute" expansion where
-     * an attacker piles thousands of attributes onto a single tag to amplify per-attribute
-     * callback / validation work.
+     * Maximum number of attributes with different names on a single element. Defaults to 1'000,
+     * which is far more than any realistic SVG needs. An attribute that is repeated counts once,
+     * so \ref maximumInputSize bounds the work for it.
      */
     uint64_t maxAttributesPerElement = 1'000;
+
+    /**
+     * Maximum number of attributes on an element at the top level, if it is not
+     * \ref maxAttributesPerElement. A part of a document can be parsed in an element that declares
+     * all namespaces in scope, and several elements of the document can declare those.
+     */
+    std::optional<uint64_t> maxTopLevelAttributes;
 
     /** Maximum attributes retained across the whole document. */
     uint64_t maxTotalAttributes = kDefaultMaximumTotalAttributes;
@@ -262,8 +268,9 @@ public:
    *   `<`.
    * @param attributeName Name of the attribute to find.
    * @return The source range of the attribute in the input string, or std::nullopt if the
-   * attribute was not found, \p elementStartOffset is unresolved or out of range, or the opening
-   * tag is malformed.
+   * attribute was not found or \p elementStartOffset is unresolved or out of range. This is the
+   * last one if the attribute is repeated, because the element has its value. Attributes behind
+   * malformed text are not found.
    */
   static std::optional<SourceRange> GetAttributeLocation(std::string_view str,
                                                          FileOffset elementStartOffset,

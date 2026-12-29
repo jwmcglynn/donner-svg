@@ -81,9 +81,6 @@ void AppendCustomReferences(std::string_view text, std::vector<std::string_view>
 /// Conservative check for whether an unparsed snippet might introduce a DOCTYPE declaration.
 [[nodiscard]] bool MightMentionDoctype(std::string_view fragment);
 
-/// Start of a document type declaration.
-inline constexpr std::string_view kDoctypeStart = "<!DOCTYPE";
-
 /// Whether the parser found the start of \p node in the value of an entity. Then the node has no
 /// position of its own in the source.
 [[nodiscard]] bool StartsInsideEntity(const xml::XMLNode& node);
@@ -106,6 +103,16 @@ inline constexpr std::string_view kLockedForReading =
 [[nodiscard]] std::optional<DocumentWriteAccess> WriteAccessUnlessReading(DocumentState& state);
 
 struct SourceViewImpl;
+
+/// Options to parse a whole file for a view with \p options.
+///
+/// @param encoding Encoding of the file.
+[[nodiscard]] xml::XMLParser::Options BuildSourceXmlOptions(const SourceView::Options& options,
+                                                            xml::XMLSourceEncoding encoding);
+
+/// Options to parse a part of the text of \p impl, or a changed text, as it was parsed at first.
+/// The size is not limited, because the text of an edit is checked on its own.
+[[nodiscard]] xml::XMLParser::Options BuildFragmentXmlOptions(const SourceViewImpl& impl);
 
 /// Whether the document type declaration is behind the start of the root element. The parser
 /// accepts it there with a warning, and only the text behind it can use its entities.

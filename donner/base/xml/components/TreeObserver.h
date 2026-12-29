@@ -227,4 +227,14 @@ struct TreeModelHooks {
  */
 Expected<void, DomError> ExecuteTreeChanges(Registry& registry, std::vector<TreeChange>& group);
 
+/// Why a group of tree changes is refused.
+struct TreeChangeError {
+  DomError error;  ///< The error for the caller of a DOM method.
+  /// The limit that the tree would go over, or \ref DiagnosticKind::General.
+  DiagnosticKind kind = DiagnosticKind::General;
+};
+
+/// Like \ref ExecuteTreeChanges, for a caller that has to know which limit refused the group.
+Expected<void, TreeChangeError> TryTreeChanges(Registry& registry, std::vector<TreeChange>& group);
+
 }  // namespace donner::components

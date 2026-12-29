@@ -622,6 +622,8 @@ TEST(SVGParser, StylesheetPointMappingDoesNotChangeExistingRangeEndSemantics) {
               testing::Eq(FileOffset::Offset(300)));
   EXPECT_THAT(map.mapToDocumentSource(SourceRange{FileOffset::Offset(0), FileOffset::Offset(3)}),
               testing::Eq(SourceRange{FileOffset::Offset(100), FileOffset::Offset(103)}));
+  EXPECT_THAT(map.mapToDocumentSource(SourceRange{FileOffset::Offset(3), FileOffset::Offset(5)}),
+              testing::Eq(SourceRange{FileOffset::Offset(300), FileOffset::Offset(302)}));
 }
 
 TEST(SVGParser, StyleConcatenatesTextAndCDataAndIgnoresElementChildren) {

@@ -6,6 +6,7 @@
 #include <string_view>
 #include <vector>
 
+#include "donner/base/RcString.h"
 #include "donner/editor/FlashDecorations.h"
 #include "donner/svg/SVGDocument.h"
 #include "donner/svg/SVGElement.h"
@@ -110,9 +111,10 @@ struct DetachedStyleSourceAnnotations {
  * revalidated.
  *
  * @param source Complete SVG source to parse and inspect.
+ * @param documentUrl URL of the document, or empty.
  * @return Detached annotations, or a result with `valid == false` on parse failure.
  */
 [[nodiscard]] DetachedStyleSourceAnnotations ComputeDetachedStyleSourceAnnotations(
-    std::string source);
+    std::string source, const RcString& documentUrl = RcString());
 
 }  // namespace donner::editor

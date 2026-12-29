@@ -264,6 +264,30 @@ INSTANTIATE_TEST_SUITE_P(
                     RoomCase{"OnCanvasNextToAnotherDraft", &RemoveRectOnCanvas, true}),
     [](const testing::TestParamInfo<RoomCase>& info) { return info.param.name; });
 
+/// Two drafts in one text, so that each one is read together with the other. One of them is only
+/// too long. It is accepted as soon as there is room, although the other one is still not valid.
+TEST(SourceDrafts, ValidDraftIsAcceptedNextToABrokenOneInTheSameText) {
+  const std::string source =
+      InSvg("<rect id=\"r\" width=\"1234567890\"/><text id=\"t\">one two</text>");
+  const TextEdit broken{"one", "&#65d"};
+  const TextEdit longer{"two", "two1234567890"};
+  SourceView::Options options;
+  options.maximumSourceSize = source.size() + 10;
+  SourceView view = OpenView(source, options);
+  EXPECT_THAT(ApplyToPane(view, broken), IsSyntaxDraft());
+  EXPECT_THAT(ApplyToPane(view, longer), IsLimitDraft());
+  ASSERT_THAT(view.drafts().entries(), SizeIs(2));
+
+  RemoveRectAtOnce(view);
+
+  const std::string expected = ApplyToText(ApplyToText(source, kRemoveRect), longer);
+  EXPECT_THAT(view.sourceText(), Eq(expected));
+  EXPECT_THAT(view.paneText(), Eq(ApplyToText(expected, broken)));
+  EXPECT_THAT(view.drafts().entries(), SizeIs(1));
+  EXPECT_THAT(view.hasLimitError(), Eq(false));
+  EXPECT_THAT(Find(view.document(), "#t").textContent(), Eq("one two1234567890"));
+}
+
 /// While the user types, drafts are not tried again. Pasted text ends that, also if it stays a
 /// draft itself.
 TEST(SourceDrafts, PastedDraftLetsOtherDraftsBeTriedAgain) {

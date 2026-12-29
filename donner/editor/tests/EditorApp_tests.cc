@@ -17,8 +17,10 @@
 #include "donner/base/RcString.h"
 #include "donner/base/tests/BaseTestUtils.h"
 #include "donner/base/tests/DomErrorTestUtils.h"
+#include "donner/base/tests/ParseResultTestUtils.h"
 #include "donner/base/tests/RunfileGate.h"
 #include "donner/base/tests/ScopedCommaDecimalNumericLocale.h"
+#include "donner/base/xml/XMLParser.h"
 #include "donner/base/xml/XMLQualifiedName.h"
 #include "donner/editor/SourceSync.h"
 #include "donner/svg/DonnerController.h"
@@ -5783,6 +5785,157 @@ TEST(EditorAppTest, PasteErrorLastsUntilAPasteOrALoadSucceeds) {
 TEST(EditorAppTest, InsertionTargetIsEmptyWithoutADocument) {
   EditorApp app;
   EXPECT_THAT(InsertionIdsOf(app.insertionTarget()), testing::Eq(std::nullopt));
+}
+
+constexpr std::string_view kOwnFileNameSvg = R"svg(<svg xmlns="http://www.w3.org/2000/svg">
+      <style>
+        .ruled { fill: url(drawing.svg#a) }
+        [href="drawing.svg#a"] { opacity: 1 }
+      </style>
+      <defs><linearGradient id="a"/><linearGradient id="b"/></defs>
+      <linearGradient id="derived" href=" drawing.svg#a "/>
+      <linearGradient id="animated" href="#b">
+        <animate id="keys" attributeName="href" values="#b; ./drawing.svg#a" dur="1s"/>
+      </linearGradient>
+      <rect id="plain" fill="url(./drawing.svg#a)" stroke="url('drawing.svg#%61')"/>
+      <rect id="other" fill="url(other.svg#a)" stroke="url(drawing.svg?v=2#a)"/>
+      <rect id="outside" fill="url(../drawing.svg#a)" stroke="url(Drawing.svg#a)"/>
+    </svg>)svg";
+
+std::string SourceOf(EditorApp& app) {
+  return std::string(app.document().sourceText());
+}
+
+/// The id of the element that \p href names in the open document, or an empty string.
+std::string IdNamedBy(EditorApp& app, const char* href) {
+  const auto element = app.document().document().resolveFragment(href);
+  return element.has_value() ? element->id().str() : std::string();
+}
+
+TEST(EditorAppFileNameReferenceTest, RenameChangesTheIdAndKeepsTheFileName) {
+  struct RenameCase {
+    const char* id;
+    std::string fragment;  //!< \ref id as it is written in a URL.
+  };
+  // Only a '%' that starts an escape sequence needs one of its own.
+  for (const RenameCase& test : {RenameCase{"c%20d", "c%2520d"}, RenameCase{"c%d", "c%d"}}) {
+    SCOPED_TRACE(test.id);
+    EditorApp app;
+    ASSERT_TRUE(app.loadFromString(kOwnFileNameSvg));
+    app.setCurrentFilePath("drawing.svg");
+    SelectById(app, "a");
+    EXPECT_TRUE(app.renameSelectedElement(test.id));
+    ASSERT_TRUE(app.flushFrame());
+
+    const std::string url = "drawing.svg#" + test.fragment;
+    EXPECT_EQ(AttrOf(app, "derived", "href"), " " + url + " ");
+    EXPECT_EQ(AttrOf(app, "keys", "values"), "#b; ./" + url);
+    EXPECT_EQ(AttrOf(app, "plain", "fill"), "url(./" + url + ")");
+    EXPECT_EQ(AttrOf(app, "plain", "stroke"), "url('" + url + "')");
+    EXPECT_THAT(SourceOf(app), testing::HasSubstr("fill: url(" + url + ")"));
+    EXPECT_THAT(SourceOf(app), testing::HasSubstr("[href=\"" + url + "\"]"));
+    EXPECT_EQ(IdNamedBy(app, url.c_str()), test.id);
+    EXPECT_EQ(AttrOf(app, "other", "fill"), "url(other.svg#a)");
+    EXPECT_EQ(AttrOf(app, "other", "stroke"), "url(drawing.svg?v=2#a)");
+    EXPECT_EQ(AttrOf(app, "outside", "fill"), "url(../drawing.svg#a)");
+    EXPECT_EQ(AttrOf(app, "outside", "stroke"), "url(Drawing.svg#a)");
+  }
+}
+
+TEST(EditorAppFileNameReferenceTest, DuplicateFollowsReferencesInsideTheCopy) {
+  EditorApp app;
+  ASSERT_TRUE(app.loadFromString(R"svg(<svg xmlns="http://www.w3.org/2000/svg">
+      <g id="art">
+        <linearGradient id="local"/>
+        <linearGradient id="derived" href="drawing.svg#local"/>
+        <rect id="shape" fill="url(drawing.svg#local)" stroke="url('drawing.svg#local')"/>
+        <rect id="other" fill="url(other.svg#local)"/>
+      </g>
+    </svg>)svg"));
+  app.setCurrentFilePath("drawing.svg");
+  SelectById(app, "art");
+  ASSERT_TRUE(app.duplicateSelection());
+  ASSERT_TRUE(app.flushFrame());
+
+  EXPECT_EQ(AttrOf(app, "derived_copy", "href"), "drawing.svg#local_copy");
+  EXPECT_EQ(AttrOf(app, "shape_copy", "fill"), "url(drawing.svg#local_copy)");
+  EXPECT_EQ(AttrOf(app, "shape_copy", "stroke"), "url('drawing.svg#local_copy')");
+  EXPECT_EQ(AttrOf(app, "other_copy", "fill"), "url(other.svg#local)");
+}
+
+TEST(EditorAppFileNameReferenceTest, DeletionCountsReferencesThroughTheFileName) {
+  EditorApp app;
+  ASSERT_TRUE(app.loadFromString(kOwnFileNameSvg));
+  app.setCurrentFilePath("drawing.svg");
+  SelectById(app, "a");
+  EXPECT_EQ(app.deletionDependents(), (ElementDependents{.count = 3, .complete = true}))
+      << "the derived gradient, the animation and the rectangle";
+  app.setCurrentFilePath("moved.svg");
+  EXPECT_EQ(app.deletionDependents(), (ElementDependents{.count = 0, .complete = true}));
+}
+
+TEST(EditorAppFileNameReferenceTest, EveryParseOfTheFileKeepsItsUrl) {
+  struct FileCase {
+    const char* name;
+    xml::XMLSourceEncoding encoding;
+  };
+  for (const FileCase& test : {FileCase{"UTF-8", xml::XMLSourceEncoding::Utf8},
+                               FileCase{"UTF-16", xml::XMLSourceEncoding::Utf16LeBom}}) {
+    SCOPED_TRACE(test.name);
+    const ParseResult<std::string> file =
+        xml::XMLParser::EncodeSource(kOwnFileNameSvg, test.encoding);
+    ASSERT_THAT(file, NoParseError());
+    EditorApp app;
+    ASSERT_TRUE(app.loadFromString(file.result()));
+    app.setCurrentFilePath("drawing.svg");
+    app.setCleanSourceText(kOwnFileNameSvg);
+    EXPECT_EQ(IdNamedBy(app, "drawing.svg#a"), "a");
+
+    app.applyMutation(EditorCommand::ReplaceDocumentCommand(std::string(kOwnFileNameSvg)));
+    ASSERT_TRUE(app.flushFrame());
+    EXPECT_EQ(IdNamedBy(app, "drawing.svg#a"), "a") << "source edit";
+
+    app.applyMutation(EditorCommand::ReplaceDocumentCommand("<svg"));
+    (void)app.flushFrame();
+    EXPECT_THAT(app.document().lastParseError(), testing::Ne(std::nullopt));
+    EXPECT_EQ(IdNamedBy(app, "drawing.svg#a"), "a") << "refused text";
+    app.applyMutation(EditorCommand::ReplaceDocumentCommand(std::string(kOwnFileNameSvg)));
+    ASSERT_TRUE(app.flushFrame());
+    EXPECT_EQ(IdNamedBy(app, "drawing.svg#a"), "a") << "repaired text";
+
+    SelectById(app, "a");
+    ASSERT_TRUE(app.renameSelectedElement("c"));
+    ASSERT_TRUE(app.flushFrame());
+    EXPECT_EQ(IdNamedBy(app, "drawing.svg#c"), "c");
+    app.undo();
+    ASSERT_TRUE(app.flushFrame());
+    EXPECT_EQ(SourceOf(app), kOwnFileNameSvg);
+    EXPECT_EQ(IdNamedBy(app, "drawing.svg#a"), "a") << "undo";
+
+    ASSERT_TRUE(app.revertToCleanSource());
+    EXPECT_EQ(IdNamedBy(app, "drawing.svg#a"), "a") << "revert";
+  }
+}
+
+TEST(EditorAppFileNameReferenceTest, AnotherPathChangesTheMeaningButNotTheSource) {
+  EditorApp app;
+  ASSERT_TRUE(app.loadFromString(kOwnFileNameSvg));
+  EXPECT_EQ(IdNamedBy(app, "drawing.svg#a"), "") << "unsaved";
+
+  app.setCurrentFilePath("dir/drawing.svg");
+  EXPECT_EQ(IdNamedBy(app, "drawing.svg#a"), "a");
+  EXPECT_EQ(IdNamedBy(app, "../dir/drawing.svg#a"), "a");
+  EXPECT_EQ(IdNamedBy(app, "../drawing.svg#a"), "");
+
+  app.setCurrentFilePath("dir/50% #1.svg");
+  EXPECT_EQ(IdNamedBy(app, "drawing.svg#a"), "");
+  EXPECT_EQ(IdNamedBy(app, "50%25 %231.svg#a"), "a");
+  EXPECT_EQ(IdNamedBy(app, "#a"), "a");
+  EXPECT_FALSE(app.isDirty());
+  EXPECT_EQ(SourceOf(app), kOwnFileNameSvg);
+
+  app.clearCurrentFilePath();
+  EXPECT_EQ(IdNamedBy(app, "50%25 %231.svg#a"), "");
 }
 
 }  // namespace

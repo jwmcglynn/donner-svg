@@ -406,7 +406,8 @@ INSTANTIATE_TEST_SUITE_P(
                                                       std::string(kElement) + "<b/>")}),
     [](const testing::TestParamInfo<DoctypeInContentCase>& info) { return info.param.name; });
 
-/// An edit on the canvas in a document whose group `#g` has a document type declaration.
+/// An edit on the canvas in a document whose group `#g` has a document type declaration. An edit
+/// of text with a reference to an entity or with the declaration is refused.
 struct NextToDoctypeCase {
   std::string name;
   /// Content of the root element in front of and behind the group.
@@ -450,7 +451,7 @@ Expected<void, DomError> RemoveGroup(SVGDocument& document) {
 INSTANTIATE_TEST_SUITE_P(
     Edits, EditNextToADoctypeTest,
     testing::Values(
-        NextToDoctypeCase{"RemovedWithAllReferences", "<a/>", "<c/>", RemoveGroup, "<a/><c/>"},
+        NextToDoctypeCase{"RemovedWithTheDeclaration", "<a/>", "<c/>", RemoveGroup, std::nullopt},
         NextToDoctypeCase{"RemovedInFrontOfAReference", "<a/>", "<c class=\"&e;\"/>", RemoveGroup,
                           std::nullopt},
         NextToDoctypeCase{"RemovedInFrontOfAnotherDeclaration", "<a/>", "<!DOCTYPE y><c/>",
@@ -459,13 +460,18 @@ INSTANTIATE_TEST_SUITE_P(
                           [](SVGDocument& document) {
                             return document.svgElement().appendChild(Find(document, "#g"));
                           },
-                          "<a/><c/><g id=\"g\"><b id=\"b\" class=\"v\"/></g>"},
+                          std::nullopt},
         NextToDoctypeCase{"ReferenceMovedInFront", "<a id=\"a\"/>", "",
                           [](SVGDocument& document) {
                             return Find(document, "#a").appendChild(Find(document, "#b"));
                           },
-                          "<a id=\"a\"><b id=\"b\" class=\"v\"/></a>"
-                          "<g id=\"g\"><!DOCTYPE x [<!ENTITY e \"v\">]></g>"},
+                          std::nullopt},
+        NextToDoctypeCase{"MovedWithoutReferences", "<a id=\"a\"/>", "<c id=\"c\"/>",
+                          [](SVGDocument& document) {
+                            return Find(document, "#a").appendChild(Find(document, "#c"));
+                          },
+                          "<a id=\"a\"><c id=\"c\"/></a><g id=\"g\"><!DOCTYPE x [<!ENTITY e "
+                          "\"v\">]><b id=\"b\" class=\"&e;\"/></g>"},
         NextToDoctypeCase{"TextOfTheDeclaration", "", "",
                           [](SVGDocument& document) -> Expected<void, DomError> {
                             xml::XMLNode text = XmlNode(Find(document, "#g")).firstChild().value();
@@ -477,6 +483,34 @@ INSTANTIATE_TEST_SUITE_P(
                           },
                           std::nullopt}),
     [](const testing::TestParamInfo<NextToDoctypeCase>& info) { return info.param.name; });
+
+/// A comment in front of the root element with the same bytes as the declaration, which is in the
+/// content of an element and holds only for the text behind it.
+class DoctypeRepeatedInACommentTest : public testing::Test {
+protected:
+  static constexpr std::string_view kDeclaration = "<!DOCTYPE svg [<!ENTITY e \"x\">]>";
+
+  static std::string source(std::string_view front, std::string_view behind) {
+    return "<!--" + std::string(kDeclaration) + "-->" +
+           InSvg(std::string(front) + std::string(kDeclaration) + std::string(behind));
+  }
+};
+
+TEST_F(DoctypeRepeatedInACommentTest, TypedReferenceInFrontOfTheDeclaration) {
+  SourceView view = OpenView(source("<text id=\"t\">a</text>", ""));
+  const std::uint64_t revision = view.document().handle()->revision();
+  EXPECT_THAT(ApplyToPane(view, {"a</text>", "a&e;</text>"}), IsAccepted());
+  EXPECT_THAT(Find(view.document(), "#t").textContent(), Eq("a&e;"));
+  EXPECT_THAT(DifferencesFromFreshParse(view, revision), IsEmpty());
+}
+
+TEST_F(DoctypeRepeatedInACommentTest, ReferenceMovedInFrontOfTheDeclaration) {
+  SourceView view = OpenView(source("<a id=\"a\"/>", "<b id=\"b\" class=\"&e;\"/>"));
+  SVGDocument document = view.document();
+  const ViewState before = StateOf(view);
+  EXPECT_THAT(Find(document, "#a").appendChild(Find(document, "#b")), Not(Succeeds()));
+  EXPECT_THAT(StateOf(view), Eq(before));
+}
 
 /// The text `side` of the entity and the text `z` are next to each other, because the declaration
 /// between them has no node. Nothing tells which one the source has, so the places are not known.

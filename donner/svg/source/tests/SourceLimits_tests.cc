@@ -8,16 +8,19 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <ostream>
 #include <string>
 #include <string_view>
+#include <tuple>
 #include <utility>
 #include <vector>
 
 #include "donner/base/DomError.h"
 #include "donner/base/Expected.h"
+#include "donner/base/ParseDiagnostic.h"
 #include "donner/base/ParseResult.h"
 #include "donner/base/ParseWarningSink.h"
 #include "donner/base/tests/DomErrorTestUtils.h"
@@ -37,10 +40,12 @@ namespace {
 
 using testing::AllOf;
 using testing::Eq;
+using testing::Field;
 using testing::Gt;
 using testing::IsEmpty;
 using testing::Not;
 using testing::Optional;
+using testing::SizeIs;
 
 std::string CaseName(const auto& info) {
   return info.param.name;
@@ -55,14 +60,17 @@ MATCHER(HasNoDiagnostic, "") {
 enum class Limit {
   Nodes,
   Depth,
+  AttributesOfAnElement,
+  AllAttributes,
 };
 
 SourceView::Options OptionsWith(Limit limit, std::size_t value) {
   SourceView::Options options;
-  if (limit == Limit::Nodes) {
-    options.parseOptions.maximumTreeNodes = value;
-  } else if (limit == Limit::Depth) {
-    options.parseOptions.maximumTreeDepth = value;
+  switch (limit) {
+    case Limit::Nodes: options.parseOptions.maximumTreeNodes = value; break;
+    case Limit::Depth: options.parseOptions.maximumTreeDepth = value; break;
+    case Limit::AttributesOfAnElement: options.maxAttributesPerElement = value; break;
+    case Limit::AllAttributes: options.maxTotalAttributes = value; break;
   }
   return options;
 }
@@ -185,6 +193,33 @@ INSTANTIATE_TEST_SUITE_P(
                    "<g id=\"g\"/>",
                    {{"<g id=\"g\"/>", "<g><a/></g>"}, {"<a/>", "<a><path/></a>"}}}),
     CaseName<testing::TestParamInfo<GrowthCase>>);
+
+INSTANTIATE_TEST_SUITE_P(Attributes, SourceEditLimitTest,
+                         testing::Values(GrowthCase{"OneMoreInAnElement",
+                                                    Limit::AttributesOfAnElement,
+                                                    "<g a=\"1\" b=\"2\"/>",
+                                                    {{"b=\"2\"", "b=\"2\" c=\"3\""}}},
+                                         GrowthCase{"NewElementWithMore",
+                                                    Limit::AttributesOfAnElement,
+                                                    "<g/>",
+                                                    {{"<g/>", "<g/><a b=\"1\" c=\"2\"/>"}}},
+                                         GrowthCase{"MoreInTheRoot",
+                                                    Limit::AttributesOfAnElement,
+                                                    "<g/>",
+                                                    {{"<svg ", "<svg a=\"1\" b=\"2\" "}}},
+                                         GrowthCase{"OneMoreInAll",
+                                                    Limit::AllAttributes,
+                                                    "<g a=\"1\"/>",
+                                                    {{"/>", " b=\"2\"/>"}}},
+                                         GrowthCase{"NewElementAndOneMoreInAll",
+                                                    Limit::AllAttributes,
+                                                    "<g a=\"1\"/>",
+                                                    {{"/>", "/><a b=\"2\"/>"}}},
+                                         GrowthCase{"RepeatedAndOneMoreInAll",
+                                                    Limit::AllAttributes,
+                                                    "<g a=\"1\" a=\"2\"/>",
+                                                    {{"/>", " a=\"3\"/>"}, {"/>", " b=\"4\"/>"}}}),
+                         CaseName<testing::TestParamInfo<GrowthCase>>);
 
 /// Comments, instructions and text count for an edit as they do when a file is opened (#3502).
 INSTANTIATE_TEST_SUITE_P(OtherNodes, SourceEditLimitTest,
@@ -345,6 +380,15 @@ INSTANTIATE_TEST_SUITE_P(
                    "<rect id=\"old\"/><path id=\"b\"/>",
                    {{"<rect id=\"old\"/><path id=\"b\"/>", "<path id=\"b\"/><rect id=\"old\"/>"},
                     {"<path id=\"b\"/><rect id=\"old\"/>", "<rect id=\"old\"/><path id=\"b\"/>"}}},
+        GrowthCase{"AttributesOfAnElement",
+                   Limit::AttributesOfAnElement,
+                   "<rect id=\"old\" x=\"1\"/>",
+                   {{"x=\"1\"", "y=\"1\""}, {"y=\"1\"", "x=\"1\""}}},
+        GrowthCase{"AttributesOfASubtree",
+                   Limit::AllAttributes,
+                   "<g><rect id=\"old\" x=\"1\"/></g>",
+                   {{"<rect id=\"old\" x=\"1\"/>", "<path y=\"1\"/><path y=\"2\"/>"},
+                    {"<path y=\"1\"/><path y=\"2\"/>", "<rect id=\"old\" x=\"1\"/>"}}},
         GrowthCase{"DepthOfASubtree",
                    Limit::Depth,
                    "<g><g id=\"old\"><a/></g></g>",
@@ -931,6 +975,129 @@ TEST(CanvasLimitOfTheNextView, AllowsOtherChangesOverTheLimit) {
   EXPECT_THAT(document.svgElement().appendChild(first), IsDomError(DomErrorType::OperationError));
 }
 
+/// \p count attributes with different names that start with \p prefix.
+std::string ManyAttributes(std::string_view prefix, int count) {
+  std::string attributes;
+  for (int i = 0; i < count; ++i) {
+    attributes += " " + std::string(prefix) + std::to_string(i) + "=\"u\"";
+  }
+  return attributes;
+}
+
+/// The namespaces in scope of an edit can have more declarations than one element can have. They
+/// are not attributes of an element in the edit, and those are still limited.
+TEST(SourceAttributeLimit, DoesNotCountTheNamespacesInScope) {
+  SourceView view = OpenView(InSvg("<g" + ManyAttributes("xmlns:a", 600) + "><g" +
+                                   ManyAttributes("xmlns:b", 600) + "><rect/></g></g>"));
+
+  EXPECT_THAT(ApplyToPane(view, {"<rect/>", "<rect a1:x=\"1\" b599:y=\"2\"/><path/>"}),
+              IsAccepted());
+  EXPECT_THAT(DifferencesAfterSourceEdits(view, 0), IsEmpty());
+
+  EXPECT_THAT(ApplyToPane(view, {"<path/>", "<path" + ManyAttributes("c", 1000) + "/>"}),
+              IsAccepted());
+  EXPECT_THAT(ApplyToPane(view, {"<path", "<path d=\"M0 0\""}), IsLimitDraft());
+}
+
+/// An edit reads the changed text with a placeholder for the elements in it that it keeps. The
+/// attribute of a placeholder is none of the document.
+TEST(SourceAttributeLimit, DoesNotCountThePlaceholdersOfKeptElements) {
+  for (const std::string_view tag : {"<g", "<svg"}) {
+    SCOPED_TRACE(tag);
+    SourceView view = OpenAt(InSvg("<g><a/></g>"), Limit::AllAttributes, 2);
+    EXPECT_THAT(ApplyToPane(view, {std::string(tag), std::string(tag) + " b=\"1\""},
+                            /*whileTyping=*/true),
+                IsAccepted());
+    EXPECT_THAT(ApplyToPane(view, {"<a", "<a c=\"2\""}, /*whileTyping=*/true), IsLimitDraft());
+  }
+}
+
+/// An edit that fails, and its reason.
+struct FailureCase {
+  std::string name;
+  std::function<void(SourceView::Options&)> setLimit;
+  TextEdit edit;
+  SourceEditFailureReason reason;
+
+  friend std::ostream& operator<<(std::ostream& os, const FailureCase& param) {
+    return os << param.name;
+  }
+};
+
+/// The second parameter tells whether the user types.
+class FailureReasonTest : public testing::TestWithParam<std::tuple<FailureCase, bool>> {};
+
+/// Names in the text that are words of messages about limits do not change the reason.
+TEST_P(FailureReasonTest, IsTheErrorAndNotAWordInTheText) {
+  const FailureCase& param = std::get<0>(GetParam());
+  SourceView::Options options;
+  param.setLimit(options);
+  SourceView view = OpenView("<!DOCTYPE svg [<!ENTITY e \"v\">]>" + InSvg("<g><b/></g>"), options);
+
+  const SourceEditResult result = ApplyToPane(view, param.edit, std::get<1>(GetParam()));
+
+  EXPECT_THAT(result.accepted, Eq(false));
+  EXPECT_THAT(result.keptAsDraft, Eq(true));
+  EXPECT_THAT(result.failureReason, Eq(param.reason));
+  EXPECT_THAT(result.limitExceeded, Eq(param.reason != SourceEditFailureReason::ParseError));
+  EXPECT_THAT(view.hasLimitError(), Eq(result.limitExceeded));
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    Edits, FailureReasonTest,
+    testing::Combine(testing::Values(FailureCase{"NameOfALimitInATag",
+                                                 [](SourceView::Options&) {},
+                                                 {"<b/>", "<limit exceeded/>"},
+                                                 SourceEditFailureReason::ParseError},
+                                     FailureCase{"Nodes",
+                                                 [](SourceView::Options& options) {
+                                                   options.parseOptions.maximumTreeNodes = 4;
+                                                 },
+                                                 {"<b/>", "<b/><b/>"},
+                                                 SourceEditFailureReason::TreeNodeLimit},
+                                     FailureCase{"Depth",
+                                                 [](SourceView::Options& options) {
+                                                   options.parseOptions.maximumTreeDepth = 3;
+                                                 },
+                                                 {"<b/>", "<b><b><b/></b></b>"},
+                                                 SourceEditFailureReason::TreeDepthLimit},
+                                     FailureCase{"References",
+                                                 [](SourceView::Options& options) {
+                                                   options.maxEntitySubstitutions = 1;
+                                                 },
+                                                 {"<b/>", "<b class=\"&e;&e;\"/>"},
+                                                 SourceEditFailureReason::EntitySubstitutionLimit},
+                                     FailureCase{"Attributes",
+                                                 [](SourceView::Options&) {},
+                                                 {"<b/>", "<b" + ManyAttributes("c", 1001) + "/>"},
+                                                 SourceEditFailureReason::ParsedPayloadLimit}),
+                     testing::Bool()),
+    [](const testing::TestParamInfo<FailureReasonTest::ParamType>& info) {
+      return std::get<0>(info.param).name + (std::get<1>(info.param) ? "_WhileTyping" : "_AtOnce");
+    });
+
+/// The message about a second root element has its name.
+TEST(SourceSyntaxDraft, SecondRootWithTheNameOfALimit) {
+  for (const std::string_view tag : {"<limit/>", "<entity/>", "<maximum-depth/>"}) {
+    SCOPED_TRACE(tag);
+    SourceView view = OpenView(InSvg("<g/>"));
+    EXPECT_THAT(ApplyToPane(view, {"</svg>", "</svg>" + std::string(tag)}), IsSyntaxDraft());
+    EXPECT_THAT(view.hasLimitError(), Eq(false));
+  }
+}
+
+TEST(SourceAttributeLimit, HoldsForAChangeOnTheCanvas) {
+  const std::string source = InSvg("<g id=\"g\" class=\"c\"/>");
+  for (const Limit limit : {Limit::AttributesOfAnElement, Limit::AllAttributes}) {
+    SCOPED_TRACE(static_cast<int>(limit));
+    SourceView view = OpenAt(source, limit, SmallestLimit(source, limit));
+    SVGElement element = view.document().querySelector("#g").value();
+    EXPECT_THAT(element.setAttribute("x", "1"), Not(Succeeds()));
+    EXPECT_THAT(view.sourceText(), Eq(source));
+    EXPECT_THAT(element.setAttribute("class", "d"), Succeeds());
+  }
+}
+
 /// The size of the whole pane counts, drafts included.
 TEST(SourceSizeLimit, CountsDrafts) {
   const std::string source = InSvg("<rect id=\"r\" x=\"1\"/>");
@@ -941,6 +1108,49 @@ TEST(SourceSizeLimit, CountsDrafts) {
   EXPECT_THAT(ApplyToPane(view, {"x=\"1\"", "x=\"12\""}), IsAccepted());
   EXPECT_THAT(ApplyToPane(view, {"x=\"12\"", "x=\"123\""}), IsLimitDraft());
   EXPECT_THAT(view.document().querySelector("#r")->getAttribute("x"), Optional(Eq("12")));
+}
+
+/// A draft that is over the limit gets another try as soon as there is room, also if the change
+/// that makes the room is not valid itself.
+class DraftWithoutRoomTest : public testing::Test {
+protected:
+  /// Fill the room with a draft that is not valid, and make \p edit, which does not fit then.
+  void editWithoutRoom(const TextEdit& edit) {
+    EXPECT_THAT(ApplyToPane(view_, {"<circle", "<circle " + longWord_}), IsSyntaxDraft());
+    EXPECT_THAT(ApplyToPane(view_, edit), IsLimitDraft());
+    EXPECT_TRUE(view_.hasLimitError());
+  }
+
+  /// Make room. The first draft is still not valid.
+  void makeRoom() { EXPECT_THAT(ApplyToPane(view_, {longWord_, "b"}), IsSyntaxDraft()); }
+
+  static SourceView::Options optionsWithRoom(std::size_t maximumSourceSize) {
+    SourceView::Options options;
+    options.maximumSourceSize = maximumSourceSize;
+    return options;
+  }
+
+  const std::string longWord_ = std::string(20, 'b');
+  const std::string source_ = InSvg("<circle/><g/><path/>");
+  SourceView view_ = OpenView(source_, optionsWithRoom(source_.size() + 30));
+};
+
+TEST_F(DraftWithoutRoomTest, GetsItsOwnErrorOnceThereIsRoom) {
+  editWithoutRoom({"<g/>", "<g k=\"123456789\" l/>"});
+  makeRoom();
+  EXPECT_FALSE(view_.hasLimitError());
+  EXPECT_THAT(view_.drafts().entries(), SizeIs(2));
+  EXPECT_THAT(view_.latestDiagnostic(),
+              Optional(Field(&ParseDiagnostic::reason,
+                             Not(Eq("Source text exceeds maximum configured size")))));
+}
+
+TEST_F(DraftWithoutRoomTest, IsAcceptedOnceThereIsRoom) {
+  editWithoutRoom({"<g/>", "<g k=\"1234567890\"/>"});
+  makeRoom();
+  EXPECT_FALSE(view_.hasLimitError());
+  EXPECT_THAT(view_.document().querySelector("g")->getAttribute("k"), Optional(Eq("1234567890")));
+  EXPECT_THAT(view_.drafts().entries(), SizeIs(1));
 }
 
 /// Whoever typed too much can still make changes on the canvas that do not add text.
@@ -977,7 +1187,7 @@ TEST(SourceSizeLimit, AllowsCanvasEditsThatFitExactly) {
   rect.removeAttribute("x");
   EXPECT_THAT(view.sourceText(), Eq(InSvg("<rect id=\"r\"/>")));
   EXPECT_THAT(rect.setAttribute("x", "30"), Succeeds());
-  EXPECT_THAT(view.sourceText(), testing::SizeIs(options.maximumSourceSize));
+  EXPECT_THAT(view.sourceText(), SizeIs(options.maximumSourceSize));
   EXPECT_THAT(DifferencesInContent(view), IsEmpty());
 }
 

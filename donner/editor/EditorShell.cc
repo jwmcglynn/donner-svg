@@ -15,6 +15,7 @@
 #include <format>
 #include <fstream>
 #include <iostream>
+#include <limits>
 #if DONNER_THREADING_ENABLED
 #include <future>
 #endif
@@ -372,11 +373,14 @@ std::uint64_t PackSampleThumbnailCardCounts(std::size_t ready, std::size_t visib
              kSampleThumbnailCardCountRadix * bounded(registrationFailed);
 }
 
+/// Publish the sample thumbnail counters to the page, for the browser tests. In
+/// \p offscreenRendererConstructionHold, bit 0 is set while a test holds the constructor and bit 1
+/// once a hold reached its time limit. They share an argument, because the SDK limits their number.
 void PublishSampleThumbnailStats(int requested, int started, int completed, int rendered,
                                  double cardCounts, int pending, int active, int resultReady,
                                  int foregroundHandoffWaits, int firstAttemptCompleted,
                                  int offscreenRendererConstructionStarts,
-                                 int offscreenRendererConstructionBlocked, int drained,
+                                 int offscreenRendererConstructionHold, int drained,
                                  int readbackCount, int fontPreviewObligations) {
   // clang-format off
   MAIN_THREAD_ASYNC_EM_ASM(
@@ -417,7 +421,8 @@ void PublishSampleThumbnailStats(int requested, int started, int completed, int 
           'foregroundHandoffWaits' : $8,
           'firstAttemptCompleted' : Boolean($9),
           'offscreenRendererConstructionStarts' : $10,
-          'offscreenRendererConstructionBlocked' : Boolean($11),
+          'offscreenRendererConstructionBlocked' : Boolean($11 & 1),
+          'offscreenRendererConstructionHoldExpired' : Boolean($11 & 2),
           'drained' : Boolean($12),
           'explicitPreviewReadbackTotal' : $13,
           'fontPreviewObligations' : $14,
@@ -425,7 +430,7 @@ void PublishSampleThumbnailStats(int requested, int started, int completed, int 
       },
       requested, started, completed, rendered, cardCounts, pending, active, resultReady,
       foregroundHandoffWaits, firstAttemptCompleted, offscreenRendererConstructionStarts,
-      offscreenRendererConstructionBlocked, drained, readbackCount, fontPreviewObligations);
+      offscreenRendererConstructionHold, drained, readbackCount, fontPreviewObligations);
   // clang-format on
 }
 
@@ -2064,8 +2069,9 @@ void EditorShell::publishSampleThumbnailStats() const {
       stats.resultReady ? 1 : 0, static_cast<int>(stats.foregroundHandoffWaits),
       stats.firstAttemptCompleted ? 1 : 0,
       static_cast<int>(stats.offscreenRendererConstructionStarts),
-      stats.offscreenRendererConstructionBlocked ? 1 : 0, sampleThumbnailLaneDrained(stats) ? 1 : 0,
-      static_cast<int>(stats.readbackCount),
+      (stats.offscreenRendererConstructionBlocked ? 1 : 0) |
+          (stats.offscreenRendererConstructionHoldExpired ? 2 : 0),
+      sampleThumbnailLaneDrained(stats) ? 1 : 0, static_cast<int>(stats.readbackCount),
       static_cast<int>(pendingFontPreviews_.size() + waitingFontPreviews_.size()));
 #endif
 }
@@ -4119,6 +4125,31 @@ void EditorShell::adoptPresentedSample() {
   }
 }
 
+void EditorShell::presentDocumentUrlChange() {
+  if (!renderCoordinator_.renderWorker().isBusy()) {
+    renderCoordinator_.refreshSelectionBoundsCache(app_);
+  }
+  // INVARIANT: A URL change keeps the generation and the source version. No document has
+  // generation 0, so a pending result that used the old URL is discarded.
+  styleSourceAnnotationPendingDocumentGeneration_ = 0;
+  styleSourceDecorationsValid_ = false;
+  lastReferenceHighlightSelection_.clear();
+  if (textEditor_.isTextChanged() || documentSyncController_.hasPendingSourceTextSync()) {
+    // INVARIANT: Do not set the focus from the text of the document while the pane has newer text.
+    // No text has this version, so the focus is set when the document has the text of the pane.
+    sourceFocusSourceVersion_ = std::numeric_limits<std::uint64_t>::max();
+  } else if (!sourceFocusOriginatedInStyle_) {
+    updateSourceFocusView(/*scrollToSelection=*/false);
+  }
+  requestRenderAtEndOfFrame_ = !showSamplePicker_ || samplePresentationPending_;
+}
+
+void EditorShell::setSavedFilePath(std::string path) {
+  if (app_.setCurrentFilePath(std::move(path))) {
+    presentDocumentUrlChange();
+  }
+}
+
 void EditorShell::flushIdleDocumentMutations() {
   if (!renderCoordinator_.renderWorker().isBusy()) {
     if (activeTool_ == ToolId::Pen) {
@@ -4133,6 +4164,9 @@ void EditorShell::flushIdleDocumentMutations() {
       // INVARIANT: Request matching pixels when queued UI edits flush. Exclude the welcome
       // placeholder, whose render can race the selected sample and expose the wrong viewport.
       requestRenderAtEndOfFrame_ = !showSamplePicker_ || samplePresentationPending_;
+    }
+    if (app_.document().applyPendingDocumentUrl()) {
+      presentDocumentUrlChange();
     }
   }
 }

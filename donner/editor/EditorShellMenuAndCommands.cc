@@ -444,10 +444,6 @@ ToolbarPaintSlotState ToolbarPaintSlotStateForActiveAttribute(std::string_view v
 std::optional<SourceByteRange> ResolveReferenceSourceRange(svg::SVGDocument& document,
                                                            std::string_view source,
                                                            const svg::Reference& reference) {
-  if (reference.isExternal()) {
-    return std::nullopt;
-  }
-
   return document.withReadAccess(
       [source, &reference](svg::DocumentReadAccess& access) -> std::optional<SourceByteRange> {
         const std::optional<svg::ResolvedReference> resolved = reference.resolve(access.registry());
@@ -464,7 +460,11 @@ ToolbarPaintReferenceState ToolbarPaintReferenceStateFor(svg::SVGDocument* docum
                                                          const svg::Reference& reference) {
   ToolbarPaintReferenceState state;
   state.href = std::string(std::string_view(reference.href));
-  state.external = reference.isExternal();
+  state.external = document != nullptr
+                       ? document->withReadAccess([&reference](svg::DocumentReadAccess& access) {
+                           return reference.isExternal(access.registry());
+                         })
+                       : reference.isExternal();
 
   if (document != nullptr && source.has_value() && !state.external) {
     state.sourceRange = ResolveReferenceSourceRange(*document, *source, reference);

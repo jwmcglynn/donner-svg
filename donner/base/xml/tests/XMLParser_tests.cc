@@ -8,6 +8,7 @@
 #include <array>
 #include <cstddef>
 #include <limits>
+#include <ostream>
 #include <span>
 #include <string>
 #include <string_view>
@@ -180,6 +181,27 @@ TEST_F(XMLParserTests, ParsedTextLikeNodeValueSubspans) {
   EXPECT_EQ(SourceText(kXml, *cdata.getClosingTagLocation()), "]]>");
   ASSERT_TRUE(cdata.getValueLocation().has_value());
   EXPECT_EQ(SourceText(kXml, *cdata.getValueLocation()), "x<y");
+}
+
+/// The entity makes the value longer and the other reference makes it shorter, so the first text
+/// has as many bytes as its value.
+TEST_F(XMLParserTests, LiteralValueLocationNeedsTheSameBytes) {
+  constexpr std::string_view kXml =
+      "<!DOCTYPE svg [<!ENTITY e \"purple\">]>"
+      "<svg>&e;&lt;<a/>text<b/>one\r\ntwo<c/><![CDATA[x<y]]></svg>";
+  ParseResult<XMLDocument> maybeDocument = XMLParser::Parse(kXml, XMLParser::Options::ParseAll());
+  ASSERT_THAT(maybeDocument, NoParseError());
+  XMLDocument document = std::move(maybeDocument.result());
+
+  std::vector<std::string> texts;
+  for (std::optional<XMLNode> child = document.root().lastChild()->firstChild(); child;
+       child = child->nextSibling()) {
+    if (child->type() != XMLNode::Type::Element) {
+      const std::optional<SourceRange> range = child->getLiteralValueLocation();
+      texts.push_back(range.has_value() ? std::string(SourceText(kXml, *range)) : "none");
+    }
+  }
+  EXPECT_THAT(texts, testing::ElementsAre("none", "text", "none", "x<y"));
 }
 
 TEST_F(XMLParserTests, ParsesRepresentativeUnicodeNameStartRanges) {
@@ -1721,6 +1743,59 @@ TEST_F(XMLParserTests, MaxElementsLimitAllowsRealisticDocuments) {
   EXPECT_TRUE(result.hasResult()) << result.error();
 }
 
+/// Text that does not parse with the limits of the test below, and the kind of the error.
+struct ErrorKindCase {
+  std::string name;
+  std::string source;
+  DiagnosticKind kind;
+
+  friend std::ostream& operator<<(std::ostream& os, const ErrorKindCase& param) {
+    return os << param.name;
+  }
+};
+
+class XMLParserErrorKindTest : public testing::TestWithParam<ErrorKindCase> {};
+
+TEST_P(XMLParserErrorKindTest, DependsOnTheErrorOnly) {
+  XMLParser::Options options = XMLParser::Options::ParseAll();
+  options.maximumInputSize = 100;
+  options.maxEntitySubstitutions = 1;
+  options.maxEntityDeclarations = 1;
+  options.maxElements = 4;
+  options.maxNestingDepth = 3;
+  options.maxAttributesPerElement = 2;
+  options.maxTotalAttributes = 3;
+
+  const auto result = XMLParser::Parse(GetParam().source, options);
+  ASSERT_TRUE(result.hasError());
+  EXPECT_THAT(result.error().kind, testing::Eq(GetParam().kind)) << result.error();
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    Errors, XMLParserErrorKindTest,
+    testing::Values(
+        ErrorKindCase{"NamesLikeLimits", "<limit><maximum depth/></limit>",
+                      DiagnosticKind::General},
+        ErrorKindCase{"Comment", "<a><!-- b</a>", DiagnosticKind::UnclosedSection},
+        ErrorKindCase{"CData", "<a><![CDATA[b</a>", DiagnosticKind::UnclosedSection},
+        ErrorKindCase{"Instruction", "<a><?b</a>", DiagnosticKind::UnclosedSection},
+        ErrorKindCase{"NoEndTag", "<a><b>", DiagnosticKind::UnclosedElement},
+        ErrorKindCase{"OtherEndTag", "<a><b></a>", DiagnosticKind::UnclosedElement},
+        ErrorKindCase{"HalfEndTag", "<a><b></b", DiagnosticKind::UnclosedElement},
+        ErrorKindCase{"NoQuotes", "<a b=c/>", DiagnosticKind::UnclosedElement},
+        ErrorKindCase{"Size", "<a>" + std::string(100, 'b') + "</a>",
+                      DiagnosticKind::SourceSizeLimit},
+        ErrorKindCase{"References", "<!DOCTYPE a [<!ENTITY e \"f\">]><a>&e;&e;</a>",
+                      DiagnosticKind::EntityLimit},
+        ErrorKindCase{"Declarations", "<!DOCTYPE a [<!ENTITY e \"f\"><!ENTITY g \"h\">]><a/>",
+                      DiagnosticKind::EntityLimit},
+        ErrorKindCase{"Nodes", "<a><b/><b/><b/><b/></a>", DiagnosticKind::NodeLimit},
+        ErrorKindCase{"Depth", "<a><b><c><d></d></c></b></a>", DiagnosticKind::DepthLimit},
+        ErrorKindCase{"Attributes", "<a b=\"\" c=\"\" d=\"\"/>", DiagnosticKind::AttributeLimit},
+        ErrorKindCase{"AllAttributes", "<a b=\"\" c=\"\"><b d=\"\" e=\"\"/></a>",
+                      DiagnosticKind::AttributeLimit}),
+    [](const testing::TestParamInfo<ErrorKindCase>& info) { return info.param.name; });
+
 TEST_F(XMLParserTests, MaxAttributesPerElementLimitExceeded) {
   XMLParser::Options options;
   options.maxAttributesPerElement = 2;
@@ -1746,6 +1821,18 @@ TEST_F(XMLParserTests, MaxAttributesCapIsPerElement) {
   EXPECT_TRUE(result.hasResult()) << result.error();
 }
 
+TEST_F(XMLParserTests, MaxTopLevelAttributesHoldsOnlyForTheTopLevel) {
+  XMLParser::Options options;
+  options.maxAttributesPerElement = 1;
+  options.maxTopLevelAttributes = 2;
+
+  EXPECT_THAT(XMLParser::Parse(R"(<root a="1" b="2"><c d="3"/></root>)", options), NoParseError());
+  EXPECT_THAT(XMLParser::Parse(R"(<root a="1" b="2" c="3"/>)", options),
+              ParseErrorIs("Maximum attributes-per-element count exceeded"));
+  EXPECT_THAT(XMLParser::Parse(R"(<root><a b="1" c="2"/></root>)", options),
+              ParseErrorIs("Maximum attributes-per-element count exceeded"));
+}
+
 TEST_F(XMLParserTests, MaxTotalAttributesLimitExceeded) {
   XMLParser::Options options;
   options.maxAttributesPerElement = 4;
@@ -1754,6 +1841,20 @@ TEST_F(XMLParserTests, MaxTotalAttributesLimitExceeded) {
   EXPECT_THAT(XMLParser::Parse(R"(<root><a x="1" y="2"/><b x="1" y="2"/></root>)", options),
               ParseErrorIs("Maximum total attribute count exceeded"));
   EXPECT_THAT(XMLParser::Parse(R"(<a x="1" y="2" z="3" w="4"/>)", options),
+              ParseErrorIs("Maximum total attribute count exceeded"));
+}
+
+/// An element has a repeated attribute once, so a change of the tree counts it once too.
+TEST_F(XMLParserTests, AttributeLimitsCountARepeatedAttributeOnce) {
+  XMLParser::Options options;
+  options.maxAttributesPerElement = 2;
+  options.maxTotalAttributes = 3;
+
+  EXPECT_THAT(XMLParser::Parse(R"(<a b="1" b="2" c="3"><b d="4" d="5"/></a>)", options),
+              NoParseError());
+  EXPECT_THAT(XMLParser::Parse(R"(<a b="1" b="2" c="3" d="4"/>)", options),
+              ParseErrorIs("Maximum attributes-per-element count exceeded"));
+  EXPECT_THAT(XMLParser::Parse(R"(<a b="1" b="2" c="3"><b d="4" e="5"/></a>)", options),
               ParseErrorIs("Maximum total attribute count exceeded"));
 }
 
@@ -2162,6 +2263,24 @@ TEST_F(XMLParserTests, GetAttributeLocationBasic) {
 
   // Verify correctness.
   EXPECT_THAT(foundAttribute, testing::Eq(R"(attr="Hello, world!")"));
+}
+
+/// The value of a repeated attribute is the last one, so its place is too.
+TEST_F(XMLParserTests, GetAttributeLocationOfARepeatedAttribute) {
+  const std::string xml = "<a b='1' c='2'\n b='3' d='4'/>";
+  const auto maybeNode = parseAndGetFirstNode(xml);
+  ASSERT_TRUE(maybeNode.has_value());
+  ASSERT_THAT(maybeNode->getAttribute("b"), testing::Optional(Eq("3")));
+
+  // What comes behind the attribute can be text that is not valid yet.
+  for (const std::string& source : {xml, xml.substr(0, xml.find("'4'"))}) {
+    SCOPED_TRACE(source);
+    const auto location =
+        XMLParser::GetAttributeLocation(source, FileOffset::Offset(0), XMLQualifiedNameRef("b"));
+    ASSERT_TRUE(location.has_value());
+    EXPECT_THAT(location->start.offset, testing::Optional(Eq(source.find("b='3'"))));
+    EXPECT_THAT(location->end.offset, testing::Optional(Eq(source.find(" d="))));
+  }
 }
 
 TEST_F(XMLParserTests, GetAttributeLocationNoSuchAttribute) {

@@ -1378,9 +1378,6 @@ Expected<void, DomError> CheckReplaceText(SourceViewImpl& impl, Pending& pending
   if (WorkingRangeOverlapsDraft(impl, pending, start, end) || ContainsEntityReference(oldText)) {
     return Refuse("Text edit overlaps an unaccepted draft or entity reference");
   }
-  if (oldText.starts_with(kDoctypeStart)) {
-    return Refuse("This place of the text has a document type declaration");
-  }
   const std::optional<xml::XMLNode> xmlNode = xml::XMLNode::TryCast(change.node);
   if (!xmlNode.has_value()) {
     return Refuse("Target text node has no XML node");
@@ -1399,7 +1396,13 @@ Expected<void, DomError> CheckReplaceText(SourceViewImpl& impl, Pending& pending
 /// Whether \p text has a reference to a declared or unknown entity, or a document type declaration.
 /// Its meaning would change with another declaration in front of it.
 bool DependsOnDoctype(std::string_view text) {
-  return ContainsEntityReference(text) || text.find(kDoctypeStart) != std::string_view::npos;
+  bool hasDoctype = false;
+  if (MightMentionDoctype(text)) {
+    xml::Tokenize(text, [&hasDoctype](const xml::XMLToken& token) {
+      hasDoctype = hasDoctype || token.type == xml::XMLTokenType::Doctype;
+    });
+  }
+  return hasDoctype || ContainsEntityReference(text);
 }
 
 void MaybeCacheRemovedNode(SourceViewImpl& impl, Pending& pending, Entity child, std::size_t start,
@@ -1410,11 +1413,6 @@ void MaybeCacheRemovedNode(SourceViewImpl& impl, Pending& pending, Entity child,
   }
   RemovedNodeSourceCache cache;
   cache.rawBytes = RcString(SliceSourceAtWorkingRange(impl, pending, start, end - start));
-  if (HasMisplacedDoctype(impl) && DependsOnDoctype(cache.rawBytes)) {
-    // INVARIANT: Only the text behind a declaration can use it. The node can get a place in front
-    // of it, so it has to be written from its values.
-    return;
-  }
   cache.openingTagBytes = lengths->openingTagBytes;
   cache.closingTagBytes = lengths->closingTagBytes;
   cache.namespaces = NamespaceScopeOf(impl.registry(), child);
@@ -1445,25 +1443,6 @@ void RecordFastChildShift(const Registry& registry, Pending& pending, Entity par
 /// declaration in front of it.
 bool RootUsesEntities(const SourceViewImpl& impl, const Pending& pending) {
   return DependsOnDoctype(WorkingTextBehind(impl, pending, WorkingPrologBytes(impl, pending)));
-}
-
-/// Refuse to remove the text of a node between \p start and \p end if there is a draft in it, or if
-/// it has the document type declaration and the text behind it depends on that.
-Expected<void, DomError> CheckRemovedContent(const SourceViewImpl& impl, Pending& pending,
-                                             std::size_t start, std::size_t end) {
-  if (WorkingRangeOverlapsDraft(impl, pending, start, end)) {
-    return Refuse("Removal overlaps an unaccepted draft");
-  }
-  if (!HasMisplacedDoctype(impl) ||
-      SliceSourceAtWorkingRange(impl, pending, start, end - start).find(impl.doctypeDeclaration) ==
-          std::string::npos) {
-    return {};
-  }
-  if (DependsOnDoctype(WorkingTextBehind(impl, pending, end))) {
-    return Refuse("The entities of the document type declaration are in use");
-  }
-  pending.removedDoctype = true;
-  return {};
 }
 
 Expected<void, DomError> CheckOutsideRootRemoveNode(SourceViewImpl& impl, Pending& pending,
@@ -1515,8 +1494,8 @@ Expected<void, DomError> CheckRemoveNode(SourceViewImpl& impl, Pending& pending,
   }
   const std::size_t start = *range->start.offset;
   const std::size_t end = *range->end.offset;
-  if (Expected<void, DomError> ok = CheckRemovedContent(impl, pending, start, end); !ok) {
-    return ok;
+  if (WorkingRangeOverlapsDraft(impl, pending, start, end)) {
+    return Refuse("Removal overlaps an unaccepted draft");
   }
   const std::ptrdiff_t delta = -static_cast<std::ptrdiff_t>(end - start);
   MaybeCacheRemovedNode(impl, pending, child, start, end);
@@ -1924,25 +1903,8 @@ bool CheckCanvasEntityBudget(const SourceViewImpl& impl, const Pending& pending)
       candidate.replace(delta.start, delta.oldLength, delta.newText);
     }
   }
-  xml::XMLParser::Options xmlOpts;
-  xmlOpts.parseComments = true;
-  xmlOpts.parseProcessingInstructions = true;
-  xmlOpts.parseDoctype = true;
-  xmlOpts.parseCustomEntities = true;
-  xmlOpts.decodedFrom = impl.sourceEncoding;
-  xmlOpts.maximumInputSize = std::numeric_limits<std::size_t>::max();
-  xmlOpts.maxElements = impl.options.parseOptions.maximumTreeNodes;
-  xmlOpts.maxEntitySubstitutions = impl.options.maxEntitySubstitutions;
-  xmlOpts.maxNestingDepth =
-      static_cast<int>(std::min(impl.options.parseOptions.maximumTreeDepth,
-                                static_cast<std::size_t>(std::numeric_limits<int>::max())));
-  auto parsed = xml::XMLParser::Parse(candidate, xmlOpts);
-  if (!parsed.hasError()) {
-    return true;
-  }
-  const std::string_view reason = parsed.error().reason;
-  return reason.find("Entity") == std::string_view::npos &&
-         reason.find("entity") == std::string_view::npos;
+  auto parsed = xml::XMLParser::Parse(candidate, BuildFragmentXmlOptions(impl));
+  return !parsed.hasError() || parsed.error().kind != DiagnosticKind::EntityLimit;
 }
 
 bool ExceedsMaxSourceSize(const SourceViewImpl& impl, const Pending& pending) {
@@ -1971,6 +1933,41 @@ std::optional<std::pair<std::size_t, std::size_t>> ComputeCanvasRetryScope(
     return std::nullopt;
   }
   return std::make_pair(minStart, maxEnd);
+}
+
+/// Whether \p pending changes text whose meaning depends on the document type declaration, and that
+/// declaration is in the content of an element. Then only the text behind it can use its entities,
+/// so each place in the text can give another meaning.
+bool ChangesTextNearMisplacedDoctype(const SourceViewImpl& impl, const Pending& pending) {
+  return HasMisplacedDoctype(impl) &&
+         std::ranges::any_of(pending.byteDeltas, [](const SourceByteDelta& delta) {
+           return DependsOnDoctype(delta.oldText) || DependsOnDoctype(delta.newText);
+         });
+}
+
+/// Whether \p pending writes a reference that the view would not read as the character it is for.
+bool WritesDisabledReference(const SourceViewImpl& impl, const Pending& pending) {
+  return impl.options.disableEntityTranslation &&
+         std::ranges::any_of(pending.byteDeltas, [](const SourceByteDelta& delta) {
+           return delta.newText.find('&') != std::string::npos;
+         });
+}
+
+/// Check the text that \p pending gives as a whole.
+Expected<void, DomError> CheckNewText(const SourceViewImpl& impl, const Pending& pending) {
+  if (ChangesTextNearMisplacedDoctype(impl, pending)) {
+    return Refuse("The text depends on a document type declaration in the content of an element");
+  }
+  if (WritesDisabledReference(impl, pending)) {
+    return Refuse("The text needs a reference, and references are disabled");
+  }
+  if (ExceedsMaxSourceSize(impl, pending)) {
+    return Refuse("Edit exceeds maximum configured source size");
+  }
+  if (!CheckCanvasEntityBudget(impl, pending)) {
+    return Refuse("Edit exceeds entity substitution limit");
+  }
+  return {};
 }
 
 /// Whether \p delta inserts a document type declaration.
@@ -2045,11 +2042,8 @@ Expected<void, DomError> SourceViewImpl::checkChanges(std::vector<TreeChange>& g
   }
   siblingsVisited += pending.siblingsVisited;
   textBytesVisited += pending.textBytesVisited + pending.nextSourceText.bytesCopied();
-  if (ExceedsMaxSourceSize(*this, pending)) {
-    return Refuse("Edit exceeds maximum configured source size");
-  }
-  if (!CheckCanvasEntityBudget(*this, pending)) {
-    return Refuse("Edit exceeds entity substitution limit");
+  if (Expected<void, DomError> ok = CheckNewText(*this, pending); !ok) {
+    return ok;
   }
   pendingCommit = std::move(pending);
   return {};

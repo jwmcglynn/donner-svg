@@ -84,15 +84,14 @@ std::string_view StripUrlWhitespace(std::string_view url, std::string& storage) 
 
   const std::string_view trimmed =
       url.substr(static_cast<size_t>(first - url.begin()), static_cast<size_t>(last - first));
-  constexpr std::string_view kTabOrNewline = "\t\n\r";
-  if (trimmed.starts_with("data:") ||
-      trimmed.find_first_of(kTabOrNewline) == std::string_view::npos) {
+  const auto isTabOrNewline = [](char c) { return c == '\t' || c == '\n' || c == '\r'; };
+  if (trimmed.starts_with("data:") || std::ranges::none_of(trimmed, isTabOrNewline)) {
     return trimmed;
   }
 
   storage.reserve(trimmed.size());
   for (const char c : trimmed) {
-    if (kTabOrNewline.find(c) == std::string_view::npos) {
+    if (!isTabOrNewline(c)) {
       storage += c;
     }
   }
