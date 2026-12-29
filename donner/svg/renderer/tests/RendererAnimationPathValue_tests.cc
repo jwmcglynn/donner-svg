@@ -430,6 +430,33 @@ TEST(RendererAnimationPathValue, CssNoneIsAnEmptyUnderlyingPath) {
   }
 }
 
+TEST(RendererAnimationPathValue, PathFunctionInStyleIsTheBaseOfAnimations) {
+  const auto document = [](std::string_view attributes) {
+    return "<path id='p' " + std::string(attributes) +
+           "><animate attributeName='d' to='M0 0L8 0L8 8L0 8Z' dur='2s'/></path>"
+           "<path id='route' " +
+           std::string(attributes) +
+           " fill='none'/><rect width='4' height='4' fill='green'><animateMotion dur='2s'>"
+           "<mpath href='#route'/></animateMotion></rect>";
+  };
+  for (const std::string_view style :
+       {"style='d: path(\"M0 0L16 0L16 16L0 16Z\")'", "style='d: \"M0 0L16 0L16 16L0 16Z\"'"}) {
+    SCOPED_TRACE(style);
+    auto actual =
+        instantiateSubtree(document(style), parser::SVGParser::Options(), Vector2i(32, 32));
+    auto expected = instantiateSubtree(document("d='M0 0L16 0L16 16L0 16Z'"),
+                                       parser::SVGParser::Options(), Vector2i(32, 32));
+    for (const double time : {0.25, 0.75}) {
+      SCOPED_TRACE(time);
+      actual.setTime(time);
+      expected.setTime(time);
+      editor::tests::CompareBitmapToBitmap(
+          RenderDocumentWithActiveBackend(actual), RenderDocumentWithActiveBackend(expected),
+          "path_function_base", editor::tests::PixelmatchIdentityParams());
+    }
+  }
+}
+
 TEST(RendererAnimationPathValue, MotionUsesSampledTypedPathGeometry) {
   auto document = instantiateSubtree(
       "<defs><path id='route' d='M0 0L4 0'>"
