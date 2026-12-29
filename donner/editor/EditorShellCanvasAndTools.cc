@@ -1271,6 +1271,31 @@ void EditorShell::renderFillStrokeToolbarWidget() {
   }
 }
 
+void EditorShell::advancePressHold() {
+  const int frame = ImGui::GetFrameCount();
+  if (pressHeldFrame_ == frame) {
+    return;
+  }
+  pressHeldFrame_ = frame;
+  pressHeldAtLastFrame_ = pressHeldSeconds_ >= kPressHoldSeconds;
+  const ImGuiIO& io = ImGui::GetIO();
+  pressHeldSeconds_ = internal::AdvancePressHold(pressHeldSeconds_, io.MouseDownDurationPrev[0],
+                                                 io.MouseDownDuration[0]);
+}
+
+bool EditorShell::pressHeldOrWake() {
+  advancePressHold();
+  // INVARIANT: The frame that reaches the time does not open a list. It can end a long gap between
+  // two frames, and a pointer move or the release from that gap needs one more frame to arrive.
+  const double remaining = kPressHoldSeconds - pressHeldSeconds_;
+  if (pressHeldAtLastFrame_ && remaining <= 0.0) {
+    return true;
+  }
+  selectionFlyoutWakeSeconds_ =
+      static_cast<float>(std::clamp(remaining, 0.0, kPressHoldWakeSeconds));
+  return false;
+}
+
 void EditorShell::renderSlotFlyout(const ToolbarSlotDescriptor& slot, bool pressed,
                                    const ToolbarIconTextureProvider& icons) {
   const std::string popup(slot.flyoutPopup);
@@ -1278,13 +1303,8 @@ void EditorShell::renderSlotFlyout(const ToolbarSlotDescriptor& slot, bool press
   const ImVec2 hi = ImGui::GetItemRectMax();
   const ImVec2 mouse = ImGui::GetMousePos();
   const bool corner = mouse.x >= hi.x - 12 && mouse.y >= hi.y - 12;
-  constexpr float kHoldSeconds = 0.35f;
-  const bool holding = ImGui::IsItemActive() && ImGui::IsMouseDown(ImGuiMouseButton_Left);
-  const float remaining = kHoldSeconds - ImGui::GetIO().MouseDownDuration[0];
-  if (holding && remaining > 0.0f) {
-    selectionFlyoutWakeSeconds_ = remaining;
-  }
-  const bool held = holding && remaining <= 0.0f;
+  const bool held =
+      ImGui::IsItemActive() && ImGui::IsMouseDown(ImGuiMouseButton_Left) && pressHeldOrWake();
   ImGui::GetWindowDrawList()->AddTriangleFilled(
       ImVec2(hi.x - 9, hi.y - 4), ImVec2(hi.x - 4, hi.y - 9), ImVec2(hi.x - 4, hi.y - 4),
       EditorTheme::Active().textMuted);
@@ -2292,24 +2312,9 @@ void EditorShell::chooseXrayHit(std::size_t index, bool additive) {
   requestRenderAtEndOfFrame_ = true;
 }
 
-bool EditorShell::xrayHeldOrWake(bool heldAtLastFrame) {
-  // INVARIANT: The frame that reaches the time does not open the list. It can end a long gap
-  // between two frames, and a pointer move from that gap needs one more frame to arrive.
-  const double remaining = kXrayHoldSeconds - xrayHeldSeconds_;
-  if (heldAtLastFrame && remaining <= 0.0) {
-    return true;
-  }
-  selectionFlyoutWakeSeconds_ =
-      static_cast<float>(std::clamp(remaining, 0.0, kXrayHoldWakeSeconds));
-  return false;
-}
-
 bool EditorShell::handleXrayPress(bool eligible, const Vector2d& currentPoint,
                                   double pixelsPerDocUnit) {
-  const bool heldAtLastFrame = xrayHeldSeconds_ >= kXrayHoldSeconds;
-  const ImGuiIO& io = ImGui::GetIO();
-  xrayHeldSeconds_ = internal::AdvanceXrayHold(xrayHeldSeconds_, io.MouseDownDurationPrev[0],
-                                               io.MouseDownDuration[0]);
+  advancePressHold();
   const auto& pending = interactionController_.pendingClick();
   if (!eligible || !pending || pending->modifiers.doubleClick || pending->releasedDragPoint ||
       ImGui::IsMouseDragging(ImGuiMouseButton_Left, kXrayDragThresholdScreenPx)) {
@@ -2328,7 +2333,7 @@ bool EditorShell::handleXrayPress(bool eligible, const Vector2d& currentPoint,
   if (!ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
     chooseXrayHit(0, pending->modifiers.shift);
   } else {
-    if (!xrayHeldOrWake(heldAtLastFrame)) {
+    if (!pressHeldOrWake()) {
       return true;
     }
     xrayAdditive_ = pending->modifiers.shift;

@@ -402,12 +402,12 @@ TEST(EditorShellInternalTest, XrayPointerMovementUsesTwoScreenPixelThreshold) {
   EXPECT_TRUE(internal::XrayPointerMoved(start, start + Vector2d(4.0, 0.0), kPixelsPerDocUnit));
 }
 
-TEST(EditorShellInternalTest, XrayHoldCountsShortFramesInFullAndALongFrameInPart) {
+TEST(EditorShellInternalTest, PressHoldCountsShortFramesInFullAndALongFrameInPart) {
   const auto held = [](std::initializer_list<float> downSeconds) {
     double result = 0.0;
     float previous = -1.0f;
     for (const float current : downSeconds) {
-      result = internal::AdvanceXrayHold(result, previous, current);
+      result = internal::AdvancePressHold(result, previous, current);
       previous = current;
     }
     return result;
