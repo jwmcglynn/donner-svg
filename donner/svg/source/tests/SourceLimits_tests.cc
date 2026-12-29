@@ -23,6 +23,7 @@
 #include "donner/base/tests/DomErrorTestUtils.h"
 #include "donner/base/xml/XMLNode.h"
 #include "donner/base/xml/components/TreeComponent.h"
+#include "donner/base/xml/components/XMLDocumentContext.h"
 #include "donner/svg/SVGDocument.h"
 #include "donner/svg/SVGElement.h"
 #include "donner/svg/components/DocumentResourceFamilyBudget.h"
@@ -764,6 +765,44 @@ TEST(CanvasMoveLimit, ChangedTextCanBeInsertedAtTheNodeLimit) {
   EXPECT_THAT(element.setTextContent("b"), Succeeds());
   EXPECT_THAT(Find(view.document(), "#to").appendChild(element), Succeeds());
   EXPECT_THAT(view.sourceText(), Eq(InSvg("<g id=\"to\"><text id=\"e\">b</text></g>")));
+}
+
+/// A `style` attribute that updateStyle() adds counts like any other.
+class UpdatedStyleLimitTest : public testing::Test {
+protected:
+  /// Allow \p count attributes in the document, which has the `xmlns` and the `id`.
+  void allowAttributes(std::uint64_t count) {
+    view_.document()
+        .registry()
+        .ctx()
+        .get<xml::components::XMLDocumentContext>()
+        .maximumSourceEditTotalAttributes = count;
+  }
+
+  SourceView view_ = OpenView(InSvg("<rect id=\"r\"/>"));
+  SVGElement rect_ = Find(view_.document(), "#r");
+};
+
+TEST_F(UpdatedStyleLimitTest, CountsTheNewAttribute) {
+  allowAttributes(3);
+  rect_.updateStyle("fill:red");
+  EXPECT_THAT(rect_.getAttribute("style"), Optional(Eq("fill:red")));
+  EXPECT_THAT(rect_.setAttribute("x", "1"), IsDomError(DomErrorType::OperationError));
+
+  rect_.updateStyle("fill:blue");
+  EXPECT_THAT(rect_.setAttribute("x", "1"), IsDomError(DomErrorType::OperationError));
+
+  rect_.removeAttribute("style");
+  EXPECT_THAT(rect_.setAttribute("x", "1"), Succeeds());
+  EXPECT_THAT(rect_.setAttribute("y", "1"), IsDomError(DomErrorType::OperationError));
+  EXPECT_THAT(DifferencesFromFreshParse(view_, 0), IsEmpty());
+}
+
+TEST_F(UpdatedStyleLimitTest, RefusesTheNewAttributeAtTheLimit) {
+  allowAttributes(2);
+  rect_.updateStyle("fill:red");
+  EXPECT_THAT(rect_.getAttribute("style"), Eq(std::nullopt));
+  EXPECT_THAT(view_.sourceText(), Eq(InSvg("<rect id=\"r\"/>")));
 }
 
 /// Add a new element to the root of \p document.
