@@ -15,6 +15,7 @@
 #include <format>
 #include <fstream>
 #include <iostream>
+#include <limits>
 #if DONNER_THREADING_ENABLED
 #include <future>
 #endif
@@ -4133,7 +4134,11 @@ void EditorShell::presentDocumentUrlChange() {
   styleSourceAnnotationPendingDocumentGeneration_ = 0;
   styleSourceDecorationsValid_ = false;
   lastReferenceHighlightSelection_.clear();
-  if (!sourceFocusOriginatedInStyle_) {
+  if (textEditor_.isTextChanged() || documentSyncController_.hasPendingSourceTextSync()) {
+    // INVARIANT: Do not set the focus from the text of the document while the pane has newer text.
+    // No text has this version, so the focus is set when the document has the text of the pane.
+    sourceFocusSourceVersion_ = std::numeric_limits<std::uint64_t>::max();
+  } else if (!sourceFocusOriginatedInStyle_) {
     updateSourceFocusView(/*scrollToSelection=*/false);
   }
   requestRenderAtEndOfFrame_ = !showSamplePicker_ || samplePresentationPending_;
