@@ -1124,6 +1124,47 @@ TEST_F(DonnerControllerTest, InlineLinkAfterWrappedFirstLineIsHitOverItsOwnChara
   }
 }
 
+/// @test A `::first-line` or `::first-letter` rule can add or remove the paint of a link's
+/// characters. With `pointer-events="painted"` the link is found where the text is painted.
+TEST_F(DonnerControllerTest, InlineLinkIsHitByThePaintOfPseudoElementRules) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  struct Case {
+    std::string_view rule;
+    std::string_view linkAttributes;
+    std::vector<std::size_t> hitCharacters;
+  };
+  // The first line has the first two characters of the link and the second line has the others.
+  for (const Case& testCase : std::vector<Case>{
+           {"text::first-line { fill: red; }", "", {0, 1}},
+           {"text::first-line { stroke: red; }", "", {0, 1}},
+           {"text::first-letter { fill: red; }", "", {0}},
+           {"text::first-line { font-weight: bold; }", "", {}},
+           {"a::first-line { fill: red; }", "", {}},
+           {"text::first-line { fill: red; }", "fill='blue'", {0, 1, 3, 4}},
+       }) {
+    SCOPED_TRACE(testing::Message() << testCase.rule << " " << testCase.linkAttributes);
+    SVGDocument document = ParseSVG(
+        "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 400 400'><style>" +
+        std::string(testCase.rule) +
+        "</style><text id='t' x='20' y='40' font-size='20' fill='none' pointer-events='all' "
+        "style='inline-size: 50px'><a id='link' href='#x' pointer-events='painted' " +
+        std::string(testCase.linkAttributes) + ">HH HH</a></text><use href='#t' y='200'/></svg>");
+    DonnerController controller(document);
+    ASSERT_GT(CharacterPoint(document, "#link", 3).y, CharacterPoint(document, "#link", 1).y);
+    for (const double offset : {0.0, 200.0}) {
+      std::vector<std::size_t> hitCharacters;
+      for (const std::size_t charnum : {0u, 1u, 3u, 4u}) {
+        const Vector2d point = CharacterPoint(document, "#link", charnum) + Vector2d(0.0, offset);
+        if (LinkIdAt(controller, point) == "link") {
+          hitCharacters.push_back(charnum);
+        }
+      }
+      EXPECT_THAT(hitCharacters, testing::ElementsAreArray(testCase.hitCharacters))
+          << "offset " << offset;
+    }
+  }
+}
+
 /// @test A `clip-path` on the `<text>` or on an ancestor, and the overflow clip of a nested
 /// `<svg>`, hide an inline link outside of them.
 TEST_F(DonnerControllerTest, InlineLinkIsNotHitWhereItsTextIsClipped) {

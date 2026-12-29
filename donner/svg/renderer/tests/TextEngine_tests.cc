@@ -28,6 +28,7 @@
 #include "donner/base/tests/Runfiles.h"
 #include "donner/base/xml/components/TreeComponent.h"
 #include "donner/css/FontFace.h"
+#include "donner/svg/DonnerController.h"
 #include "donner/svg/SVG.h"
 #include "donner/svg/components/DocumentResourceFamilyBudget.h"
 #include "donner/svg/components/style/ComputedStyleComponent.h"
@@ -8821,6 +8822,83 @@ struct StretchedPathText {
   TextEngine engine;
   EntityHandle root;
 };
+
+/// Two characters in one word, one of them in a link.
+struct LinkedCharacterCase {
+  std::string_view name;
+  std::string_view fontFile;
+  std::string_view content;         ///< Content of the `<text>`.
+  std::size_t firstCharacter;       ///< Index of the first of the two characters.
+  bool isLigature;                  ///< Whether one glyph draws both characters.
+  std::vector<double> linkPoints;   ///< Fractions of the pair's length inside the link.
+  std::vector<double> otherPoints;  ///< Fractions of the pair's length outside the link.
+};
+
+void ExpectLinkOverItsCharacter(const LinkedCharacterCase& testCase) {
+  SCOPED_TRACE(testCase.name);
+  SVGDocument document = StretchedPathText::parse(
+      "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 400 400'>"
+      "<text id='t' x='40' y='80' font-size='40' font-family='Ligatures'>" +
+      std::string(testCase.content) + "</text><use href='#t' y='200'/></svg>");
+  document.registry()
+      .ctx()
+      .emplace<FontManager>(document.registry())
+      .addFontFace(LoadResvgFontFace(std::string(testCase.fontFile), "Ligatures"));
+  const auto text = document.querySelector("#t")->cast<SVGTextElement>();
+  const auto start = text.getStartPositionOfChar(testCase.firstCharacter);
+  const auto end = text.getEndPositionOfChar(testCase.firstCharacter);
+  const auto secondStart = text.getStartPositionOfChar(testCase.firstCharacter + 1);
+  const auto secondEnd = text.getEndPositionOfChar(testCase.firstCharacter + 1);
+  ASSERT_TRUE(start.has_value() && end.has_value() && secondStart.has_value() &&
+              secondEnd.has_value());
+  // The characters of a ligature share the cell of its glyph.
+  EXPECT_EQ(*secondStart == *start, testCase.isLigature);
+  const auto [left, right] = std::minmax({start->x, end->x, secondStart->x, secondEnd->x});
+  ASSERT_GT(right - left, 10.0);
+
+  DonnerController controller(document);
+  for (const double offset : {0.0, 200.0}) {
+    const auto isLinkAt = [&, left = left, right = right](double along) {
+      const Vector2d point(left + along * (right - left), start->y - 5.0 + offset);
+      return controller.hitTestLink(point).has_value();
+    };
+    for (const double along : testCase.linkPoints) {
+      EXPECT_TRUE(isLinkAt(along)) << along << ", offset " << offset;
+    }
+    for (const double along : testCase.otherPoints) {
+      EXPECT_FALSE(isLinkAt(along)) << along << ", offset " << offset;
+    }
+  }
+}
+
+/// @test The characters of a ligature across the boundary of a link divide its cell equally, in the
+/// direction of the text. The link is found over its own characters only.
+TEST(TextEngineTest, LinkIsHitOverItsPartOfALigature) {
+  constexpr std::string_view kLatin = "Amiri-Regular.ttf";
+  constexpr std::string_view kArabic = "NotoSansArabic-Regular.ttf";
+  constexpr std::string_view kDevanagari = "NotoSansDevanagari-Regular.ttf";
+  const std::vector<double> firstHalf = {0.1, 0.45};
+  const std::vector<double> secondHalf = {0.55, 0.85};
+  const std::vector<double> leftLetter = {0.2, 0.45};
+  const std::vector<double> rightLetter = {0.6, 0.85};
+  for (const LinkedCharacterCase& testCase : std::vector<LinkedCharacterCase>{
+           {"second half", kLatin, "f<a href='#x'>i</a>", 0, true, secondHalf, firstHalf},
+           {"first half", kLatin, "<a href='#x'>f</a>i", 0, true, firstHalf, secondHalf},
+           {"more text around the ligature", kLatin, "ab f<a href='#x'>i</a> cd", 3, true,
+            secondHalf, firstHalf},
+           {"three elements", kLatin, "f<a href='#x'>f</a>i", 0, true, {0.4, 0.6}, {0.1, 0.3, 0.7}},
+           {"conjunct with a combining mark in the link", kDevanagari,
+            "&#x915;<a href='#x'>&#x94D;&#x937;</a>", 0, true, secondHalf, firstHalf},
+           {"right to left", kArabic, "&#x644;<a href='#x'>&#x627;</a>", 0, false, leftLetter,
+            rightLetter},
+           // A preserved line break turns off bidirectional layout, and the letters are joined.
+           {"right to left ligature", kArabic,
+            "<tspan style='white-space: pre'>x&#10;y</tspan>&#x644;<a href='#x'>&#x627;</a>", 3,
+            true, firstHalf, secondHalf},
+       }) {
+    ExpectLinkOverItsCharacter(testCase);
+  }
+}
 
 /// @test Every stretched character is hit just inside each corner of its cell, wherever the path
 /// mapping puts those corners.
