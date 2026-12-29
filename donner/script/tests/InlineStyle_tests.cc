@@ -135,7 +135,17 @@ TEST(InlineStyleTest, GivesASizeWithoutAUnitItsUnit) {
   EXPECT_TRUE(style.set("fill", "blue", false));
   EXPECT_THAT(style.toText(), Eq("width: 100px; fill: blue;"));
   EXPECT_THAT(InlineStyle("width: 1.5 !important; height: 0").toText(),
-              Eq("width: 1.5px !important; height: 0;"));
+              Eq("width: 1.5px !important; height: 0px;"));
+}
+
+TEST(InlineStyleTest, HasTheCanonicalTextOfValues) {
+  InlineStyle style("fill: #F00; stroke-dasharray: 1 2; other: #F00 50%; --a: #F00");
+  EXPECT_THAT(style.find("fill"), testing::Pointee(testing::Field(&InlineStyle::Declaration::text,
+                                                                  Eq("rgb(255, 0, 0)"))));
+  EXPECT_TRUE(style.set("fill-opacity", "50%", false));
+  EXPECT_THAT(style.toText(), Eq("fill: rgb(255, 0, 0); stroke-dasharray: 1, 2; "
+                                 "other: #F00 50%; --a: #F00; fill-opacity: 0.5;"));
+  EXPECT_THAT(InlineStyle(style.toText()).toText(), Eq(style.toText()));
 }
 
 TEST(InlineStyleTest, OnlyTheEmptyStringRemovesAProperty) {

@@ -248,8 +248,8 @@ INSTANTIATE_TEST_SUITE_P(
                        "(a.setAttribute('style', 'width: 100; height: 0'),"
                        " [a.style.width, a.style.height, a.getAttribute('style'),"
                        "  (a.style.fill = 'red', a.style.width), a.getAttribute('style')])",
-                       "100px,0,width: 100; height: 0,100px,"
-                       "width: 100px; height: 0; fill: red;"},
+                       "100px,0px,width: 100; height: 0,100px,"
+                       "width: 100px; height: 0px; fill: red;"},
         ExpressionCase{"ImportantSizeWithoutUnitInAttribute",
                        "(a.setAttribute('style', 'width: 100 !important'), a.style.fill = 'red',"
                        " [a.style.getPropertyPriority('width'), a.getAttribute('style')])",
@@ -259,7 +259,18 @@ INSTANTIATE_TEST_SUITE_P(
                        " [a.style['stop-opacity'], a.style.getPropertyValue('stop-opacity')])",
                        "0.5,0.5"},
         ExpressionCase{"FloodOpacity", "(a.style['flood-opacity'] = '20%', a.style.floodOpacity)",
-                       "20%"},
+                       "0.2"},
+        ExpressionCase{
+            "ReadingKeepsTheAttribute",
+            "(a.setAttribute('style', 'fill:#F00;width:5;r:0 ; x:9'),"
+            " [a.style.fill, a.style.width, a.style.getPropertyValue('r'), a.style.cssText,"
+            "  a.style.item(0), a.style.length, a.getAttribute('style')].join('|'))",
+            "rgb(255, 0, 0)|5px|0px|fill: rgb(255, 0, 0); width: 5px; r: 0px;|fill|3|"
+            "fill:#F00;width:5;r:0 ; x:9"},
+        ExpressionCase{"WritingGivesAllValuesTheirCanonicalText",
+                       "(a.setAttribute('style', 'fill:#F00;other:#F00'), a.style.r = 0,"
+                       " a.getAttribute('style'))",
+                       "fill: rgb(255, 0, 0); other: #F00; r: 0px;"},
         ExpressionCase{"Transform",
                        "(a.style.transform = 'scale(2)', a.style.transform = 'none 1',"
                        " a.style.transform)",

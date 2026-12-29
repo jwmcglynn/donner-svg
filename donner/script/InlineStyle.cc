@@ -8,6 +8,7 @@
 #include "donner/css/Declaration.h"
 #include "donner/css/Serialize.h"
 #include "donner/svg/properties/PropertyRegistry.h"
+#include "donner/svg/properties/PropertySerialization.h"
 
 namespace donner::script {
 
@@ -27,8 +28,7 @@ struct NameOrder {
 };
 
 InlineStyle::Declaration FromCss(const css::Declaration& declaration) {
-  return {declaration.name, css::SerializeComponentValues(declaration.values),
-          declaration.important};
+  return {declaration.name, svg::SerializePropertyValue(declaration), declaration.important};
 }
 
 /// Whether Donner accepts the declaration. Some of its parsers accept an empty list, which is not a
