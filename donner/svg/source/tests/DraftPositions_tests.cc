@@ -374,10 +374,10 @@ void ReplaceInPane(SourceView& view, std::size_t start, std::size_t end, std::st
   std::string expected = view.paneText();
   const SourceEditResult result =
       view.applyEdit(SourceEdit{.start = start, .end = end, .replacement = std::string(text)});
-  if (!result.refused) {
-    expected.replace(start, end - start, text);
-  }
+  expected.replace(start, end - start, text);
+  EXPECT_FALSE(result.refused);
   EXPECT_THAT(view.paneText(), Eq(expected));
+  EXPECT_THAT(DifferencesInNodes(view), IsEmpty());
   EXPECT_TRUE(view.verifyLengthSumsForTesting());
 }
 
