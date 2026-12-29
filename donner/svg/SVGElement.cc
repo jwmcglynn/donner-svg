@@ -1551,10 +1551,18 @@ ParseResult<bool> SVGElement::trySetPresentationAttribute(std::string_view name,
               handle.resolve(), xml::XMLQualifiedNameRef(attrName), RcString(attrValue));
           change.skipModelHook = true;
           std::vector<donner::components::TreeChange> group{std::move(change)};
-          return donner::components::ExecuteTreeChanges(*registry, group).has_value();
+          if (!donner::components::ExecuteTreeChanges(*registry, group).has_value()) {
+            return false;
+          }
+        } else {
+          handle.get_or_emplace<donner::components::AttributesComponent>(access).setAttribute(
+              *handle.registry(), xml::XMLQualifiedName(RcString(attrName)), RcString(attrValue));
         }
-        handle.get_or_emplace<donner::components::AttributesComponent>(access).setAttribute(
-            *handle.registry(), xml::XMLQualifiedName(RcString(attrName)), RcString(attrValue));
+        if (handle.all_of<components::NoAttributeRoomComponent>()) {
+          // INVARIANT: An element without room uses no value. The reservation shows at the end of
+          // the change that it has a new one.
+          (void)components::ReserveAttributes(handle.resolve());
+        }
         return true;
       });
 }
@@ -2800,11 +2808,21 @@ void SVGElement::CreateEntityOn(EntityHandle handle, const xml::XMLQualifiedName
   const auto& tree = handle.get<donner::components::TreeComponent>();
   handle.emplace<components::ElementTypeComponent>(type);
   handle.emplace<components::TransformComponent>();
+  const Registry& registry = *handle.registry();
+  const Entity parent = tree.parent();
+  Entity detachedRoot = entt::null;
+  if (parent == entt::null) {
+    detachedRoot = handle.entity();
+  } else if (!components::IsEntityAttachedToDocument(registry, parent)) {
+    // INVARIANT: A child of a removed element is not in the document either.
+    const Entity root = registry.get<components::NodeLifetimeComponent>(parent).detachedRoot;
+    detachedRoot = root != entt::null ? root : parent;
+  }
   auto& lifetime = handle.get_or_emplace<components::NodeLifetimeComponent>();
-  if (tree.parent() != entt::null) {
+  if (detachedRoot == entt::null) {
     lifetime.markAttached();
   } else {
-    lifetime.markDetached(handle.entity());
+    lifetime.markDetached(detachedRoot);
   }
 }
 

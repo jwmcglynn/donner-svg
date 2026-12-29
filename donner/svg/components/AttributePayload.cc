@@ -71,7 +71,7 @@ bool ReserveAttributes(EntityHandle element) {
     budget->recordRejection();
   }
   (void)budget->reserve(element.entity(), 0, kAttribute);
-  element.emplace_or_replace<NoAttributeRoomTag>();
+  element.emplace_or_replace<NoAttributeRoomComponent>();
   if (const auto* context = registry.ctx().find<SVGDocumentContext>()) {
     // INVARIANT: Only a batch with a change looks at the marked elements when it ends.
     context->bumpMutationRevision();

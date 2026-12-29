@@ -342,13 +342,6 @@ bool IsEntityAttachedToDocumentRoot(const Registry& registry, Entity rootEntity,
   return false;
 }
 
-/// Whether \p element is in the document tree.
-bool IsAttachedToDocument(EntityHandle element) {
-  const Registry& registry = *element.registry();
-  return IsEntityAttachedToDocumentRoot(
-      registry, registry.ctx().get<components::SVGDocumentContext>().rootEntity, element.entity());
-}
-
 /**
  * Whether \p prefix means the SVG namespace at \p handle.
  *
@@ -1583,7 +1576,8 @@ void UpdateDescriptiveAncestors(EntityHandle start) {
        current = registry.get<donner::components::TreeComponent>(current).parent()) {
     const EntityHandle ancestor(registry, current);
     const auto* type = ancestor.try_get<components::ElementTypeComponent>();
-    if (type != nullptr && IsDescriptiveElementType(type->type())) {
+    if (type != nullptr && IsDescriptiveElementType(type->type()) &&
+        !ancestor.all_of<components::NoAttributeRoomComponent>()) {
       UpdateDescriptiveAncestorWithinBudget(ancestor);
     }
   }
@@ -1620,7 +1614,7 @@ void ApplySvgModelContents(EntityHandle handle) {
     return;
   }
   const auto* type = target.try_get<components::ElementTypeComponent>();
-  if (type == nullptr || target.all_of<components::NoAttributeRoomTag>()) {
+  if (type == nullptr || target.all_of<components::NoAttributeRoomComponent>()) {
     return;
   }
   const bool suppressed = docCtx != nullptr && docCtx->suppressProjectedContentRefreshDepth > 0;
@@ -2802,7 +2796,8 @@ xml::ApplySourceEditResult SVGDocument::setElementAttributeImpl(
     const SVGElement& element, const xml::XMLQualifiedNameRef& name, std::string_view value,
     bool markSettledTransformPaint) {
   DocumentMutationBatch mutation(*documentState_, /*commitOnScopeExit=*/false);
-  const bool isAttached = IsAttachedToDocument(element.handle_.resolve());
+  const bool isAttached = components::IsEntityAttachedToDocument(
+      documentState_->registry(), element.handle_.resolve().entity());
   if (std::optional<ParseDiagnostic> refusal =
           isAttached ? CheckAttributePayloadBudget(element, name, value)
                      : CheckStylePayloadBudget(element, name, value)) {
@@ -3359,41 +3354,69 @@ void SVGDocument::ensureTreeModelHooks(Registry& registry) {
       });
 }
 
+namespace {
+
+/// Whether an element in the document has no room for its attributes, and could have room now.
+bool NeedsAttributeBudgetDivision(Registry& registry) {
+  const auto* budget = registry.ctx().find<components::ParsedPayloadResourceBudget>();
+  const auto marked = registry.view<components::NoAttributeRoomComponent>();
+  return budget != nullptr && budget->hasChanged() &&
+         std::any_of(marked.begin(), marked.end(), [&](Entity entity) {
+           return components::IsEntityAttachedToDocument(registry, entity);
+         });
+}
+
+/// Release the bytes of the attributes of \p elements.
+void ReleaseAttributes(Registry& registry, const std::vector<Entity>& elements) {
+  auto& budget = registry.ctx().get<components::ParsedPayloadResourceBudget>();
+  for (const Entity entity : elements) {
+    auto* noRoom = registry.try_get<components::NoAttributeRoomComponent>(entity);
+    if (noRoom != nullptr && budget.hasReservation(entity)) {
+      noRoom->isEmptied = false;
+    }
+    (void)budget.reserve(entity, 0, components::ParsedPayloadResourceBudget::Category::Attribute);
+  }
+}
+
+}  // namespace
+
 void SVGDocument::divideAttributeBudget(Registry& registry) {
-  const auto marked = registry.view<components::NoAttributeRoomTag>();
-  if (std::none_of(marked.begin(), marked.end(), [&](Entity entity) {
-        return components::IsEntityAttachedToDocument(registry, entity);
-      })) {
+  if (!NeedsAttributeBudgetDivision(registry)) {
     return;
   }
-  auto& budget = registry.ctx().get<components::ParsedPayloadResourceBudget>();
   SVGDocument document(
       registry.ctx().get<components::SVGDocumentContext>().getSharedDocumentState());
   const std::vector<Entity> elements =
       CollectAttachedElementsPreOrder(registry, document.rootEntityHandle().entity());
-  for (const Entity entity : elements) {
-    (void)budget.reserve(entity, 0, components::ParsedPayloadResourceBudget::Category::Attribute);
-  }
+  ReleaseAttributes(registry, elements);
   for (const Entity entity : elements) {
     const EntityHandle element(registry, entity);
-    const bool hadRoom = !element.all_of<components::NoAttributeRoomTag>();
+    const auto* noRoom = element.try_get<components::NoAttributeRoomComponent>();
+    const bool hadRoom = noRoom == nullptr;
+    const bool isEmptied = noRoom != nullptr && noRoom->isEmptied;
     const bool hasRoom = components::ReserveAttributes(element);
     if (hadRoom && hasRoom) {
       continue;
     }
-    components::AcceptSelectorTextValueProjection(element);
-    UpdateAttributeValues(SVGElement(element), hasRoom);
     if (!hasRoom) {
-      RemoveContentsInUse(element);
+      if (!isEmptied) {
+        components::AcceptSelectorTextValueProjection(element);
+        UpdateAttributeValues(SVGElement(element), /*hasValues=*/false);
+        RemoveContentsInUse(element);
+      }
+      element.get<components::NoAttributeRoomComponent>().isEmptied = true;
       continue;
     }
-    element.remove<components::NoAttributeRoomTag>();
+    components::AcceptSelectorTextValueProjection(element);
+    UpdateAttributeValues(SVGElement(element), /*hasValues=*/true);
+    element.remove<components::NoAttributeRoomComponent>();
     if (!xml::XMLNode::TryCast(element).has_value()) {
       xml::XMLDocument xmlDocument = document.xmlDocument();
       (void)EnsureXMLSubtreeForSVGElement(xmlDocument, SVGElement(element));
     }
     ApplySvgModelContents(element);
   }
+  registry.ctx().get<components::ParsedPayloadResourceBudget>().clearChanged();
 }
 
 std::optional<ParseDiagnostic> SVGDocument::projectXMLSubtree(
