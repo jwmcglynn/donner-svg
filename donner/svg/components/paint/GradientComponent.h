@@ -7,6 +7,7 @@
 #include "donner/base/Box.h"
 #include "donner/base/EcsRegistry.h"
 #include "donner/base/RelativeLengthMetrics.h"
+#include "donner/svg/core/ColorInterpolation.h"
 #include "donner/svg/core/Gradient.h"
 #include "donner/svg/graph/Reference.h"
 
@@ -85,6 +86,10 @@ struct ComputedGradientComponent {
   /// Resolved value of the "spreadMethod" attribute, considering inheritance and the default value
   /// fallback.
   GradientSpreadMethod spreadMethod = GradientSpreadMethod::Default;
+
+  /// Color space the stops interpolate in: the computed `color-interpolation` of this gradient
+  /// element, never of a gradient it references with `href`. `auto` interpolates in sRGB.
+  ColorInterpolation colorInterpolation = ColorInterpolation::Default;
 
   /// Parsed gradient stops from \ref xml_stop child elements.
   std::vector<GradientStop> stops;

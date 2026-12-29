@@ -164,7 +164,7 @@ struct DecorationFontCache {
     double lineHeightValue = 0.0;
     Lengthd::Unit lineHeightUnit = Lengthd::Unit::None;
     int fontWeight = 400;
-    FontStyle fontStyle = FontStyle::Normal;
+    FontStyleValue fontStyle;
     int fontStretch = 100;
     bool fontOpticalSizing = true;
     bool hasFontSizeAdjust = false;
@@ -235,7 +235,8 @@ struct DecorationFontCache {
       combineHash(h, std::hash<double>()(key.lineHeightValue));
       combineHash(h, static_cast<std::size_t>(key.lineHeightUnit));
       combineHash(h, std::hash<int>()(key.fontWeight));
-      combineHash(h, static_cast<std::size_t>(key.fontStyle));
+      combineHash(h, static_cast<std::size_t>(key.fontStyle.style));
+      combineHash(h, std::hash<double>()(key.fontStyle.obliqueAngleDeg));
       combineHash(h, std::hash<int>()(key.fontStretch));
       combineHash(h, static_cast<std::size_t>(key.fontOpticalSizing) |
                          (static_cast<std::size_t>(key.hasFontSizeAdjust) << 1));
@@ -2863,6 +2864,8 @@ PaintParams toPaintParams(Registry& registry,
 
   paint.strokeParams =
       toStrokeParams(registry, instance, style, ShapeNonScalingStrokeMode(instance, style));
+  paint.shapeRendering = properties.shapeRendering.get().value();
+  paint.colorRendering = properties.colorRendering.get().value();
 
   return paint;
 }
@@ -4414,8 +4417,8 @@ TextParams toTextParams(Registry& registry, const components::RenderingInstanceC
     params.strokeColor = css::Color(stroke->color.resolve(currentColor, strokeOpacity));
   }
 
-  // INVARIANT: Set these for every stroke other than `none`, gradients and patterns included, or
-  // the renderer does not stroke the text outlines.
+  // INVARIANT: Fill in the stroke parameters for gradient and pattern strokes too, or the renderer
+  // does not stroke the text outlines.
   if (!std::holds_alternative<PaintServer::None>(instance.resolvedStroke)) {
     params.strokeParams =
         toStrokeParams(registry, instance, style, TextNonScalingStrokeMode(instance, style));
@@ -4443,7 +4446,6 @@ TextParams toTextParams(Registry& registry, const components::RenderingInstanceC
   params.wordSpacingPx = properties.wordSpacing.get().value().toPixels(
       params.viewBox, params.fontMetrics, Lengthd::Extent::X);
 
-  // SPEC: SVG 2 section 11.4.1: an `inline-size` of zero sets no wrapping area.
   params.inlineSizePx = properties.inlineSize.get().value().toPixels(
       params.viewBox, params.fontMetrics, Lengthd::Extent::X);
 
@@ -4462,6 +4464,8 @@ TextParams toTextParams(Registry& registry, const components::RenderingInstanceC
 
   params.textRootEntity = textRootHandle.entity();
   params.spanEffectOwner = instance.textSpanRoot != entt::null ? instance.dataEntity : entt::null;
+  params.textRendering = properties.textRendering.get().value();
+  params.colorRendering = properties.colorRendering.get().value();
 
   return params;
 }

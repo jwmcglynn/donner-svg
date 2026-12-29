@@ -249,6 +249,10 @@ const kPaintRadialGradient: u32 = 3u;
 const kMaxStops: u32 = 16u;
 const kPaintStopColorRow: u32 = 5u;
 const kPaintStopOffsetRow: u32 = 21u;
+// The spread selector holds the mode in its low bits, and a flag for stops
+// that are in linear light rather than sRGB.
+const kGradientSpreadModeMask: u32 = 3u;
+const kGradientLinearLight: u32 = 4u;
 const kInvalidGradientT: f32 = -1e30;
 
 // Sentinel for an empty grid cell (must match EncodedPath::kNoBand).
@@ -286,6 +290,18 @@ fn path_position_of_pixel(pixel_center: vec2f, mapping: vec4f,
   return vec2f(mapping.x * local.x + mapping.z * local.y,
                mapping.y * local.x + mapping.w * local.y) +
          origin_offset.zw;
+}
+
+// Path-space position at which coverage is decided for the pixel center at `sample`.
+// Without antialiasing a pixel is covered when its center is inside, and a center can
+// lie exactly on an edge. The step up and left in the target, far below what color
+// can show, gives those centers to the right and bottom edges, as tiny-skia and resvg
+// do. It is taken in the target so that no transform changes the rule.
+fn coverage_position(sample: vec2f, mapping: vec4f, antialias: u32) -> vec2f {
+  if (antialias != 0u) {
+    return sample;
+  }
+  return sample - (mapping.xy + mapping.zw) * (1.0 / 256.0);
 }
 
 // Path units spanned by one pixel along each path axis: the `fwidth` of the
@@ -658,7 +674,16 @@ fn gradient_t(paint: PaintParams, path_pos: vec2f) -> f32 {
   return linear_gradient_t(paint, gpos);
 }
 
-fn apply_spread(t: f32, mode: u32) -> f32 {
+// Encodes a color interpolated in linear light, which the gradient's
+// color-interpolation asks for, as the sRGB the target holds.
+fn gradient_srgb_from_linear(light: vec3f) -> vec3f {
+  return select(light * vec3f(12.92),
+                pow(light, vec3f(1.0 / 2.4)) * vec3f(1.055) - vec3f(0.055),
+                light > vec3f(0.0031308));
+}
+
+fn apply_spread(t: f32, spread: u32) -> f32 {
+  let mode = spread & kGradientSpreadModeMask;
   if (mode == 1u) {
     var r = t - 2.0 * floor(t * 0.5);
     if (r > 1.0) {
@@ -1391,6 +1416,9 @@ fn shade_gradient(paint: PaintParams, sample: vec2f, coverage: f32) -> vec4f {
     // expect.
     straight = sample_stops(paint, t);
   }
+  if ((paint.gradientSpread & kGradientLinearLight) != 0u) {
+    straight = vec4f(gradient_srgb_from_linear(straight.rgb), straight.a);
+  }
   return vec4f(straight.rgb * straight.a, straight.a) * coverage;
 }
 
@@ -1445,7 +1473,8 @@ fn fs_main(in: VertexOutput) -> FragOutput {
 
   let sample =
     path_position_of_pixel(in.clip_pos.xy, in.path_from_pixel, in.pixel_origin_offset);
-  let coverage = shade_coverage(paint, in, sample);
+  let coverage = shade_coverage(
+    paint, in, coverage_position(sample, in.path_from_pixel, uniforms.antialias));
   if (coverage <= 0.0) {
     discard;
   }
@@ -1492,7 +1521,8 @@ fn fs_main_batched(in: VertexOutput) -> FragOutput {
 
   let sample =
     path_position_of_pixel(in.clip_pos.xy, in.path_from_pixel, in.pixel_origin_offset);
-  let coverage = shade_coverage(paint, in, sample);
+  let coverage = shade_coverage(
+    paint, in, coverage_position(sample, in.path_from_pixel, uniforms.antialias));
   if (coverage <= 0.0) {
     discard;
   }
