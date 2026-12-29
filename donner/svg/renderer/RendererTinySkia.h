@@ -118,6 +118,7 @@ public:
 
   void beginFrameResourceScope() override;
   void endFrameResourceScope() override;
+  [[nodiscard]] std::function<void()> frameUsageRestorer() override;
 
   /**
    * Begins a render pass for the given viewport.
@@ -301,6 +302,7 @@ public:
   }
 
   [[nodiscard]] RendererResourceStats resourceStats() const override;
+  [[nodiscard]] RendererSurfaceBudget* surfaceBudget() override;
   [[nodiscard]] RendererFilterPreparationBudget* filterPreparationBudget() override;
   void setMaximumGlyphs(std::size_t maximumGlyphs) override;
   [[nodiscard]] std::size_t maximumGlyphs() const override;

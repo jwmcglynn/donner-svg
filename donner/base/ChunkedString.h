@@ -114,10 +114,10 @@ public:
   }
 
   /**
-   * Append another ChunkedString.
+   * Append another ChunkedString. Pieces that reference external memory are copied, so they do not
+   * need to outlive this string.
    */
   void append(const ChunkedString& other) {
-    // Copy all pieces by-value.
     for (const auto& piece : other.pieces_) {
       append(RcString(piece));
     }
@@ -158,11 +158,10 @@ public:
   }
 
   /**
-   * Prepends another ChunkedString at the beginning of the chunks.
+   * Prepends another ChunkedString at the beginning of the chunks. Pieces that reference external
+   * memory are copied, so they do not need to outlive this string.
    */
   void prepend(const ChunkedString& other) {
-    // We need to insert in reverse order to maintain the correct sequence
-    // when inserting at the beginning
     for (size_t i = other.pieces_.size(); i > 0; --i) {
       totalLength_ += other.pieces_[i - 1].size();
       pieces_.insert(pieces_.begin(), RcString(other.pieces_[i - 1]));
@@ -183,7 +182,6 @@ public:
       return RcString(pieces_[0]);
     }
 
-    // Multiple pieces => flatten
     std::vector<char> buffer;
     buffer.reserve(totalLength_);
 
@@ -252,7 +250,6 @@ public:
   char operator[](size_t pos) const {
     assert(pos < totalLength_ && "Index out of bounds");
 
-    // A single chunk covers the whole string, so the position needs no chunk search.
     if (pieces_.size() == 1) {
       return std::string_view(pieces_[0])[pos];
     }
@@ -260,7 +257,6 @@ public:
     size_t currentPos = 0;
     for (const auto& piece : pieces_) {
       if (pos < currentPos + piece.size()) {
-        // We need to convert the RcStringOrRef to std::string_view to access by index
         std::string_view sv = piece;
         return sv[pos - currentPos];
       }
@@ -282,46 +278,37 @@ public:
     assert(pos <= totalLength_ && "Position out of range");
 
     if (pos == totalLength_) {
-      // Special case: empty substring at the end
       return ChunkedString();
     }
 
-    // If we just have a single chunk, delegate to its substr method
     if (pieces_.size() == 1) {
       return ChunkedString(pieces_[0].substr(pos, count));
     }
 
-    // Handle substring across multiple chunks efficiently
     ChunkedString result;
 
-    // Limit count to the available characters
     if (count == std::string_view::npos) {
       count = totalLength_ - pos;
     }
 
     assert(pos + count <= totalLength_ && "Substring length out of range");
 
-    // Find the starting chunk and offset
     size_t currentPos = 0;
     size_t remaining = count;
 
-    // Locate the chunk containing the start position
     for (size_t i = 0; i < pieces_.size() && remaining > 0; ++i) {
       const RcStringOrRef& piece = pieces_[i];
       const size_t chunkSize = piece.size();
 
-      // Skip chunks before the start position
       if (pos >= currentPos + chunkSize) {
         currentPos += chunkSize;
         continue;
       }
 
-      // Calculate the offset within this chunk
       const size_t offset = pos > currentPos ? pos - currentPos : 0;
       const size_t available = chunkSize - offset;
       const size_t toTake = std::min(available, remaining);
 
-      // Add this piece to the result
       result.append(pieces_[i].substr(offset, toTake));
 
       remaining -= toTake;
@@ -342,7 +329,6 @@ public:
     }
 
     if (n >= totalLength_) {
-      // Remove all content
       pieces_.clear();
       totalLength_ = 0;
       return;
@@ -353,19 +339,15 @@ public:
       const auto& piece = pieces_[0];
 
       if (remainingToRemove >= piece.size()) {
-        // Remove the entire chunk
         remainingToRemove -= piece.size();
         totalLength_ -= piece.size();
 
-        // Remove the first piece
-        // Create a new vector without the first piece
         SmallVector<RcStringOrRef, 5> newPieces;
         for (size_t i = 1; i < pieces_.size(); ++i) {
           newPieces.push_back(pieces_[i]);
         }
         pieces_ = std::move(newPieces);
       } else {
-        // Remove part of the first chunk
         RcStringOrRef newPiece = pieces_[0].substr(remainingToRemove);
         totalLength_ -= remainingToRemove;
 
@@ -383,19 +365,17 @@ public:
    */
   bool starts_with(std::string_view prefix) const {
     if (prefix.empty()) {
-      return true;  // Empty prefix is always a prefix of any string
+      return true;
     }
 
     if (totalLength_ < prefix.size()) {
-      return false;  // String is shorter than the prefix
+      return false;
     }
 
-    // If we only have a single chunk, delegate to its starts_with method
     if (pieces_.size() == 1) {
       return std::string_view(pieces_[0]).starts_with(prefix);
     }
 
-    // For multiple chunks, we need to check character by character
     size_t prefixPos = 0;
     size_t stringPos = 0;
 
@@ -408,13 +388,12 @@ public:
         }
 
         if (prefixPos == prefix.size()) {
-          return true;  // Found the complete prefix
+          return true;
         }
       }
     }
 
-    UTILS_UNREACHABLE();  // This would mean that we ran out of characters before finding the
-                          // prefix, but we already checked the size above.
+    UTILS_UNREACHABLE();
   }
 
   /**
@@ -424,22 +403,18 @@ public:
    * @return true if the strings are equal, false otherwise.
    */
   bool operator==(const ChunkedString& other) const {
-    // Quick check on size
     if (totalLength_ != other.totalLength_) {
       return false;
     }
 
-    // Both are empty
     if (totalLength_ == 0) {
       return true;
     }
 
-    // If both have a single chunk, compare them directly
     if (pieces_.size() == 1 && other.pieces_.size() == 1) {
       return std::string_view(pieces_[0]) == std::string_view(other.pieces_[0]);
     }
 
-    // Otherwise, flatten and compare
     return toSingleRcString() == other.toSingleRcString();
   }
 
@@ -450,22 +425,18 @@ public:
    * @return true if the strings are equal, false otherwise.
    */
   bool operator==(std::string_view sv) const {
-    // Quick check on size
     if (totalLength_ != sv.size()) {
       return false;
     }
 
-    // Both are empty
     if (totalLength_ == 0) {
       return true;
     }
 
-    // If we have a single chunk, compare directly
     if (pieces_.size() == 1) {
       return std::string_view(pieces_[0]) == sv;
     }
 
-    // Otherwise, flatten and compare
     return toSingleRcString() == sv;
   }
 
@@ -527,38 +498,31 @@ public:
    */
   bool ends_with(std::string_view suffix) const {
     if (suffix.empty()) {
-      return true;  // Empty suffix is always a suffix of any string
+      return true;
     }
 
     if (totalLength_ < suffix.size()) {
-      return false;  // String is shorter than the suffix
+      return false;
     }
 
-    // If we only have a single chunk, delegate to string_view
     if (pieces_.size() == 1) {
       std::string_view sv = pieces_[0];
       return sv.substr(sv.size() - suffix.size()) == suffix;
     }
 
-    // For multiple chunks, we need a more complex approach
-    // We'll work backwards from the end of our string
-
-    // First, let's find which chunk contains the start of the potential suffix
     size_t suffixStart = totalLength_ - suffix.size();
     size_t currentPos = 0;
     size_t chunkIndex = 0;
 
-    // Find the chunk containing the start of the suffix
     while (chunkIndex < pieces_.size()) {
       size_t nextPos = currentPos + pieces_[chunkIndex].size();
       if (suffixStart < nextPos) {
-        break;  // Found the chunk containing the start position
+        break;
       }
       currentPos = nextPos;
       chunkIndex++;
     }
 
-    // Now we check character by character from the suffix start
     size_t suffixPos = 0;
     size_t offsetInChunk = suffixStart - currentPos;
 
@@ -571,16 +535,14 @@ public:
         }
 
         if (suffixPos == suffix.size()) {
-          return true;  // We've matched the entire suffix
+          return true;
         }
       }
 
-      // Reset for the next chunk
       offsetInChunk = 0;
     }
 
-    UTILS_UNREACHABLE();  // This would mean that we ran out of characters before finding the
-                          // suffix, but we already checked the size above.
+    UTILS_UNREACHABLE();
   }
 
   /**
@@ -594,30 +556,30 @@ public:
     static constexpr size_t npos = std::string_view::npos;
 
     if (s.empty()) {
-      return pos <= totalLength_ ? pos : npos;  // Empty string is found at pos if pos is valid
+      return pos <= totalLength_ ? pos : npos;
     }
 
     if (pos >= totalLength_) {
-      return npos;  // pos is beyond the end of the string
+      return npos;
     }
 
     if (pos + s.size() > totalLength_) {
-      return npos;  // Not enough characters left
+      return npos;
     }
 
-    // If we only have a single chunk, delegate to its find method
     if (pieces_.size() == 1) {
       size_t result = std::string_view(pieces_[0]).find(s, pos);
       return result != npos ? result : npos;
     }
 
-    // For multiple chunks, we need to flatten the string
     RcString flattened = toSingleRcString();
     return std::string_view(flattened).find(s, pos);
   }
 
 private:
   SmallVector<RcStringOrRef, 5> pieces_;
+  /// Sum of the sizes of `pieces_`. `starts_with()` and `ends_with()` check it once and then
+  /// read the pieces without an end check, so a wrong sum reaches undefined behavior.
   size_t totalLength_ = 0;
 };
 

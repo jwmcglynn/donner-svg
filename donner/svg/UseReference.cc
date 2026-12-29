@@ -26,8 +26,8 @@ void InvalidateUseInstance(EntityHandle handle) {
 
 namespace {
 
-bool IsExternalHref(const std::optional<RcString>& href) {
-  return href.has_value() && !href->empty() && Reference(*href).isExternal();
+bool IsExternalHref(const Registry& registry, const std::optional<RcString>& href) {
+  return href.has_value() && !href->empty() && Reference(*href).isExternal(registry);
 }
 
 /**
@@ -36,18 +36,19 @@ bool IsExternalHref(const std::optional<RcString>& href) {
  * one, so nothing in this document's tree is created or destroyed.
  */
 bool CanRetargetInPlace(EntityHandle handle, const std::optional<RcString>& newHref) {
-  if (!IsExternalHref(newHref) || handle.all_of<components::ComputedShadowTreeComponent>() ||
+  if (!IsExternalHref(*handle.registry(), newHref) ||
+      handle.all_of<components::ComputedShadowTreeComponent>() ||
       !handle.all_of<components::RenderingInstanceComponent>()) {
     return false;
   }
   const auto* shadowTree = handle.try_get<components::ShadowTreeComponent>();
-  return shadowTree == nullptr || IsExternalHref(shadowTree->mainHref());
+  return shadowTree == nullptr || IsExternalHref(*handle.registry(), shadowTree->mainHref());
 }
 
 /// Whether \p handle is a presented use that draws an external instance and owns no shadow tree.
 bool IsPresentedExternalOnlyUse(EntityHandle handle) {
   const auto* shadowTree = handle.try_get<components::ShadowTreeComponent>();
-  return shadowTree != nullptr && IsExternalHref(shadowTree->mainHref()) &&
+  return shadowTree != nullptr && IsExternalHref(*handle.registry(), shadowTree->mainHref()) &&
          !handle.all_of<components::ComputedShadowTreeComponent>() &&
          handle.all_of<components::RenderingInstanceComponent>();
 }

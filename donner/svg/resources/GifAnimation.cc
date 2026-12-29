@@ -488,7 +488,8 @@ std::optional<Screen> ReadScreen(ByteReader& reader, std::span<const std::uint8_
   screen.size.x = *reader.u16();
   screen.size.y = *reader.u16();
   screen.flags = *reader.u8();
-  // Skip the background color index and pixel aspect ratio.
+  // SPEC: GIF89a, section 18 (Logical Screen Descriptor): the background color index and the pixel
+  // aspect ratio are the last two bytes. Neither is used.
   reader.skip(2);
   const bool empty = screen.size.x == 0 || screen.size.y == 0;
   if (empty || std::max(screen.size.x, screen.size.y) > limits.maxDimension) {
@@ -524,7 +525,7 @@ std::optional<GifAnimation> GifAnimation::Parse(
       continue;
     }
     if (*tag != kImageSeparator) {
-      break;  // The trailer, or an unknown block.
+      break;
     }
     const std::optional<GifFrame> frame = ReadImage(reader, globalTable, control, screen->size);
     control = GraphicControl();
@@ -547,8 +548,8 @@ std::optional<GifAnimation> GifAnimation::Parse(
 
 std::optional<std::size_t> GifRetainedBytes(Vector2i screen, std::uint64_t largestFramePixels,
                                             bool restorePrevious, std::uint64_t sizeMax) {
-  // The screen's sides are 16-bit fields and the frame pixels lie within it, so these products
-  // and sums fit in 64 bits; only the narrowing to the caller's size range can fail.
+  // INVARIANT: The sides of the screen are 16-bit fields and the pixels of a frame lie within it,
+  // so these values fit in 64 bits. Only the result can be too large, and that is checked.
   const std::uint64_t canvas =
       std::uint64_t(std::max(screen.x, 0)) * std::uint64_t(std::max(screen.y, 0)) * 4u;
   const std::uint64_t total = canvas * (restorePrevious ? 2u : 1u) + largestFramePixels;
@@ -629,8 +630,6 @@ bool GifFrameDecoder::decodeIndices(const GifFrame& frame) {
   LzwDecoder lzw(minimumCodeSize, sink);
   const bool valid = lzw.run(reader);
   lzwSteps_ = lzw.steps();
-  // A frame is shown only when its data supplies every pixel; data that ends early, with or
-  // without the end-of-information code, ends the animation before the frame.
   return valid && sink.full();
 }
 

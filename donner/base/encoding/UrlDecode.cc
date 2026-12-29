@@ -11,13 +11,13 @@ bool IsHexDigit(char c) {
   return (c >= '0' && c <= '9') || (c >= 'A' && c <= 'F') || (c >= 'a' && c <= 'f');
 }
 
-/// Convert a hexadecimal digit to its numeric value.
+/// Convert a hexadecimal digit to its numeric value. \p c must pass `IsHexDigit`.
 uint8_t HexValue(char c) {
   if (c >= '0' && c <= '9') {
     return static_cast<uint8_t>(c - '0');
   } else if (c >= 'A' && c <= 'F') {
     return static_cast<uint8_t>(c - 'A' + 10);
-  } else {  // c >= 'a' && c <= 'f'
+  } else {
     return static_cast<uint8_t>(c - 'a' + 10);
   }
 }
@@ -28,26 +28,22 @@ std::vector<uint8_t> UrlDecode(std::string_view urlEncodedString) {
   std::vector<uint8_t> decodedData;
   decodedData.reserve(urlEncodedString.size());
 
-  // Process each byte in the input.
   for (size_t i = 0; i < urlEncodedString.size(); ++i) {
     const char byte = urlEncodedString[i];
 
     if (byte != '%') {
-      // Append non-'%' bytes directly.
       decodedData.push_back(static_cast<uint8_t>(byte));
     } else {
-      // Check if there are at least two more bytes.
       if (i + 2 < urlEncodedString.size() && IsHexDigit(urlEncodedString[i + 1]) &&
           IsHexDigit(urlEncodedString[i + 2])) {
-        // Decode the two hexadecimal digits.
         const uint8_t highNibble = HexValue(urlEncodedString[i + 1]);
         const uint8_t lowNibble = HexValue(urlEncodedString[i + 2]);
         const uint8_t decodedByte = static_cast<uint8_t>((highNibble << 4) | lowNibble);
         decodedData.push_back(decodedByte);
-        i += 2;  // Skip the next two bytes.
+        i += 2;
       } else {
-        // Either there are not two bytes remaining, or the bytes are not valid hex digits.
-        // Append '%' as literal.
+        // SPEC: URL Standard, section 1.3 (Percent-encoded bytes): a '%' without two hexadecimal
+        // digits after it is not an error and is kept.
         decodedData.push_back(static_cast<uint8_t>('%'));
       }
     }
@@ -84,15 +80,14 @@ std::string_view StripUrlWhitespace(std::string_view url, std::string& storage) 
 
   const std::string_view trimmed =
       url.substr(static_cast<size_t>(first - url.begin()), static_cast<size_t>(last - first));
-  constexpr std::string_view kTabOrNewline = "\t\n\r";
-  if (trimmed.starts_with("data:") ||
-      trimmed.find_first_of(kTabOrNewline) == std::string_view::npos) {
+  const auto isTabOrNewline = [](char c) { return c == '\t' || c == '\n' || c == '\r'; };
+  if (trimmed.starts_with("data:") || std::ranges::none_of(trimmed, isTabOrNewline)) {
     return trimmed;
   }
 
   storage.reserve(trimmed.size());
   for (const char c : trimmed) {
-    if (kTabOrNewline.find(c) == std::string_view::npos) {
+    if (!isTabOrNewline(c)) {
       storage += c;
     }
   }

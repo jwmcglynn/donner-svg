@@ -6,6 +6,10 @@ bool SnapshotsRecordFilters() {
   return false;
 }
 
+std::size_t FilterGraphCopyBytes(const components::FilterGraph& /*graph*/) {
+  return 0;
+}
+
 std::shared_ptr<const components::FilterGraph> CopyFilterGraphForReplay(
     const components::FilterGraph& /*graph*/) {
   return nullptr;

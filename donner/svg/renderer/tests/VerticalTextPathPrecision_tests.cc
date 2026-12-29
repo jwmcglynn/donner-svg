@@ -1,7 +1,6 @@
 /// @file
 /// Independent arc-frame controls for upright text placed on cubic paths.
 #include <gmock/gmock.h>
-#include <gtest/gtest-spi.h>
 #include <gtest/gtest.h>
 
 #include <algorithm>
@@ -267,10 +266,9 @@ TEST_F(VerticalTextPathPrecision, CurvedCjkUsesIndependentArcFrames) {
   ASSERT_NO_FATAL_FAILURE(prepare("M20 100C35 135 85 135 100 100C115 65 165 65 180 100",
                                   "日本語の表現", kCurvedFrames));
   const auto frames = renderFrames();
-  EXPECT_NONFATAL_FAILURE(editor::tests::CompareBitmapToBitmap(
-                              frames.expected, frames.transparent, "curved_path_precision_visible",
-                              editor::tests::PixelmatchIdentityParams()),
-                          "pixels differ");
+  EXPECT_THAT(editor::tests::IdentityMismatchCount(frames.expected, frames.transparent,
+                                                   "curved_path_precision_visible"),
+              testing::Gt(0));
   editor::tests::CompareBitmapToBitmap(frames.actual, frames.expected, "curved_path_precision",
                                        editor::tests::PixelmatchIdentityParams());
 }
@@ -279,11 +277,9 @@ TEST_F(VerticalTextPathPrecision, AnalyticHorizontalTangentAtArcMidpoint) {
   const std::array<IndependentFrame, 1> expected{{{{100, 40}, 0}}};
   ASSERT_NO_FATAL_FAILURE(prepare("M20 100C20 20 180 20 180 100", "日", expected, true));
   const auto frames = renderFrames();
-  EXPECT_NONFATAL_FAILURE(
-      editor::tests::CompareBitmapToBitmap(frames.expected, frames.transparent,
-                                           "horizontal_path_precision_visible",
-                                           editor::tests::PixelmatchIdentityParams()),
-      "pixels differ");
+  EXPECT_THAT(editor::tests::IdentityMismatchCount(frames.expected, frames.transparent,
+                                                   "horizontal_path_precision_visible"),
+              testing::Gt(0));
   editor::tests::CompareBitmapToBitmap(frames.actual, frames.expected, "horizontal_path_precision",
                                        editor::tests::PixelmatchIdentityParams());
 }
@@ -292,11 +288,9 @@ TEST_F(VerticalTextPathPrecision, AnalyticVerticalTangentAtArcMidpoint) {
   const std::array<IndependentFrame, 1> expected{{{{160, 100}, std::acos(-1.0) * 0.5}}};
   ASSERT_NO_FATAL_FAILURE(prepare("M100 20C180 20 180 180 100 180", "日", expected, true));
   const auto frames = renderFrames();
-  EXPECT_NONFATAL_FAILURE(
-      editor::tests::CompareBitmapToBitmap(frames.expected, frames.transparent,
-                                           "vertical_path_precision_visible",
-                                           editor::tests::PixelmatchIdentityParams()),
-      "pixels differ");
+  EXPECT_THAT(editor::tests::IdentityMismatchCount(frames.expected, frames.transparent,
+                                                   "vertical_path_precision_visible"),
+              testing::Gt(0));
   editor::tests::CompareBitmapToBitmap(frames.actual, frames.expected, "vertical_path_precision",
                                        editor::tests::PixelmatchIdentityParams());
 }

@@ -391,12 +391,13 @@ std::vector<Entity> FilterHostsReferencingIds(Registry& registry,
   std::unordered_set<Entity> visited;
   std::vector<Entity> filters;
   for (const auto& [entity, filter] : registry.view<const FilterComponent>().each()) {
-    if (OptionalReferencesChangedId(filter.href, changedIds) && visited.insert(entity).second) {
+    if (OptionalReferencesChangedId(registry, filter.href, changedIds) &&
+        visited.insert(entity).second) {
       filters.push_back(entity);
     }
   }
   for (const auto& [entity, image] : registry.view<const FEImageComponent>().each()) {
-    if (!HrefReferencesChangedId(image.href, changedIds)) {
+    if (!HrefReferencesChangedId(registry, image.href, changedIds)) {
       continue;
     }
     if (const Entity filter = OwningFilter(registry, entity);

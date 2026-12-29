@@ -14,6 +14,7 @@
 #include <utility>
 
 #include "donner/base/ParseWarningSink.h"
+#include "donner/base/ThreadingConfig.h"
 #include "donner/base/Transform.h"
 #include "donner/base/tests/BaseTestUtils.h"
 #include "donner/base/tests/DomErrorTestUtils.h"
@@ -159,7 +160,9 @@ TEST(SVGElementTextContent, ReadsDeeplyNestedElements) {
   title.setTextContent("deep");
   parent.appendChild(title);
 
-  document.setThreadingMode(ThreadingMode::ConcurrentDom);  // The read is on another thread.
+  if (kThreadingEnabled) {
+    document.setThreadingMode(ThreadingMode::ConcurrentDom);  // The read is on another thread.
+  }
   // A read that recursed once per level would overflow this stack.
   EXPECT_THAT(TextContentOnSmallStack(top), Eq("deep"));
 }
@@ -764,6 +767,9 @@ TEST(SVGElementTextContent, SetterRestylesForEmptyWithoutSource) {
 }
 
 TEST(SVGElementTextContent, SetterWorksInConcurrentDomMode) {
+  if (!kThreadingEnabled) {
+    GTEST_SKIP() << "Documents have no locks without threading";
+  }
   SVGDocument document = Parse(kMixed);
   document.setThreadingMode(ThreadingMode::ConcurrentDom);
   SVGElement text = Get(document, "#t");

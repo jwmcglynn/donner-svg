@@ -112,6 +112,8 @@ struct ComponentValueParsingContext {
 
   [[nodiscard]] RecursionGuard addLevel() { return RecursionGuard(*this); }
 
+  /// The parser recurses once for each level, so without this limit deeply nested input overflows
+  /// the call stack.
   static constexpr int kMaximumNestingDepth = 64;
 
   [[nodiscard]] bool hitLimit() const { return depth_ > kMaximumNestingDepth; }

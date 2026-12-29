@@ -237,7 +237,7 @@ struct RenderTreeState {
    */
   bool retainedUpdatesEnabled = true;
 
-  /// Observed render-tree preparation work, for tests and diagnostics.
+  /// Observed invalidation and render-tree preparation work, for tests and diagnostics.
   struct Counters {
     uint64_t fullRebuilds = 0;         //!< Prepares that tore down and recomputed everything.
     uint64_t retainedUpdates = 0;      //!< Prepares that kept the computed components.
@@ -254,9 +254,12 @@ struct RenderTreeState {
     uint64_t contentFrameOnlyPrepares = 0;
     /// Elements visited to find out whether an external symbol keeps its layout in another size.
     uint64_t sizeIndependenceVisits = 0;
+    /// Nodes visited to mark subtrees that XML edits replaced or inserted, and the whole document
+    /// if they removed nodes.
+    uint64_t replacedSubtreeVisits = 0;
   };
 
-  /// Preparation counters for this document.
+  /// Work counters for this document.
   Counters counters;
 
   /// Checks whether the most recent style pass refused its allocation or work budget.

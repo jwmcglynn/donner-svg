@@ -53,6 +53,10 @@ void RendererDriver::popFilterStages(std::size_t /*count*/) {}
 
 void RendererDriver::clearPreparedFilters() {}
 
+RendererFilterPreparationBudget* RendererDriver::activeFilterBudget() const {
+  return nullptr;
+}
+
 bool RendererDriver::resetOwnedFilterBudget() {
   return renderer_.filterPreparationBudget() == nullptr;
 }

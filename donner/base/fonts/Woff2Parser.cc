@@ -13,25 +13,26 @@ namespace donner::fonts {
 namespace {
 
 constexpr size_t kWoff2HeaderSize = 48;
-// Bound work delegated to woff2 for untrusted compressed input.
+// INVARIANT: An untrusted font decides how much work woff2 does, so these limits always apply.
+// Options can lower them but never raise them.
 constexpr size_t kMaxWoff2InputSize = 16u * 1024u * 1024u;
 constexpr size_t kMaxDecompressedSize = 64u * 1024u * 1024u;
-// Bound the complete Brotli output buffer independently from the final sfnt writer.
+// INVARIANT: The decoder allocates one buffer for all transformed tables before it validates the
+// Brotli stream. The output limits do not cover that buffer.
 constexpr size_t kMaxIntermediateSize = 16u * 1024u * 1024u;
-// The pinned decoder can retain a 12-byte Point plus up to five glyph bytes for every transformed
-// glyf-stream byte. Keeping that one table to 4 MiB bounds those table-derived scratch buffers to
-// about 68 MiB before the decoder allocates them, without rejecting ordinary large non-glyf
-// tables.
+// INVARIANT: The pinned decoder can keep a 12-byte Point and up to five glyph bytes for each byte
+// of the transformed glyf table. A limit of 4 MiB bounds those buffers to about 68 MiB before the
+// decoder allocates them, without rejecting large tables of other types.
 constexpr size_t kMaxTransformedGlyfSize = 4u * 1024u * 1024u;
 constexpr size_t kMaxWoff2Tables = 4096;
 constexpr size_t kMaxCollectionFonts = 256;
 constexpr size_t kMaxCollectionTableReferences = 16384;
-constexpr uint32_t kWoff2Signature = 0x774F4632;  // "wOF2"
-constexpr uint32_t kTtcSignature = 0x74746366;    // "ttcf"
-constexpr uint32_t kGlyfTag = 0x676C7966;         // "glyf"
-constexpr uint32_t kCffTag = 0x43464620;          // "CFF "
-constexpr uint32_t kCff2Tag = 0x43464632;         // "CFF2"
-constexpr uint32_t kLocaTag = 0x6C6F6361;         // "loca"
+constexpr uint32_t kWoff2Signature = 0x774F4632;  //!< "wOF2"
+constexpr uint32_t kTtcSignature = 0x74746366;    //!< "ttcf"
+constexpr uint32_t kGlyfTag = 0x676C7966;
+constexpr uint32_t kCffTag = 0x43464620;
+constexpr uint32_t kCff2Tag = 0x43464632;
+constexpr uint32_t kLocaTag = 0x6C6F6361;
 
 uint16_t ReadBigEndianU16(std::span<const uint8_t> data, size_t offset);
 uint32_t ReadBigEndianU32(std::span<const uint8_t> data, size_t offset);
@@ -289,8 +290,9 @@ ParseResult<std::vector<uint8_t>> DecompressFixedOutput(std::span<const uint8_t>
     err.reason = "WOFF2: declared size differs from expected output size";
     return err;
   }
-  // This path is opt-in for an exact, independently bounded size. Generic untrusted documents
-  // retain the grow-on-write path below and cannot force this allocation with a header alone.
+  // INVARIANT: Allocating the whole output up front is safe only because the check above requires
+  // the exact size that the caller pinned. Without it, a header alone could force this allocation;
+  // other fonts use the output that grows on write.
   std::vector<uint8_t> output(outSize);
   woff2::WOFF2MemoryOut out(output.data(), output.size());
   if (!woff2::ConvertWOFF2ToTTF(woff2Data.data(), woff2Data.size(), &out,
@@ -317,7 +319,6 @@ ParseResult<std::vector<uint8_t>> Woff2Parser::Decompress(std::span<const uint8_
     return err;
   }
 
-  // Compute the decompressed output size from the WOFF2 header.
   const size_t outSize = woff2::ComputeWOFF2FinalSize(woff2Data.data(), woff2Data.size());
   if (outSize == 0) {
     ParseDiagnostic err;
@@ -325,10 +326,9 @@ ParseResult<std::vector<uint8_t>> Woff2Parser::Decompress(std::span<const uint8_
     return err;
   }
 
-  // ComputeWOFF2FinalSize returns the attacker-controlled totalSfntSize header
-  // field verbatim. Guard it before allocating: without this, a complete header
-  // declaring a 4 GiB output triggers a multi-gigabyte allocation before any
-  // decompression work. A legitimate decompressed font is far under this bound.
+  // INVARIANT: ComputeWOFF2FinalSize returns the attacker-controlled totalSfntSize header field
+  // unchanged, and it becomes the output limit below. Without this check a header could raise that
+  // limit to 4 GiB.
   if (outSize > kMaxDecompressedSize || outSize > options.maximumOutputSize) {
     ParseDiagnostic err;
     err.reason = "WOFF2: declared decompressed size exceeds limit";
@@ -345,9 +345,8 @@ ParseResult<std::vector<uint8_t>> Woff2Parser::Decompress(std::span<const uint8_
     return DecompressFixedOutput(woff2Data, outSize, options);
   }
 
-  // Treat the declared size as a ceiling, not work that must happen before the stream is
-  // validated. WOFF2StringOut grows only for bytes the decoder actually writes, while still
-  // supporting the arbitrary-offset updates required for sfnt checksums and table metadata.
+  // INVARIANT: The declared size is a limit, not an allocation. WOFF2StringOut grows only for bytes
+  // that the decoder writes, so a header alone cannot force a large allocation.
   std::string output;
   woff2::WOFF2StringOut out(&output);
   out.SetMaxSize(outSize);

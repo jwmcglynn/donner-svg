@@ -134,6 +134,19 @@ bool SplitsDirectText(EntityHandle child) {
   return type == nullptr || type->type() == xml::XMLNode::Type::Element;
 }
 
+Entity NextChildSplittingText(Registry& registry, Entity node, bool fromParent) {
+  const auto* tree = registry.try_get<donner::components::TreeComponent>(node);
+  Entity cur = tree ? (fromParent ? tree->firstChild() : tree->nextSibling()) : entt::null;
+  while (cur != entt::null) {
+    if (SplitsDirectText(EntityHandle(registry, cur))) {
+      return cur;
+    }
+    const auto* curTree = registry.try_get<donner::components::TreeComponent>(cur);
+    cur = curTree ? curTree->nextSibling() : entt::null;
+  }
+  return entt::null;
+}
+
 void PlaceTextBeforeChildren(EntityHandle element) {
   const std::size_t end = StartEmptyChunk(element);
   ForAllChildrenSplittingText(element, [end](EntityHandle child) {

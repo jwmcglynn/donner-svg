@@ -24,9 +24,9 @@ namespace donner::svg::components {
 
 namespace {
 
-bool IsExternalNestedShadow(const ShadowTreeComponent& nestedShadow) {
+bool IsExternalNestedShadow(const Registry& registry, const ShadowTreeComponent& nestedShadow) {
   const std::optional<RcString> href = nestedShadow.mainHref();
-  return href.has_value() && Reference(*href).isExternal();
+  return href.has_value() && Reference(*href).isExternal(registry);
 }
 
 enum class NestedShadowPreflight : uint8_t {
@@ -46,8 +46,8 @@ NestedShadowPreflight ClassifyNestedShadow(Registry& registry, Entity entity,
   }
   outTarget = nestedShadow->mainTargetEntity(registry);
   if (!outTarget.has_value()) {
-    return IsExternalNestedShadow(*nestedShadow) ? NestedShadowPreflight::ExternalLeaf
-                                                 : NestedShadowPreflight::Skip;
+    return IsExternalNestedShadow(registry, *nestedShadow) ? NestedShadowPreflight::ExternalLeaf
+                                                           : NestedShadowPreflight::Skip;
   }
   if (shadowHostParents.count(outTarget->handle) != 0 ||
       activeReferences.count(outTarget->handle) != 0) {
@@ -563,8 +563,6 @@ Entity ShadowTreeSystem::createShadowAndChildren(
     Registry& registry, ShadowBranchType branchType,
     ComputedShadowTreeComponent::BranchStorage& storage, RecursionGuard& guard, Entity shadowParent,
     Entity lightTarget, const std::set<Entity>& shadowHostParents, ParseWarningSink& warningSink) {
-  // Iterate over all children and create Entities and ShadowEntityComponents for each of them for
-  // the main shadow tree.
   if (const auto* nestedShadow = registry.try_get<ShadowTreeComponent>(lightTarget)) {
     if (auto targetEntity = nestedShadow->mainTargetEntity(registry)) {
       if (!ValidateNoRecursion(nestedShadow->mainHref().value_or(""), targetEntity.value(), guard,
@@ -572,7 +570,6 @@ Entity ShadowTreeSystem::createShadowAndChildren(
         return entt::null;
       }
 
-      // TODO: Factor out common functionality to create a new tree w/ populateInstance
       const Entity shadow =
           createShadowEntity(registry, branchType, storage, lightTarget, shadowParent);
 
@@ -581,27 +578,24 @@ Entity ShadowTreeSystem::createShadowAndChildren(
           createShadowAndChildren(registry, branchType, storage, childGuard, shadow,
                                   targetEntity->handle, shadowHostParents, warningSink);
 
-      // Handle sized element inheritance for <use> -> <symbol> shadow trees
       if (nestedShadowEntity != entt::null && sizedElementHandler_) {
-        // Use the provided sized element handler callback to process sized elements
-        // This avoids a direct dependency on the LayoutSystem. The instance of a nested <use> is
-        // that element's main branch, even inside an offscreen branch, such as that of a pattern,
-        // mask, marker or feImage target.
+        // INVARIANT: Size the target, such as a <symbol>, through the handler, so that this file
+        // does not depend on the LayoutSystem. The instance of a nested <use> is that element's
+        // main branch, even inside an offscreen branch, such as that of a pattern, mask, marker or
+        // feImage target.
         ParseWarningSink disabledSink = ParseWarningSink::Disabled();
         sizedElementHandler_(registry, nestedShadowEntity, EntityHandle(registry, lightTarget),
                              targetEntity.value(), ShadowBranchType::Main, disabledSink);
       }
 
-      // Set the sourceEntity as the element in the light tree (i.e. the original <use>)
       if (nestedShadowEntity != entt::null) {
         registry.emplace<ShadowTreeRootComponent>(nestedShadowEntity, lightTarget);
       }
 
       return shadow;
-    } else if (IsExternalNestedShadow(*nestedShadow)) {
-      // An external `<use>` resolves against an external sub-document rather than a same-document
-      // shadow target; create a shadow leaf referencing the light `<use>` so rendering dispatches
-      // its `ExternalUseComponent`.
+    } else if (IsExternalNestedShadow(registry, *nestedShadow)) {
+      // INVARIANT: The target of an external `<use>` is in another document. Create a shadow leaf
+      // that refers to the light `<use>`, so that rendering dispatches its `ExternalUseComponent`.
       return createShadowEntity(registry, branchType, storage, lightTarget, shadowParent);
     } else {
       ParseDiagnostic err;
@@ -620,10 +614,10 @@ Entity ShadowTreeSystem::createShadowAndChildren(
       if (!registry.all_of<ElementTypeComponent>(child)) {
         continue;
       }
-      // The guard tracks href targets, not ordinary source-tree traversal. Adding a child here
-      // makes a legal descent back through a referenced container look like a duplicate before
-      // the nested href can be checked, and RecursionGuard::with() asserts. The nested-shadow path
-      // above atomically checks and adds every followed target.
+      // INVARIANT: The guard tracks href targets and not each child. Adding a child here makes a
+      // legal descent back through a referenced container look like a duplicate before the nested
+      // href can be checked, and RecursionGuard::with() asserts. The path for a nested shadow tree
+      // above checks and adds every target that is followed.
       std::ignore = createShadowAndChildren(registry, branchType, storage, guard, shadow, child,
                                             shadowHostParents, warningSink);
     }
