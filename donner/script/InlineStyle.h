@@ -2,6 +2,7 @@
 /// @file
 
 #include <cstddef>
+#include <cstdint>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -55,6 +56,9 @@ public:
 
   /// Get the text for the `style` attribute.
   std::string toText() const;
+
+  /// Number of names that this thread compared while it read attributes, for tests of the cost.
+  static std::uint64_t NameComparisonsForTesting();
 
 private:
   std::vector<Declaration> declarations_;
