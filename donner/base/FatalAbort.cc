@@ -12,7 +12,8 @@
 #include <emscripten/em_macros.h>
 #include <emscripten/threading.h>
 
-// Every module that links the role bridge below gets the string decoder it uses.
+// INVARIANT: EM_ASM does not declare the runtime functions that its code calls. Without this, a
+// module that links the role bridge below can lack the string decoder.
 EM_JS_DEPS(donner_fatal_abort, "$UTF8ToString");
 #endif
 
@@ -107,8 +108,9 @@ void FatalAbort(const char* site, std::initializer_list<FatalAbortValue> values)
   FormatFatalAbortMessage(message, site, FatalAbortThreadRole(),
                           std::span<const FatalAbortValue>(values.begin(), values.size()));
 #ifdef __EMSCRIPTEN__
-  // `err()` directly: stdio from a pthread is a synchronous proxy to the browser thread, which may
-  // be the thread this failure is waiting on.
+  // INVARIANT: Do not use stdio here. From a pthread it is a synchronous proxy to the browser
+  // thread, which may be the thread this failure is waiting on, so the process would hang instead
+  // of aborting.
   emscripten_err(message.data());
 #else
   std::fputs(message.data(), stderr);

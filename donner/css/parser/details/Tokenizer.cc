@@ -204,6 +204,8 @@ static std::tuple<RcString, size_t> consumeName(std::string_view remaining) {
   }
 
   std::vector<char> str;
+  // INVARIANT: Grow the storage while copying. Do not size it in advance from the prefix length,
+  // which untrusted input controls.
   for (size_t prefixIndex = 0; prefixIndex < i; ++prefixIndex) {
     str.push_back(remaining[prefixIndex]);
   }
