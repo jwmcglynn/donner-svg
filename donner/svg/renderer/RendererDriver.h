@@ -816,12 +816,13 @@ private:
       Registry& registry, const components::RenderingInstanceComponent& instance, bool drawsElement,
       const std::function<bool()>& shouldCancel);
   /// Records lost content if a glyph or decoration of \p text, which is drawn now, shows a pattern
-  /// that is not among \p rendered. Its instance does not have the pattern, or the text was
-  /// prepared with other styles when the tiles were rendered.
-  void recordTextPatternsWithoutTile(const PaintParams& paint,
-                                     const components::ComputedTextComponent& text,
-                                     const TextParams& params,
-                                     const std::optional<ShownTextPatterns>& rendered);
+  /// that is not among \p rendered, or if a limit removed a decoration of a visible span. A pattern
+  /// is missing if the instance does not have it, or if the text was prepared with other styles
+  /// when the tiles were rendered.
+  void recordLostTextContent(const PaintParams& paint,
+                             const components::ComputedTextComponent& text,
+                             const TextParams& params,
+                             const std::optional<ShownTextPatterns>& rendered);
 
   /**
    * Render the pattern tiles \p instance paints with before its draw: those of its own fill and

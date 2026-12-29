@@ -299,11 +299,10 @@ inline std::uint64_t SpanPatternKey(Entity pattern, bool forStroke, SpanPatternS
 }
 
 /**
- * A pattern that a text span's own fill or stroke, or a decoration from an element around the span,
- * references (directly or through `context-fill` / `context-stroke`), other than the pattern of the
- * instance's own fill or stroke. Before the instance draws its text, the driver renders the
- * pattern's tile into the span pattern slot named by its index in \ref
- * RenderingInstanceComponent::spanPatternPaints.
+ * A pattern that a text span's own fill or stroke references (directly or through
+ * `context-fill` / `context-stroke`), other than the pattern of the instance's own fill or
+ * stroke. Before the instance draws its text, the driver renders the pattern's tile into the
+ * span pattern slot named by its index in \ref RenderingInstanceComponent::spanPatternPaints.
  */
 struct SpanPatternPaint {
   PaintResolvedReference reference;  //!< The pattern, with the tile content it renders.

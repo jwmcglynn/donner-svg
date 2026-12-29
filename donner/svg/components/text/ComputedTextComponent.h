@@ -439,6 +439,8 @@ struct ComputedTextComponent {
 
     /// All originating decoration declarations affecting this span, outermost first.
     std::shared_ptr<const TextDecorationData> decorations;
+    /// Whether \ref decorations lacks some because of a limit.
+    bool lostDecorations = false;
 
     /// Per-span text-anchor value. Used for per-chunk text-anchor adjustment:
     /// each text chunk uses the text-anchor of its first rendered character's element.
