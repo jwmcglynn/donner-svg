@@ -1465,6 +1465,17 @@ TEST_P(DraftsOfOneElementTest, HaveALimitErrorUntilThereIsRoom) {
   EXPECT_THAT(DifferencesFromFreshParse(view, 0, options), IsEmpty());
 }
 
+/// The start tag is changed to one that is not valid. Then nothing is over the limit any more.
+TEST_P(DraftsOfOneElementTest, LoseTheLimitErrorWithTheNodesOverTheLimit) {
+  SourceView view = typeBoth(OptionsWith(Limit::Nodes, SmallestLimit(result_, Limit::Nodes) - 1));
+  ASSERT_TRUE(view.hasLimitError());
+
+  EXPECT_THAT(ApplyToPane(view, {startTag_.replacement, "<g b>"}), IsSyntaxDraft());
+
+  EXPECT_THAT(view.drafts().entries(), SizeIs(2));
+  EXPECT_FALSE(view.hasLimitError());
+}
+
 /// The pane has room for all drafts, because one of them is short and not valid. The accepted text
 /// has room for the element only after a change on the canvas.
 TEST_P(DraftsOfOneElementTest, AreAcceptedOnceThereIsRoomForTheirText) {

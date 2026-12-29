@@ -932,6 +932,25 @@ TEST_F(OutsideOfAnAttachedRootTest, RefusesANewNodeInFrontOfADeclaration) {
   EXPECT_THAT(StateOf(*view_), Eq(before));
 }
 
+/// The file has comments and an instruction that are not well-formed, but it can be opened.
+TEST(OutsideOfAnAttachedRoot, KeepsNodesThatTheParserAccepts) {
+  const std::string source =
+      "<!-- made by a -- b --><?a:b c?>" + InSvg("<g/>") + "<!--- title ---><!--last-->";
+  std::optional<SourceView> opened = OpenView(source);
+  SVGDocument document = opened->document();
+  opened.reset();
+
+  const Expected<SourceView, DomError> view = SourceView::Attach(document);
+
+  ASSERT_THAT(view, Succeeds());
+  EXPECT_THAT(view->sourceText(), Eq(source));
+  xml::XMLDocument tree = document.xmlDocument();
+  CommentIn(tree.root(), "last").remove();
+  ChildOfType(tree, xml::XMLNode::Type::ProcessingInstruction).remove();
+  EXPECT_THAT(view->sourceText(),
+              Eq("<!-- made by a -- b -->" + InSvg("<g/>") + "<!--- title --->"));
+}
+
 /// Without the declarations, the references would mean something else.
 TEST(OutsideRemove, KeepsADoctypeWhoseEntitiesAreUsed) {
   SourceView view = OpenView(std::string(kDoctype) + InSvg("<g class=\"&e;\"/>"));

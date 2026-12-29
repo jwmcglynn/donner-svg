@@ -222,6 +222,47 @@ TEST(SVGWriterTests, WritesCommentsAndInstructionsNextToTheRoot) {
                                                          "<?foo b?><!--b-->")));
 }
 
+/// The parser accepts these with a warning, so a document from a file can have them.
+TEST(SVGWriterTests, WritesNodesNextToTheRootThatTheParserAccepts) {
+  constexpr std::string_view kRoot = R"(<svg xmlns="http://www.w3.org/2000/svg"/>)";
+  for (const std::string_view value : {" made by a -- b ", "- title -", "-", "--", ">"}) {
+    SCOPED_TRACE(value);
+    SVGDocument document = ParseOrFail(kRoot);
+    xml::XMLDocument tree = document.xmlDocument();
+    ASSERT_THAT(tree.root().appendChild(xml::XMLNode::CreateCommentNode(tree, value)), Succeeds());
+    EXPECT_THAT(WriteSvg(document),
+                HoldsValue(testing::Eq(std::string(kRoot) + "<!--" + std::string(value) + "-->")));
+  }
+  SVGDocument document = ParseOrFail(kRoot);
+  xml::XMLDocument tree = document.xmlDocument();
+  ASSERT_THAT(
+      tree.root().appendChild(xml::XMLNode::CreateProcessingInstructionNode(tree, "a:b", "c")),
+      Succeeds());
+  EXPECT_THAT(WriteSvg(document), HoldsValue(testing::Eq(std::string(kRoot) + "<?a:b c?>")));
+}
+
+/// The parser would read other nodes from the text of these.
+TEST(SVGWriterTests, RefusesNodesNextToTheRootThatEndEarlier) {
+  const auto errorOf = [](const auto& create) {
+    SVGDocument document = ParseOrFail(R"(<svg xmlns="http://www.w3.org/2000/svg"/>)");
+    xml::XMLDocument tree = document.xmlDocument();
+    EXPECT_THAT(tree.root().appendChild(create(tree)), Succeeds());
+    const auto written = WriteSvg(document);
+    return written.has_value() ? std::nullopt : std::make_optional(written.error().type);
+  };
+  for (const std::string_view value : {"a-->b", "a--><b/><!--"}) {
+    SCOPED_TRACE(value);
+    EXPECT_THAT(errorOf([value](xml::XMLDocument& tree) {
+                  return xml::XMLNode::CreateCommentNode(tree, value);
+                }),
+                testing::Optional(xml::WriteErrorType::InvalidComment));
+  }
+  EXPECT_THAT(errorOf([](xml::XMLDocument& tree) {
+                return xml::XMLNode::CreateProcessingInstructionNode(tree, "foo", "a?>b");
+              }),
+              testing::Optional(xml::WriteErrorType::InvalidProcessingInstruction));
+}
+
 /// Describe \p node and its subtree by resolved namespaces, leaving out the declarations.
 std::string DescribeResolved(const xml::XMLNode& node) {
   const auto resolve = [&node](const xml::XMLQualifiedNameRef& name) {

@@ -1099,6 +1099,47 @@ TEST(EditorShellTest, SaveIsRefusedAfterDragsBetweenBrokenTextAndTextOverALimit)
   ExpectPane(shell, expected);
 }
 
+// Two pieces of typed text are over a limit only together. A drag makes the document check them
+// again, which it has not done when the user saves.
+TEST(EditorShellTest, SaveIsRefusedAfterADragNextToTagsOverALimit) {
+  gui::EditorWindow& window = AcquireReusableHiddenWindow();
+  if (!window.valid()) {
+    GTEST_SKIP() << "GL-backed hidden editor window is unavailable on this host";
+  }
+  constexpr std::string_view kSource =
+      R"(<svg xmlns="http://www.w3.org/2000/svg" width="200" height="200"><circle r="1"/><path/>)"
+      R"(<rect id="r1" x="10" y="50" width="30" height="30" fill="red"/></svg>)";
+  EditorShell shell(window, OptionsWithSource(kSource));
+  ASSERT_TRUE(shell.valid());
+  EditorApp& app = EditorShellTestAccess::App(shell);
+  app.document().document().xmlDocument().setSourceEditTreeLimits(/*maximumTreeNodes=*/4,
+                                                                  /*maximumTreeDepth=*/128);
+  const std::filesystem::path savePath = TempPathForTest("tags_over_a_limit.svg");
+  ASSERT_TRUE(SaveSourceToPath(savePath, kSource).ok());
+  TypeBefore(shell, "<circle", "<g>");
+  TypeBefore(shell, "<rect", "</g>");
+  PauseTyping(shell);
+  ASSERT_TRUE(app.document().hasLimitError());
+
+  SelectTool tool;
+  FinishCanvasEdit(shell, tool);
+  tool.onMouseDown(app, Vector2d(20.0, 60.0), MouseModifiers{});
+  tool.onMouseMove(app, Vector2d(45.0, 60.0), /*buttonHeld=*/true);
+  tool.onMouseUp(app, Vector2d(45.0, 60.0));
+  FinishCanvasEdit(shell, tool);
+
+  std::string expected = InsertedBefore(std::string(kSource), "<circle", "<g>");
+  expected = InsertedBefore(expected, "<rect", "</g>");
+  expected = InsertedBefore(expected, "/></svg>", " transform=\"translate(25)\"");
+  ExpectPane(shell, expected);
+  std::string error;
+  EXPECT_FALSE(EditorShellTestAccess::TrySavePath(shell, savePath.string(), &error));
+  EXPECT_THAT(error, testing::Not(testing::IsEmpty()));
+  EXPECT_THAT(ReadTextFile(savePath), testing::Eq(kSource));
+  EXPECT_TRUE(app.isDirty());
+  ExpectPane(shell, expected);
+}
+
 TEST(EditorShellTest, UndoOfTextToOutlinesOnBothSidesOfBrokenText) {
   gui::EditorWindow& window = AcquireReusableHiddenWindow();
   if (!window.valid()) {
