@@ -69,6 +69,7 @@
 #endif
 #include "donner/svg/text/TextBackendSimple.h"
 #include "donner/svg/text/TextEngineHelpers.h"
+#include "donner/svg/text/TextGlyphCell.h"
 #include "donner/svg/text/TextPathWarp.h"
 #include "donner/svg/text/TextTransform.h"
 #ifdef DONNER_TEXT_FULL
@@ -13590,47 +13591,6 @@ std::pair<double, double> RunCellExtent(const TextEngine& engine, const TextRun&
           -static_cast<double>(metrics.descent) * scale};
 }
 
-/// Whether \p glyph stands upright in vertical text, so that its cell is centered on the pen.
-bool IsUprightInVerticalText(const TextRun& run, const TextGlyph& glyph) {
-  return isVertical(run.writingMode) && !glyph.sideways;
-}
-
-/// Returns the character cell of \p glyph in glyph space, before its rotation and placement. Across
-/// the line, every cell is as large as the ascent and descent of the font together.
-Box2d GlyphCell(const TextRun& run, const TextGlyph& glyph, double emTop, double emBottom) {
-  double advance = isVertical(run.writingMode) && !run.onPath ? glyph.yAdvance : glyph.xAdvance;
-  if (run.writingMode == WritingMode::SidewaysLr && !run.onPath) {
-    // INVARIANT: The advance is negative because the line goes up, but the glyph's own axis goes up
-    // too. Without the change of sign the cell would cover the preceding character.
-    advance = -advance;
-  }
-  if (IsUprightInVerticalText(run, glyph)) {
-    // INVARIANT: An upright glyph's origin is offset from the pen. The cell is centered on the pen,
-    // so without removing the offset the cell would miss half of the glyph.
-    const Vector2d pen(-glyph.verticalCrossOffset,
-                       -glyph.verticalInlineOffset.value_or(glyph.verticalOriginOffset));
-    const double halfWidth = (emTop + emBottom) * 0.5;
-    return Box2d(pen - Vector2d(halfWidth, 0.0), pen + Vector2d(halfWidth, advance));
-  }
-  return Box2d(Vector2d(std::min(0.0, advance), -emTop * glyph.stretchScaleY),
-               Vector2d(std::max(0.0, advance), emBottom * glyph.stretchScaleY));
-}
-
-/// Returns the character cell of \p glyph warped along its stretched path. It is empty if the glyph
-/// is not on the path or has no area.
-Path PlaceStretchedCharacterCell(const TextRun& run, const TextGlyph& glyph, double emTop,
-                                 double emBottom) {
-  const Box2d cell = GlyphCell(run, glyph, emTop, emBottom);
-  return cell.isEmpty()
-             ? Path()
-             : PlaceStretchedTextPathOutline(PathBuilder().addRect(cell).build(), run, glyph);
-}
-
-Transform2d TextRootFromReferenceGlyph(const TextGlyph& glyph) {
-  return Transform2d::Rotate(glyph.rotateDegrees * MathConstants<double>::kPi / 180.0) *
-         Transform2d::Translate(glyph.xPosition, glyph.yPosition);
-}
-
 /// Returns the union of the glyph cells of \p run. If the run is on a stretched path, also sets
 /// \p outStretchedCellBounds to the bounds of each glyph's character cell.
 std::optional<Box2d> CachedTextRunCellBounds(
@@ -13641,24 +13601,14 @@ std::optional<Box2d> CachedTextRunCellBounds(
   outStretchedCellBounds.assign(run.stretchedTextPath ? run.glyphs.size() : 0u, std::nullopt);
   for (std::size_t glyphIndex = 0; glyphIndex < run.glyphs.size(); ++glyphIndex) {
     const TextGlyph& glyph = run.glyphs[glyphIndex];
+    const std::optional<Box2d> cell = PlacedGlyphCellBounds(run, glyph, emTop, emBottom);
+    if (!cell) {
+      continue;
+    }
     if (run.stretchedTextPath && glyph.textPathOrigin) {
-      const Path cell = PlaceStretchedCharacterCell(run, glyph, emTop, emBottom);
-      if (!cell.empty()) {
-        outStretchedCellBounds[glyphIndex] = cell.bounds();
-        addBox(result, initialized, cell.bounds());
-      }
-      continue;
+      outStretchedCellBounds[glyphIndex] = cell;
     }
-    const Box2d cell = GlyphCell(run, glyph, emTop, emBottom);
-    if (cell.isEmpty()) {
-      continue;
-    }
-    // INVARIANT: Sideways glyphs are turned to stand along the line. Their cells must turn with
-    // them, or they would lie across the line.
-    const Transform2d textRootFromGlyph =
-        isVertical(run.writingMode) ? TextRootFromReferenceGlyph(glyph)
-                                    : Transform2d::Translate(glyph.xPosition, glyph.yPosition);
-    addBox(result, initialized, textRootFromGlyph.transformBox(cell));
+    addBox(result, initialized, *cell);
   }
   return initialized ? std::optional(result) : std::nullopt;
 }
@@ -13710,7 +13660,7 @@ Vector2d GlyphAlignmentPoint(const TextRun& run, const TextGlyph& glyph) {
                                 .transformPosition(glyphPoint))
         .value_or(position);
   }
-  return TextRootFromReferenceGlyph(glyph).transformPosition(glyphPoint);
+  return TextRootFromGlyph(glyph).transformPosition(glyphPoint);
 }
 
 void UpdateRtlCharacterEdges(
@@ -14262,7 +14212,7 @@ bool AddReferenceGlyphCell(TextEngine::ReferenceGeometry& result, const TextRun&
     }
     cell = cellPath.bounds();
   } else {
-    cell = TextRootFromReferenceGlyph(glyph).transformBox(localCell);
+    cell = TextRootFromGlyph(glyph).transformBox(localCell);
   }
   if (!std::isfinite(cell.topLeft.x) || !std::isfinite(cell.topLeft.y) ||
       !std::isfinite(cell.bottomRight.x) || !std::isfinite(cell.bottomRight.y)) {
@@ -14862,7 +14812,7 @@ std::optional<Vector2d> PointInGlyphCell(const TextRun& run, const TextGlyph& gl
   if ((run.onPath && glyph.glyphIndex == 0) || cell.isEmpty()) {
     return std::nullopt;
   }
-  const Vector2d glyphPoint = TextRootFromReferenceGlyph(glyph).inverse().transformPosition(point);
+  const Vector2d glyphPoint = TextRootFromGlyph(glyph).inverse().transformPosition(point);
   return cell.contains(glyphPoint) ? std::optional(glyphPoint) : std::nullopt;
 }
 
@@ -14966,7 +14916,7 @@ private:
       exhausted_ = true;
       return false;
     }
-    const Path cell = PlaceStretchedCharacterCell(run, glyph, emTop, emBottom);
+    const Path cell = PlaceStretchedTextPathCell(run, glyph, emTop, emBottom);
     const std::size_t work = cell.commands().size();
     // INVARIANT: The warper emits at most kMaximumTextPathWarpExpansion (256) lines for each of the
     // rectangle's 4 points, plus a move and a close. The one cell that is warped before this check

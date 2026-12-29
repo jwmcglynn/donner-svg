@@ -11,6 +11,7 @@
 #include "donner/svg/components/text/ComputedTextGeometryComponent.h"
 #include "donner/svg/renderer/DecorationWorkBudget.h"
 #include "donner/svg/renderer/RendererInterface.h"
+#include "donner/svg/text/TextGlyphCell.h"
 #include "donner/svg/text/TextPathWarp.h"
 
 namespace donner::svg {
@@ -278,17 +279,6 @@ void ClearUnpaintedSpanGlyphs(const components::ComputedTextComponent& text,
   }
 }
 
-std::optional<Box2d> TextGlyphCellBounds(const TextRun& run, const TextGlyph& glyph, double emTop,
-                                         double emBottom) {
-  if (!run.stretchedTextPath || !glyph.textPathOrigin) {
-    const double geometricScaleY = glyph.stretchScaleY;
-    return Box2d::FromXYWH(glyph.xPosition, glyph.yPosition - emTop * geometricScaleY,
-                           glyph.xAdvance, (emTop + emBottom) * geometricScaleY);
-  }
-  const Path warpedCell = PlaceStretchedTextPathCell(run, glyph, emTop, emBottom);
-  return warpedCell.empty() ? std::nullopt : std::optional(warpedCell.bounds());
-}
-
 Box2d ComputeTextBounds(const TextEngine& textEngine, const std::vector<TextRun>& runs) {
   double minX = std::numeric_limits<double>::max();
   double minY = std::numeric_limits<double>::max();
@@ -316,7 +306,7 @@ Box2d ComputeTextBounds(const TextEngine& textEngine, const std::vector<TextRun>
       if (glyph.glyphIndex == 0) {
         continue;
       }
-      const auto bounds = TextGlyphCellBounds(run, glyph, emTop, emBottom);
+      const auto bounds = PlacedGlyphCellBounds(run, glyph, emTop, emBottom);
       if (!bounds) {
         continue;
       }
