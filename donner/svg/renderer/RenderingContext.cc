@@ -27,6 +27,7 @@
 #include "donner/svg/components/CurrentView.h"
 #include "donner/svg/components/DirtyFlagsComponent.h"
 #include "donner/svg/components/DocumentMedia.h"
+#include "donner/svg/components/DocumentResourceFamilyBudget.h"
 #include "donner/svg/components/ElementTypeComponent.h"
 #include "donner/svg/components/FontMetricDependenciesComponent.h"
 #include "donner/svg/components/FontPaintDependenciesComponent.h"
@@ -95,6 +96,7 @@
 #include "donner/svg/parser/TransformParser.h"
 #include "donner/svg/renderer/ExternalUseStyleRetention.h"
 #include "donner/svg/renderer/RetainedRenderTreeUpdate.h"
+#include "donner/svg/text/BitmapGlyphSilhouette.h"
 #include "donner/svg/text/GraphemeBreak.h"
 #include "donner/svg/text/TextEngine.h"
 
@@ -240,9 +242,12 @@ std::optional<ClipGeometry> PrepareClipGeometry(EntityHandle entity, bool enforc
   return ClipGeometry{ShapeSystem::geometryHandle(entity), textEntity, path, style, isText};
 }
 
-/// Removes every computed clip path together with the clip geometry and record lists shared
-/// between them.
+/// Removes every computed clip path together with the clip geometry, record lists and bitmap
+/// silhouette limits shared between them.
 void ClearComputedClipPaths(Registry& registry) {
+#ifdef DONNER_TEXT_ENABLED
+  registry.ctx().erase<BitmapSilhouetteBudget>();
+#endif
   registry.clear<ComputedClipPathsComponent>();
   registry.clear<SharedClipGeometryComponent>();
   registry.clear<SharedClipPathsComponent>();
@@ -1812,10 +1817,16 @@ public:
     else if (auto* textEngine = registry_.ctx().find<TextEngine>()) {
       const auto& shared =
           sharedClipGeometry(textEntity, [&](std::vector<std::shared_ptr<const Path>>& paths) {
-            for (Path& glyphPath : textEngine->computedClipGlyphPaths(textEntity)) {
+            auto& budget = registry_.ctx().emplace<BitmapSilhouetteBudget>();
+            for (Path& glyphPath : textEngine->computedClipGlyphPaths(textEntity, budget)) {
               if (!glyphPath.empty()) {
                 paths.push_back(std::make_shared<const Path>(std::move(glyphPath)));
               }
+            }
+            // INVARIANT: every clip child has a record. A nested clip without records clips
+            // nothing.
+            if (paths.empty()) {
+              paths.push_back(emptyClipGeometry_);
             }
           });
       for (const std::shared_ptr<const Path>& glyphPath : shared) {
@@ -2599,9 +2610,19 @@ public:
   }
 
 private:
+  static std::shared_ptr<DocumentResourceFamilyBudget> EnsureResourceFamily(Registry& registry) {
+    auto& family = registry.ctx().emplace<DocumentResourceFamilyContext>().budget;
+    if (!family) {
+      family = std::make_shared<DocumentResourceFamilyBudget>();
+    }
+    return family;
+  }
+
   // NOLINTNEXTLINE(cppcoreguidelines-avoid-const-or-ref-data-members)
   Registry& registry_;  //!< Registry being operated on for rendering..
-  /// Geometry of group marker records, which carry no path of their own.
+  /// Covers preparations outside a draw. During a draw it joins the epoch of the draw.
+  ScopedClipBitmapDecodeEpoch clipBitmapDecodeEpoch_{EnsureResourceFamily(registry_)};
+  /// Geometry of group markers and of text without glyph shapes, which have no path of their own.
   const std::shared_ptr<const Path> emptyClipGeometry_ = std::make_shared<const Path>();
   CircleClipGeometryBudget circleClipBudget_;  //!< Shared by all basic-shape clips in this pass.
   bool verbose_;                               //!< If true, enable verbose logging.
