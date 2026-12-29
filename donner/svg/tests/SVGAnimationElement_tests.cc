@@ -16,6 +16,7 @@
 #include "donner/base/DomError.h"
 #include "donner/base/Expected.h"
 #include "donner/base/ParseWarningSink.h"
+#include "donner/base/ThreadingConfig.h"
 #include "donner/base/tests/DomErrorTestUtils.h"
 #include "donner/base/tests/ParseResultTestUtils.h"
 #include "donner/svg/SVGAnimateElement.h"
@@ -421,6 +422,9 @@ TEST(SVGAnimationElementTests, QueriesDoNotDisturbTimeline) {
 
 /// @test The queries work while the document allows concurrent access.
 TEST(SVGAnimationElementTests, QueriesInConcurrentDom) {
+  if (!kThreadingEnabled) {
+    GTEST_SKIP() << "Documents have no locks without threading";
+  }
   auto document = ParseTiming(R"(begin="2s" dur="3s")");
   document.setThreadingMode(ThreadingMode::ConcurrentDom);
   const SVGAnimationElement animation = AnimationById(document, "#a");
@@ -434,6 +438,9 @@ TEST(SVGAnimationElementTests, QueriesInConcurrentDom) {
 /// @test The queries work inside a read scope the caller already holds.
 TEST(SVGAnimationElementTests, QueriesInsideReadScope) {
   for (const ThreadingMode mode : {ThreadingMode::SingleThreaded, ThreadingMode::ConcurrentDom}) {
+    if (!kThreadingEnabled && mode == ThreadingMode::ConcurrentDom) {
+      continue;
+    }
     SCOPED_TRACE(testing::Message() << "mode " << static_cast<int>(mode));
     auto document = ParseTiming(R"(begin="2s" dur="3s")");
     document.setThreadingMode(mode);

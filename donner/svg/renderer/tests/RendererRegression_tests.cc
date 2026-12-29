@@ -275,9 +275,8 @@ ImageComparisonParams GoldenParams() {
   return params;
 }
 
-/// Uses the existing pixelmatch assertion to reject a vacuous empty-bitmap identity result. An
-/// empty render fails here, outside the captured comparison, because its failure there would read
-/// as visible content.
+/// Requires \p bitmap to differ from a transparent one, so that an identity check cannot pass with
+/// two blank renders. A render that was not read back fails at the line of the caller.
 void ExpectVisibleBitmap(const RendererBitmap& bitmap, std::string_view label,
                          std::source_location caller = std::source_location::current()) {
   if (!ExpectSnapshotHasPixels(bitmap, caller)) {
@@ -285,13 +284,8 @@ void ExpectVisibleBitmap(const RendererBitmap& bitmap, std::string_view label,
   }
   RendererBitmap empty = bitmap;
   std::fill(empty.pixels.begin(), empty.pixels.end(), 0);
-  testing::TestPartResultArray differences;
-  {
-    testing::ScopedFakeTestPartResultReporter capture(
-        testing::ScopedFakeTestPartResultReporter::INTERCEPT_ONLY_CURRENT_THREAD, &differences);
-    ExpectBitmapsIdentical(bitmap, empty, label);
-  }
-  EXPECT_THAT(differences.size(), testing::Eq(1)) << "Expected visible rendered content";
+  EXPECT_THAT(editor::tests::IdentityMismatchCount(bitmap, empty, label), testing::Gt(0))
+      << "Expected visible rendered content";
 }
 
 /// A renderer that could not read its frame back returns an empty bitmap, which has no content to
@@ -311,14 +305,7 @@ void AssertVisibleFixture(const RendererBitmap& bitmap, std::string_view label) 
   ASSERT_THAT(bitmap.empty(), testing::IsFalse());
   RendererBitmap empty = bitmap;
   std::fill(empty.pixels.begin(), empty.pixels.end(), 0);
-  int visiblePixels = -1;
-  testing::TestPartResultArray differences;
-  {
-    testing::ScopedFakeTestPartResultReporter capture(
-        testing::ScopedFakeTestPartResultReporter::INTERCEPT_ONLY_CURRENT_THREAD, &differences);
-    editor::tests::CompareBitmapToBitmap(bitmap, empty, label,
-                                         editor::tests::PixelmatchIdentityParams(), &visiblePixels);
-  }
+  const int visiblePixels = editor::tests::IdentityMismatchCount(bitmap, empty, label);
   EXPECT_THAT(visiblePixels, testing::Gt(0));
 }
 
@@ -2996,22 +2983,10 @@ TEST_F(RendererRegressionTests, GlyphOrientationVerticalZeroDrawsUprightGlyphs) 
 
   // An empty or unreadable render leaves the count at -1, so it cannot pass as a difference.
   const auto sideways = render("");
-  int sidewaysMismatchedPixels = -1;
-  testing::TestPartResultArray sidewaysDifferences;
-  {
-    testing::ScopedFakeTestPartResultReporter capture(
-        testing::ScopedFakeTestPartResultReporter::INTERCEPT_ONLY_CURRENT_THREAD,
-        &sidewaysDifferences);
-    editor::tests::CompareBitmapToBitmap(
-        alias, sideways, "glyph_orientation_vertical_zero_not_sideways",
-        editor::tests::PixelmatchIdentityParams(), &sidewaysMismatchedPixels);
-  }
-  std::ostringstream captured;
-  for (int i = 0; i < sidewaysDifferences.size(); ++i) {
-    captured << "\n" << sidewaysDifferences.GetTestPartResult(i).message();
-  }
+  const int sidewaysMismatchedPixels = editor::tests::IdentityMismatchCount(
+      alias, sideways, "glyph_orientation_vertical_zero_not_sideways");
   EXPECT_THAT(sidewaysMismatchedPixels, testing::Gt(0))
-      << "The alias must not draw like the default sideways Latin" << captured.str();
+      << "The alias must not draw like the default sideways Latin";
 }
 
 TEST_F(RendererRegressionTests, ReferenceContractStyleFontShorthandMatchesLonghands) {
@@ -3534,17 +3509,9 @@ TEST_F(RendererRegressionTests, DisplacementMapScaleFollowsTheDeviceScale) {
           render(R"svg(<rect x="30" y="70" width="100" height="100" fill="seagreen"/>)svg");
       AssertVisibleFixture(moved, "displacement_expected_visible");
       {
-        int unmovedPixels = -1;
-        testing::TestPartResultArray differences;
-        {
-          testing::ScopedFakeTestPartResultReporter capture(
-              testing::ScopedFakeTestPartResultReporter::INTERCEPT_ONLY_CURRENT_THREAD,
-              &differences);
-          editor::tests::CompareBitmapToBitmap(
-              render(R"svg(<rect x="50" y="50" width="100" height="100" fill="seagreen"/>)svg"),
-              moved, "displacement_premise", editor::tests::PixelmatchIdentityParams(),
-              &unmovedPixels);
-        }
+        const int unmovedPixels = editor::tests::IdentityMismatchCount(
+            render(R"svg(<rect x="50" y="50" width="100" height="100" fill="seagreen"/>)svg"),
+            moved, "displacement_premise");
         ASSERT_THAT(unmovedPixels, testing::Gt(0)) << "the displacement must move the rect";
       }
       for (std::string_view opacity : {"1", "0.5"}) {
@@ -6377,12 +6344,9 @@ TEST_F(RendererRegressionTests, VerticalAlignMatchesItsLonghands) {
                    "alignment-baseline: text-top; baseline-shift: super"}}) {
     SCOPED_TRACE(shorthand);
     const RendererBitmap expected = render(longhands);
-    int mismatchedPixels = -1;
-    EXPECT_NONFATAL_FAILURE(editor::tests::CompareBitmapToBitmap(
-                                expected, unaligned, std::string("vertical_align_control_") + name,
-                                editor::tests::PixelmatchIdentityParams(), &mismatchedPixels),
-                            "pixels differ");
-    EXPECT_THAT(mismatchedPixels, testing::Gt(0));
+    EXPECT_THAT(editor::tests::IdentityMismatchCount(expected, unaligned,
+                                                     std::string("vertical_align_control_") + name),
+                testing::Gt(0));
     editor::tests::CompareBitmapToBitmap(render(std::string("vertical-align: ") + shorthand),
                                          expected, std::string("vertical_align_") + name,
                                          editor::tests::PixelmatchIdentityParams());
@@ -9690,22 +9654,6 @@ std::string UserSpaceClipOnMiddleOf(const Box2d& box) {
   return clipPath.str();
 }
 
-/// Counts the pixels where \p actual differs from \p expected under the canonical identity
-/// comparison, without reporting the difference as a failure. Returns -1 when the two bitmaps
-/// cannot be compared, for example because their sizes differ.
-int IdentityMismatchCount(const RendererBitmap& actual, const RendererBitmap& expected,
-                          std::string_view label) {
-  int mismatchedPixels = -1;
-  testing::TestPartResultArray differences;
-  {
-    testing::ScopedFakeTestPartResultReporter capture(
-        testing::ScopedFakeTestPartResultReporter::INTERCEPT_ONLY_CURRENT_THREAD, &differences);
-    editor::tests::CompareBitmapToBitmap(
-        actual, expected, label, editor::tests::PixelmatchIdentityParams(), &mismatchedPixels);
-  }
-  return mismatchedPixels;
-}
-
 // An objectBoundingBox clip on text with a `transform` maps the unit square onto the text's
 // object bounding box in the text's own user space, which the transform then places on the
 // canvas. For text that box is the union of the glyph cells: each glyph's advance by the font's
@@ -9733,9 +9681,9 @@ TEST_F(RendererRegressionTests, ObjectBoundingBoxClipOnTransformedTextUsesLocalG
 
   const ClippedTextRender inkUserSpace =
       RenderTransformedClippedText(UserSpaceClipOnMiddleOf(objectUnits.inkBox));
-  EXPECT_THAT(
-      IdentityMismatchCount(objectUnits.bitmap, inkUserSpace.bitmap, "obb_clip_versus_ink_clip"),
-      testing::Gt(0))
+  EXPECT_THAT(editor::tests::IdentityMismatchCount(objectUnits.bitmap, inkUserSpace.bitmap,
+                                                   "obb_clip_versus_ink_clip"),
+              testing::Gt(0))
       << "a clip on the ink extents must render differently";
 }
 
@@ -9809,17 +9757,9 @@ TEST_F(RendererRegressionTests, TextRadialFillAndStrokeUseGlyphCellsRatherThanIn
     }};
     for (const auto& [control, label] : negativeControls) {
       SCOPED_TRACE(label);
-      int mismatchCount = -1;
-      testing::TestPartResultArray differences;
-      {
-        testing::ScopedFakeTestPartResultReporter capture(
-            testing::ScopedFakeTestPartResultReporter::INTERCEPT_ONLY_CURRENT_THREAD, &differences);
-        editor::tests::CompareBitmapToBitmap(objectUnits.bitmap, *control, label,
-                                             editor::tests::PixelmatchIdentityParams(),
-                                             &mismatchCount);
-      }
+      const int mismatchCount =
+          editor::tests::IdentityMismatchCount(objectUnits.bitmap, *control, label);
       EXPECT_THAT(mismatchCount, testing::Gt(0));
-      EXPECT_THAT(differences.size(), testing::Eq(1));
     }
   }
 }
@@ -11566,13 +11506,14 @@ TEST_F(RendererRegressionTests, BitmapGlyphUnderSpanOpacityMatchesSoftwareRender
   for (const RendererBackend backend : {RendererBackend::Geode, RendererBackend::TinySkia}) {
     SCOPED_TRACE(RendererBackendName(backend));
     const RendererBitmap halfOpacity = RenderBitmapGlyphScene(kHalfOpacity, backend);
-    EXPECT_THAT(IdentityMismatchCount(halfOpacity, RenderBitmapGlyphScene(kWithoutEmoji, backend),
-                                      "span_opacity_emoji_removed"),
-                testing::Gt(kMinimumEmojiPixels));
+    const std::string suffix = "_" + std::string(RendererBackendName(backend));
+    editor::tests::ExpectMismatchCountAbove(
+        halfOpacity, RenderBitmapGlyphScene(kWithoutEmoji, backend),
+        "span_opacity_emoji_removed" + suffix, kMinimumEmojiPixels);
     // The opacity applies: the strike at full opacity differs nearly everywhere it covers.
-    EXPECT_THAT(IdentityMismatchCount(halfOpacity, RenderBitmapGlyphScene(kFullOpacity, backend),
-                                      "span_opacity_applied"),
-                testing::Gt(kMinimumEmojiPixels));
+    editor::tests::ExpectMismatchCountAbove(halfOpacity,
+                                            RenderBitmapGlyphScene(kFullOpacity, backend),
+                                            "span_opacity_applied" + suffix, kMinimumEmojiPixels);
   }
 }
 
@@ -11650,10 +11591,12 @@ TEST_F(RendererRegressionTests, BitmapGlyphsMatchTheirStrikesDrawnAsImages) {
                                                std::string(RendererBackendName(backend)) + "_" +
                                                std::string(scene.label),
                                            editor::tests::PixelmatchIdentityParams());
-      EXPECT_THAT(IdentityMismatchCount(RenderBitmapGlyphScene(scene.text, backend),
-                                        RenderBitmapGlyphScene(withoutEmoji, backend),
-                                        "bitmap_glyph_removed_" + std::string(scene.label)),
-                  testing::Gt(kMinimumEmojiPixels));
+      editor::tests::ExpectMismatchCountAbove(RenderBitmapGlyphScene(scene.text, backend),
+                                              RenderBitmapGlyphScene(withoutEmoji, backend),
+                                              "bitmap_glyph_removed_" +
+                                                  std::string(RendererBackendName(backend)) + "_" +
+                                                  std::string(scene.label),
+                                              kMinimumEmojiPixels);
     }
   }
 }
@@ -11707,10 +11650,9 @@ TEST_F(RendererRegressionTests, BitmapGlyphOfAFallbackFaceMatchesItsStrikeDrawnA
                                        editor::tests::PixelmatchIdentityParams());
   for (const RendererBackend backend : {ActiveRendererBackend(), RendererBackend::TinySkia}) {
     SCOPED_TRACE(RendererBackendName(backend));
-    EXPECT_THAT(IdentityMismatchCount(RenderBitmapGlyphScene(kScene, backend),
-                                      RenderBitmapGlyphScene(outlines.str(), backend),
-                                      "bitmap_glyph_removed_fallback_face"),
-                testing::Gt(500));
+    editor::tests::ExpectMismatchCountAbove(
+        RenderBitmapGlyphScene(kScene, backend), RenderBitmapGlyphScene(outlines.str(), backend),
+        "bitmap_glyph_removed_fallback_face_" + std::string(RendererBackendName(backend)), 500);
   }
 }
 

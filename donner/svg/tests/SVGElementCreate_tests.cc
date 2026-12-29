@@ -9,6 +9,7 @@
 #include <string_view>
 #include <utility>
 
+#include "donner/base/ThreadingConfig.h"
 #include "donner/base/tests/BaseTestUtils.h"
 #include "donner/base/tests/DomErrorTestUtils.h"
 #include "donner/base/tests/ParseResultTestUtils.h"
@@ -453,6 +454,9 @@ TEST(SVGElementCreate, RemovedElementWithItsOwnDefaultNamespaceKeepsItsPrefix) {
 }
 
 TEST(SVGElementCreate, WorksWithConcurrentDom) {
+  if (!kThreadingEnabled) {
+    GTEST_SKIP() << "Documents have no locks without threading";
+  }
   SVGDocument document;
   document.setThreadingMode(ThreadingMode::ConcurrentDom);
   const Expected<SVGElement, DomError> element = SVGElement::CreateElement(document, "rect");

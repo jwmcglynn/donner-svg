@@ -9,6 +9,7 @@
 #include <utility>
 
 #include "donner/base/ParseWarningSink.h"
+#include "donner/base/ThreadingConfig.h"
 #include "donner/base/tests/BaseTestUtils.h"
 #include "donner/base/tests/ParseResultTestUtils.h"
 #include "donner/base/xml/components/TreeComponent.h"
@@ -1680,6 +1681,9 @@ TEST_F(LayoutSystemTest, AutomaticFontViewportUsesResolvedRootFaceUnits) {
   EXPECT_THAT(StyleSystem::resolveAutomaticViewportSize(document.registry()),
               testing::Optional(Vector2Eq(140, 100)));
   document.registry().clear<DirtyFlagsComponent>();
+  if (!kThreadingEnabled) {
+    GTEST_SKIP() << "Reading from two threads needs a build with threading";
+  }
   document.setThreadingMode(ThreadingMode::ConcurrentDom);
   const auto readViewport = [document]() mutable {
     DocumentReadAccess access = document.readAccess();
@@ -1715,6 +1719,11 @@ TEST_F(LayoutSystemTest, AutomaticFontViewportIsReadOnlyAndUsesLiveRootStyle) {
   StyleSystem().computeAllStyles(document.registry(), warnings);
   auto root = document.svgElement();
   root.setAttribute("style", "width:240px;height:120px");
+  if (!kThreadingEnabled) {
+    EXPECT_THAT(StyleSystem::resolveAutomaticViewportSize(document.registry()),
+                testing::Optional(Vector2Eq(240, 120)));
+    GTEST_SKIP() << "Reading from two threads needs a build with threading";
+  }
   document.setThreadingMode(ThreadingMode::ConcurrentDom);
 
   const auto readViewport = [document]() mutable {
