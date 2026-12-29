@@ -40,7 +40,7 @@ TEST(InlineStyleTest, WorkForManyPropertiesIsNotQuadratic) {
   const std::uint64_t before = InlineStyle::NameComparisonsForTesting();
   const InlineStyle style(text);
   EXPECT_THAT(style.declarations(), testing::SizeIs(kCount / 2));
-  EXPECT_THAT(style.declarations().front().text, Eq("2"));
+  EXPECT_THAT(style.valueOf("--p0"), Eq("2"));
   EXPECT_THAT(InlineStyle::NameComparisonsForTesting() - before, testing::Lt(100 * kCount));
 }
 
@@ -141,8 +141,7 @@ TEST(InlineStyleTest, GivesASizeWithoutAUnitItsUnit) {
 
 TEST(InlineStyleTest, HasTheCanonicalTextOfValues) {
   InlineStyle style("fill: #F00; stroke-dasharray: 1 2; other: #F00 50%; --a: #F00");
-  EXPECT_THAT(style.find("fill"), testing::Pointee(testing::Field(&InlineStyle::Declaration::text,
-                                                                  Eq("rgb(255, 0, 0)"))));
+  EXPECT_THAT(style.valueOf("fill"), Eq("rgb(255, 0, 0)"));
   EXPECT_TRUE(style.set("fill-opacity", "50%", false));
   EXPECT_THAT(style.toText(), Eq("fill: rgb(255, 0, 0); stroke-dasharray: 1, 2; "
                                  "other: #F00 50%; --a: #F00; fill-opacity: 0.5;"));
