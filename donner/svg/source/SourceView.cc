@@ -25,7 +25,6 @@
 #include "donner/svg/SVGWriter.h"
 #include "donner/svg/components/ElementTypeComponent.h"
 #include "donner/svg/components/SVGDocumentContext.h"
-#include "donner/svg/components/StylesheetComponent.h"
 #include "donner/svg/source/SourceViewInternal.h"
 
 namespace donner::svg::source {
