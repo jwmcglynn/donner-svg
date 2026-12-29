@@ -13,6 +13,7 @@
 #include "donner/svg/components/StylesheetComponent.h"
 #include "donner/svg/graph/Reference.h"
 #include "donner/svg/properties/PropertyRegistry.h"
+#include "donner/svg/resources/FontSourceSupport.h"
 #include "donner/svg/resources/UrlReference.h"
 
 #if defined(__clang__) && defined(__APPLE__) && defined(__OPTIMIZE__)
@@ -42,33 +43,23 @@ std::optional<std::string_view> BaseForReferences(std::string_view sheetUrl UTIL
  * URL, as CSS specifies. Sources that cannot be resolved are dropped rather than being resolved
  * against the document by mistake.
  *
- * @param sources Sources to edit.
+ * @param sheet Sheet to edit.
  * @param sheetUrl URL of the sheet, or `std::nullopt` if it is not hierarchical.
  */
-void RebaseFontFaceSourceList(std::vector<css::FontFaceSource>& sources,
-                              std::optional<std::string_view> sheetUrl) {
-  std::erase_if(sources, [&](css::FontFaceSource& source) {
-    if (source.kind != css::FontFaceSource::Kind::Url) {
-      return false;
-    }
-    std::optional<std::string> resolved =
-        ResolveUrlReference(sheetUrl, std::get<RcString>(source.payload));
-    if (!resolved.has_value() || resolved->empty()) {
-      return true;
-    }
-    source.payload = RcString(*resolved);
-    return false;
-  });
-}
-
 void RebaseFontFaceSources(css::Stylesheet& sheet, std::optional<std::string_view> sheetUrl) {
   sheet.editFontFaces([&](css::FontFace& fontFace) {
-    RebaseFontFaceSourceList(fontFace.sources, sheetUrl);
-    for (std::vector<css::FontFaceSource>& list : fontFace.fallbackSourceLists) {
-      RebaseFontFaceSourceList(list, sheetUrl);
-    }
-    std::erase_if(fontFace.fallbackSourceLists,
-                  [](const std::vector<css::FontFaceSource>& list) { return list.empty(); });
+    std::erase_if(fontFace.sources, [&](css::FontFaceSource& source) {
+      if (source.kind != css::FontFaceSource::Kind::Url) {
+        return false;
+      }
+      std::optional<std::string> resolved =
+          ResolveUrlReference(sheetUrl, std::get<RcString>(source.payload));
+      if (!resolved.has_value() || resolved->empty()) {
+        return true;
+      }
+      source.payload = RcString(*resolved);
+      return false;
+    });
   });
 }
 
@@ -291,7 +282,9 @@ private:
     ParseWarningSink importedSheetWarnings = ParseWarningSink::Disabled();
     css::Stylesheet sheet = css::parser::StylesheetParser::Parse(
         *text, importedSheetWarnings,
-        {.media = media_, .supportsDeclaration = &PropertyRegistry::supportsDeclaration});
+        {.media = media_,
+         .supportsDeclaration = &PropertyRegistry::supportsDeclaration,
+         .supportsFontSource = &IsFontSourceSupported});
     if (!admitParsed(sheet, offset)) {
       return;
     }

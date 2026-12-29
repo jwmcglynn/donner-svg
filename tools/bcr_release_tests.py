@@ -14,6 +14,7 @@ import unittest
 from unittest import mock
 
 from tools import bcr_release as release
+from tools import py_test_sharding
 
 
 SHA = "a" * 40
@@ -753,6 +754,16 @@ class GeneratedEntryTest(GeneratedEntryFixture, unittest.TestCase):
     def test_exact_generated_entry_matches_approved_source(self):
         self.verify()
 
+    def test_each_proposed_file_is_read_once(self):
+        # All checks then apply to the same bytes.
+        with mock.patch.object(release.subprocess, "check_output",
+                               side_effect=subprocess.check_output) as check_output:
+            self.verify()
+        shown = [call.args[0][-1] for call in check_output.call_args_list
+                 if call.args[0][3] == "show"]
+        self.assertCountEqual(shown, [":" + path.as_posix()
+                                      for path in release.bcr_source.entry_paths("1.0.0")])
+
     def test_changed_source_integrity_or_module_bytes_fail(self):
         with self.assertRaisesRegex(ValueError, "approved source archive"):
             self.verify("d" * 64)
@@ -1085,4 +1096,4 @@ class EntryBundleTest(GeneratedEntryFixture, unittest.TestCase):
 
 
 if __name__ == "__main__":
-    unittest.main()
+    py_test_sharding.run_unittest_main()

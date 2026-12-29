@@ -29,6 +29,8 @@
 #include "donner/svg/components/resources/ImageComponent.h"
 #include "donner/svg/components/resources/RenderTargetComponent.h"
 #include "donner/svg/components/shape/ComputedPathComponent.h"
+#include "donner/svg/core/ColorInterpolation.h"
+#include "donner/svg/core/ShapeRendering.h"
 #include "donner/svg/renderer/DashWork.h"
 #ifdef DONNER_FILTERS_ENABLED
 #include "donner/svg/renderer/FilterGraphExecutor.h"
@@ -1350,6 +1352,18 @@ std::optional<Transform2d> resolveGradientPathTransform(
   return pathFromGradientUnits;
 }
 
+/// Wraps a gradient, or the single color it degenerates to, as a shader that interpolates in
+/// \p colorInterpolation.
+template <typename GradientT>
+tiny_skia::Shader finishGradientShader(std::variant<tiny_skia::Color, GradientT>&& shader,
+                                       ColorInterpolation colorInterpolation) {
+  if (auto* gradient = std::get_if<GradientT>(&shader)) {
+    gradient->base_.setLinearLight(colorInterpolation == ColorInterpolation::LinearRGB);
+    return tiny_skia::Shader(std::move(*gradient));
+  }
+  return tiny_skia::Shader(std::get<tiny_skia::Color>(shader));
+}
+
 /// @param[out] lost Set if the gradient cannot be evaluated in floats.
 std::optional<tiny_skia::Shader> instantiateLinearGradientShader(
     const components::ComputedLinearGradientComponent& linear,
@@ -1368,23 +1382,20 @@ std::optional<tiny_skia::Shader> instantiateLinearGradientShader(
     return std::nullopt;
   }
   if (length <= tiny_skia::kDegenerateThreshold) {
-    // SPEC: SVG 2 section 14.2.2.2 (Notes on linear gradients): if the start and the end coincide,
-    // the last stop paints the area with every spread method.
+    // SPEC: SVG 2, section 14.2.2.2 (Notes on linear gradients): coinciding start and end points
+    // fill with the last stop's color and opacity for every spreadMethod. tiny-skia returns an
+    // average color for reflect and repeat.
     return tiny_skia::Shader(stops.back().color);
   }
-  const auto shader = tiny_skia::LinearGradient::create(
-      tinyStart, tinyEnd, std::move(stops), toTinySpreadMode(computedGradient.spreadMethod),
-      shaderTransform);
+  auto shader = tiny_skia::LinearGradient::create(tinyStart, tinyEnd, std::move(stops),
+                                                  toTinySpreadMode(computedGradient.spreadMethod),
+                                                  shaderTransform);
   if (!shader.has_value()) {
     lost = true;
     return std::nullopt;
   }
 
-  return std::visit(
-      [](auto&& value) -> tiny_skia::Shader {
-        return tiny_skia::Shader(std::forward<decltype(value)>(value));
-      },
-      std::move(*shader));
+  return finishGradientShader(std::move(*shader), computedGradient.colorInterpolation);
 }
 
 /// @param[out] lost Set if the gradient cannot be evaluated in floats. A radius past them still
@@ -1408,13 +1419,14 @@ std::optional<tiny_skia::Shader> instantiateRadialGradientShader(
     return tiny_skia::Shader(stops.back().color);
   }
 
-  // INVARIANT: Only identical circles paint nothing. A start circle that contains the end circle
-  // still paints the whole plane.
+  // SPEC: SVG 2, section 14.2.3.2 (Notes on radial gradients): a start circle that fully overlaps
+  // with the end circle draws nothing. Only identical circles do that. One that contains the end
+  // circle still paints the whole plane.
   if (radialCirclesCoincide(center, radius, focalCenter, focalRadius)) {
     return std::nullopt;
   }
 
-  const auto shader = tiny_skia::RadialGradient::create(
+  auto shader = tiny_skia::RadialGradient::create(
       toTinyPoint(focalCenter), NarrowToFloat(focalRadius), toTinyPoint(center),
       NarrowToFloat(radius), std::move(stops), toTinySpreadMode(computedGradient.spreadMethod),
       shaderTransform);
@@ -1424,11 +1436,7 @@ std::optional<tiny_skia::Shader> instantiateRadialGradientShader(
     return std::nullopt;
   }
 
-  return std::visit(
-      [](auto&& value) -> tiny_skia::Shader {
-        return tiny_skia::Shader(std::forward<decltype(value)>(value));
-      },
-      std::move(*shader));
+  return finishGradientShader(std::move(*shader), computedGradient.colorInterpolation);
 }
 
 /// Whether \p gradient has nothing to paint for a shape with \p referenceBounds: it has no stops, a
@@ -3452,6 +3460,7 @@ void RendererTinySkia::drawPathFill(const PathShape& path, const Box2d& pathBoun
   std::optional<tiny_skia::Paint> fillPaint =
       paint_.drawFillComponent ? makeFillPaint(pathBounds, pathBounds) : std::nullopt;
   if (fillPaint) {
+    fillPaint->antiAlias = shapeAntialias();
     const auto deviceClip = rectangularAaClip(*fillPaint);
     const tiny_skia::Rect* aaClip = deviceClip ? &*deviceClip : nullptr;
     const tiny_skia::Mask* fillMask = deviceClip ? nullptr : currentClipCoverage();
@@ -3526,6 +3535,7 @@ void RendererTinySkia::drawPath(const PathShape& path, const StrokeParams& strok
           ? makeStrokePaint(pathBounds, adjustedStroke, StrokeBounds(pathBounds, adjustedStroke))
           : std::nullopt;
   if (strokePaint) {
+    strokePaint->antiAlias = shapeAntialias();
     tiny_skia::Stroke tinyStroke;
     tinyStroke.width = NarrowToFloat(adjustedStroke.strokeWidth);
     tinyStroke.miterLimit = NarrowToFloat(adjustedStroke.miterLimit);
@@ -3606,7 +3616,11 @@ void RendererTinySkia::drawRectFill(const Box2d& rect, const tiny_skia::Rect& ti
   std::optional<tiny_skia::Paint> fillPaint =
       paint_.drawFillComponent ? makeFillPaint(rect, rect) : std::nullopt;
   if (fillPaint) {
-    const auto intersection = intersectRectangularFill(rect);
+    fillPaint->antiAlias = shapeAntialias();
+    // INVARIANT: The intersection has one kind of edge, so a crisp rectangle under an antialiased
+    // clip keeps the clip's coverage mask.
+    const auto intersection =
+        fillPaint->antiAlias == antialias_ ? intersectRectangularFill(rect) : std::nullopt;
     const auto fillRect =
         intersection ? ToDrawnRect(*intersection, /*outset=*/0.0, deviceFromLocalTransform_,
                                    currentPixmap().size(), polygonBudget_.get())
@@ -3647,6 +3661,7 @@ void RendererTinySkia::drawRect(const Box2d& rect, const StrokeParams& stroke) {
       paint_.drawStrokeComponent ? makeStrokePaint(rect, stroke, StrokeBounds(rect, stroke))
                                  : std::nullopt;
   if (strokePaint) {
+    strokePaint->antiAlias = shapeAntialias();
     const tiny_skia::Path path = tiny_skia::Path::fromRect(*tinyRect);
     tiny_skia::Stroke tinyStroke;
     tinyStroke.width = NarrowToFloat(stroke.strokeWidth);
@@ -3688,6 +3703,7 @@ void RendererTinySkia::drawEllipse(const Box2d& bounds, const StrokeParams& stro
   std::optional<tiny_skia::Paint> fillPaint =
       paint_.drawFillComponent ? makeFillPaint(bounds, bounds) : std::nullopt;
   if (fillPaint) {
+    fillPaint->antiAlias = shapeAntialias();
     auto pixmapView = currentPixmapView();
     tiny_skia::Painter::fillPath(pixmapView, path, *fillPaint, tiny_skia::FillRule::Winding,
                                  toTinyTransform(deviceFromLocalTransform_), mask);
@@ -3704,6 +3720,7 @@ void RendererTinySkia::drawEllipse(const Box2d& bounds, const StrokeParams& stro
       paint_.drawStrokeComponent ? makeStrokePaint(bounds, stroke, StrokeBounds(bounds, stroke))
                                  : std::nullopt;
   if (strokePaint) {
+    strokePaint->antiAlias = shapeAntialias();
     tiny_skia::Stroke tinyStroke;
     tinyStroke.width = NarrowToFloat(stroke.strokeWidth);
     tinyStroke.miterLimit = NarrowToFloat(stroke.miterLimit);
@@ -4652,6 +4669,10 @@ const tiny_skia::Pixmap& RendererTinySkia::currentPixmap() const {
 
 tiny_skia::MutablePixmapView RendererTinySkia::currentPixmapView() {
   return currentPixmap().mutableView(polygonBudget_.get());
+}
+
+bool RendererTinySkia::shapeAntialias() const {
+  return antialias_ && ShapeRenderingUsesAntialias(paint_.shapeRendering);
 }
 
 const tiny_skia::Mask* RendererTinySkia::currentClipCoverage() const {
