@@ -984,11 +984,13 @@ donner_cc_test(
     renderer_backend = "tiny_skia",
     srcs = ["AsyncSVGDocument_tests.cc"],
     deps = [
+        ":bitmap_golden_compare",
         "//donner/base/encoding:base64",
         "//donner/editor:async_svg_document",
         "//donner/svg",
         "//donner/svg/renderer",
         "//donner/svg/renderer:gif_encoder",
+        "//donner/svg/renderer:renderer_driver",
         "//donner/svg/renderer/tests:rgba_test_matchers",
         "@com_google_gtest//:gtest_main",
     ],
