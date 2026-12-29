@@ -3535,6 +3535,31 @@ std::optional<ParseDiagnostic> SVGDocument::reprojectAttributesNonIncremental(
   return firstDiagnostic;
 }
 
+namespace {
+
+/// Apply the attributes of \p node that are common to all elements again, to report a value that
+/// cannot be used. The element already has the state of its other attributes.
+std::optional<ParseDiagnostic> CheckCommonAttributes(const xml::XMLNode& node) {
+  SVGElement element(node.entityHandle());
+  std::optional<ParseDiagnostic> firstDiagnostic;
+  for (const xml::XMLQualifiedNameRef& name : node.attributes()) {
+    const std::optional<RcString> value = node.getAttribute(name);
+    if (!value.has_value()) {
+      continue;
+    }
+    std::optional<ParseDiagnostic> diagnostic =
+        ApplyLoadedCommonAttribute(element, name, *value, nullptr);
+    if (diagnostic.has_value() && !firstDiagnostic.has_value()) {
+      diagnostic->range =
+          AttributeRange(ObserverSourceText(*node.entityHandle().registry()), node, name);
+      firstDiagnostic = std::move(diagnostic);
+    }
+  }
+  return firstDiagnostic;
+}
+
+}  // namespace
+
 bool SVGDocument::reprojectXMLElementNonIncremental(
     const xml::XMLNode& node, bool contentsReparsed,
     std::optional<ParseDiagnostic>& firstDiagnostic) {
@@ -3553,6 +3578,8 @@ bool SVGDocument::reprojectXMLElementNonIncremental(
     if (!contentDiagnostic) {
       attributeDiagnostic = reprojectAttributesNonIncremental(node, projected.builtTypedElement);
     }
+  } else {
+    attributeDiagnostic = CheckCommonAttributes(node);
   }
   if (!contentDiagnostic) {
     contentDiagnostic = ProjectTextAndNewStyleNonIncremental(
