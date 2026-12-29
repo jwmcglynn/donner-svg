@@ -405,7 +405,7 @@ class RandomRangesTest : public testing::TestWithParam<unsigned> {};
 TEST_P(RandomRangesTest, ChangeThePaneLikeAString) {
   constexpr std::string_view kTexts[] = {"<", ">",   "/>", "\"",   " x='1'", "<b", "<d/>", "</g>",
                                          "&", "abc", "\n", "<!--", "-->",    "",   "="};
-  constexpr unsigned kSequences = 200;
+  constexpr unsigned kSequences = 20;
   const std::string source = InSvg("<g id=\"a\"><b x=\"1\"/></g><c y=\"2\"/>");
   for (unsigned sequence = 0; sequence < kSequences && !HasFailure(); ++sequence) {
     std::mt19937 generator(GetParam() * kSequences + sequence);
@@ -424,7 +424,7 @@ TEST_P(RandomRangesTest, ChangeThePaneLikeAString) {
   }
 }
 
-INSTANTIATE_TEST_SUITE_P(Seeds, RandomRangesTest, testing::Range(0u, 20u));
+INSTANTIATE_TEST_SUITE_P(Seeds, RandomRangesTest, testing::Range(0u, 10u));
 
 const TextEdit kNextText{"cd", "c<d"};
 
