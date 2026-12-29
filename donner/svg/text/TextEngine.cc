@@ -2017,6 +2017,25 @@ bool IsMixedGlyphSideways(const TextBackend::ShapedGlyph& glyph, uint32_t codepo
   return orientation == VerticalOrientation::R || orientation == VerticalOrientation::Tr;
 }
 
+/// Whether vertical text with \p orientation rotates a glyph whose cluster starts with \p
+/// codepoint.
+bool IsGlyphSideways(TextOrientation orientation, const TextBackend::ShapedGlyph& glyph,
+                     uint32_t codepoint) {
+  return orientation == TextOrientation::Sideways ||
+         (orientation == TextOrientation::Mixed && IsMixedGlyphSideways(glyph, codepoint));
+}
+
+/**
+ * Returns the orientation to kern two shaped glyphs of vertical text with, or nullopt when only one
+ * of them is rotated. Shaping kerns no such pair either, because the two have no common baseline.
+ */
+std::optional<TextOrientation> KernedPairOrientation(bool previousSideways, bool sideways) {
+  if (previousSideways != sideways) {
+    return std::nullopt;
+  }
+  return sideways ? TextOrientation::Sideways : TextOrientation::Upright;
+}
+
 bool IsTextRoot(Registry& registry, Entity entity, const TextStyleContext* styleContext) {
   return styleContext ? entity == styleContext->rootEntity
                       : registry.any_of<components::TextRootComponent>(entity);
@@ -8344,8 +8363,7 @@ double EmergencyInlineAdvance(const TextBackend::ShapedGlyph& glyph, std::string
   }
   size_t byte = glyph.cluster;
   const uint32_t codepoint = byte < text.size() ? decodeUtf8(text, byte) : 0;
-  if (options.orientation == TextOrientation::Sideways ||
-      (options.orientation == TextOrientation::Mixed && IsMixedGlyphSideways(glyph, codepoint))) {
+  if (IsGlyphSideways(options.orientation, glyph, codepoint)) {
     return glyph.xAdvance > 0 ? glyph.xAdvance : glyph.yAdvance;
   }
   return glyph.yAdvance > 0 ? glyph.yAdvance : (glyph.xAdvance == 0 ? 0.0 : options.fontSizePx);
@@ -10017,9 +10035,11 @@ private:
     ByteIndexMappings indexMappings;
     PreparedSpanShaping shaping;
     uint32_t lastCodepoint = 0;
-    FontHandle lastFont;  ///< Face of the last laid-out glyph.
+    FontHandle lastFont;        ///< Face of the last laid-out glyph.
+    bool lastSideways = false;  ///< Whether vertical text rotates the last laid-out glyph.
     double pathBoundaryKern = 0.0;
     uint32_t previousChunkCodepoint = 0;
+    bool previousChunkSideways = false;
     FontHandle previousChunkFont;
     float previousChunkFontSizePx = 0.0f;
     FontVariationSettings previousChunkVariations;
@@ -10465,6 +10485,7 @@ private:
         state.span->pathSpline ? state.span->dyList : state.dyList, state.shaping.groupStarts,
         Lengthd::Extent::Y, params_, SpanFontMetrics(*state.span, params_), pendingDy_);
     state.previousChunkCodepoint = previousSpanCodepoint_;
+    state.previousChunkSideways = previousSpanSideways_;
     state.previousChunkFont = previousSpanFont_;
     state.previousChunkFontSizePx = previousSpanFontSizePx_;
     state.previousChunkVariations = previousSpanVariations_;
@@ -10523,6 +10544,20 @@ private:
     return resolveCrossSpanKern(state);
   }
 
+  /// The orientation to kern the first glyph of a chunk with, after a glyph that is rotated if
+  /// \p previousSideways, or nullopt when the two are not kerned. The chunk must have glyphs.
+  std::optional<TextOrientation> firstPairOrientation(const SpanState& state, size_t chunkIndex,
+                                                      bool previousSideways) const {
+    if (!state.vertical) {
+      return state.orientation;
+    }
+    const PreparedSpanChunk& prepared = state.shaping.chunks[chunkIndex];
+    size_t cluster = prepared.positioningClusters.front();
+    return KernedPairOrientation(previousSideways,
+                                 IsGlyphSideways(state.orientation, prepared.shaped.glyphs.front(),
+                                                 decodeUtf8(state.text, cluster)));
+  }
+
   KernAdjustment resolveCrossChunkKern(const SpanState& state, size_t chunkIndex) const {
     const auto& glyphs = state.shaping.chunks[chunkIndex].shaped.glyphs;
     if (state.previousChunkCodepoint == 0 || glyphs.empty()) {
@@ -10530,12 +10565,13 @@ private:
     }
     size_t firstByte = state.chunkRanges[chunkIndex].byteStart;
     const uint32_t firstCodepoint = decodeUtf8(state.text, firstByte);
+    const auto orientation = firstPairOrientation(state, chunkIndex, state.previousChunkSideways);
     const double value =
-        state.fontKerning && state.previousChunkKerning
+        orientation && state.fontKerning && state.previousChunkKerning
             ? backend_.crossSpanKernWithVariations(
                   state.previousChunkFont, state.previousChunkFontSizePx,
                   state.shaping.chunks[chunkIndex].drawingFace(0, state.font), state.fontSizePx,
-                  state.previousChunkCodepoint, firstCodepoint, state.vertical, state.orientation,
+                  state.previousChunkCodepoint, firstCodepoint, state.vertical, *orientation,
                   nullptr, {state.previousChunkVariations, &variationWork_})
             : 0.0;
     return {value, true};
@@ -10566,8 +10602,9 @@ private:
     }
     TextBackend::ShapingContext context{chunk.byteStart, chunk.byteEnd - chunk.byteStart};
     context.openTypeLanguageTags = state.span->openTypeLanguageTags;
+    const auto orientation = firstPairOrientation(state, 0, previousSpanSideways_);
     const bool compatible =
-        previousSpanOrientation_ == state.orientation &&
+        orientation && previousSpanOrientation_ == state.orientation &&
         CompatibleKerningRuns(
             fontManager_, firstFace, state.run.usedFontSizePx,
             EffectiveSmallCapsVariant(backend_, firstFace, state.span->fontVariant,
@@ -10579,7 +10616,7 @@ private:
     const double value =
         compatible ? backend_.crossSpanKernWithVariations(
                          previousSpanFont_, previousSpanFontSizePx_, firstFace, state.fontSizePx,
-                         previousSpanCodepoint_, firstCodepoint, state.vertical, state.orientation,
+                         previousSpanCodepoint_, firstCodepoint, state.vertical, *orientation,
                          nullptr, {previousSpanVariations_, &variationWork_})
                    : 0.0;
     return {value, true};
@@ -10684,10 +10721,7 @@ private:
   void orientVerticalGlyph(const SpanState& state, const TextBackend::ShapedGlyph& shapedGlyph,
                            uint32_t codepoint, unsigned int charIndex, TextGlyph& glyph) const {
     const FontHandle face = glyph.font ? glyph.font : state.font;
-    const bool sideways = state.orientation == TextOrientation::Sideways ||
-                          (state.orientation == TextOrientation::Mixed &&
-                           IsMixedGlyphSideways(shapedGlyph, codepoint));
-    if (sideways) {
+    if (IsGlyphSideways(state.orientation, shapedGlyph, codepoint)) {
       glyph.yAdvance = shapedGlyph.xAdvance > 0 ? shapedGlyph.xAdvance : shapedGlyph.yAdvance;
       glyph.xPosition -= shapedGlyph.yOffset;
       glyph.yPosition += shapedGlyph.xOffset;
@@ -10761,6 +10795,7 @@ private:
     }
     recordBidiPlacement(state, prepared, glyphIndex, codepoint, positioningCluster, glyph);
     state.run.glyphs.push_back(glyph);
+    state.lastSideways = glyph.sideways;
     advanceVerticalPen(state, prepared, glyphIndex, codepoint, glyph);
   }
 
@@ -10904,6 +10939,7 @@ private:
       return;
     }
     state.previousChunkCodepoint = state.lastCodepoint;
+    state.previousChunkSideways = state.lastSideways;
     state.previousChunkFont = prepared.drawingFace(prepared.shaped.glyphs.size() - 1, state.font);
     state.previousChunkFontSizePx = state.fontSizePx;
     state.previousChunkVariations = state.run.fontVariationSettings;
@@ -10912,6 +10948,7 @@ private:
 
   void updateSpanPredecessor(const SpanState& state) {
     previousSpanCodepoint_ = state.lastCodepoint;
+    previousSpanSideways_ = state.lastSideways;
     previousSpanFont_ = state.lastFont ? state.lastFont : state.font;
     previousSpanFontSizePx_ = state.fontSizePx;
     previousSpanVariations_ = state.run.fontVariationSettings;
@@ -11720,27 +11757,50 @@ private:
                              {prior.run, prior.glyph, prior.character});
   }
 
+  /// Whether two adjacent glyphs of a bidi run were shaped apart, so that shaping did not kern
+  /// them.
+  bool isShapedApart(BidiGlyphAddress item, BidiGlyphAddress prior) const {
+    const auto& source = normalBidi_.characters[item.character];
+    const auto& priorSource = normalBidi_.characters[prior.character];
+    if (priorSource.paragraph != source.paragraph) {
+      return false;
+    }
+    if (priorSource.shapingRun == source.shapingRun) {
+      return prior.run != item.run;
+    }
+    // INVARIANT: Shaping contexts keep `Tr` characters apart from rotated ones, because only
+    // shaping finds which `Tr` characters rotate. Two rotated glyphs of one level are kerned.
+    return priorSource.level == source.level && runs_[prior.run].glyphs[prior.glyph].sideways &&
+           runs_[item.run].glyphs[item.glyph].sideways;
+  }
+
   double bidiCrossSpanKern(BidiGlyphAddress item, BidiGlyphAddress prior) const {
     const auto& source = normalBidi_.characters[item.character];
     const auto& priorSource = normalBidi_.characters[prior.character];
     const auto& priorSpan = text_.spans[prior.run];
     const auto& span = text_.spans[item.run];
-    if (prior.run == item.run || priorSource.paragraph != source.paragraph ||
-        priorSource.shapingRun != source.shapingRun ||
+    if (!isShapedApart(item, prior) ||
         priorSpan.fontKerning.value_or(params_.fontKerning) == FontKerning::None ||
         span.fontKerning.value_or(params_.fontKerning) == FontKerning::None) {
       return 0;
     }
-    const FontHandle priorFace = GlyphFont(runs_[prior.run], runs_[prior.run].glyphs[prior.glyph]);
-    const FontHandle face = GlyphFont(runs_[item.run], runs_[item.run].glyphs[item.glyph]);
+    const TextGlyph& priorGlyph = runs_[prior.run].glyphs[prior.glyph];
+    const TextGlyph& glyph = runs_[item.run].glyphs[item.glyph];
+    const bool vertical = isVertical(params_.writingMode);
+    const auto orientation = vertical ? KernedPairOrientation(priorGlyph.sideways, glyph.sideways)
+                                      : std::optional(span.textOrientation);
+    if (!orientation) {
+      return 0;
+    }
+    const FontHandle priorFace = GlyphFont(runs_[prior.run], priorGlyph);
+    const FontHandle face = GlyphFont(runs_[item.run], glyph);
     if (!sameInstance(priorFace, runs_[prior.run].fontVariationSettings, face,
                       runs_[item.run].fontVariationSettings)) {
       return 0;
     }
     return backend_.crossSpanKernWithVariations(
         priorFace, runs_[prior.run].usedFontSizePx, face, runs_[item.run].usedFontSizePx,
-        priorSource.codepoint, source.codepoint, isVertical(params_.writingMode),
-        text_.spans[item.run].textOrientation,
+        priorSource.codepoint, source.codepoint, vertical, *orientation,
         &normalBidi_.paragraphs[source.paragraph].contexts[source.shapingRun].shaping,
         {runs_[prior.run].fontVariationSettings, &variationWork_});
   }
@@ -12427,6 +12487,7 @@ private:
   double currentPenY_ = 0.0;
   double previousDefaultY_ = 0.0;
   uint32_t previousSpanCodepoint_ = 0;
+  bool previousSpanSideways_ = false;
   FontHandle previousSpanFont_;
   float previousSpanFontSizePx_ = 0.0f;
   FontVariationSettings previousSpanVariations_;
