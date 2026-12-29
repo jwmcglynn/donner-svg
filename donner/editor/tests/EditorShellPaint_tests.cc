@@ -225,8 +225,9 @@ TEST(EditorShellTest, RedoWhileThePenDraftsDoesNothing) {
   EXPECT_TRUE(app.canRedo());
 }
 
-// Undo takes back a text session and a pen path that have no entry in the history yet, so the menu
-// has to offer it.
+// Undo takes back a text session and a pen path that have no entry in the history yet, so the state
+// of the menu has to allow it. The native macOS menu still turns Undo off during a text session on
+// the canvas, see NativeTextToolCaptureCannotDispatchCanvasEditCommands.
 TEST(EditorShellTest, MenuOffersUndoWhileADraftIsTheOnlyChange) {
   gui::EditorWindow& window = AcquireReusableHiddenWindow();
   if (!window.valid()) {

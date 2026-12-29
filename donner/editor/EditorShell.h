@@ -642,8 +642,8 @@ private:
   void serviceNativeSaveRequest();
   void updateWindowTitle();
   void requestHistoryAction(HistoryAction action);
-  /// Whether Undo has something to take back: a step of the history, typed text that waits, or the
-  /// draft of a tool.
+  /// Whether Undo has something to do: take back a step of the history or typed text that waits, or
+  /// end the draft of a tool. The draft of a tool can be without changes, and then it only ends.
   [[nodiscard]] bool undoAvailable() const;
   void applyPendingHistoryActions();
   void applyMenuActions(const MenuBarActions& menuActions);

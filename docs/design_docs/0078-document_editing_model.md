@@ -456,6 +456,8 @@ that entry is undone first.
   none of the changes of that command, and the document follows the pane.
 - Group, Ungroup and Rename consist of several commands. If typed text wins over one of them, the
   others stay applied.
+- On macOS, the native menu turns Undo off during a text session on the canvas, and Cmd+Z does
+  nothing there until the session ends.
 - Inserting an element of another document returns an error instead of adopting it (#3458).
 
 ## Binary Size and Memory
