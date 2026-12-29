@@ -161,10 +161,8 @@ TEST(AsyncSVGDocumentTest, DocumentOverTheSnapshotLimitDrawsAfterEditsAndWithADr
   doc.applyMutation(EditorCommand::SetAttributeCommand(*rect, "fill", "blue"));
   ASSERT_TRUE(doc.flushFrame());
   const std::size_t end = doc.sourceText().find("</svg>");
-  std::ignore = doc.applySourceEdit({.start = end,
-                                     .end = end,
-                                     .replacement = "<x y",
-                                     .expectedVersion = doc.sourceVersion()});
+  std::ignore = doc.applySourceEdit(
+      {.start = end, .end = end, .replacement = "<x y", .expectedVersion = doc.sourceVersion()});
   ASSERT_TRUE(doc.hasDrafts());
 
   const svg::RendererBitmap reference = RenderDocument(doc.document());

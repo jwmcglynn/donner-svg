@@ -1907,8 +1907,8 @@ TEST(EditorShellTest, SaveUnderAnotherNameKeepsTheDraftAndTheDocument) {
   EXPECT_FALSE(app.isDirty());
   EXPECT_TRUE(app.document().document().handle() == document);
   EXPECT_EQ(app.document().documentGeneration(), generation);
-  const auto named = app.document().document().resolveFragment(
-      RcString("file://" + path.generic_string() + "#a"));
+  const auto named =
+      app.document().document().resolveFragment(RcString("file://" + path.generic_string() + "#a"));
   ASSERT_THAT(named, testing::Ne(std::nullopt));
   EXPECT_EQ(named->id(), "a");
 }

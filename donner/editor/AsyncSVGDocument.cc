@@ -705,7 +705,7 @@ ParseResult<std::string> AsyncSVGDocument::encodeSource(std::string_view sourceT
 }
 
 ParseResult<svg::source::SourceView> AsyncSVGDocument::openBytes(std::string_view svgBytes,
-                                                                  ParseWarningSink& sink) const {
+                                                                 ParseWarningSink& sink) const {
   svg::SVGDocument::Settings settings;
   settings.documentUrl = documentUrl_;
   return svg::source::SourceView::Open(svgBytes, sink, EditorSourceViewOptions(),
