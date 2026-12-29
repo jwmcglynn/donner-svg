@@ -638,5 +638,27 @@ TEST(SourceSizeLimit, AllowsCanvasEditsThatAddNoText) {
   EXPECT_THAT(view.paneText(), Eq(InSvg("<rect id=\"r\" x=\"" + longValue + "\"/>")));
 }
 
+/// A source that is as long as allowed can get other text of the same length, or less text.
+TEST(SourceSizeLimit, AllowsCanvasEditsThatFitExactly) {
+  const std::string source = InSvg("<rect id=\"r\" x=\"10\"/>");
+  SourceView::Options options;
+  options.maximumSourceSize = source.size();
+  SourceView view = OpenView(source, options);
+  SVGElement rect = Find(view.document(), "#r");
+  const ViewState before = StateOf(view);
+
+  EXPECT_THAT(rect.setAttribute("x", "100"), Not(Succeeds()));
+  EXPECT_THAT(StateOf(view), Eq(before));
+  EXPECT_THAT(rect.getAttribute("x"), Optional(Eq("10")));
+
+  EXPECT_THAT(rect.setAttribute("x", "20"), Succeeds());
+  EXPECT_THAT(view.sourceText(), Eq(ApplyToText(source, {"10", "20"})));
+  rect.removeAttribute("x");
+  EXPECT_THAT(view.sourceText(), Eq(InSvg("<rect id=\"r\"/>")));
+  EXPECT_THAT(rect.setAttribute("x", "30"), Succeeds());
+  EXPECT_THAT(view.sourceText(), testing::SizeIs(options.maximumSourceSize));
+  EXPECT_THAT(DifferencesInContent(view), IsEmpty());
+}
+
 }  // namespace
 }  // namespace donner::svg::source
