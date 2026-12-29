@@ -153,6 +153,60 @@ bool DrawsWhitespace(const Registry& registry, Entity element) {
   return false;
 }
 
+bool IsFromEntity(const Registry& registry, Entity node) {
+  const auto* lengths = registry.try_get<SourceNodeLengths>(node);
+  return lengths != nullptr && lengths->fromEntityExpansion;
+}
+
+/// The nearest sibling of \p node in the source, in the direction of \p step.
+Entity NearestSourceSibling(const Registry& registry, Entity node,
+                            Entity (TreeComponent::*step)() const) {
+  Entity sibling = (registry.get<TreeComponent>(node).*step)();
+  while (sibling != entt::null && !IsXmlSourceEntity(registry, sibling)) {
+    sibling = (registry.get<TreeComponent>(sibling).*step)();
+  }
+  return sibling;
+}
+
+/// Whether the reference that \p node comes from also made the node in front of it.
+bool ContinuesReference(const Registry& registry, Entity node) {
+  if (IsFromEntity(registry, node)) {
+    return registry.get<SourceNodeLengths>(node).totalBytes == 0;
+  }
+  const auto xmlNode = xml::XMLNode::TryCast(EntityHandle(const_cast<Registry&>(registry), node));
+  if (!xmlNode.has_value() || xmlNode->type() != xml::XMLNode::Type::Data ||
+      !StartsInsideEntity(*xmlNode)) {
+    return false;
+  }
+  const Entity previous = NearestSourceSibling(registry, node, &TreeComponent::previousSibling);
+  return previous != entt::null && IsFromEntity(registry, previous);
+}
+
+/// Whether \p node comes from a reference, or has text of a reference that also made other nodes.
+bool SharesReference(const Registry& registry, Entity node) {
+  if (IsFromEntity(registry, node) || ContinuesReference(registry, node)) {
+    return true;
+  }
+  const Entity next = NearestSourceSibling(registry, node, &TreeComponent::nextSibling);
+  return next != entt::null && ContinuesReference(registry, next);
+}
+
+/// Whether \p change needs another text for a part of a reference. The source has the reference
+/// only as a whole.
+bool ChangesPartOfReference(const Registry& registry, const TreeChange& change) {
+  switch (change.kind) {
+    case TreeChangeKind::SetAttribute:
+    case TreeChangeKind::RemoveAttribute: return IsFromEntity(registry, change.node.entity());
+    case TreeChangeKind::ReplaceText: return SharesReference(registry, change.node.entity());
+    case TreeChangeKind::RemoveNode: return SharesReference(registry, change.child.entity());
+    case TreeChangeKind::InsertNode:
+      return IsFromEntity(registry, change.node.entity()) ||
+             (change.reference.valid() && ContinuesReference(registry, change.reference.entity()));
+    case TreeChangeKind::ReplaceElementKeepingChildren: return false;
+  }
+  return false;
+}
+
 std::optional<std::string> NewlineIndentValue(const Registry& registry, Entity node) {
   if (node == entt::null || !registry.valid(node)) {
     return std::nullopt;
@@ -162,7 +216,7 @@ std::optional<std::string> NewlineIndentValue(const Registry& registry, Entity n
     return std::nullopt;
   }
   const std::optional<RcString> value = xmlNode->value();
-  if (!value.has_value() || !IsWhitespaceOnly(*value)) {
+  if (!value.has_value() || !IsWhitespaceOnly(*value) || SharesReference(registry, node)) {
     return std::nullopt;
   }
   const char first = std::string_view(*value).front();
@@ -1632,6 +1686,10 @@ Expected<void, DomError> CheckInsertNode(SourceViewImpl& impl, Pending& pending,
 
 Expected<void, DomError> CheckOneChange(SourceViewImpl& impl, Pending& pending,
                                         const TreeChange& change) {
+  if (ChangesPartOfReference(impl.registry(), change) &&
+      WorkingAttachedToRoot(impl.registry(), pending, impl.rootEntity(), change.node.entity())) {
+    return Refuse("The content of an entity cannot be changed through a reference");
+  }
   switch (change.kind) {
     case TreeChangeKind::SetAttribute: return CheckSetAttribute(impl, pending, change);
     case TreeChangeKind::RemoveAttribute: return CheckRemoveAttribute(impl, pending, change);
@@ -1694,11 +1752,18 @@ void EnsureWideParentBlocksForWorkingLengths(Registry& reg, const Pending& pendi
   }
 }
 
-void FlushSubtreeLengthsAndBlocks(xml::XMLDocument& xmlDoc, Registry& reg, Pending& pending) {
+void FlushSubtreeLengthsAndBlocks(SourceViewImpl& impl, Pending& pending) {
+  Registry& reg = impl.registry();
+  xml::XMLDocument xmlDoc = impl.document.xmlDocument();
   for (const auto& [entity, bytes] : pending.initSubtreeBytes) {
     if (reg.valid(entity) && bytes.has_value() && pending.workingLengths.contains(entity)) {
       EnsureXmlElementSubtree(xmlDoc, reg, entity);
-      (void)AssignSubtreeLengthsFromSource(reg, entity, *bytes);
+      // INVARIANT: Only the original text of a node that was removed can have references to
+      // declared entities. The writer writes the content of the entities.
+      const bool hasReferences = impl.hasDoctypeOrEntities && ContainsEntityReference(*bytes);
+      bool hasEntityExpanded = false;
+      (void)AssignSubtreeLengthsFromSource(reg, entity, *bytes, &hasEntityExpanded, hasReferences);
+      impl.hasEntityExpandedElements |= hasEntityExpanded;
     }
   }
   for (const auto& [parent, range] : pending.dirtyParentBlocks) {
@@ -1709,7 +1774,8 @@ void FlushSubtreeLengthsAndBlocks(xml::XMLDocument& xmlDoc, Registry& reg, Pendi
   EnsureWideParentBlocksForWorkingLengths(reg, pending);
 }
 
-void FlushWorkingLengths(xml::XMLDocument xmlDoc, Registry& reg, Pending& pending) {
+void FlushWorkingLengths(SourceViewImpl& impl, Pending& pending) {
+  Registry& reg = impl.registry();
   for (const Entity entity : pending.erasedLengths) {
     if (reg.valid(entity) && !pending.workingLengths.contains(entity)) {
       reg.remove<SourceNodeLengths>(entity);
@@ -1725,7 +1791,7 @@ void FlushWorkingLengths(xml::XMLDocument xmlDoc, Registry& reg, Pending& pendin
     }
     reg.emplace_or_replace<SourceNodeLengths>(entity, updated);
   }
-  FlushSubtreeLengthsAndBlocks(xmlDoc, reg, pending);
+  FlushSubtreeLengthsAndBlocks(impl, pending);
 }
 
 bool AllChangesShareFastGroupTarget(const std::vector<TreeChange>& group, TreeChangeKind kind,
@@ -1859,8 +1925,8 @@ Expected<void, DomError> SourceViewImpl::checkChanges(std::vector<TreeChange>& g
   if (suppressObserver) {
     return {};
   }
-  if (!lengthsValid || hasEntityExpandedElements) {
-    return Refuse("Direct tree edits are unavailable when entity declarations expand to markup");
+  if (!lengthsValid) {
+    return Refuse("The positions of the nodes in the source are not known");
   }
   if (!hasLengthsInsideSource()) {
     return Refuse("The stored source positions do not fit the source text");
@@ -1901,7 +1967,7 @@ void SourceViewImpl::commitChanges() {
   pendingCommit.reset();
   Registry& reg = registry();
   ApplyPendingDropsAndCaches(reg, pending);
-  FlushWorkingLengths(document.xmlDocument(), reg, pending);
+  FlushWorkingLengths(*this, pending);
   const std::size_t commitDeltasStart = pendingByteDeltas.size();
   for (SourceByteDelta& delta : pending.byteDeltas) {
     if (pending.useInPlaceDeltas) {
