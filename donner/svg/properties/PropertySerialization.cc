@@ -17,6 +17,7 @@
 #include "donner/css/Color.h"
 #include "donner/css/Serialize.h"
 #include "donner/css/parser/ColorParser.h"
+#include "donner/css/parser/CssMathParser.h"
 #include "donner/css/parser/ValueParser.h"
 #include "donner/svg/properties/PropertyRegistry.h"
 
@@ -25,15 +26,16 @@ namespace donner::svg {
 namespace {
 
 /// How the parts of a value get their canonical text. Every rule writes keywords and units in
-/// lowercase.
+/// lowercase. A length that `calc()` gives without relative units becomes its result.
 enum class TextRule {
-  Keyword,     ///< Nothing else changes.
-  Length,      ///< Zero gets the unit `px`.
-  Size,        ///< Every number gets the unit `px`.
-  Opacity,     ///< A percentage becomes a number.
-  Color,       ///< Functions and hex colors become `rgb()` or `rgba()`.
-  Dashes,      ///< Commas separate the values.
-  PaintOrder,  ///< Keywords that follow from the others are left out.
+  Keyword,         ///< Nothing else changes.
+  Length,          ///< Zero gets the unit `px`.
+  Size,            ///< Every number gets the unit `px`.
+  LengthOrNumber,  ///< Numbers stay.
+  Opacity,         ///< A percentage becomes a number.
+  Color,           ///< Functions and hex colors become `rgb()` or `rgba()`.
+  Dashes,          ///< Commas separate the values.
+  PaintOrder,      ///< Keywords that follow from the others are left out.
 };
 
 std::uint64_t& ComponentReads() {
@@ -65,9 +67,9 @@ std::optional<TextRule> RuleOf(std::string_view name) {
           {"stop-opacity", TextRule::Opacity},
           {"stroke", TextRule::Color},
           {"stroke-dasharray", TextRule::Dashes},
-          {"stroke-dashoffset", TextRule::Keyword},
+          {"stroke-dashoffset", TextRule::LengthOrNumber},
           {"stroke-opacity", TextRule::Opacity},
-          {"stroke-width", TextRule::Keyword},
+          {"stroke-width", TextRule::LengthOrNumber},
           {"text-decoration-color", TextRule::Color},
           {"width", TextRule::Size},
           {"x", TextRule::Length},
@@ -166,6 +168,24 @@ css::ComponentValue CanonicalNumeric(TextRule rule, const css::ComponentValue& v
                                 : SerializeNumber(number));
 }
 
+bool HasLengths(TextRule rule) {
+  return rule == TextRule::Length || rule == TextRule::Size || rule == TextRule::LengthOrNumber ||
+         rule == TextRule::Dashes;
+}
+
+css::ComponentValue CanonicalMath(const css::ComponentValue& value) {
+  const auto length = css::parser::ParseMathLength(value, /*allowPercentage=*/true,
+                                                   /*allowNumber=*/true);
+  if (length.hasError() || length.result().hasMathExpr()) {
+    return value;
+  }
+  // INVARIANT: The parser gives the largest number for infinity, which must not become the text.
+  if (IsTooLarge(length.result().value)) {
+    return value;
+  }
+  return ComponentFrom("calc(" + SerializeLength(length.result()) + ")");
+}
+
 css::ComponentValue CanonicalComponent(TextRule rule, const css::ComponentValue& value) {
   ++ComponentReads();
   if (const auto* ident = value.tryGetToken<css::Token::Ident>()) {
@@ -174,6 +194,9 @@ css::ComponentValue CanonicalComponent(TextRule rule, const css::ComponentValue&
   }
   if (const std::optional<double> number = NumberIn(value)) {
     return CanonicalNumeric(rule, value, *number);
+  }
+  if (HasLengths(rule) && css::parser::IsMathFunction(value)) {
+    return CanonicalMath(value);
   }
   return rule == TextRule::Color ? CanonicalColor(value) : value;
 }
