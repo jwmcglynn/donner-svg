@@ -23,6 +23,7 @@
 #include "donner/base/ParseDiagnostic.h"
 #include "donner/base/ParseResult.h"
 #include "donner/base/ParseWarningSink.h"
+#include "donner/base/RcString.h"
 #include "donner/base/tests/DomErrorTestUtils.h"
 #include "donner/base/xml/XMLNode.h"
 #include "donner/base/xml/components/TreeComponent.h"
@@ -31,6 +32,8 @@
 #include "donner/svg/SVGElement.h"
 #include "donner/svg/components/DocumentResourceFamilyBudget.h"
 #include "donner/svg/components/ParsedPayloadResourceBudget.h"
+#include "donner/svg/components/StylesheetComponent.h"
+#include "donner/svg/components/text/TextComponent.h"
 #include "donner/svg/source/SourceView.h"
 #include "donner/svg/source/tests/SourceViewTestUtils.h"
 #include "donner/svg/tests/DocumentParityCheck.h"
@@ -545,6 +548,27 @@ INSTANTIATE_TEST_SUITE_P(
                                {std::string(5000, '1'), std::string(5000, '2')}}),
     CaseName<testing::TestParamInfo<BudgetCase>>);
 
+SVGElement Find(SVGDocument& document, std::string_view selector) {
+  return document.querySelector(selector).value();
+}
+
+/// The contents that the `<text>` and `<style>` elements of \p document use, which can be missing
+/// although the document has the text nodes.
+std::vector<RcString> ContentsInUse(SVGDocument& document) {
+  std::vector<RcString> contents;
+  for (const SVGElement& element : document.querySelectorAll("text, style")) {
+    const EntityHandle handle = element.entityHandle();
+    if (const auto* text = handle.try_get<components::TextComponent>()) {
+      contents.push_back(text->text);
+    } else if (const auto* style = handle.try_get<components::StylesheetComponent>()) {
+      contents.push_back(style->text);
+    } else {
+      contents.emplace_back();
+    }
+  }
+  return contents;
+}
+
 /// A document with two elements that share the budget for parsed values.
 class SharedValueBudgetTest : public testing::Test {
 protected:
@@ -567,6 +591,8 @@ protected:
     SourceView parsed = open(std::string(view.sourceText()));
     EXPECT_THAT(tests::CompareDocumentsParity(view.document(), parsed.document(), 0).mismatches,
                 IsEmpty());
+    EXPECT_THAT(ContentsInUse(view.document()), Eq(ContentsInUse(parsed.document())));
+    EXPECT_THAT(BytesOfParsedValues(view.document()), Eq(BytesOfParsedValues(parsed.document())));
   }
 
   static inline const std::string kLong = std::string(2000, '1');
@@ -619,6 +645,19 @@ TEST_P(SharedValueBudgetWithContentsTest, SetsTheValuesOfAnOpenedElementOnceTher
   EXPECT_THAT(ApplyToPane(view, {"x=\"" + kLong, "x=\"0"}), IsAccepted());
   EXPECT_THAT(view.sourceText(), Eq(text("0")));
   EXPECT_THAT(DifferencesFromFreshParse(view, 0), IsEmpty());
+  expectSameAsOpened(view);
+}
+
+/// As in a document that is opened, an element without room has no contents either.
+TEST_P(SharedValueBudgetWithContentsTest, RemovesTheContentsOfAnElementWithoutRoom) {
+  SourceView view = open(text("0"));
+  EXPECT_THAT(ApplyToPane(view, {"x=\"0", "x=\"" + kLong}), IsAccepted());
+  EXPECT_THAT(view.sourceText(), Eq(text(kLong)));
+  expectSameAsOpened(view);
+
+  EXPECT_THAT(Find(view.document(), "rect").setAttribute("x", "0"), Succeeds());
+  EXPECT_THAT(view.sourceText(), Eq(text("0")));
+  expectSameAsOpened(view);
 }
 
 TEST_P(SharedValueBudgetWithContentsTest, SetsTheValuesOfATypedElementOnceThereIsRoom) {
@@ -634,6 +673,7 @@ TEST_P(SharedValueBudgetWithContentsTest, SetsTheValuesOfATypedElementOnceThereI
 
   EXPECT_THAT(ApplyToPane(view, {"x=\"" + kLong, "x=\"0"}), IsAccepted());
   EXPECT_THAT(DifferencesFromFreshParse(view, 0), IsEmpty());
+  expectSameAsOpened(view);
 }
 
 INSTANTIATE_TEST_SUITE_P(Elements, SharedValueBudgetWithContentsTest,
@@ -648,14 +688,7 @@ TEST_F(SharedValueBudgetTest, RemovesTheValuesOfALaterElementWithoutRoom) {
   EXPECT_THAT(ApplyToPane(view, {"x=\"0", "x=\"" + kLong}),
               AllOf(IsAccepted(), Not(HasNoDiagnostic())));
   EXPECT_THAT(view.sourceText(), Eq(text(kLong)));
-  SourceView parsed = open(text(kLong));
-  EXPECT_THAT(tests::CompareDocumentsParity(view.document(), parsed.document(), 0).mismatches,
-              IsEmpty());
-  EXPECT_THAT(BytesOfParsedValues(view.document()), Eq(BytesOfParsedValues(parsed.document())));
-}
-
-SVGElement Find(SVGDocument& document, std::string_view selector) {
-  return document.querySelector(selector).value();
+  expectSameAsOpened(view);
 }
 
 /// A long value that is set on the canvas.
