@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -167,17 +168,10 @@ bool IsValidNameToken(std::string_view name) {
   return true;
 }
 
-bool IsValidXmlAttributeName(const xml::XMLQualifiedNameRef& attributeName) {
-  const std::string name = attributeName.toString();
-  const std::string_view view = name;
-  const std::size_t colon = view.find(':');
-  if (colon == std::string_view::npos) {
-    return IsValidNameToken(view);
-  }
-  const std::string_view prefix = view.substr(0, colon);
-  const std::string_view localName = view.substr(colon + 1);
-  return localName.find(':') == std::string_view::npos && IsValidNameToken(prefix) &&
-         IsValidNameToken(localName);
+/// The type of \p entity, or `std::nullopt` if it is not an XML node.
+std::optional<xml::XMLNodeType> XmlTypeOf(const Registry& registry, Entity entity) {
+  const auto* type = registry.try_get<xml::components::XMLNodeTypeComponent>(entity);
+  return type != nullptr ? std::make_optional(type->type()) : std::nullopt;
 }
 
 struct SimulatedTreeState {
@@ -249,7 +243,7 @@ Expected<void, DomError> ValidateAttributeChange(SimulatedTreeState& state,
   if (!state.isValidInRegistry(change.node)) {
     return MakeDomError(DomErrorType::NotFoundError, "Target node is invalid");
   }
-  if (!IsValidXmlAttributeName(change.attributeName)) {
+  if (!IsValidXmlName(change.attributeName)) {
     return MakeDomError(DomErrorType::InvalidCharacterError, "Invalid attribute name");
   }
   const Entity entity = change.node.entity();
@@ -273,6 +267,10 @@ Expected<void, DomError> ValidateInsertChange(SimulatedTreeState& state, const T
   }
   if (state.rootEntity != entt::null && change.child.entity() == state.rootEntity) {
     return MakeDomError(DomErrorType::HierarchyRequestError, "Cannot insert document root");
+  }
+  if (auto ok = CheckInsertedNode(state.registry, change.node.entity(), change.child.entity());
+      !ok) {
+    return ok;
   }
   if (state.isAncestorOrSelf(change.child.entity(), change.node.entity())) {
     return MakeDomError(DomErrorType::HierarchyRequestError,
@@ -978,6 +976,37 @@ void FinishChanges(TreeMutationContext& ctx, std::shared_ptr<TreeObserver> obser
 }
 
 }  // namespace
+
+bool IsValidXmlName(const xml::XMLQualifiedNameRef& name) {
+  const std::string_view localName = name.name;
+  if (!name.namespacePrefix.empty()) {
+    return IsValidNameToken(name.namespacePrefix) && IsValidNameToken(localName);
+  }
+  const std::size_t colon = localName.find(':');
+  if (colon == std::string_view::npos) {
+    return IsValidNameToken(localName);
+  }
+  return IsValidNameToken(localName.substr(0, colon)) &&
+         IsValidNameToken(localName.substr(colon + 1));
+}
+
+Expected<void, DomError> CheckInsertedNode(const Registry& registry, Entity parent, Entity child) {
+  const std::optional<xml::XMLNodeType> parentType = XmlTypeOf(registry, parent);
+  if (parentType && parentType != xml::XMLNodeType::Element &&
+      parentType != xml::XMLNodeType::Document) {
+    return MakeDomError(DomErrorType::HierarchyRequestError,
+                        "Only an element or the document can have children");
+  }
+  const std::optional<xml::XMLNodeType> childType = XmlTypeOf(registry, child);
+  if (childType == xml::XMLNodeType::Document) {
+    return MakeDomError(DomErrorType::HierarchyRequestError, "Cannot insert a document");
+  }
+  if (childType == xml::XMLNodeType::Element &&
+      !IsValidXmlName(registry.get<TreeComponent>(child).tagName())) {
+    return MakeDomError(DomErrorType::InvalidCharacterError, "Invalid element name");
+  }
+  return {};
+}
 
 Expected<void, DomError> ExecuteTreeChanges(Registry& registry, std::vector<TreeChange>& group) {
   if (group.empty()) {

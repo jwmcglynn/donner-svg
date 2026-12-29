@@ -25,6 +25,7 @@
 #include "donner/base/xml/components/AttributesComponent.h"
 #include "donner/base/xml/components/TreeComponent.h"
 #include "donner/base/xml/components/TreeMutationContext.h"
+#include "donner/base/xml/components/TreeObserver.h"
 #include "donner/base/xml/components/XMLDocumentContext.h"
 #include "donner/base/xml/components/XMLNamespaceContext.h"
 #include "donner/base/xml/components/XMLValueComponent.h"
@@ -826,6 +827,9 @@ void XMLNode::setAttribute(const XMLQualifiedNameRef& name, std::string_view val
     (void)donner::components::ExecuteTreeChanges(*handle.registry(), group);
     return;
   }
+  if (!donner::components::IsValidXmlName(name)) {
+    return;
+  }
   std::shared_ptr<void> writeBatch =
       ctx.modelHooks.acquireWriteBatch ? ctx.modelHooks.acquireWriteBatch() : nullptr;
   handle.get_or_emplace<AttributesComponent>().setAttribute(*handle.registry(), name,
@@ -972,6 +976,16 @@ Expected<void, DomError> CheckCanInsertXmlChild(EntityHandle parent, EntityHandl
                                RcString("Cannot insert a node into itself or its descendant")});
   }
   return referenceNode ? CheckIsXmlChild(parent, referenceNode) : Expected<void, DomError>();
+}
+
+/// Check everything about an insertion that does not depend on an observer.
+Expected<void, DomError> CheckInsertion(EntityHandle parent, EntityHandle newNode,
+                                        EntityHandle referenceNode) {
+  if (auto ok = CheckCanInsertXmlChild(parent, newNode, referenceNode); !ok) {
+    return ok;
+  }
+  return donner::components::CheckInsertedNode(*parent.registry(), parent.entity(),
+                                               newNode.entity());
 }
 
 bool IsText(const XMLNode& node) {
@@ -1127,8 +1141,7 @@ void ReportInsertion(const XMLNode& inserted, const std::function<void()>& chang
 Expected<void, DomError> XMLNode::insertBefore(const XMLNode& newNode,
                                                std::optional<XMLNode> referenceNode) {
   const EntityHandle refHandle = referenceNode ? referenceNode->liveHandle() : EntityHandle();
-  Expected<void, DomError> result =
-      CheckCanInsertXmlChild(liveHandle(), newNode.liveHandle(), refHandle);
+  Expected<void, DomError> result = CheckInsertion(liveHandle(), newNode.liveHandle(), refHandle);
   if (result && newNode.liveHandle().entity() != refHandle.entity()) {
     ReportInsertion(newNode, [&] { result = insertBeforeWithoutReport(newNode, referenceNode); });
   }
@@ -1137,7 +1150,7 @@ Expected<void, DomError> XMLNode::insertBefore(const XMLNode& newNode,
 
 Expected<void, DomError> XMLNode::appendChild(const XMLNode& child) {
   Expected<void, DomError> result =
-      CheckCanInsertXmlChild(liveHandle(), child.liveHandle(), EntityHandle());
+      CheckInsertion(liveHandle(), child.liveHandle(), EntityHandle());
   if (result) {
     ReportInsertion(child, [&] { result = appendChildWithoutReport(child); });
   }
@@ -1146,7 +1159,7 @@ Expected<void, DomError> XMLNode::appendChild(const XMLNode& child) {
 
 Expected<void, DomError> XMLNode::replaceChild(const XMLNode& newChild, const XMLNode& oldChild) {
   Expected<void, DomError> result =
-      CheckCanInsertXmlChild(liveHandle(), newChild.liveHandle(), oldChild.liveHandle());
+      CheckInsertion(liveHandle(), newChild.liveHandle(), oldChild.liveHandle());
   if (result && newChild.liveHandle().entity() != oldChild.liveHandle().entity()) {
     ReportInsertion(newChild, [&] { result = replaceChildWithoutReport(newChild, oldChild); });
   }

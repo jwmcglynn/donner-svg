@@ -240,10 +240,11 @@ public:
    are checked again if it added changes.
 3. Change the tree, update the typed state, call `commit`, and raise the document revision once.
 
-`xml::XMLNode` uses the same function, so there is no second way to change a tree that belongs to an
-SVG document. SVG code does not depend on source editing: the tree calls the observer, and the SVG
-layer registers `applyAttribute` and `applyContents` for its elements. The lifetime of removed nodes
-stays with the node collector and is not part of this interface.
+`xml::XMLNode` uses the same function if an observer is attached. Without one it checks the names and
+the types of the nodes in the same way and then changes the tree. SVG code does not depend on source
+editing: the tree calls the observer, and the SVG layer registers `applyAttribute` and
+`applyContents` for its elements. The lifetime of removed nodes stays with the node collector and is
+not part of this interface.
 
 ### Embedded mode
 
