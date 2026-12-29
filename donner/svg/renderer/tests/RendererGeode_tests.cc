@@ -1310,6 +1310,137 @@ INSTANTIATE_TEST_SUITE_P(EveryPopThatRetires, FrameEncoderCloseFailureTest,
                            return std::string(info.param);
                          });
 
+/// A clip of the box from the origin to \p extent.
+ResolvedClip SquareClip(double extent) {
+  ResolvedClip clip;
+  clip.clipRect = Box2d({0.0, 0.0}, {extent, extent});
+  return clip;
+}
+
+/// Pushes a turned clip that is too large for exact edges, which needs the size of the target.
+void PushHugeTurnedClip(RendererGeode& renderer) {
+  renderer.setTransform(Transform2d::Rotate(0.5));
+  renderer.pushClip(SquareClip(1e13));
+  renderer.setTransform(Transform2d());
+}
+
+/// Opens each kind of scope in a frame that draws nothing, and closes it again.
+///
+/// The first parameter is the kind of scope, the second is why the frame draws nothing.
+class ScopeInALostFrameTest
+    : public RendererGeodeTest,
+      public testing::WithParamInterface<std::tuple<const char*, const char*>> {
+protected:
+  /// Opens the scope. Returns whether \ref closeScope must close it.
+  static bool openScope(RendererGeode& renderer, std::string_view kind) {
+    if (kind == "Clip") {
+      renderer.pushClip(SquareClip(48.0));
+    } else if (kind == "HugeTurnedClip") {
+      PushHugeTurnedClip(renderer);
+    } else if (kind == "Layer") {
+      renderer.pushIsolatedLayer(0.8, MixBlendMode::Normal);
+    } else if (kind == "BlendedLayer") {
+      renderer.pushIsolatedLayer(0.8, MixBlendMode::Multiply);
+    } else if (kind == "Filter") {
+      renderer.pushFilterLayer(components::FilterGraph{},
+                               Box2d({0, 0}, {kViewportSize, kViewportSize}));
+    } else if (kind == "PatternTile") {
+      return renderer.beginPatternTile(Box2d({0, 0}, {32, 32}), Transform2d());
+    } else {
+      renderer.pushMask(std::nullopt, MaskType::Luminance);
+      if (kind == "MaskComposite") {
+        renderer.pushMaskCompositeLayer(MaskComposite::Intersect);
+      }
+    }
+    return true;
+  }
+
+  static void closeScope(RendererGeode& renderer, std::string_view kind) {
+    if (kind == "Clip" || kind == "HugeTurnedClip") {
+      renderer.popClip();
+    } else if (kind == "Layer" || kind == "BlendedLayer") {
+      renderer.popIsolatedLayer();
+    } else if (kind == "Filter") {
+      renderer.popFilterLayer();
+    } else if (kind == "PatternTile") {
+      renderer.endPatternTile(/*forStroke=*/false, std::nullopt);
+    } else {
+      if (kind == "MaskComposite") {
+        renderer.popMaskCompositeLayer();
+      }
+      renderer.transitionMaskToContent();
+      renderer.popMask();
+    }
+  }
+};
+
+TEST_P(ScopeInALostFrameTest, ClosesWithoutALiveTarget) {
+  const auto [kind, reason] = GetParam();
+  std::shared_ptr<geode::GeodeDevice> device = geode::GeodeDevice::CreateHeadless();
+  ASSERT_THAT(device, testing::NotNull());
+  RendererGeode renderer(device);
+  const bool abandonedInScope = std::string_view(reason) == "AbandonedInScope";
+  if (std::string_view(reason) == "RefusedTarget") {
+    renderer.replaceSurfaceBudgetLimitsForTesting({.bytes = 1u});
+  } else if (!abandonedInScope) {
+    renderer.injectDeviceLossForTesting();
+  }
+  beginFrame(renderer);
+  ASSERT_THAT(renderer.hasActiveDrawingEncoderForTesting(), testing::Eq(abandonedInScope));
+
+  renderer.pushClip(SquareClip(60.0));
+  const bool opened = openScope(renderer, kind);
+  renderer.pushClip(SquareClip(40.0));
+  renderer.setPaint(solidFill(css::RGBA(255, 255, 255, 255)));
+  renderer.drawRect(Box2d({0, 0}, {kViewportSize, kViewportSize}), StrokeParams{});
+  if (abandonedInScope) {
+    renderer.pushIsolatedLayer(0.8, MixBlendMode::Normal);
+    renderer.injectFrameEncoderCloseFailureForTesting();
+    renderer.popIsolatedLayer();
+    ASSERT_THAT(renderer.deviceLost(), testing::IsTrue());
+  }
+  renderer.popClip();
+  if (opened) {
+    closeScope(renderer, kind);
+  }
+  renderer.popClip();
+  EXPECT_THAT(renderer.hasActiveDrawingEncoderForTesting(), testing::IsFalse());
+  renderer.endFrame();
+  EXPECT_THAT(renderer.takeSnapshot().empty(), testing::IsTrue());
+
+  if (!device->isDeviceLost()) {
+    renderer.replaceSurfaceBudgetLimitsForTesting({});
+    beginFrame(renderer);
+    renderer.setPaint(solidFill(css::RGBA(255, 0, 0, 255)));
+    renderer.drawRect(Box2d({0, 0}, {kViewportSize, kViewportSize}), StrokeParams{});
+    renderer.endFrame();
+    EXPECT_THAT(PixelAt(renderer.takeSnapshot(), 62, 62), RgbaEq(255, 0, 0, 255))
+        << "The next frame must have a target again and no clip of the lost one";
+  }
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    EveryScope, ScopeInALostFrameTest,
+    testing::Combine(testing::Values("Clip", "HugeTurnedClip", "Layer", "BlendedLayer", "Filter",
+                                     "PatternTile", "Mask", "MaskComposite"),
+                     testing::Values("RefusedTarget", "LostDevice", "AbandonedInScope")),
+    [](const testing::TestParamInfo<std::tuple<const char*, const char*>>& info) {
+      return std::string(std::get<0>(info.param)) + "_" + std::get<1>(info.param);
+    });
+
+/// A renderer that never began a frame has no target, and may have no device.
+TEST_F(RendererGeodeTest, ClipsOutsideAFrameNeedNoTarget) {
+  for (const bool hasDevice : {true, false}) {
+    SCOPED_TRACE(testing::Message() << "hasDevice=" << hasDevice);
+    RendererGeode renderer(hasDevice ? sharedDevice() : nullptr);
+    renderer.pushClip(SquareClip(48.0));
+    PushHugeTurnedClip(renderer);
+    renderer.popClip();
+    renderer.popClip();
+    EXPECT_THAT(renderer.hasActiveDrawingEncoderForTesting(), testing::IsFalse());
+  }
+}
+
 /// An encoder that refused its first operation holds no command, like one that was never used, but
 /// everything recorded after the refusal is missing. The layer's pop has to abandon the frame.
 TEST_F(RendererGeodeTest, ARefusedFirstOperationAbandonsTheFrame) {
