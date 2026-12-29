@@ -4432,6 +4432,31 @@ TEST(EditorWindowTest, HiddenWindowIgnoresHostInput) {
   window.endFrame();
 }
 
+/// ImGui registers its monitor callback for hidden windows too. If a window leaves it registered,
+/// the next change of the displays calls it without an ImGui context.
+TEST(EditorWindowTest, HiddenWindowRemovesMonitorCallbackWhenDestroyed) {
+  // Outside macOS, GLFW terminates with the last window, which also clears its callbacks. This
+  // window keeps GLFW running.
+  EditorWindow keepsGlfwRunning(EditorWindowOptions{
+      .title = "Other window", .initialWidth = 64, .initialHeight = 64, .visible = false});
+  ASSERT_THAT(keepsGlfwRunning.valid(), testing::IsTrue());
+  // It registers the callback too. Only the callback of the second window counts here.
+  glfwSetMonitorCallback(nullptr);
+  ImGuiContext* const otherContext = ImGui::GetCurrentContext();
+  ImGui::SetCurrentContext(nullptr);
+
+  {
+    EditorWindow window(EditorWindowOptions{.title = "Monitor callback test",
+                                            .initialWidth = 64,
+                                            .initialHeight = 64,
+                                            .visible = false});
+    EXPECT_THAT(window.valid(), testing::IsTrue());
+  }
+
+  ImGui::SetCurrentContext(otherContext);
+  EXPECT_THAT(glfwSetMonitorCallback(nullptr), testing::IsNull());
+}
+
 #if defined(__linux__)
 // Only here, because an offscreen window uses no display on Linux, even if it counts as visible.
 TEST(EditorWindowTest, VisibleWindowReceivesHostInput) {

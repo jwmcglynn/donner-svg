@@ -2411,15 +2411,50 @@ bool HasMarkup(std::string_view text) {
   return hasMarkup;
 }
 
+/// The first token of \p text.
+std::optional<XMLToken> FirstToken(std::string_view text) {
+  std::optional<XMLToken> first;
+  Tokenize(text, [&first](const XMLToken& token) {
+    if (!first.has_value()) {
+      first = token;
+    }
+  });
+  return first;
+}
+
+/// True if \p comment starts or ends somewhere else in the source once \p range in it is replaced.
+bool CommentEditMovesEnd(const XMLDocument& document, const XMLNode& comment, SourceEditRange range,
+                         std::string_view replacement) {
+  const std::optional<SourceEditRange> span = NodeSpanInCurrentCoords(comment);
+  if (!span.has_value() || !ContainsEditRange(*span, range)) {
+    return false;
+  }
+  const std::string_view source = document.source();
+  const std::string_view old = source.substr(span->start, span->end - span->start);
+  std::string edited(source.substr(span->start, range.start - span->start));
+  edited.append(replacement).append(source.substr(range.end, span->end - range.end));
+
+  const std::optional<XMLToken> before = FirstToken(old);
+  const std::optional<XMLToken> after = FirstToken(edited);
+  if (!before.has_value() || !after.has_value() || before->type != after->type) {
+    return true;
+  }
+  return after->type == XMLTokenType::Comment &&
+         old.size() - before->range.end.offset.value() !=
+             edited.size() - after->range.end.offset.value();
+}
+
 /**
  * True if the edit can change which nodes the parent of the text has, so that its element has to be
  * parsed again instead of the text: the edit leaves no text, or the text then contains markup. The
- * markup can also be a tag that is closed in another text of the element.
+ * markup can also be a tag that is closed in another text of the element. In a comment, only its
+ * end is markup.
  */
 bool TextEditChangesStructure(const XMLDocument& document, const TextNodeEdit& edit,
                               SourceEditRange range, std::string_view replacement) {
   if (edit.kind != TextNodeEditKind::ParsedPcdata) {
-    return false;
+    return edit.node.type() == XMLNode::Type::Comment &&
+           CommentEditMovesEnd(document, edit.node, range, replacement);
   }
   const std::optional<SourceEditRange> textRange = GetTextNodeSourceRange(document, edit);
   if (!textRange.has_value() || !ContainsEditRange(*textRange, range)) {
@@ -2819,6 +2854,38 @@ bool HasPendingFailureInContent(const XMLDocument& document, SourceEditRange ele
   });
 }
 
+/// True if the source has a comment start or a comment end more or less once \p range is replaced.
+bool AddsOrRemovesCommentEnd(std::string_view source, SourceEditRange range,
+                             std::string_view replacement) {
+  // INVARIANT: Look at the three characters on both sides too. `<!--` and `-->` can be typed one
+  // character at a time.
+  constexpr std::size_t kContext = 3;
+  const std::size_t start = range.start - std::min(range.start, kContext);
+  const std::string_view after = source.substr(range.end, kContext);
+  const std::string_view before = source.substr(start, range.end + after.size() - start);
+  std::string edited(source.substr(start, range.start - start));
+  edited.append(replacement).append(after);
+
+  const auto hasStart = [](std::string_view text) {
+    bool hasComment = false;
+    Tokenize(std::string(text) + "-->", [&hasComment](const XMLToken& token) {
+      hasComment |= token.type == XMLTokenType::Comment;
+    });
+    return hasComment;
+  };
+  const auto hasEnd = [](std::string_view text) {
+    return FirstToken("<!--" + std::string(text))->type == XMLTokenType::Comment;
+  };
+  return hasStart(before) != hasStart(edited) || hasEnd(before) != hasEnd(edited);
+}
+
+SourceEditClassification ElementContentEdit(const XMLNode& element) {
+  return SourceEditClassification{
+      .elementSubtree =
+          ElementSubtreeEdit{.node = element, .untouched = {}, .includesOpeningTag = false},
+      .scope = ReparseScope::ElementSubtree};
+}
+
 /// The parent element of \p node if its source is well formed once \p range in it is replaced.
 std::optional<XMLNode> ParentThatParses(XMLDocument& document, const XMLSourceStore& store,
                                         const XMLNode& node, SourceEditRange range,
@@ -2867,10 +2934,7 @@ void IncludeContentInOpeningTagEdit(XMLDocument& document, const XMLSourceStore&
     }
     if (const std::optional<XMLNode> parent =
             ParentThatParses(document, store, edit.node, range, replacement)) {
-      classification = SourceEditClassification{
-          .elementSubtree =
-              ElementSubtreeEdit{.node = *parent, .untouched = {}, .includesOpeningTag = false},
-          .scope = ReparseScope::ElementSubtree};
+      classification = ElementContentEdit(*parent);
       return;
     }
   }
@@ -2885,7 +2949,15 @@ std::optional<LimitRefusal> PreflightSourceEdit(XMLDocument& document, XMLSource
                                                 SourceEditRange range,
                                                 const XMLEditIntent& intent) {
   if (classification.openingTag.has_value()) {
-    IncludeContentInOpeningTagEdit(document, store, classification, range, intent.replacement);
+    const std::optional<XMLNode> parent = RenameParent(classification.openingTag->node);
+    if (parent.has_value() &&
+        AddsOrRemovesCommentEnd(document.source(), range, intent.replacement)) {
+      // INVARIANT: Parse the parent again. Such an edit can also change the siblings of the
+      // element.
+      classification = ElementContentEdit(*parent);
+    } else {
+      IncludeContentInOpeningTagEdit(document, store, classification, range, intent.replacement);
+    }
   }
   if (classification.openingTag.has_value()) {
     std::optional<LimitRefusal> refusal =
@@ -4004,6 +4076,88 @@ void SetReplacementRefused(ApplySourceEditResult& result, const XMLSourceStore& 
       intent.range);
 }
 
+/// A source edit and what it changes in the document.
+struct ClassifiedSourceEdit {
+  XMLEditIntent intent;
+  SourceEditRange range;  //!< Range of `intent`.
+  SourceEditClassification classification;
+};
+
+/// Source range between the tags of the document element, if it has both.
+std::optional<SourceEditRange> RootContentRange(const XMLDocument& document) {
+  std::optional<XMLNode> root = document.root().firstChild();
+  while (root.has_value() && root->type() != XMLNode::Type::Element) {
+    root = root->nextSibling();
+  }
+  if (!root.has_value()) {
+    return std::nullopt;
+  }
+  const std::optional<SourceRange> openingTag = root->getOpeningTagLocation();
+  const std::optional<SourceRange> closingTag = root->getClosingTagLocation();
+  if (!openingTag.has_value() || !closingTag.has_value()) {
+    return std::nullopt;
+  }
+  return ResolveEditRange(SourceRange{.start = openingTag->end, .end = closingTag->start},
+                          document.source());
+}
+
+/**
+ * Leave the tags of the document element out of an edit that covers all or part of them without
+ * changing them, so that only the content is parsed again.
+ *
+ * @return The smaller edit, or `std::nullopt` if the edit does not touch the content, or if it
+ *   changes something in front of or behind the content.
+ */
+std::optional<ClassifiedSourceEdit> ExcludeRootTags(const XMLDocument& document,
+                                                    const XMLEditIntent& intent,
+                                                    SourceEditRange range) {
+  const std::optional<SourceEditRange> rootContent = RootContentRange(document);
+  if (!rootContent.has_value() || range.start > rootContent->end ||
+      range.end < rootContent->start) {
+    return std::nullopt;
+  }
+
+  const std::string_view source = document.source();
+  const SourceEditRange content{.start = std::max(range.start, rootContent->start),
+                                .end = std::min(range.end, rootContent->end)};
+  const std::string_view before = source.substr(range.start, content.start - range.start);
+  const std::string_view after = source.substr(content.end, range.end - content.end);
+  std::string_view replacement = intent.replacement;
+  if (!replacement.starts_with(before)) {
+    return std::nullopt;
+  }
+  replacement.remove_prefix(before.size());
+  if (!replacement.ends_with(after)) {
+    return std::nullopt;
+  }
+  replacement.remove_suffix(after.size());
+
+  return ClassifiedSourceEdit{
+      .intent = XMLEditIntent{.range = ToSourceRange(content),
+                              .replacement = replacement,
+                              .sourceVersion = intent.sourceVersion},
+      .range = content,
+      .classification = ClassifySourceEdit(document, content, replacement),
+  };
+}
+
+/// Classify \p intent. If only a smaller edit with the same result has a local scope, return that.
+ClassifiedSourceEdit ClassifyIntent(const XMLDocument& document, const XMLEditIntent& intent,
+                                    SourceEditRange range) {
+  ClassifiedSourceEdit edit{
+      .intent = intent,
+      .range = range,
+      .classification = ClassifySourceEdit(document, range, intent.replacement),
+  };
+  if (edit.classification.scope == ReparseScope::Document) {
+    std::optional<ClassifiedSourceEdit> smaller = ExcludeRootTags(document, intent, range);
+    if (smaller.has_value() && smaller->classification.scope != ReparseScope::Document) {
+      return std::move(*smaller);
+    }
+  }
+  return edit;
+}
+
 }  // namespace
 
 ApplySourceEditResult XMLDocument::applySourceEdit(const XMLEditIntent& intent) {
@@ -4021,8 +4175,8 @@ ApplySourceEditResult XMLDocument::applySourceEdit(const XMLEditIntent& intent) 
     return result;
   }
 
-  const std::optional<SourceEditRange> range = ResolveEditRange(intent.range, source());
-  if (!range.has_value()) {
+  const std::optional<SourceEditRange> requestedRange = ResolveEditRange(intent.range, source());
+  if (!requestedRange.has_value()) {
     result.diagnostic = MakeEditDiagnostic("Invalid source edit range", intent.range);
     return result;
   }
@@ -4033,9 +4187,9 @@ ApplySourceEditResult XMLDocument::applySourceEdit(const XMLEditIntent& intent) 
   treeMutations.freeRemovedNodes();
   const std::shared_ptr<void> removedNodes = treeMutations.retainRemovedNodes();
 
-  SourceEditClassification classification = ClassifySourceEdit(*this, *range, intent.replacement);
+  auto [edit, range, classification] = ClassifyIntent(*this, intent, *requestedRange);
   std::optional<LimitRefusal> refusal =
-      PreflightSourceEdit(*this, *store, classification, *range, intent);
+      PreflightSourceEdit(*this, *store, classification, range, edit);
   result.scope = classification.scope;
   if (refusal.has_value()) {
     result.diagnostic = std::move(refusal->diagnostic);
@@ -4045,17 +4199,16 @@ ApplySourceEditResult XMLDocument::applySourceEdit(const XMLEditIntent& intent) 
 
   // INVARIANT: Read these ranges before the replacement. Node locations follow the source, so they
   // would already be shifted after it.
-  const bool requiresDocumentContext =
-      SourceEditNeedsDocumentContext(*this, classification, *range);
-  const ClassificationTarget classified = ClassifiedEditTarget(*this, classification, *range);
+  const bool requiresDocumentContext = SourceEditNeedsDocumentContext(*this, classification, range);
+  const ClassificationTarget classified = ClassifiedEditTarget(*this, classification, range);
   const SourceEditRange fragmentSpan = classified.span;
   const XMLNode mutationNode = classified.node;
   const std::optional<ParseDiagnostic> diagnosticBefore = DerivedSourceDiagnostic(*this);
 
   const std::optional<XMLSourceDelta> delta =
-      store->replace(range->start, range->end - range->start, intent.replacement);
+      store->replace(range.start, range.end - range.start, edit.replacement);
   if (!delta.has_value()) {
-    SetReplacementRefused(result, *store, *range, intent);
+    SetReplacementRefused(result, *store, range, edit);
     return result;
   }
 
@@ -4074,7 +4227,7 @@ ApplySourceEditResult XMLDocument::applySourceEdit(const XMLEditIntent& intent) 
   const SourceEditRange validatedSpan{
       std::min(mappedSpan.start, delta->offset),
       std::max(mappedSpan.end, delta->offset + delta->insertedLength)};
-  result = ApplyClassifiedSourceEdit(*this, intent, classification, std::move(result));
+  result = ApplyClassifiedSourceEdit(*this, edit, classification, std::move(result));
   if (result.diagnostic.has_value()) {
     if (!isNoOp) {
       registry_->ctx().get<XMLDocumentContext>().sourceRequiresDocumentReparse |=
@@ -4266,11 +4419,25 @@ ApplySourceEditResult XMLDocument::removeAttribute(XMLNode node, const XMLQualif
 
 namespace {
 
+/// How to format the source around a child of \p parent that is added or removed.
+InsertionFormatting ChildFormatting(const XMLNode& parent) {
+  const EntityHandle handle = parent.entityHandle();
+  const auto& isWhitespaceText =
+      handle.registry()->ctx().get<donner::components::TreeMutationContext>().isWhitespaceText;
+  return isWhitespaceText && isWhitespaceText(handle) ? InsertionFormatting::kInline
+                                                      : InsertionFormatting::kStructural;
+}
+
 /// \p removalRange with the newline and indentation in front of it, if the node starts its line, so
-/// that moving the node does not leave a blank line behind.
+/// that moving the node does not leave a blank line behind. For \ref InsertionFormatting::kInline,
+/// \p removalRange itself.
 SourceEditRange ComputeEffectiveRemovalRange(std::string_view source,
-                                             const SourceEditRange& removalRange) {
+                                             const SourceEditRange& removalRange,
+                                             InsertionFormatting formatting) {
   SourceEditRange effectiveRemoval = removalRange;
+  if (formatting == InsertionFormatting::kInline) {
+    return effectiveRemoval;
+  }
   if (std::optional<std::string_view> nodeIndent = LineIndentBefore(source, removalRange.start);
       nodeIndent.has_value()) {
     const std::size_t lineStart = removalRange.start - nodeIndent->size();
@@ -4443,8 +4610,8 @@ ParseResult<NodeMovePlan> PlanNodeMove(const XMLDocument& document, const XMLNod
     return MakeEditDiagnostic("Cannot add attributes to the moved node",
                               MakeNodeDiagnosticRange(node));
   }
-  std::optional<NodeInsertionPlan> insertion = GetNodeInsertionPlan(
-      document, parent, referenceNode, moved->text, InsertionFormatting::kStructural);
+  std::optional<NodeInsertionPlan> insertion =
+      GetNodeInsertionPlan(document, parent, referenceNode, moved->text, ChildFormatting(parent));
   if (!insertion.has_value()) {
     return MakeEditDiagnostic("Cannot move node without a source insertion point",
                               MakeNodeDiagnosticRange(parent));
@@ -4497,7 +4664,8 @@ ApplySourceEditResult XMLDocument::moveNode(XMLNode parent, XMLNode node,
 
   // INVARIANT: Only the removal takes the newline and indentation before the node along, so that
   // no blank line is left behind. The moved text is the node itself.
-  const SourceEditRange effectiveRemoval = ComputeEffectiveRemovalRange(source(), removalRange);
+  const SourceEditRange effectiveRemoval = ComputeEffectiveRemovalRange(
+      source(), removalRange, ChildFormatting(node.parentElement().value()));
 
   ParseResult<StructuralReparse> parsedMoved = ParseStructuralSubtree(
       *this, parent, node, moved.text, removalRange, MakeNodeDiagnosticRange(node),
@@ -4568,8 +4736,8 @@ ApplySourceEditResult XMLDocument::insertNode(XMLNode parent, XMLNode node,
     return result;
   }
   const std::string& serialized = written.value();
-  std::optional<NodeInsertionPlan> insertionPlan = GetNodeInsertionPlan(
-      *this, parent, referenceNode, serialized, InsertionFormatting::kStructural);
+  std::optional<NodeInsertionPlan> insertionPlan =
+      GetNodeInsertionPlan(*this, parent, referenceNode, serialized, ChildFormatting(parent));
   if (!insertionPlan.has_value()) {
     result.diagnostic =
         MakeEditDiagnostic("Cannot insert node without a source insertion point", diagnosticRange);
