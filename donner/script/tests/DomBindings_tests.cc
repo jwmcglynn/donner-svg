@@ -3,6 +3,7 @@
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
+#include <cstdint>
 #include <memory>
 #include <optional>
 #include <set>
@@ -12,6 +13,7 @@
 #include "donner/script/tests/DomBindingsTestUtils.h"
 #include "donner/svg/DonnerController.h"
 #include "donner/svg/SVGDocument.h"
+#include "donner/svg/properties/PropertySerialization.h"
 
 using testing::Eq;
 using testing::Ge;
@@ -429,6 +431,13 @@ TEST_F(DomBindingsTest, ChangesAreWrittenToTheSource) {
                   "a.parentNode.insertBefore(g, a); g.appendChild(a);"),
               Eq(std::nullopt));
   EXPECT_THAT(document->source(), HasSubstr(R"(<g><rect id="a" fill="red"/></g>)"));
+}
+
+TEST_F(DomBindingsTest, ReadingOneStyleValueMakesNoOtherText) {
+  load(R"(<rect id="a" style="fill: #F00; stroke-dasharray: 1 2 3; r: 5px"/>)");
+  const std::uint64_t before = svg::PropertySerializationReadsForTesting();
+  EXPECT_THAT(evaluate("document.getElementById('a').style.fill"), Eq("rgb(255, 0, 0)"));
+  EXPECT_THAT(svg::PropertySerializationReadsForTesting() - before, Eq(1));
 }
 
 TEST_F(DomBindingsTest, PropertiesOfAScriptStayOnTheElement) {

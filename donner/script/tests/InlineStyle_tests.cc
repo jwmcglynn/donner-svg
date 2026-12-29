@@ -10,6 +10,7 @@
 #include <utility>
 
 #include "donner/css/parser/DeclarationListParser.h"
+#include "donner/svg/properties/PropertySerialization.h"
 
 using testing::Eq;
 
@@ -146,6 +147,16 @@ TEST(InlineStyleTest, HasTheCanonicalTextOfValues) {
   EXPECT_THAT(style.toText(), Eq("fill: rgb(255, 0, 0); stroke-dasharray: 1, 2; "
                                  "other: #F00 50%; --a: #F00; fill-opacity: 0.5;"));
   EXPECT_THAT(InlineStyle(style.toText()).toText(), Eq(style.toText()));
+}
+
+/// Each access to `element.style` reads the whole attribute, but needs few of its values.
+TEST(InlineStyleTest, ReadingTheAttributeMakesNoText) {
+  const std::uint64_t before = svg::PropertySerializationReadsForTesting();
+  const InlineStyle style("fill: #F00; stroke-dasharray: 1 2 3; r: 5px");
+  EXPECT_THAT(style.declarations(), testing::SizeIs(3));
+  EXPECT_THAT(svg::PropertySerializationReadsForTesting() - before, Eq(0));
+  EXPECT_THAT(style.toText(), Eq("fill: rgb(255, 0, 0); stroke-dasharray: 1, 2, 3; r: 5px;"));
+  EXPECT_THAT(svg::PropertySerializationReadsForTesting() - before, Eq(5));
 }
 
 TEST(InlineStyleTest, OnlyTheEmptyStringRemovesAProperty) {
