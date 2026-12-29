@@ -357,8 +357,8 @@ item closes: `feat:svg2/styling-css-xml-stylesheet-pi` and
   - [ ] `color-interpolation` for compositing, if kept in scope (8 to 20 days).
         `prop:color-interpolation`, `feat:svg2/painting-color-interpolation-compositing` in
         [painting_properties](../spec_audit/painting_properties.md).
-  - [ ] Color syntax at CSS Color 4 (6 to 12 days). Done: `oklab()`, `oklch()`, `color()`, `none`
-        components, mixed number and percentage channels, gamut mapping. Open: system colors.
+  - [x] Color syntax at CSS Color 4: `oklab()`, `oklch()`, `color()`, `none` components, mixed
+        number and percentage channels, gamut mapping, system colors. `prop:color`,
         `val:color/oklab()`, `val:color/oklch()`, `val:color/color()`,
         `val:color/color()-display-p3`, `feat:css-color-4/color-type-grammar`,
         `feat:css-color-4/gamut-mapping` in [color_compositing](../spec_audit/color_compositing.md).
@@ -1088,12 +1088,10 @@ Ledger: [color_compositing](../spec_audit/color_compositing.md). 351 rows: 135 `
 Hex, `rgb()`, `hsl()`, `lab()` and `lch()` parsing, the named colors, `currentcolor`, all sixteen
 Level 1 `mix-blend-mode` values plus Level 2 `plus-lighter`, and `isolation` (24 rows conformant),
 group opacity, the painter's order and stacking rules, `display` and `visibility`, and PNG and JPEG
-decoding are solid on both renderers. 41 `missing` rows are CSS Color 5, a Working Draft, and 20 are
-system colors and related keywords.
+decoding are solid on both renderers. 41 `missing` rows are CSS Color 5, a Working Draft.
 
 | Key                                                                                                                                  | Class            | Impact | Size   | Gap                                                                                                                                                                                                 |
 | ------------------------------------------------------------------------------------------------------------------------------------ | ---------------- | ------ | ------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `prop:color`                                                                                                                         | partial          | medium | M      | Partial only through its grammar: `oklab()`, `oklch()`, `color()` and the system colors are missing.                                                                                                |
 | `val:color/hwb()`                                                                                                                    | partial          | low    | S      | Number components and `none` are rejected.                                                                                                                                                          |
 | `val:color/oklab()`, `val:color/oklch()`, `val:color/color()`, `val:color/color()-display-p3`, `feat:css-color-4/color-type-grammar` | missing, partial | medium | S to M | Rejected; the paint silently falls back.                                                                                                                                                            |
 | `feat:svg2-render/standalone-document-white-backdrop`                                                                                | partial          | low    | S      | Both renderers return a transparent canvas; the CR requires an opaque white backdrop for a top-level document.                                                                                      |
@@ -1368,7 +1366,7 @@ pairs with independently reasoned references is the cheapest coverage gain.
 ### Tests named by the ledgers
 
 Each implementation ledger ends with a "Tests to create" list: one item per finding that has no
-test, with the row key, the anchor, the minimal content and the expected result. There are 666 items
+test, with the row key, the anchor, the minimal content and the expected result. There are 665 items
 in all. The `conformant-untested` column counts rows where the code matches the specification and
 nothing asserts it; in [styling_properties](../spec_audit/styling_properties.md) 78 of those are
 registration cross-check rows whose tests belong to the owning ledger.
@@ -1389,10 +1387,10 @@ registration cross-check rows whose tests belong to the owning ledger.
 | [styling_properties](../spec_audit/styling_properties.md#tests-to-create)                     | 33              | 92                         |
 | [css_syntax_values](../spec_audit/css_syntax_values.md#tests-to-create)                       | 26              | 14                         |
 | [selectors_cascade](../spec_audit/selectors_cascade.md#tests-to-create)                       | 21              | 4                          |
-| [color_compositing](../spec_audit/color_compositing.md#tests-to-create)                       | 32              | 36                         |
+| [color_compositing](../spec_audit/color_compositing.md#tests-to-create)                       | 31              | 36                         |
 | [transforms_coordinates](../spec_audit/transforms_coordinates.md#tests-to-create)             | 21              | 25                         |
 | [xml_data_formats](../spec_audit/xml_data_formats.md#tests-to-create)                         | 56              | 5                          |
-| **Total**                                                                                     | 666             | 273                        |
+| **Total**                                                                                     | 665             | 273                        |
 
 ### Reference conflicts
 

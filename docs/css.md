@@ -199,6 +199,9 @@ bazel run -c opt //donner/benchmarks:css_cascade_perf_bench -- --mode=style-edit
 The cascade does not implement `env()`, typed `attr()`, dynamic variable names such as
 `var(var(...))`, SMIL animation of custom properties, or the `revert-layer` keyword.
 
+System colors such as `CanvasText` always have the values of a light color scheme, also with a dark
+`prefers-color-scheme`. The `color-scheme` property is not supported.
+
 ## Conditional Rules
 
 `@media` and `@supports` rules can be nested in each other and in `@layer` blocks. Rules inside a
