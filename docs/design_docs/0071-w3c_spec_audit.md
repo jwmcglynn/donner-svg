@@ -1389,7 +1389,7 @@ registration cross-check rows whose tests belong to the owning ledger.
 | [color_compositing](../spec_audit/color_compositing.md#tests-to-create)                       | 32              | 36                         |
 | [transforms_coordinates](../spec_audit/transforms_coordinates.md#tests-to-create)             | 21              | 25                         |
 | [xml_data_formats](../spec_audit/xml_data_formats.md#tests-to-create)                         | 56              | 5                          |
-| **Total**                                                                                     | 671             | 273                        |
+| **Total**                                                                                     | 664             | 273                        |
 
 ### Reference conflicts
 
