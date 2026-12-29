@@ -149,6 +149,10 @@ Then get the `SVGDocument` and start using it. For example, to get the `SVGEleme
 
 \snippet svg_tree_interaction.cc get_path
 
+If the SVG comes from a file or a server, set `SVGDocument::Settings::documentUrl` to its URL when
+parsing. References that name the file itself, such as `drawing.svg#a` in `drawing.svg`, then find
+elements of the document. They do not need a resource loader, and the URL gives no access to files.
+
 The document tree can be traversed and modified in memory:
 
 \snippet svg_tree_interaction.cc path_set_style

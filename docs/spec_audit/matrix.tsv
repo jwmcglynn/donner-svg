@@ -184,7 +184,7 @@ structure	feat:svg2/referencing-mode-use-and-href	conformant	-	-	yes
 structure	feat:svg2/referencing-mode-graphical-effects	not-applicable	-	-	no
 structure	feat:svg2/referencing-mode-inline-and-foreignobject	not-applicable	-	-	no
 structure	feat:svg2/resource-fetch-cors	not-applicable	-	-	no
-structure	feat:svg2/url-same-document-detection	partial	low	S	no
+structure	feat:svg2/url-same-document-detection	partial	low	S	yes
 structure	feat:svg2/url-xml-base	missing	low	S	no
 structure	feat:svg2/url-invalid-reference-when-target-missing	conformant	-	-	yes
 structure	feat:svg2/a-renders-as-container	conformant	-	-	yes

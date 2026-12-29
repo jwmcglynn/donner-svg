@@ -93,6 +93,11 @@ public:
   /// contents are rendered.
   std::optional<Vector2i> canvasSize;
 
+  /// URL of the document as \ref ResolveDocumentUrl returns it, or empty if it has none. References
+  /// are compared with it. It can contain a local path, so do not show it or give it to the
+  /// document.
+  RcString documentUrl;
+
   /// Host settings that CSS media queries are evaluated against. Configure via \ref
   /// SVGDocument::setMediaSettings.
   css::MediaSettings mediaSettings;
