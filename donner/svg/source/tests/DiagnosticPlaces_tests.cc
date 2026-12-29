@@ -15,10 +15,13 @@
 
 #include "donner/base/FileOffset.h"
 #include "donner/base/ParseDiagnostic.h"
+#include "donner/base/ParseResult.h"
+#include "donner/base/ParseWarningSink.h"
 #include "donner/base/tests/DomErrorTestUtils.h"
 #include "donner/base/xml/XMLParser.h"
 #include "donner/svg/SVGDocument.h"
 #include "donner/svg/SVGElement.h"
+#include "donner/svg/parser/SVGParser.h"
 #include "donner/svg/source/SourceView.h"
 #include "donner/svg/source/tests/SourceViewTestUtils.h"
 
@@ -26,7 +29,10 @@ namespace donner::svg::source {
 namespace {
 
 using testing::Eq;
+using testing::IsEmpty;
 using testing::Ne;
+using testing::Not;
+using testing::StartsWith;
 
 constexpr bool kWhileTyping = true;
 
@@ -100,6 +106,42 @@ TEST(DiagnosticPlaces, RefusedEditOfTheAcceptedTextBehindADraft) {
   EXPECT_THAT(view.paneText(), Eq(pane));
   EXPECT_THAT(MarkedText(pane, result.diagnostic), Eq("\"5\""));
 }
+
+struct WarningCase {
+  std::string name;
+  std::string source;
+  /// Text at the place of the warning.
+  std::string marked;
+
+  friend std::ostream& operator<<(std::ostream& os, const WarningCase& param) {
+    return os << param.name;
+  }
+};
+
+class XmlWarningTest : public testing::TestWithParam<WarningCase> {};
+
+/// A view reports the warnings about the XML that a document without a view reports.
+TEST_P(XmlWarningTest, IsReportedWhenTheViewOpens) {
+  const std::string& source = GetParam().source;
+  ParseWarningSink expected;
+  const auto document = parser::SVGParser::ParseSVG(source, expected);
+  ASSERT_FALSE(document.hasError()) << document.error();
+  ASSERT_THAT(expected.warnings(), Not(IsEmpty()));
+
+  ParseWarningSink warnings;
+  const ParseResult<SourceView> view = SourceView::Open(source, warnings);
+  ASSERT_FALSE(view.hasError()) << view.error();
+  EXPECT_THAT(warnings.warnings(), Eq(expected.warnings()));
+  EXPECT_THAT(source.substr(warnings.warnings().front().range.start.offset.value()),
+              StartsWith(GetParam().marked));
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    Sources, XmlWarningTest,
+    testing::Values(WarningCase{"HyphensInAComment", InSvg("<g/><!-- a -- b -->"), "<!-- a"},
+                    WarningCase{"RepeatedAttribute", InSvg("<g id=\"a\" id=\"b\"/>"), "id=\"b\""},
+                    WarningCase{"UndeclaredEntity", InSvg("<text>&none;</text>"), "&none;"}),
+    [](const testing::TestParamInfo<WarningCase>& info) { return info.param.name; });
 
 struct ErrorCase {
   std::string name;
