@@ -727,8 +727,11 @@ INSTANTIATE_TEST_SUITE_P(
 TEST(RefusedReplacement, WithAnElementOfAnotherDocument) {
   SourceView view = OpenView(InSvg("<g id=\"a\"/>"));
   SVGDocument document = view.document();
-  SVGDocument other =
-      OpenView(InSvg("<g id=\"a\"/><g><g><g><g id=\"last\"/></g></g></g>")).document();
+  std::string otherSource = "<g id=\"a\"/>";
+  for (int i = 0; i < 50; ++i) {
+    otherSource += "<g/>";
+  }
+  SVGDocument other = OpenView(InSvg(otherSource + "<g id=\"last\"/>")).document();
   const SVGElement root = document.svgElement();
   const SVGElement original = Find(document, "#a");
   const ViewState before = StateOf(view);

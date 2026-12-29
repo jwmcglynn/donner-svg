@@ -14,6 +14,7 @@
 
 #include "donner/base/EcsRegistry_fwd.h"
 #include "donner/base/StringUtils.h"
+#include "donner/base/Utils.h"
 #include "donner/svg/components/DocumentResourceFamilyBudget.h"
 
 namespace donner::svg::components {
@@ -170,7 +171,7 @@ public:
 
   /// The elements whose text or style sheet found no room, in the document or removed from it. An
   /// element stays here until it reserves bytes for contents or is destroyed.
-  [[nodiscard]] const std::unordered_set<Entity>& refusedContents() const {
+  [[nodiscard]] const std::unordered_set<Entity>& refusedContents() const UTILS_LIFETIME_BOUND {
     return refusedContents_;
   }
 

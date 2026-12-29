@@ -104,10 +104,14 @@ public:
 
   /// Direct access to the inner document. UI thread only. The render thread
   /// should hold the snapshot returned by `acquireRenderSnapshot()` instead.
-  [[nodiscard]] svg::SVGDocument& document() { return sourceView_->document(); }
+  [[nodiscard]] svg::SVGDocument& document() UTILS_LIFETIME_BOUND {
+    return sourceView_->document();
+  }
 
   /// Return the current parsed SVG document under the caller's document-access policy.
-  [[nodiscard]] const svg::SVGDocument& document() const { return sourceView_->document(); }
+  [[nodiscard]] const svg::SVGDocument& document() const UTILS_LIFETIME_BOUND {
+    return sourceView_->document();
+  }
 
   /// Whether a live \ref svg::source::SourceView is attached (always true when `hasDocument()`).
   [[nodiscard]] bool hasSourceView() const { return sourceView_.has_value(); }

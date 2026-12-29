@@ -71,7 +71,7 @@ public:
   }
 
   /// Mutable view for in-place retry passes.
-  [[nodiscard]] std::vector<SourceDraft>& mutableEntries() { return drafts_; }
+  [[nodiscard]] std::vector<SourceDraft>& mutableEntries() UTILS_LIFETIME_BOUND { return drafts_; }
 
   /// Whether no drafts are pending.
   [[nodiscard]] bool empty() const { return drafts_.empty(); }
