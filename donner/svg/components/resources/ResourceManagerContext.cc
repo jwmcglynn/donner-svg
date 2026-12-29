@@ -880,7 +880,12 @@ bool ChargeAggregateBytes(size_t& remainingBytes, size_t bytes) {
 }
 
 /// Map import diagnostics from local CSS offsets to the document source of the `<style>` element.
-void MapImportWarnings(ParseWarningSink& warnings, const StylesheetSourceMap& sourceMap) {
+void MapImportWarnings(ParseWarningSink& warnings, Registry& registry, Entity entity,
+                       const StylesheetComponent& stylesheet) {
+  if (warnings.warnings().empty()) {
+    return;
+  }
+  const StylesheetSourceMap sourceMap = FindStylesheetPositions(registry, entity, stylesheet);
   warnings.mapSourceRanges([&](const SourceRange& range) {
     if (const auto point = sourceMap.mapPointToDocumentSource(range.start)) {
       return SourceRange{*point, *point};
@@ -1533,7 +1538,7 @@ bool ResourceManagerContext::loadStylesheetImports(ParseWarningSink& warningSink
     std::vector<StylesheetImportOrigin> origins;
     std::vector<css::Stylesheet> imported = LoadStylesheetImports(
         stylesheet.stylesheet, stylesheet.mediaEnvironment(), fetch, budget, warnings, &origins);
-    MapImportWarnings(warnings, stylesheet.sourceMap);
+    MapImportWarnings(warnings, registry_, entity, stylesheet);
     warningSink.merge(std::move(warnings));
     stylesheet.setImportedStylesheets(std::move(imported), cacheGeneration_, std::move(origins));
   }

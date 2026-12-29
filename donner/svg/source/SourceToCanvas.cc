@@ -1841,8 +1841,7 @@ void EraseDraftsOutsideKept(SourceDraftList& drafts, const SiblingRun& run) {
 
 std::optional<ParseDiagnostic> ProjectPendingElements(SourceViewImpl& impl,
                                                       const PendingCommitState& state,
-                                                      std::span<const xml::XMLSourceDelta> deltas,
-                                                      std::unordered_set<Entity>& projectedOut) {
+                                                      std::span<const xml::XMLSourceDelta> deltas) {
   Registry& reg = impl.registry();
   std::vector<Entity> order;
   std::unordered_map<Entity, bool> deduped;
@@ -1861,7 +1860,6 @@ std::optional<ParseDiagnostic> ProjectPendingElements(SourceViewImpl& impl,
     if (!reg.valid(entity)) {
       continue;
     }
-    projectedOut.insert(entity);
     if (const auto xmlNode = xml::XMLNode::TryCast(EntityHandle(reg, entity))) {
       if (std::optional<ParseDiagnostic> diag =
               impl.projectElementSubtree(*xmlNode, deduped[entity], deltas);
@@ -2194,15 +2192,12 @@ bool TryCommitParsedRun(SourceViewImpl& impl, const SiblingRun& run,
       .insertedLength = replacementSize,
   };
   const std::span<const xml::XMLSourceDelta> deltaSpan(&sourceDelta, 1);
-  std::unordered_set<Entity> projectedEntities;
   {
     SuppressObserverGuard guard(impl);
-    outResult.diagnostic = ProjectPendingElements(impl, state, deltaSpan, projectedEntities);
+    outResult.diagnostic = ProjectPendingElements(impl, state, deltaSpan);
   }
   hookDiagnostic.reportTo(impl, outResult);
   MoveDiagnosticToPane(impl.drafts, outResult);
-  impl.shiftStylesheetSourceMaps(run.docStart, oldLen, acceptedBytes.size(), &projectedEntities);
-  internal::UpdateStylesheetPositions(reg);
   outResult.accepted = true;
   outResult.keptAsDraft = false;
   outResult.limitExceeded = false;
@@ -2477,7 +2472,6 @@ void CommitSimpleSourceSlice(SourceViewImpl& impl, std::size_t sliceStart, std::
                                               .oldLength = oldLen,
                                               .newText = replacement,
                                               .oldText = std::move(oldText)});
-  impl.shiftStylesheetSourceMaps(sliceStart, oldLen, replacement.size());
   impl.drafts.eraseWithin(sliceStart, sliceEnd);
   EraseActiveFoldedDrafts(impl);
   impl.drafts.shiftAfterDocumentEdit(sliceStart, oldLen, replacement.size(),
@@ -3007,15 +3001,12 @@ bool CommitRootOpeningRun(SourceViewImpl& impl, const SiblingRun& run,
                                            editReplacementSize, insertBeforePointDraft);
   }
   ++impl.sourceVersion;
-  std::unordered_set<Entity> projectedEntities;
   {
     SuppressObserverGuard guard(impl);
-    outResult.diagnostic = ProjectPendingElements(impl, state, {}, projectedEntities);
+    outResult.diagnostic = ProjectPendingElements(impl, state, {});
   }
   hookDiagnostic.reportTo(impl, outResult);
   MoveDiagnosticToPane(impl.drafts, outResult);
-  impl.shiftStylesheetSourceMaps(run.docStart, oldLen, acceptedSlice.size(), &projectedEntities);
-  internal::UpdateStylesheetPositions(mutReg);
   outResult.accepted = true;
   outResult.keptAsDraft = false;
   outResult.limitExceeded = false;
@@ -3515,19 +3506,12 @@ void StoreWholeText(SourceViewImpl& impl, const xml::XMLDocument& parsed,
 
 /// Bring the parsed values of the changed elements up to date after \ref StoreWholeText.
 void ProjectWholeText(SourceViewImpl& impl, const PendingCommitState& state,
-                      std::span<const SourceByteDelta> deltas, ModelHookDiagnostic& hookDiagnostic,
-                      SourceEditResult& outResult) {
-  std::unordered_set<Entity> projectedEntities;
+                      ModelHookDiagnostic& hookDiagnostic, SourceEditResult& outResult) {
   {
     SuppressObserverGuard guard(impl);
-    outResult.diagnostic = ProjectPendingElements(impl, state, {}, projectedEntities);
+    outResult.diagnostic = ProjectPendingElements(impl, state, {});
   }
   hookDiagnostic.reportTo(impl, outResult);
-  for (const SourceByteDelta& delta : deltas) {
-    impl.shiftStylesheetSourceMaps(delta.start, delta.oldLength, delta.newText.size(),
-                                   &projectedEntities);
-  }
-  internal::UpdateStylesheetPositions(impl.registry());
 }
 
 /// Read the whole pane text once, and if it is valid, accept every draft. The document stays the
@@ -3553,7 +3537,7 @@ bool TryAcceptAllDrafts(SourceViewImpl& impl, SourceEditResult& outResult) {
   }
   std::vector<SourceByteDelta> deltas = DeltasOfAllDrafts(impl);
   StoreWholeText(impl, parsed.result(), state, std::move(text));
-  ProjectWholeText(impl, state, deltas, hookDiagnostic, outResult);
+  ProjectWholeText(impl, state, hookDiagnostic, outResult);
   for (SourceByteDelta& delta : deltas) {
     impl.appendPendingByteDelta(std::move(delta));
   }

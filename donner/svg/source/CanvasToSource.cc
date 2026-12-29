@@ -2092,7 +2092,6 @@ void SourceViewImpl::commitChanges() {
       sourceText.replace(delta.start, delta.oldLength, delta.newText);
     }
     MoveDoctypeRanges(reg, delta);
-    shiftStylesheetSourceMaps(delta.start, delta.oldLength, delta.newText.size());
     appendPendingByteDelta(delta, commitDeltasStart);
   }
   drafts = std::move(pending.workingDrafts);
@@ -2106,7 +2105,6 @@ void SourceViewImpl::commitChanges() {
   if (pending.removedDoctype || std::ranges::any_of(pending.byteDeltas, InsertsDoctype)) {
     updateDoctypeDeclaration();
   }
-  internal::UpdateStylesheetPositions(reg);
   ++sourceVersion;
   if (!pending.byteDeltas.empty()) {
     ++domMutationCount;

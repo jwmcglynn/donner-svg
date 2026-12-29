@@ -856,19 +856,6 @@ Entity SourceViewImpl::rootEntity() const {
   return document.svgElement().unsafeEntityHandle().entity();
 }
 
-void SourceViewImpl::shiftStylesheetSourceMaps(std::size_t offset, std::size_t removedLength,
-                                               std::size_t insertedLength,
-                                               const std::unordered_set<Entity>* skipEntities) {
-  Registry& reg = registry();
-  for (auto view = reg.view<components::StylesheetComponent>(); auto entity : view) {
-    if (skipEntities != nullptr && skipEntities->contains(entity)) {
-      continue;
-    }
-    view.get<components::StylesheetComponent>(entity).sourceMap.shiftSourceOffsets(
-        offset, removedLength, insertedLength);
-  }
-}
-
 void SourceViewImpl::appendPendingByteDelta(SourceByteDelta delta, std::size_t coalesceFrom) {
   constexpr std::size_t kMaxPendingByteDeltas = 16384;
   constexpr std::size_t kMaxPendingByteDeltasBytes = 16u * 1024u * 1024u;

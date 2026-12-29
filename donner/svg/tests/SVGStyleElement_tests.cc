@@ -543,7 +543,8 @@ TEST(SVGStyleElementTests,
     EXPECT_EQ(style.contents(), RcString("rect { fill: lime; }"));
   }
 
-  // Incremental source edit on a multi-rule stylesheet keeps its source map and updates cleanly.
+  // Incremental source edit on a multi-rule stylesheet keeps its positions in the source and
+  // updates cleanly.
   constexpr std::string_view kMultiRuleSvg =
       R"(<svg xmlns="http://www.w3.org/2000/svg"><style id="s">rect { fill: red; } circle { fill: green; }</style><rect id="r"/></svg>)";
   auto opened = source::SourceView::Open(kMultiRuleSvg, warnings);
@@ -563,7 +564,9 @@ TEST(SVGStyleElementTests,
   EXPECT_THAT(edit.diagnostic, testing::Eq(std::nullopt));
   const auto& sheet = style.entityHandle().get<components::StylesheetComponent>();
   EXPECT_EQ(sheet.stylesheet.rules().size(), 2u);
-  EXPECT_FALSE(sheet.sourceMap.empty());
+  EXPECT_FALSE(components::FindStylesheetPositions(*style.entityHandle().registry(),
+                                                   style.entityHandle().entity(), sheet)
+                   .empty());
   EXPECT_EQ(doc.querySelector("#r")->getComputedStyle().fill.get(),
             PaintServer(PaintServer::Solid(css::Color(css::RGBA(0, 0, 0xFF, 0xFF)))));
 }

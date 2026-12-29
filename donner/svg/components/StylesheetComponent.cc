@@ -6,6 +6,8 @@
 
 #include "donner/base/ParseWarningSink.h"
 #include "donner/base/Utils.h"
+#include "donner/base/xml/XMLNode.h"
+#include "donner/base/xml/components/TreeMutationContext.h"
 #include "donner/css/Stylesheet.h"
 #include "donner/css/parser/StylesheetParser.h"
 #include "donner/svg/components/ParsedPayloadResourceBudget.h"
@@ -64,17 +66,6 @@ void StylesheetSourceMap::addSegment(std::size_t cssStartOffset, std::size_t css
       .cssEndOffset = cssEndOffset,
       .documentStartOffset = documentStartOffset,
   });
-}
-
-bool StylesheetSourceMap::coversText(std::size_t cssLength) const {
-  std::size_t covered = 0;
-  for (const StylesheetSourceMapSegment& segment : segments_) {
-    if (segment.cssStartOffset > covered || !segment.documentStartOffset.offset.has_value()) {
-      return false;
-    }
-    covered = std::max(covered, segment.cssEndOffset);
-  }
-  return covered >= cssLength;
 }
 
 std::optional<FileOffset> StylesheetSourceMap::mapOffset(const FileOffset& localOffset) const {
@@ -147,33 +138,57 @@ std::optional<std::size_t> StylesheetSourceMap::mapToLocalCssOffset(
   return std::nullopt;
 }
 
-void StylesheetSourceMap::shiftSourceOffsets(std::size_t offset, std::size_t removedLength,
-                                             std::size_t insertedLength) {
-  constexpr std::size_t kMax = std::numeric_limits<std::size_t>::max();
-  if (removedLength > kMax - offset) {
-    return;
+namespace {
+
+/// Where the bytes of \p text, a text or CDATA node with the value \p value, start in the source,
+/// or nullopt if the source writes them in another way.
+std::optional<FileOffset> TextPosition(const xml::XMLNode& text, const RcString& value) {
+  std::optional<SourceRange> location = text.getValueLocation();
+  if (!location && text.type() == xml::XMLNode::Type::Data) {
+    location = text.getNodeLocation();
   }
-  const std::size_t removedEnd = offset + removedLength;
-  for (StylesheetSourceMapSegment& segment : segments_) {
-    if (!segment.documentStartOffset.offset.has_value()) {
+  if (!location || !location->start.offset || !location->end.offset ||
+      *location->end.offset < *location->start.offset ||
+      *location->end.offset - *location->start.offset != value.size()) {
+    return std::nullopt;
+  }
+  return location->start;
+}
+
+}  // namespace
+
+StylesheetSourceMap ReadStylesheetPositions(const xml::XMLNode& node) {
+  StylesheetSourceMap positions;
+  std::size_t cssOffset = 0;
+  for (std::optional<xml::XMLNode> child = node.firstChild(); child; child = child->nextSibling()) {
+    if (child->type() != xml::XMLNode::Type::Data && child->type() != xml::XMLNode::Type::CData) {
       continue;
     }
-    const std::size_t start = *segment.documentStartOffset.offset;
-    const std::size_t segLen = segment.cssEndOffset - segment.cssStartOffset;
-    if (start >= removedEnd) {
-      const std::size_t shiftedBase = start - removedLength;
-      if (insertedLength <= kMax - shiftedBase) {
-        segment.documentStartOffset = FileOffset::Offset(shiftedBase + insertedLength);
-      } else {
-        segment.documentStartOffset.offset.reset();
-        segment.documentStartOffset.lineInfo.reset();
-      }
-    } else if (removedEnd > start && (segLen > kMax - start || offset < start + segLen)) {
-      // Edit overlapped or fell inside this segment; drop stale mapping.
-      segment.documentStartOffset.offset.reset();
-      segment.documentStartOffset.lineInfo.reset();
+    const std::optional<RcString> value = child->value();
+    if (!value) {
+      continue;
     }
+    if (const std::optional<FileOffset> position = TextPosition(*child, *value)) {
+      positions.addSegment(cssOffset, cssOffset + value->size(), *position);
+    }
+    cssOffset += value->size();
   }
+  positions.setCssLength(cssOffset);
+  return positions;
+}
+
+StylesheetSourceMap FindStylesheetPositions(Registry& registry, Entity entity,
+                                            const StylesheetComponent& stylesheet) {
+  const auto* mutations = registry.ctx().find<donner::components::TreeMutationContext>();
+  if (mutations == nullptr || !mutations->hasObserver()) {
+    return stylesheet.sourceMap;
+  }
+  if (stylesheet.isUserAgentStylesheet || stylesheet.isDocumentLinkedStylesheet) {
+    return {};
+  }
+  const std::optional<xml::XMLNode> node = xml::XMLNode::TryCast(EntityHandle(registry, entity));
+  StylesheetSourceMap positions = node ? ReadStylesheetPositions(*node) : StylesheetSourceMap();
+  return positions.cssLength() == stylesheet.text.size() ? positions : StylesheetSourceMap();
 }
 
 void StylesheetComponent::parseStylesheet(const RcStringOrRef& str) {
@@ -197,10 +212,8 @@ void StylesheetComponent::parseStylesheet(const RcStringOrRef& str,
 }
 
 bool StylesheetComponent::applyTextEdit(const StylesheetComponent& previous,
-                                        std::string_view updatedText,
-                                        const StylesheetSourceMap& updatedSourceMap,
-                                        std::size_t offset, std::size_t removedLength,
-                                        std::size_t insertedLength,
+                                        std::string_view updatedText, std::size_t offset,
+                                        std::size_t removedLength, std::size_t insertedLength,
                                         css::EditedRuleWindow* changed) {
   const css::parser::StylesheetParser::TextEdit edit{offset, removedLength, insertedLength};
   auto updated = css::parser::StylesheetParser::TryReparseTextEdit(
@@ -208,7 +221,7 @@ bool StylesheetComponent::applyTextEdit(const StylesheetComponent& previous,
   if (!updated) {
     return false;
   }
-  installParsedStylesheet(RcStringOrRef(updatedText), updatedSourceMap, std::move(*updated));
+  installParsedStylesheet(RcStringOrRef(updatedText), StylesheetSourceMap(), std::move(*updated));
   return true;
 }
 
