@@ -872,19 +872,6 @@ private:
     Entity nextChild = entt::null;
   };
 
-  Entity nextChildSplittingText(Entity node, bool fromParent) const {
-    const auto* tree = registry_.try_get<donner::components::TreeComponent>(node);
-    Entity cur = tree ? (fromParent ? tree->firstChild() : tree->nextSibling()) : entt::null;
-    while (cur != entt::null) {
-      if (SplitsDirectText(EntityHandle(registry_, cur))) {
-        return cur;
-      }
-      const auto* curTree = registry_.try_get<donner::components::TreeComponent>(cur);
-      cur = curTree ? curTree->nextSibling() : entt::null;
-    }
-    return entt::null;
-  }
-
   void emitFrameChunk(CollectFrame& frame, const RcString& chunk) {
     if (!frame.emittedFirstChunk || !chunk.empty()) {
       pendingSpans_.push_back(PendingTextSpan{
@@ -921,7 +908,7 @@ private:
         .mode = mode,
         .legacyPreserve = legacyPreserve,
         .preserveSpaces = legacyPreserve || PreservesSpaces(mode),
-        .nextChild = nextChildSplittingText(handle.entity(), /*fromParent=*/true),
+        .nextChild = NextChildSplittingText(registry_, handle.entity(), /*fromParent=*/true),
     };
     const auto& text = handle.get<TextComponent>();
     if (text.textChunks.empty()) {
@@ -943,7 +930,7 @@ private:
       const auto& text = frame.handle.get<TextComponent>();
       if (frame.nextChild != entt::null) {
         const EntityHandle child(registry_, frame.nextChild);
-        frame.nextChild = nextChildSplittingText(frame.nextChild, /*fromParent=*/false);
+        frame.nextChild = NextChildSplittingText(registry_, frame.nextChild, /*fromParent=*/false);
         const size_t chunkEnd = FirstChunkAfterChild(text, child, frame.chunkBegin);
         emitFrameChunk(frame, JoinTextChunks(text, frame.chunkBegin, chunkEnd));
         frame.chunkBegin = chunkEnd;

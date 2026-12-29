@@ -13,6 +13,7 @@
 
 #include "donner/base/ParseWarningSink.h"
 #include "donner/base/Path.h"
+#include "donner/base/ThreadingConfig.h"
 #include "donner/base/Vector2.h"
 #include "donner/base/tests/BaseTestUtils.h"
 #include "donner/base/tests/DomErrorTestUtils.h"
@@ -1005,6 +1006,9 @@ TEST(SVGElementClone, KeepsTextInOrderNextToAChildThatIsOnlyInTheTree) {
 }
 
 TEST(SVGElementClone, WorksWithConcurrentDom) {
+  if (!kThreadingEnabled) {
+    GTEST_SKIP() << "Documents have no locks without threading";
+  }
   auto document = instantiateSubtree(R"svg(<g id="g"><rect class="a"/></g>)svg");
   const SVGElement group = document.querySelector("#g").value();
   document.setThreadingMode(ThreadingMode::ConcurrentDom);
