@@ -2830,22 +2830,30 @@ TEST(SVGTextElementPublicApiTests, FirstLineThatEndsBeforeATextPathDoesNotContin
 }
 
 // Text after a path continues the first line, so `top` aligns it with the first line's box there.
+// SPEC: SVG 2 section 11.5, "Position on path", moves the first character after a path to the end
+// point of the path, also if it is shifted. Therefore a character on the baseline comes first, and
+// the shift is that of the characters after it. Its font is small, so that only the box of the text
+// element makes the line taller.
 TEST(SVGTextElementPublicApiTests, LineAlignedTextAfterATextPathUsesTheFirstLineBox) {
   DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
-  const auto topShift = [](std::string_view path, std::size_t index) {
+  const auto topShift = [](std::string_view path, std::size_t alignedIndex) {
     const auto start = [&](std::string_view alignment) {
       const std::vector<Vector2d> starts = CharacterStarts(
           "#t::first-line { font-size: 40px; }",
           "<text id='t' y='50' style='font-size:10px;inline-size:100px'>ab" + std::string(path) +
-              "<tspan style='font-size:10px;vertical-align:" + std::string(alignment) +
+              "<tspan style='font-size:10px'>x</tspan>"
+              "<tspan style='font-size:10px;vertical-align:" +
+              std::string(alignment) +
               "'>several words that wrap onto some more lines</tspan></text>");
-      return index < starts.size() ? starts[index].y : 0.0;
+      EXPECT_THAT(starts, testing::SizeIs(testing::Gt(alignedIndex)));
+      return alignedIndex < starts.size() ? starts[alignedIndex].y - starts[alignedIndex - 1].y
+                                          : 0.0;
     };
     return start("baseline") - start("top");
   };
-  const double expected = topShift("", 2);
+  const double expected = topShift("", 3);
   ASSERT_THAT(expected, testing::Gt(10.0)) << "the box of the first line is taller";
-  EXPECT_THAT(topShift("<textPath href='#p'>cd</textPath>", 4),
+  EXPECT_THAT(topShift("<textPath href='#p'>cd</textPath>", 5),
               testing::DoubleNear(expected, 1e-3));
 }
 
