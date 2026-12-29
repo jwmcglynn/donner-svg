@@ -248,11 +248,11 @@ INSTANTIATE_TEST_SUITE_P(Sources, AttachWithDoctypeTest,
                                          InSvg("<g id=\"g\"><!DOCTYPE x></g><a/>"),
                                          "<!DOCTYPE svg [<!ENTITY e '<g id=\"g\">v</g>'>]>" +
                                              InSvg("<a/>&e;<a/>")),
-                         [](const testing::TestParamInfo<std::string>& info) {
+                         ([](const testing::TestParamInfo<std::string>& info) {
                            return std::vector<std::string>{"AtTheStart", "BehindWhiteSpace",
                                                            "InAnElement",
                                                            "WithTheElement"}[info.index];
-                         });
+                         }));
 
 struct PrefixedInsertionCase {
   std::string name;
