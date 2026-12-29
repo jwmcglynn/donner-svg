@@ -1468,6 +1468,13 @@ void RecordFastChildShift(const Registry& registry, Pending& pending, Entity par
       .origOffset = origOffset, .delta = delta, .isInsertion = isInsertion});
 }
 
+/// Whether the root element in the working text has a reference to a declared or unknown entity.
+/// Its meaning would change with the document type declaration.
+bool RootUsesEntities(const SourceViewImpl& impl, const Pending& pending) {
+  return ContainsEntityReference(
+      std::string_view(CurrentSourceText(impl, pending)).substr(WorkingPrologBytes(impl, pending)));
+}
+
 Expected<void, DomError> CheckOutsideRootRemoveNode(SourceViewImpl& impl, Pending& pending,
                                                     Entity child) {
   const auto range = WorkingOutsideRootRange(impl, pending, child);
@@ -1481,8 +1488,12 @@ Expected<void, DomError> CheckOutsideRootRemoveNode(SourceViewImpl& impl, Pendin
   }
   if (const auto xmlNode = xml::XMLNode::TryCast(EntityHandle(impl.registry(), child));
       xmlNode.has_value() && xmlNode->type() == xml::XMLNode::Type::DocType) {
+    if (RootUsesEntities(impl, pending)) {
+      return Refuse("The entities of the document type declaration are in use");
+    }
     pending.removedDoctype = true;
   }
+  pending.removedChildren.insert(child);
   ApplyTextDelta(impl, pending, start, end - start, "");
   RecordOutsideRootDelta(impl, pending, start, -static_cast<std::ptrdiff_t>(end - start));
   return {};
@@ -1605,6 +1616,80 @@ void RecordInsertedChild(const Registry& registry, Pending& pending, Entity root
                   static_cast<std::ptrdiff_t>(serialized.size()));
 }
 
+/// The siblings of the root element around a place where a node is inserted.
+struct OutsideRootPlace {
+  bool isFirst = false;          ///< There is no node in front of the place.
+  bool isBehindRoot = false;     ///< The root element is in front of the place.
+  bool isBeforeXmlDecl = false;  ///< The XML declaration is behind the place.
+  bool hasOtherXmlDecl = false;  ///< There is an XML declaration, at any place.
+  bool hasOtherDoctype = false;  ///< There is a document type declaration, at any place.
+};
+
+OutsideRootPlace DescribeOutsideRootPlace(const SourceViewImpl& impl, const Pending& pending,
+                                          Entity docRoot, EntityHandle reference) {
+  const Registry& registry = impl.registry();
+  OutsideRootPlace place{.isFirst = true};
+  bool isBehindPlace = false;
+  for (Entity node = registry.get<TreeComponent>(docRoot).firstChild(); node != entt::null;
+       node = registry.get<TreeComponent>(node).nextSibling()) {
+    isBehindPlace |= reference.valid() && node == reference.entity();
+    if (pending.removedChildren.contains(node)) {
+      continue;
+    }
+    const auto xmlNode = xml::XMLNode::TryCast(EntityHandle(const_cast<Registry&>(registry), node));
+    const bool isXmlDecl =
+        xmlNode.has_value() && xmlNode->type() == xml::XMLNode::Type::XMLDeclaration;
+    place.isFirst &= isBehindPlace;
+    place.isBehindRoot |= node == impl.rootEntity() && !isBehindPlace;
+    place.isBeforeXmlDecl |= isXmlDecl && isBehindPlace;
+    place.hasOtherXmlDecl |= isXmlDecl;
+    place.hasOtherDoctype |= xmlNode.has_value() && xmlNode->type() == xml::XMLNode::Type::DocType;
+  }
+  return place;
+}
+
+/// Whether \p text is one document type declaration and nothing else.
+bool IsDoctypeDeclaration(std::string_view text) {
+  return !text.empty() && ExtractDoctypeDeclaration(text) == text;
+}
+
+/// Refuse to insert the document type declaration \p text if it is not valid there, or if it would
+/// change the content of the root element.
+Expected<void, DomError> CheckDoctypePlace(const SourceViewImpl& impl, const Pending& pending,
+                                           const OutsideRootPlace& place, std::string_view text) {
+  if (place.hasOtherDoctype || place.isBehindRoot) {
+    return Refuse("There is one document type declaration, in front of the root element");
+  }
+  if (!IsDoctypeDeclaration(text)) {
+    return Refuse("The document type declaration is not valid");
+  }
+  if (RootUsesEntities(impl, pending)) {
+    return Refuse("The document type declaration would change references to entities");
+  }
+  return {};
+}
+
+/// Refuse to insert \p text of a node of \p type if the file would not open with it there.
+Expected<void, DomError> CheckOutsideRootPlace(const SourceViewImpl& impl, const Pending& pending,
+                                               const OutsideRootPlace& place,
+                                               xml::XMLNode::Type type, std::size_t insertPos,
+                                               std::string_view text) {
+  if (place.isBeforeXmlDecl) {
+    return Refuse("Nothing can be in front of the XML declaration");
+  }
+  switch (type) {
+    case xml::XMLNode::Type::Comment:
+    case xml::XMLNode::Type::ProcessingInstruction: return {};
+    case xml::XMLNode::Type::XMLDeclaration:
+      if (place.hasOtherXmlDecl || !place.isFirst || insertPos != 0) {
+        return Refuse("The XML declaration has to be at the start of the document");
+      }
+      return {};
+    case xml::XMLNode::Type::DocType: return CheckDoctypePlace(impl, pending, place, text);
+    default: return Refuse("Only comments, instructions and declarations can be next to the root");
+  }
+}
+
 Expected<void, DomError> CheckOutsideRootInsertNode(SourceViewImpl& impl, Pending& pending,
                                                     const TreeChange& change) {
   const auto childXml = xml::XMLNode::TryCast(change.child);
@@ -1628,6 +1713,13 @@ Expected<void, DomError> CheckOutsideRootInsertNode(SourceViewImpl& impl, Pendin
       insertPos = *refRange->start.offset;
       inProlog = insertPos <= WorkingPrologBytes(impl, pending);
     }
+  }
+  if (const auto placeOk = CheckOutsideRootPlace(
+          impl, pending,
+          DescribeOutsideRootPlace(impl, pending, change.node.entity(), change.reference),
+          childXml->type(), insertPos, *serialized);
+      !placeOk) {
+    return placeOk;
   }
   if (WorkingRangeOverlapsDraft(impl, pending, insertPos, insertPos)) {
     return Refuse("Insertion overlaps an unaccepted draft");
@@ -1897,8 +1989,13 @@ std::optional<std::pair<std::size_t, std::size_t>> ComputeCanvasRetryScope(
   return std::make_pair(minStart, maxEnd);
 }
 
-/// Move the stored ranges of the DOCTYPE declarations with \p delta, and drop those that it
-/// removes.
+/// Whether \p delta inserts a document type declaration.
+bool InsertsDoctype(const SourceByteDelta& delta) {
+  return IsDoctypeDeclaration(delta.newText);
+}
+
+/// Move the stored ranges of the DOCTYPE declarations with \p delta, drop those that it removes,
+/// and add one that it inserts.
 void MoveDoctypeRanges(Registry& registry, const SourceByteDelta& delta) {
   auto* context = registry.ctx().find<xml::components::XMLDocumentContext>();
   if (context == nullptr) {
@@ -1916,6 +2013,10 @@ void MoveDoctypeRanges(Registry& registry, const SourceByteDelta& delta) {
           FileOffset::Offset(*range.start.offset - delta.oldLength + delta.newText.size());
       range.end = FileOffset::Offset(*range.end.offset - delta.oldLength + delta.newText.size());
     }
+  }
+  if (InsertsDoctype(delta)) {
+    context->doctypeRanges.push_back(SourceRange{
+        FileOffset::Offset(delta.start), FileOffset::Offset(delta.start + delta.newText.size())});
   }
 }
 
@@ -1985,7 +2086,7 @@ void SourceViewImpl::commitChanges() {
       static_cast<std::size_t>(static_cast<std::ptrdiff_t>(prologBytes) + pending.prologBytesDelta);
   epilogBytes =
       static_cast<std::size_t>(static_cast<std::ptrdiff_t>(epilogBytes) + pending.epilogBytesDelta);
-  if (pending.removedDoctype) {
+  if (pending.removedDoctype || std::ranges::any_of(pending.byteDeltas, InsertsDoctype)) {
     doctypeDeclaration = ExtractParsedDoctypeDeclarations(reg, sourceText);
     hasDoctypeOrEntities = !doctypeDeclaration.empty();
   }
