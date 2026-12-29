@@ -120,6 +120,12 @@ struct SourceViewImpl : std::enable_shared_from_this<SourceViewImpl> {
     bool isInsertion = false;
   };
 
+  /// The opening tags at the start of the text of a pane with drafts.
+  struct PaneTags {
+    std::size_t bytesRead = 0;        ///< Size of the part of the pane that was read.
+    std::vector<std::size_t> starts;  ///< Offsets in the pane, in order.
+  };
+
   struct PendingCommit {
     /// The text after the changes, if there is more than one.
     WorkingText nextSourceText;
@@ -140,6 +146,7 @@ struct SourceViewImpl : std::enable_shared_from_this<SourceViewImpl> {
     std::size_t projectedSourceSize = 0;
     std::uint64_t siblingsVisited = 0;
     std::uint64_t textBytesVisited = 0;
+    PaneTags paneTags;
     std::ptrdiff_t prologBytesDelta = 0;
     std::ptrdiff_t epilogBytesDelta = 0;
     bool trackWorkingChildren = false;

@@ -33,6 +33,7 @@ using donner::components::AttributesComponent;
 using donner::components::TreeChange;
 using donner::components::TreeChangeKind;
 using donner::components::TreeComponent;
+using PaneTags = SourceViewImpl::PaneTags;
 using Pending = SourceViewImpl::PendingCommit;
 
 Unexpected<DomError> Refuse(std::string_view message) {
@@ -1034,6 +1035,29 @@ std::string BuildPanePrefix(const SourceViewImpl& impl, std::size_t needBytes) {
   return prefixBuf;
 }
 
+/// The places in the pane where tags open, at least for the first \p needBytes bytes. The drafts of
+/// the pane stay the same while a group is checked, so the places are kept in \p pending.
+const PaneTags& PaneTagsUpTo(const SourceViewImpl& impl, Pending& pending, std::size_t needBytes) {
+  PaneTags& tags = pending.paneTags;
+  if (tags.bytesRead >= needBytes) {
+    return tags;
+  }
+  // INVARIANT: Read at least twice as much as the last time, so that a group with many elements
+  // reads the pane a few times and not once for each element.
+  const std::string text = BuildPanePrefix(impl, std::max(needBytes, 2 * tags.bytesRead));
+  const std::string_view prefix(text);
+  pending.textBytesVisited += prefix.size();
+  tags = PaneTags{.bytesRead = std::max(needBytes, prefix.size())};
+  xml::detail::XMLTokenizerImpl tokenizer(prefix);
+  tokenizer.run([&](const xml::XMLToken& token) {
+    if (token.type == xml::XMLTokenType::TagOpen && token.text(prefix) == "<" &&
+        token.range.start.offset.has_value()) {
+      tags.starts.push_back(*token.range.start.offset);
+    }
+  });
+  return tags;
+}
+
 bool IsOpeningTagIntactInPane(const SourceViewImpl& impl, Pending& pending, Entity entity) {
   if (!impl.drafts.hasSyntaxDrafts()) {
     return true;
@@ -1047,18 +1071,7 @@ bool IsOpeningTagIntactInPane(const SourceViewImpl& impl, Pending& pending, Enti
     return true;
   }
   const std::size_t paneStart = impl.drafts.documentToPaneOffset(docOpenStart);
-  const std::string prefixBuf = BuildPanePrefix(impl, paneStart + 1);
-  const std::string_view prefix(prefixBuf);
-  pending.textBytesVisited += prefix.size();
-  bool foundTagOpen = false;
-  xml::detail::XMLTokenizerImpl tokenizer(prefix);
-  tokenizer.run([&](const xml::XMLToken& token) {
-    if (!foundTagOpen && token.type == xml::XMLTokenType::TagOpen &&
-        token.range.start.offset == paneStart && token.text(prefix) == "<") {
-      foundTagOpen = true;
-    }
-  });
-  return foundTagOpen;
+  return std::ranges::binary_search(PaneTagsUpTo(impl, pending, paneStart + 1).starts, paneStart);
 }
 
 bool IsXmlDocRoot(const Registry& registry, Entity entity) {
