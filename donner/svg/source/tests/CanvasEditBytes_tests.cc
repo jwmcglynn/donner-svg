@@ -764,9 +764,15 @@ struct OutsideInsertCase {
   }
 };
 
-Expected<void, DomError> InsertNextToTheRoot(SourceView& view, const OutsideInsertCase& param) {
+/// The new node of \p param, which is not in the document yet.
+xml::XMLNode NewOutsideNode(SourceView& view, const OutsideInsertCase& param) {
   xml::XMLDocument tree = view.document().xmlDocument();
-  const xml::XMLNode node = param.create(tree);
+  return param.create(tree);
+}
+
+Expected<void, DomError> InsertNextToTheRoot(SourceView& view, const xml::XMLNode& node,
+                                             const OutsideInsertCase& param) {
+  xml::XMLDocument tree = view.document().xmlDocument();
   return param.reference.has_value()
              ? tree.root().insertBefore(node, ChildOfType(tree, *param.reference))
              : tree.root().appendChild(node);
@@ -791,7 +797,8 @@ class OutsideInsertTest : public testing::TestWithParam<OutsideInsertCase> {};
 /// The new text also opens, and the content behind the node can be edited.
 TEST_P(OutsideInsertTest, WritesTheNode) {
   SourceView view = OpenView(GetParam().source);
-  EXPECT_THAT(InsertNextToTheRoot(view, GetParam()), Succeeds());
+  const xml::XMLNode node = NewOutsideNode(view, GetParam());
+  EXPECT_THAT(InsertNextToTheRoot(view, node, GetParam()), Succeeds());
   EXPECT_THAT(view.sourceText(), Eq(GetParam().expected));
   EXPECT_THAT(DifferencesFromFreshParse(view, 0), IsEmpty());
 
@@ -830,8 +837,10 @@ class RefusedOutsideInsertTest : public testing::TestWithParam<OutsideInsertCase
 /// A file with the node at this place would not open, or its content would change.
 TEST_P(RefusedOutsideInsertTest, ChangesNothing) {
   SourceView view = OpenView(GetParam().source);
+  const xml::XMLNode node = NewOutsideNode(view, GetParam());
   const ViewState before = StateOf(view);
-  EXPECT_THAT(InsertNextToTheRoot(view, GetParam()), IsDomError(DomErrorType::OperationError));
+  EXPECT_THAT(InsertNextToTheRoot(view, node, GetParam()),
+              IsDomError(DomErrorType::OperationError));
   EXPECT_THAT(StateOf(view), Eq(before));
   EXPECT_THAT(DifferencesInContent(view), IsEmpty());
 }

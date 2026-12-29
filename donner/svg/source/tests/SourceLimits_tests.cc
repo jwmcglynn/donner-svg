@@ -610,7 +610,8 @@ INSTANTIATE_TEST_SUITE_P(
 /// that opens with it: the text has the value, and the element does not use it.
 TEST(CanvasValueBudget, CountsTheAttributesOfANewElementWhenItIsInserted) {
   const std::string source = InSvg("<g id=\"to\"/>");
-  const std::size_t budget = SmallestBudget(source, Budget::Document) + 100;
+  // Room for one short attribute. An attribute costs 128 bytes, and each byte of it 64.
+  const std::size_t budget = SmallestBudget(source, Budget::Document) + 300;
   ParseWarningSink warnings = ParseWarningSink::Disabled();
   SourceView view = OpenWithBudget(source, Budget::Document, budget, warnings).result();
   SVGElement element = SVGElement::CreateElement(view.document(), "rect").value();

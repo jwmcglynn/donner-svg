@@ -462,7 +462,7 @@ protected:
     }
     EXPECT_THAT(actual, Eq(expected));
     if (view_) {
-      EXPECT_THAT(DifferencesFromFreshParse(*view_, 0), IsEmpty());
+      EXPECT_THAT(DifferencesInContent(*view_), IsEmpty());
     }
   }
 
