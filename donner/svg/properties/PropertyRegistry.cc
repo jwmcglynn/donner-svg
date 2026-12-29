@@ -1667,19 +1667,25 @@ double ClampToFiniteDouble(double value) {
                     std::numeric_limits<double>::max());
 }
 
-/// Parse a CSS angle value from a Dimension token, converting to degrees.
-std::optional<double> ParseAngleDegrees(const css::Token::Dimension& dimension) {
+/// Converts a CSS angle to degrees, without a limit. Returns `std::nullopt` for any other unit.
+std::optional<double> AngleToDegrees(const css::Token::Dimension& dimension) {
   const RcString& suffix = dimension.suffixString;
   if (suffix.equalsLowercase("deg")) {
-    return ClampPeriodicAngleDegrees(dimension.value);
+    return dimension.value;
   } else if (suffix.equalsLowercase("grad")) {
-    return ClampPeriodicAngleDegrees(dimension.value / 400.0 * 360.0);
+    return dimension.value / 400.0 * 360.0;
   } else if (suffix.equalsLowercase("rad")) {
-    return ClampPeriodicAngleDegrees(dimension.value * MathConstants<double>::kRadToDeg);
+    return dimension.value * MathConstants<double>::kRadToDeg;
   } else if (suffix.equalsLowercase("turn")) {
-    return ClampPeriodicAngleDegrees(dimension.value * 360.0);
+    return dimension.value * 360.0;
   }
   return std::nullopt;
+}
+
+/// Parse a periodic CSS angle value from a Dimension token, converting to degrees.
+std::optional<double> ParseAngleDegrees(const css::Token::Dimension& dimension) {
+  const std::optional<double> degrees = AngleToDegrees(dimension);
+  return degrees ? std::make_optional(ClampPeriodicAngleDegrees(*degrees)) : std::nullopt;
 }
 
 /// Reject extra operands in a filter function that accepts at most one argument.
@@ -2338,6 +2344,24 @@ constexpr std::pair<std::string_view, int> kFontWeightKeywords[] = {
     {"lighter", PropertyRegistry::kFontWeightLighter},
 };
 
+/// Computes `bolder` from the inherited weight.
+/// @see https://www.w3.org/TR/css-fonts-4/#relative-weights
+int BolderFontWeight(int inherited) {
+  if (inherited < 350) {
+    return 400;
+  }
+  return inherited < 550 ? 700 : std::max(inherited, 900);
+}
+
+/// Computes `lighter` from the inherited weight.
+/// @see https://www.w3.org/TR/css-fonts-4/#relative-weights
+int LighterFontWeight(int inherited) {
+  if (inherited < 550) {
+    return std::min(inherited, 100);
+  }
+  return inherited < 750 ? 400 : 700;
+}
+
 ParseResult<int> ParseFontWeight(std::span<const css::ComponentValue> components) {
   if (const auto keyword = ParseKeyword(components, kFontWeightKeywords)) {
     return *keyword;
@@ -2366,8 +2390,47 @@ constexpr std::pair<std::string_view, FontStyle> kFontStyleKeywords[] = {
     {"oblique", FontStyle::Oblique},
 };
 
-ParseResult<FontStyle> ParseFontStyle(std::span<const css::ComponentValue> components) {
-  if (const auto value = ParseKeyword(components, kFontStyleKeywords)) {
+/// Parses the angle of `oblique`. A math function is limited to the range from -90deg to 90deg, and
+/// any other angle outside it is invalid.
+std::optional<double> ParseObliqueAngle(const css::ComponentValue& component) {
+  constexpr double kMaximumAngleDeg = 90.0;
+  if (css::parser::IsMathFunction(component)) {
+    const auto parsed =
+        css::parser::ParseMathAngleDegrees(component, -kMaximumAngleDeg, kMaximumAngleDeg);
+    return !parsed.hasError() && parsed.result().isConstant()
+               ? std::make_optional(parsed.result().constantValue)
+               : std::nullopt;
+  }
+  const auto* dimension = component.tryGetToken<css::Token::Dimension>();
+  const auto degrees = dimension ? AngleToDegrees(*dimension) : std::nullopt;
+  return degrees && std::abs(*degrees) <= kMaximumAngleDeg ? degrees : std::nullopt;
+}
+
+/// Consumes `normal | italic | oblique <angle>?` from the start of \p components.
+std::optional<FontStyleValue> ConsumeFontStyle(std::span<const css::ComponentValue>& components) {
+  if (components.empty()) {
+    return std::nullopt;
+  }
+  const auto keyword = ParseKeyword(components.first(1), kFontStyleKeywords);
+  if (!keyword) {
+    return std::nullopt;
+  }
+  components = components.subspan(1);
+  if (*keyword == FontStyle::Oblique) {
+    auto afterKeyword = components;
+    SkipWhitespace(afterKeyword);
+    const auto angle =
+        !afterKeyword.empty() ? ParseObliqueAngle(afterKeyword.front()) : std::nullopt;
+    if (angle) {
+      components = afterKeyword.subspan(1);
+      return FontStyleValue::ObliqueAngle(*angle);
+    }
+  }
+  return FontStyleValue(*keyword);
+}
+
+ParseResult<FontStyleValue> ParseFontStyle(std::span<const css::ComponentValue> components) {
+  if (const auto value = ConsumeFontStyle(components); value && components.empty()) {
     return *value;
   }
 
@@ -2612,7 +2675,7 @@ void ForEachFontProperty(PropertyRegistry& registry, Fn&& fn) {
 
 /// Parsed values are held separately until the complete shorthand is valid.
 struct FontShorthandValues {
-  FontStyle style = FontStyle::Normal;
+  FontStyleValue style;
   FontVariant variant = FontVariant::Normal;
   int weight = 400;
   int stretch = static_cast<int>(FontStretch::Normal);
@@ -2686,20 +2749,30 @@ struct FontShorthandPrefix {
   bool sawWeight = false;
   bool sawStretch = false;
 
-  bool consume(std::span<const css::ComponentValue> current) {
+  /// Consumes one optional value from the start of \p components, which must not be empty.
+  bool consume(std::span<const css::ComponentValue>& components) {
+    const auto current = components.first(1);
     const auto* ident = current.front().tryGetToken<css::Token::Ident>();
     if (ident && ident->value.equalsLowercase("normal")) {
+      components = components.subspan(1);
       return true;
     }
-    const auto style = ParseFontStyle(current);
+    if (const auto style = sawStyle ? std::nullopt : ConsumeFontStyle(components)) {
+      values.style = *style;
+      sawStyle = true;
+      return true;
+    }
     const auto variant = ParseFontVariant(current);
     const auto weight = ParseFontWeight(current);
     const auto stretch = ParseFontStretch(current);
-    return TryFontPrefixValue(style, sawStyle, values.style) ||
-           TryFontPrefixValue(variant, sawVariant, values.variant) ||
-           TryFontPrefixValue(weight, sawWeight, values.weight) ||
-           (IsAbsoluteFontStretch(stretch) &&
-            TryFontPrefixValue(stretch, sawStretch, values.stretch));
+    const bool matched =
+        TryFontPrefixValue(variant, sawVariant, values.variant) ||
+        TryFontPrefixValue(weight, sawWeight, values.weight) ||
+        (IsAbsoluteFontStretch(stretch) && TryFontPrefixValue(stretch, sawStretch, values.stretch));
+    if (matched) {
+      components = components.subspan(1);
+    }
+    return matched;
   }
 };
 
@@ -2719,10 +2792,9 @@ ParseResult<FontShorthandValues> ParseFontShorthandValues(
     if (optionalCount++ == 4) {
       break;
     }
-    if (!prefix.consume(components.first(1))) {
+    if (!prefix.consume(components)) {
       break;
     }
-    components = components.subspan(1);
     SkipWhitespace(components);
   }
   if (candidate) {
@@ -2731,13 +2803,32 @@ ParseResult<FontShorthandValues> ParseFontShorthandValues(
   return FontParseError(components, "Invalid or incomplete font shorthand");
 }
 
-/// Expands a valid font shorthand while respecting each longhand's cascade priority.
+constexpr std::string_view kSystemFontKeywords[] = {
+    "caption", "icon", "menu", "message-box", "small-caption", "status-bar",
+};
+
+/// Whether \p components are a system font keyword on its own, the only place where it is one.
+bool IsSystemFont(std::span<const css::ComponentValue> components) {
+  const std::optional<RcString> ident = parser::TryGetSingleIdent(components);
+  return ident && std::ranges::any_of(kSystemFontKeywords, [&](std::string_view keyword) {
+           return ident->equalsLowercase(keyword);
+         });
+}
+
+/// Expands a valid font shorthand while respecting each longhand's cascade priority. A system font
+/// keyword selects the default `sans-serif` font, because Donner does not read the fonts of the
+/// platform's user interface.
 std::optional<ParseDiagnostic> ParseFontShorthand(PropertyRegistry& registry,
                                                   const parser::PropertyParseFnParams& params) {
   PropertyRegistry parsed;
   if (params.explicitState != PropertyState::NotSet) {
     ForEachFontProperty(
         parsed, [&](auto& property) { property.set(params.explicitState, params.specificity); });
+  } else if (IsSystemFont(params.components())) {
+    ForEachFontProperty(parsed, [&](auto& property) {
+      property.set(PropertyState::ExplicitInitial, params.specificity);
+    });
+    parsed.fontFamily.set(SmallVector<RcString, 1>{RcString("sans-serif")}, params.specificity);
   } else {
     auto result = ParseFontShorthandValues(params.components(), params.allowUserUnits());
     if (result.hasError()) {
@@ -5549,27 +5640,9 @@ void PropertyRegistry::resolveTextDecorationThickness(double rootFontSizePx) {
 void PropertyRegistry::resolveFontWeight(int parentFontWeight) {
   const int fw = fontWeight.get().value();
   if (fw == kFontWeightBolder) {
-    // CSS Fonts Level 4 §2.5: bolder relative to inherited weight.
-    int resolved;
-    if (parentFontWeight < 350) {
-      resolved = 400;
-    } else if (parentFontWeight <= 550) {
-      resolved = 700;
-    } else {
-      resolved = 900;
-    }
-    fontWeight.value = resolved;
+    fontWeight.value = BolderFontWeight(parentFontWeight);
   } else if (fw == kFontWeightLighter) {
-    // CSS Fonts Level 4 §2.5: lighter relative to inherited weight.
-    int resolved;
-    if (parentFontWeight <= 550) {
-      resolved = 100;
-    } else if (parentFontWeight <= 750) {
-      resolved = 400;
-    } else {
-      resolved = 700;
-    }
-    fontWeight.value = resolved;
+    fontWeight.value = LighterFontWeight(parentFontWeight);
   }
 }
 
