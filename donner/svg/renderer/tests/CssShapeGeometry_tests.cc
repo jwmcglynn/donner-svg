@@ -114,6 +114,9 @@ std::vector<GeometryCase> GeometryCases() {
                        Element("rect", "rx='4'"),
                    Element("rect", rect)});
 
+  cases.push_back({"rect_SizesWithoutUnitInStyleAttribute",
+                   Element("rect", "rx='4' style='width: 12; height: 12'"), Element("rect", rect)});
+
   // An attribute takes a number as a length. A negative radius draws no circle, and is `auto` for
   // the corner of a rect.
   cases.push_back(

@@ -320,16 +320,25 @@ TEST(SVGImageElementTests, ComputedGeometryAppliesCss) {
 
 // A CSS length needs a unit, and a CSS size cannot be negative. The attribute applies instead.
 TEST(SVGImageElementTests, ComputedGeometryIgnoresInvalidCss) {
-  for (const std::string_view style :
-       {"x: 30; y: 40; width: 10; height: 20", "width: -10px; height: -20%"}) {
-    SCOPED_TRACE(style);
-    auto image = instantiateSubtreeElementAs<SVGImageElement>(
-        R"(<image x="3" y="4" width="1" height="2" style=")" + std::string(style) + R"(" />)");
-    EXPECT_THAT(image->computedX(), LengthIs(3.0, Lengthd::Unit::None));
-    EXPECT_THAT(image->computedY(), LengthIs(4.0, Lengthd::Unit::None));
-    EXPECT_THAT(image->computedWidth(), Optional(LengthIs(1.0, Lengthd::Unit::None)));
-    EXPECT_THAT(image->computedHeight(), Optional(LengthIs(2.0, Lengthd::Unit::None)));
+  for (const std::string_view css :
+       {"<style>image { x: 30; y: 40; width: 10; height: 20 }</style><image ",
+        "<image style='x: 30; y: 40; width: -10px; height: -20%' "}) {
+    SCOPED_TRACE(css);
+    SVGDocument document =
+        instantiateSubtree(std::string(css) + "x='3' y='4' width='1' height='2'/>");
+    const auto image = document.querySelector("image")->cast<SVGImageElement>();
+    EXPECT_THAT(image.computedX(), LengthIs(3.0, Lengthd::Unit::None));
+    EXPECT_THAT(image.computedY(), LengthIs(4.0, Lengthd::Unit::None));
+    EXPECT_THAT(image.computedWidth(), Optional(LengthIs(1.0, Lengthd::Unit::None)));
+    EXPECT_THAT(image.computedHeight(), Optional(LengthIs(2.0, Lengthd::Unit::None)));
   }
+}
+
+TEST(SVGImageElementTests, ComputedSizeWithoutUnitInStyleAttribute) {
+  auto image = instantiateSubtreeElementAs<SVGImageElement>(
+      R"(<image width="1" height="2" style="width: 10; height: 20" />)");
+  EXPECT_THAT(image->computedWidth(), Optional(LengthIs(10.0, Lengthd::Unit::Px)));
+  EXPECT_THAT(image->computedHeight(), Optional(LengthIs(20.0, Lengthd::Unit::Px)));
 }
 
 // An invalid value of a variable makes the property use its initial value.

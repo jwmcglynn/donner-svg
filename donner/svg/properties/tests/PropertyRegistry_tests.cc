@@ -1879,10 +1879,11 @@ INSTANTIATE_TEST_SUITE_P(
     testing::Values(GeometryDeclaration{"cx", "10"}, GeometryDeclaration{"cy", "10"},
                     GeometryDeclaration{"r", "10"}, GeometryDeclaration{"rx", "10"},
                     GeometryDeclaration{"ry", "10"}, GeometryDeclaration{"x", "10"},
-                    GeometryDeclaration{"y", "10"}, GeometryDeclaration{"width", "10"},
-                    GeometryDeclaration{"height", "10"}, GeometryDeclaration{"x", "-1.5"},
+                    GeometryDeclaration{"y", "10"}, GeometryDeclaration{"x", "-1.5"},
                     GeometryDeclaration{"cx", "calc(10)"}, GeometryDeclaration{"r", "calc(1 + 2)"},
-                    GeometryDeclaration{"width", "calc(2px + 3)"}));
+                    GeometryDeclaration{"width", "calc(10)"},
+                    GeometryDeclaration{"width", "calc(2px + 3)"},
+                    GeometryDeclaration{"width", "10 20"}));
 
 INSTANTIATE_TEST_SUITE_P(
     Negative, InvalidGeometryDeclarationTest,
@@ -1890,7 +1891,8 @@ INSTANTIATE_TEST_SUITE_P(
                     GeometryDeclaration{"rx", "-1px"}, GeometryDeclaration{"rx", "-10%"},
                     GeometryDeclaration{"ry", "-1px"}, GeometryDeclaration{"ry", "-10%"},
                     GeometryDeclaration{"width", "-1px"}, GeometryDeclaration{"width", "-10%"},
-                    GeometryDeclaration{"height", "-1px"}, GeometryDeclaration{"height", "-10%"}));
+                    GeometryDeclaration{"height", "-1px"}, GeometryDeclaration{"height", "-10%"},
+                    GeometryDeclaration{"width", "-10"}, GeometryDeclaration{"height", "-1.5"}));
 
 class ValidGeometryDeclarationTest : public testing::TestWithParam<GeometryDeclaration> {};
 
@@ -1911,6 +1913,28 @@ INSTANTIATE_TEST_SUITE_P(
                     GeometryDeclaration{"width", "auto"}, GeometryDeclaration{"width", "0"},
                     GeometryDeclaration{"height", "calc(-5px)"},
                     GeometryDeclaration{"height", "50%"}));
+
+// In a `style` attribute, a size without a unit is in pixels, as in Chrome and Safari.
+TEST(PropertyRegistry, StyleAttributeTakesASizeWithoutAUnit) {
+  for (const std::string name : {"width", "height"}) {
+    SCOPED_TRACE(name);
+    EXPECT_THAT(GeometryValueOf(name + ": 5px; " + name + ": 10"), Eq("10px"));
+    EXPECT_THAT(GeometryValueOf(name + ": 1.5 !important; " + name + ": 5px"), Eq("1.5px"));
+  }
+}
+
+TEST(PropertyRegistry, OtherCssNeedsAUnitForASize) {
+  for (const std::string name : {"width", "height"}) {
+    SCOPED_TRACE(name);
+    const auto declarations = css::CSS::ParseStyleAttribute(name + ": 10");
+    ASSERT_THAT(declarations, testing::SizeIs(1));
+    PropertyRegistry registry;
+    EXPECT_THAT(registry.parseProperty(declarations.front(), Specificity::FromABC(1, 0, 0)),
+                Optional(testing::_));
+    EXPECT_THAT(registry.unparsedProperties, testing::IsEmpty());
+    EXPECT_FALSE(PropertyRegistry::supportsDeclaration(declarations.front()));
+  }
+}
 
 TEST(PropertyRegistry, InlineSizeRejectsInvalidCssValues) {
   for (const std::string_view value : {"20", "-10px", "-5%", "calc(20)", "none"}) {
