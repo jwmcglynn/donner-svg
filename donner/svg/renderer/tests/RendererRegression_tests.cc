@@ -17210,7 +17210,6 @@ TEST_F(RendererRegressionTests, CssMaskNestedGradientExhaustionClearsEnclosingEx
 }
 
 TEST_F(RendererRegressionTests, CssMaskSuppressedGroupHidesFilteredFeFloodChild) {
-  DONNER_SKIP_UNLESS_FILTERS_BUILT_IN();
   SVGDocument emptyDocument =
       ParseSvg(R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16"/>)svg");
   emptyDocument.setCanvasSize(16, 16);
@@ -19573,6 +19572,7 @@ constexpr std::string_view kGradientImageInMaskSvg =
 // An feImage lost a gradient to the frame's draw limits. The image must not be kept: in the next
 // frame nothing is refused, and the mask would show what the gradient hides.
 TEST_F(RendererRegressionTests, TinySkiaMaskWithAnIncompleteFilterImageStaysHidden) {
+  DONNER_SKIP_UNLESS_FILTERS_BUILT_IN();
   for (const ThreadingMode mode : {ThreadingMode::SingleThreaded, ThreadingMode::ConcurrentDom}) {
     SCOPED_TRACE(testing::Message() << "snapshot " << (mode == ThreadingMode::ConcurrentDom));
     SVGDocument document = ParseSvg(kGradientImageInMaskSvg);
@@ -20504,7 +20504,6 @@ TEST_F(RendererRegressionTests, TransparentMaskGradientThatCannotBeDrawnIsAnEmpt
 // a filter, makes the whole chain an invalid reference. The element then draws without a filter, so
 // a mask that contains it is complete.
 TEST_F(RendererRegressionTests, MaskWithAnInvalidFilterReferenceShowsItsElement) {
-  DONNER_SKIP_UNLESS_FILTERS_BUILT_IN();
   const RendererBitmap expected =
       RenderReferenceContract(R"svg(<rect width="32" height="64" fill="green"/>)svg");
   for (const char* filter : {"url(#missing)", "blur(1px) url(#missing)", "url(#shape)"}) {
