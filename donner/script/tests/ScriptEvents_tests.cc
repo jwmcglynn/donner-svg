@@ -147,6 +147,20 @@ TEST_F(ScriptEventsTest, KeptEventShowsThatTheApplicationPreventedIt) {
   EXPECT_THAT(evaluate("rect.dispatchEvent(sent) + ' ' + sent.defaultPrevented"), Eq("false true"));
 }
 
+TEST_F(ScriptEventsTest, EventCannotBeSentAgainBeforeItsDispatchEnds) {
+  run("let kept; group.addEventListener('x', e => log('group', e.isTrusted));"
+      "rect.addEventListener('x', e => { kept = e; Promise.resolve().then(() => {"
+      "  try { group.dispatchEvent(e); } catch (error) { log(error.name); } }); });"
+      "rect.addEventListener('x', e => log('rect', e.isTrusted));");
+  svg::DomEvent event("x");
+  EXPECT_THAT(rect().dispatchEvent(event), testing::Truly([](const auto& r) { return *r; }));
+  EXPECT_THAT(log(), Eq("InvalidStateError, rect true"));
+
+  // The dispatch has ended here, but the event still exists.
+  EXPECT_THAT(run("group.dispatchEvent(kept);"), Eq(std::nullopt));
+  EXPECT_THAT(log(), Eq("InvalidStateError, rect true, group false"));
+}
+
 TEST_F(ScriptEventsTest, PassiveListenerCannotPreventDefault) {
   run("rect.addEventListener('wheel', e => e.preventDefault(), {passive: true});");
   EXPECT_TRUE(send("wheel"));
