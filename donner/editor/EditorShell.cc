@@ -4134,8 +4134,8 @@ void EditorShell::presentDocumentUrlChange() {
   styleSourceAnnotationPendingDocumentGeneration_ = 0;
   styleSourceDecorationsValid_ = false;
   lastReferenceHighlightSelection_.clear();
-  if (textEditor_.isTextChanged() || documentSyncController_.hasPendingSourceTextSync()) {
-    // INVARIANT: Do not set the focus from the text of the document while the pane has newer text.
+  if (!sourcePaneShowsDocument()) {
+    // INVARIANT: Do not set the focus from the text of the document while the pane has other text.
     // No text has this version, so the focus is set when the document has the text of the pane.
     sourceFocusSourceVersion_ = std::numeric_limits<std::uint64_t>::max();
   } else if (!sourceFocusOriginatedInStyle_) {
