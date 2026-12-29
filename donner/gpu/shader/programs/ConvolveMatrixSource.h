@@ -6,7 +6,9 @@
 
 namespace donner::gpu::shader::programs {
 
-/// Matrix convolution over a runtime-sized coefficient array and sampled input image.
+/// Matrix convolution over a runtime-sized coefficient array and sampled input image. A tap between
+/// pixels takes its weights from the tap's offset alone, so they do not depend on where the output
+/// pixel lies in the texture and a tile gives the same result as the whole raster.
 inline constexpr wgsl::SourceText kConvolveMatrixSource = R"wgsl(
 struct ConvolveMatrixParams {
   orderX: i32,
@@ -57,10 +59,10 @@ fn sampleEdge(coord: vec2<i32>, size: vec2<i32>) -> vec4<f32> {
   return textureLoad(inputTexture, coord, 0i);
 }
 
-fn sampleBilinear(pos: vec2<f32>, size: vec2<i32>) -> vec4<f32> {
-  let baseFloat = floor(pos);
-  let base = vec2<i32>(baseFloat);
-  let weight = (pos - baseFloat);
+fn sampleBilinear(coord: vec2<i32>, offset: vec2<f32>, size: vec2<i32>) -> vec4<f32> {
+  let wholeOffset = floor(offset);
+  let base = (coord + vec2<i32>(wholeOffset));
+  let weight = (offset - wholeOffset);
   let topLeft = sampleEdge(base, size);
   if (((weight.x == 0f) && (weight.y == 0f))) {
     return topLeft;
@@ -94,7 +96,7 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3<u32>) {
         source = sampleEdge(sourceCoord, size);
       } else {
         let offset = (vec2<f32>(f32((i - params.targetX)), f32((j - params.targetY))) * step);
-        source = sampleBilinear((vec2<f32>(coord) + offset), size);
+        source = sampleBilinear(coord, offset, size);
       }
       let kernelIndex = ((((params.orderY - 1i) - j) * params.orderX) + ((params.orderX - 1i) - i));
       let coefficient = coefficients[clamp(kernelIndex, 0i, lastCoefficient)];

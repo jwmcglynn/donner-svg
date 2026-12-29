@@ -1912,6 +1912,28 @@ BoxBlurPlan computeBoxPasses(double sigma) {
   return plan;
 }
 
+/// Raster pixels between neighboring kernel taps of \p primitive along each axis. Without a
+/// `kernelUnitLength` that is positive on both axes the taps read neighboring pixels.
+/// @param bounds Object bounding box size.
+/// @param pixelScale Raster pixels per filter user unit along each axis.
+/// @param objectBounds Whether primitive lengths are fractions of \p bounds.
+Vector2d ConvolveKernelStep(const fp::ConvolveMatrix& primitive, Vector2d bounds,
+                            Vector2d pixelScale, bool objectBounds) {
+  if (!primitive.kernelUnitLength.has_value() || !(primitive.kernelUnitLength->x > 0.0) ||
+      !(primitive.kernelUnitLength->y > 0.0)) {
+    return Vector2d(1.0, 1.0);
+  }
+  const Vector2d step(svg::FilterLengthInPixels(primitive.kernelUnitLength->x, bounds.x,
+                                                pixelScale.x, objectBounds),
+                      svg::FilterLengthInPixels(primitive.kernelUnitLength->y, bounds.y,
+                                                pixelScale.y, objectBounds));
+  if (!std::isfinite(step.x) || !(step.x > 0.0) || !std::isfinite(step.y) || !(step.y > 0.0)) {
+    return Vector2d(1.0, 1.0);
+  }
+  const double maxStep = static_cast<double>(svg::components::kMaximumFilterPixelOffset);
+  return Vector2d(std::min(step.x, maxStep), std::min(step.y, maxStep));
+}
+
 /// Conservative sampling support of one graph in device pixels.
 struct FilterSamplingHalo {
   Vector2d scale;
@@ -2005,13 +2027,17 @@ struct FilterSamplingHalo {
     return true;
   }
 
+  /// The target can be any tap, so the farthest one lies up to `order - 1` kernel steps away. A tap
+  /// between two pixels also reads the pixel after it.
   bool add(const fp::ConvolveMatrix& value) {
     if (value.edgeMode == fp::ConvolveMatrix::EdgeMode::Wrap || value.orderX <= 0 ||
         value.orderY <= 0 || value.orderX > svg::components::kMaximumFilterConvolveOrder ||
         value.orderY > svg::components::kMaximumFilterConvolveOrder) {
       return false;
     }
-    halo += Vector2d(value.orderX, value.orderY);
+    const Vector2d step = ConvolveKernelStep(value, bounds, scale, objectBounds);
+    halo += Vector2d(std::ceil((value.orderX - 1) * step.x) + 1.0,
+                     std::ceil((value.orderY - 1) * step.y) + 1.0);
     return true;
   }
 
@@ -2817,16 +2843,9 @@ FilterTexture FilterNodeExecution::apply(const fp::ConvolveMatrix& primitive) {
                      ? coordinates.deviceFromFilter.transformBox(*bounded) - execution.tileOrigin
                      : Box2d::CreateEmpty(Vector2d::Zero());
   }
-  Vector2d kernelStep(1.0, 1.0);
-  if (primitive.kernelUnitLength.has_value() && primitive.kernelUnitLength->x > 0.0 &&
-      primitive.kernelUnitLength->y > 0.0) {
-    const double stepX = coordinates.toPixelX(primitive.kernelUnitLength->x);
-    const double stepY = coordinates.toPixelY(primitive.kernelUnitLength->y);
-    if (std::isfinite(stepX) && stepX > 0.0 && std::isfinite(stepY) && stepY > 0.0) {
-      const double maxStep = static_cast<double>(svg::components::kMaximumFilterPixelOffset);
-      kernelStep = Vector2d(std::min(stepX, maxStep), std::min(stepY, maxStep));
-    }
-  }
+  const Vector2d kernelStep = ConvolveKernelStep(
+      primitive, Vector2d(coordinates.boundingBoxWidth, coordinates.boundingBoxHeight),
+      Vector2d(coordinates.scaleX, coordinates.scaleY), coordinates.isObjectBoundingBox);
   return engine.applyConvolveMatrix(arena, toNodeSpace(input), primitive, wrapRegion, kernelStep);
 }
 
