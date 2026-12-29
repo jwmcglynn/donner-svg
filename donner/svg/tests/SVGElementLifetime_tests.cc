@@ -1683,6 +1683,22 @@ TEST(SVGElementLifetimeTests, ReleaseOfACreatedElementFreesWhatWasRemovedDuringA
   EXPECT_FALSE(Exists(document, removedEntity));
 }
 
+TEST(SVGElementLifetimeTests, ReplacementThatLeavesARemovedTreeFreesIt) {
+  SVGDocument document = DocumentWithTwoRects();
+  auto [group, groupEntity] = CreateHeld<SVGGElement>(document);
+  auto [replacement, replacementEntity] = CreateHeld<SVGGElement>(document);
+  document.svgElement().appendChild(*group);
+  group->appendChild(*replacement);
+  group->remove();
+  group.reset();
+  EXPECT_TRUE(Exists(document, groupEntity));
+
+  components::TreeMutation::ReplaceElementKeepingChildren(
+      document.querySelector("#a")->unsafeEntityHandle(), replacement->unsafeEntityHandle());
+  EXPECT_FALSE(Exists(document, groupEntity));
+  EXPECT_TRUE(Exists(document, replacementEntity));
+}
+
 TEST(SVGElementLifetimeTests, XmlEditFreesACreatedElementThatADeferralKept) {
   SVGDocument document = DocumentWithTwoRects();
   auto [created, createdEntity] = CreateHeld<SVGRectElement>(document);
