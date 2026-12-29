@@ -5742,19 +5742,44 @@ TEST_F(XMLDocumentTests, ApplySourceEditSpanningPastTextNodeEndFallsBackToDocume
   const std::size_t textOffset = doc.source().find("hi");
   ASSERT_NE(textOffset, std::string_view::npos);
 
-  // The edit starts inside the data node but extends past its end into the closing tag,
-  // so no narrower reparse scope applies.
+  // The edit starts inside the data node and changes the closing tag of the document element, so no
+  // narrower reparse scope applies.
   ApplySourceEditResult result = doc.applySourceEdit(XMLEditIntent{
-      .range = SourceRange{FileOffset::Offset(textOffset), FileOffset::Offset(textOffset + 4)},
-      .replacement = "yo</",
+      .range = SourceRange{FileOffset::Offset(textOffset), FileOffset::Offset(textOffset + 8)},
+      .replacement = "yo</text ",
       .sourceVersion = doc.sourceVersion(),
   });
 
   EXPECT_TRUE(result.applied);
   EXPECT_EQ(result.scope, ReparseScope::Document);
   EXPECT_THAT(result, DiagnosticReasonContains("Only attribute-value"));
-  EXPECT_EQ(doc.source(), R"(<text>yo</text>)");
+  EXPECT_EQ(doc.source(), R"(<text>yo</text >)");
   EXPECT_THAT(text.value(), Optional(Eq("hi")));
+}
+
+TEST_F(XMLDocumentTests, SourceEditThatRepeatsRootTagsChangesOnlyTheText) {
+  struct Case {
+    std::string_view replaced;
+    std::string_view replacement;
+  };
+  for (const auto& [replaced, replacement] :
+       {Case{"hi</", "yo</"}, Case{">hi</text>", ">yo</text>"}, Case{"<text>hi", "<text>yo"},
+        Case{"<text>hi</text>", "<text>yo</text>"}}) {
+    SCOPED_TRACE(replaced);
+    XMLDocument doc = ParseDocument("<text>hi</text>");
+    const XMLNode text = doc.root().firstChild().value();
+    const XMLNode data = text.firstChild().value();
+    const std::size_t start = doc.source().find(replaced);
+    ASSERT_THAT(start, testing::Ne(std::string_view::npos));
+
+    ReplaceAndCompare(doc, start, start + replaced.size(), replacement);
+
+    EXPECT_THAT(doc.source(), Eq("<text>yo</text>"));
+    EXPECT_THAT(doc.root().firstChild(), Optional(text));
+    EXPECT_THAT(text.firstChild(), Optional(data));
+    EXPECT_THAT(text.value(), Optional(Eq("yo")));
+    EXPECT_THAT(data.value(), Optional(Eq("yo")));
+  }
 }
 
 TEST_F(XMLDocumentTests, ApplySourceEditOutsideElementValueRangeFallsBackToSubtreeScope) {
