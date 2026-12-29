@@ -355,20 +355,33 @@ class DarwinSelectionTests(unittest.TestCase):
         bzl = Path(os.environ["TEST_SRCDIR"], os.environ["TEST_WORKSPACE"], "build_defs/ci_darwin.bzl")
         self.assertIn('LINUX_ONLY_TAG = "%s"' % LINUX_ONLY_TAG, bzl.read_text())
 
-    def test_darwin_variants_copy_shard_counts_unless_tagged_unsharded(self):
+    def test_darwin_variants_cap_shard_counts_unless_tagged_unsharded(self):
         bzl = Path(os.environ["TEST_SRCDIR"], os.environ["TEST_WORKSPACE"], "build_defs/ci_darwin.bzl")
         tree = ast.parse(bzl.read_text(), filename=str(bzl))
         kept = [node for node in tree.body
                 if (isinstance(node, ast.FunctionDef) and node.name == "_test_options")
-                or (isinstance(node, ast.Assign) and node.targets[0].id == "DARWIN_UNSHARDED_TAG")]
+                or (isinstance(node, ast.Assign)
+                    and node.targets[0].id in ("DARWIN_UNSHARDED_TAG", "DARWIN_MAX_SHARDS"))]
         scope = {}
         exec(compile(ast.Module(body=kept, type_ignores=[]), str(bzl), "exec"), scope)  # noqa: S102
         test_options = scope["_test_options"]
 
-        self.assertEqual(test_options({"size": "large", "shard_count": 8, "tags": []}),
-                         {"size": "large", "shard_count": 8})
-        self.assertEqual(test_options({"size": "large", "shard_count": 0}),
-                         {"size": "large", "shard_count": 0})
+        # Fewer shards each run more cases, so a reduced count needs a longer limit than the declared
+        # one. A test that declares no limit gets the one of its size.
+        for declared, limits, expected in [
+            (0, {"timeout": "short"}, (0, "short")),
+            (4, {"timeout": "short"}, (4, "short")),
+            (4, {"size": "small"}, (4, None)),
+            (5, {"timeout": "short"}, (4, "long")),
+            (48, {"size": "small"}, (4, "long")),
+            (16, {"timeout": "eternal"}, (4, "eternal")),
+            (16, {"size": "enormous"}, (4, None)),
+            (16, {"size": "enormous", "timeout": "long"}, (4, "long")),
+        ]:
+            with self.subTest(declared=declared, limits=limits):
+                options = test_options({"shard_count": declared, "tags": []} | limits)
+                self.assertEqual((options["shard_count"], options.get("timeout")), expected)
+        self.assertEqual(test_options({"size": "large", "shard_count": -1}), {"size": "large"})
         self.assertEqual(test_options({"size": "large", "shard_count": 8,
                                        "tags": [scope["DARWIN_UNSHARDED_TAG"]]}),
                          {"size": "large"})
