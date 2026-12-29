@@ -371,5 +371,14 @@ INSTANTIATE_TEST_SUITE_P(
                     DiagnosticCase{"InvalidTagName", {"two", "<%/>"}}),
     CaseName<testing::TestParamInfo<DiagnosticCase>>);
 
+/// The parser takes the value of the last one.
+TEST(SourceRanges, AttributeThatIsWrittenTwice) {
+  SourceView view = OpenView(InSvg("<rect id=\"r\" x=\"1\" x='2'/>"));
+  const SVGElement rect = view.document().querySelector("#r").value();
+  EXPECT_THAT(rect.getAttribute("x"), Optional(Eq("2")));
+  EXPECT_THAT(TextAt(view.sourceText(), view.attributeRange(rect, "x")), Eq("x='2'"));
+  EXPECT_THAT(TextAt(view.sourceText(), view.attributeValueRange(rect, "x")), Eq("2"));
+}
+
 }  // namespace
 }  // namespace donner::svg::source
