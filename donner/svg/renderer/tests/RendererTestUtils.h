@@ -219,9 +219,9 @@ public:
 
   /**
    * Render the given SVG fragment into ASCII art. The generated image is of the given size, and has
-   * a black background.
+   * a white background.
    *
-   * Colors will be mapped to ASCII characters, with `@` white all the way to `.` black, with ten
+   * Colors will be mapped to ASCII characters, with `@` black all the way to `.` white, with ten
    * shades of gray.
    *
    * To compare the generated ASCII image to a golden ASCII string, use `matches` on the returned
@@ -230,7 +230,7 @@ public:
    * Example:
    * ```
    * const AsciiImage generatedAscii = RendererTestUtils::renderToAsciiImage(R"(
-   *       <rect width="8" height="8" fill="white" />
+   *       <rect width="8" height="8" fill="black" />
    *       )");
    * ```
    *
@@ -246,9 +246,9 @@ public:
 
   /**
    * Render the given \ref SVGDocument into ASCII art. The generated image is of given size, and has
-   * a black background.
+   * a white background.
    *
-   * Colors will be mapped to ASCII characters, with `@` white all the way to `.` black, with ten
+   * Colors will be mapped to ASCII characters, with `@` black all the way to `.` white, with ten
    * shades of gray.
    *
    * To compare the generated ASCII image to a golden ASCII string, use `matches` on the returned

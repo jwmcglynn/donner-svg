@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <charconv>
 #include <cstring>
+#include <mutex>
 #include <system_error>
 #include <unordered_map>
 #include <utility>
@@ -51,6 +52,8 @@ std::ostream& operator<<(std::ostream& os, ScriptErrorType type) {
     case ScriptErrorType::MemoryLimit: return os << "MemoryLimit";
     case ScriptErrorType::TimeLimit: return os << "TimeLimit";
     case ScriptErrorType::PendingJobLimit: return os << "PendingJobLimit";
+    case ScriptErrorType::WriteLimit: return os << "WriteLimit";
+    case ScriptErrorType::NodeLimit: return os << "NodeLimit";
     case ScriptErrorType::Stopped: return os << "Stopped";
   }
   return os << "ScriptErrorType(" << static_cast<int>(type) << ")";
@@ -120,49 +123,112 @@ public:
   }
 
   std::optional<ScriptError> run(const ScriptSource& source) {
-    if (stopped()) {
-      return ScriptError{ScriptErrorType::Stopped, "An earlier script reached a limit", {}};
-    }
-    const ScriptLimits& limits = options_.limits;
-    if (source.code.size() > limits.sourceBytes) {
+    const std::scoped_lock lock(mutex_);
+    if (!stopped() && source.code.size() > options_.limits.sourceBytes) {
       return ScriptError{ScriptErrorType::SourceTooLong, "The script is too long", {}};
     }
+    return call([this, &source](JSContext* context) {
+      // INVARIANT: The engine requires a zero after the source, which a string_view does not have.
+      const std::string code(source.code);
+      JSEvalOptions evalOptions = {
+          .version = JS_EVAL_OPTIONS_VERSION,
+          .eval_flags = JS_EVAL_TYPE_GLOBAL,
+          .filename = options_.sourceName.c_str(),
+          .line_num = source.line,
+      };
+      const JSValue result = JS_Eval2(context, code.c_str(), code.size(), &evalOptions);
+      const bool succeeded = !JS_IsException(result);
+      JS_FreeValue(context, result);
+      return succeeded;
+    });
+  }
 
-    JS_UpdateStackTop(runtime_);
-    checks_ = 0;
-    jobCount_ = 0;
-    deadline_ = std::chrono::steady_clock::now() + limits.runTime;
-    sourceName_ = source.name;
+  std::optional<ScriptError> call(const std::function<bool(JSContext*)>& body) {
+    const std::scoped_lock lock(mutex_);
+    if (stopped()) {
+      return ScriptError{ScriptErrorType::Stopped, "The scripts reached a limit", {}};
+    }
+    const bool isOutermost = !std::exchange(isActive_, true);
+    if (isOutermost) {
+      JS_UpdateStackTop(runtime_);
+      checks_ = 0;
+      jobCount_ = 0;
+      writtenBytes_ = 0;
+      deadline_ = std::chrono::steady_clock::now() + options_.limits.runTime;
+    }
 
-    // INVARIANT: The engine requires a zero after the source, which a string_view does not have.
-    const std::string code(source.code);
-    JSEvalOptions evalOptions = {
-        .version = JS_EVAL_OPTIONS_VERSION,
-        .eval_flags = JS_EVAL_TYPE_GLOBAL,
-        .filename = sourceName_.c_str(),
-        .line_num = source.line,
-    };
-    const JSValue result = JS_Eval2(context_, code.c_str(), code.size(), &evalOptions);
     std::optional<ScriptError> error;
-    if (JS_IsException(result)) {
+    if (!body(context_)) {
       error = takeException();
     }
-    JS_FreeValue(context_, result);
-
     // INVARIANT: The limits are checked here and after each job as well, so a script that the
-    // engine did not check in time never counts as a success. Describing an error can run code that
-    // reaches a limit, adds a job or rejects another promise, which belongs to this script as well.
+    // engine did not check in time never counts as a success.
     checkLimits();
+    if (!isOutermost) {
+      // INVARIANT: The outermost call reports the limit and ends the engine. Functions of the
+      // engine are still active here and need its memory.
+      return limitError_ ? ScriptError{ScriptErrorType::Stopped, "The scripts reached a limit", {}}
+                         : error;
+    }
+
+    // INVARIANT: Describing an error can run code that reaches a limit, adds a job or rejects
+    // another promise, which belongs to this call as well.
     do {
       runPendingJobs(error);
       reportRejection(error);
       checkLimits();
     } while (!limitError_ && (JS_IsJobPending(runtime_) || !rejections_.empty()));
+    isActive_ = false;
     return limitError_ ? stop(*limitError_) : error;
   }
 
-  bool stopped() const { return runtime_ == nullptr; }
-  std::size_t memoryUsed() const { return heap_.used(); }
+  const ScriptLimits& limits() const { return options_.limits; }
+
+  bool stopped() const {
+    const std::scoped_lock lock(mutex_);
+    return limitError_.has_value();
+  }
+
+  std::size_t memoryUsed() const {
+    const std::scoped_lock lock(mutex_);
+    return heap_.used();
+  }
+
+  /// Set \ref limitError_ if the scripts used too much memory or time. Returns whether they can go
+  /// on.
+  bool checkLimits() {
+    const std::scoped_lock lock(mutex_);
+    if (limitError_) {
+      return false;
+    }
+    ++checks_;
+    const ScriptLimits& limits = options_.limits;
+    if (heap_.limitReached()) {
+      limitError_ = ScriptErrorType::MemoryLimit;
+    } else if (limits.timeChecks ? checks_ > *limits.timeChecks
+                                 : std::chrono::steady_clock::now() >= deadline_) {
+      limitError_ = ScriptErrorType::TimeLimit;
+    }
+    return !limitError_;
+  }
+
+  bool countWritten(std::size_t bytes) {
+    const std::scoped_lock lock(mutex_);
+    const std::size_t limit = options_.limits.writtenBytes;
+    if (bytes > limit - writtenBytes_) {
+      reachLimit(ScriptErrorType::WriteLimit);
+      return false;
+    }
+    writtenBytes_ += bytes;
+    return checkLimits();
+  }
+
+  void reachLimit(ScriptErrorType limit) {
+    const std::scoped_lock lock(mutex_);
+    if (!limitError_) {
+      limitError_ = limit;
+    }
+  }
 
 private:
   struct Rejection {
@@ -196,24 +262,7 @@ private:
   /// Called by the engine from time to time while a script runs. The script cannot catch the error
   /// that follows from a result other than zero.
   static int shouldStop(JSContext*, void* opaque) {
-    Impl& self = *static_cast<Impl*>(opaque);
-    self.checkLimits();
-    return self.limitError_ ? 1 : 0;
-  }
-
-  /// Set \ref limitError_ if the script used too much memory or time.
-  void checkLimits() {
-    if (limitError_) {
-      return;
-    }
-    ++checks_;
-    const ScriptLimits& limits = options_.limits;
-    if (heap_.limitReached()) {
-      limitError_ = ScriptErrorType::MemoryLimit;
-    } else if (limits.timeChecks ? checks_ > *limits.timeChecks
-                                 : std::chrono::steady_clock::now() >= deadline_) {
-      limitError_ = ScriptErrorType::TimeLimit;
-    }
+    return static_cast<Impl*>(opaque)->checkLimits() ? 0 : 1;
   }
 
   static void onRejection(JSContext* context, JSValueConst promise, JSValueConst reason,
@@ -291,7 +340,7 @@ private:
       if (JS_IsException(stack)) {
         JS_FreeValue(context_, JS_GetException(context_));
       } else if (JS_IsString(stack)) {
-        result.line = LineInStackTrace(toString(stack).value_or(""), sourceName_);
+        result.line = LineInStackTrace(toString(stack).value_or(""), options_.sourceName);
       }
       JS_FreeValue(context_, stack);
     }
@@ -318,10 +367,17 @@ private:
     runtime_ = nullptr;
     rejections_.clear();
     heap_.releaseAll();
+    if (options_.onEnd) {
+      options_.onEnd();
+    }
     switch (type) {
       case ScriptErrorType::MemoryLimit: return {type, "The script uses too much memory", {}};
       case ScriptErrorType::PendingJobLimit:
         return {type, "The script has too many promise callbacks", {}};
+      case ScriptErrorType::WriteLimit:
+        return {type, "The script writes too much text to the document", {}};
+      case ScriptErrorType::NodeLimit:
+        return {type, "The script adds too many elements or texts", {}};
       default: return {type, "The script takes too long", {}};
     }
   }
@@ -331,9 +387,11 @@ private:
   std::uint64_t randomState_;
   JSRuntime* runtime_ = nullptr;
   JSContext* context_ = nullptr;
-  std::string sourceName_;
+  mutable std::recursive_mutex mutex_;
+  bool isActive_ = false;
   std::uint64_t checks_ = 0;
   std::uint32_t jobCount_ = 0;
+  std::size_t writtenBytes_ = 0;
   std::chrono::steady_clock::time_point deadline_;
   std::optional<ScriptErrorType> limitError_;
   std::unordered_map<void*, Rejection> rejections_;
@@ -354,6 +412,26 @@ std::unique_ptr<ScriptEngine> ScriptEngine::Create(ScriptOptions options) {
 
 std::optional<ScriptError> ScriptEngine::run(const ScriptSource& source) {
   return impl_->run(source);
+}
+
+std::optional<ScriptError> ScriptEngine::call(const std::function<bool(JSContext*)>& body) {
+  return impl_->call(body);
+}
+
+bool ScriptEngine::checkLimits() {
+  return impl_->checkLimits();
+}
+
+bool ScriptEngine::countWritten(std::size_t bytes) {
+  return impl_->countWritten(bytes);
+}
+
+void ScriptEngine::reachLimit(ScriptErrorType limit) {
+  impl_->reachLimit(limit);
+}
+
+const ScriptLimits& ScriptEngine::limits() const {
+  return impl_->limits();
 }
 
 bool ScriptEngine::stopped() const {

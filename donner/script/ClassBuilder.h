@@ -1,0 +1,88 @@
+#pragma once
+/// @file
+
+#include <span>
+
+#include "donner/script/DomCall.h"
+#include "donner/script/QuickJsSymbols.h"
+#include "quickjs.h"
+
+namespace donner::script {
+
+/// A function or a property with functions.
+struct Member {
+  const char* name;
+  JSCFunction* function;          ///< The function, or the getter of the property.
+  int length = 0;                 ///< Number of arguments that the function needs.
+  JSCFunction* setter = nullptr;  ///< Setter of the property, if it can be written.
+  bool isProperty = false;        ///< Whether this is a property.
+};
+
+/// A function that needs at least \p kLength arguments.
+template <DomCall::Function kFunction, int kLength>
+constexpr Member Method(const char* name) {
+  return {name, &DomCall::Invoke<kFunction, kLength>, kLength};
+}
+
+template <DomCall::Function kGetter>
+constexpr Member Property(const char* name) {
+  return {name, &DomCall::Invoke<kGetter>, 0, nullptr, true};
+}
+
+template <DomCall::Function kGetter, DomCall::Function kSetter>
+constexpr Member WritableProperty(const char* name) {
+  return {name, &DomCall::Invoke<kGetter>, 0, &DomCall::Invoke<kSetter>, true};
+}
+
+/// Creates the classes. Check \ref succeeded after the last one.
+class ClassBuilder {
+public:
+  /// Constructor.
+  explicit ClassBuilder(JSContext* context);
+
+  /// Destructor.
+  ~ClassBuilder();
+
+  ClassBuilder(const ClassBuilder&) = delete;
+  ClassBuilder& operator=(const ClassBuilder&) = delete;
+
+  /// Context of the engine.
+  JSContext* context() const { return context_; }
+
+  /// Whether nothing failed.
+  bool succeeded() const { return succeeded_; }
+
+  /**
+   * Create a class that scripts cannot construct, and make it global.
+   *
+   * @param name Name of the class.
+   * @param parent Prototype of the parent class, or null.
+   * @return The prototype, which the caller owns.
+   */
+  JSValue addClass(const char* name, JSValueConst parent);
+
+  /// Add functions and properties to a prototype.
+  void addMembers(JSValueConst prototype, std::span<const Member> members);
+
+  /**
+   * Add a property with functions. Takes ownership of the functions.
+   *
+   * @param prototype Prototype of the class.
+   * @param name Name of the property.
+   * @param getter Function that gets the value.
+   * @param setter Function that sets the value, or `undefined`.
+   */
+  void addProperty(JSValueConst prototype, const char* name, JSValue getter, JSValue setter);
+
+  /// Add a global variable that scripts cannot replace. Takes ownership of \p value.
+  void addGlobal(const char* name, JSValue value);
+
+private:
+  void check(int result) { succeeded_ = succeeded_ && result >= 0; }
+
+  JSContext* context_;
+  JSValue global_;
+  bool succeeded_ = true;
+};
+
+}  // namespace donner::script
