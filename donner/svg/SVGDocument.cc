@@ -672,8 +672,10 @@ std::optional<ParseDiagnostic> ProjectTextContents(EntityHandle handle, const xm
   std::size_t chunkCount = 0;
   const std::size_t maximumChunks =
       handle.registry()->ctx().get<components::SVGDocumentContext>().maximumContentProjectionChunks;
+  auto& mutations = handle.registry()->ctx().get<donner::components::TreeMutationContext>();
   for (std::optional<xml::XMLNode> child = node.firstChild(); child.has_value();
        child = child->nextSibling()) {
+    ++mutations.textSiblingsRead;
     if (child->type() == xml::XMLNode::Type::Data || child->type() == xml::XMLNode::Type::CData) {
       ++chunkCount;
       if (const auto value = child->value();

@@ -561,5 +561,94 @@ INSTANTIATE_TEST_SUITE_P(
                       }}),
     [](const testing::TestParamInfo<ManyTextsCase>& info) { return info.param.name; });
 
+SVGElement NewSpan(SVGDocument& document) {
+  SVGElement span = SVGElement::CreateElement(document, "tspan").value();
+  EXPECT_THAT(span.setTextContent("b"), Succeeds());
+  return span;
+}
+
+/// Insertions and removals of one child element at a time in a `<text>` with \p count of them.
+struct ManyChildrenCase {
+  std::string name;
+  void (*edit)(SVGDocument& document, std::size_t count);
+
+  friend std::ostream& operator<<(std::ostream& os, const ManyChildrenCase& param) {
+    return os << param.name;
+  }
+};
+
+class ManyChildrenTest : public testing::TestWithParam<ManyChildrenCase> {};
+
+/// Issue #3412: an edit of one child does not read the other ones.
+TEST_P(ManyChildrenTest, ReadsEachSiblingAFewTimes) {
+  for (const std::size_t count : {std::size_t(100), std::size_t(400)}) {
+    SCOPED_TRACE(testing::Message() << count << " children");
+    SourceView view =
+        OpenView(InSvg("<text id=\"t\">word" + Repeated("<tspan>a</tspan>", count) + "end</text>"));
+    const auto& mutations =
+        view.document().registry().ctx().get<donner::components::TreeMutationContext>();
+    const std::uint64_t readBefore = mutations.textSiblingsRead;
+
+    GetParam().edit(view.document(), count);
+
+    EXPECT_THAT(mutations.textSiblingsRead - readBefore, Le(10 * count));
+    EXPECT_THAT(DifferencesFromFreshParse(view, 0), IsEmpty());
+    SVGDocument& document = view.document();
+    SourceView parsed = OpenView(view.sourceText());
+    EXPECT_THAT(BytesOfParsedValues(document), Eq(BytesOfParsedValues(parsed.document())));
+  }
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    Edits, ManyChildrenTest,
+    testing::Values(ManyChildrenCase{"RemoveFromTheStart",
+                                     [](SVGDocument& document, std::size_t count) {
+                                       const SVGElement text = Find(document, "#t");
+                                       for (std::size_t i = 0; i + 1 < count; ++i) {
+                                         text.firstChild()->remove();
+                                       }
+                                     }},
+                    ManyChildrenCase{"RemoveFromTheEnd",
+                                     [](SVGDocument& document, std::size_t count) {
+                                       const SVGElement text = Find(document, "#t");
+                                       for (std::size_t i = 0; i + 1 < count; ++i) {
+                                         text.lastChild()->remove();
+                                       }
+                                     }},
+                    ManyChildrenCase{"InsertInTheMiddle",
+                                     [](SVGDocument& document, std::size_t count) {
+                                       SVGElement text = Find(document, "#t");
+                                       const SVGElement middle =
+                                           document.querySelectorAll("tspan")[count / 2];
+                                       for (std::size_t i = 0; i < count; ++i) {
+                                         EXPECT_THAT(text.insertBefore(NewSpan(document), middle),
+                                                     Succeeds());
+                                       }
+                                     }}),
+    [](const testing::TestParamInfo<ManyChildrenCase>& info) { return info.param.name; });
+
+/// A text with too many parts has no text of its own, and gets it back with fewer parts.
+TEST(SourceContents, ChildrenOfATextCountAgainstTheLimit) {
+  SourceView::Options options;
+  options.parseOptions.maximumContentProjectionChunks = 4;
+  SourceView view = OpenView(InSvg("<text id=\"t\">word<tspan>a</tspan>end</text>"), options);
+  SVGElement text = Find(view.document(), "#t");
+  const auto expectSameAsParsed = [&] {
+    SourceView parsed = OpenView(view.sourceText(), options);
+    EXPECT_THAT(BytesOfParsedValues(view.document()), Eq(BytesOfParsedValues(parsed.document())));
+    EXPECT_THAT(DifferencesFromFreshParse(view, 0, options), IsEmpty());
+  };
+  for (int i = 0; i < 4; ++i) {
+    SCOPED_TRACE(testing::Message() << "insertion " << i);
+    EXPECT_THAT(text.insertBefore(NewSpan(view.document()), text.firstChild()), Succeeds());
+    expectSameAsParsed();
+  }
+  for (int i = 0; i < 4; ++i) {
+    SCOPED_TRACE(testing::Message() << "removal " << i);
+    text.firstChild()->remove();
+    expectSameAsParsed();
+  }
+}
+
 }  // namespace
 }  // namespace donner::svg::source

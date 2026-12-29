@@ -18,6 +18,7 @@
 #include "donner/svg/SVGDocument.h"
 #include "donner/svg/SVGTSpanElement.h"
 #include "donner/svg/SVGTextElement.h"
+#include "donner/svg/components/TreeMutation.h"
 #include "donner/svg/components/text/TextComponent.h"
 #include "donner/svg/components/text/TextContentProjection.h"
 #include "donner/svg/parser/SVGParser.h"
@@ -479,6 +480,29 @@ TEST(MixedContentText, RepeatedRejectedEditsKeepChunksBounded) {
     EXPECT_THAT(ChunkCount(Get(document, "#t")), testing::Le(4u));
     EXPECT_THAT(replace("c<tspan/>d</text>", "c</text>").diagnostic, testing::Eq(std::nullopt));
     EXPECT_THAT(ChunkCount(Get(document, "#t")), testing::Eq(3u));
+  }
+}
+
+/// A replaced element stays between the same texts, also after another one was removed.
+TEST(MixedContentText, KeepsOrderAroundAReplacedElement) {
+  const std::vector<std::vector<std::string>> expected = {{"ac", "e"}, {"d"}};
+  {
+    SCOPED_TRACE("tree");
+    SVGDocument document = Parse(Svg(kTwoSpans));
+    Get(document, "#b").remove();
+    components::TreeMutation::ReplaceElementKeepingChildren(
+        Get(document, "#d").entityHandle(), SVGTSpanElement::Create(document).entityHandle());
+    EXPECT_THAT(TextBetweenChildren(document)[0], ElementsAreArray(expected[0]));
+  }
+  {
+    SCOPED_TRACE("source");
+    ParseWarningSink warnings = ParseWarningSink::Disabled();
+    auto opened = source::SourceView::Open(Svg(kTwoSpans), warnings);
+    ASSERT_THAT(opened, NoParseError());
+    source::SourceView view = std::move(opened).result();
+    Get(view.document(), "#b").remove();
+    EditSource(view, "<tspan id=\"d\" fill=\"red\">d</tspan>", "<a id=\"d\">d</a>");
+    EXPECT_THAT(TextBetweenChildren(view.document()), ElementsAreArray(expected));
   }
 }
 
