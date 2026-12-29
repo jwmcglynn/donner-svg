@@ -1180,7 +1180,8 @@ TEST_F(DonnerControllerTest, SpacingBetweenCharactersIsPartOfTheText) {
     ASSERT_TRUE(start.has_value() && end.has_value());
     const double length = (*end - *start).dot(step);
     ASSERT_THAT(length, testing::Gt(60.0));
-    const Vector2d across = step.y == 0.0 ? Vector2d(0, -5) : Vector2d();
+    // INVARIANT: The points are over the letters. On the baseline they could miss the cells.
+    const Vector2d across = Vector2d(step.y, -step.x) * 5.0;
     for (double distance = 0.5; distance < length; distance += 1.0) {
       EXPECT_THAT(controller.findIntersecting(*start + step * distance + across),
                   Optional(ElementIdEq("t")))
@@ -1195,7 +1196,47 @@ TEST_F(DonnerControllerTest, SpacingBetweenCharactersIsPartOfTheText) {
                 right);
   expectNoHoles("", R"(<textPath href="#line">HH H</textPath>)", right);
   expectNoHoles(R"(textLength="300")", R"(<textPath href="#line">HH H</textPath>)", right);
-  expectNoHoles(R"(x="100" y="20" writing-mode="vertical-rl")", "HH H", Vector2d(0, 1));
+  const Vector2d down(0, 1);
+  expectNoHoles(R"(x="100" y="20" writing-mode="vertical-rl")", "HH H", down);
+  expectNoHoles(R"(x="100" y="20" writing-mode="sideways-rl")", "HH H", down);
+  const Vector2d up(0, -1);
+  expectNoHoles(R"(x="100" y="380" writing-mode="sideways-lr")", "HH H", up);
+  expectNoHoles(R"(x="100" y="380" writing-mode="sideways-lr" textLength="300")", "HH H", up);
+}
+
+/// @test Text that runs from right to left has no holes at its spacing either.
+TEST_F(DonnerControllerTest, SpacingInRightToLeftTextIsPartOfTheText) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  const auto expectNoHoles = [&](std::string_view attributes, std::string_view content) {
+    SCOPED_TRACE(testing::Message() << attributes << " " << content);
+    SVGDocument document =
+        ParseSVG(R"svg(
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 400">
+        <text id="t" x="380" y="40" font-size="20" letter-spacing="15" word-spacing="25"
+          direction="rtl" unicode-bidi="bidi-override" )svg" +
+                 std::string(attributes) + ">" + std::string(content) + "</text></svg>");
+    DonnerController controller(document);
+    const auto text = document.querySelector("#t")->cast<SVGTextContentElement>();
+    // INVARIANT: The extent of a character is its outline, which is smaller than its cell.
+    const auto lastStart = text.getStartPositionOfChar(3);
+    const auto lastEnd = text.getEndPositionOfChar(3);
+    const auto firstStart = text.getStartPositionOfChar(0);
+    const auto firstEnd = text.getEndPositionOfChar(0);
+    ASSERT_TRUE(lastStart.has_value() && lastEnd.has_value());
+    ASSERT_TRUE(firstStart.has_value() && firstEnd.has_value());
+    const double left = std::min(lastStart->x, lastEnd->x);
+    const double right = std::max(firstStart->x, firstEnd->x);
+    ASSERT_THAT(right - left, testing::Gt(60.0));
+    for (double x = left + 0.5; x < right; x += 1.0) {
+      EXPECT_THAT(controller.findIntersecting(Vector2d(x, 35)), Optional(ElementIdEq("t")))
+          << "x " << x;
+    }
+    EXPECT_THAT(controller.findIntersecting(Vector2d(left - 1.0, 35)), Eq(std::nullopt));
+  };
+  expectNoHoles("", "HH H");
+  expectNoHoles(R"(textLength="300")", "HH H");
+  expectNoHoles(R"(textLength="300" lengthAdjust="spacingAndGlyphs")", "HH H");
+  expectNoHoles(R"(textLength="300")", R"(<tspan textLength="150">HH</tspan> H)");
 }
 
 /// @test The spacing after an upright character in vertical text is part of its cell.
@@ -1310,6 +1351,38 @@ TEST_F(DonnerControllerTest, CompressedTextIsNotHitOverTheNextCharacter) {
       document.querySelector("#t")->cast<SVGTextContentElement>().getStartPositionOfChar(1);
   ASSERT_TRUE(second.has_value());
   EXPECT_THAT(controller.findIntersecting(*second + Vector2d(1.0, -5.0)), Eq(std::nullopt));
+}
+
+/// @test The same from right to left, where the spacing after a character reaches to the character
+/// before it. The second text also stretches only one of its characters.
+TEST_F(DonnerControllerTest, RightToLeftTextIsNotHitOverThePrecedingCharacter) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  for (const auto& [textAttributes, spanAttributes] :
+       {std::pair(R"(textLength="32")", ""),
+        std::pair("", R"(textLength="60" lengthAdjust="spacingAndGlyphs")")}) {
+    SCOPED_TRACE(testing::Message() << textAttributes << " " << spanAttributes);
+    SVGDocument document =
+        ParseSVG(R"svg(
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 100">
+        <text id="t" x="380" y="40" font-size="20" letter-spacing="15" direction="rtl"
+          unicode-bidi="bidi-override" )svg" +
+                 std::string(textAttributes) + R"svg(><tspan pointer-events="none">H</tspan
+          ><tspan id="second" )svg" +
+                 std::string(spanAttributes) + ">H</tspan></text></svg>");
+    DonnerController controller(document);
+    const auto text = document.querySelector("#t")->cast<SVGTextContentElement>();
+    // INVARIANT: A character starts at its right edge here.
+    const auto middle = [&text](std::size_t charnum) -> std::optional<Vector2d> {
+      const auto start = text.getStartPositionOfChar(charnum);
+      const auto end = text.getEndPositionOfChar(charnum);
+      return start.has_value() && end.has_value()
+                 ? std::optional((*start + *end) * 0.5 - Vector2d(0, 5))
+                 : std::nullopt;
+    };
+    ASSERT_TRUE(middle(0).has_value() && middle(1).has_value());
+    EXPECT_THAT(controller.findIntersecting(*middle(1)), testing::Ne(std::nullopt));
+    EXPECT_THAT(controller.findIntersecting(*middle(0)), Eq(std::nullopt));
+  }
 }
 
 /// @test The `pointer-events`, `visibility` and paint of a text decide whether its characters are

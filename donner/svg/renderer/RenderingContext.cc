@@ -54,7 +54,6 @@
 #include "donner/svg/components/paint/PatternComponent.h"
 #include "donner/svg/components/resources/GifPlayback.h"
 #include "donner/svg/components/resources/ImageComponent.h"
-#include "donner/svg/components/resources/RenderTargetComponent.h"
 #include "donner/svg/components/resources/ResourceManagerContext.h"
 #include "donner/svg/components/shadow/ComputedShadowTreeComponent.h"
 #include "donner/svg/components/shape/CircleComponent.h"
@@ -3695,10 +3694,19 @@ Box2d SizedElementHitBox(Registry& registry, Entity entity, EntityHandle dataHan
   return Box2d();
 }
 
-std::optional<Box2d> ImageHitBounds(Registry& registry, const RenderingInstanceComponent& instance,
-                                    Entity entity, PointerEvents pointerEvents, HitTestMode mode) {
+/// Returns the entity-space hit box of an `<image>` or a `<foreignObject>`, which is empty if the
+/// element is not hit at all. Other elements have none.
+std::optional<Box2d> EmbeddedContentHitBounds(Registry& registry,
+                                              const RenderingInstanceComponent& instance,
+                                              Entity entity, PointerEvents pointerEvents,
+                                              HitTestMode mode) {
   const EntityHandle dataHandle = instance.dataHandle(registry);
   const auto* type = dataHandle.try_get<ElementTypeComponent>();
+  if (type != nullptr && type->type() == ElementType::ForeignObject) {
+    // SPEC: SVG 2 section 15.6, The 'pointer-events' property: a `foreignObject` is hit in its
+    // whole rectangle like a raster image, whatever is drawn in it.
+    return SizedElementHitBox(registry, entity, dataHandle);
+  }
   if (type == nullptr || type->type() != ElementType::Image) {
     return std::nullopt;
   }
@@ -3715,37 +3723,46 @@ std::optional<Box2d> LocalHitBounds(Registry& registry, const RenderingInstanceC
   if (const auto textBounds = TextHitBounds(registry, entity, instance.dataHandle(registry))) {
     return textBounds;
   }
-  return ImageHitBounds(registry, instance, entity, pointerEvents, mode);
+  return EmbeddedContentHitBounds(registry, instance, entity, pointerEvents, mode);
 }
 
-std::optional<Box2d> TextObjectBoundsInLocalSpace([[maybe_unused]] Registry& registry,
-                                                  [[maybe_unused]] Entity entity,
-                                                  [[maybe_unused]] EntityHandle dataHandle) {
 #ifdef DONNER_TEXT_ENABLED
-  if (!dataHandle.all_of<TextRootComponent>()) {
-    return std::nullopt;
-  }
+/// Bounds of a `<text>` in its local space.
+struct TextLocalBounds {
+  Box2d object;                     ///< The object bounding box.
+  std::optional<Box2d> characters;  ///< Box around the areas that receive pointer events.
+};
+
+TextLocalBounds MeasureTextInLocalSpace(Registry& registry, Entity entity,
+                                        EntityHandle dataHandle) {
   const auto* textEngine = registry.ctx().find<TextEngine>();
-  if (textEngine == nullptr) {
-    return std::nullopt;
+  if (textEngine == nullptr || !dataHandle.all_of<TextRootComponent>()) {
+    return {};
   }
-  Box2d textBox;
   if (registry.all_of<ShadowEntityComponent>(entity)) {
     const auto* text = dataHandle.try_get<ComputedTextComponent>();
     const auto styleContext =
         text ? BuildShadowTextStyleContext(registry, entity, *text) : std::nullopt;
     if (!styleContext) {
-      return std::nullopt;
+      return {};
     }
-    textBox = textEngine->occurrenceGeometry(dataHandle, *styleContext).emBoxBounds;
-  } else {
-    textBox = textEngine->computedObjectBoundingBox(dataHandle);
+    const auto geometry = textEngine->occurrenceGeometry(dataHandle, *styleContext);
+    return {.object = geometry.emBoxBounds, .characters = geometry.characterHitBounds};
   }
-  return textBox.isEmpty() ? std::nullopt : std::optional(textBox);
-#else
-  return std::nullopt;
-#endif
+  TextLocalBounds result;
+  result.object = textEngine->computedObjectBoundingBox(dataHandle);
+  if (const auto* geometry = dataHandle.try_get<ComputedTextGeometryComponent>()) {
+    result.characters = geometry->characterHitBounds;
+  }
+  return result;
 }
+
+std::optional<Box2d> TextObjectBoundsInLocalSpace(Registry& registry, Entity entity,
+                                                  EntityHandle dataHandle) {
+  const Box2d textBox = MeasureTextInLocalSpace(registry, entity, dataHandle).object;
+  return textBox.isEmpty() ? std::nullopt : std::optional(textBox);
+}
+#endif
 
 std::optional<Box2d> ClipObjectBoundingBox(Registry& registry, Entity owner,
                                            EntityHandle dataHandle) {
@@ -4333,17 +4350,10 @@ bool HitGeometryMatchesRect(EntityHandle child, const RenderingContext::HitGeome
     return LocalBoundsMatchRect(*geometry.textBounds, rectFromLocal, rect, match);
   }
   if (!path) {
-    if (match == RectMatch::Marquee) {
-      return geometry.boundsOnly && BoxCrossesRect(geometry.documentBounds, rect);
-    }
     // INVARIANT: The DOM queries only test graphics elements, but `pointer-events: bounding-box`
-    // also gives groups bounds. What is left without a path is `foreignObject`.
-    Registry& registry = *child.registry();
-    const EntityHandle data = child.get<RenderingInstanceComponent>().dataHandle(registry);
-    return geometry.boundsOnly &&
-           data.get<ElementTypeComponent>().type() == ElementType::ForeignObject &&
-           LocalBoundsMatchRect(SizedElementHitBox(registry, child.entity(), data), rectFromLocal,
-                                rect, match);
+    // also gives groups bounds.
+    return match == RectMatch::Marquee && geometry.boundsOnly &&
+           BoxCrossesRect(geometry.documentBounds, rect);
   }
   return geometry.boundsOnly ? LocalBoundsMatchRect(path->bounds(), rectFromLocal, rect, match)
                              : ShapeMatchesRect(child, geometry, *path, documentFromLocal, rect,
@@ -4357,14 +4367,31 @@ struct HitTestCache {
   ShapeWorldBoundsCache bounds;
 };
 
+/// Which elements to prepare for a hit test.
+enum class HitCandidates {
+  WithHitArea,  //!< Only elements that something can hit.
+  WithGroups,   //!< Also groups without a hit area of their own, for their bounds.
+};
+
+/// Whether \p handle, which is neither text nor embedded content, is one of \p candidates. A group
+/// only has a hit area with `pointer-events: bounding-box`.
+bool IsHitCandidate(EntityHandle handle, const RenderingContext::HitGeometry& geometry,
+                    HitCandidates candidates) {
+  ParseWarningSink sink = ParseWarningSink::Disabled();
+  return candidates == HitCandidates::WithGroups || geometry.boundsOnly ||
+         ShapeSystem().createComputedPathIfShape(handle, sink) != nullptr;
+}
+
 /// Prepare the geometry of an element for a hit test.
 /// @param registry Document registry. @param entity Rendered entity.
 /// @param geometry Receives the geometry. @param path Receives the path of a shape, or null. It is
 /// borrowed until the next document mutation.
 /// @param mode Hit eligibility policy. @param cache Cache of this hit test.
+/// @param candidates Which elements to prepare.
 /// @return False if the element cannot be hit.
 bool PrepareHitGeometry(Registry& registry, Entity entity, RenderingContext::HitGeometry& geometry,
-                        const Path*& path, HitTestMode mode, HitTestCache& cache) {
+                        const Path*& path, HitTestMode mode, HitTestCache& cache,
+                        HitCandidates candidates = HitCandidates::WithHitArea) {
   path = nullptr;
   const auto* instance = registry.try_get<RenderingInstanceComponent>(entity);
   if (!IsHitTestableInstance(registry, instance, entity)) {
@@ -4380,24 +4407,29 @@ bool PrepareHitGeometry(Registry& registry, Entity entity, RenderingContext::Hit
     return false;
   }
   ConfigureHitPaint(registry, entity, style, config, geometry);
-  geometry.entityFromDocumentTransform =
-      LayoutSystem().getEntityFromWorldTransform(EntityHandle(registry, entity)).inverse();
+  const Transform2d documentFromEntity =
+      LayoutSystem().getEntityFromWorldTransform(EntityHandle(registry, entity));
+  geometry.entityFromDocumentTransform = documentFromEntity.inverse();
   if (!CollectHitClips(registry, entity, geometry.clipChain, cache.clips)) {
     return false;
   }
   geometry.textBounds = LocalHitBounds(registry, *instance, entity, pointerEvents, mode);
   if (geometry.textBounds) {
+    geometry.documentBounds = documentFromEntity.transformBox(*geometry.textBounds);
     return !geometry.textBounds->isEmpty();
   }
   const EntityHandle handle(registry, entity);
+  geometry.boundsOnly = pointerEvents == PointerEvents::BoundingBox;
+  // INVARIANT: The bounds of a group include all of its content, and measuring them lays out the
+  // text of each `<use>` instance in it. Do not measure a group that cannot be hit.
+  if (!IsHitCandidate(handle, geometry, candidates)) {
+    return false;
+  }
   const auto bounds = ShapeSystem().getShapeWorldBounds(handle, cache.bounds);
   if (!bounds) {
     return false;
   }
   geometry.documentBounds = bounds->inflatedBy(geometry.stroke.width);
-  // INVARIANT: A frame bound to a `foreignObject` paints the whole rectangle, so all of it is hit.
-  geometry.boundsOnly = pointerEvents == PointerEvents::BoundingBox ||
-                        instance->dataHandle(registry).all_of<RenderTargetComponent>();
   if (const auto* computed = ShapeSystem().createComputedPathIfShape(handle, sink)) {
     path = &computed->spline;
     geometry.pathBounds = computed->localBounds();
@@ -4545,14 +4577,23 @@ struct CapturedClipByteBudget {
 #ifdef DONNER_TEXT_ENABLED
 namespace {
 
-/// Returns the text of \p textRoot if a descendant element owns some of it, otherwise null.
-const ComputedTextComponent* TextOwnedByDescendants(EntityHandle textRoot) {
+/// Whether a descendant element of \p textRoot owns some of its text.
+bool HasTextOfDescendants(EntityHandle textRoot) {
   const auto* text = textRoot.try_get<ComputedTextComponent>();
-  const bool hasDescendantText =
-      text != nullptr && std::ranges::any_of(text->spans, [&](const auto& span) {
-        return span.sourceEntity != textRoot.entity();
-      });
-  return hasDescendantText ? text : nullptr;
+  return text != nullptr && std::ranges::any_of(text->spans, [&](const auto& span) {
+           return span.sourceEntity != textRoot.entity();
+         });
+}
+
+/// Whether text owned by \p entity can receive pointer events, if it has the paint for them.
+bool CanReceivePointerEvents(Registry& registry, Entity entity) {
+  ParseWarningSink sink = ParseWarningSink::Disabled();
+  const auto& style = StyleSystem().computeStyle(EntityHandle(registry, entity), sink);
+  const PointerEvents pointerEvents = style.properties()->pointerEvents.get().value();
+  return pointerEvents != PointerEvents::None &&
+         (pointerEvents == PointerEvents::BoundingBox ||
+          !configFromPointerEvents(pointerEvents).requireVisible ||
+          style.properties()->visibility.get().value() == Visibility::Visible);
 }
 
 /// Whether text owned by \p entity receives pointer events under its own computed style.
@@ -4560,20 +4601,16 @@ const ComputedTextComponent* TextOwnedByDescendants(EntityHandle textRoot) {
 /// or null if the text has the style of \p entity.
 bool TextReceivesPointerEvents(Registry& registry, Entity entity,
                                const PropertyRegistry* pseudoStyle) {
+  if (!CanReceivePointerEvents(registry, entity)) {
+    return false;
+  }
   ParseWarningSink sink = ParseWarningSink::Disabled();
   const auto& style = StyleSystem().computeStyle(EntityHandle(registry, entity), sink);
   const PointerEvents pointerEvents = style.properties()->pointerEvents.get().value();
-  if (pointerEvents == PointerEvents::None) {
-    return false;
-  }
   if (pointerEvents == PointerEvents::BoundingBox) {
     return true;
   }
   const HitTestConfig config = configFromPointerEvents(pointerEvents);
-  if (config.requireVisible &&
-      style.properties()->visibility.get().value() != Visibility::Visible) {
-    return false;
-  }
   const PropertyRegistry& paint = pseudoStyle != nullptr ? *pseudoStyle : *style.properties();
   return HitTestsFill(config, paint) || HitTestsStroke(config, paint);
 }
@@ -4626,35 +4663,51 @@ private:
   std::unordered_map<Entity, bool> insideClips_;
 };
 
-}  // namespace
-#endif
+/// Whether \p point, in document coordinates, is in the bounding box of the `<text>` rendered by
+/// \p entity.
+bool TextBoundingBoxContains(Registry& registry, Entity entity, EntityHandle textRoot,
+                             const Vector2d& point) {
+  const TextLocalBounds measured = MeasureTextInLocalSpace(registry, entity, textRoot);
+  // WORKAROUND: The object bounding box of vertical text is empty (#3863), so the box around its
+  // characters stands in. Remove this when that issue is fixed.
+  const std::optional<Box2d> bounds =
+      measured.object.isEmpty() ? measured.characters : std::optional(measured.object);
+  return bounds && bounds->contains(LayoutSystem()
+                                        .getEntityFromWorldTransform(EntityHandle(registry, entity))
+                                        .inverse()
+                                        .transformPosition(point));
+}
 
-Entity RenderingContext::textContentAt(Entity hit, [[maybe_unused]] const Vector2d& point) {
-#ifdef DONNER_TEXT_ENABLED
-  const auto* instance = registry_.try_get<RenderingInstanceComponent>(hit);
-  const auto* textEngine = registry_.ctx().find<TextEngine>();
-  if (instance == nullptr || textEngine == nullptr) {
-    return hit;
+/// Find the topmost character cell at a point whose element receives pointer events there.
+/// @param registry Document registry. @param entity Rendered entity of the text.
+/// @param textRoot The authored `<text>`. @param point Point in document coordinates.
+/// @return The element that owns the character, in the tree of \p entity, or `entt::null`. Clips of
+///   \p entity and its ancestors are not tested.
+Entity FindTextContent(Registry& registry, Entity entity, EntityHandle textRoot,
+                       const Vector2d& point) {
+  const auto* textEngine = registry.ctx().find<TextEngine>();
+  const auto* text = textRoot.try_get<ComputedTextComponent>();
+  if (textEngine == nullptr || text == nullptr) {
+    return entt::null;
   }
-  const EntityHandle textRoot = instance->dataHandle(registry_);
-  const ComputedTextComponent* text = TextOwnedByDescendants(textRoot);
-  if (text == nullptr) {
-    return hit;
-  }
-  const StyleResourceBudget::ScopedOccurrenceWork queryStyleWork(registry_);
   std::optional<TextStyleContext> instanceStyles;
-  if (registry_.all_of<ShadowEntityComponent>(hit)) {
-    instanceStyles = BuildShadowTextStyleContext(registry_, hit, *text);
-    if (!instanceStyles) {
-      return hit;
+  if (registry.all_of<ShadowEntityComponent>(entity)) {
+    instanceStyles = BuildShadowTextStyleContext(registry, entity, *text);
+    // INVARIANT: The text of a `<use>` instance is laid out for each hit test, so skip text that
+    // cannot be hit anywhere.
+    if (!instanceStyles || std::ranges::none_of(text->spans, [&](const auto& span) {
+          const Entity content = instanceStyles->styleEntityFor(span.sourceEntity);
+          return content != entt::null && CanReceivePointerEvents(registry, content);
+        })) {
+      return entt::null;
     }
   }
 
   // SPEC: SVG 2 section 15.6, The 'pointer-events' property: text is hit-tested on a character cell
   // basis, and each text content element's own value decides whether its cells receive events.
   const Transform2d entityFromDocumentTransform =
-      LayoutSystem().getEntityFromWorldTransform(EntityHandle(registry_, hit)).inverse();
-  TextHitFilter filter(registry_, hit, point);
+      LayoutSystem().getEntityFromWorldTransform(EntityHandle(registry, entity)).inverse();
+  TextHitFilter filter(registry, entity, point);
   for (const TextEngine::TextHit& textHit : textEngine->textSourcesAtPosition(
            textRoot, entityFromDocumentTransform.transformPosition(point),
            instanceStyles ? &*instanceStyles : nullptr)) {
@@ -4664,8 +4717,48 @@ Entity RenderingContext::textContentAt(Entity hit, [[maybe_unused]] const Vector
       return content;
     }
   }
+  return entt::null;
+}
+
+/// Whether the `<text>` rendered by \p entity is hit at \p point under the pointer-events rules.
+bool TextIsHit(Registry& registry, Entity entity, EntityHandle textRoot, const Vector2d& point,
+               HitTestCache& cache) {
+  ParseWarningSink sink = ParseWarningSink::Disabled();
+  const PointerEvents pointerEvents = StyleSystem()
+                                          .computeStyle(EntityHandle(registry, entity), sink)
+                                          .properties()
+                                          ->pointerEvents.get()
+                                          .value();
+  if (!CanReceivePointerEvents(registry, entity) && !HasTextOfDescendants(textRoot)) {
+    return false;
+  }
+  // INVARIANT: Test the clips first: they are cached for the whole hit test, while the text of a
+  // `<use>` instance is laid out for each one.
+  std::shared_ptr<const RenderingContext::HitClipNode> clips;
+  if (!CollectHitClips(registry, entity, clips, cache.clips) ||
+      !ClipsContainPoint(clips.get(), point)) {
+    return false;
+  }
+  return FindTextContent(registry, entity, textRoot, point) != entt::null ||
+         (pointerEvents == PointerEvents::BoundingBox &&
+          TextBoundingBoxContains(registry, entity, textRoot, point));
+}
+
+}  // namespace
 #endif
+
+Entity RenderingContext::textContentAt(Entity hit, [[maybe_unused]] const Vector2d& point) {
+#ifdef DONNER_TEXT_ENABLED
+  const auto* instance = registry_.try_get<RenderingInstanceComponent>(hit);
+  if (instance == nullptr || !HasTextOfDescendants(instance->dataHandle(registry_))) {
+    return hit;
+  }
+  const StyleResourceBudget::ScopedOccurrenceWork queryStyleWork(registry_);
+  const Entity content = FindTextContent(registry_, hit, instance->dataHandle(registry_), point);
+  return content != entt::null ? content : hit;
+#else
   return hit;
+#endif
 }
 
 namespace {
@@ -4749,7 +4842,8 @@ std::optional<std::vector<RenderingContext::HitRecord>> RenderingContext::captur
     }
     HitGeometry geometry;
     const Path* path = nullptr;
-    if (!PrepareHitGeometry(registry_, *it, geometry, path, HitTestMode::SvgPointerEvents, cache)) {
+    if (!PrepareHitGeometry(registry_, *it, geometry, path, HitTestMode::SvgPointerEvents, cache,
+                            HitCandidates::WithGroups)) {
       continue;
     }
     const auto bytes = path != nullptr ? path->retainedBytes() : std::optional<std::size_t>(0);
@@ -4765,6 +4859,31 @@ std::optional<std::vector<RenderingContext::HitRecord>> RenderingContext::captur
   return records;
 }
 
+namespace {
+
+/// Whether \p entity is hit at \p point, in document coordinates.
+bool InstanceIsHit(Registry& registry, Entity entity, const Vector2d& point, HitTestMode mode,
+                   double strokeTolerance, HitTestCache& cache, StrokeHitBudget& budget) {
+#ifdef DONNER_TEXT_ENABLED
+  if (mode == HitTestMode::SvgPointerEvents) {
+    const auto* instance = registry.try_get<RenderingInstanceComponent>(entity);
+    if (!IsHitTestableInstance(registry, instance, entity)) {
+      return false;
+    }
+    const EntityHandle data = instance->dataHandle(registry);
+    if (data.all_of<TextRootComponent>() && registry.ctx().contains<TextEngine>()) {
+      return TextIsHit(registry, entity, data, point, cache);
+    }
+  }
+#endif
+  RenderingContext::HitGeometry geometry;
+  const Path* path = nullptr;
+  return PrepareHitGeometry(registry, entity, geometry, path, mode, cache) &&
+         geometry.contains(point, path, strokeTolerance, budget);
+}
+
+}  // namespace
+
 Entity RenderingContext::findIntersecting(const Vector2d& point, HitTestMode mode,
                                           double strokeTolerance) {
   ParseWarningSink disabledSink = ParseWarningSink::Disabled();
@@ -4775,10 +4894,7 @@ Entity RenderingContext::findIntersecting(const Vector2d& point, HitTestMode mod
   HitTestCache cache;
   auto view = registry_.view<RenderingInstanceComponent>();
   for (auto it = view.rbegin(); it != view.rend(); ++it) {
-    HitGeometry geometry;
-    const Path* path = nullptr;
-    if (PrepareHitGeometry(registry_, *it, geometry, path, mode, cache) &&
-        geometry.contains(point, path, strokeTolerance, budget)) {
+    if (InstanceIsHit(registry_, *it, point, mode, strokeTolerance, cache, budget)) {
       return *it;
     }
   }
@@ -4798,10 +4914,7 @@ std::vector<Entity> RenderingContext::findAllIntersecting(const Vector2d& point,
 
   auto view = registry_.view<RenderingInstanceComponent>();
   for (auto it = view.rbegin(); it != view.rend(); ++it) {
-    HitGeometry geometry;
-    const Path* path = nullptr;
-    if (PrepareHitGeometry(registry_, *it, geometry, path, mode, cache) &&
-        geometry.contains(point, path, strokeTolerance, budget)) {
+    if (InstanceIsHit(registry_, *it, point, mode, strokeTolerance, cache, budget)) {
       results.push_back(*it);
     }
   }

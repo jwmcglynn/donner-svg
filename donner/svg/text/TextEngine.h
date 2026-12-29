@@ -422,11 +422,12 @@ public:
   };
 
   /// Return the elements whose own text has a character cell at a point, topmost first. A cell
-  /// spans the character's advance and its font's ascent and descent, so spaces and the areas
-  /// around the ink count, while added `letter-spacing` and `word-spacing` do not. The characters
-  /// of a ligature across the boundary of two elements divide its cell equally.
+  /// spans the character's advance, the `letter-spacing` and `word-spacing` after it, and its
+  /// font's ascent and descent, so spaces and the areas around the ink count. The characters of a
+  /// ligature across the boundary of two elements divide its cell equally.
   ///
-  /// Cells on a path with `method="stretch"` are warped to test them. The search ends when this
+  /// Cells on a path with `method="stretch"` are warped to test them, without the spacing between
+  /// them. The search ends when this
   /// takes more than \p maximumWork. The result then has only the elements found until then,
   /// because a cell that was not tested may cover the text below it.
   /// @param handle Text content element; its whole text root is searched.

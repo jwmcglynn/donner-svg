@@ -269,14 +269,15 @@ std::vector<SVGGraphicsElement> DonnerController::findAllIntersecting(const Vect
 std::optional<Cursor> DonnerController::cursorAt(const Vector2d& point) {
   DocumentWriteAccess access = document_.writeAccess();
   Registry& registry = access.registry();
-  const Entity entity = components::RenderingContext(registry).findIntersecting(point);
+  components::RenderingContext context(registry);
+  const Entity entity = context.findIntersecting(point);
   if (entity == entt::null) {
     return std::nullopt;
   }
 
   ParseWarningSink disabledSink = ParseWarningSink::Disabled();
-  const components::ComputedStyleComponent& style =
-      components::StyleSystem().computeStyle(EntityHandle(registry, entity), disabledSink);
+  const components::ComputedStyleComponent& style = components::StyleSystem().computeStyle(
+      EntityHandle(registry, context.textContentAt(entity, point)), disabledSink);
   return style.properties()->cursor.get().value();
 }
 

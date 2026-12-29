@@ -123,6 +123,10 @@ struct ComputedTextGeometryComponent {
   /// Bounds of each character cell in runs on a path with `method="stretch"`, indexed by run and
   /// then by glyph. Other runs have no entries. A glyph without a cell on the path has no bounds.
   std::vector<std::vector<std::optional<Box2d>>> stretchedCellBounds;
+
+  /// Bounds of the areas in which the characters receive pointer events, or `std::nullopt` if there
+  /// are none. These are the character cells with their added `letter-spacing` and `word-spacing`.
+  std::optional<Box2d> characterHitBounds;
 };
 
 }  // namespace donner::svg::components
