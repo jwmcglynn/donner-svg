@@ -137,6 +137,16 @@ TEST_F(ScriptEventsTest, PreventDefaultReachesTheApplication) {
   EXPECT_THAT(log(), Eq("true, false"));
 }
 
+TEST_F(ScriptEventsTest, KeptEventShowsThatTheApplicationPreventedIt) {
+  run("const kept = []; rect.addEventListener('click', e => kept.push(e));"
+      "const sent = new Event('click', {bubbles: true, cancelable: true});");
+  document->querySelector("#group")->addEventListener(
+      "click", [](svg::DomEvent& event) { event.preventDefault(); });
+  EXPECT_FALSE(send("click"));
+  EXPECT_THAT(evaluate("kept[0].defaultPrevented"), Eq("true"));
+  EXPECT_THAT(evaluate("rect.dispatchEvent(sent) + ' ' + sent.defaultPrevented"), Eq("false true"));
+}
+
 TEST_F(ScriptEventsTest, PassiveListenerCannotPreventDefault) {
   run("rect.addEventListener('wheel', e => e.preventDefault(), {passive: true});");
   EXPECT_TRUE(send("wheel"));

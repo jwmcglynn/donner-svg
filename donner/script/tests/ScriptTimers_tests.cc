@@ -156,6 +156,35 @@ TEST_F(ScriptTimersTest, RejectedPromiseGoesToTheErrorHandler) {
   EXPECT_THAT(errors, testing::ElementsAre(HasSubstr("late")));
 }
 
+TEST_F(ScriptTimersTest, PromisesOfAFunctionRunBeforeTheNextFunction) {
+  EXPECT_THAT(run("const later = f => Promise.resolve().then(f); let removed;"
+                  "setTimeout(() => later(() => clearTimeout(removed)), 0);"
+                  "removed = setTimeout(log, 0, 'removed');"
+                  "setTimeout(() => { later(() => log('promise')); log('timer'); }, 0);"
+                  "requestAnimationFrame(() => { later(() => log('promise 2')); log('frame'); });"
+                  "requestAnimationFrame(() => log('frame 2'));"),
+              Eq(std::nullopt));
+  EXPECT_THAT(logAt(0), Eq("timer,promise,frame,promise 2,frame 2"));
+}
+
+TEST_F(ScriptTimersTest, ErrorsAreReportedInTheirOrder) {
+  run("setTimeout(async () => { throw new Error('first'); }, 0);"
+      "setTimeout(() => { throw new Error('second'); }, 0);"
+      "setTimeout(async () => { throw new Error('third'); }, 0);");
+  EXPECT_THAT(logAt(0), Eq(""));
+  EXPECT_THAT(errors, ElementsAre(HasSubstr("first"), HasSubstr("second"), HasSubstr("third")));
+}
+
+TEST_F(ScriptTimersTest, PromisesWaitForTheScriptThatSetsTheTime) {
+  document->svgElement().addEventListener("tick", [this](svg::DomEvent&) {
+    EXPECT_THAT(bindings->setTime(std::chrono::seconds(1)), Eq(std::nullopt));
+  });
+  EXPECT_THAT(run("setTimeout(log, 0, 'timer'); Promise.resolve().then(() => log('promise'));"
+                  "document.documentElement.dispatchEvent(new Event('tick')); log('end');"),
+              Eq(std::nullopt));
+  EXPECT_THAT(evaluate("entries.join()"), Eq("timer,end,promise"));
+}
+
 TEST_F(ScriptTimersTest, TimesThatAreNotFiniteAreIgnored) {
   using Seconds = std::chrono::duration<double>;
   run("var count = 0; setInterval(() => ++count, 1000)");
