@@ -16694,6 +16694,39 @@ void ExpectMaskedPixelInEachFrame(std::string_view maskElement,
       R"svg(<rect width="64" height="64" fill="white"/>)svg" + std::string(maskElement), expected);
 }
 
+/// The image of a drawing of 64 by 64 pixels that holds only \p content.
+RendererBitmap ImageOf(std::string_view content) {
+  SVGDocument document =
+      ParseSvg(R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">)svg" +
+               std::string(content) + "</svg>");
+  return RenderDocumentWithBackend(document, ActiveRendererBackend());
+}
+
+/// Draws \p document three times with one renderer, and compares each whole image with
+/// \p expected.
+void ExpectImageInEachFrame(SVGDocument& document, const RendererBitmap& expected,
+                            std::string_view label) {
+  const std::unique_ptr<RendererInterface> renderer =
+      CreateRendererInstance(ActiveRendererBackend());
+  for (int frame = 0; frame < 3; ++frame) {
+    SCOPED_TRACE(testing::Message() << "frame=" << frame);
+    renderer->draw(document);
+    editor::tests::CompareBitmapToBitmap(renderer->takeSnapshot(), expected, label,
+                                         editor::tests::PixelmatchIdentityParams());
+  }
+}
+
+/// Expects that a mask of a white rectangle and \p maskElement shows all of its content, or, if
+/// not \p shown, none of it.
+void ExpectWholeMaskedImageInEachFrame(std::string_view maskElement, bool shown,
+                                       std::string_view label) {
+  SVGDocument document = DocumentWithMask(R"svg(<rect width="64" height="64" fill="white"/>)svg" +
+                                          std::string(maskElement));
+  ExpectImageInEachFrame(
+      document, ImageOf(shown ? R"svg(<rect width="64" height="64" fill="#008000"/>)svg" : ""),
+      label);
+}
+
 /// A `stroke-dasharray` of \p entries values, with dashes of no length and long gaps. It draws
 /// nothing, but a stroke that ignores it is solid.
 std::string DashListWithoutInk(int entries) {
@@ -17410,6 +17443,98 @@ TEST_F(RendererRegressionTests, MaskWithAWhiteShapeThatIsDrawnShowsItsContent) {
   for (const WhiteCase& whiteCase : cases) {
     SCOPED_TRACE(whiteCase.label);
     ExpectPixelBehindMaskInEachFrame(whiteCase.element, {0, 128, 0, 255});
+  }
+}
+
+/// A gradient with one stop, whose vector or transform is out of range in some cases.
+struct OneStopGradient {
+  std::string_view label;
+  std::string_view type;
+  std::string_view attributes;
+
+  /// The gradient with the id `g` and a stop of \p color.
+  std::string element(std::string_view color) const {
+    std::ostringstream svg;
+    svg << "<" << type << " id='g' " << attributes << "><stop stop-color='" << color << "'/></"
+        << type << ">";
+    return svg.str();
+  }
+};
+
+/// SVG 2, section 14.2.4 (Gradient stops): one stop paints its color as a solid fill, so the vector
+/// and its range do not matter.
+constexpr OneStopGradient kOneStopGradients[] = {
+    {"linear", "linearGradient", "gradientUnits='userSpaceOnUse' x2='64'"},
+    {"linear_vector_with_a_square_past_float", "linearGradient",
+     "gradientUnits='userSpaceOnUse' x1='0' x2='1e20'"},
+    {"linear_vector_past_float", "linearGradient", "gradientUnits='userSpaceOnUse' x2='1e300'"},
+    {"linear_small_determinant", "linearGradient",
+     "gradientUnits='userSpaceOnUse' x2='6.4e8' gradientTransform='rotate(30) scale(1e-7)'"},
+    {"linear_determinant_past_double", "linearGradient",
+     "gradientUnits='userSpaceOnUse' x2='64' gradientTransform='scale(1e160)'"},
+    {"linear_transform_past_double", "linearGradient", "gradientTransform='scale(1e307)'"},
+    {"radial", "radialGradient", "gradientUnits='userSpaceOnUse' cx='32' cy='32' r='32'"},
+    {"radial_focus_outside_the_circle", "radialGradient",
+     "gradientUnits='userSpaceOnUse' cx='16' cy='32' r='4' fx='48'"},
+    {"radial_circle_with_a_square_past_float", "radialGradient",
+     "gradientUnits='userSpaceOnUse' cx='32' cy='32' r='1e20'"},
+    {"radial_circle_past_float", "radialGradient",
+     "gradientUnits='userSpaceOnUse' cx='32' cy='32' r='1e300'"},
+    {"radial_small_determinant", "radialGradient",
+     "gradientUnits='userSpaceOnUse' r='6.4e8' gradientTransform='rotate(30) scale(1e-7)'"},
+    {"radial_transform_past_double", "radialGradient", "gradientTransform='scale(1e307)'"},
+};
+
+TEST_F(RendererRegressionTests, GradientWithOneStopIsASolidColor) {
+  const RendererBitmap solid = ImageOf(R"svg(<rect width="64" height="64" fill="#008000"/>)svg");
+  for (const OneStopGradient& gradient : kOneStopGradients) {
+    SCOPED_TRACE(gradient.label);
+    editor::tests::CompareBitmapToBitmap(
+        ImageOf(gradient.element("#008000") +
+                R"svg(<rect width="64" height="64" fill="url(#g) red"/>)svg"),
+        solid, "one_stop_" + std::string(gradient.label),
+        editor::tests::PixelmatchIdentityParams());
+  }
+}
+
+TEST_F(RendererRegressionTests, MaskWithAWhiteGradientOfOneStopShowsItsContent) {
+  for (const OneStopGradient& gradient : kOneStopGradients) {
+    SCOPED_TRACE(gradient.label);
+    SVGDocument document = DocumentWithMask(
+        gradient.element("white") + R"svg(<rect width="64" height="64" fill="url(#g)"/>)svg");
+    ExpectImageInEachFrame(document,
+                           ImageOf(R"svg(<rect width="64" height="64" fill="#008000"/>)svg"),
+                           "mask_one_stop_" + std::string(gradient.label));
+  }
+}
+
+/// A gradient that paints nothing with two stops paints nothing with one stop either.
+TEST_F(RendererRegressionTests, GradientWithOneStopThatPaintsNothingLeavesTheBackground) {
+  constexpr OneStopGradient kCases[] = {
+      {"negative_radius", "radialGradient", "r='-1'"},
+      {"negative_focal_radius", "radialGradient", "fr='-1'"},
+      {"equal_circles", "radialGradient",
+       "gradientUnits='userSpaceOnUse' cx='32' cy='32' r='8' fr='8'"},
+      {"equal_circles_past_float", "radialGradient",
+       "gradientUnits='userSpaceOnUse' cx='32' cy='32' r='1e300' fr='1e300'"},
+      {"equal_circles_with_a_small_determinant", "radialGradient",
+       "gradientUnits='userSpaceOnUse' cx='3.2e8' cy='3.2e8' r='8e7' fr='8e7' "
+       "gradientTransform='rotate(30) scale(1e-7)'"},
+      {"singular_transform", "linearGradient", "gradientTransform='scale(0)'"},
+      {"singular_transform_of_a_radial_gradient", "radialGradient",
+       "gradientTransform='scale(1 0)'"},
+  };
+  constexpr std::string_view kGreen = R"svg(<rect width="64" height="64" fill="#008000"/>)svg";
+  const RendererBitmap background = ImageOf(kGreen);
+  for (const OneStopGradient& gradient : kCases) {
+    SCOPED_TRACE(gradient.label);
+    const std::string black =
+        gradient.element("black") + R"svg(<rect width="64" height="64" fill="url(#g)"/>)svg";
+    editor::tests::CompareBitmapToBitmap(ImageOf(std::string(kGreen) + black), background,
+                                         "one_stop_nothing_" + std::string(gradient.label),
+                                         editor::tests::PixelmatchIdentityParams());
+    ExpectWholeMaskedImageInEachFrame(black, /*shown=*/true,
+                                      "mask_one_stop_nothing_" + std::string(gradient.label));
   }
 }
 
