@@ -44,8 +44,8 @@ public:
   static void Collect(Registry& registry);
 
   /**
-   * Do the collections that were put off because nothing could be freed at the time. Without any,
-   * this only checks two flags.
+   * Do the collections that were put off because nothing could be freed at the time. This looks
+   * only at the trees that changed since then, and does nothing while collection is deferred.
    *
    * @param registry Document registry.
    */
