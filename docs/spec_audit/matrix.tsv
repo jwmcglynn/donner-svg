@@ -1657,7 +1657,7 @@ interactivity_accessibility	feat:svg2/interact-events-load	missing	low	S	no
 interactivity_accessibility	feat:svg2/interact-events-error	missing	low	S	no
 interactivity_accessibility	feat:svg2/interact-events-unload	not-applicable	-	-	no
 interactivity_accessibility	feat:svg2/interact-events-animation-events	partial	low	M	yes
-interactivity_accessibility	feat:svg2/interact-events-bubbling	conformant-untested	-	-	yes
+interactivity_accessibility	feat:svg2/interact-events-bubbling	conformant	-	-	yes
 interactivity_accessibility	feat:svg2/interact-event-processing-order	partial	low	M	no
 interactivity_accessibility	feat:svg2/interact-event-title-tooltip	partial	low	S	yes
 interactivity_accessibility	feat:svg2/interact-event-dynamic-pseudo-classes	conformant	-	-	no
