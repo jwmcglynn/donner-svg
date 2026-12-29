@@ -8,10 +8,12 @@
 #include <cstddef>
 #include <cstdlib>
 #include <filesystem>
+#include <fstream>
 #include <functional>
 #include <initializer_list>
 #include <iomanip>
 #include <iostream>
+#include <iterator>
 #include <limits>
 #include <memory>
 #include <set>
@@ -7101,6 +7103,102 @@ TEST_F(RendererRegressionTests, AdjustedTextHasTheLineDistancesOfItsUsedFontSize
     editor::tests::CompareBitmapToBitmap(
         RenderSpanPatternDocument(style + "<defs>" + adjusted + "</defs><use href='#text'/>"),
         expected, "adjusted_lines_use_copy", editor::tests::PixelmatchIdentityParams());
+  }
+}
+
+/// An `@font-face` rule for \p family with a font from the test font set, as trusted embedded data.
+std::string EmbeddedFaceRule(std::string_view family, std::string_view file,
+                             std::string_view descriptor = "") {
+  const std::filesystem::path path = ResvgResourceRoot() / "fonts" / file;
+  std::ifstream stream(path, std::ios::binary);
+  const std::vector<uint8_t> bytes((std::istreambuf_iterator<char>(stream)),
+                                   std::istreambuf_iterator<char>());
+  EXPECT_THAT(bytes, testing::Not(testing::IsEmpty())) << path;
+  return "@font-face { font-family: " + std::string(family) + "; " + std::string(descriptor) +
+         "; src: url(data:font/ttf;base64," + EncodeBase64Data(bytes) + "); }";
+}
+
+TEST_F(RendererRegressionTests, NormalLineHeightUsesTheFaceThatTheFontPropertiesSelect) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  // The `normal` line height is 1.171875em in the short face and 1.249em in the tall one.
+  constexpr double kShort = 46.875;
+  constexpr double kTall = 49.96;
+  constexpr std::string_view kShortFile = "NotoMono-Regular.ttf";
+  constexpr std::string_view kTallFile = "SedgwickAveDisplay-Regular.ttf";
+  constexpr std::string_view kNormal = "font-weight:400;font-style:normal;font-stretch:normal";
+
+  struct Case {
+    std::string_view name;
+    std::array<std::string_view, 3> styles;  ///< Of the text, `::first-line` and `::first-letter`.
+    double firstLineHeight;
+    double secondLineHeight;
+  };
+  // "tall" and "short" stand for the declarations that select these faces.
+  const std::array<Case, 6> cases = {{
+      {"text", {"tall", "", ""}, kTall, kTall},
+      {"text, and a color on the first line", {"tall", "fill:red", ""}, kTall, kTall},
+      {"adjusted text", {"font-size-adjust:0.65;tall", "", ""}, kTall, kTall},
+      {"first line", {"", "tall", ""}, kTall, kShort},
+      {"text, but not the first line", {"tall", "short", ""}, kShort, kTall},
+      {"first letter", {"", "", "tall"}, kTall, kShort},
+  }};
+
+  const auto parse = [](const std::string& faces, std::string_view family, const Case& testCase,
+                        std::string_view tall, std::string_view shortStyle) {
+    std::string rules =
+        "text{white-space:pre;font-size:40px;font-family:" + std::string(family) + "}";
+    constexpr std::array<std::string_view, 3> kSelectors = {"text", "text::first-line",
+                                                            "text::first-letter"};
+    for (std::size_t i = 0; i < kSelectors.size(); ++i) {
+      std::string style(testCase.styles[i]);
+      for (const auto& [word, declaration] :
+           {std::pair<std::string_view, std::string_view>("tall", tall), {"short", shortStyle}}) {
+        if (const std::size_t at = style.find(word); at != std::string::npos) {
+          style.replace(at, word.size(), declaration);
+        }
+      }
+      rules += std::string(kSelectors[i]) + "{" + style + "}";
+    }
+    SVGDocument document = instantiateSubtree(
+        "<style>" + faces + rules + "</style><text x='20' y='50'>Ab&#10;Cd&#10;Ef</text>",
+        parser::SVGParser::Options(), Vector2i(200, 200));
+    TrustDocumentFontFacesForTesting(document);
+    return document;
+  };
+
+  const std::string referenceFaces =
+      EmbeddedFaceRule("Short", kShortFile) + EmbeddedFaceRule("Tall", kTallFile);
+  for (const std::string_view property :
+       {"font-weight:700", "font-style:italic", "font-stretch:condensed"}) {
+    const std::string faces =
+        EmbeddedFaceRule("Pair", kShortFile) + EmbeddedFaceRule("Pair", kTallFile, property);
+    for (const Case& testCase : cases) {
+      SCOPED_TRACE(std::string(property) + ", " + std::string(testCase.name));
+      SVGDocument document = parse(faces, "Pair", testCase, property, kNormal);
+
+      const SVGTextElement text = document.querySelector("text")->cast<SVGTextElement>();
+      std::vector<double> baselines;
+      for (std::size_t i = 0; i < static_cast<std::size_t>(text.getNumberOfChars()); ++i) {
+        const auto position = text.getStartPositionOfChar(i);
+        ASSERT_THAT(position.hasError(), testing::IsFalse()) << i;
+        if (baselines.empty() || std::abs(position.result().y - baselines.back()) > 1.0) {
+          baselines.push_back(position.result().y);
+        }
+      }
+      ASSERT_THAT(baselines, testing::SizeIs(3));
+      EXPECT_THAT(baselines[1] - baselines[0], testing::DoubleNear(testCase.firstLineHeight, 1e-2));
+      EXPECT_THAT(baselines[2] - baselines[1],
+                  testing::DoubleNear(testCase.secondLineHeight, 1e-2));
+
+      // The drawn text has the same lines as text that selects each face by its own family.
+      SVGDocument reference =
+          parse(referenceFaces, "Short", testCase, "font-family:Tall", "font-family:Short");
+      const RendererBitmap expected = RenderDocumentWithBackend(reference, ActiveRendererBackend());
+      AssertVisibleFixture(expected, "face_lines_visible");
+      editor::tests::CompareBitmapToBitmap(
+          RenderDocumentWithBackend(document, ActiveRendererBackend()), expected, "face_lines",
+          editor::tests::PixelmatchIdentityParams());
+    }
   }
 }
 
