@@ -1493,29 +1493,35 @@ TEST(UndoParityTests, TextTypedInThePaneDuringAPaintGestureIsAStepOfItsOwn) {
   h.expectUndoAndRedoThrough(texts);
 }
 
-// The canvas edit removes the first of two attributes with the same name, so the document accepts
-// the typed one. Undo gives the pane its text back, in which the typed one is not valid again.
-TEST(UndoParityTests, UndoOfAnEditThatMakesTypedTextValidKeepsTheTypedText) {
-  UndoParityHarness h;
-  std::vector<std::string> texts{std::string(kParitySvg)};
-  h.typeBefore("/>", " fill=\"tan\"");
-  h.pauseTyping();
-  texts.push_back(h.textEditor_.getText());
-  ASSERT_TRUE(h.app_.document().hasDrafts());
+// The typed element is one more than the document may have. The canvas edit deletes another one, so
+// the document accepts it. Undo gives the pane its text back, which is over the limit again.
+TEST(UndoParityTests, UndoOfAnEditThatMakesRoomForTypedTextKeepsTheTypedText) {
+  UndoParityHarness inTurn;
+  inTurn.select("#c1");
+  ASSERT_TRUE(inTurn.app_.deleteSelectionWithUndo());
+  inTurn.finishFrame();
 
-  h.select("#r1");
-  const UndoStart start = h.app_.startUndoStep();
-  h.app_.applyMutation(
-      EditorCommand::RemoveAttributeCommand(h.app_.selectedElements().front(), "fill"));
-  h.app_.recordUndoStep("Remove fill", start);
+  UndoParityHarness h;
+  h.app_.document().document().xmlDocument().setSourceEditTreeLimits(/*maximumTreeNodes=*/3,
+                                                                     /*maximumTreeDepth=*/8);
+  std::vector<std::string> texts{std::string(kParitySvg)};
+  h.typeBefore("<rect", "<line/>");
+  h.pauseTyping();
+  texts.push_back(InsertedBefore(std::string(kParitySvg), "<rect", "<line/>"));
+  h.expectPane(texts.back());
+  ASSERT_TRUE(h.app_.document().hasLimitError());
+
+  h.select("#c1");
+  ASSERT_TRUE(h.app_.deleteSelectionWithUndo());
   h.finishFrame();
-  texts.push_back(h.textEditor_.getText());
-  ASSERT_THAT(texts.back(), Eq(Replaced(texts[1], " fill=\"red\"", "")));
+  texts.push_back(InsertedBefore(inTurn.textEditor_.getText(), "<rect", "<line/>"));
+  h.expectPane(texts.back());
   ASSERT_FALSE(h.app_.document().hasDrafts());
+  EXPECT_THAT(h.app_.document().sourceText(), Eq(texts.back()));
 
   h.triggerUndo();
   h.expectPane(texts[1]);
-  EXPECT_TRUE(h.app_.document().hasDrafts());
+  EXPECT_TRUE(h.app_.document().hasLimitError());
   h.triggerRedo();
   h.expectUndoAndRedoThrough(texts);
 }
