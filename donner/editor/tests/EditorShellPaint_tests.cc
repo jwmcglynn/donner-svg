@@ -732,7 +732,9 @@ void RunHeldFrame(gui::EditorWindow& window, EditorShell& shell, const ImVec2& m
   window.endFrame();
 }
 
-TEST(EditorShellTest, XrayPressDragsWhenThePointerMovesAfterALongFrameGap) {
+/// Holds an X-ray press still for \p shortFrames frames of 50 ms, lets one long frame gap follow
+/// and expects that a pointer move after the gap drags the shape.
+void ExpectXrayDragAfterLongFrameGap(int shortFrames) {
   gui::EditorWindow window(TestWindowOptions({
       .title = "X-ray drag after a long frame gap",
       .initialWidth = 1050,
@@ -770,6 +772,11 @@ TEST(EditorShellTest, XrayPressDragsWhenThePointerMovesAfterALongFrameGap) {
   constexpr double kFrameSeconds = 1.0 / 60.0;
   RunHeldFrame(window, shell, press, kFrameSeconds);
   ASSERT_TRUE(tests::WaitForNoRenderInFlight(shell.renderWorkerForReplay()));
+  for (int i = 0; i < shortFrames; ++i) {
+    RunHeldFrame(window, shell, press, 0.05);
+    ASSERT_TRUE(tests::WaitForNoRenderInFlight(shell.renderWorkerForReplay()));
+  }
+  ASSERT_EQ(openPopups(), 0) << "the press is still too short";
   ASSERT_TRUE(EditorShellTestAccess::HasPendingClick(shell)) << "the press must wait for a drag";
   ASSERT_EQ(EditorShellTestAccess::XrayCandidateCount(shell), 1u);
   // The frame after the gap starts before the pointer moves of that time arrive.
@@ -786,6 +793,14 @@ TEST(EditorShellTest, XrayPressDragsWhenThePointerMovesAfterALongFrameGap) {
   }
   EXPECT_EQ(openPopups(), 0);
   EXPECT_TRUE(EditorShellTestAccess::SelectToolIsDragging(shell));
+}
+
+TEST(EditorShellTest, XrayPressDragsWhenThePointerMovesAfterALongFrameGap) {
+  ExpectXrayDragAfterLongFrameGap(/*shortFrames=*/0);
+}
+
+TEST(EditorShellTest, XrayPressDragsWhenALongFrameGapComesShortlyBeforeTheListOpens) {
+  ExpectXrayDragAfterLongFrameGap(/*shortFrames=*/6);
 }
 
 TEST(EditorShellTest, XrayClickPicksFrontAndHoldCanPickThroughAGroup) {
@@ -829,7 +844,7 @@ TEST(EditorShellTest, XrayClickPicksFrontAndHoldCanPickThroughAGroup) {
   const ImVec2 holdJitter(hold.x + 1.0f, hold.y);
   // INVARIANT: Advance through the press deadline on the test clock without a host timing
   // dependency.
-  for (int frame = 0; frame < 4; ++frame) {
+  for (int frame = 0; frame < 5; ++frame) {
     ASSERT_TRUE(tests::WaitForNoRenderInFlight(shell.renderWorkerForReplay()));
     RunHeldFrame(window, shell, holdJitter, 0.1);
   }
