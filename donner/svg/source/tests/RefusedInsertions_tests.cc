@@ -6,6 +6,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <optional>
 #include <ostream>
 #include <string>
@@ -65,14 +66,27 @@ void SetLimits(SVGDocument& document, const TreeLimits& limits) {
   context.maximumSourceEditTotalAttributes = limits.attributes;
 }
 
-/// Limits that every document of this file exceeds.
-const std::vector<TreeLimits>& LowLimits() {
-  static const std::vector<TreeLimits> kLimits = {
-      {.name = "NodeLimit", .nodes = 1},
-      {.name = "DepthLimit", .depth = 0},
-      {.name = "AttributeLimit", .attributes = 1},
+/// An attempt to insert an element at limits that the document exceeds.
+struct Attempt {
+  std::string name;
+  bool removed = false;  ///< Whether the element was removed from the document before.
+  TreeLimits limits;
+
+  friend std::ostream& operator<<(std::ostream& os, const Attempt& param) {
+    return os << param.name;
+  }
+};
+
+/// The attempts that are refused. A move adds no nodes and no attributes, so only the depth can
+/// refuse it. A removed element adds its own again.
+const std::vector<Attempt>& RefusedAttempts() {
+  static const std::vector<Attempt> kAttempts = {
+      {.name = "Moved_DepthLimit", .limits = {.depth = 0}},
+      {.name = "Removed_NodeLimit", .removed = true, .limits = {.nodes = 1}},
+      {.name = "Removed_DepthLimit", .removed = true, .limits = {.depth = 0}},
+      {.name = "Removed_AttributeLimit", .removed = true, .limits = {.attributes = 1}},
   };
-  return kLimits;
+  return kAttempts;
 }
 
 std::string PictureContent() {
@@ -81,44 +95,75 @@ std::string PictureContent() {
          "<g id=\"to\"/><rect id=\"last\" x=\"10\" width=\"4\" height=\"4\"/>";
 }
 
+/// A place for an element. The insertion adds nodes and attributes if the element is not in the
+/// document.
+struct PlaceCase {
+  std::string name;
+  std::string selector;  ///< The element, or empty for a new one.
+  Result (*insert)(SVGDocument& document, const SVGElement& element);
+
+  friend std::ostream& operator<<(std::ostream& os, const PlaceCase& param) {
+    return os << param.name;
+  }
+};
+
+Result AppendToRoot(SVGDocument& document, const SVGElement& element) {
+  return document.svgElement().appendChild(element);
+}
+
+const std::vector<PlaceCase>& Places() {
+  static const std::vector<PlaceCase> kPlaces = {
+      {"AppendSpan", "#span", AppendToRoot},
+      {"AppendOnlyChild", "#child", AppendToRoot},
+      {"InsertBefore", "#child",
+       [](SVGDocument& document, const SVGElement& element) {
+         return document.svgElement().insertBefore(element, Find(document, "#last"));
+       }},
+      {"ReplaceChild", "#group",
+       [](SVGDocument& document, const SVGElement& element) {
+         return document.svgElement().replaceChild(element, Find(document, "#to"));
+       }},
+      {"AppendNewElement", "",
+       [](SVGDocument& document, const SVGElement& element) {
+         return Find(document, "#group").appendChild(element);
+       }},
+  };
+  return kPlaces;
+}
+
+/// The element for \p place in \p document. It is removed first if \p removed is set.
+SVGElement ElementFor(SVGDocument& document, const PlaceCase& place, bool removed) {
+  if (place.selector.empty()) {
+    SVGElement line = SVGElement::CreateElement(document, "line").value();
+    EXPECT_THAT(line.setAttribute("x2", "5"), Succeeds());
+    return line;
+  }
+  SVGElement element = Find(document, place.selector);
+  if (removed) {
+    element.remove();
+  }
+  return element;
+}
+
+struct InsertionWithoutGrowth {
+  std::string name;
+  Result (*insert)(SVGDocument& document);
+  TreeLimits limits;
+
+  friend std::ostream& operator<<(std::ostream& os, const InsertionWithoutGrowth& param) {
+    return os << param.name;
+  }
+};
+
 struct InsertionCase {
   std::string name;
   Result (*insert)(SVGDocument& document);
-  std::optional<DomErrorType> error = std::nullopt;  ///< Expected error, if the case is about it.
+  DomErrorType error;  ///< Expected error.
 
   friend std::ostream& operator<<(std::ostream& os, const InsertionCase& param) {
     return os << param.name;
   }
 };
-
-const std::vector<InsertionCase>& Insertions() {
-  static const std::vector<InsertionCase> kInsertions = {
-      {"AppendSpan",
-       [](SVGDocument& document) {
-         return document.svgElement().appendChild(Find(document, "#span"));
-       }},
-      {"AppendOnlyChild",
-       [](SVGDocument& document) {
-         return document.svgElement().appendChild(Find(document, "#child"));
-       }},
-      {"InsertBefore",
-       [](SVGDocument& document) {
-         return document.svgElement().insertBefore(Find(document, "#child"),
-                                                   Find(document, "#last"));
-       }},
-      {"ReplaceChild",
-       [](SVGDocument& document) {
-         return document.svgElement().replaceChild(Find(document, "#child"),
-                                                   Find(document, "#last"));
-       }},
-      {"AppendNewElement",
-       [](SVGDocument& document) {
-         return Find(document, "#group")
-             .appendChild(SVGElement::CreateElement(document, "line").value());
-       }},
-  };
-  return kInsertions;
-}
 
 const std::vector<InsertionCase>& WrongPlaces() {
   static const std::vector<InsertionCase> kInsertions = {
@@ -199,73 +244,133 @@ const std::vector<InsertionCase>& WrongPlaces() {
   return kInsertions;
 }
 
-/// Expect that \p insertion is refused with \p view as it was, with the same picture.
-void ExpectNoChange(SourceView& view, const InsertionCase& insertion) {
-  const ViewState before = StateOf(view);
+/// The removed elements that something still uses.
+std::size_t CountDetachedRoots(SourceView& view) {
+  return view.document().handle()->detachedNodeState().detachedRoots.entities().size();
+}
 
-  const Result result = insertion.insert(view.document());
-  EXPECT_THAT(result, Not(Succeeds()));
-  if (insertion.error) {
-    EXPECT_THAT(result, IsDomError(*insertion.error));
-  }
+/// Expect that \p insert is refused with \p error, and that \p view and its picture stay the same.
+void ExpectNoChange(SourceView& view, const std::function<Result()>& insert, DomErrorType error,
+                    const std::string& name) {
+  const RendererBitmap picture = RenderDocumentWithActiveBackend(view.document());
+  const ViewState before = StateOf(view);
+  const std::size_t detachedRoots = CountDetachedRoots(view);
+
+  EXPECT_THAT(insert(), IsDomError(error));
 
   EXPECT_THAT(view.sourceText(), Eq(before.sourceText));
   EXPECT_THAT(DescribeRanges(view), Eq(before.ranges));
+  EXPECT_THAT(CountDetachedRoots(view), Eq(detachedRoots));
   EXPECT_THAT(DifferencesFromFreshParse(view, 0), IsEmpty());
+  editor::tests::CompareBitmapToBitmap(RenderDocumentWithActiveBackend(view.document()), picture,
+                                       "refused-insertion-" + name,
+                                       editor::tests::PixelmatchIdentityParams());
 }
 
-using RefusedParam = std::tuple<InsertionCase, TreeLimits>;
+using RefusedParam = std::tuple<PlaceCase, Attempt>;
 
 class InsertionAtALimitTest : public testing::TestWithParam<RefusedParam> {};
 
 TEST_P(InsertionAtALimitTest, ChangesNothing) {
-  const auto& [insertion, limits] = GetParam();
+  const PlaceCase& place = std::get<0>(GetParam());
+  const Attempt& attempt = std::get<1>(GetParam());
   SourceView view = OpenView(InSvg(PictureContent()));
-  const RendererBitmap picture = RenderDocumentWithActiveBackend(view.document());
-  SetLimits(view.document(), limits);
+  std::optional<SVGElement> element = ElementFor(view.document(), place, attempt.removed);
+  SetLimits(view.document(), attempt.limits);
 
-  ExpectNoChange(view, insertion);
+  ExpectNoChange(
+      view, [&] { return place.insert(view.document(), *element); }, DomErrorType::OperationError,
+      place.name + "-" + attempt.name);
 
-  EXPECT_THAT(view.document().handle()->detachedNodeState().detachedRoots.entities(), IsEmpty());
-  editor::tests::CompareBitmapToBitmap(RenderDocumentWithActiveBackend(view.document()), picture,
-                                       "refused-insertion-" + insertion.name + "-" + limits.name,
-                                       editor::tests::PixelmatchIdentityParams());
+  element.reset();
+  EXPECT_THAT(CountDetachedRoots(view), Eq(0u));
 }
 
 TEST_P(InsertionAtALimitTest, WorksWithoutTheLimit) {
-  const auto& [insertion, limits] = GetParam();
+  const PlaceCase& place = std::get<0>(GetParam());
+  const Attempt& attempt = std::get<1>(GetParam());
   SourceView expected = OpenView(InSvg(PictureContent()));
-  EXPECT_THAT(insertion.insert(expected.document()), Succeeds());
+  EXPECT_THAT(
+      place.insert(expected.document(), ElementFor(expected.document(), place, attempt.removed)),
+      Succeeds());
   SourceView view = OpenView(InSvg(PictureContent()));
-  SetLimits(view.document(), limits);
-  EXPECT_THAT(insertion.insert(view.document()), Not(Succeeds()));
+  const SVGElement element = ElementFor(view.document(), place, attempt.removed);
+  SetLimits(view.document(), attempt.limits);
+  EXPECT_THAT(place.insert(view.document(), element), Not(Succeeds()));
   SetLimits(view.document(), {});
 
-  EXPECT_THAT(insertion.insert(view.document()), Succeeds());
+  EXPECT_THAT(place.insert(view.document(), element), Succeeds());
 
   EXPECT_THAT(view.sourceText(), Eq(expected.sourceText()));
   EXPECT_THAT(DifferencesFromFreshParse(view, 0), IsEmpty());
 }
 
 INSTANTIATE_TEST_SUITE_P(Limits, InsertionAtALimitTest,
-                         testing::Combine(testing::ValuesIn(Insertions()),
-                                          testing::ValuesIn(LowLimits())),
+                         testing::Combine(testing::ValuesIn(Places()),
+                                          testing::ValuesIn(RefusedAttempts())),
                          [](const testing::TestParamInfo<RefusedParam>& info) {
                            return std::get<0>(info.param).name + "_" + std::get<1>(info.param).name;
                          });
+
+/// The document can have more nodes and attributes than the limits allow, because it got them
+/// without a view. A change that adds none is still possible then.
+class ChangeWithoutGrowthTest : public testing::TestWithParam<InsertionWithoutGrowth> {};
+
+TEST_P(ChangeWithoutGrowthTest, WorksOverTheLimit) {
+  SourceView expected = OpenView(InSvg(PictureContent()));
+  EXPECT_THAT(GetParam().insert(expected.document()), Succeeds());
+  SourceView view = OpenView(InSvg(PictureContent()));
+  SetLimits(view.document(), GetParam().limits);
+
+  EXPECT_THAT(GetParam().insert(view.document()), Succeeds());
+
+  EXPECT_THAT(view.sourceText(), Eq(expected.sourceText()));
+  EXPECT_THAT(DifferencesFromFreshParse(view, 0), IsEmpty());
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    Changes, ChangeWithoutGrowthTest,
+    testing::Values(
+        InsertionWithoutGrowth{
+            "MoveOfASpan",
+            [](SVGDocument& document) { return AppendToRoot(document, Find(document, "#span")); },
+            {.nodes = 1, .attributes = 1}},
+        InsertionWithoutGrowth{"MoveInFrontOfAnother",
+                               [](SVGDocument& document) {
+                                 return document.svgElement().insertBefore(Find(document, "#child"),
+                                                                           Find(document, "#last"));
+                               },
+                               {.nodes = 1, .attributes = 1}},
+        InsertionWithoutGrowth{"MoveThatReplacesAnother",
+                               [](SVGDocument& document) {
+                                 return document.svgElement().replaceChild(Find(document, "#child"),
+                                                                           Find(document, "#last"));
+                               },
+                               {.nodes = 1, .attributes = 1}},
+        InsertionWithoutGrowth{"NewElementThatReplacesAnother",
+                               [](SVGDocument& document) {
+                                 return document.svgElement().replaceChild(
+                                     SVGElement::CreateElement(document, "line").value(),
+                                     Find(document, "#last"));
+                               },
+                               {.nodes = 1, .attributes = 1}},
+        InsertionWithoutGrowth{"NewElementWithoutAttributes",
+                               [](SVGDocument& document) {
+                                 return AppendToRoot(
+                                     document, SVGElement::CreateElement(document, "line").value());
+                               },
+                               {.attributes = 1}}),
+    [](const testing::TestParamInfo<InsertionWithoutGrowth>& info) { return info.param.name; });
 
 class InsertionAtAWrongPlaceTest : public testing::TestWithParam<InsertionCase> {};
 
 TEST_P(InsertionAtAWrongPlaceTest, ChangesNothing) {
   SourceView view = OpenView(InSvg(PictureContent()));
-  const RendererBitmap picture = RenderDocumentWithActiveBackend(view.document());
 
-  ExpectNoChange(view, GetParam());
+  ExpectNoChange(
+      view, [&] { return GetParam().insert(view.document()); }, GetParam().error, GetParam().name);
 
-  EXPECT_THAT(view.document().handle()->detachedNodeState().detachedRoots.entities(), IsEmpty());
-  editor::tests::CompareBitmapToBitmap(RenderDocumentWithActiveBackend(view.document()), picture,
-                                       "refused-insertion-" + GetParam().name,
-                                       editor::tests::PixelmatchIdentityParams());
+  EXPECT_THAT(CountDetachedRoots(view), Eq(0u));
 }
 
 INSTANTIATE_TEST_SUITE_P(Places, InsertionAtAWrongPlaceTest, testing::ValuesIn(WrongPlaces()),
@@ -283,9 +388,8 @@ struct ContentCase {
   }
 };
 
-using ContentParam = std::tuple<ContentCase, bool, TreeLimits>;
+using ContentParam = std::tuple<ContentCase, Attempt>;
 
-/// The parameters are an element, whether it was removed before, and the limit.
 class RefusedContentTest : public testing::TestWithParam<ContentParam> {
 protected:
   SourceView view_ = OpenView(InSvg("<g id=\"from\">" + written() + "</g><g id=\"to\"/>"));
@@ -297,7 +401,7 @@ protected:
   }
 
   void SetUp() override {
-    if (std::get<1>(GetParam())) {
+    if (std::get<1>(GetParam()).removed) {
       element_.remove();
     }
   }
@@ -312,7 +416,7 @@ protected:
 
   /// Try to insert the element into `#to`, which is refused.
   void insertAtTheLimit() {
-    SetLimits(view_.document(), std::get<2>(GetParam()));
+    SetLimits(view_.document(), std::get<1>(GetParam()).limits);
     EXPECT_THAT(Find(view_.document(), "#to").appendChild(element_), Not(Succeeds()));
     SetLimits(view_.document(), {});
   }
@@ -363,10 +467,9 @@ INSTANTIATE_TEST_SUITE_P(
                         ContentCase{"References", "text", "a&amp;&lt;b"},
                         ContentCase{"Stylesheet", "style", "#to{fill:red}"},
                         ContentCase{"Title", "title", "name"}),
-        testing::Bool(), testing::ValuesIn(LowLimits())),
+        testing::ValuesIn(RefusedAttempts())),
     [](const testing::TestParamInfo<ContentParam>& info) {
-      return std::get<0>(info.param).name + (std::get<1>(info.param) ? "_Removed_" : "_Moved_") +
-             std::get<2>(info.param).name;
+      return std::get<0>(info.param).name + "_" + std::get<1>(info.param).name;
     });
 
 /// The depth of the target decides, not only the size of the document.
@@ -488,7 +591,7 @@ TEST(RefusedInsertions, TextCanBeAppendedAfterwards) {
 TEST(RefusedInsertions, SourceCanBeEditedAfterwards) {
   SourceView view = OpenView(InSvg("<text id=\"t\">old</text><g/>"));
   const SVGElement text = Find(view.document(), "#t");
-  SetLimits(view.document(), {.nodes = 1});
+  SetLimits(view.document(), {.depth = 2});
   EXPECT_THAT(Find(view.document(), "g").appendChild(text), Not(Succeeds()));
   SetLimits(view.document(), {});
 
