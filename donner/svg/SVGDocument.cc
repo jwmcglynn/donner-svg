@@ -3449,7 +3449,8 @@ std::optional<ParseDiagnostic> SVGDocument::projectXMLSubtreeContents(
     contentDiagnostic = projectXMLNodeTextAndStyle(handle, node, projected.builtTypedElement,
                                                    contentsReparsed, deltas);
   }
-  const bool goesOnWithChildren = !contentDiagnostic.has_value() || !attributesFit;
+  // INVARIANT: The children of a new element are new too, and nothing else builds them.
+  const bool goesOnWithChildren = !contentDiagnostic.has_value() || !attributesFit || isNewElement;
   FinishContents(handle, !contentDiagnostic.has_value(), contentsReparsed);
   KeepFirstDiagnostic(attributeDiagnostic, std::move(contentDiagnostic));
   if (!goesOnWithChildren) {
