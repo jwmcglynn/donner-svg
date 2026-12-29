@@ -13485,11 +13485,13 @@ TEST_F(RendererGeodeTest, ParkedFilterTexturesStayChargedUntilTheFrameEnds) {
 }
 
 // A frame that takes longer than the idle decay is activity, not idleness: the textures it returns
-// when it ends keep the device's working set for the frame after it. No pixel matters here, so the
-// frames go to a recording device.
+// when it ends keep the device's working set for the frame after it. That frame is light, because a
+// heavy one would raise the budget again by itself. No pixel matters here, so the frames go to a
+// recording device.
 TEST_F(RendererGeodeTest, SlowFrameKeepsTheTexturePoolWorkingSet) {
   using namespace components;
   SVGDocument heavy = ParseDocumentOrFail(VariedGlowSource());
+  SVGDocument light = ParseDocumentOrFail(GlowingPiecesSource(64, 64, 0));
   // Declared first so it outlives the pool whose clock reads it.
   auto now = std::chrono::steady_clock::time_point();
   std::shared_ptr<geode::GeodeDevice> device = geode::CreateRecordingGeodeDevice();
@@ -13515,7 +13517,7 @@ TEST_F(RendererGeodeTest, SlowFrameKeepsTheTexturePoolWorkingSet) {
   renderer.endFrame();
 
   now += std::chrono::milliseconds(100);
-  renderer.draw(heavy);
+  renderer.draw(light);
   EXPECT_THAT(renderer.texturePoolStats().budgetBytes, testing::Gt(kPoolFloorBytes));
 }
 
