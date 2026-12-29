@@ -761,6 +761,7 @@ void TreeMutation::ReplaceElementKeepingChildren(EntityHandle oldElement, Entity
     auto& parentTree = parent.get<donner::components::TreeComponent>();
     parentTree.insertBefore(reg, newElement.entity(), nextSibling);
     parentTree.removeChild(reg, oldElement.entity());
+    (void)SplitDirectTextAtReplacedChild(newElement, oldElement);
     AdoptParentLifetime(parent, newElement);
     MarkNeedsFullRebuild(parent);
     MarkDirty(parent, components::DirtyFlagsComponent::All);
