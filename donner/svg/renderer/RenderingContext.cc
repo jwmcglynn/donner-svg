@@ -772,6 +772,15 @@ public:
     };
   }
 
+  /// Resolves the reference of a `fill` or `stroke` to an element of this document, or to the copy
+  /// of a gradient in a `data:` URL.
+  std::optional<ResolvedReference> resolvePaintServerReference(const Reference& reference) {
+    if (auto resolved = reference.resolve(registry_)) {
+      return resolved;
+    }
+    return ImportedGradients::Acquire(registry_, reference, warningSink_);
+  }
+
 #ifdef DONNER_TEXT_ENABLED
   /// True when this text content element declares an effect that needs its own rendering layer.
   bool textSpanDeclaresEffect(Entity entity) const {
@@ -852,15 +861,6 @@ public:
       return instantiateOffscreenSubtree(EntityHandle(registry_, dataEntity), branch);
     }
     return std::nullopt;
-  }
-
-  /// Resolves the reference of a `fill` or `stroke` to an element of this document, or to the copy
-  /// of a gradient in a `data:` URL.
-  std::optional<ResolvedReference> resolvePaintServerReference(const Reference& reference) {
-    if (auto resolved = reference.resolve(registry_)) {
-      return resolved;
-    }
-    return ImportedGradients::Acquire(registry_, reference, warningSink_);
   }
 
   /// Records a direct `url(#...)` pattern reference on a text span. A gradient in a `data:` URL is
@@ -4671,8 +4671,14 @@ bool RenderingContext::setMedia(const css::MediaSettings& settings,
   documentContext.mediaViewport = viewport;
   const bool importsMayChange =
       ImportedGradients::HasAny(registry_) && previous != DocumentMediaEnvironment(registry_);
-  if (!UpdateStylesheetMedia(registry_) && !importsMayChange) {
+  const bool rulesChanged = UpdateStylesheetMedia(registry_);
+  if (!rulesChanged && !importsMayChange) {
     return false;
+  }
+  if (rulesChanged && !getRenderTreeState(registry_).hasBeenBuilt) {
+    // INVARIANT: The next pass keeps the styles of a document that was never drawn, so discard them
+    // here. A query may have computed them, or a document that paints with a gradient of this one.
+    StyleSystem::discardComputedStyles(registry_);
   }
   invalidateRenderTree();
   return true;
