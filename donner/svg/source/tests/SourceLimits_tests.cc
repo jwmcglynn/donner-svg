@@ -856,6 +856,23 @@ TEST(CanvasValueBudget, CountsTheAttributesOfANewElementWhenItIsInserted) {
   EXPECT_THAT(DifferencesFromFreshParse(view, 0), IsEmpty());
 }
 
+/// Text of another type that does not fit leaves no old text for a style sheet that becomes CSS.
+TEST(CanvasValueBudget, NewCssTypeUsesTheTextOfTheSource) {
+  const std::string source =
+      InSvg("<style type=\"text/plain\">rect{opacity:.2}</style><rect id=\"r\"/>");
+  const std::size_t budget = SmallestBudget(source, Budget::Document) + 16 * 1024;
+  ParseWarningSink warnings = ParseWarningSink::Disabled();
+  SourceView view = OpenWithBudget(source, Budget::Document, budget, warnings).result();
+  EXPECT_THAT(ApplyToPane(view, {".2", ".3"}), AllOf(IsAccepted(), HasNoDiagnostic()));
+  EXPECT_THAT(ApplyToPane(view, {".3}", ".4}/*" + std::string(20 * 1024, 'a') + "*/"}),
+              AllOf(IsAccepted(), Not(HasNoDiagnostic())));
+
+  EXPECT_THAT(Find(view.document(), "style").setAttribute("type", "text/css"), Succeeds());
+  EXPECT_THAT(Find(view.document(), "rect").getComputedStyle().opacity.get(), Optional(1.0));
+  ExpectSameDocument(
+      view, OpenWithBudget(view.sourceText(), Budget::Document, budget, warnings).result());
+}
+
 /// An element that did not fit is removed, and inserted again after there is room.
 TEST_F(SharedValueBudgetTest, SetsTheValuesOfAnElementThatIsInsertedAgain) {
   SourceView view = open(text(kLong));

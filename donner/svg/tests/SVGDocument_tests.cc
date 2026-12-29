@@ -2234,6 +2234,42 @@ INSTANTIATE_TEST_SUITE_P(SVGDocument, ContentsBudgetInsertionTest,
                          });
 
 /// The parameter tells whether there is a source view.
+class NewCssTypeTest : public testing::TestWithParam<bool> {
+protected:
+  NewCssTypeTest() {
+    if (GetParam()) {
+      auto attached = source::SourceView::Attach(document_);
+      EXPECT_TRUE(attached.has_value()) << attached.error().message;
+      view_.emplace(std::move(*attached));
+    }
+    EXPECT_THAT(opacity(), Optional(1.0));
+  }
+
+  std::optional<double> opacity() {
+    return document_.querySelector("rect")->getComputedStyle().opacity.get();
+  }
+
+  SVGDocument document_ = ParseSVG(
+      R"(<svg xmlns="http://www.w3.org/2000/svg"><style type="text/plain">rect{opacity:.2}</style>)"
+      R"(<rect/></svg>)");
+  SVGElement style_ = document_.querySelector("style").value();
+  std::optional<source::SourceView> view_;
+};
+
+TEST_P(NewCssTypeTest, UsesTheParsedTextAfterASetType) {
+  EXPECT_THAT(style_.setAttribute("type", "text/css"), Succeeds());
+  EXPECT_THAT(opacity(), Optional(.2));
+}
+
+TEST_P(NewCssTypeTest, UsesTheParsedTextAfterARemovedType) {
+  style_.removeAttribute("type");
+  EXPECT_THAT(opacity(), Optional(.2));
+}
+
+INSTANTIATE_TEST_SUITE_P(SVGDocument, NewCssTypeTest, testing::Bool(),
+                         [](const auto& info) { return info.param ? "Source" : "NoSource"; });
+
+/// The parameter tells whether there is a source view.
 class PrefixInLocalNameTest : public testing::TestWithParam<bool> {};
 
 /// `setAttribute("xmlns:x", ...)` declares the prefix, although the name is not split.

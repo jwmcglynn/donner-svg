@@ -264,6 +264,7 @@ TEST(SourceContents, TypeChangedOnCanvasStaysAfterANamespaceEdit) {
   SourceView view = OpenView(
       InSvg("<g id=\"g\"><style id=\"e\" type=\"text/plain\">rect{opacity:.2}</style></g><rect/>"));
   EXPECT_THAT(Find(view.document(), "#e").setAttribute("type", "text/css"), Succeeds());
+  EXPECT_THAT(Find(view.document(), "rect").getComputedStyle().opacity.get(), Optional(.2));
   EXPECT_THAT(ApplyToPane(view, {"<g id", "<g xmlns:x=\"urn:x\" id"}), IsAccepted());
   EXPECT_THAT(Find(view.document(), "rect").getComputedStyle().opacity.get(), Optional(.2));
   EXPECT_THAT(DifferencesFromFreshParse(view, 0), IsEmpty());
