@@ -168,6 +168,35 @@ TEST(TreeObserverTest, ObserverAppendedChangeIsRevalidatedAndApplied) {
   EXPECT_THAT(f.appliedAttributes, testing::ElementsAre("+data-extra"));
 }
 
+/// The contents of an element are read from all of its children, so one read for each removed child
+/// would take quadratic time.
+TEST(TreeObserverTest, Issue3412_ReadsTheContentsOfAParentOncePerGroup) {
+  for (const int count : {10, 40}) {
+    SCOPED_TRACE(count);
+    TestTreeFixture f;
+    int svgReads = 0;
+    bool hadChildren = true;
+    f.registry.ctx().get<TreeMutationContext>().modelHooks.applyContents =
+        [&](EntityHandle element) {
+          if (element == f.svg) {
+            ++svgReads;
+            hadChildren = f.svg.get<TreeComponent>().firstChild() != entt::null;
+          }
+        };
+    std::vector<TreeChange> group;
+    for (int i = 0; i < count; ++i) {
+      const EntityHandle child = f.makeElement("rect");
+      f.svg.get<TreeComponent>().appendChild(f.registry, child.entity());
+      group.push_back(TreeChange::RemoveNode(f.svg, child));
+    }
+
+    const auto result = ExecuteTreeChanges(f.registry, group);
+    ASSERT_TRUE(result.has_value()) << result.error();
+    EXPECT_THAT(svgReads, Eq(1));
+    EXPECT_FALSE(hadChildren) << "the contents are read after the last change";
+  }
+}
+
 TEST(TreeObserverTest, EmptyGroupIsNoop) {
   TestTreeFixture f;
   std::vector<TreeChange> group;

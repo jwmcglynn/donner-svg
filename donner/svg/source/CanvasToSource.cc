@@ -30,6 +30,7 @@ using donner::components::TreeChange;
 using donner::components::TreeChangeKind;
 using donner::components::TreeComponent;
 using Pending = SourceViewImpl::PendingCommit;
+using WorkingChildList = SourceViewImpl::WorkingChildList;
 
 Unexpected<DomError> Refuse(std::string_view message) {
   return Unexpected(DomError{DomErrorType::OperationError, RcString(message)});
@@ -180,14 +181,13 @@ Entity WorkingParent(const Registry& registry, const Pending& pending, Entity en
              : entt::null;
 }
 
-const std::vector<Entity>& WorkingChildren(const Registry& registry, Pending& pending,
-                                           Entity parent) {
+WorkingChildList& WorkingChildren(const Registry& registry, Pending& pending, Entity parent) {
   auto [it, inserted] = pending.workingChildren.try_emplace(parent);
   if (inserted && parent != entt::null && registry.valid(parent)) {
     for (Entity child = registry.get<TreeComponent>(parent).firstChild(); child != entt::null;
          child = registry.get<TreeComponent>(child).nextSibling()) {
       if (IsXmlSourceEntity(registry, child)) {
-        it->second.push_back(child);
+        it->second.children.push_back(child);
       }
     }
   }
@@ -204,6 +204,70 @@ std::optional<SourceNodeLengths> WorkingLengths(const Registry& registry, const 
   }
   const auto* lengths = registry.try_get<SourceNodeLengths>(entity);
   return lengths != nullptr ? std::optional<SourceNodeLengths>(*lengths) : std::nullopt;
+}
+
+/// Add \p delta to the length of the child at \p index. Negative values wrap around.
+void AddToLengthSums(WorkingChildList& list, std::size_t index, std::size_t delta) {
+  for (; index < list.lengthSums.size(); index |= index + 1) {
+    list.lengthSums[index] += delta;
+  }
+}
+
+/// Build the index of \p list, unless it is still valid.
+void IndexWorkingChildren(const Registry& registry, Pending& pending, WorkingChildList& list) {
+  if (!list.places.empty()) {
+    return;
+  }
+  std::erase(list.children, Entity(entt::null));
+  list.lengthSums.assign(list.children.size(), 0);
+  list.firstWithoutLength = list.children.size();
+  for (std::size_t i = 0; i < list.children.size(); ++i) {
+    ++pending.siblingsVisited;
+    list.places.emplace(list.children[i], i);
+    if (const auto lengths = WorkingLengths(registry, pending, list.children[i])) {
+      AddToLengthSums(list, i, lengths->totalBytes);
+    } else {
+      list.firstWithoutLength = std::min(list.firstWithoutLength, i);
+    }
+  }
+}
+
+/// Length of the children in front of \p child, or of all if it is not in \p list.
+std::optional<std::size_t> LengthBeforeWorkingChild(const WorkingChildList& list, Entity child) {
+  const auto it = list.places.find(child);
+  std::size_t end = it != list.places.end() ? it->second : list.children.size();
+  if (end > list.firstWithoutLength) {
+    return std::nullopt;
+  }
+  std::size_t length = 0;
+  for (; end > 0; end &= end - 1) {
+    length += list.lengthSums[end - 1];
+  }
+  return length;
+}
+
+void RemoveWorkingChild(const Registry& registry, Pending& pending, Entity parent, Entity child) {
+  WorkingChildList& list = WorkingChildren(registry, pending, parent);
+  IndexWorkingChildren(registry, pending, list);
+  const auto it = list.places.find(child);
+  if (it == list.places.end()) {
+    return;
+  }
+  if (const auto lengths = WorkingLengths(registry, pending, child)) {
+    AddToLengthSums(list, it->second, std::size_t(0) - lengths->totalBytes);
+  }
+  list.children[it->second] = entt::null;
+  list.places.erase(it);
+}
+
+/// Update the length of \p child in the list of \p parent, if there is one with an index.
+void ResizeWorkingChild(Pending& pending, Entity parent, Entity child, std::size_t delta) {
+  if (const auto list = pending.workingChildren.find(parent);
+      list != pending.workingChildren.end()) {
+    if (const auto it = list->second.places.find(child); it != list->second.places.end()) {
+      AddToLengthSums(list->second, it->second, delta);
+    }
+  }
 }
 
 bool WorkingAttachedToRoot(const Registry& registry, const Pending& pending, Entity rootEntity,
@@ -245,15 +309,19 @@ void WorkingAddDelta(const Registry& registry, Pending& pending, Entity rootEnti
     return;
   }
   for (Entity cur = start; cur != entt::null;) {
+    std::size_t changedBytes = 0;
     if (auto lengths = WorkingLengths(registry, pending, cur)) {
       const std::ptrdiff_t updated = static_cast<std::ptrdiff_t>(lengths->totalBytes) + delta;
+      changedBytes = std::size_t(0) - lengths->totalBytes;
       lengths->totalBytes = updated > 0 ? static_cast<std::size_t>(updated) : 0;
+      changedBytes += lengths->totalBytes;
       pending.workingLengths[cur] = *lengths;
     }
     if (cur == rootEntity) {
       return;
     }
     const Entity parent = WorkingParent(registry, pending, cur);
+    ResizeWorkingChild(pending, parent, cur, changedBytes);
     MarkDirtyParentBlock(registry, pending, parent, cur);
     cur = parent;
   }
@@ -283,6 +351,7 @@ std::optional<std::size_t> WalkPreviousSiblingsOffset(const Registry& registry, 
     if (!IsXmlSourceEntity(registry, sibling)) {
       continue;
     }
+    ++pending.siblingsVisited;
     const auto sibLengths = WorkingLengths(registry, pending, sibling);
     if (!sibLengths.has_value()) {
       return std::nullopt;
@@ -306,20 +375,15 @@ std::optional<std::size_t> WorkingOffsetWithinParent(const Registry& registry, P
         return ApplyChildShifts(pending, parent, *origOffset);
       }
     }
-    return WalkPreviousSiblingsOffset(registry, pending, cur, parentLengths.openingTagBytes);
-  }
-  std::size_t offset = parentLengths.openingTagBytes;
-  for (const Entity sibling : pending.workingChildren[parent]) {
-    if (sibling == cur) {
-      return offset;
+    if (!pending.trackWorkingChildren) {
+      return WalkPreviousSiblingsOffset(registry, pending, cur, parentLengths.openingTagBytes);
     }
-    const auto sibLengths = WorkingLengths(registry, pending, sibling);
-    if (!sibLengths.has_value()) {
-      return std::nullopt;
-    }
-    offset += sibLengths->totalBytes;
   }
-  return offset;
+  WorkingChildList& list = WorkingChildren(registry, pending, parent);
+  IndexWorkingChildren(registry, pending, list);
+  const std::optional<std::size_t> before = LengthBeforeWorkingChild(list, cur);
+  return before.has_value() ? std::make_optional(parentLengths.openingTagBytes + *before)
+                            : std::nullopt;
 }
 
 std::optional<std::size_t> WorkingStartOffset(const Registry& registry, Pending& pending,
@@ -1393,9 +1457,7 @@ Expected<void, DomError> CheckRemoveNode(SourceViewImpl& impl, Pending& pending,
   RecordFastChildShift(impl.registry(), pending, parent, child, delta, /*isInsertion=*/false);
   WorkingAddDelta(impl.registry(), pending, impl.rootEntity(), parent, delta);
   if (pending.trackWorkingChildren) {
-    auto& kids =
-        const_cast<std::vector<Entity>&>(WorkingChildren(impl.registry(), pending, parent));
-    std::erase(kids, child);
+    RemoveWorkingChild(impl.registry(), pending, parent, child);
   }
   pending.removedChildren.insert(child);
   pending.workingParents[child] = entt::null;
@@ -1457,12 +1519,13 @@ void RecordInsertedChild(const Registry& registry, Pending& pending, Entity root
                          Entity parent, Entity child, EntityHandle reference,
                          const std::string& serialized) {
   if (pending.trackWorkingChildren) {
-    auto& kids = const_cast<std::vector<Entity>&>(WorkingChildren(registry, pending, parent));
-    auto pos = kids.end();
+    WorkingChildList& list = WorkingChildren(registry, pending, parent);
+    auto pos = list.children.end();
     if (reference.valid()) {
-      pos = std::ranges::find(kids, reference.entity());
+      pos = std::ranges::find(list.children, reference.entity());
     }
-    kids.insert(pos, child);
+    list.children.insert(pos, child);
+    list.places.clear();
   }
   const Entity refEntity = reference.valid() ? reference.entity() : entt::null;
   MarkDirtyParentBlock(registry, pending, parent, refEntity);
@@ -1803,6 +1866,7 @@ Expected<void, DomError> SourceViewImpl::checkChanges(std::vector<TreeChange>& g
       return ok;
     }
   }
+  siblingsVisited += pending.siblingsVisited;
   if (ExceedsMaxSourceSize(*this, pending)) {
     return Refuse("Edit exceeds maximum configured source size");
   }

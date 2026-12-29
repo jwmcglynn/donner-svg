@@ -622,15 +622,24 @@ void ApplyReplaceElementDefault(Registry& registry, EntityHandle oldElement,
   }
 }
 
-void ApplyContentsToChangeEndpoints(const TreeModelHooks& hooks, const TreeChange& change) {
+/// Update the contents of the nodes whose children were changed by \p group, each one once.
+void ApplyContentsAfterStructureChanges(const TreeModelHooks& hooks,
+                                        const std::vector<TreeChange>& group) {
   if (!hooks.applyContents) {
     return;
   }
-  if (change.node.valid()) {
-    hooks.applyContents(change.node);
-  }
-  if (change.child.valid()) {
-    hooks.applyContents(change.child);
+  // INVARIANT: Read the contents of a node only once, after the last change. A read goes through
+  // all children, so a read for each removed child would take quadratic time.
+  std::unordered_set<Entity> updated;
+  for (const TreeChange& change : group) {
+    if (change.kind != TreeChangeKind::InsertNode && change.kind != TreeChangeKind::RemoveNode) {
+      continue;
+    }
+    for (const EntityHandle node : {change.node, change.child}) {
+      if (node.valid() && updated.insert(node.entity()).second) {
+        hooks.applyContents(node);
+      }
+    }
   }
 }
 
@@ -675,7 +684,6 @@ void ApplyNodeStructureChange(Registry& registry, const TreeModelHooks& hooks,
     } else {
       TreeMutationContext::DefaultInsertBefore(change.node, change.child, change.reference);
     }
-    ApplyContentsToChangeEndpoints(hooks, change);
     return;
   }
   if (change.kind == TreeChangeKind::RemoveNode) {
@@ -684,7 +692,6 @@ void ApplyNodeStructureChange(Registry& registry, const TreeModelHooks& hooks,
     } else {
       TreeMutationContext::DefaultRemoveChild(change.node, change.child);
     }
-    ApplyContentsToChangeEndpoints(hooks, change);
     return;
   }
   if (hooks.onReplaceElement) {
@@ -863,6 +870,7 @@ Expected<void, DomError> ExecuteTreeChanges(Registry& registry, std::vector<Tree
   for (const TreeChange& change : group) {
     ApplyOneChange(registry, ctx.modelHooks, change);
   }
+  ApplyContentsAfterStructureChanges(ctx.modelHooks, group);
   ApplyAttachedCountDelta(registry, *delta);
   if (ctx.observer != nullptr) {
     ctx.observer->commit();

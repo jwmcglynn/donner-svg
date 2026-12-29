@@ -397,12 +397,14 @@ TEST(SourceViewTests, MiddleAndEdgeEditScalingUnindentedAndIndented) {
       const auto measureDom = [&](std::optional<SVGElement> ref) -> double {
         SVGRectElement added = SVGRectElement::Create(doc);
         (void)added.setAttribute("width", "1");
+        view.resetBytesReadForTesting();
         const auto start = std::chrono::steady_clock::now();
         for (int i = 0; i < kOps; ++i) {
           EXPECT_TRUE(root.insertBefore(added, ref).has_value());
           EXPECT_TRUE(root.removeChild(added).has_value());
         }
         const auto elapsed = std::chrono::steady_clock::now() - start;
+        EXPECT_THAT(view.bytesReadForTesting(), Eq(0u)) << "a DOM edit does not read the source";
         EXPECT_TRUE(view.verifyLengthSumsForTesting());
         return std::chrono::duration<double, std::micro>(elapsed).count() /
                static_cast<double>(kOps);

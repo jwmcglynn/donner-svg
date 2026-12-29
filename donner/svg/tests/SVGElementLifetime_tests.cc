@@ -58,7 +58,7 @@ using testing::Ne;
 using testing::SizeIs;
 
 bool DetachedQueueContains(const SVGDocument& document, Entity entity) {
-  const auto& roots = document.handle()->detachedNodeState().detachedRoots;
+  const auto& roots = document.handle()->detachedNodeState().detachedRoots.entities();
   return std::find(roots.begin(), roots.end(), entity) != roots.end();
 }
 
@@ -73,25 +73,25 @@ TEST(DocumentStateTests, DetachedNodeStateQueuesUniqueNonNullRoots) {
 
   DetachedNodeState state;
   state.queueDetachedRoot(entt::null);
-  EXPECT_TRUE(state.detachedRoots.empty());
+  EXPECT_TRUE(state.detachedRoots.entities().empty());
 
   state.queueDetachedRoot(first);
   state.queueDetachedRoot(first);
   state.queueDetachedRoot(second);
   ASSERT_EQ(state.detachedRoots.size(), 2u);
-  EXPECT_EQ(state.detachedRoots[0], first);
-  EXPECT_EQ(state.detachedRoots[1], second);
+  EXPECT_EQ(state.detachedRoots.entities()[0], first);
+  EXPECT_EQ(state.detachedRoots.entities()[1], second);
 
   state.removeDetachedRoot(entt::null);
   ASSERT_EQ(state.detachedRoots.size(), 2u);
 
   state.removeDetachedRoot(first);
   ASSERT_EQ(state.detachedRoots.size(), 1u);
-  EXPECT_EQ(state.detachedRoots[0], second);
+  EXPECT_EQ(state.detachedRoots.entities()[0], second);
 
   state.removeDetachedRoot(first);
   ASSERT_EQ(state.detachedRoots.size(), 1u);
-  EXPECT_EQ(state.detachedRoots[0], second);
+  EXPECT_EQ(state.detachedRoots.entities()[0], second);
 }
 
 TEST(DocumentStateTests, DetachedNodeDiagnosticsReflectPublicState) {
@@ -102,7 +102,7 @@ TEST(DocumentStateTests, DetachedNodeDiagnosticsReflectPublicState) {
   const Entity retainedByEpoch = registry.create();
 
   DetachedNodeState state;
-  state.detachedRoots.push_back(queued);
+  state.detachedRoots.insert(queued);
   state.lastCollectedRoots.push_back(collected);
   state.lastRetainedByPublicHandles.push_back(retainedByHandle);
   state.lastRetainedBySnapshotOrObserverEpochs.push_back(retainedByEpoch);
@@ -1683,6 +1683,22 @@ TEST(SVGElementLifetimeTests, ReleaseOfACreatedElementFreesWhatWasRemovedDuringA
   EXPECT_FALSE(Exists(document, removedEntity));
 }
 
+TEST(SVGElementLifetimeTests, ReplacementThatLeavesARemovedTreeFreesIt) {
+  SVGDocument document = DocumentWithTwoRects();
+  auto [group, groupEntity] = CreateHeld<SVGGElement>(document);
+  auto [replacement, replacementEntity] = CreateHeld<SVGGElement>(document);
+  document.svgElement().appendChild(*group);
+  group->appendChild(*replacement);
+  group->remove();
+  group.reset();
+  EXPECT_TRUE(Exists(document, groupEntity));
+
+  components::TreeMutation::ReplaceElementKeepingChildren(
+      document.querySelector("#a")->unsafeEntityHandle(), replacement->unsafeEntityHandle());
+  EXPECT_FALSE(Exists(document, groupEntity));
+  EXPECT_TRUE(Exists(document, replacementEntity));
+}
+
 TEST(SVGElementLifetimeTests, XmlEditFreesACreatedElementThatADeferralKept) {
   SVGDocument document = DocumentWithTwoRects();
   auto [created, createdEntity] = CreateHeld<SVGRectElement>(document);
@@ -1708,6 +1724,144 @@ TEST(SVGElementLifetimeTests, XmlEditFreesACreatedElementThatADeferralKept) {
                   .diagnostic,
               Eq(std::nullopt));
   EXPECT_FALSE(Exists(document, createdEntity));
+}
+
+/// Open a document with \p count rectangles in the group `#g`.
+SVGDocument DocumentWithRects(std::uint64_t count) {
+  std::string source = R"(<svg xmlns="http://www.w3.org/2000/svg"><g id="g">)";
+  for (std::uint64_t i = 0; i < count; ++i) {
+    source += "<rect/>";
+  }
+  source += "</g></svg>";
+  ParseWarningSink warnings = ParseWarningSink::Disabled();
+  return parser::SVGParser::ParseSVG(source, warnings).result();
+}
+
+/// How often the collection of removed nodes looked at a removed tree.
+std::uint64_t CheckedRoots(SVGDocument& document) {
+  return components::NodeLifetimeCollector::Diagnostics(document.registry()).checkedDetachedRoots;
+}
+
+/// Number of removed trees that something holds.
+std::size_t QueuedRoots(SVGDocument& document) {
+  return components::NodeLifetimeCollector::Diagnostics(document.registry()).queuedDetachedRoots;
+}
+
+/// A way to remove all children of a group.
+struct RemoveAllCase {
+  std::string_view name;
+  void (*remove)(SVGDocument& document, SVGElement group, std::vector<SVGElement>& children);
+};
+
+/// The second parameter tells whether the document has a source.
+class RemovalCostTests : public testing::TestWithParam<std::tuple<RemoveAllCase, bool>> {};
+
+TEST_P(RemovalCostTests, DoesNotGrowWithTheHeldTrees) {
+  const RemoveAllCase& removal = std::get<0>(GetParam());
+  for (const std::uint64_t count : {std::uint64_t(100), std::uint64_t(400)}) {
+    SCOPED_TRACE(testing::Message() << count << " children");
+    SVGDocument document = DocumentWithRects(count);
+    std::optional<source::SourceView> view;
+    if (std::get<1>(GetParam())) {
+      auto attached = source::SourceView::Attach(document);
+      ASSERT_TRUE(attached.has_value()) << attached.error().message;
+      view.emplace(std::move(*attached));
+    }
+    std::vector<SVGElement> children = document.querySelectorAll("rect");
+    ASSERT_THAT(children, SizeIs(count));
+
+    removal.remove(document, document.querySelector("#g").value(), children);
+    EXPECT_THAT(QueuedRoots(document), Eq(count));
+    EXPECT_THAT(CheckedRoots(document), testing::Le(3 * count));
+
+    children.clear();
+    EXPECT_THAT(QueuedRoots(document), Eq(0u));
+    EXPECT_THAT(CheckedRoots(document), testing::Le(6 * count));
+  }
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    Issue3412, RemovalCostTests,
+    testing::Combine(
+        testing::Values(RemoveAllCase{"Remove",
+                                      [](SVGDocument&, SVGElement, std::vector<SVGElement>& rects) {
+                                        for (SVGElement& rect : rects) {
+                                          rect.remove();
+                                        }
+                                      }},
+                        RemoveAllCase{"RemoveChild",
+                                      [](SVGDocument&, SVGElement group,
+                                         std::vector<SVGElement>& rects) {
+                                        for (const SVGElement& rect : rects) {
+                                          EXPECT_THAT(group.removeChild(rect), Succeeds());
+                                        }
+                                      }},
+                        RemoveAllCase{"SetTextContent",
+                                      [](SVGDocument&, SVGElement group, std::vector<SVGElement>&) {
+                                        EXPECT_THAT(group.setTextContent(""), Succeeds());
+                                      }},
+                        RemoveAllCase{"RemoveElements",
+                                      [](SVGDocument& document, SVGElement,
+                                         std::vector<SVGElement>& rects) {
+                                        EXPECT_TRUE(document.removeElements(rects).applied);
+                                      }}),
+        testing::Bool()),
+    [](const auto& info) {
+      return std::string(std::get<0>(info.param).name) +
+             (std::get<1>(info.param) ? "_Source" : "_NoSource");
+    });
+
+/// While a deferral keeps all removed trees, nothing has to look at them. Afterwards, one look at
+/// each is enough.
+TEST(SVGElementLifetimeTests, Issue3412_RemovalDuringADeferralLooksAtNoTree) {
+  for (const std::uint64_t count : {std::uint64_t(100), std::uint64_t(400)}) {
+    SCOPED_TRACE(testing::Message() << count << " children");
+    SVGDocument document = DocumentWithRects(count);
+    {
+      const DetachedNodeCollectionDeferral deferral =
+          document.handle()->deferDetachedNodeCollection();
+      EXPECT_THAT(document.querySelector("#g")->setTextContent(""), Succeeds());
+      EXPECT_THAT(QueuedRoots(document), Eq(count));
+      EXPECT_THAT(CheckedRoots(document), Eq(0u));
+    }
+
+    components::NodeLifetimeCollector::CollectPutOff(document.registry());
+    EXPECT_THAT(QueuedRoots(document), Eq(0u));
+    EXPECT_THAT(CheckedRoots(document), testing::Le(2 * count));
+  }
+}
+
+/// The history of an editor holds many removed elements. Each later edit frees only what it
+/// removed itself.
+TEST(SVGElementLifetimeTests, Issue3412_EditsDoNotLookAtHeldTrees) {
+  for (const std::uint64_t count : {std::uint64_t(10), std::uint64_t(400)}) {
+    SCOPED_TRACE(testing::Message() << count << " held elements");
+    SVGDocument document = DocumentWithRects(count);
+    const std::vector<SVGElement> held = document.querySelectorAll("rect");
+    auto attached = source::SourceView::Attach(document);
+    ASSERT_TRUE(attached.has_value()) << attached.error().message;
+    source::SourceView view = std::move(*attached);
+    EXPECT_TRUE(document.removeElements(held).applied);
+    components::NodeLifetimeCollector::CollectPutOff(document.registry());
+    SVGElement group = document.querySelector("#g").value();
+    const std::uint64_t before = CheckedRoots(document);
+
+    {
+      SVGRectElement added = SVGRectElement::Create(document);
+      EXPECT_THAT(group.appendChild(added), Succeeds());
+      added.remove();
+    }
+    EXPECT_TRUE(document.insertElement(group, SVGRectElement::Create(document)).applied);
+    const std::size_t rect = view.sourceText().find("<rect");
+    ASSERT_NE(rect, std::string_view::npos);
+    const std::size_t rectEnd = view.sourceText().find("</g>", rect);
+    ASSERT_NE(rectEnd, std::string_view::npos);
+    EXPECT_TRUE(view.applyEdit(source::SourceEdit{.start = rect, .end = rectEnd}).accepted);
+
+    EXPECT_THAT(document.querySelector("rect"), Eq(std::nullopt));
+    EXPECT_THAT(QueuedRoots(document), Eq(count));
+    EXPECT_THAT(CheckedRoots(document) - before, testing::Le(20u));
+  }
 }
 
 }  // namespace

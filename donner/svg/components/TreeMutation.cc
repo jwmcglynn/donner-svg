@@ -679,7 +679,7 @@ void TreeMutation::ReplaceChild(EntityHandle parent, EntityHandle newChild, Enti
   NodeLifetimeCollector::CollectLeft(*parent.registry(), left);
   NodeLifetimeCollector::CollectLeft(*parent.registry(), leftByOldChild);
   if (newChild.entity() != oldChild.entity()) {
-    NodeLifetimeCollector::Collect(*parent.registry());
+    NodeLifetimeCollector::CollectRemoved(oldChild);
   }
 }
 
@@ -697,7 +697,7 @@ void TreeMutation::RemoveChild(EntityHandle parent, EntityHandle child) {
   MarkDetachedSubtree(child);
   BumpMutationRevision(parent);
   NodeLifetimeCollector::CollectLeft(*parent.registry(), left);
-  NodeLifetimeCollector::Collect(*parent.registry());
+  NodeLifetimeCollector::CollectRemoved(child);
 }
 
 void TreeMutation::Remove(EntityHandle entity) {
@@ -717,7 +717,7 @@ void TreeMutation::Remove(EntityHandle entity) {
   MarkDetachedSubtree(entity);
   BumpMutationRevision(parent);
   NodeLifetimeCollector::CollectLeft(*parent.registry(), left);
-  NodeLifetimeCollector::Collect(*parent.registry());
+  NodeLifetimeCollector::CollectRemoved(entity);
 }
 
 void TreeMutation::ReplaceElementKeepingChildren(EntityHandle oldElement, EntityHandle newElement) {
@@ -733,6 +733,8 @@ void TreeMutation::ReplaceElementKeepingChildren(EntityHandle oldElement, Entity
   auto& newTree = newElement.get<donner::components::TreeComponent>();
   const Entity parentEntity = oldTree.parent();
   const Entity nextSibling = oldTree.nextSibling();
+  const auto left = NodeLifetimeCollector::NeighborInDetachedTree(newElement);
+  const auto leftByOldElement = NodeLifetimeCollector::NeighborInDetachedTree(oldElement);
 
   while (oldTree.firstChild() != entt::null) {
     const Entity child = oldTree.firstChild();
@@ -754,8 +756,10 @@ void TreeMutation::ReplaceElementKeepingChildren(EntityHandle oldElement, Entity
 
   MarkDirtySubtree(newElement, components::DirtyFlagsComponent::All);
   MarkDetachedSubtree(oldElement);
-  components::NodeLifetimeCollector::Collect(reg);
   BumpMutationRevision(newElement);
+  NodeLifetimeCollector::CollectLeft(reg, left);
+  NodeLifetimeCollector::CollectLeft(reg, leftByOldElement);
+  NodeLifetimeCollector::CollectRemoved(oldElement);
 }
 
 }  // namespace donner::svg::components

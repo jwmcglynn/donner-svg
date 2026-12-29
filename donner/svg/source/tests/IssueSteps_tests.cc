@@ -501,5 +501,71 @@ INSTANTIATE_TEST_SUITE_P(Issue3458, ValidMoveTest, testing::Bool(),
                            return info.param ? "WithSource" : "WithoutSource";
                          });
 
+/// A way to remove many elements in one change.
+struct RemoveManyCase {
+  std::string name;
+  std::string item;  ///< Source that is repeated in the group `#p`.
+  /// Removes some of the rectangles.
+  void (*remove)(SVGDocument& document, const std::vector<SVGElement>& rects);
+
+  friend std::ostream& operator<<(std::ostream& os, const RemoveManyCase& param) {
+    return os << param.name;
+  }
+};
+
+/// Every second element of \p elements.
+std::vector<SVGElement> EverySecond(const std::vector<SVGElement>& elements) {
+  std::vector<SVGElement> result;
+  for (std::size_t i = 0; i < elements.size(); i += 2) {
+    result.push_back(elements[i]);
+  }
+  return result;
+}
+
+class RemoveManyTest : public testing::TestWithParam<RemoveManyCase> {};
+
+TEST_P(RemoveManyTest, VisitsEachSiblingAFewTimes) {
+  for (const std::size_t count : {std::size_t(100), std::size_t(400)}) {
+    SCOPED_TRACE(testing::Message() << count << " elements");
+    std::string items;
+    for (std::size_t i = 0; i < count; ++i) {
+      items += GetParam().item;
+    }
+    SourceView view = OpenView(InSvg(R"(<g id="p">)" + items + "</g>"));
+    SVGDocument& document = view.document();
+    const std::vector<SVGElement> rects = document.querySelectorAll("rect");
+    ASSERT_THAT(rects, testing::SizeIs(count));
+
+    GetParam().remove(document, rects);
+
+    EXPECT_THAT(document.querySelectorAll("rect"), testing::SizeIs(testing::Lt(count)));
+    EXPECT_THAT(DifferencesFromFreshParse(view, 0), IsEmpty());
+    EXPECT_TRUE(view.verifyLengthSumsForTesting());
+    EXPECT_THAT(view.siblingsVisitedForTesting(), testing::Le(4 * count));
+  }
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    Issue3412, RemoveManyTest,
+    testing::Values(
+        RemoveManyCase{"EverySecond", "<rect/>",
+                       [](SVGDocument& document, const std::vector<SVGElement>& rects) {
+                         EXPECT_TRUE(document.removeElements(EverySecond(rects)).applied);
+                       }},
+        RemoveManyCase{"EverySecondFromTheEnd", "<rect/>",
+                       [](SVGDocument& document, const std::vector<SVGElement>& rects) {
+                         const std::vector<SVGElement> reversed(rects.rbegin(), rects.rend());
+                         EXPECT_TRUE(document.removeElements(EverySecond(reversed)).applied);
+                       }},
+        RemoveManyCase{"TheChildOfEachGroup", "<g><rect/></g>",
+                       [](SVGDocument& document, const std::vector<SVGElement>& rects) {
+                         EXPECT_TRUE(document.removeElements(rects).applied);
+                       }},
+        RemoveManyCase{"SetTextContent", "<rect/>",
+                       [](SVGDocument& document, const std::vector<SVGElement>&) {
+                         EXPECT_THAT(Find(document, "#p").setTextContent(""), Succeeds());
+                       }}),
+    CaseName<RemoveManyCase>);
+
 }  // namespace
 }  // namespace donner::svg::source
