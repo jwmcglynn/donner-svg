@@ -210,8 +210,66 @@ TEST(TextDecorationStyle, DashesRunAcrossAWrappedLine) {
       "decoration_wrapped_dashed", editor::tests::PixelmatchIdentityParams());
 }
 
-/// A new text position starts another text chunk, and a decoration does not cross the gap to it. So
-/// chunks look like texts of their own, whether or not another line follows.
+/// Glyphs that a position list places where they stand anyway start text chunks without a gap.
+/// Their decoration is the one of the same text without the list: the dashes go on, a stroke goes
+/// around the whole line, and no seam shows between the glyphs.
+TEST(TextDecorationStyle, DecorationContinuesAcrossTouchingTextChunks) {
+  struct Case {
+    std::string_view label;
+    std::string_view withList;
+    std::string_view withoutList;
+    std::string_view content = "XXX";
+  };
+  constexpr std::string_view kHebrew = "&#x5d0;&#x5d1;&#x5d2;";
+  constexpr Case kCases[] = {
+      {"horizontal", "x='10 20 30' y='40'", "x='10' y='40'"},
+      {"same baseline", "x='10' y='40 40 40'", "x='10' y='40'"},
+      {"vertical", "writing-mode='vertical-rl' x='50' y='10.5 20.5 30.5'",
+       "writing-mode='vertical-rl' x='50' y='10.5'"},
+      {"right to left", "direction='rtl' x='40 30 20' y='40'", "direction='rtl' x='40' y='40'",
+       kHebrew},
+  };
+  for (const Case& c : kCases) {
+    for (const std::string_view decoration : {"underline", "underline dashed"}) {
+      for (const std::string_view stroke : {"", "stroke='blue' stroke-width='1'"}) {
+        SCOPED_TRACE(std::string(c.label) + " " + std::string(decoration) + " " +
+                     std::string(stroke));
+        const auto text = [&](std::string_view position) {
+          return "<text " + std::string(position) + " font-size='20' fill='red' " +
+                 std::string(stroke) + " style='text-decoration:" + std::string(decoration) +
+                 ";text-decoration-thickness:4px'>" + std::string(c.content) + "</text>";
+        };
+        editor::tests::CompareBitmapToBitmap(
+            RenderDecorationScene(text(c.withList)), RenderDecorationScene(text(c.withoutList)),
+            "decoration_touching_chunks", editor::tests::PixelmatchIdentityParams());
+      }
+    }
+  }
+}
+
+/// Position lists also space the letters or the words of a line. The gaps are 0.1em, as in tracked
+/// text, and 0.3em, as between words without their space. One line goes through each text.
+TEST(TextDecorationStyle, DecorationContinuesAcrossSmallGapsOfTextChunks) {
+  for (const int step : {12, 16}) {
+    SCOPED_TRACE(step);
+    const std::string second = std::to_string(10 + step);
+    const std::string third = std::to_string(10 + 2 * step);
+    editor::tests::CompareBitmapToBitmap(
+        RenderDecorationScene("<text x='10 " + second + " " + third +
+                              "' y='40' font-size='20' fill='red' "
+                              "style='text-decoration:underline;text-decoration-thickness:2px'>"
+                              "XXX</text>"),
+        RenderDecorationScene("<rect x='10' y='41' width='" + std::to_string(2 * step + 10) +
+                              "' height='2' fill='red'/>"
+                              "<rect x='10' y='38' width='1' height='2' fill='red'/><rect x='" +
+                              second + "' y='38' width='1' height='2' fill='red'/><rect x='" +
+                              third + "' y='38' width='1' height='2' fill='red'/>"),
+        "decoration_spaced_chunks", editor::tests::PixelmatchIdentityParams());
+  }
+}
+
+/// A decoration does not cross a wide gap between two text chunks. So chunks far from each other
+/// look like texts of their own, whether or not another line follows.
 TEST(TextDecorationStyle, DecorationEndsWithItsTextChunk) {
   struct Chunk {
     std::string_view position;
