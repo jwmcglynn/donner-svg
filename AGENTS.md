@@ -348,7 +348,7 @@ Text is **on by default** (basic tier). Two tiers controlled by flags `--//donne
 
 Flag: `--//donner/svg/renderer:filters` (default: `true` — **enabled**)
 
-SVG `<filter>` support (filter graph executor + filter primitives). Disable with `--config=no-filters`. Supported in both the TinySkia and Geode backends (Geode via `GeodeFilterEngine`).
+SVG `<filter>` support (filter elements, filter graph, executor and primitives). Disable with `--config=no-filters` or `--config=tiny`; the build then links no filter library, `<filter>` and `fe*` elements are `SVGUnknownElement`, and the `SVGFilterElement` and `SVGFE*Element` classes do not link. Code outside the filter libraries asks about filters through `FilterSupport.h`, `AnimationFilterValues.h` and `FilterElements.h`, never through `FilterSystem`; see [0067](docs/design_docs/0067-donner_tiny.md). Supported in both the TinySkia and Geode backends (Geode via `GeodeFilterEngine`).
 
 ### Examples
 

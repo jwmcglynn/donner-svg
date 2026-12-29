@@ -489,6 +489,9 @@ def _multi_transition_impl(settings, attr):
     disabled = settings["//build_defs:disable_backend_test_transition"]
     preserve_backend = disabled or attr.renderer_backend == "inherit"
     backend = settings["//donner/svg/renderer:renderer_backend"] if preserve_backend else attr.renderer_backend
+    filters = settings["//donner/svg/renderer:filters"]
+    if attr.filters != "inherit" and not disabled:
+        filters = attr.filters == "true"
     text = settings["//donner/svg/renderer:text"]
     text_full = settings["//donner/svg/renderer:text_full"]
     if attr.full_text_only:
@@ -498,6 +501,7 @@ def _multi_transition_impl(settings, attr):
         text = attr.text == "true" or attr.text_full == "true"
         text_full = attr.text_full == "true"
     return {
+        "//donner/svg/renderer:filters": filters,
         "//donner/svg/renderer:renderer_backend": backend,
         "//donner/svg/renderer:text": text,
         "//donner/svg/renderer:text_full": text_full,
@@ -508,18 +512,23 @@ _multi_transition = variant_transition(
     implementation = _multi_transition_impl,
     inputs = [
         "//build_defs:disable_backend_test_transition",
+        "//donner/svg/renderer:filters",
         "//donner/svg/renderer:renderer_backend",
         "//donner/svg/renderer:text",
         "//donner/svg/renderer:text_full",
         "//donner/svg/renderer/geode:enable_geode",
     ],
     outputs = [
+        "//donner/svg/renderer:filters",
         "//donner/svg/renderer:renderer_backend",
         "//donner/svg/renderer:text",
         "//donner/svg/renderer:text_full",
         "//donner/svg/renderer/geode:enable_geode",
     ],
 )
+
+# Whether a variant builds filters, or keeps the setting of the caller.
+_FILTERS_ATTR = attr.string(default = "inherit", values = ["true", "false", "inherit"])
 
 _donner_multi_transitioned_test = rule(
     implementation = _donner_transitioned_executable_impl,
@@ -533,6 +542,7 @@ _donner_multi_transitioned_test = rule(
             executable = True,
             cfg = _multi_transition,
         ),
+        "filters": _FILTERS_ATTR,
         "renderer_backend": attr.string(
             mandatory = True,
             values = ["tiny_skia", "geode", "inherit"],
@@ -561,6 +571,7 @@ variant_analysis_test = rule(
     test = True,
     attrs = {
         "dep": attr.label(mandatory = True, cfg = _multi_transition),
+        "filters": _FILTERS_ATTR,
         "full_text_only": attr.bool(default = False),
         "renderer_backend": attr.string(default = "inherit", values = ["geode", "inherit"]),
         "text": attr.string(default = "true", values = ["true", "false"]),
@@ -903,6 +914,7 @@ _donner_multi_transitioned_binary = rule(
             executable = True,
             cfg = _multi_transition,
         ),
+        "filters": _FILTERS_ATTR,
         "renderer_backend": attr.string(
             mandatory = True,
             values = ["tiny_skia", "geode", "inherit"],
@@ -1063,19 +1075,26 @@ def donner_cc_binary(name, srcs = [], linkopts = [], deps = [], tags = [], **kwa
 #
 # Each entry expands into a `{name}_{variant}` wrapper around the base
 # cc_test, transitioned via `donner_multi_transitioned_test` so the
-# renderer/text feature flags are flipped at test-graph configuration time.
-# This is what makes `bazel test //...` cover the `tiny` / `text-full` /
-# `geode` lanes by default - no `--config=` flag required.
+# renderer, text and filter settings are flipped at test-graph configuration
+# time. This is what makes `bazel test //...` cover these builds by default -
+# no `--config=` flag required.
 _VARIANT_SPECS = {
+    # Donner Tiny, as in `--config=tiny`.
     "tiny": {
+        "backend": "tiny_skia",
+        "filters": "false",
+        "text": "true",
+        "text_full": "false",
+    },
+    # For tests whose results depend on text.
+    "no_text": {
         "backend": "tiny_skia",
         "text": "false",
         "text_full": "false",
     },
     "text_full": {
-        # The tiny_skia backend pairs only with the tiny, size-optimized
-        # variant. The full text stack (FreeType+HarfBuzz+WOFF2) exercises the
-        # geode backend instead.
+        # The full text stack (FreeType+HarfBuzz+WOFF2) is tested with the
+        # geode backend. The default configuration covers tiny_skia.
         "backend": "geode",
         "text": "true",
         "text_full": "true",
@@ -1226,6 +1245,7 @@ def donner_cc_test(
                 renderer_backend = spec["backend"],
                 opens_gpu_device = opens_gpu_device,
                 remote_parallel_ci = remote_parallel_ci,
+                filters = spec.get("filters", "inherit"),
                 text = spec["text"],
                 text_full = spec["text_full"],
                 tags = tags + ["variant_" + variant_name],

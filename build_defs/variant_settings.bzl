@@ -18,6 +18,7 @@ unreviewed one.
 VARIANT_SETTINGS = {
     "//build_defs:disable_backend_test_transition": False,
     "//build_defs:metal_shader_validation": "on",
+    "//donner/svg/renderer:filters": True,
     "//donner/svg/renderer:renderer_backend": "tiny_skia",
     "//donner/svg/renderer:text": True,
     "//donner/svg/renderer:text_full": False,
