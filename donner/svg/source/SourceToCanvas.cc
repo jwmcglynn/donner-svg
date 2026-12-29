@@ -3492,8 +3492,8 @@ std::vector<SourceByteDelta> DeltasOfAllDrafts(const SourceViewImpl& impl) {
 }
 
 /// Take \p text, the whole pane text, as the accepted text after the tree was changed to it.
-void StoreWholeText(SourceViewImpl& impl, const xml::XMLDocument& parsed,
-                    const PendingCommitState& state, std::string text) {
+void StoreWholeText(SourceViewImpl& impl, xml::XMLDocument& parsed, const PendingCommitState& state,
+                    std::string text) {
   Registry& reg = impl.registry();
   StoreUpdatedLengths(reg, state);
   CopyDoctypeContext(parsed.registry(), reg);

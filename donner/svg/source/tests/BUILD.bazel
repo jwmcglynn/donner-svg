@@ -447,6 +447,34 @@ donner_cc_test(
 )
 
 donner_cc_test(
+    name = "child_lengths_tests",
+    size = "small",
+    srcs = [
+        "ChildLengths_tests.cc",
+    ],
+    deps = [
+        "//donner/base",
+        "//donner/svg/source:source_view_internal",
+        "@com_google_gtest//:gtest_main",
+    ],
+)
+
+donner_cc_test(
+    name = "group_costs_tests",
+    size = "small",
+    srcs = [
+        "GroupCosts_tests.cc",
+    ],
+    deps = [
+        ":source_view_test_utils",
+        "//donner/base:base_test_utils",
+        "//donner/svg",
+        "//donner/svg/source:source_view",
+        "@com_google_gtest//:gtest_main",
+    ],
+)
+
+donner_cc_test(
     name = "invalid_value_diagnostics_tests",
     size = "small",
     srcs = [
@@ -707,6 +735,18 @@ donner_cc_test(
         "//donner/svg",
         "//donner/svg/renderer:rendering_context",
         "//donner/svg/source:source_view",
+        "@com_google_gtest//:gtest_main",
+    ],
+)
+
+donner_cc_test(
+    name = "working_text_tests",
+    size = "small",
+    srcs = [
+        "WorkingText_tests.cc",
+    ],
+    deps = [
+        "//donner/svg/source:source_view_internal",
         "@com_google_gtest//:gtest_main",
     ],
 )

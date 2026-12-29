@@ -480,8 +480,10 @@ Rules:
 - A canvas edit costs the size of the opening tag plus the depth of the element. Dragging is the
   case to measure: it changes one attribute per frame.
 - Typing costs the size of the changed nodes, plus the number of siblings that are passed over.
-- Finding a position adds up the siblings before each ancestor. This is linear in a very wide
-  element. If measurement shows a problem there, a running total per block of children solves it.
+- Finding a position adds up the siblings before each ancestor. A very wide element has a total for
+  each block of its children, so that this does not visit all of them.
+- A group with many changes costs the sum of its changes. It does not copy the text or visit the
+  siblings again for each of them.
 - An unclosed `<!--` or quote makes the run grow, at most to the whole file. While the user
   types, this has a byte limit, and the rest waits for a pause. No nodes are built before the text
   is well formed.
@@ -494,9 +496,11 @@ the test corpus and on a flat document at the node limit.
 
 ## Security / Privacy
 
-SVG files and typed source are untrusted. The size, depth, node, attribute and entity limits stay,
-and apply to a source edit before anything changes. A refused edit costs no more than reading the
-edited run, or the whole text once if it needs that.
+SVG files and typed source are untrusted. The limits for the source size, nodes, depth, attributes
+and entities are checked before a source edit changes the document. An edit that needs the whole text
+reads it once, with the limits of a file load. Text that is invalid or over a limit stays a draft,
+and the document keeps its last valid state. Only tests and fuzzers compare the result with a fresh
+parse.
 
 - Drafts count towards the source size limit.
 - Growing a run is limited by the depth limit, and unchanged children are not read again.
@@ -516,6 +520,7 @@ Each rule has a test that fails when it is broken.
 | A failed edit changes nothing | `//donner/svg/tests:document_parity_tests` (`Issue3459_SetAttributeRejectsInvalidName`); `//donner/svg/tests:document_parity_fuzzer` |
 | `commit` cannot fail | `//donner/svg/source/tests:source_view_failure_tests` |
 | The document is never read whole for an ordinary edit | `//donner/svg/source/tests:source_view_tests` counts the bytes read for each kind of edit, except the listed exceptions |
+| The cost of a group does not grow with the square of its changes | `//donner/svg/source/tests:group_costs_tests` |
 | An edit in the source pane keeps the document | `//donner/editor/tests:source_pane_keeps_document_tests` |
 | An edit that needs the whole text keeps the document and its elements, and waits for a pause while typing | `//donner/svg/source/tests:whole_text_tests` |
 | Several edits in a row, and their undo, equal a fresh load after each step | `//donner/svg/source/tests:edit_sequences_tests` |

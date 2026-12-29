@@ -5,6 +5,8 @@
 #include <ostream>
 #include <string>
 #include <string_view>
+#include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -1481,11 +1483,24 @@ void EnsureXmlNodesForReplacementSubtree(xml::XMLDocument& xmlDoc, const SVGElem
 namespace {
 
 /// The first sibling behind \p entity that is not in \p excluded, or an empty handle.
+/// \p found has the results of earlier calls with the same \p excluded.
 EntityHandle NextSiblingOutside(Registry& reg, Entity entity,
-                                const std::unordered_set<Entity>& excluded) {
+                                const std::unordered_set<Entity>& excluded,
+                                std::unordered_map<Entity, Entity>& found,
+                                std::uint64_t& siblingsVisited) {
+  std::vector<Entity> passed{entity};
   Entity next = reg.get<TreeComponent>(entity).nextSibling();
   while (next != entt::null && excluded.contains(next)) {
+    ++siblingsVisited;
+    if (const auto it = found.find(next); it != found.end()) {
+      next = it->second;
+      break;
+    }
+    passed.push_back(next);
     next = reg.get<TreeComponent>(next).nextSibling();
+  }
+  for (const Entity sibling : passed) {
+    found.insert_or_assign(sibling, next);
   }
   return next == entt::null ? EntityHandle() : EntityHandle(reg, next);
 }
@@ -1525,10 +1540,12 @@ Expected<void, DomError> SourceView::replaceElements(
     group.push_back(donner::components::TreeChange::RemoveNode(entry.parent.entityHandle(),
                                                                entry.original.entityHandle()));
   }
+  std::unordered_map<Entity, Entity> nextOutside;
   for (const ElementReplacement& entry : replacements) {
     EnsureXmlNodesForReplacementSubtree(xmlDoc, entry.replacement);
     const EntityHandle nextRef =
-        NextSiblingOutside(reg, entry.original.entityHandle().entity(), originalEntities);
+        NextSiblingOutside(reg, entry.original.entityHandle().entity(), originalEntities,
+                           nextOutside, impl_->siblingsVisited);
     group.push_back(donner::components::TreeChange::InsertNode(
         entry.parent.entityHandle(), entry.replacement.entityHandle(), nextRef));
     insertions.push_back(
@@ -1641,6 +1658,10 @@ void SourceView::resetBytesReadForTesting() {
 
 std::uint64_t SourceView::siblingsVisitedForTesting() const {
   return impl_->siblingsVisited;
+}
+
+std::uint64_t SourceView::textBytesVisitedForTesting() const {
+  return impl_->textBytesVisited;
 }
 
 std::uint64_t SourceView::nodesComparedForTesting() const {

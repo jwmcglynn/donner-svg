@@ -22,8 +22,10 @@
 #include "donner/base/xml/components/TreeObserver.h"
 #include "donner/svg/DocumentState.h"
 #include "donner/svg/SVGDocument.h"
+#include "donner/svg/source/ChildLengths.h"
 #include "donner/svg/source/NodeLengths.h"
 #include "donner/svg/source/SourceView.h"
+#include "donner/svg/source/WorkingText.h"
 
 namespace donner::svg::source {
 
@@ -112,37 +114,30 @@ struct SourceViewImpl;
 /// Internal state of \ref SourceView. The view owns it, and so does a change of the document that
 /// runs on another thread while the view is destroyed.
 struct SourceViewImpl : std::enable_shared_from_this<SourceViewImpl> {
-  struct PreparedRemovalCache {
-    Entity entity = entt::null;
-    std::optional<RemovedNodeSourceCache> cache;
-  };
-
   struct PendingChildShift {
     std::size_t origOffset = 0;
     std::ptrdiff_t delta = 0;
     bool isInsertion = false;
   };
 
-  /// The children of an element while a group of changes is checked. Removing a child and finding
-  /// its place take logarithmic time, because the lengths are summed up in a Fenwick tree.
-  struct WorkingChildList {
-    /// The children in order. A removed child is null.
-    std::vector<Entity> children;
-    /// Index of each child in \ref children. If it is empty, the members below are out of date.
-    std::unordered_map<Entity, std::size_t> places;
-    std::vector<std::size_t> lengthSums;  ///< Fenwick tree of the lengths.
-    std::size_t firstWithoutLength = 0;   ///< Index of the first child of unknown length.
+  /// The opening tags at the start of the text of a pane with drafts.
+  struct PaneTags {
+    std::size_t bytesRead = 0;        ///< Size of the part of the pane that was read.
+    std::vector<std::size_t> starts;  ///< Offsets in the pane, in order.
   };
 
   struct PendingCommit {
-    std::string nextSourceText;
+    /// The text after the changes, if there is more than one.
+    WorkingText nextSourceText;
     SourceDraftList workingDrafts;
     std::vector<SourceByteDelta> byteDeltas;
-    std::vector<PreparedRemovalCache> removalCaches;
+    /// The source of each removed node, or nothing for a node whose stored source gets invalid.
+    std::unordered_map<Entity, std::optional<RemovedNodeSourceCache>> removalCaches;
     std::vector<Entity> droppedRemovalCaches;
     std::unordered_map<Entity, SourceNodeLengths> workingLengths;
     std::unordered_map<Entity, Entity> workingParents;
-    std::unordered_map<Entity, WorkingChildList> workingChildren;
+    /// The children of the elements whose children change.
+    std::unordered_map<Entity, ChildLengths> workingChildren;
     std::unordered_map<Entity, std::vector<PendingChildShift>> parentChildShifts;
     std::unordered_map<Entity, std::pair<std::size_t, std::size_t>> dirtyParentBlocks;
     std::unordered_set<Entity> removedChildren;
@@ -150,6 +145,8 @@ struct SourceViewImpl : std::enable_shared_from_this<SourceViewImpl> {
     std::unordered_map<Entity, std::optional<std::string>> initSubtreeBytes;
     std::size_t projectedSourceSize = 0;
     std::uint64_t siblingsVisited = 0;
+    std::uint64_t textBytesVisited = 0;
+    PaneTags paneTags;
     std::ptrdiff_t prologBytesDelta = 0;
     std::ptrdiff_t epilogBytesDelta = 0;
     bool trackWorkingChildren = false;
@@ -240,6 +237,7 @@ struct SourceViewImpl : std::enable_shared_from_this<SourceViewImpl> {
   std::uint64_t domMutationCount = 0;
   std::uint64_t bytesRead = 0;
   std::uint64_t siblingsVisited = 0;
+  std::uint64_t textBytesVisited = 0;
   std::uint64_t nodesCompared = 0;
   std::string doctypeDeclaration;
   bool hasDoctypeOrEntities = false;
