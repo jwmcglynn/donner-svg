@@ -478,6 +478,25 @@ INSTANTIATE_TEST_SUITE_P(
                           std::nullopt}),
     [](const testing::TestParamInfo<NextToDoctypeCase>& info) { return info.param.name; });
 
+/// The text `side` of the entity and the text `z` are next to each other, because the declaration
+/// between them has no node. Nothing tells which one the source has, so the places are not known.
+TEST(EntityLengths, CanvasEditWithoutKnownPlacesIsRefused) {
+  const std::string source = "<!DOCTYPE svg [<!ENTITY n \"in<c/>side\">]>" +
+                             InSvg("<g>x &n;<!DOCTYPE y>z</g>" + std::string(kElement));
+  SourceView view = OpenView(source);
+  SVGDocument document = view.document();
+  const Expected<void, DomError> result = Find(document, "#x").setAttribute("fill", "blue");
+  ASSERT_THAT(result, Not(Succeeds()));
+  EXPECT_THAT(result.error().message,
+              Eq("The places of the nodes in the source text are not known"));
+  EXPECT_THAT(view.sourceText(), Eq(source));
+
+  const TextEdit edit{"fill=\"red\"", "fill=\"blue\""};
+  EXPECT_THAT(ApplyToPane(view, edit), IsAccepted());
+  EXPECT_THAT(view.sourceText(), Eq(ApplyToText(source, edit)));
+  EXPECT_THAT(Find(document, "#x").getAttribute("fill"), Optional(Eq("blue")));
+}
+
 /// The position of a comment between the declaration and the root element.
 TEST(EntityLengths, CommentBehindADeclarationWithABracketHasItsPosition) {
   const SourceView view = OpenView("<!DOCTYPE svg [<!ENTITY n \"[\">]><!--c-->" + InSvg(kElement));
