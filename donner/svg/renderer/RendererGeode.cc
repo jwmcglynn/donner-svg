@@ -46,7 +46,9 @@
 #include "donner/svg/components/resources/ImageComponent.h"
 #include "donner/svg/components/resources/RenderTargetComponent.h"
 #include "donner/svg/components/shape/ComputedPathComponent.h"
+#include "donner/svg/core/ColorInterpolation.h"
 #include "donner/svg/core/Gradient.h"
+#include "donner/svg/core/ShapeRendering.h"
 #include "donner/svg/core/Stroke.h"
 #include "donner/svg/properties/PaintServer.h"
 #include "donner/svg/renderer/DashWork.h"
@@ -807,6 +809,17 @@ inline uint32_t toGeoSpreadMode(GradientSpreadMethod method) {
   return 0u;
 }
 
+/// Whether \p computedGradient interpolates in linear light, so that \ref buildGradientStops writes
+/// its colors decoded.
+bool interpolatesInLinearLight(const components::ComputedGradientComponent& computedGradient) {
+  return computedGradient.colorInterpolation == ColorInterpolation::LinearRGB;
+}
+
+/// Decodes an sRGB channel in [0, 1] to linear light.
+float linearLightFromSrgb(float value) {
+  return value <= 0.04045f ? value / 12.92f : std::pow((value + 0.055f) / 1.055f, 2.4f);
+}
+
 /// How a gradient resolver charges the stops it converts for one draw, and what it reports.
 struct GradientStopCharge {
   /// Charges the draw's stops to the frame before any is converted; empty to convert without
@@ -832,7 +845,8 @@ struct GradientStopCharge {
   }
 };
 
-/// Translate the gradient's stop list into the encoder wire format, every stop included.
+/// Translate the gradient's stop list into the encoder wire format, every stop included. Colors of
+/// a `linearRGB` gradient are written in linear light.
 void buildGradientStops(const components::ComputedGradientComponent& computedGradient,
                         const css::RGBA currentColor, float opacity,
                         std::vector<geode::LinearGradientParams::Stop>& stopsStorage,
@@ -844,13 +858,8 @@ void buildGradientStops(const components::ComputedGradientComponent& computedGra
   stopsStorage.clear();
   stopsStorage.reserve(stopCount);
 
-  // Per SVG 1.1 §13.2.4 / SVG 2 §12.6.2: each stop's `offset` must be
-  // monotonically non-decreasing. If a stop specifies an offset less than
-  // the largest previous stop's offset, the offset is clamped up to that
-  // largest previous value. Missing offsets effectively default to the
-  // previous stop's offset via the same rule. The shader's
-  // `sample_stops` assumes monotonic offsets - violating the invariant
-  // produces wrong colors on the affected range (e-stop-003, e-stop-024).
+  // SPEC: SVG 2, section 14.2.4.3 (Notes on gradient stops): an offset below an earlier one is
+  // raised to the largest earlier offset. The shader's `sample_stops` relies on that order.
   float minOffset = 0.0f;
   for (size_t i = 0; i < stopCount; ++i) {
     const GradientStop& stop = computedGradient.stops[i];
@@ -863,6 +872,9 @@ void buildGradientStops(const components::ComputedGradientComponent& computedGra
     out.rgba[1] = rgba.g / 255.0f;
     out.rgba[2] = rgba.b / 255.0f;
     out.rgba[3] = rgba.a / 255.0f;
+    if (interpolatesInLinearLight(computedGradient)) {
+      std::transform(out.rgba, out.rgba + 3, out.rgba, linearLightFromSrgb);
+    }
     stopsStorage.push_back(out);
   }
 }
@@ -966,6 +978,7 @@ std::optional<geode::LinearGradientParams> resolveLinearGradientParams(
   params.endGrad = endGrad;
   params.gradientFromPath = frame->gradientFromPath;
   params.spreadMode = toGeoSpreadMode(computedGradient->spreadMethod);
+  params.linearLight = interpolatesInLinearLight(*computedGradient);
   params.stops = std::span<const geode::LinearGradientParams::Stop>(stopsStorage);
   return params;
 }
@@ -1071,6 +1084,8 @@ std::optional<ResolvedRadialGradient> resolveRadialGradientParams(
   }
 
   if (computedGradient->stops.empty()) {
+    // INVARIANT: Return an empty result, not nullopt, so that the caller drops the draw. nullopt
+    // says that the reference is not a radial gradient.
     return ResolvedRadialGradient{};
   }
 
@@ -1088,8 +1103,8 @@ std::optional<ResolvedRadialGradient> resolveRadialGradientParams(
   if (!AdmitRadialGradient(radius, focalRadius, computedGradient->stops.size(), charge)) {
     return ResolvedRadialGradient{};
   }
-  // SPEC: SVG 1.1 section 13.2.3 (Radial gradients): a radius of zero paints the color and opacity
-  // of the last stop.
+  // SPEC: SVG 1.1, section 13.2.3 (Radial gradients): a radius of zero paints the area in the color
+  // and opacity of the last stop.
   if (radius == 0.0) {
     return ZeroRadiusRadialFill(*computedGradient, currentColor, opacity);
   }
@@ -1097,12 +1112,16 @@ std::optional<ResolvedRadialGradient> resolveRadialGradientParams(
   const Vector2d center =
       resolveGradientCoords(radial->cx, radial->cy, frame->coordBounds, frame->numbersArePercent,
                             computedGradient->fontMetrics);
+  // SPEC: SVG 1.1, section 13.2.3 (Radial gradients): `fx` and `fy` coincide with `cx` and `cy`
+  // when they are not specified.
   const Vector2d focalCenter = resolveGradientCoords(
       radial->fx.value_or(radial->cx), radial->fy.value_or(radial->cy), frame->coordBounds,
       frame->numbersArePercent, computedGradient->fontMetrics);
 
-  // INVARIANT: Only identical circles paint nothing. A start circle that contains the end circle
-  // still paints the whole plane.
+  // SPEC: SVG 2, section 14.2.3.2 (Notes on radial gradients): a start circle that fully overlaps
+  // with the end circle draws nothing. Only identical circles do that. One that contains the end
+  // circle still has one root with a non-negative radius at every point, so it paints the whole
+  // plane.
   if (radialCirclesCoincide(center, radius, focalCenter, focalRadius)) {
     return ResolvedRadialGradient{};
   }
@@ -1116,6 +1135,7 @@ std::optional<ResolvedRadialGradient> resolveRadialGradientParams(
   params.focalRadius = focalRadius;
   params.gradientFromPath = frame->gradientFromPath;
   params.spreadMode = toGeoSpreadMode(computedGradient->spreadMethod);
+  params.linearLight = interpolatesInLinearLight(*computedGradient);
   params.stops = std::span<const geode::RadialGradientParams::Stop>(stopsStorage);
 
   ResolvedRadialGradient out;
@@ -7161,6 +7181,9 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
       Scene,
     };
     Mode mode = Mode::None;
+    /// Whether the batched shapes are antialiased. One draw carries one setting, so a batch never
+    /// spans a change of it.
+    bool antialias = true;
 
     /// --- SameEntity mode fields ---
     /// Registry the batch's source entity belongs to. Entity ids are only
@@ -8522,8 +8545,7 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
       return;
     }
     flushPendingBatch();
-    pendingBatch = PendingBatch{};
-    pendingBatch->mode = PendingBatch::Mode::Scene;
+    openPendingBatch(PendingBatch::Mode::Scene);
     pendingBatch->sceneChunkBuffer = instance.slot->buffer;
     pendingBatch->sceneChunkBytes =
         instance.slot->slab != nullptr ? instance.slot->slab->chunkBytesForId(chunkId) : 0;
@@ -8922,8 +8944,6 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
         encoder->hasOpenMaskPass()) {
       return false;
     }
-    // The ensure both establishes residence on first sight of this glyph and
-    // publishes this occurrence's record; a repeat frame writes neither.
     geode::GeoEncoder::SceneRecordState recordState;
     if (!encoder->ensureResidentSceneRecord(entry.slot, entry.encoded,
                                             geode::GeoEncoder::ScenePaint{color}, FillRule::NonZero,
@@ -8955,8 +8975,7 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
     }
 
     flushPendingBatch();
-    pendingBatch = PendingBatch{};
-    pendingBatch->mode = PendingBatch::Mode::Scene;
+    openPendingBatch(PendingBatch::Mode::Scene);
     pendingBatch->sceneChunkBuffer = chunk;
     pendingBatch->sceneChunkBytes = chunkBytes;
     pendingBatch->sceneRecordBuffer = recordSlot->buffer;
@@ -8967,10 +8986,8 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
     pendingBatch->sceneClipVersion = clipVersion;
     pendingBatch->sceneVertexCount = vertexCount;
     pendingBatch->sceneInstances.push_back(instance);
-    // Claim the shared glyph slot now rather than at flush: while this batch is
-    // pending, a solo resident draw of the same glyph must already see the slot
-    // as taken, or it would publish its paint through the slot's uniform and
-    // through `lastResidentFrame` while the batch still depends on it.
+    // INVARIANT: Claim the shared glyph slot now, not at the flush. A solo draw of the same glyph
+    // in between would publish its paint through the slot that this batch still reads.
     entry.slot.lastSceneFrame = currentFrameIndex;
     return true;
   }
@@ -9431,6 +9448,42 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
     publishSceneBatch(batch, binding);
   }
 
+  /// Replaces the pending batch, which the caller has flushed or taken over, with an empty one that
+  /// draws with the encoder's current antialiasing.
+  void openPendingBatch(PendingBatch::Mode mode) {
+    pendingBatch = PendingBatch{};
+    pendingBatch->mode = mode;
+    pendingBatch->antialias = encoder->antialias();
+  }
+
+  /// Selects the antialiasing of one shape's draws, which is the renderer's setting unless the
+  /// shape's `shape-rendering` turns it off, and restores the encoder's when the shape is done. A
+  /// pending batch with the other setting is drawn first; a batch the shape leaves pending keeps
+  /// the shape's.
+  class ScopedShapeAntialias {
+  public:
+    ScopedShapeAntialias(Impl& impl, ShapeRendering shapeRendering)
+        : impl_(impl), previous_(impl.encoder->antialias()) {
+      const bool antialias = impl.antialias && ShapeRenderingUsesAntialias(shapeRendering);
+      if (impl_.pendingBatch.has_value() && impl_.pendingBatch->antialias != antialias) {
+        impl_.flushPendingBatch();
+      }
+      impl_.encoder->setAntialias(antialias);
+    }
+    ~ScopedShapeAntialias() {
+      if (impl_.encoder) {
+        impl_.encoder->setAntialias(previous_);
+      }
+    }
+
+    ScopedShapeAntialias(const ScopedShapeAntialias&) = delete;
+    ScopedShapeAntialias& operator=(const ScopedShapeAntialias&) = delete;
+
+  private:
+    Impl& impl_;
+    bool previous_;
+  };
+
   /// Emit any pending `<use>` batch. No-op if there's nothing pending.
   /// On size == 1 the batch degrades to a single `fillPath` call so we
   /// don't pay the per-instance-buffer cost when we accumulated
@@ -9451,48 +9504,34 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
     const Transform2d savedDeviceFromLocalTransform = deviceFromLocalTransform;
     PendingBatch batch = std::move(*pendingBatch);
     pendingBatch.reset();
-    // Nothing is queued once the frame is rejected (see `tryAppendOrStartBatch`), so every draw
-    // here came before any refusal and is admitted as it would have been then.
+    // INVARIANT: Admit every draw of the batch. Nothing is queued once the frame is rejected (see
+    // `tryAppendOrStartBatch`), so each one came before any refusal.
     struct QueuedAdmission {
       bool& flag;
       bool previous;
       ~QueuedAdmission() { flag = previous; }
     } queuedAdmission{admittingQueuedDraws, std::exchange(admittingQueuedDraws, true)};
+    const bool savedAntialias = encoder->antialias();
+    encoder->setAntialias(batch.antialias);
 
     if (batch.mode == PendingBatch::Mode::Scene) {
       drawOrderedBatch(batch);
       deviceFromLocalTransform = savedDeviceFromLocalTransform;
+      encoder->setAntialias(savedAntialias);
       return;
     }
 
     if (batch.deviceFromLocalTransforms.size() == 1) {
-      // Single draw - restore the captured transform + use the
-      // non-instanced path. Prefer the persistent-residence path so an
-      // unbatched solid fill re-uploads zero geometry on an unchanged frame.
-      // A fill lands here whenever it never gained a second batch member:
-      // it was scene-ineligible (a clip polygon or mask, an open mask pass, no
-      // cached encode, no residence slot, or a same-frame repeat), or it was
-      // eligible but its record slot did not extend the pending run. A
-      // rectangular clip is NOT among those reasons any more - it travels in
-      // the instance record. Differing paint does NOT
-      // land a draw here - a scene batch carries color and fill rule per
-      // instance record; only the same-entity instanced mode ends its run on
-      // a paint or fill-rule change.
       deviceFromLocalTransform = batch.deviceFromLocalTransforms.front();
       syncTransform();
       emitSolidFill(*batch.path, batch.color, batch.rule, batch.encoded, batch.residentSlot);
     } else {
-      // Instanced: set encoder transform to identity so the shader's
-      // `uniforms.mvp` carries only the orthographic screen-pixel mapping.
-      // Each instance transform already encodes the full
-      // `worldFromEntity * surfaceFromCanvas` composition that a
-      // non-batched draw would fold into deviceFromLocalTransform; compose with
-      // identity `uniforms.mvp` is equivalent to composing with the
-      // original deviceFromLocalTransform per-draw.
+      // INVARIANT: Draw with an identity encoder transform, which leaves only the orthographic
+      // pixel mapping in `uniforms.mvp`. Each instance transform already holds the draw's whole
+      // deviceFromLocalTransform, so any other transform would apply twice.
       deviceFromLocalTransform = Transform2d();
       syncTransform();
 
-      // Pack transforms into the wire format the shader expects.
       std::vector<float> packed(batch.deviceFromLocalTransforms.size() * 8u);
       for (size_t i = 0; i < batch.deviceFromLocalTransforms.size(); ++i) {
         packTransform(batch.deviceFromLocalTransforms[i], packed.data() + i * 8u);
@@ -9500,11 +9539,8 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
       encoder->fillPathInstanced(*batch.encoded, batch.color, batch.rule, packed);
     }
 
-    // Restore so subsequent draw/state ops see the driver-set
-    // transform intact. Draw-emitting helpers (`syncTransform` +
-    // `encoder->fillPath*`) read `deviceFromLocalTransform` when re-entered,
-    // so we don't need to re-sync the encoder right now.
     deviceFromLocalTransform = savedDeviceFromLocalTransform;
+    encoder->setAntialias(savedAntialias);
   }
 
   /// Start a fresh size-1 same-entity batch holding the current draw.
@@ -9513,8 +9549,7 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
                                 const css::RGBA& color, FillRule rule,
                                 const geode::EncodedPath* encoded,
                                 geode::GeodeResidentSlot* residentSlot) {
-    pendingBatch = PendingBatch{};
-    pendingBatch->mode = PendingBatch::Mode::SameEntity;
+    openPendingBatch(PendingBatch::Mode::SameEntity);
     pendingBatch->sameEntityClipVersion = encoder->clipStateVersion();
     pendingBatch->sourceRegistry = sourceRegistry;
     pendingBatch->sourceEntity = sourceEntity;
@@ -9572,27 +9607,18 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
       flushPendingBatch();
       return false;
     }
-    // The record-sourced paint fields are the only place a gradient can live
-    // in a batch, so a gradient draw is offered to the ordered path and
-    // nothing else: the instanced same-entity path and the size-1 singleton
-    // flush both take their paint from the draw-level uniform, which carries
-    // one colour and no gradient.
+    // INVARIANT: Offer a gradient only to the ordered batch. The instanced batch and the solo flush
+    // read one color from the draw's uniform and would lose the gradient.
     const css::RGBA& color = paint.color;
     const bool gradientPaint = paint.isGradient();
 
-    // A same-frame repeat of a resident slot takes a record of its own over the slot's geometry.
     if (tryAppendRepeatDraw(sourceRegistry, encoded, residentSlot, path, paint, rule)) {
       return true;
     }
 
-    // Same-entity mode: consecutive draws of the SAME entity with the
-    // same paint AND the same encode extend the same-entity instanced batch.
-    // The encode comparison separates a repeated `<use>` - one shape at many
-    // transforms, which is exactly what an instanced draw expresses - from an
-    // entity's fill followed by its own stroke outline. Those two share an
-    // entity and can share a colour, but they are different shapes, and
-    // treating the second as another instance of the first would paint the
-    // fill geometry twice instead of painting the outline.
+    // INVARIANT: Compare the encode as well as the entity. A fill and its own stroke outline share
+    // the entity and can share the color, so without the encode the outline would paint as a second
+    // copy of the fill.
     if (!gradientPaint && allowInstancedAppend && pendingBatch.has_value() &&
         pendingBatch->mode == PendingBatch::Mode::SameEntity &&
         pendingBatch->sourceRegistry == sourceRegistry &&
@@ -9603,51 +9629,23 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
       return true;
     }
 
-    // Scene mode: distinct entities whose records are painter-ordered
-    // and whose geometry shares a slab chunk. Scene batches always form
-    // by converting a pending size-1 same-entity entry (the first entity
-    // starts as SameEntity(1); the second, different entity converts it).
-    // A same-frame repeat that reaches this point could not take a record of
-    // its own above, and keeps the instanced path or the solo flush's arena
-    // fallback, which are exact for repeated draws.
     const geode::GeodeRecordSlab::Slot* recordSlotPtr = nullptr;
     const uint64_t clipVersion = encoder->clipStateVersion();
 
-    // Whether this draw has anything to batch WITH. A solid draw with nothing
-    // to join becomes a size-1 same-entity entry, which flushes as a solo
-    // resident draw reading its paint from the slot's uniform and needing no
-    // record at all. Publishing a record for it anyway is not just wasted
-    // work: two such draws from one slot both write the slot's primary record
-    // and neither reads it, so a steady frame rewrites those bytes forever.
-    // The slot is still ALLOCATED below, in draw order, because record indices
-    // are the batch's ordering and a slot handed out late would take a lower
-    // index than a draw that already has one and split the pair.
+    // INVARIANT: Write a solid draw's record only when the draw can join another. Two solo draws
+    // from one slot would both write its primary record and neither would read it, so a steady
+    // frame would rewrite those bytes forever.
     const bool havePendingSceneBatch =
         pendingBatch.has_value() && pendingBatch->mode == PendingBatch::Mode::Scene;
     const bool haveConvertibleSingleton = pendingSingletonConvertible(clipVersion, residentSlot);
     const bool wantsRecord = gradientPaint || havePendingSceneBatch || haveConvertibleSingleton;
 
-    // `kEnableSceneBatching` is the compile-time gate for ordered
-    // cross-entity batching; with it off the whole predicate folds away, so
-    // no draw allocates a record slot, writes a record, or touches the record
-    // slab. Every gate below still has to hold before a draw can join a
-    // batch.
+    // INVARIANT: Allocate the record slot here, in draw order, even when `wantsRecord` is false.
+    // Record indices order the batch, so a slot handed out later would split it.
     //
-    // The record-slab slot is allocated HERE, on the eligibility path,
-    // rather than when the residence slot is created: a draw that can never
-    // batch takes its paint from the uniform and binds the device's shared
-    // identity record, so giving it a slot would be pure cost.
-    //
-    // The remaining target-state guards - a clip polygon or mask, and an open
-    // mask pass - are what make deferring a draw to flush time safe: each is
-    // state the batch would observe at flush rather than at draw. Solid fills
-    // do not currently reach here during a mask pass, but the residency
-    // helpers all carry the same guard, and an ordered batch is the one caller
-    // for which getting it wrong silently paints into the wrong target.
-    //
-    // A rectangular clip is NOT among them. It travels in the instance record
-    // and the fragment stage applies it, so a deferred draw does not read
-    // raster-stage scissor state that may have moved on by flush time.
+    // A clip polygon, a clip mask and an open mask pass are read at the flush, not at the draw. A
+    // draw under one must not wait for the flush, or it paints into the wrong target. A rectangular
+    // clip travels in the record, so it does not matter here.
     const bool sceneEligible =
         kEnableSceneBatching && residentSlot != nullptr && encoded != nullptr &&
         !encoder->hasActiveClipState() && !encoder->hasOpenMaskPass() &&
@@ -9671,9 +9669,6 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
       const uint64_t recordBufId = effectiveRecordSlot.bufferId;
       const uint32_t recordIndex = effectiveRecordSlot.index;
       const uint32_t vertexCount = encoded->boundingDrawVertexCount();
-      // One description of THIS draw, used by every branch below. It carries
-      // the record state the ensure just captured, so wherever the instance
-      // ends up, its flush replays what was appended.
       const PendingBatch::SceneInstance current{
           residentSlot, encoded,       &path,   color,      rule, deviceFromLocalTransform,
           vertexCount,  recordSlotPtr, nullptr, recordState};
@@ -9681,17 +9676,13 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
       auto appendSceneInstance = [&](PendingBatch& b, const PendingBatch::SceneInstance& inst) {
         b.sceneInstances.push_back(inst);
         b.sceneVertexCount = std::max(b.sceneVertexCount, inst.vertexCount);
-        // The record is now claimed by a pending batch: a same-frame
-        // repeat must not overwrite it.
+        // INVARIANT: Claim the record for the pending batch, or a same-frame repeat overwrites it.
         if (inst.slot != nullptr) {
           inst.slot->lastSceneFrame = currentFrameIndex;
         }
       };
 
       if (pendingBatch.has_value() && pendingBatch->mode == PendingBatch::Mode::Scene) {
-        // Buffer identities, not handles: the two are interchangeable inside
-        // one frame, but comparing ids keeps every "is this the same buffer?"
-        // question in this file answered the same way.
         if (pendingBatch->sceneChunkBufferId == chunkId &&
             pendingBatch->sceneRecordBufferId == recordBufId &&
             pendingBatch->sceneClipVersion == clipVersion &&
@@ -9699,8 +9690,7 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
           appendSceneInstance(*pendingBatch, current);
         } else {
           flushPendingBatch();
-          pendingBatch = PendingBatch{};
-          pendingBatch->mode = PendingBatch::Mode::Scene;
+          openPendingBatch(PendingBatch::Mode::Scene);
           pendingBatch->sceneChunkBuffer = chunk;
           pendingBatch->sceneChunkBytes = chunkBytes;
           pendingBatch->sceneRecordBuffer = recordBuf;
@@ -9714,16 +9704,9 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
         return true;
       }
 
-      // Converting a pending singleton that draws from the SAME residence
-      // slot as this draw would hand both instances the slot's one primary
-      // record: the two ensures resolve to it independently (neither has
-      // marked the slot yet), the later write wins because every buffer write
-      // in a submit executes before every draw, and the earlier instance is
-      // silently repainted with this draw's colour and transform. Two draws of
-      // one entity therefore stay unconverted here; such a repeat takes a
-      // record of its own in `tryAppendRepeatInstance` before reaching this
-      // point, and one that could not have one leaves the singleton to flush
-      // solo while this draw opens a fresh one.
+      // INVARIANT: Do not convert a singleton that draws from this draw's own slot. Both instances
+      // would take the slot's one primary record. Buffer writes run before every draw of a
+      // submission, so the earlier instance would paint with this draw's color and transform.
       if (pendingBatch.has_value() && pendingBatch->mode == PendingBatch::Mode::SameEntity &&
           pendingBatch->deviceFromLocalTransforms.size() == 1 &&
           pendingBatch->sameEntityClipVersion == clipVersion &&
@@ -9735,8 +9718,7 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
             appendSceneInstance(*pendingBatch, current);
           } else {
             flushPendingBatch();
-            pendingBatch = PendingBatch{};
-            pendingBatch->mode = PendingBatch::Mode::Scene;
+            openPendingBatch(PendingBatch::Mode::Scene);
             pendingBatch->sceneChunkBuffer = chunk;
             pendingBatch->sceneChunkBytes = chunkBytes;
             pendingBatch->sceneRecordBuffer = recordBuf;
@@ -9748,10 +9730,8 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
             appendSceneInstance(*pendingBatch, current);
           }
         } else {
-          // The pending singleton could not take scene form: emit it solo
-          // and keep the CURRENT draw pending. Returning without recording the
-          // current draw would silently drop it (its ensured record is not
-          // referenced by any batch).
+          // INVARIANT: Keep the current draw pending. No batch refers to its record yet, so
+          // returning without recording it would drop the draw.
           claimSceneSlot(*residentSlot, paint);
           flushPendingBatch();
           if (!paint.isGradient()) {
@@ -9765,11 +9745,6 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
       }
 
       if (!pendingBatch.has_value() || pendingBatch->mode != PendingBatch::Mode::Scene) {
-        // First draw of an entity (or after a flushed pair): a solid fill
-        // starts a same-entity batch of size 1, so a different entity can
-        // convert it into a scene batch and a repeat can extend it as
-        // instanced. A gradient has neither of those futures and opens the
-        // scene batch directly.
         claimSceneSlot(*residentSlot, paint);
         if (pendingBatch.has_value()) {
           flushPendingBatch();
@@ -9781,8 +9756,7 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
       }
 
       flushPendingBatch();
-      pendingBatch = PendingBatch{};
-      pendingBatch->mode = PendingBatch::Mode::Scene;
+      openPendingBatch(PendingBatch::Mode::Scene);
       pendingBatch->sceneChunkBuffer = chunk;
       pendingBatch->sceneChunkBytes = chunkBytes;
       pendingBatch->sceneRecordBuffer = recordBuf;
@@ -9795,9 +9769,6 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
       return true;
     }
 
-    // Not scene-eligible. A gradient has no non-ordered batch form, so the
-    // caller emits it through the ordinary gradient path; a solid fill starts
-    // a fresh same-entity batch.
     flushPendingBatch();
     if (gradientPaint) {
       return false;
@@ -9827,10 +9798,8 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
                                       pendingBatch->rule,
                                       pendingBatch->deviceFromLocalTransforms.front(),
                                       pendingBatch->encoded->boundingDrawVertexCount()};
-    // The singleton reached the batcher without being scene eligible itself,
-    // so it may still hold a slot from a slab this device does not own
-    // (another device rendered the document in between): ensure it against
-    // the current slab before resolving.
+    // INVARIANT: Ensure the slot against this device's slab before resolving it. Another device may
+    // have drawn the document in between and left a slot of its own slab.
     const geode::GeodeRecordSlab::Slot* firstRecordSlotPtr = nullptr;
     if (!ensureRecordSlot(*first.slot, *pendingBatch->sourceRegistry) ||
         !resolveSceneRecordSlot(*first.slot, firstRecordSlotPtr) ||
@@ -9842,14 +9811,13 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
       return false;
     }
     first.slot->lastSceneFrame = currentFrameIndex;
-    // Carry the resolved slot on the instance so the flush-time re-ensure
-    // targets the same record this batch draws from.
+    // INVARIANT: Carry the resolved slot, so that the ensure at the flush targets the record this
+    // batch draws from.
     first.recordSlotOverride = firstRecordSlotPtr;
     const geode::GeodeRecordSlab::Slot& effectiveFirstRecordSlot =
         firstRecordSlotPtr != nullptr ? *firstRecordSlotPtr : first.slot->recordSlot;
     const uint64_t firstChunkId = first.slot->bufferId;
-    pendingBatch = PendingBatch{};
-    pendingBatch->mode = PendingBatch::Mode::Scene;
+    openPendingBatch(PendingBatch::Mode::Scene);
     pendingBatch->sceneChunkBuffer = first.slot->buffer;
     pendingBatch->sceneChunkBytes =
         first.slot->slab != nullptr ? first.slot->slab->chunkBytesForId(firstChunkId) : 0;
@@ -9897,8 +9865,7 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
                                residentSlot);
       return;
     }
-    pendingBatch = PendingBatch{};
-    pendingBatch->mode = PendingBatch::Mode::Scene;
+    openPendingBatch(PendingBatch::Mode::Scene);
     pendingBatch->sceneChunkBuffer = chunk;
     pendingBatch->sceneChunkBytes = chunkBytes;
     pendingBatch->sceneRecordBuffer = recordBuffer;
@@ -12440,9 +12407,11 @@ void RendererGeode::setPaint(const PaintParams& paint) {
 }
 
 void RendererGeode::drawPath(const PathShape& path, const StrokeParams& stroke) {
+  // INVARIANT: Skip the draw without a device, or the fill encode below dereferences null.
   if (!impl_->canRecordGeometry()) {
     return;
   }
+  const Impl::ScopedShapeAntialias shapeAntialias(*impl_, impl_->paint.shapeRendering);
 
   if (path.sourceEntity.entity() != entt::null &&
       path.sourceEntity.entity() == impl_->lastDrawSourceEntity) {
@@ -12450,6 +12419,8 @@ void RendererGeode::drawPath(const PathShape& path, const StrokeParams& stroke) 
   }
   impl_->lastDrawSourceEntity = path.sourceEntity.entity();
 
+  // INVARIANT: Only geometry that canDeferGeometry() allows may outlive this call. Any other path
+  // is consumed here, even when it has a persistent cache key.
   const Path& drawPathGeometry = path.pathOrEmpty();
 
   const Impl::AdmittedEncode fillAdmission =
@@ -12458,6 +12429,8 @@ void RendererGeode::drawPath(const PathShape& path, const StrokeParams& stroke) 
   PaintLossScope fillLosses(*impl_->cssMaskWorkBudget, FillCanLeaveMark(impl_->paint));
   impl_->refuseEncodedPathBeyondFloat(fillEncoded->pathBounds, impl_->deviceFromLocalTransform);
 
+  // INVARIANT: The fill of a stroked element may join only an ordered batch. The instanced batch
+  // draws from the per-frame arena, so it would upload the fill's geometry again every frame.
   const bool hasStroke = !(stroke.strokeWidth <= 0.0 ||
                            std::holds_alternative<PaintServer::None>(impl_->paint.stroke));
   const bool solidFill = std::holds_alternative<PaintServer::Solid>(impl_->paint.fill);
@@ -12508,8 +12481,6 @@ void RendererGeode::drawPath(const PathShape& path, const StrokeParams& stroke) 
         path.fillRule, fillEncoded, residentFill, /*allowInstancedAppend=*/!hasStroke);
   }
   if (fillAbsorbed) {
-    // INVARIANT: A batched fill paints from its paint block, so the gradient slot releases the ramp
-    // that it still holds from an earlier frame.
     impl_->releaseGradientRamp(residentGradientFill);
     // INVARIANT: The stroke can join the same batch. Each path below that draws directly flushes
     // the batch first, so the fill is painted before the stroke.
@@ -12518,6 +12489,8 @@ void RendererGeode::drawPath(const PathShape& path, const StrokeParams& stroke) 
     }
   } else {
     impl_->flushPendingBatch();
+    // INVARIANT: Skip the fill on a stroke-only pass, which the driver issues for `paint-order`, or
+    // the fill paints twice.
     if (impl_->paint.drawFillComponent) {
       impl_->fillResolved(drawPathGeometry, path.fillRule, fillEncoded, residentFill,
                           residentGradientFill, &batchFill);
@@ -12526,6 +12499,8 @@ void RendererGeode::drawPath(const PathShape& path, const StrokeParams& stroke) 
 
   fillLosses.end();
 
+  // INVARIANT: Stop without an encoder, as fillResolved() does, or the stroke below dereferences
+  // null.
   if (!impl_->encoder) {
     return;
   }
@@ -12537,6 +12512,8 @@ void RendererGeode::drawPath(const PathShape& path, const StrokeParams& stroke) 
 
   const PaintLossScope strokeLosses(*impl_->cssMaskWorkBudget,
                                     StrokeCanLeaveMark(impl_->paint, stroke.strokeWidth));
+  // INVARIANT: Composite all pieces of a stroke once, with the NonZero rule, or contours, caps and
+  // dashes that overlap paint twice.
   const StrokeStyle strokeStyle = toStrokeStyle(stroke);
   const Impl::StrokeDerived strokeDerived =
       impl_->getStrokeDerived(path.sourceEntity, drawPathGeometry, strokeStyle, path.hostFromLocal);
@@ -12563,8 +12540,9 @@ void RendererGeode::drawPath(const PathShape& path, const StrokeParams& stroke) 
           ? impl_->residentGradientStrokeSlot(path.sourceEntity, strokeDerived.variant)
           : nullptr;
 
-  // INVARIANT: The batch keeps the outline until it flushes. That is safe only if the caller
-  // permits it, because another occurrence can replace the cached stroke variants before the flush.
+  // INVARIANT: Batch the outline only when the caller permits deferral. The batch keeps it until
+  // the flush, and an occurrence may replace the entity's GeodePathCacheComponent::strokeVariants
+  // before that.
   if (kEnableSceneBatching && residentStroke != nullptr && strokeDerived.persistent &&
       path.canDeferGeometry() && !impl_->patternStrokePaint.has_value()) {
     const auto& solidStroke = std::get<PaintServer::Solid>(strokeServer);
@@ -12762,6 +12740,8 @@ css::RGBA SpanFillColor(const components::ComputedTextComponent& text, std::size
 
 void RendererGeode::drawText(Registry& registry, const components::ComputedTextComponent& text,
                              const TextParams& params) {
+  // INVARIANT: Flush before any glyph is drawn. Glyph batches do not compare the antialiasing of
+  // the pending batch, so text would join a crisp shape's batch and lose its own antialiasing.
   impl_->flushPendingBatch();
 #ifdef DONNER_TEXT_ENABLED
   // INVARIANT: Every way out of this draw releases the staged pattern slots. A slot that stays

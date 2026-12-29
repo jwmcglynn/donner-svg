@@ -373,6 +373,15 @@ void copyRecordParamsToUniform(Uniforms& u, const InstanceRecord& r) {
   u.gradientStopCount = r.gradientStopCount;
 }
 
+/// The shaders' spread selector for a gradient: its spread mode, plus a flag when its stops are in
+/// linear light.
+/// @param params A \ref LinearGradientParams or \ref RadialGradientParams.
+template <typename ParamsT>
+uint32_t spreadSelector(const ParamsT& params) {
+  return params.spreadMode |
+         (params.linearLight ? gpu::shader::programs::kSlugGradientLinearLight : 0u);
+}
+
 /// Fill one gradient paint block from resolved gradient parameters. The two
 /// gradient kinds share the block, each leaving the other's geometry rows
 /// zeroed, so a change of kind rewrites the same region.
@@ -1878,10 +1887,12 @@ double SnapToWholePixel(double edge) {
 }  // namespace
 
 void GeoEncoder::setClipRect(const Box2d& pixelRect) {
-  // Without anti-aliasing a pixel is inside when its center is: the first center at or after an
-  // edge belongs to pixel ceil(edge - 0.5).
+  // INVARIANT: Without antialiasing a clip keeps the pixels that a shape with its edges covers.
+  // Move the pixel center by the same step as `coverage_position` in the fill, gradient and mask
+  // shaders, which gives a center on an edge to the right and bottom edges. Change them together.
+  constexpr double kCoverageStep = 1.0 / 256.0;
   const auto place = [antialias = impl_->antialias](double edge) {
-    return antialias ? SnapToWholePixel(edge) : std::ceil(edge - 0.5);
+    return antialias ? SnapToWholePixel(edge) : std::ceil(edge - 0.5 + kCoverageStep);
   };
   const Box2d placed(Vector2d(place(pixelRect.topLeft.x), place(pixelRect.topLeft.y)),
                      Vector2d(place(pixelRect.bottomRight.x), place(pixelRect.bottomRight.y)));
@@ -2356,6 +2367,10 @@ void GeoEncoder::setAntialias(bool antialias) {
   impl_->antialias = antialias;
 }
 
+bool GeoEncoder::antialias() const {
+  return impl_->antialias;
+}
+
 bool GeoEncoder::hasActiveClipState() const {
   return impl_->clipPolygonActive || impl_->activeClipMaskView != nullptr;
 }
@@ -2807,7 +2822,7 @@ void GeoEncoder::Impl::publishSlotPaint(GeodeResidentSlot& slot, const FillDrawA
     rows[2 * 4 + 2] = static_cast<float>(params.endGrad.x);
     rows[2 * 4 + 3] = static_cast<float>(params.endGrad.y);
     slot.paintMode = kPaintModeLinearGradient;
-    slot.gradientSpread = params.spreadMode;
+    slot.gradientSpread = spreadSelector(params);
     stopCount = static_cast<uint32_t>(params.stops.size());
   } else {
     const RadialGradientParams& params = *args.radialGradient;
@@ -2819,7 +2834,7 @@ void GeoEncoder::Impl::publishSlotPaint(GeodeResidentSlot& slot, const FillDrawA
     rows[4 * 4 + 0] = static_cast<float>(params.radius);
     rows[4 * 4 + 1] = static_cast<float>(params.focalRadius);
     slot.paintMode = kPaintModeRadialGradient;
-    slot.gradientSpread = params.spreadMode;
+    slot.gradientSpread = spreadSelector(params);
     stopCount = static_cast<uint32_t>(params.stops.size());
   }
   slot.gradientStopCount = std::min<uint32_t>(kMaxGradientStops, stopCount);
@@ -3617,21 +3632,19 @@ void GeoEncoder::submitFillDraw(const FillDrawArgs& args, std::span<const float>
 namespace {
 
 /// Populate the non-kind-specific fields of a `GradientUniforms` struct from
-/// the shared parameters (transform, spread mode, stops) passed to any
+/// the shared parameters (transform, spread selector, stops) passed to any
 /// gradient-fill call. The caller fills in `gradientKind` and any
 /// kind-specific fields (start/end for linear, center/focal/radii for
 /// radial) afterwards.
 template <typename StopT>
 void populateSharedGradientUniforms(GradientUniforms& u, const Transform2d& gradientFromPath,
-                                    uint32_t spreadMode, std::span<const StopT> stops,
-                                    FillRule rule, std::span<const GradientStop>& rampStops) {
+                                    uint32_t spread, std::span<const StopT> stops, FillRule rule,
+                                    std::span<const GradientStop>& rampStops) {
   u.fillRule = (rule == FillRule::EvenOdd) ? 1u : 0u;
-  u.spreadMode = spreadMode;
+  u.spreadMode = spread;
 
-  // Pack `gradientFromPath` as two row-vectors:
-  //   row0 = (a, c, e, 0) → gx = a*px + c*py + e
-  //   row1 = (b, d, f, 0) → gy = b*px + d*py + f
-  // (Transform2d::data is column-major 2x3: [a, b, c, d, e, f].)
+  // INVARIANT: Transform2d::data is column-major, [a, b, c, d, e, f]. The shader reads the rows (a,
+  // c, e, 0) and (b, d, f, 0).
   u.row0[0] = static_cast<float>(gradientFromPath.data[0]);
   u.row0[1] = static_cast<float>(gradientFromPath.data[2]);
   u.row0[2] = static_cast<float>(gradientFromPath.data[4]);
@@ -3641,15 +3654,8 @@ void populateSharedGradientUniforms(GradientUniforms& u, const Transform2d& grad
   u.row1[2] = static_cast<float>(gradientFromPath.data[5]);
   u.row1[3] = 0.0f;
 
-  // Upload stops in STRAIGHT (unpremultiplied) alpha. The shader's
-  // `sample_stops` linearly interpolates between these values and then the
-  // fragment stage premultiplies at output before the premultiplied-alpha
-  // blend pipeline composites onto the framebuffer. This matches tiny-skia /
-  // Skia gradient behavior - e.g. `a-stop-opacity-001` transitions from
-  // white to black@0.2 and expects straight-space interpolation, not
-  // premultiplied-space mix. A gradient with more stops than the uniform
-  // carries inline leaves its stop arrays zero, and the shader reads every
-  // stop from the ramp instead.
+  // INVARIANT: Upload the stops in straight alpha. The shader interpolates them and premultiplies
+  // the result, as tiny-skia does and as the resvg case `a-stop-opacity-001` expects.
   if (stops.size() > kMaxGradientStops) {
     u.stopCount = static_cast<uint32_t>(stops.size());
     rampStops = stops;
@@ -3663,7 +3669,6 @@ void populateSharedGradientUniforms(GradientUniforms& u, const Transform2d& grad
     u.stopColors[i * 4 + 1] = s.rgba[1];
     u.stopColors[i * 4 + 2] = s.rgba[2];
     u.stopColors[i * 4 + 3] = s.rgba[3];
-    // Packed 4-per-vec4: stop i lives in stopOffsets[i/4].(x|y|z|w).
     u.stopOffsets[i] = s.offset;
   }
 }
@@ -3678,7 +3683,7 @@ void GeoEncoder::Impl::buildLinearGradientUniforms(GradientUniforms& u,
   u.viewport[0] = static_cast<float>(targetWidth);
   u.viewport[1] = static_cast<float>(targetHeight);
   populateSharedGradientUniforms<LinearGradientParams::Stop>(
-      u, params.gradientFromPath, params.spreadMode, params.stops, rule, rampStops);
+      u, params.gradientFromPath, spreadSelector(params), params.stops, rule, rampStops);
   u.gradientKind = kGradientKindLinear;
   writeFractionalClip(u);
   writeClipPolygonUniforms(u.hasClipPolygon, u.clipPolygonPlanes);
@@ -3698,7 +3703,7 @@ void GeoEncoder::Impl::buildRadialGradientUniforms(GradientUniforms& u,
   u.viewport[0] = static_cast<float>(targetWidth);
   u.viewport[1] = static_cast<float>(targetHeight);
   populateSharedGradientUniforms<RadialGradientParams::Stop>(
-      u, params.gradientFromPath, params.spreadMode, params.stops, rule, rampStops);
+      u, params.gradientFromPath, spreadSelector(params), params.stops, rule, rampStops);
   u.gradientKind = kGradientKindRadial;
   writeFractionalClip(u);
   writeClipPolygonUniforms(u.hasClipPolygon, u.clipPolygonPlanes);
