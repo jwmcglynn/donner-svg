@@ -2808,11 +2808,21 @@ void SVGElement::CreateEntityOn(EntityHandle handle, const xml::XMLQualifiedName
   const auto& tree = handle.get<donner::components::TreeComponent>();
   handle.emplace<components::ElementTypeComponent>(type);
   handle.emplace<components::TransformComponent>();
+  const Registry& registry = *handle.registry();
+  const Entity parent = tree.parent();
+  Entity detachedRoot = entt::null;
+  if (parent == entt::null) {
+    detachedRoot = handle.entity();
+  } else if (!components::IsEntityAttachedToDocument(registry, parent)) {
+    // INVARIANT: A child of a removed element is not in the document either.
+    const Entity root = registry.get<components::NodeLifetimeComponent>(parent).detachedRoot;
+    detachedRoot = root != entt::null ? root : parent;
+  }
   auto& lifetime = handle.get_or_emplace<components::NodeLifetimeComponent>();
-  if (tree.parent() != entt::null) {
+  if (detachedRoot == entt::null) {
     lifetime.markAttached();
   } else {
-    lifetime.markDetached(handle.entity());
+    lifetime.markDetached(detachedRoot);
   }
 }
 

@@ -342,13 +342,6 @@ bool IsEntityAttachedToDocumentRoot(const Registry& registry, Entity rootEntity,
   return false;
 }
 
-/// Whether \p element is in the document tree.
-bool IsAttachedToDocument(EntityHandle element) {
-  const Registry& registry = *element.registry();
-  return IsEntityAttachedToDocumentRoot(
-      registry, registry.ctx().get<components::SVGDocumentContext>().rootEntity, element.entity());
-}
-
 /**
  * Whether \p prefix means the SVG namespace at \p handle.
  *
@@ -2803,7 +2796,8 @@ xml::ApplySourceEditResult SVGDocument::setElementAttributeImpl(
     const SVGElement& element, const xml::XMLQualifiedNameRef& name, std::string_view value,
     bool markSettledTransformPaint) {
   DocumentMutationBatch mutation(*documentState_, /*commitOnScopeExit=*/false);
-  const bool isAttached = IsAttachedToDocument(element.handle_.resolve());
+  const bool isAttached = components::IsEntityAttachedToDocument(
+      documentState_->registry(), element.handle_.resolve().entity());
   if (std::optional<ParseDiagnostic> refusal =
           isAttached ? CheckAttributePayloadBudget(element, name, value)
                      : CheckStylePayloadBudget(element, name, value)) {
