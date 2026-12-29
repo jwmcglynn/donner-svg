@@ -17211,6 +17211,12 @@ TEST_F(RendererRegressionTests, MaskWithSomethingInvisibleThatCannotBeDrawnShows
       {"text_stroke_that_no_span_uses",
        R"svg(<text y="48" font-size="40" fill="white" stroke="url(#lost)" stroke-width="4"><tspan
               stroke="none">MM</tspan></text>)svg"},
+      {"text_dashes_that_no_span_uses",
+       R"svg(<text y="48" font-size="40" fill="white" stroke="black" stroke-width="4"
+              stroke-dasharray="0 1e39"><tspan stroke="none">MM</tspan></text>)svg"},
+      {"text_dashes_on_a_space",
+       R"svg(<text y="48" font-size="40" fill="white">M<tspan stroke="black" stroke-width="4"
+              stroke-dasharray="0 1e39"> </tspan>M</text>)svg"},
       {"text_decoration_opacity_0",
        R"svg(<text y="48" font-size="40" fill="white" stroke="black" stroke-width="1e300"
               stroke-opacity="0" text-decoration="underline"><tspan
