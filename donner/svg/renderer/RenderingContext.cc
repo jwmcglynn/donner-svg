@@ -4398,7 +4398,7 @@ bool PrepareHitGeometry(Registry& registry, Entity entity, RenderingContext::Hit
   // INVARIANT: A frame bound to a `foreignObject` paints the whole rectangle, so all of it is hit.
   geometry.boundsOnly = pointerEvents == PointerEvents::BoundingBox ||
                         instance->dataHandle(registry).all_of<RenderTargetComponent>();
-  if (const auto* computed = ShapeSystem().createComputedPathIfShape(handle, FontMetrics(), sink)) {
+  if (const auto* computed = ShapeSystem().createComputedPathIfShape(handle, sink)) {
     path = &computed->spline;
     geometry.pathBounds = computed->localBounds();
   }

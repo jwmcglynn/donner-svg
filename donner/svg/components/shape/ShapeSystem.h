@@ -155,14 +155,13 @@ public:
    * ComputedPathComponent if the path was successfully created, or nullptr if the path could not be
    * created.
    *
-   * Paths may not be created if the shape is invalid, such as a circle with a negative radius.
+   * Paths may not be created if the shape is invalid, such as a circle with a negative radius. Font
+   * metrics are resolved only if the path has to be created.
    *
    * @param handle Entity handle to create the computed path for
-   * @param fontMetrics Font metrics, used to scale lengths
    * @param warningSink Containing any warnings found
    */
   ComputedPathComponent* createComputedPathIfShape(EntityHandle handle,
-                                                   const FontMetrics& fontMetrics,
                                                    ParseWarningSink& warningSink);
 
   /**

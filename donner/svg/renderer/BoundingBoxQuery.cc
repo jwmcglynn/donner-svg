@@ -588,9 +588,7 @@ private:
                                : shadow->lightEntity;
       return registry_.try_get<ComputedPathComponent>(owner);
     }
-    return shapes_.createComputedPathIfShape(
-        element, LayoutSystem::resolveFontMetrics(registry_, element.entity(), Box2d()),
-        warningSink_);
+    return shapes_.createComputedPathIfShape(element, warningSink_);
   }
 
   /// The `x`, `y`, `width`, `height` rectangle of a sized element, in its own coordinates.

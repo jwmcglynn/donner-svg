@@ -1230,9 +1230,7 @@ private:
           child.all_of<ComputedInstanceGeometryComponent>() ? child.entity() : shadow->lightEntity;
       return child.registry()->try_get<ComputedPathComponent>(owner);
     }
-    return shapes_.createComputedPathIfShape(
-        child, LayoutSystem::resolveFontMetrics(*child.registry(), child.entity(), Box2d()),
-        warningSink_);
+    return shapes_.createComputedPathIfShape(child, warningSink_);
   }
 
   /// The space that the strokes of one element are outlined in.
@@ -1527,7 +1525,6 @@ void ShapeSystem::instantiateShadowComputedPaths(Registry& registry,
 }
 
 ComputedPathComponent* ShapeSystem::createComputedPathIfShape(EntityHandle handle,
-                                                              const FontMetrics& fontMetrics,
                                                               ParseWarningSink& warningSink) {
   const EntityHandle geometry = geometryHandle(handle);
   if (geometry.entity() != handle.entity()) {
@@ -1545,6 +1542,8 @@ ComputedPathComponent* ShapeSystem::createComputedPathIfShape(EntityHandle handl
     bool shouldExit = false;
 
     if (handle.all_of<ShapeComponent>()) {
+      const FontMetrics fontMetrics =
+          LayoutSystem::resolveFontMetrics(*handle.registry(), handle.entity(), Box2d());
       const ComputedStyleComponent& style = StyleSystem().computeStyle(handle, warningSink);
       computedPath = createComputedShapeWithStyle(handle, handle.get<ShapeComponent>(), style,
                                                   fontMetrics, warningSink);
@@ -1891,9 +1890,7 @@ std::optional<Box2d> ShapeSystem::getShapeWorldBounds(EntityHandle handle,
 bool ShapeSystem::pathFillIntersects(EntityHandle handle, const Vector2d& point,
                                      FillRule fillRule) {
   ParseWarningSink disabledSink = ParseWarningSink::Disabled();
-  if (ComputedPathComponent* computedPath = createComputedPathIfShape(
-          handle, LayoutSystem::resolveFontMetrics(*handle.registry(), handle.entity(), Box2d()),
-          disabledSink)) {
+  if (ComputedPathComponent* computedPath = createComputedPathIfShape(handle, disabledSink)) {
     return computedPath->spline.isInside(point, fillRule);
   }
 
@@ -1903,9 +1900,7 @@ bool ShapeSystem::pathFillIntersects(EntityHandle handle, const Vector2d& point,
 bool ShapeSystem::pathStrokeIntersects(EntityHandle handle, const Vector2d& point,
                                        double strokeWidth) {
   ParseWarningSink disabledSink = ParseWarningSink::Disabled();
-  if (ComputedPathComponent* computedPath = createComputedPathIfShape(
-          handle, LayoutSystem::resolveFontMetrics(*handle.registry(), handle.entity(), Box2d()),
-          disabledSink)) {
+  if (ComputedPathComponent* computedPath = createComputedPathIfShape(handle, disabledSink)) {
     return computedPath->spline.isOnPath(point, strokeWidth * 0.5);
   }
 
