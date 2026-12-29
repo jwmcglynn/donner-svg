@@ -781,6 +781,24 @@ TEST(RendererPublicApiTest, MediaSettingsReachTheDocumentsThatADocumentDraws) {
   }
 }
 
+TEST(RendererPublicApiTest, MediaSettingsReplaceStylesReadBeforeTheFirstDraw) {
+  SVGDocument document = ParseDocument(
+      R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"><style>
+        rect { fill: red } @media (prefers-color-scheme: dark) { rect { fill: blue } }
+      </style><rect width="8" height="8"/></svg>)svg");
+  const std::optional<SVGElement> rect = document.querySelector("rect");
+  ASSERT_THAT(rect, testing::Ne(std::nullopt));
+  ASSERT_THAT(
+      rect->getComputedStyle().fill.get(),
+      testing::Optional(PaintServer(PaintServer::Solid(css::Color(css::RGBA(255, 0, 0, 255))))));
+
+  document.setMediaSettings({.colorScheme = css::ColorScheme::Dark});
+  Renderer renderer;
+  renderer.draw(document);
+  EXPECT_THAT(PixelAt(NormalizeSnapshot(renderer.takeSnapshot()), 4, 4),
+              test::Rgba(0, 0, 255, 255));
+}
+
 /// The center pixel of \p document drawn with a square canvas of \p canvasExtent pixels.
 auto CenterPixelAtCanvasSize(Renderer& renderer, SVGDocument& document, int canvasExtent) {
   document.setCanvasSize(canvasExtent, canvasExtent);
