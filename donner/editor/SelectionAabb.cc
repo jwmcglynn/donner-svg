@@ -87,13 +87,64 @@ bool StrokeIsPatternPainted(const svg::PropertyRegistry& style, svg::SVGElement 
   return target.has_value() && target->tryType() == svg::ElementType::Pattern;
 }
 
+bool HasNonScalingStroke(const svg::PropertyRegistry& style) {
+  return style.vectorEffect.getOr(svg::VectorEffect::None) == svg::VectorEffect::NonScalingStroke;
+}
+
 svg::NonScalingStrokeMode ElementStrokeMode(const svg::PropertyRegistry& style,
                                             const svg::SVGElement& element,
-                                            const Transform2d& documentFromElement,
+                                            const Transform2d& hostFromElement,
                                             bool geometryMustStayLocal) {
   return svg::ResolveNonScalingStrokeMode(
-      style.vectorEffect.getOr(svg::VectorEffect::None), documentFromElement,
+      style.vectorEffect.getOr(svg::VectorEffect::None), hostFromElement,
       geometryMustStayLocal || StrokeIsPatternPainted(style, element));
+}
+
+/// Root viewBox and root transform of \p element's document, or identity when they cannot be mapped
+/// back.
+Transform2d CanvasFromDocument(svg::SVGElement element) {
+  const Transform2d canvasFromDocument = element.ownerDocument().canvasFromDocumentTransform();
+  return std::isnormal(canvasFromDocument.determinant()) ? canvasFromDocument : Transform2d();
+}
+
+/// Maps the space of `elementFromWorld()` to the host space, where a non-scaling stroke has its
+/// authored width. The content of a resource element has its own space, not the canvas.
+Transform2d HostFromDocument(const svg::SVGElement& element) {
+  for (auto ancestor = element.parentElement(); ancestor.has_value();
+       ancestor = ancestor->parentElement()) {
+    const auto type = ancestor->tryType();
+    if (type == svg::ElementType::Pattern || type == svg::ElementType::Mask ||
+        type == svg::ElementType::ClipPath || type == svg::ElementType::Marker) {
+      return Transform2d();
+    }
+  }
+  return CanvasFromDocument(element);
+}
+
+/// Document-space bounds of the outline of \p centerlineLocal, or nullopt when nothing is stroked.
+/// The width in \p style is the authored one.
+std::optional<Box2d> StrokeBoundsInDocument(const Path& centerlineLocal, StrokeStyle style,
+                                            svg::NonScalingStrokeMode mode,
+                                            const Transform2d& documentFromGeometry,
+                                            const Transform2d& hostFromDocument) {
+  const Transform2d hostFromGeometry = documentFromGeometry * hostFromDocument;
+  style.width = svg::EffectiveStrokeWidth(style.width, mode, hostFromGeometry);
+  if (style.width <= 0.0) {
+    return std::nullopt;
+  }
+
+  // INVARIANT: Expand host-space strokes after transforming the centerline to preserve width.
+  const bool strokeInHostSpace = mode == svg::NonScalingStrokeMode::HostSpace;
+  const Path source =
+      strokeInHostSpace ? centerlineLocal.transformed(hostFromGeometry) : centerlineLocal;
+
+  // INVARIANT: Use a fixed tolerance to keep document-space bounds independent of view zoom.
+  const Path outline = source.strokeToFill(style, Path::kLocalFlattenTolerance);
+  if (outline.empty()) {
+    return std::nullopt;
+  }
+  return outline.transformedBounds(strokeInHostSpace ? hostFromDocument.inverse()
+                                                     : documentFromGeometry);
 }
 
 std::optional<svg::SVGElement> SafeFirstChild(const svg::SVGElement& element) {
@@ -337,44 +388,28 @@ std::optional<Box2d> GeometryWorldFrameBounds(const svg::SVGGeometryElement& geo
     return result;
   }
 
-  const Transform2d documentFromGeometry = geometry.elementFromWorld();
-  const svg::NonScalingStrokeMode strokeMode =
-      ElementStrokeMode(style, geometry, documentFromGeometry, /*geometryMustStayLocal=*/false);
-  const double strokeWidth =
-      svg::EffectiveStrokeWidth(geometry.computedStrokeWidth(), strokeMode, documentFromGeometry);
-  if (strokeWidth <= 0.0) {
-    return result;
-  }
-
   const std::optional<Path> spline = geometry.computedSpline();
   if (!spline.has_value() || spline->empty()) {
     return result;
   }
 
+  const Transform2d documentFromGeometry = geometry.elementFromWorld();
+  const Transform2d hostFromDocument =
+      HasNonScalingStroke(style) ? HostFromDocument(geometry) : Transform2d();
+  const svg::NonScalingStrokeMode strokeMode =
+      ElementStrokeMode(style, geometry, documentFromGeometry * hostFromDocument,
+                        /*geometryMustStayLocal=*/false);
+
   StrokeStyle strokeStyle;
-  strokeStyle.width = strokeWidth;
+  strokeStyle.width = geometry.computedStrokeWidth();
   strokeStyle.cap = ToLineCap(style.strokeLinecap.get().value());
   strokeStyle.join = ToLineJoin(style.strokeLinejoin.get().value());
   strokeStyle.miterLimit = style.strokeMiterlimit.get().value();
 
-  // INVARIANT: Expand host-space strokes after transforming the centerline to preserve width.
-  const bool strokeInDocumentSpace = strokeMode == svg::NonScalingStrokeMode::HostSpace;
-  const Path strokeSource =
-      strokeInDocumentSpace ? spline->transformed(documentFromGeometry) : *spline;
-
-  // INVARIANT: Use a path-local tolerance to keep document-space bounds independent of view zoom.
-  const Path strokeOutline = strokeSource.strokeToFill(strokeStyle, Path::kLocalFlattenTolerance);
-  if (strokeOutline.empty()) {
-    return result;
-  }
-
-  const Box2d strokeBounds = strokeInDocumentSpace
-                                 ? strokeOutline.bounds()
-                                 : strokeOutline.transformedBounds(documentFromGeometry);
-  if (result.has_value()) {
-    result->addBox(strokeBounds);
-  } else {
-    result = strokeBounds;
+  const std::optional<Box2d> strokeBounds = StrokeBoundsInDocument(
+      *spline, strokeStyle, strokeMode, documentFromGeometry, hostFromDocument);
+  if (strokeBounds.has_value()) {
+    result = result.has_value() ? Box2d::Union(*result, *strokeBounds) : *strokeBounds;
   }
   return result;
 }
@@ -421,9 +456,11 @@ std::optional<Box2d> TextOccurrenceFrameLocal(
   if (!occurrence.strokePainted || occurrence.inkBounds.isEmpty()) {
     return frame;
   }
+  // INVARIANT: The use places the occurrence, so its host is the canvas wherever the source is.
+  const Transform2d hostFromText = documentFromText * CanvasFromDocument(text);
   const svg::NonScalingStrokeMode mode = svg::ResolveNonScalingStrokeMode(
-      occurrence.vectorEffect, documentFromText, /*geometryMustStayLocal=*/true);
-  const double width = svg::EffectiveStrokeWidth(occurrence.strokeWidth, mode, documentFromText);
+      occurrence.vectorEffect, hostFromText, /*geometryMustStayLocal=*/true);
+  const double width = svg::EffectiveStrokeWidth(occurrence.strokeWidth, mode, hostFromText);
   const double padding = svg::StrokeCullHalfExtent(
       width, occurrence.strokeLinecap, occurrence.strokeLinejoin, occurrence.strokeMiterlimit);
   if (width > 0.0 && std::isfinite(padding)) {
@@ -445,11 +482,12 @@ std::optional<Box2d> TextWorldFrameBounds(const svg::SVGTextElement& text) {
   const svg::PropertyRegistry style = text.getComputedStyle();
   if (!style.stroke.get().value().is<svg::PaintServer::None>()) {
     // INVARIANT: Expand in glyph space to match the rendered text outline.
-    const Transform2d documentFromText = text.elementFromWorld();
+    const Transform2d hostFromText = HasNonScalingStroke(style)
+                                         ? text.elementFromWorld() * HostFromDocument(text)
+                                         : text.elementFromWorld();
     const double strokeWidth = svg::EffectiveStrokeWidth(
         text.computedStrokeWidth(),
-        ElementStrokeMode(style, text, documentFromText, /*geometryMustStayLocal=*/true),
-        documentFromText);
+        ElementStrokeMode(style, text, hostFromText, /*geometryMustStayLocal=*/true), hostFromText);
     if (strokeWidth > 0.0) {
       const Box2d inkLocal = text.inkBoundingBox();
       if (!inkLocal.isEmpty()) {
@@ -485,9 +523,9 @@ std::vector<Box2d> SnapshotSelectionWorldBounds(std::span<const svg::SVGElement>
 namespace {
 
 struct HostStroke {
-  Path centerlineInDocument;
   Path centerlineLocal;
   Transform2d documentFromGeometry;
+  Transform2d hostFromDocument;
   bool mustStayLocal;
   StrokeStyle style;
 };
@@ -495,6 +533,7 @@ struct TextStroke {
   Box2d frameLocal;
   Box2d inkLocal;
   Transform2d documentFromText;
+  Transform2d hostFromDocument;
   double width;
   svg::StrokeLinecap cap;
   svg::StrokeLinejoin join;
@@ -575,8 +614,11 @@ CapturedGeometryPath ResolveCapturedGeometryPath(
                               GeometryCaptureBounds(geometry, spline, occurrenceStyle)};
 }
 
+/// \p placedElement puts the geometry on the canvas: it is the geometry itself, or the `<use>` of
+/// an occurrence.
 std::optional<Leaf> CaptureGeometryResizeLeaf(
-    const svg::SVGGeometryElement& geometry, bool includeOrdinaryBounds,
+    const svg::SVGGeometryElement& geometry, const svg::SVGElement& placedElement,
+    bool includeOrdinaryBounds,
     const svg::DonnerController::OccurrenceComputedStyle* occurrenceStyle = nullptr,
     const svg::DonnerController::OccurrenceGeometry* occurrenceGeometry = nullptr) {
   const CapturedGeometryPath captured =
@@ -594,9 +636,9 @@ std::optional<Leaf> CaptureGeometryResizeLeaf(
       strokeStyle.cap = ToLineCap(stroke.cap);
       strokeStyle.join = ToLineJoin(stroke.join);
       strokeStyle.miterLimit = stroke.miterLimit;
-      leaf.hostStroke = HostStroke{captured.spline->transformed(captured.documentFromGeometry),
-                                   *captured.spline, captured.documentFromGeometry,
-                                   StrokeIsPatternPainted(style, geometry), strokeStyle};
+      const bool mustStayLocal = StrokeIsPatternPainted(style, geometry);
+      leaf.hostStroke = HostStroke{*captured.spline, captured.documentFromGeometry,
+                                   HostFromDocument(placedElement), mustStayLocal, strokeStyle};
     }
   }
   if (includeOrdinaryBounds && !leaf.hostStroke.has_value()) {
@@ -626,36 +668,31 @@ std::optional<Leaf> CaptureTextResizeLeaf(const svg::SVGTextElement& text,
   Leaf leaf{*bounds, std::nullopt, std::nullopt, std::nullopt};
   const auto style = text.getComputedStyle();
   const bool hasStroke = !style.stroke.get().value().is<svg::PaintServer::None>();
-  if (includeOrdinaryBounds ||
-      (hasStroke && style.vectorEffect.get().value() == svg::VectorEffect::NonScalingStroke)) {
-    leaf.textStroke =
-        TextStroke{AuthoredTextBoxLocal(text).value_or(text.objectBoundingBox()),
-                   text.inkBoundingBox(),
-                   text.elementFromWorld(),
-                   hasStroke ? text.computedStrokeWidth() : 0.0,
-                   style.strokeLinecap.get().value(),
-                   style.strokeLinejoin.get().value(),
-                   style.strokeMiterlimit.get().value(),
-                   style.vectorEffect.get().value() == svg::VectorEffect::NonScalingStroke};
+  const bool nonScaling = HasNonScalingStroke(style);
+  if (includeOrdinaryBounds || (hasStroke && nonScaling)) {
+    leaf.textStroke = TextStroke{AuthoredTextBoxLocal(text).value_or(text.objectBoundingBox()),
+                                 text.inkBoundingBox(),
+                                 text.elementFromWorld(),
+                                 nonScaling ? HostFromDocument(text) : Transform2d(),
+                                 hasStroke ? text.computedStrokeWidth() : 0.0,
+                                 style.strokeLinecap.get().value(),
+                                 style.strokeLinejoin.get().value(),
+                                 style.strokeMiterlimit.get().value(),
+                                 nonScaling};
   }
   return leaf;
 }
 
 Box2d GeometryResizeBounds(const HostStroke& stroke, const Transform2d& documentFromStartDocument) {
   const Transform2d documentFromGeometry = stroke.documentFromGeometry * documentFromStartDocument;
-  const Path centerline = stroke.centerlineInDocument.transformed(documentFromStartDocument);
-  Box2d bounds = centerline.bounds();
-  StrokeStyle style = stroke.style;
-  style.width =
-      svg::EffectiveStrokeWidth(style.width,
-                                stroke.mustStayLocal ? svg::NonScalingStrokeMode::ScaledLocal
-                                                     : svg::NonScalingStrokeMode::HostSpace,
-                                documentFromGeometry);
-  const Path outline = (stroke.mustStayLocal ? stroke.centerlineLocal : centerline)
-                           .strokeToFill(style, Path::kLocalFlattenTolerance);
-  if (!outline.empty()) {
-    bounds.addBox(stroke.mustStayLocal ? outline.transformedBounds(documentFromGeometry)
-                                       : outline.bounds());
+  Box2d bounds = stroke.centerlineLocal.transformedBounds(documentFromGeometry);
+  const std::optional<Box2d> strokeBounds =
+      StrokeBoundsInDocument(stroke.centerlineLocal, stroke.style,
+                             stroke.mustStayLocal ? svg::NonScalingStrokeMode::ScaledLocal
+                                                  : svg::NonScalingStrokeMode::HostSpace,
+                             documentFromGeometry, stroke.hostFromDocument);
+  if (strokeBounds.has_value()) {
+    bounds.addBox(*strokeBounds);
   }
   return bounds;
 }
@@ -667,7 +704,7 @@ Box2d TextResizeBounds(const TextStroke& stroke, const Transform2d& documentFrom
       svg::EffectiveStrokeWidth(stroke.width,
                                 stroke.nonScaling ? svg::NonScalingStrokeMode::ScaledLocal
                                                   : svg::NonScalingStrokeMode::Scaling,
-                                documentFromText);
+                                documentFromText * stroke.hostFromDocument);
   const double padding =
       svg::StrokeCullHalfExtent(width, stroke.cap, stroke.join, stroke.miterLimit);
   if (!stroke.inkLocal.isEmpty() && width > 0.0 && std::isfinite(padding)) {
@@ -721,7 +758,7 @@ std::function<std::optional<Box2d>(const Transform2d&)> CaptureSelectionBoundsAf
   std::vector<Leaf> leaves;
   root.withWriteAccess([&](svg::DocumentWriteAccess&, EntityHandle) {
     for (const auto& geometry : CollectRenderableGeometry(root)) {
-      if (auto leaf = CaptureGeometryResizeLeaf(geometry, includeOrdinaryBounds);
+      if (auto leaf = CaptureGeometryResizeLeaf(geometry, geometry, includeOrdinaryBounds);
           leaf.has_value()) {
         leaves.push_back(std::move(*leaf));
       }
@@ -783,8 +820,8 @@ std::optional<Box2d> OccurrenceGeometryBounds(svg::DonnerController& controller,
   std::optional<Box2d> merged;
   for (std::size_t i = 0; i < geometries.size(); ++i) {
     for (const auto& occurrence : occurrenceGeometries[i]) {
-      const auto leaf = CaptureGeometryResizeLeaf(geometries[i], /*includeOrdinaryBounds=*/true,
-                                                  &occurrence.style, &occurrence);
+      const auto leaf = CaptureGeometryResizeLeaf(
+          geometries[i], use, /*includeOrdinaryBounds=*/true, &occurrence.style, &occurrence);
       if (!leaf) {
         continue;
       }
