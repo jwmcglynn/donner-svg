@@ -610,6 +610,46 @@ TEST(CanvasMoveLimit, ChangedTextCanBeInsertedAtTheNodeLimit) {
   EXPECT_THAT(view.sourceText(), Eq(InSvg("<g id=\"to\"><text id=\"e\">b</text></g>")));
 }
 
+/// Add a new element to the root of \p document.
+Expected<void, DomError> AppendElement(SVGDocument& document) {
+  return document.svgElement().appendChild(SVGElement::CreateElement(document, "g").value());
+}
+
+/// Elements that were added while there was no view count for the next view.
+TEST(CanvasLimitOfTheNextView, CountsElementsAddedWithoutAView) {
+  SVGDocument document;
+  document.xmlDocument().setSourceEditTreeLimits(4, 10);
+  {
+    const Expected<SourceView, DomError> view = SourceView::Attach(document);
+    ASSERT_THAT(view, Succeeds());
+    EXPECT_THAT(AppendElement(document), Succeeds());
+  }
+  EXPECT_THAT(AppendElement(document), Succeeds());
+  EXPECT_THAT(AppendElement(document), Succeeds());
+
+  const Expected<SourceView, DomError> next = SourceView::Attach(document);
+  ASSERT_THAT(next, Succeeds());
+  EXPECT_THAT(AppendElement(document), IsDomError(DomErrorType::OperationError));
+}
+
+/// Elements that were removed while there was no view do not count for the next view.
+TEST(CanvasLimitOfTheNextView, DoesNotCountElementsRemovedWithoutAView) {
+  SVGDocument document;
+  document.xmlDocument().setSourceEditTreeLimits(4, 10);
+  {
+    const Expected<SourceView, DomError> view = SourceView::Attach(document);
+    ASSERT_THAT(view, Succeeds());
+    for (int i = 0; i < 3; ++i) {
+      EXPECT_THAT(AppendElement(document), Succeeds());
+    }
+  }
+  document.svgElement().firstChild()->remove();
+
+  const Expected<SourceView, DomError> next = SourceView::Attach(document);
+  ASSERT_THAT(next, Succeeds());
+  EXPECT_THAT(AppendElement(document), Succeeds());
+}
+
 /// The size of the whole pane counts, drafts included.
 TEST(SourceSizeLimit, CountsDrafts) {
   const std::string source = InSvg("<rect id=\"r\" x=\"1\"/>");

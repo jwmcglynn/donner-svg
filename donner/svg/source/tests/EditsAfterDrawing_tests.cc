@@ -4,6 +4,7 @@
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
+#include <cstddef>
 #include <cstdint>
 #include <optional>
 #include <ostream>
@@ -11,6 +12,8 @@
 #include <string_view>
 #include <vector>
 
+#include "donner/base/DomError.h"
+#include "donner/base/Expected.h"
 #include "donner/base/ParseWarningSink.h"
 #include "donner/base/tests/DomErrorTestUtils.h"
 #include "donner/base/xml/XMLNode.h"
@@ -355,6 +358,45 @@ INSTANTIATE_TEST_SUITE_P(
                     MaskCase{"Replaced", "<rect width=\"3\" height=\"3\"/>", false},
                     MaskCase{"ReplacedAndQueried", "<rect width=\"3\" height=\"3\"/>", true}),
     [](const testing::TestParamInfo<MaskCase>& info) { return info.param.name; });
+
+/// The number of nodes and the greatest depth of \ref Source.
+constexpr std::size_t kSourceNodes = 8;
+constexpr std::size_t kSourceDepth = 4;
+
+Expected<void, DomError> AppendGroup(SVGDocument& document) {
+  return Find(document, "#to").appendChild(SVGElement::CreateElement(document, "g").value());
+}
+
+TEST(LimitsAfterDrawing, DoNotCountTheElementsThatDrawingAdds) {
+  SourceView view = OpenView(Source());
+  SVGDocument& document = view.document();
+  document.xmlDocument().setSourceEditTreeLimits(kSourceNodes + 1, 10);
+  PrepareDrawing(document);
+
+  EXPECT_THAT(AppendGroup(document), Succeeds());
+  EXPECT_THAT(AppendGroup(document), IsDomError(DomErrorType::OperationError));
+}
+
+TEST(LimitsAfterDrawing, RemovingADrawnUseMakesRoomForOneElement) {
+  SourceView view = OpenView(Source());
+  SVGDocument& document = view.document();
+  document.xmlDocument().setSourceEditTreeLimits(kSourceNodes, 10);
+  EXPECT_THAT(Find(document, "#old").setAttribute("x", "1"), Succeeds());
+  PrepareDrawing(document);
+  Find(document, "#host").remove();
+
+  EXPECT_THAT(AppendGroup(document), Succeeds());
+  EXPECT_THAT(AppendGroup(document), IsDomError(DomErrorType::OperationError));
+}
+
+TEST(LimitsAfterDrawing, ADrawnUseCanMoveAtTheDepthLimit) {
+  SourceView view = OpenView(Source());
+  SVGDocument& document = view.document();
+  document.xmlDocument().setSourceEditTreeLimits(100, kSourceDepth);
+  PrepareDrawing(document);
+
+  EXPECT_THAT(Find(document, "#to").appendChild(Find(document, "#host")), Succeeds());
+}
 
 }  // namespace
 }  // namespace donner::svg::source
