@@ -4228,6 +4228,7 @@ SourceEditResult SourceView::applyAcceptedDocumentEdit(std::size_t docStart, std
   std::string newText(replacement);
   std::string oldSlice = impl_->sourceText.substr(docStart, docEnd - docStart);
   SourceDraftList savedDrafts = std::move(impl_->drafts);
+  const bool hasDeferredDraftRetry = impl_->hasDeferredDraftRetry;
   impl_->drafts.clear();
   if (ApplyWithoutByteDelta(*impl_, docStart, docEnd, newText, result)) {
     const std::size_t paneStart = savedDrafts.documentToPaneOffset(docStart);
@@ -4245,6 +4246,8 @@ SourceEditResult SourceView::applyAcceptedDocumentEdit(std::size_t docStart, std
     PlaceErrorAtDocumentEdit(savedDrafts, docStart, docEnd, result);
   }
   impl_->drafts = std::move(savedDrafts);
+  // INVARIANT: A read of the whole text forgets that drafts wait, but the saved ones still do.
+  impl_->hasDeferredDraftRetry = hasDeferredDraftRetry;
   return result;
 }
 
