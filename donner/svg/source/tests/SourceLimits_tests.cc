@@ -8,11 +8,13 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <ostream>
 #include <string>
 #include <string_view>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -828,6 +830,80 @@ TEST(SourceAttributeLimit, DoesNotCountTheNamespacesInScope) {
   EXPECT_THAT(ApplyToPane(view, {"<path/>", "<path" + ManyAttributes("c", 1000) + "/>"}),
               IsAccepted());
   EXPECT_THAT(ApplyToPane(view, {"<path", "<path d=\"M0 0\""}), IsLimitDraft());
+}
+
+/// An edit that fails, and its reason.
+struct FailureCase {
+  std::string name;
+  std::function<void(SourceView::Options&)> setLimit;
+  TextEdit edit;
+  SourceEditFailureReason reason;
+
+  friend std::ostream& operator<<(std::ostream& os, const FailureCase& param) {
+    return os << param.name;
+  }
+};
+
+/// The second parameter tells whether the user types.
+class FailureReasonTest : public testing::TestWithParam<std::tuple<FailureCase, bool>> {};
+
+/// Names in the text that are words of messages about limits do not change the reason.
+TEST_P(FailureReasonTest, IsTheErrorAndNotAWordInTheText) {
+  const FailureCase& param = std::get<0>(GetParam());
+  SourceView::Options options;
+  param.setLimit(options);
+  SourceView view = OpenView("<!DOCTYPE svg [<!ENTITY e \"v\">]>" + InSvg("<g><b/></g>"), options);
+
+  const SourceEditResult result = ApplyToPane(view, param.edit, std::get<1>(GetParam()));
+
+  EXPECT_THAT(result.accepted, Eq(false));
+  EXPECT_THAT(result.keptAsDraft, Eq(true));
+  EXPECT_THAT(result.failureReason, Eq(param.reason));
+  EXPECT_THAT(result.limitExceeded, Eq(param.reason != SourceEditFailureReason::ParseError));
+  EXPECT_THAT(view.hasLimitError(), Eq(result.limitExceeded));
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    Edits, FailureReasonTest,
+    testing::Combine(testing::Values(FailureCase{"NameOfALimitInATag",
+                                                 [](SourceView::Options&) {},
+                                                 {"<b/>", "<limit exceeded/>"},
+                                                 SourceEditFailureReason::ParseError},
+                                     FailureCase{"Nodes",
+                                                 [](SourceView::Options& options) {
+                                                   options.parseOptions.maximumTreeNodes = 4;
+                                                 },
+                                                 {"<b/>", "<b/><b/>"},
+                                                 SourceEditFailureReason::TreeNodeLimit},
+                                     FailureCase{"Depth",
+                                                 [](SourceView::Options& options) {
+                                                   options.parseOptions.maximumTreeDepth = 3;
+                                                 },
+                                                 {"<b/>", "<b><b><b/></b></b>"},
+                                                 SourceEditFailureReason::TreeDepthLimit},
+                                     FailureCase{"References",
+                                                 [](SourceView::Options& options) {
+                                                   options.maxEntitySubstitutions = 1;
+                                                 },
+                                                 {"<b/>", "<b class=\"&e;&e;\"/>"},
+                                                 SourceEditFailureReason::EntitySubstitutionLimit},
+                                     FailureCase{"Attributes",
+                                                 [](SourceView::Options&) {},
+                                                 {"<b/>", "<b" + ManyAttributes("c", 1001) + "/>"},
+                                                 SourceEditFailureReason::ParsedPayloadLimit}),
+                     testing::Bool()),
+    [](const testing::TestParamInfo<FailureReasonTest::ParamType>& info) {
+      return std::get<0>(info.param).name + (std::get<1>(info.param) ? "_WhileTyping" : "_AtOnce");
+    });
+
+/// The message about a second root element has its name.
+TEST(SourceSyntaxDraft, SecondRootWithTheNameOfALimit) {
+  for (const std::string_view tag : {"<limit/>", "<entity/>", "<maximum-depth/>"}) {
+    SCOPED_TRACE(tag);
+    SourceView view = OpenView(InSvg("<g/>"));
+    EXPECT_THAT(ApplyToPane(view, {"</svg>", "</svg>" + std::string(tag)}), IsSyntaxDraft());
+    EXPECT_THAT(view.hasLimitError(), Eq(false));
+  }
 }
 
 TEST(SourceSizeLimit, CountsDrafts) {
