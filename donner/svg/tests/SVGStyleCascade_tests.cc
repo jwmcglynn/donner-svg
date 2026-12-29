@@ -895,6 +895,33 @@ TEST(SVGStyleCascadeTests, CustomPropertySourceMapsInlineXmlReferencesAndLiveEdi
   EXPECT_EQ(uppercase->end, FileOffset::Offset(view.sourceText().find("--Tone: blue") + 6));
 }
 
+// The positions are those of the accepted text, which a draft does not change.
+TEST(SVGStyleCascadeTests, StyleSourceIsFoundBesideADraft) {
+  source::SourceView view = OpenSubtree(R"svg(
+    <style>rect { --tone: red; fill: var(--tone); }</style>
+    <rect id="target"/>
+  )svg");
+  const std::size_t rule = view.sourceText().find("rect {");
+  const std::size_t name = view.sourceText().find("--tone");
+  const std::size_t style = view.sourceText().find("<style>");
+  ASSERT_TRUE(
+      view.applyEdit(source::SourceEdit{.start = style, .end = style, .replacement = "<x y\n"})
+          .keptAsDraft);
+  const auto target = view.document().querySelector("#target");
+  ASSERT_THAT(target, Optional(testing::_));
+  std::ignore = target->getComputedStyle();
+
+  EXPECT_THAT(CollectStylesheetRuleAtSourceOffset(view.document(), rule),
+              Optional(testing::Field(
+                  &SVGStylesheetRule::ruleSourceRange,
+                  Optional(testing::Field(&SourceRange::start, FileOffset::Offset(rule))))));
+  EXPECT_THAT(CollectStylesheetRules(view.document()), testing::SizeIs(1));
+  EXPECT_FALSE(HasAuthorStyleRulesOutsideQueries(view.document()));
+  EXPECT_THAT(FindCustomPropertyDeclaration(*target, "--tone"),
+              Optional(testing::Field(&SourceRange::start, FileOffset::Offset(name))));
+  EXPECT_THAT(HasPreparedCustomPropertyValue(*target, "--tone"), Optional(true));
+}
+
 TEST(SVGStyleCascadeTests, CustomPropertySourceTracksCompleteMergedInlineStyle) {
   source::SourceView view = OpenSubtree(R"svg(
     <rect id="target" style="fill: red; --Tone: blue !important; --tone: green" />
