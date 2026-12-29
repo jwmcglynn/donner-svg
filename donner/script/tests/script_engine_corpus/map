@@ -1,0 +1,2 @@
+const m = new Map([[NaN, 1]]); const w = new WeakMap(); w.set(m, m);
+for (const e of m) { m.delete(NaN); m.set({}, e); if (m.size > 3) break; }

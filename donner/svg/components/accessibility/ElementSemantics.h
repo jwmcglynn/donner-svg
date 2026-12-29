@@ -66,6 +66,14 @@ struct ElementSemantics {
 };
 
 /**
+ * Whether an element can take the focus, the same as \ref ElementSemantics::isFocusable but without
+ * reading the other semantics.
+ *
+ * @param element Element, not an instance in a shadow tree.
+ */
+bool IsFocusable(EntityHandle element);
+
+/**
  * Reads the semantics of the elements of one document. Languages are inherited, so the reader keeps
  * those of the ancestors that it has visited: each is visited once, whatever the order of the
  * elements is.

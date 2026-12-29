@@ -1,0 +1,451 @@
+#include "donner/script/ScriptEngine.h"
+
+#include <gmock/gmock.h>
+#include <gtest/gtest.h>
+
+#include <optional>
+#include <ostream>
+#include <string>
+#include <string_view>
+#include <thread>
+
+namespace donner::script {
+
+void PrintTo(const ScriptError& error, std::ostream* os) {
+  *os << error.type << ": " << error.message << " (line " << error.line.value_or(0) << ")";
+}
+
+namespace {
+
+using testing::AllOf;
+using testing::Eq;
+using testing::Field;
+using testing::HasSubstr;
+
+using testing::NotNull;
+using testing::Optional;
+using testing::SizeIs;
+
+auto IsError(ScriptErrorType type) {
+  return Optional(Field("type", &ScriptError::type, type));
+}
+
+auto IsException(testing::Matcher<std::string> message) {
+  return Optional(AllOf(Field("type", &ScriptError::type, ScriptErrorType::Exception),
+                        Field("message", &ScriptError::message, message)));
+}
+
+/// Get the value of an expression as text.
+std::string Evaluate(ScriptEngine& engine, std::string_view expression) {
+  const std::string code = "throw String(" + std::string(expression) + ")";
+  const std::optional<ScriptError> error = engine.run({.code = code});
+  return error ? error->message : "no value";
+}
+
+/// Options that end a script at the same place on every computer.
+ScriptOptions FixedTimeOptions() {
+  return {.limits = {.runTime = std::chrono::hours(1), .timeChecks = 1000}};
+}
+
+class ScriptEngineTest : public testing::Test {
+protected:
+  void SetUp() override { ASSERT_THAT(engine, NotNull()); }
+
+  std::unique_ptr<ScriptEngine> engine = ScriptEngine::Create(FixedTimeOptions());
+};
+
+TEST_F(ScriptEngineTest, RunsModernJavaScript) {
+  EXPECT_THAT(engine->run({.code = R"(
+    class Point { #x; constructor(x) { this.#x = x; } get x() { return this.#x; } }
+    const [first, ...rest] = [1, 2, 3].map((value) => value ** 2);
+    var result = `${new Point(first).x} ${rest} ${/b+/.exec("abbc")} ${JSON.stringify({a: null})}`;
+  )"}),
+              Eq(std::nullopt));
+  EXPECT_THAT(Evaluate(*engine, "result"), Eq(R"(1 4,9 bb {"a":null})"));
+}
+
+TEST_F(ScriptEngineTest, GlobalsStayForTheNextScript) {
+  EXPECT_THAT(engine->run({.code = "var count = 1; let other = 2;"}), Eq(std::nullopt));
+  EXPECT_THAT(engine->run({.code = "count += other;"}), Eq(std::nullopt));
+  EXPECT_THAT(Evaluate(*engine, "count"), Eq("3"));
+}
+
+TEST_F(ScriptEngineTest, ReportsTheExceptionWithItsLine) {
+  const std::optional<ScriptError> error =
+      engine->run({.code = "\n\nnull.property;", .name = "inline", .line = 10});
+  EXPECT_THAT(error, IsException(HasSubstr("TypeError")));
+  EXPECT_THAT(error->line, Optional(12));
+  EXPECT_FALSE(engine->stopped());
+}
+
+TEST_F(ScriptEngineTest, ReportsSyntaxErrors) {
+  const std::optional<ScriptError> error = engine->run({.code = "var a;\nvar = 1;"});
+  EXPECT_THAT(error, IsException(HasSubstr("SyntaxError")));
+  EXPECT_THAT(error->line, Optional(2));
+}
+
+TEST_F(ScriptEngineTest, ReportsValuesThatAreNotErrors) {
+  EXPECT_THAT(engine->run({.code = "throw 42"}), IsException(Eq("42")));
+  EXPECT_THAT(engine->run({.code = "throw undefined"}), IsException(Eq("undefined")));
+  EXPECT_THAT(engine->run({.code = "throw Symbol('a')"}), IsException(Eq("Unknown error")));
+  EXPECT_THAT(engine->run({.code = "throw {toString() { throw 1; }}"}),
+              IsException(Eq("Unknown error")));
+}
+
+TEST_F(ScriptEngineTest, LongMessagesAreCutBetweenCharacters) {
+  // Each character has three bytes, and 4096 is not a multiple of three.
+  const std::optional<ScriptError> error = engine->run({.code = "throw '\\u20ac'.repeat(5000)"});
+  EXPECT_THAT(error, IsException(SizeIs(4095)));
+}
+
+TEST_F(ScriptEngineTest, EmptyScriptDoesNothing) {
+  EXPECT_THAT(engine->run({.code = ""}), Eq(std::nullopt));
+}
+
+TEST_F(ScriptEngineTest, RunsPromiseCallbacks) {
+  EXPECT_THAT(engine->run({.code = R"(
+    var log = [];
+    (async () => { log.push(1); await null; log.push(3); })();
+    log.push(2);
+  )"}),
+              Eq(std::nullopt));
+  EXPECT_THAT(Evaluate(*engine, "log"), Eq("1,2,3"));
+}
+
+TEST_F(ScriptEngineTest, ReportsPromisesThatNobodyHandled) {
+  EXPECT_THAT(engine->run({.code = "Promise.reject('first'); Promise.reject('second');"}),
+              IsException(Eq("first")));
+  EXPECT_THAT(engine->run({.code = "Promise.reject('handled').catch(() => {});"}),
+              Eq(std::nullopt));
+}
+
+TEST_F(ScriptEngineTest, EndlessLoopReachesTheTimeLimit) {
+  EXPECT_THAT(engine->run({.code = "for (;;) {}"}), IsError(ScriptErrorType::TimeLimit));
+  EXPECT_TRUE(engine->stopped());
+  EXPECT_THAT(engine->memoryUsed(), Eq(0u));
+  EXPECT_THAT(engine->run({.code = "1"}), IsError(ScriptErrorType::Stopped));
+}
+
+TEST_F(ScriptEngineTest, ScriptCannotCatchTheTimeLimit) {
+  EXPECT_THAT(engine->run({.code = "for (;;) { try { for (;;) {} } catch {} finally {} }"}),
+              IsError(ScriptErrorType::TimeLimit));
+}
+
+TEST_F(ScriptEngineTest, SlowRegularExpressionReachesTheTimeLimit) {
+  EXPECT_THAT(engine->run({.code = "/^(a+)+$/.test('a'.repeat(50) + 'b')"}),
+              IsError(ScriptErrorType::TimeLimit));
+}
+
+TEST_F(ScriptEngineTest, EndlessLoopInAnErrorMessageReachesTheTimeLimit) {
+  EXPECT_THAT(engine->run({.code = "throw {toString() { for (;;) {} }}"}),
+              IsError(ScriptErrorType::TimeLimit));
+}
+
+TEST(ScriptEngine, RealTimeLimitEndsAnEndlessLoop) {
+  const auto engine = ScriptEngine::Create({.limits = {.runTime = std::chrono::milliseconds(20)}});
+  ASSERT_THAT(engine, NotNull());
+  EXPECT_THAT(engine->run({.code = "for (;;) {}"}), IsError(ScriptErrorType::TimeLimit));
+}
+
+/// Each script spends its time in a built-in function, or in an operator that is slow for its
+/// operands. Everything else in the script needs far fewer checks than the limit, so the script
+/// reaches it only if the slow part checks the time. Otherwise it succeeds, or runs into the
+/// timeout of the test.
+class ScriptBuiltInTimeTest : public testing::TestWithParam<std::string_view> {};
+
+TEST_P(ScriptBuiltInTimeTest, ReachesTheTimeLimit) {
+  const auto engine =
+      ScriptEngine::Create({.limits = {.runTime = std::chrono::hours(1), .timeChecks = 1000}});
+  ASSERT_THAT(engine, NotNull());
+  EXPECT_THAT(engine->run({.code = GetParam()}), IsError(ScriptErrorType::TimeLimit));
+  EXPECT_TRUE(engine->stopped());
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    Arrays, ScriptBuiltInTimeTest,
+    testing::Values("Array.prototype.reverse.call({length: 2 ** 53 - 1});",
+                    "Array.prototype.shift.call({length: 2 ** 53 - 1});",
+                    "Array.prototype.copyWithin.call({length: 2 ** 53 - 1}, 0, 1);",
+                    "Array.prototype.join.call({length: 2 ** 53 - 1});",
+                    "Array.prototype.flat.call({length: 2 ** 53 - 1});",
+                    "const list = []; list.length = 2 ** 32 - 1; list.sort();",
+                    "const list = []; list.length = 2 ** 32 - 1; list.slice(0);",
+                    "const list = []; list.length = 2 ** 32 - 1; list.concat(1);",
+                    "const list = []; list.length = 2 ** 32 - 1; JSON.stringify(list);",
+                    "const list = Array(1e5).fill('a'.repeat(4e6)); list.sort();",
+                    "const list = Array(1e4).fill(1); for (;;) ({...list});",
+                    "Array(1e5).fill('a'.repeat(4e4) + 'b').indexOf('a'.repeat(4e4) + 'c');",
+                    "Array(1e5).fill('a'.repeat(4e4) + 'b').includes('a'.repeat(4e4) + 'c');",
+                    "Array(1e5).fill('a'.repeat(4e4) + 'b').lastIndexOf('a'.repeat(4e4) + 'c');",
+                    "const all = {}; for (let i = 0; i < 1000; ++i) all['k' + i] = 1;"
+                    "eval('for (const key in all) break;'.repeat(4e3));",
+                    "String.raw({raw: {length: 2 ** 53 - 1}});"));
+
+INSTANTIATE_TEST_SUITE_P(
+    TextAndNumbers, ScriptBuiltInTimeTest,
+    testing::Values("'a'.repeat(4e6).includes('a'.repeat(2e6) + 'b');",
+                    "'a'.repeat(4e6).indexOf('a'.repeat(2e6) + 'b');",
+                    "'a'.repeat(4e6).lastIndexOf('a'.repeat(2e6) + 'b');",
+                    "'a'.repeat(4e6).split('a'.repeat(2e6) + 'b');",
+                    "'a'.repeat(4e6).replaceAll('a'.repeat(2e6) + 'b', '');",
+                    "Math.max(...Array(6e4).fill('1'.repeat(4e4)));",
+                    "Math.hypot(...Array(6e4).fill('1'.repeat(4e4)));",
+                    "String.fromCharCode(...Array(6e4).fill(' '.repeat(4e4)));",
+                    "'a'.replace(/(?<x>b)?a/, '$<'.repeat(2e5));",
+                    "''.concat.call(1, ...Array(6e4).fill('a'.repeat(3000)));",
+                    "const number = (1n << 16000n) - 1n; for (;;) number * number;",
+                    "const a = (1n << 32000n) - 1n, b = (1n << 16000n) - 1n; for (;;) a % b;",
+                    "const number = (1n << 16000n) - 1n; for (;;) `${number}`;"));
+
+/// Many statements in a row, with no loop or call between them.
+INSTANTIATE_TEST_SUITE_P(
+    Operators, ScriptBuiltInTimeTest,
+    testing::Values("let a = 'a', b = 'a'; for (let i = 0; i < 20; ++i) { a += a; b += b; } "
+                    "eval('a == b;'.repeat(4e4));",
+                    "let a = 'a', b = 'a'; for (let i = 0; i < 20; ++i) { a += a; b += b; } "
+                    "eval('a === b;'.repeat(4e4));",
+                    "let a = 'a', b = 'a'; for (let i = 0; i < 20; ++i) { a += a; b += b; } "
+                    "eval('a < b;'.repeat(4e4));",
+                    "const text = '1'.repeat(4e4); eval('+text;'.repeat(4e4));",
+                    "const text = '1'.repeat(4e4); eval('text - 0;'.repeat(4e4));",
+                    "const text = '1'.repeat(4e4); eval('text >>> 0;'.repeat(4e4));",
+                    "const text = '1'.repeat(4e4); eval('text & 0;'.repeat(4e4));",
+                    "const text = '9'.repeat(5000); eval('text == 1n;'.repeat(4e4));"));
+
+/// Each access follows a chain of 20000 prototypes to its end.
+class ScriptPrototypeChainTimeTest : public testing::TestWithParam<std::string_view> {};
+
+TEST_P(ScriptPrototypeChainTimeTest, ReachesTheTimeLimit) {
+  const auto engine =
+      ScriptEngine::Create({.limits = {.runTime = std::chrono::hours(1), .timeChecks = 1000}});
+  ASSERT_THAT(engine, NotNull());
+  // A call of a built-in function counts as many instructions, so this uses none.
+  ASSERT_THAT(engine->run({.code = "var o = {}, x = 1; function f() {} "
+                                   "for (let i = 0; i < 2e4; ++i) { f.prototype = o; o = new f; } "
+                                   "f.prototype = {};"}),
+              Eq(std::nullopt));
+  EXPECT_THAT(engine->run({.code = GetParam()}), IsError(ScriptErrorType::TimeLimit));
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    ScriptEngine, ScriptPrototypeChainTimeTest,
+    testing::Values("eval('o.x;'.repeat(4e3));", "eval('o.length;'.repeat(4e3));",
+                    "eval('o[\"x\"];'.repeat(4e3));", "eval('\"x\" in o;'.repeat(4e3));",
+                    "eval('o.x = 1; delete o.x;'.repeat(4e3));",
+                    "eval('({__proto__: o});'.repeat(4e3));",
+                    "eval('with (o) {' + 'x;'.repeat(4e3) + '}');",
+                    "eval('o instanceof f;'.repeat(4e3));", "[].concat(...Array(2e3).fill(o));",
+                    "const all = {}; for (let i = 0; i < 2e3; ++i) all['k' + i] = o; "
+                    "Object.defineProperties({}, all);",
+                    "const list = Array(2e3).fill(1); Object.setPrototypeOf(list, o); "
+                    "for (const key in list) list.length = 0;",
+                    "const pattern = /a/; "
+                    "pattern.exec = () => ({0: 'a', index: 0, length: 1, groups: o}); "
+                    "'a'.replace(pattern, '$<x>'.repeat(2e3));"));
+
+INSTANTIATE_TEST_SUITE_P(
+    LargeOperands, ScriptBuiltInTimeTest,
+    testing::Values(
+        "const list = []; for (let i = 0; i < 4e4; ++i) list[i * 7 + 1] = 1; "
+        "eval('list.length = 2e9; list.length = 1e9;'.repeat(4e3));",
+        "const text = '\\u0101'.repeat(1e5); eval('({[text + \"b\"]: 1});'.repeat(4e3));"));
+
+INSTANTIATE_TEST_SUITE_P(
+    Parsers, ScriptBuiltInTimeTest,
+    testing::Values(
+        "const code = '1+'.repeat(1e3) + '1'; for (;;) eval(code);",
+        // The parser looks ahead here and ignores errors that it meets.
+        "const code = '('.repeat(1e5); for (;;) { try { eval(code); } catch {} }",
+        "const text = '[' + '1,'.repeat(1e4) + '1]'; for (;;) JSON.parse(text);",
+        "let declare = '', use = ''; for (let i = 0; i < 1e4; ++i) { declare += 'var v' + i + ';'; "
+        "use += 'v' + i + ';'; } "
+        "eval('function f() {' + declare + 'return () => () => () => {' + use + '}}');",
+        "new RegExp('\\\\p{L}'.repeat(1e5), 'iu');",
+        "new RegExp('[' + '\\\\p{L}'.repeat(1e5) + ']', 'iv');",
+        "new RegExp('[' + '\\\\p{RGI_Emoji_Flag_Sequence}'.repeat(3e4) + ']', 'v');",
+        "new RegExp('^(a{20000})(?:' + '\\\\1b|'.repeat(200) + 'c)').test('a'.repeat(4e4));"));
+
+TEST(ScriptEngine, NormalizesManyCombiningMarks) {
+  const auto engine = ScriptEngine::Create(
+      {.limits = {.memoryBytes = 256 * 1024 * 1024, .runTime = std::chrono::hours(1)}});
+  ASSERT_THAT(engine, NotNull());
+  EXPECT_THAT(Evaluate(*engine, "'\\u0301\\u0316'.repeat(1e6).normalize('NFD').length"),
+              Eq("2000000"));
+}
+
+TEST(ScriptEngine, TimeLimitAlsoAppliesToAScriptThatTheEngineNeverChecks) {
+  const auto engine = ScriptEngine::Create({.limits = {.timeChecks = 0}});
+  ASSERT_THAT(engine, NotNull());
+  EXPECT_THAT(engine->run({.code = "1;"}), IsError(ScriptErrorType::TimeLimit));
+}
+
+TEST(ScriptEngine, SortsCombiningMarksByClassAndKeepsTheirOrder) {
+  const auto engine = ScriptEngine::Create();
+  ASSERT_THAT(engine, NotNull());
+  // The classes are 230 for U+0301 and U+0300, 220 for U+0316, and 0 for the letters.
+  EXPECT_THAT(Evaluate(*engine,
+                       "Array.from('a\\u0301\\u0316\\u0300b\\u0300\\u0301'.normalize('NFD'), "
+                       "(c) => c.charCodeAt(0).toString(16)).join()"),
+              Eq("61,316,301,300,62,300,301"));
+}
+
+TEST_F(ScriptEngineTest, ErrorTextThatHandlesItsOwnPromiseIsReported) {
+  EXPECT_THAT(engine->run({.code = "let done = false; const promise = Promise.reject({toString() {"
+                                   "  promise.catch(() => { done = true; }); return 'text'; }});"}),
+              IsException(Eq("text")));
+  // The callback belongs to the same run.
+  EXPECT_THAT(Evaluate(*engine, "done"), Eq("true"));
+}
+
+TEST_F(ScriptEngineTest, ErrorTextThatRejectsAnotherPromiseDoesNotAffectTheNextScript) {
+  EXPECT_THAT(engine->run({.code = "Promise.reject({toString() { Promise.reject('second'); "
+                                   "return 'first'; }});"}),
+              IsException(Eq("first")));
+  EXPECT_THAT(Evaluate(*engine, "1"), Eq("1"));
+}
+
+TEST_F(ScriptEngineTest, ErrorTextThatNeedsTooMuchMemoryReachesTheLimit) {
+  EXPECT_THAT(engine->run({.code = "Promise.reject({toString() { return 'a'.repeat(1e8); }});"}),
+              IsError(ScriptErrorType::MemoryLimit));
+  EXPECT_TRUE(engine->stopped());
+}
+
+TEST_F(ScriptEngineTest, IntegerThatIsTooLargeIsAnException) {
+  EXPECT_THAT(engine->run({.code = "1n << 100000n;"}), IsException(HasSubstr("RangeError")));
+  EXPECT_THAT(Evaluate(*engine, "2n ** 200n"),
+              Eq("1606938044258990275541962092341162602522202993782792835301376"));
+}
+
+TEST(ScriptEngine, EndlessPromiseCallbacksReachTheJobLimit) {
+  const auto engine = ScriptEngine::Create({.limits = {.runTime = std::chrono::hours(1)}});
+  ASSERT_THAT(engine, NotNull());
+  EXPECT_THAT(engine->run({.code = "const next = () => Promise.resolve().then(next); next();"}),
+              IsError(ScriptErrorType::PendingJobLimit));
+  EXPECT_TRUE(engine->stopped());
+}
+
+/// Each script needs too much memory in a different way.
+class ScriptMemoryTest : public testing::TestWithParam<std::string_view> {};
+
+TEST_P(ScriptMemoryTest, ReachesTheMemoryLimit) {
+  const auto engine = ScriptEngine::Create({.limits = {.runTime = std::chrono::hours(1)}});
+  ASSERT_THAT(engine, NotNull());
+  EXPECT_THAT(engine->run({.code = GetParam()}), IsError(ScriptErrorType::MemoryLimit));
+  EXPECT_TRUE(engine->stopped());
+  EXPECT_THAT(engine->memoryUsed(), Eq(0u));
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    Scripts, ScriptMemoryTest,
+    testing::Values("const list = []; for (;;) list.push({});",
+                    "let text = 'a'; for (;;) text = JSON.stringify(text + text);",
+                    "new Array(1e7).fill(0);",
+                    "const map = new Map(); for (let i = 0;; ++i) map.set(i, [i]);",
+                    // The script must not get away with handling the error.
+                    "for (;;) { try { const list = []; for (;;) list.push([]); } catch {} }",
+                    "try { 'a'.repeat(1e8); } catch {}"));
+
+TEST(ScriptEngine, TooLittleMemoryToStartIsNotACrash) {
+  bool started = false;
+  for (std::size_t memory = 0; memory <= 1024 * 1024; memory += 4099) {
+    const auto engine = ScriptEngine::Create({.limits = {.memoryBytes = memory}});
+    ASSERT_FALSE(started && engine == nullptr) << "Started with less memory than " << memory;
+    started = engine != nullptr;
+  }
+  EXPECT_TRUE(started);
+}
+
+TEST_F(ScriptEngineTest, EndlessRecursionIsAnExceptionThatTheScriptCanHandle) {
+  EXPECT_THAT(engine->run({.code = "const f = () => f() + 1; f();"}),
+              IsException(HasSubstr("RangeError")));
+  EXPECT_THAT(engine->run({.code = "const g = () => g() + 1; try { g(); } catch {}"}),
+              Eq(std::nullopt));
+  EXPECT_FALSE(engine->stopped());
+}
+
+TEST_F(ScriptEngineTest, OrdinaryRecursionFitsOnTheStack) {
+  EXPECT_THAT(engine->run({.code = "const f = (n) => n === 0 ? 0 : 1 + f(n - 1);"}),
+              Eq(std::nullopt));
+  EXPECT_THAT(Evaluate(*engine, "f(100)"), Eq("100"));
+}
+
+TEST_F(ScriptEngineTest, StringThatIsTooLongIsAnException) {
+  // The parts of the string are shared, so it reaches the longest length with little memory.
+  EXPECT_THAT(engine->run({.code = "let text = 'a'; for (;;) text += text;"}),
+              IsException(HasSubstr("string too long")));
+  EXPECT_FALSE(engine->stopped());
+}
+
+TEST_F(ScriptEngineTest, DeeplyNestedSourceIsAnException) {
+  const std::string nested = std::string(200'000, '(') + "1" + std::string(200'000, ')');
+  EXPECT_THAT(engine->run({.code = nested}), IsError(ScriptErrorType::Exception));
+  EXPECT_THAT(engine->run({.code = "new RegExp('('.repeat(100000) + ')'.repeat(100000))"}),
+              IsError(ScriptErrorType::Exception));
+}
+
+TEST(ScriptEngine, LongSourceDoesNotRun) {
+  const auto engine = ScriptEngine::Create({.limits = {.sourceBytes = 10}});
+  ASSERT_THAT(engine, NotNull());
+  EXPECT_THAT(engine->run({.code = "var a = 100"}), IsError(ScriptErrorType::SourceTooLong));
+  EXPECT_FALSE(engine->stopped());
+  EXPECT_THAT(engine->run({.code = "var a = 10"}), Eq(std::nullopt));
+}
+
+TEST_F(ScriptEngineTest, TimeAndRandomNumbersAreFixedByDefault) {
+  constexpr std::string_view kExpression =
+      "[Date.now(), new Date().getTimezoneOffset(), Math.random(), Math.random()]";
+  const std::string first = Evaluate(*engine, kExpression);
+  EXPECT_THAT(first, testing::StartsWith("0,0,"));
+
+  const auto same = ScriptEngine::Create();
+  EXPECT_THAT(Evaluate(*same, kExpression), Eq(first));
+
+  const auto other = ScriptEngine::Create({.randomSeed = 1});
+  EXPECT_THAT(Evaluate(*other, kExpression), testing::Ne(first));
+}
+
+TEST(ScriptEngine, UsesTheClockOfTheApplication) {
+  std::int64_t seconds = 5;
+  const auto engine = ScriptEngine::Create({
+      .clock = [&] { return seconds * 1'000'000'000; },
+      .timezoneOffsetMinutes = -120,
+  });
+  ASSERT_THAT(engine, NotNull());
+  EXPECT_THAT(Evaluate(*engine, "Date.now()"), Eq("5000"));
+  seconds = 6;
+  EXPECT_THAT(Evaluate(*engine, "Date.now()"), Eq("6000"));
+  EXPECT_THAT(Evaluate(*engine, "new Date().getTimezoneOffset()"), Eq("-120"));
+}
+
+TEST_F(ScriptEngineTest, ModulesCannotBeImported) {
+  EXPECT_THAT(engine->run({.code = "import('fs');"}), IsError(ScriptErrorType::Exception));
+}
+
+TEST_F(ScriptEngineTest, CanMoveToAnotherThread) {
+  EXPECT_THAT(engine->run({.code = "var value = 1;"}), Eq(std::nullopt));
+  std::string result;
+  std::thread([&] { result = Evaluate(*engine, "value + 1"); }).join();
+  EXPECT_THAT(result, Eq("2"));
+}
+
+TEST_F(ScriptEngineTest, EnginesDoNotShareGlobals) {
+  const auto other = ScriptEngine::Create();
+  EXPECT_THAT(engine->run({.code = "var shared = 1;"}), Eq(std::nullopt));
+  EXPECT_THAT(Evaluate(*other, "typeof shared"), Eq("undefined"));
+}
+
+/// Everything that a script can reach by name. Review each new name: it is available to files that
+/// nobody has checked.
+TEST_F(ScriptEngineTest, OnlyTheseGlobalsExist) {
+  EXPECT_THAT(Evaluate(*engine, "Object.getOwnPropertyNames(globalThis).sort().join(' ')"),
+              Eq("AggregateError Array AsyncDisposableStack BigInt Boolean Date DisposableStack "
+                 "Error EvalError Function Infinity "
+                 "InternalError Iterator JSON Map Math NaN Number Object Promise RangeError "
+                 "ReferenceError Reflect RegExp Set String SuppressedError Symbol SyntaxError "
+                 "TypeError URIError WeakMap WeakSet decodeURI decodeURIComponent encodeURI "
+                 "encodeURIComponent escape eval globalThis isFinite isNaN parseFloat parseInt "
+                 "queueMicrotask undefined unescape"));
+}
+
+}  // namespace
+}  // namespace donner::script

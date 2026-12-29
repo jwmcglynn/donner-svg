@@ -34,6 +34,13 @@ const TransformComponent* BaseTransform(const Registry& registry, Entity entity)
 /// @param entity Target of the impending authored mutation.
 void RestoreAnimationPresentationForMutation(Registry& registry, Entity entity);
 
+/// Get the element that a `<use>` element shows. This includes an animated reference, also while
+/// \ref RestoreAnimationPresentationForMutation has put the authored one back.
+/// @param registry Document storage.
+/// @param use The `<use>` element.
+/// @return The referenced element, or null if the reference has no target in this document.
+Entity PresentedUseContent(Registry& registry, Entity use);
+
 /// Read the authored `href` of an element whose `href` an animation may currently override.
 /// @param handle Reference-bearing element.
 /// @return Authored reference, or nullopt when unset.

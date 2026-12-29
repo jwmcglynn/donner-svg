@@ -27,6 +27,7 @@
 #include "donner/base/xml/XMLDocument.h"
 #include "donner/base/xml/XMLNode.h"
 #include "donner/base/xml/components/AttributesComponent.h"
+#include "donner/svg/DomEvent.h"
 #include "donner/svg/SVG.h"
 #include "donner/svg/SVGAnimateElement.h"
 #include "donner/svg/SVGFEColorMatrixElement.h"
@@ -172,6 +173,18 @@ std::vector<RcString> OversizedList() {
   return {RcString(std::string(1024 * 1024, 'x'))};
 }
 
+/// Send an event from a listener of \p target that is running for the same event.
+template <typename TargetT>
+std::optional<DomError> SendAgainFromListener(TargetT target) {
+  std::optional<DomError> error;
+  const ListenerHandle listener = target.addEventListener(
+      "test", [&](DomEvent& event) { error = ErrorOf(target.dispatchEvent(event)); });
+  DomEvent event("test");
+  EXPECT_THAT(target.dispatchEvent(event), HoldsValue(true));
+  EXPECT_TRUE(target.removeEventListener(listener));
+  return error;
+}
+
 const ThrowingCall kThrowingCalls[] = {
     {"SVGGraphicsElement.h", "requiredExtensions", DomErrorType::OperationError,
      [](Fixture& f) { return ErrorOf(OversizedElement(f).requiredExtensions()); }},
@@ -274,6 +287,10 @@ const ThrowingCall kThrowingCalls[] = {
      [](Fixture& f) { return ErrorOf(f.group().tryMatches("!")); }},
     {"SVGElement.h", "tryClosest", DomErrorType::SyntaxError,
      [](Fixture& f) { return ErrorOf(f.group().tryClosest("!")); }},
+    {"SVGElement.h", "dispatchEvent", DomErrorType::InvalidStateError,
+     [](Fixture& f) { return SendAgainFromListener(f.group()); }},
+    {"SVGDocument.h", "dispatchEvent", DomErrorType::InvalidStateError,
+     [](Fixture& f) { return SendAgainFromListener(f.document); }},
     {"SVGDocument.h", "tryQuerySelector", DomErrorType::SyntaxError,
      [](Fixture& f) { return ErrorOf(f.document.tryQuerySelector("!")); }},
     {"SVGDocument.h", "tryQuerySelectorAll", DomErrorType::SyntaxError,
@@ -389,7 +406,9 @@ TEST(DomErrors, EveryMethodThatReturnsADomErrorIsInTheTable) {
   const std::regex declaration(R"(DomError\s*>\s+(\w+)\s*\()");
   for (const auto& entry : std::filesystem::directory_iterator(directory)) {
     const std::string name = entry.path().filename().string();
-    const bool internal = name == "SVGQuerySelector.h" || name == "FilterAttributes.h";
+    // The function in DomEvent.h is private, and both dispatchEvent methods return its result.
+    const bool internal =
+        name == "SVGQuerySelector.h" || name == "FilterAttributes.h" || name == "DomEvent.h";
     if (entry.path().extension() != ".h" || internal) {
       continue;
     }
