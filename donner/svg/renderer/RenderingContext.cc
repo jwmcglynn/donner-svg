@@ -2818,7 +2818,7 @@ void InstantiateMainShadowTrees(Registry& registry, ParseWarningSink& warningSin
       }
     } else if (shadowTreeComponent.mainHref()) {
       const RcString href = shadowTreeComponent.mainHref().value();
-      if (Reference(href).isExternal()) {
+      if (Reference(href).isExternal(registry)) {
         AttachExternalUse(registry, entity, href, warningSink);
       } else {
         ParseDiagnostic err;
@@ -2839,7 +2839,7 @@ bool IsDormantDefinitionUse(Registry& registry, Entity entity,
     return false;
   }
   const std::optional<RcString> href = shadowTree.mainHref();
-  if (!href || Reference(*href).isExternal() || !shadowTree.mainTargetEntity(registry)) {
+  if (!href || Reference(*href).isExternal(registry) || !shadowTree.mainTargetEntity(registry)) {
     return false;
   }
   return IsUnpresentedDefinition(registry, entity);
@@ -4833,32 +4833,70 @@ void ScanTextChunkRange(const Registry& registry, Entity cur, const TextComponen
   }
 }
 
-void CollectFirstLetterCandidatesRecursive(Registry& registry, Entity cur, bool isRoot,
-                                           std::unordered_set<Entity>& out,
-                                           FirstLetterCandidateState& state,
-                                           FirstLetterScanCache& cache) {
-  if (state.done || IsHiddenForFirstLetterScan(registry, cur, isRoot, cache)) {
-    return;
+/// An element whose children \ref CollectFirstLetterCandidates still has to visit.
+struct FirstLetterScanFrame {
+  Entity entity = entt::null;     ///< Element with a \ref TextComponent.
+  Entity nextChild = entt::null;  ///< Next child to visit, or null after the last one.
+  std::size_t chunkBegin = 0;     ///< First text chunk that was not scanned yet.
+};
+
+/// Start the scan of \p cur. Returns nothing if its text and children do not count.
+std::optional<FirstLetterScanFrame> EnterFirstLetterScanFrame(Registry& registry, Entity cur,
+                                                              bool isRoot,
+                                                              std::unordered_set<Entity>& out,
+                                                              FirstLetterCandidateState& state,
+                                                              FirstLetterScanCache& cache) {
+  if (IsHiddenForFirstLetterScan(registry, cur, isRoot, cache)) {
+    return std::nullopt;
   }
   const auto* text = registry.try_get<TextComponent>(cur);
   if (!text) {
-    return;
+    return std::nullopt;
   }
   if (text->textChunks.empty()) {
     ScanDirectTextForFirstLetter(registry, cur, text->text, out, state);
   }
-  std::size_t chunkBegin = 0;
-  ForAllChildrenSplittingText(EntityHandle(registry, cur), [&](EntityHandle child) {
+  return FirstLetterScanFrame{
+      .entity = cur,
+      .nextChild = NextChildSplittingText(registry, cur, /*fromParent=*/true),
+  };
+}
+
+/// Add the elements whose text is part of the first letter of \p textRootEntity to \p out. Visits
+/// text and child elements in document order until \p state is done.
+void CollectFirstLetterCandidates(Registry& registry, Entity textRootEntity,
+                                  std::unordered_set<Entity>& out, FirstLetterCandidateState& state,
+                                  FirstLetterScanCache& cache) {
+  std::vector<FirstLetterScanFrame> stack;
+  if (const auto root =
+          EnterFirstLetterScanFrame(registry, textRootEntity, /*isRoot=*/true, out, state, cache)) {
+    stack.push_back(*root);
+  }
+
+  while (!stack.empty() && !state.done) {
+    FirstLetterScanFrame& frame = stack.back();
+    const auto& text = registry.get<TextComponent>(frame.entity);
+    const Entity child = frame.nextChild;
+    const std::size_t chunkEnd =
+        child != entt::null
+            ? FirstChunkAfterChild(text, EntityHandle(registry, child), frame.chunkBegin)
+            : text.textChunks.size();
+    ScanTextChunkRange(registry, frame.entity, text, frame.chunkBegin, chunkEnd, out, state);
+    if (child == entt::null) {
+      stack.pop_back();
+      continue;
+    }
     if (state.done) {
       return;
     }
-    const std::size_t chunkEnd = FirstChunkAfterChild(*text, child, chunkBegin);
-    ScanTextChunkRange(registry, cur, *text, chunkBegin, chunkEnd, out, state);
-    CollectFirstLetterCandidatesRecursive(registry, child.entity(), /*isRoot=*/false, out, state,
-                                          cache);
-    chunkBegin = chunkEnd;
-  });
-  ScanTextChunkRange(registry, cur, *text, chunkBegin, text->textChunks.size(), out, state);
+
+    frame.chunkBegin = chunkEnd;
+    frame.nextChild = NextChildSplittingText(registry, child, /*fromParent=*/false);
+    if (const auto childFrame =
+            EnterFirstLetterScanFrame(registry, child, /*isRoot=*/false, out, state, cache)) {
+      stack.push_back(*childFrame);
+    }
+  }
 }
 
 /// Returns the cached set of light-tree entities that may participate in `::first-letter` for
@@ -4879,8 +4917,7 @@ const std::unordered_set<Entity>& GetFirstLetterCandidateEntities(
     return it->second;
   }
   FirstLetterCandidateState state;
-  CollectFirstLetterCandidatesRecursive(registry, textRootEntity, /*isRoot=*/true, it->second,
-                                        state, cache);
+  CollectFirstLetterCandidates(registry, textRootEntity, it->second, state, cache);
   return it->second;
 }
 

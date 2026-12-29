@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
+import vm from "node:vm";
 import { PNG } from "pngjs";
 
 import {
@@ -26,6 +27,7 @@ const {
   wgpuDiagnosticOutcome,
   canvasCaptureImplicatesApplication,
   captureEditorPage,
+  armFailureCanvasEvidence,
   captureFailureCanvasEvidence,
   captureWithCanvasAccount,
   compareOverlayBitmap,
@@ -36,11 +38,14 @@ const {
   diagnoseCanvasAfterState,
   diagnosePostFailureGpuReadback,
   hasPresentedBasicShapesHostFrame,
+  installFailureCanvasEvidence,
   kFailureEvidenceBudgetMs,
+  kFailureEvidenceStepMs,
   kUnavailableCanvasAccount,
   readEditorPixelBoundsFromPng,
   readEditorResizePixelBounds,
   scoredFrameIsStable,
+  timeSampleOpen,
 } = require(path.resolve(process.env.DONNER_PRESENTATION_EVIDENCE));
 // The bundle loads this same module, so the timeout it recognizes is the one thrown here.
 const { errors } = require("@playwright/test");
@@ -427,8 +432,11 @@ test("failure canvas evidence stays within its bound when the page never answers
   assert.equal(typeof record.workers[0].askedAt, "number");
 });
 
-/** Capture failure evidence from a page with this state and these worker answers. */
-async function failureProgressForTest(pageState, workerAnswers, gpuSession) {
+/**
+ * Capture failure evidence from a page with this state and these worker answers. A function as the
+ * state receives the page's own state read and returns its answer.
+ */
+async function failureRecordForTest(pageState, workerAnswers, gpuSession, sampleOpen) {
   const outputDirectory = mkdtempSync(path.join(scratchRoot, "failure-progress-"));
   const testInfo = {
     testId: "failure-progress",
@@ -438,8 +446,9 @@ async function failureProgressForTest(pageState, workerAnswers, gpuSession) {
   };
   const answers = [pageState, { error: "no canvas", pngBase64: null }];
   const page = {
-    evaluate: () => {
+    evaluate: (read) => {
       const answer = answers.shift();
+      if (typeof answer === "function") return Promise.resolve(answer(read));
       return answer === null ? new Promise(() => {}) : Promise.resolve(answer);
     },
     screenshot: async () => Buffer.from("screenshot"),
@@ -448,11 +457,22 @@ async function failureProgressForTest(pageState, workerAnswers, gpuSession) {
         evaluate: () => (answer === null ? new Promise(() => {}) : Promise.resolve(answer)),
       })),
   };
-  await captureFailureCanvasEvidence(page, testInfo, 50, undefined, undefined, gpuSession);
-  const recordPath = testInfo.outputPath("failure-canvas-evidence.json");
-  const { startupStep, gpuProgress, workerAnswers: answered } = JSON.parse(
-    readFileSync(recordPath, "utf8"),
+  await captureFailureCanvasEvidence(
+    page,
+    testInfo,
+    50,
+    undefined,
+    undefined,
+    gpuSession,
+    sampleOpen,
   );
+  return JSON.parse(readFileSync(testInfo.outputPath("failure-canvas-evidence.json"), "utf8"));
+}
+
+/** The progress summary of \ref failureRecordForTest. */
+async function failureProgressForTest(pageState, workerAnswers, gpuSession) {
+  const record = await failureRecordForTest(pageState, workerAnswers, gpuSession);
+  const { startupStep, gpuProgress, workerAnswers: answered } = record;
   return { startupStep, gpuProgress, workerAnswers: answered };
 }
 
@@ -635,6 +655,225 @@ test("failure evidence says when the oldest unfinished submission left the timel
     (await failureProgressForTest(unstarted, [owner])).startupStep,
     "editor shell built, no frame drawn",
   );
+});
+
+test("failure evidence puts a sample click and its wait on the editor's activation clock", async () => {
+  const sampleOpen = { clickSentAt: at(2900), clickReturnedAt: at(3520), waitEndedAt: at(4521) };
+  const activeSample = { sampleId: "basic-shapes", activatedAtMs: 3529 };
+  const canvasSample = { id: "basic-shapes" };
+  const state = { timeOrigin: kPageOrigin, nowMs: 20_347, activeSample, canvasSample };
+  const answered = await failureRecordForTest(state, [], undefined, sampleOpen);
+  assert.deepEqual(answered.sampleOpen, {
+    clickSentAt: 2900,
+    clickReturnedAt: 3520,
+    waitEndedAt: 4521,
+    activeSample,
+    canvasSample,
+  });
+  // Without the page's clock origin the times stay on Node's clock.
+  const silent = await failureRecordForTest(null, [], undefined, sampleOpen);
+  assert.deepEqual(silent.sampleOpen, { ...sampleOpen, activeSample: null, canvasSample: null });
+  assert.equal("sampleOpen" in await failureRecordForTest(state, []), false);
+});
+
+test("failure evidence tells an opened sample from one the canvas does not show", async () => {
+  const activeSample = { sampleId: "basic-shapes", activatedAtMs: 3529 };
+  const canvasWith = (attributes) => ({ getAttribute: (name) => attributes[name] ?? null });
+  const sampleOpenOn = async (canvas) => {
+    const readState = (read) =>
+      vm.runInNewContext(`(${read})()`, {
+        window: { __donnerActiveSampleStats: activeSample },
+        document: { querySelector: (selector) => (selector === "canvas#canvas" ? canvas : null) },
+        performance: { timeOrigin: kPageOrigin, now: () => 20_347 },
+      });
+    const sampleOpen = { clickSentAt: at(2900) };
+    return (await failureRecordForTest(readState, [], undefined, sampleOpen)).sampleOpen;
+  };
+  const recorded = { clickSentAt: 2900, activeSample };
+  assert.deepEqual(
+    await sampleOpenOn(canvasWith({ "data-active-sample-id": "basic-shapes" })),
+    { ...recorded, canvasSample: { id: "basic-shapes" } },
+  );
+  assert.deepEqual(await sampleOpenOn(canvasWith({})), { ...recorded, canvasSample: { id: null } });
+  assert.deepEqual(
+    await sampleOpenOn(null),
+    { ...recorded, canvasSample: { error: "no canvas#canvas" } },
+  );
+});
+
+test("timing a sample open starts the wait after the click and keeps its failure", async () => {
+  const steps = [];
+  const failure = new Error("the sample did not open");
+  await assert.rejects(
+    timeSampleOpen(
+      { testId: "sample-open-order" },
+      async () => {
+        steps.push("click sent");
+        await Promise.resolve();
+        steps.push("click returned");
+      },
+      async () => {
+        steps.push("wait");
+        throw failure;
+      },
+    ),
+    failure,
+  );
+  assert.deepEqual(steps, ["click sent", "click returned", "wait"]);
+});
+
+/**
+ * Time one sample open and run the installed hook after the case, on a fake clock. Returns the
+ * sample open records that the hook printed, by prefix, and the files in the case's output folder.
+ */
+async function sampleOpenReports(t, { clickMs, waitMs, evaluate, status = "passed", outputPath }) {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: at(2900) });
+  const lines = [];
+  t.mock.method(console, "log", (line) => lines.push(line));
+  const outputDirectory = mkdtempSync(path.join(scratchRoot, "sample-open-"));
+  const testInfo = {
+    testId: "sample-open-report",
+    status,
+    expectedStatus: "passed",
+    timeout: 30_000,
+    errors: [],
+    outputPath: outputPath ?? ((name) => path.join(outputDirectory, name)),
+    attach: async () => {},
+  };
+  let afterCase;
+  installFailureCanvasEvidence({
+    beforeEach: () => {},
+    afterEach: (hook) => {
+      afterCase = hook;
+    },
+    info: () => testInfo,
+  });
+  const page = {
+    on: () => {},
+    evaluate,
+    screenshot: async () => Buffer.from("screenshot"),
+    workers: () => [],
+  };
+  armFailureCanvasEvidence(page, testInfo);
+  await timeSampleOpen(
+    testInfo,
+    async () => t.mock.timers.tick(clickMs),
+    async () => t.mock.timers.tick(waitMs),
+  );
+  const finished = afterCase();
+  // A page that answers does so before the clock reaches the bound of the read.
+  await new Promise(setImmediate);
+  t.mock.timers.tick(kFailureEvidenceStepMs);
+  await finished;
+  const printed = (prefix) =>
+    lines.filter((line) => line.startsWith(prefix))
+      .map((line) => JSON.parse(line.slice(prefix.length)));
+  return {
+    slow: printed("slow-sample-open "),
+    failure: printed("failure-sample-open "),
+    files: Object.fromEntries(
+      readdirSync(outputDirectory).filter((name) => name.endsWith(".json"))
+        .map((name) => [name, JSON.parse(readFileSync(path.join(outputDirectory, name), "utf8"))]),
+    ),
+  };
+}
+
+const kOpenedSample = {
+  activeSample: { sampleId: "basic-shapes", activatedAtMs: 3529 },
+  canvasSample: { id: "basic-shapes" },
+};
+const openedSamplePage = async () => ({ timeOrigin: kPageOrigin, ...kOpenedSample });
+
+test("a passed case prints and keeps a sample open that was slow", async (t) => {
+  for (const [clickMs, waitMs] of [[1, 1000], [1000, 1]]) {
+    await t.test(`click ${clickMs} ms, wait ${waitMs} ms`, async (t) => {
+      const record = {
+        clickSentAt: 2900,
+        clickReturnedAt: 2900 + clickMs,
+        waitEndedAt: 2900 + clickMs + waitMs,
+        ...kOpenedSample,
+      };
+      assert.deepEqual(
+        await sampleOpenReports(t, { clickMs, waitMs, evaluate: openedSamplePage }),
+        { slow: [record], failure: [], files: { "slow-sample-open.json": record } },
+      );
+    });
+  }
+});
+
+test("a passed case neither reports nor reads the page for a fast sample open", async (t) => {
+  let reads = 0;
+  const evaluate = async () => ++reads;
+  assert.deepEqual(
+    await sampleOpenReports(t, { clickMs: 400, waitMs: 600, evaluate }),
+    { slow: [], failure: [], files: {} },
+  );
+  assert.equal(reads, 0);
+});
+
+test("a page that cannot answer keeps a slow sample open from failing its case", async (t) => {
+  const answers = {
+    "never answers": () => new Promise(() => {}),
+    "is closed": () => Promise.reject(new Error("the page is closed")),
+  };
+  for (const [name, evaluate] of Object.entries(answers)) {
+    await t.test(`a page that ${name}`, async (t) => {
+      const record = {
+        clickSentAt: at(2900),
+        clickReturnedAt: at(3400),
+        waitEndedAt: at(3901),
+        activeSample: null,
+        canvasSample: null,
+      };
+      assert.deepEqual(
+        await sampleOpenReports(t, { clickMs: 500, waitMs: 501, evaluate }),
+        { slow: [record], failure: [], files: { "slow-sample-open.json": record } },
+      );
+    });
+  }
+});
+
+test("a slow sample open that cannot be written does not fail its case", async (t) => {
+  const errors = t.mock.method(console, "error", () => {});
+  const outputPaths = {
+    "no output folder": () => {
+      throw new Error("no output folder");
+    },
+    "a folder that is missing": (name) => path.join(scratchRoot, "missing", name),
+  };
+  for (const [name, outputPath] of Object.entries(outputPaths)) {
+    await t.test(name, async (t) => {
+      const before = errors.mock.callCount();
+      const { slow, files } = await sampleOpenReports(t, {
+        clickMs: 500,
+        waitMs: 501,
+        evaluate: openedSamplePage,
+        outputPath,
+      });
+      assert.equal(slow.length, 1);
+      assert.deepEqual(files, {});
+      assert.equal(errors.mock.callCount(), before + 1);
+    });
+  }
+});
+
+test("a failed case keeps its slow sample open only in the failure evidence", async (t) => {
+  const answers = [await openedSamplePage(), { error: "no canvas", pngBase64: null }];
+  const { slow, failure, files } = await sampleOpenReports(t, {
+    clickMs: 500,
+    waitMs: 501,
+    evaluate: async () => answers.shift(),
+    status: "failed",
+  });
+  const record = {
+    clickSentAt: 2900,
+    clickReturnedAt: 3400,
+    waitEndedAt: 3901,
+    ...kOpenedSample,
+  };
+  assert.deepEqual({ slow, failure }, { slow: [], failure: [record] });
+  assert.deepEqual(Object.keys(files), ["failure-canvas-evidence.json"]);
+  assert.deepEqual(files["failure-canvas-evidence.json"].sampleOpen, record);
 });
 
 test("a frame account read that never settles records the account as unavailable", async () => {

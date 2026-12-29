@@ -43,7 +43,8 @@ donner_cc_test(
     ],
 )
 
-# Also runs under ThreadSanitizer, as ci_tsan_svg_element_lifetime_tests.
+# Also runs with threading compiled out, as ci_no_threads_svg_element_lifetime_tests,
+# and under ThreadSanitizer, as ci_tsan_svg_element_lifetime_tests.
 donner_cc_test(
     name = "svg_element_lifetime_tests",
     srcs = [
@@ -51,6 +52,7 @@ donner_cc_test(
     ],
     deps = [
         "//donner/base:base_test_utils",
+        "//donner/base:threading_config",
         "//donner/base/xml:xml_writer",
         "//donner/svg",
         "//donner/svg/graph",
@@ -95,6 +97,7 @@ donner_cc_test(
     ],
     deps = [
         "//donner/base:base_test_utils",
+        "//donner/base:threading_config",
         "//donner/svg",
         "//donner/svg/components/animation:animation_system",
         "@com_google_gtest//:gtest_main",
@@ -195,6 +198,7 @@ donner_cc_test(
     ],
 )
 
+# Also runs with threading compiled out, as ci_no_threads_svg_core_dom_tests.
 donner_cc_test(
     name = "svg_core_dom_tests",
     size = "small",
@@ -233,6 +237,7 @@ donner_cc_test(
         "//donner/base:base_test_utils",
         "//donner/base:optional_test_utils",
         "//donner/base:runfiles",
+        "//donner/base:threading_config",
         "//donner/css:core",
         "//donner/svg",
         "//donner/svg/components/resources:resource_manager_context",
@@ -335,6 +340,7 @@ donner_cc_test(
     ],
 )
 
+# Also runs with threading compiled out, as ci_no_threads_svg_core_render_tests.
 donner_cc_test(
     name = "svg_core_render_tests",
     size = "small",
@@ -367,6 +373,7 @@ donner_cc_test(
     deps = [
         ":parser_test_utils",
         "//donner/base:base_test_utils",
+        "//donner/base:threading_config",
         "//donner/base/encoding:base64",
         "//donner/base/xml:xml_writer",
         "//donner/css:core",

@@ -20,7 +20,13 @@ THREADING_DISABLED_VARIANT_TESTS = {
         "render_worker_tests",
         "rnr_replay_tests",
     ),
-    "donner/svg/renderer/tests": ("renderer_options_tests",),
-    "donner/svg/tests": ("svg_document_threading_mode_tests",),
+    "donner/svg/components/resources/tests": ("sub_document_cache_tests",),
+    "donner/svg/renderer/tests": ("renderer_options_tests", "renderer_public_api_tests"),
+    "donner/svg/tests": (
+        "svg_core_dom_tests",
+        "svg_core_render_tests",
+        "svg_document_threading_mode_tests",
+        "svg_element_lifetime_tests",
+    ),
     "donner/svg/tool": ("donner_svg_tool_threads_tests",),
 }

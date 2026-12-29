@@ -1,7 +1,6 @@
 /// @file
 /// Joined sideways runs and font-derived decoration bands in vertical text.
 #include <gmock/gmock.h>
-#include <gtest/gtest-spi.h>
 #include <gtest/gtest.h>
 
 #include <algorithm>
@@ -610,10 +609,9 @@ TEST_F(MixedVerticalTextConvergence, SidewaysRunMatchesRotatedHorizontalComposit
   const auto expected = RenderDocumentWithActiveBackend(expectedDocument);
   auto emptyDocument = instantiateSubtree("<g/>", {}, {320, 320});
   const auto transparent = RenderDocumentWithActiveBackend(emptyDocument);
-  EXPECT_NONFATAL_FAILURE(
-      editor::tests::CompareBitmapToBitmap(expected, transparent, "mixed_rotated_run_visible",
-                                           editor::tests::PixelmatchIdentityParams()),
-      "pixels differ");
+  EXPECT_THAT(
+      editor::tests::IdentityMismatchCount(expected, transparent, "mixed_rotated_run_visible"),
+      testing::Gt(0));
   editor::tests::CompareBitmapToBitmap(actual, expected, "mixed_rotated_horizontal_run",
                                        editor::tests::PixelmatchIdentityParams());
 }
@@ -1148,10 +1146,9 @@ TEST(MixedVerticalDecoration, SidewaysUnderlineMatchesAnExplicitFontDerivedBand)
         std::string(kGlyphs) + "<rect x='26.875' y='10' width='6.25' height='20'/>");
     const auto wrongSide = tests::RenderDecorationScene(
         std::string(kGlyphs) + "<rect x='53.125' y='10' width='6.25' height='20'/>");
-    EXPECT_NONFATAL_FAILURE(
-        editor::tests::CompareBitmapToBitmap(expected, wrongSide, "vertical_band_wrong_side",
-                                             editor::tests::PixelmatchIdentityParams()),
-        "pixels differ");
+    EXPECT_THAT(
+        editor::tests::IdentityMismatchCount(expected, wrongSide, "vertical_band_wrong_side"),
+        testing::Gt(0));
     editor::tests::CompareBitmapToBitmap(actual, expected, "vertical_font_underline_band",
                                          editor::tests::PixelmatchIdentityParams());
   }
@@ -1165,10 +1162,9 @@ TEST(MixedVerticalDecoration, AuthoredHorizontalRotationRetainsSeparateGlyphBand
       "<rect x='17.5' y='20' width='1' height='10'/>"
       "<rect x='27.5' y='20' width='1' height='10'/>");
   const auto transparent = tests::RenderDecorationScene("");
-  EXPECT_NONFATAL_FAILURE(
-      editor::tests::CompareBitmapToBitmap(expected, transparent, "horizontal_rotated_band_visible",
-                                           editor::tests::PixelmatchIdentityParams()),
-      "pixels differ");
+  EXPECT_THAT(editor::tests::IdentityMismatchCount(expected, transparent,
+                                                   "horizontal_rotated_band_visible"),
+              testing::Gt(0));
   editor::tests::CompareBitmapToBitmap(actual, expected, "horizontal_authored_rotation_bands",
                                        editor::tests::PixelmatchIdentityParams());
 }

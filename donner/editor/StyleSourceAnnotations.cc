@@ -198,12 +198,14 @@ bool AppendFragmentReference(std::vector<FragmentReference>* references,
   return true;
 }
 
-/// Append the `url()` references in \p values. Returns false once \p budget is exhausted.
-bool AppendUrlFragmentReferences(std::span<const css::ComponentValue> values,
+/// Append the `url()` references in \p values to elements in the document of \p registry. Returns
+/// false once \p budget is exhausted.
+bool AppendUrlFragmentReferences(const Registry& registry,
+                                 std::span<const css::ComponentValue> values,
                                  std::string_view cssText,
                                  std::optional<svg::SVGElement> referencingElement,
                                  std::vector<FragmentReference>* references, FanoutBudget* budget) {
-  VisitCssSourceReferences(values, cssText, [&](const CssSourceReference& reference) {
+  VisitCssSourceReferences(registry, values, cssText, [&](const CssSourceReference& reference) {
     return reference.kind != CssSourceReference::Kind::FragmentUrl ||
            AppendFragmentReference(references, reference.name, referencingElement, budget);
   });
@@ -410,6 +412,7 @@ void AppendAttributeFragmentReferences(const svg::SVGElement& element,
     return;
   }
 
+  const Registry& registry = *element.entityHandle().registry();
   for (const xml::XMLQualifiedNameRef& attrName : xmlNode->attributes()) {
     if (budget->exhausted) {
       return;
@@ -421,17 +424,17 @@ void AppendAttributeFragmentReferences(const svg::SVGElement& element,
 
     const std::string_view value = *attrValue;
     if (attrName.name == "href") {
-      std::ignore = AppendFragmentReference(references, svg::Reference(*attrValue).sameDocumentId(),
-                                            element, budget);
+      std::ignore = AppendFragmentReference(
+          references, svg::Reference(*attrValue).sameDocumentId(registry), element, budget);
     } else if (IsAnimatedHrefAttribute(*xmlNode, attrName)) {
-      std::ignore =
-          VisitAnimatedHrefTargets(attrName, value, [&](const AnimatedHrefReference& reference) {
+      std::ignore = VisitAnimatedHrefTargets(
+          registry, attrName, value, [&](const AnimatedHrefReference& reference) {
             return AppendFragmentReference(references, reference.id, element, budget);
           });
     } else if (value.find('(') != std::string_view::npos &&
                value.find_first_of("#\\") != std::string_view::npos) {
-      std::ignore = AppendUrlFragmentReferences(css::parser::ValueParser::Parse(value), value,
-                                                element, references, budget);
+      std::ignore = AppendUrlFragmentReferences(registry, css::parser::ValueParser::Parse(value),
+                                                value, element, references, budget);
     }
   }
 }
@@ -450,12 +453,13 @@ void AppendStylesheetFragmentReferences(std::span<const svg::SVGStylesheetRule> 
       continue;
     }
 
+    const Registry& registry = *rule.stylesheetElement->entityHandle().registry();
     svg::VisitAuthoredStylesheetDeclarations(
         *rule.stylesheetElement, rule.ruleIndex, *rule.ruleCssRange,
         [&](std::string_view cssText, std::span<const css::Declaration> declarations) {
           for (const css::Declaration& declaration : declarations) {
-            if (!AppendUrlFragmentReferences(declaration.values, cssText, std::nullopt, references,
-                                             budget)) {
+            if (!AppendUrlFragmentReferences(registry, declaration.values, cssText, std::nullopt,
+                                             references, budget)) {
               return;
             }
           }
@@ -977,9 +981,12 @@ StyleSourceAnnotations ComputeStyleSourceAnnotations(svg::SVGDocument& document,
   });
 }
 
-DetachedStyleSourceAnnotations ComputeDetachedStyleSourceAnnotations(std::string source) {
+DetachedStyleSourceAnnotations ComputeDetachedStyleSourceAnnotations(std::string source,
+                                                                     const RcString& documentUrl) {
   ParseWarningSink warnings;
-  auto parseResult = svg::parser::SVGParser::ParseSVG(source, warnings);
+  svg::SVGDocument::Settings settings;
+  settings.documentUrl = documentUrl;
+  auto parseResult = svg::parser::SVGParser::ParseSVG(source, warnings, {}, std::move(settings));
   if (parseResult.hasError()) {
     return {};
   }

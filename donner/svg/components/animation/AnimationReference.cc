@@ -70,8 +70,9 @@ Entity FindAnimationReferenceByUrl(Registry& registry, std::string_view href,
   }
   const Reference reference{RcString(href)};
   const RcString id = reference.decodedFragment();
-  return reference.isExternal() || id.empty() ? Entity(entt::null)
-                                              : FindAnimationReference(registry, id, budget);
+  return reference.isExternal(registry) || id.empty()
+             ? Entity(entt::null)
+             : FindAnimationReference(registry, id, budget);
 }
 
 }  // namespace donner::svg::components
