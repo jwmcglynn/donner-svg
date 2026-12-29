@@ -5071,6 +5071,11 @@ bool PropertyRegistry::supportsDeclaration(const css::Declaration& declaration) 
   return IsSupportedAt(declaration, css::Specificity());
 }
 
+std::optional<css::Declaration> PropertyRegistry::withStyleAttributeUnit(
+    const css::Declaration& declaration) {
+  return WithSizeUnit(declaration);
+}
+
 bool PropertyRegistry::supportsStyleAttributeDeclaration(const css::Declaration& declaration) {
   return IsSupportedAt(declaration, css::Specificity::StyleAttribute());
 }

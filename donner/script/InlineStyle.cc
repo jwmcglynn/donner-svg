@@ -67,7 +67,8 @@ InlineStyle::InlineStyle(std::string_view attribute) {
   for (const css::Declaration& declaration : parsed) {
     const auto it = applying.find(declaration.name);
     if (it != applying.end() && it->second == &declaration) {
-      declarations_.push_back(FromCss(declaration));
+      const auto withUnit = svg::PropertyRegistry::withStyleAttributeUnit(declaration);
+      declarations_.push_back(FromCss(withUnit ? *withUnit : declaration));
     }
   }
 }

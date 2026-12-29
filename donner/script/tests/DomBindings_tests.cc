@@ -213,6 +213,16 @@ INSTANTIATE_TEST_SUITE_P(
                        " [a.style.r, a.getAttribute('style'),"
                        "  (a.style.fill = 'blue', a.getAttribute('style'))])",
                        ",r: -5px; fill: red,fill: blue;"},
+        ExpressionCase{"SizeWithoutUnitInAttribute",
+                       "(a.setAttribute('style', 'width: 100; height: 0'),"
+                       " [a.style.width, a.style.height, a.getAttribute('style'),"
+                       "  (a.style.fill = 'red', a.style.width), a.getAttribute('style')])",
+                       "100px,0,width: 100; height: 0,100px,"
+                       "width: 100px; height: 0; fill: red;"},
+        ExpressionCase{"ImportantSizeWithoutUnitInAttribute",
+                       "(a.setAttribute('style', 'width: 100 !important'), a.style.fill = 'red',"
+                       " [a.style.getPropertyPriority('width'), a.getAttribute('style')])",
+                       "important,width: 100px !important; fill: red;"},
         ExpressionCase{"StopOpacity",
                        "(a.style.stopOpacity = 0.5,"
                        " [a.style['stop-opacity'], a.style.getPropertyValue('stop-opacity')])",

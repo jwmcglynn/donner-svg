@@ -129,11 +129,13 @@ TEST(InlineStyleTest, InvalidGeometryDeclarationsDoNotCount) {
   EXPECT_THAT(style.toText(), Eq("r: 5px; fill: blue;"));
 }
 
-// The attribute may give a size without a unit, so a change of another property must keep it.
-TEST(InlineStyleTest, KeepsASizeWithoutAUnit) {
+// The attribute may give a size without a unit, which counts as pixels.
+TEST(InlineStyleTest, GivesASizeWithoutAUnitItsUnit) {
   InlineStyle style("width: 100; height: -5; fill: red");
   EXPECT_TRUE(style.set("fill", "blue", false));
-  EXPECT_THAT(style.toText(), Eq("width: 100; fill: blue;"));
+  EXPECT_THAT(style.toText(), Eq("width: 100px; fill: blue;"));
+  EXPECT_THAT(InlineStyle("width: 1.5 !important; height: 0").toText(),
+              Eq("width: 1.5px !important; height: 0;"));
 }
 
 TEST(InlineStyleTest, OnlyTheEmptyStringRemovesAProperty) {
