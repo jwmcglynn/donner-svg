@@ -406,6 +406,9 @@ inline constexpr double kTrackpadPanPixelsPerScrollUnit = 10.0;
 inline constexpr char kXrayPopup[] = "Objects under pointer##xray";
 inline constexpr double kXrayHoldSeconds = 0.35;
 inline constexpr double kXrayHoldMaxFrameSeconds = 0.1;
+/// Longest wait for the next frame of a held press. It is shorter than `kXrayHoldMaxFrameSeconds`,
+/// so that the whole time between two frames counts although a frame starts a bit later than asked.
+inline constexpr double kXrayHoldWakeSeconds = 0.05;
 inline constexpr ImU32 kXrayGreen = IM_COL32(83, 249, 147, 255);
 inline constexpr double kXrayDragThresholdScreenPx = 2.0;
 inline constexpr double kSelectMarqueeHoldDelaySeconds = 0.20;

@@ -2292,8 +2292,21 @@ void EditorShell::chooseXrayHit(std::size_t index, bool additive) {
   requestRenderAtEndOfFrame_ = true;
 }
 
+bool EditorShell::xrayHeldOrWake(bool heldAtLastFrame) {
+  // INVARIANT: The frame that reaches the time does not open the list. It can end a long gap
+  // between two frames, and a pointer move from that gap needs one more frame to arrive.
+  const double remaining = kXrayHoldSeconds - xrayHeldSeconds_;
+  if (heldAtLastFrame && remaining <= 0.0) {
+    return true;
+  }
+  selectionFlyoutWakeSeconds_ =
+      static_cast<float>(std::clamp(remaining, 0.0, kXrayHoldWakeSeconds));
+  return false;
+}
+
 bool EditorShell::handleXrayPress(bool eligible, const Vector2d& currentPoint,
                                   double pixelsPerDocUnit) {
+  const bool heldAtLastFrame = xrayHeldSeconds_ >= kXrayHoldSeconds;
   const ImGuiIO& io = ImGui::GetIO();
   xrayHeldSeconds_ = internal::AdvanceXrayHold(xrayHeldSeconds_, io.MouseDownDurationPrev[0],
                                                io.MouseDownDuration[0]);
@@ -2315,10 +2328,7 @@ bool EditorShell::handleXrayPress(bool eligible, const Vector2d& currentPoint,
   if (!ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
     chooseXrayHit(0, pending->modifiers.shift);
   } else {
-    const double remaining = kXrayHoldSeconds - xrayHeldSeconds_;
-    if (remaining > 0.0) {
-      selectionFlyoutWakeSeconds_ =
-          static_cast<float>(std::min(remaining, kXrayHoldMaxFrameSeconds));
+    if (!xrayHeldOrWake(heldAtLastFrame)) {
       return true;
     }
     xrayAdditive_ = pending->modifiers.shift;
