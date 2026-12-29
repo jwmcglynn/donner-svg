@@ -516,6 +516,108 @@ TEST(RefusedInsertions, NewElementCanBeInsertedLater) {
   EXPECT_THAT(DifferencesFromFreshParse(view, 0), IsEmpty());
 }
 
+using Replacements = std::vector<SourceView::ElementReplacement>;
+
+struct ReplacementCase {
+  std::string name;
+  /// Replacements in a document with `#a`, and `#b`, which has the child `#r`.
+  Replacements (*make)(SVGDocument& document);
+
+  friend std::ostream& operator<<(std::ostream& os, const ReplacementCase& param) {
+    return os << param.name;
+  }
+};
+
+SVGElement NewElement(SVGDocument& document, std::string_view tag) {
+  return SVGElement::CreateElement(document, tag).value();
+}
+
+/// A new element \p tag in \p parent.
+SVGElement NewChild(SVGElement parent, std::string_view tag) {
+  SVGDocument document = parent.ownerDocument();
+  SVGElement child = NewElement(document, tag);
+  EXPECT_THAT(parent.appendChild(child), Succeeds());
+  return child;
+}
+
+class RefusedReplacementTest : public testing::TestWithParam<ReplacementCase> {};
+
+/// Only new elements replace others, each one once, and nothing is replaced inside of them.
+TEST_P(RefusedReplacementTest, ChangesNothing) {
+  SourceView view = OpenView(InSvg("<g id=\"a\"/><g id=\"b\"><rect id=\"r\"/></g>"));
+  const Replacements replacements = GetParam().make(view.document());
+  const ViewState before = StateOf(view);
+
+  EXPECT_THAT(view.replaceElements(replacements), IsDomError(DomErrorType::HierarchyRequestError));
+
+  EXPECT_THAT(StateOf(view), Eq(before));
+  EXPECT_THAT(DifferencesInContent(view), IsEmpty());
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    Replacements, RefusedReplacementTest,
+    testing::Values(ReplacementCase{"ElementOfTheDocument",
+                                    [](SVGDocument& document) -> Replacements {
+                                      return {{.parent = document.svgElement(),
+                                               .original = Find(document, "#a"),
+                                               .replacement = Find(document, "#b")}};
+                                    }},
+                    ReplacementCase{"ChildOfTheOriginal",
+                                    [](SVGDocument& document) -> Replacements {
+                                      return {{.parent = document.svgElement(),
+                                               .original = Find(document, "#b"),
+                                               .replacement = Find(document, "#r")}};
+                                    }},
+                    ReplacementCase{"RootOfTheDocument",
+                                    [](SVGDocument& document) -> Replacements {
+                                      return {{.parent = document.svgElement(),
+                                               .original = Find(document, "#a"),
+                                               .replacement = document.svgElement()}};
+                                    }},
+                    ReplacementCase{"ElementOfTheDocumentWithAChange",
+                                    [](SVGDocument& document) -> Replacements {
+                                      return {{.parent = document.svgElement(),
+                                               .original = Find(document, "#a"),
+                                               .replacement = Find(document, "#b")},
+                                              {.parent = Find(document, "#b"),
+                                               .original = Find(document, "#r"),
+                                               .replacement = NewElement(document, "path")}};
+                                    }},
+                    ReplacementCase{"SameElementTwice",
+                                    [](SVGDocument& document) -> Replacements {
+                                      const SVGElement path = NewElement(document, "path");
+                                      return {{.parent = document.svgElement(),
+                                               .original = Find(document, "#a"),
+                                               .replacement = path},
+                                              {.parent = document.svgElement(),
+                                               .original = Find(document, "#b"),
+                                               .replacement = path}};
+                                    }},
+                    ReplacementCase{"ChildOfAReplacement",
+                                    [](SVGDocument& document) -> Replacements {
+                                      const SVGElement group = NewElement(document, "g");
+                                      const SVGElement circle = NewChild(group, "circle");
+                                      return {{.parent = document.svgElement(),
+                                               .original = Find(document, "#a"),
+                                               .replacement = group},
+                                              {.parent = group,
+                                               .original = circle,
+                                               .replacement = NewElement(document, "path")}};
+                                    }},
+                    ReplacementCase{"DescendantOfALaterReplacement",
+                                    [](SVGDocument& document) -> Replacements {
+                                      const SVGElement group = NewElement(document, "g");
+                                      const SVGElement inner = NewChild(group, "g");
+                                      const SVGElement circle = NewChild(inner, "circle");
+                                      return {{.parent = inner,
+                                               .original = circle,
+                                               .replacement = NewElement(document, "path")},
+                                              {.parent = document.svgElement(),
+                                               .original = Find(document, "#a"),
+                                               .replacement = group}};
+                                    }}),
+    [](const testing::TestParamInfo<ReplacementCase>& info) { return info.param.name; });
+
 /// A text or a comment has no children, and a name with a space is no name.
 TEST(RefusedXmlNodes, ChangeNothing) {
   SourceView view = OpenView(InSvg("<text id=\"t\">a<!--b--></text>"));
