@@ -2139,6 +2139,15 @@ ParseDiagnostic MovePartToPane(ParseDiagnostic diagnostic, std::size_t prefixByt
   return diagnostic;
 }
 
+/// Let \p diagnostic point to the \p size bytes at \p paneStart if it has no position.
+ParseDiagnostic PlaceInPane(ParseDiagnostic diagnostic, std::size_t paneStart, std::size_t size) {
+  if (!diagnostic.range.start.offset.has_value()) {
+    diagnostic.range =
+        SourceRange{FileOffset::Offset(paneStart), FileOffset::Offset(paneStart + size)};
+  }
+  return diagnostic;
+}
+
 std::size_t MapWrappedOffsetToPane(const SourceViewImpl& impl, const SiblingRun& run,
                                    std::size_t wrappedOffset) {
   const std::size_t basePane = PaneStartOf(impl.drafts, impl.activeFoldedDrafts, run.docStart,
@@ -3444,11 +3453,47 @@ bool AcceptAllDraftsOrExplain(SourceViewImpl& impl, SourceEditResult& outResult)
   return false;
 }
 
+/// Whether a draft contains a part of the pane text `[paneStart, paneEnd)`, or touches it if it is
+/// empty.
+bool HasDraftInPaneRange(const SourceDraftList& drafts, std::size_t paneStart,
+                         std::size_t paneEnd) {
+  std::size_t inserted = 0;
+  std::size_t removed = 0;
+  for (const SourceDraft& draft : drafts.entries()) {
+    const std::size_t start = draft.start + inserted - removed;
+    const std::size_t end = start + draft.text.size();
+    if (paneStart == paneEnd ? (start <= paneStart && paneEnd <= end)
+                             : (start < paneEnd && paneStart < end)) {
+      return true;
+    }
+    inserted += draft.text.size();
+    removed += draft.end - draft.start;
+  }
+  return false;
+}
+
+/// Try the drafts that had to wait while the user typed, after \p edit stayed a draft.
+void RetryWaitingDrafts(SourceViewImpl& impl, const SourceEdit& edit, SourceEditResult& result) {
+  if (!std::exchange(impl.hasDeferredDraftRetry, false) ||
+      impl.retryDraftsImpl(/*readWholeText=*/false) == 0) {
+    return;
+  }
+  if (!HasDraftInPaneRange(impl.drafts, edit.start, edit.start + edit.replacement.size())) {
+    result = SourceEditResult{};
+    result.accepted = true;
+  }
+  result.sourceVersion = impl.sourceVersion;
+}
+
 /// Read the whole pane text after an edit stayed a draft.
 ///
 /// @param impl View.
+/// @param edit Edit of the pane.
 /// @param result Result of the edit, which can get accepted now.
-void ReadWholeTextForDraft(SourceViewImpl& impl, SourceEditResult& result) {
+void ReadWholeTextForDraft(SourceViewImpl& impl, const SourceEdit& edit, SourceEditResult& result) {
+  if (result.keptAsDraft) {
+    RetryWaitingDrafts(impl, edit, result);
+  }
   if (!result.keptAsDraft) {
     return;
   }
@@ -3497,7 +3542,33 @@ bool DraftInRetryScope(const SourceDraft& draft,
   if (!docScope.has_value()) {
     return true;
   }
-  return draft.end >= docScope->first && draft.start <= docScope->second;
+  // INVARIANT: The limits count for the whole document, so a change anywhere can make room.
+  return draft.limitExceeded || (draft.end >= docScope->first && draft.start <= docScope->second);
+}
+
+/// Give a draft over a limit its new error after another try, once it is not the limit any more.
+void UpdateLimitError(SourceViewImpl& impl, const SourceDraft& tried,
+                      const SourceEditResult& result) {
+  if (!tried.limitExceeded || result.limitExceeded || !result.diagnostic.has_value() ||
+      impl.drafts.documentToPaneOffset(impl.sourceText.size()) > impl.options.maximumSourceSize) {
+    return;
+  }
+  std::vector<SourceDraft>& drafts = impl.drafts.mutableEntries();
+  const auto draft = std::ranges::find_if(drafts, [&tried](const SourceDraft& candidate) {
+    return candidate.start == tried.start && candidate.end == tried.end;
+  });
+  if (draft == drafts.end()) {
+    return;
+  }
+  if (HasNoVerdictOnText(result.failureReason)) {
+    draft->needsWholeText = true;
+    return;
+  }
+  const std::vector<std::pair<std::size_t, std::size_t>> range{{tried.start, tried.end}};
+  const std::size_t paneStart =
+      PaneStartOf(impl.drafts, range, tried.start, /*hasDraftsAtStart=*/false);
+  draft->diagnostic = PlaceInPane(*result.diagnostic, paneStart, tried.text.size());
+  draft->limitExceeded = false;
 }
 
 bool TryRetryOneDraft(SourceViewImpl& impl, const SourceDraft& draft) {
@@ -3512,6 +3583,9 @@ bool TryRetryOneDraft(SourceViewImpl& impl, const SourceDraft& draft) {
   const bool applied = ApplyResolvedEditCore(impl, draft.start, draft.end, draft.text,
                                              /*insertBeforePointDraft=*/false, result);
   impl.activeFoldedDrafts.clear();
+  if (!applied) {
+    UpdateLimitError(impl, draft, result);
+  }
   return applied;
 }
 
@@ -3808,15 +3882,12 @@ void RecordEditAsDraft(SourceViewImpl& impl, const SourceEdit& edit,
   }
   ParseDiagnostic diagnostic =
       result.diagnostic.value_or(ErrorInEdit("Source edit could not be applied"));
-  if (!diagnostic.range.start.offset.has_value()) {
-    const std::size_t paneStart =
-        resolved.foldedDraftRanges.empty()
-            ? edit.start
-            : PaneStartOf(impl.drafts, resolved.foldedDraftRanges, resolved.docStart,
-                          /*hasDraftsAtStart=*/false);
-    diagnostic.range = SourceRange{FileOffset::Offset(paneStart),
-                                   FileOffset::Offset(paneStart + resolved.replacement.size())};
-  }
+  const std::size_t paneStart =
+      resolved.foldedDraftRanges.empty()
+          ? edit.start
+          : PaneStartOf(impl.drafts, resolved.foldedDraftRanges, resolved.docStart,
+                        /*hasDraftsAtStart=*/false);
+  diagnostic = PlaceInPane(std::move(diagnostic), paneStart, resolved.replacement.size());
   RecordDraft(impl, resolved.docStart, resolved.docEnd, resolved.replacement,
               resolved.foldedDraftRanges, diagnostic, result.limitExceeded, result);
 }
@@ -3862,7 +3933,7 @@ void ApplyPreparedPaneEdit(SourceViewImpl& impl, const SourceEdit& edit,
     } else {
       RecordEditAsDraft(impl, edit, resolved, result);
       if (!edit.deferDraftRetry) {
-        ReadWholeTextForDraft(impl, result);
+        ReadWholeTextForDraft(impl, edit, result);
       }
     }
   }
