@@ -22,7 +22,9 @@
 namespace donner::svg::source {
 namespace {
 
+using testing::ElementsAre;
 using testing::Eq;
+using testing::Field;
 using testing::IsEmpty;
 using testing::Le;
 using testing::Optional;
@@ -135,6 +137,34 @@ TEST(SourceDrafts, KeepAnEarlierCanvasChange) {
   EXPECT_THAT(rect.type(), Eq(ElementType::Rect));
   EXPECT_THAT(rect.getAttribute("transform"), Optional(Eq("translate(7 9)")));
   EXPECT_THAT(view.sourceText(), Eq(InSvg("<rect id=\"e\" transform=\"translate(7 9)\"/>")));
+}
+
+/// A canvas edit that makes typed text valid changes the pane, and the document then accepts text
+/// that the pane has already.
+TEST(SourceDrafts, DeltasTellWhichOnesChangeThePane) {
+  SourceView view = OpenView(InSvg("<rect x=\"1\"/>"));
+  const std::size_t end = view.paneText().find("/>");
+  EXPECT_THAT(view.applyEdit(SourceEdit{.start = end, .end = end, .replacement = " x=\"2\""}),
+              IsSyntaxDraft());
+  std::string pane = view.paneText();
+  std::string source(view.sourceText());
+  (void)view.takePendingByteDeltas();
+
+  Find(view.document(), "rect").removeAttribute("x");
+
+  EXPECT_THAT(view.paneText(), Eq(InSvg("<rect x=\"2\"/>")));
+  EXPECT_THAT(view.sourceText(), Eq(view.paneText()));
+  const std::vector<SourceByteDelta> deltas = view.takePendingByteDeltas();
+  EXPECT_THAT(deltas, ElementsAre(Field(&SourceByteDelta::changesPane, true),
+                                  Field(&SourceByteDelta::changesPane, false)));
+  for (const SourceByteDelta& delta : deltas) {
+    source.replace(delta.start, delta.oldLength, delta.newText);
+    if (delta.changesPane) {
+      pane.replace(delta.paneStart, delta.oldLength, delta.newText);
+    }
+  }
+  EXPECT_THAT(source, Eq(view.sourceText()));
+  EXPECT_THAT(pane, Eq(view.paneText()));
 }
 
 }  // namespace

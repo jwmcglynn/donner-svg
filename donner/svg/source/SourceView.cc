@@ -725,6 +725,7 @@ void SourceViewImpl::appendPendingByteDelta(SourceByteDelta delta, std::size_t c
   if (pendingByteDeltasOverflowed) {
     return;
   }
+  delta.changesPane = delta.changesPane && !retryingDrafts;
   const std::size_t deltaBytes = delta.newText.size() + delta.oldText.size();
   if (pendingByteDeltas.size() >= kMaxPendingByteDeltas ||
       pendingByteDeltasBytes + deltaBytes > kMaxPendingByteDeltasBytes) {
@@ -734,7 +735,7 @@ void SourceViewImpl::appendPendingByteDelta(SourceByteDelta delta, std::size_t c
     return;
   }
   if (pendingByteDeltas.size() > coalesceFrom && pendingByteDeltas.back().oldLength == 0 &&
-      delta.oldLength == 0 &&
+      delta.oldLength == 0 && delta.changesPane == pendingByteDeltas.back().changesPane &&
       delta.start == pendingByteDeltas.back().start + pendingByteDeltas.back().newText.size()) {
     pendingByteDeltas.back().newText.append(delta.newText);
     pendingByteDeltasBytes += delta.newText.size();
