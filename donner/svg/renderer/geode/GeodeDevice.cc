@@ -112,9 +112,6 @@ struct GeodeDevice::Impl {
     }
   }
 
-  // Declared ABOVE the pipelines: the pipeline classes hold donner::gpu RAII handles whose
-  // destructors release through the runtime device, so it must destruct after them
-  // (reverse-declaration order).
   /// This context's runtime device, borrowed from the enclosing GeodeDevice so the pooled
   /// resources below can be destroyed through it. Null only before construction finishes.
   gpu::Device* runtimeDevice = nullptr;
@@ -129,10 +126,10 @@ struct GeodeDevice::Impl {
   std::vector<FencedTextureBacking> fencedTextureBackings;
   std::function<void()> textureBackingWake;
 
-  // Shared bind-slot resources used by every encoder's bind groups: 1x1 identity fills for the
-  // pattern and clip-mask slots of draws that do not use them, one identity instance record,
-  // and one zero-filled gradient paint block. Created once with the shared pipelines, so they
-  // never count against per-frame creation ceilings.
+  /// Shared bind-slot resources used by every encoder's bind groups: 1x1 identity fills for the
+  /// pattern and clip-mask slots of draws that do not use them, one identity instance record,
+  /// and one zero-filled gradient paint block. Created once with the shared pipelines, so they
+  /// never count against per-frame creation ceilings.
   gpu::Texture gpuDummyPatternTexture;
   gpu::TextureView gpuDummyPatternTextureView;
   gpu::Sampler gpuDummyPatternSampler;
@@ -146,11 +143,6 @@ struct GeodeDevice::Impl {
   /// Recording context handed to encoders, wired once the resources above exist.
   GeodeGpuContext gpuContext;
 
-  // Shared render / compute pipelines. Constructed once per GeodeDevice
-  // in `initSharedPipelines` - see the public `pipeline()` / ... / `filterEngine()`
-  // accessors on GeodeDevice for the "why" behind sharing. These fields
-  // are at the bottom of Impl so they destruct before the runtime device
-  // they release their handles through (reverse-declaration order).
   std::unique_ptr<GeodePipeline> pipeline;
   /// Startup-only RGBA pipeline seeds when the editor canvas uses a different target format.
   std::unique_ptr<GeodePipeline> headlessFillPipeline;
@@ -962,8 +954,8 @@ void GeodeDevice::buildOnDemandPipelinesAheadOfUse() const {
   filterEngine().buildAllPrograms();
   checkerboardPipeline();
   if (!impl_->snapshotReadbackPipeline) {
-    // Built directly rather than through `snapshotReadbackPipeline()`, which only a readback
-    // context may use: here it only seeds the compile that context later shares.
+    // INVARIANT: Do not call `snapshotReadbackPipeline()` here, because only a readback context may
+    // use it. This pipeline only seeds the compile that such a context later shares.
     impl_->snapshotReadbackPipeline =
         std::make_unique<GeodeSnapshotReadbackPipeline>(runtimeDevice());
   }

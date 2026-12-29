@@ -3112,7 +3112,7 @@ FilterTexture GeodeFilterEngine::runBlurPass(FilterResourceArena& arena, FilterT
   params.boxLeft = 0;
   params.boxRight = 0;
   if (clip != nullptr) {
-    // Corners arrive pre-rounded (floor/ceil), so the integer casts are exact.
+    // INVARIANT: The caller rounds the corners to whole pixels, so these casts are exact.
     params.clipMin = {static_cast<int32_t>(clip->topLeft.x), static_cast<int32_t>(clip->topLeft.y)};
     params.clipMax = {static_cast<int32_t>(clip->bottomRight.x),
                       static_cast<int32_t>(clip->bottomRight.y)};
@@ -3177,7 +3177,6 @@ FilterTexture GeodeFilterEngine::applyOffset(
     return {};
   }
 
-  // Zero offset → passthrough.
   if (primitive.dx == 0.0 && primitive.dy == 0.0) {
     return input;
   }
@@ -3209,9 +3208,8 @@ FilterTexture GeodeFilterEngine::applyColorMatrix(
 
   FilterColorMatrixParams params = buildColorMatrix(primitive);
 
-  // Match tiny-skia's identity shortcut: skip the shader to avoid the
-  // unpremultiply→multiply→premultiply round-trip that introduces precision
-  // loss on semi-transparent pixels (e.g. gradient edges).
+  // INVARIANT: An identity matrix skips the shader, as on the CPU path. Unpremultiplying and
+  // premultiplying again would lose precision on semi-transparent pixels.
   if (isIdentityColorMatrix(params)) {
     return input;
   }
@@ -3246,8 +3244,8 @@ FilterTexture GeodeFilterEngine::applySourceAlpha(FilterResourceArena& arena, Fi
     return {};
   }
 
-  // SourceAlpha is the color matrix that keeps alpha and zeroes the colors, so it runs through the
-  // same program rather than a second pipeline that would have to agree with it.
+  // INVARIANT: SourceAlpha runs the color matrix program with a matrix that keeps alpha and zeroes
+  // the colors, so no second program has to agree with it.
   FilterColorMatrixParams params{};
   params.col3[3] = 1.0f;
 
@@ -3639,7 +3637,7 @@ FilterTexture GeodeFilterEngine::applyConvolveMatrix(
                 << primitive.orderY << ", targetX=" << targetX << ", targetY=" << targetY
                 << "); outputting transparent black\n";
     }
-    // Return a transparent texture (matches CPU reference behavior).
+    // INVARIANT: An unusable order or target gives transparent black, as on the CPU path.
     return createTransparentIntermediateTexture(arena, width, height,
                                                 "FilterConvolveMatrixTransparent");
   }
@@ -3674,8 +3672,8 @@ FilterTexture GeodeFilterEngine::applyTurbulence(
   const double baseFrequencyY = boundedTurbulenceFrequency(primitive.baseFrequencyY);
   const double seed = boundedTurbulenceSeed(primitive.seed);
 
-  // Negative baseFrequency is invalid per SVG Filter Effects §15.20.3; produce transparent black
-  // (matching resvg/tiny-skia behavior).
+  // SPEC: Filter Effects 1, section 9.21 (feTurbulence): negative baseFrequency values are
+  // unsupported. They give transparent black, as on the CPU path.
   if (baseFrequencyX < 0.0 || baseFrequencyY < 0.0) {
     return createTransparentIntermediateTexture(arena, width, height,
                                                 "FilterTurbulenceTransparent");
@@ -3694,7 +3692,6 @@ FilterTexture GeodeFilterEngine::applyTurbulence(
       makeTurbulenceParams(stitchTileRect, deviceOrigin, primitive, deviceFromFilter,
                            baseFrequencyX, baseFrequencyY, seed);
 
-  // Generate permutation + gradient tables from the seed.
   TurbulenceTables tables{};
   generateTurbulenceTables(seed, tables);
 
@@ -3883,11 +3880,8 @@ FilterTexture GeodeFilterEngine::applyDiffuseLighting(
   const uint32_t width = input.width();
   const uint32_t height = input.height();
 
-  // Per Filter Effects §15.9, a lighting primitive with no child light source has
-  // no defined light and produces transparent-black output. The CPU path matches
-  // this (FilterGraphExecutor substitutes a default-constructed graph Image, which
-  // tiny-skia renders as transparent). Skip the lighting dispatch entirely rather
-  // than fabricating a head-on distant light (which would render a lit surface).
+  // INVARIANT: Without a light source the output is transparent black, as on the CPU path. A
+  // default light would show a lit surface.
   if (!primitive.light.has_value()) {
     return createTransparentIntermediateTexture(arena, width, height,
                                                 "FilterDiffuseLightingTransparent");
@@ -3906,9 +3900,8 @@ FilterTexture GeodeFilterEngine::applyDiffuseLighting(
   params.surfaceScale = static_cast<float>(primitive.surfaceScale);
   params.lightingConstant = static_cast<float>(primitive.diffuseConstant);
 
-  // feDiffuseLighting reads the input *alpha* as a height map (color-space-
-  // independent) and modulates the light color. In linearRGB, tiny-skia converts
-  // the light color sRGB→linear and the lit output linear→sRGB; match it.
+  // INVARIANT: In linearRGB, convert the light color too, as on the CPU path. The input needs no
+  // conversion, because only its alpha is read, as a height.
   const css::RGBA rgba = primitive.lightingColor.asRGBA();
   params.lightR = static_cast<float>(rgba.r) / 255.0f;
   params.lightG = static_cast<float>(rgba.g) / 255.0f;
@@ -3928,8 +3921,8 @@ FilterTexture GeodeFilterEngine::applyDiffuseLighting(
                   &params.pixelToUser1, &params.pixelToUser2, &params.pixelToUser3,
                   &params.pixelToUser4, &params.pixelToUser5, &params.hasShear);
 
-  // The light and pixel positions stay in the raster's pixels; the sample bounds index this
-  // texture.
+  // INVARIANT: The light and pixel positions stay in the raster's pixels, so that a tile is lit as
+  // part of the whole raster. The sample bounds index this texture.
   params.deviceOriginX = static_cast<int32_t>(deviceOrigin.x);
   params.deviceOriginY = static_cast<int32_t>(deviceOrigin.y);
   const Box2d samplePixels = deviceFromFilter.transformBox(sampleSubregion) - deviceOrigin;
@@ -3961,10 +3954,9 @@ FilterTexture GeodeFilterEngine::applySpecularLighting(
   const uint32_t width = input.width();
   const uint32_t height = input.height();
 
-  // Per SVG spec, specularExponent must be in [1, 128]: values < 1 produce
-  // transparent output, values > 128 clamp to 128 (matches tiny-skia). Without a
-  // child light source there is no light, so the output is transparent black, as
-  // for feDiffuseLighting and on the CPU path.
+  // SPEC: SVG 1.1, section 15.22 (feSpecularLighting): specularExponent ranges from 1.0 to 128.0.
+  // Smaller values and a missing light source give transparent black, and larger values are
+  // clamped below, as on the CPU path.
   if (primitive.specularExponent < 1.0 || !primitive.light.has_value()) {
     return createTransparentIntermediateTexture(arena, width, height,
                                                 "FilterSpecularLightingTransparent");
@@ -3984,8 +3976,8 @@ FilterTexture GeodeFilterEngine::applySpecularLighting(
   params.lightingConstant = static_cast<float>(primitive.specularConstant);
   params.specularExponent = static_cast<float>(std::min(primitive.specularExponent, 128.0));
 
-  // feSpecularLighting: in linearRGB tiny-skia converts the light color sRGB→
-  // linear and the output linear→sRGB; match it. (Input alpha = height map.)
+  // INVARIANT: In linearRGB, convert the light color too, as on the CPU path. The input needs no
+  // conversion, because only its alpha is read, as a height.
   const css::RGBA rgba = primitive.lightingColor.asRGBA();
   params.lightR = static_cast<float>(rgba.r) / 255.0f;
   params.lightG = static_cast<float>(rgba.g) / 255.0f;
@@ -4005,8 +3997,8 @@ FilterTexture GeodeFilterEngine::applySpecularLighting(
                   &params.pixelToUser1, &params.pixelToUser2, &params.pixelToUser3,
                   &params.pixelToUser4, &params.pixelToUser5, &params.hasShear);
 
-  // The light and pixel positions stay in the raster's pixels; the sample bounds index this
-  // texture.
+  // INVARIANT: The light and pixel positions stay in the raster's pixels, so that a tile is lit as
+  // part of the whole raster. The sample bounds index this texture.
   params.deviceOriginX = static_cast<int32_t>(deviceOrigin.x);
   params.deviceOriginY = static_cast<int32_t>(deviceOrigin.y);
   const Box2d samplePixels = deviceFromFilter.transformBox(sampleSubregion) - deviceOrigin;
@@ -4037,9 +4029,6 @@ FilterTexture GeodeFilterEngine::applyDropShadow(
   const uint32_t width = input.width();
   const uint32_t height = input.height();
 
-  // Blur the input first (if any deviation). The compose shader reads the
-  // blurred texture's alpha at (coord - offset); blurring RGB at the same
-  // time is free because we already have to walk the taps.
   FilterTexture blurred =
       applyGaussianBlur(arena, input, pixelStdDevX, pixelStdDevY,
                         gpu::shader::programs::kGaussianBlurEdgeTransparent, allowRunningSum);
@@ -4056,8 +4045,8 @@ FilterTexture GeodeFilterEngine::applyDropShadow(
     return {};
   }
 
-  // The shader takes a straight color and premultiplies it, so unpremultiply the same quantized
-  // flood that feFlood produces.
+  // INVARIANT: The shader premultiplies a straight color, so unpremultiply the same quantized flood
+  // that feFlood produces.
   const std::array<float, 4> flood =
       PremultipliedFloodColor(primitive.floodColor, primitive.floodOpacity);
   DropShadowParams params{};
@@ -4304,8 +4293,8 @@ FilterTexture GeodeFilterEngine::applyImage(
   if (!params) {
     return renderTransparentImage(arena, output, {width, height});
   }
-  // A raster rendered on the GPU is sampled where it was rendered: its texels are already
-  // premultiplied, which is what CPU pixels become on upload.
+  // INVARIANT: A raster rendered on the GPU is sampled where it was rendered. Its texels are
+  // already premultiplied, which is what CPU pixels become on upload.
   std::optional<gpu::TextureDescriptor> residentDesc;
   const ImageSource source = primitive.imageTexture != nullptr
                                  ? residentImageSource(primitive, imageTextures, residentDesc)
