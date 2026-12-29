@@ -12,6 +12,7 @@
 #include <fstream>
 #include <iostream>
 #include <iterator>
+#include <map>
 #include <set>
 #include <string>
 #include <string_view>
@@ -94,6 +95,16 @@ void PrintDetails(const WptResult& result) {
   }
 }
 
+/// What the runner cannot do for some tests. Any other note is a fault, such as a missing file.
+const std::map<std::string, std::vector<std::string>>& ExpectedNotes() {
+  static const std::map<std::string, std::vector<std::string>> kNotes = {
+      // A script of the server, which waits before it answers.
+      {"svg/interact/scripted/async-01.svg", {"Did not find log.py?sec=3&id=1"}},
+      {"svg/interact/scripted/module-01.svg", {"Did not run a module"}},
+  };
+  return kNotes;
+}
+
 class WptScriptTest : public testing::TestWithParam<std::string> {};
 
 std::string TestName(const testing::TestParamInfo<std::string>& info) {
@@ -110,6 +121,10 @@ TEST_P(WptScriptTest, Subtests) {
   if (std::getenv("DONNER_WPT_DETAILS") != nullptr) {
     PrintDetails(result);
   }
+  const auto notes = ExpectedNotes().find(test);
+  EXPECT_EQ(result.notes,
+            notes != ExpectedNotes().end() ? notes->second : std::vector<std::string>())
+      << test;
   if (const std::filesystem::path path = UpdatePath(); !path.empty()) {
     Update(path, test, ExpectationOf(result));
     return;

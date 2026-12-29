@@ -20,7 +20,6 @@ donner_cc_library(
         "//donner/script:script_engine",
         "//donner/svg",
         "//donner/svg/parser",
-        "//donner/svg/resources:sandboxed_file_resource_loader",
     ],
 )
 
