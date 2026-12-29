@@ -166,6 +166,22 @@ INSTANTIATE_TEST_SUITE_P(
                                  IsAccepted());
                    },
                    ElementType::Unknown, ElementType::Image},
+        ChangeCase{"GroupOfAnotherNamespaceRemoved", ForeignGroup(),
+                   [](SourceView& view) {
+                     (void)ApplyToPane(view, {"</g>", ""});
+                     EXPECT_THAT(
+                         ApplyToPane(view,
+                                     {"<g id=\"host\" xmlns=\"http://example.test/other\">", ""}),
+                         IsAccepted());
+                   },
+                   ElementType::Unknown, ElementType::Image},
+        ChangeCase{"GroupOfAnotherNamespaceAdded", InSvg("<image id=\"e\" width=\"4\"/>"),
+                   [](SourceView& view) {
+                     (void)ApplyToPane(view,
+                                       {"<image", "<g xmlns=\"http://example.test/other\"><image"});
+                     EXPECT_THAT(ApplyToPane(view, {"\"4\"/>", "\"4\"/></g>"}), IsAccepted());
+                   },
+                   ElementType::Image, ElementType::Unknown},
         ChangeCase{"PrefixSetOnCanvas",
                    InSvg("<g id=\"host\" xmlns:x=\"http://example.test/other\">"
                          "<x:image id=\"e\" width=\"4\" href=\"picture.png\"/></g>"),

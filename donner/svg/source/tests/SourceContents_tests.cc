@@ -189,6 +189,52 @@ INSTANTIATE_TEST_SUITE_P(
                      3}),
     [](const testing::TestParamInfo<LongTextCase>& info) { return info.param.name; });
 
+/// Edits that move child elements out of a text, or insert next to an element that changes too.
+struct MovedContentCase {
+  std::string name;
+  std::string content;
+  std::vector<TextEdit> edits;  ///< The text can be a draft before the last one.
+
+  friend std::ostream& operator<<(std::ostream& os, const MovedContentCase& param) {
+    return os << param.name;
+  }
+};
+
+class MovedContentTest : public testing::TestWithParam<MovedContentCase> {};
+
+TEST_P(MovedContentTest, IsTheSameAsInANewDocument) {
+  std::string text = InSvg(GetParam().content);
+  SourceView view = OpenView(text);
+  for (const TextEdit& edit : GetParam().edits) {
+    (void)ApplyToPane(view, edit);
+    text = ApplyToText(text, edit);
+  }
+  EXPECT_THAT(view.sourceText(), Eq(text));
+  EXPECT_THAT(DifferencesAfterSourceEdits(view, 0), IsEmpty());
+  SourceView parsed = OpenView(view.sourceText());
+  EXPECT_THAT(BytesOfParsedValues(view.document()), Eq(BytesOfParsedValues(parsed.document())));
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    Edits, MovedContentTest,
+    testing::Values(MovedContentCase{"ChildMovesInFrontOfItsText",
+                                     "<text id=\"t\"><tspan>a</tspan>b</text>",
+                                     {{"<text id=\"t\">", ""},
+                                      {"</tspan>b", "</tspan><text id=\"t\">b"}}},
+                    MovedContentCase{"ChildMovesBehindItsText",
+                                     "<text id=\"t\">a<tspan>b</tspan></text>",
+                                     {{"</text>", ""}, {"a<tspan>", "a</text><tspan>"}}},
+                    MovedContentCase{"ChildMovesIntoANewGroup",
+                                     "<text id=\"t\">a<tspan>b</tspan>c</text>",
+                                     {{"</text>", "</g>"}, {"a<tspan>", "a</text><g><tspan>"}}},
+                    MovedContentCase{"NestedTextChangesNextToANewElement",
+                                     "<text>a<tspan>b</tspan></text>",
+                                     {{"b</tspan></text>", "c<a/></tspan></text><rect/>"}}},
+                    MovedContentCase{"TitleChangesNextToANewElement",
+                                     "<g><title>a</title></g>",
+                                     {{"a</title></g>", "b</title></g><rect/>"}}}),
+    [](const testing::TestParamInfo<MovedContentCase>& info) { return info.param.name; });
+
 /// Edits of a document with stylesheets and `<rect/>`.
 struct StyleCase {
   std::string name;

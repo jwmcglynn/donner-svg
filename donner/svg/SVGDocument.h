@@ -45,7 +45,8 @@ namespace internal {
 /// source-editing projection symbols into `SVGDocument`'s constructor.
 std::optional<ParseDiagnostic> ProjectXMLSubtree(SVGDocument& document, const xml::XMLNode& node,
                                                  bool contentsReparsed,
-                                                 std::span<const xml::XMLSourceDelta> deltas = {});
+                                                 std::span<const xml::XMLSourceDelta> deltas = {},
+                                                 bool withDescendants = true);
 
 /// Upgrade installed SVG tree model hooks on \p registry to use narrowed live-style invalidation
 /// for interactive source editing.
@@ -164,7 +165,7 @@ private:
   friend class parser::SVGParserImpl;
   friend std::optional<ParseDiagnostic> internal::ProjectXMLSubtree(
       SVGDocument& document, const xml::XMLNode& node, bool contentsReparsed,
-      std::span<const xml::XMLSourceDelta> deltas);
+      std::span<const xml::XMLSourceDelta> deltas, bool withDescendants);
   friend void internal::UpgradeSvgTreeModelHooksForLiveEditing(Registry& registry);
   friend void internal::SyncPrologXmlStylesheets(SVGDocument& document);
 
@@ -808,10 +809,13 @@ private:
    * @param node XML element subtree root.
    * @param contentsReparsed Whether a subtree reparse just synced the subtree from source, so an
    *   existing `<title>`, `<desc>` or `<metadata>` element in it parses its text again.
+   * @param deltas The edit of the source, to parse only the edited rules of a stylesheet again.
+   * @param withDescendants Whether to go into the child elements of \p node, or of the root
+   *   element if \p node is the document.
    */
-  std::optional<ParseDiagnostic> projectXMLSubtree(
-      const xml::XMLNode& node, bool contentsReparsed,
-      std::span<const xml::XMLSourceDelta> deltas = {});
+  std::optional<ParseDiagnostic> projectXMLSubtree(const xml::XMLNode& node, bool contentsReparsed,
+                                                   std::span<const xml::XMLSourceDelta> deltas = {},
+                                                   bool withDescendants = true);
   static void ensureTreeModelHooks(Registry& registry);
   static void upgradeTreeModelHooksForLiveEditing(Registry& registry);
 
@@ -864,7 +868,7 @@ private:
   /// @param contentsReparsed Whether authored contents were replaced from source.
   std::optional<ParseDiagnostic> projectXMLSubtreeContents(
       const xml::XMLNode& node, bool contentsReparsed,
-      std::span<const xml::XMLSourceDelta> deltas = {});
+      std::span<const xml::XMLSourceDelta> deltas = {}, bool withDescendants = true);
   std::optional<ParseDiagnostic> projectXMLChildren(
       const xml::XMLNode& node, bool contentsReparsed,
       std::span<const xml::XMLSourceDelta> deltas = {});

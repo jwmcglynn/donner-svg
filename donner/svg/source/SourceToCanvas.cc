@@ -1030,6 +1030,9 @@ struct PendingCommitState {
   /// Elements whose values are read again with everything inside of them. For a tree of new
   /// elements only its root is listed.
   std::vector<std::pair<Entity, bool>> toProject;
+  /// Elements that got, lost or changed a child node. Only their own text or style sheet is read
+  /// again: \ref toProject has the new children and those that moved here from another parent.
+  std::vector<Entity> changedParents;
   std::unordered_set<Entity> matchedOld;
   /// New nodes. None has a child before the changes are made.
   std::vector<Entity> created;
@@ -1172,6 +1175,7 @@ Entity CloneParsedSubtree(xml::XMLDocument& dstDoc, const xml::XMLNode& parsed,
     if (parent.next < parent.children.size()) {
       const xml::XMLNode child = parent.children[parent.next++];
       if (const KeptPlaceholder* kept = FindKept(child, run)) {
+        state.changedParents.push_back(reg.get<TreeComponent>(kept->entities.front()).parent());
         for (const Entity keptEntity : kept->entities) {
           state.matchedOld.insert(keptEntity);
           state.changes.push_back(TreeChange::InsertNode(EntityHandle(reg, parent.created),
@@ -1284,7 +1288,7 @@ std::optional<ChildrenToDiff> DiffMatchedNode(xml::XMLDocument& dstDoc, Entity o
   if (nextVal.has_value() && (!oldNode.has_value() || oldNode->value() != nextVal)) {
     state.changes.push_back(TreeChange::ReplaceText(EntityHandle(reg, oldEntity), *nextVal));
     if (const Entity parent = reg.get<TreeComponent>(oldEntity).parent(); parent != entt::null) {
-      state.toProject.push_back({parent, true});
+      state.changedParents.push_back(parent);
     }
   }
   return std::nullopt;
@@ -1301,7 +1305,7 @@ void AppendUnmatchedRemovals(Registry& reg, Entity parent, std::span<const Entit
     }
   }
   if (removedAny) {
-    state.toProject.push_back({parent, true});
+    state.changedParents.push_back(parent);
   }
 }
 
@@ -1578,12 +1582,16 @@ void AdvanceUnmatchedOrPlacedCursor(std::span<const Entity> oldSlice,
 /// its children.
 bool MoveKeptIntoParent(Registry& reg, const KeptPlaceholder& kept, Entity targetParent,
                         EntityHandle ref, PendingCommitState& state) {
-  if (reg.get<TreeComponent>(kept.entities.front()).parent() == targetParent) {
+  const Entity oldParent = reg.get<TreeComponent>(kept.entities.front()).parent();
+  if (oldParent == targetParent) {
     return false;
   }
+  state.changedParents.push_back(oldParent);
   for (const Entity keptEntity : kept.entities) {
     state.changes.push_back(TreeChange::InsertNode(EntityHandle(reg, targetParent),
                                                    EntityHandle(reg, keptEntity), ref));
+    // INVARIANT: The namespaces can be others in the new parent, for everything inside too.
+    state.toProject.push_back({keptEntity, true});
   }
   return true;
 }
@@ -1783,7 +1791,7 @@ void BuildRunDiff(xml::XMLDocument& dstDoc, const xml::XMLNode& parsedRunRoot,
       continue;
     }
     if (diff.insertedAny) {
-      state.toProject.push_back({diff.targetParent, true});
+      state.changedParents.push_back(diff.targetParent);
     }
     AppendUnmatchedRemovals(reg, diff.targetParent, diff.oldSlice, state);
     open.pop_back();
@@ -1861,16 +1869,25 @@ std::optional<ParseDiagnostic> ProjectPendingElements(SourceViewImpl& impl,
     }
   }
   std::optional<ParseDiagnostic> firstDiagnostic;
-  for (const Entity entity : order) {
-    if (!reg.valid(entity)) {
-      continue;
+  const auto project = [&](Entity entity, bool contentsReparsed, bool withDescendants) {
+    // INVARIANT: The old parent of a node that moved can be removed. It has no namespace then.
+    if (!components::IsEntityAttachedToDocument(reg, entity)) {
+      return;
     }
     if (const auto xmlNode = xml::XMLNode::TryCast(EntityHandle(reg, entity))) {
       if (std::optional<ParseDiagnostic> diag =
-              impl.projectElementSubtree(*xmlNode, deduped[entity], deltas);
+              impl.projectElementSubtree(*xmlNode, contentsReparsed, deltas, withDescendants);
           diag.has_value() && !firstDiagnostic.has_value()) {
         firstDiagnostic = std::move(diag);
       }
+    }
+  };
+  for (const Entity entity : order) {
+    project(entity, deduped[entity], /*withDescendants=*/true);
+  }
+  for (const Entity parent : state.changedParents) {
+    if (!std::exchange(deduped[parent], true)) {
+      project(parent, /*contentsReparsed=*/true, /*withDescendants=*/false);
     }
   }
   return firstDiagnostic;
@@ -2115,6 +2132,8 @@ bool RunChangesXmlnsAttribute(const PendingCommitState& state, const Registry& r
   return std::ranges::any_of(
              state.toProject,
              [&](const auto& listed) { return HasXmlnsAttribute(reg, listed.first); }) ||
+         std::ranges::any_of(state.changedParents,
+                             [&](Entity entity) { return HasXmlnsAttribute(reg, entity); }) ||
          std::ranges::any_of(state.created,
                              [&](Entity entity) { return HasXmlnsAttribute(reg, entity); });
 }
@@ -3680,9 +3699,10 @@ bool ApplyWithWholeText(SourceViewImpl& impl, std::size_t docStart, std::size_t 
 }  // namespace
 
 std::optional<ParseDiagnostic> SourceViewImpl::projectElementSubtree(
-    const xml::XMLNode& node, bool contentsReparsed, std::span<const xml::XMLSourceDelta> deltas) {
+    const xml::XMLNode& node, bool contentsReparsed, std::span<const xml::XMLSourceDelta> deltas,
+    bool withDescendants) {
   [[maybe_unused]] DocumentWriteAccess access = document.writeAccess();
-  return internal::ProjectXMLSubtree(document, node, contentsReparsed, deltas);
+  return internal::ProjectXMLSubtree(document, node, contentsReparsed, deltas, withDescendants);
 }
 
 bool DraftInRetryScope(const SourceViewImpl& impl, const SourceDraft& draft,

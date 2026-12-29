@@ -888,13 +888,43 @@ TEST_F(SVGInvalidationTests, SourceEditThatRemovesManyElementsMarksTheDocumentOn
       other->getComputedStyle().fill.get(),
       testing::Optional(PaintServer(PaintServer::Solid(css::Color(css::RGBA(0, 0, 0xFF, 0xFF))))));
 
-  // The edit has to visit each removed and each new element. There is room for one visit of the
-  // whole document, one of the changed group, and one of each new element.
+  // The edit has to visit each removed and each new element. A new element is marked, attached and
+  // read, and a removed one is only marked. Of the changed group, only the element itself is read.
   constexpr uint64_t kNeededVisits = kReplaced + kReplaced;
-  constexpr uint64_t kDocumentNodes = kReplaced + kOthers + 5;
-  constexpr uint64_t kChangedGroupNodes = kReplaced + 1;
-  EXPECT_THAT(visits, testing::AllOf(testing::Ge(kNeededVisits),
-                                     testing::Le(kDocumentNodes + kChangedGroupNodes + kReplaced)));
+  constexpr uint64_t kVisitsOfNewElements = 3 * kReplaced;
+  constexpr uint64_t kVisitsOfRemovedElements = kReplaced;
+  EXPECT_THAT(visits,
+              testing::AllOf(testing::Ge(kNeededVisits),
+                             testing::Le(kVisitsOfNewElements + kVisitsOfRemovedElements + 1)));
+}
+
+// The parent of a new element is read again, but not its other children.
+TEST_F(SVGInvalidationTests, SourceEditThatInsertsIntoTheRootDoesNotVisitOtherElements) {
+  const auto visitsOfInsertion = [](int others) {
+    std::string input = "<svg xmlns='http://www.w3.org/2000/svg'>";
+    for (int i = 0; i < others; ++i) {
+      input += "<g><style>a{fill:red}</style><text>b</text></g>";
+    }
+    input += "<path/></svg>";
+    auto view = openView(input);
+    SVGDocument& doc = view.document();
+    simulateRenderComplete(doc);
+    const auto& renderState = doc.registry().ctx().get<RenderTreeState>();
+    const uint64_t visitsBefore = renderState.counters.replacedSubtreeVisits;
+
+    const std::size_t start = view.sourceText().find("<path/>");
+    const source::SourceEditResult result = applyEdit(view, start, start, "<rect/>");
+
+    expectNoDiagnostic(result);
+    EXPECT_TRUE(result.accepted);
+    EXPECT_TRUE(doc.querySelector("svg > g + rect").has_value());
+    EXPECT_TRUE(renderState.needsFullRebuild);
+    return renderState.counters.replacedSubtreeVisits - visitsBefore;
+  };
+
+  const uint64_t few = visitsOfInsertion(2);
+  EXPECT_THAT(few, testing::Gt(0u));
+  EXPECT_THAT(visitsOfInsertion(200), testing::Eq(few));
 }
 
 // ---------------------------------------------------------------------------

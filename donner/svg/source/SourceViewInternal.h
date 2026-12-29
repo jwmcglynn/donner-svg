@@ -233,7 +233,7 @@ struct SourceViewImpl : std::enable_shared_from_this<SourceViewImpl> {
       std::optional<std::pair<std::size_t, std::size_t>> docScope = std::nullopt);
   std::optional<ParseDiagnostic> projectElementSubtree(
       const xml::XMLNode& node, bool contentsReparsed,
-      std::span<const xml::XMLSourceDelta> deltas = {});
+      std::span<const xml::XMLSourceDelta> deltas = {}, bool withDescendants = true);
   void appendPendingByteDelta(SourceByteDelta delta, std::size_t coalesceFrom = 0);
 
   [[nodiscard]] std::optional<SourceRange> nodeRange(Entity entity) const;

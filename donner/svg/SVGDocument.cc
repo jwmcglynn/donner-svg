@@ -3293,9 +3293,10 @@ namespace internal {
 
 std::optional<ParseDiagnostic> ProjectXMLSubtree(SVGDocument& document, const xml::XMLNode& node,
                                                  bool contentsReparsed,
-                                                 std::span<const xml::XMLSourceDelta> deltas) {
+                                                 std::span<const xml::XMLSourceDelta> deltas,
+                                                 bool withDescendants) {
   const DocumentMutationBatch mutation(*document.documentState_);
-  return document.projectXMLSubtree(node, contentsReparsed, deltas);
+  return document.projectXMLSubtree(node, contentsReparsed, deltas, withDescendants);
 }
 
 void UpgradeSvgTreeModelHooksForLiveEditing(Registry& registry) {
@@ -3531,7 +3532,8 @@ void SVGDocument::divideParsedPayloadBudget(Registry& registry) {
 }
 
 std::optional<ParseDiagnostic> SVGDocument::projectXMLSubtree(
-    const xml::XMLNode& node, bool contentsReparsed, std::span<const xml::XMLSourceDelta> deltas) {
+    const xml::XMLNode& node, bool contentsReparsed, std::span<const xml::XMLSourceDelta> deltas,
+    bool withDescendants) {
   if (auto* renderState = documentState_->registry().ctx().find<components::RenderTreeState>()) {
     ++renderState->counters.replacedSubtreeVisits;
   }
@@ -3542,10 +3544,11 @@ std::optional<ParseDiagnostic> SVGDocument::projectXMLSubtree(
   if (node.type() == xml::XMLNode::Type::Document) {
     SyncDocumentPrologXmlStylesheets(node, rootEntityHandle());
     const auto rootXml = xml::XMLNode::TryCast(rootEntityHandle());
-    return rootXml ? projectXMLSubtree(*rootXml, contentsReparsed, deltas) : std::nullopt;
+    return rootXml ? projectXMLSubtree(*rootXml, contentsReparsed, deltas, withDescendants)
+                   : std::nullopt;
   }
   std::optional<ParseDiagnostic> diagnostic =
-      projectXMLSubtreeContents(node, contentsReparsed, deltas);
+      projectXMLSubtreeContents(node, contentsReparsed, deltas, withDescendants);
   if (diagnostic && contentsReparsed && node.type() == xml::XMLNode::Type::Element) {
     components::RejectSelectorContentProjection(node.entityHandle());
   }
@@ -3566,7 +3569,8 @@ std::optional<ParseDiagnostic> SVGDocument::projectXMLNodeTextAndStyle(
 }
 
 std::optional<ParseDiagnostic> SVGDocument::projectXMLSubtreeContents(
-    const xml::XMLNode& node, bool contentsReparsed, std::span<const xml::XMLSourceDelta> deltas) {
+    const xml::XMLNode& node, bool contentsReparsed, std::span<const xml::XMLSourceDelta> deltas,
+    bool withDescendants) {
   if (node.type() != xml::XMLNode::Type::Element) {
     return std::nullopt;
   }
@@ -3590,7 +3594,7 @@ std::optional<ParseDiagnostic> SVGDocument::projectXMLSubtreeContents(
   const bool goesOnWithChildren = !contentDiagnostic.has_value() || !attributesFit || isNewElement;
   FinishContents(handle, !contentDiagnostic.has_value(), contentsReparsed);
   KeepFirstDiagnostic(attributeDiagnostic, std::move(contentDiagnostic));
-  if (!goesOnWithChildren) {
+  if (!withDescendants || !goesOnWithChildren) {
     return attributeDiagnostic;
   }
   KeepFirstDiagnostic(attributeDiagnostic, projectXMLChildren(node, contentsReparsed, deltas));
