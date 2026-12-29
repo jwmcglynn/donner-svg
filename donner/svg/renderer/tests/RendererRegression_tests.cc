@@ -16581,6 +16581,22 @@ TEST_F(RendererRegressionTests, AMaskCompositeLayerInARefusedMaskKeepsTheCanvas)
                                        editor::tests::PixelmatchIdentityParams());
 }
 
+/// The image of a drawing of 64 by 64 pixels that holds only \p content.
+RendererBitmap ImageOf(std::string_view content) {
+  SVGDocument document =
+      ParseSvg(R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">)svg" +
+               std::string(content) + "</svg>");
+  return RenderDocumentWithBackend(document, ActiveRendererBackend());
+}
+
+/// Expects that the whole of \p actual looks like a drawing that holds only \p content.
+void ExpectImageOf(const RendererBitmap& actual, std::string_view content, std::string_view label) {
+  editor::tests::CompareBitmapToBitmap(actual, ImageOf(content), label,
+                                       editor::tests::PixelmatchIdentityParams());
+}
+
+constexpr std::string_view kBlueBar = R"svg(<rect width="64" height="8" fill="blue"/>)svg";
+
 /// A mask whose black shape has a filter that the renderer refuses must not show the content that
 /// the shape hides.
 TEST_F(RendererRegressionTests, MaskWithARefusedFilterDoesNotShowWhatItHides) {
@@ -16614,9 +16630,7 @@ TEST_F(RendererRegressionTests, MaskWithARefusedFilterDoesNotShowWhatItHides) {
         DrawDirectlyOrThroughSnapshot(throughSnapshot, [&](RendererInterface& renderer) {
           draw(renderer, components::kMaximumFilterGraphNodes + 1);
         });
-    EXPECT_THAT(PixelAt(refused, 16, 32), testing::ElementsAre(0, 0, 0, 0));
-    EXPECT_THAT(PixelAt(refused, 48, 32), testing::ElementsAre(0, 0, 0, 0));
-    EXPECT_THAT(PixelAt(refused, 48, 4), testing::ElementsAre(0, 0, 255, 255));
+    ExpectImageOf(refused, kBlueBar, "mask_with_a_refused_filter");
   }
 }
 
@@ -16653,8 +16667,7 @@ TEST_F(RendererRegressionTests, MaskLayerWithARefusedFilterDoesNotShowWhatItHide
         DrawDirectlyOrThroughSnapshot(throughSnapshot, [&](RendererInterface& renderer) {
           draw(renderer, components::kMaximumFilterGraphNodes + 1);
         });
-    EXPECT_THAT(PixelAt(refused, 16, 32), testing::ElementsAre(0, 0, 0, 0));
-    EXPECT_THAT(PixelAt(refused, 48, 32), testing::ElementsAre(0, 0, 0, 0));
+    ExpectImageOf(refused, "", "mask_layer_with_a_refused_filter");
   }
 }
 
@@ -16692,14 +16705,6 @@ void ExpectMaskedPixelInEachFrame(std::string_view maskElement,
                                   const std::array<uint8_t, 4>& expected) {
   ExpectPixelBehindMaskInEachFrame(
       R"svg(<rect width="64" height="64" fill="white"/>)svg" + std::string(maskElement), expected);
-}
-
-/// The image of a drawing of 64 by 64 pixels that holds only \p content.
-RendererBitmap ImageOf(std::string_view content) {
-  SVGDocument document =
-      ParseSvg(R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">)svg" +
-               std::string(content) + "</svg>");
-  return RenderDocumentWithBackend(document, ActiveRendererBackend());
 }
 
 /// Draws \p document three times with one renderer, and compares each whole image with
@@ -18078,8 +18083,7 @@ TEST_F(RendererRegressionTests, MaskWithAGroupPastTheSurfaceLimitHidesTheContent
     // The frame, the mask and its content take the three surfaces.
     const RendererBitmap refused =
         DrawDirectlyOrThroughSnapshot(throughSnapshot, draw, /*maximumSurfaces=*/3u);
-    EXPECT_THAT(PixelAt(refused, 16, 32), testing::ElementsAre(0, 0, 0, 0));
-    EXPECT_THAT(PixelAt(refused, 48, 32), testing::ElementsAre(0, 0, 0, 0));
+    ExpectImageOf(refused, "", "mask_with_a_group_past_the_surface_limit");
   }
 }
 
@@ -18117,7 +18121,7 @@ TEST_F(RendererRegressionTests, TinySkiaMaskWithARefusedGradientDoesNotShowAnIma
   limited.draw(limitedDocument);
   ASSERT_THAT(limited.resourceStats().drawBudgetRejected, testing::IsTrue())
       << "Premise: the gradient was refused";
-  EXPECT_THAT(PixelAt(limited.takeSnapshot(), 48, 32), testing::ElementsAre(0, 0, 0, 0));
+  ExpectImageOf(limited.takeSnapshot(), "", "mask_with_a_refused_gradient");
 }
 
 /// A mask, and a mask inside a mask layer, that gets no surface hides its content instead of
@@ -18156,13 +18160,12 @@ TEST_F(RendererRegressionTests, MaskPastTheSurfaceLimitHidesItsContent) {
     // The frame and the mask take the two surfaces, so the content of the mask gets none.
     const RendererBitmap mask =
         DrawDirectlyOrThroughSnapshot(throughSnapshot, drawMask, /*maximumSurfaces=*/2u);
-    EXPECT_THAT(PixelAt(mask, 32, 32), testing::ElementsAre(0, 0, 0, 0));
-    EXPECT_THAT(PixelAt(mask, 32, 4), testing::ElementsAre(0, 0, 255, 255));
+    ExpectImageOf(mask, kBlueBar, "mask_past_the_surface_limit");
 
     // The frame, the outer mask, its content and the layer take the four surfaces.
     const RendererBitmap maskInLayer =
         DrawDirectlyOrThroughSnapshot(throughSnapshot, drawMaskInLayer, /*maximumSurfaces=*/4u);
-    EXPECT_THAT(PixelAt(maskInLayer, 32, 32), testing::ElementsAre(0, 0, 0, 0));
+    ExpectImageOf(maskInLayer, "", "mask_in_a_layer_past_the_surface_limit");
   }
 }
 
