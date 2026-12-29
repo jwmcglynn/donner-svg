@@ -28,7 +28,10 @@
 #include "donner/base/tests/Runfiles.h"
 #include "donner/css/FontFace.h"
 #include "donner/svg/SVG.h"
+#include "donner/svg/components/style/ComputedStyleComponent.h"
+#include "donner/svg/components/text/ComputedTextComponent.h"
 #include "donner/svg/components/text/ComputedTextGeometryComponent.h"
+#include "donner/svg/properties/PaintServer.h"
 #include "donner/svg/resources/FontManager.h"
 #include "donner/svg/text/TextBackendFull.h"
 #include "donner/svg/text/TextBackendSimple.h"
@@ -110,6 +113,15 @@ struct LaidOutText {
     return result;
   }
 
+  /// Vertical centers of the ink of every character.
+  std::vector<double> inkCenters() const {
+    std::vector<double> result;
+    for (const Box2d& ink : characterInk) {
+      result.push_back((ink.topLeft.y + ink.bottomRight.y) / 2);
+    }
+    return result;
+  }
+
   std::vector<double> yPositions() const {
     std::vector<double> result;
     for (const TextGlyph& glyph : glyphs) {
@@ -141,30 +153,29 @@ void AppendTag(std::vector<uint8_t>& bytes, std::string_view tag) {
   bytes.insert(bytes.end(), tag.begin(), tag.end());
 }
 
-/// A `GSUB` table with one ligature lookup for each of \p substitutions, in that order.
-std::vector<uint8_t> SubstitutionTable(const std::vector<Substitution>& substitutions) {
+/// A lookup of a `GSUB` or `GPOS` table, with the only feature that applies it.
+struct FeatureLookup {
+  std::string_view feature;
+  std::vector<uint8_t> bytes;
+};
+
+/// A `GSUB` or `GPOS` table that applies \p featureLookups in that order to text in \p script.
+std::vector<uint8_t> LayoutTable(const std::vector<FeatureLookup>& featureLookups,
+                                 std::string_view script = "DFLT") {
   std::map<std::string_view, std::vector<uint16_t>> lookupsByFeature;
   std::vector<uint8_t> lookups;
   std::vector<size_t> lookupOffsets;
-  for (const Substitution& substitution : substitutions) {
-    lookupsByFeature[substitution.feature].push_back(static_cast<uint16_t>(lookupOffsets.size()));
-    lookupOffsets.push_back(2 + 2 * substitutions.size() + lookups.size());
-    // The lookup, its subtable at 8, and in the subtable the coverage at 8 and the ligatures at 14.
-    for (const int value :
-         {4, 0, 1, 8, 1, 8, 1, 14, 1, 1, int{substitution.glyphs.front()}, 1, 4,
-          int{substitution.result}, static_cast<int>(substitution.glyphs.size())}) {
-      tests::AppendBe16(lookups, static_cast<uint16_t>(value));
-    }
-    for (size_t i = 1; i < substitution.glyphs.size(); ++i) {
-      tests::AppendBe16(lookups, substitution.glyphs[i]);
-    }
+  for (const FeatureLookup& lookup : featureLookups) {
+    lookupsByFeature[lookup.feature].push_back(static_cast<uint16_t>(lookupOffsets.size()));
+    lookupOffsets.push_back(2 + 2 * featureLookups.size() + lookups.size());
+    lookups.insert(lookups.end(), lookup.bytes.begin(), lookup.bytes.end());
   }
 
-  // One default script and language with every feature.
+  // One script with every feature in its default language.
   const auto featureCount = static_cast<uint16_t>(lookupsByFeature.size());
   std::vector<uint8_t> scripts;
   tests::AppendBe16(scripts, 1);
-  AppendTag(scripts, "DFLT");
+  AppendTag(scripts, script);
   for (const uint16_t value :
        {uint16_t{8}, uint16_t{4}, uint16_t{0}, uint16_t{0}, uint16_t{0xffff}, featureCount}) {
     tests::AppendBe16(scripts, value);
@@ -196,12 +207,53 @@ std::vector<uint8_t> SubstitutionTable(const std::vector<Substitution>& substitu
   tests::AppendBe16(table, featureCount);
   table.insert(table.end(), records.begin(), records.end());
   table.insert(table.end(), features.begin(), features.end());
-  tests::AppendBe16(table, static_cast<uint16_t>(substitutions.size()));
+  tests::AppendBe16(table, static_cast<uint16_t>(featureLookups.size()));
   for (const size_t offset : lookupOffsets) {
     tests::AppendBe16(table, static_cast<uint16_t>(offset));
   }
   table.insert(table.end(), lookups.begin(), lookups.end());
   return table;
+}
+
+/// A `GSUB` table with one ligature lookup for each of \p substitutions, in that order.
+std::vector<uint8_t> SubstitutionTable(const std::vector<Substitution>& substitutions) {
+  std::vector<FeatureLookup> lookups;
+  for (const Substitution& substitution : substitutions) {
+    FeatureLookup& lookup = lookups.emplace_back(FeatureLookup{substitution.feature, {}});
+    // The lookup, its subtable at 8, and in the subtable the coverage at 8 and the ligatures at 14.
+    for (const int value :
+         {4, 0, 1, 8, 1, 8, 1, 14, 1, 1, int{substitution.glyphs.front()}, 1, 4,
+          int{substitution.result}, static_cast<int>(substitution.glyphs.size())}) {
+      tests::AppendBe16(lookup.bytes, static_cast<uint16_t>(value));
+    }
+    for (size_t i = 1; i < substitution.glyphs.size(); ++i) {
+      tests::AppendBe16(lookup.bytes, substitution.glyphs[i]);
+    }
+  }
+  return LayoutTable(lookups);
+}
+
+/// Kerning of two glyphs of right-to-left text, in logical order.
+struct RightToLeftKerning {
+  uint16_t first;
+  uint16_t second;
+  int16_t value;
+};
+
+/// A `GPOS` table that kerns right-to-left text in \p script as such fonts do: \p pairs change the
+/// placement and the advance of their first glyph, which is on the right.
+std::vector<uint8_t> RightToLeftKerningTable(std::string_view script,
+                                             const std::vector<RightToLeftKerning>& pairs) {
+  std::vector<FeatureLookup> lookups;
+  for (const RightToLeftKerning& pair : pairs) {
+    FeatureLookup& lookup = lookups.emplace_back(FeatureLookup{"kern", {}});
+    // The lookup, its subtable at 8, and in the subtable the coverage at 12 and the pairs at 18.
+    for (const int value : {2, 0, 1, 8, 1, 12, 5, 0, 1, 18, 1, 1, int{pair.first}, 1,
+                            int{pair.second}, int{pair.value}, int{pair.value}}) {
+      tests::AppendBe16(lookup.bytes, static_cast<uint16_t>(value));
+    }
+  }
+  return LayoutTable(lookups, script);
 }
 
 /// A `cmap` table that maps each character to a glyph.
@@ -302,6 +354,7 @@ private:
 
     const EntityHandle root = document.querySelector("text")->unsafeEntityHandle();
     engine.prepareForElement(root, warnings);
+    resolveFills(registry, root);
     const auto& geometry = engine.ensureComputedTextGeometryComponent(root);
     LaidOutText result;
     for (const TextRun& run : geometry.runs) {
@@ -315,6 +368,22 @@ private:
       result.characterEdges.push_back({character.endPosition, character.rotation});
     }
     return result;
+  }
+
+  /// Gives the spans of \p root their fill colors, as the renderer does before it lays text out.
+  /// The engine shapes neighboring spans together only if their paint is the same.
+  static void resolveFills(Registry& registry, EntityHandle root) {
+    for (auto& span : registry.get<components::ComputedTextComponent>(root.entity()).spans) {
+      const auto* style = registry.try_get<components::ComputedStyleComponent>(span.sourceEntity);
+      if (!style || !style->properties()) {
+        continue;
+      }
+      const PaintServer fill = style->properties()->fill.get().value();
+      if (fill.is<PaintServer::Solid>()) {
+        span.resolvedFill = fill.get<PaintServer::Solid>();
+        span.hasComputedPaint = true;
+      }
+    }
   }
 
   static std::unique_ptr<TextBackend> makeBackend(FontManager& fonts, Registry& registry) {
@@ -640,17 +709,21 @@ std::string VerticalText(std::string_view content, std::string_view style) {
 }
 
 TEST_P(TextBaselineOrientationTest, PaintSpansKeepTheKerningOfRotatedQuotationMarks) {
-  // The font kerns every pair and has no `vert` alternate of the quotation marks.
-  for (const PairCase& pair : {PairCase{"A", "&#x201D;"}, PairCase{"&#x201D;", "A"},
-                               PairCase{"A", "&#x201C;"}, PairCase{"&#x201C;", "A"}}) {
-    SCOPED_TRACE(pair.content(false));
-    const LaidOutText joined = layout(VerticalText(pair.content(false), ""));
-    ASSERT_THAT(joined.rotations(), ElementsAre(90.0, 90.0));
-    const LaidOutText unkerned = layout(VerticalText(pair.content(false), "font-kerning:none"));
-    ASSERT_THAT(unkerned.yPositions(), SizeIs(2));
-    ASSERT_THAT(joined.yPositions().back(), testing::Lt(unkerned.yPositions().back() - 5.0));
-    EXPECT_THAT(layout(VerticalText(pair.content(true), "")).placements(),
-                Pointwise(PlacedNear(kTolerance), joined.placements()));
+  // The font has no `vert` alternate of the quotation marks. The distance of each pair is the
+  // advance of its first glyph, 544 units for the letter and 427 for the marks, and its kerning.
+  struct Case {
+    PairCase pair;
+    double units;
+  };
+  for (const Case& test : {Case{{"A", "&#x201D;"}, 544 - 56}, Case{{"&#x201D;", "A"}, 427 - 59},
+                           Case{{"A", "&#x201C;"}, 544 - 67}, Case{{"&#x201C;", "A"}, 427 - 56}}) {
+    for (const bool split : {false, true}) {
+      SCOPED_TRACE(test.pair.content(split));
+      const LaidOutText text = layout(VerticalText(test.pair.content(split), ""));
+      ASSERT_THAT(text.rotations(), ElementsAre(90.0, 90.0));
+      EXPECT_THAT(text.yPositions()[1] - text.yPositions()[0],
+                  DoubleNear(test.units / 10, kTolerance));
+    }
   }
 }
 
@@ -676,6 +749,132 @@ TEST_P(TextBaselineOrientationTest, RotatedQuotationMarksBeforeHebrewAreKernedLi
       SCOPED_TRACE(pair.content(split));
       EXPECT_THAT(place(split, "").placements(),
                   Pointwise(PlacedNear(kTolerance), expected.placements()));
+    }
+  }
+}
+
+TEST_P(TextBaselineOrientationTest, QuotationMarksBetweenHebrewLettersAreKernedLikeSidewaysText) {
+  // The letter has the glyph of `A`, which the font kerns with U+201D on both sides. The simple
+  // backend uses that kerning, but HarfBuzz positions Hebrew text only with a table for its script.
+  std::vector<uint8_t> font =
+      tests::WithSfntTable(ReadFont(kSourceSans), "cmap",
+                           CharacterMapTable({{U' ', 1}, {U'\u05D0', 2}, {U'\u201D', 1271}}));
+  if (GetParam() == Backend::Full) {
+    font = tests::WithSfntTable(font, "GPOS",
+                                RightToLeftKerningTable("hebr", {{2, 1271, -120}, {1271, 2, -80}}));
+  }
+  const auto inkCenters = [&](std::string_view content, std::string_view style) {
+    return layoutWithFont(VerticalText(content, style), font).inkCenters();
+  };
+  constexpr std::string_view kText = "&#x5D0;&#x201D;&#x5D0;";
+  const std::vector<double> expected = inkCenters(kText, "text-orientation:sideways");
+  const std::vector<double> unkerned =
+      inkCenters(kText, "text-orientation:sideways;font-kerning:none");
+  ASSERT_THAT(expected, SizeIs(3));
+  ASSERT_THAT(unkerned, SizeIs(3));
+  // The last character is on top, and each pair is closer together than without kerning.
+  ASSERT_THAT(expected[1] - expected[2], testing::Lt(unkerned[1] - unkerned[2] - 5.0));
+  ASSERT_THAT(expected[0] - expected[1], testing::Lt(unkerned[0] - unkerned[1] - 5.0));
+  for (const std::string_view content :
+       {kText, std::string_view("&#x5D0;<tspan fill='red'>&#x201D;</tspan>&#x5D0;"),
+        std::string_view("&#x5D0;&#x201D;<tspan fill='red'>&#x5D0;</tspan>")}) {
+    SCOPED_TRACE(content);
+    EXPECT_THAT(inkCenters(content, ""), Pointwise(DoubleNear(kTolerance), expected));
+  }
+}
+
+TEST_P(TextBaselineOrientationTest, PaintSpansKeepTheKerningOfHebrewLetters) {
+  // The letters have the glyphs of `A` and U+201D, which the font kerns in both orders. The simple
+  // backend uses that kerning, but HarfBuzz positions Hebrew text only with a table for its script.
+  std::vector<uint8_t> font =
+      tests::WithSfntTable(ReadFont(kSourceSans), "cmap",
+                           CharacterMapTable({{U' ', 1}, {U'\u05D0', 2}, {U'\u05D1', 1271}}));
+  if (GetParam() == Backend::Full) {
+    font = tests::WithSfntTable(font, "GPOS",
+                                RightToLeftKerningTable("hebr", {{2, 1271, -120}, {1271, 2, -80}}));
+  }
+  for (const std::string_view writingMode : {"horizontal-tb", "vertical-rl"}) {
+    SCOPED_TRACE(writingMode);
+    const auto place = [&](std::string_view content, std::string_view style) {
+      std::vector<Vector2d> centers;
+      for (const Box2d& ink :
+           layoutWithFont(
+               "<text x='400' font-size='100' style='writing-mode:" + std::string(writingMode) +
+                   ";" + std::string(style) + "'>" + std::string(content) + "</text>",
+               font)
+               .characterInk) {
+        centers.push_back((ink.topLeft + ink.bottomRight) / 2);
+      }
+      return centers;
+    };
+    const auto joined = place("&#x5D0;&#x5D1;&#x5D0;", "");
+    const auto unkerned = place("&#x5D0;&#x5D1;&#x5D0;", "font-kerning:none");
+    const auto split = place("&#x5D0;<tspan fill='red'>&#x5D1;</tspan>&#x5D0;", "");
+    ASSERT_THAT(joined, SizeIs(3));
+    ASSERT_THAT(unkerned, SizeIs(3));
+    ASSERT_THAT(split, SizeIs(3));
+    for (size_t i = 1; i < joined.size(); ++i) {
+      const double distance = (joined[i] - joined[i - 1]).length();
+      ASSERT_THAT(distance, testing::Lt((unkerned[i] - unkerned[i - 1]).length() - 3.0));
+      EXPECT_THAT((split[i] - split[i - 1]).length(), DoubleNear(distance, kTolerance));
+    }
+  }
+}
+
+TEST_P(TextBaselineOrientationTest, QuotationMarksAtTheEdgeOfHebrewTextAreLaidOutLikeSidewaysText) {
+  // Such a mark has the left-to-right direction of the text, so it is not kerned with the letter.
+  const std::vector<uint8_t> font =
+      tests::WithSfntTable(ReadFont(kSourceSans), "cmap",
+                           CharacterMapTable({{U' ', 1}, {U'\u05D0', 2}, {U'\u201D', 1271}}));
+  for (const std::string_view content : {"&#x5D0;&#x201D;", "&#x201D;&#x5D0;"}) {
+    SCOPED_TRACE(content);
+    const auto place = [&](std::string_view style) {
+      return layoutWithFont(VerticalText(content, style), font).placements();
+    };
+    const auto expected = place("text-orientation:sideways");
+    ASSERT_THAT(expected, SizeIs(2));
+    EXPECT_THAT(place(""), Pointwise(PlacedNear(kTolerance), expected));
+  }
+}
+
+TEST_P(TextBaselineOrientationTest, SmallCapitalsAreNotKernedLikeTheirLowercaseLetters) {
+  // The Hebrew letter makes the engine resolve the text direction. The lowercase letter has the
+  // glyph of `A`, which the font kerns with U+201D. The capital has the glyph of `H`, which it does
+  // not.
+  const std::vector<uint8_t> font =
+      GeneratedFont({{U' ', 1}, {U'a', 2}, {U'A', 9}, {U'\u201D', 1271}, {U'\u05D0', 16}},
+                    {{"ccmp", {500}, 501}});
+  for (const PairCase& pair : {PairCase{"a", "&#x201D;"}, PairCase{"&#x201D;", "a"}}) {
+    const auto place = [&](bool split, std::string_view style) {
+      return layoutWithFont(VerticalText(pair.content(split) + "&#x5D0;",
+                                         "font-variant:small-caps;" + std::string(style)),
+                            font)
+          .placements();
+    };
+    const auto expected = place(false, "text-orientation:sideways");
+    ASSERT_THAT(expected, SizeIs(3));
+    for (const bool split : {false, true}) {
+      SCOPED_TRACE(pair.content(split));
+      EXPECT_THAT(place(split, ""), Pointwise(PlacedNear(kTolerance), expected));
+    }
+  }
+}
+
+TEST_P(TextBaselineOrientationTest, LettersBesideAnUprightCharacterKeepTheirKerning) {
+  // U+00A9 and U+2122 are upright. U+2019 rotates, because the font has no `vert` alternate of it.
+  for (const std::string_view mark : {"&#xA9;", "&#x2122;", "&#x2019;"}) {
+    const auto letterDistance = [&](std::string_view content, std::string_view style) {
+      const auto positions = layout(VerticalText(content, style)).yPositions();
+      EXPECT_THAT(positions, SizeIs(3));
+      return positions.size() == 3 ? positions[1] - positions[0] : 0.0;
+    };
+    const std::string joined = "AV" + std::string(mark);
+    const std::string split = "AV<tspan fill='red'>" + std::string(mark) + "</tspan>";
+    const double expected = letterDistance(joined, "text-orientation:sideways");
+    ASSERT_THAT(expected, testing::Lt(letterDistance(joined, "font-kerning:none") - 1.0));
+    for (const std::string& content : {joined, split}) {
+      SCOPED_TRACE(content);
+      EXPECT_THAT(letterDistance(content, ""), DoubleNear(expected, kTolerance));
     }
   }
 }
@@ -999,6 +1198,85 @@ TEST_P(TextSubstitutionTest, VerticalAlternatesAreNotKernedWithRotatedCharacters
   }
 }
 
+TEST_P(TextSubstitutionTest, LettersBesideAnUprightCharacterKeepTheirKerningAndLigatures) {
+  // U+00A9 is upright, and so is the `vert` alternate of the apostrophe, U+2019. The font kerns
+  // U+0041 U+0056 and forms a ligature of U+0066 U+0069.
+  const std::vector<uint8_t> font =
+      GeneratedFont({{U' ', 1},
+                     {U'A', 2},
+                     {U'V', 23},
+                     {U'f', 100},
+                     {U'i', 101},
+                     {U'\u00A9', 1337},
+                     {U'\u2019', 1271}},
+                    {{"liga", {100, 101}, 102}, {"vert", {1271}, 1270}});
+  for (const std::string_view mark : {"&#xA9;", "&#x2019;"}) {
+    const auto place = [&](std::string_view letters, bool split, std::string_view style) {
+      const std::string content = PairCase{letters, mark}.content(split);
+      return layoutWithFont(VerticalText(content, style), font);
+    };
+    const auto sideways = place("AV", false, "text-orientation:sideways").yPositions();
+    const auto unkerned = place("AV", false, "font-kerning:none").yPositions();
+    ASSERT_THAT(sideways, SizeIs(3));
+    ASSERT_THAT(unkerned, SizeIs(3));
+    ASSERT_THAT(sideways[1], testing::Lt(unkerned[1] - 1.0));
+    for (const bool split : {false, true}) {
+      SCOPED_TRACE(std::string(mark) + (split ? " in its own span" : ""));
+      const LaidOutText kerned = place("AV", split, "");
+      ASSERT_THAT(kerned.rotations(), ElementsAre(90.0, 90.0, 0.0));
+      EXPECT_THAT(kerned.yPositions()[1], DoubleNear(sideways[1], kTolerance));
+      const LaidOutText ligature = place("fi", split, "");
+      ASSERT_THAT(ligature.glyphs, SizeIs(2));
+      EXPECT_THAT(ligature.glyphIndices().front(), testing::Eq(102));
+    }
+  }
+}
+
+TEST_P(TextSubstitutionTest, LigaturesAreNotKernedLikeTheirFirstCharacter) {
+  // The Hebrew letter makes the engine resolve the text direction. U+0066 has the glyph of `A`,
+  // which the font kerns with U+201D. The ligature has the glyph of `H`, which it does not.
+  const std::vector<uint8_t> font =
+      GeneratedFont({{U' ', 1}, {U'f', 2}, {U'i', 100}, {U'\u201D', 1271}, {U'\u05D0', 16}},
+                    {{"liga", {2, 100}, 9}});
+  const auto place = [&](bool split, std::string_view style) {
+    return layoutWithFont(
+        VerticalText(PairCase{"fi", "&#x201D;"}.content(split) + "&#x5D0;", style), font);
+  };
+  const LaidOutText expected = place(false, "text-orientation:sideways");
+  ASSERT_THAT(expected.glyphIndices(), ElementsAre(9, 1271, 16));
+  for (const bool split : {false, true}) {
+    SCOPED_TRACE(split);
+    EXPECT_THAT(place(split, "").placements(),
+                Pointwise(PlacedNear(kTolerance), expected.placements()));
+  }
+}
+
+TEST_P(TextSubstitutionTest, QuotationMarksBetweenArabicWordsAreKernedWithJoinedLetters) {
+  // Only the joined forms are kerned with U+201D: the end of the first word and the start of the
+  // second one.
+  const std::vector<uint8_t> font = tests::WithSfntTable(
+      GeneratedFont({{U' ', 1}, {U'\u0633', 2}, {U'\u0645', 16}, {U'\u201D', 1271}},
+                    {{"fina", {16}, 23}, {"init", {2}, 21}}),
+      "GPOS", RightToLeftKerningTable("DFLT", {{23, 1271, -120}, {1271, 21, -80}}));
+  const auto place = [&](bool split, std::string_view style) {
+    const std::string mark = split ? "<tspan fill='red'>&#x201D;</tspan>" : "&#x201D;";
+    return layoutWithFont(VerticalText("&#x633;&#x645;" + mark + "&#x633;&#x645;", style), font);
+  };
+  const LaidOutText expected = place(false, "text-orientation:sideways");
+  ASSERT_THAT(expected.glyphIndices(), testing::UnorderedElementsAre(21, 23, 1271, 21, 23));
+  const std::vector<double> centers = expected.inkCenters();
+  const std::vector<double> unkerned =
+      place(false, "text-orientation:sideways;font-kerning:none").inkCenters();
+  ASSERT_THAT(centers, SizeIs(5));
+  ASSERT_THAT(unkerned, SizeIs(5));
+  ASSERT_THAT(centers[1] - centers[2], testing::Lt(unkerned[1] - unkerned[2] - 5.0));
+  ASSERT_THAT(centers[2] - centers[3], testing::Lt(unkerned[2] - unkerned[3] - 5.0));
+  for (const bool split : {false, true}) {
+    SCOPED_TRACE(split);
+    EXPECT_THAT(place(split, "").inkCenters(), Pointwise(DoubleNear(kTolerance), centers));
+  }
+}
+
 /// Glyphs of \ref LigatureFont. Glyphs up to 10 are single characters, the others are ligatures.
 enum LigatureGlyph : uint16_t {
   kF = 2,
@@ -1032,6 +1310,17 @@ std::vector<uint8_t> LigatureFont() {
                         {"liga", {kOne, kKeycapMark}, kKeycap},
                         {"liga", {kFlag, kTagG, kTagEnd}, kTagFlag},
                         {"liga", {kSeen, kMeem}, kSeenMeem}});
+}
+
+TEST_P(TextSubstitutionTest, SpansOfDifferentFillAreShapedApart) {
+  const auto glyphs = [&](std::string_view attributes) {
+    return layoutWithFont(
+               "<text font-size='20'>f<tspan " + std::string(attributes) + ">i</tspan></text>",
+               LigatureFont())
+        .glyphIndices();
+  };
+  EXPECT_THAT(glyphs(""), ElementsAre(kFi));
+  EXPECT_THAT(glyphs("fill='red'"), ElementsAre(kF, kI));
 }
 
 TEST_P(TextSubstitutionTest, SpacingDisablesLigaturesOnlyBetweenSpacedCharacters) {
@@ -1187,6 +1476,21 @@ TEST_F(RotatedShapingTest, MarksOfRotatedLettersNextToUprightCharactersKeepTheir
   EXPECT_THAT(std::get<3>(actual.front()), testing::Gt(0.0)) << "U+00A9 advances vertically";
   actual.erase(actual.begin());
   EXPECT_THAT(actual, testing::ElementsAreArray(expected));
+}
+
+TEST_F(RotatedShapingTest, LettersBesideAnIdeographAreNotKerned) {
+  // The font kerns U+004A U+0061. U+65E5 is upright.
+  const FontHandle font = load(kMplus);
+  const auto kerned = shape(font, "Ja", false);
+  const auto unkerned = backend_.shapeRunNoKerning(
+      font, kFontSize, "Ja", 0, 2, false, TextOrientation::Mixed, FontVariant::Normal, false);
+  const auto besideIdeograph = shape(font, "\xE6\x97\xA5Ja", true);
+  ASSERT_THAT(kerned.glyphs, SizeIs(2));
+  ASSERT_THAT(unkerned.glyphs, SizeIs(2));
+  ASSERT_THAT(besideIdeograph.glyphs, SizeIs(3));
+  ASSERT_THAT(kerned.glyphs[0].xAdvance, testing::Lt(unkerned.glyphs[0].xAdvance - 5.0));
+  EXPECT_THAT(besideIdeograph.glyphs[1].xAdvance,
+              DoubleNear(unkerned.glyphs[0].xAdvance, kTolerance));
 }
 
 TEST_F(RotatedShapingTest, RightToLeftRotatedClustersKeepTheOrderOfHorizontalText) {
