@@ -34,9 +34,9 @@ The matrix has 4,141 rows in 17 ledgers:
 
 | Class                 | Rows  | Meaning                                                                |
 | --------------------- | ----- | ---------------------------------------------------------------------- |
-| `conformant`          | 2,150 | The code was read and a named test asserts the behavior.               |
+| `conformant`          | 2,149 | The code was read and a named test asserts the behavior.               |
 | `conformant-untested` | 273   | The code was read and matches; no test asserts it.                     |
-| `partial`             | 508   | Implemented with named missing values, cases or sub-features.          |
+| `partial`             | 509   | Implemented with named missing values, cases or sub-features.          |
 | `divergent`           | 147   | Implemented, and behaves differently from the specification.           |
 | `missing`             | 634   | Not implemented.                                                       |
 | `not-applicable`      | 355   | Outside what a script-free XML renderer must do, with a stated reason. |
@@ -44,8 +44,8 @@ The matrix has 4,141 rows in 17 ledgers:
 | `legacy`              | 30    | Donner implements something the CR or the dependent TR removed.        |
 
 These counts are not a conformance percentage;
-[Audit Totals and How to Read Them](#audit-totals-and-how-to-read-them) explains why. Of the 1,289
-`partial`, `divergent` and `missing` rows, 2 are rated high impact, 111 medium and 1,176 low. The 2
+[Audit Totals and How to Read Them](#audit-totals-and-how-to-read-them) explains why. Of the 1,290
+`partial`, `divergent` and `missing` rows, 2 are rated high impact, 111 medium and 1,177 low. The 2
 high rows are both about fonts.
 
 The findings that matter most, those against the CR's own chapters first:
@@ -531,7 +531,7 @@ Per ledger:
 | ----------------------------------------------------------------------------- | ----- | ------------ | --------------------- | --------- | ----------- | --------- | ---------------- | ---------------- | -------- | -------------------- | ------ | ----- |
 | [structure](../spec_audit/structure.md)                                       | 214   | 103          | 15                    | 35        | 5           | 14        | 38               | 3                | 1        | 0                    | 2      | 52    |
 | [shapes_paths](../spec_audit/shapes_paths.md)                                 | 156   | 123          | 12                    | 13        | 3           | 0         | 2                | 3                | 0        | 0                    | 0      | 16    |
-| [text_layout](../spec_audit/text_layout.md)                                   | 185   | 131          | 7                     | 16        | 6           | 6         | 8                | 3                | 8        | 0                    | 2      | 26    |
+| [text_layout](../spec_audit/text_layout.md)                                   | 185   | 130          | 7                     | 17        | 6           | 6         | 8                | 3                | 8        | 0                    | 2      | 27    |
 | [paint_servers_markers_images](../spec_audit/paint_servers_markers_images.md) | 199   | 144          | 11                    | 25        | 6           | 6         | 4                | 2                | 1        | 0                    | 0      | 37    |
 | [clipping_masking](../spec_audit/clipping_masking.md)                         | 192   | 80           | 2                     | 18        | 7           | 76        | 5                | 4                | 0        | 0                    | 15     | 86    |
 | [filters_core](../spec_audit/filters_core.md)                                 | 212   | 157          | 20                    | 17        | 5           | 4         | 4                | 4                | 1        | 0                    | 2      | 24    |
@@ -546,7 +546,7 @@ Per ledger:
 | [color_compositing](../spec_audit/color_compositing.md)                       | 351   | 135          | 36                    | 16        | 14          | 101       | 43               | 5                | 1        | 0                    | 6      | 125   |
 | [transforms_coordinates](../spec_audit/transforms_coordinates.md)             | 254   | 145          | 25                    | 22        | 4           | 16        | 38               | 4                | 0        | 0                    | 3      | 39    |
 | [xml_data_formats](../spec_audit/xml_data_formats.md)                         | 162   | 66           | 5                     | 31        | 29          | 19        | 10               | 2                | 0        | 0                    | 5      | 74    |
-| **Total**                                                                     | 4,141 | 2,150        | 273                   | 508       | 147         | 634       | 355              | 44               | 30       | 2                    | 111    | 1,176 |
+| **Total**                                                                     | 4,141 | 2,149        | 273                   | 509       | 147         | 634       | 355              | 44               | 30       | 2                    | 111    | 1,177 |
 
 `partial`, `divergent` and `missing` rows by impact and by the size recorded in the ledgers (S up to
 2 days, M 3 to 7, L 8 to 20, XL above 20, for the row taken alone):
@@ -555,14 +555,14 @@ Per ledger:
 | ------ | ----- | --------- | ----------- | --------- |
 | high   | 2     | 2         | 0           | 0         |
 | medium | 111   | 49        | 13          | 49        |
-| low    | 1,176 | 457       | 134         | 585       |
+| low    | 1,177 | 458       | 134         | 585       |
 
 | Size | S     | M   | L   | XL |
 | ---- | ----- | --- | --- | -- |
-| Rows | 949   | 238 | 96  | 6  |
+| Rows | 950   | 238 | 96  | 6  |
 
-515 of these 1,289 rows have a test that touches the area; 774 have none. Of the 2,423 rows in the
-two conformant classes, 2,150 name an asserting test and 273 do not.
+516 of these 1,290 rows have a test that touches the area; 774 have none. Of the 2,422 rows in the
+two conformant classes, 2,149 name an asserting test and 273 do not.
 
 ## Audit Method
 
@@ -604,7 +604,7 @@ that does not assert the behavior.
   the cited lines.
 - The sample puts the rate of `conformant` rows that are not actually conformant at about 5 percent
   (2 of 42), and the rate of rows whose named test does not assert the behavior at about 5 percent
-  more. The 2,150 `conformant` total should be read with that error rate: outside the sample and the
+  more. The 2,149 `conformant` total should be read with that error rate: outside the sample and the
   rows whose code changed, the class was read once.
 - Test evidence is a named test read far enough to see what it asserts. For resvg cases it is the
   registration in `donner/svg/renderer/tests/resvg_test_suite.cc` (compared, thresholded,
@@ -801,8 +801,8 @@ non-rendering conditions are conformant with tests.
 
 ### Text layout
 
-Ledger: [text_layout](../spec_audit/text_layout.md). 185 rows: 131 `conformant`, 7
-`conformant-untested`, 16 `partial`, 6 `divergent`, 6 `missing`, 8 `not-applicable`, 3
+Ledger: [text_layout](../spec_audit/text_layout.md). 185 rows: 130 `conformant`, 7
+`conformant-untested`, 17 `partial`, 6 `divergent`, 6 `missing`, 8 `not-applicable`, 3
 `spec-ambiguity`, 8 `legacy`.
 
 Per-character positioning lists, the layout algorithm (23 of 28 rows conformant), `textLength`, text
@@ -816,6 +816,7 @@ row. The main gap is the rules for wrapped text.
 | `feat:svg2/text-wrap-css-line-breaking`               | partial   | medium | M    | UAX #14 with CSS tailoring; no `line-break`, `word-break` or `hyphens`.                                           |
 | `feat:svg2/text-font-fallback`                        | partial   | medium | M    | The basic backend replaces document fonts with the built-in face.                                                 |
 | `feat:svg2/text-bbox-glyph-cells`                     | partial   | low    | S    | The cells of turned glyphs in horizontal text keep their unturned shape.                                          |
+| `feat:svg2/text-dom-positions-extents-rotation`       | partial   | low    | S    | `getExtentOfChar` returns the bounds of the ink of a character, not its glyph cell.                               |
 | `prop:text-overflow`                                  | missing   | low    | M    | Not implemented.                                                                                                  |
 | `feat:svg2/text-algo-textlength-not-with-inline-size` | divergent | low    | S    | `textLength` is still applied with `inline-size` when the text fits on one line.                                  |
 | `el:textPath`                                         | partial   | low    | S    | `text > a > textPath` is hidden although `a` is transparent to the content model.                                 |
