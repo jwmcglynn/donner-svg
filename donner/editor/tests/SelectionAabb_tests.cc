@@ -811,6 +811,64 @@ TEST(SelectionAabbTest, FocusedUseNonScalingStrokeBoundsIncludeTheRootViewBox) {
       testing::ElementsAre(BoxNear(Box2d(Vector2d(48, 8), Vector2d(72, 22)), 1e-6)));
 }
 
+/// Bounds of the element with \p sourceId inside the focused `<use>` with \p useId.
+std::vector<Box2d> SnapshotBoundsInUse(EditorApp& app, std::string_view sourceId,
+                                       std::string_view useId) {
+  const auto source = app.document().document().querySelector(sourceId);
+  const auto instance = app.document().document().querySelector(useId);
+  if (!source.has_value() || !instance.has_value()) {
+    ADD_FAILURE() << "No element matches " << sourceId << " or " << useId;
+    return {};
+  }
+  const auto reference = instance->cast<svg::SVGUseElement>().instanceReference();
+  if (!reference.has_value()) {
+    ADD_FAILURE() << "Nothing is instantiated by " << useId;
+    return {};
+  }
+  const std::array<svg::SVGElement, 1> selection{*source};
+  return SnapshotSelectionWorldBoundsForUse(selection, instance->cast<svg::SVGGraphicsElement>(),
+                                            reference->instanceFromSource);
+}
+
+// The root viewBox scales the document by 2, and the editor works in document units.
+constexpr std::string_view kUsesUnderViewBoxSvg =
+    R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="200" height="200" viewBox="0 0 100 100">
+            <rect id="stroked" x="10" y="10" width="20" height="10" stroke="black"
+                  stroke-width="8"/>
+            <rect id="unstroked" x="10" y="60" width="20" height="10"/>
+            <use id="use-stroked" href="#stroked" x="40"/>
+            <use id="use-unstroked" href="#unstroked" x="40"/>
+          </svg>)svg";
+
+TEST(SelectionAabbTest, FocusedUseBoundsAreInDocumentSpaceUnderTheRootViewBox) {
+  EditorApp app;
+  ASSERT_TRUE(app.loadFromString(kUsesUnderViewBoxSvg));
+
+  EXPECT_THAT(SnapshotBoundsInUse(app, "#stroked", "#use-stroked"),
+              testing::ElementsAre(BoxNear(Box2d(Vector2d(46, 6), Vector2d(74, 24)), 1e-6)));
+  EXPECT_THAT(SnapshotBoundsInUse(app, "#unstroked", "#use-unstroked"),
+              testing::ElementsAre(BoxNear(Box2d(Vector2d(50, 60), Vector2d(70, 70)), 1e-6)));
+}
+
+TEST(SelectionAabbTest, XrayOutlineIsInDocumentSpaceUnderTheRootViewBox) {
+  EditorApp app;
+  ASSERT_TRUE(app.loadFromString(kUsesUnderViewBoxSvg));
+  const auto source = app.document().document().querySelector("#unstroked");
+  const auto instance = app.document().document().querySelector("#use-unstroked");
+  ASSERT_THAT(source, testing::Ne(std::nullopt));
+  ASSERT_THAT(instance, testing::Ne(std::nullopt));
+  const auto use = instance->cast<svg::SVGUseElement>();
+  const auto reference = use.instanceReference();
+  ASSERT_THAT(reference, testing::Ne(std::nullopt));
+
+  const Box2d expected(Vector2d(50, 60), Vector2d(70, 70));
+  EXPECT_THAT(SnapshotXrayOutlineForUse(use).bounds(), BoxNear(expected, 1e-6));
+  EXPECT_THAT(SnapshotXrayOutlineForOccurrence(use.cast<svg::SVGGraphicsElement>(), *source,
+                                               reference->instanceFromSource)
+                  .bounds(),
+              BoxNear(expected, 1e-6));
+}
+
 TEST(SelectionAabbTest, ResizeBoundsKeepNonScalingStrokeWidthUnderTheRootViewBox) {
   EditorApp app;
   ASSERT_TRUE(app.loadFromString(kNonScalingUnderViewBoxSvg));
