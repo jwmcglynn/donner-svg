@@ -134,6 +134,34 @@ test("hung browser.close() is bounded by closeTimeoutMs", async () => {
   );
 });
 
+test("a browser that closes slowly on a loaded host still passes", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  let reportCloseStarted;
+  const closeStarted = new Promise((resolve) => {
+    reportCloseStarted = resolve;
+  });
+  const slowClosingBrowser = {
+    ...makeFakeBrowser(),
+    close: () => {
+      reportCloseStarted();
+      return new Promise((resolve) => setTimeout(resolve, 20_000));
+    },
+  };
+  const logs = [];
+  let clockMs = 0;
+  const verified = verifyArchiveLaunch({}, "chromium", async () => slowClosingBrowser, {
+    now: () => clockMs,
+    log: (message) => logs.push(message),
+  });
+  await closeStarted;
+  clockMs = 20_000;
+  t.mock.timers.tick(20_000);
+  await verified;
+  assert.deepEqual(logs, [
+    "[browser-archive-check] slow close for channel=chromium elapsedMs=20000",
+  ]);
+});
+
 test("chromiumLaunchEnvironment isolates HOME and XDG_CACHE_HOME under TEST_TMPDIR on darwin", (t) => {
   const directory = mkdtempSync(path.join(os.tmpdir(), "archive-check-env-"));
   t.after(() => rmSync(directory, { recursive: true, force: true }));
