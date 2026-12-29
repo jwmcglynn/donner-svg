@@ -2087,16 +2087,13 @@ void CompositorController::renderFrameImpl(const RenderViewport& viewport,
   ZoneScopedN("Compositor::renderFrame");
   const components::StyleResourceBudget::OwnerScope styleScope(*styleWork_);
   const ScopedFrameResourceBudget frameResourceBudget(renderer());
-  // The frame keeps entities across several preparations, so none is freed until it ends.
+  // INVARIANT: The frame keeps entities across several preparations, so none is freed until it
+  // ends.
   components::NodeLifetimeCollector::CollectPutOff(document().registry());
   const DetachedNodeCollectionDeferral collectionDeferral =
       document().handle()->deferDetachedNodeCollection();
-  // Any foreground render supersedes the deferred cold-frame warmup. The normal frame path below
-  // will populate whatever retained payloads are still missing, with the current viewport and DOM.
   firstFrameWarmupPending_ = false;
   {
-    // Per-frame counters reset; the offscreen pool totals are controller-
-    // lifetime monotonic (see RenderFrameStats).
     RenderFrameStats fresh;
     fresh.offscreenCreateTotal = lastRenderFrameStats_.offscreenCreateTotal;
     fresh.offscreenRecycleTotal = lastRenderFrameStats_.offscreenRecycleTotal;
@@ -2110,8 +2107,6 @@ void CompositorController::renderFrameImpl(const RenderViewport& viewport,
   mainFrameComposedThisFrame_ = false;
   flatFrameDrawnThisFrame_ = false;
   composedStyleWorkIncomplete_ = false;
-  // Interaction promotes arrive between frames; more than one active-drag entity means a
-  // multi-selection drag.
   const bool singleActiveDragThisFrame = activeDragPromotesSinceFrame_.size() <= 1;
   owningTilesDragHeldThisFrame_ = activeDragPromotesContinueOwningTilesDrag();
   activeDragPromotesSinceFrame_.clear();
@@ -2120,12 +2115,8 @@ void CompositorController::renderFrameImpl(const RenderViewport& viewport,
         .count();
   };
 
-  // Geometry debug output is a frame-global visualization of the actual
-  // post-vertex Slug triangles. Retained/tight-bounded tiles cannot preserve
-  // that contract: tile edges can crop the dilation and later tile composition
-  // can cover an earlier tile's wireframe. While the mode is active, discard
-  // retained state and render one flat full-document frame into the root
-  // target. No warmup or promotion is allowed to repopulate segmented output.
+  // INVARIANT: The geometry overlay shows the triangles of the whole frame, so it is drawn as one
+  // flat frame. Retained tiles would crop the triangles or cover them.
   if (renderer().debugGeometryOverlay()) {
     if (!activeHints_.empty() || !layers_.empty() || !staticSegments_.empty() ||
         firstFrameWarmupPending_) {
@@ -2169,25 +2160,11 @@ void CompositorController::renderFrameImpl(const RenderViewport& viewport,
   hasLastSurfaceFromCanvas_ = true;
   Registry& registry = document().registry();
 
-  // Age the hysteresis queue and flush
-  // expirations before the dirty-flag snapshot. An entity that
-  // expires this frame becomes a real demote whose
-  // `resyncSegmentsToLayerSet` runs as part of the normal render
-  // flow below; an entity that survives the frame stays in
-  // `activeHints_` / `layers_` so its cached bitmap is reused.
+  // INVARIANT: Runs before the dirty snapshot, so that the segments of an expired layer are rebuilt
+  // in this frame.
   processPendingDemotions(registry);
 
-  // `mandatoryDetector_.reconcile()` is O(N) over all `RenderingInstanceComponent`
-  // entities. For steady-state drag (translation-only, no style mutations) it
-  // produces the same hints frame after frame, so skip the walk unless the
-  // document actually changed. First frame always runs (documentPrepared_ is
-  // false); subsequent frames only run when something is dirty or a full
-  // rebuild is pending. This keeps the per-frame drag cost O(hints), not O(N).
-  // Snapshot dirty entities before the detectors / prepare step run:
-  // `prepareDocumentForRendering` clears `DirtyFlagsComponent` as a side
-  // effect, so reading the view later (in `consumeDirtyFlags`) would find
-  // an empty set. With the snapshot we can still do precise per-layer
-  // invalidation after the prepare.
+  // INVARIANT: The snapshot is taken before the preparation, which clears `DirtyFlagsComponent`.
   std::vector<Entity> dirtyEntitySnapshot;
   std::vector<Entity> transformDirtyEntities;
   components::InvalidateReferenceDependents(registry);
@@ -2210,43 +2187,20 @@ void CompositorController::renderFrameImpl(const RenderViewport& viewport,
   pruneAlreadyComposedSettledTransforms(
       registry, viewport, surfaceFromCanvas, needsFullRebuild, dirtyEntitySnapshot,
       transformDirtyEntities, unrendered.hadUnrenderedChanges, unrendered.nonPositionDirty);
-  // Consumed unconditionally, before this frame can return early, so an `id` edit is never left
-  // pending.
+  // INVARIANT: Consumed before the early returns below, so an `id` edit is not left pending.
   const bool idsChanged = consumeIdEdits(registry);
-  // Read before the prepare below clears the dirty flags.
+  // INVARIANT: Read before the preparation clears the dirty flags.
   const bool interactionBoundsMayChange =
       unrendered.nonPositionDirty ||
       interactionBoundsMayHaveChanged(registry, dirtyEntitySnapshot, idsChanged, needsFullRebuild);
-  // `documentDirty` gets flipped to false further down if the fast-path
-  // handles the dirty set surgically, so that the subsequent prepare /
-  // detector / rasterize steps take the "nothing changed" branch.
   bool documentDirty =
       !IsFrameCleanBeforePrepare(dirtyEntitySnapshot, needsFullRebuild, unrendered);
 
-  // Fast path: the drag-release `SetTransformCommand` mutation flips the
-  // dragged entity's `DirtyFlagsComponent` with only position-related bits
-  // (Layout / Transform / WorldTransform - no Style / Paint / Filter /
-  // geometry). The default `prepareDocumentForRendering` handles this by
-  // tearing down every `ComputedShadowTreeComponent`, every RIC, and every
-  // `ComputedClipPathsComponent`, then recomputing styles / paint servers
-  // / filters across the whole tree - O(N) for the splash that's ~200ms of
-  // blocked UI, which is what the user saw as a "2s hang on mouse release"
-  // (compounded by any queued prewarm / settle renders).
-  //
-  // When the only dirty entities are single-entity promoted layer roots
-  // and their dirty flags are pure-position, we can skip the full tree
-  // rebuild entirely: just refresh their `worldFromEntityTransform` from
-  // the freshly-computed `ComputedAbsoluteTransformComponent` (invalidated
-  // in place by `LayoutSystem::setTransform`) and mark the layer dirty.
-  // Everything else - filter layer bitmaps, bg/fg split, style cascade -
-  // stays untouched across the mutation.
   if (!documentDirty) {
     ++fastPathCounters_.noDirtyFrames;
   }
   bool fastPathTakenThisFrame = false;
   MaskedChildOutcome maskedChildOutcome = MaskedChildOutcome::None;
-  // A lone translated shape inside one retained owner that cannot be split into pieces (for example
-  // a crystal face inside a clipped group under the owner's mask) patches the owner instead.
   std::optional<DirtyEntityInvalidation> patchedChild;
   if (CanAttemptPrePrepareFastPath(documentPrepared_, needsFullRebuild, unrendered,
                                    dirtyEntitySnapshot, hintsScanned_) &&
@@ -2263,10 +2217,8 @@ void CompositorController::renderFrameImpl(const RenderViewport& viewport,
     constexpr uint16_t kSettledTransformMask =
         kTransformOnlyMask | components::DirtyFlagsComponent::Paint;
 
-    // Pre-compute per-entity resolution so we can validate ALL dirty
-    // entities before mutating any RIC or layer state. If any check fails
-    // the whole block bails out cleanly and the slow path
-    // (`prepareDocumentForRendering`) takes over.
+    // INVARIANT: Every dirty entity is checked before any state changes. If one fails, the full
+    // preparation starts from unchanged state.
     std::vector<FastPathResolution> resolutions;
     resolutions.reserve(dirtyEntitySnapshot.size());
 
@@ -2287,25 +2239,8 @@ void CompositorController::renderFrameImpl(const RenderViewport& viewport,
       }
 
       const Transform2d newWorldFromEntity = CurrentWorldFromEntity(registry, entity);
-      // `bitmapEntityFromEntity`: takes a point in the entity's CURRENT
-      // frame and returns it in the bitmap's stamp-time entity frame.
-      // The compositor uses this as `canvasFromBitmap` on the layer's
-      // bitmap-reuse fast path: rendering the cached bitmap (which was
-      // rasterized in stamp-frame coords) through this transform places
-      // its pixels at the entity's current world position.
-      //
-      // Under donner's post-multiply convention (`A * B` applied to v
-      // means "first B, then A"), `bitmapEntityFromWorld_at_stamp *
-      // newWorldFromEntity_now` walks v from current entity → world →
-      // stamp entity. The reverse order (`newWFE * oldEFW`) reads as a
-      // direct entity-local mapping and collapses to the right answer
-      // ONLY when the stamped transform's linear part is identity. For a
-      // previously-resized element the reverse misreports the canvas
-      // delta as `oldScale.inverse() * delta_doc`, so the cached bitmap
-      // moves at `delta_doc / scale` pixels per drag step while the
-      // overlay (driven by worldBounds) moves at `delta_doc`. See
-      // `LayerComposeOffsetReflectsDocumentDeltaForResizedElement` for
-      // the regression pin.
+      // INVARIANT: The inverse of the stamped transform comes first. In the other order, the bitmap
+      // of a scaled element moves by the drag distance divided by the scale.
       const Transform2d bitmapEntityFromEntity =
           matchedLayer->bitmapEntityFromWorldTransform()->inverse() *
           (newWorldFromEntity * surfaceFromCanvas);
@@ -2327,21 +2262,6 @@ void CompositorController::renderFrameImpl(const RenderViewport& viewport,
 
       const bool isSubtree =
           matchedLayer->firstEntity() != entity || matchedLayer->lastEntity() != entity;
-      // Both single-entity AND subtree layers (e.g. a filter group like
-      // `#Lighting_glow_dark`) carry a non-translation drag delta in
-      // `canvasFromBitmap` and reuse their cached bitmap - the cached pixels
-      // (the whole filtered result, for a filter group) are transformed as a
-      // live quad in lockstep with the overlay. Re-rendering a filter every
-      // rotate/scale frame is exactly the per-frame cost that made filtered
-      // elements glitchy (#6/#7). The apply phase propagates the world-space
-      // delta (translation OR affine) to descendant RICs so a later forced
-      // re-rasterize draws the subtree at its current positions, and any
-      // independently-promoted descendant layer in the subtree gets its own
-      // affine compose offset via the descendant loop below. The bitmap is a
-      // soft preview during the gesture and re-rasterizes crisp once the drag
-      // settles. Pinned by
-      // `FilterGroupRotationDragReusesCachedBitmapForLockstep` and
-      // `GroupScaleDragSettleRerasterUsesCurrentChildTransforms`.
 
       resolutions.push_back(FastPathResolution{
           .entity = entity,
@@ -2366,9 +2286,6 @@ void CompositorController::renderFrameImpl(const RenderViewport& viewport,
         continue;
       }
 
-      // A promoted layer root owns the stamp transform used by the
-      // translation-only fast path. Subtree layers are eligible; descendants
-      // receive the per-frame translation after the root is updated.
       CompositorLayer* matchedLayer = nullptr;
       for (auto& layer : layers_) {
         if (layer.entity() == e) {
@@ -2377,15 +2294,9 @@ void CompositorController::renderFrameImpl(const RenderViewport& viewport,
         }
       }
       if (matchedLayer == nullptr) {
-        // A descendant dirtied *by its selected promoted root* is carried by that root's
-        // bitmap transform. A child edited independently inside a mandatory mask/filter layer
-        // is different: moving the whole owner bitmap would move its siblings, so the owner
-        // must be re-rasterized. Clearing that child's dirty flag here used to freeze masked
-        // crystal faces throughout a held drag until a later full render on mouse-up.
-        //
-        // The moved child of a held owning-tiles drag resolves through its masked owner's cached
-        // pieces when the owner can be split around it. Moving the child dirties only the child,
-        // so a dirty descendant is an edit of its own and keeps the full render.
+        // INVARIANT: The bitmap of an owner carries a child only when the owner itself moved. For a
+        // child edited on its own, moving that bitmap would move its siblings, and keeping it would
+        // freeze the child.
         if (claimDirtyDescendant(e, dirtyEntitySnapshot, maskedChild, patchedChild,
                                  singleActiveDragThisFrame, viewport, surfaceFromCanvas,
                                  kSettledTransformMask)) {
@@ -2407,11 +2318,8 @@ void CompositorController::renderFrameImpl(const RenderViewport& viewport,
           if (!IsDomDescendantOf(registry, other.entity(), e)) {
             continue;
           }
-          // Mandatory descendants (opacity/filter/mask) may remain promoted
-          // inside an editor-promoted drag subtree. A pure translation applies
-          // to every cached layer in the subtree, so update each descendant
-          // compose transform in the same fast-path batch instead of falling
-          // back to an every-frame subtree re-rasterize.
+          // INVARIANT: Promoted descendants have bitmaps of their own, which must move with the
+          // subtree.
           if (!appendLayerResolution(other.entity(), &other, false)) {
             eligible = false;
             break;
@@ -2441,43 +2349,24 @@ void CompositorController::renderFrameImpl(const RenderViewport& viewport,
       unhandledDirtyEntities.reserve(resolutions.size());
       for (const auto& res : resolutions) {
         auto& instance = registry.get<components::RenderingInstanceComponent>(res.entity);
-        // Descendant RICs need only this frame's world-space delta. The
-        // stamp-relative bitmap delta is cumulative and belongs only on the
-        // cached bitmap's `canvasFromBitmap`.
+        // INVARIANT: Descendants take only the change of this frame. The bitmap transform counts
+        // from the last raster and would move them again.
         const Transform2d worldFromPreviousWorld =
             res.newWorldFromEntity * instance.worldFromEntityTransform.inverse();
         instance.worldFromEntityTransform = res.newWorldFromEntity;
 
-        // Bitmap-reuse fast path: reuse the cached bitmap by updating
-        // `canvasFromBitmap_` instead of re-rasterizing. Every mouse-move flips
-        // the entity's transform attribute, but the compositor just writes a
-        // single compose matrix rather than going back to the renderer, so the
-        // presentation transforms the cached pixels as a live quad that tracks
-        // the drag in lockstep with the overlay - no async-worker round trip.
-        //
-        // This applies to BOTH a pure-translation delta (the bitmap slides,
-        // pixel-exact) AND an affine delta (rotate/scale - the bitmap is
-        // transformed as a quad, a soft resample during the gesture that
-        // re-rasterizes crisp once the drag settles / the entity leaves
-        // ActiveDrag). Re-rasterizing the affine delta every frame instead
-        // baked the rotation with `canvasFromBitmap ~= identity`, dropping the
-        // shape off the live-tracking path so it lagged the overlay (#6/#7).
+        // INVARIANT: Rotation and scale also reuse the bitmap. A raster in every frame resets this
+        // transform, and the shape then lags behind the overlay.
         res.layer->setCanvasFromBitmap(res.bitmapEntityFromEntity);
         if (res.isSubtree) {
-          // Keep descendant RICs current for ANY delta shape. The dirty
-          // flags are cleared below, so nothing re-syncs them before the
-          // settle re-raster draws the layer's entity range from the RICs -
-          // a translation-only propagation left scale/rotate gestures baking
-          // the pre-gesture child positions into the settled bitmap (the
-          // "first resize of a group pops back" editor bug).
+          // INVARIANT: Needed for every kind of change. The dirty flags are cleared below, so
+          // nothing else updates the descendants before the layer is drawn again.
           propagateFastPathDeltaToSubtree(registry, res.entity, worldFromPreviousWorld);
         }
       }
       maskedChildOutcome = applyMaskedChildDrag(registry, maskedChild, viewport, surfaceFromCanvas);
       restampPatchedChild(registry, patchedChild);
-      // Clear the dirty flags ourselves since we skipped prepare. Tell
-      // the rest of renderFrame that the dirty state is fully resolved
-      // - no need to re-run detectors, re-prepare, or re-resolve.
+      // INVARIANT: This path skips the preparation, which normally clears these flags.
       registry.clear<components::DirtyFlagsComponent>();
       documentDirty = false;
       fastPathTakenThisFrame =
@@ -2492,20 +2381,8 @@ void CompositorController::renderFrameImpl(const RenderViewport& viewport,
   const std::vector<DirtyEntityInvalidation> dirtyInvalidationSnapshot =
       dirtyInvalidationsForFrame(std::move(patchedChild), dirtyEntitySnapshot);
 
-  // On first renderFrame the `RenderingInstanceComponent` view is empty (it
-  // gets built by `prepareDocumentForRendering` below), so the mandatory /
-  // bucket detectors can't score anything useful. Defer them to the first
-  // post-prepare frame by also rescanning whenever `hintsScanned_` is false.
-  //
-  // The same condition applies whenever the document is dirty:
-  // `RenderingContext::invalidateRenderTree()` (called by
-  // `SVGDocument::setCanvasSize` etc.) wipes every RIC. Running the
-  // detector against either that empty view or the stale pre-mutation view
-  // can incorrectly drop a still-live mandatory layer or retain one whose
-  // entity just became `display:none`. Skip the pre-prepare scan in that
-  // case and let the post-prepare branch below reconcile against the freshly
-  // rebuilt RIC view. Pinned by `MandatoryFilterLayerSurvivesCanvasResize`
-  // and the editor's same-frame display:none layer suppression test.
+  // INVARIANT: The detectors need current render instances. On a dirty document these are missing
+  // or stale until the preparation, and a live mandatory layer could be dropped.
   const bool deferDetectorsToPostPrepare = documentDirty;
   const ResolveOptions resolveOptions{
       .enableInteractionHints = config_.autoPromoteInteractions,
@@ -2520,50 +2397,22 @@ void CompositorController::renderFrameImpl(const RenderViewport& viewport,
     ZoneScopedN("Compositor::reconcileLayers");
     reconcileLayers(registry);
   }
-  // Only blow away every cached layer bitmap on a full tree rebuild
-  // (`RenderTreeState::needsFullRebuild`) - that's when every entity handle
-  // and RIC has been replaced and none of the old bitmaps are still keyed on
-  // anything valid. Per-entity dirty flags (e.g., a single transform attribute
-  // mutation from `SetTransformCommand` on drag release) intentionally do
-  // NOT set `rootDirty_` here: `consumeDirtyFlags()` below inspects the
-  // dirty set, marks just the affected layers, and escalates to `rootDirty_`
-  // only when a dirty entity lives outside every promoted layer. Keeping
-  // this fine-grained is what lets drag-release → drag-again on the same
-  // entity reuse all the mandatory-filter bitmaps instead of paying the
-  // full filter rasterization cost every time.
+  // INVARIANT: An edit does not set this here. consumeDirtyFlags() marks only the layers that the
+  // edit affects, so the other layers keep their bitmaps.
   if (needsFullRebuild) {
     rootDirty_ = true;
   }
-  // A document edit can reduce retained memory or change element bounds, so clear any cached
-  // refusal before either the empty-layer early return or active-hint re-evaluation.
+  // INVARIANT: An edit can lower memory use or change bounds, so a cached refusal is cleared before
+  // the early return below.
   const bool documentNeedsPrepare = !documentPrepared_ || documentDirty || rootDirty_;
   clearCachedRefusalIfDocumentChanged(documentNeedsPrepare);
 
-  // If no promoted layers yet, take the simple full-render path. This
-  // runs `prepareDocumentForRendering` through the guarded live-document draw,
-  // so by the time the detectors run afterwards they can observe RICs.
-  //
-  // Retained-cache warmup: after the detectors pick up mandatory / bucket layers, rasterize them
-  // before the first interaction has to. Standalone callers keep the original same-call behavior;
-  // interactive owners may publish the already-correct flat draw and run the offscreen-only work
-  // from a later cancellable worker turn.
   if (layers_.empty()) {
     renderWithoutPromotedLayers(viewport, surfaceFromCanvas, resolveOptions,
                                 !hintsScanned_ || deferDetectorsToPostPrepare);
     return;
   }
 
-  // Only prepare the document when it hasn't been prepared yet or when
-  // dirty. `prepareDocumentForRendering` rebuilds the render instance tree,
-  // which is expensive. During drag (composition transform changes only),
-  // we skip preparation since the document content hasn't changed.
-  //
-  // `documentDirty` triggers prepare whenever ANY entity changed - we need
-  // RICs rebuilt so the subsequent `consumeDirtyFlags` -> rasterize pass
-  // sees the updated entity transforms. `rootDirty_` is reserved for the
-  // more aggressive "invalidate all caches" path used on full-tree
-  // rebuilds; individual entity dirty flags now flow through
-  // `consumeDirtyFlags` for precise per-layer invalidation.
   if (documentNeedsPrepare) {
     ZoneScopedN("Compositor::prepareDocumentPath");
     ParseWarningSink warningSink;
@@ -2575,16 +2424,11 @@ void CompositorController::renderFrameImpl(const RenderViewport& viewport,
     documentPrepared_ = true;
     refreshLayerMetadata();
 
-    // After preparation, keep the global rebuild signal consumed. RenderingContext clears this
-    // after a successful render-tree instantiation; this write is a defensive no-op for callers
-    // that still reach this path with the flag set.
+    // INVARIANT: A rebuild request that stays set would rebuild every later frame.
     if (registry.ctx().contains<components::RenderTreeState>()) {
       registry.ctx().get<components::RenderTreeState>().needsFullRebuild = false;
     }
 
-    // First prepare completed - run detectors now if they haven't yet,
-    // OR re-run them when the pre-prepare branch deferred to here
-    // because RICs had just been wiped by `invalidateRenderTree()`.
     if (!hintsScanned_ || deferDetectorsToPostPrepare) {
       ZoneScopedN("Compositor::detectorsAfterFirstPrepare");
       mandatoryDetector_.reconcile(registry);
@@ -2604,9 +2448,8 @@ void CompositorController::renderFrameImpl(const RenderViewport& viewport,
   }
 
   withdrawOutgrownAdmissions(registry, viewport, surfaceFromCanvas, resolveOptions);
-  // Promotion used the preceding overview raster. Recheck complete selected-object geometry
-  // against this frame's zoom before allocating any tiles, and restore owning tiles now if it
-  // no longer fits. The old complete frame remains presentable until this frame is ready.
+  // INVARIANT: The promotion was checked against the previous raster. Check again at this zoom
+  // before any tile is allocated.
   dropOversizedInteractionHintsForViewport(registry, viewport, surfaceFromCanvas, firstViewport,
                                            surfaceChanged, viewportSizeChanged, dirtyEntitySnapshot,
                                            transformDirtyEntities, /*allowAffineDragPreview=*/true,
@@ -2617,32 +2460,11 @@ void CompositorController::renderFrameImpl(const RenderViewport& viewport,
     return;
   }
 
-  // Update composition transforms for layers whose stamped transform
-  // differs from their current RIC transform by a pure translation.
-  // This covers the descendant-layer case: when a parent group drags,
-  // its mandatory-promoted descendant layers (filter groups, clip-path
-  // groups) get new RIC transforms via the cascade in
-  // `prepareDocumentForRendering`, but aren't themselves in
-  // `dirtyEntitySnapshot`, so the fast-path loop above misses them.
-  // Without this pass, those layers' cached bitmaps compose at the
-  // pre-drag stamp position while surrounding static segments re-
-  // rasterize at the post-drag position, producing misalignment
-  // crescents at the sub-layers' rendered edges (the
-  // `#Clouds_with_gradients` splash artifact).
-  // `worldFromEntityTransform` is stamped by `RenderingContext` as
-  // `absoluteTransform × canvasFromDocument` (for worldIsCanvas
-  // entities). With the canvas-from-canvas delta formula below
-  // (`oldEFW * newWFE`), the result is already in canvas-pixel space
-  // and feeds straight into the `setTransform` + `drawImage` compose
-  // pipeline. `ScaledCanvasTranslationOnlyDragProducesCorrectPixels`
-  // pins the 2× canvas (retina/zoomed) drag delta and
-  // `LayerComposeOffsetReflectsDocumentDeltaForResizedElement` pins
-  // the previously-resized-element drag delta.
+  // INVARIANT: A moved parent also moves the promoted layers inside it, which are not in the dirty
+  // snapshot. Without this update their bitmaps stay at the old position.
   updateTranslatedLayerComposeTransforms(registry, viewport, surfaceFromCanvas);
 
   if (!offscreenSupportKnown_) {
-    // Probe through the pool: a successful probe leaves its instance pooled
-    // for the rasterize loop below rather than paying a teardown.
     if (auto probe = acquireOffscreen()) {
       recycleOffscreen(std::move(probe));
       offscreenSupported_ = true;
@@ -2658,13 +2480,6 @@ void CompositorController::renderFrameImpl(const RenderViewport& viewport,
     return;
   }
 
-  // Check dirty flags on promoted entities. Uses the snapshot captured
-  // before `prepareDocumentForRendering` cleared `DirtyFlagsComponent`.
-  // This marks just the layers whose range contains a mutated entity;
-  // everything else stays cached. Filter layers whose subtree didn't
-  // change - the common case when the user drags an unrelated element -
-  // keep their bitmaps through the mutation and the next drag starts
-  // with the filter cache already warm.
   {
     ZoneScopedN("Compositor::consumeDirtyFlags");
     consumeDirtyFlags(dirtyInvalidationSnapshot);
@@ -2687,55 +2502,18 @@ void CompositorController::renderFrameImpl(const RenderViewport& viewport,
     }
   }
 
-  // Re-rasterize dirty promoted layers. Dirty tracking subsumes what
-  // `requiresConservativeFallback()` used to trigger here: the explicit
-  // "conservative" invalidation above now flips `isDirty()` when the
-  // document actually changed, so we don't need to force re-rasterization
-  // of conservative-fallback layers on every frame. `rootDirty_` is
-  // reserved for full-tree rebuilds; individual entity mutations flow
-  // through `consumeDirtyFlags(dirtyEntitySnapshot)`. This is what keeps
-  // drag-release → drag-again on the same entity from re-rasterizing
-  // every mandatory filter layer.
   {
     ZoneScopedN("Compositor::rasterizeDirtyLayersLoop");
     for (auto& layer : layers_) {
-      // An immediate (direct-render) layer normally re-rasterizes every frame.
-      // But on a drag frame the layer's pixel content is unchanged - only its
-      // compose transform drifted, which the fast path above already encoded as
-      // a non-identity `canvasFromBitmap` against the still-valid rasterize-time
-      // stamp. Re-rasterizing such a layer here would call `setBitmap`, which
-      // resets `canvasFromBitmap_` to identity (clobbering the just-computed
-      // compose offset) and bumps the texture generation (defeating bitmap
-      // reuse on the editor's GL upload path).
-      //
-      // Reuse the cached bitmap and keep the compose offset whenever the layer
-      // is clean and still has a valid rasterize-time stamp - regardless of
-      // whether `canvasFromBitmap` is identity (settled / re-promote within the
-      // hysteresis window), a pure translation (the bitmap slides,
-      // pixel-exact), or a single-entity affine (rotate/scale - the bitmap is
-      // transformed as a live quad, a soft preview that re-rasterizes crisp once
-      // the drag settles). `isDirty()` (consumed above) is the genuine
-      // content-change signal that forces a re-raster; the FORM of
-      // `canvasFromBitmap` must not. The previous `isTranslation()` guard
-      // re-rasterized every rotate/scale frame, which reset `canvasFromBitmap`
-      // to identity and dropped the shape off the live-tracking path so it
-      // lagged the overlay (#6/#7). See compositor
-      // `LayerComposeOffsetTracksDomTranslationDelta`,
-      // `RotationDragCarriesAffineInCanvasFromBitmapForLockstep`, and
-      // `M9RepromoteSameEntityCancelsPendingDemote`.
+      // INVARIANT: A clean layer keeps its bitmap during a drag, for every kind of transform. A new
+      // raster resets the transform to identity, and the shape then lags behind the overlay.
       const bool immediateDragReuse = CanReuseImmediateDragLayer(layer, rootDirty_);
       const bool needsRaster =
           (layer.isDirty() || layer.isImmediate() || !layer.hasRenderablePayload() || rootDirty_) &&
           !immediateDragReuse;
       if (needsRaster) {
-        // Bail between layer rasterizes. The remaining dirty
-        // layers keep their `isDirty()` flag set, so the next
-        // `renderFrame` finishes them. Returns directly out of
-        // `renderFrame` rather than `break`-ing because subsequent
-        // steps (`resyncSegmentsToLayerSet`, `composeLayers`) would
-        // run against a partially-rasterized layer set and either
-        // produce a torn composite snapshot or trip the dual-path
-        // pixel-identity assertion.
+        // INVARIANT: Return here. The later steps would compose a partly drawn set of layers.
+        // Layers that are not drawn stay dirty for the next frame.
         if (isCancelled()) {
           return;
         }
@@ -2754,25 +2532,6 @@ void CompositorController::renderFrameImpl(const RenderViewport& viewport,
   }
   releaseLayerPayloadsOfAnotherRaster(currentCanvasSize, surfaceFromCanvas);
 
-  // Rasterize dirty static segments. `staticSegments_` holds one bitmap
-  // per paint-order slot between promoted layers (plus the ends), and
-  // `staticSegmentDirty_` tracks which slots need re-rasterization.
-  // Structural changes (layer count, canvas size, `rootDirty_` from a
-  // full tree rebuild) flip every slot dirty; per-entity mutations only
-  // flip the containing slot dirty via `consumeDirtyFlags`.
-  // Resync `staticSegments_` to the current layer set, preserving
-  // cached bitmaps whose boundary identity survived. When the user
-  // clicks-to-drag, the ONLY segment that structurally changes is the
-  // one the drag target's paint-order range falls inside of - it
-  // splits in two. Every other segment (before-first-filter-group,
-  // between-filter-groups-that-didn't-contain-the-target, after-last-
-  // filter-group) keeps its cached bitmap. That's what gets click-to-
-  // first-pixel under 100 ms on `donner_splash.svg` instead of
-  // rebuilding every filter-group's inline neighbor from scratch.
-  //
-  // `rootDirty_` forces a full invalidation - used for structural
-  // rebuilds where we can't trust any cached state (e.g., needsFull
-  // Rebuild from a reparse that didn't take the structural remap).
   if (rootDirty_) {
     staticSegments_.clear();
     staticSegmentStyleWorkIncomplete_.clear();
@@ -2795,8 +2554,6 @@ void CompositorController::renderFrameImpl(const RenderViewport& viewport,
     anySegmentDirty = resyncSegmentsToLayerSet(currentCanvasSize, surfaceFromCanvas);
   }
   if (anySegmentDirty) {
-    // Segment set changed; clear the drag-target tracking so the
-    // next snapshot re-derives it.
     splitStaticLayersEntity_ = entt::null;
     splitStaticLayersViewport_ = Vector2i::Zero();
   }
