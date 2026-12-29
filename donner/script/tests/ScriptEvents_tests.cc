@@ -10,6 +10,7 @@
 #include "donner/script/tests/DomBindingsTestUtils.h"
 #include "donner/svg/DomEvent.h"
 #include "donner/svg/DonnerController.h"
+#include "donner/svg/SVGAnimationElement.h"
 
 using testing::ElementsAre;
 using testing::Eq;
@@ -73,6 +74,19 @@ TEST_F(ScriptEventsTest, RemovingAListenerReadsOnlyTheCaptureOption) {
   EXPECT_THAT(evaluate("read.join()"), Eq("capture,once,passive,remove,capture"));
   send("click");
   EXPECT_THAT(log(), Eq(""));
+}
+
+TEST_F(ScriptEventsTest, EventOfAScriptStartsAnAnimation) {
+  run("const animation = document.createElementNS('http://www.w3.org/2000/svg', 'animate');"
+      "animation.id = 'animation'; animation.setAttribute('attributeName', 'x');"
+      "animation.setAttribute('to', '5'); animation.setAttribute('dur', '1s');"
+      "animation.setAttribute('begin', 'group.custom'); rect.append(animation);"
+      "rect.dispatchEvent(new CustomEvent('custom', {bubbles: true}));");
+  EXPECT_THAT(errors, IsEmpty());
+  const auto start =
+      document->querySelector("#animation")->cast<svg::SVGAnimationElement>().getStartTime();
+  ASSERT_THAT(start.has_value(), Eq(true));
+  EXPECT_THAT(start.value(), Eq(0.0));
 }
 
 TEST_F(ScriptEventsTest, EventShowsWhereItIs) {

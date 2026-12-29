@@ -287,6 +287,8 @@ Scripts see some differences from a browser:
 - `style` keeps shorthand properties such as `font` as one declaration, and shows the names of the
   CSS properties that Donner supports. A value stays as the script wrote it. Properties that Donner
   does not know are kept.
+- Inserting an element can change its prefix or add an `xmlns` attribute to it, so that it stays in
+  the SVG namespace when the document is saved.
 - Promise callbacks of a listener run after the listener. `preventDefault` has no effect there on an
   event from the application.
 - Events have no `timeStamp`, `composedPath` or constants such as `Event.AT_TARGET`.
