@@ -80,7 +80,8 @@ ParityReport CompareDocumentsParity(SVGDocument& edited, SVGDocument& fresh,
 
 /**
  * Parse `edited.source()` from scratch using `options.parseOptions` and compare \p edited against
- * the freshly parsed document across all enabled parity dimensions.
+ * the freshly parsed document across all enabled parity dimensions. The fresh document gets the
+ * URL, the canvas size and the time of \p edited, which are not in the text.
  *
  * @param edited Edited document to verify.
  * @param beforeRevision Document revision captured immediately before the edit.

@@ -15,6 +15,7 @@ donner_cc_library(
         "//donner/base/xml",
         "//donner/svg",
         "//donner/svg/components",
+        "//donner/svg/components:svg_document_context",
         "//donner/svg/source:source_view",
         "//donner/svg/tests:document_parity_check",
         "@com_google_gtest//:gtest",

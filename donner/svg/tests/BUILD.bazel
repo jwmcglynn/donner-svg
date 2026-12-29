@@ -452,6 +452,7 @@ donner_cc_library(
         "//donner/base/xml",
         "//donner/svg",
         "//donner/svg/components",
+        "//donner/svg/components:svg_document_context",
         "//donner/svg/parser",
         "//donner/svg/renderer:rendering_context",
         "//donner/svg/renderer/tests:computed_style_snapshot",

@@ -18,6 +18,7 @@
 #include "donner/svg/AllSVGElements.h"
 #include "donner/svg/components/ElementTypeComponent.h"
 #include "donner/svg/components/PreserveAspectRatioComponent.h"
+#include "donner/svg/components/SVGDocumentContext.h"
 #include "donner/svg/components/StylesheetComponent.h"
 #include "donner/svg/components/filter/FilterPrimitiveComponent.h"
 #include "donner/svg/components/shape/PathComponent.h"
@@ -1088,8 +1089,10 @@ ParityReport CompareEditedDocumentToFreshParse(SVGDocument& edited, std::uint64_
     Record(report, ParityMismatchCategory::SourceParse, "document", os.str());
     return report;
   }
+  SVGDocument::Settings settings;
+  settings.documentUrl = edited.registry().ctx().get<components::SVGDocumentContext>().documentUrl;
   auto parsed = parser::SVGParser::ParseXMLDocument(std::move(xmlParsed.result()), warnings,
-                                                    options.parseOptions);
+                                                    options.parseOptions, std::move(settings));
   if (parsed.hasError()) {
     std::ostringstream os;
     os << "fresh parse of sourceText failed: " << parsed.error() << " (source=" << sourceText

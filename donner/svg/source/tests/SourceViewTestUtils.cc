@@ -12,6 +12,7 @@
 #include "donner/base/xml/XMLNode.h"
 #include "donner/base/xml/components/TreeMutationContext.h"
 #include "donner/svg/components/ParsedPayloadResourceBudget.h"
+#include "donner/svg/components/SVGDocumentContext.h"
 #include "donner/svg/tests/DocumentParityCheck.h"
 
 namespace donner::svg::source {
@@ -130,7 +131,10 @@ void CopyEmptyTexts(const xml::XMLNode& node, xml::XMLNode parsed, xml::XMLDocum
 tests::ParityReport CompareWithEmptyTexts(SourceView& view, std::uint64_t beforeRevision,
                                           const SourceView::Options& options,
                                           const tests::DocumentParityOptions& parityOptions) {
-  SourceView parsed = OpenView(view.sourceText(), options);
+  SVGDocument::Settings settings;
+  settings.documentUrl =
+      view.document().registry().ctx().get<components::SVGDocumentContext>().documentUrl;
+  SourceView parsed = OpenView(view.sourceText(), options, std::move(settings));
   xml::XMLDocument document = parsed.document().xmlDocument();
   CopyEmptyTexts(view.document().xmlDocument().root(), document.root(), document);
   return tests::CompareDocumentsParity(view.document(), parsed.document(), beforeRevision,
