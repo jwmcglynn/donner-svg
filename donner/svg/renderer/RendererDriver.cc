@@ -4391,6 +4391,7 @@ void RendererDriver::drawElementContent(RenderingInstanceView& view, Registry& r
                                         Entity entity,
                                         const components::ComputedStyleComponent& style,
                                         const PaintParams& paint,
+                                        const std::optional<ShownTextPatterns>& textPatterns,
                                         const std::function<bool()>& shouldCancel) {
   if (isMaskedInstanceSuppressed(instance)) {
     return;
@@ -4404,6 +4405,7 @@ void RendererDriver::drawElementContent(RenderingInstanceView& view, Registry& r
              textRootEntity != entt::null) {
     textFrameCache_->lostText = false;
     const auto draw = [&](const components::ComputedTextComponent& text, const TextParams& params) {
+      recordTextPatternsWithoutTile(paint, text, params, textPatterns);
       renderer_.drawText(registry, text, params);
     };
     VisitInstanceText(draw, registry, instance, entity, textRootEntity, style, paint,
@@ -4616,7 +4618,8 @@ bool RendererDriver::drawPreparedEntityRange(Registry& registry, Entity firstEnt
     }
 
     const bool drawsElement = instance.visible && !filterHidesElement;
-    renderPaintPatterns(view, registry, instance, drawsElement, cancelText);
+    const std::optional<ShownTextPatterns> textPatterns =
+        renderPaintPatterns(view, registry, instance, drawsElement, cancelText);
 
     PaintParams paint = toPaintParams(registry, instance, style);
     applyDrawTimeContextRemaps(paint, instance);
@@ -4634,7 +4637,7 @@ bool RendererDriver::drawPreparedEntityRange(Registry& registry, Entity firstEnt
 
     skipUndrawnMarkerContent(view, registry, instance, filterHidesElement, /*cullDraw=*/false);
     if (drawsElement) {
-      drawElementContent(view, registry, instance, entity, style, paint, cancelText);
+      drawElementContent(view, registry, instance, entity, style, paint, textPatterns, cancelText);
     }
 
     if (HasPendingSubtree(view, registry, instance)) {
@@ -5610,7 +5613,8 @@ void RendererDriver::traverse(RenderingInstanceView& view, Registry& registry) {
     }
 
     const bool drawsElement = instance.visible && !filterHidesElement && !cullDraw;
-    renderPaintPatterns(view, registry, instance, drawsElement);
+    const std::optional<ShownTextPatterns> textPatterns =
+        renderPaintPatterns(view, registry, instance, drawsElement);
 
     PaintParams paint = toPaintParams(registry, instance, style);
     applyDrawTimeContextRemaps(paint, instance);
@@ -5629,7 +5633,7 @@ void RendererDriver::traverse(RenderingInstanceView& view, Registry& registry) {
     components::ScopedFontResourceRender::recordDraw(registry, entity, cullDraw);
     skipUndrawnMarkerContent(view, registry, instance, filterHidesElement, cullDraw);
     if (drawsElement) {
-      drawElementContent(view, registry, instance, entity, style, paint);
+      drawElementContent(view, registry, instance, entity, style, paint, textPatterns);
     }
 
     if (!HasPendingSubtree(view, registry, instance)) {
@@ -5767,7 +5771,8 @@ void RendererDriver::traverseRangeEntity(RenderingInstanceView& view, Registry& 
       shouldCullRangeDraw(registry, instance, style, filterHidesElement, insideFilterLayer);
 
   const bool drawsElement = instance.visible && !filterHidesElement && !cullDraw;
-  renderPaintPatterns(view, registry, instance, drawsElement);
+  const std::optional<ShownTextPatterns> textPatterns =
+      renderPaintPatterns(view, registry, instance, drawsElement);
 
   PaintParams paint = toPaintParams(registry, instance, style);
   applyDrawTimeContextRemaps(paint, instance);
@@ -5782,7 +5787,7 @@ void RendererDriver::traverseRangeEntity(RenderingInstanceView& view, Registry& 
   components::ScopedFontResourceRender::recordDraw(registry, entity, cullDraw);
   skipUndrawnMarkerContent(view, registry, instance, filterHidesElement, cullDraw);
   if (drawsElement) {
-    drawElementContent(view, registry, instance, entity, style, paint);
+    drawElementContent(view, registry, instance, entity, style, paint, textPatterns);
   }
 
   localDeferred.push_back(deferred);
@@ -7082,9 +7087,9 @@ const components::PaintResolvedReference* PatternReference(
              : nullptr;
 }
 
-/// Calls \p show for each pattern tile that the glyphs and decorations of span \p index of \p text
-/// show, with whether it is a stroke, and with its span pattern slot, or nullopt for the pattern of
-/// the element. The element has the paint \p paint.
+/// Calls \p show for each pattern that the glyphs and decorations of span \p index of \p text show,
+/// with whether it is a stroke, with its span pattern slot, and with whether it is the pattern of
+/// the element, which has the paint \p paint and needs no slot.
 template <typename Show>
 void ForEachPatternShownBySpan(const PaintParams& paint,
                                const components::ComputedTextComponent& text, std::size_t index,
@@ -7092,8 +7097,10 @@ void ForEachPatternShownBySpan(const PaintParams& paint,
   const components::ComputedTextComponent::TextSpan& span = text.spans[index];
   const auto showIfVisible = [&](const components::ResolvedPaintServer& server, bool forStroke,
                                  const std::optional<std::uint64_t>& slot, bool canLeaveMark) {
-    if (canLeaveMark && PatternReference(server) != nullptr) {
-      show(forStroke, slot);
+    const auto* pattern = canLeaveMark ? PatternReference(server) : nullptr;
+    if (pattern != nullptr) {
+      const auto* own = PatternReference(forStroke ? paint.stroke : paint.fill);
+      show(forStroke, slot, own != nullptr && own->reference.handle == pattern->reference.handle);
     }
   };
   showIfVisible(span.ownsFill() ? span.resolvedFill : paint.fill, /*forStroke=*/false,
@@ -7114,13 +7121,15 @@ void ForEachPatternShownBySpan(const PaintParams& paint,
   }
 }
 
-/// \ref ForEachPatternShownBySpan for each span of \p text that has something to draw.
+/// \ref ForEachPatternShownBySpan for each span of \p text that \p params draws something of.
 template <typename Show>
 void ForEachPatternShownByText(const PaintParams& paint,
-                               const components::ComputedTextComponent& text, const Show& show) {
+                               const components::ComputedTextComponent& text,
+                               const TextParams& params, const Show& show) {
   for (std::size_t i = 0; i < text.spans.size(); ++i) {
     const components::ComputedTextComponent::TextSpan& span = text.spans[i];
-    if (span.end > span.start && !span.hidden && span.visibility == Visibility::Visible) {
+    if (span.end > span.start && !span.hidden && span.visibility == Visibility::Visible &&
+        span.effectOwner == params.spanEffectOwner) {
       ForEachPatternShownBySpan(paint, text, i, show);
     }
   }
@@ -7182,42 +7191,76 @@ std::optional<RendererDriver::ShownTextPatterns> RendererDriver::shownTextPatter
   // INVARIANT: The filter inputs `FillPaint` and `StrokePaint` show the paint of a text that is not
   // drawn, too.
   const bool feedsFilter = instance.resolvedFilter.has_value();
-  ShownTextPatterns shown{
-      .own = {feedsFilter && paint.fillOpacity > 0.0, feedsFilter && paint.strokeOpacity > 0.0},
-      .spans = std::vector<bool>(instance.spanPatternPaints.size())};
+  ShownTextPatterns patterns{.slotBase = textFrameCache_->spanPatternSlotBase(registry, instance),
+                             .shown = std::vector<bool>(ShownTextPatterns::kFirstSpan +
+                                                        instance.spanPatternPaints.size())};
+  patterns.shown[0] = feedsFilter && paint.fillOpacity > 0.0;
+  patterns.shown[1] = feedsFilter && paint.strokeOpacity > 0.0;
   if (!drawsElement) {
-    return shown;
+    return patterns;
   }
-  const std::uint64_t slotBase = textFrameCache_->spanPatternSlotBase(registry, instance);
-  const auto show = [&](bool forStroke, const std::optional<std::uint64_t>& slot) {
-    if (!slot.has_value()) {
-      shown.own[static_cast<std::size_t>(forStroke)] = true;
-    } else if (*slot - slotBase < shown.spans.size()) {
-      shown.spans[static_cast<std::size_t>(*slot - slotBase)] = true;
+  const auto show = [&](bool forStroke, const std::optional<std::uint64_t>& slot, bool isOwn) {
+    if (const std::optional<std::size_t> index = patterns.indexOf(forStroke, slot, isOwn)) {
+      patterns.shown[*index] = true;
     }
   };
-  const auto visit = [&](const components::ComputedTextComponent& text, const TextParams&) {
-    ForEachPatternShownByText(paint, text, show);
+  const auto visit = [&](const components::ComputedTextComponent& text, const TextParams& params) {
+    ForEachPatternShownByText(paint, text, params, show);
   };
   const components::StyleResourceBudget::FrameUsage styleWork = externalUseStyleWork_->frameUsage();
   const std::size_t copyBytes = textFrameCache_->localTextCopyBytes;
   VisitInstanceText(visit, registry, instance, styleHandle.entity(), textRoot, style, paint,
                     *textFrameCache_, textPreparationStats_, shouldCancel);
   if (instance.isShadow(registry)) {
-    // INVARIANT: Only the text of a `<use>` is prepared again when it is drawn. The frame is
-    // charged once, or it could refuse a text because of its pattern.
+    // INVARIANT: Only the text of a `<use>` is prepared again when it is drawn. Its styles and its
+    // copy are charged once, or the frame could refuse a text because of its pattern. The layout of
+    // a wrapped `::first-line` is charged twice.
     externalUseStyleWork_->restoreFrameUsage(styleWork);
     textFrameCache_->localTextCopyBytes = copyBytes;
   }
-  return shown;
+  return patterns;
 }
 
-void RendererDriver::renderPaintPatterns(RenderingInstanceView& view, Registry& registry,
-                                         const components::RenderingInstanceComponent& instance,
-                                         bool drawsElement,
-                                         const std::function<bool()>& shouldCancel) {
+std::optional<std::size_t> RendererDriver::ShownTextPatterns::indexOf(
+    bool forStroke, const std::optional<std::uint64_t>& slot, bool isOwn) const {
+  if (!slot.has_value()) {
+    return isOwn ? std::optional(static_cast<std::size_t>(forStroke)) : std::nullopt;
+  }
+  const std::uint64_t span = *slot - slotBase;
+  return span < shown.size() - kFirstSpan
+             ? std::optional(kFirstSpan + static_cast<std::size_t>(span))
+             : std::nullopt;
+}
+
+void RendererDriver::recordTextPatternsWithoutTile(
+    const PaintParams& paint, const components::ComputedTextComponent& text,
+    const TextParams& params, const std::optional<ShownTextPatterns>& rendered) {
+#ifdef DONNER_TEXT_ENABLED
+  bool lost = false;
+  ForEachPatternShownByText(
+      paint, text, params,
+      [&](bool forStroke, const std::optional<std::uint64_t>& slot, bool isOwn) {
+        const std::optional<std::size_t> index =
+            rendered ? rendered->indexOf(forStroke, slot, isOwn) : std::nullopt;
+        lost = lost || !index || !rendered->shown[*index];
+      });
+  if (lost) {
+    recordLostContent();
+  }
+#else
+  (void)paint;
+  (void)text;
+  (void)params;
+  (void)rendered;
+#endif
+}
+
+std::optional<RendererDriver::ShownTextPatterns> RendererDriver::renderPaintPatterns(
+    RenderingInstanceView& view, Registry& registry,
+    const components::RenderingInstanceComponent& instance, bool drawsElement,
+    const std::function<bool()>& shouldCancel) {
   const bool suppressed = isMaskedInstanceSuppressed(instance);
-  const std::optional<ShownTextPatterns> shownByText =
+  std::optional<ShownTextPatterns> shownByText =
       shownTextPatterns(registry, instance, drawsElement && !suppressed, shouldCancel);
   for (const bool forStroke : {false, true}) {
     const auto* ref = DrawnPattern(forStroke ? instance.resolvedStroke : instance.resolvedFill);
@@ -7225,7 +7268,7 @@ void RendererDriver::renderPaintPatterns(RenderingInstanceView& view, Registry& 
       continue;
     }
     if (!suppressed &&
-        (shownByText ? shownByText->own[static_cast<std::size_t>(forStroke)]
+        (shownByText ? shownByText->shown[static_cast<std::size_t>(forStroke)]
                      : CanShowPattern(registry, instance, drawsElement, forStroke))) {
       renderPattern(view, registry, instance, *ref, forStroke, std::nullopt);
     } else {
@@ -7235,13 +7278,14 @@ void RendererDriver::renderPaintPatterns(RenderingInstanceView& view, Registry& 
   const std::uint64_t slotBase = textFrameCache_->spanPatternSlotBase(registry, instance);
   for (std::size_t slot = 0; slot < instance.spanPatternPaints.size(); ++slot) {
     const components::SpanPatternPaint& span = instance.spanPatternPaints[slot];
-    if (shownByText && shownByText->spans[slot]) {
+    if (shownByText && shownByText->shown[ShownTextPatterns::kFirstSpan + slot]) {
       renderPattern(view, registry, instance, span.reference, span.forStroke,
                     slotBase | static_cast<std::uint64_t>(slot));
     } else {
       skipPatternContent(view, registry, instance, span.reference);
     }
   }
+  return shownByText;
 }
 
 void RendererDriver::skipPatternContent(RenderingInstanceView& view, Registry& registry,
