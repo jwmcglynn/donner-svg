@@ -1308,7 +1308,7 @@ private:
   /// Complete a cancellation dequeued before rendering and notify its waiting owner.
   bool finishCancelledBeforeRender(std::unique_lock<donner::Mutex>& lock);
 #endif
-  /// Stage a render request under mutex_ with capture ID and structural remap lookup.
+  /// Stage a render request under mutex_ with its capture ID.
   RenderRequest stageRenderRequestLocked(const RenderRequest& request);
   /// Execute a foreground render synchronously on the caller's thread in Inline mode.
   void requestRenderInline(const RenderRequest& request);
@@ -1330,10 +1330,10 @@ private:
                                        svg::SVGDocument& requestDocument,
                                        svg::Renderer& requestRenderer,
                                        CompositedRenderingMode renderMode);
-  /// Remap or reset compositor state when the underlying document handle swaps.
+  /// Reset compositor state when the request has another document.
   void handleDocumentSwapForRequest(const RenderRequest& request,
                                     svg::SVGDocument& requestDocument);
-  /// Sync compositor existence, mode, and document-replacement remap for one render request.
+  /// Make the compositor match the mode and the document of one render request.
   void syncCompositorForRequest(const RenderRequest& request, svg::SVGDocument& requestDocument,
                                 svg::Renderer& requestRenderer);
   /// Apply geometry debug overlay state transitions for one render request.

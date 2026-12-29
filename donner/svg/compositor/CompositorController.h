@@ -180,23 +180,6 @@ private:
   std::atomic<bool> cancelled_{false};
 };
 
-/**
- * Walk the XML trees of @p oldDoc and @p newDoc in lockstep and build a
- * remap from old-registry entity ids → new-registry entity ids, suitable
- * for `CompositorController::remapAfterStructuralReplace`. Returns an
- * empty map if the two trees are not structurally equivalent - defined
- * as: same preorder walk, same element tag name at every step, and same
- * `id` attribute at every step (or neither has one). Attribute values
- * other than `id` are allowed to differ - the drag-end writeback case
- * changes `transform` values, not tree shape.
- *
- * The returned map covers every element visited in the walk. The caller
- * is responsible for handing it to `remapAfterStructuralReplace` on the
- * compositor that was previously tracking @p oldDoc's entity space.
- */
-[[nodiscard]] std::unordered_map<Entity, Entity> BuildStructuralEntityRemap(
-    const SVGDocument& oldDoc, const SVGDocument& newDoc);
-
 /// Admission threshold on retained compositor pixels, CPU bitmaps and GPU
 /// textures together, in bytes: the renderer's per-frame surface budget.
 ///
@@ -1152,31 +1135,6 @@ public:
    */
   void resetAllLayers(bool documentReplaced = false);
 
-  /**
-   * Rewire the compositor's entity-keyed state (`activeHints_`,
-   * `mandatoryDetector_`, `complexityBucketer_`, `layers_`) from the
-   * old document's entity space onto a new one, after a structurally
-   * identical `setDocument`. Interaction-layer bitmaps are preserved
-   * only when the remapped layer still has a pixel-exact reuse
-   * transform and raster rectangle; otherwise the affected layer is
-   * marked dirty for the next `renderFrame()`. This is the fast alternative to
-   * `resetAllLayers(documentReplaced=true)` for the editor's drag-end
-   * writeback round-trip through `ReplaceDocumentCommand`: with a
-   * structurally equal reparse, the compositor can swap ids and
-   * surgically re-rasterize only caches whose pixels no longer match
-   * the settled DOM.
-   *
-   * @param remap Mapping from old entity id → new entity id. Every
-   *   entity in `activeHints_` and in each `CompositorLayer`
-   *   (`entity`, `firstEntity`, `lastEntity`) must have an entry;
-   *   detectors rebuild against the new registry so their hint set
-   *   doesn't need remap entries.
-   * @return true on success. On false, the compositor is in an
-   *   indeterminate state - the caller MUST follow up with
-   *   `resetAllLayers(documentReplaced=true)` to recover.
-   */
-  [[nodiscard]] bool remapAfterStructuralReplace(const std::unordered_map<Entity, Entity>& remap);
-
   /// Flip tight-bounded segment rasterization on or off at runtime.
   /// See `CompositorConfig::tightBoundedSegments` for semantics. Marks
   /// every cached static segment dirty so the next `renderFrame` call
@@ -1363,8 +1321,6 @@ private:
   /// drag for its target, or an active drag of another entity. Runs before any refusal, so a
   /// request refused before it is classified ends the drag too.
   void endOwningTilesDragUnlessContinuedBy(Entity entity, InteractionHint interactionKind);
-  /// Drop the held-drag state after a structural remap, re-rendering an owner rebuilt from pieces.
-  void remapMaskedChildDrag(const std::unordered_map<Entity, Entity>& remap);
   /// Texture bytes held by the masked-child drag pieces.
   size_t maskedChildDragPieceBytes() const;
 
@@ -1674,7 +1630,7 @@ private:
                                       const Transform2d& surfaceFromCanvas) const;
   std::optional<PromoteRefusalReason> interactionRefusalForFrame(
       Registry& registry, Entity entity, const RenderViewport& viewport,
-      const Transform2d& surfaceFromCanvas, bool allowAffineDragPreview);
+      const Transform2d& surfaceFromCanvas);
   bool hasDirtyFilteredInteraction(Registry& registry,
                                    const std::vector<Entity>& transformDirtyEntities) const;
   bool hasDirtyMarkedInteraction(Registry& registry,
@@ -1727,18 +1683,18 @@ private:
                                      const std::vector<Entity>& dirtyEntities,
                                      const std::vector<Entity>& transformDirtyEntities,
                                      bool boundsMayHaveChanged) const;
-  void dropOversizedInteractionHintsForViewport(
-      Registry& registry, const RenderViewport& viewport, const Transform2d& surfaceFromCanvas,
-      bool firstViewport, bool surfaceChanged, bool viewportSizeChanged,
-      const std::vector<Entity>& dirtyEntities, const std::vector<Entity>& transformDirtyEntities,
-      bool allowAffineDragPreview = true, bool boundsMayHaveChanged = false);
+  void dropOversizedInteractionHintsForViewport(Registry& registry, const RenderViewport& viewport,
+                                                const Transform2d& surfaceFromCanvas,
+                                                bool firstViewport, bool surfaceChanged,
+                                                bool viewportSizeChanged,
+                                                const std::vector<Entity>& dirtyEntities,
+                                                const std::vector<Entity>& transformDirtyEntities,
+                                                bool boundsMayHaveChanged);
   void markDirtyStaticSegmentOrRoot(Registry& registry,
                                     const DirtyEntityInvalidation& invalidation);
   void refreshLayerRangeAndFallbacks(Registry& registry, CompositorLayer& layer);
   bool assignInteractionLayer(Registry& registry, Entity entity, InteractionHint interactionKind,
                               bool needsExclusiveLayer, bool suspendBucketAncestors);
-  bool remapAncillaryInteractionEntities(const std::unordered_map<Entity, Entity>& remap);
-  void invalidateMovedMandatoryLayersAfterRemap();
   /// Roll back a failed exclusive promotion before a partial tile set can be published.
   void recoverFailedExclusivePromotion();
 
@@ -1836,8 +1792,7 @@ private:
 
   std::reference_wrapper<SVGDocument> document_;
   std::reference_wrapper<RendererInterface> renderer_;
-  /// Most recent render viewport. Used to validate remapped layer caches
-  /// against the same raster geometry they were originally rendered with.
+  /// Viewport of the most recent frame.
   RenderViewport lastViewport_;
   bool hasLastViewport_ = false;
   CompositorConfig config_;
@@ -2080,7 +2035,7 @@ private:
   /// `PromoteResult::OwningTilesRequired`: it moves inside a compositing ancestor's tile rather
   /// than in a layer of its own. Cleared when this entity is requested with any other hint or its
   /// active-drag request gets any other answer, when an active drag of another entity is
-  /// requested, when it is demoted, or when layers are reset or remapped. A selection of another
+  /// requested, when it is demoted, or when layers are reset. A selection of another
   /// entity alongside the drag, or a frame with no promotion request at all, leaves it in place;
   /// such a frame does not continue the drag, so \ref owningTilesDragHeldThisFrame_ stays false.
   Entity owningTilesDragTarget_ = entt::null;

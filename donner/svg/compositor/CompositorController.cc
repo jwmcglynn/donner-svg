@@ -602,16 +602,14 @@ bool CompositorController::canKeepAffineFilterDragPreview(
 std::optional<CompositorController::PromoteRefusalReason>
 CompositorController::interactionRefusalForFrame(Registry& registry, Entity entity,
                                                  const RenderViewport& viewport,
-                                                 const Transform2d& surfaceFromCanvas,
-                                                 bool allowAffineDragPreview) {
+                                                 const Transform2d& surfaceFromCanvas) {
   if (!registry.valid(entity)) {
     return PromoteRefusalReason::InvalidEntity;
   }
   bool filterCrossesCanvas = false;
   const auto reason = interactionRefusalForViewport(registry, entity, viewport, surfaceFromCanvas,
                                                     &filterCrossesCanvas);
-  if (allowAffineDragPreview &&
-      canKeepAffineFilterDragPreview(entity, filterCrossesCanvas, viewport, surfaceFromCanvas)) {
+  if (canKeepAffineFilterDragPreview(entity, filterCrossesCanvas, viewport, surfaceFromCanvas)) {
     return std::nullopt;
   }
   return reason;
@@ -1235,7 +1233,7 @@ void CompositorController::dropOversizedInteractionHintsForViewport(
     Registry& registry, const RenderViewport& viewport, const Transform2d& surfaceFromCanvas,
     bool firstViewport, bool surfaceChanged, bool viewportSizeChanged,
     const std::vector<Entity>& dirtyEntities, const std::vector<Entity>& transformDirtyEntities,
-    bool allowAffineDragPreview, bool boundsMayHaveChanged) {
+    bool boundsMayHaveChanged) {
   // A style edit can add unbounded marker geometry to an already-promoted shape, and an edit of
   // what an element draws or references (a `<use>` whose target stops resolving after an `href` or
   // `id` edit, or whose target stops drawing) can leave it with no bounds at all.
@@ -1245,8 +1243,7 @@ void CompositorController::dropOversizedInteractionHintsForViewport(
   }
   std::vector<std::pair<Entity, PromoteRefusalReason>> refused;
   for (const auto& [entity, hint] : activeHints_) {
-    const auto reason = interactionRefusalForFrame(registry, entity, viewport, surfaceFromCanvas,
-                                                   allowAffineDragPreview);
+    const auto reason = interactionRefusalForFrame(registry, entity, viewport, surfaceFromCanvas);
     if (reason.has_value()) {
       refused.emplace_back(entity, *reason);
     }
@@ -2609,8 +2606,7 @@ void CompositorController::renderFrameImpl(const RenderViewport& viewport,
   // no longer fits. The old complete frame remains presentable until this frame is ready.
   dropOversizedInteractionHintsForViewport(registry, viewport, surfaceFromCanvas, firstViewport,
                                            surfaceChanged, viewportSizeChanged, dirtyEntitySnapshot,
-                                           transformDirtyEntities, /*allowAffineDragPreview=*/true,
-                                           interactionBoundsMayChange);
+                                           transformDirtyEntities, interactionBoundsMayChange);
 
   if (layers_.empty()) {
     renderAfterLastLayerRemoved(viewport, surfaceFromCanvas);
@@ -2770,9 +2766,8 @@ void CompositorController::renderFrameImpl(const RenderViewport& viewport,
   // first-pixel under 100 ms on `donner_splash.svg` instead of
   // rebuilding every filter-group's inline neighbor from scratch.
   //
-  // `rootDirty_` forces a full invalidation - used for structural
-  // rebuilds where we can't trust any cached state (e.g., needsFull
-  // Rebuild from a reparse that didn't take the structural remap).
+  // INVARIANT: `rootDirty_` means that no cached state can be trusted, as after a rebuild of the
+  // whole render tree, so drop every segment.
   if (rootDirty_) {
     staticSegments_.clear();
     staticSegmentStyleWorkIncomplete_.clear();
