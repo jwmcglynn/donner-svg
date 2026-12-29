@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <cstddef>
+#include <cstdint>
 #include <optional>
 #include <ostream>
 #include <string>
@@ -26,6 +27,7 @@ namespace {
 using testing::Eq;
 using testing::IsEmpty;
 using testing::Not;
+using testing::Optional;
 
 SVGElement Find(SVGDocument& document, std::string_view selector) {
   return document.querySelector(selector).value();
@@ -83,16 +85,23 @@ std::string OneLessOnTheElement() {
   return InSvg("<r id=\"r\"" + element.substr(2));
 }
 
-std::string OneLessInTheDocument() {
-  // The namespace of the root element and the ID are attributes as well.
-  std::string content = "<r id=\"r\"/>";
-  std::size_t remaining = kMaximumTotalAttributes - 3;
+/// A source with elements between \p before and \p after that leave room for \p free attributes in
+/// the document. \p used is the number of attributes in \p before and \p after.
+std::string SourceWithRoomFor(std::size_t free, std::string_view before, std::size_t used,
+                              std::string_view after = "") {
+  std::string content(before);
+  // The namespace of the root element is an attribute as well.
+  std::size_t remaining = kMaximumTotalAttributes - 1 - used - free;
   while (remaining > 0) {
     const std::size_t count = std::min(remaining, kMaximumElementAttributes);
     content += ElementWithAttributes(count);
     remaining -= count;
   }
-  return InSvg(content);
+  return InSvg(content + std::string(after));
+}
+
+std::string OneLessInTheDocument() {
+  return SourceWithRoomFor(1, "<r id=\"r\"/>", 1);
 }
 
 class AttributeLimitTest : public testing::TestWithParam<AttributeCase> {
@@ -144,6 +153,108 @@ INSTANTIATE_TEST_SUITE_P(Limits, AttributeLimitTest,
                          [](const testing::TestParamInfo<AttributeCase>& info) {
                            return info.param.name;
                          });
+
+/// An edit that adds attributes together with other text.
+struct TotalAttributesCase {
+  std::string name;
+  std::string content;   ///< Content in front of the elements that fill the document.
+  std::size_t used = 0;  ///< Attributes in \ref content.
+  TextEdit edit;
+  std::size_t added = 0;  ///< Attributes that \ref edit adds.
+
+  friend std::ostream& operator<<(std::ostream& os, const TotalAttributesCase& param) {
+    return os << param.name;
+  }
+};
+
+class TotalAttributeLimitTest : public testing::TestWithParam<TotalAttributesCase> {
+protected:
+  static std::string source(std::size_t free) {
+    return SourceWithRoomFor(free, GetParam().content, GetParam().used);
+  }
+};
+
+TEST_P(TotalAttributeLimitTest, AcceptsAsManyAsAFileCanHave) {
+  const std::string before = source(GetParam().added);
+  const std::string expected = ApplyToText(before, GetParam().edit);
+  ASSERT_THAT(OpenError(expected), Eq(std::nullopt));
+  SourceView view = OpenView(before);
+
+  EXPECT_THAT(ApplyToPane(view, GetParam().edit), IsAccepted());
+
+  EXPECT_THAT(FirstDifference(view.sourceText(), expected), Eq(std::nullopt));
+  EXPECT_TRUE(view.verifyLengthSumsForTesting());
+}
+
+TEST_P(TotalAttributeLimitTest, KeepsOneMoreAsADraft) {
+  const std::string before = source(GetParam().added - 1);
+  ASSERT_THAT(OpenError(ApplyToText(before, GetParam().edit)), Not(Eq(std::nullopt)));
+  SourceView view = OpenView(before);
+  const std::uint64_t revision = view.document().handle()->revision();
+
+  EXPECT_THAT(ApplyToPane(view, GetParam().edit), IsLimitDraft());
+
+  EXPECT_THAT(FirstDifference(view.sourceText(), before), Eq(std::nullopt));
+  EXPECT_THAT(view.document().handle()->revision(), Eq(revision));
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    Edits, TotalAttributeLimitTest,
+    testing::Values(
+        TotalAttributesCase{
+            "NewElement", "<g id=\"g\"><c/></g>", 1, {"<c/>", "<c/><e a=\"1\" b=\"2\"/>"}, 2},
+        // The elements that fill the document stay, so their attributes count only once.
+        TotalAttributesCase{"NewElementAtTheEnd", "", 0, {"</svg>", "<e a=\"1\"/></svg>"}, 1},
+        TotalAttributesCase{"ContentWithTheTagEnd",
+                            "<g id=\"g\"/>",
+                            1,
+                            {"id=\"g\"/>", "id=\"g\" c=\"1\"><e a=\"1\" b=\"2\"/></g>"},
+                            3},
+        TotalAttributesCase{"TextThatBecomesAttributes",
+                            "<g id=\"g\"> b=\"2\" c=\"3\"></g>",
+                            1,
+                            {"id=\"g\">", "id=\"g\""},
+                            2}),
+    [](const testing::TestParamInfo<TotalAttributesCase>& info) { return info.param.name; });
+
+TEST(TotalAttributeLimit, RemovedAttributesMakeRoomForNewContent) {
+  const std::string source = SourceWithRoomFor(0, "<g id=\"g\" b=\"2\"/>", 2);
+  const TextEdit edit{" b=\"2\"/>", "><e a=\"1\"/></g>"};
+  SourceView view = OpenView(source);
+
+  EXPECT_THAT(ApplyToPane(view, edit), IsAccepted());
+
+  EXPECT_THAT(FirstDifference(view.sourceText(), ApplyToText(source, edit)), Eq(std::nullopt));
+}
+
+/// The attributes of an element with a new name and of its children do not count twice.
+TEST(TotalAttributeLimit, FullGroupCanBeRenamed) {
+  const std::string source = SourceWithRoomFor(0, "<g id=\"g\"><c id=\"c\"/>", 2, "</g>");
+  const TextEdit closingTag{"</g>", "</a>"};
+  const TextEdit openingTag{"<g ", "<a "};
+  SourceView view = OpenView(source);
+  const SVGElement child = Find(view.document(), "#c");
+
+  EXPECT_THAT(ApplyToPane(view, closingTag), IsSyntaxDraft());
+  EXPECT_THAT(ApplyToPane(view, openingTag), IsAccepted());
+
+  EXPECT_THAT(
+      FirstDifference(view.sourceText(), ApplyToText(ApplyToText(source, closingTag), openingTag)),
+      Eq(std::nullopt));
+  EXPECT_THAT(view.document().querySelector("a > #c"), Optional(IsElement(child)));
+}
+
+TEST(TotalAttributeLimit, MoveIsPossibleInAFullDocument) {
+  const std::string group = "<g id=\"g\"><!--c--><e b=\"1\"/></g>";
+  const std::string source = SourceWithRoomFor(0, group + "<g id=\"to\"></g>", 3);
+  SourceView view = OpenView(source);
+
+  EXPECT_THAT(Find(view.document(), "#to").appendChild(Find(view.document(), "#g")), Succeeds());
+
+  const std::string expected =
+      ApplyToText(source, {group + "<g id=\"to\"></g>", "<g id=\"to\">" + group + "</g>"});
+  EXPECT_THAT(FirstDifference(view.sourceText(), expected), Eq(std::nullopt));
+}
 
 TEST(RaisedLimits, AllowMoreDepthThanTheDefault) {
   SourceView::Options options;
