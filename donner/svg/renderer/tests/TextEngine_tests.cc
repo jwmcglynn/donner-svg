@@ -7092,6 +7092,66 @@ TEST(TextEngineTest, FirstLineHeightExpandsForTallerPseudoFontAtSameSize) {
   EXPECT_NEAR(runs.back().glyphs.back().yPosition - runs[0].glyphs.front().yPosition, 40.0, 1e-4);
 }
 
+/// A `normal` line height comes from the used font size, which contains `font-size-adjust`. In the
+/// font of this test, `font-size-adjust: 1` doubles the size of 20px.
+TEST(TextEngineTest, NormalLineHeightContainsFontSizeAdjust) {
+  struct Case {
+    std::string_view name;
+    std::string_view textStyle;
+    std::string_view firstLineStyle;
+    std::optional<double> textAdjust;
+    double firstLineHeight;
+    double secondLineHeight;
+  };
+  for (const Case& testCase : {
+           Case{"no adjustment", "", "fill: red", std::nullopt, 20.0, 20.0},
+           Case{"text", "font-size-adjust: 1", "", 1.0, 40.0, 40.0},
+           Case{"text, and a color on the first line", "font-size-adjust: 1", "fill: red", 1.0,
+                40.0, 40.0},
+           Case{"first line", "", "font-size-adjust: 1", std::nullopt, 40.0, 20.0},
+           Case{"text, but not the first line", "font-size-adjust: 1", "font-size-adjust: none",
+                1.0, 20.0, 40.0},
+           Case{"text, and a larger first line", "font-size-adjust: 1", "font-size: 40px", 1.0,
+                80.0, 40.0},
+       }) {
+    SCOPED_TRACE(testCase.name);
+    ParseWarningSink warnings;
+    auto parsed = parser::SVGParser::ParseSVG(
+        "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 200 200'><style>"
+        "text { white-space: pre; font-size: 20px; " +
+            std::string(testCase.textStyle) + " } text::first-line { " +
+            std::string(testCase.firstLineStyle) +
+            " }</style><text id='t'>A&#10;B&#10;C</text></svg>",
+        warnings);
+    ASSERT_THAT(parsed, NoParseError());
+    SVGDocument document = std::move(parsed.result());
+    Registry& registry = document.registry();
+    const auto textElement = document.querySelector("#t");
+    ASSERT_THAT(textElement, testing::Optional(testing::_));
+    const EntityHandle rootHandle = textElement->entityHandle();
+
+    FontManager fontManager(registry);
+    TextEngine engine = MakeScriptedEngine(registry, fontManager);
+    engine.prepareForElement(rootHandle, warnings);
+    auto& text = registry.get<components::ComputedTextComponent>(rootHandle.entity());
+    engine.resolvePerSpanLayoutStyles(rootHandle, text);
+
+    TextLayoutParams params = MakeTextParams(20.0);
+    params.fontSizeAdjust = testCase.textAdjust;
+    std::vector<double> baselines;
+    for (const auto& run : engine.layout(text, params)) {
+      for (const auto& glyph : run.glyphs) {
+        if (baselines.empty() || std::abs(glyph.yPosition - baselines.back()) > 1e-3) {
+          baselines.push_back(glyph.yPosition);
+        }
+      }
+    }
+    ASSERT_THAT(baselines, SizeIs(3));
+    EXPECT_THAT(baselines[1] - baselines[0], testing::DoubleNear(testCase.firstLineHeight, 1e-3));
+    EXPECT_THAT(baselines[2] - baselines[1], testing::DoubleNear(testCase.secondLineHeight, 1e-3));
+  }
+}
+
 TEST(TextEngineTest, SoftWrapExcludesLaterLinesFromFirstLineHeight) {
   ParseWarningSink warnings;
   // Case 1: A large-font <tspan> that soft-wraps onto line 2 must not inflate line 1's height.
