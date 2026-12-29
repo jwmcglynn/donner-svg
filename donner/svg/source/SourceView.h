@@ -59,9 +59,10 @@ enum class SourceEditFailureReason : std::uint8_t {
   InvalidRange,
   OverlapsDraft,
   IncrementalBudgetExhausted,
-  NeedsWholeText,  ///< Only a read of the whole text can tell. \ref SourceView::retryDrafts does
-                   ///< it.
-  SourceSizeLimit,
+  NeedsWholeText,   ///< Only a read of the whole text can tell. \ref SourceView::retryDrafts does
+                    ///< it.
+  SourceSizeLimit,  ///< The text of the pane is too large. If the result is not over a limit, the
+                    ///< accepted text only has no room for the edit without the other drafts.
   TreeNodeLimit,
   TreeDepthLimit,
   EntitySubstitutionLimit,
@@ -228,7 +229,8 @@ public:
   /// True when at least one draft is pending.
   [[nodiscard]] bool hasDrafts() const;
 
-  /// True when any pending draft exceeded a resource limit (blocks saving).
+  /// True when the text of the pane is too large or a draft exceeded another resource limit
+  /// (blocks saving).
   [[nodiscard]] bool hasLimitError() const;
 
   /// Current pending drafts in document order.
@@ -252,14 +254,16 @@ public:
   SourceEditResult applyAcceptedDocumentEdit(std::size_t docStart, std::size_t docEnd,
                                              std::string_view replacement);
 
-  /// Whether there are drafts that no \ref retryDrafts has read yet: those that an edit with
-  /// \ref SourceEdit::deferDraftRetry left, and those that have room since a change.
+  /// Whether there are drafts that \ref retryDrafts has to read: those that an edit with
+  /// \ref SourceEdit::deferDraftRetry left, and those that can be valid since another change. False
+  /// while the text of the pane is too large, because then no draft can be read.
   [[nodiscard]] bool hasDeferredDraftRetry() const;
 
   /// Retry pending drafts until none is accepted; returns the count accepted.
   std::size_t retryDrafts();
 
-  /// Discard any pending drafts that were refused for exceeding a resource limit.
+  /// Discard the drafts that exceeded a resource limit. If the text of the pane is still too large,
+  /// discard those that add the most text until it fits, and first those that wait for room.
   void clearLimitDrafts();
 
   /// Map an accepted document byte offset to the corresponding pane-text byte offset.

@@ -1311,12 +1311,119 @@ TEST_P(DraftsThatFitTogetherTest, HaveALimitErrorWithoutTheShorterOne) {
   EXPECT_THAT(view_.paneText(), Eq(source_));
 }
 
+/// Without the drafts over a limit, the text of the pane fits, whatever is left.
+TEST_P(DraftsThatFitTogetherTest, LeaveATextThatFitsWithoutTheDraftsOverALimit) {
+  typeBoth(longer_);
+  EXPECT_THAT(ApplyToPane(view_, {"<circle/>", "<circle k=\"" + std::string(40, '1') + "\"/>"}),
+              IsLimitDraft());
+  EXPECT_THAT(ApplyToPane(view_, {shorter_.replacement, shorter_.needle}), IsLimitDraft());
+
+  view_.clearLimitDrafts();
+
+  EXPECT_FALSE(view_.hasLimitError());
+  EXPECT_THAT(view_.paneSize(), testing::Le(view_.maximumSourceSize()));
+  EXPECT_THAT(view_.sourceText(), Eq(source_));
+}
+
 INSTANTIATE_TEST_SUITE_P(Orders, DraftsThatFitTogetherTest,
                          testing::Values(TypingCase{"LongerFirst", true, false},
                                          TypingCase{"ShorterFirst", false, false},
                                          TypingCase{"LongerFirstWhileTyping", true, true},
                                          TypingCase{"ShorterFirstWhileTyping", false, true}),
                          CaseName<testing::TestParamInfo<TypingCase>>);
+
+SourceView::Options OptionsWithSize(std::size_t maximumSourceSize) {
+  SourceView::Options options;
+  options.maximumSourceSize = maximumSourceSize;
+  return options;
+}
+
+/// A long draft that is not valid needs all of the bytes that one retry may read. The draft that
+/// waits for room comes first.
+TEST(SourceSizeLimit, TriesAWaitingDraftBeforeABrokenOne) {
+  const std::string source = InSvg("<circle/><g/><path/>");
+  SourceView view = OpenView(source, OptionsWithSize(source.size() + 2400));
+  const std::string longWord(2300, 'b');
+  const TextEdit valid{"<g/>", "<g k=\"" + std::string(200, '1') + "\"/>"};
+  EXPECT_THAT(ApplyToPane(view, {"<circle", "<circle " + longWord}), IsSyntaxDraft());
+  EXPECT_THAT(ApplyToPane(view, valid), IsLimitDraft());
+
+  EXPECT_THAT(ApplyToPane(view, {longWord, longWord.substr(200)}), IsSyntaxDraft());
+
+  EXPECT_THAT(view.sourceText(), Eq(ApplyToText(source, valid)));
+  EXPECT_THAT(view.drafts().entries(), SizeIs(1));
+}
+
+/// The text of the pane is too large, and a draft has too many nodes as well.
+TEST(SourceSizeLimit, IsReportedNextToAnotherLimit) {
+  const std::string source = InSvg("<circle/><a/><path id=\"12345678901234567890\"/><a/><g/>");
+  SourceView::Options options = OptionsWith(Limit::Nodes, SmallestLimit(source, Limit::Nodes));
+  options.maximumSourceSize = source.size() + 10;
+  SourceView view = OpenView(source, options);
+  const TextEdit shorter{" id=\"12345678901234567890\"", " b"};
+  EXPECT_THAT(ApplyToPane(view, shorter), IsSyntaxDraft());
+  EXPECT_THAT(ApplyToPane(view, {"<circle/>", "<circle k=\"1234567890\" b/>"}), IsSyntaxDraft());
+  EXPECT_THAT(ApplyToPane(view, {"<g/>", "<g/><b/>"}), IsLimitDraft());
+  EXPECT_THAT(view.latestDiagnostic(),
+              Optional(Field(&ParseDiagnostic::kind, Eq(DiagnosticKind::NodeLimit))));
+
+  EXPECT_THAT(ApplyToPane(view, {shorter.replacement, shorter.needle}), IsLimitDraft());
+
+  EXPECT_THAT(view.latestDiagnostic(),
+              Optional(Field(&ParseDiagnostic::kind, Eq(DiagnosticKind::SourceSizeLimit))));
+}
+
+/// The change on the canvas leaves fewer nodes and more text, so that the draft fits into one limit
+/// and not into the other one.
+TEST(SourceSizeLimit, WaitingDraftLosesTheErrorOfAnotherLimit) {
+  const std::string source =
+      InSvg("<path id=\"12345678901234567890\"/><text id=\"t\"><a/><a/></text><rect/><g/>");
+  SourceView::Options options = OptionsWith(Limit::Nodes, SmallestLimit(source, Limit::Nodes));
+  options.maximumSourceSize = source.size() + 10;
+  SourceView view = OpenView(source, options);
+  EXPECT_THAT(ApplyToPane(view, {" id=\"12345678901234567890\"", " b"}), IsSyntaxDraft());
+  EXPECT_THAT(ApplyToPane(view, {"<g/>", "<g/><b/>"}), IsLimitDraft());
+
+  EXPECT_THAT(Find(view.document(), "#t").setTextContent("12345678901234567"), Succeeds());
+
+  EXPECT_THAT(view.drafts().entries(), SizeIs(2));
+  EXPECT_FALSE(view.hasLimitError());
+  EXPECT_THAT(view.latestDiagnostic(),
+              Optional(Field(&ParseDiagnostic::kind, Eq(DiagnosticKind::General))));
+  EXPECT_TRUE(view.hasDeferredDraftRetry());
+}
+
+/// A large draft that waits for room is not read again if the accepted text did not get shorter.
+TEST(SourceSizeLimit, WaitingDraftIsNotReadWithoutMoreRoom) {
+  const std::string longId = " id=\"" + std::string(2000, 'i') + "\"";
+  const std::string source = InSvg("<path" + longId + "/><a/><rect id=\"r\" x=\"1\"/><a/><g/>");
+  SourceView view = OpenView(source, OptionsWithSize(source.size() + 10));
+  EXPECT_THAT(ApplyToPane(view, {longId, " b"}), IsSyntaxDraft());
+  EXPECT_THAT(ApplyToPane(view, {"<g/>", "<g k=\"" + std::string(1000, '1') + "\"/>"}),
+              IsSyntaxDraft());
+
+  for (const char* const x : {"2", "3"}) {
+    view.resetBytesReadForTesting();
+    EXPECT_THAT(Find(view.document(), "#r").setAttribute("x", x), Succeeds());
+    EXPECT_THAT(view.bytesReadForTesting(), testing::Lt(1000u));
+  }
+  EXPECT_THAT(view.drafts().entries(), SizeIs(2));
+}
+
+/// An edit of the accepted text can make room for a draft with too many nodes.
+TEST(SourceSizeLimit, DraftWaitsForARetryAfterAnEditOfTheAcceptedText) {
+  const std::string source = InSvg("<a/><rect/><g/>");
+  SourceView view = OpenAt(source, Limit::Nodes, SmallestLimit(source, Limit::Nodes));
+  EXPECT_THAT(ApplyToPane(view, {"<g/>", "<g/><b/>"}), IsLimitDraft());
+  EXPECT_FALSE(view.hasDeferredDraftRetry());
+  const std::size_t start = source.find("<a/>");
+
+  EXPECT_THAT(view.applyAcceptedDocumentEdit(start, start + 4, ""), IsAccepted());
+
+  EXPECT_TRUE(view.hasDeferredDraftRetry());
+  EXPECT_THAT(view.retryDrafts(), Eq(1u));
+  EXPECT_FALSE(view.hasLimitError());
+}
 
 /// Changes on the canvas change the accepted text, which has to fit without the drafts as well.
 TEST(SourceSizeLimit, CountsTheAcceptedTextOfCanvasEdits) {

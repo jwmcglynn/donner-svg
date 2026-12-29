@@ -25,7 +25,7 @@ SourceDraft MergeTwoDrafts(std::string_view documentText, const SourceDraft& lef
   const SourceDraft& reported = left.limitExceeded && !right.limitExceeded ? left : right;
   merged.diagnostic = reported.diagnostic;
   merged.limitExceeded = reported.limitExceeded;
-  merged.needsWholeText = reported.needsWholeText;
+  merged.state = std::min(left.state, right.state);
   return merged;
 }
 
@@ -55,7 +55,7 @@ SourceDraft MergeOverlapping(std::string_view documentText, SourceDraft acc, Sou
   acc.text = std::move(draft.text);
   acc.diagnostic = std::move(draft.diagnostic);
   acc.limitExceeded = acc.limitExceeded || draft.limitExceeded;
-  acc.needsWholeText = draft.needsWholeText;
+  acc.state = draft.state;
   return acc;
 }
 

@@ -757,6 +757,15 @@ std::string ExtractParsedDoctypeDeclarations(const Registry& reg, std::string_vi
                            : std::string();
 }
 
+void CopyDoctypeContext(const Registry& from, Registry& to) {
+  const auto* source = from.ctx().find<xml::components::XMLDocumentContext>();
+  auto* target = to.ctx().find<xml::components::XMLDocumentContext>();
+  if (source != nullptr && target != nullptr) {
+    target->doctypeRanges = source->doctypeRanges;
+    target->declaredDoctypeInternalSubset = source->declaredDoctypeInternalSubset;
+  }
+}
+
 std::string ExtractDoctypeDeclaration(std::string_view prolog) {
   if (!MightMentionDoctype(prolog)) {
     return {};
@@ -901,14 +910,13 @@ void SourceViewImpl::updateDoctypeDeclaration() {
   registry().clear<RemovedNodeSourceCache>();
 }
 
-bool SourceViewImpl::initializeLengthsFromSource() {
+bool SourceViewImpl::initializeLengthsFromSource(bool allowEntityExpanded) {
   ClearAllChildByteBlocks(registry());
   lengthsValid = false;
   hasEntityExpandedElements = false;
-  const bool ok =
-      AssignLengthsFromTokens(registry(), rootEntity(), sourceText, prologBytes, epilogBytes,
-                              /*allowEntityExpanded=*/true, &hasEntityExpandedElements,
-                              ParsedDoctypeRange(registry(), sourceText.size()));
+  const bool ok = AssignLengthsFromTokens(
+      registry(), rootEntity(), sourceText, prologBytes, epilogBytes, allowEntityExpanded,
+      &hasEntityExpandedElements, ParsedDoctypeRange(registry(), sourceText.size()));
   lengthsValid = ok && VerifyNodeLengthSums(registry(), rootEntity());
   if (ok) {
     updateDoctypeDeclaration();
@@ -1184,8 +1192,7 @@ xml::XMLParser::Options BuildFragmentXmlOptions(const SourceViewImpl& impl) {
 ParseResult<SourceView> SourceView::Open(std::string_view text, ParseWarningSink& warningSink,
                                          const Options& options, SVGDocument::Settings settings) {
   if (text.size() > options.maximumSourceSize) {
-    return ParseDiagnostic::Error("Source text exceeds maximum configured size",
-                                  SourceRange{FileOffset::Offset(0), FileOffset::Offset(0)});
+    return SourceSizeError(SourceRange{FileOffset::Offset(0), FileOffset::Offset(0)});
   }
   std::vector<std::uint8_t> decompressed;
   std::string_view effectiveText = text;
@@ -1230,9 +1237,46 @@ ParseResult<SourceView> SourceView::Open(std::string_view text, ParseWarningSink
   return SourceView(std::move(impl));
 }
 
+ParseDiagnostic SourceSizeError(SourceRange range) {
+  return ParseDiagnostic::Error("Source text exceeds maximum configured size", range,
+                                DiagnosticKind::SourceSizeLimit);
+}
+
+bool SourceViewImpl::isPaneTooLarge() const {
+  return drafts.paneSize(sourceText.size()) > options.maximumSourceSize;
+}
+
+bool SourceViewImpl::exceedsSizeLimit(std::size_t newSourceSize,
+                                      const SourceDraftList& newDrafts) const {
+  const std::size_t newPaneSize = newDrafts.paneSize(newSourceSize);
+  return newSourceSize > options.maximumSourceSize ||
+         (newPaneSize > options.maximumSourceSize &&
+          newPaneSize > drafts.paneSize(sourceText.size()));
+}
+
 std::optional<DocumentWriteAccess> WriteAccessUnlessReading(DocumentState& state) {
   return state.currentThreadHasReadAccess() ? state.tryWrite()
                                             : std::optional<DocumentWriteAccess>(state.write());
+}
+
+/// Set where \p text, which \ref WriteSvg wrote, has a document type declaration. The place in the
+/// file that the document was opened from is another one, and mostly the text has no declaration.
+static void FindDoctypeInWrittenText(Registry& registry, std::string_view text,
+                                     const SourceView::Options& options) {
+  auto* context = registry.ctx().find<xml::components::XMLDocumentContext>();
+  if (context == nullptr) {
+    return;
+  }
+  context->doctypeRanges.clear();
+  context->declaredDoctypeInternalSubset = false;
+  if (!MightMentionDoctype(text)) {
+    return;
+  }
+  auto parsed =
+      xml::XMLParser::Parse(text, BuildSourceXmlOptions(options, xml::XMLSourceEncoding::Utf8));
+  if (!parsed.hasError()) {
+    CopyDoctypeContext(parsed.result().registry(), registry);
+  }
 }
 
 Expected<SourceView, DomError> SourceView::Attach(SVGDocument document, const Options& options) {
@@ -1260,6 +1304,7 @@ Expected<SourceView, DomError> SourceView::Attach(SVGDocument document, const Op
     return Unexpected(DomError{DomErrorType::OperationError,
                                RcString("Serialized SVG exceeds maximum configured source size")});
   }
+  FindDoctypeInWrittenText(document.handle()->registry(), *written, options);
   if (Expected<void, DomError> declared = DeclareWrittenNamespaces(
           document.handle()->registry(), document.svgElement().unsafeEntityHandle().entity());
       !declared.has_value()) {
@@ -1268,7 +1313,9 @@ Expected<SourceView, DomError> SourceView::Attach(SVGDocument document, const Op
   auto impl =
       std::make_shared<SourceViewImpl>(std::move(document), std::move(*written), 0, 0, options);
   impl->attachObserver();
-  if (!impl->initializeLengthsFromSource()) {
+  // INVARIANT: The written text has no references to entities, also not for nodes that came from
+  // one in the file.
+  if (!impl->initializeLengthsFromSource(/*allowEntityExpanded=*/false)) {
     impl->lengthsValid = false;
   }
   return SourceView(std::move(impl));
@@ -1294,13 +1341,7 @@ std::string SourceView::paneText() const {
 }
 
 std::size_t SourceView::paneSize() const {
-  std::ptrdiff_t delta = 0;
-  for (const SourceDraft& draft : impl_->drafts.entries()) {
-    delta += static_cast<std::ptrdiff_t>(draft.text.size()) -
-             static_cast<std::ptrdiff_t>(draft.end - draft.start);
-  }
-  const std::ptrdiff_t total = static_cast<std::ptrdiff_t>(impl_->sourceText.size()) + delta;
-  return total > 0 ? static_cast<std::size_t>(total) : 0;
+  return impl_->drafts.paneSize(impl_->sourceText.size());
 }
 
 std::uint64_t SourceView::sourceVersion() const {
@@ -1324,11 +1365,11 @@ bool SourceView::hasDrafts() const {
 }
 
 bool SourceView::hasDeferredDraftRetry() const {
-  return impl_->hasDeferredDraftRetry && !impl_->drafts.empty();
+  return impl_->hasDeferredDraftRetry && !impl_->drafts.empty() && !impl_->isPaneTooLarge();
 }
 
 bool SourceView::hasLimitError() const {
-  return impl_->drafts.hasLimitError();
+  return impl_->isPaneTooLarge() || impl_->drafts.hasLimitError();
 }
 
 const SourceDraftList& SourceView::drafts() const {
@@ -1339,11 +1380,22 @@ std::optional<ParseDiagnostic> SourceView::latestDiagnostic() const {
   if (impl_->drafts.empty()) {
     return std::nullopt;
   }
-  return impl_->drafts.entries().back().diagnostic;
+  const ParseDiagnostic& latest = impl_->drafts.entries().back().diagnostic;
+  return impl_->isPaneTooLarge() ? SourceSizeError(latest.range) : latest;
 }
 
 void SourceView::clearLimitDrafts() {
   impl_->drafts.eraseLimitDrafts();
+  std::vector<SourceDraft>& drafts = impl_->drafts.mutableEntries();
+  while (impl_->isPaneTooLarge()) {
+    // INVARIANT: The accepted text fits, so there is a draft that adds text.
+    drafts.erase(std::ranges::max_element(drafts, {}, [](const SourceDraft& draft) {
+      const std::ptrdiff_t added = static_cast<std::ptrdiff_t>(draft.text.size()) -
+                                   static_cast<std::ptrdiff_t>(draft.end - draft.start);
+      return std::pair(added > 0 && draft.state == SourceDraftState::WaitsForRoom, added);
+    }));
+  }
+  impl_->hasDeferredDraftRetry = true;
 }
 
 std::size_t SourceView::documentToPaneOffset(std::size_t docOffset) const {

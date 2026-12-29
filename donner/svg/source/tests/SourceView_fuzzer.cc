@@ -139,6 +139,8 @@ struct ModelDraft {
   std::size_t start = 0;
   std::size_t end = 0;
   std::string text;
+
+  friend bool operator==(const ModelDraft& lhs, const ModelDraft& rhs) = default;
 };
 
 /// The text of a view, with the pane text computed here and not by the view.
@@ -399,9 +401,20 @@ private:
       }
     }
     view_.clearLimitDrafts();
-    require(!view_.hasLimitError(), "a draft above a limit after all are cleared");
-    require(view_.sourceText() == expected.source && view_.paneText() == expected.pane(),
-            "text after drafts above a limit are cleared");
+    const ModelText after = ReadText(view_);
+    require(!view_.hasLimitError() && after.pane().size() <= view_.maximumSourceSize(),
+            "text above a limit after the drafts above a limit are cleared");
+    require(after.source == expected.source, "clearing drafts changed the source");
+    if (expected.pane().size() <= view_.maximumSourceSize()) {
+      require(after.drafts == expected.drafts, "a draft below the limits is cleared");
+    } else {
+      require(std::ranges::all_of(after.drafts,
+                                  [&](const ModelDraft& draft) {
+                                    return std::ranges::find(expected.drafts, draft) !=
+                                           expected.drafts.end();
+                                  }),
+              "clearing drafts left another draft");
+    }
   }
 
   // Steps through the DOM.
@@ -554,7 +567,7 @@ private:
     require(text.hasValidDrafts(), "drafts overlap, are out of order or are outside the source");
     require(view_.paneText() == text.pane(), "pane text differs from the source with its drafts");
     checkLengths(text.source.size());
-    checkSizeErrors();
+    checkSizeLimit(text);
 
     comparedBytes_ += text.source.size();
     std::optional<SourceView> fresh = open(text.source);
@@ -573,14 +586,19 @@ private:
     }
   }
 
-  /// The size belongs to the whole pane, so no draft has an error because of it if the pane fits.
-  void checkSizeErrors() const {
-    if (view_.paneSize() > view_.maximumSourceSize()) {
-      return;
-    }
+  /// The accepted text always fits. The size of the pane is an error of the view, and no draft has
+  /// it.
+  void checkSizeLimit(const ModelText& text) const {
+    require(text.source.size() <= view_.maximumSourceSize(), "the accepted text is too large");
+    const bool isPaneTooLarge = text.pane().size() > view_.maximumSourceSize();
+    const std::optional<ParseDiagnostic> latest = view_.latestDiagnostic();
+    require((latest && latest->kind == DiagnosticKind::SourceSizeLimit) == isPaneTooLarge,
+            "the size error does not fit the size of the pane");
+    require(!isPaneTooLarge || view_.hasLimitError(),
+            "a pane that is too large has no limit error");
     for (const SourceDraft& draft : view_.drafts().entries()) {
       require(draft.diagnostic.kind != DiagnosticKind::SourceSizeLimit,
-              "a size error in a pane that is not too large");
+              "a draft has the size error of the pane");
     }
   }
 

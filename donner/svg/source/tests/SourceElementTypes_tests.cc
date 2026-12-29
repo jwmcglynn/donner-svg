@@ -222,6 +222,38 @@ TEST(SourceElementTypes, NewElementUsesTheNamespaceOfAnAttachedDocument) {
   EXPECT_THAT(DifferencesInContent(*view), IsEmpty());
 }
 
+class AttachWithDoctypeTest : public testing::TestWithParam<std::string> {};
+
+/// The text of an attached document is a new one, without the text in front of the root element.
+/// The declaration is not at its place in the file.
+TEST_P(AttachWithDoctypeTest, CanBeEditedOnBothSides) {
+  std::optional<SourceView> opened = OpenView(GetParam());
+  SVGDocument document = opened->document();
+  opened.reset();
+
+  Expected<SourceView, DomError> view = SourceView::Attach(document);
+
+  ASSERT_THAT(view, Succeeds());
+  EXPECT_THAT(view->verifyLengthSumsForTesting(), testing::IsTrue());
+  EXPECT_THAT(Find(document, "#g").setAttribute("x", "1"), Succeeds());
+  EXPECT_THAT(ApplyToPane(*view, {"x=\"1\"", "x=\"2\""}, /*whileTyping=*/true), IsAccepted());
+  EXPECT_THAT(Find(document, "#g").getAttribute("x"), testing::Optional(Eq("2")));
+  EXPECT_THAT(std::string(view->sourceText()), Eq(WriteSvg(document).value()));
+}
+
+INSTANTIATE_TEST_SUITE_P(Sources, AttachWithDoctypeTest,
+                         testing::Values("<!DOCTYPE svg>" + InSvg("<g id=\"g\"/>"),
+                                         " \n<!DOCTYPE svg [<!ENTITY e \"v\">]>\n" +
+                                             InSvg("<g id=\"g\"/><text>&e;</text>"),
+                                         InSvg("<g id=\"g\"><!DOCTYPE x></g><a/>"),
+                                         "<!DOCTYPE svg [<!ENTITY e '<g id=\"g\">v</g>'>]>" +
+                                             InSvg("<a/>&e;<a/>")),
+                         [](const testing::TestParamInfo<std::string>& info) {
+                           return std::vector<std::string>{"AtTheStart", "BehindWhiteSpace",
+                                                           "InAnElement",
+                                                           "WithTheElement"}[info.index];
+                         });
+
 struct PrefixedInsertionCase {
   std::string name;
   Expected<void, DomError> (*insert)(SVGDocument& document, const SVGElement& element);

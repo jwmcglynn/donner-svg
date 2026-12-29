@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <cstddef>
+#include <cstdint>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -11,6 +12,13 @@
 #include "donner/base/ParseDiagnostic.h"
 
 namespace donner::svg::source {
+
+/// What is known about the text of a draft. The first values know less than the later ones.
+enum class SourceDraftState : std::uint8_t {
+  WaitsForRoom,    ///< The accepted text or that of the pane has no room for the draft.
+  NeedsWholeText,  ///< Only a read of the whole text can accept the draft.
+  HasError,        ///< The draft has an error of its own.
+};
 
 /**
  * One unaccepted source-pane edit stored against the accepted document byte coordinates.
@@ -28,10 +36,11 @@ struct SourceDraft {
   /// Diagnostic describing why the draft has not been accepted into the tree. Its range is in the
   /// text of the source pane.
   ParseDiagnostic diagnostic;
-  /// True when the draft exceeded a resource limit (blocks saving until resolved).
+  /// True when the draft exceeded a resource limit (blocks saving until resolved). The size of the
+  /// text is none of them, because it belongs to the whole pane.
   bool limitExceeded = false;
-  /// Whether \ref diagnostic is not about this draft. Only a read of the whole text can accept it.
-  bool needsWholeText = false;
+  /// If this is not \ref SourceDraftState::HasError, \ref diagnostic can be about other text.
+  SourceDraftState state = SourceDraftState::HasError;
 
   /// Whether this draft covers or sits inside `[rangeStart, rangeEnd)`.
   [[nodiscard]] bool overlapsRange(std::size_t rangeStart, std::size_t rangeEnd) const {
@@ -114,6 +123,11 @@ public:
 
   /// Map a document-space byte offset outside drafts to the corresponding pane-space offset.
   [[nodiscard]] std::size_t documentToPaneOffset(std::size_t docOffset) const;
+
+  /// The size of the source-pane text if the accepted text has \p documentSize bytes.
+  [[nodiscard]] std::size_t paneSize(std::size_t documentSize) const {
+    return documentToPaneOffset(documentSize);
+  }
 
   /// Resolved document-space span for one pane-space text edit.
   struct ResolvedPaneEdit {

@@ -349,6 +349,21 @@ TEST(SourceRanges, TextIsInItsLine) {
   EXPECT_THAT(lines.offsetToLine(*range->end.offset), Eq(2u));
 }
 
+/// Without the view, the place is the one in the text that was opened, which has the old value.
+TEST(SourceRanges, ChangedTextHasNoLiteralPlaceAfterTheView) {
+  std::optional<SourceView> view = OpenView(InSvg("<text id=\"t\">old</text>"));
+  SVGDocument document = view->document();
+  xml::XMLNode text =
+      Children(xml::XMLNode::TryCast(Find(document, "#t").entityHandle()).value()).front();
+  ASSERT_THAT(text.getLiteralValueLocation(), Ne(std::nullopt));
+
+  text.setValue("new");
+  EXPECT_THAT(TextAt(view->sourceText(), text.getLiteralValueLocation()), Eq("new"));
+  view.reset();
+
+  EXPECT_THAT(text.getLiteralValueLocation(), Eq(std::nullopt));
+}
+
 struct DiagnosticCase {
   std::string name;
   TextEdit edit;
