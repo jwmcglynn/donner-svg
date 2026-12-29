@@ -19973,6 +19973,48 @@ TEST_F(RendererRegressionTests, MaskLayersCoverWhatAnEnclosingFilterMovesIntoVie
   }
 }
 
+/// The renderers keep every pixel that the region of a filter touches. A mask layer must cover all
+/// of such a pixel, as a single `<mask>` does, also if the filter moves it into view.
+TEST_F(RendererRegressionTests, MaskLayersCoverThePixelsAtAFractionalFilterRegionEdge) {
+  struct Case {
+    std::string_view name;
+    std::string_view region;  ///< Region of the filter of the group, with edges between pixels.
+    int elementOffset;        ///< The filter of the element moves it by this much on both axes.
+  };
+  constexpr Case kCases[] = {
+      {"top_left", R"svg(x="-60.5" y="-60.5" width="400" height="400")svg", -100},
+      {"bottom_right", R"svg(x="-300" y="-300" width="424.5" height="424.5")svg", 100},
+  };
+  for (const Case& c : kCases) {
+    const auto draw = [&](std::string_view mask) {
+      const std::string offset = std::to_string(c.elementOffset);
+      const std::string back = std::to_string(-c.elementOffset);
+      SVGDocument document = ParseSvg(
+          R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"><defs>
+            <filter id="away" filterUnits="userSpaceOnUse" x="-300" y="-300" width="600"
+                    height="600"><feOffset dx=")svg" +
+          offset + R"svg(" dy=")svg" + offset + R"svg("/></filter>
+            <filter id="back" filterUnits="userSpaceOnUse" )svg" +
+          std::string(c.region) + R"svg(><feOffset dx=")svg" + back + R"svg(" dy=")svg" + back +
+          R"svg("/></filter>
+            <mask id="m" maskUnits="userSpaceOnUse" x="-300" y="-300" width="600" height="600">
+              <rect x="-300" y="-300" width="600" height="600" fill="white"/></mask>
+          </defs><g style="filter: url(#back)"><rect width="64" height="64" fill="#008000"
+              style="filter: url(#away); )svg" +
+          std::string(mask) + R"svg("/></g></svg>)svg");
+      return RenderDocumentWithBackend(document, ActiveRendererBackend());
+    };
+    const RendererBitmap single = draw("mask-image: url(#m)");
+    for (const std::string_view mask :
+         {"mask-image: url(#m), none",
+          "mask-image: linear-gradient(white, white); mask-clip: no-clip"}) {
+      SCOPED_TRACE(testing::Message() << c.name << ", " << mask);
+      editor::tests::CompareBitmapToBitmap(draw(mask), single, "fractional_filter_region_edge",
+                                           editor::tests::PixelmatchIdentityParams());
+    }
+  }
+}
+
 /// A filter can have a large region and still read only the pixels next to the surface. A gradient
 /// mask without a clip must not cover the whole region then, because that takes more tiles of this
 /// size than a pattern can have, and the element is hidden.
