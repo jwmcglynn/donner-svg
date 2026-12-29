@@ -1890,19 +1890,7 @@ bool CheckCanvasEntityBudget(const SourceViewImpl& impl, const Pending& pending)
       candidate.replace(delta.start, delta.oldLength, delta.newText);
     }
   }
-  xml::XMLParser::Options xmlOpts;
-  xmlOpts.parseComments = true;
-  xmlOpts.parseProcessingInstructions = true;
-  xmlOpts.parseDoctype = true;
-  xmlOpts.parseCustomEntities = true;
-  xmlOpts.decodedFrom = impl.sourceEncoding;
-  xmlOpts.maximumInputSize = std::numeric_limits<std::size_t>::max();
-  xmlOpts.maxElements = impl.options.parseOptions.maximumTreeNodes;
-  xmlOpts.maxEntitySubstitutions = impl.options.maxEntitySubstitutions;
-  xmlOpts.maxNestingDepth =
-      static_cast<int>(std::min(impl.options.parseOptions.maximumTreeDepth,
-                                static_cast<std::size_t>(std::numeric_limits<int>::max())));
-  auto parsed = xml::XMLParser::Parse(candidate, xmlOpts);
+  auto parsed = xml::XMLParser::Parse(candidate, BuildFragmentXmlOptions(impl));
   if (!parsed.hasError()) {
     return true;
   }
@@ -1946,6 +1934,14 @@ bool ChangesTextNearMisplacedDoctype(const SourceViewImpl& impl, const Pending& 
   return HasMisplacedDoctype(impl) &&
          std::ranges::any_of(pending.byteDeltas, [](const SourceByteDelta& delta) {
            return DependsOnDoctype(delta.oldText) || DependsOnDoctype(delta.newText);
+         });
+}
+
+/// Whether \p pending writes a reference that the view would not read as the character it is for.
+bool WritesDisabledReference(const SourceViewImpl& impl, const Pending& pending) {
+  return impl.options.disableEntityTranslation &&
+         std::ranges::any_of(pending.byteDeltas, [](const SourceByteDelta& delta) {
+           return delta.newText.find('&') != std::string::npos;
          });
 }
 
@@ -2013,6 +2009,9 @@ Expected<void, DomError> SourceViewImpl::checkChanges(std::vector<TreeChange>& g
   textBytesVisited += pending.textBytesVisited + pending.nextSourceText.bytesCopied();
   if (ChangesTextNearMisplacedDoctype(*this, pending)) {
     return Refuse("The text depends on a document type declaration in the content of an element");
+  }
+  if (WritesDisabledReference(*this, pending)) {
+    return Refuse("The text needs a reference, and references are disabled");
   }
   if (ExceedsMaxSourceSize(*this, pending)) {
     return Refuse("Edit exceeds maximum configured source size");

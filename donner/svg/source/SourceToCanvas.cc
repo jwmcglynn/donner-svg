@@ -280,42 +280,32 @@ const KeptPlaceholder* FindKept(const xml::XMLNode& node, const SiblingRun& run)
   return index.has_value() ? &run.kept[*index] : nullptr;
 }
 
-std::string BuildNamespaceWrapperOpen(const Registry& registry, Entity parent,
+/// \p value of an attribute with quotes, so that a view with \p options reads the same value.
+/// `std::nullopt` if no text has this value.
+std::optional<std::string> QuoteAttributeValue(const SourceView::Options& options,
+                                               const std::string& value) {
+  if (options.disableEntityTranslation) {
+    // INVARIANT: The value is the text between the quotes in the source, so it does not have both
+    // kinds of quotes.
+    const char quote = value.find('"') == std::string::npos ? '"' : '\'';
+    return quote + value + quote;
+  }
+  const std::optional<RcString> escaped = xml::EscapeAttributeValue(value, '"');
+  return escaped.has_value() ? std::make_optional("\"" + escaped->str() + "\"") : std::nullopt;
+}
+
+std::string BuildNamespaceWrapperOpen(const SourceViewImpl& impl, Entity parent,
                                       std::string_view runTag) {
-  const auto bindings = CollectNamespaceBindings(registry, parent);
   std::string tag = "<";
   tag.append(runTag);
-  for (const auto& [prefix, uri] : bindings) {
-    const std::optional<RcString> escaped = xml::EscapeAttributeValue(uri, '"');
-    if (!escaped.has_value()) {
-      continue;
+  for (const auto& [prefix, uri] : CollectNamespaceBindings(impl.registry(), parent)) {
+    if (const std::optional<std::string> quoted = QuoteAttributeValue(impl.options, uri)) {
+      tag.append(prefix.empty() ? " xmlns=" : " xmlns:" + prefix + "=");
+      tag.append(*quoted);
     }
-    tag.push_back(' ');
-    tag.append(prefix.empty() ? std::string("xmlns") : ("xmlns:" + prefix));
-    tag.append("=\"");
-    tag.append(*escaped);
-    tag.push_back('"');
   }
   tag.push_back('>');
   return tag;
-}
-
-xml::XMLParser::Options BuildFragmentXmlOptions(const SourceViewImpl& impl) {
-  const SourceView::Options& options = impl.options;
-  xml::XMLParser::Options xmlOptions;
-  xmlOptions.parseComments = true;
-  xmlOptions.parseProcessingInstructions = true;
-  xmlOptions.parseDoctype = true;
-  xmlOptions.parseCustomEntities = true;
-  xmlOptions.trackSourceOffsets = true;
-  xmlOptions.decodedFrom = impl.sourceEncoding;
-  xmlOptions.maximumInputSize = std::numeric_limits<std::size_t>::max();
-  xmlOptions.maxElements = options.parseOptions.maximumTreeNodes;
-  xmlOptions.maxEntitySubstitutions = options.maxEntitySubstitutions;
-  xmlOptions.maxNestingDepth =
-      static_cast<int>(std::min(options.parseOptions.maximumTreeDepth,
-                                static_cast<std::size_t>(std::numeric_limits<int>::max())));
-  return xmlOptions;
 }
 
 bool RangeOverlaps(std::size_t aStart, std::size_t aEnd, std::size_t bStart, std::size_t bEnd) {
@@ -823,7 +813,7 @@ void AssembleRunText(const SourceViewImpl& impl, SiblingRun& run, std::size_t ed
   run.runTag = ChooseAbsentTag(kRunTag, origRunSlice, replacement);
   run.keepTag = ChooseAbsentTag(kKeepTag, origRunSlice, replacement);
   run.wrappedPrefix =
-      impl.doctypeDeclaration + BuildNamespaceWrapperOpen(impl.registry(), run.parent, run.runTag);
+      impl.doctypeDeclaration + BuildNamespaceWrapperOpen(impl, run.parent, run.runTag);
   run.runText.clear();
   run.kept.clear();
   run.keptDeltas.assign(1, 0);

@@ -104,6 +104,16 @@ inline constexpr std::string_view kLockedForReading =
 
 struct SourceViewImpl;
 
+/// Options to parse a whole file for a view with \p options.
+///
+/// @param encoding Encoding of the file.
+[[nodiscard]] xml::XMLParser::Options BuildSourceXmlOptions(const SourceView::Options& options,
+                                                            xml::XMLSourceEncoding encoding);
+
+/// Options to parse a part of the text of \p impl, or a changed text, as it was parsed at first.
+/// The size is not limited, because the text of an edit is checked on its own.
+[[nodiscard]] xml::XMLParser::Options BuildFragmentXmlOptions(const SourceViewImpl& impl);
+
 /// Whether the document type declaration is behind the start of the root element. The parser
 /// accepts it there with a warning, and only the text behind it can use its entities.
 [[nodiscard]] bool HasMisplacedDoctype(const SourceViewImpl& impl);

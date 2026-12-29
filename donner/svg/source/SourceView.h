@@ -142,6 +142,15 @@ public:
     bool preserveProcessingInstructions = true;
     /// Maximum accepted source text size in bytes.
     std::size_t maximumSourceSize = parser::SVGParser::kDefaultMaximumInputSize;
+    /// Whether references to declared entities stand for their values, see
+    /// \ref xml::XMLParser::Options::parseCustomEntities.
+    bool parseCustomEntities = true;
+    /// Whether all references stay in the values as they are written, also those like `&amp;`, see
+    /// \ref xml::XMLParser::Options::disableEntityTranslation. Then a change of the document is
+    /// refused if its text needs a reference.
+    bool disableEntityTranslation = false;
+    /// Maximum depth of entities in entities, see \ref xml::XMLParser::Options::maxEntityDepth.
+    int maxEntityDepth = 64;
     /// Maximum custom entity substitutions allowed per parse.
     std::uint64_t maxEntitySubstitutions = 1'000;
   };

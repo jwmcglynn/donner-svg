@@ -1149,13 +1149,17 @@ bool IsGzipHeader(std::string_view text) {
          static_cast<unsigned char>(text[1]) == 0x8B;
 }
 
+}  // namespace
+
 xml::XMLParser::Options BuildSourceXmlOptions(const SourceView::Options& options,
                                               xml::XMLSourceEncoding encoding) {
   xml::XMLParser::Options xmlOptions;
   xmlOptions.parseComments = true;
   xmlOptions.parseProcessingInstructions = true;
   xmlOptions.parseDoctype = true;
-  xmlOptions.parseCustomEntities = true;
+  xmlOptions.parseCustomEntities = options.parseCustomEntities;
+  xmlOptions.disableEntityTranslation = options.disableEntityTranslation;
+  xmlOptions.maxEntityDepth = options.maxEntityDepth;
   xmlOptions.trackSourceOffsets = true;
   xmlOptions.maximumInputSize = options.maximumSourceSize;
   xmlOptions.decodedFrom = encoding;
@@ -1167,7 +1171,11 @@ xml::XMLParser::Options BuildSourceXmlOptions(const SourceView::Options& options
   return xmlOptions;
 }
 
-}  // namespace
+xml::XMLParser::Options BuildFragmentXmlOptions(const SourceViewImpl& impl) {
+  xml::XMLParser::Options xmlOptions = BuildSourceXmlOptions(impl.options, impl.sourceEncoding);
+  xmlOptions.maximumInputSize = std::numeric_limits<std::size_t>::max();
+  return xmlOptions;
+}
 
 ParseResult<SourceView> SourceView::Open(std::string_view text, ParseWarningSink& warningSink,
                                          const Options& options, SVGDocument::Settings settings) {
@@ -1238,6 +1246,11 @@ Expected<SourceView, DomError> SourceView::Attach(SVGDocument document, const Op
   Expected<std::string, xml::WriteError> written = WriteSvg(document);
   if (!written.has_value()) {
     return Unexpected(DomError{DomErrorType::OperationError, written.error().message});
+  }
+  if (options.disableEntityTranslation && written->find('&') != std::string::npos) {
+    return Unexpected(
+        DomError{DomErrorType::OperationError,
+                 RcString("The text needs a reference, and references are disabled")});
   }
   if (written->size() > options.maximumSourceSize) {
     return Unexpected(DomError{DomErrorType::OperationError,
