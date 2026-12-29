@@ -97,6 +97,18 @@ fn path_position_of_pixel(pixel_center: vec2f) -> vec2f {
          uniforms.pathOffset;
 }
 
+// Path-space position at which coverage is decided for the pixel center at `sample`.
+// Without antialiasing a pixel is covered when its center is inside, and a center can
+// lie exactly on an edge. The step up and left in the target, far below what color
+// can show, gives those centers to the right and bottom edges, as tiny-skia and resvg
+// do. It is taken in the target so that no transform changes the rule.
+fn coverage_position(sample: vec2f, mapping: vec4f, antialias: u32) -> vec2f {
+  if (antialias != 0u) {
+    return sample;
+  }
+  return sample - (mapping.xy + mapping.zw) * (1.0 / 256.0);
+}
+
 fn load_bounding_vertex(index: u32) -> vec2f {
   let pair = uniforms.boundingVertices[index / 2u];
   return select(pair.xy, pair.zw, (index & 1u) != 0u);
@@ -627,7 +639,8 @@ fn fs_main(in: VertexOutput) -> FragOutput {
   if (all(abs(uniforms.pathFromPixel) <= vec4f(0.0))) {
     discard;
   }
-  let sample = path_position_of_pixel(pixel_center);
+  let sample = coverage_position(path_position_of_pixel(pixel_center),
+                                 uniforms.pathFromPixel, uniforms.antialias);
   let fill_rule = uniforms.fillRule & 1u;
   let is_rect = (uniforms.fillRule & 2u) != 0u;
   var coverage: f32 = 0.0;

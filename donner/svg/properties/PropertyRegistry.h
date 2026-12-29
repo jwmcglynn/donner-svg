@@ -22,6 +22,7 @@
 #include "donner/svg/core/ClipRule.h"
 #include "donner/svg/core/ColorInterpolation.h"
 #include "donner/svg/core/ColorInterpolationFilters.h"
+#include "donner/svg/core/ColorRendering.h"
 #include "donner/svg/core/Cursor.h"
 #include "donner/svg/core/Direction.h"
 #include "donner/svg/core/Display.h"
@@ -42,10 +43,12 @@
 #include "donner/svg/core/OverflowWrap.h"
 #include "donner/svg/core/PaintOrder.h"
 #include "donner/svg/core/PointerEvents.h"
+#include "donner/svg/core/ShapeRendering.h"
 #include "donner/svg/core/Stroke.h"
 #include "donner/svg/core/TextAnchor.h"
 #include "donner/svg/core/TextDecoration.h"
 #include "donner/svg/core/TextOrientation.h"
+#include "donner/svg/core/TextRendering.h"
 #include "donner/svg/core/TextTransform.h"
 #include "donner/svg/core/TransformBox.h"
 #include "donner/svg/core/TransformOrigin.h"
@@ -190,6 +193,9 @@ public:
  * | `baseline-shift` | \ref baselineShift | `0` |
  * | `inline-size` | \ref inlineSize | `0` |
  * | `text-indent` | \ref textIndent | `0px` |
+ * | `color-rendering` | \ref colorRendering | `auto` |
+ * | `shape-rendering` | \ref shapeRendering | `auto` |
+ * | `text-rendering` | \ref textRendering | `auto` |
  */
 class PropertyRegistry : private details::PropertyRegistryCopyCounter {
 public:
@@ -665,6 +671,18 @@ public:
   Property<ImageRendering, PropertyCascade::Inherit> imageRendering{
       "image-rendering", []() -> std::optional<ImageRendering> { return ImageRendering::Auto; }};
 
+  /// `color-rendering` property. Hint about the speed and accuracy of color conversion. Inherited.
+  Property<ColorRendering, PropertyCascade::Inherit> colorRendering{
+      "color-rendering", []() -> std::optional<ColorRendering> { return ColorRendering::Auto; }};
+
+  /// `shape-rendering` property. Selects whether shapes are antialiased. Inherited.
+  Property<ShapeRendering, PropertyCascade::Inherit> shapeRendering{
+      "shape-rendering", []() -> std::optional<ShapeRendering> { return ShapeRendering::Auto; }};
+
+  /// `text-rendering` property. Hint about the speed and quality of text. Inherited.
+  Property<TextRendering, PropertyCascade::Inherit> textRendering{
+      "text-rendering", []() -> std::optional<TextRendering> { return TextRendering::Auto; }};
+
   /// `paint-order` property. Controls the order in which fill, stroke, and markers
   /// of a shape/text are painted. Inherited. Defaults to fill, stroke, markers.
   Property<PaintOrder, PropertyCascade::Inherit> paintOrder{
@@ -734,7 +752,8 @@ public:
         direction, unicodeBidi, textAnchor, textDecoration, textDecorationStyle,
         textDecorationColor, textDecorationThickness, dominantBaseline, writingMode,
         textOrientation, inlineSize, letterSpacing, wordSpacing, baselineShift, alignmentBaseline,
-        mixBlendMode, isolation, imageRendering, paintOrder, textIndent);
+        mixBlendMode, isolation, imageRendering, colorRendering, shapeRendering, textRendering,
+        paintOrder, textIndent);
   }
 
   /**
@@ -1016,7 +1035,8 @@ public:
 
   /**
    * Returns true if a declaration has a known property and a value that parses, which is what the
-   * CSS `@supports` rule tests. Properties that are accepted without any effect are not supported.
+   * CSS `@supports` rule tests. Properties that are accepted without being parsed are not
+   * supported.
    *
    * @param declaration Declaration to test.
    */

@@ -6,10 +6,13 @@
 
 #include "donner/base/tests/BaseTestUtils.h"
 #include "donner/svg/core/ColorInterpolationFilters.h"
+#include "donner/svg/core/ColorRendering.h"
 #include "donner/svg/core/FontStyle.h"
 #include "donner/svg/core/FontVariant.h"
 #include "donner/svg/core/ImageRendering.h"
 #include "donner/svg/core/PaintOrder.h"
+#include "donner/svg/core/ShapeRendering.h"
+#include "donner/svg/core/TextRendering.h"
 
 namespace donner::svg {
 
@@ -30,6 +33,37 @@ TEST(ColorInterpolationFiltersTest, OstreamOutput) {
   EXPECT_THAT(ColorInterpolationFilters::LinearRGB, ToStringIs("linearRGB"));
   EXPECT_THAT(static_cast<ColorInterpolationFilters>(99),
               ToStringIs("ColorInterpolationFilters(99)"));
+}
+
+/// @test Ostream output \c operator<< for all \ref ColorRendering values.
+TEST(ColorRenderingTest, OstreamOutput) {
+  EXPECT_THAT(ColorRendering::Auto, ToStringIs("auto"));
+  EXPECT_THAT(ColorRendering::OptimizeSpeed, ToStringIs("optimizeSpeed"));
+  EXPECT_THAT(ColorRendering::OptimizeQuality, ToStringIs("optimizeQuality"));
+  EXPECT_THAT(static_cast<ColorRendering>(99), ToStringIs("ColorRendering(99)"));
+}
+
+/// @test Ostream output \c operator<< and antialias policy for all \ref ShapeRendering values.
+TEST(ShapeRenderingTest, OstreamOutputAndAntialiasPolicy) {
+  EXPECT_THAT(ShapeRendering::Auto, ToStringIs("auto"));
+  EXPECT_THAT(ShapeRendering::OptimizeSpeed, ToStringIs("optimizeSpeed"));
+  EXPECT_THAT(ShapeRendering::CrispEdges, ToStringIs("crispEdges"));
+  EXPECT_THAT(ShapeRendering::GeometricPrecision, ToStringIs("geometricPrecision"));
+  EXPECT_THAT(static_cast<ShapeRendering>(99), ToStringIs("ShapeRendering(99)"));
+
+  EXPECT_TRUE(ShapeRenderingUsesAntialias(ShapeRendering::Auto));
+  EXPECT_TRUE(ShapeRenderingUsesAntialias(ShapeRendering::GeometricPrecision));
+  EXPECT_FALSE(ShapeRenderingUsesAntialias(ShapeRendering::OptimizeSpeed));
+  EXPECT_FALSE(ShapeRenderingUsesAntialias(ShapeRendering::CrispEdges));
+}
+
+/// @test Ostream output \c operator<< for all \ref TextRendering values.
+TEST(TextRenderingTest, OstreamOutput) {
+  EXPECT_THAT(TextRendering::Auto, ToStringIs("auto"));
+  EXPECT_THAT(TextRendering::OptimizeSpeed, ToStringIs("optimizeSpeed"));
+  EXPECT_THAT(TextRendering::OptimizeLegibility, ToStringIs("optimizeLegibility"));
+  EXPECT_THAT(TextRendering::GeometricPrecision, ToStringIs("geometricPrecision"));
+  EXPECT_THAT(static_cast<TextRendering>(99), ToStringIs("TextRendering(99)"));
 }
 
 /// @test Ostream output \c operator<< for all \ref FontStyle values.

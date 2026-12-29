@@ -1947,6 +1947,103 @@ TEST(PropertyRegistry, AdditionalKeywordProperties) {
   }
 
   {
+    const std::pair<const char*, ColorRendering> cases[] = {
+        {"auto", ColorRendering::Auto},
+        {"optimizeSpeed", ColorRendering::OptimizeSpeed},
+        {"optimizespeed", ColorRendering::OptimizeSpeed},
+        {"OPTIMIZESPEED", ColorRendering::OptimizeSpeed},
+        {"optimizeQuality", ColorRendering::OptimizeQuality},
+        {"optimizequality", ColorRendering::OptimizeQuality},
+    };
+
+    for (const auto& [value, expected] : cases) {
+      PropertyRegistry registry;
+      registry.parseStyle(std::string("color-rendering: ") + value);
+      EXPECT_THAT(registry.colorRendering.get(), Optional(expected));
+    }
+
+    PropertyRegistry invalid;
+    EXPECT_THAT(invalid.colorRendering.get(), Optional(ColorRendering::Auto));
+    invalid.parseStyle("color-rendering: bogus");
+    EXPECT_THAT(invalid.colorRendering.get(), Optional(ColorRendering::Auto));
+    EXPECT_THAT(PropertyRegistry::keywordValues("color-rendering"),
+                testing::ElementsAre("auto", "optimizespeed", "optimizequality"));
+  }
+
+  {
+    const std::pair<const char*, ShapeRendering> cases[] = {
+        {"auto", ShapeRendering::Auto},
+        {"optimizeSpeed", ShapeRendering::OptimizeSpeed},
+        {"optimizespeed", ShapeRendering::OptimizeSpeed},
+        {"crispEdges", ShapeRendering::CrispEdges},
+        {"crispedges", ShapeRendering::CrispEdges},
+        {"CRISPEDGES", ShapeRendering::CrispEdges},
+        {"geometricPrecision", ShapeRendering::GeometricPrecision},
+        {"geometricprecision", ShapeRendering::GeometricPrecision},
+    };
+
+    for (const auto& [value, expected] : cases) {
+      PropertyRegistry registry;
+      registry.parseStyle(std::string("shape-rendering: ") + value);
+      EXPECT_THAT(registry.shapeRendering.get(), Optional(expected));
+    }
+
+    PropertyRegistry invalid;
+    EXPECT_THAT(invalid.shapeRendering.get(), Optional(ShapeRendering::Auto));
+    invalid.parseStyle("shape-rendering: bogus");
+    EXPECT_THAT(invalid.shapeRendering.get(), Optional(ShapeRendering::Auto));
+    EXPECT_THAT(PropertyRegistry::keywordValues("shape-rendering"),
+                testing::ElementsAre("auto", "optimizespeed", "crispedges", "geometricprecision"));
+  }
+
+  {
+    const std::pair<const char*, TextRendering> cases[] = {
+        {"auto", TextRendering::Auto},
+        {"optimizeSpeed", TextRendering::OptimizeSpeed},
+        {"optimizespeed", TextRendering::OptimizeSpeed},
+        {"optimizeLegibility", TextRendering::OptimizeLegibility},
+        {"optimizelegibility", TextRendering::OptimizeLegibility},
+        {"OPTIMIZELEGIBILITY", TextRendering::OptimizeLegibility},
+        {"geometricPrecision", TextRendering::GeometricPrecision},
+        {"geometricprecision", TextRendering::GeometricPrecision},
+    };
+
+    for (const auto& [value, expected] : cases) {
+      PropertyRegistry registry;
+      registry.parseStyle(std::string("text-rendering: ") + value);
+      EXPECT_THAT(registry.textRendering.get(), Optional(expected));
+    }
+
+    PropertyRegistry invalid;
+    EXPECT_THAT(invalid.textRendering.get(), Optional(TextRendering::Auto));
+    invalid.parseStyle("text-rendering: bogus");
+    EXPECT_THAT(invalid.textRendering.get(), Optional(TextRendering::Auto));
+    EXPECT_THAT(
+        PropertyRegistry::keywordValues("text-rendering"),
+        testing::ElementsAre("auto", "optimizespeed", "optimizelegibility", "geometricprecision"));
+  }
+
+  {
+    PropertyRegistry parent;
+    parent.parseStyle(
+        "color-rendering: optimizeSpeed; shape-rendering: crispEdges; "
+        "text-rendering: optimizeLegibility");
+    PropertyRegistry inherited = PropertyRegistry().inheritFrom(parent);
+    EXPECT_THAT(inherited.colorRendering.get(), Optional(ColorRendering::OptimizeSpeed));
+    EXPECT_THAT(inherited.shapeRendering.get(), Optional(ShapeRendering::CrispEdges));
+    EXPECT_THAT(inherited.textRendering.get(), Optional(TextRendering::OptimizeLegibility));
+
+    PropertyRegistry overridden;
+    overridden.parseStyle(
+        "color-rendering: optimizeQuality; shape-rendering: geometricPrecision; "
+        "text-rendering: geometricPrecision");
+    overridden = overridden.inheritFrom(parent);
+    EXPECT_THAT(overridden.colorRendering.get(), Optional(ColorRendering::OptimizeQuality));
+    EXPECT_THAT(overridden.shapeRendering.get(), Optional(ShapeRendering::GeometricPrecision));
+    EXPECT_THAT(overridden.textRendering.get(), Optional(TextRendering::GeometricPrecision));
+  }
+
+  {
     const std::pair<const char*, FillRule> cases[] = {
         {"nonzero", FillRule::NonZero},
         {"evenodd", FillRule::EvenOdd},
@@ -2300,12 +2397,26 @@ TEST(PropertyRegistry, CursorUrlFallbackListIsTyped) {
   }
 }
 
+TEST(PropertyRegistry, SupportsRenderingHintsWithValidValues) {
+  const auto supports = [](std::string_view style) {
+    return PropertyRegistry::supportsDeclaration(css::CSS::ParseStyleAttribute(style).at(0));
+  };
+  EXPECT_TRUE(supports("shape-rendering: crispEdges"));
+  EXPECT_TRUE(supports("text-rendering: optimizeLegibility"));
+  EXPECT_TRUE(supports("color-rendering: optimizeQuality"));
+  EXPECT_FALSE(supports("shape-rendering: smooth"));
+  EXPECT_FALSE(supports("glyph-orientation-horizontal: 0deg")) << "accepted without being parsed";
+}
+
 TEST(PropertyRegistry, EmptyComponentDeclarationsReportPropertySpecificErrors) {
   const std::pair<const char*, const char*> cases[] = {
       {"display", "Invalid display value"},
       {"text-anchor", "Invalid text-anchor value"},
       {"isolation", "Invalid isolation value"},
       {"image-rendering", "Invalid image-rendering value"},
+      {"color-rendering", "Invalid color-rendering value"},
+      {"shape-rendering", "Invalid shape-rendering value"},
+      {"text-rendering", "Invalid text-rendering value"},
       {"paint-order", "Invalid paint-order value"},
       {"dominant-baseline", "Invalid dominant-baseline value"},
       {"alignment-baseline", "Invalid alignment-baseline value"},
@@ -2336,6 +2447,9 @@ TEST(PropertyRegistry, NonIdentSingleTokenDeclarationsReportPropertySpecificErro
       {"text-anchor", "Invalid text-anchor value"},
       {"isolation", "Invalid isolation value"},
       {"image-rendering", "Invalid image-rendering value"},
+      {"color-rendering", "Invalid color-rendering value"},
+      {"shape-rendering", "Invalid shape-rendering value"},
+      {"text-rendering", "Invalid text-rendering value"},
       {"paint-order", "Invalid paint-order value"},
       {"dominant-baseline", "Invalid dominant-baseline value"},
       {"alignment-baseline", "Invalid alignment-baseline value"},

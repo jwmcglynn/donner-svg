@@ -324,6 +324,59 @@ ParseResult<ImageRendering> ParseImageRendering(std::span<const css::ComponentVa
   return err;
 }
 
+constexpr std::pair<std::string_view, ColorRendering> kColorRenderingKeywords[] = {
+    {"auto", ColorRendering::Auto},
+    {"optimizespeed", ColorRendering::OptimizeSpeed},
+    {"optimizequality", ColorRendering::OptimizeQuality},
+};
+
+ParseResult<ColorRendering> ParseColorRendering(std::span<const css::ComponentValue> components) {
+  if (const auto value = ParseKeyword(components, kColorRenderingKeywords)) {
+    return *value;
+  }
+
+  ParseDiagnostic err;
+  err.reason = "Invalid color-rendering value";
+  err.range.start = !components.empty() ? components.front().sourceOffset() : FileOffset::Offset(0);
+  return err;
+}
+
+constexpr std::pair<std::string_view, ShapeRendering> kShapeRenderingKeywords[] = {
+    {"auto", ShapeRendering::Auto},
+    {"optimizespeed", ShapeRendering::OptimizeSpeed},
+    {"crispedges", ShapeRendering::CrispEdges},
+    {"geometricprecision", ShapeRendering::GeometricPrecision},
+};
+
+ParseResult<ShapeRendering> ParseShapeRendering(std::span<const css::ComponentValue> components) {
+  if (const auto value = ParseKeyword(components, kShapeRenderingKeywords)) {
+    return *value;
+  }
+
+  ParseDiagnostic err;
+  err.reason = "Invalid shape-rendering value";
+  err.range.start = !components.empty() ? components.front().sourceOffset() : FileOffset::Offset(0);
+  return err;
+}
+
+constexpr std::pair<std::string_view, TextRendering> kTextRenderingKeywords[] = {
+    {"auto", TextRendering::Auto},
+    {"optimizespeed", TextRendering::OptimizeSpeed},
+    {"optimizelegibility", TextRendering::OptimizeLegibility},
+    {"geometricprecision", TextRendering::GeometricPrecision},
+};
+
+ParseResult<TextRendering> ParseTextRendering(std::span<const css::ComponentValue> components) {
+  if (const auto value = ParseKeyword(components, kTextRenderingKeywords)) {
+    return *value;
+  }
+
+  ParseDiagnostic err;
+  err.reason = "Invalid text-rendering value";
+  err.range.start = !components.empty() ? components.front().sourceOffset() : FileOffset::Offset(0);
+  return err;
+}
+
 /// Parse CSS `paint-order` property: `normal | [ fill || stroke || markers ]`.
 /// Listed keywords come first in the given order; any unlisted paint type is
 /// appended in the canonical order (fill, stroke, markers). Duplicate keywords
@@ -3288,6 +3341,33 @@ DONNER_CONSTEXPR_MAP auto kProperties =
                        },
                        &registry.imageRendering);
                  }},  //
+                {"color-rendering",
+                 [](PropertyRegistry& registry, const parser::PropertyParseFnParams& params) {
+                   return Parse(
+                       params,
+                       [](const parser::PropertyParseFnParams& params) {
+                         return ParseColorRendering(params.components());
+                       },
+                       &registry.colorRendering);
+                 }},  //
+                {"shape-rendering",
+                 [](PropertyRegistry& registry, const parser::PropertyParseFnParams& params) {
+                   return Parse(
+                       params,
+                       [](const parser::PropertyParseFnParams& params) {
+                         return ParseShapeRendering(params.components());
+                       },
+                       &registry.shapeRendering);
+                 }},  //
+                {"text-rendering",
+                 [](PropertyRegistry& registry, const parser::PropertyParseFnParams& params) {
+                   return Parse(
+                       params,
+                       [](const parser::PropertyParseFnParams& params) {
+                         return ParseTextRendering(params.components());
+                       },
+                       &registry.textRendering);
+                 }},  //
                 {"paint-order",
                  [](PropertyRegistry& registry, const parser::PropertyParseFnParams& params) {
                    return Parse(
@@ -3808,6 +3888,7 @@ std::span<const std::string_view> PropertyRegistry::keywordValues(std::string_vi
           {"clip-rule", KeywordNames<kClipRuleKeywords>},
           {"color-interpolation", KeywordNames<kColorInterpolationKeywords>},
           {"color-interpolation-filters", KeywordNames<kColorInterpolationFiltersKeywords>},
+          {"color-rendering", KeywordNames<kColorRenderingKeywords>},
           {"cursor", KeywordNames<kCursorKeywords>},
           {"direction", KeywordNames<kDirectionKeywords>},
           {"display", KeywordNames<kDisplayKeywords>},
@@ -3832,11 +3913,13 @@ std::span<const std::string_view> PropertyRegistry::keywordValues(std::string_vi
           {"overflow", KeywordNames<kOverflowKeywords>},
           {"overflow-wrap", KeywordNames<kOverflowWrapKeywords>},
           {"pointer-events", KeywordNames<kPointerEventsKeywords>},
+          {"shape-rendering", KeywordNames<kShapeRenderingKeywords>},
           {"stroke", KeywordNames<kPaintKeywords>},
           {"stroke-linecap", KeywordNames<kStrokeLinecapKeywords>},
           {"stroke-linejoin", KeywordNames<kStrokeLinejoinKeywords>},
           {"text-anchor", KeywordNames<kTextAnchorKeywords>},
           {"text-orientation", KeywordNames<kTextOrientationKeywords>},
+          {"text-rendering", KeywordNames<kTextRenderingKeywords>},
           {"text-transform", KeywordNames<kTextTransformKeywords>},
           {"unicode-bidi", KeywordNames<kUnicodeBidiKeywords>},
           {"vector-effect", KeywordNames<kVectorEffectKeywords>},
