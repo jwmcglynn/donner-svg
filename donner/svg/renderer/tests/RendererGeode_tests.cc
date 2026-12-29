@@ -18491,5 +18491,77 @@ TEST_F(RendererGeodeTest, ManyMaskOperatorsOnALargeCanvasContinueInANewSubmissio
       "many_mask_operators", editor::tests::PixelmatchIdentityParams());
 }
 
+// A stroke with more dashes than one outline holds leaves its mask without coverage. Its outline
+// has 65,536 dashes in seven pixels, and each of these pixels would visit all of them, so it is not
+// drawn into the mask.
+TEST_F(RendererGeodeTest, StrokeThatLostDashesIsNotDrawnIntoAMask) {
+  const Path line =
+      PathBuilder().moveTo(Vector2d(0.0, 0.5)).lineTo(Vector2d(kViewportSize, 0.5)).build();
+  Registry registry;
+  const EntityHandle cached(registry, registry.create());
+  const Box2d viewport = Box2d::FromXYWH(0.0, 0.0, kViewportSize, kViewportSize);
+  RendererGeode renderer = createRenderer();
+  const auto drawCalls = [&](bool inMask, std::optional<EntityHandle> stroked) {
+    beginFrame(renderer);
+    if (inMask) {
+      renderer.pushMask(std::nullopt, MaskType::Luminance);
+      renderer.setPaint(solidFill(css::RGBA(255, 255, 255, 255)));
+      renderer.drawRect(viewport, StrokeParams{});
+    }
+    if (stroked.has_value()) {
+      renderer.setPaint(solidStroke(css::RGBA(0, 0, 0, 255)));
+      renderer.drawPath(PathShape{.path = &line, .sourceEntity = *stroked},
+                        StrokeParams{.strokeWidth = 1.0, .dashArray = {1e-4, 1e-6}});
+    }
+    if (inMask) {
+      renderer.transitionMaskToContent();
+      renderer.setPaint(solidFill(css::RGBA(0, 128, 0, 255)));
+      renderer.drawRect(viewport, StrokeParams{});
+      renderer.popMask();
+    }
+    renderer.endFrame();
+    return renderer.lastFrameTimings().counters.drawCalls;
+  };
+
+  EXPECT_THAT(drawCalls(/*inMask=*/false, cached), testing::Eq(1u))
+      << "Outside a mask, the dashes that the outline holds are drawn";
+  const uint64_t withoutStroke = drawCalls(/*inMask=*/true, std::nullopt);
+  for (const EntityHandle source : {EntityHandle(), cached}) {
+    SCOPED_TRACE(testing::Message() << "cached=" << static_cast<bool>(source));
+    EXPECT_THAT(drawCalls(/*inMask=*/true, source), testing::Eq(withoutStroke));
+    EXPECT_THAT(renderer.takeSnapshot().pixels, testing::Each(0u))
+        << "The mask lost a black shape, so it must hide its content";
+  }
+}
+
+// The path fits in floats, but twice the width of its curve does not.
+TEST_F(RendererGeodeTest, CurveAlmostAsWideAsTheLargestFloatIsDrawn) {
+  constexpr double kReach = 1.6e38;
+  const Path path = PathBuilder()
+                        .moveTo(Vector2d(-kReach, kReach))
+                        .quadTo(Vector2d(kReach, kReach), Vector2d(kReach, -kReach))
+                        .lineTo(Vector2d(-kReach, -kReach))
+                        .closePath()
+                        .build();
+  const auto draw = [&](const std::function<void(RendererGeode&)>& drawShape) {
+    RendererGeode renderer = createRenderer();
+    beginFrame(renderer);
+    renderer.setPaint(solidFill(css::RGBA(0, 128, 0, 255)));
+    drawShape(renderer);
+    renderer.endFrame();
+    return renderer.takeSnapshot();
+  };
+  const RendererBitmap expected = draw([](RendererGeode& renderer) {
+    renderer.drawRect(Box2d::FromXYWH(0.0, 0.0, kViewportSize, kViewportSize), StrokeParams{});
+  });
+  ASSERT_FALSE(expected.empty());
+  editor::tests::CompareBitmapToBitmap(draw([&](RendererGeode& renderer) {
+                                         renderer.drawPath(PathShape{.path = &path},
+                                                           StrokeParams{});
+                                       }),
+                                       expected, "curve_almost_as_wide_as_the_largest_float",
+                                       editor::tests::PixelmatchIdentityParams());
+}
+
 }  // namespace
 }  // namespace donner::svg

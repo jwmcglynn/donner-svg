@@ -308,8 +308,10 @@ fn load_v_curve(index: u32) -> Quadratic {
   return q;
 }
 
-// Solve a monotone quadratic axis at an owned sample. Endpoint identity must survive
-// coefficient rounding, and only an exactly linear polynomial may use a linear solve.
+// Solve a monotone quadratic axis at an owned sample, which it crosses once.
+// INVARIANT: At least one root is returned for finite coordinates that are less than the
+// largest float apart. Without its crossing, the ray gets a wrong winding number, and
+// pixels inside the shape stay empty.
 fn solve_quadratic(start: f32, control: f32, end: f32, sample: f32) -> vec2f {
   var roots = vec2f(-1.0, -1.0);
   if (!all(abs(vec4f(start, control, end, sample)) <= vec4f(3.402823466e38))) {
@@ -322,14 +324,17 @@ fn solve_quadratic(start: f32, control: f32, end: f32, sample: f32) -> vec2f {
     return vec2f(1.0, -1.0);
   }
 
-  var a = (start - control) + (end - control);
-  var b = 2.0 * (control - start);
-  var c = start - sample;
+  // INVARIANT: The coefficients are halved, which does not move the roots, or a long curve
+  // overflows them.
+  var a = (0.5 * start - 0.5 * control) + (0.5 * end - 0.5 * control);
+  var b = control - start;
+  var c = 0.5 * start - 0.5 * sample;
   if (!all(abs(vec3f(a, b, c)) <= vec3f(3.402823466e38))) {
     return roots;
   }
   let coefficient_scale = max(max(abs(a), abs(b)), abs(c));
-  // Rescale extreme coefficients before squaring to avoid overflow and underflow.
+  // INVARIANT: Extreme coefficients are rescaled before squaring, or the squares overflow or
+  // underflow.
   if (coefficient_scale > 1e15 || (coefficient_scale > 0.0 && coefficient_scale < 1e-15)) {
     a = a / coefficient_scale;
     b = b / coefficient_scale;
@@ -337,25 +342,17 @@ fn solve_quadratic(start: f32, control: f32, end: f32, sample: f32) -> vec2f {
   }
   if (a == 0.0) {
     if (b != 0.0) {
-      let t = -c / b;
-      if (t >= 0.0 && t <= 1.0) {
-        roots.x = t;
-      }
+      roots.x = clamp(-c / b, 0.0, 1.0);
     }
     return roots;
   }
 
-  let disc = b * b - 4.0 * a * c;
-  if (!(disc >= 0.0)) {
-    return roots;
-  }
-  let sqrt_disc = sqrt(disc);
+  // INVARIANT: A sample next to the extremum of the curve has a discriminant near zero, which
+  // can round to a negative number.
+  let sqrt_disc = sqrt(max(b * b - 4.0 * a * c, 0.0));
   let q = -0.5 * (b + select(-sqrt_disc, sqrt_disc, b >= 0.0));
   if (q == 0.0) {
-    let t = -b * (0.5 / a);
-    if (t >= 0.0 && t <= 1.0) {
-      roots.x = t;
-    }
+    roots.x = clamp(-b * (0.5 / a), 0.0, 1.0);
     return roots;
   }
   let t0 = q / a;
@@ -365,6 +362,13 @@ fn solve_quadratic(start: f32, control: f32, end: f32, sample: f32) -> vec2f {
   }
   if (t1 >= 0.0 && t1 <= 1.0) {
     roots.y = t1;
+  }
+  if (roots.x < 0.0 && roots.y < 0.0) {
+    // INVARIANT: The crossing next to an end of the curve can round to a place past that end.
+    // The nearer root is the crossing.
+    let end0 = clamp(t0, 0.0, 1.0);
+    let end1 = clamp(t1, 0.0, 1.0);
+    roots.x = select(end1, end0, abs(t0 - end0) < abs(t1 - end1));
   }
   return roots;
 }

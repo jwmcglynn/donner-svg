@@ -394,7 +394,6 @@ ShaderResult<IrModule> BuildSolidFillModule() {
   const IrType mat2x2f = IrType::Mat2x2f();
   const IrType mat4x4f = IrType::Mat4x4f();
 
-  // ----- Struct types (byte layouts anchored by the layout tests) -----
   const IrType planesArray = e(IrType::SizedArray(vec4f, 4));
   const IrType uniformsType = e(IrType::Struct("Uniforms", {
                                                                {"mvp", mat4x4f},
@@ -450,7 +449,6 @@ ShaderResult<IrModule> BuildSolidFillModule() {
   const IrType u32Array = e(IrType::RuntimeArray(u32));
   const IrType instanceArray = e(IrType::RuntimeArray(instanceTransformType));
 
-  // ----- Module scope: constant + the 12 bindings at group 0 -----
   ModuleBuilder builder;
   e.ok(builder.addConstant("kNoBand", U(0xFFFFFFFFu)));
   e.ok(builder.addUniformBuffer(0, 0, "uniforms", uniformsType));
@@ -466,7 +464,6 @@ ShaderResult<IrModule> BuildSolidFillModule() {
   e.ok(builder.addReadOnlyStorageBuffer(0, 10, "hBandGrid", u32Array));
   e.ok(builder.addReadOnlyStorageBuffer(0, 11, "vBandGrid", u32Array));
 
-  // ----- clip_mask_coverage(pixel_center) -> f32 -----
   {
     auto result =
         builder.createFunction("clip_mask_coverage", {IrParam{"pixel_center", vec2f}}, f32);
@@ -492,7 +489,6 @@ ShaderResult<IrModule> BuildSolidFillModule() {
     const IrExpr sample =
         e(fn.addLet("sample", e(CallBuiltin(BuiltinFn::TextureLoad, {texture, texel, I(0)}))));
 
-    // slug_fill's `.r/.g/.b/.a` transliterated to `.x/.y/.z/.w`.
     const IrExpr sum = e(Add(
         e(Add(e(Add(e(Swizzle(sample, "x")), e(Swizzle(sample, "y")))), e(Swizzle(sample, "z")))),
         e(Swizzle(sample, "w"))));
@@ -501,11 +497,12 @@ ShaderResult<IrModule> BuildSolidFillModule() {
     e.ok(fn.finish());
   }
 
-  // ----- load_h_curve / load_v_curve -----
   BuildCurveLoader(e, builder, quadraticType, "load_h_curve", "curveData");
   BuildCurveLoader(e, builder, quadraticType, "load_v_curve", "vCurveData");
 
-  // Endpoint ownership is already checked by the monotone-axis caller.
+  // INVARIANT: The caller checks that the monotone axis owns the sample, so the function returns at
+  // least one root for finite coordinates that are less than the largest float apart. See the Slug
+  // fill shader, which has the same steps.
   {
     auto result = builder.createFunction("solve_quadratic",
                                          {IrParam{"start", f32}, IrParam{"control", f32},
@@ -529,7 +526,6 @@ ShaderResult<IrModule> BuildSolidFillModule() {
     e.ok(fn.returnValue(roots));
     e.ok(fn.endIf());
 
-    // Preserve endpoint identity before coefficient rounding can move a root outside [0, 1].
     e.ok(fn.beginIf(e(Eq(sample, start))));
     e.ok(fn.returnValue(e(ConstructVector(vec2f, {F(0.0f), F(-1.0f)}))));
     e.ok(fn.endIf());
@@ -537,9 +533,15 @@ ShaderResult<IrModule> BuildSolidFillModule() {
     e.ok(fn.returnValue(e(ConstructVector(vec2f, {F(1.0f), F(-1.0f)}))));
     e.ok(fn.endIf());
 
-    const IrExpr a = e(fn.addVar("a", f32, e(Add(e(Sub(start, control)), e(Sub(end, control))))));
-    const IrExpr b = e(fn.addVar("b", f32, e(Mul(F(2.0f), e(Sub(control, start))))));
-    const IrExpr c = e(fn.addVar("c", f32, e(Sub(start, sample))));
+    // INVARIANT: The coefficients are halved, which does not move the roots, or a long curve
+    // overflows them.
+    const auto halfDifference = [&](const IrExpr& left, const IrExpr& right) {
+      return e(Sub(e(Mul(F(0.5f), left)), e(Mul(F(0.5f), right))));
+    };
+    const IrExpr a = e(
+        fn.addVar("a", f32, e(Add(halfDifference(start, control), halfDifference(end, control)))));
+    const IrExpr b = e(fn.addVar("b", f32, e(Sub(control, start))));
+    const IrExpr c = e(fn.addVar("c", f32, halfDifference(start, sample)));
     const IrType vec3f = IrType::Vec3f();
     const IrExpr coefficients = e(ConstructVector(vec3f, {a, b, c}));
     const IrExpr coefficientMagnitudes = e(CallBuiltin(BuiltinFn::Abs, {coefficients}));
@@ -556,7 +558,8 @@ ShaderResult<IrModule> BuildSolidFillModule() {
                       {e(CallBuiltin(BuiltinFn::Max, {e(CallBuiltin(BuiltinFn::Abs, {a})),
                                                       e(CallBuiltin(BuiltinFn::Abs, {b}))})),
                        e(CallBuiltin(BuiltinFn::Abs, {c}))}))));
-    // Rescale extreme coefficients before squaring to avoid overflow and underflow.
+    // INVARIANT: Extreme coefficients are rescaled before squaring, or the squares overflow or
+    // underflow.
     e.ok(fn.beginIf(
         e(Or(e(Gt(coefficientScale, F(1e15f))),
              e(And(e(Gt(coefficientScale, F(0.0f))), e(Lt(coefficientScale, F(1e-15f)))))))));
@@ -565,34 +568,31 @@ ShaderResult<IrModule> BuildSolidFillModule() {
     e.ok(fn.assign(c, e(Div(c, coefficientScale))));
     e.ok(fn.endIf());
 
+    const auto clampToCurve = [&](const IrExpr& t) {
+      return e(CallBuiltin(BuiltinFn::Clamp, {t, F(0.0f), F(1.0f)}));
+    };
     e.ok(fn.beginIf(e(Eq(a, F(0.0f)))));
     {
       e.ok(fn.beginIf(e(Ne(b, F(0.0f)))));
-      {
-        const IrExpr t = e(fn.addLet("t", e(Div(e(Neg(c)), b))));
-        e.ok(fn.beginIf(e(And(e(Ge(t, F(0.0f))), e(Le(t, F(1.0f)))))));
-        e.ok(fn.assign(e(Swizzle(roots, "x")), t));
-        e.ok(fn.endIf());
-      }
+      e.ok(fn.assign(e(Swizzle(roots, "x")), clampToCurve(e(Div(e(Neg(c)), b)))));
       e.ok(fn.endIf());
       e.ok(fn.returnValue(roots));
     }
     e.ok(fn.endIf());
 
-    const IrExpr disc = e(fn.addLet("disc", e(Sub(e(Mul(b, b)), e(Mul(e(Mul(F(4.0f), a)), c))))));
-    e.ok(fn.beginIf(e(Not(e(Ge(disc, F(0.0f)))))));
-    e.ok(fn.returnValue(roots));
-    e.ok(fn.endIf());
-    const IrExpr sqrtDisc = e(fn.addLet("sqrt_disc", e(CallBuiltin(BuiltinFn::Sqrt, {disc}))));
-    // Citardauq: divide by the larger-magnitude root to avoid catastrophic cancellation.
+    // INVARIANT: A sample next to the extremum of the curve has a discriminant near zero, which can
+    // round to a negative number.
+    const IrExpr disc = e(Sub(e(Mul(b, b)), e(Mul(e(Mul(F(4.0f), a)), c))));
+    const IrExpr sqrtDisc = e(fn.addLet(
+        "sqrt_disc",
+        e(CallBuiltin(BuiltinFn::Sqrt, {e(CallBuiltin(BuiltinFn::Max, {disc, F(0.0f)}))}))));
+    // INVARIANT: The Citardauq form divides by the root with the larger magnitude. The other form
+    // cancels digits.
     const IrExpr q = e(fn.addLet(
         "q", e(Mul(F(-0.5f), e(Add(b, e(CallBuiltin(BuiltinFn::Select, {e(Neg(sqrtDisc)), sqrtDisc,
                                                                         e(Ge(b, F(0.0f)))}))))))));
     e.ok(fn.beginIf(e(Eq(q, F(0.0f)))));
-    const IrExpr repeated = e(fn.addLet("t", e(Mul(e(Neg(b)), e(Div(F(0.5f), a))))));
-    e.ok(fn.beginIf(e(And(e(Ge(repeated, F(0.0f))), e(Le(repeated, F(1.0f)))))));
-    e.ok(fn.assign(e(Swizzle(roots, "x")), repeated));
-    e.ok(fn.endIf());
+    e.ok(fn.assign(e(Swizzle(roots, "x")), clampToCurve(e(Mul(e(Neg(b)), e(Div(F(0.5f), a)))))));
     e.ok(fn.returnValue(roots));
     e.ok(fn.endIf());
     const IrExpr t0 = e(fn.addLet("t0", e(Div(q, a))));
@@ -603,13 +603,23 @@ ShaderResult<IrModule> BuildSolidFillModule() {
     e.ok(fn.beginIf(e(And(e(Ge(t1, F(0.0f))), e(Le(t1, F(1.0f)))))));
     e.ok(fn.assign(e(Swizzle(roots, "y")), t1));
     e.ok(fn.endIf());
+    // INVARIANT: The crossing next to an end of the curve can round to a place past that end. The
+    // nearer root is the crossing.
+    e.ok(fn.beginIf(
+        e(And(e(Lt(e(Swizzle(roots, "x")), F(0.0f))), e(Lt(e(Swizzle(roots, "y")), F(0.0f)))))));
+    const IrExpr end0 = e(fn.addLet("end0", clampToCurve(t0)));
+    const IrExpr end1 = e(fn.addLet("end1", clampToCurve(t1)));
+    const IrExpr firstIsNearer = e(Lt(e(CallBuiltin(BuiltinFn::Abs, {e(Sub(t0, end0))})),
+                                      e(CallBuiltin(BuiltinFn::Abs, {e(Sub(t1, end1))}))));
+    e.ok(fn.assign(e(Swizzle(roots, "x")),
+                   e(CallBuiltin(BuiltinFn::Select, {end1, end0, firstIsNearer}))));
+    e.ok(fn.endIf());
     e.ok(fn.returnValue(roots));
     e.ok(fn.finish());
   }
 
-  // ----- owns_axis_sample(start, end, sample) -> bool -----
-  // Direction-independent half-open interval [min, max) ownership of a shared vertex on the
-  // monotone axis (scanline winding convention; see slug_fill.wgsl for the full rationale).
+  // INVARIANT: The interval is half-open and does not depend on the direction of the curve, so two
+  // curves that share a vertex never count it twice.
   {
     auto result = builder.createFunction(
         "owns_axis_sample", {IrParam{"start", f32}, IrParam{"end", f32}, IrParam{"sample", f32}},
@@ -630,18 +640,15 @@ ShaderResult<IrModule> BuildSolidFillModule() {
 
   BuildEmptyRay(e, builder, rayCoverageType);
 
-  // ----- accumulateHoriz / accumulateVert -----
-  // Horizontal ray: +X at y = sample.y; downward (increasing-Y) crossings wind +1.
   BuildAccumulate(e, builder, rayCoverageType,
                   RayConfig{"accumulateHoriz", "ppemX", "bands", "load_h_curve", "y", "x",
                             /*signWhenPositive=*/1.0f, /*signWhenNegative=*/-1.0f});
-  // Vertical ray: +Y at x = sample.x; the sign flips so like-signed coverage blends (see
-  // slug_fill.wgsl's accumulateVert comment).
+  // INVARIANT: The vertical ray has the opposite signs, or its coverage cancels that of the
+  // horizontal ray.
   BuildAccumulate(e, builder, rayCoverageType,
                   RayConfig{"accumulateVert", "ppemY", "vBands", "load_v_curve", "x", "y",
                             /*signWhenPositive=*/-1.0f, /*signWhenNegative=*/1.0f});
 
-  // ----- calc_coverage(h, v) -> f32 -----
   {
     auto result = builder.createFunction(
         "calc_coverage", {IrParam{"h", rayCoverageType}, IrParam{"v", rayCoverageType}}, f32);
@@ -669,7 +676,6 @@ ShaderResult<IrModule> BuildSolidFillModule() {
 
   BuildFillCoverage(e, builder, rayCoverageType);
 
-  // ----- sample_in_clip_polygon(pixel_pos) -> bool -----
   {
     auto result = builder.createFunction("sample_in_clip_polygon", {IrParam{"pixel_pos", vec2f}},
                                          IrType::Bool());
@@ -705,18 +711,9 @@ ShaderResult<IrModule> BuildSolidFillModule() {
     e.ok(fn.finish());
   }
 
-  // ----- Bounding-geometry vertex stage (slug_fill.wgsl's `vs_main` and its helpers) -----
-  //
-  // The WGSL threads the bounding polygon through a `ShapeParams` value so one set of helpers
-  // serves both of its entry points: `vs_main` reads the polygon from the uniform, and
-  // `vs_main_batched` reads it from the instance record. This module re-expresses the
-  // non-batched pipeline only, so that parameter has exactly one value everywhere and the
-  // helpers below read the uniform directly. Declaration order is the IR's (callees first)
-  // rather than the WGSL's, which permits forward references. Every floating-point expression
-  // is otherwise the WGSL's, in the WGSL's association order, because the MSL emitted from here
-  // is compared against pixels the WGSL produced.
+  // INVARIANT: The floating-point expressions of the vertex stage have the same order as those of
+  // `vs_main` in the Slug fill shader, because tests compare the pixels of both.
 
-  // ----- load_bounding_vertex(index) -> vec2f -----
   {
     auto result = builder.createFunction("load_bounding_vertex", {IrParam{"index", u32}}, vec2f);
     if (result.hasError()) {
@@ -728,15 +725,12 @@ ShaderResult<IrModule> BuildSolidFillModule() {
     const IrExpr pair = e(fn.addLet(
         "pair",
         e(Index(e(Member(e(fn.ref("uniforms")), "boundingVertices")), e(Div(index, U(2)))))));
-    // The WGSL writes `(index & 1u) != 0u`. The IR has no bitwise and; on u32 the remainder is
-    // the same value, and integer arithmetic admits no rounding difference.
     e.ok(fn.returnValue(
         e(CallBuiltin(BuiltinFn::Select, {e(Swizzle(pair, "xy")), e(Swizzle(pair, "zw")),
                                           e(Ne(e(Mod(index, U(2))), U(0)))}))));
     e.ok(fn.finish());
   }
 
-  // ----- fan_polygon_index(vertex_index) -> u32 -----
   {
     auto result = builder.createFunction("fan_polygon_index", {IrParam{"vertex_index", u32}}, u32);
     if (result.hasError()) {
@@ -752,7 +746,6 @@ ShaderResult<IrModule> BuildSolidFillModule() {
     e.ok(fn.finish());
   }
 
-  // ----- axes_determinant(axes) -> f32 -----
   {
     auto result = builder.createFunction("axes_determinant", {IrParam{"axes", mat2x2f}}, f32);
     if (result.hasError()) {
@@ -768,7 +761,6 @@ ShaderResult<IrModule> BuildSolidFillModule() {
     e.ok(fn.finish());
   }
 
-  // ----- axes_are_well_conditioned(axes) -> bool -----
   {
     auto result = builder.createFunction("axes_are_well_conditioned", {IrParam{"axes", mat2x2f}},
                                          IrType::Bool());
@@ -789,7 +781,6 @@ ShaderResult<IrModule> BuildSolidFillModule() {
     e.ok(fn.finish());
   }
 
-  // ----- path_from_pixel_delta(axes, pixel_delta) -> vec2f -----
   {
     auto result = builder.createFunction(
         "path_from_pixel_delta", {IrParam{"axes", mat2x2f}, IrParam{"pixel_delta", vec2f}}, vec2f);
@@ -812,7 +803,6 @@ ShaderResult<IrModule> BuildSolidFillModule() {
     e.ok(fn.finish());
   }
 
-  // ----- pixel_axes(effective_mvp) -> mat2x2f -----
   {
     auto result =
         builder.createFunction("pixel_axes", {IrParam{"effective_mvp", mat4x4f}}, mat2x2f);
@@ -851,7 +841,6 @@ ShaderResult<IrModule> BuildSolidFillModule() {
     e.ok(fn.finish());
   }
 
-  // ----- conservative_path_aabb_expansion(axes) -> f32 -----
   {
     auto result =
         builder.createFunction("conservative_path_aabb_expansion", {IrParam{"axes", mat2x2f}}, f32);
@@ -878,10 +867,10 @@ ShaderResult<IrModule> BuildSolidFillModule() {
     e.ok(fn.returnValue(F(0.0f)));
     e.ok(fn.endIf());
 
-    // For A's singular values, sigma_min >= abs(det(A)) / norm_frobenius(A). Expanding the
-    // path-space AABB by the radius below therefore makes its transformed image contain the
-    // complete half-pixel device-space square. Normalize first so high-shear transforms do not
-    // overflow the determinant.
+    // INVARIANT: For A's singular values, sigma_min >= abs(det(A)) / norm_frobenius(A). Expanding
+    // the path-space AABB by the radius below therefore makes its transformed image contain the
+    // complete half-pixel device-space square. The axes are normalized first, or the determinant of
+    // a transform with a high shear overflows.
     const IrExpr scaledAxes =
         e(fn.addLet("scaled_axes",
                     e(ConstructMat2x2f({e(Div(col0, maxComponent)), e(Div(col1, maxComponent))}))));
@@ -909,7 +898,6 @@ ShaderResult<IrModule> BuildSolidFillModule() {
     e.ok(fn.finish());
   }
 
-  // ----- needs_device_aabb_fallback(axes) -> bool -----
   {
     auto result = builder.createFunction("needs_device_aabb_fallback", {IrParam{"axes", mat2x2f}},
                                          IrType::Bool());
@@ -987,7 +975,6 @@ ShaderResult<IrModule> BuildSolidFillModule() {
     e.ok(fn.finish());
   }
 
-  // ----- load_device_aabb_vertex(effective_mvp, axes, polygon_index) -> vec2f -----
   {
     auto result = builder.createFunction("load_device_aabb_vertex",
                                          {IrParam{"effective_mvp", mat4x4f},
@@ -1048,7 +1035,6 @@ ShaderResult<IrModule> BuildSolidFillModule() {
     e.ok(fn.finish());
   }
 
-  // ----- load_path_aabb_vertex(expansion, polygon_index) -> vec2f -----
   {
     auto result = builder.createFunction(
         "load_path_aabb_vertex", {IrParam{"expansion", f32}, IrParam{"polygon_index", u32}}, vec2f);
@@ -1090,7 +1076,6 @@ ShaderResult<IrModule> BuildSolidFillModule() {
     e.ok(fn.finish());
   }
 
-  // ----- dilated_bounding_vertex(axes, polygon_index) -> vec2f -----
   {
     auto result =
         builder.createFunction("dilated_bounding_vertex",
@@ -1115,9 +1100,6 @@ ShaderResult<IrModule> BuildSolidFillModule() {
     const IrExpr next =
         e(fn.addLet("next", e(fn.callFunction("load_bounding_vertex", {nextIndex}))));
 
-    // Work in viewport pixels, including WebGPU's Y flip. Intersect the two adjacent edge
-    // half-planes after moving each outward by half a pixel, then map that miter back to path
-    // space so the fragment shader's analytic sample coordinates remain exact.
     e.ok(fn.beginIf(e(Not(e(fn.callFunction("axes_are_well_conditioned", {axes}))))));
     e.ok(fn.returnValue(position));
     e.ok(fn.endIf());
@@ -1151,7 +1133,6 @@ ShaderResult<IrModule> BuildSolidFillModule() {
     e.ok(fn.finish());
   }
 
-  // ----- effective_bounding_vertex(effective_mvp, vertex_index) -> vec2f -----
   {
     auto result = builder.createFunction(
         "effective_bounding_vertex",
@@ -1197,7 +1178,6 @@ ShaderResult<IrModule> BuildSolidFillModule() {
     e.ok(fn.finish());
   }
 
-  // ----- vs_main: the convex bounding fan, dilated half a pixel per edge -----
   {
     auto result = builder.createVertexEntryPoint(
         "vs_main",
@@ -1216,7 +1196,6 @@ ShaderResult<IrModule> BuildSolidFillModule() {
     const IrExpr row0 = e(Member(xf, "row0"));
     const IrExpr row1 = e(Member(xf, "row1"));
 
-    // Column-major expansion of the 2x3 per-instance affine into a mat4x4.
     const IrExpr instanceMat = e(fn.addLet(
         "instance_mat",
         e(ConstructMat4x4f({e(ConstructVector(vec4f, {e(Swizzle(row0, "x")), e(Swizzle(row1, "x")),
@@ -1239,7 +1218,6 @@ ShaderResult<IrModule> BuildSolidFillModule() {
     e.ok(fn.finish());
   }
 
-  // ----- fs_main: dual-ray analytic coverage, fill rule, clips, and paint -----
   {
     auto result = builder.createFragmentEntryPoint(
         "fs_main", {IrParam{"clip_pos", vec4f, std::nullopt, BuiltinInput::Position}},
@@ -1254,11 +1232,11 @@ ShaderResult<IrModule> BuildSolidFillModule() {
     const IrExpr pixelCenter =
         e(fn.addLet("pixel_center", e(Swizzle(e(fn.ref("clip_pos")), "xy"))));
 
-    // The pixel center mapped exactly into path space, as the production fill does: the integer
-    // pixel origin comes off first, then the inverse linear transform and the path offset apply.
+    // INVARIANT: The integer pixel origin is subtracted first, which is exact. The position then
+    // depends only on the offset of the pixel from the draw.
     const IrExpr pathFromPixel =
         e(fn.addLet("path_from_pixel", e(Member(uniforms, "pathFromPixel"))));
-    // An all-zero mapping marks a transform without an inverse, which covers no pixel.
+    // INVARIANT: An all-zero mapping marks a transform without an inverse, which covers no pixel.
     e.ok(fn.beginIf(
         e(CallBuiltin(BuiltinFn::All, {e(Le(e(CallBuiltin(BuiltinFn::Abs, {pathFromPixel})),
                                             e(ConstructVector(vec4f, {F(0.0f)}))))}))));
@@ -1275,13 +1253,11 @@ ShaderResult<IrModule> BuildSolidFillModule() {
                                 e(Mul(e(Swizzle(pathFromPixel, "w")), e(Swizzle(local, "y"))))))})),
               e(Member(uniforms, "pathOffset"))))));
 
-    // Pixels per path unit, per axis: the reciprocal of the mapping's `fwidth`.
     const IrExpr ppem = e(fn.addLet(
         "ppem", e(Div(F(1.0f),
                       e(Add(e(CallBuiltin(BuiltinFn::Abs, {e(Swizzle(pathFromPixel, "xy"))})),
                             e(CallBuiltin(BuiltinFn::Abs, {e(Swizzle(pathFromPixel, "zw"))}))))))));
 
-    // Horizontal band lookup + ray.
     const IrExpr hCov = e(fn.addVar("hCov", rayCoverageType, e(fn.callFunction("empty_ray", {}))));
     e.ok(fn.beginIf(e(Gt(e(Member(uniforms, "hBandCount")), U(0)))));
     {
@@ -1301,7 +1277,6 @@ ShaderResult<IrModule> BuildSolidFillModule() {
     }
     e.ok(fn.endIf());
 
-    // Vertical band lookup + ray.
     const IrExpr vCov = e(fn.addVar("vCov", rayCoverageType, e(fn.callFunction("empty_ray", {}))));
     e.ok(fn.beginIf(e(Gt(e(Member(uniforms, "vBandCount")), U(0)))));
     {
@@ -1325,12 +1300,10 @@ ShaderResult<IrModule> BuildSolidFillModule() {
         "coverage", f32,
         e(fn.callFunction("fill_coverage", {hCov, vCov, e(Member(uniforms, "fillRule")), U(1)}))));
 
-    // Convex clip-polygon test, in viewport-pixel space.
     e.ok(fn.beginIf(e(Not(e(fn.callFunction("sample_in_clip_polygon", {pixelCenter}))))));
     e.ok(fn.assign(coverage, F(0.0f)));
     e.ok(fn.endIf());
 
-    // Path-clip mask coverage (multiplicative).
     const IrExpr clipCoverage = e(fn.addVar("clipCoverage", f32, F(1.0f)));
     e.ok(fn.beginIf(e(Ne(e(Member(uniforms, "hasClipMask")), U(0)))));
     e.ok(fn.assign(clipCoverage, e(fn.callFunction("clip_mask_coverage", {pixelCenter}))));
@@ -1341,12 +1314,10 @@ ShaderResult<IrModule> BuildSolidFillModule() {
     e.ok(fn.discard());
     e.ok(fn.endIf());
 
-    // Solid paint: uniforms.color is premultiplied; scale all channels by coverage.
     e.ok(fn.beginIf(e(Eq(e(Member(uniforms, "paintMode")), U(0)))));
     e.ok(fn.returnOutputs({e(Mul(e(Member(uniforms, "color")), coverage))}));
     e.ok(fn.endIf());
 
-    // Pattern paint: repeat-tiled sampling in pattern-tile space.
     const IrExpr tileSize = e(Member(uniforms, "tileSize"));
     const IrExpr patternPos = e(fn.addLet(
         "patternPos", e(Swizzle(e(Mul(e(Member(uniforms, "patternFromPath")),

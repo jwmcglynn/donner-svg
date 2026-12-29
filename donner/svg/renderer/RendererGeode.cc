@@ -6890,6 +6890,30 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
                                                           : std::nullopt;
   }
 
+  /// Whether draws go to the coverage of an open mask, directly or through a layer in it.
+  [[nodiscard]] bool drawsMaskCoverage() const {
+    return std::ranges::any_of(maskStack, [](const MaskStackFrame& frame) {
+      return frame.phase == MaskStackFrame::Phase::Capturing;
+    });
+  }
+
+  /// Records a refusal for a stroke that was refused or does not follow its dash array. An outline
+  /// without its dash array is dropped in a mask, because the mask has no coverage after the
+  /// refusal. The outline can hold tens of thousands of dashes in a few pixels, and the GPU visits
+  /// all of them in each of these pixels.
+  /// @param style Stroke of the outline.
+  /// @param[in,out] outline Result of \ref Path::strokeToFill. Empty if it is dropped.
+  /// @param[in,out] refusal Refusal from the same call. It counts the points of a dropped outline.
+  void recordStrokeOutlineLoss(const StrokeStyle& style, Path& outline, StrokeRefusal& refusal) {
+    if (refusal.refused() || refusal.leftOutDashes || !std::isfinite(style.width)) {
+      cssMaskWorkBudget->recordRefusal();
+    }
+    if (refusal.leftOutDashes && !outline.empty() && drawsMaskCoverage()) {
+      refusal.points = outline.points().size();
+      outline = Path();
+    }
+  }
+
   /// Builds the stroke outline of \p geometry and records it for the perf/regression counters.
   /// Cache hits do not call this, so the counters measure the flattening work a frame actually
   /// performed - and, because the point count scales with the flattening density, it is the
@@ -6899,11 +6923,12 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
   /// @param flattenTolerance Tolerance in the space of \p geometry; see \ref
   ///   strokeFlattenTolerance.
   /// @param dashBounds Area to build the dashes for; see \ref Path::strokeToFill.
-  /// @return The outline, or an empty path when the stroke has no area or is refused. Past a limit
-  ///   for one stroke, the rest of the frame is refused too. An outline that is empty for another
-  ///   reason leaves out only its stroke, until the points discarded that way pass the frame's cap
-  ///   for stroke outlines. Nothing is built once the frame's geometry has been refused. A stroke
-  ///   that is left out, or that does not follow its dash array, counts as a refusal for the masks.
+  /// @return The outline. It is empty if the stroke has no area, is refused, or is dropped by
+  ///   \ref recordStrokeOutlineLoss. Past a limit for one stroke, the rest of the frame is refused
+  ///   too. An outline that is empty for another reason leaves out only its stroke, until the
+  ///   points discarded that way pass the frame's cap for stroke outlines. Nothing is built once
+  ///   the frame's geometry has been refused. A stroke that is left out, or that does not follow
+  ///   its dash array, counts as a refusal for the masks.
   /// @param[out] leftOutDashes If not null, set to \ref StrokeRefusal::leftOutDashes.
   Path buildStrokeOutline(const Path& geometry, const StrokeStyle& style, double flattenTolerance,
                           const std::optional<Box2d>& dashBounds = std::nullopt,
@@ -6917,9 +6942,7 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
     if (leftOutDashes != nullptr) {
       *leftOutDashes = refusal.leftOutDashes;
     }
-    if (refusal.refused() || refusal.leftOutDashes || !std::isfinite(style.width)) {
-      cssMaskWorkBudget->recordRefusal();
-    }
+    recordStrokeOutlineLoss(style, outline, refusal);
     if (outline.empty()) {
       ++(refusal.refused() ? counters.strokeOutlinesRefused : counters.strokeOutlinesEmpty);
       if (refusal.cause == StrokeRefusal::Cause::Limit ||
@@ -10035,12 +10058,14 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
 
   /// Charges the frame for the dashes of a cached stroke outline and records a refusal for the
   /// dashes that it leaves out, as when the outline was built.
-  /// @return Whether the draw may proceed.
+  /// @return Whether the draw may proceed. An outline that leaves out dashes is not drawn into a
+  ///   mask, see \ref recordStrokeOutlineLoss.
   bool admitCachedStroke(const geode::GeodePathCacheComponent::StrokeVariant& variant) {
     if (variant.leftOutDashes) {
       cssMaskWorkBudget->recordRefusal();
     }
-    return reserveDashWork(variant.dashWorkUnits);
+    return reserveDashWork(variant.dashWorkUnits) &&
+           !(variant.leftOutDashes && drawsMaskCoverage());
   }
 
   /// Stroke-side of the cache. Builds (or reuses) the `strokeToFill` output and its encode in

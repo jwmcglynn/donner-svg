@@ -18755,12 +18755,17 @@ struct BoxCase {
   std::function<void(RendererInterface&, const Box2d&)> draw;
 };
 
-/// Draws a green rectangle behind a mask of a white rectangle and \p boxCase, with boxes that no
-/// renderer can draw, and expects \p expected in the middle.
+/// Distances from the origin to the edges of a box. With 1.3e14 and 5.2e14, the crossing of a pixel
+/// row with an ellipse rounds to a place just past the end of a curve.
+constexpr double kHugeExtents[] = {1e6,  1e7,  1e8,  1e9,  1e10, 1e11, 1e12,   1.3e14, 5.2e14,
+                                   1e17, 1e18, 1e19, 3e19, 1e20, 1e30, 1.0e37, 1e39,   1e300};
+
+/// Draws a green rectangle behind a mask of a white rectangle and \p boxCase, with boxes that are
+/// hard or impossible to draw, and expects \p expected in the middle.
 void ExpectPixelBehindMaskWithHugeBox(const BoxCase& boxCase,
-                                      const std::array<uint8_t, 4>& expected) {
-  for (const double extent :
-       {1e6, 1e7, 1e8, 1e9, 1e10, 1e11, 1e12, 1e20, 1e30, 1e37, 1e39, 1e300}) {
+                                      const std::array<uint8_t, 4>& expected,
+                                      std::span<const double> extents = kHugeExtents) {
+  for (const double extent : extents) {
     SCOPED_TRACE(testing::Message() << boxCase.label << " extent=" << extent);
     const RendererBitmap masked =
         DrawDirectlyOrThroughSnapshot(false, [&](RendererInterface& renderer) {
@@ -18802,9 +18807,89 @@ TEST_F(RendererRegressionTests, MaskWithABoxThatCannotBeDrawnDoesNotShowWhatItHi
          renderer.drawRect(Box2d::FromXYWH(0.0, 0.0, 64.0, 64.0), StrokeParams{});
          renderer.popClip();
        }},
+      {"clip_ellipse",
+       [](RendererInterface& renderer, const Box2d& box) {
+         ResolvedClip clip;
+         clip.clipPaths.push_back({.path = PathBuilder().addEllipse(box).build()});
+         renderer.pushClip(clip);
+         renderer.drawRect(Box2d::FromXYWH(0.0, 0.0, 64.0, 64.0), StrokeParams{});
+         renderer.popClip();
+       }},
+      {"four_quadratic_curves",
+       [](RendererInterface& renderer, const Box2d& box) {
+         const double reach = box.bottomRight.x;
+         const Path path = PathBuilder()
+                               .moveTo(Vector2d(0.0, -reach))
+                               .quadTo(Vector2d(reach, -reach), Vector2d(reach, 0.0))
+                               .quadTo(Vector2d(reach, reach), Vector2d(0.0, reach))
+                               .quadTo(Vector2d(-reach, reach), Vector2d(-reach, 0.0))
+                               .quadTo(Vector2d(-reach, -reach), Vector2d(0.0, -reach))
+                               .closePath()
+                               .build();
+         renderer.drawPath(PathShape{.path = &path}, StrokeParams{});
+       }},
   };
   for (const BoxCase& boxCase : kCases) {
     ExpectPixelBehindMaskWithHugeBox(boxCase, {0, 0, 0, 0});
+  }
+
+  // The number of chords of a round join grows with the width, so few extents are enough.
+  constexpr double kJoinExtents[] = {1e6, 1e17, 1e18, 1e19, 3e19};
+  ExpectPixelBehindMaskWithHugeBox(
+      {"round_join",
+       [](RendererInterface& renderer, const Box2d& box) {
+         const double reach = box.bottomRight.x;
+         const Path path = PathBuilder()
+                               .moveTo(Vector2d(-reach, 0.0))
+                               .lineTo(Vector2d::Zero())
+                               .lineTo(Vector2d(0.0, -reach))
+                               .build();
+         PaintParams paint;
+         paint.fill = PaintServer::None{};
+         paint.stroke = PaintServer::Solid{css::Color(css::RGBA(0, 0, 0, 255))};
+         renderer.setPaint(paint);
+         renderer.drawPath(PathShape{.path = &path},
+                           StrokeParams{.strokeWidth = reach, .lineJoin = StrokeLinejoin::Round});
+       }},
+      {0, 0, 0, 0}, kJoinExtents);
+}
+
+/// A curve can end so close to the center of a pixel row or column that its crossing with the row
+/// rounds to a place past its end. The pixels inside the shape must stay covered.
+TEST_F(RendererRegressionTests, CurveThatEndsJustBeforeAPixelCenterLeavesNoGap) {
+  constexpr std::string_view kRowPath = "M100 67.2Q100 12.7 100 5.499997138977051V-10H-10V100H100Z";
+  constexpr std::string_view kColumnPath =
+      "M67.2 100Q12.7 100 5.499997138977051 100H-10V-10H100V100Z";
+  constexpr std::string_view kRectanglePath = "M-10 -10H100V100H-10Z";
+  struct UseCase {
+    std::string_view label;
+    std::string_view beforePath;
+    std::string_view afterPath;
+  };
+  constexpr UseCase kUses[] = {
+      {"solid_fill", R"svg(<path fill="green" d=")svg", R"svg("/>)svg"},
+      {"gradient_fill",
+       R"svg(<linearGradient id="g" gradientUnits="userSpaceOnUse" x2="64" y2="64">
+               <stop stop-color="green"/><stop offset="1" stop-color="blue"/></linearGradient>
+             <path fill="url(#g)" d=")svg",
+       R"svg("/>)svg"},
+      {"clip_path", R"svg(<clipPath id="c"><path d=")svg",
+       R"svg("/></clipPath><rect width="64" height="64" fill="green" clip-path="url(#c)"/>)svg"},
+  };
+  for (const UseCase& use : kUses) {
+    const auto draw = [&](std::string_view path) {
+      return RenderReferenceContract(std::string(use.beforePath) + std::string(path) +
+                                     std::string(use.afterPath));
+    };
+    const RendererBitmap expected = draw(kRectanglePath);
+    ExpectVisibleBitmap(expected, "curve_end_reference_" + std::string(use.label));
+    for (const std::string_view path : {kRowPath, kColumnPath}) {
+      SCOPED_TRACE(testing::Message() << use.label << " " << path);
+      editor::tests::CompareBitmapToBitmap(
+          draw(path), expected,
+          "curve_end_" + std::string(use.label) + (path == kRowPath ? "_row" : "_column"),
+          editor::tests::PixelmatchIdentityParams());
+    }
   }
 }
 

@@ -2336,7 +2336,7 @@ void RendererTinySkia::pushClip(const ResolvedClip& clip) {
       deviceRect.reset();
     }
   }
-  if (deviceRect && (clip.clipRect.has_value() && !clip.clipPaths.empty() || clipStack_.back())) {
+  if (deviceRect && ((clip.clipRect.has_value() && !clip.clipPaths.empty()) || clipStack_.back())) {
     std::fill(clipMask->data().begin(), clipMask->data().end(), 0);
     drawRectIntoMask(*clipMask, *deviceRect, Transform2d(), antialias_, *polygonBudget_);
   }
