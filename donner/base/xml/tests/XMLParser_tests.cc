@@ -2230,6 +2230,24 @@ TEST_F(XMLParserTests, GetAttributeLocationBasic) {
   EXPECT_THAT(foundAttribute, testing::Eq(R"(attr="Hello, world!")"));
 }
 
+/// The value of a repeated attribute is the last one, so its place is too.
+TEST_F(XMLParserTests, GetAttributeLocationOfARepeatedAttribute) {
+  const std::string xml = "<a b='1' c='2'\n b='3' d='4'/>";
+  const auto maybeNode = parseAndGetFirstNode(xml);
+  ASSERT_TRUE(maybeNode.has_value());
+  ASSERT_THAT(maybeNode->getAttribute("b"), testing::Optional(Eq("3")));
+
+  // What comes behind the attribute can be text that is not valid yet.
+  for (const std::string& source : {xml, xml.substr(0, xml.find("'4'"))}) {
+    SCOPED_TRACE(source);
+    const auto location =
+        XMLParser::GetAttributeLocation(source, FileOffset::Offset(0), XMLQualifiedNameRef("b"));
+    ASSERT_TRUE(location.has_value());
+    EXPECT_THAT(location->start.offset, testing::Optional(Eq(source.find("b='3'"))));
+    EXPECT_THAT(location->end.offset, testing::Optional(Eq(source.find(" d="))));
+  }
+}
+
 TEST_F(XMLParserTests, GetAttributeLocationNoSuchAttribute) {
   std::string_view xml = R"(<root><child attr="Hello, world!"></child></root>)";
 
