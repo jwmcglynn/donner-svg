@@ -270,7 +270,9 @@ auto source = SourceView::Attach(std::move(document));  // From an embedded docu
 
 `WriteSvg` writes the tree without adding white space, since white space can change how text is
 drawn. If a value cannot be written as XML, it returns an error; it never leaves the value out. The
-result loads to an equal document. Entity references are written as the text they stand for.
+result loads to an equal document. Entity references are written as the text they stand for, so the
+XML declaration and the document type are left out. Comments and processing instructions next to the
+root element are written if the document has them.
 
 `WriteSvg(element)` writes one element with its subtree, like `outerHTML`. The written element also
 declares the namespaces that it uses and only inherits, so the text can be parsed without the
