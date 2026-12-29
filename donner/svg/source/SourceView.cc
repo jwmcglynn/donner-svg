@@ -247,6 +247,9 @@ struct LengthAssigner {
     if (!textBehindEntity.has_value()) {
       textBehindEntity = findTextBehindEntity();
     }
+    if (*textBehindEntity == entt::null) {
+      return false;
+    }
     const auto node = xml::XMLNode::TryCast(EntityHandle(registry, *textBehindEntity));
     return node.has_value() && StartsWithParsed(node->value().value_or(RcString()), token);
   }
