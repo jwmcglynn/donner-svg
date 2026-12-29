@@ -621,6 +621,17 @@ TEST_P(TreeCallTest, WorksOrChangesNothing) {
   }
 }
 
+std::string TreeCallName(const testing::TestParamInfo<TreeCallParam>& info) {
+  const auto& [call, onXmlNodes, kind] = info.param;
+  std::string name = call.name + (onXmlNodes ? "_XmlNode_" : "_Element_");
+  switch (kind) {
+    case DocumentKind::WithSource: return name + "WithSource";
+    case DocumentKind::Parsed: return name + "Parsed";
+    case DocumentKind::Built: break;
+  }
+  return name + "Built";
+}
+
 INSTANTIATE_TEST_SUITE_P(
     Issue3458, TreeCallTest,
     testing::Combine(
@@ -693,11 +704,7 @@ INSTANTIATE_TEST_SUITE_P(
                             .treesAfter = {"other(x)", "outer(inner)", "p(a b c)", "svg(d e)"}}),
         testing::Bool(),
         testing::Values(DocumentKind::WithSource, DocumentKind::Parsed, DocumentKind::Built)),
-    [](const testing::TestParamInfo<TreeCallParam>& info) {
-      constexpr const char* kKinds[] = {"WithSource", "Parsed", "Built"};
-      return std::get<0>(info.param).name + (std::get<1>(info.param) ? "_XmlNode_" : "_Element_") +
-             kKinds[static_cast<int>(std::get<2>(info.param))];
-    });
+    TreeCallName);
 
 /// A way to remove many elements in one change.
 struct RemoveManyCase {
