@@ -893,8 +893,7 @@ std::vector<StructureEdit> StructureEdits() {
       {"move to another parent",
        {"#c1"},
        [](EditorApp& app) {
-         const std::optional<svg::SVGElement> group =
-             app.document().document().querySelector("g");
+         const std::optional<svg::SVGElement> group = app.document().document().querySelector("g");
          return group.has_value() &&
                 app.moveElementBefore(app.selectedElements().front(), *group, std::nullopt);
        },

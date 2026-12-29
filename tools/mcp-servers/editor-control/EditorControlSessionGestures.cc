@@ -520,9 +520,8 @@ json OptionalLabelJson(std::optional<std::string_view> label) {
 
 bool EditorControlSession::applyHistoryAction(bool undo) {
   const Tool* const shapeTool = genericReplayTool();
-  const bool draftLive =
-      penTool_.isDrafting() || textTool_.isEditing() ||
-      (shapeTool != nullptr && shapeTool->hasActiveDrag());
+  const bool draftLive = penTool_.isDrafting() || textTool_.isEditing() ||
+                         (shapeTool != nullptr && shapeTool->hasActiveDrag());
   if (!app_.applyHistoryAction(undo, draftLive, [this] { endLiveToolSession(); })) {
     syncSourceTextFromDocumentIfChanged();
     return false;
