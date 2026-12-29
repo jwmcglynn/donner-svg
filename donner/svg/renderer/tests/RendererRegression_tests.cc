@@ -13537,6 +13537,51 @@ TEST_F(RendererRegressionTests, UseContentInheritsAPatternFromTheUse) {
   }
 }
 
+// SVG 2 section 13.2: for `context-fill` and `context-stroke` in the content of a `<use>`, the
+// `<use>` is the context element. Its pattern keeps the user space and the box of the `<use>`,
+// while an inherited pattern has those of each shape.
+TEST_F(RendererRegressionTests, UseContentPaintsWithTheContextPatternOfTheUse) {
+  constexpr UsePatternCase kCases[] = {
+      {"shape", R"svg(<rect id="s" width="24" height="32" fill="context-fill"/>)svg",
+       R"svg(<use href="#s" fill="url(#p)"/>)svg",
+       R"svg(<rect width="24" height="32" fill="url(#p)"/>)svg"},
+      {"user_space_of_the_use",
+       R"svg(<g id="s"><rect width="12" height="16" transform="translate(4) scale(2)"
+                             fill="context-fill"/></g>)svg",
+       R"svg(<use href="#s" x="4" fill="url(#p)"/>)svg",
+       R"svg(<rect x="4" width="24" height="32" transform="translate(4)" fill="url(#p)"/>)svg"},
+      {"box_of_the_use",
+       R"svg(<g id="s" fill="context-fill"><rect width="16" height="32"/>
+               <rect x="24" width="32" height="32"/></g>)svg",
+       R"svg(<use href="#s" fill="url(#b)"/>)svg",
+       R"svg(<path d="M0 0H16V32H0ZM24 0H56V32H24Z" fill="url(#b)"/>)svg"},
+      {"next_to_an_inherited_pattern",
+       R"svg(<g id="s"><rect width="24" height="32" transform="translate(4)"/>
+               <rect x="28" width="24" height="32" transform="translate(4)"
+                     fill="context-fill"/></g>)svg",
+       R"svg(<use href="#s" fill="url(#p)"/>)svg",
+       R"svg(<rect width="24" height="32" transform="translate(4)" fill="url(#p)"/>
+               <rect x="32" width="24" height="32" fill="url(#p)"/>)svg"},
+      {"context_fill_as_stroke",
+       R"svg(<g id="s"><path d="M0 16H48" fill="none" stroke-width="16"
+                             stroke="context-fill"/></g>)svg",
+       R"svg(<use href="#s" fill="url(#p)"/>)svg",
+       R"svg(<path d="M0 16H48" fill="none" stroke-width="16" stroke="url(#p)"/>)svg"},
+      {"context_stroke",
+       R"svg(<g id="s"><path d="M0 16H48" fill="none" stroke-width="16"
+                             stroke="context-stroke"/></g>)svg",
+       R"svg(<use href="#s" stroke="url(#p)"/>)svg",
+       R"svg(<path d="M0 16H48" fill="none" stroke-width="16" stroke="url(#p)"/>)svg"},
+  };
+  for (const UsePatternCase& testCase : kCases) {
+    const std::string label = "use_context_pattern_" + std::string(testCase.label);
+    const RendererBitmap expected = RenderUsePattern(testCase.target, testCase.expected);
+    ExpectVisibleBitmap(expected, label);
+    editor::tests::CompareBitmapToBitmap(RenderUsePattern(testCase.target, testCase.use), expected,
+                                         label, editor::tests::PixelmatchIdentityParams());
+  }
+}
+
 // The instances of a pattern follow an edit of the `<use>`, of the pattern's content and of the
 // referenced element after the first draw.
 TEST_F(RendererRegressionTests, UseContentFollowsEditsOfItsPattern) {
