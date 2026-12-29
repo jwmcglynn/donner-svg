@@ -586,6 +586,40 @@ TEST(EditorControlSessionTest, GestureReleaseWaitsForAHeldDocument) {
   EXPECT_EQ(app.undoTimeline().entryCount(), 1u);
 }
 
+// A save gives the document a new URL. If another thread reads the document then, the next
+// operation that waits until the session is idle has to finish it.
+TEST(EditorControlSessionTest, SavedNameThatHadToWaitIsAppliedWhenTheSessionIsIdle) {
+  EditorControlSession session;
+  const ToolCallResult load = session.handleToolCall(
+      "load_svg",
+      json{{"svg_source",
+            R"svg(<svg xmlns="http://www.w3.org/2000/svg"><rect id="r"/></svg>)svg"},
+           {"render_after_load", false}});
+  ASSERT_FALSE(load.isError) << load.body.dump(2);
+  svg::SVGDocument& document = EditorControlSessionTestAccess::app(session).document().document();
+  document.setThreadingMode(svg::ThreadingMode::ConcurrentDom);
+  std::promise<void> held;
+  std::promise<void> release;
+  std::thread reader([&] {
+    const svg::DocumentReadAccess access = document.readAccess();
+    held.set_value();
+    release.get_future().wait();
+  });
+  held.get_future().wait();
+  const std::filesystem::path path = TestScratchDir() / "saved_while_held.svg";
+  const ToolCallResult save =
+      session.handleToolCall("document", json{{"op", "save"}, {"path", path.string()}});
+  release.set_value();
+  reader.join();
+  ASSERT_FALSE(save.isError) << save.body.dump(2);
+  EXPECT_FALSE(document.resolveFragment("saved_while_held.svg#r").has_value());
+
+  const ToolCallResult next =
+      session.handleToolCall("document", json{{"op", "undo"}, {"render_after", false}});
+  ASSERT_FALSE(next.isError) << next.body.dump(2);
+  EXPECT_TRUE(document.resolveFragment("saved_while_held.svg#r").has_value());
+}
+
 // Shift let go in the release frame ends a replayed shape drag without it: the release frame's
 // modifiers reach the tool before the drag ends.
 TEST(EditorControlSessionTest, ReplayedShapeReleaseUsesTheReleaseFrameModifiers) {
