@@ -457,7 +457,8 @@ element, never of the document.
 ### Hard rules
 
 - **No full document reparse.** Diagram code never issues `ReplaceDocument`, and never restores a
-  copy of the source. A diagram case that the incremental paths cannot express is fixed by extending the incremental path.
+  copy of the source. A diagram case that the incremental paths cannot express is fixed by
+  extending the incremental path.
 - **No hand-rolled XML scanning.** The namespace reader uses the parsed `XMLNode` tree and its
   source-location accessors. New markup is produced only by building detached nodes and inserting
   them with `insertElement`, or by setting attribute and text values through the structured API,
