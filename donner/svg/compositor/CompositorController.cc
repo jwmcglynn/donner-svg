@@ -2750,24 +2750,10 @@ void CompositorController::renderFrameImpl(const RenderViewport& viewport,
   }
   releaseLayerPayloadsOfAnotherRaster(currentCanvasSize, surfaceFromCanvas);
 
-  // Rasterize dirty static segments. `staticSegments_` holds one bitmap
-  // per paint-order slot between promoted layers (plus the ends), and
-  // `staticSegmentDirty_` tracks which slots need re-rasterization.
-  // Structural changes (layer count, canvas size, `rootDirty_` from a
-  // full tree rebuild) flip every slot dirty; per-entity mutations only
-  // flip the containing slot dirty via `consumeDirtyFlags`.
-  // Resync `staticSegments_` to the current layer set, preserving
-  // cached bitmaps whose boundary identity survived. When the user
-  // clicks-to-drag, the ONLY segment that structurally changes is the
-  // one the drag target's paint-order range falls inside of - it
-  // splits in two. Every other segment (before-first-filter-group,
-  // between-filter-groups-that-didn't-contain-the-target, after-last-
-  // filter-group) keeps its cached bitmap. That's what gets click-to-
-  // first-pixel under 100 ms on `donner_splash.svg` instead of
-  // rebuilding every filter-group's inline neighbor from scratch.
-  //
-  // INVARIANT: `rootDirty_` means that no cached state can be trusted, as after a rebuild of the
-  // whole render tree, so drop every segment.
+  // INVARIANT: Keep the cached bitmap of every segment whose boundaries did not change. Starting a
+  // drag splits only the segment around the target, so its first frame redraws one segment instead
+  // of the document. `rootDirty_` means that no cached state can be trusted, as after a rebuild of
+  // the whole render tree, so it drops every segment.
   if (rootDirty_) {
     staticSegments_.clear();
     staticSegmentStyleWorkIncomplete_.clear();
