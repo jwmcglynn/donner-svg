@@ -148,20 +148,13 @@ bool IsWhitespacePreservingTag(std::string_view tag) {
          tag == "desc" || tag == "metadata";
 }
 
+/// Whether white space directly in \p element is a part of its text. Between shapes it is not, and
+/// `xml:space` does not change that.
 bool DrawsWhitespace(const Registry& registry, Entity element) {
   for (Entity cur = element; cur != entt::null && registry.valid(cur);
        cur = registry.get<TreeComponent>(cur).parent()) {
-    const auto& tag = registry.get<TreeComponent>(cur).tagName();
-    if (IsWhitespacePreservingTag(tag.name)) {
+    if (IsWhitespacePreservingTag(registry.get<TreeComponent>(cur).tagName().name)) {
       return true;
-    }
-    if (const auto* attrs = registry.try_get<AttributesComponent>(cur)) {
-      if (attrs->getAttribute(xml::XMLQualifiedNameRef("xml:space")) ==
-              std::optional<RcString>(RcString("preserve")) ||
-          attrs->getAttribute(xml::XMLQualifiedNameRef("xml", "space")) ==
-              std::optional<RcString>(RcString("preserve"))) {
-        return true;
-      }
     }
   }
   return false;
