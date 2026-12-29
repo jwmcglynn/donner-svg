@@ -1779,7 +1779,7 @@ TEST(SVGTextElementPublicApiTests, UnicodeForcedBreaksEndABidiParagraphExceptLin
   }
   SVGDocument document = layOut("&#x2028;");
   EXPECT_THAT(StartOfChar(document, 2).y, testing::Gt(StartOfChar(document, 0).y));
-  EXPECT_THAT(StartOfChar(document, 4).x, testing::Lt(StartOfChar(document, 2).x))
+  EXPECT_THAT(StartOfChar(document, 4).x, testing::Lt(StartOfChar(document, 3).x))
       << "the period is on the left of the word";
 }
 
