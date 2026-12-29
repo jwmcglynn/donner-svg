@@ -27,6 +27,7 @@
 #include "donner/base/xml/XMLEscape.h"
 #include "donner/base/xml/XMLNode.h"
 #include "donner/base/xml/XMLQualifiedName.h"
+#include "donner/base/xml/components/AttributesComponent.h"
 #include "donner/base/xml/components/EntityDeclarationsContext.h"
 #include "donner/base/xml/components/XMLDocumentContext.h"
 #include "donner/base/xml/components/XMLNamespaceContext.h"
@@ -55,6 +56,12 @@ constexpr std::array<unsigned char, 256> BuildLookupTable(Lambda lambda) {
   return table;
 }
 // LCOV_EXCL_STOP
+
+/// The number of attributes that \p node has, each name counted once.
+std::uint64_t AttributeCountOf(const XMLNode& node) {
+  const auto* attributes = node.entityHandle().try_get<donner::components::AttributesComponent>();
+  return attributes != nullptr ? attributes->attributeCount() : 0;
+}
 
 /// Finds the '>' that ends an entity declaration, skipping any '>' inside quoted text.
 /// @param start Offset just after "<!ENTITY".
@@ -2291,16 +2298,6 @@ private:
         if (requireWhitespaceBeforeNext && !hadWhitespaceBeforeCurrent) {
           addWarning("Expected whitespace between attributes", beforeAttribute);
         }
-        if (attributeCount >= maxAttributes) {
-          return createParseError("Maximum attributes-per-element count exceeded", beforeAttribute,
-                                  DiagnosticKind::AttributeLimit);
-        }
-        if (totalAttributeCount_ >= maxTotalAttributes_) {
-          return createParseError("Maximum total attribute count exceeded", beforeAttribute,
-                                  DiagnosticKind::AttributeLimit);
-        }
-        ++attributeCount;
-        ++totalAttributeCount_;
         const ParsedAttribute& attribute = maybeAttribute.result().value();
         if (warningsActive()) {
           if (node.hasAttribute(attribute.name)) {
@@ -2323,6 +2320,21 @@ private:
           checkNamespaceDeclarationWarning(attribute);
         }
         node.setAttribute(attribute.name, attribute.value);
+
+        // INVARIANT: Count a repeated attribute once, as ExecuteTreeChanges() does. Otherwise the
+        // text of a document can be over a limit that the document itself fits in.
+        const uint64_t previousCount = attributeCount;
+        attributeCount = AttributeCountOf(node);
+        totalAttributeCount_ += attributeCount - previousCount;
+        if (attributeCount > maxAttributes) {
+          return createParseError("Maximum attributes-per-element count exceeded", beforeAttribute,
+                                  DiagnosticKind::AttributeLimit);
+        }
+        if (totalAttributeCount_ > maxTotalAttributes_) {
+          return createParseError("Maximum total attribute count exceeded", beforeAttribute,
+                                  DiagnosticKind::AttributeLimit);
+        }
+
         if (options_.trackSourceOffsets) {
           node.setAttributeSourceLocation(attribute.name, attribute.fullRange, attribute.valueRange,
                                           attribute.quote);
