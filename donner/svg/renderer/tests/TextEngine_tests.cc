@@ -9608,6 +9608,61 @@ std::map<char, Vector2d> ScriptedLetterPositions(const std::string& svg, TextLay
 
 }  // namespace
 
+// The root's own box is on every line. On the first line it has the `::first-line` style, also when
+// all text is in a tspan with a style of its own.
+TEST(TextEngineTest, LineRelativeAlignmentUsesFirstLineRootBox) {
+  struct Shifts {
+    double firstLine;
+    double secondLine;
+  };
+  const auto shiftsFor = [](WritingMode mode, std::string_view firstLineRule,
+                            std::string_view alignment) {
+    const auto positions = [&](std::string_view value) {
+      std::ostringstream svg;
+      svg << R"(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 200"><style>
+            text { white-space: pre; font-size: 20px; writing-mode: )"
+          << mode << R"(; }
+            text::first-line { )"
+          << firstLineRule << R"( }
+            tspan { font-size: 10px; vertical-align: )"
+          << value << R"(; }
+          </style><text id="t" x="100" y="100"><tspan>A&#10;B</tspan></text></svg>)";
+      TextLayoutParams params = MakeTextParams(20.0);
+      params.writingMode = mode;
+      return ScriptedLetterPositions(svg.str(), params);
+    };
+    const auto aligned = positions(alignment);
+    const auto baseline = positions("baseline");
+    const auto shift = [&](char letter) {
+      const Vector2d delta = aligned.at(letter) - baseline.at(letter);
+      return isVertical(mode) ? delta.x : -delta.y;
+    };
+    return Shifts{shift('A'), shift('B')};
+  };
+  const auto shiftsAre = [](double firstLine, double secondLine) {
+    return AllOf(Field("firstLine", &Shifts::firstLine, DoubleNear(firstLine, 1e-4)),
+                 Field("secondLine", &Shifts::secondLine, DoubleNear(secondLine, 1e-4)));
+  };
+
+  // The scripted face has an ascent of 1em and a descent of 0.2em. The root's box is 40px on the
+  // first line and 20px on the second line.
+  const WritingMode horizontal = WritingMode::HorizontalTb;
+  EXPECT_THAT(shiftsFor(horizontal, "font-size: 40px;", "top"), shiftsAre(30.0, 10.0));
+  EXPECT_THAT(shiftsFor(horizontal, "font-size: 40px;", "center"), shiftsAre(12.0, 4.0));
+  EXPECT_THAT(shiftsFor(horizontal, "font-size: 40px;", "bottom"), shiftsAre(-6.0, -2.0));
+
+  // Vertical lines align central baselines, so each box extends 0.6em to both sides.
+  const WritingMode vertical = WritingMode::VerticalRl;
+  EXPECT_THAT(shiftsFor(vertical, "font-size: 40px;", "top"), shiftsAre(18.0, 6.0));
+  EXPECT_THAT(shiftsFor(vertical, "font-size: 40px;", "center"), shiftsAre(0.0, 0.0));
+  EXPECT_THAT(shiftsFor(vertical, "font-size: 40px;", "bottom"), shiftsAre(-18.0, -6.0));
+
+  // The tspan inherits the line height of the first line: (80 - 48) / 2 = 16px of leading above the
+  // root's 40px ascent, and (80 - 12) / 2 = 34px above the tspan's 10px ascent.
+  EXPECT_THAT(shiftsFor(horizontal, "font-size: 40px; line-height: 80px;", "top"),
+              shiftsAre(12.0, 10.0));
+}
+
 // `font-size-adjust` changes the size of the root's own box too, on every line, and a rule for the
 // first line that sets only a color changes nothing.
 TEST(TextEngineTest, LineRelativeAlignmentUsesTheAdjustedSizeOfTheRootBox) {

@@ -2648,6 +2648,15 @@ INSTANTIATE_TEST_SUITE_P(
         PseudoColorCase{"AdjustedFontSize",
                         "<text id='t' y='50' style='font-size:20px;font-size-adjust:0.9;"
                         "inline-size:100px'>several words that wrap onto lines</text>"},
+        PseudoColorCase{"LineAlignedTspan",
+                        "<text id='t' y='50' style='font-size:20px;font-weight:bold;"
+                        "inline-size:100px'><tspan style='font-size:10px;vertical-align:top'>"
+                        "several words that wrap onto a few lines</tspan></text>"},
+        PseudoColorCase{"LineAlignedTspanInAdjustedFontSize",
+                        "<text id='t' y='50' style='font-size:20px;font-size-adjust:0.9;"
+                        "inline-size:100px'><tspan style='font-size:10px;font-size-adjust:none;"
+                        "vertical-align:top'>several words that wrap onto a few lines</tspan>"
+                        "</text>"},
         PseudoColorCase{"PreservedLineFeeds",
                         "<text id='t' y='50' style='font-size:30px;white-space:pre'>"
                         "<tspan font-size='10'>one&#10;two&#10;three</tspan></text>"},
@@ -2818,6 +2827,26 @@ TEST(SVGTextElementPublicApiTests, FirstLineThatEndsBeforeATextPathDoesNotContin
   EXPECT_THAT(distances.front(), testing::DoubleNear(60.0, 1e-3));
   distances.erase(distances.begin());
   EXPECT_THAT(distances, testing::Each(testing::DoubleNear(20.0, 1e-3)));
+}
+
+// Text after a path continues the first line, so `top` aligns it with the first line's box there.
+TEST(SVGTextElementPublicApiTests, LineAlignedTextAfterATextPathUsesTheFirstLineBox) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  const auto topShift = [](std::string_view path, std::size_t index) {
+    const auto start = [&](std::string_view alignment) {
+      const std::vector<Vector2d> starts = CharacterStarts(
+          "#t::first-line { font-size: 40px; }",
+          "<text id='t' y='50' style='font-size:10px;inline-size:100px'>ab" + std::string(path) +
+              "<tspan style='font-size:10px;vertical-align:" + std::string(alignment) +
+              "'>several words that wrap onto some more lines</tspan></text>");
+      return index < starts.size() ? starts[index].y : 0.0;
+    };
+    return start("baseline") - start("top");
+  };
+  const double expected = topShift("", 2);
+  ASSERT_THAT(expected, testing::Gt(10.0)) << "the box of the first line is taller";
+  EXPECT_THAT(topShift("<textPath href='#p'>cd</textPath>", 4),
+              testing::DoubleNear(expected, 1e-3));
 }
 
 }  // namespace donner::svg
