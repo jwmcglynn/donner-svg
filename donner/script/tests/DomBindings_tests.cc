@@ -441,30 +441,32 @@ TEST_F(DomBindingsTest, ReachingALimitDoesNotSkipTheCheckOfTheDepth) {
     deep = "<g>" + deep + "</g>";
     chain = "<g>" + chain + "</g>";
   }
-  // The bindings check the limits once for each 1024 elements, so twice before they get to the
-  // chain.
   std::string wide;
-  for (int i = 0; i < 2500; ++i) {
+  for (int i = 0; i < 10000; ++i) {
     wide += "<g/>";
   }
+  document = Parse(deep + R"(<g id="child">)" + wide + chain + "</g>");
+  svg::SVGElement root = document->svgElement();
+  svg::SVGElement outermost = root.firstChild().value();
+  svg::SVGElement child = root.lastChild().value();
   std::set<ScriptErrorType> errors;
   for (std::uint64_t checks = 1; checks <= 40; ++checks) {
     SCOPED_TRACE(checks);
     ScriptOptions options = TestOptions();
     options.limits.timeChecks = checks;
-    document = Parse(deep + R"(<g id="child">)" + wide + chain + "</g>");
+    bindings.reset();
     bindings = DomBindings::Create(*document, std::move(options));
     if (bindings == nullptr || run("const deep = document.getElementById('deep');"
                                    "const child = document.documentElement.lastElementChild;")) {
       continue;  // The limit is too small to start.
     }
     // The parent is not in the document, so that the limits of the source do not matter.
-    document->svgElement().firstChild()->remove();
+    outermost.remove();
     const std::optional<ScriptError> error = run("deep.appendChild(child)");
     ASSERT_THAT(error, Ne(std::nullopt));
     errors.insert(error->type);
-    EXPECT_THAT(document->querySelector("#child")->parentElement(),
-                testing::Optional(Eq(document->svgElement())));
+    EXPECT_THAT(child.parentElement(), testing::Optional(Eq(root)));
+    ASSERT_THAT(root.insertBefore(outermost, child).has_value(), Eq(true));
   }
   EXPECT_THAT(errors, testing::UnorderedElementsAre(ScriptErrorType::Exception,
                                                     ScriptErrorType::TimeLimit));
