@@ -409,6 +409,10 @@ private:
   /// Whether the parser belongs to the application, and must wait until the document is not locked.
   bool isParserBlockedByWriteAccess() const;
 
+  /// Call \ref warnAboutPaintServerLimit if a limit of \p cache or the limit on resource bytes is
+  /// reached. Returns whether one is.
+  bool warnIfPaintServerLimitReached(const SubDocumentCache& cache, ParseWarningSink& warningSink);
+
   /// Warn, once for this document, that paint servers in `data:` URLs exceed a resource limit.
   void warnAboutPaintServerLimit(ParseWarningSink& warningSink);
 

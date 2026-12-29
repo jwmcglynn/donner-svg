@@ -1570,6 +1570,15 @@ bool ResourceManagerContext::isParserBlockedByWriteAccess() const {
          context->currentThreadHasWriteAccess();
 }
 
+bool ResourceManagerContext::warnIfPaintServerLimitReached(const SubDocumentCache& cache,
+                                                           ParseWarningSink& warningSink) {
+  if (!cache.securityStats().rejected && remainingResourceBytes_ != 0) {
+    return false;
+  }
+  warnAboutPaintServerLimit(warningSink);
+  return true;
+}
+
 void ResourceManagerContext::warnAboutPaintServerLimit(ParseWarningSink& warningSink) {
   if (paintServerLimitReported_ || !warningSink.isEnabled()) {
     return;
@@ -1589,6 +1598,16 @@ SubDocumentCache& ResourceManagerContext::preparePaintServerCache() {
   return PrepareSubDocumentCache(registry_);
 }
 
+namespace {
+
+/// Whether an earlier attempt to load \p key failed and nothing loaded it since. \p cache is null
+/// if the document has loaded nothing yet.
+bool HasFailed(const SubDocumentCache* cache, const RcString& key) {
+  return cache != nullptr && !cache->contains(key) && cache->isRejected(key);
+}
+
+}  // namespace
+
 std::optional<SVGDocumentHandle> ResourceManagerContext::loadPaintServerDocument(
     const Reference& reference, ParseWarningSink& warningSink) {
   if (!svgParseCallback_) {
@@ -1599,11 +1618,8 @@ std::optional<SVGDocumentHandle> ResourceManagerContext::loadPaintServerDocument
     return admitted;
   }
   const RcString key(target.url + "#");
-  if (const auto* existing = registry_.ctx().find<SubDocumentCache>();
-      existing != nullptr && !existing->contains(key) && existing->isRejected(key)) {
-    if (existing->securityStats().rejected || remainingResourceBytes_ == 0) {
-      warnAboutPaintServerLimit(warningSink);
-    }
+  if (const auto* existing = registry_.ctx().find<SubDocumentCache>(); HasFailed(existing, key)) {
+    warnIfPaintServerLimitReached(*existing, warningSink);
     return std::nullopt;
   }
   auto& cache = preparePaintServerCache();
@@ -1626,9 +1642,7 @@ std::optional<SVGDocumentHandle> ResourceManagerContext::loadPaintServerDocument
   }
 
   cache.rememberFailure(key);
-  if (cache.securityStats().rejected || remainingResourceBytes_ == 0) {
-    warnAboutPaintServerLimit(warningSink);
-  } else if (isNew) {
+  if (!warnIfPaintServerLimitReached(cache, warningSink) && isNew) {
     WarnAboutUnescapedHash(target, warningSink);
   }
   return std::nullopt;
