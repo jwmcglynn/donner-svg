@@ -17869,6 +17869,22 @@ TEST_F(RendererRegressionTests, MaskWithAShapeThatCannotBeDrawnDoesNotShowWhatIt
       {"curved_stroke_past_float",
        R"svg(<path d="M-1e39 32C-1e38 32 1e38 32 1e39 32" fill="none" stroke="black"
               stroke-width="64"/>)svg"},
+      {"stroke_width_just_past_float",
+       R"svg(<path d="M0 32H64" stroke="black" stroke-width="1e39"/>)svg"},
+      {"text_stroke_width_just_past_float",
+       R"svg(<text y="48" font-size="40" fill="none" stroke="black"
+              stroke-width="1e39">MM</text>)svg"},
+      {"fill_past_float_that_a_small_scale_brings_back",
+       R"svg(<path d="M-1e39 -1e39H1e39V1e39H-1e39Z" transform="scale(1e-37)"/>)svg"},
+      {"clip_path_past_float_that_a_small_scale_brings_back",
+       R"svg(<clipPath id="c"><path d="M-1e39 -1e39L1e39 -1e39V1e39L0 2e39L-1e39 1e39Z"
+                                    transform="scale(1e-37)"/></clipPath>
+             <rect width="64" height="64" clip-path="url(#c)"/>)svg"},
+      {"curve_past_float_between_ordinary_points",
+       R"svg(<path d="M0 64C0 -1e300 64 -2e300 64 64Z"/>)svg"},
+      {"clip_path_curve_past_float_between_ordinary_points",
+       R"svg(<clipPath id="c"><path d="M0 64C0 -1e300 64 -2e300 64 64Z"/></clipPath>
+             <rect width="64" height="64" clip-path="url(#c)"/>)svg"},
       {"rect_stroke_past_float",
        R"svg(<rect x="-1e39" width="2e39" height="64" fill="none" stroke="black"
               stroke-width="80"/>)svg"},
@@ -17923,6 +17939,39 @@ TEST_F(RendererRegressionTests, MaskWithALostPatternTileInASnapshotDoesNotShowWh
         R"svg(<rect width="64" height="64" fill="url(#p)"/>)svg");
     document.setThreadingMode(ThreadingMode::ConcurrentDom);
     ExpectMiddlePixelInEachFrame(document, patternCase.expected);
+  }
+}
+
+/// A shape whose coordinates do not fit in floats is left out alone. The shapes after it are drawn.
+TEST_F(RendererRegressionTests, ShapePastFloatDoesNotEndTheFrame) {
+  struct ShapeCase {
+    std::string_view label;
+    std::string_view element;
+  };
+  constexpr ShapeCase kCases[] = {
+      {"fill", R"svg(<path d="M-1e39 -1e39H1e39V1e39H-1e39Z" fill="red"/>)svg"},
+      {"ellipse", R"svg(<ellipse cx="32" cy="32" rx="1e300" ry="1e300" fill="red"/>)svg"},
+      {"longer_than_the_largest_float", R"svg(<path d="M-3e38 0H3e38V64H-3e38Z" fill="red"/>)svg"},
+      {"long_stroke", R"svg(<path d="M-1e39 32H1e39" stroke="red" stroke-width="8"/>)svg"},
+      {"wide_stroke", R"svg(<path d="M0 32H64" stroke="red" stroke-width="1e39"/>)svg"},
+      {"clip_path",
+       R"svg(<clipPath id="c"><path d="M-1e39 -1e39H1e39V1e39H-1e39Z"/></clipPath>
+             <rect width="64" height="64" fill="red" clip-path="url(#c)"/>)svg"},
+      {"text_stroke",
+       R"svg(<text y="48" font-size="40" fill="none" stroke="red" stroke-width="1e39">MM</text>)svg"},
+  };
+  const auto draw = [](std::string_view element) {
+    return RenderReferenceContract(R"svg(<rect width="24" height="64" fill="blue"/>)svg" +
+                                   std::string(element) +
+                                   R"svg(<rect x="40" width="24" height="64" fill="green"/>)svg");
+  };
+  const RendererBitmap expected = draw("");
+  ExpectVisibleBitmap(expected, "shape_past_float_reference");
+  for (const ShapeCase& shapeCase : kCases) {
+    SCOPED_TRACE(shapeCase.label);
+    editor::tests::CompareBitmapToBitmap(draw(shapeCase.element), expected,
+                                         "shape_past_float_" + std::string(shapeCase.label),
+                                         editor::tests::PixelmatchIdentityParams());
   }
 }
 
@@ -18098,7 +18147,9 @@ TEST_F(RendererRegressionTests, MaskWithAShapeThatHasNothingToDrawShowsItsConten
   };
   constexpr ShapeCase kCases[] = {
       {"outside_the_surface", R"svg(<path d="M1e12 1e12H2e12V2e12H1e12Z"/>)svg"},
+      {"outside_the_surface_past_float", R"svg(<path d="M1e39 1e39H2e39V2e39H1e39Z"/>)svg"},
       {"no_area", R"svg(<path d="M-1e12 32H1e12"/>)svg"},
+      {"no_area_past_float", R"svg(<path d="M-1e39 32H1e39"/>)svg"},
       {"zero_width_stroke", R"svg(<path d="M0 32H64" stroke="black" stroke-width="0"/>)svg"},
       {"path_in_a_dash_gap",
        R"svg(<path d="M0 32H64" stroke="black" stroke-width="64" stroke-dasharray="10 1000"
@@ -18217,6 +18268,8 @@ TEST_F(RendererRegressionTests, MaskWithSomethingInvisibleThatCannotBeDrawnShows
        R"svg(<path d="M0 32H64" stroke="transparent" stroke-width="1e12"/>)svg"},
       {"stroke_past_float_opacity_0",
        R"svg(<path d="M-1e39 32H1e39" stroke="black" stroke-width="64" stroke-opacity="0"/>)svg"},
+      {"gradient_with_transparent_stops_on_a_stroke_past_float",
+       R"svg(<path d="M0 32H64" stroke="url(#clear)" stroke-width="1e39"/>)svg"},
       {"dashes_stroke_opacity_0",
        R"svg(<path d="M0 32H64" stroke="black" stroke-width="64" stroke-dasharray="0 1e39"
               stroke-opacity="0"/>)svg"},
@@ -18251,6 +18304,9 @@ TEST_F(RendererRegressionTests, MaskWithSomethingInvisibleThatCannotBeDrawnShows
        R"svg(<text y="48" font-size="40" fill="url(#clear)">MM</text>)svg"},
       {"text_span_gradient_with_transparent_stops",
        R"svg(<text y="48" font-size="40" fill="none"><tspan fill="url(#clear)">MM</tspan></text>)svg"},
+      {"text_gradient_with_transparent_stops_on_a_stroke_past_float",
+       R"svg(<text y="48" font-size="40" fill="white" stroke="url(#clear)"
+              stroke-width="1e39">MM</text>)svg"},
       {"text_stroke_opacity_0",
        R"svg(<text y="48" font-size="40" fill="white" stroke="black" stroke-width="1e300"
               stroke-opacity="0">MM</text>)svg"},
@@ -18265,6 +18321,12 @@ TEST_F(RendererRegressionTests, MaskWithSomethingInvisibleThatCannotBeDrawnShows
       {"text_stroke_that_no_span_uses",
        R"svg(<text y="48" font-size="40" fill="white" stroke="url(#lost)" stroke-width="4"><tspan
               stroke="none">MM</tspan></text>)svg"},
+      {"text_dashes_that_no_span_uses",
+       R"svg(<text y="48" font-size="40" fill="white" stroke="black" stroke-width="4"
+              stroke-dasharray="0 1e39"><tspan stroke="none">MM</tspan></text>)svg"},
+      {"text_dashes_on_a_space",
+       R"svg(<text y="48" font-size="40" fill="white">M<tspan stroke="black" stroke-width="4"
+              stroke-dasharray="0 1e39"> </tspan>M</text>)svg"},
       {"text_decoration_opacity_0",
        R"svg(<text y="48" font-size="40" fill="white" stroke="black" stroke-width="1e300"
               stroke-opacity="0" text-decoration="underline"><tspan

@@ -3415,8 +3415,8 @@ std::optional<tiny_skia::StrokeDash> RendererTinySkia::makePathStrokeDash(
 }
 
 void RendererTinySkia::recordLostDashes(const std::optional<tiny_skia::StrokeDash>& dash,
-                                        std::span<const double> lengths) {
-  if (LosesDashes(dash, lengths)) {
+                                        std::span<const double> lengths, std::size_t outlines) {
+  if (outlines > 0 && LosesDashes(dash, lengths)) {
     cssMaskWorkBudget_->recordRefusal();
   }
 }
@@ -4195,6 +4195,9 @@ void RendererTinySkia::drawText(Registry& registry, const components::ComputedTe
     TinyRunGlyphPaths runGlyphPaths(
         HasOpenDashSeam(spanTinyStroke.dash, dashHasOnlyZeroLengthGaps));
     TextChunkRanges runChunks;
+    // INVARIANT: A run without glyphs paints nothing, so its paints are no loss for a mask. The
+    // text element itself has such a run if all of its text is in spans.
+    PaintLossScope runPaintLosses(*cssMaskWorkBudget_, !run.glyphs.empty());
     if (runIndex < text.spans.size()) {
       const auto& span = text.spans[runIndex];
       spanPaintOrder = span.paintOrder;
@@ -4244,6 +4247,7 @@ void RendererTinySkia::drawText(Registry& registry, const components::ComputedTe
         PaintIfVisible(std::move(spanFillPaint), TextRunFillCanLeaveMark(paint_, text, runIndex));
     spanStrokePaint = PaintIfVisible(std::move(spanStrokePaint),
                                      TextRunStrokeCanLeaveMark(paint_, text, runIndex));
+    runPaintLosses.end();
 
     // SPEC: CSS Text Decoration 3 sections 2 and 5.1 (Painting Order of Text Decorations), adopted
     // by SVG 2 section 11.11: underlines and overlines are painted beneath the text and
@@ -4378,7 +4382,7 @@ void RendererTinySkia::drawText(Registry& registry, const components::ComputedTe
       if (!spanStrokePaint) {
         return;
       }
-      recordLostDashes(spanTinyStroke.dash, spanDashLengths);
+      recordLostDashes(spanTinyStroke.dash, spanDashLengths, runGlyphPaths.size());
       // INVARIANT: The glyph strokes of one text chunk are one path, so an overlap of adjacent
       // glyphs is covered once. A dashed run charges the frame's dash work before any of it is
       // stroked, so a refused run draws no part of its stroke.
