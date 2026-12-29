@@ -29,6 +29,7 @@ using testing::AllOf;
 using testing::AnyOf;
 using testing::Eq;
 using testing::Field;
+using testing::Gt;
 using testing::HasSubstr;
 
 using testing::NotNull;
@@ -297,7 +298,9 @@ INSTANTIATE_TEST_SUITE_P(
         "new RegExp('\\\\p{L}'.repeat(1e5), 'iu');",
         "new RegExp('[' + '\\\\p{L}'.repeat(1e5) + ']', 'iv');",
         "new RegExp('[' + '\\\\p{RGI_Emoji_Flag_Sequence}'.repeat(3e4) + ']', 'v');",
-        "new RegExp('^(a{20000})(?:' + '\\\\1b|'.repeat(200) + 'c)').test('a'.repeat(4e4));"));
+        "new RegExp('^(a{20000})(?:' + '\\\\1b|'.repeat(200) + 'c)').test('a'.repeat(4e4));",
+        "eval('(' + Array.from({length: 6e4}, (_, i) => 'a' + i) + ') => 1');",
+        "eval('function f() {' + 'for (;;) break;'.repeat(6e4) + '}');"));
 
 TEST(ScriptEngine, NormalizesManyCombiningMarks) {
   const auto engine = ScriptEngine::Create(
@@ -305,6 +308,17 @@ TEST(ScriptEngine, NormalizesManyCombiningMarks) {
   ASSERT_THAT(engine, NotNull());
   EXPECT_THAT(Evaluate(*engine, "'\\u0301\\u0316'.repeat(1e6).normalize('NFD').length"),
               Eq("2000000"));
+}
+
+/// The engine can go past its memory limit until the next check, so a function that allocates
+/// memory in a loop has to check.
+TEST(ScriptEngine, SplittingTextIntoCharactersChecksTheLimits) {
+  const auto engine = ScriptEngine::Create(
+      {.limits = {
+           .memoryBytes = 256 * 1024 * 1024, .runTime = std::chrono::hours(1), .timeChecks = 500}});
+  ASSERT_THAT(engine, NotNull());
+  EXPECT_THAT(engine->run({.code = "'a'.repeat(1e6).split('');"}),
+              IsError(ScriptErrorType::TimeLimit));
 }
 
 TEST(ScriptEngine, TimeLimitAlsoAppliesToAScriptThatTheEngineNeverChecks) {
@@ -442,6 +456,73 @@ INSTANTIATE_TEST_SUITE_P(
                     // The script must not get away with handling the error.
                     "for (;;) { try { const list = []; for (;;) list.push([]); } catch {} }",
                     "try { 'a'.repeat(1e8); } catch {}"));
+
+/// The memory of the engine is full at each point of these scripts once. Many functions of the
+/// engine read or write outside of a buffer if they do not get the memory for it. This test checks
+/// that with AddressSanitizer.
+class ScriptMemoryLimitAnywhereTest : public testing::TestWithParam<std::string_view> {};
+
+TEST_P(ScriptMemoryLimitAnywhereTest, EndsTheScript) {
+  constexpr std::size_t kStep = 509;
+  std::size_t memory = 0;
+  std::unique_ptr<ScriptEngine> engine;
+  while (engine == nullptr) {
+    memory += kStep;
+    engine = ScriptEngine::Create({.limits = {.memoryBytes = memory}});
+  }
+  int endedCount = 0;
+  while (engine->run({.code = GetParam()}) != std::nullopt) {
+    EXPECT_TRUE(engine->stopped());
+    ++endedCount;
+    memory += kStep;
+    engine = ScriptEngine::Create({.limits = {.memoryBytes = memory}});
+    ASSERT_THAT(engine, NotNull());
+  }
+  EXPECT_THAT(endedCount, Gt(3));
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    Scripts, ScriptMemoryLimitAnywhereTest,
+    testing::Values(
+        "{let a = 1; {let b = 2; {let c = a + b; {let d = c; {let e = d; {let f = e;}}}}}}"
+        "try { throw 1; } catch (e) { try { throw 2; } catch {} finally { e = 3; } }",
+        "class A { #x = 1; static s = 2; get g() { return this.#x; } set g(v) { this.#x = v; } "
+        "static { this.t = 1; } m() { return super.toString(); } }"
+        "class B extends A { constructor() { super(); this.z = 1; } } new B().m();",
+        "function f(a, b = 1, {c, d: [e]} = {d: [1]}, ...r) { return () => a + b + c + e + "
+        "r.length "
+        "+ arguments.length; } f(1)();"
+        "async function g() { for await (const x of [1, Promise.resolve(2)]) await x; } "
+        "Promise.allSettled([g(), g()]);",
+        "function* h() { try { yield 1; yield* [2, 3]; } finally {} } const [p, ...q] = h();"
+        "const o = {...{a: 1}, [p]: q, get x() { return 1; }}; for (const k in o) {}"
+        "label: for (let i = 0; i < 3; ++i) { switch (i) { case 0: continue label; case 1: { "
+        "const u = () => i; u(); break; } default: break label; } }",
+        "/(?<y>a+)(?:b|c)*?(?=d)\\k<y>/dgiu.exec('AAbda'); 'aXbX'.replace(/x/gi, m => m + m);"
+        "JSON.parse('{\"a\": [1, {\"b\": null}]}', (k, v) => v); JSON.stringify({a: [1]}, null, "
+        "2);",
+        "const map = new Map([[1, {}], [{}, 2]]); const weak = new WeakMap(); weak.set(map, map);"
+        "[3, 1, 2].sort((a, b) => a - b).map(String).concat([1, [2, [3]]].flat(9)).join();"
+        "(123456789n ** 20n).toString(); `a${1}`.normalize('NFD').padStart(99, 'yz');"
+        "[1, 2, 3].values().map(x => x * 2).filter(x => x > 2).take(5).toArray(); eval('var "
+        "z;');"));
+
+TEST(ScriptEngine, TheMemoryLimitCanBeReachedInsideNestedBlocks) {
+  // The parser needs one more scope for each block, in an array that grows.
+  std::string code = "function f() {";
+  for (int i = 0; i < 100'000; ++i) {
+    code += "if (0) a;";
+  }
+  code += "}";
+  for (std::size_t memory = 2 * 1024 * 1024; memory < 24 * 1024 * 1024; memory += 512 * 1024) {
+    const auto engine =
+        ScriptEngine::Create({.limits = {.memoryBytes = memory, .runTime = std::chrono::hours(1)}});
+    ASSERT_THAT(engine, NotNull());
+    EXPECT_THAT(engine->run({.code = code}),
+                AnyOf(Eq(std::nullopt), IsError(ScriptErrorType::MemoryLimit)))
+        << "with " << memory << " bytes";
+  }
+}
 
 TEST(ScriptEngine, TooLittleMemoryToStartIsNotACrash) {
   bool started = false;

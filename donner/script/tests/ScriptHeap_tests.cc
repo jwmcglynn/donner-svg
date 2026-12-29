@@ -36,9 +36,35 @@ TEST(ScriptHeap, CountsAndReleasesBlocks) {
   EXPECT_FALSE(heap.limitReached());
 }
 
-TEST(ScriptHeap, RefusesWhatDoesNotFit) {
+TEST(ScriptHeap, GoesPastTheLimitAndSaysSoOnce) {
+  int calls = 0;
+  ScriptHeap heap(1024, [&calls] { ++calls; });
+  EXPECT_THAT(heap.allocate(900), NotNull());
+  EXPECT_FALSE(heap.limitReached());
+  EXPECT_THAT(calls, Eq(0));
+
+  void* block = heap.allocate(900);
+  EXPECT_THAT(block, NotNull());
+  EXPECT_TRUE(heap.limitReached());
+  EXPECT_THAT(heap.used(), Gt(1800u));
+  EXPECT_THAT(calls, Eq(1));
+
+  EXPECT_THAT(heap.reallocate(block, 1000), NotNull());
+  EXPECT_THAT(heap.allocateZeroed(10, 10), NotNull());
+  EXPECT_THAT(calls, Eq(1));
+}
+
+TEST(ScriptHeap, LetsABlockThatIsLargerThanTheLimitGrow) {
   ScriptHeap heap(1024);
-  EXPECT_THAT(heap.allocate(1024), IsNull());
+  void* block = heap.allocate(1000);
+  block = heap.reallocate(block, 1500);
+  ASSERT_THAT(block, NotNull());
+  EXPECT_THAT(heap.reallocate(block, 3000), NotNull());
+}
+
+TEST(ScriptHeap, RefusesABlockThatIsLargerThanTheLimit) {
+  ScriptHeap heap(1024);
+  EXPECT_THAT(heap.allocate(1025), IsNull());
   EXPECT_TRUE(heap.limitReached());
   EXPECT_THAT(heap.used(), Eq(0u));
 
@@ -90,7 +116,7 @@ TEST(ScriptHeap, ReallocateKeepsTheContentAndTheOtherBlocks) {
   EXPECT_THAT(heap.used(), Eq(0u));
 }
 
-TEST(ScriptHeap, ReallocateThatDoesNotFitKeepsTheBlock) {
+TEST(ScriptHeap, ReallocateThatIsRefusedKeepsTheBlock) {
   ScriptHeap heap(1024);
   auto* block = static_cast<char*>(heap.allocate(6));
   std::memcpy(block, "hello", 6);
