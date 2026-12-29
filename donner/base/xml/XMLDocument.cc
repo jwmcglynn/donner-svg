@@ -4076,17 +4076,16 @@ std::optional<SourceEditRange> RootContentRange(const XMLDocument& document) {
   while (root.has_value() && root->type() != XMLNode::Type::Element) {
     root = root->nextSibling();
   }
-  const std::optional<SourceEditRange> span =
-      root.has_value() ? NodeSpanInCurrentCoords(*root) : std::nullopt;
-  if (!span.has_value()) {
+  if (!root.has_value()) {
     return std::nullopt;
   }
-  const std::optional<std::size_t> start = FindOpeningTagEnd(document.source(), span->start);
-  const std::optional<std::size_t> end = FindClosingTagStart(document.source(), span->end);
-  if (!start.has_value() || !end.has_value() || *end < *start) {
+  const std::optional<SourceRange> openingTag = root->getOpeningTagLocation();
+  const std::optional<SourceRange> closingTag = root->getClosingTagLocation();
+  if (!openingTag.has_value() || !closingTag.has_value()) {
     return std::nullopt;
   }
-  return SourceEditRange{.start = *start, .end = *end};
+  return ResolveEditRange(SourceRange{.start = openingTag->end, .end = closingTag->start},
+                          document.source());
 }
 
 /**
