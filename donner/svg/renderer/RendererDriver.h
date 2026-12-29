@@ -1233,8 +1233,8 @@ private:
   [[nodiscard]] bool lostMaskCoverage() const;
   /// Records that the frame refused work that a mask needs.
   void recordRefusedMaskWork();
-  /// Removes the coverage that was drawn into the open mask. The renderer does this for work that
-  /// it refused itself. It does not know what this driver left out, least of all in a snapshot.
+  /// Removes the coverage that was drawn into the open mask. A renderer that has a
+  /// \ref RendererCssMaskWorkBudget also does this for each loss that it counts.
   void clearMaskCoverage();
   static bool ShouldStopTraversalThunk(const void* driver);
   void popRemainingSubtrees(std::vector<DeferredPop>& stack);

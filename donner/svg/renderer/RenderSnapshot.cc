@@ -1569,7 +1569,8 @@ RendererCssMaskWorkBudget* RenderSnapshotRecorder::cssMaskWorkBudget() {
 }
 
 void RenderSnapshotRecorder::recordLostContent() {
-  RendererInterface::recordLostContent();
+  // INVARIANT: Only the replay counts the loss. It knows whether a clip or a paint hides the loss.
+  // A driver that saw the count now would clear a mask that is complete.
   AppendSnapshotCommand(snapshot_.impl_->commands, snapshot_.impl_->maximumCommandCount,
                         snapshot_.impl_->commandLimitExceeded, RecordLostContentCommand{});
 }

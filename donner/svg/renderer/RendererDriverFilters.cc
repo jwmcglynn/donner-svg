@@ -1469,7 +1469,7 @@ std::optional<std::size_t> RendererDriver::preparedFilterStageCount(Entity entit
 
 std::optional<std::size_t> RendererDriver::filterStagesToDraw(Entity entity) {
   if (filters_->withLostContent.contains(entity)) {
-    cssMaskWorkBudget_->recordRefusal();
+    recordLostContent();
   }
   return preparedFilterStageCount(entity);
 }
@@ -2038,6 +2038,9 @@ void RendererDriver::prepareFilterGraphs(Registry& registry, std::span<const Ent
     } else {
       filters_->withLostContent.erase(entity);
     }
+    // INVARIANT: What a filter lost counts where its element is drawn, see `filterStagesToDraw`. A
+    // mask can be open now that does not show the element.
+    cssMaskWorkBudget_->refusals = refusalsBefore;
   }
   MarkViewportAlignedFilterCaptures(registry, filters_->graphs);
   MarkFilterSpaceVectorCaptures(registry, surfaceFromCanvasTransform_, filters_->graphs);

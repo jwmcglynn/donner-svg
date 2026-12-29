@@ -4313,7 +4313,7 @@ ResolvedClip RendererDriver::resolveElementClip(
   // that would show what the hidden shape covers.
   if (instance.hasClipPath() &&
       (clipGeometryCopyBudget_->rejected() || PreparedClipGeometryWasRefused(instance, registry))) {
-    cssMaskWorkBudget_->recordRefusal();
+    recordLostContent();
   }
   applyExternalUseClipBounds(clip, registry, instance);
   if (!IsDocumentRoot(registry, instance)) {
@@ -5547,7 +5547,7 @@ bool RendererDriver::lostMaskCoverage() const {
 }
 
 void RendererDriver::recordRefusedMaskWork() {
-  cssMaskWorkBudget_->recordRefusal();
+  recordLostContent();
   if (securityStats_ != nullptr) {
     securityStats_->cssMaskWorkRejected = true;
   }
