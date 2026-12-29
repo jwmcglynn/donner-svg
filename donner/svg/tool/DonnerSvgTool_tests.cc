@@ -895,6 +895,67 @@ TEST_F(DonnerSvgToolFileTest, ParseWarningsArePrintedUnlessQuiet) {
   EXPECT_THAT(quietOut.str(), testing::HasSubstr("Rendered size: 4x4"));
 }
 
+TEST_F(DonnerSvgToolFileTest, ReferencesThroughTheFileNameStayInTheDocument) {
+  // The `%20` in this name is not an encoded space, so its `%` is encoded in the URL.
+  constexpr std::string_view kName = "50%20 #1.svg";
+  const std::string encodedName = "50%2520%20%231.svg";
+  constexpr std::string_view kSource =
+      R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="60" height="20">
+              <linearGradient id="g"><stop stop-color="blue"/></linearGradient>
+              <rect id="b" width="20" height="20" fill="red"/>
+              <set href="@#b" attributeName="fill" to="lime"/>
+              <use href="@#b" x="20"/>
+              <rect x="40" width="20" height="20" fill="url('@#g')"/></svg>)svg";
+
+  // Lime, lime and blue squares.
+  std::vector<uint8_t> expected(60 * 20 * 4, 0);
+  for (size_t pixel = 0; pixel < expected.size() / 4; ++pixel) {
+    expected[pixel * 4 + (pixel % 60 < 40 ? 1 : 2)] = 255;
+    expected[pixel * 4 + 3] = 255;
+  }
+  const std::string directory = tmpDir_.filename().generic_string();
+  for (const std::string& reference :
+       {std::string(), encodedName, "./" + encodedName, "../" + directory + "/" + encodedName,
+        "file://" + tmpDir_.lexically_normal().generic_string() + "/" + encodedName}) {
+    SCOPED_TRACE(reference);
+    std::string source(kSource);
+    for (size_t at = source.find('@'); at != std::string::npos;
+         at = source.find('@', at + reference.size())) {
+      source.replace(at, 1, reference);
+    }
+    const std::filesystem::path input = WriteSvg(kName, source);
+    const std::filesystem::path output = tmpDir_ / "output.gif";
+    std::ostringstream out;
+    std::ostringstream err;
+    ASSERT_EQ(
+        RunTool({"--gif", output.string(), "--end", "1", "--fps", "1", input.string()}, &out, &err),
+        0)
+        << err.str();
+    EXPECT_THAT(out.str(), testing::Not(testing::HasSubstr("warnings:")));
+
+    const std::string bytes = ReadFile(output);
+    std::string error;
+    const std::optional<DecodedGif> gif = DecodeGifForTesting(
+        std::span(reinterpret_cast<const uint8_t*>(bytes.data()), bytes.size()), &error);
+    ASSERT_THAT(gif, testing::Ne(std::nullopt)) << error;
+    ASSERT_THAT(gif->frames, testing::SizeIs(1));
+    ExpectFrameIdentical(*gif, 0, expected);
+  }
+}
+
+TEST_F(DonnerSvgToolFileTest, MessagesDoNotAddThePathOfTheDocument) {
+  const std::filesystem::path input =
+      WriteSvg("drawing.svg", R"(<svg xmlns="http://www.w3.org/2000/svg" width="4" height="4">
+                                   <use href="drawing.svg#missing"/><use href="other.svg#b"/>
+                                 </svg>)");
+  std::ostringstream out;
+  std::ostringstream err;
+  EXPECT_EQ(RunTool({"--preview", input.string()}, &out, &err), 0);
+  EXPECT_THAT(out.str(), testing::HasSubstr("'drawing.svg#missing'"));
+  EXPECT_THAT(out.str(), testing::HasSubstr("'other.svg'"));
+  EXPECT_THAT(out.str(), testing::Not(testing::HasSubstr("file:")));
+}
+
 TEST_F(DonnerSvgToolFileTest, RenderWarningsArePrintedUnlessQuiet) {
   WriteSvg("external.svg", R"(<svg xmlns="http://www.w3.org/2000/svg" width="4" height="4">
                                 <rect id="tile" x="bad" width="2" height="2"/>

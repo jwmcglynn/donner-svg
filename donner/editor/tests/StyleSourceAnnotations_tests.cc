@@ -861,5 +861,29 @@ TEST(StyleSourceAnnotations, ElementLimitTruncationSuppressesUnverifiedContribut
   EXPECT_THAT(annotations.contributions, testing::IsEmpty());
 }
 
+TEST(StyleSourceAnnotations, ReferencesThroughTheFileNameCount) {
+  constexpr std::string_view kSource = R"svg(<svg xmlns="http://www.w3.org/2000/svg">
+  <style>.never { fill: url(drawing.svg#paint) }</style>
+  <linearGradient id="paint"/>
+  <linearGradient id="derived" href="drawing.svg#paint"/>
+  <linearGradient id="animated"><set attributeName="href" to="drawing.svg#paint"/></linearGradient>
+  <rect fill="url(drawing.svg#paint)" stroke="url(other.svg#paint)"/>
+</svg>)svg";
+  svg::SVGDocument::Settings settings;
+  settings.documentUrl = "drawing.svg";
+  ParseWarningSink warnings = ParseWarningSink::Disabled();
+  auto opened = svg::source::SourceView::Open(kSource, warnings, {}, std::move(settings));
+  ASSERT_FALSE(opened.hasError()) << opened.error();
+  ParsedSvg document{std::move(opened).result()};
+
+  const StyleSourceAnnotations annotations = ComputeStyleSourceAnnotations(document, kSource);
+
+  const StyleSourceContribution* paint =
+      FindContribution(annotations, StyleContributionKind::ReferenceResourceElement,
+                       "linearGradient", R"(id="paint")", kSource);
+  ASSERT_NE(paint, nullptr);
+  EXPECT_EQ(paint->chipTooltip, "Referenced 4 times");
+}
+
 }  // namespace
 }  // namespace donner::editor

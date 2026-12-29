@@ -779,6 +779,7 @@ donner_cc_test(
     name = "css_source_reference_tests",
     srcs = ["CssSourceReference_tests.cc"],
     deps = [
+        "//donner/base",
         "//donner/css",
         "//donner/editor:css_source_reference",
         "@com_google_gtest//:gtest_main",
@@ -983,11 +984,13 @@ donner_cc_test(
     renderer_backend = "tiny_skia",
     srcs = ["AsyncSVGDocument_tests.cc"],
     deps = [
+        ":bitmap_golden_compare",
         "//donner/base/encoding:base64",
         "//donner/editor:async_svg_document",
         "//donner/svg",
         "//donner/svg/renderer",
         "//donner/svg/renderer:gif_encoder",
+        "//donner/svg/renderer:renderer_driver",
         "//donner/svg/renderer/tests:rgba_test_matchers",
         "@com_google_gtest//:gtest_main",
     ],

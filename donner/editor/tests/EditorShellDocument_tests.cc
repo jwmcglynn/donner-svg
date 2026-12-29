@@ -1766,6 +1766,196 @@ TEST(EditorShellTest, BrowserSaveCompletionUsesCanonicalCleanBaseline) {
             EditorShellTestAccess::Source(shell).getText());
 }
 
+TEST(EditorShellTest, SaveUnderAnotherNameChangesReferencesButNotTheSource) {
+  gui::EditorWindow& window = AcquireReusableHiddenWindow();
+  ASSERT_TRUE(window.valid());
+  constexpr std::string_view kSource =
+      R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10">
+  <defs><rect id="a" width="10" height="10"/></defs><use href="saved.svg#a"/>
+</svg>)svg";
+  EditorShell shell(window, OptionsWithSource(kSource, "first.svg"));
+  ASSERT_TRUE(shell.valid());
+  EditorApp& app = EditorShellTestAccess::App(shell);
+  const std::string source = EditorShellTestAccess::Source(shell).getText();
+  const auto named = [&app](const char* href) {
+    const auto element = app.document().document().resolveFragment(href);
+    return element.has_value() ? element->id().str() : std::string();
+  };
+  EXPECT_EQ(named("first.svg#a"), "a");
+  EXPECT_EQ(named("saved.svg#a"), "");
+
+  EditorShellTestAccess::StageBrowserSave(shell);
+  EditorShellTestAccess::CompleteBrowserSave(shell);
+  EXPECT_FALSE(app.isDirty()) << "the new name is not an edit";
+  EXPECT_EQ(named("first.svg#a"), "");
+  EXPECT_EQ(named("saved.svg#a"), "a");
+
+  const auto path = TempPathForTest("second.svg");
+  std::string error;
+  ASSERT_TRUE(EditorShellTestAccess::TrySavePath(shell, path.string(), &error)) << error;
+  EXPECT_FALSE(app.isDirty());
+  EXPECT_EQ(named(("file://" + path.generic_string() + "#a").c_str()), "a");
+  EXPECT_EQ(named("saved.svg#a"), "");
+  EXPECT_EQ(EditorShellTestAccess::Source(shell).getText(), source);
+  EXPECT_EQ(ReadTextFile(path), std::string(app.document().sourceText()));
+}
+
+// The name from one save can wait for document access until the next save. It must not look like an
+// edit that the next save misses.
+TEST(EditorShellTest, BrowserSaveIncludesANameThatWaitsForDocumentAccess) {
+  gui::EditorWindow& window = AcquireReusableHiddenWindow();
+  ASSERT_TRUE(window.valid());
+  EditorShell shell(window, OptionsWithSource(kInitialSvg, "first.svg"));
+  ASSERT_TRUE(shell.valid());
+  EditorApp& app = EditorShellTestAccess::App(shell);
+  app.document().document().setThreadingMode(svg::ThreadingMode::ConcurrentDom);
+  std::promise<void> acquired;
+  std::promise<void> release;
+  auto released = release.get_future();
+  std::jthread reader([&] {
+    const auto access = app.document().document().readAccess();
+    acquired.set_value();
+    released.wait();
+  });
+  acquired.get_future().wait();
+  EXPECT_FALSE(app.setCurrentFilePath("saved.svg")) << "document access is busy";
+  release.set_value();
+  reader.join();
+
+  std::string error;
+  ASSERT_TRUE(EditorShellTestAccess::SynchronizeSourceBeforeSave(shell, &error)) << error;
+  EditorShellTestAccess::StageBrowserSave(shell);
+  EXPECT_FALSE(app.document().applyPendingDocumentUrl()) << "as in the next idle frame";
+  EditorShellTestAccess::CompleteBrowserSave(shell);
+  EXPECT_FALSE(app.isDirty());
+}
+
+TEST(EditorShellTest, SaveUnderAnotherNameRefreshesReferenceCountsAndHighlight) {
+  gui::EditorWindow& window = AcquireReusableHiddenWindow();
+  ASSERT_TRUE(window.valid());
+  constexpr std::string_view kSource =
+      R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10">
+  <linearGradient id="paint"/>
+  <rect id="first" fill="url(first.svg#paint)"/>
+  <rect id="second" fill="url(saved.svg#paint)"/>
+  <rect id="third" fill="url(saved.svg#paint)"/>
+</svg>)svg";
+  EditorShell shell(window, OptionsWithSource(kSource, "first.svg"));
+  ASSERT_TRUE(shell.valid());
+  EditorApp& app = EditorShellTestAccess::App(shell);
+  const auto paint = app.document().document().querySelector("#paint");
+  ASSERT_THAT(paint, testing::Optional(testing::_));
+  app.setSelection(*paint);
+  const auto referenceChips = [&shell] {
+    std::vector<std::string> tooltips;
+    for (const auto& decoration : EditorShellTestAccess::Source(shell).sourceStyleDecorations()) {
+      if (decoration.showChip &&
+          decoration.chipKind == TextEditor::SourceStyleChipKind::ReferenceCount) {
+        tooltips.push_back(decoration.chipTooltip);
+      }
+    }
+    return tooltips;
+  };
+  const auto referencingIds = [&shell] {
+    EditorShellTestAccess::RefreshReferenceHighlightSummaryIfNeeded(shell);
+    std::vector<std::string> ids;
+    for (const svg::SVGElement& element :
+         EditorShellTestAccess::ReferenceSummary(shell).referencingElements) {
+      ids.push_back(element.id().str());
+    }
+    return ids;
+  };
+  ASSERT_TRUE(WaitForStyleSourceDecorations(shell));
+  EXPECT_THAT(referenceChips(), testing::ElementsAre("Referenced 1 time"));
+  EXPECT_THAT(referencingIds(), testing::ElementsAre("first"));
+
+  // A result that was computed with the old name must not be adopted.
+  EditorShellTestAccess::StageReadyStyleAnnotationsForCurrentSource(shell);
+  EditorShellTestAccess::StageBrowserSave(shell);
+  EditorShellTestAccess::CompleteBrowserSave(shell);
+  ASSERT_TRUE(WaitForStyleSourceDecorations(shell));
+  EXPECT_THAT(referenceChips(), testing::ElementsAre("Referenced 2 times"));
+  EXPECT_THAT(referencingIds(), testing::ElementsAre("second", "third"));
+}
+
+TEST(EditorShellTest, SaveUnderAnotherNameKeepsTheDraftAndTheDocument) {
+  gui::EditorWindow& window = AcquireReusableHiddenWindow();
+  ASSERT_TRUE(window.valid());
+  constexpr std::string_view kSource =
+      R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10">
+  <rect id="a" width="10" height="10"/>
+</svg>)svg";
+  EditorShell shell(window, OptionsWithSource(kSource, "first.svg"));
+  ASSERT_TRUE(shell.valid());
+  EditorApp& app = EditorShellTestAccess::App(shell);
+  TextEditor& source = EditorShellTestAccess::Source(shell);
+  const std::string text = source.getText();
+  source.setCursorPosition(source.getCoordinatesAtByteOffset(text.find("</svg>")));
+  source.insertText("<x y");
+  const std::string typed = source.getText();
+  const svg::SVGDocumentHandle document = app.document().document().handle();
+  const std::uint64_t generation = app.document().documentGeneration();
+
+  const std::filesystem::path path = TempPathForTest("draft_second.svg");
+  std::string error;
+  ASSERT_TRUE(EditorShellTestAccess::TrySavePath(shell, path.string(), &error)) << error;
+  EXPECT_EQ(ReadTextFile(path), typed);
+  EXPECT_EQ(source.getText(), typed);
+  EXPECT_EQ(app.document().paneText(), typed);
+  EXPECT_EQ(app.document().sourceText(), text);
+  EXPECT_TRUE(app.document().hasDrafts());
+  EXPECT_FALSE(app.isDirty());
+  EXPECT_TRUE(app.document().document().handle() == document);
+  EXPECT_EQ(app.document().documentGeneration(), generation);
+  const auto named =
+      app.document().document().resolveFragment(RcString("file://" + path.generic_string() + "#a"));
+  ASSERT_THAT(named, testing::Ne(std::nullopt));
+  EXPECT_EQ(named->id(), "a");
+}
+
+// The pane moves its focus with the typed text. A new name must not set the focus from the text of
+// the document, which does not have the typed lines yet.
+TEST(EditorShellTest, SaveUnderAnotherNameKeepsTheFocusOnTextThatIsStillTyped) {
+  gui::EditorWindow& window = AcquireReusableHiddenWindow();
+  ASSERT_TRUE(window.valid());
+  std::string svg = "<svg xmlns=\"http://www.w3.org/2000/svg\">\n  <rect id=\"target\"/>\n";
+  for (int i = 0; i < 12; ++i) {
+    svg += "  <rect id=\"filler" + std::to_string(i) + "\"/>\n";
+  }
+  svg += "</svg>";
+  EditorShell shell(window, OptionsWithSource(svg, "first.svg"));
+  ASSERT_TRUE(shell.valid());
+  EditorApp& app = EditorShellTestAccess::App(shell);
+  TextEditor& source = EditorShellTestAccess::Source(shell);
+  const auto isShown = [&source](std::string_view needle) {
+    return source.isPositionInsideFocusRange(
+        source.getCoordinatesAtByteOffset(source.getText().find(needle)));
+  };
+  const auto target = app.document().document().querySelector("#target");
+  ASSERT_THAT(target, testing::Ne(std::nullopt));
+  app.setSelection(*target);
+  EditorShellTestAccess::SetSourceFocusMode(shell, true);
+  ASSERT_TRUE(EditorShellTestAccess::HighlightSelectionSourceIfNeeded(shell));
+  EditorShellTestAccess::StageBrowserSave(shell);
+  source.setCursorPosition(source.getCoordinatesAtByteOffset(svg.find('\n')));
+  source.insertText("\n\n\n");
+  ASSERT_TRUE(source.isTextChanged());
+  ASSERT_TRUE(isShown("<rect id=\"target\""));
+  ASSERT_FALSE(isShown("<rect id=\"filler5\""));
+
+  EditorShellTestAccess::CompleteBrowserSave(shell);
+  EXPECT_THAT(app.currentFilePath(), testing::Optional(testing::StrEq("saved.svg")));
+  EXPECT_TRUE(isShown("<rect id=\"target\""));
+  EXPECT_FALSE(isShown("<rect id=\"filler5\""));
+
+  EditorShellTestAccess::SyncController(shell).handleTextEdits(app, source, /*deltaSeconds=*/1.0f);
+  (void)app.flushFrame();
+  EXPECT_TRUE(EditorShellTestAccess::HighlightSelectionSourceIfNeeded(shell))
+      << "the focus is set again when the document has the text";
+  EXPECT_TRUE(isShown("<rect id=\"target\""));
+  EXPECT_FALSE(isShown("<rect id=\"filler5\""));
+}
+
 TEST(EditorShellTest, BrowserSaveCompletionDoesNotRenameAReplacementDocument) {
   gui::EditorWindow& window = AcquireReusableHiddenWindow();
   ASSERT_TRUE(window.valid());

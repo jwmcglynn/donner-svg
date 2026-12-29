@@ -1526,5 +1526,47 @@ TEST(UndoParityTests, UndoOfAnEditThatMakesRoomForTypedTextKeepsTheTypedText) {
   h.expectUndoAndRedoThrough(texts);
 }
 
+TEST(UndoParityTests, SaveAsKeepsTheDocumentTheTypedTextAndTheHistory) {
+  UndoParityHarness h(R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="200" height="200">
+  <rect id="r1" x="10" y="10" width="30" height="30" fill="red"/>
+  <use id="copy" href="second.svg#r1" y="100"/>
+</svg>)svg");
+  const auto named = [&h](const char* href) {
+    const auto element = h.app_.document().document().resolveFragment(href);
+    return element.has_value() ? element->id().str() : std::string();
+  };
+  h.app_.setCurrentFilePath("first.svg");
+  std::vector<std::string> texts{h.textEditor_.getText()};
+  h.dragRectBy(5.0, 0.0);
+  texts.push_back(h.textEditor_.getText());
+  h.typeBefore("<use", "<x y");
+  h.pauseTyping();
+  texts.push_back(InsertedBefore(texts.back(), "<use", "<x y"));
+  h.expectPane(texts.back());
+  ASSERT_TRUE(h.app_.document().hasDrafts());
+  h.select("#r1");
+  const svg::SVGElement selected = h.app_.selectedElements().front();
+  const svg::SVGDocumentHandle document = h.app_.document().document().handle();
+  const std::uint64_t generation = h.app_.document().documentGeneration();
+  ASSERT_THAT(named("second.svg#r1"), Eq(""));
+
+  EXPECT_TRUE(h.app_.setCurrentFilePath("second.svg"));
+  EXPECT_THAT(named("second.svg#r1"), Eq("r1"));
+  EXPECT_TRUE(h.app_.document().document().handle() == document);
+  EXPECT_THAT(h.app_.document().documentGeneration(), Eq(generation));
+  EXPECT_THAT(h.app_.selectedElements(), SizeIs(1));
+  EXPECT_TRUE(h.app_.selectedElement() == selected);
+  EXPECT_TRUE(h.app_.document().hasDrafts());
+  h.expectPane(texts.back());
+
+  h.dragRectBy(7.0, 0.0);
+  texts.push_back(h.textEditor_.getText());
+  ASSERT_THAT(texts[3], Ne(texts[2]));
+  h.expectUndoAndRedoThrough(texts);
+  EXPECT_TRUE(h.app_.document().document().handle() == document);
+  EXPECT_THAT(h.app_.document().documentGeneration(), Eq(generation));
+  EXPECT_THAT(named("second.svg#r1"), Eq("r1"));
+}
+
 }  // namespace
 }  // namespace donner::editor

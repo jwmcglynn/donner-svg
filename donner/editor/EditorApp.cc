@@ -5,9 +5,11 @@
 #include <charconv>
 #include <cmath>
 #include <cstdint>
+#include <filesystem>
 #include <optional>
 #include <span>
 #include <string>
+#include <system_error>
 #include <unordered_set>
 #include <utility>
 #include <vector>
@@ -44,6 +46,7 @@
 #include "donner/svg/parser/ClockValueParser.h"
 #include "donner/svg/properties/PaintServer.h"
 #include "donner/svg/properties/PropertyRegistry.h"
+#include "donner/svg/resources/UrlReference.h"
 #include "donner/svg/source/SourceView.h"
 
 namespace donner::editor {
@@ -667,15 +670,21 @@ struct RenameReferenceBudget {
   }
 };
 
-/// Whether the URL \p url names \p id in the same document.
-bool UrlNamesId(std::string_view url, std::string_view id) {
-  const RcString named = svg::Reference{RcString(url)}.sameDocumentId();
-  return !named.empty() && named == id;
+/// \p url with \p newId in place of \p oldId, if it names \p oldId in the document of \p registry.
+std::optional<RcString> RenamedUrl(const Registry& registry, std::string_view url,
+                                   std::string_view oldId, std::string_view newId) {
+  const svg::Reference reference{RcString(url)};
+  const RcString named = reference.decodedFragment();
+  if (named.empty() || named != oldId || reference.isExternal(registry)) {
+    return std::nullopt;
+  }
+  return reference.withId(newId);
 }
 
-/// Rewrites `#oldId` in an `href` value while preserving surrounding ASCII whitespace.
-std::optional<std::string> RewriteHrefValue(std::string_view value, std::string_view oldId,
-                                            std::string_view newId,
+/// Rewrites the reference to @p oldId in an `href` value while preserving surrounding ASCII
+/// whitespace.
+std::optional<std::string> RewriteHrefValue(const Registry& registry, std::string_view value,
+                                            std::string_view oldId, std::string_view newId,
                                             RenameReferenceBudget* budget = nullptr) {
   const std::size_t start = value.find_first_not_of(" \t\n\r\f");
   if (start == std::string_view::npos) {
@@ -683,16 +692,16 @@ std::optional<std::string> RewriteHrefValue(std::string_view value, std::string_
   }
   const std::size_t end = value.find_last_not_of(" \t\n\r\f") + 1u;
   const std::string_view trimmed = value.substr(start, end - start);
-  if (!UrlNamesId(trimmed, oldId)) {
+  const std::optional<RcString> newUrl = RenamedUrl(registry, trimmed, oldId, newId);
+  if (!newUrl.has_value()) {
     return std::nullopt;
   }
-  const RcString newUrl = svg::Reference::UrlForId(newId);
-  const std::size_t outBytes = start + newUrl.size() + (value.size() - end);
+  const std::size_t outBytes = start + newUrl->size() + (value.size() - end);
   if (budget != nullptr && !budget->tryChargeSpanAndReplacement(outBytes, 0)) {
     return std::nullopt;
   }
   std::string out(value.substr(0, start));
-  out.append(newUrl);
+  out.append(*newUrl);
   out.append(value.substr(end));
   return out;
 }
@@ -857,14 +866,17 @@ public:
     std::string text;
   };
 
+  /// @param registry Registry of the document that contains the text.
   /// @param text CSS text to rewrite.
   /// @param oldId Id whose references are repointed.
   /// @param newId Replacement id.
   /// @param kind Whether @p text is a stylesheet or a value / declaration list.
   /// @param budget Optional shared budget; defaults to an internal per-rewriter budget.
-  CssIdReferenceRewriter(std::string_view text, std::string_view oldId, std::string_view newId,
-                         CssTextKind kind, RenameReferenceBudget* budget = nullptr)
-      : text_(text),
+  CssIdReferenceRewriter(const Registry& registry, std::string_view text, std::string_view oldId,
+                         std::string_view newId, CssTextKind kind,
+                         RenameReferenceBudget* budget = nullptr)
+      : registry_(registry),
+        text_(text),
         oldId_(oldId),
         newId_(newId),
         kind_(kind),
@@ -1066,7 +1078,8 @@ private:
         recordReplacement(pendingSelectorReplacements_, start + 1u, end - 1u,
                           css::SerializeStringContents(newId_, quote));
       } else if (attrTarget_ == AttrTarget::Href) {
-        if (std::optional<std::string> rewritten = RewriteHrefValue(val, oldId_, newId_)) {
+        if (std::optional<std::string> rewritten =
+                RewriteHrefValue(registry_, val, oldId_, newId_)) {
           recordReplacement(pendingSelectorReplacements_, start + 1u, end - 1u,
                             css::SerializeStringContents(*rewritten, quote));
         }
@@ -1083,9 +1096,12 @@ private:
       recordReplacement(pendingSelectorReplacements_, start + 1u, end,
                         css::SerializeIdentifier(newId_));
     }
-    if (token.is<css::Token::Url>() && UrlNamesId(token.get<css::Token::Url>().value, oldId_)) {
-      recordReplacement(pendingValueReplacements_, urlValueRange_.first, urlValueRange_.second,
-                        css::SerializeUrlTokenValue(svg::Reference::UrlForId(newId_)));
+    if (token.is<css::Token::Url>()) {
+      if (const std::optional<RcString> newUrl =
+              RenamedUrl(registry_, token.get<css::Token::Url>().value, oldId_, newId_)) {
+        recordReplacement(pendingValueReplacements_, urlValueRange_.first, urlValueRange_.second,
+                          css::SerializeUrlTokenValue(*newUrl));
+      }
     } else if (token.is<css::Token::Function>() &&
                token.get<css::Token::Function>().name.equalsLowercase("url")) {
       urlFunction_ = UrlFunctionState::ExpectString;
@@ -1096,8 +1112,10 @@ private:
   bool continuesUrlFunction(const css::Token& token, std::size_t start, std::size_t end) {
     const UrlFunctionState state = std::exchange(urlFunction_, UrlFunctionState::None);
     if (state == UrlFunctionState::ExpectString && token.is<css::Token::String>()) {
-      if (UrlNamesId(token.get<css::Token::String>().value, oldId_)) {
+      if (const std::optional<RcString> newUrl =
+              RenamedUrl(registry_, token.get<css::Token::String>().value, oldId_, newId_)) {
         urlString_ = std::make_pair(start, end);
+        renamedUrl_ = *newUrl;
         urlFunction_ = UrlFunctionState::ExpectClose;
       }
       return true;
@@ -1105,7 +1123,7 @@ private:
     if (state == UrlFunctionState::ExpectClose && token.is<css::Token::CloseParenthesis>()) {
       const char quote = text_[urlString_.first];
       recordReplacement(pendingValueReplacements_, urlString_.first + 1u, urlString_.second - 1u,
-                        css::SerializeStringContents(svg::Reference::UrlForId(newId_), quote));
+                        css::SerializeStringContents(renamedUrl_, quote));
       return true;
     }
     return false;
@@ -1181,6 +1199,7 @@ private:
   };
   enum class AttrTarget : std::uint8_t { None, Id, Href };
 
+  const Registry& registry_;
   std::string_view text_;
   std::string_view oldId_;
   std::string_view newId_;
@@ -1192,6 +1211,7 @@ private:
   std::vector<Replacement> pendingValueReplacements_;
   UrlFunctionState urlFunction_ = UrlFunctionState::None;
   std::pair<std::size_t, std::size_t> urlString_;
+  RcString renamedUrl_;  //!< New value of the string at \ref urlString_.
   std::pair<std::size_t, std::size_t> urlValueRange_;
   bool preludeIsAtRule_ = false;
   RcString preludeAtRuleName_;
@@ -1209,13 +1229,11 @@ private:
 /// Repoints references to @p oldId in the value of attribute @p name: `href` (with optional
 /// surrounding whitespace), whitespace-separated ARIA IDREF lists, SMIL timing lists (`begin`,
 /// `end`), and CSS `url(#id)` references. Returns the rewritten value if anything changed.
-std::optional<std::string> RewriteIdReferenceInAttribute(const xml::XMLQualifiedNameRef& name,
-                                                         std::string_view value,
-                                                         std::string_view oldId,
-                                                         std::string_view newId,
-                                                         RenameReferenceBudget* budget = nullptr) {
+std::optional<std::string> RewriteIdReferenceInAttribute(
+    const Registry& registry, const xml::XMLQualifiedNameRef& name, std::string_view value,
+    std::string_view oldId, std::string_view newId, RenameReferenceBudget* budget = nullptr) {
   if (IsHrefAttribute(name)) {
-    return RewriteHrefValue(value, oldId, newId, budget);
+    return RewriteHrefValue(registry, value, oldId, newId, budget);
   }
   if (IsIdRefListAttribute(name)) {
     return RewriteIdRefList(value, oldId, newId, budget);
@@ -1223,23 +1241,26 @@ std::optional<std::string> RewriteIdReferenceInAttribute(const xml::XMLQualified
   if (IsSmilTimingAttribute(name)) {
     return RewriteSmilTimingList(value, oldId, newId, budget);
   }
-  return CssIdReferenceRewriter(value, oldId, newId, CssTextKind::DeclarationList, budget).run();
+  return CssIdReferenceRewriter(registry, value, oldId, newId, CssTextKind::DeclarationList, budget)
+      .run();
 }
 
 /// Rewrites the references to @p oldId in the attribute @p name of an animation of `href`.
-std::optional<std::string> RewriteAnimatedHref(const xml::XMLQualifiedNameRef& name,
+std::optional<std::string> RewriteAnimatedHref(const Registry& registry,
+                                               const xml::XMLQualifiedNameRef& name,
                                                std::string_view value, std::string_view oldId,
                                                std::string_view newId,
                                                RenameReferenceBudget& budget) {
-  const std::string newUrl = AnimatedHrefForId(name, newId);
   std::string out;
   std::size_t copiedUpTo = 0;
   bool changed = false;
-  const bool complete =
-      VisitAnimatedHrefReferences(name, value, [&](const AnimatedHrefReference& reference) {
+  const bool complete = VisitAnimatedHrefReferences(
+      registry, name, value, [&](const AnimatedHrefReference& reference) {
         if (reference.id != oldId) {
           return true;
         }
+        const std::string newUrl = AnimatedHrefWithId(
+            name, value.substr(reference.start, reference.end - reference.start), newId);
         const std::size_t unchangedBytes = reference.start - copiedUpTo;
         if (!budget.tryChargeSpanAndReplacement(unchangedBytes, newUrl.size())) {
           return false;
@@ -1262,11 +1283,12 @@ std::optional<std::string> RewriteAnimatedHref(const xml::XMLQualifiedNameRef& n
 std::optional<std::string> RewriteIdReferenceInElement(
     const svg::SVGElement& element, const xml::XMLQualifiedNameRef& name, std::string_view value,
     std::string_view oldId, std::string_view newId, RenameReferenceBudget& budget) {
+  const Registry& registry = *element.entityHandle().registry();
   const std::optional<xml::XMLNode> node = xml::XMLNode::TryCast(element.entityHandle());
   if (node.has_value() && IsAnimatedHrefAttribute(*node, name)) {
-    return RewriteAnimatedHref(name, value, oldId, newId, budget);
+    return RewriteAnimatedHref(registry, name, value, oldId, newId, budget);
   }
-  return RewriteIdReferenceInAttribute(name, value, oldId, newId, &budget);
+  return RewriteIdReferenceInAttribute(registry, name, value, oldId, newId, &budget);
 }
 
 /// Whether the value of attribute @p name of @p element references @p id. Rewriting the id to
@@ -1957,9 +1979,38 @@ std::vector<svg::SVGElement> ResolveSelectionRemapHints(
   return resolved;
 }
 
+/// The URL of the file at \p path, or an empty string if there is none.
+std::string DocumentUrlFromPath(const std::string& path) {
+  if (path.empty()) {
+    return {};
+  }
+#ifdef __EMSCRIPTEN__
+  // INVARIANT: The browser gives only the name of the file. An invented directory would make a
+  // reference such as `../name` name the document itself.
+  return svg::UrlFromFileName(path);
+#else
+  std::error_code error;
+  const std::filesystem::path absolute = std::filesystem::absolute(path, error).lexically_normal();
+  return error ? std::string() : svg::FileUrlFromPath(absolute);
+#endif
+}
+
 }  // namespace
 
 EditorApp::EditorApp() = default;
+
+bool EditorApp::setCurrentFilePath(std::string path) {
+  const std::string url = DocumentUrlFromPath(path);
+  currentFilePath_ = std::move(path);
+  isDirty_ = false;
+  return document_.setDocumentUrl(url);
+}
+
+bool EditorApp::clearCurrentFilePath() {
+  currentFilePath_.reset();
+  isDirty_ = false;
+  return document_.setDocumentUrl({});
+}
 
 bool EditorApp::loadFromString(std::string_view svgBytes) {
   if (!document_.loadFromString(svgBytes)) {
@@ -2672,8 +2723,8 @@ bool CollectCandidateRenameUpdates(const svg::SVGDocument& doc, std::string_view
   }
   svg::SVGStyleElement style = candidate.cast<svg::SVGStyleElement>();
   const RcString styleText = style.contents();
-  CssIdReferenceRewriter rewriter(std::string_view(styleText), oldId, newId,
-                                  CssTextKind::Stylesheet, &budget);
+  CssIdReferenceRewriter rewriter(*candidate.entityHandle().registry(), std::string_view(styleText),
+                                  oldId, newId, CssTextKind::Stylesheet, &budget);
   std::optional<std::string> rewritten = rewriter.run();
   if (budget.exceeded) {
     return false;
@@ -2712,6 +2763,9 @@ bool EditorApp::renameSelectedElement(std::string_view newId) {
   std::vector<PendingRenameAttr> referenceUpdates;
   std::vector<PendingRenameStyle> styleUpdates;
   if (!oldId.empty()) {
+    // INVARIANT: The rewriters find the document URL in the registry. Hold read access, so that no
+    // render worker changes the registry while they read it.
+    [[maybe_unused]] const svg::DocumentReadAccess access = doc.readAccess();
     RenameReferenceBudget budget;
     std::vector<svg::SVGElement> all;
     CollectElements(doc.svgElement(), all);

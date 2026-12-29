@@ -95,5 +95,25 @@ TEST(MotionAuthoringTest, DrawingWithASemicolonInItsIdKeepsTheTrackReadable) {
   EXPECT_EQ(written.keys->rbegin()->second.ref, "#cel");
 }
 
+TEST(MotionAuthoringTest, DrawingsThroughTheFileNameAreDrawingsOfTheDocument) {
+  constexpr std::string_view kSource = R"svg(<svg xmlns="http://www.w3.org/2000/svg">
+      <defs><g id="cel"/><g id="other"/></defs>
+      <use id="animated" href="#cel"><animate data-donner-motion="drawing" attributeName="href"
+        calcMode="discrete" dur="2s" fill="freeze" values="drawing.svg#cel;#other"
+        keyTimes="0;0.5"/></use>
+      <use id="still" href="drawing.svg#other"/>
+      </svg>)svg";
+  EditorApp app;
+  ASSERT_THAT(app.loadFromString(kSource), IsTrue());
+  app.setCurrentFilePath("drawing.svg");
+  const auto firstRef = [&app](const char* selector) {
+    const auto target = app.document().document().querySelector(selector);
+    const auto keys = SnapshotMotionLayer(*target).keys;
+    return keys.has_value() && !keys->empty() ? keys->begin()->second.ref : std::string("none");
+  };
+  EXPECT_EQ(firstRef("#animated"), "#cel");
+  EXPECT_EQ(firstRef("#still"), "#other");
+}
+
 }  // namespace
 }  // namespace donner::editor

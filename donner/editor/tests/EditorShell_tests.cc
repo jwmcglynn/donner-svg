@@ -770,6 +770,21 @@ TEST(EditorShellInternalTest, PaintReferenceStateIncludesSameDocumentSourceRange
   EXPECT_FALSE(external.sourceRange.has_value());
 }
 
+TEST(EditorShellInternalTest, PaintReferenceThroughTheFileNameIsLocal) {
+  EditorApp app;
+  ASSERT_TRUE(app.loadFromString(kPaintToolbarSvg));
+  app.setCurrentFilePath("drawing.svg");
+  svg::SVGDocument& document = app.document().document();
+
+  const internal::ToolbarPaintReferenceState local = internal::ToolbarPaintReferenceStateFor(
+      &document, app.document().sourceText(), svg::Reference("drawing.svg#paint"));
+  EXPECT_FALSE(local.external);
+  EXPECT_THAT(local.sourceRange, testing::Ne(std::nullopt));
+  const internal::ToolbarPaintReferenceState external = internal::ToolbarPaintReferenceStateFor(
+      &document, app.document().sourceText(), svg::Reference("other.svg#paint"));
+  EXPECT_TRUE(external.external);
+}
+
 TEST(EditorShellTest, AnimationPreviewWaitsForPresentationAndRestartsWithoutEdits) {
   gui::EditorWindow& window = AcquireReusableHiddenWindow();
   ASSERT_TRUE(window.valid());

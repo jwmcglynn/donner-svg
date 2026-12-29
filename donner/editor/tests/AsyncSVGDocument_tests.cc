@@ -5,15 +5,22 @@
 #include <array>
 #include <future>
 #include <limits>
+#include <optional>
+#include <string>
+#include <string_view>
 #include <thread>
+#include <tuple>
 
 #include "donner/base/RcString.h"
 #include "donner/base/encoding/Base64.h"
+#include "donner/editor/EditorCommand.h"
+#include "donner/editor/tests/BitmapGoldenCompare.h"
 #include "donner/svg/DonnerController.h"
 #include "donner/svg/SVGGraphicsElement.h"
 #include "donner/svg/parser/SVGParser.h"
 #include "donner/svg/renderer/GifEncoder.h"
 #include "donner/svg/renderer/Renderer.h"
+#include "donner/svg/renderer/RendererDriver.h"
 #include "donner/svg/renderer/RenderingContext.h"
 #include "donner/svg/renderer/tests/RgbaTestMatchers.h"
 #include "gtest/gtest.h"
@@ -122,6 +129,86 @@ TEST(AsyncSVGDocumentTest, AnimationClockRetriesContendedDocumentAccess) {
   reader.join();
   EXPECT_TRUE(doc.setAnimationTime(0.5));
   EXPECT_EQ(doc.document().currentTime(), 0.5);
+}
+
+TEST(AsyncSVGDocumentTest, EditOfTheDocumentTypeKeepsTheDocumentUrl) {
+  constexpr std::string_view kSource =
+      R"(<!DOCTYPE svg><svg xmlns="http://www.w3.org/2000/svg"><rect id="r1"/></svg>)";
+  AsyncSVGDocument doc;
+  ASSERT_TRUE(doc.loadFromString(kSource));
+  ASSERT_TRUE(doc.setDocumentUrl("drawing.svg"));
+  const svg::SVGDocumentHandle document = doc.document().handle();
+
+  EXPECT_TRUE(doc.applySourceEdit({.start = kSource.find('>'),
+                                   .end = kSource.find('>'),
+                                   .replacement = R"( [<!ENTITY color "red">])",
+                                   .expectedVersion = doc.sourceVersion()})
+                  .applied);
+  EXPECT_THAT(std::string(doc.sourceText()), testing::HasSubstr("<!ENTITY color"));
+  EXPECT_EQ(doc.document().handle(), document);
+  const auto named = doc.document().resolveFragment("drawing.svg#r1");
+  ASSERT_THAT(named, testing::Ne(std::nullopt));
+  EXPECT_EQ(named->id(), "r1");
+}
+
+/// The limits of a render snapshot must hold for the document of the editor, and it must still draw
+/// completely, also after edits and with text in the pane that the document did not accept.
+TEST(AsyncSVGDocumentTest, DocumentOverTheSnapshotLimitDrawsAfterEditsAndWithADraft) {
+  AsyncSVGDocument doc;
+  ASSERT_TRUE(doc.loadFromString(kTrivialSvg));
+  const auto rect = doc.document().querySelector("#r1");
+  ASSERT_THAT(rect, testing::Ne(std::nullopt));
+  doc.applyMutation(EditorCommand::SetAttributeCommand(*rect, "fill", "blue"));
+  ASSERT_TRUE(doc.flushFrame());
+  const std::size_t end = doc.sourceText().find("</svg>");
+  std::ignore = doc.applySourceEdit(
+      {.start = end, .end = end, .replacement = "<x y", .expectedVersion = doc.sourceVersion()});
+  ASSERT_TRUE(doc.hasDrafts());
+
+  const svg::RendererBitmap reference = RenderDocument(doc.document());
+  ASSERT_THAT(PixelAt(reference, 5, 5), Rgba(0, 0, 255, 255));
+
+  doc.document().setThreadingMode(svg::ThreadingMode::ConcurrentDom);
+  svg::Renderer renderer;
+  svg::RendererDriver driver(renderer);
+  driver.setMaximumSnapshotCommandsForTesting(1u);
+  EXPECT_TRUE(driver.captureRenderSnapshot(doc.document()).commandLimitExceeded());
+  driver.draw(doc.document());
+  tests::CompareBitmapToBitmap(renderer.takeSnapshot(), reference, "async_document_snapshot_limit",
+                               tests::PixelmatchIdentityParams());
+}
+
+TEST(AsyncSVGDocumentTest, DocumentUrlWaitsForContendedDocumentAccess) {
+  AsyncSVGDocument doc;
+  ASSERT_TRUE(doc.loadFromString(kTrivialSvg));
+  doc.document().setThreadingMode(svg::ThreadingMode::ConcurrentDom);
+  const std::uint64_t version = doc.currentFrameVersion();
+  const auto idNamedByFileName = [&doc] {
+    const auto element = doc.document().resolveFragment("drawing.svg#r1");
+    return element.has_value() ? element->id().str() : std::string();
+  };
+  std::promise<void> acquired;
+  std::promise<void> release;
+  auto released = release.get_future();
+  std::jthread reader([&] {
+    const auto access = doc.document().readAccess();
+    acquired.set_value();
+    released.wait();
+  });
+  acquired.get_future().wait();
+  EXPECT_FALSE(doc.setDocumentUrl("drawing.svg"));
+  EXPECT_FALSE(doc.applyPendingDocumentUrl());
+  release.set_value();
+  reader.join();
+  EXPECT_EQ(doc.currentFrameVersion(), version);
+  EXPECT_EQ(idNamedByFileName(), "");
+
+  EXPECT_TRUE(doc.applyPendingDocumentUrl());
+  EXPECT_EQ(doc.currentFrameVersion(), version + 1);
+  EXPECT_EQ(idNamedByFileName(), "r1");
+  EXPECT_FALSE(doc.applyPendingDocumentUrl());
+  EXPECT_FALSE(doc.setDocumentUrl("./drawing.svg")) << "the same URL";
+  EXPECT_EQ(doc.currentFrameVersion(), version + 1);
 }
 
 TEST(AsyncSVGDocumentTest, NextAnimationFrameScheduleReportsBoundariesAndContention) {
