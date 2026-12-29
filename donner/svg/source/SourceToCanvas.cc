@@ -3617,9 +3617,12 @@ bool HasDraftInPaneRange(const SourceDraftList& drafts, std::size_t paneStart,
   return false;
 }
 
-/// Try the drafts that had to wait after \p edit stayed a draft.
+/// Try the drafts that had to wait after \p edit stayed a draft. A draft can also lose the error of
+/// a limit then, because the edit can have removed what was over the limit.
 void RetryWaitingDrafts(SourceViewImpl& impl, const SourceEdit& edit, SourceEditResult& result) {
-  if (!impl.hasDeferredDraftRetry || impl.retryDraftsImpl(/*readWholeText=*/false) == 0) {
+  const bool isOtherOverLimit = !result.limitExceeded && impl.drafts.hasLimitError();
+  if ((!impl.hasDeferredDraftRetry && !isOtherOverLimit) ||
+      impl.retryDraftsImpl(/*readWholeText=*/false) == 0) {
     return;
   }
   if (!HasDraftInPaneRange(impl.drafts, edit.start, edit.start + edit.replacement.size())) {
