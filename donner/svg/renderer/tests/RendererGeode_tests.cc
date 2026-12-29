@@ -1918,26 +1918,25 @@ std::string ManyInputMerges(bool repeated, const std::string& misreadChild = "")
   return primitives + MergeOf(squares);
 }
 
-// A named input reads the latest earlier primitive with that result name, and a name no earlier
-// primitive has reads the previous result, the source graphic for the first primitive. A keyword
-// input reads the standard input even when a primitive's result has the keyword's name. The engine
-// resolves each name to the position of the primitive that produces it once per execution and
-// keeps results by that position, so each graph here must render exactly like the same graph with
-// every result named once, whole and split into tiles, which start their results afresh. The
-// input-derived default subregion follows the same resolution, and a graph with more inputs than
-// the execution keeps inline resolves the same way. Each case also differs from what a wrong
-// resolution would draw, or it could not tell the two apart.
-TEST_F(RendererGeodeTest, NamedInputsReadTheLatestEarlierPrimitiveWithThatName) {
-  struct Case {
-    std::string_view name;
-    std::string_view sharedNames;  //!< Graph whose result names repeat or are missing.
-    std::string_view uniqueNames;  //!< The same graph with every result named once.
-    std::string_view misread;      //!< What a wrong resolution of the names would draw.
-  };
+/// One filter graph written in the ways the named input test compares.
+struct NamedInputsCase {
+  std::string name;
+  std::string sharedNames;  //!< Graph whose result names repeat or are missing.
+  std::string uniqueNames;  //!< The same graph with every result named once.
+  std::string misread;      //!< What a wrong resolution of the names would draw.
+};
+
+/// Prints the case name for a failing case. @param os Output stream. @param value Case to print.
+std::ostream& operator<<(std::ostream& os, const NamedInputsCase& value) {
+  return os << value.name;
+}
+
+/// Graphs of the named input test.
+std::vector<NamedInputsCase> NamedInputsCases() {
   const std::string manyInputs = ManyInputMerges(/*repeated=*/true);
   const std::string fewInputs = ManyInputMerges(/*repeated=*/false);
   const std::string manyInputsMisread = ManyInputMerges(/*repeated=*/false, "square0");
-  const std::array<Case, 8> cases = {{
+  return {
       {"redefined_name",
        R"(<feOffset in="SourceGraphic" dx="6" dy="2" result="a"/>
           <feGaussianBlur in="SourceGraphic" stdDeviation="1.5" result="a"/>
@@ -2014,38 +2013,54 @@ TEST_F(RendererGeodeTest, NamedInputsReadTheLatestEarlierPrimitiveWithThatName) 
           <feMorphology operator="dilate" radius="1"/>
           <feOffset dx="3" dy="1" result="chain"/>
           <feComposite in="chain" in2="chain" operator="arithmetic" k2="0.5" k3="0.7"/>)"},
-  }};
-  constexpr uint32_t kTileExtent = 32;
-  for (const Case& testCase : cases) {
-    SCOPED_TRACE(testCase.name);
-    const std::string label(testCase.name);
-    const RendererBitmap expected = RenderOnFreshDevice(FilteredShapesSvg(testCase.uniqueNames));
-    editor::tests::BitmapGoldenCompareParams signalParams =
-        editor::tests::PixelmatchIdentityParams();
-    signalParams.maxMismatchedPixels = std::numeric_limits<int>::max();
-    RendererBitmap transparent = expected;
-    std::fill(transparent.pixels.begin(), transparent.pixels.end(), uint8_t{0});
-    int drawnPixels = -1;
-    editor::tests::CompareBitmapToBitmap(expected, transparent, "named_inputs_drawn_" + label,
-                                         signalParams, &drawnPixels);
-    ASSERT_THAT(drawnPixels, testing::Gt(0))
-        << "Premise: the graph with every result named once must draw";
-    int misreadPixels = -1;
-    editor::tests::CompareBitmapToBitmap(RenderOnFreshDevice(FilteredShapesSvg(testCase.misread)),
-                                         expected, "named_inputs_premise_" + label, signalParams,
-                                         &misreadPixels);
-    ASSERT_THAT(misreadPixels, testing::Gt(0))
-        << "Premise: a wrong resolution of the names must change the rendering";
-
-    editor::tests::CompareBitmapToBitmap(
-        RenderOnFreshDevice(FilteredShapesSvg(testCase.sharedNames)), expected,
-        "named_inputs_" + label, editor::tests::PixelmatchIdentityParams());
-    editor::tests::CompareBitmapToBitmap(
-        RenderOnFreshDevice(FilteredShapesSvg(testCase.sharedNames), kTileExtent),
-        RenderOnFreshDevice(FilteredShapesSvg(testCase.uniqueNames), kTileExtent),
-        "named_inputs_tiled_" + label, editor::tests::PixelmatchIdentityParams());
-  }
+  };
 }
+
+class NamedInputsTest : public RendererGeodeTest,
+                        public testing::WithParamInterface<NamedInputsCase> {};
+
+// A named input reads the latest earlier primitive with that result name, and a name no earlier
+// primitive has reads the previous result, the source graphic for the first primitive. A keyword
+// input reads the standard input even when a primitive's result has the keyword's name. The engine
+// resolves each name to the position of the primitive that produces it once per execution and
+// keeps results by that position, so each graph here must render exactly like the same graph with
+// every result named once, whole and split into tiles, which start their results afresh. The
+// input-derived default subregion follows the same resolution, and a graph with more inputs than
+// the execution keeps inline resolves the same way. Each case also differs from what a wrong
+// resolution would draw, or it could not tell the two apart. Every rendering gets a device of
+// its own, which is slow, so each graph is a case with a time limit of its own.
+TEST_P(NamedInputsTest, ReadTheLatestEarlierPrimitiveWithThatName) {
+  const NamedInputsCase& testCase = GetParam();
+  const std::string& label = testCase.name;
+  constexpr uint32_t kTileExtent = 32;
+  const RendererBitmap expected = RenderOnFreshDevice(FilteredShapesSvg(testCase.uniqueNames));
+  editor::tests::BitmapGoldenCompareParams signalParams = editor::tests::PixelmatchIdentityParams();
+  signalParams.maxMismatchedPixels = std::numeric_limits<int>::max();
+  RendererBitmap transparent = expected;
+  std::fill(transparent.pixels.begin(), transparent.pixels.end(), uint8_t{0});
+  int drawnPixels = -1;
+  editor::tests::CompareBitmapToBitmap(expected, transparent, "named_inputs_drawn_" + label,
+                                       signalParams, &drawnPixels);
+  ASSERT_THAT(drawnPixels, testing::Gt(0))
+      << "Premise: the graph with every result named once must draw";
+  int misreadPixels = -1;
+  editor::tests::CompareBitmapToBitmap(RenderOnFreshDevice(FilteredShapesSvg(testCase.misread)),
+                                       expected, "named_inputs_premise_" + label, signalParams,
+                                       &misreadPixels);
+  ASSERT_THAT(misreadPixels, testing::Gt(0))
+      << "Premise: a wrong resolution of the names must change the rendering";
+
+  editor::tests::CompareBitmapToBitmap(RenderOnFreshDevice(FilteredShapesSvg(testCase.sharedNames)),
+                                       expected, "named_inputs_" + label,
+                                       editor::tests::PixelmatchIdentityParams());
+  editor::tests::CompareBitmapToBitmap(
+      RenderOnFreshDevice(FilteredShapesSvg(testCase.sharedNames), kTileExtent),
+      RenderOnFreshDevice(FilteredShapesSvg(testCase.uniqueNames), kTileExtent),
+      "named_inputs_tiled_" + label, editor::tests::PixelmatchIdentityParams());
+}
+
+INSTANTIATE_TEST_SUITE_P(FilterGraphs, NamedInputsTest, testing::ValuesIn(NamedInputsCases()),
+                         [](const auto& info) { return info.param.name; });
 
 /// A document whose markers sit inside \p depth nested viewports turned by one rotation, one
 /// marker on each of the \p placements vertices of a polyline. Every viewport and every marker
