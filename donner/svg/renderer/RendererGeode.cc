@@ -4789,6 +4789,8 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
     bool drawsNothing = false;
     /// Intersection of every valid `pixelRect`; none when no entry has one.
     std::optional<Box2d> scissor;
+    /// Intersection of the \ref ClipStackEntry::bounds of every entry.
+    Box2d bounds = UnclippedBounds();
     ActiveClipPolygon polygon;
     /// Mask of the topmost entry that has one; both null when none does. They name the same
     /// objects as that entry's \ref ClipStackEntry::maskResolveTextureHandle and view, which stay
@@ -4818,6 +4820,10 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
     bool boundsFallbackWhenStacked = false;
     /// The clip's bounded geometry is proven disjoint from the active target.
     bool knownEmpty = false;
+    /// The \ref ClipBounds of the clip, which tell whether something under it can be seen.
+    Box2d bounds = UnclippedBounds();
+    /// Count of refusals for the masks when the clip was in place.
+    std::uint64_t refusalsBefore = 0;
     /// The clip's coverage could not be produced, so nothing under it draws.
     bool allocationRejected = false;
     Vector2d polygonCorners[4];
@@ -6584,10 +6590,10 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
   static ClipFold FoldClipEntry(const ClipFold& below, const ClipStackEntry& entry,
                                 uint64_t& intersections, ClipVertices* overflowPolygon = nullptr) {
     ClipFold fold = below;
+    fold.bounds = intersectRectangles(fold.bounds, entry.bounds);
     if (entry.maskResolveViewHandle != nullptr) {
-      // Only the topmost path-clip mask is bound; nested path-clip intersections are a TODO
-      // (would need multiple clip-mask bindings in the fragment shader or a per-clip
-      // compositing pass).
+      // INVARIANT: A clip mask is built with the coverage of the mask below it, so the topmost one
+      // stands for all of them.
       fold.maskTexture = entry.maskResolveTextureHandle;
       fold.maskView = entry.maskResolveViewHandle;
     }
@@ -6611,7 +6617,6 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
     }
     FoldClipPolygon(fold.polygon, entry, intersections, overflowPolygon);
     if (fold.polygon.empty) {
-      // The stacked polygons do not overlap, so nothing under them draws.
       fold.drawsNothing = true;
     }
     return fold;
@@ -11620,25 +11625,13 @@ void RendererGeode::popTransform() {
 }
 
 void RendererGeode::pushClip(const ResolvedClip& clip) {
-  // Flush the batch before a state change - a subsequent
-  // drawPath inside the new clip is no longer "batch-compatible"
-  // with the pending run from the outer clip region.
+  // INVARIANT: Draw the batch first. It belongs to the outer clips, and its refusals must not count
+  // as refusals under this one.
   impl_->flushPendingBatch();
 
-  // Rectangular clip (the nested-`<svg>` viewport, `overflow: hidden`, and
-  // `<image>` dest-rect cases) is implemented via the WebGPU scissor rect, with
-  // the shaders covering the pixels that edges between pixels cross
-  // (plus the convex polygon clip for non-axis-aligned ancestors).
-  // A clip-path that is one rectangle along the pixel grid joins them; every other one is
-  // implemented via the mask pipeline below.
-  // `<mask>` alpha masks run through the mask
-  // blit pipeline via `pushMaskLayer` - by the time `pushClip` runs the
-  // mask is already composed upstream, so there's nothing to do for
-  // `clip.mask` here.
-
-  // Compose the incoming clip rect (in user-space) with the current
-  // transform to get pixel-space coordinates, then push onto the stack.
-  // The active scissor is the INTERSECTION of everything on the stack.
+  // INVARIANT: The clip rectangle and a clip path that is one rectangle along the pixel grid become
+  // the scissor rectangle, or a polygon if the rectangle is turned. Every other clip path becomes a
+  // mask texture. `clip.mask` is not used, because the driver draws masks with `pushMask`.
   Impl::ClipStackEntry entry;
   if (!impl_->initializeClipEntry(clip, entry)) {
     return;
@@ -11661,18 +11654,24 @@ void RendererGeode::pushClip(const ResolvedClip& clip) {
     }
   }
 
+  entry.bounds = ClipBounds(clip, impl_->deviceFromLocalTransform);
   impl_->pushClipEntry(std::move(entry));
+  impl_->clipStack.back().refusalsBefore = impl_->cssMaskWorkBudget->refusals;
   impl_->updateEncoderScissor();
 }
 
 void RendererGeode::popClip() {
-  // Flush before popping so the batched draws stay
-  // inside the clip region they were accumulated under.
+  // INVARIANT: Draw the batch first, because it belongs to this clip.
   impl_->flushPendingBatch();
 
   if (!impl_->clipStack.empty()) {
-    // Every draw under this clip is recorded, so a later clip of this frame may take its masks.
+    // INVARIANT: Every draw under this clip is recorded, so a later clip of this frame may take its
+    // masks, and the count of refusals has all of the draws.
     Impl::ClipStackEntry& entry = impl_->clipStack.back();
+    const PaintLossScope losses(
+        *impl_->cssMaskWorkBudget,
+        IsVisibleOnSurface(entry.fold.bounds, Transform2d(), impl_->targetSize()),
+        entry.refusalsBefore);
     for (auto& release : entry.maskLayerTextures) {
       if (impl_->frameRecordingAbandoned) {
         impl_->retainTextureAfterAbandonedFrame(std::move(release.texture), release.desc);

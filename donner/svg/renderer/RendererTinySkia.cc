@@ -2319,7 +2319,9 @@ void RendererTinySkia::pushClip(const ResolvedClip& clip) {
   }
 
   std::optional<Box2d> deviceRect = RectangularClipInDevice(clip, deviceFromLocalTransform_);
+  Box2d bounds = ClipBounds(clip, deviceFromLocalTransform_);
   if (const auto& outer = clipStack_.back()) {
+    bounds = IntersectClipRects(bounds, outer->bounds);
     if (deviceRect && outer->deviceRect) {
       deviceRect = IntersectClipRects(*deviceRect, *outer->deviceRect);
     } else {
@@ -2332,7 +2334,8 @@ void RendererTinySkia::pushClip(const ResolvedClip& clip) {
     drawRectIntoMask(*clipMask, *deviceRect, Transform2d(), antialias_, *polygonBudget_);
   }
 
-  currentClipMask_ = ClipMask{std::move(*clipMask), deviceRect};
+  currentClipMask_ =
+      ClipMask{std::move(*clipMask), deviceRect, bounds, cssMaskWorkBudget_->refusals};
   // INVARIANT: clipEpochStack_ already holds the epoch that this clip replaced, so the depth of the
   // clip is one less than its size.
   clipEpoch_ = assignClipEpoch(clipEpochStack_.size() - 1);
@@ -2346,6 +2349,13 @@ void RendererTinySkia::popClip() {
   }
 
   if (clipRestoreStack_.back()) {
+    if (currentClipMask_.has_value()) {
+      const PaintLossScope losses(
+          *cssMaskWorkBudget_,
+          IsVisibleOnSurface(currentClipMask_->bounds, Transform2d(),
+                             Vector2d(currentPixmap().width(), currentPixmap().height())),
+          currentClipMask_->refusalsBefore);
+    }
     currentClipMask_ = std::move(clipStack_.back());
   }
   clipStack_.pop_back();
