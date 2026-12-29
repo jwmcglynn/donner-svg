@@ -882,6 +882,44 @@ TEST(EditorShellTest, DragMutationWaitsForQueuedRenderToConsumeItsDocument) {
               testing::Eq(Transform2d::Translate(Vector2d(40.0, 20.0))));
 }
 
+TEST(EditorShellTest, SourcePaneUndoDuringARenderDoesNotFlushAReleasedDrag) {
+  gui::EditorWindow& window = AcquireReusableHiddenWindow();
+  if (!window.valid()) {
+    GTEST_SKIP() << "GL-backed hidden editor window is unavailable on this host";
+  }
+  EditorShell shell(window, OptionsWithSource(kInitialSvg, "initial.svg"));
+  ASSERT_THAT(shell.valid(), testing::IsTrue());
+  EditorShellTestAccess::ConfigureViewport(shell, Box2d::FromXYWH(0.0, 0.0, 120.0, 80.0));
+  EditorApp& app = EditorShellTestAccess::App(shell);
+  const auto target = app.document().document().querySelector("#target");
+  ASSERT_THAT(target, testing::Ne(std::nullopt));
+  app.setSelection(*target);
+  ASSERT_THAT(EditorShellTestAccess::BeginSelectedShapeDrag(
+                  shell, Vector2d(20.0, 20.0), Box2d::FromXYWH(10.0, 12.0, 40.0, 24.0)),
+              testing::IsTrue());
+  const std::uint64_t submittedVersion = app.document().currentFrameVersion();
+  // The render holds before it takes the document. A flush would then succeed, and the test does
+  // not have to wait for one that blocks.
+  RenderWorker& renderer = EditorShellTestAccess::BeginHeldRender(shell);
+  ASSERT_THAT(renderer.isBusy(), testing::IsTrue());
+  ASSERT_THAT(EditorShellTestAccess::MoveSelectedShapeDrag(shell, Vector2d(60.0, 40.0)),
+              testing::IsFalse());
+  EditorShellTestAccess::EndSelectedShapeDrag(shell, Vector2d(60.0, 40.0));
+  ASSERT_THAT(app.document().hasPendingMutations(), testing::IsTrue());
+
+  EditorShellTestAccess::ApplyMenuHistoryActions(shell, MenuBarActions{.undo = true},
+                                                 /*sourcePaneFocused=*/true);
+
+  EXPECT_THAT(app.document().hasPendingMutations(), testing::IsTrue());
+  EXPECT_EQ(app.document().currentFrameVersion(), submittedVersion);
+  EXPECT_EQ(EditorShellTestAccess::PendingHistoryActionCount(shell), 1u);
+
+  renderer.setReplayDocumentAccessBlockedForTesting(false);
+  renderer.cancelInFlight();
+  EXPECT_THAT(tests::WaitForNoRenderInFlight(renderer), testing::IsTrue());
+  std::ignore = renderer.pollResult();
+}
+
 TEST(EditorShellTest, CoalescedFinalPointerAndReleaseCommitTheFinalPoseAndUndo) {
   gui::EditorWindow& window = AcquireReusableHiddenWindow();
   if (!window.valid()) {
