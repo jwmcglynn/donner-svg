@@ -368,8 +368,10 @@ TEST(DocumentParityTests, CareCase_TextThatBecomesOneEntityReference) {
 }
 
 TEST(DocumentParityTests, CareCase_AdjacentTextNodesEqualSingleCoalescedTextNode) {
-  SVGDocument edited = MustParseSVG(R"(<svg xmlns="http://www.w3.org/2000/svg"><g id="g"/></svg>)");
-  SVGDocument fresh = MustParseSVG(R"(<svg xmlns="http://www.w3.org/2000/svg"><g id="g"/></svg>)");
+  SVGDocument edited =
+      MustParseSVG(R"(<svg xmlns="http://www.w3.org/2000/svg"><g id="g"><rect/></g></svg>)");
+  SVGDocument fresh =
+      MustParseSVG(R"(<svg xmlns="http://www.w3.org/2000/svg"><g id="g"><rect/></g></svg>)");
 
   auto editedG = edited.xmlDocument().root().firstChild()->firstChild();
   auto freshG = fresh.xmlDocument().root().firstChild()->firstChild();
@@ -378,12 +380,16 @@ TEST(DocumentParityTests, CareCase_AdjacentTextNodesEqualSingleCoalescedTextNode
 
   xml::XMLDocument editedXml = edited.xmlDocument();
   xml::XMLDocument freshXml = fresh.xmlDocument();
-  editedG->appendChild(xml::XMLNode::CreateDataNode(editedXml, "hel"));
-  editedG->appendChild(xml::XMLNode::CreateDataNode(editedXml, "lo"));
-  freshG->appendChild(xml::XMLNode::CreateDataNode(freshXml, "hello"));
+  const auto editedRect = editedG->firstChild();
+  EXPECT_TRUE(editedG->insertBefore(xml::XMLNode::CreateDataNode(editedXml, "hel"), editedRect)
+                  .has_value());
+  EXPECT_TRUE(
+      editedG->insertBefore(xml::XMLNode::CreateDataNode(editedXml, "lo"), editedRect).has_value());
+  EXPECT_TRUE(
+      freshG->insertBefore(xml::XMLNode::CreateDataNode(freshXml, "hello"), freshG->firstChild())
+          .has_value());
 
   DocumentParityOptions opts;
-  opts.checkPreparedRenderState = false;
   opts.checkNodePositions = false;
   opts.checkRevision = false;
   ExpectParityOk(CompareDocumentsParity(edited, fresh, edited.handle()->revision(), opts));

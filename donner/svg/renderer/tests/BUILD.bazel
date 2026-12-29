@@ -2511,6 +2511,7 @@ donner_cc_library(
     visibility = ["//donner/svg/tests:__pkg__"],
     deps = [
         "//donner/base",
+        "//donner/base/xml:xml_node_type",
         "//donner/svg",
         "//donner/svg/components",
     ],
