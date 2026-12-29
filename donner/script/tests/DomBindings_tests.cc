@@ -208,6 +208,11 @@ INSTANTIATE_TEST_SUITE_P(
                        "4px,auto,cx: 4px; rx: auto; width: 5%;"},
         ExpressionCase{"InvalidGeometryValue",
                        "(a.style.r = '5px', a.style.r = '-5px', a.style.r = 7, a.style.r)", "5px"},
+        ExpressionCase{"InvalidGeometryInAttribute",
+                       "(a.setAttribute('style', 'r: -5px; fill: red'),"
+                       " [a.style.r, a.getAttribute('style'),"
+                       "  (a.style.fill = 'blue', a.getAttribute('style'))])",
+                       ",r: -5px; fill: red,fill: blue;"},
         ExpressionCase{"StopOpacity",
                        "(a.style.stopOpacity = 0.5,"
                        " [a.style['stop-opacity'], a.style.getPropertyValue('stop-opacity')])",
@@ -255,8 +260,8 @@ INSTANTIATE_TEST_SUITE_P(
         ExpressionCase{"CustomProperty",
                        "(a.style.setProperty('--My-x', ' 1 '), a.style.getPropertyValue('--My-x'))",
                        "1"},
-        ExpressionCase{"CssText", "(a.style.cssText = 'fill:red;x:y', a.getAttribute('style'))",
-                       "fill: red; x: y;"},
+        ExpressionCase{"CssText", "(a.style.cssText = 'fill:red;other:y', a.getAttribute('style'))",
+                       "fill: red; other: y;"},
         ExpressionCase{"CssTextWithInvalidValue",
                        "(a.style.cssText = 'fill: notacolor; stroke: red', a.style.cssText)",
                        "stroke: red;"},
