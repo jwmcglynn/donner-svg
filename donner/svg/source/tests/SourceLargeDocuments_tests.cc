@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <cstddef>
+#include <cstdint>
 #include <optional>
 #include <ostream>
 #include <string>
@@ -26,6 +27,7 @@ namespace {
 using testing::Eq;
 using testing::IsEmpty;
 using testing::Not;
+using testing::Optional;
 
 SVGElement Find(SVGDocument& document, std::string_view selector) {
   return document.querySelector(selector).value();
@@ -83,16 +85,23 @@ std::string OneLessOnTheElement() {
   return InSvg("<r id=\"r\"" + element.substr(2));
 }
 
-std::string OneLessInTheDocument() {
-  // The namespace of the root element and the ID are attributes as well.
-  std::string content = "<r id=\"r\"/>";
-  std::size_t remaining = kMaximumTotalAttributes - 3;
+/// A source with elements between \p before and \p after that leave room for \p free attributes in
+/// the document. \p used is the number of attributes in \p before and \p after.
+std::string SourceWithRoomFor(std::size_t free, std::string_view before, std::size_t used,
+                              std::string_view after = "") {
+  std::string content(before);
+  // The namespace of the root element is an attribute as well.
+  std::size_t remaining = kMaximumTotalAttributes - 1 - used - free;
   while (remaining > 0) {
     const std::size_t count = std::min(remaining, kMaximumElementAttributes);
     content += ElementWithAttributes(count);
     remaining -= count;
   }
-  return InSvg(content);
+  return InSvg(content + std::string(after));
+}
+
+std::string OneLessInTheDocument() {
+  return SourceWithRoomFor(1, "<r id=\"r\"/>", 1);
 }
 
 class AttributeLimitTest : public testing::TestWithParam<AttributeCase> {
@@ -145,6 +154,108 @@ INSTANTIATE_TEST_SUITE_P(Limits, AttributeLimitTest,
                            return info.param.name;
                          });
 
+/// An edit that adds attributes together with other text.
+struct TotalAttributesCase {
+  std::string name;
+  std::string content;   ///< Content in front of the elements that fill the document.
+  std::size_t used = 0;  ///< Attributes in \ref content.
+  TextEdit edit;
+  std::size_t added = 0;  ///< Attributes that \ref edit adds.
+
+  friend std::ostream& operator<<(std::ostream& os, const TotalAttributesCase& param) {
+    return os << param.name;
+  }
+};
+
+class TotalAttributeLimitTest : public testing::TestWithParam<TotalAttributesCase> {
+protected:
+  static std::string source(std::size_t free) {
+    return SourceWithRoomFor(free, GetParam().content, GetParam().used);
+  }
+};
+
+TEST_P(TotalAttributeLimitTest, AcceptsAsManyAsAFileCanHave) {
+  const std::string before = source(GetParam().added);
+  const std::string expected = ApplyToText(before, GetParam().edit);
+  ASSERT_THAT(OpenError(expected), Eq(std::nullopt));
+  SourceView view = OpenView(before);
+
+  EXPECT_THAT(ApplyToPane(view, GetParam().edit), IsAccepted());
+
+  EXPECT_THAT(FirstDifference(view.sourceText(), expected), Eq(std::nullopt));
+  EXPECT_TRUE(view.verifyLengthSumsForTesting());
+}
+
+TEST_P(TotalAttributeLimitTest, KeepsOneMoreAsADraft) {
+  const std::string before = source(GetParam().added - 1);
+  ASSERT_THAT(OpenError(ApplyToText(before, GetParam().edit)), Not(Eq(std::nullopt)));
+  SourceView view = OpenView(before);
+  const std::uint64_t revision = view.document().handle()->revision();
+
+  EXPECT_THAT(ApplyToPane(view, GetParam().edit), IsLimitDraft());
+
+  EXPECT_THAT(FirstDifference(view.sourceText(), before), Eq(std::nullopt));
+  EXPECT_THAT(view.document().handle()->revision(), Eq(revision));
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    Edits, TotalAttributeLimitTest,
+    testing::Values(
+        TotalAttributesCase{
+            "NewElement", "<g id=\"g\"><c/></g>", 1, {"<c/>", "<c/><e a=\"1\" b=\"2\"/>"}, 2},
+        // The elements that fill the document stay, so their attributes count only once.
+        TotalAttributesCase{"NewElementAtTheEnd", "", 0, {"</svg>", "<e a=\"1\"/></svg>"}, 1},
+        TotalAttributesCase{"ContentWithTheTagEnd",
+                            "<g id=\"g\"/>",
+                            1,
+                            {"id=\"g\"/>", "id=\"g\" c=\"1\"><e a=\"1\" b=\"2\"/></g>"},
+                            3},
+        TotalAttributesCase{"TextThatBecomesAttributes",
+                            "<g id=\"g\"> b=\"2\" c=\"3\"></g>",
+                            1,
+                            {"id=\"g\">", "id=\"g\""},
+                            2}),
+    [](const testing::TestParamInfo<TotalAttributesCase>& info) { return info.param.name; });
+
+TEST(TotalAttributeLimit, RemovedAttributesMakeRoomForNewContent) {
+  const std::string source = SourceWithRoomFor(0, "<g id=\"g\" b=\"2\"/>", 2);
+  const TextEdit edit{" b=\"2\"/>", "><e a=\"1\"/></g>"};
+  SourceView view = OpenView(source);
+
+  EXPECT_THAT(ApplyToPane(view, edit), IsAccepted());
+
+  EXPECT_THAT(FirstDifference(view.sourceText(), ApplyToText(source, edit)), Eq(std::nullopt));
+}
+
+/// The attributes of an element with a new name and of its children do not count twice.
+TEST(TotalAttributeLimit, FullGroupCanBeRenamed) {
+  const std::string source = SourceWithRoomFor(0, "<g id=\"g\"><c id=\"c\"/>", 2, "</g>");
+  const TextEdit closingTag{"</g>", "</a>"};
+  const TextEdit openingTag{"<g ", "<a "};
+  SourceView view = OpenView(source);
+  const SVGElement child = Find(view.document(), "#c");
+
+  EXPECT_THAT(ApplyToPane(view, closingTag), IsSyntaxDraft());
+  EXPECT_THAT(ApplyToPane(view, openingTag), IsAccepted());
+
+  EXPECT_THAT(
+      FirstDifference(view.sourceText(), ApplyToText(ApplyToText(source, closingTag), openingTag)),
+      Eq(std::nullopt));
+  EXPECT_THAT(view.document().querySelector("a > #c"), Optional(IsElement(child)));
+}
+
+TEST(TotalAttributeLimit, MoveIsPossibleInAFullDocument) {
+  const std::string group = "<g id=\"g\"><!--c--><e b=\"1\"/></g>";
+  const std::string source = SourceWithRoomFor(0, group + "<g id=\"to\"></g>", 3);
+  SourceView view = OpenView(source);
+
+  EXPECT_THAT(Find(view.document(), "#to").appendChild(Find(view.document(), "#g")), Succeeds());
+
+  const std::string expected =
+      ApplyToText(source, {group + "<g id=\"to\"></g>", "<g id=\"to\">" + group + "</g>"});
+  EXPECT_THAT(FirstDifference(view.sourceText(), expected), Eq(std::nullopt));
+}
+
 TEST(RaisedLimits, AllowMoreDepthThanTheDefault) {
   SourceView::Options options;
   options.parseOptions.maximumTreeDepth = 300;
@@ -162,18 +273,53 @@ TEST(RaisedLimits, AllowMoreDepthThanTheDefault) {
 }
 
 /// A way to put \p tree into the root element, which has the only child `#old`.
-struct DeepTreeCase {
+struct InsertionCase {
   std::string name;
   Expected<void, DomError> (*insert)(SourceView& view, const SVGElement& tree);
   std::string before;  ///< Content in front of the tree afterwards.
   std::string after;   ///< Content behind it.
 
-  friend std::ostream& operator<<(std::ostream& os, const DeepTreeCase& param) {
+  friend std::ostream& operator<<(std::ostream& os, const InsertionCase& param) {
     return os << param.name;
   }
 };
 
-class DeepTreeTest : public testing::TestWithParam<DeepTreeCase> {
+const std::vector<InsertionCase>& Insertions() {
+  static const std::vector<InsertionCase> kInsertions = {
+      InsertionCase{"AppendChild",
+                    [](SourceView& view, const SVGElement& tree) {
+                      return view.document().svgElement().appendChild(tree);
+                    },
+                    "<g id=\"old\"/>", ""},
+      InsertionCase{"InsertBefore",
+                    [](SourceView& view, const SVGElement& tree) {
+                      return view.document().svgElement().insertBefore(
+                          tree, Find(view.document(), "#old"));
+                    },
+                    "", "<g id=\"old\"/>"},
+      InsertionCase{"ReplaceChild",
+                    [](SourceView& view, const SVGElement& tree) {
+                      return view.document().svgElement().replaceChild(
+                          tree, Find(view.document(), "#old"));
+                    },
+                    "", ""},
+      InsertionCase{"ReplaceElements",
+                    [](SourceView& view, const SVGElement& tree) {
+                      const std::vector<SourceView::ElementReplacement> replacements{
+                          {.parent = view.document().svgElement(),
+                           .original = Find(view.document(), "#old"),
+                           .replacement = tree}};
+                      return view.replaceElements(replacements);
+                    },
+                    "", ""}};
+  return kInsertions;
+}
+
+std::string InsertionName(const testing::TestParamInfo<InsertionCase>& info) {
+  return info.param.name;
+}
+
+class DeepTreeTest : public testing::TestWithParam<InsertionCase> {
 protected:
   /// The root element and the elements in each other below it are as deep as a file may be.
   const int groups_ = static_cast<int>(SourceView::Options().parseOptions.maximumTreeDepth) - 1;
@@ -202,35 +348,45 @@ TEST_P(DeepTreeTest, IsInsertedLikeAFileContainsIt) {
   EXPECT_THAT(DifferencesFromFreshParse(view, 0), IsEmpty());
 }
 
-INSTANTIATE_TEST_SUITE_P(
-    Insertions, DeepTreeTest,
-    testing::Values(DeepTreeCase{"AppendChild",
-                                 [](SourceView& view, const SVGElement& tree) {
-                                   return view.document().svgElement().appendChild(tree);
-                                 },
-                                 "<g id=\"old\"/>", ""},
-                    DeepTreeCase{"InsertBefore",
-                                 [](SourceView& view, const SVGElement& tree) {
-                                   return view.document().svgElement().insertBefore(
-                                       tree, Find(view.document(), "#old"));
-                                 },
-                                 "", "<g id=\"old\"/>"},
-                    DeepTreeCase{"ReplaceChild",
-                                 [](SourceView& view, const SVGElement& tree) {
-                                   return view.document().svgElement().replaceChild(
-                                       tree, Find(view.document(), "#old"));
-                                 },
-                                 "", ""},
-                    DeepTreeCase{"ReplaceElements",
-                                 [](SourceView& view, const SVGElement& tree) {
-                                   const std::vector<SourceView::ElementReplacement> replacements{
-                                       {.parent = view.document().svgElement(),
-                                        .original = Find(view.document(), "#old"),
-                                        .replacement = tree}};
-                                   return view.replaceElements(replacements);
-                                 },
-                                 "", ""}),
-    [](const testing::TestParamInfo<DeepTreeCase>& info) { return info.param.name; });
+INSTANTIATE_TEST_SUITE_P(Insertions, DeepTreeTest, testing::ValuesIn(Insertions()), InsertionName);
+
+/// A new element that gets its attributes before it is inserted.
+class NewElementAttributesTest : public testing::TestWithParam<InsertionCase> {
+protected:
+  static SVGElement NewElement(SVGDocument& document, std::size_t attributes) {
+    SVGElement element = SVGElement::CreateElement(document, "g").value();
+    for (std::size_t i = 0; i < attributes; ++i) {
+      const std::string name = "a" + std::to_string(i);
+      EXPECT_THAT(element.setAttribute(std::string_view(name), ""), Succeeds());
+    }
+    return element;
+  }
+};
+
+TEST_P(NewElementAttributesTest, AsManyAsAFileCanHaveAreInserted) {
+  SourceView view = OpenView(InSvg("<g id=\"old\"/>"));
+  const SVGElement element = NewElement(view.document(), kMaximumElementAttributes);
+
+  EXPECT_THAT(GetParam().insert(view, element), Succeeds());
+
+  EXPECT_THAT(OpenError(view.sourceText()), Eq(std::nullopt));
+}
+
+/// With one attribute more, the written text could not be opened again.
+TEST_P(NewElementAttributesTest, OneMoreIsRefused) {
+  const std::string source = InSvg("<g id=\"old\"/>");
+  SourceView view = OpenView(source);
+  const SVGElement element = NewElement(view.document(), kMaximumElementAttributes + 1);
+
+  EXPECT_THAT(GetParam().insert(view, element), Not(Succeeds()));
+
+  EXPECT_THAT(FirstDifference(view.sourceText(), source), Eq(std::nullopt));
+  EXPECT_THAT(element.parentElement(), Eq(std::nullopt));
+  EXPECT_THAT(OpenError(view.sourceText()), Eq(std::nullopt));
+}
+
+INSTANTIATE_TEST_SUITE_P(Insertions, NewElementAttributesTest, testing::ValuesIn(Insertions()),
+                         InsertionName);
 
 }  // namespace
 }  // namespace donner::svg::source
