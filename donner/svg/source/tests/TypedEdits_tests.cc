@@ -487,7 +487,9 @@ TEST_P(RootNamespaceEditTest, IsADraftUntilItIsUndone) {
           .start = start, .end = start + edit.replacement.size(), .replacement = edit.needle}),
       IsAccepted());
   EXPECT_THAT(view.paneText(), Eq(source));
-  EXPECT_THAT(DifferencesAfterSourceEdits(view, 0), IsEmpty());
+  EXPECT_THAT(view.document().handle()->revision(), Eq(before.revision));
+  EXPECT_THAT(DifferencesInContent(view), IsEmpty());
+  EXPECT_THAT(DifferencesInNodes(view), IsEmpty());
 }
 
 INSTANTIATE_TEST_SUITE_P(
