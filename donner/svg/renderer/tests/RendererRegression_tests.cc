@@ -19801,6 +19801,71 @@ TEST_F(RendererRegressionTests, MaskLayersDrawWhatFollowsAnInvisibleLoss) {
   }
 }
 
+/// A shape that cannot be drawn is no loss under a clip that leaves nothing visible. The shapes
+/// after it are still drawn, whether they hide the content or show it.
+TEST_F(RendererRegressionTests, MaskLayersDrawWhatFollowsALossUnderAnEmptyClip) {
+  const std::string lost =
+      R"svg(<path d="M-1e39 -1e39H1e39V1e39H-1e39Z"/><rect width="1" height="1"/>)svg";
+  struct ClippedLoss {
+    std::string_view name;
+    std::string element;
+  };
+  const ClippedLoss kLosses[] = {
+      {"clip", R"svg(<g clip-path="url(#empty)">)svg" + lost + "</g>"},
+      {"layer_in_a_clip",
+       R"svg(<g clip-path="url(#empty)"><g opacity="0.5">)svg" + lost + "</g></g>"},
+      {"clips_that_do_not_overlap",
+       R"svg(<g clip-path="url(#left)"><g clip-path="url(#right)">)svg" + lost + "</g></g>"},
+      {"viewport_outside_the_surface",
+       R"svg(<svg x="100" width="8" height="8">)svg" + lost + "</svg>"},
+  };
+  struct LastShape {
+    std::string_view name;
+    std::string_view first;
+    std::string_view last;
+    std::string_view expected;  ///< Content of a document that looks the same.
+  };
+  constexpr LastShape kLastShapes[] = {
+      {"black", R"svg(<rect width="64" height="64" fill="white"/>)svg",
+       R"svg(<rect width="64" height="64" fill="black"/>)svg", ""},
+      {"white", R"svg(<rect width="32" height="64" fill="white"/>)svg",
+       R"svg(<rect width="64" height="64" fill="white"/>)svg",
+       R"svg(<rect width="64" height="64" fill="#008000"/>)svg"},
+  };
+  const auto embed = [](const std::string& content) {
+    const std::string source =
+        R"svg(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">)svg" + content +
+        "</svg>";
+    const std::vector<uint8_t> bytes(source.begin(), source.end());
+    return R"svg(<image width="64" height="64" href="data:image/svg+xml;base64,)svg" +
+           EncodeBase64Data(bytes) + R"svg("/>)svg";
+  };
+  for (const ClippedLoss& loss : kLosses) {
+    for (const LastShape& shape : kLastShapes) {
+      const std::string rest = std::string(kEmptyClips) + loss.element + std::string(shape.last);
+      const RendererBitmap expected = ImageOf(shape.expected);
+      for (const bool embedded : {false, true}) {
+        for (const char* mask : {"url(#m)", "url(#m) luminance", "url(#m), none"}) {
+          for (const ThreadingMode mode :
+               {ThreadingMode::SingleThreaded, ThreadingMode::ConcurrentDom}) {
+            SCOPED_TRACE(testing::Message()
+                         << loss.name << ", " << shape.name << ", " << mask << ", embedded "
+                         << embedded << ", snapshot " << (mode == ThreadingMode::ConcurrentDom));
+            SVGDocument document = ParseSvg(
+                R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">
+                  <mask id="m" maskUnits="userSpaceOnUse" x="0" y="0" width="64" height="64">)svg" +
+                std::string(shape.first) + (embedded ? embed(rest) : rest) +
+                R"svg(</mask><rect width="64" height="64" fill="#008000" style="mask: )svg" + mask +
+                R"svg("/></svg>)svg");
+            document.setThreadingMode(mode);
+            ExpectImageInEachFrame(document, expected, "mask_layers_with_a_loss_under_a_clip");
+          }
+        }
+      }
+    }
+  }
+}
+
 /// The text of a mask shows its `::first-line` and `::first-letter` styles in each kind of mask.
 /// The same text with a `<tspan>` in place of the pseudo-element is the reference.
 TEST_F(RendererRegressionTests, MaskLayersShowFirstLineAndFirstLetterStyles) {
