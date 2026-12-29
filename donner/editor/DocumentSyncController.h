@@ -46,7 +46,8 @@ public:
    *
    * @param app Editor app that holds the document.
    * @param textEditor Source pane to update.
-   * @param sourceDeltas Changes of the source, in the order in which they were made.
+   * @param sourceDeltas Changes of the source, in the order in which they were made. If typed text
+   *   is in the place of one of them, the pane gets none.
    * @return True if the source pane shows the source of the document and the typed text.
    */
   bool mirrorSourceDeltas(EditorApp& app, TextEditor& textEditor,
@@ -103,6 +104,15 @@ private:
   /// @param textEditor Source pane to synchronize.
   /// @return False if there is no document with a source.
   bool mirrorWholeSource(EditorApp& app, TextEditor& textEditor);
+
+  /// \ref mirrorSourceDeltas for several commands. If typed text is in the place of one change, the
+  /// pane gets no change of the same command, but the changes of the others.
+  /// @param app Application that holds the document.
+  /// @param textEditor Source pane to synchronize.
+  /// @param commandDeltas Changes of the source, one entry for each command.
+  /// @return True if the source pane shows the source of the document and the typed text.
+  bool mirrorDeltasOfCommands(EditorApp& app, TextEditor& textEditor,
+                              std::span<const SourceDeltasOfCommand> commandDeltas);
 
   /// Bring the changes of the source since the last call into the pane. If there were too many to
   /// keep, compare the whole source instead.
