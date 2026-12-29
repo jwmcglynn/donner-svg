@@ -15,6 +15,7 @@
 #include <vector>
 
 #include "donner/base/Utf8.h"
+#include "donner/base/tests/BaseTestUtils.h"
 #include "donner/base/tests/OptionalTestUtils.h"
 #include "donner/base/tests/ParseResultTestUtils.h"
 #include "donner/base/xml/components/TreeComponent.h"
@@ -3838,10 +3839,10 @@ TEST(TextEngineScriptedTest, VerticalTextPathCachedLengthUsesOneInlineAdvance) {
       EXPECT_THAT(engine.getComputedTextLength(handle), DoubleEq(advance));
       EXPECT_THAT(engine.getSubStringLength(handle, 0, 1), ::testing::Optional(DoubleEq(advance)));
       if (method == components::TextPathMethod::Stretch) {
-        const Vector2d start = ValueOrTestFailure(engine.getStartPositionOfChar(handle, 0));
-        const Vector2d end = ValueOrTestFailure(engine.getEndPositionOfChar(handle, 0));
-        EXPECT_THAT(end, AllOf(Field("x", &Vector2d::x, DoubleEq(start.x)),
-                               Field("y", &Vector2d::y, DoubleEq(start.y + advance))));
+        EXPECT_THAT(engine.getStartPositionOfChar(handle, 0),
+                    ::testing::Optional(Vector2Near(0.0, 0.0)));
+        EXPECT_THAT(engine.getEndPositionOfChar(handle, 0),
+                    ::testing::Optional(Vector2Near(0.0, advance)));
       }
       const auto& cached = registry.get<components::ComputedTextGeometryComponent>(root);
       ASSERT_THAT(cached.runs, SizeIs(1));

@@ -13674,6 +13674,30 @@ Vector2d CachedTextPathAdvance(const TextGlyph& glyph, bool vertical) {
                   glyph.xAdvance * sine + glyph.yAdvance * cosine);
 }
 
+/// Returns the alignment point of \p glyph, where its advance starts. In vertical text the origin
+/// of the outline is offset from that point.
+Vector2d GlyphAlignmentPoint(const TextRun& run, const TextGlyph& glyph) {
+  const Vector2d position(glyph.xPosition, glyph.yPosition);
+  const double across = isVertical(run.writingMode) ? glyph.verticalCrossOffset : 0.0;
+  const double along = isVertical(run.writingMode)
+                           ? glyph.verticalInlineOffset.value_or(glyph.verticalOriginOffset)
+                           : 0.0;
+  if (!run.onPath) {
+    return position - Vector2d(across, along);
+  }
+  // INVARIANT: On a path, the offset turns with the glyph. The point must be found in glyph space,
+  // or it would leave the path wherever the path is not vertical.
+  const Vector2d glyphPoint = glyph.sideways ? Vector2d(-along, across) : Vector2d(-across, -along);
+  if (run.stretchedTextPath) {
+    const double rotation = glyph.textPathLocalRotateDegrees.value_or(0.0);
+    return MapTextPathPoint(*run.stretchedTextPath, glyph,
+                            Transform2d::Rotate(rotation * MathConstants<double>::kDegToRad)
+                                .transformPosition(glyphPoint))
+        .value_or(position);
+  }
+  return TextRootFromReferenceGlyph(glyph).transformPosition(glyphPoint);
+}
+
 void UpdateRtlCharacterEdges(
     const TextGlyph& glyph, const Vector2d& start,
     components::ComputedTextGeometryComponent::CharacterGeometry& character, bool vertical) {
@@ -13700,10 +13724,7 @@ void UpdateRtlCharacterEdges(
 void UpdateCachedCharacterGeometry(
     const TextRun& run, const TextGlyph& glyph, bool vertical,
     components::ComputedTextGeometryComponent::CharacterGeometry& charGeom) {
-  const auto warpedStart = run.stretchedTextPath
-                               ? MapTextPathPoint(*run.stretchedTextPath, glyph, Vector2d(0.0, 0.0))
-                               : std::nullopt;
-  const Vector2d start = warpedStart.value_or(Vector2d(glyph.xPosition, glyph.yPosition));
+  const Vector2d start = GlyphAlignmentPoint(run, glyph);
   if (!charGeom.rendered) {
     charGeom.startPosition =
         glyph.rightToLeft && !run.onPath ? start + Vector2d(glyph.xAdvance, glyph.yAdvance) : start;
