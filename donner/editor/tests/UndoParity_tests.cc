@@ -3,6 +3,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -15,7 +16,9 @@
 #include "donner/editor/EditorApp.h"
 #include "donner/editor/SelectTool.h"
 #include "donner/editor/ShapeTool.h"
+#include "donner/editor/StrokeMarkerPrefabs.h"
 #include "donner/editor/TextEditor.h"
+#include "donner/editor/TextTool.h"
 #include "donner/editor/UndoTimeline.h"
 #include "donner/editor/tests/HeldDocumentAccess.h"
 #include "donner/svg/SVGGraphicsElement.h"
@@ -153,6 +156,33 @@ public:
     selectTool_.onMouseDown(app_, start, MouseModifiers{});
     selectTool_.onMouseMove(app_, end, /*buttonHeld=*/true);
     selectTool_.onMouseUp(app_, end);
+    finishFrame();
+  }
+
+  /// Drag from \p start by \p dx during a render: the queue keeps the edit of the document.
+  void dragDuringRender(const Vector2d& start, double dx) {
+    const Vector2d end = start + Vector2d(dx, 0.0);
+    selectTool_.onMouseDown(app_, start, MouseModifiers{});
+    selectTool_.onMouseMove(app_, end, /*buttonHeld=*/true);
+    selectTool_.onMouseUp(app_, end);
+  }
+
+  /// Open a text session of \p tool at a place without a shape, and enter \p text on the canvas.
+  void openTextSession(TextTool& tool, std::string_view text) {
+    MouseModifiers doubleClick;
+    doubleClick.doubleClick = true;
+    const Vector2d point(60.0, 160.0);
+    tool.onMouseDown(app_, point, doubleClick);
+    tool.onMouseUp(app_, point);
+    ASSERT_TRUE(tool.isEditing());
+    enterText(tool, text);
+  }
+
+  /// Enter \p text in the open session of \p tool.
+  void enterText(TextTool& tool, std::string_view text) {
+    for (const char character : text) {
+      tool.insertCodepoint(app_, static_cast<char32_t>(character));
+    }
     finishFrame();
   }
 
@@ -1055,6 +1085,169 @@ TEST(UndoParityTests, StepThatDoesNotMatchTheTextDoesNotBlockTheOthers) {
     h.triggerRedo();
   }
   h.expectPane(recolored);
+}
+
+/// An edit of the canvas that only queues its commands.
+struct QueuedEdit {
+  std::string_view name;
+  std::function<void(EditorApp&)> queue;
+};
+
+/// Edits of the selected element, one for each way to record an undo step.
+std::vector<QueuedEdit> QueuedEdits() {
+  return {
+      {"move in the paint order",
+       [](EditorApp& app) {
+         EXPECT_TRUE(app.reorderSelectedElement(EditorApp::ZOrder::BringToFront));
+       }},
+      {"rename", [](EditorApp& app) { EXPECT_TRUE(app.renameSelectedElement("renamed")); }},
+      {"hide",
+       [](EditorApp& app) { app.setElementVisible(app.selectedElements().front(), false); }},
+      {"delete", [](EditorApp& app) { EXPECT_TRUE(app.deleteSelectionWithUndo()); }},
+      {"stroke marker",
+       [](EditorApp& app) {
+         constexpr auto kPrefab = StrokeMarkerPrefab::FilledArrow;
+         EXPECT_TRUE(ApplyStrokeMarkerPrefab(app, "marker-end", kPrefab));
+       }},
+      {"gesture",
+       [](EditorApp& app) {
+         app.beginUndoGesture("Paint");
+         EXPECT_TRUE(app.setStylePropertyOnSelection("fill", "lime"));
+         app.endUndoGesture();
+       }},
+  };
+}
+
+TEST(UndoParityTests, EditAfterADragReleasedDuringARenderIsAStepOfItsOwn) {
+  for (const QueuedEdit& edit : QueuedEdits()) {
+    SCOPED_TRACE(edit.name);
+    UndoParityHarness inTurn;
+    inTurn.dragRectBy(25.0, 0.0);
+    inTurn.select("#r1");
+    const std::string dragged = inTurn.textEditor_.getText();
+    edit.queue(inTurn.app_);
+    inTurn.finishFrame();
+    const std::string edited = inTurn.textEditor_.getText();
+    ASSERT_THAT(edited, Ne(dragged));
+
+    UndoParityHarness h;
+    h.dragDuringRender(Vector2d(20.0, 20.0), 25.0);
+    h.select("#r1");
+    edit.queue(h.app_);
+    h.finishFrame();
+
+    h.expectUndoAndRedoThrough({std::string(kParitySvg), dragged, edited});
+  }
+}
+
+TEST(UndoParityTests, TwoEditsDuringOneRenderAreTwoSteps) {
+  for (const QueuedEdit& first : QueuedEdits()) {
+    for (const QueuedEdit& second : QueuedEdits()) {
+      if (first.name == "delete" || first.name == second.name) {
+        continue;
+      }
+      SCOPED_TRACE(std::string(first.name) + ", then " + std::string(second.name));
+      UndoParityHarness h;
+      h.select("#r1");
+      first.queue(h.app_);
+      second.queue(h.app_);
+      h.finishFrame();
+      const std::string edited = h.textEditor_.getText();
+
+      h.triggerUndo();
+      const std::string between = h.textEditor_.getText();
+      EXPECT_THAT(between, Ne(edited));
+      EXPECT_THAT(between, Ne(kParitySvg));
+      h.triggerUndo();
+      h.expectPane(kParitySvg);
+      EXPECT_FALSE(h.app_.canUndo());
+    }
+  }
+}
+
+// The undo of an edit after the typed text must not take the typed text back.
+TEST(UndoParityTests, TextTypedInThePaneDuringATextSessionIsAStepOfItsOwn) {
+  UndoParityHarness h;
+  std::vector<std::string> texts{std::string(kParitySvg)};
+  TextTool tool;
+  h.openTextSession(tool, "Hi");
+  texts.push_back(h.textEditor_.getText());
+  ASSERT_THAT(texts.back(), HasSubstr("Hi"));
+
+  h.typeBefore("blue", "dark");
+  h.pauseTyping();
+  texts.push_back(h.textEditor_.getText());
+  ASSERT_THAT(texts.back(), Eq(InsertedBefore(texts[1], "blue", "dark")));
+
+  h.enterText(tool, "!");
+  EXPECT_TRUE(tool.commit(h.app_));
+  h.finishFrame();
+  texts.push_back(h.textEditor_.getText());
+  ASSERT_THAT(texts.back(), HasSubstr("Hi!"));
+
+  h.expectUndoAndRedoThrough(texts);
+}
+
+TEST(UndoParityTests, TextSessionEmptiedAfterTextWasTypedInThePane) {
+  UndoParityHarness h;
+  std::vector<std::string> texts{std::string(kParitySvg)};
+  TextTool tool;
+  h.openTextSession(tool, "H");
+  texts.push_back(h.textEditor_.getText());
+  h.typeBefore("blue", "dark");
+  h.pauseTyping();
+  texts.push_back(h.textEditor_.getText());
+
+  tool.backspace(h.app_);
+  EXPECT_TRUE(tool.commit(h.app_));
+  h.finishFrame();
+  texts.push_back(h.textEditor_.getText());
+  ASSERT_THAT(texts.back(), Not(HasSubstr("<text")));
+
+  h.expectUndoAndRedoThrough(texts);
+}
+
+TEST(UndoParityTests, EditOfAnotherShapeDuringATextSessionIsAStepOfItsOwn) {
+  UndoParityHarness h;
+  std::vector<std::string> texts{std::string(kParitySvg)};
+  TextTool tool;
+  h.openTextSession(tool, "Hi");
+  texts.push_back(h.textEditor_.getText());
+
+  const std::optional<svg::SVGElement> rect = h.app_.document().document().querySelector("#r1");
+  ASSERT_THAT(rect, Ne(std::nullopt));
+  h.app_.setElementVisible(*rect, false);
+  h.finishFrame();
+  texts.push_back(h.textEditor_.getText());
+
+  h.enterText(tool, "!");
+  EXPECT_TRUE(tool.commit(h.app_));
+  h.finishFrame();
+  texts.push_back(h.textEditor_.getText());
+
+  h.expectUndoAndRedoThrough(texts);
+}
+
+TEST(UndoParityTests, TextTypedInThePaneDuringAPaintGestureIsAStepOfItsOwn) {
+  UndoParityHarness h;
+  std::vector<std::string> texts{std::string(kParitySvg)};
+  h.select("#r1");
+  h.app_.beginUndoGesture("Paint");
+  ASSERT_TRUE(h.app_.setStylePropertyOnSelection("fill", "lime"));
+  h.finishFrame();
+  texts.push_back(h.textEditor_.getText());
+
+  h.typeBefore("blue", "dark");
+  h.pauseTyping();
+  texts.push_back(h.textEditor_.getText());
+
+  ASSERT_TRUE(h.app_.setStylePropertyOnSelection("fill", "teal"));
+  h.finishFrame();
+  h.app_.endUndoGesture();
+  h.finishFrame();
+  texts.push_back(h.textEditor_.getText());
+
+  h.expectUndoAndRedoThrough(texts);
 }
 
 }  // namespace
