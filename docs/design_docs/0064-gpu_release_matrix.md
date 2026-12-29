@@ -112,6 +112,9 @@ Notes:
 | Linux, Geode fuzzing          | Mesa lavapipe                       | **Scheduled**    | Nightly                                                                                                                          |
 | Windows                       | Any Vulkan driver                   | **Out of scope** | Windows is not a target platform; nothing is planned for it                                                                      |
 
+A trusted pull request with an affected-target selection runs the SPIR-V validation row on Linux
+only. Pushes to `main` run it on macOS too.
+
 Notes:
 
 - The software adapter is pinned deliberately, so the comparison is hermetic against whatever

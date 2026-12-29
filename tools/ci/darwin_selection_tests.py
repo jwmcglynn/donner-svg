@@ -6,7 +6,8 @@ import sys
 import unittest
 from pathlib import Path
 
-from darwin_selection import LINUX_ONLY_TAG, darwin_roots, darwin_variants, root_query, variant
+from darwin_selection import (FULL_DARWIN_RUN_ONLY_TAG, LINUX_ONLY_TAG, darwin_roots, darwin_variants,
+                              root_query, variant)
 
 
 def _make_rule(name, rule_class="cc_test", tags=None, target_compatible_with=None,
@@ -349,6 +350,29 @@ class DarwinSelectionTests(unittest.TestCase):
                 proc = subprocess.run([sys.executable, str(script), "variants"],
                                       input=jsonl, text=True, capture_output=True, check=True,
                                       env=env)
+                self.assertEqual(proc.stdout.splitlines(), expected)
+
+    def test_full_run_only_tests_omitted_on_incremental_prs_only(self):
+        rules = [
+            _make_rule("//donner:portable_check_test", "threading_symbol_check_test",
+                       tags=[FULL_DARWIN_RUN_ONLY_TAG]),
+            _make_rule("//donner/gpu/shader:shader_tests", "cc_test"),
+        ]
+        jsonl = "\n".join(json.dumps({"rule": rule}) for rule in rules) + "\n"
+        script_dir = Path(__file__).resolve().parent
+        darwin = ["//donner:ci_darwin_portable_check_test", "//donner/gpu/shader:ci_darwin_shader_tests"]
+
+        for event, fallback, affected, expected in (
+            ("pull_request", "false", "//donner/...", darwin[1:]),
+            ("pull_request", "true", "//donner/...", darwin),
+            ("pull_request", "false", "//...", darwin),
+            ("push", "false", "//donner/...", darwin),
+        ):
+            with self.subTest(event=event, fallback=fallback, affected=affected):
+                env = os.environ | {"GITHUB_EVENT_NAME": event, "TARGETS_FALLBACK": fallback,
+                                    "TARGETS_AFFECTED": affected}
+                proc = subprocess.run([sys.executable, str(script_dir / "darwin_selection.py"), "variants"],
+                                      input=jsonl, text=True, capture_output=True, check=True, env=env)
                 self.assertEqual(proc.stdout.splitlines(), expected)
 
     def test_the_tag_matches_the_darwin_finalizer(self):
