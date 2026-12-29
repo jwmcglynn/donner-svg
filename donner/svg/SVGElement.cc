@@ -1842,12 +1842,6 @@ bool HasActiveHtmlLinkStylesheetRel(std::string_view rel) {
   return hasStylesheet;
 }
 
-bool IsNamespaceDeclarationAttr(const xml::XMLQualifiedNameRef& name) {
-  return name.namespacePrefix == "xmlns" ||
-         (name.namespacePrefix.empty() &&
-          (name.name == "xmlns" || std::string_view(name.name).starts_with("xmlns:")));
-}
-
 bool IsHtmlLinkStylesheetAttr(const xml::XMLQualifiedNameRef& name) {
   if (!name.namespacePrefix.empty()) {
     return false;
@@ -1914,7 +1908,7 @@ void SyncSingleHtmlLinkElement(EntityHandle handle) {
 /// or removal.
 void SyncHtmlLinkStylesheet(EntityHandle handle, ElementType type,
                             const xml::XMLQualifiedNameRef& name) {
-  if (IsNamespaceDeclarationAttr(name)) {
+  if (xml::DeclaredNamespacePrefix(name).has_value()) {
     donner::components::ForAllChildrenRecursive(handle, [](EntityHandle candidate) {
       const auto* candidateType = candidate.try_get<components::ElementTypeComponent>();
       if (candidateType != nullptr && candidateType->type() == ElementType::Unknown) {

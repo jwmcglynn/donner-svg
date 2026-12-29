@@ -79,7 +79,7 @@ public:
    * @param uri Namespace URI to use for the prefix.
    */
   void addNamespaceOverride(Entity entity, const XMLQualifiedName& name, const RcString& uri) {
-    const std::optional<RcString> prefix = ToNamespacePrefix(name);
+    const std::optional<RcString> prefix = DeclaredNamespacePrefix(name);
     assert(prefix.has_value() && "Not a namespace declaration attribute");
     if (!prefix.has_value()) {
       return;
@@ -98,7 +98,7 @@ public:
    * @param name Namespace attribute to remove.
    */
   void removeNamespaceOverride(Entity entity, const XMLQualifiedName& name) {
-    const std::optional<RcString> prefix = ToNamespacePrefix(name);
+    const std::optional<RcString> prefix = DeclaredNamespacePrefix(name);
     assert(prefix.has_value() && "Not a namespace declaration attribute");
     if (!prefix.has_value()) {
       return;
@@ -223,20 +223,6 @@ private:
     ScopeMap bindings;
     std::size_t activeCacheRefs = 0;
   };
-
-  /// Map the `xmlns` or `xmlns:prefix` attribute name to the prefix it declares, or
-  /// `std::nullopt` if the name is not a namespace declaration.
-  static std::optional<RcString> ToNamespacePrefix(const XMLQualifiedName& name) {
-    if (name.namespacePrefix.empty() && name.name == "xmlns") {
-      // Default namespace declaration
-      return RcString("");
-    } else if (name.namespacePrefix == "xmlns") {
-      // Namespace declaration with prefix
-      return name.name;
-    }
-
-    return std::nullopt;
-  }
 
   /// The scope used by elements with no namespace declarations anywhere above them. Its empty
   /// bindings map is never mutated or reference-counted, so sharing it statically is thread-safe.

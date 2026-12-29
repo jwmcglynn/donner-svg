@@ -1383,7 +1383,7 @@ std::optional<ParseDiagnostic> ParseAttribute<SVGSVGElement>(AttributeParseConte
   if (ParseViewBoxPreserveAspectRatio(context, element, name, value)) {
     // Warning already added if there was an error.
     return std::nullopt;
-  } else if (name.namespacePrefix == "xmlns" || name == XMLQualifiedNameRef("xmlns")) {
+  } else if (xml::DeclaredNamespacePrefix(name).has_value()) {
     // This was already parsed by @ref ParseXmlNsAttribute.
   } else {
     return ParseCommonAttribute(context, element, name, value);

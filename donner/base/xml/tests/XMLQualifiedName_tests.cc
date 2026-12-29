@@ -405,4 +405,13 @@ TEST(XMLQualifiedNameRefTest, OwnsBytesFromQualifiedName) {
   EXPECT_EQ(nameView, "rect");
 }
 
+TEST(XMLQualifiedNameRefTest, DeclaredNamespacePrefix) {
+  EXPECT_EQ(DeclaredNamespacePrefix("xmlns"), RcString());
+  EXPECT_EQ(DeclaredNamespacePrefix("xmlns:a"), RcString("a"));
+  EXPECT_EQ(DeclaredNamespacePrefix(XMLQualifiedNameRef("xmlns", "a")), RcString("a"));
+  EXPECT_EQ(DeclaredNamespacePrefix("xmlnsa"), std::nullopt);
+  EXPECT_EQ(DeclaredNamespacePrefix("a"), std::nullopt);
+  EXPECT_EQ(DeclaredNamespacePrefix(XMLQualifiedNameRef("a", "xmlns")), std::nullopt);
+}
+
 }  // namespace donner::xml

@@ -2,7 +2,6 @@
 
 #include <cstdint>
 #include <ranges>
-#include <string_view>
 #include <unordered_set>
 #include <utility>
 #include <vector>
@@ -26,25 +25,6 @@ struct NamespaceScopeComponent {
   /// Scope inside of the element, the same as \ref parent if it declares nothing.
   std::shared_ptr<const NamespaceScope> scope;
 };
-
-/// The prefix that the attribute \p name declares. The prefix `xmlns` can also be a part of the
-/// local name.
-std::optional<RcString> DeclaredPrefix(const xml::XMLQualifiedNameRef& name) {
-  constexpr std::string_view kPrefix = "xmlns:";
-  const std::string_view localName = name.name;
-  if (name.namespacePrefix == "xmlns") {
-    return localName.empty() ? std::nullopt : std::make_optional(RcString(localName));
-  }
-  if (!name.namespacePrefix.empty()) {
-    return std::nullopt;
-  }
-  if (localName == "xmlns") {
-    return RcString();
-  }
-  return localName.starts_with(kPrefix)
-             ? std::make_optional(RcString(localName.substr(kPrefix.size())))
-             : std::nullopt;
-}
 
 /// The scope of \p element as a child of an element with the scope \p parent. Returns the last one
 /// if it is still right.
@@ -94,7 +74,7 @@ std::shared_ptr<const NamespaceScope> NamespaceScopeInside(
   }
   std::unordered_map<RcString, RcString> names;
   attributes->forEachAttributeName([&](const xml::XMLQualifiedNameRef& name) {
-    if (const std::optional<RcString> prefix = DeclaredPrefix(name)) {
+    if (const std::optional<RcString> prefix = xml::DeclaredNamespacePrefix(name)) {
       names.try_emplace(*prefix, attributes->getAttribute(name).value_or(RcString()));
     }
   });

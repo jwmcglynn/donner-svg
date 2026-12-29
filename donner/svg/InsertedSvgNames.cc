@@ -1,5 +1,6 @@
 #include "donner/svg/InsertedSvgNames.h"
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -48,6 +49,15 @@ std::optional<RcString> AttributeValue(EntityHandle node, const xml::XMLQualifie
   return attributes != nullptr ? attributes->getAttribute(name) : std::nullopt;
 }
 
+/// Whether \p node has its own declaration of \p prefix.
+bool DeclaresPrefix(EntityHandle node, const RcString& prefix) {
+  const auto* attributes = node.try_get<AttributesComponent>();
+  return attributes != nullptr &&
+         std::ranges::any_of(attributes->attributes(), [&](const xml::XMLQualifiedNameRef& name) {
+           return xml::DeclaredNamespacePrefix(name) == prefix;
+         });
+}
+
 EntityHandle ParentOf(EntityHandle node) {
   const Entity parent = node.get<TreeComponent>().parent();
   return parent != entt::null ? EntityHandle(*node.registry(), parent) : EntityHandle();
@@ -76,13 +86,10 @@ void AddDeclaredPrefixes(EntityHandle node, std::set<RcString>& declared,
     return;
   }
   for (const xml::XMLQualifiedNameRef& name : attributes->attributes()) {
-    const bool isDefault = name == xml::XMLQualifiedNameRef("xmlns");
-    if (!isDefault && name.namespacePrefix != "xmlns") {
-      continue;
-    }
-    const RcString prefix = isDefault ? RcString() : RcString(name.name);
-    if (declared.insert(prefix).second && attributes->getAttribute(name) == kSvgNamespaceUri) {
-      svgPrefixes.insert(prefix);
+    const std::optional<RcString> prefix = xml::DeclaredNamespacePrefix(name);
+    if (prefix.has_value() && declared.insert(*prefix).second &&
+        attributes->getAttribute(name) == kSvgNamespaceUri) {
+      svgPrefixes.insert(*prefix);
     }
   }
 }
@@ -218,7 +225,7 @@ private:
     const std::set<RcString> rootPrefixes = SvgPrefixesAt(root_);
     std::vector<NamespaceDeclaration> added;
     for (const RcString& prefix : lostPrefixes) {
-      if (rootPrefixes.contains(prefix) && !AttributeValue(root_, DeclarationName(prefix))) {
+      if (rootPrefixes.contains(prefix) && !DeclaresPrefix(root_, prefix)) {
         added.push_back({.prefix = prefix, .uri = RcString(kSvgNamespaceUri)});
       }
     }
@@ -281,10 +288,9 @@ private:
         return std::nullopt;
       }
     }
-    const bool declaresDefault =
-        AttributeValue(node, xml::XMLQualifiedNameRef("xmlns")).has_value();
+    const bool declaresDefault = DeclaresPrefix(node, RcString());
     const RcString prefix = declaresDefault ? oldName.namespacePrefix : RcString();
-    if (AttributeValue(node, DeclarationName(prefix))) {
+    if (DeclaresPrefix(node, prefix)) {
       return std::nullopt;
     }
     planRename(node, oldName, prefix);

@@ -663,8 +663,7 @@ std::optional<std::string> MovedNodeText(const Registry& registry, Entity child,
   const auto* attrs = registry.try_get<AttributesComponent>(child);
   if (attrs != nullptr && attrs->hasNamespaceOverrides()) {
     for (const xml::XMLQualifiedNameRef& name : attrs->attributes()) {
-      const bool isDefault = name == xml::XMLQualifiedNameRef("xmlns");
-      if (!isDefault && name.namespacePrefix != "xmlns") {
+      if (!xml::DeclaredNamespacePrefix(name).has_value()) {
         continue;
       }
       const RcString uri = attrs->getAttribute(name).value_or(RcString());

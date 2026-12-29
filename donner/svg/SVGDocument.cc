@@ -1139,10 +1139,6 @@ using SetAttributeFromMutationFn = void (*)(EntityHandle, const xml::XMLQualifie
                                             std::string_view, bool*, bool);
 using AttributeFromMutationFn = void (*)(EntityHandle, const xml::XMLQualifiedNameRef&);
 
-bool IsNamespaceDeclaration(const xml::XMLQualifiedNameRef& name) {
-  return name.namespacePrefix == "xmlns" || name == xml::XMLQualifiedNameRef("xmlns");
-}
-
 bool HasPrefixedHrefAttribute(const donner::components::AttributesComponent& attributes,
                               std::string_view prefix) {
   return attributes.hasAttribute(xml::XMLQualifiedNameRef(RcString(prefix), "href"));
@@ -1314,21 +1310,26 @@ std::optional<bool> MeansSvgNamespaceAfterChange(EntityHandle element, const RcS
                                                  : MeansSvgNamespace(element, prefix);
 }
 
-/// Update which elements at and below \p element are in the SVG namespace, after its attribute
-/// \p declaration was set or removed. An element with another prefix keeps its namespace, and so
+/// Whether \p element has its own declaration of \p prefix.
+bool DeclaresPrefix(EntityHandle element, const RcString& prefix) {
+  const auto* attributes = element.try_get<donner::components::AttributesComponent>();
+  return attributes != nullptr && attributes->hasNamespaceOverrides() &&
+         std::ranges::any_of(attributes->attributes(), [&](const xml::XMLQualifiedNameRef& name) {
+           return xml::DeclaredNamespacePrefix(name) == prefix;
+         });
+}
+
+/// Update which elements at and below \p element are in the SVG namespace, after its declaration
+/// of \p prefix was set or removed. An element with another prefix keeps its namespace, and so
 /// does everything below another declaration of the same prefix.
-void UpdateNamespaceMembership(EntityHandle element, const xml::XMLQualifiedNameRef& declaration) {
-  const RcString prefix =
-      declaration.namespacePrefix.empty() ? RcString() : RcString(declaration.name);
+void UpdateNamespaceMembership(EntityHandle element, const RcString& prefix) {
   const std::optional<bool> isSvgNamespace = MeansSvgNamespaceAfterChange(element, prefix);
   if (!isSvgNamespace.has_value()) {
     return;
   }
   donner::components::ForAllChildrenRecursivePruned(element, [&](EntityHandle node) {
-    const auto* attributes = node.try_get<donner::components::AttributesComponent>();
     if (node.all_of<components::ShadowEntityComponent>() ||
-        (node != element && attributes != nullptr && attributes->hasNamespaceOverrides() &&
-         attributes->hasAttribute(declaration))) {
+        (node != element && DeclaresPrefix(node, prefix))) {
       return false;
     }
     if (auto* type = node.try_get<components::ElementTypeComponent>();
@@ -1589,7 +1590,7 @@ void ApplySvgModelAttribute(const std::weak_ptr<DocumentState>& weakState, Entit
   const bool fits = ReserveChangedAttributes(handle);
   // INVARIANT: A declaration has its meaning for the names of all elements inside, also if the
   // attributes of this element do not fit.
-  if (IsNamespaceDeclaration(name)) {
+  if (xml::DeclaredNamespacePrefix(name).has_value()) {
     if (SVGDocumentHandle state = weakState.lock()) {
       reconcileNamespace(std::move(state), handle, name);
     }
@@ -2954,7 +2955,7 @@ xml::ApplySourceEditResult SVGDocument::setElementAttributeImpl(
   if (isAttached) {
     SyncAttributeBudgetForEntity(element.handle_.resolve());
   }
-  if (IsNamespaceDeclaration(name)) {
+  if (xml::DeclaredNamespacePrefix(name).has_value()) {
     xml::XMLDocument xmlDoc = xmlDocument();
     const xml::XMLNode node = EnsureXMLSubtreeForSVGElement(xmlDoc, mutableElement);
     reconcileNamespaceMutation(node, name);
@@ -2974,7 +2975,8 @@ xml::ApplySourceEditResult SVGDocument::removeElementAttribute(
 
   xml::ApplySourceEditResult result;
   SVGElement mutableElement(element.handle_);
-  const bool removesDeclaration = IsNamespaceDeclaration(name) && mutableElement.hasAttribute(name);
+  const bool removesDeclaration =
+      xml::DeclaredNamespacePrefix(name).has_value() && mutableElement.hasAttribute(name);
   mutableElement.removeAttributeFromXMLMutation(name);
   result.diagnostic = ApplyEditedTypedAttribute(mutableElement, name);
   if (IsAttachedToDocument(element.handle_.resolve())) {
@@ -3606,12 +3608,11 @@ std::optional<ParseDiagnostic> ProjectTextAndNewStyleNonIncremental(EntityHandle
 
 void SVGDocument::reconcileNamespaceMutation(const xml::XMLNode& node,
                                              const xml::XMLQualifiedNameRef& name) {
-  UpdateNamespaceMembership(node.entityHandle(), name);
+  const RcString prefix = xml::DeclaredNamespacePrefix(name).value_or(RcString());
+  UpdateNamespaceMembership(node.entityHandle(), prefix);
   MarkSubtreeReplaced(node.entityHandle());
   (void)reprojectXMLSubtreeNonIncremental(node, /*contentsReparsed=*/false);
-  if (name.namespacePrefix == "xmlns") {
-    ReconcileSubtreeNamespaceHrefs(node, name.name);
-  }
+  ReconcileSubtreeNamespaceHrefs(node, prefix);
 }
 
 std::optional<ParseDiagnostic> SVGDocument::reprojectAttributesNonIncremental(

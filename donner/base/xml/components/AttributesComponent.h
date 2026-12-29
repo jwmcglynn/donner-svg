@@ -188,7 +188,7 @@ private:
    * @return true if the name is a namespace override, false otherwise.
    */
   bool isNamespaceOverride(const xml::XMLQualifiedNameRef& name) const {
-    return name.namespacePrefix == "xmlns" || name == "xmlns";
+    return xml::DeclaredNamespacePrefix(name).has_value();
   }
 
   /// Storage for attribute name and value.
