@@ -1,6 +1,7 @@
 #pragma once
 /// @file
 
+#include <cstddef>
 #include <cstdint>
 #include <unordered_map>
 #include <unordered_set>
@@ -160,8 +161,52 @@ struct RenderTreeState {
   /// redrawn without invalidating unrelated tiles or layers.
   std::unordered_set<Entity> changedIdEntities;
 
+  /// Length of all texts in \ref changedIds.
+  std::size_t changedIdBytes = 0;
+
+  /// True if there were too many changes for \ref changedIds and \ref changedIdEntities. Both are
+  /// empty then, and the compositor has to draw everything again.
+  bool tooManyChangedIds = false;
+
   /// Returns true if any element `id` changed since the last compositor frame consumed them.
-  bool hasChangedIds() const { return !changedIds.empty() || !changedIdEntities.empty(); }
+  bool hasChangedIds() const {
+    return tooManyChangedIds || !changedIds.empty() || !changedIdEntities.empty();
+  }
+
+  /**
+   * Record that the `id` of an element changed.
+   *
+   * @param entity The element.
+   * @param previousId Its previous `id`, or empty if it had none.
+   * @param id Its new `id`, or empty if it has none now.
+   */
+  void recordChangedId(Entity entity, const RcString& previousId, const RcString& id) {
+    // INVARIANT: Limit the record. Nothing clears it for a document that no compositor draws.
+    constexpr std::size_t kMaximumCount = 1024;
+    constexpr std::size_t kMaximumBytes = 64 * 1024;
+    if (tooManyChangedIds) {
+      return;
+    }
+    for (const RcString& changedId : {previousId, id}) {
+      if (!changedId.empty() && changedIds.insert(changedId).second) {
+        changedIdBytes += changedId.size();
+      }
+    }
+    changedIdEntities.insert(entity);
+    if (changedIds.size() > kMaximumCount || changedIdEntities.size() > kMaximumCount ||
+        changedIdBytes > kMaximumBytes) {
+      clearChangedIds();
+      tooManyChangedIds = true;
+    }
+  }
+
+  /// Forget all recorded `id` changes.
+  void clearChangedIds() {
+    changedIds.clear();
+    changedIdEntities.clear();
+    changedIdBytes = 0;
+    tooManyChangedIds = false;
+  }
 
   /// True if only the rendering instances must be rebuilt from the current computed components,
   /// for example after the context paint an external `<use>` supplies changes.
