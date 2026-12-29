@@ -622,6 +622,9 @@ ToolCallResult EditorControlSession::documentTool(const json& arguments) {
   if (!ensureDocumentLoaded(&error)) {
     return MakeErrorResult(error);
   }
+  if (!waitUntilIdle(&error)) {
+    return MakeErrorResult(error);
+  }
   (void)drainPendingWritebacks();
   return HandleSaveDocument(app_, arguments, &currentSourcePath_, currentSourceText_,
                             sourceStateJson());

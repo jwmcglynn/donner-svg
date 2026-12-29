@@ -998,6 +998,9 @@ bool EditorControlSession::waitUntilIdle(std::string* error,
     *error = "timed out waiting for render worker to go idle";
     return false;
   }
+  // INVARIANT: Finish a change of the document URL that found the document in use. Nothing else in
+  // the session tries it again.
+  (void)app_.document().applyPendingDocumentUrl();
   return true;
 }
 
