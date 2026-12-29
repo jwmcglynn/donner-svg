@@ -1426,7 +1426,9 @@ std::optional<tiny_skia::Shader> instantiateRadialGradientShader(
 
   // SPEC: SVG 2, section 14.2.3.2 (Notes on radial gradients): a start circle that fully overlaps
   // with the end circle draws nothing. Only identical circles do that. One that contains the end
-  // circle still paints the whole plane.
+  // circle still paints the whole plane. The text does not say if that also holds for one stop,
+  // which section 14.2.4.3 paints as a solid fill. Here it does, so the number of stops does not
+  // matter.
   if (radialCirclesCoincide(center, radius, focalCenter, focalRadius)) {
     return std::nullopt;
   }
@@ -1463,7 +1465,7 @@ bool GradientPaintsNothing(EntityHandle handle,
 }
 
 /// Makes the shader of the linear or radial gradient \p handle from its converted \p stops. One
-/// stop with a singular transform gives none, like more stops.
+/// stop with a singular transform gives none.
 ///
 /// @param userSpaceViewBox View box that the lengths of a `userSpaceOnUse` gradient refer to.
 /// @param[out] lost Set if the shader cannot be made although \p pathFromGradientUnits is not
