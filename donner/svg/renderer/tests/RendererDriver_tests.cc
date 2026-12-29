@@ -1743,6 +1743,10 @@ TEST_F(RendererDriverTest, CullsAShapeOnlyIfItsPlaceIsKnown) {
        R"svg(<rect width="1e300" height="1e300"
                    transform="translate(10 -30) rotate(45) scale(1e10)"/>)svg",
        1},
+      {"turned the other way past double",
+       R"svg(<rect width="1e300" height="1e300"
+                   transform="translate(-30 10) rotate(315) scale(1e10)"/>)svg",
+       1},
   };
   for (const Case& c : kCases) {
     SCOPED_TRACE(c.label);
