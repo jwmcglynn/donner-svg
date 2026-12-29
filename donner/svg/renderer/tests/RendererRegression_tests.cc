@@ -17491,6 +17491,99 @@ TEST_F(RendererRegressionTests, MaskWithABoxThatCannotBeDrawnDoesNotShowWhatItHi
   }
 }
 
+/// A rotation about a corner of a shape at \ref corner, so that the shape covers the middle of a
+/// drawing of 64 by 64 pixels.
+struct CornerRotation {
+  double degrees;
+  Vector2d corner;
+};
+
+const CornerRotation kCornerRotations[] = {
+    {30.0, Vector2d(32.0, -100.0)},
+    {45.0, Vector2d(32.0, -100.0)},
+    {135.0, Vector2d(164.0, 32.0)},
+};
+
+/// The corners of a rotated shape can be infinite in both directions, and one of them is then not a
+/// number. A mask that lost such a shape must not show what the shape hides.
+TEST_F(RendererRegressionTests, MaskWithARotatedBoxThatCannotBeDrawnDoesNotShowWhatItHides) {
+  struct SizeCase {
+    std::string_view label;
+    double size;
+    double scale;
+  };
+  constexpr SizeCase kSizes[] = {
+      {"huge_size", 1e300, 1e10},
+      {"huge_scale", 1e10, 1e300},
+      {"huge_size_that_a_small_scale_brings_back", 1e39, 1e-36},
+      {"scale_with_a_determinant_below_double", 1e200, 1e-170},
+  };
+  const BoxCase kBoxes[] = {
+      {"rect", [](RendererInterface& renderer,
+                  const Box2d& box) { renderer.drawRect(box, StrokeParams{}); }},
+      {"image",
+       [](RendererInterface& renderer, const Box2d& box) {
+         const ImageResource black{{0, 0, 0, 255}, 1, 1};
+         renderer.drawImage(black, ImageParams{.targetRect = box});
+       }},
+  };
+  const Box2d surface = Box2d::FromXYWH(0.0, 0.0, 64.0, 64.0);
+  for (const CornerRotation& rotation : kCornerRotations) {
+    for (const SizeCase& size : kSizes) {
+      for (const BoxCase& box : kBoxes) {
+        SCOPED_TRACE(testing::Message()
+                     << box.label << " " << size.label << " degrees=" << rotation.degrees);
+        const RendererBitmap masked =
+            DrawDirectlyOrThroughSnapshot(false, [&](RendererInterface& renderer) {
+              renderer.beginFrame(RenderViewport{.size = surface.size(), .devicePixelRatio = 1.0});
+              renderer.pushMask(std::nullopt, MaskType::Luminance);
+              renderer.setPaint(SolidFillPaint(css::RGBA(255, 255, 255, 255)));
+              renderer.drawRect(surface, StrokeParams{});
+              renderer.setPaint(SolidFillPaint(css::RGBA(0, 0, 0, 255)));
+              renderer.setTransform(
+                  Transform2d::Scale(size.scale) *
+                  Transform2d::Rotate(rotation.degrees * MathConstants<double>::kDegToRad) *
+                  Transform2d::Translate(rotation.corner));
+              box.draw(renderer, Box2d::FromXYWH(0.0, 0.0, size.size, size.size));
+              renderer.setTransform(Transform2d());
+              renderer.transitionMaskToContent();
+              renderer.setPaint(SolidFillPaint(css::RGBA(0, 128, 0, 255)));
+              renderer.drawRect(surface, StrokeParams{});
+              renderer.popMask();
+              renderer.endFrame();
+            });
+        EXPECT_THAT(PixelAt(masked, 32, 32), testing::ElementsAre(0, 0, 0, 0));
+      }
+    }
+  }
+}
+
+/// The same loss for a clip path and for the clip of a nested drawing.
+TEST_F(RendererRegressionTests, MaskWithARotatedClipThatCannotBeDrawnDoesNotShowWhatItHides) {
+  for (const CornerRotation& rotation : kCornerRotations) {
+    std::ostringstream transform;
+    transform << "translate(" << rotation.corner.x << " " << rotation.corner.y << ") rotate("
+              << rotation.degrees << ") ";
+    const auto clipPath = [&](std::string_view size, std::string_view scale) {
+      return R"svg(<clipPath id="c"><path d="M0 0H)svg" + std::string(size) + "V" +
+             std::string(size) + R"svg(H0Z" transform=")svg" + transform.str() + "scale(" +
+             std::string(scale) +
+             R"svg()"/></clipPath><rect width="64" height="64" clip-path="url(#c)"/>)svg";
+    };
+    const std::pair<std::string_view, std::string> cases[] = {
+        {"clip_path_of_huge_size", clipPath("1e300", "1e10")},
+        {"clip_path_of_huge_scale", clipPath("1e10", "1e300")},
+        {"nested_svg", R"svg(<g transform=")svg" + transform.str() +
+                           R"svg(scale(1e10)"><svg width="1e300" height="1e300">
+                             <rect width="1e-7" height="1e-7"/></svg></g>)svg"},
+    };
+    for (const auto& [label, element] : cases) {
+      SCOPED_TRACE(testing::Message() << label << " degrees=" << rotation.degrees);
+      ExpectMaskedPixelInEachFrame(element, {0, 0, 0, 0});
+    }
+  }
+}
+
 /// The same boxes lose nothing without a paint that leaves a mark.
 TEST_F(RendererRegressionTests, MaskWithAnInvisibleBoxThatCannotBeDrawnShowsItsContent) {
   const auto withPaint = [](components::ResolvedPaintServer fill,
