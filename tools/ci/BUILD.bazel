@@ -288,6 +288,7 @@ test_suite(
     name = "sanitizer_allocator_exclusions",
     tags = ["manual"],
     tests = [
+        "//donner/benchmarks:script_memory_tests",
         "//donner/benchmarks:svg_parse_allocation_tests",
         "//donner/gpu:gpu_allocation_tests",
         "//donner/svg/renderer/benchmarks:geode_filter_allocation_tests",

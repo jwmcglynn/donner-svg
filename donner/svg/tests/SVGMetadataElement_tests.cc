@@ -41,8 +41,8 @@ TEST(SVGMetadataElementTests, NotRenderedChangesNoPixels) {
   const AsciiImage withMetadata = RendererTestUtils::renderToAsciiImage(R"(
     <svg width="16" height="16">
       <g>
-        <rect x="4" y="4" width="8" height="8" fill="white"/>
-        <metadata><circle cx="8" cy="8" r="6" fill="white"/></metadata>
+        <rect x="4" y="4" width="8" height="8" fill="black"/>
+        <metadata><circle cx="8" cy="8" r="6" fill="black"/></metadata>
       </g>
     </svg>
   )");
@@ -50,12 +50,13 @@ TEST(SVGMetadataElementTests, NotRenderedChangesNoPixels) {
   const AsciiImage withoutMetadata = RendererTestUtils::renderToAsciiImage(R"(
     <svg width="16" height="16">
       <g>
-        <rect x="4" y="4" width="8" height="8" fill="white"/>
+        <rect x="4" y="4" width="8" height="8" fill="black"/>
       </g>
     </svg>
   )");
 
   EXPECT_EQ(withMetadata.generated, withoutMetadata.generated);
+  EXPECT_THAT(withoutMetadata.generated, testing::HasSubstr("@"));
 }
 
 }  // namespace donner::svg

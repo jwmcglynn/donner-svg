@@ -80,8 +80,7 @@ bool CompositorController::consumeIdEdits(Registry& registry) {
     rootDirty_ = true;
   }
   hintsScanned_ = false;
-  state->changedIds.clear();
-  state->changedIdEntities.clear();
+  state->clearChangedIds();
   return true;
 }
 
