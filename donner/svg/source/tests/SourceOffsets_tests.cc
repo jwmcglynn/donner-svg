@@ -249,8 +249,9 @@ TEST_P(RepeatedAcceptedInsertionTest, IsReportedOnce) {
 INSTANTIATE_TEST_SUITE_P(Contents, RepeatedAcceptedInsertionTest,
                          testing::Values("<g></g>", "<g><c/></g>", "<g>text</g>"),
                          [](const testing::TestParamInfo<std::string>& info) {
-                           constexpr std::string_view kNames[] = {"Empty", "Element", "Text"};
-                           return std::string(kNames[info.index]);
+                           return std::string(info.index == 0   ? "Empty"
+                                              : info.index == 1 ? "Element"
+                                                                : "Text");
                          });
 
 TEST(SourceOffsets, AcceptedEditOutsideOfTheTextIsRefused) {
