@@ -26,7 +26,8 @@ namespace donner::svg::components {
  * - An element (including `<text>` / `<tspan>` spans and `<marker>` / `<use>` shadow instances)
  *   painting its fill or stroke with a `<pattern>`, `<linearGradient>`, or `<radialGradient>` whose
  *   content, stops, or `href`-inherited paint server changed is marked \ref
- *   DirtyFlagsComponent::ReferencedContent.
+ *   DirtyFlagsComponent::ReferencedContent. The paints of `::first-line` and `::first-letter`
+ *   count for the text they apply to.
  *
  * A marked element is itself a change for the `feImage`, `<use>`, clip path, mask, and paint-server
  * references.
@@ -60,7 +61,8 @@ bool HasContentFrameMarks(const Registry& registry);
  * next frame redraws only those elements (and any elements that draw them through references, once
  * \ref InvalidateReferenceDependents runs).
  *
- * Covers `fill` and `stroke` paint servers (including gradient/pattern `href` inheritance),
+ * Covers `fill` and `stroke` paint servers (including gradient/pattern `href` inheritance, and
+ * those that only a `::first-line` or `::first-letter` rule sets),
  * `<use>`, `clip-path`, `mask`, `filter` (including filter `href` inheritance), `marker-start`,
  * `marker-mid`, `marker-end`, `<textPath>`, and `<feImage>`, whether or not the reference resolved
  * before the edit.
