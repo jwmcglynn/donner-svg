@@ -1847,6 +1847,8 @@ SVGDocument::SVGDocument(SVGDocumentHandle documentState, Settings settings,
     ctx.rootEntity = SVGSVGElement::Create(*this).unsafeEntityHandle().entity();
   }
   registry.get_or_emplace<components::NodeLifetimeComponent>(ctx.rootEntity).markAttached();
+  registry.ctx().get<donner::components::TreeMutationContext>().modelHooks.documentElement =
+      ctx.rootEntity;
 
   components::ResourceManagerContext& resourceCtx =
       registry.ctx().emplace<components::ResourceManagerContext>(registry);

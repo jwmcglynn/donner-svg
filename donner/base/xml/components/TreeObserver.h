@@ -160,6 +160,10 @@ struct TreeModelHooks {
   /// read without access, so it is set when the document is created and never changes.
   std::function<std::shared_ptr<void>()> acquireWriteBatch;
 
+  /// Root element of the document. In a document made by code it is not a child of the document
+  /// node, so the limits count its nodes from here.
+  Entity documentElement = entt::null;
+
   /// Whether \p entity is in the tree only to draw the document, such as an instance of a shared
   /// element. Limits do not count it.
   bool (*isOnlyForDrawing)(const Registry& registry, Entity entity) = nullptr;

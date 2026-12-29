@@ -177,6 +177,7 @@ std::optional<xml::XMLNodeType> XmlTypeOf(const Registry& registry, Entity entit
 struct SimulatedTreeState {
   const Registry& registry;
   Entity rootEntity = entt::null;
+  Entity documentElement = entt::null;  //!< See \ref TreeModelHooks::documentElement.
   std::unordered_map<Entity, Entity> parentOverrides;
   std::unordered_map<Entity, std::unordered_set<std::string>> addedAttrs;
   std::unordered_map<Entity, std::unordered_set<std::string>> removedAttrs;
@@ -186,7 +187,13 @@ struct SimulatedTreeState {
     if (const auto* xmlCtx = reg.ctx().find<xml::components::XMLDocumentContext>()) {
       rootEntity = xmlCtx->rootEntity;
     }
+    if (const auto* context = reg.ctx().find<TreeMutationContext>()) {
+      documentElement = context->modelHooks.documentElement;
+    }
   }
+
+  /// Whether \p entity is the document or its root element. The nodes below are attached.
+  bool isRoot(Entity entity) const { return entity == rootEntity || entity == documentElement; }
 
   Entity originalParentOf(Entity entity) const {
     const auto* tree = registry.try_get<TreeComponent>(entity);
@@ -214,7 +221,7 @@ struct SimulatedTreeState {
       return false;
     }
     for (Entity cursor = entity; cursor != entt::null; cursor = originalParentOf(cursor)) {
-      if (cursor == rootEntity) {
+      if (isRoot(cursor)) {
         return true;
       }
     }
@@ -226,7 +233,7 @@ struct SimulatedTreeState {
       return false;
     }
     for (Entity cursor = entity; cursor != entt::null; cursor = parentOf(cursor)) {
-      if (cursor == rootEntity) {
+      if (isRoot(cursor)) {
         return true;
       }
     }
@@ -391,11 +398,26 @@ void ForEachDocumentChild(const Registry& registry, Entity parent, const Visitor
   }
 }
 
+/// The root element of a document made by code, or null if it is a child of the document node.
+Entity SeparateDocumentElement(const Registry& registry) {
+  const auto* context = registry.ctx().find<TreeMutationContext>();
+  if (context == nullptr) {
+    return entt::null;
+  }
+  const Entity element = context->modelHooks.documentElement;
+  const auto* tree = registry.valid(element) ? registry.try_get<TreeComponent>(element) : nullptr;
+  return tree != nullptr && tree->parent() == entt::null ? element : Entity(entt::null);
+}
+
 void InitializeAttachedCounts(const Registry& registry,
                               xml::components::XMLDocumentContext& xmlCtx) {
   std::uint64_t nodes = 0;
   std::uint64_t attrs = 0;
   std::vector<Entity> stack{xmlCtx.rootEntity};
+  if (const Entity documentElement = SeparateDocumentElement(registry);
+      documentElement != entt::null) {
+    stack.push_back(documentElement);
+  }
   while (!stack.empty()) {
     const Entity cur = stack.back();
     stack.pop_back();
@@ -617,12 +639,16 @@ Expected<AttachedStatsDelta, DomError> CheckAttachedLimits(Registry& registry,
   AccumulateTextSignificanceDeltas(registry, state, delta);
   const std::int64_t finalNodes =
       static_cast<std::int64_t>(xmlCtx->attachedSignificantNodes) + delta.nodeDelta;
-  if (finalNodes > static_cast<std::int64_t>(xmlCtx->maximumSourceEditTreeNodes)) {
+  // INVARIANT: Nodes that were added without an observer are not refused, so there can be more than
+  // the limit. A change that adds none is still possible then.
+  if (delta.nodeDelta > 0 &&
+      finalNodes > static_cast<std::int64_t>(xmlCtx->maximumSourceEditTreeNodes)) {
     return MakeDomError(DomErrorType::OperationError, "Tree exceeds maximum node limit");
   }
   const std::int64_t finalAttrs =
       static_cast<std::int64_t>(xmlCtx->attachedTotalAttributes) + delta.attributeDelta;
-  if (finalAttrs > static_cast<std::int64_t>(xmlCtx->maximumSourceEditTotalAttributes)) {
+  if (delta.attributeDelta > 0 &&
+      finalAttrs > static_cast<std::int64_t>(xmlCtx->maximumSourceEditTotalAttributes)) {
     return MakeDomError(DomErrorType::OperationError, "Tree exceeds maximum attribute limit");
   }
   return delta;
