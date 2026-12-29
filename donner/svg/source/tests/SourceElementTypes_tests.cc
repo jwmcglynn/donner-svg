@@ -244,25 +244,15 @@ TEST_P(AttachWithDoctypeTest, CanBeEditedOnBothSides) {
 INSTANTIATE_TEST_SUITE_P(Sources, AttachWithDoctypeTest,
                          testing::Values("<!DOCTYPE svg>" + InSvg("<g id=\"g\"/>"),
                                          " \n<!DOCTYPE svg [<!ENTITY e \"v\">]>\n" +
-                                             InSvg("<g id=\"g\"/><text>&e;</text>")),
+                                             InSvg("<g id=\"g\"/><text>&e;</text>"),
+                                         InSvg("<g id=\"g\"><!DOCTYPE x></g><a/>"),
+                                         "<!DOCTYPE svg [<!ENTITY e '<g id=\"g\">v</g>'>]>" +
+                                             InSvg("<a/>&e;<a/>")),
                          [](const testing::TestParamInfo<std::string>& info) {
-                           return info.index == 0 ? "AtTheStart" : "BehindWhiteSpace";
+                           return std::vector<std::string>{"AtTheStart", "BehindWhiteSpace",
+                                                           "InAnElement",
+                                                           "WithTheElement"}[info.index];
                          });
-
-/// A declaration in an element is written with it, but the comment in front of the root is not.
-TEST(SourceElementTypes, AttachFindsADeclarationInTheContent) {
-  std::optional<SourceView> opened =
-      OpenView("<!--comment-->" + InSvg("<g id=\"g\"><!DOCTYPE x></g><a/>"));
-  SVGDocument document = opened->document();
-  opened.reset();
-
-  Expected<SourceView, DomError> view = SourceView::Attach(document);
-
-  ASSERT_THAT(view, Succeeds());
-  EXPECT_THAT(view->verifyLengthSumsForTesting(), testing::IsTrue());
-  EXPECT_THAT(ApplyToPane(*view, {"<a/>", "<a x=\"1\"/>"}), IsAccepted());
-  EXPECT_THAT(std::string(view->sourceText()), Eq(WriteSvg(document).value()));
-}
 
 struct PrefixedInsertionCase {
   std::string name;
