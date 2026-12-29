@@ -19310,8 +19310,14 @@ TEST_F(RendererRegressionTests, MaskLayersShowFirstLineAndFirstLetterStyles) {
   }
 }
 
-/// A text over the copy limit of a frame hides the content of the mask in both threading modes. See
+/// A text over the copy limit of a frame hides the content of the mask in both threading modes,
+/// unless no one would have seen the text. See
 /// `MaskWithATextOverTheCopyLimitDoesNotShowWhatTheTextHides`.
+///
+/// The text there has 400,000 characters. The limit for the content that mask layers draw again
+/// refuses that many before anything is drawn, whether or not one could see the text. So this text
+/// is short, but it has 90 spans on a path with 20,000 points. A copy of the text copies the path
+/// for each span, which takes more than 40 MB. The limit is 32 MB.
 TEST_F(RendererRegressionTests, MaskLayersWithATextOverTheCopyLimitHideTheContent) {
   DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
   const RendererBitmap all =
@@ -19321,6 +19327,14 @@ TEST_F(RendererRegressionTests, MaskLayersWithATextOverTheCopyLimitHideTheConten
     const char* opacity;
     const RendererBitmap& expected;
   };
+  std::string path = "M0 60";
+  for (int i = 0; i < 20000; ++i) {
+    path += "h1";
+  }
+  std::string spans;
+  for (int i = 0; i < 90; ++i) {
+    spans += "<tspan>b</tspan>";
+  }
   for (const Case& c : {Case{"1", nothing}, Case{"0", all}}) {
     for (const char* hostMask : {"url(#m)", "url(#m), none"}) {
       for (const ThreadingMode mode :
@@ -19330,11 +19344,12 @@ TEST_F(RendererRegressionTests, MaskLayersWithATextOverTheCopyLimitHideTheConten
         SVGDocument document = ParseSvg(
             std::string(R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">
               <style>text::first-line { fill: black }</style>
+              <defs><path id="p" d=")svg") +
+            path + R"svg("/></defs>
               <mask id="m" maskUnits="userSpaceOnUse" x="0" y="0" width="64" height="64">
-                <rect width="64" height="64" fill="white"/><g opacity=")svg") +
-            c.opacity + R"svg("><text x="2" y="60" font-size="8" style="inline-size: 60px">A<tspan
-                font-size="0">)svg" +
-            std::string(400000, 'b') + R"svg(</tspan></text></g></mask>
+                <rect width="64" height="64" fill="white"/><g opacity=")svg" +
+            c.opacity + R"svg("><text font-size="8"><textPath href="#p">)svg" + spans +
+            R"svg(</textPath></text></g></mask>
               <rect width="64" height="64" fill="green" style="mask-image: )svg" +
             hostMask + R"svg("/></svg>)svg");
         document.setThreadingMode(mode);
