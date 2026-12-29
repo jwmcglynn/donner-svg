@@ -374,6 +374,23 @@ bool IsSignificantTreeEntity(const Registry& registry, Entity entity) {
   return value != nullptr && IsSignificantText(value->value);
 }
 
+/// Call \p visit for each child of \p parent that belongs to the document.
+template <typename Visitor>
+void ForEachDocumentChild(const Registry& registry, Entity parent, const Visitor& visit) {
+  const auto* tree = registry.try_get<TreeComponent>(parent);
+  if (tree == nullptr) {
+    return;
+  }
+  const auto* context = registry.ctx().find<TreeMutationContext>();
+  const auto isOnlyForDrawing = context != nullptr ? context->modelHooks.isOnlyForDrawing : nullptr;
+  for (Entity child = tree->firstChild(); child != entt::null;
+       child = registry.get<TreeComponent>(child).nextSibling()) {
+    if (isOnlyForDrawing == nullptr || !isOnlyForDrawing(registry, child)) {
+      visit(child);
+    }
+  }
+}
+
 void InitializeAttachedCounts(const Registry& registry,
                               xml::components::XMLDocumentContext& xmlCtx) {
   std::uint64_t nodes = 0;
@@ -388,12 +405,7 @@ void InitializeAttachedCounts(const Registry& registry,
     if (const auto* attrComp = registry.try_get<AttributesComponent>(cur)) {
       attrs += attrComp->attributeCount();
     }
-    if (const auto* tree = registry.try_get<TreeComponent>(cur)) {
-      for (Entity child = tree->firstChild(); child != entt::null;
-           child = registry.get<TreeComponent>(child).nextSibling()) {
-        stack.push_back(child);
-      }
-    }
+    ForEachDocumentChild(registry, cur, [&stack](Entity child) { stack.push_back(child); });
   }
   xmlCtx.attachedSignificantNodes = nodes;
   xmlCtx.attachedTotalAttributes = attrs;
@@ -429,14 +441,11 @@ void AccumulateDetachedSubtreeDelta(const Registry& registry, const SimulatedTre
     if (const auto* attrComp = registry.try_get<AttributesComponent>(cur)) {
       delta.attributeDelta -= static_cast<std::int64_t>(attrComp->attributeCount());
     }
-    if (const auto* tree = registry.try_get<TreeComponent>(cur)) {
-      for (Entity child = tree->firstChild(); child != entt::null;
-           child = registry.get<TreeComponent>(child).nextSibling()) {
-        if (state.parentOf(child) == cur) {
-          stack.push_back(child);
-        }
+    ForEachDocumentChild(registry, cur, [&](Entity child) {
+      if (state.parentOf(child) == cur) {
+        stack.push_back(child);
       }
-    }
+    });
   }
 }
 
@@ -456,14 +465,11 @@ void AccumulateAttachedSubtreeDelta(const Registry& registry, const SimulatedTre
     if (const auto* attrComp = registry.try_get<AttributesComponent>(cur)) {
       delta.attributeDelta += static_cast<std::int64_t>(attrComp->attributeCount());
     }
-    if (const auto* tree = registry.try_get<TreeComponent>(cur)) {
-      for (Entity child = tree->firstChild(); child != entt::null;
-           child = registry.get<TreeComponent>(child).nextSibling()) {
-        if (state.parentOf(child) == cur) {
-          stack.push_back(child);
-        }
+    ForEachDocumentChild(registry, cur, [&](Entity child) {
+      if (state.parentOf(child) == cur) {
+        stack.push_back(child);
       }
-    }
+    });
   }
 }
 
@@ -472,21 +478,17 @@ int MaxSubtreeElementDepth(const Registry& registry, const SimulatedTreeState& s
   int maxDepth = IsElementEntity(registry, root) ? rootDepth : 0;
   std::vector<std::pair<Entity, int>> stack{{root, rootDepth}};
   while (!stack.empty()) {
-    const auto [cur, depth] = stack.back();
+    const Entity cur = stack.back().first;
+    const int depth = stack.back().second;
     stack.pop_back();
-    const auto* tree = registry.try_get<TreeComponent>(cur);
-    if (tree == nullptr) {
-      continue;
-    }
-    for (Entity child = tree->firstChild(); child != entt::null;
-         child = registry.get<TreeComponent>(child).nextSibling()) {
+    ForEachDocumentChild(registry, cur, [&](Entity child) {
       if (state.parentOf(child) != cur) {
-        continue;
+        return;
       }
       const int childDepth = IsElementEntity(registry, child) ? depth + 1 : depth;
       maxDepth = std::max(maxDepth, childDepth);
       stack.emplace_back(child, childDepth);
-    }
+    });
   }
   return maxDepth;
 }

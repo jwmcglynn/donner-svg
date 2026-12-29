@@ -1700,6 +1700,9 @@ void InstallTreeModelHooks(donner::components::TreeMutationContext& treeMutation
                        state->registry())
                  : nullptr;
   };
+  hooks.isOnlyForDrawing = [](const Registry& registry, Entity entity) {
+    return registry.all_of<components::ShadowEntityComponent>(entity);
+  };
   hooks.onInsert = [](EntityHandle parent, EntityHandle child, EntityHandle reference) {
     components::TreeMutation::InsertBefore(parent, child, reference);
   };

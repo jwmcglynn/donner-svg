@@ -154,6 +154,10 @@ struct TreeModelHooks {
   /// Acquires write access and defers detached-node collection for the duration of the group.
   std::function<std::shared_ptr<void>()> acquireWriteBatch;
 
+  /// Whether \p entity is in the tree only to draw the document, such as an instance of a shared
+  /// element. Limits do not count it.
+  bool (*isOnlyForDrawing)(const Registry& registry, Entity entity) = nullptr;
+
   /// Called after an attribute is set or removed on \p element.
   std::function<void(EntityHandle element, const xml::XMLQualifiedNameRef& name, bool removed,
                      bool markSettledTransformPaint)>
