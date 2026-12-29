@@ -992,8 +992,7 @@ public:
   }
 
   bool visitRelative(EntityHandle child, const Transform2d& rootFromChild) {
-    if (failed_ || (budget_ && !budget_->reserve(1))) {
-      failed_ = true;
+    if (!admitVisit()) {
       return false;
     }
     const EntityHandle light = LightElement(child);
@@ -1012,8 +1011,7 @@ public:
   }
 
   bool visit(EntityHandle child) {
-    if (failed_ || (budget_ && !budget_->reserve(1))) {
-      failed_ = true;
+    if (!admitVisit()) {
       return false;
     }
     const EntityHandle light = LightElement(child);
@@ -1042,6 +1040,19 @@ public:
   bool failed() const { return failed_; }
 
 private:
+  /// Count the visit of an element and charge it to the budget.
+  /// @return False if nothing more may be measured.
+  bool admitVisit() {
+    if (failed_ || (budget_ && !budget_->reserve(1))) {
+      failed_ = true;
+      return false;
+    }
+    if (auto* renderState = root_.registry()->ctx().find<RenderTreeState>()) {
+      ++renderState->counters.boundsVisits;
+    }
+    return true;
+  }
+
   template <typename Stack>
   void pushRelativeChild(Registry& registry, Entity childEntity, const Transform2d& rootFromContent,
                          Stack& stack) const {
