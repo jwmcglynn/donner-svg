@@ -116,6 +116,13 @@ async function runCase(page, shader, category) {
         ExtremumPastSample: [100, 5.499997138977051, 5.5],
         FusedExtremumPastSample: [178.75119018554688, 47.49999237060547, 47.5],
       }[probe];
+      // Start, control, end and sample of a flat start whose crossing is right behind it. A product
+      // in the solver underflows, with the second values only without denormal numbers.
+      const nearStart = {
+        NearStartOfHugeCurve: [0, 1e-21, 2.3e15, 1e-20],
+        FlushedNearStartOfHugeCurve: [0, 1e-15, 2.3e15, 1e-12],
+        NearStartOfSmallCurve: [0, 1.7e-37, 9.3e-10, 4.9e-37],
+      }[probe];
       const single = !["Endpoint", "FlatEndpoint"].includes(probe) && !extremum;
       const input = {
         curves: [
@@ -145,6 +152,11 @@ async function runCase(page, shader, category) {
       if (extremum) {
         const [start, end, sample] = extremum;
         input.curves = [627, start, 627, end, 627, end, 627, 0, 627, 0.5 * start, 627, start];
+        input.sample[1] = sample;
+      } else if (nearStart) {
+        // The start is after the sample on the ray, and the end is before it.
+        const [start, control, end, sample] = nearStart;
+        input.curves = [627, start, 500, control, 400, end];
         input.sample[1] = sample;
       } else if (probe === "RoundsPastEnd") {
         input.curves = [627, 67.2, 627, 12.7, 627, 5.499997138977051];
@@ -344,6 +356,9 @@ ${
           "OwnedEndpoint",
           "FlatOwnedEndpoint",
           "RoundsPastEnd",
+          "NearStartOfHugeCurve",
+          "FlushedNearStartOfHugeCurve",
+          "NearStartOfSmallCurve",
         ]
       ) {
         const crosses = [
@@ -353,6 +368,9 @@ ${
           "OwnedEndpoint",
           "FlatOwnedEndpoint",
           "RoundsPastEnd",
+          "NearStartOfHugeCurve",
+          "FlushedNearStartOfHugeCurve",
+          "NearStartOfSmallCurve",
         ].includes(probe);
         await orientations((transpose, reverse) => boundaryInput(probe, transpose, reverse), [
           crosses ? 255 : 0,
