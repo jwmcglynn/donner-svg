@@ -219,6 +219,11 @@ private:
   /// no animation waits for the event.
   std::vector<Step> path(DocumentState& documentState, std::span<const Scope> scopes) const;
 
+  /// Runs the listeners of all \p steps, first those for the capturing phase.
+  ///
+  /// @return The elements at which animations get the event, from the target outwards.
+  std::vector<SVGElement> runListeners(DocumentState& documentState, std::span<const Step> steps);
+
   /// Call the listeners of \p step for one phase. Returns whether one prevented the default action.
   bool invoke(DocumentState& documentState, const Step& step, bool capture);
 
