@@ -798,15 +798,16 @@ public:
   /// Whether the most recently undone entry can be redone.
   [[nodiscard]] bool canRedo() const { return undoTimeline_.canRedo(); }
 
-  /// Undo the most recent entry. An open undo gesture is ended and recorded first, so its edits
-  /// are what is undone. Pops the timeline's next entry and
-  /// pushes the restored transform onto the command queue as a
+  /// Undo the most recent entry. An open undo gesture is ended and recorded first, and so is what
+  /// an edit that is still going on changed, so these edits are what is undone. Pops the timeline's
+  /// next entry and pushes the restored transform onto the command queue as a
   /// `SetTransformCommand` - the actual DOM mutation happens on the
   /// next `flushFrame()`, keeping every DOM write on the same path.
   /// No-op if there is nothing to undo.
   void undo();
 
-  /// Redo the most recently undone entry. An open undo gesture is ended and recorded first.
+  /// Redo the most recently undone entry. An open undo gesture is ended and recorded first, and so
+  /// is what an edit that is still going on changed. Either leaves nothing to redo.
   ///
   /// Like `undo()`, the restored transform is routed through the command
   /// queue so the mutation seam is preserved. No-op unless the most recent
@@ -814,8 +815,8 @@ public:
   void redo();
 
   /**
-   * Undo or redo as the user asked, with a tool draft (a shape drag or a pen path) possibly in
-   * progress. The one rule for every caller that applies history actions:
+   * Undo or redo as the user asked, with a tool draft (a shape drag, a pen path or a text session)
+   * possibly in progress. The one rule for every caller that applies history actions:
    * - Redo does nothing while a draft is live: finishing it would record an undo step, which
    *   clears the redo history the press asked for.
    * - Undo first ends the draft through its normal finish, so it undoes the finished element. When
@@ -842,6 +843,9 @@ private:
       const std::optional<svg::SVGDocument>& documentBeforeFlush,
       const std::vector<std::pair<std::string, std::optional<std::size_t>>>& selectionHints,
       const AsyncSVGDocument::FlushResult& documentFlush);
+
+  /// Record all edits that have no entry in the history yet, applying queued ones first.
+  void recordEditsBeforeHistoryAction();
 
   /// The undo part of \ref applyHistoryAction while a draft is live: finish the drafts, and return
   /// false when that only discarded a draft, which consumes the undo.
@@ -912,11 +916,12 @@ private:
   /// runs the attachment walk once per frame-version change rather than
   /// unconditionally on every frame.
   std::uint64_t hiddenElementDisplayPrunedVersion_ = 0;
+  /// Selection that the next flush sets, once the queued commands are applied.
+  std::optional<std::vector<svg::SVGElement>> pendingSelectionAfterFlush_;
   /// Undo steps that wait for their commands, and the open undo gesture.
-  UndoStepRecorder undoSteps_{document_, undoTimeline_, selection_};
+  UndoStepRecorder undoSteps_{document_, undoTimeline_, selection_, pendingSelectionAfterFlush_};
   /// Identity of the last gesture opened; see \ref undoGestureId.
   std::uint64_t undoGestureId_ = 0;
-  std::optional<std::vector<svg::SVGElement>> pendingSelectionAfterFlush_;
   std::optional<std::vector<std::pair<svg::SVGElement, svg::SVGElement>>>
       pendingReplacementSelectionAfterFlush_;
   std::optional<std::vector<std::size_t>> pendingSelectionRestoreOffsets_;

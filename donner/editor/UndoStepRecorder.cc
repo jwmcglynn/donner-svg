@@ -255,6 +255,19 @@ void UndoStepRecorder::divideAtOtherEdit(std::span<const UndoTextChange> edit) {
   startAgainFrom(changes_.size(), document_.sourceText(), pane);
 }
 
+void UndoStepRecorder::recordOpenEdits() {
+  if (!document_.hasSourceView() || document_.hasPendingMutations() || changes_.empty()) {
+    return;
+  }
+  const std::shared_ptr<UndoStartState> open = earliestOpenStart();
+  if (open == nullptr) {
+    return;
+  }
+  const std::string pane = document_.paneText();
+  recordPart(open, End{.pane = pane, .changeIndex = changes_.size(), .isCurrent = true});
+  startAgainFrom(changes_.size(), document_.sourceText(), pane);
+}
+
 void UndoStepRecorder::documentReplaced() {
   startAgainFrom(changes_.size(), document_.sourceText(), document_.paneText());
 }
@@ -269,6 +282,11 @@ void UndoStepRecorder::reset() {
 std::shared_ptr<UndoStartState> UndoStepRecorder::newStart() {
   auto start = std::make_shared<UndoStartState>();
   if (document_.hasPendingMutations()) {
+    // INVARIANT: Note the selection here. The flush applies the commands of both edits before it
+    // updates the selection.
+    if (!waiting_.empty() && !waiting_.back().selectedAfter.has_value()) {
+      waiting_.back().selectedAfter = queuedSelection_.value_or(selection_);
+    }
     start->commandPosition = document_.queue().split();
   } else {
     recordWaitingSteps();
@@ -311,7 +329,8 @@ void UndoStepRecorder::captureSelections() {
     captureSelectionBefore(*step);
     if (step->restoreSelection && next != nullptr && next->start->reached &&
         !step->selectionAfter.has_value()) {
-      step->selectionAfter = CaptureSelectionOffsets(document_, selection_);
+      step->selectionAfter = CaptureSelectionOffsets(
+          document_, step->selectedAfter.has_value() ? *step->selectedAfter : selection_);
     }
     next = &*step;
   }
@@ -447,9 +466,9 @@ void UndoStepRecorder::startAgainFrom(std::size_t index, std::string_view source
       start->changeIndex -= index;
       continue;
     }
+    start->partRecorded |= start->changeIndex < index;
     start->changeIndex = 0;
     if (start->pane != pane) {
-      start->partRecorded = true;
       start->pane = std::string(pane);
       if (gesture_.has_value() && gesture_->start == start) {
         gesture_->selectionBefore = CaptureSelectionOffsets(document_, selection_);

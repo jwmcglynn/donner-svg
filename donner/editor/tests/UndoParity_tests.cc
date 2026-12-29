@@ -10,6 +10,7 @@
 #include <utility>
 #include <vector>
 
+#include "donner/base/RcString.h"
 #include "donner/base/Transform.h"
 #include "donner/base/Vector2.h"
 #include "donner/editor/DocumentSyncController.h"
@@ -861,6 +862,107 @@ TEST(UndoParityTests, TypedTextThatConflictsWithOneShapeOfADragKeepsTheOtherShap
       Replaced(Replaced(std::string(kParitySvg), "x=\"10\"", "x=\"35\""), "blue", "bright blue"));
 }
 
+constexpr std::string_view kStructureSvg =
+    R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="200" height="200">
+  <g>
+    <rect id="r1" x="10" y="10" width="30" height="30" fill="red"/>
+    <line id="l1" x2="9" stroke="black"/>
+  </g>
+  <circle id="c1" cx="120" cy="120" r="20" fill="blue"/>
+  <use id="u1" href="#c1" x="5"/>
+</svg>)svg";
+
+/// A canvas edit that changes several places of the source, and text typed in one of them.
+struct StructureEdit {
+  std::string_view name;
+  std::vector<std::string_view> selected;
+  std::function<bool(EditorApp&)> queue;
+  /// The text is typed in front of this.
+  std::string_view typedBefore;
+  /// Whether the edit has one command only. The pane then keeps none of its changes.
+  bool oneCommand = false;
+};
+
+std::vector<StructureEdit> StructureEdits() {
+  return {
+      {"move in the paint order",
+       {"#c1"},
+       [](EditorApp& app) { return app.reorderSelectedElement(EditorApp::ZOrder::BringToFront); },
+       "blue",
+       /*oneCommand=*/true},
+      {"move to another parent",
+       {"#c1"},
+       [](EditorApp& app) {
+         const std::optional<svg::SVGElement> group = app.document().document().querySelector("g");
+         return group.has_value() &&
+                app.moveElementBefore(app.selectedElements().front(), *group, std::nullopt);
+       },
+       "blue",
+       /*oneCommand=*/true},
+      {"group", {"#c1", "#u1"}, [](EditorApp& app) { return app.groupSelection(); }, "blue"},
+      {"ungroup", {"g"}, [](EditorApp& app) { return app.ungroupSelection(); }, "red"},
+      {"rename",
+       {"#c1"},
+       [](EditorApp& app) { return app.renameSelectedElement("renamed"); },
+       "c1\" cx"},
+  };
+}
+
+/// How often \p text has \p needle.
+std::size_t CountOf(std::string_view text, std::string_view needle) {
+  std::size_t count = 0;
+  for (std::size_t at = text.find(needle); at != std::string_view::npos;
+       at = text.find(needle, at + needle.size())) {
+    ++count;
+  }
+  return count;
+}
+
+/// Select the elements of \p edit and queue its commands.
+void QueueStructureEdit(UndoParityHarness& h, const StructureEdit& edit) {
+  std::vector<svg::SVGElement> elements;
+  for (const std::string_view selector : edit.selected) {
+    const std::optional<svg::SVGElement> element =
+        h.app_.document().document().querySelector(selector);
+    ASSERT_THAT(element, Ne(std::nullopt)) << selector;
+    elements.push_back(*element);
+  }
+  h.app_.setSelection(elements);
+  ASSERT_TRUE(edit.queue(h.app_));
+}
+
+// The command removes the element at one place and inserts it at another one. The typed text is in
+// the way of the first change only.
+TEST(UndoParityTests, TypedTextThatConflictsWithAMoveLeavesNoSecondElement) {
+  const std::string typedText = "dark";
+  for (const StructureEdit& edit : StructureEdits()) {
+    SCOPED_TRACE(edit.name);
+    UndoParityHarness inTurn(kStructureSvg);
+    ASSERT_NO_FATAL_FAILURE(QueueStructureEdit(inTurn, edit));
+    inTurn.finishFrame();
+    const std::string edited = inTurn.textEditor_.getText();
+    ASSERT_THAT(edited, Ne(kStructureSvg));
+
+    UndoParityHarness h(kStructureSvg);
+    ASSERT_NO_FATAL_FAILURE(QueueStructureEdit(h, edit));
+    h.typeBefore(edit.typedBefore, typedText);
+    h.pauseTyping();
+
+    const std::string both = h.textEditor_.getText();
+    for (const std::string_view needle : {"<rect", "<line", "<circle", "<use", "dark"}) {
+      EXPECT_THAT(CountOf(both, needle), Eq(1u)) << needle << " in " << both;
+    }
+    if (edit.oneCommand) {
+      EXPECT_THAT(both,
+                  Eq(InsertedBefore(std::string(kStructureSvg), edit.typedBefore, typedText)));
+    }
+    EXPECT_FALSE(h.app_.document().hasDrafts());
+
+    // The first undo gives the canvas edit without the typed text.
+    h.expectUndoAndRedoThrough({std::string(kStructureSvg), edited, both});
+  }
+}
+
 /// Make more canvas edits than the document keeps for the source pane.
 ///
 /// @return \p text with these edits.
@@ -1279,6 +1381,94 @@ TEST(UndoParityTests, TextSessionOpenedAfterAnEditDuringARenderIsAStepOfItsOwn) 
   ASSERT_THAT(edited, HasSubstr("Hi"));
 
   h.expectUndoAndRedoThrough({std::string(kParitySvg), dragged, edited});
+}
+
+TEST(UndoParityTests, UndoDuringATextSessionTakesBackItsTextFirst) {
+  UndoParityHarness h;
+  std::vector<std::string> texts{std::string(kParitySvg)};
+  h.dragRectBy(25.0, 0.0);
+  texts.push_back(h.textEditor_.getText());
+  TextTool tool;
+  h.openTextSession(tool, "Hi");
+  texts.push_back(h.textEditor_.getText());
+  ASSERT_THAT(texts.back(), HasSubstr("Hi"));
+
+  h.expectUndoAndRedoThrough(texts);
+}
+
+TEST(UndoParityTests, TextSessionEmptiedAfterAnUndoAddsNoStep) {
+  UndoParityHarness h;
+  h.dragRectBy(25.0, 0.0);
+  const std::string moved = h.textEditor_.getText();
+  TextTool tool;
+  h.openTextSession(tool, "H");
+  h.triggerUndo();
+  h.expectPane(moved);
+
+  tool.backspace(h.app_);
+  EXPECT_TRUE(tool.commit(h.app_));
+  h.finishFrame();
+  h.expectPane(moved);
+
+  h.triggerUndo();
+  h.expectPane(kParitySvg);
+  EXPECT_FALSE(h.app_.canUndo());
+}
+
+// The text is an edit after the undo, so there is nothing left to redo.
+TEST(UndoParityTests, RedoDuringATextSessionKeepsItsText) {
+  UndoParityHarness h;
+  h.dragRectBy(25.0, 0.0);
+  h.triggerUndo();
+  h.expectPane(kParitySvg);
+  TextTool tool;
+  h.openTextSession(tool, "Hi");
+  const std::string typed = h.textEditor_.getText();
+  ASSERT_THAT(typed, HasSubstr("Hi"));
+
+  h.triggerRedo();
+
+  h.expectPane(typed);
+  h.triggerUndo();
+  h.expectPane(kParitySvg);
+}
+
+// Undo of the rectangle's step changes the document during the session, which has no edit yet.
+TEST(UndoParityTests, UndoDuringATextSessionWithoutAnEditTakesBackTheStepBefore) {
+  UndoParityHarness h;
+  h.dragRectBy(25.0, 0.0);
+  const std::string moved = h.textEditor_.getText();
+  const UndoStart session = h.app_.startUndoStep();
+
+  h.triggerUndo();
+  h.expectPane(kParitySvg);
+  EXPECT_FALSE(session.partRecorded());
+
+  h.triggerRedo();
+  h.expectPane(moved);
+  EXPECT_FALSE(session.partRecorded());
+}
+
+// Duplicate selects the copy, but only once its commands are applied.
+TEST(UndoParityTests, RedoOfADuplicateWithAnotherEditInTheSameRenderSelectsTheCopy) {
+  UndoParityHarness h;
+  const std::optional<svg::SVGElement> rect = h.app_.document().document().querySelector("#r1");
+  ASSERT_THAT(rect, Ne(std::nullopt));
+  h.select("#r1");
+  ASSERT_TRUE(h.app_.duplicateSelection());
+  h.app_.setElementVisible(*rect, false);
+  h.finishFrame();
+  ASSERT_THAT(h.app_.selectedElements(), SizeIs(1));
+  const RcString copyId = h.app_.selectedElements().front().id();
+  ASSERT_THAT(copyId, Ne(RcString("r1")));
+
+  h.triggerUndo();
+  h.triggerUndo();
+  h.expectPane(kParitySvg);
+  h.triggerRedo();
+
+  ASSERT_THAT(h.app_.selectedElements(), SizeIs(1));
+  EXPECT_THAT(h.app_.selectedElements().front().id(), Eq(copyId));
 }
 
 TEST(UndoParityTests, TextTypedInThePaneDuringAPaintGestureIsAStepOfItsOwn) {

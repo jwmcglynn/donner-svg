@@ -624,11 +624,19 @@ void ExpandDefaultNamespaceDeclarations(SourceViewImpl& impl, std::vector<TreeCh
   group = std::move(expanded);
 }
 
+bool IsElementNode(const Registry& registry, Entity child) {
+  const auto xmlNode = xml::XMLNode::TryCast(EntityHandle(const_cast<Registry&>(registry), child));
+  return IsSvgElementEntity(registry, child) ||
+         (xmlNode.has_value() && xmlNode->type() == xml::XMLNode::Type::Element);
+}
+
 /// Whether the names in the text \p cache mean the same at a place with the scope \p destination.
+/// Only an element has names that depend on the scope.
 bool NamesKeepTheirMeaning(const Registry& registry, Entity child,
                            const RemovedNodeSourceCache& cache, const NamespaceScope* destination) {
-  return HasSameNamespaces(cache.namespaces.get(), destination) &&
-         CacheMatchesDefaultNamespace(registry, child, DefaultNamespaceIn(destination));
+  return !IsElementNode(registry, child) ||
+         (HasSameNamespaces(cache.namespaces.get(), destination) &&
+          CacheMatchesDefaultNamespace(registry, child, DefaultNamespaceIn(destination)));
 }
 
 /// Insert \p attributes, which start with a space, at the end of the opening tag that \p text
@@ -747,12 +755,6 @@ bool HasElementChild(const Registry& registry, Entity parent) {
     }
   }
   return false;
-}
-
-bool IsElementChildForIndent(const Registry& registry, Entity child) {
-  const auto xmlNode = xml::XMLNode::TryCast(EntityHandle(const_cast<Registry&>(registry), child));
-  return IsSvgElementEntity(registry, child) ||
-         (xmlNode.has_value() && xmlNode->type() == xml::XMLNode::Type::Element);
 }
 
 std::optional<std::string> DestinationChildIndent(const Registry& registry, Entity parent) {
@@ -884,7 +886,7 @@ void SpliceInsertIndent(SourceViewImpl& impl, const TreeChange& change,
   Registry& registry = impl.registry();
   if (!change.node.valid() || !change.child.valid() ||
       DrawsWhitespace(registry, change.node.entity()) ||
-      !IsElementChildForIndent(registry, change.child.entity())) {
+      !IsElementNode(registry, change.child.entity())) {
     expanded.push_back(change);
     return;
   }

@@ -1761,7 +1761,7 @@ void EditorShell::applyPendingHistoryActions() {
     // INVARIANT: Check for a draft when the action is applied, not when it is requested. A draft
     // can start while the request waits for the renderer.
     applied = app_.applyHistoryAction(action == HistoryAction::Undo, toolDraftLive(), [this] {
-      finishToolDraftsExcept(std::nullopt);
+      endLiveToolSession();
     }) || applied;
   }
   if (applied) {

@@ -327,7 +327,7 @@ void AsyncSVGDocument::drainSourceViewDeltas(bool recordUndoChanges) {
     return;
   }
   bool overflowed = false;
-  const std::vector<svg::source::SourceByteDelta> raw = TakePaneDeltas(*sourceView_, &overflowed);
+  std::vector<svg::source::SourceByteDelta> raw = TakePaneDeltas(*sourceView_, &overflowed);
   if (overflowed) {
     lastFlushResult_.forceWholeSourceMirror = true;
     unmirroredSourceDeltasOverflowed_ = true;
@@ -341,13 +341,14 @@ void AsyncSVGDocument::drainSourceViewDeltas(bool recordUndoChanges) {
       });
     }
   }
-  lastFlushResult_.sourceDeltas.insert(lastFlushResult_.sourceDeltas.end(), raw.begin(), raw.end());
+  addSourceDeltasOfCommand(std::move(raw));
 }
 
 void AsyncSVGDocument::setDocument(svg::source::SourceView sourceView) {
   sourceView_.emplace(std::move(sourceView));
   queue_.clear();
   unmirroredSourceDeltas_.clear();
+  unmirroredSourceDeltaCount_ = 0;
   unmirroredSourceDeltaBytes_ = 0;
   unmirroredSourceDeltasOverflowed_ = false;
   lastEditExceededLimit_ = false;
@@ -367,26 +368,28 @@ void AsyncSVGDocument::setDocument(svg::SVGDocument document) {
   }
 }
 
-void AsyncSVGDocument::appendUnmirroredSourceDeltas(
-    const std::vector<svg::source::SourceByteDelta>& sourceDeltas) {
-  if (unmirroredSourceDeltasOverflowed_) {
+void AsyncSVGDocument::addSourceDeltasOfCommand(SourceDeltasOfCommand sourceDeltas) {
+  lastFlushResult_.sourceDeltas.insert(lastFlushResult_.sourceDeltas.end(), sourceDeltas.begin(),
+                                       sourceDeltas.end());
+  if (unmirroredSourceDeltasOverflowed_ || sourceDeltas.empty()) {
     return;
   }
 
+  unmirroredSourceDeltaCount_ += sourceDeltas.size();
   for (const svg::source::SourceByteDelta& delta : sourceDeltas) {
     unmirroredSourceDeltaBytes_ += delta.oldText.size() + delta.newText.size();
   }
-  if (unmirroredSourceDeltas_.size() + sourceDeltas.size() > kMaxUnmirroredSourceDeltas ||
+  if (unmirroredSourceDeltaCount_ > kMaxUnmirroredSourceDeltas ||
       unmirroredSourceDeltaBytes_ > kMaxUnmirroredSourceDeltaBytes) {
     unmirroredSourceDeltas_.clear();
     unmirroredSourceDeltas_.shrink_to_fit();
+    unmirroredSourceDeltaCount_ = 0;
     unmirroredSourceDeltaBytes_ = 0;
     unmirroredSourceDeltasOverflowed_ = true;
     return;
   }
 
-  unmirroredSourceDeltas_.insert(unmirroredSourceDeltas_.end(), sourceDeltas.begin(),
-                                 sourceDeltas.end());
+  unmirroredSourceDeltas_.push_back(std::move(sourceDeltas));
 }
 
 bool AsyncSVGDocument::flushFrame(const std::function<void(std::uint64_t position)>& onSplit) {
@@ -420,7 +423,6 @@ bool AsyncSVGDocument::flushFrame(const std::function<void(std::uint64_t positio
   if (!lastFlushResult_.onlyTransformCommands) {
     ++nonTransformRevision_;
   }
-  appendUnmirroredSourceDeltas(lastFlushResult_.sourceDeltas);
   frameVersion_.fetch_add(1, std::memory_order_release);
   return true;
 }
@@ -740,8 +742,7 @@ void AsyncSVGDocument::applyReplacementBatch(const EditorCommand& command) {
       lastFlushResult_.forceWholeSourceMirror = true;
       unmirroredSourceDeltasOverflowed_ = true;
     }
-    lastFlushResult_.sourceDeltas.insert(lastFlushResult_.sourceDeltas.end(),
-                                         edits.sourceDeltas.begin(), edits.sourceDeltas.end());
+    addSourceDeltasOfCommand(std::move(edits.sourceDeltas));
     lastFlushResult_.undoChanges.insert(lastFlushResult_.undoChanges.end(),
                                         edits.undoChanges.begin(), edits.undoChanges.end());
     recordAppliedCommand(command);

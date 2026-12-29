@@ -3926,6 +3926,44 @@ TEST_F(SidebarPresenterImGuiTest, StrokeWidthEscapeRestoresEachSelectedStyleWith
   EXPECT_THAT(app.undoTimeline().entryCount(), testing::Eq(0u));
 }
 
+// Hiding the other shape records the typed width as a step of its own, so the history needs a step
+// for its return too.
+TEST_F(SidebarPresenterImGuiTest, StrokeWidthEscapeAfterAnotherEditIsAStepOfItsOwn) {
+  constexpr std::string_view source =
+      R"(<svg xmlns="http://www.w3.org/2000/svg" width="120" height="80"><rect id="target" width="40" height="30" stroke="black" style="stroke-width: 3"/><rect id="peer" x="50" width="40" height="30" stroke="black"/></svg>)";
+  EditorApp app;
+  SidebarPresenter presenter;
+  ASSERT_NO_FATAL_FAILURE(LoadAndSelectTarget(app, presenter, source));
+  const auto target = app.selectedElement();
+  const auto peer = app.document().document().querySelector("#peer");
+  ASSERT_THAT(target, testing::Optional(testing::_));
+  ASSERT_THAT(peer, testing::Optional(testing::_));
+  constexpr char kWindow[] = "##stroke_width_escape_divided";
+  ASSERT_NO_FATAL_FAILURE(TypeIntoStrokeWidth(presenter, app, kWindow, "9"));
+  (void)app.flushFrame();
+  const std::string typed(app.document().sourceText());
+  ASSERT_THAT(typed, testing::HasSubstr("stroke-width: 9"));
+  app.setElementVisible(*peer, false);
+  ASSERT_TRUE(app.flushFrame());
+  const std::string hidden(app.document().sourceText());
+
+  ImGuiIO& io = ImGui::GetIO();
+  io.AddKeyEvent(ImGuiKey_Escape, true);
+  RenderInspectorFrame(presenter, &app, kWindow);
+  io.AddKeyEvent(ImGuiKey_Escape, false);
+  RenderInspectorFrame(presenter, &app, kWindow);
+  (void)app.flushFrame();
+  ASSERT_THAT(target->getAttribute("style"),
+              testing::Optional(testing::Eq(RcString("stroke-width: 3"))));
+
+  for (const std::string& expected : {hidden, typed, std::string(source)}) {
+    app.undo();
+    (void)app.flushFrame();
+    EXPECT_THAT(app.document().sourceText(), testing::Eq(expected));
+  }
+  EXPECT_FALSE(app.canUndo());
+}
+
 TEST_F(SidebarPresenterImGuiTest, StrokeWidthRejectedTextLeftForAnEarlierFieldRestoresTheStyle) {
   EditorApp app;
   SidebarPresenter presenter;

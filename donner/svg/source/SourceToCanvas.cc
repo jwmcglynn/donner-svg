@@ -3336,21 +3336,25 @@ bool DraftStrictlyOverlapsEdit(const SourceViewImpl& impl, std::size_t docStart,
   return false;
 }
 
+/// Apply an edit that failed next to the drafts, with the result \p outResult, as if there were
+/// none. The text around it includes drafts that touch it, and those can be what is not valid.
+bool ApplyWithoutDrafts(SourceViewImpl& impl, std::size_t docStart, std::size_t docEnd,
+                        std::string_view replacement, bool insertBeforePointDraft,
+                        SourceEditResult& outResult) {
+  const bool prologDraftBlocksEntity =
+      impl.drafts.overlaps(0, impl.prologBytes) && ContainsEntityReference(replacement);
+  return !outResult.refused && !outResult.limitExceeded && !impl.drafts.empty() &&
+         !prologDraftBlocksEntity && !DraftStrictlyOverlapsEdit(impl, docStart, docEnd) &&
+         TryApplyDisjointFromDrafts(impl, docStart, docEnd, replacement, insertBeforePointDraft,
+                                    outResult);
+}
+
 bool ApplyResolvedEdit(SourceViewImpl& impl, std::size_t docStart, std::size_t docEnd,
                        std::string_view replacement, bool insertBeforePointDraft,
                        SourceEditResult& outResult) {
-  if (ApplyResolvedEditCore(impl, docStart, docEnd, replacement, insertBeforePointDraft,
-                            outResult)) {
-    return true;
-  }
-  const bool prologDraftBlocksEntity =
-      impl.drafts.overlaps(0, impl.prologBytes) && ContainsEntityReference(replacement);
-  if (!outResult.refused && !outResult.limitExceeded && !impl.drafts.empty() &&
-      !prologDraftBlocksEntity && !DraftStrictlyOverlapsEdit(impl, docStart, docEnd)) {
-    return TryApplyDisjointFromDrafts(impl, docStart, docEnd, replacement, insertBeforePointDraft,
-                                      outResult);
-  }
-  return false;
+  return ApplyResolvedEditCore(impl, docStart, docEnd, replacement, insertBeforePointDraft,
+                               outResult) ||
+         ApplyWithoutDrafts(impl, docStart, docEnd, replacement, insertBeforePointDraft, outResult);
 }
 
 /// The options for a read of the whole pane text: those of a part, and the limits of the document.
@@ -3686,6 +3690,20 @@ void UpdateLimitError(SourceViewImpl& impl, const SourceDraft& tried,
   draft->limitExceeded = false;
 }
 
+/// Apply \p draft, which failed next to the other drafts with the result \p result, as if there
+/// were no others.
+bool ApplyWithoutOtherDrafts(SourceViewImpl& impl, const SourceDraft& draft,
+                             SourceEditResult& result) {
+  SourceDraftList drafts = impl.drafts;
+  impl.drafts.eraseDraftExact(draft.start, draft.end);
+  if (ApplyWithoutDrafts(impl, draft.start, draft.end, draft.text,
+                         /*insertBeforePointDraft=*/false, result)) {
+    return true;
+  }
+  impl.drafts = std::move(drafts);
+  return false;
+}
+
 bool TryRetryOneDraft(SourceViewImpl& impl, const SourceDraft& draft) {
   const std::size_t newSize =
       impl.sourceText.size() - (draft.end - draft.start) + draft.text.size();
@@ -3698,10 +3716,11 @@ bool TryRetryOneDraft(SourceViewImpl& impl, const SourceDraft& draft) {
   const bool applied = ApplyResolvedEditCore(impl, draft.start, draft.end, draft.text,
                                              /*insertBeforePointDraft=*/false, result);
   impl.activeFoldedDrafts.clear();
-  if (!applied) {
-    UpdateLimitError(impl, draft, result);
+  if (applied || ApplyWithoutOtherDrafts(impl, draft, result)) {
+    return true;
   }
-  return applied;
+  UpdateLimitError(impl, draft, result);
+  return false;
 }
 
 bool RetryOneDraftPass(SourceViewImpl& impl, std::uint64_t startBytesRead,
