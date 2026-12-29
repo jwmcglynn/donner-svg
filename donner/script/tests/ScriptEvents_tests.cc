@@ -161,6 +161,41 @@ TEST_F(ScriptEventsTest, EventCannotBeSentAgainBeforeItsDispatchEnds) {
   EXPECT_THAT(log(), Eq("InvalidStateError, rect true, group false"));
 }
 
+/// The application sends the same event twice, and a script sends its object in between.
+TEST_F(ScriptEventsTest, EventOfTheApplicationCanBeSentTwice) {
+  run("let kept; rect.addEventListener('x', e => { kept = e; }, {once: true});"
+      "const again = () => {"
+      "  try { group.dispatchEvent(kept); } catch (error) { log(error.name); } };");
+  svg::DomEvent event("x", {.cancelable = true});
+  EXPECT_THAT(rect().dispatchEvent(event), testing::Truly([](const auto& r) { return *r; }));
+  EXPECT_THAT(run("again();"), Eq(std::nullopt));
+  EXPECT_THAT(log(), Eq(""));
+
+  // The first listener is not a script, so the object does not yet have the values of this
+  // dispatch.
+  rect().addEventListener(
+      "x", [this](svg::DomEvent&) { EXPECT_THAT(run("again();"), Eq(std::nullopt)); });
+  run("rect.addEventListener('x', e => { again(); Promise.resolve().then(again);"
+      "  e.preventDefault(); log(e === kept, e.defaultPrevented); });");
+  EXPECT_THAT(rect().dispatchEvent(event), testing::Truly([](const auto& r) { return !*r; }));
+  EXPECT_THAT(log(), Eq("InvalidStateError, InvalidStateError, true true, InvalidStateError"));
+}
+
+/// While a script sends the object, the application sends the event that the object came from.
+TEST_F(ScriptEventsTest, ObjectCanBelongToTwoEventsAtOnce) {
+  run("let kept; rect.addEventListener('x', e => { kept = e; });");
+  svg::DomEvent event("x", {.cancelable = true});
+  EXPECT_TRUE(rect().dispatchEvent(event).has_value());
+  document->querySelector("#group")->addEventListener("x", [&](svg::DomEvent& sent) {
+    sent.preventDefault();
+    EXPECT_TRUE(rect().dispatchEvent(event).has_value());
+  });
+  run("group.addEventListener('x', e => {"
+      "  try { rect.dispatchEvent(e); } catch (error) { log(error.name); } });"
+      "log(group.dispatchEvent(kept));");
+  EXPECT_THAT(log(), Eq("InvalidStateError, false"));
+}
+
 TEST_F(ScriptEventsTest, PassiveListenerCannotPreventDefault) {
   run("rect.addEventListener('wheel', e => e.preventDefault(), {passive: true});");
   EXPECT_TRUE(send("wheel"));
