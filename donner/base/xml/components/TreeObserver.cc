@@ -451,9 +451,41 @@ void AccumulateDetachedSubtreeDelta(const Registry& registry, const SimulatedTre
   }
 }
 
-void AccumulateAttachedSubtreeDelta(const Registry& registry, const SimulatedTreeState& state,
-                                    Entity root, std::unordered_set<Entity>& counted,
-                                    AttachedStatsDelta& delta) {
+/// How many attributes of an element a group of changes adds and removes.
+struct AttributeDelta {
+  std::size_t added = 0;
+  std::size_t removed = 0;
+};
+
+AttributeDelta AttributeDeltaOf(const SimulatedTreeState& state, Entity entity) {
+  const auto added = state.addedAttrs.find(entity);
+  const auto removed = state.removedAttrs.find(entity);
+  return {.added = added != state.addedAttrs.end() ? added->second.size() : 0,
+          .removed = removed != state.removedAttrs.end() ? removed->second.size() : 0};
+}
+
+/// Check that \p entity has at most as many attributes after the changes as the parser accepts.
+Expected<void, DomError> CheckAttributesOfElement(const Registry& registry,
+                                                  const SimulatedTreeState& state,
+                                                  const xml::components::XMLDocumentContext& xmlCtx,
+                                                  Entity entity) {
+  const auto* attributes = registry.try_get<AttributesComponent>(entity);
+  const AttributeDelta changes = AttributeDeltaOf(state, entity);
+  const std::uint64_t count =
+      (attributes != nullptr ? attributes->attributeCount() : 0) + changes.added - changes.removed;
+  if (count > xmlCtx.maximumSourceEditAttributesPerElement) {
+    return MakeDomError(DomErrorType::OperationError,
+                        "Element exceeds maximum attributes-per-element limit");
+  }
+  return {};
+}
+
+/// Add the nodes and attributes of the inserted tree \p root to \p delta, and check the number of
+/// attributes of each element in it. \p counted has the nodes that this group already added.
+Expected<void, DomError> AccumulateAttachedSubtreeDelta(
+    const Registry& registry, const SimulatedTreeState& state,
+    const xml::components::XMLDocumentContext& xmlCtx, Entity root,
+    std::unordered_set<Entity>& counted, AttachedStatsDelta& delta) {
   std::vector<Entity> stack{root};
   while (!stack.empty()) {
     const Entity cur = stack.back();
@@ -466,6 +498,9 @@ void AccumulateAttachedSubtreeDelta(const Registry& registry, const SimulatedTre
     }
     if (const auto* attrComp = registry.try_get<AttributesComponent>(cur)) {
       delta.attributeDelta += static_cast<std::int64_t>(attrComp->attributeCount());
+      if (auto ok = CheckAttributesOfElement(registry, state, xmlCtx, cur); !ok) {
+        return ok;
+      }
     }
     ForEachDocumentChild(registry, cur, [&](Entity child) {
       if (state.parentOf(child) == cur) {
@@ -473,6 +508,7 @@ void AccumulateAttachedSubtreeDelta(const Registry& registry, const SimulatedTre
       }
     });
   }
+  return {};
 }
 
 int MaxSubtreeElementDepth(const Registry& registry, const SimulatedTreeState& state, Entity root,
@@ -510,18 +546,12 @@ Expected<void, DomError> CheckAttributeDeltas(const Registry& registry,
     if (!state.isAttachedAfter(entity)) {
       continue;
     }
-    const auto* attrs = registry.try_get<AttributesComponent>(entity);
-    const std::size_t origCount = attrs != nullptr ? attrs->attributeCount() : 0;
-    const auto addIt = state.addedAttrs.find(entity);
-    const auto remIt = state.removedAttrs.find(entity);
-    const std::size_t added = addIt != state.addedAttrs.end() ? addIt->second.size() : 0;
-    const std::size_t removed = remIt != state.removedAttrs.end() ? remIt->second.size() : 0;
-    const std::uint64_t finalCount = origCount + added - removed;
-    if (finalCount > xmlCtx.maximumSourceEditAttributesPerElement) {
-      return MakeDomError(DomErrorType::OperationError,
-                          "Element exceeds maximum attributes-per-element limit");
+    if (auto ok = CheckAttributesOfElement(registry, state, xmlCtx, entity); !ok) {
+      return ok;
     }
-    delta.attributeDelta += static_cast<std::int64_t>(added) - static_cast<std::int64_t>(removed);
+    const AttributeDelta changes = AttributeDeltaOf(state, entity);
+    delta.attributeDelta +=
+        static_cast<std::int64_t>(changes.added) - static_cast<std::int64_t>(changes.removed);
   }
   return {};
 }
@@ -553,7 +583,11 @@ Expected<void, DomError> AccumulateStructureDeltas(
     if (before && !after) {
       AccumulateDetachedSubtreeDelta(registry, state, entity, countedDetached, delta);
     } else if (!before && after) {
-      AccumulateAttachedSubtreeDelta(registry, state, entity, countedAttached, delta);
+      if (auto ok = AccumulateAttachedSubtreeDelta(registry, state, xmlCtx, entity, countedAttached,
+                                                   delta);
+          !ok) {
+        return ok;
+      }
     }
     if (after && newParent != entt::null) {
       const int rootDepth = SimulatedElementDepth(registry, state, entity);
