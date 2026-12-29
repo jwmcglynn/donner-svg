@@ -3816,35 +3816,30 @@ struct HitClipChainCache {
   std::unordered_map<Entity, Entry> byEntity;
 };
 
-void MarkInvisibleAncestors(HitClipChainCache* cache, std::span<const Entity> entities) {
-  if (cache == nullptr) {
-    return;
-  }
+void MarkInvisibleAncestors(HitClipChainCache& cache, std::span<const Entity> entities) {
   for (const Entity entity : entities) {
-    cache->byEntity[entity] = HitClipChainCache::Entry{.visible = false};
+    cache.byEntity[entity] = HitClipChainCache::Entry{.visible = false};
   }
 }
 
-bool CollectUncachedClipAncestors(Registry& registry, Entity entity, HitClipChainCache* cache,
+bool CollectUncachedClipAncestors(Registry& registry, Entity entity, HitClipChainCache& cache,
                                   std::vector<Entity>& ancestors, std::size_t& baseDepth,
                                   std::shared_ptr<const RenderingContext::HitClipNode>& chain) {
   const auto* documentContext = registry.ctx().find<SVGDocumentContext>();
   const Entity rootEntity =
       documentContext != nullptr ? documentContext->rootEntity : Entity(entt::null);
   for (Entity current = entity; current != entt::null && registry.valid(current);) {
-    if (cache != nullptr) {
-      if (const auto found = cache->byEntity.find(current); found != cache->byEntity.end()) {
-        if (!found->second.visible) {
-          MarkInvisibleAncestors(cache, ancestors);
-          return false;
-        }
-        if (ancestors.size() + found->second.depthFromRoot > kMaximumHitClipAncestorDepth) {
-          return false;
-        }
-        baseDepth = found->second.depthFromRoot;
-        chain = found->second.chain;
-        return true;
+    if (const auto found = cache.byEntity.find(current); found != cache.byEntity.end()) {
+      if (!found->second.visible) {
+        MarkInvisibleAncestors(cache, ancestors);
+        return false;
       }
+      if (ancestors.size() + found->second.depthFromRoot > kMaximumHitClipAncestorDepth) {
+        return false;
+      }
+      baseDepth = found->second.depthFromRoot;
+      chain = found->second.chain;
+      return true;
     }
     if (ancestors.size() + 1 > kMaximumHitClipAncestorDepth) {
       return false;
@@ -3861,7 +3856,7 @@ bool CollectUncachedClipAncestors(Registry& registry, Entity entity, HitClipChai
 
 bool CollectHitClips(Registry& registry, Entity entity,
                      std::shared_ptr<const RenderingContext::HitClipNode>& outChain,
-                     HitClipChainCache* cache = nullptr) {
+                     HitClipChainCache& cache) {
   std::vector<Entity> ancestors;
   std::size_t baseDepth = 0;
   std::shared_ptr<const RenderingContext::HitClipNode> currentChain;
@@ -3879,11 +3874,9 @@ bool CollectHitClips(Registry& registry, Entity entity,
       currentChain = std::make_shared<const RenderingContext::HitClipNode>(
           RenderingContext::HitClipNode{std::move(*clip), std::move(currentChain)});
     }
-    if (cache != nullptr) {
-      cache->byEntity.emplace(
-          anc, HitClipChainCache::Entry{
-                   .visible = true, .depthFromRoot = baseDepth, .chain = currentChain});
-    }
+    cache.byEntity.emplace(anc,
+                           HitClipChainCache::Entry{
+                               .visible = true, .depthFromRoot = baseDepth, .chain = currentChain});
   }
   outChain = std::move(currentChain);
   return true;
@@ -4382,7 +4375,7 @@ bool PrepareHitGeometry(Registry& registry, Entity entity, RenderingContext::Hit
   ConfigureHitPaint(registry, entity, style, config, geometry);
   geometry.entityFromDocumentTransform =
       LayoutSystem().getEntityFromWorldTransform(EntityHandle(registry, entity)).inverse();
-  if (!CollectHitClips(registry, entity, geometry.clipChain, &cache.clips)) {
+  if (!CollectHitClips(registry, entity, geometry.clipChain, cache.clips)) {
     return false;
   }
   geometry.textBounds = LocalHitBounds(registry, *instance, entity, pointerEvents, mode);

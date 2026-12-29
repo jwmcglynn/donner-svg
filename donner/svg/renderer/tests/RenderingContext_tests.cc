@@ -3137,8 +3137,8 @@ TEST_F(RenderingContextTest, HitTestsOfNestedGroupsDoNotResolveFontMetricsForEac
   auto* provider = registry.ctx().find<FontMetricsProvider>();
   ASSERT_THAT(provider, NotNull());
   int resolutions = 0;
-  provider->resolve = [&resolutions, original = provider->resolve](
-                          Registry& target, Entity entity, const Box2d& viewBox) {
+  provider->resolve = [&resolutions, original = provider->resolve](Registry& target, Entity entity,
+                                                                   const Box2d& viewBox) {
     ++resolutions;
     return original(target, entity, viewBox);
   };
@@ -3146,7 +3146,7 @@ TEST_F(RenderingContextTest, HitTestsOfNestedGroupsDoNotResolveFontMetricsForEac
     SCOPED_TRACE(query.name);
     resolutions = 0;
     query.run();
-    EXPECT_THAT(resolutions, Lt(kLevels));
+    EXPECT_THAT(resolutions, Eq(0));
   }
 }
 
@@ -3244,9 +3244,9 @@ TEST_F(RenderingContextTest, HitTestBoundsMatchTheBoundsOfEachElement) {
 /// visited once more, for its own query.
 TEST_F(RenderingContextTest, RectQueriesInUseVisitNestedGroupsTwiceAtMost) {
   constexpr int kLevels = 100;
-  SVGDocument document = ParseSVG(std::string(kSvgPrefix) + "<defs><g id=\"shared\">" +
-                                  NestedGroups(kLevels - 1) +
-                                  R"svg(</g></defs><use id="use" href="#shared"/></svg>)svg");
+  SVGDocument document =
+      ParseSVG(std::string(kSvgPrefix) + "<defs><g id=\"shared\">" + NestedGroups(kLevels - 1) +
+               R"svg(</g></defs><use id="use" href="#shared"/></svg>)svg");
   RenderingContext ctx(document.registry());
   ctx.instantiateRenderTree(false, warningSink_);
   const Entity use = document.querySelector("#use")->unsafeEntityHandle().entity();

@@ -987,8 +987,8 @@ public:
       const std::size_t index = nodes.size();
       nodes.push_back({pending.entity, pending.parent, {bounds_, failed_}});
       if (visitChildren) {
-        forEachChildFromLast(
-            current, [&stack, index](Entity child) { stack.push_back({child, index}); });
+        forEachChildFromLast(current,
+                             [&stack, index](Entity child) { stack.push_back({child, index}); });
       }
     }
 
@@ -1371,7 +1371,7 @@ private:
   bool accumulateText(EntityHandle entity, const Transform2d* rootFromChild = nullptr) {
 #ifdef DONNER_TEXT_ENABLED
     auto* textEngine = entity.registry()->ctx().find<TextEngine>();
-    if (!textEngine) {
+    if (!textEngine || entity.registry()->view<TextRootComponent>().empty()) {
       return false;
     }
     EntityHandle geometryEntity = entity;

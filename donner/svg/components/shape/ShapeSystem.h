@@ -71,6 +71,10 @@ struct CircleClipGeometryBudget {
  *
  * Nothing invalidates an entry. Create a cache for one query and discard it before the document can
  * change.
+ *
+ * Elements that the cache knows cost nothing against a work limit of a call, such as the one for
+ * text on a path, so a document near such a limit can get bounds that a single call without a cache
+ * refuses.
  */
 struct ShapeWorldBoundsCache {
   /// What an element and its descendants add to the bounds of the elements around it.
