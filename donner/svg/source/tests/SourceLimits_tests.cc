@@ -873,6 +873,19 @@ TEST(SourceAttributeLimit, DoesNotCountTheNamespacesInScope) {
   EXPECT_THAT(ApplyToPane(view, {"<path", "<path d=\"M0 0\""}), IsLimitDraft());
 }
 
+/// An edit reads the changed text with a placeholder for the elements in it that it keeps. The
+/// attribute of a placeholder is none of the document.
+TEST(SourceAttributeLimit, DoesNotCountThePlaceholdersOfKeptElements) {
+  for (const std::string_view tag : {"<g", "<svg"}) {
+    SCOPED_TRACE(tag);
+    SourceView view = OpenAt(InSvg("<g><a/></g>"), Limit::AllAttributes, 2);
+    EXPECT_THAT(ApplyToPane(view, {std::string(tag), std::string(tag) + " b=\"1\""},
+                            /*whileTyping=*/true),
+                IsAccepted());
+    EXPECT_THAT(ApplyToPane(view, {"<a", "<a c=\"2\""}, /*whileTyping=*/true), IsLimitDraft());
+  }
+}
+
 /// An edit that fails, and its reason.
 struct FailureCase {
   std::string name;
