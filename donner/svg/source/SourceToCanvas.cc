@@ -3375,22 +3375,14 @@ bool TryApplyDisjointFromDrafts(SourceViewImpl& impl, std::size_t docStart, std:
                                    replacement.size(), insertBeforePointDraft, outResult);
 }
 
+/// Whether an edit of the given range changes text of a draft. An insertion next to an inserted
+/// draft does not.
 bool DraftStrictlyOverlapsEdit(const SourceViewImpl& impl, std::size_t docStart,
                                std::size_t docEnd) {
-  for (const SourceDraft& draft : impl.drafts.entries()) {
-    if (docStart == docEnd) {
-      if (draft.start == draft.end) {
-        if (draft.start == docStart && IsActiveFoldedDraft(impl, draft)) {
-          return true;
-        }
-      } else if (docStart > draft.start && docStart < draft.end) {
-        return true;
-      }
-    } else if (draft.overlapsRange(docStart, docEnd)) {
-      return true;
-    }
-  }
-  return false;
+  return std::ranges::any_of(impl.drafts.entries(), [&](const SourceDraft& draft) {
+    const bool bothInsert = docStart == docEnd && draft.start == draft.end;
+    return !bothInsert && draft.overlapsRange(docStart, docEnd);
+  });
 }
 
 /// Apply an edit that failed next to the drafts, with the result \p outResult, as if there were
@@ -3398,6 +3390,11 @@ bool DraftStrictlyOverlapsEdit(const SourceViewImpl& impl, std::size_t docStart,
 bool ApplyWithoutDrafts(SourceViewImpl& impl, std::size_t docStart, std::size_t docEnd,
                         std::string_view replacement, bool insertBeforePointDraft,
                         SourceEditResult& outResult) {
+  // INVARIANT: An edit that takes over a draft contains the text of that draft. All drafts stay in
+  // the list here, so the pane would show the text twice.
+  if (!impl.activeFoldedDrafts.empty()) {
+    return false;
+  }
   const bool prologDraftBlocksEntity =
       impl.drafts.overlaps(0, impl.prologBytes) && ContainsEntityReference(replacement);
   return !outResult.refused && !outResult.limitExceeded && !impl.drafts.empty() &&
