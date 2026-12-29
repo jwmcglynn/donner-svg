@@ -10285,6 +10285,7 @@ void RendererDriver::resetFrameEffectState() {
   forgetAllEffectBounds();
   pushedFilterLayers_ = 0;
   filterCaptureBounds_.clear();
+  openLossScopes_ = 0;
 }
 
 void RendererDriver::applyExternalUseClipBounds(
