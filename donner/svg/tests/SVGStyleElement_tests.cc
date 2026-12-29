@@ -471,6 +471,44 @@ TEST(SVGStyleElementTests, NonCssSourceEditEnforcesParsedPayloadBudget) {
   EXPECT_EQ(style.entityHandle().get<components::StylesheetComponent>().text, RcString("updated!"));
 }
 
+/// The text of another type than CSS is kept as one string, so the number of its nodes does not
+/// count.
+TEST(SVGStyleElementTests, NonCssTextOfSeveralNodesReservesTheBytesOfOneText) {
+  constexpr std::string_view kSource =
+      R"(<svg xmlns="http://www.w3.org/2000/svg"><style id="s" type="text/plain">a <![CDATA[<b>]]> c</style></svg>)";
+  ParseWarningSink warnings = ParseWarningSink::Disabled();
+  auto opened = source::SourceView::Open(kSource, warnings);
+  ASSERT_FALSE(opened.hasError());
+  source::SourceView view = std::move(opened).result();
+  SVGDocument& document = view.document();
+  const SVGElement style = document.querySelector("#s").value();
+  const auto& budget = document.registry().ctx().get<components::ParsedPayloadResourceBudget>();
+  const auto bytesOfOneText = [](std::string_view text) {
+    return components::ParsedPayloadResourceBudget::estimateProjectedContentBytes(text.size(), 1)
+        .value();
+  };
+
+  const std::size_t start = kSource.find("c</style>");
+  ASSERT_NE(start, std::string_view::npos);
+  const auto edited = view.applyEdit(source::SourceEdit{
+      .start = start,
+      .end = start + 1,
+      .replacement = "d",
+      .expectedVersion = view.sourceVersion(),
+  });
+  EXPECT_TRUE(edited.accepted);
+  EXPECT_THAT(style.entityHandle().get<components::StylesheetComponent>().text,
+              testing::Eq("a <b> d"));
+  EXPECT_THAT(budget.securityStats().stylesheetBytes, testing::Eq(bytesOfOneText("a <b> d")));
+
+  xml::XMLDocument xmlDocument = document.xmlDocument();
+  xml::XMLNode::TryCast(style.entityHandle())
+      ->appendChild(xml::XMLNode::CreateCDataNode(xmlDocument, "<e>"));
+  EXPECT_THAT(style.entityHandle().get<components::StylesheetComponent>().text,
+              testing::Eq("a <b> d<e>"));
+  EXPECT_THAT(budget.securityStats().stylesheetBytes, testing::Eq(bytesOfOneText("a <b> d<e>")));
+}
+
 TEST(SVGStyleElementTests, NonCssXmlNodeMutationsAndTypeTransitionEnforceBudget) {
   constexpr std::size_t kLimit = 16384;
   ParseWarningSink warnings = ParseWarningSink::Disabled();
