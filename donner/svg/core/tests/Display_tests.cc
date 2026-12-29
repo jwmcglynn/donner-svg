@@ -27,6 +27,7 @@ TEST(DisplayTest, OstreamOutput) {
   EXPECT_THAT(Display::TableCell, ToStringIs("table-cell"));
   EXPECT_THAT(Display::TableCaption, ToStringIs("table-caption"));
   EXPECT_THAT(Display::None, ToStringIs("none"));
+  EXPECT_THAT(Display::Contents, ToStringIs("contents"));
   EXPECT_THAT(Display::FlowRoot, ToStringIs("flow-root"));
   EXPECT_THAT(Display::Flex, ToStringIs("flex"));
   EXPECT_THAT(Display::InlineFlex, ToStringIs("inline-flex"));

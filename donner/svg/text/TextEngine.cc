@@ -590,7 +590,8 @@ template <>
 const SmallVector<Lengthd, 1>* TextPositionValues(Registry& registry, Entity owner,
                                                   size_t attributeIndex) {
   const auto* positioning = registry.try_get<components::TextPositioningComponent>(owner);
-  if (!positioning || registry.any_of<components::TextPathComponent>(owner)) {
+  if (!positioning || registry.any_of<components::TextPathComponent>(owner) ||
+      components::HasDisplayContents(registry, owner)) {
     return nullptr;
   }
   switch (attributeIndex) {
@@ -605,7 +606,8 @@ const SmallVector<Lengthd, 1>* TextPositionValues(Registry& registry, Entity own
 template <>
 const SmallVector<double, 1>* TextPositionValues(Registry& registry, Entity owner, size_t) {
   const auto* positioning = registry.try_get<components::TextPositioningComponent>(owner);
-  return positioning && !registry.any_of<components::TextPathComponent>(owner)
+  return positioning && !registry.any_of<components::TextPathComponent>(owner) &&
+                 !components::HasDisplayContents(registry, owner)
              ? &positioning->rotateDegrees
              : nullptr;
 }
@@ -2110,7 +2112,8 @@ void ResolveRootBoxStyle(Registry& registry, components::ComputedTextComponent& 
 
 void ResolveSpanTextLength(Registry& registry, components::ComputedTextComponent::TextSpan& span) {
   const auto* component = registry.try_get<components::TextComponent>(span.sourceEntity);
-  if (!component || !component->textLength.has_value()) {
+  if (!component || !component->textLength.has_value() ||
+      components::HasDisplayContents(registry, span.sourceEntity)) {
     return;
   }
   span.textLength = component->textLength;
@@ -3751,6 +3754,9 @@ private:
       if (std::isfinite(pixels) && pixels >= 0) {
         scope.metrics.fontSize = pixels;
       }
+    }
+    if (components::HasDisplayContents(registry_, owner)) {
+      return;
     }
     if (const auto* component = registry_.try_get<components::TextComponent>(owner)) {
       scope.authoredTarget = component->textLength;
@@ -7810,6 +7816,9 @@ private:
   }
 
   bool managedLengthOwner(Entity owner) const {
+    if (components::HasDisplayContents(registry_, owner)) {
+      return false;
+    }
     const auto* component = registry_.try_get<components::TextComponent>(owner);
     const bool authored = component && component->textLength && component->textLength->value >= 0;
     return authored || components::ContextualLengthFor(registry_, owner, "textLength") != nullptr;
@@ -12597,7 +12606,8 @@ private:
     Entity current = span.sourceEntity;
     while (current != entt::null && registry_.valid(current)) {
       const auto* textComp = registry_.try_get<components::TextComponent>(current);
-      if (textComp && textComp->textLength.has_value()) {
+      if (textComp && textComp->textLength.has_value() &&
+          !components::HasDisplayContents(registry_, current)) {
         return current;
       }
       const auto* tree = registry_.try_get<donner::components::TreeComponent>(current);

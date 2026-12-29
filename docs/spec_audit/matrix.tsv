@@ -2643,7 +2643,7 @@ styling_properties	val:display/ruby-base-container	conformant	-	-	yes
 styling_properties	val:display/ruby-text-container	conformant	-	-	yes
 styling_properties	val:display/inline-flex	conformant	-	-	yes
 styling_properties	val:display/inline-grid	conformant	-	-	yes
-styling_properties	val:display/contents	missing	low	M	no
+styling_properties	val:display/contents	partial	low	S	yes
 styling_properties	val:display/display-outside-display-inside	conformant	-	-	yes
 styling_properties	val:display/display-listitem-multi-keyword	conformant	-	-	yes
 styling_properties	feat:svg2/render-display-none-not-rendered	conformant	-	-	yes

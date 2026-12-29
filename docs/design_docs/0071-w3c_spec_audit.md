@@ -1368,7 +1368,7 @@ pairs with independently reasoned references is the cheapest coverage gain.
 ### Tests named by the ledgers
 
 Each implementation ledger ends with a "Tests to create" list: one item per finding that has no
-test, with the row key, the anchor, the minimal content and the expected result. There are 665 items
+test, with the row key, the anchor, the minimal content and the expected result. There are 664 items
 in all. The `conformant-untested` column counts rows where the code matches the specification and
 nothing asserts it; in [styling_properties](../spec_audit/styling_properties.md) 78 of those are
 registration cross-check rows whose tests belong to the owning ledger.
@@ -1386,13 +1386,13 @@ registration cross-check rows whose tests belong to the owning ledger.
 | [interactivity_accessibility](../spec_audit/interactivity_accessibility.md#tests-to-create)   | 26              | 6                          |
 | [painting_properties](../spec_audit/painting_properties.md#tests-to-create)                   | 17              | 12                         |
 | [text_font_properties](../spec_audit/text_font_properties.md#tests-to-create)                 | 270             | 5                          |
-| [styling_properties](../spec_audit/styling_properties.md#tests-to-create)                     | 32              | 92                         |
+| [styling_properties](../spec_audit/styling_properties.md#tests-to-create)                     | 31              | 92                         |
 | [css_syntax_values](../spec_audit/css_syntax_values.md#tests-to-create)                       | 26              | 14                         |
 | [selectors_cascade](../spec_audit/selectors_cascade.md#tests-to-create)                       | 21              | 4                          |
 | [color_compositing](../spec_audit/color_compositing.md#tests-to-create)                       | 32              | 36                         |
 | [transforms_coordinates](../spec_audit/transforms_coordinates.md#tests-to-create)             | 21              | 25                         |
 | [xml_data_formats](../spec_audit/xml_data_formats.md#tests-to-create)                         | 56              | 5                          |
-| **Total**                                                                                     | 665             | 273                        |
+| **Total**                                                                                     | 664             | 273                        |
 
 ### Reference conflicts
 

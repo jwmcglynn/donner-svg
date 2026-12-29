@@ -215,6 +215,7 @@ constexpr std::pair<std::string_view, Display> kDisplayKeywords[] = {
     {"table-cell", Display::TableCell},
     {"table-caption", Display::TableCaption},
     {"none", Display::None},
+    {"contents", Display::Contents},
     {"flow", Display::Block},
     {"flow-root", Display::FlowRoot},
     {"flex", Display::Flex},

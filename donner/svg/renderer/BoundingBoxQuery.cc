@@ -427,6 +427,9 @@ private:
   /// Whether a sized element (`svg`, `image`, `foreignObject`, an instanced `symbol`) has a zero
   /// size, or a `viewBox` with one, which disables its rendering.
   bool isSizedElementEmpty(EntityHandle element, EntityHandle data) const {
+    if (HasDisplayContents(registry_, element.entity())) {
+      return false;
+    }
     if (ViewBoxDisablesRendering(PresentedViewBox(*data.registry(), data.entity()))) {
       return true;
     }

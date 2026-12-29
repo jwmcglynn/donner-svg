@@ -2309,6 +2309,7 @@ TEST(PropertyRegistry, DisplayAcceptsEveryValueOfCssDisplay) {
       {"ruby", "ruby"},
       {"list-item", "list-item"},
       {"none", "none"},
+      {"contents", "contents"},
       {"table-row-group", "table-row-group"},
       {"table-header-group", "table-header-group"},
       {"table-footer-group", "table-footer-group"},

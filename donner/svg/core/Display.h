@@ -18,11 +18,13 @@ namespace donner::svg {
  * https://www.w3.org/TR/css-display-3/#the-display-properties. A value that can be written in
  * several ways, such as "flex" and "block flex", is one enumerator.
  *
- * Note that in SVG2, there are only two distinct behaviors, 'none', and everything else rendered as
- * normal, see https://www.w3.org/TR/SVG2/render.html#VisibilityControl
+ * Note that in SVG2, 'none' hides an element and other values render it as normal, see
+ * https://www.w3.org/TR/SVG2/render.html#VisibilityControl
  *
  * > Elements that have any other display value than none are rendered as normal.
  *
+ * The exception is 'contents', which CSS Display 3 defines for SVG elements, see
+ * https://www.w3.org/TR/css-display-3/#unbox-svg
  */
 enum class Display : uint8_t {
   Inline,       ///< [DEFAULT] "inline": Causes an element to generate one or more inline boxes.
@@ -47,6 +49,7 @@ enum class Display : uint8_t {
   TableCell,         ///< "table-cell": Specifies that an element represents a table cell.
   TableCaption,      ///< "table-caption": Specifies a caption for the table.
   None,              ///< "none": The element is not rendered.
+  Contents,          ///< "contents": The element has no box, and its content is shown in its place.
   FlowRoot,          ///< "flow-root": A block box with a formatting context of its own.
   Flex,              ///< "flex": A block-level flex container.
   InlineFlex,        ///< "inline-flex": An inline-level flex container.
@@ -96,6 +99,7 @@ inline std::ostream& operator<<(std::ostream& os, Display value) {
     case Display::TableCell: return os << "table-cell";
     case Display::TableCaption: return os << "table-caption";
     case Display::None: return os << "none";
+    case Display::Contents: return os << "contents";
     case Display::FlowRoot: return os << "flow-root";
     case Display::Flex: return os << "flex";
     case Display::InlineFlex: return os << "inline-flex";

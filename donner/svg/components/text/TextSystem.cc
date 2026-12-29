@@ -997,9 +997,10 @@ private:
     computed_.positioningListProbes += depth;
   }
 
-  /// Positioning lists authored on \p entity, or null for a `<textPath>`, which has none.
+  /// Positioning lists authored on \p entity, or null for a `<textPath>`, which has none, and for
+  /// `display: contents`, where they have no effect.
   const TextPositioningComponent* authoredPositioning(Entity entity) const {
-    return registry_.any_of<TextPathComponent>(entity)
+    return registry_.any_of<TextPathComponent>(entity) || HasDisplayContents(registry_, entity)
                ? nullptr
                : registry_.try_get<TextPositioningComponent>(entity);
   }
@@ -1115,7 +1116,8 @@ private:
     span.end = static_cast<std::size_t>(pending.text.size());
 
     const bool isTextPath = pending.handle.all_of<TextPathComponent>();
-    const bool applyPositioning = pending.applyElementPositioning && !isTextPath;
+    const bool applyPositioning = pending.applyElementPositioning && !isTextPath &&
+                                  !HasDisplayContents(registry_, pending.handle.entity());
     const size_t charCount = countCodepoints(pending.text);
     enterSpanAncestors(pending.handle);
     populatePositionLists(charCount, span);
