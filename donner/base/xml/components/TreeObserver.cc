@@ -1021,6 +1021,11 @@ Expected<void, TreeChangeError> TryTreeChanges(Registry& registry, std::vector<T
   if (group.empty()) {
     return {};
   }
+  // INVARIANT: The context is found without write access of this function, because it has the hook
+  // that gets the access. It exists from the creation of the document to its end, the hook never
+  // changes, and the end of a view touches neither. The functions of SVGElement, SVGDocument and
+  // SourceView have write access already. XMLNode has no locks, so its callers need access or a
+  // document that no other thread uses, for reading a node as well as for changing one.
   auto& ctx = registry.ctx().get<TreeMutationContext>();
   std::shared_ptr<void> writeBatch =
       ctx.modelHooks.acquireWriteBatch ? ctx.modelHooks.acquireWriteBatch() : nullptr;
