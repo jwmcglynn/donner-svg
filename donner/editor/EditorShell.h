@@ -642,6 +642,9 @@ private:
   void serviceNativeSaveRequest();
   void updateWindowTitle();
   void requestHistoryAction(HistoryAction action);
+  /// Whether Undo has something to take back: a step of the history, typed text that waits, or the
+  /// draft of a tool.
+  [[nodiscard]] bool undoAvailable() const;
   void applyPendingHistoryActions();
   void applyMenuActions(const MenuBarActions& menuActions);
   void applyWorkspacePanelActions(const MenuBarActions& menuActions);

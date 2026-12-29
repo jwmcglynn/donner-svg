@@ -985,11 +985,7 @@ EditorShell::EditorShell(gui::EditorWindow& window, EditorShellOptions options)
   documentSyncController_.resetForLoadedDocument(textEditor_.getText());
   textEditor_.setActiveAutocomplete(true);
   textEditor_.setExternalHistoryHandler(TextEditor::ExternalHistoryHandler{
-      .canUndo =
-          [this]() {
-            return app_.canUndo() || documentSyncController_.hasPendingSourceTextSync() ||
-                   textEditor_.isTextChanged();
-          },
+      .canUndo = [this]() { return undoAvailable() || textEditor_.isTextChanged(); },
       .canRedo = [this]() { return app_.canRedo(); },
       .undo = [this]() { requestHistoryAction(HistoryAction::Undo); },
       .redo = [this]() { requestHistoryAction(HistoryAction::Redo); },
@@ -2990,7 +2986,7 @@ void EditorShell::renderCompactTopBar() {
     window_.wakeEventLoop();
   }
   ImGui::SameLine(0.0f, kButtonGap);
-  if (button("##compact_undo", CompactIcon::Undo, "Undo", previewAllowsEditing(app_.canUndo()),
+  if (button("##compact_undo", CompactIcon::Undo, "Undo", previewAllowsEditing(undoAvailable()),
              false)) {
     requestHistoryAction(HistoryAction::Undo);
   }
@@ -3725,22 +3721,15 @@ void EditorShell::snapshotReproFrame() {
 
 namespace {
 
-struct MenuHistoryAvailability {
-  bool canUndo;
-  bool canRedo;
-  bool canRevert;
-};
-
-MenuHistoryAvailability MenuHistoryForFocus(const EditorApp& app,
-                                            const DocumentSyncController& sync) {
-  return {
-      .canUndo = app.canUndo() || sync.hasPendingSourceTextSync(),
-      .canRedo = app.canRedo(),
-      .canRevert = app.hasDocument() && app.isDirty() && !app.cleanSourceText().empty(),
-  };
+bool CanRevert(const EditorApp& app) {
+  return app.hasDocument() && app.isDirty() && !app.cleanSourceText().empty();
 }
 
 }  // namespace
+
+bool EditorShell::undoAvailable() const {
+  return app_.canUndo() || documentSyncController_.hasPendingSourceTextSync() || toolDraftLive();
+}
 
 bool EditorShell::previewAllowsEditing(bool allowed) const {
   return !animationPreview_ && allowed;
@@ -3767,16 +3756,15 @@ void EditorShell::applyPreviewMenuState(MenuBarState& state) const {
 MenuBarState EditorShell::buildMenuBarState(bool compactUi) {
   const bool rendererIdle = !renderCoordinator_.renderWorker().isBusy();
   const bool sourcePaneFocused = !compactUi && sourcePaneVisible_ && textEditor_.isFocused();
-  const MenuHistoryAvailability history = MenuHistoryForFocus(app_, documentSyncController_);
   MenuBarState state{
       .sourcePaneFocused = sourcePaneFocused,
       .textToolEditing = !sourcePaneFocused && activeTool_ == ToolId::Text && textTool_.isEditing(),
       .inspectorTextInputFocused = !sourcePaneFocused && ImGui::GetIO().WantTextInput,
       .canSave = options_.allowFileSystemActions && app_.hasDocument(),
       .canOpenSessionRecording = supportsSessionRecordingControls(),
-      .canRevert = history.canRevert,
-      .canUndo = history.canUndo,
-      .canRedo = history.canRedo,
+      .canRevert = CanRevert(app_),
+      .canUndo = undoAvailable(),
+      .canRedo = app_.canRedo(),
       .sourceFocusMode = sourceFocusMode_,
       .hasShapeSelection = app_.hasSelection(),
       .hasShapeClipboard = shapeClipboard_ != nullptr && shapeClipboard_->hasText(),
