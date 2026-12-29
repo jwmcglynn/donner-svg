@@ -15,6 +15,7 @@
 #include "donner/base/element/ElementTraversalGenerators.h"
 #include "donner/base/xml/XMLEscape.h"
 #include "donner/base/xml/XMLSourceStore.h"
+#include "donner/base/xml/components/AttributesComponent.h"
 #include "donner/base/xml/components/TreeComponent.h"
 #include "donner/base/xml/components/TreeMutationContext.h"
 #include "donner/base/xml/components/XMLDocumentContext.h"
@@ -411,7 +412,6 @@ bool DropReplacedText(EntityHandle handle, const xml::ApplySourceEditResult& res
   }
   if (emptied && result.applied) {
     components::ResetSelectorTextContent(handle);
-    components::TreeMutation::InvalidateTextContentStyles(handle);
   }
   return !emptied;
 }
@@ -530,6 +530,11 @@ std::optional<ParseDiagnostic> ApplyNodeValueChanged(std::string_view source,
   }
   if (targetHandle->all_of<components::TextComponent>()) {
     return ApplyTextValueChanged(*targetHandle, source, mutation);
+  }
+  const auto* type = targetHandle->try_get<components::ElementTypeComponent>();
+  if (type != nullptr && type->type() == ElementType::Script) {
+    // INVARIANT: The text of a script is stored only in the XML tree, which already has the edit.
+    return std::nullopt;
   }
   std::optional<xml::XMLNode> targetNode = ResolveStyleNodeForValueMutation(mutation.node);
   if (EnsureStylesheet(*targetHandle) && targetNode.has_value()) {
@@ -2216,6 +2221,59 @@ std::size_t SVGDocument::elementCount() const {
   });
 }
 
+std::size_t SVGDocument::nodeCount() const {
+  return withReadAccess([](DocumentReadAccess& access) {
+    // INVARIANT: Other nodes than elements have a value, and elements can have one too. The
+    // entities that Donner creates for the instances of <use> have neither component.
+    const Registry& registry = access.registry();
+    std::size_t count = registry.view<const components::ElementTypeComponent>().size();
+    for (const Entity entity : registry.view<const xml::components::XMLValueComponent>()) {
+      count += registry.all_of<components::ElementTypeComponent>(entity) ? 0 : 1;
+    }
+    return count;
+  });
+}
+
+SVGDocument::ContentSize SVGDocument::contentSize() const {
+  return withReadAccess([](DocumentReadAccess& access) {
+    const Registry& registry = access.registry();
+    ContentSize result;
+    const auto addName = [&result](const xml::XMLQualifiedNameRef& name) {
+      result.bytes += name.namespacePrefix.size() + name.name.size();
+    };
+    for (const Entity entity : registry.view<const components::ElementTypeComponent>()) {
+      if (const auto* tree = registry.try_get<donner::components::TreeComponent>(entity)) {
+        addName(tree->tagName());
+      }
+      if (const auto* attributes =
+              registry.try_get<donner::components::AttributesComponent>(entity)) {
+        result.attributes += attributes->attributeCount();
+        attributes->forEachAttributeName([&](const xml::XMLQualifiedNameRef& name) {
+          addName(name);
+          result.bytes += attributes->getAttribute(name).value_or(RcString()).size();
+        });
+      }
+    }
+    // INVARIANT: The value of an element is a copy of its texts.
+    for (const auto& [entity, value] :
+         registry.view<const xml::components::XMLValueComponent>().each()) {
+      result.bytes +=
+          registry.all_of<components::ElementTypeComponent>(entity) ? 0 : value.value.size();
+    }
+    return result;
+  });
+}
+
+std::size_t SVGDocument::maximumTreeDepth() const {
+  return withReadAccess([](DocumentReadAccess& access) {
+    using xml::components::XMLDocumentContext;
+    const auto* context = access.registry().ctx().find<XMLDocumentContext>();
+    const int depth = context != nullptr ? context->maximumSourceEditTreeDepth
+                                         : XMLDocumentContext::kDefaultMaximumSourceEditTreeDepth;
+    return static_cast<std::size_t>(std::max(depth, 0));
+  });
+}
+
 namespace {
 
 static_assert(components::kMaximumFontChildDocuments ==
@@ -3157,6 +3215,12 @@ xml::ApplySourceEditResult SVGDocument::insertNodeIntoSource(
   xml::ApplySourceEditResult result;
   {
     components::ScopedSuppressProjectedContentRefresh suppressRefresh(documentState_->registry());
+    // INVARIANT: An inserted element updates all styles, so its texts do not have to look for
+    // stylesheets that depend on them. An inserted text does.
+    std::optional<components::ScopedSkipTextContentStyles> skipStyles;
+    if (node.type() == xml::XMLNode::Type::Element) {
+      skipStyles.emplace(documentState_->registry());
+    }
     result = InsertNodeWithSvgNames(xmlDocument(), parent, node, sourceReference);
     applyXMLMutations(result);
   }
@@ -3416,6 +3480,7 @@ xml::ApplySourceEditResult SVGDocument::setElementTextContent(const SVGElement& 
     DetachedNodeCollectionDeferral collectionDeferral =
         documentState_->deferDetachedNodeCollection();
     components::ScopedSuppressProjectedContentRefresh suppressRefresh(documentState_->registry());
+    components::ScopedSkipTextContentStyles skipStyles(documentState_->registry());
     result = xmlDocument().replaceElementContent(*elementNode, text);
     if (DropReplacedText(handle, result, text.empty())) {
       applyXMLMutations(result);
@@ -3423,6 +3488,9 @@ xml::ApplySourceEditResult SVGDocument::setElementTextContent(const SVGElement& 
     if (result.applied) {
       mutation.access().bumpMutationRevision();
     }
+  }
+  if (result.applied) {
+    components::TreeMutation::InvalidateTextContentStyles(handle);
   }
   components::NodeLifetimeCollector::Collect(documentState_->registry());
   return result;

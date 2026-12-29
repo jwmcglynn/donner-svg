@@ -3198,6 +3198,14 @@ TEST(SVGDocument, IncrementalSourceEditsEnforceCumulativeTreeNodeLimitTransactio
   EXPECT_EQ(document.elementCount(), 4u);
 }
 
+TEST(SVGDocument, MaximumTreeDepthIsThatOfTheParser) {
+  parser::SVGParser::Options options;
+  options.maximumTreeDepth = 7;
+  EXPECT_EQ(ParseSVG(R"(<svg xmlns="http://www.w3.org/2000/svg"/>)", options).maximumTreeDepth(),
+            7u);
+  EXPECT_GT(SVGDocument().maximumTreeDepth(), 7u);
+}
+
 TEST(SVGDocument, IncrementalSourceEditAllowsIdentityPreservingMoveAtNodeLimit) {
   parser::SVGParser::Options options;
   options.maximumTreeNodes = 4;
@@ -3361,7 +3369,8 @@ protected:
     EXPECT_THAT(document_.source(), testing::HasSubstr(GetParam().moved));
     EXPECT_THAT(childType(), Eq(typeBefore_));
     EXPECT_THAT(entityWithId(), Eq(entityBefore_)) << "a child with an id must stay the same node";
-    EXPECT_THAT(document_.handle()->detachedNodeState().detachedRoots, testing::IsEmpty())
+    EXPECT_THAT(document_.handle()->detachedNodeState().detachedRoots.entities(),
+                testing::IsEmpty())
         << "replaced nodes must be collected once the insertion ends";
   }
 
@@ -3426,13 +3435,14 @@ TEST(SVGDocument, InsertElementLeavesCollectionToAnOuterDeferral) {
     EXPECT_THAT(document.insertElement(*document.querySelector("#target"),
                                        *document.querySelector("#moved")),
                 WasApplied());
-    EXPECT_THAT(document.handle()->detachedNodeState().detachedRoots, testing::SizeIs(3));
+    EXPECT_THAT(document.handle()->detachedNodeState().detachedRoots.entities(),
+                testing::SizeIs(3));
   }
 
   components::NodeLifetimeCollector::Collect(document.registry());
   EXPECT_THAT(document.source(), testing::HasSubstr(R"(<circle id="kept"/>)"));
   EXPECT_THAT(QueriedId(document.querySelector("#target > #moved > circle")), Optional(Eq("kept")));
-  EXPECT_THAT(document.handle()->detachedNodeState().detachedRoots, testing::IsEmpty());
+  EXPECT_THAT(document.handle()->detachedNodeState().detachedRoots.entities(), testing::IsEmpty());
 }
 
 TEST(SVGDocument, RefusedInsertElementLeavesNoDetachedNodes) {
@@ -3447,7 +3457,7 @@ TEST(SVGDocument, RefusedInsertElementLeavesNoDetachedNodes) {
               Optional(testing::Field("reason", &ParseDiagnostic::reason,
                                       Eq("Cannot move a node into its descendant"))));
   EXPECT_THAT(QueriedId(document.querySelector("svg > #moved > #inner")), Optional(Eq("inner")));
-  EXPECT_THAT(document.handle()->detachedNodeState().detachedRoots, testing::IsEmpty());
+  EXPECT_THAT(document.handle()->detachedNodeState().detachedRoots.entities(), testing::IsEmpty());
 }
 
 constexpr std::string_view kRenderedShadowSource = R"(

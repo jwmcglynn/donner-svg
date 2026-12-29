@@ -3,8 +3,12 @@
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
+#include <ostream>
 #include <string>
+#include <vector>
 
+#include "donner/css/CSS.h"
+#include "donner/css/Declaration.h"
 #include "donner/css/parser/details/Tokenizer.h"
 
 namespace donner::css {
@@ -93,6 +97,45 @@ TEST(Serialize, UrlTokenValueRoundTripsThroughTheTokenizer) {
     EXPECT_THAT(token.get<Token::Url>().value, testing::Eq(RcString(value)));
   }
 }
+
+/// A value, and how it is written.
+struct ValueText {
+  std::string_view input;
+  std::string_view output;
+
+  friend std::ostream& operator<<(std::ostream& os, const ValueText& value) {
+    return os << value.input;
+  }
+};
+
+class SerializeComponentValuesTest : public testing::TestWithParam<ValueText> {};
+
+TEST_P(SerializeComponentValuesTest, ParsesAsTheSameValues) {
+  const auto serialize = [](std::string_view value) {
+    const std::vector<Declaration> declarations =
+        CSS::ParseStyleAttribute("--a:" + std::string(value));
+    EXPECT_THAT(declarations, testing::SizeIs(1));
+    return declarations.empty() ? std::string()
+                                : SerializeComponentValues(declarations.front().values);
+  };
+  const std::string text = serialize(GetParam().input);
+  EXPECT_THAT(text, testing::Eq(GetParam().output));
+  EXPECT_THAT(serialize(text), testing::Eq(text));
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    Values, SerializeComponentValuesTest,
+    testing::Values(
+        ValueText{R"('A"B', 'C\\D')", R"("A\"B", "C\\D")"},
+        ValueText{R"(Two\ Words)", R"(Two\ Words)"}, ValueText{"url(a\\)b)", "url(a\\29 b)"},
+        ValueText{"#123 #\\31 a", "#123 #\\31 a"}, ValueText{"1\\65 3", "1\\65 3"},
+        ValueText{"1\\65 -3 1\\45 3", "1\\65 -3 1\\45 3"},
+        ValueText{"2em 1ex 3E 1e-a", "2em 1ex 3E 1e-a"}, ValueText{"\\\nx", "\\\n x"},
+        ValueText{"x \\", "x \\\n"}, ValueText{"</**/!--x", "</**/!--x"},
+        ValueText{"rgb(1 2 3/50%)", "rgb(1 2 3/50%)"},
+        ValueText{"a(1)b(2)[3]{4}(5)", "a(1)b(2)[3]{4}(5)"}, ValueText{"One/**/Two", "One/**/Two"},
+        ValueText{"a/**/(b)", "a/**/(b)"}, ValueText{"1/**/2 1/**/%", "1/**/2 1/**/%"},
+        ValueText{"-/**/a +/**/1", "-/**/a +/**/1"}, ValueText{"#a/**/-b", "#a/**/-b"}));
 
 }  // namespace
 }  // namespace donner::css
