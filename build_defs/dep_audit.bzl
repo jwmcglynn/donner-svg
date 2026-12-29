@@ -189,6 +189,9 @@ def _audit_configuration_impl(settings, attr):
     text_full = settings["//donner/svg/renderer:text_full"]
     backend = settings["//donner/svg/renderer:renderer_backend"]
     enable_geode = settings["//donner/svg/renderer/geode:enable_geode"]
+    filters = settings["//donner/svg/renderer:filters"]
+    if attr.filters != "inherit":
+        filters = attr.filters == "true"
     if attr.text_configuration != "inherit":
         text = attr.text_configuration != "none"
         text_full = attr.text_configuration == "full"
@@ -196,6 +199,7 @@ def _audit_configuration_impl(settings, attr):
         backend = attr.renderer_backend
         enable_geode = backend == "geode"
     return {
+        "//donner/svg/renderer:filters": filters,
         "//donner/svg/renderer:text": text,
         "//donner/svg/renderer:text_full": text_full,
         "//donner/svg/renderer:renderer_backend": backend,
@@ -207,6 +211,7 @@ def _audit_configuration_impl(settings, attr):
 _audit_configuration = variant_transition(
     implementation = _audit_configuration_impl,
     inputs = [
+        "//donner/svg/renderer:filters",
         "//donner/svg/renderer:text",
         "//donner/svg/renderer:text_full",
         "//donner/svg/renderer:renderer_backend",
@@ -215,6 +220,7 @@ _audit_configuration = variant_transition(
         "//build_defs:disable_backend_test_transition",
     ],
     outputs = [
+        "//donner/svg/renderer:filters",
         "//donner/svg/renderer:text",
         "//donner/svg/renderer:text_full",
         "//donner/svg/renderer:renderer_backend",
@@ -277,6 +283,7 @@ _configured_dependency_audit = rule(
         "renderer_backend": attr.string(default = "inherit", values = ["inherit", "tiny_skia", "geode"]),
         "disable_backend_transitions": attr.bool(default = False),
         "disable_webp": attr.bool(default = False),
+        "filters": attr.string(default = "inherit", values = ["inherit", "true", "false"]),
         "_allowlist_function_transition": attr.label(default = "@bazel_tools//tools/allowlists/function_transition_allowlist"),
         "forbidden": attr.string_list(),
         "forbidden_packages": attr.string_list(),
@@ -285,7 +292,7 @@ _configured_dependency_audit = rule(
     doc = "Audits selected dependency and link-input edges after transitions, without compiling.",
 )
 
-def configured_dependency_audit_test(name, target, forbidden = [], forbidden_packages = [], required = [], text_configuration = "inherit", renderer_backend = "inherit", disable_backend_transitions = False, disable_webp = False, **kwargs):
+def configured_dependency_audit_test(name, target, forbidden = [], forbidden_packages = [], required = [], text_configuration = "inherit", renderer_backend = "inherit", disable_backend_transitions = False, disable_webp = False, filters = "inherit", **kwargs):
     """Audit the configured binary graph using an ordinary shell test.
 
     Args:
@@ -299,6 +306,7 @@ def configured_dependency_audit_test(name, target, forbidden = [], forbidden_pac
       renderer_backend: Ambient renderer backend applied before product transitions.
       disable_backend_transitions: Exercise the backend-transition bypass flag.
       disable_webp: Audit the graph built with `//donner/svg/resources:webp=false`.
+      filters: Ambient `//donner/svg/renderer:filters` applied before product transitions.
       **kwargs: Standard sh_test attributes.
     """
     checker = name + "_checker"
@@ -309,6 +317,7 @@ def configured_dependency_audit_test(name, target, forbidden = [], forbidden_pac
         renderer_backend = renderer_backend,
         disable_backend_transitions = disable_backend_transitions,
         disable_webp = disable_webp,
+        filters = filters,
         forbidden = forbidden,
         forbidden_packages = forbidden_packages,
         required = required,

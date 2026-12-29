@@ -16,6 +16,7 @@
 #include <vector>
 
 #include "donner/base/ParseWarningSink.h"
+#include "donner/base/ThreadingConfig.h"
 #include "donner/base/Transform.h"
 #include "donner/base/encoding/Base64.h"
 #include "donner/base/tests/BaseTestUtils.h"
@@ -63,6 +64,7 @@
 #include "donner/svg/renderer/GifEncoder.h"
 #include "donner/svg/renderer/Renderer.h"
 #include "donner/svg/renderer/RenderingContext.h"
+#include "donner/svg/tests/ParserTestUtils.h"
 
 using testing::Eq;
 using testing::Optional;
@@ -84,19 +86,6 @@ SVGDocument ParseSVG(std::string_view input, parser::SVGParser::Options options 
 /// The id of a query result, so a presence assertion prints which element matched.
 std::optional<RcString> QueriedId(const std::optional<SVGElement>& element) {
   return element ? std::optional<RcString>(element->id()) : std::nullopt;
-}
-
-/// Tag, id and entity of \p element, for test failure messages.
-std::string DescribeElement(const SVGElement& element) {
-  return "<" + element.tagName().toString() + "> id=\"" + element.id().str() + "\" (entity " +
-         std::to_string(entt::to_integral(element.entityHandle().entity())) + ")";
-}
-
-/// Matches the same element as \p expected, not one that only looks like it.
-MATCHER_P(IsElement, expected,
-          std::string(negation ? "is not" : "is") + " the element " + DescribeElement(expected)) {
-  *result_listener << "which is " << DescribeElement(arg);
-  return arg == expected;
 }
 
 /// Matcher to check for an element with the given id.
@@ -615,7 +604,9 @@ TEST(SVGDocument, SourceAccessorsReportSourceInstalledThroughTheXmlDocument) {
   ASSERT_TRUE(rect.has_value());
   ASSERT_TRUE(document.setElementAttribute(*rect, "width", "4").applied);
   ASSERT_EQ(document.sourceVersion(), 1u);
-  document.setThreadingMode(ThreadingMode::ConcurrentDom);
+  if (kThreadingEnabled) {
+    document.setThreadingMode(ThreadingMode::ConcurrentDom);
+  }
 
   constexpr std::string_view kReplacement =
       R"(<svg xmlns="http://www.w3.org/2000/svg"><circle r="2"/></svg>)";
@@ -641,7 +632,9 @@ TEST(SVGDocument, SourceAccessorsReportSourceInstalledOnADocumentBuiltWithoutSou
   ASSERT_THAT(parsed, NoParseError());
   SVGDocument document = std::move(parsed).result();
   ASSERT_FALSE(document.hasSourceStore());
-  document.setThreadingMode(ThreadingMode::ConcurrentDom);
+  if (kThreadingEnabled) {
+    document.setThreadingMode(ThreadingMode::ConcurrentDom);
+  }
 
   constexpr std::string_view kSource = R"(<svg xmlns="http://www.w3.org/2000/svg"/>)";
   document.withWriteAccess([&document, kSource](DocumentWriteAccess& /*access*/) {
@@ -1702,9 +1695,9 @@ TEST(SVGDocument, ApplySourceEditProjectsSubtreeElementFamilies) {
             components::RenderingBehavior::Nonrenderable);
 
   ASSERT_THAT(document.querySelector("#filter"), Optional(ElementIdEq("filter")));
-  EXPECT_EQ(document.querySelector("#filter")->type(), ElementType::Filter);
-  EXPECT_TRUE(
-      document.querySelector("#filter")->entityHandle().all_of<components::FilterComponent>());
+  EXPECT_EQ(document.querySelector("#filter")->type(), TypeInThisBuild(ElementType::Filter));
+  EXPECT_EQ(document.querySelector("#filter")->entityHandle().all_of<components::FilterComponent>(),
+            BuildHasFilters());
   EXPECT_EQ(document.querySelector("#filter")
                 ->entityHandle()
                 .get<components::RenderingBehaviorComponent>()
@@ -1712,13 +1705,14 @@ TEST(SVGDocument, ApplySourceEditProjectsSubtreeElementFamilies) {
             components::RenderingBehavior::Nonrenderable);
 
   ASSERT_THAT(document.querySelector("#blur"), Optional(ElementIdEq("blur")));
-  EXPECT_EQ(document.querySelector("#blur")->type(), ElementType::FeGaussianBlur);
-  EXPECT_TRUE(document.querySelector("#blur")
-                  ->entityHandle()
-                  .all_of<components::FilterPrimitiveComponent>());
-  EXPECT_TRUE(document.querySelector("#blur")
-                  ->entityHandle()
-                  .all_of<components::FEGaussianBlurComponent>());
+  EXPECT_EQ(document.querySelector("#blur")->type(), TypeInThisBuild(ElementType::FeGaussianBlur));
+  EXPECT_EQ(document.querySelector("#blur")
+                ->entityHandle()
+                .all_of<components::FilterPrimitiveComponent>(),
+            BuildHasFilters());
+  EXPECT_EQ(
+      document.querySelector("#blur")->entityHandle().all_of<components::FEGaussianBlurComponent>(),
+      BuildHasFilters());
   EXPECT_EQ(document.querySelector("#blur")
                 ->entityHandle()
                 .get<components::RenderingBehaviorComponent>()
@@ -2198,8 +2192,9 @@ TEST(SVGDocument, ProjectionBuildsEveryParserElementType) {
                 return false;
               }
             }();
-            const ElementType expected =
-                experimental || !kExperimentalType ? ElementT::Type : ElementType::Unknown;
+            const ElementType expected = experimental || !kExperimentalType
+                                             ? TypeInThisBuild(ElementT::Type)
+                                             : ElementType::Unknown;
 
             auto inserted = ParseSVG(
                 R"(<svg xmlns="http://www.w3.org/2000/svg"><g id="host"><rect id="old"/></g></svg>)",
@@ -3203,6 +3198,14 @@ TEST(SVGDocument, IncrementalSourceEditsEnforceCumulativeTreeNodeLimitTransactio
   EXPECT_EQ(document.elementCount(), 4u);
 }
 
+TEST(SVGDocument, MaximumTreeDepthIsThatOfTheParser) {
+  parser::SVGParser::Options options;
+  options.maximumTreeDepth = 7;
+  EXPECT_EQ(ParseSVG(R"(<svg xmlns="http://www.w3.org/2000/svg"/>)", options).maximumTreeDepth(),
+            7u);
+  EXPECT_GT(SVGDocument().maximumTreeDepth(), 7u);
+}
+
 TEST(SVGDocument, IncrementalSourceEditAllowsIdentityPreservingMoveAtNodeLimit) {
   parser::SVGParser::Options options;
   options.maximumTreeNodes = 4;
@@ -3333,15 +3336,6 @@ TEST(SVGDocument, SourceBackedMoveElementBetweenParentsMarksOldParentRemoved) {
   EXPECT_THAT(document.source(), testing::HasSubstr(R"(<g id="b"><rect id="moved"/></g>)"));
 }
 
-/// Matches an \ref xml::ApplySourceEditResult whose operation was fully applied.
-MATCHER(WasApplied, "") {
-  *result_listener << (arg.applied ? "which was applied" : "which was not applied");
-  if (arg.diagnostic.has_value()) {
-    *result_listener << ", diagnostic " << *arg.diagnostic;
-  }
-  return arg.applied;
-}
-
 /// An element move whose moved children have no public handle.
 struct MoveWithoutHandlesCase {
   std::string_view name;
@@ -3375,7 +3369,8 @@ protected:
     EXPECT_THAT(document_.source(), testing::HasSubstr(GetParam().moved));
     EXPECT_THAT(childType(), Eq(typeBefore_));
     EXPECT_THAT(entityWithId(), Eq(entityBefore_)) << "a child with an id must stay the same node";
-    EXPECT_THAT(document_.handle()->detachedNodeState().detachedRoots, testing::IsEmpty())
+    EXPECT_THAT(document_.handle()->detachedNodeState().detachedRoots.entities(),
+                testing::IsEmpty())
         << "replaced nodes must be collected once the insertion ends";
   }
 
@@ -3440,13 +3435,14 @@ TEST(SVGDocument, InsertElementLeavesCollectionToAnOuterDeferral) {
     EXPECT_THAT(document.insertElement(*document.querySelector("#target"),
                                        *document.querySelector("#moved")),
                 WasApplied());
-    EXPECT_THAT(document.handle()->detachedNodeState().detachedRoots, testing::SizeIs(3));
+    EXPECT_THAT(document.handle()->detachedNodeState().detachedRoots.entities(),
+                testing::SizeIs(3));
   }
 
   components::NodeLifetimeCollector::Collect(document.registry());
   EXPECT_THAT(document.source(), testing::HasSubstr(R"(<circle id="kept"/>)"));
   EXPECT_THAT(QueriedId(document.querySelector("#target > #moved > circle")), Optional(Eq("kept")));
-  EXPECT_THAT(document.handle()->detachedNodeState().detachedRoots, testing::IsEmpty());
+  EXPECT_THAT(document.handle()->detachedNodeState().detachedRoots.entities(), testing::IsEmpty());
 }
 
 TEST(SVGDocument, RefusedInsertElementLeavesNoDetachedNodes) {
@@ -3461,7 +3457,7 @@ TEST(SVGDocument, RefusedInsertElementLeavesNoDetachedNodes) {
               Optional(testing::Field("reason", &ParseDiagnostic::reason,
                                       Eq("Cannot move a node into its descendant"))));
   EXPECT_THAT(QueriedId(document.querySelector("svg > #moved > #inner")), Optional(Eq("inner")));
-  EXPECT_THAT(document.handle()->detachedNodeState().detachedRoots, testing::IsEmpty());
+  EXPECT_THAT(document.handle()->detachedNodeState().detachedRoots.entities(), testing::IsEmpty());
 }
 
 constexpr std::string_view kRenderedShadowSource = R"(
@@ -3800,8 +3796,8 @@ TEST(SVGDocument, ProjectsKnownElementTypes) {
   EXPECT_EQ(document.querySelector("#clip")->type(), ElementType::ClipPath);
   EXPECT_EQ(document.querySelector("#defs")->type(), ElementType::Defs);
   EXPECT_EQ(document.querySelector("#ellipse")->type(), ElementType::Ellipse);
-  EXPECT_EQ(document.querySelector("#filter")->type(), ElementType::Filter);
-  EXPECT_EQ(document.querySelector("#blur")->type(), ElementType::FeGaussianBlur);
+  EXPECT_EQ(document.querySelector("#filter")->type(), TypeInThisBuild(ElementType::Filter));
+  EXPECT_EQ(document.querySelector("#blur")->type(), TypeInThisBuild(ElementType::FeGaussianBlur));
   EXPECT_EQ(document.querySelector("#group")->type(), ElementType::G);
   EXPECT_EQ(document.querySelector("#line")->type(), ElementType::Line);
   EXPECT_EQ(document.querySelector("#path")->type(), ElementType::Path);
@@ -4498,7 +4494,9 @@ TEST(SVGDocument, AnimationSystemNextFrameTimeCoversStaticSmilGifAndSecureStatic
       <image width="10" height="10"
              href="data:image/svg+xml;utf8,%3Csvg%20xmlns='http://www.w3.org/2000/svg'%20width='4'%20height='4'%3E%3Crect%20width='4'%20height='4'%20fill='green'/%3E%3C/svg%3E"/>
     </svg>)svg");
-    svgImageDoc.setThreadingMode(ThreadingMode::ConcurrentDom);
+    if (kThreadingEnabled) {
+      svgImageDoc.setThreadingMode(ThreadingMode::ConcurrentDom);
+    }
     EXPECT_THAT(NextAnimationFrameTime(svgImageDoc), testing::Eq(std::nullopt));
   }
 }
@@ -4675,7 +4673,9 @@ TEST(SVGDocument, RemoveElementsBatchesSourceFiltersForeignConcurrentDomAndSuppo
 
   // Foreign element from a ConcurrentDom document must be filtered before touching its handle.
   SVGDocument foreignDoc;
-  foreignDoc.setThreadingMode(ThreadingMode::ConcurrentDom);
+  if (kThreadingEnabled) {
+    foreignDoc.setThreadingMode(ThreadingMode::ConcurrentDom);
+  }
   SVGElement foreignRect = [&]() {
     auto writeAccess = foreignDoc.writeAccess();
     SVGRectElement rect = SVGRectElement::Create(foreignDoc);
@@ -5778,10 +5778,10 @@ TEST(SVGDocument, MoveOfTextWithNewSpanKeepsTheSpan) {
 
   ElementById(document, "to").appendChild(text);
 
-  EXPECT_THAT(document.source(), testing::HasSubstr("<g id='to'><text>a\n  <tspan/>\n</text></g>"));
+  EXPECT_THAT(document.source(), testing::HasSubstr("<g id='to'><text>a\n<tspan/></text></g>"));
   EXPECT_THAT(document.querySelector("tspan"), Optional(IsElement(span)));
   span.setAttribute("fill", "red");
-  EXPECT_THAT(document.source(), testing::HasSubstr("a\n  <tspan fill=\"red\"/>\n</text>"));
+  EXPECT_THAT(document.source(), testing::HasSubstr("a\n<tspan fill=\"red\"/></text>"));
 }
 
 TEST(SVGDocument, MoveAfterAppendedTextKeepsChildrenConnected) {

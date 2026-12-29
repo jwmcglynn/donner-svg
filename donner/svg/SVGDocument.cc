@@ -15,16 +15,18 @@
 #include "donner/base/element/ElementTraversalGenerators.h"
 #include "donner/base/xml/XMLEscape.h"
 #include "donner/base/xml/XMLSourceStore.h"
+#include "donner/base/xml/components/AttributesComponent.h"
 #include "donner/base/xml/components/TreeComponent.h"
 #include "donner/base/xml/components/TreeMutationContext.h"
 #include "donner/base/xml/components/XMLDocumentContext.h"
 #include "donner/base/xml/components/XMLNamespaceContext.h"
 #include "donner/base/xml/internal/XMLDocumentRegistry.h"
+#include "donner/svg/DomEvent.h"
 #include "donner/svg/ElementAttributeApply.h"
 #include "donner/svg/ElementAttributeEdit.h"
 #include "donner/svg/ElementFactory.h"
 #include "donner/svg/ElementText.h"
-#include "donner/svg/FilterAttributes.h"
+#include "donner/svg/FilterElements.h"
 #include "donner/svg/SVGElement.h"
 #include "donner/svg/SVGQuerySelector.h"
 #include "donner/svg/SVGSVGElement.h"
@@ -55,8 +57,7 @@
 #include "donner/svg/components/animation/AnimationTimeline.h"
 #include "donner/svg/components/animation/AnimationTimingComponent.h"
 #include "donner/svg/components/animation/SetAnimationComponent.h"
-#include "donner/svg/components/filter/FilterComponent.h"
-#include "donner/svg/components/filter/FilterPrimitiveComponent.h"
+#include "donner/svg/components/events/EventListeners.h"
 #include "donner/svg/components/layout/LayoutSystem.h"
 #include "donner/svg/components/layout/SizedElementComponent.h"
 #include "donner/svg/components/layout/SymbolComponent.h"
@@ -411,7 +412,6 @@ bool DropReplacedText(EntityHandle handle, const xml::ApplySourceEditResult& res
   }
   if (emptied && result.applied) {
     components::ResetSelectorTextContent(handle);
-    components::TreeMutation::InvalidateTextContentStyles(handle);
   }
   return !emptied;
 }
@@ -531,6 +531,11 @@ std::optional<ParseDiagnostic> ApplyNodeValueChanged(std::string_view source,
   if (targetHandle->all_of<components::TextComponent>()) {
     return ApplyTextValueChanged(*targetHandle, source, mutation);
   }
+  const auto* type = targetHandle->try_get<components::ElementTypeComponent>();
+  if (type != nullptr && type->type() == ElementType::Script) {
+    // INVARIANT: The text of a script is stored only in the XML tree, which already has the edit.
+    return std::nullopt;
+  }
   std::optional<xml::XMLNode> targetNode = ResolveStyleNodeForValueMutation(mutation.node);
   if (EnsureStylesheet(*targetHandle) && targetNode.has_value()) {
     return ApplyStylesheetValueChanged(*targetHandle, *targetNode, deltas);
@@ -581,21 +586,13 @@ void ReconcileImageComponentHref(EntityHandle handle, const std::optional<RcStri
   }
 }
 
-void ReconcilePaintOrFilterHref(EntityHandle handle, ElementType type,
-                                const std::optional<RcString>& nonEmptyHref) {
+void ReconcilePaintHref(EntityHandle handle, ElementType type,
+                        const std::optional<RcString>& nonEmptyHref) {
   if (type == ElementType::LinearGradient || type == ElementType::RadialGradient) {
     if (auto* gradient = handle.try_get<components::GradientComponent>()) {
       gradient->href = nonEmptyHref;
       components::ShadowTreeSystem().teardownInstances(handle);
       handle.remove<components::ComputedShadowTreeComponent>();
-    }
-    return;
-  }
-  if (type == ElementType::Filter) {
-    if (auto* filter = handle.try_get<components::FilterComponent>()) {
-      filter->href =
-          nonEmptyHref ? std::optional<Reference>(Reference(*nonEmptyHref)) : std::nullopt;
-      details::InvalidateComputedFilters(ElementAnchor(handle));
     }
     return;
   }
@@ -644,19 +641,18 @@ void ReconcileElementNamespaceHref(EntityHandle handle, std::string_view prefix)
     ReconcileImageComponentHref(handle, href, /*removeWhenEmpty=*/false);
     return;
   }
-  if (elementType == ElementType::FeImage) {
-    if (auto* feImage = handle.try_get<components::FEImageComponent>()) {
-      feImage->href = href.value_or(RcString());
+  if (IsFilterElementFamily(elementType)) {
+    if (elementType == ElementType::FeImage) {
+      ReconcileImageComponentHref(handle, href, /*removeWhenEmpty=*/true);
     }
-    ReconcileImageComponentHref(handle, href, /*removeWhenEmpty=*/true);
-    details::InvalidateComputedFilters(ElementAnchor(handle));
+    details::ReconcileFilterElementHref(handle, href);
     return;
   }
   if (elementType == ElementType::Use) {
     RetargetUseFromAttributes(handle);
     return;
   }
-  ReconcilePaintOrFilterHref(handle, elementType, nonEmptyHref);
+  ReconcilePaintHref(handle, elementType, nonEmptyHref);
   ReconcileLinkOrTextHref(handle, elementType, href, nonEmptyHref);
 }
 
@@ -699,19 +695,17 @@ ProjectedElement BuildProjectedElement(EntityHandle handle, const xml::XMLNode& 
   }
 
   if (isSvgNamespace) {
-    ProjectedElement built;
     const bool experimentalElementsEnabled =
         handle.registry()->ctx().get<components::SVGDocumentContext>().experimentalElementsEnabled;
-    if (details::ElementFactory::VisitType(
-            std::string_view(tagName.name), experimentalElementsEnabled, [&]<typename ElementT>() {
-              // INVARIANT: Remove the components of the unknown element first, or the factory adds
-              // them a second time.
-              handle.remove<components::ElementTypeComponent, components::TransformComponent,
-                            components::RenderingBehaviorComponent>();
-              (void)details::ElementFactory::CreateOn<ElementT>(handle);
-              built = {.type = ElementT::Type, .builtTypedElement = true};
-            })) {
-      return built;
+    if (const details::ElementCreator create = details::ElementFactory::FindCreator(
+            std::string_view(tagName.name), experimentalElementsEnabled)) {
+      // INVARIANT: Remove the components of the unknown element first, or the factory adds them a
+      // second time.
+      handle.remove<components::ElementTypeComponent, components::TransformComponent,
+                    components::RenderingBehaviorComponent>();
+      (void)create(handle);
+      return {.type = handle.get<components::ElementTypeComponent>().type(),
+              .builtTypedElement = true};
     }
   }
 
@@ -866,6 +860,7 @@ void MarkSubtreeReplaced(EntityHandle handle) {
   }
 
   donner::components::ForAllChildrenRecursive(handle, [&](EntityHandle descendant) {
+    ++renderState.counters.replacedSubtreeVisits;
     if (descendant.entity() != handle.entity() &&
         descendant.all_of<components::ElementTypeComponent>()) {
       descendant.get_or_emplace<components::DirtyFlagsComponent>().mark(
@@ -1527,6 +1522,7 @@ SVGDocument::SVGDocument(SVGDocumentHandle documentState, Settings settings,
   treeMutations.setValue = components::TreeMutation::SetValue;
   InstallRemovedNodeCallbacks(treeMutations, documentState_);
   treeMutations.isRetainedWhenDetached = components::NodeLifetimeCollector::IsRetained;
+  treeMutations.isWhitespaceText = components::TreeMutation::IsWhitespaceText;
   // INVARIANT: Capture a weak pointer. The registry owns this callback, so a strong one would keep
   // the document alive forever.
   treeMutations.directChange = [weakState = std::weak_ptr<DocumentState>(documentState_)](
@@ -1724,19 +1720,36 @@ void SVGDocument::setTime(double seconds) {
   }
 }
 
+ListenerHandle SVGDocument::addEventListener(std::string_view type, EventCallback callback,
+                                             const EventListenerOptions& options) {
+  if (!callback) {
+    return ListenerHandle();
+  }
+  const DocumentWriteAccess access = documentState_->write();
+  return components::AddEventListener(access.registry(), entt::null, type, std::move(callback),
+                                      options);
+}
+
+bool SVGDocument::removeEventListener(ListenerHandle listener) {
+  std::shared_ptr<const components::EventListener> removed;
+  {
+    const DocumentWriteAccess access = documentState_->write();
+    removed = components::TakeEventListener(access.registry(), entt::null, listener);
+  }
+  return removed != nullptr;
+}
+
+Expected<bool, DomError> SVGDocument::dispatchEvent(DomEvent& event) const {
+  return event.dispatch(documentState_, std::nullopt);
+}
+
 bool SVGDocument::dispatchMouseEvent(EventType type, const SVGElement& target,
                                      std::span<const SVGElement> instancePath) {
-  return dispatchAnimationEventImpl(EventTypeName(type), target, eventBubbles(type), instancePath);
+  return dispatchAnimationEvent(EventTypeName(type), target, eventBubbles(type), instancePath);
 }
 
 bool SVGDocument::dispatchAnimationEvent(std::string_view name, const SVGElement& target,
-                                         bool bubbles) {
-  return dispatchAnimationEventImpl(name, target, bubbles, {});
-}
-
-bool SVGDocument::dispatchAnimationEventImpl(std::string_view name, const SVGElement& target,
-                                             bool bubbles,
-                                             std::span<const SVGElement> instancePath) {
+                                         bool bubbles, std::span<const SVGElement> instancePath) {
   DocumentMutationBatch mutation(*documentState_, true);
   Registry& registry = mutation.access().registry();
   if (target.handle_.unsafeRegistry() != &registry || instancePath.size() > 128) {
@@ -1776,6 +1789,32 @@ bool SVGDocument::dispatchAnimationEventImpl(std::string_view name, const SVGEle
   }
   components::RenderingContext(registry).invalidateRenderTree();
   return true;
+}
+
+void SVGDocument::dispatchAnimationEventToPath(std::string_view name,
+                                               std::span<const SVGElement> path) {
+  if (const DocumentReadAccess access = documentState_->read();
+      !components::AnimationSystem().mayWaitForEvent(access.registry(), name)) {
+    return;
+  }
+  DocumentMutationBatch mutation(*documentState_, true);
+  Registry& registry = mutation.access().registry();
+  std::vector<Entity> entities;
+  for (const SVGElement& element : path) {
+    if (element.handle_.unsafeRegistry() == &registry) {
+      entities.push_back(element.unsafeEntityHandle().entity());
+    }
+  }
+  if (entities.size() != path.size() ||
+      registry.ctx().get<components::ResourceManagerContext>().processingMode() !=
+          ProcessingMode::DynamicInteractive ||
+      !components::AnimationSystem().dispatchEventToPath(
+          registry, entities, name,
+          registry.ctx().get<components::SVGDocumentContext>().documentTime)) {
+    mutation.cancel();
+    return;
+  }
+  components::RenderingContext(registry).invalidateRenderTree();
 }
 
 bool SVGDocument::beginAnimation(const SVGElement& animation, double offset) {
@@ -2179,6 +2218,59 @@ bool SVGDocument::hasPendingRenderInvalidation() const {
 std::size_t SVGDocument::elementCount() const {
   return withReadAccess([](DocumentReadAccess& access) {
     return access.registry().storage<components::ElementTypeComponent>().size();
+  });
+}
+
+std::size_t SVGDocument::nodeCount() const {
+  return withReadAccess([](DocumentReadAccess& access) {
+    // INVARIANT: Other nodes than elements have a value, and elements can have one too. The
+    // entities that Donner creates for the instances of <use> have neither component.
+    const Registry& registry = access.registry();
+    std::size_t count = registry.view<const components::ElementTypeComponent>().size();
+    for (const Entity entity : registry.view<const xml::components::XMLValueComponent>()) {
+      count += registry.all_of<components::ElementTypeComponent>(entity) ? 0 : 1;
+    }
+    return count;
+  });
+}
+
+SVGDocument::ContentSize SVGDocument::contentSize() const {
+  return withReadAccess([](DocumentReadAccess& access) {
+    const Registry& registry = access.registry();
+    ContentSize result;
+    const auto addName = [&result](const xml::XMLQualifiedNameRef& name) {
+      result.bytes += name.namespacePrefix.size() + name.name.size();
+    };
+    for (const Entity entity : registry.view<const components::ElementTypeComponent>()) {
+      if (const auto* tree = registry.try_get<donner::components::TreeComponent>(entity)) {
+        addName(tree->tagName());
+      }
+      if (const auto* attributes =
+              registry.try_get<donner::components::AttributesComponent>(entity)) {
+        result.attributes += attributes->attributeCount();
+        attributes->forEachAttributeName([&](const xml::XMLQualifiedNameRef& name) {
+          addName(name);
+          result.bytes += attributes->getAttribute(name).value_or(RcString()).size();
+        });
+      }
+    }
+    // INVARIANT: The value of an element is a copy of its texts.
+    for (const auto& [entity, value] :
+         registry.view<const xml::components::XMLValueComponent>().each()) {
+      result.bytes +=
+          registry.all_of<components::ElementTypeComponent>(entity) ? 0 : value.value.size();
+    }
+    return result;
+  });
+}
+
+std::size_t SVGDocument::maximumTreeDepth() const {
+  return withReadAccess([](DocumentReadAccess& access) {
+    using xml::components::XMLDocumentContext;
+    const auto* context = access.registry().ctx().find<XMLDocumentContext>();
+    const int depth = context != nullptr ? context->maximumSourceEditTreeDepth
+                                         : XMLDocumentContext::kDefaultMaximumSourceEditTreeDepth;
+    return static_cast<std::size_t>(std::max(depth, 0));
   });
 }
 
@@ -3115,12 +3207,20 @@ xml::ApplySourceEditResult SVGDocument::insertNodeIntoSource(
   const Entity treeOnlyParent =
       IsInSource(parentHandle) && !IsInSource(handle) ? tree.parent() : Entity(entt::null);
 
+  // INVARIANT: Detach an element that is only in the tree, or the insertion refuses it as a
+  // partially source-backed node.
   if (treeOnlyParent != entt::null) {
     components::TreeMutation::Remove(handle);
   }
   xml::ApplySourceEditResult result;
   {
     components::ScopedSuppressProjectedContentRefresh suppressRefresh(documentState_->registry());
+    // INVARIANT: An inserted element updates all styles, so its texts do not have to look for
+    // stylesheets that depend on them. An inserted text does.
+    std::optional<components::ScopedSkipTextContentStyles> skipStyles;
+    if (node.type() == xml::XMLNode::Type::Element) {
+      skipStyles.emplace(documentState_->registry());
+    }
     result = InsertNodeWithSvgNames(xmlDocument(), parent, node, sourceReference);
     applyXMLMutations(result);
   }
@@ -3380,6 +3480,7 @@ xml::ApplySourceEditResult SVGDocument::setElementTextContent(const SVGElement& 
     DetachedNodeCollectionDeferral collectionDeferral =
         documentState_->deferDetachedNodeCollection();
     components::ScopedSuppressProjectedContentRefresh suppressRefresh(documentState_->registry());
+    components::ScopedSkipTextContentStyles skipStyles(documentState_->registry());
     result = xmlDocument().replaceElementContent(*elementNode, text);
     if (DropReplacedText(handle, result, text.empty())) {
       applyXMLMutations(result);
@@ -3387,6 +3488,9 @@ xml::ApplySourceEditResult SVGDocument::setElementTextContent(const SVGElement& 
     if (result.applied) {
       mutation.access().bumpMutationRevision();
     }
+  }
+  if (result.applied) {
+    components::TreeMutation::InvalidateTextContentStyles(handle);
   }
   components::NodeLifetimeCollector::Collect(documentState_->registry());
   return result;
@@ -3483,6 +3587,16 @@ bool HasProjectedAncestor(Registry& registry, Entity entity,
   return false;
 }
 
+/// Mark the document below \p root once, however many nodes \p mutations removed.
+void MarkDocumentIfNodesWereRemoved(std::span<const xml::XMLMutation> mutations,
+                                    EntityHandle root) {
+  if (std::ranges::any_of(mutations, [](const xml::XMLMutation& mutation) {
+        return mutation.kind == xml::XMLMutation::Kind::NodeRemoved;
+      })) {
+    MarkSubtreeReplaced(root);
+  }
+}
+
 void ShiftUnprojectedStylesheetOffsets(Registry& registry,
                                        const std::unordered_set<Entity>& projectedRoots,
                                        const std::unordered_set<Entity>& reprojectedStylesheets,
@@ -3540,6 +3654,7 @@ void SVGDocument::applyXMLMutations(xml::ApplySourceEditResult& result, bool sou
       projectedRoots.insert(mutation.node.entityHandle().entity());
     }
   }
+  MarkDocumentIfNodesWereRemoved(result.mutations, rootEntityHandle());
   ShiftUnprojectedStylesheetOffsets(documentState_->registry(), projectedRoots,
                                     reprojectedStylesheets, result.sourceDeltas);
 }
@@ -3574,17 +3689,18 @@ std::optional<ParseDiagnostic> SVGDocument::applyXMLMutation(
 
   if (mutation.kind == xml::XMLMutation::Kind::NodeRemoved) {
     RemoveLinkedStylesheet(mutation.node.entityHandle(), rootEntityHandle());
-    MarkSubtreeReplaced(rootEntityHandle());
+    // INVARIANT: Leave the document mark to applyXMLMutations(). Marking it here would visit the
+    // whole document again for each removed node.
     return std::nullopt;
   }
 
   if (mutation.kind == xml::XMLMutation::Kind::NodeInserted) {
-    if (std::optional<ParseDiagnostic> diagnostic =
-            projectXMLSubtree(mutation.node, /*contentsReparsed=*/true)) {
-      return diagnostic;
-    }
+    // INVARIANT: Mark the subtree even if there is an error. Everything except the rejected
+    // attribute or text has changed.
+    std::optional<ParseDiagnostic> diagnostic =
+        projectXMLSubtree(mutation.node, /*contentsReparsed=*/true);
     MarkSubtreeReplaced(mutation.node.entityHandle());
-    return std::nullopt;
+    return diagnostic;
   }
 
   const EntityHandle handle = mutation.node.entityHandle();
@@ -3597,12 +3713,10 @@ std::optional<ParseDiagnostic> SVGDocument::applyXMLMutation(
     return applyAttributeXMLMutation(mutation, handle, markSettledTransformPaint);
   }
   if (mutation.kind == xml::XMLMutation::Kind::SubtreeReplaced) {
-    if (std::optional<ParseDiagnostic> diagnostic =
-            projectXMLSubtree(mutation.node, /*contentsReparsed=*/true)) {
-      return diagnostic;
-    }
+    std::optional<ParseDiagnostic> diagnostic =
+        projectXMLSubtree(mutation.node, /*contentsReparsed=*/true);
     MarkSubtreeReplaced(handle);
-    return std::nullopt;
+    return diagnostic;
   }
 
   UTILS_UNREACHABLE();
@@ -3803,53 +3917,57 @@ std::optional<ParseDiagnostic> SVGDocument::projectXMLSubtree(const xml::XMLNode
     const auto rootXml = xml::XMLNode::TryCast(rootEntityHandle());
     return rootXml ? projectXMLSubtree(*rootXml, contentsReparsed) : std::nullopt;
   }
-  std::optional<ParseDiagnostic> diagnostic = projectXMLSubtreeContents(node, contentsReparsed);
-  if (diagnostic && contentsReparsed && node.type() == xml::XMLNode::Type::Element) {
-    components::RejectSelectorContentProjection(node.entityHandle());
-  }
-  return diagnostic;
-}
-
-std::optional<ParseDiagnostic> SVGDocument::projectXMLSubtreeContents(const xml::XMLNode& node,
-                                                                      bool contentsReparsed) {
   if (node.type() != xml::XMLNode::Type::Element) {
     return std::nullopt;
   }
+  return projectXMLElementSubtree(node, contentsReparsed);
+}
 
+std::optional<ParseDiagnostic> SVGDocument::projectXMLElementSubtree(const xml::XMLNode& node,
+                                                                     bool contentsReparsed) {
   const EntityHandle handle = node.entityHandle();
   const ProjectedElement projected = EnsureProjectedElementComponents(handle, node);
 
-  if (std::optional<ParseDiagnostic> diagnostic = ReserveProjectedAttributes(handle, node)) {
-    return diagnostic;
+  std::optional<ParseDiagnostic> attributeDiagnostic;
+  std::optional<ParseDiagnostic> contentDiagnostic = ReserveProjectedAttributes(handle, node);
+  if (!contentDiagnostic) {
+    attributeDiagnostic = projectXMLAttributes(node, projected.builtTypedElement);
+    contentDiagnostic = projectXMLElementText(node, projected.builtTypedElement, contentsReparsed);
+  }
+  if (contentDiagnostic) {
+    if (contentsReparsed) {
+      components::RejectSelectorContentProjection(handle);
+    }
+    return attributeDiagnostic ? attributeDiagnostic : contentDiagnostic;
   }
 
-  if (std::optional<ParseDiagnostic> diagnostic =
-          projectXMLAttributes(node, projected.builtTypedElement)) {
-    return diagnostic;
+  components::CompleteSelectorContentProjection(handle, contentsReparsed);
+  std::optional<ParseDiagnostic> firstDiagnostic = std::move(attributeDiagnostic);
+  // INVARIANT: Do not stop at an invalid attribute or at an error in a child. The XML tree already
+  // has all children, and the SVG tree would lack those that are skipped.
+  for (std::optional<xml::XMLNode> child = node.firstChild(); child.has_value();
+       child = child->nextSibling()) {
+    std::optional<ParseDiagnostic> diagnostic = projectXMLSubtree(*child, contentsReparsed);
+    if (!firstDiagnostic) {
+      firstDiagnostic = std::move(diagnostic);
+    }
   }
+  return firstDiagnostic;
+}
+
+std::optional<ParseDiagnostic> SVGDocument::projectXMLElementText(const xml::XMLNode& node,
+                                                                  bool builtTypedElement,
+                                                                  bool contentsReparsed) {
   // INVARIANT: Parse descriptive text again only if the contents were reparsed. An existing element
   // that is projected again for another reason, such as an `xmlns` edit on an ancestor, keeps its
   // text.
-  if (!projected.builtTypedElement && contentsReparsed) {
+  if (!builtTypedElement && contentsReparsed) {
     if (std::optional<ParseDiagnostic> diagnostic = reparseDescriptiveText(node)) {
       return diagnostic;
     }
   }
-
-  if (std::optional<ParseDiagnostic> diagnostic = ProjectTextAndStyleContents(
-          handle, node, projected.builtTypedElement || contentsReparsed)) {
-    return diagnostic;
-  }
-
-  components::CompleteSelectorContentProjection(handle, contentsReparsed);
-  for (std::optional<xml::XMLNode> child = node.firstChild(); child.has_value();
-       child = child->nextSibling()) {
-    if (std::optional<ParseDiagnostic> diagnostic = projectXMLSubtree(*child, contentsReparsed)) {
-      return diagnostic;
-    }
-  }
-
-  return std::nullopt;
+  return ProjectTextAndStyleContents(node.entityHandle(), node,
+                                     builtTypedElement || contentsReparsed);
 }
 
 }  // namespace donner::svg

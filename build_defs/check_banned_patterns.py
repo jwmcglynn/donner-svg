@@ -1000,8 +1000,10 @@ _GPU_READBACK_ALLOWLIST: Dict[str, int] = {
     "donner/svg/renderer/OpenTypeSvgGlyphRenderer.cc": 1,
     # Thumbnail/atlas non-texture fallbacks and Renderer::takeSnapshot[Interruptibly] forwarding.
     "donner/svg/renderer/Renderer.cc": 4,
-    # RendererDriver::takeSnapshot() forwarding and non-texture filter-raster fallback.
-    "donner/svg/renderer/RendererDriver.cc": 2,
+    # RendererDriver::takeSnapshot() forwarding.
+    "donner/svg/renderer/RendererDriver.cc": 1,
+    # Non-texture-compositing backend fallback for prepared filter images.
+    "donner/svg/renderer/RendererDriverFilters.cc": 1,
     # Lazy RendererImage::bitmap() readback accessor for explicit CPU consumers.
     "donner/svg/renderer/RendererImage.h": 1,
     # Explicit C-ABI RGBA pixel buffer export for JS callers (donner_render_svg).
@@ -1122,17 +1124,11 @@ _UNLINKED_TODO_REMEDIATION = (
 )
 # Preexisting unlinked markers, capped per file like _XML_SCAN_ALLOWLIST: the list only shrinks.
 _UNLINKED_TODO_ALLOWLIST: Dict[str, int] = {
-    "donner/base/FileOffset.h": 1,
-    "donner/base/fonts/WoffParser.cc": 1,
     "donner/base/xml/tests/XMLNode_tests.cc": 1,
     "donner/base/xml/tests/XMLParser_tests.cc": 1,
-    "donner/css/parser/ColorParser.cc": 2,
-    "donner/css/parser/SelectorParser.cc": 4,
     "donner/css/parser/tests/SelectorParser_tests.cc": 1,
-    "donner/css/selectors/TypeSelector.h": 1,
     "donner/editor/TextEditor.cc": 3,
     "donner/editor/TextEditor.h": 1,
-    "donner/svg/ElementAttributeApply.cc": 3,
     "donner/svg/SVGTextContentElement.cc": 1,
     "donner/svg/components/layout/LayoutSystem.cc": 4,
     "donner/svg/components/paint/StopComponent.cc": 1,
@@ -1159,7 +1155,14 @@ _UNLINKED_TODO_CAPS = _SiteCaps(
 # Files (`dir/File.cc`) and directories (`dir/`) with no unclassified comment left. Every scan keeps
 # them that way, with or without a baseline. Add a path once its comments are cleaned up. An entry
 # covers the test files under it only if the entry is itself a test path, such as `dir/tests/`.
-_CLASSIFIED_COMMENT_PATHS: Tuple[str, ...] = ("donner/base/parser/",)
+_CLASSIFIED_COMMENT_PATHS: Tuple[str, ...] = (
+    "donner/base/element/",
+    "donner/base/encoding/",
+    "donner/base/fonts/",
+    "donner/base/parser/",
+    "donner/base/tasks/",
+    "donner/css/",
+)
 
 
 def _joined_text(lines: Tuple[Tuple[int, str], ...]) -> str:

@@ -78,7 +78,7 @@ live in the donner-pr-ci skill.
 | _(none)_                                                  | tiny-skia backend, basic text ON (stb_truetype), filters ON                                                                                                                                         |
 | `tiny-skia`                                               | Explicitly select the tiny-skia backend (same as default)                                                                                                                                           |
 | `geode`                                                   | Geode GPU backend (WebGPU); also sets `--//donner/svg/renderer/geode:enable_geode=true` so wgpu-native compiles                                                                                     |
-| `tiny`                                                    | filters=false, text=false (the "donner-tiny" product tier)                                                                                                                                          |
+| `tiny`                                                    | tiny-skia, text=true, text_full=false, filters=false (the "donner-tiny" product tier)                                                                                                               |
 | `text-full`                                               | FreeType + HarfBuzz + WOFF2 text (the "donner-max" tier)                                                                                                                                            |
 | `no-text` / `no-filters`                                  | Disable one feature axis                                                                                                                                                                            |
 | `dev`                                                     | Disables the renderer-backend test transitions — use when iterating with an explicit `--config` so variant wrappers don't build duplicate configurations                                            |
@@ -99,8 +99,9 @@ live in the donner-pr-ci skill.
 `donner_cc_test(variants = ["tiny", "text_full", "geode"])` in `build_defs/rules.bzl` emits one
 transitioned `{name}_{variant}` wrapper per entry via `donner_multi_transitioned_test`, plus the
 plain `{name}` target which inherits whatever config is on the command line. The specs
-(`_VARIANT_SPECS`): `tiny` = tiny_skia/no text, `text_full` = geode/full text, `geode` =
-geode backend/basic text. Each wrapper is tagged `variant_<name>`, so
+(`_VARIANT_SPECS`): `tiny` = tiny_skia/basic text/no filters, `no_text` = tiny_skia/no text,
+`text_full` = geode/full text, `geode` = geode backend/basic text. Add `no_text` only to a test
+whose results depend on text. Each wrapper is tagged `variant_<name>`, so
 `--test_tag_filters=variant_geode` selects a lane.
 
 CRITICAL: wrappers only copy the attrs in `_VARIANT_FORWARDED_ATTRS` — `size`, `timeout`,
@@ -123,14 +124,14 @@ tags — the `rules.bzl` docstring saying "tagged manual" is stale).
 Never use raw `cc_library`/`cc_test`/`cc_binary` under `donner/` — the `donner_*` macros from
 `//build_defs:rules.bzl` add the pieces CI relies on:
 
-| Macro                              | Adds                                                                                                                                                                                                                                                       |
-| ---------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Macro                              | Adds                                                                                                                                                                                                                                                                              |
+| ---------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `donner_cc_library`                | `-I.`, plus `include_prefix` only when built as an external module (no libc-compat deps — those are test/binary-only). Only legal under `donner/` or `experimental/` (the macro `fail()`s elsewhere; experimental targets are auto-tagged and must stay `//experimental`-visible) |
-| `donner_cc_test`                   | macOS sanitizer-runtime rpaths, libc-compat deps, optional `variants`                                                                                                                                                                     |
-| `donner_cc_binary`                 | same defaults as the test macro                                                                                                                                                                                                           |
-| `donner_perf_cc_test`              | emits `{name}_correctness` (PR-gated) + `{name}_wallclock` (tagged `manual` + `perf`, nightly only) — see donner-bugfix-discipline                                                                                                                         |
-| `donner_cc_fuzzer`                 | three targets per fuzzer — see donner-fuzzing                                                                                                                                                                                                              |
-| `donner_perf_sensitive_cc_library` | compiles its own srcs optimized by requesting the `opt` feature via `cc_common` — deps' configuration is unchanged, so no cross-config duplicate symbols (it is NOT a transition; `--config=no-perf-opt` does not affect it)                               |
+| `donner_cc_test`                   | macOS sanitizer-runtime rpaths, libc-compat deps, optional `variants`                                                                                                                                                                                                             |
+| `donner_cc_binary`                 | same defaults as the test macro                                                                                                                                                                                                                                                   |
+| `donner_perf_cc_test`              | emits `{name}_correctness` (PR-gated) + `{name}_wallclock` (tagged `manual` + `perf`, nightly only) — see donner-bugfix-discipline                                                                                                                                                |
+| `donner_cc_fuzzer`                 | three targets per fuzzer — see donner-fuzzing                                                                                                                                                                                                                                     |
+| `donner_perf_sensitive_cc_library` | compiles its own srcs optimized by requesting the `opt` feature via `cc_common` — deps' configuration is unchanged, so no cross-config duplicate symbols (it is NOT a transition; `--config=no-perf-opt` does not affect it)                                                      |
 
 Minimal worked example (every BUILD.bazel needs the `load()`s; libraries use the shared
 visibility helper):
@@ -196,8 +197,7 @@ Facts that matter when reading reports (all set in `.bazelrc`):
   Sanitizer findings and fuzzer findings are the same bug class caught by different harnesses.
 
 CI: `sanitizers.yml` runs `--config=asan` and `--config=ubsan` over `//donner/...` nightly (with a
-gatekeeper that skips idle days). `sanitizers-pr.yml` runs `--config=asan --config=geode
-//donner/svg/renderer/tests:resvg_test_suite_geode` on PRs touching Geode renderer paths. The
+gatekeeper that skips idle days). `sanitizers-pr.yml` runs `--config=asan --config=geode //donner/svg/renderer/tests:resvg_test_suite_geode` on PRs touching Geode renderer paths. The
 packages in `SANITIZER_VARIANT_PACKAGES` (`build_defs/sanitizer_variants.bzl`; today only
 `//donner/base/tasks`) give eligible C++ tests ThreadSanitizer and AddressSanitizer variants
 (`ci_tsan_<test>`, `ci_asan_<test>`). The main CI invocation runs those variants on Linux.
@@ -276,14 +276,14 @@ standalone consumer project for the exported `donner` target.
 
 | Signature                                                       | Meaning / action                                                                                                                                                                                                                                                         |
 | --------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `tools/lint.sh` red                                             | Banned pattern, formatting, or complexity violation. `python3 build_defs/check_banned_patterns.py <files>` to reproduce; fix the source (donner-cpp-conventions)                                                                                         |
+| `tools/lint.sh` red                                             | Banned pattern, formatting, or complexity violation. `python3 build_defs/check_banned_patterns.py <files>` to reproduce; fix the source (donner-cpp-conventions)                                                                                                         |
 | `*_geode` wrapper red, default lane green                       | Real backend divergence. "Anti-aliasing" is a banned explanation (CLAUDE.md); see donner-geode-backend + donner-pixel-diff                                                                                                                                               |
 | Duplicate-symbol link error mentioning two configurations       | Two configurations of the same dep in one link — find the transition that duplicated it (e.g. a variant wrapper mixing transitioned and untransitioned deps). `--config=no-perf-opt` is NOT the fix: perf-sensitive libs no longer transition (§5), so the flag is inert |
 | Fuzzer link error on macOS (`libclang_rt.fuzzer_osx.a` missing) | Build with `--config=asan-fuzzer` (activates hermetic LLVM)                                                                                                                                                                                                              |
 | Geode tests crash/hang on Intel Arc Xe hosts                    | Force llvmpipe: `--test_env=VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.json --test_env=XDG_RUNTIME_DIR=/tmp` (AGENTS.md)                                                                                                                                           |
 | A `*_wallclock` perf test red on a PR                           | Should not be PR-gated: `test:ci --test_tag_filters=-perf` in `.bazelrc` keeps wall-clock budgets on nightly `perf.yml`. Never remove that filter                                                                                                                        |
 | Renderer test failed but printed no pixel diff                  | Quiet mode (`LLM=1`); rerun with `DONNER_RENDERER_TEST_VERBOSE=1`                                                                                                                                                                                                        |
-| IDE reports headers not found but bazel builds fine             | Check the target with `bazel build` and use its compiler diagnostics                                                                                                                                                                                   |
+| IDE reports headers not found but bazel builds fine             | Check the target with `bazel build` and use its compiler diagnostics                                                                                                                                                                                                     |
 | `@resvg-test-suite` resolution failure in a downstream consumer | Expected: the suite lives in the dev-only `non_bcr_deps` module extension; `.bazelrc` forces `--//donner/svg/renderer:resvg_test_suite_available=true` for local/CI only                                                                                                 |
 
 ## 11. Hard rules

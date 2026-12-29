@@ -30,6 +30,7 @@
 #include "donner/svg/parser/SVGParser.h"
 #include "donner/svg/properties/PropertyRegistry.h"
 #include "donner/svg/renderer/RenderingContext.h"
+#include "donner/svg/tests/ParserTestUtils.h"
 
 namespace donner::svg {
 
@@ -583,6 +584,9 @@ TEST_F(SVGInvalidationTests, SourceEditElementSubtreeAttributeRemovalClearsPathP
 }
 
 TEST_F(SVGInvalidationTests, SourceEditFeColorMatrixValuesRemovalClearsParsedValues) {
+  if (!BuildHasFilters()) {
+    GTEST_SKIP() << "This build has no filter elements";
+  }
   const std::string input = R"SVG(
     <svg xmlns="http://www.w3.org/2000/svg">
       <defs>
@@ -914,6 +918,53 @@ TEST_F(SVGInvalidationTests, SourceEditStyleTextNodeInvalidatesTextLengthBoundsA
   const double afterLen = label->cast<SVGTextElement>().getComputedTextLength();
   EXPECT_GT(afterLen, beforeLen * 1.5);
   EXPECT_TRUE(doc.hasPendingRenderInvalidation());
+}
+
+// The replacement removes each `<rect>` on its own. The number of removed elements must not decide
+// how often the whole document is visited.
+TEST_F(SVGInvalidationTests, SourceEditThatRemovesManyElementsMarksTheDocumentOnce) {
+  constexpr int kReplaced = 50;
+  constexpr int kOthers = 200;
+  std::string rects;
+  std::string paths;
+  for (int i = 0; i < kReplaced; ++i) {
+    rects += "<rect/>";
+    paths += "<path/>";
+  }
+  std::string others;
+  for (int i = 0; i < kOthers; ++i) {
+    others += "<circle/>";
+  }
+  auto doc = parseSVG("<svg xmlns='http://www.w3.org/2000/svg'><g id='replaced'>" + rects +
+                      "</g><g id='others'>" + others + "</g></svg>");
+  auto other = doc.querySelector("#others > circle:last-child");
+  ASSERT_TRUE(other.has_value());
+  simulateRenderComplete(doc);
+  const auto& counters = doc.registry().ctx().get<RenderTreeState>().counters;
+  const uint64_t visitsBefore = counters.replacedSubtreeVisits;
+
+  const std::size_t start = doc.source().find(rects);
+  ASSERT_NE(start, std::string::npos);
+  xml::ApplySourceEditResult result = doc.applySourceEdit(xml::XMLEditIntent{
+      .range = {FileOffset::Offset(start), FileOffset::Offset(start + rects.size())},
+      .replacement = paths,
+      .sourceVersion = doc.sourceVersion(),
+  });
+
+  expectNoDiagnostic(result);
+  ASSERT_TRUE(result.applied);
+  ASSERT_THAT(
+      result.mutations,
+      testing::Contains(MutationKindIs(xml::XMLMutation::Kind::NodeRemoved)).Times(kReplaced));
+  EXPECT_THAT(other->entityHandle().try_get<DirtyFlagsComponent>(),
+              testing::Pointee(testing::Field("flags", &DirtyFlagsComponent::flags,
+                                              testing::Eq(DirtyFlagsComponent::All))));
+
+  // The edit marks the whole document, the group that it changes, and each new element.
+  constexpr uint64_t kDocumentNodes = kReplaced + kOthers + 3;
+  constexpr uint64_t kChangedGroupNodes = kReplaced + 1;
+  EXPECT_THAT(counters.replacedSubtreeVisits - visitsBefore,
+              testing::Le(kDocumentNodes + kChangedGroupNodes + kReplaced));
 }
 
 // ---------------------------------------------------------------------------

@@ -32,7 +32,8 @@ std::optional<Values> ParseVariableFallback(Values fallback) {
     if (!argument.empty()) {
       return std::nullopt;
     }
-    // A braced argument contributes its contents, including any commas, to substitution.
+    // SPEC: CSS Values 5, section 3.1.1 (Commas in Function Arguments): the braces around an
+    // argument are not part of its value, and commas inside them are.
     fallback = wrapper->values;
   }
   for (const auto& value : fallback) {
@@ -108,8 +109,8 @@ VariableReferences Inspect(Values input, const std::function<void(std::string_vi
   return status;
 }
 
-// Count payload bytes before copying a token. Keep whitespace charges proportional to its
-// owned spelling even though CSS text serialization normalizes it to a single space.
+/// Count the payload bytes of a token before it is copied. Whitespace is charged by its owned
+/// spelling, although CSS text serialization writes it as a single space.
 std::size_t TokenBytes(const Token& token) {
   return token.visit([](const auto& t) -> std::size_t {
     using T = std::remove_cvref_t<decltype(t)>;
@@ -211,8 +212,8 @@ private:
     if (function && function->name.equalsLowercase("var")) {
       return reference(*function, level);
     }
-    // A substituted subtree can become deeper than either source. Keep the result safe for
-    // existing recursive consumers and destructors of parsed component values.
+    // INVARIANT: A substituted subtree can be deeper than either source. Without this limit,
+    // recursive consumers and destructors of the component values can overflow the call stack.
     if (level.depth >= 64 || !charge(function ? function->name.size() + 2 : 2)) {
       return VariableSubstitutionStatus::LimitExceeded;
     }

@@ -8,10 +8,12 @@
 #include <cstddef>
 #include <cstdlib>
 #include <filesystem>
+#include <fstream>
 #include <functional>
 #include <initializer_list>
 #include <iomanip>
 #include <iostream>
+#include <iterator>
 #include <limits>
 #include <memory>
 #include <set>
@@ -273,9 +275,8 @@ ImageComparisonParams GoldenParams() {
   return params;
 }
 
-/// Uses the existing pixelmatch assertion to reject a vacuous empty-bitmap identity result. An
-/// empty render fails here, outside the captured comparison, because its failure there would read
-/// as visible content.
+/// Requires \p bitmap to differ from a transparent one, so that an identity check cannot pass with
+/// two blank renders. A render that was not read back fails at the line of the caller.
 void ExpectVisibleBitmap(const RendererBitmap& bitmap, std::string_view label,
                          std::source_location caller = std::source_location::current()) {
   if (!ExpectSnapshotHasPixels(bitmap, caller)) {
@@ -283,13 +284,8 @@ void ExpectVisibleBitmap(const RendererBitmap& bitmap, std::string_view label,
   }
   RendererBitmap empty = bitmap;
   std::fill(empty.pixels.begin(), empty.pixels.end(), 0);
-  testing::TestPartResultArray differences;
-  {
-    testing::ScopedFakeTestPartResultReporter capture(
-        testing::ScopedFakeTestPartResultReporter::INTERCEPT_ONLY_CURRENT_THREAD, &differences);
-    ExpectBitmapsIdentical(bitmap, empty, label);
-  }
-  EXPECT_THAT(differences.size(), testing::Eq(1)) << "Expected visible rendered content";
+  EXPECT_THAT(editor::tests::IdentityMismatchCount(bitmap, empty, label), testing::Gt(0))
+      << "Expected visible rendered content";
 }
 
 /// A renderer that could not read its frame back returns an empty bitmap, which has no content to
@@ -309,14 +305,7 @@ void AssertVisibleFixture(const RendererBitmap& bitmap, std::string_view label) 
   ASSERT_THAT(bitmap.empty(), testing::IsFalse());
   RendererBitmap empty = bitmap;
   std::fill(empty.pixels.begin(), empty.pixels.end(), 0);
-  int visiblePixels = -1;
-  testing::TestPartResultArray differences;
-  {
-    testing::ScopedFakeTestPartResultReporter capture(
-        testing::ScopedFakeTestPartResultReporter::INTERCEPT_ONLY_CURRENT_THREAD, &differences);
-    editor::tests::CompareBitmapToBitmap(bitmap, empty, label,
-                                         editor::tests::PixelmatchIdentityParams(), &visiblePixels);
-  }
+  const int visiblePixels = editor::tests::IdentityMismatchCount(bitmap, empty, label);
   EXPECT_THAT(visiblePixels, testing::Gt(0));
 }
 
@@ -2744,22 +2733,10 @@ TEST_F(RendererRegressionTests, GlyphOrientationVerticalZeroDrawsUprightGlyphs) 
 
   // An empty or unreadable render leaves the count at -1, so it cannot pass as a difference.
   const auto sideways = render("");
-  int sidewaysMismatchedPixels = -1;
-  testing::TestPartResultArray sidewaysDifferences;
-  {
-    testing::ScopedFakeTestPartResultReporter capture(
-        testing::ScopedFakeTestPartResultReporter::INTERCEPT_ONLY_CURRENT_THREAD,
-        &sidewaysDifferences);
-    editor::tests::CompareBitmapToBitmap(
-        alias, sideways, "glyph_orientation_vertical_zero_not_sideways",
-        editor::tests::PixelmatchIdentityParams(), &sidewaysMismatchedPixels);
-  }
-  std::ostringstream captured;
-  for (int i = 0; i < sidewaysDifferences.size(); ++i) {
-    captured << "\n" << sidewaysDifferences.GetTestPartResult(i).message();
-  }
+  const int sidewaysMismatchedPixels = editor::tests::IdentityMismatchCount(
+      alias, sideways, "glyph_orientation_vertical_zero_not_sideways");
   EXPECT_THAT(sidewaysMismatchedPixels, testing::Gt(0))
-      << "The alias must not draw like the default sideways Latin" << captured.str();
+      << "The alias must not draw like the default sideways Latin";
 }
 
 TEST_F(RendererRegressionTests, ReferenceContractStyleFontShorthandMatchesLonghands) {
@@ -3282,17 +3259,9 @@ TEST_F(RendererRegressionTests, DisplacementMapScaleFollowsTheDeviceScale) {
           render(R"svg(<rect x="30" y="70" width="100" height="100" fill="seagreen"/>)svg");
       AssertVisibleFixture(moved, "displacement_expected_visible");
       {
-        int unmovedPixels = -1;
-        testing::TestPartResultArray differences;
-        {
-          testing::ScopedFakeTestPartResultReporter capture(
-              testing::ScopedFakeTestPartResultReporter::INTERCEPT_ONLY_CURRENT_THREAD,
-              &differences);
-          editor::tests::CompareBitmapToBitmap(
-              render(R"svg(<rect x="50" y="50" width="100" height="100" fill="seagreen"/>)svg"),
-              moved, "displacement_premise", editor::tests::PixelmatchIdentityParams(),
-              &unmovedPixels);
-        }
+        const int unmovedPixels = editor::tests::IdentityMismatchCount(
+            render(R"svg(<rect x="50" y="50" width="100" height="100" fill="seagreen"/>)svg"),
+            moved, "displacement_premise");
         ASSERT_THAT(unmovedPixels, testing::Gt(0)) << "the displacement must move the rect";
       }
       for (std::string_view opacity : {"1", "0.5"}) {
@@ -4778,6 +4747,45 @@ TEST_F(RendererRegressionTests, FilterMergeInputLimit) {
                                        editor::tests::PixelmatchIdentityParams());
 }
 
+// A filter over a per-primitive limit hides its element wherever it is in a filter chain, also when
+// the chain is over the primitive limit, which alone leaves the element unfiltered. A reference
+// that is not to a filter disables the whole chain and never hides the element.
+TEST_F(RendererRegressionTests, FilterOverPerPrimitiveLimitHidesElementInAnyChainOrder) {
+  const std::string definitions = PrimitiveLimitFilter("over", 33) + PrimitiveLimitFilter("a", 17) +
+                                  PrimitiveLimitFilter("b", 17) +
+                                  R"svg(<filter id="rejected"><feMerge>)svg" +
+                                  RepeatJoined("<feMergeNode/>", 17, "") + "</feMerge></filter>" +
+                                  R"svg(<path id="shape" d="M0 0"/>
+                                  <filter xmlns="urn:other" id="foreign"/>)svg";
+  const RendererBitmap unfiltered = RenderPrimitiveLimitOracle({"4"});
+  AssertVisibleFixture(unfiltered, "rejected_chain_unfiltered_oracle");
+  const RendererBitmap hidden = RenderPrimitiveLimitOracle({});
+  AssertVisibleFixture(hidden, "rejected_chain_hidden_oracle");
+
+  struct Case {
+    std::string_view name;
+    std::string_view filter;
+    const RendererBitmap* expected;
+  };
+  const std::array<Case, 9> cases = {{
+      {"over_then_valid", "url(#over) url(#a)", &unfiltered},
+      {"sum_over", "url(#a) url(#b)", &unfiltered},
+      {"over_then_missing", "url(#over) url(#missing)", &unfiltered},
+      {"over_then_shape", "url(#over) url(#shape)", &unfiltered},
+      {"over_then_foreign", "url(#over) url(#foreign)", &unfiltered},
+      {"valid_then_rejected", "url(#a) url(#rejected)", &hidden},
+      {"rejected_then_over", "url(#rejected) url(#over)", &hidden},
+      {"over_then_rejected", "url(#over) url(#rejected)", &hidden},
+      {"sum_over_then_rejected", "url(#a) url(#b) url(#rejected)", &hidden},
+  }};
+  for (const Case& item : cases) {
+    SCOPED_TRACE(item.name);
+    editor::tests::CompareBitmapToBitmap(RenderPrimitiveLimitCase(definitions, item.filter),
+                                         *item.expected, "rejected_chain_" + std::string(item.name),
+                                         editor::tests::PixelmatchIdentityParams());
+  }
+}
+
 TEST_F(RendererRegressionTests, FilterTransferTableLimit) {
   const auto transfer = [](std::size_t values) {
     return ShiftedPrimitiveFilter(
@@ -6125,12 +6133,9 @@ TEST_F(RendererRegressionTests, VerticalAlignMatchesItsLonghands) {
                    "alignment-baseline: text-top; baseline-shift: super"}}) {
     SCOPED_TRACE(shorthand);
     const RendererBitmap expected = render(longhands);
-    int mismatchedPixels = -1;
-    EXPECT_NONFATAL_FAILURE(editor::tests::CompareBitmapToBitmap(
-                                expected, unaligned, std::string("vertical_align_control_") + name,
-                                editor::tests::PixelmatchIdentityParams(), &mismatchedPixels),
-                            "pixels differ");
-    EXPECT_THAT(mismatchedPixels, testing::Gt(0));
+    EXPECT_THAT(editor::tests::IdentityMismatchCount(expected, unaligned,
+                                                     std::string("vertical_align_control_") + name),
+                testing::Gt(0));
     editor::tests::CompareBitmapToBitmap(render(std::string("vertical-align: ") + shorthand),
                                          expected, std::string("vertical_align_") + name,
                                          editor::tests::PixelmatchIdentityParams());
@@ -7076,6 +7081,162 @@ TEST_F(RendererRegressionTests, TextSpanOwnPatternPaintsInUseCopiesAndEffectSpan
                                            defs + SpanPatternText("", R"svg(fill="url(#own)")svg")),
                                        expected, "span_own_pattern_snapshot_replay",
                                        editor::tests::PixelmatchIdentityParams());
+}
+
+TEST_F(RendererRegressionTests, AdjustedTextHasTheLineDistancesOfItsUsedFontSize) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  // Noto Sans has an x-height of 0.536em, so `font-size-adjust: 1.072` doubles the font size. A
+  // `normal` line height doubles as well, in the text and in a `<use>` copy of it.
+  for (const std::string_view rule : {"", "#text::first-line { fill: red }"}) {
+    SCOPED_TRACE(rule);
+    const std::string style = "<style>" + std::string(rule) + "</style>";
+    const auto text = [](std::string_view fontSize) {
+      return "<text id='text' x='20' y='40' style='font-family:Noto Sans;white-space:pre;" +
+             std::string(fontSize) + "'>A&#10;B&#10;C</text>";
+    };
+    const std::string adjusted = text("font-size:20px;font-size-adjust:1.072");
+    const RendererBitmap expected = RenderSpanPatternDocument(style + text("font-size:40px"));
+    AssertVisibleFixture(expected, "adjusted_lines_visible");
+    editor::tests::CompareBitmapToBitmap(RenderSpanPatternDocument(style + adjusted), expected,
+                                         "adjusted_lines",
+                                         editor::tests::PixelmatchIdentityParams());
+    editor::tests::CompareBitmapToBitmap(
+        RenderSpanPatternDocument(style + "<defs>" + adjusted + "</defs><use href='#text'/>"),
+        expected, "adjusted_lines_use_copy", editor::tests::PixelmatchIdentityParams());
+  }
+}
+
+/// An `@font-face` rule for \p family with a font from the test font set, as trusted embedded data.
+std::string EmbeddedFaceRule(std::string_view family, std::string_view file,
+                             std::string_view descriptor = "") {
+  const std::filesystem::path path = ResvgResourceRoot() / "fonts" / file;
+  std::ifstream stream(path, std::ios::binary);
+  const std::vector<uint8_t> bytes((std::istreambuf_iterator<char>(stream)),
+                                   std::istreambuf_iterator<char>());
+  EXPECT_THAT(bytes, testing::Not(testing::IsEmpty())) << path;
+  return "@font-face { font-family: " + std::string(family) + "; " + std::string(descriptor) +
+         "; src: url(data:font/ttf;base64," + EncodeBase64Data(bytes) + "); }";
+}
+
+TEST_F(RendererRegressionTests, NormalLineHeightUsesTheFaceThatTheFontPropertiesSelect) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  // The `normal` line height is 1.171875em in the short face and 1.249em in the tall one.
+  constexpr double kShort = 46.875;
+  constexpr double kTall = 49.96;
+  constexpr std::string_view kShortFile = "NotoMono-Regular.ttf";
+  constexpr std::string_view kTallFile = "SedgwickAveDisplay-Regular.ttf";
+  constexpr std::string_view kNormal = "font-weight:400;font-style:normal;font-stretch:normal";
+
+  struct Case {
+    std::string_view name;
+    std::array<std::string_view, 3> styles;  ///< Of the text, `::first-line` and `::first-letter`.
+    double firstLineHeight;
+    double secondLineHeight;
+  };
+  // "tall" and "short" stand for the declarations that select these faces.
+  const std::array<Case, 7> cases = {{
+      {"text", {"tall", "", ""}, kTall, kTall},
+      {"text, and a color on the first line", {"tall", "fill:red", ""}, kTall, kTall},
+      {"adjusted text", {"font-size-adjust:0.65;tall", "", ""}, kTall, kTall},
+      {"first line", {"", "tall", ""}, kTall, kShort},
+      {"text, but not the first line", {"tall", "short", ""}, kShort, kTall},
+      {"first letter", {"", "", "tall"}, kTall, kShort},
+      {"text slanted to the left", {"font-style:oblique -20deg", "", ""}, kShort, kShort},
+  }};
+
+  const auto parse = [](const std::string& faces, std::string_view family, const Case& testCase,
+                        std::string_view tall, std::string_view shortStyle, bool copied = false) {
+    std::string rules =
+        "text{white-space:pre;font-size:40px;font-family:" + std::string(family) + "}";
+    constexpr std::array<std::string_view, 3> kSelectors = {"text", "text::first-line",
+                                                            "text::first-letter"};
+    for (std::size_t i = 0; i < kSelectors.size(); ++i) {
+      std::string style(testCase.styles[i]);
+      for (const auto& [word, declaration] :
+           {std::pair<std::string_view, std::string_view>("tall", tall), {"short", shortStyle}}) {
+        if (const std::size_t at = style.find(word); at != std::string::npos) {
+          style.replace(at, word.size(), declaration);
+        }
+      }
+      rules += std::string(kSelectors[i]) + "{" + style + "}";
+    }
+    const std::string text = "<text id='text' x='20' y='50'>Ab&#10;Cd&#10;Ef</text>";
+    SVGDocument document =
+        instantiateSubtree("<style>" + faces + rules + "</style>" +
+                               (copied ? "<defs>" + text + "</defs><use href='#text'/>" : text),
+                           parser::SVGParser::Options(), Vector2i(200, 200));
+    TrustDocumentFontFacesForTesting(document);
+    return document;
+  };
+
+  const std::string referenceFaces =
+      EmbeddedFaceRule("Short", kShortFile) + EmbeddedFaceRule("Tall", kTallFile);
+  for (const std::string_view property :
+       {"font-weight:700", "font-style:italic", "font-stretch:condensed"}) {
+    const std::string faces =
+        EmbeddedFaceRule("Pair", kShortFile) + EmbeddedFaceRule("Pair", kTallFile, property);
+    for (const Case& testCase : cases) {
+      SCOPED_TRACE(std::string(property) + ", " + std::string(testCase.name));
+      SVGDocument document = parse(faces, "Pair", testCase, property, kNormal);
+
+      const SVGTextElement text = document.querySelector("text")->cast<SVGTextElement>();
+      std::vector<double> baselines;
+      for (std::size_t i = 0; i < static_cast<std::size_t>(text.getNumberOfChars()); ++i) {
+        const auto position = text.getStartPositionOfChar(i);
+        ASSERT_THAT(position.has_value(), testing::IsTrue()) << i;
+        if (baselines.empty() || std::abs(position->y - baselines.back()) > 1.0) {
+          baselines.push_back(position->y);
+        }
+      }
+      ASSERT_THAT(baselines, testing::SizeIs(3));
+      EXPECT_THAT(baselines[1] - baselines[0], testing::DoubleNear(testCase.firstLineHeight, 1e-2));
+      EXPECT_THAT(baselines[2] - baselines[1],
+                  testing::DoubleNear(testCase.secondLineHeight, 1e-2));
+
+      // The drawn text has the same lines as text that selects each face by its own family.
+      SVGDocument reference =
+          parse(referenceFaces, "Short", testCase, "font-family:Tall", "font-family:Short");
+      const RendererBitmap expected = RenderDocumentWithBackend(reference, ActiveRendererBackend());
+      AssertVisibleFixture(expected, "face_lines_visible");
+      editor::tests::CompareBitmapToBitmap(
+          RenderDocumentWithBackend(document, ActiveRendererBackend()), expected, "face_lines",
+          editor::tests::PixelmatchIdentityParams());
+
+      SVGDocument copy = parse(faces, "Pair", testCase, property, kNormal, /*copied=*/true);
+      editor::tests::CompareBitmapToBitmap(RenderDocumentWithBackend(copy, ActiveRendererBackend()),
+                                           expected, "face_lines_use_copy",
+                                           editor::tests::PixelmatchIdentityParams());
+    }
+  }
+}
+
+TEST_F(RendererRegressionTests, NormalLineHeightUsesTheFallbackThatDrawsADocumentFont) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  if (IsFullTextBuiltIn()) {
+    GTEST_SKIP() << "Only the basic text backend draws a document's font with the fallback face";
+  }
+  const std::string face = EmbeddedFaceRule("Document", "SedgwickAveDisplay-Regular.ttf");
+  const auto render = [&face](std::string_view textStyle, std::string_view firstLineStyle) {
+    SVGDocument document = instantiateSubtree(
+        "<style>" + face + "text{white-space:pre;font-size:40px;font-family:Missing;" +
+            std::string(textStyle) + "}text::first-line{" + std::string(firstLineStyle) +
+            "}</style><text x='20' y='50'>Ab&#10;Cd&#10;Ef</text>",
+        parser::SVGParser::Options(), Vector2i(200, 200));
+    return RenderDocumentWithBackend(document, ActiveRendererBackend());
+  };
+
+  // An unknown family is drawn with the fallback face too.
+  for (const std::string adjust : {"", "font-size-adjust:0.65;"}) {
+    SCOPED_TRACE(adjust);
+    const RendererBitmap expected = render(adjust, "");
+    AssertVisibleFixture(expected, "fallback_lines_visible");
+    editor::tests::CompareBitmapToBitmap(render(adjust + "font-family:Document", ""), expected,
+                                         "fallback_lines_text",
+                                         editor::tests::PixelmatchIdentityParams());
+    editor::tests::CompareBitmapToBitmap(render(adjust, "font-family:Document"), expected,
+                                         "fallback_lines_first_line",
+                                         editor::tests::PixelmatchIdentityParams());
+  }
 }
 
 TEST_F(RendererRegressionTests, TextSpanOwnPatternCycleInsideThePatternPaintsNothing) {
@@ -9438,22 +9599,6 @@ std::string UserSpaceClipOnMiddleOf(const Box2d& box) {
   return clipPath.str();
 }
 
-/// Counts the pixels where \p actual differs from \p expected under the canonical identity
-/// comparison, without reporting the difference as a failure. Returns -1 when the two bitmaps
-/// cannot be compared, for example because their sizes differ.
-int IdentityMismatchCount(const RendererBitmap& actual, const RendererBitmap& expected,
-                          std::string_view label) {
-  int mismatchedPixels = -1;
-  testing::TestPartResultArray differences;
-  {
-    testing::ScopedFakeTestPartResultReporter capture(
-        testing::ScopedFakeTestPartResultReporter::INTERCEPT_ONLY_CURRENT_THREAD, &differences);
-    editor::tests::CompareBitmapToBitmap(
-        actual, expected, label, editor::tests::PixelmatchIdentityParams(), &mismatchedPixels);
-  }
-  return mismatchedPixels;
-}
-
 // An objectBoundingBox clip on text with a `transform` maps the unit square onto the text's
 // object bounding box in the text's own user space, which the transform then places on the
 // canvas. For text that box is the union of the glyph cells: each glyph's advance by the font's
@@ -9481,9 +9626,9 @@ TEST_F(RendererRegressionTests, ObjectBoundingBoxClipOnTransformedTextUsesLocalG
 
   const ClippedTextRender inkUserSpace =
       RenderTransformedClippedText(UserSpaceClipOnMiddleOf(objectUnits.inkBox));
-  EXPECT_THAT(
-      IdentityMismatchCount(objectUnits.bitmap, inkUserSpace.bitmap, "obb_clip_versus_ink_clip"),
-      testing::Gt(0))
+  EXPECT_THAT(editor::tests::IdentityMismatchCount(objectUnits.bitmap, inkUserSpace.bitmap,
+                                                   "obb_clip_versus_ink_clip"),
+              testing::Gt(0))
       << "a clip on the ink extents must render differently";
 }
 
@@ -9557,17 +9702,9 @@ TEST_F(RendererRegressionTests, TextRadialFillAndStrokeUseGlyphCellsRatherThanIn
     }};
     for (const auto& [control, label] : negativeControls) {
       SCOPED_TRACE(label);
-      int mismatchCount = -1;
-      testing::TestPartResultArray differences;
-      {
-        testing::ScopedFakeTestPartResultReporter capture(
-            testing::ScopedFakeTestPartResultReporter::INTERCEPT_ONLY_CURRENT_THREAD, &differences);
-        editor::tests::CompareBitmapToBitmap(objectUnits.bitmap, *control, label,
-                                             editor::tests::PixelmatchIdentityParams(),
-                                             &mismatchCount);
-      }
+      const int mismatchCount =
+          editor::tests::IdentityMismatchCount(objectUnits.bitmap, *control, label);
       EXPECT_THAT(mismatchCount, testing::Gt(0));
-      EXPECT_THAT(differences.size(), testing::Eq(1));
     }
   }
 }
@@ -11314,13 +11451,14 @@ TEST_F(RendererRegressionTests, BitmapGlyphUnderSpanOpacityMatchesSoftwareRender
   for (const RendererBackend backend : {RendererBackend::Geode, RendererBackend::TinySkia}) {
     SCOPED_TRACE(RendererBackendName(backend));
     const RendererBitmap halfOpacity = RenderBitmapGlyphScene(kHalfOpacity, backend);
-    EXPECT_THAT(IdentityMismatchCount(halfOpacity, RenderBitmapGlyphScene(kWithoutEmoji, backend),
-                                      "span_opacity_emoji_removed"),
-                testing::Gt(kMinimumEmojiPixels));
+    const std::string suffix = "_" + std::string(RendererBackendName(backend));
+    editor::tests::ExpectMismatchCountAbove(
+        halfOpacity, RenderBitmapGlyphScene(kWithoutEmoji, backend),
+        "span_opacity_emoji_removed" + suffix, kMinimumEmojiPixels);
     // The opacity applies: the strike at full opacity differs nearly everywhere it covers.
-    EXPECT_THAT(IdentityMismatchCount(halfOpacity, RenderBitmapGlyphScene(kFullOpacity, backend),
-                                      "span_opacity_applied"),
-                testing::Gt(kMinimumEmojiPixels));
+    editor::tests::ExpectMismatchCountAbove(halfOpacity,
+                                            RenderBitmapGlyphScene(kFullOpacity, backend),
+                                            "span_opacity_applied" + suffix, kMinimumEmojiPixels);
   }
 }
 
@@ -11398,10 +11536,12 @@ TEST_F(RendererRegressionTests, BitmapGlyphsMatchTheirStrikesDrawnAsImages) {
                                                std::string(RendererBackendName(backend)) + "_" +
                                                std::string(scene.label),
                                            editor::tests::PixelmatchIdentityParams());
-      EXPECT_THAT(IdentityMismatchCount(RenderBitmapGlyphScene(scene.text, backend),
-                                        RenderBitmapGlyphScene(withoutEmoji, backend),
-                                        "bitmap_glyph_removed_" + std::string(scene.label)),
-                  testing::Gt(kMinimumEmojiPixels));
+      editor::tests::ExpectMismatchCountAbove(RenderBitmapGlyphScene(scene.text, backend),
+                                              RenderBitmapGlyphScene(withoutEmoji, backend),
+                                              "bitmap_glyph_removed_" +
+                                                  std::string(RendererBackendName(backend)) + "_" +
+                                                  std::string(scene.label),
+                                              kMinimumEmojiPixels);
     }
   }
 }
@@ -11455,10 +11595,9 @@ TEST_F(RendererRegressionTests, BitmapGlyphOfAFallbackFaceMatchesItsStrikeDrawnA
                                        editor::tests::PixelmatchIdentityParams());
   for (const RendererBackend backend : {ActiveRendererBackend(), RendererBackend::TinySkia}) {
     SCOPED_TRACE(RendererBackendName(backend));
-    EXPECT_THAT(IdentityMismatchCount(RenderBitmapGlyphScene(kScene, backend),
-                                      RenderBitmapGlyphScene(outlines.str(), backend),
-                                      "bitmap_glyph_removed_fallback_face"),
-                testing::Gt(500));
+    editor::tests::ExpectMismatchCountAbove(
+        RenderBitmapGlyphScene(kScene, backend), RenderBitmapGlyphScene(outlines.str(), backend),
+        "bitmap_glyph_removed_fallback_face_" + std::string(RendererBackendName(backend)), 500);
   }
 }
 

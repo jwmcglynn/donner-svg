@@ -8,7 +8,6 @@
 #include <string>
 #include <string_view>
 #include <tuple>
-#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -16,7 +15,9 @@
 #include "donner/base/xml/XMLNode.h"
 #include "donner/base/xml/components/AttributesComponent.h"
 #include "donner/base/xml/components/TreeComponent.h"
+#include "donner/svg/ComponentCopy.h"
 #include "donner/svg/ElementFactory.h"
+#include "donner/svg/FilterElements.h"
 #include "donner/svg/SVGStyleElement.h"
 #include "donner/svg/UseReference.h"
 #include "donner/svg/components/ClassComponent.h"
@@ -30,6 +31,7 @@
 #include "donner/svg/components/PathLengthComponent.h"
 #include "donner/svg/components/PreserveAspectRatioComponent.h"
 #include "donner/svg/components/RenderingBehaviorComponent.h"
+#include "donner/svg/components/SVGDocumentContext.h"
 #include "donner/svg/components/StylesheetComponent.h"
 #include "donner/svg/components/TreeMutation.h"
 #include "donner/svg/components/animation/AnimateMotionComponent.h"
@@ -37,8 +39,6 @@
 #include "donner/svg/components/animation/AnimateValueComponent.h"
 #include "donner/svg/components/animation/AnimationTimingComponent.h"
 #include "donner/svg/components/animation/SetAnimationComponent.h"
-#include "donner/svg/components/filter/FilterComponent.h"
-#include "donner/svg/components/filter/FilterPrimitiveComponent.h"
 #include "donner/svg/components/layout/SizedElementComponent.h"
 #include "donner/svg/components/layout/SymbolComponent.h"
 #include "donner/svg/components/layout/TransformComponent.h"
@@ -71,45 +71,24 @@ namespace donner::svg::details {
 
 namespace {
 
-/// Components that hold what the author wrote. Attributes and stylesheets are copied separately.
+/// Components that hold what the author wrote. Attributes, stylesheets and the components of filter
+/// elements are copied separately.
 using AuthoredComponents = entt::type_list<
     components::AnimateMotionComponent, components::AnimateTransformComponent,
     components::AnimateValueComponent, components::AnimationTimingComponent,
     components::CircleComponent, components::ClassComponent, components::ClipPathComponent,
     components::ConditionalProcessingComponent, components::DescriptiveTextComponent,
-    components::ElementTypeComponent, components::EllipseComponent, components::FEBlendComponent,
-    components::FEColorMatrixComponent, components::FEComponentTransferComponent,
-    components::FECompositeComponent, components::FEConvolveMatrixComponent,
-    components::FEDiffuseLightingComponent, components::FEDisplacementMapComponent,
-    components::FEDropShadowComponent, components::FEFloodComponent, components::FEFuncComponent,
-    components::FEGaussianBlurComponent, components::FEImageComponent, components::FEMergeComponent,
-    components::FEMergeNodeComponent, components::FEMorphologyComponent,
-    components::FEOffsetComponent, components::FESpecularLightingComponent,
-    components::FETileComponent, components::FETurbulenceComponent, components::FilterComponent,
-    components::FilterPrimitiveComponent, components::GradientComponent,
+    components::ElementTypeComponent, components::EllipseComponent, components::GradientComponent,
     components::HyperlinkComponent, components::IdComponent, components::ImageComponent,
-    components::LightSourceComponent, components::LineComponent,
-    components::LinearGradientComponent, components::MPathComponent, components::MarkerComponent,
-    components::MaskComponent, components::PathComponent, components::PathLengthComponent,
-    components::PatternComponent, components::PolyComponent,
+    components::LineComponent, components::LinearGradientComponent, components::MPathComponent,
+    components::MarkerComponent, components::MaskComponent, components::PathComponent,
+    components::PathLengthComponent, components::PatternComponent, components::PolyComponent,
     components::PreserveAspectRatioComponent, components::RadialGradientComponent,
     components::RectComponent, components::RenderingBehaviorComponent,
     components::SetAnimationComponent, components::SizedElementComponent, components::StopComponent,
     components::StyleComponent, components::SymbolComponent, components::TextChunkPositionComponent,
     components::TextComponent, components::TextPathComponent, components::TextPositioningComponent,
     components::TextRootComponent, components::TransformComponent, components::ViewBoxComponent>;
-
-template <typename Component>
-void CopyComponent(EntityHandle source, EntityHandle target) {
-  if (!source.all_of<Component>()) {
-    target.remove<Component>();
-  } else if constexpr (std::is_empty_v<Component>) {
-    target.emplace_or_replace<Component>();
-  } else {
-    Component copy = source.get<Component>();
-    target.emplace_or_replace<Component>(std::move(copy));
-  }
-}
 
 using CopyFunction = void (*)(EntityHandle source, EntityHandle target);
 
@@ -205,21 +184,23 @@ bool IsCopiedElement(EntityHandle child) {
          !child.all_of<components::ShadowTreeRootComponent>();
 }
 
-void CloneDirectTextChild(xml::XMLDocument& document, EntityHandle clone, EntityHandle child,
+/// Returns whether \p child was copied.
+bool CloneDirectTextChild(xml::XMLDocument& document, EntityHandle clone, EntityHandle child,
                           EntityHandle nextCloneElement) {
   const std::optional<xml::XMLNode> node = xml::XMLNode::TryCast(child);
   if (!node.has_value() ||
       (node->type() != xml::XMLNode::Type::Data && node->type() != xml::XMLNode::Type::CData)) {
-    return;
+    return false;
   }
   const RcString value = node->value().value_or(RcString());
   if (value.empty()) {
-    return;
+    return false;
   }
   const xml::XMLNode copy = node->type() == xml::XMLNode::Type::CData
                                 ? xml::XMLNode::CreateCDataNode(document, value)
                                 : xml::XMLNode::CreateDataNode(document, value);
   components::TreeMutation::InsertBefore(clone, copy.entityHandle(), nextCloneElement);
+  return true;
 }
 
 }  // namespace
@@ -235,6 +216,7 @@ bool CopyElementState(EntityHandle source, EntityHandle target, bool copyText) {
   for (const CopyFunction copy : kCopyFunctions) {
     copy(source, target);
   }
+  CopyFilterElementState(source, target);
   CopyAttributes(source, target);
   if (target.get<components::ElementTypeComponent>().type() == ElementType::Use) {
     RetargetUseFromAttributes(target);
@@ -260,18 +242,26 @@ void CopyTextNodes(xml::XMLDocument document,
         clone, [&cloneChildren](EntityHandle child) { cloneChildren.push_back(child); });
 
     std::size_t nextElementIndex = 0;
-    donner::components::ForAllChildren(source, [&](EntityHandle child) {
-      if (IsCopiedElement(child)) {
-        if (nextElementIndex < cloneChildren.size()) {
-          ++nextElementIndex;
+    bool hasText = false;
+    {
+      // INVARIANT: Update the text once at the end. Doing it for each node takes quadratic time.
+      const components::ScopedSuppressProjectedContentRefresh suppressRefresh(*clone.registry());
+      donner::components::ForAllChildren(source, [&](EntityHandle child) {
+        if (IsCopiedElement(child)) {
+          if (nextElementIndex < cloneChildren.size()) {
+            ++nextElementIndex;
+          }
+          return;
         }
-        return;
-      }
-      const EntityHandle next = nextElementIndex < cloneChildren.size()
-                                    ? cloneChildren[nextElementIndex]
-                                    : EntityHandle();
-      CloneDirectTextChild(document, clone, child, next);
-    });
+        const EntityHandle next = nextElementIndex < cloneChildren.size()
+                                      ? cloneChildren[nextElementIndex]
+                                      : EntityHandle();
+        hasText |= CloneDirectTextChild(document, clone, child, next);
+      });
+    }
+    if (hasText) {
+      components::TreeMutation::RefreshTextContent(clone);
+    }
   }
 }
 

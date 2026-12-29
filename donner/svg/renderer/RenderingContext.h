@@ -266,6 +266,33 @@ public:
                                           double strokeTolerance = 0.0);
 
   /**
+   * Find the text content element whose own text is under a point inside a hit `<text>`.
+   *
+   * \ref findIntersecting tests text on one box for the whole `<text>`. This narrows such a hit to
+   * the topmost character cell at the point whose element receives pointer events and is not
+   * clipped away there.
+   *
+   * @param hit Rendered entity returned by \ref findIntersecting for \p point.
+   * @param point Point that was hit-tested, in document coordinates.
+   * @return The `<text>`, `<tspan>`, `<textPath>` or `<a>` that owns the character, in the same
+   *   light or shadow tree as \p hit. Returns \p hit itself if it is not text, or if no such
+   *   character is at the point.
+   */
+  Entity textContentAt(Entity hit, const Vector2d& point);
+
+  /**
+   * Return whether an element of the document tree is rendered, visible or not.
+   *
+   * It is not if `display`, conditional processing or a `<switch>` hides it or an ancestor, or if
+   * it is in or is an element such as `<defs>` or `<symbol>`, even if an instance of it is
+   * rendered.
+   *
+   * @param element Entity that is not part of a shadow tree.
+   * @see https://www.w3.org/TR/SVG2/render.html#Rendered-vs-NonRendered
+   */
+  bool isRendered(Entity element);
+
+  /**
    * Map a rendered entity to the document-tree element that receives its pointer events.
    *
    * Content instantiated by `<use>` lives in a shadow tree that is rebuilt with the render tree.

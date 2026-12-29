@@ -258,9 +258,12 @@ lookup, legacy `kern` and bounded GPOS PairPos pairs, explicit small caps, emoji
 in trusted fonts with an SVG table, `vmtx` vertical metrics, and bounded trusted TrueType
 variations).
 
-Document `@font-face` font loading, WOFF2 decoding, and full OpenType text shaping (kerning,
-ligatures, cursive joining, mark positioning, and vertical glyph forms) require the `text_full`
-backend (`--config=text-full` in Bazel, or `-DDONNER_TEXT_FULL=ON` in CMake).
+Document `@font-face` font loading and full OpenType text shaping (kerning, ligatures, cursive
+joining, mark positioning, and vertical glyph forms) require the `text_full` backend
+(`--config=text-full` in Bazel, or `-DDONNER_TEXT_FULL=ON` in CMake).
+
+WOFF2 decoding is part of `--config=text-full` in Bazel. In CMake it has its own option,
+`DONNER_TEXT_WOFF2`, which is on by default and works with either text backend.
 
 The CMake build does not build the Geode GPU backend or the native GPU runtime yet
 ([#1721](https://github.com/jwmcglynn/donner/issues/1721)); use Bazel for Geode.
@@ -360,10 +363,11 @@ repo_name = "donner")`, either from the Bazel Central Registry once a version is
 from a source checkout with `--override_module`. `repo_name` keeps the labels at `@donner//...`;
 without it they start with `@donner-svg//`. Its root `@donner` library renders with tiny-skia by
 default, with base text and filters enabled, and none of Donner's development-only dependencies are
-fetched. Donner's BCR preflight checks each release candidate in that default configuration: on
-Linux and macOS, with Bazel 7, 8 and 9, it builds `@donner//donner/base`, `@donner//donner/css`,
-`@donner//donner/svg` and `@donner//donner/svg/renderer` from the candidate's source archive and
-builds and runs the checked-in consumer module against it. See \ref GettingStarted for the
+fetched. Donner's BCR preflight checks each release candidate on Linux and macOS, with Bazel 7, 8
+and 9. It builds `@donner//donner/base`, `@donner//donner/css`, `@donner//donner/svg` and
+`@donner//donner/svg/renderer` from the candidate's source archive, both in that default
+configuration and with Geode and full text. It builds and runs the checked-in consumer module in the
+default configuration and with `donner.tiny()`. See \ref GettingStarted for the
 `MODULE.bazel`, `BUILD.bazel` and `.bazelrc` a consumer needs.
 
 Depending on `@donner` links code only; it does not install Donner's packaged resources, and no
@@ -401,8 +405,29 @@ to a `<canvas>` through WebGPU; see \ref EmbeddingGeodeWebAssembly for the build
 window presentation has no public entry point yet.
 
 Donner's build checks that the packages Geode adds load without Donner's development-only
-dependencies, but CI does not build Geode from an external module; BCR preflight covers only the
-default tiny-skia configuration.
+dependencies, but CI does not build Geode from an external module; BCR preflight builds only with
+tiny-skia.
+
+### Donner Tiny {#BuildingDonnerTiny}
+
+Donner Tiny is a smaller build of the same library, for programs that show simple SVG files. It
+draws with tiny-skia, keeps basic text, and leaves out filters. A document keeps its `<filter>`
+elements when it is read, edited and saved, but they are of type \ref donner::svg::SVGUnknownElement,
+and an element with a filter is drawn as if it had none. The first draw of such a document adds a
+warning to its `ParseWarningSink`. A program that uses \ref donner::svg::SVGFilterElement or one of
+the `SVGFE*Element` classes does not link without filters. A consumer module selects Donner Tiny in
+its `MODULE.bazel`:
+
+```py
+donner = use_extension("@donner//config:extensions.bzl", "donner")
+donner.tiny()
+use_repo(donner, "donner_config")
+```
+
+`donner.tiny()` accepts the same options as `donner.configure()`, so a feature can be added back on
+its own, for example with `donner.tiny(filters = True)`, or left out, with `donner.tiny(webp =
+False)`. Without `filters`, neither tiny-skia nor Geode draws them. Inside this repository,
+`--config=tiny` selects the same settings as `donner.tiny()`.
 
 ## Continuous integration remote cache
 
@@ -852,6 +877,12 @@ The invocation also runs a kernel probe and C++ test on each platform. Geode edi
 the pinned archive preflight, and affected headed or headless browser tests run under the Darwin
 transition. The two headed Firefox cases exercise presented WebGPU pixels and require desktop
 access from the execution worker. Browser and Geode tests can overlap on the physical GPU.
+
+On a trusted pull request with an affected-target selection, the Darwin selection leaves out
+portable C++ tests, `ci_no_threads_*` variants and tests tagged `ci-darwin-full-run-only`. Linux
+still runs the portable and the tagged tests. Pushes to `main` and pull requests with the full
+selection run all of them on macOS. A Darwin variant runs in at most four shards, because the macOS
+workers are few.
 
 Affected Metal changes add full validation, preflight, offline compilation and native device
 tests. Metal, the four platform probes and the archive preflight require fresh remote results.

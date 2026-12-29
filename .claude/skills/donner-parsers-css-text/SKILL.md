@@ -165,7 +165,7 @@ The `.bazelrc` is the source of truth for tier flags — if any doc disagrees wi
 | default (no config)  | `text=true`                | `TextBackendSimple` | stb_truetype (TTF/OTF/WOFF1)                            |
 | `--config=text-full` | `text=true text_full=true` | `TextBackendFull`   | FreeType + HarfBuzz + WOFF2; defines `DONNER_TEXT_FULL` |
 | `--config=no-text`   | `text=false`               | none                | —                                                       |
-| `--config=tiny`      | `filters=false text=false` | none                | —                                                       |
+| `--config=tiny`      | `text=true filters=false`  | `TextBackendSimple` | stb_truetype (TTF/OTF/WOFF1)                            |
 
 Verify current flag wiring anytime with: `grep -n 'text' .bazelrc` (from the repo root).
 

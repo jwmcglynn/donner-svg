@@ -21,10 +21,12 @@
 #include "donner/base/xml/components/XMLDocumentContext.h"
 #include "donner/base/xml/components/XMLNamespaceContext.h"
 #include "donner/css/selectors/SelectorMatchOptions.h"
+#include "donner/svg/DomEvent.h"
 #include "donner/svg/ElementAttributeEdit.h"
 #include "donner/svg/ElementClone.h"
 #include "donner/svg/ElementFactory.h"
 #include "donner/svg/ElementText.h"
+#include "donner/svg/FilterElements.h"
 #include "donner/svg/SVGDocument.h"
 #include "donner/svg/SVGQuerySelector.h"
 #include "donner/svg/UseReference.h"
@@ -41,8 +43,8 @@
 #include "donner/svg/components/RenderingInstanceComponent.h"
 #include "donner/svg/components/SVGDocumentContext.h"
 #include "donner/svg/components/TreeMutation.h"
-#include "donner/svg/components/filter/FilterComponent.h"
-#include "donner/svg/components/filter/FilterPrimitiveComponent.h"
+#include "donner/svg/components/events/EventListeners.h"
+#include "donner/svg/components/filter/FilterSupport.h"
 #include "donner/svg/components/layout/LayoutSystem.h"
 #include "donner/svg/components/layout/SizedElementComponent.h"
 #include "donner/svg/components/layout/TransformComponent.h"
@@ -253,19 +255,13 @@ bool RemoveLineCoordinateAttribute(EntityHandle handle, const xml::XMLQualifiedN
   return true;
 }
 
-/// Restores an feConvolveMatrix `order` to its default when the attribute is removed, including
-/// clearing an over-limit rejection.
-bool RemoveConvolveOrderAttribute(EntityHandle handle, const xml::XMLQualifiedNameRef& name) {
+/// Restores the default of a parsed filter attribute that is removed.
+bool RemoveFilterAttribute(EntityHandle handle, const xml::XMLQualifiedNameRef& name) {
   const auto* type = handle.try_get<components::ElementTypeComponent>();
-  if (!type || type->type() != ElementType::FeConvolveMatrix ||
-      name != xml::XMLQualifiedNameRef("order")) {
+  if (!type || !IsFilterElementFamily(type->type()) ||
+      !details::ResetRemovedFilterAttribute(handle, name)) {
     return false;
   }
-  auto& convolve = handle.get_or_emplace<components::FEConvolveMatrixComponent>();
-  const components::FEConvolveMatrixComponent defaults;
-  convolve.orderX = defaults.orderX;
-  convolve.orderY = defaults.orderY;
-  convolve.orderExceedsLimit = defaults.orderExceedsLimit;
   markNeedsFullStyleRecompute(handle);
   return true;
 }
@@ -573,8 +569,7 @@ void MarkPresentationAttributeDirty(EntityHandle handle, ElementType elementType
                                     bool commonProperty, TryStyleEdit route,
                                     bool markSettledTransformPaint = true) {
   if (IsFilterElementFamily(elementType)) {
-    handle.registry()->clear<components::ComputedFilterComponent>();
-    handle.registry()->clear<components::FilterPrimitiveLimitExceededComponent>();
+    components::ClearComputedFilters(*handle.registry());
   }
   if (TryMarkFastPathPresentationAttributeDirty(handle, elementType, name, actualName,
                                                 commonProperty, route, markSettledTransformPaint)) {
@@ -901,23 +896,6 @@ bool IsAsciiName(std::string_view name) {
          name.find_first_not_of(kNameChars) == std::string_view::npos;
 }
 
-/// Whether XML source can hold an attribute with this name. The prefix can be given separately or
-/// as part of the name, as in `xlink:href`.
-bool IsValidAttributeName(const xml::XMLQualifiedNameRef& attributeName) {
-  const std::string name = attributeName.toString();
-  const std::string_view nameView = name;
-  const std::size_t colon = nameView.find(':');
-  const std::string_view prefix =
-      colon == std::string_view::npos ? std::string_view() : nameView.substr(0, colon);
-  const std::string_view localName =
-      colon == std::string_view::npos ? nameView : nameView.substr(colon + 1);
-
-  if (IsAsciiName(localName) && (colon == std::string_view::npos || IsAsciiName(prefix))) {
-    return true;
-  }
-  return IsWritableName(name, xml::XMLQualifiedNameRef(prefix, localName));
-}
-
 /// Check whether an element name is valid in the SVG namespace, following "validate and extract"
 /// in https://dom.spec.whatwg.org/#validate-and-extract.
 std::optional<DomError> ValidateElementName(const xml::XMLQualifiedNameRef& tagName) {
@@ -991,16 +969,13 @@ Expected<SVGElement, DomError> SVGElement::CreateElement(SVGDocument& document,
   // without the prefix.
   handle.emplace<donner::components::TreeComponent>(tagName);
 
-  std::optional<SVGElement> result;
   const bool experimentalElementsEnabled =
       handle.registry()->ctx().get<components::SVGDocumentContext>().experimentalElementsEnabled;
-  if (!details::ElementFactory::VisitType(
-          std::string_view(tagName.name), experimentalElementsEnabled, [&]<typename ElementT>() {
-            result = details::ElementFactory::CreateOn<ElementT>(handle);
-          })) {
-    result = details::ElementFactory::CreateUnknownOn(handle, tagName);
+  if (const details::ElementCreator create = details::ElementFactory::FindCreator(
+          std::string_view(tagName.name), experimentalElementsEnabled)) {
+    return create(handle);
   }
-  return *result;
+  return details::ElementFactory::CreateUnknownOn(handle, tagName);
 }
 
 ElementType SVGElement::type() const {
@@ -1024,6 +999,39 @@ std::optional<ElementType> SVGElement::tryType() const {
 xml::XMLQualifiedName SVGElement::tagName() const {
   DocumentReadAccess access = handle_.readAccess();
   return access.registry().get<donner::components::TreeComponent>(handle_.entity()).tagName();
+}
+
+std::optional<RcString> SVGElement::namespaceUri() const {
+  DocumentReadAccess access = handle_.readAccess();
+  const auto* type = access.registry().try_get<components::ElementTypeComponent>(handle_.entity());
+  if (type != nullptr && type->inSvgNamespace()) {
+    return RcString(xml::components::kSvgNamespaceUri);
+  }
+  const xml::XMLQualifiedName name = tagName();
+  std::optional<RcString> uri = lookupNamespaceUri(std::string_view(name.namespacePrefix));
+  // SPEC: Namespaces in XML 1.0, section 6.2: xmlns="" puts an element into no namespace.
+  return uri && !uri->empty() ? uri : std::nullopt;
+}
+
+std::optional<RcString> SVGElement::lookupNamespaceUri(std::string_view prefix) const {
+  if (prefix == "xmlns") {
+    return RcString(xml::components::kXmlnsNamespaceUri);
+  }
+  DocumentReadAccess access = handle_.readAccess();
+  const Registry& registry = access.registry();
+  const auto* context = registry.ctx().find<xml::components::XMLNamespaceContext>();
+  if (context == nullptr) {
+    return std::nullopt;
+  }
+  if (std::optional<RcString> uri =
+          context->getNamespaceUri(registry, handle_.entity(), RcString(prefix))) {
+    return uri;
+  }
+  // INVARIANT: Elements store only a prefix. One that was removed or copied keeps the meaning of
+  // the prefixes that the root element declares, which is where documents usually declare them.
+  const Entity root = registry.ctx().get<components::SVGDocumentContext>().rootEntity;
+  return registry.valid(root) ? context->getNamespaceUri(registry, root, RcString(prefix))
+                              : std::nullopt;
 }
 
 std::optional<xml::XMLQualifiedName> SVGElement::tryTagName() const {
@@ -1087,19 +1095,14 @@ void SVGElement::setIdImpl(std::string_view id) {
     if (!currentViewId.empty() && (currentViewId == previousId || currentViewId == id)) {
       components::LayoutSystem().invalidateCanvasTransform(*handle_.registry());
     }
-    auto& state = getRenderTreeState(handle_);
-    if (!previousId.empty()) {
-      state.changedIds.insert(std::move(previousId));
-    }
-    if (!id.empty()) {
-      state.changedIds.insert(RcString(id));
-    }
-    state.changedIdEntities.insert(handle_.entity());
+    getRenderTreeState(handle_).recordChangedId(handle_.entity(), previousId, RcString(id));
   }
 }
 
 RcString SVGElement::className() const {
-  if (const auto* component = handle_.try_get<components::ClassComponent>()) {
+  DocumentReadAccess access = handle_.readAccess();
+  if (const auto* component =
+          access.registry().try_get<components::ClassComponent>(handle_.entity())) {
     return component->className;
   } else {
     return "";
@@ -1700,6 +1703,21 @@ SmallVector<xml::XMLQualifiedNameRef, 10> SVGElement::attributes() const {
                                : SmallVector<xml::XMLQualifiedNameRef, 10>();
 }
 
+bool SVGElement::IsValidAttributeName(const xml::XMLQualifiedNameRef& name) {
+  const std::string fullName = name.toString();
+  const std::string_view nameView = fullName;
+  const std::size_t colon = nameView.find(':');
+  const std::string_view prefix =
+      colon == std::string_view::npos ? std::string_view() : nameView.substr(0, colon);
+  const std::string_view localName =
+      colon == std::string_view::npos ? nameView : nameView.substr(colon + 1);
+
+  if (IsAsciiName(localName) && (colon == std::string_view::npos || IsAsciiName(prefix))) {
+    return true;
+  }
+  return IsWritableName(fullName, xml::XMLQualifiedNameRef(prefix, localName));
+}
+
 Expected<void, DomError> SVGElement::setAttribute(const xml::XMLQualifiedNameRef& name,
                                                   std::string_view value) {
   if (!IsValidAttributeName(name)) {
@@ -1767,7 +1785,7 @@ namespace {
 }
 
 bool RemoveTypedPresentationAttribute(EntityHandle handle, const xml::XMLQualifiedNameRef& name) {
-  return RemoveLineCoordinateAttribute(handle, name) || RemoveConvolveOrderAttribute(handle, name);
+  return RemoveLineCoordinateAttribute(handle, name) || RemoveFilterAttribute(handle, name);
 }
 
 void RemoveConditionalAttribute(const ElementAnchor& handle, DocumentWriteAccess& access,
@@ -2240,6 +2258,9 @@ SVGElement SVGElement::cloneNode(bool deep) const {
       }
     }
   }
+  // INVARIANT: The copies were never in the document, so they have no styles to update. Checking
+  // that for each text takes quadratic time.
+  const components::ScopedSkipTextContentStyles skipStyles(*root.registry());
   std::vector<std::pair<EntityHandle, EntityHandle>> textClones;
   if (deep) {
     textClones.reserve(clones.size());
@@ -2366,6 +2387,29 @@ Expected<void, DomError> SVGElement::replaceChild(const SVGElement& newChild,
   return {};
 }
 
+ListenerHandle SVGElement::addEventListener(std::string_view type, EventCallback callback,
+                                            const EventListenerOptions& options) {
+  if (!callback) {
+    return ListenerHandle();
+  }
+  const DocumentWriteAccess access = handle_.writeAccess();
+  return components::AddEventListener(access.registry(), entity(), type, std::move(callback),
+                                      options);
+}
+
+bool SVGElement::removeEventListener(ListenerHandle listener) {
+  std::shared_ptr<const components::EventListener> removed;
+  {
+    const DocumentWriteAccess access = handle_.writeAccess();
+    removed = components::TakeEventListener(access.registry(), entity(), listener);
+  }
+  return removed != nullptr;
+}
+
+Expected<bool, DomError> SVGElement::dispatchEvent(DomEvent& event) const {
+  return event.dispatch(handle_.documentHandle(), *this);
+}
+
 Expected<void, DomError> SVGElement::removeChild(const SVGElement& child) {
   [[maybe_unused]] DocumentWriteAccess access = handle_.writeAccess();
   if (std::optional<DomError> error = ValidateChildReference(*this, child)) {
@@ -2436,6 +2480,20 @@ bool TreeContentIsText(EntityHandle element, const RcString& text) {
 RcString SVGElement::textContent() const {
   [[maybe_unused]] DocumentReadAccess access = handle_.readAccess();
   return RcString(components::ReadTextContent(handle_.resolve()));
+}
+
+SVGElement::TextSize SVGElement::directTextSize() const {
+  [[maybe_unused]] DocumentReadAccess access = handle_.readAccess();
+  TextSize result;
+  donner::components::ForAllChildren(handle_.resolve(), [&result](EntityHandle child) {
+    const std::optional<xml::XMLNode> node = xml::XMLNode::TryCast(child);
+    if (node &&
+        (node->type() == xml::XMLNode::Type::Data || node->type() == xml::XMLNode::Type::CData)) {
+      ++result.nodes;
+      result.bytes += node->value().value_or(RcString()).size();
+    }
+  });
+  return result;
 }
 
 Expected<void, DomError> SVGElement::setTextContent(std::string_view text) {

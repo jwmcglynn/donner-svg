@@ -20,6 +20,7 @@
 #include <vector>
 
 #include "donner/base/ParseWarningSink.h"
+#include "donner/base/ThreadingConfig.h"
 #include "donner/base/Utils.h"
 #include "donner/base/tests/BaseTestUtils.h"
 #include "donner/base/tests/DomErrorTestUtils.h"
@@ -57,7 +58,7 @@ using testing::Ne;
 using testing::SizeIs;
 
 bool DetachedQueueContains(const SVGDocument& document, Entity entity) {
-  const auto& roots = document.handle()->detachedNodeState().detachedRoots;
+  const auto& roots = document.handle()->detachedNodeState().detachedRoots.entities();
   return std::find(roots.begin(), roots.end(), entity) != roots.end();
 }
 
@@ -72,25 +73,25 @@ TEST(DocumentStateTests, DetachedNodeStateQueuesUniqueNonNullRoots) {
 
   DetachedNodeState state;
   state.queueDetachedRoot(entt::null);
-  EXPECT_TRUE(state.detachedRoots.empty());
+  EXPECT_TRUE(state.detachedRoots.entities().empty());
 
   state.queueDetachedRoot(first);
   state.queueDetachedRoot(first);
   state.queueDetachedRoot(second);
   ASSERT_EQ(state.detachedRoots.size(), 2u);
-  EXPECT_EQ(state.detachedRoots[0], first);
-  EXPECT_EQ(state.detachedRoots[1], second);
+  EXPECT_EQ(state.detachedRoots.entities()[0], first);
+  EXPECT_EQ(state.detachedRoots.entities()[1], second);
 
   state.removeDetachedRoot(entt::null);
   ASSERT_EQ(state.detachedRoots.size(), 2u);
 
   state.removeDetachedRoot(first);
   ASSERT_EQ(state.detachedRoots.size(), 1u);
-  EXPECT_EQ(state.detachedRoots[0], second);
+  EXPECT_EQ(state.detachedRoots.entities()[0], second);
 
   state.removeDetachedRoot(first);
   ASSERT_EQ(state.detachedRoots.size(), 1u);
-  EXPECT_EQ(state.detachedRoots[0], second);
+  EXPECT_EQ(state.detachedRoots.entities()[0], second);
 }
 
 TEST(DocumentStateTests, DetachedNodeDiagnosticsReflectPublicState) {
@@ -101,7 +102,7 @@ TEST(DocumentStateTests, DetachedNodeDiagnosticsReflectPublicState) {
   const Entity retainedByEpoch = registry.create();
 
   DetachedNodeState state;
-  state.detachedRoots.push_back(queued);
+  state.detachedRoots.insert(queued);
   state.lastCollectedRoots.push_back(collected);
   state.lastRetainedByPublicHandles.push_back(retainedByHandle);
   state.lastRetainedBySnapshotOrObserverEpochs.push_back(retainedByEpoch);
@@ -294,6 +295,9 @@ TEST(SVGElementLifetimeTests, DetachedPayloadAndGeometryStayChargedUntilEntityDe
 }
 
 TEST(SVGElementLifetimeTests, DetachedElementReleasedInsideConcurrentReadUsesUpgrade) {
+  if (!kThreadingEnabled) {
+    GTEST_SKIP() << "Documents have no locks without threading";
+  }
   SVGDocument document;
   SVGSVGElement root = document.svgElement();
   std::optional<SVGRectElement> rect;
@@ -312,6 +316,9 @@ TEST(SVGElementLifetimeTests, DetachedElementReleasedInsideConcurrentReadUsesUpg
 }
 
 TEST(SVGElementLifetimeTests, DetachedElementReleaseDefersWhenReadUpgradeIsContended) {
+  if (!kThreadingEnabled) {
+    GTEST_SKIP() << "Documents have no locks without threading";
+  }
   SVGDocument document;
   SVGSVGElement root = document.svgElement();
   std::optional<SVGRectElement> rect;
@@ -831,13 +838,16 @@ TEST(SVGElementLifetimeTests, XmlInsertNodeFreesTheChildrenThatItDrops) {
   EXPECT_TRUE(xmlDocument.insertNode(target, moved).applied);
 
   EXPECT_FALSE(document.registry().valid(dropped));
-  EXPECT_THAT(document.handle()->detachedNodeState().detachedRoots, IsEmpty());
+  EXPECT_THAT(document.handle()->detachedNodeState().detachedRoots.entities(), IsEmpty());
   ASSERT_THAT(document.querySelector("#target > #moved > rect"), Ne(std::nullopt));
   EXPECT_THAT(document.querySelector("rect")->unsafeEntityHandle().entity(), Eq(kept));
 }
 
 // The only reader can get write access, so nodes do not add up over the edits of one read scope.
 TEST(SVGElementLifetimeTests, XmlSourceEditInsideTheOnlyReadAccessFreesRemovedNodes) {
+  if (!kThreadingEnabled) {
+    GTEST_SKIP() << "Documents have no locks without threading";
+  }
   SVGDocument document = DocumentWithTwoRects();
   document.setThreadingMode(ThreadingMode::ConcurrentDom);
   const Entity removed = document.querySelector("#a")->unsafeEntityHandle().entity();
@@ -847,7 +857,7 @@ TEST(SVGElementLifetimeTests, XmlSourceEditInsideTheOnlyReadAccessFreesRemovedNo
     EXPECT_TRUE(EditThroughXml(document, R"(<rect id="b"/>)", "").applied);
 
     EXPECT_FALSE(access.registry().valid(removed));
-    EXPECT_THAT(document.handle()->detachedNodeState().detachedRoots, SizeIs(1));
+    EXPECT_THAT(document.handle()->detachedNodeState().detachedRoots.entities(), SizeIs(1));
     EXPECT_TRUE(document.handle()->currentThreadHasAccess());
     EXPECT_FALSE(document.handle()->currentThreadHasWriteAccess());
   });
@@ -855,6 +865,9 @@ TEST(SVGElementLifetimeTests, XmlSourceEditInsideTheOnlyReadAccessFreesRemovedNo
 
 // A thread that holds read access beside another reader cannot get write access.
 TEST(SVGElementLifetimeTests, XmlAttributeEditUnderSharedReadAccessKeepsRemovedNodes) {
+  if (!kThreadingEnabled) {
+    GTEST_SKIP() << "Documents have no locks without threading";
+  }
   SVGDocument document = DocumentWithTwoRects();
   document.setThreadingMode(ThreadingMode::ConcurrentDom);
   (void)EditThroughXml(document, R"(<rect id="a"/>)", "");
@@ -870,7 +883,7 @@ TEST(SVGElementLifetimeTests, XmlAttributeEditUnderSharedReadAccessKeepsRemovedN
   otherReads.get_future().wait();
   document.withReadAccess([&](DocumentReadAccess&) {
     EXPECT_TRUE(EditThroughXml(document, R"("b")", R"("c")").applied);
-    EXPECT_THAT(document.handle()->detachedNodeState().detachedRoots, SizeIs(1));
+    EXPECT_THAT(document.handle()->detachedNodeState().detachedRoots.entities(), SizeIs(1));
   });
   done.set_value();
   otherReader.join();
@@ -897,7 +910,7 @@ TEST(SVGElementLifetimeTests, XmlInsertNodeMovesElementAndKeepsItsChildWithoutId
 
   ASSERT_THAT(document.querySelector("#target > #moved > rect"), Ne(std::nullopt));
   EXPECT_THAT(FindEntity(document, "rect"), Eq(child));
-  EXPECT_THAT(document.handle()->detachedNodeState().detachedRoots, IsEmpty());
+  EXPECT_THAT(document.handle()->detachedNodeState().detachedRoots.entities(), IsEmpty());
 }
 
 TEST(SVGElementLifetimeTests, XmlSourceEditRenamesElementAndKeepsItsChildWithoutId) {
@@ -940,7 +953,7 @@ TEST(SVGElementLifetimeTests, XmlSourceEditAtTheNodeLimitFreesTheNodesOfEarlierE
   EXPECT_TRUE(refused.limitExceeded);
   EXPECT_THAT(document.source(), Eq(source));
   EXPECT_THAT(GroupChildren(document), ElementsAre(R"(<rect id="c"/>)", "<circle/>"));
-  EXPECT_THAT(document.handle()->detachedNodeState().detachedRoots, IsEmpty());
+  EXPECT_THAT(document.handle()->detachedNodeState().detachedRoots.entities(), IsEmpty());
   EXPECT_FALSE(document.handle()->hasActiveDetachedNodeCollectionDeferral());
 
   EXPECT_THAT(EditThroughXml(document, R"(<rect id="c"/>)", R"(<path id="d"/>)").diagnostic,
@@ -970,7 +983,7 @@ TEST(SVGElementLifetimeTests, XmlInsertNodeRefusedAtTheDepthLimitKeepsTheNode) {
 
   EXPECT_THAT(xmlDocument.insertNode(root, removed).diagnostic, Eq(std::nullopt));
   EXPECT_THAT(FindEntity(document, "svg > #a > rect"), Eq(child));
-  EXPECT_THAT(document.handle()->detachedNodeState().detachedRoots, IsEmpty());
+  EXPECT_THAT(document.handle()->detachedNodeState().detachedRoots.entities(), IsEmpty());
 }
 
 constexpr const char* kFreedNodeMessage = "XMLNode used after its node was freed";
@@ -1351,6 +1364,9 @@ void WithContendedReadAccess(SVGDocument& document, const Function& function) {
 }
 
 TEST(SVGElementCreatedLifetimeTests, ReleaseUnderAnotherReaderIsNotLost) {
+  if (!kThreadingEnabled) {
+    GTEST_SKIP() << "Documents have no locks without threading";
+  }
   SVGDocument document;
   document.setThreadingMode(ThreadingMode::ConcurrentDom);
   auto [first, firstEntity] = CreateHeld<SVGRectElement>(document);
@@ -1370,6 +1386,9 @@ TEST(SVGElementCreatedLifetimeTests, ReleaseUnderAnotherReaderIsNotLost) {
 }
 
 TEST(SVGElementCreatedLifetimeTests, InsertionAfterAReleaseUnderAnotherReaderKeepsTheElement) {
+  if (!kThreadingEnabled) {
+    GTEST_SKIP() << "Documents have no locks without threading";
+  }
   SVGDocument document;
   document.setThreadingMode(ThreadingMode::ConcurrentDom);
   auto [group, groupEntity] = CreateHeld<SVGGElement>(document);
@@ -1388,6 +1407,9 @@ TEST(SVGElementCreatedLifetimeTests, InsertionAfterAReleaseUnderAnotherReaderKee
 }
 
 TEST(SVGElementLifetimeTests, TwoThreadsReleaseTheLastHandles) {
+  if (!kThreadingEnabled) {
+    GTEST_SKIP() << "Documents have no locks without threading";
+  }
   constexpr int kElements = 500;
   for (const bool removed : {false, true}) {
     SCOPED_TRACE(removed ? "Removed elements" : "Elements that were never inserted");
@@ -1438,6 +1460,9 @@ void RunTogether(const std::function<void()>& first, const std::function<void()>
 }
 
 TEST(SVGElementLifetimeTests, ReleaseWhileAnotherThreadRemovesTheElement) {
+  if (!kThreadingEnabled) {
+    GTEST_SKIP() << "Documents have no locks without threading";
+  }
   constexpr int kElements = 500;
   SVGDocument document;
   document.setThreadingMode(ThreadingMode::ConcurrentDom);
@@ -1465,6 +1490,9 @@ struct ElementFromEntity : public SVGElement {
 };
 
 TEST(SVGElementLifetimeTests, HandleMadeWhileAnotherThreadReleasesTheLastOne) {
+  if (!kThreadingEnabled) {
+    GTEST_SKIP() << "Documents have no locks without threading";
+  }
   constexpr int kElements = 500;
   SVGDocument document;
   document.setThreadingMode(ThreadingMode::ConcurrentDom);
@@ -2031,6 +2059,54 @@ TEST(SVGElementLifetimeTests, XmlEditFreesACreatedElementThatADeferralKept) {
 
   EXPECT_THAT(EditThroughXml(document, "\"b\"", "\"c\"").diagnostic, Eq(std::nullopt));
   EXPECT_FALSE(Exists(document, createdEntity));
+}
+
+/// Removing and releasing many nodes looks at each tree a few times, and not at all trees each
+/// time.
+TEST(SVGElementLifetimeTests, RemovingManyHeldNodesChecksEachTreeOnce) {
+  constexpr std::uint64_t kChildren = 500;
+  SVGDocument document;
+  SVGGElement group = SVGGElement::Create(document);
+  document.svgElement().appendChild(group);
+  std::vector<SVGElement> children;
+  for (std::uint64_t i = 0; i < kChildren; ++i) {
+    children.push_back(SVGRectElement::Create(document));
+    group.appendChild(children.back());
+  }
+  const auto checkedRoots = [&] {
+    return components::NodeLifetimeCollector::Diagnostics(document.registry()).checkedDetachedRoots;
+  };
+
+  const std::uint64_t before = checkedRoots();
+  group.remove();
+  ASSERT_THAT(group.setTextContent("").has_value(), testing::IsTrue());
+  EXPECT_THAT(document.handle()->detachedNodeState().detachedRoots.entities(),
+              SizeIs(kChildren + 1));
+  EXPECT_THAT(checkedRoots() - before, testing::Le(3 * kChildren));
+
+  children.clear();
+  EXPECT_THAT(document.handle()->detachedNodeState().detachedRoots.entities(), SizeIs(1));
+  EXPECT_THAT(checkedRoots() - before, testing::Le(5 * kChildren));
+}
+
+TEST(SVGElementLifetimeTests, NodeCountCountsEachNodeOnce) {
+  ParseWarningSink warnings = ParseWarningSink::Disabled();
+  auto parsed = parser::SVGParser::ParseSVG(
+      R"(<svg xmlns="http://www.w3.org/2000/svg"><text>a<tspan>b</tspan> </text> <!-- c -->)"
+      R"(<g id="g"><![CDATA[d]]></g><use href="#g"/></svg>)",
+      warnings);
+  ASSERT_THAT(parsed, NoParseError());
+  SVGDocument document = std::move(parsed.result());
+  std::size_t expected = 0;
+  const auto count = [&](const auto& self, const xml::XMLNode& node) -> void {
+    ++expected;
+    for (auto child = node.firstChild(); child; child = child->nextSibling()) {
+      self(self, *child);
+    }
+  };
+  count(count, *xml::XMLNode::TryCast(document.svgElement().entityHandle()));
+  EXPECT_THAT(expected, testing::Ge(9u));
+  EXPECT_THAT(document.nodeCount(), Eq(expected));
 }
 
 }  // namespace

@@ -51,7 +51,7 @@ struct SelectorMatchResult {
   explicit operator bool() const { return matched; }
 
 private:
-  // Use the static methods above to construct.
+  /// Private, use the static methods above to construct.
   constexpr SelectorMatchResult() = default;
 
   constexpr SelectorMatchResult(bool matched, Specificity specificity)
@@ -180,7 +180,8 @@ struct ComplexSelector {
   friend std::ostream& operator<<(std::ostream& os, const ComplexSelector& obj);
 
 private:
-  // Parent links let a descendant cursor backtrack without allocating a coroutine or child stack.
+  /// Steps through the elements that a combinator relates to an anchor. It follows parent links, so
+  /// descendants can be searched without allocating a coroutine or a stack.
   template <ElementLike T>
   class CandidateCursor {
   public:
@@ -290,8 +291,9 @@ private:
                              options.traversalBudget);
   }
 
-  // An explicit search stack permits backtracking without recursive native-stack growth.
-  // Every candidate shares the caller's aggregate work budget, including nested functions.
+  /// Match the entries from \p startIndex to \p endIndex. The explicit search stack permits
+  /// backtracking without growing the call stack. Every candidate shares the caller's work budget,
+  /// including those of nested functions.
   template <ElementLike T>
   bool matchChain(std::size_t startIndex, std::size_t endIndex, bool forward,
                   CandidateCursor<T> initial, const SelectorMatchOptions<T>& options) const {
@@ -299,8 +301,9 @@ private:
       std::size_t index;
       CandidateCursor<T> candidates;
     };
-    // Keep short selectors inline, with at most 256 bytes of cursor payload per call.
-    // Keep vector's alignment and exception-safe spill for unusual public adapters.
+    // INVARIANT: SmallVector allocates with the default alignment and does not handle a move that
+    // throws, so other element adapters need std::vector. The size limit keeps the inline storage
+    // of a call at 256 bytes or less.
     using Frames =
         std::conditional_t<sizeof(Frame) <= 128 && alignof(Frame) <= alignof(std::max_align_t) &&
                                std::is_nothrow_move_constructible_v<Frame>,
@@ -308,7 +311,8 @@ private:
     Frames frames;
     frames.emplace_back(Frame{startIndex, std::move(initial)});
     SelectorMatchOptions<T> compoundOptions = options;
-    // Nested :is/:not/nth selector arguments are ordinary selectors, not relative lists.
+    // INVARIANT: The selectors inside :is(), :not() and :nth-child() are not relative. If they keep
+    // the reference element, an element that is not a descendant of it can never match them.
     compoundOptions.relativeToElement = nullptr;
     while (!frames.empty() && !budgetRejected(options)) {
       Frame& frame = frames.back();
@@ -337,7 +341,7 @@ private:
 
   /**
    * For relative selectors, check if the current element matches the relativeToElement with the
-   * given combinator.
+   * given combinator. \ref Combinator::Column does not apply to SVG, so it never matches.
    *
    * @tparam T A type that fulfills the ElementLike concept, to enable traversing the tree to match
    * the selector.
@@ -379,9 +383,7 @@ private:
         }
         return false;
       }
-      default:
-        // NOTE: Combinator::Column does not apply to SVG so it never matches.
-        return false;
+      default: return false;
     }
   }
 };

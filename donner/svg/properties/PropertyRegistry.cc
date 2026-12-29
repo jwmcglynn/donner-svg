@@ -324,6 +324,59 @@ ParseResult<ImageRendering> ParseImageRendering(std::span<const css::ComponentVa
   return err;
 }
 
+constexpr std::pair<std::string_view, ColorRendering> kColorRenderingKeywords[] = {
+    {"auto", ColorRendering::Auto},
+    {"optimizespeed", ColorRendering::OptimizeSpeed},
+    {"optimizequality", ColorRendering::OptimizeQuality},
+};
+
+ParseResult<ColorRendering> ParseColorRendering(std::span<const css::ComponentValue> components) {
+  if (const auto value = ParseKeyword(components, kColorRenderingKeywords)) {
+    return *value;
+  }
+
+  ParseDiagnostic err;
+  err.reason = "Invalid color-rendering value";
+  err.range.start = !components.empty() ? components.front().sourceOffset() : FileOffset::Offset(0);
+  return err;
+}
+
+constexpr std::pair<std::string_view, ShapeRendering> kShapeRenderingKeywords[] = {
+    {"auto", ShapeRendering::Auto},
+    {"optimizespeed", ShapeRendering::OptimizeSpeed},
+    {"crispedges", ShapeRendering::CrispEdges},
+    {"geometricprecision", ShapeRendering::GeometricPrecision},
+};
+
+ParseResult<ShapeRendering> ParseShapeRendering(std::span<const css::ComponentValue> components) {
+  if (const auto value = ParseKeyword(components, kShapeRenderingKeywords)) {
+    return *value;
+  }
+
+  ParseDiagnostic err;
+  err.reason = "Invalid shape-rendering value";
+  err.range.start = !components.empty() ? components.front().sourceOffset() : FileOffset::Offset(0);
+  return err;
+}
+
+constexpr std::pair<std::string_view, TextRendering> kTextRenderingKeywords[] = {
+    {"auto", TextRendering::Auto},
+    {"optimizespeed", TextRendering::OptimizeSpeed},
+    {"optimizelegibility", TextRendering::OptimizeLegibility},
+    {"geometricprecision", TextRendering::GeometricPrecision},
+};
+
+ParseResult<TextRendering> ParseTextRendering(std::span<const css::ComponentValue> components) {
+  if (const auto value = ParseKeyword(components, kTextRenderingKeywords)) {
+    return *value;
+  }
+
+  ParseDiagnostic err;
+  err.reason = "Invalid text-rendering value";
+  err.range.start = !components.empty() ? components.front().sourceOffset() : FileOffset::Offset(0);
+  return err;
+}
+
 /// Parse CSS `paint-order` property: `normal | [ fill || stroke || markers ]`.
 /// Listed keywords come first in the given order; any unlisted paint type is
 /// appended in the canonical order (fill, stroke, markers). Duplicate keywords
@@ -1023,6 +1076,22 @@ ParseResult<TransformBox> ParseTransformBox(std::span<const css::ComponentValue>
   return err;
 }
 
+/// Returns the string of a function that takes a single string and nothing else.
+std::optional<RcString> ParseStringArgument(const css::Function& function) {
+  std::span<const css::ComponentValue> values = function.values;
+  SkipWhitespace(values);
+  if (values.empty()) {
+    return std::nullopt;
+  }
+  const auto* string = values.front().tryGetToken<css::Token::String>();
+  if (!string) {
+    return std::nullopt;
+  }
+  values = values.subspan(1);
+  SkipWhitespace(values);
+  return values.empty() ? std::optional(string->value) : std::nullopt;
+}
+
 std::optional<RcString> ParseUrlComponent(const css::ComponentValue& component) {
   if (const auto* token = component.is<css::Token>() ? &component.get<css::Token>() : nullptr) {
     if (token->is<css::Token::Url>()) {
@@ -1033,20 +1102,7 @@ std::optional<RcString> ParseUrlComponent(const css::ComponentValue& component) 
   if (const auto* function =
           component.is<css::Function>() ? &component.get<css::Function>() : nullptr;
       function && function->name.equalsLowercase("url")) {
-    std::span<const css::ComponentValue> values = function->values;
-    SkipWhitespace(values);
-    if (values.empty()) {
-      return std::nullopt;
-    }
-    const auto* string = values.front().tryGetToken<css::Token::String>();
-    if (!string) {
-      return std::nullopt;
-    }
-    values = values.subspan(1);
-    SkipWhitespace(values);
-    if (values.empty()) {
-      return string->value;
-    }
+    return ParseStringArgument(*function);
   }
   return std::nullopt;
 }
@@ -1614,19 +1670,25 @@ double ClampToFiniteDouble(double value) {
                     std::numeric_limits<double>::max());
 }
 
-/// Parse a CSS angle value from a Dimension token, converting to degrees.
-std::optional<double> ParseAngleDegrees(const css::Token::Dimension& dimension) {
+/// Converts a CSS angle to degrees, without a limit. Returns `std::nullopt` for any other unit.
+std::optional<double> AngleToDegrees(const css::Token::Dimension& dimension) {
   const RcString& suffix = dimension.suffixString;
   if (suffix.equalsLowercase("deg")) {
-    return ClampPeriodicAngleDegrees(dimension.value);
+    return dimension.value;
   } else if (suffix.equalsLowercase("grad")) {
-    return ClampPeriodicAngleDegrees(dimension.value / 400.0 * 360.0);
+    return dimension.value / 400.0 * 360.0;
   } else if (suffix.equalsLowercase("rad")) {
-    return ClampPeriodicAngleDegrees(dimension.value * MathConstants<double>::kRadToDeg);
+    return dimension.value * MathConstants<double>::kRadToDeg;
   } else if (suffix.equalsLowercase("turn")) {
-    return ClampPeriodicAngleDegrees(dimension.value * 360.0);
+    return dimension.value * 360.0;
   }
   return std::nullopt;
+}
+
+/// Parse a periodic CSS angle value from a Dimension token, converting to degrees.
+std::optional<double> ParseAngleDegrees(const css::Token::Dimension& dimension) {
+  const std::optional<double> degrees = AngleToDegrees(dimension);
+  return degrees ? std::make_optional(ClampPeriodicAngleDegrees(*degrees)) : std::nullopt;
 }
 
 /// Reject extra operands in a filter function that accepts at most one argument.
@@ -2110,41 +2172,143 @@ ParseResult<CursorType> ParseCursorType(std::span<const css::ComponentValue> com
   return err;
 }
 
+/// Returns the function if \p component is an `image-set()`, else nullptr.
+const css::Function* TryGetImageSet(const css::ComponentValue& component) {
+  const auto* function = component.is<css::Function>() ? &component.get<css::Function>() : nullptr;
+  // SPEC: https://drafts.csswg.org/css-images-4/#deprecated requires the prefixed name as an alias.
+  return function && (function->name.equalsLowercase("image-set") ||
+                      function->name.equalsLowercase("-webkit-image-set"))
+             ? function
+             : nullptr;
+}
+
+/// Stores a `<resolution>` or `type()` in \p option. Returns false if \p component is neither, or
+/// if \p option already has one.
+bool ParseImageSetModifier(const css::ComponentValue& component, CursorImageSetOption& option) {
+  if (const auto resolution = css::parser::ValueParser::ParseResolution(component)) {
+    if (*resolution < 0.0 || option.resolution) {
+      return false;
+    }
+    option.resolution = resolution;
+    return true;
+  }
+
+  const auto* function = component.is<css::Function>() ? &component.get<css::Function>() : nullptr;
+  if (!function || !function->name.equalsLowercase("type") || option.type) {
+    return false;
+  }
+  option.type = ParseStringArgument(*function);
+  return option.type.has_value();
+}
+
+/// Parses the options of an `image-set()` whose images can only be URLs, the `<url-set>` of
+/// https://drafts.csswg.org/css-ui-4/#cursor.
+ParseResult<std::vector<CursorImageSetOption>> ParseUrlSet(const css::Function& imageSet) {
+  std::span<const css::ComponentValue> remaining = imageSet.values;
+  const auto makeError = [&]() {
+    ParseDiagnostic err;
+    err.reason = "Invalid image-set() value";
+    err.range.start = remaining.empty() ? imageSet.sourceOffset : remaining.front().sourceOffset();
+    return err;
+  };
+
+  std::vector<CursorImageSetOption> options;
+  while (true) {
+    SkipWhitespace(remaining);
+    if (remaining.empty()) {
+      return makeError();
+    }
+    CursorImageSetOption option;
+    if (const auto* string = remaining.front().tryGetToken<css::Token::String>()) {
+      option.url = string->value;
+    } else if (auto url = ParseUrlComponent(remaining.front())) {
+      option.url = std::move(*url);
+    } else {
+      return makeError();
+    }
+    remaining = remaining.subspan(1);
+    SkipWhitespace(remaining);
+
+    while (!remaining.empty() && !remaining.front().isToken<css::Token::Comma>()) {
+      if (!ParseImageSetModifier(remaining.front(), option)) {
+        return makeError();
+      }
+      remaining = remaining.subspan(1);
+      SkipWhitespace(remaining);
+    }
+    options.push_back(std::move(option));
+
+    if (remaining.empty()) {
+      return options;
+    }
+    remaining = remaining.subspan(1);
+  }
+}
+
+/// Parses the `url()` or `image-set()` of a cursor image. Returns nullopt if \p component is
+/// neither.
+ParseResult<std::optional<CursorImage>> ParseCursorImage(const css::ComponentValue& component) {
+  if (auto url = ParseUrlComponent(component)) {
+    return std::optional(CursorImage{.url = std::move(*url)});
+  }
+  const css::Function* imageSet = TryGetImageSet(component);
+  if (!imageSet) {
+    return std::optional<CursorImage>();
+  }
+  auto options = ParseUrlSet(*imageSet);
+  if (options.hasError()) {
+    return std::move(options.error());
+  }
+  return std::optional(CursorImage{.imageSet = std::move(options.result())});
+}
+
+/// Consumes the two numbers of a cursor hotspot, or nothing if \p remaining starts with no number.
+ParseResult<std::optional<Vector2d>> ConsumeCursorHotspot(
+    std::span<const css::ComponentValue>& remaining) {
+  const auto* x = remaining.empty() ? nullptr : remaining.front().tryGetToken<css::Token::Number>();
+  if (!x) {
+    return std::optional<Vector2d>();
+  }
+  remaining = remaining.subspan(1);
+  SkipWhitespace(remaining);
+  if (remaining.empty()) {
+    ParseDiagnostic err;
+    err.reason = "Cursor hotspot requires two numbers";
+    return err;
+  }
+  const auto* y = remaining.front().tryGetToken<css::Token::Number>();
+  if (!y) {
+    ParseDiagnostic err;
+    err.reason = "Cursor hotspot requires two numbers";
+    err.range.start = remaining.front().sourceOffset();
+    return err;
+  }
+  remaining = remaining.subspan(1);
+  SkipWhitespace(remaining);
+  return std::optional(Vector2d(x->value, y->value));
+}
+
 ParseResult<Cursor> ParseCursor(std::span<const css::ComponentValue> components) {
   Cursor cursor;
   std::span<const css::ComponentValue> remaining = components;
   SkipWhitespace(remaining);
 
   while (!remaining.empty()) {
-    const std::optional<RcString> url = ParseUrlComponent(remaining.front());
-    if (!url) {
+    ParseResult<std::optional<CursorImage>> image = ParseCursorImage(remaining.front());
+    if (image.hasError()) {
+      return std::move(image.error());
+    }
+    if (!image.result()) {
       break;
     }
     remaining = remaining.subspan(1);
     SkipWhitespace(remaining);
 
-    std::optional<Vector2d> hotspot;
-    if (!remaining.empty()) {
-      if (const auto* x = remaining.front().tryGetToken<css::Token::Number>()) {
-        remaining = remaining.subspan(1);
-        SkipWhitespace(remaining);
-        if (remaining.empty()) {
-          ParseDiagnostic err;
-          err.reason = "Cursor hotspot requires two numbers";
-          return err;
-        }
-        const auto* y = remaining.front().tryGetToken<css::Token::Number>();
-        if (!y) {
-          ParseDiagnostic err;
-          err.reason = "Cursor hotspot requires two numbers";
-          err.range.start = remaining.front().sourceOffset();
-          return err;
-        }
-        hotspot = Vector2d(x->value, y->value);
-        remaining = remaining.subspan(1);
-        SkipWhitespace(remaining);
-      }
+    ParseResult<std::optional<Vector2d>> hotspot = ConsumeCursorHotspot(remaining);
+    if (hotspot.hasError()) {
+      return std::move(hotspot.error());
     }
+    image.result()->hotspot = hotspot.result();
 
     if (remaining.empty() || !remaining.front().isToken<css::Token::Comma>()) {
       ParseDiagnostic err;
@@ -2154,7 +2318,7 @@ ParseResult<Cursor> ParseCursor(std::span<const css::ComponentValue> components)
       return err;
     }
     remaining = remaining.subspan(1);
-    cursor.images.push_back(CursorImage{*url, hotspot});
+    cursor.images.push_back(std::move(*image.result()));
     SkipWhitespace(remaining);
   }
 
@@ -2285,6 +2449,24 @@ constexpr std::pair<std::string_view, int> kFontWeightKeywords[] = {
     {"lighter", PropertyRegistry::kFontWeightLighter},
 };
 
+/// Computes `bolder` from the inherited weight.
+/// @see https://www.w3.org/TR/css-fonts-4/#relative-weights
+int BolderFontWeight(int inherited) {
+  if (inherited < 350) {
+    return 400;
+  }
+  return inherited < 550 ? 700 : std::max(inherited, 900);
+}
+
+/// Computes `lighter` from the inherited weight.
+/// @see https://www.w3.org/TR/css-fonts-4/#relative-weights
+int LighterFontWeight(int inherited) {
+  if (inherited < 550) {
+    return std::min(inherited, 100);
+  }
+  return inherited < 750 ? 400 : 700;
+}
+
 ParseResult<int> ParseFontWeight(std::span<const css::ComponentValue> components) {
   if (const auto keyword = ParseKeyword(components, kFontWeightKeywords)) {
     return *keyword;
@@ -2313,8 +2495,47 @@ constexpr std::pair<std::string_view, FontStyle> kFontStyleKeywords[] = {
     {"oblique", FontStyle::Oblique},
 };
 
-ParseResult<FontStyle> ParseFontStyle(std::span<const css::ComponentValue> components) {
-  if (const auto value = ParseKeyword(components, kFontStyleKeywords)) {
+/// Parses the angle of `oblique`. A math function is limited to the range from -90deg to 90deg, and
+/// any other angle outside it is invalid.
+std::optional<double> ParseObliqueAngle(const css::ComponentValue& component) {
+  constexpr double kMaximumAngleDeg = 90.0;
+  if (css::parser::IsMathFunction(component)) {
+    const auto parsed =
+        css::parser::ParseMathAngleDegrees(component, -kMaximumAngleDeg, kMaximumAngleDeg);
+    return !parsed.hasError() && parsed.result().isConstant()
+               ? std::make_optional(parsed.result().constantValue)
+               : std::nullopt;
+  }
+  const auto* dimension = component.tryGetToken<css::Token::Dimension>();
+  const auto degrees = dimension ? AngleToDegrees(*dimension) : std::nullopt;
+  return degrees && std::abs(*degrees) <= kMaximumAngleDeg ? degrees : std::nullopt;
+}
+
+/// Consumes `normal | italic | oblique <angle>?` from the start of \p components.
+std::optional<FontStyleValue> ConsumeFontStyle(std::span<const css::ComponentValue>& components) {
+  if (components.empty()) {
+    return std::nullopt;
+  }
+  const auto keyword = ParseKeyword(components.first(1), kFontStyleKeywords);
+  if (!keyword) {
+    return std::nullopt;
+  }
+  components = components.subspan(1);
+  if (*keyword == FontStyle::Oblique) {
+    auto afterKeyword = components;
+    SkipWhitespace(afterKeyword);
+    const auto angle =
+        !afterKeyword.empty() ? ParseObliqueAngle(afterKeyword.front()) : std::nullopt;
+    if (angle) {
+      components = afterKeyword.subspan(1);
+      return FontStyleValue::ObliqueAngle(*angle);
+    }
+  }
+  return FontStyleValue(*keyword);
+}
+
+ParseResult<FontStyleValue> ParseFontStyle(std::span<const css::ComponentValue> components) {
+  if (const auto value = ConsumeFontStyle(components); value && components.empty()) {
     return *value;
   }
 
@@ -2559,7 +2780,7 @@ void ForEachFontProperty(PropertyRegistry& registry, Fn&& fn) {
 
 /// Parsed values are held separately until the complete shorthand is valid.
 struct FontShorthandValues {
-  FontStyle style = FontStyle::Normal;
+  FontStyleValue style;
   FontVariant variant = FontVariant::Normal;
   int weight = 400;
   int stretch = static_cast<int>(FontStretch::Normal);
@@ -2633,20 +2854,30 @@ struct FontShorthandPrefix {
   bool sawWeight = false;
   bool sawStretch = false;
 
-  bool consume(std::span<const css::ComponentValue> current) {
+  /// Consumes one optional value from the start of \p components, which must not be empty.
+  bool consume(std::span<const css::ComponentValue>& components) {
+    const auto current = components.first(1);
     const auto* ident = current.front().tryGetToken<css::Token::Ident>();
     if (ident && ident->value.equalsLowercase("normal")) {
+      components = components.subspan(1);
       return true;
     }
-    const auto style = ParseFontStyle(current);
+    if (const auto style = sawStyle ? std::nullopt : ConsumeFontStyle(components)) {
+      values.style = *style;
+      sawStyle = true;
+      return true;
+    }
     const auto variant = ParseFontVariant(current);
     const auto weight = ParseFontWeight(current);
     const auto stretch = ParseFontStretch(current);
-    return TryFontPrefixValue(style, sawStyle, values.style) ||
-           TryFontPrefixValue(variant, sawVariant, values.variant) ||
-           TryFontPrefixValue(weight, sawWeight, values.weight) ||
-           (IsAbsoluteFontStretch(stretch) &&
-            TryFontPrefixValue(stretch, sawStretch, values.stretch));
+    const bool matched =
+        TryFontPrefixValue(variant, sawVariant, values.variant) ||
+        TryFontPrefixValue(weight, sawWeight, values.weight) ||
+        (IsAbsoluteFontStretch(stretch) && TryFontPrefixValue(stretch, sawStretch, values.stretch));
+    if (matched) {
+      components = components.subspan(1);
+    }
+    return matched;
   }
 };
 
@@ -2666,10 +2897,9 @@ ParseResult<FontShorthandValues> ParseFontShorthandValues(
     if (optionalCount++ == 4) {
       break;
     }
-    if (!prefix.consume(components.first(1))) {
+    if (!prefix.consume(components)) {
       break;
     }
-    components = components.subspan(1);
     SkipWhitespace(components);
   }
   if (candidate) {
@@ -2678,13 +2908,32 @@ ParseResult<FontShorthandValues> ParseFontShorthandValues(
   return FontParseError(components, "Invalid or incomplete font shorthand");
 }
 
-/// Expands a valid font shorthand while respecting each longhand's cascade priority.
+constexpr std::string_view kSystemFontKeywords[] = {
+    "caption", "icon", "menu", "message-box", "small-caption", "status-bar",
+};
+
+/// Whether \p components are a system font keyword on its own, the only place where it is one.
+bool IsSystemFont(std::span<const css::ComponentValue> components) {
+  const std::optional<RcString> ident = parser::TryGetSingleIdent(components);
+  return ident && std::ranges::any_of(kSystemFontKeywords, [&](std::string_view keyword) {
+           return ident->equalsLowercase(keyword);
+         });
+}
+
+/// Expands a valid font shorthand while respecting each longhand's cascade priority. A system font
+/// keyword selects the default `sans-serif` font, because Donner does not read the fonts of the
+/// platform's user interface.
 std::optional<ParseDiagnostic> ParseFontShorthand(PropertyRegistry& registry,
                                                   const parser::PropertyParseFnParams& params) {
   PropertyRegistry parsed;
   if (params.explicitState != PropertyState::NotSet) {
     ForEachFontProperty(
         parsed, [&](auto& property) { property.set(params.explicitState, params.specificity); });
+  } else if (IsSystemFont(params.components())) {
+    ForEachFontProperty(parsed, [&](auto& property) {
+      property.set(PropertyState::ExplicitInitial, params.specificity);
+    });
+    parsed.fontFamily.set(SmallVector<RcString, 1>{RcString("sans-serif")}, params.specificity);
   } else {
     auto result = ParseFontShorthandValues(params.components(), params.allowUserUnits());
     if (result.hasError()) {
@@ -3288,6 +3537,33 @@ DONNER_CONSTEXPR_MAP auto kProperties =
                        },
                        &registry.imageRendering);
                  }},  //
+                {"color-rendering",
+                 [](PropertyRegistry& registry, const parser::PropertyParseFnParams& params) {
+                   return Parse(
+                       params,
+                       [](const parser::PropertyParseFnParams& params) {
+                         return ParseColorRendering(params.components());
+                       },
+                       &registry.colorRendering);
+                 }},  //
+                {"shape-rendering",
+                 [](PropertyRegistry& registry, const parser::PropertyParseFnParams& params) {
+                   return Parse(
+                       params,
+                       [](const parser::PropertyParseFnParams& params) {
+                         return ParseShapeRendering(params.components());
+                       },
+                       &registry.shapeRendering);
+                 }},  //
+                {"text-rendering",
+                 [](PropertyRegistry& registry, const parser::PropertyParseFnParams& params) {
+                   return Parse(
+                       params,
+                       [](const parser::PropertyParseFnParams& params) {
+                         return ParseTextRendering(params.components());
+                       },
+                       &registry.textRendering);
+                 }},  //
                 {"paint-order",
                  [](PropertyRegistry& registry, const parser::PropertyParseFnParams& params) {
                    return Parse(
@@ -3808,6 +4084,7 @@ std::span<const std::string_view> PropertyRegistry::keywordValues(std::string_vi
           {"clip-rule", KeywordNames<kClipRuleKeywords>},
           {"color-interpolation", KeywordNames<kColorInterpolationKeywords>},
           {"color-interpolation-filters", KeywordNames<kColorInterpolationFiltersKeywords>},
+          {"color-rendering", KeywordNames<kColorRenderingKeywords>},
           {"cursor", KeywordNames<kCursorKeywords>},
           {"direction", KeywordNames<kDirectionKeywords>},
           {"display", KeywordNames<kDisplayKeywords>},
@@ -3832,11 +4109,13 @@ std::span<const std::string_view> PropertyRegistry::keywordValues(std::string_vi
           {"overflow", KeywordNames<kOverflowKeywords>},
           {"overflow-wrap", KeywordNames<kOverflowWrapKeywords>},
           {"pointer-events", KeywordNames<kPointerEventsKeywords>},
+          {"shape-rendering", KeywordNames<kShapeRenderingKeywords>},
           {"stroke", KeywordNames<kPaintKeywords>},
           {"stroke-linecap", KeywordNames<kStrokeLinecapKeywords>},
           {"stroke-linejoin", KeywordNames<kStrokeLinejoinKeywords>},
           {"text-anchor", KeywordNames<kTextAnchorKeywords>},
           {"text-orientation", KeywordNames<kTextOrientationKeywords>},
+          {"text-rendering", KeywordNames<kTextRenderingKeywords>},
           {"text-transform", KeywordNames<kTextTransformKeywords>},
           {"unicode-bidi", KeywordNames<kUnicodeBidiKeywords>},
           {"vector-effect", KeywordNames<kVectorEffectKeywords>},
@@ -4115,6 +4394,19 @@ void AddMaskLonghandBytes(std::size_t& result, const PropertyRegistry& registry)
   }
 }
 
+void AddCursorBytes(std::size_t& result, const Cursor* cursor) {
+  if (!cursor) {
+    return;
+  }
+  // INVARIANT: The URLs and types of a declared value share their text with the declaration, and
+  // ParsedPayloadResourceBudget charges the attribute or stylesheet that holds it. Charging it here
+  // too would reject ordinary documents, because each inheriting element would pay for all of it.
+  SaturatingAddArrayBytes(result, cursor->images.capacity(), sizeof(CursorImage));
+  for (const CursorImage& image : cursor->images) {
+    SaturatingAddArrayBytes(result, image.imageSet.capacity(), sizeof(CursorImageSetOption));
+  }
+}
+
 }  // namespace
 
 std::size_t PropertyRegistry::complexPropertyBytes() const {
@@ -4126,6 +4418,7 @@ std::size_t PropertyRegistry::complexPropertyBytes() const {
   AddFilterEffectsBytes(result, filter.getStoredValue());
   AddClipPathBytes(result, clipPath.getStoredValue());
   AddMaskLonghandBytes(result, *this);
+  AddCursorBytes(result, cursor.getStoredValue());
   bool hasSharedDeclarations = false;
   for (const auto& entry : unparsedProperties) {
     const parser::UnparsedProperty& property = entry.second;
@@ -5466,27 +5759,9 @@ void PropertyRegistry::resolveTextDecorationThickness(double rootFontSizePx) {
 void PropertyRegistry::resolveFontWeight(int parentFontWeight) {
   const int fw = fontWeight.get().value();
   if (fw == kFontWeightBolder) {
-    // CSS Fonts Level 4 §2.5: bolder relative to inherited weight.
-    int resolved;
-    if (parentFontWeight < 350) {
-      resolved = 400;
-    } else if (parentFontWeight <= 550) {
-      resolved = 700;
-    } else {
-      resolved = 900;
-    }
-    fontWeight.value = resolved;
+    fontWeight.value = BolderFontWeight(parentFontWeight);
   } else if (fw == kFontWeightLighter) {
-    // CSS Fonts Level 4 §2.5: lighter relative to inherited weight.
-    int resolved;
-    if (parentFontWeight <= 550) {
-      resolved = 100;
-    } else if (parentFontWeight <= 750) {
-      resolved = 400;
-    } else {
-      resolved = 700;
-    }
-    fontWeight.value = resolved;
+    fontWeight.value = LighterFontWeight(parentFontWeight);
   }
 }
 

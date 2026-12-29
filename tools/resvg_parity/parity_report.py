@@ -3073,8 +3073,8 @@ def _check_capabilities(
 
 def _check_geode_capabilities(source: str) -> None:
     _check_capabilities(source, "GeodeSupportsFeature", "Geode",
-                        always={"FilterEffects", "AsciiSnapshot"},
-                        build_gated={"Text", "TextFull", "WebpImages"})
+                        always={"AsciiSnapshot"},
+                        build_gated={"Text", "TextFull", "FilterEffects", "WebpImages"})
 
 
 def _check_tiny_capabilities(source: str) -> None:

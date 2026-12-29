@@ -19,6 +19,7 @@
 #include <utility>
 
 #include "donner/base/ParseWarningSink.h"
+#include "donner/base/ThreadingConfig.h"
 #include "donner/editor/tests/BitmapGoldenCompare.h"
 #include "donner/editor/tests/ExpectedBitmap.h"
 #include "donner/svg/SVG.h"
@@ -27,6 +28,7 @@
 #include "donner/svg/renderer/RenderSnapshot.h"
 #include "donner/svg/renderer/Renderer.h"
 #include "donner/svg/renderer/RendererDriver.h"
+#include "donner/svg/renderer/tests/RendererTestBackend.h"
 #include "donner/svg/renderer/tests/RgbaTestMatchers.h"
 
 #ifdef DONNER_GEODE_BACKEND_AVAILABLE
@@ -285,6 +287,9 @@ TEST(ForeignObjectRenderTargetTests, ClipPathAndMaskApplyToFrame) {
 }
 
 TEST(ForeignObjectRenderTargetTests, OverflowClipDoesNotClipFilterOutput) {
+  if (!ActiveRendererSupportsFeature(RendererBackendFeature::FilterEffects)) {
+    GTEST_SKIP() << "Filter effects are not compiled into this renderer";
+  }
   // The rectangle clips the frame's draw only: a filter that moves the frame outside the
   // rectangle still shows it there, whatever the overflow.
   constexpr std::string_view kShift =
@@ -382,6 +387,9 @@ TEST(ForeignObjectRenderTargetTests, FrameNeverRendersInAnotherDocument) {
 }
 
 TEST(ForeignObjectRenderTargetTests, DrawSamplesTheFrameBoundWhenItWasRecorded) {
+  if (!kThreadingEnabled) {
+    GTEST_SKIP() << "Documents have no locks without threading";
+  }
   // Under concurrent DOM access the driver records a draw under document access and replays it
   // without holding access, so a host can bind a new frame in between. The replay must show the
   // frame bound when the draw was recorded, whole.

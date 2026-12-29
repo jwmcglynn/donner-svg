@@ -18,76 +18,6 @@ bool IsAsciiPrintable(char ch) {
 
 }  // namespace
 
-/*
-Parse according to the following CSS selector grammar, from
-https://www.w3.org/TR/2022/WD-selectors-4-20221111/#typedef-selector-list.
-
-Note that this has some slight modifications to remove spec-specific syntax.
-```
-<selector-list> = <complex-selector-list>
-<relative-selector-list> = <relative-selector> [<whitespace-token>? <comma-token>
-                           <whitespace-token>? <relative-selector>]*
-<compound-selector-list> = <compound-selector> [<whitespace-token>? <comma-token>
-                           <whitespace-token>? <compound-selector>]*
-<simple-selector-list> = <simple-selector> [<whitespace-token>? <comma-token> <whitespace-token>?
-                         <simple-selector>]*
-
-<complex-selector-list> = <complex-selector> [<whitespace-token>? <comma-token> <whitespace-token>?
-                          <complex-selector>]*
-
-<complex-selector> = <compound-selector> [ <whitespace-token>? <combinator>? <whitespace-token>?
-                     <compound-selector> ]*
-
-<relative-selector> = <combinator>? <whitespace-token>? <complex-selector>
-<compound-selector> = [ <type-selector>? <subclass-selector>*
-                        [ <pseudo-element-selector> <pseudo-class-selector>* ]* ]!
-
-<simple-selector> = <type-selector> | <subclass-selector>
-
-<combinator> = '>' | '+' | '~' | [ '|' '|' ]
-
-<type-selector> = <wq-name> | <ns-prefix>? '*'
-
-<ns-prefix> = [ <ident-token> | '*' ]? '|'
-
-<wq-name> = <ns-prefix>? <ident-token>
-
-<subclass-selector> = <id-selector> | <class-selector> |
-                      <attribute-selector> | <pseudo-class-selector>
-
-<id-selector> = <hash-token>
-
-<class-selector> = '.' <ident-token>
-
-(* This this resolves to a simple block with a '[' first token *)
-<attribute-selector> = '[' <whitespace-token>? <wq-name> <whitespace-token>? ']' |
-                       '[' <whitespace-token>? <wq-name> <whitespace-token>? <attr-matcher>
-                           <whitespace-token>? [ <string-token> | <ident-token> ]
-                           <whitespace-token>? <attr-modifier>? <whitespace-token>? ']'
-
-<attr-matcher> = [ '~' | '|' | '^' | '$' | '*' ]? '='
-
-(* Note that this is a new feature in CSS Selectors Level 4 *)
-<attr-modifier> = i | s
-
-<pseudo-class-selector> = ':' <ident-token> |
-                          ':' <function-token> <any-value> ')'
-
-<pseudo-element-selector> = ':' <pseudo-class-selector>
-```
-*/
-
-// TODO: Ensure all invalid selector error cases are handled, see
-// https://www.w3.org/TR/selectors-4/#invalid. Particularly:
-// * a simple selector containing an undeclared namespace prefix is invalid
-// * a selector list containing an invalid selector is invalid.
-//
-// TODO: Plumb in @namespace directives to detect valid namespaces. Enable tests such as
-// http://test.csswg.org/suites/selectors-4_dev/nightly-unstable/html/is-default-ns-001.htm.
-//
-// TODO: Support for pseudo-elements and pseudo-classes, which need custom handling defined by the
-// caller.
-
 /**
  * Additional constraints that can be added to a \ref CompoundSelector, such as matching an ID,
  * class, or attribute.
@@ -105,7 +35,9 @@ struct AnbValueAndSelector {
 };
 
 /**
- * Implementation for \ref SelectorParser.
+ * Implementation for \ref SelectorParser. Each `handle` method parses the production it is named
+ * after, from https://www.w3.org/TR/selectors-4/#grammar, and also skips the whitespace that the
+ * grammar allows.
  *
  * Usage:
  * ```
@@ -166,9 +98,7 @@ public:
       if (first) {
         first = false;
       } else {
-        expectAndConsumeToken<Token::Comma>();  // Complex selectors should only
-                                                // end when there is a comma or
-                                                // EOF.
+        expectAndConsumeToken<Token::Comma>();
       }
 
       skipWhitespace();
@@ -179,7 +109,6 @@ public:
           result.entries.emplace_back(std::move(*complexSelector));
         }
       } else {
-        // Skip tokens until the next comma.
         while (!isEOF() && !nextTokenIs<Token::Comma>()) {
           advance();
         }
@@ -207,9 +136,7 @@ public:
       if (first) {
         first = false;
       } else {
-        expectAndConsumeToken<Token::Comma>();  // Complex selectors should only
-                                                // end when there is a comma or
-                                                // EOF.
+        expectAndConsumeToken<Token::Comma>();
       }
 
       skipWhitespace();
@@ -220,7 +147,6 @@ public:
           result.entries.emplace_back(std::move(*relativeSelector));
         }
       } else {
-        // Skip tokens until the next comma.
         while (!isEOF() && !nextTokenIs<Token::Comma>()) {
           advance();
         }
@@ -243,20 +169,17 @@ private:
     if (auto complexSelector = relative ? handleRelativeSelector() : handleComplexSelector()) {
       result.entries.emplace_back(std::move(*complexSelector));
     } else {
-      // Error has already been set inside handleComplexSelector.
       return std::nullopt;
     }
 
     while (!isEOF()) {
       skipWhitespace();
-      expectAndConsumeToken<Token::Comma>();  // Complex selectors should only end when there is a
-                                              // comma or EOF.
+      expectAndConsumeToken<Token::Comma>();
       skipWhitespace();
 
       if (auto complexSelector = relative ? handleRelativeSelector() : handleComplexSelector()) {
         result.entries.emplace_back(std::move(*complexSelector));
       } else {
-        // Error has already been set inside handleComplexSelector.
         return std::nullopt;
       }
     }
@@ -295,40 +218,21 @@ private:
   }
 
   std::optional<ComplexSelector> handleComplexSelector() {
-    // <complex-selector> = <compound-selector> [ <combinator>? <compound-selector> ]*
     ComplexSelector result;
     if (auto maybeCompoundSelector = handleCompoundSelector()) {
       result.entries.push_back({Combinator::Descendant, *maybeCompoundSelector});
     } else {
-      // Error has already been inside handleCompoundSelector.
       return std::nullopt;
     }
 
     skipWhitespace();
 
-    // The following tokens are in the FIRSTS(<complex-selector>) and FOLLOWS(<complex-selectors>)
-    // sets:
-    //
-    // FOLLOWS(<complex-selector>) = <whitespace-token> | <comma-token> | #EOS
-    // FIRSTS(<compound-selector>) = <ident-token> | <hash-token> |
-    //                               <simple-block> | '|' | '*' | '.' | ':'
-    //
-    // However, when considering the definition of <compound-selector>, this code makes the handling
-    // ambiguous: <compound-selector> [ <whitespace-token>? <combinator>? <whitespace-token>?
-    //                                  <compound-selector> ]*
-    //
-    // After the first <compound-selector>, we may need to consume a <whitespace-token>.  This
-    // happens in the case of descendant selectors:
-    //
-    //  * "one two" should create one ComplexSelector with a descendant combinator
-    //  * "one , two" should create two ComplexSelectors.
-    //
-    // In both cases, whitespace is the next token after "one". To handle this ambiguity, we need to
-    // look ahead for a <comma-token> or EOS. If we find either, return early.
-    //
+    // INVARIANT: Look for a comma or the end again after the whitespace. It is a descendant
+    // combinator only when a compound selector follows, so "one two" is one selector but "one ,
+    // two" is two.
     while (!isEOF()) {
       if (nextTokenIs<Token::Whitespace>()) {
-        advance();  // It's okay to advance here, because the upper scope will skip it anyway.
+        advance();
       }
 
       if (isEOF() || nextTokenIs<Token::Comma>()) {
@@ -343,7 +247,6 @@ private:
       if (auto maybeCompoundSelector = handleCompoundSelector()) {
         result.entries.push_back({combinator, *maybeCompoundSelector});
       } else {
-        // Error has already been inside handleCompoundSelector.
         return std::nullopt;
       }
     }
@@ -352,8 +255,6 @@ private:
   }
 
   std::optional<ComplexSelector> handleRelativeSelector() {
-    // See https://www.w3.org/TR/selectors-4/#parse-relative-selector
-    // <relative-selector> = <combinator>? <complex-selector>
     const auto maybeCombinator = handleCombinator();
     const Combinator combinator = maybeCombinator.value_or(Combinator::Descendant);
 
@@ -379,8 +280,9 @@ private:
   }
 
   CompoundEntryStatus parseCompoundColonEntry(CompoundSelector& result) {
-    // If there is a second <colon-token>, then it's a <pseudo-element-selector>.
-    // CSS Selectors Level 4 also permits single-colon `:first-line` and `:first-letter`.
+    // SPEC: Selectors 4, section 3.6.1 (Syntax): the CSS Level 1 and 2 pseudo-elements may also be
+    // written with one colon. Only `:first-line` and `:first-letter` are accepted here, not
+    // `:before` and `:after`.
     if (nextTokenIs<Token::Colon>(1)) {
       return appendCompoundEntry(result, handlePseudoElementSelector());
     }
@@ -428,8 +330,6 @@ private:
   }
 
   std::optional<CompoundSelector> handleCompoundSelector() {
-    // [ <type-selector>? <subclass-selector>*
-    //                    [ <pseudo-element-selector> <pseudo-class-selector>* ]* ]!
     CompoundSelector result;
     for (bool first = true;; first = false) {
       const CompoundEntryStatus status = parseCompoundSelectorEntry(result);
@@ -447,7 +347,6 @@ private:
   }
 
   std::optional<Combinator> handleCombinator() {
-    // <combinator> = '>' | '+' | '~' | [ '|' '|' ]
     if (const Token* token = next<Token>(); token && token->is<Token::Delim>()) {
       const Token::Delim& delim = token->get<Token::Delim>();
       switch (delim.value) {
@@ -466,14 +365,11 @@ private:
         case '|': {
           if (const Token* second = next<Token>(1);
               second && second->is<Token::Delim>() && second->get<Token::Delim>().value == '|') {
-            // Set only one '|' in the combinator data, but we actually parsed two.
             advance(2);
             return Combinator::Column;
           }
         }
-        default:
-          // No match, return nullopt below
-          break;
+        default: break;
       }
     }
 
@@ -486,10 +382,14 @@ private:
                                   : TypeSelector::DeriveNamespaceMatch(namespacePrefix);
   }
 
+  /**
+   * Parse `<ns-prefix> '*'` or `<wq-name>`, whichever \p token starts.
+   *
+   * @param token The next token, which starts the type selector.
+   * @param prefixLength Number of tokens that a namespace prefix starting at \p token would have.
+   */
   std::optional<TypeSelector> handleTypeSelectorWithPrefix(const Token& token,
                                                            size_t prefixLength) {
-    // To disambiguate between <wq-name> and <ns-prefix>, we need to look ahead for a '*' after
-    // the <ns-prefix>.
     if (!nextTokenIs<Token::Whitespace>(1) && nextDelimIs('*', prefixLength)) {
       auto maybeNsPrefix = handleNsPrefix();
       if (maybeNsPrefix.has_value()) {
@@ -513,17 +413,10 @@ private:
   }
 
   std::optional<TypeSelector> handleTypeSelector() {
-    // <type-selector> = <wq-name> | <ns-prefix>? '*'
-    /* Use the following mapping to predict what rule is next:
-     *  <ident-token> | '|' | [ '*' '|' ] then <ident-token> -> PREDICT <wq-name>
-     *  <ident-token> | '|' | [ '*' '|' ] then '*' -> PREDICT <ns-prefix> '*'
-     *  '*' -> PREDICT '*'
-     */
     if (const Token* token = next<Token>()) {
-      size_t prefixLength = 0;  // Invalid if prefixLength is zero.
+      size_t prefixLength = 0;
 
       if (token->is<Token::Ident>()) {
-        // 2 since this would need to be <ident-token> '|' for a <ns-prefix>.
         prefixLength = 2;
       } else if (token->is<Token::Delim>()) {
         switch (token->get<Token::Delim>().value) {
@@ -563,7 +456,6 @@ private:
       return std::nullopt;
     }
 
-    // Parse the arguments for known pseudo-classes
     ParseResult<AnbMicrosyntaxParser::Result> anbParseResult =
         AnbMicrosyntaxParser::Parse(pseudoClass.argsIfFunction.value());
     if (anbParseResult.hasError()) {
@@ -589,7 +481,6 @@ private:
       return AnbValueAndSelector{anbResult.value,
                                  std::make_unique<Selector>(std::move(selectorResult.result()))};
     } else {
-      // Extra components, but parsing them is not supported. Discard the An+B value.
       addWarning(std::string("Extra components found in An+B microsyntax for pseudo-class :") +
                  pseudoClass.ident);
       return std::nullopt;
@@ -694,14 +585,6 @@ private:
   }
 
   std::optional<SubclassSelector> handleSubclassSelector() {
-    // <subclass-selector> = <id-selector> | <class-selector> |
-    //                       <attribute-selector> | <pseudo-class-selector>
-    /* Use the following mapping to predict what rule is next:
-     *  <hash-token> -> PREDICT <id-selector>
-     *  '.' -> PREDICT <class-selector>
-     *  <simple-block> -> PREDICT <attribute-selector>
-     *  ':' -> PREDICT <pseudo-class-selector>
-     */
     if (const Token* token = next<Token>()) {
       if (token->is<Token::Hash>()) {
         return handleIdSelector();
@@ -744,7 +627,6 @@ private:
       setError("Pseudo-elements are not allowed within :has()");
       return std::nullopt;
     }
-    // <pseudo-element-selector> = ':' <pseudo-class-selector>
     expectAndConsumeToken<Token::Colon>();
 
     if (auto maybePseudoClass = handlePseudoClassSelector()) {
@@ -752,13 +634,11 @@ private:
       result.argsIfFunction = std::move(maybePseudoClass.value().argsIfFunction);
       return result;
     } else {
-      // Error is set by handlePseudoClassSelector.
       return std::nullopt;
     }
   }
 
   std::optional<RcString> handleNsPrefix() {
-    // <ns-prefix> = [ <ident-token> | '*' ]? '|'
     RcString ns = "";
 
     if (const Token* token = next<Token>()) {
@@ -780,13 +660,6 @@ private:
   }
 
   std::optional<WqName> handleWqName() {
-    // <wq-name> = <ns-prefix>? <ident-token>
-    /* Use the following mapping to predict what rule is next:
-     *  <ident-token> then '|' -> PREDICT <ns-prefix> <ident-token>
-     *  '|' -> PREDICT <ns-prefix> <ident-token>
-     *  '*' -> PREDICT <ns-prefix> <ident-token>
-     *  <ident-token> -> PREDICT <ident-token>
-     */
     static constexpr const char* kInvalidTokenError =
         "Expected ident, '*' or '|' or '*' when parsing name";
 
@@ -805,9 +678,9 @@ private:
     }
 
     RcString ns;
-    // Check for `ident|`, but exclude `ident|=` for attribute selectors, like `a[attr|=value]`.
+    // INVARIANT: `ident|=` is an attribute matcher, not a namespace prefix. Without this check
+    // `a[attr|=value]` does not parse.
     if ((isIdent && nextDelimIs('|', 1) && !nextDelimIs('=', 2)) || isDelim) {
-      // If the next token is a delim, as a precondition it is either '|' or '*'.
       if (isDelim && token->get<Token::Delim>().value != '|' &&
           token->get<Token::Delim>().value != '*') {
         setError(kInvalidTokenError);
@@ -816,7 +689,6 @@ private:
 
       auto maybeNsPrefix = handleNsPrefix();
       if (!maybeNsPrefix) {
-        // Error is set by handleNsPrefix.
         return std::nullopt;
       }
 
@@ -833,19 +705,16 @@ private:
     return std::nullopt;
   }
 
+  /// Parse `<id-selector>`. Selectors 4, section 16 (Grammar) requires the hash to be an
+  /// identifier. This is not checked, so `#1a` is accepted.
   IdSelector handleIdSelector() {
-    // <id-selector> = <hash-token>
     assert(nextTokenIs<Token::Hash>());
-    // TODO: Is this limited to a specific hash type?
-    // https://www.w3.org/TR/selectors-4/#id-selectors says the value must be a valid identifier, so
-    // Hash::Type::Id should be set. Confirm and determine how to propagate failure to match.
     IdSelector result{next<Token>()->get<Token::Hash>().name};
     advance();
     return result;
   }
 
   std::optional<ClassSelector> handleClassSelector() {
-    // <class-selector> = '.' <ident-token>
     expectAndConsumeDelim('.');
     if (const Token* token = next<Token>()) {
       if (token->is<Token::Ident>()) {
@@ -860,12 +729,6 @@ private:
   }
 
   std::optional<PseudoClassSelector> handlePseudoClassSelector() {
-    // <pseudo-class-selector> = ':' <ident-token> |
-    //                           ':' <function-token> <any-value> ')'
-    /* Use the following mapping to predict what rule is next:
-     *  ':' <ident-token> -> PREDICT ':' <ident-token>
-     *  ':' <function-token> -> PREDICT ':' <function-token> <any-value> ')'
-     */
     expectAndConsumeToken<Token::Colon>();
     if (const Token* token = next<Token>()) {
       if (token->is<Token::Ident>()) {
@@ -878,7 +741,7 @@ private:
       assert(f && "Next token must be function");
 
       PseudoClassSelector result{f->name};
-      result.argsIfFunction = f->values;  // NOTE: Copies vector.
+      result.argsIfFunction = f->values;
 
       advance();
       return std::move(result);
@@ -889,10 +752,6 @@ private:
   }
 
   std::optional<AttributeSelector> handleAttributeSelector() {
-    // <attribute-selector> = '[' <whitespace-token>? <wq-name> <whitespace-token>? ']' |
-    //                        '[' <whitespace-token>? <wq-name> <whitespace-token>? <attr-matcher>
-    //                            <whitespace-token>? [ <string-token> | <ident-token> ]
-    //                            <whitespace-token>? <attr-modifier>? <whitespace-token>? ']'
     const SimpleBlock* block = next<SimpleBlock>();
     assert(block && "The next component must be a SimpleBlock as a precondition");
 
@@ -918,12 +777,8 @@ private:
       return std::move(result);
     }
 
-    // Look for the remaining blocks:
-    // <attr-matcher> <whitespace-token>? [ <string-token> | <ident-token> ] <whitespace-token>?
-    // <attr-modifier>? <whitespace-token>?
     std::optional<AttrMatcher> maybeAttrMatcher = subparser.handleAttrMatcher();
     if (!maybeAttrMatcher) {
-      // Requires that an error was set internally in handleAttrMatcher.
       setError(std::move(subparser).getError().value());
       return std::nullopt;
     }
@@ -955,7 +810,6 @@ private:
 
     subparser.skipWhitespace();
 
-    // Look for an <attr-modifier>, which is just an ident token with a 'i' or 's'.
     if (const Token* token = subparser.next<Token>(); token) {
       if (token->is<Token::Ident>()) {
         const RcString& value = token->get<Token::Ident>().value;
@@ -985,8 +839,6 @@ private:
   }
 
   std::optional<AttrMatcher> handleAttrMatcher() {
-    // <attr-matcher> = [ '~' | '|' | '^' | '$' | '*' ]? '='
-
     const auto tokenToAttrMatcher = [](const Token* token) -> std::optional<AttrMatcher> {
       if (token && token->is<Token::Delim>()) {
         switch (token->get<Token::Delim>().value) {
@@ -1007,10 +859,6 @@ private:
       advance();
 
       if (result.value() == AttrMatcher::Eq) {
-        // For '=', there can't be any subsequent tokens.
-
-        // However if there is a delim *after* the '=', it should be before. Output a helpful
-        // message.
         std::string foundStr;
         if (auto maybeDelim = peekNextDelim()) {
           if (IsAsciiPrintable(maybeDelim.value())) {
@@ -1030,11 +878,9 @@ private:
           return std::nullopt;
         }
 
-        // Otherwise the '=' is valid and means equals by itself.
         return result;
       }
 
-      // Look for the second token, which must be an '='.
       if (tryConsumeDelim('=')) {
         return result;
       } else {
@@ -1046,7 +892,6 @@ private:
       }
     }
 
-    // Fallback to a generic message.
     setError("Expected attribute matcher ('~=', '|=', '^=', '$=', '*=', or '=')");
     return std::nullopt;
   }
@@ -1054,11 +899,6 @@ private:
   std::optional<ParseDiagnostic>&& getError() && { return std::move(error_); }
 
 private:
-  // Thin wrappers around `stream_`. These preserve the call-site grammar the
-  // selector parser was written against while routing all cursor state through
-  // the shared `ComponentValueStream` abstraction - the goal is that any
-  // cursor/peek/advance bookkeeping lives in exactly one place (the stream)
-  // and not re-implemented per subparser via span arithmetic.
   bool isEOF() const { return stream_.isEOF(); }
 
   bool tryConsumeDelim(char value) {

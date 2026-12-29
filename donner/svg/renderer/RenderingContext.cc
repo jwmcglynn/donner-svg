@@ -27,6 +27,7 @@
 #include "donner/svg/components/CurrentView.h"
 #include "donner/svg/components/DirtyFlagsComponent.h"
 #include "donner/svg/components/DocumentMedia.h"
+#include "donner/svg/components/DocumentResourceFamilyBudget.h"
 #include "donner/svg/components/ElementTypeComponent.h"
 #include "donner/svg/components/FontMetricDependenciesComponent.h"
 #include "donner/svg/components/FontPaintDependenciesComponent.h"
@@ -39,8 +40,7 @@
 #include "donner/svg/components/animation/AnimationBaseValue.h"
 #include "donner/svg/components/animation/AnimationSystem.h"
 #include "donner/svg/components/animation/AnimationValueMath.h"
-#include "donner/svg/components/filter/FilterComponent.h"
-#include "donner/svg/components/filter/FilterSystem.h"
+#include "donner/svg/components/filter/FilterSupport.h"
 #include "donner/svg/components/layout/LayoutSystem.h"
 #include "donner/svg/components/layout/SizedElementComponent.h"
 #include "donner/svg/components/layout/SymbolComponent.h"
@@ -96,6 +96,7 @@
 #include "donner/svg/renderer/ExternalUseStyleRetention.h"
 #include "donner/svg/renderer/ImportedGradients.h"
 #include "donner/svg/renderer/RetainedRenderTreeUpdate.h"
+#include "donner/svg/text/BitmapGlyphSilhouette.h"
 #include "donner/svg/text/GraphemeBreak.h"
 #include "donner/svg/text/TextEngine.h"
 
@@ -241,9 +242,12 @@ std::optional<ClipGeometry> PrepareClipGeometry(EntityHandle entity, bool enforc
   return ClipGeometry{ShapeSystem::geometryHandle(entity), textEntity, path, style, isText};
 }
 
-/// Removes every computed clip path together with the clip geometry and record lists shared
-/// between them.
+/// Removes every computed clip path together with the clip geometry, record lists and bitmap
+/// silhouette limits shared between them.
 void ClearComputedClipPaths(Registry& registry) {
+#ifdef DONNER_TEXT_ENABLED
+  registry.ctx().erase<BitmapSilhouetteBudget>();
+#endif
   registry.clear<ComputedClipPathsComponent>();
   registry.clear<SharedClipGeometryComponent>();
   registry.clear<SharedClipPathsComponent>();
@@ -514,18 +518,18 @@ public:
     return !conditional || EvaluateConditionalProcessing(*conditional, conditionalContext());
   }
 
-  /// Instantiate one tree entity and retain only the state needed while its
-  /// children are traversed. Keeping this large operation out of the recursive
-  /// DFS bounds native/WASM call-frame usage on browsers with small stacks.
   std::optional<ResolvedFilterEffect> resolveElementFilter(
       EntityHandle dataHandle, bool hasFilterEffect,
       const std::vector<FilterEffect>& filterEffects) {
     if (!hasFilterEffect || dataHandle.get<ElementTypeComponent>().type() == ElementType::Mask) {
       return std::nullopt;
     }
-    return resolveFilter(dataHandle, filterEffects);
+    return ResolveFilterEffects(dataHandle, filterEffects);
   }
 
+  /// Instantiate one tree entity and retain only the state needed while its
+  /// children are traversed. Keeping this large operation out of the recursive
+  /// DFS bounds native/WASM call-frame usage on browsers with small stacks.
   std::optional<PreparedTraversalNode> prepareTraversalNode(Entity treeEntity) {
     // INVARIANT: Take the value out, so that it applies to this entity alone. Mask, pattern and
     // marker content is instantiated from inside this function, and it is not a text span of the
@@ -1824,10 +1828,16 @@ public:
     else if (auto* textEngine = registry_.ctx().find<TextEngine>()) {
       const auto& shared =
           sharedClipGeometry(textEntity, [&](std::vector<std::shared_ptr<const Path>>& paths) {
-            for (Path& glyphPath : textEngine->computedClipGlyphPaths(textEntity)) {
+            auto& budget = registry_.ctx().emplace<BitmapSilhouetteBudget>();
+            for (Path& glyphPath : textEngine->computedClipGlyphPaths(textEntity, budget)) {
               if (!glyphPath.empty()) {
                 paths.push_back(std::make_shared<const Path>(std::move(glyphPath)));
               }
+            }
+            // INVARIANT: every clip child has a record. A nested clip without records clips
+            // nothing.
+            if (paths.empty()) {
+              paths.push_back(emptyClipGeometry_);
             }
           });
       for (const std::shared_ptr<const Path>& glyphPath : shared) {
@@ -2465,6 +2475,8 @@ public:
     return ResolvedClipPath{ResolvedReference{EntityHandle()}, ClipPathUnits::Default};
   }
 
+  /// Whether resolving \p maskHandle would recurse, because it or the mask of its own `mask`
+  /// property is active, or because the reference depth limit is reached.
   bool maskHasDirectCycle(EntityHandle maskHandle) const {
     const Entity maskElement = maskHandle.entity();
     if (activeMaskElements_.count(maskElement) ||
@@ -2590,30 +2602,20 @@ public:
         resolveMarkerLengths(dataHandle, resolvedRef->handle)};
   }
 
-  ResolvedFilterEffect resolveFilter(EntityHandle dataHandle,
-                                     const std::vector<FilterEffect>& filters) {
-    // INVARIANT: Resolve a single element reference here. Only the resolved reference carries the
-    // filter region of the `<filter>` element.
-    if (filters.size() == 1 && filters.front().is<FilterEffect::ElementReference>()) {
-      const FilterEffect::ElementReference& ref =
-          filters.front().get<FilterEffect::ElementReference>();
-
-      if (auto resolvedRef = ref.reference.resolve(*dataHandle.registry());
-          resolvedRef && HasSvgNamespace(*dataHandle.registry(), *resolvedRef) &&
-          resolvedRef->handle.all_of<FilterComponent>()) {
-        return resolvedRef.value();
-      } else {
-        return std::vector<FilterEffect>();
-      }
+private:
+  static std::shared_ptr<DocumentResourceFamilyBudget> EnsureResourceFamily(Registry& registry) {
+    auto& family = registry.ctx().emplace<DocumentResourceFamilyContext>().budget;
+    if (!family) {
+      family = std::make_shared<DocumentResourceFamilyBudget>();
     }
-
-    return filters;
+    return family;
   }
 
-private:
   // NOLINTNEXTLINE(cppcoreguidelines-avoid-const-or-ref-data-members)
   Registry& registry_;  //!< Registry being operated on for rendering..
-  /// Geometry of group marker records, which carry no path of their own.
+  /// Covers preparations outside a draw. During a draw it joins the epoch of the draw.
+  ScopedClipBitmapDecodeEpoch clipBitmapDecodeEpoch_{EnsureResourceFamily(registry_)};
+  /// Geometry of group markers and of text without glyph shapes, which have no path of their own.
   const std::shared_ptr<const Path> emptyClipGeometry_ = std::make_shared<const Path>();
   CircleClipGeometryBudget circleClipBudget_;  //!< Shared by all basic-shape clips in this pass.
   bool verbose_;                               //!< If true, enable verbose logging.
@@ -3033,6 +3035,7 @@ bool RenderingContext::instantiateRenderTreeInterruptibly(bool verbose,
 
   if (IsRenderTreeCurrent(renderState, hasDirtyEntities)) {
     renderState.counters.contentFrameOnlyPrepares += contentFrames.any() ? 1 : 0;
+    ReportOmittedFilters(registry_, warningSink);
     return true;
   }
   const StyleResourceBudget::ScopedOccurrenceWork preparationStyleWork(registry_);
@@ -3060,6 +3063,7 @@ bool RenderingContext::instantiateRenderTreeInterruptibly(bool verbose,
   renderState.needsInstanceRebuild = false;
   renderState.hasBeenBuilt = true;
   renderState.markPreRenderQueriesCurrent();
+  ReportOmittedFilters(registry_, warningSink);
   return true;
 }
 
@@ -3607,12 +3611,22 @@ bool RenderingContext::HitGeometry::contains(const Vector2d& point, const Path* 
 }
 
 namespace {
+/// Whether the fill of content painted with \p properties receives pointer events.
+bool HitTestsFill(const HitTestConfig& config, const PropertyRegistry& properties) {
+  return config.testFill &&
+         (!config.requirePaintedFill || properties.fill.get().value() != PaintServer::None());
+}
+
+/// Whether the stroke of content painted with \p properties receives pointer events.
+bool HitTestsStroke(const HitTestConfig& config, const PropertyRegistry& properties) {
+  return config.testStroke &&
+         (!config.requirePaintedStroke || properties.stroke.get().value() != PaintServer::None());
+}
+
 void ConfigureHitPaint(Registry& registry, Entity entity, const ComputedStyleComponent& style,
                        const HitTestConfig& config, RenderingContext::HitGeometry& geometry) {
-  const bool fillPainted = style.properties()->fill.get().value() != PaintServer::None();
-  const bool strokePainted = style.properties()->stroke.get().value() != PaintServer::None();
-  geometry.testFill = config.testFill && (!config.requirePaintedFill || fillPainted);
-  geometry.testStroke = config.testStroke && (!config.requirePaintedStroke || strokePainted);
+  geometry.testFill = HitTestsFill(config, *style.properties());
+  geometry.testStroke = HitTestsStroke(config, *style.properties());
   const EntityHandle handle(registry, entity);
   if (geometry.testStroke) {
     geometry.stroke = SolidStrokeStyle(
@@ -4525,6 +4539,194 @@ struct CapturedClipByteBudget {
 
 }  // namespace
 
+#ifdef DONNER_TEXT_ENABLED
+namespace {
+
+/// Returns the text of \p textRoot if a descendant element owns some of it, otherwise null.
+const ComputedTextComponent* TextOwnedByDescendants(EntityHandle textRoot) {
+  const auto* text = textRoot.try_get<ComputedTextComponent>();
+  const bool hasDescendantText =
+      text != nullptr && std::ranges::any_of(text->spans, [&](const auto& span) {
+        return span.sourceEntity != textRoot.entity();
+      });
+  return hasDescendantText ? text : nullptr;
+}
+
+/// Whether text owned by \p entity receives pointer events under its own computed style.
+/// \p pseudoStyle is the style that a `::first-line` or `::first-letter` rule paints the text with,
+/// or null if the text has the style of \p entity.
+bool TextReceivesPointerEvents(Registry& registry, Entity entity,
+                               const PropertyRegistry* pseudoStyle) {
+  ParseWarningSink sink = ParseWarningSink::Disabled();
+  const auto& style = StyleSystem().computeStyle(EntityHandle(registry, entity), sink);
+  const PointerEvents pointerEvents = style.properties()->pointerEvents.get().value();
+  if (pointerEvents == PointerEvents::None) {
+    return false;
+  }
+  if (pointerEvents == PointerEvents::BoundingBox) {
+    return true;
+  }
+  const HitTestConfig config = configFromPointerEvents(pointerEvents);
+  if (config.requireVisible &&
+      style.properties()->visibility.get().value() != Visibility::Visible) {
+    return false;
+  }
+  const PropertyRegistry& paint = pseudoStyle != nullptr ? *pseudoStyle : *style.properties();
+  return HitTestsFill(config, paint) || HitTestsStroke(config, paint);
+}
+
+/// Decides for one point which of the elements that have a character cell there are hit.
+class TextHitFilter {
+public:
+  /// Creates a filter for \p point, in document coordinates, in the text rendered by \p textRoot.
+  TextHitFilter(Registry& registry, Entity textRoot, const Vector2d& point)
+      : registry_(registry), textRoot_(textRoot), point_(point) {}
+
+  /// Whether text owned by \p content receives pointer events and is not clipped away.
+  /// \p pseudoStyle is the pseudo-element style that paints the text, or null if it has none.
+  bool accepts(Entity content, const PropertyRegistry* pseudoStyle) {
+    return content != entt::null && TextReceivesPointerEvents(registry_, content, pseudoStyle) &&
+           isInsideClips(content);
+  }
+
+private:
+  /// Whether the point is inside the clips of \p content and its ancestors below the text root.
+  bool isInsideClips(Entity content) {
+    bool inside = true;
+    std::vector<Entity> pending;
+    for (Entity current = content; current != entt::null && current != textRoot_;) {
+      if (const auto known = insideClips_.find(current); known != insideClips_.end()) {
+        inside = known->second;
+        break;
+      }
+      pending.push_back(current);
+      const auto* tree = registry_.try_get<donner::components::TreeComponent>(current);
+      current = tree != nullptr ? tree->parent() : Entity(entt::null);
+    }
+    for (const Entity entity : pending | std::views::reverse) {
+      inside = inside && isInsideOwnClip(entity);
+      insideClips_.emplace(entity, inside);
+    }
+    return inside;
+  }
+
+  bool isInsideOwnClip(Entity entity) const {
+    const std::optional<RenderingContext::HitClip> clip = BuildHitClipForEntity(registry_, entity);
+    return !clip || HitClipContainsPoint(*clip, point_);
+  }
+
+  Registry& registry_;
+  Entity textRoot_;
+  Vector2d point_;
+  /// INVARIANT: Holds the result for every element visited so far, its ancestors' clips included,
+  /// so that one query tests each clip at most once.
+  std::unordered_map<Entity, bool> insideClips_;
+};
+
+}  // namespace
+#endif
+
+Entity RenderingContext::textContentAt(Entity hit, [[maybe_unused]] const Vector2d& point) {
+#ifdef DONNER_TEXT_ENABLED
+  const auto* instance = registry_.try_get<RenderingInstanceComponent>(hit);
+  const auto* textEngine = registry_.ctx().find<TextEngine>();
+  if (instance == nullptr || textEngine == nullptr) {
+    return hit;
+  }
+  const EntityHandle textRoot = instance->dataHandle(registry_);
+  const ComputedTextComponent* text = TextOwnedByDescendants(textRoot);
+  if (text == nullptr) {
+    return hit;
+  }
+  const StyleResourceBudget::ScopedOccurrenceWork queryStyleWork(registry_);
+  std::optional<TextStyleContext> instanceStyles;
+  if (registry_.all_of<ShadowEntityComponent>(hit)) {
+    instanceStyles = BuildShadowTextStyleContext(registry_, hit, *text);
+    if (!instanceStyles) {
+      return hit;
+    }
+  }
+
+  // SPEC: SVG 2 section 15.6, The 'pointer-events' property: text is hit-tested on a character cell
+  // basis, and each text content element's own value decides whether its cells receive events.
+  const Transform2d entityFromDocumentTransform =
+      LayoutSystem().getEntityFromWorldTransform(EntityHandle(registry_, hit)).inverse();
+  TextHitFilter filter(registry_, hit, point);
+  for (const TextEngine::TextHit& textHit : textEngine->textSourcesAtPosition(
+           textRoot, entityFromDocumentTransform.transformPosition(point),
+           instanceStyles ? &*instanceStyles : nullptr)) {
+    const Entity content =
+        instanceStyles ? instanceStyles->styleEntityFor(textHit.source) : textHit.source;
+    if (filter.accepts(content, textHit.pseudoStyle.get())) {
+      return content;
+    }
+  }
+#endif
+  return hit;
+}
+
+namespace {
+
+/// Get the `<text>` that a `<tspan>`, `<textPath>` or `<a>` is content of, or `entt::null`. Most
+/// content of a text has no rendering instance of its own.
+Entity TextWithContent(const Registry& registry, Entity element) {
+  for (Entity current = element; current != entt::null;
+       current = registry.get<donner::components::TreeComponent>(current).parent()) {
+    const auto* component = registry.try_get<ElementTypeComponent>(current);
+    const ElementType type = component ? component->type() : ElementType::Unknown;
+    if (type == ElementType::Text) {
+      return current != element ? current : Entity(entt::null);
+    }
+    if (type != ElementType::TSpan && type != ElementType::TextPath && type != ElementType::A) {
+      break;
+    }
+  }
+  return entt::null;
+}
+
+/// Whether the reference of a `<textPath>` in \p text is in error, so that its content is not
+/// drawn.
+bool IsTextPathFailed(const Registry& registry, Entity text, Entity textPath) {
+  const auto textPathOf = [&](Entity element) {
+    while (element != entt::null && !registry.all_of<TextPathComponent>(element)) {
+      element = registry.get<donner::components::TreeComponent>(element).parent();
+    }
+    return element;
+  };
+  const auto* computed = registry.try_get<ComputedTextComponent>(text);
+  return computed != nullptr && std::ranges::any_of(computed->spans, [&](const auto& span) {
+           return span.textPathFailed && textPathOf(span.sourceEntity) == textPath;
+         });
+}
+
+}  // namespace
+
+bool RenderingContext::isRendered(Entity element) {
+  ParseWarningSink disabledSink = ParseWarningSink::Disabled();
+  instantiateRenderTree(false, disabledSink);
+
+  if (const Entity text = TextWithContent(registry_, element); text != entt::null) {
+    const auto& documentContext = registry_.ctx().get<SVGDocumentContext>();
+    const ConditionalProcessingContext conditionalContext{
+        .userLanguages = documentContext.userLanguages,
+        .supportedExtensions = documentContext.supportedExtensions};
+    bool isHidden = !registry_.all_of<RenderingInstanceComponent>(text);
+    for (Entity current = element; current != text;
+         current = registry_.get<donner::components::TreeComponent>(current).parent()) {
+      isHidden = IsTextHidden(EntityHandle(registry_, current), isHidden, conditionalContext) ||
+                 (registry_.all_of<TextPathComponent>(current) &&
+                  IsTextPathFailed(registry_, text, current));
+    }
+    return !isHidden;
+  }
+
+  const ElementType type = registry_.get<ElementTypeComponent>(element).type();
+  const auto* behavior = registry_.try_get<RenderingBehaviorComponent>(element);
+  return registry_.all_of<RenderingInstanceComponent>(element) && type != ElementType::TSpan &&
+         type != ElementType::TextPath &&
+         (behavior == nullptr || behavior->behavior != RenderingBehavior::ShadowOnlyChildren);
+}
+
 std::optional<std::vector<RenderingContext::HitRecord>> RenderingContext::captureHitGeometry(
     std::size_t maximumRecords, std::size_t maximumPathBytes) {
   ParseWarningSink sink = ParseWarningSink::Disabled();
@@ -4855,32 +5057,70 @@ void ScanTextChunkRange(const Registry& registry, Entity cur, const TextComponen
   }
 }
 
-void CollectFirstLetterCandidatesRecursive(Registry& registry, Entity cur, bool isRoot,
-                                           std::unordered_set<Entity>& out,
-                                           FirstLetterCandidateState& state,
-                                           FirstLetterScanCache& cache) {
-  if (state.done || IsHiddenForFirstLetterScan(registry, cur, isRoot, cache)) {
-    return;
+/// An element whose children \ref CollectFirstLetterCandidates still has to visit.
+struct FirstLetterScanFrame {
+  Entity entity = entt::null;     ///< Element with a \ref TextComponent.
+  Entity nextChild = entt::null;  ///< Next child to visit, or null after the last one.
+  std::size_t chunkBegin = 0;     ///< First text chunk that was not scanned yet.
+};
+
+/// Start the scan of \p cur. Returns nothing if its text and children do not count.
+std::optional<FirstLetterScanFrame> EnterFirstLetterScanFrame(Registry& registry, Entity cur,
+                                                              bool isRoot,
+                                                              std::unordered_set<Entity>& out,
+                                                              FirstLetterCandidateState& state,
+                                                              FirstLetterScanCache& cache) {
+  if (IsHiddenForFirstLetterScan(registry, cur, isRoot, cache)) {
+    return std::nullopt;
   }
   const auto* text = registry.try_get<TextComponent>(cur);
   if (!text) {
-    return;
+    return std::nullopt;
   }
   if (text->textChunks.empty()) {
     ScanDirectTextForFirstLetter(registry, cur, text->text, out, state);
   }
-  std::size_t chunkBegin = 0;
-  ForAllChildrenSplittingText(EntityHandle(registry, cur), [&](EntityHandle child) {
+  return FirstLetterScanFrame{
+      .entity = cur,
+      .nextChild = NextChildSplittingText(registry, cur, /*fromParent=*/true),
+  };
+}
+
+/// Add the elements whose text is part of the first letter of \p textRootEntity to \p out. Visits
+/// text and child elements in document order until \p state is done.
+void CollectFirstLetterCandidates(Registry& registry, Entity textRootEntity,
+                                  std::unordered_set<Entity>& out, FirstLetterCandidateState& state,
+                                  FirstLetterScanCache& cache) {
+  std::vector<FirstLetterScanFrame> stack;
+  if (const auto root =
+          EnterFirstLetterScanFrame(registry, textRootEntity, /*isRoot=*/true, out, state, cache)) {
+    stack.push_back(*root);
+  }
+
+  while (!stack.empty() && !state.done) {
+    FirstLetterScanFrame& frame = stack.back();
+    const auto& text = registry.get<TextComponent>(frame.entity);
+    const Entity child = frame.nextChild;
+    const std::size_t chunkEnd =
+        child != entt::null
+            ? FirstChunkAfterChild(text, EntityHandle(registry, child), frame.chunkBegin)
+            : text.textChunks.size();
+    ScanTextChunkRange(registry, frame.entity, text, frame.chunkBegin, chunkEnd, out, state);
+    if (child == entt::null) {
+      stack.pop_back();
+      continue;
+    }
     if (state.done) {
       return;
     }
-    const std::size_t chunkEnd = FirstChunkAfterChild(*text, child, chunkBegin);
-    ScanTextChunkRange(registry, cur, *text, chunkBegin, chunkEnd, out, state);
-    CollectFirstLetterCandidatesRecursive(registry, child.entity(), /*isRoot=*/false, out, state,
-                                          cache);
-    chunkBegin = chunkEnd;
-  });
-  ScanTextChunkRange(registry, cur, *text, chunkBegin, text->textChunks.size(), out, state);
+
+    frame.chunkBegin = chunkEnd;
+    frame.nextChild = NextChildSplittingText(registry, child, /*fromParent=*/false);
+    if (const auto childFrame =
+            EnterFirstLetterScanFrame(registry, child, /*isRoot=*/false, out, state, cache)) {
+      stack.push_back(*childFrame);
+    }
+  }
 }
 
 /// Returns the cached set of light-tree entities that may participate in `::first-letter` for
@@ -4901,8 +5141,7 @@ const std::unordered_set<Entity>& GetFirstLetterCandidateEntities(
     return it->second;
   }
   FirstLetterCandidateState state;
-  CollectFirstLetterCandidatesRecursive(registry, textRootEntity, /*isRoot=*/true, it->second,
-                                        state, cache);
+  CollectFirstLetterCandidates(registry, textRootEntity, it->second, state, cache);
   return it->second;
 }
 
@@ -5363,9 +5602,7 @@ bool RenderingContext::instantiateComputedSubsystems(ParseWarningSink& warningSi
       [](Registry& reg, ParseWarningSink& sink) {
         PaintSystem().instantiateAllComputedComponents(reg, sink);
       },
-      [](Registry& reg, ParseWarningSink& sink) {
-        FilterSystem().instantiateAllComputedComponents(reg, sink);
-      },
+      [](Registry& reg, ParseWarningSink& sink) { InstantiateComputedFilters(reg, sink); },
   };
 
   for (const PhaseFn phase : kPhases) {

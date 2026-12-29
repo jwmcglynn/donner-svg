@@ -101,7 +101,6 @@ public:
       return {kUnicodeReplacementCharacter, 1};
     }
 
-    // Validate continuation bytes
     for (int i = 1; i < codepointSize; ++i) {
       if ((str[i] & 0b11000000) != 0b10000000) {
         return {kUnicodeReplacementCharacter, 1};
@@ -124,13 +123,13 @@ public:
       default: return {kUnicodeReplacementCharacter, 1};
     }
 
-    // Check for overlong sequences
+    // SPEC: RFC 3629, section 3 (UTF-8 definition): decoders must protect against overlong
+    // sequences, such as C0 80 for U+0000. They would let a character pass checks on the bytes.
     if ((codepointSize == 2 && codepoint < 0x80) || (codepointSize == 3 && codepoint < 0x800) ||
         (codepointSize == 4 && codepoint < 0x10000)) {
       return {kUnicodeReplacementCharacter, 1};
     }
 
-    // Check for invalid codepoints
     if (!IsValidCodepoint(codepoint)) {
       return {kUnicodeReplacementCharacter, 1};
     }
