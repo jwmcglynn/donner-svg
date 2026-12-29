@@ -1663,6 +1663,122 @@ TEST(SVGDocument, AttributePayloadCountsQualifiedNameBytesAtBoundary) {
   EXPECT_EQ(rejectedBudget->securityStats().attributeBytes, 2112u);
 }
 
+/// A way to put a new element into `#to`, which has the child `#old`.
+struct BudgetInsertionCase {
+  std::string_view name;
+  Expected<void, DomError> (*insert)(SVGDocument& document, SVGElement to, const SVGElement& added);
+};
+
+void PrintTo(const BudgetInsertionCase& value, std::ostream* os) {
+  *os << value.name;
+}
+
+/// The budget counts the attributes of the elements that are in the document. The second parameter
+/// tells whether there is a source view.
+class AttributeBudgetTest : public testing::TestWithParam<std::tuple<BudgetInsertionCase, bool>> {
+protected:
+  /// Bytes for `x="1"`: 64 for each byte of the name and the value, and 128 for the attribute.
+  static constexpr std::size_t kAttributeBytes = 256;
+
+  void SetUp() override {
+    if (std::get<1>(GetParam())) {
+      auto attached = source::SourceView::Attach(document_);
+      ASSERT_TRUE(attached.has_value()) << attached.error().message;
+      view_.emplace(std::move(*attached));
+    }
+  }
+
+  std::size_t attributeBytes() {
+    return document_.registry()
+        .ctx()
+        .get<components::ParsedPayloadResourceBudget>()
+        .securityStats()
+        .attributeBytes;
+  }
+
+  /// A `<g>` with a `<rect>`, which have an attribute each.
+  SVGElement newGroup() {
+    SVGGElement group = SVGGElement::Create(document_);
+    SVGRectElement rect = SVGRectElement::Create(document_);
+    EXPECT_THAT(group.setAttribute("x", "1"), Succeeds());
+    EXPECT_THAT(rect.setAttribute("x", "1"), Succeeds());
+    EXPECT_THAT(group.appendChild(rect), Succeeds());
+    return group;
+  }
+
+  Expected<void, DomError> insert(const SVGElement& element) {
+    return std::get<0>(GetParam())
+        .insert(document_, document_.querySelector("#to").value(), element);
+  }
+
+  SVGDocument document_ =
+      ParseSVG(R"(<svg xmlns="http://www.w3.org/2000/svg"><g id="to"><path/></g></svg>)");
+  std::optional<source::SourceView> view_;
+};
+
+TEST_P(AttributeBudgetTest, CountsAnElementWhileItIsInTheDocument) {
+  const std::size_t before = attributeBytes();
+  SVGElement group = newGroup();
+  EXPECT_THAT(attributeBytes(), Eq(before));
+
+  EXPECT_THAT(insert(group), Succeeds());
+  EXPECT_THAT(attributeBytes(), Eq(before + 2 * kAttributeBytes));
+
+  EXPECT_THAT(document_.svgElement().appendChild(group), Succeeds());
+  EXPECT_THAT(attributeBytes(), Eq(before + 2 * kAttributeBytes));
+
+  group.remove();
+  EXPECT_THAT(attributeBytes(), Eq(before));
+
+  EXPECT_THAT(document_.svgElement().appendChild(group), Succeeds());
+  EXPECT_THAT(attributeBytes(), Eq(before + 2 * kAttributeBytes));
+}
+
+TEST_P(AttributeBudgetTest, DoesNotCountTheStyleOfARemovedElement) {
+  const std::size_t before = attributeBytes();
+  SVGElement group = newGroup();
+  group.updateStyle("fill:red");
+  EXPECT_THAT(attributeBytes(), Eq(before));
+
+  EXPECT_THAT(insert(group), Succeeds());
+  EXPECT_THAT(attributeBytes(), testing::Gt(before + 2 * kAttributeBytes));
+
+  group.remove();
+  group.updateStyle("fill:blue");
+  EXPECT_THAT(attributeBytes(), Eq(before));
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    SVGDocument, AttributeBudgetTest,
+    testing::Combine(
+        testing::Values(
+            BudgetInsertionCase{"AppendChild",
+                                [](SVGDocument&, SVGElement to, const SVGElement& added) {
+                                  return to.appendChild(added);
+                                }},
+            BudgetInsertionCase{"InsertBefore",
+                                [](SVGDocument&, SVGElement to, const SVGElement& added) {
+                                  return to.insertBefore(added, to.firstChild());
+                                }},
+            BudgetInsertionCase{"ReplaceChild",
+                                [](SVGDocument&, SVGElement to, const SVGElement& added) {
+                                  return to.replaceChild(added, to.firstChild().value());
+                                }},
+            BudgetInsertionCase{"InsertElement",
+                                [](SVGDocument& document, SVGElement to,
+                                   const SVGElement& added) -> Expected<void, DomError> {
+                                  if (!document.insertElement(to, added).applied) {
+                                    return Unexpected(
+                                        DomError{DomErrorType::OperationError, "Not inserted"});
+                                  }
+                                  return {};
+                                }}),
+        testing::Bool()),
+    [](const auto& info) {
+      return std::string(std::get<0>(info.param).name) +
+             (std::get<1>(info.param) ? "_Source" : "_NoSource");
+    });
+
 /// An element move whose moved children have no public handle.
 struct MoveWithoutHandlesCase {
   std::string_view name;
