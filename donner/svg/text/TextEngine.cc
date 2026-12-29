@@ -13344,7 +13344,7 @@ bool IsMarkOrJoiner(uint32_t codepoint) {
     return true;
   }
 #endif
-  return isNonSpacing(codepoint);
+  return IsNonSpacingCodepoint(codepoint);
 }
 
 /// Returns the number of characters in \p text that take a part of a shared cluster's advance.
