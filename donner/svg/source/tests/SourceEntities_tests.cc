@@ -322,6 +322,24 @@ INSTANTIATE_TEST_SUITE_P(
                                false}),
     CaseName<testing::TestParamInfo<SubsetCase>>);
 
+/// The text that a new view would write has no doctype, but without a view the document keeps what
+/// it knows about the one in its file.
+TEST(SourceEntities, FailedAttachKeepsTheDoctype) {
+  SourceView::Options options;
+  options.maxAttributesPerElement = 1;
+  std::optional<SourceView> opened = OpenView(std::string(kDoctype) + InSvg("<g/>"), options);
+  SVGDocument document = opened->document();
+  opened.reset();
+  SVGElement root = document.svgElement();
+  root.removeAttribute("xmlns");
+  ASSERT_THAT(root.setAttribute("id", "s"), Succeeds());
+  ASSERT_THAT(document.xmlDocument().declaresDoctypeInternalSubset(), testing::IsTrue());
+
+  EXPECT_THAT(SourceView::Attach(document), testing::Not(Succeeds()));
+
+  EXPECT_THAT(document.xmlDocument().declaresDoctypeInternalSubset(), testing::IsTrue());
+}
+
 /// Quotes and tags in a comment or instruction of the doctype have no meaning.
 class CommentInDoctypeTest : public testing::TestWithParam<NoDoctypeCase> {};
 

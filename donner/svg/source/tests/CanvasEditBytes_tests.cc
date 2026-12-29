@@ -877,6 +877,61 @@ INSTANTIATE_TEST_SUITE_P(
             std::nullopt}),
     [](const testing::TestParamInfo<OutsideInsertCase>& info) { return info.param.name; });
 
+/// A document that had a view before gets a new one. It has nodes of all types next to its root.
+class OutsideOfAnAttachedRootTest : public testing::Test {
+protected:
+  static SVGDocument OpenWithoutView() {
+    SourceView view =
+        OpenView(std::string(kXmlDeclaration) + "<!--a--><?foo a?>" + std::string(kDoctype) +
+                 std::string(kStylesheet) + InSvg("<g/>") + "<!--b--><?foo b?>");
+    return view.document();
+  }
+
+  static constexpr std::string_view kStylesheet =
+      "<?xml-stylesheet type=\"text/css\" href=\"a.css\"?>";
+
+  SVGDocument document_ = OpenWithoutView();
+  Expected<SourceView, DomError> view_ = SourceView::Attach(document_);
+  xml::XMLDocument tree_ = document_.xmlDocument();
+};
+
+/// The entities are replaced by their text, so the declarations are not needed.
+TEST_F(OutsideOfAnAttachedRootTest, HasCommentsAndInstructionsInItsText) {
+  ASSERT_THAT(view_, Succeeds());
+  EXPECT_THAT(view_->sourceText(), Eq("<!--a--><?foo a?>" + std::string(kStylesheet) +
+                                      InSvg("<g/>") + "<!--b--><?foo b?>"));
+}
+
+TEST_F(OutsideOfAnAttachedRootTest, RemovesTheTextOfTheRemovedNode) {
+  ASSERT_THAT(view_, Succeeds());
+  ChildOfType(tree_, xml::XMLNode::Type::ProcessingInstruction).remove();
+  EXPECT_THAT(view_->sourceText(),
+              Eq("<!--a-->" + std::string(kStylesheet) + InSvg("<g/>") + "<!--b--><?foo b?>"));
+  ChildOfType(tree_, xml::XMLNode::Type::Comment).remove();
+  EXPECT_THAT(view_->sourceText(),
+              Eq(std::string(kStylesheet) + InSvg("<g/>") + "<!--b--><?foo b?>"));
+  EXPECT_THAT(ApplyToPane(*view_, {"<g/>", "<g class=\"c\"/>"}), IsAccepted());
+}
+
+TEST_F(OutsideOfAnAttachedRootTest, GetsANewNodeInFrontOfAnother) {
+  ASSERT_THAT(view_, Succeeds());
+  EXPECT_THAT(tree_.root().insertBefore(
+                  NewComment(tree_), ChildOfType(tree_, xml::XMLNode::Type::ProcessingInstruction)),
+              Succeeds());
+  EXPECT_THAT(view_->sourceText(), Eq("<!--a--><!--new--><?foo a?>" + std::string(kStylesheet) +
+                                      InSvg("<g/>") + "<!--b--><?foo b?>"));
+}
+
+/// The declaration is in the tree only, so there is no place in the text in front of it.
+TEST_F(OutsideOfAnAttachedRootTest, RefusesANewNodeInFrontOfADeclaration) {
+  ASSERT_THAT(view_, Succeeds());
+  const ViewState before = StateOf(*view_);
+  EXPECT_THAT(
+      tree_.root().insertBefore(NewComment(tree_), ChildOfType(tree_, xml::XMLNode::Type::DocType)),
+      IsDomError(DomErrorType::OperationError));
+  EXPECT_THAT(StateOf(*view_), Eq(before));
+}
+
 /// Without the declarations, the references would mean something else.
 TEST(OutsideRemove, KeepsADoctypeWhoseEntitiesAreUsed) {
   SourceView view = OpenView(std::string(kDoctype) + InSvg("<g class=\"&e;\"/>"));
