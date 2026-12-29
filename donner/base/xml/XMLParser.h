@@ -269,8 +269,9 @@ public:
    *   `<`.
    * @param attributeName Name of the attribute to find.
    * @return The source range of the attribute in the input string, or std::nullopt if the
-   * attribute was not found, \p elementStartOffset is unresolved or out of range, or the opening
-   * tag is malformed.
+   * attribute was not found or \p elementStartOffset is unresolved or out of range. This is the
+   * last one if the attribute is repeated, because the element has its value. Attributes behind
+   * malformed text are not found.
    */
   static std::optional<SourceRange> GetAttributeLocation(std::string_view str,
                                                          FileOffset elementStartOffset,

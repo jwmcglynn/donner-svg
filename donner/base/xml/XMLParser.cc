@@ -723,7 +723,10 @@ public:
    * Used by GetAttributeLocation to re-parse just the attributes of a single element starting at
    * `<element`, or of an XML declaration starting at `<?xml`.
    *
-   * Returns `std::nullopt` on any malformed input - historically this function
+   * If the attribute is repeated, this is the last one, whose value the element has. Malformed
+   * input behind an attribute does not matter for it.
+   *
+   * Returns `std::nullopt` on other malformed input - historically this function
    * `UTILS_RELEASE_ASSERT`ed that the caller had previously parsed the same element
    * successfully, but the editor's structured-editing path needs to call this with
    * offsets derived from source text that may no longer be well-formed (the user is
@@ -742,30 +745,26 @@ public:
       return std::nullopt;
     }
 
-    skipWhitespace(remaining_);
-
+    std::optional<SourceRange> last;
     while (true) {
-      ParseResult<std::optional<ParsedAttribute>> maybeAttribute = parseNextAttribute();
-      if (maybeAttribute.hasError()) {
-        return std::nullopt;
-      }
-
       skipWhitespace(remaining_);
-
-      if (!maybeAttribute.result().has_value()) {
+      const ParseResult<std::optional<ParsedAttribute>> maybeAttribute = parseNextAttribute();
+      if (maybeAttribute.hasError() || !maybeAttribute.result().has_value()) {
         break;
       }
 
       const ParsedAttribute& attribute = maybeAttribute.result().value();
       if (attribute.name == name) {
-        // INVARIANT: Resolve the line here. Without it, addParentOffset() assumes that the
-        // attribute is on the same line as the start of the element.
-        return SourceRange{resolveLineInfo(attribute.fullRange.start),
-                           resolveLineInfo(attribute.fullRange.end)};
+        last = attribute.fullRange;
       }
     }
 
-    return std::nullopt;
+    if (!last.has_value()) {
+      return std::nullopt;
+    }
+    // INVARIANT: Resolve the line here. Without it, addParentOffset() assumes that the attribute is
+    // on the same line as the start of the element.
+    return SourceRange{resolveLineInfo(last->start), resolveLineInfo(last->end)};
   }
 
   /// Used by \ref XMLParser::IsCompleteOpeningTag.
