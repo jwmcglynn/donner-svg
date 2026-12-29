@@ -545,13 +545,18 @@ ShaderResult<IrModule> BuildSolidFillModule() {
                                                       e(CallBuiltin(BuiltinFn::Abs, {b}))})),
                        e(CallBuiltin(BuiltinFn::Abs, {c}))}))));
     // INVARIANT: Extreme coefficients are rescaled before squaring, or the squares overflow or
-    // underflow.
-    e.ok(fn.beginIf(
-        e(Or(e(Gt(coefficientScale, F(1e15f))),
-             e(And(e(Gt(coefficientScale, F(0.0f))), e(Lt(coefficientScale, F(1e-15f)))))))));
-    e.ok(fn.assign(a, e(Div(a, coefficientScale))));
-    e.ok(fn.assign(b, e(Div(b, coefficientScale))));
-    e.ok(fn.assign(c, e(Div(c, coefficientScale))));
+    // underflow. The factors are powers of two. A division by the largest coefficient can use its
+    // reciprocal, which is zero on a GPU without denormal numbers if the coefficient is huge.
+    const auto scaleCoefficients = [&](float factor) {
+      e.ok(fn.assign(a, e(Mul(a, F(factor)))));
+      e.ok(fn.assign(b, e(Mul(b, F(factor)))));
+      e.ok(fn.assign(c, e(Mul(c, F(factor)))));
+    };
+    e.ok(fn.beginIf(e(Gt(coefficientScale, F(1e15f)))));
+    scaleCoefficients(0x1p-70f);
+    e.ok(fn.endIf());
+    e.ok(fn.beginIf(e(Lt(coefficientScale, F(1e-15f)))));
+    scaleCoefficients(0x1p100f);
     e.ok(fn.endIf());
 
     // INVARIANT: A sample next to the extremum of the curve has a discriminant near zero, which can

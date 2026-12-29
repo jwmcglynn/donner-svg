@@ -334,11 +334,16 @@ fn solve_quadratic(start: f32, control: f32, end: f32, sample: f32) -> f32 {
   }
   let coefficient_scale = max(max(abs(a), abs(b)), abs(c));
   // INVARIANT: Extreme coefficients are rescaled before squaring, or the squares overflow or
-  // underflow.
-  if (coefficient_scale > 1e15 || (coefficient_scale > 0.0 && coefficient_scale < 1e-15)) {
-    a = a / coefficient_scale;
-    b = b / coefficient_scale;
-    c = c / coefficient_scale;
+  // underflow. The factors are 2^-70 and 2^100. A division by the largest coefficient can use its
+  // reciprocal, which is zero on a GPU without denormal numbers if the coefficient is huge.
+  if (coefficient_scale > 1e15) {
+    a = a * 8.470329472543003e-22;
+    b = b * 8.470329472543003e-22;
+    c = c * 8.470329472543003e-22;
+  } else if (coefficient_scale < 1e-15) {
+    a = a * 1.2676506002282294e30;
+    b = b * 1.2676506002282294e30;
+    c = c * 1.2676506002282294e30;
   }
 
   // INVARIANT: A sample next to the extremum of the curve has a discriminant near zero, which
