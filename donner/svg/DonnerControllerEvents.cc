@@ -49,6 +49,16 @@ bool IsRendered(const SVGDocument& document, const SVGElement& element) {
   return components::RenderingContext(access.registry()).isRendered(element.entity());
 }
 
+/// Get the nearest element that a press on an element gives the focus to: a rendered link or
+/// element with a `tabindex`.
+std::optional<SVGElement> FocusTargetOf(const SVGDocument& document,
+                                        std::optional<SVGElement> element) {
+  while (element && !(IsFocusable(*element) && IsRendered(document, *element))) {
+    element = element->parentElement();
+  }
+  return element;
+}
+
 /// Get the path from an element to the root of the content that a `<use>` element has now, from the
 /// inside out. Empty if the element is not in that content.
 std::vector<SVGElement> PathInContent(const SVGElement& element, const SVGElement& use) {
@@ -409,11 +419,7 @@ bool DonnerController::sendActionEvents(PointerAction action, const PointerInput
   if (action == PointerAction::Down && sendsMouseEvents && mouseAllowed) {
     // INVARIANT: A press on content that cannot take the focus takes the focus away. It does not
     // give it to the root element, although a call to focus() can.
-    std::optional<SVGElement> next = change.to.target().element;
-    while (next && !IsFocusable(*next)) {
-      next = next->parentElement();
-    }
-    moveFocus(next);
+    moveFocus(FocusTargetOf(document_, change.to.target().element));
   }
   return pointerAllowed && mouseAllowed;
 }

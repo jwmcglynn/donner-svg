@@ -4650,7 +4650,8 @@ Entity RenderingContext::textContentAt(Entity hit, [[maybe_unused]] const Vector
 
 namespace {
 
-/// Get the `<text>` that a `<tspan>`, `<textPath>` or `<a>` is content of, or `entt::null`.
+/// Get the `<text>` that a `<tspan>`, `<textPath>` or `<a>` is content of, or `entt::null`. Most
+/// content of a text has no rendering instance of its own.
 Entity TextWithContent(const Registry& registry, Entity element) {
   for (Entity current = element; current != entt::null;
        current = registry.get<donner::components::TreeComponent>(current).parent()) {
@@ -4666,13 +4667,27 @@ Entity TextWithContent(const Registry& registry, Entity element) {
   return entt::null;
 }
 
+/// Whether the reference of a `<textPath>` in \p text is in error, so that its content is not
+/// drawn.
+bool IsTextPathFailed(const Registry& registry, Entity text, Entity textPath) {
+  const auto textPathOf = [&](Entity element) {
+    while (element != entt::null && !registry.all_of<TextPathComponent>(element)) {
+      element = registry.get<donner::components::TreeComponent>(element).parent();
+    }
+    return element;
+  };
+  const auto* computed = registry.try_get<ComputedTextComponent>(text);
+  return computed != nullptr && std::ranges::any_of(computed->spans, [&](const auto& span) {
+           return span.textPathFailed && textPathOf(span.sourceEntity) == textPath;
+         });
+}
+
 }  // namespace
 
 bool RenderingContext::isRendered(Entity element) {
   ParseWarningSink disabledSink = ParseWarningSink::Disabled();
   instantiateRenderTree(false, disabledSink);
 
-  // Most content of a text has no rendering instance of its own.
   if (const Entity text = TextWithContent(registry_, element); text != entt::null) {
     const auto& documentContext = registry_.ctx().get<SVGDocumentContext>();
     const ConditionalProcessingContext conditionalContext{
@@ -4681,7 +4696,9 @@ bool RenderingContext::isRendered(Entity element) {
     bool isHidden = !registry_.all_of<RenderingInstanceComponent>(text);
     for (Entity current = element; current != text;
          current = registry_.get<donner::components::TreeComponent>(current).parent()) {
-      isHidden = IsTextHidden(EntityHandle(registry_, current), isHidden, conditionalContext);
+      isHidden = IsTextHidden(EntityHandle(registry_, current), isHidden, conditionalContext) ||
+                 (registry_.all_of<TextPathComponent>(current) &&
+                  IsTextPathFailed(registry_, text, current));
     }
     return !isHidden;
   }
