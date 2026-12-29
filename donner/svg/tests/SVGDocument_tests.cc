@@ -5787,10 +5787,10 @@ TEST(SVGDocument, MoveOfTextWithNewSpanKeepsTheSpan) {
 
   ElementById(document, "to").appendChild(text);
 
-  EXPECT_THAT(document.source(), testing::HasSubstr("<g id='to'><text>a\n  <tspan/>\n</text></g>"));
+  EXPECT_THAT(document.source(), testing::HasSubstr("<g id='to'><text>a\n<tspan/></text></g>"));
   EXPECT_THAT(document.querySelector("tspan"), Optional(IsElement(span)));
   span.setAttribute("fill", "red");
-  EXPECT_THAT(document.source(), testing::HasSubstr("a\n  <tspan fill=\"red\"/>\n</text>"));
+  EXPECT_THAT(document.source(), testing::HasSubstr("a\n<tspan fill=\"red\"/></text>"));
 }
 
 TEST(SVGDocument, MoveAfterAppendedTextKeepsChildrenConnected) {
