@@ -411,6 +411,12 @@ std::optional<SourceRange> XMLNode::getValueLocation() const {
   return std::nullopt;
 }
 
+/// Whether \p range has offsets and contains \p size bytes.
+bool HasByteLength(const std::optional<SourceRange>& range, std::size_t size) {
+  return HasConcreteByteOffsets(range) && *range->start.offset <= *range->end.offset &&
+         *range->end.offset - *range->start.offset == size;
+}
+
 std::optional<SourceRange> XMLNode::getLiteralValueLocation() const {
   const EntityHandle handle = liveHandle();
   const std::optional<RcString> text = value();
@@ -418,9 +424,7 @@ std::optional<SourceRange> XMLNode::getLiteralValueLocation() const {
   if (!range.has_value() && type() == Type::Data) {
     range = getNodeLocation();
   }
-  if (!text.has_value() || !HasConcreteByteOffsets(range) ||
-      *range->end.offset < *range->start.offset ||
-      *range->end.offset - *range->start.offset != text->size()) {
+  if (!text.has_value() || !HasByteLength(range, text->size())) {
     return std::nullopt;
   }
   if (const auto observer = GetTreeObserver(handle)) {
