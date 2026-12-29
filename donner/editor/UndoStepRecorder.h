@@ -148,8 +148,8 @@ public:
    */
   void divideAtOtherEdit(std::span<const UndoTextChange> edit);
 
-  /// Record what an edit that is still going on changed until now as a step, before an undo or redo.
-  /// The edit goes on behind it. Does nothing while commands are queued.
+  /// Record what an edit that is still going on changed until now as a step, before an undo or
+  /// redo. The edit goes on behind it. Does nothing while commands are queued.
   void recordOpenEdits();
 
   /// Note that another document was opened by a queued command.

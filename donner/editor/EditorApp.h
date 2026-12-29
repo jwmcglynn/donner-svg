@@ -799,8 +799,8 @@ public:
   [[nodiscard]] bool canRedo() const { return undoTimeline_.canRedo(); }
 
   /// Undo the most recent entry. An open undo gesture is ended and recorded first, and so is what an
-  /// edit that is still going on changed, so these edits are what is undone. Pops the timeline's next entry and
-  /// pushes the restored transform onto the command queue as a
+  /// edit that is still going on changed, so these edits are what is undone. Pops the timeline's
+  /// next entry and pushes the restored transform onto the command queue as a
   /// `SetTransformCommand` - the actual DOM mutation happens on the
   /// next `flushFrame()`, keeping every DOM write on the same path.
   /// No-op if there is nothing to undo.
