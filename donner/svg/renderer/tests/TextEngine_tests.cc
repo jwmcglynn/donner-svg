@@ -3114,6 +3114,8 @@ TEST(TextEngineTest, BidiNormalParentKeepsBacktrackingChildExtentAndLogicalCarry
 
 class BidiMarkEndpointBackend : public BidiBacktrackingBackend {
 public:
+  double markOffset = -40;  ///< Offset of the mark along the line.
+
   ShapedRun shapeRun(FontHandle font, float size, std::string_view text, size_t offset,
                      size_t length, bool vertical, FontVariant variant,
                      bool logical) const override {
@@ -3124,7 +3126,7 @@ public:
       (void)bytes;
       if (cp == 0x05b0) {
         glyph.xAdvance = 0;
-        glyph.xOffset = -40;
+        glyph.xOffset = markOffset;
         glyph.yOffset = -20;
       }
     }
@@ -3159,6 +3161,37 @@ TEST(TextEngineTest, BidiNormalZeroAdvanceMarkInkDoesNotExpandTheBaseCharacterCe
     const double inkLeft = markFirst ? -20 : -10;
     EXPECT_THAT(engine.getExtentOfChar(handle, 0),
                 ::testing::Optional(BoxEq(Vector2Eq(inkLeft, 52), Vector2Eq(26, 80))));
+  }
+}
+
+/// @test The letter spacing around a mark is hit wherever the font moves the mark to.
+TEST(TextEngineTest, SpacingAroundAMovedMarkIsHit) {
+  for (const double markOffset : {-40.0, 0.0, 12.0, 40.0}) {
+    for (const bool markFirst : {false, true}) {
+      SCOPED_TRACE(testing::Message() << "offset " << markOffset << ", mark first " << markFirst);
+      ParseWarningSink warnings;
+      auto parsed = parser::SVGParser::ParseSVG(
+          "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 200 200'>"
+          "<text id='t' x='20' y='80' font-size='20' letter-spacing='15' font-kerning='none'>"
+          "א\u05b0</text></svg>",
+          warnings);
+      ASSERT_THAT(parsed, ParseResultIs(_));
+      SVGDocument document = std::move(parsed).result();
+      Registry& registry = document.registry();
+      FontManager fonts(registry);
+      auto backend = std::make_unique<BidiMarkEndpointBackend>();
+      backend->reverseClusters = markFirst;
+      backend->markOffset = markOffset;
+      TextEngine engine(fonts, registry, std::move(backend));
+      const EntityHandle root = document.querySelector("#t")->unsafeEntityHandle();
+      engine.prepareForElement(root, warnings);
+      // The letter starts at 20 and its advance is 10. The letter and the mark each have a letter
+      // spacing of 15 on their right.
+      const double left = markFirst ? 5.0 : 20.0;
+      for (double x = left + 0.5; x < left + 40.0; x += 1.0) {
+        EXPECT_THAT(engine.textSourcesAtPosition(root, Vector2d(x, 75)), Not(IsEmpty())) << x;
+      }
+    }
   }
 }
 
@@ -9308,14 +9341,16 @@ struct LinkedCharacterCase {
   bool isLigature;                  ///< Whether one glyph draws both characters.
   std::vector<double> linkPoints;   ///< Fractions of the pair's length inside the link.
   std::vector<double> otherPoints;  ///< Fractions of the pair's length outside the link.
+  std::string_view textAttributes = "";
 };
 
 void ExpectLinkOverItsCharacter(const LinkedCharacterCase& testCase) {
   SCOPED_TRACE(testCase.name);
   SVGDocument document = StretchedPathText::parse(
       "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 400 400'>"
-      "<text id='t' x='40' y='80' font-size='40' font-family='Ligatures'>" +
-      std::string(testCase.content) + "</text><use href='#t' y='200'/></svg>");
+      "<text id='t' x='40' y='80' font-size='40' font-family='Ligatures' " +
+      std::string(testCase.textAttributes) + ">" + std::string(testCase.content) +
+      "</text><use href='#t' y='200'/></svg>");
   document.registry()
       .ctx()
       .emplace<FontManager>(document.registry())
@@ -9365,6 +9400,15 @@ TEST(TextEngineTest, LinkIsHitOverItsPartOfALigature) {
            {"three elements", kLatin, "f<a href='#x'>f</a>i", 0, true, {0.4, 0.6}, {0.1, 0.3, 0.7}},
            {"conjunct with a combining mark in the link", kDevanagari,
             "&#x915;<a href='#x'>&#x94D;&#x937;</a>", 0, true, secondHalf, firstHalf},
+           // Letter spacing turns off optional ligatures, but not the required ones.
+           {"spacing after the ligature",
+            kDevanagari,
+            "&#x915;<a href='#x'>&#x94D;&#x937;</a>",
+            0,
+            true,
+            {0.55, 0.85, 1.2},
+            firstHalf,
+            "letter-spacing='20'"},
            {"right to left", kArabic, "&#x644;<a href='#x'>&#x627;</a>", 0, false, leftLetter,
             rightLetter},
            {"right to left after a preserved line break", kArabic,

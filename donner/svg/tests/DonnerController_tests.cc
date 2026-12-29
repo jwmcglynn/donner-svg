@@ -10,6 +10,7 @@
 #include <gtest/gtest.h>
 
 #include <cmath>
+#include <map>
 #include <string>
 #include <utility>
 
@@ -28,6 +29,15 @@ using testing::Eq;
 using testing::Optional;
 
 namespace donner::svg {
+
+namespace {
+
+/// Matches an element with the given `id`.
+MATCHER_P(ElementIdEq, id, "") {
+  return arg.id() == id;
+}
+
+}  // namespace
 
 class DonnerControllerTest : public ::testing::Test {
 protected:
@@ -702,6 +712,37 @@ TEST_F(DonnerControllerTest, LinkHitReportsTarget) {
   EXPECT_THAT(targetAt(10, 50), Optional(RcString("help")));
 }
 
+/// @test A snapshot reports the bounds of text and `foreignObject` where they are, as those of a
+/// shape, and those of the group around them. Content that is scaled to nothing has finite bounds.
+TEST_F(DonnerControllerTest, CapturedHitSnapshotReportsTheBoundsOfEmbeddedContent) {
+  SVGDocument document = ParseSVG(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 200">
+      <g id="group" transform="translate(100 100)">
+        <foreignObject id="foreign" x="10" y="10" width="20" height="20"/>
+        <foreignObject id="collapsed" width="20" height="20" transform="scale(0)"/>
+        <text id="text" x="10" y="60" font-size="20">H</text>
+      </g>
+    </svg>)svg");
+  DonnerController controller(document);
+  std::map<std::string, Box2d> bounds;
+  controller.captureHitTest()->visitTargetBounds(
+      [&](const SVGGraphicsElement& element, const Box2d& box) {
+        bounds.emplace(std::string(element.id()), box);
+      });
+  EXPECT_THAT(bounds, testing::Contains(testing::Pair(
+                          "foreign", Eq(Box2d(Vector2d(110, 110), Vector2d(130, 130))))));
+  EXPECT_THAT(bounds, testing::Contains(testing::Pair(
+                          "collapsed", Eq(Box2d(Vector2d(100, 100), Vector2d(100, 100))))));
+  EXPECT_THAT(bounds, testing::Contains(testing::Key("group")));
+  if (const auto text = bounds.find("text"); text != bounds.end()) {
+    EXPECT_THAT(text->second.topLeft.x, testing::AllOf(testing::Gt(105.0), testing::Lt(125.0)));
+    EXPECT_THAT(text->second.bottomRight.y, testing::AllOf(testing::Gt(155.0), testing::Lt(170.0)));
+  } else {
+    DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+    ADD_FAILURE() << "The snapshot has no text";
+  }
+}
+
 /// @test A captured hit snapshot retains immutable clip-path and ancestor overflow clips.
 TEST_F(DonnerControllerTest, CapturedHitSnapshotRespectsClipPathAndAncestorOverflow) {
   SVGDocument document = ParseSVG(R"svg(
@@ -1028,8 +1069,8 @@ TEST_F(DonnerControllerTest, ElementOverInlineLinkOccludesIt) {
   EXPECT_THAT(LinkIdAt(controller, last), Optional(Eq("link")));
 }
 
-/// @test A character is part of a link only if its own element receives pointer events there. The
-/// `<text>` itself is still hit.
+/// @test A character is part of a link, and is hit at all, only if its own element receives pointer
+/// events there.
 TEST_F(DonnerControllerTest, InlineLinkHonorsPointerEventsAndVisibility) {
   DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
   SVGDocument document = ParseSVG(R"svg(
@@ -1045,8 +1086,9 @@ TEST_F(DonnerControllerTest, InlineLinkHonorsPointerEventsAndVisibility) {
   DonnerController controller(document);
   const auto isLinked = [&](std::string_view selector) {
     const Vector2d point = CharacterPoint(document, selector, 0);
-    EXPECT_THAT(controller.findIntersecting(point), Optional(*document.querySelector("#t")));
-    return controller.hitTestLink(point).has_value();
+    const bool linked = controller.hitTestLink(point).has_value();
+    EXPECT_EQ(controller.findIntersecting(point).has_value(), linked) << selector;
+    return linked;
   };
   EXPECT_THAT(isLinked("#on"), testing::IsTrue());
   EXPECT_THAT(isLinked("#none"), testing::IsFalse());
@@ -1069,9 +1111,9 @@ TEST_F(DonnerControllerTest, InlineLinkWithDisplayNoneIsNotHit) {
   }
 }
 
-/// @test A gap that `dx` opens inside a `<text>` belongs to no character, so only a link around the
-/// whole `<text>` is found there.
-TEST_F(DonnerControllerTest, GapInTextResolvesToLinkAroundTheText) {
+/// @test A gap that `dx` opens inside a `<text>` belongs to no character, so neither the text nor a
+/// link around it is found there.
+TEST_F(DonnerControllerTest, GapInTextIsNotHit) {
   DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
   SVGDocument document = ParseSVG(R"svg(
     <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 200">
@@ -1080,9 +1122,311 @@ TEST_F(DonnerControllerTest, GapInTextResolvesToLinkAroundTheText) {
         ><a href="#x">H<tspan dx="60">H</tspan></a></text></a>
     </svg>)svg");
   DonnerController controller(document);
-  EXPECT_THAT(controller.findIntersecting(Vector2d(65, 35)), testing::Ne(std::nullopt));
+  EXPECT_THAT(controller.findIntersecting(Vector2d(65, 35)), Eq(std::nullopt));
   EXPECT_THAT(LinkIdAt(controller, Vector2d(65, 35)), Eq(std::nullopt));
-  EXPECT_THAT(LinkIdAt(controller, Vector2d(65, 135)), Optional(Eq("outer")));
+  EXPECT_THAT(LinkIdAt(controller, Vector2d(65, 135)), Eq(std::nullopt));
+  EXPECT_THAT(controller.findIntersecting(Vector2d(65, 35), HitTestMode::EditorSelection),
+              testing::Ne(std::nullopt))
+      << "The selection in an editor uses the whole box of the text";
+}
+
+// --- Text hit by its characters ---
+
+/// @test Only the character cells of a text are hit, so that content behind the empty space between
+/// its lines stays reachable. A space is a character, too.
+TEST_F(DonnerControllerTest, TextIsHitInItsCharacterCells) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  SVGDocument document = ParseSVG(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 200">
+      <rect id="behind" width="400" height="200"/>
+      <text id="t" x="20" y="40" font-size="20">H H<tspan id="second" x="20" dy="100">H</tspan></text>
+      <use id="use" href="#t" x="200"/>
+    </svg>)svg");
+  DonnerController controller(document);
+  for (const auto& [id, offset] : {std::pair("t", 0.0), std::pair("use", 200.0)}) {
+    SCOPED_TRACE(id);
+    const Vector2d shift(offset, 0.0);
+    for (const std::size_t charnum : {0u, 1u, 2u, 3u}) {
+      EXPECT_THAT(controller.findIntersecting(CharacterPoint(document, "#t", charnum) + shift),
+                  Optional(ElementIdEq(id)))
+          << "character " << charnum;
+    }
+    const Vector2d betweenLines = Vector2d(25, 85) + shift;
+    EXPECT_THAT(controller.findIntersecting(betweenLines), Optional(ElementIdEq("behind")));
+    EXPECT_THAT(controller.findAllIntersecting(betweenLines),
+                testing::ElementsAre(ElementIdEq("behind")));
+    EXPECT_THAT(controller.findIntersecting(betweenLines, HitTestMode::EditorSelection),
+                Optional(ElementIdEq(id)));
+  }
+}
+
+/// @test The space that `letter-spacing` and `word-spacing` add after a character belongs to it, in
+/// every direction and on a path, so that spaced text has no holes.
+TEST_F(DonnerControllerTest, SpacingBetweenCharactersIsPartOfTheText) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  const auto expectNoHoles = [&](std::string_view attributes, std::string_view content,
+                                 const Vector2d& step) {
+    SCOPED_TRACE(testing::Message() << attributes << " " << content);
+    SVGDocument document =
+        ParseSVG(R"svg(
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 400">
+        <defs><path id="line" d="M 20 40 H 380"/></defs>
+        <text id="t" font-size="20" letter-spacing="15" word-spacing="25" )svg" +
+                 std::string(attributes) + ">" + std::string(content) + "</text></svg>");
+    DonnerController controller(document);
+    const auto text = document.querySelector("#t")->cast<SVGTextContentElement>();
+    const auto start = text.getStartPositionOfChar(0);
+    const auto end = text.getEndPositionOfChar(3);
+    ASSERT_TRUE(start.has_value() && end.has_value());
+    const double length = (*end - *start).dot(step);
+    ASSERT_THAT(length, testing::Gt(60.0));
+    const Vector2d across = step.y == 0.0 ? Vector2d(0, -5) : Vector2d();
+    for (double distance = 0.5; distance < length; distance += 1.0) {
+      EXPECT_THAT(controller.findIntersecting(*start + step * distance + across),
+                  Optional(ElementIdEq("t")))
+          << "distance " << distance;
+    }
+  };
+  const Vector2d right(1, 0);
+  expectNoHoles(R"(x="20" y="40")", "HH H", right);
+  expectNoHoles(R"(x="20" y="40" textLength="300" lengthAdjust="spacingAndGlyphs")", "HH H", right);
+  expectNoHoles(R"(x="20" y="40" textLength="300")", "HH H", right);
+  expectNoHoles(R"(x="20" y="40" textLength="300")", R"(<tspan textLength="150">HH</tspan> H)",
+                right);
+  expectNoHoles("", R"(<textPath href="#line">HH H</textPath>)", right);
+  expectNoHoles(R"(textLength="300")", R"(<textPath href="#line">HH H</textPath>)", right);
+  expectNoHoles(R"(x="100" y="20" writing-mode="vertical-rl")", "HH H", Vector2d(0, 1));
+}
+
+/// @test The spacing after an upright character in vertical text is part of its cell.
+TEST_F(DonnerControllerTest, SpacingAfterUprightCharactersIsPartOfTheText) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  SVGDocument document = ParseSVG(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 400">
+      <text id="t" x="100" y="20" font-size="20" letter-spacing="15" writing-mode="vertical-rl"
+        text-orientation="upright">HH</text>
+    </svg>)svg");
+  DonnerController controller(document);
+  for (double y = 20.5; y < 70.0; y += 1.0) {
+    EXPECT_THAT(controller.findIntersecting(Vector2d(100, y)), Optional(ElementIdEq("t"))) << y;
+  }
+  EXPECT_THAT(controller.findIntersecting(Vector2d(100, 19)), Eq(std::nullopt));
+}
+
+/// @test `textLength` stretches the cells of upright characters on a path, and the first one still
+/// begins at the start of the path.
+TEST_F(DonnerControllerTest, StretchedUprightCharactersOnAPathStartWithThePath) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  for (const std::string_view method : {"align", "stretch"}) {
+    SCOPED_TRACE(method);
+    SVGDocument document = ParseSVG(R"svg(
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 200">
+        <defs><path id="line" d="M 50 100 H 380"/></defs>
+        <text id="t" font-size="20" writing-mode="vertical-rl"
+          textLength="240" lengthAdjust="spacingAndGlyphs"><textPath href="#line" method=")svg" +
+                                    std::string(method) + R"svg(">&#xA7;&#xA7;</textPath></text>
+      </svg>)svg");
+    DonnerController controller(document);
+    for (const double x : {52.0, 100.0, 168.0, 172.0, 230.0, 288.0}) {
+      EXPECT_THAT(controller.findIntersecting(Vector2d(x, 100)), Optional(ElementIdEq("t"))) << x;
+    }
+    for (const double x : {48.0, 292.0}) {
+      EXPECT_THAT(controller.findIntersecting(Vector2d(x, 100)), Eq(std::nullopt)) << x;
+    }
+  }
+}
+
+/// @test In wrapped text, the spacing after a character with a combining mark is hit, too. A space
+/// that is removed at the end of a line leaves nothing to hit.
+TEST_F(DonnerControllerTest, SpacingInWrappedTextIsHitWithinItsLine) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  SVGDocument document = ParseSVG(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 200">
+      <text id="t" x="20" y="40" font-size="20" letter-spacing="15" word-spacing="45"
+        style="inline-size: 100px">x&#x301;H HH</text>
+    </svg>)svg");
+  DonnerController controller(document);
+  const auto text = document.querySelector("#t")->cast<SVGTextContentElement>();
+  const auto start = text.getStartPositionOfChar(0);
+  const auto lineEnd = text.getEndPositionOfChar(2);
+  const auto secondLine = text.getStartPositionOfChar(4);
+  ASSERT_TRUE(start.has_value() && lineEnd.has_value() && secondLine.has_value());
+  ASSERT_THAT(secondLine->y, testing::Gt(start->y)) << "The text must wrap at its space";
+  for (double x = start->x + 0.5; x < lineEnd->x; x += 1.0) {
+    EXPECT_THAT(controller.findIntersecting(Vector2d(x, start->y - 5.0)),
+                Optional(ElementIdEq("t")))
+        << "x " << x;
+  }
+  // The letter spacing of the last letter ends 15 units after it.
+  EXPECT_THAT(controller.findIntersecting(Vector2d(lineEnd->x + 14.0, start->y - 5.0)),
+              Optional(ElementIdEq("t")));
+  EXPECT_THAT(controller.findIntersecting(Vector2d(lineEnd->x + 20.0, start->y - 5.0)),
+              Eq(std::nullopt));
+}
+
+/// @test The spacing after a character is part of its cell, which `rotate` turns with the
+/// character.
+TEST_F(DonnerControllerTest, SpacingTurnsWithItsCharacter) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  SVGDocument document = ParseSVG(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 200">
+      <text id="t" x="50" y="50" font-size="20" letter-spacing="30" rotate="90">HH</text>
+    </svg>)svg");
+  DonnerController controller(document);
+  EXPECT_THAT(controller.findIntersecting(Vector2d(55, 85)), Optional(ElementIdEq("t")));
+  EXPECT_THAT(controller.findIntersecting(Vector2d(75, 55)), Eq(std::nullopt));
+}
+
+/// @test `textLength` adds no spacing before a character that has its own position, so a character
+/// is not hit over the next one or in the gap before it.
+TEST_F(DonnerControllerTest, TextLengthSpacingEndsBeforeAnAbsolutePosition) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  SVGDocument document = ParseSVG(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 300">
+      <text x="20" y="40" font-size="20" textLength="600">H<tspan x="60">H</tspan></text>
+      <text x="20 160" y="140" font-size="20" textLength="600">HH</text>
+      <text x="20" y="240" font-size="20" textLength="600"><tspan textLength="100">H</tspan
+        ><tspan x="60">H</tspan></text>
+    </svg>)svg");
+  DonnerController controller(document);
+  for (const double y : {35.0, 135.0, 235.0}) {
+    EXPECT_THAT(controller.findIntersecting(Vector2d(25, y)), testing::Ne(std::nullopt)) << y;
+    EXPECT_THAT(controller.findIntersecting(Vector2d(50, y)), Eq(std::nullopt)) << y;
+  }
+}
+
+/// @test `textLength` can take spacing away, too. Then a character is not hit over the next one.
+TEST_F(DonnerControllerTest, CompressedTextIsNotHitOverTheNextCharacter) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  SVGDocument document = ParseSVG(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 100">
+      <text id="t" x="20" y="40" font-size="20" letter-spacing="15" textLength="45">H<tspan
+        pointer-events="none">H</tspan></text>
+    </svg>)svg");
+  DonnerController controller(document);
+  EXPECT_THAT(controller.findIntersecting(CharacterPoint(document, "#t", 0)),
+              Optional(ElementIdEq("t")));
+  const auto second =
+      document.querySelector("#t")->cast<SVGTextContentElement>().getStartPositionOfChar(1);
+  ASSERT_TRUE(second.has_value());
+  EXPECT_THAT(controller.findIntersecting(*second + Vector2d(1.0, -5.0)), Eq(std::nullopt));
+}
+
+/// @test The `pointer-events`, `visibility` and paint of a text decide whether its characters are
+/// hit.
+TEST_F(DonnerControllerTest, TextHonorsPointerEventsPaintAndVisibility) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  struct Case {
+    std::string_view attributes;
+    bool isHit;
+  };
+  for (const auto& [attributes, isHit] : {
+           Case{R"()", true},
+           Case{R"(pointer-events="none")", false},
+           Case{R"(fill="none")", false},
+           Case{R"(fill="none" stroke="red")", true},
+           Case{R"(fill="none" pointer-events="painted")", false},
+           Case{R"(fill="none" pointer-events="visibleFill")", true},
+           Case{R"(fill="none" pointer-events="visibleStroke")", true},
+           Case{R"(fill="none" pointer-events="stroke")", true},
+           Case{R"(fill="none" pointer-events="all")", true},
+           Case{R"(visibility="hidden")", false},
+           Case{R"(visibility="hidden" pointer-events="visible")", false},
+           Case{R"(visibility="hidden" pointer-events="painted")", true},
+           Case{R"(visibility="hidden" pointer-events="fill")", true},
+           Case{R"(visibility="hidden" fill="none" pointer-events="bounding-box")", true},
+       }) {
+    SCOPED_TRACE(attributes);
+    SVGDocument document = ParseSVG(R"svg(
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 100">
+        <text id="t" x="20" y="40" font-size="20" )svg" +
+                                    std::string(attributes) + ">H</text></svg>");
+    DonnerController controller(document);
+    EXPECT_EQ(controller.findIntersecting(CharacterPoint(document, "#t", 0)).has_value(), isHit);
+  }
+}
+
+/// @test A `<tspan>` can receive pointer events in a `<text>` that does not, over its own
+/// characters only.
+TEST_F(DonnerControllerTest, SpanIsHitInTextWithoutPointerEvents) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  for (const auto& [ofText, ofSpan] :
+       {std::pair(R"(pointer-events="none")", R"(pointer-events="auto")"),
+        std::pair(R"(visibility="hidden")", R"(visibility="visible")"),
+        std::pair(R"(fill="none")", R"(fill="red")")}) {
+    SCOPED_TRACE(ofText);
+    SVGDocument document = ParseSVG(R"svg(
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 100">
+        <text id="t" x="20" y="40" font-size="20" )svg" +
+                                    std::string(ofText) + R"svg(>H<a href="#x"><tspan )svg" +
+                                    ofSpan + R"svg(>H</tspan></a>H</text></svg>)svg");
+    DonnerController controller(document);
+    EXPECT_THAT(controller.findIntersecting(CharacterPoint(document, "#t", 0)), Eq(std::nullopt));
+    EXPECT_THAT(controller.findIntersecting(CharacterPoint(document, "#t", 1)),
+                Optional(ElementIdEq("t")));
+    EXPECT_THAT(controller.hitTestLink(CharacterPoint(document, "#t", 1)),
+                testing::Ne(std::nullopt));
+    EXPECT_THAT(controller.findIntersecting(CharacterPoint(document, "#t", 2)), Eq(std::nullopt));
+  }
+}
+
+/// @test With `pointer-events="bounding-box"`, a text is hit in its whole bounding box.
+TEST_F(DonnerControllerTest, BoundingBoxOfTextIsHitBetweenItsCharacters) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  SVGDocument document = ParseSVG(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 100">
+      <text id="t" x="20" y="40" font-size="20" pointer-events="bounding-box"
+        >H<tspan dx="60">H</tspan></text>
+    </svg>)svg");
+  DonnerController controller(document);
+  const Box2d box = document.querySelector("#t")->cast<SVGTextElement>().objectBoundingBox();
+  for (const double y : {box.topLeft.y + 0.5, 35.0, box.bottomRight.y - 0.5}) {
+    EXPECT_THAT(controller.findIntersecting(Vector2d(65, y)), Optional(ElementIdEq("t"))) << y;
+  }
+  EXPECT_THAT(controller.findIntersecting(Vector2d(65, box.bottomRight.y + 1.0)), Eq(std::nullopt));
+}
+
+/// @test The same in vertical text.
+TEST_F(DonnerControllerTest, BoundingBoxOfVerticalTextIsHitBetweenItsCharacters) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  struct Case {
+    std::string_view writingMode;
+    std::string_view start;
+    std::string_view gap;
+  };
+  for (const auto& [writingMode, start, gap] :
+       {Case{"vertical-rl", "20", "60"}, Case{"vertical-lr", "20", "60"},
+        Case{"sideways-rl", "20", "60"}, Case{"sideways-lr", "120", "-60"}}) {
+    SCOPED_TRACE(writingMode);
+    SVGDocument document = ParseSVG(
+        R"svg(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 200">
+        <defs><text id="t" x="100" y=")svg" +
+        std::string(start) +
+        R"svg(" font-size="20" pointer-events="bounding-box" writing-mode=")svg" +
+        std::string(writingMode) + R"svg(">H<tspan dy=")svg" + std::string(gap) +
+        R"svg(">H</tspan></text></defs>
+        <use id="first" href="#t"/><use id="second" href="#t" x="200"/>
+      </svg>)svg");
+    DonnerController controller(document);
+    EXPECT_THAT(controller.findIntersecting(Vector2d(100, 70)), Optional(ElementIdEq("first")));
+    EXPECT_THAT(controller.findIntersecting(Vector2d(300, 70)), Optional(ElementIdEq("second")));
+    EXPECT_THAT(controller.findIntersecting(Vector2d(140, 70)), Eq(std::nullopt));
+  }
+}
+
+/// @test The cursor over a character is the one of the element that owns it.
+TEST_F(DonnerControllerTest, CursorOverTextFollowsItsSpans) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  SVGDocument document = ParseSVG(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 100">
+      <text id="t" x="20" y="40" font-size="20" cursor="text">H<tspan cursor="pointer">H</tspan></text>
+    </svg>)svg");
+  DonnerController controller(document);
+  const auto cursorOver = [&](std::size_t charnum) {
+    return controller.cursorAt(CharacterPoint(document, "#t", charnum));
+  };
+  EXPECT_THAT(cursorOver(0), Optional(testing::Field(&Cursor::fallback, Eq(CursorType::Text))));
+  EXPECT_THAT(cursorOver(1), Optional(testing::Field(&Cursor::fallback, Eq(CursorType::Pointer))));
 }
 
 /// @test An inline link in text instantiated by `<use>` wins over a link around the `<use>`, and
@@ -1260,28 +1604,27 @@ TEST_F(DonnerControllerTest, InlineLinkIsNotHitWhereItsUseIsClipped) {
 }
 
 /// @test A `clip-path` on an inline link, or on a `<tspan>` around or inside it, hides the link
-/// outside of the clip. The `<text>` itself is still hit.
+/// outside of the clip. The clipped characters do not hit the `<text>` either.
 TEST_F(DonnerControllerTest, InlineLinkIsNotHitWhereItsSpanIsClipped) {
   DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
   SVGDocument document = ParseSVG(R"svg(
     <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 300">
       <clipPath id="left"><rect width="80" height="300"/></clipPath>
-      <text id="t1" x="0 40 120" y="40" font-size="20">H<a id="on-link" href="#x"
+      <text x="0 40 120" y="40" font-size="20">H<a id="on-link" href="#x"
         clip-path="url(#left)">HH</a></text>
-      <text id="t2" x="0 40 120" y="140" font-size="20">H<tspan clip-path="url(#left)"
+      <text x="0 40 120" y="140" font-size="20">H<tspan clip-path="url(#left)"
         ><a id="in-span" href="#x">HH</a></tspan></text>
-      <text id="t3" x="0 40 120" y="240" font-size="20">H<a id="around-span" href="#x"
+      <text x="0 40 120" y="240" font-size="20">H<a id="around-span" href="#x"
         ><tspan clip-path="url(#left)">HH</tspan></a></text>
     </svg>)svg");
   DonnerController controller(document);
-  for (const auto& [id, text] : {std::pair("on-link", "#t1"), std::pair("in-span", "#t2"),
-                                 std::pair("around-span", "#t3")}) {
+  for (const std::string_view id : {"on-link", "in-span", "around-span"}) {
     SCOPED_TRACE(id);
-    const std::string selector = std::string("#") + id;
+    const std::string selector = "#" + std::string(id);
     const Vector2d clipped = CharacterPoint(document, selector, 1);
     EXPECT_THAT(LinkIdAt(controller, CharacterPoint(document, selector, 0)), Optional(Eq(id)));
     EXPECT_THAT(LinkIdAt(controller, clipped), Eq(std::nullopt));
-    EXPECT_THAT(controller.findIntersecting(clipped), Optional(*document.querySelector(text)));
+    EXPECT_THAT(controller.findIntersecting(clipped), Eq(std::nullopt));
   }
 }
 

@@ -6088,6 +6088,27 @@ TEST_F(RendererRegressionTests, ZeroAdjustedDecorationDoesNotUseDescendantSize) 
   ExpectBitmapsIdentical(actual, expected, "zero_declaring_size_has_no_decoration");
 }
 
+/// @test A line on upright characters that `textLength` stretches along a path covers the length of
+/// the text, from the start of the path.
+TEST_F(RendererRegressionTests, DecorationOfStretchedUprightPathTextStartsWithTheText) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  SVGDocument document = instantiateSubtree(R"(
+    <svg viewBox="0 0 400 200" font-family="Mplus 1p">
+      <path id="line" d="M 50 100 H 390" fill="none"/>
+      <text font-size="40" writing-mode="vertical-rl" textLength="240"
+        lengthAdjust="spacingAndGlyphs" text-decoration="line-through"
+        ><textPath href="#line"><tspan fill="none">&#x3042;&#x3042;</tspan></textPath></text>
+    </svg>
+  )",
+                                            {}, Vector2i(400, 200));
+  RegisterFontsFromDirectoryForTesting(document, ResvgResourceRoot() / "fonts");
+  const RendererBitmap bitmap = RenderDocumentWithBackend(document, ActiveRendererBackend());
+  EXPECT_THAT(CountOpaqueInColumn(bitmap, 46, 40), testing::Eq(0));
+  EXPECT_THAT(CountOpaqueInColumn(bitmap, 53, 40), testing::Gt(0));
+  EXPECT_THAT(CountOpaqueInColumn(bitmap, 286, 40), testing::Gt(0));
+  EXPECT_THAT(CountOpaqueInColumn(bitmap, 294, 40), testing::Eq(0));
+}
+
 TEST_F(RendererRegressionTests, FontShorthandMatchesExpandedLonghands) {
   DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
   SVGDocument shorthand = instantiateSubtree(R"(
