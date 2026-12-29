@@ -532,8 +532,13 @@ bool AppendStyledDecoration(PathBuilder& builder, TextDecorationStyle style, Tex
   UTILS_UNREACHABLE();
 }
 
-/// Returns the x coordinate where the decoration of a horizontal glyph ends. That is the end of its
-/// advance, or the start of the next glyph if kerning moves that one into the advance.
+/// Returns the end of the decoration of a glyph of horizontal text, in the x coordinate that the
+/// glyph would have without its rotation: the end of its advance, or the x coordinate of the next
+/// glyph if that is less.
+///
+/// The latter is where the next glyph starts only if both are on one horizontal baseline, as kerned
+/// glyphs are. The band of a glyph that `rotate` or a path turns runs along its turned advance, but
+/// the distance to the next glyph is still measured along x. So it can end too early.
 double DecorationEnd(const TextRun& run, std::size_t index) {
   const double start = run.glyphs[index].xPosition;
   const double end = start + run.glyphs[index].xAdvance;
@@ -684,12 +689,18 @@ void EmitRotatedDecoration(const TextRun& run, const DecorationBand& band,
   }
 }
 
+/// A glyph of a run in visual order.
+struct VisualDecorationGlyph {
+  const TextGlyph* glyph;
+  std::size_t chunk;  //!< Text chunk of the glyph, counted within its run.
+};
+
 /// Orders source-span glyph references after admitting the sort and temporary reference storage.
-std::optional<std::vector<const TextGlyph*>> VisualDecorationGlyphs(const TextRun& run,
-                                                                    std::size_t& remainingWork) {
+std::optional<std::vector<VisualDecorationGlyph>> VisualDecorationGlyphs(
+    const TextRun& run, std::size_t& remainingWork) {
   const bool visual = std::any_of(run.glyphs.begin(), run.glyphs.end(),
                                   [](const auto& glyph) { return glyph.visualOrder.has_value(); });
-  std::vector<const TextGlyph*> result;
+  std::vector<VisualDecorationGlyph> result;
   if (!visual) {
     return result;
   }
@@ -703,18 +714,44 @@ std::optional<std::vector<const TextGlyph*>> VisualDecorationGlyphs(const TextRu
     return std::nullopt;
   }
   result.reserve(count);
+  std::size_t chunk = 0;
   for (const auto& glyph : run.glyphs) {
-    result.push_back(&glyph);
+    chunk += glyph.startsTextChunk ? 1 : 0;
+    result.push_back({&glyph, chunk});
   }
-  std::stable_sort(result.begin(), result.end(), [](const TextGlyph* a, const TextGlyph* b) {
-    return a->visualOrder.value_or(std::numeric_limits<uint32_t>::max()) <
-           b->visualOrder.value_or(std::numeric_limits<uint32_t>::max());
+  std::stable_sort(result.begin(), result.end(), [](const auto& a, const auto& b) {
+    return a.glyph->visualOrder.value_or(std::numeric_limits<uint32_t>::max()) <
+           b.glyph->visualOrder.value_or(std::numeric_limits<uint32_t>::max());
   });
   return result;
 }
 
+/// Calls `visit(glyph, chunk)` for each glyph of \p run, with the text chunk of the glyph counted
+/// within the run.
+///
+/// @param run Run to visit.
+/// @param visual Glyphs of the run in visual order, or nothing to visit them in storage order.
+/// @param visit Function to call.
+template <typename Fn>
+void ForEachDecorationGlyph(const TextRun& run, std::span<const VisualDecorationGlyph> visual,
+                            const Fn& visit) {
+  if (!visual.empty()) {
+    for (const VisualDecorationGlyph& item : visual) {
+      visit(*item.glyph, item.chunk);
+    }
+    return;
+  }
+  // INVARIANT: The first glyph of a chunk can be one that has no decoration, so every glyph counts.
+  std::size_t chunk = 0;
+  for (const TextGlyph& glyph : run.glyphs) {
+    chunk += glyph.startsTextChunk ? 1 : 0;
+    visit(glyph, chunk);
+  }
+}
+
 struct StraightDecorationSegment {
   std::optional<uint32_t> previousOrder;
+  std::size_t chunk = 0;
   bool active = false;
   double left = 0;
   double right = 0;
@@ -727,6 +764,15 @@ struct StraightDecorationSegment {
       segment(left, baseline, right);
     }
     active = false;
+  }
+
+  /// Ends the segment if the next glyph is in another text chunk than the glyphs before it.
+  template <typename Fn>
+  void enterChunk(std::size_t nextChunk, const Fn& segment) {
+    if (nextChunk != chunk) {
+      flush(segment);
+    }
+    chunk = nextChunk;
   }
 
   bool consecutive(const TextGlyph& glyph) const {
@@ -787,13 +833,14 @@ TextGlyph VerticalDecorationGlyph(WritingMode mode, TextGlyph glyph, double cent
 }
 
 template <typename SegmentFn>
-void ForEachVerticalSegment(const TextRun& run, std::span<const TextGlyph* const> visual,
+void ForEachVerticalSegment(const TextRun& run, std::span<const VisualDecorationGlyph> visual,
                             double central, const SegmentFn& segment) {
   StraightDecorationSegment current;
   const auto withRotation = [&](double left, double baseline, double right) {
     segment(left, baseline, right, current.rotation);
   };
-  const auto add = [&](const TextGlyph& source) {
+  ForEachDecorationGlyph(run, visual, [&](const TextGlyph& source, std::size_t chunk) {
+    current.enterChunk(chunk, withRotation);
     const TextGlyph glyph = VerticalDecorationGlyph(run.writingMode, source, central);
     if (!visual.empty()) {
       current.advance(glyph, withRotation);
@@ -803,16 +850,7 @@ void ForEachVerticalSegment(const TextRun& run, std::span<const TextGlyph* const
     if (DecorationGlyphVisible(glyph) && glyph.rotateDegrees != 0) {
       current.flush(withRotation);
     }
-  };
-  if (visual.empty()) {
-    for (const auto& glyph : run.glyphs) {
-      add(glyph);
-    }
-  } else {
-    for (const auto* glyph : visual) {
-      add(*glyph);
-    }
-  }
+  });
   current.flush(withRotation);
 }
 
@@ -880,23 +918,25 @@ void EmitVerticalDecoration(const TextRun& run, const DecorationBand& band, doub
 }
 
 /// Calls `segment(left, baseline, right)` for each straight decoration segment of a run: one for
-/// each group of successive glyphs on a baseline, so each wrapped line has its own.
+/// each group of successive glyphs of a text chunk on a baseline. So each wrapped line has its own,
+/// and no segment crosses the gap between two chunks.
 ///
 /// \p visual holds the glyphs in visual order if the run has bidirectional text, or else nothing.
 /// Then a segment also ends where another span's glyphs come between, which the global visual order
 /// shows. Marks without an advance count in that order but do not change the segment.
 template <typename SegmentFn>
-void ForEachStraightSegment(const TextRun& run, std::span<const TextGlyph* const> visual,
+void ForEachStraightSegment(const TextRun& run, std::span<const VisualDecorationGlyph> visual,
                             const SegmentFn& segment) {
   StraightDecorationSegment current;
-  for (const TextGlyph* glyph : visual) {
-    current.advance(*glyph, segment);
-  }
-  for (std::size_t index = 0; visual.empty() && index < run.glyphs.size(); ++index) {
-    if (DecorationGlyphVisible(run.glyphs[index])) {
-      current.add(run.glyphs[index], DecorationEnd(run, index), segment);
+  ForEachDecorationGlyph(run, visual, [&](const TextGlyph& glyph, std::size_t chunk) {
+    current.enterChunk(chunk, segment);
+    if (!visual.empty()) {
+      current.advance(glyph, segment);
+    } else if (DecorationGlyphVisible(glyph)) {
+      const auto index = static_cast<std::size_t>(&glyph - run.glyphs.data());
+      current.add(glyph, DecorationEnd(run, index), segment);
     }
-  }
+  });
   current.flush(segment);
 }
 
