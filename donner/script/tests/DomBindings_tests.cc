@@ -441,8 +441,10 @@ TEST_F(DomBindingsTest, ReachingALimitDoesNotSkipTheCheckOfTheDepth) {
     deep = "<g>" + deep + "</g>";
     chain = "<g>" + chain + "</g>";
   }
+  // The bindings check the limits once for each 1024 elements, so twice before they get to the
+  // chain.
   std::string wide;
-  for (int i = 0; i < 10000; ++i) {
+  for (int i = 0; i < 2500; ++i) {
     wide += "<g/>";
   }
   std::set<ScriptErrorType> errors;
