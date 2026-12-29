@@ -108,13 +108,15 @@ INSTANTIATE_TEST_SUITE_P(SizeWithoutAUnit, CanonicalTextTest,
                                          TextCase{"height", "1.5", "1.5px"},
                                          TextCase{"width", "1e2", "100px"}));
 
-INSTANTIATE_TEST_SUITE_P(Unit, CanonicalTextTest,
-                         testing::Values(TextCase{"stroke-dashoffset", "40Q", "40q"},
-                                         TextCase{"stroke-width", "2PX", "2px"},
-                                         TextCase{"r", "2Em", "2em"},
-                                         TextCase{"font-size", "+1.50PX", "1.5px"},
-                                         TextCase{"font-style", "oblique 10DEG", "oblique 10deg"},
-                                         TextCase{"width", "AUTO", "auto"}));
+INSTANTIATE_TEST_SUITE_P(
+    Unit, CanonicalTextTest,
+    testing::Values(TextCase{"stroke-dashoffset", "40Q", "40q"},
+                    TextCase{"stroke-width", "2PX", "2px"}, TextCase{"r", "2Em", "2em"},
+                    TextCase{"font-size", "+1.50PX", "1.5px"},
+                    TextCase{"font-style", "oblique 10DEG", "oblique 10deg"},
+                    TextCase{"font-style", "oblique +10.50DEG", "oblique 10.5deg"},
+                    TextCase{"stroke-width", "1e20px", "1e+20px"},
+                    TextCase{"r", "1e-7em", "1e-07em"}, TextCase{"width", "AUTO", "auto"}));
 
 INSTANTIATE_TEST_SUITE_P(NumberInsteadOfLength, CanonicalTextTest,
                          testing::Values(TextCase{"stroke-width", "0", "0"},
@@ -145,6 +147,7 @@ INSTANTIATE_TEST_SUITE_P(
                     TextCase{"color", "hsla(0deg, 100%, 100%, 0.4)", "rgba(255, 255, 255, 0.4)"},
                     TextCase{"fill", "hwb(120 0% 0%)", "rgb(0, 255, 0)"},
                     TextCase{"stroke", "url(#A) #00f", "url(#A) rgb(0, 0, 255)"},
+                    TextCase{"fill", "url(\"a b\") #F00", "url(\"a b\") rgb(255, 0, 0)"},
                     TextCase{"fill", "RGB(1 2 3 / 0)", "rgba(1, 2, 3, 0)"},
                     TextCase{"stop-color", "Red", "red"},
                     TextCase{"fill", "currentColor", "currentcolor"},
