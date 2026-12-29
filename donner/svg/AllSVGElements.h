@@ -1,5 +1,4 @@
 #pragma once
-// The umbrella header lists every SVG element directly; a full graph duplicates that inventory.
 /**
  * @file
  * @hideincludegraph
@@ -9,6 +8,7 @@
  */
 
 #include <entt/entity/fwd.hpp>  // entt::type_list
+#include <type_traits>
 
 #include "donner/svg/SVGAElement.h"                    // IWYU pragma: export
 #include "donner/svg/SVGAnimateElement.h"              // IWYU pragma: export
@@ -62,6 +62,7 @@
 #include "donner/svg/SVGRadialGradientElement.h"       // IWYU pragma: export
 #include "donner/svg/SVGRectElement.h"                 // IWYU pragma: export
 #include "donner/svg/SVGSVGElement.h"                  // IWYU pragma: export
+#include "donner/svg/SVGScriptElement.h"               // IWYU pragma: export
 #include "donner/svg/SVGSetElement.h"                  // IWYU pragma: export
 #include "donner/svg/SVGStopElement.h"                 // IWYU pragma: export
 #include "donner/svg/SVGStyleElement.h"                // IWYU pragma: export
@@ -71,18 +72,16 @@
 #include "donner/svg/SVGTextElement.h"                 // IWYU pragma: export
 #include "donner/svg/SVGTextPathElement.h"             // IWYU pragma: export
 #include "donner/svg/SVGTitleElement.h"                // IWYU pragma: export
+#include "donner/svg/SVGUnknownElement.h"              // IWYU pragma: keep
 #include "donner/svg/SVGUseElement.h"                  // IWYU pragma: export
 #include "donner/svg/SVGViewElement.h"                 // IWYU pragma: export
-
-// Types that are not fully-fledged SVG elements by themselves, so they aren't included in \ref
-// AllSVGElements.
-#include "donner/svg/SVGUnknownElement.h"  // IWYU pragma: keep
 
 namespace donner::svg {
 
 /**
  * A type list of all SVG element types, used by \ref donner::svg::ApplyLoadedElementAttribute and
- * \ref donner::svg::parser::SVGParser.
+ * \ref donner::svg::parser::SVGParser. \ref donner::svg::SVGUnknownElement is not in it, because it
+ * has no tag name of its own.
  */
 using AllSVGElements = entt::type_list<  //
     SVGAElement,                         //
@@ -136,6 +135,7 @@ using AllSVGElements = entt::type_list<  //
     SVGPolygonElement,                   //
     SVGPolylineElement,                  //
     SVGRectElement,                      //
+    SVGScriptElement,                    //
     SVGSetElement,                       //
     SVGStyleElement,                     //
     SVGSVGElement,                       //
@@ -167,6 +167,18 @@ constexpr bool IsExperimentalElement() {
     return false;
   }
 }
+
+/// The element types in a list for which \ref IsFilterElementFamily is \p FilterElements.
+template <bool FilterElements, typename... Types>
+auto SelectSVGElements(entt::type_list<Types...>) -> entt::type_list_cat_t<
+    std::conditional_t<IsFilterElementFamily(Types::Type) == FilterElements, entt::type_list<Types>,
+                       entt::type_list<>>...>;
+
+/// The types of \ref AllSVGElements that every build has.
+using CoreSVGElements = decltype(SelectSVGElements<false>(AllSVGElements()));
+
+/// The types of \ref AllSVGElements that only a build with filters has.
+using FilterSVGElements = decltype(SelectSVGElements<true>(AllSVGElements()));
 
 }  // namespace details
 

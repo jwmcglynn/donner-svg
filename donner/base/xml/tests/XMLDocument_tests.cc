@@ -54,10 +54,7 @@ bool SourceHasClosingTagAt(std::string_view source, std::size_t offset,
 std::optional<std::size_t> FindParentClosingTagInsertionOffset(const XMLDocument& document,
                                                                const XMLNode& parent);
 SourceRange OffsetRange(SourceRange range, std::size_t sourceOffsetBase);
-std::optional<RcString> ElementId(const XMLNode& node);
-std::optional<std::size_t> FindReusableChild(const XMLNode& parsedChild,
-                                             const std::vector<XMLNode>& oldChildren,
-                                             const std::vector<bool>& usedChildren);
+std::optional<std::pair<XMLQualifiedName, RcString>> ElementKeyOf(const XMLNode& node);
 bool HasCompatibleNodeIdentity(const XMLNode& target, const XMLNode& parsedNode);
 void AddUnreparsedSpan(XMLDocument& document, std::size_t start, std::size_t end,
                        ParseDiagnostic diagnostic);
@@ -771,13 +768,12 @@ TEST_F(XMLDocumentTests, InternalNodeIdentityHelpersMatchReusableElementsByStabl
   emptyId.setAttribute("id", "");
   XMLNode text = XMLNode::CreateDataNode(document, "text");
 
-  EXPECT_THAT(internal::ElementId(rect), Optional(Eq("keep")));
-  EXPECT_THAT(internal::ElementId(text), Eq(std::nullopt));
-  EXPECT_THAT(internal::FindReusableChild(rect, {circle, duplicate}, {false, false}),
-              Optional(Eq(1u)));
-  EXPECT_THAT(internal::FindReusableChild(rect, {circle, duplicate}, {false, true}),
-              Eq(std::nullopt));
-  EXPECT_THAT(internal::FindReusableChild(emptyId, {rect}, {false}), Eq(std::nullopt));
+  EXPECT_THAT(internal::ElementKeyOf(rect),
+              Optional(testing::Pair(XMLQualifiedName("rect"), Eq("keep"))));
+  EXPECT_TRUE(internal::ElementKeyOf(rect) == internal::ElementKeyOf(duplicate));
+  EXPECT_FALSE(internal::ElementKeyOf(rect) == internal::ElementKeyOf(circle));
+  EXPECT_THAT(internal::ElementKeyOf(text), Eq(std::nullopt));
+  EXPECT_THAT(internal::ElementKeyOf(emptyId), Eq(std::nullopt));
 
   EXPECT_TRUE(internal::IsRawTextLikeNode(XMLNode::Type::CData));
   EXPECT_TRUE(internal::IsRawTextLikeNode(XMLNode::Type::Comment));
@@ -2849,7 +2845,7 @@ TEST_F(XMLDocumentTests, ApplySourceEditCommentTextNodeScopeUpdatesRawText) {
   EXPECT_EQ(doc.source(), R"(<svg><!--goodbye--></svg>)");
 }
 
-TEST_F(XMLDocumentTests, ApplySourceEditParsedCommentRejectsSplitCommentStructure) {
+TEST_F(XMLDocumentTests, ApplySourceEditSplitsParsedComment) {
   ParseResult<XMLDocument> maybeDocument =
       XMLParser::Parse(R"(<svg><!--hello--></svg>)", XMLParser::Options::ParseAll());
   ASSERT_THAT(maybeDocument, NoParseError());
@@ -2866,9 +2862,11 @@ TEST_F(XMLDocumentTests, ApplySourceEditParsedCommentRejectsSplitCommentStructur
   });
 
   EXPECT_TRUE(result.applied);
-  EXPECT_EQ(result.scope, ReparseScope::TextNode);
-  EXPECT_THAT(result, DiagnosticReasonContains("changed the local XML structure"));
-  EXPECT_THAT(comment.value(), Optional(Eq("hello")));
+  EXPECT_EQ(result.scope, ReparseScope::ElementSubtree);
+  EXPECT_THAT(result.diagnostic, Eq(std::nullopt));
+  const XMLNode first = doc.root().firstChild()->firstChild().value();
+  EXPECT_THAT(first.value(), Optional(Eq("goodbye")));
+  EXPECT_THAT(first.nextSibling()->value(), Optional(Eq("again")));
   EXPECT_EQ(doc.source(), R"(<svg><!--goodbye--><!--again--></svg>)");
 }
 
@@ -3008,6 +3006,30 @@ TEST_F(XMLDocumentTests, TagsTypedInTwoTextsWrapTheElementBetweenThem) {
 
   EXPECT_THAT(doc.source(), Eq("<svg><g>a<w><b/></w>c</g></svg>"));
   EXPECT_THAT(doc.sourceDiagnostic(), Eq(std::nullopt));
+}
+
+TEST_F(XMLDocumentTests, RenameWhileACommentIsOpenKeepsTheChildren) {
+  XMLDocument doc =
+      ParseDocument("<svg><g id='g'><rect/></g><path/></svg>", XMLParser::Options::ParseAll());
+  const XMLNode svg = doc.root().firstChild().value();
+  const XMLNode child = svg.firstChild()->firstChild().value();
+  const std::size_t path = doc.source().find("<path/>");
+  EXPECT_THAT(ReplaceSource(doc, path, path, "<!--").diagnostic, testing::Ne(std::nullopt));
+
+  const ApplySourceEditResult opening = CompleteClosingFirstGroupRename(doc);
+
+  EXPECT_THAT(opening.diagnostic, Eq(std::nullopt));
+  EXPECT_THAT(opening.scope, Eq(ReparseScope::OpeningTag));
+  const XMLNode renamed = svg.firstChild().value();
+  EXPECT_THAT(renamed.tagName(), Eq(XMLQualifiedNameRef("a")));
+  EXPECT_THAT(renamed.firstChild(), Optional(child));
+
+  const std::size_t end = doc.source().find("</svg>");
+  ReplaceAndCompare(doc, end, end, "-->");
+
+  EXPECT_THAT(doc.source(), Eq("<svg><a id='g'><rect/></a><!--<path/>--></svg>"));
+  EXPECT_THAT(svg.firstChild(), Optional(renamed));
+  EXPECT_THAT(renamed.firstChild(), Optional(child));
 }
 
 TEST_F(XMLDocumentTests, TextThatDoesNotParseClearsItsDiagnosticWhenFixed) {
@@ -5716,19 +5738,44 @@ TEST_F(XMLDocumentTests, ApplySourceEditSpanningPastTextNodeEndFallsBackToDocume
   const std::size_t textOffset = doc.source().find("hi");
   ASSERT_NE(textOffset, std::string_view::npos);
 
-  // The edit starts inside the data node but extends past its end into the closing tag,
-  // so no narrower reparse scope applies.
+  // The edit starts inside the data node and changes the closing tag of the document element, so no
+  // narrower reparse scope applies.
   ApplySourceEditResult result = doc.applySourceEdit(XMLEditIntent{
-      .range = SourceRange{FileOffset::Offset(textOffset), FileOffset::Offset(textOffset + 4)},
-      .replacement = "yo</",
+      .range = SourceRange{FileOffset::Offset(textOffset), FileOffset::Offset(textOffset + 8)},
+      .replacement = "yo</text ",
       .sourceVersion = doc.sourceVersion(),
   });
 
   EXPECT_TRUE(result.applied);
   EXPECT_EQ(result.scope, ReparseScope::Document);
   EXPECT_THAT(result, DiagnosticReasonContains("Only attribute-value"));
-  EXPECT_EQ(doc.source(), R"(<text>yo</text>)");
+  EXPECT_EQ(doc.source(), R"(<text>yo</text >)");
   EXPECT_THAT(text.value(), Optional(Eq("hi")));
+}
+
+TEST_F(XMLDocumentTests, SourceEditThatRepeatsRootTagsChangesOnlyTheText) {
+  struct Case {
+    std::string_view replaced;
+    std::string_view replacement;
+  };
+  for (const auto& [replaced, replacement] :
+       {Case{"hi</", "yo</"}, Case{">hi</text>", ">yo</text>"}, Case{"<text>hi", "<text>yo"},
+        Case{"<text>hi</text>", "<text>yo</text>"}}) {
+    SCOPED_TRACE(replaced);
+    XMLDocument doc = ParseDocument("<text>hi</text>");
+    const XMLNode text = doc.root().firstChild().value();
+    const XMLNode data = text.firstChild().value();
+    const std::size_t start = doc.source().find(replaced);
+    ASSERT_THAT(start, testing::Ne(std::string_view::npos));
+
+    ReplaceAndCompare(doc, start, start + replaced.size(), replacement);
+
+    EXPECT_THAT(doc.source(), Eq("<text>yo</text>"));
+    EXPECT_THAT(doc.root().firstChild(), Optional(text));
+    EXPECT_THAT(text.firstChild(), Optional(data));
+    EXPECT_THAT(text.value(), Optional(Eq("yo")));
+    EXPECT_THAT(data.value(), Optional(Eq("yo")));
+  }
 }
 
 TEST_F(XMLDocumentTests, ApplySourceEditOutsideElementValueRangeFallsBackToSubtreeScope) {

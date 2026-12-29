@@ -561,6 +561,20 @@ void UpdateAfterInsertion(EntityHandle parent, EntityHandle child) {
   BumpMutationRevision(parent);
 }
 
+/// Whether the document draws or keeps the text in elements of \p type.
+bool HasOwnText(ElementType type) {
+  switch (type) {
+    case ElementType::Text:
+    case ElementType::TSpan:
+    case ElementType::TextPath:
+    case ElementType::Title:
+    case ElementType::Desc:
+    case ElementType::Metadata:
+    case ElementType::Style: return true;
+    default: return false;
+  }
+}
+
 void CheckReferenceChild(EntityHandle parent, EntityHandle referenceNode) {
   if (!referenceNode) {
     return;
@@ -592,7 +606,17 @@ void TreeMutation::SetValue(EntityHandle node, const RcStringOrRef& value) {
   }
 }
 
+void TreeMutation::RefreshTextContent(EntityHandle element) {
+  RefreshParentProjectedContent(element);
+}
+
 void TreeMutation::InvalidateTextContentStyles(EntityHandle element) {
+  if (auto* context = element.registry()->ctx().find<SVGDocumentContext>()) {
+    if (context->skipTextContentStylesDepth > 0) {
+      return;
+    }
+    ++context->textContentStyleChecks;
+  }
   const auto stylesheets = element.registry()->view<StylesheetComponent>();
   if (std::none_of(stylesheets.begin(), stylesheets.end(), [&stylesheets](Entity entity) {
         const auto& stylesheet = stylesheets.get<StylesheetComponent>(entity);
@@ -640,6 +664,21 @@ void TreeMutation::UndoRemove(EntityHandle parent, EntityHandle node, EntityHand
     RefreshParentTextIfNeeded(parent);
   }
   UpdateAfterInsertion(parent, node);
+}
+
+bool TreeMutation::IsWhitespaceText(EntityHandle element) {
+  // SPEC: CSS Text 3, section 4.1.1 (Phase I: Collapsing and Transformation): one space of a
+  // sequence stays even if white space collapses. So `white-space` and `xml:space` do not matter
+  // here.
+  const Registry& registry = *element.registry();
+  for (Entity current = element.entity(); current != entt::null;
+       current = registry.get<donner::components::TreeComponent>(current).parent()) {
+    const auto* type = registry.try_get<ElementTypeComponent>(current);
+    if (type != nullptr && HasOwnText(type->type())) {
+      return true;
+    }
+  }
+  return false;
 }
 
 void TreeMutation::AppendChild(EntityHandle parent, EntityHandle child) {
@@ -700,7 +739,7 @@ void TreeMutation::ReplaceChild(EntityHandle parent, EntityHandle newChild, Enti
   NodeLifetimeCollector::CollectLeft(*parent.registry(), left);
   NodeLifetimeCollector::CollectLeft(*parent.registry(), leftByOldChild);
   if (newChild.entity() != oldChild.entity()) {
-    NodeLifetimeCollector::Collect(*parent.registry());
+    NodeLifetimeCollector::CollectRemoved(oldChild);
   }
 }
 
@@ -718,7 +757,7 @@ void TreeMutation::RemoveChild(EntityHandle parent, EntityHandle child) {
   MarkDetachedSubtree(child);
   BumpMutationRevision(parent);
   NodeLifetimeCollector::CollectLeft(*parent.registry(), left);
-  NodeLifetimeCollector::Collect(*parent.registry());
+  NodeLifetimeCollector::CollectRemoved(child);
 }
 
 void TreeMutation::Remove(EntityHandle entity) {
@@ -738,7 +777,7 @@ void TreeMutation::Remove(EntityHandle entity) {
   MarkDetachedSubtree(entity);
   BumpMutationRevision(parent);
   NodeLifetimeCollector::CollectLeft(*parent.registry(), left);
-  NodeLifetimeCollector::Collect(*parent.registry());
+  NodeLifetimeCollector::CollectRemoved(entity);
 }
 
 }  // namespace donner::svg::components

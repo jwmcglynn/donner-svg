@@ -14,7 +14,9 @@
 #include <cstdint>
 #include <initializer_list>
 #include <memory>
+#include <optional>
 #include <ostream>
+#include <set>
 #include <span>
 #include <string>
 #include <string_view>
@@ -438,6 +440,27 @@ TEST_F(StyleSystemTest, AnimatedFontSizeAcceptsNegativeDeltasWithCssEscapesComme
     EXPECT_THAT(sampleAt(0.0), testing::DoubleNear(testCase.atStart, 1e-6));
     EXPECT_THAT(sampleAt(5.0), testing::DoubleNear(testCase.atMid, 1e-6));
     EXPECT_THAT(sampleAt(10.0), testing::DoubleNear(testCase.atEnd, 1e-6));
+  }
+}
+
+TEST_F(StyleSystemTest, AnimatedFontStyleStartsFromTheObliqueAngle) {
+  auto document = ParseSVG(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg">
+      <text id="t" font-style="oblique 20deg">a
+        <animate attributeName="font-style" to="oblique 30deg" dur="10s" fill="freeze"/>
+      </text>
+    </svg>)svg");
+  auto& registry = document.registry();
+  const auto target = document.querySelector("#t")->entityHandle();
+  ParseWarningSink warnings = ParseWarningSink::Disabled();
+  registry.ctx().emplace<AnimationStyleContext>().enabled = true;
+  for (const auto& [time, expected] : std::initializer_list<std::pair<double, const char*>>{
+           {1.0, "oblique 20deg"}, {10.0, "oblique 30deg"}}) {
+    SCOPED_TRACE(time);
+    AnimationSystem().advance(registry, time, nullptr);
+    styleSystem.invalidateComputed(target);
+    const auto& properties = *styleSystem.computeStyle(target, warnings).properties();
+    EXPECT_THAT(properties.fontStyle.get(), testing::Optional(ToStringIs(expected)));
   }
 }
 
@@ -1789,6 +1812,62 @@ TEST_F(StyleSystemTest, PolygonInheritanceChargesAndReleasesRetainedStorage) {
               testing::Eq(std::nullopt));
   EXPECT_EQ(budget.complexPropertyBytes(), 0u);
   EXPECT_EQ(family->retainedBytes(DocumentResourceFamilyBudget::Kind::ComputedStyle), 0u);
+}
+
+// A long inline image is one text that every style shares. Charging it for each style would make an
+// ordinary document lose the styles of its later elements.
+TEST_F(StyleSystemTest, SharedCursorTextDoesNotUseUpRetainedStorage) {
+  constexpr std::size_t kElements = 8;
+  const std::string image = "data:image/png;base64," + std::string(16 * 1024, 'A');
+  const std::string url = "url(" + image + ")";
+  struct TestCase {
+    const char* name;
+    std::string css;
+  };
+  const TestCase kCases[] = {
+      {"inherited", "svg { cursor: " + url + ", pointer }"},
+      {"matched_directly", "rect { cursor: " + url + ", pointer }"},
+      {"image_set", "svg { cursor: image-set(" + url + " 1x), pointer }"},
+      {"variable", "svg { --image: " + url + " } rect { cursor: var(--image), pointer }"},
+  };
+  for (const TestCase& testCase : kCases) {
+    SCOPED_TRACE(testCase.name);
+    std::string source =
+        "<svg xmlns=\"http://www.w3.org/2000/svg\"><style>" + testCase.css + "</style>";
+    for (std::size_t i = 0; i < kElements; ++i) {
+      // Different inline styles, so that each element has its own computed style.
+      source += "<rect fill=\"lime\" style=\"stroke-width: " + std::to_string(i + 1) + "\"/>";
+    }
+    auto document = ParseSVG(source + "</svg>");
+    StyleResourceBudget::Limits limits;
+    limits.complexPropertyBytes = kElements * image.size() / 2;
+    auto& budget = document.registry().ctx().emplace<StyleResourceBudget>(limits);
+    ParseWarningSink warnings;
+    styleSystem.computeAllStyles(document.registry(), warnings);
+
+    EXPECT_FALSE(budget.rejected());
+    std::set<const PropertyRegistry*> styles;
+    std::set<const char*> texts;
+    for (auto element = document.svgElement().firstChild(); element.has_value();
+         element = element->nextSibling()) {
+      if (!element->isa<SVGRectElement>()) {
+        continue;
+      }
+      const PropertyRegistry& properties = element->getComputedStyle();
+      EXPECT_THAT(properties.fill.get(), testing::Optional(PaintServer(PaintServer::Solid(
+                                             css::Color(css::RGBA(0, 0xFF, 0, 0xFF))))));
+      const std::optional<Cursor> cursor = properties.cursor.get();
+      ASSERT_THAT(cursor, testing::Optional(Field(&Cursor::images, testing::SizeIs(1))));
+      const CursorImage& cursorImage = cursor->images[0];
+      const RcString& text =
+          cursorImage.imageSet.empty() ? cursorImage.url : cursorImage.imageSet[0].url;
+      EXPECT_EQ(text, image);
+      styles.insert(&properties);
+      texts.insert(text.data());
+    }
+    EXPECT_THAT(styles, testing::SizeIs(kElements));
+    EXPECT_THAT(texts, testing::SizeIs(1)) << "each style has its own copy of the text";
+  }
 }
 
 TEST_F(StyleSystemTest, RetainedBytePressureClearsCachedRecordsBeforeRefusal) {
@@ -5125,6 +5204,28 @@ TEST_F(StyleSystemTest, TextPseudoElementsResolveVarDeclarations) {
   EXPECT_THAT(
       pseudo->firstLine->fill.get(),
       testing::Optional(PaintServer(PaintServer::Solid(css::Color(css::RGBA(0, 0, 255, 255))))));
+}
+
+TEST_F(StyleSystemTest, TextPseudoElementsKeepTheObliqueAngle) {
+  auto document = ParseAndComputeStyles(R"(
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 100">
+      <style>
+        text { font-style: oblique 5deg; }
+        text::first-letter { font-style: oblique 30deg; }
+        text::first-line { font-style: inherit; }
+      </style>
+      <text id="t">Hello</text>
+    </svg>
+  )");
+
+  const auto text = document.querySelector("#t");
+  ASSERT_THAT(text, testing::Optional(testing::_));
+  const auto* pseudo = text->entityHandle().try_get<ComputedTextPseudoStylesComponent>();
+  ASSERT_THAT(pseudo, NotNull());
+  ASSERT_THAT(pseudo->firstLetter, NotNull());
+  ASSERT_THAT(pseudo->firstLine, NotNull());
+  EXPECT_THAT(pseudo->firstLetter->fontStyle.get(), testing::Optional(ToStringIs("oblique 30deg")));
+  EXPECT_THAT(pseudo->firstLine->fontStyle.get(), testing::Optional(ToStringIs("oblique 5deg")));
 }
 
 TEST_F(StyleSystemTest, TextPseudoElementsResolveRelativeFontSizeAgainstInheritedFont) {

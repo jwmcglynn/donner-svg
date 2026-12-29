@@ -48,7 +48,7 @@
 #include "donner/svg/components/animation/AnimatedValuesComponent.h"
 #include "donner/svg/components/animation/AnimationResourceBudget.h"
 #include "donner/svg/components/animation/AnimationValueSampler.h"
-#include "donner/svg/components/filter/FilterPrimitiveComponent.h"
+#include "donner/svg/components/filter/FilterSupport.h"
 #include "donner/svg/components/layout/RootSizeResolution.h"
 #include "donner/svg/components/layout/SizedElementComponent.h"
 #include "donner/svg/components/layout/TransformComponent.h"
@@ -291,14 +291,10 @@ MatchedOpacityInput StopOpacityInput(const Registry& registry, Entity dataEntity
 }
 
 MatchedOpacityInput FloodOpacityInput(const Registry& registry, Entity dataEntity) {
-  static const FEFloodComponent defaults;
-  if (const auto* flood = registry.try_get<FEFloodComponent>(dataEntity)) {
-    return OpacityInput(flood->floodOpacity);
-  }
-  if (const auto* shadow = registry.try_get<FEDropShadowComponent>(dataEntity)) {
-    return OpacityInput(shadow->floodOpacity);
-  }
-  return OpacityInput(defaults.floodOpacity);
+  static const Property<double> initial{"flood-opacity",
+                                        []() -> std::optional<double> { return 1.0; }};
+  const Property<double>* floodOpacity = FilterFloodOpacity(registry, dataEntity);
+  return OpacityInput(floodOpacity ? *floodOpacity : initial);
 }
 
 std::array<const css::Declaration*, 2> ResourceOpacityDeclarations(
@@ -1917,6 +1913,8 @@ struct StyleSystem::RuleTrace {
            canonicalContextMatches(parent, *hit);
   }
 
+  /// Whether the local parse can wait until after the late cache probe. A complete trace without
+  /// diagnostics has already parsed these inputs without a warning, so the delay reorders none.
   static bool mayDeferMaterialization(const RuleTrace* trace, const MatchedCacheState& state) {
     return trace && trace->replayed && !trace->diagnostics && !state.parentReady &&
            state.initiallyCacheable;
@@ -2369,8 +2367,8 @@ private:
 
   static bool defaultStyleInputs(const Registry& registry, Entity entity,
                                  const StyleComponent* local) {
-    return (!local || local->hasEmptyDeclarations()) &&
-           !registry.any_of<StopComponent, FEFloodComponent, FEDropShadowComponent>(entity);
+    return (!local || local->hasEmptyDeclarations()) && !registry.all_of<StopComponent>(entity) &&
+           !FilterFloodOpacity(registry, entity);
   }
 
   static bool sameParentStyle(const Registry& registry, Entity parentEntity,
@@ -2691,13 +2689,13 @@ StyleSystem::PreparedBatch::PreparedBatch(Registry& registry, std::span<const En
       donner::components::TreeComponent, donner::components::AttributesComponent,
       ElementTypeComponent, IdComponent, ClassComponent, StyleComponent, StylesheetComponent,
       ShadowEntityComponent, ShadowTreeRootComponent, xml::components::XMLNodeTypeComponent,
-      xml::components::XMLValueComponent, StopComponent, FEFloodComponent, FEDropShadowComponent,
-      FEDiffuseLightingComponent, FESpecularLightingComponent, DoNotInheritFillOrStrokeTag,
+      xml::components::XMLValueComponent, StopComponent, DoNotInheritFillOrStrokeTag,
       DescriptiveTextComponent, TextComponent, SelectorRejectedTextTag, ComputedStyleComponent,
       AnimatedValuesComponent, AnimateValueComponent, SVGDocumentContext, AnimationStyleContext,
       DisableMatchedPropertiesCacheForTesting, UnindexedCascadeForTesting, ExternalUseStyleContext,
       StyleResourceBudget, StyleCascadeMetrics, MatchedPropertiesCache, CascadeAncestorFilters,
       UnfilteredCascadeForTesting>();
+  WarmFilterStyleTypes();
   auto& traces = impl_->traces;
   traces.preparedIndex = preparedIndex;
   if (preparedIndex) {
@@ -6213,19 +6211,6 @@ bool IsHiddenSpanForFirstLetter(Registry& registry, Entity current,
   return IsHiddenTextPathForFirstLetter(registry, current, usablePathCache);
 }
 
-Entity NextChildSplittingText(Registry& registry, Entity node, bool fromParent) {
-  const auto* tree = registry.try_get<donner::components::TreeComponent>(node);
-  Entity cur = tree ? (fromParent ? tree->firstChild() : tree->nextSibling()) : entt::null;
-  while (cur != entt::null) {
-    if (SplitsDirectText(EntityHandle(registry, cur))) {
-      return cur;
-    }
-    const auto* curTree = registry.try_get<donner::components::TreeComponent>(cur);
-    cur = curTree ? curTree->nextSibling() : entt::null;
-  }
-  return entt::null;
-}
-
 enum class FirstLetterVisitResult {
   Skip,
   FoundHere,
@@ -6767,6 +6752,7 @@ void RecordOccurrencePseudoDecoration(const PropertyRegistry& activeLayer,
 template <typename PropType>
 void RecordOccurrencePseudoOverrideProp(const PropertyRegistry& resolvedLayer, const PropType& prop,
                                         StyleSystem::OccurrencePseudoMetadata& outMeta) {
+  outMeta.firstLetterOverridesLineHeight |= resolvedLayer.isInlineBoxHeightProperty(&prop);
   if constexpr (std::is_same_v<PropType, decltype(resolvedLayer.fill)>) {
     if (&prop == &resolvedLayer.fill) {
       outMeta.overridesFill = true;
@@ -7057,6 +7043,10 @@ std::shared_ptr<const CustomPropertyMap> ApplyOccurrenceFirstLineLayer(
       /*allowAllResolvedVars=*/isRootSpan,
       /*allowInheritedResolvedVars=*/!isRootSpan, currentCustomProperties, merged, outMeta,
       outMeta ? &outMeta->firstLineDecoration : nullptr, metricsResolver);
+  if (outMeta != nullptr) {
+    // INVARIANT: only an override by the later `::first-letter` layer counts.
+    outMeta->firstLetterOverridesLineHeight = false;
+  }
   if (GetOccurrencePseudoStyleBudget(registry).rejected()) {
     return nullptr;
   }

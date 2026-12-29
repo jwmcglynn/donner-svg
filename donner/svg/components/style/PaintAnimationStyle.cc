@@ -7,7 +7,7 @@
 #include "donner/svg/components/animation/AnimatedValuesComponent.h"
 #include "donner/svg/components/animation/AnimationResourceBudget.h"
 #include "donner/svg/components/animation/AnimationValueSampler.h"
-#include "donner/svg/components/filter/FilterPrimitiveComponent.h"
+#include "donner/svg/components/filter/FilterSupport.h"
 #include "donner/svg/components/paint/StopComponent.h"
 
 namespace donner::svg::components {
@@ -73,7 +73,8 @@ std::optional<std::string> SerializeBase(const std::optional<T>& value, bool inh
     return std::string{};
   }
   if constexpr (std::is_same_v<T, PaintServer>) {
-    // Preserve the inherited URL's owner; serializing it would make it a local reference.
+    // INVARIANT: An inherited URL belongs to the document it comes from. As text, it would refer to
+    // this document.
     if (inherited && !value->template is<PaintServer::Solid>()) {
       return "inherit";
     }
@@ -280,16 +281,8 @@ void SeedResourceColors(const Registry& registry, Entity source, PropertyRegistr
   if (const auto* stop = registry.try_get<StopComponent>(source)) {
     SeedResourceColor(properties.stopColor, &stop->properties.stopColor);
   }
-  if (const auto* flood = registry.try_get<FEFloodComponent>(source)) {
-    SeedResourceColor(properties.floodColor, &flood->floodColor);
-  } else if (const auto* shadow = registry.try_get<FEDropShadowComponent>(source)) {
-    SeedResourceColor(properties.floodColor, &shadow->floodColor);
-  }
-  if (const auto* diffuse = registry.try_get<FEDiffuseLightingComponent>(source)) {
-    SeedResourceColor(properties.lightingColor, &diffuse->lightingColor);
-  } else if (const auto* specular = registry.try_get<FESpecularLightingComponent>(source)) {
-    SeedResourceColor(properties.lightingColor, &specular->lightingColor);
-  }
+  SeedResourceColor(properties.floodColor, FilterFloodColor(registry, source));
+  SeedResourceColor(properties.lightingColor, FilterLightingColor(registry, source));
 }
 
 struct DefaultPaintProperties {

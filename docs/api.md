@@ -205,6 +205,7 @@ if (element.isa<SVGCircleElement>()) {
 | \ref donner::svg::SVGPolylineElement       | \ref xml_polyline       |
 | \ref donner::svg::SVGRadialGradientElement | \ref xml_radialGradient |
 | \ref donner::svg::SVGRectElement           | \ref xml_rect           |
+| \ref donner::svg::SVGScriptElement         | \ref xml_script         |
 | \ref donner::svg::SVGSetElement            | \ref xml_set            |
 | \ref donner::svg::SVGStopElement           | \ref xml_stop           |
 | \ref donner::svg::SVGStyleElement          | \ref xml_style          |
@@ -395,8 +396,9 @@ independent of the active renderer.
 - \ref donner::svg::DonnerController::hitTestLink returns the hyperlink (\ref donner::svg::SVGAElement
   "&lt;a&gt;") at a point, if any.
 
-`hitTestLink` returns the nearest enclosing `<a>` with an authored destination. When a point
-hits content rendered through `<use>`, the query checks links in the instantiated branch
+`hitTestLink` returns the nearest enclosing `<a>` with an authored destination. An `<a>` inside
+`<text>` is returned over its own characters; the returned `hitElement` is the `<text>` in that case.
+When a point hits content rendered through `<use>`, the query checks links in the instantiated branch
 before checking the ancestors of the authored `<use>`. The returned `hitElement` is the
 authored `<use>` in that case.
 
@@ -423,6 +425,31 @@ if (auto link = controller.hitTestLink(clickPosition)) {
   app.openUrl(link->href, /*newTab=*/link->target == "_blank");
 }
 ```
+
+### Events
+
+Elements and the document accept event listeners, as in the DOM.
+\ref donner::svg::DonnerController turns the pointer actions of the application into the events of
+the DOM, such as `pointerdown`, `mousedown`, `mouseenter` and `click`, and moves the focus. The same
+events start declarative animations.
+
+```cpp
+document.getElementById("button")->addEventListener("click", [](donner::svg::DomEvent& event) {
+  event.currentTarget()->setAttribute("fill", "red");
+});
+
+using Action = donner::svg::DonnerController::PointerAction;
+controller.dispatchPointerEvent(Action::Move, position);
+controller.dispatchPointerEvent(Action::Down, position);
+auto result = controller.dispatchPointerEvent(Action::Up, position);
+if (result.clickedLink) {
+  app.openUrl(result.clickedLink->href);
+}
+```
+
+Keep one controller for as long as the document is shown, because it remembers where the pointer is.
+A listener can change the document. \ref donner::svg::SVGElement::dispatchEvent sends an event of
+the application's own.
 
 ### Accessibility
 

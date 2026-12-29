@@ -67,6 +67,7 @@ CONSUMER_REPOSITORIES = {
     "libpng": "//third_party/licenses:notice_default",
     "libwebp": "//donner/svg/resources:image_loader",
     "platforms": "//donner/base:base",
+    "quickjs-ng": "//donner/script:script_engine",
     "rules_cc": "//donner/base:base",
     "rules_license": "//third_party/licenses:notice_default",
     "rules_python": "//donner/base:base",  # Loaded by its BUILD file.

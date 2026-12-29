@@ -19,6 +19,7 @@
 #include <vector>
 
 #include "donner/base/ParseWarningSink.h"
+#include "donner/base/ThreadingConfig.h"
 #include "donner/base/tests/BaseTestUtils.h"
 #include "donner/base/tests/DomErrorTestUtils.h"
 #include "donner/base/tests/ParseResultTestUtils.h"
@@ -298,6 +299,41 @@ TEST(SVGInsertedXmlElement, MoveKeepsTypedValuesAndUnknownElements) {
   EXPECT_THAT(rect.width(), Eq(Lengthd(7)));
 }
 
+// The texts around the removed element are one text in the source, so the children are matched by
+// name and ID.
+TEST(SVGInsertedXmlElement, ReinsertedChildrenKeepTheirIdentity) {
+  std::string children = R"(<rect id="same"/><circle id="same"/><rect id="same"/><rect id=""/>)";
+  constexpr int kElements = 5000;
+  for (int i = 0; i < kElements; ++i) {
+    children += "<b/>";
+  }
+  for (int i = 0; i < kElements; ++i) {
+    children += "<b id=\"i" + std::to_string(i) + "\"/>";
+  }
+  SVGDocument document = ParseSVG(R"(<svg xmlns="http://www.w3.org/2000/svg"><g id="g">x<a/>y)" +
+                                  children + "</g></svg>");
+  SVGElement group = *document.querySelector("#g");
+  group.remove();
+  group.firstChild()->remove();
+  std::vector<SVGElement> withId;
+  for (std::optional<SVGElement> child = group.firstChild(); child; child = child->nextSibling()) {
+    if (!child->id().empty()) {
+      withId.push_back(*child);
+    }
+  }
+  ASSERT_THAT(withId, testing::SizeIs(kElements + 3));
+
+  document.svgElement().appendChild(group);
+  std::vector<SVGElement> after;
+  for (std::optional<SVGElement> child = group.firstChild(); child; child = child->nextSibling()) {
+    if (!child->id().empty()) {
+      after.push_back(*child);
+    }
+  }
+  EXPECT_TRUE(after == withId);
+  EXPECT_THAT(document.source(), testing::HasSubstr(">xy" + children + "</g>"));
+}
+
 TEST(SVGInsertedXmlElement, TextChangeUpdatesEmptyRules) {
   SVGDocument document =
       ParseSVG(Source(R"(<style>wrapper:empty + rect { stroke-width: 7 }</style><rect id="r"/>)"));
@@ -313,6 +349,27 @@ TEST(SVGInsertedXmlElement, TextChangeUpdatesEmptyRules) {
   text.setValue("x");
   (void)Render(document);
   EXPECT_THAT(rect.getComputedStyle().strokeWidth.get(), Optional(Eq(Lengthd(1))));
+}
+
+TEST(SVGInsertedXmlElement, InsertedAndMovedTextUpdatesEmptyRules) {
+  SVGDocument document =
+      ParseSVG(Source(R"(<style>wrapper:empty + rect { stroke-width: 7 }</style>)"
+                      R"(<other id="o"/><wrapper id="w"/><rect id="r"/>)"));
+  xml::XMLDocument xmlDocument = document.xmlDocument();
+  const SVGElement rect = document.querySelector("#r").value();
+  xml::XMLNode wrapper = XmlNode(document.querySelector("#w").value());
+  xml::XMLNode other = XmlNode(document.querySelector("#o").value());
+  (void)Render(document);
+  EXPECT_THAT(rect.getComputedStyle().strokeWidth.get(), Optional(Eq(Lengthd(7))));
+
+  xml::XMLNode text = xml::XMLNode::CreateDataNode(xmlDocument, "x");
+  wrapper.appendChild(text);
+  (void)Render(document);
+  EXPECT_THAT(rect.getComputedStyle().strokeWidth.get(), Optional(Eq(Lengthd(1))));
+
+  other.appendChild(text);
+  (void)Render(document);
+  EXPECT_THAT(rect.getComputedStyle().strokeWidth.get(), Optional(Eq(Lengthd(7))));
 }
 
 // A document parsed from an XML tree has no source text, so SVGElement changes the tree directly.
@@ -915,7 +972,7 @@ TEST_P(SVGRefusedInsertionTest, ChangesNothing) {
 
   EXPECT_THAT(document.source(), Eq(source));
   EXPECT_THAT(Describe(document.svgElement()), testing::ElementsAreArray(elements));
-  EXPECT_THAT(document.handle()->detachedNodeState().detachedRoots, testing::IsEmpty());
+  EXPECT_THAT(document.handle()->detachedNodeState().detachedRoots.entities(), testing::IsEmpty());
   CompareBitmapToBitmap(Render(document), bitmap, "inserted_xml_refused",
                         PixelmatchIdentityParams());
 }
@@ -1081,7 +1138,7 @@ TEST(SVGInsertedXmlElement, RefusedMoveOutOfARemovedElement) {
   SetSourceEditLimits(document, 1, 100, 100);
   document.svgElement().appendChild(span);
   EXPECT_THAT(span.parentElement(), Optional(Eq(text)));
-  EXPECT_THAT(document.handle()->detachedNodeState().detachedRoots, testing::SizeIs(1));
+  EXPECT_THAT(document.handle()->detachedNodeState().detachedRoots.entities(), testing::SizeIs(1));
 
   Find(document, "#parent").appendChild(group);
   CompareBitmapToBitmap(Render(document), bitmap, "inserted_xml_refused_removed",
@@ -1443,6 +1500,9 @@ TEST(SVGInsertedXmlElement, InsertedAgainAfterASourceEditRemovedIt) {
 }
 
 TEST(SVGInsertedXmlElement, IsFreedAfterItIsRemovedOrReplacedInsideAReadAccess) {
+  if (!kThreadingEnabled) {
+    GTEST_SKIP() << "Documents have no locks without threading";
+  }
   SVGDocument document = ParseSVG(Source("<path/><circle/>"));
   document.setThreadingMode(ThreadingMode::ConcurrentDom);
 
@@ -1459,7 +1519,8 @@ TEST(SVGInsertedXmlElement, IsFreedAfterItIsRemovedOrReplacedInsideAReadAccess) 
     XmlNode(document.querySelector("#to").value())
         .replaceChild(xml::XMLNode::CreateElementNode(xmlDocument, "line"), rect);
     EXPECT_FALSE(access.registry().valid(replaced));
-    EXPECT_THAT(document.handle()->detachedNodeState().detachedRoots, testing::IsEmpty());
+    EXPECT_THAT(document.handle()->detachedNodeState().detachedRoots.entities(),
+                testing::IsEmpty());
     EXPECT_FALSE(document.handle()->currentThreadHasWriteAccess());
   });
   EXPECT_THAT(ChildTypes(document.querySelector("#to").value()), ElementsAre(ElementType::Line));
@@ -1475,6 +1536,9 @@ TEST(SVGInsertedXmlElement, DoesNotKeepTheDocumentAlive) {
 }
 
 TEST(SVGInsertedXmlElement, WorksWithConcurrentDom) {
+  if (!kThreadingEnabled) {
+    GTEST_SKIP() << "Documents have no locks without threading";
+  }
   SVGDocument document = ParseSVG(Source(""));
   document.setThreadingMode(ThreadingMode::ConcurrentDom);
   document.withWriteAccess([&](DocumentWriteAccess&) {

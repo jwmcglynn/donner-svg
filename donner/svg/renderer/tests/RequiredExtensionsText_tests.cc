@@ -3,7 +3,6 @@
 /// `SVGDocument::setSupportedExtensions`, including when the declaration changes between renders.
 
 #include <gmock/gmock.h>
-#include <gtest/gtest-spi.h>
 #include <gtest/gtest.h>
 
 #include <optional>
@@ -20,6 +19,7 @@ namespace donner::svg {
 namespace {
 
 using editor::tests::CompareBitmapToBitmap;
+using editor::tests::IdentityMismatchCount;
 using editor::tests::PixelmatchIdentityParams;
 
 /// Parses a 64x64 document with one line of text whose content is \p spans. A parse error fails
@@ -53,9 +53,7 @@ TEST(RequiredExtensionsTextTests, SpanFollowsDeclarationAcrossRenders) {
   const RendererBitmap withoutSpan = RenderText("A");
   const RendererBitmap withSpan = RenderText("A<tspan>B</tspan>");
   // Premise: the span paints pixels of its own, so the oracles differ.
-  EXPECT_NONFATAL_FAILURE(
-      CompareBitmapToBitmap(withSpan, withoutSpan, "span_premise", PixelmatchIdentityParams()),
-      "pixels differ");
+  EXPECT_THAT(IdentityMismatchCount(withSpan, withoutSpan, "span_premise"), testing::Gt(0));
 
   std::optional<SVGDocument> document = ParseText(
       "A<tspan requiredExtensions='" + std::string(kRenderTargetExtension) + "'>B</tspan>");

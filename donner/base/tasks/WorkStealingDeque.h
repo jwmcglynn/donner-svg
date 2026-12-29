@@ -195,8 +195,8 @@ public:
    */
   [[nodiscard]] bool full() const {
     const Index bottom = bottom_.load(IndexOrder(std::memory_order_relaxed));
-    // Acquire, as in push: a thief's read of the slot it claimed happens before the owner reuses
-    // it.
+    // INVARIANT: Acquire, as in push: a thief's read of the slot it claimed must happen before the
+    // owner reuses that slot.
     const Index top = top_.load(IndexOrder(std::memory_order_acquire));
     return bottom - top >= static_cast<Index>(capacity());
   }
@@ -216,8 +216,8 @@ public:
   [[nodiscard]] std::optional<T> take() {
     const Index bottom = bottom_.load(IndexOrder(std::memory_order_relaxed)) - 1;
     bottom_.store(bottom, IndexOrder(std::memory_order_relaxed));
-    // Store-load barrier: either a thief sees the lowered bottom or the owner sees the thief's
-    // claim.
+    // INVARIANT: Store-load barrier, paired with the one in steal: either a thief sees the lowered
+    // bottom or the owner sees the thief's claim. Without it both can take the same entry.
     Fence(std::memory_order_seq_cst);
     Index top = top_.load(IndexOrder(std::memory_order_relaxed));
 
@@ -232,7 +232,8 @@ public:
     }
 
     Hooks::BeforeTakeClaimsLastEntry();
-    // A failed claim means a thief took the entry; it carries no data to the owner.
+    // INVARIANT: Relaxed on failure is enough: a failed claim means that a thief took the entry,
+    // and it carries no data to the owner.
     const bool claimed = top_.compare_exchange_strong(top, top + 1, std::memory_order_seq_cst,
                                                       IndexOrder(std::memory_order_relaxed));
     bottom_.store(bottom + 1, IndexOrder(std::memory_order_relaxed));
@@ -256,9 +257,11 @@ public:
   template <typename BeforeClaim>
   [[nodiscard]] StealResult<T> stealWithHook(BeforeClaim beforeClaim) {
     Index top = top_.load(IndexOrder(std::memory_order_acquire));
-    // Store-load barrier paired with the one in take.
+    // INVARIANT: Store-load barrier, paired with the one in take. Without it a thief and the owner
+    // can both take the same entry.
     Fence(std::memory_order_seq_cst);
-    // Acquire: pairs with push's release fence, so the slot and the entry's contents are visible.
+    // INVARIANT: Acquire, paired with push's release fence, so that the slot and the entry's
+    // contents are visible.
     const Index bottom = bottom_.load(IndexOrder(std::memory_order_acquire));
     if (top >= bottom) {
       return StealResult<T>{StealStatus::Empty, T{}};
@@ -269,7 +272,7 @@ public:
     if constexpr (!std::is_same_v<BeforeClaim, std::nullptr_t>) {
       beforeClaim();
     }
-    // A failed claim takes nothing, so its read needs no ordering.
+    // INVARIANT: Relaxed on failure is enough: a failed claim takes nothing.
     if (!top_.compare_exchange_strong(top, top + 1, std::memory_order_seq_cst,
                                       IndexOrder(std::memory_order_relaxed))) {
       return StealResult<T>{StealStatus::Lost, T{}};
@@ -281,14 +284,16 @@ private:
   template <bool kPublished>
   bool pushImpl(T item) {
     const Index bottom = bottom_.load(IndexOrder(std::memory_order_relaxed));
-    // Acquire: a thief's read of the slot it claimed happens before the owner rewrites that slot.
+    // INVARIANT: Acquire: a thief's read of the slot it claimed must happen before the owner
+    // rewrites that slot.
     const Index top = top_.load(IndexOrder(std::memory_order_acquire));
     if (bottom - top >= static_cast<Index>(capacity())) {
       return false;
     }
 
     slots_[slotOf(bottom)].store(item, std::memory_order_relaxed);
-    // A thief can acquire a later relaxed bottom store from an owner take, not just this push.
+    // INVARIANT: A fence, not a release store of bottom. A thief can also read bottom from a later
+    // relaxed store in take, and must still see this slot and the entry's contents.
     Fence(std::memory_order_release);
     bottom_.store(bottom + 1,
                   kPublished ? std::memory_order_seq_cst : IndexOrder(std::memory_order_relaxed));

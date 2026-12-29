@@ -22,7 +22,6 @@ enum class LengthUnit : uint8_t {
   None,     ///< Unitless.
   Percent,  ///< Percentage, using the '\%' symbol.
 
-  // Absolute lengths, https://www.w3.org/TR/css-values-4/#absolute-lengths
   Cm,  ///< Centimeters, 1cm = 96px/2.54.
   Mm,  ///< Millimeters, 1mm = 1/10th of 1cm.
   Q,   ///< Quarter-millimeters, 1Q = 1/40th of 1cm.
@@ -31,7 +30,6 @@ enum class LengthUnit : uint8_t {
   Pt,  ///< Points, 1pt = 1/72nd of 1in.
   Px,  ///< Pixels, 1px = 1/96th of 1in.
 
-  // Font-relative lengths, https://www.w3.org/TR/css-values-4/#font-relative-lengths
   Em,    ///< Font size, 1em = current font size.
   Ex,    ///< x-height of the current font.
   Ch,    ///< Advance measure of the '0' glyph in the current font.
@@ -41,7 +39,6 @@ enum class LengthUnit : uint8_t {
   Vmin,  ///< Smaller of viewport width and height, 1vmin = 1% of min(vw, vh).
   Vmax,  ///< Larger of viewport width and height, 1vmax = 1% of max(vw, vh).
 
-  // CSS Values Level 4 font-relative lengths
   Cap,   ///< Cap height of the current font.
   Ic,    ///< Advance measure of the '水' (U+6C34) glyph in the current font.
   Lh,    ///< Computed line-height of the current element.
@@ -51,7 +48,6 @@ enum class LengthUnit : uint8_t {
   Ric,   ///< Advance measure of the '水' (U+6C34) glyph in the root element's font.
   Rlh,   ///< Computed line-height of the root element.
 
-  // CSS Values Level 4 viewport-percentage lengths
   Vi,     ///< 1% of initial viewport size in the root element's inline axis.
   Vb,     ///< 1% of initial viewport size in the root element's block axis.
   Svw,    ///< Small viewport width.
@@ -126,8 +122,7 @@ constexpr bool IsFontMetricLengthUnit(LengthUnit unit) {
  * https://www.w3.org/TR/css-values-4/#font-relative-lengths.
  */
 struct FontMetrics {
-  // This matches the default font size of Chrome.
-  double fontSize = 16.0;      //!< "em" measurement.
+  double fontSize = 16.0;      //!< "em" measurement. The default matches Chrome.
   double rootFontSize = 16.0;  //!< The font-size of the root element, "rem".
   double exUnitInEm = 0.5;     //!< x-height measurement of the current font in em.
   double capUnitInEm = 0.7;    //!< Cap-height measurement of the current font in em.
@@ -221,14 +216,16 @@ inline double ResolvePercentLengthToPixels(double value, const Box2d& viewBox,
 }
 
 inline double ResolveAbsoluteLengthToPixels(double value, LengthUnit unit) {
+  // INVARIANT: The factors are in the order of LengthUnit from Cm to Px, or a unit converts with
+  // the factor of another one.
   constexpr std::array<double, 7> kFactors = {
-      AbsoluteLengthMetrics::kCmToPixels,          // Cm
-      AbsoluteLengthMetrics::kCmToPixels / 10.0,   // Mm
-      AbsoluteLengthMetrics::kCmToPixels / 40.0,   // Q
-      AbsoluteLengthMetrics::kInchesToPixels,      // In
-      AbsoluteLengthMetrics::kInchesToPixels / 6,  // Pc
-      AbsoluteLengthMetrics::kPointsToPixels,      // Pt
-      1.0,                                         // Px
+      AbsoluteLengthMetrics::kCmToPixels,
+      AbsoluteLengthMetrics::kCmToPixels / 10.0,
+      AbsoluteLengthMetrics::kCmToPixels / 40.0,
+      AbsoluteLengthMetrics::kInchesToPixels,
+      AbsoluteLengthMetrics::kInchesToPixels / 6,
+      AbsoluteLengthMetrics::kPointsToPixels,
+      1.0,
   };
   if (unit == LengthUnit::None) {
     return value;

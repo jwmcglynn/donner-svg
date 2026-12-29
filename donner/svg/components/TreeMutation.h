@@ -27,10 +27,18 @@ public:
 
   /**
    * Invalidate nonlocal selector results after an element's emptiness changes. Does nothing when
-   * no stylesheet has a selector that depends on text content.
+   * no stylesheet has a selector that depends on text content, or while a
+   * \ref ScopedSkipTextContentStyles exists.
    * @param element Modified element; the caller holds document write access.
    */
   static void InvalidateTextContentStyles(EntityHandle element);
+
+  /**
+   * Update what an element keeps of its text, after its text nodes were changed while
+   * \ref ScopedSuppressProjectedContentRefresh was active.
+   * @param element Modified element; the caller holds document write access.
+   */
+  static void RefreshTextContent(EntityHandle element);
 
   /**
    * Insert \p newNode as a child of \p parent before \p referenceNode.
@@ -89,6 +97,14 @@ public:
    *   child.
    */
   static void UndoRemove(EntityHandle parent, EntityHandle node, EntityHandle nextSibling);
+
+  /**
+   * Whether white space directly in \p element is part of a text that the document draws or keeps,
+   * such as in a `<text>`, in an `<a>` inside of one, or in a `<title>`.
+   *
+   * @param element Entity of the element.
+   */
+  static bool IsWhitespaceText(EntityHandle element);
 };
 
 }  // namespace donner::svg::components

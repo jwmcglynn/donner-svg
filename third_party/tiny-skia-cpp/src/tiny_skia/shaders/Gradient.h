@@ -44,17 +44,23 @@ class Gradient {
       const std::function<void(pipeline::RasterPipelineBuilder&)>& pushStagesPre,
       const std::function<void(pipeline::RasterPipelineBuilder&)>& pushStagesPost) const;
 
-  /// Attempts to emit a single fused stage for 2-stop Pad linear gradients.
+  /// Attempts to emit a single fused stage for 2-stop Pad linear gradients that interpolate colors
+  /// as stored.
   /// Returns true if fused stage was emitted, false if caller should use normal path.
   [[nodiscard]] bool tryPushFusedLinear2Stop(pipeline::RasterPipelineBuilder& p,
                                              ColorSpace cs) const;
 
-  /// Attempts to emit a single fused stage for 2-stop Pad radial gradients.
+  /// Attempts to emit a single fused stage for 2-stop Pad radial gradients that interpolate colors
+  /// as stored.
   /// Returns true if fused stage was emitted, false if caller should use normal path.
   [[nodiscard]] bool tryPushFusedRadial2Stop(pipeline::RasterPipelineBuilder& p,
                                              ColorSpace cs) const;
 
   void applyOpacity(float opacity);
+
+  /// Selects whether colors interpolate in linear light rather than as stored. The stops are sRGB
+  /// either way: they are decoded before the interpolation and its result is encoded again.
+  void setLinearLight(bool linearLight) { linearLight_ = linearLight; }
 
   /// Returns the color stops, in the order the pipeline stages read them.
   [[nodiscard]] std::span<const GradientStop> stops() const { return stops_; }
@@ -74,11 +80,21 @@ class Gradient {
   Transform transform;
 
  private:
+  /// The color space the stops are decoded from before they interpolate, for a paint in \p cs.
+  [[nodiscard]] ColorSpace stopSpace(ColorSpace cs) const {
+    return linearLight_ ? ColorSpace::FullSRGBGamma : cs;
+  }
+
+  /// Encodes colors interpolated in linear light as sRGB and decodes them for a paint in \p cs, as
+  /// any other source color is. Does nothing for a gradient that interpolates colors as stored.
+  void pushLinearLightEncoding(pipeline::RasterPipelineBuilder& p, ColorSpace cs) const;
+
   std::vector<GradientStop> stops_;
   SpreadMode tileMode_ = SpreadMode::Pad;
   Transform pointsToUnit_;
   bool colorsAreOpaque_ = true;
   bool hasUniformStops_ = true;
+  bool linearLight_ = false;
 };
 
 }  // namespace tiny_skia

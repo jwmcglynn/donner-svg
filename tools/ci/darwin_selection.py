@@ -23,6 +23,10 @@ def root_query(fallback, affected):
 # finalizer declares none for it, so the selection must not request one.
 LINUX_ONLY_TAG = "ci-linux-only"
 
+# Tag of a portable rule whose Darwin variant runs only in full Darwin runs. Incremental pull
+# requests skip that variant and still run the rule on Linux.
+FULL_DARWIN_RUN_ONLY_TAG = "ci-darwin-full-run-only"
+
 DARWIN_REQUIRED_CC_TEST_TAGS = frozenset({
     "resources:local_gpu:1",
     "launches-browser",
@@ -104,7 +108,8 @@ def darwin_variants(labels):
     return (variant(label) for label in labels if not label.startswith(("//third_party:", "//third_party/")))
 
 
-def darwin_roots(rules, *, portable_cc_tests=True, include_threading_disabled=True):
+def darwin_roots(rules, *, portable_cc_tests=True, include_threading_disabled=True,
+                 include_full_run_only=True):
     """The labels of the queried rules that have Darwin counterparts.
 
     `rules` are the `rule` objects of the streamed jsonproto query, with their tags and
@@ -115,14 +120,18 @@ def darwin_roots(rules, *, portable_cc_tests=True, include_threading_disabled=Tr
     on ARM64 Linux in the same `unified` invocation, and full Darwin runs still execute them on
     `main` pushes and fallback/`//...` pull requests. When `include_threading_disabled` is False,
     rules tagged `threading_disabled` (`ci_no_threads_*` variants) are skipped as well; they run
-    on `main` pushes and fallback/`//...` pull requests.
+    on `main` pushes and fallback/`//...` pull requests. When `include_full_run_only` is False,
+    rules tagged `FULL_DARWIN_RUN_ONLY_TAG` are skipped in the same way.
     """
+    skipped_tags = {LINUX_ONLY_TAG}
+    if not include_threading_disabled:
+        skipped_tags.add("threading_disabled")
+    if not include_full_run_only:
+        skipped_tags.add(FULL_DARWIN_RUN_ONLY_TAG)
     for rule in rules:
         tags_attr = _attribute_by_name(rule, "tags")
         tags = tags_attr.get("stringListValue", []) if tags_attr else []
-        if LINUX_ONLY_TAG in tags:
-            continue
-        if not include_threading_disabled and "threading_disabled" in tags:
+        if skipped_tags.intersection(tags):
             continue
         if not portable_cc_tests and rule.get("ruleClass") in PORTABLE_CC_TEST_RULE_CLASSES:
             if not _is_darwin_required_cc_test(rule, tags):
@@ -162,6 +171,7 @@ if __name__ == "__main__":
             rules,
             portable_cc_tests=not incremental_pr,
             include_threading_disabled=not incremental_pr,
+            include_full_run_only=not incremental_pr,
         )):
             print(label)
     else:

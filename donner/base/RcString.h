@@ -1,7 +1,6 @@
 #pragma once
 /// @file
 /// @hideincludedbygraph
-// This high-fan-in foundation has no useful page-sized reverse include graph.
 
 #include <bit>
 #include <cassert>
@@ -34,13 +33,10 @@ namespace donner {
  */
 class RcString {
 public:
-  /*
-   * The first storage byte holds the short/long tag: either the short size byte or the low byte
-   * of the long size. Inspect its object representation without reading an inactive union member.
-   *
-   * On big-endian architectures, we would need to use the high bit instead. Since I don't have a
-   * big-endian machine to test, only little-endian is currently supported.
-   */
+  // INVARIANT: The low bit of the first storage byte is the long tag, in both the short size byte
+  // and the low byte of the long size. Storage::isLong() reads that byte through the object
+  // representation, because reading the inactive union member is undefined. On a big-endian target
+  // the first byte would be the high byte of the long size, and every long string could be misread.
   static_assert(std::endian::native == std::endian::little, "Only little-endian is supported");
 
   /// Sentinel value for the maximum value of size_t, used to indicate when the size is not known.
@@ -135,10 +131,6 @@ public:
     return compareStringViews(lhs, rhs);
   }
 
-  //
-  // Reversed comparison operators.
-  //
-
   /// Reversed spaceship equality operator to a C-style string.
   friend auto operator<=>(const char* lhs, const RcString& rhs) {
     return compareStringViews(lhs, rhs);
@@ -148,10 +140,6 @@ public:
   friend auto operator<=>(std::string_view lhs, const RcString& rhs) {
     return compareStringViews(lhs, rhs);
   }
-
-  //
-  // For gtest, also implement operator== in terms of operator<=>.
-  //
 
   /// Equality operator to another \ref RcString.
   friend bool operator==(const RcString& lhs, const RcString& rhs) {
@@ -240,8 +228,11 @@ public:
    */
   std::string str() const { return std::string(data(), size()); }
 
-  // Iterators. Each aliases this object's storage (the inline buffer under the small-string
-  // optimization) and must not outlive the \ref RcString (annotated `UTILS_LIFETIME_BOUND`).
+  /// @name Iterators
+  /// Each aliases this object's storage (the inline buffer under the small-string optimization) and
+  /// must not outlive the \ref RcString (annotated `UTILS_LIFETIME_BOUND`).
+  /// @{
+
   /// Begin iterator.
   const_iterator begin() const noexcept UTILS_LIFETIME_BOUND { return cbegin(); }
   /// End iterator.
@@ -250,6 +241,8 @@ public:
   const_iterator cbegin() const noexcept UTILS_LIFETIME_BOUND { return data(); }
   /// End iterator.
   const_iterator cend() const noexcept UTILS_LIFETIME_BOUND { return data() + size(); }
+
+  /// @}
 
   /**
    * Returns true if the string equals another all-lowercase string, with a case insensitive
@@ -300,7 +293,8 @@ public:
   void dedup();
 
 private:
-  // One bit is reserved.
+  /// Limit for the string size, because `LongStringData::shiftedSize` keeps one bit for the long
+  /// tag.
   static constexpr size_t kMaxSize = size_t(1) << ((sizeof(size_t) * 8) - 1);
 
   struct LongStringData {
@@ -309,7 +303,6 @@ private:
 
     ~LongStringData() = default;
 
-    // Default move and copy constructors.
     LongStringData(const LongStringData&) = default;
     LongStringData& operator=(const LongStringData&) = default;
     LongStringData(LongStringData&&) = default;
@@ -389,7 +382,8 @@ private:
 
     void constructShort(const ShortStringData& source) {
       std::construct_at(&short_);
-      // Copy the representation without evaluating the unused, indeterminate character values.
+      // INVARIANT: Copy the bytes with memcpy. The characters past the size are uninitialized, and
+      // a member copy would read their indeterminate values.
       std::memcpy(&short_, &source, sizeof(short_));
     }
 

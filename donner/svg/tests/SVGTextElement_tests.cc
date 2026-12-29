@@ -2552,4 +2552,272 @@ TEST(SVGTextElementPublicApiTests,
   }
 }
 
+namespace {
+
+/// Start positions of the characters of the text `#t` in \p content, which may use the path `#p`,
+/// under the style sheet \p rules.
+std::vector<Vector2d> CharacterStarts(std::string_view rules, std::string_view content) {
+  SVGDocument document = instantiateSubtree(
+      "<style>" + std::string(rules) +
+      "</style><path id='p' d='M60 100H400' fill='none'/><g font-family='fallback-font'>" +
+      std::string(content) + "</g>");
+  const auto text = document.querySelector("#t")->cast<SVGTextElement>();
+  std::vector<Vector2d> starts;
+  for (long index = 0; index < text.getNumberOfChars(); ++index) {
+    starts.push_back(ValueOrTestFailure(text.getStartPositionOfChar(index)));
+  }
+  return starts;
+}
+
+/// Distances between the successive lines of horizontal text whose characters start at \p starts.
+std::vector<double> LineDistances(const std::vector<Vector2d>& starts) {
+  std::vector<double> distances;
+  for (size_t index = 1; index < starts.size(); ++index) {
+    if (const double distance = starts[index].y - starts[index - 1].y; distance > 1.0) {
+      distances.push_back(distance);
+    }
+  }
+  return distances;
+}
+
+MATCHER(IsNearPosition, "") {
+  const auto& [actual, expected] = arg;
+  return testing::ExplainMatchResult(Vector2Near(expected.x, expected.y), actual, result_listener);
+}
+
+struct PseudoColorCase {
+  std::string_view name;
+  std::string_view content;
+
+  friend std::ostream& operator<<(std::ostream& os, const PseudoColorCase& value) {
+    return os << value.name;
+  }
+};
+
+class PseudoColorLayoutTest : public testing::TestWithParam<PseudoColorCase> {};
+
+}  // namespace
+
+// A color does not change the size of any box, so it moves neither the characters nor the lines.
+TEST_P(PseudoColorLayoutTest, ColorRulesMoveNothing) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  const std::vector<Vector2d> expected = CharacterStarts("", GetParam().content);
+  ASSERT_THAT(expected, testing::SizeIs(testing::Gt(4u)));
+  for (const std::string_view rules :
+       {"#t::first-line { fill: red; }", "#t::first-letter { fill: red; }",
+        "#t::first-line { fill: red; } #t::first-letter { fill: blue; }"}) {
+    SCOPED_TRACE(rules);
+    EXPECT_THAT(CharacterStarts(rules, GetParam().content),
+                testing::Pointwise(IsNearPosition(), expected));
+  }
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    SpanStructures, PseudoColorLayoutTest,
+    testing::Values(
+        PseudoColorCase{"OnlyDirectText",
+                        "<text id='t' y='50' style='font-size:20px;line-height:1.5;"
+                        "inline-size:100px'>several words that wrap onto lines</text>"},
+        PseudoColorCase{"OnlySmallerTspan",
+                        "<text id='t' y='50' style='font-size:40px;line-height:1.2;"
+                        "inline-size:100px'><tspan font-size='10'>several words that wrap onto a "
+                        "few lines</tspan></text>"},
+        PseudoColorCase{"OnlySmallerTspanWithNormalLineHeight",
+                        "<text id='t' y='50' style='font-size:40px;inline-size:100px'>"
+                        "<tspan font-size='10'>several words that wrap onto a few lines</tspan>"
+                        "</text>"},
+        PseudoColorCase{"LargerTspanFirst",
+                        "<text id='t' y='50' style='font-size:10px;inline-size:100px'>"
+                        "<tspan font-size='30'>big</tspan> words that wrap onto a few lines"
+                        "</text>"},
+        PseudoColorCase{"LargerTspanLater",
+                        "<text id='t' y='50' style='font-size:10px;inline-size:100px'>"
+                        "no <tspan font-size='30'>big</tspan> words that wrap onto a few lines"
+                        "</text>"},
+        PseudoColorCase{"NestedTspans",
+                        "<text id='t' y='50' style='font-size:30px;inline-size:100px'>"
+                        "<tspan font-size='10'>some <tspan font-size='20'>nested</tspan> words "
+                        "that wrap</tspan></text>"},
+        PseudoColorCase{"TspanWithItsOwnLineHeight",
+                        "<text id='t' y='50' style='font-size:10px;line-height:20px;"
+                        "inline-size:100px'><tspan style='line-height:70px'>several words that "
+                        "wrap onto lines</tspan></text>"},
+        PseudoColorCase{"BoldText",
+                        "<text id='t' y='50' style='font-size:20px;font-weight:bold;"
+                        "inline-size:100px'>several words that wrap onto lines</text>"},
+        PseudoColorCase{"AdjustedFontSize",
+                        "<text id='t' y='50' style='font-size:20px;font-size-adjust:0.9;"
+                        "inline-size:100px'>several words that wrap onto lines</text>"},
+        PseudoColorCase{"PreservedLineFeeds",
+                        "<text id='t' y='50' style='font-size:30px;white-space:pre'>"
+                        "<tspan font-size='10'>one&#10;two&#10;three</tspan></text>"},
+        PseudoColorCase{"TextAfterAPath",
+                        "<text id='t' y='50' style='font-size:30px;inline-size:100px'>"
+                        "<tspan font-size='10'>ab</tspan><textPath href='#p'>cd</textPath>"
+                        "<tspan font-size='10'>several words that wrap onto a few lines</tspan>"
+                        "</text>"},
+        PseudoColorCase{"TextBetweenAndAfterPaths",
+                        "<text id='t' y='50' style='font-size:30px;inline-size:100px'>"
+                        "<tspan font-size='10'>ab</tspan><textPath href='#p'>cd</textPath>"
+                        "<tspan font-size='10'>ef</tspan><textPath href='#p'>gh</textPath>"
+                        "<tspan font-size='10'>several words that wrap onto a few lines</tspan>"
+                        "</text>"},
+        PseudoColorCase{"VerticalText",
+                        "<text id='t' x='200' style='font-size:30px;inline-size:100px;"
+                        "writing-mode:vertical-rl'><tspan font-size='10'>several words that wrap "
+                        "onto a few lines</tspan></text>"}),
+    [](const testing::TestParamInfo<PseudoColorCase>& info) {
+      return std::string(info.param.name);
+    });
+
+// The box of the text element is on every line, also if all text is in smaller tspans.
+// SPEC: CSS Pseudo-Elements 4 section 2.1.2: `line-height` on `::first-line` inherits to the root
+// inline box of the first line. CSS Inline 3 section 5.1: that box sets the least line height.
+TEST(SVGTextElementPublicApiTests, FirstLineIsAtLeastAsTallAsTheTextElementsBoxOnIt) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  const auto secondLineDistance = [](std::string_view rules, std::string_view lineHeight) {
+    const std::vector<double> distances = LineDistances(CharacterStarts(
+        rules, "<text id='t' y='50' style='font-size:40px;inline-size:100px;line-height:" +
+                   std::string(lineHeight) +
+                   "'><tspan font-size='10'>several words that wrap onto a few lines</tspan>"
+                   "</text>"));
+    EXPECT_THAT(distances, testing::Not(testing::IsEmpty())) << "the text wraps";
+    return distances.empty() ? 0.0 : distances.front();
+  };
+
+  ASSERT_THAT(secondLineDistance("", "1.2"), testing::DoubleNear(48.0, 1e-3));
+  EXPECT_THAT(secondLineDistance("#t::first-line { fill: red; }", "1.2"),
+              testing::DoubleNear(48.0, 1e-3));
+  EXPECT_THAT(secondLineDistance("#t::first-line { line-height: 60px; }", "1.2"),
+              testing::DoubleNear(60.0, 1e-3));
+  EXPECT_THAT(secondLineDistance("#t::first-line { line-height: 20px; }", "1.2"),
+              testing::DoubleNear(20.0, 1e-3));
+  EXPECT_THAT(secondLineDistance("#t::first-line { font-size: 80px; }", "1.2"),
+              testing::DoubleNear(96.0, 1e-3));
+  EXPECT_THAT(secondLineDistance("#t::first-line { font-size: 20px; }", "1.2"),
+              testing::DoubleNear(24.0, 1e-3));
+  EXPECT_THAT(secondLineDistance("#t::first-line { line-height: normal; }", "100px"),
+              testing::DoubleNear(secondLineDistance("", "normal"), 1e-3));
+
+  // The box of `::first-letter` can make the line taller, but not less tall than the root's box.
+  EXPECT_THAT(secondLineDistance("#t::first-letter { font-size: 80px; }", "1.2"),
+              testing::DoubleNear(96.0, 1e-3));
+  EXPECT_THAT(secondLineDistance("#t::first-letter { line-height: 70px; }", "1.2"),
+              testing::DoubleNear(70.0, 1e-3));
+  EXPECT_THAT(secondLineDistance("#t::first-letter { font-size: 5px; }", "1.2"),
+              testing::DoubleNear(48.0, 1e-3));
+  EXPECT_THAT(secondLineDistance("#t::first-line { line-height: 60px; } "
+                                 "#t::first-letter { line-height: 10px; }",
+                                 "1.2"),
+              testing::DoubleNear(60.0, 1e-3));
+}
+
+TEST(SVGTextElementPublicApiTests, FirstLineOfRightToLeftTextHasTheHeightOfTheTextElementsBox) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  const auto lineDistances = [](std::string_view rules) {
+    std::vector<Vector2d> starts = CharacterStarts(
+        rules,
+        "<text id='t' x='200' y='50' style='font-size:40px;inline-size:100px;line-height:1.2;"
+        "direction:rtl'><tspan font-size='10'>\u05d0\u05d1\u05d2 \u05d3\u05d4\u05d5 "
+        "\u05d6\u05d7\u05d8 \u05d9\u05db\u05dc \u05de\u05e0\u05e1 \u05e2\u05e4\u05e6 "
+        "\u05e7\u05e8\u05e9 \u05d0\u05d1\u05d2 \u05d3\u05d4\u05d5 "
+        "\u05d6\u05d7\u05d8</tspan></text>");
+    // Only the distances of the lines matter here, not which characters are on them.
+    std::sort(starts.begin(), starts.end(),
+              [](const Vector2d& a, const Vector2d& b) { return a.y < b.y; });
+    return LineDistances(starts);
+  };
+  const auto startsWith = [](double first) {
+    return testing::AllOf(testing::Not(testing::IsEmpty()),
+                          testing::ResultOf([](const auto& distances) { return distances.front(); },
+                                            testing::DoubleNear(first, 1e-3)));
+  };
+
+  ASSERT_THAT(lineDistances(""), startsWith(48.0));
+  EXPECT_THAT(lineDistances("#t::first-line { fill: red; }"), startsWith(48.0));
+  EXPECT_THAT(lineDistances("#t::first-letter { fill: red; }"), startsWith(48.0));
+  EXPECT_THAT(lineDistances("#t::first-line { line-height: 60px; }"), startsWith(60.0));
+}
+
+// SPEC: SVG 2 section 11.5 lays out a text as if its `textPath` children were inline elements, so
+// text before a path, on it and after it is on one line until a line break.
+TEST(SVGTextElementPublicApiTests, FirstLineEndsAtTheFirstBreakAlsoAfterATextPath) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  constexpr std::string_view kContent =
+      "<text id='t' y='50' style='font-size:10px;line-height:20px;inline-size:100px'>"
+      "ab<textPath href='#p'>cd</textPath>several words that wrap onto some more lines</text>";
+  const std::vector<Vector2d> plain = CharacterStarts("", kContent);
+  ASSERT_THAT(plain, testing::SizeIs(testing::Gt(10u)));
+  const size_t last = plain.size() - 1;
+
+  const std::vector<Vector2d> spaced =
+      CharacterStarts("#t::first-line { letter-spacing: 5px; }", kContent);
+  ASSERT_THAT(spaced, testing::SizeIs(plain.size()));
+  EXPECT_THAT(spaced[1].x - spaced[0].x, testing::DoubleNear(plain[1].x - plain[0].x + 5.0, 1e-3))
+      << "text before the path is on the first line";
+  EXPECT_THAT(spaced[5].x - spaced[4].x, testing::DoubleNear(plain[5].x - plain[4].x + 5.0, 1e-3))
+      << "text after the path continues the first line";
+  EXPECT_THAT(spaced[last].x - spaced[last - 1].x,
+              testing::DoubleNear(plain[last].x - plain[last - 1].x, 1e-3))
+      << "the last line is not the first line";
+
+  // The first distance is from the text element to the path.
+  const std::vector<double> distances =
+      LineDistances(CharacterStarts("#t::first-line { line-height: 60px; }", kContent));
+  ASSERT_THAT(distances, testing::SizeIs(testing::Ge(3u)));
+  EXPECT_THAT(distances[1], testing::DoubleNear(60.0, 1e-3));
+  EXPECT_THAT(distances[2], testing::DoubleNear(20.0, 1e-3));
+}
+
+TEST(SVGTextElementPublicApiTests, FirstLineContinuesAfterTwoTextPaths) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  constexpr std::string_view kContent =
+      "<text id='t' y='50' style='font-size:10px;line-height:20px;inline-size:100px'>"
+      "ab<textPath href='#p'>cd</textPath>ef<textPath href='#p'>gh</textPath>"
+      "several words that wrap onto some more lines</text>";
+  const std::vector<Vector2d> plain = CharacterStarts("", kContent);
+  ASSERT_THAT(plain, testing::SizeIs(testing::Gt(10u)));
+  const std::vector<Vector2d> spaced =
+      CharacterStarts("#t::first-line { letter-spacing: 5px; }", kContent);
+  ASSERT_THAT(spaced, testing::SizeIs(plain.size()));
+
+  const auto addedSpacing = [&](size_t index) {
+    return (spaced[index + 1].x - spaced[index].x) - (plain[index + 1].x - plain[index].x);
+  };
+  EXPECT_THAT(addedSpacing(0), testing::DoubleNear(5.0, 1e-3)) << "before the paths";
+  EXPECT_THAT(addedSpacing(4), testing::DoubleNear(5.0, 1e-3)) << "between the paths";
+  EXPECT_THAT(addedSpacing(8), testing::DoubleNear(5.0, 1e-3)) << "after the paths";
+  EXPECT_THAT(addedSpacing(plain.size() - 2), testing::DoubleNear(0.0, 1e-3))
+      << "the last line is not the first line";
+
+  // The first distance is from the text element to the paths.
+  const std::vector<double> distances =
+      LineDistances(CharacterStarts("#t::first-line { line-height: 60px; }", kContent));
+  ASSERT_THAT(distances, testing::SizeIs(testing::Ge(3u)));
+  EXPECT_THAT(distances[1], testing::DoubleNear(60.0, 1e-3));
+  EXPECT_THAT(distances[2], testing::DoubleNear(20.0, 1e-3));
+}
+
+TEST(SVGTextElementPublicApiTests, FirstLineThatEndsBeforeATextPathDoesNotContinueAfterIt) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  constexpr std::string_view kContent =
+      "<text id='t' y='50' style='font-size:10px;line-height:20px;inline-size:100px'>"
+      "several words that wrap onto <textPath href='#p'>cd</textPath>several words that wrap "
+      "onto some more lines</text>";
+  const std::vector<Vector2d> plain = CharacterStarts("", kContent);
+  ASSERT_THAT(plain, testing::SizeIs(testing::Gt(35u)));
+  const std::vector<Vector2d> spaced =
+      CharacterStarts("#t::first-line { letter-spacing: 1px; line-height: 60px; }", kContent);
+  ASSERT_THAT(spaced, testing::SizeIs(plain.size()));
+  EXPECT_THAT(spaced[1].x - spaced[0].x, testing::DoubleNear(plain[1].x - plain[0].x + 1.0, 1e-3));
+  EXPECT_THAT(spaced[32].x - spaced[31].x, testing::DoubleNear(plain[32].x - plain[31].x, 1e-3))
+      << "text after the path is not on the first line";
+
+  std::vector<double> distances = LineDistances(spaced);
+  ASSERT_THAT(distances, testing::SizeIs(testing::Ge(2u)));
+  EXPECT_THAT(distances.front(), testing::DoubleNear(60.0, 1e-3));
+  distances.erase(distances.begin());
+  EXPECT_THAT(distances, testing::Each(testing::DoubleNear(20.0, 1e-3)));
+}
+
 }  // namespace donner::svg
