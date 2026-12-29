@@ -259,13 +259,12 @@ protected:
                      "<g id=\"to\"/><path/><line/>"));
 };
 
-/// The next edit that removes an element also frees the ones that were removed before.
+/// The edit itself frees the elements, also if no other edit follows.
 TEST_P(SourceEditRemovesTest, AndFreesTheElement) {
   Registry& registry = view_.document().registry();
   const Entity removed = Find(view_.document(), "#a").entityHandle().entity();
   const Entity child = Find(view_.document(), "#child").entityHandle().entity();
   EXPECT_THAT(ApplyToPane(view_, GetParam().edit), IsAccepted());
-  EXPECT_THAT(ApplyToPane(view_, {"<line/>", ""}), IsAccepted());
   EXPECT_FALSE(registry.valid(removed));
   EXPECT_FALSE(registry.valid(child));
 }
