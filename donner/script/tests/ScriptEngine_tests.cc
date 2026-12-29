@@ -3,11 +3,19 @@
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
+#include <functional>
+#include <limits>
+#include <memory>
 #include <optional>
 #include <ostream>
 #include <string>
 #include <string_view>
 #include <thread>
+#include <tuple>
+#include <utility>
+
+#include "donner/script/QuickJsSymbols.h"
+#include "quickjs.h"
 
 namespace donner::script {
 
@@ -71,8 +79,7 @@ TEST_F(ScriptEngineTest, GlobalsStayForTheNextScript) {
 }
 
 TEST_F(ScriptEngineTest, ReportsTheExceptionWithItsLine) {
-  const std::optional<ScriptError> error =
-      engine->run({.code = "\n\nnull.property;", .name = "inline", .line = 10});
+  const std::optional<ScriptError> error = engine->run({.code = "\n\nnull.property;", .line = 10});
   EXPECT_THAT(error, IsException(HasSubstr("TypeError")));
   EXPECT_THAT(error->line, Optional(12));
   EXPECT_FALSE(engine->stopped());
@@ -445,6 +452,163 @@ TEST_F(ScriptEngineTest, OnlyTheseGlobalsExist) {
                  "TypeError URIError WeakMap WeakSet decodeURI decodeURIComponent encodeURI "
                  "encodeURIComponent escape eval globalThis isFinite isNaN parseFloat parseInt "
                  "queueMicrotask undefined unescape"));
+}
+
+/// Scripts can call the global function `host`, which calls \ref host.
+class ScriptNestedCallTest : public ScriptEngineTest {
+protected:
+  void SetUp() override {
+    ScriptEngineTest::SetUp();
+    ASSERT_THAT(engine->call([this](JSContext* context) {
+      JS_SetContextOpaque(context, this);
+      const JSValue global = JS_GetGlobalObject(context);
+      const int result = JS_SetPropertyStr(context, global, "host",
+                                           JS_NewCFunction(context, &CallHost, "host", 0));
+      JS_FreeValue(context, global);
+      return result >= 0;
+    }),
+                Eq(std::nullopt));
+  }
+
+  static JSValue CallHost(JSContext* context, JSValueConst, int, JSValueConst*) {
+    static_cast<ScriptNestedCallTest*>(JS_GetContextOpaque(context))->host();
+    return JS_UNDEFINED;
+  }
+
+  std::function<void()> host;
+};
+
+TEST_F(ScriptNestedCallTest, InnerScriptRunsAtOnce) {
+  host = [this] { EXPECT_THAT(engine->run({.code = "log.push('inner')"}), Eq(std::nullopt)); };
+  EXPECT_THAT(engine->run({.code = "var log = ['before']; host(); log.push('after')"}),
+              Eq(std::nullopt));
+  EXPECT_THAT(Evaluate(*engine, "log"), Eq("before,inner,after"));
+}
+
+TEST_F(ScriptNestedCallTest, ExceptionOfTheInnerCallDoesNotReachTheOuterScript) {
+  host = [this] { EXPECT_THAT(engine->run({.code = "throw 1"}), IsException(Eq("1"))); };
+  EXPECT_THAT(engine->run({.code = "host(); throw 2"}), IsException(Eq("2")));
+}
+
+TEST_F(ScriptNestedCallTest, PromiseCallbacksRunAfterTheOutermostCall) {
+  host = [this] {
+    EXPECT_THAT(engine->run({.code = "queueMicrotask(() => log.push('callback'))"}),
+                Eq(std::nullopt));
+  };
+  EXPECT_THAT(engine->run({.code = "var log = []; host(); log.push('after')"}), Eq(std::nullopt));
+  EXPECT_THAT(Evaluate(*engine, "log"), Eq("after,callback"));
+}
+
+TEST_F(ScriptNestedCallTest, LimitOfTheInnerCallEndsTheEngineAfterTheOutermostCall) {
+  host = [this] {
+    EXPECT_THAT(engine->run({.code = "for (;;);"}), IsError(ScriptErrorType::Stopped));
+    EXPECT_TRUE(engine->stopped());
+    EXPECT_THAT(engine->memoryUsed(), testing::Gt(0u));
+
+    bool isCalled = false;
+    EXPECT_THAT(engine->call([&](JSContext*) { return isCalled = true; }),
+                IsError(ScriptErrorType::Stopped));
+    EXPECT_FALSE(isCalled);
+  };
+  EXPECT_THAT(engine->run({.code = "host()"}), IsError(ScriptErrorType::TimeLimit));
+  EXPECT_THAT(engine->memoryUsed(), Eq(0u));
+}
+
+TEST_F(ScriptNestedCallTest, InnerCallsShareTheTimeOfTheOutermostCall) {
+  host = [this] { std::ignore = engine->run({.code = ""}); };
+  EXPECT_THAT(engine->run({.code = "for (let i = 0; i < 100; ++i) host()"}), Eq(std::nullopt));
+  EXPECT_THAT(engine->run({.code = "for (let i = 0; i < 1100; ++i) host()"}),
+              IsError(ScriptErrorType::TimeLimit));
+}
+
+TEST_F(ScriptNestedCallTest, WorkOfAFunctionCountsIfItChecksTheLimits) {
+  host = [this] {
+    EXPECT_TRUE(engine->checkLimits());
+    while (engine->checkLimits()) {}
+  };
+  EXPECT_THAT(engine->run({.code = "host()"}), IsError(ScriptErrorType::TimeLimit));
+}
+
+TEST_F(ScriptNestedCallTest, EndlessRecursionThroughAFunctionReachesTheStackLimit) {
+  std::optional<ScriptError> innermost;
+  host = [&] {
+    if (std::optional<ScriptError> error = engine->run({.code = "host()"})) {
+      innermost = std::move(error);
+    }
+  };
+  EXPECT_THAT(engine->run({.code = "host()"}), Eq(std::nullopt));
+  EXPECT_THAT(innermost, IsException(HasSubstr("stack")));
+  EXPECT_FALSE(engine->stopped());
+}
+
+/// Runs a function of the application once in a new engine.
+std::optional<ScriptError> CallOnce(ScriptEngine& engine, const std::function<void()>& function) {
+  return engine.call([&function](JSContext*) {
+    function();
+    return true;
+  });
+}
+
+TEST(ScriptEngineLimit, WrittenTextCountsForOneOutermostCall) {
+  ScriptOptions options = FixedTimeOptions();
+  options.limits.writtenBytes = 10;
+  const auto engine = ScriptEngine::Create(std::move(options));
+  EXPECT_THAT(CallOnce(*engine,
+                       [&] {
+                         EXPECT_TRUE(engine->countWritten(6));
+                         EXPECT_TRUE(engine->countWritten(4));
+                       }),
+              Eq(std::nullopt));
+  EXPECT_THAT(CallOnce(*engine,
+                       [&] {
+                         EXPECT_TRUE(engine->countWritten(6));
+                         EXPECT_FALSE(engine->countWritten(5));
+                       }),
+              IsError(ScriptErrorType::WriteLimit));
+  EXPECT_TRUE(engine->stopped());
+}
+
+/// The sum of two lengths must not wrap around.
+TEST(ScriptEngineLimit, LongestPossibleTextReachesTheLimit) {
+  const auto engine = ScriptEngine::Create(FixedTimeOptions());
+  EXPECT_THAT(
+      CallOnce(*engine,
+               [&] {
+                 EXPECT_TRUE(engine->countWritten(1));
+                 EXPECT_FALSE(engine->countWritten(std::numeric_limits<std::size_t>::max()));
+               }),
+      IsError(ScriptErrorType::WriteLimit));
+}
+
+TEST(ScriptEngineLimit, FunctionOfTheApplicationCanReachALimit) {
+  int ends = 0;
+  ScriptOptions options = FixedTimeOptions();
+  options.onEnd = [&ends] { ++ends; };
+  const auto engine = ScriptEngine::Create(std::move(options));
+  EXPECT_THAT(CallOnce(*engine,
+                       [&] {
+                         engine->reachLimit(ScriptErrorType::NodeLimit);
+                         EXPECT_FALSE(engine->checkLimits());
+                         EXPECT_THAT(ends, Eq(0));
+                       }),
+              IsError(ScriptErrorType::NodeLimit));
+  EXPECT_THAT(ends, Eq(1));
+  EXPECT_THAT(engine->memoryUsed(), Eq(0u));
+}
+
+TEST_F(ScriptEngineTest, ThreadsTakeTurns) {
+  constexpr int kRuns = 200;
+  ASSERT_THAT(engine->run({.code = "var count = 0"}), Eq(std::nullopt));
+  const auto work = [this] {
+    for (int i = 0; i < kRuns; ++i) {
+      EXPECT_THAT(engine->run({.code = "((n) => { count += n })(1)"}), Eq(std::nullopt));
+    }
+  };
+  std::thread first(work);
+  std::thread second(work);
+  first.join();
+  second.join();
+  EXPECT_THAT(Evaluate(*engine, "count"), Eq("400"));
 }
 
 }  // namespace

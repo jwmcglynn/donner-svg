@@ -606,7 +606,17 @@ void TreeMutation::SetValue(EntityHandle node, const RcStringOrRef& value) {
   }
 }
 
+void TreeMutation::RefreshTextContent(EntityHandle element) {
+  RefreshParentProjectedContent(element);
+}
+
 void TreeMutation::InvalidateTextContentStyles(EntityHandle element) {
+  if (auto* context = element.registry()->ctx().find<SVGDocumentContext>()) {
+    if (context->skipTextContentStylesDepth > 0) {
+      return;
+    }
+    ++context->textContentStyleChecks;
+  }
   const auto stylesheets = element.registry()->view<StylesheetComponent>();
   if (std::none_of(stylesheets.begin(), stylesheets.end(), [&stylesheets](Entity entity) {
         const auto& stylesheet = stylesheets.get<StylesheetComponent>(entity);
@@ -729,7 +739,7 @@ void TreeMutation::ReplaceChild(EntityHandle parent, EntityHandle newChild, Enti
   NodeLifetimeCollector::CollectLeft(*parent.registry(), left);
   NodeLifetimeCollector::CollectLeft(*parent.registry(), leftByOldChild);
   if (newChild.entity() != oldChild.entity()) {
-    NodeLifetimeCollector::Collect(*parent.registry());
+    NodeLifetimeCollector::CollectRemoved(oldChild);
   }
 }
 
@@ -747,7 +757,7 @@ void TreeMutation::RemoveChild(EntityHandle parent, EntityHandle child) {
   MarkDetachedSubtree(child);
   BumpMutationRevision(parent);
   NodeLifetimeCollector::CollectLeft(*parent.registry(), left);
-  NodeLifetimeCollector::Collect(*parent.registry());
+  NodeLifetimeCollector::CollectRemoved(child);
 }
 
 void TreeMutation::Remove(EntityHandle entity) {
@@ -767,7 +777,7 @@ void TreeMutation::Remove(EntityHandle entity) {
   MarkDetachedSubtree(entity);
   BumpMutationRevision(parent);
   NodeLifetimeCollector::CollectLeft(*parent.registry(), left);
-  NodeLifetimeCollector::Collect(*parent.registry());
+  NodeLifetimeCollector::CollectRemoved(entity);
 }
 
 }  // namespace donner::svg::components

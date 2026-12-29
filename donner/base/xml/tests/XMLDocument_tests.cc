@@ -54,10 +54,7 @@ bool SourceHasClosingTagAt(std::string_view source, std::size_t offset,
 std::optional<std::size_t> FindParentClosingTagInsertionOffset(const XMLDocument& document,
                                                                const XMLNode& parent);
 SourceRange OffsetRange(SourceRange range, std::size_t sourceOffsetBase);
-std::optional<RcString> ElementId(const XMLNode& node);
-std::optional<std::size_t> FindReusableChild(const XMLNode& parsedChild,
-                                             const std::vector<XMLNode>& oldChildren,
-                                             const std::vector<bool>& usedChildren);
+std::optional<std::pair<XMLQualifiedName, RcString>> ElementKeyOf(const XMLNode& node);
 bool HasCompatibleNodeIdentity(const XMLNode& target, const XMLNode& parsedNode);
 void AddUnreparsedSpan(XMLDocument& document, std::size_t start, std::size_t end,
                        ParseDiagnostic diagnostic);
@@ -771,13 +768,12 @@ TEST_F(XMLDocumentTests, InternalNodeIdentityHelpersMatchReusableElementsByStabl
   emptyId.setAttribute("id", "");
   XMLNode text = XMLNode::CreateDataNode(document, "text");
 
-  EXPECT_THAT(internal::ElementId(rect), Optional(Eq("keep")));
-  EXPECT_THAT(internal::ElementId(text), Eq(std::nullopt));
-  EXPECT_THAT(internal::FindReusableChild(rect, {circle, duplicate}, {false, false}),
-              Optional(Eq(1u)));
-  EXPECT_THAT(internal::FindReusableChild(rect, {circle, duplicate}, {false, true}),
-              Eq(std::nullopt));
-  EXPECT_THAT(internal::FindReusableChild(emptyId, {rect}, {false}), Eq(std::nullopt));
+  EXPECT_THAT(internal::ElementKeyOf(rect),
+              Optional(testing::Pair(XMLQualifiedName("rect"), Eq("keep"))));
+  EXPECT_TRUE(internal::ElementKeyOf(rect) == internal::ElementKeyOf(duplicate));
+  EXPECT_FALSE(internal::ElementKeyOf(rect) == internal::ElementKeyOf(circle));
+  EXPECT_THAT(internal::ElementKeyOf(text), Eq(std::nullopt));
+  EXPECT_THAT(internal::ElementKeyOf(emptyId), Eq(std::nullopt));
 
   EXPECT_TRUE(internal::IsRawTextLikeNode(XMLNode::Type::CData));
   EXPECT_TRUE(internal::IsRawTextLikeNode(XMLNode::Type::Comment));
