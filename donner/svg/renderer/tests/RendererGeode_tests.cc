@@ -18326,12 +18326,15 @@ TEST_F(RendererGeodeTest, ManyMaskOperatorsOnALargeCanvasContinueInANewSubmissio
       "many_mask_operators", editor::tests::PixelmatchIdentityParams());
 }
 
-// A stroke with more dashes than one outline holds leaves its mask without coverage. Its outline
-// has 65,536 dashes in seven pixels, and each of these pixels would visit all of them, so it is not
-// drawn into the mask.
+// A stroke that does not follow its dash array leaves its mask without coverage, so it is not drawn
+// into the mask. This dash array has too many entries, and the outline is one solid rectangle. An
+// outline with more dashes than it can hold takes the same way, but must not be drawn here: tens of
+// thousands of dashes in a few pixels can hang a GPU.
 TEST_F(RendererGeodeTest, StrokeThatLostDashesIsNotDrawnIntoAMask) {
   const Path line =
       PathBuilder().moveTo(Vector2d(0.0, 0.5)).lineTo(Vector2d(kViewportSize, 0.5)).build();
+  StrokeParams stroke{.strokeWidth = 1.0};
+  stroke.dashArray.assign(StrokeStyle::kMaxDashEntries + 2, 1.0);
   Registry registry;
   const EntityHandle cached(registry, registry.create());
   const Box2d viewport = Box2d::FromXYWH(0.0, 0.0, kViewportSize, kViewportSize);
@@ -18345,8 +18348,7 @@ TEST_F(RendererGeodeTest, StrokeThatLostDashesIsNotDrawnIntoAMask) {
     }
     if (stroked.has_value()) {
       renderer.setPaint(solidStroke(css::RGBA(0, 0, 0, 255)));
-      renderer.drawPath(PathShape{.path = &line, .sourceEntity = *stroked},
-                        StrokeParams{.strokeWidth = 1.0, .dashArray = {1e-4, 1e-6}});
+      renderer.drawPath(PathShape{.path = &line, .sourceEntity = *stroked}, stroke);
     }
     if (inMask) {
       renderer.transitionMaskToContent();
@@ -18359,7 +18361,7 @@ TEST_F(RendererGeodeTest, StrokeThatLostDashesIsNotDrawnIntoAMask) {
   };
 
   EXPECT_THAT(drawCalls(/*inMask=*/false, cached), testing::Eq(1u))
-      << "Outside a mask, the dashes that the outline holds are drawn";
+      << "Outside a mask, the solid outline is drawn";
   const uint64_t withoutStroke = drawCalls(/*inMask=*/true, std::nullopt);
   for (const EntityHandle source : {EntityHandle(), cached}) {
     SCOPED_TRACE(testing::Message() << "cached=" << static_cast<bool>(source));
