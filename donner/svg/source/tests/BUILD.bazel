@@ -128,6 +128,7 @@ donner_cc_test(
         "//donner/base:base_test_utils",
         "//donner/base/xml",
         "//donner/svg",
+        "//donner/svg/components",
         "//donner/svg/components:document_resource_family_budget",
         "//donner/svg/source:source_view",
         "//donner/svg/tests:document_parity_check",
