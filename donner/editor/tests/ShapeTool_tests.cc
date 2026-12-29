@@ -413,10 +413,15 @@ TEST_F(ShapeToolTest, SourceEditThatReplacesTheShapeKeepsItWithItsUndoStep) {
   rectangle.onMouseDown(app, Vector2d(10, 10), Modifiers());
   rectangle.onMouseDrag(app, Vector2d(40, 40), Modifiers());
   ASSERT_TRUE(app.flushFrame());
-  constexpr std::string_view kDrawn = R"(<rect x="10" y="10" width="30" height="30")";
-  ASSERT_THAT(source(), HasSubstr(kDrawn));
-  const SourceEditIntent edit{.offset = source().find(kDrawn),
-                              .removedLength = kDrawn.size(),
+  ASSERT_THAT(shapes(), ElementsAre("rect x=10 y=10 width=30 height=30"));
+  // The writer sorts the attributes of a new element by name, so find the tag without them.
+  const std::string drawn = source();
+  const std::size_t start = drawn.find("<rect ");
+  ASSERT_NE(start, std::string::npos) << drawn;
+  const std::size_t end = drawn.find("/>", start);
+  ASSERT_NE(end, std::string::npos) << drawn;
+  const SourceEditIntent edit{.offset = start,
+                              .removedLength = end - start,
                               .replacement = R"(<ellipse cx="25" cy="25" rx="15" ry="16")"};
   ASSERT_THAT(CommitStructuredSourceEdit(app, edit, app.document().sourceVersion()),
               testing::Ne(std::nullopt));
