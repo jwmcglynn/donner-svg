@@ -597,10 +597,12 @@ private:
   /// Returns the prepared stages of \p entity to draw it with, and records a refusal when the
   /// filter lost content to a limit.
   const std::vector<components::FilterGraph>* filterStagesToDraw(Entity entity);
-  /// Pushes \p entity's prepared filter stages, outermost first. \p elementLayers counts the
-  /// isolated and mask layers \p entity pushed before them, which a stage reading the backdrop
-  /// skips together with the stages that wrap it.
-  void pushFilterStages(Entity entity, std::uint32_t elementLayers);
+  /// Pushes \p entity's prepared filter stages, outermost first. \p surfaceFromEntity is the
+  /// current transform of the renderer. \p elementLayers counts the isolated and mask layers \p
+  /// entity pushed before them, which a stage reading the backdrop skips together with the stages
+  /// that wrap it.
+  void pushFilterStages(Entity entity, const Transform2d& surfaceFromEntity,
+                        std::uint32_t elementLayers);
   void popFilterStages(std::size_t count);
 
   void drawPreparedDocument(SVGDocument& document);
@@ -1104,6 +1106,9 @@ private:
     const Vector2i size = cullingSurfaceSize();
     return fullSurfaceBounds_.value_or(Box2d(Vector2d::Zero(), Vector2d(size.x, size.y)));
   }
+  /// Surface-space bounds of everything that can be drawn into the current target, which is the
+  /// innermost open filter layer, or the frame.
+  [[nodiscard]] Box2d targetSurfaceBounds() const;
   /// Whether a draw with these surface-space bounds cannot change a pixel.
   [[nodiscard]] bool cullsSurfaceBox(const Box2d& surfaceBox) const;
   std::optional<Box2d> cullingBounds_;
@@ -1125,6 +1130,11 @@ private:
 
   /// Filter layers currently pushed on the renderer by this driver.
   std::size_t pushedFilterLayers_ = 0;
+
+  /// For each of these layers, the part of the surface that can be drawn into it. It can be larger
+  /// than the surface, because the filter can move content into view. Empty at the start of a
+  /// pattern tile, which has its own surface.
+  std::vector<Box2d> filterCaptureBounds_;
 
   /// True while drawing a sub-document under a filter layer its host opened. Culling against the
   /// surface is unsafe there, as it is under the sub-document's own filter layers.

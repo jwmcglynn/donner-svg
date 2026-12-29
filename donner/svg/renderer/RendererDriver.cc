@@ -2533,6 +2533,29 @@ void AddFilterRegions(std::span<const components::FilterGraph> stages,
   }
 }
 
+/// The part of the surface that can be drawn into a filter layer.
+///
+/// @param target The part of the surface that can be drawn into what is below the filter layer.
+/// @param filterRegion Region of the filter in user space.
+/// @param surfaceFromFilter Transform from the user space of the filter to the surface.
+/// @param rasterFromSurfaceScale Raster pixels per surface unit.
+Box2d FilterCaptureBounds(const Box2d& target, const std::optional<Box2d>& filterRegion,
+                          const Transform2d& surfaceFromFilter,
+                          const Vector2d& rasterFromSurfaceScale) {
+  if (!filterRegion) {
+    return target;
+  }
+  // INVARIANT: The raster of a filter layer overlaps the raster below it, and no side of it is
+  // longer than the limit. This also keeps the bounds finite for a region of any size.
+  constexpr double kMaxSide = components::kMaximumFilterSurfaceDimension;
+  const Vector2d reach(kMaxSide / rasterFromSurfaceScale.x, kMaxSide / rasterFromSurfaceScale.y);
+  const Box2d reachable(target.topLeft - reach, target.bottomRight + reach);
+  const Box2d region = surfaceFromFilter.transformBox(*filterRegion);
+  const std::optional<Box2d> captured =
+      HasKnownPlace(region) ? IntersectFilterBoxes(region, reachable) : reachable;
+  return captured ? Box2d::Union(target, *captured) : target;
+}
+
 /// Raster limit for a pattern under a filter, whose reach the surface of \p surfaceSize pixels does
 /// not bound.
 int FilteredPatternRasterLimit(const Vector2d& surfaceSize) {
@@ -5938,8 +5961,9 @@ bool RendererDriver::drawPreparedEntityRange(Registry& registry, Entity firstEnt
 
     paintRootGroupBackground(registry, entity, instance, paint, filterHidesElement,
                              /*belowFilter=*/true);
-    pushFilterStages(entity, static_cast<std::uint32_t>(hasIsolatedLayer) +
-                                 static_cast<std::uint32_t>(maskDepth));
+    pushFilterStages(
+        entity, instance.worldFromEntityTransform * surfaceFromCanvasTransform_,
+        static_cast<std::uint32_t>(hasIsolatedLayer) + static_cast<std::uint32_t>(maskDepth));
     paintRootGroupBackground(registry, entity, instance, paint, filterHidesElement,
                              /*belowFilter=*/false);
     const bool hasViewportClip = pushViewportClip(registry, instance);
@@ -6852,7 +6876,12 @@ const std::vector<components::FilterGraph>* RendererDriver::filterStagesToDraw(E
   return preparedFilterStagesFor(entity);
 }
 
-void RendererDriver::pushFilterStages(Entity entity, std::uint32_t elementLayers) {
+Box2d RendererDriver::targetSurfaceBounds() const {
+  return filterCaptureBounds_.empty() ? fullSurfaceBounds() : filterCaptureBounds_.back();
+}
+
+void RendererDriver::pushFilterStages(Entity entity, const Transform2d& surfaceFromEntity,
+                                      std::uint32_t elementLayers) {
   const auto prepared = preparedFilterGraphs_.find(entity);
   if (prepared == preparedFilterGraphs_.end()) {
     return;
@@ -6866,6 +6895,8 @@ void RendererDriver::pushFilterStages(Entity entity, std::uint32_t elementLayers
   for (auto it = prepared->second.rbegin(); it != prepared->second.rend(); ++it) {
     it->backdropLayerSkip = backdropLayerSkip++;
     renderer_.pushFilterLayer(*it, it->filterRegion);
+    filterCaptureBounds_.push_back(FilterCaptureBounds(targetSurfaceBounds(), it->filterRegion,
+                                                       surfaceFromEntity, rasterFromSurfaceScale_));
   }
   pushedFilterLayers_ += prepared->second.size();
 }
@@ -6878,6 +6909,7 @@ void RendererDriver::popFilterStages(std::size_t count) {
     }
     if (live) {
       renderer_.popFilterLayer();
+      filterCaptureBounds_.pop_back();
       --pushedFilterLayers_;
     }
   }
@@ -7543,8 +7575,9 @@ void RendererDriver::traverse(RenderingInstanceView& view, Registry& registry) {
 
     paintRootGroupBackground(registry, entity, instance, paint, filterHidesElement,
                              /*belowFilter=*/true);
-    pushFilterStages(entity, static_cast<std::uint32_t>(deferred.hasIsolatedLayer) +
-                                 static_cast<std::uint32_t>(deferred.maskDepth));
+    pushFilterStages(entity, instance.worldFromEntityTransform * surfaceFromCanvasTransform_,
+                     static_cast<std::uint32_t>(deferred.hasIsolatedLayer) +
+                         static_cast<std::uint32_t>(deferred.maskDepth));
     paintRootGroupBackground(registry, entity, instance, paint, filterHidesElement,
                              /*belowFilter=*/false);
     deferred.hasViewportClip = pushViewportClip(registry, instance);
@@ -7695,8 +7728,9 @@ void RendererDriver::traverseRangeEntity(RenderingInstanceView& view, Registry& 
   renderer_.setTransform(surfaceFromEntity);
   renderer_.setPaint(paint);
 
-  pushFilterStages(entity, static_cast<std::uint32_t>(deferred.hasIsolatedLayer) +
-                               static_cast<std::uint32_t>(deferred.maskDepth));
+  pushFilterStages(entity, surfaceFromEntity,
+                   static_cast<std::uint32_t>(deferred.hasIsolatedLayer) +
+                       static_cast<std::uint32_t>(deferred.maskDepth));
   deferred.hasViewportClip = pushViewportClip(registry, instance);
 
   components::ScopedFontResourceRender::recordDraw(registry, entity, cullDraw);
@@ -8327,7 +8361,7 @@ struct RendererDriver::MaskLayerContext {
   Box2d fillBox;                  ///< Object bounding box of the masked element.
   Box2d strokeBox;                ///< Stroke bounding box of the masked element.
   Box2d viewBox;                  ///< The `view-box` reference box of the masked element.
-  Box2d coverBox;                 ///< Area that covers everything the element can paint.
+  Box2d coverBox;                 ///< Covers all that can be drawn into the current target.
   Transform2d surfaceFromEntity;  ///< Placement of the masked element.
 };
 
@@ -8664,7 +8698,7 @@ RendererDriver::MaskLayerContext RendererDriver::resolveMaskLayerContext(
   context.surfaceFromEntity = instance.worldFromEntityTransform * surfaceFromCanvasTransform_;
   context.coverBox =
       MaskCoverBox(context.viewBox, context.strokeBox,
-                   ComputeLocalSurfaceBounds(fullSurfaceBounds(), context.surfaceFromEntity));
+                   ComputeLocalSurfaceBounds(targetSurfaceBounds(), context.surfaceFromEntity));
   return context;
 }
 
@@ -8785,6 +8819,7 @@ void RendererDriver::renderPatternTileContents(RenderingInstanceView& view, Regi
       std::exchange(cullingBounds_, surface.visibleBounds);
   const std::optional<Box2d> savedFullSurfaceBounds =
       std::exchange(fullSurfaceBounds_, surface.visibleBounds);
+  std::vector<Box2d> savedFilterCaptureBounds = std::exchange(filterCaptureBounds_, {});
 
   RendererDriverTextFrameCache::ScopedRegistryOccurrence textOccurrence(*textFrameCache_, registry);
   if (subtreeAhead) {
@@ -8805,6 +8840,7 @@ void RendererDriver::renderPatternTileContents(RenderingInstanceView& view, Regi
   drawSurfaceSize_ = savedDrawSurfaceSize;
   cullingBounds_ = savedCullingBounds;
   fullSurfaceBounds_ = savedFullSurfaceBounds;
+  filterCaptureBounds_ = std::move(savedFilterCaptureBounds);
 }
 
 bool RendererDriver::isActivePatternTile(const Registry& registry, Entity pattern) const {
@@ -10237,6 +10273,7 @@ void RendererDriver::resetFrameEffectState() {
   cssMaskGradients_.clear();
   forgetAllEffectBounds();
   pushedFilterLayers_ = 0;
+  filterCaptureBounds_.clear();
 }
 
 void RendererDriver::applyExternalUseClipBounds(
