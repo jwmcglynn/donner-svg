@@ -363,6 +363,11 @@ fn solve_quadratic(start: f32, control: f32, end: f32, sample: f32) -> f32 {
   if (!all(abs(vec3f(a, b, c)) <= vec3f(3.402823466e38))) {
     return -1.0;
   }
+  // INVARIANT: A crossing this near to the start is the start, up to 4e-8 of the curve. Its
+  // product `a * c` below can underflow, and that moves the crossing to the end.
+  if (abs(c) <= abs(a) * 1e-15) {
+    return 0.0;
+  }
   let coefficient_scale = max(max(abs(a), abs(b)), abs(c));
   // INVARIANT: Extreme coefficients are rescaled before squaring, or the squares overflow or
   // underflow. The factors are 2^-70 and 2^100. A division by the largest coefficient can use its
@@ -371,7 +376,7 @@ fn solve_quadratic(start: f32, control: f32, end: f32, sample: f32) -> f32 {
     a = a * 8.470329472543003e-22;
     b = b * 8.470329472543003e-22;
     c = c * 8.470329472543003e-22;
-  } else if (coefficient_scale < 1e-15) {
+  } else if (coefficient_scale < 5e-12) {
     a = a * 1.2676506002282294e30;
     b = b * 1.2676506002282294e30;
     c = c * 1.2676506002282294e30;

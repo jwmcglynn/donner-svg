@@ -538,6 +538,12 @@ ShaderResult<IrModule> BuildSolidFillModule() {
     e.ok(fn.beginIf(e(Not(finiteCoefficients))));
     e.ok(fn.returnValue(F(-1.0f)));
     e.ok(fn.endIf());
+    // INVARIANT: A crossing this near to the start is the start, up to 4e-8 of the curve. Its
+    // product `a * c` below can underflow, and that moves the crossing to the end.
+    e.ok(fn.beginIf(e(Le(e(CallBuiltin(BuiltinFn::Abs, {c})),
+                         e(Mul(e(CallBuiltin(BuiltinFn::Abs, {a})), F(1e-15f)))))));
+    e.ok(fn.returnValue(F(0.0f)));
+    e.ok(fn.endIf());
     const IrExpr coefficientScale = e(fn.addLet(
         "coefficient_scale",
         e(CallBuiltin(BuiltinFn::Max,
@@ -555,7 +561,7 @@ ShaderResult<IrModule> BuildSolidFillModule() {
     e.ok(fn.beginIf(e(Gt(coefficientScale, F(1e15f)))));
     scaleCoefficients(0x1p-70f);
     e.ok(fn.endIf());
-    e.ok(fn.beginIf(e(Lt(coefficientScale, F(1e-15f)))));
+    e.ok(fn.beginIf(e(Lt(coefficientScale, F(5e-12f)))));
     scaleCoefficients(0x1p100f);
     e.ok(fn.endIf());
 
