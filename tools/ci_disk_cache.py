@@ -2,8 +2,8 @@
 """Bound the hosted CI Bazel disk-cache snapshot and probe runner resources.
 
 The hosted CI lanes restore a Bazel `--disk_cache` directory from a GitHub Actions cache and
-main pushes save it again under the new revision. Without eviction the snapshot only grows,
-and a hosted runner has a small disk, so every restore and save moves more bytes through it.
+the first main build of each six-hour period saves it again. Without eviction the snapshot only
+grows, and a hosted runner has a small disk, so every restore and save moves more bytes through it.
 
 `bound` evicts least recently used entries until the saved archive fits a fixed budget, using
 the policy of Bazel's own disk-cache garbage collector (`DiskCacheGarbageCollector`): sort

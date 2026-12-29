@@ -54,6 +54,13 @@ jobs:
     needs: gatekeeper
     if: needs.gatekeeper.outputs.should_run == 'true'
     timeout-minutes: 90
+    env:
+      PERF_FLAGS: >-
+        --config=ci -c opt
+        --build_tag_filters=${{ matrix.target_tag }}
+        --test_tag_filters=${{ matrix.target_tag }}
+        --test_env=DONNER_BROWSER_LATENCY_GATES=${{ matrix.latency_gates }}
+        --test_env=DONNER_BROWSER_COMPLETION_CHECKS=${{ matrix.completion_checks }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -78,10 +85,14 @@ jobs:
         uses: bazel-contrib/setup-bazel@f34d6a05eae3c24acab7fa54587492daeaeffdab # 0.19.2
         with:
           bazelisk-cache: true
-          disk-cache: ${{ github.workflow }}-${{ runner.os }}-perf
           repository-cache: true
           external-cache: true
           cache-save: ${{ github.event_name != 'pull_request' && github.ref == 'refs/heads/main' }}
+
+      - name: Restore Bazel action cache
+        uses: ./.github/actions/cache-bazel-actions
+        with:
+          namespace: perf
 
       - name: Discover perf-tagged test targets
         id: discover
@@ -108,26 +119,27 @@ jobs:
 
           echo "targets=$targets" >> "$GITHUB_OUTPUT"
 
+      # Finish compilation before measuring.
+      - name: Build perf-tagged targets
+        if: steps.discover.outputs.targets != ''
+        run: bazelisk build $PERF_FLAGS ${{ steps.discover.outputs.targets }}
+
+      # Before the tests, so a run that reaches the job limit while testing still leaves its build
+      # for the next night. A cancelled job runs no later step.
+      - name: Save Bazel action cache before the tests
+        uses: ./.github/actions/cache-bazel-actions
+        with:
+          namespace: perf
+          mode: save
+
+      # One uncached test at a time.
       - name: Test perf-tagged targets
         id: perf
         if: steps.discover.outputs.targets != ''
-        env:
-          TARGET_TAG: ${{ matrix.target_tag }}
-        run: |
-          set -euo pipefail
-          common_flags=(
-            --config=ci
-            -c opt
-            --build_tag_filters="$TARGET_TAG"
-            --test_tag_filters="$TARGET_TAG"
-            --test_env=DONNER_BROWSER_LATENCY_GATES=${{ matrix.latency_gates }}
-            --test_env=DONNER_BROWSER_COMPLETION_CHECKS=${{ matrix.completion_checks }}
-          )
-          # Finish compilation before measuring, then run one uncached test at a time.
-          bazelisk build "${common_flags[@]}" ${{ steps.discover.outputs.targets }}
-          bazelisk test "${common_flags[@]}" \
-            --test_output=all --local_test_jobs=1 --nocache_test_results \
-            ${{ steps.discover.outputs.targets }}
+        run: >-
+          bazelisk test $PERF_FLAGS
+          --test_output=all --local_test_jobs=1 --nocache_test_results
+          ${{ steps.discover.outputs.targets }}
 
       - name: Summarize interaction latency gates
         if: ${{ !cancelled() && matrix.target_tag == 'perf' && steps.perf.outcome != 'skipped' }}
