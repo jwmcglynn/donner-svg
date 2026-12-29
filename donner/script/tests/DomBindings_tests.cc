@@ -10,6 +10,7 @@
 #include <string_view>
 
 #include "donner/script/tests/DomBindingsTestUtils.h"
+#include "donner/svg/DonnerController.h"
 #include "donner/svg/SVGDocument.h"
 
 using testing::Eq;
@@ -166,6 +167,36 @@ INSTANTIATE_TEST_SUITE_P(
         ExpressionCase{"SetTextContent", "(c.textContent = 'a<b', [c.textContent, c.children])",
                        "a<b,"},
         ExpressionCase{"SetTextContentNull", "(c.textContent = null, c.textContent)", ""}),
+    CaseName);
+
+INSTANTIATE_TEST_SUITE_P(
+    TabIndex, DomExpressionTest,
+    testing::Values(
+        ExpressionCase{"Default", "[b.tabIndex, b.hasAttribute('tabindex')]", "-1,false"},
+        ExpressionCase{"DefaultOfLink",
+                       "(() => { const link = document.createElementNS(svg, 'a');"
+                       " const before = link.tabIndex; link.setAttribute('href', '#b');"
+                       " return [before, link.tabIndex]; })()",
+                       "0,0"},
+        ExpressionCase{"InvalidValueOnLink",
+                       "(() => { const link = document.createElementNS(svg, 'a');"
+                       " link.setAttribute('tabindex', 'x'); return link.tabIndex; })()",
+                       "0"},
+        ExpressionCase{"Set", "(b.tabIndex = 3, [b.tabIndex, b.getAttribute('tabindex')])", "3,3"},
+        ExpressionCase{"SetNegative", "(b.tabIndex = -2, [b.tabIndex, b.getAttribute('tabindex')])",
+                       "-2,-2"},
+        ExpressionCase{"SetConvertsToInteger",
+                       "[1.9, '7', undefined, 'x', 2 ** 32 + 5].map("
+                       "(value) => (b.tabIndex = value, b.getAttribute('tabindex')))",
+                       "1,7,0,0,5"},
+        ExpressionCase{"SetThrows",
+                       "nameOfError(() => { b.tabIndex = Symbol(); }) + b.hasAttribute('tabindex')",
+                       "TypeErrorfalse"},
+        ExpressionCase{"SetWithAValueThatRemovesTheElement",
+                       "(b.tabIndex = {valueOf: () => (b.parentNode.removeChild(b), 4)},"
+                       " [b.tabIndex, b.parentNode === null])",
+                       "4,true"},
+        ExpressionCase{"OnlyForElements", "'tabIndex' in document", "false"}),
     CaseName);
 
 INSTANTIATE_TEST_SUITE_P(
@@ -338,6 +369,45 @@ INSTANTIATE_TEST_SUITE_P(
                        " [b.isConnected, b.getAttribute('width')])",
                        "false,9"}),
     CaseName);
+
+/// A `tabindex` attribute, the number that a script reads, and if the element can take the focus.
+struct TabIndexCase {
+  std::string_view name;
+  std::string_view attribute;
+  std::string_view expected;
+  bool canTakeFocus;
+};
+
+class DomTabIndexTest : public DomBindingsTest, public testing::WithParamInterface<TabIndexCase> {};
+
+/// Scripts and the focus agree on which values are valid.
+/// https://html.spec.whatwg.org/multipage/common-microsyntaxes.html#rules-for-parsing-integers
+TEST_P(DomTabIndexTest, FollowsTheRulesForIntegers) {
+  load(R"(<rect id="a" width="5" height="5" tabindex=")" + std::string(GetParam().attribute) +
+       R"("/>)");
+  EXPECT_THAT(evaluate("document.getElementById('a').tabIndex"), Eq(GetParam().expected));
+
+  svg::DonnerController controller(*document);
+  EXPECT_THAT(controller.focus(document->querySelector("#a").value()), Eq(GetParam().canTakeFocus));
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    Values, DomTabIndexTest,
+    testing::Values(
+        TabIndexCase{"Number", "12", "12", true}, TabIndexCase{"Negative", "-2", "-2", true},
+        TabIndexCase{"NegativeZero", "-0", "0", true}, TabIndexCase{"PlusSign", "+3", "3", true},
+        TabIndexCase{"Spaces", " 4 ", "4", true}, TabIndexCase{"Fraction", "1.5", "1", true},
+        TabIndexCase{"TextAfterNumber", "4abc", "4", true},
+        TabIndexCase{"Largest", "2147483647", "2147483647", true},
+        TabIndexCase{"Smallest", "-2147483648", "-2147483648", true},
+        // HTML limits the number only for scripts.
+        TabIndexCase{"TooLarge", "2147483648", "-1", true},
+        TabIndexCase{"TooSmall", "-2147483649", "-1", true}, TabIndexCase{"Empty", "", "-1", false},
+        TabIndexCase{"OnlySpace", " ", "-1", false}, TabIndexCase{"Text", "abc", "-1", false},
+        TabIndexCase{"OnlySign", "-", "-1", false}, TabIndexCase{"TwoSigns", "+-5", "-1", false},
+        TabIndexCase{"SpaceAfterSign", "- 5", "-1", false},
+        TabIndexCase{"NoDigitBeforePoint", ".5", "-1", false}),
+    [](const testing::TestParamInfo<TabIndexCase>& info) { return std::string(info.param.name); });
 
 /// Changes by scripts are in the source text, as those by C++ code.
 TEST_F(DomBindingsTest, ChangesAreWrittenToTheSource) {
