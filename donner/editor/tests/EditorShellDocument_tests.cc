@@ -1011,8 +1011,7 @@ TEST(EditorShellTest, SelectionBehindBrokenTextHighlightsItsSource) {
   TypeBefore(shell, "<rect", "<x y");
   PauseTyping(shell);
   ASSERT_TRUE(app.document().hasDrafts());
-  const std::optional<svg::SVGElement> second =
-      app.document().document().querySelector("#second");
+  const std::optional<svg::SVGElement> second = app.document().document().querySelector("#second");
   ASSERT_THAT(second, testing::Ne(std::nullopt));
 
   app.setSelection(*second);

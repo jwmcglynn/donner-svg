@@ -93,9 +93,9 @@ TEST_P(NewElementContentTest, IsWritten) {
   }
 
   const std::string markup = "<" + param.tag + ">" + param.content + "</" + param.tag + ">";
-  EXPECT_THAT(view.sourceText(), Eq(InSvg(order == Order::SetThenInsertInNewGroup
-                                              ? "<rect/><g>" + markup + "</g>"
-                                              : "<rect/>" + markup)));
+  EXPECT_THAT(view.sourceText(),
+              Eq(InSvg(order == Order::SetThenInsertInNewGroup ? "<rect/><g>" + markup + "</g>"
+                                                               : "<rect/>" + markup)));
   EXPECT_THAT(element.textContent(), Eq(param.content));
   const css::RGBA expectedFill =
       param.tag == "style" ? css::RGBA(0, 0xFF, 0, 0xFF) : css::RGBA(0, 0, 0, 0xFF);
@@ -106,16 +106,15 @@ TEST_P(NewElementContentTest, IsWritten) {
 
 INSTANTIATE_TEST_SUITE_P(
     Setters, NewElementContentTest,
-    testing::Combine(
-        testing::Values(SetterCase{"StyleContents", "style", "rect { fill: lime }",
-                                   SetStyleContents},
-                        SetterCase{"Style", "style", "rect { fill: lime }", SetText},
-                        SetterCase{"Text", "text", "hello", SetText},
-                        SetterCase{"Title", "title", "hello", SetText},
-                        SetterCase{"Desc", "desc", "hello", SetText},
-                        SetterCase{"Metadata", "metadata", "hello", SetText}),
-        testing::Values(Order::SetThenInsert, Order::InsertThenSet,
-                        Order::SetThenInsertInNewGroup)),
+    testing::Combine(testing::Values(SetterCase{"StyleContents", "style", "rect { fill: lime }",
+                                                SetStyleContents},
+                                     SetterCase{"Style", "style", "rect { fill: lime }", SetText},
+                                     SetterCase{"Text", "text", "hello", SetText},
+                                     SetterCase{"Title", "title", "hello", SetText},
+                                     SetterCase{"Desc", "desc", "hello", SetText},
+                                     SetterCase{"Metadata", "metadata", "hello", SetText}),
+                     testing::Values(Order::SetThenInsert, Order::InsertThenSet,
+                                     Order::SetThenInsertInNewGroup)),
     [](const testing::TestParamInfo<NewElementContentTest::ParamType>& info) {
       return std::get<0>(info.param).name + testing::PrintToString(std::get<1>(info.param));
     });
