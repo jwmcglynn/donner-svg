@@ -2307,7 +2307,7 @@ TEST(PropertyRegistry, CursorImageSetIsTyped) {
                                url('c.avif')type( 'image/avif' )288dpi) 2 3, url(d.cur), pointer)")
           .at(0);
   PropertyRegistry registry;
-  EXPECT_EQ(registry.parseProperty(declaration, Specificity()), std::nullopt);
+  EXPECT_THAT(registry.parseProperty(declaration, Specificity()), testing::Eq(std::nullopt));
   EXPECT_TRUE(PropertyRegistry::supportsDeclaration(declaration));
 
   const Cursor expected{.images = {{.hotspot = Vector2d(2.0, 3.0),

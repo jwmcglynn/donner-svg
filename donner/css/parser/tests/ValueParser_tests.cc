@@ -45,7 +45,7 @@ TEST(ValueParser, ParseResolution) {
   EXPECT_THAT(parse("-1x"), Optional(-1.0));
 
   for (const char* invalid : {"2", "2px", "2%", "x", "infinite", "'2x'", "calc(2x)"}) {
-    EXPECT_EQ(parse(invalid), std::nullopt) << invalid;
+    EXPECT_THAT(parse(invalid), testing::Eq(std::nullopt)) << invalid;
   }
 }
 
