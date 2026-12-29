@@ -63,11 +63,10 @@ std::uint64_t CommandQueue::split() {
 }
 
 void CommandQueue::dropFrom(std::uint64_t position) {
-  const std::size_t kept =
-      position > firstPosition_
-          ? static_cast<std::size_t>(std::min<std::uint64_t>(position - firstPosition_,
-                                                             pending_.size()))
-          : 0;
+  const std::size_t kept = position > firstPosition_
+                               ? static_cast<std::size_t>(std::min<std::uint64_t>(
+                                     position - firstPosition_, pending_.size()))
+                               : 0;
   pending_.erase(pending_.begin() + static_cast<std::ptrdiff_t>(kept), pending_.end());
   if (pending_.empty()) {
     splits_.clear();

@@ -20,6 +20,7 @@
 #include "donner/base/xml/XMLParser.h"
 #include "donner/base/xml/XMLQualifiedName.h"
 #include "donner/base/xml/components/TreeObserver.h"
+#include "donner/svg/DocumentState.h"
 #include "donner/svg/SVGDocument.h"
 #include "donner/svg/source/NodeLengths.h"
 #include "donner/svg/source/SourceView.h"
@@ -38,8 +39,15 @@ struct LocatedAttribute {
   std::size_t leadingWhitespaceStart = 0;
 };
 
-/// Locate attribute \p name inside an opening tag occupying `[tagStart, tagEnd)` in \p source.
+/// Locate attribute \p name inside an opening tag occupying `[tagStart, tagEnd)` in \p source. If
+/// the tag has it more than once, this is the last one, whose value the parser takes.
 [[nodiscard]] std::optional<LocatedAttribute> FindAttributeInOpeningTag(
+    std::string_view source, std::size_t tagStart, std::size_t tagEnd,
+    const xml::XMLQualifiedNameRef& name);
+
+/// The change that removes attribute \p name from an opening tag at `[tagStart, tagEnd)` in
+/// \p source, everywhere it occurs. `std::nullopt` if the tag does not have it.
+[[nodiscard]] std::optional<SourceByteDelta> PlanAttributeRemoval(
     std::string_view source, std::size_t tagStart, std::size_t tagEnd,
     const xml::XMLQualifiedNameRef& name);
 
@@ -47,6 +55,13 @@ struct LocatedAttribute {
 [[nodiscard]] std::optional<std::size_t> FindOpeningTagInsertOffset(std::string_view source,
                                                                     std::size_t tagStart,
                                                                     std::size_t tagEnd);
+
+/// Append everything in \p text that looks like a reference to an entity of the document, also in
+/// comments and other text where it is none.
+void AppendCustomReferences(std::string_view text, std::vector<std::string_view>& out);
+
+/// The references to entities of the document in the text and the attributes of \p fragment.
+[[nodiscard]] std::vector<std::string_view> CustomReferencesInMarkup(std::string_view fragment);
 
 /// Return true if \p fragment contains any non-character XML entity reference token.
 [[nodiscard]] bool ContainsEntityReference(std::string_view fragment);
@@ -77,9 +92,17 @@ struct LocatedAttribute {
 /// Return true if any attached node in \p registry carries `fromEntityExpansion`.
 [[nodiscard]] bool RegistryHasEntityExpandedNodes(const Registry& registry, Entity rootEntity);
 
-/// Internal state of \ref SourceView, heap-allocated so moving \ref SourceView keeps the
-/// registered \ref donner::components::TreeObserver pointer valid.
-struct SourceViewImpl {
+/// Message for a change that \ref WriteAccessUnlessReading refuses.
+inline constexpr std::string_view kLockedForReading =
+    "Document is currently locked for shared reading";
+
+/// Get write access to a document. Returns `std::nullopt` if this thread reads the document and
+/// another one does too, because then this thread would wait for itself.
+[[nodiscard]] std::optional<DocumentWriteAccess> WriteAccessUnlessReading(DocumentState& state);
+
+/// Internal state of \ref SourceView. The view owns it, and so does a change of the document that
+/// runs on another thread while the view is destroyed.
+struct SourceViewImpl : std::enable_shared_from_this<SourceViewImpl> {
   struct PreparedRemovalCache {
     Entity entity = entt::null;
     std::optional<RemovedNodeSourceCache> cache;
@@ -154,15 +177,18 @@ struct SourceViewImpl {
 
   SourceViewImpl(SVGDocument doc, std::string text, std::size_t prolog, std::size_t epilog,
                  const SourceView::Options& opts);
-  ~SourceViewImpl();
 
   Registry& registry();
   const Registry& registry() const;
   Entity rootEntity() const;
 
+  /// Let the document tell this object about its changes. A `std::shared_ptr` must own the object.
+  /// Nothing has to be undone at the end: the document has a weak pointer, and a change that
+  /// already runs on another thread keeps the object alive.
   void attachObserver();
-  void detachObserver();
   bool initializeLengthsFromSource();
+  /// Read \ref doctypeDeclaration from \ref sourceText again.
+  void updateDoctypeDeclaration();
   /// Whether there are lengths, and the root element, the text in front of it and the text behind
   /// it fit into \ref sourceText. Then the range of every node is inside of the text.
   [[nodiscard]] bool hasLengthsInsideSource() const;
@@ -193,7 +219,10 @@ struct SourceViewImpl {
   [[nodiscard]] std::optional<SourceRange> attributeValueRange(
       Entity entity, const xml::XMLQualifiedNameRef& name) const;
 
+  /// The document of the view. It never changes.
   SVGDocument document;
+  /// The handle that \ref SourceView::document gives out. A caller can assign to it.
+  SVGDocument publicDocument;
   std::string sourceText;
   std::size_t prologBytes = 0;
   std::size_t epilogBytes = 0;
@@ -204,6 +233,7 @@ struct SourceViewImpl {
   std::uint64_t domMutationCount = 0;
   std::uint64_t bytesRead = 0;
   std::uint64_t siblingsVisited = 0;
+  std::uint64_t nodesCompared = 0;
   std::string doctypeDeclaration;
   bool hasDoctypeOrEntities = false;
   bool hasEntityExpandedElements = false;
@@ -218,7 +248,7 @@ struct SourceViewImpl {
   std::optional<PendingCommit> pendingCommit;
   std::optional<std::pair<std::size_t, std::size_t>> lastAcceptedRetryScope;
   std::vector<std::pair<std::size_t, std::size_t>> activeFoldedDrafts;
-  std::unique_ptr<Observer> observer;
+  Observer observer;
 };
 
 }  // namespace donner::svg::source

@@ -36,6 +36,29 @@ donner_cc_test(
     ],
 )
 
+# Also runs under ThreadSanitizer, as ci_tsan_source_view_threads_tests.
+donner_cc_test(
+    name = "source_view_threads_tests",
+    size = "small",
+    srcs = [
+        "SourceViewThreads_tests.cc",
+    ],
+    target_compatible_with = select({
+        "//donner/base:threading_disabled": ["@platforms//:incompatible"],
+        "//conditions:default": [],
+    }),
+    deps = [
+        ":source_view_test_utils",
+        "//donner/base",
+        "//donner/base:base_test_utils",
+        "//donner/base/xml",
+        "//donner/base/xml/components",
+        "//donner/svg",
+        "//donner/svg/source:source_view",
+        "@com_google_gtest//:gtest_main",
+    ],
+)
+
 donner_cc_test(
     name = "source_view_failure_tests",
     size = "small",
@@ -75,6 +98,7 @@ donner_cc_test(
     deps = [
         ":source_view_test_utils",
         "//donner/base:base_test_utils",
+        "//donner/base/parser:line_offsets",
         "//donner/base/xml",
         "//donner/svg",
         "//donner/svg/source:source_view",
@@ -108,6 +132,7 @@ donner_cc_test(
     deps = [
         ":source_view_test_utils",
         "//donner/base",
+        "//donner/base:base_test_utils",
         "//donner/base/xml",
         "//donner/svg",
         "//donner/svg/source:source_view",
@@ -127,6 +152,7 @@ donner_cc_test(
         "//donner/base:base_test_utils",
         "//donner/base/xml",
         "//donner/svg",
+        "//donner/svg/components",
         "//donner/svg/components:document_resource_family_budget",
         "//donner/svg/source:source_view",
         "//donner/svg/tests:document_parity_check",
@@ -477,6 +503,8 @@ donner_cc_test(
         ":source_view_test_utils",
         "//donner/base",
         "//donner/base:base_test_utils",
+        "//donner/base/xml",
+        "//donner/base/xml/components",
         "//donner/css:core",
         "//donner/svg",
         "//donner/svg/components",

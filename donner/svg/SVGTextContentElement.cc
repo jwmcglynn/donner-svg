@@ -311,7 +311,7 @@ void SVGTextContentElement::appendText(std::string_view text) {
     xml::XMLNode data = xml::XMLNode::CreateDataNode(xmlDoc, text);
     if (const auto* treeCtx =
             selectorHandle.registry()->ctx().find<donner::components::TreeMutationContext>();
-        treeCtx != nullptr && treeCtx->observer != nullptr) {
+        treeCtx != nullptr && treeCtx->hasObserver()) {
       std::vector<donner::components::TreeChange> group{
           donner::components::TreeChange::InsertNode(selectorHandle, data.entityHandle())};
       if (!donner::components::ExecuteTreeChanges(*selectorHandle.registry(), group)) {

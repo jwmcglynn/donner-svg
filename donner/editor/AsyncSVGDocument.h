@@ -386,8 +386,7 @@ private:
   std::vector<ParseDiagnostic> parseDiagnostics_;
   std::uint64_t parseDiagnosticsRevision_ = 0;
   /// Keep `sourceDeltas` for `takeUnmirroredSourceDeltas()`, or mark the list overflowed.
-  void appendUnmirroredSourceDeltas(
-      const std::vector<svg::source::SourceByteDelta>& sourceDeltas);
+  void appendUnmirroredSourceDeltas(const std::vector<svg::source::SourceByteDelta>& sourceDeltas);
 
   FlushResult lastFlushResult_;
   /// Flushed source deltas not yet taken by `takeUnmirroredSourceDeltas()`.

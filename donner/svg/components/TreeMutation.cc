@@ -239,8 +239,11 @@ struct DirectTextStats {
 
 DirectTextStats MeasureDirectText(const xml::XMLNode& parentNode) {
   DirectTextStats stats;
+  auto& mutations =
+      parentNode.entityHandle().registry()->ctx().get<donner::components::TreeMutationContext>();
   for (std::optional<xml::XMLNode> child = parentNode.firstChild(); child;
        child = child->nextSibling()) {
+    ++mutations.textSiblingsRead;
     if (child->type() == xml::XMLNode::Type::Data || child->type() == xml::XMLNode::Type::CData) {
       ++stats.chunks;
       if (const std::optional<RcString> value = child->value()) {

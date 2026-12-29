@@ -153,6 +153,60 @@ bool DrawsWhitespace(const Registry& registry, Entity element) {
   return false;
 }
 
+bool IsFromEntity(const Registry& registry, Entity node) {
+  const auto* lengths = registry.try_get<SourceNodeLengths>(node);
+  return lengths != nullptr && lengths->fromEntityExpansion;
+}
+
+/// The nearest sibling of \p node in the source, in the direction of \p step.
+Entity NearestSourceSibling(const Registry& registry, Entity node,
+                            Entity (TreeComponent::*step)() const) {
+  Entity sibling = (registry.get<TreeComponent>(node).*step)();
+  while (sibling != entt::null && !IsXmlSourceEntity(registry, sibling)) {
+    sibling = (registry.get<TreeComponent>(sibling).*step)();
+  }
+  return sibling;
+}
+
+/// Whether the reference that \p node comes from also made the node in front of it.
+bool ContinuesReference(const Registry& registry, Entity node) {
+  if (IsFromEntity(registry, node)) {
+    return registry.get<SourceNodeLengths>(node).totalBytes == 0;
+  }
+  const auto xmlNode = xml::XMLNode::TryCast(EntityHandle(const_cast<Registry&>(registry), node));
+  if (!xmlNode.has_value() || xmlNode->type() != xml::XMLNode::Type::Data ||
+      !StartsInsideEntity(*xmlNode)) {
+    return false;
+  }
+  const Entity previous = NearestSourceSibling(registry, node, &TreeComponent::previousSibling);
+  return previous != entt::null && IsFromEntity(registry, previous);
+}
+
+/// Whether \p node comes from a reference, or has text of a reference that also made other nodes.
+bool SharesReference(const Registry& registry, Entity node) {
+  if (IsFromEntity(registry, node) || ContinuesReference(registry, node)) {
+    return true;
+  }
+  const Entity next = NearestSourceSibling(registry, node, &TreeComponent::nextSibling);
+  return next != entt::null && ContinuesReference(registry, next);
+}
+
+/// Whether \p change needs another text for a part of a reference. The source has the reference
+/// only as a whole.
+bool ChangesPartOfReference(const Registry& registry, const TreeChange& change) {
+  switch (change.kind) {
+    case TreeChangeKind::SetAttribute:
+    case TreeChangeKind::RemoveAttribute: return IsFromEntity(registry, change.node.entity());
+    case TreeChangeKind::ReplaceText: return SharesReference(registry, change.node.entity());
+    case TreeChangeKind::RemoveNode: return SharesReference(registry, change.child.entity());
+    case TreeChangeKind::InsertNode:
+      return IsFromEntity(registry, change.node.entity()) ||
+             (change.reference.valid() && ContinuesReference(registry, change.reference.entity()));
+    case TreeChangeKind::ReplaceElementKeepingChildren: return false;
+  }
+  return false;
+}
+
 std::optional<std::string> NewlineIndentValue(const Registry& registry, Entity node) {
   if (node == entt::null || !registry.valid(node)) {
     return std::nullopt;
@@ -162,7 +216,7 @@ std::optional<std::string> NewlineIndentValue(const Registry& registry, Entity n
     return std::nullopt;
   }
   const std::optional<RcString> value = xmlNode->value();
-  if (!value.has_value() || !IsWhitespaceOnly(*value)) {
+  if (!value.has_value() || !IsWhitespaceOnly(*value) || SharesReference(registry, node)) {
     return std::nullopt;
   }
   const char first = std::string_view(*value).front();
@@ -772,6 +826,15 @@ std::optional<std::string> DestinationChildIndent(const Registry& registry, Enti
   return NewlineIndentValue(registry, first);
 }
 
+/// The last child of \p parent that is in the source, or `entt::null`.
+Entity LastSourceChild(const Registry& registry, Entity parent) {
+  Entity last = registry.get<TreeComponent>(parent).lastChild();
+  while (last != entt::null && !IsXmlSourceEntity(registry, last)) {
+    last = registry.get<TreeComponent>(last).previousSibling();
+  }
+  return last;
+}
+
 /// Create a text node for the line break and indentation \p text, which is written as it is.
 EntityHandle CreateIndentNode(SourceViewImpl& impl, std::string_view text) {
   xml::XMLDocument xmlDoc =
@@ -798,7 +861,7 @@ void SpliceInsertIntoIndentedParent(SourceViewImpl& impl, const TreeChange& chan
     }
     return;
   }
-  const Entity last = registry.get<TreeComponent>(change.node.entity()).lastChild();
+  const Entity last = LastSourceChild(registry, change.node.entity());
   const EntityHandle ref = NewlineIndentValue(registry, last).has_value()
                                ? EntityHandle(registry, last)
                                : EntityHandle();
@@ -863,7 +926,7 @@ void SpliceInsertIntoEmptyMultilineParent(SourceViewImpl& impl, const TreeChange
   Registry& registry = impl.registry();
   const std::string childIndent = parentIndent + IndentUnitNear(impl, change.node.entity());
   const EntityHandle leadNode = CreateIndentNode(impl, childIndent);
-  const Entity last = registry.get<TreeComponent>(change.node.entity()).lastChild();
+  const Entity last = LastSourceChild(registry, change.node.entity());
   if (NewlineIndentValue(registry, last).has_value()) {
     const EntityHandle ref(registry, last);
     expanded.push_back(TreeChange::InsertNode(change.node, leadNode, ref));
@@ -909,14 +972,17 @@ void SpliceInsertIndent(SourceViewImpl& impl, const TreeChange& change,
   expanded.push_back(change);
 }
 
-EntityHandle SkipRemovedSiblings(const Registry& registry,
-                                 const std::unordered_set<Entity>& alreadyRemoved,
-                                 EntityHandle reference) {
-  if (!reference.valid() || !alreadyRemoved.contains(reference.entity())) {
+/// The first node at or behind \p reference that is in the source and that the group does not
+/// remove, or an empty handle if an insertion at \p reference goes to the end of the parent.
+EntityHandle ReferenceInSource(const Registry& registry,
+                               const std::unordered_set<Entity>& alreadyRemoved,
+                               EntityHandle reference) {
+  if (!reference.valid()) {
     return reference;
   }
   Entity next = reference.entity();
-  while (next != entt::null && alreadyRemoved.contains(next)) {
+  while (next != entt::null &&
+         (alreadyRemoved.contains(next) || !IsXmlSourceEntity(registry, next))) {
     next = registry.get<TreeComponent>(next).nextSibling();
   }
   return next == entt::null ? EntityHandle() : EntityHandle(const_cast<Registry&>(registry), next);
@@ -938,7 +1004,7 @@ void ExpandWhitespaceMoves(SourceViewImpl& impl, std::vector<TreeChange>& group)
       SpliceRemoveIndent(registry, change, expanded, carriedIndents, alreadyRemoved);
     } else if (change.kind == TreeChangeKind::InsertNode) {
       TreeChange adjusted = change;
-      adjusted.reference = SkipRemovedSiblings(registry, alreadyRemoved, adjusted.reference);
+      adjusted.reference = ReferenceInSource(registry, alreadyRemoved, adjusted.reference);
       SpliceInsertIndent(impl, adjusted, expanded, carriedIndents);
     } else {
       expanded.push_back(change);
@@ -1167,17 +1233,19 @@ Expected<void, DomError> CheckOutsideRootRemoveAttribute(SourceViewImpl& impl, P
   const std::size_t end = *range->end.offset;
   const std::string probe = MakeXmlDeclTagProbe(
       std::string_view(CurrentSourceText(impl, pending)).substr(start, end - start));
-  const auto existing = FindAttributeInOpeningTag(probe, 0, probe.size(), change.attributeName);
-  if (!existing.has_value()) {
+  const std::optional<SourceByteDelta> removal =
+      PlanAttributeRemoval(probe, 0, probe.size(), change.attributeName);
+  if (!removal.has_value()) {
     return {};
   }
-  const std::size_t rmStart = start + existing->leadingWhitespaceStart;
-  const std::size_t rmLen = *existing->fullRange.end.offset - existing->leadingWhitespaceStart;
-  if (WorkingRangeOverlapsDraft(impl, pending, rmStart, rmStart + rmLen)) {
+  const std::size_t rmStart = start + removal->start;
+  if (WorkingRangeOverlapsDraft(impl, pending, rmStart, rmStart + removal->oldLength)) {
     return Refuse("XML declaration overlaps an unaccepted draft");
   }
-  ApplyTextDelta(impl, pending, rmStart, rmLen, "");
-  RecordOutsideRootDelta(impl, pending, start, -static_cast<std::ptrdiff_t>(rmLen));
+  ApplyTextDelta(impl, pending, rmStart, removal->oldLength, removal->newText);
+  RecordOutsideRootDelta(impl, pending, start,
+                         static_cast<std::ptrdiff_t>(removal->newText.size()) -
+                             static_cast<std::ptrdiff_t>(removal->oldLength));
   return {};
 }
 
@@ -1248,19 +1316,18 @@ Expected<void, DomError> CheckRemoveAttribute(SourceViewImpl& impl, Pending& pen
     }
     return Refuse("Target element has no opening tag in source");
   }
-  const std::optional<LocatedAttribute> existing =
-      FindAttributeInOpeningTag(CurrentSourceText(impl, pending), *open->start.offset,
-                                *open->end.offset, change.attributeName);
-  if (!existing.has_value()) {
+  const std::optional<SourceByteDelta> removal =
+      PlanAttributeRemoval(CurrentSourceText(impl, pending), *open->start.offset, *open->end.offset,
+                           change.attributeName);
+  if (!removal.has_value()) {
     return {};
   }
-  const std::size_t rmStart = existing->leadingWhitespaceStart;
-  const std::size_t rmEnd = *existing->fullRange.end.offset;
-  if (WorkingRangeOverlapsDraft(impl, pending, rmStart, rmEnd)) {
+  if (WorkingRangeOverlapsDraft(impl, pending, removal->start,
+                                removal->start + removal->oldLength)) {
     return Refuse("Attribute removal overlaps an unaccepted draft");
   }
-  const std::size_t removedLen = rmEnd - rmStart;
-  ApplyTextDelta(impl, pending, rmStart, removedLen, "");
+  const std::size_t removedLen = removal->oldLength - removal->newText.size();
+  ApplyTextDelta(impl, pending, removal->start, removal->oldLength, removal->newText);
   auto lengths = *WorkingLengths(impl.registry(), pending, entity);
   lengths.openingTagBytes -= removedLen;
   pending.workingLengths[entity] = lengths;
@@ -1402,6 +1469,13 @@ void RecordFastChildShift(const Registry& registry, Pending& pending, Entity par
       .origOffset = origOffset, .delta = delta, .isInsertion = isInsertion});
 }
 
+/// Whether the root element in the working text has a reference to a declared or unknown entity.
+/// Its meaning would change with the document type declaration.
+bool RootUsesEntities(const SourceViewImpl& impl, const Pending& pending) {
+  return ContainsEntityReference(
+      std::string_view(CurrentSourceText(impl, pending)).substr(WorkingPrologBytes(impl, pending)));
+}
+
 Expected<void, DomError> CheckOutsideRootRemoveNode(SourceViewImpl& impl, Pending& pending,
                                                     Entity child) {
   const auto range = WorkingOutsideRootRange(impl, pending, child);
@@ -1415,8 +1489,12 @@ Expected<void, DomError> CheckOutsideRootRemoveNode(SourceViewImpl& impl, Pendin
   }
   if (const auto xmlNode = xml::XMLNode::TryCast(EntityHandle(impl.registry(), child));
       xmlNode.has_value() && xmlNode->type() == xml::XMLNode::Type::DocType) {
+    if (RootUsesEntities(impl, pending)) {
+      return Refuse("The entities of the document type declaration are in use");
+    }
     pending.removedDoctype = true;
   }
+  pending.removedChildren.insert(child);
   ApplyTextDelta(impl, pending, start, end - start, "");
   RecordOutsideRootDelta(impl, pending, start, -static_cast<std::ptrdiff_t>(end - start));
   return {};
@@ -1479,17 +1557,18 @@ bool HasRoomForClosingTag(const SourceViewImpl& impl, const Pending& pending,
          std::string_view(CurrentSourceText(impl, pending)).substr(tagEnd - 2, 2) == "/>";
 }
 
-std::size_t ComputeInsertOffset(SourceViewImpl& impl, Pending& pending, Entity parent,
-                                const SourceRange& parentRange, SourceNodeLengths& parentLengths,
-                                EntityHandle reference) {
+Expected<std::size_t, DomError> ComputeInsertOffset(SourceViewImpl& impl, Pending& pending,
+                                                    Entity parent, const SourceRange& parentRange,
+                                                    SourceNodeLengths& parentLengths,
+                                                    EntityHandle reference) {
   std::size_t insertPos = *parentRange.end.offset - parentLengths.closingTagBytes;
-  if (reference.valid() &&
-      WorkingAttachedToRoot(impl.registry(), pending, impl.rootEntity(), reference.entity())) {
-    if (const auto refRange =
-            WorkingNodeRange(impl.registry(), pending, impl.rootEntity(), reference.entity(),
-                             WorkingPrologBytes(impl, pending))) {
-      insertPos = *refRange->start.offset;
+  if (reference.valid()) {
+    const auto refRange = WorkingNodeRange(impl.registry(), pending, impl.rootEntity(),
+                                           reference.entity(), WorkingPrologBytes(impl, pending));
+    if (!refRange.has_value()) {
+      return Refuse("Reference node has no source range");
     }
+    insertPos = *refRange->start.offset;
   }
   if (parentLengths.isSelfClosing()) {
     const std::string& src = CurrentSourceText(impl, pending);
@@ -1538,6 +1617,80 @@ void RecordInsertedChild(const Registry& registry, Pending& pending, Entity root
                   static_cast<std::ptrdiff_t>(serialized.size()));
 }
 
+/// The siblings of the root element around a place where a node is inserted.
+struct OutsideRootPlace {
+  bool isFirst = false;          ///< There is no node in front of the place.
+  bool isBehindRoot = false;     ///< The root element is in front of the place.
+  bool isBeforeXmlDecl = false;  ///< The XML declaration is behind the place.
+  bool hasOtherXmlDecl = false;  ///< There is an XML declaration, at any place.
+  bool hasOtherDoctype = false;  ///< There is a document type declaration, at any place.
+};
+
+OutsideRootPlace DescribeOutsideRootPlace(const SourceViewImpl& impl, const Pending& pending,
+                                          Entity docRoot, EntityHandle reference) {
+  const Registry& registry = impl.registry();
+  OutsideRootPlace place{.isFirst = true};
+  bool isBehindPlace = false;
+  for (Entity node = registry.get<TreeComponent>(docRoot).firstChild(); node != entt::null;
+       node = registry.get<TreeComponent>(node).nextSibling()) {
+    isBehindPlace |= reference.valid() && node == reference.entity();
+    if (pending.removedChildren.contains(node)) {
+      continue;
+    }
+    const auto xmlNode = xml::XMLNode::TryCast(EntityHandle(const_cast<Registry&>(registry), node));
+    const bool isXmlDecl =
+        xmlNode.has_value() && xmlNode->type() == xml::XMLNode::Type::XMLDeclaration;
+    place.isFirst &= isBehindPlace;
+    place.isBehindRoot |= node == impl.rootEntity() && !isBehindPlace;
+    place.isBeforeXmlDecl |= isXmlDecl && isBehindPlace;
+    place.hasOtherXmlDecl |= isXmlDecl;
+    place.hasOtherDoctype |= xmlNode.has_value() && xmlNode->type() == xml::XMLNode::Type::DocType;
+  }
+  return place;
+}
+
+/// Whether \p text is one document type declaration and nothing else.
+bool IsDoctypeDeclaration(std::string_view text) {
+  return !text.empty() && ExtractDoctypeDeclaration(text) == text;
+}
+
+/// Refuse to insert the document type declaration \p text if it is not valid there, or if it would
+/// change the content of the root element.
+Expected<void, DomError> CheckDoctypePlace(const SourceViewImpl& impl, const Pending& pending,
+                                           const OutsideRootPlace& place, std::string_view text) {
+  if (place.hasOtherDoctype || place.isBehindRoot) {
+    return Refuse("There is one document type declaration, in front of the root element");
+  }
+  if (!IsDoctypeDeclaration(text)) {
+    return Refuse("The document type declaration is not valid");
+  }
+  if (RootUsesEntities(impl, pending)) {
+    return Refuse("The document type declaration would change references to entities");
+  }
+  return {};
+}
+
+/// Refuse to insert \p text of a node of \p type if the file would not open with it there.
+Expected<void, DomError> CheckOutsideRootPlace(const SourceViewImpl& impl, const Pending& pending,
+                                               const OutsideRootPlace& place,
+                                               xml::XMLNode::Type type, std::size_t insertPos,
+                                               std::string_view text) {
+  if (place.isBeforeXmlDecl) {
+    return Refuse("Nothing can be in front of the XML declaration");
+  }
+  switch (type) {
+    case xml::XMLNode::Type::Comment:
+    case xml::XMLNode::Type::ProcessingInstruction: return {};
+    case xml::XMLNode::Type::XMLDeclaration:
+      if (place.hasOtherXmlDecl || !place.isFirst || insertPos != 0) {
+        return Refuse("The XML declaration has to be at the start of the document");
+      }
+      return {};
+    case xml::XMLNode::Type::DocType: return CheckDoctypePlace(impl, pending, place, text);
+    default: return Refuse("Only comments, instructions and declarations can be next to the root");
+  }
+}
+
 Expected<void, DomError> CheckOutsideRootInsertNode(SourceViewImpl& impl, Pending& pending,
                                                     const TreeChange& change) {
   const auto childXml = xml::XMLNode::TryCast(change.child);
@@ -1561,6 +1714,13 @@ Expected<void, DomError> CheckOutsideRootInsertNode(SourceViewImpl& impl, Pendin
       insertPos = *refRange->start.offset;
       inProlog = insertPos <= WorkingPrologBytes(impl, pending);
     }
+  }
+  if (const auto placeOk = CheckOutsideRootPlace(
+          impl, pending,
+          DescribeOutsideRootPlace(impl, pending, change.node.entity(), change.reference),
+          childXml->type(), insertPos, *serialized);
+      !placeOk) {
+    return placeOk;
   }
   if (WorkingRangeOverlapsDraft(impl, pending, insertPos, insertPos)) {
     return Refuse("Insertion overlaps an unaccepted draft");
@@ -1602,12 +1762,15 @@ Expected<void, DomError> CheckInsertNode(SourceViewImpl& impl, Pending& pending,
   if (!HasRoomForClosingTag(impl, pending, *parentRange, parentLengths)) {
     return Refuse("Target parent has no complete opening tag in source");
   }
-  const std::size_t insertPos =
+  const Expected<std::size_t, DomError> insertPos =
       ComputeInsertOffset(impl, pending, parent, *parentRange, parentLengths, change.reference);
-  if (WorkingRangeOverlapsDraft(impl, pending, insertPos, insertPos)) {
+  if (!insertPos.has_value()) {
+    return Unexpected(insertPos.error());
+  }
+  if (WorkingRangeOverlapsDraft(impl, pending, *insertPos, *insertPos)) {
     return Refuse("Insertion overlaps an unaccepted draft");
   }
-  ApplyTextDelta(impl, pending, insertPos, 0, *serialized);
+  ApplyTextDelta(impl, pending, *insertPos, 0, *serialized);
   QueueSubtreeRemovalCacheDrops(impl.registry(), pending, change.child.entity());
   RecordInsertedChild(impl.registry(), pending, impl.rootEntity(), parent, change.child.entity(),
                       change.reference, *serialized);
@@ -1616,6 +1779,10 @@ Expected<void, DomError> CheckInsertNode(SourceViewImpl& impl, Pending& pending,
 
 Expected<void, DomError> CheckOneChange(SourceViewImpl& impl, Pending& pending,
                                         const TreeChange& change) {
+  if (ChangesPartOfReference(impl.registry(), change) &&
+      WorkingAttachedToRoot(impl.registry(), pending, impl.rootEntity(), change.node.entity())) {
+    return Refuse("The content of an entity cannot be changed through a reference");
+  }
   switch (change.kind) {
     case TreeChangeKind::SetAttribute: return CheckSetAttribute(impl, pending, change);
     case TreeChangeKind::RemoveAttribute: return CheckRemoveAttribute(impl, pending, change);
@@ -1678,11 +1845,18 @@ void EnsureWideParentBlocksForWorkingLengths(Registry& reg, const Pending& pendi
   }
 }
 
-void FlushSubtreeLengthsAndBlocks(xml::XMLDocument& xmlDoc, Registry& reg, Pending& pending) {
+void FlushSubtreeLengthsAndBlocks(SourceViewImpl& impl, Pending& pending) {
+  Registry& reg = impl.registry();
+  xml::XMLDocument xmlDoc = impl.document.xmlDocument();
   for (const auto& [entity, bytes] : pending.initSubtreeBytes) {
     if (reg.valid(entity) && bytes.has_value() && pending.workingLengths.contains(entity)) {
       EnsureXmlElementSubtree(xmlDoc, reg, entity);
-      (void)AssignSubtreeLengthsFromSource(reg, entity, *bytes);
+      // INVARIANT: Only the original text of a node that was removed can have references to
+      // declared entities. The writer writes the content of the entities.
+      const bool hasReferences = impl.hasDoctypeOrEntities && ContainsEntityReference(*bytes);
+      bool hasEntityExpanded = false;
+      (void)AssignSubtreeLengthsFromSource(reg, entity, *bytes, &hasEntityExpanded, hasReferences);
+      impl.hasEntityExpandedElements |= hasEntityExpanded;
     }
   }
   for (const auto& [parent, range] : pending.dirtyParentBlocks) {
@@ -1693,7 +1867,8 @@ void FlushSubtreeLengthsAndBlocks(xml::XMLDocument& xmlDoc, Registry& reg, Pendi
   EnsureWideParentBlocksForWorkingLengths(reg, pending);
 }
 
-void FlushWorkingLengths(xml::XMLDocument xmlDoc, Registry& reg, Pending& pending) {
+void FlushWorkingLengths(SourceViewImpl& impl, Pending& pending) {
+  Registry& reg = impl.registry();
   for (const Entity entity : pending.erasedLengths) {
     if (reg.valid(entity) && !pending.workingLengths.contains(entity)) {
       reg.remove<SourceNodeLengths>(entity);
@@ -1709,7 +1884,7 @@ void FlushWorkingLengths(xml::XMLDocument xmlDoc, Registry& reg, Pending& pendin
     }
     reg.emplace_or_replace<SourceNodeLengths>(entity, updated);
   }
-  FlushSubtreeLengthsAndBlocks(xmlDoc, reg, pending);
+  FlushSubtreeLengthsAndBlocks(impl, pending);
 }
 
 bool AllChangesShareFastGroupTarget(const std::vector<TreeChange>& group, TreeChangeKind kind,
@@ -1815,8 +1990,13 @@ std::optional<std::pair<std::size_t, std::size_t>> ComputeCanvasRetryScope(
   return std::make_pair(minStart, maxEnd);
 }
 
-/// Move the stored ranges of the DOCTYPE declarations with \p delta, and drop those that it
-/// removes.
+/// Whether \p delta inserts a document type declaration.
+bool InsertsDoctype(const SourceByteDelta& delta) {
+  return IsDoctypeDeclaration(delta.newText);
+}
+
+/// Move the stored ranges of the DOCTYPE declarations with \p delta, drop those that it removes,
+/// and add one that it inserts.
 void MoveDoctypeRanges(Registry& registry, const SourceByteDelta& delta) {
   auto* context = registry.ctx().find<xml::components::XMLDocumentContext>();
   if (context == nullptr) {
@@ -1835,6 +2015,10 @@ void MoveDoctypeRanges(Registry& registry, const SourceByteDelta& delta) {
       range.end = FileOffset::Offset(*range.end.offset - delta.oldLength + delta.newText.size());
     }
   }
+  if (InsertsDoctype(delta)) {
+    context->doctypeRanges.push_back(SourceRange{
+        FileOffset::Offset(delta.start), FileOffset::Offset(delta.start + delta.newText.size())});
+  }
 }
 
 }  // namespace
@@ -1843,8 +2027,8 @@ Expected<void, DomError> SourceViewImpl::checkChanges(std::vector<TreeChange>& g
   if (suppressObserver) {
     return {};
   }
-  if (!lengthsValid || hasEntityExpandedElements) {
-    return Refuse("Direct tree edits are unavailable when entity declarations expand to markup");
+  if (!lengthsValid) {
+    return Refuse("The places of the nodes in the source text are not known");
   }
   if (!hasLengthsInsideSource()) {
     return Refuse("The stored source positions do not fit the source text");
@@ -1885,7 +2069,7 @@ void SourceViewImpl::commitChanges() {
   pendingCommit.reset();
   Registry& reg = registry();
   ApplyPendingDropsAndCaches(reg, pending);
-  FlushWorkingLengths(document.xmlDocument(), reg, pending);
+  FlushWorkingLengths(*this, pending);
   const std::size_t commitDeltasStart = pendingByteDeltas.size();
   for (SourceByteDelta& delta : pending.byteDeltas) {
     if (pending.useInPlaceDeltas) {
@@ -1903,10 +2087,10 @@ void SourceViewImpl::commitChanges() {
       static_cast<std::size_t>(static_cast<std::ptrdiff_t>(prologBytes) + pending.prologBytesDelta);
   epilogBytes =
       static_cast<std::size_t>(static_cast<std::ptrdiff_t>(epilogBytes) + pending.epilogBytesDelta);
-  if (pending.removedDoctype) {
-    doctypeDeclaration = ExtractParsedDoctypeDeclarations(reg, sourceText);
-    hasDoctypeOrEntities = !doctypeDeclaration.empty();
+  if (pending.removedDoctype || std::ranges::any_of(pending.byteDeltas, InsertsDoctype)) {
+    updateDoctypeDeclaration();
   }
+  internal::UpdateStylesheetPositions(reg);
   ++sourceVersion;
   if (!pending.byteDeltas.empty()) {
     ++domMutationCount;

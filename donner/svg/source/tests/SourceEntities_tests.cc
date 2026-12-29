@@ -10,9 +10,11 @@
 #include <ostream>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include "donner/base/RcString.h"
+#include "donner/base/tests/DomErrorTestUtils.h"
 #include "donner/base/xml/XMLDocument.h"
 #include "donner/base/xml/XMLNode.h"
 #include "donner/svg/SVGDocument.h"
@@ -131,6 +133,33 @@ INSTANTIATE_TEST_SUITE_P(
                   "Hi you"}),
     CaseName<testing::TestParamInfo<ValueCase>>);
 
+/// Both tags of a group get a new name. The elements in it stay the same and keep the values of
+/// their entities.
+TEST(SourceEntities, RenamedGroupKeepsTheValuesInIt) {
+  const TextEdit openingTag{"<g ", "<a "};
+  const TextEdit closingTag{"</g>", "</a>"};
+  for (const auto& [first, second] :
+       {std::pair(closingTag, openingTag), std::pair(openingTag, closingTag)}) {
+    SCOPED_TRACE(first.needle + " first");
+    SourceView view = OpenView(DoctypeSource());
+    const SVGElement rect = view.document().querySelector("#r").value();
+    const SVGElement text = view.document().querySelector("#t").value();
+
+    EXPECT_THAT(ApplyToPane(view, first), IsSyntaxDraft());
+    EXPECT_THAT(ValueOf(view, "r", "fill"), Optional(Eq("red")));
+    const std::uint64_t revision = view.document().handle()->revision();
+    EXPECT_THAT(ApplyToPane(view, second), IsAccepted());
+
+    EXPECT_THAT(view.sourceText(), Eq(ApplyToText(ApplyToText(DoctypeSource(), first), second)));
+    EXPECT_THAT(view.document().querySelector("a > #r"), Optional(IsElement(rect)));
+    EXPECT_THAT(view.document().querySelector("a > #t"), Optional(IsElement(text)));
+    EXPECT_THAT(ValueOf(view, "g", "fill"), Optional(Eq("red")));
+    EXPECT_THAT(ValueOf(view, "r", "fill"), Optional(Eq("red")));
+    EXPECT_THAT(ValueOf(view, "t", ""), Optional(Eq("Hi you")));
+    EXPECT_THAT(DifferencesAfterSourceEdits(view, revision), IsEmpty());
+  }
+}
+
 class DoctypeEditTest : public testing::TestWithParam<ValueCase> {};
 
 TEST_P(DoctypeEditTest, HasTheValueOfAFreshParse) {
@@ -189,7 +218,14 @@ INSTANTIATE_TEST_SUITE_P(
                   {{"red", "&paint;"}, {"<svg", "<!DOCTYPE svg [<!ENTITY paint \"blue\">]><svg"}},
                   "r",
                   "class",
-                  "blue"}),
+                  "blue"},
+        ValueCase{"DoctypeAddedInAnElement",
+                  {{"<rect id=\"r\" class=\"red\"/>",
+                    "<g><!DOCTYPE x [<!ENTITY example \"expanded\">]>"
+                    "<text id=\"n\">&example;</text></g>"}},
+                  "n",
+                  "",
+                  "expanded"}),
     CaseName<testing::TestParamInfo<ValueCase>>);
 
 TEST(SourceEntities, HalfTypedDoctypeDeclaresNothing) {
@@ -355,6 +391,61 @@ INSTANTIATE_TEST_SUITE_P(Edits, EmptyEntityInRootTest,
                                          EmptyEntityCase{"ReplacedWithTheTagEnd",
                                                          {"\">&n;", "\"><b/>"}}),
                          CaseName<testing::TestParamInfo<EmptyEntityCase>>);
+
+/// A way to change the declaration of the entity `paint`, whose value is "red".
+struct DeclarationChange {
+  std::string name;
+  void (*apply)(SourceView& view);
+
+  friend std::ostream& operator<<(std::ostream& os, const DeclarationChange& param) {
+    return os << param.name;
+  }
+};
+
+class RemovedReferenceTest : public testing::TestWithParam<DeclarationChange> {};
+
+/// An element keeps the value of its attribute while it is not in the document. The reference that
+/// it had in the source stands for another value, or for none, when it comes back.
+TEST_P(RemovedReferenceTest, ElementComesBackWithItsValue) {
+  SourceView view = OpenView("<!DOCTYPE svg [<!ENTITY paint \"red\">]>" +
+                             InSvg("<rect id=\"r\" fill=\"&paint;\"/>"));
+  SVGElement root = view.document().svgElement();
+  SVGElement rect = view.document().querySelector("#r").value();
+  rect.remove();
+  GetParam().apply(view);
+  EXPECT_THAT(root.appendChild(rect), Succeeds());
+  EXPECT_THAT(std::string(view.sourceText()), testing::HasSubstr("<rect id=\"r\" fill=\"red\"/>"));
+  EXPECT_THAT(ValueOf(view, "r", "fill"), Optional(Eq("red")));
+  EXPECT_THAT(DifferencesInContent(view), IsEmpty());
+}
+
+void RemoveDoctypeNode(SourceView& view) {
+  const xml::XMLNode root = view.document().xmlDocument().root();
+  for (std::optional<xml::XMLNode> child = root.firstChild(); child; child = child->nextSibling()) {
+    if (child->type() == xml::XMLNode::Type::DocType) {
+      child->remove();
+      return;
+    }
+  }
+  ADD_FAILURE() << "The document has no DOCTYPE";
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    Changes, RemovedReferenceTest,
+    testing::Values(DeclarationChange{"OtherValue",
+                                      [](SourceView& view) {
+                                        EXPECT_THAT(ApplyToPane(view, {"\"red\"", "\"blue\""}),
+                                                    IsAccepted());
+                                      }},
+                    DeclarationChange{
+                        "RemovedInTheText",
+                        [](SourceView& view) {
+                          EXPECT_THAT(
+                              ApplyToPane(view, {"<!DOCTYPE svg [<!ENTITY paint \"red\">]>", ""}),
+                              IsAccepted());
+                        }},
+                    DeclarationChange{"RemovedInTheTree", &RemoveDoctypeNode}),
+    CaseName<testing::TestParamInfo<DeclarationChange>>);
 
 /// A document with \p count references to a declared entity.
 std::string SourceWithReferences(std::size_t count) {

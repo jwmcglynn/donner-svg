@@ -4,6 +4,7 @@
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
+#include <cstddef>
 #include <cstdint>
 #include <optional>
 #include <ostream>
@@ -11,6 +12,8 @@
 #include <string_view>
 #include <vector>
 
+#include "donner/base/DomError.h"
+#include "donner/base/Expected.h"
 #include "donner/base/ParseWarningSink.h"
 #include "donner/base/tests/DomErrorTestUtils.h"
 #include "donner/base/xml/XMLNode.h"
@@ -229,6 +232,84 @@ INSTANTIATE_TEST_SUITE_P(
                     UseContentCase{"Spaces", "  "}, UseContentCase{"Comment", "<!--c-->"}),
     [](const testing::TestParamInfo<UseContentCase>& info) { return info.param.name; });
 
+xml::XMLNode XmlNodeOf(const SVGElement& element) {
+  return xml::XMLNode::TryCast(element.unsafeEntityHandle()).value();
+}
+
+/// A change of a drawn `<use>` that has an element in the source.
+struct ChildOfUseCase {
+  std::string name;
+  std::string content;  ///< Content of the `<use>`, with a `<title>`.
+  /// Changes \p use.
+  void (*edit)(SourceView& view, SVGElement use, const SVGElement& title);
+  std::string expected;  ///< Content of the `<use>` afterwards.
+
+  friend std::ostream& operator<<(std::ostream& os, const ChildOfUseCase& param) {
+    return os << param.name;
+  }
+};
+
+class ChildOfDrawnUseTest : public testing::TestWithParam<ChildOfUseCase> {};
+
+/// The elements made for drawing are behind the `<title>`, and do not move an insertion.
+TEST_P(ChildOfDrawnUseTest, IsPutAtTheSamePlaceInTheSource) {
+  for (const bool isDrawn : {false, true}) {
+    SCOPED_TRACE(isDrawn ? "drawn" : "not drawn");
+    SourceView view = OpenView(InSvg("<rect id=\"shape\"/><use id=\"host\" href=\"#shape\">" +
+                                     GetParam().content + "</use>"));
+    if (isDrawn) {
+      PrepareDrawing(view.document());
+    }
+    const SVGElement use = Find(view.document(), "#host");
+    GetParam().edit(view, use, Find(view.document(), "title"));
+
+    const std::string source(view.sourceText());
+    EXPECT_THAT(source, testing::HasSubstr("href=\"#shape\">" + GetParam().expected + "</use>"));
+    EXPECT_THAT(DifferencesFromFreshParse(view, 0), IsEmpty());
+
+    // The next edit goes to the right bytes.
+    EXPECT_THAT(Find(view.document(), "desc").setAttribute("id", "d"), Succeeds());
+    EXPECT_THAT(std::string(view.sourceText()), testing::HasSubstr("<desc id=\"d\"/>"));
+    EXPECT_THAT(DifferencesFromFreshParse(view, 0), IsEmpty());
+  }
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    Edits, ChildOfDrawnUseTest,
+    testing::Values(
+        ChildOfUseCase{"ReplaceChild", "<title/>",
+                       [](SourceView& view, SVGElement use, const SVGElement& title) {
+                         SVGDocument& document = view.document();
+                         ASSERT_THAT(
+                             use.appendChild(SVGElement::CreateElement(document, "desc").value()),
+                             Succeeds());
+                         SVGElement added = SVGElement::CreateElement(document, "title").value();
+                         ASSERT_THAT(added.setAttribute("id", "n"), Succeeds());
+                         ASSERT_THAT(use.replaceChild(added, title), Succeeds());
+                       },
+                       "<title id=\"n\"/><desc/>"},
+        ChildOfUseCase{
+            "XmlReplaceChild", "<title/>",
+            [](SourceView& view, SVGElement use, const SVGElement& title) {
+              xml::XMLDocument document = view.document().xmlDocument();
+              xml::XMLNode node = XmlNodeOf(use);
+              ASSERT_THAT(node.appendChild(xml::XMLNode::CreateElementNode(document, "desc")),
+                          Succeeds());
+              ASSERT_THAT(node.replaceChild(xml::XMLNode::CreateElementNode(document, "metadata"),
+                                            XmlNodeOf(title)),
+                          Succeeds());
+            },
+            "<metadata/><desc/>"},
+        ChildOfUseCase{"AppendToLines", "\n  <title/>\n",
+                       [](SourceView& view, SVGElement use, const SVGElement& /*title*/) {
+                         ASSERT_THAT(
+                             use.appendChild(
+                                 SVGElement::CreateElement(view.document(), "desc").value()),
+                             Succeeds());
+                       },
+                       "\n  <title/>\n  <desc/>\n"}),
+    [](const testing::TestParamInfo<ChildOfUseCase>& info) { return info.param.name; });
+
 /// Elements that were made for drawing and whose element does not exist anymore.
 int CountStaleInstances(SVGDocument& document) {
   Registry& registry = document.registry();
@@ -277,6 +358,45 @@ INSTANTIATE_TEST_SUITE_P(
                     MaskCase{"Replaced", "<rect width=\"3\" height=\"3\"/>", false},
                     MaskCase{"ReplacedAndQueried", "<rect width=\"3\" height=\"3\"/>", true}),
     [](const testing::TestParamInfo<MaskCase>& info) { return info.param.name; });
+
+/// The number of nodes and the greatest depth of \ref Source.
+constexpr std::size_t kSourceNodes = 8;
+constexpr std::size_t kSourceDepth = 4;
+
+Expected<void, DomError> AppendGroup(SVGDocument& document) {
+  return Find(document, "#to").appendChild(SVGElement::CreateElement(document, "g").value());
+}
+
+TEST(LimitsAfterDrawing, DoNotCountTheElementsThatDrawingAdds) {
+  SourceView view = OpenView(Source());
+  SVGDocument& document = view.document();
+  document.xmlDocument().setSourceEditTreeLimits(kSourceNodes + 1, 10);
+  PrepareDrawing(document);
+
+  EXPECT_THAT(AppendGroup(document), Succeeds());
+  EXPECT_THAT(AppendGroup(document), IsDomError(DomErrorType::OperationError));
+}
+
+TEST(LimitsAfterDrawing, RemovingADrawnUseMakesRoomForOneElement) {
+  SourceView view = OpenView(Source());
+  SVGDocument& document = view.document();
+  document.xmlDocument().setSourceEditTreeLimits(kSourceNodes, 10);
+  EXPECT_THAT(Find(document, "#old").setAttribute("x", "1"), Succeeds());
+  PrepareDrawing(document);
+  Find(document, "#host").remove();
+
+  EXPECT_THAT(AppendGroup(document), Succeeds());
+  EXPECT_THAT(AppendGroup(document), IsDomError(DomErrorType::OperationError));
+}
+
+TEST(LimitsAfterDrawing, ADrawnUseCanMoveAtTheDepthLimit) {
+  SourceView view = OpenView(Source());
+  SVGDocument& document = view.document();
+  document.xmlDocument().setSourceEditTreeLimits(100, kSourceDepth);
+  PrepareDrawing(document);
+
+  EXPECT_THAT(Find(document, "#to").appendChild(Find(document, "#host")), Succeeds());
+}
 
 }  // namespace
 }  // namespace donner::svg::source

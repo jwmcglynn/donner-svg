@@ -51,6 +51,10 @@ std::optional<ParseDiagnostic> ProjectXMLSubtree(SVGDocument& document, const xm
 /// for interactive source editing.
 void UpgradeSvgTreeModelHooksForLiveEditing(Registry& registry);
 
+/// Find the text of each `<style>` element in the source again if a part of it has no known place.
+/// Call it when the positions of all nodes are up to date.
+void UpdateStylesheetPositions(Registry& registry);
+
 /// Resynchronize document-prolog `<?xml-stylesheet?>` processing instructions on \p document.
 void SyncPrologXmlStylesheets(SVGDocument& document);
 }  // namespace internal
@@ -854,11 +858,12 @@ private:
       std::span<const xml::XMLSourceDelta> deltas = {});
   std::optional<ParseDiagnostic> reprojectAttributesNonIncremental(const xml::XMLNode& node,
                                                                    bool builtTypedElement);
+  /// Project one XML element, and set \p firstDiagnostic to its first diagnostic if there is none.
+  /// @return Whether its children have to be projected too.
+  bool reprojectXMLElementNonIncremental(const xml::XMLNode& node, bool contentsReparsed,
+                                         std::optional<ParseDiagnostic>& firstDiagnostic);
   std::optional<ParseDiagnostic> reprojectXMLSubtreeNonIncremental(const xml::XMLNode& node,
                                                                    bool contentsReparsed);
-  std::optional<ParseDiagnostic> reprojectXMLChildrenNonIncremental(
-      const xml::XMLNode& node, bool contentsReparsed,
-      std::optional<ParseDiagnostic> firstDiagnostic);
   void reconcileNamespaceMutation(const xml::XMLNode& node, const xml::XMLQualifiedNameRef& name);
 
   void assertScopedRegistryAccessAllowed() const {

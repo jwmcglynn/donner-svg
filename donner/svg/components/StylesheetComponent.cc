@@ -66,6 +66,17 @@ void StylesheetSourceMap::addSegment(std::size_t cssStartOffset, std::size_t css
   });
 }
 
+bool StylesheetSourceMap::coversText(std::size_t cssLength) const {
+  std::size_t covered = 0;
+  for (const StylesheetSourceMapSegment& segment : segments_) {
+    if (segment.cssStartOffset > covered || !segment.documentStartOffset.offset.has_value()) {
+      return false;
+    }
+    covered = std::max(covered, segment.cssEndOffset);
+  }
+  return covered >= cssLength;
+}
+
 std::optional<FileOffset> StylesheetSourceMap::mapOffset(const FileOffset& localOffset) const {
   if (!localOffset.offset.has_value()) {
     return std::nullopt;

@@ -118,6 +118,14 @@ struct SourceViewImpl;
  * edits stay in \ref SourceDraftList until repaired.
  *
  * Moving a \ref SourceView preserves its observer registration and every live DOM handle.
+ *
+ * **Threads.** \ref Open, \ref Attach, \ref applyEdit, \ref applyAcceptedDocumentEdit,
+ * \ref retryDrafts and \ref replaceElements get write access to the document themselves. The view
+ * can also be destroyed while another thread uses the document. All other functions, such as
+ * \ref sourceText, \ref drafts and \ref nodeRange, take no access. If another thread can change the
+ * document meanwhile, the caller must hold read or write access as long as it uses the result.
+ * Access to the document does not protect the view itself: only one thread at a time may call its
+ * functions that are not `const`, move it or destroy it.
  */
 class SourceView {
 public:
@@ -138,7 +146,12 @@ public:
     std::uint64_t maxEntitySubstitutions = 1'000;
   };
 
-  /// Destructor detaches the internal observer from the owned document registry.
+  /**
+   * End the view. The document stays as it is, and changes of it have no text any more.
+   *
+   * This neither waits for nor needs access to the document, so another thread can draw or change
+   * the document meanwhile.
+   */
   ~SourceView();
 
   SourceView(const SourceView&) = delete;
@@ -159,10 +172,14 @@ public:
   /**
    * Serialize an existing embedded \ref SVGDocument with \ref WriteSvg and attach a
    * \ref SourceView while keeping every existing live element handle intact.
+   *
+   * @return The view, or an error if the document already has one, its text is too large, or this
+   *   thread and another one read the document.
    */
   static Expected<SourceView, DomError> Attach(SVGDocument document, const Options& options = {});
 
-  /// Access the owned SVG document.
+  /// Access the owned SVG document. The view keeps its document if another one is assigned to the
+  /// result.
   [[nodiscard]] SVGDocument& document();
   /// Access the owned SVG document.
   [[nodiscard]] const SVGDocument& document() const;
@@ -259,7 +276,7 @@ public:
   };
 
   /// Atomically insert every replacement before its original and remove all originals in one
-  /// validated transaction.
+  /// validated transaction. Refused if this thread and another one read the document.
   Expected<void, DomError> replaceElements(std::span<const ElementReplacement> replacements);
 
   /// Byte range of \p node in the accepted document text.
@@ -300,13 +317,17 @@ public:
   /// Testing helper: how often tree changes looked at a sibling one by one to find a place in the
   /// source.
   [[nodiscard]] std::uint64_t siblingsVisitedForTesting() const;
+  /// Testing helper: how often source edits looked at a node or at a part that stays, to find what
+  /// belongs together before and after the edit.
+  [[nodiscard]] std::uint64_t nodesComparedForTesting() const;
   /// Testing helper: verify every attached node's length matches tags + children sum.
   [[nodiscard]] bool verifyLengthSumsForTesting() const;
 
 private:
-  explicit SourceView(std::unique_ptr<SourceViewImpl> impl);
+  explicit SourceView(std::shared_ptr<SourceViewImpl> impl);
 
-  std::unique_ptr<SourceViewImpl> impl_;
+  /// A change on another thread can own this too, until it is finished.
+  std::shared_ptr<SourceViewImpl> impl_;
 };
 
 }  // namespace donner::svg::source

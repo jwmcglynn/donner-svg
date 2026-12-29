@@ -15,6 +15,7 @@
 
 #include "donner/base/DomError.h"
 #include "donner/base/Expected.h"
+#include "donner/base/RcString.h"
 #include "donner/base/tests/DomErrorTestUtils.h"
 #include "donner/base/xml/XMLDocument.h"
 #include "donner/base/xml/XMLNode.h"
@@ -646,7 +647,7 @@ class ContentBehindARemovedDoctypeTest : public testing::TestWithParam<std::stri
 TEST_P(ContentBehindARemovedDoctypeTest, CanBeEdited) {
   SourceView view = OpenView("<!--note-->" + std::string(kDoctype) + InSvg("<g/><rect/>"));
   xml::XMLDocument tree = view.document().xmlDocument();
-  ChildOfType(tree, xml::XMLNode::Type::Comment).setValue(GetParam());
+  ChildOfType(tree, xml::XMLNode::Type::Comment).setValue(RcString(GetParam()));
   ChildOfType(tree, xml::XMLNode::Type::DocType).remove();
   EXPECT_THAT(view.sourceText(), Eq("<!--" + GetParam() + "-->" + InSvg("<g/><rect/>")));
 
@@ -746,6 +747,137 @@ INSTANTIATE_TEST_SUITE_P(
                         },
                         "<!--a--><!--bb-->" + InSvg("<g/><!--c--><!--d-->") + "<!--ee-->"}),
     [](const testing::TestParamInfo<OutsideMoveCase>& info) { return info.param.name; });
+
+constexpr std::string_view kXmlDeclaration = "<?xml version=\"1.0\"?>";
+
+/// An insertion of a new node next to the root element.
+struct OutsideInsertCase {
+  std::string name;
+  std::string source;
+  xml::XMLNode (*create)(xml::XMLDocument& tree);
+  /// Type of the sibling behind the new node, or `std::nullopt` to append it.
+  std::optional<xml::XMLNode::Type> reference;
+  std::string expected = {};  ///< Text afterwards, if the insertion works.
+
+  friend std::ostream& operator<<(std::ostream& os, const OutsideInsertCase& param) {
+    return os << param.name;
+  }
+};
+
+Expected<void, DomError> InsertNextToTheRoot(SourceView& view, const OutsideInsertCase& param) {
+  xml::XMLDocument tree = view.document().xmlDocument();
+  const xml::XMLNode node = param.create(tree);
+  return param.reference.has_value()
+             ? tree.root().insertBefore(node, ChildOfType(tree, *param.reference))
+             : tree.root().appendChild(node);
+}
+
+xml::XMLNode NewComment(xml::XMLDocument& tree) {
+  return xml::XMLNode::CreateCommentNode(tree, "new");
+}
+
+xml::XMLNode NewDoctype(xml::XMLDocument& tree) {
+  return xml::XMLNode::CreateDocTypeNode(tree, "svg [<!ENTITY e \"v\">]");
+}
+
+xml::XMLNode NewXmlDeclaration(xml::XMLDocument& tree) {
+  xml::XMLNode declaration = xml::XMLNode::CreateXMLDeclarationNode(tree);
+  declaration.setAttribute("version", "1.0");
+  return declaration;
+}
+
+class OutsideInsertTest : public testing::TestWithParam<OutsideInsertCase> {};
+
+/// The new text also opens, and the content behind the node can be edited.
+TEST_P(OutsideInsertTest, WritesTheNode) {
+  SourceView view = OpenView(GetParam().source);
+  EXPECT_THAT(InsertNextToTheRoot(view, GetParam()), Succeeds());
+  EXPECT_THAT(view.sourceText(), Eq(GetParam().expected));
+  EXPECT_THAT(DifferencesFromFreshParse(view, 0), IsEmpty());
+
+  EXPECT_THAT(ApplyToPane(view, {"<g/>", "<g class=\"c\"/>"}), IsAccepted());
+  EXPECT_THAT(DifferencesInContent(view), IsEmpty());
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    Places, OutsideInsertTest,
+    testing::Values(OutsideInsertCase{"CommentBehindTheXmlDeclaration",
+                                      std::string(kXmlDeclaration) + InSvg("<g/>"), NewComment,
+                                      xml::XMLNode::Type::Element,
+                                      std::string(kXmlDeclaration) + "<!--new-->" + InSvg("<g/>")},
+                    OutsideInsertCase{"XmlDeclarationInFront", "<!--a-->" + InSvg("<g/>"),
+                                      NewXmlDeclaration, xml::XMLNode::Type::Comment,
+                                      std::string(kXmlDeclaration) + "<!--a-->" + InSvg("<g/>")},
+                    OutsideInsertCase{
+                        "DoctypeInFrontOfTheRoot", "<!--a-->" + InSvg("<g/>"), NewDoctype,
+                        xml::XMLNode::Type::Element,
+                        "<!--a--><!DOCTYPE svg [<!ENTITY e \"v\">]>" + InSvg("<g/>")}),
+    [](const testing::TestParamInfo<OutsideInsertCase>& info) { return info.param.name; });
+
+TEST(OutsideInsert, NewDoctypeDeclaresItsEntities) {
+  SourceView view = OpenView(InSvg("<g/>"));
+  xml::XMLDocument tree = view.document().xmlDocument();
+  EXPECT_THAT(
+      tree.root().insertBefore(NewDoctype(tree), ChildOfType(tree, xml::XMLNode::Type::Element)),
+      Succeeds());
+  EXPECT_THAT(ApplyToPane(view, {"<g/>", "<g class=\"&e;\"/>"}), IsAccepted());
+  EXPECT_THAT(Find(view.document(), "g").getAttribute("class"), Optional(Eq("v")));
+  EXPECT_THAT(DifferencesInContent(view), IsEmpty());
+}
+
+class RefusedOutsideInsertTest : public testing::TestWithParam<OutsideInsertCase> {};
+
+/// A file with the node at this place would not open, or its content would change.
+TEST_P(RefusedOutsideInsertTest, ChangesNothing) {
+  SourceView view = OpenView(GetParam().source);
+  const ViewState before = StateOf(view);
+  EXPECT_THAT(InsertNextToTheRoot(view, GetParam()), IsDomError(DomErrorType::OperationError));
+  EXPECT_THAT(StateOf(view), Eq(before));
+  EXPECT_THAT(DifferencesInContent(view), IsEmpty());
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    Places, RefusedOutsideInsertTest,
+    testing::Values(
+        OutsideInsertCase{"CommentInFrontOfTheXmlDeclaration",
+                          std::string(kXmlDeclaration) + InSvg("<g/>"), NewComment,
+                          xml::XMLNode::Type::XMLDeclaration},
+        OutsideInsertCase{"SecondXmlDeclaration", std::string(kXmlDeclaration) + InSvg("<g/>"),
+                          NewXmlDeclaration, xml::XMLNode::Type::XMLDeclaration},
+        OutsideInsertCase{"XmlDeclarationBehindAComment", "<!--a-->" + InSvg("<g/>"),
+                          NewXmlDeclaration, xml::XMLNode::Type::Element},
+        OutsideInsertCase{"XmlDeclarationBehindASpace", "\n" + InSvg("<g/>"), NewXmlDeclaration,
+                          xml::XMLNode::Type::Element},
+        OutsideInsertCase{"XmlDeclarationAtTheEnd", InSvg("<g/>"), NewXmlDeclaration, std::nullopt},
+        OutsideInsertCase{"SecondDoctype", std::string(kDoctype) + InSvg("<g/>"), NewDoctype,
+                          xml::XMLNode::Type::Element},
+        OutsideInsertCase{"DoctypeBehindTheRoot", InSvg("<g/>"), NewDoctype, std::nullopt},
+        OutsideInsertCase{
+            "DoctypeThatDoesNotEnd", InSvg("<g/>"),
+            [](xml::XMLDocument& tree) { return xml::XMLNode::CreateDocTypeNode(tree, "svg ["); },
+            xml::XMLNode::Type::Element},
+        OutsideInsertCase{"DoctypeInFrontOfAReference", InSvg("<g class=\"&e;\"/>"), NewDoctype,
+                          xml::XMLNode::Type::Element},
+        OutsideInsertCase{
+            "Text", InSvg("<g/>"),
+            [](xml::XMLDocument& tree) { return xml::XMLNode::CreateDataNode(tree, "text"); },
+            xml::XMLNode::Type::Element},
+        OutsideInsertCase{
+            "CDataAtTheEnd", InSvg("<g/>"),
+            [](xml::XMLDocument& tree) { return xml::XMLNode::CreateCDataNode(tree, "text"); },
+            std::nullopt}),
+    [](const testing::TestParamInfo<OutsideInsertCase>& info) { return info.param.name; });
+
+/// Without the declarations, the references would mean something else.
+TEST(OutsideRemove, KeepsADoctypeWhoseEntitiesAreUsed) {
+  SourceView view = OpenView(std::string(kDoctype) + InSvg("<g class=\"&e;\"/>"));
+  xml::XMLDocument tree = view.document().xmlDocument();
+  const ViewState before = StateOf(view);
+  EXPECT_THAT(tree.root().removeChild(ChildOfType(tree, xml::XMLNode::Type::DocType)),
+              IsDomError(DomErrorType::OperationError));
+  EXPECT_THAT(StateOf(view), Eq(before));
+  EXPECT_THAT(DifferencesInContent(view), IsEmpty());
+}
 
 /// A comment that was in the root element before is written with its new text.
 TEST(OutsideMove, WritesTheNewText) {
