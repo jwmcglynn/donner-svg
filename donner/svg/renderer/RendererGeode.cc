@@ -748,13 +748,22 @@ std::optional<Transform2d> resolveGradientPathTransform(
   return pathFromGradient;
 }
 
+/// Whether \p bounds has no size on an axis, so that objectBoundingBox units do not exist in it.
+bool HasNoObjectBoundingBox(const Box2d& bounds) {
+  constexpr double kDegenerateBBoxTolerance = 1e-6;
+  return std::abs(bounds.width()) < kDegenerateBBoxTolerance ||
+         std::abs(bounds.height()) < kDegenerateBBoxTolerance;
+}
+
 /// Resolve the gradient's coordinate frame and `gradientFromPath` transform.
 /// Returns nullopt for malformed or degenerate frames (degenerate
 /// objectBoundingBox bounds, singular gradientTransform). Shared by the
 /// linear and radial resolvers - they only differ in which start/end /
 /// center/radius fields they then read from the typed gradient component.
 /// @param[out] lost Set if there is no frame only because its transform is not
-///   finite or has no usable inverse, although it is not singular.
+///   finite or has no usable inverse, although it is not singular. A gradient
+///   with one stop is never lost. Its `gradientFromPath` is not resolved, see
+///   \ref UseFiniteVectorForOneStop.
 std::optional<ResolvedGradientFrame> resolveGradientFrame(
     const EntityHandle handle, const components::ComputedGradientComponent& computedGradient,
     const Box2d& pathBounds, const Box2d& viewBox,
@@ -767,9 +776,7 @@ std::optional<ResolvedGradientFrame> resolveGradientFrame(
 
   // SPEC: SVG 2 section 8.11 (Object bounding box units): the units do not apply to an element
   // without width or height.
-  constexpr double kDegenerateBBoxTolerance = 1e-6;
-  if (objectBoundingBox && (std::abs(referenceBounds.width()) < kDegenerateBBoxTolerance ||
-                            std::abs(referenceBounds.height()) < kDegenerateBBoxTolerance)) {
+  if (objectBoundingBox && HasNoObjectBoundingBox(referenceBounds)) {
     return std::nullopt;
   }
 
@@ -777,6 +784,13 @@ std::optional<ResolvedGradientFrame> resolveGradientFrame(
   const std::optional<Transform2d> maybePathFromGradient =
       resolveGradientPathTransform(handle, objectBoundingBox, referenceBounds, userSpaceViewBox,
                                    contextRemap, computedGradient.fontMetrics);
+  ResolvedGradientFrame frame;
+  frame.coordBounds = objectBoundingBox ? kUnitPathBounds : userSpaceViewBox;
+  frame.numbersArePercent = objectBoundingBox;
+  if (computedGradient.stops.size() == 1) {
+    return IsSingular(maybePathFromGradient.value_or(Transform2d())) ? std::nullopt
+                                                                     : std::optional(frame);
+  }
   if (!maybePathFromGradient.has_value()) {
     lost = true;
     return std::nullopt;
@@ -788,15 +802,36 @@ std::optional<ResolvedGradientFrame> resolveGradientFrame(
     return std::nullopt;
   }
 
-  ResolvedGradientFrame frame;
   frame.gradientFromPath = pathFromGradient.inverse();
   if (!IsFiniteGradientTransform(frame.gradientFromPath)) {
     lost = true;
     return std::nullopt;
   }
-  frame.coordBounds = objectBoundingBox ? kUnitPathBounds : userSpaceViewBox;
-  frame.numbersArePercent = objectBoundingBox;
   return frame;
+}
+
+/// Gives \p params a vector that the shader can compute if there is one stop. The transform maps
+/// every point to the start of the vector.
+///
+/// SPEC: SVG 2, section 14.2.4 (Gradient stops): one stop is painted as a solid fill, so the vector
+/// does not matter, whatever its range is.
+void UseFiniteVectorForOneStop(geode::LinearGradientParams& params) {
+  if (params.stops.size() == 1) {
+    params.startGrad = Vector2d::Zero();
+    params.endGrad = Vector2d(1.0, 0.0);
+    params.gradientFromPath = Transform2d::Scale(0.0);
+  }
+}
+
+/// \ref UseFiniteVectorForOneStop for a radial gradient.
+void UseFiniteVectorForOneStop(geode::RadialGradientParams& params) {
+  if (params.stops.size() == 1) {
+    params.center = Vector2d::Zero();
+    params.focalCenter = Vector2d::Zero();
+    params.radius = 1.0;
+    params.focalRadius = 0.0;
+    params.gradientFromPath = Transform2d::Scale(0.0);
+  }
 }
 
 /// Map an SVG `GradientSpreadMethod` to the encoder's `spreadMode` integer.
@@ -980,6 +1015,7 @@ std::optional<geode::LinearGradientParams> resolveLinearGradientParams(
   params.spreadMode = toGeoSpreadMode(computedGradient->spreadMethod);
   params.linearLight = interpolatesInLinearLight(*computedGradient);
   params.stops = std::span<const geode::LinearGradientParams::Stop>(stopsStorage);
+  UseFiniteVectorForOneStop(params);
   return params;
 }
 
@@ -1137,6 +1173,7 @@ std::optional<ResolvedRadialGradient> resolveRadialGradientParams(
   params.spreadMode = toGeoSpreadMode(computedGradient->spreadMethod);
   params.linearLight = interpolatesInLinearLight(*computedGradient);
   params.stops = std::span<const geode::RadialGradientParams::Stop>(stopsStorage);
+  UseFiniteVectorForOneStop(params);
 
   ResolvedRadialGradient out;
   out.gradient = std::move(params);
