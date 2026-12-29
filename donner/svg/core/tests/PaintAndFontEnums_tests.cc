@@ -45,9 +45,9 @@ TEST(FontStyleValueTest, AnglesAndOstreamOutput) {
   EXPECT_THAT(FontStyleValue(FontStyle::Italic), ToStringIs("italic"));
   EXPECT_THAT(FontStyleValue(FontStyle::Oblique), ToStringIs("oblique"));
   EXPECT_THAT(FontStyleValue::ObliqueAngle(-7.5), ToStringIs("oblique -7.5deg"));
-  EXPECT_EQ(FontStyleValue::ObliqueAngle(14), FontStyle::Oblique);
-  EXPECT_EQ(FontStyleValue::ObliqueAngle(0), FontStyle::Normal);
-  EXPECT_NE(FontStyleValue::ObliqueAngle(10), FontStyleValue::ObliqueAngle(20));
+  EXPECT_THAT(FontStyleValue::ObliqueAngle(14), testing::Eq(FontStyleValue(FontStyle::Oblique)));
+  EXPECT_THAT(FontStyleValue::ObliqueAngle(0), testing::Eq(FontStyleValue(FontStyle::Normal)));
+  EXPECT_THAT(FontStyleValue::ObliqueAngle(10), testing::Ne(FontStyleValue::ObliqueAngle(20)));
 }
 
 /// @test A counterclockwise slant asks for the normal face.

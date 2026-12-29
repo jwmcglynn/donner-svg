@@ -1153,8 +1153,8 @@ TEST(PropertyRegistry, FontStyleObliqueAngleIsPartOfTheDeclarationKey) {
   ASSERT_THAT(first.localDeclarationKey(), Optional(testing::_));
   EXPECT_THAT(parse("oblique 10deg").localDeclarationKey(), Eq(first.localDeclarationKey()));
   EXPECT_THAT(second.localDeclarationKey(), Ne(first.localDeclarationKey()));
-  EXPECT_EQ(first, parse("oblique 10deg"));
-  EXPECT_NE(first, second);
+  EXPECT_THAT(first, Eq(parse("oblique 10deg")));
+  EXPECT_THAT(first, Ne(second));
 }
 
 TEST(PropertyRegistry, FontVariationSettingsParseCascadeAndCanonicalize) {
