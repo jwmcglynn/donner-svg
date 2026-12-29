@@ -374,7 +374,10 @@ public:
    * Move the focus to an element, and send `blur` and `focusout` to the element that had it and
    * `focus` and `focusin` to the new one. Does nothing if the element already has the focus.
    *
+   * An element that is hidden while it has the focus keeps it.
+   *
    * @param element Element of the document that is the root element, a link, or has a `tabindex`.
+   *   It has to be rendered, but not to be visible.
    * @return False if the element cannot take the focus, or if a listener moved the focus on.
    */
   bool focus(const SVGElement& element);

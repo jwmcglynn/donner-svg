@@ -4648,6 +4648,51 @@ Entity RenderingContext::textContentAt(Entity hit, [[maybe_unused]] const Vector
   return hit;
 }
 
+namespace {
+
+/// Get the `<text>` that a `<tspan>`, `<textPath>` or `<a>` is content of, or `entt::null`.
+Entity TextWithContent(const Registry& registry, Entity element) {
+  for (Entity current = element; current != entt::null;
+       current = registry.get<donner::components::TreeComponent>(current).parent()) {
+    const auto* component = registry.try_get<ElementTypeComponent>(current);
+    const ElementType type = component ? component->type() : ElementType::Unknown;
+    if (type == ElementType::Text) {
+      return current != element ? current : Entity(entt::null);
+    }
+    if (type != ElementType::TSpan && type != ElementType::TextPath && type != ElementType::A) {
+      break;
+    }
+  }
+  return entt::null;
+}
+
+}  // namespace
+
+bool RenderingContext::isRendered(Entity element) {
+  ParseWarningSink disabledSink = ParseWarningSink::Disabled();
+  instantiateRenderTree(false, disabledSink);
+
+  // Most content of a text has no rendering instance of its own.
+  if (const Entity text = TextWithContent(registry_, element); text != entt::null) {
+    const auto& documentContext = registry_.ctx().get<SVGDocumentContext>();
+    const ConditionalProcessingContext conditionalContext{
+        .userLanguages = documentContext.userLanguages,
+        .supportedExtensions = documentContext.supportedExtensions};
+    bool isHidden = !registry_.all_of<RenderingInstanceComponent>(text);
+    for (Entity current = element; current != text;
+         current = registry_.get<donner::components::TreeComponent>(current).parent()) {
+      isHidden = IsTextHidden(EntityHandle(registry_, current), isHidden, conditionalContext);
+    }
+    return !isHidden;
+  }
+
+  const ElementType type = registry_.get<ElementTypeComponent>(element).type();
+  const auto* behavior = registry_.try_get<RenderingBehaviorComponent>(element);
+  return registry_.all_of<RenderingInstanceComponent>(element) && type != ElementType::TSpan &&
+         type != ElementType::TextPath &&
+         (behavior == nullptr || behavior->behavior != RenderingBehavior::ShadowOnlyChildren);
+}
+
 std::optional<std::vector<RenderingContext::HitRecord>> RenderingContext::captureHitGeometry(
     std::size_t maximumRecords, std::size_t maximumPathBytes) {
   ParseWarningSink sink = ParseWarningSink::Disabled();

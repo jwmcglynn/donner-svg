@@ -44,6 +44,11 @@ bool IsFocusable(const SVGElement& element) {
   });
 }
 
+bool IsRendered(const SVGDocument& document, const SVGElement& element) {
+  const DocumentWriteAccess access = document.writeAccess();
+  return components::RenderingContext(access.registry()).isRendered(element.entity());
+}
+
 /// Get the path from an element to the root of the content that a `<use>` element has now, from the
 /// inside out. Empty if the element is not in that content.
 std::vector<SVGElement> PathInContent(const SVGElement& element, const SVGElement& use) {
@@ -563,8 +568,10 @@ bool DonnerController::acceptsInput() const {
 }
 
 bool DonnerController::canFocus(const SVGElement& element) const {
+  // SPEC: SVG 2, section 15.7 (Focus): a non-rendered element can never receive focus.
   return acceptsInput() && element.belongsToRegistry(&document_.handle()->registry()) &&
-         IsAttached(element) && (IsFocusable(element) || element == document_.svgElement());
+         IsAttached(element) && (IsFocusable(element) || element == document_.svgElement()) &&
+         IsRendered(document_, element);
 }
 
 bool DonnerController::focus(const SVGElement& element) {
