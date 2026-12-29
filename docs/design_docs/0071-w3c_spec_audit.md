@@ -1362,7 +1362,7 @@ pairs with independently reasoned references is the cheapest coverage gain.
 ### Tests named by the ledgers
 
 Each implementation ledger ends with a "Tests to create" list: one item per finding that has no
-test, with the row key, the anchor, the minimal content and the expected result. There are 676 items
+test, with the row key, the anchor, the minimal content and the expected result. There are 669 items
 in all. The `conformant-untested` column counts rows where the code matches the specification and
 nothing asserts it; in [styling_properties](../spec_audit/styling_properties.md) 78 of those are
 registration cross-check rows whose tests belong to the owning ledger.
