@@ -6,6 +6,7 @@ import vm from "node:vm";
 const source = await readFile(new URL("../editor-jspi.js", import.meta.url), "utf8");
 const probeUrl = "https://example.test/editor/v1/editor-jspi.js";
 const kInitialDetail = "A local-first editor powered by WebAssembly";
+const kSlowDetail = "Still waiting for the browser. This can take longer on a busy computer.";
 
 /** Timers that run only when a test moves the time forward. */
 class FakeClock {
@@ -36,20 +37,30 @@ class FakeClock {
 }
 
 /** Creates a context whose suspension API returns the value of the promise at once. */
-function makeContext(globals, { suspending = true, promising = true } = {}) {
+function makeContext(globals, { suspending = true, promising = true, memory = true } = {}) {
   const context = vm.createContext(globals);
   context.suspending = suspending;
   context.promising = promising;
+  context.memory = memory;
   vm.runInContext(
     `WebAssembly.Suspending = suspending ? function () { return () => 7; } : undefined;
-     WebAssembly.promising = promising ? (run) => async () => run() : undefined;`,
+     WebAssembly.promising = promising ? (run) => async () => run() : undefined;
+     if (!memory) WebAssembly.Memory = function () { throw new RangeError("no memory left"); };`,
     context,
   );
   return context;
 }
 
 /** Runs the script as the page does, with a worker that answers only when the test says so. */
-function loadPage({ fallback = false, isolated = true, jspi = true, workerThrows = false } = {}) {
+function loadPage(options = {}) {
+  const page = createPage(options);
+  page.run();
+  return page;
+}
+
+function createPage(
+  { fallback = false, isolated = true, jspi = true, workerThrows = false, holdTimers = false } = {},
+) {
   const clock = new FakeClock();
   const elements = {
     "loading-screen": { hidden: false },
@@ -77,23 +88,29 @@ function loadPage({ fallback = false, isolated = true, jspi = true, workerThrows
       if (!this.terminated) this.listeners.get(type)?.(event);
     }
   }
+  const documentStub = {
+    body: { appendChild: (script) => page.scripts.push(script) },
+    createElement: () => ({ dataset: {}, addEventListener() {} }),
+    currentScript: { hasAttribute: () => fallback, src: probeUrl },
+    documentElement: page.root,
+    getElementById: (id) => elements[id] ?? null,
+  };
   const context = makeContext({
     URL,
     Worker: FakeWorker,
     clearTimeout: (id) => clock.timers.delete(id),
     console: { warn: (...args) => page.warnings.push(args.join(" ")) },
     crossOriginIsolated: isolated,
-    document: {
-      body: { appendChild: (script) => page.scripts.push(script) },
-      createElement: () => ({ dataset: {}, addEventListener() {} }),
-      currentScript: { hasAttribute: () => fallback, src: probeUrl },
-      documentElement: page.root,
-      getElementById: (id) => elements[id],
-    },
+    document: documentStub,
     performance: { now: () => clock.now },
-    setTimeout: (callback, delayMs) => clock.setTimeout(callback, delayMs),
+    // default-runtime-selection.spec.ts holds the timers that are set while this script runs.
+    setTimeout: (callback, delayMs) =>
+      holdTimers && documentStub.currentScript ? 0 : clock.setTimeout(callback, delayMs),
   }, { promising: jspi });
-  vm.runInContext(source, context, { filename: "editor-jspi.js" });
+  page.run = () => {
+    vm.runInContext(source, context, { filename: "editor-jspi.js" });
+    documentStub.currentScript = null;
+  };
   return page;
 }
 
@@ -140,13 +157,55 @@ for (const fallback of [false, true]) {
     assert.deepEqual(stateOf(page).runtimes, ["jspi"]);
     assert.deepEqual(page.warnings, []);
   });
+
+  test(`${name}: the page says after 5 s that it is still waiting, until the answer comes`, () => {
+    const page = loadPage({ fallback });
+    const detail = page.elements["loading-detail"];
+    page.clock.advanceTo(4999);
+    assert.equal(detail.textContent, kInitialDetail);
+    page.clock.advanceTo(5000);
+    assert.equal(detail.textContent, kSlowDetail);
+    assert.deepEqual(stateOf(page), { ...kLoading, probe: "waiting for the worker" });
+    page.clock.advanceTo(29999);
+    assert.deepEqual(stateOf(page), { ...kLoading, probe: "waiting for the worker" });
+    page.workers[0].send("message", { data: true });
+    assert.equal(detail.textContent, kInitialDetail);
+    assert.deepEqual(stateOf(page).runtimes, ["jspi"]);
+  });
+
+  test(`${name}: an answer within 5 s never shows the waiting text`, () => {
+    const page = loadPage({ fallback });
+    page.clock.advanceTo(1000);
+    page.workers[0].send("message", { data: true });
+    page.clock.advanceTo(120000);
+    assert.equal(page.elements["loading-detail"].textContent, kInitialDetail);
+  });
+
+  test(`${name}: every timer of the wait can be held by a test of the runtime selection`, () => {
+    const page = loadPage({ fallback, holdTimers: true });
+    page.clock.advanceTo(120000);
+    assert.deepEqual(stateOf(page), { ...kLoading, probe: "waiting for the worker" });
+    assert.equal(page.elements["loading-detail"].textContent, kInitialDetail);
+    page.workers[0].send("message", { data: true });
+    assert.deepEqual(stateOf(page).runtimes, ["jspi"]);
+  });
 }
+
+test("a page without the loading text fails before it starts a worker", () => {
+  const page = createPage();
+  delete page.elements["loading-detail"];
+  assert.throws(() => page.run(), { name: "TypeError" });
+  assert.equal(page.workers.length, 0);
+});
 
 test("JSPI-only package: a missing answer is reported as slow, and a late answer still counts", () => {
   const page = loadPage();
   page.clock.advanceTo(60000);
   assert.deepEqual(stateOf(page), { ...kLoading, probe: "no answer from the worker" });
-  assert.match(page.elements["loading-detail"].textContent, /has not answered.*reload the page/i);
+  assert.equal(
+    page.elements["loading-detail"].textContent,
+    kSlowDetail + " If nothing changes, reload the page.",
+  );
   assert.match(page.warnings.join("\n"), /no answer from the worker/);
   assert.equal(page.workers[0].terminated, false);
 
@@ -169,6 +228,10 @@ test("JSPI-only package: a late refusal is still a refusal", () => {
 
 test("package with a fallback: a missing answer selects Asyncify once, and says why", () => {
   const page = loadPage({ fallback: true });
+  page.clock.advanceTo(29999);
+  assert.deepEqual(stateOf(page).runtimes, []);
+  page.clock.advanceTo(30000);
+  assert.equal(page.elements["loading-detail"].textContent, kInitialDetail);
   page.clock.advanceTo(60000);
   assert.deepEqual(stateOf(page), {
     ...kLoading,
@@ -235,4 +298,8 @@ test("the worker answers true, or the reason why not", async () => {
   assert.equal(await workerAnswer({ promising: false }), "the worker has no suspension API");
   assert.equal(await workerAnswer({ suspending: false }), "the worker has no suspension API");
   assert.equal(await workerAnswer({ isolated: false }), "the worker is not cross-origin isolated");
+  assert.equal(
+    await workerAnswer({ memory: false }),
+    "the check failed: RangeError: no memory left",
+  );
 });

@@ -2,8 +2,8 @@ import { expect, type Page, test } from "@playwright/test";
 
 const baseUrl = process.env.DONNER_WASM_BASE_URL || "http://127.0.0.1:8000";
 
-// A wait below must end before its case does, or the report has no value, only a timeout. It is also
-// longer than the 30 s after which the page itself reports a missing answer.
+// Longer than the 30 s after which the page itself reports a missing answer, so a failed wait shows
+// the outcome of the check.
 const kStartTimeoutMs = 60_000;
 test.describe.configure({ timeout: kStartTimeoutMs + 30_000 });
 

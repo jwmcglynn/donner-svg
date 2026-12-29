@@ -8,6 +8,10 @@
   // than a start should take.
   const kNoAnswerMs = 30000;
 
+  // When the page tells the user that the wait is longer than usual.
+  const kSlowAnswerMs = 5000;
+  const kSlowAnswerText = "Still waiting for the browser. This can take longer on a busy computer.";
+
   function hasJspi() {
     return typeof WebAssembly !== "undefined"
       && typeof WebAssembly.Suspending === "function"
@@ -56,7 +60,7 @@
   if (typeof document === "undefined") {
     probeWorker().then(
       (answer) => globalThis.postMessage(answer),
-      (error) => globalThis.postMessage("the suspended call failed: " + error),
+      (error) => globalThis.postMessage("the check failed: " + error),
     );
     return;
   }
@@ -126,6 +130,8 @@
     return;
   }
 
+  const loadingDetail = document.getElementById("loading-detail");
+  const initialDetail = loadingDetail.textContent;
   const startedMs = performance.now();
   record("waiting for the worker");
   let worker;
@@ -136,8 +142,9 @@
     return;
   }
 
-  const loadingDetail = document.getElementById("loading-detail");
-  const initialDetail = loadingDetail.textContent;
+  const slowAnswer = setTimeout(() => {
+    loadingDetail.textContent = kSlowAnswerText;
+  }, kSlowAnswerMs);
   const deadline = setTimeout(() => {
     record("no answer from the worker");
     console.warn("[donner] JSPI check: no answer from the worker after " + kNoAnswerMs + " ms");
@@ -147,8 +154,7 @@
       return;
     }
     // This package has no other runtime, so a late answer is still worth more than an error.
-    loadingDetail.textContent = "The browser has not answered yet. This can take longer on a busy "
-      + "computer. If nothing changes, reload the page.";
+    loadingDetail.textContent = kSlowAnswerText + " If nothing changes, reload the page.";
   }, kNoAnswerMs);
 
   let settled = false;
@@ -156,6 +162,7 @@
   function settle() {
     if (settled) return false;
     settled = true;
+    clearTimeout(slowAnswer);
     clearTimeout(deadline);
     worker.terminate();
     const waitedMs = Math.round(performance.now() - startedMs);

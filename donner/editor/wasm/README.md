@@ -34,10 +34,10 @@ The JSPI-only package reports a capability error when the worker probe refuses t
 The Asyncify-only package starts directly without the JSPI probe.
 
 A busy computer can start the probe worker late, so a missing answer does not mean that the browser
-is unsupported. After 30 seconds without an answer, the default package starts Asyncify. The
-JSPI-only package says that it is still waiting, and starts when the answer comes. The page keeps
-the outcome in the `data-jspi-probe` attribute of the `html` element, and how long it waited in
-`data-jspi-probe-ms`:
+is unsupported. After 5 seconds without an answer, the loading screen says that the page is still
+waiting. After 30 seconds, the default package starts Asyncify. The JSPI-only package suggests
+reloading the page, and still starts when the answer comes. The page keeps the outcome in the
+`data-jspi-probe` attribute of the `html` element, and how long it waited in `data-jspi-probe-ms`:
 
 | `data-jspi-probe`           | Meaning                                                                |
 | --------------------------- | ---------------------------------------------------------------------- |
