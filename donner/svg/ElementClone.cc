@@ -92,7 +92,7 @@ using AuthoredComponents = entt::type_list<
     components::HyperlinkComponent, components::IdComponent, components::ImageComponent,
     components::LightSourceComponent, components::LineComponent,
     components::LinearGradientComponent, components::MPathComponent, components::MarkerComponent,
-    components::MaskComponent, components::NoAttributeRoomTag, components::PathComponent,
+    components::MaskComponent, components::NoAttributeRoomComponent, components::PathComponent,
     components::PathLengthComponent, components::PatternComponent, components::PolyComponent,
     components::PreserveAspectRatioComponent, components::RadialGradientComponent,
     components::RectComponent, components::RenderingBehaviorComponent,

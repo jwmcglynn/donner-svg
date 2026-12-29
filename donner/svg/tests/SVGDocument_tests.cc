@@ -1965,7 +1965,7 @@ TEST(SVGDocument, DescriptionWithoutAttributeRoomStaysEmpty) {
   EXPECT_THAT(group.className(), Eq(""));
 
   document.querySelector("rect")->remove();
-  EXPECT_THAT(group.className(), Eq(longValue));
+  EXPECT_THAT(group.className(), Eq(std::string_view(longValue)));
 
   const auto* description = document.querySelector("desc")
                                 ->entityHandle()

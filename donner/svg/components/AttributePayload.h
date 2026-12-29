@@ -16,7 +16,11 @@ namespace donner::svg::components {
  * attributes nor contents. An element that is marked when the outermost \ref DocumentMutationBatch
  * ends gets both if there is room for them then, and loses both otherwise.
  */
-struct NoAttributeRoomTag {};
+struct NoAttributeRoomComponent {
+  /// Whether the values and the contents of the element were removed. It can get new ones after
+  /// that, and then it has bytes in the budget.
+  bool isEmptied = false;
+};
 
 /**
  * Estimate the bytes of the parsed attributes of \p element, as it is or after an edit.
@@ -32,7 +36,8 @@ std::optional<std::size_t> AttributePayloadBytes(
 
 /**
  * Reserve the bytes of the attributes that \p element has now, or mark it with \ref
- * NoAttributeRoomTag if they do not fit. An element outside of the document tree reserves nothing.
+ * NoAttributeRoomComponent if they do not fit. An element outside of the document tree reserves
+ * nothing.
  *
  * @param element Element whose attributes were set, or that was inserted.
  * @return False if the attributes do not fit.

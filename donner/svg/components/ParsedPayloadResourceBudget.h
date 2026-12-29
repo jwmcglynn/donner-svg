@@ -1,6 +1,7 @@
 #pragma once
 /// @file
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -103,6 +104,7 @@ public:
 
   /// Atomically replace one entity/category reservation.
   bool reserve(Entity entity, std::size_t bytes, Category category) {
+    changed_ = true;
     if (!canReserve(entity, bytes, category)) {
       recordRejection();
       return false;
@@ -146,8 +148,23 @@ public:
     return reservedBytes(reservations_[index], entity);
   }
 
+  /// Whether \p entity has reserved bytes in any category.
+  [[nodiscard]] bool hasReservation(Entity entity) const {
+    return std::ranges::any_of(reservations_, [entity](const Reservations& reservations) {
+      return reservations.contains(entity);
+    });
+  }
+
+  /// Whether bytes of an entity were reserved or released since \ref clearChanged. This includes a
+  /// reservation of the bytes that the entity had before, as for an element that moves.
+  [[nodiscard]] bool hasChanged() const { return changed_; }
+
+  /// Let \ref hasChanged report later changes only.
+  void clearChanged() { changed_ = false; }
+
   /// Release every parsed-payload reservation owned by one entity.
   void release(Entity entity) {
+    changed_ = true;
     for (std::size_t index = 0; index < reservations_.size(); ++index) {
       auto& categoryReservations = reservations_[index];
       if (auto it = categoryReservations.find(entity); it != categoryReservations.end()) {
@@ -335,6 +352,7 @@ private:
   std::shared_ptr<DocumentResourceFamilyBudget> family_;
   std::array<Reservations, 4> reservations_;
   mutable std::uint64_t lookupProbes_ = 0;
+  bool changed_ = true;  ///< See \ref hasChanged.
 };
 
 }  // namespace donner::svg::components

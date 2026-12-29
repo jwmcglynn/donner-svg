@@ -1551,10 +1551,18 @@ ParseResult<bool> SVGElement::trySetPresentationAttribute(std::string_view name,
               handle.resolve(), xml::XMLQualifiedNameRef(attrName), RcString(attrValue));
           change.skipModelHook = true;
           std::vector<donner::components::TreeChange> group{std::move(change)};
-          return donner::components::ExecuteTreeChanges(*registry, group).has_value();
+          if (!donner::components::ExecuteTreeChanges(*registry, group).has_value()) {
+            return false;
+          }
+        } else {
+          handle.get_or_emplace<donner::components::AttributesComponent>(access).setAttribute(
+              *handle.registry(), xml::XMLQualifiedName(RcString(attrName)), RcString(attrValue));
         }
-        handle.get_or_emplace<donner::components::AttributesComponent>(access).setAttribute(
-            *handle.registry(), xml::XMLQualifiedName(RcString(attrName)), RcString(attrValue));
+        if (handle.all_of<components::NoAttributeRoomComponent>()) {
+          // INVARIANT: An element without room uses no value. The reservation shows at the end of
+          // the change that it has a new one.
+          (void)components::ReserveAttributes(handle.resolve());
+        }
         return true;
       });
 }

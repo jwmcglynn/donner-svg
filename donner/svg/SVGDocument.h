@@ -816,7 +816,7 @@ private:
   /**
    * Divide the budget for parsed values among the attributes of the elements in document order, as
    * the parser does, if an element in the document is marked with
-   * \ref components::NoAttributeRoomTag. This runs at the end of each change, see
+   * \ref components::NoAttributeRoomComponent. This runs at the end of each change, see
    * \ref DocumentState::setFinishChange.
    *
    * @param registry Registry of the document.
