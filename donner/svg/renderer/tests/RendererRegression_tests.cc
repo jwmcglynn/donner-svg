@@ -7144,7 +7144,7 @@ TEST_F(RendererRegressionTests, NormalLineHeightUsesTheFaceThatTheFontProperties
   }};
 
   const auto parse = [](const std::string& faces, std::string_view family, const Case& testCase,
-                        std::string_view tall, std::string_view shortStyle) {
+                        std::string_view tall, std::string_view shortStyle, bool copied = false) {
     std::string rules =
         "text{white-space:pre;font-size:40px;font-family:" + std::string(family) + "}";
     constexpr std::array<std::string_view, 3> kSelectors = {"text", "text::first-line",
@@ -7159,9 +7159,11 @@ TEST_F(RendererRegressionTests, NormalLineHeightUsesTheFaceThatTheFontProperties
       }
       rules += std::string(kSelectors[i]) + "{" + style + "}";
     }
-    SVGDocument document = instantiateSubtree(
-        "<style>" + faces + rules + "</style><text x='20' y='50'>Ab&#10;Cd&#10;Ef</text>",
-        parser::SVGParser::Options(), Vector2i(200, 200));
+    const std::string text = "<text id='text' x='20' y='50'>Ab&#10;Cd&#10;Ef</text>";
+    SVGDocument document =
+        instantiateSubtree("<style>" + faces + rules + "</style>" +
+                               (copied ? "<defs>" + text + "</defs><use href='#text'/>" : text),
+                           parser::SVGParser::Options(), Vector2i(200, 200));
     TrustDocumentFontFacesForTesting(document);
     return document;
   };
@@ -7198,6 +7200,11 @@ TEST_F(RendererRegressionTests, NormalLineHeightUsesTheFaceThatTheFontProperties
       editor::tests::CompareBitmapToBitmap(
           RenderDocumentWithBackend(document, ActiveRendererBackend()), expected, "face_lines",
           editor::tests::PixelmatchIdentityParams());
+
+      SVGDocument copy = parse(faces, "Pair", testCase, property, kNormal, /*copied=*/true);
+      editor::tests::CompareBitmapToBitmap(RenderDocumentWithBackend(copy, ActiveRendererBackend()),
+                                           expected, "face_lines_use_copy",
+                                           editor::tests::PixelmatchIdentityParams());
     }
   }
 }
