@@ -162,6 +162,10 @@ struct TreeModelHooks {
   /// Called after text/value or structural child changes affecting \p element's contents.
   std::function<void(EntityHandle element)> applyContents;
 
+  /// Called before a group of several changes. While the returned object exists, the other hooks do
+  /// not update the contents of an element, because \ref applyContents follows for each one once.
+  std::function<std::shared_ptr<void>()> deferContents;
+
   /// Applies a validated node insertion (including document-specific invalidation and lifetimes).
   std::function<void(EntityHandle parent, EntityHandle child, EntityHandle reference)> onInsert;
 

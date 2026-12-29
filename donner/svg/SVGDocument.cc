@@ -1664,6 +1664,12 @@ void InstallTreeModelHooks(donner::components::TreeMutationContext& treeMutation
     SVGDocumentHandle state = weakState.lock();
     return state ? std::make_shared<SvgWriteBatch>(std::move(state)) : nullptr;
   };
+  hooks.deferContents = [weakState]() -> std::shared_ptr<void> {
+    const SVGDocumentHandle state = weakState.lock();
+    return state ? std::make_shared<components::ScopedSuppressProjectedContentRefresh>(
+                       state->registry())
+                 : nullptr;
+  };
   hooks.onInsert = [](EntityHandle parent, EntityHandle child, EntityHandle reference) {
     components::TreeMutation::InsertBefore(parent, child, reference);
   };
