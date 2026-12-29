@@ -1779,6 +1779,37 @@ INSTANTIATE_TEST_SUITE_P(
              (std::get<1>(info.param) ? "_Source" : "_NoSource");
     });
 
+/// The parameter tells whether there is a source view.
+class PrefixInLocalNameTest : public testing::TestWithParam<bool> {};
+
+/// `setAttribute("xmlns:x", ...)` declares the prefix, although the name is not split.
+TEST_P(PrefixInLocalNameTest, IsADeclaration) {
+  SVGDocument document =
+      ParseSVG(R"(<svg xmlns="http://www.w3.org/2000/svg" xmlns:x="http://example.test/other">)"
+               R"(<g id="host"><x:rect id="e"/><g xmlns:x="urn:inner"><x:rect id="inner"/></g></g>)"
+               R"(</svg>)");
+  std::optional<source::SourceView> view;
+  if (GetParam()) {
+    auto attached = source::SourceView::Attach(document);
+    ASSERT_TRUE(attached.has_value()) << attached.error().message;
+    view.emplace(std::move(*attached));
+  }
+  SVGElement host = document.querySelector("#host").value();
+  const SVGElement element = document.querySelector("#e").value();
+  const SVGElement inner = document.querySelector("#inner").value();
+  EXPECT_THAT(element.type(), Eq(ElementType::Unknown));
+
+  EXPECT_THAT(host.setAttribute("xmlns:x", "http://www.w3.org/2000/svg"), Succeeds());
+  EXPECT_THAT(element.type(), Eq(ElementType::Rect));
+  EXPECT_THAT(inner.type(), Eq(ElementType::Unknown));
+
+  host.removeAttribute("xmlns:x");
+  EXPECT_THAT(element.type(), Eq(ElementType::Unknown));
+}
+
+INSTANTIATE_TEST_SUITE_P(SVGDocument, PrefixInLocalNameTest, testing::Bool(),
+                         [](const auto& info) { return info.param ? "Source" : "NoSource"; });
+
 /// An element move whose moved children have no public handle.
 struct MoveWithoutHandlesCase {
   std::string_view name;
