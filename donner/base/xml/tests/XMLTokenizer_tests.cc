@@ -223,6 +223,13 @@ TEST(XMLTokenizer, DoctypeWithMarkupCharactersInEntityValues) {
   }
 }
 
+// The parser accepts closing brackets without an opening one.
+TEST(XMLTokenizer, DoctypeWithTooManyClosingBrackets) {
+  constexpr std::string_view kDoctype = "<!DOCTYPE svg ] [ > ]>";
+  EXPECT_THAT(TokenizeWithText(std::string(kDoctype) + "text"),
+              ElementsAre(Tok(T::Doctype, kDoctype), Tok(T::TextContent, "text")));
+}
+
 // While the user types the value of an entity, the markup behind the declaration keeps its tokens.
 TEST(XMLTokenizer, DoctypeWithUnterminatedEntityValueEndsAtItsBracket) {
   constexpr std::string_view kDoctype = "<!DOCTYPE svg [<!ENTITY a \"b>]>";

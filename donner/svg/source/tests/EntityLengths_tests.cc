@@ -16,6 +16,7 @@
 #include "donner/base/DomError.h"
 #include "donner/base/Expected.h"
 #include "donner/base/FileOffset.h"
+#include "donner/base/RcString.h"
 #include "donner/base/tests/DomErrorTestUtils.h"
 #include "donner/base/xml/XMLDocument.h"
 #include "donner/base/xml/XMLNode.h"
@@ -332,6 +333,150 @@ TEST(EntityLengths, DetachedElementCanBeChangedInADocumentWithMarkupInAnEntity) 
   EXPECT_THAT(element.setAttribute("width", "5"), Succeeds());
   EXPECT_THAT(element.getAttribute("width"), Optional(Eq("5")));
 }
+
+/// A document type declaration in the content of an element. The parser accepts it there.
+struct DoctypeInContentCase {
+  std::string name;
+  std::string source;
+
+  friend std::ostream& operator<<(std::ostream& os, const DoctypeInContentCase& param) {
+    return os << param.name;
+  }
+};
+
+class DoctypeInContentTest : public testing::TestWithParam<DoctypeInContentCase> {};
+
+TEST_P(DoctypeInContentTest, ElementHasItsPosition) {
+  const SourceView view = OpenView(GetParam().source);
+  SVGDocument document = view.document();
+  EXPECT_THAT(TextAt(view, XmlNode(Find(document, "#x"))), Optional(Eq(kElement)));
+}
+
+TEST_P(DoctypeInContentTest, SourceEditKeepsTheElement) {
+  SourceView view = OpenView(GetParam().source);
+  SVGDocument document = view.document();
+  const SVGElement element = Find(document, "#x");
+  const TextEdit edit{"fill=\"red\"", "fill=\"blue\""};
+  EXPECT_THAT(ApplyToPane(view, edit), IsAccepted());
+  EXPECT_THAT(view.sourceText(), Eq(ApplyToText(GetParam().source, edit)));
+  EXPECT_THAT(document.querySelector("#x"), Optional(IsElement(element)));
+  EXPECT_THAT(DifferencesAfterSourceEdits(view, 0), IsEmpty());
+}
+
+TEST_P(DoctypeInContentTest, CanvasEditsKeepTheDeclaration) {
+  SourceView view = OpenView(GetParam().source);
+  SVGDocument document = view.document();
+  const std::uint64_t revision = document.handle()->revision();
+  EXPECT_THAT(Find(document, "#x").setAttribute("fill", "blue"), Succeeds());
+  std::string expected = ApplyToText(GetParam().source, {"fill=\"red\"", "fill=\"blue\""});
+  EXPECT_THAT(view.sourceText(), Eq(expected));
+  Find(document, "#x").remove();
+  expected = ApplyToText(expected, {"<a id=\"x\" fill=\"blue\"/>", ""});
+  EXPECT_THAT(view.sourceText(), Eq(expected));
+  EXPECT_THAT(DifferencesFromFreshParse(view, revision), IsEmpty());
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    Places, DoctypeInContentTest,
+    testing::Values(
+        DoctypeInContentCase{"InFrontOfAnElement",
+                             InSvg("<!DOCTYPE x>" + std::string(kElement) + "<b/>")},
+        DoctypeInContentCase{"BehindAnElement",
+                             InSvg("<b/>" + std::string(kElement) + "<!DOCTYPE x>")},
+        DoctypeInContentCase{"OnlyContent",
+                             InSvg("<g><!DOCTYPE x></g>" + std::string(kElement) + "<b/>")},
+        DoctypeInContentCase{"BetweenTexts", InSvg("<text>one<!DOCTYPE x>two</text>" +
+                                                   std::string(kElement) + "<b/>")},
+        DoctypeInContentCase{"BehindText", InSvg("<text>one<!DOCTYPE x><b/></text>" +
+                                                 std::string(kElement) + "<b/>")},
+        DoctypeInContentCase{"Two",
+                             InSvg("<!DOCTYPE x>\n<!DOCTYPE y>" + std::string(kElement) + "<b/>")},
+        DoctypeInContentCase{"BehindAReference",
+                             "<!DOCTYPE svg [<!ENTITY e \"\">]>" +
+                                 InSvg("&e;<!DOCTYPE x>" + std::string(kElement) + "<b/>")},
+        DoctypeInContentCase{"BehindAnElementOfAnEntity",
+                             "<!DOCTYPE svg [<!ENTITY n \"<c/>\">]>" +
+                                 InSvg("&n;<!DOCTYPE x>" + std::string(kElement) + "<b/>")},
+        DoctypeInContentCase{"WithEntities", InSvg("<!DOCTYPE x [<!ENTITY e \"]>\">]>&e;" +
+                                                   std::string(kElement) + "<b/>")},
+        // The parser reads entities only in the first declaration, so the second one ends at the
+        // first bracket in the value.
+        DoctypeInContentCase{"SecondWithABracketInAValue",
+                             "<!DOCTYPE svg>" + InSvg("<!DOCTYPE x [<!ENTITY e \"]>\">]>" +
+                                                      std::string(kElement) + "<b/>")}),
+    [](const testing::TestParamInfo<DoctypeInContentCase>& info) { return info.param.name; });
+
+/// An edit on the canvas in a document whose group `#g` has a document type declaration.
+struct NextToDoctypeCase {
+  std::string name;
+  /// Content of the root element in front of and behind the group.
+  std::string front;
+  std::string behind;
+  Edit edit;
+  /// Content of the root element after the edit, or `std::nullopt` if the edit is refused.
+  std::optional<std::string> expected;
+
+  friend std::ostream& operator<<(std::ostream& os, const NextToDoctypeCase& param) {
+    return os << param.name;
+  }
+};
+
+class EditNextToADoctypeTest : public testing::TestWithParam<NextToDoctypeCase> {};
+
+TEST_P(EditNextToADoctypeTest, HasTheMeaningOfAFreshParse) {
+  const std::string source =
+      InSvg(GetParam().front +
+            "<g id=\"g\"><!DOCTYPE x [<!ENTITY e \"v\">]><b id=\"b\" class=\"&e;\"/></g>" +
+            GetParam().behind);
+  SourceView view = OpenView(source);
+  const std::uint64_t revision = view.document().handle()->revision();
+  SVGDocument document = view.document();
+  const ViewState before = StateOf(view);
+  const Expected<void, DomError> result = GetParam().edit(document);
+  if (!GetParam().expected.has_value()) {
+    EXPECT_THAT(result, Not(Succeeds()));
+    EXPECT_THAT(StateOf(view), Eq(before));
+    return;
+  }
+  EXPECT_THAT(result, Succeeds());
+  EXPECT_THAT(view.sourceText(), Eq(InSvg(*GetParam().expected)));
+  EXPECT_THAT(DifferencesFromFreshParse(view, revision), IsEmpty());
+}
+
+Expected<void, DomError> RemoveGroup(SVGDocument& document) {
+  return XmlNode(document.svgElement()).removeChild(XmlNode(Find(document, "#g")));
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    Edits, EditNextToADoctypeTest,
+    testing::Values(
+        NextToDoctypeCase{"RemovedWithAllReferences", "<a/>", "<c/>", RemoveGroup, "<a/><c/>"},
+        NextToDoctypeCase{"RemovedInFrontOfAReference", "<a/>", "<c class=\"&e;\"/>", RemoveGroup,
+                          std::nullopt},
+        NextToDoctypeCase{"RemovedInFrontOfAnotherDeclaration", "<a/>", "<!DOCTYPE y><c/>",
+                          RemoveGroup, std::nullopt},
+        NextToDoctypeCase{"Moved", "<a/>", "<c/>",
+                          [](SVGDocument& document) {
+                            return document.svgElement().appendChild(Find(document, "#g"));
+                          },
+                          "<a/><c/><g id=\"g\"><b id=\"b\" class=\"v\"/></g>"},
+        NextToDoctypeCase{"ReferenceMovedInFront", "<a id=\"a\"/>", "",
+                          [](SVGDocument& document) {
+                            return Find(document, "#a").appendChild(Find(document, "#b"));
+                          },
+                          "<a id=\"a\"><b id=\"b\" class=\"v\"/></a>"
+                          "<g id=\"g\"><!DOCTYPE x [<!ENTITY e \"v\">]></g>"},
+        NextToDoctypeCase{"TextOfTheDeclaration", "", "",
+                          [](SVGDocument& document) -> Expected<void, DomError> {
+                            xml::XMLNode text = XmlNode(Find(document, "#g")).firstChild().value();
+                            text.setValue("text");
+                            if (text.value() != RcString("text")) {
+                              return Unexpected(DomError{DomErrorType::OperationError, "Refused"});
+                            }
+                            return {};
+                          },
+                          std::nullopt}),
+    [](const testing::TestParamInfo<NextToDoctypeCase>& info) { return info.param.name; });
 
 /// The position of a comment between the declaration and the root element.
 TEST(EntityLengths, CommentBehindADeclarationWithABracketHasItsPosition) {
