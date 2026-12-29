@@ -49,8 +49,9 @@ struct ParsedNodeLocation {
   std::optional<SourceRange> openingTagRange;
   std::optional<SourceRange> closingTagRange;
   std::optional<SourceRange> valueRange;
-  /// Whether the source has the bytes of the value at \ref valueRange, without references.
-  bool valueIsLiteral = false;
+  /// The value that the parser found at \ref valueRange, if the source has the same bytes there.
+  /// The node can have another value now.
+  std::optional<RcString> literalValue;
 };
 
 struct ResolvedSourceSpan {
@@ -321,9 +322,6 @@ void XMLNode::setValue(const RcStringOrRef& value) {
   std::shared_ptr<void> writeBatch =
       ctx.modelHooks.acquireWriteBatch ? ctx.modelHooks.acquireWriteBatch() : nullptr;
   ctx.setValue(handle, value);
-  if (auto* loc = handle.valid() ? handle.try_get<ParsedNodeLocation>() : nullptr) {
-    loc->valueIsLiteral = false;
-  }
   if (auto* xmlCtx = handle.registry()->ctx().find<XMLDocumentContext>()) {
     xmlCtx->attachedCountsValid = false;
   }
@@ -435,7 +433,7 @@ std::optional<SourceRange> XMLNode::getLiteralValueLocation() const {
     return isLiteral ? range : std::nullopt;
   }
   const auto* loc = handle.try_get<ParsedNodeLocation>();
-  return loc != nullptr && loc->valueIsLiteral ? range : std::nullopt;
+  return loc != nullptr && loc->literalValue == text ? range : std::nullopt;
 }
 
 std::optional<SourceRange> XMLNode::getAttributeLocation(std::string_view xmlInput,
@@ -1344,14 +1342,15 @@ void XMLNode::clearClosingTagLocation() {
 void XMLNode::setValueLocation(SourceRange range) {
   auto& loc = liveHandle().get_or_emplace<ParsedNodeLocation>();
   loc.valueRange = range;
-  loc.valueIsLiteral = false;
+  loc.literalValue = std::nullopt;
 }
 
 void XMLNode::setTextLocation(SourceRange range, std::string_view source) {
-  const std::optional<RcString> text = value();
+  std::optional<RcString> text = value();
   auto& loc = liveHandle().get_or_emplace<ParsedNodeLocation>();
   loc.valueRange = range;
-  loc.valueIsLiteral = text.has_value() && source == std::string_view(*text);
+  loc.literalValue =
+      text.has_value() && source == std::string_view(*text) ? std::move(text) : std::nullopt;
 }
 
 void XMLNode::clearValueLocation() {
