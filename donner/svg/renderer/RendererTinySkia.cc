@@ -2324,6 +2324,12 @@ void RendererTinySkia::pushClip(const ResolvedClip& clip) {
   const Box2d pixels = reusablePixels.value_or(WholeMask(*clipMask));
 
   const std::optional<Box2d> deviceRect = limitToOuterClip(clip, *clipMask, pixels);
+  if (reusablePixels && deviceRect) {
+    // INVARIANT: `popClip()` clears these pixels for the next clip, so they include every pixel
+    // that `limitToOuterClip()` can draw. Its coordinates are not rounded in the same way as the
+    // first.
+    reusablePixels->addBox(MaskPixelsOfRect(*clipMask, *deviceRect, Transform2d()));
+  }
   currentClipMask_ = ClipMask{std::move(*clipMask), deviceRect, reusablePixels};
   // INVARIANT: `clipEpochStack_` already holds the epoch that this clip replaced, so the clip's
   // depth is one less than the size of the stack.
