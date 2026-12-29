@@ -125,13 +125,17 @@ public:
   Phase eventPhase() const { return phase_; }
 
   /// Do not send the event to further elements. The other listeners of this element still run.
+  /// Declarative animations that wait for the event at a further element do not get it. They get it
+  /// at this element, unless a listener with \ref EventListenerOptions::capture calls this.
   void stopPropagation() { propagationStopped_ = true; }
 
-  /// Do not call any further listener.
+  /// Do not call any further listener. For declarative animations, this is the same as
+  /// \ref stopPropagation.
   void stopImmediatePropagation();
 
   /// Ask the application not to do what it normally does after this event. Has no effect if the
   /// event is not \ref cancelable or the listener is \ref EventListenerOptions::passive.
+  /// Declarative animations that wait for the event at \ref currentTarget do not get it either.
   void preventDefault();
 
   /// Whether a listener called \ref preventDefault.
@@ -211,11 +215,12 @@ private:
   /// @param scopes Its way, with at least one scope.
   Expected<bool, DomError> dispatch(SVGDocumentHandle documentState, std::span<const Scope> scopes);
 
-  /// Get the elements that the event reaches, from the inside out. Empty if none has a listener.
+  /// Get the elements that the event reaches, from the inside out. Empty if none has a listener and
+  /// no animation waits for the event.
   std::vector<Step> path(DocumentState& documentState, std::span<const Scope> scopes) const;
 
-  /// Call the listeners of \p step for one phase.
-  void invoke(DocumentState& documentState, const Step& step, bool capture);
+  /// Call the listeners of \p step for one phase. Returns whether one prevented the default action.
+  bool invoke(DocumentState& documentState, const Step& step, bool capture);
 
   RcString type_;
   DomEventInit init_;
@@ -227,6 +232,7 @@ private:
   bool propagationStopped_ = false;
   bool immediatePropagationStopped_ = false;
   bool defaultPrevented_ = false;
+  bool preventedByCurrent_ = false;  ///< Whether a listener of the current step prevented it.
 };
 
 /// Outputs the name of the phase.

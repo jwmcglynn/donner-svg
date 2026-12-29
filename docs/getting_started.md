@@ -206,6 +206,10 @@ the current document time plus any offset in the trigger, such as `click+1s`, an
 
 \snippet svg_animation.cc dispatch_event
 
+If the application also has event listeners, send the input with
+`DonnerController::dispatchPointerEvent()` instead. It does the hit test, calls the listeners and
+starts the animations. Events from `SVGElement::dispatchEvent()` start animations too.
+
 `SVGDocument::dispatchAnimationEvent()` delivers other named events, and
 `SVGDocument::beginAnimation()` and `SVGDocument::endAnimation()` schedule an animation element's
 begin or end at an offset from the current time. The same controls are on the element itself:
