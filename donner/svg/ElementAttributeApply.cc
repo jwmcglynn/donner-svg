@@ -1491,7 +1491,7 @@ bool PreflightEnabledStylesheet(components::ParsedPayloadResourceBudget* budget,
   if (!preflightBytes.has_value() ||
       !budget->canReserve(entity, *preflightBytes,
                           components::ParsedPayloadResourceBudget::Category::Stylesheet)) {
-    budget->recordRejection();
+    budget->recordRefusal(entity, components::ParsedPayloadResourceBudget::Category::Stylesheet);
     return false;
   }
   return true;
@@ -1509,7 +1509,7 @@ bool ReserveEnabledStylesheet(components::ParsedPayloadResourceBudget* budget, E
           sourceBytes, stats.componentValues, stats.declarations, stats.rules,
           projected.selectorCacheBytes());
   if (!retainedBytes.has_value()) {
-    budget->recordRejection();
+    budget->recordRefusal(entity, components::ParsedPayloadResourceBudget::Category::Stylesheet);
     return false;
   }
   return budget->reserve(entity, *retainedBytes,
@@ -1533,8 +1533,6 @@ std::optional<ParseDiagnostic> EnableCssStylesheetWithBudget(
   std::optional<std::size_t> projectedSourceBytes;
   if (!PreflightEnabledStylesheet(budget, handle.entity(), retainedText.size(),
                                   projectedSourceBytes)) {
-    stylesheet.text = retainedText;
-    stylesheet.sourceMap = sourceMap;
     return StylePayloadBudgetDiagnostic(context, element, name);
   }
 
@@ -1543,8 +1541,6 @@ std::optional<ParseDiagnostic> EnableCssStylesheetWithBudget(
   ParseWarningSink warnings;
   projected.parseStylesheet(std::string_view(retainedText), sourceMap, warnings);
   if (!ReserveEnabledStylesheet(budget, handle.entity(), *projectedSourceBytes, projected)) {
-    stylesheet.text = retainedText;
-    stylesheet.sourceMap = sourceMap;
     return StylePayloadBudgetDiagnostic(context, element, name);
   }
   stylesheet = std::move(projected);
