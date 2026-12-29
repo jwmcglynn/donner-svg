@@ -2275,6 +2275,7 @@ TEST_F(RendererDriverTest, TextureCompositingHostLeavesAnUnusableCaptureEmpty) {
 /// for the filter, the driver clears the mask itself, because the renderer does not know what is
 /// missing.
 TEST_F(RendererDriverTest, MissingFilterImageClearsTheMaskThatContainsIt) {
+  DONNER_SKIP_UNLESS_FILTERS_BUILT_IN();
   struct Case {
     std::string_view name;
     bool hasOffscreen;
@@ -4463,6 +4464,7 @@ TEST_F(RendererDriverTest, LookupsOfSharedMaskContentGrowLinearly) {
 }
 
 TEST_F(RendererDriverTest, MultiLayerMaskReplayBudgetChargesMaskSubtreeTextWork) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
   // One <text> entity with 4,096 characters inside #m repeated across 64 mask layers would cost
   // only 64 entity replays without text-work accounting, yet amplify 262,144 glyphs/characters.
   std::string maskList;
@@ -4499,6 +4501,7 @@ TEST_F(RendererDriverTest, MultiLayerMaskReplayBudgetChargesMaskSubtreeTextWork)
 }
 
 TEST_F(RendererDriverTest, MultiLayerMaskReplayBudgetChargesMaskSubtreeFilterWork) {
+  DONNER_SKIP_UNLESS_FILTERS_BUILT_IN();
   // A single filtered child inside #m with 16 large 4,096-double convolution kernels (~512 KiB
   // per layer) repeated across 64 mask layers must charge replay work and fail closed early.
   std::string kernelValues;

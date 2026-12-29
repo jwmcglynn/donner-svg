@@ -17210,6 +17210,7 @@ TEST_F(RendererRegressionTests, CssMaskNestedGradientExhaustionClearsEnclosingEx
 }
 
 TEST_F(RendererRegressionTests, CssMaskSuppressedGroupHidesFilteredFeFloodChild) {
+  DONNER_SKIP_UNLESS_FILTERS_BUILT_IN();
   SVGDocument emptyDocument =
       ParseSvg(R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16"/>)svg");
   emptyDocument.setCanvasSize(16, 16);
@@ -17253,6 +17254,7 @@ TEST_F(RendererRegressionTests, CssMaskSuppressedGroupHidesFilteredFeFloodChild)
 }
 
 TEST_F(RendererRegressionTests, CssMaskNoClipCoversFilteredOutputOutsideLocalBoxes) {
+  DONNER_SKIP_UNLESS_FILTERS_BUILT_IN();
   const auto render64 = [&](std::string_view source) {
     SVGDocument document = ParseSvg(source);
     document.setCanvasSize(64, 64);
@@ -17285,6 +17287,7 @@ TEST_F(RendererRegressionTests, CssMaskNoClipCoversFilteredOutputOutsideLocalBox
 }
 
 TEST_F(RendererRegressionTests, CssMaskMultiLayerUrlMaskCoversFilteredOutputOutsideLocalBoxes) {
+  DONNER_SKIP_UNLESS_FILTERS_BUILT_IN();
   const auto render64 = [&](std::string_view source) {
     SVGDocument document = ParseSvg(source);
     document.setCanvasSize(64, 64);
@@ -17815,6 +17818,13 @@ TEST_F(RendererRegressionTests, AMaskCompositeLayerInARefusedMaskKeepsTheCanvas)
   EXPECT_THAT(refusals, testing::Gt(0u));
   editor::tests::CompareBitmapToBitmap(actual, expected, "mask_layer_in_refused_mask",
                                        editor::tests::PixelmatchIdentityParams());
+}
+
+/// Whether \p content, which is a style or an element, uses a filter and this build has none.
+bool NeedsFiltersThatAreNotBuiltIn(std::string_view content) {
+  return (content.find("filter:") != std::string_view::npos ||
+          content.find("filter=") != std::string_view::npos) &&
+         !BuildHasFilters();
 }
 
 /// Whether \p content has a `<text>` and this build draws none.
@@ -19590,6 +19600,7 @@ TEST_F(RendererRegressionTests, TinySkiaMaskWithAnIncompleteFilterImageStaysHidd
 // Geode reuses the surfaces of its clips, so there the image can be complete. The content is then
 // drawn as it is with one clip.
 TEST_F(RendererRegressionTests, MaskWithAFilterImageThatLostAClipStaysHidden) {
+  DONNER_SKIP_UNLESS_FILTERS_BUILT_IN();
   const auto svgWithClips = [](std::size_t clipCount) {
     std::string svg = R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"><defs>
         <clipPath id="clip"><circle cx="4" cy="4" r="3"/></clipPath>
@@ -19796,6 +19807,9 @@ TEST_F(RendererRegressionTests, MaskThatLostAShapeToALimitHidesOnlyItsElement) {
            Case{"depth of feImage", "filter: url(#deep-image)", noLimit,
                 "filter: url(#shape-image)"},
        }) {
+    if (NeedsFiltersThatAreNotBuiltIn(c.shapeStyle)) {
+      continue;
+    }
     for (const char* hostMask : {"url(#m)", "url(#m), none"}) {
       for (const ThreadingMode mode :
            {ThreadingMode::SingleThreaded, ThreadingMode::ConcurrentDom}) {
@@ -20083,6 +20097,9 @@ TEST_F(RendererRegressionTests, MaskLayersDrawWhatFollowsAnInvisibleLoss) {
                 R"svg(<image width="64" height="64" href="data:image/svg+xml;base64,)svg" +
                     EncodeBase64Data(documentBytes) + R"svg("/>)svg"},
        }) {
+    if (NeedsFiltersThatAreNotBuiltIn(c.element)) {
+      continue;
+    }
     for (const char* hostMask :
          {"url(#m)", "url(#m), none", "url(#m), linear-gradient(transparent, transparent)"}) {
       for (const ThreadingMode mode :
@@ -20110,6 +20127,7 @@ TEST_F(RendererRegressionTests, MaskLayersDrawWhatFollowsAnInvisibleLoss) {
 /// The filter of an element can paint outside the surface, and the filters around it can move that
 /// back. A mask layer must cover it there, as a single `<mask>` does.
 TEST_F(RendererRegressionTests, MaskLayersCoverWhatAnEnclosingFilterMovesIntoView) {
+  DONNER_SKIP_UNLESS_FILTERS_BUILT_IN();
   struct Case {
     std::string_view name;
     std::string_view ownFilter;
@@ -20163,6 +20181,7 @@ TEST_F(RendererRegressionTests, MaskLayersCoverWhatAnEnclosingFilterMovesIntoVie
 /// The renderers keep every pixel that the region of a filter touches. A mask layer must cover all
 /// of such a pixel, as a single `<mask>` does, also if the filter moves it into view.
 TEST_F(RendererRegressionTests, MaskLayersCoverThePixelsAtAFractionalFilterRegionEdge) {
+  DONNER_SKIP_UNLESS_FILTERS_BUILT_IN();
   struct Case {
     std::string_view name;
     std::string_view region;  ///< Region of the filter of the group, with edges between pixels.
@@ -20206,6 +20225,7 @@ TEST_F(RendererRegressionTests, MaskLayersCoverThePixelsAtAFractionalFilterRegio
 /// mask without a clip must not cover the whole region then, because that takes more tiles of this
 /// size than a pattern can have, and the element is hidden.
 TEST_F(RendererRegressionTests, GradientMaskWithoutAClipCoversOnlyWhatAnEnclosingFilterReads) {
+  DONNER_SKIP_UNLESS_FILTERS_BUILT_IN();
   SVGDocument document = ParseSvg(R"svg(
     <svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">
       <filter id="f" filterUnits="userSpaceOnUse" x="-5000" y="-5000" width="10000" height="10000">
@@ -20484,6 +20504,7 @@ TEST_F(RendererRegressionTests, TransparentMaskGradientThatCannotBeDrawnIsAnEmpt
 // a filter, makes the whole chain an invalid reference. The element then draws without a filter, so
 // a mask that contains it is complete.
 TEST_F(RendererRegressionTests, MaskWithAnInvalidFilterReferenceShowsItsElement) {
+  DONNER_SKIP_UNLESS_FILTERS_BUILT_IN();
   const RendererBitmap expected =
       RenderReferenceContract(R"svg(<rect width="32" height="64" fill="green"/>)svg");
   for (const char* filter : {"url(#missing)", "blur(1px) url(#missing)", "url(#shape)"}) {

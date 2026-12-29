@@ -2396,6 +2396,7 @@ donner_cc_test(
         "//donner/svg/renderer/geode:shared_geode_test_device",
         "//donner/svg/renderer/tests:rgba_test_matchers",
         "//donner/svg/resources:image_resource",
+        "//donner/svg/tests:parser_test_utils",
         "@tiny-skia-cpp//src:tiny_skia_lib",
         "@tiny-skia-cpp//src/tiny_skia/filter",
     ] + select({

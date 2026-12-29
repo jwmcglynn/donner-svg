@@ -74,6 +74,7 @@
 #include "donner/svg/renderer/geode/tests/SharedGeodeTestDevice.h"
 #include "donner/svg/renderer/tests/RgbaTestMatchers.h"
 #include "donner/svg/resources/ImageResource.h"
+#include "donner/svg/tests/ParserTestUtils.h"
 #include "tiny_skia/Pixmap.h"
 #include "tiny_skia/filter/Lighting.h"
 
@@ -18191,6 +18192,7 @@ TEST_F(RendererGeodeTest, MaskWithARefusedBlackShapeDoesNotShowWhatItHides) {
 // An feImage lost a gradient to the frame's draw limits. The image must not be kept: in the next
 // frame nothing is refused, and the mask would show what the gradient hides.
 TEST_F(RendererGeodeTest, MaskWithAnIncompleteFilterImageStaysHidden) {
+  DONNER_SKIP_UNLESS_FILTERS_BUILT_IN();
   constexpr std::string_view kSource =
       R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"><defs>
         <linearGradient id="black"><stop stop-color="black"/><stop offset="1"/></linearGradient>
