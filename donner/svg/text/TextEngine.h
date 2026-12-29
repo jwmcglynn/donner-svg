@@ -344,7 +344,7 @@ public:
   /// glyph paints an intrinsic image, or the silhouette of its bitmap when it has no contour.
   /// @param handle Text subtree whose glyphs define the clip.
   /// @param budget Limits shared by the bitmap silhouettes of one render tree. A bitmap glyph that
-  ///   does not fit is left out.
+  ///   does not fit is left out and counted in its `refusals`.
   /// @return Placed paths in text-local coordinates, one per contributing glyph.
   std::vector<Path> computedClipGlyphPaths(EntityHandle handle,
                                            BitmapSilhouetteBudget& budget) const;

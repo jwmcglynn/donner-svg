@@ -1419,6 +1419,7 @@ public:
     bool useSharedLists = true;
     bool inRootSpace = false;
     bool hasRootSpaceReset = false;
+    bool geometryRefused = false;
     bool cycleDetected = false;
     bool hasAnyChildren = false;
     bool valid = true;
@@ -1628,6 +1629,7 @@ public:
     collection.flattenedCount += child.list->flattenedCount;
     collection.hasRootSpaceReset =
         collection.hasRootSpaceReset || mapping.resetsToRootSpace || child.list->hasRootSpaceReset;
+    collection.geometryRefused = collection.geometryRefused || child.list->geometryRefused;
     collection.entries.emplace_back(ComputedClipPathsComponent::NestedClipPath{
         .list = child.list,
         .parentFromNested = mapping.parentFromNested,
@@ -1659,6 +1661,7 @@ public:
       parent.flattenedCount = unshared.flattenedCount;
       parent.transformBounds = unshared.transformBounds;
       parent.hasRootSpaceReset = parent.hasRootSpaceReset || unshared.hasRootSpaceReset;
+      parent.geometryRefused = parent.geometryRefused || unshared.geometryRefused;
     }
     return valid;
   }
@@ -1700,6 +1703,19 @@ public:
                                          targetClipAbsTransform.worldFromEntity);
   }
 
+  bool collectNestedBasicShape(EntityHandle entity, const ClipPath& clip,
+                               const Transform2d& rootClipFromEntity,
+                               ClipPathCollection& collection) {
+    if (!isFiniteClipTransform(rootClipFromEntity)) {
+      return false;
+    }
+    appendClipShapeEntry(std::make_shared<const Path>(basicShapeClipPath(entity, clip)),
+                         rootClipFromEntity, clip.clipRule(), true, collection.layer + 1,
+                         collection);
+    collection.geometryRefused = collection.geometryRefused || circleClipBudget_.rejected;
+    return collection.valid;
+  }
+
   bool collectNestedClipForEntity(EntityHandle entity, const ComputedPathComponent* clipPathData,
                                   ClipPathCollection& collection) {
     const auto& absoluteTransform = LayoutSystem().getAbsoluteTransformComponent(entity);
@@ -1715,14 +1731,8 @@ public:
     const Transform2d referenceFromEntity =
         clipPathFromEntityTransform(entity, collection.clipPathRoot);
     if (!std::holds_alternative<Reference>(clip->value)) {
-      const Transform2d rootClipFromEntity = referenceFromEntity * collection.rootClipFromReference;
-      if (!isFiniteClipTransform(rootClipFromEntity)) {
-        return false;
-      }
-      appendClipShapeEntry(std::make_shared<const Path>(basicShapeClipPath(entity, *clip)),
-                           rootClipFromEntity, clip->clipRule(), true, collection.layer + 1,
-                           collection);
-      return collection.valid;
+      return collectNestedBasicShape(
+          entity, *clip, referenceFromEntity * collection.rootClipFromReference, collection);
     }
     const ResolvedClipPath resolved = resolveClipPath(entity, *clip);
     if (!resolved.valid()) {
@@ -1769,8 +1779,7 @@ public:
   /// The faces consulted by the build are recorded again for each later reuse, so every element
   /// clipped by shared text depends on its fonts.
   template <typename Build>
-  const std::vector<std::shared_ptr<const Path>>& sharedClipGeometry(EntityHandle owner,
-                                                                     Build build) {
+  const SharedClipGeometryComponent& sharedClipGeometry(EntityHandle owner, Build build) {
     auto& shared = owner.get_or_emplace<SharedClipGeometryComponent>();
 #ifdef DONNER_TEXT_ENABLED
     auto* fontManager = registry_.ctx().find<FontManager>();
@@ -1779,18 +1788,18 @@ public:
       if (fontManager) {
         capture.emplace(*fontManager, shared.fontDependencies);
       }
-      build(shared.paths);
+      build(shared);
       shared.built = true;
     } else if (fontManager) {
       fontManager->recordDependencies(shared.fontDependencies);
     }
 #else
     if (!shared.built) {
-      build(shared.paths);
+      build(shared);
       shared.built = true;
     }
 #endif
-    return shared.paths;
+    return shared;
   }
 
   void appendClipGeometry(const ComputedPathComponent* clipPathData, EntityHandle dataEntity,
@@ -1807,29 +1816,32 @@ public:
         recordClipFontDependencies(instanceEntity);
       }
       const auto& shared =
-          sharedClipGeometry(dataEntity, [&](std::vector<std::shared_ptr<const Path>>& paths) {
-            paths.push_back(std::make_shared<const Path>(clipPathData->spline));
+          sharedClipGeometry(dataEntity, [&](SharedClipGeometryComponent& geometry) {
+            geometry.paths.push_back(std::make_shared<const Path>(clipPathData->spline));
           });
-      appendClipShapeEntry(shared.front(), rootClipFromEntity, clipRule, false, collection.layer,
-                           collection);
+      appendClipShapeEntry(shared.paths.front(), rootClipFromEntity, clipRule, false,
+                           collection.layer, collection);
     }
 #ifdef DONNER_TEXT_ENABLED
     else if (auto* textEngine = registry_.ctx().find<TextEngine>()) {
       const auto& shared =
-          sharedClipGeometry(textEntity, [&](std::vector<std::shared_ptr<const Path>>& paths) {
+          sharedClipGeometry(textEntity, [&](SharedClipGeometryComponent& geometry) {
             auto& budget = registry_.ctx().emplace<BitmapSilhouetteBudget>();
+            const std::size_t refusalsBefore = budget.refusals;
             for (Path& glyphPath : textEngine->computedClipGlyphPaths(textEntity, budget)) {
               if (!glyphPath.empty()) {
-                paths.push_back(std::make_shared<const Path>(std::move(glyphPath)));
+                geometry.paths.push_back(std::make_shared<const Path>(std::move(glyphPath)));
               }
             }
+            geometry.geometryRefused = budget.refusals != refusalsBefore;
             // INVARIANT: every clip child has a record. A nested clip without records clips
             // nothing.
-            if (paths.empty()) {
-              paths.push_back(emptyClipGeometry_);
+            if (geometry.paths.empty()) {
+              geometry.paths.push_back(emptyClipGeometry_);
             }
           });
-      for (const std::shared_ptr<const Path>& glyphPath : shared) {
+      collection.geometryRefused = collection.geometryRefused || shared.geometryRefused;
+      for (const std::shared_ptr<const Path>& glyphPath : shared.paths) {
         appendClipShapeEntry(glyphPath, rootClipFromEntity, clipRule, false, collection.layer,
                              collection);
       }
@@ -2057,6 +2069,7 @@ public:
       list->entries = std::move(entries);
       list->flattenedCount = collection.flattenedCount;
       list->hasRootSpaceReset = collection.hasRootSpaceReset;
+      list->geometryRefused = collection.geometryRefused;
       builtList = std::move(list);
     }
 
@@ -2435,6 +2448,7 @@ public:
       paths.basicShape.emplace(std::make_shared<const Path>(
                                    basicShapeClipPath(EntityHandle(registry_, styleEntity), clip)),
                                Transform2d(), clip.clipRule(), true, 0);
+      paths.geometryRefused = circleClipBudget_.rejected;
     } else {
       instance.clipPath = resolved;
       RecursionGuard guard;
@@ -2442,6 +2456,8 @@ public:
       ClipPathTraversalState state{guard};
       paths.sharedList =
           buildOrReuseSharedClipPath(resolved.reference.handle, state, /*depth=*/0).list;
+      paths.geometryRefused =
+          state.budgetExceeded || (paths.sharedList && paths.sharedList->geometryRefused);
     }
 #ifdef DONNER_TEXT_ENABLED
     capture.reset();

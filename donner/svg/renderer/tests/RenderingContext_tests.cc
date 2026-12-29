@@ -47,6 +47,7 @@
 #include "donner/svg/components/shadow/ShadowEntityComponent.h"
 #include "donner/svg/components/shadow/ShadowTreeSystem.h"
 #include "donner/svg/components/shape/ComputedPathComponent.h"
+#include "donner/svg/components/shape/ShapeSystem.h"
 #include "donner/svg/components/style/ComputedStyleComponent.h"
 #include "donner/svg/components/style/StyleCascadeMetrics.h"
 #include "donner/svg/components/style/StyleSystem.h"
@@ -1118,6 +1119,51 @@ TEST_F(RenderingContextTest, NestedClipPathDagRetainsRecordsWithoutMultiplyingAc
     EXPECT_EQ(document.registry().view<ComputedClipPathsComponent>().size(), kReferencingElements);
     EXPECT_THAT(ComputedClipPathsComponent::retainedRecordCount(document.registry()),
                 testing::Le(4 * (kReferencingElements + kTotalClipChildren)));
+  }
+}
+
+/// The transforms of `#inner` could overflow together, so its records are copied into `#outer`
+/// instead of shared. The copy still tells that a limit refused the basic shape in it.
+TEST_F(RenderingContextTest, CopiedNestedClipRecordsKeepARefusalOfTheirGeometry) {
+  constexpr std::size_t kSegments = 60000;
+  constexpr std::size_t kGroups = CircleClipGeometryBudget::kMaximumWork / (2 * kSegments) + 1;
+  // Each group measures the path for its basic shape.
+  std::string spendBasicShapeWork;
+  for (std::size_t i = 0; i < kGroups; ++i) {
+    spendBasicShapeWork += R"svg(<g style="clip-path: circle(1px)">)svg";
+  }
+  spendBasicShapeWork += "<path d=\"" + LongClipPathData(kSegments) + "\"/>";
+  for (std::size_t i = 0; i < kGroups; ++i) {
+    spendBasicShapeWork += "</g>";
+  }
+
+  for (const bool refused : {false, true}) {
+    SCOPED_TRACE(testing::Message() << "refused=" << refused);
+    auto document = ParseSVG(R"svg(
+      <svg xmlns="http://www.w3.org/2000/svg" width="32" height="32">
+        <defs>
+          <clipPath id="inner" transform="scale(1e150)">
+            <rect width="32" height="32" transform="scale(1e-150)"
+                  style="clip-path: circle(100px)"/>
+            <rect width="1" height="1" transform="scale(1e158)"/>
+          </clipPath>
+          <clipPath id="outer" clip-path="url(#inner)"><rect width="32" height="32"/></clipPath>
+        </defs>)svg" + (refused ? spendBasicShapeWork : std::string()) +
+                             R"svg(
+        <rect id="target" width="32" height="32" clip-path="url(#outer)"/>
+      </svg>)svg");
+    RenderingContext context(document.registry());
+    context.instantiateRenderTree(false, warningSink_);
+
+    const auto target = document.querySelector("#target");
+    ASSERT_TRUE(target.has_value());
+    const auto* clip = target->entityHandle().try_get<ComputedClipPathsComponent>();
+    ASSERT_THAT(clip, NotNull());
+    ASSERT_THAT(clip->sharedList, NotNull());
+    EXPECT_THAT(
+        clip->sharedList->entries,
+        testing::Each(testing::VariantWith<ComputedClipPathsComponent::ClipPath>(testing::_)));
+    EXPECT_THAT(clip->geometryRefused, testing::Eq(refused));
   }
 }
 

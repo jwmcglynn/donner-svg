@@ -5392,47 +5392,50 @@ std::optional<Box2d> BitmapGlyphExtent(
 }
 
 /// The silhouette of a bitmap strike in bitmap space, decoded at most once per \p budget. Empty if
-/// the strike has no ink, cannot be decoded, or does not fit the budget or the limits of the
-/// document family.
-const Path& BitmapStrikeSilhouette(const TextEngine& engine, Registry& registry,
-                                   const TextBackend::BitmapGlyphMetrics& metrics,
-                                   BitmapSilhouetteBudget& budget) {
-  static const Path kNoSilhouette;
+/// the strike has no ink or cannot be decoded, and std::nullopt if it does not fit the budget or
+/// the limits of the document family.
+const std::optional<Path>& BitmapStrikeSilhouette(const TextEngine& engine, Registry& registry,
+                                                  const TextBackend::BitmapGlyphMetrics& metrics,
+                                                  BitmapSilhouetteBudget& budget) {
+  static const std::optional<Path> kNoInk = Path();
+  static const std::optional<Path> kRefused;
   const BitmapSilhouetteBudget::StrikeKey key(static_cast<std::uint32_t>(metrics.font.entity()),
                                               metrics.glyphIndex,
                                               std::bit_cast<std::uint32_t>(metrics.requestedScale));
   if (const auto known = budget.silhouettes.find(key); known != budget.silhouettes.end()) {
     return known->second;
   }
-  if (metrics.rgbaBytes == 0 || metrics.rgbaBytes > budget.decodedBytesLeft / 2 ||
-      budget.decodesLeft == 0) {
-    return kNoSilhouette;
+  if (metrics.rgbaBytes == 0) {
+    return kNoInk;
+  }
+  if (metrics.rgbaBytes > budget.decodedBytesLeft / 2 || budget.decodesLeft == 0) {
+    return kRefused;
   }
 
   const std::size_t charge = 2 * metrics.rgbaBytes;
   const auto family = TextPathResourceFamily(registry);
   constexpr auto kDecodedImage = components::DocumentResourceFamilyBudget::Kind::DecodedImage;
   if (!family->tryReserve(kDecodedImage, charge)) {
-    return kNoSilhouette;
+    return kRefused;
   }
   if (!family->tryReserveClipBitmapDecode(charge)) {
     family->release(kDecodedImage, charge);
-    return kNoSilhouette;
+    return kRefused;
   }
   budget.decodedBytesLeft -= charge;
   --budget.decodesLeft;
-  std::optional<Path> silhouette;
+  std::optional<Path> silhouette = Path();
   if (const auto bitmap = engine.bitmapGlyph(metrics.font, metrics.glyphIndex,
                                              metrics.requestedScale, metrics, metrics.rgbaBytes)) {
     silhouette = TraceBitmapGlyphSilhouette(
         *bitmap, std::min(BitmapSilhouetteBudget::kMaximumPointsPerGlyph, budget.pointsLeft));
   }
   family->release(kDecodedImage, charge);
-  return budget.silhouettes.emplace(key, std::move(silhouette).value_or(Path())).first->second;
+  return budget.silhouettes.emplace(key, std::move(silhouette)).first->second;
 }
 
 /// The silhouette of a glyph's bitmap where the renderers draw it, or an empty path if the glyph
-/// has no bitmap or \p budget refuses it.
+/// has no bitmap with ink or \p budget refuses it. The budget counts the refusal.
 Path PlacedBitmapSilhouette(const TextEngine& engine, Registry& registry, const TextRun& run,
                             const TextGlyph& glyph, BitmapSilhouetteBudget& budget) {
   const FontHandle font = GlyphFont(run, glyph);
@@ -5445,13 +5448,14 @@ Path PlacedBitmapSilhouette(const TextEngine& engine, Registry& registry, const 
                       TextEngine::BitmapGlyphDecodeResult::Unavailable) {
     return Path();
   }
-  const Path& silhouette = BitmapStrikeSilhouette(engine, registry, *metrics, budget);
-  const std::size_t points = silhouette.points().size();
-  if (points == 0 || points > budget.pointsLeft) {
+  const std::optional<Path>& silhouette =
+      BitmapStrikeSilhouette(engine, registry, *metrics, budget);
+  if (!silhouette || silhouette->points().size() > budget.pointsLeft) {
+    ++budget.refusals;
     return Path();
   }
-  budget.pointsLeft -= points;
-  return transformPath(silhouette, computeLocalFromBitmapGlyph(glyph, *metrics));
+  budget.pointsLeft -= silhouette->points().size();
+  return transformPath(*silhouette, computeLocalFromBitmapGlyph(glyph, *metrics));
 }
 
 struct ApiCharacterIndexMappings {

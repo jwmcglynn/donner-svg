@@ -5595,6 +5595,14 @@ bool IsDocumentRoot(Registry& registry, const components::RenderingInstanceCompo
          registry.ctx().get<components::SVGDocumentContext>().rootEntity;
 }
 
+/// Whether a limit refused geometry of the clip of \p instance before this frame was drawn.
+bool PreparedClipGeometryWasRefused(const components::RenderingInstanceComponent& instance,
+                                    Registry& registry) {
+  const auto* clipPaths =
+      instance.styleHandle(registry).try_get<components::ComputedClipPathsComponent>();
+  return clipPaths != nullptr && clipPaths->geometryRefused;
+}
+
 }  // namespace
 
 bool RendererDriver::pushViewportClip(Registry& registry,
@@ -5619,7 +5627,10 @@ ResolvedClip RendererDriver::resolveElementClip(
   }
   ResolvedClip clip =
       toResolvedClip(instance, style, registry, *clipGeometryCopyBudget_, securityStats_);
-  if (instance.hasClipPath() && clipGeometryCopyBudget_->rejected()) {
+  // INVARIANT: Count both kinds of refusal. A clip that lost geometry hides too much, and in a mask
+  // that would show what the hidden shape covers.
+  if (instance.hasClipPath() &&
+      (clipGeometryCopyBudget_->rejected() || PreparedClipGeometryWasRefused(instance, registry))) {
     cssMaskWorkBudget_->recordRefusal();
   }
   applyExternalUseClipBounds(clip, registry, instance);
