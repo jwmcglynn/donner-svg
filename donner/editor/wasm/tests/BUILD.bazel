@@ -934,7 +934,6 @@ js_test(
     copy_data_to_bin = False,
     data = [
         "chromium-launch-env.cjs",
-        "test-timing.cjs",
         ":node_modules/@playwright/test",
         "@playwright//:chromium",
         "@playwright//:chromium-headless-shell",
@@ -958,7 +957,6 @@ js_test(
     copy_data_to_bin = False,
     data = [
         "chromium-launch-env.cjs",
-        "test-timing.cjs",
         ":node_modules/@playwright/test",
         "@playwright//:chromium",
         "@playwright//:chromium-headless-shell",
@@ -1538,7 +1536,6 @@ js_test(
     data = [
         "browser-archive-check.mjs",
         "chromium-launch-env.cjs",
-        "test-timing.cjs",
         ":node_modules/@playwright/test",
     ],
     entry_point = "browser-archive-check.spec.mjs",

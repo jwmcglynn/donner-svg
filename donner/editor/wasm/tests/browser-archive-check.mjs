@@ -4,10 +4,9 @@ import fs from "node:fs";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import launchHelpers from "./chromium-launch-env.cjs";
-import testTiming from "./test-timing.cjs";
 
+export const kDefaultCloseTimeoutMs = 15_000;
 export const kSlowLaunchThresholdMs = 15_000;
-const kSlowCloseThresholdMs = 15_000;
 
 export function isPlaywrightLaunchTimeout(error) {
   const message = error instanceof Error ? error.message : String(error);
@@ -35,7 +34,7 @@ export async function verifyArchiveLaunch(
   channel,
   launch = launchHelpers.launchChromiumForTest,
   {
-    closeTimeoutMs = testTiming.kStallGuardMs,
+    closeTimeoutMs = kDefaultCloseTimeoutMs,
     slowLaunchThresholdMs = kSlowLaunchThresholdMs,
     now = () => performance.now(),
     log = (message) => console.error(message),
@@ -72,13 +71,8 @@ export async function verifyArchiveLaunch(
     await page.goto("data:text/html,<title>archive launch</title>");
     assert.equal(await page.title(), "archive launch");
   } finally {
-    const closeStartedAt = now();
     try {
       await closeBrowserBounded(browser, closeTimeoutMs);
-      const closeMs = Math.round(now() - closeStartedAt);
-      if (closeMs > kSlowCloseThresholdMs) {
-        log(`[browser-archive-check] slow close for channel=${channelLabel} elapsedMs=${closeMs}`);
-      }
     } catch (error) {
       closeError = error;
     }
