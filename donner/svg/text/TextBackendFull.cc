@@ -2206,8 +2206,8 @@ std::optional<double> FirstAdvance(hb_buffer_t* buffer, hb_direction_t direction
   return advance * pixelScaleX;
 }
 
-/// Returns the first advance of a bounded pair/solo probe without retaining callback state. With a
-/// context, returns the position of the second glyph.
+/// Returns the first advance of a bounded pair/solo probe without retaining callback state. If
+/// \p context describes a pair, returns the position of its second glyph.
 std::optional<double> ShapeFirstAdvance(hb_font_t* font, std::span<const uint32_t> codepoints,
                                         hb_direction_t direction, double pixelScaleX,
                                         double pixelScaleY, GlyphMetricAdmission& admission,
@@ -2226,7 +2226,7 @@ std::optional<double> ShapeFirstAdvance(hb_font_t* font, std::span<const uint32_
     return std::nullopt;
   }
   const std::optional<double> advance =
-      FirstAdvance(buffer, direction, pixelScaleX, pixelScaleY, context != nullptr);
+      FirstAdvance(buffer, direction, pixelScaleX, pixelScaleY, context && context->kernedPair);
   hb_buffer_destroy(buffer);
   return advance;
 }

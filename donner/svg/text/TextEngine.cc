@@ -11808,11 +11808,22 @@ private:
     if (characters[prior.character].shapingRun != source.shapingRun) {
       const size_t first = std::min(item.character, prior.character);
       const size_t last = std::max(item.character, prior.character);
+      const auto isMark = [&](size_t index) {
+        return IsPositioningCombiningCodepoint(characters[index].codepoint);
+      };
+      size_t before = first;
+      while (before > paragraph.first && isMark(before - 1)) {
+        --before;
+      }
+      size_t after = last + 1;
+      while (after < paragraph.end && isMark(after)) {
+        ++after;
+      }
       using ShapedPair = TextBackend::ShapingContext::ShapedPair;
       context.kernedPair = ShapedPair{
           {bidiBaseGlyph(prior), isSameFace ? bidiBaseGlyph(item) : ShapedPair::kAnyGlyph},
-          first > paragraph.first ? characters[first - 1].codepoint : 0,
-          last + 1 < paragraph.end ? characters[last + 1].codepoint : 0};
+          before > paragraph.first ? characters[before - 1].codepoint : 0,
+          after < paragraph.end ? characters[after].codepoint : 0};
     }
     return context;
   }
