@@ -9180,10 +9180,9 @@ TEST(TextEngineTest, LinkIsHitOverItsPartOfALigature) {
             "&#x915;<a href='#x'>&#x94D;&#x937;</a>", 0, true, secondHalf, firstHalf},
            {"right to left", kArabic, "&#x644;<a href='#x'>&#x627;</a>", 0, false, leftLetter,
             rightLetter},
-           // A preserved line break turns off bidirectional layout, and the letters are joined.
-           {"right to left ligature", kArabic,
+           {"right to left after a preserved line break", kArabic,
             "<tspan style='white-space: pre'>x&#10;y</tspan>&#x644;<a href='#x'>&#x627;</a>", 3,
-            true, firstHalf, secondHalf},
+            false, leftLetter, rightLetter},
        }) {
     ExpectLinkOverItsCharacter(testCase);
   }
