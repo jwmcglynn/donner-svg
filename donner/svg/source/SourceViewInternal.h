@@ -279,8 +279,9 @@ struct SourceViewImpl : std::enable_shared_from_this<SourceViewImpl> {
   Observer observer;
 };
 
-/// Add the default namespaces to the elements in \p root that \ref WriteSvg declares in the text
-/// and that the document does not have. A document made by code has none.
+/// Add the namespaces to the root element \p root and the elements in it that \ref WriteSvg
+/// declares in the text and that the document does not have. A document made by code has none, and
+/// the root element can also have lost its declaration.
 [[nodiscard]] Expected<void, DomError> DeclareWrittenNamespaces(Registry& registry, Entity root);
 
 }  // namespace donner::svg::source

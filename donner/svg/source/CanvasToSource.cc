@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <cstdint>
 #include <memory>
 #include <optional>
 #include <string>
@@ -504,8 +505,15 @@ RcString DefaultNamespaceAtNode(const Registry& registry, Entity node,
   return {};
 }
 
+/// What the text means for an element that is outside of the SVG namespace, at a place where the
+/// default namespace is that one.
+enum class ForeignElementRule : std::uint8_t {
+  Declares,  ///< The element declares that it has no namespace.
+  Joins,     ///< The element is in the SVG namespace from now on.
+};
+
 RcString ResolveNodeDefaultNamespace(const Registry& registry, Entity cur,
-                                     const RcString& inheritedDefault,
+                                     const RcString& inheritedDefault, ForeignElementRule rule,
                                      DefaultNamespaces& defaultOverrides,
                                      std::vector<TreeChange>& out) {
   if (const auto it = defaultOverrides.find(cur); it != defaultOverrides.end()) {
@@ -521,7 +529,7 @@ RcString ResolveNodeDefaultNamespace(const Registry& registry, Entity cur,
     return inheritedDefault;
   }
   const bool inheritsSvg = inheritedDefault == xml::components::kSvgNamespaceUri;
-  if (type->inSvgNamespace() == inheritsSvg) {
+  if (type->inSvgNamespace() == inheritsSvg || (inheritsSvg && rule == ForeignElementRule::Joins)) {
     return inheritedDefault;
   }
   const RcString decl =
@@ -535,7 +543,7 @@ RcString ResolveNodeDefaultNamespace(const Registry& registry, Entity cur,
 /// Append the default namespaces that the elements in \p root have to declare at a place with the
 /// default namespace \p inheritedDefault.
 void AppendDefaultNamespaceAttrs(Registry& registry, Entity root, RcString inheritedDefault,
-                                 DefaultNamespaces& defaultOverrides,
+                                 ForeignElementRule rule, DefaultNamespaces& defaultOverrides,
                                  std::vector<TreeChange>& out) {
   std::vector<std::pair<Entity, RcString>> stack{{root, std::move(inheritedDefault)}};
   while (!stack.empty()) {
@@ -545,7 +553,7 @@ void AppendDefaultNamespaceAttrs(Registry& registry, Entity root, RcString inher
       continue;
     }
     const RcString curDefault =
-        ResolveNodeDefaultNamespace(registry, cur, inherited, defaultOverrides, out);
+        ResolveNodeDefaultNamespace(registry, cur, inherited, rule, defaultOverrides, out);
     const auto* tree = registry.try_get<TreeComponent>(cur);
     if (tree == nullptr) {
       continue;
@@ -563,7 +571,7 @@ void PrependDefaultNamespaceAttrs(Registry& registry, Entity parent, Entity chil
   if (registry.valid(parent) && registry.valid(child)) {
     AppendDefaultNamespaceAttrs(registry, child,
                                 DefaultNamespaceAtNode(registry, parent, defaultOverrides),
-                                defaultOverrides, out);
+                                ForeignElementRule::Declares, defaultOverrides, out);
   }
 }
 
@@ -1978,9 +1986,30 @@ void MoveDoctypeRanges(Registry& registry, const SourceByteDelta& delta) {
 }  // namespace
 
 Expected<void, DomError> DeclareWrittenNamespaces(Registry& registry, Entity root) {
+  const RcString svgNamespace(xml::components::kSvgNamespaceUri);
+  const RcString prefix = registry.get<TreeComponent>(root).tagName().namespacePrefix;
+  const std::optional<RcString> rootNamespace =
+      registry.ctx().get<xml::components::XMLNamespaceContext>().getNamespaceUri(registry, root,
+                                                                                 prefix);
   DefaultNamespaces declared;
   std::vector<TreeChange> declarations;
-  AppendDefaultNamespaceAttrs(registry, root, RcString(), declared, declarations);
+  // INVARIANT: These are the rules of the writer. It declares the namespace of the root element if
+  // nothing says what its prefix means, and foreign elements only have their own declaration if the
+  // root element had one before.
+  if (!rootNamespace.has_value()) {
+    declarations.push_back(TreeChange::SetAttribute(EntityHandle(registry, root),
+                                                    prefix.empty()
+                                                        ? xml::XMLQualifiedNameRef("xmlns")
+                                                        : xml::XMLQualifiedNameRef("xmlns", prefix),
+                                                    svgNamespace));
+    if (prefix.empty()) {
+      declared[root] = svgNamespace;
+    }
+  }
+  AppendDefaultNamespaceAttrs(
+      registry, root, RcString(),
+      rootNamespace == svgNamespace ? ForeignElementRule::Declares : ForeignElementRule::Joins,
+      declared, declarations);
   // INVARIANT: The inner declarations come first. A new declaration changes the namespace of all
   // elements inside that do not have their own.
   std::ranges::reverse(declarations);
