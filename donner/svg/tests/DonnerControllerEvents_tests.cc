@@ -395,6 +395,22 @@ TEST_P(DonnerControllerEventsTest, MoveFromARemovedElement) {
   EXPECT_THAT(takeLog(), ElementsAre("mouseover root"));
 }
 
+/// The pointer stays in the element, but not in what is around it.
+TEST_P(DonnerControllerEventsTest, MoveAfterTheElementGotAnotherParent) {
+  controller.dispatchPointerEvent(Action::Move, kInA);
+  record({"mouseout", "mouseleave", "mouseover", "mouseenter"});
+  EXPECT_THAT(element("link").appendChild(element("a")).has_value(), Eq(true));
+  controller.dispatchPointerEvent(Action::Move, kInA);
+  EXPECT_THAT(takeLog(), ElementsAre("mouseenter link"));
+
+  EXPECT_THAT(element("root").appendChild(element("a")).has_value(), Eq(true));
+  controller.dispatchPointerEvent(Action::Move, kInA);
+  EXPECT_THAT(takeLog(), ElementsAre("mouseleave link", "mouseleave g"));
+
+  controller.dispatchPointerEvent(Action::Move, kInA);
+  EXPECT_THAT(takeLog(), IsEmpty());
+}
+
 TEST_P(DonnerControllerEventsTest, ListenerForMouseoutCanRemoveTheNextElement) {
   controller.dispatchPointerEvent(Action::Move, kInA);
   record({"mouseover", "mouseenter", "mousemove"});
@@ -602,6 +618,33 @@ TEST_P(DonnerControllerEventsTest, ListenerForFocusCanRemoveTheElement) {
   EXPECT_THAT(takeLog(), ElementsAre("focus c"));
 }
 
+TEST_P(DonnerControllerEventsTest, DocumentInASecureModeTakesNoInput) {
+  for (const ProcessingMode mode : {ProcessingMode::SecureAnimated, ProcessingMode::SecureStatic}) {
+    SCOPED_TRACE(testing::PrintToString(static_cast<int>(mode)));
+    SVGDocument::Settings settings;
+    settings.processingMode = mode;
+    ParseWarningSink warnings;
+    ParseResult<SVGDocument> parsed =
+        parser::SVGParser::ParseSVG(kDocument, warnings, {}, std::move(settings));
+    ASSERT_THAT(parsed, NoParseError());
+    document = std::move(parsed).result();
+    document.setThreadingMode(GetParam());
+    controller = DonnerController(document);
+    record({"pointerover", "pointerdown", "mousedown", "click", "wheel", "focus"});
+
+    controller.dispatchPointerEvent(Action::Down, kInB);
+    const DonnerController::PointerEventResult result =
+        controller.dispatchPointerEvent(Action::Up, kInB);
+    EXPECT_THAT(result.target, Eq(std::nullopt));
+    EXPECT_THAT(result.clicked, Eq(std::nullopt));
+    EXPECT_THAT(result.clickedLink.has_value(), Eq(false));
+    EXPECT_THAT(controller.dispatchWheelEvent(kInB, Vector2d(0, 10), Input()), Eq(true));
+    EXPECT_THAT(controller.focus(element("c")), Eq(false));
+    EXPECT_THAT(controller.focusedElement(), Eq(std::nullopt));
+    EXPECT_THAT(takeLog(), IsEmpty());
+  }
+}
+
 TEST_P(DonnerControllerEventsTest, ElementOfAnotherDocumentCannotTakeTheFocus) {
   SVGDocument other = ParseDocument(kDocument);
   EXPECT_FALSE(controller.focus(other.getElementById("c").value()));
@@ -781,6 +824,20 @@ TEST_P(DonnerControllerUseEventsTest, MoveAfterTheShapeMovedEntersItsNewParent) 
   controller.dispatchPointerEvent(Action::Move, kFirstRight);
   EXPECT_THAT(takeLog(), ElementsAre("mouseleave at left for left", "mouseenter at inner for inner",
                                      "mouseenter at right for right"));
+}
+
+TEST_P(DonnerControllerUseEventsTest, MoveAfterTheShapeGotAnotherParent) {
+  controller.dispatchPointerEvent(Action::Move, kFirstLeft);
+  for (const std::string_view id : {"left", "inner", "pair", "first", "root"}) {
+    recordAt(id, {"mouseover", "mouseout", "mouseenter", "mouseleave"});
+  }
+  EXPECT_THAT(element("inner").appendChild(element("left")).has_value(), Eq(true));
+  controller.dispatchPointerEvent(Action::Move, kFirstLeft);
+  EXPECT_THAT(takeLog(), ElementsAre("mouseenter at inner for inner"));
+
+  EXPECT_THAT(element("pair").appendChild(element("left")).has_value(), Eq(true));
+  controller.dispatchPointerEvent(Action::Move, kFirstLeft);
+  EXPECT_THAT(takeLog(), ElementsAre("mouseleave at inner for inner"));
 }
 
 /// Another element around the content is entered, but the pointer stays in the elements inside it.
