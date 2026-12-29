@@ -407,6 +407,10 @@ in, so a downscaled non-scaling stroke is not clipped merely because its authore
 small. Those culling bounds are the exact host-space stroke extent only for strokes that are drawn
 in host space; for the local-space cases below the cull uses the adjusted local width.
 
+Markers with `markerUnits="strokeWidth"` follow the painted stroke width, so they keep their size
+too. Under a non-uniform scale or a skew, the marker scale uses the root mean square of the two axis
+scales, as Chrome does.
+
 For paths, the centerline is transformed forward into host space and dashed and stroked there, so
 uniform scaling, non-uniform scaling, and shear all preserve the authored width and dash lengths.
 Stroke paint servers remain authored in the element's user space and are mapped onto the host-space
