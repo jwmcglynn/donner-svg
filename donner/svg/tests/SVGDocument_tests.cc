@@ -2154,6 +2154,23 @@ TEST_P(ContentsBudgetInsertionTest, UsesTheContentsInASubtreeThatIsInsertedAgain
   EXPECT_THAT(ContentsInUse(element_), Eq(std::get<0>(GetParam()).text));
 }
 
+/// The first elements get the budget, also if they are copies of an element without room.
+TEST_P(ContentsBudgetInsertionTest, UsesTheContentsOfACopyInFrontOfTheAttribute) {
+  const SVGRectElement rect = document_.querySelector("rect")->cast<SVGRectElement>();
+  const SVGElement copy = element_.cloneNode(true);
+  EXPECT_THAT(document_.svgElement().insertBefore(copy, rect), Succeeds());
+  EXPECT_THAT(ContentsInUse(copy), Eq(std::get<0>(GetParam()).text));
+  EXPECT_THAT(rect.x(), Eq(Lengthd(0)));
+}
+
+TEST_P(ContentsBudgetInsertionTest, UsesTheContentsOfACopyThatHasRoom) {
+  element_.remove();
+  EXPECT_THAT(document_.querySelector("rect")->setAttribute("x", "5"), Succeeds());
+  const SVGElement copy = element_.cloneNode(true);
+  EXPECT_THAT(document_.svgElement().appendChild(copy), Succeeds());
+  EXPECT_THAT(ContentsInUse(copy), Eq(std::get<0>(GetParam()).text));
+}
+
 INSTANTIATE_TEST_SUITE_P(SVGDocument, ContentsBudgetInsertionTest,
                          testing::Combine(testing::ValuesIn(kBudgetContentsCases), testing::Bool()),
                          [](const auto& info) {
