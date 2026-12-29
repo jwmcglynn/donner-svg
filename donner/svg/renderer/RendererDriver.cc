@@ -5671,6 +5671,8 @@ RendererDriver::DeferredPop RendererDriver::pushElementLayers(
   DeferredPop deferred;
   deferred.lastEntity = instance.subtreeInfo ? instance.subtreeInfo->lastRenderedEntity : entity;
   deferred.filterLayerCount = filterLayerCount;
+  // INVARIANT: Push the layers in reverse of the SVG effect order: isolated layer, mask, clip
+  // path, then filter. The pops then apply filter, clip-path, mask and opacity in that order.
   pushElementIsolatedLayer(deferred, style,
                            EffectiveEntityOpacity(registry, instance, style, filterHidesElement));
 

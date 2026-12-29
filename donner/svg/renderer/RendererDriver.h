@@ -7,7 +7,6 @@
 #include <optional>
 #include <span>
 #include <unordered_map>
-#include <unordered_set>
 #include <vector>
 
 #include "donner/base/ParseWarningSink.h"
@@ -76,6 +75,7 @@ public:
       .points = 8 * 1024 * 1024,
       .bytes = 64ULL * 1024 * 1024,
       .decodeWork = 64 * 1024 * 1024};
+
   /// Optional diagnostics for structured fuzzers and embedders auditing rejected preparation.
   struct SecurityStats {
     std::size_t clipGeometryPathsPreflighted = 0;
