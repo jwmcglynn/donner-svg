@@ -301,6 +301,7 @@ donner_cc_test(
         "//donner/base",
         "//donner/base:base_test_utils",
         "//donner/base/xml",
+        "//donner/base/xml:xml_node_type",
         "//donner/svg",
         "//donner/svg/source:source_view",
         "@com_google_gtest//:gtest_main",
