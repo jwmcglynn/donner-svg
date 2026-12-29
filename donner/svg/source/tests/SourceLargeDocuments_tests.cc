@@ -273,18 +273,53 @@ TEST(RaisedLimits, AllowMoreDepthThanTheDefault) {
 }
 
 /// A way to put \p tree into the root element, which has the only child `#old`.
-struct DeepTreeCase {
+struct InsertionCase {
   std::string name;
   Expected<void, DomError> (*insert)(SourceView& view, const SVGElement& tree);
   std::string before;  ///< Content in front of the tree afterwards.
   std::string after;   ///< Content behind it.
 
-  friend std::ostream& operator<<(std::ostream& os, const DeepTreeCase& param) {
+  friend std::ostream& operator<<(std::ostream& os, const InsertionCase& param) {
     return os << param.name;
   }
 };
 
-class DeepTreeTest : public testing::TestWithParam<DeepTreeCase> {
+const std::vector<InsertionCase>& Insertions() {
+  static const std::vector<InsertionCase> kInsertions = {
+      InsertionCase{"AppendChild",
+                    [](SourceView& view, const SVGElement& tree) {
+                      return view.document().svgElement().appendChild(tree);
+                    },
+                    "<g id=\"old\"/>", ""},
+      InsertionCase{"InsertBefore",
+                    [](SourceView& view, const SVGElement& tree) {
+                      return view.document().svgElement().insertBefore(
+                          tree, Find(view.document(), "#old"));
+                    },
+                    "", "<g id=\"old\"/>"},
+      InsertionCase{"ReplaceChild",
+                    [](SourceView& view, const SVGElement& tree) {
+                      return view.document().svgElement().replaceChild(
+                          tree, Find(view.document(), "#old"));
+                    },
+                    "", ""},
+      InsertionCase{"ReplaceElements",
+                    [](SourceView& view, const SVGElement& tree) {
+                      const std::vector<SourceView::ElementReplacement> replacements{
+                          {.parent = view.document().svgElement(),
+                           .original = Find(view.document(), "#old"),
+                           .replacement = tree}};
+                      return view.replaceElements(replacements);
+                    },
+                    "", ""}};
+  return kInsertions;
+}
+
+std::string InsertionName(const testing::TestParamInfo<InsertionCase>& info) {
+  return info.param.name;
+}
+
+class DeepTreeTest : public testing::TestWithParam<InsertionCase> {
 protected:
   /// The root element and the elements in each other below it are as deep as a file may be.
   const int groups_ = static_cast<int>(SourceView::Options().parseOptions.maximumTreeDepth) - 1;
@@ -313,35 +348,45 @@ TEST_P(DeepTreeTest, IsInsertedLikeAFileContainsIt) {
   EXPECT_THAT(DifferencesFromFreshParse(view, 0), IsEmpty());
 }
 
-INSTANTIATE_TEST_SUITE_P(
-    Insertions, DeepTreeTest,
-    testing::Values(DeepTreeCase{"AppendChild",
-                                 [](SourceView& view, const SVGElement& tree) {
-                                   return view.document().svgElement().appendChild(tree);
-                                 },
-                                 "<g id=\"old\"/>", ""},
-                    DeepTreeCase{"InsertBefore",
-                                 [](SourceView& view, const SVGElement& tree) {
-                                   return view.document().svgElement().insertBefore(
-                                       tree, Find(view.document(), "#old"));
-                                 },
-                                 "", "<g id=\"old\"/>"},
-                    DeepTreeCase{"ReplaceChild",
-                                 [](SourceView& view, const SVGElement& tree) {
-                                   return view.document().svgElement().replaceChild(
-                                       tree, Find(view.document(), "#old"));
-                                 },
-                                 "", ""},
-                    DeepTreeCase{"ReplaceElements",
-                                 [](SourceView& view, const SVGElement& tree) {
-                                   const std::vector<SourceView::ElementReplacement> replacements{
-                                       {.parent = view.document().svgElement(),
-                                        .original = Find(view.document(), "#old"),
-                                        .replacement = tree}};
-                                   return view.replaceElements(replacements);
-                                 },
-                                 "", ""}),
-    [](const testing::TestParamInfo<DeepTreeCase>& info) { return info.param.name; });
+INSTANTIATE_TEST_SUITE_P(Insertions, DeepTreeTest, testing::ValuesIn(Insertions()), InsertionName);
+
+/// A new element that gets its attributes before it is inserted.
+class NewElementAttributesTest : public testing::TestWithParam<InsertionCase> {
+protected:
+  static SVGElement NewElement(SVGDocument& document, std::size_t attributes) {
+    SVGElement element = SVGElement::CreateElement(document, "g").value();
+    for (std::size_t i = 0; i < attributes; ++i) {
+      const std::string name = "a" + std::to_string(i);
+      EXPECT_THAT(element.setAttribute(std::string_view(name), ""), Succeeds());
+    }
+    return element;
+  }
+};
+
+TEST_P(NewElementAttributesTest, AsManyAsAFileCanHaveAreInserted) {
+  SourceView view = OpenView(InSvg("<g id=\"old\"/>"));
+  const SVGElement element = NewElement(view.document(), kMaximumElementAttributes);
+
+  EXPECT_THAT(GetParam().insert(view, element), Succeeds());
+
+  EXPECT_THAT(OpenError(view.sourceText()), Eq(std::nullopt));
+}
+
+/// With one attribute more, the written text could not be opened again.
+TEST_P(NewElementAttributesTest, OneMoreIsRefused) {
+  const std::string source = InSvg("<g id=\"old\"/>");
+  SourceView view = OpenView(source);
+  const SVGElement element = NewElement(view.document(), kMaximumElementAttributes + 1);
+
+  EXPECT_THAT(GetParam().insert(view, element), Not(Succeeds()));
+
+  EXPECT_THAT(FirstDifference(view.sourceText(), source), Eq(std::nullopt));
+  EXPECT_THAT(element.parentElement(), Eq(std::nullopt));
+  EXPECT_THAT(OpenError(view.sourceText()), Eq(std::nullopt));
+}
+
+INSTANTIATE_TEST_SUITE_P(Insertions, NewElementAttributesTest, testing::ValuesIn(Insertions()),
+                         InsertionName);
 
 }  // namespace
 }  // namespace donner::svg::source
