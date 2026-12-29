@@ -1604,10 +1604,14 @@ void InstallTreeModelHooks(donner::components::TreeMutationContext& treeMutation
                            AttributeFromMutationFn applyTypedAttribute,
                            ReconcileNamespaceFn reconcileNamespace) {
   auto& hooks = treeMutations.modelHooks;
-  hooks.acquireWriteBatch = [weakState]() -> std::shared_ptr<void> {
-    SVGDocumentHandle state = weakState.lock();
-    return state ? std::make_shared<SvgWriteBatch>(std::move(state)) : nullptr;
-  };
+  // INVARIANT: This hook never changes after the document was created. A tree change calls it to
+  // get write access, so another thread can read it at any time.
+  if (!hooks.acquireWriteBatch) {
+    hooks.acquireWriteBatch = [weakState]() -> std::shared_ptr<void> {
+      SVGDocumentHandle state = weakState.lock();
+      return state ? std::make_shared<SvgWriteBatch>(std::move(state)) : nullptr;
+    };
+  }
   hooks.onInsert = [](EntityHandle parent, EntityHandle child, EntityHandle reference) {
     components::TreeMutation::InsertBefore(parent, child, reference);
   };

@@ -151,7 +151,8 @@ public:
  * \ref AttributesComponent, and \ref XMLValueComponent mutations.
  */
 struct TreeModelHooks {
-  /// Acquires write access and defers detached-node collection for the duration of the group.
+  /// Acquires write access and defers detached-node collection for the duration of the group. It is
+  /// read without access, so it is set when the document is created and never changes.
   std::function<std::shared_ptr<void>()> acquireWriteBatch;
 
   /// Called after an attribute is set or removed on \p element.
