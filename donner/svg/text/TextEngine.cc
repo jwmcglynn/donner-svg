@@ -11645,13 +11645,29 @@ private:
   }
 
   /// Extent of the text root's own inline box, which every line contains even without root text.
-  LineExtent rootLineExtent() const {
-    const float usedSizePx =
-        AdjustFontSize(backend_, baseFont_, baseFontSizePx_, text_.rootFontSizeAdjust);
-    const double shift =
-        alignmentCrossShift(text_.rootAlignmentBaseline, backend_.fontVMetrics(baseFont_),
-                            UsedSpanEmScale(backend_, baseFont_, usedSizePx));
-    return layoutBounds(baseFont_, usedSizePx, shift, params_.lineHeightPx);
+  /// @param firstLine Whether the line is the first one, which `::first-line` styles.
+  LineExtent rootLineExtent(bool firstLine) const {
+    if (firstLine && text_.firstLineRootBox) {
+      const TextSpan& box = *text_.firstLineRootBox;
+      const FontHandle font = selectBackendSafeFont(
+          backend_, fontManager_,
+          ResolveSpanFace(fontManager_, box, params_.fontFamilies, baseFont_));
+      return rootBoxExtent(font, CheckedFontSizePx(ResolvedSpanFontSizePx(box, params_)),
+                           box.fontSizeAdjust.value_or(text_.rootFontSizeAdjust),
+                           box.alignmentBaseline, box.lineHeightPx);
+    }
+    return rootBoxExtent(baseFont_, baseFontSizePx_, text_.rootFontSizeAdjust,
+                         text_.rootAlignmentBaseline, params_.lineHeightPx);
+  }
+
+  /// Layout bounds of a box of the text root at its size after `font-size-adjust`.
+  LineExtent rootBoxExtent(FontHandle font, float fontSizePx,
+                           const std::optional<double>& fontSizeAdjust, DominantBaseline alignment,
+                           std::optional<double> lineHeightPx) const {
+    const float usedSizePx = AdjustFontSize(backend_, font, fontSizePx, fontSizeAdjust);
+    const double shift = alignmentCrossShift(alignment, backend_.fontVMetrics(font),
+                                             UsedSpanEmScale(backend_, font, usedSizePx));
+    return layoutBounds(font, usedSizePx, shift, lineHeightPx);
   }
 
   /// Layout bounds of one glyph of a run, given those of the run's own font.
@@ -11745,6 +11761,8 @@ private:
     }
   }
 
+  /// Aligns the content with a line-relative `baseline-shift` to its line. Text after a path has a
+  /// line number of its own but continues the first line, which its `::first-line` style shows.
   void applyLineRelativeBaselineShifts() {
     std::vector<std::optional<LineRelativeShift>> shifts;
     shifts.reserve(runs_.size());
@@ -11755,7 +11773,8 @@ private:
                      [](const auto& shift) { return shift.has_value(); })) {
       return;
     }
-    const LineExtent root = rootLineExtent();
+    const LineExtent firstLineRoot = rootLineExtent(/*firstLine=*/true);
+    const LineExtent otherLineRoot = rootLineExtent(/*firstLine=*/false);
     std::map<size_t, LineExtent> lines;
     std::map<AlignedSubtreeKey, AlignedSubtree> subtrees;
     for (size_t i = 0; i < runs_.size(); ++i) {
@@ -11768,8 +11787,10 @@ private:
       std::pair<FontHandle, LineExtent> fallback;
       for (size_t gi = 0; gi < run.glyphs.size(); ++gi) {
         const size_t line = glyphLine(i, gi);
+        const bool onFirstLine = line == 0 || text_.spans[i].hasFirstLinePseudoStyle;
         const LineExtent extent = glyphLayoutBounds(i, run.glyphs[gi], runBounds, fallback);
-        LineExtent& lineExtent = lines.try_emplace(line, root).first->second;
+        LineExtent& lineExtent =
+            lines.try_emplace(line, onFirstLine ? firstLineRoot : otherLineRoot).first->second;
         if (const auto& shift = shifts[i]) {
           subtrees
               .try_emplace(alignedSubtreeKey(line, *shift, i), AlignedSubtree{shift->keyword, {}})
