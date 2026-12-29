@@ -60,6 +60,12 @@ class CiRemoteGpuTargetsTest(unittest.TestCase):
             linux_native_patterns(rules, include_threading_disabled=False),
             ["//pkg:worker_tests"],
         )
+        # A test that skips macOS on such a pull request must still run here.
+        self.assertEqual(
+            linux_native_patterns([rule("//pkg:check", "ci-darwin-full-run-only")],
+                                  include_threading_disabled=False),
+            ["//pkg:check"],
+        )
 
         resolver = runfiles.Create()
         payload = "\n".join(rules) + "\n"
