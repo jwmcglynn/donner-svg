@@ -369,6 +369,63 @@ TEST_P(RandomEditsNextToDraftsTest, AreTheSameAsEditsOfAString) {
 
 INSTANTIATE_TEST_SUITE_P(Seeds, RandomEditsNextToDraftsTest, testing::Range(0, 10));
 
+/// Replace the bytes of the pane from \p start to \p end, and expect the same change in its text.
+void ReplaceInPane(SourceView& view, std::size_t start, std::size_t end, std::string_view text) {
+  std::string expected = view.paneText();
+  const SourceEditResult result =
+      view.applyEdit(SourceEdit{.start = start, .end = end, .replacement = std::string(text)});
+  if (!result.refused) {
+    expected.replace(start, end - start, text);
+  }
+  EXPECT_THAT(view.paneText(), Eq(expected));
+  EXPECT_TRUE(view.verifyLengthSumsForTesting());
+}
+
+/// The edit takes the second draft and text behind it, while the first draft keeps its tag from
+/// being valid.
+TEST(DraftPositions, ReplacedDraftDoesNotStayNextToAnotherOne) {
+  const std::string source = InSvg("<g id=\"a\"/>");
+  SourceView view = OpenView(source);
+  const std::size_t name = source.find("id=\"a\"");
+  ReplaceInPane(view, name, name, "/>");
+  ReplaceInPane(view, name + 5, name + 5, "<");
+  ASSERT_THAT(view.drafts().entries(), testing::SizeIs(2));
+
+  ReplaceInPane(view, name + 5, name + 8, "\"");
+  EXPECT_THAT(view.paneText(), Eq(InSvg("<g />id=\"\"/>")));
+
+  ReplaceInPane(view, name, name + 2, "");
+  EXPECT_THAT(view.drafts().entries(), IsEmpty());
+  EXPECT_THAT(view.sourceText(), Eq(InSvg("<g id=\"\"/>")));
+}
+
+/// Edits of any bytes, also across the ends of drafts.
+class RandomRangesTest : public testing::TestWithParam<unsigned> {};
+
+TEST_P(RandomRangesTest, ChangeThePaneLikeAString) {
+  constexpr std::string_view kTexts[] = {"<",    ">", "/>",  "\"", " x='1'", "<b",  "<d/>", "</g>",
+                                         "&", "abc", "\n", "<!--", "-->",    "",    "="};
+  constexpr unsigned kSequences = 200;
+  const std::string source = InSvg("<g id=\"a\"><b x=\"1\"/></g><c y=\"2\"/>");
+  for (unsigned sequence = 0; sequence < kSequences && !HasFailure(); ++sequence) {
+    std::mt19937 generator(GetParam() * kSequences + sequence);
+    const auto random = [&](std::size_t count) { return generator() % count; };
+    SourceView view = OpenView(source);
+    for (int step = 0; step < 10 && !HasFailure(); ++step) {
+      const std::string before = view.paneText();
+      const std::size_t start = random(before.size() + 1);
+      const std::size_t end = std::min(start + random(5), before.size());
+      const std::string_view text = kTexts[random(std::size(kTexts))];
+      SCOPED_TRACE(testing::Message() << "sequence " << sequence << ", step " << step << ": ["
+                                      << start << ", " << end << ") to '" << text << "' in\n"
+                                      << before);
+      ReplaceInPane(view, start, end, text);
+    }
+  }
+}
+
+INSTANTIATE_TEST_SUITE_P(Seeds, RandomRangesTest, testing::Range(0u, 20u));
+
 const TextEdit kNextText{"cd", "c<d"};
 
 using UndoPositionParam = std::tuple<DraftsCase, TagEdit>;
