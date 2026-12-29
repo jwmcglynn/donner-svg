@@ -271,8 +271,10 @@ bool Dispatch(DomCall& call, const Target& target, JSValueConst object, ScriptEv
   JS_FreeValue(context, std::exchange(state.target, JS_DupValue(context, call.self())));
   call.objects().events().attach(context, event, object);
   state.isTrusted = false;
+  state.sent = event.status();
   const Expected<bool, DomError> result =
       target.element ? target.element->dispatchEvent(event) : call.document().dispatchEvent(event);
+  // INVARIANT: A listener can have sent the event of the application that has the same object.
   state.sent = event.status();
   if (!result.has_value()) {
     call.fail(result.error());
