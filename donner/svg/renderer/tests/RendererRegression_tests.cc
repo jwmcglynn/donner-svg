@@ -17027,6 +17027,7 @@ TEST_F(RendererRegressionTests, DynamicNestedViewportEditUpdatesUserSpaceGradien
 }
 
 TEST_F(RendererRegressionTests, FirstLetterColorAppliesToCurrentColorFillStrokeAndDecoration) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
   const RendererBitmap actual = RenderColorDocument(
       "",
       R"svg(<style>text::first-letter { color: red; text-decoration: underline; }</style>
