@@ -4,6 +4,8 @@ donner_cc_library(
     name = "source_view",
     srcs = [
         "CanvasToSource.cc",
+        "ChildLengths.cc",
+        "ChildLengths.h",
         "NamespaceScope.cc",
         "NamespaceScope.h",
         "NodeLengths.cc",
@@ -40,6 +42,7 @@ donner_cc_library(
     name = "source_view_internal",
     testonly = True,
     hdrs = [
+        "ChildLengths.h",
         "NamespaceScope.h",
         "NodeLengths.h",
         "SourceViewInternal.h",

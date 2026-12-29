@@ -446,6 +446,19 @@ donner_cc_test(
 )
 
 donner_cc_test(
+    name = "child_lengths_tests",
+    size = "small",
+    srcs = [
+        "ChildLengths_tests.cc",
+    ],
+    deps = [
+        "//donner/base",
+        "//donner/svg/source:source_view_internal",
+        "@com_google_gtest//:gtest_main",
+    ],
+)
+
+donner_cc_test(
     name = "group_costs_tests",
     size = "small",
     srcs = [

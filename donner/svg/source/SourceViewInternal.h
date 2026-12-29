@@ -22,6 +22,7 @@
 #include "donner/base/xml/components/TreeObserver.h"
 #include "donner/svg/DocumentState.h"
 #include "donner/svg/SVGDocument.h"
+#include "donner/svg/source/ChildLengths.h"
 #include "donner/svg/source/NodeLengths.h"
 #include "donner/svg/source/SourceView.h"
 
@@ -114,17 +115,6 @@ struct SourceViewImpl : std::enable_shared_from_this<SourceViewImpl> {
     bool isInsertion = false;
   };
 
-  /// The children of an element while a group of changes is checked. Removing a child and finding
-  /// its place take logarithmic time, because the lengths are summed up in a Fenwick tree.
-  struct WorkingChildList {
-    /// The children in order. A removed child is null.
-    std::vector<Entity> children;
-    /// Index of each child in \ref children. If it is empty, the members below are out of date.
-    std::unordered_map<Entity, std::size_t> places;
-    std::vector<std::size_t> lengthSums;  ///< Fenwick tree of the lengths.
-    std::size_t firstWithoutLength = 0;   ///< Index of the first child of unknown length.
-  };
-
   struct PendingCommit {
     std::string nextSourceText;
     SourceDraftList workingDrafts;
@@ -133,7 +123,8 @@ struct SourceViewImpl : std::enable_shared_from_this<SourceViewImpl> {
     std::vector<Entity> droppedRemovalCaches;
     std::unordered_map<Entity, SourceNodeLengths> workingLengths;
     std::unordered_map<Entity, Entity> workingParents;
-    std::unordered_map<Entity, WorkingChildList> workingChildren;
+    /// The children of the elements whose children change.
+    std::unordered_map<Entity, ChildLengths> workingChildren;
     std::unordered_map<Entity, std::vector<PendingChildShift>> parentChildShifts;
     std::unordered_map<Entity, std::pair<std::size_t, std::size_t>> dirtyParentBlocks;
     std::unordered_set<Entity> removedChildren;
