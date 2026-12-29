@@ -150,14 +150,14 @@ Reducing the raw totals is useful, but correctness and classification are the ac
   - [ ] Verify every pointer-events value and cursor fallback path with
         `//donner/svg/properties/tests:properties_tests`,
         `//donner/svg/renderer/tests:renderer_driver_tests`, and `//donner/svg/tests:svg_tests`.
-- [ ] Milestone 6: Complete rendering hints and paint color interpolation
-  - [ ] Add typed inherited values for `color-rendering`, `shape-rendering`, `text-rendering`, and
+- [x] Milestone 6: Complete rendering hints and paint color interpolation
+  - [x] Add typed inherited values for `color-rendering`, `shape-rendering`, `text-rendering`, and
         `color-interpolation`.
-  - [ ] Map shape and text hints to documented antialiasing, hinting, shaping, and precision policy
+  - [x] Map shape and text hints to documented antialiasing, hinting, shaping, and precision policy
         in both backends.
-  - [ ] Apply `color-interpolation` to gradients, masks, and other applicable non-filter paint
+  - [x] Apply `color-interpolation` to gradients, masks, and other applicable non-filter paint
         interpolation while preserving the separate `color-interpolation-filters` property.
-  - [ ] Verify typed cascade, driver policy, crisp-edge output, text-quality commands, and sRGB
+  - [x] Verify typed cascade, driver policy, crisp-edge output, text-quality commands, and sRGB
         versus linearRGB interpolation with `//donner/svg/properties/tests:properties_tests`,
         `//donner/svg/renderer/tests:renderer_driver_tests`, `:renderer_tests`,
         `:renderer_geode_golden_tests`, and `:donner_svg2_suite`.
@@ -171,7 +171,7 @@ Reducing the raw totals is useful, but correctness and classification are the ac
         resvg text-child cases in both TinyGolden and GeodeGolden modes. Keep a text child with its
         own nested clip fail-closed until the explicit clip-expression work below can preserve that
         child's grouping.
-  - [ ] Define and implement shared clip silhouettes for bitmap-only glyphs.
+  - [x] Define and implement shared clip silhouettes for bitmap-only glyphs.
   - [ ] Replace the integer nested-clip layer convention with an explicit union and intersection
         expression consumed identically by TinySkia and Geode.
   - [ ] Verify text clips, objectBoundingBox transforms, sibling unions, nested intersections, and
@@ -445,9 +445,10 @@ value must still reach an explicit driver policy that a renderer mock can observ
 ### Clip and mask
 
 - A clipPath unions sibling child geometry and intersects each child with its nested clip. Text
-  contributes placed glyph outlines. Bitmap-only color glyphs contribute their decoded alpha
-  silhouette through a shared transformed alpha-mask clip leaf consumed by both renderers.
-  Object-bounding-box clips use the rendered object's text, image, group, or path bounds.
+  contributes placed glyph outlines. A glyph that has only a bitmap contributes the silhouette of
+  its texels that are not fully transparent, traced once into a path that both renderers consume
+  like an outline. Object-bounding-box clips use the rendered object's text, image, group, or path
+  bounds.
 - Masks resolve default region, `maskUnits`, `maskContentUnits`, transforms, non-positive
   dimensions, self-reference, and nesting. `mask-type=alpha|luminance` and
   `color-interpolation=sRGB|linearRGB` reach both backend compositors.
@@ -514,10 +515,15 @@ that order. Both renderers consume the same final glyph and decoration geometry.
 ### Clip and mask expressions
 
 Represent clip content as explicit boolean groups rather than integer depth tags. A group preserves
-the required union of sibling geometry and intersection with nested clips. Vector glyphs contribute
-paths; bitmap-only color glyphs contribute a `ClipLeaf::AlphaMask` containing the shared decoded
-alpha bitmap and its host transform. Mask commands carry the full region transform, content
-transform, alpha or luminance mode, and interpolation color space.
+the required union of sibling geometry and intersection with nested clips. Every glyph contributes a
+path: its outline, or the traced silhouette of its bitmap when it has no outline. A clip path is a
+1-bit mask apart from edge antialiasing, so the silhouette needs no alpha channel and no separate
+leaf type. Tracing is bounded by points per glyph and, for each document's render tree with its
+`feImage` fragments, by decoded bytes, decoded strikes and points. All documents of one frame also
+share a limit on decoded bytes. A glyph over a limit contributes nothing, and text that contributes
+no geometry still counts as an empty shape, so it hides content at any nesting level. Mask commands
+carry the full region transform, content transform, alpha or luminance mode, and interpolation color
+space.
 
 ### General-affine non-scaling strokes
 

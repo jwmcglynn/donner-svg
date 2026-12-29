@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import base64
 from datetime import timedelta
+import functools
 import json
 import os
 from pathlib import Path
@@ -294,6 +295,8 @@ def verify_generated_entry(registry: Path, source: Path, version: str, sha256: s
     changed = {Path(name.decode()) for name in changed_bytes.split(b"\0") if name}
     if changed != required:
         raise ValueError("generated registry entry has missing or unexpected staged files")
+
+    @functools.cache
     def proposed_bytes(path: Path) -> bytes:
         label = path.as_posix()
         mode_command = (["ls-tree", proposed_commit, "--", label] if proposed_commit else

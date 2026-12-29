@@ -1116,11 +1116,16 @@ py_test(
     deps = [":release_cli"],
 )
 
+# The registry entry cases start hundreds of git processes, which is slow on macOS.
 py_test(
     name = "bcr_release_tests",
     size = "small",
     srcs = ["bcr_release_tests.py"],
-    deps = [":bcr_release"],
+    shard_count = 4,
+    deps = [
+        ":bcr_release",
+        ":py_test_sharding",
+    ],
 )
 
 py_library(

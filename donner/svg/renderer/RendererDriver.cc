@@ -164,7 +164,7 @@ struct DecorationFontCache {
     double lineHeightValue = 0.0;
     Lengthd::Unit lineHeightUnit = Lengthd::Unit::None;
     int fontWeight = 400;
-    FontStyle fontStyle = FontStyle::Normal;
+    FontStyleValue fontStyle;
     int fontStretch = 100;
     bool fontOpticalSizing = true;
     bool hasFontSizeAdjust = false;
@@ -235,7 +235,8 @@ struct DecorationFontCache {
       combineHash(h, std::hash<double>()(key.lineHeightValue));
       combineHash(h, static_cast<std::size_t>(key.lineHeightUnit));
       combineHash(h, std::hash<int>()(key.fontWeight));
-      combineHash(h, static_cast<std::size_t>(key.fontStyle));
+      combineHash(h, static_cast<std::size_t>(key.fontStyle.style));
+      combineHash(h, std::hash<double>()(key.fontStyle.obliqueAngleDeg));
       combineHash(h, std::hash<int>()(key.fontStretch));
       combineHash(h, static_cast<std::size_t>(key.fontOpticalSizing) |
                          (static_cast<std::size_t>(key.hasFontSizeAdjust) << 1));
@@ -456,6 +457,8 @@ void ReportRenderWarning(ParseWarningSink* warningSink, bool verbose, ParseDiagn
   }
 }
 
+/// Makes the documents of one draw share one allowance of text path measurement and one of clip
+/// bitmap decoding.
 class ScopedTextPathMeasurementWorkEpoch {
 public:
   explicit ScopedTextPathMeasurementWorkEpoch(Registry& registry) {
@@ -469,9 +472,13 @@ public:
     }
     family_ = familyContext.budget;
     family_->beginTextPathMeasurementWorkEpoch();
+    family_->beginClipBitmapDecodeEpoch();
   }
 
-  ~ScopedTextPathMeasurementWorkEpoch() { family_->endTextPathMeasurementWorkEpoch(); }
+  ~ScopedTextPathMeasurementWorkEpoch() {
+    family_->endClipBitmapDecodeEpoch();
+    family_->endTextPathMeasurementWorkEpoch();
+  }
 
   ScopedTextPathMeasurementWorkEpoch(const ScopedTextPathMeasurementWorkEpoch&) = delete;
   ScopedTextPathMeasurementWorkEpoch& operator=(const ScopedTextPathMeasurementWorkEpoch&) = delete;
@@ -2857,6 +2864,8 @@ PaintParams toPaintParams(Registry& registry,
 
   paint.strokeParams =
       toStrokeParams(registry, instance, style, ShapeNonScalingStrokeMode(instance, style));
+  paint.shapeRendering = properties.shapeRendering.get().value();
+  paint.colorRendering = properties.colorRendering.get().value();
 
   return paint;
 }
@@ -4408,8 +4417,8 @@ TextParams toTextParams(Registry& registry, const components::RenderingInstanceC
     params.strokeColor = css::Color(stroke->color.resolve(currentColor, strokeOpacity));
   }
 
-  // Always populate stroke params when there's any non-none stroke (solid, gradient, or pattern),
-  // so that the renderer knows to stroke text outlines.
+  // INVARIANT: Fill in the stroke parameters for gradient and pattern strokes too, or the renderer
+  // does not stroke the text outlines.
   if (!std::holds_alternative<PaintServer::None>(instance.resolvedStroke)) {
     params.strokeParams =
         toStrokeParams(registry, instance, style, TextNonScalingStrokeMode(instance, style));
@@ -4430,13 +4439,11 @@ TextParams toTextParams(Registry& registry, const components::RenderingInstanceC
   params.textDecoration = properties.textDecoration.get().value();
   params.writingMode = properties.writingMode.get().value();
 
-  // Resolve letter-spacing and word-spacing to pixels.
   params.letterSpacingPx = properties.letterSpacing.get().value().toPixels(
       params.viewBox, params.fontMetrics, Lengthd::Extent::X);
   params.wordSpacingPx = properties.wordSpacing.get().value().toPixels(
       params.viewBox, params.fontMetrics, Lengthd::Extent::X);
 
-  // SVG2 inline-size auto-flow measure (inline/X axis). <= 0 means no wrapping area.
   params.inlineSizePx = properties.inlineSize.get().value().toPixels(
       params.viewBox, params.fontMetrics, Lengthd::Extent::X);
 
@@ -4449,14 +4456,14 @@ TextParams toTextParams(Registry& registry, const components::RenderingInstanceC
       ResolveTextIndentPx(registry, instance.styleHandle(registry).entity(), properties,
                           params.inlineSizePx, params.viewBox, params.fontMetrics);
 
-  // Pass @font-face declarations so renderers can resolve custom fonts.
   if (auto* resourceManager = registry.ctx().find<components::ResourceManagerContext>()) {
     params.fontFaces = resourceManager->fontFaces();
   }
 
-  // Pass the text root entity for cached layout lookup.
   params.textRootEntity = textRootHandle.entity();
   params.spanEffectOwner = instance.textSpanRoot != entt::null ? instance.dataEntity : entt::null;
+  params.textRendering = properties.textRendering.get().value();
+  params.colorRendering = properties.colorRendering.get().value();
 
   return params;
 }

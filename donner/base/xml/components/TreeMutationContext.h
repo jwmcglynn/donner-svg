@@ -97,6 +97,10 @@ struct TreeMutationContext {
   /// edit leaves in the document.
   std::function<bool(EntityHandle node)> isRetainedWhenDetached;
 
+  /// Whether white space directly in \p element is part of its text, so that an edit must not add
+  /// or remove any to format the source. Unset if the document has no such elements.
+  std::function<bool(EntityHandle element)> isWhitespaceText;
+
   /// Assign a value in the basic XML model.
   /// @param node Node receiving the new value.
   /// @param value New text or node value.
