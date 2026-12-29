@@ -6,6 +6,7 @@
 #include "donner/base/xml/components/TreeComponent.h"
 #include "donner/svg/components/NodeLifetimeComponent.h"
 #include "donner/svg/components/RenderingInstanceComponent.h"
+#include "donner/svg/components/layout/LayoutSystem.h"
 #include "donner/svg/components/shadow/ComputedShadowTreeComponent.h"
 #include "donner/svg/components/shadow/ShadowEntityComponent.h"
 #include "donner/svg/components/shape/ComputedPathComponent.h"
@@ -96,10 +97,14 @@ std::vector<UseOccurrenceGeometry> CollectUseOccurrenceGeometries(Registry& regi
     const auto* computed = components::ShapeSystem::geometryHandle(EntityHandle(registry, entity))
                                .try_get<components::ComputedPathComponent>();
     if (computed != nullptr && !computed->spline.empty()) {
+      // INVARIANT: Take the transform from layout, which ends in document space. The transform of
+      // the rendering instance goes on to the canvas, through the root viewBox.
+      const Transform2d worldFromGeometry =
+          components::LayoutSystem().getEntityFromWorldTransform(EntityHandle(registry, entity));
       result.push_back(UseOccurrenceGeometry{
           instance.dataEntity, components::RenderingContext::ShadowEventPath(registry, entity),
           DonnerController::OccurrenceGeometry{
-              computed->spline, instance.worldFromEntityTransform,
+              computed->spline, worldFromGeometry,
               ReadOccurrenceStrokeStyle(instance.styleHandle(registry))}});
     }
   }
@@ -449,6 +454,7 @@ DonnerController::occurrenceGeometries(const SVGGraphicsElement& use,
     return result;
   }
 
+  const components::StyleResourceBudget::ScopedOccurrenceWork queryStyleWork(registry);
   const auto occurrences = CollectUseOccurrenceGeometries(registry, tree->mainBranch->shadowRoot());
   for (std::size_t i = 0; i < elements.size(); ++i) {
     if (elements[i].unsafeEntityHandle().registry() == &registry) {

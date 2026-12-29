@@ -6766,7 +6766,12 @@ void RendererDriver::drawMarker(RenderingInstanceView& view, Registry& registry,
   double markerScale = 1.0;
   if (markerComponent->markerUnits == MarkerUnits::StrokeWidth) {
     const double strokeWidth = ResolvedStrokeWidth(registry, instance, *style.properties());
-    markerScale = strokeWidth;
+    markerScale = MarkerStrokeWidthScale(strokeWidth,
+                                         style.properties()->vectorEffect.getOr(VectorEffect::None),
+                                         instance.worldFromEntityTransform);
+    if (!(markerScale > 0.0)) {
+      return;
+    }
   }
 
   const Transform2d markerUnitsFromViewBox =

@@ -1670,6 +1670,9 @@ donner_cc_test(
     }),
     # Compatible only in the full text tier, where it runs both text backends.
     variant_neutral = "text_full",
+    # About 60 s in total: most cases run once with each text backend and lay out several texts. The
+    # variant inherits the shard count.
+    shard_count = 4,
     variants = ["text_full"],
     deps = [
         "//donner/base:base_test_utils",

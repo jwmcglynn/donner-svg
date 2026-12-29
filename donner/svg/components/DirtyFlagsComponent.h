@@ -257,6 +257,8 @@ struct RenderTreeState {
     /// Nodes visited to mark the subtrees that changes of the tree inserted, removed or replaced,
     /// and to read the elements that a source edit changed again. Each visit of a node counts.
     uint64_t replacedSubtreeVisits = 0;
+    /// Elements visited to measure the bounds of shapes, texts and the elements around them.
+    uint64_t boundsVisits = 0;
   };
 
   /// Work counters for this document.

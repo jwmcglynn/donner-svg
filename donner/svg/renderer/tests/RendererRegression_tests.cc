@@ -17670,5 +17670,76 @@ TEST_F(RendererRegressionTests, ClipPathViewBoxOnViewportElementKeepsTheViewport
   }
 }
 
+// A marker in strokeWidth units follows the painted width of a non-scaling stroke, in any chain of
+// transforms and viewports between the shape and the canvas.
+TEST_F(RendererRegressionTests, NonScalingStrokeKeepsStrokeWidthMarkersUnscaled) {
+  struct MarkerCase {
+    std::string_view name;
+    std::string_view content;
+    std::string_view expectedShape = R"svg(<rect x="8" y="20" width="24" height="24"
+                                             fill="green"/>)svg";
+    std::string_view viewBox = "0 0 64 64";
+  };
+  constexpr std::string_view kMarkers = R"svg(
+      <marker id="m" refY="3" markerWidth="6" markerHeight="6" overflow="visible">
+        <rect width="6" height="6" fill="green"/>
+      </marker>
+      <marker id="userSpace" refY="3" markerWidth="6" markerHeight="6"
+              markerUnits="userSpaceOnUse" overflow="visible">
+        <rect width="6" height="6" fill="green"/>
+      </marker>
+      <marker id="tall" refY="4" markerWidth="2" markerHeight="8" overflow="visible">
+        <rect width="2" height="8" fill="green"/>
+      </marker>
+      <defs>
+        <line id="line" x1="2" y1="8" x2="6" y2="8" vector-effect="non-scaling-stroke"
+              stroke="red" stroke-width="4" marker-start="url(#m)"/>
+      </defs>)svg";
+
+  for (const MarkerCase& testCase : {
+           MarkerCase{.name = "scaled_up",
+                      .content = R"svg(<use href="#line" transform="scale(4)"/>)svg"},
+           MarkerCase{.name = "scaled_down",
+                      .content = R"svg(<line x1="32" y1="128" x2="96" y2="128"
+                          vector-effect="non-scaling-stroke" stroke="red" stroke-width="4"
+                          marker-start="url(#m)" transform="scale(0.25)"/>)svg"},
+           MarkerCase{.name = "turned",
+                      .content = R"svg(<use href="#line" transform="matrix(0 4 -4 0 64 0)"/>)svg",
+                      .expectedShape = R"svg(<rect x="20" y="8" width="24" height="24"
+                                               fill="green"/>)svg"},
+           MarkerCase{.name = "root_view_box",
+                      .content = R"svg(<use href="#line"/>)svg",
+                      .viewBox = "0 0 16 16"},
+           MarkerCase{.name = "nested_svg",
+                      .content = R"svg(<svg width="32" height="32" viewBox="0 0 16 16">
+                          <use href="#line"/></svg>)svg",
+                      .viewBox = "0 0 32 32"},
+           // The axis scales 7 and 1 average to their root mean square, 5, so the marker is 4 by 16
+           // user units.
+           MarkerCase{.name = "uneven",
+                      .content = R"svg(<line x1="1" y1="32" x2="4" y2="32"
+                          vector-effect="non-scaling-stroke" stroke="red" stroke-width="10"
+                          marker-start="url(#tall)" transform="scale(7 1)"/>)svg",
+                      .expectedShape = R"svg(<rect x="7" y="24" width="28" height="16"
+                                               fill="green"/>)svg"},
+           // Marker units in user space do not depend on the stroke.
+           MarkerCase{.name = "user_space_on_use",
+                      .content = R"svg(<line x1="2" y1="8" x2="6" y2="8"
+                          vector-effect="non-scaling-stroke" stroke="red" stroke-width="4"
+                          marker-start="url(#userSpace)" transform="scale(4)"/>)svg"},
+       }) {
+    SCOPED_TRACE(testCase.name);
+    const std::string root =
+        R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64")svg";
+    editor::tests::CompareBitmapToBitmap(
+        RenderFullSvgDocument64(root + " viewBox=\"" + std::string(testCase.viewBox) + "\">" +
+                                std::string(kMarkers) + std::string(testCase.content) + "</svg>"),
+        RenderFullSvgDocument64(root + " viewBox=\"0 0 64 64\">" +
+                                std::string(testCase.expectedShape) + "</svg>"),
+        "non_scaling_stroke_marker_" + std::string(testCase.name),
+        editor::tests::PixelmatchIdentityParams());
+  }
+}
+
 }  // namespace
 }  // namespace donner::svg
