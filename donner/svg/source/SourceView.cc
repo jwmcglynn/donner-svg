@@ -134,9 +134,11 @@ struct LengthAssigner {
     }
   }
 
-  /// Give the nodes from references at the cursor no bytes, and go behind them.
-  void passEntityExpandedNodes() {
-    while (cursorNext != entt::null && isEntityExpandedNode(cursorNext)) {
+  /// Give the nodes from references at the cursor no bytes, and go behind them. With \p withText,
+  /// the same for the texts between and behind them.
+  void passEntityExpandedNodes(bool withText = false) {
+    while (cursorNext != entt::null &&
+           (isEntityExpandedNode(cursorNext) || (withText && isDataNode(cursorNext)))) {
       hasEntityExpandedElements = true;
       zeroLengthsRecursive(cursorNext, /*fromEntityExpansion=*/true);
       cursorNext = nextXmlSibling(cursorNext);
@@ -212,8 +214,9 @@ struct LengthAssigner {
     registry.emplace_or_replace<SourceNodeLengths>(dataRun.back(),
                                                    SourceNodeLengths{.totalBytes = remaining});
     cursorNext = nextXmlSibling(dataRun.back());
-    // INVARIANT: References next to text belong to the text, so the nodes from them have no bytes.
-    passEntityExpandedNodes();
+    // INVARIANT: References next to text belong to the text, so the nodes from them have no bytes,
+    // and neither has the text behind them.
+    passEntityExpandedNodes(/*withText=*/true);
     popToNextSibling();
   }
 
