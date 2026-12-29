@@ -871,8 +871,9 @@ TEST(UndoParityTests, UndoKeepsTextThatTheDocumentCouldNotTake) {
   const std::string moved = h.textEditor_.getText();
   h.app_.setSelection(std::nullopt);
   svg::SVGDocument& document = h.app_.document().document();
-  document.setThreadingMode(svg::ThreadingMode::ConcurrentDom);
   {
+    // This thread reads the document beside another one, so an edit cannot wait and is refused.
+    const tests::HeldDocumentAccess render(document);
     const svg::DocumentReadAccess access = document.readAccess();
     h.typeBefore("blue", "dark");
   }
@@ -1282,44 +1283,42 @@ TEST(UndoParityTests, PasteOverALimitAndItsRemovalDuringOneRenderAreTwoSteps) {
   h.expectUndoAndRedoThrough({std::string(kParitySvg), pasted, std::string(kParitySvg)});
 }
 
-TEST(UndoParityTests, EditOnAThreadThatReadsTheDocumentIsRefused) {
+TEST(UndoParityTests, EditOnAReadingThreadNeedsToBeTheOnlyReader) {
   if (!kThreadingEnabled) {
     GTEST_SKIP() << "Reading from two threads needs a build with threading";
   }
-  // Waiting for write access would never end here, because this thread itself holds read access.
-  for (const bool otherReader : {false, true}) {
-    SCOPED_TRACE(otherReader ? "another thread reads too" : "no other reader");
-    UndoParityHarness h;
-    svg::SVGDocument& document = h.app_.document().document();
-    std::optional<tests::HeldDocumentAccess> render;
-    if (otherReader) {
-      render.emplace(document);
-    } else {
-      document.setThreadingMode(svg::ThreadingMode::ConcurrentDom);
-    }
-    const std::size_t offset = kParitySvg.find("blue");
-    const svg::source::SourceEdit edit{.start = offset, .end = offset, .replacement = "dark"};
+  const std::string edited = InsertedBefore(std::string(kParitySvg), "blue", "dark");
+  const std::size_t offset = kParitySvg.find("blue");
+  const svg::source::SourceEdit edit{.start = offset, .end = offset, .replacement = "dark"};
+  UndoParityHarness h;
+  svg::SVGDocument& document = h.app_.document().document();
+  std::optional<tests::HeldDocumentAccess> render;
+  render.emplace(document);
+  {
+    const svg::DocumentReadAccess access = document.readAccess();
+    // Waiting for write access would never end here, because this thread itself holds read access.
+    const svg::source::SourceEditResult refused = h.app_.document().sourceView().applyEdit(edit);
+    EXPECT_TRUE(refused.refused);
+    EXPECT_FALSE(refused.accepted);
+    EXPECT_THAT(refused.failureReason,
+                Eq(svg::source::SourceEditFailureReason::LockedByCurrentThreadReader));
+    ASSERT_THAT(refused.diagnostic, Ne(std::nullopt));
+    EXPECT_THAT(std::string_view(refused.diagnostic->reason), Ne(""));
+    EXPECT_THAT(h.app_.document().sourceText(), Eq(kParitySvg));
+    h.expectPane(kParitySvg);
+    EXPECT_FALSE(h.app_.document().hasDrafts());
 
-    {
-      const svg::DocumentReadAccess access = document.readAccess();
-      const svg::source::SourceEditResult result = h.app_.document().sourceView().applyEdit(edit);
-      EXPECT_TRUE(result.refused);
-      EXPECT_FALSE(result.accepted);
-      EXPECT_THAT(result.diagnostic, Ne(std::nullopt));
-      if (result.diagnostic.has_value()) {
-        EXPECT_THAT(std::string_view(result.diagnostic->reason), Ne(""));
-      }
-      EXPECT_THAT(h.app_.document().sourceText(), Eq(kParitySvg));
-      h.expectPane(kParitySvg);
-      EXPECT_FALSE(h.app_.document().hasDrafts());
-    }
     render.reset();
 
-    // The refusal leaves nothing behind that stops the same edit later.
-    EXPECT_TRUE(h.app_.document().sourceView().applyEdit(edit).accepted);
-    EXPECT_THAT(h.app_.document().sourceText(),
-                Eq(InsertedBefore(std::string(kParitySvg), "blue", "dark")));
+    // The refusal leaves nothing behind that stops the same edit when no other thread reads.
+    const svg::source::SourceEditResult accepted = h.app_.document().sourceView().applyEdit(edit);
+    EXPECT_TRUE(accepted.accepted);
+    EXPECT_FALSE(accepted.refused);
+    EXPECT_THAT(h.app_.document().sourceText(), Eq(edited));
+    EXPECT_FALSE(h.app_.document().hasDrafts());
   }
+  // The thread still has the access that it had before the edit, and gives it back.
+  EXPECT_TRUE(document.tryWriteAccess().has_value());
 }
 
 TEST(UndoParityTests, StepThatDoesNotMatchTheTextDoesNotBlockTheOthers) {
