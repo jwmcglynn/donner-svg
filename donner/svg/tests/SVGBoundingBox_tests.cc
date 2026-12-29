@@ -330,6 +330,102 @@ TEST(SVGBoundingBoxTests, MarkersOption) {
   EXPECT_THAT(Graphics(document, "#group").getBBox({.markers = true}), IsBox(100, 94, 56, 12));
 }
 
+// A marker in strokeWidth units is 6 painted stroke widths wide, and a non-scaling stroke is
+// painted 4 canvas pixels wide under any transform. The boxes are in the user space of the element.
+TEST(SVGBoundingBoxTests, MarkersOfNonScalingStrokes) {
+  SVGDocument document = ParseDocument(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="200" height="200">
+      <marker id="m" markerWidth="6" markerHeight="6" refY="3">
+        <rect width="6" height="6" />
+      </marker>
+      <marker id="userSpace" markerWidth="6" markerHeight="6" refY="3"
+              markerUnits="userSpaceOnUse">
+        <rect width="6" height="6" />
+      </marker>
+      <defs>
+        <line id="line" x1="2" y1="8" x2="6" y2="8" vector-effect="non-scaling-stroke"
+              stroke-width="4" marker-start="url(#m)" />
+      </defs>
+      <g stroke-width="4" marker-start="url(#m)">
+        <line id="scaling" x1="2" y1="8" x2="6" y2="8" transform="scale(4)" />
+        <line id="up" x1="2" y1="8" x2="6" y2="8" vector-effect="non-scaling-stroke"
+              transform="scale(4)" />
+        <line id="down" x1="32" y1="128" x2="96" y2="128" vector-effect="non-scaling-stroke"
+              transform="scale(0.25)" />
+        <line id="uneven" x1="1" y1="32" x2="4" y2="32" vector-effect="non-scaling-stroke"
+              stroke-width="10" transform="scale(7 1)" />
+        <line id="turned" x1="2" y1="8" x2="6" y2="8" vector-effect="non-scaling-stroke"
+              transform="matrix(0 4 -4 0 100 0)" />
+        <line id="flat" x1="2" y1="8" x2="6" y2="8" vector-effect="non-scaling-stroke"
+              transform="scale(4 0)" />
+        <line id="userSpaceMarker" x1="2" y1="8" x2="6" y2="8" vector-effect="non-scaling-stroke"
+              marker-start="url(#userSpace)" transform="scale(4)" />
+      </g>
+      <use id="instance" href="#line" x="10" transform="scale(4)" />
+      <g id="group" transform="scale(2)"><g transform="scale(2)"><use href="#line" /></g></g>
+    </svg>
+  )svg");
+  const auto markerBox = [&](std::string_view selector) {
+    return Graphics(document, selector).getBBox({.fill = false, .markers = true});
+  };
+
+  EXPECT_THAT(markerBox("#scaling"), IsBox(2, -4, 24, 24));
+  EXPECT_THAT(markerBox("#up"), IsBox(2, 5, 6, 6));
+  EXPECT_THAT(markerBox("#down"), IsBox(32, 80, 96, 96));
+  // The axis scales 7 and 1 average to their root mean square, 5.
+  EXPECT_THAT(markerBox("#uneven"), IsBox(1, 26, 12, 12));
+  EXPECT_THAT(markerBox("#turned"), IsBox(2, 5, 6, 6));
+  // A shape whose transform has no inverse is not rendered, and no marker size fits its stroke.
+  EXPECT_THAT(markerBox("#flat"), IsBox(0, 0, 0, 0));
+  EXPECT_THAT(markerBox("#userSpaceMarker"), IsBox(2, 5, 6, 6));
+  // The box of a `use` is in the space that its `x` translates.
+  EXPECT_THAT(markerBox("#instance"), IsBox(12, 5, 6, 6));
+  // The scales of the group and its child both apply, but the box is in the space of the group.
+  EXPECT_THAT(markerBox("#group"), IsBox(4, 10, 12, 12));
+}
+
+// The viewBox of the outermost svg is part of the transform to the host coordinate space.
+TEST(SVGBoundingBoxTests, MarkersOfNonScalingStrokesUnderViewBoxes) {
+  SVGDocument document = ParseDocument(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="200" height="200" viewBox="0 0 100 100">
+      <marker id="m" markerWidth="6" markerHeight="6" refY="3">
+        <rect width="6" height="6" />
+      </marker>
+      <g stroke-width="4" marker-start="url(#m)">
+        <line id="outer" x1="2" y1="8" x2="6" y2="8" vector-effect="non-scaling-stroke" />
+        <svg width="100" height="100" viewBox="0 0 50 50">
+          <line id="inner" x1="2" y1="8" x2="6" y2="8" vector-effect="non-scaling-stroke" />
+        </svg>
+      </g>
+    </svg>
+  )svg");
+  const SVGBoundingBoxOptions markersOnly{.fill = false, .markers = true};
+
+  EXPECT_THAT(Graphics(document, "#outer").getBBox(markersOnly), IsBox(2, 2, 12, 12));
+  EXPECT_THAT(Graphics(document, "#inner").getBBox(markersOnly), IsBox(2, 5, 6, 6));
+}
+
+// The renderer strokes marker content in the coordinates of the marker, so the transform of the
+// shape with the outer marker does not change the size of the inner marker in them.
+TEST(SVGBoundingBoxTests, MarkersOfNonScalingStrokesInsideMarkers) {
+  SVGDocument document = ParseDocument(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="200" height="200">
+      <marker id="inner" markerWidth="1" markerHeight="2">
+        <rect width="1" height="2" />
+      </marker>
+      <marker id="outer" markerWidth="12" markerHeight="12" markerUnits="userSpaceOnUse">
+        <path d="M1 1H2" transform="scale(2)" vector-effect="non-scaling-stroke" stroke-width="4"
+              marker-start="url(#inner)" />
+      </marker>
+      <path id="shape" d="M2 4H4" transform="scale(4)" marker-start="url(#outer)" />
+    </svg>
+  )svg");
+
+  // The inner marker is 4 by 8 units at (2, 2) in the outer one, which is at (2, 4).
+  EXPECT_THAT(Graphics(document, "#shape").getBBox({.fill = false, .markers = true}),
+              IsBox(4, 6, 4, 8));
+}
+
 // The markers of a path of one moveto alone are the only part of it with an area.
 TEST(SVGBoundingBoxTests, MarkersOfOneMoveToAlone) {
   SVGDocument document = ParseDocument(R"svg(
