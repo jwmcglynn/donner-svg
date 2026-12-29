@@ -1580,10 +1580,22 @@ EntityHandle NextSiblingOutside(Registry& reg, Entity entity,
 /// Refuse \p replacements if one is not a new element, is given twice, or contains the place of
 /// another one.
 Expected<void, DomError> CheckReplacements(
-    Entity documentElement, std::span<const SourceView::ElementReplacement> replacements) {
+    const SourceViewImpl& impl, std::span<const SourceView::ElementReplacement> replacements) {
   const auto refuse = [](std::string_view message) {
     return Unexpected(DomError{DomErrorType::HierarchyRequestError, RcString(message)});
   };
+  // INVARIANT: Compare the documents first. An entity means nothing in another document.
+  const Registry* registry = &impl.registry();
+  for (const SourceView::ElementReplacement& entry : replacements) {
+    for (const SVGElement* element : {&entry.parent, &entry.original, &entry.replacement}) {
+      if (element->unsafeEntityHandle().registry() != registry) {
+        return Unexpected(
+            DomError{DomErrorType::WrongDocumentError,
+                     RcString("An element of a replacement belongs to another document")});
+      }
+    }
+  }
+  const Entity documentElement = impl.rootEntity();
   std::unordered_set<Entity> inserted;
   for (const SourceView::ElementReplacement& entry : replacements) {
     const Entity entity = entry.replacement.unsafeEntityHandle().entity();
@@ -1614,7 +1626,7 @@ Expected<void, DomError> SourceView::replaceElements(
   if (!access.has_value()) {
     return Unexpected(DomError{DomErrorType::InvalidStateError, RcString(kLockedForReading)});
   }
-  if (Expected<void, DomError> checked = CheckReplacements(impl_->rootEntity(), replacements);
+  if (Expected<void, DomError> checked = CheckReplacements(*impl_, replacements);
       !checked.has_value()) {
     return checked;
   }
