@@ -10,6 +10,8 @@
 
 #include "donner/base/Utils.h"
 #include "donner/svg/DocumentState.h"
+#include "donner/svg/SVGDocument.h"
+#include "donner/svg/components/animation/AnimationSystem.h"
 #include "donner/svg/components/events/EventListeners.h"
 
 namespace donner::svg {
@@ -39,6 +41,7 @@ void DomEvent::stopImmediatePropagation() {
 void DomEvent::preventDefault() {
   if (init_.cancelable && !inPassiveListener_) {
     defaultPrevented_ = true;
+    preventedByCurrent_ = true;
   }
 }
 
@@ -101,6 +104,10 @@ std::vector<DomEvent::Step> DomEvent::path(DocumentState& documentState,
                                            std::span<const Scope> scopes) const {
   const DocumentReadAccess access = documentState.read();
   Registry& registry = access.registry();
+  const bool animates = components::AnimationSystem().mayWaitForEvent(registry, type_);
+  if (!animates && !components::HasEventListeners(registry)) {
+    return {};
+  }
   std::vector<std::pair<Entity, const Scope*>> targets;
   for (const Scope& scope : scopes) {
     for (const SVGElement& element : scope.instances) {
@@ -115,7 +122,7 @@ std::vector<DomEvent::Step> DomEvent::path(DocumentState& documentState,
   std::vector<Step> result;
   // INVARIANT: Keep the elements that have no listener if any other has one. That listener can add
   // more to them, which run if the event has not been there yet.
-  if (std::ranges::any_of(targets, [&](const auto& target) {
+  if (animates || std::ranges::any_of(targets, [&](const auto& target) {
         return components::HasEventListener(registry, target.first, type_);
       })) {
     for (const auto& [entity, scope] : targets) {
@@ -151,15 +158,26 @@ Expected<bool, DomError> DomEvent::dispatch(SVGDocumentHandle documentState,
   input_ = std::move(input);
   // SPEC: DOM, section 2.9 (Dispatching events): all capturing listeners run before the others,
   // also at the target. A `<use>` element is a target too if the event is for its content.
-  for (const Step& step : steps | std::views::reverse) {
+  std::vector<bool> prevented(steps.size());
+  for (std::size_t i = steps.size(); i > 0; --i) {
+    const Step& step = steps[i - 1];
     phase_ = step.current == step.target ? Phase::AtTarget : Phase::Capturing;
-    invoke(*documentState, step, /*capture=*/true);
+    prevented[i - 1] = invoke(*documentState, step, /*capture=*/true);
   }
-  for (const Step& step : steps) {
+  std::vector<SVGElement> observed;
+  for (std::size_t i = 0; i < steps.size(); ++i) {
+    const Step& step = steps[i];
     const bool atTarget = step.current == step.target;
-    if (atTarget || init_.bubbles) {
+    // SPEC: SVG 2, section 15.2 (Supported events): animations get an event only in the bubbling
+    // and target phases.
+    if (!propagationStopped_ && (atTarget || init_.bubbles)) {
       phase_ = atTarget ? Phase::AtTarget : Phase::Bubbling;
-      invoke(*documentState, step, /*capture=*/false);
+      const bool preventedNow = invoke(*documentState, step, /*capture=*/false);
+      // SPEC: SVG 2, section 15.5.2 (Event processing): no animation gets the event at an element
+      // that has a listener which called preventDefault().
+      if (step.current && !prevented[i] && !preventedNow) {
+        observed.push_back(*step.current);
+      }
     }
   }
 
@@ -171,12 +189,19 @@ Expected<bool, DomError> DomEvent::dispatch(SVGDocumentHandle documentState,
   input_.reset();
   propagationStopped_ = false;
   immediatePropagationStopped_ = false;
+  // INVARIANT: Animations get the event after the listeners, but at the elements that were found
+  // before them. A listener can move or remove the target.
+  if (!observed.empty()) {
+    SVGDocument::CreateFromHandle(std::move(documentState))
+        .dispatchAnimationEventToPath(type_, observed);
+  }
   return !defaultPrevented_;
 }
 
-void DomEvent::invoke(DocumentState& documentState, const Step& step, bool capture) {
+bool DomEvent::invoke(DocumentState& documentState, const Step& step, bool capture) {
+  preventedByCurrent_ = false;
   if (propagationStopped_) {
-    return;
+    return false;
   }
   target_ = step.target;
   init_.relatedTarget = step.relatedTarget;
@@ -204,9 +229,10 @@ void DomEvent::invoke(DocumentState& documentState, const Step& step, bool captu
     listener->callback(*this);
     inPassiveListener_ = false;
     if (immediatePropagationStopped_) {
-      return;
+      break;
     }
   }
+  return preventedByCurrent_;
 }
 
 std::ostream& operator<<(std::ostream& os, DomEvent::Phase phase) {

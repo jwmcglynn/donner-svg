@@ -11,6 +11,7 @@
 #include "donner/svg/DonnerController.h"
 #include "donner/svg/components/NodeLifetimeComponent.h"
 #include "donner/svg/components/accessibility/AccessibilitySystem.h"
+#include "donner/svg/components/resources/ResourceManagerContext.h"
 #include "donner/svg/renderer/AnimationPresentation.h"
 #include "donner/svg/renderer/RenderingContext.h"
 
@@ -295,36 +296,13 @@ bool DonnerController::send(std::string_view type, const EventTarget& target, Do
   return send(type, scopes, std::move(init));
 }
 
-std::vector<SVGElement> DonnerController::AnimationPath(std::span<const DomEvent::Scope> scopes,
-                                                        bool bubbles) {
-  std::vector<SVGElement> result;
-  for (const DomEvent::Scope& scope : scopes) {
-    result.insert(result.end(), scope.instances.begin(), scope.instances.end());
-  }
-  const DomEvent::Scope& outermost = scopes.back();
-  if (!outermost.instances.empty()) {
-    // INVARIANT: This event stays in the instance, so it does not reach the rest of the document.
-    return bubbles ? result : std::vector<SVGElement>{result.front()};
-  }
-  const std::vector<SVGElement> elements = bubbles
-                                               ? InclusiveAncestors(outermost.target.value())
-                                               : std::vector<SVGElement>{outermost.target.value()};
-  result.insert(result.end(), elements.begin(), elements.end());
-  return result;
-}
-
 bool DonnerController::send(std::string_view type, std::span<const DomEvent::Scope> scopes,
                             DomEventInit init) {
   if (scopes.empty()) {
     return true;
   }
-  // INVARIANT: Find the path before the listeners run. They can move or remove the target, and
-  // animations have to get the event at the same elements as listeners.
-  const std::vector<SVGElement> path = AnimationPath(scopes, init.bubbles);
   DomEvent event(type, std::move(init));
-  const bool allowed = event.dispatch(document_.handle(), scopes, input_).value();
-  document_.dispatchAnimationEventToPath(type, path);
-  return allowed;
+  return event.dispatch(document_.handle(), scopes, input_).value();
 }
 
 void DonnerController::sendMove(std::string_view type, const EventTarget& target,
@@ -355,10 +333,11 @@ void DonnerController::sendBoundaryEvents(std::string_view prefix, const Pointer
                                           const DomPointerData& pointer) {
   const EventTarget from = fromPath.target();
   const EventTarget to = toPath.target();
-  const bool wasRemoved = fromPath.hasLostTarget(from);
-  const bool isSameElement = from.element == to.element;
-  const bool isSameTarget = isSameElement && from.instances == to.instances;
-  if (isSameTarget && !wasRemoved) {
+  const bool isSameTarget = from.element == to.element && from.instances == to.instances;
+  const bool stays = isSameTarget && !fromPath.hasLostTarget(from);
+  // INVARIANT: Compare the saved paths too. If the element got another parent, the pointer is still
+  // in it, but left the old parent and entered the new one.
+  if (stays && fromPath.instances == toPath.instances && fromPath.elements == toPath.elements) {
     return;
   }
 
@@ -378,13 +357,15 @@ void DonnerController::sendBoundaryEvents(std::string_view prefix, const Pointer
     sendMove(name("out"), from, to, bubbling);
   }
   sendMoveToEach(name("leave"), fromPath.targetsOutside(toPath), to, notBubbling);
-  // INVARIANT: Find the target again, because the listeners above can remove it. The pointer is
-  // then in the nearest ancestor that is left, which can also be the element that it came from.
-  const EventTarget over = toPath.target();
-  if (over.element == from.element && over.instances == from.instances) {
-    send(name("over"), over, BubblingInit(pointer, from.element));
-  } else {
-    sendMove(name("over"), over, from, bubbling);
+  if (!stays) {
+    // INVARIANT: Find the target again, because the listeners above can remove it. The pointer is
+    // then in the nearest ancestor that is left, which can also be the element that it came from.
+    const EventTarget over = toPath.target();
+    if (over.element == from.element && over.instances == from.instances) {
+      send(name("over"), over, BubblingInit(pointer, from.element));
+    } else {
+      sendMove(name("over"), over, from, bubbling);
+    }
   }
   sendMoveToEach(name("enter"), entered, from, notBubbling);
 }
@@ -455,7 +436,8 @@ bool DonnerController::sendActionEvents(PointerAction action, const PointerInput
 
 DonnerController::PointerEventResult DonnerController::dispatchPointerEvent(
     PointerAction action, const Vector2d& point, const PointerInput& input) {
-  if (IsButtonAction(action) && (input.button < 0 || input.button >= kButtonCount)) {
+  if (!acceptsInput() ||
+      (IsButtonAction(action) && (input.button < 0 || input.button >= kButtonCount))) {
     return PointerEventResult();
   }
 
@@ -580,6 +562,9 @@ void DonnerController::sendClick(const PointerChange& change, const PointerInput
 
 bool DonnerController::dispatchWheelEvent(const Vector2d& point, const Vector2d& delta,
                                           const PointerInput& input) {
+  if (!acceptsInput()) {
+    return true;
+  }
   DomPointerData data = MakePointerData(document_, point, input);
   data.delta = delta;
   if (const auto it = pointers_.find(input.pointerId); it != pointers_.end()) {
@@ -589,9 +574,15 @@ bool DonnerController::dispatchWheelEvent(const Vector2d& point, const Vector2d&
   return send("wheel", pathAt(point).target(), BubblingInit(data));
 }
 
+bool DonnerController::acceptsInput() const {
+  const DocumentReadAccess access = document_.readAccess();
+  return access.registry().ctx().get<components::ResourceManagerContext>().processingMode() ==
+         ProcessingMode::DynamicInteractive;
+}
+
 bool DonnerController::canFocus(const SVGElement& element) const {
-  return element.belongsToRegistry(&document_.handle()->registry()) && IsAttached(element) &&
-         (IsFocusable(element) || element == document_.svgElement());
+  return acceptsInput() && element.belongsToRegistry(&document_.handle()->registry()) &&
+         IsAttached(element) && (IsFocusable(element) || element == document_.svgElement());
 }
 
 bool DonnerController::focus(const SVGElement& element) {

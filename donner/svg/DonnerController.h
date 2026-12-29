@@ -308,6 +308,10 @@ public:
    * first, then the `<use>` element and its ancestors. \ref DomEvent::currentTarget is then the
    * referenced element itself, so changing it changes every instance.
    *
+   * Nothing is sent if the \ref ProcessingMode of the document is not
+   * \ref ProcessingMode::DynamicInteractive. This also applies to \ref dispatchWheelEvent and
+   * \ref focus.
+   *
    * Pressing a button moves the focus as \ref focus does, to the nearest element that can take it.
    * A listener prevents this through `mousedown` or `pointerdown`. Preventing `pointerdown` also
    * prevents the `mousedown`, `mousemove` and `mouseup` events until all buttons are up, but not
@@ -323,7 +327,6 @@ public:
    * - Inside an instance of a `<use>` element, only the `<use>` and its ancestors can take the
    *   focus. If an element in an instance is removed and the pointer is then over its parent, the
    *   `<use>` receives another `mouseover`.
-   * - \ref DomEvent::stopPropagation does not stop declarative animations that wait for the event.
    * - An element that was removed and inserted again before the next action counts as if it had
    *   stayed.
    * - If a listener sends an action of the same pointer, the remaining events of the first action
@@ -483,15 +486,6 @@ private:
   PointerPath pathAt(const Vector2d& point);
 
   /**
-   * Get the elements at which declarative animations get an event.
-   *
-   * @param scopes Where the event is sent, not empty.
-   * @param bubbles Whether the event bubbles.
-   */
-  static std::vector<SVGElement> AnimationPath(std::span<const DomEvent::Scope> scopes,
-                                               bool bubbles);
-
-  /**
    * Send one event to listeners and to the declarative animations that wait for it.
    *
    * @param type Name of the event.
@@ -561,6 +555,9 @@ private:
 
   /// Move the focus to \p next, or take it away if empty, and send the events for it.
   void moveFocus(const std::optional<SVGElement>& next);
+
+  /// Return whether the document takes input, which depends on its \ref ProcessingMode.
+  bool acceptsInput() const;
 
   /// Return whether \ref focus can give the focus to an element now.
   bool canFocus(const SVGElement& element) const;

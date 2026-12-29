@@ -131,6 +131,15 @@ public:
                      double documentTime, std::span<const Entity> instancePath = {});
 
   /**
+   * Return whether an animation may wait for an event with this name. This only looks for
+   * the name in `begin` and `end`, not at which element the animation waits.
+   *
+   * @param registry Document storage.
+   * @param name Event name.
+   */
+  bool mayWaitForEvent(const Registry& registry, std::string_view name) const;
+
+  /**
    * Deliver an event to declarative timing, for a path that was found before. An ID in a timing
    * value, as in `begin="button.click"`, stands for the element of the document that has this ID
    * now. An element that was removed since matches no ID.
