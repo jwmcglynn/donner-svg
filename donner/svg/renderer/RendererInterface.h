@@ -1799,6 +1799,14 @@ public:
   /// Shared per-frame CSS mask rasterization work budget for this renderer family, when supported.
   [[nodiscard]] virtual RendererCssMaskWorkBudget* cssMaskWorkBudget() { return nullptr; }
 
+  /// Counts content that the caller cannot draw as a refusal of \ref cssMaskWorkBudget, so a mask
+  /// that is open now does not show what the content hides. A snapshot counts it in each replay.
+  virtual void recordLostContent() {
+    if (RendererCssMaskWorkBudget* budget = cssMaskWorkBudget()) {
+      budget->recordRefusal();
+    }
+  }
+
   /// Cause the next local filter raster allocation to fail in a boundary test.
   virtual void injectFilterLocalRasterAllocationFailureForTesting() {}
 

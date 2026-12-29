@@ -92,6 +92,9 @@ struct PushMaskCompositeLayerCommand {
 
 struct PopMaskCompositeLayerCommand {};
 
+/// Content that the driver could not draw.
+struct RecordLostContentCommand {};
+
 struct BeginPatternTileCommand {
   Box2d tileRect;
   Transform2d targetFromPattern;
@@ -192,8 +195,9 @@ using RenderCommand =
                  PopIsolatedLayerCommand, PushFilterLayerCommand, PopFilterLayerCommand,
                  PushMaskCommand, TransitionMaskToContentCommand, PopMaskCommand,
                  PushMaskCompositeLayerCommand, PopMaskCompositeLayerCommand,
-                 BeginPatternTileCommand, EndPatternTileCommand, SetPaintCommand, DrawPathCommand,
-                 DrawRectCommand, DrawEllipseCommand, DrawImageCommand, DrawTextCommand>;
+                 RecordLostContentCommand, BeginPatternTileCommand, EndPatternTileCommand,
+                 SetPaintCommand, DrawPathCommand, DrawRectCommand, DrawEllipseCommand,
+                 DrawImageCommand, DrawTextCommand>;
 
 template <typename... Ts>
 struct Overloaded : Ts... {
@@ -730,6 +734,7 @@ void ReplayCommand(const RenderCommand& command, RendererInterface& renderer,
             renderer.pushMaskCompositeLayer(value.mode);
           },
           [&](const PopMaskCompositeLayerCommand&) { renderer.popMaskCompositeLayer(); },
+          [&](const RecordLostContentCommand&) { renderer.recordLostContent(); },
           [&](const BeginPatternTileCommand& value) { (void)value.begin(renderer); },
           [&](const EndPatternTileCommand& value) {
             renderer.endPatternTile(value.forStroke, value.spanSlot);
@@ -1561,6 +1566,12 @@ RendererFilterPreparationBudget* RenderSnapshotRecorder::filterPreparationBudget
 
 RendererCssMaskWorkBudget* RenderSnapshotRecorder::cssMaskWorkBudget() {
   return offscreenFactory_.cssMaskWorkBudget();
+}
+
+void RenderSnapshotRecorder::recordLostContent() {
+  RendererInterface::recordLostContent();
+  AppendSnapshotCommand(snapshot_.impl_->commands, snapshot_.impl_->maximumCommandCount,
+                        snapshot_.impl_->commandLimitExceeded, RecordLostContentCommand{});
 }
 
 std::unique_ptr<RendererInterface> RenderSnapshotRecorder::createOffscreenInstance() const {

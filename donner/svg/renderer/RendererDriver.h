@@ -1,6 +1,7 @@
 #pragma once
 /// @file
 
+#include <array>
 #include <cstdint>
 #include <functional>
 #include <memory>
@@ -772,7 +773,7 @@ private:
   /// Returns whether \p pattern has a tile with an area, and records a refusal if the size of the
   /// tile was lost, see \ref recordLostContent.
   bool admitPatternTile(const components::ComputedPatternComponent& pattern);
-  /// Counts a pattern that cannot be placed, or a text that is not drawn, as a refusal, so a mask
+  /// Tells the renderer that a pattern cannot be placed, or that a text is not drawn, so a mask
   /// that lost it hides its content.
   void recordLostContent();
   /// Surface-space bounds that a paint of an element can reach in a full draw of the frame.
@@ -797,19 +798,32 @@ private:
                      const components::PaintResolvedReference& ref, bool forStroke,
                      std::optional<std::uint64_t> spanSlot);
 
+  /// Which patterns of an instance with text something shows.
+  struct ShownTextPatterns {
+    std::array<bool, 2> own = {};  ///< Those of its fill and of its stroke.
+    std::vector<bool> spans;       ///< Those of its `spanPatternPaints`.
+  };
+  /// Finds the patterns that the glyphs, the decorations and the filter of \p instance show.
+  /// Returns nullopt if it has no text or no pattern.
+  std::optional<ShownTextPatterns> shownTextPatterns(
+      Registry& registry, const components::RenderingInstanceComponent& instance, bool drawsElement,
+      const std::function<bool()>& shouldCancel);
+
   /**
    * Render the pattern tiles \p instance paints with before its draw: those of its own fill and
-   * stroke, and, when \p drawsElement, those of its text spans' own patterns. A pattern that a
-   * shape does not show is skipped instead, so the view stays in step with the instances and no
-   * tile is left staged for a later draw.
+   * stroke, and those of its text spans' own patterns. A pattern that nothing in a shape or a text
+   * shows is skipped instead, so the view stays in step with the instances and no tile is left
+   * staged for a later draw.
    *
    * Call this and set the paint before pushing the filter stages of \p instance. The `FillPaint`
    * and `StrokePaint` inputs of a filter then rasterize the resolved paint across the filter
    * region.
+   *
+   * @param shouldCancel Polled while a text is prepared.
    */
   void renderPaintPatterns(RenderingInstanceView& view, Registry& registry,
                            const components::RenderingInstanceComponent& instance,
-                           bool drawsElement);
+                           bool drawsElement, const std::function<bool()>& shouldCancel = {});
 
   /// Skip the tile content of the pattern \p ref names when it lies ahead of \p instance.
   void skipPatternContent(RenderingInstanceView& view, Registry& registry,

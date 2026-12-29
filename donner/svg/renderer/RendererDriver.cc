@@ -3118,6 +3118,10 @@ bool ReserveLocalTextCopy(const components::ComputedTextComponent& text,
   return true;
 }
 
+/// Takes the spans that an instance draws, and how it draws them.
+using InstanceTextVisitor =
+    std::function<void(const components::ComputedTextComponent& text, const TextParams& params)>;
+
 #ifdef DONNER_TEXT_ENABLED
 /// The laid-out runs for @p textRootHandle: its cached geometry when that is current for the fonts
 /// lent now, otherwise a fresh layout.
@@ -3237,13 +3241,13 @@ void PrepareTextRoot(Registry& registry, EntityHandle textRootHandle,
   preparedRoot.prepared = true;
 }
 
-bool DrawPreparedInstanceText(RendererInterface& renderer, Registry& registry,
-                              const components::RenderingInstanceComponent& instance,
-                              Entity textRootEntity, EntityHandle textRootHandle,
-                              components::ComputedTextComponent& text, const PaintParams& paint,
-                              double strokeLengthScale, bool spansHaveOwnEffectInstances,
-                              TextParams& textParams, RendererDriverTextFrameCache& textFrameCache,
-                              RendererDriver::TextPreparationStats& textPreparationStats) {
+bool VisitPreparedInstanceText(const InstanceTextVisitor& visit, Registry& registry,
+                               const components::RenderingInstanceComponent& instance,
+                               Entity textRootEntity, EntityHandle textRootHandle,
+                               components::ComputedTextComponent& text, const PaintParams& paint,
+                               double strokeLengthScale, bool spansHaveOwnEffectInstances,
+                               TextParams& textParams, RendererDriverTextFrameCache& textFrameCache,
+                               RendererDriver::TextPreparationStats& textPreparationStats) {
   if (!spansHaveOwnEffectInstances || !registry.ctx().contains<TextEngine>()) {
     return false;
   }
@@ -3275,7 +3279,7 @@ bool DrawPreparedInstanceText(RendererInterface& renderer, Registry& registry,
   }
   textParams.preparedTextDraw = group.prepared;
   textParams.svgGlyphSelector = preparedRoot.svgGlyphs;
-  renderer.drawText(registry, group.text, textParams);
+  visit(group.text, textParams);
   return true;
 }
 #endif
@@ -3302,9 +3306,9 @@ bool NeedsLocalTextCopy(const components::ComputedTextComponent& text,
 }
 
 /**
- * @brief Draw the spans of \p textRootEntity that \p instance is responsible for.
+ * @brief Prepares the spans of \p textRootEntity that \p instance is responsible for.
  *
- * @param renderer Backend to emit the draw to.
+ * @param visit Called with the spans, unless the instance draws no text.
  * @param registry The registry to query.
  * @param instance The rendering instance being drawn.
  * @param entity Entity owning the instance, for font dependency capture.
@@ -3315,12 +3319,12 @@ bool NeedsLocalTextCopy(const components::ComputedTextComponent& text,
  * @param textPreparationStats Counter evidence for full-span style work.
  * @param shouldCancel Polled during glyph preparation and offscreen drawing.
  */
-void DrawInstanceText(RendererInterface& renderer, Registry& registry,
-                      const components::RenderingInstanceComponent& instance, Entity entity,
-                      Entity textRootEntity, const components::ComputedStyleComponent& style,
-                      const PaintParams& paint, RendererDriverTextFrameCache& textFrameCache,
-                      RendererDriver::TextPreparationStats& textPreparationStats,
-                      const std::function<bool()>& shouldCancel) {
+void VisitInstanceText(const InstanceTextVisitor& visit, Registry& registry,
+                       const components::RenderingInstanceComponent& instance, Entity entity,
+                       Entity textRootEntity, const components::ComputedStyleComponent& style,
+                       const PaintParams& paint, RendererDriverTextFrameCache& textFrameCache,
+                       RendererDriver::TextPreparationStats& textPreparationStats,
+                       const std::function<bool()>& shouldCancel) {
   const EntityHandle textRootHandle(registry, textRootEntity);
   auto* text = textRootHandle.try_get<components::ComputedTextComponent>();
   if (text == nullptr) {
@@ -3347,9 +3351,9 @@ void DrawInstanceText(RendererInterface& renderer, Registry& registry,
   // spans to them would drop the spans from the copy.
   const bool spansHaveOwnEffectInstances = !instance.isShadow(registry);
 #ifdef DONNER_TEXT_ENABLED
-  if (DrawPreparedInstanceText(renderer, registry, instance, textRootEntity, textRootHandle, *text,
-                               paint, strokeLengthScale, spansHaveOwnEffectInstances, textParams,
-                               textFrameCache, textPreparationStats)) {
+  if (VisitPreparedInstanceText(visit, registry, instance, textRootEntity, textRootHandle, *text,
+                                paint, strokeLengthScale, spansHaveOwnEffectInstances, textParams,
+                                textFrameCache, textPreparationStats)) {
     return;
   }
 #else
@@ -3394,7 +3398,7 @@ void DrawInstanceText(RendererInterface& renderer, Registry& registry,
   if (IsDrawCancelled(shouldCancel)) {
     return;
   }
-  renderer.drawText(registry, *workingText, textParams);
+  visit(*workingText, textParams);
 }
 
 const components::ComputedSizedElementComponent* ResolveInstanceSizedElement(
@@ -4399,8 +4403,11 @@ void RendererDriver::drawElementContent(RenderingInstanceView& view, Registry& r
   } else if (const Entity textRootEntity = InstanceTextRootEntity(registry, instance);
              textRootEntity != entt::null) {
     textFrameCache_->lostText = false;
-    DrawInstanceText(renderer_, registry, instance, entity, textRootEntity, style, paint,
-                     *textFrameCache_, textPreparationStats_, shouldCancel);
+    const auto draw = [&](const components::ComputedTextComponent& text, const TextParams& params) {
+      renderer_.drawText(registry, text, params);
+    };
+    VisitInstanceText(draw, registry, instance, entity, textRootEntity, style, paint,
+                      *textFrameCache_, textPreparationStats_, shouldCancel);
     if (textFrameCache_->lostText) {
       recordLostContent();
     }
@@ -4609,7 +4616,7 @@ bool RendererDriver::drawPreparedEntityRange(Registry& registry, Entity firstEnt
     }
 
     const bool drawsElement = instance.visible && !filterHidesElement;
-    renderPaintPatterns(view, registry, instance, drawsElement);
+    renderPaintPatterns(view, registry, instance, drawsElement, cancelText);
 
     PaintParams paint = toPaintParams(registry, instance, style);
     applyDrawTimeContextRemaps(paint, instance);
@@ -6901,7 +6908,10 @@ bool RendererDriver::admitPatternTile(const components::ComputedPatternComponent
 }
 
 void RendererDriver::recordLostContent() {
-  cssMaskWorkBudget_->recordRefusal();
+  renderer_.recordLostContent();
+  if (cssMaskWorkBudget_ != renderer_.cssMaskWorkBudget()) {
+    cssMaskWorkBudget_->recordRefusal();
+  }
 }
 
 bool RendererDriver::drawPatternWindow(RenderingInstanceView& view, Registry& registry,
@@ -7062,10 +7072,71 @@ void RendererDriver::renderPattern(RenderingInstanceView& view, Registry& regist
 
 namespace {
 
-/// Whether something can show the pattern in the fill or stroke of \p instance. A pattern that no
-/// one sees is not rendered, so a mask loses nothing if its tile cannot be drawn. Only shapes are
-/// checked: a decoration in a text, or the content of a `<use>`, can show the tile of an instance
-/// that does not show it itself.
+/// The reference in \p paint if it names a pattern, or null.
+const components::PaintResolvedReference* PatternReference(
+    const components::ResolvedPaintServer& paint UTILS_LIFETIME_BOUND) {
+  const auto* ref = std::get_if<components::PaintResolvedReference>(&paint);
+  return ref != nullptr && ref->reference.handle &&
+                 ref->reference.handle.all_of<components::ComputedPatternComponent>()
+             ? ref
+             : nullptr;
+}
+
+/// Calls \p show for each pattern tile that the glyphs and decorations of span \p index of \p text
+/// show, with whether it is a stroke, and with its span pattern slot, or nullopt for the pattern of
+/// the element. The element has the paint \p paint.
+template <typename Show>
+void ForEachPatternShownBySpan(const PaintParams& paint,
+                               const components::ComputedTextComponent& text, std::size_t index,
+                               const Show& show) {
+  const components::ComputedTextComponent::TextSpan& span = text.spans[index];
+  const auto showIfVisible = [&](const components::ResolvedPaintServer& server, bool forStroke,
+                                 const std::optional<std::uint64_t>& slot, bool canLeaveMark) {
+    if (canLeaveMark && PatternReference(server) != nullptr) {
+      show(forStroke, slot);
+    }
+  };
+  showIfVisible(span.ownsFill() ? span.resolvedFill : paint.fill, /*forStroke=*/false,
+                span.fillPatternSlot, TextRunFillCanLeaveMark(paint, text, index));
+  showIfVisible(span.resolvedStroke, /*forStroke=*/true, span.strokePatternSlot,
+                span.strokeWidth > 0.0 && TextRunStrokeCanLeaveMark(paint, text, index));
+  if (span.decorations == nullptr) {
+    return;
+  }
+  for (const components::TextDecorationOrigin& decoration : span.decorations->origins()) {
+    showIfVisible(
+        decoration.fill, /*forStroke=*/false, decoration.fillPatternSlot,
+        CanLeaveMark(decoration.fill, paint.currentColor, decoration.fillOpacity * span.opacity));
+    showIfVisible(
+        decoration.stroke, /*forStroke=*/true, decoration.strokePatternSlot,
+        decoration.strokeWidth > 0.0 && CanLeaveMark(decoration.stroke, paint.currentColor,
+                                                     decoration.strokeOpacity * span.opacity));
+  }
+}
+
+/// \ref ForEachPatternShownBySpan for each span of \p text that has something to draw.
+template <typename Show>
+void ForEachPatternShownByText(const PaintParams& paint,
+                               const components::ComputedTextComponent& text, const Show& show) {
+  for (std::size_t i = 0; i < text.spans.size(); ++i) {
+    const components::ComputedTextComponent::TextSpan& span = text.spans[i];
+    if (span.end > span.start && !span.hidden && span.visibility == Visibility::Visible) {
+      ForEachPatternShownBySpan(paint, text, i, show);
+    }
+  }
+}
+
+/// Whether \p instance or a span of its text names a pattern.
+bool HasPattern(const components::RenderingInstanceComponent& instance) {
+  return PatternReference(instance.resolvedFill) != nullptr ||
+         PatternReference(instance.resolvedStroke) != nullptr ||
+         !instance.spanPatternPaints.empty();
+}
+
+/// Whether something can show the pattern in the fill or stroke of \p instance, which draws no
+/// text. A pattern that no one sees is not rendered, so a mask loses nothing if its tile cannot be
+/// drawn. Only shapes are checked: the content of a `<use>` can show the tile of the `<use>`, which
+/// does not show it itself.
 bool CanShowPattern(Registry& registry, const components::RenderingInstanceComponent& instance,
                     bool drawsElement, bool forStroke) {
   const EntityHandle styleHandle = instance.styleHandle(registry);
@@ -7089,38 +7160,82 @@ bool CanShowPattern(Registry& registry, const components::RenderingInstanceCompo
 
 /// The reference of \p paint to a `<pattern>` with content to draw, or null.
 const components::PaintResolvedReference* DrawnPattern(
-    const components::ResolvedPaintServer& paint) {
-  const auto* ref = std::get_if<components::PaintResolvedReference>(&paint);
-  return ref != nullptr && ref->subtreeInfo &&
-                 ref->reference.handle.try_get<components::ComputedPatternComponent>()
-             ? ref
-             : nullptr;
+    const components::ResolvedPaintServer& paint UTILS_LIFETIME_BOUND) {
+  const auto* ref = PatternReference(paint);
+  return ref != nullptr && ref->subtreeInfo ? ref : nullptr;
 }
 
 }  // namespace
 
+std::optional<RendererDriver::ShownTextPatterns> RendererDriver::shownTextPatterns(
+    Registry& registry, const components::RenderingInstanceComponent& instance, bool drawsElement,
+    const std::function<bool()>& shouldCancel) {
+  const Entity textRoot = InstanceTextRootEntity(registry, instance);
+  if (textRoot == entt::null || !HasPattern(instance)) {
+    return std::nullopt;
+  }
+  const EntityHandle styleHandle = instance.styleHandle(registry);
+  const auto& style = styleHandle.get<components::ComputedStyleComponent>();
+  PaintParams paint = toPaintParams(registry, instance, style);
+  applyDrawTimeContextRemaps(paint, instance);
+
+  // INVARIANT: The filter inputs `FillPaint` and `StrokePaint` show the paint of a text that is not
+  // drawn, too.
+  const bool feedsFilter = instance.resolvedFilter.has_value();
+  ShownTextPatterns shown{
+      .own = {feedsFilter && paint.fillOpacity > 0.0, feedsFilter && paint.strokeOpacity > 0.0},
+      .spans = std::vector<bool>(instance.spanPatternPaints.size())};
+  if (!drawsElement) {
+    return shown;
+  }
+  const std::uint64_t slotBase = textFrameCache_->spanPatternSlotBase(registry, instance);
+  const auto show = [&](bool forStroke, const std::optional<std::uint64_t>& slot) {
+    if (!slot.has_value()) {
+      shown.own[static_cast<std::size_t>(forStroke)] = true;
+    } else if (*slot - slotBase < shown.spans.size()) {
+      shown.spans[static_cast<std::size_t>(*slot - slotBase)] = true;
+    }
+  };
+  const auto visit = [&](const components::ComputedTextComponent& text, const TextParams&) {
+    ForEachPatternShownByText(paint, text, show);
+  };
+  const components::StyleResourceBudget::FrameUsage styleWork = externalUseStyleWork_->frameUsage();
+  const std::size_t copyBytes = textFrameCache_->localTextCopyBytes;
+  VisitInstanceText(visit, registry, instance, styleHandle.entity(), textRoot, style, paint,
+                    *textFrameCache_, textPreparationStats_, shouldCancel);
+  if (instance.isShadow(registry)) {
+    // INVARIANT: Only the text of a `<use>` is prepared again when it is drawn. The frame is
+    // charged once, or it could refuse a text because of its pattern.
+    externalUseStyleWork_->restoreFrameUsage(styleWork);
+    textFrameCache_->localTextCopyBytes = copyBytes;
+  }
+  return shown;
+}
+
 void RendererDriver::renderPaintPatterns(RenderingInstanceView& view, Registry& registry,
                                          const components::RenderingInstanceComponent& instance,
-                                         bool drawsElement) {
+                                         bool drawsElement,
+                                         const std::function<bool()>& shouldCancel) {
   const bool suppressed = isMaskedInstanceSuppressed(instance);
+  const std::optional<ShownTextPatterns> shownByText =
+      shownTextPatterns(registry, instance, drawsElement && !suppressed, shouldCancel);
   for (const bool forStroke : {false, true}) {
     const auto* ref = DrawnPattern(forStroke ? instance.resolvedStroke : instance.resolvedFill);
     if (ref == nullptr) {
       continue;
     }
-    if (!suppressed && CanShowPattern(registry, instance, drawsElement, forStroke)) {
+    if (!suppressed &&
+        (shownByText ? shownByText->own[static_cast<std::size_t>(forStroke)]
+                     : CanShowPattern(registry, instance, drawsElement, forStroke))) {
       renderPattern(view, registry, instance, *ref, forStroke, std::nullopt);
     } else {
       skipPatternContent(view, registry, instance, *ref);
     }
   }
-  if (instance.spanPatternPaints.empty()) {
-    return;
-  }
   const std::uint64_t slotBase = textFrameCache_->spanPatternSlotBase(registry, instance);
   for (std::size_t slot = 0; slot < instance.spanPatternPaints.size(); ++slot) {
     const components::SpanPatternPaint& span = instance.spanPatternPaints[slot];
-    if (drawsElement && !suppressed) {
+    if (shownByText && shownByText->spans[slot]) {
       renderPattern(view, registry, instance, span.reference, span.forStroke,
                     slotBase | static_cast<std::uint64_t>(slot));
     } else {
