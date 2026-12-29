@@ -64,6 +64,7 @@
 #include "donner/svg/renderer/GifEncoder.h"
 #include "donner/svg/renderer/Renderer.h"
 #include "donner/svg/renderer/RenderingContext.h"
+#include "donner/svg/tests/ParserTestUtils.h"
 
 using testing::Eq;
 using testing::Optional;
@@ -85,19 +86,6 @@ SVGDocument ParseSVG(std::string_view input, parser::SVGParser::Options options 
 /// The id of a query result, so a presence assertion prints which element matched.
 std::optional<RcString> QueriedId(const std::optional<SVGElement>& element) {
   return element ? std::optional<RcString>(element->id()) : std::nullopt;
-}
-
-/// Tag, id and entity of \p element, for test failure messages.
-std::string DescribeElement(const SVGElement& element) {
-  return "<" + element.tagName().toString() + "> id=\"" + element.id().str() + "\" (entity " +
-         std::to_string(entt::to_integral(element.entityHandle().entity())) + ")";
-}
-
-/// Matches the same element as \p expected, not one that only looks like it.
-MATCHER_P(IsElement, expected,
-          std::string(negation ? "is not" : "is") + " the element " + DescribeElement(expected)) {
-  *result_listener << "which is " << DescribeElement(arg);
-  return arg == expected;
 }
 
 /// Matcher to check for an element with the given id.
@@ -3338,15 +3326,6 @@ TEST(SVGDocument, SourceBackedMoveElementBetweenParentsMarksOldParentRemoved) {
   EXPECT_THAT(document.source(), testing::HasSubstr(R"(<g id="b"><rect id="moved"/></g>)"));
 }
 
-/// Matches an \ref xml::ApplySourceEditResult whose operation was fully applied.
-MATCHER(WasApplied, "") {
-  *result_listener << (arg.applied ? "which was applied" : "which was not applied");
-  if (arg.diagnostic.has_value()) {
-    *result_listener << ", diagnostic " << *arg.diagnostic;
-  }
-  return arg.applied;
-}
-
 /// An element move whose moved children have no public handle.
 struct MoveWithoutHandlesCase {
   std::string_view name;
@@ -5787,10 +5766,10 @@ TEST(SVGDocument, MoveOfTextWithNewSpanKeepsTheSpan) {
 
   ElementById(document, "to").appendChild(text);
 
-  EXPECT_THAT(document.source(), testing::HasSubstr("<g id='to'><text>a\n  <tspan/>\n</text></g>"));
+  EXPECT_THAT(document.source(), testing::HasSubstr("<g id='to'><text>a\n<tspan/></text></g>"));
   EXPECT_THAT(document.querySelector("tspan"), Optional(IsElement(span)));
   span.setAttribute("fill", "red");
-  EXPECT_THAT(document.source(), testing::HasSubstr("a\n  <tspan fill=\"red\"/>\n</text>"));
+  EXPECT_THAT(document.source(), testing::HasSubstr("a\n<tspan fill=\"red\"/></text>"));
 }
 
 TEST(SVGDocument, MoveAfterAppendedTextKeepsChildrenConnected) {

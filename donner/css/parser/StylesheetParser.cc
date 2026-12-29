@@ -272,101 +272,159 @@ std::span<const ComponentValue> SkipLeadingSpace(std::span<const ComponentValue>
   return values;
 }
 
-std::optional<RcString> FirstFunctionString(const Function& function) {
-  const std::span<const ComponentValue> values = SkipLeadingSpace(function.values);
-  if (values.empty()) {
-    return std::nullopt;
+/// Remove the white space at both ends of \p values.
+std::span<const ComponentValue> TrimSpace(std::span<const ComponentValue> values) {
+  values = SkipLeadingSpace(values);
+  while (!values.empty() && values.back().isToken<Token::Whitespace>()) {
+    values = values.first(values.size() - 1);
   }
-  const Token* token = std::get_if<Token>(&values.front().value);
-  if (!token) {
-    return std::nullopt;
-  }
-  if (token->is<Token::Ident>()) {
-    return token->get<Token::Ident>().value;
-  }
-  if (token->is<Token::String>()) {
-    return token->get<Token::String>().value;
-  }
-  if (token->is<Token::Url>()) {
-    return token->get<Token::Url>().value;
-  }
-  return std::nullopt;
+  return values;
 }
 
-void ApplyFontFaceHints(std::span<const ComponentValue> items, FontFaceSource& source) {
-  for (const ComponentValue& component : items) {
-    const Function* function = std::get_if<Function>(&component.value);
-    if (!function) {
-      continue;
-    }
-    if (function->name.equalsLowercase("format")) {
-      if (const auto hint = FirstFunctionString(*function)) {
-        source.formatHint = *hint;
-        source.formatHintFromMime = false;
-      }
-      continue;
-    }
-    if (!function->name.equalsLowercase("tech")) {
-      continue;
-    }
-    for (const ComponentValue& value : function->values) {
-      if (const Token* token = std::get_if<Token>(&value.value)) {
-        if (token->is<Token::Ident>()) {
-          source.techHints.push_back(token->get<Token::Ident>().value);
-        } else if (token->is<Token::String>()) {
-          source.techHints.push_back(token->get<Token::String>().value);
-        }
-      }
+/// Call \p visitor with each part of \p values between commas, without white space at its ends. An
+/// empty list has one empty part.
+template <typename Visitor>
+void ForEachCommaSeparated(std::span<const ComponentValue> values, Visitor&& visitor) {
+  std::size_t partStart = 0;
+  for (std::size_t i = 0; i <= values.size(); ++i) {
+    if (i == values.size() || values[i].isToken<Token::Comma>()) {
+      visitor(TrimSpace(values.subspan(partStart, i - partStart)));
+      partStart = i + 1;
     }
   }
 }
 
+/// The identifier in \p values if it is the only value and one of \p keywords, which are in lower
+/// case, or nullptr.
+const RcString* FindKeyword(std::span<const ComponentValue> values,
+                            std::span<const std::string_view> keywords) {
+  const auto* ident = values.size() == 1 ? values.front().tryGetToken<Token::Ident>() : nullptr;
+  const bool found = ident && std::ranges::any_of(keywords, [&](std::string_view keyword) {
+                       return ident->value.equalsLowercase(keyword);
+                     });
+  return found ? &ident->value : nullptr;
+}
+
+/// Parse the `<font-format>` in `format()`.
+std::optional<RcString> ParseFontFormat(std::span<const ComponentValue> values) {
+  constexpr std::array<std::string_view, 7> kFormats = {
+      "collection", "embedded-opentype", "opentype", "svg", "truetype", "woff", "woff2"};
+  values = TrimSpace(values);
+  if (const auto* string =
+          values.size() == 1 ? values.front().tryGetToken<Token::String>() : nullptr) {
+    // SPEC: CSS Fonts 4, section 4.3.3 (Selecting items in the src): an entry with an unknown
+    // format is skipped. An empty string must not become an entry without a hint.
+    return string->value.empty() ? std::nullopt : std::optional(string->value);
+  }
+  const RcString* keyword = FindKeyword(values, kFormats);
+  return keyword ? std::optional(*keyword) : std::nullopt;
+}
+
+/// Parse the `<font-tech>#` in `tech()` into \p techs. Returns false if it is invalid.
+bool ParseFontTechs(std::span<const ComponentValue> values, std::vector<RcString>& techs) {
+  constexpr std::array<std::string_view, 11> kTechs = {
+      "features-opentype", "features-aat", "features-graphite", "color-colrv0",
+      "color-colrv1",      "color-svg",    "color-sbix",        "color-cbdt",
+      "variations",        "palettes",     "incremental"};
+  bool valid = true;
+  ForEachCommaSeparated(values, [&](std::span<const ComponentValue> part) {
+    if (const RcString* keyword = FindKeyword(part, kTechs)) {
+      techs.push_back(*keyword);
+    } else {
+      valid = false;
+    }
+  });
+  return valid;
+}
+
+/// Parse a font family name that is a sequence of identifiers.
+std::optional<RcString> ParseUnquotedFontFaceFamilyName(std::span<const ComponentValue> values);
+
+/// Parse the `<font-family-name>` in `local()`.
+std::optional<RcString> ParseLocalFontName(std::span<const ComponentValue> values) {
+  values = TrimSpace(values);
+  if (const auto* string =
+          values.size() == 1 ? values.front().tryGetToken<Token::String>() : nullptr) {
+    return string->value;
+  }
+  return ParseUnquotedFontFaceFamilyName(values);
+}
+
+std::optional<FontFaceSource> ParseFontFaceUrl(const ComponentValue& value) {
+  if (const auto* url = value.tryGetToken<Token::Url>()) {
+    return TryParseFontFaceSourceFromUrl(url->value);
+  }
+  const Function* function = std::get_if<Function>(&value.value);
+  if (!function || !function->name.equalsLowercase("url")) {
+    return std::nullopt;
+  }
+  const std::span<const ComponentValue> values = TrimSpace(function->values);
+  const auto* string = values.empty() ? nullptr : values.front().tryGetToken<Token::String>();
+  // SPEC: CSS Values 4, section 4.5.3 (URL Modifiers): identifiers and functions can follow the
+  // string. That level defines none, so they have no effect.
+  const bool valid =
+      string && std::ranges::all_of(values.subspan(1), [](const ComponentValue& modifier) {
+        return modifier.isToken<Token::Whitespace>() || modifier.isToken<Token::Ident>() ||
+               std::holds_alternative<Function>(modifier.value);
+      });
+  return valid ? TryParseFontFaceSourceFromUrl(string->value) : std::nullopt;
+}
+
+/// Remove the function \p name from the front of \p items. Returns nullptr if it is not there.
+const Function* TakeFunction(std::span<const ComponentValue>& items, std::string_view name) {
+  const std::span<const ComponentValue> rest = SkipLeadingSpace(items);
+  const Function* function = rest.empty() ? nullptr : std::get_if<Function>(&rest.front().value);
+  if (!function || !function->name.equalsLowercase(name)) {
+    return nullptr;
+  }
+  items = rest.subspan(1);
+  return function;
+}
+
+/// Parse a `<font-src>`, or return std::nullopt if \p items do not match it as a whole.
 std::optional<FontFaceSource> ParseFontFaceSourceItem(std::span<const ComponentValue> items) {
   if (items.empty()) {
     return std::nullopt;
   }
-
-  std::optional<FontFaceSource> source;
-  if (const Function* function = std::get_if<Function>(&items.front().value)) {
-    const auto value = FirstFunctionString(*function);
-    if (value && function->name.equalsLowercase("local")) {
-      source = FontFaceSource{FontFaceSource::Kind::Local, *value, "", {}};
-    } else if (value && function->name.equalsLowercase("url")) {
-      source = TryParseFontFaceSourceFromUrl(*value);
-    }
-  } else if (const Token* token = std::get_if<Token>(&items.front().value);
-             token && token->is<Token::Url>()) {
-    source = TryParseFontFaceSourceFromUrl(token->get<Token::Url>().value);
+  if (const Function* local = TakeFunction(items, "local")) {
+    const auto name = ParseLocalFontName(local->values);
+    return name && items.empty()
+               ? std::optional(FontFaceSource{FontFaceSource::Kind::Local, *name, "", {}})
+               : std::nullopt;
   }
 
-  if (source) {
-    ApplyFontFaceHints(items.subspan(1), *source);
+  std::optional<FontFaceSource> source = ParseFontFaceUrl(items.front());
+  if (!source) {
+    return std::nullopt;
+  }
+  items = items.subspan(1);
+  if (const Function* function = TakeFunction(items, "format")) {
+    const auto format = ParseFontFormat(function->values);
+    if (!format) {
+      return std::nullopt;
+    }
+    source->formatHint = *format;
+    source->formatHintFromMime = false;
+  }
+  const Function* tech = TakeFunction(items, "tech");
+  if ((tech && !ParseFontTechs(tech->values, source->techHints)) || !items.empty()) {
+    return std::nullopt;
   }
   return source;
 }
 
-void ApplyFontFaceSources(std::span<const ComponentValue> values, FontFace& fontFace) {
+void ApplyFontFaceSources(std::span<const ComponentValue> values,
+                          SupportsFontSourceFn supportsFontSource, FontFace& fontFace) {
   std::vector<FontFaceSource> sources;
-  std::size_t itemStart = 0;
-  for (std::size_t i = 0; i <= values.size(); ++i) {
-    const bool atEnd = i == values.size();
-    const Token* token = atEnd ? nullptr : std::get_if<Token>(&values[i].value);
-    if (!atEnd && (!token || !token->is<Token::Comma>())) {
-      continue;
-    }
-    if (auto source =
-            ParseFontFaceSourceItem(SkipLeadingSpace(values.subspan(itemStart, i - itemStart)))) {
+  ForEachCommaSeparated(values, [&](std::span<const ComponentValue> part) {
+    auto source = ParseFontFaceSourceItem(part);
+    if (source && (!supportsFontSource || supportsFontSource(*source))) {
       sources.push_back(std::move(*source));
     }
-    itemStart = i + 1;
-  }
-  // SPEC: CSS Fonts 4, section 4.3.1 (Parsing the src descriptor): a src without a supported entry
-  // is a parse error, so an earlier src applies. Keep the earlier ones, because only the layers
-  // above know what they support.
+  });
+  // SPEC: CSS Fonts 4, section 4.3.1 (Parsing the src descriptor): a list without a supported entry
+  // is a parse error, so an earlier descriptor stays in effect.
   if (!sources.empty()) {
-    if (!fontFace.sources.empty()) {
-      fontFace.fallbackSourceLists.push_back(std::move(fontFace.sources));
-    }
     fontFace.sources = std::move(sources);
   }
 }
@@ -704,12 +762,7 @@ std::optional<RcString> ParseUnquotedFontFaceFamilyName(std::span<const Componen
 }
 
 std::optional<RcString> ParseFontFaceFamilyName(std::span<const ComponentValue> values) {
-  while (!values.empty() && values.front().isToken<Token::Whitespace>()) {
-    values = values.subspan(1);
-  }
-  while (!values.empty() && values.back().isToken<Token::Whitespace>()) {
-    values = values.first(values.size() - 1);
-  }
+  values = TrimSpace(values);
   if (values.empty()) {
     return std::nullopt;
   }
@@ -720,7 +773,8 @@ std::optional<RcString> ParseFontFaceFamilyName(std::span<const ComponentValue> 
   return ParseUnquotedFontFaceFamilyName(values);
 }
 
-std::optional<FontFace> BuildFontFace(std::span<const Declaration> declarations) {
+std::optional<FontFace> BuildFontFace(std::span<const Declaration> declarations,
+                                      SupportsFontSourceFn supportsFontSource) {
   FontFace fontFace;
   for (const Declaration& declaration : declarations) {
     const auto descriptor = IdentifyFontFaceDescriptor(declaration.name);
@@ -732,7 +786,7 @@ std::optional<FontFace> BuildFontFace(std::span<const Declaration> declarations)
       }
     } else if (descriptor == FontFaceDescriptor::Source) {
       if (!declaration.important) {
-        ApplyFontFaceSources(declaration.values, fontFace);
+        ApplyFontFaceSources(declaration.values, supportsFontSource, fontFace);
       }
     } else {
       ApplyFontFaceMatchingDescriptor(descriptor, declaration, fontFace);
@@ -854,7 +908,7 @@ std::optional<Selector> ResolveNestedSelector(const Selector& nested, const Sele
   return resolved;
 }
 
-std::optional<FontFace> ParseFontFaceRule(AtRule& atRule,
+std::optional<FontFace> ParseFontFaceRule(AtRule& atRule, SupportsFontSourceFn supportsFontSource,
                                           Stylesheet::SecurityStats& securityStats) {
   if (!atRule.name.equalsLowercase("font-face") || !atRule.block) {
     return std::nullopt;
@@ -865,7 +919,7 @@ std::optional<FontFace> ParseFontFaceRule(AtRule& atRule,
   if (!ChargeDeclarations(securityStats, declarationStats, declarations.size())) {
     return std::nullopt;
   }
-  return BuildFontFace(declarations);
+  return BuildFontFace(declarations, supportsFontSource);
 }
 
 #if defined(DONNER_APPLE_LAYER_PARSER_MINSIZE)
@@ -1431,7 +1485,7 @@ void HandleSupportsRule(std::string_view source, AtRule& rule, StylesheetParseSt
 }
 
 void HandleFontFaceRule(AtRule& rule, StylesheetParseState& state, RuleContext context) {
-  auto fontFace = ParseFontFaceRule(rule, state.securityStats);
+  auto fontFace = ParseFontFaceRule(rule, state.options.supportsFontSource, state.securityStats);
   if (!fontFace) {
     return;
   }
