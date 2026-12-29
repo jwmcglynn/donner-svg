@@ -275,8 +275,7 @@ TEST(RaisedLimits, AllowMoreDepthThanTheDefault) {
 /// The nested elements are copied, compared one by one, and changed at both ends.
 ///
 /// This does not prove that nothing uses the call stack for each level, because so few levels fit
-/// on it in any case. Enough levels to fill it would take too long: the elements inside of each new
-/// element are visited again to set their values, so the time grows with the square of the depth.
+/// on it in any case.
 TEST(RaisedLimits, EditsOfDeepContentKeepItsElements) {
   constexpr int kLevels = 600;
   SourceView::Options options;

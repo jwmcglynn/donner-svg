@@ -9,6 +9,7 @@
 #include <limits>
 #include <optional>
 #include <ostream>
+#include <span>
 #include <string>
 #include <string_view>
 #include <tuple>
@@ -1778,6 +1779,143 @@ INSTANTIATE_TEST_SUITE_P(
       return std::string(std::get<0>(info.param).name) +
              (std::get<1>(info.param) ? "_Source" : "_NoSource");
     });
+
+/// A way to give back the bytes of the long value of `<rect>`.
+struct BudgetReleaseCase {
+  std::string_view name;
+  void (*release)(SVGDocument& document, SVGElement rect);
+};
+
+void PrintTo(const BudgetReleaseCase& value, std::ostream* os) {
+  *os << value.name;
+}
+
+xml::XMLNode XmlNodeOf(const SVGElement& element) {
+  return xml::XMLNode::TryCast(element.entityHandle()).value();
+}
+
+/// A document with two long values and with room for one of them. The value of the first element is
+/// in use.
+class SharedAttributeBudgetTest {
+protected:
+  explicit SharedAttributeBudgetTest(bool hasView) {
+    if (hasView) {
+      auto attached = source::SourceView::Attach(document_);
+      EXPECT_TRUE(attached.has_value()) << attached.error().message;
+      view_.emplace(std::move(*attached));
+    }
+    EXPECT_THAT(rect_.x(), Eq(Lengthd(5)));
+    EXPECT_THAT(circle_.r(), Eq(Lengthd(0)));
+  }
+
+  static parser::SVGParser::Options options() {
+    parser::SVGParser::Options result;
+    // INVARIANT: A long value costs 64 bytes for each byte.
+    result.maximumParsedPayloadSize = kLong.size() * 64 * 3 / 2;
+    return result;
+  }
+
+  static inline const std::string kLong = std::string(2000, '0') + "5";
+
+  SVGDocument document_ = ParseSVG(R"(<svg xmlns="http://www.w3.org/2000/svg"><rect x=")" + kLong +
+                                       R"("/><circle r=")" + kLong + R"("/></svg>)",
+                                   options());
+  SVGRectElement rect_ = document_.querySelector("rect")->cast<SVGRectElement>();
+  SVGCircleElement circle_ = document_.querySelector("circle")->cast<SVGCircleElement>();
+  std::optional<source::SourceView> view_;
+};
+
+class AttributeBudgetReleaseTest
+    : public SharedAttributeBudgetTest,
+      public testing::TestWithParam<std::tuple<BudgetReleaseCase, bool>> {
+protected:
+  AttributeBudgetReleaseTest() : SharedAttributeBudgetTest(std::get<1>(GetParam())) {}
+};
+
+TEST_P(AttributeBudgetReleaseTest, GivesTheRoomToAnotherElement) {
+  std::get<0>(GetParam()).release(document_, rect_);
+  EXPECT_THAT(circle_.r(), Eq(Lengthd(5)));
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    SVGDocument, AttributeBudgetReleaseTest,
+    testing::Combine(
+        testing::Values(
+            BudgetReleaseCase{"ShorterValue",
+                              [](SVGDocument&, SVGElement rect) {
+                                EXPECT_THAT(rect.setAttribute("x", "0"), Succeeds());
+                              }},
+            BudgetReleaseCase{"RemovedAttribute",
+                              [](SVGDocument&, SVGElement rect) { rect.removeAttribute("x"); }},
+            BudgetReleaseCase{"Remove", [](SVGDocument&, SVGElement rect) { rect.remove(); }},
+            BudgetReleaseCase{"RemoveChild",
+                              [](SVGDocument& document, SVGElement rect) {
+                                EXPECT_THAT(document.svgElement().removeChild(rect), Succeeds());
+                              }},
+            BudgetReleaseCase{"RemoveElement",
+                              [](SVGDocument& document, SVGElement rect) {
+                                EXPECT_TRUE(document.removeElement(rect).applied);
+                              }},
+            BudgetReleaseCase{"RemoveElements",
+                              [](SVGDocument& document, SVGElement rect) {
+                                EXPECT_TRUE(document.removeElements(std::span(&rect, 1)).applied);
+                              }},
+            BudgetReleaseCase{"RemoveXmlNode",
+                              [](SVGDocument&, SVGElement rect) { XmlNodeOf(rect).remove(); }}),
+        testing::Bool()),
+    [](const auto& info) {
+      return std::string(std::get<0>(info.param).name) +
+             (std::get<1>(info.param) ? "_Source" : "_NoSource");
+    });
+
+/// The parameter tells whether there is a source view.
+class AttributeBudgetInsertionTest : public SharedAttributeBudgetTest,
+                                     public testing::TestWithParam<bool> {
+protected:
+  AttributeBudgetInsertionTest() : SharedAttributeBudgetTest(GetParam()) {}
+};
+
+/// A copy of an element without room gets the values as soon as there is room for them.
+TEST_P(AttributeBudgetInsertionTest, SetsTheValuesOfACopy) {
+  const SVGElement copy = circle_.cloneNode(true);
+  circle_.remove();
+  EXPECT_THAT(document_.svgElement().appendChild(copy), Succeeds());
+  EXPECT_THAT(copy.cast<SVGCircleElement>().r(), Eq(Lengthd(0)));
+
+  rect_.remove();
+  EXPECT_THAT(copy.cast<SVGCircleElement>().r(), Eq(Lengthd(5)));
+}
+
+/// The first elements get the budget, also if they are XML nodes when they are inserted.
+TEST_P(AttributeBudgetInsertionTest, SetsTheValuesOfAnXmlNodeInFrontOfTheOthers) {
+  xml::XMLDocument xmlDocument = document_.xmlDocument();
+  xml::XMLNode added = xml::XMLNode::CreateElementNode(xmlDocument, "ellipse");
+  added.setAttribute("rx", kLong);
+  EXPECT_THAT(XmlNodeOf(document_.svgElement()).insertBefore(added, XmlNodeOf(rect_)), Succeeds());
+
+  EXPECT_THAT(document_.querySelector("ellipse")->cast<SVGEllipseElement>().rx(),
+              Optional(Eq(Lengthd(5))));
+  EXPECT_THAT(rect_.x(), Eq(Lengthd(0)));
+}
+
+/// The same for an XML node in an element that is inserted.
+TEST_P(AttributeBudgetInsertionTest, SetsTheValuesOfAnXmlNodeInAnElement) {
+  xml::XMLDocument xmlDocument = document_.xmlDocument();
+  xml::XMLNode added = xml::XMLNode::CreateElementNode(xmlDocument, "ellipse");
+  added.setAttribute("rx", kLong);
+  const SVGElement group = SVGElement::CreateElement(document_, "g").value();
+  xml::XMLNode groupNode =
+      xml::XMLNode::CreateElementNodeOn(xmlDocument, group.entityHandle(), group.tagName());
+  EXPECT_THAT(groupNode.appendChild(added), Succeeds());
+  EXPECT_THAT(document_.svgElement().insertBefore(group, rect_), Succeeds());
+
+  EXPECT_THAT(document_.querySelector("ellipse")->cast<SVGEllipseElement>().rx(),
+              Optional(Eq(Lengthd(5))));
+  EXPECT_THAT(rect_.x(), Eq(Lengthd(0)));
+}
+
+INSTANTIATE_TEST_SUITE_P(SVGDocument, AttributeBudgetInsertionTest, testing::Bool(),
+                         [](const auto& info) { return info.param ? "Source" : "NoSource"; });
 
 /// The parameter tells whether there is a source view.
 class PrefixInLocalNameTest : public testing::TestWithParam<bool> {};

@@ -814,20 +814,22 @@ private:
   static void upgradeTreeModelHooksForLiveEditing(Registry& registry);
 
   /**
+   * Divide the budget for parsed values among the attributes of the elements in document order, as
+   * the parser does, if an element in the document is marked with
+   * \ref components::NoAttributeRoomTag. This runs at the end of each change, see
+   * \ref DocumentState::setFinishChange.
+   *
+   * @param registry Registry of the document.
+   */
+  static void divideAttributeBudget(Registry& registry);
+
+  /**
    * Make a change directly on the XML tree, and build the SVG elements that it adds.
    *
    * @param change Makes the change.
    * @param insertedNode Root entity of an inserted subtree, or an invalid handle.
    */
   void applyDirectXMLChange(const std::function<void()>& change, EntityHandle insertedNode);
-
-  /**
-   * Finish the insertion of \p handle: build the missing SVG elements in it, and without a source
-   * view count its attributes against the budget for parsed values.
-   *
-   * @param handle Entity of the inserted node.
-   */
-  void buildInsertedXMLElements(EntityHandle handle);
 
   /**
    * Build the SVG elements for the XML elements at and below \p handle that have none, as the
@@ -837,7 +839,7 @@ private:
    *
    * @param handle Entity of the inserted node.
    */
-  void buildUntypedXMLElements(EntityHandle handle);
+  void buildInsertedXMLElements(EntityHandle handle);
 
   /**
    * Build the SVG element for one XML element, without its child elements. An attribute or text

@@ -978,9 +978,6 @@ void ApplyChanges(Registry& registry, const TreeModelHooks& hooks,
   }
   deferral.reset();
   ApplyContentsAfterChanges(hooks, group);
-  if (hooks.afterChanges) {
-    hooks.afterChanges(group);
-  }
 }
 
 /// Tell the observer and the document model that \p group is applied, and free the removed nodes.

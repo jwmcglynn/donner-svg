@@ -97,7 +97,7 @@ EntityHandle FindPrevSplittingSibling(EntityHandle child, bool* hasDirectTextBef
 
 }  // namespace
 
-void ProjectDirectText(TextComponent& text, const xml::XMLNode& node, std::size_t contentBytes) {
+void ProjectDirectText(TextComponent& text, EntityHandle element, std::size_t contentBytes) {
   std::string combined;
   combined.reserve(contentBytes);
   text.textChunks.clear();
@@ -113,18 +113,17 @@ void ProjectDirectText(TextComponent& text, const xml::XMLNode& node, std::size_
     chunkHasText = false;
   };
 
-  for (std::optional<xml::XMLNode> child = node.firstChild(); child; child = child->nextSibling()) {
-    if (child->type() == xml::XMLNode::Type::Data || child->type() == xml::XMLNode::Type::CData) {
-      const RcString value = child->value().value_or(RcString());
-      combined.append(value.data(), value.size());
-      chunkHasText = true;
-    } else if (child->type() == xml::XMLNode::Type::Element) {
+  donner::components::ForAllChildren(element, [&](EntityHandle child) {
+    if (SplitsDirectText(child)) {
       storeChunk();
       text.beginChunkAfterChild();
-      child->entityHandle().emplace_or_replace<TextChunkPositionComponent>(text.textChunks.size() -
-                                                                           1);
+      child.emplace_or_replace<TextChunkPositionComponent>(text.textChunks.size() - 1);
+    } else if (IsDirectTextNode(child)) {
+      const RcString value = TextNodeValue(child).value_or(RcString());
+      combined.append(value.data(), value.size());
+      chunkHasText = true;
     }
-  }
+  });
   storeChunk();
   text.text = RcString(combined);
 }

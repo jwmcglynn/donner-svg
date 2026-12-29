@@ -15,6 +15,7 @@
 #include <variant>
 #include <vector>
 
+#include "donner/base/Length.h"
 #include "donner/base/tests/DomErrorTestUtils.h"
 #include "donner/base/xml/XMLNode.h"
 #include "donner/base/xml/components/TreeMutationContext.h"
@@ -24,6 +25,7 @@
 #include "donner/svg/SVGElement.h"
 #include "donner/svg/SVGStyleElement.h"
 #include "donner/svg/SVGStyleQuery.h"
+#include "donner/svg/SVGTSpanElement.h"
 #include "donner/svg/components/StylesheetComponent.h"
 #include "donner/svg/properties/PropertyRegistry.h"
 #include "donner/svg/source/SourceView.h"
@@ -647,6 +649,36 @@ INSTANTIATE_TEST_SUITE_P(
                                        }
                                      }}),
     [](const testing::TestParamInfo<ManyChildrenCase>& info) { return info.param.name; });
+
+/// The texts in a pasted element are read a few times, no matter how deep they are nested.
+TEST(SourceContents, PastedContentReadsEachTextAFewTimes) {
+  for (const std::size_t count : {std::size_t(50), std::size_t(200)}) {
+    SCOPED_TRACE(testing::Message() << count << " levels");
+    SourceView view = OpenView(InSvg("<g/>"));
+    const auto& mutations =
+        view.document().registry().ctx().get<donner::components::TreeMutationContext>();
+    const std::uint64_t readBefore = mutations.textSiblingsRead;
+
+    EXPECT_THAT(ApplyToPane(view, {"<g/>", "<g/><text>" + Repeated("<tspan>a", count) +
+                                               Repeated("</tspan>", count) + "</text>"}),
+                IsAccepted());
+
+    EXPECT_THAT(mutations.textSiblingsRead - readBefore, Le(10 * count));
+    EXPECT_THAT(DifferencesFromFreshParse(view, 0), IsEmpty());
+  }
+}
+
+/// The child elements of a pasted text have their values, also if the text has too many parts.
+TEST(SourceContents, PastedTextOverTheLimitHasItsChildren) {
+  SourceView::Options options;
+  options.parseOptions.maximumContentProjectionChunks = 2;
+  SourceView view = OpenView(InSvg("<g/>"), options);
+  EXPECT_THAT(
+      ApplyToPane(view, {"<g/>", "<g><text>a<tspan x=\"5\">b</tspan>c<tspan/>d</text></g>"}),
+      IsAccepted());
+  EXPECT_THAT(Find(view.document(), "tspan").cast<SVGTSpanElement>().x(), Optional(Eq(Lengthd(5))));
+  EXPECT_THAT(DifferencesFromFreshParse(view, 0, options), IsEmpty());
+}
 
 /// A text with too many parts has no text of its own, and gets it back with fewer parts.
 TEST(SourceContents, ChildrenOfATextCountAgainstTheLimit) {

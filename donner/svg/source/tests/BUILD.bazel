@@ -155,6 +155,7 @@ donner_cc_test(
         "//donner/svg",
         "//donner/svg/components",
         "//donner/svg/components:document_resource_family_budget",
+        "//donner/svg/components/text:text_content_projection",
         "//donner/svg/source:source_view",
         "//donner/svg/tests:document_parity_check",
         "@com_google_gtest//:gtest_main",

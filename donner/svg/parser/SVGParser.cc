@@ -20,6 +20,7 @@
 #include "donner/svg/ElementAttributeApply.h"
 #include "donner/svg/ElementFactory.h"
 #include "donner/svg/SVGElement.h"
+#include "donner/svg/components/AttributePayload.h"
 #include "donner/svg/components/DescriptiveTextComponent.h"
 #include "donner/svg/components/DirtyFlagsComponent.h"
 #include "donner/svg/components/DocumentMedia.h"
@@ -90,50 +91,9 @@ bool ReserveContentProjection(SVGParserContext& context, EntityHandle handle,
   return false;
 }
 
-bool IsHrefDataUrl(const XMLNode& node, const XMLQualifiedNameRef& name, std::string_view value) {
-  if (name.name != "href") {
-    return false;
-  }
-  if (!name.namespacePrefix.empty() &&
-      node.getNamespaceUri(name.namespacePrefix) != xml::components::kXLinkNamespaceUri) {
-    return false;
-  }
-  return components::ParsedPayloadResourceBudget::isDataUrlValue(value);
-}
-
-std::optional<std::size_t> AttributePayloadBytes(const XMLNode& node) {
-  std::size_t sourceBytes = 0;
-  std::size_t opaqueDataBytes = 0;
-  std::size_t attributeCount = 0;
-  for (const XMLQualifiedNameRef& name : node.attributes()) {
-    const std::optional<RcString> value = node.getAttribute(name);
-    if (!value.has_value() || !CheckedAdd(sourceBytes, name.namespacePrefix.size()) ||
-        !CheckedAdd(sourceBytes, name.name.size())) {
-      return std::nullopt;
-    }
-    std::size_t& target = IsHrefDataUrl(node, name, *value) ? opaqueDataBytes : sourceBytes;
-    if (!CheckedAdd(target, value->size())) {
-      return std::nullopt;
-    }
-    ++attributeCount;
-  }
-  return components::ParsedPayloadResourceBudget::estimateAttributeBytes(
-      sourceBytes, opaqueDataBytes, attributeCount);
-}
-
-bool ReserveAttributePayload(SVGParserContext& context, EntityHandle handle, const XMLNode& node) {
-  auto& budget = handle.registry()->ctx().get<components::ParsedPayloadResourceBudget>();
-  const std::optional<std::size_t> bytes = AttributePayloadBytes(node);
-  if (bytes.has_value() &&
-      budget.reserve(handle.entity(), *bytes,
-                     components::ParsedPayloadResourceBudget::Category::Attribute)) {
+bool ReserveAttributePayload(SVGParserContext& context, EntityHandle handle) {
+  if (components::ReserveAttributes(handle)) {
     return true;
-  }
-  if (!bytes.has_value()) {
-    budget.recordRejection();
-  }
-  if (auto* docCtx = handle.registry()->ctx().find<components::SVGDocumentContext>()) {
-    docCtx->overAttributeBudgetEntities.insert(handle.entity());
   }
   ParseDiagnostic warning;
   warning.reason = "Attributes exceed the document parsed-payload budget";
@@ -220,9 +180,9 @@ void ParseTextContents(SVGParserContext& context, SVGElement element, const XMLN
     return;
   }
 
-  components::ProjectDirectText(
-      element.unsafeEntityHandle().get_or_emplace<components::TextComponent>(), node,
-      size->contentBytes);
+  const EntityHandle handle = element.unsafeEntityHandle();
+  components::ProjectDirectText(handle.get_or_emplace<components::TextComponent>(), handle,
+                                size->contentBytes);
 }
 
 template <typename T>
@@ -635,7 +595,7 @@ using NodeContentsCallback = std::optional<ParseDiagnostic> (*)(SVGParserContext
 ParseResult<SVGElement> ParseAttributesAndContents(SVGParserContext& context, SVGElement element,
                                                    const XMLNode& node, const void* typedElement,
                                                    NodeContentsCallback parseContents) {
-  if (!ReserveAttributePayload(context, element.unsafeEntityHandle(), node)) {
+  if (!ReserveAttributePayload(context, element.unsafeEntityHandle())) {
     return std::move(element);
   }
   if (auto error = ParseAttributeList(context, element, node)) {
@@ -802,7 +762,13 @@ public:
     }
   }
 
-  std::optional<SVGDocument> document() const { return document_; }
+  /// Return the document after all nodes were read, if there is one.
+  std::optional<SVGDocument> finishDocument() {
+    // INVARIANT: Do not divide the budget for parsed values before all nodes are read. The parser
+    // gives it to the first elements itself, and each division visits all elements.
+    documentState_->setFinishChange(&SVGDocument::divideAttributeBudget);
+    return document_;
+  }
 
   /**
    * Create the SVG element matching \p tagName on \p node, or an unknown element if no enabled
@@ -1223,7 +1189,7 @@ ParseResult<SVGDocument> SVGParser::ParseSVG(std::string_view source, ParseWarni
     return std::move(error.value());
   }
 
-  if (auto maybeDocument = parser.document()) {
+  if (auto maybeDocument = parser.finishDocument()) {
     Registry& registry = *xmlDocument.sharedRegistry();
     ForgetParsedIdEdits(registry);
     if (usesBuiltInImageParser) {
@@ -1252,7 +1218,7 @@ ParseResult<SVGDocument> SVGParser::ParseXMLDocument(xml::XMLDocument&& xmlDocum
     return std::move(error.value());
   }
 
-  if (auto maybeDocument = parser.document()) {
+  if (auto maybeDocument = parser.finishDocument()) {
     Registry& registry = *xmlDocument.sharedRegistry();
     ForgetParsedIdEdits(registry);
     if (usesBuiltInImageParser) {

@@ -13,14 +13,14 @@
 namespace donner::svg::components {
 
 /**
- * Replace the direct text of \p text with the text and CDATA children of \p node, split into chunks
- * at its child elements.
+ * Replace the direct text of \p text with the text and CDATA children of \p element, split into
+ * chunks at its child elements.
  *
  * @param text Component to update.
- * @param node XML element whose children are read.
+ * @param element Element whose children are read. It can be one without an XML node.
  * @param contentBytes Total size of the text and CDATA children, reserved up front.
  */
-void ProjectDirectText(TextComponent& text, const xml::XMLNode& node, std::size_t contentBytes);
+void ProjectDirectText(TextComponent& text, EntityHandle element, std::size_t contentBytes);
 
 /**
  * Returns true if \p child separates the direct text around it into two chunks. Elements do,

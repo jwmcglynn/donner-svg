@@ -487,6 +487,15 @@ public:
     bumpMutationRevisionNow();
   }
 
+  /**
+   * Set the function that completes a change of the document. It runs with write access when an
+   * outermost \ref DocumentMutationBatch with changes ends, before the revision counts them, and it
+   * can change the document too.
+   *
+   * @param finishChange Function that gets the registry of the document.
+   */
+  void setFinishChange(void (*finishChange)(Registry&)) { finishChange_ = finishChange; }
+
   /// Returns true if this thread changed the document in a mutation batch that has not ended. The
   /// revision counts the changes of a batch when it ends.
   bool currentThreadHasUncountedMutation() const {
@@ -565,6 +574,9 @@ private:
 
   void endMutationBatch() {
     assert(activeMutationBatchDocument_ == this && activeMutationBatchDepth_ > 0);
+    if (activeMutationBatchDepth_ == 1 && activeMutationBatchMutated_ && finishChange_ != nullptr) {
+      finishChange_(*registry_);
+    }
     --activeMutationBatchDepth_;
     if (activeMutationBatchDepth_ > 0) {
       return;
@@ -708,6 +720,7 @@ private:
   inline static thread_local bool activeMutationBatchMutated_ = false;
 
   std::shared_ptr<Registry> registry_;
+  void (*finishChange_)(Registry&) = nullptr;  ///< See \ref setFinishChange.
 
   std::atomic<std::uint64_t> revision_ = 0;
   std::atomic<std::uint64_t> readAccesses_ = 0;
