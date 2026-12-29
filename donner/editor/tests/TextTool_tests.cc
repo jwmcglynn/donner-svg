@@ -1998,7 +1998,7 @@ protected:
         std::string(second) + "</text></svg>"));
     ASSERT_LT(startOfChar(0).y, startOfChar(first.size() + 1).y)
         << "Premise: the layout has two lines";
-    clickAt(startOfChar(0) + Vector2d(1.0, -5.0));
+    clickAt(leftHalfOfChar(0));
     ASSERT_TRUE(tool.isEditing());
     ASSERT_EQ(tool.caretIndex(), 0u);
   }
@@ -2008,6 +2008,12 @@ protected:
     return element.withWriteAccess([&](svg::DocumentWriteAccess&, EntityHandle) {
       return ValueOrTestFailure(element.getStartPositionOfChar(index));
     });
+  }
+
+  /// A point above the baseline in the first quarter of a character's advance.
+  Vector2d leftHalfOfChar(std::size_t index) {
+    const Vector2d start = startOfChar(index);
+    return start + Vector2d((endOfChar(index).x - start.x) * 0.25, -5.0);
   }
 
   Vector2d endOfChar(std::size_t index) {
@@ -2031,11 +2037,13 @@ TEST_P(TextToolForcedBreakTest, CaretMovesByLaidOutLines) {
   EXPECT_EQ(tool.caretIndex(), 0u);
 }
 
-TEST_P(TextToolForcedBreakTest, ClickAtTheStartOfTheSecondLinePlacesTheCaretThere) {
-  ASSERT_NO_FATAL_FAILURE(openLines("ab", "cd"));
+TEST_P(TextToolForcedBreakTest, ClickOnTheSecondLinePlacesTheCaretInThatLine) {
+  ASSERT_NO_FATAL_FAILURE(openLines("ab", "cdefgh"));
 
-  clickAt(startOfChar(3) + Vector2d(1.0, -5.0));
+  clickAt(leftHalfOfChar(5));
 
+  EXPECT_EQ(tool.caretIndex(), 5u);
+  tool.moveCaret(app, TextTool::CaretMove::LineStart);
   EXPECT_EQ(tool.caretIndex(), 3u);
 }
 
