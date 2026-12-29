@@ -1389,7 +1389,13 @@ Expected<void, DomError> CheckReplaceText(SourceViewImpl& impl, Pending& pending
 /// Whether \p text has a reference to a declared or unknown entity, or a document type declaration.
 /// Its meaning would change with another declaration in front of it.
 bool DependsOnDoctype(std::string_view text) {
-  return ContainsEntityReference(text) || text.find("<!DOCTYPE") != std::string_view::npos;
+  bool hasDoctype = false;
+  if (MightMentionDoctype(text)) {
+    xml::Tokenize(text, [&hasDoctype](const xml::XMLToken& token) {
+      hasDoctype = hasDoctype || token.type == xml::XMLTokenType::Doctype;
+    });
+  }
+  return hasDoctype || ContainsEntityReference(text);
 }
 
 void MaybeCacheRemovedNode(SourceViewImpl& impl, Pending& pending, Entity child, std::size_t start,
@@ -1940,6 +1946,23 @@ bool WritesDisabledReference(const SourceViewImpl& impl, const Pending& pending)
          });
 }
 
+/// Check the text that \p pending gives as a whole.
+Expected<void, DomError> CheckNewText(const SourceViewImpl& impl, const Pending& pending) {
+  if (ChangesTextNearMisplacedDoctype(impl, pending)) {
+    return Refuse("The text depends on a document type declaration in the content of an element");
+  }
+  if (WritesDisabledReference(impl, pending)) {
+    return Refuse("The text needs a reference, and references are disabled");
+  }
+  if (ExceedsMaxSourceSize(impl, pending)) {
+    return Refuse("Edit exceeds maximum configured source size");
+  }
+  if (!CheckCanvasEntityBudget(impl, pending)) {
+    return Refuse("Edit exceeds entity substitution limit");
+  }
+  return {};
+}
+
 /// Whether \p delta inserts a document type declaration.
 bool InsertsDoctype(const SourceByteDelta& delta) {
   return IsDoctypeDeclaration(delta.newText);
@@ -2002,17 +2025,8 @@ Expected<void, DomError> SourceViewImpl::checkChanges(std::vector<TreeChange>& g
   }
   siblingsVisited += pending.siblingsVisited;
   textBytesVisited += pending.textBytesVisited + pending.nextSourceText.bytesCopied();
-  if (ChangesTextNearMisplacedDoctype(*this, pending)) {
-    return Refuse("The text depends on a document type declaration in the content of an element");
-  }
-  if (WritesDisabledReference(*this, pending)) {
-    return Refuse("The text needs a reference, and references are disabled");
-  }
-  if (ExceedsMaxSourceSize(*this, pending)) {
-    return Refuse("Edit exceeds maximum configured source size");
-  }
-  if (!CheckCanvasEntityBudget(*this, pending)) {
-    return Refuse("Edit exceeds entity substitution limit");
+  if (Expected<void, DomError> ok = CheckNewText(*this, pending); !ok) {
+    return ok;
   }
   pendingCommit = std::move(pending);
   return {};
