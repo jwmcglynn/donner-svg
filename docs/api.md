@@ -395,8 +395,9 @@ independent of the active renderer.
 - \ref donner::svg::DonnerController::hitTestLink returns the hyperlink (\ref donner::svg::SVGAElement
   "&lt;a&gt;") at a point, if any.
 
-`hitTestLink` returns the nearest enclosing `<a>` with an authored destination. When a point
-hits content rendered through `<use>`, the query checks links in the instantiated branch
+`hitTestLink` returns the nearest enclosing `<a>` with an authored destination. An `<a>` inside
+`<text>` is returned over its own characters; the returned `hitElement` is the `<text>` in that case.
+When a point hits content rendered through `<use>`, the query checks links in the instantiated branch
 before checking the ancestors of the authored `<use>`. The returned `hitElement` is the
 authored `<use>` in that case.
 

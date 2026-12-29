@@ -3090,6 +3090,9 @@ void placeTextPath(const components::ComputedTextComponent& text, const TextLayo
                         path.clusters, firstSpan.textPathMethod, isVertical(params.writingMode));
   if (firstSpan.textPathMethod == components::TextPathMethod::Stretch) {
     std::vector<double> segmentEnds = path.measuredPath.segmentEndDistances();
+    // INVARIANT: Each end distance is kept once. The warper ignores repeats, but it would still
+    // visit them, and then its work would not be proportional to the commands it emits.
+    segmentEnds.erase(std::unique(segmentEnds.begin(), segmentEnds.end()), segmentEnds.end());
     auto mapping = std::make_shared<StretchedTextPath>(StretchedTextPath{
         std::move(path.measuredPath), std::move(segmentEnds), firstSpan.pathStartOffset,
         path.closed, IsStraightTextPath(*firstSpan.pathSpline),
@@ -10467,6 +10470,8 @@ private:
     state.shaping = shapeSpanChunks(state, spanIndex, shaper, fallback, std::move(cachedHead));
     state.run.shapedWithPreviousRun =
         !state.shaping.chunks.empty() && state.shaping.chunks.front().shapedWithPreviousSpan;
+    state.run.joinedRightToLeft = state.run.shapedWithPreviousRun &&
+                                  state.shaping.chunks.front().shaped.backward.value_or(false);
     if (state.emergency.rejected || normalBidi_.budget.rejected || normalBidi_.work.rejected) {
       return rejectEmergencySpan();
     }
@@ -12914,13 +12919,79 @@ bool ReserveStretchedCacheOutline(const TextEngine& engine, Registry& registry, 
   return !persistReservation || TextGeometryBudget(registry).reserve(owner, retainedBytes);
 }
 
-std::optional<Box2d> CachedTextRunCellBounds(const TextRun& run, double emTop, double emBottom) {
+/// Returns how far the character cells of \p run reach above and below its baseline.
+std::pair<double, double> RunCellExtent(const TextEngine& engine, const TextRun& run) {
+  const float scale = run.font ? engine.scaleForPixelHeight(run.font, run.usedFontSizePx) : 0.0f;
+  if (!(scale > 0.0f)) {
+    return {static_cast<double>(run.usedFontSizePx), 0.0};
+  }
+  const FontVMetrics metrics = engine.fontVMetrics(run.font);
+  return {static_cast<double>(metrics.ascent) * scale,
+          -static_cast<double>(metrics.descent) * scale};
+}
+
+/// Whether \p glyph stands upright in vertical text, so that its cell is centered on the pen.
+bool IsUprightInVerticalText(const TextRun& run, const TextGlyph& glyph) {
+  return isVertical(run.writingMode) && !glyph.sideways;
+}
+
+/// Returns the character cell of \p glyph in glyph space, before its rotation and placement.
+Box2d GlyphCell(const TextRun& run, const TextGlyph& glyph, double emTop, double emBottom) {
+  const double advance =
+      isVertical(run.writingMode) && !run.onPath ? glyph.yAdvance : glyph.xAdvance;
+  if (IsUprightInVerticalText(run, glyph)) {
+    // INVARIANT: An upright glyph's origin is offset from the pen. The cell is centered on the pen,
+    // so without removing the offset the cell would miss half of the glyph.
+    const Vector2d pen(-glyph.verticalCrossOffset,
+                       -glyph.verticalInlineOffset.value_or(glyph.verticalOriginOffset));
+    const double halfEm = run.usedFontSizePx * 0.5;
+    return Box2d(pen - Vector2d(halfEm, 0.0), pen + Vector2d(halfEm, advance));
+  }
+  return Box2d(Vector2d(std::min(0.0, advance), -emTop * glyph.stretchScaleY),
+               Vector2d(std::max(0.0, advance), emBottom * glyph.stretchScaleY));
+}
+
+/// Returns the character cell of \p glyph warped along its stretched path. It is empty if the glyph
+/// is not on the path or has no area.
+Path PlaceStretchedCharacterCell(const TextRun& run, const TextGlyph& glyph, double emTop,
+                                 double emBottom) {
+  const Box2d cell = GlyphCell(run, glyph, emTop, emBottom);
+  if (cell.isEmpty()) {
+    return Path();
+  }
+  return IsUprightInVerticalText(run, glyph)
+             ? PlaceStretchedTextPathOutline(PathBuilder().addRect(cell).build(), run, glyph)
+             : PlaceStretchedTextPathCell(run, glyph, emTop, emBottom);
+}
+
+/// Returns the bounds of the cell that \ref PlaceStretchedCharacterCell places for \p glyph.
+/// \p objectCell is the glyph's cell for the object bounding box, which is the same one unless the
+/// glyph is upright in vertical text.
+std::optional<Box2d> StretchedCharacterCellBounds(const TextRun& run, const TextGlyph& glyph,
+                                                  double emTop, double emBottom,
+                                                  const Path& objectCell) {
+  if (IsUprightInVerticalText(run, glyph)) {
+    const Path cell = PlaceStretchedCharacterCell(run, glyph, emTop, emBottom);
+    return cell.empty() ? std::nullopt : std::optional(cell.bounds());
+  }
+  return objectCell.empty() ? std::nullopt : std::optional(objectCell.bounds());
+}
+
+/// Returns the union of the glyph cells of \p run. If the run is on a stretched path, also sets
+/// \p outStretchedCellBounds to the bounds of each glyph's character cell.
+std::optional<Box2d> CachedTextRunCellBounds(
+    const TextRun& run, double emTop, double emBottom,
+    std::vector<std::optional<Box2d>>& outStretchedCellBounds) {
   Box2d result;
   bool initialized = false;
-  for (const TextGlyph& glyph : run.glyphs) {
+  outStretchedCellBounds.assign(run.stretchedTextPath ? run.glyphs.size() : 0u, std::nullopt);
+  for (std::size_t glyphIndex = 0; glyphIndex < run.glyphs.size(); ++glyphIndex) {
+    const TextGlyph& glyph = run.glyphs[glyphIndex];
     Path cell;
     if (run.stretchedTextPath && glyph.textPathOrigin) {
       cell = PlaceStretchedTextPathCell(run, glyph, emTop, emBottom);
+      outStretchedCellBounds[glyphIndex] =
+          StretchedCharacterCellBounds(run, glyph, emTop, emBottom, cell);
     } else {
       const double geometricScaleY = glyph.stretchScaleY;
       cell = PathBuilder()
@@ -13254,16 +13325,82 @@ void AddInheritedClusterObjectBounds(components::ComputedTextGeometryComponent& 
   }
 }
 
-void UpdatePreviousClusterUnit(std::optional<size_t>& previousClusterUnit, size_t charBaseIndex,
-                               size_t localCharCount, const ApiCharacterIndexMappings& apiMappings,
-                               bool shapedWithPreviousRun) {
-  if (localCharCount > apiMappings.leadingInheritedUnits) {
-    previousClusterUnit = charBaseIndex + apiMappings.firstUnitByUnit.back();
-  } else if (!shapedWithPreviousRun) {
-    previousClusterUnit = localCharCount > 0
-                              ? std::optional(charBaseIndex + apiMappings.firstUnitByUnit.back())
-                              : std::nullopt;
+/// Last glyph cluster of the runs so far, which the next run can continue.
+struct PreviousCluster {
+  std::size_t unit = 0;        ///< Index of its first UTF-16 unit in the cached characters.
+  std::size_t run = 0;         ///< Run that has its glyphs.
+  std::size_t start = 0;       ///< Byte offset in the text of that run.
+  std::size_t characters = 0;  ///< Number of characters it has in that run.
+};
+
+/// Whether \p codepoint is a mark or joiner that has no advance of its own.
+bool IsMarkOrJoiner(uint32_t codepoint) {
+#ifdef DONNER_TEXT_ENABLED
+  if (BidiParagraph::IsNonspacing(codepoint)) {
+    return true;
   }
+#endif
+  return isNonSpacing(codepoint);
+}
+
+/// Returns the number of characters in \p text that take a part of a shared cluster's advance.
+/// Combining marks and joiners have no advance. A blank is not counted, because layout can remove
+/// its glyph without a ligature.
+std::size_t CountClusterCharacters(std::string_view text) {
+  std::size_t count = 0;
+  for (std::size_t position = 0; position < text.size();) {
+    const uint32_t codepoint = decodeUtf8(text, position);
+    if (!BidiParagraph::IsControl(codepoint) && !IsMarkOrJoiner(codepoint) && codepoint != ' ' &&
+        !IsBlankShapingControl(codepoint)) {
+      ++count;
+    }
+  }
+  return count;
+}
+
+/// Records which characters at the start of \p text belong to the cluster \p previous.
+void AddSharedClusterPart(components::ComputedTextGeometryComponent& cache, std::size_t runIndex,
+                          const TextRun& run, std::string_view text,
+                          const ApiCharacterIndexMappings& apiMappings,
+                          const std::optional<PreviousCluster>& previous) {
+  if (!run.shapedWithPreviousRun || !previous || apiMappings.leadingInheritedUnits == 0) {
+    return;
+  }
+  const auto end =
+      std::ranges::find(apiMappings.byteToFirstUnit, apiMappings.leadingInheritedUnits);
+  const std::size_t characters = CountClusterCharacters(
+      text.substr(0, static_cast<std::size_t>(end - apiMappings.byteToFirstUnit.begin())));
+  if (characters == 0) {
+    return;
+  }
+  auto& parts = cache.sharedClusterParts;
+  if (parts.empty() || parts.back().glyphRun != previous->run) {
+    parts.push_back({previous->run, previous->start, previous->run, previous->characters,
+                     run.joinedRightToLeft});
+  }
+  parts.push_back({previous->run, previous->start, runIndex, parts.back().endCharacter + characters,
+                   run.joinedRightToLeft});
+}
+
+void UpdatePreviousCluster(std::optional<PreviousCluster>& previous, std::size_t charBaseIndex,
+                           std::size_t runIndex, std::string_view text,
+                           const ApiCharacterIndexMappings& apiMappings,
+                           bool shapedWithPreviousRun) {
+  const std::size_t localCharCount = apiMappings.firstUnitByUnit.size();
+  if (localCharCount <= apiMappings.leadingInheritedUnits && shapedWithPreviousRun) {
+    return;
+  }
+  if (localCharCount == 0) {
+    previous.reset();
+    return;
+  }
+  const std::size_t unit = apiMappings.firstUnitByUnit.back();
+  const std::size_t start = static_cast<std::size_t>(
+      std::ranges::find(apiMappings.byteToFirstUnit, unit) - apiMappings.byteToFirstUnit.begin());
+  previous = PreviousCluster{.unit = charBaseIndex + unit,
+                             .run = runIndex,
+                             .start = start,
+                             .characters = CountClusterCharacters(text.substr(start))};
 }
 
 void PopulateCachedTextRun(TextEngine& engine, Registry& registry, FontManager& fontManager,
@@ -13271,21 +13408,15 @@ void PopulateCachedTextRun(TextEngine& engine, Registry& registry, FontManager& 
                            const components::ComputedTextComponent::TextSpan& span, bool vertical,
                            components::ComputedTextGeometryComponent& cache, bool& hasInkBounds,
                            bool& hasEmBoxBounds, std::size_t& objectBoundingBoxSpanVisits,
-                           TextGeometryWork& work, std::optional<size_t>& previousClusterUnit,
+                           TextGeometryWork& work, std::optional<PreviousCluster>& previousCluster,
                            bool retainOutlines = true, bool persistReservation = true) {
+  cache.sourceEntityByRun.resize(runIndex + 1, span.sourceEntity);
   const std::string_view spanText(span.text.data() + span.start, span.end - span.start);
   if (spanText.empty()) {
     return;
   }
   const float runFontSizePx = run.usedFontSizePx;
-  const float runScale = run.font ? engine.scaleForPixelHeight(run.font, runFontSizePx) : 0.0f;
-  double emTop = static_cast<double>(runFontSizePx);
-  double emBottom = 0.0;
-  if (run.font && runScale > 0.0f) {
-    const FontVMetrics metrics = engine.fontVMetrics(run.font);
-    emTop = static_cast<double>(metrics.ascent) * runScale;
-    emBottom = -static_cast<double>(metrics.descent) * runScale;
-  }
+  const auto [emTop, emBottom] = RunCellExtent(engine, run);
   const ApiCharacterIndexMappings apiMappings =
       BuildApiCharacterIndexMappings(spanText, run.glyphs);
   const size_t localCharCount = apiMappings.firstUnitByUnit.size();
@@ -13294,7 +13425,9 @@ void PopulateCachedTextRun(TextEngine& engine, Registry& registry, FontManager& 
   for (size_t i = 0; i < localCharCount; ++i) {
     cache.characters[charBaseIndex + i].sourceEntity = span.sourceEntity;
   }
-  if (const auto runEmBounds = CachedTextRunCellBounds(run, emTop, emBottom)) {
+  cache.stretchedCellBounds.resize(runIndex + 1);
+  if (const auto runEmBounds =
+          CachedTextRunCellBounds(run, emTop, emBottom, cache.stretchedCellBounds[runIndex])) {
     addBox(cache.emBoxBounds, hasEmBoxBounds, *runEmBounds);
     ++objectBoundingBoxSpanVisits;
     AddTextObjectBounds(cache, span.sourceEntity, *runEmBounds);
@@ -13321,12 +13454,14 @@ void PopulateCachedTextRun(TextEngine& engine, Registry& registry, FontManager& 
                         hasInkBounds, work, retainOutlines, persistReservation);
     tagger.tagNewOutline(cache, outlinesBefore);
   }
-  const std::optional<size_t> inheritedClusterUnit =
-      run.shapedWithPreviousRun ? previousClusterUnit : std::nullopt;
+  const std::optional<size_t> inheritedClusterUnit = run.shapedWithPreviousRun && previousCluster
+                                                         ? std::optional(previousCluster->unit)
+                                                         : std::nullopt;
   ExpandApiCharacterGeometryAliases(cache, charBaseIndex, apiMappings, inheritedClusterUnit);
   AddInheritedClusterObjectBounds(cache, span.sourceEntity, apiMappings, inheritedClusterUnit);
-  UpdatePreviousClusterUnit(previousClusterUnit, charBaseIndex, localCharCount, apiMappings,
-                            run.shapedWithPreviousRun);
+  AddSharedClusterPart(cache, runIndex, run, spanText, apiMappings, previousCluster);
+  UpdatePreviousCluster(previousCluster, charBaseIndex, runIndex, spanText, apiMappings,
+                        run.shapedWithPreviousRun);
 }
 
 namespace {
@@ -13751,13 +13886,13 @@ const components::ComputedTextGeometryComponent& TextEngine::ensureComputedTextG
   bool hasInkBounds = false;
   bool hasEmBoxBounds = false;
   TextGeometryWork work;
-  std::optional<size_t> previousClusterUnit;
+  std::optional<PreviousCluster> previousCluster;
   for (size_t runIndex = 0; runIndex < runs.size() && runIndex < styledText.spans.size();
        ++runIndex) {
     PopulateCachedTextRun(const_cast<TextEngine&>(*this), registry_, fontManager_, textRootEntity,
                           runIndex, runs[runIndex], styledText.spans[runIndex],
                           isVertical(params.writingMode), cache, hasInkBounds, hasEmBoxBounds,
-                          objectBoundingBoxSpanVisits_, work, previousClusterUnit);
+                          objectBoundingBoxSpanVisits_, work, previousCluster);
   }
 
   // INVARIANT: Read the revision after the geometry pass, which can itself resolve a previously
@@ -13885,7 +14020,8 @@ void PopulateOccurrenceLineMetrics(TextEngine& engine, std::span<const TextRun> 
 }
 
 components::ComputedTextGeometryComponent TextEngine::occurrenceGeometry(
-    EntityHandle handle, const TextStyleContext& styleContext, bool retainOutlines) const {
+    EntityHandle handle, const TextStyleContext& styleContext, bool retainOutlines,
+    std::vector<TextRun>* outRuns) const {
   const ScopedTextPathMeasurementWorkEpoch textPathWorkEpoch(registry_);
   const Entity textRootEntity = findTextRootEntity(handle);
   const auto* computedText = registry_.try_get<components::ComputedTextComponent>(textRootEntity);
@@ -13913,16 +14049,19 @@ components::ComputedTextGeometryComponent TextEngine::occurrenceGeometry(
   bool hasEmBoxBounds = false;
   std::size_t objectBoundingBoxSpanVisits = 0;
   TextGeometryWork work;
-  std::optional<size_t> previousClusterUnit;
+  std::optional<PreviousCluster> previousCluster;
   for (std::size_t runIndex = 0; runIndex < runs.size() && runIndex < styledText.spans.size();
        ++runIndex) {
     PopulateCachedTextRun(const_cast<TextEngine&>(*this), registry_, fontManager_, textRootEntity,
                           runIndex, runs[runIndex], styledText.spans[runIndex],
                           isVertical(params.writingMode), geometry, hasInkBounds, hasEmBoxBounds,
-                          objectBoundingBoxSpanVisits, work, previousClusterUnit, retainOutlines,
+                          objectBoundingBoxSpanVisits, work, previousCluster, retainOutlines,
                           /*persistReservation=*/false);
   }
   PopulateOccurrenceLineMetrics(const_cast<TextEngine&>(*this), runs, geometry);
+  if (outRuns != nullptr) {
+    *outRuns = std::move(runs);
+  }
 
   return geometry;
 }
@@ -14009,6 +14148,195 @@ std::optional<double> TextEngine::getRotationOfChar(EntityHandle handle,
     return std::nullopt;
   }
   return characters[charnum]->rotation;
+}
+
+namespace {
+
+/// Returns \p point, in text-local space, in the space of \p glyph if its character cell \p cell
+/// contains the point. The glyph must not be on a stretched path.
+///
+/// On a path, layout reports a glyph that falls off the path with glyph index 0, which is also the
+/// index of a missing glyph (`.notdef`). Nothing in the layout of a path with `method="align"`
+/// tells them apart, so a missing glyph on such a path contains no point either.
+std::optional<Vector2d> PointInGlyphCell(const TextRun& run, const TextGlyph& glyph,
+                                         const Box2d& cell, const Vector2d& point) {
+  // INVARIANT: A glyph that fell off its path was never placed, so its position is meaningless and
+  // must not be tested.
+  if ((run.onPath && glyph.glyphIndex == 0) || cell.isEmpty()) {
+    return std::nullopt;
+  }
+  const Vector2d glyphPoint = TextRootFromReferenceGlyph(glyph).inverse().transformPosition(point);
+  return cell.contains(glyphPoint) ? std::optional(glyphPoint) : std::nullopt;
+}
+
+using SharedClusterPart = components::ComputedTextGeometryComponent::SharedClusterPart;
+
+/// Returns the run whose characters in a shared cluster are at \p point, in text-local space. The
+/// characters divide the length of the cluster equally.
+/// @param engine Engine that laid out \p run.
+/// @param run Run with the glyphs of the cluster. It must not be on a stretched path.
+/// @param parts Parts of the cluster, in logical order.
+/// @param point Point to look up.
+std::optional<std::size_t> SharedClusterOwnerAt(const TextEngine& engine, const TextRun& run,
+                                                std::span<const SharedClusterPart> parts,
+                                                const Vector2d& point) {
+  const auto [emTop, emBottom] = RunCellExtent(engine, run);
+  double length = 0.0;
+  std::optional<double> pointDistance;
+  for (const TextGlyph& glyph : run.glyphs) {
+    if (glyph.cluster < parts.front().clusterStart) {
+      continue;
+    }
+    const Box2d cell = GlyphCell(run, glyph, emTop, emBottom);
+    const bool upright = IsUprightInVerticalText(run, glyph);
+    if (const auto glyphPoint = PointInGlyphCell(run, glyph, cell, point)) {
+      const Vector2d fromCellStart = *glyphPoint - cell.topLeft;
+      pointDistance = length + (upright ? fromCellStart.y : fromCellStart.x);
+    }
+    length += upright ? cell.height() : cell.width();
+  }
+  if (!pointDistance) {
+    return std::nullopt;
+  }
+  const double logicalDistance =
+      parts.back().rightToLeft ? length - *pointDistance : *pointDistance;
+  const std::size_t characterCount = parts.back().endCharacter;
+  const std::size_t character =
+      std::min(static_cast<std::size_t>(std::max(0.0, logicalDistance / length) *
+                                        static_cast<double>(characterCount)),
+               characterCount - 1);
+  return std::ranges::upper_bound(parts, character, {}, &SharedClusterPart::endCharacter)->ownerRun;
+}
+
+/// Returns the parts of the cluster that run \p runIndex shares with later runs. Empty if it shares
+/// none, and for a run on a stretched path, where the run with the glyphs owns the whole cells.
+std::span<const SharedClusterPart> SharedClusterOfRun(
+    const components::ComputedTextGeometryComponent& geometry UTILS_LIFETIME_BOUND,
+    std::size_t runIndex) {
+  if (geometry.runs[runIndex].stretchedTextPath) {
+    return {};
+  }
+  const auto parts = std::ranges::equal_range(geometry.sharedClusterParts, runIndex, {},
+                                              &SharedClusterPart::glyphRun);
+  return {parts.begin(), parts.end()};
+}
+
+/// Finds the character cells that contain one point, within a limit on the work for cells that must
+/// be warped along a path.
+class CharacterCellHitTester {
+public:
+  /// @param engine Engine that laid out the runs.
+  /// @param point Point in text-local space.
+  /// @param maximumWork Limit on the path commands of the warped cells that are examined.
+  CharacterCellHitTester(const TextEngine& engine, const Vector2d& point, std::size_t maximumWork)
+      : engine_(engine), point_(point), remainingWork_(maximumWork) {}
+
+  /// Returns whether a character cell of \p run contains the point. If this returns false and
+  /// \ref exhausted is true, not every cell was examined.
+  /// @param run Layout run to search.
+  /// @param stretchedCellBounds The run's entry in
+  ///   \ref components::ComputedTextGeometryComponent::stretchedCellBounds.
+  /// @param clusterEnd Glyphs of clusters from this byte offset on are left out. Not used for a
+  ///   stretched path.
+  bool runContainsPoint(const TextRun& run,
+                        std::span<const std::optional<Box2d>> stretchedCellBounds,
+                        std::size_t clusterEnd) {
+    const auto [emTop, emBottom] = RunCellExtent(engine_, run);
+    if (!run.stretchedTextPath) {
+      return std::ranges::any_of(
+          run.glyphs, [&, top = emTop, bottom = emBottom](const auto& glyph) {
+            return glyph.cluster < clusterEnd &&
+                   PointInGlyphCell(run, glyph, GlyphCell(run, glyph, top, bottom), point_);
+          });
+    }
+    const std::size_t count = std::min(run.glyphs.size(), stretchedCellBounds.size());
+    for (std::size_t i = 0; i < count && !exhausted_; ++i) {
+      if (stretchedCellBounds[i] && stretchedCellBounds[i]->contains(point_) &&
+          stretchedCellContainsPoint(run, run.glyphs[i], emTop, emBottom)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /// Returns whether the search reached its work limit, so that its remaining cells are unknown.
+  bool exhausted() const { return exhausted_; }
+
+private:
+  bool stretchedCellContainsPoint(const TextRun& run, const TextGlyph& glyph, double emTop,
+                                  double emBottom) {
+    if (remainingWork_ == 0) {
+      exhausted_ = true;
+      return false;
+    }
+    const Path cell = PlaceStretchedCharacterCell(run, glyph, emTop, emBottom);
+    const std::size_t work = cell.commands().size();
+    // INVARIANT: The warper emits at most kMaximumTextPathWarpExpansion (256) lines for each of the
+    // rectangle's 4 points, plus a move and a close. The one cell that is warped before this check
+    // therefore exceeds the limit by fewer than 1,026 commands.
+    if (work > remainingWork_) {
+      exhausted_ = true;
+      return false;
+    }
+    remainingWork_ -= work;
+    return cell.isInside(point_, FillRule::NonZero, /*boundaryTolerance=*/0.0);
+  }
+
+  const TextEngine& engine_;
+  Vector2d point_;
+  std::size_t remainingWork_;
+  bool exhausted_ = false;
+};
+
+}  // namespace
+
+std::vector<TextEngine::TextHit> TextEngine::textSourcesAtPosition(
+    EntityHandle handle, const Vector2d& point, const TextStyleContext* styleContext,
+    std::size_t maximumWork) const {
+  std::vector<TextHit> result;
+  components::ComputedTextGeometryComponent occurrence;
+  if (styleContext != nullptr) {
+    std::vector<TextRun> runs;
+    occurrence = occurrenceGeometry(handle, *styleContext, /*retainOutlines=*/false, &runs);
+    occurrence.runs = std::move(runs);
+  }
+  const components::ComputedTextGeometryComponent& geometry =
+      styleContext != nullptr ? occurrence : ensureComputedTextGeometryComponent(handle);
+  const auto addHit = [&](std::size_t run) {
+    result.push_back({.source = geometry.sourceEntityByRun[run],
+                      .pseudoStyle = run < geometry.pseudoStyleByRun.size()
+                                         ? geometry.pseudoStyleByRun[run]
+                                         : nullptr});
+  };
+  // INVARIANT: Layout runs are in paint order. Scanning from the last one reports the topmost text
+  // first.
+  CharacterCellHitTester tester(*this, point, maximumWork);
+  for (std::size_t i = std::min(geometry.runs.size(), geometry.sourceEntityByRun.size());
+       i-- > 0;) {
+    const TextRun& run = geometry.runs[i];
+    const auto stretchedCellBounds = i < geometry.stretchedCellBounds.size()
+                                         ? std::span(geometry.stretchedCellBounds[i])
+                                         : std::span<const std::optional<Box2d>>();
+    std::size_t clusterEnd = std::numeric_limits<std::size_t>::max();
+    std::optional<std::size_t> sharedClusterOwner;
+    if (const std::span<const SharedClusterPart> parts = SharedClusterOfRun(geometry, i);
+        !parts.empty()) {
+      clusterEnd = parts.front().clusterStart;
+      sharedClusterOwner = SharedClusterOwnerAt(*this, run, parts, point);
+    }
+    if (sharedClusterOwner) {
+      addHit(*sharedClusterOwner);
+    }
+    if (sharedClusterOwner != i && tester.runContainsPoint(run, stretchedCellBounds, clusterEnd)) {
+      addHit(i);
+    }
+    // INVARIANT: A cell that was not examined may cover the text below it, so an incomplete search
+    // reports nothing further.
+    if (tester.exhausted()) {
+      break;
+    }
+  }
+  return result;
 }
 
 long TextEngine::getCharNumAtPosition(EntityHandle handle, const Vector2d& point) const {
