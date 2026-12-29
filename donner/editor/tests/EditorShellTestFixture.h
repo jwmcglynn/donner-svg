@@ -1319,6 +1319,11 @@ public:
 
   static bool CommitTextEditing(EditorShell& shell) { return shell.textTool_.commit(shell.app_); }
 
+  /// Enter \p text in the open text session.
+  static void EnterText(EditorShell& shell, std::u32string_view text) {
+    shell.textTool_.insertCodepoints(shell.app_, text);
+  }
+
   static void ToggleTextBold(EditorShell& shell) { shell.textTool_.toggleBold(shell.app_); }
   static void ToggleTextItalic(EditorShell& shell) { shell.textTool_.toggleItalic(shell.app_); }
   static void ToggleTextUnderline(EditorShell& shell) {
