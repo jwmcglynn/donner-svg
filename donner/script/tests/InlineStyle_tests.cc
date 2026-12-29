@@ -5,6 +5,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <ostream>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -156,6 +157,69 @@ TEST(InlineStyleTest, ReadingTheAttributeMakesNoText) {
   EXPECT_THAT(svg::PropertySerializationReadsForTesting() - before, Eq(0));
   EXPECT_THAT(style.toText(), Eq("fill: rgb(255, 0, 0); stroke-dasharray: 1, 2, 3; r: 5px;"));
   EXPECT_THAT(svg::PropertySerializationReadsForTesting() - before, Eq(5));
+}
+
+/// Writing a property to a style, and the text of the style after it.
+struct ShorthandCase {
+  std::string_view attribute;
+  std::string_view name;
+  std::string_view value;
+  std::string_view text;
+};
+
+void PrintTo(const ShorthandCase& value, std::ostream* os) {
+  *os << value.attribute << " with " << value.name << ": " << value.value;
+}
+
+class InlineStyleShorthandTest : public testing::TestWithParam<ShorthandCase> {};
+
+TEST_P(InlineStyleShorthandTest, WrittenValueApplies) {
+  const auto& [attribute, name, value, text] = GetParam();
+  InlineStyle style(attribute);
+  EXPECT_THAT(style.set(name, value, false), Eq(true));
+  EXPECT_THAT(style.toText(), Eq(text));
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    Shorthands, InlineStyleShorthandTest,
+    testing::Values(ShorthandCase{"font-size: 10px; fill: red", "font", "20px serif",
+                                  "fill: red; font: 20px serif;"},
+                    ShorthandCase{"font: 10px serif; font-kerning: none; font-size: 5px", "font",
+                                  "20px serif", "font: 20px serif;"},
+                    ShorthandCase{"line-height: 2 !important; fill: red", "font", "20px serif",
+                                  "fill: red; font: 20px serif;"},
+                    ShorthandCase{"marker: none; marker-mid: none; fill: red", "marker", "none",
+                                  "marker: none; fill: red;"},
+                    ShorthandCase{"mask-image: none; mask-size: auto", "mask", "none",
+                                  "mask: none;"},
+                    ShorthandCase{"text-decoration-color: red; text-decoration-line: overline",
+                                  "text-decoration", "underline", "text-decoration: underline;"},
+                    ShorthandCase{"baseline-shift: 1px; alignment-baseline: middle",
+                                  "vertical-align", "baseline", "vertical-align: baseline;"},
+                    ShorthandCase{"text-orientation: upright", "glyph-orientation-vertical", "auto",
+                                  "glyph-orientation-vertical: auto;"}));
+
+INSTANTIATE_TEST_SUITE_P(
+    LonghandsAfterShorthand, InlineStyleShorthandTest,
+    testing::Values(ShorthandCase{"font-size: 5px; font: 20px serif", "font-size", "10px",
+                                  "font: 20px serif; font-size: 10px;"},
+                    ShorthandCase{"font: 20px serif; font-size: 5px; fill: red", "font-size",
+                                  "10px", "font: 20px serif; font-size: 10px; fill: red;"},
+                    ShorthandCase{"font: 20px serif; fill: red", "font-size", "10px",
+                                  "font: 20px serif; fill: red; font-size: 10px;"},
+                    ShorthandCase{"overflow-wrap: normal; word-wrap: normal", "overflow-wrap",
+                                  "anywhere", "word-wrap: normal; overflow-wrap: anywhere;"}));
+
+INSTANTIATE_TEST_SUITE_P(Removed, InlineStyleShorthandTest,
+                         testing::Values(ShorthandCase{"font-size: 10px; fill: red", "font", "",
+                                                       "fill: red;"},
+                                         ShorthandCase{"marker: none; marker-mid: none; fill: red",
+                                                       "marker", "", "fill: red;"}));
+
+TEST(InlineStyleTest, InvalidShorthandChangesNothing) {
+  InlineStyle style("font-size: 10px; fill: red");
+  EXPECT_THAT(style.set("font", "bogus", false), Eq(false));
+  EXPECT_THAT(style.toText(), Eq("font-size: 10px; fill: red;"));
 }
 
 TEST(InlineStyleTest, OnlyTheEmptyStringRemovesAProperty) {
