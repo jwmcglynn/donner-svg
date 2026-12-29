@@ -20414,6 +20414,9 @@ TEST_F(RendererRegressionTests, CssMaskLayerPastDoubleDoesNotShowWhatItHides) {
 /// A mask layer that lost a shape hides the content for each operator, whether the shape shows or
 /// hides what is below it. A shape with nothing to draw loses nothing. The later frames draw from
 /// what the renderer kept of the first.
+///
+/// Geode draws a shape of 1e12 pixels, and the CPU renderer loses it. With `add`, the pictures
+/// differ: a drawn black shape hides only its own layer, and the other layer shows a strip.
 TEST_F(RendererRegressionTests, CssMaskLayerWithAShapeThatCannotBeDrawnDoesNotShowWhatItHides) {
   struct Case {
     std::string_view composite;
@@ -20427,6 +20430,8 @@ TEST_F(RendererRegressionTests, CssMaskLayerWithAShapeThatCannotBeDrawnDoesNotSh
   constexpr std::string_view kOutside = "M1e12 1e12H2e12V2e12H1e12Z";
   constexpr std::string_view kHidden = "";
   constexpr std::string_view kShown = R"svg(<rect width="64" height="64" fill="#008000"/>)svg";
+  constexpr std::string_view kLeftShown = R"svg(<rect width="8" height="64" fill="#008000"/>)svg";
+  const bool drawsPastIntegers = ActiveRendererBackend() == RendererBackend::Geode;
   for (const Case& c : {
            Case{"subtract", "url(#all), url(#white)", kPastIntegers, "0", kHidden},
            Case{"subtract", "url(#all), url(#white)", kPastFloat, "0", kHidden},
@@ -20434,7 +20439,9 @@ TEST_F(RendererRegressionTests, CssMaskLayerWithAShapeThatCannotBeDrawnDoesNotSh
            Case{"subtract", "url(#all), url(#white)", kOutside, "0", kShown},
            Case{"exclude", "url(#all), url(#white)", kPastIntegers, "0", kHidden},
            Case{"exclude", "url(#all), url(#white)", kOutside, "0", kShown},
-           Case{"add", "url(#black), url(#left)", kPastIntegers, "0", kHidden},
+           Case{"add", "url(#black), url(#left)", kPastIntegers, "0",
+                drawsPastIntegers ? kLeftShown : kHidden},
+           Case{"add", "url(#black), url(#left)", kPastFloat, "0", kHidden},
            Case{"add", "url(#black), url(#left)", "M0 32H64", "1e300", kHidden},
            Case{"add", "url(#black), url(#left)", kOutside, "0", kShown},
        }) {
