@@ -15,8 +15,11 @@
 #include <tuple>
 #include <vector>
 
+#include "donner/base/tests/DomErrorTestUtils.h"
+#include "donner/svg/SVGCircleElement.h"
 #include "donner/svg/SVGDocument.h"
 #include "donner/svg/SVGElement.h"
+#include "donner/svg/SVGRectElement.h"
 #include "donner/svg/source/SourceView.h"
 #include "donner/svg/source/tests/SourceViewTestUtils.h"
 
@@ -268,6 +271,18 @@ INSTANTIATE_TEST_SUITE_P(
                  "</g>",
                  "<g id='o'><g id='g'><rect/></g></g><g id='p'><g id='h'><path/></g></g>"},
                 {"#o", "#g"}},
+            SequenceCase{"BetweenGroupsWithNeighbors",
+                         {"<circle/><g id='g1'><rect/></g><g id='g2'><path/></g><ellipse/>",
+                          "<circle/><g id='g1'><!--<rect/></g><g id='g2'><path/></g><ellipse/>",
+                          "<circle/><g id='g1'><!--<rect/></g><g id='g2'>--><path/></g><ellipse/>",
+                          "<circle/><g id='g1'><rect/></g><g id='g2'><path/></g><ellipse/>"},
+                         {"circle", "#g1", "ellipse"}},
+            SequenceCase{"DeleteInnerComment",
+                         {"<circle/><g id='g'><!--note--><rect/></g><ellipse/>",
+                          "<circle/><!--<g id='g'><!--note--><rect/></g>--><ellipse/>",
+                          "<circle/><!--<g id='g'><rect/></g>--><ellipse/>",
+                          "<circle/><g id='g'><rect/></g><ellipse/>"},
+                         {"circle", "ellipse"}},
             SequenceCase{"CloseThenOpen",
                          {"<rect id='a'/><rect id='b'/><rect id='c'/>",
                           "<rect id='a'/><rect id='b'/>--><rect id='c'/>",
@@ -352,6 +367,34 @@ INSTANTIATE_TEST_SUITE_P(
                          {"#c"}}),
         kAllStyles),
     SequenceName);
+
+/// The pane can replace its whole text although code made the elements, and the opening tag of the
+/// root element, after the text was read.
+TEST(EditSequences, CommentInAWholeTextThatCodeChangedBefore) {
+  for (const EditStyle style : {EditStyle::Smallest, EditStyle::WholeTags, EditStyle::WholeText}) {
+    SCOPED_TRACE(style);
+    SourceView view = OpenView(R"(<svg xmlns="http://www.w3.org/2000/svg"/>)");
+    SVGElement root = view.document().svgElement();
+    SVGElement rect = SVGRectElement::Create(view.document());
+    ASSERT_THAT(rect.setAttribute("id", "a"), Succeeds());
+    ASSERT_THAT(root.appendChild(rect), Succeeds());
+    ASSERT_THAT(root.setAttribute("id", "root"), Succeeds());
+    ASSERT_THAT(root.appendChild(SVGCircleElement::Create(view.document())), Succeeds());
+
+    std::string text = view.paneText();
+    for (const TextEdit& edit :
+         {TextEdit{"<circle", "<!--<circle"}, TextEdit{"</svg>", "--></svg>"}}) {
+      text = ApplyToText(text, edit);
+      SCOPED_TRACE(text);
+      ChangePane(view, text, style);
+      CheckAgainstFreshParse(view, text);
+    }
+
+    EXPECT_THAT(view.document().svgElement(), IsElement(root));
+    EXPECT_THAT(view.document().querySelector("#a"), Optional(IsElement(rect)));
+    EXPECT_THAT(view.document().querySelector("circle"), Eq(std::nullopt));
+  }
+}
 
 /// The elements in the comment stay in the document until the comment has an end.
 TEST(EditSequences, EditsBehindAnOpenCommentReachTheDocument) {

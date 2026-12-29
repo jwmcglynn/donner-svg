@@ -592,8 +592,8 @@ TEST(DocumentParityTests, Issue3409_NestedInvalidAttributesKeepAllDescendants) {
   source::SourceView view = MustOpenSVG(
       R"(<svg xmlns="http://www.w3.org/2000/svg"><g id="host"><rect id="old"/><g id="kept"><rect id="inner" width="3"/></g></g></svg>)");
   SVGDocument& doc = view.document();
-  const std::optional<SVGElement> kept = doc.querySelector("#kept");
-  const std::optional<SVGElement> inner = doc.querySelector("#inner");
+  const SVGElement kept = doc.querySelector("#kept").value();
+  const SVGElement inner = doc.querySelector("#inner").value();
   const std::uint64_t beforeRev = doc.handle()->revision();
   const auto res = ReplaceFirstInSource(
       view, R"(<rect id="old"/>)",
@@ -601,8 +601,9 @@ TEST(DocumentParityTests, Issue3409_NestedInvalidAttributesKeepAllDescendants) {
   EXPECT_TRUE(res.accepted);
   EXPECT_THAT(doc.querySelector("text > tspan"), Not(Eq(std::nullopt)));
   EXPECT_THAT(doc.querySelector("#d"), Not(Eq(std::nullopt)));
-  EXPECT_TRUE(doc.querySelector("#kept") == kept) << "The untouched group was replaced";
-  EXPECT_TRUE(doc.querySelector("#inner") == inner) << "The untouched rect was replaced";
+  EXPECT_THAT(doc.querySelector("#kept"), Optional(Eq(kept))) << "The untouched group was replaced";
+  EXPECT_THAT(doc.querySelector("#inner"), Optional(Eq(inner)))
+      << "The untouched rect was replaced";
   ExpectParityOk(CompareEditedDocumentToFreshParse(doc, beforeRev, view.sourceText()));
 }
 
@@ -664,7 +665,8 @@ TEST(DocumentParityTests, Issue3410_MovingTspanKeepsWhitespaceInSource) {
     EXPECT_TRUE(Find(view, "#o").appendChild(span).has_value());
     EXPECT_THAT(Find(view, "#t").textContent(), Eq("Hel\n  you"));
     EXPECT_THAT(view.sourceText(), HasSubstr(">Hel\n  you</text>"));
-    EXPECT_TRUE(doc.querySelector("#o > #b") == span) << "The moved element was replaced";
+    EXPECT_THAT(doc.querySelector("#o > #b"), Optional(Eq(span)))
+        << "The moved element was replaced";
     ExpectParityOk(CompareEditedDocumentToFreshParse(doc, beforeRev, view.sourceText()));
   }
 }
@@ -738,7 +740,7 @@ TEST(DocumentParityTests, Issue3410_MovingTspanOutOfTextAndBackRestoresSource) {
   const std::uint64_t beforeUndo = doc.handle()->revision();
   EXPECT_TRUE(Find(view, "#t").insertBefore(span, Find(view, "#c")).has_value());
   EXPECT_THAT(view.sourceText(), Eq(sourceBefore));
-  EXPECT_TRUE(doc.querySelector("#t > #b") == span) << "The moved element was replaced";
+  EXPECT_THAT(doc.querySelector("#t > #b"), Optional(Eq(span))) << "The moved element was replaced";
   ExpectParityOk(CompareEditedDocumentToFreshParse(doc, beforeUndo, view.sourceText()));
 }
 
@@ -764,7 +766,8 @@ TEST(DocumentParityTests, Issue3410_MovedTspanWithNewNamespaceDeclarationKeepsWh
                 HasSubstr(">a\n  <s:tspan id=\"b\" fill=\"%%\" "
                           "xmlns:s=\"http://www.w3.org/2000/svg\"><s:tspan id=\"c\">x</s:tspan>"
                           "</s:tspan><tspan id=\"d\">d</tspan>\n</text>"));
-    EXPECT_TRUE(doc.querySelector("#to > #b") == span) << "The moved element was replaced";
+    EXPECT_THAT(doc.querySelector("#to > #b"), Optional(Eq(span)))
+        << "The moved element was replaced";
     ExpectParityOk(CompareEditedDocumentToFreshParse(doc, beforeRev, view.sourceText()));
   }
 }
