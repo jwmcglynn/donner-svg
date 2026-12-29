@@ -535,7 +535,8 @@ public:
       "font-variation-settings",
       []() -> std::optional<FontVariationSettings> { return FontVariationSettings{}; }};
 
-  /// `font-variant` shorthand property (SVG 1.1 subset: normal | small-caps).
+  /// `font-variant` shorthand property (SVG 1.1 subset: normal | small-caps). `font-variant-caps`
+  /// sets it too, because it is the only part of the shorthand that Donner supports.
   /// Inherited. Defaults to \ref FontVariant::Normal.
   Property<FontVariant, PropertyCascade::Inherit> fontVariant{
       "font-variant", []() -> std::optional<FontVariant> { return FontVariant::Normal; }};
