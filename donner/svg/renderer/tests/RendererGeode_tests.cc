@@ -18491,12 +18491,15 @@ TEST_F(RendererGeodeTest, ManyMaskOperatorsOnALargeCanvasContinueInANewSubmissio
       "many_mask_operators", editor::tests::PixelmatchIdentityParams());
 }
 
-// A stroke with more dashes than one outline holds leaves its mask without coverage. Its outline
-// has 65,536 dashes in seven pixels, and each of these pixels would visit all of them, so it is not
-// drawn into the mask.
+// A stroke that does not follow its dash array leaves its mask without coverage, so it is not drawn
+// into the mask. This dash array has too many entries, and the outline is one solid rectangle. An
+// outline with more dashes than it can hold takes the same way, but must not be drawn here: tens of
+// thousands of dashes in a few pixels can hang a GPU.
 TEST_F(RendererGeodeTest, StrokeThatLostDashesIsNotDrawnIntoAMask) {
   const Path line =
       PathBuilder().moveTo(Vector2d(0.0, 0.5)).lineTo(Vector2d(kViewportSize, 0.5)).build();
+  StrokeParams stroke{.strokeWidth = 1.0};
+  stroke.dashArray.assign(StrokeStyle::kMaxDashEntries + 2, 1.0);
   Registry registry;
   const EntityHandle cached(registry, registry.create());
   const Box2d viewport = Box2d::FromXYWH(0.0, 0.0, kViewportSize, kViewportSize);
@@ -18510,8 +18513,7 @@ TEST_F(RendererGeodeTest, StrokeThatLostDashesIsNotDrawnIntoAMask) {
     }
     if (stroked.has_value()) {
       renderer.setPaint(solidStroke(css::RGBA(0, 0, 0, 255)));
-      renderer.drawPath(PathShape{.path = &line, .sourceEntity = *stroked},
-                        StrokeParams{.strokeWidth = 1.0, .dashArray = {1e-4, 1e-6}});
+      renderer.drawPath(PathShape{.path = &line, .sourceEntity = *stroked}, stroke);
     }
     if (inMask) {
       renderer.transitionMaskToContent();
@@ -18524,7 +18526,7 @@ TEST_F(RendererGeodeTest, StrokeThatLostDashesIsNotDrawnIntoAMask) {
   };
 
   EXPECT_THAT(drawCalls(/*inMask=*/false, cached), testing::Eq(1u))
-      << "Outside a mask, the dashes that the outline holds are drawn";
+      << "Outside a mask, the solid outline is drawn";
   const uint64_t withoutStroke = drawCalls(/*inMask=*/true, std::nullopt);
   for (const EntityHandle source : {EntityHandle(), cached}) {
     SCOPED_TRACE(testing::Message() << "cached=" << static_cast<bool>(source));
@@ -18534,15 +18536,36 @@ TEST_F(RendererGeodeTest, StrokeThatLostDashesIsNotDrawnIntoAMask) {
   }
 }
 
-// The path fits in floats, but twice the width of its curve does not.
-TEST_F(RendererGeodeTest, CurveAlmostAsWideAsTheLargestFloatIsDrawn) {
+// Paths whose size fits in a float, but whose width or height has no reciprocal in floats that is
+// not a denormal number. A GPU can divide by multiplying with the reciprocal, and take it as zero.
+TEST_F(RendererGeodeTest, PathAlmostAsLargeAsTheLargestFloatIsDrawn) {
   constexpr double kReach = 1.6e38;
-  const Path path = PathBuilder()
-                        .moveTo(Vector2d(-kReach, kReach))
-                        .quadTo(Vector2d(kReach, kReach), Vector2d(kReach, -kReach))
-                        .lineTo(Vector2d(-kReach, -kReach))
-                        .closePath()
-                        .build();
+  // Twice the width of the curve does not fit in a float.
+  const Path curve = PathBuilder()
+                         .moveTo(Vector2d(-kReach, kReach))
+                         .quadTo(Vector2d(kReach, kReach), Vector2d(kReach, -kReach))
+                         .lineTo(Vector2d(-kReach, -kReach))
+                         .closePath()
+                         .build();
+  // The viewport is in the last part of the path, which has no edge in common with the first.
+  const auto twoParts = [](bool transpose) {
+    const auto corner = [&](double across, double along) {
+      return transpose ? Vector2d(along, across) : Vector2d(across, along);
+    };
+    return PathBuilder()
+        .addRect(Box2d(corner(-1.0, -3.2e38), corner(kViewportSize + 1.0, -2e38)))
+        .addRect(Box2d(corner(-1.0, -1e38), corner(kViewportSize + 1.0, kViewportSize + 1.0)))
+        .build();
+  };
+  struct Case {
+    std::string_view name;
+    Path path;
+  };
+  const Case cases[] = {
+      {"curve", curve},
+      {"two_parts_in_a_column", twoParts(/*transpose=*/false)},
+      {"two_parts_in_a_row", twoParts(/*transpose=*/true)},
+  };
   const auto draw = [&](const std::function<void(RendererGeode&)>& drawShape) {
     RendererGeode renderer = createRenderer();
     beginFrame(renderer);
@@ -18555,12 +18578,15 @@ TEST_F(RendererGeodeTest, CurveAlmostAsWideAsTheLargestFloatIsDrawn) {
     renderer.drawRect(Box2d::FromXYWH(0.0, 0.0, kViewportSize, kViewportSize), StrokeParams{});
   });
   ASSERT_FALSE(expected.empty());
-  editor::tests::CompareBitmapToBitmap(draw([&](RendererGeode& renderer) {
-                                         renderer.drawPath(PathShape{.path = &path},
-                                                           StrokeParams{});
-                                       }),
-                                       expected, "curve_almost_as_wide_as_the_largest_float",
-                                       editor::tests::PixelmatchIdentityParams());
+  for (const Case& c : cases) {
+    SCOPED_TRACE(c.name);
+    editor::tests::CompareBitmapToBitmap(draw([&](RendererGeode& renderer) {
+                                           renderer.drawPath(PathShape{.path = &c.path},
+                                                             StrokeParams{});
+                                         }),
+                                         expected, "path_almost_as_large_as_the_largest_float",
+                                         editor::tests::PixelmatchIdentityParams());
+  }
 }
 
 }  // namespace
