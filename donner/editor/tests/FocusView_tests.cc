@@ -2469,8 +2469,8 @@ TEST(FocusViewTest, ReferencesThroughTheFileNameAreLinked) {
   const std::optional<svg::SVGElement> target = document.querySelector("#target");
   ASSERT_THAT(target, testing::Ne(std::nullopt));
 
-  const ReferenceHighlightSummary summary =
-      ComputeReferenceHighlightSummary(document, std::span<const svg::SVGElement>(&*target, 1));
+  const ReferenceHighlightSummary summary = ComputeReferenceHighlightSummary(
+      app.document().sourceView(), std::span<const svg::SVGElement>(&*target, 1));
 
   EXPECT_TRUE(ContainsElement(summary.referencedElements, document.querySelector("#paint")));
   EXPECT_TRUE(ContainsElement(summary.referencedElements, document.querySelector("#line")));
