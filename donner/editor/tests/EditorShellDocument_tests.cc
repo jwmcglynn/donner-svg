@@ -2113,16 +2113,21 @@ void FocusOnTarget(EditorShell& shell) {
 /// Insert \p text at the end of the first line of the pane.
 void TypeInFirstLine(EditorShell& shell, std::string_view text) {
   TextEditor& source = EditorShellTestAccess::Source(shell);
-  source.setCursorPosition(source.getCoordinatesAtByteOffset(source.getText().find('\n')));
+  // The focus also selects the target. Select nothing, or the text would replace it.
+  const Coordinates end = source.getCoordinatesAtByteOffset(source.getText().find('\n'));
+  source.setSelection(end, end);
+  source.setCursorPosition(end);
   source.insertText(text);
 }
 
 /// Expect that the pane shows the target and folds the other lines.
 void ExpectFocusOnTarget(EditorShell& shell) {
   const TextEditor& source = EditorShellTestAccess::Source(shell);
-  const auto isShown = [&source](std::string_view needle) {
-    return source.isPositionInsideFocusRange(
-        source.getCoordinatesAtByteOffset(source.getText().find(needle)));
+  const std::string text = source.getText();
+  ASSERT_THAT(text, testing::HasSubstr(kFocusTarget));
+  ASSERT_THAT(text, testing::HasSubstr(kFocusFiller));
+  const auto isShown = [&](std::string_view needle) {
+    return source.isPositionInsideFocusRange(source.getCoordinatesAtByteOffset(text.find(needle)));
   };
   EXPECT_TRUE(isShown(kFocusTarget));
   EXPECT_FALSE(isShown(kFocusFiller));
