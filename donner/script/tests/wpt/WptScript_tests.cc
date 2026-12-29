@@ -122,8 +122,9 @@ TEST_P(WptScriptTest, Subtests) {
     PrintDetails(result);
   }
   const auto notes = ExpectedNotes().find(test);
-  EXPECT_EQ(result.notes,
-            notes != ExpectedNotes().end() ? notes->second : std::vector<std::string>())
+  EXPECT_THAT(result.notes, testing::ElementsAreArray(notes != ExpectedNotes().end()
+                                                          ? notes->second
+                                                          : std::vector<std::string>()))
       << test;
   if (const std::filesystem::path path = UpdatePath(); !path.empty()) {
     Update(path, test, ExpectationOf(result));

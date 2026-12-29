@@ -345,7 +345,8 @@ TEST(WptExpectations, TextKeepsAllResults) {
                                                                   "  NOTRUN \n"
                                                                   "\n"
                                                                   "svg/b.svg: TIMEOUT\n"));
-  EXPECT_EQ(ParseExpectations(FormatExpectations(expectations)), expectations);
+  EXPECT_THAT(ParseExpectations(FormatExpectations(expectations)),
+              testing::ContainerEq(expectations));
   EXPECT_THAT(DescribeDifferences(expectations.at("svg/a.svg"), result), IsEmpty());
 }
 
