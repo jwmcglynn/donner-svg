@@ -11829,7 +11829,8 @@ private:
   }
 
   /// Aligns the content with a line-relative `baseline-shift` to its line. Text after a path has a
-  /// line number of its own but continues the first line, which its `::first-line` style shows.
+  /// line number of its own, so its line contains the root's box but not the text before the path.
+  /// If it is still on the first line, its `::first-line` style shows this.
   void applyLineRelativeBaselineShifts() {
     std::vector<std::optional<LineRelativeShift>> shifts;
     shifts.reserve(runs_.size());
