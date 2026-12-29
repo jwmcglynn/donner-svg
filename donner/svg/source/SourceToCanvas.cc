@@ -1977,6 +1977,8 @@ void ApplyRunLengthUpdates(Registry& reg, const SiblingRun& run, const PendingCo
   }
 }
 
+/// Free the removed nodes that nothing refers to. An edit uses the nodes that it removed until its
+/// end, so they are not freed with the change that removes them.
 void FreeDeferredNodesIfConfigured(Registry& reg) {
   if (auto* mutCtx = reg.ctx().find<donner::components::TreeMutationContext>();
       mutCtx != nullptr && mutCtx->freeRemovedNodes) {
@@ -4216,6 +4218,7 @@ SourceEditResult SourceView::applyEdit(const SourceEdit& edit) {
   impl_->drafts.shiftDiagnosticsAfterPaneEdit(edit.start, edit.end - edit.start,
                                               edit.replacement.size());
   ApplyPreparedPaneEdit(*impl_, edit, resolved, candidateSize, result);
+  FreeDeferredNodesIfConfigured(impl_->registry());
   return result;
 }
 
@@ -4270,6 +4273,7 @@ SourceEditResult SourceView::applyAcceptedDocumentEdit(std::size_t docStart, std
     PlaceErrorAtDocumentEdit(savedDrafts, docStart, docEnd, result);
   }
   impl_->drafts = std::move(savedDrafts);
+  FreeDeferredNodesIfConfigured(impl_->registry());
   return result;
 }
 
@@ -4283,6 +4287,7 @@ std::size_t SourceView::retryDrafts() {
   DocumentMutationBatch batch(access.documentState(), /*commitOnScopeExit=*/true);
   impl_->hasDeferredDraftRetry = false;
   const std::size_t applied = impl_->retryDraftsImpl(/*readWholeText=*/true);
+  FreeDeferredNodesIfConfigured(impl_->registry());
   if (impl_->domMutationCount == prevDomMutationCount) {
     batch.cancel();
   }
