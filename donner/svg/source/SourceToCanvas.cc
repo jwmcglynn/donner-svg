@@ -33,6 +33,8 @@
 #include "donner/svg/ElementType.h"
 #include "donner/svg/SVGDocument.h"
 #include "donner/svg/components/DirtyFlagsComponent.h"
+#include "donner/svg/components/NodeLifetimeCollector.h"
+#include "donner/svg/components/NodeLifetimeComponent.h"
 #include "donner/svg/components/SVGDocumentContext.h"
 #include "donner/svg/source/SourceView.h"
 #include "donner/svg/source/SourceViewInternal.h"
@@ -1029,6 +1031,24 @@ struct PendingCommitState {
   bool changesPrologInstructions = false;
   std::uint64_t nodesCompared = 0;  ///< See \ref SourceView::nodesComparedForTesting.
 };
+
+/// Make the changes of \p state. If the document refuses them, free the new nodes.
+Expected<void, DomError> ExecuteChanges(Registry& reg, PendingCommitState& state) {
+  Expected<void, DomError> result = donner::components::ExecuteTreeChanges(reg, state.changes);
+  if (result.has_value()) {
+    return result;
+  }
+  for (const Entity created : state.created) {
+    const EntityHandle node(reg, created);
+    // INVARIANT: Without this mark, the collector takes the node for one that its creator still
+    // uses. A refused group changes nothing, so the node has no parent and no children.
+    node.emplace_or_replace<components::CreatedRootComponent>();
+    node.get_or_emplace<components::NodeLifetimeComponent>().markDetached(created);
+    components::NodeLifetimeCollector::CollectReleased(node);
+  }
+  state.created.clear();
+  return result;
+}
 
 SourceNodeLengths LengthsForParsedNode(const xml::XMLNode& parsed, const SiblingRun& run,
                                        PendingCommitState& state) {
@@ -2137,9 +2157,7 @@ bool TryCommitParsedRun(SourceViewImpl& impl, const SiblingRun& run,
     components::ScopedSuppressProjectedContentRefresh suppressRefresh(dstDoc.registry());
     BuildRunDiff(dstDoc, parsedRunRoot, run, state);
     impl.nodesCompared += state.nodesCompared;
-    if (Expected<void, DomError> ok =
-            donner::components::ExecuteTreeChanges(dstDoc.registry(), state.changes);
-        !ok) {
+    if (Expected<void, DomError> ok = ExecuteChanges(dstDoc.registry(), state); !ok) {
       RecordDiagnosticFailure(ErrorInEdit(ok.error().message), outResult);
       return false;
     }
@@ -2603,9 +2621,7 @@ bool ChangeNodesOutsideRoot(SourceViewImpl& impl, PendingCommitState& state,
   }
   {
     SuppressObserverGuard guard(impl);
-    if (Expected<void, DomError> ok =
-            donner::components::ExecuteTreeChanges(impl.registry(), state.changes);
-        !ok) {
+    if (Expected<void, DomError> ok = ExecuteChanges(impl.registry(), state); !ok) {
       RecordDiagnosticFailure(ErrorInEdit(ok.error().message), outResult);
       return false;
     }
@@ -2952,9 +2968,7 @@ bool CommitRootOpeningRun(SourceViewImpl& impl, const SiblingRun& run,
     DiffAttributes(dstDoc.registry(), impl.rootEntity(), parsedRoot, state);
     BuildRunDiff(dstDoc, parsedRoot, run, state);
     impl.nodesCompared += state.nodesCompared;
-    if (Expected<void, DomError> ok =
-            donner::components::ExecuteTreeChanges(dstDoc.registry(), state.changes);
-        !ok) {
+    if (Expected<void, DomError> ok = ExecuteChanges(dstDoc.registry(), state); !ok) {
       RecordDiagnosticFailure(ErrorInEdit(ok.error().message), outResult);
       return false;
     }
@@ -3451,8 +3465,7 @@ bool ChangeTreeToWholeText(SourceViewImpl& impl, const xml::XMLDocument& parsed,
   DiffAttributes(reg, run.parent, parsedRoot, state);
   BuildRunDiff(dstDoc, parsedRoot, run, state);
   impl.nodesCompared += state.nodesCompared;
-  if (Expected<void, DomError> ok = donner::components::ExecuteTreeChanges(reg, state.changes);
-      !ok) {
+  if (Expected<void, DomError> ok = ExecuteChanges(reg, state); !ok) {
     RecordDiagnosticFailure(
         ParseDiagnostic::Error(ok.error().message,
                                SourceRange{FileOffset::Offset(0), FileOffset::Offset(0)}),
