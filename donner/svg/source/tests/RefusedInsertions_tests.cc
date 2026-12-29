@@ -9,6 +9,7 @@
 #include <functional>
 #include <optional>
 #include <ostream>
+#include <span>
 #include <string>
 #include <string_view>
 #include <tuple>
@@ -720,6 +721,37 @@ INSTANTIATE_TEST_SUITE_P(
                                                .replacement = group}};
                                     }}),
     [](const testing::TestParamInfo<ReplacementCase>& info) { return info.param.name; });
+
+/// Each element of a replacement must be in the document of the view, also if the other document has
+/// an element with the same entity, or one with an entity that this document does not have.
+TEST(RefusedReplacement, WithAnElementOfAnotherDocument) {
+  SourceView view = OpenView(InSvg("<g id=\"a\"/>"));
+  SVGDocument document = view.document();
+  SVGDocument other = OpenView(InSvg("<g id=\"a\"/><g><g><g><g id=\"last\"/></g></g></g>")).document();
+  const SVGElement root = document.svgElement();
+  const SVGElement original = Find(document, "#a");
+  const ViewState before = StateOf(view);
+
+  const Replacements cases = {
+      {.parent = other.svgElement(),
+       .original = original,
+       .replacement = NewElement(document, "path")},
+      {.parent = root,
+       .original = Find(other, "#a"),
+       .replacement = NewElement(document, "path")},
+      {.parent = root,
+       .original = Find(other, "#last"),
+       .replacement = NewElement(document, "path")},
+      {.parent = root, .original = original, .replacement = NewElement(other, "path")},
+  };
+  for (std::size_t i = 0; i < cases.size(); ++i) {
+    SCOPED_TRACE(i);
+    EXPECT_THAT(view.replaceElements(std::span(cases).subspan(i, 1)),
+                IsDomError(DomErrorType::WrongDocumentError));
+    EXPECT_THAT(StateOf(view), Eq(before));
+  }
+  EXPECT_THAT(DifferencesInContent(view), IsEmpty());
+}
 
 /// A text or a comment has no children, and a name with a space is no name.
 TEST(RefusedXmlNodes, ChangeNothing) {

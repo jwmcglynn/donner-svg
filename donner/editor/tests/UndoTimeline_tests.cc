@@ -228,6 +228,33 @@ TEST(UndoTimelineTest, HistoryByteLimitDropsTheOldestSteps) {
   EXPECT_THAT(timeline.undo(), testing::Optional(MakeStep(0, "4", "3")));
 }
 
+/// An undo or redo whose step cannot be applied leaves no trace, also if its entry was too much for
+/// the limit and older steps were dropped.
+TEST(UndoTimelineTest, AFailedStepLeavesNothingWhenTheLimitDropsOthers) {
+  UndoTimeline timeline;
+  timeline.setMaxHistoryBytes(12);
+  timeline.record("A", MakeStep(0, "0", "1"));
+  timeline.record("B", MakeStep(0, "1", "2"));
+
+  ASSERT_THAT(timeline.undo(), testing::Optional(MakeStep(0, "2", "1")));
+  ASSERT_THAT(timeline.entryCount(), testing::Lt(3u)) << "The limit must drop a step here";
+  timeline.skipFailedHistoryStep();
+  EXPECT_FALSE(timeline.canRedo());
+
+  timeline.clear();
+  timeline.setMaxHistoryBytes(16);
+  timeline.record("A", MakeStep(0, "0", "1"));
+  timeline.record("B", MakeStep(0, "1", "2"));
+  ASSERT_THAT(timeline.undo(), testing::Optional(MakeStep(0, "2", "1")));
+  const std::size_t entries = timeline.entryCount();
+  ASSERT_THAT(timeline.redo(), testing::Optional(MakeStep(0, "1", "2")));
+  ASSERT_THAT(timeline.entryCount(), testing::Le(entries)) << "The limit must drop a step here";
+  const std::size_t entriesWithRedo = timeline.entryCount();
+  timeline.skipFailedHistoryStep();
+  EXPECT_THAT(timeline.entryCount(), testing::Eq(entriesWithRedo - 1));
+  EXPECT_FALSE(timeline.canRedo());
+}
+
 /// Dropped steps move the indices of the others. Each step must still fit the text, whatever the
 /// mix of edits, undo and redo was.
 TEST(UndoTimelineTest, StepsFitTheTextWhenTheLimitDropsOthers) {

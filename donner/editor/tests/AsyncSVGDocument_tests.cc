@@ -152,6 +152,39 @@ TEST(AsyncSVGDocumentTest, EditOfTheDocumentTypeKeepsTheDocumentUrl) {
   EXPECT_EQ(named->id(), "r1");
 }
 
+/// An edit that is not valid can still change the document: it makes room for a draft that is.
+TEST(AsyncSVGDocumentTest, AnAcceptedDraftMakesANewFrameAlthoughTheEditItselfIsNotValid) {
+  constexpr std::string_view kSource =
+      R"(<svg xmlns="http://www.w3.org/2000/svg"><circle/><g/></svg>)";
+  svg::source::SourceView::Options options;
+  options.maximumSourceSize = kSource.size() + 30;
+  ParseWarningSink sink = ParseWarningSink::Disabled();
+  auto opened = svg::source::SourceView::Open(kSource, sink, options);
+  ASSERT_TRUE(opened.hasResult());
+  AsyncSVGDocument doc;
+  doc.setDocument(std::move(opened.result()));
+  const auto replace = [&doc](std::string_view text, std::string_view replacement) {
+    const std::size_t start = doc.paneText().find(text);
+    return doc
+        .applySourceEdit({.start = start,
+                          .end = start + text.size(),
+                          .replacement = std::string(replacement)})
+        .applied;
+  };
+  const std::string longWord(20, 'b');
+  ASSERT_FALSE(replace("<circle", "<circle " + longWord));
+  ASSERT_FALSE(replace("<g/>", R"(<g k="1234567890"/>)"));
+  const svg::SVGElement group = doc.document().querySelector("g").value();
+  ASSERT_FALSE(group.hasAttribute("k"));
+  const std::uint64_t frame = doc.currentFrameVersion();
+  const std::uint64_t geometry = doc.nonTransformRevision();
+
+  ASSERT_FALSE(replace(longWord, "b"));
+  ASSERT_TRUE(group.hasAttribute("k"));
+  EXPECT_THAT(doc.currentFrameVersion(), Gt(frame));
+  EXPECT_THAT(doc.nonTransformRevision(), Gt(geometry));
+}
+
 /// The limits of a render snapshot must hold for the document of the editor, and it must still draw
 /// completely, also after edits and with text in the pane that the document did not accept.
 TEST(AsyncSVGDocumentTest, DocumentOverTheSnapshotLimitDrawsAfterEditsAndWithADraft) {
