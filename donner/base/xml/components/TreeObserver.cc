@@ -78,6 +78,11 @@ Unexpected<DomError> MakeDomError(DomErrorType type, std::string_view message) {
   return Unexpected(DomError{type, RcString(message)});
 }
 
+Unexpected<TreeChangeError> MakeLimitError(DiagnosticKind limit, std::string_view message) {
+  return Unexpected(
+      TreeChangeError{.error = {DomErrorType::OperationError, RcString(message)}, .kind = limit});
+}
+
 bool DecodeUtf8LeadByte(unsigned char b0, std::size_t& len, std::uint32_t& cp,
                         std::uint32_t& minCp) {
   if ((b0 & 0xE0) == 0xC0) {
@@ -463,24 +468,23 @@ AttributeDelta AttributeDeltaOf(const SimulatedTreeState& state, Entity entity) 
 }
 
 /// Check that \p entity has at most as many attributes after the changes as the parser accepts.
-Expected<void, DomError> CheckAttributesOfElement(const Registry& registry,
-                                                  const SimulatedTreeState& state,
-                                                  const xml::components::XMLDocumentContext& xmlCtx,
-                                                  Entity entity) {
+Expected<void, TreeChangeError> CheckAttributesOfElement(
+    const Registry& registry, const SimulatedTreeState& state,
+    const xml::components::XMLDocumentContext& xmlCtx, Entity entity) {
   const auto* attributes = registry.try_get<AttributesComponent>(entity);
   const AttributeDelta changes = AttributeDeltaOf(state, entity);
   const std::uint64_t count =
       (attributes != nullptr ? attributes->attributeCount() : 0) + changes.added - changes.removed;
   if (count > xmlCtx.maximumSourceEditAttributesPerElement) {
-    return MakeDomError(DomErrorType::OperationError,
-                        "Element exceeds maximum attributes-per-element limit");
+    return MakeLimitError(DiagnosticKind::AttributeLimit,
+                          "Element exceeds maximum attributes-per-element limit");
   }
   return {};
 }
 
 /// Add the nodes and attributes of the inserted tree \p root to \p delta, and check the number of
 /// attributes of each element in it. \p counted has the nodes that this group already added.
-Expected<void, DomError> AccumulateAttachedSubtreeDelta(
+Expected<void, TreeChangeError> AccumulateAttachedSubtreeDelta(
     const Registry& registry, const SimulatedTreeState& state,
     const xml::components::XMLDocumentContext& xmlCtx, Entity root,
     std::unordered_set<Entity>& counted, AttachedStatsDelta& delta) {
@@ -529,10 +533,9 @@ int MaxSubtreeElementDepth(const Registry& registry, const SimulatedTreeState& s
   return maxDepth;
 }
 
-Expected<void, DomError> CheckAttributeDeltas(const Registry& registry,
-                                              const SimulatedTreeState& state,
-                                              const xml::components::XMLDocumentContext& xmlCtx,
-                                              AttachedStatsDelta& delta) {
+Expected<void, TreeChangeError> CheckAttributeDeltas(
+    const Registry& registry, const SimulatedTreeState& state,
+    const xml::components::XMLDocumentContext& xmlCtx, AttachedStatsDelta& delta) {
   std::unordered_set<Entity> touched;
   for (const auto& [entity, _] : state.addedAttrs) {
     touched.insert(entity);
@@ -570,7 +573,7 @@ void AccumulateTextSignificanceDeltas(const Registry& registry, const SimulatedT
   }
 }
 
-Expected<void, DomError> AccumulateStructureDeltas(
+Expected<void, TreeChangeError> AccumulateStructureDeltas(
     const Registry& registry, const SimulatedTreeState& state,
     const xml::components::XMLDocumentContext& xmlCtx, AttachedStatsDelta& delta) {
   std::unordered_set<Entity> countedDetached;
@@ -591,15 +594,15 @@ Expected<void, DomError> AccumulateStructureDeltas(
       const int rootDepth = SimulatedElementDepth(registry, state, entity);
       if (MaxSubtreeElementDepth(registry, state, entity, rootDepth) >
           xmlCtx.maximumSourceEditTreeDepth) {
-        return MakeDomError(DomErrorType::OperationError, "Tree exceeds maximum depth limit");
+        return MakeLimitError(DiagnosticKind::DepthLimit, "Tree exceeds maximum depth limit");
       }
     }
   }
   return {};
 }
 
-Expected<AttachedStatsDelta, DomError> CheckAttachedLimits(Registry& registry,
-                                                           const SimulatedTreeState& state) {
+Expected<AttachedStatsDelta, TreeChangeError> CheckAttachedLimits(Registry& registry,
+                                                                  const SimulatedTreeState& state) {
   auto* xmlCtx = registry.ctx().find<xml::components::XMLDocumentContext>();
   if (xmlCtx == nullptr || state.rootEntity == entt::null) {
     return AttachedStatsDelta{};
@@ -618,22 +621,22 @@ Expected<AttachedStatsDelta, DomError> CheckAttachedLimits(Registry& registry,
   const std::int64_t finalNodes =
       static_cast<std::int64_t>(xmlCtx->attachedSignificantNodes) + delta.nodeDelta;
   if (finalNodes > static_cast<std::int64_t>(xmlCtx->maximumSourceEditTreeNodes)) {
-    return MakeDomError(DomErrorType::OperationError, "Tree exceeds maximum node limit");
+    return MakeLimitError(DiagnosticKind::NodeLimit, "Tree exceeds maximum node limit");
   }
   const std::int64_t finalAttrs =
       static_cast<std::int64_t>(xmlCtx->attachedTotalAttributes) + delta.attributeDelta;
   if (finalAttrs > static_cast<std::int64_t>(xmlCtx->maximumSourceEditTotalAttributes)) {
-    return MakeDomError(DomErrorType::OperationError, "Tree exceeds maximum attribute limit");
+    return MakeLimitError(DiagnosticKind::AttributeLimit, "Tree exceeds maximum attribute limit");
   }
   return delta;
 }
 
-Expected<AttachedStatsDelta, DomError> ValidateGroup(Registry& registry,
-                                                     const std::vector<TreeChange>& group) {
+Expected<AttachedStatsDelta, TreeChangeError> ValidateGroup(Registry& registry,
+                                                            const std::vector<TreeChange>& group) {
   SimulatedTreeState state(registry);
   for (const TreeChange& change : group) {
     if (auto ok = ValidateOneChange(state, change); !ok) {
-      return Unexpected(ok.error());
+      return Unexpected(TreeChangeError{.error = ok.error()});
     }
   }
   return CheckAttachedLimits(registry, state);
@@ -901,18 +904,17 @@ std::unordered_set<Entity> InsertedNodes(const std::vector<TreeChange>& group) {
 
 /// Let \p observer check \p group and add changes to it. If the group is refused, destroy the nodes
 /// that the observer made for it.
-Expected<AttachedStatsDelta, DomError> CheckObserverAndRevalidate(Registry& registry,
-                                                                  TreeObserver* observer,
-                                                                  std::vector<TreeChange>& group,
-                                                                  AttachedStatsDelta initialDelta) {
+Expected<AttachedStatsDelta, TreeChangeError> CheckObserverAndRevalidate(
+    Registry& registry, TreeObserver* observer, std::vector<TreeChange>& group,
+    AttachedStatsDelta initialDelta) {
   if (observer == nullptr) {
     return initialDelta;
   }
   const std::size_t originalSize = group.size();
   const std::unordered_set<Entity> originalNodes = InsertedNodes(group);
-  Expected<AttachedStatsDelta, DomError> result = initialDelta;
+  Expected<AttachedStatsDelta, TreeChangeError> result = initialDelta;
   if (auto ok = observer->check(group); !ok) {
-    result = Unexpected(ok.error());
+    result = Unexpected(TreeChangeError{.error = ok.error()});
   } else if (!group.empty() && group.size() != originalSize) {
     result = ValidateGroup(registry, group);
   }
@@ -1009,6 +1011,13 @@ Expected<void, DomError> CheckInsertedNode(const Registry& registry, Entity pare
 }
 
 Expected<void, DomError> ExecuteTreeChanges(Registry& registry, std::vector<TreeChange>& group) {
+  if (const Expected<void, TreeChangeError> result = TryTreeChanges(registry, group); !result) {
+    return Unexpected(result.error().error);
+  }
+  return {};
+}
+
+Expected<void, TreeChangeError> TryTreeChanges(Registry& registry, std::vector<TreeChange>& group) {
   if (group.empty()) {
     return {};
   }
@@ -1023,7 +1032,7 @@ Expected<void, DomError> ExecuteTreeChanges(Registry& registry, std::vector<Tree
   if (group.empty()) {
     return {};
   }
-  Expected<AttachedStatsDelta, DomError> delta = ValidateGroup(registry, group);
+  Expected<AttachedStatsDelta, TreeChangeError> delta = ValidateGroup(registry, group);
   if (!delta) {
     return Unexpected(delta.error());
   }

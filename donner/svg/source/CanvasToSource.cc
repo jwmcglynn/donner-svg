@@ -1891,12 +1891,7 @@ bool CheckCanvasEntityBudget(const SourceViewImpl& impl, const Pending& pending)
     }
   }
   auto parsed = xml::XMLParser::Parse(candidate, BuildFragmentXmlOptions(impl));
-  if (!parsed.hasError()) {
-    return true;
-  }
-  const std::string_view reason = parsed.error().reason;
-  return reason.find("Entity") == std::string_view::npos &&
-         reason.find("entity") == std::string_view::npos;
+  return !parsed.hasError() || parsed.error().kind != DiagnosticKind::EntityLimit;
 }
 
 bool ExceedsMaxSourceSize(const SourceViewImpl& impl, const Pending& pending) {
