@@ -23,6 +23,7 @@ THREADING_DISABLED_VARIANT_TESTS = {
     "donner/svg/components/resources/tests": ("sub_document_cache_tests",),
     "donner/svg/renderer/tests": ("renderer_options_tests", "renderer_public_api_tests"),
     "donner/svg/tests": (
+        "dom_errors_tests",
         "svg_core_dom_tests",
         "svg_core_render_tests",
         "svg_document_threading_mode_tests",

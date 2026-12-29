@@ -139,6 +139,7 @@ ElementT DetachedElement(Fixture& fixture) {
   return element.cast<ElementT>();
 }
 
+#ifdef DONNER_FILTERS_ENABLED
 /// Same, with a list \p attribute that exceeds the document's default limit.
 template <typename ElementT>
 ElementT OversizedListElement(Fixture& fixture, std::string_view attribute) {
@@ -152,6 +153,7 @@ std::vector<double> OversizedNumbers() {
   constexpr std::string_view kText = "-1.2345678901234567e-300";
   return std::vector<double>(1024 * 1024 / kText.size() + 1, -1.2345678901234567e-300);
 }
+#endif
 
 std::ostream& operator<<(std::ostream& os, const ThrowingCall& call) {
   return os << call.header << " " << call.method << " " << call.type;
@@ -333,6 +335,7 @@ const ThrowingCall kThrowingCalls[] = {
          return ErrorOf(mutation.removeChild(text, group));
        });
      }},
+#ifdef DONNER_FILTERS_ENABLED
     {"SVGFEColorMatrixElement.h", "values", DomErrorType::OperationError,
      [](Fixture& f) {
        return ErrorOf(OversizedListElement<SVGFEColorMatrixElement>(f, "values").values());
@@ -371,6 +374,7 @@ const ThrowingCall kThrowingCalls[] = {
      [](Fixture& f) {
        return ErrorOf(DetachedElement<SVGFEFuncRElement>(f).setTableValues({1.0, kNaN}));
      }},
+#endif
 };
 
 class DomErrorsTest : public testing::TestWithParam<std::tuple<DocumentKind, ThrowingCall>> {};
@@ -398,6 +402,9 @@ INSTANTIATE_TEST_SUITE_P(AllMethods, DomErrorsTest,
 /// Finds declarations that return `Expected<..., DomError>`, by header and method name. It cannot
 /// notice a method that should report an error and does not, or a new overload of a listed name.
 TEST(DomErrors, EveryMethodThatReturnsADomErrorIsInTheTable) {
+#ifndef DONNER_FILTERS_ENABLED
+  GTEST_SKIP() << "The table has no filter elements without filters";
+#endif
   std::set<std::string> declared;
   const std::filesystem::path directory =
       std::filesystem::path(Runfiles::instance().Rlocation("donner/svg/SVGElement.h"))
