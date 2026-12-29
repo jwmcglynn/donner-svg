@@ -714,6 +714,71 @@ TEST_P(DonnerControllerAnimationPathTest, ListenerThatRemovesTheTargetKeepsThePa
   EXPECT_THAT(startOf("forAfter"), Eq(std::nullopt));
 }
 
+/// An animation gets an event at an element like a listener without the capture option.
+TEST_P(DonnerControllerAnimationPathTest, StopPropagationKeepsTheEventFromAnAnimation) {
+  element("forAfter").setAttribute("begin", "a.click");
+  element("a").addEventListener("click", [](DomEvent& event) { event.stopPropagation(); });
+  click();
+  EXPECT_THAT(startOf("forBefore"), Eq(std::nullopt));
+  EXPECT_THAT(startOf("forAfter"), Optional(0.0));
+}
+
+TEST_P(DonnerControllerAnimationPathTest, StopPropagationOnTheWayDownKeepsTheEventAway) {
+  element("root").addEventListener("click", [](DomEvent& event) { event.stopPropagation(); },
+                                   {.capture = true});
+  click();
+  EXPECT_THAT(startOf("forBefore"), Eq(std::nullopt));
+}
+
+/// Only the listeners of an element keep an event from the animations that wait for it there.
+TEST_P(DonnerControllerAnimationPathTest, PreventDefaultKeepsTheEventFromAnimationsOfTheElement) {
+  element("forAfter").setAttribute("begin", "a.click");
+  element("a").addEventListener("click", [](DomEvent& event) { event.preventDefault(); });
+  click();
+  EXPECT_THAT(startOf("forBefore"), Optional(0.0));
+  EXPECT_THAT(startOf("forAfter"), Eq(std::nullopt));
+}
+
+TEST_P(DonnerControllerAnimationPathTest, PreventDefaultOnTheWayDownCountsToo) {
+  element("before").addEventListener("click", [](DomEvent& event) { event.preventDefault(); },
+                                     {.capture = true});
+  click();
+  EXPECT_THAT(startOf("forBefore"), Eq(std::nullopt));
+}
+
+TEST_P(DonnerControllerAnimationPathTest, DispatchEventStartsAnAnimation) {
+  DomEvent event("click", {.bubbles = true});
+  EXPECT_THAT(element("a").dispatchEvent(event).value(), Eq(true));
+  EXPECT_THAT(startOf("forBefore"), Optional(0.0));
+  EXPECT_THAT(startOf("forAfter"), Eq(std::nullopt));
+}
+
+TEST_P(DonnerControllerAnimationPathTest, EventThatDoesNotBubbleStartsOnlyAnimationsOfItsTarget) {
+  element("forAfter").setAttribute("begin", "a.custom");
+  element("forBefore").setAttribute("begin", "before.custom");
+  DomEvent event("custom");
+  EXPECT_THAT(element("a").dispatchEvent(event).value(), Eq(true));
+  EXPECT_THAT(startOf("forBefore"), Eq(std::nullopt));
+  EXPECT_THAT(startOf("forAfter"), Optional(0.0));
+}
+
+/// Nothing reads the new value before the event.
+TEST_P(DonnerControllerAnimationPathTest, HostEventStartsAnAnimationWithANewBeginValue) {
+  element("forAfter").setAttribute("begin", "a.custom");
+  EXPECT_TRUE(document.dispatchAnimationEvent("custom", element("a")));
+  EXPECT_THAT(startOf("forAfter"), Optional(0.0));
+}
+
+/// Nothing waits for the event until its listener runs.
+TEST_P(DonnerControllerAnimationPathTest, ListenerCanMakeAnAnimationWaitForTheEvent) {
+  element("forBefore").setAttribute("begin", "indefinite");
+  element("forAfter").setAttribute("begin", "indefinite");
+  element("a").addEventListener(
+      "click", [this](DomEvent&) { element("forBefore").setAttribute("begin", "before.click"); });
+  click();
+  EXPECT_THAT(startOf("forBefore"), Optional(0.0));
+}
+
 /// The ID in `begin` has no element after the listener ran.
 TEST_P(DonnerControllerAnimationPathTest, AnimationDoesNotStartAtARemovedElement) {
   element("forBefore").setAttribute("begin", "a.click");
