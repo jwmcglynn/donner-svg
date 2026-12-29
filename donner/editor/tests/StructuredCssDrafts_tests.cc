@@ -165,10 +165,10 @@ TEST_F(StructuredCssDraftsTest, EachPartOfAStyleAttributeFindsItsValue) {
     const SourceByteRange valueRange{valueStart, valueEnd};
     // From the first letter of the name to the closing quote.
     for (std::size_t offset = nameStart; offset <= valueEnd; ++offset) {
-      EXPECT_THAT(FindStructuredCssTarget(app_, svg, offset),
-                  testing::Optional(
-                      testing::AllOf(testing::Field(&StructuredCssTarget::inlineStyle, true),
-                                     testing::Field(&StructuredCssTarget::rule, valueRange))))
+      EXPECT_THAT(
+          FindStructuredCssTarget(app_, svg, offset),
+          testing::Optional(testing::AllOf(testing::Field(&StructuredCssTarget::inlineStyle, true),
+                                           testing::Field(&StructuredCssTarget::rule, valueRange))))
           << "offset " << offset << ": " << svg.substr(nameStart, offset + 1 - nameStart);
     }
   }
