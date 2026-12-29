@@ -1193,7 +1193,8 @@ ParseResult<SourceView> SourceView::Open(std::string_view text, ParseWarningSink
   }
   std::string ownedSource = transcoded.result().has_value() ? std::move(*transcoded.result())
                                                             : std::string(effectiveText);
-  auto xmlParsed = xml::XMLParser::Parse(ownedSource, BuildSourceXmlOptions(options, encoding));
+  auto xmlParsed =
+      xml::XMLParser::Parse(ownedSource, warningSink, BuildSourceXmlOptions(options, encoding));
   if (xmlParsed.hasError()) {
     return std::move(xmlParsed.error());
   }
