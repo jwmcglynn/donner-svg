@@ -861,7 +861,10 @@ TEST(CanvasValueBudget, CountsTheAttributesOfANewElementWhenItIsInserted) {
 TEST(CanvasValueBudget, NewCssTypeUsesTheTextOfTheSource) {
   const std::string source =
       InSvg("<style type=\"text/plain\">rect{opacity:.2}</style><rect id=\"r\"/>");
-  const std::size_t budget = SmallestBudget(source, Budget::Document) + 16 * 1024;
+  // Room for the short style sheet, which needs 512 bytes for each of its bytes while it is read,
+  // but not for the long text. The type gives a warning, so \ref SmallestBudget does not work here.
+  SourceView unlimited = OpenView(source);
+  const std::size_t budget = BytesOfParsedValues(unlimited.document()) + 16 * 1024;
   ParseWarningSink warnings = ParseWarningSink::Disabled();
   SourceView view = OpenWithBudget(source, Budget::Document, budget, warnings).result();
   EXPECT_THAT(ApplyToPane(view, {".2", ".3"}), AllOf(IsAccepted(), HasNoDiagnostic()));

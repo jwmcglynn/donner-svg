@@ -347,7 +347,8 @@ TEST(SVGStyleElementTests, UsesTheRulesOfANewCssTypeOnceThereIsRoom) {
   {
     SVGRectElement rect = SVGRectElement::Create(document);
     EXPECT_THAT(rect.setAttribute("x", std::string(61, '1')), Succeeds());
-    EXPECT_THAT(document.svgElement().appendChild(rect), Succeeds());
+    // The first elements get the budget.
+    EXPECT_THAT(document.svgElement().insertBefore(rect, style), Succeeds());
 
     style.setType("text/css");
     EXPECT_THAT(style.contents(), testing::Eq(""));
