@@ -318,8 +318,8 @@ TEST(SVGInsertedXmlElement, ReinsertedChildrenKeepTheirIdentity) {
   for (int i = 0; i < kElements; ++i) {
     children += "<b id=\"i" + std::to_string(i) + "\"/>";
   }
-  source::SourceView view = OpenView(
-      R"(<svg xmlns="http://www.w3.org/2000/svg"><g id="g">x<a/>y)" + children + "</g></svg>");
+  source::SourceView view = OpenView(R"(<svg xmlns="http://www.w3.org/2000/svg"><g id="g">x<a/>y)" +
+                                     children + "</g></svg>");
   SVGDocument& document = view.document();
   SVGElement group = *document.querySelector("#g");
   group.remove();

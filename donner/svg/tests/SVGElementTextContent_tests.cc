@@ -372,9 +372,8 @@ TEST(SVGElementTextContent, ManyTextsNeedOnlyAFewChecksOfTheStylesheets) {
     return context.textContentStyleChecks - before;
   };
   for (const std::string_view tag : {"g", "text", "title", "style", "script"}) {
-    for (const auto& [isRemoved, hasSource] :
-         {std::pair(false, false), std::pair(true, false), std::pair(false, true),
-          std::pair(true, true)}) {
+    for (const auto& [isRemoved, hasSource] : {std::pair(false, false), std::pair(true, false),
+                                               std::pair(false, true), std::pair(true, true)}) {
       for (const std::string_view newText : {"", "new"}) {
         SCOPED_TRACE(testing::Message() << tag << (hasSource ? " with source" : "")
                                         << (isRemoved ? " removed '" : " '") << newText);
