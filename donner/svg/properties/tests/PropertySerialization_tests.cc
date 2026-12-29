@@ -5,6 +5,8 @@
 
 #include <algorithm>
 #include <array>
+#include <cstddef>
+#include <cstdint>
 #include <format>
 #include <iterator>
 #include <optional>
@@ -267,6 +269,19 @@ TEST(PropertySerializationTest, DashesKeepTheirValue) {
        {"10PT 20% 30pc,40Q", "1, 2 3", "none", "0 calc(1px + 2em)"}) {
     EXPECT_THAT(dashes(Canonical("stroke-dasharray", value)), Eq(dashes(value))) << value;
   }
+}
+
+/// The time limit of a script cannot interrupt the function.
+TEST(PropertySerializationTest, WorkForALongValueIsLinear) {
+  constexpr std::size_t kCount = 20000;
+  std::string value;
+  for (std::size_t i = 0; i < kCount; ++i) {
+    value += "1PX ";
+  }
+  const css::Declaration declaration = Parse("stroke-dasharray", value);
+  const std::uint64_t before = PropertySerializationReadsForTesting();
+  EXPECT_THAT(SerializePropertyValue(declaration), testing::SizeIs(kCount * 5 - 2));
+  EXPECT_THAT(PropertySerializationReadsForTesting() - before, Eq(kCount));
 }
 
 }  // namespace

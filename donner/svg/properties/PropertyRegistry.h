@@ -1085,15 +1085,6 @@ public:
   static bool supportsStyleAttributeDeclaration(const css::Declaration& declaration);
 
   /**
-   * Returns a declaration of a `style` attribute with the unit `px` if it is a `width` or `height`
-   * other than zero without a unit, or `std::nullopt` if there is no unit to add.
-   *
-   * @param declaration Declaration of a `style` attribute.
-   */
-  static std::optional<css::Declaration> withStyleAttributeUnit(
-      const css::Declaration& declaration);
-
-  /**
    * Returns the stable keyword spellings for a named CSS property with a keyword table.
    *
    * The caller supplies the canonical lowercase property name. The result omits CSS-wide keywords
