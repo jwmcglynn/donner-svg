@@ -1415,10 +1415,13 @@ Expected<void, DomError> CheckReplaceText(SourceViewImpl& impl, Pending& pending
   }
   const std::size_t start = *range->start.offset;
   const std::size_t end = *range->end.offset;
-  if (WorkingRangeOverlapsDraft(impl, pending, start, end) ||
-      ContainsEntityReference(
-          std::string_view(CurrentSourceText(impl, pending)).substr(start, end - start))) {
+  const std::string_view oldText =
+      std::string_view(CurrentSourceText(impl, pending)).substr(start, end - start);
+  if (WorkingRangeOverlapsDraft(impl, pending, start, end) || ContainsEntityReference(oldText)) {
     return Refuse("Text edit overlaps an unaccepted draft or entity reference");
+  }
+  if (oldText.starts_with(kDoctypeStart)) {
+    return Refuse("This place of the text has a document type declaration");
   }
   const std::optional<xml::XMLNode> xmlNode = xml::XMLNode::TryCast(change.node);
   if (!xmlNode.has_value()) {
@@ -1435,6 +1438,12 @@ Expected<void, DomError> CheckReplaceText(SourceViewImpl& impl, Pending& pending
   return {};
 }
 
+/// Whether \p text has a reference to a declared or unknown entity, or a document type declaration.
+/// Its meaning would change with another declaration in front of it.
+bool DependsOnDoctype(std::string_view text) {
+  return ContainsEntityReference(text) || text.find(kDoctypeStart) != std::string_view::npos;
+}
+
 void MaybeCacheRemovedNode(SourceViewImpl& impl, Pending& pending, Entity child, std::size_t start,
                            std::size_t end) {
   const auto lengths = WorkingLengths(impl.registry(), pending, child);
@@ -1443,6 +1452,11 @@ void MaybeCacheRemovedNode(SourceViewImpl& impl, Pending& pending, Entity child,
   }
   RemovedNodeSourceCache cache;
   cache.rawBytes = RcString(SliceSourceAtWorkingRange(impl, pending, start, end - start));
+  if (HasMisplacedDoctype(impl) && DependsOnDoctype(cache.rawBytes)) {
+    // INVARIANT: Only the text behind a declaration can use it. The node can get a place in front
+    // of it, so it has to be written from its values.
+    return;
+  }
   cache.openingTagBytes = lengths->openingTagBytes;
   cache.closingTagBytes = lengths->closingTagBytes;
   cache.prefixBindings = CollectNamespaceBindings(impl.registry(), child);
@@ -1469,11 +1483,30 @@ void RecordFastChildShift(const Registry& registry, Pending& pending, Entity par
       .origOffset = origOffset, .delta = delta, .isInsertion = isInsertion});
 }
 
-/// Whether the root element in the working text has a reference to a declared or unknown entity.
-/// Its meaning would change with the document type declaration.
+/// Whether the meaning of the root element in the working text depends on the document type
+/// declaration in front of it.
 bool RootUsesEntities(const SourceViewImpl& impl, const Pending& pending) {
-  return ContainsEntityReference(
+  return DependsOnDoctype(
       std::string_view(CurrentSourceText(impl, pending)).substr(WorkingPrologBytes(impl, pending)));
+}
+
+/// Refuse to remove the text of a node between \p start and \p end if there is a draft in it, or if
+/// it has the document type declaration and the text behind it depends on that.
+Expected<void, DomError> CheckRemovedContent(const SourceViewImpl& impl, Pending& pending,
+                                             std::size_t start, std::size_t end) {
+  if (WorkingRangeOverlapsDraft(impl, pending, start, end)) {
+    return Refuse("Removal overlaps an unaccepted draft");
+  }
+  if (!HasMisplacedDoctype(impl) ||
+      SliceSourceAtWorkingRange(impl, pending, start, end - start).find(impl.doctypeDeclaration) ==
+          std::string::npos) {
+    return {};
+  }
+  if (DependsOnDoctype(std::string_view(CurrentSourceText(impl, pending)).substr(end))) {
+    return Refuse("The entities of the document type declaration are in use");
+  }
+  pending.removedDoctype = true;
+  return {};
 }
 
 Expected<void, DomError> CheckOutsideRootRemoveNode(SourceViewImpl& impl, Pending& pending,
@@ -1525,8 +1558,8 @@ Expected<void, DomError> CheckRemoveNode(SourceViewImpl& impl, Pending& pending,
   }
   const std::size_t start = *range->start.offset;
   const std::size_t end = *range->end.offset;
-  if (WorkingRangeOverlapsDraft(impl, pending, start, end)) {
-    return Refuse("Removal overlaps an unaccepted draft");
+  if (Expected<void, DomError> ok = CheckRemovedContent(impl, pending, start, end); !ok) {
+    return ok;
   }
   const std::ptrdiff_t delta = -static_cast<std::ptrdiff_t>(end - start);
   MaybeCacheRemovedNode(impl, pending, child, start, end);

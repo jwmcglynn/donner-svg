@@ -3253,15 +3253,6 @@ bool LengthsAddUpAt(const SourceViewImpl& impl, std::size_t docStart, std::size_
   return parent == root && VerifyDirectChildLengthSum(reg, root);
 }
 
-/// Whether the document type declaration is behind the start of the root element. The parser
-/// accepts it there with a warning, and only the text behind it can use its entities.
-bool HasMisplacedDoctype(const SourceViewImpl& impl) {
-  return !impl.doctypeDeclaration.empty() && impl.lengthsValid &&
-         std::string_view(impl.sourceText)
-                 .substr(0, impl.prologBytes)
-                 .find(impl.doctypeDeclaration) == std::string_view::npos;
-}
-
 /// Apply an edit by reading only the text around it. If that is not enough to tell whether the text
 /// is valid, the reason in \p outResult is \ref SourceEditFailureReason::NeedsWholeText.
 bool ApplyResolvedEditCore(SourceViewImpl& impl, std::size_t docStart, std::size_t docEnd,

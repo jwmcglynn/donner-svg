@@ -79,6 +79,9 @@ void AppendCustomReferences(std::string_view text, std::vector<std::string_view>
 /// Conservative check for whether an unparsed snippet might introduce a DOCTYPE declaration.
 [[nodiscard]] bool MightMentionDoctype(std::string_view fragment);
 
+/// Start of a document type declaration.
+inline constexpr std::string_view kDoctypeStart = "<!DOCTYPE";
+
 /// Whether the parser found the start of \p node in the value of an entity. Then the node has no
 /// position of its own in the source.
 [[nodiscard]] bool StartsInsideEntity(const xml::XMLNode& node);
@@ -99,6 +102,12 @@ inline constexpr std::string_view kLockedForReading =
 /// Get write access to a document. Returns `std::nullopt` if this thread reads the document and
 /// another one does too, because then this thread would wait for itself.
 [[nodiscard]] std::optional<DocumentWriteAccess> WriteAccessUnlessReading(DocumentState& state);
+
+struct SourceViewImpl;
+
+/// Whether the document type declaration is behind the start of the root element. The parser
+/// accepts it there with a warning, and only the text behind it can use its entities.
+[[nodiscard]] bool HasMisplacedDoctype(const SourceViewImpl& impl);
 
 /// Internal state of \ref SourceView. The view owns it, and so does a change of the document that
 /// runs on another thread while the view is destroyed.

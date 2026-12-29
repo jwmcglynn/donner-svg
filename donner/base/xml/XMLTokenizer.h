@@ -18,6 +18,7 @@
 /// when unused and avoids `std::function`'s per-call indirect dispatch and
 /// heap-capture risk.
 
+#include <algorithm>
 #include <cstddef>
 #include <string_view>
 
@@ -34,7 +35,10 @@ class XMLTokenizerImpl {
 public:
   /// Create a tokenizer over caller-owned XML source bytes.
   /// @param source Source text that must outlive this tokenizer.
-  explicit XMLTokenizerImpl(std::string_view source) : source_(source), size_(source.size()) {}
+  /// @param readEntityDeclarations Whether a `>` or bracket in the value of an entity declaration
+  /// is part of the value. The parser reads the declarations only in the first `<!DOCTYPE`.
+  explicit XMLTokenizerImpl(std::string_view source, bool readEntityDeclarations = true)
+      : source_(source), size_(source.size()), readEntityDeclarations_(readEntityDeclarations) {}
 
   /// Run the tokenizer, calling `emitFn(XMLToken)` for each token.
   template <typename EmitFn>
@@ -251,7 +255,7 @@ private:
     int bracket = 0;
     // INVARIANT: Stop looking for the ends of entity declarations after one had none, so that the
     // rest of the source is read once and not once for each declaration.
-    bool entitiesHaveEnds = true;
+    bool entitiesHaveEnds = readEntityDeclarations_;
     while (pos_ < size_) {
       const char ch = source_[pos_];
       if (entitiesHaveEnds && bracket > 0 && ch == '<' &&
@@ -260,10 +264,10 @@ private:
       } else if (ch == '[') {
         ++bracket;
       } else if (ch == ']') {
-        --bracket;
+        bracket = std::max(0, bracket - 1);
       }
       ++pos_;
-      if (ch == '>' && bracket <= 0) {
+      if (ch == '>' && bracket == 0) {
         return true;
       }
     }
@@ -445,6 +449,7 @@ private:
 
   std::string_view source_;
   std::size_t size_;
+  bool readEntityDeclarations_;
   std::size_t pos_ = 0;
 };
 
