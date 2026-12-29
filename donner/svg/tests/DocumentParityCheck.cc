@@ -657,11 +657,17 @@ void CompareStyleRulePositions(const XMLNode& editedNode, const XMLNode& freshNo
   if (edited == nullptr || fresh == nullptr) {
     return;
   }
+  const auto positionsOf = [](const XMLNode& node, const components::StylesheetComponent& sheet) {
+    const EntityHandle handle = node.entityHandle();
+    return components::FindStylesheetPositions(*handle.registry(), handle.entity(), sheet);
+  };
+  const components::StylesheetSourceMap editedPositions = positionsOf(editedNode, *edited);
+  const components::StylesheetSourceMap freshPositions = positionsOf(freshNode, *fresh);
   const auto editedRules = edited->stylesheet.rulesInAnyMedia();
   const auto freshRules = fresh->stylesheet.rulesInAnyMedia();
   for (std::size_t i = 0; i < std::min(editedRules.size(), freshRules.size()); ++i) {
-    const auto editedRange = edited->sourceMap.mapToDocumentSource(editedRules[i].ruleSourceRange);
-    const auto freshRange = fresh->sourceMap.mapToDocumentSource(freshRules[i].ruleSourceRange);
+    const auto editedRange = editedPositions.mapToDocumentSource(editedRules[i].ruleSourceRange);
+    const auto freshRange = freshPositions.mapToDocumentSource(freshRules[i].ruleSourceRange);
     if (freshRange.has_value() && !RangesHaveSameByteOffsets(editedRange, freshRange)) {
       Record(report, ParityMismatchCategory::NodePositions, path,
              "position of style rule " + std::to_string(i) + " mismatch: edited=" +

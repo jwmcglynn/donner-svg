@@ -212,9 +212,6 @@ struct SourceViewImpl : std::enable_shared_from_this<SourceViewImpl> {
   std::optional<ParseDiagnostic> projectElementSubtree(
       const xml::XMLNode& node, bool contentsReparsed,
       std::span<const xml::XMLSourceDelta> deltas = {});
-  void shiftStylesheetSourceMaps(std::size_t offset, std::size_t removedLength,
-                                 std::size_t insertedLength,
-                                 const std::unordered_set<Entity>* skipEntities = nullptr);
   void appendPendingByteDelta(SourceByteDelta delta, std::size_t coalesceFrom = 0);
 
   [[nodiscard]] std::optional<SourceRange> nodeRange(Entity entity) const;

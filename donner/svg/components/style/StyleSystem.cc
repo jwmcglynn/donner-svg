@@ -128,11 +128,11 @@ double ComputedRootFontSize(const Registry& registry, Entity entity,
   return FontMetrics().rootFontSize;
 }
 
-/// Whether \p stylesheet has author rules that map to the document source, applied or not.
-bool IsSourceMappedAuthorStylesheet(const Registry& registry, Entity entity,
-                                    const StylesheetComponent& stylesheet) {
+/// Whether \p stylesheet is a `<style>` element with CSS, applied or not.
+bool IsStyleElementWithCss(const Registry& registry, Entity entity,
+                           const StylesheetComponent& stylesheet) {
   return HasSvgNamespace(registry, entity) && stylesheet.isCssType() &&
-         !stylesheet.isUserAgentStylesheet && !stylesheet.sourceMap.empty();
+         !stylesheet.isUserAgentStylesheet;
 }
 
 css::Specificity CascadeSpecificity(css::Specificity specificity, bool userAgent) {
@@ -5062,7 +5062,7 @@ std::optional<SourceRange> MapEmbeddedStylesheetRange(Registry& registry, Entity
   if (const auto* mapping = MapForStylesheet(registry, stylesheetEntity, *sheet, mode)) {
     return mapping->mapRange(cssRange);
   }
-  return sheet->sourceMap.mapToDocumentSource(cssRange);
+  return FindStylesheetPositions(registry, stylesheetEntity, *sheet).mapToDocumentSource(cssRange);
 }
 
 std::optional<SourceRange> MapCustomPropertyWinner(Registry& registry,
@@ -5376,12 +5376,13 @@ std::optional<StyleRuleAtSourceOffset> StyleSystem::findStyleRuleAtSourceOffset(
     Registry& registry, std::size_t documentSourceOffset) const {
   for (auto view = registry.view<StylesheetComponent>(); auto stylesheetEntity : view) {
     const auto& stylesheet = view.get<StylesheetComponent>(stylesheetEntity);
-    if (!IsSourceMappedAuthorStylesheet(registry, stylesheetEntity, stylesheet)) {
+    if (!IsStyleElementWithCss(registry, stylesheetEntity, stylesheet)) {
       continue;
     }
 
-    std::optional<std::size_t> localOffset =
-        stylesheet.sourceMap.mapToLocalCssOffset(documentSourceOffset);
+    const StylesheetSourceMap positions =
+        FindStylesheetPositions(registry, stylesheetEntity, stylesheet);
+    std::optional<std::size_t> localOffset = positions.mapToLocalCssOffset(documentSourceOffset);
     if (!localOffset.has_value()) {
       continue;
     }
@@ -5394,9 +5395,9 @@ std::optional<StyleRuleAtSourceOffset> StyleSystem::findStyleRuleAtSourceOffset(
       }
 
       std::optional<SourceRange> ruleSourceRange =
-          stylesheet.sourceMap.mapToDocumentSource(rule.ruleSourceRange);
+          positions.mapToDocumentSource(rule.ruleSourceRange);
       std::optional<SourceRange> selectorSourceRange =
-          stylesheet.sourceMap.mapToDocumentSource(rule.selectorSourceRange);
+          positions.mapToDocumentSource(rule.selectorSourceRange);
       if (!ruleSourceRange.has_value() || !selectorSourceRange.has_value()) {
         continue;
       }
@@ -5415,8 +5416,8 @@ std::optional<StyleRuleAtSourceOffset> StyleSystem::findStyleRuleAtSourceOffset(
         }
 
         result.selectorEntryIndex = selectorEntryIndex;
-        if (std::optional<SourceRange> entrySourceRange = stylesheet.sourceMap.mapToDocumentSource(
-                rule.selectorEntrySourceRanges[selectorEntryIndex])) {
+        if (std::optional<SourceRange> entrySourceRange =
+                positions.mapToDocumentSource(rule.selectorEntrySourceRanges[selectorEntryIndex])) {
           result.selectorSourceRange = *entrySourceRange;
         }
         break;

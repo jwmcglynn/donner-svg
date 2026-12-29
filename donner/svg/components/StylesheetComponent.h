@@ -8,9 +8,11 @@
 #include <string_view>
 #include <vector>
 
+#include "donner/base/EcsRegistry.h"
 #include "donner/base/FileOffset.h"
 #include "donner/base/ParseWarningSink.h"
 #include "donner/base/Utils.h"
+#include "donner/base/xml/XMLNode.h"
 #include "donner/css/MediaEnvironment.h"
 #include "donner/css/Stylesheet.h"
 #include "donner/svg/components/style/RuleIndex.h"
@@ -58,9 +60,6 @@ public:
    */
   bool empty() const { return segments_.empty(); }
 
-  /// Whether each of the \p cssLength bytes of the CSS text has a place in the document source.
-  bool coversText(std::size_t cssLength) const;
-
   /**
    * Map a local CSS source range back to the SVG document source.
    *
@@ -87,12 +86,8 @@ public:
    */
   std::optional<std::size_t> mapToLocalCssOffset(std::size_t documentOffset) const;
 
-  /**
-   * Shift document source offsets for every segment starting at or after \p offset +
-   * \p removedLength by `insertedLength - removedLength`.
-   */
-  void shiftSourceOffsets(std::size_t offset, std::size_t removedLength,
-                          std::size_t insertedLength);
+  /// Length of the CSS text that \ref setCssLength recorded.
+  std::optional<std::size_t> cssLength() const { return cssLength_; }
 
   /**
    * Get the stored mapping segments.
@@ -120,11 +115,14 @@ struct StylesheetImportOrigin {
  * See https://www.w3.org/TR/SVG2/styling.html#StyleElement
  */
 struct StylesheetComponent {
-  css::Stylesheet stylesheet;     ///< The parsed stylesheet from the \ref xml_style element.
-  RcString text;                  ///< The raw CSS text the \ref stylesheet was parsed from.
-  RcString type;                  ///< The type attribute of the \ref xml_style element.
-  RcString media;                 ///< The media attribute, changed through \ref setMedia.
-  StylesheetSourceMap sourceMap;  ///< Optional mapping from CSS offsets to SVG document source.
+  css::Stylesheet stylesheet;  ///< The parsed stylesheet from the \ref xml_style element.
+  RcString text;               ///< The raw CSS text the \ref stylesheet was parsed from.
+  RcString type;               ///< The type attribute of the \ref xml_style element.
+  RcString media;              ///< The media attribute, changed through \ref setMedia.
+
+  /// Where the parser found \ref text in the document source. Edits do not change it, so use
+  /// \ref FindStylesheetPositions to find the text in the source of a document that can change.
+  StylesheetSourceMap sourceMap;
 
   /// True if this is a user agent stylesheet, which is defined by the SVG specification and applied
   /// by default by the document. If set, this component is attached to an \ref xml_svg element
@@ -284,7 +282,6 @@ struct StylesheetComponent {
    * Install a prepared rule-window splice from the previous projection, when supported.
    * @param previous Previous projection.
    * @param updatedText New CSS text.
-   * @param updatedSourceMap New source mapping.
    * @param offset Local CSS byte offset of the edit.
    * @param removedLength Old byte count.
    * @param insertedLength New byte count.
@@ -292,8 +289,7 @@ struct StylesheetComponent {
    * @return True when the splice was installed, false when a full parse is needed.
    */
   bool applyTextEdit(const StylesheetComponent& previous, std::string_view updatedText,
-                     const StylesheetSourceMap& updatedSourceMap, std::size_t offset,
-                     std::size_t removedLength, std::size_t insertedLength,
+                     std::size_t offset, std::size_t removedLength, std::size_t insertedLength,
                      css::EditedRuleWindow* changed = nullptr);
 
 private:
@@ -315,5 +311,29 @@ private:
 
   std::uint64_t contentRevision_ = 0;
 };
+
+/**
+ * Find the text of a `<style>` element in the document source.
+ *
+ * @param node The `<style>` element.
+ * @return The places of its direct text and CDATA children. Text that the source writes in another
+ *   way, such as with an entity reference, has no place.
+ */
+StylesheetSourceMap ReadStylesheetPositions(const xml::XMLNode& node);
+
+/**
+ * Find the text of \p stylesheet in the document source.
+ *
+ * If the source can change, the nodes of the text know where they are in it now. Nothing is stored
+ * in the stylesheet, so no edit has to update it. Otherwise this is where the parser found the
+ * text.
+ *
+ * @param registry Registry of the document.
+ * @param entity Entity of \p stylesheet.
+ * @param stylesheet Stylesheet of a `<style>` element.
+ * @return The places of the text, or an empty map if it is not in the document source.
+ */
+StylesheetSourceMap FindStylesheetPositions(Registry& registry, Entity entity,
+                                            const StylesheetComponent& stylesheet);
 
 }  // namespace donner::svg::components

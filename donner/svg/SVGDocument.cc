@@ -725,26 +725,24 @@ std::optional<std::size_t> MapContiguousStyleEdit(const components::StylesheetSo
 
 bool ProjectIncrementalStyleEdit(components::StylesheetComponent& projected,
                                  const components::StylesheetComponent& previous,
-                                 std::string_view combined,
-                                 const components::StylesheetSourceMap& sourceMap,
+                                 const xml::XMLNode& node, std::string_view combined,
                                  std::span<const xml::XMLSourceDelta> deltas,
                                  css::EditedRuleWindow* changed) {
   if (deltas.size() != 1) {
     return false;
   }
   const auto& delta = deltas.front();
-  const auto before = MapContiguousStyleEdit(previous.sourceMap, delta.offset, delta.removedLength);
-  const auto after = MapContiguousStyleEdit(sourceMap, delta.offset, delta.insertedLength);
-  if (!before || before != after) {
-    return false;
-  }
+  // INVARIANT: The text in front of the edit did not change, so the edit is at the same place in
+  // the old text. `applyTextEdit` refuses an edit that does not turn the old text into the new one.
+  const auto offset = MapContiguousStyleEdit(components::ReadStylesheetPositions(node),
+                                             delta.offset, delta.insertedLength);
   const std::string_view oldText(previous.text);
-  if (*before > oldText.size() || *after > combined.size() ||
-      oldText.substr(*before, delta.removedLength).find('&') != std::string_view::npos ||
-      combined.substr(*after, delta.insertedLength).find('&') != std::string_view::npos) {
+  if (!offset || *offset > oldText.size() ||
+      oldText.substr(*offset, delta.removedLength).find('&') != std::string_view::npos ||
+      combined.substr(*offset, delta.insertedLength).find('&') != std::string_view::npos) {
     return false;
   }
-  return projected.applyTextEdit(previous, combined, sourceMap, *before, delta.removedLength,
+  return projected.applyTextEdit(previous, combined, *offset, delta.removedLength,
                                  delta.insertedLength, changed);
 }
 
@@ -794,7 +792,6 @@ ParseResult<ProjectedStyleSize> CountStyleProjection(const xml::XMLNode& node,
 
 struct ProjectedStyleContents {
   std::string text;
-  components::StylesheetSourceMap map;
   /// Estimated size of the text and its chunks in memory.
   std::size_t sourceBytes = 0;
 };
@@ -802,38 +799,6 @@ struct ProjectedStyleContents {
 ParseDiagnostic StylesheetBudgetError(const xml::XMLNode& node) {
   return ParseDiagnostic::Error("Stylesheet exceeds the document parsed-payload budget",
                                 node.getNodeLocation().value_or(FallbackRange()));
-}
-
-void AddProjectedSourceSegment(components::StylesheetSourceMap& sourceMap,
-                               const std::optional<SourceRange>& location, std::size_t cssStart,
-                               std::size_t length) {
-  if (location && location->start.offset && location->end.offset &&
-      *location->end.offset >= *location->start.offset &&
-      *location->end.offset - *location->start.offset == length) {
-    sourceMap.addSegment(cssStart, cssStart + length, location->start);
-  }
-}
-
-/// Find the places of the child text content of \p node in the source.
-components::StylesheetSourceMap ReadStylePositions(const xml::XMLNode& node) {
-  components::StylesheetSourceMap sourceMap;
-  std::size_t cssOffset = 0;
-  for (std::optional<xml::XMLNode> child = node.firstChild(); child.has_value();
-       child = child->nextSibling()) {
-    if (child->type() == xml::XMLNode::Type::Data || child->type() == xml::XMLNode::Type::CData) {
-      if (std::optional<RcString> value = child->value()) {
-        std::optional<SourceRange> childValueLocation = child->getValueLocation();
-        if (!childValueLocation.has_value() && child->type() == xml::XMLNode::Type::Data) {
-          childValueLocation = child->getNodeLocation();
-        }
-
-        AddProjectedSourceSegment(sourceMap, childValueLocation, cssOffset, value->size());
-        cssOffset += value->size();
-      }
-    }
-  }
-  sourceMap.setCssLength(cssOffset);
-  return sourceMap;
 }
 
 /// Read the child text content of \p node. Text inside other children, such as elements, is not
@@ -849,19 +814,18 @@ ProjectedStyleContents ReadStyleProjection(const xml::XMLNode& node, std::size_t
       }
     }
   }
-  return ProjectedStyleContents{std::move(combined), ReadStylePositions(node)};
+  return ProjectedStyleContents{std::move(combined)};
 }
 
 std::optional<css::EditedRuleWindow> ParseProjectedStylesheet(
     components::StylesheetComponent& projected, const components::StylesheetComponent& previous,
-    ProjectedStyleContents contents, std::span<const xml::XMLSourceDelta> deltas) {
+    const xml::XMLNode& node, std::string_view text, std::span<const xml::XMLSourceDelta> deltas) {
   css::EditedRuleWindow changed{};
-  if (ProjectIncrementalStyleEdit(projected, previous, contents.text, contents.map, deltas,
-                                  &changed)) {
+  if (ProjectIncrementalStyleEdit(projected, previous, node, text, deltas, &changed)) {
     projected.importGeneration = previous.importGeneration;
     return changed;
   }
-  projected.parseStylesheet(std::string_view(contents.text), std::move(contents.map));
+  projected.parseStylesheet(text);
   return std::nullopt;
 }
 
@@ -1089,7 +1053,7 @@ std::optional<ParseDiagnostic> ProjectStyleContents(EntityHandle handle, const x
   const std::size_t sourceBytes = contents.result().sourceBytes;
   components::StylesheetComponent projected = stylesheet->withoutContents();
   const auto changed =
-      ParseProjectedStylesheet(projected, *stylesheet, std::move(contents.result()), deltas);
+      ParseProjectedStylesheet(projected, *stylesheet, node, contents.result().text, deltas);
   // INVARIANT: Keep a disabled stylesheet disabled if its text is the same. An edit elsewhere, such
   // as an `xmlns` edit on an ancestor, also gets here.
   projected.disabled = stylesheet->disabled && projected.text == stylesheet->text;
@@ -1124,8 +1088,7 @@ std::optional<ParseDiagnostic> ParseNewStyleContents(EntityHandle handle,
   }
 
   components::StylesheetComponent projected = stylesheet->withoutContents();
-  projected.parseStylesheet(std::string_view(contents.result().text),
-                            std::move(contents.result().map));
+  projected.parseStylesheet(std::string_view(contents.result().text));
   projected.disabled = stylesheet->disabled && projected.text == stylesheet->text;
   if (auto diagnostic = ReserveStylesheet(handle, node, contents.result().sourceBytes, projected)) {
     (void)handle.registry()->ctx().get<components::ParsedPayloadResourceBudget>().reserve(
@@ -3388,19 +3351,6 @@ std::optional<ParseDiagnostic> ProjectXMLSubtree(SVGDocument& document, const xm
 
 void UpgradeSvgTreeModelHooksForLiveEditing(Registry& registry) {
   SVGDocument::upgradeTreeModelHooksForLiveEditing(registry);
-}
-
-void UpdateStylesheetPositions(Registry& registry) {
-  for (auto view = registry.view<components::StylesheetComponent>(); const Entity entity : view) {
-    const EntityHandle handle(registry, entity);
-    components::StylesheetComponent* stylesheet = FindCssStylesheet(handle);
-    if (stylesheet == nullptr || stylesheet->sourceMap.coversText(stylesheet->text.size())) {
-      continue;
-    }
-    if (const std::optional<xml::XMLNode> node = xml::XMLNode::TryCast(handle)) {
-      stylesheet->sourceMap = ReadStylePositions(*node);
-    }
-  }
 }
 
 void SyncPrologXmlStylesheets(SVGDocument& document) {
