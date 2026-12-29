@@ -146,6 +146,7 @@ donner_cc_library(
 donner_cc_test(
     name = "gif_encoder_tests",
     srcs = ["GifEncoder_tests.cc"],
+    shard_count = 2,
     deps = [
         ":gif_test_decoder",
         "//donner/editor/tests:bitmap_golden_compare",
@@ -670,6 +671,7 @@ donner_cc_test(
     ],
     deps = [
         ":mock_renderer_interface",
+        "//donner/base:threading_config",
         "//donner/svg",
         "//donner/svg/parser",
         "//donner/svg/renderer:placed_text_geometry",
@@ -824,6 +826,7 @@ donner_cc_test(
     ],
     deps = [
         ":rgba_test_matchers",
+        "//donner/base:threading_config",
         "//donner/editor/tests:bitmap_golden_compare",
         "//donner/svg",
         "//donner/svg/components",
@@ -1076,6 +1079,7 @@ donner_webp_disabled_test(
     dep = ":webp_image_tests",
 )
 
+# Also runs with threading compiled out, as ci_no_threads_renderer_public_api_tests.
 donner_cc_test(
     name = "renderer_public_api_tests",
     srcs = [
@@ -1137,11 +1141,15 @@ donner_cc_test(
     ],
     deps = [
         ":rgba_test_matchers",
+        "//donner/base:base_test_utils",
         "//donner/base/xml",
         "//donner/base/xml/components",
+        "//donner/svg",
+        "//donner/svg/components",
         "//donner/svg/parser",
         "//donner/svg/renderer",
         "//donner/svg/renderer:renderer_image_io",
+        "//donner/svg/renderer:renderer_utils",
         "@com_google_gtest//:gtest_main",
     ],
 )
@@ -1505,6 +1513,7 @@ donner_cc_test(
         "//third_party/resvg-test-suite:fonts",
         "//third_party/resvg-test-suite:fonts/case-scoped/text/font-variation-settings/RobotoFlex.subset.ttf",
     ],
+    shard_count = 2,
     target_compatible_with = select({
         "//donner/svg/renderer:resvg_test_suite_enabled": [],
         "//conditions:default": ["@platforms//:incompatible"],
@@ -1931,6 +1940,7 @@ donner_variant_cc_test(
         },
     ],
     opens_gpu_device = True,
+    shard_count = 2,
 )
 
 donner_cc_test(
@@ -2683,6 +2693,7 @@ donner_cc_test(
         "RenderingContext_tests.cc",
     ],
     opens_gpu_device = True,
+    shard_count = 4,
     # Variant lanes: tiny / text_full / geode
     # wrappers run automatically under `bazel test //...`.
     variants = [
@@ -2694,6 +2705,7 @@ donner_cc_test(
         ":computed_style_snapshot",
         ":mock_renderer_interface",
         "//donner/base:base_test_utils",
+        "//donner/base:threading_config",
         "//donner/base/encoding:base64",
         "//donner/svg",
         "//donner/svg/components/layout:layout_system",
@@ -3795,6 +3807,7 @@ donner_cc_test(
         ":sprite_field_scene",
         "//donner/base",
         "//donner/base:optional_test_utils",
+        "//donner/base:threading_config",
         "//donner/editor/tests:bitmap_golden_compare",
         "//donner/svg",
         "//donner/svg/components",

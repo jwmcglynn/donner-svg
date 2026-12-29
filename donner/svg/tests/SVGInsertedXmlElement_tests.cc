@@ -19,6 +19,7 @@
 #include <vector>
 
 #include "donner/base/ParseWarningSink.h"
+#include "donner/base/ThreadingConfig.h"
 #include "donner/base/tests/BaseTestUtils.h"
 #include "donner/base/tests/DomErrorTestUtils.h"
 #include "donner/base/tests/ParseResultTestUtils.h"
@@ -1443,6 +1444,9 @@ TEST(SVGInsertedXmlElement, InsertedAgainAfterASourceEditRemovedIt) {
 }
 
 TEST(SVGInsertedXmlElement, IsFreedAfterItIsRemovedOrReplacedInsideAReadAccess) {
+  if (!kThreadingEnabled) {
+    GTEST_SKIP() << "Documents have no locks without threading";
+  }
   SVGDocument document = ParseSVG(Source("<path/><circle/>"));
   document.setThreadingMode(ThreadingMode::ConcurrentDom);
 
@@ -1475,6 +1479,9 @@ TEST(SVGInsertedXmlElement, DoesNotKeepTheDocumentAlive) {
 }
 
 TEST(SVGInsertedXmlElement, WorksWithConcurrentDom) {
+  if (!kThreadingEnabled) {
+    GTEST_SKIP() << "Documents have no locks without threading";
+  }
   SVGDocument document = ParseSVG(Source(""));
   document.setThreadingMode(ThreadingMode::ConcurrentDom);
   document.withWriteAccess([&](DocumentWriteAccess&) {
