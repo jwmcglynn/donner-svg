@@ -11225,6 +11225,8 @@ private:
     }
   }
 
+  /// The `normal` line height of \p font at the used size \p fontSizePx, which contains
+  /// `font-size-adjust`.
   double computeNormalLineHeight(FontHandle font, float fontSizePx) const {
     const FontVMetrics metrics = backend_.fontVMetrics(font);
     const float pixelHeightScale = backend_.scaleForPixelHeight(font, fontSizePx);
@@ -11245,9 +11247,12 @@ private:
     if (box.pseudoLineHeightPx) {
       return std::max(0.0, *box.pseudoLineHeightPx);
     }
-    const FontHandle font = FindFirstAvailableFont(fontManager_, box.fontFamilyList());
-    return computeNormalLineHeight(font ? font : baseFont_,
-                                   CheckedFontSizePx(ResolvedSpanFontSizePx(box, params_)));
+    const FontHandle boxFont = FindFirstAvailableFont(fontManager_, box.fontFamilyList());
+    const FontHandle font = boxFont ? boxFont : baseFont_;
+    const float specifiedSizePx = CheckedFontSizePx(ResolvedSpanFontSizePx(box, params_));
+    return computeNormalLineHeight(
+        font, AdjustFontSize(backend_, font, specifiedSizePx,
+                             box.fontSizeAdjust.value_or(params_.fontSizeAdjust)));
   }
 
   /// The height of the box of `::first-letter` in run \p ri.
@@ -11284,9 +11289,12 @@ private:
         })) {
       return;
     }
-    const double lineHeight = params_.lineHeightPx.has_value()
-                                  ? std::max(0.0, *params_.lineHeightPx)
-                                  : computeNormalLineHeight(baseFont_, baseFontSizePx_);
+    const double lineHeight =
+        params_.lineHeightPx.has_value()
+            ? std::max(0.0, *params_.lineHeightPx)
+            : computeNormalLineHeight(
+                  baseFont_,
+                  AdjustFontSize(backend_, baseFont_, baseFontSizePx_, params_.fontSizeAdjust));
     const auto before = flatGlyphExtents();
     wrapped_ = applyInlineSizeWrapWithFirstBreak(
         runs_, text_, params_, params_.inlineSizePx, lineHeight, variationWork_, &backend_,
