@@ -77,6 +77,16 @@ struct TextChunkPositionComponent {
 };
 
 /**
+ * How many parts the text of an element with a \ref TextComponent has, if there are more than
+ * \ref SVGDocumentContext::maximumContentProjectionChunks. Such an element has no text in use. The
+ * first edit that finds too many parts sets it. \ref TreeMutation then counts each child that comes
+ * or goes, and removes it when the text can be used again.
+ */
+struct TextPartsOverLimitComponent {
+  std::size_t parts = 0;  ///< Text and CDATA nodes and child elements.
+};
+
+/**
  * Active SMIL animation override for a text content element's `lengthAdjust` attribute. An animated
  * `textLength` depends on where the text is used, so the text engine samples it during layout.
  */

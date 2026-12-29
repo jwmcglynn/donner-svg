@@ -679,6 +679,31 @@ TEST_P(ManyChildrenTest, ReadsEachSiblingAFewTimes) {
   }
 }
 
+/// Issue #3412: this is also so while the text has too many parts, and when it gets them or loses
+/// them.
+TEST_P(ManyChildrenTest, ReadsEachSiblingAFewTimesNearTheLimit) {
+  for (const std::size_t count : {std::size_t(100), std::size_t(400)}) {
+    for (const std::size_t limit : {count / 2, count, count + count / 2}) {
+      SCOPED_TRACE(testing::Message() << count << " children, limit " << limit);
+      SourceView::Options options;
+      options.parseOptions.maximumContentProjectionChunks = limit;
+      SourceView view = OpenView(
+          InSvg("<text id=\"t\">word" + Repeated("<tspan>a</tspan>", count) + "end</text>"),
+          options);
+      const auto& mutations =
+          view.document().registry().ctx().get<donner::components::TreeMutationContext>();
+      const std::uint64_t readBefore = mutations.textSiblingsRead;
+
+      GetParam().edit(view.document(), count);
+
+      EXPECT_THAT(mutations.textSiblingsRead - readBefore, Le(20 * count));
+      EXPECT_THAT(DifferencesFromFreshParse(view, 0, options), IsEmpty());
+      SourceView parsed = OpenView(view.sourceText(), options);
+      EXPECT_THAT(BytesOfParsedValues(view.document()), Eq(BytesOfParsedValues(parsed.document())));
+    }
+  }
+}
+
 INSTANTIATE_TEST_SUITE_P(
     Edits, ManyChildrenTest,
     testing::Values(ManyChildrenCase{"RemoveFromTheStart",
@@ -758,6 +783,48 @@ TEST(SourceContents, ChildrenOfATextCountAgainstTheLimit) {
     text.firstChild()->remove();
     expectSameAsParsed();
   }
+}
+
+/// Texts, moved children and replaced children also count.
+TEST(SourceContents, EveryKindOfChangeCountsAgainstTheLimit) {
+  SourceView::Options options;
+  options.parseOptions.maximumContentProjectionChunks = 4;
+  SourceView view = OpenView(
+      InSvg("<text id=\"t\"><tspan id=\"a\">a</tspan><tspan id=\"b\">b</tspan><tspan "
+            "id=\"c\">c</tspan><tspan id=\"d\">d</tspan><tspan id=\"e\">e</tspan></text><text "
+            "id=\"o\"/>"),
+      options);
+  SVGDocument& document = view.document();
+  const auto expectSameAsParsed = [&](std::string_view step) {
+    SCOPED_TRACE(step);
+    SourceView parsed = OpenView(view.sourceText(), options);
+    EXPECT_THAT(BytesOfParsedValues(document), Eq(BytesOfParsedValues(parsed.document())));
+    EXPECT_THAT(DifferencesFromFreshParse(view, 0, options), IsEmpty());
+  };
+  const auto textInUse = [&] {
+    return Find(document, "#t").entityHandle().get<components::TextComponent>().text;
+  };
+
+  EXPECT_THAT(Find(document, "#t").replaceChild(NewSpan(document), Find(document, "#a")),
+              Succeeds());
+  expectSameAsParsed("replaced by a new element");
+  xml::XMLDocument tree = document.xmlDocument();
+  EXPECT_THAT(xml::XMLNode::TryCast(Find(document, "#t").entityHandle())
+                  ->insertBefore(xml::XMLNode::CreateDataNode(tree, "x"),
+                                 xml::XMLNode::TryCast(Find(document, "#c").entityHandle())),
+              Succeeds());
+  expectSameAsParsed("text inserted");
+  Find(document, "#d").remove();
+  expectSameAsParsed("element removed");
+  EXPECT_THAT(textInUse(), Eq(""));
+
+  EXPECT_THAT(Find(document, "#t").replaceChild(Find(document, "#e"), Find(document, "#c")),
+              Succeeds());
+  expectSameAsParsed("replaced by a sibling");
+  EXPECT_THAT(textInUse(), Eq("x"));
+  EXPECT_THAT(Find(document, "#o").appendChild(Find(document, "#b")), Succeeds());
+  expectSameAsParsed("moved away");
+  EXPECT_THAT(textInUse(), Eq("x"));
 }
 
 }  // namespace

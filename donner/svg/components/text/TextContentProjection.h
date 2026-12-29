@@ -31,6 +31,14 @@ void ProjectDirectText(TextComponent& text, EntityHandle element, std::size_t co
 bool SplitsDirectText(EntityHandle child);
 
 /**
+ * Set the \ref TextPartsOverLimitComponent of \p element, whose text has too many parts. This reads
+ * all children, so do it only if the element does not have the component.
+ *
+ * @param element Element with a \ref TextComponent.
+ */
+void CountPartsOverLimit(EntityHandle element);
+
+/**
  * Calls \p func for each child of \p element that separates its direct text, in order.
  *
  * @param element Text content element.

@@ -640,11 +640,13 @@ xml::XMLNode EnsureXMLSubtreeForSVGElement(xml::XMLDocument& document, const SVG
 
 void ResetOverLimitTextComponent(EntityHandle handle) {
   auto& text = handle.get<components::TextComponent>();
-  text.text = RcString();
-  text.textChunks.clear();
-  text.textChunks.emplace_back();
-  donner::components::ForAllChildren(
-      handle, [](EntityHandle child) { child.remove<components::TextChunkPositionComponent>(); });
+  if (!text.text.empty() || text.textChunks.size() != 1) {
+    text.text = RcString();
+    text.textChunks.clear();
+    text.textChunks.emplace_back();
+    donner::components::ForAllChildren(
+        handle, [](EntityHandle child) { child.remove<components::TextChunkPositionComponent>(); });
+  }
   auto& budget = handle.registry()->ctx().get<components::ParsedPayloadResourceBudget>();
   (void)budget.reserve(handle.entity(), 0,
                        components::ParsedPayloadResourceBudget::Category::ProjectedText);
@@ -657,13 +659,21 @@ struct ProjectedContentSize {
   std::size_t chunks = 0;  ///< Texts, and for a text also its child elements.
 };
 
-/// Measure the text of \p node, whose entity is \p handle, up to the limit for its parts.
+/// Measure the text of \p node, whose entity is \p handle. This reads no children if it is known to
+/// have too many parts.
 ParseResult<ProjectedContentSize> CountTextProjection(EntityHandle handle,
                                                       const xml::XMLNode& node) {
   ProjectedContentSize size;
   const std::size_t maximumChunks =
       handle.registry()->ctx().get<components::SVGDocumentContext>().maximumContentProjectionChunks;
   auto& mutations = handle.registry()->ctx().get<donner::components::TreeMutationContext>();
+  const auto tooManyChunks = [&node] {
+    return ParseDiagnostic::Error("Text content has too many chunks",
+                                  node.getNodeLocation().value_or(FallbackRange()));
+  };
+  if (handle.all_of<components::TextPartsOverLimitComponent>()) {
+    return tooManyChunks();
+  }
   for (std::optional<xml::XMLNode> child = node.firstChild(); child.has_value();
        child = child->nextSibling()) {
     ++mutations.textSiblingsRead;
@@ -678,8 +688,8 @@ ParseResult<ProjectedContentSize> CountTextProjection(EntityHandle handle,
       ++size.chunks;
     }
     if (size.chunks > maximumChunks) {
-      return ParseDiagnostic::Error("Text content has too many chunks",
-                                    node.getNodeLocation().value_or(FallbackRange()));
+      components::CountPartsOverLimit(handle);
+      return tooManyChunks();
     }
   }
   return size;

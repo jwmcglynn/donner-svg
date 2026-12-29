@@ -264,9 +264,26 @@ struct DirectTextStats {
   std::size_t elements = 0;  ///< Child elements.
 };
 
-/// Measure the text of \p parent. This reads all children, or for a \ref TextComponent only enough
-/// of them to see that there are too many.
+/// Update the \ref TextPartsOverLimitComponent of \p parent after \p child was added or removed.
+/// Call it for each parent that a change affects, before the text of any of them is read.
+void UpdatePartsOverLimit(Registry& registry, Entity parent, EntityHandle child, bool added) {
+  auto* overLimit =
+      parent != entt::null ? registry.try_get<TextPartsOverLimitComponent>(parent) : nullptr;
+  if (overLimit == nullptr || !(SplitsDirectText(child) || IsTextDataNode(child))) {
+    return;
+  }
+  overLimit->parts = added ? overLimit->parts + 1 : overLimit->parts - 1;
+  if (overLimit->parts <= MaximumTextParts(EntityHandle(registry, parent))) {
+    registry.remove<TextPartsOverLimitComponent>(parent);
+  }
+}
+
+/// Measure the text of \p parent. This reads all children. For a \ref TextComponent with too many
+/// parts, the result has only their number, and later calls read none.
 DirectTextStats MeasureDirectText(EntityHandle parent) {
+  if (const auto* overLimit = parent.try_get<TextPartsOverLimitComponent>()) {
+    return {.chunks = overLimit->parts};
+  }
   Registry& registry = *parent.registry();
   DirectTextStats stats;
   auto* mutations = registry.ctx().find<donner::components::TreeMutationContext>();
@@ -284,6 +301,9 @@ DirectTextStats MeasureDirectText(EntityHandle parent) {
       ++stats.chunks;
       stats.bytes += TextNodeValue(child).value_or(RcString()).size();
     }
+  }
+  if (stats.chunks + stats.elements > maximumParts) {
+    CountPartsOverLimit(parent);
   }
   return stats;
 }
@@ -619,8 +639,7 @@ void CountChildElement(EntityHandle parent, EntityHandle child, bool added) {
 }
 
 /// Like \ref CountChildElement, after \p newChild replaced \p oldChild. The parent of \p newChild
-/// was
-/// \p oldParent, if it had one.
+/// was \p oldParent, if it had one.
 void CountReplacedChild(EntityHandle parent, EntityHandle newChild, EntityHandle oldChild,
                         Entity oldParent) {
   if (newChild == oldChild) {
@@ -778,6 +797,8 @@ void TreeMutation::InsertBefore(EntityHandle parent, EntityHandle newNode,
 
   parent.get<donner::components::TreeComponent>().insertBefore(
       *parent.registry(), newNode.entity(), referenceNode ? referenceNode.entity() : entt::null);
+  UpdatePartsOverLimit(*parent.registry(), parent.entity(), newNode, /*added=*/true);
+  UpdatePartsOverLimit(*parent.registry(), oldParent, newNode, /*added=*/false);
   if (movingTextNode && oldParent != entt::null && oldParent != parent.entity()) {
     RefreshParentProjectedContent(EntityHandle(*parent.registry(), oldParent));
   }
@@ -796,6 +817,8 @@ void TreeMutation::AppendChild(EntityHandle parent, EntityHandle child) {
   MarkOldParentDirty(child);
 
   parent.get<donner::components::TreeComponent>().appendChild(*parent.registry(), child.entity());
+  UpdatePartsOverLimit(*parent.registry(), parent.entity(), child, /*added=*/true);
+  UpdatePartsOverLimit(*parent.registry(), oldParent, child, /*added=*/false);
   if (movingTextNode && oldParent != entt::null && oldParent != parent.entity()) {
     RefreshParentProjectedContent(EntityHandle(*parent.registry(), oldParent));
   }
@@ -821,6 +844,13 @@ void TreeMutation::ReplaceChild(EntityHandle parent, EntityHandle newChild, Enti
 
   parent.get<donner::components::TreeComponent>().replaceChild(
       *parent.registry(), newChild.entity(), oldChild.entity());
+  if (newChild != oldChild) {
+    UpdatePartsOverLimit(*parent.registry(), parent.entity(), newChild, /*added=*/true);
+    UpdatePartsOverLimit(*parent.registry(), oldParent, newChild, /*added=*/false);
+    UpdatePartsOverLimit(*parent.registry(), parent.entity(), oldChild, /*added=*/false);
+  }
+  // INVARIANT: This comes before the text can be read again, which finds the place of each child.
+  const bool splitsText = SplitDirectTextAtReplacedChild(newChild, oldChild);
   CountReplacedChild(parent, newChild, oldChild, oldParent);
   if (movingTextNode && oldParent != entt::null && oldParent != parent.entity()) {
     RefreshParentProjectedContent(EntityHandle(*parent.registry(), oldParent));
@@ -828,7 +858,7 @@ void TreeMutation::ReplaceChild(EntityHandle parent, EntityHandle newChild, Enti
   if (replacingTextNode) {
     RefreshParentProjectedContent(parent);
   }
-  if (!SplitDirectTextAtReplacedChild(newChild, oldChild) && !replacingTextNode) {
+  if (!splitsText && !replacingTextNode) {
     RefreshParentTextIfNeeded(parent);
   }
 
@@ -856,6 +886,7 @@ void TreeMutation::RemoveChild(EntityHandle parent, EntityHandle child) {
 
   const auto left = NodeLifetimeCollector::NeighborInDetachedTree(child);
   parent.get<donner::components::TreeComponent>().removeChild(*parent.registry(), child.entity());
+  UpdatePartsOverLimit(*parent.registry(), parent.entity(), child, /*added=*/false);
 
   CountChildElement(parent, child, /*added=*/false);
   MarkChildRemoved(parent, child);
@@ -877,6 +908,7 @@ void TreeMutation::Remove(EntityHandle entity) {
   EntityHandle parent(*entity.registry(), parentEntity);
   const auto left = NodeLifetimeCollector::NeighborInDetachedTree(entity);
   entity.get<donner::components::TreeComponent>().remove(*entity.registry());
+  UpdatePartsOverLimit(*entity.registry(), parentEntity, entity, /*added=*/false);
 
   CountChildElement(parent, entity, /*added=*/false);
   MarkChildRemoved(parent, entity);
@@ -907,6 +939,8 @@ void TreeMutation::ReplaceElementKeepingChildren(EntityHandle oldElement, Entity
     oldTree.removeChild(reg, child);
     newTree.appendChild(reg, child);
   }
+  oldElement.remove<TextPartsOverLimitComponent>();
+  newElement.remove<TextPartsOverLimitComponent>();
 
   if (parentEntity != entt::null) {
     EntityHandle parent(reg, parentEntity);

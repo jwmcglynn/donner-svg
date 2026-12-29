@@ -12,6 +12,7 @@
 #include "donner/base/xml/XMLNode.h"
 #include "donner/base/xml/XMLNodeTypeComponent.h"
 #include "donner/base/xml/components/TreeComponent.h"
+#include "donner/base/xml/components/TreeMutationContext.h"
 #include "donner/svg/components/shadow/ShadowEntityComponent.h"
 
 namespace donner::svg::components {
@@ -131,6 +132,20 @@ void ProjectDirectText(TextComponent& text, EntityHandle element, std::size_t co
 bool SplitsDirectText(EntityHandle child) {
   const auto* type = child.try_get<xml::components::XMLNodeTypeComponent>();
   return type == nullptr || type->type() == xml::XMLNode::Type::Element;
+}
+
+void CountPartsOverLimit(EntityHandle element) {
+  auto* mutations = element.registry()->ctx().find<donner::components::TreeMutationContext>();
+  std::size_t parts = 0;
+  donner::components::ForAllChildren(element, [&](EntityHandle child) {
+    if (mutations != nullptr) {
+      ++mutations->textSiblingsRead;
+    }
+    if (SplitsDirectText(child) || IsDirectTextNode(child)) {
+      ++parts;
+    }
+  });
+  element.emplace_or_replace<TextPartsOverLimitComponent>(parts);
 }
 
 Entity NextChildSplittingText(Registry& registry, Entity node, bool fromParent) {
