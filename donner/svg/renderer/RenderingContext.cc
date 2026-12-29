@@ -3910,12 +3910,22 @@ bool RenderingContext::HitGeometry::contains(const Vector2d& point, const Path* 
 }
 
 namespace {
+/// Whether the fill of content painted with \p properties receives pointer events.
+bool HitTestsFill(const HitTestConfig& config, const PropertyRegistry& properties) {
+  return config.testFill &&
+         (!config.requirePaintedFill || properties.fill.get().value() != PaintServer::None());
+}
+
+/// Whether the stroke of content painted with \p properties receives pointer events.
+bool HitTestsStroke(const HitTestConfig& config, const PropertyRegistry& properties) {
+  return config.testStroke &&
+         (!config.requirePaintedStroke || properties.stroke.get().value() != PaintServer::None());
+}
+
 void ConfigureHitPaint(Registry& registry, Entity entity, const ComputedStyleComponent& style,
                        const HitTestConfig& config, RenderingContext::HitGeometry& geometry) {
-  const bool fillPainted = style.properties()->fill.get().value() != PaintServer::None();
-  const bool strokePainted = style.properties()->stroke.get().value() != PaintServer::None();
-  geometry.testFill = config.testFill && (!config.requirePaintedFill || fillPainted);
-  geometry.testStroke = config.testStroke && (!config.requirePaintedStroke || strokePainted);
+  geometry.testFill = HitTestsFill(config, *style.properties());
+  geometry.testStroke = HitTestsStroke(config, *style.properties());
   const EntityHandle handle(registry, entity);
   if (geometry.testStroke) {
     geometry.stroke = SolidStrokeStyle(
@@ -4827,6 +4837,131 @@ struct CapturedClipByteBudget {
 };
 
 }  // namespace
+
+#ifdef DONNER_TEXT_ENABLED
+namespace {
+
+/// Returns the text of \p textRoot if a descendant element owns some of it, otherwise null.
+const ComputedTextComponent* TextOwnedByDescendants(EntityHandle textRoot) {
+  const auto* text = textRoot.try_get<ComputedTextComponent>();
+  const bool hasDescendantText =
+      text != nullptr && std::ranges::any_of(text->spans, [&](const auto& span) {
+        return span.sourceEntity != textRoot.entity();
+      });
+  return hasDescendantText ? text : nullptr;
+}
+
+/// Whether text owned by \p entity receives pointer events under its own computed style.
+/// \p pseudoStyle is the style that a `::first-line` or `::first-letter` rule paints the text with,
+/// or null if the text has the style of \p entity.
+bool TextReceivesPointerEvents(Registry& registry, Entity entity,
+                               const PropertyRegistry* pseudoStyle) {
+  ParseWarningSink sink = ParseWarningSink::Disabled();
+  const auto& style = StyleSystem().computeStyle(EntityHandle(registry, entity), sink);
+  const PointerEvents pointerEvents = style.properties()->pointerEvents.get().value();
+  if (pointerEvents == PointerEvents::None) {
+    return false;
+  }
+  if (pointerEvents == PointerEvents::BoundingBox) {
+    return true;
+  }
+  const HitTestConfig config = configFromPointerEvents(pointerEvents);
+  if (config.requireVisible &&
+      style.properties()->visibility.get().value() != Visibility::Visible) {
+    return false;
+  }
+  const PropertyRegistry& paint = pseudoStyle != nullptr ? *pseudoStyle : *style.properties();
+  return HitTestsFill(config, paint) || HitTestsStroke(config, paint);
+}
+
+/// Decides for one point which of the elements that have a character cell there are hit.
+class TextHitFilter {
+public:
+  /// Creates a filter for \p point, in document coordinates, in the text rendered by \p textRoot.
+  TextHitFilter(Registry& registry, Entity textRoot, const Vector2d& point)
+      : registry_(registry), textRoot_(textRoot), point_(point) {}
+
+  /// Whether text owned by \p content receives pointer events and is not clipped away.
+  /// \p pseudoStyle is the pseudo-element style that paints the text, or null if it has none.
+  bool accepts(Entity content, const PropertyRegistry* pseudoStyle) {
+    return content != entt::null && TextReceivesPointerEvents(registry_, content, pseudoStyle) &&
+           isInsideClips(content);
+  }
+
+private:
+  /// Whether the point is inside the clips of \p content and its ancestors below the text root.
+  bool isInsideClips(Entity content) {
+    bool inside = true;
+    std::vector<Entity> pending;
+    for (Entity current = content; current != entt::null && current != textRoot_;) {
+      if (const auto known = insideClips_.find(current); known != insideClips_.end()) {
+        inside = known->second;
+        break;
+      }
+      pending.push_back(current);
+      const auto* tree = registry_.try_get<donner::components::TreeComponent>(current);
+      current = tree != nullptr ? tree->parent() : Entity(entt::null);
+    }
+    for (const Entity entity : pending | std::views::reverse) {
+      inside = inside && isInsideOwnClip(entity);
+      insideClips_.emplace(entity, inside);
+    }
+    return inside;
+  }
+
+  bool isInsideOwnClip(Entity entity) const {
+    const std::optional<RenderingContext::HitClip> clip = BuildHitClipForEntity(registry_, entity);
+    return !clip || HitClipContainsPoint(*clip, point_);
+  }
+
+  Registry& registry_;
+  Entity textRoot_;
+  Vector2d point_;
+  /// INVARIANT: Holds the result for every element visited so far, its ancestors' clips included,
+  /// so that one query tests each clip at most once.
+  std::unordered_map<Entity, bool> insideClips_;
+};
+
+}  // namespace
+#endif
+
+Entity RenderingContext::textContentAt(Entity hit, [[maybe_unused]] const Vector2d& point) {
+#ifdef DONNER_TEXT_ENABLED
+  const auto* instance = registry_.try_get<RenderingInstanceComponent>(hit);
+  const auto* textEngine = registry_.ctx().find<TextEngine>();
+  if (instance == nullptr || textEngine == nullptr) {
+    return hit;
+  }
+  const EntityHandle textRoot = instance->dataHandle(registry_);
+  const ComputedTextComponent* text = TextOwnedByDescendants(textRoot);
+  if (text == nullptr) {
+    return hit;
+  }
+  std::optional<TextStyleContext> instanceStyles;
+  if (registry_.all_of<ShadowEntityComponent>(hit)) {
+    instanceStyles = BuildShadowTextStyleContext(registry_, hit, *text);
+    if (!instanceStyles) {
+      return hit;
+    }
+  }
+
+  // SPEC: SVG 2 section 15.6, The 'pointer-events' property: text is hit-tested on a character cell
+  // basis, and each text content element's own value decides whether its cells receive events.
+  const Transform2d entityFromDocumentTransform =
+      LayoutSystem().getEntityFromWorldTransform(EntityHandle(registry_, hit)).inverse();
+  TextHitFilter filter(registry_, hit, point);
+  for (const TextEngine::TextHit& textHit : textEngine->textSourcesAtPosition(
+           textRoot, entityFromDocumentTransform.transformPosition(point),
+           instanceStyles ? &*instanceStyles : nullptr)) {
+    const Entity content =
+        instanceStyles ? instanceStyles->styleEntityFor(textHit.source) : textHit.source;
+    if (filter.accepts(content, textHit.pseudoStyle.get())) {
+      return content;
+    }
+  }
+#endif
+  return hit;
+}
 
 std::optional<std::vector<RenderingContext::HitRecord>> RenderingContext::captureHitGeometry(
     std::size_t maximumRecords, std::size_t maximumPathBytes) {

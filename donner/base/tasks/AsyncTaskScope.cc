@@ -1,6 +1,5 @@
 #include "donner/base/tasks/AsyncTaskScope.h"
 
-// The scheduler with threading compiled out is defined inline in its header.
 #if DONNER_THREADING_ENABLED
 
 namespace donner::tasks {
@@ -23,7 +22,9 @@ AsyncTaskScope::~AsyncTaskScope() {
 }
 
 void AsyncTaskScope::assertCanSpawn() const {
-  // During registration or suspension, a running scoped task still has a record counted.
+  // INVARIANT: A running task of the scope keeps the count above zero, so it may still spawn while
+  // the join is registered or suspended. At zero the assertion must fail, because the joined scope
+  // can be destroyed at any time.
   UTILS_RELEASE_ASSERT_MSG(!joinStarted_.load(std::memory_order_relaxed) ||
                                (count_.load(std::memory_order_relaxed) & kCountMask) != 0,
                            "An AsyncTaskScope cannot be reopened after join");
@@ -34,7 +35,8 @@ bool AsyncTaskScope::JoinAwaitable::await_suspend(std::coroutine_handle<> handle
                            "An AsyncTaskScope may be joined only once");
   TaskScheduler& scheduler = scope_.scheduler_;
   if (scheduler.seeded_) {
-    // No worker can finish this join while the replay thread is suspended.
+    // INVARIANT: A seeded scheduler has no worker that could finish this join, so suspending here
+    // would hang.
     scheduler.drainSeededUntil(scope_.count_);
     return false;
   }
@@ -49,7 +51,8 @@ bool AsyncTaskScope::JoinAwaitable::await_suspend(std::coroutine_handle<> handle
   while ((observed & kCountMask) != 0) {
     if (scope_.count_.compare_exchange_strong(
             observed, observed | kJoinFlag, std::memory_order_acq_rel, std::memory_order_acquire)) {
-      // The finisher may now resume and destroy the awaiting frame.
+      // INVARIANT: The finisher can now resume and destroy the awaiting frame, so touch neither
+      // this awaiter nor the scope. The hooks pointer was copied for that reason.
       if (hooks != nullptr) {
         hooks->at(SchedulerStep::AsyncJoinRegistered, 0);
       }
@@ -67,7 +70,9 @@ void AsyncTaskScope::finish(std::size_t workerIndex) {
     scheduler.hook(SchedulerStep::AsyncJoinFinisherAfterDecrement, workerIndex);
   }
   if (before == (kJoinFlag | 1)) {
-    // The join flag publishes the pointer and frame contents. The scope is still suspended.
+    // INVARIANT: The acquire half of the decrement pairs with the release that sets the join flag,
+    // which publishes the pointer and the frame contents. The scope lives until the resumption is
+    // enqueued; do not touch it after that.
     CoroutineResumption& resumption = *waiting_;
     scheduler.hook(SchedulerStep::AsyncJoinBeforeEnqueue, workerIndex);
     scheduler.enqueueResumption(resumption);
