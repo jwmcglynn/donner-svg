@@ -891,6 +891,60 @@ std::string ReconstructAcceptedRunBytes(const SourceViewImpl& impl, const Siblin
   return out;
 }
 
+/// The accepted text of \p run without the nodes that its placeholders stand for.
+std::string OldTextWithoutKept(const SourceViewImpl& impl, const SiblingRun& run) {
+  std::string text;
+  std::size_t cursor = run.docStart;
+  for (const KeptPlaceholder& kept : run.kept) {
+    const std::size_t end = std::min(kept.docStart, run.docEnd);
+    if (end > cursor) {
+      text.append(impl.sourceText, cursor, end - cursor);
+    }
+    cursor = std::max(cursor, kept.docEnd);
+  }
+  if (run.docEnd > cursor) {
+    text.append(impl.sourceText, cursor, run.docEnd - cursor);
+  }
+  return text;
+}
+
+/// Whether \p run, which was parsed without an error, can add references to entities.
+bool CanAddEntityReferences(const SourceViewImpl& impl, const SiblingRun& run) {
+  std::vector<std::string_view> newReferences;
+  if (impl.hasDoctypeOrEntities) {
+    AppendCustomReferences(run.runText, newReferences);
+  }
+  if (newReferences.empty()) {
+    return false;
+  }
+  const std::string oldText = OldTextWithoutKept(impl, run);
+  std::vector<std::string_view> oldReferences = CustomReferencesInMarkup(oldText);
+  std::ranges::sort(newReferences);
+  std::ranges::sort(oldReferences);
+  return !std::ranges::includes(oldReferences, newReferences);
+}
+
+/// Check that the document with \p run can be opened with the limits for references to entities.
+/// They count for the whole text, and \p run is only a part of it. An edit without a reference can
+/// add some too: it can remove the start of a comment, or complete a draft.
+bool CheckEntityReferences(SourceViewImpl& impl, const SiblingRun& run,
+                           SourceEditResult& outResult) {
+  if (!CanAddEntityReferences(impl, run)) {
+    return true;
+  }
+  const std::size_t end =
+      run.kept.empty() ? run.docEnd : std::max(run.docEnd, run.kept.back().docEnd);
+  std::string candidate = impl.sourceText;
+  candidate.replace(run.docStart, end - run.docStart, ReconstructAcceptedRunBytes(impl, run));
+  impl.bytesRead += candidate.size();
+  const auto parsed = xml::XMLParser::Parse(candidate, BuildFragmentXmlOptions(impl));
+  if (parsed.hasError() && IsLimitDiagnostic(parsed.error())) {
+    RecordDiagnosticFailure(ErrorInEdit(parsed.error().reason), outResult);
+    return false;
+  }
+  return true;
+}
+
 void ShiftLeadingPointDraftIfInsertedBefore(SourceDraftList& drafts, std::size_t sliceStart,
                                             std::size_t editDocStart, std::size_t editDocEnd,
                                             std::size_t replacementSize,
@@ -2259,7 +2313,7 @@ bool TryApplyAtParent(SourceViewImpl& impl, Entity parent, std::size_t runDocSta
   }
   const std::optional<xml::XMLNode> parsedRoot =
       FindWrapperOfWholeRun(impl, *run, *parsed, outResult);
-  return parsedRoot.has_value() &&
+  return parsedRoot.has_value() && CheckEntityReferences(impl, *run, outResult) &&
          TryCommitParsedRun(impl, *run, *parsedRoot, editDocStart, editDocEnd, replacement.size(),
                             insertBeforePointDraft, outResult);
 }
@@ -2924,7 +2978,8 @@ bool TryApplyRootOpeningEdit(SourceViewImpl& impl, std::size_t docStart, std::si
     outResult.diagnostic = ErrorInEdit("Root element must be in the SVG namespace");
     return false;
   }
-  return CommitRootOpeningRun(impl, run, *parsedRoot, newOpenBytes, docStart, docEnd,
+  return CheckEntityReferences(impl, run, outResult) &&
+         CommitRootOpeningRun(impl, run, *parsedRoot, newOpenBytes, docStart, docEnd,
                               replacement.size(), insertBeforePointDraft, outResult);
 }
 
@@ -3022,66 +3077,6 @@ bool TryApplyEditAtParentOrDrafts(SourceViewImpl& impl, Entity parent, std::size
                                   insertBeforePointDraft, bytesParsedThisEdit, outResult);
 }
 
-bool IsEntityRefDelimiter(char c) {
-  return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '<' || c == '>' || c == '"' ||
-         c == '\'';
-}
-
-std::string_view ExtendOverEnclosingEntityRef(std::string_view sourceText, std::size_t docStart,
-                                              std::size_t docEnd) {
-  std::size_t scanStart = docStart;
-  while (scanStart > 0 && !IsEntityRefDelimiter(sourceText[scanStart - 1]) &&
-         sourceText[scanStart - 1] != ';') {
-    --scanStart;
-    if (sourceText[scanStart] == '&') {
-      break;
-    }
-  }
-  std::size_t scanEnd = docEnd;
-  while (scanEnd < sourceText.size() && !IsEntityRefDelimiter(sourceText[scanEnd]) &&
-         sourceText[scanEnd] != '&') {
-    const char ch = sourceText[scanEnd++];
-    if (ch == ';') {
-      break;
-    }
-  }
-  return sourceText.substr(scanStart, scanEnd - scanStart);
-}
-
-bool EditTouchesEntityOrDoctype(std::string_view sourceText, std::size_t docStart,
-                                std::size_t docEnd, std::string_view replacement) {
-  if (ContainsEntityReference(replacement) || MightMentionDoctype(replacement)) {
-    return true;
-  }
-  if (docStart > docEnd || docEnd > sourceText.size()) {
-    return false;
-  }
-  const std::string_view extendedSlice = ExtendOverEnclosingEntityRef(sourceText, docStart, docEnd);
-  return ContainsEntityReference(extendedSlice) || MightMentionDoctype(extendedSlice);
-}
-
-bool CheckWholeDocumentEntityBudget(SourceViewImpl& impl, std::size_t docStart, std::size_t docEnd,
-                                    std::string_view replacement, SourceEditResult& outResult) {
-  if (!impl.hasDoctypeOrEntities ||
-      !EditTouchesEntityOrDoctype(impl.sourceText, docStart, docEnd, replacement)) {
-    return true;
-  }
-  std::string acceptedCandidate = impl.sourceText;
-  if (docStart <= docEnd && docEnd <= acceptedCandidate.size()) {
-    acceptedCandidate.replace(docStart, docEnd - docStart, replacement);
-  }
-  if (!ContainsEntityReference(acceptedCandidate)) {
-    return true;
-  }
-  impl.bytesRead += acceptedCandidate.size();
-  auto parsed = xml::XMLParser::Parse(acceptedCandidate, BuildFragmentXmlOptions(impl));
-  if (parsed.hasError() && IsLimitDiagnostic(parsed.error())) {
-    RecordDiagnosticFailure(ErrorInEdit(parsed.error().reason), outResult);
-    return false;
-  }
-  return true;
-}
-
 bool ApplyEditAcrossParents(SourceViewImpl& impl, std::size_t docStart, std::size_t docEnd,
                             std::string_view replacement, bool insertBeforePointDraft,
                             SourceEditResult& outResult) {
@@ -3132,9 +3127,6 @@ bool HasMisplacedDoctype(const SourceViewImpl& impl) {
 bool ApplyResolvedEditCore(SourceViewImpl& impl, std::size_t docStart, std::size_t docEnd,
                            std::string_view replacement, bool insertBeforePointDraft,
                            SourceEditResult& outResult) {
-  if (!CheckWholeDocumentEntityBudget(impl, docStart, docEnd, replacement, outResult)) {
-    return false;
-  }
   if (HasMisplacedDoctype(impl)) {
     RequireWholeText(outResult);
     return false;

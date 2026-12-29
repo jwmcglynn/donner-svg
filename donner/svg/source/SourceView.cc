@@ -597,45 +597,36 @@ std::optional<std::size_t> FindOpeningTagInsertOffset(std::string_view source, s
   return insertOffset;
 }
 
-bool ContainsCustomEntityInText(std::string_view text) {
-  std::size_t pos = 0;
-  while (pos < text.size()) {
-    const std::size_t amp = text.find('&', pos);
+void AppendCustomReferences(std::string_view text, std::vector<std::string_view>& out) {
+  std::size_t begin = 0;
+  for (std::size_t semi = text.find(';'); semi != std::string_view::npos;
+       semi = text.find(';', begin)) {
+    const std::string_view part = text.substr(begin, semi - begin + 1);
+    begin = semi + 1;
+    const std::size_t amp = part.rfind('&');
     if (amp == std::string_view::npos) {
-      return false;
+      continue;
     }
-    const std::size_t semi = text.find(';', amp + 1);
-    if (semi == std::string_view::npos) {
-      return false;
-    }
-    const std::string_view candidate = text.substr(amp, semi - amp + 1);
+    const std::string_view candidate = part.substr(amp);
     if (!IsCharRefEntity(candidate) && !IsPredefinedEntity(candidate)) {
-      return true;
+      out.push_back(candidate);
     }
-    pos = semi + 1;
   }
-  return false;
+}
+
+std::vector<std::string_view> CustomReferencesInMarkup(std::string_view fragment) {
+  std::vector<std::string_view> references;
+  xml::detail::XMLTokenizerImpl tokenizer(fragment);
+  tokenizer.run([&](const XMLToken& token) {
+    if (token.type == XMLTokenType::EntityRef || token.type == XMLTokenType::AttributeValue) {
+      AppendCustomReferences(token.text(fragment), references);
+    }
+  });
+  return references;
 }
 
 bool ContainsEntityReference(std::string_view fragment) {
-  bool found = false;
-  xml::detail::XMLTokenizerImpl tokenizer(fragment);
-  tokenizer.run([&](const XMLToken& token) {
-    if (found) {
-      return;
-    }
-    if (token.type == XMLTokenType::EntityRef) {
-      const std::string_view text = token.text(fragment);
-      if (!IsCharRefEntity(text) && !IsPredefinedEntity(text)) {
-        found = true;
-      }
-    } else if (token.type == XMLTokenType::AttributeValue) {
-      if (ContainsCustomEntityInText(token.text(fragment))) {
-        found = true;
-      }
-    }
-  });
-  return found;
+  return !CustomReferencesInMarkup(fragment).empty();
 }
 
 bool StartsInsideEntity(const xml::XMLNode& node) {

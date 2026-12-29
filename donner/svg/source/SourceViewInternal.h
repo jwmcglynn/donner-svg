@@ -55,6 +55,13 @@ struct LocatedAttribute {
                                                                     std::size_t tagStart,
                                                                     std::size_t tagEnd);
 
+/// Append everything in \p text that looks like a reference to an entity of the document, also in
+/// comments and other text where it is none.
+void AppendCustomReferences(std::string_view text, std::vector<std::string_view>& out);
+
+/// The references to entities of the document in the text and the attributes of \p fragment.
+[[nodiscard]] std::vector<std::string_view> CustomReferencesInMarkup(std::string_view fragment);
+
 /// Return true if \p fragment contains any non-character XML entity reference token.
 [[nodiscard]] bool ContainsEntityReference(std::string_view fragment);
 
