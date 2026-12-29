@@ -19801,6 +19801,56 @@ TEST_F(RendererRegressionTests, MaskLayersDrawWhatFollowsAnInvisibleLoss) {
   }
 }
 
+/// The filter of an element can paint outside the surface, and the filters around it can move that
+/// back. A mask layer must cover it there, as a single `<mask>` does.
+TEST_F(RendererRegressionTests, MaskLayersCoverWhatAnEnclosingFilterMovesIntoView) {
+  struct Case {
+    std::string_view name;
+    std::string_view ownFilter;
+    std::string_view groupFilter;       ///< Filter of the group around the element.
+    std::string_view outerGroupFilter;  ///< Filter of the group around that group.
+  };
+  constexpr Case kCases[] = {
+      {"one_group", "url(#left100)", "url(#right100)", "none"},
+      {"nested_groups", "url(#left200)", "url(#right100)", "url(#right100)"},
+      {"two_filters_on_a_group", "url(#left200)", "url(#right100) url(#right100)", "none"},
+      {"large_region", "url(#left100)", "url(#large)", "none"},
+      {"below_the_surface", "url(#down100)", "url(#up100)", "none"},
+  };
+  const RendererBitmap shown = ImageOf(R"svg(<rect width="64" height="64" fill="#008000"/>)svg");
+  for (const Case& c : kCases) {
+    for (const std::string_view mask :
+         {"mask-image: url(#m)", "mask-image: url(#m), none",
+          "mask-image: linear-gradient(white, white); mask-clip: no-clip"}) {
+      SCOPED_TRACE(testing::Message() << c.name << ", " << mask);
+      const auto filterStyle = [](std::string_view filter) {
+        return R"svg( style="filter: )svg" + std::string(filter) + R"svg(">)svg";
+      };
+      SVGDocument document = ParseSvg(
+          R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"><defs>
+            <filter id="left100" filterUnits="userSpaceOnUse" x="-300" y="-300" width="600"
+                    height="600"><feOffset dx="-100"/></filter>
+            <filter id="left200" filterUnits="userSpaceOnUse" x="-300" y="-300" width="600"
+                    height="600"><feOffset dx="-200"/></filter>
+            <filter id="right100" filterUnits="userSpaceOnUse" x="-300" y="-300" width="600"
+                    height="600"><feOffset dx="100"/></filter>
+            <filter id="down100" filterUnits="userSpaceOnUse" x="-300" y="-300" width="600"
+                    height="600"><feOffset dy="100"/></filter>
+            <filter id="up100" filterUnits="userSpaceOnUse" x="-300" y="-300" width="600"
+                    height="600"><feOffset dy="-100"/></filter>
+            <filter id="large" filterUnits="userSpaceOnUse" x="-1e6" y="-1e6" width="2e6"
+                    height="2e6"><feOffset dx="100"/></filter>
+            <mask id="m" maskUnits="userSpaceOnUse" x="-300" y="-300" width="600" height="600">
+              <rect x="-300" y="-300" width="600" height="600" fill="white"/></mask>
+          </defs><g)svg" +
+          filterStyle(c.outerGroupFilter) + "<g" + filterStyle(c.groupFilter) +
+          R"svg(<rect width="64" height="64" fill="#008000" style="filter: )svg" +
+          std::string(c.ownFilter) + "; " + std::string(mask) + R"svg("/></g></g></svg>)svg");
+      ExpectImageInEachFrame(document, shown, "mask_layers_under_an_enclosing_filter");
+    }
+  }
+}
+
 /// A shape that cannot be drawn is no loss under a clip that leaves nothing visible. The shapes
 /// after it are still drawn, whether they hide the content or show it.
 TEST_F(RendererRegressionTests, MaskLayersDrawWhatFollowsALossUnderAnEmptyClip) {
