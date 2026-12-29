@@ -456,6 +456,27 @@ INSTANTIATE_TEST_SUITE_P(
                      [](SourceView& view) {
                        EXPECT_THAT(ApplyToPane(view, {"\"a\"", "\"long\""}), IsAccepted());
                      }},
+        KeptRuleCase{"InCData", "<style id=\"a\"><![CDATA[rect{fill:red}]]></style>",
+                     [](SourceView& view) {
+                       EXPECT_THAT(ApplyToPane(view, {"\"a\"", "\"long\""}), IsAccepted());
+                     }},
+        KeptRuleCase{"InCDataBehindText", "<style id=\"a\">a{}<![CDATA[rect{fill:red}]]></style>",
+                     [](SourceView& view) {
+                       EXPECT_THAT(ApplyToPane(view, {"\"a\"", "\"long\""}), IsAccepted());
+                     }},
+        KeptRuleCase{"BehindAComment", "<style>a{}<!--c-->rect{fill:red}</style>",
+                     [](SourceView& view) {
+                       EXPECT_THAT(ApplyToPane(view, {"--c--", "--long--"}), IsAccepted());
+                     }},
+        KeptRuleCase{"BehindTextWithAReference",
+                     "<style>a{x:\"&lt;\"}<!--c-->rect{fill:red}</style>",
+                     [](SourceView& view) {
+                       EXPECT_THAT(ApplyToPane(view, {"x:", "long:"}), IsAccepted());
+                     }},
+        KeptRuleCase{"BehindLineEnds", "<style>a{}\r\n<!--c-->rect{fill:red}</style>",
+                     [](SourceView& view) {
+                       EXPECT_THAT(ApplyToPane(view, {"a{}\r\n", "a{}\r\nb{}\r\n"}), IsAccepted());
+                     }},
         KeptRuleCase{"AttributeOfTheRoot", "<style>rect{fill:red}</style>",
                      [](SourceView& view) {
                        EXPECT_THAT(ApplyToPane(view, {"<svg ", "<svg id=\"r\" "}), IsAccepted());
