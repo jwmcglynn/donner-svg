@@ -353,8 +353,9 @@ public:
     struct Detected {
       bool valid = false;     ///< Whether the fields below have been filled.
       bool vertical = false;  ///< Whether the context is shaped vertically.
-      /// Whether mixed vertical text has a character that is upright in every font.
-      bool hasUprightCharacter = false;
+      /// Whether mixed vertical text has an ideograph, kana, emoji or another character from U+2E80
+      /// up that is upright in every font.
+      bool hasUprightIdeograph = false;
       uint32_t direction = 0;          ///< Backend direction value.
       uint32_t script = 0;             ///< Backend script value.
       const void* language = nullptr;  ///< Backend language value.
@@ -370,6 +371,18 @@ public:
     bool suppressOptionalLigatures = false;
     /// Analysis-only rlig comparison for font-dependent lam-alef candidate groups.
     bool suppressRligForAnalysis = false;
+
+    /// Two adjacent characters of shaped text.
+    struct ShapedPair {
+      static constexpr int kAnyGlyph = -1;  ///< Stands for a glyph of another face.
+
+      std::array<int, 2> glyphs{};  ///< Drawn glyph of each character, the left one first.
+      uint32_t before = 0;          ///< Character before the pair in logical order, or zero.
+      uint32_t after = 0;           ///< Character after the pair in logical order, or zero.
+    };
+    /// Limits the kerning of a pair to the glyphs that shaping chose in the text. A character that
+    /// was drawn with another glyph, such as a ligature or a small capital, is not kerned.
+    std::optional<ShapedPair> kernedPair;
 
     /// Shared admission for all primary/fallback calls while preparing contextual fragments.
     struct WorkBudget {
