@@ -772,6 +772,15 @@ std::optional<std::string> DestinationChildIndent(const Registry& registry, Enti
   return NewlineIndentValue(registry, first);
 }
 
+/// The last child of \p parent that is in the source, or `entt::null`.
+Entity LastSourceChild(const Registry& registry, Entity parent) {
+  Entity last = registry.get<TreeComponent>(parent).lastChild();
+  while (last != entt::null && !IsXmlSourceEntity(registry, last)) {
+    last = registry.get<TreeComponent>(last).previousSibling();
+  }
+  return last;
+}
+
 /// Create a text node for the line break and indentation \p text, which is written as it is.
 EntityHandle CreateIndentNode(SourceViewImpl& impl, std::string_view text) {
   xml::XMLDocument xmlDoc =
@@ -798,7 +807,7 @@ void SpliceInsertIntoIndentedParent(SourceViewImpl& impl, const TreeChange& chan
     }
     return;
   }
-  const Entity last = registry.get<TreeComponent>(change.node.entity()).lastChild();
+  const Entity last = LastSourceChild(registry, change.node.entity());
   const EntityHandle ref = NewlineIndentValue(registry, last).has_value()
                                ? EntityHandle(registry, last)
                                : EntityHandle();
@@ -863,7 +872,7 @@ void SpliceInsertIntoEmptyMultilineParent(SourceViewImpl& impl, const TreeChange
   Registry& registry = impl.registry();
   const std::string childIndent = parentIndent + IndentUnitNear(impl, change.node.entity());
   const EntityHandle leadNode = CreateIndentNode(impl, childIndent);
-  const Entity last = registry.get<TreeComponent>(change.node.entity()).lastChild();
+  const Entity last = LastSourceChild(registry, change.node.entity());
   if (NewlineIndentValue(registry, last).has_value()) {
     const EntityHandle ref(registry, last);
     expanded.push_back(TreeChange::InsertNode(change.node, leadNode, ref));
@@ -909,14 +918,17 @@ void SpliceInsertIndent(SourceViewImpl& impl, const TreeChange& change,
   expanded.push_back(change);
 }
 
-EntityHandle SkipRemovedSiblings(const Registry& registry,
-                                 const std::unordered_set<Entity>& alreadyRemoved,
-                                 EntityHandle reference) {
-  if (!reference.valid() || !alreadyRemoved.contains(reference.entity())) {
+/// The first node at or behind \p reference that is in the source and that the group does not
+/// remove, or an empty handle if an insertion at \p reference goes to the end of the parent.
+EntityHandle ReferenceInSource(const Registry& registry,
+                               const std::unordered_set<Entity>& alreadyRemoved,
+                               EntityHandle reference) {
+  if (!reference.valid()) {
     return reference;
   }
   Entity next = reference.entity();
-  while (next != entt::null && alreadyRemoved.contains(next)) {
+  while (next != entt::null &&
+         (alreadyRemoved.contains(next) || !IsXmlSourceEntity(registry, next))) {
     next = registry.get<TreeComponent>(next).nextSibling();
   }
   return next == entt::null ? EntityHandle() : EntityHandle(const_cast<Registry&>(registry), next);
@@ -938,7 +950,7 @@ void ExpandWhitespaceMoves(SourceViewImpl& impl, std::vector<TreeChange>& group)
       SpliceRemoveIndent(registry, change, expanded, carriedIndents, alreadyRemoved);
     } else if (change.kind == TreeChangeKind::InsertNode) {
       TreeChange adjusted = change;
-      adjusted.reference = SkipRemovedSiblings(registry, alreadyRemoved, adjusted.reference);
+      adjusted.reference = ReferenceInSource(registry, alreadyRemoved, adjusted.reference);
       SpliceInsertIndent(impl, adjusted, expanded, carriedIndents);
     } else {
       expanded.push_back(change);
@@ -1479,17 +1491,18 @@ bool HasRoomForClosingTag(const SourceViewImpl& impl, const Pending& pending,
          std::string_view(CurrentSourceText(impl, pending)).substr(tagEnd - 2, 2) == "/>";
 }
 
-std::size_t ComputeInsertOffset(SourceViewImpl& impl, Pending& pending, Entity parent,
-                                const SourceRange& parentRange, SourceNodeLengths& parentLengths,
-                                EntityHandle reference) {
+Expected<std::size_t, DomError> ComputeInsertOffset(SourceViewImpl& impl, Pending& pending,
+                                                    Entity parent, const SourceRange& parentRange,
+                                                    SourceNodeLengths& parentLengths,
+                                                    EntityHandle reference) {
   std::size_t insertPos = *parentRange.end.offset - parentLengths.closingTagBytes;
-  if (reference.valid() &&
-      WorkingAttachedToRoot(impl.registry(), pending, impl.rootEntity(), reference.entity())) {
-    if (const auto refRange =
-            WorkingNodeRange(impl.registry(), pending, impl.rootEntity(), reference.entity(),
-                             WorkingPrologBytes(impl, pending))) {
-      insertPos = *refRange->start.offset;
+  if (reference.valid()) {
+    const auto refRange = WorkingNodeRange(impl.registry(), pending, impl.rootEntity(),
+                                           reference.entity(), WorkingPrologBytes(impl, pending));
+    if (!refRange.has_value()) {
+      return Refuse("Reference node has no source range");
     }
+    insertPos = *refRange->start.offset;
   }
   if (parentLengths.isSelfClosing()) {
     const std::string& src = CurrentSourceText(impl, pending);
@@ -1602,12 +1615,15 @@ Expected<void, DomError> CheckInsertNode(SourceViewImpl& impl, Pending& pending,
   if (!HasRoomForClosingTag(impl, pending, *parentRange, parentLengths)) {
     return Refuse("Target parent has no complete opening tag in source");
   }
-  const std::size_t insertPos =
+  const Expected<std::size_t, DomError> insertPos =
       ComputeInsertOffset(impl, pending, parent, *parentRange, parentLengths, change.reference);
-  if (WorkingRangeOverlapsDraft(impl, pending, insertPos, insertPos)) {
+  if (!insertPos.has_value()) {
+    return Unexpected(insertPos.error());
+  }
+  if (WorkingRangeOverlapsDraft(impl, pending, *insertPos, *insertPos)) {
     return Refuse("Insertion overlaps an unaccepted draft");
   }
-  ApplyTextDelta(impl, pending, insertPos, 0, *serialized);
+  ApplyTextDelta(impl, pending, *insertPos, 0, *serialized);
   QueueSubtreeRemovalCacheDrops(impl.registry(), pending, change.child.entity());
   RecordInsertedChild(impl.registry(), pending, impl.rootEntity(), parent, change.child.entity(),
                       change.reference, *serialized);
