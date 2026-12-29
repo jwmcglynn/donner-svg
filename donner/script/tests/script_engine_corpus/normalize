@@ -1,0 +1,1 @@
+'\u0301\u0316\u1100\u1161a'.repeat(100).normalize('NFC').localeCompare('\u0344'); Math.max(...Array(9).fill('1'.repeat(1e3)));
