@@ -732,6 +732,7 @@ TEST(RendererSnapshotTests, FontPayloadLimitRejectsLaterFontWithoutRetainingItsB
 }
 
 TEST(RendererSnapshotTests, FeImageFragmentReferencesAreClearedBeforeReplay) {
+  DONNER_SKIP_UNLESS_FILTERS_BUILT_IN();
   SVGDocument document = MakeDocument(R"svg(
     <defs>
       <filter id="f">
@@ -1283,6 +1284,7 @@ TEST(RendererSnapshotTests, SnapshotCopiesTheFontListOfPseudoElements) {
 }
 
 TEST(RendererSnapshotTests, SnapshotFilterPayloadBudgetFailsClosedWhenExceeded) {
+  DONNER_SKIP_UNLESS_FILTERS_BUILT_IN();
   components::FilterGraph filterGraph;
   components::FilterNode node;
   components::filter_primitive::ConvolveMatrix convolve;

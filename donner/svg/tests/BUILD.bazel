@@ -103,6 +103,7 @@ donner_cc_test(
         ":parser_test_utils",
         "//donner/base:base_test_utils",
         "//donner/svg",
+        "//donner/svg/components/filter:filter_system",
         "@com_google_gtest//:gtest_main",
     ],
 )
@@ -171,6 +172,7 @@ donner_cc_test(
     # SVGBoundingBox_tests exercises getBBox on text elements across text tiers.
     variants = [
         "tiny",
+        "no_text",
         "text_full",
     ],
     deps = [
@@ -185,12 +187,38 @@ donner_cc_test(
     ],
 )
 
+# Calls every method that reports an error. Without filters, it leaves out those of the filter
+# elements, which are not linked.
+# Also runs with threading compiled out, as ci_no_threads_dom_errors_tests.
+donner_cc_test(
+    name = "dom_errors_tests",
+    size = "small",
+    srcs = ["DomErrors_tests.cc"],
+    data = ["//donner/svg:public_headers"],
+    local_defines = select({
+        "//donner/svg/renderer:filters_enabled": ["DONNER_FILTERS_ENABLED"],
+        "//conditions:default": [],
+    }),
+    # Puts the four DomErrorsSelectorWorkLimit tests, together most of the run time, into four
+    # different shards.
+    shard_count = 4,
+    # Compiles with DONNER_FILTERS_ENABLED when filters are on.
+    variant_neutral = False,
+    variants = ["tiny"],
+    deps = [
+        "//donner/base:base_test_utils",
+        "//donner/base:runfiles",
+        "//donner/svg",
+        "//donner/svg/parser",
+        "@com_google_gtest//:gtest_main",
+    ],
+)
+
 # Also runs with threading compiled out, as ci_no_threads_svg_core_dom_tests.
 donner_cc_test(
     name = "svg_core_dom_tests",
     size = "small",
     srcs = [
-        "DomErrors_tests.cc",
         "ElementStyle_tests.cc",
         "ElementType_tests.cc",
         "SVGAElement_tests.cc",
@@ -207,16 +235,13 @@ donner_cc_test(
         "SVGUnknownElement_tests.cc",
     ],
     data = [
-        "//donner/svg:public_headers",
         "//third_party/public-sans:public-sans_resource_files",
         "//third_party/resvg-test-suite:fonts/NotoSans-Regular.ttf",
     ],
-    # Puts the four DomErrorsSelectorWorkLimit tests, together most of the run time, into four
-    # different shards.
-    shard_count = 4,
     # SVGInvalidation_tests exercises pinned-font text queries across text tiers.
     variants = [
         "tiny",
+        "no_text",
         "text_full",
     ],
     deps = [
@@ -250,6 +275,7 @@ donner_cc_test(
     opens_gpu_device = True,
     variants = [
         "tiny",
+        "no_text",
         "text_full",
         "geode",
     ],
@@ -354,6 +380,7 @@ donner_cc_test(
     shard_count = 4,
     variants = [
         "tiny",
+        "no_text",
         "text_full",
         "geode",
     ],
@@ -381,9 +408,30 @@ donner_cc_test(
     ],
 )
 
+# Reads, edits and saves documents with filters in a build with and without filters.
+donner_cc_test(
+    name = "document_with_filters_tests",
+    size = "small",
+    srcs = ["DocumentWithFilters_tests.cc"],
+    opens_gpu_device = True,
+    variants = ["tiny"],
+    deps = [
+        ":parser_test_utils",
+        "//donner/base:base_test_utils",
+        "//donner/editor/tests:bitmap_golden_compare",
+        "//donner/svg",
+        "//donner/svg:svg_writer",
+        "//donner/svg/parser",
+        "//donner/svg/renderer",
+        "@com_google_gtest//:gtest_main",
+    ],
+)
+
 test_suite(
     name = "svg_tests",
     tests = [
+        ":document_with_filters_tests",
+        ":dom_errors_tests",
         ":svg_animation_dom_tests",
         ":svg_core_dom_tests",
         ":svg_core_render_tests",
@@ -469,6 +517,10 @@ donner_cc_library(
     testonly = True,
     srcs = ["DocumentParityCheck.cc"],
     hdrs = ["DocumentParityCheck.h"],
+    local_defines = select({
+        "//donner/svg/renderer:filters_enabled": ["DONNER_FILTERS_ENABLED"],
+        "//conditions:default": [],
+    }),
     variant_neutral = False,
     deps = [
         "//donner/base",
@@ -494,6 +546,7 @@ donner_cc_test(
     shard_count = 4,
     variants = [
         "tiny",
+        "no_text",
         "text_full",
         "geode",
     ],

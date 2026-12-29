@@ -20,7 +20,6 @@
 #include "donner/base/xml/components/XMLNamespaceContext.h"
 #include "donner/svg/SVGAElement.h"
 #include "donner/svg/SVGElement.h"
-#include "donner/svg/SVGFEImageElement.h"
 #include "donner/svg/SVGImageElement.h"
 #include "donner/svg/SVGLinearGradientElement.h"
 #include "donner/svg/SVGTSpanElement.h"
@@ -37,6 +36,7 @@
 #include "donner/svg/components/style/StyleComponent.h"
 #include "donner/svg/components/text/TextComponent.h"
 #include "donner/svg/renderer/RendererUtils.h"
+#include "donner/svg/tests/ParserTestUtils.h"
 
 using testing::AllOf;
 using testing::ElementsAre;
@@ -2246,16 +2246,21 @@ TEST(SVGParser, NamespaceEditReconcilesComponentBackedHrefs) {
   const auto plainImg = document.querySelector("#plain-img")->cast<SVGImageElement>();
   const auto use = document.querySelector("#u")->cast<SVGUseElement>();
   const auto grad = document.querySelector("#grad")->cast<SVGLinearGradientElement>();
-  const auto fe = document.querySelector("#fe")->cast<SVGFEImageElement>();
-  const auto feHandle = fe.entityHandle();
+  const auto feHandle = document.querySelector("#fe")->entityHandle();
+  const auto expectFeImageHref = [&](std::string_view href) {
+    if (BuildHasFilters()) {
+      EXPECT_EQ(feHandle.get<components::FEImageComponent>().href, href);
+      const auto* image = feHandle.try_get<components::ImageComponent>();
+      EXPECT_EQ(image ? image->href : RcString(), href);
+      EXPECT_EQ(image == nullptr, href.empty());
+    }
+  };
 
   EXPECT_EQ(img.href(), RcString("picture.png"));
   EXPECT_EQ(plainImg.href(), RcString("plain.png"));
   EXPECT_EQ(use.href(), RcString("#target"));
   EXPECT_THAT(grad.href(), testing::Optional(RcString("#base")));
-  EXPECT_EQ(feHandle.get<components::FEImageComponent>().href, RcString("fx.png"));
-  ASSERT_TRUE(feHandle.all_of<components::ImageComponent>());
-  EXPECT_EQ(feHandle.get<components::ImageComponent>().href, RcString("fx.png"));
+  expectFeImageHref("fx.png");
 
   const auto replaceNamespaceDecl = [&](std::string_view current, std::string_view replacement) {
     const std::size_t pos = document.source().find(current);
@@ -2277,8 +2282,7 @@ TEST(SVGParser, NamespaceEditReconcilesComponentBackedHrefs) {
   EXPECT_EQ(plainImg.href(), RcString("plain.png"));
   EXPECT_EQ(use.href(), RcString());
   EXPECT_EQ(grad.href(), std::nullopt);
-  EXPECT_EQ(feHandle.get<components::FEImageComponent>().href, RcString());
-  EXPECT_FALSE(feHandle.all_of<components::ImageComponent>());
+  expectFeImageHref("");
 
   // Rebinding xmlns:xl back to the XLink URI restores every component-backed href.
   {
@@ -2295,9 +2299,7 @@ TEST(SVGParser, NamespaceEditReconcilesComponentBackedHrefs) {
   EXPECT_EQ(plainImg.href(), RcString("plain.png"));
   EXPECT_EQ(use.href(), RcString("#target"));
   EXPECT_THAT(grad.href(), testing::Optional(RcString("#base")));
-  EXPECT_EQ(feHandle.get<components::FEImageComponent>().href, RcString("fx.png"));
-  ASSERT_TRUE(feHandle.all_of<components::ImageComponent>());
-  EXPECT_EQ(feHandle.get<components::ImageComponent>().href, RcString("fx.png"));
+  expectFeImageHref("fx.png");
 
   // Rebinding xmlns:xl to a non-XLink URI clears them again while keeping plain href.
   replaceNamespaceDecl(kXLinkDecl, kOtherDecl);
@@ -2305,8 +2307,7 @@ TEST(SVGParser, NamespaceEditReconcilesComponentBackedHrefs) {
   EXPECT_EQ(plainImg.href(), RcString("plain.png"));
   EXPECT_EQ(use.href(), RcString());
   EXPECT_EQ(grad.href(), std::nullopt);
-  EXPECT_EQ(feHandle.get<components::FEImageComponent>().href, RcString());
-  EXPECT_FALSE(feHandle.all_of<components::ImageComponent>());
+  expectFeImageHref("");
 }
 
 TEST(SVGParser, WellFormednessErrorsEmitWarnings) {

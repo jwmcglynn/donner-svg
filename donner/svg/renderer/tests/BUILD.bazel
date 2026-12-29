@@ -91,6 +91,7 @@ donner_cc_test(
         "geode",
     ],
     deps = [
+        ":renderer_test_backend",
         "//donner/base",
         "//donner/base:base_test_utils",
         "//donner/editor/tests:bitmap_golden_compare",
@@ -278,6 +279,9 @@ donner_cc_library(
     local_defines = select({
         "//donner/svg/renderer:renderer_backend_geode": ["DONNER_GEODE_BACKEND_AVAILABLE"],
         "//conditions:default": [],
+    }) + select({
+        "//donner/svg/renderer:filters_enabled": ["DONNER_FILTERS_ENABLED"],
+        "//conditions:default": [],
     }),
     implementation_deps = [
         "//donner/svg/renderer",
@@ -318,6 +322,10 @@ donner_cc_library(
         "DONNER_GEODE_BACKEND_AVAILABLE",
         "DONNER_GEODE_WGPU_REFERENCE=1",
     ],
+    local_defines = select({
+        "//donner/svg/renderer:filters_enabled": ["DONNER_FILTERS_ENABLED"],
+        "//conditions:default": [],
+    }),
     target_compatible_with = ["@platforms//os:linux"] + select({
         "//donner/svg/renderer/geode:geode_enabled": [],
         "//conditions:default": ["@platforms//:incompatible"],
@@ -801,6 +809,7 @@ donner_cc_test(
         "geode",
     ],
     deps = [
+        ":renderer_test_backend",
         ":rgba_test_matchers",
         "//donner/editor/tests:bitmap_golden_compare",
         "//donner/svg",
@@ -825,6 +834,7 @@ donner_cc_test(
         "geode",
     ],
     deps = [
+        ":renderer_test_backend",
         ":rgba_test_matchers",
         "//donner/base:threading_config",
         "//donner/editor/tests:bitmap_golden_compare",
@@ -940,6 +950,7 @@ donner_cc_test(
         "//donner/svg/renderer",
         "//donner/svg/renderer:gif_encoder",
         "//donner/svg/renderer:renderer_driver",
+        "//donner/svg/tests:parser_test_utils",
         "@com_google_gtest//:gtest_main",
     ],
 )
@@ -969,16 +980,19 @@ donner_cc_test(
     opens_gpu_device = True,
     variants = [
         "tiny",
+        "no_text",
         "text_full",
         "geode",
     ],
     deps = [
+        ":renderer_test_backend",
         ":rgba_test_matchers",
         "//donner/editor/tests:bitmap_golden_compare",
         "//donner/svg",
         "//donner/svg/components",
         "//donner/svg/renderer",
         "//donner/svg/renderer:renderer_driver",
+        "//donner/svg/tests:parser_test_utils",
         "@com_google_gtest//:gtest_main",
     ],
 )
@@ -993,6 +1007,7 @@ donner_cc_test(
         "geode",
     ],
     deps = [
+        ":renderer_test_backend",
         ":rgba_test_matchers",
         "//donner/base",
         "//donner/editor/tests:bitmap_golden_compare",
@@ -1061,6 +1076,7 @@ donner_cc_test(
         "geode",
     ],
     deps = [
+        ":renderer_test_backend",
         "//donner/base",
         "//donner/base:base_test_utils",
         "//donner/base/encoding:base64",
@@ -1100,6 +1116,7 @@ donner_cc_test(
     # the active default config.
     variants = [
         "tiny",
+        "no_text",
         "text_full",
         "geode",
     ],
@@ -1120,6 +1137,7 @@ donner_cc_test(
         "//donner/svg/renderer:renderer_utils",
         "//donner/svg/renderer/tests:rgba_test_matchers",
         "//donner/svg/resources:font_manager",
+        "//donner/svg/tests:parser_test_utils",
         "//donner/svg/text:text_engine",
         "//donner/svg/text:text_tier_test_utils",
         "@com_google_gtest//:gtest_main",
@@ -1171,6 +1189,7 @@ donner_cc_test(
     opens_gpu_device = True,
     variants = [
         "tiny",
+        "no_text",
         "text_full",
         "geode",
     ],
@@ -1211,6 +1230,7 @@ donner_cc_test(
     # wrappers run automatically under `bazel test //...`.
     variants = [
         "tiny",
+        "no_text",
         "text_full",
         "geode",
     ],
@@ -1242,10 +1262,7 @@ donner_cc_test(
     name = "filter_attribute_edit_tests",
     srcs = ["FilterAttributeEdit_tests.cc"],
     opens_gpu_device = True,
-    variants = [
-        "tiny",
-        "geode",
-    ],
+    variants = ["geode"],
     deps = [
         ":renderer_test_utils",
         "//donner/base:base_test_utils",
@@ -1403,17 +1420,18 @@ donner_cc_test(
 
 donner_cc_test(
     name = "renderer_animation_filter_base_tests",
-    srcs = ["RendererAnimationFilterBase_tests.cc"],
+    srcs = [
+        "RendererAnimationFilterBase_tests.cc",
+        "RendererAnimationFilterEdit_tests.cc",
+    ],
     opens_gpu_device = True,
     # Each case renders several frames and authored references.
     shard_count = 4,
-    variants = [
-        "tiny",
-        "geode",
-    ],
+    variants = ["geode"],
     deps = [
         ":renderer_test_utils",
         "//donner/base",
+        "//donner/base:base_test_utils",
         "//donner/editor/tests:bitmap_golden_compare",
         "//donner/svg",
         "//donner/svg/components",
@@ -1445,6 +1463,7 @@ donner_cc_test(
     shard_count = 4,
     variants = [
         "tiny",
+        "no_text",
         "text_full",
         "geode",
     ],
@@ -1469,11 +1488,18 @@ donner_cc_test(
 donner_cc_test(
     name = "renderer_animation_reference_base_tests",
     srcs = ["RendererAnimationReferenceBase_tests.cc"],
+    local_defines = select({
+        "//donner/svg/renderer:filters_enabled": ["DONNER_FILTERS_ENABLED"],
+        "//conditions:default": [],
+    }),
     opens_gpu_device = True,
     # Each case renders several frames and authored references.
     shard_count = 4,
+    # Compiles with DONNER_FILTERS_ENABLED when filters are on.
+    variant_neutral = False,
     variants = [
         "tiny",
+        "no_text",
         "geode",
     ],
     deps = [
@@ -1678,7 +1704,7 @@ donner_variant_cc_test(
     dep = ":bitmap_glyph_paint_order_tests_impl",
     named_variants = [
         {
-            "name": "tiny",
+            "name": "default_text",
             "backend": "tiny_skia",
             "text": "true",
             "text_full": "false",
@@ -1773,6 +1799,7 @@ donner_cc_test(
         "//donner/svg/renderer:rendering_context",
         "//donner/svg/resources:font_catalog_types",
         "//donner/svg/resources:font_manager",
+        "//donner/svg/tests:parser_test_utils",
         "//donner/svg/text:bitmap_glyph_silhouette",
         "//donner/svg/text:text_engine",
     ],
@@ -2757,6 +2784,7 @@ donner_cc_test(
     # wrappers run automatically under `bazel test //...`.
     variants = [
         "tiny",
+        "no_text",
         "text_full",
         "geode",
     ],
@@ -2767,6 +2795,7 @@ donner_cc_test(
         "//donner/base:threading_config",
         "//donner/base/encoding:base64",
         "//donner/svg",
+        "//donner/svg/components/filter:computed_filter_resource_budget",
         "//donner/svg/components/layout:layout_system",
         "//donner/svg/components/resources:resource_manager_context",
         "//donner/svg/graph",
@@ -2874,10 +2903,9 @@ donner_variant_cc_test(
     # max wrapper is explicit; wildcard runs cover it through the disjoint
     # full-shaping partitions below.
     #
-    # The "tiny" tier (no filters, no text) is not included here because
-    # the resvg test suite exercises filters and text — it would need
-    # feature-gated test selection to skip those categories. TODO: add
-    # once the test harness supports config-aware test skipping.
+    # Donner Tiny is not included here. The `filters/` categories are skipped
+    # without filters, but some tests in other categories also use a filter and
+    # do not declare it.
     size = "enormous",
     timeout = "long",
     dep = ":resvg_test_suite_impl",
@@ -3416,6 +3444,7 @@ donner_cc_test(
     opens_gpu_device = True,
     variants = [
         "tiny",
+        "no_text",
         "text_full",
         "geode",
     ],
@@ -3685,6 +3714,7 @@ donner_cc_test(
     opens_gpu_device = True,
     variants = [
         "tiny",
+        "no_text",
         "text_full",
         "geode",
     ],
@@ -3767,6 +3797,7 @@ donner_cc_test(
     opens_gpu_device = True,
     variants = [
         "tiny",
+        "no_text",
         "text_full",
         "geode",
     ],
@@ -3858,6 +3889,7 @@ donner_cc_test(
     shard_count = 3,
     variants = [
         "tiny",
+        "no_text",
         "text_full",
         "geode",
     ],
@@ -3886,6 +3918,7 @@ donner_cc_test(
     opens_gpu_device = True,
     variants = [
         "tiny",
+        "no_text",
         "text_full",
         "geode",
     ],

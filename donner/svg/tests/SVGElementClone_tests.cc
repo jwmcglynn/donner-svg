@@ -200,7 +200,7 @@ TEST(SVGElementClone, DeepCopyHasTheStateOfEveryElementType) {
   }
 
   [&]<typename... Types>(entt::type_list<Types...>) {
-    ([&] { EXPECT_THAT(seen, Contains(Types::Type)) << Types::Tag; }(), ...);
+    ([&] { EXPECT_THAT(seen, Contains(TypeInThisBuild(Types::Type))) << Types::Tag; }(), ...);
   }(AllSVGElements{});
 }
 
