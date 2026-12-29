@@ -57,9 +57,6 @@ struct ScriptEvent {
   bool defaultPrevented() const {
     return wasPrevented || (sent != nullptr && sent->defaultPrevented);
   }
-
-  /// Whether the event is being sent, by a script or by the application.
-  bool isDispatching() const { return sent != nullptr && sent->isDispatching; }
 };
 
 /**
@@ -120,6 +117,9 @@ public:
 
   /// Record that a listener returned. The object does not use the event any more.
   void leave(JSContext* context, JSValueConst object);
+
+  /// Whether an event that \p object belongs to is being sent, by a script or by the application.
+  bool isDispatching(JSValueConst object) const;
 
   /// Release the objects of events that were deleted.
   void sweep(JSContext* context);

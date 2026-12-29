@@ -1,5 +1,6 @@
 #include "donner/script/ScriptEvents.h"
 
+#include <algorithm>
 #include <string_view>
 #include <utility>
 
@@ -70,7 +71,6 @@ JSValue ScriptEvents::create(JSContext* context, JSValueConst prototype, JSValue
 
 void ScriptEvents::attach(JSContext* context, svg::DomEvent& event, JSValueConst object) {
   sweep(context);
-  find(object)->sent = event.status();
   attached_.push_back({event.status(), JS_DupValue(context, object)});
 }
 
@@ -111,6 +111,7 @@ JSValue ScriptEvents::enter(JSContext* context, DomObjects& objects, svg::DomEve
     return JS_EXCEPTION;
   }
   state.live = &event;
+  state.sent = event.status();
   state.phase = event.eventPhase();
   return object;
 }
@@ -120,6 +121,15 @@ void ScriptEvents::leave(JSContext* context, JSValueConst object) {
   state.live = nullptr;
   state.phase = svg::DomEvent::Phase::None;
   JS_FreeValue(context, std::exchange(state.currentTarget, JS_NULL));
+}
+
+bool ScriptEvents::isDispatching(JSValueConst object) const {
+  // INVARIANT: An object can belong to more than one event, because a script can send the object of
+  // an event that the application then sends again.
+  return std::ranges::any_of(attached_, [object](const Attached& attached) {
+    return attached.status->isDispatching &&
+           JS_VALUE_GET_PTR(attached.object) == JS_VALUE_GET_PTR(object);
+  });
 }
 
 void ScriptEvents::sweep(JSContext* context) {
