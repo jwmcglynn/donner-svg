@@ -892,6 +892,7 @@ TEST(ReferenceInvalidationTest, IdEditMarksOnlyTextsWhosePseudoElementsUseTheId)
       tspan::first-line, tspan::first-letter { fill: url(#ref) }
     </style>
     <text id="line" y="20">One</text>
+    <use href="#line"/>
     <text id="letter" y="40"><tspan>Two</tspan></text>
     <text id="other" y="60">Three</text>
     <text id="spans" y="80"><tspan>Four</tspan></text>)svg");
@@ -899,7 +900,9 @@ TEST(ReferenceInvalidationTest, IdEditMarksOnlyTextsWhosePseudoElementsUseTheId)
   InvalidateIdRetargetedReferences(document.unsafeRegistry(), {RcString("ref")});
 
   EXPECT_THAT(DirtyFlagsOf(document, "#line"),
-              Optional(HasDirtyFlags(DirtyFlagsComponent::ReferencedContent)));
+              Optional(HasDirtyFlags(DirtyFlagsComponent::ReferencedContent |
+                                     DirtyFlagsComponent::ContentFrame)))
+      << "the `<use>` copy marks the content frame";
   EXPECT_THAT(DirtyFlagsOf(document, "#letter"),
               Optional(HasDirtyFlags(DirtyFlagsComponent::ReferencedContent)));
   EXPECT_THAT(DirtyFlagsOf(document, "#other"), Eq(std::nullopt));
