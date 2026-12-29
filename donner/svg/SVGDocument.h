@@ -821,9 +821,10 @@ private:
 
   /**
    * Divide the budget for parsed values among the attributes and the contents of the elements in
-   * document order, as a parse does. Contents are texts and style sheets. This runs at the end of
-   * each change, see \ref DocumentState::setFinishChange, if the reserved bytes changed and an
-   * element has no room for its attributes or its contents.
+   * document order, as a parse does. Contents are texts and style sheets. The text of a `<style>`
+   * with another type than CSS gets no bytes. This runs at the end of each change, see \ref
+   * DocumentState::setFinishChange, if the reserved bytes changed and an element has no room for
+   * its attributes or its contents.
    *
    * Removed elements that are not destroyed yet and style properties with many values keep the
    * bytes that they have and take no part in this. If they fill most of the budget, other elements

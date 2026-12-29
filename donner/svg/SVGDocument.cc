@@ -3438,8 +3438,8 @@ bool NeedsBudgetDivision(Registry& registry) {
          std::ranges::any_of(budget->refusedContents(), isAttached);
 }
 
-/// The category of the contents of \p element, or `std::nullopt` if the division leaves them as
-/// they are. That is a `<style>` with another type than CSS, whose text has no effect.
+/// The category of the contents of \p element, or `std::nullopt` if they get no bytes. That is a
+/// `<style>` with another type than CSS, see \ref ReleaseTextOfOtherStyleType.
 std::optional<components::ParsedPayloadResourceBudget::Category> DividedContentsCategory(
     EntityHandle element) {
   using Category = components::ParsedPayloadResourceBudget::Category;
@@ -3449,6 +3449,23 @@ std::optional<components::ParsedPayloadResourceBudget::Category> DividedContents
   const auto* stylesheet = element.try_get<components::StylesheetComponent>();
   return stylesheet == nullptr || stylesheet->isCssType() ? std::optional(Category::Stylesheet)
                                                           : std::nullopt;
+}
+
+/// Release the bytes and the copy of the text of \p element, a `<style>` with another type than
+/// CSS. The text has no effect, and a parse leaves it only in the nodes and reserves nothing for
+/// it.
+void ReleaseTextOfOtherStyleType(EntityHandle element) {
+  auto& budget = element.registry()->ctx().get<components::ParsedPayloadResourceBudget>();
+  (void)budget.reserve(element.entity(), 0,
+                       components::ParsedPayloadResourceBudget::Category::Stylesheet);
+  budget.forgetRefusedContents(element.entity());
+  auto& stylesheet = element.get<components::StylesheetComponent>();
+  stylesheet.text = RcString();
+  stylesheet.sourceMap = components::StylesheetSourceMap();
+  if (element.all_of<components::SelectorRejectedTextTag>()) {
+    components::AcceptSelectorTextValueProjection(element);
+    components::TreeMutation::InvalidateTextContentStyles(element);
+  }
 }
 
 /// Release the bytes of the attributes and the contents of \p elements.
@@ -3467,6 +3484,8 @@ std::vector<std::size_t> ReleaseValues(Registry& registry, const std::vector<Ent
     contentBytes.push_back(category ? budget.reservedBytes(entity, *category) : 0);
     if (category) {
       (void)budget.reserve(entity, 0, *category);
+    } else {
+      ReleaseTextOfOtherStyleType(EntityHandle(registry, entity));
     }
   }
   return contentBytes;
@@ -3568,7 +3587,9 @@ void SVGDocument::divideParsedPayloadBudget(Registry& registry) {
       xml::XMLDocument xmlDocument = document.xmlDocument();
       (void)EnsureXMLSubtreeForSVGElement(xmlDocument, SVGElement(element));
     }
-    ApplySvgModelContents(element);
+    if (DividedContentsCategory(element).has_value()) {
+      ApplySvgModelContents(element);
+    }
   }
   budget.clearChanged();
 }

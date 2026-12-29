@@ -1060,10 +1060,15 @@ TEST(SVGElementClone, OverBudgetStyleCloneOmitsRawTextAndRules) {
   auto originalStyle = document.querySelector("#s")->cast<SVGStyleElement>();
   ASSERT_THAT(originalStyle.contents(), Eq(RcString(css)));
 
+  // An attribute needs 128 bytes, and 64 for each byte of its name and value. With this limit, the
+  // attributes of `<svg>`, `<style>` and `<rect>` have room. Reading the CSS needs more than 512
+  // bytes for each of its 150 bytes.
+  constexpr std::size_t kAttributeBytes = 2112 + 320 + 1536;
+  ASSERT_THAT(css.size() * 512, testing::Gt(kAttributeBytes));
   auto& registry = document.registry();
   registry.ctx().erase<components::ParsedPayloadResourceBudget>();
   registry.ctx().emplace<components::ParsedPayloadResourceBudget>(
-      components::ParsedPayloadResourceBudget::Limits{.maximumRetainedBytes = 16});
+      components::ParsedPayloadResourceBudget::Limits{.maximumRetainedBytes = kAttributeBytes});
 
   SVGElement clone = originalStyle.cloneNode(true);
   EXPECT_THAT(clone.textContent(), Eq(RcString()));
@@ -1072,7 +1077,9 @@ TEST(SVGElementClone, OverBudgetStyleCloneOmitsRawTextAndRules) {
   // Removing original and inserting the refused clone must not apply its CSS rules or write CSS.
   originalStyle.remove();
   document.svgElement().appendChild(clone);
-  EXPECT_THAT(document.querySelector("#r")->getComputedStyle().opacity.get(), Optional(1.0));
+  const std::optional<SVGElement> rect = document.querySelector("#r");
+  ASSERT_THAT(rect, Ne(std::nullopt));
+  EXPECT_THAT(rect->getComputedStyle().opacity.get(), Optional(1.0));
   EXPECT_THAT(WriteSvg(document).value(), Not(HasSubstr("opacity: 0.25")));
 }
 

@@ -132,21 +132,18 @@ void CopyAttributes(EntityHandle source, EntityHandle target) {
   }
 }
 
-/// The text of the `<style>` element \p source. The parser leaves text that is not CSS only in the
-/// tree, not in \p stylesheet.
+/// The text of the `<style>` element \p source. If it is not CSS, \p stylesheet can be without it,
+/// and it is only in the tree.
 RcString StyleText(EntityHandle source, const components::StylesheetComponent& stylesheet) {
-  const std::optional<xml::XMLNode> node = xml::XMLNode::TryCast(source);
-  if (stylesheet.isCssType() || !node) {
+  if (stylesheet.isCssType()) {
     return stylesheet.text;
   }
   std::string text;
-  for (std::optional<xml::XMLNode> child = node->firstChild(); child;
-       child = child->nextSibling()) {
-    if (child->type() == xml::XMLNode::Type::Data || child->type() == xml::XMLNode::Type::CData) {
-      const RcString value = child->value().value_or(RcString());
-      text.append(value.data(), value.size());
+  donner::components::ForAllChildren(source, [&text](EntityHandle child) {
+    if (const std::optional<RcString> value = components::TextNodeValue(child)) {
+      text.append(value->data(), value->size());
     }
-  }
+  });
   return RcString(text);
 }
 
