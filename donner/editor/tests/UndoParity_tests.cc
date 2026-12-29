@@ -10,6 +10,7 @@
 #include <utility>
 #include <vector>
 
+#include "donner/base/ParseWarningSink.h"
 #include "donner/base/RcString.h"
 #include "donner/base/ThreadingConfig.h"
 #include "donner/base/Transform.h"
@@ -31,6 +32,7 @@ namespace {
 
 using ::testing::Eq;
 using ::testing::HasSubstr;
+using ::testing::IsEmpty;
 using ::testing::Ne;
 using ::testing::Not;
 using ::testing::Optional;
@@ -743,6 +745,147 @@ TEST(UndoParityTests, DeletingAnElementThatContainsTextOverALimitIsRefused) {
   EXPECT_TRUE(h.app_.document().hasLimitError());
   h.expectUndoAndRedoThrough({std::string(kSvg), pasted});
   EXPECT_TRUE(h.app_.document().hasLimitError());
+}
+
+/// A paste that the document refuses.
+struct RefusedPaste {
+  std::string_view name;
+  std::string text;
+};
+
+/// Maximum size of the text in the tests with a \ref RefusedPaste.
+constexpr std::size_t kSmallMaximumSize = 8192;
+
+/// One paste for each kind of limit. Both have spaces, so they are steps of their own.
+std::vector<RefusedPaste> RefusedPastes() {
+  return {
+      {"too deep", TooDeepElements()},
+      {"too large", std::string(kSmallMaximumSize, ' ')},
+  };
+}
+
+/// Open the document of \p h again, with \ref kSmallMaximumSize as its limit.
+void LimitSourceSize(UndoParityHarness& h) {
+  svg::source::SourceView::Options options;
+  options.maximumSourceSize = kSmallMaximumSize;
+  ParseWarningSink sink = ParseWarningSink::Disabled();
+  auto view = svg::source::SourceView::Open(kParitySvg, sink, options);
+  ASSERT_TRUE(view.hasResult());
+  h.app_.document().setDocument(std::move(view.result()));
+}
+
+/// Type an opening tag in front of the rectangle, which stays a draft, and paste \p text directly
+/// behind it. The document refuses the paste, whose draft then contains the tag too.
+void PasteBehindBrokenText(UndoParityHarness& h, std::string_view text) {
+  h.typeBefore("<rect", "<g>");
+  h.pauseTyping();
+  ASSERT_TRUE(h.app_.document().hasDrafts());
+  ASSERT_FALSE(h.app_.document().hasLimitError());
+  h.typeBefore("<rect", text);
+  h.pauseTyping();
+  ASSERT_TRUE(h.app_.document().hasLimitError());
+  ASSERT_TRUE(h.controller_.hasRefusedSourceText());
+}
+
+/// Expect that the document has \p broken with its error, and that a drag of the circle keeps it.
+void ExpectBrokenTextSurvivesADrag(UndoParityHarness& h, const std::string& broken) {
+  h.expectPane(broken);
+  EXPECT_TRUE(h.app_.document().hasDrafts());
+  EXPECT_FALSE(h.app_.document().hasLimitError());
+  EXPECT_FALSE(h.controller_.hasRefusedSourceText());
+  h.controller_.syncParseErrorMarkers(h.app_, h.textEditor_);
+  EXPECT_THAT(h.controller_.sourceDiagnostics().diagnostics, Not(IsEmpty()));
+
+  h.dragFrom(Vector2d(120.0, 120.0), 25.0);
+
+  h.expectPane(Replaced(broken, "fill=\"blue\"", "fill=\"blue\" transform=\"translate(25)\""));
+  EXPECT_TRUE(h.app_.document().hasDrafts());
+}
+
+TEST(UndoParityTests, DeletingARefusedPasteKeepsTheBrokenTextInFrontOfIt) {
+  const std::string broken = InsertedBefore(std::string(kParitySvg), "<rect", "<g>");
+  for (const RefusedPaste& paste : RefusedPastes()) {
+    SCOPED_TRACE(paste.name);
+    UndoParityHarness h;
+    ASSERT_NO_FATAL_FAILURE(LimitSourceSize(h));
+    ASSERT_NO_FATAL_FAILURE(PasteBehindBrokenText(h, paste.text));
+
+    h.replaceInSource(paste.text, "");
+
+    h.expectUndoAndRedoThrough({
+        std::string(kParitySvg),
+        broken,
+        InsertedBefore(broken, "<rect", paste.text),
+        broken,
+    });
+    ExpectBrokenTextSurvivesADrag(h, broken);
+  }
+}
+
+TEST(UndoParityTests, UndoOfARefusedPasteKeepsTheBrokenTextInFrontOfIt) {
+  const std::string broken = InsertedBefore(std::string(kParitySvg), "<rect", "<g>");
+  for (const RefusedPaste& paste : RefusedPastes()) {
+    SCOPED_TRACE(paste.name);
+    UndoParityHarness h;
+    ASSERT_NO_FATAL_FAILURE(LimitSourceSize(h));
+    ASSERT_NO_FATAL_FAILURE(PasteBehindBrokenText(h, paste.text));
+
+    h.triggerUndo();
+    h.expectPane(broken);
+    h.triggerRedo();
+    h.expectPane(InsertedBefore(broken, "<rect", paste.text));
+    EXPECT_TRUE(h.app_.document().hasLimitError());
+    h.triggerUndo();
+
+    ExpectBrokenTextSurvivesADrag(h, broken);
+  }
+}
+
+// After the drag, the editor compares the pane with the text that the document accepted. That is
+// not the text of the document's pane, which has the first draft too.
+TEST(UndoParityTests, TypingTheAcceptedTextOverARefusedPasteDropsAllBrokenText) {
+  UndoParityHarness h;
+  const std::string moved = Replaced(std::string(kParitySvg), "fill=\"blue\"",
+                                     "fill=\"blue\" transform=\"translate(25)\"");
+  h.typeBefore("<rect", "<x y");
+  h.pauseTyping();
+  h.typeBefore("</svg>", TooDeepElements());
+  h.pauseTyping();
+  ASSERT_TRUE(h.controller_.hasRefusedSourceText());
+  h.dragFrom(Vector2d(120.0, 120.0), 25.0);
+  ASSERT_THAT(h.app_.document().sourceText(), Eq(moved));
+
+  h.replaceInSource(h.textEditor_.getText(), moved);
+
+  h.expectPane(moved);
+  EXPECT_FALSE(h.app_.document().hasDrafts());
+  EXPECT_FALSE(h.controller_.hasRefusedSourceText());
+}
+
+TEST(UndoParityTests, UndoKeepsTextThatTheDocumentCouldNotTake) {
+  if (!kThreadingEnabled) {
+    GTEST_SKIP() << "Reading from two threads needs a build with threading";
+  }
+  UndoParityHarness h;
+  h.dragRectBy(25.0, 0.0);
+  const std::string moved = h.textEditor_.getText();
+  h.app_.setSelection(std::nullopt);
+  svg::SVGDocument& document = h.app_.document().document();
+  document.setThreadingMode(svg::ThreadingMode::ConcurrentDom);
+  {
+    const svg::DocumentReadAccess access = document.readAccess();
+    h.typeBefore("blue", "dark");
+  }
+  ASSERT_THAT(h.textEditor_.getText(), Eq(InsertedBefore(moved, "blue", "dark")));
+  ASSERT_THAT(h.app_.document().paneText(), Eq(moved));
+
+  h.triggerUndo();
+  EXPECT_THAT(h.textEditor_.getText(),
+              Eq(InsertedBefore(std::string(kParitySvg), "blue", "dark")));
+  h.pauseTyping();
+
+  h.expectPane(InsertedBefore(std::string(kParitySvg), "blue", "dark"));
+  EXPECT_FALSE(h.app_.document().hasDrafts());
 }
 
 TEST(UndoParityTests, DragBetweenTwoPastesOverALimitKeepsBoth) {
