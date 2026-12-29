@@ -39,16 +39,17 @@ Mechanics (all UI-thread only):
   deliberately NOT gated, so a locked layer can still be shown/hidden and unlocked.
 
 **Undo is NOT automatic.** `applyMutation` only lock-gates, queues, and sets `isDirty_`; a new
-operation ships with no undo unless its call site records one. Two existing patterns in
-`EditorApp.cc` — copy one, don't invent a third:
+operation ships with no undo unless its call site records one. All of them go through
+`UndoStepRecorder` (`donner/editor/UndoStepRecorder.h`), which records the text changes of the
+commands and never a copy of the source:
 
-- **Immediate**: capture `captureDocumentSourceSnapshot(...)` before and after the change, then
-  `undoTimeline_.record(label, before, after)` — for edits whose final source is known
-  synchronously (e.g. the delete path).
-- **Deferred**: set `pendingDocumentSourceUndo_` (label + before-snapshot) _before_ calling
-  `applyMutation`; `flushFrame()` resolves it into an `undoTimeline_.record` after the command
-  applies (e.g. `applyElementMove`, `renameSelectedElement`). Use this for anything applied via
-  the queue, where the post-edit source only exists after the flush.
+- **One edit**: take `UndoStart start = app.startUndoStep()` _before_ the first `applyMutation`,
+  then call `app.recordUndoStep(label, start)`. `flushFrame()` records the step once its commands
+  are applied. Steps that wait for the renderer keep their own changes, so none replaces another.
+- **An edit over many frames** (a pen session, a slider drag): keep the `UndoStart` for as long as
+  the edit goes on, and record it at the end. An edit that comes in between gets its own step.
+- **A gesture that covers several operations**: `beginUndoGesture(label)` and `endUndoGesture()`, or
+  `cancelUndoGesture()` to take everything back.
 
 Coalescing in `CommandQueue::flush()` (`donner/editor/CommandQueue.cc`) — only two kinds
 coalesce; everything else is emitted in queue order:
@@ -97,7 +98,7 @@ Not yet paved (no existing example to copy — and do not improvise with source 
 
 - **Group/ungroup**: no implementation exists in `EditorApp`. Build it as DOM ops —
   `InsertElement` to create the `<g>`, then `applyElementMove` per child — recorded as one undo
-  step (a single deferred `pendingDocumentSourceUndo_` spanning the composite).
+  step (one `UndoStart` taken before the first command of the composite).
 - **Duplicate/clone**: there is no DOM-level clone primitive (`SVGElement` has no
   `cloneNode`-style API), and serialize-subtree-then-reparse is banned by this rule. Add the
   clone API to the DOM layer first, then drive it through the funnel.
@@ -214,15 +215,18 @@ the BUILD files; run with `bazel test <target>`):
 - `//donner/editor/tests:editor_app_tests` — the mutation funnel, lock-gating, reorder/rename.
 - `//donner/editor/tests:document_sync_controller_tests` — bidirectional source sync, delta
   mirroring with suppression, parse-error markers, writeback flushing.
-- `//donner/base/xml:xml_source_store_tests` — anchor repositioning, bias, invalidation, UTF-8
-  boundary rejection, delta correctness.
+- `//donner/editor/tests:undo_parity_tests` — the common undo history of the canvas and the source
+  pane, with edits that wait for a render.
+- `//donner/svg/source/tests:source_view_tests` — source positions, byte deltas and untouched bytes.
+- `//donner/editor/tests:source_pane_keeps_document_tests` — no edit of the pane replaces the
+  document.
 - `//donner/editor/tests:structured_editing_stress_tests` — the sync path under the
   deterministic replay/stress harness.
 - `//donner/editor/tests:async_svg_document_tests` — flush/replace semantics, structural remap.
 
 ## 9. Where to go deeper
 
-- `docs/structured_source_editing.md` — anchors, deltas, `ApplySourceEditResult`, sync flow.
+- `docs/structured_source_editing.md` — `SourceView`, drafts, deltas, `ApplySourceEditResult`, sync flow.
 - `docs/editor_architecture.md` — frame loop, mutation seam, worker threading, presenters.
 - `docs/editor_source_focus.md` — source pane focus mode, hover, CSS provenance (view-layer).
 - `CLAUDE.md` §"DOM-Level Editing Only" and §"No Rendering Vector Graphics With ImGui" — the

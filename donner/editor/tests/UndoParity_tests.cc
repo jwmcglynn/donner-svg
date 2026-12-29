@@ -32,6 +32,7 @@ using ::testing::HasSubstr;
 using ::testing::Ne;
 using ::testing::Not;
 using ::testing::Optional;
+using ::testing::SizeIs;
 
 constexpr std::string_view kParitySvg =
     R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="200" height="200">
@@ -816,9 +817,9 @@ TEST(UndoParityTests, TextTypedDuringARenderKeepsAReleasedDrag) {
 
 TEST(UndoParityTests, TextTypedDuringARenderKeepsAReleasedDragOfTwoShapes) {
   UndoParityHarness h;
-  const std::string moved = Replaced(Replaced(std::string(kParitySvg), "fill=\"red\"",
-                                              "fill=\"red\" transform=\"translate(25)\""),
-                                     "fill=\"blue\"", "fill=\"blue\" transform=\"translate(25)\"");
+  const std::string moved = Replaced(
+      Replaced(std::string(kParitySvg), "fill=\"red\"", "fill=\"red\" transform=\"translate(25)\""),
+      "fill=\"blue\"", "fill=\"blue\" transform=\"translate(25)\"");
   const std::string both = InsertedBefore(moved, "blue", "dark");
   const std::optional<svg::SVGElement> rect = h.app_.document().document().querySelector("#r1");
   const std::optional<svg::SVGElement> circle = h.app_.document().document().querySelector("#c1");
@@ -856,8 +857,8 @@ TEST(UndoParityTests, TypedTextThatConflictsWithOneShapeOfADragKeepsTheOtherShap
   h.typeBefore("lue\"", "right b");
   h.pauseTyping();
 
-  h.expectPane(Replaced(Replaced(std::string(kParitySvg), "x=\"10\"", "x=\"35\""), "blue",
-                        "bright blue"));
+  h.expectPane(
+      Replaced(Replaced(std::string(kParitySvg), "x=\"10\"", "x=\"35\""), "blue", "bright blue"));
 }
 
 /// Make more canvas edits than the document keeps for the source pane.
@@ -900,9 +901,8 @@ TEST(UndoParityTests, TextThatWaitsForAPauseIsKeptAfterTooManyCanvasEdits) {
   h.typeBefore("<circle", "<!--a-->");
   h.typeBefore("<circle", "<!--b-->");
   ASSERT_TRUE(h.controller_.hasPendingSourceTextSync());
-  const std::string expected =
-      MakeTooManyCanvasEdits(h, InsertedBefore(std::string(kParitySvg), "<circle",
-                                               "<!--a--><!--b-->"));
+  const std::string expected = MakeTooManyCanvasEdits(
+      h, InsertedBefore(std::string(kParitySvg), "<circle", "<!--a--><!--b-->"));
 
   h.finishFrame();
   EXPECT_THAT(h.textEditor_.getText(), Eq(expected));
@@ -939,8 +939,8 @@ TEST(UndoParityTests, TextTypedJustBeforeAWritebackReachesTheDocument) {
   h.finishFrame();
   h.pauseTyping();
 
-  h.expectPane(InsertedBefore(Replaced(std::string(kParitySvg), "x=\"10\"", "x=\"35\""),
-                              "<circle", "<!--typed-->"));
+  h.expectPane(InsertedBefore(Replaced(std::string(kParitySvg), "x=\"10\"", "x=\"35\""), "<circle",
+                              "<!--typed-->"));
 }
 
 TEST(UndoParityTests, TextTypedDuringRendersEditsTheOpenDocument) {
@@ -1226,6 +1226,59 @@ TEST(UndoParityTests, EditOfAnotherShapeDuringATextSessionIsAStepOfItsOwn) {
   texts.push_back(h.textEditor_.getText());
 
   h.expectUndoAndRedoThrough(texts);
+}
+
+// The edit of the other shape still waits for the render when the text tool writes its next text.
+TEST(UndoParityTests, EditOfAnotherShapeDuringARenderInATextSessionIsAStepOfItsOwn) {
+  const auto hideRect = [](EditorApp& app) {
+    const std::optional<svg::SVGElement> rect = app.document().document().querySelector("#r1");
+    ASSERT_THAT(rect, Ne(std::nullopt));
+    app.setElementVisible(*rect, false);
+  };
+  const auto recordSession = [&hideRect](UndoParityHarness& h, bool finishEachFrame) {
+    std::vector<std::string> texts{std::string(kParitySvg)};
+    const auto endEdit = [&h, &texts, finishEachFrame]() {
+      if (finishEachFrame) {
+        h.finishFrame();
+        texts.push_back(h.textEditor_.getText());
+      }
+    };
+    TextTool tool;
+    h.openTextSession(tool, "Hi");
+    texts.push_back(h.textEditor_.getText());
+    hideRect(h.app_);
+    endEdit();
+    h.enterText(tool, "!");
+    EXPECT_TRUE(tool.commit(h.app_));
+    h.finishFrame();
+    texts.push_back(h.textEditor_.getText());
+    return texts;
+  };
+  UndoParityHarness inTurn;
+  const std::vector<std::string> texts = recordSession(inTurn, /*finishEachFrame=*/true);
+  ASSERT_THAT(texts, SizeIs(4));
+
+  UndoParityHarness h;
+  EXPECT_THAT(recordSession(h, /*finishEachFrame=*/false).back(), Eq(texts.back()));
+
+  h.expectUndoAndRedoThrough(texts);
+}
+
+TEST(UndoParityTests, TextSessionOpenedAfterAnEditDuringARenderIsAStepOfItsOwn) {
+  UndoParityHarness inTurn;
+  inTurn.dragRectBy(25.0, 0.0);
+  const std::string dragged = inTurn.textEditor_.getText();
+
+  UndoParityHarness h;
+  h.dragDuringRender(Vector2d(20.0, 20.0), 25.0);
+  TextTool tool;
+  h.openTextSession(tool, "Hi");
+  EXPECT_TRUE(tool.commit(h.app_));
+  h.finishFrame();
+  const std::string edited = h.textEditor_.getText();
+  ASSERT_THAT(edited, HasSubstr("Hi"));
+
+  h.expectUndoAndRedoThrough({std::string(kParitySvg), dragged, edited});
 }
 
 TEST(UndoParityTests, TextTypedInThePaneDuringAPaintGestureIsAStepOfItsOwn) {

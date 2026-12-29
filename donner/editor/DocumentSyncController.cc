@@ -252,9 +252,10 @@ bool LooksLikeElementInsertion(std::string_view replacement) {
          replacement[firstNonWhitespace + 1u] != '!' && replacement[firstNonWhitespace + 1u] != '?';
 }
 
-std::optional<std::size_t> RemapRootChildInsertionToCurrentCloseTag(
-    std::string_view baselineSource, std::string_view workingText, const SourceMirrorEdit& delta,
-    std::size_t mappedOffset) {
+std::optional<std::size_t> RemapRootChildInsertionToCurrentCloseTag(std::string_view baselineSource,
+                                                                    std::string_view workingText,
+                                                                    const SourceMirrorEdit& delta,
+                                                                    std::size_t mappedOffset) {
   if (delta.removedLength != 0 || !LooksLikeElementInsertion(delta.replacement)) {
     return std::nullopt;
   }
@@ -358,9 +359,9 @@ std::optional<MappedSourceDelta> MapDeltaIntoWorkingText(std::string_view baseli
       mapped =
           MappedSourceDelta{.offset = *mappedStart, .removedLength = *mappedEnd - *mappedStart};
     }
-    mapped.offset = RemapRootChildInsertionToCurrentCloseTag(baselineSource, workingText, delta,
-                                                             mapped.offset)
-                        .value_or(mapped.offset);
+    mapped.offset =
+        RemapRootChildInsertionToCurrentCloseTag(baselineSource, workingText, delta, mapped.offset)
+            .value_or(mapped.offset);
   }
 
   if (mapped.offset > workingText.size() ||
@@ -609,9 +610,8 @@ std::string PaneBaselineForDispatch(const EditorApp& app, bool wasRefused,
 }
 
 bool HasPendingCanvasOrUnmirroredDeltas(const EditorApp& app) {
-  return app.hasDocument() &&
-         (app.document().hasPendingMutations() || app.hasWaitingUndoSteps() ||
-          app.document().hasUnmirroredSourceDeltas());
+  return app.hasDocument() && (app.document().hasPendingMutations() || app.hasWaitingUndoSteps() ||
+                               app.document().hasUnmirroredSourceDeltas());
 }
 
 bool TryResolveRefusedRevert(EditorApp& app, std::string_view newSource,
@@ -793,8 +793,8 @@ bool DocumentSyncController::mirrorUnmirroredDeltas(EditorApp& app, TextEditor& 
   if (!sourceDeltas.has_value()) {
     return mirrorWholeSource(app, textEditor);
   }
-  return !sourceDeltas->empty() && (mirrorSourceDeltas(app, textEditor, *sourceDeltas) ||
-                                    mirrorWholeSource(app, textEditor));
+  return !sourceDeltas->empty() &&
+         (mirrorSourceDeltas(app, textEditor, *sourceDeltas) || mirrorWholeSource(app, textEditor));
 }
 
 void DocumentSyncController::applyPendingWritebacks(EditorApp& app, SelectTool& selectTool,

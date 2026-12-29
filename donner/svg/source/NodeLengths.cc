@@ -236,7 +236,8 @@ bool VerifyParentChildByteBlocks(const Registry& registry, Entity parent) {
   return cur == entt::null;
 }
 
-bool VerifySubtreeLengthSums(const Registry& registry, Entity node) {
+/// Whether the length of \p node is the sum of its tags and its children, which go to \p children.
+bool VerifyLengthSum(const Registry& registry, Entity node, std::vector<Entity>& children) {
   const auto* lengths = registry.try_get<SourceNodeLengths>(node);
   const auto* tree = registry.try_get<TreeComponent>(node);
   if (lengths == nullptr || tree == nullptr) {
@@ -249,11 +250,13 @@ bool VerifySubtreeLengthSums(const Registry& registry, Entity node) {
     if (!IsXmlSourceEntity(registry, child)) {
       continue;
     }
-    hasXmlChildren = true;
-    if (!VerifySubtreeLengthSums(registry, child)) {
+    const auto* childLengths = registry.try_get<SourceNodeLengths>(child);
+    if (childLengths == nullptr) {
       return false;
     }
-    childSum += registry.get<SourceNodeLengths>(child).totalBytes;
+    hasXmlChildren = true;
+    childSum += childLengths->totalBytes;
+    children.push_back(child);
   }
   if (!VerifyParentChildByteBlocks(registry, node)) {
     return false;
@@ -265,6 +268,18 @@ bool VerifySubtreeLengthSums(const Registry& registry, Entity node) {
     return lengths->totalBytes >= lengths->openingTagBytes + lengths->closingTagBytes;
   }
   return lengths->totalBytes == lengths->openingTagBytes + childSum + lengths->closingTagBytes;
+}
+
+bool VerifySubtreeLengthSums(const Registry& registry, Entity root) {
+  std::vector<Entity> pending{root};
+  while (!pending.empty()) {
+    const Entity node = pending.back();
+    pending.pop_back();
+    if (!VerifyLengthSum(registry, node, pending)) {
+      return false;
+    }
+  }
+  return true;
 }
 
 void ApplyBlockDelta(ChildByteBlock& block, std::ptrdiff_t delta) {

@@ -48,7 +48,7 @@ bool IsPredefinedEntity(std::string_view tokenText) {
 bool IsContentToken(XMLTokenType type) {
   return type == XMLTokenType::TextContent || type == XMLTokenType::EntityRef ||
          type == XMLTokenType::CData || type == XMLTokenType::Comment ||
-         type == XMLTokenType::ProcessingInstruction;
+         type == XMLTokenType::ProcessingInstruction || type == XMLTokenType::Doctype;
 }
 
 /// Whether the text \p value of a node starts with \p source, in which a parser replaces the line
@@ -75,7 +75,7 @@ struct LengthAssigner {
   std::vector<std::size_t> startOffsets;
   Entity cursorParent = entt::null;
   Entity cursorNext = entt::null;
-  Entity emptyReference = entt::null;
+  Entity emptyText = entt::null;
   bool inOpeningTag = false;
   bool checkOpeningTagName = false;
   bool inClosingTag = false;
@@ -114,6 +114,15 @@ struct LengthAssigner {
     }
     const auto node = xml::XMLNode::TryCast(EntityHandle(registry, entity));
     return node.has_value() && node->type() == xml::XMLNode::Type::Data;
+  }
+
+  /// Whether \p entity is a text node without characters.
+  bool isEmptyDataNode(Entity entity) const {
+    if (!isDataNode(entity)) {
+      return false;
+    }
+    const auto node = xml::XMLNode::TryCast(EntityHandle(registry, entity));
+    return node->value().value_or(RcString()).empty();
   }
 
   bool isEntityExpandedNode(Entity entity) const {
@@ -179,35 +188,46 @@ struct LengthAssigner {
     popToNextSibling();
   }
 
-  /// Give \p bytes, those of a reference to an empty entity, to a text without characters, because
-  /// the parser makes no node for it. References next to each other share one.
-  void addEmptyReference(std::size_t bytes) {
+  /// Give \p bytes, those of a reference to an empty entity or of a document type declaration, to a
+  /// text without characters, because the document has no node for them. Those next to each other
+  /// share one.
+  void addEmptyText(std::size_t bytes) {
     const Entity parent = stack.back();
     const Entity next = nextInOpenElement();
     const Entity previous = next != entt::null ? registry.get<TreeComponent>(next).previousSibling()
                                                : registry.get<TreeComponent>(parent).lastChild();
-    if (previous == entt::null || previous != emptyReference) {
-      emptyReference = registry.create();
-      registry.emplace<TreeComponent>(emptyReference, xml::XMLQualifiedNameRef(""));
-      registry.emplace<xml::components::XMLNodeTypeComponent>(emptyReference,
-                                                              xml::XMLNode::Type::Data);
-      registry.emplace<xml::components::XMLValueComponent>(emptyReference);
-      registry.emplace<SourceNodeLengths>(emptyReference);
+    if (previous == entt::null || previous != emptyText) {
+      emptyText = registry.create();
+      registry.emplace<TreeComponent>(emptyText, xml::XMLQualifiedNameRef(""));
+      registry.emplace<xml::components::XMLNodeTypeComponent>(emptyText, xml::XMLNode::Type::Data);
+      registry.emplace<xml::components::XMLValueComponent>(emptyText);
+      registry.emplace<SourceNodeLengths>(emptyText);
       InvalidateChildByteBlocks(registry, parent);
       components::ScopedSuppressProjectedContentRefresh suppressRefresh(registry);
       const EntityHandle place = next != entt::null ? EntityHandle(registry, next) : EntityHandle();
       const EntityHandle target(registry, parent);
-      const EntityHandle node(registry, emptyReference);
+      const EntityHandle node(registry, emptyText);
       registry.ctx().get<TreeMutationContext>().insertBefore(target, node, place);
     }
-    registry.get<SourceNodeLengths>(emptyReference).totalBytes += bytes;
+    registry.get<SourceNodeLengths>(emptyText).totalBytes += bytes;
   }
 
-  void assignDataRunBytes(std::size_t runBytes) {
+  /// The text nodes at the cursor that belong to the text in front of the current token.
+  std::vector<Entity> collectDataRun() const {
     std::vector<Entity> dataRun;
     for (Entity cur = cursorNext; cur != entt::null && isDataNode(cur); cur = nextXmlSibling(cur)) {
       dataRun.push_back(cur);
+      if (inFrontOfDoctype) {
+        // INVARIANT: The document has no node for the declaration, so the next text node can be the
+        // text behind it. The parser makes one node for the text in front of it.
+        break;
+      }
     }
+    return dataRun;
+  }
+
+  void assignDataRunBytes(std::size_t runBytes) {
+    const std::vector<Entity> dataRun = collectDataRun();
     if (dataRun.empty()) {
       return;
     }
@@ -228,9 +248,11 @@ struct LengthAssigner {
     registry.emplace_or_replace<SourceNodeLengths>(dataRun.back(),
                                                    SourceNodeLengths{.totalBytes = remaining});
     cursorNext = nextXmlSibling(dataRun.back());
+    const Entity behindText = cursorNext;
     // INVARIANT: References next to text belong to the text, so the nodes from them have no bytes.
     passEntityExpandedNodes();
-    if (allowEntityExpanded && !textBehindReference) {
+    const bool canBeBehindDoctype = inFrontOfDoctype && cursorNext == behindText;
+    if (allowEntityExpanded && !textBehindReference && !canBeBehindDoctype) {
       passRemainingText();
     }
     popToNextSibling();
@@ -274,11 +296,7 @@ struct LengthAssigner {
   }
 
   void skipEmptyDataNodes() {
-    while (cursorNext != entt::null && isDataNode(cursorNext)) {
-      const auto node = xml::XMLNode::TryCast(EntityHandle(registry, cursorNext));
-      if (node.has_value() && node->value().has_value() && !node->value()->empty()) {
-        break;
-      }
+    while (isEmptyDataNode(cursorNext)) {
       registry.emplace_or_replace<SourceNodeLengths>(cursorNext,
                                                      SourceNodeLengths{.totalBytes = 0});
       cursorNext = nextXmlSibling(cursorNext);
@@ -311,6 +329,8 @@ struct LengthAssigner {
   XMLTokenType lastTextToken = XMLTokenType::TextContent;
   /// Whether the text in front of the current token ends at a reference, and more text follows.
   bool textBehindReference = false;
+  /// Whether the current token is a document type declaration.
+  bool inFrontOfDoctype = false;
   /// Result of \ref findTextBehindEntity for the current text.
   std::optional<Entity> textBehindEntity;
 
@@ -451,8 +471,27 @@ struct LengthAssigner {
       inDataNode = true;
       pendingDataBytes += bytes;
     } else if (type == XMLTokenType::EntityRef && allowEntityExpanded) {
-      addEmptyReference(bytes);
+      addEmptyText(bytes);
     }
+  }
+
+  /// Give the \p bytes of a document type declaration in the content of an element to a text
+  /// without characters: the next node, if the lengths of this element are assigned again, or a new
+  /// one.
+  void onDoctypeToken(std::size_t bytes) {
+    if (inDataNode) {
+      inFrontOfDoctype = true;
+      flushDataNode();
+      inFrontOfDoctype = false;
+    }
+    if (!isEmptyDataNode(nextInOpenElement())) {
+      addEmptyText(bytes);
+      return;
+    }
+    registry.emplace_or_replace<SourceNodeLengths>(cursorNext,
+                                                   SourceNodeLengths{.totalBytes = bytes});
+    cursorNext = nextXmlSibling(cursorNext);
+    popToNextSibling();
   }
 
   void onContentToken(XMLTokenType type, std::size_t start, std::size_t end) {
@@ -461,6 +500,10 @@ struct LengthAssigner {
     }
     if (type == XMLTokenType::TextContent || type == XMLTokenType::EntityRef) {
       onTextToken(type, start, end);
+      return;
+    }
+    if (type == XMLTokenType::Doctype) {
+      onDoctypeToken(end - start);
       return;
     }
     if (cursorNext == entt::null) {
@@ -511,10 +554,22 @@ std::optional<ByteRange> ParsedDoctypeRange(const Registry& registry, std::size_
   return ByteRange(*range.start.offset, *range.end.offset);
 }
 
-/// Call \p sink for each token of \p source between \p start and \p end.
+/// The place of the first document type declaration in the \p size bytes that start at \p base.
+std::optional<ByteRange> ParsedDoctypeRangeInPart(const Registry& registry, std::size_t base,
+                                                  std::size_t size) {
+  const std::optional<ByteRange> range = ParsedDoctypeRange(registry, base + size);
+  if (!range.has_value() || range->first < base) {
+    return std::nullopt;
+  }
+  return ByteRange(range->first - base, range->second - base);
+}
+
+/// Call \p sink for each token of \p source between \p start and \p end. A document type
+/// declaration in it is not the first one of the document, so its entities are not read.
 template <typename Sink>
 void TokenizePart(std::string_view source, std::size_t start, std::size_t end, const Sink& sink) {
-  xml::detail::XMLTokenizerImpl tokenizer(source.substr(start, end - start));
+  xml::detail::XMLTokenizerImpl tokenizer(source.substr(start, end - start),
+                                          /*readEntityDeclarations=*/false);
   tokenizer.run([&](const XMLToken& token) {
     const SourceRange& range = token.range;
     if (range.start.offset.has_value() && range.end.offset.has_value()) {
@@ -726,6 +781,13 @@ std::string ExtractDoctypeDeclaration(std::string_view prolog) {
 
 bool ContainsDoctype(std::string_view source) {
   return !ExtractDoctypeDeclaration(source).empty();
+}
+
+bool HasMisplacedDoctype(const SourceViewImpl& impl) {
+  return !impl.doctypeDeclaration.empty() && impl.lengthsValid &&
+         std::string_view(impl.sourceText)
+                 .substr(0, impl.prologBytes)
+                 .find(impl.doctypeDeclaration) == std::string_view::npos;
 }
 
 bool MightMentionDoctype(std::string_view fragment) {
@@ -961,8 +1023,7 @@ std::optional<SourceRange> ComputeOutsideRootNodeRange(const SourceViewImpl& imp
   const std::size_t base = slot->inEpilog ? (impl.sourceText.size() - impl.epilogBytes) : 0;
   const std::size_t len = slot->inEpilog ? impl.epilogBytes : impl.prologBytes;
   return FindNthTokenRange(std::string_view(impl.sourceText).substr(base, len), base, *wantedType,
-                           slot->index,
-                           slot->inEpilog ? std::nullopt : ParsedDoctypeRange(reg, len));
+                           slot->index, ParsedDoctypeRangeInPart(reg, base, len));
 }
 
 std::optional<SourceRange> SourceViewImpl::nodeRange(Entity entity) const {

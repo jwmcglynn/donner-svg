@@ -341,8 +341,7 @@ void AsyncSVGDocument::drainSourceViewDeltas(bool recordUndoChanges) {
       });
     }
   }
-  lastFlushResult_.sourceDeltas.insert(lastFlushResult_.sourceDeltas.end(), raw.begin(),
-                                       raw.end());
+  lastFlushResult_.sourceDeltas.insert(lastFlushResult_.sourceDeltas.end(), raw.begin(), raw.end());
 }
 
 void AsyncSVGDocument::setDocument(svg::source::SourceView sourceView) {
@@ -390,8 +389,7 @@ void AsyncSVGDocument::appendUnmirroredSourceDeltas(
                                  sourceDeltas.end());
 }
 
-bool AsyncSVGDocument::flushFrame(
-    const std::function<void(std::uint64_t position)>& onSplit) {
+bool AsyncSVGDocument::flushFrame(const std::function<void(std::uint64_t position)>& onSplit) {
   lastFlushResult_ = {};
   if (queue_.empty()) {
     return false;
@@ -428,8 +426,7 @@ bool AsyncSVGDocument::flushFrame(
 }
 
 void AsyncSVGDocument::applyQueuedCommands(
-    CommandQueue::FlushResult& flush,
-    const std::function<void(std::uint64_t position)>& onSplit) {
+    CommandQueue::FlushResult& flush, const std::function<void(std::uint64_t position)>& onSplit) {
   const std::span<EditorCommand> commands(flush.effectiveCommands);
   auto split = flush.splits.begin();
   for (std::size_t i = 0; i < commands.size(); ++i) {

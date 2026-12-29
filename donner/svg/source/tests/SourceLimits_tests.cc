@@ -22,6 +22,7 @@
 #include "donner/base/ParseWarningSink.h"
 #include "donner/base/tests/DomErrorTestUtils.h"
 #include "donner/base/xml/XMLNode.h"
+#include "donner/base/xml/components/TreeComponent.h"
 #include "donner/svg/SVGDocument.h"
 #include "donner/svg/SVGElement.h"
 #include "donner/svg/components/DocumentResourceFamilyBudget.h"
@@ -196,6 +197,105 @@ INSTANTIATE_TEST_SUITE_P(OtherNodes, SourceEditLimitTest,
                                              "<g/>",
                                              {{"<g/>", "<g/><!--a-->t<?p d?><!--b-->t<rect/>"}}}),
                          CaseName<testing::TestParamInfo<GrowthCase>>);
+
+/// The parser counts the nodes in front of the root element and behind it, too.
+INSTANTIATE_TEST_SUITE_P(
+    OutsideOfTheRoot, SourceEditLimitTest,
+    testing::Values(
+        GrowthCase{"CommentInFrontOfTheRoot", Limit::Nodes, "<g/>", {{"<svg ", "<!--a--><svg "}}},
+        GrowthCase{
+            "InstructionInFrontOfTheRoot", Limit::Nodes, "<g/>", {{"<svg ", "<?p d?><svg "}}},
+        GrowthCase{"CommentBehindTheRoot", Limit::Nodes, "<g/>", {{"</svg>", "</svg><!--a-->"}}},
+        GrowthCase{"CommentTogetherWithTheClosingTag",
+                   Limit::Nodes,
+                   "<g/>",
+                   {{"</svg>", "</svg ><!--a-->"}}},
+        GrowthCase{"CommentsOnBothSides",
+                   Limit::Nodes,
+                   "<g/>",
+                   {{"<svg ", "<!--a--><svg "}, {"</svg>", "</svg><!--b-->"}}}),
+    CaseName<testing::TestParamInfo<GrowthCase>>);
+
+struct CommentPlace {
+  std::string name;
+  std::string front;
+  std::string behind;
+
+  friend std::ostream& operator<<(std::ostream& os, const CommentPlace& param) {
+    return os << param.name;
+  }
+};
+
+class CommentOutsideOfTheRootTest : public testing::TestWithParam<CommentPlace> {};
+
+/// The new text has as many nodes as the old one, so it fits.
+TEST_P(CommentOutsideOfTheRootTest, LeavesItsPlaceToAnElement) {
+  const std::string source = GetParam().front + InSvg("<g/>") + GetParam().behind;
+  const std::string changed = InSvg("<g/><rect/>");
+  SourceView view = OpenAt(source, Limit::Nodes, SmallestLimit(source, Limit::Nodes));
+  EXPECT_THAT(ApplyToPane(view, {source, changed}), IsAccepted());
+  EXPECT_THAT(view.sourceText(), Eq(changed));
+  EXPECT_THAT(DifferencesInContent(view), IsEmpty());
+}
+
+INSTANTIATE_TEST_SUITE_P(Places, CommentOutsideOfTheRootTest,
+                         testing::Values(CommentPlace{"InFront", "<!--a-->", ""},
+                                         CommentPlace{"Behind", "", "<!--a-->"}),
+                         CaseName<testing::TestParamInfo<CommentPlace>>);
+
+/// An edit of \ref FullDocument that adds nodes.
+struct RefusedEditCase {
+  std::string name;
+  TextEdit edit;
+
+  friend std::ostream& operator<<(std::ostream& os, const RefusedEditCase& param) {
+    return os << param.name;
+  }
+};
+
+/// A document with most of its nodes in a group that no edit touches. The text around an edit is
+/// far below the limit, so that only the check of the whole document refuses the edit.
+std::string FullDocument() {
+  std::string others;
+  for (int i = 0; i < 20; ++i) {
+    others += "<a/>";
+  }
+  return InSvg("<g id=\"other\">" + others + "</g><g id=\"edited\"></g>");
+}
+
+class RefusedEditTest : public testing::TestWithParam<RefusedEditCase> {};
+
+/// The user can type at the limit for hours, so nothing of a refused edit stays in memory.
+TEST_P(RefusedEditTest, LeavesNoNodesBehind) {
+  const std::string source = FullDocument();
+  SourceView view = OpenAt(source, Limit::Nodes, SmallestLimit(source, Limit::Nodes));
+  const auto countNodes = [&view] {
+    return view.document().handle()->registry().view<donner::components::TreeComponent>().size();
+  };
+  const std::size_t before = countNodes();
+  const TextEdit& edit = GetParam().edit;
+  for (int round = 0; round < 5; ++round) {
+    SCOPED_TRACE(testing::Message() << "round " << round);
+    EXPECT_THAT(ApplyToPane(view, edit), IsLimitDraft());
+    EXPECT_THAT(countNodes(), Eq(before));
+    EXPECT_THAT(ApplyToPane(view, {edit.replacement, edit.needle}), IsAccepted());
+    EXPECT_THAT(countNodes(), Eq(before));
+  }
+  EXPECT_THAT(view.paneText(), Eq(source));
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    Edits, RefusedEditTest,
+    testing::Values(
+        RefusedEditCase{"NewElement", {"</g></svg>", "<rect><b/>t</rect></g></svg>"}},
+        RefusedEditCase{"TagOfTheRootAndNewElement",
+                        {"\"><g id=\"other\"", "\" class=\"c\"><path/><g id=\"other\""}},
+        RefusedEditCase{"CommentInFrontOfTheRoot", {"<svg ", "<!--a--><svg "}},
+        RefusedEditCase{"CommentBehindTheRoot", {"</svg>", "</svg><!--a-->"}},
+        RefusedEditCase{"DeclarationAndNewElement",
+                        {FullDocument(), "<!DOCTYPE svg [<!ENTITY e \"v\">]>" +
+                                             ApplyToText(FullDocument(), {"<a/>", "<a/><b/>"})}}),
+    CaseName<testing::TestParamInfo<RefusedEditCase>>);
 
 class ReplacementAtTheLimitTest : public testing::TestWithParam<GrowthCase> {};
 

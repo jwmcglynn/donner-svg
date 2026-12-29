@@ -168,8 +168,7 @@ std::optional<UndoStepRecorder::CancelledGesture> UndoStepRecorder::cancelGestur
   CancelledGesture result{.selected = std::move(step.selected)};
   if (step.start->reached) {
     const std::string pane = document_.paneText();
-    result.changes =
-        changesBetween(*step.start, End{.pane = pane, .changeIndex = changes_.size()});
+    result.changes = changesBetween(*step.start, End{.pane = pane, .changeIndex = changes_.size()});
     result.selectionBefore = std::move(step.selectionBefore);
     if (step.start->changeIndex < changes_.size()) {
       changes_.erase(changes_.begin() + static_cast<std::ptrdiff_t>(step.start->changeIndex),
@@ -188,8 +187,8 @@ void UndoStepRecorder::relabelGesture(std::string label) {
 bool UndoStepRecorder::flushDocument() {
   absorbedChanges_ = 0;
   absorbedUndoStep_ = false;
-  const bool applied = document_.flushFrame(
-      [this](std::uint64_t commandPosition) { reachStarts(commandPosition); });
+  const bool applied =
+      document_.flushFrame([this](std::uint64_t commandPosition) { reachStarts(commandPosition); });
   reachStarts(std::numeric_limits<std::uint64_t>::max());
   return applied;
 }
@@ -437,8 +436,8 @@ void UndoStepRecorder::recordStep(const Step& step, const End& end) {
 
 void UndoStepRecorder::startAgainFrom(std::size_t index, std::string_view source,
                                       std::string_view pane) {
-  changes_.erase(changes_.begin(), changes_.begin() + static_cast<std::ptrdiff_t>(
-                                                          std::min(index, changes_.size())));
+  changes_.erase(changes_.begin(),
+                 changes_.begin() + static_cast<std::ptrdiff_t>(std::min(index, changes_.size())));
   for (const std::weak_ptr<UndoStartState>& open : openStarts_) {
     const std::shared_ptr<UndoStartState> start = open.lock();
     if (start == nullptr || !start->reached) {

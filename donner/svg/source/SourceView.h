@@ -227,7 +227,9 @@ public:
   SourceEditResult applyEdit(const SourceEdit& edit);
 
   /// Apply a byte replacement directly to \ref sourceText in accepted document coordinates,
-  /// preserving and shifting any pending drafts without folding or retrying them.
+  /// preserving and shifting any pending drafts without folding or retrying them. The edit is
+  /// refused with \ref SourceEditFailureReason::OverlapsDraft if a draft replaces a part of the
+  /// range, or is an insertion at the same place.
   SourceEditResult applyAcceptedDocumentEdit(std::size_t docStart, std::size_t docEnd,
                                              std::string_view replacement);
 

@@ -331,12 +331,16 @@ xml::XMLQualifiedName SplitAttributeName(std::string_view raw) {
   return xml::XMLQualifiedName(RcString(raw.substr(0, colon)), RcString(raw.substr(colon + 1)));
 }
 
+/// Attribute with the tokens \p name and \p value of the opening tag \p tag at \p tagStart, if
+/// \p offset is in it. The attribute goes from its name to its closing quote.
 std::optional<LocatedSourceAttribute> MakeLocatedAttribute(
-    const xml::XMLNode& node, std::string_view source, std::size_t tagStart,
-    std::string_view attrName, const xml::XMLToken& token, std::size_t offset) {
-  const std::size_t absStart = tagStart + *token.range.start.offset;
-  const std::size_t absEnd = tagStart + *token.range.end.offset;
-  if (attrName.empty() || absEnd < absStart + 2 || offset < absStart || offset >= absEnd) {
+    const xml::XMLNode& node, std::string_view tag, std::size_t tagStart, const xml::XMLToken& name,
+    const xml::XMLToken& value, std::size_t offset) {
+  const std::string_view attrName = name.text(tag);
+  const std::size_t absStart = tagStart + *value.range.start.offset;
+  const std::size_t absEnd = tagStart + *value.range.end.offset;
+  if (attrName.empty() || absEnd < absStart + 2 || offset < tagStart + *name.range.start.offset ||
+      offset >= absEnd) {
     return std::nullopt;
   }
   return LocatedSourceAttribute{
@@ -344,7 +348,7 @@ std::optional<LocatedSourceAttribute> MakeLocatedAttribute(
       .name = SplitAttributeName(attrName),
       .valueLocation =
           SourceRange{FileOffset::Offset(absStart + 1), FileOffset::Offset(absEnd - 1)},
-      .quote = source[absStart],
+      .quote = tag[absStart - tagStart],
   };
 }
 
@@ -376,16 +380,16 @@ std::optional<LocatedSourceAttribute> FindAttributeAtSourceOffset(
   }
   const auto [tagStart, tagSlice] = *slice;
   std::optional<LocatedSourceAttribute> found;
-  std::string_view currentAttrName;
+  std::optional<xml::XMLToken> currentName;
   xml::Tokenize(tagSlice, [&](const xml::XMLToken& token) {
     if (found.has_value() || !token.range.start.offset.has_value() ||
         !token.range.end.offset.has_value()) {
       return;
     }
     if (token.type == xml::XMLTokenType::AttributeName) {
-      currentAttrName = token.text(tagSlice);
-    } else if (token.type == xml::XMLTokenType::AttributeValue) {
-      found = MakeLocatedAttribute(*node, source, tagStart, currentAttrName, token, offset);
+      currentName = token;
+    } else if (token.type == xml::XMLTokenType::AttributeValue && currentName.has_value()) {
+      found = MakeLocatedAttribute(*node, tagSlice, tagStart, *currentName, token, offset);
     }
   });
   return found;

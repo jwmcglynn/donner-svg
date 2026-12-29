@@ -429,6 +429,33 @@ TEST(EditorShellPaneOffsetsInsideAStyleTest, GutterDragOfARuleMovesNothing) {
   EXPECT_THAT(EditorShellTestAccess::Source(shell).getText(), testing::Eq(before));
 }
 
+TEST(EditorShellStyleAttributeTest, GutterDragOfItsLineDoesNotMoveTheElement) {
+  gui::EditorWindow& window = AcquireReusableHiddenWindow();
+  if (!window.valid()) {
+    GTEST_SKIP() << "GL-backed hidden editor window is unavailable on this host";
+  }
+  const std::string svg = std::format(
+      "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"200\" height=\"200\">\n"
+      "{}\n<g id=\"group\"\nstyle=\"stroke: red\"/>\n</svg>",
+      kMiddleRect);
+  EditorShell shell(window, OptionsWithSource(svg));
+  ASSERT_TRUE(shell.valid());
+  ASSERT_NO_FATAL_FAILURE(ShowSourcePane(window, shell));
+  const int to = PaneLineOf(shell, kMiddleRect);
+
+  DragGutter(window, shell, PaneLineOf(shell, "style="), to);
+
+  using Decoration = TextEditor::SourceStructuralMoveDecoration;
+  EXPECT_THAT(EditorShellTestAccess::Source(shell).sourceStructuralMoveDecoration(),
+              testing::Optional(testing::AllOf(
+                  testing::Field(&Decoration::elementRange, PaneRangeOf(shell, "stroke: red")),
+                  testing::Field(&Decoration::valid, testing::IsFalse()))));
+
+  DropGutter(window, shell, to);
+
+  EXPECT_THAT(EditorShellTestAccess::Source(shell).getText(), testing::Eq(svg));
+}
+
 TEST(EditorShellPaneOffsetsInsideAnElementTest, HighlightIncludesTheBrokenTextOfItsTag) {
   gui::EditorWindow& window = AcquireReusableHiddenWindow();
   if (!window.valid()) {

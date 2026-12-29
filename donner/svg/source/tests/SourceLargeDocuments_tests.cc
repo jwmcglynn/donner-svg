@@ -272,6 +272,35 @@ TEST(RaisedLimits, AllowMoreDepthThanTheDefault) {
               Succeeds());
 }
 
+/// The nested elements are copied, compared one by one, and changed at both ends.
+TEST(RaisedLimits, EditsOfDeepContentKeepItsElements) {
+  constexpr int kLevels = 600;
+  SourceView::Options options;
+  options.parseOptions.maximumTreeDepth = 2 * kLevels;
+  SourceView view = OpenView(InSvg("<g id=\"top\"/>"), options);
+  std::string opening;
+  std::string closing;
+  for (int i = 0; i < kLevels; ++i) {
+    opening += "<g>";
+    closing += "</g>";
+  }
+  const std::string deep = "<g id=\"top\">" + opening + "<g id=\"leaf\"/>" + closing + "</g>";
+  EXPECT_THAT(ApplyToPane(view, {"<g id=\"top\"/>", deep}), IsAccepted());
+  const SVGElement leaf = Find(view.document(), "#leaf");
+
+  // A new declaration can change every value, so the whole document is compared.
+  const std::string doctype = "<!DOCTYPE svg [<!ENTITY e \"c\">]>";
+  EXPECT_THAT(ApplyToPane(view, {"<svg", doctype + "<svg"}), IsAccepted());
+  EXPECT_THAT(ApplyToPane(view, {"id=\"leaf\"", "id=\"leaf\" class=\"&e;\""}), IsAccepted());
+
+  EXPECT_THAT(view.document().querySelector(".c"), Optional(IsElement(leaf)));
+  EXPECT_THAT(FirstDifference(
+                  view.sourceText(),
+                  doctype + InSvg(ApplyToText(deep, {"id=\"leaf\"", "id=\"leaf\" class=\"&e;\""}))),
+              Eq(std::nullopt));
+  EXPECT_TRUE(view.verifyLengthSumsForTesting());
+}
+
 /// A way to put \p tree into the root element, which has the only child `#old`.
 struct InsertionCase {
   std::string name;

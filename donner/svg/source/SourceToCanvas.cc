@@ -21,6 +21,7 @@
 #include "donner/base/xml/XMLDocument.h"
 #include "donner/base/xml/XMLEscape.h"
 #include "donner/base/xml/XMLNode.h"
+#include "donner/base/xml/XMLNodeTypeComponent.h"
 #include "donner/base/xml/XMLParser.h"
 #include "donner/base/xml/components/AttributesComponent.h"
 #include "donner/base/xml/components/TreeComponent.h"
@@ -32,6 +33,8 @@
 #include "donner/svg/ElementType.h"
 #include "donner/svg/SVGDocument.h"
 #include "donner/svg/components/DirtyFlagsComponent.h"
+#include "donner/svg/components/NodeLifetimeCollector.h"
+#include "donner/svg/components/NodeLifetimeComponent.h"
 #include "donner/svg/components/SVGDocumentContext.h"
 #include "donner/svg/source/SourceView.h"
 #include "donner/svg/source/SourceViewInternal.h"
@@ -269,6 +272,12 @@ std::optional<std::size_t> ParseKeepIndex(const xml::XMLNode& node, const Siblin
   }
   return KeepNodeLocationMatches(node, run.kept[index]) ? std::optional<std::size_t>(index)
                                                         : std::nullopt;
+}
+
+/// The nodes that \p node keeps, or null if it is no placeholder.
+const KeptPlaceholder* FindKept(const xml::XMLNode& node, const SiblingRun& run) {
+  const std::optional<std::size_t> index = ParseKeepIndex(node, run);
+  return index.has_value() ? &run.kept[*index] : nullptr;
 }
 
 std::string BuildNamespaceWrapperOpen(const Registry& registry, Entity parent,
@@ -1016,8 +1025,30 @@ struct PendingCommitState {
   std::vector<std::pair<Entity, SourceNodeLengths>> lengthUpdates;
   std::vector<std::pair<Entity, bool>> toProject;
   std::unordered_set<Entity> matchedOld;
+  /// New nodes. None has a child before the changes are made.
+  std::vector<Entity> created;
+  /// Whether \ref changes has a processing instruction in front of the root element.
+  bool changesPrologInstructions = false;
   std::uint64_t nodesCompared = 0;  ///< See \ref SourceView::nodesComparedForTesting.
 };
+
+/// Make the changes of \p state. If the document refuses them, free the new nodes.
+Expected<void, DomError> ExecuteChanges(Registry& reg, PendingCommitState& state) {
+  Expected<void, DomError> result = donner::components::ExecuteTreeChanges(reg, state.changes);
+  if (result.has_value()) {
+    return result;
+  }
+  for (const Entity created : state.created) {
+    const EntityHandle node(reg, created);
+    // INVARIANT: Without this mark, the collector takes the node for one that its creator still
+    // uses. A refused group changes nothing, so the node has no parent and no children.
+    node.emplace_or_replace<components::CreatedRootComponent>();
+    node.get_or_emplace<components::NodeLifetimeComponent>().markDetached(created);
+    components::NodeLifetimeCollector::CollectReleased(node);
+  }
+  state.created.clear();
+  return result;
+}
 
 SourceNodeLengths LengthsForParsedNode(const xml::XMLNode& parsed, const SiblingRun& run,
                                        PendingCommitState& state) {
@@ -1057,7 +1088,7 @@ void CopyAttributes(const xml::XMLNode& from, xml::XMLNode& to) {
   }
 }
 
-xml::XMLNode CreateNodeOfType(xml::XMLDocument& dstDoc, const xml::XMLNode& src) {
+xml::XMLNode MakeNodeLike(xml::XMLDocument& dstDoc, const xml::XMLNode& src) {
   switch (src.type()) {
     case xml::XMLNode::Type::Element: {
       xml::XMLNode el = xml::XMLNode::CreateElementNode(dstDoc, src.tagName());
@@ -1085,6 +1116,14 @@ xml::XMLNode CreateNodeOfType(xml::XMLDocument& dstDoc, const xml::XMLNode& src)
   return xml::XMLNode::CreateDataNode(dstDoc, "");
 }
 
+/// Create a node like \p src without its children.
+Entity CreateNodeOfType(xml::XMLDocument& dstDoc, const xml::XMLNode& src,
+                        PendingCommitState& state) {
+  const Entity created = MakeNodeLike(dstDoc, src).entityHandle().entity();
+  state.created.push_back(created);
+  return created;
+}
+
 /// The children of the parsed element \p parent that the document keeps. As in a new document, a
 /// document type declaration in the content of an element has no node.
 std::vector<xml::XMLNode> CollectParsedChildren(const xml::XMLNode& parent) {
@@ -1098,39 +1137,57 @@ std::vector<xml::XMLNode> CollectParsedChildren(const xml::XMLNode& parent) {
   return children;
 }
 
-void AppendClonedChild(xml::XMLDocument& dstDoc, const xml::XMLNode& parsedChild,
-                       const xml::XMLNode& newParent, const SiblingRun& run,
-                       PendingCommitState& state);
+/// A parsed node whose copy still needs some of its children.
+struct NodeToClone {
+  Entity created = entt::null;
+  std::vector<xml::XMLNode> children;  ///< Children of the parsed node.
+  std::size_t next = 0;                ///< The children in front of this one have a copy.
+};
 
-Entity CloneParsedSubtree(xml::XMLDocument& dstDoc, const xml::XMLNode& parsed,
-                          const SiblingRun& run, PendingCommitState& state) {
-  xml::XMLNode created = CreateNodeOfType(dstDoc, parsed);
-  const Entity entity = created.entityHandle().entity();
-  state.lengthUpdates.push_back({entity, LengthsForParsedNode(parsed, run, state)});
-  if (parsed.type() == xml::XMLNode::Type::Element) {
-    for (const xml::XMLNode& child : CollectParsedChildren(parsed)) {
-      AppendClonedChild(dstDoc, child, created, run, state);
-    }
-    state.toProject.push_back({entity, true});
-  }
-  return entity;
+NodeToClone CloneWithoutChildren(xml::XMLDocument& dstDoc, const xml::XMLNode& parsed,
+                                 const SiblingRun& run, PendingCommitState& state) {
+  const Entity created = CreateNodeOfType(dstDoc, parsed, state);
+  state.lengthUpdates.push_back({created, LengthsForParsedNode(parsed, run, state)});
+  return NodeToClone{.created = created,
+                     .children = parsed.type() == xml::XMLNode::Type::Element
+                                     ? CollectParsedChildren(parsed)
+                                     : std::vector<xml::XMLNode>()};
 }
 
-void AppendClonedChild(xml::XMLDocument& dstDoc, const xml::XMLNode& parsedChild,
-                       const xml::XMLNode& newParent, const SiblingRun& run,
-                       PendingCommitState& state) {
-  if (const std::optional<std::size_t> keepIndex = ParseKeepIndex(parsedChild, run);
-      keepIndex.has_value() && *keepIndex < run.kept.size()) {
-    for (const Entity keptEntity : run.kept[*keepIndex].entities) {
-      state.matchedOld.insert(keptEntity);
-      state.changes.push_back(TreeChange::InsertNode(newParent.entityHandle(),
-                                                     EntityHandle(dstDoc.registry(), keptEntity)));
+/// Copy \p parsed with everything in it. The nodes of a placeholder move into the copy.
+Entity CloneParsedSubtree(xml::XMLDocument& dstDoc, const xml::XMLNode& parsed,
+                          const SiblingRun& run, PendingCommitState& state) {
+  Registry& reg = dstDoc.registry();
+  // INVARIANT: No recursion here. The limit for the depth of a document can be raised.
+  std::vector<NodeToClone> open{CloneWithoutChildren(dstDoc, parsed, run, state)};
+  const Entity copy = open.front().created;
+  while (!open.empty()) {
+    NodeToClone& parent = open.back();
+    if (parent.next < parent.children.size()) {
+      const xml::XMLNode child = parent.children[parent.next++];
+      if (const KeptPlaceholder* kept = FindKept(child, run)) {
+        for (const Entity keptEntity : kept->entities) {
+          state.matchedOld.insert(keptEntity);
+          state.changes.push_back(TreeChange::InsertNode(EntityHandle(reg, parent.created),
+                                                         EntityHandle(reg, keptEntity)));
+        }
+      } else {
+        open.push_back(CloneWithoutChildren(dstDoc, child, run, state));
+      }
+      continue;
     }
-    return;
+    const Entity done = parent.created;
+    open.pop_back();
+    if (reg.get<xml::components::XMLNodeTypeComponent>(done).type() ==
+        xml::XMLNode::Type::Element) {
+      state.toProject.push_back({done, true});
+    }
+    if (!open.empty()) {
+      state.changes.push_back(
+          TreeChange::InsertNode(EntityHandle(reg, open.back().created), EntityHandle(reg, done)));
+    }
   }
-  const Entity childEntity = CloneParsedSubtree(dstDoc, parsedChild, run, state);
-  state.changes.push_back(TreeChange::InsertNode(newParent.entityHandle(),
-                                                 EntityHandle(dstDoc.registry(), childEntity)));
+  return copy;
 }
 
 bool IsStyleReprojectAttr(const xml::XMLQualifiedNameRef& name) {
@@ -1177,9 +1234,12 @@ void DiffAttributes(Registry& reg, Entity entity, const xml::XMLNode& parsed,
   }
 }
 
-void DiffElementChildren(xml::XMLDocument& dstDoc, const xml::XMLNode& parsedParent,
-                         Entity existingChildrenSource, Entity targetParentForMutations,
-                         const SiblingRun& run, PendingCommitState& state);
+/// An element whose children have to be compared with those of a parsed element.
+struct ChildrenToDiff {
+  xml::XMLNode parsedParent;
+  Entity oldParent = entt::null;  ///< Parent of the children before the changes.
+  Entity newParent = entt::null;  ///< Their parent when the changes for them are made.
+};
 
 /// Whether \p a and \p b both have an ID, and not the same one.
 bool HaveDifferentIds(const xml::XMLNode& a, const xml::XMLNode& b) {
@@ -1203,24 +1263,26 @@ bool MatchSameTagOrValue(Registry& reg, Entity oldEntity, const xml::XMLNode& pa
   return true;
 }
 
-void DiffMatchedElement(xml::XMLDocument& dstDoc, Entity oldEntity, const xml::XMLNode& parsed,
-                        const SiblingRun& run, PendingCommitState& state) {
+/// Change \p oldEntity to \p parsed. The children of an element are left to the caller.
+std::optional<ChildrenToDiff> DiffMatchedNode(xml::XMLDocument& dstDoc, Entity oldEntity,
+                                              const xml::XMLNode& parsed, const SiblingRun& run,
+                                              PendingCommitState& state) {
   Registry& reg = dstDoc.registry();
   state.matchedOld.insert(oldEntity);
   state.lengthUpdates.push_back({oldEntity, LengthsForParsedNode(parsed, run, state)});
   if (parsed.type() == xml::XMLNode::Type::Element) {
     DiffAttributes(reg, oldEntity, parsed, state);
-    DiffElementChildren(dstDoc, parsed, oldEntity, oldEntity, run, state);
-  } else {
-    const std::optional<RcString> nextVal = parsed.value();
-    const auto oldNode = xml::XMLNode::TryCast(EntityHandle(reg, oldEntity));
-    if (nextVal.has_value() && (!oldNode.has_value() || oldNode->value() != nextVal)) {
-      state.changes.push_back(TreeChange::ReplaceText(EntityHandle(reg, oldEntity), *nextVal));
-      if (const Entity parent = reg.get<TreeComponent>(oldEntity).parent(); parent != entt::null) {
-        state.toProject.push_back({parent, true});
-      }
+    return ChildrenToDiff{.parsedParent = parsed, .oldParent = oldEntity, .newParent = oldEntity};
+  }
+  const std::optional<RcString> nextVal = parsed.value();
+  const auto oldNode = xml::XMLNode::TryCast(EntityHandle(reg, oldEntity));
+  if (nextVal.has_value() && (!oldNode.has_value() || oldNode->value() != nextVal)) {
+    state.changes.push_back(TreeChange::ReplaceText(EntityHandle(reg, oldEntity), *nextVal));
+    if (const Entity parent = reg.get<TreeComponent>(oldEntity).parent(); parent != entt::null) {
+      state.toProject.push_back({parent, true});
     }
   }
+  return std::nullopt;
 }
 
 void AppendUnmatchedRemovals(Registry& reg, Entity parent, std::span<const Entity> oldEntities,
@@ -1293,12 +1355,6 @@ void MatchPrefixAndSuffix(Registry& reg, std::span<const Entity> oldSlice,
     matchOfNew[newBack] = oldBack;
     matchedOld[oldBack] = true;
   }
-}
-
-/// The nodes that \p node keeps, or null if it is no placeholder.
-const KeptPlaceholder* FindKept(const xml::XMLNode& node, const SiblingRun& run) {
-  const std::optional<std::size_t> index = ParseKeepIndex(node, run);
-  return index.has_value() ? &run.kept[*index] : nullptr;
 }
 
 /// Whether the nodes of \p kept are in \p oldSlice, which has neighbors with the same parent.
@@ -1492,18 +1548,17 @@ void MatchRemainingNodes(Registry& reg, std::span<const Entity> oldSlice,
   }
 }
 
-Entity EmitRenamedElement(xml::XMLDocument& dstDoc, Entity oldEl, const xml::XMLNode& newEl,
-                          const SiblingRun& run, PendingCommitState& state) {
+/// Replace \p oldEl by a new element like \p newEl. The children are left to the caller.
+ChildrenToDiff EmitRenamedElement(xml::XMLDocument& dstDoc, Entity oldEl, const xml::XMLNode& newEl,
+                                  const SiblingRun& run, PendingCommitState& state) {
   Registry& reg = dstDoc.registry();
-  xml::XMLNode replacement = CreateNodeOfType(dstDoc, newEl);
-  const Entity replacementEntity = replacement.entityHandle().entity();
+  const Entity replacement = CreateNodeOfType(dstDoc, newEl, state);
   state.matchedOld.insert(oldEl);
-  state.lengthUpdates.push_back({replacementEntity, LengthsForParsedNode(newEl, run, state)});
-  state.changes.push_back(TreeChange::ReplaceElementKeepingChildren(EntityHandle(reg, oldEl),
-                                                                    replacement.entityHandle()));
-  state.toProject.push_back({replacementEntity, true});
-  DiffElementChildren(dstDoc, newEl, oldEl, replacementEntity, run, state);
-  return replacementEntity;
+  state.lengthUpdates.push_back({replacement, LengthsForParsedNode(newEl, run, state)});
+  state.changes.push_back(TreeChange::ReplaceElementKeepingChildren(
+      EntityHandle(reg, oldEl), EntityHandle(reg, replacement)));
+  state.toProject.push_back({replacement, true});
+  return ChildrenToDiff{.parsedParent = newEl, .oldParent = oldEl, .newParent = replacement};
 }
 
 void AdvanceUnmatchedOrPlacedCursor(std::span<const Entity> oldSlice,
@@ -1528,91 +1583,102 @@ bool MoveKeptIntoParent(Registry& reg, const KeptPlaceholder& kept, Entity targe
   return true;
 }
 
-bool PlaceMatchedSibling(xml::XMLDocument& dstDoc, Entity targetParent,
-                         std::span<const Entity> oldSlice, std::size_t oi,
-                         const xml::XMLNode& newNode, EntityHandle refAfter, const SiblingRun& run,
-                         PendingCommitState& state, std::vector<bool>& placedOld,
-                         std::size_t& oldCursor) {
-  Registry& reg = dstDoc.registry();
-  const Entity oldEntity = oldSlice[oi];
-  Entity liveEntity = oldEntity;
-  if (MatchSameTagOrValue(reg, oldEntity, newNode)) {
-    DiffMatchedElement(dstDoc, oldEntity, newNode, run, state);
-  } else {
-    liveEntity = EmitRenamedElement(dstDoc, oldEntity, newNode, run, state);
-  }
-  placedOld[oi] = true;
-  if (oi == oldCursor) {
-    ++oldCursor;
-    return false;
-  }
-  const EntityHandle ref =
-      oldCursor < oldSlice.size() ? EntityHandle(reg, oldSlice[oldCursor]) : refAfter;
-  state.changes.push_back(
-      TreeChange::InsertNode(EntityHandle(reg, targetParent), EntityHandle(reg, liveEntity), ref));
-  return true;
-}
-
-void DiffSiblingSlice(xml::XMLDocument& dstDoc, Entity targetParent,
-                      std::span<const Entity> oldSlice, std::span<const xml::XMLNode> newNodes,
-                      EntityHandle refAfter, const SiblingRun& run, PendingCommitState& state) {
-  Registry& reg = dstDoc.registry();
-  std::vector<std::optional<std::size_t>> matchOfNew(newNodes.size());
-  std::vector<bool> matchedOld(oldSlice.size(), false);
+/// Neighbors before and after the edit, and how far they are compared.
+struct SiblingsDiff {
+  Entity targetParent = entt::null;
+  std::vector<Entity> oldSlice;
+  std::vector<xml::XMLNode> newNodes;
+  EntityHandle refAfter;  ///< Node behind the neighbors.
+  std::vector<std::optional<std::size_t>> matchOfNew;
+  std::vector<bool> matchedOld;
   std::vector<bool> placedOld;
-  MarkKeptInPlan(reg, oldSlice, newNodes, run, matchedOld, placedOld);
-  MatchPrefixAndSuffix(reg, oldSlice, newNodes, run, matchOfNew, matchedOld);
-  MatchRemainingNodes(reg, oldSlice, newNodes, run, matchOfNew, matchedOld, state);
-
+  std::size_t next = 0;  ///< The new nodes in front of this one are done.
   std::size_t oldCursor = 0;
   std::size_t keptScan = 0;
   bool insertedAny = false;
-  for (std::size_t ni = 0; ni < newNodes.size(); ++ni) {
-    AdvanceUnmatchedOrPlacedCursor(oldSlice, matchedOld, placedOld, oldCursor);
-    const xml::XMLNode& newNode = newNodes[ni];
-    const EntityHandle ref =
-        oldCursor < oldSlice.size() ? EntityHandle(reg, oldSlice[oldCursor]) : refAfter;
-    if (const KeptPlaceholder* kept = FindKept(newNode, run)) {
-      state.matchedOld.insert(kept->entities.begin(), kept->entities.end());
-      if (IsKeptInSlice(reg, *kept, oldSlice)) {
-        SetFlagsOfKept(*kept, oldSlice, true, placedOld, keptScan);
-      } else {
-        insertedAny = MoveKeptIntoParent(reg, *kept, targetParent, ref, state) || insertedAny;
-      }
-      continue;
-    }
-    if (matchOfNew[ni].has_value()) {
-      insertedAny = PlaceMatchedSibling(dstDoc, targetParent, oldSlice, *matchOfNew[ni], newNode,
-                                        refAfter, run, state, placedOld, oldCursor) ||
-                    insertedAny;
-      continue;
-    }
-    const Entity inserted = CloneParsedSubtree(dstDoc, newNode, run, state);
-    state.changes.push_back(
-        TreeChange::InsertNode(EntityHandle(reg, targetParent), EntityHandle(reg, inserted), ref));
-    insertedAny = true;
+  /// A node of \ref oldSlice whose children are being compared, and the element that has them then.
+  std::optional<std::pair<std::size_t, Entity>> unplaced;
+
+  /// The node in front of which the next new node goes.
+  EntityHandle nextReference(Registry& reg) const {
+    return oldCursor < oldSlice.size() ? EntityHandle(reg, oldSlice[oldCursor]) : refAfter;
   }
-  if (insertedAny) {
-    state.toProject.push_back({targetParent, true});
-  }
-  AppendUnmatchedRemovals(reg, targetParent, oldSlice, state);
+};
+
+SiblingsDiff MatchSiblings(Registry& reg, Entity targetParent, std::vector<Entity> oldSlice,
+                           std::vector<xml::XMLNode> newNodes, EntityHandle refAfter,
+                           const SiblingRun& run, PendingCommitState& state) {
+  SiblingsDiff diff;
+  diff.targetParent = targetParent;
+  diff.oldSlice = std::move(oldSlice);
+  diff.newNodes = std::move(newNodes);
+  diff.refAfter = refAfter;
+  diff.matchOfNew.resize(diff.newNodes.size());
+  diff.matchedOld.resize(diff.oldSlice.size(), false);
+  MarkKeptInPlan(reg, diff.oldSlice, diff.newNodes, run, diff.matchedOld, diff.placedOld);
+  MatchPrefixAndSuffix(reg, diff.oldSlice, diff.newNodes, run, diff.matchOfNew, diff.matchedOld);
+  MatchRemainingNodes(reg, diff.oldSlice, diff.newNodes, run, diff.matchOfNew, diff.matchedOld,
+                      state);
+  return diff;
 }
 
-bool TryDiffSingleReplacement(xml::XMLDocument& dstDoc, Entity oldEl, const xml::XMLNode& newEl,
-                              const SiblingRun& run, PendingCommitState& state);
+/// Change the old node with the index \p oi to \p newNode. If the result has children to compare,
+/// the caller has to do that before the next step of \p diff.
+std::optional<ChildrenToDiff> DiffMatchedSibling(xml::XMLDocument& dstDoc, SiblingsDiff& diff,
+                                                 std::size_t oi, const xml::XMLNode& newNode,
+                                                 const SiblingRun& run, PendingCommitState& state) {
+  const Entity oldEntity = diff.oldSlice[oi];
+  diff.unplaced = std::pair(oi, oldEntity);
+  if (MatchSameTagOrValue(dstDoc.registry(), oldEntity, newNode)) {
+    return DiffMatchedNode(dstDoc, oldEntity, newNode, run, state);
+  }
+  const ChildrenToDiff children = EmitRenamedElement(dstDoc, oldEntity, newNode, run, state);
+  diff.unplaced->second = children.newParent;
+  return children;
+}
 
-void DiffElementChildren(xml::XMLDocument& dstDoc, const xml::XMLNode& parsedParent,
-                         Entity existingChildrenSource, Entity targetParentForMutations,
-                         const SiblingRun& run, PendingCommitState& state) {
-  Registry& reg = dstDoc.registry();
-  const std::vector<Entity> oldChildren = CollectChildren(reg, existingChildrenSource);
-  const std::vector<xml::XMLNode> newChildren = CollectParsedChildren(parsedParent);
-  if (newChildren.size() == 1 && oldChildren.size() == 1 &&
-      TryDiffSingleReplacement(dstDoc, oldChildren[0], newChildren[0], run, state)) {
+/// Move the node of \ref SiblingsDiff::unplaced to its new place if it is not there yet.
+void PlaceMatchedSibling(Registry& reg, SiblingsDiff& diff, PendingCommitState& state) {
+  const auto [oi, entity] = *std::exchange(diff.unplaced, std::nullopt);
+  diff.placedOld[oi] = true;
+  if (oi == diff.oldCursor) {
+    ++diff.oldCursor;
     return;
   }
-  DiffSiblingSlice(dstDoc, targetParentForMutations, oldChildren, newChildren, EntityHandle(), run,
-                   state);
+  state.changes.push_back(TreeChange::InsertNode(
+      EntityHandle(reg, diff.targetParent), EntityHandle(reg, entity), diff.nextReference(reg)));
+  diff.insertedAny = true;
+}
+
+/// Do the next step of \p diff, which is not done yet.
+std::optional<ChildrenToDiff> DiffNextSibling(xml::XMLDocument& dstDoc, SiblingsDiff& diff,
+                                              const SiblingRun& run, PendingCommitState& state) {
+  Registry& reg = dstDoc.registry();
+  if (diff.unplaced.has_value()) {
+    PlaceMatchedSibling(reg, diff, state);
+    return std::nullopt;
+  }
+  AdvanceUnmatchedOrPlacedCursor(diff.oldSlice, diff.matchedOld, diff.placedOld, diff.oldCursor);
+  const std::size_t ni = diff.next++;
+  const xml::XMLNode& newNode = diff.newNodes[ni];
+  const EntityHandle ref = diff.nextReference(reg);
+  if (const KeptPlaceholder* kept = FindKept(newNode, run)) {
+    state.matchedOld.insert(kept->entities.begin(), kept->entities.end());
+    if (IsKeptInSlice(reg, *kept, diff.oldSlice)) {
+      SetFlagsOfKept(*kept, diff.oldSlice, true, diff.placedOld, diff.keptScan);
+    } else if (MoveKeptIntoParent(reg, *kept, diff.targetParent, ref, state)) {
+      diff.insertedAny = true;
+    }
+    return std::nullopt;
+  }
+  if (diff.matchOfNew[ni].has_value()) {
+    return DiffMatchedSibling(dstDoc, diff, *diff.matchOfNew[ni], newNode, run, state);
+  }
+  const Entity inserted = CloneParsedSubtree(dstDoc, newNode, run, state);
+  state.changes.push_back(TreeChange::InsertNode(EntityHandle(reg, diff.targetParent),
+                                                 EntityHandle(reg, inserted), ref));
+  diff.insertedAny = true;
+  return std::nullopt;
 }
 
 bool HasKeptChildOf(const Registry& reg, const xml::XMLNode& newEl, Entity oldEl,
@@ -1642,14 +1708,17 @@ bool TryKeepSingleNode(Entity oldEl, const KeptPlaceholder& kept, PendingCommitS
   return true;
 }
 
+/// Change \p oldEl, the only node, to \p newEl, the only node after the edit. Children that still
+/// have to be compared go to \p children.
 bool TryDiffSingleReplacement(xml::XMLDocument& dstDoc, Entity oldEl, const xml::XMLNode& newEl,
-                              const SiblingRun& run, PendingCommitState& state) {
+                              const SiblingRun& run, PendingCommitState& state,
+                              std::optional<ChildrenToDiff>& children) {
   Registry& reg = dstDoc.registry();
-  if (const std::optional<std::size_t> keepIndex = ParseKeepIndex(newEl, run)) {
-    return TryKeepSingleNode(oldEl, run.kept[*keepIndex], state);
+  if (const KeptPlaceholder* kept = FindKept(newEl, run)) {
+    return TryKeepSingleNode(oldEl, *kept, state);
   }
   if (MatchSameTagOrValue(reg, oldEl, newEl)) {
-    DiffMatchedElement(dstDoc, oldEl, newEl, run, state);
+    children = DiffMatchedNode(dstDoc, oldEl, newEl, run, state);
     return true;
   }
   const auto oldXml = xml::XMLNode::TryCast(EntityHandle(reg, oldEl));
@@ -1663,15 +1732,25 @@ bool TryDiffSingleReplacement(xml::XMLDocument& dstDoc, Entity oldEl, const xml:
   if (!keepsChildren) {
     return false;
   }
-  xml::XMLNode replacement = CreateNodeOfType(dstDoc, newEl);
-  state.matchedOld.insert(oldEl);
-  state.lengthUpdates.push_back(
-      {replacement.entityHandle().entity(), LengthsForParsedNode(newEl, run, state)});
-  state.changes.push_back(TreeChange::ReplaceElementKeepingChildren(EntityHandle(reg, oldEl),
-                                                                    replacement.entityHandle()));
-  state.toProject.push_back({replacement.entityHandle().entity(), true});
-  DiffElementChildren(dstDoc, newEl, oldEl, replacement.entityHandle().entity(), run, state);
+  children = EmitRenamedElement(dstDoc, oldEl, newEl, run, state);
   return true;
+}
+
+/// Start to compare \p children. The rest of the work is added to \p open.
+void StartDiffOfChildren(xml::XMLDocument& dstDoc, std::optional<ChildrenToDiff> children,
+                         const SiblingRun& run, PendingCommitState& state,
+                         std::vector<SiblingsDiff>& open) {
+  Registry& reg = dstDoc.registry();
+  while (children.has_value()) {
+    const ChildrenToDiff current = *std::exchange(children, std::nullopt);
+    std::vector<Entity> oldChildren = CollectChildren(reg, current.oldParent);
+    std::vector<xml::XMLNode> newChildren = CollectParsedChildren(current.parsedParent);
+    if (newChildren.size() != 1 || oldChildren.size() != 1 ||
+        !TryDiffSingleReplacement(dstDoc, oldChildren[0], newChildren[0], run, state, children)) {
+      open.push_back(MatchSiblings(reg, current.newParent, std::move(oldChildren),
+                                   std::move(newChildren), EntityHandle(), run, state));
+    }
+  }
 }
 
 void BuildRunDiff(xml::XMLDocument& dstDoc, const xml::XMLNode& parsedRunRoot,
@@ -1682,12 +1761,28 @@ void BuildRunDiff(xml::XMLDocument& dstDoc, const xml::XMLNode& parsedRunRoot,
   const EntityHandle refAfter = run.lastIndex < run.children.size()
                                     ? EntityHandle(reg, run.children[run.lastIndex])
                                     : EntityHandle();
-  const std::vector<xml::XMLNode> newNodes = CollectParsedChildren(parsedRunRoot);
-  if (newNodes.size() == 1 && oldSlice.size() == 1 &&
-      TryDiffSingleReplacement(dstDoc, oldSlice[0], newNodes[0], run, state)) {
-    return;
+  std::vector<xml::XMLNode> newNodes = CollectParsedChildren(parsedRunRoot);
+  // INVARIANT: No recursion here. The limit for the depth of a document can be raised.
+  std::vector<SiblingsDiff> open;
+  std::optional<ChildrenToDiff> children;
+  if (newNodes.size() != 1 || oldSlice.size() != 1 ||
+      !TryDiffSingleReplacement(dstDoc, oldSlice[0], newNodes[0], run, state, children)) {
+    open.push_back(MatchSiblings(reg, run.parent, std::move(oldSlice), std::move(newNodes),
+                                 refAfter, run, state));
   }
-  DiffSiblingSlice(dstDoc, run.parent, oldSlice, newNodes, refAfter, run, state);
+  StartDiffOfChildren(dstDoc, std::move(children), run, state, open);
+  while (!open.empty()) {
+    SiblingsDiff& diff = open.back();
+    if (diff.next < diff.newNodes.size() || diff.unplaced.has_value()) {
+      StartDiffOfChildren(dstDoc, DiffNextSibling(dstDoc, diff, run, state), run, state, open);
+      continue;
+    }
+    if (diff.insertedAny) {
+      state.toProject.push_back({diff.targetParent, true});
+    }
+    AppendUnmatchedRemovals(reg, diff.targetParent, diff.oldSlice, state);
+    open.pop_back();
+  }
 }
 
 void RecordDraft(SourceViewImpl& impl, std::size_t docStart, std::size_t docEnd,
@@ -2062,9 +2157,7 @@ bool TryCommitParsedRun(SourceViewImpl& impl, const SiblingRun& run,
     components::ScopedSuppressProjectedContentRefresh suppressRefresh(dstDoc.registry());
     BuildRunDiff(dstDoc, parsedRunRoot, run, state);
     impl.nodesCompared += state.nodesCompared;
-    if (Expected<void, DomError> ok =
-            donner::components::ExecuteTreeChanges(dstDoc.registry(), state.changes);
-        !ok) {
+    if (Expected<void, DomError> ok = ExecuteChanges(dstDoc.registry(), state); !ok) {
       RecordDiagnosticFailure(ErrorInEdit(ok.error().message), outResult);
       return false;
     }
@@ -2424,19 +2517,6 @@ bool SameOutsideRootNode(const xml::XMLNode& oldNode, const xml::XMLNode& newNod
   return oldNode.value() == newNode.value();
 }
 
-bool OutsideRootListsEqual(const std::vector<xml::XMLNode>& oldNodes,
-                           const std::vector<xml::XMLNode>& newNodes) {
-  if (oldNodes.size() != newNodes.size()) {
-    return false;
-  }
-  for (std::size_t i = 0; i < oldNodes.size(); ++i) {
-    if (!SameOutsideRootNode(oldNodes[i], newNodes[i])) {
-      return false;
-    }
-  }
-  return true;
-}
-
 std::vector<xml::XMLNode> CollectPrologNodes(const xml::XMLNode& root, Entity stopEntity,
                                              bool stopAtAnyElement) {
   std::vector<xml::XMLNode> nodes;
@@ -2452,94 +2532,123 @@ std::vector<xml::XMLNode> CollectPrologNodes(const xml::XMLNode& root, Entity st
   return nodes;
 }
 
-void ReinsertPrologNodes(xml::XMLDocument& dstDoc, xml::XMLNode& dstRoot,
-                         const std::optional<xml::XMLNode>& refSvg,
-                         const std::vector<xml::XMLNode>& newProlog,
-                         std::vector<xml::XMLNode>& existingDoctypes, bool* touchedPi) {
-  std::size_t doctypeIdx = 0;
-  for (const xml::XMLNode& srcNode : newProlog) {
-    const bool sameDoctype = srcNode.type() == xml::XMLNode::Type::DocType &&
-                             doctypeIdx < existingDoctypes.size() &&
-                             existingDoctypes[doctypeIdx].value() == srcNode.value();
-    xml::XMLNode nextNode =
-        sameDoctype ? existingDoctypes[doctypeIdx++] : CreateNodeOfType(dstDoc, srcNode);
-    *touchedPi = *touchedPi || srcNode.type() == xml::XMLNode::Type::ProcessingInstruction;
-    if (refSvg.has_value()) {
-      dstRoot.insertBefore(nextNode, *refSvg);
-    } else {
-      dstRoot.appendChild(nextNode);
+/// Add the changes from \p oldNodes to \p newNodes, which are all in front of the root element or
+/// all behind it, to \p state.
+///
+/// @param reference Node behind the new nodes, or an empty handle.
+/// @return Whether there is a change.
+bool DiffNodesOutsideRoot(xml::XMLDocument& dstDoc, std::span<const xml::XMLNode> oldNodes,
+                          std::span<const xml::XMLNode> newNodes, EntityHandle reference,
+                          PendingCommitState& state) {
+  if (std::ranges::equal(oldNodes, newNodes, SameOutsideRootNode)) {
+    return false;
+  }
+  const EntityHandle documentNode = dstDoc.root().entityHandle();
+  std::vector<xml::XMLNode> doctypes;
+  for (const xml::XMLNode& oldNode : oldNodes) {
+    if (oldNode.type() == xml::XMLNode::Type::DocType) {
+      doctypes.push_back(oldNode);
     }
+    state.changes.push_back(TreeChange::RemoveNode(documentNode, oldNode.entityHandle()));
+  }
+  std::size_t nextDoctype = 0;
+  for (const xml::XMLNode& newNode : newNodes) {
+    const bool sameDoctype = newNode.type() == xml::XMLNode::Type::DocType &&
+                             nextDoctype < doctypes.size() &&
+                             doctypes[nextDoctype].value() == newNode.value();
+    const Entity node = sameDoctype ? doctypes[nextDoctype++].entityHandle().entity()
+                                    : CreateNodeOfType(dstDoc, newNode, state);
+    state.changes.push_back(
+        TreeChange::InsertNode(documentNode, EntityHandle(dstDoc.registry(), node), reference));
+  }
+  return true;
+}
+
+/// Add the changes from the nodes in front of the root element to those of \p parsed to \p state.
+void DiffPrologNodes(const SourceViewImpl& impl, xml::XMLDocument& dstDoc,
+                     const xml::XMLDocument& parsed, PendingCommitState& state) {
+  const std::vector<xml::XMLNode> oldNodes =
+      CollectPrologNodes(dstDoc.root(), impl.rootEntity(), false);
+  const std::vector<xml::XMLNode> newNodes = CollectPrologNodes(parsed.root(), entt::null, true);
+  if (!DiffNodesOutsideRoot(dstDoc, oldNodes, newNodes,
+                            EntityHandle(dstDoc.registry(), impl.rootEntity()), state)) {
+    return;
+  }
+  const auto isInstruction = [](const xml::XMLNode& node) {
+    return node.type() == xml::XMLNode::Type::ProcessingInstruction;
+  };
+  state.changesPrologInstructions =
+      std::ranges::any_of(oldNodes, isInstruction) || std::ranges::any_of(newNodes, isInstruction);
+}
+
+/// The comments, instructions and document type declarations behind \p root.
+std::vector<xml::XMLNode> CollectEpilogNodes(const xml::XMLNode& root) {
+  std::vector<xml::XMLNode> nodes;
+  for (std::optional<xml::XMLNode> node = root.nextSibling(); node; node = node->nextSibling()) {
+    if (IsTrackedEpilogNode(node->type())) {
+      nodes.push_back(*node);
+    }
+  }
+  return nodes;
+}
+
+/// Add the changes from the nodes behind the root element to those behind \p parsedRoot to
+/// \p state.
+void DiffEpilogNodes(const SourceViewImpl& impl, xml::XMLDocument& dstDoc,
+                     const xml::XMLNode& parsedRoot, PendingCommitState& state) {
+  const std::optional<xml::XMLNode> root =
+      xml::XMLNode::TryCast(EntityHandle(dstDoc.registry(), impl.rootEntity()));
+  if (root.has_value()) {
+    (void)DiffNodesOutsideRoot(dstDoc, CollectEpilogNodes(*root), CollectEpilogNodes(parsedRoot),
+                               EntityHandle(), state);
   }
 }
 
-bool SyncParsedPrologNodes(SourceViewImpl& impl, const xml::XMLDocument& parsedProbe) {
-  SuppressObserverGuard guard(impl);
-  [[maybe_unused]] DocumentWriteAccess access = impl.document.writeAccess();
-  xml::XMLDocument dstDoc =
-      xml::internal::EnsureXMLDocumentFromRegistry(impl.document.handle()->sharedRegistry());
-  xml::XMLNode dstRoot = dstDoc.root();
-  const Entity svgRoot = impl.rootEntity();
-  std::vector<xml::XMLNode> oldProlog = CollectPrologNodes(dstRoot, svgRoot, false);
-  const std::vector<xml::XMLNode> newProlog =
-      CollectPrologNodes(parsedProbe.root(), entt::null, true);
-  if (OutsideRootListsEqual(oldProlog, newProlog)) {
-    return false;
-  }
-  std::vector<xml::XMLNode> existingDoctypes;
-  for (xml::XMLNode& oldNode : oldProlog) {
-    if (oldNode.type() == xml::XMLNode::Type::DocType) {
-      existingDoctypes.push_back(oldNode);
-    }
-    dstRoot.removeChild(oldNode);
-  }
-  const std::optional<xml::XMLNode> refSvg =
-      xml::XMLNode::TryCast(EntityHandle(dstDoc.registry(), svgRoot));
-  bool touchedPi = false;
-  ReinsertPrologNodes(dstDoc, dstRoot, refSvg, newProlog, existingDoctypes, &touchedPi);
-  if (touchedPi || std::ranges::any_of(oldProlog, [](const xml::XMLNode& node) {
-        return node.type() == xml::XMLNode::Type::ProcessingInstruction;
-      })) {
+void UpdatePrologStylesheets(SourceViewImpl& impl, const PendingCommitState& state) {
+  if (state.changesPrologInstructions) {
+    SuppressObserverGuard guard(impl);
+    [[maybe_unused]] DocumentWriteAccess access = impl.document.writeAccess();
     internal::SyncPrologXmlStylesheets(impl.document);
   }
+}
+
+/// Make the changes in \p state, which are all outside of the root element. If they are refused,
+/// \p outResult has the reason.
+bool ChangeNodesOutsideRoot(SourceViewImpl& impl, PendingCommitState& state,
+                            SourceEditResult& outResult) {
+  if (state.changes.empty()) {
+    return true;
+  }
+  {
+    SuppressObserverGuard guard(impl);
+    if (Expected<void, DomError> ok = ExecuteChanges(impl.registry(), state); !ok) {
+      RecordDiagnosticFailure(ErrorInEdit(ok.error().message), outResult);
+      return false;
+    }
+  }
+  UpdatePrologStylesheets(impl, state);
+  ++impl.domMutationCount;
   return true;
 }
 
-bool SyncParsedEpilogNodes(SourceViewImpl& impl, const xml::XMLNode& parsedProbeRoot) {
-  SuppressObserverGuard guard(impl);
-  [[maybe_unused]] DocumentWriteAccess access = impl.document.writeAccess();
+/// As \ref ChangeNodesOutsideRoot, for the nodes in front of the root element in \p parsed.
+bool ChangeProlog(SourceViewImpl& impl, const xml::XMLDocument& parsed,
+                  SourceEditResult& outResult) {
   xml::XMLDocument dstDoc =
       xml::internal::EnsureXMLDocumentFromRegistry(impl.document.handle()->sharedRegistry());
-  xml::XMLNode dstRoot = dstDoc.root();
-  const Entity svgRoot = impl.rootEntity();
-  bool pastSvg = false;
-  std::vector<xml::XMLNode> oldEpilog;
-  for (auto child = dstRoot.firstChild(); child.has_value(); child = child->nextSibling()) {
-    if (child->entityHandle().entity() == svgRoot) {
-      pastSvg = true;
-      continue;
-    }
-    if (pastSvg && IsTrackedEpilogNode(child->type())) {
-      oldEpilog.push_back(*child);
-    }
-  }
-  std::vector<xml::XMLNode> newEpilog;
-  for (auto sibling = parsedProbeRoot.nextSibling(); sibling.has_value();
-       sibling = sibling->nextSibling()) {
-    if (IsTrackedEpilogNode(sibling->type())) {
-      newEpilog.push_back(*sibling);
-    }
-  }
-  if (OutsideRootListsEqual(oldEpilog, newEpilog)) {
-    return false;
-  }
-  for (xml::XMLNode& oldNode : oldEpilog) {
-    dstRoot.removeChild(oldNode);
-  }
-  for (const xml::XMLNode& srcNode : newEpilog) {
-    xml::XMLNode cloned = CreateNodeOfType(dstDoc, srcNode);
-    dstRoot.appendChild(cloned);
-  }
-  return true;
+  PendingCommitState state;
+  DiffPrologNodes(impl, dstDoc, parsed, state);
+  return ChangeNodesOutsideRoot(impl, state, outResult);
+}
+
+/// As \ref ChangeNodesOutsideRoot, for the nodes behind \p parsedRoot.
+bool ChangeEpilog(SourceViewImpl& impl, const xml::XMLNode& parsedRoot,
+                  SourceEditResult& outResult) {
+  xml::XMLDocument dstDoc =
+      xml::internal::EnsureXMLDocumentFromRegistry(impl.document.handle()->sharedRegistry());
+  PendingCommitState state;
+  DiffEpilogNodes(impl, dstDoc, parsedRoot, state);
+  return ChangeNodesOutsideRoot(impl, state, outResult);
 }
 
 bool HasOnlyValidPrologNodes(const xml::XMLNode& docRoot, std::string_view probeTag) {
@@ -2602,10 +2711,10 @@ bool TryApplyPrologEdit(SourceViewImpl& impl, std::size_t docStart, std::size_t 
     RequireWholeText(outResult);
     return false;
   }
-  CopyDoctypeContext(xmlParsed.result().registry(), impl.registry());
-  if (SyncParsedPrologNodes(impl, xmlParsed.result())) {
-    ++impl.domMutationCount;
+  if (!ChangeProlog(impl, xmlParsed.result(), outResult)) {
+    return false;
   }
+  CopyDoctypeContext(xmlParsed.result().registry(), impl.registry());
   const std::size_t oldProlog = impl.prologBytes;
   impl.prologBytes = candidateProlog.size();
   CommitSimpleSourceSlice(impl, 0, oldProlog, candidateProlog, docStart, docEnd, replacement.size(),
@@ -2662,8 +2771,8 @@ bool TryApplyEpilogEdit(SourceViewImpl& impl, std::size_t docStart, std::size_t 
     outResult.diagnostic = ErrorInEdit("Unexpected content after root element");
     return false;
   }
-  if (SyncParsedEpilogNodes(impl, *parsedProbe)) {
-    ++impl.domMutationCount;
+  if (!ChangeEpilog(impl, *parsedProbe, outResult)) {
+    return false;
   }
   const std::size_t oldEnd = impl.sourceText.size();
   impl.epilogBytes = candidateEpilog.size();
@@ -2719,8 +2828,8 @@ bool TryApplyRootClosingEdit(SourceViewImpl& impl, std::size_t docStart, std::si
   }
   const std::optional<xml::XMLNode> parsedProbeRoot =
       UniqueWrapperElement(xmlParsed.result().root(), rootTag);
-  if (parsedProbeRoot.has_value() && SyncParsedEpilogNodes(impl, *parsedProbeRoot)) {
-    ++impl.domMutationCount;
+  if (parsedProbeRoot.has_value() && !ChangeEpilog(impl, *parsedProbeRoot, outResult)) {
+    return false;
   }
   auto& lengths = impl.registry().get<SourceNodeLengths>(impl.rootEntity());
   const std::ptrdiff_t closeDelta = static_cast<std::ptrdiff_t>(*newCloseBytes) -
@@ -2859,9 +2968,7 @@ bool CommitRootOpeningRun(SourceViewImpl& impl, const SiblingRun& run,
     DiffAttributes(dstDoc.registry(), impl.rootEntity(), parsedRoot, state);
     BuildRunDiff(dstDoc, parsedRoot, run, state);
     impl.nodesCompared += state.nodesCompared;
-    if (Expected<void, DomError> ok =
-            donner::components::ExecuteTreeChanges(dstDoc.registry(), state.changes);
-        !ok) {
+    if (Expected<void, DomError> ok = ExecuteChanges(dstDoc.registry(), state); !ok) {
       RecordDiagnosticFailure(ErrorInEdit(ok.error().message), outResult);
       return false;
     }
@@ -3160,15 +3267,6 @@ bool LengthsAddUpAt(const SourceViewImpl& impl, std::size_t docStart, std::size_
   return parent == root && VerifyDirectChildLengthSum(reg, root);
 }
 
-/// Whether the document type declaration is behind the start of the root element. The parser
-/// accepts it there with a warning, and only the text behind it can use its entities.
-bool HasMisplacedDoctype(const SourceViewImpl& impl) {
-  return !impl.doctypeDeclaration.empty() && impl.lengthsValid &&
-         std::string_view(impl.sourceText)
-                 .substr(0, impl.prologBytes)
-                 .find(impl.doctypeDeclaration) == std::string_view::npos;
-}
-
 /// Apply an edit by reading only the text around it. If that is not enough to tell whether the text
 /// is valid, the reason in \p outResult is \ref SourceEditFailureReason::NeedsWholeText.
 bool ApplyResolvedEditCore(SourceViewImpl& impl, std::size_t docStart, std::size_t docEnd,
@@ -3341,10 +3439,11 @@ void ChangeRootPrefix(SourceViewImpl& impl, const xml::XMLQualifiedNameRef& newN
   }
 }
 
-/// Change the root element and its content to \p parsedRoot, which was read from the whole text.
+/// Change the document to \p parsed with the root element \p parsedRoot, read from the whole text.
 /// Every value is compared, so that a new value of an entity reaches all of its references.
-bool ChangeTreeToWholeText(SourceViewImpl& impl, const xml::XMLNode& parsedRoot,
-                           PendingCommitState& state, SourceEditResult& outResult) {
+bool ChangeTreeToWholeText(SourceViewImpl& impl, const xml::XMLDocument& parsed,
+                           const xml::XMLNode& parsedRoot, PendingCommitState& state,
+                           SourceEditResult& outResult) {
   FreeDeferredNodesIfConfigured(impl.registry());
   xml::XMLDocument dstDoc =
       xml::internal::EnsureXMLDocumentFromRegistry(impl.document.handle()->sharedRegistry());
@@ -3358,12 +3457,15 @@ bool ChangeTreeToWholeText(SourceViewImpl& impl, const xml::XMLNode& parsedRoot,
   // INVARIANT: The prefix changes before the attributes, because each change of a namespace
   // declaration looks up the namespace of the root element.
   const xml::XMLQualifiedName oldName = reg.get<TreeComponent>(run.parent).tagName();
+  // INVARIANT: All changes are in one group. A node that goes outside of the root element makes
+  // room for one in it, and the other way around.
+  DiffPrologNodes(impl, dstDoc, parsed, state);
+  DiffEpilogNodes(impl, dstDoc, parsedRoot, state);
   ChangeRootPrefix(impl, parsedRoot.tagName(), state);
   DiffAttributes(reg, run.parent, parsedRoot, state);
   BuildRunDiff(dstDoc, parsedRoot, run, state);
   impl.nodesCompared += state.nodesCompared;
-  if (Expected<void, DomError> ok = donner::components::ExecuteTreeChanges(reg, state.changes);
-      !ok) {
+  if (Expected<void, DomError> ok = ExecuteChanges(reg, state); !ok) {
     RecordDiagnosticFailure(
         ParseDiagnostic::Error(ok.error().message,
                                SourceRange{FileOffset::Offset(0), FileOffset::Offset(0)}),
@@ -3395,13 +3497,12 @@ std::vector<SourceByteDelta> DeltasOfAllDrafts(const SourceViewImpl& impl) {
 }
 
 /// Take \p text, the whole pane text, as the accepted text after the tree was changed to it.
-void StoreWholeText(SourceViewImpl& impl, xml::XMLDocument& parsed, const xml::XMLNode& parsedRoot,
+void StoreWholeText(SourceViewImpl& impl, const xml::XMLDocument& parsed,
                     const PendingCommitState& state, std::string text) {
   Registry& reg = impl.registry();
   StoreUpdatedLengths(reg, state);
   CopyDoctypeContext(parsed.registry(), reg);
-  (void)SyncParsedPrologNodes(impl, parsed);
-  (void)SyncParsedEpilogNodes(impl, parsedRoot);
+  UpdatePrologStylesheets(impl, state);
   impl.sourceText = std::move(text);
   impl.updateDoctypeDeclaration();
   impl.drafts.clear();
@@ -3446,11 +3547,12 @@ bool TryAcceptAllDrafts(SourceViewImpl& impl, SourceEditResult& outResult) {
       FindRootOfWholeText(impl, parsed.result(), outResult);
   PendingCommitState state;
   ModelHookDiagnostic hookDiagnostic(impl.registry());
-  if (!parsedRoot.has_value() || !ChangeTreeToWholeText(impl, *parsedRoot, state, outResult)) {
+  if (!parsedRoot.has_value() ||
+      !ChangeTreeToWholeText(impl, parsed.result(), *parsedRoot, state, outResult)) {
     return false;
   }
   std::vector<SourceByteDelta> deltas = DeltasOfAllDrafts(impl);
-  StoreWholeText(impl, parsed.result(), *parsedRoot, state, std::move(text));
+  StoreWholeText(impl, parsed.result(), state, std::move(text));
   ProjectWholeText(impl, state, deltas, hookDiagnostic, outResult);
   for (SourceByteDelta& delta : deltas) {
     impl.appendPendingByteDelta(std::move(delta));
@@ -4000,6 +4102,12 @@ bool ValidateAcceptedDocumentEdit(const SourceViewImpl& impl, std::size_t curren
     result.diagnostic = ErrorInEdit("Document edit range is out of bounds");
     return false;
   }
+  if (impl.drafts.overlaps(docStart, docEnd)) {
+    result.refused = true;
+    result.failureReason = SourceEditFailureReason::OverlapsDraft;
+    result.diagnostic = ErrorInEdit("The text to change is part of text that is not valid");
+    return false;
+  }
   const std::size_t removed = docEnd - docStart;
   const std::size_t newDocSize = impl.sourceText.size() - removed + replacement.size();
   const std::size_t newPaneSize = currentPaneSize - removed + replacement.size();
@@ -4026,17 +4134,39 @@ void PlaceErrorAtDocumentEdit(const SourceDraftList& drafts, std::size_t docStar
   }
 }
 
-void RewindPendingByteDeltas(SourceViewImpl& impl, std::size_t prevSize, bool prevOverflowed) {
-  if (prevOverflowed || impl.pendingByteDeltasOverflowed) {
-    return;
+/// Keeps the deltas that nobody has read yet, and drops those that are added in this scope. A new
+/// delta can be joined to an old one, so the old ones have to be away.
+class DropNewByteDeltas {
+public:
+  explicit DropNewByteDeltas(SourceViewImpl& impl)
+      : impl_(impl),
+        deltas_(std::exchange(impl.pendingByteDeltas, {})),
+        bytes_(std::exchange(impl.pendingByteDeltasBytes, 0)),
+        overflowed_(std::exchange(impl.pendingByteDeltasOverflowed, false)) {}
+
+  DropNewByteDeltas(const DropNewByteDeltas&) = delete;
+  DropNewByteDeltas& operator=(const DropNewByteDeltas&) = delete;
+
+  ~DropNewByteDeltas() {
+    impl_.pendingByteDeltas = std::move(deltas_);
+    impl_.pendingByteDeltasBytes = bytes_;
+    impl_.pendingByteDeltasOverflowed = overflowed_;
   }
-  for (std::size_t i = prevSize; i < impl.pendingByteDeltas.size(); ++i) {
-    const SourceByteDelta& delta = impl.pendingByteDeltas[i];
-    const std::size_t bytes = delta.newText.size() + delta.oldText.size();
-    impl.pendingByteDeltasBytes =
-        impl.pendingByteDeltasBytes >= bytes ? impl.pendingByteDeltasBytes - bytes : 0;
-  }
-  impl.pendingByteDeltas.resize(prevSize);
+
+private:
+  SourceViewImpl& impl_;
+  std::vector<SourceByteDelta> deltas_;
+  std::size_t bytes_;
+  bool overflowed_;
+};
+
+/// Apply an edit of the accepted text while \p impl has no drafts. No delta is recorded.
+bool ApplyWithoutByteDelta(SourceViewImpl& impl, std::size_t docStart, std::size_t docEnd,
+                           std::string_view replacement, SourceEditResult& result) {
+  DropNewByteDeltas dropDeltas(impl);
+  return ApplyResolvedEdit(impl, docStart, docEnd, replacement,
+                           /*insertBeforePointDraft=*/false, result) ||
+         ApplyWithWholeText(impl, docStart, docEnd, replacement, result);
 }
 
 bool IsAcceptedDocumentNoOp(const SourceViewImpl& impl, std::size_t docStart, std::size_t docEnd,
@@ -4116,24 +4246,20 @@ SourceEditResult SourceView::applyAcceptedDocumentEdit(std::size_t docStart, std
     result.accepted = true;
     return result;
   }
+  // INVARIANT: The edit changes the source text, and \p replacement can be a part of it.
+  std::string newText(replacement);
   std::string oldSlice = impl_->sourceText.substr(docStart, docEnd - docStart);
-  const std::size_t prevDeltasSize = impl_->pendingByteDeltas.size();
-  const bool prevDeltasOverflowed = impl_->pendingByteDeltasOverflowed;
   SourceDraftList savedDrafts = std::move(impl_->drafts);
   impl_->drafts.clear();
-  const bool applied = ApplyResolvedEdit(*impl_, docStart, docEnd, replacement,
-                                         /*insertBeforePointDraft=*/false, result) ||
-                       ApplyWithWholeText(*impl_, docStart, docEnd, replacement, result);
-  if (applied) {
+  if (ApplyWithoutByteDelta(*impl_, docStart, docEnd, newText, result)) {
     const std::size_t paneStart = savedDrafts.documentToPaneOffset(docStart);
-    savedDrafts.shiftAfterDocumentEdit(docStart, docEnd - docStart, replacement.size());
-    savedDrafts.shiftDiagnosticsAfterPaneEdit(paneStart, docEnd - docStart, replacement.size());
+    savedDrafts.shiftAfterDocumentEdit(docStart, docEnd - docStart, newText.size());
+    savedDrafts.shiftDiagnosticsAfterPaneEdit(paneStart, docEnd - docStart, newText.size());
     MoveDiagnosticToPane(savedDrafts, result);
-    RewindPendingByteDeltas(*impl_, prevDeltasSize, prevDeltasOverflowed);
     impl_->appendPendingByteDelta(SourceByteDelta{.start = docStart,
                                                   .paneStart = paneStart,
                                                   .oldLength = docEnd - docStart,
-                                                  .newText = std::string(replacement),
+                                                  .newText = std::move(newText),
                                                   .oldText = std::move(oldSlice)});
   } else {
     result.accepted = false;
