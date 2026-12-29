@@ -664,6 +664,7 @@ void EmptyValueOfParentLeftByText(Registry& registry, Entity node, Entity newPar
   }
   for (Entity child = registry.get<TreeComponent>(parent).firstChild(); child != entt::null;
        child = registry.get<TreeComponent>(child).nextSibling()) {
+    ++registry.ctx().get<TreeMutationContext>().textSiblingsRead;
     if (child != node && IsTextEntity(registry, child)) {
       return;
     }

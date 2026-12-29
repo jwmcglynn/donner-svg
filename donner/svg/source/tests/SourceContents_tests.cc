@@ -17,6 +17,7 @@
 
 #include "donner/base/tests/DomErrorTestUtils.h"
 #include "donner/base/xml/XMLNode.h"
+#include "donner/base/xml/components/TreeMutationContext.h"
 #include "donner/css/Selector.h"
 #include "donner/css/Stylesheet.h"
 #include "donner/svg/SVGDocument.h"
@@ -413,6 +414,66 @@ INSTANTIATE_TEST_SUITE_P(Rules, RuleReuseTest,
                          [](const testing::TestParamInfo<RuleReuseCase>& info) {
                            return info.param.name;
                          });
+
+std::string Repeated(std::string_view text, std::size_t count) {
+  std::string result;
+  for (std::size_t i = 0; i < count; ++i) {
+    result += text;
+  }
+  return result;
+}
+
+/// Edits that remove many texts from one parent.
+struct ManyTextsCase {
+  std::string name;
+  std::string tag;       ///< Tag name of the element `#t`.
+  std::string before;    ///< Source that is repeated in front of \ref repeated.
+  std::string repeated;  ///< Source that is repeated in the element `#t`.
+  void (*edit)(SVGDocument& document);
+
+  friend std::ostream& operator<<(std::ostream& os, const ManyTextsCase& param) {
+    return os << param.name;
+  }
+};
+
+class ManyTextsTest : public testing::TestWithParam<ManyTextsCase> {};
+
+TEST_P(ManyTextsTest, ReadsEachSiblingAFewTimes) {
+  for (const std::size_t count : {std::size_t(100), std::size_t(400)}) {
+    SCOPED_TRACE(testing::Message() << count << " repetitions");
+    SourceView view =
+        OpenView(InSvg("<" + GetParam().tag + " id=\"t\">" + Repeated(GetParam().before, count) +
+                       Repeated(GetParam().repeated, count) + "</" + GetParam().tag + ">"));
+    const auto& mutations =
+        view.document().registry().ctx().get<donner::components::TreeMutationContext>();
+    const std::uint64_t readBefore = mutations.textSiblingsRead;
+
+    GetParam().edit(view.document());
+
+    EXPECT_THAT(mutations.textSiblingsRead - readBefore, Le(10 * count));
+    EXPECT_THAT(DifferencesFromFreshParse(view, 0), IsEmpty());
+  }
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    Edits, ManyTextsTest,
+    testing::Values(
+        ManyTextsCase{"NewContent", "text", "", "word<tspan/>",
+                      [](SVGDocument& document) {
+                        EXPECT_THAT(Find(document, "#t").setTextContent("new"), Succeeds());
+                        EXPECT_THAT(Find(document, "#t").textContent(), Eq("new"));
+                      }},
+        ManyTextsCase{"NoContent", "text", "", "word<tspan/>",
+                      [](SVGDocument& document) {
+                        EXPECT_THAT(Find(document, "#t").setTextContent(""), Succeeds());
+                        EXPECT_THAT(Find(document, "#t").textContent(), Eq(""));
+                      }},
+        ManyTextsCase{"RemovedLinesBehindOtherElements", "g", "<a/>", "\n<tspan/>",
+                      [](SVGDocument& document) {
+                        EXPECT_TRUE(
+                            document.removeElements(document.querySelectorAll("tspan")).applied);
+                      }}),
+    [](const testing::TestParamInfo<ManyTextsCase>& info) { return info.param.name; });
 
 }  // namespace
 }  // namespace donner::svg::source
