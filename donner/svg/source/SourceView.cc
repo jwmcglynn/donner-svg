@@ -230,15 +230,20 @@ struct LengthAssigner {
     cursorNext = nextXmlSibling(dataRun.back());
     // INVARIANT: References next to text belong to the text, so the nodes from them have no bytes.
     passEntityExpandedNodes();
-    // INVARIANT: No text can be left here, or it would be taken for the next element.
     if (allowEntityExpanded && !textBehindReference) {
-      while (isDataNode(nextInOpenElement())) {
-        zeroLengthsRecursive(cursorNext);
-        cursorNext = nextXmlSibling(cursorNext);
-        passEntityExpandedNodes();
-      }
+      passRemainingText();
     }
     popToNextSibling();
+  }
+
+  /// Give the text nodes that are left in front of the next markup no bytes, and go behind them.
+  /// Otherwise they would be taken for the next element.
+  void passRemainingText() {
+    while (isDataNode(nextInOpenElement())) {
+      zeroLengthsRecursive(cursorNext);
+      cursorNext = nextXmlSibling(cursorNext);
+      passEntityExpandedNodes();
+    }
   }
 
   /// Whether \p token, text of the source behind a reference, starts another text node than the
@@ -1430,6 +1435,20 @@ void EnsureXmlNodesForReplacementSubtree(xml::XMLDocument& xmlDoc, const SVGElem
   }
 }
 
+namespace {
+
+/// The first sibling behind \p entity that is not in \p excluded, or an empty handle.
+EntityHandle NextSiblingOutside(Registry& reg, Entity entity,
+                                const std::unordered_set<Entity>& excluded) {
+  Entity next = reg.get<TreeComponent>(entity).nextSibling();
+  while (next != entt::null && excluded.contains(next)) {
+    next = reg.get<TreeComponent>(next).nextSibling();
+  }
+  return next == entt::null ? EntityHandle() : EntityHandle(reg, next);
+}
+
+}  // namespace
+
 Expected<void, DomError> SourceView::replaceElements(
     std::span<const ElementReplacement> replacements) {
   std::optional<DocumentWriteAccess> access = WriteAccessUnlessReading(*impl_->document.handle());
@@ -1465,11 +1484,8 @@ Expected<void, DomError> SourceView::replaceElements(
   }
   for (const ElementReplacement& entry : replacements) {
     EnsureXmlNodesForReplacementSubtree(xmlDoc, entry.replacement);
-    Entity next = reg.get<TreeComponent>(entry.original.entityHandle().entity()).nextSibling();
-    while (next != entt::null && originalEntities.contains(next)) {
-      next = reg.get<TreeComponent>(next).nextSibling();
-    }
-    const EntityHandle nextRef = next == entt::null ? EntityHandle() : EntityHandle(reg, next);
+    const EntityHandle nextRef =
+        NextSiblingOutside(reg, entry.original.entityHandle().entity(), originalEntities);
     group.push_back(donner::components::TreeChange::InsertNode(
         entry.parent.entityHandle(), entry.replacement.entityHandle(), nextRef));
     insertions.push_back(

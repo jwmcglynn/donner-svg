@@ -1963,11 +1963,18 @@ bool NeedsEmptyText(const SourceViewImpl& impl, const SiblingRun& run,
           }));
 }
 
+/// Whether the lengths that \p state stored for the nodes in \p run are complete and fit together.
+bool HasCompleteLengths(const SourceViewImpl& impl, const SiblingRun& run,
+                        const PendingCommitState& state) {
+  const Registry& reg = impl.registry();
+  return VerifyDirectChildLengthSum(reg, run.parent) &&
+         UpdatedEntitiesHaveValidChildSums(reg, state) && !NeedsEmptyText(impl, run, state);
+}
+
 void FinalizeParentLengthsAfterRun(SourceViewImpl& impl, const SiblingRun& run,
                                    const PendingCommitState& state, bool hasUnlocatedElement) {
   Registry& reg = impl.registry();
-  if (!hasUnlocatedElement && VerifyDirectChildLengthSum(reg, run.parent) &&
-      UpdatedEntitiesHaveValidChildSums(reg, state) && !NeedsEmptyText(impl, run, state)) {
+  if (!hasUnlocatedElement && HasCompleteLengths(impl, run, state)) {
     if (impl.hasEntityExpandedElements) {
       impl.hasEntityExpandedElements = RegistryHasEntityExpandedNodes(reg, impl.rootEntity());
     }
