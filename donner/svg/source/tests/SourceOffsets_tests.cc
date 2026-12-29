@@ -184,6 +184,75 @@ INSTANTIATE_TEST_SUITE_P(
             "InTheNextElement", {"r=\"2\"", "r=\"2\" class=\"new\""}, "circle + circle", "new"}),
     [](const testing::TestParamInfo<AcceptedEditCase>& info) { return info.param.name; });
 
+/// The text of a draft replaces accepted text, so an edit of that text has no place in the pane.
+TEST(SourceOffsets, AcceptedEditOverADraftIsRefused) {
+  SourceView view = OpenView(InSvg(kContent));
+  EXPECT_THAT(ApplyToPane(view, {"r=\"1\"", "r=100"}), IsSyntaxDraft());
+  (void)view.takePendingByteDeltas();
+  const ViewState before = StateOf(view);
+  for (const std::string_view changed :
+       {"r=\"1\"", "<circle r=\"1\"/>", "<g id=\"g\"><circle r=\"1\"/><circle r=\"2\"/></g>"}) {
+    SCOPED_TRACE(changed);
+    const std::size_t start = view.sourceText().find(changed);
+    const SourceEditResult result =
+        view.applyAcceptedDocumentEdit(start, start + changed.size(), "");
+    EXPECT_TRUE(result.refused);
+    EXPECT_THAT(result, Not(IsAccepted()));
+    EXPECT_THAT(result.failureReason, Eq(SourceEditFailureReason::OverlapsDraft));
+    EXPECT_TRUE(result.diagnostic.has_value());
+    EXPECT_THAT(StateOf(view), Eq(before));
+  }
+  EXPECT_THAT(view.takePendingByteDeltas(), IsEmpty());
+  EXPECT_THAT(ApplyToPane(view, {"r=100", "r=\"100\""}), IsAccepted());
+}
+
+/// The new text can be a part of the text that the edit changes.
+TEST(SourceOffsets, AcceptedEditWithAPartOfTheSourceText) {
+  const std::string source = InSvg("<a/><b class=\"long enough to move the text\"/><c/>");
+  const TextEdit edit{"<a/>", "<b class=\"long enough to move the text\"/>"};
+  SourceView view = OpenView(source);
+  const std::string_view text = view.sourceText();
+  const std::size_t start = text.find(edit.needle);
+  const std::string_view repeated = text.substr(text.find("<b"), edit.replacement.size());
+
+  EXPECT_THAT(view.applyAcceptedDocumentEdit(start, start + edit.needle.size(), repeated),
+              IsAccepted());
+
+  EXPECT_THAT(view.sourceText(), Eq(ApplyToText(source, edit)));
+  const std::vector<SourceByteDelta> deltas = view.takePendingByteDeltas();
+  ASSERT_THAT(deltas, testing::SizeIs(1));
+  EXPECT_THAT(deltas.front().newText, Eq(edit.replacement));
+}
+
+/// The content of an element that gets two insertions, one behind the other.
+class RepeatedAcceptedInsertionTest : public testing::TestWithParam<std::string> {};
+
+/// Whoever reads the changes only after the second insertion gets each text once.
+TEST_P(RepeatedAcceptedInsertionTest, IsReportedOnce) {
+  const std::string source = InSvg(GetParam());
+  SourceView view = OpenView(source);
+  std::size_t place = source.find("</g>");
+  for (const std::string_view added : {"<a/>", "<b/>"}) {
+    EXPECT_THAT(view.applyAcceptedDocumentEdit(place, place, added), IsAccepted());
+    place += added.size();
+  }
+  EXPECT_THAT(view.sourceText(), Eq(ApplyToText(source, {"</g>", "<a/><b/></g>"})));
+
+  std::string replayed = source;
+  for (const SourceByteDelta& delta : view.takePendingByteDeltas()) {
+    EXPECT_THAT(replayed.substr(delta.start, delta.oldLength), Eq(delta.oldText));
+    replayed.replace(delta.start, delta.oldLength, delta.newText);
+  }
+  EXPECT_THAT(replayed, Eq(view.sourceText()));
+}
+
+INSTANTIATE_TEST_SUITE_P(Contents, RepeatedAcceptedInsertionTest,
+                         testing::Values("<g></g>", "<g><c/></g>", "<g>text</g>"),
+                         [](const testing::TestParamInfo<std::string>& info) {
+                           constexpr std::string_view kNames[] = {"Empty", "Element", "Text"};
+                           return std::string(kNames[info.index]);
+                         });
+
 TEST(SourceOffsets, AcceptedEditOutsideOfTheTextIsRefused) {
   SourceView view = OpenView(InSvg(kContent));
   const ViewState before = StateOf(view);
