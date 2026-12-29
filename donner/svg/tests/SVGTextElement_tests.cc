@@ -1727,8 +1727,8 @@ Vector2d StartOfChar(SVGDocument& document, long index) {
       document.querySelector("#t")->cast<SVGTextElement>().getStartPositionOfChar(index));
 }
 
-// U+000B and U+000C have the BK line breaking class too. XML cannot hold them, so only text that the
-// DOM changes has them.
+// U+000B and U+000C have the BK line breaking class too. XML cannot hold them, so only text that
+// the DOM changes has them.
 TEST(SVGTextElementPublicApiTests, ControlCharactersSetThroughTheDomStartANewLine) {
   DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
   for (const std::string_view content : {"A\vB", "A\fB"}) {
