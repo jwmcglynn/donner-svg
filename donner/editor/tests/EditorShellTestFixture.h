@@ -655,7 +655,8 @@ public:
   }
 
   static void StageBrowserSave(EditorShell& shell) {
-    shell.browserSavedSource_ = std::string(shell.app_.document().sourceText());
+    shell.browserSavedSource_ = shell.textEditor_.getText();
+    shell.browserSaveHadDrafts_ = shell.app_.document().hasDrafts();
     shell.browserSaveSessionId_ = shell.documentSessionId_;
     shell.browserSavedFrameVersion_ = shell.app_.document().currentFrameVersion();
   }

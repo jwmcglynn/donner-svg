@@ -1318,6 +1318,92 @@ TEST(EditorShellTest, Utf16FileKeepsItsEncodingThroughSaveReopenAndRevert) {
   }
 }
 
+TEST(EditorShellTest, RevertAfterASaveWithDraftsRestoresTheSavedTextAndItsDrafts) {
+  gui::EditorWindow& window = AcquireReusableHiddenWindow();
+  if (!window.valid()) {
+    GTEST_SKIP() << "GL-backed hidden editor window is unavailable on this host";
+  }
+  for (const bool inBrowser : {false, true}) {
+    SCOPED_TRACE(inBrowser ? "browser save" : "native save");
+    EditorShell shell(window, OptionsWithSource(kTypingSvg, "first.svg"));
+    ASSERT_TRUE(shell.valid());
+    EditorApp& app = EditorShellTestAccess::App(shell);
+    TypeBefore(shell, "</svg>", "<x y");
+    PauseTyping(shell);
+    TypeBefore(shell, "<text id=\"first\"", "<a b");
+    PauseTyping(shell);
+    const std::string saved = EditorShellTestAccess::Source(shell).getText();
+    const auto drafts = [&app] { return app.document().sourceView().drafts().entries().size(); };
+    ASSERT_THAT(drafts(), testing::Eq(2u));
+
+    if (inBrowser) {
+      EditorShellTestAccess::StageBrowserSave(shell);
+      EditorShellTestAccess::CompleteBrowserSave(shell);
+    } else {
+      std::string error;
+      ASSERT_TRUE(EditorShellTestAccess::TrySavePath(
+          shell, TempPathForTest("saved_with_drafts.svg").string(), &error))
+          << error;
+    }
+    ASSERT_FALSE(app.isDirty());
+
+    for (const bool repairFirst : {false, true}) {
+      SCOPED_TRACE(repairFirst ? "a draft was repaired" : "both drafts are there");
+      SelectTool tool;
+      tool.onMouseDown(app, Vector2d(20.0, 60.0), MouseModifiers{});
+      tool.onMouseMove(app, Vector2d(45.0, 60.0), /*buttonHeld=*/true);
+      tool.onMouseUp(app, Vector2d(45.0, 60.0));
+      FinishCanvasEdit(shell, tool);
+      ASSERT_THAT(app.document().sourceText(), testing::HasSubstr("translate(25)"));
+      if (repairFirst) {
+        ASSERT_NO_FATAL_FAILURE(ReplaceInSourcePane(shell, "<x y", ""));
+        PauseTyping(shell);
+        ASSERT_THAT(drafts(), testing::Eq(1u));
+      }
+      ASSERT_TRUE(app.isDirty());
+
+      EditorShellTestAccess::RequestRevert(shell);
+      ExpectPane(shell, saved);
+      EXPECT_THAT(app.document().sourceText(), testing::Eq(kTypingSvg));
+      EXPECT_THAT(drafts(), testing::Eq(2u));
+      EXPECT_THAT(app.document().lastParseError(), testing::Ne(std::nullopt))
+          << "the drafts are still broken";
+      EXPECT_THAT(app.cleanSourceText(), testing::Eq(saved));
+      EXPECT_FALSE(app.isDirty());
+    }
+
+    // The restored drafts are drafts like the typed ones, so they can be repaired one by one.
+    ASSERT_NO_FATAL_FAILURE(ReplaceInSourcePane(shell, "<a b", ""));
+    PauseTyping(shell);
+    EXPECT_THAT(drafts(), testing::Eq(1u));
+    ASSERT_NO_FATAL_FAILURE(ReplaceInSourcePane(shell, "<x y", ""));
+    PauseTyping(shell);
+    ExpectPane(shell, kTypingSvg);
+    EXPECT_FALSE(app.document().hasDrafts());
+  }
+}
+
+TEST(EditorShellTest, RevertThatFailsSaysSoAndChangesNothing) {
+  gui::EditorWindow& window = AcquireReusableHiddenWindow();
+  if (!window.valid()) {
+    GTEST_SKIP() << "GL-backed hidden editor window is unavailable on this host";
+  }
+  EditorShell shell(window, OptionsWithSource(kTypingSvg));
+  ASSERT_TRUE(shell.valid());
+  EditorApp& app = EditorShellTestAccess::App(shell);
+  app.setCleanSourceText("<svg");
+  app.markDirty();
+  const std::uint64_t diagnostics = app.document().parseDiagnosticsRevision();
+
+  EditorShellTestAccess::RequestRevert(shell);
+  EXPECT_THAT(app.saveWarning(), testing::HasSubstr("Cannot revert"));
+  EXPECT_THAT(app.document().parseDiagnosticsRevision(), testing::Eq(diagnostics))
+      << "the error has positions of a text that is not in the pane";
+  EXPECT_THAT(app.document().lastParseError(), testing::Eq(std::nullopt));
+  ExpectPane(shell, kTypingSvg);
+  EXPECT_TRUE(app.isDirty());
+}
+
 TEST(EditorShellTest, RevertDoesNotWaitForDocumentWriter) {
   gui::EditorWindow& window = AcquireReusableHiddenWindow();
   if (!window.valid()) {
