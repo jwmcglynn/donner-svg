@@ -21,6 +21,7 @@
 #include "donner/svg/SVGWriter.h"
 #include "donner/svg/source/SourceView.h"
 #include "donner/svg/source/tests/SourceViewTestUtils.h"
+#include "donner/svg/tests/ParserTestUtils.h"
 
 namespace donner::svg::source {
 namespace {
@@ -44,7 +45,7 @@ struct TypeCase {
 
 template <typename ElementT>
 TypeCase CaseOf() {
-  TypeCase result{.tag = std::string(ElementT::Tag), .type = ElementT::Type};
+  TypeCase result{.tag = std::string(ElementT::Tag), .type = TypeInThisBuild(ElementT::Type)};
   if constexpr (requires { ElementT::IsExperimental; }) {
     result.experimental = ElementT::IsExperimental;
   }

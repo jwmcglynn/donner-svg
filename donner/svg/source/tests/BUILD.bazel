@@ -550,6 +550,7 @@ donner_cc_test(
     srcs = [
         "SourceElementTypes_tests.cc",
     ],
+    variants = ["tiny"],
     deps = [
         ":source_view_test_utils",
         "//donner/base",
@@ -558,6 +559,7 @@ donner_cc_test(
         "//donner/svg",
         "//donner/svg:svg_writer",
         "//donner/svg/source:source_view",
+        "//donner/svg/tests:parser_test_utils",
         "@com_google_gtest//:gtest_main",
     ],
 )
