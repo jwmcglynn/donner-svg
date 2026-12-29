@@ -11,7 +11,7 @@
 #include "donner/base/Mutex.h"
 #include "donner/base/VectorMap.h"
 #include "donner/svg/components/ParsedPayloadResourceBudget.h"
-#include "donner/svg/components/filter/FilterComponent.h"
+#include "donner/svg/components/filter/FilterSupport.h"
 #include "donner/svg/components/resources/ImageComponent.h"
 
 namespace donner::svg::components {
@@ -20,7 +20,8 @@ namespace {
 constexpr size_t kMaximumFamilies = 64;
 constexpr size_t kMaximumGraphWork = 128 * 1024;
 
-// Only admission metadata is protected. Registry traversal and parser callbacks stay outside.
+/// Protects only the data of the admissions, including the part in the context of a `Registry`. Do
+/// not traverse a `Registry` or call the parser under it.
 Mutex& AdmissionMutex() {
   static Mutex mutex;
   return mutex;
@@ -203,27 +204,9 @@ bool SubDocumentAdmission::CollectChildren(Snapshot& snapshot, Registry& registr
       return false;
     }
   }
-  return CollectFilterChildren(snapshot, registry, children);
-}
-
-bool SubDocumentAdmission::CollectFilterChildren(Snapshot& snapshot, Registry& registry,
-                                                 std::vector<SVGDocumentHandle>& children) {
-  for (const auto& [entity, filter] : registry.view<ComputedFilterComponent>().each()) {
-    if (!snapshot.step()) {
-      return false;
-    }
-    for (const auto& node : filter.filterGraph.nodes) {
-      if (!snapshot.step()) {
-        return false;
-      }
-      if (const auto* image = std::get_if<filter_primitive::Image>(&node.primitive)) {
-        if (!AppendChild(snapshot, image->svgSubDocument, children)) {
-          return false;
-        }
-      }
-    }
-  }
-  return true;
+  return VisitFilterImageDocuments(
+      registry, [&] { return snapshot.step(); },
+      [&](const SVGDocumentHandle& document) { return AppendChild(snapshot, document, children); });
 }
 
 bool SubDocumentAdmission::Visit(Snapshot& snapshot, Registry& registry,
@@ -240,8 +223,8 @@ bool SubDocumentAdmission::Visit(Snapshot& snapshot, Registry& registry,
   const size_t index = snapshot.nodes.size();
   std::vector<SVGDocumentHandle> children;
   {
-    // Released before the walk waits for a child: another walk may enter the same documents in the
-    // opposite order.
+    // INVARIANT: Release the access before the walk waits for a child. Another walk can enter the
+    // same documents in the opposite order, and both would wait forever.
     std::optional<DocumentWriteAccess> access;
     if (document) {
       access.emplace(*document);
@@ -410,7 +393,9 @@ struct SubDocumentAdmission::Transaction {
 bool SubDocumentAdmission::Apply(
     Snapshot& snapshot, const std::vector<std::shared_ptr<SubDocumentAdmissionState>>& states,
     Reservation* reservation, SubDocumentAdmissionState* initialRoot) {
-  // These containers release their strong references only after the lock leaves scope.
+  // INVARIANT: Declare this before the lock, so that its references are released after it. The
+  // destructor of a lease takes the same lock, so releasing the last reference under it would
+  // deadlock.
   Transaction transaction;
   transaction.flowing.resize(snapshot.nodes.size());
   transaction.flowing.front() = states;
@@ -573,7 +558,6 @@ std::vector<uint64_t> SubDocumentAdmission::fingerprint(const SVGDocumentHandle&
     return result;
   }
   const DocumentReadAccess access(*document);
-  // The admitted document's own size, as its admission charged it.
   Registry& registry = document->registry();
   const auto* payload = registry.ctx().find<ParsedPayloadResourceBudget>();
   result.push_back(registry.storage<Entity>().size());

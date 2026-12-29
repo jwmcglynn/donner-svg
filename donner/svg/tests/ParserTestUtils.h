@@ -2,6 +2,7 @@
 
 #include <gmock/gmock.h>
 
+#include "donner/svg/ElementType.h"
 #include "donner/svg/SVGDocument.h"
 #include "donner/svg/SVGElement.h"
 #include "donner/svg/parser/SVGParser.h"
@@ -14,6 +15,23 @@ static constexpr Vector2i kTestSvgDefaultSize = {16, 16};
 
 SVGDocument instantiateSubtree(std::string_view str, const parser::SVGParser::Options& options = {},
                                const Vector2i& size = kTestSvgDefaultSize);
+
+/// The type of an element that is created as \p type, which is \ref ElementType::Unknown for the
+/// filter elements in a build without filters.
+ElementType TypeInThisBuild(ElementType type);
+
+/// Whether this build has filter elements.
+inline bool BuildHasFilters() {
+  return TypeInThisBuild(ElementType::Filter) == ElementType::Filter;
+}
+
+/// Skips the current test in a build without filters.
+#define DONNER_SKIP_UNLESS_FILTERS_BUILT_IN()      \
+  do {                                             \
+    if (!::donner::svg::BuildHasFilters()) {       \
+      GTEST_SKIP() << "This build has no filters"; \
+    }                                              \
+  } while (false)
 
 template <typename ElementT = SVGElement>
 struct ParsedFragment {

@@ -66,6 +66,7 @@
 #include "donner/svg/resources/ResourceLoaderInterface.h"
 #include "donner/svg/resources/UrlLoader.h"
 #include "donner/svg/source/SourceView.h"
+#include "donner/svg/tests/ParserTestUtils.h"
 #include "donner/svg/text/TextEngine.h"
 #include "donner/svg/text/tests/TextTierTestUtils.h"
 
@@ -1635,6 +1636,10 @@ TEST(RendererPublicApiTest, ExternalUsePercentageFollowsTheNestedViewport) {
   const RendererBitmap expected = NormalizeSnapshot(expectedRenderer.takeSnapshot());
   for (const Case& testCase : cases) {
     SCOPED_TRACE(testCase.description);
+    if (testCase.description == "feImage" &&
+        !ActiveRendererSupportsFeature(RendererBackendFeature::FilterEffects)) {
+      continue;
+    }
     const ExternalUseRenderResult actual =
         RenderExternalUse(document(testCase.content),
                           R"svg(<svg xmlns="http://www.w3.org/2000/svg">
@@ -1682,6 +1687,10 @@ TEST(RendererPublicApiTest, ExternalUsePercentageFollowsTheInstance) {
   ASSERT_THAT(expected.pixels, testing::Contains(testing::Ne(0))) << "nothing is drawn";
   for (const Case& testCase : kCases) {
     SCOPED_TRACE(testCase.description);
+    if (testCase.description == "feImage" &&
+        !ActiveRendererSupportsFeature(RendererBackendFeature::FilterEffects)) {
+      continue;
+    }
     const ExternalUseRenderResult actual = RenderExternalUse(
         document(std::string(testCase.open) + R"svg(<use href="#a" width="40" height="40"/>)svg" +
                  std::string(testCase.close)),
@@ -5762,6 +5771,7 @@ TEST(RendererPublicApiTest, ManyOccurrencesOfOneHostKeepTheLendingFastPath) {
 // A bounds query between frames measures external text with the host's fonts as they are then,
 // not the overlay the last frame built: here the host's face is edited after a frame.
 TEST(RendererPublicApiTest, BoundsQueryAfterAFrameBuildsTheHostsCurrentFonts) {
+  DONNER_SKIP_UNLESS_FILTERS_BUILT_IN();
   DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
   SharedDocuments shared({{"external.svg", std::string(kHostFaceResource)}});
   SVGDocument document = shared.parse(
@@ -6344,6 +6354,7 @@ TEST(RendererPublicApiTest, FrameResourceScopeKeepsOffscreenAndRootSurfaceCharge
 }
 
 TEST(RendererPublicApiTest, FrameResourceScopeSharesFilterPreparationAcrossIndependentDrivers) {
+  DONNER_SKIP_UNLESS_FILTERS_BUILT_IN();
   std::string firstSource = R"svg(
     <svg xmlns="http://www.w3.org/2000/svg" width="1" height="1">
       <defs><filter id="f"><feFlood/></filter></defs>
@@ -6376,6 +6387,7 @@ TEST(RendererPublicApiTest, FrameResourceScopeSharesFilterPreparationAcrossIndep
 }
 
 TEST(RendererPublicApiTest, ConcurrentSnapshotCaptureSharesOuterFilterPreparationBudget) {
+  DONNER_SKIP_UNLESS_FILTERS_BUILT_IN();
   if (!kThreadingEnabled) {
     GTEST_SKIP() << "Documents have no locks without threading";
   }
@@ -6462,6 +6474,7 @@ TEST(RendererPublicApiTest, RenderElementsMatchesRenderElement) {
 }
 
 TEST(RendererPublicApiTest, ReusedElementRendererStartsFreshFilterPreparationFrames) {
+  DONNER_SKIP_UNLESS_FILTERS_BUILT_IN();
   SVGDocument document = ParseDocument(R"svg(
     <svg xmlns="http://www.w3.org/2000/svg" width="8" height="8">
       <defs><filter id="f"><feFlood flood-color="red"/></filter></defs>
@@ -7704,6 +7717,9 @@ TEST(RendererTinySkiaSecurityTest, PolygonChecksSpanMasksAndOffscreenDrawsUntilT
 }
 
 TEST(RendererTinySkiaSecurityTest, PolygonChecksIncludeBothTransformedFilterPaintCaptures) {
+  if (!ActiveRendererSupportsFeature(RendererBackendFeature::FilterEffects)) {
+    GTEST_SKIP() << "Filter effects are not compiled into this renderer";
+  }
   using components::FilterStandardInput;
   for (const auto input : {FilterStandardInput::FillPaint, FilterStandardInput::StrokePaint}) {
     SCOPED_TRACE(input == FilterStandardInput::FillPaint ? "FillPaint" : "StrokePaint");
@@ -8301,6 +8317,9 @@ TEST(RendererPublicApiTest, RasterFeImageAsymmetricQuarterTurnMatchesLiteralPlac
 }
 
 TEST(RendererPublicApiTest, FeImageFragmentUsesItsOwnSubregionOrigin) {
+  if (!ActiveRendererSupportsFeature(RendererBackendFeature::FilterEffects)) {
+    GTEST_SKIP() << "Filter effects are not compiled into this renderer";
+  }
   struct PlacementCase {
     std::string_view attributes;
     Vector2i origin;

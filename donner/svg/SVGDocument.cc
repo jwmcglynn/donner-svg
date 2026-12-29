@@ -24,7 +24,7 @@
 #include "donner/svg/ElementAttributeApply.h"
 #include "donner/svg/ElementAttributeEdit.h"
 #include "donner/svg/ElementFactory.h"
-#include "donner/svg/FilterAttributes.h"
+#include "donner/svg/FilterElements.h"
 #include "donner/svg/InsertedSvgNames.h"
 #include "donner/svg/SVGElement.h"
 #include "donner/svg/SVGQuerySelector.h"
@@ -58,8 +58,6 @@
 #include "donner/svg/components/animation/AnimationTimingComponent.h"
 #include "donner/svg/components/animation/SetAnimationComponent.h"
 #include "donner/svg/components/events/EventListeners.h"
-#include "donner/svg/components/filter/FilterComponent.h"
-#include "donner/svg/components/filter/FilterPrimitiveComponent.h"
 #include "donner/svg/components/layout/LayoutSystem.h"
 #include "donner/svg/components/layout/SizedElementComponent.h"
 #include "donner/svg/components/layout/SymbolComponent.h"
@@ -414,19 +412,17 @@ ProjectedElement BuildProjectedElement(EntityHandle handle, const xml::XMLNode& 
   }
 
   if (isSvgNamespace) {
-    ProjectedElement built;
     const bool experimentalElementsEnabled =
         handle.registry()->ctx().get<components::SVGDocumentContext>().experimentalElementsEnabled;
-    if (details::ElementFactory::VisitType(
-            std::string_view(tagName.name), experimentalElementsEnabled, [&]<typename ElementT>() {
-              // INVARIANT: Remove the components of the unknown element first, or the factory adds
-              // them a second time.
-              handle.remove<components::ElementTypeComponent, components::TransformComponent,
-                            components::RenderingBehaviorComponent>();
-              (void)details::ElementFactory::CreateOn<ElementT>(handle);
-              built = {.type = ElementT::Type, .builtTypedElement = true};
-            })) {
-      return built;
+    if (const details::ElementCreator create = details::ElementFactory::FindCreator(
+            std::string_view(tagName.name), experimentalElementsEnabled)) {
+      // INVARIANT: Remove the components of the unknown element first, or the factory adds them a
+      // second time.
+      handle.remove<components::ElementTypeComponent, components::TransformComponent,
+                    components::RenderingBehaviorComponent>();
+      (void)create(handle);
+      return {.type = handle.get<components::ElementTypeComponent>().type(),
+              .builtTypedElement = true};
     }
   }
 
@@ -1203,16 +1199,10 @@ bool UpdateReference(EntityHandle handle, const std::optional<Reference>& refere
   return component != nullptr && std::exchange(component->href, reference) != reference;
 }
 
-void ReconcilePaintOrFilterHref(EntityHandle handle, ElementType type,
-                                const std::optional<RcString>& nonEmptyHref) {
+void ReconcilePaintHref(EntityHandle handle, ElementType type,
+                        const std::optional<RcString>& nonEmptyHref) {
   const std::optional<Reference> reference =
       nonEmptyHref ? std::optional<Reference>(Reference(*nonEmptyHref)) : std::nullopt;
-  if (type == ElementType::Filter) {
-    if (UpdateReference<components::FilterComponent>(handle, reference)) {
-      details::InvalidateComputedFilters(ElementAnchor(handle));
-    }
-    return;
-  }
   const bool changed = type == ElementType::Pattern
                            ? UpdateReference<components::PatternComponent>(handle, reference)
                            : UpdateReference<components::GradientComponent>(handle, reference);
@@ -1222,14 +1212,11 @@ void ReconcilePaintOrFilterHref(EntityHandle handle, ElementType type,
   }
 }
 
-void ReconcileFeImageHref(EntityHandle handle, const std::optional<RcString>& href) {
-  auto* feImage = handle.try_get<components::FEImageComponent>();
-  if (feImage == nullptr || feImage->href == href.value_or(RcString())) {
-    return;
+void ReconcileFilterHref(EntityHandle handle, ElementType type,
+                         const std::optional<RcString>& href) {
+  if (details::ReconcileFilterElementHref(handle, href) && type == ElementType::FeImage) {
+    ReconcileImageComponentHref(handle, href, /*removeWhenEmpty=*/true);
   }
-  feImage->href = href.value_or(RcString());
-  ReconcileImageComponentHref(handle, href, /*removeWhenEmpty=*/true);
-  details::InvalidateComputedFilters(ElementAnchor(handle));
 }
 
 void ReconcileUseHref(EntityHandle handle, const std::optional<RcString>& nonEmptyHref) {
@@ -1282,15 +1269,15 @@ void ReconcileElementNamespaceHref(EntityHandle handle) {
     ReconcileImageComponentHref(handle, href, /*removeWhenEmpty=*/false);
     return;
   }
-  if (elementType == ElementType::FeImage) {
-    ReconcileFeImageHref(handle, href);
+  if (IsFilterElementFamily(elementType)) {
+    ReconcileFilterHref(handle, elementType, href);
     return;
   }
   if (elementType == ElementType::Use) {
     ReconcileUseHref(handle, nonEmptyHref);
     return;
   }
-  ReconcilePaintOrFilterHref(handle, elementType, nonEmptyHref);
+  ReconcilePaintHref(handle, elementType, nonEmptyHref);
   ReconcileLinkOrTextHref(handle, elementType, href, nonEmptyHref);
 }
 

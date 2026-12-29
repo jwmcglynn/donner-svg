@@ -66,6 +66,7 @@
 #include "donner/svg/renderer/Renderer.h"
 #include "donner/svg/renderer/RenderingContext.h"
 #include "donner/svg/source/SourceView.h"
+#include "donner/svg/tests/ParserTestUtils.h"
 
 using testing::Eq;
 using testing::Optional;
@@ -2520,8 +2521,8 @@ TEST(SVGDocument, ProjectsKnownElementTypes) {
   EXPECT_EQ(document.querySelector("#clip")->type(), ElementType::ClipPath);
   EXPECT_EQ(document.querySelector("#defs")->type(), ElementType::Defs);
   EXPECT_EQ(document.querySelector("#ellipse")->type(), ElementType::Ellipse);
-  EXPECT_EQ(document.querySelector("#filter")->type(), ElementType::Filter);
-  EXPECT_EQ(document.querySelector("#blur")->type(), ElementType::FeGaussianBlur);
+  EXPECT_EQ(document.querySelector("#filter")->type(), TypeInThisBuild(ElementType::Filter));
+  EXPECT_EQ(document.querySelector("#blur")->type(), TypeInThisBuild(ElementType::FeGaussianBlur));
   EXPECT_EQ(document.querySelector("#group")->type(), ElementType::G);
   EXPECT_EQ(document.querySelector("#line")->type(), ElementType::Line);
   EXPECT_EQ(document.querySelector("#path")->type(), ElementType::Path);

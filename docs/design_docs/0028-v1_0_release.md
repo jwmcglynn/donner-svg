@@ -376,10 +376,9 @@ no scripting still gates through the native scenarios.
   steady-state vs peak.
 - [ ] **Compile time** — Forward-declaration headers, modular EnTT (B4), split monolithic
   `svg_core` / renderer files (B11, B14).
-- [ ] **SVG engine build profiles** — Minimal-footprint tier stripping text/filters/
-  animation/JS. Document size impact per optional module. Pre-defined profiles: `tiny`,
-  `standard`, `full`. The separate Donner Tiny runtime (no SVG parsing) is tracked in the
-  project roadmap and does not gate v1.0.
+- [ ] **Donner Tiny**: The smallest configuration of the SVG engine: tiny-skia and basic text,
+  without filters or scripting, with a size budget. See [0067](0067-donner_tiny.md). It does not
+  gate v1.0.
 
 ### Phase 14: Ecosystem comparison
 

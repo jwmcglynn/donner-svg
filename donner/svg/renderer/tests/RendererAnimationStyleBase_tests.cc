@@ -3,6 +3,7 @@
 
 #include <ostream>
 #include <string>
+#include <string_view>
 #include <tuple>
 #include <vector>
 
@@ -172,6 +173,10 @@ TEST(RendererAnimationStyleBase, ResourceColorsUseSampledCurrentColor) {
                 "<rect width='16' height='16' filter='url(#f)'/>",
                 "<rect width='16' height='16' fill='#800080'/>"},
        }) {
+    if (std::string_view(item.animated).find("filter=") != std::string_view::npos &&
+        !ActiveRendererSupportsFeature(RendererBackendFeature::FilterEffects)) {
+      continue;
+    }
     SCOPED_TRACE(item.name);
     auto document =
         instantiateSubtree(item.animated, parser::SVGParser::Options(), Vector2i(16, 16));
@@ -186,6 +191,9 @@ TEST(RendererAnimationStyleBase, ResourceColorsUseSampledCurrentColor) {
 
 TEST(RendererAnimationStyleBase, ResourcePaintPreservesComponentBasesAndTypedPriority) {
   for (const bool flood : {false, true}) {
+    if (flood && !ActiveRendererSupportsFeature(RendererBackendFeature::FilterEffects)) {
+      continue;
+    }
     for (const std::string declaration : {"", "red", "red !important"}) {
       for (const bool typed : {false, true}) {
         SCOPED_TRACE(flood);
@@ -229,6 +237,9 @@ TEST(RendererAnimationStyleBase, ResourcePaintPreservesComponentBasesAndTypedPri
 }
 
 TEST(RendererAnimationStyleBase, AnimatedLightingColorMatchesStaticLighting) {
+  if (!ActiveRendererSupportsFeature(RendererBackendFeature::FilterEffects)) {
+    GTEST_SKIP() << "Filter effects are not compiled into this renderer";
+  }
   for (const std::string primitive : {"feDiffuseLighting", "feSpecularLighting"}) {
     SCOPED_TRACE(primitive);
     const std::string prefix =
@@ -254,6 +265,7 @@ TEST(RendererAnimationStyleBase, AnimatedLightingColorMatchesStaticLighting) {
 }
 
 TEST(RendererAnimationStyleBase, LightingColorRespectsContextPriorityAndStyleRemoval) {
+  DONNER_SKIP_UNLESS_FILTERS_BUILT_IN();
   struct Case {
     const char* name;
     const char* attributes;
@@ -464,6 +476,9 @@ TEST(RendererAnimationStyleBase, LowerInitialOpacityIsResolvedBeforeToOnlyInterp
 
 TEST(RendererAnimationStyleBase, ResourceOpacityPreservesStylesAndTypedPriority) {
   for (const bool flood : {false, true}) {
+    if (flood && !BuildHasFilters()) {
+      continue;
+    }
     for (const bool important : {false, true}) {
       for (const bool typed : {false, true}) {
         SCOPED_TRACE(flood);

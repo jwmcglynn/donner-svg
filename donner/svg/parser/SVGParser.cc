@@ -189,12 +189,6 @@ template <typename T>
 concept HasPathLength =
     requires(T element, std::optional<double> value) { element.setPathLength(value); };
 
-template <typename T>
-std::optional<ParseDiagnostic> ParseNodeContents(SVGParserContext& context, T element,
-                                                 const XMLNode& node) {
-  return std::nullopt;
-}
-
 SourceRange MapStylesheetWarning(SVGParserContext& context,
                                  const components::StylesheetSourceMap& sourceMap,
                                  const SourceRange& range) {
@@ -255,155 +249,107 @@ ParseResult<ProjectedTextSize> MeasureStyleContents(SVGParserContext& context,
   return size;
 }
 
-/// Release the bytes of the style sheet of \p element, which is not in use.
-void ReleaseStylesheetPayload(const SVGStyleElement& element) {
-  const EntityHandle handle = element.unsafeEntityHandle();
-  auto& budget = handle.registry()->ctx().get<components::ParsedPayloadResourceBudget>();
-  (void)budget.reserve(handle.entity(), 0,
+/// Release the bytes of the stylesheet of \p style, which is not in use.
+void ReleaseStylesheetPayload(EntityHandle style) {
+  auto& budget = style.registry()->ctx().get<components::ParsedPayloadResourceBudget>();
+  (void)budget.reserve(style.entity(), 0,
                        components::ParsedPayloadResourceBudget::Category::Stylesheet);
 }
 
-template <>
-std::optional<ParseDiagnostic> ParseNodeContents<SVGStyleElement>(SVGParserContext& context,
-                                                                  SVGStyleElement element,
-                                                                  const XMLNode& node) {
-  if (element.isCssType()) {
-    // INVARIANT: The style sheet is the text of all text and CDATA children together. There can be
-    // several, for example with white space around a CDATA section.
-    ParseResult<ProjectedTextSize> measured = MeasureStyleContents(context, node);
-    if (measured.hasError()) {
-      return std::move(measured.error());
-    }
-    const std::size_t contentBytes = measured.result().contentBytes;
-    const std::size_t chunkCount = measured.result().chunkCount;
-    std::size_t projectedSourceBytes = 0;
-    if (!ReserveContentProjection(context, element.unsafeEntityHandle(), contentBytes, chunkCount,
-                                  components::ParsedPayloadResourceBudget::Category::Stylesheet,
-                                  "Stylesheet content", &projectedSourceBytes)) {
-      return std::nullopt;
-    }
-    auto& payloadBudget = element.unsafeEntityHandle()
-                              .registry()
-                              ->ctx()
-                              .get<components::ParsedPayloadResourceBudget>();
-    const std::optional<std::size_t> preflightBytes =
-        components::ParsedPayloadResourceBudget::estimateStylesheetPreflightBytes(
-            contentBytes, projectedSourceBytes);
-    if (!preflightBytes.has_value() ||
-        !payloadBudget.canReserve(element.unsafeEntityHandle().entity(), *preflightBytes,
-                                  components::ParsedPayloadResourceBudget::Category::Stylesheet)) {
-      payloadBudget.recordRefusal(element.unsafeEntityHandle().entity(),
-                                  components::ParsedPayloadResourceBudget::Category::Stylesheet);
-      ReleaseStylesheetPayload(element);
-      ParseDiagnostic warning;
-      warning.reason = "Stylesheet exceeds the document parsed-payload budget";
-      context.addWarning(std::move(warning));
-      return std::nullopt;
-    }
+/// Release the bytes of the stylesheet of \p style, and warn that the parsed-payload budget has no
+/// room for it.
+void DropStylesheetOverBudget(SVGParserContext& context, EntityHandle style) {
+  ReleaseStylesheetPayload(style);
+  ParseDiagnostic warning;
+  warning.reason = "Stylesheet exceeds the document parsed-payload budget";
+  context.addWarning(std::move(warning));
+}
 
-    std::string combined;
-    combined.reserve(contentBytes);
-    for (auto child = node.firstChild(); child; child = child->nextSibling()) {
-      if (child->type() == XMLNode::Type::Data || child->type() == XMLNode::Type::CData) {
-        if (auto value = child->value()) {
-          combined += value.value();
-        }
-      }
-    }
-    if (!combined.empty()) {
-      auto& stylesheetComponent = components::GetOrCreateStylesheet(element.unsafeEntityHandle());
-      ParseStylesheetWithWarnings(context, stylesheetComponent, std::string_view(combined),
-                                  components::ReadStylesheetPositions(node));
+/// Whether the parsed-payload budget admits parsing \p contentBytes of CSS. Warns if it does not.
+bool AdmitStylesheetParse(SVGParserContext& context, EntityHandle style, std::size_t contentBytes,
+                          std::size_t projectedSourceBytes) {
+  using components::ParsedPayloadResourceBudget;
+  auto& payloadBudget = style.registry()->ctx().get<ParsedPayloadResourceBudget>();
+  const std::optional<std::size_t> preflightBytes =
+      ParsedPayloadResourceBudget::estimateStylesheetPreflightBytes(contentBytes,
+                                                                    projectedSourceBytes);
+  if (preflightBytes.has_value() &&
+      payloadBudget.canReserve(style.entity(), *preflightBytes,
+                               ParsedPayloadResourceBudget::Category::Stylesheet)) {
+    return true;
+  }
+  payloadBudget.recordRefusal(style.entity(), ParsedPayloadResourceBudget::Category::Stylesheet);
+  DropStylesheetOverBudget(context, style);
+  return false;
+}
 
-      const auto& stats = stylesheetComponent.stylesheet.securityStats();
-      const std::optional<std::size_t> retainedBytes =
-          components::ParsedPayloadResourceBudget::estimateStylesheetBytes(
-              projectedSourceBytes, stats.componentValues, stats.declarations, stats.rules,
-              stylesheetComponent.selectorCacheBytes());
-      if (!retainedBytes.has_value() ||
-          !payloadBudget.reserve(element.unsafeEntityHandle().entity(), *retainedBytes,
-                                 components::ParsedPayloadResourceBudget::Category::Stylesheet)) {
-        if (!retainedBytes.has_value()) {
-          payloadBudget.recordRejection();
-        }
-        stylesheetComponent = stylesheetComponent.withoutContents();
-        ReleaseStylesheetPayload(element);
-        ParseDiagnostic warning;
-        warning.reason = "Stylesheet exceeds the document parsed-payload budget";
-        context.addWarning(std::move(warning));
-      }
+/// Concatenate the text and CDATA children of a `<style>` element. There can be several, since
+/// whitespace between CDATA sections is kept.
+std::string CombineStyleContents(const XMLNode& node, std::size_t contentBytes) {
+  std::string combined;
+  combined.reserve(contentBytes);
+  for (auto child = node.firstChild(); child; child = child->nextSibling()) {
+    if (child->type() != XMLNode::Type::Data && child->type() != XMLNode::Type::CData) {
+      continue;
+    }
+    if (auto value = child->value()) {
+      combined += value.value();
     }
   }
-
-  return std::nullopt;
+  return combined;
 }
 
-/**
- * Parse text content for \ref xml_text elements.
- *
- * @param context The parser context.
- * @param element The text element to parse contents for.
- * @param node The XML node containing the text content.
- * @return std::nullopt if successful, otherwise a ParseDiagnostic describing the failure.
- */
-template <>
-std::optional<ParseDiagnostic> ParseNodeContents<SVGTextElement>(SVGParserContext& context,
-                                                                 SVGTextElement element,
-                                                                 const XMLNode& node) {
-  ParseTextContents(context, element, node);
-  return std::nullopt;
+/// Parse \p css into the stylesheet of \p style, and drop it if it exceeds the parsed-payload
+/// budget.
+void StoreStylesheet(SVGParserContext& context, EntityHandle style, std::string_view css,
+                     components::StylesheetSourceMap sourceMap, std::size_t projectedSourceBytes) {
+  using components::ParsedPayloadResourceBudget;
+  auto& payloadBudget = style.registry()->ctx().get<ParsedPayloadResourceBudget>();
+  auto& stylesheetComponent = components::GetOrCreateStylesheet(style);
+  ParseStylesheetWithWarnings(context, stylesheetComponent, css, std::move(sourceMap));
+
+  const auto& stats = stylesheetComponent.stylesheet.securityStats();
+  const std::optional<std::size_t> retainedBytes =
+      ParsedPayloadResourceBudget::estimateStylesheetBytes(
+          projectedSourceBytes, stats.componentValues, stats.declarations, stats.rules,
+          stylesheetComponent.selectorCacheBytes());
+  if (retainedBytes.has_value() &&
+      payloadBudget.reserve(style.entity(), *retainedBytes,
+                            ParsedPayloadResourceBudget::Category::Stylesheet)) {
+    return;
+  }
+  if (!retainedBytes.has_value()) {
+    payloadBudget.recordRejection();
+  }
+  stylesheetComponent = stylesheetComponent.withoutContents();
+  DropStylesheetOverBudget(context, style);
 }
 
-/**
- * Parse text content for \ref xml_a elements.
- *
- * `<a>` is a transparent text-content group when nested in text, so its direct text children must
- * be captured into the text layout (with chunk boundaries around nested elements) exactly like
- * \ref xml_tspan. Outside of text the captured chunks are inert - the text layout only descends
- * from a text root - so the same handling is safe for the general-container case.
- *
- * @param context The parser context.
- * @param element The `<a>` element to parse contents for.
- * @param node The XML node containing the text content.
- * @return std::nullopt if successful, otherwise a ParseDiagnostic describing the failure.
- */
-template <>
-std::optional<ParseDiagnostic> ParseNodeContents<SVGAElement>(SVGParserContext& context,
-                                                              SVGAElement element,
-                                                              const XMLNode& node) {
-  ParseTextContents(context, element, node);
-  return std::nullopt;
-}
+/// Parse the stylesheet of a \ref xml_style element.
+std::optional<ParseDiagnostic> ParseStyleContents(SVGParserContext& context,
+                                                  SVGStyleElement element, const XMLNode& node) {
+  if (!element.isCssType()) {
+    return std::nullopt;
+  }
+  ParseResult<ProjectedTextSize> measured = MeasureStyleContents(context, node);
+  if (measured.hasError()) {
+    return std::move(measured.error());
+  }
+  const EntityHandle style = element.unsafeEntityHandle();
+  const std::size_t contentBytes = measured.result().contentBytes;
+  std::size_t projectedSourceBytes = 0;
+  if (!ReserveContentProjection(context, style, contentBytes, measured.result().chunkCount,
+                                components::ParsedPayloadResourceBudget::Category::Stylesheet,
+                                "Stylesheet content", &projectedSourceBytes) ||
+      !AdmitStylesheetParse(context, style, contentBytes, projectedSourceBytes)) {
+    return std::nullopt;
+  }
 
-/**
- * Parse text content for \ref xml_tspan elements.
- *
- * @param context The parser context.
- * @param element The tspan element to parse contents for.
- * @param node The XML node containing the text content.
- * @return std::nullopt if successful, otherwise a ParseDiagnostic describing the failure.
- */
-template <>
-std::optional<ParseDiagnostic> ParseNodeContents<SVGTSpanElement>(SVGParserContext& context,
-                                                                  SVGTSpanElement element,
-                                                                  const XMLNode& node) {
-  ParseTextContents(context, element, node);
-  return std::nullopt;
-}
-
-/**
- * Parse text content for \ref xml_textPath elements.
- *
- * @param context The parser context.
- * @param element The textPath element to parse contents for.
- * @param node The XML node containing the text content.
- * @return std::nullopt if successful, otherwise a ParseDiagnostic describing the failure.
- */
-template <>
-std::optional<ParseDiagnostic> ParseNodeContents<SVGTextPathElement>(SVGParserContext& context,
-                                                                     SVGTextPathElement element,
-                                                                     const XMLNode& node) {
-  ParseTextContents(context, element, node);
+  const std::string combined = CombineStyleContents(node, contentBytes);
+  if (!combined.empty()) {
+    StoreStylesheet(context, style, combined, components::ReadStylesheetPositions(node),
+                    projectedSourceBytes);
+  }
   return std::nullopt;
 }
 
@@ -445,30 +391,6 @@ void ParseDescriptiveText(SVGParserContext& context, SVGElement element, const X
   }
 }
 
-template <>
-std::optional<ParseDiagnostic> ParseNodeContents<SVGTitleElement>(SVGParserContext& context,
-                                                                  SVGTitleElement element,
-                                                                  const XMLNode& node) {
-  ParseDescriptiveText(context, element, node);
-  return std::nullopt;
-}
-
-template <>
-std::optional<ParseDiagnostic> ParseNodeContents<SVGDescElement>(SVGParserContext& context,
-                                                                 SVGDescElement element,
-                                                                 const XMLNode& node) {
-  ParseDescriptiveText(context, element, node);
-  return std::nullopt;
-}
-
-template <>
-std::optional<ParseDiagnostic> ParseNodeContents<SVGMetadataElement>(SVGParserContext& context,
-                                                                     SVGMetadataElement element,
-                                                                     const XMLNode& node) {
-  ParseDescriptiveText(context, element, node);
-  return std::nullopt;
-}
-
 /// Parse the contents that only the parser projects, after the parse: the text of a `<title>`,
 /// `<desc>` or `<metadata>` element.
 void ParseDescriptiveContents(SVGParserContext& context, const SVGElement& element,
@@ -486,9 +408,6 @@ void ParseXmlNsAttribute(SVGParserContext& context, const XMLNode& node) {
 
   for (const auto& attributeName : node.attributes()) {
     if (attributeName == "xmlns" || attributeName.namespacePrefix == "xmlns") {
-      // We need to handle the namespacePrefix special for handling for xmlns,
-      // which may be in the format of `xmlns:namespace`, swapping the name with
-      // the namespace.
       std::optional<RcString> value = node.getAttribute(attributeName);
       assert(value.has_value());
 
@@ -500,8 +419,8 @@ void ParseXmlNsAttribute(SVGParserContext& context, const XMLNode& node) {
           context.setNamespacePrefix("");
         }
       } else if (value == "http://www.w3.org/1999/xlink" || attributeName != "xmlns") {
-        // A prefixed declaration of a foreign namespace only binds a prefix: the XML tree keeps
-        // its elements and attributes, so it changes no SVG semantics.
+        // INVARIANT: A prefixed declaration of another namespace gets no warning. It changes no SVG
+        // semantics, because the XML tree keeps its elements and attributes.
       } else {
         SourceRange range = {FileOffset::Offset(0), FileOffset::Offset(0)};
         if (auto maybeRange = context.getAttributeLocation(node, attributeName)) {
@@ -550,7 +469,8 @@ bool ShouldSkipForeignNamespaceAttribute(SVGParserContext& context, SVGElement e
     return true;
   }
   if (!namespaceUri.has_value() && attributeName.namespacePrefix != "xml") {
-    // The `xml` prefix is bound by the XML Namespaces specification without a declaration.
+    // SPEC: Namespaces in XML 1.0, section 3 (Declaring Namespaces): the prefix `xml` is bound
+    // without a declaration.
     WarnRetainedAttribute(context, element, attributeName,
                           "Retaining attribute '" + attributeName.toString() +
                               "' with undeclared namespace prefix '" +
@@ -592,40 +512,36 @@ std::optional<ParseDiagnostic> ParseAttributeList(SVGParserContext& context, SVG
   return std::nullopt;
 }
 
-using NodeContentsCallback = std::optional<ParseDiagnostic> (*)(SVGParserContext&, const void*,
-                                                                const XMLNode&);
+/// Parse the contents that the type of \p element gives a meaning, if any.
+std::optional<ParseDiagnostic> ParseNodeContents(SVGParserContext& context,
+                                                 const SVGElement& element, const XMLNode& node) {
+  switch (element.type()) {
+    case ElementType::Style:
+      return ParseStyleContents(context, element.cast<SVGStyleElement>(), node);
+    // INVARIANT: An `<a>` captures its direct text like a `<tspan>`. Outside text the captured
+    // chunks have no effect, since the text layout only descends from a text root.
+    case ElementType::A:
+    case ElementType::Text:
+    case ElementType::TextPath:
+    case ElementType::TSpan: ParseTextContents(context, element, node); break;
+    default: ParseDescriptiveContents(context, element, node); break;
+  }
+  return std::nullopt;
+}
 
-/// Parse attributes before invoking the original element type's contents parser.
-/// @param context Parser context and resource limits.
-/// @param element Base handle to the element being parsed.
-/// @param node XML node supplying attributes and contents.
-/// @param typedElement Original typed element, borrowed only until this function returns.
-/// @param parseContents Synchronous typed contents callback; never stored.
-/// @return The parsed element or the first diagnostic.
-ParseResult<SVGElement> ParseAttributesAndContents(SVGParserContext& context, SVGElement element,
-                                                   const XMLNode& node, const void* typedElement,
-                                                   NodeContentsCallback parseContents) {
+/// Parse the attributes, then the contents, of \p element.
+ParseResult<SVGElement> ParseAttributes(SVGParserContext& context, SVGElement element,
+                                        const XMLNode& node) {
   if (!ReserveAttributePayload(context, element.unsafeEntityHandle())) {
     return std::move(element);
   }
   if (auto error = ParseAttributeList(context, element, node)) {
     return std::move(error.value());
   }
-
-  if (auto error = parseContents(context, typedElement, node)) {
+  if (auto error = ParseNodeContents(context, element, node)) {
     return std::move(error.value());
   }
-
   return std::move(element);
-}
-
-template <typename T>
-ParseResult<SVGElement> ParseAttributes(SVGParserContext& context, T element, const XMLNode& node) {
-  return ParseAttributesAndContents(
-      context, element, node, &element,
-      [](SVGParserContext& parserContext, const void* typedElement, const XMLNode& sourceNode) {
-        return ParseNodeContents(parserContext, *static_cast<const T*>(typedElement), sourceNode);
-      });
 }
 
 /**
@@ -703,8 +619,8 @@ std::optional<ParseDiagnostic> ParseEditedElementContents(const SVGParser::Optio
 
   std::optional<ParseDiagnostic> error =
       ParseDescriptiveContentsWithinBudget(context, element, node);
-  // A refusal stores no new text, and a refused reservation leaves the old one in place, so
-  // restoring the old text keeps the two consistent.
+  // INVARIANT: Restore the old text after a refusal. A refused reservation leaves the old one in
+  // place, and the two must match.
   if (error.has_value() && previous.has_value()) {
     handle.emplace_or_replace<components::DescriptiveTextComponent>(std::move(*previous));
   }
@@ -793,15 +709,9 @@ public:
   ParseResult<SVGElement> createElement(const XMLQualifiedNameRef& tagName, const XMLNode& node,
                                         bool isSvgNamespace) {
     if (isSvgNamespace) {
-      std::optional<ParseResult<SVGElement>> typedElement;
-      if (svg::details::ElementFactory::VisitType(
-              std::string_view(tagName.name), context_.options().enableExperimental,
-              [&]<typename ElementT>() {
-                typedElement = ParseAttributes(
-                    context_, svg::details::ElementFactory::CreateOn<ElementT>(node.entityHandle()),
-                    node);
-              })) {
-        return std::move(*typedElement);
+      if (const svg::details::ElementCreator create = svg::details::ElementFactory::FindCreator(
+              std::string_view(tagName.name), context_.options().enableExperimental)) {
+        return ParseAttributes(context_, create(node.entityHandle()), node);
       }
     }
 
@@ -875,7 +785,6 @@ public:
       return std::nullopt;
     }
     if (context_.options().parseAsInlineSVG && !maybeUri.has_value()) {
-      // Inline SVGs don't require the namespace to be set, default to SVG.
       child.setAttribute("xmlns", "http://www.w3.org/2000/svg");
       return std::nullopt;
     }
@@ -936,10 +845,8 @@ public:
                                                      std::size_t childDepth) {
     assert(document_.has_value());
 
-    // Foreign-namespace elements are retained as unknown elements rather than detached, so the
-    // shared XML tree stays complete for whole-tree consumers and their SVG-namespace children
-    // still project. The resolved answer feeds both the factory lookup and the non-rendering
-    // marking inside createElement.
+    // INVARIANT: Keep elements of other namespaces in the tree as unknown elements. Readers of the
+    // whole tree need them, and their children in the SVG namespace still project.
     const bool isSvgNamespace = resolveSvgNamespace(child, name, parent);
     const ForeignSubtreeScope foreignScope(this, !isSvgNamespace);
 
@@ -993,13 +900,6 @@ public:
     return walkChildren(maybeSvgElement.result(), child, childDepth);
   }
 
-  /**
-   * Convert \p rootNode's children into SVG elements.
-   *
-   * @param element Parent SVG element, or std::nullopt while looking for the root `<svg>`.
-   * @param rootNode XML node whose children are converted.
-   * @param parentDepth Element depth of \p rootNode, checked against the depth limit.
-   */
   bool tryAttachPrologXmlStylesheet(bool allowXmlStylesheet, const XMLNode& child) {
     if (!allowXmlStylesheet || child.type() != XMLNode::Type::ProcessingInstruction ||
         child.tagName().name != "xml-stylesheet") {
@@ -1037,6 +937,13 @@ public:
     return std::nullopt;
   }
 
+  /**
+   * Convert \p rootNode's children into SVG elements.
+   *
+   * @param element Parent SVG element, or std::nullopt while looking for the root `<svg>`.
+   * @param rootNode XML node whose children are converted.
+   * @param parentDepth Element depth of \p rootNode, checked against the depth limit.
+   */
   std::optional<ParseDiagnostic> walkChildren(std::optional<SVGElement> element,
                                               const XMLNode& rootNode, std::size_t parentDepth) {
     bool foundRootSvg = false;
@@ -1100,7 +1007,8 @@ SVGDocument::Settings PrepareDocumentSettings(const SVGParser::Options& options,
   const std::shared_ptr<components::DocumentResourceFamilyBudget> resourceFamily =
       settings.resourceFamilyBudget;
   SVGParser::Options subOptions = options;
-  // Image resources are independent documents, even when the parent was parsed inline.
+  // INVARIANT: An image is an independent document, so it needs its own namespace declaration even
+  // if the parent was parsed inline.
   subOptions.parseAsInlineSVG = false;
   settings.svgParseCallback = [resourceFamily, subOptions](
                                   const std::vector<uint8_t>& svgContent,
@@ -1118,8 +1026,8 @@ SVGDocument::Settings PrepareDocumentSettings(const SVGParser::Options& options,
     }
     SVGDocumentHandle document = result.result().handle();
 #if DONNER_THREADING_ENABLED
-    // The parent can change its mode after its images load, and then any thread that has access to
-    // the parent uses them.
+    // INVARIANT: Always use the concurrent mode. The parent can change its mode after its images
+    // load, and then any thread with access to the parent uses them.
     document->setThreadingMode(ThreadingMode::ConcurrentDom);
 #endif
     return document;

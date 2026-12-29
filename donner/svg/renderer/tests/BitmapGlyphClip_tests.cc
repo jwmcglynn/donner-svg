@@ -33,6 +33,7 @@
 #include "donner/svg/renderer/tests/RendererTestBackend.h"
 #include "donner/svg/resources/FontCatalogTypes.h"
 #include "donner/svg/resources/FontManager.h"
+#include "donner/svg/tests/ParserTestUtils.h"
 #include "donner/svg/text/BitmapGlyphSilhouette.h"
 #include "donner/svg/text/TextEngine.h"
 
@@ -394,6 +395,7 @@ std::string FeImageFragment(const std::string& name, int fontSize) {
 }
 
 TEST(BitmapGlyphClipTest, FeImageFragmentsShareTheDecodeLimitOfTheirRender) {
+  DONNER_SKIP_UNLESS_FILTERS_BUILT_IN();
   const std::string decoded = FeImageFragment("decoded", kLastDecodedSize);
   const std::string other = FeImageFragment("other", kOtherSize);
   // Both fragments draw as long as the limit is not used up.

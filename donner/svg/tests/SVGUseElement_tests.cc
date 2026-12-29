@@ -18,7 +18,6 @@
 #include "donner/svg/DonnerController.h"
 #include "donner/svg/SVGAElement.h"
 #include "donner/svg/SVGCircleElement.h"
-#include "donner/svg/SVGFilterElement.h"
 #include "donner/svg/SVGLinearGradientElement.h"
 #include "donner/svg/SVGPathElement.h"
 #include "donner/svg/SVGPatternElement.h"
@@ -27,6 +26,7 @@
 #include "donner/svg/SVGSymbolElement.h"
 #include "donner/svg/SVGTextPathElement.h"
 #include "donner/svg/components/animation/AnimateMotionComponent.h"
+#include "donner/svg/components/filter/FilterComponent.h"
 #include "donner/svg/components/filter/FilterPrimitiveComponent.h"
 #include "donner/svg/components/resources/ImageComponent.h"
 #include "donner/svg/components/shadow/ComputedShadowTreeComponent.h"
@@ -1122,8 +1122,6 @@ TEST(SVGUseElementTests, OtherElementsFollowHrefWithAnotherXLinkPrefix) {
   };
   constexpr Case kCases[] = {
       {R"(<a id="e"/>)", [](const SVGElement& e) { return e.cast<SVGAElement>().href(); }},
-      {R"(<filter id="e"/>)",
-       [](const SVGElement& e) { return e.cast<SVGFilterElement>().href(); }},
       {R"(<linearGradient id="e"/>)",
        [](const SVGElement& e) { return e.cast<SVGLinearGradientElement>().href(); }},
       {R"(<pattern id="e"/>)",
@@ -1183,12 +1181,17 @@ TEST(SVGUseElementTests, MovedReferenceHasTheNamespaceOfItsNewPlace) {
   struct Case {
     std::string_view markup;
     std::optional<RcString> (*href)(const SVGElement&);
+    bool isFilterElement = false;
   };
   constexpr Case kCases[] = {
       {R"(<a id="e" l:href="#a"/>)",
        [](const SVGElement& e) { return e.cast<SVGAElement>().href(); }},
       {R"(<filter id="e" l:href="#a"/>)",
-       [](const SVGElement& e) { return e.cast<SVGFilterElement>().href(); }},
+       [](const SVGElement& e) -> std::optional<RcString> {
+         const auto& reference = e.entityHandle().get<components::FilterComponent>().href;
+         return reference ? std::make_optional(reference->href) : std::nullopt;
+       },
+       /*isFilterElement=*/true},
       {R"(<linearGradient id="e" l:href="#a"/>)",
        [](const SVGElement& e) { return e.cast<SVGLinearGradientElement>().href(); }},
       {R"(<pattern id="e" l:href="#a"/>)",
@@ -1210,7 +1213,8 @@ TEST(SVGUseElementTests, MovedReferenceHasTheNamespaceOfItsNewPlace) {
        [](const SVGElement& e) -> std::optional<RcString> {
          const RcString& href = e.entityHandle().get<components::FEImageComponent>().href;
          return href.empty() ? std::nullopt : std::make_optional(href);
-       }},
+       },
+       /*isFilterElement=*/true},
       {R"(<mpath id="e" l:href="#a"/>)",
        [](const SVGElement& e) -> std::optional<RcString> {
          const std::string& href = e.entityHandle().get<components::MPathComponent>().href;
@@ -1230,6 +1234,9 @@ TEST(SVGUseElementTests, MovedReferenceHasTheNamespaceOfItsNewPlace) {
     }
   };
   for (const Case& testCase : kCases) {
+    if (testCase.isFilterElement && !BuildHasFilters()) {
+      continue;
+    }
     for (std::size_t i = 0; i < std::size(kMoves); ++i) {
       SCOPED_TRACE(testing::Message() << testCase.markup << ", move " << i);
       expectMovesToWork(testCase, kMoves[i], /*startsValid=*/true);
