@@ -1,5 +1,4 @@
 #include <gmock/gmock.h>
-#include <gtest/gtest-spi.h>
 #include <gtest/gtest.h>
 
 #include <algorithm>
@@ -1826,15 +1825,9 @@ TEST_F(CompositorGoldenTest, IdEditRetargetingAPaintOfATextPseudoElementRedrawsT
         RendererDriver(referenceRenderer).draw(fresh, viewport_, Transform2d());
         const RendererBitmap reference = referenceRenderer.takeSnapshot();
 
-        int changed = -1;
-        {
-          testing::TestPartResultArray ignored;
-          testing::ScopedFakeTestPartResultReporter capture(
-              testing::ScopedFakeTestPartResultReporter::INTERCEPT_ONLY_CURRENT_THREAD, &ignored);
-          editor::tests::CompareBitmapToBitmap(before, reference, label + "_premise",
-                                               editor::tests::PixelmatchIdentityParams(), &changed);
-        }
-        EXPECT_THAT(changed, testing::Gt(0)) << "the edit must change what the text draws";
+        EXPECT_THAT(editor::tests::IdentityMismatchCount(before, reference, label + "_premise"),
+                    testing::Gt(0))
+            << "the edit must change what the text draws";
         editor::tests::CompareBitmapToBitmap(composited, reference, label,
                                              editor::tests::PixelmatchIdentityParams());
       }
