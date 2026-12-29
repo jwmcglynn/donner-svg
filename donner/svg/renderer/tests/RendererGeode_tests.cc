@@ -480,6 +480,8 @@ TEST_F(RendererGeodeTest, LargeShadowExecutesInOnePass) {
   EXPECT_EQ(stats.filterReducedRasters, 0u);
   EXPECT_EQ(stats.filterTiledGraphs, 0u);
   EXPECT_FALSE(stats.filterBudgetRejected);
+  EXPECT_THAT(device->waitForQueueIdle(), testing::Eq(geode::GpuWaitResult::Complete))
+      << "the GPU did not finish the frame";
 }
 
 // One pass over a large shadow needs less memory than its tiles, so it could fit where the tiles do
