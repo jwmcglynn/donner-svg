@@ -490,8 +490,13 @@ private:
     if (sourceTextRefused_ && newSource == previousSourceText_) {
       // The refused text is gone again. The document may still hold it as a draft.
       app_.document().discardRefusedEditDiagnostic();
-      sourceTextRefused_ = false;
-      return;
+      std::string paneText = app_.document().paneText();
+      if (paneText == newSource) {
+        sourceTextRefused_ = false;
+        return;
+      }
+      // A draft that the refused text touched is gone with it, so the document needs the text.
+      previousSourceText_ = std::move(paneText);
     }
     // After a refused change the intents no longer fit the source of the document.
     const DispatchSourceTextChangeResult result =

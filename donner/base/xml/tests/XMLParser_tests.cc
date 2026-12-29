@@ -201,7 +201,7 @@ TEST_F(XMLParserTests, LiteralValueLocationNeedsTheSameBytes) {
       texts.push_back(range.has_value() ? std::string(SourceText(kXml, *range)) : "none");
     }
   }
-  EXPECT_THAT(texts, testing::ElementsAre("none", "text", "none", "x<y"));
+  EXPECT_THAT(texts, testing::ElementsAre("none", "text", "one\r\ntwo", "x<y"));
 }
 
 TEST_F(XMLParserTests, ParsesRepresentativeUnicodeNameStartRanges) {
