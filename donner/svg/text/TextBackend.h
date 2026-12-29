@@ -372,7 +372,8 @@ public:
     /// Analysis-only rlig comparison for font-dependent lam-alef candidate groups.
     bool suppressRligForAnalysis = false;
 
-    /// Two adjacent characters of shaped text.
+    /// Two adjacent characters of shaped text. The characters around them are not combining marks,
+    /// because letters join across marks.
     struct ShapedPair {
       static constexpr int kAnyGlyph = -1;  ///< Stands for a glyph of another face.
 
