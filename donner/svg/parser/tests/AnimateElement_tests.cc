@@ -2327,7 +2327,7 @@ TEST_P(AnimatedFontFamily, SwitchesBetweenNamesThatAreAlsoColors) {
          <animate attributeName="font-family" dur="2s" )" +
       std::string(param.attributes) + "/></text></svg>");
   const auto element = document.querySelector("#t");
-  ASSERT_TRUE(element.has_value());
+  ASSERT_THAT(element, testing::Optional(testing::Property("id", &SVGElement::id, "t")));
   for (const double offset : {0.5, 1.5}) {
     SCOPED_TRACE(offset);
     EXPECT_THAT(AnimatedStyle(document, *element, param.iterationStart + offset).fontFamily.get(),
@@ -2357,7 +2357,7 @@ TEST_P(AnimatedColorProperty, BlendsNamesOfColors) {
       R"(<svg xmlns="http://www.w3.org/2000/svg"><rect id="r"><animate attributeName=")" + name +
       R"(" from="red" to="blue" dur="2s"/></rect></svg>)");
   const auto element = document.querySelector("#r");
-  ASSERT_TRUE(element.has_value());
+  ASSERT_THAT(element, testing::Optional(testing::Property("id", &SVGElement::id, "r")));
   const PropertyRegistry& style = AnimatedStyle(document, *element, 0.5);
   std::optional<css::Color> color;
   PropertyRegistry::forEachProperty<0, PropertyRegistry::numProperties()>(
