@@ -3326,16 +3326,21 @@ double InlinePenPosition(const TextGlyph& glyph, bool vertical) {
              : glyph.xPosition;
 }
 
+/// Scales the offset of a vertical glyph's origin from its pen along the inline axis.
+void ScaleVerticalInlineOffset(TextGlyph& glyph, double scale) {
+  glyph.verticalOriginOffset *= scale;
+  if (glyph.verticalInlineOffset) {
+    *glyph.verticalInlineOffset *= scale;
+  }
+}
+
 /**
  * Moves a glyph's pen position to \p pen and scales its inline advance by \p scale. The stretch
  * of an upright vertical glyph along the inline axis also stretches its offset from the pen.
  */
 void PlaceStretchedGlyph(TextGlyph& glyph, double pen, double scale, bool vertical) {
   if (vertical) {
-    glyph.verticalOriginOffset *= scale;
-    if (glyph.verticalInlineOffset) {
-      *glyph.verticalInlineOffset *= scale;
-    }
+    ScaleVerticalInlineOffset(glyph, scale);
     glyph.yPosition = pen + glyph.verticalInlineOffset.value_or(glyph.verticalOriginOffset);
     glyph.yAdvance *= scale;
   } else {
@@ -4211,7 +4216,10 @@ private:
     auto& run = runs_[cluster.runIndex];
     for (size_t index = cluster.glyphStart; index < cluster.glyphEnd; ++index) {
       auto& glyph = run.glyphs[index];
+      // INVARIANT: A staged x position contains the inline offset. Unless both are scaled, the pen
+      // that is found from them is not where the advance starts.
       glyph.xPosition *= scale;
+      ScaleVerticalInlineOffset(glyph, scale);
       glyph.xAdvance *= scale;
       StretchGlyphAlongInlineAxis(glyph, scale, vertical_);
     }
