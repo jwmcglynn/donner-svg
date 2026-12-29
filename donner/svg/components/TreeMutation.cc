@@ -514,7 +514,7 @@ void RefreshParentTextIfNeeded(EntityHandle parent) {
 
 /// Invalidate \p parent after \p removed leaves it. Only element children feed structural
 /// selectors and the render tree; a removed text or CDATA node changes at most the parent's text
-/// content, and a comment or other non-element node changes neither.
+/// content. A processing instruction can link a stylesheet. Other nodes change neither.
 void MarkChildRemoved(EntityHandle parent, EntityHandle removed) {
   const auto xmlNode = xml::XMLNode::TryCast(removed);
   if (!xmlNode || xmlNode->type() == xml::XMLNode::Type::Element) {
@@ -531,6 +531,11 @@ void MarkChildRemoved(EntityHandle parent, EntityHandle removed) {
   }
   if (parent.all_of<components::TextComponent>()) {
     MarkDirty(parent, components::DirtyFlagsComponent::All);
+  }
+  if (const auto* stylesheet = removed.try_get<StylesheetComponent>();
+      stylesheet != nullptr && stylesheet->isDocumentLinkedStylesheet) {
+    removed.remove<StylesheetComponent>();
+    MarkNeedsFullRebuild(parent);
   }
 }
 

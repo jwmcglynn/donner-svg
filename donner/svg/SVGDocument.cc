@@ -1697,11 +1697,15 @@ void ApplySvgModelContents(EntityHandle handle) {
     return;
   }
   const EntityHandle target = targetNode->entityHandle();
+  const auto* docCtx = handle.registry()->ctx().find<const components::SVGDocumentContext>();
+  if (targetNode->type() == xml::XMLNode::Type::ProcessingInstruction && docCtx != nullptr) {
+    SyncPrologXmlStylesheet(*targetNode, EntityHandle(*handle.registry(), docCtx->rootEntity));
+    return;
+  }
   const auto* type = target.try_get<components::ElementTypeComponent>();
   if (type == nullptr) {
     return;
   }
-  const auto* docCtx = handle.registry()->ctx().find<const components::SVGDocumentContext>();
   const bool suppressed = docCtx != nullptr && docCtx->suppressProjectedContentRefreshDepth > 0;
   if (!suppressed) {
     if (type->type() == ElementType::Style) {
