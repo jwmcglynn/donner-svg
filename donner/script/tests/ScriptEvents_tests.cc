@@ -188,12 +188,13 @@ TEST_F(ScriptEventsTest, ObjectCanBelongToTwoEventsAtOnce) {
   EXPECT_TRUE(rect().dispatchEvent(event).has_value());
   document->querySelector("#group")->addEventListener("x", [&](svg::DomEvent& sent) {
     sent.preventDefault();
+    EXPECT_THAT(run("log(kept.defaultPrevented);"), Eq(std::nullopt));
     EXPECT_TRUE(rect().dispatchEvent(event).has_value());
+    EXPECT_THAT(run("try { rect.dispatchEvent(kept); } catch (error) { log(error.name); }"),
+                Eq(std::nullopt));
   });
-  run("group.addEventListener('x', e => {"
-      "  try { rect.dispatchEvent(e); } catch (error) { log(error.name); } });"
-      "log(group.dispatchEvent(kept));");
-  EXPECT_THAT(log(), Eq("InvalidStateError, false"));
+  run("log(group.dispatchEvent(kept));");
+  EXPECT_THAT(log(), Eq("true, InvalidStateError, false"));
 }
 
 TEST_F(ScriptEventsTest, PassiveListenerCannotPreventDefault) {
