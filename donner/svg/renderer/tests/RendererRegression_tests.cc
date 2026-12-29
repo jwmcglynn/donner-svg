@@ -6369,30 +6369,37 @@ TEST_F(RendererRegressionTests, FontShorthandMatchesExpandedLonghands) {
 }
 
 TEST_F(RendererRegressionTests, VerticalAlignMatchesItsLonghands) {
-  const auto render = [](std::string_view style) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  const auto render = [](std::string_view fontSize, std::string_view style) {
     SVGDocument document = instantiateSubtree(
-        R"svg(<text x="10" y="80" font-family="Noto Sans" font-size="60">A<tspan style=")svg" +
-            std::string(style) + R"svg(">x</tspan></text>)svg",
+        R"svg(<text x="10" y="80" font-family="Noto Sans" font-size="60">A<tspan font-size=")svg" +
+            std::string(fontSize) + R"svg(" style=")svg" + std::string(style) +
+            R"svg(">x</tspan></text>)svg",
         {}, Vector2i(120, 120));
     RegisterFontsFromDirectoryForTesting(document, ResvgResourceRoot() / "fonts");
     return RenderDocumentWithBackend(document, ActiveRendererBackend());
   };
-  const RendererBitmap unaligned = render("");
-  for (const auto& [name, shorthand, longhands] :
-       {std::tuple{"super", "super", "baseline-shift: super"},
-        std::tuple{"sub", "sub", "baseline-shift: sub"},
-        std::tuple{"length", "-12px", "baseline-shift: -12px"},
-        std::tuple{"text_top", "text-top", "alignment-baseline: text-top"},
-        std::tuple{"text_top_super", "text-top super",
-                   "alignment-baseline: text-top; baseline-shift: super"}}) {
+  // A box as tall as its line does not move under `top`, `center` or `bottom`, so these cases use a
+  // smaller font.
+  for (const auto& [name, fontSize, shorthand, longhands] :
+       {std::tuple{"super", "60", "super", "baseline-shift: super"},
+        std::tuple{"sub", "60", "sub", "baseline-shift: sub"},
+        std::tuple{"length", "60", "-12px", "baseline-shift: -12px"},
+        std::tuple{"text_top", "60", "text-top", "alignment-baseline: text-top"},
+        std::tuple{"text_top_super", "60", "text-top super",
+                   "alignment-baseline: text-top; baseline-shift: super"},
+        std::tuple{"top", "24", "top", "baseline-shift: top"},
+        std::tuple{"center", "24", "center", "baseline-shift: center"},
+        std::tuple{"bottom", "24", "bottom", "baseline-shift: bottom"}}) {
     SCOPED_TRACE(shorthand);
-    const RendererBitmap expected = render(longhands);
+    const RendererBitmap unaligned = render(fontSize, "");
+    const RendererBitmap expected = render(fontSize, longhands);
     EXPECT_THAT(editor::tests::IdentityMismatchCount(expected, unaligned,
                                                      std::string("vertical_align_control_") + name),
                 testing::Gt(0));
-    editor::tests::CompareBitmapToBitmap(render(std::string("vertical-align: ") + shorthand),
-                                         expected, std::string("vertical_align_") + name,
-                                         editor::tests::PixelmatchIdentityParams());
+    editor::tests::CompareBitmapToBitmap(
+        render(fontSize, std::string("vertical-align: ") + shorthand), expected,
+        std::string("vertical_align_") + name, editor::tests::PixelmatchIdentityParams());
   }
 }
 
@@ -7493,6 +7500,76 @@ TEST_F(RendererRegressionTests, NormalLineHeightUsesTheFallbackThatDrawsADocumen
   }
 }
 
+/// Where the characters of a small tspan start that \p alignment aligns to each of its three lines.
+/// The text has the style \p textStyle, and its first line \p firstLineStyle.
+std::vector<Vector2d> AlignedCharacterStarts(const std::string& faces, std::string_view textStyle,
+                                             std::string_view firstLineStyle,
+                                             std::string_view alignment, bool trusted) {
+  SVGDocument document = instantiateSubtree(
+      "<style>" + faces + "text{white-space:pre;font-size:40px;" + std::string(textStyle) +
+          "}text::first-line{" + std::string(firstLineStyle) +
+          "}tspan{font-size:10px;vertical-align:" + std::string(alignment) +
+          "}</style><text x='20' y='50'><tspan>Ab&#10;Cd&#10;Ef</tspan></text>",
+      parser::SVGParser::Options(), Vector2i(200, 200));
+  if (trusted) {
+    TrustDocumentFontFacesForTesting(document);
+  }
+  const SVGTextElement text = document.querySelector("text")->cast<SVGTextElement>();
+  std::vector<Vector2d> starts;
+  for (long i = 0; i < text.getNumberOfChars(); ++i) {
+    const auto position = text.getStartPositionOfChar(i);
+    EXPECT_THAT(position.has_value(), testing::IsTrue()) << i;
+    starts.push_back(position.has_value() ? *position : Vector2d());
+  }
+  return starts;
+}
+
+MATCHER(StartsAtTheSamePlace, "") {
+  const auto& [actual, expected] = arg;
+  return testing::ExplainMatchResult(Vector2Near(expected.x, expected.y), actual, result_listener);
+}
+
+TEST_F(RendererRegressionTests, LineAlignedTextUsesTheFaceThatTheFontPropertiesSelect) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  constexpr std::string_view kShortFile = "NotoMono-Regular.ttf";
+  constexpr std::string_view kTallFile = "SedgwickAveDisplay-Regular.ttf";
+  const std::string tall = EmbeddedFaceRule("Tall", kTallFile);
+  for (const std::string property :
+       {"font-weight:700", "font-style:italic", "font-stretch:condensed"}) {
+    const std::string pair =
+        EmbeddedFaceRule("Pair", kShortFile) + EmbeddedFaceRule("Pair", kTallFile, property);
+    for (const std::string_view alignment : {"top", "center", "bottom"}) {
+      const std::vector<Vector2d> expected =
+          AlignedCharacterStarts(tall, "font-family:Tall", "", alignment, /*trusted=*/true);
+      for (const std::string_view firstLineStyle : {"", "fill:red"}) {
+        SCOPED_TRACE(property + ", " + std::string(alignment) + ", " + std::string(firstLineStyle));
+        EXPECT_THAT(AlignedCharacterStarts(pair, "font-family:Pair;" + property, firstLineStyle,
+                                           alignment, /*trusted=*/true),
+                    testing::Pointwise(StartsAtTheSamePlace(), expected));
+      }
+    }
+  }
+}
+
+TEST_F(RendererRegressionTests, LineAlignedTextUsesTheFallbackThatDrawsADocumentFont) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  if (IsFullTextBuiltIn()) {
+    GTEST_SKIP() << "Only the basic text backend draws a document's font with the fallback face";
+  }
+  const std::string face = EmbeddedFaceRule("Document", "SedgwickAveDisplay-Regular.ttf");
+  for (const std::string_view alignment : {"top", "center", "bottom"}) {
+    // An unknown family is drawn with the fallback face too.
+    const std::vector<Vector2d> expected =
+        AlignedCharacterStarts(face, "font-family:Missing", "", alignment, /*trusted=*/false);
+    for (const std::string_view firstLineStyle : {"", "fill:red"}) {
+      SCOPED_TRACE(std::string(alignment) + ", " + std::string(firstLineStyle));
+      EXPECT_THAT(AlignedCharacterStarts(face, "font-family:Document", firstLineStyle, alignment,
+                                         /*trusted=*/false),
+                  testing::Pointwise(StartsAtTheSamePlace(), expected));
+    }
+  }
+}
+
 TEST_F(RendererRegressionTests, TextSpanOwnPatternCycleInsideThePatternPaintsNothing) {
   DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
   // A pattern whose content holds text with a span painted by the same pattern: inside the tile the
@@ -7672,6 +7749,7 @@ TEST_F(RendererRegressionTests, DashedTextStrokeIsChargedToTheFrameDashBudget) {
 }
 
 TEST_F(RendererRegressionTests, TextStrokePastALimitEndsTheFrameAndAnOverflowingOneDoesNot) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
   // A text stroke with too many dashes ends the frame, so nothing after it is drawn. A text stroke
   // whose outline cannot be represented reaches no limit. It is skipped alone, and the shape after
   // it is drawn. A `<path>` stroke does the same.
@@ -22487,6 +22565,77 @@ TEST_F(RendererRegressionTests, ViewBoxReferenceBoxHasTheSizeFromTheUse) {
           RenderReferenceContract(R"svg(<rect width="32" height="32" fill="green"/>)svg"), name,
           editor::tests::PixelmatchIdentityParams());
     }
+  }
+}
+
+// A marker in strokeWidth units follows the painted width of a non-scaling stroke, in any chain of
+// transforms and viewports between the shape and the canvas.
+TEST_F(RendererRegressionTests, NonScalingStrokeKeepsStrokeWidthMarkersUnscaled) {
+  struct MarkerCase {
+    std::string_view name;
+    std::string_view content;
+    std::string_view expectedShape = R"svg(<rect x="8" y="20" width="24" height="24"
+                                             fill="green"/>)svg";
+    std::string_view viewBox = "0 0 64 64";
+  };
+  constexpr std::string_view kMarkers = R"svg(
+      <marker id="m" refY="3" markerWidth="6" markerHeight="6" overflow="visible">
+        <rect width="6" height="6" fill="green"/>
+      </marker>
+      <marker id="userSpace" refY="3" markerWidth="6" markerHeight="6"
+              markerUnits="userSpaceOnUse" overflow="visible">
+        <rect width="6" height="6" fill="green"/>
+      </marker>
+      <marker id="tall" refY="4" markerWidth="2" markerHeight="8" overflow="visible">
+        <rect width="2" height="8" fill="green"/>
+      </marker>
+      <defs>
+        <line id="line" x1="2" y1="8" x2="6" y2="8" vector-effect="non-scaling-stroke"
+              stroke="red" stroke-width="4" marker-start="url(#m)"/>
+      </defs>)svg";
+
+  for (const MarkerCase& testCase : {
+           MarkerCase{.name = "scaled_up",
+                      .content = R"svg(<use href="#line" transform="scale(4)"/>)svg"},
+           MarkerCase{.name = "scaled_down",
+                      .content = R"svg(<line x1="32" y1="128" x2="96" y2="128"
+                          vector-effect="non-scaling-stroke" stroke="red" stroke-width="4"
+                          marker-start="url(#m)" transform="scale(0.25)"/>)svg"},
+           MarkerCase{.name = "turned",
+                      .content = R"svg(<use href="#line" transform="matrix(0 4 -4 0 64 0)"/>)svg",
+                      .expectedShape = R"svg(<rect x="20" y="8" width="24" height="24"
+                                               fill="green"/>)svg"},
+           MarkerCase{.name = "root_view_box",
+                      .content = R"svg(<use href="#line"/>)svg",
+                      .viewBox = "0 0 16 16"},
+           MarkerCase{.name = "nested_svg",
+                      .content = R"svg(<svg width="32" height="32" viewBox="0 0 16 16">
+                          <use href="#line"/></svg>)svg",
+                      .viewBox = "0 0 32 32"},
+           // The axis scales 7 and 1 average to their root mean square, 5, so the marker is 4 by 16
+           // user units.
+           MarkerCase{.name = "uneven",
+                      .content = R"svg(<line x1="1" y1="32" x2="4" y2="32"
+                          vector-effect="non-scaling-stroke" stroke="red" stroke-width="10"
+                          marker-start="url(#tall)" transform="scale(7 1)"/>)svg",
+                      .expectedShape = R"svg(<rect x="7" y="24" width="28" height="16"
+                                               fill="green"/>)svg"},
+           // Marker units in user space do not depend on the stroke.
+           MarkerCase{.name = "user_space_on_use",
+                      .content = R"svg(<line x1="2" y1="8" x2="6" y2="8"
+                          vector-effect="non-scaling-stroke" stroke="red" stroke-width="4"
+                          marker-start="url(#userSpace)" transform="scale(4)"/>)svg"},
+       }) {
+    SCOPED_TRACE(testCase.name);
+    const std::string root =
+        R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64")svg";
+    editor::tests::CompareBitmapToBitmap(
+        RenderFullSvgDocument64(root + " viewBox=\"" + std::string(testCase.viewBox) + "\">" +
+                                std::string(kMarkers) + std::string(testCase.content) + "</svg>"),
+        RenderFullSvgDocument64(root + " viewBox=\"0 0 64 64\">" +
+                                std::string(testCase.expectedShape) + "</svg>"),
+        "non_scaling_stroke_marker_" + std::string(testCase.name),
+        editor::tests::PixelmatchIdentityParams());
   }
 }
 

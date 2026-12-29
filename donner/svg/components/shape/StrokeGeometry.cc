@@ -437,17 +437,18 @@ bool HasFillAtPoint(const Path& path, FillRule fillRule, const Vector2d& point) 
   return area.tooComplex || area.bounds.has_value();
 }
 
+Transform2d HostFromWorldTransform(EntityHandle entity) {
+  return LayoutSystem().getAbsoluteTransformComponent(entity).worldIsCanvas
+             ? LayoutSystem().getCanvasFromDocumentTransform(*entity.registry())
+             : Transform2d();
+}
+
 Transform2d HostFromEntityTransform(EntityHandle entity) {
   // INVARIANT: Copy out of the component before computing the root transform, which can emplace
   // components and leave the reference dangling.
-  const ComputedAbsoluteTransformComponent& absolute =
-      LayoutSystem().getAbsoluteTransformComponent(entity);
-  const bool worldIsCanvas = absolute.worldIsCanvas;
-  const Transform2d worldFromEntity = absolute.worldFromEntity;
-  if (!worldIsCanvas) {
-    return worldFromEntity;
-  }
-  return worldFromEntity * LayoutSystem().getCanvasFromDocumentTransform(*entity.registry());
+  const Transform2d worldFromEntity =
+      LayoutSystem().getAbsoluteTransformComponent(entity).worldFromEntity;
+  return worldFromEntity * HostFromWorldTransform(entity);
 }
 
 StrokeStyle SolidStrokeStyle(const PropertyRegistry& properties, double width) {

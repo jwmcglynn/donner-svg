@@ -12748,7 +12748,7 @@ struct RunGlyphOccurrence {
 /// @param hasStrokePaint Whether the run strokes its glyphs.
 /// @param decoration The run's decoration lines.
 bool RunPaintsOnlyColorGlyphs(bool hasFillPaint, bool hasStrokePaint, TextDecoration decoration) {
-  return !hasFillPaint && !hasStrokePaint && decoration == TextDecoration::None;
+  return !hasFillPaint && !hasStrokePaint && !hasDrawableDecoration(decoration);
 }
 
 template <typename Fill, typename Stroke>
@@ -13184,7 +13184,7 @@ void RendererGeode::drawText(Registry& registry, const components::ComputedTextC
     // line-throughs above it. The paint and the font metrics are those of the element that declares
     // the decoration.
     const auto drawDecorations = [&](TextDecoration emittedLines) {
-      if (spanDecoration == TextDecoration::None || run.glyphs.empty() ||
+      if (!hasDrawableDecoration(spanDecoration) || run.glyphs.empty() ||
           runIndex >= text.spans.size()) {
         return;
       }

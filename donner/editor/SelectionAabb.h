@@ -54,7 +54,9 @@ namespace donner::editor {
 /// Document-space AABB of @p geometry including its rendered stroke extent.
 /// Returns the path geometry bounds when the computed stroke is `none` or has
 /// zero width. Stroke caps, joins, transforms, and non-scaling-stroke are
-/// reflected in the expanded result.
+/// reflected in the expanded result. A non-scaling stroke keeps its width in
+/// canvas pixels, so a root viewBox that scales the document changes its
+/// document-space extent.
 [[nodiscard]] std::optional<Box2d> GeometryWorldFrameBounds(
     const svg::SVGGeometryElement& geometry);
 

@@ -142,7 +142,7 @@ TEST(PropertyRegistryTest, KeywordValuesExposeSupportedSpellings) {
   EXPECT_THAT(PropertyRegistry::keywordValues("vertical-align"),
               testing::UnorderedElementsAre("baseline", "text-bottom", "alphabetic", "ideographic",
                                             "middle", "central", "mathematical", "text-top", "sub",
-                                            "super", "first", "last"));
+                                            "super", "top", "center", "bottom", "first", "last"));
   EXPECT_THAT(PropertyRegistry::keywordValues("opacity"), testing::IsEmpty());
   EXPECT_THAT(PropertyRegistry::keywordValues("--custom"), testing::IsEmpty());
   EXPECT_THAT(PropertyRegistry::keywordValues("unknown"), testing::IsEmpty());
@@ -1315,7 +1315,8 @@ TEST(PropertyRegistry, NegativeSpacingAndBaselineShiftRemainValid) {
   registry.parseStyle("letter-spacing:-2px; word-spacing:-3px; baseline-shift:-4px");
   EXPECT_THAT(registry.letterSpacing.get(), Optional(Lengthd(-2, Lengthd::Unit::Px)));
   EXPECT_THAT(registry.wordSpacing.get(), Optional(Lengthd(-3, Lengthd::Unit::Px)));
-  EXPECT_THAT(registry.baselineShift.get(), Optional(Lengthd(-4, Lengthd::Unit::Px)));
+  EXPECT_THAT(registry.baselineShift.get(),
+              Optional(BaselineShift(Lengthd(-4, Lengthd::Unit::Px))));
 }
 
 TEST(PropertyRegistry, NumericFontWeightCanPrecedeEveryOptionalPrefix) {
@@ -2436,7 +2437,8 @@ TEST(PropertyRegistry, DisplayAnchorVisibilityOverflowAndPointerEventsErrors) {
   {
     PropertyRegistry registry;
     registry.parseStyle("baseline-shift: 2px");
-    EXPECT_THAT(registry.baselineShift.get(), Optional(Lengthd(2, Lengthd::Unit::Px)));
+    EXPECT_THAT(registry.baselineShift.get(),
+                Optional(BaselineShift(Lengthd(2, Lengthd::Unit::Px))));
   }
 }
 
@@ -3871,10 +3873,12 @@ TEST(PropertyRegistry, VerticalAlignSetsBothLonghands) {
   struct TestCase {
     std::string_view value;
     DominantBaseline alignment;
-    Lengthd shift;
+    BaselineShift shift;
   };
-  const Lengthd kNoShift(0, Lengthd::Unit::None);
-  const Lengthd kSuper(0.4, Lengthd::Unit::Em);
+  const BaselineShift kNoShift;
+  const auto length = [](double value, Lengthd::Unit unit) {
+    return BaselineShift(Lengthd(value, unit));
+  };
   for (const auto& [value, alignment, shift] : std::initializer_list<TestCase>{
            {"baseline", DominantBaseline::Auto, kNoShift},
            {"text-bottom", DominantBaseline::TextBottom, kNoShift},
@@ -3884,17 +3888,25 @@ TEST(PropertyRegistry, VerticalAlignSetsBothLonghands) {
            {"central", DominantBaseline::Central, kNoShift},
            {"mathematical", DominantBaseline::Mathematical, kNoShift},
            {"text-top", DominantBaseline::TextTop, kNoShift},
-           {"sub", DominantBaseline::Auto, Lengthd(-0.33, Lengthd::Unit::Em)},
-           {"super", DominantBaseline::Auto, kSuper},
-           {"-3px", DominantBaseline::Auto, Lengthd(-3, Lengthd::Unit::Px)},
-           {"25%", DominantBaseline::Auto, Lengthd(0.25, Lengthd::Unit::Em)},
+           {"sub", DominantBaseline::Auto, BaselineShift::Sub()},
+           {"super", DominantBaseline::Auto, BaselineShift::Super()},
+           {"top", DominantBaseline::Auto, BaselineShift::Top()},
+           {"center", DominantBaseline::Auto, BaselineShift::Center()},
+           {"bottom", DominantBaseline::Auto, BaselineShift::Bottom()},
+           {"-3px", DominantBaseline::Auto, length(-3, Lengthd::Unit::Px)},
+           {"25%", DominantBaseline::Auto, length(0.25, Lengthd::Unit::Em)},
+           {"40%", DominantBaseline::Auto, length(0.4, Lengthd::Unit::Em)},
+           {"0.4em", DominantBaseline::Auto, length(0.4, Lengthd::Unit::Em)},
            {"0", DominantBaseline::Auto, kNoShift},
-           {"calc(1px + 2px)", DominantBaseline::Auto, Lengthd(3, Lengthd::Unit::Px)},
+           {"calc(1px + 2px)", DominantBaseline::Auto, length(3, Lengthd::Unit::Px)},
            {"first", DominantBaseline::Auto, kNoShift},
            {"last", DominantBaseline::Auto, kNoShift},
-           {"middle super", DominantBaseline::Middle, kSuper},
-           {"2px text-top", DominantBaseline::TextTop, Lengthd(2, Lengthd::Unit::Px)},
-           {"SUPER Last Middle", DominantBaseline::Middle, kSuper},
+           {"middle super", DominantBaseline::Middle, BaselineShift::Super()},
+           {"2px text-top", DominantBaseline::TextTop, length(2, Lengthd::Unit::Px)},
+           {"SUPER Last Middle", DominantBaseline::Middle, BaselineShift::Super()},
+           {"middle top", DominantBaseline::Middle, BaselineShift::Top()},
+           {"first bottom", DominantBaseline::Auto, BaselineShift::Bottom()},
+           {"Center text-top LAST", DominantBaseline::TextTop, BaselineShift::Center()},
        }) {
     SCOPED_TRACE(value);
     PropertyRegistry registry;
@@ -3907,8 +3919,8 @@ TEST(PropertyRegistry, VerticalAlignSetsBothLonghands) {
   }
 }
 
-// Legacy SVG keywords belong to the longhands only, and `top`, `center` and `bottom` are not
-// supported by `baseline-shift`. A value with an invalid part must not set the valid part.
+// Legacy SVG keywords belong to the longhands only. A value with an invalid part must not set the
+// valid part.
 TEST(PropertyRegistry, VerticalAlignDropsInvalidDeclarationsWhole) {
   for (const std::string_view value : {"text-before-edge",
                                        "text-after-edge",
@@ -3916,11 +3928,6 @@ TEST(PropertyRegistry, VerticalAlignDropsInvalidDeclarationsWhole) {
                                        "after-edge",
                                        "hanging",
                                        "auto",
-                                       "top",
-                                       "center",
-                                       "bottom",
-                                       "middle top",
-                                       "first bottom",
                                        "first last",
                                        "last last",
                                        "middle central",
@@ -3928,6 +3935,11 @@ TEST(PropertyRegistry, VerticalAlignDropsInvalidDeclarationsWhole) {
                                        "sub super",
                                        "2px 3px",
                                        "super 2px",
+                                       "top bottom",
+                                       "center center",
+                                       "top super",
+                                       "2px bottom",
+                                       "top middle central",
                                        "5",
                                        "middle 5",
                                        "2deg",
@@ -3945,7 +3957,8 @@ TEST(PropertyRegistry, VerticalAlignDropsInvalidDeclarationsWhole) {
                 Optional(testing::Field("reason", &ParseDiagnostic::reason,
                                         Eq(RcString("Invalid vertical-align value")))));
     EXPECT_THAT(registry.alignmentBaseline.get(), Optional(DominantBaseline::Central));
-    EXPECT_THAT(registry.baselineShift.get(), Optional(Lengthd(9, Lengthd::Unit::Px)));
+    EXPECT_THAT(registry.baselineShift.get(),
+                Optional(BaselineShift(Lengthd(9, Lengthd::Unit::Px))));
   }
 
   PropertyRegistry empty;
@@ -3958,10 +3971,10 @@ TEST(PropertyRegistry, VerticalAlignCascadesPerLonghand) {
   struct TestCase {
     std::string_view style;
     DominantBaseline alignment;
-    Lengthd shift;
+    BaselineShift shift;
   };
-  const Lengthd kTwoPx(2, Lengthd::Unit::Px);
-  const Lengthd kSuper(0.4, Lengthd::Unit::Em);
+  const BaselineShift kTwoPx(Lengthd(2, Lengthd::Unit::Px));
+  const BaselineShift kSuper = BaselineShift::Super();
   for (const auto& [style, alignment, shift] : std::initializer_list<TestCase>{
            {"vertical-align: middle super; baseline-shift: 2px", DominantBaseline::Middle, kTwoPx},
            {"alignment-baseline: middle; baseline-shift: 2px; vertical-align: super",
@@ -3993,13 +4006,21 @@ TEST(PropertyRegistry, VerticalAlignCssWideKeywordsApplyToBothLonghands) {
     const bool inherits = value == "inherit";
     EXPECT_THAT(computed.alignmentBaseline.get(),
                 Optional(inherits ? DominantBaseline::Middle : DominantBaseline::Auto));
-    EXPECT_THAT(computed.baselineShift.get(), Optional(inherits ? Lengthd(0.4, Lengthd::Unit::Em)
-                                                                : Lengthd(0, Lengthd::Unit::None)));
+    EXPECT_THAT(computed.baselineShift.get(),
+                Optional(inherits ? BaselineShift::Super() : BaselineShift()));
   }
+
+  PropertyRegistry lineAlignedParent;
+  lineAlignedParent.parseStyle("vertical-align: middle top");
+  PropertyRegistry lineAlignedChild;
+  lineAlignedChild.parseStyle("vertical-align: inherit");
+  const PropertyRegistry inheritedTop = lineAlignedChild.inheritFrom(lineAlignedParent);
+  EXPECT_THAT(inheritedTop.alignmentBaseline.get(), Optional(DominantBaseline::Middle));
+  EXPECT_THAT(inheritedTop.baselineShift.get(), Optional(BaselineShift::Top()));
 
   const PropertyRegistry undeclared = PropertyRegistry().inheritFrom(parent);
   EXPECT_THAT(undeclared.alignmentBaseline.get(), Optional(DominantBaseline::Auto));
-  EXPECT_THAT(undeclared.baselineShift.get(), Optional(Lengthd(0, Lengthd::Unit::None)));
+  EXPECT_THAT(undeclared.baselineShift.get(), Optional(BaselineShift()));
 }
 
 // SVG 2 lists both longhands as presentation attributes, but not the shorthand.
@@ -4015,25 +4036,27 @@ TEST(PropertyRegistry, BaselineShiftSpacingAndDasharray) {
   {
     PropertyRegistry registry;
     registry.parseStyle("baseline-shift: baseline");
-    EXPECT_THAT(registry.baselineShift.get(), Optional(Lengthd(0, Lengthd::Unit::None)));
+    EXPECT_THAT(registry.baselineShift.get(),
+                Optional(BaselineShift(Lengthd(0, Lengthd::Unit::None))));
   }
 
   {
     PropertyRegistry registry;
     registry.parseStyle("baseline-shift: sub");
-    EXPECT_THAT(registry.baselineShift.get(), Optional(Lengthd(-0.33, Lengthd::Unit::Em)));
+    EXPECT_THAT(registry.baselineShift.get(), Optional(BaselineShift::Sub()));
   }
 
   {
     PropertyRegistry registry;
     registry.parseStyle("baseline-shift: super");
-    EXPECT_THAT(registry.baselineShift.get(), Optional(Lengthd(0.4, Lengthd::Unit::Em)));
+    EXPECT_THAT(registry.baselineShift.get(), Optional(BaselineShift::Super()));
   }
 
   {
     PropertyRegistry registry;
     registry.parseStyle("baseline-shift: 50%");
-    EXPECT_THAT(registry.baselineShift.get(), Optional(Lengthd(0.5, Lengthd::Unit::Em)));
+    EXPECT_THAT(registry.baselineShift.get(),
+                Optional(BaselineShift(Lengthd(0.5, Lengthd::Unit::Em))));
   }
 
   {
@@ -4782,9 +4805,11 @@ TEST(PropertyRegistry, DecorationLineLonghandGrammar) {
               Optional(TextDecoration::Overline | TextDecoration::LineThrough));
   properties.parseStyle("text-decoration-line:none");
   EXPECT_THAT(properties.textDecoration.get(), Optional(TextDecoration::None));
+  properties.parseStyle("text-decoration-line:blink");
+  EXPECT_THAT(properties.textDecoration.get(), Optional(TextDecoration::Blink));
   properties.parseStyle("text-decoration-line:underline");
-  for (const auto value : {"underline underline", "none underline", "blink", "dotted", "red", "1px",
-                           "underline, overline"}) {
+  for (const auto value : {"underline underline", "none underline", "blink blink", "none blink",
+                           "dotted", "red", "1px", "underline, overline"}) {
     SCOPED_TRACE(value);
     properties.parseStyle("text-decoration-line:" + std::string(value));
     EXPECT_THAT(properties.textDecoration.get(), Optional(TextDecoration::Underline));
@@ -5624,6 +5649,85 @@ TEST(PropertyRegistry, ClipPathAcceptsGeometryBoxAloneAndRejectsDuplicateBoxes) 
                 Optional(testing::Field(&ClipPath::value,
                                         testing::VariantWith<GeometryBoxClipPath>(
                                             GeometryBoxClipPath{RadialClipPath::Box::Fill}))));
+  }
+}
+
+TEST(PropertyRegistry, BlinkAndLineRelativeBaselineShift) {
+  {
+    PropertyRegistry registry;
+    registry.parseStyle("text-decoration: underline blink");
+    EXPECT_TRUE(registry.textDecoration.isSpecified());
+    EXPECT_THAT(registry.textDecoration.get(),
+                Optional(TextDecoration::Underline | TextDecoration::Blink));
+  }
+
+  {
+    PropertyRegistry registry;
+    registry.parseStyle("text-decoration-line: blink");
+    EXPECT_TRUE(registry.textDecoration.isSpecified());
+    EXPECT_THAT(registry.textDecoration.get(), Optional(TextDecoration::Blink));
+  }
+
+  for (const std::string_view invalid :
+       {"text-decoration: none blink", "text-decoration: blink blink",
+        "text-decoration-line: blink none"}) {
+    SCOPED_TRACE(invalid);
+    PropertyRegistry registry;
+    registry.parseStyle(invalid);
+    EXPECT_FALSE(registry.textDecoration.isSpecified());
+  }
+
+  {
+    PropertyRegistry registry;
+    registry.parseStyle("baseline-shift: top");
+    EXPECT_TRUE(registry.baselineShift.isSpecified());
+    EXPECT_THAT(registry.baselineShift.get(), Optional(BaselineShift::Top()));
+  }
+
+  {
+    PropertyRegistry registry;
+    registry.parseStyle("baseline-shift: center");
+    EXPECT_TRUE(registry.baselineShift.isSpecified());
+    EXPECT_THAT(registry.baselineShift.get(), Optional(BaselineShift::Center()));
+  }
+
+  {
+    PropertyRegistry registry;
+    registry.parseStyle("baseline-shift: bottom");
+    EXPECT_TRUE(registry.baselineShift.isSpecified());
+    EXPECT_THAT(registry.baselineShift.get(), Optional(BaselineShift::Bottom()));
+  }
+
+  // Authored -0.33em / 0.4em lengths stay Length rather than colliding with sub / super keywords.
+  {
+    PropertyRegistry registry;
+    registry.parseStyle("baseline-shift: -0.33em");
+    EXPECT_THAT(
+        registry.baselineShift.get(),
+        Optional(BaselineShift(BaselineShiftKeyword::Length, Lengthd(-0.33, Lengthd::Unit::Em))));
+  }
+  {
+    PropertyRegistry registry;
+    registry.parseStyle("baseline-shift: 0.4em");
+    EXPECT_THAT(
+        registry.baselineShift.get(),
+        Optional(BaselineShift(BaselineShiftKeyword::Length, Lengthd(0.4, Lengthd::Unit::Em))));
+  }
+}
+
+TEST(PropertyRegistry, SidewaysWritingModes) {
+  {
+    PropertyRegistry registry;
+    registry.parseStyle("writing-mode: sideways-rl");
+    EXPECT_TRUE(registry.writingMode.isSpecified());
+    EXPECT_THAT(registry.writingMode.get(), Optional(WritingMode::SidewaysRl));
+  }
+
+  {
+    PropertyRegistry registry;
+    registry.parseStyle("writing-mode: sideways-lr");
+    EXPECT_TRUE(registry.writingMode.isSpecified());
+    EXPECT_THAT(registry.writingMode.get(), Optional(WritingMode::SidewaysLr));
   }
 }
 

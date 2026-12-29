@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <utility>
 
+#include "donner/base/VectorUtils.h"
 #include "donner/base/xml/components/TreeComponent.h"
 #include "donner/svg/components/ElementTypeComponent.h"
 #include "donner/svg/components/SVGDocumentContext.h"
@@ -54,6 +55,7 @@ std::shared_ptr<const EventListener> TakeEventListener(Registry& registry, Entit
   }
   std::shared_ptr<const EventListener> result = std::move(*it);
   listeners.erase(it);
+  ReleaseSpareCapacity(listeners);
   if (listeners.empty() && target != entt::null) {
     registry.remove<EventListenersComponent>(target);
   }
