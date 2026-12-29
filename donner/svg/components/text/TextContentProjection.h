@@ -91,7 +91,7 @@ void PlaceTextBeforeChildren(EntityHandle element);
 /**
  * Set where \p child, which has just been inserted, splits the direct text of its parent. Takes
  * constant time for a child element inserted next to another one or at the end. Does nothing if the
- * parent has no text or \p child does not split it.
+ * parent has no text, has too many parts to use it, or \p child does not split it.
  *
  * Removing a child needs no counterpart: the text on both sides then lies between the same
  * children.

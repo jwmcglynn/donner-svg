@@ -694,8 +694,8 @@ void MarkChildRemoved(EntityHandle parent, EntityHandle removed) {
 
 /// Reserve the bytes of \p child, a text node that was inserted into \p parent. The caller changes
 /// the text that \p parent uses, since an element without an XML node does not read it here. If
-/// there is no room, \p parent uses no text, and is in \ref
-/// ParsedPayloadResourceBudget::refusedContents.
+/// \p parent has too many parts or there is no room, it uses no text. It then has a \ref
+/// TextPartsOverLimitComponent or is in \ref ParsedPayloadResourceBudget::refusedContents.
 void CountTextOfElementWithoutNode(EntityHandle parent, EntityHandle child) {
   constexpr auto kCategory = ParsedPayloadResourceBudget::Category::ProjectedText;
   auto* budget = parent.registry()->ctx().find<ParsedPayloadResourceBudget>();
@@ -705,11 +705,16 @@ void CountTextOfElementWithoutNode(EntityHandle parent, EntityHandle child) {
     return;
   }
   const std::size_t reserved = budget->reservedBytes(parent.entity(), kCategory);
+  if (!parent.all_of<TextPartsOverLimitComponent>() &&
+      ReservedTextParts(parent, reserved).value_or(0) >= MaximumTextParts(parent)) {
+    CountPartsOverLimit(parent);
+  }
   const std::size_t size = TextNodeValue(child).value_or(RcString()).size();
   const std::size_t bytes =
       ParsedPayloadResourceBudget::estimateProjectedContentBytes(reserved + size, 1)
           .value_or(std::numeric_limits<std::size_t>::max());
-  if (budget->refusedContents().contains(parent.entity()) ||
+  if (parent.all_of<TextPartsOverLimitComponent>() ||
+      budget->refusedContents().contains(parent.entity()) ||
       !budget->reserve(parent.entity(), bytes, kCategory)) {
     ResetOverLimitTextInTree(parent);
   }
@@ -931,6 +936,7 @@ void TreeMutation::ReplaceElementKeepingChildren(EntityHandle oldElement, Entity
   auto& newTree = newElement.get<donner::components::TreeComponent>();
   const Entity parentEntity = oldTree.parent();
   const Entity nextSibling = oldTree.nextSibling();
+  const Entity oldParent = newTree.parent();
   const auto left = NodeLifetimeCollector::NeighborInDetachedTree(newElement);
   const auto leftByOldElement = NodeLifetimeCollector::NeighborInDetachedTree(oldElement);
 
@@ -947,6 +953,7 @@ void TreeMutation::ReplaceElementKeepingChildren(EntityHandle oldElement, Entity
     auto& parentTree = parent.get<donner::components::TreeComponent>();
     parentTree.insertBefore(reg, newElement.entity(), nextSibling);
     parentTree.removeChild(reg, oldElement.entity());
+    UpdatePartsOverLimit(reg, oldParent, newElement, /*added=*/false);
     (void)SplitDirectTextAtReplacedChild(newElement, oldElement);
     AdoptParentLifetime(parent, newElement);
     MarkNeedsFullRebuild(parent);

@@ -324,8 +324,9 @@ void SVGTextContentElement::appendText(std::string_view text) {
       components::TreeMutation::AppendChild(selectorHandle, data.entityHandle());
       const auto& budget =
           selectorHandle.registry()->ctx().get<components::ParsedPayloadResourceBudget>();
-      projectedByTreeMutation =
-          parentHasXmlNode || budget.refusedContents().contains(selectorHandle.entity());
+      projectedByTreeMutation = parentHasXmlNode ||
+                                budget.refusedContents().contains(selectorHandle.entity()) ||
+                                selectorHandle.all_of<components::TextPartsOverLimitComponent>();
     }
   }
   if (!projectedByTreeMutation) {

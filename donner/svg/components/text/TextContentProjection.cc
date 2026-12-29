@@ -171,7 +171,10 @@ void PlaceTextBeforeChildren(EntityHandle element) {
 bool SplitDirectTextAtInsertedChild(EntityHandle child) {
   Registry& registry = *child.registry();
   const auto& tree = child.get<donner::components::TreeComponent>();
-  if (!registry.all_of<TextComponent>(tree.parent()) || !SplitsDirectText(child)) {
+  // INVARIANT: No position is used while the text has too many parts. \ref ProjectDirectText sets
+  // all of them when the text comes back.
+  if (!registry.all_of<TextComponent>(tree.parent()) || !SplitsDirectText(child) ||
+      registry.all_of<TextPartsOverLimitComponent>(tree.parent())) {
     return true;
   }
 

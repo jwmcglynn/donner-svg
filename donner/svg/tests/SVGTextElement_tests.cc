@@ -2656,18 +2656,19 @@ std::size_t BytesOfText(const SVGElement& element) {
 TEST(SVGTextElementBudgetTests, EveryKindOfChangeCountsAgainstTheLimit) {
   parser::SVGParser::Options options;
   options.maximumContentProjectionChunks = 4;
-  SVGDocument document = instantiateSubtree(
-      R"(<text id="t"><a/><tspan id="b">b</tspan><a id="c"/><a id="d"/><a id="e"/></text>)"
-      R"(<text id="o"/>)",
-      options);
+  SVGDocument document =
+      instantiateSubtree(R"(<text id="t" xmlns:x="urn:x"><a/><tspan id="b">b</tspan>)"
+                         R"(<a id="c"/><a id="d"/><a id="e"/></text>)"
+                         R"(<text id="o"/>)",
+                         options);
   xml::XMLDocument tree = document.xmlDocument();
   const auto node = [&](std::string_view selector) {
     return xml::XMLNode::TryCast(document.querySelector(selector)->entityHandle()).value();
   };
   const auto expectSameAsParsed = [&](std::string_view content) {
     SCOPED_TRACE(content);
-    SVGDocument parsed =
-        instantiateSubtree("<text id=\"t\">" + std::string(content) + "</text>", options);
+    SVGDocument parsed = instantiateSubtree(
+        "<text id=\"t\" xmlns:x=\"urn:x\">" + std::string(content) + "</text>", options);
     const SVGElement text = document.querySelector("#t").value();
     const SVGElement parsedText = parsed.querySelector("#t").value();
     EXPECT_THAT(TextInUse(text), Eq(TextInUse(parsedText)));
@@ -2695,6 +2696,52 @@ TEST(SVGTextElementBudgetTests, EveryKindOfChangeCountsAgainstTheLimit) {
   expectSameAsParsed("<tspan/>x<a/><tspan>b</tspan>y");
   EXPECT_THAT(node("#o").appendChild(node("#e")), Succeeds());
   expectSameAsParsed("<tspan/>x<tspan>b</tspan>y");
+
+  EXPECT_THAT(node("#t").appendChild(xml::XMLNode::CreateCommentNode(tree, "c")), Succeeds());
+  expectSameAsParsed("<tspan/>x<tspan>b</tspan>y<!--c-->");
+  EXPECT_THAT(node("#t").appendChild(xml::XMLNode::CreateProcessingInstructionNode(tree, "p", "d")),
+              Succeeds());
+  expectSameAsParsed("<tspan/>x<tspan>b</tspan>y<!--c--><?p d?>");
+  EXPECT_THAT(TextInUse(document.querySelector("#t").value()), Eq("xy"));
+  EXPECT_THAT(node("#t").appendChild(
+                  xml::XMLNode::CreateElementNode(tree, xml::XMLQualifiedNameRef("x", "foreign"))),
+              Succeeds());
+  expectSameAsParsed("<tspan/>x<tspan>b</tspan>y<!--c--><?p d?><x:foreign/>");
+  EXPECT_THAT(TextInUse(document.querySelector("#t").value()), Eq(""));
+}
+
+/// Text added to a new element also counts, both when it is the part too many and later.
+TEST(SVGTextElementBudgetTests, AddedTextOfANewElementCountsAgainstTheLimit) {
+  parser::SVGParser::Options options;
+  options.maximumContentProjectionChunks = 4;
+  SVGDocument document = instantiateSubtree("<g/>", options);
+  SVGTextElement text = SVGTextElement::Create(document);
+  const auto expectSameAsParsed = [&](std::string_view content) {
+    SCOPED_TRACE(content);
+    SVGDocument parsed =
+        instantiateSubtree("<text id=\"t\">" + std::string(content) + "</text>", options);
+    const SVGElement parsedText = parsed.querySelector("#t").value();
+    EXPECT_THAT(TextInUse(text), Eq(TextInUse(parsedText)));
+    EXPECT_THAT(DirectTextPieces(text), Eq(DirectTextPieces(parsedText)));
+    EXPECT_THAT(BytesOfText(text), Eq(BytesOfText(parsedText)));
+  };
+
+  text.appendText("a");
+  EXPECT_THAT(text.appendChild(NewSpan(document)), Succeeds());
+  text.appendText("b");
+  EXPECT_THAT(text.appendChild(NewSpan(document)), Succeeds());
+  expectSameAsParsed("a<tspan>b</tspan>b<tspan>b</tspan>");
+  text.appendText("c");
+  expectSameAsParsed("a<tspan>b</tspan>b<tspan>b</tspan>c");
+  EXPECT_THAT(text.appendChild(NewSpan(document)), Succeeds());
+  text.appendText("d");
+  expectSameAsParsed("a<tspan>b</tspan>b<tspan>b</tspan>c<tspan>b</tspan>d");
+  EXPECT_THAT(TextInUse(text), Eq(""));
+
+  text.firstChild()->remove();
+  text.firstChild()->remove();
+  text.firstChild()->remove();
+  EXPECT_THAT(TextInUse(text), Eq("abcd"));
 }
 
 /// A copy of a text with too many parts gets its own text back, whatever happens to the original.

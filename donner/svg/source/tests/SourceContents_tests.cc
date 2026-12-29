@@ -790,9 +790,9 @@ TEST(SourceContents, EveryKindOfChangeCountsAgainstTheLimit) {
   SourceView::Options options;
   options.parseOptions.maximumContentProjectionChunks = 4;
   SourceView view = OpenView(
-      InSvg("<text id=\"t\"><tspan id=\"a\">a</tspan><tspan id=\"b\">b</tspan><tspan "
-            "id=\"c\">c</tspan><tspan id=\"d\">d</tspan><tspan id=\"e\">e</tspan></text><text "
-            "id=\"o\"/>"),
+      InSvg(R"(<text id="t" xmlns:x="urn:x"><tspan id="a">a</tspan><tspan id="b">b</tspan>)"
+            R"(<tspan id="c">c</tspan><tspan id="d">d</tspan><tspan id="e">e</tspan></text>)"
+            R"(<text id="o"/>)"),
       options);
   SVGDocument& document = view.document();
   const auto expectSameAsParsed = [&](std::string_view step) {
@@ -825,6 +825,20 @@ TEST(SourceContents, EveryKindOfChangeCountsAgainstTheLimit) {
   EXPECT_THAT(Find(document, "#o").appendChild(Find(document, "#b")), Succeeds());
   expectSameAsParsed("moved away");
   EXPECT_THAT(textInUse(), Eq("x"));
+
+  const auto append = [&](const xml::XMLNode& node) {
+    EXPECT_THAT(xml::XMLNode::TryCast(Find(document, "#t").entityHandle())->appendChild(node),
+                Succeeds());
+  };
+  EXPECT_THAT(Find(document, "#t").appendChild(NewSpan(document)), Succeeds());
+  append(xml::XMLNode::CreateCommentNode(tree, "c"));
+  expectSameAsParsed("comment added at the limit");
+  append(xml::XMLNode::CreateProcessingInstructionNode(tree, "p", "d"));
+  expectSameAsParsed("processing instruction added at the limit");
+  EXPECT_THAT(textInUse(), Eq("x"));
+  append(xml::XMLNode::CreateElementNode(tree, xml::XMLQualifiedNameRef("x", "foreign")));
+  expectSameAsParsed("foreign element added at the limit");
+  EXPECT_THAT(textInUse(), Eq(""));
 }
 
 }  // namespace
