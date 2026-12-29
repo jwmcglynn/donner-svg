@@ -329,6 +329,15 @@ public:
   std::optional<SourceRange> getValueLocation() const;
 
   /**
+   * Get where the source has exactly the bytes of the \ref value of this text or CDATA node, so
+   * that each part of the value has a position too.
+   *
+   * @return Resolved source range, or \c std::nullopt if the position is not known, or if the
+   * source writes the value in another way, such as with an entity reference.
+   */
+  std::optional<SourceRange> getLiteralValueLocation() const;
+
+  /**
    * Get the location of an attribute in the input string.
    *
    * For example, for the following XML:
@@ -663,6 +672,14 @@ public:
    * @param range Value source range.
    */
   void setValueLocation(SourceRange range);
+
+  /**
+   * Store the value source location of a text or CDATA node.
+   *
+   * @param range Value source range.
+   * @param source Text of the source at \p range, to find out if the value is the same.
+   */
+  void setTextLocation(SourceRange range, std::string_view source);
 
   /// Clear this node's value source location.
   void clearValueLocation();

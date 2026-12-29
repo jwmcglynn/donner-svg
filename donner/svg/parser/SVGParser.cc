@@ -334,34 +334,17 @@ std::optional<ParseDiagnostic> ParseNodeContents<SVGStyleElement>(SVGParserConte
 
     std::string combined;
     combined.reserve(contentBytes);
-    components::StylesheetSourceMap sourceMap;
     for (auto child = node.firstChild(); child; child = child->nextSibling()) {
       if (child->type() == XMLNode::Type::Data || child->type() == XMLNode::Type::CData) {
         if (auto value = child->value()) {
-          const std::size_t cssStartOffset = combined.size();
           combined += value.value();
-          const std::size_t cssEndOffset = combined.size();
-
-          std::optional<SourceRange> childValueLocation = child->getValueLocation();
-          if (!childValueLocation.has_value() && child->type() == XMLNode::Type::Data) {
-            childValueLocation = child->getNodeLocation();
-          }
-
-          if (childValueLocation.has_value() && childValueLocation->start.offset.has_value() &&
-              childValueLocation->end.offset.has_value() &&
-              *childValueLocation->end.offset >= *childValueLocation->start.offset &&
-              *childValueLocation->end.offset - *childValueLocation->start.offset ==
-                  value->size()) {
-            sourceMap.addSegment(cssStartOffset, cssEndOffset, childValueLocation->start);
-          }
         }
       }
     }
-    sourceMap.setCssLength(combined.size());
     if (!combined.empty()) {
       auto& stylesheetComponent = components::GetOrCreateStylesheet(element.unsafeEntityHandle());
       ParseStylesheetWithWarnings(context, stylesheetComponent, std::string_view(combined),
-                                  std::move(sourceMap));
+                                  components::ReadStylesheetPositions(node));
 
       const auto& stats = stylesheetComponent.stylesheet.securityStats();
       const std::optional<std::size_t> retainedBytes =

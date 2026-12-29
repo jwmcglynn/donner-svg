@@ -1792,7 +1792,8 @@ private:
       if (options_.trackSourceOffsets) {
         data.setSourceStartOffset(startOffset);
         data.setSourceEndOffset(endOffset);
-        data.setValueLocation(SourceRange{startOffset, endOffset});
+        data.setTextLocation(SourceRange{startOffset, endOffset},
+                             rawSourceSlice(startOffset, endOffset));
         node.appendChild(data);
 
         node.setValue(dataStrAllocated);
@@ -1824,6 +1825,9 @@ private:
 
     XMLNode cdata = XMLNode::CreateCDataNode(document_, cdataStr.toSingleRcString());
     recordDelimitedNodeLocations(cdata, startOffset, 9, 3);
+    if (const std::optional<SourceRange> range = cdata.getValueLocation()) {
+      cdata.setTextLocation(*range, rawSourceSlice(range->start, range->end));
+    }
     return cdata;
   }
 

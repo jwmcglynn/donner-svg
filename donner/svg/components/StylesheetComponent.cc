@@ -138,25 +138,6 @@ std::optional<std::size_t> StylesheetSourceMap::mapToLocalCssOffset(
   return std::nullopt;
 }
 
-namespace {
-
-/// Where the bytes of \p text, a text or CDATA node with the value \p value, start in the source,
-/// or nullopt if the source writes them in another way.
-std::optional<FileOffset> TextPosition(const xml::XMLNode& text, const RcString& value) {
-  std::optional<SourceRange> location = text.getValueLocation();
-  if (!location && text.type() == xml::XMLNode::Type::Data) {
-    location = text.getNodeLocation();
-  }
-  if (!location || !location->start.offset || !location->end.offset ||
-      *location->end.offset < *location->start.offset ||
-      *location->end.offset - *location->start.offset != value.size()) {
-    return std::nullopt;
-  }
-  return location->start;
-}
-
-}  // namespace
-
 StylesheetSourceMap ReadStylesheetPositions(const xml::XMLNode& node) {
   StylesheetSourceMap positions;
   std::size_t cssOffset = 0;
@@ -168,8 +149,8 @@ StylesheetSourceMap ReadStylesheetPositions(const xml::XMLNode& node) {
     if (!value) {
       continue;
     }
-    if (const std::optional<FileOffset> position = TextPosition(*child, *value)) {
-      positions.addSegment(cssOffset, cssOffset + value->size(), *position);
+    if (const std::optional<SourceRange> location = child->getLiteralValueLocation()) {
+      positions.addSegment(cssOffset, cssOffset + value->size(), location->start);
     }
     cssOffset += value->size();
   }

@@ -49,6 +49,8 @@ struct ParsedNodeLocation {
   std::optional<SourceRange> openingTagRange;
   std::optional<SourceRange> closingTagRange;
   std::optional<SourceRange> valueRange;
+  /// Whether the source has the bytes of the value at \ref valueRange, without references.
+  bool valueIsLiteral = false;
 };
 
 struct ResolvedSourceSpan {
@@ -319,6 +321,9 @@ void XMLNode::setValue(const RcStringOrRef& value) {
   std::shared_ptr<void> writeBatch =
       ctx.modelHooks.acquireWriteBatch ? ctx.modelHooks.acquireWriteBatch() : nullptr;
   ctx.setValue(handle, value);
+  if (auto* loc = handle.valid() ? handle.try_get<ParsedNodeLocation>() : nullptr) {
+    loc->valueIsLiteral = false;
+  }
   if (auto* xmlCtx = handle.registry()->ctx().find<XMLDocumentContext>()) {
     xmlCtx->attachedCountsValid = false;
   }
@@ -404,6 +409,29 @@ std::optional<SourceRange> XMLNode::getValueLocation() const {
     return loc->valueRange;
   }
   return std::nullopt;
+}
+
+std::optional<SourceRange> XMLNode::getLiteralValueLocation() const {
+  const EntityHandle handle = liveHandle();
+  const std::optional<RcString> text = value();
+  std::optional<SourceRange> range = getValueLocation();
+  if (!range.has_value() && type() == Type::Data) {
+    range = getNodeLocation();
+  }
+  if (!text.has_value() || !HasConcreteByteOffsets(range) ||
+      *range->end.offset < *range->start.offset ||
+      *range->end.offset - *range->start.offset != text->size()) {
+    return std::nullopt;
+  }
+  if (const auto observer = GetTreeObserver(handle)) {
+    const std::string_view source = observer->sourceText();
+    const bool isLiteral =
+        *range->end.offset <= source.size() &&
+        source.substr(*range->start.offset, text->size()) == std::string_view(*text);
+    return isLiteral ? range : std::nullopt;
+  }
+  const auto* loc = handle.try_get<ParsedNodeLocation>();
+  return loc != nullptr && loc->valueIsLiteral ? range : std::nullopt;
 }
 
 std::optional<SourceRange> XMLNode::getAttributeLocation(std::string_view xmlInput,
@@ -1316,7 +1344,16 @@ void XMLNode::clearClosingTagLocation() {
 }
 
 void XMLNode::setValueLocation(SourceRange range) {
-  liveHandle().get_or_emplace<ParsedNodeLocation>().valueRange = range;
+  auto& loc = liveHandle().get_or_emplace<ParsedNodeLocation>();
+  loc.valueRange = range;
+  loc.valueIsLiteral = false;
+}
+
+void XMLNode::setTextLocation(SourceRange range, std::string_view source) {
+  const std::optional<RcString> text = value();
+  auto& loc = liveHandle().get_or_emplace<ParsedNodeLocation>();
+  loc.valueRange = range;
+  loc.valueIsLiteral = text.has_value() && source == std::string_view(*text);
 }
 
 void XMLNode::clearValueLocation() {

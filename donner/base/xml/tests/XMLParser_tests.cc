@@ -183,6 +183,27 @@ TEST_F(XMLParserTests, ParsedTextLikeNodeValueSubspans) {
   EXPECT_EQ(SourceText(kXml, *cdata.getValueLocation()), "x<y");
 }
 
+/// The entity makes the value longer and the other reference makes it shorter, so the first text
+/// has as many bytes as its value.
+TEST_F(XMLParserTests, LiteralValueLocationNeedsTheSameBytes) {
+  constexpr std::string_view kXml =
+      "<!DOCTYPE svg [<!ENTITY e \"purple\">]>"
+      "<svg>&e;&lt;<a/>text<b/>one\r\ntwo<c/><![CDATA[x<y]]></svg>";
+  ParseResult<XMLDocument> maybeDocument = XMLParser::Parse(kXml, XMLParser::Options::ParseAll());
+  ASSERT_THAT(maybeDocument, NoParseError());
+  XMLDocument document = std::move(maybeDocument.result());
+
+  std::vector<std::string> texts;
+  for (std::optional<XMLNode> child = document.root().lastChild()->firstChild(); child;
+       child = child->nextSibling()) {
+    if (child->type() != XMLNode::Type::Element) {
+      const std::optional<SourceRange> range = child->getLiteralValueLocation();
+      texts.push_back(range.has_value() ? std::string(SourceText(kXml, *range)) : "none");
+    }
+  }
+  EXPECT_THAT(texts, testing::ElementsAre("none", "text", "none", "x<y"));
+}
+
 TEST_F(XMLParserTests, ParsesRepresentativeUnicodeNameStartRanges) {
   constexpr std::array<char32_t, 24> kNameStartCodepoints = {
       U'_',   U'a',   U'Z',   0x00C0, 0x00D6, 0x00D8, 0x00F6, 0x00F8,
