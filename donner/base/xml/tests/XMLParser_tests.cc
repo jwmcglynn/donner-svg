@@ -2277,10 +2277,8 @@ TEST_F(XMLParserTests, ParseDoctypeInternalSubsetSkipsText) {
     ASSERT_THAT(result, NoParseError());
 
     const std::optional<XMLNode> doctype = result.result().root().firstChild();
-    ASSERT_TRUE(doctype.has_value());
-    EXPECT_THAT(doctype->value(), testing::Optional(Eq(declaration)));
-    ASSERT_TRUE(doctype->nextSibling().has_value());
-    EXPECT_THAT(doctype->nextSibling()->tagName(), Eq("svg"));
+    ASSERT_THAT(doctype, IsDoctype(declaration));
+    EXPECT_THAT(doctype->nextSibling(), IsElement("svg"));
     EXPECT_TRUE(result.result().declaresDoctypeInternalSubset());
   };
 
@@ -2310,15 +2308,17 @@ TEST_F(XMLParserTests, ParseDoctypeInternalSubsetSkipsText) {
 /// @test An entity declaration in a comment or a processing instruction declares nothing, and its
 /// text does not have to be well formed.
 TEST_F(XMLParserTests, ParseDoctypeInternalSubsetIgnoresHiddenDeclarations) {
-  const auto result = XMLParser::Parse(
-      R"(<!DOCTYPE svg [<!-- <!ENTITY a "x"> --><?note <!ENTITY b "y"> ?><!ENTITY c "z">]>)"
-      R"(<svg id="&a;&b;&c;"/>)",
-      optionsCustomEntities());
+  constexpr std::string_view kDeclaration =
+      R"(svg [<!-- <!ENTITY a "x"> --><?note <!ENTITY b "y"> ?><!ENTITY c "z">])";
+  const auto result =
+      XMLParser::Parse("<!DOCTYPE " + std::string(kDeclaration) + R"(><svg id="&a;&b;&c;"/>)",
+                       optionsCustomEntities());
   ASSERT_THAT(result, NoParseError());
   const std::optional<XMLNode> doctype = result.result().root().firstChild();
-  ASSERT_TRUE(doctype.has_value());
-  ASSERT_TRUE(doctype->nextSibling().has_value());
-  EXPECT_THAT(doctype->nextSibling()->getAttribute("id"), testing::Optional(Eq("&a;&b;z")));
+  ASSERT_THAT(doctype, IsDoctype(kDeclaration));
+  const std::optional<XMLNode> root = doctype->nextSibling();
+  ASSERT_THAT(root, IsElement("svg"));
+  EXPECT_THAT(root->getAttribute("id"), testing::Optional(Eq("&a;&b;z")));
 
   EXPECT_THAT(XMLParser::Parse("<!DOCTYPE svg [<!-- <!ENTITY isn't here -->]><svg/>",
                                optionsCustomEntities()),
@@ -2394,15 +2394,18 @@ TEST_F(XMLParserTests, ParseDoctypeInternalSubsetUnknownMarkup) {
 /// declarations in its replacement text do not apply. In an entity value, it is expanded.
 TEST_F(XMLParserTests, ParseDoctypeParameterEntityReferenceBetweenDeclarations) {
   ParseWarningSink warnings;
+  constexpr std::string_view kDeclaration =
+      R"(svg [<!ENTITY % decls "<!ENTITY a 'x'>">%decls; %undeclared;)"
+      R"(<!ENTITY % part "y"><!ENTITY b "%part;">])";
   const auto result =
-      XMLParser::Parse(R"(<!DOCTYPE svg [<!ENTITY % decls "<!ENTITY a 'x'>">%decls; %undeclared;)"
-                       R"(<!ENTITY % part "y"><!ENTITY b "%part;">]><svg id="&a;&b;"/>)",
+      XMLParser::Parse("<!DOCTYPE " + std::string(kDeclaration) + R"(><svg id="&a;&b;"/>)",
                        warnings, optionsCustomEntities());
   ASSERT_THAT(result, NoParseError());
   const std::optional<XMLNode> doctype = result.result().root().firstChild();
-  ASSERT_TRUE(doctype.has_value());
-  ASSERT_TRUE(doctype->nextSibling().has_value());
-  EXPECT_THAT(doctype->nextSibling()->getAttribute("id"), testing::Optional(Eq("&a;y")));
+  ASSERT_THAT(doctype, IsDoctype(kDeclaration));
+  const std::optional<XMLNode> root = doctype->nextSibling();
+  ASSERT_THAT(root, IsElement("svg"));
+  EXPECT_THAT(root->getAttribute("id"), testing::Optional(Eq("&a;y")));
   EXPECT_THAT(warnings.warnings(), ElementsAre(ParseErrorIs("Undeclared entity reference '&a;'")));
 }
 
