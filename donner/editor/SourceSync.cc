@@ -174,14 +174,19 @@ std::optional<SourceTextEdit> BuildSingleSourceTextEdit(std::string_view oldSour
 /// @param whileTyping Whether other drafts and a read of the whole text wait for a pause.
 PaneEditOutcome ApplyPaneEdit(EditorApp& app, const SourceTextEdit& edit, bool whileTyping) {
   const std::vector<SelectionRemapTarget> selectionTargets = CaptureSelectionRemapTargets(app);
+  const std::uint64_t versionBefore = app.document().sourceVersion();
   const xml::ApplySourceEditResult result = app.document().applySourceEdit(svg::source::SourceEdit{
       .start = edit.offset,
       .end = edit.offset + edit.removedLength,
       .replacement = std::string(edit.replacement),
       .deferDraftRetry = whileTyping,
   });
-  if (result.applied) {
+  // INVARIANT: Look at the version too. An edit that stays a draft can let the document accept
+  // another draft, which can replace the selected elements.
+  if (result.applied || app.document().sourceVersion() != versionBefore) {
     RemapSelectionAfterStructuredSourceEdit(app, selectionTargets);
+  }
+  if (result.applied) {
     return PaneEditOutcome::Taken;
   }
   if (result.limitExceeded) {

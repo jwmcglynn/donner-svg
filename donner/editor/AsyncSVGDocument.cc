@@ -640,6 +640,7 @@ xml::ApplySourceEditResult AsyncSVGDocument::applySourceEdit(const svg::source::
     return result;
   }
 
+  const std::uint64_t versionBefore = sourceView_->sourceVersion();
   const svg::source::SourceEditResult editResult = sourceView_->applyEdit(edit);
   result.applied = editResult.accepted;
   result.limitExceeded = editResult.limitExceeded;
@@ -663,7 +664,9 @@ xml::ApplySourceEditResult AsyncSVGDocument::applySourceEdit(const svg::source::
         {}, sourceView_->hasDrafts() ? sourceView_->latestDiagnostic() : result.diagnostic);
   }
 
-  if (result.applied) {
+  // INVARIANT: Look at the version too. An edit that stays a draft can make room for another draft,
+  // which changes the document.
+  if (result.applied || sourceView_->sourceVersion() != versionBefore) {
     frameVersion_.fetch_add(1, std::memory_order_release);
     ++nonTransformRevision_;
   }
