@@ -45,6 +45,21 @@ bool IsFocusable(const SVGElement& element) {
   });
 }
 
+bool IsRendered(const SVGDocument& document, const SVGElement& element) {
+  const DocumentWriteAccess access = document.writeAccess();
+  return components::RenderingContext(access.registry()).isRendered(element.entity());
+}
+
+/// Get the nearest element that a press on an element gives the focus to: a rendered link or
+/// element with a `tabindex`.
+std::optional<SVGElement> FocusTargetOf(const SVGDocument& document,
+                                        std::optional<SVGElement> element) {
+  while (element && !(IsFocusable(*element) && IsRendered(document, *element))) {
+    element = element->parentElement();
+  }
+  return element;
+}
+
 /// Get the path from an element to the root of the content that a `<use>` element has now, from the
 /// inside out. Empty if the element is not in that content.
 std::vector<SVGElement> PathInContent(const SVGElement& element, const SVGElement& use) {
@@ -432,11 +447,7 @@ bool DonnerController::sendActionEvents(PointerAction action, const PointerInput
   if (action == PointerAction::Down && sendsMouseEvents && mouseAllowed) {
     // INVARIANT: A press on content that cannot take the focus takes the focus away. It does not
     // give it to the root element, although a call to focus() can.
-    std::optional<SVGElement> next = change.to.target().element;
-    while (next && !IsFocusable(*next)) {
-      next = next->parentElement();
-    }
-    moveFocus(next);
+    moveFocus(FocusTargetOf(document_, change.to.target().element));
   }
   return pointerAllowed && mouseAllowed;
 }
@@ -593,8 +604,10 @@ bool DonnerController::acceptsInput() const {
 }
 
 bool DonnerController::canFocus(const SVGElement& element) const {
+  // SPEC: SVG 2, section 15.7 (Focus): a non-rendered element can never receive focus.
   return acceptsInput() && element.belongsToRegistry(&document_.handle()->registry()) &&
-         IsAttached(element) && (IsFocusable(element) || element == document_.svgElement());
+         IsAttached(element) && (IsFocusable(element) || element == document_.svgElement()) &&
+         IsRendered(document_, element);
 }
 
 bool DonnerController::focus(const SVGElement& element) {

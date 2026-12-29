@@ -687,6 +687,94 @@ TEST_P(DonnerControllerEventsTest, ListenerForFocusCanRemoveTheElement) {
   EXPECT_THAT(takeLog(), ElementsAre("focus c"));
 }
 
+/// The IDs say whether the element is rendered. An element that is only invisible is.
+constexpr std::string_view kDocumentWithHiddenElements = R"(
+  <svg xmlns="http://www.w3.org/2000/svg" id="root" viewBox="0 0 100 100">
+    <rect id="first" width="10" height="10" tabindex="0"/>
+    <rect id="invisible" width="10" height="10" tabindex="0" visibility="hidden"/>
+    <g id="empty-group" tabindex="0"/>
+    <a id="link-around-nothing" href="#"><rect display="none"/></a>
+    <switch><g id="selected" tabindex="0"/><g id="not-selected" tabindex="0"/></switch>
+    <text id="text" tabindex="0">
+      <tspan id="span" tabindex="0">a<a id="link-in-span" href="#">b</a></tspan>
+      <tspan id="hidden-span" tabindex="0" display="none"><a id="in-hidden-span" href="#">c</a></tspan>
+    </text>
+    <path id="path" d="M 0 50 h 90"/>
+    <text>
+      <textPath id="text-path" tabindex="0" href="#path">e<a id="link-on-path" href="#">f</a></textPath>
+      <textPath id="without-path" tabindex="0" href="#none">g<a id="link-without-path" href="#"/></textPath>
+    </text>
+    <svg id="nested" tabindex="0"/>
+    <use id="use" tabindex="0" href="#in-defs"/>
+    <rect id="no-display" tabindex="0" display="none"/>
+    <g display="none">
+      <rect id="in-hidden-group" tabindex="0"/>
+      <text><a id="in-hidden-text" href="#">d</a></text>
+    </g>
+    <defs id="defs" tabindex="0"><rect id="in-defs" width="10" height="10" tabindex="0"/></defs>
+    <symbol id="symbol" tabindex="0"><rect id="in-symbol" tabindex="0"/></symbol>
+    <pattern id="pattern" tabindex="0"/>
+    <g id="other-extension" tabindex="0" requiredExtensions="http://example.com/none"/>
+    <tspan id="span-outside-text" tabindex="0">e</tspan>
+    <use href="#symbol"/>
+  </svg>)";
+
+// SPEC: SVG 2, section 15.7 (Focus): a non-rendered element can never receive focus, but an element
+// that is not visible may still be rendered.
+TEST_P(DonnerControllerEventsTest, OnlyRenderedElementsCanTakeTheFocus) {
+  document = ParseDocument(kDocumentWithHiddenElements);
+  document.setThreadingMode(GetParam());
+  controller = DonnerController(document);
+
+  for (const std::string_view id :
+       {"invisible", "empty-group", "link-around-nothing", "selected", "text", "span",
+        "link-in-span", "text-path", "link-on-path", "nested", "use", "root"}) {
+    EXPECT_THAT(controller.focus(element(id)), Eq(true)) << id;
+    EXPECT_THAT(controller.focusedElement(), Optional(element(id)));
+  }
+
+  controller.focus(element("first"));
+  record({"focus", "focusin", "blur", "focusout"});
+  for (const std::string_view id :
+       {"no-display", "in-hidden-group", "in-hidden-text", "hidden-span", "in-hidden-span",
+        "without-path", "link-without-path", "not-selected", "defs", "in-defs", "symbol",
+        "in-symbol", "pattern", "other-extension", "span-outside-text"}) {
+    EXPECT_THAT(controller.focus(element(id)), Eq(false)) << id;
+    EXPECT_THAT(controller.focusedElement(), Optional(element("first"))) << id;
+  }
+  EXPECT_THAT(takeLog(), IsEmpty());
+}
+
+TEST_P(DonnerControllerEventsTest, ElementThatIsShownAgainCanTakeTheFocus) {
+  element("g").setAttribute("display", "none");
+  EXPECT_THAT(controller.focus(element("link")), Eq(false));
+  element("g").removeAttribute("display");
+  EXPECT_THAT(controller.focus(element("link")), Eq(true));
+}
+
+TEST_P(DonnerControllerEventsTest, PressSkipsAnElementThatAListenerHides) {
+  element("a").setAttribute("tabindex", "0");
+  element("g").setAttribute("tabindex", "0");
+  element("a").addEventListener(
+      "mousedown", [this](DomEvent&) { element("a").setAttribute("display", "none"); });
+
+  controller.dispatchPointerEvent(Action::Down, kInA);
+
+  EXPECT_THAT(controller.focusedElement(), Optional(element("g")));
+}
+
+TEST_P(DonnerControllerEventsTest, ListenerForBlurCanHideTheNextElement) {
+  controller.focus(element("c"));
+  record({"focus", "focusin"});
+  element("c").addEventListener(
+      "blur", [this](DomEvent&) { element("g").setAttribute("display", "none"); });
+
+  EXPECT_THAT(controller.focus(element("link")), Eq(false));
+
+  EXPECT_THAT(takeLog(), IsEmpty());
+  EXPECT_THAT(controller.focusedElement(), Eq(std::nullopt));
+}
+
 TEST_P(DonnerControllerEventsTest, DocumentInASecureModeTakesNoInput) {
   for (const ProcessingMode mode : {ProcessingMode::SecureAnimated, ProcessingMode::SecureStatic}) {
     SCOPED_TRACE(testing::PrintToString(static_cast<int>(mode)));
