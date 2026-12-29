@@ -986,6 +986,7 @@ donner_cc_test(
     srcs = ["AsyncSVGDocument_tests.cc"],
     deps = [
         ":bitmap_golden_compare",
+        "//donner/base:threading_config",
         "//donner/base/encoding:base64",
         "//donner/editor:async_svg_document",
         "//donner/svg",
@@ -1683,6 +1684,7 @@ donner_cc_test(
     deps = [
         ":held_document_access",
         "//donner/base",
+        "//donner/base:threading_config",
         "//donner/editor:document_sync_controller",
         "//donner/editor:editor_app",
         "//donner/editor:select_tool",

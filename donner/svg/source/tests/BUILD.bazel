@@ -291,6 +291,7 @@ donner_cc_test(
         ":source_view_test_utils",
         "//donner/base",
         "//donner/base:base_test_utils",
+        "//donner/base:threading_config",
         "//donner/base/xml",
         "//donner/svg",
         "//donner/svg/components",

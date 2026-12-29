@@ -11,6 +11,7 @@
 #include <vector>
 
 #include "donner/base/RcString.h"
+#include "donner/base/ThreadingConfig.h"
 #include "donner/base/Transform.h"
 #include "donner/base/Vector2.h"
 #include "donner/editor/DocumentSyncController.h"
@@ -669,6 +670,9 @@ TEST(UndoParityTests, MixedStepsUndoAndRedoToEachEarlierText) {
 }
 
 TEST(UndoParityTests, TextTypedDuringARenderIsKeptBesideBrokenText) {
+  if (!kThreadingEnabled) {
+    GTEST_SKIP() << "Reading from two threads needs a build with threading";
+  }
   UndoParityHarness h;
   const std::string broken = InsertedBefore(std::string(kParitySvg), "<circle", "<x y");
   h.typeBefore("<circle", "<x y");
@@ -695,6 +699,9 @@ TEST(UndoParityTests, TextTypedDuringARenderIsKeptBesideBrokenText) {
 }
 
 TEST(UndoParityTests, DragAfterTextTypedDuringARenderKeepsTheText) {
+  if (!kThreadingEnabled) {
+    GTEST_SKIP() << "Reading from two threads needs a build with threading";
+  }
   UndoParityHarness h;
   const std::string broken = InsertedBefore(std::string(kParitySvg), "<circle", "<x y");
   const std::string typed = InsertedBefore(std::string(kParitySvg), "<circle", "<x yz");
@@ -793,6 +800,9 @@ TEST(UndoParityTests, TwoDragsBetweenBrokenTextAndTextOverALimitKeepBoth) {
 }
 
 TEST(UndoParityTests, TextTypedDuringARenderKeepsAReleasedDrag) {
+  if (!kThreadingEnabled) {
+    GTEST_SKIP() << "Reading from two threads needs a build with threading";
+  }
   UndoParityHarness h;
   const std::string moved =
       Replaced(std::string(kParitySvg), "fill=\"red\"", "fill=\"red\" transform=\"translate(25)\"");
@@ -817,6 +827,9 @@ TEST(UndoParityTests, TextTypedDuringARenderKeepsAReleasedDrag) {
 }
 
 TEST(UndoParityTests, TextTypedDuringARenderKeepsAReleasedDragOfTwoShapes) {
+  if (!kThreadingEnabled) {
+    GTEST_SKIP() << "Reading from two threads needs a build with threading";
+  }
   UndoParityHarness h;
   const std::string moved = Replaced(
       Replaced(std::string(kParitySvg), "fill=\"red\"", "fill=\"red\" transform=\"translate(25)\""),
@@ -1046,6 +1059,9 @@ TEST(UndoParityTests, TextTypedJustBeforeAWritebackReachesTheDocument) {
 }
 
 TEST(UndoParityTests, TextTypedDuringRendersEditsTheOpenDocument) {
+  if (!kThreadingEnabled) {
+    GTEST_SKIP() << "Reading from two threads needs a build with threading";
+  }
   UndoParityHarness h;
   const std::optional<svg::SVGElement> rect = h.app_.document().document().querySelector("#r1");
   ASSERT_THAT(rect, Ne(std::nullopt));
@@ -1071,6 +1087,9 @@ TEST(UndoParityTests, TextTypedDuringRendersEditsTheOpenDocument) {
 }
 
 TEST(UndoParityTests, PasteOverALimitAndAKeyDuringOneRenderAreTwoSteps) {
+  if (!kThreadingEnabled) {
+    GTEST_SKIP() << "Reading from two threads needs a build with threading";
+  }
   UndoParityHarness h;
   const std::string pasted =
       InsertedBefore(std::string(kParitySvg), "  <circle", TooDeepElements());
@@ -1094,6 +1113,9 @@ TEST(UndoParityTests, PasteOverALimitAndAKeyDuringOneRenderAreTwoSteps) {
 }
 
 TEST(UndoParityTests, PasteOverALimitAndItsRemovalDuringOneRenderAreTwoSteps) {
+  if (!kThreadingEnabled) {
+    GTEST_SKIP() << "Reading from two threads needs a build with threading";
+  }
   UndoParityHarness h;
   const std::string tooDeep = TooDeepElements();
   const std::string pasted = InsertedBefore(std::string(kParitySvg), "  <circle", tooDeep);
@@ -1119,6 +1141,9 @@ TEST(UndoParityTests, PasteOverALimitAndItsRemovalDuringOneRenderAreTwoSteps) {
 }
 
 TEST(UndoParityTests, EditOnAThreadThatReadsTheDocumentIsRefused) {
+  if (!kThreadingEnabled) {
+    GTEST_SKIP() << "Reading from two threads needs a build with threading";
+  }
   // Waiting for write access would never end here, because this thread itself holds read access.
   for (const bool otherReader : {false, true}) {
     SCOPED_TRACE(otherReader ? "another thread reads too" : "no other reader");

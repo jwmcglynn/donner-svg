@@ -16,6 +16,7 @@
 #include <thread>
 #include <vector>
 
+#include "donner/base/ThreadingConfig.h"
 #include "donner/base/tests/DomErrorTestUtils.h"
 #include "donner/base/xml/XMLDocument.h"
 #include "donner/base/xml/XMLNode.h"
@@ -329,6 +330,9 @@ INSTANTIATE_TEST_SUITE_P(
 
 /// The only reader can edit the source, and removed nodes do not wait for the end of the access.
 TEST(SourceEditNodes, EditsInsideAReadAccessFreeRemovedNodes) {
+  if (!kThreadingEnabled) {
+    GTEST_SKIP() << "Documents have no locks without threading";
+  }
   SourceView view = OpenView(InSvg("<rect id=\"a\"/><rect id=\"b\"/><path/>"));
   const Entity removed = Find(view.document(), "#a").entityHandle().entity();
   view.document().setThreadingMode(ThreadingMode::ConcurrentDom);
@@ -344,6 +348,9 @@ TEST(SourceEditNodes, EditsInsideAReadAccessFreeRemovedNodes) {
 
 /// An edit after which the whole text is read keeps the document that the caller reads.
 TEST(SourceEditNodes, EditInsideAReadAccessKeepsTheDocument) {
+  if (!kThreadingEnabled) {
+    GTEST_SKIP() << "Documents have no locks without threading";
+  }
   SourceView view = OpenView(InSvg("<rect/>"));
   const SVGElement root = view.document().svgElement();
   const TextEdit addDoctype{"<svg", "<!DOCTYPE svg [<!ENTITY a \"b\">]><svg"};
@@ -363,6 +370,9 @@ TEST(SourceEditNodes, EditInsideAReadAccessKeepsTheDocument) {
 
 /// As above, for a node that a change of the tree replaces.
 TEST(SourceEditNodes, ReplacementInsideAReadAccessFreesTheNode) {
+  if (!kThreadingEnabled) {
+    GTEST_SKIP() << "Documents have no locks without threading";
+  }
   SourceView view = OpenView(InSvg("<g><rect/></g>"));
   view.document().setThreadingMode(ThreadingMode::ConcurrentDom);
   view.document().withReadAccess([&](DocumentReadAccess& access) {
@@ -419,6 +429,9 @@ void ChangeBesideAnotherReader(SourceView& view, const std::function<void()>& ch
 
 /// The edit cannot get the exclusive access that it needs. This is no reason to stop the program.
 TEST(ChangeBesideAnotherReaderDeathTest, SourceEditIsRefused) {
+  if (!kThreadingEnabled) {
+    GTEST_SKIP() << "Reading from two threads needs a build with threading";
+  }
   GTEST_FLAG_SET(death_test_style, "threadsafe");
   EXPECT_EXIT(ExitAfterSourceEditBesideAnotherReader(), testing::ExitedWithCode(0), "");
 }
@@ -436,6 +449,9 @@ class NodeChangeBesideAnotherReaderDeathTest : public testing::TestWithParam<Nod
 
 /// These functions return nothing, so they cannot report that they need exclusive access.
 TEST_P(NodeChangeBesideAnotherReaderDeathTest, StopsWithAMessage) {
+  if (!kThreadingEnabled) {
+    GTEST_SKIP() << "Reading from two threads needs a build with threading";
+  }
   GTEST_FLAG_SET(death_test_style, "threadsafe");
   SourceView view = OpenView(InSvg("<rect id=\"a\"/>"));
   const xml::XMLNode node = XmlNode(Find(view.document(), "#a"));

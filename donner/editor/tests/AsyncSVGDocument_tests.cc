@@ -12,6 +12,7 @@
 #include <tuple>
 
 #include "donner/base/RcString.h"
+#include "donner/base/ThreadingConfig.h"
 #include "donner/base/encoding/Base64.h"
 #include "donner/editor/EditorCommand.h"
 #include "donner/editor/tests/BitmapGoldenCompare.h"
@@ -168,7 +169,9 @@ TEST(AsyncSVGDocumentTest, DocumentOverTheSnapshotLimitDrawsAfterEditsAndWithADr
   const svg::RendererBitmap reference = RenderDocument(doc.document());
   ASSERT_THAT(PixelAt(reference, 5, 5), Rgba(0, 0, 255, 255));
 
-  doc.document().setThreadingMode(svg::ThreadingMode::ConcurrentDom);
+  if (kThreadingEnabled) {
+    doc.document().setThreadingMode(svg::ThreadingMode::ConcurrentDom);
+  }
   svg::Renderer renderer;
   svg::RendererDriver driver(renderer);
   driver.setMaximumSnapshotCommandsForTesting(1u);
