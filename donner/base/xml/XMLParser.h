@@ -145,6 +145,13 @@ public:
      */
     uint64_t maxAttributesPerElement = 1'000;
 
+    /**
+     * Maximum number of attributes on an element at the top level, if it is not
+     * \ref maxAttributesPerElement. A part of a document can be parsed in an element that declares
+     * all namespaces in scope, and several elements of the document can declare those.
+     */
+    std::optional<uint64_t> maxTopLevelAttributes;
+
     /** Maximum attributes retained across the whole document. */
     uint64_t maxTotalAttributes = kDefaultMaximumTotalAttributes;
 

@@ -2258,6 +2258,9 @@ private:
    * Parse XML attributes of the node, gather all attributes until `>` or `/>`
    */
   [[nodiscard]] std::optional<ParseDiagnostic> parseNodeAttributes(XMLNode& node) {
+    const uint64_t maxAttributes =
+        openElements_.empty() ? options_.maxTopLevelAttributes.value_or(maxAttributesPerElement_)
+                              : maxAttributesPerElement_;
     uint64_t attributeCount = 0;
     bool requireWhitespaceBeforeNext = false;
     bool hadWhitespaceBeforeCurrent = true;
@@ -2276,7 +2279,7 @@ private:
         if (requireWhitespaceBeforeNext && !hadWhitespaceBeforeCurrent) {
           addWarning("Expected whitespace between attributes", beforeAttribute);
         }
-        if (attributeCount >= maxAttributesPerElement_) {
+        if (attributeCount >= maxAttributes) {
           return createParseError("Maximum attributes-per-element count exceeded", beforeAttribute);
         }
         if (totalAttributeCount_ >= maxTotalAttributes_) {

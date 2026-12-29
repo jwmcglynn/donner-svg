@@ -1746,6 +1746,18 @@ TEST_F(XMLParserTests, MaxAttributesCapIsPerElement) {
   EXPECT_TRUE(result.hasResult()) << result.error();
 }
 
+TEST_F(XMLParserTests, MaxTopLevelAttributesHoldsOnlyForTheTopLevel) {
+  XMLParser::Options options;
+  options.maxAttributesPerElement = 1;
+  options.maxTopLevelAttributes = 2;
+
+  EXPECT_THAT(XMLParser::Parse(R"(<root a="1" b="2"><c d="3"/></root>)", options), NoParseError());
+  EXPECT_THAT(XMLParser::Parse(R"(<root a="1" b="2" c="3"/>)", options),
+              ParseErrorIs("Maximum attributes-per-element count exceeded"));
+  EXPECT_THAT(XMLParser::Parse(R"(<root><a b="1" c="2"/></root>)", options),
+              ParseErrorIs("Maximum attributes-per-element count exceeded"));
+}
+
 TEST_F(XMLParserTests, MaxTotalAttributesLimitExceeded) {
   XMLParser::Options options;
   options.maxAttributesPerElement = 4;

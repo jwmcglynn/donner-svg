@@ -2351,7 +2351,11 @@ std::optional<xml::XMLDocument> ParseRunText(SourceViewImpl& impl, SiblingRun& r
   }
   bytesParsedThisEdit += run.wrappedText.size();
   impl.bytesRead += run.wrappedText.size();
-  auto xmlParsed = xml::XMLParser::Parse(run.wrappedText, BuildFragmentXmlOptions(impl));
+  xml::XMLParser::Options xmlOptions = BuildFragmentXmlOptions(impl);
+  // INVARIANT: The wrapper is no element of the document. It has the namespace declarations of all
+  // elements around the run, so the limit for one element does not hold for it.
+  xmlOptions.maxTopLevelAttributes = xmlOptions.maxTotalAttributes;
+  auto xmlParsed = xml::XMLParser::Parse(run.wrappedText, xmlOptions);
   if (xmlParsed.hasError()) {
     run.tagEndsInPlaceholder = IsErrorOfTagInPlaceholder(run, xmlParsed.error());
     RecordDiagnosticFailure(MapWrappedDiagnostic(impl, run, std::move(xmlParsed.error())),
