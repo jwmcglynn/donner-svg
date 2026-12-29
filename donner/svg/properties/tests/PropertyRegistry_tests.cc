@@ -1960,6 +1960,7 @@ TEST(PropertyRegistry, OtherCssNeedsAUnitForASize) {
                 Optional(testing::_));
     EXPECT_THAT(registry.unparsedProperties, testing::IsEmpty());
     EXPECT_FALSE(PropertyRegistry::supportsDeclaration(declarations.front()));
+    EXPECT_TRUE(PropertyRegistry::supportsStyleAttributeDeclaration(declarations.front()));
   }
 }
 

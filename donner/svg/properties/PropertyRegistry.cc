@@ -5054,13 +5054,25 @@ bool PropertyRegistry::isSupportedPropertyName(std::string_view name) {
   return std::ranges::binary_search(supportedPropertyNames(), name);
 }
 
-bool PropertyRegistry::supportsDeclaration(const css::Declaration& declaration) {
+namespace {
+
+bool IsSupportedAt(const css::Declaration& declaration, css::Specificity specificity) {
   const std::string_view name(declaration.name);
-  if (!name.starts_with("--") && !isSupportedPropertyName(name)) {
+  if (!name.starts_with("--") && !PropertyRegistry::isSupportedPropertyName(name)) {
     return false;
   }
   PropertyRegistry scratch;
-  return !scratch.parseProperty(declaration, css::Specificity()).has_value();
+  return !scratch.parseProperty(declaration, specificity).has_value();
+}
+
+}  // namespace
+
+bool PropertyRegistry::supportsDeclaration(const css::Declaration& declaration) {
+  return IsSupportedAt(declaration, css::Specificity());
+}
+
+bool PropertyRegistry::supportsStyleAttributeDeclaration(const css::Declaration& declaration) {
+  return IsSupportedAt(declaration, css::Specificity::StyleAttribute());
 }
 
 bool PropertyRegistry::parseInlineResourceColor(

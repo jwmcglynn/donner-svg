@@ -43,9 +43,9 @@ bool IsSupported(const css::Declaration& declaration) {
 /// Whether a declaration of the attribute counts. A property that Donner does not know stays,
 /// because it can matter to other programs that read the document.
 bool IsKept(const css::Declaration& declaration) {
-  const auto names = svg::PropertyRegistry::propertyNames();
-  return std::ranges::find(names, std::string_view(declaration.name)) == names.end() ||
-         IsSupported(declaration);
+  return !svg::PropertyRegistry::isSupportedPropertyName(declaration.name) ||
+         (!declaration.values.empty() &&
+          svg::PropertyRegistry::supportsStyleAttributeDeclaration(declaration));
 }
 
 }  // namespace

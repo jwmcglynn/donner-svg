@@ -1077,6 +1077,14 @@ public:
   static bool supportsDeclaration(const css::Declaration& declaration);
 
   /**
+   * Like \ref supportsDeclaration, for a declaration of a `style` attribute. This also accepts a
+   * `width` or `height` without a unit, see \ref parseProperty.
+   *
+   * @param declaration Declaration to test.
+   */
+  static bool supportsStyleAttributeDeclaration(const css::Declaration& declaration);
+
+  /**
    * Returns the stable keyword spellings for a named CSS property with a keyword table.
    *
    * The caller supplies the canonical lowercase property name. The result omits CSS-wide keywords
