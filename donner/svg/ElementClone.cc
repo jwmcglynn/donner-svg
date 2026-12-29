@@ -63,6 +63,7 @@
 #include "donner/svg/components/style/SelectorContent.h"
 #include "donner/svg/components/style/StyleComponent.h"
 #include "donner/svg/components/text/TextComponent.h"
+#include "donner/svg/components/text/TextContentProjection.h"
 #include "donner/svg/components/text/TextPathComponent.h"
 #include "donner/svg/components/text/TextPositioningComponent.h"
 #include "donner/svg/components/text/TextRootComponent.h"
@@ -200,6 +201,22 @@ void ClearText(EntityHandle handle) {
   }
 }
 
+/// Reserve the bytes for the child elements of the text of \p handle. \ref CopyTextNodes adds the
+/// text nodes, and each one counts when it is inserted.
+void ReserveChildElementsOfText(EntityHandle handle) {
+  auto* budget = handle.registry()->ctx().find<components::ParsedPayloadResourceBudget>();
+  if (budget == nullptr || !handle.all_of<components::TextComponent>()) {
+    return;
+  }
+  std::size_t count = 0;
+  components::ForAllChildrenSplittingText(handle, [&count](EntityHandle) { ++count; });
+  if (const std::optional<std::size_t> bytes =
+          components::ParsedPayloadResourceBudget::estimateProjectedContentBytes(0, count)) {
+    (void)budget->reserve(handle.entity(), *bytes,
+                          components::ParsedPayloadResourceBudget::Category::ProjectedText);
+  }
+}
+
 /// Whether `cloneNode` copies \p child. It leaves out XML elements that have no SVG element.
 bool IsCopiedElement(EntityHandle child) {
   return child.all_of<components::ElementTypeComponent>() &&
@@ -246,6 +263,7 @@ bool CopyElementState(EntityHandle source, EntityHandle target, bool copyText) {
     ClearText(target);
     return false;
   }
+  ReserveChildElementsOfText(target);
   return target.get<components::ElementTypeComponent>().type() != ElementType::Style ||
          stylesheetAccepted;
 }

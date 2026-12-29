@@ -696,7 +696,7 @@ std::optional<ParseDiagnostic> ProjectTextContents(EntityHandle handle, const xm
   }
 
   auto& text = handle.get<components::TextComponent>();
-  components::ProjectDirectText(text, node, contentBytes);
+  components::ProjectDirectText(text, handle, contentBytes);
   if (text.textChunks.empty()) {
     text.textChunks.emplace_back();
   }

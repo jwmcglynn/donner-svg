@@ -1,6 +1,7 @@
 #include "donner/svg/components/TreeMutation.h"
 
 #include <algorithm>
+#include <limits>
 #include <optional>
 #include <string_view>
 
@@ -244,26 +245,40 @@ bool IsTextDataNode(EntityHandle node) {
                      xmlNode->type() == xml::XMLNode::Type::CData);
 }
 
+/// The most texts and child elements that the text of \p element can have. Other contents than a
+/// \ref TextComponent have no such limit here.
+std::size_t MaximumTextParts(EntityHandle element) {
+  const auto* context = element.registry()->ctx().find<const SVGDocumentContext>();
+  return context != nullptr && element.all_of<components::TextComponent>()
+             ? context->maximumContentProjectionChunks
+             : std::numeric_limits<std::size_t>::max();
+}
+
 struct DirectTextStats {
   std::size_t bytes = 0;
   std::size_t chunks = 0;    ///< Text and CDATA nodes.
   std::size_t elements = 0;  ///< Child elements.
 };
 
-DirectTextStats MeasureDirectText(const xml::XMLNode& parentNode) {
+/// Measure the text of \p parent. This reads all children, or for a \ref TextComponent only enough
+/// of them to see that there are too many.
+DirectTextStats MeasureDirectText(EntityHandle parent) {
+  Registry& registry = *parent.registry();
   DirectTextStats stats;
-  auto& mutations =
-      parentNode.entityHandle().registry()->ctx().get<donner::components::TreeMutationContext>();
-  for (std::optional<xml::XMLNode> child = parentNode.firstChild(); child;
-       child = child->nextSibling()) {
-    ++mutations.textSiblingsRead;
-    if (child->type() == xml::XMLNode::Type::Data || child->type() == xml::XMLNode::Type::CData) {
-      ++stats.chunks;
-      if (const std::optional<RcString> value = child->value()) {
-        stats.bytes += value->size();
-      }
-    } else if (child->type() == xml::XMLNode::Type::Element) {
+  auto* mutations = registry.ctx().find<donner::components::TreeMutationContext>();
+  const std::size_t maximumParts = MaximumTextParts(parent);
+  for (Entity current = parent.get<donner::components::TreeComponent>().firstChild();
+       current != entt::null && stats.chunks + stats.elements <= maximumParts;
+       current = registry.get<donner::components::TreeComponent>(current).nextSibling()) {
+    const EntityHandle child(registry, current);
+    if (mutations != nullptr) {
+      ++mutations->textSiblingsRead;
+    }
+    if (SplitsDirectText(child)) {
       ++stats.elements;
+    } else if (IsTextDataNode(child)) {
+      ++stats.chunks;
+      stats.bytes += TextNodeValue(child).value_or(RcString()).size();
     }
   }
   return stats;
@@ -310,6 +325,11 @@ bool IsProjectedContentRefreshSuppressed(const Registry& registry) {
   return context != nullptr && context->suppressProjectedContentRefreshDepth > 0;
 }
 
+bool HasTreeObserver(const Registry& registry) {
+  const auto* mutations = registry.ctx().find<const donner::components::TreeMutationContext>();
+  return mutations != nullptr && mutations->hasObserver();
+}
+
 /// Set whether the text of \p parent is right after a change of its children.
 void SetTextIsCurrent(EntityHandle parent, bool isCurrent) {
   if (auto* mutations = parent.registry()->ctx().find<donner::components::TreeMutationContext>()) {
@@ -334,8 +354,7 @@ std::optional<std::size_t> ReservedTextParts(EntityHandle parent, std::size_t re
 bool TryReserveChangedChild(EntityHandle parent, bool added) {
   constexpr auto kCategory = ParsedPayloadResourceBudget::Category::ProjectedText;
   auto* budget = parent.registry()->ctx().find<ParsedPayloadResourceBudget>();
-  const auto* context = parent.registry()->ctx().find<const SVGDocumentContext>();
-  if (budget == nullptr || context == nullptr) {
+  if (budget == nullptr) {
     return false;
   }
   const std::optional<std::size_t> before =
@@ -347,34 +366,21 @@ bool TryReserveChangedChild(EntityHandle parent, bool added) {
   const std::optional<std::size_t> bytes =
       ParsedPayloadResourceBudget::estimateProjectedContentBytes(
           parent.get<components::TextComponent>().text.size(), parts);
-  return parts <= context->maximumContentProjectionChunks && bytes.has_value() &&
+  return parts <= MaximumTextParts(parent) && bytes.has_value() &&
          budget->canReserve(parent.entity(), *bytes, kCategory) &&
          budget->reserve(parent.entity(), *bytes, kCategory);
 }
 
-/// Update the bytes that \p parent reserves for its text after its child \p child was added or
-/// removed. A child element splits the text, but it does not change it, so the other children are
-/// not read.
-void CountChildElement(EntityHandle parent, EntityHandle child, bool added) {
-  SetTextIsCurrent(parent, false);
-  if (!parent.all_of<components::TextComponent>() || !SplitsDirectText(child) ||
-      !xml::XMLNode::TryCast(parent).has_value()) {
-    return;
-  }
-  // INVARIANT: Without a reservation for the new number of children, the text is not marked as
-  // current, so \ref TreeModelHooks::applyContents reads all children and applies the limits.
-  const bool isReserved = TryReserveChangedChild(parent, added);
-  SetTextIsCurrent(parent, isReserved && !IsProjectedContentRefreshSuppressed(*parent.registry()));
-}
-
-void ResetOverLimitTextInTree(EntityHandle parent, const xml::XMLNode& parentNode) {
+void ResetOverLimitTextInTree(EntityHandle parent) {
   auto& text = parent.get<components::TextComponent>();
-  text.text = RcString();
-  text.textChunks.clear();
-  text.textChunks.emplace_back();
-  for (std::optional<xml::XMLNode> child = parentNode.firstChild(); child;
-       child = child->nextSibling()) {
-    child->entityHandle().remove<components::TextChunkPositionComponent>();
+  if (!text.text.empty() || text.textChunks.size() > 1) {
+    text.text = RcString();
+    text.textChunks.clear();
+    donner::components::ForAllChildren(
+        parent, [](EntityHandle child) { child.remove<components::TextChunkPositionComponent>(); });
+  }
+  if (text.textChunks.empty()) {
+    text.textChunks.emplace_back();
   }
   if (auto* budget = parent.registry()->ctx().find<ParsedPayloadResourceBudget>();
       budget != nullptr) {
@@ -398,16 +404,16 @@ void ResetOverLimitStylesheet(EntityHandle parent, StylesheetComponent& styleshe
   }
 }
 
-void RefreshParentTextComponent(EntityHandle parent, const xml::XMLNode& parentNode,
-                                const DirectTextStats& stats) {
+void RefreshParentTextComponent(EntityHandle parent, const DirectTextStats& stats) {
   const DirectTextStats parts{.bytes = stats.bytes, .chunks = stats.chunks + stats.elements};
-  if (!TryReserveProjectedBytes(parent, parts,
+  if (parts.chunks > MaximumTextParts(parent) ||
+      !TryReserveProjectedBytes(parent, parts,
                                 ParsedPayloadResourceBudget::Category::ProjectedText)) {
-    ResetOverLimitTextInTree(parent, parentNode);
+    ResetOverLimitTextInTree(parent);
     return;
   }
   auto& text = parent.get<components::TextComponent>();
-  ProjectDirectText(text, parentNode, stats.bytes);
+  ProjectDirectText(text, parent, stats.bytes);
   InvalidateTextLayoutIfPresent(parent);
   MarkDirty(parent, components::DirtyFlagsComponent::All);
 }
@@ -567,9 +573,9 @@ void RefreshParentProjectedContent(EntityHandle parent) {
   if (!(isText || isDescriptive || isStyle)) {
     return;
   }
-  const DirectTextStats stats = MeasureDirectText(*parentNode);
+  const DirectTextStats stats = MeasureDirectText(parent);
   if (isText) {
-    RefreshParentTextComponent(parent, *parentNode, stats);
+    RefreshParentTextComponent(parent, stats);
   }
   if (isDescriptive) {
     RefreshParentDescriptiveTextComponent(parent, *parentNode, stats);
@@ -584,11 +590,25 @@ void RefreshParentTextIfNeeded(EntityHandle parent) {
     return;
   }
   SetTextIsCurrent(parent, false);
-  if (IsProjectedContentRefreshSuppressed(*parent.registry())) {
+  if (!IsProjectedContentRefreshSuppressed(*parent.registry())) {
+    RefreshParentTextComponent(parent, MeasureDirectText(parent));
+  }
+}
+
+/// Update the bytes that \p parent reserves for its text after its child \p child was added or
+/// removed. A child element splits the text, but it does not change it, so the other children are
+/// only read if nothing was reserved for them, or if there is no room for the new number.
+void CountChildElement(EntityHandle parent, EntityHandle child, bool added) {
+  SetTextIsCurrent(parent, false);
+  if (!parent.all_of<components::TextComponent>() || !SplitsDirectText(child)) {
     return;
   }
-  if (const auto parentNode = xml::XMLNode::TryCast(parent)) {
-    RefreshParentTextComponent(parent, *parentNode, MeasureDirectText(*parentNode));
+  if (TryReserveChangedChild(parent, added)) {
+    SetTextIsCurrent(parent, !IsProjectedContentRefreshSuppressed(*parent.registry()));
+  } else if (!HasTreeObserver(*parent.registry())) {
+    // INVARIANT: Do not read the children here if there is an observer. The text is not marked as
+    // current, so \ref TreeModelHooks::applyContents reads them.
+    RefreshParentTextIfNeeded(parent);
   }
 }
 
@@ -647,6 +667,24 @@ void MarkChildRemoved(EntityHandle parent, EntityHandle removed) {
   }
 }
 
+/// Reserve the bytes of \p child, a text node that was inserted into \p parent. The caller changes
+/// the text that \p parent uses, since an element without an XML node does not read it here.
+void CountTextOfElementWithoutNode(EntityHandle parent, EntityHandle child) {
+  constexpr auto kCategory = ParsedPayloadResourceBudget::Category::ProjectedText;
+  auto* budget = parent.registry()->ctx().find<ParsedPayloadResourceBudget>();
+  if (budget == nullptr || !parent.all_of<components::TextComponent>() ||
+      xml::XMLNode::TryCast(parent).has_value() ||
+      IsProjectedContentRefreshSuppressed(*parent.registry())) {
+    return;
+  }
+  const std::size_t reserved = budget->reservedBytes(parent.entity(), kCategory);
+  const std::size_t size = TextNodeValue(child).value_or(RcString()).size();
+  if (const std::optional<std::size_t> bytes =
+          ParsedPayloadResourceBudget::estimateProjectedContentBytes(reserved + size, 1)) {
+    (void)budget->reserve(parent.entity(), *bytes, kCategory);
+  }
+}
+
 /// Invalidate \p parent and \p child after \p child was inserted, and update the lifetime state.
 void UpdateAfterInsertion(EntityHandle parent, EntityHandle child) {
   const auto xmlNode = xml::XMLNode::TryCast(child);
@@ -658,6 +696,7 @@ void UpdateAfterInsertion(EntityHandle parent, EntityHandle child) {
     if (xmlNode->type() == xml::XMLNode::Type::Data ||
         xmlNode->type() == xml::XMLNode::Type::CData) {
       RefreshParentProjectedContent(parent);
+      CountTextOfElementWithoutNode(parent, child);
       if (HasNonWhitespaceValue(child)) {
         TreeMutation::InvalidateTextContentStyles(parent);
       }

@@ -180,9 +180,9 @@ void ParseTextContents(SVGParserContext& context, SVGElement element, const XMLN
     return;
   }
 
-  components::ProjectDirectText(
-      element.unsafeEntityHandle().get_or_emplace<components::TextComponent>(), node,
-      size->contentBytes);
+  const EntityHandle handle = element.unsafeEntityHandle();
+  components::ProjectDirectText(handle.get_or_emplace<components::TextComponent>(), handle,
+                                size->contentBytes);
 }
 
 template <typename T>
