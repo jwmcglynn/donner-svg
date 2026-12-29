@@ -120,11 +120,26 @@ std::optional<std::string> ReadFile(const std::filesystem::path& path) {
   return text != nullptr ? std::make_optional(std::move(*text)) : std::nullopt;
 }
 
-/// Get the file that a URL in \p document stands for.
-std::filesystem::path ResolveUrl(const std::filesystem::path& root,
-                                 const std::filesystem::path& document, std::string_view url) {
-  return (url.starts_with('/') ? root / url.substr(1) : document.parent_path() / url)
-      .lexically_normal();
+/// Get the file that a URL in \p document stands for, or nothing if it is not below \p root.
+std::optional<std::filesystem::path> ResolveUrl(const std::filesystem::path& root,
+                                                const std::filesystem::path& document,
+                                                std::string_view url) {
+  // Joining with an absolute path, as in `//etc/x`, drops the root. The check below refuses it.
+  std::filesystem::path file =
+      (url.starts_with('/') ? root / url.substr(1) : document.parent_path() / url)
+          .lexically_normal();
+  const std::filesystem::path relative = file.lexically_relative(root.lexically_normal());
+  if (relative.empty() || *relative.begin() == "..") {
+    return std::nullopt;
+  }
+  return file;
+}
+
+/// Read the file that a URL in \p document stands for, or return nothing if there is none.
+std::optional<std::string> ReadUrl(const std::filesystem::path& root,
+                                   const std::filesystem::path& document, std::string_view url) {
+  const std::optional<std::filesystem::path> file = ResolveUrl(root, document, url);
+  return file ? ReadFile(*file) : std::nullopt;
 }
 
 /// Loads the resources of a document from the folder of the tests.
@@ -135,7 +150,7 @@ public:
 
   std::variant<std::vector<std::uint8_t>, svg::ResourceLoaderError> fetchExternalResource(
       std::string_view url) override {
-    const std::optional<std::string> data = ReadFile(ResolveUrl(root_, document_, url));
+    const std::optional<std::string> data = ReadUrl(root_, document_, url);
     if (!data) {
       return svg::ResourceLoaderError::NotFound;
     }
@@ -311,8 +326,7 @@ private:
     }
     if (*script.url == "/resources/testharnessreport.js") {
       report(bindings_->engine().run({.code = kReport}));
-    } else if (const std::optional<std::string> code =
-                   ReadFile(ResolveUrl(root_, file_, *script.url))) {
+    } else if (const std::optional<std::string> code = ReadUrl(root_, file_, *script.url)) {
       report(bindings_->engine().run({.code = *code}));
     } else {
       result_.notes.push_back("Did not find " + *script.url);

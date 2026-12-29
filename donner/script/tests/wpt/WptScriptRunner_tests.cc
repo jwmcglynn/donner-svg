@@ -267,6 +267,22 @@ TEST_F(WptScriptRunnerTest, WindowListenersCanBeRemoved) {
               IsResult(WptFileStatus::Ok, "", ElementsAre(IsSubtest("load", WptStatus::Pass, ""))));
 }
 
+TEST_F(WptScriptRunnerTest, ReadsNoFilesOutsideOfTheRoot) {
+  // Both files exist, so only the check of the path can refuse them.
+  const std::filesystem::path outside = root_.parent_path() / "outside.js";
+  std::ofstream(outside, std::ios::binary) << "test(() => {}, 'outside');";
+  write("inside.js", "test(() => {}, 'inside');");
+  const std::string absolute = "/" + outside.generic_string();
+  const WptResult result = runDocument(R"(<script href="../inside.js"/>
+      <script href="../../outside.js"/>
+      <script href="/../outside.js"/>
+      <script href=")" + absolute + R"("/>)");
+  EXPECT_THAT(result, IsResult(WptFileStatus::Ok, "",
+                               ElementsAre(IsSubtest("inside", WptStatus::Pass, ""))));
+  EXPECT_THAT(result.notes, ElementsAre("Did not find ../../outside.js",
+                                        "Did not find /../outside.js", "Did not find " + absolute));
+}
+
 TEST_F(WptScriptRunnerTest, PreludeAddsOnlyWhatTheHarnessNeeds) {
   write("svg/names.svg", R"(<svg xmlns="http://www.w3.org/2000/svg"
       xmlns:h="http://www.w3.org/1999/xhtml">
