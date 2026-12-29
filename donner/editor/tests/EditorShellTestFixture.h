@@ -1654,7 +1654,8 @@ void ClickToolbar(gui::EditorWindow& window, EditorShell& shell, const ImVec2& c
 std::optional<ImVec2> CurrentPopupFirstButtonCenter();
 void RenderToolPaletteFrame(gui::EditorWindow& window, EditorShell& shell, const ImVec2& paneOrigin,
                             const ImVec2& contentRegion, const ImVec2& mouse, bool mouseDown,
-                            const char* capture = nullptr);
+                            const char* capture = nullptr,
+                            std::optional<double> deltaSeconds = std::nullopt);
 ImVec2 ToolbarSlotCenter(EditorShell& shell, const ImVec2& paneOrigin, const ImVec2& contentRegion,
                          ToolbarSlot slot);
 void RenderPaneMouseFrame(gui::EditorWindow& window, EditorShell& shell,
