@@ -806,13 +806,12 @@ TEST_F(SharedValueBudgetTest, DividesTheBudgetOncePerEdit) {
   EXPECT_THAT(rejections(), Eq(before + 1));
 }
 
-/// The budget counts the text of a removed element until nothing refers to it. Attributes only
-/// count in the document, so the element has none.
+/// The budget counts a removed element until nothing refers to it.
 TEST(CanvasValueBudget, CountsARemovedElementWhileItCanBeUsed) {
-  SourceView view = OpenView(InSvg("<text>" + std::string(5000, 'b') + "</text>"));
+  SourceView view = OpenView(InSvg("<text id=\"e\">" + std::string(5000, 'b') + "</text>"));
   const std::size_t bytes = BytesOfParsedValues(view.document());
   {
-    SVGElement element = Find(view.document(), "text");
+    SVGElement element = Find(view.document(), "#e");
     element.remove();
     EXPECT_THAT(BytesOfParsedValues(view.document()), Eq(bytes));
   }

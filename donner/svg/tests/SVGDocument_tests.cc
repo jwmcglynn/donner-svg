@@ -1675,8 +1675,8 @@ void PrintTo(const BudgetInsertionCase& value, std::ostream* os) {
   *os << value.name;
 }
 
-/// The budget counts the attributes of the elements that are in the document. The second parameter
-/// tells whether there is a source view.
+/// The budget counts the attributes of an element from its first insertion until it is destroyed.
+/// The second parameter tells whether there is a source view.
 class AttributeBudgetTest : public testing::TestWithParam<std::tuple<BudgetInsertionCase, bool>> {
 protected:
   /// Bytes for `x="1"`: 64 for each byte of the name and the value, and 128 for the attribute.
@@ -1718,36 +1718,41 @@ protected:
   std::optional<source::SourceView> view_;
 };
 
-TEST_P(AttributeBudgetTest, CountsAnElementWhileItIsInTheDocument) {
+TEST_P(AttributeBudgetTest, CountsAnElementFromItsInsertionToItsDestruction) {
   const std::size_t before = attributeBytes();
-  SVGElement group = newGroup();
+  std::optional<SVGElement> group = newGroup();
   EXPECT_THAT(attributeBytes(), Eq(before));
 
-  EXPECT_THAT(insert(group), Succeeds());
+  EXPECT_THAT(insert(*group), Succeeds());
   EXPECT_THAT(attributeBytes(), Eq(before + 2 * kAttributeBytes));
 
-  EXPECT_THAT(document_.svgElement().appendChild(group), Succeeds());
+  EXPECT_THAT(document_.svgElement().appendChild(*group), Succeeds());
   EXPECT_THAT(attributeBytes(), Eq(before + 2 * kAttributeBytes));
 
-  group.remove();
+  group->remove();
+  EXPECT_THAT(attributeBytes(), Eq(before + 2 * kAttributeBytes));
+
+  EXPECT_THAT(document_.svgElement().appendChild(*group), Succeeds());
+  EXPECT_THAT(attributeBytes(), Eq(before + 2 * kAttributeBytes));
+
+  group->remove();
+  group.reset();
   EXPECT_THAT(attributeBytes(), Eq(before));
-
-  EXPECT_THAT(document_.svgElement().appendChild(group), Succeeds());
-  EXPECT_THAT(attributeBytes(), Eq(before + 2 * kAttributeBytes));
 }
 
-TEST_P(AttributeBudgetTest, DoesNotCountTheStyleOfARemovedElement) {
+TEST_P(AttributeBudgetTest, CountsTheStyleOfAnElementAfterItsInsertion) {
   const std::size_t before = attributeBytes();
   SVGElement group = newGroup();
   group.updateStyle("fill:red");
   EXPECT_THAT(attributeBytes(), Eq(before));
 
   EXPECT_THAT(insert(group), Succeeds());
-  EXPECT_THAT(attributeBytes(), testing::Gt(before + 2 * kAttributeBytes));
+  const std::size_t inserted = attributeBytes();
+  EXPECT_THAT(inserted, testing::Gt(before + 2 * kAttributeBytes));
 
   group.remove();
   group.updateStyle("fill:blue");
-  EXPECT_THAT(attributeBytes(), Eq(before));
+  EXPECT_THAT(attributeBytes(), testing::Gt(inserted));
 }
 
 INSTANTIATE_TEST_SUITE_P(
@@ -1805,7 +1810,7 @@ protected:
       EXPECT_TRUE(attached.has_value()) << attached.error().message;
       view_.emplace(std::move(*attached));
     }
-    EXPECT_THAT(rect_.x(), Eq(Lengthd(5)));
+    EXPECT_THAT(rect_->x(), Eq(Lengthd(5)));
     EXPECT_THAT(circle_.r(), Eq(Lengthd(0)));
   }
 
@@ -1821,7 +1826,7 @@ protected:
   SVGDocument document_ = ParseSVG(R"(<svg xmlns="http://www.w3.org/2000/svg"><rect x=")" + kLong +
                                        R"("/><circle r=")" + kLong + R"("/></svg>)",
                                    options());
-  SVGRectElement rect_ = document_.querySelector("rect")->cast<SVGRectElement>();
+  std::optional<SVGRectElement> rect_ = document_.querySelector("rect")->cast<SVGRectElement>();
   SVGCircleElement circle_ = document_.querySelector("circle")->cast<SVGCircleElement>();
   std::optional<source::SourceView> view_;
 };
@@ -1834,20 +1839,55 @@ protected:
 };
 
 TEST_P(AttributeBudgetReleaseTest, GivesTheRoomToAnotherElement) {
-  std::get<0>(GetParam()).release(document_, rect_);
+  std::get<0>(GetParam()).release(document_, *rect_);
   EXPECT_THAT(circle_.r(), Eq(Lengthd(5)));
+}
+
+/// The parameter has a way to remove `<rect>`.
+class AttributeBudgetRemovalTest : public AttributeBudgetReleaseTest {};
+
+/// The room of a removed element is free for the first change after its last handle.
+TEST_P(AttributeBudgetRemovalTest, GivesTheRoomToAnotherElementAfterTheLastHandle) {
+  std::get<0>(GetParam()).release(document_, *rect_);
+  EXPECT_THAT(circle_.r(), Eq(Lengthd(0)));
+
+  rect_.reset();
+  document_.setTime(1);
+  EXPECT_THAT(circle_.r(), Eq(Lengthd(5)));
+}
+
+/// So a removed element can always get back the values that it had.
+TEST_P(AttributeBudgetRemovalTest, KeepsTheRoomForAnInsertion) {
+  std::get<0>(GetParam()).release(document_, *rect_);
+  EXPECT_THAT(document_.svgElement().insertBefore(*rect_, circle_), Succeeds());
+  EXPECT_THAT(rect_->x(), Eq(Lengthd(5)));
+  EXPECT_THAT(circle_.r(), Eq(Lengthd(0)));
+}
+
+std::string BudgetReleaseCaseName(
+    const testing::TestParamInfo<std::tuple<BudgetReleaseCase, bool>>& info) {
+  return std::string(std::get<0>(info.param).name) +
+         (std::get<1>(info.param) ? "_Source" : "_NoSource");
 }
 
 INSTANTIATE_TEST_SUITE_P(
     SVGDocument, AttributeBudgetReleaseTest,
+    testing::Combine(testing::Values(BudgetReleaseCase{"ShorterValue",
+                                                       [](SVGDocument&, SVGElement rect) {
+                                                         EXPECT_THAT(rect.setAttribute("x", "0"),
+                                                                     Succeeds());
+                                                       }},
+                                     BudgetReleaseCase{"RemovedAttribute",
+                                                       [](SVGDocument&, SVGElement rect) {
+                                                         rect.removeAttribute("x");
+                                                       }}),
+                     testing::Bool()),
+    BudgetReleaseCaseName);
+
+INSTANTIATE_TEST_SUITE_P(
+    SVGDocument, AttributeBudgetRemovalTest,
     testing::Combine(
         testing::Values(
-            BudgetReleaseCase{"ShorterValue",
-                              [](SVGDocument&, SVGElement rect) {
-                                EXPECT_THAT(rect.setAttribute("x", "0"), Succeeds());
-                              }},
-            BudgetReleaseCase{"RemovedAttribute",
-                              [](SVGDocument&, SVGElement rect) { rect.removeAttribute("x"); }},
             BudgetReleaseCase{"Remove", [](SVGDocument&, SVGElement rect) { rect.remove(); }},
             BudgetReleaseCase{"RemoveChild",
                               [](SVGDocument& document, SVGElement rect) {
@@ -1864,10 +1904,7 @@ INSTANTIATE_TEST_SUITE_P(
             BudgetReleaseCase{"RemoveXmlNode",
                               [](SVGDocument&, SVGElement rect) { XmlNodeOf(rect).remove(); }}),
         testing::Bool()),
-    [](const auto& info) {
-      return std::string(std::get<0>(info.param).name) +
-             (std::get<1>(info.param) ? "_Source" : "_NoSource");
-    });
+    BudgetReleaseCaseName);
 
 /// The parameter tells whether there is a source view.
 class AttributeBudgetInsertionTest : public SharedAttributeBudgetTest,
@@ -1883,7 +1920,9 @@ TEST_P(AttributeBudgetInsertionTest, SetsTheValuesOfACopy) {
   EXPECT_THAT(document_.svgElement().appendChild(copy), Succeeds());
   EXPECT_THAT(copy.cast<SVGCircleElement>().r(), Eq(Lengthd(0)));
 
-  rect_.remove();
+  rect_->remove();
+  rect_.reset();
+  document_.setTime(1);
   EXPECT_THAT(copy.cast<SVGCircleElement>().r(), Eq(Lengthd(5)));
 }
 
@@ -1891,7 +1930,8 @@ TEST_P(AttributeBudgetInsertionTest, SetsTheValuesOfACopy) {
 TEST_P(AttributeBudgetInsertionTest, SetsTheValuesOfACopyThatHasRoom) {
   const SVGElement copy = circle_.cloneNode(true);
   circle_.remove();
-  rect_.remove();
+  rect_->remove();
+  rect_.reset();
   EXPECT_THAT(document_.svgElement().appendChild(copy), Succeeds());
   EXPECT_THAT(copy.cast<SVGCircleElement>().r(), Eq(Lengthd(5)));
 }
@@ -1901,7 +1941,7 @@ TEST_P(AttributeBudgetInsertionTest, UsesNoValueOfAnElementWithoutRoom) {
   (void)circle_.trySetPresentationAttribute("cx", "3");
   EXPECT_THAT(circle_.cx(), Eq(Lengthd(0)));
 
-  EXPECT_THAT(rect_.setAttribute("y", "1"), Succeeds());
+  EXPECT_THAT(rect_->setAttribute("y", "1"), Succeeds());
   (void)circle_.trySetPresentationAttribute("cx", "4");
   EXPECT_THAT(circle_.cx(), Eq(Lengthd(0)));
 }
@@ -1916,9 +1956,21 @@ TEST_P(AttributeBudgetInsertionTest, KeepsTheStylesIfAnElementStaysWithoutRoom) 
   document_.setTime(2);
   EXPECT_FALSE(renderState.needsFullStyleRecompute) << "after a change of the time";
 
-  EXPECT_THAT(rect_.setAttribute("transform", "translate(1)"), Succeeds());
+  EXPECT_THAT(rect_->setAttribute("transform", "translate(1)"), Succeeds());
   EXPECT_FALSE(renderState.needsFullStyleRecompute) << "after a move of another element";
   EXPECT_THAT(circle_.r(), Eq(Lengthd(0)));
+}
+
+/// An element that nothing refers to is destroyed in the edit that removes it.
+TEST_P(AttributeBudgetInsertionTest, SetsTheValuesInTheEditThatDestroysAnElement) {
+  SVGElement group = SVGElement::CreateElement(document_, "g").value();
+  EXPECT_THAT(document_.svgElement().insertBefore(group, circle_), Succeeds());
+  EXPECT_THAT(group.appendChild(*rect_), Succeeds());
+  rect_.reset();
+  EXPECT_THAT(circle_.r(), Eq(Lengthd(0)));
+
+  EXPECT_THAT(group.setTextContent(""), Succeeds());
+  EXPECT_THAT(circle_.r(), Eq(Lengthd(5)));
 }
 
 /// The first elements get the budget, also if they are XML nodes when they are inserted.
@@ -1926,11 +1978,11 @@ TEST_P(AttributeBudgetInsertionTest, SetsTheValuesOfAnXmlNodeInFrontOfTheOthers)
   xml::XMLDocument xmlDocument = document_.xmlDocument();
   xml::XMLNode added = xml::XMLNode::CreateElementNode(xmlDocument, "ellipse");
   added.setAttribute("rx", kLong);
-  EXPECT_THAT(XmlNodeOf(document_.svgElement()).insertBefore(added, XmlNodeOf(rect_)), Succeeds());
+  EXPECT_THAT(XmlNodeOf(document_.svgElement()).insertBefore(added, XmlNodeOf(*rect_)), Succeeds());
 
   EXPECT_THAT(document_.querySelector("ellipse")->cast<SVGEllipseElement>().rx(),
               Optional(Eq(Lengthd(5))));
-  EXPECT_THAT(rect_.x(), Eq(Lengthd(0)));
+  EXPECT_THAT(rect_->x(), Eq(Lengthd(0)));
 }
 
 /// The same for an XML node in an element that is inserted.
@@ -1942,27 +1994,26 @@ TEST_P(AttributeBudgetInsertionTest, SetsTheValuesOfAnXmlNodeInAnElement) {
   xml::XMLNode groupNode =
       xml::XMLNode::CreateElementNodeOn(xmlDocument, group.entityHandle(), group.tagName());
   EXPECT_THAT(groupNode.appendChild(added), Succeeds());
-  EXPECT_THAT(document_.svgElement().insertBefore(group, rect_), Succeeds());
+  EXPECT_THAT(document_.svgElement().insertBefore(group, *rect_), Succeeds());
 
   EXPECT_THAT(document_.querySelector("ellipse")->cast<SVGEllipseElement>().rx(),
               Optional(Eq(Lengthd(5))));
-  EXPECT_THAT(rect_.x(), Eq(Lengthd(0)));
+  EXPECT_THAT(rect_->x(), Eq(Lengthd(0)));
 }
 
 INSTANTIATE_TEST_SUITE_P(SVGDocument, AttributeBudgetInsertionTest, testing::Bool(),
                          [](const auto& info) { return info.param ? "Source" : "NoSource"; });
 
-/// An element that a declaration makes an SVG element is not in the document if its parent is not.
-TEST(SVGDocument, DeclarationOnARemovedElementCountsNoAttributes) {
+/// An element that a declaration makes an SVG element is only in the document if its parent is.
+TEST(SVGDocument, DeclarationOnACopyCountsNoAttributes) {
   SVGDocument document = ParseSVG(
       R"(<svg xmlns="http://www.w3.org/2000/svg"><g xmlns:x="urn:other"><x:rect x="5"/></g></svg>)");
   const auto& budget = document.registry().ctx().get<components::ParsedPayloadResourceBudget>();
-  SVGElement group = document.querySelector("g").value();
-  const SVGElement child = group.firstChild().value();
-  group.remove();
+  SVGElement copy = document.querySelector("g")->cloneNode(true);
+  const SVGElement child = copy.firstChild().value();
   const std::size_t before = budget.securityStats().attributeBytes;
 
-  EXPECT_THAT(group.setAttribute("xmlns:x", "http://www.w3.org/2000/svg"), Succeeds());
+  EXPECT_THAT(copy.setAttribute("xmlns:x", "http://www.w3.org/2000/svg"), Succeeds());
   EXPECT_THAT(child.type(), Eq(ElementType::Rect));
   EXPECT_THAT(budget.securityStats().attributeBytes, Eq(before));
 }
@@ -1980,6 +2031,7 @@ TEST(SVGDocument, DescriptionWithoutAttributeRoomStaysEmpty) {
   EXPECT_THAT(group.className(), Eq(""));
 
   document.querySelector("rect")->remove();
+  document.setTime(1);
   EXPECT_THAT(group.className(), Eq(std::string_view(longValue)));
 
   const auto* description = document.querySelector("desc")
