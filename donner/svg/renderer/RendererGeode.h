@@ -392,6 +392,7 @@ public:
 
   void beginFrameResourceScope() override;
   void endFrameResourceScope() override;
+  [[nodiscard]] std::function<void()> frameUsageRestorer() override;
   /// A new frame retires any layer, filter, or mask scope left open by an unfinished frame.
   void beginFrame(const RenderViewport& viewport) override;
   /// Open layer, filter, and mask scopes are dropped without compositing their offscreen content.
@@ -447,6 +448,7 @@ public:
   void drawText(Registry& registry, const components::ComputedTextComponent& text,
                 const TextParams& params) override;
 
+  [[nodiscard]] RendererSurfaceBudget* surfaceBudget() override;
   [[nodiscard]] RendererFilterPreparationBudget* filterPreparationBudget() override;
   [[nodiscard]] std::unique_ptr<RendererInterface> createOffscreenInstance() const override;
 

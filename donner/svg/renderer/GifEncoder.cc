@@ -21,7 +21,8 @@ constexpr int kMaxLzwCodes = 4096;
 constexpr uint32_t kMaxDelayCentiseconds = std::numeric_limits<uint16_t>::max();
 constexpr size_t kGraphicControlBytes = 8;
 constexpr size_t kTrailerBytes = 1;
-// LZW hash tables use 48 KiB; palette boxes, tables, and vector-growth slack share the remainder.
+/// The part of the workspace that does not depend on the size of the image: 48 KiB for the LZW hash
+/// tables, and the rest for palette boxes, tables and slack from vector growth.
 constexpr size_t kWorkspaceFixedBytes = 128 * 1024;
 constexpr size_t kBaseHeaderBytes = 32;
 constexpr size_t kTransparentGlobalTableBytes = 6;
@@ -59,7 +60,8 @@ struct ColorCount {
  * Reduce a color histogram to at most \p maxColors palette entries with weighted median cut.
  *
  * The box to split next is the one with the largest pixel weight times channel range, so a box
- * holding one flat color (range zero) is never split and keeps its color exactly. A box's
+ * holding one flat color (range zero) is never split and keeps its color exactly. The split comes
+ * after the color that reaches half of the box's weight, and leaves a color on both sides. A box's
  * representative is its most frequent color when that color covers at least half the box's
  * pixels, otherwise the weighted mean; this keeps large flat regions bit-exact even when they
  * share a box with their anti-aliased edge colors.
@@ -69,7 +71,8 @@ std::vector<uint32_t> MedianCut(std::vector<ColorCount>& colors, size_t maxColor
     size_t begin = 0;
     size_t end = 0;
     uint64_t weight = 0;
-    int axisShift = 0;  // Bit shift of the widest channel: 16 red, 8 green, 0 blue.
+    /// Bit shift of the widest channel: 16 red, 8 green, 0 blue.
+    int axisShift = 0;
     int range = 0;
   };
 
@@ -127,7 +130,6 @@ std::vector<uint32_t> MedianCut(std::vector<ColorCount>& colors, size_t maxColor
                 return channelDifference != 0 ? channelDifference < 0 : a.rgb < b.rgb;
               });
 
-    // Split after the color that reaches half of the box weight, keeping both halves non-empty.
     uint64_t accumulated = 0;
     size_t split = box.begin + 1;
     for (size_t i = box.begin; i + 1 < box.end; ++i) {
@@ -300,9 +302,8 @@ void WriteLzw(std::vector<uint8_t>& out, const std::vector<uint8_t>& indices, in
   }
 
   writer.write(prefix, codeSize);
-  // Reading the final prefix adds the decoder's one lagging dictionary entry. If that entry fills
-  // the current width, the following end code must already use the wider code size even though the
-  // encoder has no next pair to add to its own dictionary.
+  // INVARIANT: Write the end code as wide as the decoder reads it. The decoder adds one more entry
+  // when it reads the last prefix, so its codes can grow here although the encoder adds no entry.
   if (codeSize < 12 && maxCode + 1 >= (1u << codeSize)) {
     ++codeSize;
   }
@@ -486,7 +487,8 @@ std::vector<uint8_t> EncodeImageBlock(const std::vector<uint32_t>& pixels, size_
   WriteU16(data, static_cast<uint32_t>(rect.top));
   WriteU16(data, static_cast<uint32_t>(rect.width));
   WriteU16(data, static_cast<uint32_t>(rect.height));
-  data.push_back(static_cast<uint8_t>(0x80 | (tableBits - 1)));  // Local color table present.
+  // SPEC: GIF89a, section 20 (Image Descriptor): bit 7 says that a local color table follows.
+  data.push_back(static_cast<uint8_t>(0x80 | (tableBits - 1)));
   for (size_t i = 0; i < (size_t{1} << tableBits); ++i) {
     const size_t paletteIndex = hasTransparency && i > 0 ? i - 1 : i;
     const uint32_t rgb = (!hasTransparency || i > 0) && paletteIndex < palette.colors.size()
@@ -526,8 +528,8 @@ std::optional<size_t> GifEncoder::WorkspaceUpperBound(int width, int height) {
     return std::nullopt;
   }
   const uint64_t pixels = static_cast<uint64_t>(width) * static_cast<uint64_t>(height);
-  // Current and previous resolved pixels (8), sortable ColorCount entries (8), palette indices
-  // (1), and retained plus transiently growing encoded blocks (up to 7) total 24 bytes per pixel.
+  /// Current and previous resolved pixels (8), sortable ColorCount entries (8), palette indices
+  /// (1), and retained plus transiently growing encoded blocks (up to 7).
   constexpr uint64_t kBytesPerPixel = 24;
   const uint64_t bytes = pixels * kBytesPerPixel + kWorkspaceFixedBytes;
   if (bytes > std::numeric_limits<size_t>::max()) {
@@ -668,8 +670,8 @@ bool GifEncoder::extendPendingDelay(uint16_t delayCentiseconds) {
     return true;
   }
 
-  // Re-drawing the same frame is idempotent under both disposal methods used here, so the
-  // overflow is carried by a repeat of the pending frame.
+  // INVARIANT: Drawing a frame twice must give the same image, because a repeat of the pending
+  // frame carries the rest of the delay. Both disposal methods that the encoder uses allow that.
   PendingFrame repeat = *pending_;
   if (repeat.encoded.size() > (std::numeric_limits<size_t>::max() - 2 * kGraphicControlBytes) / 2 ||
       !outputFits(2 * kGraphicControlBytes + 2 * repeat.encoded.size())) {
@@ -697,7 +699,7 @@ bool GifEncoder::flushPending() {
     return false;
   }
 
-  // Graphic control extension.
+  // SPEC: GIF89a, section 23 (Graphic Control Extension).
   out_.push_back(0x21);
   out_.push_back(0xF9);
   out_.push_back(0x04);
@@ -790,8 +792,8 @@ std::vector<uint16_t> GifEncoder::FrameDelaysCentiseconds(double fps, int frameC
     return delays;
   }
 
-  // A frame longer than the largest GIF delay is clamped; this also keeps the boundaries below
-  // in range for any frame count.
+  // INVARIANT: Clamp frames that are longer than the largest GIF delay before the loop, or the
+  // boundaries and delays there can exceed their types.
   if (100.0 / fps >= kMaxDelayCentiseconds) {
     return std::vector<uint16_t>(static_cast<size_t>(frameCount),
                                  static_cast<uint16_t>(kMaxDelayCentiseconds));

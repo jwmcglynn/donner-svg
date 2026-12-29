@@ -127,17 +127,15 @@ public:
   }
 
   /// Set the path associated with the current document. Called by the main
-  /// loop when a file is loaded. Clears the dirty flag.
-  void setCurrentFilePath(std::string path) {
-    currentFilePath_ = std::move(path);
-    isDirty_ = false;
-  }
+  /// loop when a file is loaded or saved. Clears the dirty flag.
+  ///
+  /// References with the name of this file name elements of the document, so another path can
+  /// change its rendering. Returns true if it can; see `AsyncSVGDocument::setDocumentUrl`.
+  bool setCurrentFilePath(std::string path);
 
-  /// Clear the backing path for an untitled or built-in document.
-  void clearCurrentFilePath() {
-    currentFilePath_.reset();
-    isDirty_ = false;
-  }
+  /// Clear the backing path for an untitled or built-in document. Returns like
+  /// `setCurrentFilePath`.
+  bool clearCurrentFilePath();
 
   /// Whether the document has unsaved changes. Set automatically on every
   /// mutation via `applyMutation`; cleared by `setCurrentFilePath` /

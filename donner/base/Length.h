@@ -161,7 +161,6 @@ struct Length {
   }
 };
 
-// Helper typedefs.
 /// Shorthand for \ref Length<double>.
 using Lengthd = Length<double>;
 

@@ -20,6 +20,7 @@
 #include <vector>
 
 #include "donner/base/ParseWarningSink.h"
+#include "donner/base/ThreadingConfig.h"
 #include "donner/base/Utils.h"
 #include "donner/base/tests/BaseTestUtils.h"
 #include "donner/base/tests/DomErrorTestUtils.h"
@@ -294,6 +295,9 @@ TEST(SVGElementLifetimeTests, DetachedPayloadAndGeometryStayChargedUntilEntityDe
 }
 
 TEST(SVGElementLifetimeTests, DetachedElementReleasedInsideConcurrentReadUsesUpgrade) {
+  if (!kThreadingEnabled) {
+    GTEST_SKIP() << "Documents have no locks without threading";
+  }
   SVGDocument document;
   SVGSVGElement root = document.svgElement();
   std::optional<SVGRectElement> rect;
@@ -312,6 +316,9 @@ TEST(SVGElementLifetimeTests, DetachedElementReleasedInsideConcurrentReadUsesUpg
 }
 
 TEST(SVGElementLifetimeTests, DetachedElementReleaseDefersWhenReadUpgradeIsContended) {
+  if (!kThreadingEnabled) {
+    GTEST_SKIP() << "Documents have no locks without threading";
+  }
   SVGDocument document;
   SVGSVGElement root = document.svgElement();
   std::optional<SVGRectElement> rect;
@@ -838,6 +845,9 @@ TEST(SVGElementLifetimeTests, XmlInsertNodeFreesTheChildrenThatItDrops) {
 
 // The only reader can get write access, so nodes do not add up over the edits of one read scope.
 TEST(SVGElementLifetimeTests, XmlSourceEditInsideTheOnlyReadAccessFreesRemovedNodes) {
+  if (!kThreadingEnabled) {
+    GTEST_SKIP() << "Documents have no locks without threading";
+  }
   SVGDocument document = DocumentWithTwoRects();
   document.setThreadingMode(ThreadingMode::ConcurrentDom);
   const Entity removed = document.querySelector("#a")->unsafeEntityHandle().entity();
@@ -855,6 +865,9 @@ TEST(SVGElementLifetimeTests, XmlSourceEditInsideTheOnlyReadAccessFreesRemovedNo
 
 // A thread that holds read access beside another reader cannot get write access.
 TEST(SVGElementLifetimeTests, XmlAttributeEditUnderSharedReadAccessKeepsRemovedNodes) {
+  if (!kThreadingEnabled) {
+    GTEST_SKIP() << "Documents have no locks without threading";
+  }
   SVGDocument document = DocumentWithTwoRects();
   document.setThreadingMode(ThreadingMode::ConcurrentDom);
   (void)EditThroughXml(document, R"(<rect id="a"/>)", "");
@@ -1351,6 +1364,9 @@ void WithContendedReadAccess(SVGDocument& document, const Function& function) {
 }
 
 TEST(SVGElementCreatedLifetimeTests, ReleaseUnderAnotherReaderIsNotLost) {
+  if (!kThreadingEnabled) {
+    GTEST_SKIP() << "Documents have no locks without threading";
+  }
   SVGDocument document;
   document.setThreadingMode(ThreadingMode::ConcurrentDom);
   auto [first, firstEntity] = CreateHeld<SVGRectElement>(document);
@@ -1370,6 +1386,9 @@ TEST(SVGElementCreatedLifetimeTests, ReleaseUnderAnotherReaderIsNotLost) {
 }
 
 TEST(SVGElementCreatedLifetimeTests, InsertionAfterAReleaseUnderAnotherReaderKeepsTheElement) {
+  if (!kThreadingEnabled) {
+    GTEST_SKIP() << "Documents have no locks without threading";
+  }
   SVGDocument document;
   document.setThreadingMode(ThreadingMode::ConcurrentDom);
   auto [group, groupEntity] = CreateHeld<SVGGElement>(document);
@@ -1388,6 +1407,9 @@ TEST(SVGElementCreatedLifetimeTests, InsertionAfterAReleaseUnderAnotherReaderKee
 }
 
 TEST(SVGElementLifetimeTests, TwoThreadsReleaseTheLastHandles) {
+  if (!kThreadingEnabled) {
+    GTEST_SKIP() << "Documents have no locks without threading";
+  }
   constexpr int kElements = 500;
   for (const bool removed : {false, true}) {
     SCOPED_TRACE(removed ? "Removed elements" : "Elements that were never inserted");
@@ -1438,6 +1460,9 @@ void RunTogether(const std::function<void()>& first, const std::function<void()>
 }
 
 TEST(SVGElementLifetimeTests, ReleaseWhileAnotherThreadRemovesTheElement) {
+  if (!kThreadingEnabled) {
+    GTEST_SKIP() << "Documents have no locks without threading";
+  }
   constexpr int kElements = 500;
   SVGDocument document;
   document.setThreadingMode(ThreadingMode::ConcurrentDom);
@@ -1465,6 +1490,9 @@ struct ElementFromEntity : public SVGElement {
 };
 
 TEST(SVGElementLifetimeTests, HandleMadeWhileAnotherThreadReleasesTheLastOne) {
+  if (!kThreadingEnabled) {
+    GTEST_SKIP() << "Documents have no locks without threading";
+  }
   constexpr int kElements = 500;
   SVGDocument document;
   document.setThreadingMode(ThreadingMode::ConcurrentDom);

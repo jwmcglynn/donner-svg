@@ -294,7 +294,7 @@ public:
    * secure processing modes, external imports are diagnosed and ignored without any fetch. One
    * pass is additionally bounded by \ref StylesheetImportBudget for depth, import count, bytes,
    * and parsed size. Stylesheets already resolved for the current \ref cacheGeneration are not
-   * reloaded.
+   * reloaded, except after \ref invalidateStylesheetImports.
    *
    * The resource loader runs during this call, so it must not be called while document write
    * access is held.
@@ -303,6 +303,13 @@ public:
    * @return True if any stylesheet's imported rules were (re)loaded, so styles must be recomputed.
    */
   bool loadStylesheetImports(ParseWarningSink& warningSink);
+
+  /**
+   * Let the next \ref loadStylesheetImports read all imports again, because the document URL
+   * changed, which decides what a `url()` value in them names. The import URLs that the loader gets
+   * do not depend on the document URL, so files in the external-fetch cache are not fetched again.
+   */
+  void invalidateStylesheetImports() { importRootsChanged_ = true; }
 
   /**
    * Get the size of an image resource for an entity, if it has one and successfully loaded.
@@ -433,7 +440,8 @@ private:
   std::optional<std::uint64_t> layeredFontOrderRevision_;
   size_t stylesheetFontFaceCount_ = 0;
 
-  /// Set when a stylesheet is destroyed, so the next import pass redistributes the import budget.
+  /// Set when a stylesheet is destroyed, so the next import pass redistributes the import budget,
+  /// and by \ref invalidateStylesheetImports.
   bool importRootsChanged_ = false;
   /// Stylesheets whose imports counted toward the import budget in the last import pass.
   std::vector<Entity> importRoots_;

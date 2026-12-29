@@ -27,9 +27,9 @@ namespace donner::svg {
 
 namespace {
 
-/// Detect if file contents look like SVG (XML starting with '<') or SVGZ (gzip magic bytes).
+/// Detect if file contents look like SVG ('<' after optional whitespace) or SVGZ (gzip magic
+/// bytes). For data without a MIME type, such as `data:;base64,...`.
 bool LooksLikeSvgContent(const std::vector<uint8_t>& data) {
-  // Skip leading whitespace.
   size_t i = 0;
   while (i < data.size() &&
          (data[i] == ' ' || data[i] == '\t' || data[i] == '\r' || data[i] == '\n')) {
@@ -38,11 +38,9 @@ bool LooksLikeSvgContent(const std::vector<uint8_t>& data) {
   if (i >= data.size()) {
     return false;
   }
-  // Check for XML start tag.
   if (data[i] == '<') {
     return true;
   }
-  // Check for gzip magic bytes (SVGZ).
   if (data.size() >= 2 && data[0] == 0x1F && data[1] == 0x8B) {
     return true;
   }
@@ -51,7 +49,6 @@ bool LooksLikeSvgContent(const std::vector<uint8_t>& data) {
 
 /// Returns true if \p data begins with the PNG magic bytes.
 bool IsPng(std::span<const uint8_t> data) {
-  // PNG: 89 50 4E 47 0D 0A 1A 0A
   return data.size() >= 8 && data[0] == 0x89 && data[1] == 0x50 && data[2] == 0x4E &&
          data[3] == 0x47 && data[4] == 0x0D && data[5] == 0x0A && data[6] == 0x1A &&
          data[7] == 0x0A;
@@ -246,7 +243,9 @@ std::variant<ImageResource, UrlLoaderError> LoadWebpImage(
     const ImageLoader::DecodedImageAdmission& decodedImageAdmission,
     const ImageLoader::DecodedImageAdmission& animationAdmission,
     bool& decodedImageAdmissionRefused) {
-  // Reads only the headers. If the file has a frame header, its dimensions agree with the canvas.
+  // INVARIANT: Check the canvas size from the headers before decoding, or a small file can request
+  // a huge image. For a still image, WebPGetFeatures also requires that the frame has the size of
+  // the canvas.
   WebPBitstreamFeatures features{};
   if (WebPGetFeatures(fileContents.data(), fileContents.size(), &features) != VP8_STATUS_OK) {
     return UrlLoaderError::DataCorrupt;
@@ -291,13 +290,14 @@ std::variant<ImageResource, UrlLoaderError> LoadWebpImage(std::vector<uint8_t>&&
 }
 #endif  // DONNER_WEBP_ENABLED
 
+/// Indexes a GIF file within the limits for animations. If the first frame alone lasts longer than
+/// an animation may, only that frame is kept.
 std::optional<GifAnimation> ParseGifForLoader(
     const std::shared_ptr<const std::vector<std::uint8_t>>& bytes, size_t decodedLimit) {
   GifAnimationLimits limits = AnimationLimits(decodedLimit);
   if (std::optional<GifAnimation> parsed = GifAnimation::Parse(bytes, limits)) {
     return parsed;
   }
-  // The first frame alone may last longer than an animation.
   limits.maxFrames = 1;
   limits.maxTotalDurationMs = std::numeric_limits<std::uint64_t>::max();
   return GifAnimation::Parse(bytes, limits);
@@ -493,8 +493,6 @@ ImageLoader::Result ImageLoader::fromUri(std::string_view uri) {
 
   UrlLoader::Result& urlResult = std::get<UrlLoader::Result>(urlResultOrError);
 
-  // Route SVG content to a separate path: return raw bytes for the caller to parse.
-  // Also detect SVG when no MIME type is specified (e.g., `data:;base64,...`).
   if (urlResult.mimeType == "image/svg+xml" ||
       (urlResult.mimeType.empty() && LooksLikeSvgContent(urlResult.data))) {
     return SvgImageContent{std::move(urlResult.data)};
@@ -517,7 +515,8 @@ ImageLoader::Result ImageLoader::fromUri(std::string_view uri) {
 
   ImageResource result = std::get<ImageResource>(std::move(rasterResult));
   if (remainingResourceBytes_ != nullptr) {
-    // LoadImage checked this against the current budget before allocating decoded pixels.
+    // INVARIANT: LoadImage must check the size against this budget, or the subtraction wraps
+    // around.
     *remainingResourceBytes_ -= result.data.size();
   }
   return result;

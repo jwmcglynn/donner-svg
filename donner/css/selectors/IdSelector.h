@@ -25,7 +25,6 @@ struct IdSelector {
   /// Destructor.
   ~IdSelector() noexcept = default;
 
-  // Moveable and copyable.
   /// Move constructor.
   IdSelector(IdSelector&&) = default;
   /// Move assignment operator.
