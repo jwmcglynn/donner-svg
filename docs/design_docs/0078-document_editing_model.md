@@ -460,8 +460,9 @@ that entry is undone first.
   nothing there until the session ends.
 - Near the size limit for parsed values, a changed document can use the attributes of other elements
   than the same text after a parse, because texts and style sheets keep the room that they have.
-- The text or the style sheet of a removed element counts for that limit until the element is
-  destroyed. An element without room for its attributes gets the freed room at the next change.
+- A removed element with its attributes and contents counts for that limit as long as the
+  application holds it, so that it can be inserted again. An element without room for its attributes
+  can use the freed room from the next change on.
 - Inserting an element of another document returns an error instead of adopting it (#3458).
 
 ## Binary Size and Memory
