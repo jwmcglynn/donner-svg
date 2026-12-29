@@ -1,6 +1,7 @@
 #include "donner/script/InlineStyle.h"
 
 #include <algorithm>
+#include <map>
 #include <utility>
 
 #include "donner/css/CSS.h"
@@ -16,6 +17,14 @@ std::uint64_t& NameComparisons() {
   thread_local std::uint64_t comparisons = 0;
   return comparisons;
 }
+
+/// Alphabetical order of names, which counts the comparisons.
+struct NameOrder {
+  bool operator()(std::string_view a, std::string_view b) const {
+    ++NameComparisons();
+    return a < b;
+  }
+};
 
 InlineStyle::Declaration FromCss(const css::Declaration& declaration) {
   return {declaration.name, css::SerializeComponentValues(declaration.values),
@@ -42,14 +51,22 @@ bool IsKept(const css::Declaration& declaration) {
 }  // namespace
 
 InlineStyle::InlineStyle(std::string_view attribute) {
-  for (const css::Declaration& declaration : css::CSS::ParseStyleAttribute(attribute)) {
+  const std::vector<css::Declaration> parsed = css::CSS::ParseStyleAttribute(attribute);
+  // INVARIANT: The time limit of a script cannot interrupt this function. A script chooses the
+  // names, so a hash table could still need quadratic time.
+  std::map<std::string_view, const css::Declaration*, NameOrder> applying;
+  for (const css::Declaration& declaration : parsed) {
     if (!IsKept(declaration)) {
       continue;
     }
-    NameComparisons() += 2 * declarations_.size();
-    const Declaration* existing = find(declaration.name);
-    if (existing == nullptr || declaration.important || !existing->isImportant) {
-      remove(declaration.name);
+    const auto [it, isNew] = applying.try_emplace(declaration.name, &declaration);
+    if (!isNew && (declaration.important || !it->second->important)) {
+      it->second = &declaration;
+    }
+  }
+  for (const css::Declaration& declaration : parsed) {
+    const auto it = applying.find(declaration.name);
+    if (it != applying.end() && it->second == &declaration) {
       declarations_.push_back(FromCss(declaration));
     }
   }
