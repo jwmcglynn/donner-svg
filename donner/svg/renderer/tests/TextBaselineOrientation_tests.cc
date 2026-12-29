@@ -691,18 +691,26 @@ TEST_P(TextBaselineOrientationTest, RotatedQuotationMarksBeforeHebrewAreKernedLi
   for (const PairCase& pair :
        {PairCase{"A", "&#x201D;"}, PairCase{"&#x201D;", "A"}, PairCase{"&#x201C;", "&#x201D;"},
         PairCase{"&#x201D;", "&#x201C;"}}) {
-    const auto place = [&](bool split, std::string_view style) {
-      return layoutWithFont(VerticalText(pair.content(split) + "&#x5D0;", style), font);
-    };
-    const LaidOutText expected = place(false, "text-orientation:sideways");
-    const LaidOutText unkerned = place(false, "text-orientation:sideways;font-kerning:none");
-    ASSERT_THAT(expected.yPositions(), SizeIs(3));
-    ASSERT_THAT(unkerned.yPositions(), SizeIs(3));
-    ASSERT_THAT(expected.yPositions()[1], testing::Lt(unkerned.yPositions()[1] - 5.0));
-    for (const bool split : {false, true}) {
-      SCOPED_TRACE(pair.content(split));
-      EXPECT_THAT(place(split, "").placements(),
-                  Pointwise(PlacedNear(kTolerance), expected.placements()));
+    // The first style has no lines. The width of the last one leaves a line of two characters only
+    // if they are kerned, because their advances are 97.1 and their kerning is at least 5.6.
+    for (const std::string_view lines : {"", "inline-size:700px;", "white-space:pre;",
+                                         "inline-size:94px;overflow-wrap:anywhere;"}) {
+      SCOPED_TRACE(lines);
+      const auto place = [&](bool split, std::string_view style) {
+        return layoutWithFont(
+            VerticalText(pair.content(split) + "&#x5D0;", std::string(lines) + std::string(style)),
+            font);
+      };
+      const LaidOutText expected = place(false, "text-orientation:sideways");
+      const LaidOutText unkerned = place(false, "text-orientation:sideways;font-kerning:none");
+      ASSERT_THAT(expected.yPositions(), SizeIs(3));
+      ASSERT_THAT(unkerned.yPositions(), SizeIs(3));
+      ASSERT_THAT(expected.placements(), Not(Pointwise(PlacedNear(5.0), unkerned.placements())));
+      for (const bool split : {false, true}) {
+        SCOPED_TRACE(pair.content(split));
+        EXPECT_THAT(place(split, "").placements(),
+                    Pointwise(PlacedNear(kTolerance), expected.placements()));
+      }
     }
   }
 }
