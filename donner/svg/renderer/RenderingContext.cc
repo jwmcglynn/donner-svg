@@ -4621,6 +4621,7 @@ Entity RenderingContext::textContentAt(Entity hit, [[maybe_unused]] const Vector
   if (text == nullptr) {
     return hit;
   }
+  const StyleResourceBudget::ScopedOccurrenceWork queryStyleWork(registry_);
   std::optional<TextStyleContext> instanceStyles;
   if (registry_.all_of<ShadowEntityComponent>(hit)) {
     instanceStyles = BuildShadowTextStyleContext(registry_, hit, *text);
