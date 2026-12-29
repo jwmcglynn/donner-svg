@@ -132,6 +132,7 @@ struct SourceViewImpl {
 
     Expected<void, DomError> check(std::vector<donner::components::TreeChange>& group) override;
     void commit() override;
+    [[nodiscard]] bool usesRemovedNodes() const override { return owner_.suppressObserver; }
 
     [[nodiscard]] std::string_view sourceText() const override { return owner_.sourceText; }
     [[nodiscard]] std::uint64_t sourceVersion() const override { return owner_.sourceVersion; }

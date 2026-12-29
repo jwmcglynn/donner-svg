@@ -100,6 +100,10 @@ public:
   /// Commit the changes previously prepared by \ref check. Cannot fail.
   virtual void commit() = 0;
 
+  /// Whether the caller of \ref ExecuteTreeChanges still uses the nodes that the changes remove.
+  /// Otherwise they are freed, unless something else holds them.
+  [[nodiscard]] virtual bool usesRemovedNodes() const { return false; }
+
   /// Current accepted source text, or empty when no source view is attached.
   [[nodiscard]] virtual std::string_view sourceText() const { return {}; }
 
