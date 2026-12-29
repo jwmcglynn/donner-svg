@@ -175,6 +175,10 @@ TEST_F(DocumentUrlTest, EveryKindOfReferenceFindsItsElement) {
        R"svg(<mask id="m"><rect width="1" height="1" fill="white"/></mask>
           <rect width="10" height="10" fill="lime"/>
           <rect width="10" height="10" fill="red" mask="url('@#m')"/>)svg"},
+      {"second_mask_layer",
+       R"svg(<mask id="m"><rect width="1" height="1" fill="white"/></mask>
+          <rect width="10" height="10" fill="lime"/>
+          <rect width="10" height="10" fill="red" style="mask-image: none, url('@#m')"/>)svg"},
       {"marker",
        R"svg(<marker id="m" markerUnits="userSpaceOnUse" markerWidth="10" markerHeight="10">
             <rect width="10" height="10" fill="lime"/></marker>
