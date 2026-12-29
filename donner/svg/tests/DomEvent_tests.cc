@@ -192,6 +192,19 @@ TEST_P(DomEventTest, PreventDefaultNeedsACancelableEventAndAnActiveListener) {
   EXPECT_THAT(element("r").dispatchEvent(passive), HoldsValue(true));
 }
 
+TEST_P(DomEventTest, DefaultPreventedFlagOutlivesTheEvent) {
+  element("r").addEventListener("click", [](DomEvent& event) { event.preventDefault(); });
+  std::shared_ptr<const std::atomic<bool>> flag;
+  {
+    DomEvent event("click", {.cancelable = true});
+    flag = event.defaultPreventedFlag();
+    EXPECT_FALSE(*flag);
+    EXPECT_THAT(element("r").dispatchEvent(event), HoldsValue(false));
+    EXPECT_EQ(event.defaultPreventedFlag(), flag);
+  }
+  EXPECT_TRUE(*flag);
+}
+
 TEST_P(DomEventTest, OnceListenerRunsOnceEvenIfItSendsTheEventAgain) {
   element("r").addEventListener("click",
                                 [this](DomEvent&) {

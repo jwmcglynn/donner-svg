@@ -203,6 +203,9 @@ void ScriptTimers::advance(JSContext* context, DomObjects& objects, ScriptTime t
     // INVARIANT: Each function has its own call, so that an exception ends only this function.
     objects.report(objects.engine().call(
         [this, &objects, id](JSContext* innerContext) { return run(innerContext, objects, id); }));
+    // SPEC: HTML, "clean up after running script": the promise callbacks of a function run before
+    // the next function.
+    objects.report(objects.engine().runJobs());
   }
 }
 

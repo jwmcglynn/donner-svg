@@ -43,13 +43,21 @@ struct ScriptEvent {
   JSValue detail = JS_NULL;           ///< Value of `detail`. Owned.
   bool bubbles = false;               ///< Value of `bubbles`.
   bool cancelable = false;            ///< Value of `cancelable`.
-  bool defaultPrevented = false;      ///< Value of `defaultPrevented`.
+  bool wasPrevented = false;          ///< Whether it was prevented outside of \ref sentPrevented.
   bool isTrusted = false;             ///< Whether the event comes from the application.
   bool isDispatching = false;         ///< Whether a script is sending the event.
   bool isStopped = false;             ///< Whether `stopPropagation` was called before it was sent.
   bool isStoppedImmediately = false;  ///< Same for `stopImmediatePropagation`.
   svg::DomEvent::Phase phase = svg::DomEvent::Phase::None;  ///< Value of `eventPhase`.
-  std::optional<svg::DomPointerData> pointer;               ///< State of the pointer, if any.
+  /// Whether the event that was sent last was prevented. Follows it until its end, because a
+  /// listener that is not a script can prevent it later. Null if it was not yet sent.
+  std::shared_ptr<const std::atomic<bool>> sentPrevented;
+  std::optional<svg::DomPointerData> pointer;  ///< State of the pointer, if any.
+
+  /// Value of `defaultPrevented`.
+  bool defaultPrevented() const {
+    return wasPrevented || (sentPrevented != nullptr && *sentPrevented);
+  }
 };
 
 /**

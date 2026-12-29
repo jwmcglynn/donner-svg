@@ -259,7 +259,7 @@ bool Dispatch(DomCall& call, const Target& target, JSValueConst object, ScriptEv
                                                        .relatedTarget = call.objects().element(
                                                            call.document(), state.relatedTarget)});
   JS_FreeCString(context, type);
-  if (state.defaultPrevented) {
+  if (state.defaultPrevented()) {
     event.preventDefault();
   }
   if (state.isStopped) {
@@ -273,7 +273,7 @@ bool Dispatch(DomCall& call, const Target& target, JSValueConst object, ScriptEv
   state.isTrusted = false;
   const Expected<bool, DomError> result =
       target.element ? target.element->dispatchEvent(event) : call.document().dispatchEvent(event);
-  state.defaultPrevented = event.defaultPrevented();
+  state.wasPrevented = event.defaultPrevented();
   if (!result.has_value()) {
     call.fail(result.error());
     return false;
@@ -299,7 +299,7 @@ JSValue DispatchEvent(DomCall& call) {
   state->isDispatching = false;
   state->isStopped = false;
   state->isStoppedImmediately = false;
-  const bool wasPrevented = state->defaultPrevented;
+  const bool wasPrevented = state->defaultPrevented();
   JS_FreeValue(call.context(), object);
   return succeeded ? call.result(!wasPrevented) : JS_EXCEPTION;
 }
@@ -506,11 +506,15 @@ JSValue PreventDefault(DomCall& call) {
   }
   if (event->live != nullptr) {
     event->live->preventDefault();
-    event->defaultPrevented = event->live->defaultPrevented();
   } else {
-    event->defaultPrevented = event->defaultPrevented || event->cancelable;
+    event->wasPrevented = event->wasPrevented || event->cancelable;
   }
   return JS_UNDEFINED;
+}
+
+JSValue GetDefaultPrevented(DomCall& call) {
+  const ScriptEvent* const event = ThisEvent(call);
+  return event != nullptr ? call.result(event->defaultPrevented()) : JS_EXCEPTION;
 }
 
 JSValue StopPropagation(DomCall& call) {
@@ -598,7 +602,7 @@ constexpr Member kEventMembers[] = {
     Property<&GetEventPhase>("eventPhase"),
     Property<&GetFlag<&ScriptEvent::bubbles>>("bubbles"),
     Property<&GetFlag<&ScriptEvent::cancelable>>("cancelable"),
-    Property<&GetFlag<&ScriptEvent::defaultPrevented>>("defaultPrevented"),
+    Property<&GetDefaultPrevented>("defaultPrevented"),
     Property<&GetFlag<&ScriptEvent::isTrusted>>("isTrusted"),
     Method<&PreventDefault, 0>("preventDefault"),
     Method<&StopPropagation, 0>("stopPropagation"),

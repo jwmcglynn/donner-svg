@@ -38,10 +38,20 @@ void DomEvent::stopImmediatePropagation() {
   immediatePropagationStopped_ = true;
 }
 
+std::shared_ptr<const std::atomic<bool>> DomEvent::defaultPreventedFlag() {
+  if (defaultPreventedFlag_ == nullptr) {
+    defaultPreventedFlag_ = std::make_shared<std::atomic<bool>>(defaultPrevented_);
+  }
+  return defaultPreventedFlag_;
+}
+
 void DomEvent::preventDefault() {
   if (init_.cancelable && !inPassiveListener_) {
     defaultPrevented_ = true;
     preventedByCurrent_ = true;
+    if (defaultPreventedFlag_ != nullptr) {
+      *defaultPreventedFlag_ = true;
+    }
   }
 }
 

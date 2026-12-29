@@ -112,7 +112,7 @@ JSValue ScriptEvents::enter(JSContext* context, DomObjects& objects, svg::DomEve
   }
   state.live = &event;
   state.phase = event.eventPhase();
-  state.defaultPrevented = event.defaultPrevented();
+  state.sentPrevented = event.defaultPreventedFlag();
   return object;
 }
 

@@ -179,6 +179,15 @@ public:
                                                 const ScopeFlag& scope = {});
 
   /**
+   * Run the promise callbacks that wait, within the limits of the current call. A call that runs
+   * several functions of scripts uses this after each one, because the next function has to see the
+   * effects of the callbacks. Does nothing if this call is inside another one.
+   *
+   * @return The first error, or `std::nullopt` if there was none.
+   */
+  [[nodiscard]] std::optional<ScriptError> runJobs();
+
+  /**
    * Check the limits. A C++ function that a script called uses this after its work, because the
    * engine measures only its own.
    *

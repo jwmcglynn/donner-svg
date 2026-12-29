@@ -143,6 +143,11 @@ public:
   /// Whether a listener called \ref preventDefault.
   bool defaultPrevented() const { return defaultPrevented_; }
 
+  /// Get a flag that always has the value of \ref defaultPrevented, for code that keeps something
+  /// about an event. It keeps the last value after the event ended. Other threads can read it.
+  /// Every call returns the same one.
+  std::shared_ptr<const std::atomic<bool>> defaultPreventedFlag();
+
   /// Becomes true when something ends. Other threads can read it.
   using EndFlag = std::shared_ptr<const std::atomic<bool>>;
 
@@ -277,6 +282,7 @@ private:
   bool propagationStopped_ = false;
   bool immediatePropagationStopped_ = false;
   bool defaultPrevented_ = false;
+  std::shared_ptr<std::atomic<bool>> defaultPreventedFlag_;  ///< See \ref defaultPreventedFlag.
   bool preventedByCurrent_ = false;  ///< Whether a listener of the current step prevented it.
   EndSignal lifetime_;               ///< See \ref lifetime.
   EndFlag input_;                    ///< See \ref input.
