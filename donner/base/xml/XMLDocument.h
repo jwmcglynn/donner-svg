@@ -260,8 +260,8 @@ public:
    *
    * This is the incremental editing entry point. It validates the caller's source version, applies
    * the source change through \ref XMLSourceStore, chooses the smallest implemented reparse scope,
-   * and emits XML mutations for scopes that can update the live tree. If the edit covers a tag of
-   * the document element without changing it, the source delta leaves that tag out.
+   * and emits XML mutations for scopes that can update the live tree. If the edit covers all or
+   * part of a tag of the document element without changing it, the source delta leaves that out.
    *
    * Implemented local scopes keep source bytes current and either update the live tree or return a
    * scoped diagnostic so callers can preserve the last valid semantic projection while the edited
@@ -332,8 +332,8 @@ public:
    * self-closing \p parent is expanded into an opening and closing tag pair.
    *
    * The node gets its own indented line if the source around it has several lines, and a moved node
-   * takes its line break along. Neither happens where white space is text, for example in an SVG
-   * `<text>` element.
+   * takes its line break along. This changes only the source: the text nodes of the tree stay as
+   * they are. Neither happens where white space is text, for example in an SVG `<text>` element.
    *
    * @param parent Element node to receive the inserted child.
    * @param node Source-less node to insert, or source-backed element to move.

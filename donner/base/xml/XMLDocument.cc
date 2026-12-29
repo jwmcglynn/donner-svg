@@ -4090,11 +4090,11 @@ std::optional<SourceEditRange> RootContentRange(const XMLDocument& document) {
 }
 
 /**
- * Leave the tags of the document element out of an edit that covers them without changing them, so
- * that only the content is parsed again.
+ * Leave the tags of the document element out of an edit that covers all or part of them without
+ * changing them, so that only the content is parsed again.
  *
- * @return The smaller edit, or `std::nullopt` if the edit does not cover such a tag completely, or
- *   if it changes something in front of or behind the content.
+ * @return The smaller edit, or `std::nullopt` if the edit does not touch the content, or if it
+ *   changes something in front of or behind the content.
  */
 std::optional<ClassifiedSourceEdit> ExcludeRootTags(const XMLDocument& document,
                                                     const XMLEditIntent& intent,
