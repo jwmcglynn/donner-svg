@@ -20,6 +20,7 @@
 #include "donner/base/Length.h"
 #include "donner/base/ParseWarningSink.h"
 #include "donner/base/Transform.h"
+#include "donner/base/tests/DomErrorTestUtils.h"
 #include "donner/base/xml/XMLDocument.h"
 #include "donner/base/xml/XMLNode.h"
 #include "donner/base/xml/XMLParser.h"
@@ -382,13 +383,13 @@ TEST(DocumentParityTests, CareCase_AdjacentTextNodesEqualSingleCoalescedTextNode
   xml::XMLDocument editedXml = edited.xmlDocument();
   xml::XMLDocument freshXml = fresh.xmlDocument();
   const auto editedRect = editedG->firstChild();
-  EXPECT_TRUE(editedG->insertBefore(xml::XMLNode::CreateDataNode(editedXml, "hel"), editedRect)
-                  .has_value());
-  EXPECT_TRUE(
-      editedG->insertBefore(xml::XMLNode::CreateDataNode(editedXml, "lo"), editedRect).has_value());
-  EXPECT_TRUE(
-      freshG->insertBefore(xml::XMLNode::CreateDataNode(freshXml, "hello"), freshG->firstChild())
-          .has_value());
+  EXPECT_THAT(editedG->insertBefore(xml::XMLNode::CreateDataNode(editedXml, "hel"), editedRect),
+              Succeeds());
+  EXPECT_THAT(editedG->insertBefore(xml::XMLNode::CreateDataNode(editedXml, "lo"), editedRect),
+              Succeeds());
+  EXPECT_THAT(
+      freshG->insertBefore(xml::XMLNode::CreateDataNode(freshXml, "hello"), freshG->firstChild()),
+      Succeeds());
 
   DocumentParityOptions opts;
   opts.checkNodePositions = false;
@@ -402,7 +403,7 @@ TEST(DocumentParityTests, CareCase_OpenedCommentSwallowsFollowingElements) {
   (void)ReplaceFirstInSource(doc, R"(<rect id="a")", R"(<!--<rect id="a")");
   const std::uint64_t beforeCloseRev = doc.handle()->revision();
   const auto res = ReplaceFirstInSource(doc, R"(</svg>)", R"(--></svg>)");
-  EXPECT_TRUE(res.applied);
+  EXPECT_THAT(res, WasApplied());
   EXPECT_THAT(doc.querySelector("rect"), Eq(std::nullopt));
   ExpectParityOk(CompareEditedDocumentToFreshParse(doc, beforeCloseRev));
 }
@@ -500,7 +501,7 @@ TEST_P(CommentEditTests, Issue3708_MatchesFreshParse) {
     SCOPED_TRACE(source);
     const std::uint64_t beforeRev = doc.handle()->revision();
     const xml::ApplySourceEditResult result = ChangeSource(doc, source, extent);
-    ASSERT_TRUE(result.applied);
+    ASSERT_THAT(result, WasApplied());
     ASSERT_THAT(std::string(doc.source()), Eq(source));
     EXPECT_THAT(result.scope, Not(Eq(xml::ReparseScope::Document)));
 
@@ -636,7 +637,7 @@ TEST(DocumentParityTests, EditsWhileACommentIsOpenKeepTheirScope) {
            {"!--<", "!--x<", ReparseScope::OpeningTag}}) {
     SCOPED_TRACE(after);
     const auto result = ReplaceFirstInSource(doc, before, after);
-    EXPECT_TRUE(result.applied);
+    EXPECT_THAT(result, WasApplied());
     EXPECT_THAT(result.scope, Eq(scope));
   }
 
@@ -820,7 +821,7 @@ TEST(DocumentParityTests, Issue3409_SourceEditWithInvalidAttributeKeepsChildren)
   const auto res = ReplaceFirstInSource(
       doc, "<rect/>",
       R"(<g id="a" fill="%%"><rect id="c" width="4"/></g><rect id="b" width="5"/>)");
-  EXPECT_TRUE(res.applied);
+  EXPECT_THAT(res, WasApplied());
   EXPECT_THAT(res.diagnostic, Not(Eq(std::nullopt)));
   EXPECT_THAT(doc.querySelector("#a > #c"), Not(Eq(std::nullopt)));
   EXPECT_THAT(doc.querySelector("#g > #b"), Not(Eq(std::nullopt)));
@@ -845,7 +846,7 @@ TEST(DocumentParityTests, Issue3409_NestedInvalidAttributesKeepAllDescendants) {
   const auto res = ReplaceFirstInSource(
       doc, R"(<rect id="old"/>)",
       R"(<g fill="%%"><g stroke="%%"><text fill="%%">a<tspan fill="%%">b</tspan></text></g><rect id="c" width="bad"/><rect id="d" width="4"/></g>)");
-  EXPECT_TRUE(res.applied);
+  EXPECT_THAT(res, WasApplied());
   EXPECT_THAT(doc.querySelector("text > tspan"), Not(Eq(std::nullopt)));
   EXPECT_THAT(doc.querySelector("#d"), Not(Eq(std::nullopt)));
   EXPECT_THAT(doc.querySelector("#kept"), Optional(IsElement(kept)));
@@ -861,7 +862,7 @@ TEST(DocumentParityTests, Issue3409_InsertedElementWithInvalidAttributeIsDrawn) 
   const auto res = ReplaceFirstInSource(
       doc, R"(<rect id="old")",
       R"(<rect id="new" x="8" width="8" height="8" stroke="%%" fill="red"/><rect id="old")");
-  EXPECT_TRUE(res.applied);
+  EXPECT_THAT(res, WasApplied());
   EXPECT_THAT(res.diagnostic, Not(Eq(std::nullopt)));
   ExpectRenderedPixelsMatchFreshParse(doc, "issue3409-invalid-attribute-insert");
 }

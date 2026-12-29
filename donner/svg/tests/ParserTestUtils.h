@@ -52,4 +52,13 @@ MATCHER_P(IsElement, expected,
   return arg == expected;
 }
 
+/// Matches an \ref xml::ApplySourceEditResult whose operation was fully applied.
+MATCHER(WasApplied, "") {
+  *result_listener << (arg.applied ? "which was applied" : "which was not applied");
+  if (arg.diagnostic.has_value()) {
+    *result_listener << ", diagnostic " << *arg.diagnostic;
+  }
+  return arg.applied;
+}
+
 }  // namespace donner::svg

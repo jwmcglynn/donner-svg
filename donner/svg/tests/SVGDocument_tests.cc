@@ -3326,15 +3326,6 @@ TEST(SVGDocument, SourceBackedMoveElementBetweenParentsMarksOldParentRemoved) {
   EXPECT_THAT(document.source(), testing::HasSubstr(R"(<g id="b"><rect id="moved"/></g>)"));
 }
 
-/// Matches an \ref xml::ApplySourceEditResult whose operation was fully applied.
-MATCHER(WasApplied, "") {
-  *result_listener << (arg.applied ? "which was applied" : "which was not applied");
-  if (arg.diagnostic.has_value()) {
-    *result_listener << ", diagnostic " << *arg.diagnostic;
-  }
-  return arg.applied;
-}
-
 /// An element move whose moved children have no public handle.
 struct MoveWithoutHandlesCase {
   std::string_view name;
