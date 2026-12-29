@@ -3484,6 +3484,16 @@ bool HasProjectedAncestor(Registry& registry, Entity entity,
   return false;
 }
 
+/// Mark the document below \p root once, however many nodes \p mutations removed.
+void MarkDocumentIfNodesWereRemoved(std::span<const xml::XMLMutation> mutations,
+                                    EntityHandle root) {
+  if (std::ranges::any_of(mutations, [](const xml::XMLMutation& mutation) {
+        return mutation.kind == xml::XMLMutation::Kind::NodeRemoved;
+      })) {
+    MarkSubtreeReplaced(root);
+  }
+}
+
 void ShiftUnprojectedStylesheetOffsets(Registry& registry,
                                        const std::unordered_set<Entity>& projectedRoots,
                                        const std::unordered_set<Entity>& reprojectedStylesheets,
@@ -3541,6 +3551,7 @@ void SVGDocument::applyXMLMutations(xml::ApplySourceEditResult& result, bool sou
       projectedRoots.insert(mutation.node.entityHandle().entity());
     }
   }
+  MarkDocumentIfNodesWereRemoved(result.mutations, rootEntityHandle());
   ShiftUnprojectedStylesheetOffsets(documentState_->registry(), projectedRoots,
                                     reprojectedStylesheets, result.sourceDeltas);
 }
@@ -3575,7 +3586,8 @@ std::optional<ParseDiagnostic> SVGDocument::applyXMLMutation(
 
   if (mutation.kind == xml::XMLMutation::Kind::NodeRemoved) {
     RemoveLinkedStylesheet(mutation.node.entityHandle(), rootEntityHandle());
-    MarkSubtreeReplaced(rootEntityHandle());
+    // INVARIANT: Leave the document mark to applyXMLMutations(). Marking it here would visit the
+    // whole document again for each removed node.
     return std::nullopt;
   }
 
