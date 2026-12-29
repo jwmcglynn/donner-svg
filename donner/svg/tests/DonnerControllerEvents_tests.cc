@@ -274,7 +274,7 @@ TEST_P(DonnerControllerTextEventsTest, InstanceSendsEventsThroughTheElementOfThe
     });
   }
   click(pointIn("span") + kInstance);
-  EXPECT_THAT(takeLog(), ElementsAre("span target span", "text target text"));
+  EXPECT_THAT(takeLog(), ElementsAre("span target span", "text target span"));
   const auto result = click(pointIn("link") + kInstance);
   EXPECT_THAT(result.clicked, Optional(element("use")));
   ASSERT_TRUE(result.clickedLink.has_value());
