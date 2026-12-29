@@ -267,6 +267,29 @@ TEST_F(WptScriptRunnerTest, WindowListenersCanBeRemoved) {
               IsResult(WptFileStatus::Ok, "", ElementsAre(IsSubtest("load", WptStatus::Pass, ""))));
 }
 
+TEST_F(WptScriptRunnerTest, CallsTheEventHandlersOfTheWindow) {
+  EXPECT_THAT(runScript(R"(
+    const order = [];
+    addEventListener("load", () => order.push("listener"));
+    async_test((t) => {
+      onload = t.step_func_done((event) => {
+        assert_equals(event.type, "load");
+        assert_array_equals(order, ["listener"]);
+      });
+    }, "load");
+  )"),
+              IsResult(WptFileStatus::Ok, "", ElementsAre(IsSubtest("load", WptStatus::Pass, ""))));
+}
+
+TEST_F(WptScriptRunnerTest, ReportsAnErrorInAnEventHandlerOfTheWindow) {
+  EXPECT_THAT(runScript(R"(
+    async_test(() => {}, "never");
+    window.onload = () => { throw new Error("broken"); };
+  )"),
+              IsResult(WptFileStatus::Error, HasSubstr("broken"),
+                       ElementsAre(IsSubtest("never", WptStatus::Timeout, _))));
+}
+
 TEST_F(WptScriptRunnerTest, ReadsNoFilesOutsideOfTheRoot) {
   // Both files exist, so only the check of the path can refuse them.
   const std::filesystem::path outside = root_.parent_path() / "outside.js";

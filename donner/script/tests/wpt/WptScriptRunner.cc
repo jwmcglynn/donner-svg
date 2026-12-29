@@ -71,9 +71,16 @@ globalThis.wptRunner = {
   // Nothing in Donner sends events to the global object, so the runner does.
   send(type, fields) {
     const event = Object.assign(new Event(type), fields);
-    for (const listener of this.listeners.filter((other) => other.type === type)) {
+    const callbacks = this.listeners.filter((other) => other.type === type)
+      .map((other) => other.callback);
+    // Tests set `window.onload`, which is a plain property here.
+    const handler = globalThis[`on${type}`];
+    if (typeof handler === "function") {
+      callbacks.push(handler);
+    }
+    for (const callback of callbacks) {
       try {
-        listener.callback.call(globalThis, event);
+        callback.call(globalThis, event);
       } catch (error) {
         if (type !== "error") {
           this.send("error", { message: String(error) });
@@ -333,7 +340,7 @@ private:
     }
   }
 
-  /// Send an event to the listeners of the window.
+  /// Send an event to the listeners and the event handler of the window.
   std::optional<ScriptError> send(std::string_view type, std::string_view fields) {
     return bindings_->engine().run(
         {.code = "wptRunner.send(" + Quote(type) + ", " + std::string(fields) + ")"});

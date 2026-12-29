@@ -44,8 +44,8 @@ svg/animations/repeat-iteration-event-006.svg: TIMEOUT
 svg/animations/repeatcount-numeric-limit.tentative.svg: TIMEOUT
   TIMEOUT repeatcount-numeric-limit
 
-svg/animations/scripted/end-element-on-inactive-element.svg: TIMEOUT
-  TIMEOUT endElement() on an inactive element
+svg/animations/scripted/end-element-on-inactive-element.svg: OK
+  FAIL endElement() on an inactive element
 
 svg/extensibility/foreignObject/properties.svg: OK
   FAIL width and height default to auto (which computes to "0px")
@@ -1120,8 +1120,8 @@ svg/painting/parsing/text-rendering-valid.svg: OK
   PASS e.style['text-rendering'] = "optimizelegibility" should set the property value
   PASS e.style['text-rendering'] = "geometricprecision" should set the property value
 
-svg/painting/reftests/paint-context-005.svg: TIMEOUT
-  TIMEOUT paint-context-005
+svg/painting/reftests/paint-context-005.svg: OK
+  PASS paint-context-005
 
 svg/painting/scripted/paint-order-computed-value-01.svg: OK
   FAIL undefined, "normal" => "normal" (property)
@@ -1604,8 +1604,8 @@ svg/struct/scripted/autofocus-attribute.svg: OK
   FAIL Renderable element with tabindex should support autofocus
   FAIL Never-rendered element with tabindex should not support autofocus
 
-svg/struct/scripted/svg-checkIntersection-001.svg: TIMEOUT
-  NOTRUN checkIntersection() / checkEnclosure() with null ref. element
+svg/struct/scripted/svg-checkIntersection-001.svg: OK
+  PASS checkIntersection() / checkEnclosure() with null ref. element
 
 svg/struct/scripted/svg-checkIntersection-002.svg: OK
   FAIL svg-checkIntersection-002
@@ -1613,14 +1613,14 @@ svg/struct/scripted/svg-checkIntersection-002.svg: OK
 svg/struct/scripted/svg-getIntersectionList-001.svg: OK
   FAIL SVGSVGElement.getIntersectionList()
 
-svg/struct/scripted/svg-getIntersectionList-002.svg: TIMEOUT
-  NOTRUN getIntersectionList() on clipped element
+svg/struct/scripted/svg-getIntersectionList-002.svg: OK
+  FAIL getIntersectionList() on clipped element
 
-svg/struct/scripted/svg-getIntersectionList-003.svg: TIMEOUT
-  NOTRUN getIntersectionList() crash test
+svg/struct/scripted/svg-getIntersectionList-003.svg: OK
+  FAIL getIntersectionList() crash test
 
-svg/struct/scripted/svg-getIntersectionList-004.svg: TIMEOUT
-  NOTRUN getIntersectionList() with nested <svg>
+svg/struct/scripted/svg-getIntersectionList-004.svg: OK
+  FAIL getIntersectionList() with nested <svg>
 
 svg/struct/scripted/svg-getIntersectionList-005.svg: OK
   FAIL svg-getIntersectionList-005
