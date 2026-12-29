@@ -34,18 +34,18 @@ The matrix has 4,141 rows in 17 ledgers:
 
 | Class                 | Rows  | Meaning                                                                |
 | --------------------- | ----- | ---------------------------------------------------------------------- |
-| `conformant`          | 2,136 | The code was read and a named test asserts the behavior.               |
-| `conformant-untested` | 273   | The code was read and matches; no test asserts it.                     |
-| `partial`             | 519   | Implemented with named missing values, cases or sub-features.          |
-| `divergent`           | 148   | Implemented, and behaves differently from the specification.           |
-| `missing`             | 636   | Not implemented.                                                       |
+| `conformant`          | 2,192 | The code was read and a named test asserts the behavior.               |
+| `conformant-untested` | 265   | The code was read and matches; no test asserts it.                     |
+| `partial`             | 517   | Implemented with named missing values, cases or sub-features.          |
+| `divergent`           | 142   | Implemented, and behaves differently from the specification.           |
+| `missing`             | 596   | Not implemented.                                                       |
 | `not-applicable`      | 355   | Outside what a script-free XML renderer must do, with a stated reason. |
 | `spec-ambiguity`      | 44    | The text is unclear, or two normative texts conflict.                  |
 | `legacy`              | 30    | Donner implements something the CR or the dependent TR removed.        |
 
 These counts are not a conformance percentage;
-[Audit Totals and How to Read Them](#audit-totals-and-how-to-read-them) explains why. Of the 1,303
-`partial`, `divergent` and `missing` rows, 2 are rated high impact, 119 medium and 1,182 low. The 2
+[Audit Totals and How to Read Them](#audit-totals-and-how-to-read-them) explains why. Of the 1,255
+`partial`, `divergent` and `missing` rows, 2 are rated high impact, 113 medium and 1,140 low. The 2
 high rows are both about fonts.
 
 The findings that matter most, those against the CR's own chapters first:
@@ -494,10 +494,10 @@ Row counts are an itemization, not a score. Three distortions are known.
   matching `feat:svg2/styling-required/*` (the required property list). The full property and value
   rows live in the ledger that owns each property. 78 of the 160 are `conformant-untested`, which is
   why that class is inflated in the styling ledger; the others are 60 `conformant`, 16 `missing`, 5
-  `partial` and 1 `divergent`. Without these rows the matrix has 3,981 rows, of which 195 are
+  `partial` and 1 `divergent`. Without these rows the matrix has 3,981 rows, of which 187 are
   `conformant-untested`.
 - **One row per value.** A property that is wholly absent contributes its property row and one row
-  per keyword or grammar alternative. 354 of the 636 `missing` rows are value rows and 62 are
+  per keyword or grammar alternative. 317 of the 596 `missing` rows are value rows and 62 are
   property rows. In [text_font_properties](../spec_audit/text_font_properties.md), 176 of the 239
   `missing` rows are value rows spread over 41 properties: 156 belong to the 34 properties that are
   missing outright, and 20 are missing values of 7 `partial` properties. The same holds for the mask
@@ -539,10 +539,10 @@ Per ledger:
 | [styling_properties](../spec_audit/styling_properties.md)                     | 375   | 174          | 92                    | 18        | 9           | 58        | 20               | 2                | 2        | 0                    | 6      | 79    |
 | [css_syntax_values](../spec_audit/css_syntax_values.md)                       | 355   | 212          | 14                    | 59        | 14          | 26        | 30               | 0                | 0        | 0                    | 6      | 93    |
 | [selectors_cascade](../spec_audit/selectors_cascade.md)                       | 200   | 99           | 4                     | 10        | 12          | 25        | 50               | 0                | 0        | 0                    | 5      | 42    |
-| [color_compositing](../spec_audit/color_compositing.md)                       | 351   | 135          | 36                    | 16        | 14          | 101       | 43               | 5                | 1        | 0                    | 6      | 125   |
+| [color_compositing](../spec_audit/color_compositing.md)                       | 351   | 191          | 28                    | 14        | 8           | 61        | 43               | 5                | 1        | 0                    | 0      | 83    |
 | [transforms_coordinates](../spec_audit/transforms_coordinates.md)             | 254   | 145          | 25                    | 22        | 4           | 16        | 38               | 4                | 0        | 0                    | 3      | 39    |
 | [xml_data_formats](../spec_audit/xml_data_formats.md)                         | 162   | 66           | 5                     | 31        | 29          | 19        | 10               | 2                | 0        | 0                    | 5      | 74    |
-| **Total**                                                                     | 4,141 | 2,136        | 273                   | 519       | 148         | 636       | 355              | 44               | 30       | 2                    | 119    | 1,182 |
+| **Total**                                                                     | 4,141 | 2,192        | 265                   | 517       | 142         | 596       | 355              | 44               | 30       | 2                    | 113    | 1,140 |
 
 `partial`, `divergent` and `missing` rows by impact and by the size recorded in the ledgers (S up to
 2 days, M 3 to 7, L 8 to 20, XL above 20, for the row taken alone):
@@ -550,15 +550,15 @@ Per ledger:
 | Impact | Rows  | `partial` | `divergent` | `missing` |
 | ------ | ----- | --------- | ----------- | --------- |
 | high   | 2     | 2         | 0           | 0         |
-| medium | 119   | 55        | 14          | 50        |
-| low    | 1,182 | 462       | 134         | 586       |
+| medium | 113   | 53        | 14          | 46        |
+| low    | 1,140 | 462       | 128         | 550       |
 
 | Size | S     | M   | L   | XL |
 | ---- | ----- | --- | --- | -- |
-| Rows | 953   | 244 | 100 | 6  |
+| Rows | 907   | 240 | 102 | 6  |
 
-529 of these 1,303 rows have a test that touches the area; 774 have none. Of the 2,409 rows in the
-two conformant classes, 2,136 name an asserting test and 273 do not.
+521 of these 1,255 rows have a test that touches the area; 734 have none. Of the 2,457 rows in the
+two conformant classes, 2,192 name an asserting test and 265 do not.
 
 ## Audit Method
 
@@ -600,7 +600,7 @@ that does not assert the behavior.
   the cited lines.
 - The sample puts the rate of `conformant` rows that are not actually conformant at about 5 percent
   (2 of 42), and the rate of rows whose named test does not assert the behavior at about 5 percent
-  more. The 2,136 `conformant` total should be read with that error rate: outside the sample and the
+  more. The 2,192 `conformant` total should be read with that error rate: outside the sample and the
   rows whose code changed, the class was read once.
 - Test evidence is a named test read far enough to see what it asserts. For resvg cases it is the
   registration in `donner/svg/renderer/tests/resvg_test_suite.cc` (compared, thresholded,
@@ -747,7 +747,6 @@ revision `f75686728`.
 | Lines break only after spaces                                            | The CR wraps text by the CSS Text line breaking rules.                                                          | Soft breaks occur only after spaces.                                                                                                                                         | Japanese text with `inline-size` wraps only at emergency breaks.                                  | `donner/svg/text/TextEngine.cc:3617-3643`                                                                                                           | none                                                                                                                             | `feat:svg2/text-wrap-css-line-breaking` in [text_layout](../spec_audit/text_layout.md); `feat:css-text-3/line-breaking-uax14` in [text_font_properties](../spec_audit/text_font_properties.md)                                                                                                                                                                                                                           |
 | Unprefixed type selectors miss a prefixed document (fixed)                 | With no default `@namespace`, `rect` matches `rect` in any namespace.                                           | Fixed: `TypeSelector` distinguishes unprefixed `E` from `\|E` and `StylesheetParser` resolves `@namespace` rules to URIs.                                                    | `rect {}` matches `<svg:rect>`.                                                                   | `donner/css/selectors/TypeSelector.h`; `donner/css/parser/StylesheetParser.cc`                                                                      | `StyleSystemTest.UnprefixedTypeSelectorMatchesPrefixedSvgWithoutDefaultNamespace`                                                | `feat:selectors-4/default-namespace-unprefixed-type-selector` in [selectors_cascade](../spec_audit/selectors_cascade.md)                                                                                                                                                                                                                                                                                                 |
 | Filters over a structural limit are not applied                          | The specification sets no limit.                                                                                | Above 32 primitives the filter is not applied and the element is drawn unfiltered. Above 16 merge inputs, 1,024 table values or kernel order 64 the element is not rendered. | A filter with 33 primitives.                                                                      | `RejectFilterOverLimit` in `donner/svg/components/filter/FilterSystem.cc`; `resolveFilterStages` in `donner/svg/renderer/RendererDriver.cc`         | `RendererRegressionTests.FilterPrimitiveLimitRendersElementUnfilteredOverTheLimit`, `RendererRegressionTests.FilterOverPerPrimitiveLimitHidesElementInAnyChainOrder` | `feat:filter-effects-1/implementation-limits` in [filters_core](../spec_audit/filters_core.md); `feat:filter-effects-1/error-resource-limits` in [filters_generators_lighting](../spec_audit/filters_generators_lighting.md)                                                                                                                                                                                             |
-| CSS Color 4 functions are rejected                                       | `oklab()`, `oklch()` and `color()` are colors. The CR itself requires only CSS Color 3.                         | The declaration is dropped.                                                                                                                                                  | `fill: oklch(60% 0.15 30)` leaves the fallback paint.                                             | `donner/css/parser/ColorParser.cc:211-231`, `:604-607`                                                                                              | `ColorParser` test `FunctionNotImplemented` (`color()`)                                                                          | `val:color/oklab()`, `val:color/oklch()`, `val:color/color()` in [color_compositing](../spec_audit/color_compositing.md)                                                                                                                                                                                                                                                                                                 |
 | XLink matched by prefix text (fixed)                                     | The legacy attribute is `href` in the XLink namespace under any prefix.                                         | Fixed: XLink `href` matches by namespace URI (`http://www.w3.org/1999/xlink`); unbound or rebound `xlink:href` is retained without interpretation.                           | `<use xl:href="#a" xmlns:xl="http://www.w3.org/1999/xlink">`                                      | `donner/base/xml/components/XMLNamespaceContext.h`; `donner/svg/parser/SVGParser.cc`                                                                | `SVGParser.XLinkHrefMatchesByNamespaceUri`                                                                                       | `feat:xml-names/xlink-namespace-matching` in [xml_data_formats](../spec_audit/xml_data_formats.md)                                                                                                                                                                                                                                                                                                                       |
 | Well-formedness errors are accepted silently (warns)                     | A document that is not well formed is a fatal error.                                                            | Accepted well-formedness errors preserve lenient recovery and emit `ParseDiagnostic::Warning` through `ParseWarningSink` (forwarded by `SVGParser::ParseSVG`).               | `<rect fill="red" fill="blue"/>`                                                                  | `donner/base/xml/XMLParser.h`; `donner/base/xml/XMLParser.cc`                                                                                       | `XMLParserTests.WellFormednessWarningsAndAdversarialSafety`, `SVGParser.WellFormednessErrorsEmitWarnings`                        | `feat:xml/error-recovery-policy` in [xml_data_formats](../spec_audit/xml_data_formats.md)                                                                                                                                                                                                                                                                                                                                |
 | Nested rule swallows the next declaration (fixed)                        | Under the 2026 CSS Syntax text a failed declaration is retried as a nested rule and later declarations survive. | Fixed: `DeclarationListParser::ParseBlockContents` implements the 2026 block-contents algorithm and `StylesheetParser` resolves nested rules and `&`. | `a { b { fill: red } stroke: blue; }` preserves `stroke: blue` and applies nested rules.          | `donner/css/parser/DeclarationListParser.cc`; `donner/css/parser/StylesheetParser.cc`                                                                | `StyleSystemTest.CssNestingBlockContentsPreservesFollowingDeclaration`, `StyleSystemTest.CssNestingRulesAndNestingSelector`       | `feat:css-syntax-3/consume-block-contents`, `feat:css-nesting-1/nested-style-rules` in [css_syntax_values](../spec_audit/css_syntax_values.md)                                                                                                                                                                                                                                                                           |
@@ -981,7 +980,7 @@ Ledger: [text_font_properties](../spec_audit/text_font_properties.md). 566 rows:
 `spec-ambiguity`, 14 `legacy`.
 
 This ledger audits CSS Fonts 4, CSS Text 3, CSS Text Decoration 3, CSS Writing Modes 4, CSS Inline
-3, UAX #9, the font formats and both WOFF versions, and holds 52 of the 119 medium rows. Font
+3, UAX #9, the font formats and both WOFF versions, and holds 52 of the 113 medium rows. Font
 weight, width and style matching, `font-kerning`, `white-space` processing, text decoration lines,
 styles and colors, `writing-mode` and `text-orientation` for the Level 3 values, the UAX #9 rules
 themselves, and TrueType, CFF and WOFF decoding are conformant. Most `missing` rows are values of
@@ -1081,8 +1080,8 @@ resource-state and input pseudo-classes, which have no meaning in SVG.
 
 ### Color, compositing and the rendering model
 
-Ledger: [color_compositing](../spec_audit/color_compositing.md). 351 rows: 135 `conformant`, 36
-`conformant-untested`, 16 `partial`, 14 `divergent`, 101 `missing`, 43 `not-applicable`, 5
+Ledger: [color_compositing](../spec_audit/color_compositing.md). 351 rows: 191 `conformant`, 28
+`conformant-untested`, 14 `partial`, 8 `divergent`, 61 `missing`, 43 `not-applicable`, 5
 `spec-ambiguity`, 1 `legacy`.
 
 Hex, `rgb()`, `hsl()`, `lab()` and `lch()` parsing, the named colors, `currentcolor`, all sixteen
@@ -1092,13 +1091,9 @@ decoding are solid on both renderers. 41 `missing` rows are CSS Color 5, a Worki
 
 | Key                                                                                                                                  | Class            | Impact | Size   | Gap                                                                                                                                                                                                 |
 | ------------------------------------------------------------------------------------------------------------------------------------ | ---------------- | ------ | ------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `val:color/hwb()`                                                                                                                    | partial          | low    | S      | Number components and `none` are rejected.                                                                                                                                                          |
-| `val:color/oklab()`, `val:color/oklch()`, `val:color/color()`, `val:color/color()-display-p3`, `feat:css-color-4/color-type-grammar` | missing, partial | medium | S to M | Rejected; the paint silently falls back.                                                                                                                                                            |
 | `feat:svg2-render/standalone-document-white-backdrop`                                                                                | partial          | low    | S      | Both renderers return a transparent canvas; the CR requires an opaque white backdrop for a top-level document.                                                                                      |
 | `feat:compositing-1/image-content-is-isolated`, `feat:svg2-render/svg-element-is-isolated-group`                                     | divergent        | low    | S      | Blending inside an SVG image or a nested `svg` reaches content outside it.                                                                                                                          |
 | `feat:svg2-render/overflow-image`                                                                                                    | divergent        | low    | S      | `overflow: visible` is ignored on `image`.                                                                                                                                                          |
-| `val:color/rgb()-modern-mixed-number-percentage`, `val:color/hsl()-modern-numbers`                                                   | divergent        | low    | S      | `rgb(255 50% 0)` and `hsl(120 100 50)` are rejected.                                                                                                                                                |
-| `feat:css-color-4/gamut-mapping`                                                                                                     | divergent        | low    | M      | Out-of-gamut colors are clipped per channel.                                                                                                                                                        |
 | `feat:compositing-1/blend-fallback-on-non-copyable-target`                                                                           | divergent        | low    | S      | The GPU renderer falls back to source-over when the target cannot be copied from.                                                                                                                   |
 | `feat:css-color-4/non-rgba-storage-paths`                                                                                            | partial          | low    | S      | Two residual paths: `currentcolor` can reach an RGB accessor for a filter primitive without a computed style (reachability unverified), and the command-line `--background` option rejects `hsl()`. |
 
@@ -1387,10 +1382,10 @@ registration cross-check rows whose tests belong to the owning ledger.
 | [styling_properties](../spec_audit/styling_properties.md#tests-to-create)                     | 33              | 92                         |
 | [css_syntax_values](../spec_audit/css_syntax_values.md#tests-to-create)                       | 26              | 14                         |
 | [selectors_cascade](../spec_audit/selectors_cascade.md#tests-to-create)                       | 21              | 4                          |
-| [color_compositing](../spec_audit/color_compositing.md#tests-to-create)                       | 31              | 36                         |
+| [color_compositing](../spec_audit/color_compositing.md#tests-to-create)                       | 31              | 28                         |
 | [transforms_coordinates](../spec_audit/transforms_coordinates.md#tests-to-create)             | 21              | 25                         |
 | [xml_data_formats](../spec_audit/xml_data_formats.md#tests-to-create)                         | 56              | 5                          |
-| **Total**                                                                                     | 665             | 273                        |
+| **Total**                                                                                     | 665             | 265                        |
 
 ### Reference conflicts
 
