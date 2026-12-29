@@ -10,6 +10,8 @@
 #include "donner/base/SmallVector.h"
 #include "donner/svg/core/Direction.h"
 #include "donner/svg/core/FontKerning.h"
+#include "donner/svg/core/FontStretch.h"
+#include "donner/svg/core/FontStyle.h"
 #include "donner/svg/core/LengthAdjust.h"
 #include "donner/svg/core/TextAnchor.h"
 #include "donner/svg/core/WritingMode.h"
@@ -31,8 +33,9 @@ struct TextLayoutParams {
   TextAnchor textAnchor = TextAnchor::Start;
   WritingMode writingMode = WritingMode::HorizontalTb;
   FontKerning fontKerning = FontKerning::Auto;
-  /// `font-size-adjust` of spans whose own style is not resolved. The box of the text element uses
-  /// \ref donner::svg::components::ComputedTextComponent::rootFontSizeAdjust instead.
+  /// `font-size-adjust` of the text element. It also applies to spans whose own style is not
+  /// resolved. Alignment to the line reads the same value from
+  /// \ref donner::svg::components::ComputedTextComponent::rootFontSizeAdjust.
   std::optional<double> fontSizeAdjust;
   double letterSpacingPx = 0.0;
   double wordSpacingPx = 0.0;
@@ -64,6 +67,11 @@ struct TextLayoutParams {
   /// When set (including `0.0`), inline-size wrapping uses this exact line advance instead of
   /// falling back to the font's normal line-height metrics.
   std::optional<double> lineHeightPx;
+  /// `font-weight` of the `<text>` element. With \ref fontStyle and \ref fontStretch it selects the
+  /// face that sets the `normal` line height. Spans have their own values.
+  int fontWeight = 400;
+  FontStyleValue fontStyle;                       ///< `font-style` of the `<text>` element.
+  FontStretch fontStretch = FontStretch::Normal;  ///< `font-stretch` of the `<text>` element.
 };
 
 }  // namespace donner::svg
