@@ -740,6 +740,18 @@ donner_cc_test(
 )
 
 donner_cc_test(
+    name = "working_text_tests",
+    size = "small",
+    srcs = [
+        "WorkingText_tests.cc",
+    ],
+    deps = [
+        "//donner/svg/source:source_view_internal",
+        "@com_google_gtest//:gtest_main",
+    ],
+)
+
+donner_cc_test(
     name = "wrong_lengths_tests",
     size = "small",
     srcs = [

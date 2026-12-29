@@ -24,6 +24,7 @@
 #include "donner/svg/source/ChildLengths.h"
 #include "donner/svg/source/NamespaceScope.h"
 #include "donner/svg/source/SourceViewInternal.h"
+#include "donner/svg/source/WorkingText.h"
 
 namespace donner::svg::source {
 namespace {
@@ -38,10 +39,6 @@ Unexpected<DomError> Refuse(std::string_view message) {
   return Unexpected(DomError{DomErrorType::OperationError, RcString(message)});
 }
 
-const std::string& CurrentSourceText(const SourceViewImpl& impl, const Pending& pending) {
-  return pending.useInPlaceDeltas ? impl.sourceText : pending.nextSourceText;
-}
-
 bool WorkingRangeOverlapsDraft(const SourceViewImpl& /*impl*/, const Pending& pending,
                                std::size_t workingStart, std::size_t workingEnd) {
   return !pending.workingDrafts.empty() && pending.workingDrafts.overlaps(workingStart, workingEnd);
@@ -52,10 +49,18 @@ std::string SliceSourceAtWorkingRange(const SourceViewImpl& impl, const Pending&
   if (len == 0) {
     return "";
   }
-  const std::string& src = CurrentSourceText(impl, pending);
-  UTILS_RELEASE_ASSERT_MSG(start <= src.size() && len <= src.size() - start,
+  if (!pending.useInPlaceDeltas) {
+    return pending.nextSourceText.slice(start, len);
+  }
+  UTILS_RELEASE_ASSERT_MSG(start <= impl.sourceText.size() && len <= impl.sourceText.size() - start,
                            "Working source slice out of bounds");
-  return src.substr(start, len);
+  return impl.sourceText.substr(start, len);
+}
+
+/// The working text from \p start to its end.
+std::string WorkingTextBehind(const SourceViewImpl& impl, const Pending& pending,
+                              std::size_t start) {
+  return SliceSourceAtWorkingRange(impl, pending, start, pending.projectedSourceSize - start);
 }
 
 void ApplyTextDelta(const SourceViewImpl& impl, Pending& pending, std::size_t start,
@@ -64,7 +69,6 @@ void ApplyTextDelta(const SourceViewImpl& impl, Pending& pending, std::size_t st
   const std::size_t paneStart = pending.workingDrafts.documentToPaneOffset(start);
   pending.projectedSourceSize = pending.projectedSourceSize - oldLen + newText.size();
   if (!pending.useInPlaceDeltas) {
-    pending.textBytesVisited += pending.nextSourceText.size() - start;
     pending.nextSourceText.replace(start, oldLen, newText);
   }
   pending.workingDrafts.shiftAfterDocumentEdit(start, oldLen, newText.size());
@@ -130,6 +134,12 @@ bool IsWhitespaceOnly(std::string_view text) {
   return !text.empty() && std::ranges::all_of(text, [](char c) {
     return c == ' ' || c == '\t' || c == '\n' || c == '\r';
   });
+}
+
+/// Number of whitespace bytes at the end of \p text.
+std::size_t TrailingWhitespaceBytes(std::string_view text) {
+  const std::size_t last = text.find_last_not_of(" \t\r\n");
+  return last == std::string_view::npos ? text.size() : text.size() - last - 1;
 }
 
 bool IsWhitespacePreservingTag(std::string_view tag) {
@@ -624,16 +634,13 @@ bool NamesKeepTheirMeaning(const Registry& registry, Entity child,
 /// starts with.
 void InsertIntoOpeningTag(std::string& text, std::size_t openingTagBytes,
                           std::string_view attributes) {
-  std::optional<std::size_t> insertPos = FindOpeningTagInsertOffset(text, 0, openingTagBytes);
+  const std::optional<std::size_t> insertPos = FindOpeningTagInsertOffset(text, 0, openingTagBytes);
   if (!insertPos.has_value()) {
     return;
   }
-  const std::size_t tagEnd = *insertPos;
-  while (*insertPos > 0 && (text[*insertPos - 1] == ' ' || text[*insertPos - 1] == '\t' ||
-                            text[*insertPos - 1] == '\r' || text[*insertPos - 1] == '\n')) {
-    --*insertPos;
-  }
-  text.replace(*insertPos, tagEnd - *insertPos, attributes);
+  const std::size_t trimmedBytes =
+      TrailingWhitespaceBytes(std::string_view(text).substr(0, *insertPos));
+  text.replace(*insertPos - trimmedBytes, trimmedBytes, attributes);
 }
 
 /// The original text of \p child, which moves to a place with the scope \p destination, or
@@ -942,14 +949,15 @@ void ExpandWhitespaceMoves(SourceViewImpl& impl, std::vector<TreeChange>& group)
   group = std::move(expanded);
 }
 
+/// Replace the value of the attribute at \p existing, which is relative to \p tagStart.
 Expected<void, DomError> ReplaceExistingAttribute(SourceViewImpl& impl, Pending& pending,
-                                                  Entity entity, const LocatedAttribute& existing,
+                                                  Entity entity, std::size_t tagStart,
+                                                  const LocatedAttribute& existing,
                                                   std::string_view newValue) {
-  const std::size_t vStart = *existing.valueRange.start.offset;
-  const std::size_t vEnd = *existing.valueRange.end.offset;
+  const std::size_t vStart = tagStart + *existing.valueRange.start.offset;
+  const std::size_t vEnd = tagStart + *existing.valueRange.end.offset;
   if (WorkingRangeOverlapsDraft(impl, pending, vStart, vEnd) ||
-      ContainsEntityReference(
-          std::string_view(CurrentSourceText(impl, pending)).substr(vStart, vEnd - vStart))) {
+      ContainsEntityReference(SliceSourceAtWorkingRange(impl, pending, vStart, vEnd - vStart))) {
     return Refuse("Attribute value overlaps an unaccepted draft or entity reference");
   }
   const std::optional<RcString> escaped = xml::EscapeAttributeValue(newValue, existing.quote);
@@ -967,26 +975,22 @@ Expected<void, DomError> ReplaceExistingAttribute(SourceViewImpl& impl, Pending&
   return {};
 }
 
+/// Add an attribute to the opening tag \p tag of \p entity, which is at \p tagStart.
 Expected<void, DomError> InsertNewAttribute(SourceViewImpl& impl, Pending& pending, Entity entity,
-                                            std::size_t tagStart, std::size_t tagEnd,
+                                            std::size_t tagStart, std::string_view tag,
                                             const xml::XMLQualifiedNameRef& attrName,
                                             std::string_view newValue) {
   const std::optional<RcString> escaped = xml::EscapeAttributeValue(newValue, '"');
   if (!escaped.has_value()) {
     return Refuse("Attribute value contains characters forbidden in XML");
   }
-  const std::string& src = CurrentSourceText(impl, pending);
-  const std::optional<std::size_t> insertPos = FindOpeningTagInsertOffset(src, tagStart, tagEnd);
+  const std::optional<std::size_t> insertPos = FindOpeningTagInsertOffset(tag, 0, tag.size());
   if (!insertPos.has_value()) {
     return Refuse("Cannot locate insertion offset in opening tag");
   }
-  std::size_t trimPos = *insertPos;
-  while (trimPos > tagStart && (src[trimPos - 1] == ' ' || src[trimPos - 1] == '\t' ||
-                                src[trimPos - 1] == '\r' || src[trimPos - 1] == '\n')) {
-    --trimPos;
-  }
-  const std::size_t trimmedBytes = *insertPos - trimPos;
-  if (WorkingRangeOverlapsDraft(impl, pending, trimPos, *insertPos)) {
+  const std::size_t trimmedBytes = TrailingWhitespaceBytes(tag.substr(0, *insertPos));
+  const std::size_t trimPos = tagStart + *insertPos - trimmedBytes;
+  if (WorkingRangeOverlapsDraft(impl, pending, trimPos, trimPos + trimmedBytes)) {
     return Refuse("Attribute insertion overlaps an unaccepted draft");
   }
   std::string addition = " ";
@@ -1143,8 +1147,8 @@ Expected<void, DomError> CheckOutsideRootSetAttribute(SourceViewImpl& impl, Pend
   if (WorkingRangeOverlapsDraft(impl, pending, start, end)) {
     return Refuse("XML declaration overlaps an unaccepted draft");
   }
-  const std::string probe = MakeXmlDeclTagProbe(
-      std::string_view(CurrentSourceText(impl, pending)).substr(start, end - start));
+  const std::string probe =
+      MakeXmlDeclTagProbe(SliceSourceAtWorkingRange(impl, pending, start, end - start));
   if (const auto existing =
           FindAttributeInOpeningTag(probe, 0, probe.size(), change.attributeName)) {
     return ReplaceOutsideRootAttribute(impl, pending, start, *existing, change.value);
@@ -1161,8 +1165,8 @@ Expected<void, DomError> CheckOutsideRootRemoveAttribute(SourceViewImpl& impl, P
   }
   const std::size_t start = *range->start.offset;
   const std::size_t end = *range->end.offset;
-  const std::string probe = MakeXmlDeclTagProbe(
-      std::string_view(CurrentSourceText(impl, pending)).substr(start, end - start));
+  const std::string probe =
+      MakeXmlDeclTagProbe(SliceSourceAtWorkingRange(impl, pending, start, end - start));
   const std::optional<SourceByteDelta> removal =
       PlanAttributeRemoval(probe, 0, probe.size(), change.attributeName);
   if (!removal.has_value()) {
@@ -1213,12 +1217,13 @@ Expected<void, DomError> CheckSetAttribute(SourceViewImpl& impl, Pending& pendin
     return Refuse("Target element has no opening tag in source");
   }
   const std::size_t tagStart = *open->start.offset;
-  const std::size_t tagEnd = *open->end.offset;
-  if (const std::optional<LocatedAttribute> existing = FindAttributeInOpeningTag(
-          CurrentSourceText(impl, pending), tagStart, tagEnd, change.attributeName)) {
-    return ReplaceExistingAttribute(impl, pending, entity, *existing, change.value);
+  const std::string tag =
+      SliceSourceAtWorkingRange(impl, pending, tagStart, *open->end.offset - tagStart);
+  if (const std::optional<LocatedAttribute> existing =
+          FindAttributeInOpeningTag(tag, 0, tag.size(), change.attributeName)) {
+    return ReplaceExistingAttribute(impl, pending, entity, tagStart, *existing, change.value);
   }
-  return InsertNewAttribute(impl, pending, entity, tagStart, tagEnd, change.attributeName,
+  return InsertNewAttribute(impl, pending, entity, tagStart, tag, change.attributeName,
                             change.value);
 }
 
@@ -1246,18 +1251,20 @@ Expected<void, DomError> CheckRemoveAttribute(SourceViewImpl& impl, Pending& pen
     }
     return Refuse("Target element has no opening tag in source");
   }
+  const std::size_t tagStart = *open->start.offset;
+  const std::string tag =
+      SliceSourceAtWorkingRange(impl, pending, tagStart, *open->end.offset - tagStart);
   const std::optional<SourceByteDelta> removal =
-      PlanAttributeRemoval(CurrentSourceText(impl, pending), *open->start.offset, *open->end.offset,
-                           change.attributeName);
+      PlanAttributeRemoval(tag, 0, tag.size(), change.attributeName);
   if (!removal.has_value()) {
     return {};
   }
-  if (WorkingRangeOverlapsDraft(impl, pending, removal->start,
-                                removal->start + removal->oldLength)) {
+  const std::size_t start = tagStart + removal->start;
+  if (WorkingRangeOverlapsDraft(impl, pending, start, start + removal->oldLength)) {
     return Refuse("Attribute removal overlaps an unaccepted draft");
   }
   const std::size_t removedLen = removal->oldLength - removal->newText.size();
-  ApplyTextDelta(impl, pending, removal->start, removal->oldLength, removal->newText);
+  ApplyTextDelta(impl, pending, start, removal->oldLength, removal->newText);
   auto lengths = *WorkingLengths(impl.registry(), pending, entity);
   lengths.openingTagBytes -= removedLen;
   pending.workingLengths[entity] = lengths;
@@ -1345,8 +1352,7 @@ Expected<void, DomError> CheckReplaceText(SourceViewImpl& impl, Pending& pending
   }
   const std::size_t start = *range->start.offset;
   const std::size_t end = *range->end.offset;
-  const std::string_view oldText =
-      std::string_view(CurrentSourceText(impl, pending)).substr(start, end - start);
+  const std::string oldText = SliceSourceAtWorkingRange(impl, pending, start, end - start);
   if (WorkingRangeOverlapsDraft(impl, pending, start, end) || ContainsEntityReference(oldText)) {
     return Refuse("Text edit overlaps an unaccepted draft or entity reference");
   }
@@ -1416,8 +1422,7 @@ void RecordFastChildShift(const Registry& registry, Pending& pending, Entity par
 /// Whether the meaning of the root element in the working text depends on the document type
 /// declaration in front of it.
 bool RootUsesEntities(const SourceViewImpl& impl, const Pending& pending) {
-  return DependsOnDoctype(
-      std::string_view(CurrentSourceText(impl, pending)).substr(WorkingPrologBytes(impl, pending)));
+  return DependsOnDoctype(WorkingTextBehind(impl, pending, WorkingPrologBytes(impl, pending)));
 }
 
 /// Refuse to remove the text of a node between \p start and \p end if there is a draft in it, or if
@@ -1432,7 +1437,7 @@ Expected<void, DomError> CheckRemovedContent(const SourceViewImpl& impl, Pending
           std::string::npos) {
     return {};
   }
-  if (DependsOnDoctype(std::string_view(CurrentSourceText(impl, pending)).substr(end))) {
+  if (DependsOnDoctype(WorkingTextBehind(impl, pending, end))) {
     return Refuse("The entities of the document type declaration are in use");
   }
   pending.removedDoctype = true;
@@ -1517,7 +1522,7 @@ bool HasRoomForClosingTag(const SourceViewImpl& impl, const Pending& pending,
   }
   const std::size_t tagEnd = *parentRange.start.offset + parentLengths.openingTagBytes;
   return parentLengths.openingTagBytes >= kMinimumBytes &&
-         std::string_view(CurrentSourceText(impl, pending)).substr(tagEnd - 2, 2) == "/>";
+         SliceSourceAtWorkingRange(impl, pending, tagEnd - 2, 2) == "/>";
 }
 
 Expected<std::size_t, DomError> ComputeInsertOffset(SourceViewImpl& impl, Pending& pending,
@@ -1534,15 +1539,12 @@ Expected<std::size_t, DomError> ComputeInsertOffset(SourceViewImpl& impl, Pendin
     insertPos = *refRange->start.offset;
   }
   if (parentLengths.isSelfClosing()) {
-    const std::string& src = CurrentSourceText(impl, pending);
-    const std::size_t closePos = *parentRange.start.offset + parentLengths.openingTagBytes - 2;
-    std::size_t trimPos = closePos;
-    while (trimPos > *parentRange.start.offset &&
-           (src[trimPos - 1] == ' ' || src[trimPos - 1] == '\t' || src[trimPos - 1] == '\r' ||
-            src[trimPos - 1] == '\n')) {
-      --trimPos;
-    }
-    const std::size_t removedBytes = (closePos + 2) - trimPos;
+    const std::size_t tagStart = *parentRange.start.offset;
+    const std::size_t bytesBeforeEnd = parentLengths.openingTagBytes - 2;
+    const std::size_t trimmedBytes =
+        TrailingWhitespaceBytes(SliceSourceAtWorkingRange(impl, pending, tagStart, bytesBeforeEnd));
+    const std::size_t trimPos = tagStart + bytesBeforeEnd - trimmedBytes;
+    const std::size_t removedBytes = trimmedBytes + 2;
     const std::string tag = impl.registry().get<TreeComponent>(parent).tagName().toString();
     const std::string closeTag = "</" + tag + ">";
     ApplyTextDelta(impl, pending, trimPos, removedBytes, ">" + closeTag);
@@ -1660,7 +1662,7 @@ Expected<void, DomError> CheckOutsideRootInsertNode(SourceViewImpl& impl, Pendin
   if (!serialized.has_value()) {
     return Unexpected(serialized.error());
   }
-  std::size_t insertPos = CurrentSourceText(impl, pending).size();
+  std::size_t insertPos = pending.projectedSourceSize;
   bool inProlog = false;
   if (change.reference.valid()) {
     if (change.reference.entity() == impl.rootEntity()) {
@@ -1892,7 +1894,9 @@ bool CheckCanvasEntityBudget(const SourceViewImpl& impl, const Pending& pending)
   if (!introducesEntity) {
     return true;
   }
-  std::string candidate = pending.useInPlaceDeltas ? impl.sourceText : pending.nextSourceText;
+  std::string candidate = pending.useInPlaceDeltas
+                              ? impl.sourceText
+                              : pending.nextSourceText.slice(0, pending.nextSourceText.size());
   if (pending.useInPlaceDeltas) {
     for (const SourceByteDelta& delta : pending.byteDeltas) {
       candidate.replace(delta.start, delta.oldLength, delta.newText);
@@ -2000,7 +2004,7 @@ Expected<void, DomError> SourceViewImpl::checkChanges(std::vector<TreeChange>& g
   pending.useFastChildShifts = fastInsertRemove;
   pending.projectedSourceSize = sourceText.size();
   if (!pending.useInPlaceDeltas) {
-    pending.nextSourceText = sourceText;
+    pending.nextSourceText = WorkingText(sourceText);
   }
   for (const TreeChange& change : group) {
     if (Expected<void, DomError> ok = CheckOneChange(*this, pending, change); !ok) {
@@ -2008,7 +2012,7 @@ Expected<void, DomError> SourceViewImpl::checkChanges(std::vector<TreeChange>& g
     }
   }
   siblingsVisited += pending.siblingsVisited;
-  textBytesVisited += pending.textBytesVisited;
+  textBytesVisited += pending.textBytesVisited + pending.nextSourceText.bytesCopied();
   if (ExceedsMaxSourceSize(*this, pending)) {
     return Refuse("Edit exceeds maximum configured source size");
   }
@@ -2039,7 +2043,7 @@ void SourceViewImpl::commitChanges() {
   }
   drafts = std::move(pending.workingDrafts);
   if (!pending.useInPlaceDeltas) {
-    sourceText = std::move(pending.nextSourceText);
+    sourceText = pending.nextSourceText.slice(0, pending.nextSourceText.size());
   }
   prologBytes =
       static_cast<std::size_t>(static_cast<std::ptrdiff_t>(prologBytes) + pending.prologBytesDelta);

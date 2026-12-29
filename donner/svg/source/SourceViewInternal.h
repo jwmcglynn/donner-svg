@@ -25,6 +25,7 @@
 #include "donner/svg/source/ChildLengths.h"
 #include "donner/svg/source/NodeLengths.h"
 #include "donner/svg/source/SourceView.h"
+#include "donner/svg/source/WorkingText.h"
 
 namespace donner::svg::source {
 
@@ -120,7 +121,8 @@ struct SourceViewImpl : std::enable_shared_from_this<SourceViewImpl> {
   };
 
   struct PendingCommit {
-    std::string nextSourceText;
+    /// The text after the changes, if there is more than one.
+    WorkingText nextSourceText;
     SourceDraftList workingDrafts;
     std::vector<SourceByteDelta> byteDeltas;
     /// The source of each removed node, or nothing for a node whose stored source gets invalid.
