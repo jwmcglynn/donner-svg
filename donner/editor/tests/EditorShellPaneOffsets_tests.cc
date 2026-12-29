@@ -276,12 +276,12 @@ TEST_P(EditorShellPaneOffsetsTest, GutterDragMovesTheElement) {
   DragGutter(*window_, *shell_, from, to);
 
   using Decoration = TextEditor::SourceStructuralMoveDecoration;
-  EXPECT_THAT(source.sourceStructuralMoveDecoration(),
-              testing::Optional(testing::AllOf(
-                  testing::Field(&Decoration::elementRange, PaneRangeOf(*shell_, kLastRect)),
-                  testing::Field(&Decoration::insertionOffset,
-                                 PaneRangeOf(*shell_, kStyledRect).start),
-                  testing::Field(&Decoration::valid, testing::IsTrue()))));
+  EXPECT_THAT(
+      source.sourceStructuralMoveDecoration(),
+      testing::Optional(testing::AllOf(
+          testing::Field(&Decoration::elementRange, PaneRangeOf(*shell_, kLastRect)),
+          testing::Field(&Decoration::insertionOffset, PaneRangeOf(*shell_, kStyledRect).start),
+          testing::Field(&Decoration::valid, testing::IsTrue()))));
 
   DropGutter(*window_, *shell_, to);
 
@@ -350,9 +350,8 @@ TEST_P(EditorShellPaneOffsetsTest, AcceptedTextIsDrawn) {
 
   DrawSourcePane(*window_, *shell_, {10.0f, 10.0f}, false);
 
-  EXPECT_THAT(
-      EditorShellTestAccess::App(*shell_).document().document().querySelector("#typed"),
-      testing::Ne(std::nullopt));
+  EXPECT_THAT(EditorShellTestAccess::App(*shell_).document().document().querySelector("#typed"),
+              testing::Ne(std::nullopt));
   EXPECT_TRUE(EditorShellTestAccess::App(*shell_).document().hasDrafts());
   EXPECT_TRUE(EditorShellTestAccess::RequestRenderAtEndOfFrame(*shell_));
 }
@@ -374,8 +373,7 @@ TEST_P(EditorShellPaneRulesTest, CssMenuChangesTheDeclarationAtTheCaret) {
 
   EditorShellTestAccess::UndoStructuredCss(*shell_);
   EXPECT_THAT(EditorShellTestAccess::Source(*shell_).getText(), testing::Eq(before));
-  EXPECT_THAT(EditorShellTestAccess::App(*shell_).document().sourceText(),
-              testing::Eq(RulesSvg()));
+  EXPECT_THAT(EditorShellTestAccess::App(*shell_).document().sourceText(), testing::Eq(RulesSvg()));
 }
 
 TEST_P(EditorShellPaneRulesTest, CssMenuMovesTheMarkedRule) {
@@ -407,8 +405,8 @@ TEST_P(EditorShellPaneRulesTest, GutterDragMovesTheRule) {
 
 INSTANTIATE_TEST_SUITE_P(BrokenText, EditorShellPaneOffsetsTest,
                          testing::ValuesIn(kBrokenTextPlaces), BrokenTextPlaceName);
-INSTANTIATE_TEST_SUITE_P(BrokenText, EditorShellPaneRulesTest,
-                         testing::ValuesIn(kBrokenTextPlaces), BrokenTextPlaceName);
+INSTANTIATE_TEST_SUITE_P(BrokenText, EditorShellPaneRulesTest, testing::ValuesIn(kBrokenTextPlaces),
+                         BrokenTextPlaceName);
 
 TEST(EditorShellPaneOffsetsInsideAStyleTest, GutterDragOfARuleMovesNothing) {
   gui::EditorWindow& window = AcquireReusableHiddenWindow();

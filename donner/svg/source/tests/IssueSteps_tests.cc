@@ -95,28 +95,26 @@ TEST_P(MoveIntoNewGroupTest, IsWritten) {
 
 INSTANTIATE_TEST_SUITE_P(
     Issue3732, MoveIntoNewGroupTest,
-    testing::Values(MoveCase{"BothThenTheGroup",
-                             [](SVGElement root, SVGElement group, const SVGElement& a,
-                                const SVGElement& r) {
-                               EXPECT_THAT(group.appendChild(a), Succeeds());
-                               EXPECT_THAT(group.appendChild(r), Succeeds());
-                               EXPECT_THAT(root.appendChild(group), Succeeds());
-                             },
-                             R"(<g><g id="a"/><rect id="r"/></g>)"},
-                    MoveCase{"OneThenTheGroup",
-                             [](SVGElement root, SVGElement group, const SVGElement& a,
-                                const SVGElement&) {
-                               EXPECT_THAT(group.appendChild(a), Succeeds());
-                               EXPECT_THAT(root.appendChild(group), Succeeds());
-                             },
-                             R"(<rect id="r"/><g><g id="a"/></g>)"},
-                    MoveCase{"OneAndBack",
-                             [](SVGElement root, SVGElement group, const SVGElement& a,
-                                const SVGElement&) {
-                               EXPECT_THAT(group.appendChild(a), Succeeds());
-                               EXPECT_THAT(root.appendChild(a), Succeeds());
-                             },
-                             R"(<rect id="r"/><g id="a"/>)"}),
+    testing::Values(
+        MoveCase{"BothThenTheGroup",
+                 [](SVGElement root, SVGElement group, const SVGElement& a, const SVGElement& r) {
+                   EXPECT_THAT(group.appendChild(a), Succeeds());
+                   EXPECT_THAT(group.appendChild(r), Succeeds());
+                   EXPECT_THAT(root.appendChild(group), Succeeds());
+                 },
+                 R"(<g><g id="a"/><rect id="r"/></g>)"},
+        MoveCase{"OneThenTheGroup",
+                 [](SVGElement root, SVGElement group, const SVGElement& a, const SVGElement&) {
+                   EXPECT_THAT(group.appendChild(a), Succeeds());
+                   EXPECT_THAT(root.appendChild(group), Succeeds());
+                 },
+                 R"(<rect id="r"/><g><g id="a"/></g>)"},
+        MoveCase{"OneAndBack",
+                 [](SVGElement root, SVGElement group, const SVGElement& a, const SVGElement&) {
+                   EXPECT_THAT(group.appendChild(a), Succeeds());
+                   EXPECT_THAT(root.appendChild(a), Succeeds());
+                 },
+                 R"(<rect id="r"/><g id="a"/>)"}),
     CaseName<MoveCase>);
 
 TEST(IssueSteps, Issue3732_ParentThatLostItsOnlyChildAcceptsAnother) {
@@ -264,22 +262,17 @@ INSTANTIATE_TEST_SUITE_P(
 
 INSTANTIATE_TEST_SUITE_P(
     Issue3631, RepairedSourceTest,
-    testing::Values(StepsCase{"RenamedToDefs",
-                              R"(<g id="e"> <rect width="8"/> </g><circle r="3"/>)",
-                              RenameTo("defs"),
-                              R"(<defs id="e"> <rect width="8"/> </defs><circle r="3"/>)"},
-                    StepsCase{"RenamedToLink",
-                              R"(<g id="e"> <rect width="8"/> </g><circle r="3"/>)",
-                              RenameTo("a"),
-                              R"(<a id="e"> <rect width="8"/> </a><circle r="3"/>)"},
-                    StepsCase{"InsideAnotherGroup",
-                              R"(<g><g id="e"> <rect width="8"/> </g></g><circle r="3"/>)",
-                              RenameTo("defs"),
-                              R"(<g><defs id="e"> <rect width="8"/> </defs></g><circle r="3"/>)"},
-                    StepsCase{"TypedOver",
-                              R"(+<g id="e"> <rect width="8"/>~</g><circle r="3"/>)",
-                              TypeRenameTo("defs"),
-                              R"(+<defs id="e"> <rect width="8"/>~</defs><circle r="3"/>)"}),
+    testing::Values(
+        StepsCase{"RenamedToDefs", R"(<g id="e"> <rect width="8"/> </g><circle r="3"/>)",
+                  RenameTo("defs"), R"(<defs id="e"> <rect width="8"/> </defs><circle r="3"/>)"},
+        StepsCase{"RenamedToLink", R"(<g id="e"> <rect width="8"/> </g><circle r="3"/>)",
+                  RenameTo("a"), R"(<a id="e"> <rect width="8"/> </a><circle r="3"/>)"},
+        StepsCase{"InsideAnotherGroup",
+                  R"(<g><g id="e"> <rect width="8"/> </g></g><circle r="3"/>)", RenameTo("defs"),
+                  R"(<g><defs id="e"> <rect width="8"/> </defs></g><circle r="3"/>)"},
+        StepsCase{"TypedOver", R"(+<g id="e"> <rect width="8"/>~</g><circle r="3"/>)",
+                  TypeRenameTo("defs"),
+                  R"(+<defs id="e"> <rect width="8"/>~</defs><circle r="3"/>)"}),
     CaseName<StepsCase>);
 
 struct SplitCase {
@@ -306,21 +299,20 @@ TEST_P(SplitElementTest, IsRemovedWithoutTheNextOne) {
   EXPECT_THAT(DifferencesFromFreshParse(view, 0), IsEmpty());
 }
 
-INSTANTIATE_TEST_SUITE_P(
-    Issue3703, SplitElementTest,
-    testing::Values(SplitCase{"EmptyText",
-                              R"(<text id="t">a<tspan/>b</text>)",
-                              {"b</", R"(b</text><text id="u"></)"},
-                              R"(<text id="u"></text>)"},
-                    SplitCase{"TextWithContent",
-                              R"(<text id="t">a<tspan/>b</text>)",
-                              {"b</", R"(b</text><text id="u"><tspan/>c</)"},
-                              R"(<text id="u"><tspan/>c</text>)"},
-                    SplitCase{"Group",
-                              R"(<g id="t"><rect/><path/></g>)",
-                              {"<path/>", R"(<path/></g><g id="u"><rect/>)"},
-                              R"(<g id="u"><rect/></g>)"}),
-    CaseName<SplitCase>);
+INSTANTIATE_TEST_SUITE_P(Issue3703, SplitElementTest,
+                         testing::Values(SplitCase{"EmptyText",
+                                                   R"(<text id="t">a<tspan/>b</text>)",
+                                                   {"b</", R"(b</text><text id="u"></)"},
+                                                   R"(<text id="u"></text>)"},
+                                         SplitCase{"TextWithContent",
+                                                   R"(<text id="t">a<tspan/>b</text>)",
+                                                   {"b</", R"(b</text><text id="u"><tspan/>c</)"},
+                                                   R"(<text id="u"><tspan/>c</text>)"},
+                                         SplitCase{"Group",
+                                                   R"(<g id="t"><rect/><path/></g>)",
+                                                   {"<path/>", R"(<path/></g><g id="u"><rect/>)"},
+                                                   R"(<g id="u"><rect/></g>)"}),
+                         CaseName<SplitCase>);
 
 struct BrokenEndCase {
   std::string name;
@@ -356,9 +348,9 @@ TEST_P(UndoneEditOfTheRootEndTest, KeepsTheSourceOfTheElement) {
   EXPECT_THAT(view.applyEdit(SourceEdit{
                   .start = start, .end = start + broken.replaced.size(), .replacement = "<"}),
               IsSyntaxDraft());
-  EXPECT_THAT(view.applyEdit(
-                  SourceEdit{.start = start, .end = start + 1, .replacement = broken.replaced}),
-              IsAccepted());
+  EXPECT_THAT(
+      view.applyEdit(SourceEdit{.start = start, .end = start + 1, .replacement = broken.replaced}),
+      IsAccepted());
   EXPECT_THAT(view.sourceText(), Eq(source));
   EXPECT_THAT(view.latestDiagnostic(), Eq(std::nullopt));
 
@@ -420,19 +412,16 @@ TEST_P(SetterTest, AddsTheAttributeToTheSource) {
 
 INSTANTIATE_TEST_SUITE_P(
     Issue3279, SetterTest,
-    testing::Values(SetterCase{"SetId", "<rect/>", [](SVGElement element) { element.setId("b"); },
-                               R"(<rect id="b"/>)"},
-                    SetterCase{"SetClassName", "<rect/>",
-                               [](SVGElement element) { element.setClassName("b"); },
-                               R"(<rect class="b"/>)"},
-                    SetterCase{"SetStyle", "<rect/>",
-                               [](SVGElement element) { element.setStyle("fill:lime"); },
-                               R"(<rect style="fill:lime"/>)"},
-                    SetterCase{"SetHref", "<use/>",
-                               [](SVGElement element) {
-                                 element.cast<SVGUseElement>().setHref("#a");
-                               },
-                               R"(<use href="#a"/>)"}),
+    testing::Values(
+        SetterCase{"SetId", "<rect/>", [](SVGElement element) { element.setId("b"); },
+                   R"(<rect id="b"/>)"},
+        SetterCase{"SetClassName", "<rect/>", [](SVGElement element) { element.setClassName("b"); },
+                   R"(<rect class="b"/>)"},
+        SetterCase{"SetStyle", "<rect/>", [](SVGElement element) { element.setStyle("fill:lime"); },
+                   R"(<rect style="fill:lime"/>)"},
+        SetterCase{"SetHref", "<use/>",
+                   [](SVGElement element) { element.cast<SVGUseElement>().setHref("#a"); },
+                   R"(<use href="#a"/>)"}),
     CaseName<SetterCase>);
 
 TEST(IssueSteps, Issue3279_UpdateStyleChangesTheSource) {

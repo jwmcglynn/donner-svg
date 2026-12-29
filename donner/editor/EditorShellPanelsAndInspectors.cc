@@ -606,8 +606,8 @@ void EditorShell::updateCssSourceStructuralDrag(std::string_view paneText) {
   const SourceByteRange toRange =
       target ? target->declaration.value_or(target->rule) : SourceByteRange{};
   const bool after = toRange.start > fromRange.start;
-  const bool valid = target && CanMoveStructuredCss(app_, app_.document().sourceText(), from,
-                                                    *target, after);
+  const bool valid =
+      target && CanMoveStructuredCss(app_, app_.document().sourceText(), from, *target, after);
   if (const auto range = target ? paneRangeOf(toRange) : std::nullopt) {
     insertion = after ? range->end : range->start;
   }

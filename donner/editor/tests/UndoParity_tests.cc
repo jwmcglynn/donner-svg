@@ -411,8 +411,7 @@ TEST(UndoParityTests, Issue3295_UndoAfterAnInsertionInFrontRestoresTheChangedEle
   for (const bool hide : {false, true}) {
     SCOPED_TRACE(hide ? "hide" : "drag");
     UndoParityHarness h(kSvg);
-    const std::optional<svg::SVGElement> rect =
-        h.app_.document().document().querySelector("rect");
+    const std::optional<svg::SVGElement> rect = h.app_.document().document().querySelector("rect");
     ASSERT_THAT(rect, Ne(std::nullopt));
 
     if (hide) {

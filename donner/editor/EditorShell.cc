@@ -3659,8 +3659,8 @@ void EditorShell::syncSelectionFromSourceCursorIfNeeded() {
     return;
   }
 
-  std::optional<svg::SVGElement> element = elementAtPaneOffset(
-      textEditor_.getByteOffsetAtCoordinates(textEditor_.getCursorPosition()));
+  std::optional<svg::SVGElement> element =
+      elementAtPaneOffset(textEditor_.getByteOffsetAtCoordinates(textEditor_.getCursorPosition()));
   if (!element.has_value()) {
     return;
   }
