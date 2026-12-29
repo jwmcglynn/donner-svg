@@ -47,6 +47,7 @@
 #include "donner/svg/components/shadow/ShadowTreeSystem.h"
 #include "donner/svg/components/shape/ShapeSystem.h"
 #include "donner/svg/components/style/StyleSystem.h"
+#include "donner/svg/components/text/ComputedTextComponent.h"
 #include "donner/svg/components/text/ComputedTextGeometryComponent.h"
 #include "donner/svg/renderer/PixelFormatUtils.h"
 #include "donner/svg/renderer/RenderSnapshot.h"
@@ -17926,6 +17927,62 @@ TEST_F(RendererRegressionTests, MaskShowsTheSameThroughASnapshotIfATextIsNotCopi
   ExpectWholeMaskedImageWithAndWithoutSnapshot(longText, /*shown=*/false, "long_text");
   ExpectWholeMaskedImageWithAndWithoutSnapshot(R"svg(<g opacity="0">)svg" + longText + "</g>",
                                                /*shown=*/true, "long_text_in_a_transparent_group");
+}
+
+/// A `<text>` with \p text inside \p count nested spans, each with its own underline.
+std::string TextWithNestedUnderlines(std::size_t count, std::string_view fill,
+                                     std::string_view attributes = "",
+                                     std::string_view text = "MM") {
+  std::string result = R"svg(<text y="40" font-size="32" fill=")svg" + std::string(fill) + "\" " +
+                       std::string(attributes) + ">";
+  for (std::size_t i = 0; i < count; ++i) {
+    result += R"svg(<tspan text-decoration="underline">)svg";
+  }
+  result += text;
+  for (std::size_t i = 0; i < count; ++i) {
+    result += "</tspan>";
+  }
+  return result + "</text>";
+}
+
+/// A span with more decorations than it can keep loses some that could have hidden something.
+TEST_F(RendererRegressionTests, MaskWithTextThatLosesDecorationsDoesNotShowWhatTheyHide) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  constexpr std::size_t kMaximum = components::TextDecorationData::kMaximumOrigins;
+  const std::string tooMany = TextWithNestedUnderlines(kMaximum + 1, "black");
+  const auto expectNothing = [](std::string_view element, std::string_view label) {
+    ExpectWholeMaskedImageWithAndWithoutSnapshot(element, /*shown=*/false, label);
+  };
+  expectNothing(tooMany, "too_many_decorations");
+  expectNothing(R"svg(<defs><g id="t">)svg" + tooMany + R"svg(</g></defs><use href="#t"/>)svg",
+                "too_many_decorations_in_a_use");
+  expectNothing(R"svg(<clipPath id="all"><rect width="64" height="64"/></clipPath>)svg" +
+                    TextWithNestedUnderlines(kMaximum + 1, "black", "",
+                                             R"svg(<tspan clip-path="url(#all)">MM</tspan>)svg"),
+                "too_many_decorations_on_a_span_with_a_clip");
+  for (const std::string_view pseudoElement : {"first-line", "first-letter"}) {
+    expectNothing("<style>text::" + std::string(pseudoElement) +
+                      " { text-decoration: overline }</style>" +
+                      TextWithNestedUnderlines(kMaximum, "black"),
+                  "too_many_decorations_with_" + std::string(pseudoElement));
+  }
+}
+
+/// A span that keeps all of its decorations, or that no one sees, loses nothing.
+TEST_F(RendererRegressionTests, MaskWithTextThatLosesNoVisibleDecorationShowsItsContent) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  constexpr std::size_t kMaximum = components::TextDecorationData::kMaximumOrigins;
+  const auto expectAll = [](std::string_view element, std::string_view label) {
+    ExpectWholeMaskedImageWithAndWithoutSnapshot(element, /*shown=*/true, label);
+  };
+  expectAll(TextWithNestedUnderlines(kMaximum, "white"), "all_decorations");
+  expectAll(TextWithNestedUnderlines(kMaximum + 1, "black", R"svg(visibility="hidden")svg"),
+            "too_many_decorations_on_a_hidden_text");
+  expectAll(TextWithNestedUnderlines(kMaximum + 1, "black", "", ""),
+            "too_many_decorations_without_text");
+  expectAll(
+      TextWithNestedUnderlines(kMaximum + 1, "black", "", R"svg(<tspan opacity="0">MM</tspan>)svg"),
+      "too_many_decorations_on_a_transparent_span");
 }
 
 struct TextPatternCase {
