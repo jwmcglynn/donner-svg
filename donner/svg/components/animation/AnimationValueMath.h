@@ -21,6 +21,10 @@ bool IsContextualScalarAttribute(std::string_view attribute);
 /// @param attribute Presentation property name.
 bool IsContextualPaintAttribute(std::string_view attribute);
 
+/// Whether \p attribute holds a color or a paint, so that names such as `red` are colors in it.
+/// @param attribute Animated attribute or property name.
+bool IsColorAttribute(std::string_view attribute);
+
 /// Serialize an escaped, quoted CSS URL within the animation output envelope.
 /// @param href Raw URL. The caller admits copying/escaping work before calling.
 /// @return Owned CSS representation, or nullopt when it exceeds the output envelope.
@@ -51,6 +55,9 @@ struct AnimationValueContext {
   /// Integer values above this stay unrounded, so a value over an integer limit stays over it
   /// instead of rounding down to the limit.
   double maximumInteger = std::numeric_limits<double>::infinity();
+  /// Operands may be colors, which are blended. Otherwise a name such as `red` is a keyword, or a
+  /// font family.
+  bool colorValue = false;
   bool linearRgb = false;  ///< Interpolate colors in linear-light RGB when requested.
   /// Map mixed-unit filter lengths to user-space pixels while keeping additive offsets origin-free.
   bool mappedLengths = false;
@@ -114,7 +121,8 @@ std::string ClampCombinedAnimationValue(std::string_view attribute, std::string 
 /// font-unit combination.
 bool CanParseAnimationLengthSum(std::string_view input);
 
-/** Combine compatible numeric, length-list, or color values with linear weights.
+/** Combine compatible numeric or length-list values, or colors if \p context allows them, with
+ * linear weights.
  * @param first First value.
  * @param second Second value.
  * @param firstWeight Multiplier of the first value.

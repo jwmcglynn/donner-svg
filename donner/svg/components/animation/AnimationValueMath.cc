@@ -35,6 +35,11 @@ bool IsContextualPaintAttribute(std::string_view attribute) {
          attribute == "stop-color" || attribute == "flood-color" || attribute == "lighting-color";
 }
 
+bool IsColorAttribute(std::string_view attribute) {
+  return IsContextualPaintAttribute(attribute) || attribute == "background-color" ||
+         attribute == "text-decoration-color";
+}
+
 std::optional<std::string> SerializeAnimationUrl(std::string_view href) {
   if (href.size() > (AnimationResourceBudget::kMaximumOutputBytes - 32) / 4) {
     return std::nullopt;
@@ -234,7 +239,7 @@ std::optional<Lengthd> ParseAnimationLength(std::string_view attribute, std::str
 namespace {
 
 std::optional<css::RGBA> ParseColor(std::string_view input, const AnimationValueContext& context) {
-  if (input.size() > AnimationResourceBudget::kMaximumPathValueBytes) {
+  if (!context.colorValue || input.size() > AnimationResourceBudget::kMaximumPathValueBytes) {
     return std::nullopt;
   }
   auto parsed = css::parser::ColorParser::ParseString(input);

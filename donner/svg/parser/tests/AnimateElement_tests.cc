@@ -2229,6 +2229,19 @@ TEST(AnimationValueMath, LongLengthListsWithAndWithoutEscapes) {
   }
 }
 
+TEST(AnimationValueMath, ColorAttributesAreThePropertiesWithColors) {
+  const PropertyRegistry registry;
+  PropertyRegistry::forEachProperty<0, PropertyRegistry::numProperties()>(
+      [properties = registry.allProperties()](auto i) {
+        const auto& property = std::get<i>(properties);
+        using Value = typename std::decay_t<decltype(property.get())>::value_type;
+        EXPECT_EQ(components::IsColorAttribute(property.name),
+                  (std::is_same_v<Value, css::Color> || std::is_same_v<Value, PaintServer>))
+            << property.name;
+      });
+  EXPECT_FALSE(components::IsColorAttribute("class"));
+}
+
 TEST(AnimationValueMath, NumberAttributesRefuseNumbersOutOfRange) {
   components::AnimationValueContext numbers;
   numbers.maximumNumbers = 2;

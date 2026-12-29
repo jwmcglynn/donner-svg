@@ -1036,6 +1036,7 @@ void ConfigureValueKinds(Registry& registry, Entity target, std::string_view att
   context.angleValue =
       HasTrait(traits, AttributeTrait::MarkerAngle) && registry.all_of<MarkerComponent>(target);
   context.referenceValue = HasTrait(traits, AttributeTrait::Reference);
+  context.colorValue = IsColorAttribute(attribute);
   const bool isMaskLengthList = attribute == "mask-size" || attribute == "mask-position";
   context.preserveCalcPercentage = attribute == "stroke-width" || attribute == "stroke-dasharray" ||
                                    attribute == "stroke-dashoffset" || isMaskLengthList;
