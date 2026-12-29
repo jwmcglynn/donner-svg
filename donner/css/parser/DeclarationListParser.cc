@@ -82,11 +82,12 @@ struct ParseUntilSemicolonOrEOF {
   }
 
 private:
+  /// Whether the next item ends the input. Only a token can, component values never hold the end.
   bool nextEndsInput() const {
     if constexpr (std::is_same_v<ItemType, Token>) {
       return details::isEndOfInput(next_.value);
     } else {
-      return false;  // Component values do not hold the end of the input.
+      return false;
     }
   }
 
@@ -100,10 +101,8 @@ std::optional<Declaration> parseDeclarationGeneric(
     T& tokenizer, Token&& token, details::ComponentValueParsingBudget* aggregateBudget = nullptr,
     std::optional<std::size_t>* terminator = nullptr) {
   if (token.is<Token::Ident>()) {
-    // <ident-token>: Initialize a temporary list initially filled with the current input token.
     Token::Ident ident = std::move(token.get<Token::Ident>());
 
-    // A declaration list ends when it reaches a <semicolon-token> or <EOF-token>.
     if (tokenizer.isEOF()) {
       return std::nullopt;
     }
@@ -119,11 +118,11 @@ std::optional<Declaration> parseDeclarationGeneric(
       return consumeDeclaration(declarationInputTokenizer, std::move(ident), token.offset());
     }
   } else {
-    // anything else: This is a parse error. Reconsume the current input token. As long as the
-    // next input token is anything other than a <semicolon-token> or <EOF-token>, consume a
-    // component value and throw away the returned value.
+    // SPEC: CSS Syntax 3, section 5.5.6 (Consume a declaration): what does not start with an
+    // identifier is skipped, up to and including the next semicolon.
     if constexpr (std::is_same_v<typename T::ItemType, Token>) {
-      // Only consume if we're parsing tokens, not ComponentValues which already did this.
+      // INVARIANT: A token can open a block or function, which must be skipped as a whole, or a
+      // semicolon inside it ends the recovery early. A ComponentValue is already whole.
       TokenizerConvertToToken tokenizerConvertToToken(tokenizer);
       details::ComponentValueParsingContext parsingContext(aggregateBudget);
 
@@ -174,15 +173,12 @@ public:
       auto token = tokenizer_.next();
 
       if (token.is<Token::AtKeyword>()) {
-        // <at-keyword-token>: Reconsume the current input token. Consume an at-rule. Append the
-        // returned rule to the list of declarations.
         auto atRule = consumeAtRule(tokenizer_, std::move(token.get<Token::AtKeyword>()),
                                     ParseMode::Keep, &aggregateBudget_);
         if (!aggregateBudget_.resourceLimitExceeded()) {
           result.emplace_back(std::move(atRule));
         }
       } else if (IsBetweenDeclarations(token)) {
-        // Skip.
       } else {
         details::DeclarationTokenTokenizer declarationTokenizer(tokenizer_, &aggregateBudget_);
         auto maybeDeclaration =
@@ -226,13 +222,9 @@ public:
       auto token = tokenizer_.next();
 
       if (token.is<Token::AtKeyword>()) {
-        // <at-keyword-token>: Reconsume the current input token. Consume an at-rule. Append the
-        // returned rule to the list of declarations.
-        // In this case we ignore the result since only declarations are desired.
         std::ignore = consumeAtRule(tokenizer_, std::move(token.get<Token::AtKeyword>()),
                                     ParseMode::Discard, &aggregateBudget_);
       } else if (IsBetweenDeclarations(token)) {
-        // Skip.
       } else {
         appendAuthoredDeclaration(std::move(token), source, spellings, result);
       }
@@ -264,7 +256,7 @@ private:
     if (maybeDeclaration.has_value()) {
       if (tokenizer_.endedInComment()) {
         maybeDeclaration->authored.endsInComment = true;
-        maybeDeclaration->authored.end = 0;  // An incomplete declaration has no editable range.
+        maybeDeclaration->authored.end = 0;
       }
       if (spellings) {
         const auto start = *maybeDeclaration->sourceOffset.offset;
@@ -331,14 +323,12 @@ std::vector<Declaration> DeclarationListParser::ParseRuleDeclarations(
     auto token = declarationTokenizer.next();
 
     if (token.template isToken<Token::Whitespace>() || token.template isToken<Token::Semicolon>()) {
-      // Skip.
     } else if (Token* innerToken = std::get_if<Token>(&token.value.value)) {
       auto maybeDeclaration = parseDeclarationGeneric(declarationTokenizer, std::move(*innerToken));
       if (maybeDeclaration.has_value()) {
         result.emplace_back(std::move(maybeDeclaration.value()));
       }
     } else {
-      // Discard malformed declaration starting with a function or simple block up to ';'.
       while (!declarationTokenizer.isEOF()) {
         auto skipped = declarationTokenizer.next();
         if (skipped.template isToken<Token::Semicolon>()) {
@@ -346,9 +336,6 @@ std::vector<Declaration> DeclarationListParser::ParseRuleDeclarations(
         }
       }
     }
-
-    // Note that this does not need to handle AtRules, since those are parsed by the RuleParser
-    // before this is called.
   }
 
   RecordDeclarationStats(securityStats, result.size(), components.size());

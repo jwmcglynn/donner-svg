@@ -163,7 +163,6 @@ static DONNER_CONSTEXPR_MAP auto kColors =
         {"yellow"sv, RgbHex(0xFFFF00)},
         {"yellowgreen"sv, RgbHex(0x9ACD32)},
 
-        // Color keywords.
         {"transparent"sv, Color(RGBA(0, 0, 0, 0))},
         {"currentcolor"sv, Color(Color::CurrentColor())},
     }));
@@ -173,7 +172,9 @@ struct overloaded : Ts... {
   using Ts::operator()...;
 };
 
-// Deduction guide needed for older compilers.
+// WORKAROUND: Clang before 17 cannot deduce the arguments of an aggregate template, see
+// https://clang.llvm.org/cxx_status.html (P1816R0). Remove the guide when no older compiler is
+// supported.
 template <typename... Ts>
 overloaded(Ts...) -> overloaded<Ts...>;
 
@@ -228,7 +229,6 @@ std::ostream& operator<<(std::ostream& os, const HSLA& color) {
 }
 
 std::string RGBA::toHexString() const {
-  // Convert this color to hex without using stringstream.
   constexpr char kHexDigits[] = "0123456789abcdef";
 
   std::string result = (a == 255) ? "#000000" : "#00000000";
