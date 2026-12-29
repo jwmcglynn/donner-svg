@@ -177,6 +177,24 @@ TEST(UndoTimelineTest, TransactionsSupportNestingCommitAndAbort) {
   EXPECT_EQ(timeline.entryCount(), 1u);
 }
 
+TEST(UndoTimelineTest, CommitWithoutATransactionDoesNothing) {
+  UndoTimeline timeline;
+  timeline.commitTransaction({1u});
+  EXPECT_FALSE(timeline.inTransaction());
+  EXPECT_EQ(timeline.entryCount(), 0u);
+  EXPECT_FALSE(timeline.canUndo());
+
+  timeline.record("Move element", MakeStep(0, "a", "b"));
+  EXPECT_THAT(timeline.undo(), testing::Ne(std::nullopt));
+  const std::uint64_t revision = timeline.revision();
+  const std::size_t entryCount = timeline.entryCount();
+  timeline.commitTransaction({1u});
+
+  EXPECT_EQ(timeline.revision(), revision);
+  EXPECT_EQ(timeline.entryCount(), entryCount);
+  EXPECT_TRUE(timeline.canRedo());
+}
+
 TEST(UndoTimelineTest, NextUndoLabelTracksUndoChainCursorAndClearResets) {
   UndoTimeline timeline;
   timeline.record("A", MakeStep(0, "a", "b"));
