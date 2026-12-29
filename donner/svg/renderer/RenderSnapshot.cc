@@ -14,7 +14,6 @@
 #include <vector>
 
 #include "donner/base/VectorMap.h"
-#include "donner/svg/components/filter/FilterComponent.h"
 #include "donner/svg/components/layout/TransformComponent.h"
 #include "donner/svg/components/paint/GradientComponent.h"
 #include "donner/svg/components/paint/LinearGradientComponent.h"
@@ -22,6 +21,7 @@
 #include "donner/svg/components/paint/PatternComponent.h"
 #include "donner/svg/components/paint/RadialGradientComponent.h"
 #include "donner/svg/components/text/TextCopyBytes.h"
+#include "donner/svg/renderer/RenderSnapshotFilters.h"
 
 #ifdef DONNER_TEXT_ENABLED
 #include "donner/svg/renderer/PlacedTextGeometry.h"
@@ -70,7 +70,7 @@ struct PushIsolatedLayerCommand {
 struct PopIsolatedLayerCommand {};
 
 struct PushFilterLayerCommand {
-  components::FilterGraph filterGraph;
+  std::shared_ptr<const components::FilterGraph> filterGraph;  ///< Never null.
   std::optional<Box2d> filterRegion;
 };
 
@@ -445,19 +445,6 @@ public:
     return clip;
   }
 
-  components::FilterGraph mapFilterGraph(components::FilterGraph filterGraph) {
-    for (components::FilterNode& node : filterGraph.nodes) {
-      if (auto* image = std::get_if<components::filter_primitive::Image>(&node.primitive)) {
-        // INVARIANT: Drop the references of the image, or a replay renders a live document. The
-        // driver has already drawn them into `imageData` if the backend can render offscreen;
-        // otherwise the image is unavailable.
-        image->svgSubDocument.reset();
-        image->fragmentId = RcString();
-      }
-    }
-    return filterGraph;
-  }
-
 private:
   template <typename Component>
   void cloneIfPresent(EntityHandle source, Entity target) {
@@ -487,10 +474,7 @@ private:
     if (const auto mask = components::PresentedMaskComponent(*source.registry(), source.entity())) {
       registry_.emplace_or_replace<components::MaskComponent>(target, *mask);
     }
-    cloneIfPresent<components::ComputedFilterComponent>(source, target);
-    if (source.all_of<components::FilterPrimitiveLimitExceededComponent>()) {
-      registry_.emplace<components::FilterPrimitiveLimitExceededComponent>(target);
-    }
+    renderer_detail::CopyComputedFilter(source, EntityHandle(registry_, target));
 
     return EntityHandle(registry_, target);
   }
@@ -705,7 +689,7 @@ void ReplayCommand(const RenderCommand& command, RendererInterface& renderer,
           },
           [&](const PopIsolatedLayerCommand&) { renderer.popIsolatedLayer(); },
           [&](const PushFilterLayerCommand& value) {
-            renderer.pushFilterLayer(value.filterGraph, value.filterRegion);
+            renderer.pushFilterLayer(*value.filterGraph, value.filterRegion);
           },
           [&](const PopFilterLayerCommand&) { renderer.popFilterLayer(); },
           [&](const PushMaskCommand& value) {
@@ -1211,26 +1195,6 @@ std::size_t EstimateCapturedTextPayloadBytes(const components::ComputedTextCompo
   return bytes;
 }
 
-std::size_t EstimateCapturedFilterGraphBytes(const components::FilterGraph& filterGraph) {
-  std::size_t bytes = sizeof(components::FilterGraph);
-  const std::size_t nodeBytes =
-      MultiplySaturating(filterGraph.nodes.size(), sizeof(components::FilterNode));
-  bytes = AddSaturating(bytes, nodeBytes);
-  for (const components::FilterNode& node : filterGraph.nodes) {
-    const std::size_t inputBytes =
-        MultiplySaturating(node.inputs.size(), sizeof(components::FilterInput));
-    bytes = AddSaturating(bytes, inputBytes);
-    const std::uint64_t primitiveBytes = components::FilterPrimitivePayloadBytes(node.primitive);
-    const std::size_t clampedPrimitiveBytes = static_cast<std::size_t>(
-        std::min<std::uint64_t>(primitiveBytes, std::numeric_limits<std::size_t>::max()));
-    bytes = AddSaturating(bytes, clampedPrimitiveBytes);
-    if (node.result.has_value()) {
-      bytes = AddSaturating(bytes, node.result->size());
-    }
-  }
-  return bytes;
-}
-
 }  // namespace
 
 void RenderSnapshotRecorder::setMaximumCommandCount(std::size_t maximumCommandCount) {
@@ -1304,7 +1268,7 @@ bool RenderSnapshotRecorder::reserveCapturedFilterPayload(
   if (snapshot_.impl_->commandLimitExceeded) {
     return false;
   }
-  const std::size_t payloadBytes = EstimateCapturedFilterGraphBytes(filterGraph);
+  const std::size_t payloadBytes = renderer_detail::FilterGraphCopyBytes(filterGraph);
   if (snapshot_.impl_->capturedFilterBytes > snapshot_.impl_->maximumCapturedFilterBytes ||
       payloadBytes >
           snapshot_.impl_->maximumCapturedFilterBytes - snapshot_.impl_->capturedFilterBytes) {
@@ -1321,17 +1285,19 @@ bool RenderSnapshotRecorder::reserveCapturedFilterPayload(
 
 void RenderSnapshotRecorder::pushFilterLayer(const components::FilterGraph& filterGraph,
                                              const std::optional<Box2d>& filterRegion) {
-  if (!reserveCapturedFilterPayload(filterGraph)) {
+  if (!renderer_detail::SnapshotsRecordFilters() || !reserveCapturedFilterPayload(filterGraph)) {
     return;
   }
   AppendSnapshotCommand(
       snapshot_.impl_->commands, snapshot_.impl_->maximumCommandCount,
       snapshot_.impl_->commandLimitExceeded,
-      PushFilterLayerCommand{snapshot_.impl_->resourceMapper.mapFilterGraph(filterGraph),
-                             filterRegion});
+      PushFilterLayerCommand{renderer_detail::CopyFilterGraphForReplay(filterGraph), filterRegion});
 }
 
 void RenderSnapshotRecorder::popFilterLayer() {
+  if (!renderer_detail::SnapshotsRecordFilters()) {
+    return;
+  }
   AppendSnapshotCommand(snapshot_.impl_->commands, snapshot_.impl_->maximumCommandCount,
                         snapshot_.impl_->commandLimitExceeded, PopFilterLayerCommand{});
 }

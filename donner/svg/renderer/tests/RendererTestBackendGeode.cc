@@ -63,16 +63,16 @@ std::shared_ptr<geode::GeodeDevice> SharedTestDevice() {
 
 bool GeodeSupportsFeature(RendererBackendFeature feature) {
   switch (feature) {
-    // FilterEffects reports `true`: Geode renders filter effects through
-    // `GeodeFilterEngine`, so the resvg_test_suite `filters/*` categories,
-    // gated by `requireFeature(FilterEffects)`, run and compare on Geode.
-    //
+#ifdef DONNER_FILTERS_ENABLED
+    case RendererBackendFeature::FilterEffects: return true;
+#else
+    case RendererBackendFeature::FilterEffects: return false;
+#endif
     // Text follows the build's text tier, as on TinySkia. `RendererGeode::drawText` fills each
     // glyph outline with exact coverage, while the resvg references sample coverage on four
     // sub-scanlines per pixel and place each horizontal edge on a quarter-pixel boundary; rows
     // where that difference alone exceeds the pixel budget opt into
     // `withGeodeQuarterPixelEdgeCoverage()` in resvg_test_suite.cc.
-    case RendererBackendFeature::FilterEffects: return true;
     case RendererBackendFeature::Text: return IsTextBuiltIn();
     case RendererBackendFeature::TextFull: return IsFullTextBuiltIn();
     case RendererBackendFeature::AsciiSnapshot: return true;

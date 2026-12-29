@@ -19,6 +19,7 @@
 #include "donner/svg/compositor/CompositorController.h"
 #include "donner/svg/parser/SVGParser.h"
 #include "donner/svg/renderer/Renderer.h"
+#include "donner/svg/renderer/tests/RendererTestBackend.h"
 
 namespace donner::svg {
 namespace {
@@ -167,8 +168,10 @@ struct Composited {
     const Entity disc = discElement->entityHandle().entity();
     compositor.promoteEntity(disc);
     render();
-    EXPECT_THAT(compositor::FallbackReasonToString(compositor.fallbackReasonsOf(disc)),
-                testing::HasSubstr("Filter"));
+    if (ActiveRendererSupportsFeature(RendererBackendFeature::FilterEffects)) {
+      EXPECT_THAT(compositor::FallbackReasonToString(compositor.fallbackReasonsOf(disc)),
+                  testing::HasSubstr("Filter"));
+    }
   }
 
   void render() { compositor.renderFrame(RenderViewport{.size = Vector2d(document.canvasSize())}); }
