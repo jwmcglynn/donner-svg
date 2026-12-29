@@ -662,7 +662,9 @@ void MarkChildRemoved(EntityHandle parent, EntityHandle removed) {
 }
 
 /// Reserve the bytes of \p child, a text node that was inserted into \p parent. The caller changes
-/// the text that \p parent uses, since an element without an XML node does not read it here.
+/// the text that \p parent uses, since an element without an XML node does not read it here. If
+/// there is no room, \p parent uses no text, and is in \ref
+/// ParsedPayloadResourceBudget::refusedContents.
 void CountTextOfElementWithoutNode(EntityHandle parent, EntityHandle child) {
   constexpr auto kCategory = ParsedPayloadResourceBudget::Category::ProjectedText;
   auto* budget = parent.registry()->ctx().find<ParsedPayloadResourceBudget>();
@@ -673,9 +675,12 @@ void CountTextOfElementWithoutNode(EntityHandle parent, EntityHandle child) {
   }
   const std::size_t reserved = budget->reservedBytes(parent.entity(), kCategory);
   const std::size_t size = TextNodeValue(child).value_or(RcString()).size();
-  if (const std::optional<std::size_t> bytes =
-          ParsedPayloadResourceBudget::estimateProjectedContentBytes(reserved + size, 1)) {
-    (void)budget->reserve(parent.entity(), *bytes, kCategory);
+  const std::size_t bytes =
+      ParsedPayloadResourceBudget::estimateProjectedContentBytes(reserved + size, 1)
+          .value_or(std::numeric_limits<std::size_t>::max());
+  if (budget->refusedContents().contains(parent.entity()) ||
+      !budget->reserve(parent.entity(), bytes, kCategory)) {
+    ResetOverLimitTextInTree(parent);
   }
 }
 

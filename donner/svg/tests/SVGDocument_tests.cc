@@ -2074,15 +2074,20 @@ RcString ContentsInUse(const SVGElement& element) {
   return descriptive != nullptr ? descriptive->text : RcString();
 }
 
+/// Give \p document a budget of \p bytes for parsed values.
+const components::ParsedPayloadResourceBudget& SetBudget(SVGDocument& document, std::size_t bytes) {
+  auto& context = document.registry().ctx();
+  context.erase<components::ParsedPayloadResourceBudget>();
+  return context.emplace<components::ParsedPayloadResourceBudget>(
+      components::ParsedPayloadResourceBudget::Limits{.maximumRetainedBytes = bytes});
+}
+
 class CreatedContentsBudgetTest : public testing::TestWithParam<BudgetContentsCase> {};
 
 /// Elements that code creates have no XML node, and lose and get their contents like others.
 TEST_P(CreatedContentsBudgetTest, UsesTheContentsAgainOnceThereIsRoom) {
   SVGDocument document;
-  auto& context = document.registry().ctx();
-  context.erase<components::ParsedPayloadResourceBudget>();
-  context.emplace<components::ParsedPayloadResourceBudget>(
-      components::ParsedPayloadResourceBudget::Limits{.maximumRetainedBytes = kBytesToShare});
+  (void)SetBudget(document, kBytesToShare);
   SVGElement element = SVGElement::CreateElement(document, GetParam().tag).value();
   EXPECT_THAT(element.setTextContent(GetParam().text), Succeeds());
   EXPECT_THAT(document.svgElement().appendChild(element), Succeeds());
@@ -2104,6 +2109,56 @@ TEST_P(CreatedContentsBudgetTest, UsesTheContentsAgainOnceThereIsRoom) {
 INSTANTIATE_TEST_SUITE_P(SVGDocument, CreatedContentsBudgetTest,
                          testing::ValuesIn(kBudgetContentsCases),
                          [](const auto& info) { return std::string(info.param.tag); });
+
+/// The parameter tells whether the `<text>` is in the document.
+class AppendedTextBudgetTest : public testing::TestWithParam<bool> {};
+
+/// As in an element of a parsed document, text that does not fit is not in use and does not count.
+TEST_P(AppendedTextBudgetTest, UsesNoTextWithoutRoom) {
+  SVGDocument document;
+  const auto& budget = SetBudget(document, kBytesToShare);
+  SVGTextElement text = SVGTextElement::Create(document);
+  if (GetParam()) {
+    EXPECT_THAT(document.svgElement().appendChild(text), Succeeds());
+  }
+  text.appendText("hello");
+  EXPECT_THAT(ContentsInUse(text), Eq("hello"));
+  const std::size_t bytes = budget.securityStats().projectedTextBytes;
+  EXPECT_THAT(bytes, testing::Gt(0u));
+
+  for (const std::string& added : {std::string(kBytesToShare, 'a'), std::string("b")}) {
+    text.appendText(added);
+    EXPECT_THAT(ContentsInUse(text), Eq(""));
+    EXPECT_THAT(budget.securityStats().projectedTextBytes, Eq(0u));
+  }
+
+  EXPECT_THAT(text.setTextContent("hello"), Succeeds());
+  EXPECT_THAT(ContentsInUse(text), Eq("hello"));
+  EXPECT_THAT(budget.securityStats().projectedTextBytes, Eq(bytes));
+}
+
+INSTANTIATE_TEST_SUITE_P(SVGDocument, AppendedTextBudgetTest, testing::Bool(),
+                         [](const auto& info) { return info.param ? "Attached" : "Detached"; });
+
+/// The same for a copy, which gets its text once there is room.
+TEST(SVGDocument, CopiedTextIsNotInUseWithoutRoom) {
+  SVGDocument document;
+  const auto& budget = SetBudget(document, kBytesToShare);
+  const std::string moreThanHalf(kBytesToShare / 2 + 1, 'a');
+  SVGTextElement text = SVGTextElement::Create(document);
+  EXPECT_THAT(text.setTextContent(moreThanHalf), Succeeds());
+  const std::size_t bytes = budget.securityStats().projectedTextBytes;
+
+  const SVGElement copy = text.cloneNode(true);
+  EXPECT_THAT(ContentsInUse(copy), Eq(""));
+  EXPECT_THAT(budget.securityStats().projectedTextBytes, Eq(bytes));
+
+  EXPECT_THAT(document.svgElement().appendChild(copy), Succeeds());
+  EXPECT_THAT(ContentsInUse(copy), Eq(""));
+  EXPECT_THAT(text.setTextContent(""), Succeeds());
+  EXPECT_THAT(ContentsInUse(copy), Eq(moreThanHalf));
+  EXPECT_THAT(budget.securityStats().projectedTextBytes, Eq(bytes));
+}
 
 /// An element whose contents have no room, because of an attribute in front of it. The second
 /// parameter tells whether there is a source view.
@@ -2152,6 +2207,23 @@ TEST_P(ContentsBudgetInsertionTest, UsesTheContentsOfAnElementThatIsInsertedAgai
 TEST_P(ContentsBudgetInsertionTest, UsesTheContentsInASubtreeThatIsInsertedAgain) {
   insertAgainWithRoom(document_.querySelector("g").value());
   EXPECT_THAT(ContentsInUse(element_), Eq(std::get<0>(GetParam()).text));
+}
+
+/// The first elements get the budget, also if they are copies of an element without room.
+TEST_P(ContentsBudgetInsertionTest, UsesTheContentsOfACopyInFrontOfTheAttribute) {
+  const SVGRectElement rect = document_.querySelector("rect")->cast<SVGRectElement>();
+  const SVGElement copy = element_.cloneNode(true);
+  EXPECT_THAT(document_.svgElement().insertBefore(copy, rect), Succeeds());
+  EXPECT_THAT(ContentsInUse(copy), Eq(std::get<0>(GetParam()).text));
+  EXPECT_THAT(rect.x(), Eq(Lengthd(0)));
+}
+
+TEST_P(ContentsBudgetInsertionTest, UsesTheContentsOfACopyThatHasRoom) {
+  element_.remove();
+  EXPECT_THAT(document_.querySelector("rect")->setAttribute("x", "5"), Succeeds());
+  const SVGElement copy = element_.cloneNode(true);
+  EXPECT_THAT(document_.svgElement().appendChild(copy), Succeeds());
+  EXPECT_THAT(ContentsInUse(copy), Eq(std::get<0>(GetParam()).text));
 }
 
 INSTANTIATE_TEST_SUITE_P(SVGDocument, ContentsBudgetInsertionTest,

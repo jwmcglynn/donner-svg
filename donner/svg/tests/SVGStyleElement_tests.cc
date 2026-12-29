@@ -16,6 +16,7 @@
 #include "donner/base/xml/XMLDocument.h"
 #include "donner/base/xml/XMLNode.h"
 #include "donner/svg/SVGDocument.h"
+#include "donner/svg/SVGRectElement.h"
 #include "donner/svg/SVGTitleElement.h"
 #include "donner/svg/components/AttributePayload.h"
 #include "donner/svg/components/ParsedPayloadResourceBudget.h"
@@ -329,6 +330,34 @@ TEST(SVGStyleElementTests, EnablingCssTypeEnforcesParsedPayloadBudget) {
   const auto* component = style.entityHandle().try_get<components::StylesheetComponent>();
   ASSERT_NE(component, nullptr);
   EXPECT_TRUE(component->stylesheet.rules().empty());
+}
+
+/// A style sheet without room is not in use, also if it had room as text of another type.
+TEST(SVGStyleElementTests, UsesTheRulesOfANewCssTypeOnceThereIsRoom) {
+  SVGDocument document;
+  auto& context = document.registry().ctx();
+  context.erase<components::ParsedPayloadResourceBudget>();
+  // An attribute needs 128 bytes, and 64 for each byte. Reading the CSS needs 3142 bytes.
+  const auto& budget = context.emplace<components::ParsedPayloadResourceBudget>(
+      components::ParsedPayloadResourceBudget::Limits{.maximumRetainedBytes = 6144});
+  SVGStyleElement style = SVGStyleElement::Create(document);
+  style.setContents("a{x:1}");
+  style.setType("text/plain");
+  EXPECT_THAT(document.svgElement().appendChild(style), Succeeds());
+  {
+    SVGRectElement rect = SVGRectElement::Create(document);
+    EXPECT_THAT(rect.setAttribute("x", std::string(61, '1')), Succeeds());
+    EXPECT_THAT(document.svgElement().appendChild(rect), Succeeds());
+
+    style.setType("text/css");
+    EXPECT_THAT(style.contents(), testing::Eq(""));
+    EXPECT_THAT(budget.securityStats().stylesheetBytes, testing::Eq(0u));
+    rect.remove();
+  }
+  document.setTime(1);
+  EXPECT_THAT(style.contents(), testing::Eq("a{x:1}"));
+  EXPECT_THAT(style.entityHandle().get<components::StylesheetComponent>().stylesheet.rules(),
+              testing::SizeIs(1));
 }
 
 TEST(SVGStyleElementTests, NonCssSetContentsEnforcesParsedPayloadBudget) {
