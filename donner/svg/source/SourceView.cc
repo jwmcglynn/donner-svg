@@ -1505,6 +1505,35 @@ EntityHandle NextSiblingOutside(Registry& reg, Entity entity,
   return next == entt::null ? EntityHandle() : EntityHandle(reg, next);
 }
 
+/// Refuse \p replacements if one is not a new element, is given twice, or contains the place of
+/// another one.
+Expected<void, DomError> CheckReplacements(
+    Entity documentElement, std::span<const SourceView::ElementReplacement> replacements) {
+  const auto refuse = [](std::string_view message) {
+    return Unexpected(DomError{DomErrorType::HierarchyRequestError, RcString(message)});
+  };
+  std::unordered_set<Entity> inserted;
+  for (const SourceView::ElementReplacement& entry : replacements) {
+    const Entity entity = entry.replacement.unsafeEntityHandle().entity();
+    if (entity == documentElement || entry.replacement.parentElement().has_value() ||
+        !inserted.insert(entity).second) {
+      return refuse("A replacement must be a new element");
+    }
+  }
+  // INVARIANT: The source ranges of a group have no place for changes in a node that the same group
+  // inserts.
+  for (const SourceView::ElementReplacement& entry : replacements) {
+    const EntityHandle parent = entry.parent.unsafeEntityHandle();
+    for (Entity node = parent.entity(); node != entt::null;
+         node = parent.registry()->get<TreeComponent>(node).parent()) {
+      if (inserted.contains(node)) {
+        return refuse("The parent of a replaced element cannot be in a replacement");
+      }
+    }
+  }
+  return {};
+}
+
 }  // namespace
 
 Expected<void, DomError> SourceView::replaceElements(
@@ -1512,6 +1541,10 @@ Expected<void, DomError> SourceView::replaceElements(
   std::optional<DocumentWriteAccess> access = WriteAccessUnlessReading(*impl_->document.handle());
   if (!access.has_value()) {
     return Unexpected(DomError{DomErrorType::InvalidStateError, RcString(kLockedForReading)});
+  }
+  if (Expected<void, DomError> checked = CheckReplacements(impl_->rootEntity(), replacements);
+      !checked.has_value()) {
+    return checked;
   }
   DocumentMutationBatch batch(access->documentState(), /*commitOnScopeExit=*/true);
   const std::uint64_t prevDomMutationCount = impl_->domMutationCount;

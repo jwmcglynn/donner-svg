@@ -273,12 +273,14 @@ public:
     SVGElement parent;
     /// Existing child element to remove.
     SVGElement original;
-    /// New element inserted before \ref original.
+    /// New element inserted before \ref original. It has no parent, and it does not contain the
+    /// \ref parent of any replacement.
     SVGElement replacement;
   };
 
   /// Atomically insert every replacement before its original and remove all originals in one
-  /// validated transaction. Refused if this thread and another one read the document.
+  /// validated transaction. Refused if this thread and another one read the document, or if a
+  /// replacement is not new.
   Expected<void, DomError> replaceElements(std::span<const ElementReplacement> replacements);
 
   /// Byte range of \p node in the accepted document text.
