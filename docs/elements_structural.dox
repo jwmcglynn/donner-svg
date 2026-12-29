@@ -24,6 +24,11 @@ through the DOM for accessibility and metadata tooling:
 - \subpage xml_desc (\ref donner::svg::SVGDescElement "SVGDescElement")
 - \subpage xml_metadata (\ref donner::svg::SVGMetadataElement "SVGMetadataElement")
 
+The script element \ref xml_script holds the text of a script. It is never rendered, and Donner does
+not run it:
+
+- \subpage xml_script (\ref donner::svg::SVGScriptElement "SVGScriptElement")
+
 The linking element \ref xml_view names a predefined view of the document, a `viewBox` and
 `preserveAspectRatio` that a URL fragment can apply in place of the root's. It is never rendered:
 

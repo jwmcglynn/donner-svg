@@ -1,7 +1,9 @@
 #pragma once
 /// @file
 
+#include <atomic>
 #include <cstdint>
+#include <memory>
 #include <optional>
 #include <ostream>
 #include <span>
@@ -139,12 +141,55 @@ public:
   void preventDefault();
 
   /// Whether a listener called \ref preventDefault.
-  bool defaultPrevented() const { return defaultPrevented_; }
+  bool defaultPrevented() const { return status_->defaultPrevented; }
+
+  /// What code that keeps something about an event can still read after the event ended. Other
+  /// threads can read it as well.
+  struct Status {
+    std::atomic<bool> isDispatching = false;     ///< Whether the event is being sent.
+    std::atomic<bool> defaultPrevented = false;  ///< See \ref DomEvent::defaultPrevented.
+    std::atomic<bool> hasEnded = false;          ///< Whether the event was destroyed.
+  };
+
+  /// Get the status, which follows this event until its end. Every call returns the same one.
+  std::shared_ptr<const Status> status() const { return status_; }
+
+  /// Becomes true when something ends. Other threads can read it.
+  using EndFlag = std::shared_ptr<const std::atomic<bool>>;
+
+  /// While the event is sent, get the flag for the end of that. The events that
+  /// \ref DonnerController sends for one input have the same one, which is set after the last.
+  EndFlag input() const { return input_; }
 
 private:
   friend class DonnerController;
   friend class SVGDocument;
   friend class SVGElement;
+
+  /// Sets its flag when it is destroyed.
+  class EndSignal {
+  public:
+    EndSignal() = default;
+    EndSignal(const EndSignal&) = delete;
+    EndSignal& operator=(const EndSignal&) = delete;
+
+    ~EndSignal() {
+      if (flag_ != nullptr) {
+        *flag_ = true;
+      }
+    }
+
+    /// Get the flag, always the same one.
+    EndFlag flag() {
+      if (flag_ == nullptr) {
+        flag_ = std::make_shared<std::atomic<bool>>(false);
+      }
+      return flag_;
+    }
+
+  private:
+    std::shared_ptr<std::atomic<bool>> flag_;
+  };
 
   /// Where to send an event.
   struct Destination {
@@ -213,7 +258,9 @@ private:
   /// \overload
   /// @param documentState Document to send it in.
   /// @param scopes Its way, with at least one scope.
-  Expected<bool, DomError> dispatch(SVGDocumentHandle documentState, std::span<const Scope> scopes);
+  /// @param input Result of \ref input meanwhile.
+  Expected<bool, DomError> dispatch(SVGDocumentHandle documentState, std::span<const Scope> scopes,
+                                    EndFlag input);
 
   /// Get the elements that the event reaches, from the inside out. Empty if none has a listener and
   /// no animation waits for the event.
@@ -232,12 +279,12 @@ private:
   std::optional<SVGElement> target_;
   std::optional<SVGElement> currentTarget_;
   Phase phase_ = Phase::None;
-  bool dispatching_ = false;
   bool inPassiveListener_ = false;
   bool propagationStopped_ = false;
   bool immediatePropagationStopped_ = false;
-  bool defaultPrevented_ = false;
   bool preventedByCurrent_ = false;  ///< Whether a listener of the current step prevented it.
+  std::shared_ptr<Status> status_ = std::make_shared<Status>();  ///< See \ref status.
+  EndFlag input_;                                                ///< See \ref input.
 };
 
 /// Outputs the name of the phase.

@@ -895,23 +895,6 @@ bool IsAsciiName(std::string_view name) {
          name.find_first_not_of(kNameChars) == std::string_view::npos;
 }
 
-/// Whether XML source can hold an attribute with this name. The prefix can be given separately or
-/// as part of the name, as in `xlink:href`.
-bool IsValidAttributeName(const xml::XMLQualifiedNameRef& attributeName) {
-  const std::string name = attributeName.toString();
-  const std::string_view nameView = name;
-  const std::size_t colon = nameView.find(':');
-  const std::string_view prefix =
-      colon == std::string_view::npos ? std::string_view() : nameView.substr(0, colon);
-  const std::string_view localName =
-      colon == std::string_view::npos ? nameView : nameView.substr(colon + 1);
-
-  if (IsAsciiName(localName) && (colon == std::string_view::npos || IsAsciiName(prefix))) {
-    return true;
-  }
-  return IsWritableName(name, xml::XMLQualifiedNameRef(prefix, localName));
-}
-
 /// Check whether an element name is valid in the SVG namespace, following "validate and extract"
 /// in https://dom.spec.whatwg.org/#validate-and-extract.
 std::optional<DomError> ValidateElementName(const xml::XMLQualifiedNameRef& tagName) {
@@ -1017,6 +1000,39 @@ xml::XMLQualifiedName SVGElement::tagName() const {
   return access.registry().get<donner::components::TreeComponent>(handle_.entity()).tagName();
 }
 
+std::optional<RcString> SVGElement::namespaceUri() const {
+  DocumentReadAccess access = handle_.readAccess();
+  const auto* type = access.registry().try_get<components::ElementTypeComponent>(handle_.entity());
+  if (type != nullptr && type->inSvgNamespace()) {
+    return RcString(xml::components::kSvgNamespaceUri);
+  }
+  const xml::XMLQualifiedName name = tagName();
+  std::optional<RcString> uri = lookupNamespaceUri(std::string_view(name.namespacePrefix));
+  // SPEC: Namespaces in XML 1.0, section 6.2: xmlns="" puts an element into no namespace.
+  return uri && !uri->empty() ? uri : std::nullopt;
+}
+
+std::optional<RcString> SVGElement::lookupNamespaceUri(std::string_view prefix) const {
+  if (prefix == "xmlns") {
+    return RcString(xml::components::kXmlnsNamespaceUri);
+  }
+  DocumentReadAccess access = handle_.readAccess();
+  const Registry& registry = access.registry();
+  const auto* context = registry.ctx().find<xml::components::XMLNamespaceContext>();
+  if (context == nullptr) {
+    return std::nullopt;
+  }
+  if (std::optional<RcString> uri =
+          context->getNamespaceUri(registry, handle_.entity(), RcString(prefix))) {
+    return uri;
+  }
+  // INVARIANT: Elements store only a prefix. One that was removed or copied keeps the meaning of
+  // the prefixes that the root element declares, which is where documents usually declare them.
+  const Entity root = registry.ctx().get<components::SVGDocumentContext>().rootEntity;
+  return registry.valid(root) ? context->getNamespaceUri(registry, root, RcString(prefix))
+                              : std::nullopt;
+}
+
 std::optional<xml::XMLQualifiedName> SVGElement::tryTagName() const {
   if (!handle_) {
     return std::nullopt;
@@ -1078,19 +1094,14 @@ void SVGElement::setIdImpl(std::string_view id) {
     if (!currentViewId.empty() && (currentViewId == previousId || currentViewId == id)) {
       components::LayoutSystem().invalidateCanvasTransform(*handle_.registry());
     }
-    auto& state = getRenderTreeState(handle_);
-    if (!previousId.empty()) {
-      state.changedIds.insert(std::move(previousId));
-    }
-    if (!id.empty()) {
-      state.changedIds.insert(RcString(id));
-    }
-    state.changedIdEntities.insert(handle_.entity());
+    getRenderTreeState(handle_).recordChangedId(handle_.entity(), previousId, RcString(id));
   }
 }
 
 RcString SVGElement::className() const {
-  if (const auto* component = handle_.try_get<components::ClassComponent>()) {
+  DocumentReadAccess access = handle_.readAccess();
+  if (const auto* component =
+          access.registry().try_get<components::ClassComponent>(handle_.entity())) {
     return component->className;
   } else {
     return "";
@@ -1691,6 +1702,21 @@ SmallVector<xml::XMLQualifiedNameRef, 10> SVGElement::attributes() const {
                                : SmallVector<xml::XMLQualifiedNameRef, 10>();
 }
 
+bool SVGElement::IsValidAttributeName(const xml::XMLQualifiedNameRef& name) {
+  const std::string fullName = name.toString();
+  const std::string_view nameView = fullName;
+  const std::size_t colon = nameView.find(':');
+  const std::string_view prefix =
+      colon == std::string_view::npos ? std::string_view() : nameView.substr(0, colon);
+  const std::string_view localName =
+      colon == std::string_view::npos ? nameView : nameView.substr(colon + 1);
+
+  if (IsAsciiName(localName) && (colon == std::string_view::npos || IsAsciiName(prefix))) {
+    return true;
+  }
+  return IsWritableName(fullName, xml::XMLQualifiedNameRef(prefix, localName));
+}
+
 Expected<void, DomError> SVGElement::setAttribute(const xml::XMLQualifiedNameRef& name,
                                                   std::string_view value) {
   if (!IsValidAttributeName(name)) {
@@ -2231,6 +2257,9 @@ SVGElement SVGElement::cloneNode(bool deep) const {
       }
     }
   }
+  // INVARIANT: The copies were never in the document, so they have no styles to update. Checking
+  // that for each text takes quadratic time.
+  const components::ScopedSkipTextContentStyles skipStyles(*root.registry());
   std::vector<std::pair<EntityHandle, EntityHandle>> textClones;
   if (deep) {
     textClones.reserve(clones.size());
@@ -2450,6 +2479,20 @@ bool TreeContentIsText(EntityHandle element, const RcString& text) {
 RcString SVGElement::textContent() const {
   [[maybe_unused]] DocumentReadAccess access = handle_.readAccess();
   return RcString(components::ReadTextContent(handle_.resolve()));
+}
+
+SVGElement::TextSize SVGElement::directTextSize() const {
+  [[maybe_unused]] DocumentReadAccess access = handle_.readAccess();
+  TextSize result;
+  donner::components::ForAllChildren(handle_.resolve(), [&result](EntityHandle child) {
+    const std::optional<xml::XMLNode> node = xml::XMLNode::TryCast(child);
+    if (node &&
+        (node->type() == xml::XMLNode::Type::Data || node->type() == xml::XMLNode::Type::CData)) {
+      ++result.nodes;
+      result.bytes += node->value().value_or(RcString()).size();
+    }
+  });
+  return result;
 }
 
 Expected<void, DomError> SVGElement::setTextContent(std::string_view text) {

@@ -112,6 +112,7 @@ donner_cc_library(
         "Vector2.h",
         "VectorMap.h",
         "VectorSet.h",
+        "VectorUtils.h",
     ],
     visibility = ["//visibility:public"],
     deps = [
@@ -449,6 +450,7 @@ donner_cc_test(
         "tests/Vector2_tests.cc",
         "tests/VectorMap_tests.cc",
         "tests/VectorSet_tests.cc",
+        "tests/VectorUtils_tests.cc",
     ],
     data = [
         ":base_tests_testdata",

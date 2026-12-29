@@ -85,7 +85,8 @@ struct ChunkBoundary {
   std::optional<double> anchorPosition;  ///< Explicit inline origin, independent of run storage.
   /// First visual glyph used to carry a y-only continuation through textLength adjustment.
   std::optional<std::pair<size_t, size_t>> visualFirstGlyph;
-  // Fields below stay last, so positional initializers of the earlier fields stay valid.
+  // INVARIANT: The fields below stay last, so positional initializers of the earlier fields stay
+  // valid.
   /// The chunk's first span progresses right to left on its line.
   bool rightToLeft = false;
   /// Authored inline shift (`dx` in horizontal text) included in the chunk's origin.
@@ -159,6 +160,7 @@ void applyTextAnchor(std::vector<TextRun>& runs, std::vector<ChunkBoundary>& chu
 /// @param chunks Authored text chunk boundaries, retained across line breaks.
 /// @param displacements Per-group authored inline shifts, applied after CSS line layout.
 /// @param exclusions Receives source-cluster hanging decisions for final single-line anchoring.
+/// @param glyphLines Optional per-run, per-retained-glyph visual line index output when wrapped.
 /// @return true if multiple lines were laid out. Tab-only changes return false.
 bool applyInlineSizeWrap(std::vector<TextRun>& runs, const components::ComputedTextComponent& text,
                          const TextLayoutParams& params, double measurePx, double lineHeightPx,
@@ -166,7 +168,8 @@ bool applyInlineSizeWrap(std::vector<TextRun>& runs, const components::ComputedT
                          const TextBackend* backend = nullptr,
                          std::span<const ChunkBoundary> chunks = {},
                          std::span<const InlineDisplacement> displacements = {},
-                         AnchorExclusions* exclusions = nullptr);
+                         AnchorExclusions* exclusions = nullptr,
+                         std::vector<std::vector<size_t>>* glyphLines = nullptr);
 
 /// Compute per-span baseline-shift in pixels, including OS/2 sub/super metrics
 /// and ancestor baseline-shift accumulation.

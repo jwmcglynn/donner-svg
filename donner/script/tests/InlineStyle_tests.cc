@@ -1,0 +1,134 @@
+#include "donner/script/InlineStyle.h"
+
+#include <gmock/gmock.h>
+#include <gtest/gtest.h>
+
+#include <cstddef>
+#include <cstdint>
+#include <string>
+#include <string_view>
+
+#include "donner/css/parser/DeclarationListParser.h"
+
+using testing::Eq;
+
+namespace donner::script {
+namespace {
+
+TEST(InlineStyleTest, KeepsTheDeclarationsInOrder) {
+  EXPECT_THAT(InlineStyle("FILL:red ; stroke : url( #a )").toText(),
+              Eq("fill: red; stroke: url(#a);"));
+}
+
+TEST(InlineStyleTest, LastDeclarationOfAPropertyApplies) {
+  EXPECT_THAT(InlineStyle("fill: red; stroke: blue; fill: green").toText(),
+              Eq("stroke: blue; fill: green;"));
+}
+
+/// The time limit of a script cannot interrupt the constructor.
+TEST(InlineStyleTest, WorkForManyPropertiesIsNotQuadratic) {
+  // The parser accepts no more declarations.
+  constexpr std::size_t kCount = css::parser::DeclarationListParser::kMaximumDeclarations;
+  std::string text;
+  for (const std::string_view value : {"1", "2"}) {
+    for (std::size_t i = 0; i < kCount / 2; ++i) {
+      text += "--p" + std::to_string(i) + ":" + std::string(value) + ";";
+    }
+  }
+  const std::uint64_t before = InlineStyle::NameComparisonsForTesting();
+  const InlineStyle style(text);
+  EXPECT_THAT(style.declarations(), testing::SizeIs(kCount / 2));
+  EXPECT_THAT(style.declarations().front().text, Eq("2"));
+  EXPECT_THAT(InlineStyle::NameComparisonsForTesting() - before, testing::Lt(100 * kCount));
+}
+
+TEST(InlineStyleTest, DeclarationWithoutAValueDoesNotApply) {
+  EXPECT_THAT(InlineStyle("stroke-dasharray: 4; stroke-dasharray: ;").toText(),
+              Eq("stroke-dasharray: 4;"));
+}
+
+TEST(InlineStyleTest, ImportantDeclarationApplies) {
+  EXPECT_THAT(InlineStyle("fill: red !important; fill: green").toText(),
+              Eq("fill: red !important;"));
+}
+
+TEST(InlineStyleTest, SetKeepsThePlaceOfTheProperty) {
+  InlineStyle style("fill: red; stroke: blue");
+  EXPECT_TRUE(style.set("Fill", " green ", true));
+  EXPECT_THAT(style.toText(), Eq("fill: green !important; stroke: blue;"));
+}
+
+TEST(InlineStyleTest, NamesOfCustomPropertiesAreCaseSensitive) {
+  InlineStyle style("--a: 1");
+  EXPECT_TRUE(style.set("--A", "2", false));
+  EXPECT_THAT(style.toText(), Eq("--a: 1; --A: 2;"));
+}
+
+TEST(InlineStyleTest, KeepsEscapedTextOfOtherProperties) {
+  InlineStyle style(R"(font-family: 'A"B', Two\ Words; --a\ b: 'c\\d')");
+  EXPECT_TRUE(style.set("fill", "red", false));
+  const std::string text = style.toText();
+  EXPECT_THAT(text, Eq(R"(font-family: "A\"B", Two\ Words; --a\ b: "c\\d"; fill: red;)"));
+  EXPECT_THAT(InlineStyle(text).toText(), Eq(text));
+}
+
+/// A space or a backslash at the end of a value must not reach the next declaration.
+TEST(InlineStyleTest, KeepsTheDeclarationAfterAnEscape) {
+  InlineStyle style("font-family: a\\ ; stroke: blue");
+  EXPECT_TRUE(style.set("fill", "red", false));
+  EXPECT_THAT(style.toText(), Eq("font-family: a\\ ; stroke: blue; fill: red;"));
+
+  InlineStyle backslash("fill: red; --a: \\");
+  EXPECT_TRUE(backslash.set("stroke", "blue", false));
+  EXPECT_THAT(backslash.toText(), Eq("fill: red; --a: \\\n; stroke: blue;"));
+  EXPECT_THAT(InlineStyle(backslash.toText()).toText(), Eq(backslash.toText()));
+}
+
+TEST(InlineStyleTest, KeepsRelativeUnits) {
+  EXPECT_THAT(InlineStyle("font-size: 2em").toText(), Eq("font-size: 2em;"));
+}
+
+/// A value cannot add another declaration or end the one that it belongs to.
+class InlineStyleInvalidTest : public testing::TestWithParam<std::string_view> {};
+
+TEST_P(InlineStyleInvalidTest, DoesNotChangeTheStyle) {
+  InlineStyle style("fill: red");
+  EXPECT_FALSE(style.set("fill", GetParam(), false));
+  EXPECT_THAT(style.toText(), Eq("fill: red;"));
+}
+
+INSTANTIATE_TEST_SUITE_P(Values, InlineStyleInvalidTest,
+                         testing::Values("blue; stroke: red", "blue;", "blue !important",
+                                         "not a color", "url(", "blue}", " ", "\t\n", "/**/"));
+
+TEST(InlineStyleTest, OnlyTheEmptyStringRemovesAProperty) {
+  InlineStyle style("fill: red; --a: 1; font-family: a; stroke-dasharray: 1");
+  EXPECT_FALSE(style.set("font-family", " ", false));
+  EXPECT_FALSE(style.set("stroke-dasharray", " ", false));
+  EXPECT_TRUE(style.set("fill", "", false));
+  EXPECT_THAT(style.toText(), Eq("--a: 1; font-family: a; stroke-dasharray: 1;"));
+}
+
+TEST(InlineStyleTest, CustomPropertyCanHaveABlankValue) {
+  InlineStyle style("--a: 1; fill: red");
+  EXPECT_TRUE(style.set("--a", " ", false));
+  EXPECT_THAT(style.toText(), Eq("--a: ; fill: red;"));
+  EXPECT_THAT(InlineStyle(style.toText()).toText(), Eq(style.toText()));
+}
+
+TEST(InlineStyleTest, RejectsNamesThatAreNotProperties) {
+  InlineStyle style("");
+  EXPECT_FALSE(style.set("not-a-property", "1", false));
+  EXPECT_FALSE(style.set("", "1", false));
+  EXPECT_FALSE(style.set("fill:red;stroke", "red", false));
+  EXPECT_THAT(style.toText(), Eq(""));
+}
+
+TEST(InlineStyleTest, ScriptNames) {
+  EXPECT_THAT(ScriptNameOfProperty("fill"), Eq("fill"));
+  EXPECT_THAT(ScriptNameOfProperty("stroke-width"), Eq("strokeWidth"));
+  EXPECT_THAT(ScriptNameOfProperty("marker-mid"), Eq("markerMid"));
+}
+
+}  // namespace
+}  // namespace donner::script

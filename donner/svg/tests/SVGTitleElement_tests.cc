@@ -61,8 +61,8 @@ TEST(SVGTitleElementTests, NotRenderedChangesNoPixels) {
   const AsciiImage withTitle = RendererTestUtils::renderToAsciiImage(R"(
     <svg width="16" height="16">
       <g>
-        <rect x="4" y="4" width="8" height="8" fill="white"/>
-        <title>A white square<circle cx="8" cy="8" r="6" fill="white"/></title>
+        <rect x="4" y="4" width="8" height="8" fill="black"/>
+        <title>A square<circle cx="8" cy="8" r="6" fill="black"/></title>
       </g>
     </svg>
   )");
@@ -70,12 +70,13 @@ TEST(SVGTitleElementTests, NotRenderedChangesNoPixels) {
   const AsciiImage withoutTitle = RendererTestUtils::renderToAsciiImage(R"(
     <svg width="16" height="16">
       <g>
-        <rect x="4" y="4" width="8" height="8" fill="white"/>
+        <rect x="4" y="4" width="8" height="8" fill="black"/>
       </g>
     </svg>
   )");
 
   EXPECT_EQ(withTitle.generated, withoutTitle.generated);
+  EXPECT_THAT(withoutTitle.generated, testing::HasSubstr("@"));
 }
 
 }  // namespace donner::svg

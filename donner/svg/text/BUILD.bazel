@@ -52,7 +52,12 @@ donner_cc_library(
 
 donner_cc_library(
     name = "text_backend",
-    hdrs = ["FontDataUtils.h"],
+    hdrs = [
+        "FontDataUtils.h",
+        "NonSpacing.h",
+        "OpenTypeBaseTable.h",
+        "VerticalOrientation.h",
+    ],
     visibility = ["//donner/svg:__subpackages__"],
     deps = [
         ":text_types",
@@ -433,6 +438,7 @@ donner_cc_library(
     deps = [
         ":bitmap_glyph_utils",
         ":cbdt_glyph",
+        ":grapheme_break",
         ":open_type_variations",
         ":sbix_glyph",
         ":text_backend",
@@ -456,6 +462,16 @@ donner_cc_fuzzer(
     name = "font_data_utils_fuzzer",
     srcs = ["tests/FontDataUtils_fuzzer.cc"],
     corpus = "tests/font_data_utils_corpus",
+    deps = [":text_backend"],
+)
+
+# Each seed is a whole `BASE` table, written by hand: every baseline tag in one `DFLT` script, the
+# three coordinate formats, script records without values, more tags than coordinates, and a table
+# that ends inside its last coordinate.
+donner_cc_fuzzer(
+    name = "open_type_base_table_fuzzer",
+    srcs = ["tests/OpenTypeBaseTable_fuzzer.cc"],
+    corpus = "tests/opentype_base_table_corpus",
     deps = [":text_backend"],
 )
 

@@ -103,21 +103,22 @@ TEST(SVGViewElementTests, AttributeEditsUpdateTypedValues) {
 TEST(SVGViewElementTests, NotRenderedChangesNoPixels) {
   const AsciiImage withView = RendererTestUtils::renderToAsciiImage(R"(
     <svg width="16" height="16">
-      <rect x="4" y="4" width="8" height="8" fill="white"/>
+      <rect x="4" y="4" width="8" height="8" fill="black"/>
       <view id="zoom" viewBox="4 4 8 8" preserveAspectRatio="none">
         <title>Zoomed</title>
-        <circle cx="8" cy="8" r="6" fill="white"/>
+        <circle cx="8" cy="8" r="6" fill="black"/>
       </view>
     </svg>
   )");
 
   const AsciiImage withoutView = RendererTestUtils::renderToAsciiImage(R"(
     <svg width="16" height="16">
-      <rect x="4" y="4" width="8" height="8" fill="white"/>
+      <rect x="4" y="4" width="8" height="8" fill="black"/>
     </svg>
   )");
 
   EXPECT_EQ(withView.generated, withoutView.generated);
+  EXPECT_THAT(withoutView.generated, testing::HasSubstr("@"));
 }
 
 }  // namespace donner::svg

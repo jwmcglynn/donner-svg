@@ -973,12 +973,14 @@ TEST_F(DonnerControllerTest, InlineLinkPastTheEndOfItsPathIsNotHit) {
 /// @test Links are found in vertical text, with glyphs set sideways or upright.
 TEST_F(DonnerControllerTest, InlineLinkInVerticalText) {
   DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
-  for (const std::string orientation : {"sideways", "upright"}) {
-    SCOPED_TRACE(orientation);
+  for (const std::string style : {"writing-mode: vertical-rl; text-orientation: sideways",
+                                  "writing-mode: vertical-rl; text-orientation: upright",
+                                  "writing-mode: sideways-rl", "writing-mode: sideways-lr"}) {
+    SCOPED_TRACE(style);
     SVGDocument document = ParseSVG(R"svg(
       <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 400">
-        <text id="t" x="100" y="20" font-size="20" style="writing-mode: vertical-rl;
-          text-orientation: )svg" + orientation +
+        <text id="t" x="200" y="200" font-size="20" style=")svg" +
+                                    style +
                                     R"svg(">HHH<a id="link" href="#x">HHH</a>HHH</text>
       </svg>)svg");
     DonnerController controller(document);
@@ -1327,6 +1329,36 @@ TEST_F(DonnerControllerTest, OverlappingSpansFollowTheirOwnClips) {
   DonnerController controller(document);
   EXPECT_THAT(LinkIdAt(controller, CharacterPoint(document, "#above", 0)), Optional(Eq("above")));
   EXPECT_THAT(LinkIdAt(controller, CharacterPoint(document, "#above", 1)), Optional(Eq("below")));
+}
+
+// --- Geometry of a <use> occurrence ---
+
+/// @test The geometry of an occurrence is placed in document coordinates, like its bounds. The root
+/// `viewBox` and the root `transform` are not part of it.
+TEST_F(DonnerControllerTest, OccurrenceGeometryIsInDocumentCoordinates) {
+  SVGDocument document = ParseSVG(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="200" height="200" viewBox="0 0 100 100"
+         transform="translate(7 9)">
+      <defs><rect id="r" x="10" y="10" width="20" height="10"/></defs>
+      <use id="u" href="#r" x="5" y="3" transform="scale(2)"/>
+    </svg>)svg");
+  const std::optional<SVGElement> rect = document.querySelector("#r");
+  const std::optional<SVGElement> use = document.querySelector("#u");
+  ASSERT_THAT(rect, testing::Ne(std::nullopt));
+  ASSERT_THAT(use, testing::Ne(std::nullopt));
+  const std::vector<SVGElement> elements = {*rect};
+  DonnerController controller(document);
+
+  const auto geometries =
+      controller.occurrenceGeometries(use->cast<SVGGraphicsElement>(), elements);
+  ASSERT_THAT(geometries, ElementsAre(testing::SizeIs(1u)));
+  const DonnerController::OccurrenceGeometry& geometry = geometries[0][0];
+  EXPECT_THAT(geometry.worldFromGeometry, TransformIs(2.0, 0.0, 0.0, 2.0, 10.0, 6.0));
+
+  const auto bounds = controller.occurrenceWorldBounds(use->cast<SVGGraphicsElement>(), elements);
+  const auto expectedBounds = BoxEq(Vector2d(30, 26), Vector2d(70, 46));
+  EXPECT_THAT(bounds, ElementsAre(Optional(expectedBounds)));
+  EXPECT_THAT(geometry.pathLocal.transformedBounds(geometry.worldFromGeometry), expectedBounds);
 }
 
 }  // namespace donner::svg
