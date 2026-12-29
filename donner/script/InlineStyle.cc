@@ -12,6 +12,11 @@ namespace donner::script {
 
 namespace {
 
+std::uint64_t& NameComparisons() {
+  thread_local std::uint64_t comparisons = 0;
+  return comparisons;
+}
+
 InlineStyle::Declaration FromCss(const css::Declaration& declaration) {
   return {declaration.name, css::SerializeComponentValues(declaration.values),
           declaration.important};
@@ -41,6 +46,7 @@ InlineStyle::InlineStyle(std::string_view attribute) {
     if (!IsKept(declaration)) {
       continue;
     }
+    NameComparisons() += 2 * declarations_.size();
     const Declaration* existing = find(declaration.name);
     if (existing == nullptr || declaration.important || !existing->isImportant) {
       remove(declaration.name);
@@ -87,6 +93,10 @@ bool InlineStyle::remove(std::string_view name) {
   return std::erase_if(declarations_, [&normalized](const Declaration& declaration) {
            return declaration.name == normalized;
          }) != 0;
+}
+
+std::uint64_t InlineStyle::NameComparisonsForTesting() {
+  return NameComparisons();
 }
 
 std::string InlineStyle::toText() const {

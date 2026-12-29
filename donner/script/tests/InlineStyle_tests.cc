@@ -3,6 +3,8 @@
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
+#include <cstddef>
+#include <cstdint>
 #include <string>
 #include <string_view>
 
@@ -19,6 +21,22 @@ TEST(InlineStyleTest, KeepsTheDeclarationsInOrder) {
 TEST(InlineStyleTest, LastDeclarationOfAPropertyApplies) {
   EXPECT_THAT(InlineStyle("fill: red; stroke: blue; fill: green").toText(),
               Eq("stroke: blue; fill: green;"));
+}
+
+/// The time limit of a script cannot interrupt the constructor.
+TEST(InlineStyleTest, WorkForManyPropertiesIsNotQuadratic) {
+  constexpr std::size_t kCount = 20'000;
+  std::string text;
+  for (const std::string_view value : {"1", "2"}) {
+    for (std::size_t i = 0; i < kCount / 2; ++i) {
+      text += "--p" + std::to_string(i) + ":" + std::string(value) + ";";
+    }
+  }
+  const std::uint64_t before = InlineStyle::NameComparisonsForTesting();
+  const InlineStyle style(text);
+  EXPECT_THAT(style.declarations(), testing::SizeIs(kCount / 2));
+  EXPECT_THAT(style.declarations().front().text, Eq("2"));
+  EXPECT_THAT(InlineStyle::NameComparisonsForTesting() - before, testing::Lt(100 * kCount));
 }
 
 TEST(InlineStyleTest, DeclarationWithoutAValueDoesNotApply) {
