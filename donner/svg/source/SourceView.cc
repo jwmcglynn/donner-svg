@@ -775,10 +775,12 @@ bool ContainsDoctype(std::string_view source) {
 }
 
 bool HasMisplacedDoctype(const SourceViewImpl& impl) {
-  return !impl.doctypeDeclaration.empty() && impl.lengthsValid &&
-         std::string_view(impl.sourceText)
-                 .substr(0, impl.prologBytes)
-                 .find(impl.doctypeDeclaration) == std::string_view::npos;
+  if (impl.doctypeDeclaration.empty() || !impl.lengthsValid) {
+    return false;
+  }
+  const std::optional<ByteRange> range =
+      ParsedDoctypeRange(impl.registry(), impl.sourceText.size());
+  return !range.has_value() || range->first >= impl.prologBytes;
 }
 
 bool MightMentionDoctype(std::string_view fragment) {
