@@ -3594,12 +3594,22 @@ bool RenderingContext::HitGeometry::contains(const Vector2d& point, const Path* 
 }
 
 namespace {
+/// Whether the fill of content painted with \p properties receives pointer events.
+bool HitTestsFill(const HitTestConfig& config, const PropertyRegistry& properties) {
+  return config.testFill &&
+         (!config.requirePaintedFill || properties.fill.get().value() != PaintServer::None());
+}
+
+/// Whether the stroke of content painted with \p properties receives pointer events.
+bool HitTestsStroke(const HitTestConfig& config, const PropertyRegistry& properties) {
+  return config.testStroke &&
+         (!config.requirePaintedStroke || properties.stroke.get().value() != PaintServer::None());
+}
+
 void ConfigureHitPaint(Registry& registry, Entity entity, const ComputedStyleComponent& style,
                        const HitTestConfig& config, RenderingContext::HitGeometry& geometry) {
-  const bool fillPainted = style.properties()->fill.get().value() != PaintServer::None();
-  const bool strokePainted = style.properties()->stroke.get().value() != PaintServer::None();
-  geometry.testFill = config.testFill && (!config.requirePaintedFill || fillPainted);
-  geometry.testStroke = config.testStroke && (!config.requirePaintedStroke || strokePainted);
+  geometry.testFill = HitTestsFill(config, *style.properties());
+  geometry.testStroke = HitTestsStroke(config, *style.properties());
   const EntityHandle handle(registry, entity);
   if (geometry.testStroke) {
     geometry.stroke = SolidStrokeStyle(
@@ -4526,7 +4536,10 @@ const ComputedTextComponent* TextOwnedByDescendants(EntityHandle textRoot) {
 }
 
 /// Whether text owned by \p entity receives pointer events under its own computed style.
-bool TextReceivesPointerEvents(Registry& registry, Entity entity) {
+/// \p pseudoStyle is the style that a `::first-line` or `::first-letter` rule paints the text with,
+/// or null if the text has the style of \p entity.
+bool TextReceivesPointerEvents(Registry& registry, Entity entity,
+                               const PropertyRegistry* pseudoStyle) {
   ParseWarningSink sink = ParseWarningSink::Disabled();
   const auto& style = StyleSystem().computeStyle(EntityHandle(registry, entity), sink);
   const PointerEvents pointerEvents = style.properties()->pointerEvents.get().value();
@@ -4541,9 +4554,8 @@ bool TextReceivesPointerEvents(Registry& registry, Entity entity) {
       style.properties()->visibility.get().value() != Visibility::Visible) {
     return false;
   }
-  RenderingContext::HitGeometry geometry;
-  ConfigureHitPaint(registry, entity, style, config, geometry);
-  return geometry.testFill || geometry.testStroke;
+  const PropertyRegistry& paint = pseudoStyle != nullptr ? *pseudoStyle : *style.properties();
+  return HitTestsFill(config, paint) || HitTestsStroke(config, paint);
 }
 
 /// Decides for one point which of the elements that have a character cell there are hit.
@@ -4554,8 +4566,9 @@ public:
       : registry_(registry), textRoot_(textRoot), point_(point) {}
 
   /// Whether text owned by \p content receives pointer events and is not clipped away.
-  bool accepts(Entity content) {
-    return content != entt::null && TextReceivesPointerEvents(registry_, content) &&
+  /// \p pseudoStyle is the pseudo-element style that paints the text, or null if it has none.
+  bool accepts(Entity content, const PropertyRegistry* pseudoStyle) {
+    return content != entt::null && TextReceivesPointerEvents(registry_, content, pseudoStyle) &&
            isInsideClips(content);
   }
 
@@ -4621,11 +4634,12 @@ Entity RenderingContext::textContentAt(Entity hit, [[maybe_unused]] const Vector
   const Transform2d entityFromDocumentTransform =
       LayoutSystem().getEntityFromWorldTransform(EntityHandle(registry_, hit)).inverse();
   TextHitFilter filter(registry_, hit, point);
-  for (const Entity source : textEngine->textSourcesAtPosition(
+  for (const TextEngine::TextHit& textHit : textEngine->textSourcesAtPosition(
            textRoot, entityFromDocumentTransform.transformPosition(point),
            instanceStyles ? &*instanceStyles : nullptr)) {
-    const Entity content = instanceStyles ? instanceStyles->styleEntityFor(source) : source;
-    if (filter.accepts(content)) {
+    const Entity content =
+        instanceStyles ? instanceStyles->styleEntityFor(textHit.source) : textHit.source;
+    if (filter.accepts(content, textHit.pseudoStyle.get())) {
       return content;
     }
   }

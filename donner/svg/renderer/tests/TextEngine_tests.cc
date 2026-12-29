@@ -8785,10 +8785,11 @@ struct StretchedPathText {
   std::vector<std::string> linksAt(const Vector2d& point,
                                    std::size_t maximumWork = TextEngine::kMaximumCellHitTestWork) {
     std::vector<std::string> result;
-    for (const Entity source : engine.textSourcesAtPosition(root, point, nullptr, maximumWork)) {
+    for (const TextEngine::TextHit& hit :
+         engine.textSourcesAtPosition(root, point, nullptr, maximumWork)) {
       for (const std::string_view id : {"stretched", "below", "above"}) {
         const auto link = document.querySelector("#" + std::string(id));
-        if (link && isInside(source, link->unsafeEntityHandle().entity())) {
+        if (link && isInside(hit.source, link->unsafeEntityHandle().entity())) {
           result.emplace_back(id);
         }
       }
@@ -8940,7 +8941,8 @@ TEST(TextEngineTest, StretchedPathCharactersAreHitNearTheirCellCorners) {
           const auto point = text.cellPoint(run, glyph, along, across);
           ASSERT_THAT(point, testing::Optional(_));
           EXPECT_THAT(text.engine.textSourcesAtPosition(text.root, *point),
-                      ElementsAre(text.sourceOfRun(runIndex)))
+                      ElementsAre(testing::Field("source", &TextEngine::TextHit::source,
+                                                 text.sourceOfRun(runIndex))))
               << "glyph " << glyphCount << " at " << along << ", " << across << ": " << *point;
         }
         ++glyphCount;

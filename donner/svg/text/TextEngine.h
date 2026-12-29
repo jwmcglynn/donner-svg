@@ -412,9 +412,18 @@ public:
   /// Return the character index at the given point for the text subtree rooted at \p handle.
   long getCharNumAtPosition(EntityHandle handle, const Vector2d& point) const;
 
+  /// Text that \ref textSourcesAtPosition finds at a point.
+  struct TextHit {
+    Entity source = entt::null;  ///< Authored text content element that owns the characters.
+    /// Style that a `::first-line` or `::first-letter` rule gives the characters, or null if they
+    /// have the style of their element.
+    std::shared_ptr<const PropertyRegistry> pseudoStyle;
+  };
+
   /// Return the elements whose own text has a character cell at a point, topmost first. A cell
   /// spans the character's advance and its font's ascent and descent, so spaces and the areas
-  /// around the ink count, while added `letter-spacing` and `word-spacing` do not.
+  /// around the ink count, while added `letter-spacing` and `word-spacing` do not. The characters
+  /// of a ligature across the boundary of two elements divide its cell equally.
   ///
   /// Cells on a path with `method="stretch"` are warped to test them. The search ends when this
   /// takes more than \p maximumWork. The result then has only the elements found until then,
@@ -423,8 +432,8 @@ public:
   /// @param point Point in the text root's local coordinates.
   /// @param styleContext Style mapping of a rendered `<use>` instance; null for authored text.
   /// @param maximumWork Limit on the path commands of the warped cells.
-  /// @return Authored source entities, one for each text span found at \p point.
-  std::vector<Entity> textSourcesAtPosition(
+  /// @return One entry for each text span found at \p point.
+  std::vector<TextHit> textSourcesAtPosition(
       EntityHandle handle, const Vector2d& point, const TextStyleContext* styleContext = nullptr,
       std::size_t maximumWork = kMaximumCellHitTestWork) const;
 

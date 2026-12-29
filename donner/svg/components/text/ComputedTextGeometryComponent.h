@@ -97,6 +97,20 @@ struct ComputedTextGeometryComponent {
   /// the line wraps, so the runs can outnumber the spans of \ref ComputedTextComponent.
   std::vector<entt::entity> sourceEntityByRun;
 
+  /// Characters of one layout run in a glyph cluster that several runs share. A ligature across the
+  /// boundary of two elements gives its glyph to the first run and none to the second.
+  struct SharedClusterPart {
+    std::size_t glyphRun = 0;      ///< Run that has the glyphs of the cluster.
+    std::size_t clusterStart = 0;  ///< Byte offset of the cluster, the last one of \ref glyphRun.
+    std::size_t ownerRun = 0;      ///< Run that has the characters of this part.
+    std::size_t endCharacter = 0;  ///< Number of characters in the cluster up to this part's end.
+    bool rightToLeft = false;      ///< Whether the text of the cluster goes from right to left.
+  };
+
+  /// Parts of the shared clusters, ordered by \ref SharedClusterPart::glyphRun and then in logical
+  /// order. The first part of each cluster belongs to the run with the glyphs.
+  std::vector<SharedClusterPart> sharedClusterParts;
+
   /// Bounds of each character cell in runs on a path with `method="stretch"`, indexed by run and
   /// then by glyph. Other runs have no entries. A glyph without a cell on the path has no bounds.
   std::vector<std::vector<std::optional<Box2d>>> stretchedCellBounds;
