@@ -188,6 +188,7 @@ bool IsStillHeld(const Registry& registry, Entity root) {
 
 /// Free the tree of \p root, which has a \ref CreatedRootComponent, unless something holds it.
 void CollectCreatedRoot(Registry& registry, SVGDocumentContext& context, Entity root) {
+  ++context.detachedNodeState().checkedRoots;
   if (!IsStillDetachedRoot(registry, root) ||
       !registry.all_of<donner::components::TreeComponent>(root) ||
       SubtreeContains(registry, root, context.rootEntity)) {
@@ -295,6 +296,7 @@ DetachedNodeDiagnostics NodeLifetimeCollector::Diagnostics(Registry& registry) {
   result.maxRetainedSnapshotOrObserverEpoch = detachedNodeState.maxRetainedSnapshotOrObserverEpoch;
   result.collectedInLastPass = detachedNodeState.lastCollectedRoots.size();
   result.isCollecting = detachedNodeState.isCollecting;
+  result.checkedDetachedRoots = detachedNodeState.checkedRoots;
   return result;
 }
 
@@ -325,6 +327,7 @@ void NodeLifetimeCollector::Collect(Registry& registry) {
   remainingRoots.reserve(detachedNodeState.detachedRoots.size());
 
   for (Entity root : detachedNodeState.detachedRoots) {
+    ++detachedNodeState.checkedRoots;
     if (!IsStillDetachedRoot(registry, root)) {
       continue;
     }

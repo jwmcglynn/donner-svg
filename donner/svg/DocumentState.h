@@ -206,6 +206,7 @@ struct DetachedNodeDiagnostics {
   std::uint64_t maxRetainedSnapshotOrObserverEpoch = 0;  ///< Future epoch retention high-water.
   std::size_t collectedInLastPass = 0;                   ///< Roots destroyed in the last pass.
   bool isCollecting = false;                             ///< True while collection is active.
+  std::uint64_t checkedDetachedRoots = 0;  ///< How often a pass looked at a detached root.
 };
 
 /// Summary of document access and lock state.
@@ -245,6 +246,7 @@ struct DetachedNodeState {
   std::vector<Entity> lastRetainedBySnapshotOrObserverEpochs;  ///< Roots skipped by epochs.
   std::uint64_t maxRetainedSnapshotOrObserverEpoch = 0;        ///< Max retaining epoch.
   bool isCollecting = false;                                   ///< Reentrancy guard for collection.
+  std::uint64_t checkedRoots = 0;  ///< How often a pass looked at a detached root.
   bool collectionPutOff = false;  ///< Whether a queued root could not be checked when it should be.
 
   /**
@@ -258,6 +260,7 @@ struct DetachedNodeState {
     }
 
     for (Entity root : detachedRoots) {
+      ++checkedRoots;
       if (root == detachedRoot) {
         return;
       }
@@ -277,6 +280,7 @@ struct DetachedNodeState {
     }
 
     for (auto it = detachedRoots.begin(); it != detachedRoots.end();) {
+      ++checkedRoots;
       if (*it == detachedRoot) {
         it = detachedRoots.erase(it);
       } else {
@@ -294,6 +298,7 @@ struct DetachedNodeState {
     result.maxRetainedSnapshotOrObserverEpoch = maxRetainedSnapshotOrObserverEpoch;
     result.collectedInLastPass = lastCollectedRoots.size();
     result.isCollecting = isCollecting;
+    result.checkedDetachedRoots = checkedRoots;
     return result;
   }
 };

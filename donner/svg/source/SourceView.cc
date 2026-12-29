@@ -1497,6 +1497,10 @@ void SourceView::resetBytesReadForTesting() {
   impl_->bytesRead = 0;
 }
 
+std::uint64_t SourceView::siblingsVisitedForTesting() const {
+  return impl_->siblingsVisited;
+}
+
 bool SourceView::verifyLengthSumsForTesting() const {
   return VerifyNodeLengthSums(impl_->registry(), impl_->rootEntity());
 }

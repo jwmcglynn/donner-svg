@@ -282,6 +282,7 @@ std::optional<std::size_t> WalkPreviousSiblingsOffset(const Registry& registry, 
     if (!IsXmlSourceEntity(registry, sibling)) {
       continue;
     }
+    ++pending.siblingsVisited;
     const auto sibLengths = WorkingLengths(registry, pending, sibling);
     if (!sibLengths.has_value()) {
       return std::nullopt;
@@ -309,6 +310,7 @@ std::optional<std::size_t> WorkingOffsetWithinParent(const Registry& registry, P
   }
   std::size_t offset = parentLengths.openingTagBytes;
   for (const Entity sibling : pending.workingChildren[parent]) {
+    ++pending.siblingsVisited;
     if (sibling == cur) {
       return offset;
     }
@@ -1394,6 +1396,7 @@ Expected<void, DomError> CheckRemoveNode(SourceViewImpl& impl, Pending& pending,
   if (pending.trackWorkingChildren) {
     auto& kids =
         const_cast<std::vector<Entity>&>(WorkingChildren(impl.registry(), pending, parent));
+    pending.siblingsVisited += kids.size();
     std::erase(kids, child);
   }
   pending.removedChildren.insert(child);
@@ -1802,6 +1805,7 @@ Expected<void, DomError> SourceViewImpl::checkChanges(std::vector<TreeChange>& g
       return ok;
     }
   }
+  siblingsVisited += pending.siblingsVisited;
   if (ExceedsMaxSourceSize(*this, pending)) {
     return Refuse("Edit exceeds maximum configured source size");
   }

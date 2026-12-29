@@ -294,6 +294,9 @@ public:
   [[nodiscard]] std::uint64_t bytesReadForTesting() const;
   /// Testing helper: reset the bytes-read counter.
   void resetBytesReadForTesting();
+  /// Testing helper: how often tree changes looked at a sibling one by one to find a place in the
+  /// source.
+  [[nodiscard]] std::uint64_t siblingsVisitedForTesting() const;
   /// Testing helper: verify every attached node's length matches tags + children sum.
   [[nodiscard]] bool verifyLengthSumsForTesting() const;
 
