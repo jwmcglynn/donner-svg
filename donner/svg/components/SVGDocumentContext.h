@@ -6,7 +6,6 @@
 #include <functional>
 #include <optional>
 #include <string_view>
-#include <unordered_set>
 #include <vector>
 
 #include "donner/base/EcsRegistry.h"
@@ -192,10 +191,6 @@ public:
   /// accepted incremental source edit.
   std::optional<ParseDiagnostic> lastModelHookDiagnostic;
 
-  /// Entities whose typed/presentation attributes were cleared because their attribute payload
-  /// exceeded the document parsed-payload budget.
-  std::unordered_set<Entity> overAttributeBudgetEntities;
-
   /**
    * Get the entity with the given ID, using the internal id-to-entity mapping.
    *
@@ -238,6 +233,11 @@ public:
 
   /// Acquire write access to the backing document.
   DocumentWriteAccess writeAccess() const { return getSharedDocumentState()->write(); }
+
+  /// Acquire write access to the backing document for changes that count as one revision.
+  DocumentMutationBatch mutationBatch() const {
+    return DocumentMutationBatch(*getSharedDocumentState());
+  }
 
   /// Get detached-node collection state for the backing document.
   DetachedNodeState& detachedNodeState() const {

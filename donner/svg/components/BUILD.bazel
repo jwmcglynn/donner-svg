@@ -104,6 +104,7 @@ donner_cc_library(
 donner_cc_library(
     name = "components_core",
     srcs = [
+        "AttributePayload.cc",
         "ConditionalProcessingComponent.cc",
         "DocumentMedia.cc",
         "NodeLifetimeCollector.cc",
@@ -112,6 +113,7 @@ donner_cc_library(
         "TreeMutation.cc",
     ],
     hdrs = [
+        "AttributePayload.h",
         "ClassComponent.h",
         "ComputedClipPathsComponent.h",
         "ConditionalProcessingComponent.h",

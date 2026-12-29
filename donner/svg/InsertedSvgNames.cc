@@ -19,7 +19,7 @@
 #include "donner/base/xml/components/TreeComponent.h"
 #include "donner/base/xml/components/XMLDocumentContext.h"
 #include "donner/base/xml/components/XMLNamespaceContext.h"
-#include "donner/svg/ElementAttributeEdit.h"
+#include "donner/svg/components/AttributePayload.h"
 #include "donner/svg/components/ElementTypeComponent.h"
 #include "donner/svg/components/ParsedPayloadResourceBudget.h"
 #include "donner/svg/components/SVGDocumentContext.h"
@@ -338,7 +338,7 @@ private:
       return Refuse("Element exceeds maximum attributes-per-element limit");
     }
 
-    const std::optional<std::size_t> bytes = AttributePayloadBytes(node);
+    const std::optional<std::size_t> bytes = components::AttributePayloadBytes(node);
     if (!bytes) {
       budget.recordRejection();
     }

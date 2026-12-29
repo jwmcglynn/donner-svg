@@ -19,6 +19,7 @@
 #include "donner/svg/ElementFactory.h"
 #include "donner/svg/SVGStyleElement.h"
 #include "donner/svg/UseReference.h"
+#include "donner/svg/components/AttributePayload.h"
 #include "donner/svg/components/ClassComponent.h"
 #include "donner/svg/components/ConditionalProcessingComponent.h"
 #include "donner/svg/components/DescriptiveTextComponent.h"
@@ -90,8 +91,8 @@ using AuthoredComponents = entt::type_list<
     components::HyperlinkComponent, components::IdComponent, components::ImageComponent,
     components::LightSourceComponent, components::LineComponent,
     components::LinearGradientComponent, components::MPathComponent, components::MarkerComponent,
-    components::MaskComponent, components::PathComponent, components::PathLengthComponent,
-    components::PatternComponent, components::PolyComponent,
+    components::MaskComponent, components::NoAttributeRoomTag, components::PathComponent,
+    components::PathLengthComponent, components::PatternComponent, components::PolyComponent,
     components::PreserveAspectRatioComponent, components::RadialGradientComponent,
     components::RectComponent, components::RenderingBehaviorComponent,
     components::SetAnimationComponent, components::SizedElementComponent, components::StopComponent,

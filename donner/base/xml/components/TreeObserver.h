@@ -6,7 +6,6 @@
 #include <functional>
 #include <memory>
 #include <optional>
-#include <span>
 #include <vector>
 
 #include "donner/base/DomError.h"
@@ -188,10 +187,6 @@ struct TreeModelHooks {
 
   /// Applies a validated element replacement moving children from \p oldElement to \p newElement.
   std::function<void(EntityHandle oldElement, EntityHandle newElement)> onReplaceElement;
-
-  /// Called once when all changes of an edit are made. \p changes is empty for an attribute that is
-  /// changed without \ref ExecuteTreeChanges.
-  std::function<void(std::span<const TreeChange> changes)> afterChanges;
 
   /// Raises the document mutation revision once after a non-empty group commits.
   std::function<void(EntityHandle anchor)> bumpRevision;

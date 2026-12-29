@@ -23,7 +23,6 @@
 #include "donner/base/xml/components/XMLNamespaceContext.h"
 #include "donner/base/xml/internal/XMLDocumentRegistry.h"
 #include "donner/css/selectors/SelectorMatchOptions.h"
-#include "donner/svg/ElementAttributeEdit.h"
 #include "donner/svg/ElementClone.h"
 #include "donner/svg/ElementFactory.h"
 #include "donner/svg/ElementText.h"
@@ -31,6 +30,7 @@
 #include "donner/svg/SVGDocument.h"
 #include "donner/svg/SVGQuerySelector.h"
 #include "donner/svg/UseReference.h"
+#include "donner/svg/components/AttributePayload.h"
 #include "donner/svg/components/ClassComponent.h"
 #include "donner/svg/components/ConditionalProcessingComponent.h"
 #include "donner/svg/components/CurrentView.h"
@@ -1473,7 +1473,8 @@ std::optional<std::size_t> PayloadBytesWithStyle(const SVGElement& element,
                                                  const ElementAnchor& handle,
                                                  const RcString& style) {
   return components::IsEntityAttachedToDocument(*handle.registry(), handle.entity())
-             ? ProspectiveAttributePayloadBytes(element, xml::XMLQualifiedNameRef("style"), style)
+             ? components::AttributePayloadBytes(element.entityHandle(),
+                                                 xml::XMLQualifiedNameRef("style"), style)
              : std::make_optional<std::size_t>(0);
 }
 
@@ -2346,7 +2347,8 @@ void RemoveElementWithModelHook(EntityHandle parent, EntityHandle child) {
 
 Expected<void, DomError> SVGElement::insertBefore(const SVGElement& newNode,
                                                   std::optional<SVGElement> referenceNode) {
-  [[maybe_unused]] DocumentWriteAccess access = handle_.writeAccess();
+  const DocumentWriteAccess access = handle_.writeAccess();
+  const DocumentMutationBatch mutation(access.documentState());
   if (std::optional<DomError> error = ValidateCanInsert(*this, newNode, referenceNode)) {
     return Unexpected(std::move(*error));
   }
@@ -2383,7 +2385,8 @@ Expected<void, DomError> SVGElement::insertBefore(const SVGElement& newNode,
 }
 
 Expected<void, DomError> SVGElement::appendChild(const SVGElement& child) {
-  [[maybe_unused]] DocumentWriteAccess access = handle_.writeAccess();
+  const DocumentWriteAccess access = handle_.writeAccess();
+  const DocumentMutationBatch mutation(access.documentState());
   if (std::optional<DomError> error = ValidateCanInsert(*this, child, std::nullopt)) {
     return Unexpected(std::move(*error));
   }
@@ -2447,7 +2450,8 @@ Expected<void, DomError> ReplaceChildWithObserver(SVGDocument& document, EntityH
 
 Expected<void, DomError> SVGElement::replaceChild(const SVGElement& newChild,
                                                   const SVGElement& oldChild) {
-  [[maybe_unused]] DocumentWriteAccess access = handle_.writeAccess();
+  const DocumentWriteAccess access = handle_.writeAccess();
+  const DocumentMutationBatch mutation(access.documentState());
   if (std::optional<DomError> error = ValidateCanInsert(*this, newChild, oldChild)) {
     return Unexpected(std::move(*error));
   }

@@ -10,6 +10,7 @@
 #include "donner/base/xml/components/TreeMutationContext.h"
 #include "donner/base/xml/components/XMLDocumentContext.h"
 #include "donner/base/xml/components/XMLValueComponent.h"
+#include "donner/svg/components/AttributePayload.h"
 #include "donner/svg/components/CurrentView.h"
 #include "donner/svg/components/DescriptiveTextComponent.h"
 #include "donner/svg/components/DirtyFlagsComponent.h"
@@ -99,13 +100,15 @@ void BumpMutationRevision(EntityHandle handle) {
   }
 }
 
-std::optional<DocumentWriteAccess> AcquireWriteAccess(EntityHandle handle) {
+/// Get write access for one change of the tree, which counts as one revision unless it is a part of
+/// a larger change.
+std::optional<DocumentMutationBatch> BeginChange(EntityHandle handle) {
   auto* context = handle.registry()->ctx().find<components::SVGDocumentContext>();
   if (context == nullptr) {
     return std::nullopt;
   }
 
-  return context->writeAccess();
+  return context->mutationBatch();
 }
 
 template <typename Func>
@@ -157,6 +160,9 @@ void MarkAttachedSubtree(EntityHandle root) {
       }
     }
     lifetime.markAttached();
+    if (node.all_of<ElementTypeComponent>()) {
+      (void)ReserveAttributes(node);
+    }
   });
   UpdateCurrentViewInSubtree(root);
 }
@@ -678,7 +684,7 @@ void CheckReferenceChild(EntityHandle parent, EntityHandle referenceNode) {
 }  // namespace
 
 void TreeMutation::SetValue(EntityHandle node, const RcStringOrRef& value) {
-  [[maybe_unused]] std::optional<DocumentWriteAccess> access = AcquireWriteAccess(node);
+  [[maybe_unused]] const std::optional<DocumentMutationBatch> change = BeginChange(node);
   SetTextIsCurrent(node, false);
   if (const auto* current = node.try_get<donner::xml::components::XMLValueComponent>();
       current && std::string_view(current->value) == std::string_view(value)) {
@@ -713,7 +719,7 @@ void TreeMutation::InsertBefore(EntityHandle parent, EntityHandle newNode,
                                 EntityHandle referenceNode) {
   CheckCanInsert(parent, newNode);
   CheckReferenceChild(parent, referenceNode);
-  [[maybe_unused]] std::optional<DocumentWriteAccess> access = AcquireWriteAccess(parent);
+  [[maybe_unused]] const std::optional<DocumentMutationBatch> change = BeginChange(parent);
 
   const Entity oldParent = ParentOf(newNode);
   const bool movingTextNode = IsTextDataNode(newNode);
@@ -732,7 +738,7 @@ void TreeMutation::InsertBefore(EntityHandle parent, EntityHandle newNode,
 
 void TreeMutation::AppendChild(EntityHandle parent, EntityHandle child) {
   CheckCanInsert(parent, child);
-  [[maybe_unused]] std::optional<DocumentWriteAccess> access = AcquireWriteAccess(parent);
+  [[maybe_unused]] const std::optional<DocumentMutationBatch> change = BeginChange(parent);
 
   const Entity oldParent = ParentOf(child);
   const bool movingTextNode = IsTextDataNode(child);
@@ -754,7 +760,7 @@ void TreeMutation::ReplaceChild(EntityHandle parent, EntityHandle newChild, Enti
   CheckSameRegistry(parent, oldChild);
   UTILS_RELEASE_ASSERT_MSG(ParentOf(oldChild) == parent.entity(),
                            "oldChild must be a child of parent");
-  [[maybe_unused]] std::optional<DocumentWriteAccess> access = AcquireWriteAccess(parent);
+  [[maybe_unused]] const std::optional<DocumentMutationBatch> change = BeginChange(parent);
 
   const Entity oldParent = ParentOf(newChild);
   const bool movingTextNode = IsTextDataNode(newChild);
@@ -796,7 +802,7 @@ void TreeMutation::RemoveChild(EntityHandle parent, EntityHandle child) {
   CheckValid(child, "child is invalid");
   CheckSameRegistry(parent, child);
   UTILS_RELEASE_ASSERT_MSG(ParentOf(child) == parent.entity(), "child must be a child of parent");
-  [[maybe_unused]] std::optional<DocumentWriteAccess> access = AcquireWriteAccess(parent);
+  [[maybe_unused]] const std::optional<DocumentMutationBatch> change = BeginChange(parent);
 
   const auto left = NodeLifetimeCollector::NeighborInDetachedTree(child);
   parent.get<donner::components::TreeComponent>().removeChild(*parent.registry(), child.entity());
@@ -811,7 +817,7 @@ void TreeMutation::RemoveChild(EntityHandle parent, EntityHandle child) {
 
 void TreeMutation::Remove(EntityHandle entity) {
   CheckValid(entity, "entity is invalid");
-  [[maybe_unused]] std::optional<DocumentWriteAccess> access = AcquireWriteAccess(entity);
+  [[maybe_unused]] const std::optional<DocumentMutationBatch> change = BeginChange(entity);
 
   const Entity parentEntity = ParentOf(entity);
   if (parentEntity == entt::null) {
@@ -836,7 +842,7 @@ void TreeMutation::ReplaceElementKeepingChildren(EntityHandle oldElement, Entity
   CheckSameRegistry(oldElement, newElement);
   UTILS_RELEASE_ASSERT_MSG(oldElement.entity() != newElement.entity(),
                            "Cannot replace an element with itself");
-  [[maybe_unused]] std::optional<DocumentWriteAccess> access = AcquireWriteAccess(oldElement);
+  [[maybe_unused]] const std::optional<DocumentMutationBatch> change = BeginChange(oldElement);
 
   Registry& reg = *oldElement.registry();
   auto& oldTree = oldElement.get<donner::components::TreeComponent>();

@@ -1,9 +1,7 @@
 #pragma once
 /// @file
 
-#include <cstddef>
 #include <optional>
-#include <string_view>
 
 #include "donner/base/EcsRegistry.h"
 #include "donner/base/ParseDiagnostic.h"
@@ -26,26 +24,5 @@ class SVGElement;
  */
 std::optional<ParseDiagnostic> ApplyEditedTypedAttribute(const SVGElement& element,
                                                          const xml::XMLQualifiedNameRef& name);
-
-/**
- * Estimate retained parsed-payload bytes for \p element if \p editedName is set to \p newValue
- * (or removed when \c std::nullopt). Returns \c std::nullopt on size overflow or missing attribute
- * storage.
- *
- * @param element Element whose attributes are measured.
- * @param editedName Qualified name of the attribute being added, replaced, or removed.
- * @param newValue Replacement attribute value, or \c std::nullopt for removal.
- */
-std::optional<std::size_t> ProspectiveAttributePayloadBytes(
-    const SVGElement& element, const xml::XMLQualifiedNameRef& editedName,
-    std::optional<std::string_view> newValue);
-
-/**
- * Estimate retained parsed-payload bytes for the attributes that \p handle has now, with the same
- * weights as \ref ProspectiveAttributePayloadBytes. Returns \c std::nullopt on size overflow.
- *
- * @param handle Element whose attributes are measured.
- */
-std::optional<std::size_t> AttributePayloadBytes(EntityHandle handle);
 
 }  // namespace donner::svg
