@@ -757,6 +757,15 @@ std::string ExtractParsedDoctypeDeclarations(const Registry& reg, std::string_vi
                            : std::string();
 }
 
+void CopyDoctypeContext(const Registry& from, Registry& to) {
+  const auto* source = from.ctx().find<xml::components::XMLDocumentContext>();
+  auto* target = to.ctx().find<xml::components::XMLDocumentContext>();
+  if (source != nullptr && target != nullptr) {
+    target->doctypeRanges = source->doctypeRanges;
+    target->declaredDoctypeInternalSubset = source->declaredDoctypeInternalSubset;
+  }
+}
+
 std::string ExtractDoctypeDeclaration(std::string_view prolog) {
   if (!MightMentionDoctype(prolog)) {
     return {};
@@ -1235,6 +1244,22 @@ std::optional<DocumentWriteAccess> WriteAccessUnlessReading(DocumentState& state
                                             : std::optional<DocumentWriteAccess>(state.write());
 }
 
+/// Set where \p text, which \ref WriteSvg wrote, has the document type declaration. The place in
+/// the file that the document was opened from is another one, and the text can have no declaration.
+static Expected<void, DomError> FindDoctypeInWrittenText(Registry& registry, std::string_view text,
+                                                         const SourceView::Options& options) {
+  if (!ParsedDoctypeRange(registry, std::string_view::npos).has_value()) {
+    return {};
+  }
+  auto parsed =
+      xml::XMLParser::Parse(text, BuildSourceXmlOptions(options, xml::XMLSourceEncoding::Utf8));
+  if (parsed.hasError()) {
+    return Unexpected(DomError{DomErrorType::OperationError, parsed.error().reason});
+  }
+  CopyDoctypeContext(parsed.result().registry(), registry);
+  return {};
+}
+
 Expected<SourceView, DomError> SourceView::Attach(SVGDocument document, const Options& options) {
   // INVARIANT: The check for another view and the registration of this one share one access.
   const SVGDocumentHandle state = document.handle();
@@ -1259,6 +1284,11 @@ Expected<SourceView, DomError> SourceView::Attach(SVGDocument document, const Op
   if (written->size() > options.maximumSourceSize) {
     return Unexpected(DomError{DomErrorType::OperationError,
                                RcString("Serialized SVG exceeds maximum configured source size")});
+  }
+  if (Expected<void, DomError> found =
+          FindDoctypeInWrittenText(document.handle()->registry(), *written, options);
+      !found.has_value()) {
+    return Unexpected(std::move(found.error()));
   }
   if (Expected<void, DomError> declared = DeclareWrittenNamespaces(
           document.handle()->registry(), document.svgElement().unsafeEntityHandle().entity());

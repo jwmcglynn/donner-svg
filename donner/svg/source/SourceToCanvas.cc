@@ -2668,16 +2668,6 @@ bool HasOnlyValidPrologNodes(const xml::XMLNode& docRoot, std::string_view probe
   return sawProbe;
 }
 
-/// Take over what the parser found out about the document type declaration.
-void CopyDoctypeContext(const Registry& from, Registry& to) {
-  const auto* source = from.ctx().find<xml::components::XMLDocumentContext>();
-  auto* target = to.ctx().find<xml::components::XMLDocumentContext>();
-  if (source != nullptr && target != nullptr) {
-    target->doctypeRanges = source->doctypeRanges;
-    target->declaredDoctypeInternalSubset = source->declaredDoctypeInternalSubset;
-  }
-}
-
 bool TryApplyPrologEdit(SourceViewImpl& impl, std::size_t docStart, std::size_t docEnd,
                         std::string_view replacement, bool insertBeforePointDraft,
                         SourceEditResult& outResult) {

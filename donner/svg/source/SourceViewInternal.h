@@ -71,6 +71,9 @@ void AppendCustomReferences(std::string_view text, std::vector<std::string_view>
 /// Return true if \p source contains a `<!DOCTYPE` declaration parsed by XMLParser.
 [[nodiscard]] bool ContainsDoctype(std::string_view source);
 
+/// Take over what the parser found out about the document type declaration.
+void CopyDoctypeContext(const Registry& from, Registry& to);
+
 /// Concatenate all `<!DOCTYPE ...>` declaration slices reported by XMLParser on \p reg.
 [[nodiscard]] std::string ExtractParsedDoctypeDeclarations(const Registry& reg,
                                                            std::string_view source);

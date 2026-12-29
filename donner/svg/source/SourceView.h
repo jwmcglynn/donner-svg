@@ -192,8 +192,9 @@ public:
    * attributes, see \ref parser::SVGParser::Options.
    *
    * @return The view, or an error if the document already has one, its text is too large, an added
-   *   `xmlns` attribute exceeds the limits for attributes, or this thread and another one read the
-   *   document.
+   *   `xmlns` attribute exceeds the limits for attributes, the document was opened with a document
+   *   type declaration and its text cannot be opened with \p options, or this thread and another
+   *   one read the document.
    */
   static Expected<SourceView, DomError> Attach(SVGDocument document, const Options& options = {});
 
