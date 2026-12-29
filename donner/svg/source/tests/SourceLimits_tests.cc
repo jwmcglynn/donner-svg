@@ -717,7 +717,8 @@ TEST_F(SharedValueBudgetTest, RemovesTheReferenceOfAMovedElementWithoutRoom) {
 
   EXPECT_THAT(ApplyToPane(view, {before, after}), AllOf(IsAccepted(), Not(HasNoDiagnostic())));
 
-  EXPECT_THAT(Find(view.document(), "#e"), IsElement(element));
+  // Without room for its attributes, the element has no id either.
+  EXPECT_THAT(Find(view.document(), "a"), IsElement(element));
   EXPECT_THAT(element.cast<SVGAElement>().href(), Eq(std::nullopt));
   ExpectSameDocument(
       view, OpenWithBudget(InSvg(front + after), Budget::Document, budget, warnings).result());
