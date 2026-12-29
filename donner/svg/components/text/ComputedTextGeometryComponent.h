@@ -93,6 +93,15 @@ struct ComputedTextGeometryComponent {
   /// a run with the style of its source element. Empty if the text has no such rule.
   std::vector<std::shared_ptr<const PropertyRegistry>> pseudoStyleByRun;
 
+  /// A painted glyph without an outline and without a confirmed intrinsic image, such as a space or
+  /// a bitmap glyph that has not been decoded yet. A clip path decodes its bitmap, if it has one.
+  struct OutlinelessGlyph {
+    entt::entity sourceEntity = entt::null;  ///< Text span owning this occurrence.
+    std::size_t run = 0;                     ///< Index in runs.
+    std::size_t index = 0;                   ///< Glyph index within that run.
+  };
+  std::vector<OutlinelessGlyph> outlinelessGlyphs;  ///< Glyphs that may still have a bitmap.
+
   /// Text content entity that owns each layout run. A `::first-line` rule can split a span where
   /// the line wraps, so the runs can outnumber the spans of \ref ComputedTextComponent.
   std::vector<entt::entity> sourceEntityByRun;

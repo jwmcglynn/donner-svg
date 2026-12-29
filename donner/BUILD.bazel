@@ -15,6 +15,8 @@ threading_symbol_check_test(
     name = "threading_symbol_check_test",
     size = "small",
     allowlist = "threading_symbol_allowlist.json",
+    # Compiles the whole library again without threading, which is slow on the few macOS executors.
+    tags = ["ci-darwin-full-run-only"],
     target = "//:donner",
 )
 
