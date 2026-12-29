@@ -12,6 +12,7 @@
 #include "donner/svg/NumericSetterGuards.h"
 #include "donner/svg/SVGDocument.h"
 #include "donner/svg/components/DirtyFlagsComponent.h"
+#include "donner/svg/components/ParsedPayloadResourceBudget.h"
 #include "donner/svg/components/SVGDocumentContext.h"
 #include "donner/svg/components/TreeMutation.h"
 #include "donner/svg/components/layout/LayoutSystem.h"
@@ -321,7 +322,10 @@ void SVGTextContentElement::appendText(std::string_view text) {
       xml::XMLNode data = xml::XMLNode::CreateDataNode(xmlDoc, text);
       const bool parentHasXmlNode = xml::XMLNode::TryCast(selectorHandle).has_value();
       components::TreeMutation::AppendChild(selectorHandle, data.entityHandle());
-      projectedByTreeMutation = parentHasXmlNode;
+      const auto& budget =
+          selectorHandle.registry()->ctx().get<components::ParsedPayloadResourceBudget>();
+      projectedByTreeMutation =
+          parentHasXmlNode || budget.refusedContents().contains(selectorHandle.entity());
     }
   }
   if (!projectedByTreeMutation) {

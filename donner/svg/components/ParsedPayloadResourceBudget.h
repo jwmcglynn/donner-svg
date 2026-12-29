@@ -104,7 +104,8 @@ public:
            family_->canReserve(DocumentResourceFamilyBudget::Kind::ParsedPayload, additional);
   }
 
-  /// Atomically replace one entity/category reservation.
+  /// Atomically replace one entity/category reservation. If there is no room, see
+  /// \ref recordRefusal.
   bool reserve(Entity entity, std::size_t bytes, Category category) {
     changed_ = true;
     if (!canReserve(entity, bytes, category)) {
@@ -187,17 +188,7 @@ public:
   void release(Entity entity) {
     refusedContents_.erase(entity);
     for (std::size_t index = 0; index < reservations_.size(); ++index) {
-      auto& categoryReservations = reservations_[index];
-      if (auto it = categoryReservations.find(entity); it != categoryReservations.end()) {
-        const std::size_t bytes = it->second;
-        stats_.retainedBytes -= bytes;
-        categoryBytes(static_cast<Category>(index)) -= bytes;
-        if (family_) {
-          family_->release(DocumentResourceFamilyBudget::Kind::ParsedPayload, bytes);
-        }
-        categoryReservations.erase(it);
-        changed_ = true;
-      }
+      release(entity, static_cast<Category>(index));
     }
   }
 
@@ -227,10 +218,12 @@ public:
     stats_.rejected = true;
   }
 
-  /// Record that there is no room for the bytes of \p entity in \p category.
+  /// Record that there is no room for the bytes of \p entity in \p category. If the category is for
+  /// contents, this releases their bytes, and the caller must remove the contents that are in use.
   void recordRefusal(Entity entity, Category category) {
     recordRejection();
     if (isForContents(category)) {
+      release(entity, category);
       refusedContents_.insert(entity);
     }
   }
@@ -364,6 +357,20 @@ private:
     return category == Category::Stylesheet || category == Category::ProjectedText;
   }
 
+  void release(Entity entity, Category category) {
+    auto& categoryReservations = reservations_[static_cast<std::size_t>(category)];
+    if (auto it = categoryReservations.find(entity); it != categoryReservations.end()) {
+      const std::size_t bytes = it->second;
+      stats_.retainedBytes -= bytes;
+      categoryBytes(category) -= bytes;
+      if (family_) {
+        family_->release(DocumentResourceFamilyBudget::Kind::ParsedPayload, bytes);
+      }
+      categoryReservations.erase(it);
+      changed_ = true;
+    }
+  }
+
   std::size_t reservedBytes(const Reservations& reservations, Entity entity) const {
     if (reservations.bucket_count() != 0) {
       lookupProbes_ += reservations.bucket_size(reservations.bucket(entity));
@@ -387,8 +394,11 @@ private:
   std::shared_ptr<DocumentResourceFamilyBudget> family_;
   std::array<Reservations, 4> reservations_;
   mutable std::uint64_t lookupProbes_ = 0;
-  std::unordered_set<Entity> refusedContents_;  ///< See \ref refusedContents.
-  bool changed_ = true;                         ///< See \ref hasChanged.
+  /// See \ref refusedContents.
+  // INVARIANT: An element in here has no text or style sheet in use and no bytes for them. So the
+  // division of the budget removes nothing from it, and reads its nodes once there is room.
+  std::unordered_set<Entity> refusedContents_;
+  bool changed_ = true;  ///< See \ref hasChanged.
 };
 
 }  // namespace donner::svg::components

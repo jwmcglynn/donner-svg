@@ -1001,14 +1001,16 @@ std::optional<ParseDiagnostic> SyncNonCssStylesheet(EntityHandle handle, const x
   const std::optional<std::size_t> bytes =
       components::ParsedPayloadResourceBudget::estimateProjectedContentBytes(rawText.size(),
                                                                              chunkCount);
+  // INVARIANT: The old text stays in use if the new one does not fit, so this is no refusal of the
+  // contents, which would release its bytes.
   if (!bytes.has_value() ||
-      !budget.reserve(handle.entity(), *bytes,
-                      components::ParsedPayloadResourceBudget::Category::Stylesheet)) {
-    if (!bytes.has_value()) {
-      budget.recordRejection();
-    }
+      !budget.canReserve(handle.entity(), *bytes,
+                         components::ParsedPayloadResourceBudget::Category::Stylesheet)) {
+    budget.recordRejection();
     return StylesheetBudgetError(node);
   }
+  (void)budget.reserve(handle.entity(), *bytes,
+                       components::ParsedPayloadResourceBudget::Category::Stylesheet);
   stylesheet = stylesheet.withoutContents();
   stylesheet.text = RcString(rawText);
   return std::nullopt;
