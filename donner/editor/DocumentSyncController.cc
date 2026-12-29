@@ -551,8 +551,8 @@ bool DocumentSyncController::mirrorWholeSource(EditorApp& app, TextEditor& textE
     return false;
   }
   // INVARIANT: Replace the text of the pane only if the document had all of it.
-  const bool hasTypedText = textChangePending_ || textEditor.isTextChanged() ||
-                            textEditor.getText() != documentPaneText_;
+  const bool hasTypedText =
+      textChangePending_ || textEditor.isTextChanged() || textEditor.getText() != documentPaneText_;
   if (hasTypedText) {
     MirrorSourceAroundTypedText(app, textEditor, documentPaneText_, app.document().paneText(),
                                 &previousSourceText_, &lastWritebackSourceText_);

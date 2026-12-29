@@ -880,8 +880,7 @@ TEST(UndoParityTests, UndoKeepsTextThatTheDocumentCouldNotTake) {
   ASSERT_THAT(h.app_.document().paneText(), Eq(moved));
 
   h.triggerUndo();
-  EXPECT_THAT(h.textEditor_.getText(),
-              Eq(InsertedBefore(std::string(kParitySvg), "blue", "dark")));
+  EXPECT_THAT(h.textEditor_.getText(), Eq(InsertedBefore(std::string(kParitySvg), "blue", "dark")));
   h.pauseTyping();
 
   h.expectPane(InsertedBefore(std::string(kParitySvg), "blue", "dark"));

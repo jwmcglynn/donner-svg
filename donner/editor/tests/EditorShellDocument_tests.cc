@@ -1212,8 +1212,7 @@ TEST(EditorShellTest, SavedFileHasBrokenTextInFrontOfADeletedPasteOverALimit) {
   EditorShell shell(window, OptionsWithSource(kTypingSvg));
   ASSERT_TRUE(shell.valid());
   EditorApp& app = EditorShellTestAccess::App(shell);
-  const std::string broken =
-      InsertedBefore(std::string(kTypingSvg), "<text id=\"second\"", "<g>");
+  const std::string broken = InsertedBefore(std::string(kTypingSvg), "<text id=\"second\"", "<g>");
   TypeBefore(shell, "<text id=\"second\"", "<g>");
   PauseTyping(shell);
   ASSERT_TRUE(app.document().hasDrafts());
