@@ -20,7 +20,6 @@
 #include "donner/base/xml/XMLDocument.h"
 #include "donner/base/xml/XMLEscape.h"
 #include "donner/base/xml/XMLNode.h"
-#include "donner/base/xml/XMLNodeTypeComponent.h"
 #include "donner/base/xml/XMLParser.h"
 #include "donner/base/xml/components/AttributesComponent.h"
 #include "donner/base/xml/components/TreeComponent.h"
@@ -965,6 +964,8 @@ std::size_t RangeByteLength(const std::optional<SourceRange>& range) {
 struct PendingCommitState {
   std::vector<TreeChange> changes;
   std::vector<std::pair<Entity, SourceNodeLengths>> lengthUpdates;
+  /// Elements whose values are read again with everything inside of them. For a tree of new
+  /// elements only its root is listed.
   std::vector<std::pair<Entity, bool>> toProject;
   std::unordered_set<Entity> matchedOld;
   /// New nodes. None has a child before the changes are made.
@@ -1120,14 +1121,13 @@ Entity CloneParsedSubtree(xml::XMLDocument& dstDoc, const xml::XMLNode& parsed,
     }
     const Entity done = parent.created;
     open.pop_back();
-    if (reg.get<xml::components::XMLNodeTypeComponent>(done).type() ==
-        xml::XMLNode::Type::Element) {
-      state.toProject.push_back({done, true});
-    }
     if (!open.empty()) {
       state.changes.push_back(
           TreeChange::InsertNode(EntityHandle(reg, open.back().created), EntityHandle(reg, done)));
     }
+  }
+  if (parsed.type() == xml::XMLNode::Type::Element) {
+    state.toProject.push_back({copy, true});
   }
   return copy;
 }
@@ -2043,22 +2043,17 @@ void FinalizeParentLengthsAfterRun(SourceViewImpl& impl, const SiblingRun& run,
   }
 }
 
+bool HasXmlnsAttribute(const Registry& reg, Entity entity) {
+  const auto* attrs = reg.valid(entity) ? reg.try_get<AttributesComponent>(entity) : nullptr;
+  return attrs != nullptr && std::ranges::any_of(attrs->attributes(), IsNamespaceAttr);
+}
+
 bool RunChangesXmlnsAttribute(const PendingCommitState& state, const Registry& reg) {
-  for (const auto& [entity, _] : state.toProject) {
-    if (!reg.valid(entity)) {
-      continue;
-    }
-    const auto* attrs = reg.try_get<AttributesComponent>(entity);
-    if (attrs == nullptr) {
-      continue;
-    }
-    for (const xml::XMLQualifiedNameRef& name : attrs->attributes()) {
-      if (IsNamespaceAttr(name)) {
-        return true;
-      }
-    }
-  }
-  return false;
+  return std::ranges::any_of(
+             state.toProject,
+             [&](const auto& listed) { return HasXmlnsAttribute(reg, listed.first); }) ||
+         std::ranges::any_of(state.created,
+                             [&](Entity entity) { return HasXmlnsAttribute(reg, entity); });
 }
 
 void UpdateLastAcceptedRetryScope(SourceViewImpl& impl, const SiblingRun& run,
