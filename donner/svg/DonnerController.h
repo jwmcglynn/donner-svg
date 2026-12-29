@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <functional>
 #include <map>
+#include <memory>
 #include <optional>
 #include <span>
 #include <string_view>
@@ -577,9 +578,12 @@ private:
   /// Return whether \ref focus can give the focus to an element now.
   bool canFocus(const SVGElement& element) const;
 
+  class InputScope;
+
   SVGDocument document_;
   std::map<int, PointerState> pointers_;  ///< By \ref PointerInput::pointerId.
   std::optional<SVGElement> focused_;     ///< Can be an element that is no longer in the document.
+  DomEvent::EndFlag input_;               ///< Exists while events for one input are sent.
 };
 
 }  // namespace donner::svg

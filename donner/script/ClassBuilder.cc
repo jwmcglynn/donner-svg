@@ -18,10 +18,23 @@ ClassBuilder::~ClassBuilder() {
 }
 
 JSValue ClassBuilder::addClass(const char* name, JSValueConst parent) {
+  return addClassWithConstructor(name, parent,
+                                 JS_NewCFunction2(context_, &ThrowIllegalConstructor, name, 0,
+                                                  JS_CFUNC_constructor_or_func, 0));
+}
+
+JSValue ClassBuilder::addClass(const char* name, JSValueConst parent, JSCFunctionMagic* constructor,
+                               int index) {
+  const JSCFunctionType function = {.constructor_magic = constructor};
+  return addClassWithConstructor(
+      name, parent,
+      JS_NewCFunction2(context_, function.generic, name, 1, JS_CFUNC_constructor_magic, index));
+}
+
+JSValue ClassBuilder::addClassWithConstructor(const char* name, JSValueConst parent,
+                                              JSValue constructor) {
   const JSValue prototype =
       JS_IsNull(parent) ? JS_NewObject(context_) : JS_NewObjectProto(context_, parent);
-  const JSValue constructor = JS_NewCFunction2(context_, &ThrowIllegalConstructor, name, 0,
-                                               JS_CFUNC_constructor_or_func, 0);
   if (JS_IsException(prototype) || JS_IsException(constructor)) {
     succeeded_ = false;
     JS_FreeValue(context_, constructor);

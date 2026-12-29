@@ -61,6 +61,18 @@ public:
    */
   JSValue addClass(const char* name, JSValueConst parent);
 
+  /**
+   * Create a class that scripts can construct, and make it global.
+   *
+   * @param name Name of the class.
+   * @param parent Prototype of the parent class, or null.
+   * @param constructor Function that creates an object. Its `this` is the class to create, which
+   *     can be derived from this one.
+   * @param index Number that \p constructor gets.
+   * @return The prototype, which the caller owns.
+   */
+  JSValue addClass(const char* name, JSValueConst parent, JSCFunctionMagic* constructor, int index);
+
   /// Add functions and properties to a prototype.
   void addMembers(JSValueConst prototype, std::span<const Member> members);
 
@@ -78,6 +90,7 @@ public:
   void addGlobal(const char* name, JSValue value);
 
 private:
+  JSValue addClassWithConstructor(const char* name, JSValueConst parent, JSValue constructor);
   void check(int result) { succeeded_ = succeeded_ && result >= 0; }
 
   JSContext* context_;

@@ -1,6 +1,7 @@
 #pragma once
 /// @file
 
+#include <atomic>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
@@ -53,6 +54,12 @@ struct ScriptLimits {
   /// What an attribute counts in \ref textBytes in addition to its name and value.
   static constexpr std::size_t kAttributeBytes = 128;
 
+  /// Event listeners of scripts that exist at the same time.
+  std::size_t listeners = 4096;
+
+  /// Timers and animation frames that wait at the same time.
+  std::size_t timers = 4096;
+
   /// If set, ends a script after this number of checks of the time limit instead of after
   /// \ref runTime. The result then does not depend on the speed of the computer.
   std::optional<std::uint64_t> timeChecks;
@@ -92,6 +99,8 @@ enum class ScriptErrorType : std::uint8_t {
   WriteLimit,       ///< \ref ScriptLimits::writtenBytes or \ref ScriptLimits::textBytes was
                     ///< reached. Ends the engine.
   NodeLimit,        ///< \ref ScriptLimits::nodes was reached. Ends the engine.
+  ListenerLimit,    ///< \ref ScriptLimits::listeners was reached. Ends the engine.
+  TimerLimit,       ///< \ref ScriptLimits::timers was reached. Ends the engine.
   Stopped,          ///< A limit was reached that another call reports.
 };
 
@@ -152,6 +161,9 @@ public:
    */
   [[nodiscard]] std::optional<ScriptError> run(const ScriptSource& source);
 
+  /// Becomes true when a scope ends. Calls in the same scope use the same flag.
+  using ScopeFlag = std::shared_ptr<const std::atomic<bool>>;
+
   /**
    * Enter the engine to use its C interface, for example to call a function of a script. Has the
    * same limits as \ref run.
@@ -159,9 +171,21 @@ public:
    * @param body Called with the context of the engine, unless the engine was stopped. Returns false
    *     to report the pending exception of the context. Has to release every value that it does not
    *     give to the engine.
+   * @param scope Outermost calls with the same scope share the limits of one call for the time, the
+   *     written bytes and the promise jobs, until the scope ends. An empty pointer is no scope.
    * @return The error, or `std::nullopt` if there was none.
    */
-  [[nodiscard]] std::optional<ScriptError> call(const std::function<bool(JSContext*)>& body);
+  [[nodiscard]] std::optional<ScriptError> call(const std::function<bool(JSContext*)>& body,
+                                                const ScopeFlag& scope = {});
+
+  /**
+   * Run the promise callbacks that wait, within the limits of the current call. A call that runs
+   * several functions of scripts uses this after each one, because the next function has to see the
+   * effects of the callbacks. Does nothing if this call is inside another one.
+   *
+   * @return The first error, or `std::nullopt` if there was none.
+   */
+  [[nodiscard]] std::optional<ScriptError> runJobs();
 
   /**
    * Check the limits. A C++ function that a script called uses this after its work, because the

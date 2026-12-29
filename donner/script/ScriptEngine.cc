@@ -7,6 +7,7 @@
 #include <system_error>
 #include <unordered_map>
 #include <utility>
+#include <vector>
 
 #include "donner/script/QuickJsSymbols.h"
 #include "donner/script/ScriptHeap.h"
@@ -54,6 +55,8 @@ std::ostream& operator<<(std::ostream& os, ScriptErrorType type) {
     case ScriptErrorType::PendingJobLimit: return os << "PendingJobLimit";
     case ScriptErrorType::WriteLimit: return os << "WriteLimit";
     case ScriptErrorType::NodeLimit: return os << "NodeLimit";
+    case ScriptErrorType::ListenerLimit: return os << "ListenerLimit";
+    case ScriptErrorType::TimerLimit: return os << "TimerLimit";
     case ScriptErrorType::Stopped: return os << "Stopped";
   }
   return os << "ScriptErrorType(" << static_cast<int>(type) << ")";
@@ -143,18 +146,16 @@ public:
     });
   }
 
-  std::optional<ScriptError> call(const std::function<bool(JSContext*)>& body) {
+  std::optional<ScriptError> call(const std::function<bool(JSContext*)>& body,
+                                  const ScopeFlag& scope = {}) {
     const std::scoped_lock lock(mutex_);
     if (stopped()) {
       return ScriptError{ScriptErrorType::Stopped, "The scripts reached a limit", {}};
     }
-    const bool isOutermost = !std::exchange(isActive_, true);
+    const bool isOutermost = activeCalls_ == 0;
+    ++activeCalls_;
     if (isOutermost) {
-      JS_UpdateStackTop(runtime_);
-      checks_ = 0;
-      jobCount_ = 0;
-      writtenBytes_ = 0;
-      deadline_ = std::chrono::steady_clock::now() + options_.limits.runTime;
+      startUsage(scope);
     }
 
     std::optional<ScriptError> error;
@@ -165,21 +166,25 @@ public:
     // engine did not check in time never counts as a success.
     checkLimits();
     if (!isOutermost) {
-      // INVARIANT: The outermost call reports the limit and ends the engine. Functions of the
-      // engine are still active here and need its memory.
-      return limitError_ ? ScriptError{ScriptErrorType::Stopped, "The scripts reached a limit", {}}
-                         : error;
+      --activeCalls_;
+      return innerResult(std::move(error));
     }
 
-    // INVARIANT: Describing an error can run code that reaches a limit, adds a job or rejects
-    // another promise, which belongs to this call as well.
-    do {
-      runPendingJobs(error);
-      reportRejection(error);
-      checkLimits();
-    } while (!limitError_ && (JS_IsJobPending(runtime_) || !rejections_.empty()));
-    isActive_ = false;
+    finishJobs(error);
+    --activeCalls_;
+    keepUsage(scope);
     return limitError_ ? stop(*limitError_) : error;
+  }
+
+  std::optional<ScriptError> runJobs() {
+    const std::scoped_lock lock(mutex_);
+    std::optional<ScriptError> error;
+    // INVARIANT: In a call inside another one, a script can still be running, and its promise
+    // callbacks have to wait until it returns.
+    if (activeCalls_ == 1) {
+      finishJobs(error);
+    }
+    return innerResult(std::move(error));
   }
 
   const ScriptLimits& limits() const { return options_.limits; }
@@ -231,6 +236,49 @@ public:
   }
 
 private:
+  /// What the calls of one scope used of the limits.
+  struct Usage {
+    ScopeFlag scope;
+    std::uint64_t checks = 0;
+    std::uint32_t jobCount = 0;
+    std::size_t writtenBytes = 0;
+    std::chrono::steady_clock::duration time = {};
+  };
+
+  std::vector<Usage>::iterator findUsage(const ScopeFlag& scope) {
+    return std::ranges::find(usages_, scope, &Usage::scope);
+  }
+
+  /// Start to count for an outermost call, from what earlier calls with the same \p scope used.
+  void startUsage(const ScopeFlag& scope) {
+    std::erase_if(usages_, [](const Usage& usage) { return usage.scope->load(); });
+    const auto existing = findUsage(scope);
+    const Usage usage = existing != usages_.end() ? *existing : Usage();
+    JS_UpdateStackTop(runtime_);
+    checks_ = usage.checks;
+    jobCount_ = usage.jobCount;
+    writtenBytes_ = usage.writtenBytes;
+    deadline_ = std::chrono::steady_clock::now() + (options_.limits.runTime - usage.time);
+  }
+
+  /// Remember what the outermost call used, for the next one with the same \p scope.
+  void keepUsage(const ScopeFlag& scope) {
+    if (scope == nullptr || *scope) {
+      return;
+    }
+    Usage usage{.scope = scope,
+                .checks = checks_,
+                .jobCount = jobCount_,
+                .writtenBytes = writtenBytes_,
+                .time = options_.limits.runTime - (deadline_ - std::chrono::steady_clock::now())};
+    const auto existing = findUsage(scope);
+    if (existing != usages_.end()) {
+      *existing = std::move(usage);
+    } else {
+      usages_.push_back(std::move(usage));
+    }
+  }
+
   struct Rejection {
     JSValue promise;
     JSValue reason;
@@ -280,6 +328,26 @@ private:
       JS_FreeValue(context, rejection.reason);
       JS_FreeValue(context, rejection.promise);
     }
+  }
+
+  /// Get the result of a call inside another one.
+  std::optional<ScriptError> innerResult(std::optional<ScriptError> error) const {
+    // INVARIANT: The outermost call reports the limit and ends the engine. Functions of the engine
+    // are still active here and need its memory.
+    return limitError_ ? ScriptError{ScriptErrorType::Stopped, "The scripts reached a limit", {}}
+                       : std::move(error);
+  }
+
+  /// Run the promise callbacks until none waits. Sets \p error to their first error, unless there
+  /// already is one.
+  void finishJobs(std::optional<ScriptError>& error) {
+    // INVARIANT: Describing an error can run code that reaches a limit, adds a job or rejects
+    // another promise, which belongs to this call as well.
+    do {
+      runPendingJobs(error);
+      reportRejection(error);
+      checkLimits();
+    } while (!limitError_ && (JS_IsJobPending(runtime_) || !rejections_.empty()));
   }
 
   void runPendingJobs(std::optional<ScriptError>& error) {
@@ -378,6 +446,9 @@ private:
         return {type, "The script writes too much text to the document", {}};
       case ScriptErrorType::NodeLimit:
         return {type, "The script adds too many elements or texts", {}};
+      case ScriptErrorType::ListenerLimit:
+        return {type, "The script adds too many event listeners", {}};
+      case ScriptErrorType::TimerLimit: return {type, "The script adds too many timers", {}};
       default: return {type, "The script takes too long", {}};
     }
   }
@@ -388,7 +459,8 @@ private:
   JSRuntime* runtime_ = nullptr;
   JSContext* context_ = nullptr;
   mutable std::recursive_mutex mutex_;
-  bool isActive_ = false;
+  std::uint32_t activeCalls_ = 0;  ///< Calls that are inside each other now.
+  std::vector<Usage> usages_;      ///< One for each scope that still exists.
   std::uint64_t checks_ = 0;
   std::uint32_t jobCount_ = 0;
   std::size_t writtenBytes_ = 0;
@@ -414,8 +486,13 @@ std::optional<ScriptError> ScriptEngine::run(const ScriptSource& source) {
   return impl_->run(source);
 }
 
-std::optional<ScriptError> ScriptEngine::call(const std::function<bool(JSContext*)>& body) {
-  return impl_->call(body);
+std::optional<ScriptError> ScriptEngine::call(const std::function<bool(JSContext*)>& body,
+                                              const ScopeFlag& scope) {
+  return impl_->call(body, scope);
+}
+
+std::optional<ScriptError> ScriptEngine::runJobs() {
+  return impl_->runJobs();
 }
 
 bool ScriptEngine::checkLimits() {
