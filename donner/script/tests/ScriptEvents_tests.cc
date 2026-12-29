@@ -77,14 +77,17 @@ TEST_F(ScriptEventsTest, RemovingAListenerReadsOnlyTheCaptureOption) {
 }
 
 TEST_F(ScriptEventsTest, EventOfAScriptStartsAnAnimation) {
-  run("const animation = document.createElementNS('http://www.w3.org/2000/svg', 'animate');"
-      "animation.id = 'animation'; animation.setAttribute('attributeName', 'x');"
-      "animation.setAttribute('to', '5'); animation.setAttribute('dur', '1s');"
-      "animation.setAttribute('begin', 'group.custom'); rect.append(animation);"
-      "rect.dispatchEvent(new CustomEvent('custom', {bubbles: true}));");
+  ASSERT_THAT(
+      run("const animation = document.createElementNS('http://www.w3.org/2000/svg', 'animate');"
+          "animation.id = 'animation'; animation.setAttribute('attributeName', 'x');"
+          "animation.setAttribute('to', '5'); animation.setAttribute('dur', '1s');"
+          "animation.setAttribute('begin', 'group.custom'); rect.appendChild(animation);"
+          "rect.dispatchEvent(new CustomEvent('custom', {bubbles: true}));"),
+      Eq(std::nullopt));
   EXPECT_THAT(errors, IsEmpty());
-  const auto start =
-      document->querySelector("#animation")->cast<svg::SVGAnimationElement>().getStartTime();
+  std::optional<svg::SVGElement> animation = document->querySelector("#animation");
+  ASSERT_THAT(animation.has_value(), Eq(true));
+  const auto start = animation->cast<svg::SVGAnimationElement>().getStartTime();
   ASSERT_THAT(start.has_value(), Eq(true));
   EXPECT_THAT(start.value(), Eq(0.0));
 }
