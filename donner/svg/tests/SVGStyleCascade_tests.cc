@@ -1038,7 +1038,7 @@ TEST(SVGStyleCascadeTests, InlineSourceRefreshKeepsAcceptedShorthandAndLonghandU
 TEST(SVGStyleCascadeTests, VerticalAlignResolvesVariablesAndPresentationAttributes) {
   auto doc = instantiateSubtree(R"svg(
     <style>
-      text { --valid: middle super; --unsupported: middle top }
+      text { --valid: middle super; --unsupported: middle central }
       #variable { vertical-align: var(--valid) }
       #override { vertical-align: var(--valid); baseline-shift: 2px }
       #invalid { vertical-align: central 2px; vertical-align: var(--unsupported) }
@@ -1051,12 +1051,12 @@ TEST(SVGStyleCascadeTests, VerticalAlignResolvesVariablesAndPresentationAttribut
   struct TestCase {
     std::string_view selector;
     DominantBaseline alignment;
-    Lengthd shift;
+    BaselineShift shift;
   };
-  const Lengthd kNoShift(0, Lengthd::Unit::None);
+  const BaselineShift kNoShift;
   for (const auto& [selector, alignment, shift] : std::initializer_list<TestCase>{
-           {"#variable", DominantBaseline::Middle, Lengthd(0.4, Lengthd::Unit::Em)},
-           {"#override", DominantBaseline::Middle, Lengthd(2, Lengthd::Unit::Px)},
+           {"#variable", DominantBaseline::Middle, BaselineShift::Super()},
+           {"#override", DominantBaseline::Middle, BaselineShift(Lengthd(2, Lengthd::Unit::Px))},
            {"#invalid", DominantBaseline::Auto, kNoShift},
            {"#rule", DominantBaseline::Middle, kNoShift},
            {"#attribute", DominantBaseline::Auto, kNoShift},

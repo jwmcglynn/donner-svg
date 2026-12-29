@@ -15,6 +15,7 @@
 #include <vector>
 
 #include "donner/base/tests/Runfiles.h"
+#include "donner/svg/text/OpenTypeBaseTable.h"
 #include "donner/svg/text/OpenTypeVariations.h"
 #include "donner/svg/text/tests/TextTierTestUtils.h"
 #include "donner/svg/text/tests/VariableFontTestUtils.h"
@@ -1243,7 +1244,8 @@ std::vector<uint8_t> MakeBracketFontData() {
                           {')', ')', 2},
                           {'A', 'A', 3},
                           {0x3008, 0x3008, 1},
-                          {0x3009, 0x3009, 2}})},
+                          {0x3009, 0x3009, 2},
+                          {0x65E5, 0x65E5, 1}})},
       {"glyf", QuadGlyphData()},
       {"head", HeadTable(1000)},
       {"hhea", HheaTable(800, -200, 100, 4)},
@@ -1257,34 +1259,39 @@ TEST_F(TextBackendSimpleTest, SidewaysRtlBracketsKeepHorizontalMirroringAndSourc
   DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
   const FontHandle font = loadFont(MakeBracketFontData());
   ASSERT_THAT(font, testing::Not(testing::Eq(FontHandle())));
-  constexpr std::string_view text = "(A)";
-  const auto covered = backend_.shapeRunNoKerning(font, 100, text, 0, text.size(), false,
-                                                  FontVariant::Normal, false);
-  ASSERT_THAT(covered.glyphs, ElementsAre(GlyphIndexIs(1), GlyphIndexIs(3), GlyphIndexIs(2)));
-  TextBackend::ShapingContext::WorkBudget work{4096, 64};
-  TextBackend::ShapingContext context;
-  context.byteLength = text.size();
-  context.work = &work;
-  context.rightToLeft = true;
-  const auto horizontal =
-      backend_.shapeRunInContext(font, 100, text, context, 0, text.size(), false,
-                                 TextOrientation::Mixed, FontVariant::Normal, false);
-  ASSERT_THAT(
-      horizontal.glyphs,
-      ElementsAre(AllOf(GlyphIndexIs(1), Field("cluster", &TextBackend::ShapedGlyph::cluster, 2)),
-                  AllOf(GlyphIndexIs(3), Field("cluster", &TextBackend::ShapedGlyph::cluster, 1)),
-                  AllOf(GlyphIndexIs(2), Field("cluster", &TextBackend::ShapedGlyph::cluster, 0))));
-  for (const auto orientation : {TextOrientation::Mixed, TextOrientation::Sideways}) {
-    SCOPED_TRACE(orientation);
-    const auto vertical = backend_.shapeRunInContext(font, 100, text, context, 0, text.size(), true,
-                                                     orientation, FontVariant::Normal, false);
-    ASSERT_THAT(work.rejected, testing::IsFalse());
-    ASSERT_THAT(vertical.glyphs, SizeIs(horizontal.glyphs.size()));
-    EXPECT_THAT(vertical.backward, testing::Optional(testing::IsTrue()));
-    for (size_t i = 0; i < vertical.glyphs.size(); ++i) {
-      EXPECT_THAT(vertical.glyphs[i].glyphIndex, testing::Eq(horizontal.glyphs[i].glyphIndex));
-      EXPECT_THAT(vertical.glyphs[i].cluster, testing::Eq(horizontal.glyphs[i].cluster));
-      EXPECT_THAT(vertical.glyphs[i].yAdvance, DoubleNear(horizontal.glyphs[i].xAdvance, 1e-4));
+  // `mixed` rotates the ASCII brackets (R), and also U+3008 and U+3009 (Tr), because this backend
+  // has no vertical alternates. Both are then composed as in a horizontal line.
+  for (const auto& [text, clusters] :
+       {std::pair{std::string_view("(A)"), std::vector<uint32_t>{2, 1, 0}},
+        std::pair{std::string_view("〈A〉"), std::vector<uint32_t>{4, 3, 0}}}) {
+    SCOPED_TRACE(text);
+    const auto covered = backend_.shapeRunNoKerning(font, 100, text, 0, text.size(), false,
+                                                    FontVariant::Normal, false);
+    ASSERT_THAT(covered.glyphs, ElementsAre(GlyphIndexIs(1), GlyphIndexIs(3), GlyphIndexIs(2)));
+    TextBackend::ShapingContext::WorkBudget work{4096, 64};
+    TextBackend::ShapingContext context;
+    context.byteLength = text.size();
+    context.work = &work;
+    context.rightToLeft = true;
+    const auto horizontal =
+        backend_.shapeRunInContext(font, 100, text, context, 0, text.size(), false,
+                                   TextOrientation::Mixed, FontVariant::Normal, false);
+    ASSERT_THAT(horizontal.glyphs, ElementsAre(GlyphIndexIs(1), GlyphIndexIs(3), GlyphIndexIs(2)));
+    for (size_t i = 0; i < clusters.size(); ++i) {
+      EXPECT_THAT(horizontal.glyphs[i].cluster, testing::Eq(clusters[i]));
+    }
+    for (const auto orientation : {TextOrientation::Mixed, TextOrientation::Sideways}) {
+      SCOPED_TRACE(orientation);
+      const auto vertical = backend_.shapeRunInContext(
+          font, 100, text, context, 0, text.size(), true, orientation, FontVariant::Normal, false);
+      ASSERT_THAT(work.rejected, testing::IsFalse());
+      ASSERT_THAT(vertical.glyphs, SizeIs(horizontal.glyphs.size()));
+      EXPECT_THAT(vertical.backward, testing::Optional(testing::IsTrue()));
+      for (size_t i = 0; i < vertical.glyphs.size(); ++i) {
+        EXPECT_THAT(vertical.glyphs[i].glyphIndex, testing::Eq(horizontal.glyphs[i].glyphIndex));
+        EXPECT_THAT(vertical.glyphs[i].cluster, testing::Eq(horizontal.glyphs[i].cluster));
+        EXPECT_THAT(vertical.glyphs[i].yAdvance, DoubleNear(horizontal.glyphs[i].xAdvance, 1e-4));
+      }
     }
   }
 }
@@ -1293,15 +1300,13 @@ TEST_F(TextBackendSimpleTest, UprightAndMixedCjkContextRetainTheirVerticalShapin
   DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
   const FontHandle font = loadFont(MakeBracketFontData());
   ASSERT_THAT(font, testing::Not(testing::Eq(FontHandle())));
-  for (const auto& [text, orientation, clusters] :
-       {std::tuple{std::string_view("(A)"), TextOrientation::Upright,
+  // `upright` forces left-to-right text. One upright character keeps a mixed run in source order.
+  for (const auto& [text, orientation, glyphs, clusters] :
+       {std::tuple{std::string_view("(A)"), TextOrientation::Upright, std::vector<int>{1, 3, 2},
                    std::vector<uint32_t>{0, 1, 2}},
-        std::tuple{std::string_view("〈A〉"), TextOrientation::Mixed,
-                   std::vector<uint32_t>{0, 3, 4}}}) {
+        std::tuple{std::string_view("日A"), TextOrientation::Mixed, std::vector<int>{1, 3},
+                   std::vector<uint32_t>{0, 3}}}) {
     SCOPED_TRACE(text);
-    const auto covered = backend_.shapeRunNoKerning(font, 100, text, 0, text.size(), true,
-                                                    orientation, FontVariant::Normal, false);
-    ASSERT_THAT(covered.glyphs, ElementsAre(GlyphIndexIs(1), GlyphIndexIs(3), GlyphIndexIs(2)));
     TextBackend::ShapingContext::WorkBudget work{4096, 64};
     TextBackend::ShapingContext context;
     context.byteLength = text.size();
@@ -1310,10 +1315,10 @@ TEST_F(TextBackendSimpleTest, UprightAndMixedCjkContextRetainTheirVerticalShapin
     const auto contextual = backend_.shapeRunInContext(
         font, 100, text, context, 0, text.size(), true, orientation, FontVariant::Normal, false);
     ASSERT_THAT(work.rejected, testing::IsFalse());
-    ASSERT_THAT(contextual.glyphs, SizeIs(3));
+    ASSERT_THAT(contextual.glyphs, SizeIs(glyphs.size()));
     EXPECT_THAT(contextual.backward, testing::Optional(testing::IsFalse()));
     for (size_t i = 0; i < contextual.glyphs.size(); ++i) {
-      EXPECT_THAT(contextual.glyphs[i].glyphIndex, testing::Eq(covered.glyphs[i].glyphIndex));
+      EXPECT_THAT(contextual.glyphs[i].glyphIndex, testing::Eq(glyphs[i]));
       EXPECT_THAT(contextual.glyphs[i].cluster, testing::Eq(clusters[i]));
     }
   }
@@ -1820,6 +1825,246 @@ TEST_F(TextBackendSimpleTest, SimpleBackendHasNoAdvancedCapabilities) {
   EXPECT_FALSE(backend_.isCursive(0x0627));  // Arabic alef: cursive in the full backend only.
   EXPECT_FALSE(backend_.hasSmallCapsFeature(font));
   EXPECT_FALSE(backend_.bitmapGlyph(font, 1, 1.0f).has_value());
+}
+
+TEST_F(TextBackendSimpleTest, ParseOpenTypeBaseTableReadsBaselinesFromGlyphOrigin) {
+  // Build a minimal valid OpenType BASE v1.0 table with horizontal axis:
+  // Tags: hang(600), ideo(-120), idtp(880), math(350), romn(20).
+  // Text is positioned by y = 0 of the glyph space, so a nonzero romn must not move the others.
+  std::vector<uint8_t> table;
+  auto pushU16 = [&](uint16_t v) {
+    table.push_back(static_cast<uint8_t>((v >> 8) & 0xFF));
+    table.push_back(static_cast<uint8_t>(v & 0xFF));
+  };
+  auto pushI16 = [&](int16_t v) { pushU16(static_cast<uint16_t>(v)); };
+  auto pushTag = [&](const char tag[4]) {
+    for (int i = 0; i < 4; ++i) {
+      table.push_back(static_cast<uint8_t>(tag[i]));
+    }
+  };
+
+  // Header (8 bytes): major=1, minor=0, horizAxisOffset=8, vertAxisOffset=0.
+  pushU16(1);
+  pushU16(0);
+  pushU16(8);
+  pushU16(0);
+
+  // HorizAxis at offset 8 (4 bytes): baseTagListOffset=4 (abs 12), baseScriptListOffset=26 (abs
+  // 34).
+  pushU16(4);
+  pushU16(26);
+
+  // BaseTagList at offset 12 (2 + 5*4 = 22 bytes, ends at 34).
+  pushU16(5);
+  pushTag("hang");
+  pushTag("ideo");
+  pushTag("idtp");
+  pushTag("math");
+  pushTag("romn");
+
+  // BaseScriptList at offset 34 (2 + 1*6 = 8 bytes, ends at 42): DFLT -> rel 8 (abs 42).
+  pushU16(1);
+  pushTag("DFLT");
+  pushU16(8);
+
+  // BaseScript at offset 42 (2 bytes): baseValuesOffset=2 (abs 44).
+  pushU16(2);
+
+  // BaseValues at offset 44 (4 + 5*2 = 14 bytes, ends at 58): defaultIdx=4 (romn), count=5.
+  pushU16(4);
+  pushU16(5);
+  for (uint16_t i = 0; i < 5; ++i) {
+    pushU16(static_cast<uint16_t>(14 + i * 4));
+  }
+
+  // Five BaseCoord Format 1 tables (4 bytes each) at offsets 58..78.
+  const int16_t coords[5] = {600, -120, 880, 350, 20};
+  for (int16_t c : coords) {
+    pushU16(1);
+    pushI16(c);
+  }
+
+  const OpenTypeBaseMetrics parsed = ParseOpenTypeBaseTable(table);
+  EXPECT_THAT(parsed.hanging, testing::Optional(600));
+  EXPECT_THAT(parsed.ideographic, testing::Optional(-120));
+  EXPECT_THAT(parsed.ideographicOver, testing::Optional(880));
+  EXPECT_THAT(parsed.mathematical, testing::Optional(350));
+
+  // Truncated / malformed tables must fail closed without crashing.
+  EXPECT_THAT(ParseOpenTypeBaseTable(std::span<const uint8_t>(table).subspan(0, 6)).hanging,
+              testing::Eq(std::nullopt));
+  EXPECT_THAT(ParseOpenTypeBaseTable(std::span<const uint8_t>(table).subspan(0, 20)).hanging,
+              testing::Eq(std::nullopt));
+  EXPECT_THAT(ParseOpenTypeBaseTable(std::span<const uint8_t>(table).subspan(0, 46)).hanging,
+              testing::Eq(std::nullopt));
+  EXPECT_THAT(ParseOpenTypeBaseTable(std::span<const uint8_t>(table).subspan(0, 60)).hanging,
+              testing::Eq(std::nullopt));
+}
+
+TEST_F(TextBackendSimpleTest, ParseOpenTypeBaseTableFormatsAndFallbacks) {
+  auto makeBase = [](uint16_t major, uint16_t horizAxisOffset, const std::vector<const char*>& tags,
+                     const char* scriptTag, uint16_t baseCoordCount,
+                     const std::vector<std::pair<uint16_t, int16_t>>& coords,
+                     const std::vector<size_t>& coordExtraBytes) {
+    std::vector<uint8_t> table;
+    auto pushU16 = [&](uint16_t v) {
+      table.push_back(static_cast<uint8_t>((v >> 8) & 0xFF));
+      table.push_back(static_cast<uint8_t>(v & 0xFF));
+    };
+    auto pushTag = [&](const char* tag) {
+      for (int i = 0; i < 4; ++i) {
+        table.push_back(static_cast<uint8_t>(tag[i]));
+      }
+    };
+    pushU16(major);
+    pushU16(0);
+    pushU16(horizAxisOffset);
+    pushU16(0);
+    if (horizAxisOffset == 0) {
+      return table;
+    }
+    const uint16_t tagListLen = static_cast<uint16_t>(2 + tags.size() * 4);
+    pushU16(4);
+    pushU16(static_cast<uint16_t>(4 + tagListLen));
+    pushU16(static_cast<uint16_t>(tags.size()));
+    for (const char* tag : tags) {
+      pushTag(tag);
+    }
+    // BaseScriptList (8 bytes) -> BaseScript (2 bytes) -> BaseValues.
+    pushU16(1);
+    pushTag(scriptTag);
+    pushU16(8);
+    pushU16(2);
+    pushU16(0);
+    pushU16(baseCoordCount);
+    uint16_t rel = static_cast<uint16_t>(4 + coords.size() * 2);
+    for (size_t i = 0; i < coords.size(); ++i) {
+      pushU16(rel);
+      rel = static_cast<uint16_t>(rel + 4 + coordExtraBytes[i]);
+    }
+    for (size_t i = 0; i < coords.size(); ++i) {
+      pushU16(coords[i].first);
+      pushU16(static_cast<uint16_t>(coords[i].second));
+      for (size_t b = 0; b < coordExtraBytes[i]; ++b) {
+        table.push_back(0);
+      }
+    }
+    return table;
+  };
+
+  // Format 2 (8 bytes) and Format 3 (6 bytes) valid; truncated rejected.
+  {
+    const auto fmt2 = makeBase(1, 8, {"hang"}, "DFLT", 1, {{2, 500}}, {4});
+    EXPECT_THAT(ParseOpenTypeBaseTable(fmt2).hanging, testing::Optional(500));
+    EXPECT_THAT(
+        ParseOpenTypeBaseTable(std::span<const uint8_t>(fmt2).subspan(0, fmt2.size() - 1)).hanging,
+        testing::Eq(std::nullopt));
+  }
+  {
+    const auto fmt3 = makeBase(1, 8, {"math"}, "DFLT", 1, {{3, 300}}, {2});
+    EXPECT_THAT(ParseOpenTypeBaseTable(fmt3).mathematical, testing::Optional(300));
+    EXPECT_THAT(ParseOpenTypeBaseTable(std::span<const uint8_t>(fmt3).subspan(0, fmt3.size() - 1))
+                    .mathematical,
+                testing::Eq(std::nullopt));
+  }
+  // Invalid formats 0 and 4 rejected.
+  EXPECT_THAT(ParseOpenTypeBaseTable(makeBase(1, 8, {"hang"}, "DFLT", 1, {{0, 100}}, {0})).hanging,
+              testing::Eq(std::nullopt));
+  EXPECT_THAT(ParseOpenTypeBaseTable(makeBase(1, 8, {"hang"}, "DFLT", 1, {{4, 100}}, {4})).hanging,
+              testing::Eq(std::nullopt));
+  // Wrong major version, zero horizAxisOffset, and baseCoordCount == 0 rejected.
+  EXPECT_THAT(ParseOpenTypeBaseTable(makeBase(2, 8, {"hang"}, "DFLT", 1, {{1, 100}}, {0})).hanging,
+              testing::Eq(std::nullopt));
+  EXPECT_THAT(ParseOpenTypeBaseTable(makeBase(1, 0, {"hang"}, "DFLT", 1, {{1, 100}}, {0})).hanging,
+              testing::Eq(std::nullopt));
+  EXPECT_THAT(ParseOpenTypeBaseTable(makeBase(1, 8, {"hang"}, "DFLT", 0, {}, {})).hanging,
+              testing::Eq(std::nullopt));
+  // baseTagCount != baseCoordCount parses only the overlapping prefix.
+  {
+    const auto fewerCoords = makeBase(1, 8, {"hang", "ideo"}, "DFLT", 1, {{1, 400}}, {0});
+    const OpenTypeBaseMetrics parsed = ParseOpenTypeBaseTable(fewerCoords);
+    EXPECT_THAT(parsed.hanging, testing::Optional(400));
+    EXPECT_THAT(parsed.ideographic, testing::Eq(std::nullopt));
+  }
+  {
+    const auto fewerTags = makeBase(1, 8, {"hang"}, "DFLT", 2, {{1, 400}, {1, -100}}, {0, 0});
+    const OpenTypeBaseMetrics parsed = ParseOpenTypeBaseTable(fewerTags);
+    EXPECT_THAT(parsed.hanging, testing::Optional(400));
+    EXPECT_THAT(parsed.ideographic, testing::Eq(std::nullopt));
+  }
+  // Zero baseValuesOffset and zero BaseCoord offset rejected.
+  {
+    auto zeroBaseValues = makeBase(1, 8, {"hang"}, "DFLT", 1, {{1, 100}}, {0});
+    const size_t baseScriptOffset = 8 + 4 + 2 + 4 + 2 + 6;
+    zeroBaseValues[baseScriptOffset] = 0;
+    zeroBaseValues[baseScriptOffset + 1] = 0;
+    EXPECT_THAT(ParseOpenTypeBaseTable(zeroBaseValues).hanging, testing::Eq(std::nullopt));
+  }
+  {
+    auto zeroCoordRel = makeBase(1, 8, {"hang"}, "DFLT", 1, {{1, 100}}, {0});
+    const size_t baseValuesOffset = 8 + 4 + 2 + 4 + 2 + 6 + 2;
+    zeroCoordRel[baseValuesOffset + 4] = 0;
+    zeroCoordRel[baseValuesOffset + 5] = 0;
+    EXPECT_THAT(ParseOpenTypeBaseTable(zeroCoordRel).hanging, testing::Eq(std::nullopt));
+  }
+  // latn and first-script fallbacks when DFLT is absent.
+  EXPECT_THAT(ParseOpenTypeBaseTable(makeBase(1, 8, {"hang"}, "latn", 1, {{1, 420}}, {0})).hanging,
+              testing::Optional(420));
+  EXPECT_THAT(ParseOpenTypeBaseTable(makeBase(1, 8, {"hang"}, "cyrl", 1, {{1, 430}}, {0})).hanging,
+              testing::Optional(430));
+}
+
+TEST(OpenTypeBaseTableTest, CentralBaselineIsHalfwayBetweenIdeographicEdges) {
+  // The character face midpoint (300.5) differs from every ideographic midpoint below.
+  OpenTypeBaseMetrics metrics;
+  metrics.icfTop = 701;
+  metrics.icfBottom = -100;
+  EXPECT_THAT(ComputeCentralBaseline(metrics, 1000), testing::Optional(300.5));
+
+  metrics.ideographic = -120;
+  EXPECT_THAT(ComputeCentralBaseline(metrics, 1000), testing::Optional(380.0))
+      << "ideographic-over is one em above ideographic-under";
+  metrics.ideographicOver = 901;
+  EXPECT_THAT(ComputeCentralBaseline(metrics, 1000), testing::Optional(390.5));
+  metrics.ideographic.reset();
+  EXPECT_THAT(ComputeCentralBaseline(metrics, 1000), testing::Optional(401.0))
+      << "ideographic-under is one em below ideographic-over";
+}
+
+TEST(OpenTypeBaseTableTest, ScriptRecordScanIsBounded) {
+  // 300 records whose BaseScript offset is null, then a valid DFLT record that is out of order.
+  constexpr uint16_t kNullRecords = 300;
+  std::vector<uint8_t> table;
+  const auto pushU16 = [&](uint16_t v) {
+    table.push_back(static_cast<uint8_t>(v >> 8));
+    table.push_back(static_cast<uint8_t>(v & 0xFF));
+  };
+  const auto pushTag = [&](std::string_view tag) {
+    table.insert(table.end(), tag.begin(), tag.end());
+  };
+  for (const uint16_t v : {1, 0, 8, 0, 4, 10, 1}) {
+    pushU16(v);
+  }
+  pushTag("hang");
+  pushU16(kNullRecords + 1);
+  for (uint16_t i = 0; i < kNullRecords; ++i) {
+    pushTag("zzzz");
+    pushU16(0);
+  }
+  pushTag("DFLT");
+  pushU16(2 + (kNullRecords + 1) * 6);
+  for (const uint16_t v : {2, 0, 1, 6, 1, 500}) {
+    pushU16(v);
+  }
+
+  EXPECT_THAT(ParseOpenTypeBaseTable(table).hanging, testing::Eq(std::nullopt));
+
+  // The same table with its count cut to the last record parses, so only the bound rejects it.
+  const size_t scriptList = 18;
+  std::vector<uint8_t> small(table.begin(), table.begin() + scriptList);
+  small.insert(small.end(), {0, 1, 'D', 'F', 'L', 'T', 0, 8});
+  small.insert(small.end(), table.end() - 12, table.end());
+  EXPECT_THAT(ParseOpenTypeBaseTable(small).hanging, testing::Optional(500));
 }
 
 }  // namespace
