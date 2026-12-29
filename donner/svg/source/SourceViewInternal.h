@@ -81,9 +81,6 @@ void AppendCustomReferences(std::string_view text, std::vector<std::string_view>
 /// Conservative check for whether an unparsed snippet might introduce a DOCTYPE declaration.
 [[nodiscard]] bool MightMentionDoctype(std::string_view fragment);
 
-/// Start of a document type declaration.
-inline constexpr std::string_view kDoctypeStart = "<!DOCTYPE";
-
 /// Whether the parser found the start of \p node in the value of an entity. Then the node has no
 /// position of its own in the source.
 [[nodiscard]] bool StartsInsideEntity(const xml::XMLNode& node);

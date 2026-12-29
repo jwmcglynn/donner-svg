@@ -406,7 +406,8 @@ INSTANTIATE_TEST_SUITE_P(
                                                       std::string(kElement) + "<b/>")}),
     [](const testing::TestParamInfo<DoctypeInContentCase>& info) { return info.param.name; });
 
-/// An edit on the canvas in a document whose group `#g` has a document type declaration.
+/// An edit on the canvas in a document whose group `#g` has a document type declaration. An edit
+/// of text with a reference to an entity or with the declaration is refused.
 struct NextToDoctypeCase {
   std::string name;
   /// Content of the root element in front of and behind the group.
@@ -450,7 +451,7 @@ Expected<void, DomError> RemoveGroup(SVGDocument& document) {
 INSTANTIATE_TEST_SUITE_P(
     Edits, EditNextToADoctypeTest,
     testing::Values(
-        NextToDoctypeCase{"RemovedWithAllReferences", "<a/>", "<c/>", RemoveGroup, "<a/><c/>"},
+        NextToDoctypeCase{"RemovedWithTheDeclaration", "<a/>", "<c/>", RemoveGroup, std::nullopt},
         NextToDoctypeCase{"RemovedInFrontOfAReference", "<a/>", "<c class=\"&e;\"/>", RemoveGroup,
                           std::nullopt},
         NextToDoctypeCase{"RemovedInFrontOfAnotherDeclaration", "<a/>", "<!DOCTYPE y><c/>",
@@ -459,13 +460,18 @@ INSTANTIATE_TEST_SUITE_P(
                           [](SVGDocument& document) {
                             return document.svgElement().appendChild(Find(document, "#g"));
                           },
-                          "<a/><c/><g id=\"g\"><b id=\"b\" class=\"v\"/></g>"},
+                          std::nullopt},
         NextToDoctypeCase{"ReferenceMovedInFront", "<a id=\"a\"/>", "",
                           [](SVGDocument& document) {
                             return Find(document, "#a").appendChild(Find(document, "#b"));
                           },
-                          "<a id=\"a\"><b id=\"b\" class=\"v\"/></a>"
-                          "<g id=\"g\"><!DOCTYPE x [<!ENTITY e \"v\">]></g>"},
+                          std::nullopt},
+        NextToDoctypeCase{"MovedWithoutReferences", "<a id=\"a\"/>", "<c id=\"c\"/>",
+                          [](SVGDocument& document) {
+                            return Find(document, "#a").appendChild(Find(document, "#c"));
+                          },
+                          "<a id=\"a\"><c id=\"c\"/></a><g id=\"g\"><!DOCTYPE x [<!ENTITY e "
+                          "\"v\">]><b id=\"b\" class=\"&e;\"/></g>"},
         NextToDoctypeCase{"TextOfTheDeclaration", "", "",
                           [](SVGDocument& document) -> Expected<void, DomError> {
                             xml::XMLNode text = XmlNode(Find(document, "#g")).firstChild().value();
