@@ -618,6 +618,39 @@ INSTANTIATE_TEST_SUITE_P(
              testing::PrintToString(std::get<1>(info.param));
     });
 
+// The positions of the root tags follow the changes that the document writes into its source.
+TEST(DocumentParityTests, WholeSourceEditsAfterDomChangesKeepTheirScope) {
+  SVGDocument doc = MustParseSVG(R"(<svg xmlns="http://www.w3.org/2000/svg"/>)");
+  SVGElement root = doc.svgElement();
+  SVGElement rect = SVGRectElement::Create(doc);
+  ASSERT_THAT(rect.setAttribute("id", "a"), Succeeds());
+  ASSERT_THAT(root.insertBefore(rect, std::nullopt), Succeeds());
+  ASSERT_THAT(root.setAttribute("id", "root"), Succeeds());
+  ASSERT_THAT(root.insertBefore(SVGCircleElement::Create(doc), std::nullopt), Succeeds());
+
+  const std::string opened = [&] {
+    std::string source(doc.source());
+    return source.insert(source.find("<circle"), "<!--");
+  }();
+  const std::string closed = [&] {
+    std::string source = opened;
+    return source.insert(source.find("</svg>"), "-->");
+  }();
+  for (const std::string& source : {opened, closed}) {
+    SCOPED_TRACE(source);
+    const std::uint64_t beforeRev = doc.handle()->revision();
+    const xml::ApplySourceEditResult result = ChangeSource(doc, source, EditExtent::WholeSource);
+    ASSERT_THAT(result, WasApplied());
+    EXPECT_THAT(std::string(doc.source()), Eq(source));
+    EXPECT_THAT(result.scope, Eq(xml::ReparseScope::ElementSubtree));
+    if (source == closed) {
+      ExpectParityOk(CompareEditedDocumentToFreshParse(doc, beforeRev));
+    }
+  }
+  EXPECT_THAT(doc.querySelector("#a"), Optional(IsElement(rect)));
+  EXPECT_THAT(doc.querySelector("circle"), Eq(std::nullopt));
+}
+
 // Only the edits that add the two ends of the comment parse the content of the root element.
 TEST(DocumentParityTests, EditsWhileACommentIsOpenKeepTheirScope) {
   using xml::ReparseScope;
