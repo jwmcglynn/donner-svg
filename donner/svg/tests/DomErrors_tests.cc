@@ -409,7 +409,7 @@ TEST(DomErrors, EveryMethodThatReturnsADomErrorIsInTheTable) {
   for (const auto& entry : std::filesystem::directory_iterator(directory)) {
     const std::string name = entry.path().filename().string();
     const bool internal = name == "SVGQuerySelector.h" || name == "FilterAttributes.h" ||
-                          name == "InsertedSvgNames.h";
+                          name == "InsertedSvgNames.h" || name == "ElementText.h";
     if (entry.path().extension() != ".h" || internal) {
       continue;
     }

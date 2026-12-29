@@ -13,6 +13,7 @@
 #include "donner/base/tests/BaseTestUtils.h"
 #include "donner/base/tests/DomErrorTestUtils.h"
 #include "donner/base/tests/ParseResultTestUtils.h"
+#include "donner/base/tests/StackUseTestUtils.h"
 #include "donner/base/xml/XMLDocument.h"
 #include "donner/base/xml/components/XMLNamespaceContext.h"
 #include "donner/svg/AllSVGElements.h"
@@ -614,43 +615,40 @@ TEST(SVGElementNamespace, DeclaringAPrefixKeepsARemovedElement) {
   EXPECT_THAT(view.sourceText(), HasSubstr(R"(<g id="e"><rect/></g>)"));
 }
 
-/// Add \p chains times \p chainLength nested `<g>` elements to \p top.
+/// Add \p levels nested `<g>` elements to \p top.
 /// @return The innermost one.
-SVGElement AppendNestedGroups(SVGDocument& document, const SVGElement& top, int chains,
-                              int chainLength) {
+SVGElement AppendNestedGroups(SVGDocument& document, const SVGElement& top, int levels) {
   SVGElement innermost = top;
-  for (int i = 0; i < chains; ++i) {
-    // An insertion visits every ancestor of the parent, so join short chains instead of adding one
-    // element at a time to a deep tree, which takes quadratic time.
-    const SVGElement chain = SVGGElement::Create(document);
-    SVGElement last = chain;
-    for (int j = 1; j < chainLength; ++j) {
-      const SVGElement child = SVGGElement::Create(document);
-      EXPECT_THAT(last.appendChild(child), Succeeds());
-      last = child;
-    }
-    EXPECT_THAT(innermost.appendChild(chain), Succeeds());
-    innermost = last;
+  for (int i = 0; i < levels; ++i) {
+    const SVGElement child = SVGGElement::Create(document);
+    EXPECT_THAT(innermost.appendChild(child), Succeeds());
+    innermost = child;
   }
   return innermost;
 }
 
 /// The depth of the tree must not decide whether an edit works, so nothing may use the call stack
 /// for each level.
-TEST(SVGElementNamespace, DeclaringAPrefixAboveVeryDeepElements) {
+TEST(SVGElementNamespace, StackUseOfADeclarationDoesNotGrowWithNestedGroups) {
   for (const bool isAttached : {true, false}) {
     SCOPED_TRACE(isAttached ? "in the document" : "without a parent");
-    SVGDocument document;
-    const SVGElement top =
-        isAttached ? SVGElement(document.svgElement()) : SVGElement(SVGGElement::Create(document));
-    const SVGElement innermost =
-        AppendNestedGroups(document, top, /*chains=*/200, /*chainLength=*/100);
+    const auto measure = [isAttached](int levels) {
+      return StackBytesUsedBy([isAttached, levels](MeasuredStack& stack) {
+        SVGDocument document;
+        SVGElement top = isAttached ? SVGElement(document.svgElement())
+                                    : SVGElement(SVGGElement::Create(document));
+        const SVGElement innermost = AppendNestedGroups(document, top, levels);
 
-    ASSERT_THAT(SVGElement(top).setAttribute(XlinkDeclaration(), kXlinkUri), Succeeds());
-    EXPECT_THAT(innermost, IsElement(ElementType::G, "g"));
+        stack.restart();
+        EXPECT_THAT(top.setAttribute(XlinkDeclaration(), kXlinkUri), Succeeds());
+        EXPECT_THAT(innermost, IsElement(ElementType::G, "g"));
 
-    ASSERT_THAT(SVGElement(top).setAttribute("xmlns", "urn:other"), Succeeds());
-    EXPECT_THAT(innermost, IsElement(ElementType::Unknown, "g"));
+        EXPECT_THAT(top.setAttribute("xmlns", "urn:other"), Succeeds());
+        EXPECT_THAT(innermost, IsElement(ElementType::Unknown, "g"));
+      });
+    };
+    const std::size_t shallowBytes = measure(10);
+    EXPECT_THAT(measure(1000), testing::Le(shallowBytes + MeasuredStack::kPageBytes));
   }
 }
 
