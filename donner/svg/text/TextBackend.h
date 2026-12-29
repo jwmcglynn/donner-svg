@@ -353,8 +353,9 @@ public:
     struct Detected {
       bool valid = false;     ///< Whether the fields below have been filled.
       bool vertical = false;  ///< Whether the context is shaped vertically.
-      /// Whether mixed vertical text has a character that is upright in every font.
-      bool hasUprightCharacter = false;
+      /// Whether mixed vertical text has an ideograph, kana, emoji or another character from U+2E80
+      /// up that is upright in every font.
+      bool hasUprightIdeograph = false;
       uint32_t direction = 0;          ///< Backend direction value.
       uint32_t script = 0;             ///< Backend script value.
       const void* language = nullptr;  ///< Backend language value.
