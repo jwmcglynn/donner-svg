@@ -42,7 +42,7 @@ The aim is less code, not another layer. Each milestone deletes the mechanism th
   source editing after that.
 - **Little cost outside the editor.** Programs that do not edit source link no source-editing code.
   Programs that do not export link no writer. The size of non-editor products does not grow at any
-  milestone, and drops where they link edit code today.
+  milestone.
 - **An edit never replaces the document.** This includes edits of the document type. Selection,
   caches and undo keep their elements.
 - **No full read of the document for an ordinary edit.** The exceptions are listed under
@@ -202,16 +202,17 @@ is reported. So updating the typed state cannot fail after the tree has changed.
 
 ### Text in the tree
 
-Text, white space and comments become ordinary nodes. Code that assumes only elements has to change
-first:
+Text, white space and comments are ordinary nodes, next to the elements. Code that walks the
+children of an element has to expect them:
 
-- `HasNoStructuralChildren` in `PaintSystem.cc` would count white space, and a gradient written as
-  `<linearGradient href="#a"> </linearGradient>` would lose the stops it inherits.
-- A comment inside `<style>` is an error today. It has to be skipped.
-- `ShadowTreeSystem` would create an entity for each white space node and reach its limit sooner.
-- `RendererDriver` treats `<g> </g>` as having children.
-- The node limit counts text for source edits but not at load. One rule must hold for both, and it
-  counts only nodes that are in the document (#3502).
+- `HasNoStructuralChildren` in `PaintSystem.cc` counts only elements. So a gradient written as
+  `<linearGradient href="#a"> </linearGradient>` inherits its stops.
+- A comment inside `<style>` is skipped.
+- `ShadowTreeSystem` creates entities only for elements, so white space does not count towards its
+  limit.
+- `RendererDriver` treats `<g> </g>` as having no children to draw.
+- The node limit counts text and comments in the same way at load and for source edits. It counts
+  only nodes that are in the document (#3502).
 
 ### Changing the tree
 
@@ -353,8 +354,7 @@ matches its tree.
   is its whole group. An insertion exactly at a draft goes behind it.
 - Saving uses the exact text of the pane, including a final line break that the pane does not show.
   See [decision 3](#decisions) for text that is not accepted.
-- Exporting the viewport and recording a session are refused while there is a draft, as they are
-  today.
+- Exporting the viewport and recording a session are refused while there is a draft.
 - A command that makes several changes, such as the text tool, sends them as one group.
 
 #### Edits that need the whole text
@@ -453,19 +453,8 @@ that entry is undone first.
 
 ## Binary Size and Memory
 
-Measured at 7993d23ad on Linux arm64 with `--config=linux-binary-size`. Edit code is the sum of the
-symbols whose names belong to source edits, anchors, the runtime attribute path and the serializer,
-so it is a lower bound: code that was inlined elsewhere is not in it.
-
-| Product | Stripped size | Edit code linked | Share |
-| ------- | ------------: | ---------------: | ----: |
-| `svg_to_png` | 5,067,824 | 11,628 | 0.2% |
-| `donner-cli` | 5,329,320 | 36,648 | 0.7% |
-| `svg_tree_interaction` (example) | 4,449,424 | 36,648 | 0.8% |
-
-So there is not much to save outside the editor, and the goal is mostly that nothing is added. The
-larger saving is memory. Every loaded document keeps a full copy of its source and positions that
-only an editor needs: `donner_splash.svg` has 63 KB of source, 444 elements and 9,174 live anchors.
+Products that do not edit source link no source editing code. The larger saving is memory: a document
+without a source view keeps neither a copy of its source nor any positions in it.
 
 Rules:
 
@@ -474,17 +463,16 @@ Rules:
   [0076](0076-svg_facade_boundary.md).
 - `WriteSvg` and the XML writer below it are libraries of their own. A program that does not call
   them does not link them.
-- The core pays for one pointer per document and one check per change. The interface has two
-  functions, and replaces the source callbacks in `TreeMutationContext`.
-- The parser must not link the code that writes values as text. This is why Milestone 2 starts with
-  an internal function for it. A program links the formatting of a setter only if it calls the
-  setter.
-- `applyAttribute` also restores defaults, which a program that only loads and draws does not need.
-  That part must be separate, so that such a program does not link it.
-- `//tools/ci:native_shipped_symbol_absence_test` covers `donner_svg` and `svg_to_png` today. It is
-  extended to all products except the editor, and to one example that edits the DOM.
-- Each milestone reports the size of each product before and after. The linked-size limits only
-  report today (#3326), so the comparison is part of the review until they fail a build.
+- The core pays for one pointer per document and one check per change. A change calls two functions
+  of the interface, `check` and `commit`.
+- The parser must not link the code that writes values as text, so it stores typed values with an
+  internal function. A program links the formatting of a setter only if it calls the setter.
+- Restoring the default of a removed attribute is separate from the rest of `applyAttribute`. A
+  program that only loads and draws does not need it.
+- `//tools/ci:native_shipped_symbol_absence_test` covers `donner_svg`, `svg_to_png` and
+  `svg_tree_interaction`, an example that edits the DOM.
+- The linked-size limits only report and do not fail a build (#3326), so a comparison of the sizes is
+  part of the review.
 
 ## Performance
 
@@ -563,7 +551,7 @@ milestone.
 
 - Milestones 1 to 4 land as separate pull requests and are useful without the later ones.
 - Milestone 5 lands as one stack, because the source must not have two owners on `main`.
-- Files are saved as they are today. This design does not change encodings or compression.
+- This design does not change how files are saved, their encodings or compression.
 - Fixes for crashes, hangs and lost data do not wait for this design. Other open issues in the table
   are closed by their milestone and not one by one.
 - Two changes are visible to programs that use Donner, and belong in the release notes
