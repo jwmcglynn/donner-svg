@@ -287,20 +287,21 @@ TEST(SourceDrafts, PastedDraftLetsOtherDraftsBeTriedAgain) {
   EXPECT_THAT(DifferencesAfterSourceEdits(view, 0, options), IsEmpty());
 }
 
-/// A canvas edit that makes typed text valid changes the pane, and the document then accepts text
-/// that the pane has already.
+/// A canvas edit that makes room for typed text changes the pane, and the document then accepts
+/// text that the pane has already.
 TEST(SourceDrafts, DeltasTellWhichOnesChangeThePane) {
-  SourceView view = OpenView(InSvg("<rect x=\"1\"/>"));
-  const std::size_t end = view.paneText().find("/>");
-  EXPECT_THAT(view.applyEdit(SourceEdit{.start = end, .end = end, .replacement = " x=\"2\""}),
-              IsSyntaxDraft());
+  const std::string opened = InSvg("<rect id=\"r\" width=\"1234567890\"/><g/>");
+  SourceView::Options options;
+  options.maximumSourceSize = opened.size() + 10;
+  SourceView view = OpenView(opened, options);
+  EXPECT_THAT(ApplyToPane(view, {"<g/>", "<g k=\"123456789\"/>"}), IsLimitDraft());
   std::string pane = view.paneText();
   std::string source(view.sourceText());
   (void)view.takePendingByteDeltas();
 
-  Find(view.document(), "rect").removeAttribute("x");
+  RemoveRectOnCanvas(view);
 
-  EXPECT_THAT(view.paneText(), Eq(InSvg("<rect x=\"2\"/>")));
+  EXPECT_THAT(view.paneText(), Eq(InSvg("<g k=\"123456789\"/>")));
   EXPECT_THAT(view.sourceText(), Eq(view.paneText()));
   const std::vector<SourceByteDelta> deltas = view.takePendingByteDeltas();
   EXPECT_THAT(deltas, ElementsAre(Field(&SourceByteDelta::changesPane, true),

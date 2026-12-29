@@ -243,8 +243,8 @@ INSTANTIATE_TEST_SUITE_P(
                             "<a id=\"a\"/>"},
         NextToReferenceCase{"ChangedAndInsertedAgain",
                             [](SVGDocument& document) {
-                              const SVGElement group = Find(document, "#g");
-                              const SVGElement fromEntity = Find(document, "#b");
+                              SVGElement group = Find(document, "#g");
+                              SVGElement fromEntity = Find(document, "#b");
                               group.remove();
                               EXPECT_THAT(fromEntity.setAttribute("x", "1"), Succeeds());
                               return document.svgElement().appendChild(group);
@@ -329,7 +329,7 @@ TEST(EntityLengths, ElementMovesBehindTheReferenceNextToIt) {
 TEST(EntityLengths, DetachedElementCanBeChangedInADocumentWithMarkupInAnEntity) {
   const SourceView view = OpenView(std::string(kDeclaration) + InSvg(kReference));
   SVGDocument document = view.document();
-  const SVGElement element = SVGElement::CreateElement(document, "rect").value();
+  SVGElement element = SVGElement::CreateElement(document, "rect").value();
   EXPECT_THAT(element.setAttribute("width", "5"), Succeeds());
   EXPECT_THAT(element.getAttribute("width"), Optional(Eq("5")));
 }
