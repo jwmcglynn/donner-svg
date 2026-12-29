@@ -3236,8 +3236,9 @@ bool TryApplyEditAtParentOrDrafts(SourceViewImpl& impl, Entity parent, std::size
   const bool applied =
       TryApplyWithParentDrafts(impl, parent, docStart, docEnd, replacement, insertBeforePointDraft,
                                bytesParsedThisEdit, withDrafts);
-  // INVARIANT: The other drafts can be what is not valid, so the edit keeps its own error.
-  if (applied) {
+  // INVARIANT: The other drafts can be what is not valid, so the edit keeps its own error. Only
+  // well-formed text can wait for room.
+  if (applied || DraftStateAfter(withDrafts.failureReason) == SourceDraftState::WaitsForRoom) {
     outResult = std::move(withDrafts);
   }
   return applied;
@@ -3571,7 +3572,8 @@ bool TryAcceptAllDrafts(SourceViewImpl& impl, SourceEditResult& outResult) {
 }
 
 /// As \ref TryAcceptAllDrafts. If the text is not valid, the error goes to the drafts that have no
-/// error of their own, and to a single draft, because then the error is in that draft.
+/// error of their own, and to a single draft, because then the error is in that draft. If the text
+/// is over a limit, at least one draft says so.
 bool AcceptAllDraftsOrExplain(SourceViewImpl& impl, SourceEditResult& outResult) {
   impl.hasDeferredDraftRetry = false;
   if (TryAcceptAllDrafts(impl, outResult)) {
@@ -3580,12 +3582,18 @@ bool AcceptAllDraftsOrExplain(SourceViewImpl& impl, SourceEditResult& outResult)
   if (!outResult.diagnostic.has_value()) {
     return false;
   }
+  const auto explain = [&outResult](SourceDraft& draft) {
+    draft.diagnostic = *outResult.diagnostic;
+    draft.limitExceeded = outResult.limitExceeded;
+  };
   std::vector<SourceDraft>& drafts = impl.drafts.mutableEntries();
   for (SourceDraft& draft : drafts) {
     if (draft.state != SourceDraftState::HasError || (drafts.size() == 1 && !draft.limitExceeded)) {
-      draft.diagnostic = *outResult.diagnostic;
-      draft.limitExceeded = outResult.limitExceeded;
+      explain(draft);
     }
+  }
+  if (outResult.limitExceeded && !impl.drafts.hasLimitError()) {
+    explain(drafts.back());
   }
   return false;
 }
@@ -3633,12 +3641,13 @@ void ReadWholeTextForDraft(SourceViewImpl& impl, const SourceEdit& edit, SourceE
   if (!result.keptAsDraft) {
     return;
   }
+  const bool hadLimitError = impl.drafts.hasLimitError();
   const bool explain = !result.limitExceeded && (HasNoVerdictOnText(result.failureReason) ||
                                                  impl.drafts.entries().size() == 1);
   SourceEditResult whole;
   if (AcceptAllDraftsOrExplain(impl, whole)) {
     result = std::move(whole);
-  } else if (explain && whole.diagnostic.has_value()) {
+  } else if ((explain || (whole.limitExceeded && !hadLimitError)) && whole.diagnostic.has_value()) {
     result.diagnostic = std::move(whole.diagnostic);
     result.failureReason = whole.failureReason;
     result.limitExceeded = whole.limitExceeded;
@@ -3700,12 +3709,11 @@ void UpdateError(SourceViewImpl& impl, const SourceDraft& tried, const SourceEdi
     return;
   }
   draft->state = DraftStateAfter(result.failureReason);
-  if (draft->state != SourceDraftState::HasError) {
-    if (!tried.limitExceeded) {
-      return;
-    }
-    impl.hasDeferredDraftRetry = true;
+  if (draft->state != SourceDraftState::HasError && !tried.limitExceeded) {
+    return;
   }
+  // INVARIANT: The limit can be one of all drafts together, which only the whole text shows.
+  impl.hasDeferredDraftRetry |= tried.limitExceeded && !result.limitExceeded;
   const std::vector<std::pair<std::size_t, std::size_t>> range{{tried.start, tried.end}};
   const std::size_t paneStart =
       PaneStartOf(impl.drafts, range, tried.start, /*hasDraftsAtStart=*/false);
@@ -3745,9 +3753,13 @@ bool RetryOneDraftPass(SourceViewImpl& impl, std::uint64_t startBytesRead,
                        std::uint64_t maxRetryBytes,
                        const std::optional<std::pair<std::size_t, std::size_t>>& docScope) {
   std::vector<SourceDraft> drafts = impl.drafts.entries();
-  // INVARIANT: A draft with an error of its own must not use up the bytes that the others need.
-  std::ranges::stable_partition(drafts, [](const SourceDraft& draft) {
-    return draft.limitExceeded || draft.state != SourceDraftState::HasError;
+  // INVARIANT: Drafts that cannot be accepted alone must not use up the bytes that the others need.
+  // Those without room come behind those with room, and those with an error of their own come last.
+  std::ranges::stable_sort(drafts, {}, [&impl](const SourceDraft& draft) {
+    if (!draft.limitExceeded && draft.state == SourceDraftState::HasError) {
+      return 2;
+    }
+    return HasRoomInAcceptedText(impl, draft.end - draft.start, draft.text.size()) ? 0 : 1;
   });
   return std::ranges::any_of(drafts, [&](const SourceDraft& draft) {
     return impl.bytesRead - startBytesRead < maxRetryBytes &&

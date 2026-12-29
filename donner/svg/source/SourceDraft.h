@@ -36,8 +36,9 @@ struct SourceDraft {
   /// Diagnostic describing why the draft has not been accepted into the tree. Its range is in the
   /// text of the source pane.
   ParseDiagnostic diagnostic;
-  /// True when the draft exceeded a resource limit (blocks saving until resolved). The size of the
-  /// text is none of them, because it belongs to the whole pane.
+  /// True when the draft exceeded a resource limit, alone or together with the other drafts (blocks
+  /// saving until resolved). The size of the text is none of them, because it belongs to the whole
+  /// pane.
   bool limitExceeded = false;
   /// If this is not \ref SourceDraftState::HasError, \ref diagnostic can be about other text.
   SourceDraftState state = SourceDraftState::HasError;
