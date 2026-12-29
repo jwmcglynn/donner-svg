@@ -119,7 +119,8 @@ std::optional<std::uint64_t> IndexMapBytes(const TableReader& table, std::size_t
   if (offset == 0) {
     return 0;
   }
-  // The first byte is the format, which sets the size of the count. The second has the entry size.
+  // SPEC: OpenType Font Variations Common Table Formats, DeltaSetIndexMap: the first byte is the
+  // format, which sets the size of the count, and the second byte holds the entry size.
   const auto header = table.u16(offset);
   if (!header || *header >= 0x0200) {
     return std::nullopt;
@@ -155,7 +156,8 @@ std::optional<TableCost> ReadAvarStore(const TableReader& avar, std::size_t offs
   if (!map || !store) {
     return std::nullopt;
   }
-  // Each axis reads one row.
+  // INVARIANT: FreeType evaluates one row for each axis, and each region in a row takes a step for
+  // each axis. Counting one row only would let a font exceed the limit on instance steps.
   return TableCost{.steps = axisCount * store->largestRow() * axisCount,
                    .bytes = store->bytes + *map};
 }
@@ -196,7 +198,8 @@ std::optional<TableCost> ReadMvar(const TableReader& mvar, std::uint32_t axisCou
   }
   TableCost cost{.steps = *count, .bytes = store->bytes};
   for (std::size_t record = 0; record < *count; ++record) {
-    // FreeType reads consecutive eight-byte records whatever record size the table declares.
+    // INVARIANT: FreeType reads consecutive eight-byte records whatever record size the table
+    // declares. Using the declared size here would count other rows than the ones it evaluates.
     const std::size_t subtable = mvar.u16(12 + record * 8 + 4).value_or(0);
     if (subtable < store->rowRegions.size()) {
       cost.steps += std::uint64_t{store->rowRegions[subtable]} * axisCount;
@@ -209,7 +212,8 @@ std::optional<TableCost> ReadMvar(const TableReader& mvar, std::uint32_t axisCou
 std::optional<TableCost> ReadGlyphMetrics(const TableReader& table, std::uint32_t axisCount) {
   const auto offset = table.u32(4);
   const auto store = offset ? ReadStore(table, *offset, axisCount) : std::nullopt;
-  // The text libraries load only the advance map.
+  // INVARIANT: The text libraries load only the advance map. The limit on loaded bytes must also
+  // count the other maps if they start to load them.
   const auto map = IndexMapBytes(table, table.u32(8).value_or(0));
   if (table.u16(0) != 1u || !store || !map) {
     return std::nullopt;
@@ -318,7 +322,8 @@ private:
   std::size_t operatorLength(std::uint32_t first) const {
     constexpr std::uint32_t kCharStrings = 17;
     constexpr std::uint32_t kEscape = 12;
-    // Font matrix, font dictionaries, and the selection of font dictionaries.
+    // SPEC: OpenType 'CFF2' table, TopDICT operator summary: the only escaped operators are
+    // FontMatrix, FontDICTINDEXOffset and FontDICTSelectOffset.
     constexpr std::array<std::uint32_t, 3> kEscaped = {7, 36, 37};
     if (first == kCharStrings || first == kVariationStore) {
       return 1;
@@ -342,7 +347,8 @@ std::optional<TableCost> ReadCff2(const TableReader& cff2, std::uint32_t /*axisC
   if (!offset || *offset == 0) {
     return offset ? std::optional(TableCost()) : std::nullopt;
   }
-  // The store follows its own length.
+  // SPEC: OpenType 'CFF2' table, VariationStore: a 16-bit length comes before the
+  // ItemVariationStore.
   const std::size_t start = *offset + 2;
   const auto regionList = cff2.u32(start + 2);
   const auto axes = regionList ? cff2.u16(start + *regionList) : std::nullopt;
@@ -562,7 +568,8 @@ private:
     for (const std::string_view tag : kFeatureTables) {
       steps += readFeatureVariations(tag, store.rowSteps, plans);
     }
-    // The text library evaluates the conditions again when it makes a plan.
+    // INVARIANT: HarfBuzz evaluates the conditions once to look up a cached plan and again to make
+    // a new one. Counting them once would report half of the work.
     profile_.shapingSteps =
         static_cast<std::size_t>(store.regionSteps + 2 * steps + (steps == 0 ? 0 : plans));
     profile_.positionRegions = static_cast<std::size_t>(store.rowRegions);

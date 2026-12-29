@@ -60,19 +60,13 @@ PseudoClassSelector& PseudoClassSelector::operator=(const PseudoClassSelector& o
 }
 
 Specificity::ABC PseudoClassSelector::computeSpecificity() const {
-  // The specificity of an :is(), :not(), or :has() pseudo-class is replaced by the specificity of
-  // the most specific complex selector in its selector list argument.
   if (ident.equalsLowercase("is") || ident.equalsLowercase("not") || ident.equalsLowercase("has")) {
     if (selector) {
       return selector->maxSpecificity();
     } else {
       return Specificity::ABC();
     }
-  }
-  // The specificity of an :nth-child() or :nth-last-child() selector is the specificity of the
-  // pseudo class itself (counting as one pseudo-class selector) plus the specificity of the most
-  // specific complex selector in its selector list argument (if any).
-  else if (ident.equalsLowercase("nth-child") || ident.equalsLowercase("nth-last-child")) {
+  } else if (ident.equalsLowercase("nth-child") || ident.equalsLowercase("nth-last-child")) {
     if (selector) {
       Specificity::ABC result = selector->maxSpecificity();
       ++result.b;
@@ -80,13 +74,9 @@ Specificity::ABC PseudoClassSelector::computeSpecificity() const {
     } else {
       return Specificity::ABC{0, 1, 0};
     }
-  }
-
-  // The specificity of a :where() pseudo-class is replaced by zero.
-  else if (ident.equalsLowercase("where")) {
+  } else if (ident.equalsLowercase("where")) {
     return Specificity::ABC();
   } else {
-    // The default specificity of a pseudo-class is b=1.
     return Specificity::ABC{0, 1, 0};
   }
 }

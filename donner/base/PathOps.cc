@@ -183,15 +183,15 @@ int WindingNumberContribution(const Vector2d& p0, const Vector2d& p1, const Vect
 int WindingNumberContributionCurve(const Vector2d& p0, const Vector2d& p1, const Vector2d& p2,
                                    const Vector2d& p3, const Vector2d& point, double tolerance,
                                    int depth = 0) {
-  // A cubic Bezier crosses a horizontal ray at most three times, so a modestly
-  // subdivided polyline already isolates every winding crossing. IsCurveFlatEnough
-  // uses an absolute tolerance, so near-degenerate cubics never flatten and always
-  // recurse to the cap; keeping the cap low bounds the per-curve work (2^depth leaf
-  // evaluations) and prevents adversarial inputs from exhausting the fuzzer timeout
-  // while StrictPathContains classifies many edges.
+  // INVARIANT: This cap bounds the work for one curve, because the work budget only counts
+  // commands. The flatness tolerance is absolute, so a large curve can reach the cap before it is
+  // flat, with up to 2^kMaxDepth evaluations. With a higher cap a crafted path can stall
+  // StrictPathContains, which runs for many edges.
   constexpr int kMaxDepth = 10;
 
-  // A curve that stays above or below the ray does not cross it, and neither do its parts.
+  // INVARIANT: A curve whose control points are all on one side of the ray does not cross it.
+  // Equality must count as in WindingNumberContribution, or a curve that starts exactly on the ray
+  // loses its crossing.
   if ((p0.y > point.y && p1.y > point.y && p2.y > point.y && p3.y > point.y) ||
       (p0.y <= point.y && p1.y <= point.y && p2.y <= point.y && p3.y <= point.y)) {
     return 0;
@@ -266,7 +266,8 @@ bool PathsNearEqual(const Path& lhs, const Path& rhs, double tolerance) {
   for (std::size_t i = 0; i < lhs.commands().size(); ++i) {
     const Path::Command& lhsCommand = lhs.commands()[i];
     const Path::Command& rhsCommand = rhs.commands()[i];
-    // Ignores isInternal and repeatedCloses, which do not change the filled area.
+    // INVARIANT: This comparison ignores isInternal and repeatedCloses, which do not change the
+    // filled area. A stricter one would treat equal areas as different.
     if (lhsCommand != rhsCommand) {
       return false;
     }
@@ -1735,6 +1736,11 @@ std::optional<SelfIntersection> SelfIntersectionRootsInUnitInterval(double s, do
   return SelfIntersection{.t0 = t0, .t1 = t1};
 }
 
+/// Finds the parameters t0 != t1 where a cubic crosses itself, B(t0) == B(t1).
+///
+/// With B(t) = a * t^3 + b * t^2 + c * t + p0, s = t0 + t1 and q = t0^2 + t0 * t1 + t1^2, they
+/// solve q * a + s * b + c == 0. The cross products with a and b give s and q. The square of the
+/// distance between t0 and t1 is then 4 * q - 3 * s^2.
 std::optional<SelfIntersection> FindCubicSelfIntersection(const Segment& segment,
                                                           double tolerance) {
   if (segment.kind != SegmentKind::Cubic) {
@@ -1745,8 +1751,6 @@ std::optional<SelfIntersection> FindCubicSelfIntersection(const Segment& segment
   const Vector2d b = 3.0 * (segment.p0 - 2.0 * segment.p1 + segment.p2);
   const Vector2d c = 3.0 * (segment.p1 - segment.p0);
 
-  // B(t0) == B(t1) with t0 != t1 solves (s^2 - p) * a + s * b + c == 0 for s = t0 + t1, p = t0 *
-  // t1.
   const double denom = a.cross(b);
   const double denomScale = a.length() * b.length();
   if (!std::isfinite(denom) || !(std::abs(denom) > denomScale * 1e-12)) {
@@ -1794,7 +1798,8 @@ std::optional<PathBooleanResult> RecordCubicSelfIntersection(Segment* segment,
   AddSplit(segment, selfIntersection->t1, snapPoint, tolerance);
 
   if (selfIntersection->t1 - selfIntersection->t0 > tolerance) {
-    // Split a non-degenerate loop at its midpoint so TraceOutput receives open half-loop edges.
+    // INVARIANT: TraceOutput drops an edge that ends where it starts. Without a split at its
+    // midpoint, the loop would be lost.
     const double midT = 0.5 * (selfIntersection->t0 + selfIntersection->t1);
     const Vector2d midPoint = SegmentPointAt(*segment, midT);
     if (!NearPoint(midPoint, snapPoint, tolerance)) {
@@ -1948,7 +1953,8 @@ int CountRectCornersInsidePath(const Path& path, FillRule fillRule,
     return 0;
   }
 
-  // Test in the space of the rectangle, where the transform does not magnify the tolerance.
+  // INVARIANT: Test in the space of the rectangle. In the space of the path, the transform would
+  // magnify the tolerance and count corners outside the fill as inside.
   constexpr double kRelativeBoundaryTolerance = 1e-5;
   const Path pathInDocument = path.transformed(documentFromPath);
   const double tolerance = kRelativeBoundaryTolerance * BoxMaxExtent(pathInDocument.bounds());
@@ -2093,8 +2099,6 @@ bool FilledPathIntersectsRect(const Path& path, FillRule fillRule,
   const int insideCornerCount =
       CountRectCornersInsidePath(path, fillRule, documentFromPath, documentRect);
   if (insideCornerCount == 4) {
-    // The marquee is fully inside this filled shape. Do not select large containing geometry
-    // (backgrounds/glows) unless its own boundary or vertices enter the marquee.
     return false;
   }
   if (insideCornerCount > 0) {
@@ -2120,14 +2124,15 @@ bool SegmentMayTouchRect(const Segment& segment, const Box2d& rect, double toler
     return true;
   }
 
-  // The line misses the rectangle if all corners are on the same side of it.
+  // INVARIANT: The line misses the rectangle if all corners are on the same side of it. The test is
+  // negated so that NaN from an overflow keeps the segment, because dropping it could lose filled
+  // area.
   const Vector2d direction = segment.p1 - segment.p0;
   const Vector2d center = (rect.topLeft + rect.bottomRight) * 0.5;
   const Vector2d halfSize = rect.size() * 0.5 + Vector2d(tolerance, tolerance);
   const double centerDistance = std::abs(direction.cross(center - segment.p0));
   const double cornerReach =
       std::abs(direction.x) * halfSize.y + std::abs(direction.y) * halfSize.x;
-  // Written this way so that NaN from an overflow keeps the segment.
   return !(centerDistance > cornerReach);
 }
 
@@ -2153,11 +2158,10 @@ FilledArea FindFilledArea(const Path& path, FillRule fillRule, const Transform2d
   std::size_t intersectionCount = 0;
   std::vector<Edge> edges;
 
-  // The edges that have the area on one side only are enough for its bounds. They do not have to be
-  // joined into contours.
   std::optional<PathBooleanResult> error =
       CollectTransformedSegments(inputs, options, tolerance, &transformedInputs, &segments);
-  // Segments away from the rectangle only matter for the fill rule, which uses the whole path.
+  // INVARIANT: The fill rule is tested against transformedInputs, which keep all segments of each
+  // contour. It would give wrong results without the segments that are dropped here.
   std::erase_if(segments, [&](const Segment& segment) {
     return !SegmentMayTouchRect(segment, rect, tolerance);
   });
@@ -2199,8 +2203,9 @@ bool SegmentHasFill(const Segment& segment, std::span<const InputPath> inputs, d
 /// crosses.
 bool MiddleIsFilled(const Box2d& rect, const InputPath& input, double tolerance,
                     ClassificationWorkBudget* budget) {
-  // Rounding decides about a point that lies exactly on an edge, such as the middle of a line
-  // without area. Three points that are not on one line cannot all be on the same straight edge.
+  // INVARIANT: Rounding decides about a point that lies exactly on an edge, such as the middle of a
+  // line without area. Three points that are not on one line cannot all be on the same straight
+  // edge, so all of them have to be filled.
   const Vector2d center = (rect.topLeft + rect.bottomRight) * 0.5;
   const Vector2d offset = rect.size() * 0.25;
   const std::array<Vector2d, 3> points = {center, center + Vector2d(offset.x, 0.0),
@@ -2217,8 +2222,8 @@ bool SampledEdgeHasFill(const Path& path, FillRule fillRule, const Transform2d& 
   const PathBooleanOptions options;
   const double tolerance = options.geometricTolerance;
   const bool inside = side == RectSide::Inside;
-  // This also closes open contours. Contours outside the rectangle do not affect the area inside
-  // it.
+  // INVARIANT: StrictPathContains does not close open contours, so close them here as filling does.
+  // Contours outside the rectangle do not affect the area inside it.
   const Path contours = FilterContoursOverlappingRect(
       path.transformed(targetFromPath), inside ? rect : path.transformedBounds(targetFromPath),
       tolerance);
@@ -2235,7 +2240,8 @@ bool SampledEdgeHasFill(const Path& path, FillRule fillRule, const Transform2d& 
     return true;
   }
 
-  // Stay further away from the border than the samples do from their edge.
+  // INVARIANT: Stay further away from the border than the samples do from their edge, or a sample
+  // can find area on the other side.
   const Box2d border = rect.inflatedBy(inside ? -2 * kMaxSampleDistance : 2 * kMaxSampleDistance);
   int samplesLeft = 16;
   for (const Segment& segment : segments) {

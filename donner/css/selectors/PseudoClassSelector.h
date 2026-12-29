@@ -17,7 +17,6 @@
 
 namespace donner::css {
 
-// Forward declaration.
 struct Selector;
 
 namespace details {
@@ -132,7 +131,6 @@ struct PseudoClassSelector {
   /// Destructor.
   ~PseudoClassSelector() noexcept;
 
-  // Moveable and copyable.
   /// Move constructor.
   PseudoClassSelector(PseudoClassSelector&&) noexcept;
   /// Move assignment operator.
@@ -171,8 +169,8 @@ struct PseudoClassSelector {
    * match the selector.
    * @param element The element to check.
    * @param options The options to use when matching
+   * @note This is implemented in Selector.h, because it depends on the \ref Selector type.
    */
-  // NOTE: This function is implemented in Selector.h due to a dependency on the Selector type
   template <ElementLike T>
   PseudoMatchResult matches(const T& element, const SelectorMatchOptions<T>& options) const;
 
