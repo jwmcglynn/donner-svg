@@ -63,8 +63,6 @@ ScopedSuspendPoint::~ScopedSuspendPoint() {
   ThreadState& state = State();
   const int depth = state.depth--;
   if (depth > 1) {
-    // Nested inside another suspend scope; the outer scope already spans this
-    // interval. Counting it again would double-charge the frame.
     return;
   }
   const double elapsedMs =

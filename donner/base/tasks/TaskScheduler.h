@@ -225,12 +225,18 @@ class TaskScope;
  * 61 consecutive local takes.
  *
  * A worker that finds nothing for \ref TaskSchedulerOptions::idleSpinRounds rounds sleeps on its
- * parker: it drains its deque into the global queue, sets the parker's waiting bit, stores asleep
- * in its state word and decrements the awake count, then re-checks the stop flag, global queue
- * and adopted deques before it waits. A thread that pushes onto the global queue increments the
- * count, then reads the awake count and, if no worker is awake, wakes an asleep worker. Both sides
- * use sequentially consistent operations, so either the sleeper sees the work or the publisher sees
- * no worker awake: whenever a task is queued, at least one worker is awake.
+ * parker in five steps:
+ *
+ * 1. It drains its deque into the global queue.
+ * 2. It sets the parker's waiting bit.
+ * 3. It stores asleep in its state word and decrements the awake count.
+ * 4. It re-checks the stop flag, the global queue and the adopted deques.
+ * 5. It waits.
+ *
+ * A thread that pushes onto the global queue increments the count, then reads the awake count and,
+ * if no worker is awake, wakes an asleep worker. Both sides use sequentially consistent operations,
+ * so either the sleeper sees the work or the publisher sees no worker awake: whenever a task is
+ * queued, at least one worker is awake.
  *
  * Work reaches the scheduler through a \ref TaskScope, which counts its outstanding tasks: the
  * thread that finishes a task decrements its scope's count and, on reaching zero, changes the
@@ -341,7 +347,8 @@ private:
    */
   TaskScheduler(TaskSchedulerOptions options, SchedulerTestHooks* testHooks);
 
-  /// A worker's state: its deque, record pool and parker, its state word, and its thread.
+  /// A worker's state: its deque, record pool and parker, its state word, and its thread. Only the
+  /// worker itself uses the members after \ref thread.
   struct alignas(kFalseSharingBytes) Worker {
     Worker(TaskScheduler& scheduler, std::size_t index, const TaskSchedulerOptions& options);
 
@@ -353,7 +360,6 @@ private:
     alignas(kFalseSharingBytes) std::atomic<WorkerState> state{WorkerState::Awake};
     pthread_t thread{};
 
-    // Owner-only state.
     bool searching = false;  //!< Counted in the shared searcher total while looking for work.
     StackBounds stack;       //!< The configured part of the worker's stack,
                              //!< recorded when it starts.
@@ -363,6 +369,8 @@ private:
     std::size_t outsideCursor = 0;          //!< Rotating cursor into the outside sources.
   };
 
+  /// A slot that one non-worker thread at a time can adopt. Only that thread uses \ref stack and
+  /// \ref previousOnThread; the slot mask passes them from one owner to the next.
   struct alignas(kFalseSharingBytes) AdoptedSlot {
     AdoptedSlot(TaskScheduler& scheduler, std::size_t index, const TaskSchedulerOptions& options)
         : scheduler(scheduler),
@@ -375,7 +383,6 @@ private:
     WorkStealingDeque<TaskRecord*> deque;
     CreatorRecordPool<> pool;
     Parker<> parker;
-    // Owner-only state; transferred between owners through the slot mask.
     StackBounds stack;
     AdoptedSlot* previousOnThread = nullptr;
   };
@@ -453,7 +460,6 @@ private:
   /// Spawns \p work as a task, or runs it inline on this thread when \ref trySpawn cannot.
   template <typename F>
   void spawn(F&& work, const ScopeLink* scope = nullptr) {
-    // A declined trySpawn leaves the closure untouched, so it is still there to run.
     if (!trySpawn(std::forward<F>(work), scope)) {
       work();  // NOLINT(bugprone-use-after-move): not moved when declined.
     }
@@ -466,7 +472,9 @@ private:
     if (scope != nullptr) {
       record->setScope(scope->counter, scope->parker, scope->stop);
       record->setAsyncScope(scope->asyncScope);
-      // Relaxed: the push that publishes the task orders this before the task's decrement.
+      // INVARIANT: Raise the count before the push that publishes the task. Relaxed is enough,
+      // because the push orders it before the task's decrement. After the push, a task that already
+      // finished would take the count below zero.
       scope->counter->fetch_add(1, std::memory_order_relaxed);
     }
   }
@@ -698,7 +706,8 @@ private:
   SchedulerWork* globalHead_ = nullptr;
   SchedulerWork* globalTail_ = nullptr;
   ExternalRecordPool externalPool_;
-  // Frame allocation and return do not contend with the queue's mutex on one cache line.
+  /// Coroutine frame allocations. On its own cache line, so that allocating and returning frames do
+  /// not contend with the queue's mutex.
   alignas(kFalseSharingBytes) CoroutineFramePool framePool_;
 
   alignas(kFalseSharingBytes) std::atomic<std::int64_t> globalQueued_{0};
@@ -708,6 +717,7 @@ private:
   alignas(kFalseSharingBytes) std::atomic<bool> stop_{false};
 
   static thread_local AdoptedSlot* adoptedOnThread_;
+  /// The innermost live synchronous scope of an adopted thread, whichever scheduler it belongs to.
   static thread_local const ScopeLink* innermostOnAdoptedThread_;
   /// Non-worker synchronous scopes live on the calling thread, across schedulers.
   static thread_local std::size_t threadScopeCount_;
@@ -755,10 +765,6 @@ private:
 };
 
 #else  // DONNER_THREADING_ENABLED
-
-// Threading compiled out: the same API, with every task run inline on its calling thread. The
-// options are accepted and ignored, including a seed: no worker starts, and the scheduling width is
-// zero, so every client takes its serial path.
 
 class TaskScheduler;
 class TaskScope;

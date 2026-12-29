@@ -37,7 +37,6 @@ struct DeclarationTokenTokenizer {
     Item(Token&& value, T& tokenizer, ComponentValueParsingBudget* aggregateBudget)
         : value(std::move(value)), tokenizer(tokenizer), aggregateBudget(aggregateBudget) {}
 
-    // Default copy and move.
     Item(Item&&) noexcept = default;
     Item& operator=(Item&&) noexcept = default;
 
@@ -134,11 +133,8 @@ std::optional<Declaration> consumeDeclarationGeneric(
       typename T::Item item = tokenizer.next();
 
       if (item.template isToken<Token::Whitespace>()) {
-        // While the next input token is a <whitespace-token>, consume the next input token.
         continue;
       } else if (!item.template isToken<Token::Colon>()) {
-        // If the next input token is anything other than a <colon-token>, this is a parse error.
-        // Return nothing.
         return std::nullopt;
       } else {
         hadColon = true;
@@ -160,18 +156,12 @@ std::optional<Declaration> consumeDeclarationGeneric(
   bool lastWasImportantBang = false;
   bool hitNonWhitespace = false;
   int trailingWhitespace = 0;
-  // Offset of the last non-whitespace token we consumed into the declaration. This is
-  // used to populate `declaration.sourceRange.end` as a best-effort hint for editors
-  // that want to splice into the declaration span - see Declaration.h for the exact
-  // contract. Starts at the name's offset so a declaration with no values at all has
-  // a zero-length range pinned at its name.
   FileOffset lastConsumedNonWhitespaceOffset = offset;
 
   while (!tokenizer.isEOF()) {
     typename T::Item token = tokenizer.next();
 
     if (token.template isToken<Token::Whitespace>()) {
-      // While the next input token is a <whitespace-token>, consume the next input token.
       if (hitNonWhitespace) {
         ComponentValue componentValue = token.asComponentValue();
         if (aggregateBudget != nullptr && aggregateBudget->resourceLimitExceeded()) {
@@ -184,15 +174,12 @@ std::optional<Declaration> consumeDeclarationGeneric(
       hitNonWhitespace = true;
       const FileOffset tokenOffset = token.offset();
 
-      // As long as the next input token is anything other than an <EOF-token>, consume a
-      // component value and append it to the declaration's value.
       auto componentValue = token.asComponentValue();
       if (aggregateBudget != nullptr && aggregateBudget->resourceLimitExceeded()) {
         return std::nullopt;
       }
 
       RecordAuthoredComponent(declaration, componentValue, bangStart);
-      // Scan for important.
       if (Token* valueToken = std::get_if<Token>(&componentValue.value)) {
         if (lastWasImportantBang && valueToken->is<Token::Ident>() &&
             valueToken->get<Token::Ident>().value.equalsLowercase("important")) {

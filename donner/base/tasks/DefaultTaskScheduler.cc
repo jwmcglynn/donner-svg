@@ -1,7 +1,7 @@
 #include "donner/base/tasks/DefaultTaskScheduler.h"
 
 #include <atomic>
-#include <mutex>  // std::lock_guard
+#include <mutex>
 #include <optional>
 
 #include "donner/base/Mutex.h"
@@ -39,7 +39,8 @@ TaskScheduler& DefaultTaskScheduler() {
   std::lock_guard lock(state.mutex);
   UTILS_RELEASE_ASSERT_MSG(
       !state.shutDown, "DefaultTaskScheduler() was called after ShutdownDefaultTaskScheduler()");
-  // Re-check under the lock: another caller may have created it after the fast-path load.
+  // INVARIANT: Re-check under the lock. Another caller may have created the scheduler after the
+  // fast-path load, and a second one would replace it while it is in use.
   if (TaskScheduler* scheduler = gDefault.load(std::memory_order_relaxed)) {
     return *scheduler;
   }
@@ -67,10 +68,9 @@ void ShutdownDefaultTaskScheduler() {
     DefaultState& state = State();
     std::lock_guard lock(state.mutex);
     state.shutDown = true;
-    // Relaxed: every store to the pointer happens under this mutex.
+    // INVARIANT: Relaxed is enough, because every store to the pointer happens under this mutex.
     scheduler = gDefault.exchange(nullptr, std::memory_order_relaxed);
   }
-  // The destructor joins the workers and asserts that no scope is live; neither needs the lock.
   delete scheduler;
 }
 

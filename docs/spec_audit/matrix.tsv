@@ -982,7 +982,7 @@ filters_core	attr:k1@feComposite	conformant	-	-	yes
 filters_core	attr:k2@feComposite	conformant	-	-	yes
 filters_core	attr:k3@feComposite	conformant	-	-	yes
 filters_core	attr:k4@feComposite	conformant	-	-	yes
-filters_core	attr:kernelMatrix@feConvolveMatrix	divergent	low	S	yes
+filters_core	attr:kernelMatrix@feConvolveMatrix	conformant	-	-	yes
 filters_core	attr:kernelUnitLength@feConvolveMatrix	conformant	-	-	yes
 filters_core	attr:mode@feBlend	conformant	-	-	yes
 filters_core	attr:offset@feFuncA, feFuncB, feFuncG, feFuncR	conformant	-	-	yes
@@ -1043,7 +1043,7 @@ filters_core	val:operator/arithmetic	conformant	-	-	yes
 filters_core	val:order/non-integer-truncation	conformant-untested	low	S	no
 filters_core	val:order/zero-or-negative	spec-ambiguity	low	S	yes
 filters_core	val:order/orderY-defaults-to-orderX	conformant	-	-	yes
-filters_core	val:kernelMatrix/count-mismatch	divergent	low	S	yes
+filters_core	val:kernelMatrix/count-mismatch	conformant	-	-	yes
 filters_core	val:divisor/zero-uses-default	conformant	-	-	yes
 filters_core	val:divisor/default-is-kernel-sum-or-one	conformant	-	-	yes
 filters_core	val:targetX/out-of-range	spec-ambiguity	low	S	yes
