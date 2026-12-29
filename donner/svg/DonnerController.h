@@ -309,7 +309,8 @@ public:
    * this instead of \ref donner::svg::SVGDocument::dispatchMouseEvent.
    *
    * The events go to the element at \p point, as for \ref findIntersecting, or to the root element
-   * if nothing is there. The controller remembers where each pointer was and which buttons are
+   * if nothing is there. Inside a `<text>` they go to the element that owns the character, as for
+   * \ref hitTestLink. The controller remembers where each pointer was and which buttons are
    * down, so keep one controller per document. A listener must not destroy it or assign another
    * controller to it.
    *

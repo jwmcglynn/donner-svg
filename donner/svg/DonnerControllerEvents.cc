@@ -12,6 +12,7 @@
 #include "donner/svg/components/NodeLifetimeComponent.h"
 #include "donner/svg/components/accessibility/AccessibilitySystem.h"
 #include "donner/svg/components/resources/ResourceManagerContext.h"
+#include "donner/svg/components/shadow/ShadowEntityComponent.h"
 #include "donner/svg/renderer/AnimationPresentation.h"
 #include "donner/svg/renderer/RenderingContext.h"
 
@@ -274,7 +275,13 @@ DonnerController::PointerPath DonnerController::pathAt(const Vector2d& point) {
   const auto resolve = [&](Entity hit) {
     target = HitTarget(registry, hit);
     if (target) {
-      instances = AttachedInstancePath(registry, hit);
+      // SPEC: SVG 2, section 15.6 "The 'pointer-events' property": each text content element gets
+      // the events for its own characters.
+      const Entity content = context.textContentAt(hit, point);
+      instances = AttachedInstancePath(registry, content);
+      if (!registry.all_of<components::ShadowEntityComponent>(content)) {
+        target = SVGElement(EntityHandle(registry, content));
+      }
     }
     return target.has_value();
   };
@@ -514,7 +521,12 @@ std::optional<DonnerController::LinkHit> DonnerController::linkOfPath(
     return std::nullopt;
   }
   const DocumentReadAccess access = document_.readAccess();
-  return LinkForTarget(graphics->cast<SVGGraphicsElement>(), instances);
+  std::optional<LinkHit> link = LinkForTarget(graphics->cast<SVGGraphicsElement>(), instances);
+  const auto text = std::ranges::find(path.elements, ElementType::Text, &SVGElement::type);
+  if (link && text != path.elements.end()) {
+    link->hitElement = text->cast<SVGGraphicsElement>();
+  }
+  return link;
 }
 
 std::optional<DonnerController::LinkHit> DonnerController::updateLink(
