@@ -32,6 +32,7 @@
 #include "donner/svg/parser/SVGParser.h"
 #include "donner/svg/renderer/tests/RendererTestUtils.h"
 #include "donner/svg/tests/DocumentParityCheck.h"
+#include "donner/svg/tests/ParserTestUtils.h"
 
 namespace donner::svg::tests {
 namespace {
@@ -487,10 +488,11 @@ TEST_P(CommentEditTests, Issue3708_MatchesFreshParse) {
     return "<svg xmlns=\"http://www.w3.org/2000/svg\">" + std::string(content) + "</svg>";
   };
   SVGDocument doc = MustParseSVG(withRoot(editCase.contents.front()));
-  std::vector<std::optional<SVGElement>> kept;
+  std::vector<SVGElement> kept;
   for (const std::string_view selector : editCase.kept) {
-    kept.push_back(doc.querySelector(selector));
-    ASSERT_THAT(kept.back(), Not(Eq(std::nullopt))) << selector;
+    const std::optional<SVGElement> element = doc.querySelector(selector);
+    ASSERT_THAT(element, Optional(testing::_)) << selector;
+    kept.push_back(*element);
   }
 
   for (std::size_t i = 1; i < editCase.contents.size(); ++i) {
@@ -513,8 +515,7 @@ TEST_P(CommentEditTests, Issue3708_MatchesFreshParse) {
   }
 
   for (std::size_t i = 0; i < kept.size(); ++i) {
-    EXPECT_TRUE(doc.querySelector(editCase.kept[i]) == kept[i])
-        << editCase.kept[i] << " was replaced";
+    EXPECT_THAT(doc.querySelector(editCase.kept[i]), Optional(IsElement(kept[i])));
   }
 }
 
@@ -838,8 +839,8 @@ TEST(DocumentParityTests, Issue3409_SourceEditWithInvalidAttributesKeepsTexts) {
 TEST(DocumentParityTests, Issue3409_NestedInvalidAttributesKeepAllDescendants) {
   SVGDocument doc = MustParseSVG(
       R"(<svg xmlns="http://www.w3.org/2000/svg"><g id="host"><rect id="old"/><g id="kept"><rect id="inner" width="3"/></g></g></svg>)");
-  const std::optional<SVGElement> kept = doc.querySelector("#kept");
-  const std::optional<SVGElement> inner = doc.querySelector("#inner");
+  const SVGElement kept = doc.querySelector("#kept").value();
+  const SVGElement inner = doc.querySelector("#inner").value();
   const std::uint64_t beforeRev = doc.handle()->revision();
   const auto res = ReplaceFirstInSource(
       doc, R"(<rect id="old"/>)",
@@ -847,8 +848,8 @@ TEST(DocumentParityTests, Issue3409_NestedInvalidAttributesKeepAllDescendants) {
   EXPECT_TRUE(res.applied);
   EXPECT_THAT(doc.querySelector("text > tspan"), Not(Eq(std::nullopt)));
   EXPECT_THAT(doc.querySelector("#d"), Not(Eq(std::nullopt)));
-  EXPECT_TRUE(doc.querySelector("#kept") == kept) << "The untouched group was replaced";
-  EXPECT_TRUE(doc.querySelector("#inner") == inner) << "The untouched rect was replaced";
+  EXPECT_THAT(doc.querySelector("#kept"), Optional(IsElement(kept)));
+  EXPECT_THAT(doc.querySelector("#inner"), Optional(IsElement(inner)));
   ExpectParityOk(CompareEditedDocumentToFreshParse(doc, beforeRev));
 }
 
@@ -907,12 +908,12 @@ TEST(DocumentParityTests, Issue3410_MovingTspanKeepsWhitespaceInSource) {
         MustParseSVG("<svg xmlns=\"http://www.w3.org/2000/svg\"><text id=\"t\" x=\"10\" y=\"40\" " +
                      std::string(attribute) +
                      ">Hel\n  <tspan id=\"b\">x</tspan>you</text><text id=\"o\"/></svg>");
-    const std::optional<SVGElement> span = doc.querySelector("#b");
+    SVGElement span = doc.querySelector("#b").value();
     const std::uint64_t beforeRev = doc.handle()->revision();
-    doc.querySelector("#o")->appendChild(*span);
+    doc.querySelector("#o")->appendChild(span);
     EXPECT_THAT(doc.querySelector("#t")->textContent(), Eq("Hel\n  you"));
     EXPECT_THAT(std::string(doc.source()), testing::HasSubstr(">Hel\n  you</text>"));
-    EXPECT_TRUE(doc.querySelector("#o > #b") == span) << "The moved element was replaced";
+    EXPECT_THAT(doc.querySelector("#o > #b"), Optional(IsElement(span)));
     ExpectSameTextAsFreshParse(doc, beforeRev);
   }
 }
@@ -970,15 +971,15 @@ TEST(DocumentParityTests, Issue3410_MovingTspanOutOfTextAndBackRestoresSource) {
       "    <tspan id=\"b\">x</tspan><tspan id=\"c\"/></text>\n"
       "  <g id=\"g\">\n    <rect/>\n  </g>\n</svg>");
   const std::string sourceBefore(doc.source());
-  const std::optional<SVGElement> span = doc.querySelector("#b");
-  doc.querySelector("#g")->appendChild(*span);
+  SVGElement span = doc.querySelector("#b").value();
+  doc.querySelector("#g")->appendChild(span);
   EXPECT_THAT(std::string(doc.source()), testing::HasSubstr("<rect/>\n    <tspan id=\"b\">"));
   EXPECT_THAT(std::string(doc.source()), testing::HasSubstr("Hel\n    <tspan id=\"c\"/>"));
 
   const std::uint64_t beforeUndo = doc.handle()->revision();
-  doc.querySelector("#t")->insertBefore(*span, doc.querySelector("#c"));
+  doc.querySelector("#t")->insertBefore(span, doc.querySelector("#c"));
   EXPECT_THAT(std::string(doc.source()), Eq(sourceBefore));
-  EXPECT_TRUE(doc.querySelector("#t > #b") == span) << "The moved element was replaced";
+  EXPECT_THAT(doc.querySelector("#t > #b"), Optional(IsElement(span)));
   ExpectSameTextAsFreshParse(doc, beforeUndo);
 }
 
@@ -995,16 +996,16 @@ TEST(DocumentParityTests, Issue3410_MovedTspanWithNewNamespaceDeclarationKeepsWh
     SVGDocument doc = MustParseSVG(
         "<svg xmlns=\"http://www.w3.org/2000/svg\" xmlns:s=\"http://www.w3.org/2000/svg\">" +
         texts + "</svg>");
-    const std::optional<SVGElement> span = doc.querySelector("#b");
+    SVGElement span = doc.querySelector("#b").value();
     const std::uint64_t beforeRev = doc.handle()->revision();
-    doc.querySelector("#to")->insertBefore(*span, doc.querySelector("#d"));
+    doc.querySelector("#to")->insertBefore(span, doc.querySelector("#d"));
     EXPECT_THAT(std::string(doc.source()), testing::HasSubstr(">Hel\n  you</text>"));
     EXPECT_THAT(
         std::string(doc.source()),
         testing::HasSubstr(">a\n  <s:tspan id=\"b\" fill=\"%%\" "
                            "xmlns:s=\"http://www.w3.org/2000/svg\"><s:tspan id=\"c\">x</s:tspan>"
                            "</s:tspan><tspan id=\"d\">d</tspan>\n</text>"));
-    EXPECT_TRUE(doc.querySelector("#to > #b") == span) << "The moved element was replaced";
+    EXPECT_THAT(doc.querySelector("#to > #b"), Optional(IsElement(span)));
     ExpectSameTextAsFreshParse(doc, beforeRev);
   }
 }
