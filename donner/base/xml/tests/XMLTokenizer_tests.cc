@@ -4,6 +4,7 @@
 #include <gtest/gtest.h>
 
 #include <array>
+#include <optional>
 #include <sstream>
 #include <string>
 #include <string_view>
@@ -58,18 +59,21 @@ using T = XMLTokenType;
 /// where the previous one ends.
 MATCHER(IsCoveredByTokens, "is covered by its tokens without gaps or overlaps") {
   const std::string_view source = arg;
-  std::size_t end = 0;
+  std::optional<std::size_t> end = 0;
   bool contiguous = true;
   Tokenize(source, [&](XMLToken token) {
-    if (contiguous && token.range.start.offset != end) {
-      *result_listener << token.type << " does not start at offset " << end;
+    const std::optional<std::size_t> tokenStart = token.range.start.offset;
+    const std::optional<std::size_t> tokenEnd = token.range.end.offset;
+    if (contiguous && (!tokenStart || !tokenEnd || tokenStart != end || *tokenEnd < *tokenStart)) {
+      *result_listener << token.type << " has the range [" << testing::PrintToString(tokenStart)
+                       << ", " << testing::PrintToString(tokenEnd) << "), but must start at offset "
+                       << testing::PrintToString(end);
       contiguous = false;
     }
-    contiguous = contiguous && token.range.end.offset >= token.range.start.offset;
-    end = token.range.end.offset.value_or(0);
+    end = tokenEnd;
   });
   if (end != source.size()) {
-    *result_listener << " the tokens end at offset " << end;
+    *result_listener << " the tokens end at offset " << testing::PrintToString(end);
   }
   return contiguous && end == source.size();
 }
