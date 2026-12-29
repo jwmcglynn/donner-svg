@@ -1518,7 +1518,9 @@ void RetainSpanDecorations(Registry& registry, components::ComputedTextComponent
     }
     span.decorations =
         components::TextDecorationData::Create(family.budget, std::span(origins).first(count));
-    if (span.decorations) {
+    if (!span.decorations) {
+      span.lostDecorations = true;
+    } else {
       for (const auto& origin : span.decorations->origins()) {
         span.textDecoration |= origin.lines;
       }
@@ -1738,7 +1740,7 @@ ResolvedPseudoDecoration ResolvePseudoDecorationForOrigin(
 template <typename ResolvePaint>
 void AppendPseudoDecorationOrigin(
     Registry& registry, Entity textRootEntity, Entity styleEntity, Entity provider,
-    const components::ComputedTextComponent::TextSpan& span,
+    components::ComputedTextComponent::TextSpan& span,
     const components::ComputedTextComponent::TextSpan::PseudoDecorationStyle& decStyle,
     bool isFirstLine, const Box2d& viewBox, const FontMetrics& baseFm, double strokeScale,
     const std::unordered_map<std::uint64_t, std::uint64_t>& patternSlots,
@@ -1746,14 +1748,15 @@ void AppendPseudoDecorationOrigin(
     std::array<components::TextDecorationOrigin, components::TextDecorationData::kMaximumOrigins>&
         origins,
     std::size_t& count) {
-  if (count >= origins.size()) {
-    return;
-  }
   std::optional<PropertyRegistry> mergedDecStyle;
   const ResolvedPseudoDecoration resolved =
       ResolvePseudoDecorationForOrigin(registry, textRootEntity, styleEntity, provider, span,
                                        decStyle, isFirstLine, cache, mergedDecStyle);
   if (!resolved.properties) {
+    return;
+  }
+  if (count >= origins.size()) {
+    span.lostDecorations = true;
     return;
   }
   const auto [firstLineMask, firstLetterMask] = PseudoDecorationMasks(span, decStyle, isFirstLine);
@@ -1776,7 +1779,7 @@ void AppendPseudoDecorationOrigin(
 template <typename ResolvePaint>
 void AppendPseudoSpanDecorations(
     Registry& registry, Entity textRootEntity, Entity styleEntity, Entity nearestTextStyleEntity,
-    const components::ComputedTextComponent::TextSpan& span, const Box2d& viewBox,
+    components::ComputedTextComponent::TextSpan& span, const Box2d& viewBox,
     const FontMetrics& baseFm, double strokeScale,
     const std::unordered_map<std::uint64_t, std::uint64_t>& patternSlots,
     const ResolvePaint& resolveSpanPaint, SpanDecorationDrawCache& cache,
@@ -1806,6 +1809,7 @@ void ResolveSpanDecorations(Registry& registry, Entity textRootEntity, Entity st
                             const ResolvePaint& resolveSpanPaint, SpanDecorationDrawCache& cache) {
   span.textDecoration = TextDecoration::None;
   span.decorations.reset();
+  span.lostDecorations = false;
   std::array<components::TextDecorationOrigin, components::TextDecorationData::kMaximumOrigins>
       origins;
   std::size_t count = 0;
@@ -1823,6 +1827,7 @@ void ResolveSpanDecorations(Registry& registry, Entity textRootEntity, Entity st
     if (walkStyle && walkStyle->properties() &&
         walkStyle->properties()->textDecoration.get().value() != TextDecoration::None) {
       if (count == origins.size()) {
+        span.lostDecorations = true;
         return;
       }
       const Entity provider = DecorationProvider(registry, walkEntity, nearestTextStyleEntity);
@@ -4360,7 +4365,7 @@ void RendererDriver::drawElementContent(RenderingInstanceView& view, Registry& r
              textRootEntity != entt::null) {
     textFrameCache_->lostText = false;
     const auto draw = [&](const components::ComputedTextComponent& text, const TextParams& params) {
-      recordTextPatternsWithoutTile(paint, text, params, textPatterns);
+      recordLostTextContent(paint, text, params, textPatterns);
       renderer_.drawText(registry, text, params);
     };
     VisitInstanceText(draw, registry, instance, entity, textRootEntity, style, paint,
@@ -6555,15 +6560,19 @@ void ForEachPatternShownBySpan(const PaintParams& paint,
   }
 }
 
+/// Whether a draw of a text with \p params draws something of its span \p span.
+bool DrawsSpan(const components::ComputedTextComponent::TextSpan& span, const TextParams& params) {
+  return span.end > span.start && !span.hidden && span.visibility == Visibility::Visible &&
+         span.effectOwner == params.spanEffectOwner;
+}
+
 /// \ref ForEachPatternShownBySpan for each span of \p text that \p params draws something of.
 template <typename Show>
 void ForEachPatternShownByText(const PaintParams& paint,
                                const components::ComputedTextComponent& text,
                                const TextParams& params, const Show& show) {
   for (std::size_t i = 0; i < text.spans.size(); ++i) {
-    const components::ComputedTextComponent::TextSpan& span = text.spans[i];
-    if (span.end > span.start && !span.hidden && span.visibility == Visibility::Visible &&
-        span.effectOwner == params.spanEffectOwner) {
+    if (DrawsSpan(text.spans[i], params)) {
       ForEachPatternShownBySpan(paint, text, i, show);
     }
   }
@@ -6659,11 +6668,14 @@ std::optional<std::size_t> RendererDriver::ShownTextPatterns::indexOf(
              : std::nullopt;
 }
 
-void RendererDriver::recordTextPatternsWithoutTile(
-    const PaintParams& paint, const components::ComputedTextComponent& text,
-    const TextParams& params, const std::optional<ShownTextPatterns>& rendered) {
+void RendererDriver::recordLostTextContent(const PaintParams& paint,
+                                           const components::ComputedTextComponent& text,
+                                           const TextParams& params,
+                                           const std::optional<ShownTextPatterns>& rendered) {
 #ifdef DONNER_TEXT_ENABLED
-  bool lost = false;
+  bool lost = std::ranges::any_of(text.spans, [&](const auto& span) {
+    return span.lostDecorations && span.opacity > 0.0 && DrawsSpan(span, params);
+  });
   ForEachPatternShownByText(
       paint, text, params,
       [&](bool forStroke, const std::optional<std::uint64_t>& slot, bool isOwn) {
