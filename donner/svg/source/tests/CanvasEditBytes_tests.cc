@@ -951,6 +951,53 @@ TEST(OutsideOfAnAttachedRoot, KeepsNodesThatTheParserAccepts) {
               Eq("<!-- made by a -- b -->" + InSvg("<g/>") + "<!--- title --->"));
 }
 
+/// The root element of a document made by code is not a child of the document node before.
+class OutsideOfACreatedRootTest : public testing::Test {
+protected:
+  static SVGDocument Create() {
+    SVGDocument document;
+    EXPECT_THAT(document.svgElement().appendChild(NewElement(document, "g")), Succeeds());
+    xml::XMLDocument tree = document.xmlDocument();
+    EXPECT_THAT(tree.root().appendChild(NewComment(tree)), Succeeds());
+    return document;
+  }
+
+  SVGDocument document_ = Create();
+  Expected<SourceView, DomError> view_ = SourceView::Attach(document_);
+};
+
+TEST_F(OutsideOfACreatedRootTest, IsWritten) {
+  ASSERT_THAT(view_, Succeeds());
+  EXPECT_THAT(view_->sourceText(), Eq("<!--new-->" + InSvg("<g/>")));
+  EXPECT_THAT(DifferencesInNodes(*view_), IsEmpty());
+}
+
+TEST_F(OutsideOfACreatedRootTest, CanBeEditedInSource) {
+  ASSERT_THAT(view_, Succeeds());
+  const std::vector<TextEdit> edits = {{"<svg", "<!--a--><svg"},
+                                       {"</svg>", "</svg><!--b-->"},
+                                       {"<!--b-->", "<!--c--><?foo d?>"},
+                                       {"<g/>", "<g class=\"e\"/>"},
+                                       {"<!--a-->", ""}};
+  for (const TextEdit& edit : edits) {
+    SCOPED_TRACE(edit.replacement);
+    EXPECT_THAT(ApplyToPane(*view_, edit), IsAccepted());
+    EXPECT_THAT(DifferencesInContent(*view_), IsEmpty());
+    EXPECT_THAT(DifferencesInNodes(*view_), IsEmpty());
+  }
+}
+
+TEST_F(OutsideOfACreatedRootTest, CanBeEditedOnCanvas) {
+  ASSERT_THAT(view_, Succeeds());
+  xml::XMLDocument tree = document_.xmlDocument();
+  const xml::XMLNode svg = ChildOfType(tree, xml::XMLNode::Type::Element);
+  EXPECT_THAT(tree.root().insertBefore(xml::XMLNode::CreateCommentNode(tree, "a"), svg),
+              Succeeds());
+  EXPECT_THAT(tree.root().appendChild(xml::XMLNode::CreateCommentNode(tree, "b")), Succeeds());
+  EXPECT_THAT(view_->sourceText(), Eq("<!--new--><!--a-->" + InSvg("<g/>") + "<!--b-->"));
+  EXPECT_THAT(DifferencesInNodes(*view_), IsEmpty());
+}
+
 /// Without the declarations, the references would mean something else.
 TEST(OutsideRemove, KeepsADoctypeWhoseEntitiesAreUsed) {
   SourceView view = OpenView(std::string(kDoctype) + InSvg("<g class=\"&e;\"/>"));
