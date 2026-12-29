@@ -2091,6 +2091,33 @@ TEST_F(TextSystemTest, PreservedLineFeedOnATextPathDoesNotEndTheFirstLine) {
                                           testing::Pair("GH", true), testing::Pair("\nIJ", false)));
 }
 
+// SPEC: SVG 2 section 11.8: text on a path is like a single line of pre-formatted text.
+TEST_F(TextSystemTest, UnicodeForcedBreakOnATextPathDoesNotEndTheFirstLine) {
+  for (const char* separator : {"&#x85;", "&#x2028;", "&#x2029;"}) {
+    SCOPED_TRACE(separator);
+    auto document = ParseAndCompute(std::string("<svg xmlns='http://www.w3.org/2000/svg'>"
+                                                "<style>text::first-line { fill: green; }</style>"
+                                                "<defs><path id='p' d='M 0 20 L 200 20'/></defs>"
+                                                "<text id='t'>AB<textPath href='#p'>CD") +
+                                    separator + "EF</textPath>GH" + separator + "IJ</text></svg>");
+
+    const Entity text = document.querySelector("#t")->unsafeEntityHandle().entity();
+    std::vector<std::pair<std::string, bool>> spans;
+    for (const auto& span : document.registry().get<ComputedTextComponent>(text).spans) {
+      if (!span.text.empty()) {
+        spans.emplace_back(span.text.str(), span.hasFirstLinePseudoStyle);
+      }
+    }
+    using testing::EndsWith;
+    using testing::Pair;
+    using testing::StartsWith;
+    EXPECT_THAT(spans,
+                testing::ElementsAre(Pair("AB", true),
+                                     Pair(testing::AllOf(StartsWith("CD"), EndsWith("EF")), true),
+                                     Pair("GH", true), Pair(EndsWith("IJ"), false)));
+  }
+}
+
 TEST_F(TextSystemTest, FirstLetterOnTextPathDoesNotStartNewChunkOnSplitSpan) {
   auto document = ParseAndCompute(R"(
     <svg xmlns="http://www.w3.org/2000/svg">
