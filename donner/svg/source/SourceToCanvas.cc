@@ -230,6 +230,9 @@ struct SiblingRun {
   std::vector<std::size_t> childStarts;
   std::vector<std::size_t> childEnds;
   std::vector<KeptPlaceholder> kept;
+  /// For each placeholder, and for the end, how many bytes the parts of the document in front of it
+  /// have more than their placeholders.
+  std::vector<std::ptrdiff_t> keptDeltas{0};
   std::string runTag{kRunTag};
   std::string keepTag{kKeepTag};
   std::string wrappedPrefix;
@@ -671,6 +674,8 @@ void AppendKeptRangePlaceholder(SiblingRun& run, std::vector<Entity> entities, s
       .wrappedStart = wStart,
       .wrappedEnd = wEnd,
   });
+  run.keptDeltas.push_back(run.keptDeltas.back() + static_cast<std::ptrdiff_t>(cEnd - cStart) -
+                           static_cast<std::ptrdiff_t>(wEnd - wStart));
 }
 
 /// Whether the children of \p parent need exactly the bytes from \p start to \p end. They do not if
@@ -812,6 +817,7 @@ void AssembleRunText(const SourceViewImpl& impl, SiblingRun& run, std::size_t ed
       impl.doctypeDeclaration + BuildNamespaceWrapperOpen(impl.registry(), run.parent, run.runTag);
   run.runText.clear();
   run.kept.clear();
+  run.keptDeltas.assign(1, 0);
   run.wrapsSingleOpeningTag = false;
   run.wrappedElement = entt::null;
   if (!TryOpeningTagOnlyOptimization(impl, run, editStart, editEnd, replacement)) {
@@ -1022,14 +1028,18 @@ SourceNodeLengths LengthsForParsedNode(const xml::XMLNode& parsed, const Sibling
   }
   const std::size_t wStart = *nodeLoc->start.offset;
   const std::size_t wEnd = *nodeLoc->end.offset;
-  std::ptrdiff_t delta = 0;
-  for (const KeptPlaceholder& kept : run.kept) {
+  // INVARIANT: Placeholders have the order of the text and do not overlap, so those in the node are
+  // neighbors.
+  const auto first = std::ranges::partition_point(run.kept, [&](const KeptPlaceholder& kept) {
     ++state.nodesCompared;
-    if (kept.wrappedStart >= wStart && kept.wrappedEnd <= wEnd) {
-      delta += static_cast<std::ptrdiff_t>(kept.docEnd - kept.docStart) -
-               static_cast<std::ptrdiff_t>(kept.wrappedEnd - kept.wrappedStart);
-    }
-  }
+    return kept.wrappedStart < wStart;
+  });
+  const auto last = std::partition_point(first, run.kept.end(), [&](const KeptPlaceholder& kept) {
+    ++state.nodesCompared;
+    return kept.wrappedEnd <= wEnd;
+  });
+  const std::ptrdiff_t delta = run.keptDeltas[static_cast<std::size_t>(last - run.kept.begin())] -
+                               run.keptDeltas[static_cast<std::size_t>(first - run.kept.begin())];
   SourceNodeLengths lengths;
   lengths.totalBytes = static_cast<std::size_t>(static_cast<std::ptrdiff_t>(wEnd - wStart) + delta);
   if (parsed.type() == xml::XMLNode::Type::Element) {
@@ -1333,79 +1343,62 @@ void MarkKeptInPlan(const Registry& reg, std::span<const Entity> oldSlice,
   }
 }
 
-std::unordered_map<std::string, std::vector<std::size_t>> BuildUnmatchedIdMap(
-    Registry& reg, std::span<const Entity> oldSlice, const std::vector<bool>& matchedOld) {
-  std::unordered_map<std::string, std::vector<std::size_t>> byId;
+/// Nodes with the same ID that have no match yet, in document order.
+struct NodesWithId {
+  std::vector<std::size_t> indices;
+  std::size_t next = 0;  ///< The nodes in front of this one have a match.
+};
+
+/// What a node needs to be matched by its ID, or `std::nullopt` if it has none.
+std::optional<std::string> IdKey(const xml::XMLNode& node, bool requireSameTag) {
+  if (node.type() != xml::XMLNode::Type::Element) {
+    return std::nullopt;
+  }
+  const std::optional<RcString> id = node.getAttribute("id");
+  if (!id.has_value() || id->empty()) {
+    return std::nullopt;
+  }
+  // INVARIANT: A tag name has no space in it, so two different pairs never give the same key.
+  return requireSameTag ? node.tagName().toString() + " " + id->str() : id->str();
+}
+
+std::unordered_map<std::string, NodesWithId> BuildUnmatchedIdMap(
+    Registry& reg, std::span<const Entity> oldSlice, const std::vector<bool>& matchedOld,
+    bool requireSameTag) {
+  std::unordered_map<std::string, NodesWithId> byId;
   for (std::size_t oi = 0; oi < oldSlice.size(); ++oi) {
     if (matchedOld[oi]) {
       continue;
     }
     const auto oldNode = xml::XMLNode::TryCast(EntityHandle(reg, oldSlice[oi]));
-    if (!oldNode.has_value() || oldNode->type() != xml::XMLNode::Type::Element) {
+    if (!oldNode.has_value()) {
       continue;
     }
-    if (const std::optional<RcString> id = oldNode->getAttribute("id");
-        id.has_value() && !id->empty()) {
-      byId[std::string(*id)].push_back(oi);
+    if (const std::optional<std::string> key = IdKey(*oldNode, requireSameTag)) {
+      byId[*key].indices.push_back(oi);
     }
   }
   return byId;
-}
-
-std::optional<std::size_t> FindMatchingOldIdIndex(Registry& reg, std::span<const Entity> oldSlice,
-                                                  const std::vector<std::size_t>& candidates,
-                                                  bool requireSameTag, std::string_view newTag,
-                                                  const std::vector<bool>& matchedOld,
-                                                  PendingCommitState& state) {
-  for (const std::size_t oi : candidates) {
-    ++state.nodesCompared;
-    if (matchedOld[oi]) {
-      continue;
-    }
-    if (!requireSameTag) {
-      return oi;
-    }
-    const auto oldNode = xml::XMLNode::TryCast(EntityHandle(reg, oldSlice[oi]));
-    if (oldNode.has_value() && oldNode->tagName().toString() == newTag) {
-      return oi;
-    }
-  }
-  return std::nullopt;
-}
-
-void TryMatchNodeById(Registry& reg, std::span<const Entity> oldSlice, const xml::XMLNode& newNode,
-                      const std::unordered_map<std::string, std::vector<std::size_t>>& byId,
-                      bool requireSameTag, std::optional<std::size_t>& outMatch,
-                      std::vector<bool>& matchedOld, PendingCommitState& state) {
-  if (newNode.type() != xml::XMLNode::Type::Element) {
-    return;
-  }
-  const std::optional<RcString> newId = newNode.getAttribute("id");
-  if (!newId.has_value() || newId->empty()) {
-    return;
-  }
-  const auto it = byId.find(std::string(*newId));
-  if (it == byId.end()) {
-    return;
-  }
-  const std::string newTag = requireSameTag ? newNode.tagName().toString() : std::string();
-  if (const auto oi = FindMatchingOldIdIndex(reg, oldSlice, it->second, requireSameTag, newTag,
-                                             matchedOld, state)) {
-    outMatch = *oi;
-    matchedOld[*oi] = true;
-  }
 }
 
 void MatchByIdInOrder(Registry& reg, std::span<const Entity> oldSlice,
                       std::span<const xml::XMLNode> newNodes, const SiblingRun& run,
                       bool requireSameTag, std::vector<std::optional<std::size_t>>& matchOfNew,
                       std::vector<bool>& matchedOld, PendingCommitState& state) {
-  const auto byId = BuildUnmatchedIdMap(reg, oldSlice, matchedOld);
+  auto byId = BuildUnmatchedIdMap(reg, oldSlice, matchedOld, requireSameTag);
   for (std::size_t ni = 0; ni < newNodes.size(); ++ni) {
-    if (!matchOfNew[ni].has_value() && !ParseKeepIndex(newNodes[ni], run).has_value()) {
-      TryMatchNodeById(reg, oldSlice, newNodes[ni], byId, requireSameTag, matchOfNew[ni],
-                       matchedOld, state);
+    if (matchOfNew[ni].has_value() || ParseKeepIndex(newNodes[ni], run).has_value()) {
+      continue;
     }
+    const std::optional<std::string> key = IdKey(newNodes[ni], requireSameTag);
+    const auto it = key.has_value() ? byId.find(*key) : byId.end();
+    if (it == byId.end() || it->second.next == it->second.indices.size()) {
+      continue;
+    }
+    ++state.nodesCompared;
+    const std::size_t oi = it->second.indices[it->second.next++];
+    matchOfNew[ni] = oi;
+    matchedOld[oi] = true;
   }
 }
 
