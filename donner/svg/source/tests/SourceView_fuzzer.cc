@@ -49,6 +49,9 @@ constexpr std::size_t kMaxComparedBytes = 128 * 1024;
 constexpr std::size_t kMaxListedElements = 64;
 constexpr std::size_t kMaxDetachedElements = 8;
 
+/// Number of step kinds, see \ref Session::runStep.
+constexpr std::size_t kStepKinds = 14;
+
 constexpr std::array<std::string_view, 12> kAttributeNames = {
     "id",     "class",     "fill",  "style",     "width",      "d",
     "points", "transform", "xmlns", "xmlns:svg", "xlink:href", "xml:space",
@@ -127,12 +130,12 @@ struct ModelText {
   std::string source;
   std::vector<ModelDraft> drafts;
 
-  /// Whether the drafts are in order, inside the source and apart from each other.
+  /// Whether the drafts are in order, inside the source and have accepted text between them.
   [[nodiscard]] bool hasValidDrafts() const {
-    std::size_t previousEnd = 0;
+    std::optional<std::size_t> previousEnd;
     return std::ranges::all_of(drafts, [&](const ModelDraft& draft) {
-      const bool valid =
-          previousEnd <= draft.start && draft.start <= draft.end && draft.end <= source.size();
+      const bool valid = (!previousEnd || *previousEnd < draft.start) && draft.start <= draft.end &&
+                         draft.end <= source.size();
       previousEnd = draft.end;
       return valid;
     });
@@ -230,7 +233,7 @@ public:
     for (step_ = 1; step_ <= kMaxSteps && !reader_.empty() && comparedBytes_ < kMaxComparedBytes;
          ++step_) {
       const ModelText before = ReadText(view_);
-      runStep(reader_.byte() % 13, before);
+      runStep(reader_.byte() % kStepKinds, before);
       checkText();
     }
     retryDrafts(ReadText(view_));
@@ -246,6 +249,7 @@ private:
       case 3: typeAtInvalidPlace(before); return;
       case 4: retryDrafts(before); return;
       case 5: clearLimitDrafts(before); return;
+      case 13: removeTextBetweenDrafts(before); return;
       default: runCanvasStep(kind, before); return;
     }
   }
@@ -312,6 +316,24 @@ private:
     SourceEdit edit = readEdit(pane);
     edit.deferDraftRetry = true;
     applyEdit(before, pane, edit, /*canBeRefused=*/true);
+  }
+
+  /// Remove the accepted text between two drafts, so that they touch.
+  void removeTextBetweenDrafts(const ModelText& before) {
+    if (before.drafts.size() < 2) {
+      return;
+    }
+    const std::size_t index = reader_.byte() % (before.drafts.size() - 1);
+    std::size_t start = 0;
+    std::size_t position = 0;
+    for (std::size_t i = 0; i <= index; ++i) {
+      start += before.drafts[i].start - position + before.drafts[i].text.size();
+      position = before.drafts[i].end;
+    }
+    const std::size_t length = before.drafts[index + 1].start - position;
+    applyEdit(before, before.pane(),
+              SourceEdit{.start = start, .end = start + length, .deferDraftRetry = true},
+              /*canBeRefused=*/false);
   }
 
   void typeAtInvalidPlace(const ModelText& before) {
