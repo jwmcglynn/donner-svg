@@ -1193,8 +1193,7 @@ xml::XMLParser::Options BuildFragmentXmlOptions(const SourceViewImpl& impl) {
 ParseResult<SourceView> SourceView::Open(std::string_view text, ParseWarningSink& warningSink,
                                          const Options& options, SVGDocument::Settings settings) {
   if (text.size() > options.maximumSourceSize) {
-    return ParseDiagnostic::Error("Source text exceeds maximum configured size",
-                                  SourceRange{FileOffset::Offset(0), FileOffset::Offset(0)});
+    return SourceSizeError(SourceRange{FileOffset::Offset(0), FileOffset::Offset(0)});
   }
   std::vector<std::uint8_t> decompressed;
   std::string_view effectiveText = text;
@@ -1237,6 +1236,23 @@ ParseResult<SourceView> SourceView::Open(std::string_view text, ParseWarningSink
     impl->lengthsValid = false;
   }
   return SourceView(std::move(impl));
+}
+
+ParseDiagnostic SourceSizeError(SourceRange range) {
+  return ParseDiagnostic::Error("Source text exceeds maximum configured size", range,
+                                DiagnosticKind::SourceSizeLimit);
+}
+
+bool SourceViewImpl::isPaneTooLarge() const {
+  return drafts.paneSize(sourceText.size()) > options.maximumSourceSize;
+}
+
+bool SourceViewImpl::exceedsSizeLimit(std::size_t newSourceSize,
+                                      const SourceDraftList& newDrafts) const {
+  const std::size_t newPaneSize = newDrafts.paneSize(newSourceSize);
+  return newSourceSize > options.maximumSourceSize ||
+         (newPaneSize > options.maximumSourceSize &&
+          newPaneSize > drafts.paneSize(sourceText.size()));
 }
 
 std::optional<DocumentWriteAccess> WriteAccessUnlessReading(DocumentState& state) {
@@ -1324,13 +1340,7 @@ std::string SourceView::paneText() const {
 }
 
 std::size_t SourceView::paneSize() const {
-  std::ptrdiff_t delta = 0;
-  for (const SourceDraft& draft : impl_->drafts.entries()) {
-    delta += static_cast<std::ptrdiff_t>(draft.text.size()) -
-             static_cast<std::ptrdiff_t>(draft.end - draft.start);
-  }
-  const std::ptrdiff_t total = static_cast<std::ptrdiff_t>(impl_->sourceText.size()) + delta;
-  return total > 0 ? static_cast<std::size_t>(total) : 0;
+  return impl_->drafts.paneSize(impl_->sourceText.size());
 }
 
 std::uint64_t SourceView::sourceVersion() const {
@@ -1354,11 +1364,11 @@ bool SourceView::hasDrafts() const {
 }
 
 bool SourceView::hasDeferredDraftRetry() const {
-  return impl_->hasDeferredDraftRetry && !impl_->drafts.empty();
+  return impl_->hasDeferredDraftRetry && !impl_->drafts.empty() && !impl_->isPaneTooLarge();
 }
 
 bool SourceView::hasLimitError() const {
-  return impl_->drafts.hasLimitError();
+  return impl_->isPaneTooLarge() || impl_->drafts.hasLimitError();
 }
 
 const SourceDraftList& SourceView::drafts() const {
@@ -1369,11 +1379,22 @@ std::optional<ParseDiagnostic> SourceView::latestDiagnostic() const {
   if (impl_->drafts.empty()) {
     return std::nullopt;
   }
-  return impl_->drafts.entries().back().diagnostic;
+  const ParseDiagnostic& latest = impl_->drafts.entries().back().diagnostic;
+  return impl_->isPaneTooLarge() ? SourceSizeError(latest.range) : latest;
 }
 
 void SourceView::clearLimitDrafts() {
   impl_->drafts.eraseLimitDrafts();
+  std::vector<SourceDraft>& drafts = impl_->drafts.mutableEntries();
+  while (impl_->isPaneTooLarge()) {
+    // INVARIANT: The accepted text fits, so there is a draft that adds text.
+    drafts.erase(std::ranges::max_element(drafts, {}, [](const SourceDraft& draft) {
+      const std::ptrdiff_t added = static_cast<std::ptrdiff_t>(draft.text.size()) -
+                                   static_cast<std::ptrdiff_t>(draft.end - draft.start);
+      return std::pair(added > 0 && draft.state == SourceDraftState::WaitsForRoom, added);
+    }));
+  }
+  impl_->hasDeferredDraftRetry = true;
 }
 
 std::size_t SourceView::documentToPaneOffset(std::size_t docOffset) const {

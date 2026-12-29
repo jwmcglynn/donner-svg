@@ -121,16 +121,6 @@ std::optional<SourceRange> WorkingOutsideRootRange(const SourceViewImpl& impl,
   return SourceRange{FileOffset::Offset(start), FileOffset::Offset(end)};
 }
 
-std::size_t ProjectedPaneSize(const SourceDraftList& drafts, std::size_t projectedDocSize) {
-  std::ptrdiff_t delta = 0;
-  for (const SourceDraft& draft : drafts.entries()) {
-    delta += static_cast<std::ptrdiff_t>(draft.text.size()) -
-             static_cast<std::ptrdiff_t>(draft.end - draft.start);
-  }
-  const std::ptrdiff_t total = static_cast<std::ptrdiff_t>(projectedDocSize) + delta;
-  return total > 0 ? static_cast<std::size_t>(total) : 0;
-}
-
 bool IsWhitespaceOnly(std::string_view text) {
   return !text.empty() && std::ranges::all_of(text, [](char c) {
     return c == ' ' || c == '\t' || c == '\n' || c == '\r';
@@ -1907,17 +1897,6 @@ bool CheckCanvasEntityBudget(const SourceViewImpl& impl, const Pending& pending)
   return !parsed.hasError() || parsed.error().kind != DiagnosticKind::EntityLimit;
 }
 
-/// Whether \p pending makes a text too large: that of the pane, or the accepted one, which can be
-/// larger because of a draft that removes text.
-bool ExceedsMaxSourceSize(const SourceViewImpl& impl, const Pending& pending) {
-  const std::size_t currentTotal =
-      std::max(impl.sourceText.size(), ProjectedPaneSize(impl.drafts, impl.sourceText.size()));
-  const std::size_t newTotal =
-      std::max(pending.projectedSourceSize,
-               ProjectedPaneSize(pending.workingDrafts, pending.projectedSourceSize));
-  return newTotal > impl.options.maximumSourceSize && newTotal > currentTotal;
-}
-
 std::optional<std::pair<std::size_t, std::size_t>> ComputeCanvasRetryScope(
     const Pending& pending, std::size_t prologBytes) {
   if (pending.removedDoctype || pending.byteDeltas.empty()) {
@@ -1961,7 +1940,7 @@ Expected<void, DomError> CheckNewText(const SourceViewImpl& impl, const Pending&
   if (WritesDisabledReference(impl, pending)) {
     return Refuse("The text needs a reference, and references are disabled");
   }
-  if (ExceedsMaxSourceSize(impl, pending)) {
+  if (impl.exceedsSizeLimit(pending.projectedSourceSize, pending.workingDrafts)) {
     return Refuse("Edit exceeds maximum configured source size");
   }
   if (!CheckCanvasEntityBudget(impl, pending)) {

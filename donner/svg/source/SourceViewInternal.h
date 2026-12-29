@@ -101,6 +101,9 @@ void CopyDoctypeContext(const Registry& from, Registry& to);
 inline constexpr std::string_view kLockedForReading =
     "Document is currently locked for shared reading";
 
+/// The error of a text at \p range that is larger than the limit.
+[[nodiscard]] ParseDiagnostic SourceSizeError(SourceRange range);
+
 /// Get write access to a document. Returns `std::nullopt` if this thread reads the document and
 /// another one does too, because then this thread would wait for itself.
 [[nodiscard]] std::optional<DocumentWriteAccess> WriteAccessUnlessReading(DocumentState& state);
@@ -204,6 +207,13 @@ struct SourceViewImpl : std::enable_shared_from_this<SourceViewImpl> {
   /// already runs on another thread keeps the object alive.
   void attachObserver();
   bool initializeLengthsFromSource();
+  /// Whether the text of the pane is larger than the limit. Then no draft is tried.
+  [[nodiscard]] bool isPaneTooLarge() const;
+  /// Whether a change to \p newSourceSize bytes of accepted text with \p newDrafts makes a text too
+  /// large: the accepted one, which can be larger than that of the pane because of a draft that
+  /// removes text, or that of the pane. If the pane is too large already, it must not grow.
+  [[nodiscard]] bool exceedsSizeLimit(std::size_t newSourceSize,
+                                      const SourceDraftList& newDrafts) const;
   /// Read \ref doctypeDeclaration from \ref sourceText again.
   void updateDoctypeDeclaration();
   /// Whether there are lengths, and the root element, the text in front of it and the text behind
@@ -213,6 +223,8 @@ struct SourceViewImpl : std::enable_shared_from_this<SourceViewImpl> {
   Expected<void, DomError> checkChanges(std::vector<donner::components::TreeChange>& group);
   void commitChanges();
   /// Try to accept drafts, and return how many were accepted.
+  ///
+  /// Drafts without an error of their own and those over a limit come first.
   ///
   /// @param readWholeText Whether to read the whole pane text once if drafts are left at the end.
   /// @param docScope Range of the accepted text that a draft has to touch to be tried on its own.
