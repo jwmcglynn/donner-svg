@@ -19310,6 +19310,107 @@ TEST_F(RendererRegressionTests, MaskThatLostAShapeToALimitHidesOnlyItsElement) {
   }
 }
 
+/// Definitions of clip paths that do not clip the middle of the picture if they are complete:
+/// `#nested<n>` follows a chain of n references, `#fan<n>` more than 2^n references, and the others
+/// contain a basic shape.
+std::string ClipPathsWithManyReferences() {
+  constexpr int kNestedLevels = 64;
+  constexpr int kFanLevels = 12;
+  const std::string clippedRect = R"svg(<rect width="64" height="64" clip-path="url(#)svg";
+  std::string result =
+      R"svg(<clipPath id="nested0"><rect width="64" height="64"/></clipPath>
+            <clipPath id="fan0"><rect width="64" height="64"/></clipPath>)svg";
+  for (int i = 1; i <= kNestedLevels; ++i) {
+    result += "<clipPath id=\"nested" + std::to_string(i) + "\">" + clippedRect + "nested" +
+              std::to_string(i - 1) + ")\"/></clipPath>";
+  }
+  for (int i = 1; i <= kFanLevels; ++i) {
+    const std::string reference = clippedRect + "fan" + std::to_string(i - 1) + ")\"/>";
+    result +=
+        "<clipPath id=\"fan" + std::to_string(i) + "\">" + reference + reference + "</clipPath>";
+  }
+  return result + R"svg(
+      <clipPath id="shape"><rect width="64" height="64" style="clip-path: circle(1000px)"/></clipPath>
+      <clipPath id="outer"><rect width="64" height="64" clip-path="url(#shape)"/></clipPath>
+      <clipPath id="cyclic">
+        <rect width="64" height="64" style="clip-path: circle(1000px)"/>
+        <rect width="1" height="1" clip-path="url(#cyclic)"/>
+      </clipPath>)svg";
+}
+
+/// Groups without ink whose basic shapes use up the work that one document may spend on them. Each
+/// group measures the same long path.
+std::string SpendBasicShapeWork() {
+  constexpr std::size_t kSegments = 60000;
+  constexpr std::size_t kGroups =
+      components::CircleClipGeometryBudget::kMaximumWork / (2 * kSegments) + 1;
+  std::string result;
+  for (std::size_t i = 0; i < kGroups; ++i) {
+    result += R"svg(<g style="clip-path: circle(1px)">)svg";
+  }
+  result += R"svg(<path visibility="hidden" d="M0 0)svg";
+  for (std::size_t i = 0; i < kSegments; ++i) {
+    result += "h1";
+  }
+  result += R"svg("/>)svg";
+  for (std::size_t i = 0; i < kGroups; ++i) {
+    result += "</g>";
+  }
+  return result;
+}
+
+/// A shape in a mask can lose its clip geometry to a limit while the clip is prepared. The shape is
+/// then missing from the mask, which must hide its element instead of showing what the shape hides.
+/// The frames after the first one use the same prepared clip.
+TEST_F(RendererRegressionTests, MaskWithAShapeWhoseClipWasRefusedInPreparationHidesItsElement) {
+  struct Case {
+    std::string_view label;
+    std::string_view refused;       ///< `clip-path` of the shape that hides the element.
+    std::string_view withinLimits;  ///< A smaller `clip-path` of the same kind.
+    std::string before;             ///< Content before the mask in the document with \ref refused.
+  };
+  const std::string spent = SpendBasicShapeWork();
+  const Case cases[] = {
+      {"too_deep", "url(#nested64)", "url(#nested2)", ""},
+      {"too_deep_and_prepared_for_another_element", "url(#nested64)", "url(#nested2)",
+       R"svg(<rect width="1" height="1" clip-path="url(#nested64)"/>)svg"},
+      {"too_many_references", "url(#fan12)", "url(#fan2)", ""},
+      {"basic_shape", "circle(1000px)", "circle(1000px)", spent},
+      {"basic_shape_in_a_clip_path", "url(#shape)", "url(#shape)", spent},
+      {"basic_shape_in_a_clip_path_prepared_for_another_element", "url(#shape)", "url(#shape)",
+       spent + R"svg(<rect width="1" height="1" clip-path="url(#shape)"/>)svg"},
+      {"basic_shape_in_a_nested_clip_path", "url(#outer)", "url(#outer)", spent},
+      {"basic_shape_in_a_clip_path_that_refers_to_itself", "url(#cyclic)", "url(#cyclic)", spent},
+  };
+  const std::string definitions = "<defs>" + ClipPathsWithManyReferences() + "</defs>";
+  const auto documentWithMask = [&](std::string_view before, std::string_view maskContent) {
+    return ParseSvg(R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">)svg" +
+                    definitions + std::string(before) +
+                    R"svg(<mask id="m" maskUnits="userSpaceOnUse" x="0" y="0" width="64"
+                    height="64">)svg" +
+                    std::string(maskContent) +
+                    R"svg(</mask><rect width="64" height="64" fill="#008000" mask="url(#m)"/>
+                    </svg>)svg");
+  };
+  const auto shape = [](std::string_view fill, std::string_view clipPath) {
+    return R"svg(<rect width="64" height="64" fill=")svg" + std::string(fill) +
+           R"svg(" style="clip-path: )svg" + std::string(clipPath) + R"svg("/>)svg";
+  };
+  for (const Case& c : cases) {
+    SCOPED_TRACE(c.label);
+    {
+      SCOPED_TRACE("a white shape within the limits");
+      SVGDocument document = documentWithMask("", shape("white", c.withinLimits));
+      ExpectMiddlePixelInEachFrame(document, {0, 128, 0, 255});
+    }
+    SCOPED_TRACE("a black shape over the limit");
+    SVGDocument document =
+        documentWithMask(c.before, R"svg(<rect width="64" height="64" fill="white"/>)svg" +
+                                       shape("black", c.refused));
+    ExpectMiddlePixelInEachFrame(document, {0, 0, 0, 0});
+  }
+}
+
 /// A document whose group `#masked` is after the rect `#before` and has \p maskImage.
 SVGDocument DocumentWithAMaskedGroup(const std::string& maskImage) {
   return instantiateSubtree(

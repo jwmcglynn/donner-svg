@@ -316,15 +316,25 @@ void ExpectDrawsNothing(std::string_view label, std::string_view body) {
   ExpectDrawsTheSame(label, body, "");
 }
 
+/// The RGBA components of the pixel of \p bitmap at (\p x, \p y).
+std::vector<std::uint8_t> PixelAt(const RendererBitmap& bitmap, int x, int y) {
+  if (x >= bitmap.dimensions.x || y >= bitmap.dimensions.y) {
+    ADD_FAILURE() << "The picture has no pixel at (" << x << ", " << y << ")";
+    return {};
+  }
+  const std::size_t rowBytes =
+      bitmap.rowBytes != 0 ? bitmap.rowBytes : static_cast<std::size_t>(bitmap.dimensions.x) * 4;
+  const auto pixel = bitmap.pixels.begin() + static_cast<std::ptrdiff_t>(y * rowBytes + x * 4);
+  return {pixel, pixel + 4};
+}
+
 /// Checks that \p body draws an opaque lime pixel inside the glyph of SmallGlyph().
 void ExpectDrawsSmallGlyph(std::string_view body) {
   auto document = DocumentWithFont(body, LoadSbixFontWithoutOutlines());
   ASSERT_THAT(document, testing::Ne(std::nullopt));
   const RendererBitmap bitmap = Draw(*document);
   ASSERT_THAT(bitmap.dimensions, testing::Eq(Vector2i(256, 256)));
-  const std::size_t rowBytes = bitmap.rowBytes != 0 ? bitmap.rowBytes : std::size_t{256} * 4;
-  const auto pixel = bitmap.pixels.begin() + static_cast<std::ptrdiff_t>(150 * rowBytes + 90 * 4);
-  EXPECT_THAT(std::vector<std::uint8_t>(pixel, pixel + 4), testing::ElementsAre(0, 255, 0, 255));
+  EXPECT_THAT(PixelAt(bitmap, 90, 150), testing::ElementsAre(0, 255, 0, 255));
 }
 
 /// A text element whose only glyph is an opaque square with its lower left corner at (80, 160).
@@ -558,6 +568,48 @@ TEST(BitmapGlyphClipTest, RebuildsOfOneEmbeddedDocumentShareTheDecodeLimitOfThei
                                large + small);
   ExpectDrawsWithinDecodeLimit("bitmap_clip_rebuilt_over_limit", large + small, 2 * emoji - 1,
                                large);
+}
+
+/// A mask that hides an emoji shows its element around the emoji. If a limit refused the emoji, the
+/// whole element is hidden, or the mask would show what the emoji hides.
+TEST(BitmapGlyphClipTest, MaskHidesItsElementIfALimitRefusedAGlyphOfItsClips) {
+  const InstalledBitmapFont font;
+  const std::size_t emoji = EmojiDecodeBytes();
+  ASSERT_THAT(emoji, testing::Gt(0u));
+  const std::vector<std::uint8_t> hidden = {0, 0, 0, 0};
+  const std::vector<std::uint8_t> lime = {0, 255, 0, 255};
+  struct Case {
+    std::string_view label;
+    std::size_t decodeLimit;
+    std::vector<std::uint8_t> besideTheEmoji;
+  };
+  const Case cases[] = {
+      {"within the limit", emoji, lime},
+      {"over the limit", emoji - 1, hidden},
+  };
+  for (const Case& c : cases) {
+    for (const std::string_view clip : {"url(#emoji)", "url(#outer)"}) {
+      SCOPED_TRACE(testing::Message() << c.label << ", " << clip);
+      auto document = DocumentWithDecodeLimit(
+          R"svg(<defs><clipPath id="emoji">
+            <text y="110" font-family="Bitmap" font-size="109">&#x1F601;</text></clipPath>
+            <clipPath id="outer"><rect width="136" height="136" clip-path="url(#emoji)"/></clipPath>
+            <mask id="m" maskUnits="userSpaceOnUse" x="0" y="0" width="136" height="136">
+              <rect width="136" height="136" fill="white"/>
+              <rect width="136" height="136" fill="black" clip-path=")svg" +
+              std::string(clip) + R"svg("/></mask></defs>
+            <rect width="136" height="136" fill="lime" mask="url(#m)"/>)svg",
+          c.decodeLimit);
+      ASSERT_THAT(document, testing::Ne(std::nullopt));
+      // The second frame uses the clips that were prepared for the first one.
+      for (const std::string_view frame : {"first frame", "second frame"}) {
+        SCOPED_TRACE(frame);
+        const RendererBitmap bitmap = Draw(*document);
+        EXPECT_THAT(PixelAt(bitmap, 68, 60), testing::ElementsAreArray(hidden));
+        EXPECT_THAT(PixelAt(bitmap, 2, 2), testing::ElementsAreArray(c.besideTheEmoji));
+      }
+    }
+  }
 }
 
 /// Composites two embedded documents that are in different tiles, because the element between them
