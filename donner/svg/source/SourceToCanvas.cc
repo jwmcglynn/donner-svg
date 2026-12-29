@@ -943,6 +943,7 @@ void ShiftDraftsForAcceptedRun(SourceDraftList& drafts, const SiblingRun& run,
     ShiftLeadingPointDraftIfInsertedBefore(drafts, run.docStart, editDocStart, editDocEnd,
                                            replacementSize, insertBeforePointDraft);
   }
+  drafts.joinTouching();
 }
 
 std::size_t RangeByteLength(const std::optional<SourceRange>& range) {

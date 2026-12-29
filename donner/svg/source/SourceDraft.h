@@ -91,11 +91,16 @@ public:
   void insertOrMerge(std::string_view documentText, SourceDraft draft);
 
   /// Shift draft offsets after an accepted document edit replacing `[offset, offset + oldLen)`
-  /// with \p newLen bytes. Caller must ensure the edit does not overlap any draft interior.
+  /// with \p newLen bytes, and join the drafts that touch then. Caller must ensure the edit does
+  /// not overlap any draft interior.
   /// When \p insertBeforePointDraft is true, a point insertion at a point draft's offset shifts
   /// that draft forward instead of leaving it at \p offset.
   void shiftAfterDocumentEdit(std::size_t offset, std::size_t oldLen, std::size_t newLen,
                               bool insertBeforePointDraft = false);
+
+  /// Make one draft of drafts that have no accepted text between them. This is needed after every
+  /// change of the positions, because the range of a draft identifies it.
+  void joinTouching();
 
   /// Move the diagnostics with their text after \p newLen bytes replaced `[paneStart, paneStart +
   /// oldLen)` in the source pane.
