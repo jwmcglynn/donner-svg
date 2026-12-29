@@ -47,13 +47,17 @@ SVG DOM                    Filter System              Renderer
 | Layer | Location | Responsibility |
 |---|---|---|
 | SVG element classes | `donner/svg/SVGFe*.h` | DOM API, attribute accessors |
-| Attribute parsing | `donner/svg/parser/AttributeParser.cc` | XML attribute -> ECS component |
+| Attribute parsing | `donner/svg/FilterElementAttributes.cc` | XML attribute -> ECS component |
 | ECS components | `donner/svg/components/filter/` | Data storage (`FE*Component`, `FilterGraph`) |
 | Filter system | `donner/svg/components/filter/FilterSystem.cc` | DOM -> `FilterGraph` construction |
-| Renderer driver | `donner/svg/renderer/RendererDriver.cc` | Orchestrates capture + graph execution |
+| Renderer driver | `donner/svg/renderer/RendererDriverFilters.cc` | Orchestrates capture + graph execution |
 | TinySkia executor | `donner/svg/renderer/FilterGraphExecutor.cc` | CPU pixmap-based graph execution |
 | TinySkia filter lib | `third_party/tiny-skia-cpp/src/tiny_skia/filter/` | Pure pixel math (all primitives) |
 | Historical full-Skia backend | `origin/skia_archive` | Former native `SkImageFilter` DAG construction |
+
+A build without filters (`--config=no-filters` or `--config=tiny`) links none of these layers. It
+draws an element with a filter as if it had none, and warns once for each document; see
+[Donner Tiny](design_docs/0067-donner_tiny.md).
 
 ### Filter Graph Model
 

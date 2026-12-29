@@ -440,7 +440,7 @@ class GeneratedRootCmakeTest(unittest.TestCase):
 
 
 class GeneratedCompileBudgetTest(unittest.TestCase):
-    def test_clang_budget_is_scoped_to_clang_for_all_target_kinds(self):
+    def test_budgets_are_scoped_to_their_compiler_for_all_target_kinds(self):
         # cc_test targets are skipped by the generator (issue #1212), so they
         # are not part of the emission matrix.
         for kind, concrete in [("cc_library", True), ("cc_library", False),
@@ -451,7 +451,8 @@ class GeneratedCompileBudgetTest(unittest.TestCase):
                     "$<$<CXX_COMPILER_ID:Clang,AppleClang>:-fconstexpr-steps=2097152>",
                     contents,
                 )
-                self.assertNotRegex(contents, r"(?m)^target_compile_options\([^\n]* -fconstexpr-steps=")
+                self.assertIn("$<$<CXX_COMPILER_ID:GNU>:-fconstexpr-ops-limit=134217728>", contents)
+                self.assertNotRegex(contents, r"(?m)^target_compile_options\([^\n]* -fconstexpr-")
                 self.assertIn("-Wall", contents)
 
     @staticmethod
@@ -461,6 +462,7 @@ class GeneratedCompileBudgetTest(unittest.TestCase):
         if concrete:
             values["srcs"]["Shader.cc"] = set(g._ALL_CONFIG_NAMES)
         values["copts"]["-fconstexpr-steps=2097152"] = set(g._ALL_CONFIG_NAMES)
+        values["copts"]["-fconstexpr-ops-limit=134217728"] = set(g._ALL_CONFIG_NAMES)
         values["copts"]["-Wall"] = set(g._ALL_CONFIG_NAMES)
         target = g.CMakeTarget(
             label="//donner/gpu/shader:budget_probe", package="donner/gpu/shader",

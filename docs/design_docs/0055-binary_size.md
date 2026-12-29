@@ -125,10 +125,10 @@ with `bazel test --config=wasm-size //donner/svg/renderer/wasm:render_test`.
 
 Native, `--config=macos-binary-size`, stripped, arm64 Mach-O:
 
-| Target                                          | Size (bytes) | Size    |
-| ----------------------------------------------- | ------------ | ------- |
-| `//donner/svg/parser:svg_parser_tool.stripped`  | 2,527,384    | 2.41 MiB |
-| `//donner/svg/tool:donner-svg.stripped`         | 4,182,688    | 3.99 MiB |
+| Target                                         | Size (bytes) | Size     |
+| ---------------------------------------------- | ------------ | -------- |
+| `//donner/svg/parser:svg_parser_tool.stripped` | 2,527,384    | 2.41 MiB |
+| `//donner/svg/tool:donner-svg.stripped`        | 4,182,688    | 3.99 MiB |
 
 WebAssembly, `//donner/svg/renderer/wasm:donner_wasm`, current default
 `--config=wasm` (this is the shipped config today: no `-c opt`, so the module is
@@ -151,12 +151,12 @@ All measured with the tooling on the same host; the current default is the
 baseline row. These informed the ranked plan; each will be re-measured when
 landed as a real change.
 
-| Variant                                        | wasm raw  | wasm gzip | js raw  | js gzip |
-| ---------------------------------------------- | --------- | --------- | ------- | ------- |
-| baseline (`--config=wasm`, fastbuild `-O0`)    | 5,688,030 | 1,184,620 | 154,601 | 41,847  |
-| `-c opt` (`-O2`)                               | 2,808,926 | 890,331   | 58,319  | 16,565  |
-| `-c opt` + `-Oz` (compile and link)            | 1,610,071 | 617,970   | 57,617  | 16,362  |
-| `-Oz` + `emmalloc` + `--closure=1` + FS off    | 1,603,318 | 614,923   | 5,486   | 2,713   |
+| Variant                                     | wasm raw  | wasm gzip | js raw  | js gzip |
+| ------------------------------------------- | --------- | --------- | ------- | ------- |
+| baseline (`--config=wasm`, fastbuild `-O0`) | 5,688,030 | 1,184,620 | 154,601 | 41,847  |
+| `-c opt` (`-O2`)                            | 2,808,926 | 890,331   | 58,319  | 16,565  |
+| `-c opt` + `-Oz` (compile and link)         | 1,610,071 | 617,970   | 57,617  | 16,362  |
+| `-Oz` + `emmalloc` + `--closure=1` + FS off | 1,603,318 | 614,923   | 5,486   | 2,713   |
 
 Reading: `-Oz` on the wasm build is the single largest lever, cutting the raw
 `.wasm` by 72% (5.69 MiB to 1.61 MiB) and the gzip transfer by 48% (1.18 MiB to
@@ -205,8 +205,7 @@ glue changes; a glue regression (for example closure renaming
 `cwrap`/`UTF8ToString`/`HEAPU8`, or a dropped module export) instead breaks the
 render and fails the test. This was demonstrated: dropping `cwrap` from the
 exports turns the test red, restoring it turns it green. Run it against the
-shipped artifact: `bazel test --config=wasm-size
-//donner/svg/renderer/wasm:render_test`.
+shipped artifact: `bazel test --config=wasm-size //donner/svg/renderer/wasm:render_test`.
 
 Building the gate surfaced a latent bug: the tiny_skia bridge did not export
 `HEAPU8` (the Geode bridge already did), so under the size config the module
@@ -281,11 +280,11 @@ WebAssembly transfer (tiny_skia `donner_wasm`), baseline `--config=wasm`
 (fastbuild `-O0`) vs shipped `--config=wasm-size` (`-Oz` + emmalloc + closure +
 `-sFILESYSTEM=0`):
 
-| Artifact  | Baseline raw | Shipped raw | Baseline gzip | Shipped gzip |
-| --------- | ------------ | ----------- | ------------- | ------------ |
-| `.wasm`   | 5,688,030    | 1,603,318   | 1,184,620     | 614,919      |
-| `.js`     | 154,601      | 5,495       | 41,847        | 2,717        |
-| Total     | 5,842,631    | 1,608,813   | 1,226,467     | 617,636      |
+| Artifact | Baseline raw | Shipped raw | Baseline gzip | Shipped gzip |
+| -------- | ------------ | ----------- | ------------- | ------------ |
+| `.wasm`  | 5,688,030    | 1,603,318   | 1,184,620     | 614,919      |
+| `.js`    | 154,601      | 5,495       | 41,847        | 2,717        |
+| Total    | 5,842,631    | 1,608,813   | 1,226,467     | 617,636      |
 
 Wasm total transfer: raw down 72.5% (5.84 MiB to 1.53 MiB), gzip down 49.6%
 (1.23 MiB to 617,636 bytes). The gzip transfer number is the one a browser
@@ -373,10 +372,10 @@ Remaining, ranked (not taken this pass):
 
 Deliberate feature-tier tradeoffs, surfaced NOT taken (operator decisions):
 
-7. `--config=tiny` (filters=false, text=false) and `--config=no-filters` remove
-   real functionality. They are the largest remaining wasm code-size levers
-   (the `.wasm` is now 99.6% of the transfer), but they change what a default
-   build renders, so they stay opt-in and are not applied here.
+7. `--config=no-filters` removes
+   real functionality. It is one of the largest remaining wasm code-size levers
+   (the `.wasm` is now 99.6% of the transfer), but it changes what a default
+   build renders, so it stays opt-in and is not applied here.
 
 ## Testing and Validation
 
