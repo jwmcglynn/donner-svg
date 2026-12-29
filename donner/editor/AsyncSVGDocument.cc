@@ -109,6 +109,16 @@ bool OriginalsAreRemovable(const EditorCommand& command,
   return true;
 }
 
+/// Take the changes of \p view that also change the pane. The others are of text that the pane had
+/// already when the document accepted it, so neither the pane nor the undo history gets them.
+std::vector<svg::source::SourceByteDelta> TakePaneDeltas(svg::source::SourceView& view,
+                                                         bool* overflowed) {
+  std::vector<svg::source::SourceByteDelta> deltas = view.takePendingByteDeltas(overflowed);
+  std::erase_if(deltas,
+                [](const svg::source::SourceByteDelta& delta) { return !delta.changesPane; });
+  return deltas;
+}
+
 struct ReplacementBatchEdits {
   bool failed = false;
   bool sourceRestored = false;
@@ -209,8 +219,7 @@ ReplacementBatchEdits ApplyReplacementBatchEdits(svg::source::SourceView& source
     return edits;
   }
   bool overflowed = false;
-  const std::vector<svg::source::SourceByteDelta> deltas =
-      sourceView.takePendingByteDeltas(&overflowed);
+  const std::vector<svg::source::SourceByteDelta> deltas = TakePaneDeltas(sourceView, &overflowed);
   AppendConvertedDeltas(edits, deltas, overflowed);
   return edits;
 }
@@ -318,8 +327,7 @@ void AsyncSVGDocument::drainSourceViewDeltas(bool recordUndoChanges) {
     return;
   }
   bool overflowed = false;
-  const std::vector<svg::source::SourceByteDelta> raw =
-      sourceView_->takePendingByteDeltas(&overflowed);
+  const std::vector<svg::source::SourceByteDelta> raw = TakePaneDeltas(*sourceView_, &overflowed);
   if (overflowed) {
     lastFlushResult_.forceWholeSourceMirror = true;
     unmirroredSourceDeltasOverflowed_ = true;
@@ -616,7 +624,7 @@ xml::ApplySourceEditResult AsyncSVGDocument::applySourceEdit(const svg::source::
   lastSourceEditFailureReason_ = editResult.failureReason;
   lastSourceEditKeptAsDraft_ = editResult.keptAsDraft;
   bool overflowed = false;
-  result.sourceDeltas = ConvertByteDeltas(sourceView_->takePendingByteDeltas(&overflowed));
+  result.sourceDeltas = ConvertByteDeltas(TakePaneDeltas(*sourceView_, &overflowed));
   if (overflowed) {
     unmirroredSourceDeltasOverflowed_ = true;
     lastFlushResult_.forceWholeSourceMirror = true;
