@@ -107,8 +107,8 @@ INSTANTIATE_TEST_SUITE_P(
 
 INSTANTIATE_TEST_SUITE_P(
     Ipv4, UrlParseTest,
-    testing::Values(ParseCase{"http://192.0x00A80001", "", "http://192.168.0.1/"},
-                    ParseCase{"http://0300.168.0xF0.", "", "http://192.168.0.240/"},
+    testing::Values(ParseCase{"http://192.0x00000201", "", "http://192.0.2.1/"},
+                    ParseCase{"http://0300.0.0x2F0.", "", "http://192.0.2.240/"},
                     ParseCase{"http://4294967295", "", "http://255.255.255.255/"},
                     ParseCase{"http://4294967296", "", std::nullopt},
                     ParseCase{"http://1.16777215", "", "http://1.255.255.255/"},
