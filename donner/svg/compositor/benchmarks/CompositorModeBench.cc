@@ -345,12 +345,15 @@ Transform2d ApplyWorkloadStep(std::string_view workload, BenchTargets& targets, 
     return Transform2d();
   }
   if (workload == "pan") {
-    const Transform2d delta = Transform2d::Translate((step % 25) * 5.0, (step % 15) * 3.0);
+    const double tx = (step % 25) * 5.0;
+    const double ty = (step % 15) * 3.0;
     if (targets.pan.has_value()) {
-      targets.pan->cast<SVGGraphicsElement>().setTransform(delta);
+      const Transform2d parentFromPan = Transform2d::Translate(tx, ty);
+      targets.pan->cast<SVGGraphicsElement>().setTransform(parentFromPan);
       return Transform2d();
     }
-    return delta;
+    const Transform2d surfaceFromCanvas = Transform2d::Translate(tx, ty);
+    return surfaceFromCanvas;
   }
   if (workload == "zoom") {
     const double scale = 0.75 + 0.08 * static_cast<double>(step % 10);
