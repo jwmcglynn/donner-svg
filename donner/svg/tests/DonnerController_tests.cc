@@ -1623,6 +1623,84 @@ TEST_F(DonnerControllerTest, HitTestLimitsTheCharactersOfAllTexts) {
   EXPECT_THAT(hits.front(), ElementIdEq("t69"));
 }
 
+/// The source of a document with a `<clipPath id="clip">` for x < 60 that repeats its outline, so
+/// that its path has four commands for each of \p outlines.
+std::string SourceWithClip(int outlines, std::string_view content) {
+  std::string path = "M0 0";
+  for (int i = 0; i < outlines; ++i) {
+    path += "H60V100H0V0";
+  }
+  return R"svg(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 100">
+      <clipPath id="clip"><path d=")svg" +
+         path + R"svg("/></clipPath>)svg" + std::string(content) + "</svg>";
+}
+
+/// @test One hit test does a limited amount of work for the clips of all spans together. When it
+/// reaches the limit, it cannot know the topmost element, so the text is not hit.
+TEST_F(DonnerControllerTest, HitTestLimitsTheClipsOfSpans) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  const auto link = [](std::string_view href) {
+    return "<a href='" + std::string(href) +
+           "' pointer-events='bounding-box'><tspan x='20'>H</tspan><tspan x='120'>H</tspan></a>";
+  };
+  for (const auto& [clippedSpans, expected] : {std::pair(5, "#low"), std::pair(50, "none")}) {
+    std::string text = "<text y='40' font-size='20'>" + link("#low");
+    for (int i = 0; i < clippedSpans; ++i) {
+      text += "<tspan clip-path='url(#clip)'>" + link("#clipped") + "</tspan>";
+    }
+    SVGDocument document = ParseSVG(SourceWithClip(5000, text + "</text>"));
+    DonnerController controller(document);
+    const auto hit = controller.hitTestLink(Vector2d(75, 35));
+    EXPECT_THAT(hit ? hit->href : RcString("none"), Eq(expected)) << clippedSpans;
+  }
+}
+
+/// @test The limit for clips counts all elements at the point. A clip that several elements share
+/// is tested once, and elements elsewhere do not count.
+TEST_F(DonnerControllerTest, HitTestLimitsTheClipsOfElementsAtThePoint) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  struct Case {
+    std::string_view name;
+    int outlines;  ///< Outlines in the clip.
+    double x;      ///< Position of the point.
+    std::string_view start;
+    std::string_view element;
+    std::string_view end;
+    testing::Matcher<std::size_t> hits;
+    std::size_t elements = 50;
+  };
+  const auto isLimited = testing::AllOf(testing::Ge(10u), testing::Lt(50u));
+  const std::string_view span =
+      "<tspan clip-path='url(#clip)' pointer-events='bounding-box'><tspan x='20'>H</tspan>"
+      "<tspan x='120'>H</tspan></tspan>";
+  for (const auto& [name, outlines, x, start, element, end, hits, elements] :
+       {Case{"texts", 5000, 25, "", "<text x='20' y='40' clip-path='url(#clip)'>H</text>", "",
+             isLimited},
+        Case{"spans", 5000, 50, "<text y='40'>", span, "</text>", isLimited},
+        Case{"shapes", 5000, 25, "", "<rect width='90' height='90' clip-path='url(#clip)'/>", "",
+             isLimited},
+        Case{"edge of a clip with many segments", 40, 60, "",
+             "<rect width='90' height='90' clip-path='url(#clip)'/>", "", isLimited},
+        Case{"edge of a clip with curves", 1, 60,
+             "<clipPath id='curves'><path d='M0 35C0 -10 60 -10 60 35S0 80 0 35'/></clipPath>",
+             "<rect width='90' height='90' clip-path='url(#curves)'/>", "",
+             testing::AllOf(testing::Ge(100u), testing::Lt(600u)), 600},
+        Case{"edge of a simple clip", 1, 60, "",
+             "<rect width='90' height='90' clip-path='url(#clip)'/>", "", Eq(50u)},
+        Case{"clip of the group", 5000, 25, "<g clip-path='url(#clip)'>",
+             "<text x='20' y='40'>H</text>", "</g>", Eq(50u)},
+        Case{"texts elsewhere", 5000, 25, "<text x='20' y='40'>H</text>",
+             "<text x='200' y='40' clip-path='url(#clip)'>H</text>", "", Eq(1u)}}) {
+    std::string content = "<g font-size='20'>" + std::string(start);
+    for (std::size_t i = 0; i < elements; ++i) {
+      content += element;
+    }
+    SVGDocument document = ParseSVG(SourceWithClip(outlines, content + std::string(end) + "</g>"));
+    DonnerController controller(document);
+    EXPECT_THAT(controller.findAllIntersecting(Vector2d(x, 35)).size(), hits) << name;
+  }
+}
+
 /// @test Only the lines at the point count, so a text with more characters than a hit test looks at
 /// is hit on each line.
 TEST_F(DonnerControllerTest, EveryLineOfALongTextIsHit) {
