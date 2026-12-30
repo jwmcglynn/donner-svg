@@ -12845,6 +12845,7 @@ void RendererGeode::drawText(Registry& registry, const components::ComputedTextC
   TextDrawGeometry drawGeometry = PrepareTextDrawGeometry(registry, text, params, textEngine);
   std::vector<TextRun>& runs = drawGeometry.runs;
   const Box2d& textBounds = drawGeometry.elementBounds;
+  RecordRefusedText(*this, drawGeometry, text, params.spanEffectOwner);
 
   impl_->admitTextRuns(registry, runs);
 
@@ -13001,17 +13002,19 @@ void RendererGeode::drawText(Registry& registry, const components::ComputedTextC
     const OpenTypeSvgGlyphContextPaint svgGlyphContext = TextRunSvgGlyphContextPaint(
         {.fill = impl_->paint.fill, .stroke = impl_->paint.stroke, .currentColor = currentColor},
         text, runIndex);
+    const double spanOpacity = TextRunOpacity(text, runIndex);
+    PaintLossScope colorGlyphLosses(*impl_->cssMaskWorkBudget, spanOpacity > 0.0);
     std::optional<PreparedColorGlyphRun> colorGlyphs =
         PrepareColorGlyphRun(!run.stretchedTextPath, *this, registry, fontManager, run, textEngine,
                              scale, runBitmapOnly, svgGlyphContext, impl_->deviceFromLocalTransform,
                              *impl_->textMaterializationBudget, params.shouldCancel, svgGlyphCache);
+    colorGlyphLosses.end();
     if (!colorGlyphs) {
       return;
     }
     const PreparedSvgGlyphRun& svgGlyphs = colorGlyphs->svg;
     const PreparedColrGlyphRun& colrGlyphs = colorGlyphs->colr;
     PreparedBitmapGlyphRun& bitmapGlyphs = colorGlyphs->bitmap;
-    const double spanOpacity = TextRunOpacity(text, runIndex);
 
     const bool foregroundHasSpanOpacity = spanOverridesFill;
     const auto drawColors = [&](std::size_t first, std::size_t end) {

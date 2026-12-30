@@ -10527,7 +10527,8 @@ private:
     return true;
   }
 
-  bool rejectEmergencySpan() {
+  bool rejectEmergencySpan(SpanState& state) {
+    state.run.refused = true;
     if (resourceRejected_) {
       *resourceRejected_ = true;
     }
@@ -10540,11 +10541,11 @@ private:
     }
     state.emergency.reservation.family = TextPathResourceFamily(registry_);
     if (state.text.size() > (64u * 1024u * 1024u) / 96u) {
-      return rejectEmergencySpan();
+      return rejectEmergencySpan(state);
     }
     state.emergency.baseBytes = state.text.size() * 96u;
     if (!state.emergency.admit(state.emergency.baseBytes)) {
-      return rejectEmergencySpan();
+      return rejectEmergencySpan(state);
     }
     if (state.span->pathSpline) {
       graphemeUnits_ = GraphemeBreaker();
@@ -10779,7 +10780,7 @@ private:
     state.run.joinedRightToLeft = state.run.shapedWithPreviousRun &&
                                   state.shaping.chunks.front().shaped.backward.value_or(false);
     if (state.emergency.rejected || normalBidi_.budget.rejected || normalBidi_.work.rejected) {
-      return rejectEmergencySpan();
+      return rejectEmergencySpan(state);
     }
     donner::CompactSort(state.emergency.visualLineStarts.begin(),
                         state.emergency.visualLineStarts.end());
@@ -11683,6 +11684,9 @@ private:
         *resourceRejected_ = true;
       }
       discardTextPathRuns();
+      for (size_t runIndex = *firstPathRun_; runIndex < runs_.size(); ++runIndex) {
+        runs_[runIndex].refused = true;
+      }
     }
   }
 
@@ -13604,9 +13608,13 @@ std::optional<FirstWrapBreak> FindFirstWrappedLineBreak(
 }  // namespace
 
 std::vector<TextRun> TextEngine::layout(const components::ComputedTextComponent& text,
-                                        const TextLayoutParams& params) {
+                                        const TextLayoutParams& params, bool* refused) {
   bool resourceRejected = false;
-  return layoutWithResourceStatus(text, params, resourceRejected);
+  std::vector<TextRun> runs = layoutWithResourceStatus(text, params, resourceRejected);
+  if (refused != nullptr) {
+    *refused = resourceRejected && runs.empty();
+  }
+  return runs;
 }
 
 std::vector<TextRun> TextEngine::layoutWithResourceStatus(
@@ -14799,7 +14807,7 @@ const components::ComputedTextGeometryComponent& TextEngine::ensureComputedTextG
   std::vector<TextRun> runs;
   {
     const auto capture = fontManager_.captureDependencies(cache.fontDependencies);
-    runs = const_cast<TextEngine*>(this)->layout(styledText, params);
+    runs = const_cast<TextEngine*>(this)->layout(styledText, params, &cache.layoutRefused);
   }
   cache.fontResourceRevision = fontManager_.fontResourceRevision();
   cache.hostFontKey = fontManager_.hostFontKey();

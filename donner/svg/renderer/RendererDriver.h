@@ -124,6 +124,12 @@ public:
     maximumSnapshotCommands_ = maximumCommands;
   }
 
+  /// Override the bytes of text decorations that a captured snapshot may hold for unit tests.
+  /// @param maximumBytes Bytes accepted before the document is over the limit.
+  void setMaximumSnapshotDecorationBytesForTesting(std::size_t maximumBytes) {
+    maximumSnapshotDecorationBytes_ = maximumBytes;
+  }
+
   /**
    * Create a renderer driver that will forward traversal output to the given
    * backend implementation.
@@ -1252,6 +1258,7 @@ private:
   RendererCssMaskWorkBudget ownedCssMaskWorkBudget_;
   RendererCssMaskWorkBudget* cssMaskWorkBudget_ = &ownedCssMaskWorkBudget_;
   std::size_t maximumSnapshotCommands_ = RenderSnapshot::kMaximumCommandCount;
+  std::size_t maximumSnapshotDecorationBytes_ = RenderSnapshot::kMaximumCapturedDecorationBytes;
   /// Paint servers of the CSS gradient mask layers drawn in the current frame.
   Registry cssMaskGradients_;
   /// Number of mask layers whose `<mask>` content is being drawn, one inside the other.

@@ -5,6 +5,8 @@
 #define IMGUI_DEFINE_MATH_OPERATORS
 #include <array>
 #include <cfloat>
+#include <utility>
+#include <vector>
 
 #include "donner/editor/tests/EditorShellTestFixture.h"
 
@@ -454,6 +456,35 @@ TEST(EditorShellStyleAttributeTest, GutterDragOfItsLineDoesNotMoveTheElement) {
   DropGutter(window, shell, to);
 
   EXPECT_THAT(EditorShellTestAccess::Source(shell).getText(), testing::Eq(svg));
+}
+
+TEST(EditorShellSourcePaneClickTest, TripleClickSelectsTheLine) {
+  gui::EditorWindow& window = AcquireReusableHiddenWindow();
+  if (!window.valid()) {
+    GTEST_SKIP() << "GL-backed hidden editor window is unavailable on this host";
+  }
+  EditorShell shell(window, OptionsWithSource(PaneSvg()));
+  ASSERT_TRUE(shell.valid());
+  ASSERT_NO_FATAL_FAILURE(ShowSourcePane(window, shell));
+  const ImVec2 point = EditorShellTestAccess::SourceLinePoint(shell, PaneLineOf(shell, kMiddleRect),
+                                                              /*gutter=*/false);
+  DrawSourcePane(window, shell, point, false);
+  // An earlier test may have clicked here. The clicks of this test may take any time, so that a
+  // loaded host does not matter.
+  ImGuiIO& io = ImGui::GetIO();
+  io.MouseClickedTime[0] = -FLT_MAX;
+  const float doubleClickTime = std::exchange(io.MouseDoubleClickTime, 60.0f);
+  std::vector<int> clickCounts;
+  for (int click = 0; click < 3; ++click) {
+    DrawSourcePane(window, shell, point, true);
+    clickCounts.push_back(ImGui::GetMouseClickedCount(ImGuiMouseButton_Left));
+    DrawSourcePane(window, shell, point, false);
+  }
+  io.MouseDoubleClickTime = doubleClickTime;
+
+  EXPECT_THAT(clickCounts, testing::ElementsAre(1, 2, 3));
+  EXPECT_THAT(EditorShellTestAccess::Source(shell).getSelectedText(),
+              testing::HasSubstr(std::string(kMiddleRect)));
 }
 
 TEST(EditorShellPaneOffsetsInsideAnElementTest, HighlightIncludesTheBrokenTextOfItsTag) {
