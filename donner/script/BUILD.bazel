@@ -104,6 +104,8 @@ donner_cc_library(
     srcs = [
         "ClassBuilder.cc",
         "ClassBuilder.h",
+        "DomAnimatedValues.cc",
+        "DomAnimatedValues.h",
         "DomBindings.cc",
         "DomCall.cc",
         "DomCall.h",

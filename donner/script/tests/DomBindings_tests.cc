@@ -102,6 +102,41 @@ INSTANTIATE_TEST_SUITE_P(
     CaseName);
 
 INSTANTIATE_TEST_SUITE_P(
+    AnimatedStrings, DomExpressionTest,
+    testing::Values(
+        ExpressionCase{"ClassName", "[a.className.baseVal, a.className.animVal]", "x y,x y"},
+        ExpressionCase{"NoClassName", "'[' + b.className.baseVal + ']'", "[]"},
+        ExpressionCase{"SetClassName",
+                       "(() => { b.className.baseVal = 'one two';"
+                       " return [b.getAttribute('class'), b.classList.contains('two')]; })()",
+                       "one two,true"},
+        ExpressionCase{"SameObject", "[a.className === a.className, a.className === b.className]",
+                       "true,false"},
+        ExpressionCase{"Class", "a.className instanceof SVGAnimatedString", "true"},
+        ExpressionCase{"AnimatedValueCannotBeSet",
+                       "(() => { a.className.animVal = 'z'; return a.className.baseVal; })()",
+                       "x y"},
+        ExpressionCase{"NoHrefOnRect", "b.href", "undefined"},
+        ExpressionCase{"NewHref",
+                       "(() => { const use = document.createElementNS(svg, 'use');"
+                       " use.href.baseVal = '#a'; return use.getAttribute('href'); })()",
+                       "#a"},
+        ExpressionCase{
+            "OldHref",
+            "(() => { const use = document.createElementNS(svg, 'use');"
+            " a.appendChild(use); use.setAttributeNS(xlink, 'xlink:href', '#b');"
+            " const before = use.href.baseVal; use.href.baseVal = '#c';"
+            " const result = [before, use.getAttribute('href'),"
+            "     use.getAttributeNS(xlink, 'href')];"
+            " use.setAttribute('href', '#d'); return [...result, use.href.baseVal]; })()",
+            "#b,,#c,#d"},
+        ExpressionCase{"WrongObject",
+                       "nameOfError(() => Object.getOwnPropertyDescriptor("
+                       "    SVGAnimatedString.prototype, 'baseVal').get.call(a))",
+                       "TypeError"}),
+    CaseName);
+
+INSTANTIATE_TEST_SUITE_P(
     Search, DomExpressionTest,
     testing::Values(
         ExpressionCase{"QuerySelector", "document.querySelector('g > rect').id", "b"},

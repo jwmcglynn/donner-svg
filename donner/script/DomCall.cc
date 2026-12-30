@@ -34,6 +34,10 @@ JSValue MakeArray(JSContext* context, const std::vector<T>& items, const auto& c
 
 }  // namespace
 
+std::string NamespaceOf(const svg::SVGElement& element, std::string_view prefix) {
+  return std::string(std::string_view(element.lookupNamespaceUri(prefix).value_or(RcString())));
+}
+
 void ReplaceLoneSurrogates(std::string& text) {
   // SPEC: The Unicode Standard, table 3-7: valid UTF-8 never has a byte from A0 to BF after ED.
   // The engine writes half of a surrogate pair that way, with three bytes.
@@ -143,6 +147,30 @@ bool DomCall::optionalElement(std::size_t index, std::optional<svg::SVGElement>&
   }
   result = element(index);
   return result.has_value();
+}
+
+std::optional<xml::XMLQualifiedName> DomCall::findAttribute(const svg::SVGElement& element,
+                                                            std::string_view uri,
+                                                            std::string_view localName) const {
+  for (const xml::XMLQualifiedNameRef& name : element.attributes()) {
+    if (std::string_view(name.name) != localName) {
+      continue;
+    }
+    // INVARIANT: The time to look up a prefix grows with the number of declarations.
+    if (!objects_.engine().checkLimits()) {
+      break;
+    }
+    const std::string_view prefix(name.namespacePrefix);
+    // SPEC: Namespaces in XML 1.0, section 6.2: the default namespace does not apply to attributes.
+    // Section 3: `xmlns` itself is in the namespace of the declarations.
+    const std::string attributeUri = !prefix.empty()        ? NamespaceOf(element, prefix)
+                                     : localName == "xmlns" ? std::string(kXmlnsNamespaceUri)
+                                                            : std::string();
+    if (attributeUri == uri) {
+      return xml::XMLQualifiedName(name);
+    }
+  }
+  return std::nullopt;
 }
 
 JSValue DomCall::writeAttribute(svg::SVGElement& element, const xml::XMLQualifiedNameRef& name,

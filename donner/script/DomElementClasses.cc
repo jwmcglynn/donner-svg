@@ -3,8 +3,10 @@
 #include <algorithm>
 #include <array>
 #include <cstddef>
+#include <span>
 #include <string_view>
 
+#include "donner/script/DomAnimatedValues.h"
 #include "donner/script/DomObjects.h"
 #include "donner/svg/ElementType.h"
 
@@ -20,6 +22,16 @@ struct ElementClass {
   std::string_view parent;                  ///< Name of the parent class.
   ElementType type = ElementType::Unknown;  ///< Element with this class, or `Unknown` for a class
                                             ///< that only other classes use.
+  std::span<const Member> members = {};     ///< Functions and properties of the class.
+};
+
+constexpr std::array kReferenceMembers = {
+    Property<&GetAnimatedString<StringAttribute::Href>>("href"),
+};
+
+constexpr std::array kLinkMembers = {
+    Property<&GetAnimatedString<StringAttribute::Href>>("href"),
+    Property<&GetAnimatedString<StringAttribute::Target>>("target"),
 };
 
 // SPEC: The IDL of SVG 2 (appendix IDL), SVG Animations, Filter Effects 1 and CSS Masking 1.
@@ -29,10 +41,10 @@ constexpr std::array kElementClasses = std::to_array<ElementClass>({
     {"SVGGeometryElement", "SVGGraphicsElement"},
     {"SVGTextContentElement", "SVGGraphicsElement"},
     {"SVGTextPositioningElement", "SVGTextContentElement"},
-    {"SVGGradientElement", "SVGElement"},
+    {"SVGGradientElement", "SVGElement", ElementType::Unknown, kReferenceMembers},
     {"SVGAnimationElement", "SVGElement"},
     {"SVGComponentTransferFunctionElement", "SVGElement"},
-    {"SVGAElement", "SVGGraphicsElement", ElementType::A},
+    {"SVGAElement", "SVGGraphicsElement", ElementType::A, kLinkMembers},
     {"SVGAnimateElement", "SVGAnimationElement", ElementType::Animate},
     {"SVGAnimateMotionElement", "SVGAnimationElement", ElementType::AnimateMotion},
     {"SVGAnimateTransformElement", "SVGAnimationElement", ElementType::AnimateTransform},
@@ -56,7 +68,7 @@ constexpr std::array kElementClasses = std::to_array<ElementClass>({
     {"SVGFEFuncGElement", "SVGComponentTransferFunctionElement", ElementType::FeFuncG},
     {"SVGFEFuncRElement", "SVGComponentTransferFunctionElement", ElementType::FeFuncR},
     {"SVGFEGaussianBlurElement", "SVGElement", ElementType::FeGaussianBlur},
-    {"SVGFEImageElement", "SVGElement", ElementType::FeImage},
+    {"SVGFEImageElement", "SVGElement", ElementType::FeImage, kReferenceMembers},
     {"SVGFEMergeElement", "SVGElement", ElementType::FeMerge},
     {"SVGFEMergeNodeElement", "SVGElement", ElementType::FeMergeNode},
     {"SVGFEMorphologyElement", "SVGElement", ElementType::FeMorphology},
@@ -69,21 +81,21 @@ constexpr std::array kElementClasses = std::to_array<ElementClass>({
     {"SVGFilterElement", "SVGElement", ElementType::Filter},
     {"SVGForeignObjectElement", "SVGGraphicsElement", ElementType::ForeignObject},
     {"SVGGElement", "SVGGraphicsElement", ElementType::G},
-    {"SVGImageElement", "SVGGraphicsElement", ElementType::Image},
+    {"SVGImageElement", "SVGGraphicsElement", ElementType::Image, kReferenceMembers},
     {"SVGLineElement", "SVGGeometryElement", ElementType::Line},
     {"SVGLinearGradientElement", "SVGGradientElement", ElementType::LinearGradient},
-    {"SVGMPathElement", "SVGElement", ElementType::MPath},
+    {"SVGMPathElement", "SVGElement", ElementType::MPath, kReferenceMembers},
     {"SVGMarkerElement", "SVGElement", ElementType::Marker},
     {"SVGMaskElement", "SVGElement", ElementType::Mask},
     {"SVGMetadataElement", "SVGElement", ElementType::Metadata},
     {"SVGPathElement", "SVGGeometryElement", ElementType::Path},
-    {"SVGPatternElement", "SVGElement", ElementType::Pattern},
+    {"SVGPatternElement", "SVGElement", ElementType::Pattern, kReferenceMembers},
     {"SVGPolygonElement", "SVGGeometryElement", ElementType::Polygon},
     {"SVGPolylineElement", "SVGGeometryElement", ElementType::Polyline},
     {"SVGRadialGradientElement", "SVGGradientElement", ElementType::RadialGradient},
     {"SVGRectElement", "SVGGeometryElement", ElementType::Rect},
     {"SVGSVGElement", "SVGGraphicsElement", ElementType::SVG},
-    {"SVGScriptElement", "SVGElement", ElementType::Script},
+    {"SVGScriptElement", "SVGElement", ElementType::Script, kReferenceMembers},
     {"SVGSetElement", "SVGAnimationElement", ElementType::Set},
     {"SVGStopElement", "SVGElement", ElementType::Stop},
     {"SVGStyleElement", "SVGElement", ElementType::Style},
@@ -91,9 +103,9 @@ constexpr std::array kElementClasses = std::to_array<ElementClass>({
     {"SVGSymbolElement", "SVGGraphicsElement", ElementType::Symbol},
     {"SVGTSpanElement", "SVGTextPositioningElement", ElementType::TSpan},
     {"SVGTextElement", "SVGTextPositioningElement", ElementType::Text},
-    {"SVGTextPathElement", "SVGTextContentElement", ElementType::TextPath},
+    {"SVGTextPathElement", "SVGTextContentElement", ElementType::TextPath, kReferenceMembers},
     {"SVGTitleElement", "SVGElement", ElementType::Title},
-    {"SVGUseElement", "SVGGraphicsElement", ElementType::Use},
+    {"SVGUseElement", "SVGGraphicsElement", ElementType::Use, kReferenceMembers},
     {"SVGViewElement", "SVGElement", ElementType::View},
 });
 
@@ -143,6 +155,7 @@ void AddElementClasses(ClassBuilder& builder, JSValueConst svgElement) {
         kElementClasses.begin());
     prototypes[i] =
         builder.addClass(elementClass.name, parent < i ? prototypes[parent] : svgElement);
+    builder.addMembers(prototypes[i], elementClass.members);
     if (elementClass.type != ElementType::Unknown) {
       objects.setElementPrototype(elementClass.type, JS_DupValue(context, prototypes[i]));
     }
