@@ -4873,9 +4873,11 @@ void RenderingContext::invalidateRenderTree() {
 bool RenderingContext::setMedia(const css::MediaSettings& settings,
                                 std::optional<Vector2d> viewport) {
   auto& documentContext = registry_.ctx().get<SVGDocumentContext>();
+  // INVARIANT: System colors depend on the color scheme without a rule that queries it.
+  const bool colorSchemeChanged = documentContext.mediaSettings.colorScheme != settings.colorScheme;
   documentContext.mediaSettings = settings;
   documentContext.mediaViewport = viewport;
-  if (!UpdateStylesheetMedia(registry_)) {
+  if (!UpdateStylesheetMedia(registry_) && !colorSchemeChanged) {
     return false;
   }
   invalidateRenderTree();

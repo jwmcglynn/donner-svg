@@ -5471,6 +5471,75 @@ void PropertyRegistry::resolveElementColors(ParseWarningSink& warningSink) {
   }
 }
 
+namespace {
+
+/// Replaces system colors by their color in one color scheme, in every kind of value that has one.
+class SystemColorResolver {
+public:
+  explicit SystemColorResolver(css::ColorScheme scheme) : scheme_(scheme) {}
+
+  template <typename T, PropertyCascade kCascade>
+  void operator()(Property<T, kCascade>& property) const {
+    if (property.value) {
+      resolve(*property.value);
+    }
+  }
+
+private:
+  void resolve(css::Color& color) const { color = color.resolveSystemColor(scheme_); }
+
+  void resolve(PaintServer& paint) const {
+    if (paint.is<PaintServer::Solid>()) {
+      resolve(paint.get<PaintServer::Solid>().color);
+    } else if (paint.is<PaintServer::ElementReference>()) {
+      if (auto& fallback = paint.get<PaintServer::ElementReference>().fallback) {
+        resolve(*fallback);
+      }
+    }
+  }
+
+  void resolve(std::vector<FilterEffect>& effects) const {
+    for (FilterEffect& effect : effects) {
+      if (effect.is<FilterEffect::DropShadow>()) {
+        resolve(effect.get<FilterEffect::DropShadow>().color);
+      }
+    }
+  }
+
+  void resolve(std::vector<MaskImageSource>& images) const {
+    for (MaskImageSource& image : images) {
+      std::visit([this](auto& source) { resolveStops(source); }, image.value);
+    }
+  }
+
+  template <typename Source>
+  void resolveStops(Source& source) const {
+    if constexpr (requires { source.stops; }) {
+      for (CssGradientStop& stop : source.stops) {
+        resolve(stop.color);
+      }
+    }
+  }
+
+  css::ColorScheme scheme_;
+};
+
+}  // namespace
+
+void PropertyRegistry::resolveSystemColors(css::ColorScheme scheme) {
+  const SystemColorResolver resolve(scheme);
+  resolve(color);
+  resolve(backgroundColor);
+  resolve(floodColor);
+  resolve(stopColor);
+  resolve(lightingColor);
+  resolve(textDecorationColor);
+  resolve(fill);
+  resolve(stroke);
+  resolve(filter);
+  resolve(maskImage);
+}
+
 bool PropertyRegistry::isPresentationAttributeInherited(std::string_view name) {
   if (StringUtils::EqualsLowercase(name, std::string_view("transform"))) {
     return false;

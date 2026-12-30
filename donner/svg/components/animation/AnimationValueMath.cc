@@ -241,7 +241,8 @@ std::optional<css::RGBA> ParseColor(std::string_view input, const AnimationValue
   if (parsed.hasError()) {
     return std::nullopt;
   }
-  return parsed.result().isCurrentColor() ? context.currentColor : parsed.result().asRGBA();
+  const css::Color color = parsed.result().resolveSystemColor(context.colorScheme);
+  return color.isCurrentColor() ? context.currentColor : color.asRGBA();
 }
 
 double LinearColorChannel(double value) {

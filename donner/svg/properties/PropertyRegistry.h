@@ -847,6 +847,14 @@ public:
   void resolveElementColors(ParseWarningSink& warningSink);
 
   /**
+   * Replace each system color, such as `CanvasText`, in the values of this element by its color in
+   * \p scheme. A child inherits the color, not the name (CSS Color 4, section 15.5).
+   *
+   * @param scheme Used color scheme of the element.
+   */
+  void resolveSystemColors(css::ColorScheme scheme);
+
+  /**
    * Inherit the value of each element in the stylesheet.
    *
    * @param parent PropertyRegistry from this element's direct parent, where properties will be

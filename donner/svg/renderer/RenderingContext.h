@@ -368,7 +368,7 @@ public:
 
   /**
    * Set what the document's CSS media queries are evaluated against, and invalidate the rendering
-   * tree if that changes which stylesheet rules apply.
+   * tree if that changes which stylesheet rules apply or the color scheme that the user prefers.
    *
    * @param settings Host settings.
    * @param viewport Viewport of a document drawn inside another one, or std::nullopt to use the
