@@ -497,8 +497,9 @@ element's direction, which is this design's base level; and per-chunk anchoring 
 when one chunk's glyphs cannot interleave with another's. A paragraph can span several spans, so it
 is built across spans, which is new: today each span is shaped alone.
 
-**Paragraph boundaries** are therefore absolute `x` or `y` values, `textPath` starts and preserved
-line feeds; wrapped line starts are line boundaries inside one paragraph.
+**Paragraph boundaries** are therefore absolute `x` or `y` values, `textPath` starts, U+0085,
+U+2029 and preserved line feeds. Wrapped line starts and U+2028 are line boundaries inside one
+paragraph.
 
 **Current text position.** The layout uses one positioning model, the SVG 2 and Blink pipeline.
 The pen pass produces shift-free CSS positions, and a chunk without an absolute `x` (for example
@@ -841,9 +842,10 @@ Milestone 2.
   unknown. The row is therefore classified `UndefinedBehavior`.
 - A `textPath` starts a chunk, so it is its own paragraph. Glyphs are reordered in pen space before
   path placement, and anchoring with direction shifts the chunk along the path.
-- Under `inline-size`, the whole `<text>` is one paragraph unless it preserves line feeds. Lines are
-  broken in logical order over the shaped clusters, each line gets L1 and L2 separately, and each
-  line anchors at its start edge in the paragraph direction. Wrapped text skips `textLength`.
+- Under `inline-size`, the whole `<text>` is one paragraph unless it contains U+0085, U+2029 or a
+  preserved line feed. Lines are broken in logical order over the shaped clusters, each line gets L1
+  and L2 separately, and each line anchors at its start edge in the paragraph direction. Wrapped text
+  skips `textLength`.
 - A break never reshapes bidi text, so joining forms continue across it. An emergency break stays
   outside lam-alef sequences for which the font has a required ligature.
 - A preserved tab is a segment separator, and its stops count from the start edge of the line.

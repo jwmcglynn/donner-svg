@@ -13,6 +13,7 @@
 #include "donner/base/MathUtils.h"
 #include "donner/base/Path.h"
 #include "donner/base/tests/BaseTestUtils.h"
+#include "donner/svg/text/TextGlyphCell.h"
 #include "donner/svg/text/TextPathWarp.h"
 
 namespace donner::svg {
