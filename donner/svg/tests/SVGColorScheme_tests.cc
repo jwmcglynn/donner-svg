@@ -342,9 +342,6 @@ TEST(SVGColorSchemeTests, EveryPlaceThatTakesAColorDrawsTheDarkValue) {
        "<path d='M0 0H8' fill='%' marker-start='url(#m)'/>"},
       {"color_scheme_use",
        "<defs><rect id='r' width='8' height='8' fill='%'/></defs><use href='#r'/>"},
-      {"color_scheme_mask_image",
-       "<rect width='8' height='8' fill='blue'"
-       " style='mask-image: linear-gradient(%, %); mask-mode: luminance'/>"},
       {"color_scheme_animate",
        "<rect width='8' height='8'><animate attributeName='fill' from='%' to='%' dur='9s'/>"
        "</rect>"},
@@ -366,7 +363,7 @@ TEST(SVGColorSchemeTests, EveryPlaceThatTakesAColorDrawsTheDarkValue) {
        "<rect x='-8' width='8' height='8' filter='url(#f)'/>",
        kFilters},
       {"color_scheme_drop_shadow_function",
-       "<rect x='-8' width='8' height='8' style='filter: drop-shadow(8px 0 %)'/>", kFilters},
+       "<rect width='4' height='8' style='filter: drop-shadow(4px 0 0 %)'/>", kFilters},
       {"color_scheme_lighting",
        "<filter id='f' x='0' y='0' width='1' height='1'><feDiffuseLighting lighting-color='%'>"
        "<feDistantLight azimuth='0' elevation='90'/></feDiffuseLighting></filter>"

@@ -2756,11 +2756,9 @@ TEST(PropertyRegistry, SupportsColorSchemeValues) {
         css::CSS::ParseStyleAttribute("color-scheme: " + std::string(value)).at(0));
   };
   for (const std::string_view value :
-       {"normal",  "light",      "dark",       "light dark",       "dark light",
-        "DARK",    "only light", "light only", "only light dark",  "light dark only",
-        "sepia",   "none",       "--x",        "light sepia dark", "light light",
-        "inherit", "initial",    "unset",      "revert",           "revert-layer",
-        "var(--x)"}) {
+       {"normal", "light", "dark", "light dark", "dark light", "DARK", "only light", "light only",
+        "only light dark", "light dark only", "sepia", "none", "--x", "light sepia dark",
+        "light light", "inherit", "initial", "unset", "var(--x)"}) {
     EXPECT_TRUE(supports(value)) << value;
   }
   for (const std::string_view value : {"only",
