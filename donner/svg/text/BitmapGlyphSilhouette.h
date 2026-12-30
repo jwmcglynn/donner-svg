@@ -39,7 +39,9 @@ std::optional<Path> TraceBitmapGlyphSilhouette(const TextBackend::BitmapGlyph& b
  * on decoded bytes, components::DocumentResourceFamilyBudget::Limits::clipBitmapDecodeBytes.
  *
  * A glyph that does not fit contributes no geometry to its clip path, so exhausting a limit hides
- * content instead of revealing it. Other glyphs and shapes of the clip path still apply.
+ * content instead of revealing it. Other glyphs and shapes of the clip path still apply. In a mask,
+ * hidden content can reveal what it should hide, so \ref refusals tells such a clip from one that
+ * is complete.
  *
  * Clips take from the budget in the order they are prepared. Once a limit is reached, that order
  * decides which glyphs are missing, so a partial update can differ from a full one. Documents take
@@ -60,9 +62,12 @@ struct BitmapSilhouetteBudget {
   std::size_t decodesLeft = 4096;
   /// Points that may still be added to clip paths, over all copies of all silhouettes.
   std::size_t pointsLeft = std::size_t{1} << 18;
-  /// Traced silhouettes in bitmap space, so a repeated glyph is decoded once. A strike that could
-  /// not be decoded or traced has an empty path.
-  std::map<StrikeKey, Path> silhouettes;
+  /// Placed glyphs that were left out because of a limit. A glyph that has no ink or cannot be
+  /// decoded does not count.
+  std::size_t refusals = 0;
+  /// Traced silhouettes in bitmap space, so a repeated glyph is decoded once. A strike that has no
+  /// ink or could not be decoded has an empty path, and one with too many points has none.
+  std::map<StrikeKey, std::optional<Path>> silhouettes;
 };
 
 }  // namespace donner::svg

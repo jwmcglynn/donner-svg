@@ -54,7 +54,7 @@ svg/extensibility/foreignObject/properties.svg: OK
   FAIL style rules override attributes
 
 svg/extensibility/interfaces/foreignObject-graphics.svg: OK
-  FAIL foreignObject-graphics
+  PASS foreignObject-graphics
 
 svg/geometry/inheritance.svg: OK
   FAIL Property cx has initial value 0px
@@ -628,19 +628,19 @@ svg/linking/scripted/a-download-click.svg: OK
 
 svg/linking/scripted/a.hreflang-getter-01.svg: OK
   PASS a
-  FAIL Test anchor's hreflang getter
+  PASS Test anchor's hreflang getter
 
 svg/linking/scripted/a.hreflang-setter-01.svg: OK
-  FAIL Test anchor's hreflang setter
+  PASS Test anchor's hreflang setter
 
 svg/linking/scripted/a.hyperlink-getter-01.svg: OK
-  FAIL Test anchor's protocol getter
-  FAIL Test anchor's hostname getter
-  FAIL Test anchor's port getter
+  PASS Test anchor's protocol getter
+  PASS Test anchor's hostname getter
+  PASS Test anchor's port getter
 
 svg/linking/scripted/a.rel-getter-01.svg: OK
   PASS a
-  FAIL Test anchor's rel getter
+  PASS Test anchor's rel getter
 
 svg/linking/scripted/a.rel-setter-01.svg: OK
   PASS a
@@ -648,17 +648,17 @@ svg/linking/scripted/a.rel-setter-01.svg: OK
 
 svg/linking/scripted/a.type-getter-01.svg: OK
   PASS a
-  FAIL Test anchor's type getter when type attribute missing
+  PASS Test anchor's type getter when type attribute missing
 
 svg/linking/scripted/a.type-getter-02.svg: OK
   PASS a
-  FAIL Test anchor's type getter
+  PASS Test anchor's type getter
 
 svg/linking/scripted/a.type-setter-01.svg: OK
-  FAIL Test anchor's type setter
+  PASS Test anchor's type setter
 
 svg/linking/scripted/rellist-feature-detection.svg: OK
-  FAIL Make sure that relList based feature detection is working
+  PASS Make sure that relList based feature detection is working
 
 svg/painting/inheritance.svg: OK
   FAIL Property fill has initial value rgb(0, 0, 0)
@@ -1173,7 +1173,7 @@ svg/path/error-handling/bounding.svg: OK
   FAIL bounding
 
 svg/path/interfaces/SVGAnimatedPathData-removed.svg: OK
-  FAIL SVGAnimatedPathData-removed
+  PASS SVGAnimatedPathData-removed
 
 svg/path/interfaces/SVGPathSegment.svg: OK
   FAIL SVGPathSegment interface exists
@@ -1572,7 +1572,7 @@ svg/shapes/line-getPointAtLength.svg: OK
   FAIL line getPointAtLength ignores pathLength
 
 svg/shapes/line-pathLength.svg: OK
-  FAIL line supports pathLength attribute
+  PASS line supports pathLength attribute
 
 svg/shapes/rx-ry-not-inherited.svg: OK
   FAIL rx-ry-not-inherited
@@ -1819,7 +1819,7 @@ svg/types/elements/SVGGeometryElement-rect.svg: OK
   FAIL getTotalLength and getPointAtLength are not affected by zoom
 
 svg/types/scripted/SVGElement.className-01.svg: OK
-  FAIL SVGElement
+  PASS SVGElement
 
 svg/types/scripted/SVGGeometryElement.getPointAtLength-01.svg: OK
   FAIL undefined, less than zero (SVGLineElement).
@@ -1902,7 +1902,7 @@ svg/types/scripted/SVGGeometryElement.isPointInStroke-02.svg: OK
   FAIL SVGGeometryElement
 
 svg/types/scripted/SVGGraphicsElement-clone.svg: OK
-  FAIL check animVal equals baseVal by default
+  PASS check animVal equals baseVal by default
   FAIL check clone does not copy the animated value
 
 svg/types/scripted/SVGGraphicsElement-padding.svg: OK

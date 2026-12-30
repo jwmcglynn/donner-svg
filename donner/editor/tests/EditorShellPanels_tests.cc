@@ -1525,6 +1525,36 @@ TEST(EditorShellTest, DeleteWithTheLayersPanelFocusedSkipsTheCanvasDeleteShortcu
       << "the canvas Delete shortcut must stand down while the Layers panel has focus";
 }
 
+/// The canvas can show a copy during Preview, which would hide the change.
+TEST(EditorShellTest, DeleteInTheLayersPanelDoesNothingDuringPreview) {
+  gui::EditorWindow window(LayersPanelWindowOptions("Layers key owner: Preview"));
+  if (!window.valid()) {
+    GTEST_SKIP() << "GL-backed hidden editor window is unavailable on this host";
+  }
+  EditorShell shell(window, OptionsWithSource(kInitialSvg, "layers-preview-delete.svg"));
+  ASSERT_TRUE(shell.valid());
+  RunIdleFramesToQuiescence(window, shell, 4);
+  EditorApp& app = EditorShellTestAccess::App(shell);
+  const std::optional<svg::SVGElement> label = app.document().document().querySelector("#label");
+  ASSERT_TRUE(label.has_value());
+  app.setSelection(*label);
+  RunIdleFramesToQuiescence(window, shell, 2);
+  EditorShellTestAccess::SetAnimationPreview(shell, true);
+  RunIdleFramesToQuiescence(window, shell, 2);
+
+  EXPECT_TRUE(PressKeyWithLayersPanelFocused(window, shell, ImGuiKey_Delete))
+      << "the scenario needs the Layers panel to hold keyboard focus";
+  RunIdleFramesToQuiescence(window, shell, 2);
+  EXPECT_TRUE(app.document().document().querySelector("#label").has_value());
+
+  EditorShellTestAccess::SetAnimationPreview(shell, false);
+  RunIdleFramesToQuiescence(window, shell, 2);
+  EXPECT_TRUE(PressKeyWithLayersPanelFocused(window, shell, ImGuiKey_Delete));
+  RunIdleFramesToQuiescence(window, shell, 2);
+  EXPECT_FALSE(app.document().document().querySelector("#label").has_value())
+      << "the key must work again after Preview";
+}
+
 // INVARIANT: Drive the shared footer and row-delete entry point with session hooks installed.
 // A live session defers deletion until after the Layers draw.
 TEST(EditorShellTest, LayersDeleteDuringATextSessionCommitsTheSessionBeforeDeleting) {

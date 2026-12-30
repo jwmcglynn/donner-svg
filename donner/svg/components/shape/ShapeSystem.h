@@ -235,8 +235,11 @@ public:
                             const BoundsGeometryCollector& collector);
 
   /// Return the SVG stroke-shape bounds, including descendant object and stroke geometry.
-  /// @param handle Element whose local reference box is required.
-  std::optional<Box2d> getStrokeBounds(EntityHandle handle);
+  /// @param handle Element whose reference box is required.
+  /// @param targetFromEntity Transform from the element's local space to the space of the bounds,
+  ///   which are tight there.
+  std::optional<Box2d> getStrokeBounds(EntityHandle handle,
+                                       const Transform2d& targetFromEntity = Transform2d());
 
   /// Resolve the styled stroke outline of a prepared path in world space.
   /// @param handle Element whose style applies.
@@ -363,9 +366,7 @@ private:
                                                  ShapeWorldBoundsCache* cache = nullptr);
 
   /// Resolve the selected circle reference box in the element's local coordinate space.
-  /// `view-box` starts at the origin and has the size of the nearest `viewBox`, or of the nearest
-  /// viewport if that has no `viewBox`. The clip of an element that has a `viewBox` applies inside
-  /// it, so the box of such an element is its `viewBox` rectangle.
+  /// \ref LayoutSystem::getViewBoxReferenceBox describes `view-box`.
   /// @param handle Styled element supplying reference geometry.
   /// @param box Reference-box selection.
   /// @param budget Shared geometry work budget.

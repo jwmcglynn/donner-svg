@@ -50,6 +50,9 @@ class Device;
 /// GLFW-compatible callback for horizontal and vertical scroll offsets.
 using GLFWscrollfun = void (*)(GLFWwindow*, double, double);
 
+/// GLFW-compatible callback for file paths dropped onto a window.
+using GLFWdropfun = void (*)(GLFWwindow*, int, const char**);
+
 namespace donner::geode {
 class GeodeDevice;
 class GeodeGpuRoot;
@@ -1056,6 +1059,9 @@ public:
 
   /// Replace the GLFW scroll callback, returning the previous callback.
   [[nodiscard]] GLFWscrollfun setScrollCallback(GLFWscrollfun callback);
+
+  /// Replace the GLFW file-drop callback, returning the previous callback.
+  [[nodiscard]] GLFWdropfun setDropCallback(GLFWdropfun callback);
 
   /// Raw GLFW window handle. Exposed for advanced use cases (custom key
   /// bindings, drag-and-drop setup). The main MVP binary doesn't need it.

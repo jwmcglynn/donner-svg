@@ -184,6 +184,13 @@ TEST(SVGDocument, Create) {
   EXPECT_EQ(document.svgElement().ownerDocument(), document);
 }
 
+TEST(SVGDocument, DocumentUrl) {
+  EXPECT_EQ(SVGDocument().documentUrl(), "");
+  SVGDocument::Settings settings;
+  settings.documentUrl = "HTTP://Example.com/a/../b c.svg#d";
+  EXPECT_EQ(SVGDocument(std::move(settings)).documentUrl(), "http://example.com/b%20c.svg");
+}
+
 TEST(SVGDocument, UnsafeRegistryNamesRawEscapeHatch) {
   SVGDocument document;
 
