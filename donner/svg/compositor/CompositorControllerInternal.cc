@@ -462,6 +462,7 @@ void AccumulateStaticSpanCost(Registry& registry, Entity entity, StaticSpanCostE
   if (dataHandle.try_get<components::ComputedTextComponent>() ||
       dataHandle.try_get<components::LoadedImageComponent>() ||
       dataHandle.try_get<components::LoadedSVGImageComponent>() ||
+      dataHandle.try_get<components::LoadedLottieImageComponent>() ||
       dataHandle.try_get<components::ExternalUseComponent>()) {
     estimate->hasExpensiveEffect = true;
     return;

@@ -5066,6 +5066,8 @@ void RendererDriver::drawElementContent(RenderingInstanceView& view, Registry& r
       SVGDocument subDoc = SVGDocument::CreateFromHandle(externalUse->subDocument);
       drawExternalUse(subDoc, externalUse->fragment, instance, style, registry, entity);
     }
+  } else if (const auto* lottieImage = data.try_get<components::LoadedLottieImageComponent>()) {
+    drawElementLottieImage(registry, instance, entity, *lottieImage);
   } else if (const auto* image = data.try_get<components::LoadedImageComponent>()) {
     drawElementImage(registry, instance, entity, style, *image);
   } else {
@@ -5121,6 +5123,37 @@ void RendererDriver::drawElementImage(Registry& registry,
   renderer_.pushTransform(ElementPreserveAspectRatio(data).elementContentFromViewBoxTransform(
       sizedElement->bounds, imageParams->targetRect));
   renderer_.drawImage(*image.image, *imageParams);
+  renderer_.popTransform();
+  renderer_.popClip();
+}
+
+void RendererDriver::drawElementLottieImage(
+    Registry& registry, const components::RenderingInstanceComponent& instance, Entity entity,
+    const components::LoadedLottieImageComponent& lottieImage) {
+  if (!lottieImage.animation) {
+    return;
+  }
+  const Vector2d size = lottieImage.animation->size();
+  if (!std::isfinite(size.x) || !std::isfinite(size.y) || size.x <= 0.0 || size.y <= 0.0) {
+    return;
+  }
+  const Box2d viewBox = Box2d::WithSize(size);
+  const EntityHandle data = instance.dataHandle(registry);
+  const auto* sizedElement = ResolveInstanceSizedElement(registry, entity, instance);
+  if (sizedElement == nullptr) {
+    if (!lottieImage.animation->render(renderer_, viewBox, lottieImage.targetTimeSeconds)) {
+      recordLostContent();
+    }
+    return;
+  }
+  ResolvedClip imageClip;
+  imageClip.clipRect = sizedElement->bounds;
+  renderer_.pushClip(imageClip);
+  renderer_.pushTransform(ElementPreserveAspectRatio(data).elementContentFromViewBoxTransform(
+      sizedElement->bounds, viewBox));
+  if (!lottieImage.animation->render(renderer_, viewBox, lottieImage.targetTimeSeconds)) {
+    recordLostContent();
+  }
   renderer_.popTransform();
   renderer_.popClip();
 }
@@ -5464,6 +5497,9 @@ const char* UnmodeledContentKind(Registry& registry,
   }
   if (data.try_get<components::LoadedSVGImageComponent>()) {
     return "svg image";
+  }
+  if (data.try_get<components::LoadedLottieImageComponent>()) {
+    return "lottie image";
   }
   if (data.try_get<components::LoadedImageComponent>()) {
     return "image";
@@ -8925,7 +8961,7 @@ std::optional<Box2d> RendererDriver::ImagePaintedRect(
   }
   const Box2d& viewport = sizedElement->bounds;
 
-  Vector2i imageSize;
+  std::optional<Box2d> imageRect;
   if (const auto* svgImage = data.try_get<components::LoadedSVGImageComponent>()) {
     if (!svgImage->subDocument) {
       return std::nullopt;
@@ -8935,19 +8971,30 @@ std::optional<Box2d> RendererDriver::ImagePaintedRect(
     SetSubDocumentMedia(subDocument, ImageDocumentMediaSettings(registry, instance),
                         viewport.size());
     EnsureSubDocumentOccurrenceViewport(subDocument, viewport);
-    imageSize = subDocument.canvasSize();
+    const Vector2i imageSize = subDocument.canvasSize();
+    if (imageSize.x > 0 && imageSize.y > 0) {
+      imageRect = Box2d::WithSize(Vector2d(imageSize.x, imageSize.y));
+    }
+  } else if (const auto* lottieImage = data.try_get<components::LoadedLottieImageComponent>();
+             lottieImage != nullptr && lottieImage->animation != nullptr) {
+    const Vector2d size = lottieImage->animation->size();
+    if (std::isfinite(size.x) && std::isfinite(size.y) && size.x > 0.0 && size.y > 0.0) {
+      imageRect = Box2d::WithSize(size);
+    }
   } else if (const auto* image = data.try_get<components::LoadedImageComponent>();
              image != nullptr && image->image.has_value()) {
-    imageSize = Vector2i(image->image->width, image->image->height);
+    const Vector2i imageSize(image->image->width, image->image->height);
+    if (imageSize.x > 0 && imageSize.y > 0) {
+      imageRect = Box2d::WithSize(Vector2d(imageSize.x, imageSize.y));
+    }
   }
-  if (imageSize.x <= 0 || imageSize.y <= 0) {
+  if (!imageRect.has_value()) {
     return std::nullopt;
   }
 
-  const Box2d imageRect = Box2d::WithSize(Vector2d(imageSize.x, imageSize.y));
   const Box2d placed = ElementPreserveAspectRatio(data)
-                           .elementContentFromViewBoxTransform(viewport, imageRect)
-                           .transformBox(imageRect);
+                           .elementContentFromViewBoxTransform(viewport, *imageRect)
+                           .transformBox(*imageRect);
   const Vector2d topLeft(std::max(placed.topLeft.x, viewport.topLeft.x),
                          std::max(placed.topLeft.y, viewport.topLeft.y));
   const Vector2d bottomRight(std::min(placed.bottomRight.x, viewport.bottomRight.x),

@@ -4102,6 +4102,33 @@ donner_perf_cc_test(
     ],
 )
 
+donner_cc_test(
+    name = "lottie_image_svg_tests",
+    srcs = ["LottieImageSvg_tests.cc"],
+    opens_gpu_device = True,
+    target_compatible_with = select({
+        "//donner/lottie:lottie_enabled": [],
+        "//conditions:default": ["@platforms//:incompatible"],
+    }),
+    variants = ["geode"],
+    deps = [
+        ":renderer_test_backend",
+        "//donner/base",
+        "//donner/base/encoding:base64",
+        "//donner/editor/tests:bitmap_golden_compare",
+        "//donner/svg",
+        "//donner/svg/components/animation:animation_system",
+        "//donner/svg/components/resources:components",
+        "//donner/svg/components/resources:gif_playback",
+        "//donner/svg/parser",
+        "//donner/svg/renderer:renderer_driver",
+        "//donner/svg/renderer:renderer_interface",
+        "//donner/svg/resources:resource_loader_interface",
+        "@com_google_gtest//:gtest_main",
+        "@zlib",
+    ],
+)
+
 geode_threading_incompatibility_tests()
 
 linux_gpu_package_suite()

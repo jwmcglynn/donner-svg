@@ -1,5 +1,6 @@
 #include "donner/svg/parser/SVGParser.h"
 
+#include <algorithm>
 #include <array>
 #include <limits>
 #include <memory>
@@ -1041,7 +1042,9 @@ void InstallBuiltInLottieParser(Registry& registry) {
       [](std::span<const std::uint8_t> bytes, std::size_t maxRetainedBytes,
          ParseWarningSink& warnings) -> std::shared_ptr<const components::LottieImageInstance> {
         lottie::LottieLimits limits;
-        limits.maxTotalRetainedBytes = maxRetainedBytes;
+        limits.maxInputBytes = std::min(limits.maxInputBytes, maxRetainedBytes);
+        limits.maxUncompressedBytes = std::min(limits.maxUncompressedBytes, maxRetainedBytes);
+        limits.maxTotalImageBytes = std::min(limits.maxTotalImageBytes, maxRetainedBytes);
         auto parsed = lottie::Animation::FromBytes(bytes, limits);
         if (const auto* err = std::get_if<lottie::LottieError>(&parsed)) {
           warnings.add(ParseDiagnostic::Error(RcString(err->message), FileOffset::Offset(0)));

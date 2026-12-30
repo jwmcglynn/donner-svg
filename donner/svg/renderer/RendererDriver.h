@@ -36,6 +36,7 @@ struct ComputedStyleComponent;
 struct ComputedTextComponent;
 struct ComputedTextGeometryComponent;
 struct LoadedImageComponent;
+struct LoadedLottieImageComponent;
 struct LoadedSVGImageComponent;
 struct MaskComponent;
 }  // namespace components
@@ -977,6 +978,10 @@ private:
   void drawElementImage(Registry& registry, const components::RenderingInstanceComponent& instance,
                         Entity entity, const components::ComputedStyleComponent& style,
                         const components::LoadedImageComponent& image);
+  /// Draw a Lottie `<image>` placed in, and clipped to, its viewport.
+  void drawElementLottieImage(Registry& registry,
+                              const components::RenderingInstanceComponent& instance, Entity entity,
+                              const components::LoadedLottieImageComponent& lottieImage);
 
   /**
    * Draw the frame a host bound to the `foreignObject` element @p instance draws, stretched over

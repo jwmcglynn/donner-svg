@@ -4280,6 +4280,10 @@ bool HasLoadedImageContent(EntityHandle dataHandle) {
       loadedRaster != nullptr && loadedRaster->image.has_value()) {
     return true;
   }
+  if (const auto* loadedLottie = dataHandle.try_get<LoadedLottieImageComponent>();
+      loadedLottie != nullptr && loadedLottie->animation != nullptr) {
+    return true;
+  }
   const auto* loadedSvg = dataHandle.try_get<LoadedSVGImageComponent>();
   return loadedSvg != nullptr && loadedSvg->subDocument != nullptr;
 }
