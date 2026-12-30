@@ -227,9 +227,10 @@ so `var()` uses the color scheme of the element that contains it. The initial va
 
 An SVG document in an `<image>` element prefers the used color scheme of that element, both for
 `color-scheme` and for `prefers-color-scheme`. If the `color-scheme` of the element contains neither
-`light` nor `dark`, the document has the same preference as the document that draws it. A document in
-an `<feImage>` element always has the preference of the document that draws it, as in browsers. The
-content of a `<use>` element inherits `color-scheme` like any other property.
+`light` nor `dark`, the document has the same preference as the document that draws it. As in
+browsers, the `color-scheme` of an `<feImage>` element does not reach its document, which always has
+the preference of the document that draws it. The content of a `<use>` element inherits
+`color-scheme` like any other property.
 
 Donner does not paint a background for a dark color scheme. `light-dark()` is not supported.
 

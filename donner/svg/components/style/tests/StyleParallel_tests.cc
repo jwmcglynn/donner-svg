@@ -215,6 +215,18 @@ TEST(StyleParallel, WideSiblingsMatchSerialAtEachWidth) {
   }
 }
 
+TEST(StyleParallel, ColorSchemeOfTheRootStaysEligibleForScheduling) {
+  std::string source = SiblingScene(1200);
+  source.replace(0, std::string_view("<svg").size(), "<svg style='color-scheme: light dark'");
+  const Frame serial = FirstFrame(source, {.workerCount = 0});
+  const Frame parallel = FirstFrame(source, {.workerCount = 4});
+  EXPECT_THAT(parallel.scheduled, testing::Eq(1u));
+  EXPECT_THAT(parallel.doc.registry().ctx().get<StyleCascadeMetrics>().abandonedStylePasses,
+              testing::Eq(0u));
+  EXPECT_THAT(parallel.traces, testing::Gt(1000u));
+  ExpectSame(serial, parallel);
+}
+
 TEST(StyleParallel, BroadRootFrontierSharesReadyRangesWithOwnerAndHandlesRefusal) {
   std::string source = R"(<svg xmlns="http://www.w3.org/2000/svg">
     <style>.leaf:is(:is(:is(:is(.leaf)))) { fill: red }</style>)";
