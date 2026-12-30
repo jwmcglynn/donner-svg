@@ -2356,7 +2356,7 @@ void CompositorController::renderFrameImpl(const RenderViewport& viewport,
         // INVARIANT: Descendants take only the change of this frame. The bitmap transform counts
         // from the last raster and would move them again.
         const Transform2d worldFromPreviousWorld =
-            res.newWorldFromEntity * instance.worldFromEntityTransform.inverse();
+            instance.worldFromEntityTransform.inverse() * res.newWorldFromEntity;
         instance.worldFromEntityTransform = res.newWorldFromEntity;
 
         // INVARIANT: Rotation and scale also reuse the bitmap. A raster in every frame resets this

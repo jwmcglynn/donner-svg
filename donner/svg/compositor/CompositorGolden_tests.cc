@@ -1128,6 +1128,84 @@ TEST_F(CompositorGoldenTest, GroupScaleDragSettleRerasterUsesCurrentChildTransfo
       << "settle re-raster must vacate the red rect's pre-resize position";
 }
 
+/// A drag of a group that has a child with a transform of its own.
+struct GroupDragChildCase {
+  const char* name;            ///< Case name.
+  const char* childTransform;  ///< `transform` attribute of the child.
+  const char* childRect;       ///< Position and size attributes of the rect in the child.
+  const char* movedGroup;  ///< `transform` of the group after the drag; it starts at `scale(2)`.
+};
+
+class CompositorGroupDragChildTest : public CompositorGoldenTest,
+                                     public testing::WithParamInterface<GroupDragChildCase> {
+protected:
+  /// The document of the test case, with \p groupTransform on the group.
+  static SVGDocument ParseCase(std::string_view groupTransform) {
+    return parseDocument(R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="200" height="100">
+        <rect width="200" height="100" fill="white"/>
+        <g id="group" transform=")svg" +
+                         std::string(groupTransform) + R"svg("><g transform=")svg" +
+                         GetParam().childTransform + R"svg("><rect fill="red" )svg" +
+                         GetParam().childRect + "/></g></g></svg>");
+  }
+};
+
+// A drag moves the cached picture of a promoted group and skips the document preparation. When the
+// layer is drawn again after the drag, its children must be at their new place. The reference is a
+// separate document, because preparing the composited one would repair the transforms under test.
+TEST_P(CompositorGroupDragChildTest, RedrawAfterGroupDragMatchesFullRender) {
+  SVGDocument movedDocument = ParseCase(GetParam().movedGroup);
+  auto movedGroup = movedDocument.querySelector("#group");
+  ASSERT_THAT(movedGroup, testing::Ne(std::nullopt));
+  Renderer referenceRenderer;
+  referenceRenderer.draw(movedDocument);
+
+  SVGDocument document = ParseCase("scale(2)");
+  auto group = document.querySelector("#group");
+  ASSERT_THAT(group, testing::Ne(std::nullopt));
+  const Entity entity = group->unsafeEntityHandle().entity();
+  CompositorController compositor(document, renderer_);
+  ASSERT_TRUE(compositor.promoteEntity(entity));
+  compositor.renderFrame(viewport_);
+  const CompositorLayer* layer = compositor.findLayerForTest(entity);
+  ASSERT_NE(layer, nullptr);
+  const uint64_t firstGeneration = layer->generation();
+
+  svg::internal::SetTransientElementTransform(*group,
+                                              movedGroup->cast<SVGGraphicsElement>().transform());
+  compositor.renderFrame(viewport_);
+  ASSERT_EQ(compositor.fastPathCountersForTesting().fastPathFrames, 1u)
+      << "the drag must take the path that skips the preparation";
+  layer = compositor.findLayerForTest(entity);
+  ASSERT_NE(layer, nullptr);
+  ASSERT_EQ(layer->generation(), firstGeneration) << "the drag must reuse the cached picture";
+
+  compositor.markPromotedLayerDirty(entity);
+  compositor.renderFrame(viewport_);
+  layer = compositor.findLayerForTest(entity);
+  ASSERT_NE(layer, nullptr);
+  ASSERT_NE(layer->generation(), firstGeneration) << "the layer must be drawn again";
+  editor::tests::CompareBitmapToBitmap(renderer_.takeSnapshot(), referenceRenderer.takeSnapshot(),
+                                       std::string("group_drag_redrawn_") + GetParam().name,
+                                       editor::tests::PixelmatchIdentityParams());
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    ChildTransforms, CompositorGroupDragChildTest,
+    testing::Values(GroupDragChildCase{"translated", "translate(20 5)",
+                                       R"(x="2" y="2" width="10" height="6")",
+                                       "translate(10 4) scale(2)"},
+                    GroupDragChildCase{"scaled", "scale(3)", R"(x="2" y="3" width="4" height="3")",
+                                       "translate(10 4) scale(2)"},
+                    GroupDragChildCase{"rotated", "translate(20 5) rotate(90)",
+                                       R"(x="2" y="-8" width="10" height="6")",
+                                       "translate(10 4) scale(2)"},
+                    GroupDragChildCase{"resized_group", "translate(20 5)",
+                                       R"(x="2" y="2" width="10" height="6")", "scale(4)"}),
+    [](const testing::TestParamInfo<GroupDragChildCase>& info) {
+      return std::string(info.param.name);
+    });
+
 /// A document whose `#target` reads `#ref` through one reference kind.
 struct IdRetargetCase {
   const char* name;  ///< Case name.
