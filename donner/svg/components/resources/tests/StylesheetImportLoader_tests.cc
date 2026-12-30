@@ -243,5 +243,47 @@ TEST(StylesheetImportLoader, RebasesCursorUrlsInsideVarFallback) {
   EXPECT_THAT(urls, ElementsAre("css/fallback.png"));
 }
 
+TEST(StylesheetImportLoader, RebasesCustomPropertyUrlsForCursorVariables) {
+  const LoadResult result = LoadImportedSheet(
+      "css/theme.css",
+      R"(rect { --cur: url(hand.png); --curset: image-set("grab.png" 1x type("image/png")); --local: url(../drawing.svg#g); --label: "keep"; --abs: url(https://cdn.example/a.png); cursor: var(--cur), pointer; })");
+
+  ASSERT_THAT(result.sheets, SizeIs(1));
+  ASSERT_THAT(result.sheets[0].rules(), SizeIs(1));
+  std::vector<std::string> resolvedUrls;
+  std::vector<std::string> preservedStrings;
+  const auto collect = [&](const auto& self, const std::vector<css::ComponentValue>& values,
+                           bool insideImageSet, bool insideType) -> void {
+    for (const css::ComponentValue& value : values) {
+      if (const auto* url = value.tryGetToken<css::Token::Url>()) {
+        resolvedUrls.push_back(url->value.str());
+      } else if (const auto* str = value.tryGetToken<css::Token::String>()) {
+        if (insideType || !insideImageSet) {
+          preservedStrings.push_back(str->value.str());
+        } else {
+          resolvedUrls.push_back(str->value.str());
+        }
+      } else if (const auto* fn =
+                     value.is<css::Function>() ? &value.get<css::Function>() : nullptr) {
+        if (fn->name.equalsLowercase("type")) {
+          self(self, fn->values, false, true);
+        } else if (fn->name.equalsLowercase("image-set") ||
+                   fn->name.equalsLowercase("-webkit-image-set")) {
+          self(self, fn->values, true, false);
+        } else {
+          self(self, fn->values, false, false);
+        }
+      }
+    }
+  };
+  for (const css::Declaration& declaration : result.sheets[0].rules()[0].declarations) {
+    collect(collect, declaration.values, false, false);
+  }
+
+  EXPECT_THAT(resolvedUrls,
+              ElementsAre("css/hand.png", "css/grab.png", "#g", "https://cdn.example/a.png"));
+  EXPECT_THAT(preservedStrings, ElementsAre("image/png", "keep"));
+}
+
 }  // namespace
 }  // namespace donner::svg::components

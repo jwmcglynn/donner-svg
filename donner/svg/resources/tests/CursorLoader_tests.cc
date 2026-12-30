@@ -23,10 +23,48 @@
 namespace donner::svg {
 namespace {
 
+using testing::AllOf;
+using testing::DoubleEq;
 using testing::ElementsAre;
+using testing::Eq;
+using testing::Field;
 using testing::IsEmpty;
 using testing::IsFalse;
+using testing::IsNull;
 using testing::IsTrue;
+using testing::Matcher;
+using testing::Optional;
+
+Matcher<const ImageResource&> ImageResourceIs(int width, int height) {
+  return AllOf(Field("width", &ImageResource::width, Eq(width)),
+               Field("height", &ImageResource::height, Eq(height)),
+               Field("animation", &ImageResource::animation, IsNull()));
+}
+
+Matcher<const ResolvedCursorImage&> CursorImageIs(int width, int height,
+                                                  const Matcher<Vector2d>& hotspot = testing::_,
+                                                  const Matcher<RcString>& resolvedUrl = testing::_,
+                                                  const Matcher<double>& scale = testing::_) {
+  return AllOf(Field("pixels", &ResolvedCursorImage::pixels, ImageResourceIs(width, height)),
+               Field("hotspot", &ResolvedCursorImage::hotspot, hotspot),
+               Field("resolvedUrl", &ResolvedCursorImage::resolvedUrl, resolvedUrl),
+               Field("scale", &ResolvedCursorImage::scale, scale));
+}
+
+Matcher<const ResolvedCursor&> ResolvedCursorWithImage(
+    const Matcher<const ResolvedCursorImage&>& image, CursorType fallback = CursorType::Auto,
+    PlatformCursor platformCursor = PlatformCursor::Arrow) {
+  return AllOf(Field("image", &ResolvedCursor::image, Optional(image)),
+               Field("fallback", &ResolvedCursor::fallback, Eq(fallback)),
+               Field("platformCursor", &ResolvedCursor::platformCursor, Eq(platformCursor)));
+}
+
+Matcher<const ResolvedCursor&> ResolvedCursorFallbackOnly(CursorType fallback,
+                                                          PlatformCursor platformCursor) {
+  return AllOf(Field("image", &ResolvedCursor::image, Eq(std::nullopt)),
+               Field("fallback", &ResolvedCursor::fallback, Eq(fallback)),
+               Field("platformCursor", &ResolvedCursor::platformCursor, Eq(platformCursor)));
+}
 
 class MapResourceLoader final : public ResourceLoaderInterface {
 public:
@@ -129,14 +167,11 @@ TEST(CursorLoaderTest, LoadsValidCandidateAndClampsHotspot) {
   cursor.fallback = CursorType::Pointer;
 
   const ResolvedCursor resolved = loader.resolve(cursor);
-  ASSERT_TRUE(resolved.image.has_value());
-  EXPECT_EQ(resolved.image->pixels.width, 4);
-  EXPECT_EQ(resolved.image->pixels.height, 3);
-  EXPECT_EQ(resolved.image->hotspot, Vector2d(3.0, 0.0));
-  EXPECT_EQ(resolved.image->resolvedUrl, RcString("https://example.com/cur.gif"));
-  EXPECT_DOUBLE_EQ(resolved.image->scale, 1.0);
-  EXPECT_EQ(resolved.fallback, CursorType::Pointer);
-  EXPECT_EQ(resolved.platformCursor, PlatformCursor::PointingHand);
+  EXPECT_THAT(resolved,
+              ResolvedCursorWithImage(
+                  CursorImageIs(4, 3, Eq(Vector2d(3.0, 0.0)),
+                                Eq(RcString("https://example.com/cur.gif")), DoubleEq(1.0)),
+                  CursorType::Pointer, PlatformCursor::PointingHand));
 }
 
 TEST(CursorLoaderTest, NonFiniteHotspotDefaultsToOrigin) {
@@ -149,8 +184,7 @@ TEST(CursorLoaderTest, NonFiniteHotspotDefaultsToOrigin) {
       .hotspot = Vector2d(std::numeric_limits<double>::quiet_NaN(), 2.0),
   });
   const ResolvedCursor resolved = loader.resolve(cursor);
-  ASSERT_TRUE(resolved.image.has_value());
-  EXPECT_EQ(resolved.image->hotspot, Vector2d(0.0, 0.0));
+  EXPECT_THAT(resolved, ResolvedCursorWithImage(CursorImageIs(4, 4, Eq(Vector2d(0.0, 0.0)))));
 }
 
 TEST(CursorLoaderTest, FallsThroughOnMissingOversizedDimensionAndStrictByteCap) {
@@ -172,8 +206,10 @@ TEST(CursorLoaderTest, FallsThroughOnMissingOversizedDimensionAndStrictByteCap) 
   cursor.fallback = CursorType::Grab;
 
   const ResolvedCursor resolved = loader.resolve(cursor);
-  ASSERT_TRUE(resolved.image.has_value());
-  EXPECT_EQ(resolved.image->resolvedUrl, RcString("valid.gif"));
+  EXPECT_THAT(resolved,
+              ResolvedCursorWithImage(CursorImageIs(2, 2, Eq(Vector2d(0.0, 0.0)),
+                                                    Eq(RcString("valid.gif")), DoubleEq(1.0)),
+                                      CursorType::Grab, PlatformCursor::OpenHand));
   EXPECT_THAT(external.requests(),
               ElementsAre("missing.gif", "too-wide.gif", "too-many-bytes.png", "valid.gif"));
 }
@@ -187,9 +223,7 @@ TEST(CursorLoaderTest, RejectsOverCapImageWhenNoFallbackImageSucceeds) {
   cursor.fallback = CursorType::Wait;
 
   const ResolvedCursor resolved = loader.resolve(cursor);
-  EXPECT_THAT(resolved.image.has_value(), IsFalse());
-  EXPECT_EQ(resolved.fallback, CursorType::Wait);
-  EXPECT_EQ(resolved.platformCursor, PlatformCursor::Wait);
+  EXPECT_THAT(resolved, ResolvedCursorFallbackOnly(CursorType::Wait, PlatformCursor::Wait));
 }
 
 TEST(CursorLoaderTest, CapsCandidateAttemptsAndFallsBackToKeyword) {
@@ -203,9 +237,9 @@ TEST(CursorLoaderTest, CapsCandidateAttemptsAndFallsBackToKeyword) {
   cursor.fallback = CursorType::Crosshair;
 
   const ResolvedCursor resolved = loader.resolve(cursor);
-  EXPECT_THAT(resolved.image.has_value(), IsFalse());
-  EXPECT_EQ(external.requests().size(), CursorLoader::kMaximumCursorCandidates);
-  EXPECT_EQ(resolved.platformCursor, PlatformCursor::Crosshair);
+  EXPECT_THAT(resolved,
+              ResolvedCursorFallbackOnly(CursorType::Crosshair, PlatformCursor::Crosshair));
+  EXPECT_THAT(external.requests(), testing::SizeIs(CursorLoader::kMaximumCursorCandidates));
 }
 
 TEST(CursorLoaderTest, AnimatedCursorKeepsStaticFirstFrameOnly) {
@@ -215,10 +249,7 @@ TEST(CursorLoaderTest, AnimatedCursorKeepsStaticFirstFrameOnly) {
   Cursor cursor;
   cursor.images.push_back(CursorImage{.url = RcString("anim.gif")});
   const ResolvedCursor resolved = loader.resolve(cursor);
-  ASSERT_TRUE(resolved.image.has_value());
-  EXPECT_EQ(resolved.image->pixels.animation, nullptr);
-  EXPECT_EQ(resolved.image->pixels.width, 2);
-  EXPECT_EQ(resolved.image->pixels.height, 2);
+  EXPECT_THAT(resolved, ResolvedCursorWithImage(CursorImageIs(2, 2)));
 }
 
 TEST(CursorLoaderTest, BlocksExternalUrlsWhenDisallowedButLoadsDataUrls) {
@@ -235,9 +266,8 @@ TEST(CursorLoaderTest, BlocksExternalUrlsWhenDisallowedButLoadsDataUrls) {
 
   const ResolvedCursor resolved = loader.resolve(cursor);
   EXPECT_THAT(external.requests(), IsEmpty());
-  ASSERT_TRUE(resolved.image.has_value());
-  EXPECT_EQ(resolved.image->pixels.width, 3);
-  EXPECT_EQ(resolved.image->pixels.height, 2);
+  EXPECT_THAT(resolved,
+              ResolvedCursorWithImage(CursorImageIs(3, 2), CursorType::Copy, PlatformCursor::Copy));
 }
 
 TEST(CursorLoaderTest, UppercaseDataUrlNeverReachesExternalLoaderWhenDisallowed) {
@@ -252,8 +282,8 @@ TEST(CursorLoaderTest, UppercaseDataUrlNeverReachesExternalLoaderWhenDisallowed)
 
   const ResolvedCursor resolved = loader.resolve(cursor);
   EXPECT_THAT(external.requests(), IsEmpty());
-  EXPECT_THAT(resolved.image.has_value(), IsFalse());
-  EXPECT_EQ(resolved.platformCursor, PlatformCursor::NotAllowed);
+  EXPECT_THAT(resolved,
+              ResolvedCursorFallbackOnly(CursorType::NotAllowed, PlatformCursor::NotAllowed));
 }
 
 TEST(CursorLoaderTest, FallsThroughOnEncodedOversizeAndLoaderTooLargeError) {
@@ -271,8 +301,10 @@ TEST(CursorLoaderTest, FallsThroughOnEncodedOversizeAndLoaderTooLargeError) {
   cursor.fallback = CursorType::Default;
 
   const ResolvedCursor resolved = loader.resolve(cursor);
-  ASSERT_TRUE(resolved.image.has_value());
-  EXPECT_EQ(resolved.image->resolvedUrl, RcString("valid.gif"));
+  EXPECT_THAT(resolved,
+              ResolvedCursorWithImage(CursorImageIs(2, 2, Eq(Vector2d(0.0, 0.0)),
+                                                    Eq(RcString("valid.gif")), DoubleEq(1.0)),
+                                      CursorType::Default, PlatformCursor::Arrow));
   EXPECT_THAT(external.requests(),
               ElementsAre("loader-too-large.gif", "encoded-big.gif", "valid.gif"));
 }
@@ -314,10 +346,10 @@ TEST(CursorLoaderTest, ImageSetFallsThroughToNextOptionAndCandidate) {
   cursor.fallback = CursorType::Help;
 
   const ResolvedCursor resolved = loader.resolve(cursor);
-  ASSERT_TRUE(resolved.image.has_value());
-  EXPECT_EQ(resolved.image->resolvedUrl, RcString("good-1x.gif"));
-  EXPECT_DOUBLE_EQ(resolved.image->scale, 1.0);
-  EXPECT_EQ(resolved.image->hotspot, Vector2d(1.0, 1.0));
+  EXPECT_THAT(resolved,
+              ResolvedCursorWithImage(CursorImageIs(2, 2, Eq(Vector2d(1.0, 1.0)),
+                                                    Eq(RcString("good-1x.gif")), DoubleEq(1.0)),
+                                      CursorType::Help, PlatformCursor::Help));
   EXPECT_THAT(external.requests(), ElementsAre("bad-2x.gif", "good-1x.gif"));
 }
 
@@ -330,29 +362,29 @@ TEST(CursorLoaderTest, SvgCursorUsesOptionalRasterizerAndEnforcesCaps) {
   cursor.images.push_back(CursorImage{.url = RcString(svgDataUrl)});
   cursor.fallback = CursorType::Alias;
 
-  const ResolvedCursor withoutHook = CursorLoader(none).resolve(cursor);
-  EXPECT_THAT(withoutHook.image.has_value(), IsFalse());
-  EXPECT_EQ(withoutHook.platformCursor, PlatformCursor::Alias);
+  EXPECT_THAT(CursorLoader(none).resolve(cursor),
+              ResolvedCursorFallbackOnly(CursorType::Alias, PlatformCursor::Alias));
 
   CursorLoaderOptions oversizedHook;
   oversizedHook.svgRasterizer = [](std::span<const uint8_t>, int, size_t) {
     return ImageResource{.data = std::vector<uint8_t>(256u * 4u, 0u), .width = 256, .height = 1};
   };
-  EXPECT_THAT(CursorLoader(none, oversizedHook).resolve(cursor).image.has_value(), IsFalse());
+  EXPECT_THAT(CursorLoader(none, oversizedHook).resolve(cursor),
+              ResolvedCursorFallbackOnly(CursorType::Alias, PlatformCursor::Alias));
 
   CursorLoaderOptions validHook;
   validHook.svgRasterizer = [](std::span<const uint8_t>, int, size_t) {
     return ImageResource{.data = std::vector<uint8_t>(16u, 255u), .width = 2, .height = 2};
   };
-  const ResolvedCursor withHook = CursorLoader(none, validHook).resolve(cursor);
-  ASSERT_THAT(withHook.image.has_value(), IsTrue());
-  EXPECT_EQ(withHook.image->pixels.width, 2);
-  EXPECT_EQ(withHook.image->pixels.height, 2);
+  EXPECT_THAT(
+      CursorLoader(none, validHook).resolve(cursor),
+      ResolvedCursorWithImage(CursorImageIs(2, 2), CursorType::Alias, PlatformCursor::Alias));
 
   CursorLoaderOptions tightBudgetHook = validHook;
   const size_t svgPayloadBytes = svgDataUrl.size() - std::string_view("data:image/svg+xml,").size();
   tightBudgetHook.maximumTotalBytes = svgPayloadBytes + 15u;
-  EXPECT_THAT(CursorLoader(none, tightBudgetHook).resolve(cursor).image.has_value(), IsFalse());
+  EXPECT_THAT(CursorLoader(none, tightBudgetHook).resolve(cursor),
+              ResolvedCursorFallbackOnly(CursorType::Alias, PlatformCursor::Alias));
 }
 
 TEST(CursorLoaderTest, OversizedEncodedResponsesExhaustAggregateTotalBudget) {
@@ -378,8 +410,7 @@ TEST(CursorLoaderTest, OversizedEncodedResponsesExhaustAggregateTotalBudget) {
   cursor.fallback = CursorType::Wait;
 
   const ResolvedCursor resolved = loader.resolve(cursor);
-  EXPECT_THAT(resolved.image.has_value(), IsFalse());
-  EXPECT_EQ(resolved.platformCursor, PlatformCursor::Wait);
+  EXPECT_THAT(resolved, ResolvedCursorFallbackOnly(CursorType::Wait, PlatformCursor::Wait));
   EXPECT_THAT(external.requests(), ElementsAre("big-1.gif", "big-2.gif", "big-3.gif"));
 }
 

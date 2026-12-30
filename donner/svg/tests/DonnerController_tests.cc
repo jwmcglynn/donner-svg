@@ -354,7 +354,8 @@ TEST_F(DonnerControllerTest, CursorAtResolvesRelativeUrlsAgainstDocumentAndStyle
         std::string_view url) override {
       if (url == "css/theme.css") {
         const std::string_view css =
-            "rect.sheet { cursor: url(hand.cur) 2 3, image-set(\"hi.png\" 2x), pointer; }";
+            "rect.sheet { cursor: url(hand.cur) 2 3, image-set(\"hi.png\" 2x), pointer; }"
+            "rect.var { --cur: url(var-hand.cur); cursor: var(--cur), pointer; }";
         return std::vector<uint8_t>(css.begin(), css.end());
       }
       return ResourceLoaderError::NotFound;
@@ -367,10 +368,11 @@ TEST_F(DonnerControllerTest, CursorAtResolvesRelativeUrlsAgainstDocumentAndStyle
   ParseWarningSink warnings = ParseWarningSink::Disabled();
   auto parsed = parser::SVGParser::ParseSVG(
       R"svg(
-        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 150 100">
           <style>@import "css/theme.css";</style>
           <rect x="0" y="0" width="40" height="40" style="cursor: url(local.cur), crosshair"/>
           <rect class="sheet" x="50" y="0" width="40" height="40"/>
+          <rect class="var" x="100" y="0" width="40" height="40"/>
         </svg>
       )svg",
       warnings, parser::SVGParser::Options(), std::move(settings));
@@ -393,6 +395,12 @@ TEST_F(DonnerControllerTest, CursorAtResolvesRelativeUrlsAgainstDocumentAndStyle
                               .hotspot = Vector2d(2.0, 3.0)},
                   CursorImage{.imageSet = {{.url = RcString("https://example.test/app/css/hi.png"),
                                             .resolution = 2.0}}}));
+
+  EXPECT_THAT(
+      controller.cursorAt(Vector2d(120, 20)),
+      Optional(testing::Field(
+          "images", &Cursor::images,
+          ElementsAre(CursorImage{RcString("https://example.test/app/css/var-hand.cur")}))));
 }
 
 TEST_F(DonnerControllerTest, CursorAtClearsRelativeUrlsForNonHierarchicalDocumentUrl) {
@@ -449,16 +457,22 @@ TEST_F(DonnerControllerTest, ResolveCursorAtEnforcesSecureModeAndLoadsDataUrl) {
   SVGDocument document = std::move(parsed).result();
   DonnerController controller(document);
 
-  const std::optional<ResolvedCursor> resolved = controller.resolveCursorAt(Vector2d(50, 50));
-  ASSERT_THAT(resolved.has_value(), IsTrue());
+  EXPECT_THAT(
+      controller.resolveCursorAt(Vector2d(50, 50)),
+      Optional(testing::AllOf(
+          testing::Field(
+              "image", &ResolvedCursor::image,
+              Optional(testing::AllOf(
+                  testing::Field(
+                      "pixels", &ResolvedCursorImage::pixels,
+                      testing::AllOf(testing::Field("width", &ImageResource::width, 1),
+                                     testing::Field("height", &ImageResource::height, 1))),
+                  testing::Field("hotspot", &ResolvedCursorImage::hotspot, Vector2d(0.0, 0.0))))),
+          testing::Field("fallback", &ResolvedCursor::fallback, CursorType::Pointer),
+          testing::Field("platformCursor", &ResolvedCursor::platformCursor,
+                         PlatformCursor::PointingHand))));
   EXPECT_EQ(loaderCalls, 0);
-  ASSERT_THAT(resolved->image.has_value(), IsTrue());
-  EXPECT_EQ(resolved->image->pixels.width, 1);
-  EXPECT_EQ(resolved->image->pixels.height, 1);
-  EXPECT_EQ(resolved->image->hotspot, Vector2d(0.0, 0.0));
-  EXPECT_EQ(resolved->fallback, CursorType::Pointer);
-  EXPECT_EQ(resolved->platformCursor, PlatformCursor::PointingHand);
-  EXPECT_THAT(controller.resolveCursorAt(Vector2d(150, 150)).has_value(), IsFalse());
+  EXPECT_THAT(controller.resolveCursorAt(Vector2d(150, 150)), testing::Eq(std::nullopt));
 }
 
 // --- Hover affordances: the app drives the same query on pointer-move ---

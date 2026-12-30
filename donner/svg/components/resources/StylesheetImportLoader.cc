@@ -181,40 +181,65 @@ void RebaseCursorUrlValues(std::vector<css::ComponentValue>& values, bool inside
   }
 }
 
-/// Resolve `cursor` declaration URLs in an imported sheet against the sheet's own URL, charging
-/// \p remainingBytes before resolving relative URLs. Unresolvable relative URLs become empty so
-/// they never resolve against the document by mistake.
-void RebaseCursorDeclarations(css::Stylesheet& sheet, std::optional<std::string_view> sheetUrl,
-                              std::size_t& remainingBytes) {
+/// Rebase one `cursor` or custom-property URL against \p sheetUrl, preserving same-document
+/// custom-property fragments and charging \p remainingBytes for relative resolution.
+RcString RebaseSingleCursorOrCustomUrl(const RcString& url, bool isCustom,
+                                       std::optional<std::string_view> sheetUrl,
+                                       const std::optional<DocumentUrlMatcher>& inSheet,
+                                       std::size_t& remainingBytes) {
+  std::string storage;
+  const std::string_view stripped = StripUrlWhitespace(std::string_view(url), storage);
+  if (stripped.empty()) {
+    return RcString();
+  }
+  if (isCustom) {
+    const Reference reference{RcString(stripped)};
+    if (!reference.isExternal()) {
+      return url;
+    }
+    if (inSheet && inSheet->matches(stripped)) {
+      if (const RcString fragment = reference.fragment(); !fragment.empty()) {
+        return RcString("#" + std::string(fragment));
+      }
+    }
+  }
+  // INVARIANT: Absolute and opaque URLs do not read `sheetUrl`, so return them without charging it.
+  if (std::optional<std::string> selfResolved = ResolveUrlReference(std::nullopt, stripped)) {
+    return RcString(*selfResolved);
+  }
+  if (!sheetUrl.has_value()) {
+    return RcString();
+  }
+  if (sheetUrl->size() > remainingBytes || stripped.size() > remainingBytes - sheetUrl->size()) {
+    remainingBytes = 0;
+    return RcString();
+  }
+  remainingBytes -= sheetUrl->size() + stripped.size();
+  return RcString(ResolveUrlReference(sheetUrl, stripped).value_or(""));
+}
+
+/// Resolve `cursor` and custom-property URLs in an imported sheet against the sheet's own URL so
+/// `var()` substitution preserves the declaring stylesheet base. Unresolvable relative URLs become
+/// empty so they never resolve against the document by mistake.
+void RebaseCursorAndCustomPropertyDeclarations(css::Stylesheet& sheet,
+                                               std::optional<std::string_view> sheetUrl,
+                                               std::string_view documentUrl,
+                                               std::size_t& remainingBytes) {
   if (sheetUrl.has_value() && sheetUrl->size() > kMaximumDocumentUrlBytes) {
     sheetUrl.reset();
   }
+  const std::optional<DocumentUrlMatcher> inSheet =
+      !documentUrl.empty() ? std::optional<DocumentUrlMatcher>(std::in_place, documentUrl, sheetUrl)
+                           : std::nullopt;
   sheet.editDeclarations([&](css::Declaration& declaration) {
-    if (!StringUtils::EqualsLowercase(std::string_view(declaration.name),
-                                      std::string_view("cursor"))) {
+    const std::string_view name(declaration.name);
+    const bool isCursor = StringUtils::EqualsLowercase(name, std::string_view("cursor"));
+    const bool isCustom = name.starts_with("--");
+    if (!isCursor && !isCustom) {
       return;
     }
     RebaseCursorUrlValues(declaration.values, /*insideImageSet=*/false, [&](const RcString& url) {
-      std::string storage;
-      const std::string_view stripped = StripUrlWhitespace(std::string_view(url), storage);
-      if (stripped.empty()) {
-        return RcString();
-      }
-      // INVARIANT: Absolute and opaque URLs do not read `sheetUrl`, so return them without
-      // charging it.
-      if (std::optional<std::string> selfResolved = ResolveUrlReference(std::nullopt, stripped)) {
-        return RcString(*selfResolved);
-      }
-      if (!sheetUrl.has_value()) {
-        return RcString();
-      }
-      if (sheetUrl->size() > remainingBytes ||
-          stripped.size() > remainingBytes - sheetUrl->size()) {
-        remainingBytes = 0;
-        return RcString();
-      }
-      remainingBytes -= sheetUrl->size() + stripped.size();
-      return RcString(ResolveUrlReference(sheetUrl, stripped).value_or(""));
+      return RebaseSingleCursorOrCustomUrl(url, isCustom, sheetUrl, inSheet, remainingBytes);
     });
   });
 }
@@ -327,8 +352,9 @@ private:
     const DocumentUrlMatcher inSheet(documentUrl_, sheetUrl);
     const DocumentUrlMatcher inDocument(documentUrl_);
     sheet.editDeclarations([&](css::Declaration& declaration) {
-      if (StringUtils::EqualsLowercase(std::string_view(declaration.name),
-                                       std::string_view("cursor"))) {
+      const std::string_view name(declaration.name);
+      if (StringUtils::EqualsLowercase(name, std::string_view("cursor")) ||
+          name.starts_with("--")) {
         return;
       }
       RebaseUrlValues(declaration.values, [&](const RcString& url) {
@@ -382,7 +408,8 @@ private:
 
     const std::optional<std::string_view> sheetUrl = BaseForReferences(*resolved);
     RebaseFontFaceSources(sheet, sheetUrl);
-    RebaseCursorDeclarations(sheet, sheetUrl, budget_.remainingBytes);
+    RebaseCursorAndCustomPropertyDeclarations(sheet, sheetUrl, documentUrl_,
+                                              budget_.remainingBytes);
     rebaseDeclarations(sheet, sheetUrl);
     path_.push_back(*resolved);
     const std::size_t firstChildEntry = result_.size();
