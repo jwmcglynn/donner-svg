@@ -4268,9 +4268,7 @@ void RendererTinySkia::drawText(Registry& registry, const components::ComputedTe
   TextDrawGeometry drawGeometry = PrepareTextDrawGeometry(registry, text, params, textEngine);
   std::vector<TextRun>& runs = drawGeometry.runs;
   const Box2d& textBounds = drawGeometry.elementBounds;
-  if (drawGeometry.layoutRefused && RefusedTextCanLeaveMark(text, params.spanEffectOwner)) {
-    recordLostContent();
-  }
+  RecordRefusedText(*this, drawGeometry.layoutRefused, text, params.spanEffectOwner);
 
   (void)admitTextGlyphBatch(runs, TextMayStroke(text, paint_.stroke));
   if (currentPixmap().width() == 0 || currentPixmap().height() == 0) {

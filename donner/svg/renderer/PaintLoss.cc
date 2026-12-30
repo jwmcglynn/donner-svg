@@ -147,12 +147,16 @@ bool TextRunStrokeCanLeaveMark(const PaintParams& paint,
   return CanLeaveMark(span.resolvedStroke, paint.currentColor, span.strokeOpacity * span.opacity);
 }
 
-bool RefusedTextCanLeaveMark(const components::ComputedTextComponent& text,
-                             entt::entity spanEffectOwner) {
-  return std::ranges::any_of(text.spans, [&](const auto& span) {
+void RecordRefusedText(RendererInterface& renderer, bool layoutRefused,
+                       const components::ComputedTextComponent& text,
+                       entt::entity spanEffectOwner) {
+  const auto canLeaveMark = [&](const components::ComputedTextComponent::TextSpan& span) {
     return span.end > span.start && !span.hidden && span.visibility == Visibility::Visible &&
            span.effectOwner == spanEffectOwner && span.opacity > 0.0;
-  });
+  };
+  if (layoutRefused && std::ranges::any_of(text.spans, canLeaveMark)) {
+    renderer.recordLostContent();
+  }
 }
 
 bool TextElementFillIsUsed(const components::ComputedTextComponent& text, std::size_t runCount) {

@@ -12841,9 +12841,7 @@ void RendererGeode::drawText(Registry& registry, const components::ComputedTextC
   TextDrawGeometry drawGeometry = PrepareTextDrawGeometry(registry, text, params, textEngine);
   std::vector<TextRun>& runs = drawGeometry.runs;
   const Box2d& textBounds = drawGeometry.elementBounds;
-  if (drawGeometry.layoutRefused && RefusedTextCanLeaveMark(text, params.spanEffectOwner)) {
-    recordLostContent();
-  }
+  RecordRefusedText(*this, drawGeometry.layoutRefused, text, params.spanEffectOwner);
 
   impl_->admitTextRuns(registry, runs);
 
