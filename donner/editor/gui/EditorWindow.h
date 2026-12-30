@@ -34,6 +34,7 @@
 
 #include "donner/base/PackagedResource.h"
 #include "donner/base/Vector2.h"
+#include "donner/editor/gui/ImGuiFrameStarter.h"
 #include "donner/gpu/Descriptors.h"
 #include "donner/gpu/DeviceLost.h"
 #include "donner/gpu/Handles.h"
@@ -1299,6 +1300,7 @@ private:
   WgpuDirectRenderCallback wgpuDirectRenderCallback_;
   UiScaleConfig uiScaleConfig_;
   EditorWindowFonts editorFonts_;
+  ImGuiFrameStarter frameStarter_;
   double lastBeginFrameMs_ = 0.0;
   float lastWallClockDeltaSeconds_ = 1.0f / 60.0f;
   bool inputEventsConsumedThisFrame_ = false;  ///< Whether this frame began with queued input.

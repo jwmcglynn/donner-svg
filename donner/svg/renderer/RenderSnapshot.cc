@@ -301,6 +301,7 @@ public:
     }
   }
   bool fontPayloadLimitExceeded() const { return fontPayloadLimitExceeded_; }
+  bool decorationPayloadLimitExceeded() const { return decorationPayloadLimitExceeded_; }
 
   components::ResolvedPaintServer mapPaint(components::ResolvedPaintServer paint) {
     if (auto* ref = std::get_if<components::PaintResolvedReference>(&paint)) {
@@ -376,6 +377,7 @@ public:
           }
         }
         if (!span.decorations) {
+          decorationPayloadLimitExceeded_ = true;
           span.textDecoration = TextDecoration::None;
         }
       }
@@ -519,6 +521,7 @@ private:
   size_t maximumCapturedFontBytes_ = RenderSnapshot::kMaximumCapturedFontBytes;
   size_t capturedFontBytes_ = 0;
   bool fontPayloadLimitExceeded_ = false;
+  bool decorationPayloadLimitExceeded_ = false;
 #ifdef DONNER_TEXT_ENABLED
   VectorMap<FontSourceKey, SnapshotFont> capturedFonts_;
 #endif
@@ -837,6 +840,10 @@ std::size_t RenderSnapshot::liveRegistryReferenceCountForTesting(const Registry&
 
 bool RenderSnapshot::fontPayloadLimitExceeded() const {
   return impl_->resourceMapper.fontPayloadLimitExceeded();
+}
+
+bool RenderSnapshot::decorationPayloadLimitExceeded() const {
+  return impl_->resourceMapper.decorationPayloadLimitExceeded();
 }
 
 bool RenderSnapshot::commandLimitExceeded() const {
