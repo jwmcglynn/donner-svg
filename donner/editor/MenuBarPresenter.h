@@ -73,8 +73,8 @@ struct MenuBarState {
   /// checkmarks). Off by default.
   PerfOverlayMode perfOverlayMode = PerfOverlayMode::Off;
   /// Current composited rendering mode (drives the View-menu radio marks).
-  /// Full compositing by default.
-  CompositedRenderingMode compositedRenderingMode = CompositedRenderingMode::On;
+  /// Direct-first Auto policy by default.
+  CompositedRenderingMode compositedRenderingMode = CompositedRenderingMode::Auto;
   /// Whether the dockable panel layout is locked (drives the View-menu "Lock
   /// Panel Layout" checkmark). Locked by default.
   bool panelLayoutLocked = true;
@@ -166,7 +166,7 @@ struct MenuBarActions {
   bool setCompositedRenderingMode = false;
   /// Requested composited rendering mode; meaningful only while
   /// `setCompositedRenderingMode` is true.
-  CompositedRenderingMode compositedRenderingMode = CompositedRenderingMode::On;
+  CompositedRenderingMode compositedRenderingMode = CompositedRenderingMode::Auto;
   /// Set when the user toggles the panel-layout lock via the View menu.
   bool toggleLayoutLock = false;
   /// Set when the user picks "Reset Layout" to restore the default dock layout.
@@ -212,9 +212,10 @@ enum class MenuBarCommand {
   SetPerfOverlayOff,
   SetPerfOverlayFpsPill,
   SetPerfOverlayFullGraph,
-  SetCompositedRenderingOff,
+  SetCompositedRenderingAuto,
+  SetCompositedRenderingDirect,
   SetCompositedRenderingFilterOnly,
-  SetCompositedRenderingOn,
+  SetCompositedRenderingAll,
   ToggleLayoutLock,
   ResetLayout,
 };

@@ -557,7 +557,7 @@ TEST(RenderWorkerTest, MaskedChildHeldDragResultsReportTheirCompositorCounters) 
   ASSERT_THAT(captured.result->bitmap.pixels, ::testing::Not(::testing::IsEmpty()));
   svg::Renderer referenceRenderer;
   RenderWorker referenceRenderWorker;
-  referenceRenderWorker.setCompositedRenderingMode(CompositedRenderingMode::Off);
+  referenceRenderWorker.setCompositedRenderingMode(CompositedRenderingMode::Direct);
   RenderRequest referenceRequest(referenceRenderer, document);
   referenceRequest.version = 1;
   referenceRequest.documentGeneration = 1;

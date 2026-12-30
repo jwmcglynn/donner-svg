@@ -690,7 +690,7 @@ bool RunGlRnrReplay(const GlRnrReplayOptions& options, GlRnrReplayResult* result
 
   RenderWorker& replayRenderer = shell.renderWorkerForReplay();
   if (options.compositedOff) {
-    replayRenderer.setCompositedRenderingMode(CompositedRenderingMode::Off);
+    replayRenderer.setCompositedRenderingMode(CompositedRenderingMode::Direct);
   }
   replayRenderer.setReplayRenderDelayForTesting(
       std::chrono::milliseconds(options.workerRenderDelayMsForTesting));

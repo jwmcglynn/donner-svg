@@ -2051,7 +2051,7 @@ private:
   /// all). Full compositing by default; set via the View menu's Composited
   /// Rendering submenu and applied to the render worker through
   /// `RenderWorker::setCompositedRenderingMode`.
-  CompositedRenderingMode compositedRenderingMode_ = CompositedRenderingMode::On;
+  CompositedRenderingMode compositedRenderingMode_ = CompositedRenderingMode::Auto;
   /// Whether the Geode geometry debug overlay is enabled on the document
   /// renderer. It shows the dynamically-dilated post-vertex Slug quad
   /// triangles in one frame-final root-target pass. While enabled, the editor

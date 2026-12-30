@@ -74,17 +74,21 @@ void ApplyMenuBarCommand(bool activated, MenuBarCommand command, const MenuBarSt
       actions->setPerfOverlayMode = true;
       actions->perfOverlayMode = PerfOverlayMode::FullGraph;
       return;
-    case MenuBarCommand::SetCompositedRenderingOff:
+    case MenuBarCommand::SetCompositedRenderingAuto:
       actions->setCompositedRenderingMode = true;
-      actions->compositedRenderingMode = CompositedRenderingMode::Off;
+      actions->compositedRenderingMode = CompositedRenderingMode::Auto;
+      return;
+    case MenuBarCommand::SetCompositedRenderingDirect:
+      actions->setCompositedRenderingMode = true;
+      actions->compositedRenderingMode = CompositedRenderingMode::Direct;
       return;
     case MenuBarCommand::SetCompositedRenderingFilterOnly:
       actions->setCompositedRenderingMode = true;
       actions->compositedRenderingMode = CompositedRenderingMode::FilterOnly;
       return;
-    case MenuBarCommand::SetCompositedRenderingOn:
+    case MenuBarCommand::SetCompositedRenderingAll:
       actions->setCompositedRenderingMode = true;
-      actions->compositedRenderingMode = CompositedRenderingMode::On;
+      actions->compositedRenderingMode = CompositedRenderingMode::All;
       return;
     case MenuBarCommand::ToggleLayoutLock: actions->toggleLayoutLock = true; return;
     case MenuBarCommand::ResetLayout: actions->resetLayout = true; return;

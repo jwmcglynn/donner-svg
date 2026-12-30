@@ -37,6 +37,34 @@ namespace donner::svg::compositor {
 /// Maximum number of compositor layers that can be simultaneously active.
 inline constexpr int kMaxCompositorLayers = 32;
 
+/// Strategy controlling when `CompositorController` renders directly vs allocates cached layers.
+enum class PromotionPolicy : uint8_t {
+  /// Honor `mandatoryHintScope`, `complexityBucketing`, and interaction promotions verbatim without
+  /// scene-level direct-first bypass or working-set eviction.
+  Explicit,
+  /// Direct-first balanced policy: keep cheap and non-filtered scenes on the main renderer target
+  /// with zero retained tile allocations while estimated frame cost fits the 120 Hz budget;
+  /// selectively promote expensive filters and heavy scenes, and evict low-priority retained tiles
+  /// when working-set memory exceeds budget.
+  DirectFirst,
+};
+
+/// Print a promotion policy.
+/// @param stream Output stream.
+/// @param policy Policy to print.
+inline std::ostream& operator<<(std::ostream& stream, PromotionPolicy policy) {
+  switch (policy) {
+    case PromotionPolicy::Explicit: return stream << "Explicit";
+    case PromotionPolicy::DirectFirst: return stream << "DirectFirst";
+  }
+  return stream << "PromotionPolicy(" << static_cast<int>(policy) << ")";
+}
+
+/// Default working-set memory cap for compositor-owned retained tiles and layers under
+/// `PromotionPolicy::DirectFirst`, leaving headroom for the main target and transient pools.
+/// @param textureCompositing True when the backend supports GPU texture-snapshot compositing.
+[[nodiscard]] size_t EffectiveCompositorWorkingSetBudget(bool textureCompositing);
+
 /// Bitmap payload policy for `CompositorController::snapshotTilesForUpload`.
 enum class CompositorTileBitmapPayload : uint8_t {
   /// Include every available tile bitmap.
@@ -263,6 +291,11 @@ inline constexpr size_t kBrowserCompositorMemoryBytes = RendererSurfaceBudget::k
  * layer caching for per-frame re-render cost.
  */
 struct CompositorConfig {
+  /// Scene-level promotion strategy. `Explicit` preserves legacy unconditional compositing;
+  /// `DirectFirst` keeps cheap/non-filtered scenes on the main frame target and applies
+  /// working-set eviction bounds.
+  PromotionPolicy promotionPolicy = PromotionPolicy::Explicit;
+
   /// Editor-published `InteractionHint` hints promote the selected / dragged
   /// entity to its own layer. When false, the editor falls back to the
   /// explicit `promoteEntity` escape hatch.
@@ -325,6 +358,11 @@ struct CompositorConfig {
   /// Admission threshold on retained pixels held in CPU bitmaps, in bytes. Unset uses
   /// `EffectiveCompositorHeapBitmapBudget()`.
   std::optional<size_t> heapBitmapBudgetBytes;
+
+  /// Working-set cap on compositor-owned retained tiles and layers under
+  /// `PromotionPolicy::DirectFirst`, in bytes. Unset uses
+  /// `EffectiveCompositorWorkingSetBudget(renderer().supportsTextureSnapshotCompositing())`.
+  std::optional<size_t> workingSetMemoryBudgetBytes;
 
   /// When true, a static segment that the deterministic cost heuristic would
   /// cache may additionally be promoted to an immediate (re-rasterized every
@@ -637,6 +675,21 @@ public:
   /// Admission threshold on the CPU-bitmap share of \ref totalBitmapMemory for a new interaction
   /// promotion: the configured override, or `EffectiveCompositorHeapBitmapBudget()`.
   [[nodiscard]] size_t heapBitmapBudgetBytes() const;
+
+  /// Working-set cap applied under `PromotionPolicy::DirectFirst` before evicting low-priority
+  /// retained tiles and layers.
+  [[nodiscard]] size_t workingSetMemoryBudgetBytes() const;
+
+  /// Controller-lifetime high-water mark of \ref totalBitmapMemory, in bytes.
+  [[nodiscard]] size_t peakRetainedMemoryBytes() const { return peakRetainedBytes_; }
+
+  /// Controller-lifetime count of low-priority retained layers/tiles evicted to enforce
+  /// \ref workingSetMemoryBudgetBytes.
+  [[nodiscard]] uint64_t totalEvictionCount() const { return evictionTotal_; }
+
+  /// True when the most recent `renderFrame` used direct full-frame rendering under
+  /// `PromotionPolicy::DirectFirst` with zero retained compositor tiles.
+  [[nodiscard]] bool isDirectModeActive() const { return directModeActive_; }
 
   /// Split of \ref totalBitmapMemory by what holds the pixels. The four kinds
   /// are evicted by different rules, so a single total cannot say which rule is
@@ -1031,6 +1084,15 @@ public:
     int composePayloadRefusalCount = 0;
     /// Controller-lifetime total of `composePayloadRefusalCount`.
     int composePayloadRefusalTotal = 0;
+    /// True when `PromotionPolicy::DirectFirst` rendered the whole frame directly with zero
+    /// retained tile allocations.
+    bool directModeFrame = false;
+    /// Controller-lifetime high-water mark of retained compositor pixel bytes.
+    size_t peakRetainedBytes = 0;
+    /// Low-priority retained layers or static segments evicted this frame for the working-set cap.
+    uint64_t evictionCount = 0;
+    /// Controller-lifetime total of low-priority working-set evictions.
+    uint64_t evictionTotal = 0;
   };
 
   /// Return the current render-frame raster cost split.
@@ -1979,6 +2041,27 @@ private:
   /// bitmaps directly, so the main-renderer output would go unconsumed.
   /// See `setSkipMainComposeDuringSplit`.
   bool skipMainComposeDuringSplit_ = false;
+
+  /// Evaluate whether `PromotionPolicy::DirectFirst` should draw the whole document directly on
+  /// the main frame target without allocating backing tiles.
+  bool shouldUseDirectMode(Registry& registry, const RenderViewport& viewport,
+                           const Transform2d& surfaceFromCanvas) const;
+  /// Release all retained layers, hints, and static segments when transitioning into direct mode.
+  void releaseRetainedTilesForDirectMode(Registry& registry);
+  /// Execute a direct-mode full-frame draw and update direct-mode stats.
+  void renderDirectModeFrame(const RenderViewport& viewport, const Transform2d& surfaceFromCanvas,
+                             bool markPrepared);
+  /// Update `peakRetainedBytes_` and `lastRenderFrameStats_.peakRetainedBytes`.
+  void recordRetainedMemoryHighWater();
+  /// Evict low-priority retained tiles/layers when `PromotionPolicy::DirectFirst` exceeds
+  /// `workingSetMemoryBudgetBytes()`.
+  void evictForWorkingSetBudget(Registry& registry);
+  /// True when any layer or static segment is immediate with no retained payload.
+  bool hasPayloadlessImmediateSlot() const;
+
+  bool directModeActive_ = false;
+  size_t peakRetainedBytes_ = 0;
+  uint64_t evictionTotal_ = 0;
 
   /// Active cancellation token for the current
   /// cancellable `renderFrame` call. Empty outside the cancellable

@@ -414,7 +414,14 @@ CompositorController::CompositorController(
       // `ComplexityBucketerConfig`'s docstring calls out the drawEntityRange
       // edge case that the `minCostToBucket = 1` default can expose; this
       // production value sidesteps it.
-      complexityBucketer_(ComplexityBucketerConfig{.minCostToBucket = 5}) {}
+      complexityBucketer_(
+          config.promotionPolicy == PromotionPolicy::DirectFirst
+              ? ComplexityBucketerConfig{.targetBucketCount = 4,
+                                         .reservedSlots = 1,
+                                         .filterPenalty = 16,
+                                         .maskPenalty = 8,
+                                         .minCostToBucket = 48}
+              : ComplexityBucketerConfig{.minCostToBucket = 5}) {}
 
 CompositorController::~CompositorController() = default;
 
@@ -1205,6 +1212,10 @@ void CompositorController::finishFrameAfterStaticSegments(Registry& registry,
   }
 
   updateSplitStaticLayersTarget(currentCanvasSize);
+  if (config_.promotionPolicy == PromotionPolicy::DirectFirst) {
+    evictForWorkingSetBudget(registry);
+  }
+  recordRetainedMemoryHighWater();
 
   {
     ZoneScopedN("Compositor::composeLayers");
@@ -1212,6 +1223,7 @@ void CompositorController::finishFrameAfterStaticSegments(Registry& registry,
   }
 
   recordSettledAdmissionMemory(viewport, surfaceFromCanvas);
+  recordRetainedMemoryHighWater();
 
   if (config_.verifyPixelIdentity) {
     verifyComposedPixelIdentity(viewport, surfaceFromCanvas);
@@ -1332,6 +1344,16 @@ CompositorController::PromoteResult CompositorController::promoteEntity(
     }
     failedExclusiveInteractionRoot_ = entt::null;
     failedExclusiveCanvasSize_ = Vector2i::Zero();
+  }
+
+  if (config_.promotionPolicy == PromotionPolicy::DirectFirst && directModeActive_ &&
+      documentPrepared_) {
+    const Vector2i canvasSize =
+        hasLastViewport_ ? BitmapDimensionsForViewport(lastViewport_) : Vector2i::Zero();
+    if (shouldUseDirectMode(registry, lastViewport_, lastSurfaceFromCanvas_) ||
+        canvasSize == Vector2i::Zero()) {
+      return refusePromotion(entity, PromoteRefusalReason::None);
+    }
   }
 
   // Filter-only mode needs resolved ancestor styles even on a cold editor selection.
@@ -1885,6 +1907,15 @@ void CompositorController::renderWithoutPromotedLayers(const RenderViewport& vie
   rootDirty_ = false;
   documentPrepared_ = true;
 
+  if (config_.promotionPolicy == PromotionPolicy::DirectFirst &&
+      shouldUseDirectMode(registry, viewport, surfaceFromCanvas)) {
+    directModeActive_ = true;
+    lastRenderFrameStats_.directModeFrame = true;
+    recordRetainedMemoryHighWater();
+    return;
+  }
+  directModeActive_ = false;
+
   // Populated RICs now exist. If the detectors haven't scanned yet, run
   // them once against the populated view and rebuild `layers_`. A newly
   // discovered mandatory filter/mask/isolated-layer promotes the affected
@@ -2103,6 +2134,8 @@ void CompositorController::renderFrameImpl(const RenderViewport& viewport,
     fresh.offscreenRecycleTotal = lastRenderFrameStats_.offscreenRecycleTotal;
     fresh.textureAllocationFailureTotal = lastRenderFrameStats_.textureAllocationFailureTotal;
     fresh.composePayloadRefusalTotal = lastRenderFrameStats_.composePayloadRefusalTotal;
+    fresh.peakRetainedBytes = peakRetainedBytes_;
+    fresh.evictionTotal = evictionTotal_;
     lastRenderFrameStats_ = fresh;
   }
   surfaceBudgetExhaustedThisFrame_ = false;
@@ -2410,6 +2443,33 @@ void CompositorController::renderFrameImpl(const RenderViewport& viewport,
   // the early return below.
   const bool documentNeedsPrepare = !documentPrepared_ || documentDirty || rootDirty_;
   clearCachedRefusalIfDocumentChanged(documentNeedsPrepare);
+
+  if (config_.promotionPolicy == PromotionPolicy::DirectFirst) {
+    if (documentPrepared_ && documentNeedsPrepare) {
+      ParseWarningSink warningSink;
+      RendererUtils::prepareDocumentForRendering(document(), /*verbose=*/false, warningSink,
+                                                 renderer_.get().preparationScheduler());
+      if (registry.ctx().contains<components::RenderTreeState>()) {
+        registry.ctx().get<components::RenderTreeState>().needsFullRebuild = false;
+      }
+      refreshLayerMetadata();
+    }
+    if (documentPrepared_) {
+      if (shouldUseDirectMode(registry, viewport, surfaceFromCanvas)) {
+        if (!layers_.empty() || !staticSegments_.empty() || !activeHints_.empty()) {
+          releaseRetainedTilesForDirectMode(registry);
+        }
+        directModeActive_ = true;
+        renderDirectModeFrame(viewport, surfaceFromCanvas, /*markPrepared=*/true);
+        return;
+      }
+      if (directModeActive_) {
+        directModeActive_ = false;
+        hintsScanned_ = false;
+        rootDirty_ = true;
+      }
+    }
+  }
 
   if (layers_.empty()) {
     renderWithoutPromotedLayers(viewport, surfaceFromCanvas, resolveOptions,
@@ -2736,6 +2796,214 @@ bool CompositorController::retainedMemoryAtBudget() const {
   return static_cast<std::uint64_t>(retainedBytes) + frameTargetBytes >=
              static_cast<std::uint64_t>(retainedMemoryBudgetBytes()) ||
          heapBitmapBytes >= heapBitmapBudgetBytes();
+}
+
+size_t EffectiveCompositorWorkingSetBudget(bool textureCompositing) {
+  (void)textureCompositing;
+#ifdef __EMSCRIPTEN__
+  return std::min<size_t>(EffectiveCompositorHeapBitmapBudget(), 64ULL * 1024 * 1024);
+#else
+  return std::min<size_t>(EffectiveCompositorMemoryBudget() / 2u, 128ULL * 1024 * 1024);
+#endif
+}
+
+bool CompositorController::shouldUseDirectMode(Registry& registry, const RenderViewport& viewport,
+                                               const Transform2d& surfaceFromCanvas) const {
+  (void)surfaceFromCanvas;
+  const Entity rootEntity = document().svgElement().unsafeEntityHandle().entity();
+  const Vector2i canvasSize = BitmapDimensionsForViewport(viewport);
+  const bool textureCompositing = renderer().supportsTextureSnapshotCompositing();
+  const SceneDirectCostEstimate estimate =
+      EstimateSceneDirectCost(registry, rootEntity, canvasSize, textureCompositing);
+  return ShouldUseDirectFirstMode(estimate, canvasSize, textureCompositing);
+}
+
+void CompositorController::releaseRetainedTilesForDirectMode(Registry& registry) {
+  mandatoryDetector_.clear();
+  complexityBucketer_.clear();
+  renderTargetHints_.clear();
+  activeHints_.clear();
+  pendingDemotions_.clear();
+  exclusiveInteractionRoot_ = entt::null;
+  selectedBucketDescendant_ = entt::null;
+  failedExclusiveInteractionRoot_ = entt::null;
+  failedExclusiveCanvasSize_ = Vector2i::Zero();
+  owningTilesDragTarget_ = entt::null;
+  maskedChildDragRefused_ = entt::null;
+  maskedChildDragPieces_.reset();
+  resolveLayerAssignments(registry);
+  reconcileLayers(registry);
+  staticSegments_.clear();
+  staticSegmentStyleWorkIncomplete_.clear();
+  staticSegmentTextures_.clear();
+  staticSegmentBoundaries_.clear();
+  staticSegmentDirty_.clear();
+  staticSegmentGeneration_.clear();
+  staticSegmentLastRasterizeMs_.clear();
+  staticSegmentOffsets_.clear();
+  staticSpanPlans_.clear();
+  staticSegmentsCanvas_ = Vector2i::Zero();
+  hasStaticSegmentsSurfaceFromCanvas_ = false;
+  staticSegmentsLayerCount_ = 0;
+  splitStaticLayersEntity_ = entt::null;
+  splitStaticLayersViewport_ = Vector2i::Zero();
+  hintsScanned_ = false;
+}
+
+void CompositorController::renderDirectModeFrame(const RenderViewport& viewport,
+                                                 const Transform2d& surfaceFromCanvas,
+                                                 bool markPrepared) {
+  const auto drawStart = std::chrono::steady_clock::now();
+  RendererDriver driver(renderer(), false, nullptr, styleWork_);
+  const bool completed = driver.drawInterruptibly(document(), viewport, surfaceFromCanvas,
+                                                  [this]() { return isCancelled(); });
+  lastRenderFrameStats_.firstFrameDrawMs =
+      std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - drawStart)
+          .count();
+  if (!completed) {
+    mainRendererHasCachedFrame_ = false;
+    return;
+  }
+  mainRendererHasCachedFrame_ = true;
+  noteFlatFrameDrawn();
+  if (markPrepared) {
+    documentPrepared_ = true;
+  }
+  rootDirty_ = false;
+  if (document().registry().ctx().contains<components::RenderTreeState>()) {
+    document().registry().ctx().get<components::RenderTreeState>().needsFullRebuild = false;
+  }
+  lastRenderFrameStats_.directModeFrame = true;
+  recordRetainedMemoryHighWater();
+}
+
+void CompositorController::recordRetainedMemoryHighWater() {
+  const size_t currentBytes = totalBitmapMemory();
+  if (currentBytes > peakRetainedBytes_) {
+    peakRetainedBytes_ = currentBytes;
+  }
+  lastRenderFrameStats_.peakRetainedBytes = peakRetainedBytes_;
+}
+
+void CompositorController::evictForWorkingSetBudget(Registry& registry) {
+  const size_t budget = workingSetMemoryBudgetBytes();
+  if (totalBitmapMemory() <= budget) {
+    return;
+  }
+  const auto evictLayerToDirect = [&](CompositorLayer& layer) {
+    if (!layer.hasRenderablePayload()) {
+      return false;
+    }
+    layer.releasePayload();
+    ImmediateLayerPlan plan = layer.immediatePlan();
+    plan.immediate = true;
+    plan.budgetImmediate = true;
+    plan.budgetCanvasSize =
+        hasLastViewport_ ? BitmapDimensionsForViewport(lastViewport_) : Vector2i::Zero();
+    layer.setImmediatePlan(plan);
+    layer.clearDirty();
+    ++lastRenderFrameStats_.evictionCount;
+    ++evictionTotal_;
+    return true;
+  };
+  const auto layerIsBucketOnly = [&](const CompositorLayer& layer) {
+    if (activeHints_.contains(layer.entity())) {
+      return false;
+    }
+    const auto* hints = registry.try_get<CompositorHintComponent>(layer.entity());
+    return hints != nullptr && !hints->entries.empty() &&
+           std::all_of(hints->entries.begin(), hints->entries.end(), [](const HintEntry& entry) {
+             return entry.source == HintSource::ComplexityBucket;
+           });
+  };
+  const auto layerIsFilterFree = [&](const CompositorLayer& layer) {
+    if (activeHints_.contains(layer.entity())) {
+      return false;
+    }
+    const auto* instance =
+        registry.try_get<components::RenderingInstanceComponent>(layer.entity());
+    return instance == nullptr || !instance->resolvedFilter.has_value();
+  };
+
+  for (CompositorLayer& layer : layers_) {
+    if (totalBitmapMemory() <= budget) {
+      break;
+    }
+    if (layerIsBucketOnly(layer) && evictLayerToDirect(layer)) {
+      complexityBucketer_.dropHint(layer.entity());
+    }
+  }
+  for (CompositorLayer& layer : layers_) {
+    if (totalBitmapMemory() <= budget) {
+      break;
+    }
+    if (layerIsFilterFree(layer)) {
+      static_cast<void>(evictLayerToDirect(layer));
+    }
+  }
+  while (totalBitmapMemory() > budget) {
+    size_t bestIdx = staticSegments_.size();
+    size_t bestBytes = 0;
+    for (size_t i = 0; i < staticSegments_.size() && i < staticSpanPlans_.size(); ++i) {
+      if (!IsStaticSpanImmediateSafe(staticSpanPlans_[i])) {
+        continue;
+      }
+      size_t slotBytes = staticSegments_[i].pixels.size();
+      if (i < staticSegmentTextures_.size() && staticSegmentTextures_[i] != nullptr) {
+        const Vector2i dims = staticSegmentTextures_[i]->dimensions();
+        slotBytes += static_cast<size_t>(dims.x) * static_cast<size_t>(dims.y) * 4u;
+      }
+      if (slotBytes > bestBytes) {
+        bestBytes = slotBytes;
+        bestIdx = i;
+      }
+    }
+    if (bestIdx >= staticSegments_.size() || bestBytes == 0) {
+      break;
+    }
+    staticSegments_[bestIdx] = RendererBitmap{};
+    if (bestIdx < staticSegmentTextures_.size()) {
+      staticSegmentTextures_[bestIdx].reset();
+    }
+    if (bestIdx < staticSegmentStyleWorkIncomplete_.size()) {
+      staticSegmentStyleWorkIncomplete_[bestIdx] = false;
+    }
+    if (bestIdx < staticSegmentDirty_.size()) {
+      staticSegmentDirty_[bestIdx] = false;
+    }
+    staticSpanPlans_[bestIdx].mode = StaticSpanMode::Immediate;
+    staticSpanPlans_[bestIdx].budgetImmediate = true;
+    staticSpanPlans_[bestIdx].budgetCanvasSize =
+        hasLastViewport_ ? BitmapDimensionsForViewport(lastViewport_) : Vector2i::Zero();
+    ++lastRenderFrameStats_.evictionCount;
+    ++evictionTotal_;
+  }
+  lastRenderFrameStats_.evictionTotal = evictionTotal_;
+}
+
+bool CompositorController::hasPayloadlessImmediateSlot() const {
+  for (const CompositorLayer& layer : layers_) {
+    if (layer.isImmediate() && !layer.hasRenderablePayload()) {
+      return true;
+    }
+  }
+  for (size_t i = 0; i < staticSpanPlans_.size(); ++i) {
+    if (staticSpanPlans_[i].mode != StaticSpanMode::Immediate) {
+      continue;
+    }
+    const bool hasBitmap = i < staticSegments_.size() && !staticSegments_[i].empty();
+    const bool hasTexture =
+        i < staticSegmentTextures_.size() && staticSegmentTextures_[i] != nullptr;
+    if (!hasBitmap && !hasTexture) {
+      return true;
+    }
+  }
+  return false;
+}
+
+size_t CompositorController::workingSetMemoryBudgetBytes() const {
+  return config_.workingSetMemoryBudgetBytes.value_or(
+      EffectiveCompositorWorkingSetBudget(renderer().supportsTextureSnapshotCompositing()));
 }
 
 size_t CompositorController::retainedMemoryBudgetBytes() const {

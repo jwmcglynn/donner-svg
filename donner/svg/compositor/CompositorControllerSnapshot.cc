@@ -433,6 +433,11 @@ void CompositorController::resetAllLayers(bool documentReplaced) {
   documentPrepared_ = false;
   hintsScanned_ = false;
   firstFrameWarmupPending_ = false;
+  directModeActive_ = false;
+  if (documentReplaced) {
+    peakRetainedBytes_ = 0;
+    evictionTotal_ = 0;
+  }
   // Main renderer's cached frame is for the old document - invalidate
   // so the next `composeLayers` does a full first-frame compose.
   mainRendererHasCachedFrame_ = false;

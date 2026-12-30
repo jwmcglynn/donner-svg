@@ -877,7 +877,7 @@ TEST(SampleThumbnailAsyncTest, CompletionWakesOnceThenWorkerRemainsQuiescent) {
   // Drive the worker back through its idle wait with one main render, which wakes the host once.
   // Any further wake came from the finished thumbnail. Compositing stays off so no deferred warmup
   // adds a wake of its own.
-  renderer.setCompositedRenderingMode(CompositedRenderingMode::Off);
+  renderer.setCompositedRenderingMode(CompositedRenderingMode::Direct);
   RenderRequest mainRequest(documentRenderer, document);
   mainRequest.version = 1u;
   mainRequest.documentGeneration = 1u;
@@ -919,7 +919,7 @@ TEST(SampleThumbnailAsyncTest, FontAdoptionWaitsForHeldAuxiliaryResult) {
 TEST(SampleThumbnailAsyncTest, FontAdoptionWaitsForHeldDocumentResultAndPreservesItsEpoch) {
   svg::Renderer root;
   RenderWorker renderer;
-  renderer.setCompositedRenderingMode(CompositedRenderingMode::Off);
+  renderer.setCompositedRenderingMode(CompositedRenderingMode::Direct);
   ParseWarningSink warnings;
   auto parsed = svg::parser::SVGParser::ParseSVG(kRedSvg, warnings);
   ASSERT_EQ(parsed.hasResult(), true);

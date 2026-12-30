@@ -2078,7 +2078,12 @@ void RenderWorker::reconstructCompositorForRequest(const RenderRequest& request,
                                                    svg::Renderer& requestRenderer,
                                                    CompositedRenderingMode renderMode) {
   svg::compositor::CompositorConfig compositorConfig;
-  if (renderMode == CompositedRenderingMode::FilterOnly) {
+  if (renderMode == CompositedRenderingMode::Auto) {
+    compositorConfig.promotionPolicy = svg::compositor::PromotionPolicy::DirectFirst;
+    compositorConfig.mandatoryHintScope = svg::compositor::MandatoryHintScope::FilterOnly;
+    compositorConfig.autoPromoteAnimations = false;
+    compositorConfig.complexityBucketing = true;
+  } else if (renderMode == CompositedRenderingMode::FilterOnly) {
     compositorConfig.mandatoryHintScope = svg::compositor::MandatoryHintScope::FilterOnly;
     compositorConfig.autoPromoteAnimations = false;
     compositorConfig.complexityBucketing = false;
@@ -2127,10 +2132,10 @@ void RenderWorker::syncCompositorForRequest(const RenderRequest& request,
       compositedRenderingMode_.load(std::memory_order_acquire);
   const bool renderModeChanged = renderMode != appliedCompositedRenderingMode_;
   appliedCompositedRenderingMode_ = renderMode;
-  if (renderMode == CompositedRenderingMode::Off && compositor_ != nullptr) {
+  if (renderMode == CompositedRenderingMode::Direct && compositor_ != nullptr) {
     resetCompositorForOffMode();
   }
-  if (renderMode != CompositedRenderingMode::Off &&
+  if (renderMode != CompositedRenderingMode::Direct &&
       (!compositor_ || compositorRenderer_ != &requestRenderer || renderModeChanged)) {
     reconstructCompositorForRequest(request, requestDocument, requestRenderer, renderMode);
     return;

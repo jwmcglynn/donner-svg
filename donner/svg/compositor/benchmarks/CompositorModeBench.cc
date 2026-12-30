@@ -280,6 +280,13 @@ std::optional<CompositorConfig> MakeCompositorConfig(std::string_view mode) {
   }
   CompositorConfig config;
   config.deferFirstFrameWarmup = false;
+  if (mode == "auto") {
+    config.promotionPolicy = donner::svg::compositor::PromotionPolicy::DirectFirst;
+    config.mandatoryHintScope = MandatoryHintScope::FilterOnly;
+    config.autoPromoteAnimations = false;
+    config.complexityBucketing = true;
+    return config;
+  }
   if (mode == "filter-only") {
     config.mandatoryHintScope = MandatoryHintScope::FilterOnly;
     config.autoPromoteAnimations = false;
@@ -475,7 +482,7 @@ int main(int argc, char* argv[]) {
       {"3840x2160", 3840, 2160},
       {"5120x2880", 5120, 2880},
   };
-  const std::vector<std::string_view> modes = {"direct", "filter-only", "all"};
+  const std::vector<std::string_view> modes = {"direct", "auto", "filter-only", "all"};
   const std::vector<std::string_view> workloads = {"idle", "drag", "pan", "zoom", "anim"};
 
   std::shared_ptr<donner::geode::GeodeDevice> device;
