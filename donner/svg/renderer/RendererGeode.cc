@@ -5772,7 +5772,8 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
   }
 
   void restoreFilterCaptureTransform(const FilterStackFrame& frame) {
-    if (frame.localCaptureFromParent || frame.reducedRasterFromDevice) {
+    if (frame.localCaptureFromParent || frame.reducedRasterFromDevice ||
+        frame.filterBufferOffsetX != 0 || frame.filterBufferOffsetY != 0) {
       deviceFromLocalTransform = deviceFromLocalTransform * captureFromParent(frame).inverse();
     }
   }

@@ -3202,7 +3202,7 @@ void RendererTinySkia::popFilterLayer() {
   clipEpoch_ = frame.savedClipEpoch;
   clipEpochStack_ = std::move(frame.savedClipEpochStack);
 
-  if (frame.capturedLocally) {
+  if (frame.capturedLocally || frame.filterBufferOffsetX != 0 || frame.filterBufferOffsetY != 0) {
     deviceFromLocalTransform_ = deviceFromLocalTransform_ * frame.captureFromParent.inverse();
   }
 
