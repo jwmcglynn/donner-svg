@@ -144,6 +144,7 @@ donner_cc_library(
         "//donner/base/xml",
         "//donner/base/xml:xml_writer",
         "//donner/svg",
+        "//donner/svg/source:source_view",
     ],
 )
 
@@ -160,6 +161,7 @@ donner_cc_library(
         "//donner/css/parser",
         "//donner/svg",
         "//donner/svg/internal:presented_root_viewport",
+        "//donner/svg/source:source_view",
     ],
 )
 
@@ -185,6 +187,7 @@ donner_cc_library(
         ":rotate_cursor_svg",
         ":scale_cursor_svg",
         ":editor_cursor",
+        ":editor_parse_options",
         ":select_cursor_svg",
         ":selection_transform_handles",
         ":serial_renderer",
@@ -279,6 +282,7 @@ donner_cc_library(
         "//donner/base",
         "//donner/base/xml",
         "//donner/svg",
+        "//donner/svg/source:source_view",
     ],
 )
 
@@ -288,7 +292,6 @@ donner_cc_library(
     hdrs = ["StyleSourceAnnotations.h"],
     deps = [
         ":animated_href_reference",
-        ":attribute_writeback",
         ":css_source_reference",
         ":flash_decorations",
         ":reference_fanout",
@@ -298,6 +301,7 @@ donner_cc_library(
         "//donner/css/parser",
         "//donner/svg",
         "//donner/svg/parser",
+        "//donner/svg/source:source_view",
     ],
 )
 
@@ -492,6 +496,7 @@ donner_cc_library(
     ],
     deps = [
         ":shape_clipboard_payload",
+        ":undo_timeline",
         "//donner/base",
         "//donner/base/xml",
         "//donner/svg",
@@ -507,14 +512,16 @@ donner_cc_library(
         ":editor_parse_options",
         ":lock_state",
         ":shape_clipboard_commands",
+        ":transform_syntax_preserving",
         "//donner/base",
         "//donner/base/xml",
+        "//donner/css",
         "//donner/svg",
-        "//donner/svg/compositor",
         "//donner/svg/internal:animation_schedule",
         "//donner/svg/internal:document_url",
         "//donner/svg/internal:transient_transform",
         "//donner/svg/parser",
+        "//donner/svg/source:source_view",
     ],
 )
 
@@ -554,6 +561,7 @@ donner_cc_library(
         "//donner/css",
         "//donner/css/parser",
         "//donner/svg",
+        "//donner/svg/source:source_view",
     ],
 )
 
@@ -598,6 +606,7 @@ donner_cc_library(
         "//donner/svg",
         "//donner/svg/parser",
         "//donner/svg/properties:property_parsing",
+        "//donner/svg/source:source_view",
     ],
 )
 
@@ -605,15 +614,6 @@ donner_cc_library(
     name = "editor_parse_options",
     hdrs = ["EditorParseOptions.h"],
     deps = ["//donner/svg/parser"],
-)
-
-donner_cc_library(
-    name = "text_patch",
-    srcs = ["TextPatch.cc"],
-    hdrs = ["TextPatch.h"],
-    deps = [
-        "//donner/base",
-    ],
 )
 
 # INVARIANT: Prepare detached outlines without mutating the authored tree. Apply them
@@ -626,18 +626,6 @@ donner_cc_library(
         "//donner/base",
         "//donner/base/xml",
         "//donner/css",
-        "//donner/svg",
-    ],
-)
-
-donner_cc_library(
-    name = "attribute_writeback",
-    srcs = ["AttributeWriteback.cc"],
-    hdrs = ["AttributeWriteback.h"],
-    deps = [
-        ":text_patch",
-        "//donner/base",
-        "//donner/base/xml",
         "//donner/svg",
     ],
 )
@@ -669,6 +657,7 @@ donner_cc_library(
         ":presentation_pose",
         "//donner/svg",
         "//donner/svg/internal:presented_root_viewport",
+        "//donner/svg/source:source_view",
     ],
 )
 
@@ -698,6 +687,7 @@ donner_cc_library(
     deps = [
         ":captured_presentation",
         ":composited_rendering_mode",
+        ":editor_parse_options",
         ":overlay_renderer",
         ":serial_renderer",
         ":tracy_wrapper",
@@ -871,7 +861,6 @@ donner_cc_library(
     srcs = ["DocumentSyncController.cc"],
     hdrs = ["DocumentSyncController.h"],
     deps = [
-        ":attribute_writeback",
         ":editor_app",
         ":imgui_headers",
         ":select_tool",
@@ -879,12 +868,12 @@ donner_cc_library(
         ":source_edit_intent",
         ":source_sync",
         ":text_editor",
-        ":text_patch",
         ":transform_syntax_preserving",
         "//donner/base",
         "//donner/base/xml",
         "//donner/css",
         "//donner/svg/internal:transient_transform",
+        "//donner/svg/source:source_view",
     ],
 )
 
@@ -954,6 +943,7 @@ donner_cc_library(
     srcs = ["EmbeddedSvgIcon.cc"],
     hdrs = ["EmbeddedSvgIcon.h"],
     deps = [
+        ":editor_parse_options",
         ":serial_renderer",
         "//donner/base",
         "//donner/base:packaged_resource",
@@ -1114,7 +1104,6 @@ donner_cc_library(
     hdrs = ["SidebarPresenter.h"],
     deps = [
         ":attached_numeric_stepper",
-        ":attribute_writeback",
         ":command_queue",
         ":disclosure_chevron",
         ":editor_app",
@@ -1255,7 +1244,9 @@ donner_cc_library(
         ":tracy_wrapper",
         ":viewport_state",
         "//donner/base",
+        "//donner/css",
         "//donner/editor/gui:editor_window",
+        "//donner/svg",
         "//donner/svg/renderer:renderer_geode",
         "//donner/svg/renderer:renderer_interface",
     ],
@@ -1379,7 +1370,6 @@ donner_cc_library(
     variant_neutral = False,
     implementation_deps = [
         "@stb//:truetype",
-        ":attribute_writeback",
         ":css_source_syntax",
         ":disclosure_chevron",
         ":document_pixel_sampler",
@@ -1522,6 +1512,7 @@ donner_cc_library(
         "//donner/base/xml",
         "//donner/svg",
         "//donner/svg/parser",
+        "//donner/svg/source:source_view",
     ],
 )
 
@@ -1532,13 +1523,13 @@ donner_cc_library(
     deps = [
         ":animated_href_reference",
         ":async_svg_document",
-        ":attribute_writeback",
         ":command_queue",
         ":element_dependents",
         ":lock_state",
         ":requires_text_true_and_text_full_true",
         ":selection_aabb",
         ":shape_clipboard_commands",
+        ":undo_step_recorder",
         ":undo_timeline",
         "//donner/base",
         "//donner/base/parser",
@@ -1577,7 +1568,6 @@ donner_cc_library(
     srcs = ["SelectTool.cc"],
     hdrs = ["SelectTool.h"],
     deps = [
-        ":attribute_writeback",
         ":command_queue",
         ":editor_app",
         ":imgui_headers",
@@ -1586,10 +1576,13 @@ donner_cc_library(
         ":selection_aabb",
         ":selection_transform_handles",
         ":tool",
+        ":transform_syntax_preserving",
         ":undo_timeline",
         "//donner/base",
+        "//donner/css",
         "//donner/svg",
         "//donner/svg/internal:transient_transform",
+        "//donner/svg/source:source_view",
     ],
 )
 
@@ -1612,6 +1605,7 @@ donner_cc_library(
         ":editable_path",
         ":editor_app",
         ":tool",
+        ":undo_step_recorder",
         "//donner/base",
         "//donner/svg",
     ],
@@ -1622,10 +1616,10 @@ donner_cc_library(
     srcs = ["ShapeTool.cc"],
     hdrs = ["ShapeTool.h"],
     deps = [
-        ":attribute_writeback",
         ":command_queue",
         ":editor_app",
         ":tool",
+        ":undo_step_recorder",
         "//donner/base",
         "//donner/svg",
     ],
@@ -1643,6 +1637,7 @@ donner_cc_library(
         ":selection_aabb",
         ":selection_transform_handles",
         ":tool",
+        ":undo_step_recorder",
         "//donner/base",
         "//donner/base/parser",
         "//donner/svg",
@@ -1657,6 +1652,7 @@ donner_cc_library(
         ":command_queue",
         ":editor_app",
         ":imgui_headers",
+        ":undo_step_recorder",
         "//donner/base",
         "//donner/base/xml",
         "//donner/svg",
@@ -2081,9 +2077,22 @@ donner_cc_library(
     srcs = ["UndoTimeline.cc"],
     hdrs = ["UndoTimeline.h"],
     deps = [
-        ":attribute_writeback",
         "//donner/base",
         "//donner/svg",
+    ],
+)
+
+donner_cc_library(
+    name = "undo_step_recorder",
+    srcs = ["UndoStepRecorder.cc"],
+    hdrs = ["UndoStepRecorder.h"],
+    deps = [
+        ":async_svg_document",
+        ":command_queue",
+        ":undo_timeline",
+        "//donner/base",
+        "//donner/svg",
+        "//donner/svg/source:source_view",
     ],
 )
 

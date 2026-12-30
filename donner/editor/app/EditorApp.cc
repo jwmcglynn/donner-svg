@@ -9,6 +9,7 @@
 #include <utility>
 
 #include "donner/base/ParseWarningSink.h"
+#include "donner/editor/EditorParseOptions.h"
 #include "donner/svg/SVG.h"
 
 namespace donner::editor::app {
@@ -238,7 +239,7 @@ const RenderSessionSnapshot& RenderSession::resize(int width, int height) {
 const RenderSessionSnapshot& RenderSession::renderCachedBytes(std::string_view uri) {
   ParseWarningSink warnings;
   const std::string_view svgView(reinterpret_cast<const char*>(rawBytes_.data()), rawBytes_.size());
-  auto parseResult = svg::parser::SVGParser::ParseSVG(svgView, warnings);
+  auto parseResult = svg::parser::SVGParser::ParseSVG(svgView, warnings, EditorParseOptions());
   if (parseResult.hasError()) {
     current_.uri = std::string(uri);
     current_.status = RenderSessionStatus::kParseError;

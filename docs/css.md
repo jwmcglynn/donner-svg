@@ -56,7 +56,8 @@ frozen order is shared by serial and prepared parallel cascade work.
 
 ### Incremental source editing and invalidation
 
-`SVGDocument::applySourceEdit` projects XML edits into stylesheet-local offsets.
+`svg::source::SourceView::applyEdit` changes the text of a `<style>` element in place, and the
+document maps that change to stylesheet-local offsets.
 `StylesheetComponent::applyTextEdit` reparses and splices a verified rule window; edits that cannot
 be mapped or resynchronized use a full stylesheet parse. `SelectorDependencySummary` and the old
 and new rule windows identify affected elements. `StyleSystem::computeStylesFor` recomputes that
@@ -198,6 +199,9 @@ bazel run -c opt //donner/benchmarks:css_cascade_perf_bench -- --mode=style-edit
 
 The cascade does not implement `env()`, typed `attr()`, dynamic variable names such as
 `var(var(...))`, SMIL animation of custom properties, or the `revert-layer` keyword.
+
+System colors such as `CanvasText` always have the values of a light color scheme, also with a dark
+`prefers-color-scheme`. The `color-scheme` property is not supported.
 
 ## Conditional Rules
 

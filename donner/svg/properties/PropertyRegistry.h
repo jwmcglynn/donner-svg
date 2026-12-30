@@ -331,7 +331,9 @@ public:
 
   /// `vector-effect` property, which modifies how the element is affected by coordinate system
   /// transformations. Not inherited per spec. Defaults to \ref VectorEffect::None. Only
-  /// \ref VectorEffect::NonScalingStroke is honored during rendering.
+  /// \ref VectorEffect::NonScalingStroke is honored during rendering; the at-risk SVG 2 CR values
+  /// (`non-scaling-size`, `non-rotation`, `fixed-position`) are deliberately excluded and pinned
+  /// to render identically to `none`.
   Property<VectorEffect> vectorEffect{
       "vector-effect", []() -> std::optional<VectorEffect> { return VectorEffect::None; }};
 

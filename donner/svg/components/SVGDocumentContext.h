@@ -182,10 +182,18 @@ public:
   /// introducing a dependency cycle from `components_core` to `text_invalidation`.
   void (*invalidateTextLayout)(EntityHandle) = nullptr;
 
+  /// Reads the child nodes of a `<style>` whose type became CSS, as after a parse, and returns an
+  /// error if the style sheet exceeds a limit. Installed by \ref SVGDocument.
+  std::optional<ParseDiagnostic> (*readNewCssContents)(EntityHandle) = nullptr;
+
   /// Nesting depth of active batch mutations that project `<text>`, descriptive, or `<style>`
   /// content once after XML tree changes complete, suppressing per-child refreshes in
   /// \ref TreeMutation.
   std::uint32_t suppressProjectedContentRefreshDepth = 0;
+
+  /// First diagnostic produced by a model hook (e.g., parsed-payload budget exceeded) during an
+  /// accepted incremental source edit.
+  std::optional<ParseDiagnostic> lastModelHookDiagnostic;
 
   /// Number of active \ref ScopedSkipTextContentStyles.
   std::uint32_t skipTextContentStylesDepth = 0;
@@ -236,6 +244,11 @@ public:
   /// Acquire write access to the backing document.
   DocumentWriteAccess writeAccess() const { return getSharedDocumentState()->write(); }
 
+  /// Acquire write access to the backing document for changes that count as one revision.
+  DocumentMutationBatch mutationBatch() const {
+    return DocumentMutationBatch(*getSharedDocumentState());
+  }
+
   /// Get detached-node collection state for the backing document.
   DetachedNodeState& detachedNodeState() const {
     return getSharedDocumentState()->detachedNodeState();
@@ -271,6 +284,9 @@ public:
   std::uint64_t activeDetachedNodeCollectionEpoch() const {
     return getSharedDocumentState()->activeDetachedNodeCollectionEpoch();
   }
+
+  /// Whether the document has scripts that run.
+  bool hasScriptHost() const { return getSharedDocumentState()->scriptHost() != nullptr; }
 
 private:
   /// Rehydrate the shared document state. Asserts if it has already been destroyed, which means

@@ -16,6 +16,7 @@
 #include <iterator>
 #include <limits>
 #include <memory>
+#include <optional>
 #include <set>
 #include <source_location>
 #include <span>
@@ -46,6 +47,7 @@
 #include "donner/svg/components/shadow/ShadowTreeSystem.h"
 #include "donner/svg/components/shape/ShapeSystem.h"
 #include "donner/svg/components/style/StyleSystem.h"
+#include "donner/svg/components/text/ComputedTextComponent.h"
 #include "donner/svg/components/text/ComputedTextGeometryComponent.h"
 #include "donner/svg/renderer/PixelFormatUtils.h"
 #include "donner/svg/renderer/RenderSnapshot.h"
@@ -9171,6 +9173,47 @@ TEST_F(RendererRegressionTests, VectorEffectNonScalingStrokeChangesOutput) {
       << "vector-effect: non-scaling-stroke had no effect on the rendered output";
 }
 
+// The at-risk SVG 2 CR `vector-effect` values are deliberately excluded from rendering and pinned
+// to render identically to `none` under scale, rotation, and translation. A `non-scaling-stroke`
+// control on the same scene confirms that `vector-effect` is active on the tested element.
+TEST_F(RendererRegressionTests, VectorEffectAtRiskValuesRenderIdenticallyToNone) {
+  const auto renderWithEffect = [this](std::string_view effect) {
+    SVGDocument document = ParseSvg(
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"120\" height=\"80\">"
+        "<g transform=\"translate(60, 40) rotate(25) scale(2, 1.2)\">"
+        "<rect x=\"-15\" y=\"-10\" width=\"30\" height=\"20\" fill=\"#3366cc\" "
+        "stroke=\"#112233\" stroke-width=\"4\" vector-effect=\"" +
+        std::string(effect) +
+        "\"/>"
+        "</g></svg>");
+    return RenderDocumentWithActiveBackend(document);
+  };
+
+  const RendererBitmap baseline = renderWithEffect("none");
+  ASSERT_FALSE(baseline.empty());
+
+  const RendererBitmap nonScalingStroke = renderWithEffect("non-scaling-stroke");
+  ASSERT_FALSE(nonScalingStroke.empty());
+  const editor::tests::BitmapGoldenCompareParams countChanged{
+      .threshold = 0.0f,
+      .maxMismatchedPixels = std::numeric_limits<int>::max(),
+      .includeAntiAliasing = true,
+  };
+  int changedPixels = 0;
+  editor::tests::CompareBitmapToBitmap(nonScalingStroke, baseline, "vector_effect_at_risk_control",
+                                       countChanged, &changedPixels);
+  EXPECT_THAT(changedPixels, testing::Gt(0));
+
+  for (const std::string_view effect : {"non-scaling-size", "non-rotation", "fixed-position"}) {
+    SCOPED_TRACE(effect);
+    const RendererBitmap actual = renderWithEffect(effect);
+    ASSERT_FALSE(actual.empty());
+    editor::tests::CompareBitmapToBitmap(actual, baseline,
+                                         "vector_effect_fallback_" + std::string(effect),
+                                         editor::tests::PixelmatchIdentityParams());
+  }
+}
+
 // `vector-effect: non-scaling-stroke` must hold the authored width under a non-uniform CTM.
 // `scale(2, 1)` doubles a vertical stroke's device x extent while leaving a horizontal stroke's y
 // extent unchanged; a single area-average scale factor cannot satisfy both. Both strokes must
@@ -10564,6 +10607,93 @@ TEST_F(RendererRegressionTests, WrapEdgesReadTheOppositeRegionEdgeBeyondTheCanva
         << "the strip must wrap into view";
     EXPECT_THAT(PixelAt(actual, 32, 32), test::RgbaEq(0, 0, 0, 0));
   }
+}
+
+/// `edgeMode="duplicate"`, the initial value, repeats the edge pixels of the input image. The
+/// source graphic ends at the filter region, and a previous result ends at its own primitive
+/// subregion.
+TEST_F(RendererRegressionTests, ConvolveDuplicateUsesTheLogicalInputEdge) {
+  struct Case {
+    std::string_view transform;
+    Vector2i first;  //!< First pixel of the input's first row, on the red edge.
+    Vector2i last;   //!< Last pixel of the input's first row, on the blue edge.
+  };
+  constexpr std::array<Case, 2> cases = {{
+      {"translate(0)", {10, 10}, {13, 10}},
+      {"translate(20 12) scale(2)", {40, 32}, {47, 32}},
+  }};
+  for (const Case& test : cases) {
+    SCOPED_TRACE(test.transform);
+    for (const bool named : {false, true}) {
+      SCOPED_TRACE(named ? "bounded previous result" : "source graphic");
+      for (const std::string_view edgeMode : {"", "edgeMode=\"duplicate\""}) {
+        SCOPED_TRACE(testing::Message() << "edge mode attribute '" << edgeMode << "'");
+        // Each output pixel takes the input pixel on its left, or the one on its right.
+        const auto render = [&](std::string_view kernel) {
+          const std::string convolve = "order=\"3 1\" kernelMatrix=\"" + std::string(kernel) +
+                                       "\" " + std::string(edgeMode) + "/></filter>";
+          const std::string filter =
+              named
+                  ? R"svg(<filter id="f" filterUnits="userSpaceOnUse" x="8" y="8" width="8" height="8">
+                <feOffset x="10" y="10" width="4" height="4" result="bounded"/>
+                <feConvolveMatrix in="bounded" )svg" +
+                        convolve
+                  : R"svg(<filter id="f" filterUnits="userSpaceOnUse" x="10" y="10" width="4" height="4">
+                <feConvolveMatrix )svg" +
+                        convolve;
+          SVGDocument document =
+              instantiateSubtree(filter + "<g transform=\"" + std::string(test.transform) +
+                                     R"svg("><g filter="url(#f)">
+                <rect x="10" y="10" width="1" height="4" fill="red"/>
+                <rect x="13" y="10" width="1" height="4" fill="blue"/></g></g>)svg",
+                                 {}, Vector2i(80, 64));
+          return RenderDocumentWithBackend(document, ActiveRendererBackend());
+        };
+        EXPECT_THAT(PixelAt(render("0 0 1"), test.first.x, test.first.y),
+                    test::RgbaEq(255, 0, 0, 255))
+            << "the first pixel repeats to the left of the input";
+        EXPECT_THAT(PixelAt(render("1 0 0"), test.last.x, test.last.y),
+                    test::RgbaEq(0, 0, 255, 255))
+            << "the last pixel repeats to the right of the input";
+      }
+    }
+  }
+}
+
+/// A convolution with a larger primitive subregion than its input repeats the edge pixels of the
+/// input at any distance, also when the input lies beyond the canvas. An empty input has no edge
+/// pixels to repeat.
+TEST_F(RendererRegressionTests, ConvolveDuplicateRepeatsADistantInputEdge) {
+  const auto render = [&](std::string_view inputRegion) {
+    SVGDocument document = instantiateSubtree(
+        R"svg(<filter id="f" filterUnits="userSpaceOnUse" x="-60" y="0" width="124" height="64">
+            <feOffset )svg" +
+            std::string(inputRegion) + R"svg( result="bounded"/>
+            <feConvolveMatrix in="bounded" order="3" kernelMatrix="0 0 0 0 1 0 0 0 0"
+                              x="-60" y="0" width="124" height="64"/>
+          </filter>
+          <g filter="url(#f)">
+            <rect x="-60" y="0" width="10" height="64" fill="red"/>
+            <rect x="-50" y="0" width="10" height="64" fill="lime"/>
+            <rect x="20" y="0" width="2" height="64" fill="red"/>
+            <rect x="22" y="0" width="2" height="64" fill="blue"/>
+          </g>)svg",
+        {}, Vector2i(64, 64));
+    return RenderDocumentWithBackend(document, ActiveRendererBackend());
+  };
+  const RendererBitmap inside = render(R"(x="20" y="20" width="4" height="4")");
+  EXPECT_THAT(PixelAt(inside, 0, 0), test::RgbaEq(255, 0, 0, 255));
+  EXPECT_THAT(PixelAt(inside, 10, 60), test::RgbaEq(255, 0, 0, 255));
+  EXPECT_THAT(PixelAt(inside, 63, 2), test::RgbaEq(0, 0, 255, 255));
+  EXPECT_THAT(PixelAt(inside, 40, 63), test::RgbaEq(0, 0, 255, 255));
+
+  const RendererBitmap beyondTheCanvas = render(R"(x="-60" y="20" width="20" height="4")");
+  EXPECT_THAT(PixelAt(beyondTheCanvas, 0, 0), test::RgbaEq(0, 255, 0, 255));
+  EXPECT_THAT(PixelAt(beyondTheCanvas, 63, 63), test::RgbaEq(0, 255, 0, 255));
+
+  const RendererBitmap empty = render(R"(x="20" y="20" width="0" height="4")");
+  EXPECT_THAT(PixelAt(empty, 0, 0), test::RgbaEq(0, 0, 0, 0));
+  EXPECT_THAT(PixelAt(empty, 21, 21), test::RgbaEq(0, 0, 0, 0));
 }
 
 TEST_F(RendererRegressionTests, ConvolveWrapUsesTheLogicalInputEdge) {
@@ -13510,6 +13640,384 @@ TEST_F(RendererRegressionTests, UseInsideResourceContentKeepsItsSize) {
                                            editor::tests::PixelmatchIdentityParams());
     }
   }
+}
+
+/// The patterns of the cases below, \p target as a definition, and \p content.
+std::string UsePatternMarkup(std::string_view target, std::string_view content) {
+  constexpr std::string_view kDefinitions = R"svg(
+    <pattern id="p" patternUnits="userSpaceOnUse" width="8" height="8">
+      <rect width="4" height="8" fill="white"/>
+    </pattern>
+    <pattern id="b" width="0.5" height="1"><rect width="4" height="64" fill="white"/></pattern>
+    <filter id="paint" filterUnits="userSpaceOnUse" x="0" y="0" width="32" height="32">
+      <feOffset in="FillPaint"/>
+    </filter>
+  )svg";
+  return "<defs>" + std::string(kDefinitions) + std::string(target) + "</defs>" +
+         std::string(content);
+}
+
+RendererBitmap RenderUsePattern(std::string_view target, std::string_view content) {
+  return RenderReferenceContract(UsePatternMarkup(target, content));
+}
+
+/// A `<use>` with a pattern as its fill or stroke, and the same picture without a `<use>`.
+/// All views refer to string literals.
+struct UsePatternCase {
+  std::string_view label;
+  std::string_view target;
+  std::string_view use;
+  std::string_view expected;
+};
+constexpr UsePatternCase kUsePatternCases[] = {
+    {"shape", R"svg(<rect id="s" width="24" height="32"/>)svg",
+     R"svg(<use href="#s" fill="url(#p)"/>)svg",
+     R"svg(<rect width="24" height="32" fill="url(#p)"/>)svg"},
+    {"user_space_of_a_moved_shape", R"svg(<rect id="s" width="24" height="32"/>)svg",
+     R"svg(<use href="#s" x="4" fill="url(#p)"/>)svg",
+     R"svg(<rect width="24" height="32" transform="translate(4)" fill="url(#p)"/>)svg"},
+    {"box_of_a_transformed_shape",
+     R"svg(<rect id="s" width="12" height="16" transform="scale(2)"/>)svg",
+     R"svg(<use href="#s" fill="url(#b)"/>)svg",
+     R"svg(<rect width="12" height="16" transform="scale(2)" fill="url(#b)"/>)svg"},
+    {"group", R"svg(<g id="s"><rect width="24" height="32"/></g>)svg",
+     R"svg(<use href="#s" fill="url(#p)"/>)svg",
+     R"svg(<rect width="24" height="32" fill="url(#p)"/>)svg"},
+    {"symbol", R"svg(<symbol id="s"><rect width="24" height="32"/></symbol>)svg",
+     R"svg(<use href="#s" fill="url(#p)"/>)svg",
+     R"svg(<rect width="24" height="32" fill="url(#p)"/>)svg"},
+    {"svg", R"svg(<svg id="s"><rect width="24" height="32"/></svg>)svg",
+     R"svg(<use href="#s" fill="url(#p)"/>)svg",
+     R"svg(<rect width="24" height="32" fill="url(#p)"/>)svg"},
+    {"stroke",
+     R"svg(<symbol id="s"><path d="M0 16H48" fill="none" stroke-width="16"/></symbol>)svg",
+     R"svg(<use href="#s" stroke="url(#p)"/>)svg",
+     R"svg(<path d="M0 16H48" fill="none" stroke-width="16" stroke="url(#p)"/>)svg"},
+    {"box_of_each_shape",
+     R"svg(<g id="s"><rect width="16" height="32"/><rect x="24" width="32" height="32"/></g>)svg",
+     R"svg(<use href="#s" fill="url(#b)"/>)svg",
+     R"svg(<rect width="16" height="32" fill="url(#b)"/>
+             <rect x="24" width="32" height="32" fill="url(#b)"/>)svg"},
+    {"user_space_of_the_symbol",
+     R"svg(<symbol id="s" viewBox="0 0 16 16"><rect width="16" height="16"/></symbol>)svg",
+     R"svg(<use href="#s" x="8" width="32" height="32" fill="url(#p)"/>)svg",
+     R"svg(<rect width="16" height="16" transform="translate(8) scale(2)"
+                  fill="url(#p)"/>)svg"},
+    {"two_patterns", R"svg(<g id="s"><rect width="24" height="32"/></g>)svg",
+     R"svg(<use href="#s" fill="url(#p)"/><use href="#s" x="32" fill="url(#b)"/>)svg",
+     R"svg(<rect width="24" height="32" fill="url(#p)"/>
+             <rect width="24" height="32" transform="translate(32)" fill="url(#b)"/>)svg"},
+    {"one_pattern_for_two_boxes",
+     R"svg(<symbol id="s"><rect width="100%" height="32"/></symbol>)svg",
+     R"svg(<use href="#s" width="16" height="32" fill="url(#b)"/>
+             <use href="#s" x="24" width="32" height="32" fill="url(#b)"/>)svg",
+     R"svg(<rect width="16" height="32" fill="url(#b)"/>
+             <rect width="32" height="32" transform="translate(24)" fill="url(#b)"/>)svg"},
+    {"own_pattern_of_a_shape",
+     R"svg(<g id="s"><rect width="16" height="32" fill="url(#b)"/>
+             <rect x="24" width="24" height="32"/></g>)svg",
+     R"svg(<use href="#s" fill="url(#p)"/>)svg",
+     R"svg(<rect width="16" height="32" fill="url(#b)"/>
+             <rect x="24" width="24" height="32" fill="url(#p)"/>)svg"},
+    {"filter_input_of_a_group",
+     R"svg(<g id="s"><g filter="url(#paint)"><rect width="24" height="32"/></g></g>)svg",
+     R"svg(<use href="#s" fill="url(#p)"/>)svg",
+     R"svg(<g filter="url(#paint)" fill="url(#p)"><rect width="24" height="32"/></g>)svg"},
+    {"filter_input_of_the_use", R"svg(<g id="s"><rect width="24" height="32"/></g>)svg",
+     R"svg(<use href="#s" fill="url(#p)" filter="url(#paint)"/>)svg",
+     R"svg(<g filter="url(#paint)" fill="url(#p)"><rect width="24" height="32"/></g>)svg"},
+    {"text", R"svg(<text id="s" y="40" font-size="48">H</text>)svg",
+     R"svg(<use href="#s" fill="url(#p)"/>)svg",
+     R"svg(<text y="40" font-size="48" fill="url(#p)">H</text>)svg"},
+    {"through_two_uses",
+     R"svg(<g id="r"><rect width="24" height="32"/></g><g id="s"><use href="#r"/></g>)svg",
+     R"svg(<use href="#s" fill="url(#p)"/>)svg",
+     R"svg(<rect width="24" height="32" fill="url(#p)"/>)svg"},
+};
+
+// SVG 2 section 5.5: the content of a `<use>` inherits styles from the `<use>`. Its shapes are
+// painted with an inherited pattern like shapes that refer to the pattern themselves:
+// `objectBoundingBox` is the box of each shape and `userSpaceOnUse` its user space.
+TEST_F(RendererRegressionTests, UseContentInheritsAPatternFromTheUse) {
+  for (const UsePatternCase& testCase : kUsePatternCases) {
+    if (testCase.label == "text" && !IsTextBuiltIn()) {
+      continue;
+    }
+    const std::string label = "use_pattern_" + std::string(testCase.label);
+    const RendererBitmap expected = RenderUsePattern(testCase.target, testCase.expected);
+    ExpectVisibleBitmap(expected, label);
+    editor::tests::CompareBitmapToBitmap(RenderUsePattern(testCase.target, testCase.use), expected,
+                                         label, editor::tests::PixelmatchIdentityParams());
+  }
+}
+
+/// A `<use>` whose content paints with `context-fill` or `context-stroke`.
+constexpr UsePatternCase kUseContextPatternCases[] = {
+    {"shape", R"svg(<rect id="s" width="24" height="32" fill="context-fill"/>)svg",
+     R"svg(<use href="#s" fill="url(#p)"/>)svg",
+     R"svg(<rect width="24" height="32" fill="url(#p)"/>)svg"},
+    {"user_space_of_the_use",
+     R"svg(<g id="s"><rect width="12" height="16" transform="translate(4) scale(2)"
+                           fill="context-fill"/></g>)svg",
+     R"svg(<use href="#s" x="4" fill="url(#p)"/>)svg",
+     R"svg(<rect x="4" width="24" height="32" transform="translate(4)" fill="url(#p)"/>)svg"},
+    {"box_of_the_use",
+     R"svg(<g id="s" fill="context-fill"><rect width="16" height="32"/>
+             <rect x="24" width="32" height="32"/></g>)svg",
+     R"svg(<use href="#s" fill="url(#b)"/>)svg",
+     R"svg(<path d="M0 0H16V32H0ZM24 0H56V32H24Z" fill="url(#b)"/>)svg"},
+    {"next_to_an_inherited_pattern",
+     R"svg(<g id="s"><rect width="24" height="32" transform="translate(4)"/>
+             <rect x="28" width="24" height="32" transform="translate(4)"
+                   fill="context-fill"/></g>)svg",
+     R"svg(<use href="#s" fill="url(#p)"/>)svg",
+     R"svg(<rect width="24" height="32" transform="translate(4)" fill="url(#p)"/>
+             <rect x="32" width="24" height="32" fill="url(#p)"/>)svg"},
+    {"context_fill_as_stroke",
+     R"svg(<g id="s"><path d="M0 16H48" fill="none" stroke-width="16"
+                           stroke="context-fill"/></g>)svg",
+     R"svg(<use href="#s" fill="url(#p)"/>)svg",
+     R"svg(<path d="M0 16H48" fill="none" stroke-width="16" stroke="url(#p)"/>)svg"},
+    {"context_stroke",
+     R"svg(<g id="s"><path d="M0 16H48" fill="none" stroke-width="16"
+                           stroke="context-stroke"/></g>)svg",
+     R"svg(<use href="#s" stroke="url(#p)"/>)svg",
+     R"svg(<path d="M0 16H48" fill="none" stroke-width="16" stroke="url(#p)"/>)svg"},
+};
+
+// SVG 2 section 13.2: for `context-fill` and `context-stroke` in the content of a `<use>`, the
+// `<use>` is the context element. Its pattern keeps the user space and the box of the `<use>`,
+// while an inherited pattern has those of each shape.
+TEST_F(RendererRegressionTests, UseContentPaintsWithTheContextPatternOfTheUse) {
+  for (const UsePatternCase& testCase : kUseContextPatternCases) {
+    const std::string label = "use_context_pattern_" + std::string(testCase.label);
+    const RendererBitmap expected = RenderUsePattern(testCase.target, testCase.expected);
+    ExpectVisibleBitmap(expected, label);
+    editor::tests::CompareBitmapToBitmap(RenderUsePattern(testCase.target, testCase.use), expected,
+                                         label, editor::tests::PixelmatchIdentityParams());
+  }
+}
+
+/// A resource that draws its content once at its place in the picture, in user space.
+struct UsePatternResource {
+  std::string_view label;
+  std::string_view before;  ///< Markup before the content.
+  std::string_view after;   ///< Markup after the content, with a shape that uses the resource.
+  bool needsFilters = false;
+};
+constexpr UsePatternResource kUsePatternResources[] = {
+    {"mask", R"svg(<mask id="w" maskUnits="userSpaceOnUse" x="0" y="0" width="64" height="64">)svg",
+     R"svg(</mask><rect width="64" height="64" fill="white" mask="url(#w)"/>)svg"},
+    {"pattern", R"svg(<pattern id="w" patternUnits="userSpaceOnUse" width="64" height="64">)svg",
+     R"svg(</pattern><rect width="64" height="64" fill="url(#w)"/>)svg"},
+    {"marker",
+     R"svg(<marker id="w" markerUnits="userSpaceOnUse" markerWidth="64" markerHeight="64">)svg",
+     R"svg(</marker><path d="M0 0H1" fill="none" marker-start="url(#w)"/>)svg"},
+    {"fe_image", R"svg(<defs><g id="w">)svg",
+     R"svg(</g><filter id="wf" filterUnits="userSpaceOnUse" x="0" y="0" width="64" height="64">
+             <feImage href="#w"/></filter></defs>
+           <rect width="64" height="64" filter="url(#wf)"/>)svg",
+     /*needsFilters=*/true},
+};
+
+/// Compares the `<use>` of each case with its expected picture inside each resource.
+void ExpectUsePatternsInResources(std::span<const UsePatternCase> cases, std::string_view prefix) {
+  for (const UsePatternResource& resource : kUsePatternResources) {
+    if (resource.needsFilters &&
+        !ActiveRendererSupportsFeature(RendererBackendFeature::FilterEffects)) {
+      continue;
+    }
+    for (const UsePatternCase& testCase : cases) {
+      if (testCase.label == "text" && !IsTextBuiltIn()) {
+        continue;
+      }
+      const std::string label = std::string(prefix) + "_" + std::string(resource.label) + "_" +
+                                std::string(testCase.label);
+      SCOPED_TRACE(label);
+      const auto render = [&](std::string_view content) {
+        return RenderUsePattern(
+            testCase.target,
+            std::string(resource.before) + std::string(content) + std::string(resource.after));
+      };
+      const RendererBitmap expected = render(testCase.expected);
+      ExpectVisibleBitmap(expected, label);
+      editor::tests::CompareBitmapToBitmap(render(testCase.use), expected, label,
+                                           editor::tests::PixelmatchIdentityParams());
+    }
+  }
+}
+
+// The content of a resource is copied for each element that uses it. A shape in such a copy has its
+// own tile of a pattern that it inherits, like a shape in the document.
+TEST_F(RendererRegressionTests, UseContentInResourcesInheritsAPatternFromTheUse) {
+  ExpectUsePatternsInResources(kUsePatternCases, "use_pattern_in");
+}
+
+TEST_F(RendererRegressionTests, UseContentInResourcesPaintsWithTheContextPatternOfTheUse) {
+  ExpectUsePatternsInResources(kUseContextPatternCases, "use_context_pattern_in");
+}
+
+// A mask that is black everywhere hides its element, also where the black comes from a pattern that
+// several shapes inherit.
+TEST_F(RendererRegressionTests, MaskWithAnInheritedPatternHidesBehindEachShape) {
+  const RendererBitmap masked = RenderReferenceContract(R"svg(
+    <defs>
+      <pattern id="black" width="8" height="8" patternUnits="userSpaceOnUse">
+        <rect width="8" height="8" fill="black"/>
+      </pattern>
+      <g id="g"><rect width="32" height="64"/><rect x="32" width="32" height="64"/></g>
+      <mask id="m">
+        <rect width="64" height="64" fill="white"/>
+        <use href="#g" fill="url(#black)"/>
+      </mask>
+    </defs>
+    <rect width="64" height="64" fill="red" mask="url(#m)"/>)svg");
+  editor::tests::CompareBitmapToBitmap(masked, RenderReferenceContract(""),
+                                       "mask_with_inherited_pattern",
+                                       editor::tests::PixelmatchIdentityParams());
+}
+
+// The content of a pattern can itself inherit a pattern from a `<use>`. The copies follow such
+// references to any depth, for each element that uses the outer resource, and end at a cycle.
+TEST_F(RendererRegressionTests, UseContentInheritsPatternsThroughOtherPatterns) {
+  constexpr std::string_view kDefinitions = R"svg(<defs>
+    <g id="two"><rect width="16" height="64"/><rect x="24" width="16" height="64"/></g>
+    <pattern id="inner" patternUnits="userSpaceOnUse" width="8" height="8">
+      <rect width="8" height="4" fill="white"/>
+    </pattern>
+    <pattern id="outer" patternUnits="userSpaceOnUse" width="64" height="64">
+      <use href="#two" fill="url(#inner)"/>
+    </pattern>
+    <pattern id="outer-plain" patternUnits="userSpaceOnUse" width="64" height="64">
+      <rect width="16" height="64" fill="url(#inner)"/>
+      <rect x="24" width="16" height="64" fill="url(#inner)"/>
+    </pattern>
+    <mask id="m" maskUnits="userSpaceOnUse" x="0" y="0" width="64" height="64">
+      <use href="#two" fill="url(#outer)"/>
+    </mask>
+    <mask id="m-plain" maskUnits="userSpaceOnUse" x="0" y="0" width="64" height="64">
+      <rect width="16" height="64" fill="url(#outer-plain)"/>
+      <rect x="24" width="16" height="64" fill="url(#outer-plain)"/>
+    </mask>
+    <pattern id="cycle" patternUnits="userSpaceOnUse" width="64" height="64">
+      <use href="#two" fill="url(#cycle)"/>
+      <rect y="8" width="64" height="8" fill="white"/>
+    </pattern>
+    <pattern id="cycle-plain" patternUnits="userSpaceOnUse" width="64" height="64">
+      <rect y="8" width="64" height="8" fill="white"/>
+    </pattern>
+  </defs>)svg";
+  const auto render = [&](std::string_view content) {
+    return RenderReferenceContract(std::string(kDefinitions) + std::string(content));
+  };
+  const auto expectSame = [&](std::string_view content, std::string_view expectedContent,
+                              const std::string& label) {
+    const RendererBitmap expected = render(expectedContent);
+    ExpectVisibleBitmap(expected, label);
+    editor::tests::CompareBitmapToBitmap(render(content), expected, label,
+                                         editor::tests::PixelmatchIdentityParams());
+  };
+
+  expectSame(R"svg(<rect width="64" height="64" fill="url(#outer)"/>)svg",
+             R"svg(<rect width="64" height="64" fill="url(#outer-plain)"/>)svg",
+             "use_pattern_depth_one");
+  expectSame(R"svg(<rect width="64" height="64" fill="white" mask="url(#m)"/>)svg",
+             R"svg(<rect width="64" height="64" fill="white" mask="url(#m-plain)"/>)svg",
+             "use_pattern_depth_two");
+  expectSame(R"svg(<rect width="20" height="64" fill="white" mask="url(#m)"/>
+                   <rect x="20" width="44" height="64" fill="white" mask="url(#m)"/>)svg",
+             R"svg(<rect width="20" height="64" fill="white" mask="url(#m-plain)"/>
+                   <rect x="20" width="44" height="64" fill="white" mask="url(#m-plain)"/>)svg",
+             "use_pattern_two_elements");
+  expectSame(R"svg(<rect width="64" height="64" fill="url(#cycle)"/>)svg",
+             R"svg(<rect width="64" height="64" fill="url(#cycle-plain)"/>)svg",
+             "use_pattern_cycle");
+}
+
+// The instances of a pattern follow an edit of the `<use>`, of the pattern's content and of the
+// referenced element after the first draw.
+TEST_F(RendererRegressionTests, UseContentFollowsEditsOfItsPattern) {
+  constexpr std::string_view kTargets = R"svg(
+    <g id="s"><rect width="24" height="32"/></g>
+    <symbol id="t"><rect x="8" width="48" height="16"/></symbol>)svg";
+  SVGDocument document = instantiateSubtree(
+      UsePatternMarkup(kTargets, R"svg(<use id="u" href="#s" fill="url(#p)"/>)svg"), {},
+      Vector2i(64, 64));
+  const auto expectPicture = [&](std::string_view expectedContent, const std::string& label) {
+    const RendererBitmap expected = RenderUsePattern(kTargets, expectedContent);
+    ExpectVisibleBitmap(expected, label);
+    editor::tests::CompareBitmapToBitmap(
+        RenderDocumentWithBackend(document, ActiveRendererBackend()), expected, label,
+        editor::tests::PixelmatchIdentityParams());
+  };
+  const auto edit = [&](std::string_view selector, std::string_view name, std::string_view value) {
+    std::optional<SVGElement> element = document.querySelector(selector);
+    ASSERT_THAT(element, testing::Ne(std::nullopt)) << selector;
+    element->setAttribute(name, value);
+  };
+
+  expectPicture(R"svg(<rect width="24" height="32" fill="url(#p)"/>)svg", "use_edit_before");
+  edit("#u", "fill", "url(#b)");
+  expectPicture(R"svg(<rect width="24" height="32" fill="url(#b)"/>)svg", "use_edit_fill");
+  edit("#u", "href", "#t");
+  expectPicture(R"svg(<rect x="8" width="48" height="16" fill="url(#b)"/>)svg", "use_edit_href");
+  edit("#u", "fill", "url(#p)");
+  edit("#p rect", "height", "4");
+  expectPicture(R"svg(<pattern id="edited" patternUnits="userSpaceOnUse" width="8" height="8">
+                        <rect width="4" height="4" fill="white"/>
+                      </pattern>
+                      <rect x="8" width="48" height="16" fill="url(#edited)"/>)svg",
+                "use_edit_content");
+}
+
+// The same inside a mask that two elements use. Their copies of the mask share the copies of the
+// pattern, which must stay when the first element is removed.
+TEST_F(RendererRegressionTests, UseContentInAMaskFollowsEditsOfItsPattern) {
+  constexpr std::string_view kTargets =
+      R"svg(<g id="s"><rect width="24" height="64"/><rect x="32" width="24" height="64"/></g>)svg";
+  constexpr std::string_view kFirst =
+      R"svg(<rect id="first" width="64" height="20" fill="white" mask="url(#m)"/>)svg";
+  constexpr std::string_view kSecond =
+      R"svg(<rect y="20" width="64" height="44" fill="white" mask="url(#m)"/>)svg";
+  const auto maskWith = [](std::string_view content) {
+    return R"svg(<mask id="m" maskUnits="userSpaceOnUse" x="0" y="0" width="64" height="64">)svg" +
+           std::string(content) + "</mask>";
+  };
+  SVGDocument document = instantiateSubtree(
+      UsePatternMarkup(kTargets, maskWith(R"svg(<use id="u" href="#s" fill="url(#p)"/>)svg") +
+                                     std::string(kFirst) + std::string(kSecond)),
+      {}, Vector2i(64, 64));
+  const auto expectPicture = [&](std::string_view fill, std::string_view elements,
+                                 const std::string& label) {
+    const std::string shapes =
+        R"svg(
+        <pattern id="edited" patternUnits="userSpaceOnUse" width="8" height="8">
+          <rect width="4" height="4" fill="white"/>
+        </pattern>
+        <g fill=")svg" +
+        std::string(fill) +
+        R"svg("><rect width="24" height="64"/><rect x="32" width="24" height="64"/></g>)svg";
+    const RendererBitmap expected =
+        RenderUsePattern(kTargets, maskWith(shapes) + std::string(elements));
+    ExpectVisibleBitmap(expected, label);
+    editor::tests::CompareBitmapToBitmap(
+        RenderDocumentWithBackend(document, ActiveRendererBackend()), expected, label,
+        editor::tests::PixelmatchIdentityParams());
+  };
+  const auto find = [&](std::string_view selector) {
+    std::optional<SVGElement> element = document.querySelector(selector);
+    UTILS_RELEASE_ASSERT(element.has_value());
+    return *element;
+  };
+  const std::string both = std::string(kFirst) + std::string(kSecond);
+
+  expectPicture("url(#p)", both, "use_in_mask_edit_before");
+  find("#p rect").setAttribute("height", "4");
+  expectPicture("url(#edited)", both, "use_in_mask_edit_content");
+  find("#u").setAttribute("fill", "url(#b)");
+  expectPicture("url(#b)", both, "use_in_mask_edit_fill");
+  find("#first").remove();
+  expectPicture("url(#b)", kSecond, "use_in_mask_remove_first");
 }
 
 // The size and position of an instance can depend on its styles: CSS `x` and `y` of an `<svg>`,
@@ -16555,6 +17063,2592 @@ TEST_F(RendererRegressionTests, ConcurrentDocumentOverTheSnapshotLimitDrawsDirec
   }
 }
 
+TEST_F(RendererRegressionTests, CssMaskTinySkiaRejectedCompositeLayerFailsClosed) {
+  RendererTinySkia renderer;
+  // Admit frame target + outer mask + bottom composite layer (3 surfaces), then reject the 2nd
+  // composite layer (`Subtract`) so `popMaskCompositeLayer` must fail closed and clear the mask.
+  renderer.replaceSurfaceBudgetLimitsForTesting(
+      {.bytes = RendererSurfaceBudget::kMaximumBytes, .surfaces = 3});
+  renderer.beginFrame(RenderViewport{.size = Vector2d(16.0, 16.0), .devicePixelRatio = 1.0});
+  renderer.pushMask(std::nullopt, MaskType::Alpha);
+
+  PaintParams whiteFill;
+  whiteFill.fill = PaintServer::Solid{css::Color(css::RGBA(255, 255, 255, 255))};
+  whiteFill.stroke = PaintServer::None{};
+  whiteFill.opacity = 1.0;
+  whiteFill.fillOpacity = 1.0;
+
+  renderer.pushMaskCompositeLayer(MaskComposite::Add);
+  renderer.setPaint(whiteFill);
+  renderer.drawRect(Box2d::FromXYWH(0.0, 0.0, 16.0, 16.0), StrokeParams{});
+  renderer.popMaskCompositeLayer();
+
+  renderer.pushMaskCompositeLayer(MaskComposite::Subtract);
+  renderer.setPaint(whiteFill);
+  renderer.drawRect(Box2d::FromXYWH(0.0, 0.0, 16.0, 16.0), StrokeParams{});
+  renderer.popMaskCompositeLayer();
+  ASSERT_TRUE(renderer.resourceStats().surfaceBudgetRejected);
+  ASSERT_NE(renderer.cssMaskWorkBudget(), nullptr);
+  EXPECT_GT(renderer.cssMaskWorkBudget()->refusals, 0u);
+
+  renderer.transitionMaskToContent();
+  PaintParams greenFill;
+  greenFill.fill = PaintServer::Solid{css::Color(css::RGBA(0, 128, 0, 255))};
+  greenFill.stroke = PaintServer::None{};
+  greenFill.opacity = 1.0;
+  greenFill.fillOpacity = 1.0;
+  renderer.setPaint(greenFill);
+  renderer.drawRect(Box2d::FromXYWH(0.0, 0.0, 16.0, 16.0), StrokeParams{});
+  renderer.popMask();
+  renderer.endFrame();
+
+  const RendererBitmap actual = renderer.takeSnapshot();
+  ASSERT_EQ(actual.dimensions, Vector2i(16, 16));
+  EXPECT_THAT(PixelAt(actual, 8, 8), testing::ElementsAre(0, 0, 0, 0));
+}
+
+/// Each operator combines the layer with the coverage below it, drawn directly and from a snapshot.
+TEST_F(RendererRegressionTests, MaskCompositeLayersCombineWithTheCoverageBelow) {
+  const auto solid = [](const css::RGBA& color) {
+    PaintParams paint;
+    paint.fill = PaintServer::Solid{css::Color(color)};
+    paint.stroke = PaintServer::None{};
+    return paint;
+  };
+  // The lower layer covers x = [20, 64), and the upper layer covers x = [0, 44).
+  const auto draw = [&solid](RendererInterface& renderer, MaskComposite mode) {
+    renderer.beginFrame(RenderViewport{.size = Vector2d(64.0, 64.0), .devicePixelRatio = 1.0});
+    renderer.pushMask(std::nullopt, MaskType::Alpha);
+    renderer.setPaint(solid(css::RGBA(255, 255, 255, 255)));
+    renderer.pushMaskCompositeLayer(MaskComposite::Add);
+    renderer.drawRect(Box2d::FromXYWH(20.0, 0.0, 44.0, 64.0), StrokeParams{});
+    renderer.popMaskCompositeLayer();
+    renderer.pushMaskCompositeLayer(mode);
+    renderer.drawRect(Box2d::FromXYWH(0.0, 0.0, 44.0, 64.0), StrokeParams{});
+    renderer.popMaskCompositeLayer();
+    renderer.transitionMaskToContent();
+    renderer.setPaint(solid(css::RGBA(0, 128, 0, 255)));
+    renderer.drawRect(Box2d::FromXYWH(0.0, 0.0, 64.0, 64.0), StrokeParams{});
+    renderer.popMask();
+    renderer.endFrame();
+  };
+
+  const Box2d kUpperOnly = Box2d::FromXYWH(0.0, 0.0, 20.0, 64.0);
+  const Box2d kBoth = Box2d::FromXYWH(20.0, 0.0, 24.0, 64.0);
+  const Box2d kLowerOnly = Box2d::FromXYWH(44.0, 0.0, 20.0, 64.0);
+  struct Case {
+    const char* name;
+    MaskComposite mode;
+    std::vector<Box2d> visible;
+  };
+  for (const Case& c : {Case{"add", MaskComposite::Add, {kUpperOnly, kBoth, kLowerOnly}},
+                        Case{"subtract", MaskComposite::Subtract, {kUpperOnly}},
+                        Case{"intersect", MaskComposite::Intersect, {kBoth}},
+                        Case{"exclude", MaskComposite::Exclude, {kUpperOnly, kLowerOnly}}}) {
+    const std::unique_ptr<RendererInterface> expected =
+        CreateRendererInstance(ActiveRendererBackend());
+    expected->beginFrame(RenderViewport{.size = Vector2d(64.0, 64.0), .devicePixelRatio = 1.0});
+    expected->setPaint(solid(css::RGBA(0, 128, 0, 255)));
+    for (const Box2d& box : c.visible) {
+      expected->drawRect(box, StrokeParams{});
+    }
+    expected->endFrame();
+    for (const bool throughSnapshot : {false, true}) {
+      SCOPED_TRACE(testing::Message() << c.name << " throughSnapshot=" << throughSnapshot);
+      const std::unique_ptr<RendererInterface> renderer =
+          CreateRendererInstance(ActiveRendererBackend());
+      if (throughSnapshot) {
+        RenderSnapshot snapshot;
+        RenderSnapshotRecorder recorder(snapshot, *renderer);
+        draw(recorder, c.mode);
+        snapshot.replay(*renderer);
+      } else {
+        draw(*renderer, c.mode);
+      }
+
+      editor::tests::CompareBitmapToBitmap(
+          renderer->takeSnapshot(), expected->takeSnapshot(),
+          std::string("mask_composite_") + c.name + (throughSnapshot ? "_snapshot" : ""),
+          editor::tests::PixelmatchIdentityParams());
+    }
+  }
+}
+
+/// Paint that fills with \p color and does not stroke.
+PaintParams SolidFillPaint(const css::RGBA& color) {
+  PaintParams paint;
+  paint.fill = PaintServer::Solid{css::Color(color)};
+  paint.stroke = PaintServer::None{};
+  return paint;
+}
+
+/// A filter of \p nodeCount primitives that each keep their input.
+components::FilterGraph IdentityFilterGraph(std::size_t nodeCount) {
+  components::FilterGraph graph;
+  for (std::size_t i = 0; i < nodeCount; ++i) {
+    components::FilterNode node;
+    node.primitive = components::filter_primitive::Offset{};
+    graph.nodes.push_back(std::move(node));
+  }
+  return graph;
+}
+
+/// Draws with the active renderer, directly or through a recorded snapshot. \p refusals receives
+/// the number of pieces of work that the frame refused.
+RendererBitmap DrawDirectlyOrThroughSnapshot(bool throughSnapshot,
+                                             const std::function<void(RendererInterface&)>& draw,
+                                             std::optional<std::size_t> maximumSurfaces = {},
+                                             std::uint64_t* refusals = nullptr) {
+  const std::unique_ptr<RendererInterface> renderer =
+      CreateRendererInstance(ActiveRendererBackend());
+  if (maximumSurfaces) {
+    renderer->replaceSurfaceBudgetLimitsForTesting(
+        {.bytes = RendererSurfaceBudget::kMaximumBytes, .surfaces = *maximumSurfaces});
+  }
+  if (throughSnapshot) {
+    RenderSnapshot snapshot;
+    RenderSnapshotRecorder recorder(snapshot, *renderer);
+    draw(recorder);
+    snapshot.replay(*renderer);
+  } else {
+    draw(*renderer);
+  }
+  if (refusals != nullptr) {
+    *refusals = renderer->cssMaskWorkBudget()->refusals;
+  }
+  return renderer->takeSnapshot();
+}
+
+struct MaskCompositeModeCase {
+  const char* name;
+  MaskComposite mode;
+};
+constexpr MaskCompositeModeCase kMaskCompositeModes[] = {
+    {"add", MaskComposite::Add},
+    {"subtract", MaskComposite::Subtract},
+    {"intersect", MaskComposite::Intersect},
+    {"exclude", MaskComposite::Exclude},
+};
+
+struct ClipCase {
+  const char* name;
+  ResolvedClip clip;
+  Transform2d deviceFromClip;
+};
+
+/// A clip along the pixel grid, one along a rotated rectangle, and one along a curved path.
+std::vector<ClipCase> ClipCases() {
+  ResolvedClip rect;
+  rect.clipRect = Box2d::FromXYWH(8.0, 8.0, 40.0, 40.0);
+  ResolvedClip path;
+  path.clipPaths.push_back({.path = PathBuilder().addCircle(Vector2d(32.0, 32.0), 20.3).build()});
+  return {{"rect", rect, Transform2d()},
+          {"rotated_rect", rect, Transform2d::Rotate(0.3) * Transform2d::Translate(10.0, -5.0)},
+          {"path", path, Transform2d()}};
+}
+
+void PushClipCase(RendererInterface& renderer, const ClipCase& c) {
+  renderer.setTransform(c.deviceFromClip);
+  renderer.pushClip(c.clip);
+  renderer.setTransform(Transform2d());
+}
+
+/// Draws a green canvas through the alpha mask that \p drawMask draws in white, then a blue box.
+void DrawGreenThroughMaskThenBlueBox(RendererInterface& renderer,
+                                     const std::function<void(RendererInterface&)>& drawMask) {
+  renderer.beginFrame(RenderViewport{.size = Vector2d(64.0, 64.0), .devicePixelRatio = 1.0});
+  renderer.pushMask(std::nullopt, MaskType::Alpha);
+  renderer.setPaint(SolidFillPaint(css::RGBA(255, 255, 255, 255)));
+  drawMask(renderer);
+  renderer.transitionMaskToContent();
+  renderer.setPaint(SolidFillPaint(css::RGBA(0, 128, 0, 255)));
+  renderer.drawRect(Box2d::FromXYWH(0.0, 0.0, 64.0, 64.0), StrokeParams{});
+  renderer.popMask();
+  renderer.setPaint(SolidFillPaint(css::RGBA(0, 0, 255, 255)));
+  renderer.drawRect(Box2d::FromXYWH(54.0, 54.0, 8.0, 8.0), StrokeParams{});
+  renderer.endFrame();
+}
+
+/// A mask layer that opens inside an active clip is refused, and the mask then hides its content.
+TEST_F(RendererRegressionTests, AMaskCompositeLayerInsideAClipHidesTheContent) {
+  const RendererBitmap onlyBlueBox =
+      DrawDirectlyOrThroughSnapshot(false, [](RendererInterface& renderer) {
+        renderer.beginFrame(RenderViewport{.size = Vector2d(64.0, 64.0), .devicePixelRatio = 1.0});
+        renderer.setPaint(SolidFillPaint(css::RGBA(0, 0, 255, 255)));
+        renderer.drawRect(Box2d::FromXYWH(54.0, 54.0, 8.0, 8.0), StrokeParams{});
+        renderer.endFrame();
+      });
+
+  for (const ClipCase& clip : ClipCases()) {
+    for (const MaskCompositeModeCase& c : kMaskCompositeModes) {
+      for (const bool throughSnapshot : {false, true}) {
+        SCOPED_TRACE(testing::Message()
+                     << c.name << " clip=" << clip.name << " throughSnapshot=" << throughSnapshot);
+        std::uint64_t refusals = 0;
+        // The mask below covers x = [20, 64), and the layer covers x = [0, 44).
+        const RendererBitmap actual = DrawDirectlyOrThroughSnapshot(
+            throughSnapshot,
+            [&](RendererInterface& renderer) {
+              DrawGreenThroughMaskThenBlueBox(renderer, [&](RendererInterface& mask) {
+                mask.drawRect(Box2d::FromXYWH(20.0, 0.0, 44.0, 64.0), StrokeParams{});
+                PushClipCase(mask, clip);
+                mask.pushMaskCompositeLayer(c.mode);
+                mask.drawRect(Box2d::FromXYWH(0.0, 0.0, 44.0, 64.0), StrokeParams{});
+                mask.popMaskCompositeLayer();
+                mask.popClip();
+              });
+            },
+            /*maximumSurfaces=*/{}, &refusals);
+        EXPECT_THAT(refusals, testing::Gt(0u));
+        editor::tests::CompareBitmapToBitmap(actual, onlyBlueBox,
+                                             std::string("mask_layer_inside_clip_") + c.name + "_" +
+                                                 clip.name + (throughSnapshot ? "_snapshot" : ""),
+                                             editor::tests::PixelmatchIdentityParams());
+      }
+    }
+  }
+}
+
+/// The clip around a refused mask layer clips the draws after the layer, until its own pop.
+TEST_F(RendererRegressionTests, TheClipAroundARefusedMaskCompositeLayerStaysActive) {
+  const auto draw = [](RendererInterface& renderer, const ClipCase& clip,
+                       std::optional<MaskComposite> layer) {
+    renderer.beginFrame(RenderViewport{.size = Vector2d(64.0, 64.0), .devicePixelRatio = 1.0});
+    PushClipCase(renderer, clip);
+    if (layer) {
+      renderer.setPaint(SolidFillPaint(css::RGBA(255, 0, 0, 255)));
+      renderer.pushMaskCompositeLayer(*layer);
+      renderer.drawRect(Box2d::FromXYWH(0.0, 0.0, 64.0, 64.0), StrokeParams{});
+      renderer.popMaskCompositeLayer();
+    }
+    renderer.setPaint(SolidFillPaint(css::RGBA(0, 128, 0, 255)));
+    renderer.drawRect(Box2d::FromXYWH(0.0, 0.0, 64.0, 64.0), StrokeParams{});
+    renderer.popClip();
+    renderer.setPaint(SolidFillPaint(css::RGBA(0, 0, 255, 255)));
+    renderer.drawRect(Box2d::FromXYWH(54.0, 54.0, 8.0, 8.0), StrokeParams{});
+    renderer.endFrame();
+  };
+
+  for (const ClipCase& clip : ClipCases()) {
+    const RendererBitmap expected = DrawDirectlyOrThroughSnapshot(
+        false, [&](RendererInterface& renderer) { draw(renderer, clip, std::nullopt); });
+    ASSERT_THAT(PixelAt(expected, 32, 32), testing::ElementsAre(0, 128, 0, 255));
+    ASSERT_THAT(PixelAt(expected, 2, 2), testing::ElementsAre(0, 0, 0, 0));
+    for (const MaskCompositeModeCase& c : kMaskCompositeModes) {
+      SCOPED_TRACE(testing::Message() << c.name << " clip=" << clip.name);
+      std::uint64_t refusals = 0;
+      const RendererBitmap actual = DrawDirectlyOrThroughSnapshot(
+          false, [&](RendererInterface& renderer) { draw(renderer, clip, c.mode); },
+          /*maximumSurfaces=*/{}, &refusals);
+      EXPECT_THAT(refusals, testing::Gt(0u));
+      editor::tests::CompareBitmapToBitmap(
+          actual, expected, std::string("clip_after_refused_layer_") + c.name + "_" + clip.name,
+          editor::tests::PixelmatchIdentityParams());
+    }
+  }
+}
+
+/// A clip that begins inside a mask layer covers the draws of the layer. One that is still open at
+/// the end of the layer ends with it.
+TEST_F(RendererRegressionTests, AClipInsideAMaskCompositeLayerCoversOnlyTheLayer) {
+  const Box2d kCanvas = Box2d::FromXYWH(0.0, 0.0, 64.0, 64.0);
+  const Box2d kCorner = Box2d::FromXYWH(0.0, 0.0, 6.0, 6.0);
+  for (const ClipCase& clip : ClipCases()) {
+    const RendererBitmap expected =
+        DrawDirectlyOrThroughSnapshot(false, [&](RendererInterface& renderer) {
+          DrawGreenThroughMaskThenBlueBox(renderer, [&](RendererInterface& mask) {
+            PushClipCase(mask, clip);
+            mask.drawRect(kCanvas, StrokeParams{});
+            mask.popClip();
+            mask.drawRect(kCorner, StrokeParams{});
+          });
+        });
+    ASSERT_THAT(PixelAt(expected, 32, 32), testing::ElementsAre(0, 128, 0, 255));
+    ASSERT_THAT(PixelAt(expected, 62, 2), testing::ElementsAre(0, 0, 0, 0));
+
+    for (const MaskCompositeModeCase& c : kMaskCompositeModes) {
+      for (const bool popClipInLayer : {true, false}) {
+        SCOPED_TRACE(testing::Message()
+                     << c.name << " clip=" << clip.name << " popClipInLayer=" << popClipInLayer);
+        std::uint64_t refusals = 0;
+        const RendererBitmap actual = DrawDirectlyOrThroughSnapshot(
+            false,
+            [&](RendererInterface& renderer) {
+              DrawGreenThroughMaskThenBlueBox(renderer, [&](RendererInterface& mask) {
+                if (c.mode == MaskComposite::Intersect) {
+                  mask.drawRect(kCanvas, StrokeParams{});
+                }
+                mask.pushMaskCompositeLayer(c.mode);
+                PushClipCase(mask, clip);
+                mask.drawRect(kCanvas, StrokeParams{});
+                if (popClipInLayer) {
+                  mask.popClip();
+                }
+                mask.popMaskCompositeLayer();
+                mask.drawRect(kCorner, StrokeParams{});
+              });
+            },
+            /*maximumSurfaces=*/{}, &refusals);
+        EXPECT_THAT(refusals, testing::Eq(0u));
+        editor::tests::CompareBitmapToBitmap(actual, expected,
+                                             std::string("clip_inside_mask_layer_") + c.name + "_" +
+                                                 clip.name + (popClipInLayer ? "" : "_open"),
+                                             editor::tests::PixelmatchIdentityParams());
+      }
+    }
+  }
+}
+
+/// A mask without surfaces can leave the outer clip active for its layers. The refused layer then
+/// clears nothing of what is already on the canvas.
+TEST_F(RendererRegressionTests, AMaskCompositeLayerInARefusedMaskKeepsTheCanvas) {
+  const auto draw = [](RendererInterface& renderer, bool withMask) {
+    ResolvedClip clip;
+    clip.clipRect = Box2d::FromXYWH(0.0, 0.0, 48.0, 64.0);
+    renderer.beginFrame(RenderViewport{.size = Vector2d(64.0, 64.0), .devicePixelRatio = 1.0});
+    renderer.pushClip(clip);
+    renderer.setPaint(SolidFillPaint(css::RGBA(255, 0, 0, 255)));
+    renderer.drawRect(Box2d::FromXYWH(0.0, 0.0, 64.0, 32.0), StrokeParams{});
+    if (withMask) {
+      renderer.pushMask(std::nullopt, MaskType::Alpha);
+      renderer.pushMaskCompositeLayer(MaskComposite::Add);
+      renderer.drawRect(Box2d::FromXYWH(0.0, 0.0, 64.0, 64.0), StrokeParams{});
+      renderer.popMaskCompositeLayer();
+      renderer.transitionMaskToContent();
+      renderer.drawRect(Box2d::FromXYWH(0.0, 0.0, 64.0, 64.0), StrokeParams{});
+      renderer.popMask();
+    }
+    renderer.setPaint(SolidFillPaint(css::RGBA(0, 0, 255, 255)));
+    renderer.drawRect(Box2d::FromXYWH(40.0, 40.0, 24.0, 8.0), StrokeParams{});
+    renderer.popClip();
+    renderer.endFrame();
+  };
+  const RendererBitmap expected = DrawDirectlyOrThroughSnapshot(
+      false, [&](RendererInterface& renderer) { draw(renderer, false); });
+  std::uint64_t refusals = 0;
+  // The canvas and one of the two surfaces of the mask fit.
+  const RendererBitmap actual = DrawDirectlyOrThroughSnapshot(
+      false, [&](RendererInterface& renderer) { draw(renderer, true); },
+      /*maximumSurfaces=*/2u, &refusals);
+  EXPECT_THAT(refusals, testing::Gt(0u));
+  editor::tests::CompareBitmapToBitmap(actual, expected, "mask_layer_in_refused_mask",
+                                       editor::tests::PixelmatchIdentityParams());
+}
+
+/// Whether \p content has a `<text>` and this build draws none.
+bool NeedsTextThatIsNotBuiltIn(std::string_view content) {
+  return content.find("<text") != std::string_view::npos &&
+         !ActiveRendererSupportsFeature(RendererBackendFeature::Text);
+}
+
+/// The image of a drawing of 64 by 64 pixels that holds only \p content.
+RendererBitmap ImageOf(std::string_view content) {
+  SVGDocument document =
+      ParseSvg(R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">)svg" +
+               std::string(content) + "</svg>");
+  return RenderDocumentWithBackend(document, ActiveRendererBackend());
+}
+
+/// Expects that the whole of \p actual looks like a drawing that holds only \p content.
+void ExpectImageOf(const RendererBitmap& actual, std::string_view content, std::string_view label) {
+  editor::tests::CompareBitmapToBitmap(actual, ImageOf(content), label,
+                                       editor::tests::PixelmatchIdentityParams());
+}
+
+constexpr std::string_view kBlueBar = R"svg(<rect width="64" height="8" fill="blue"/>)svg";
+
+/// A mask whose black shape has a filter that the renderer refuses must not show the content that
+/// the shape hides.
+TEST_F(RendererRegressionTests, MaskWithARefusedFilterDoesNotShowWhatItHides) {
+  DONNER_SKIP_UNLESS_FILTERS_BUILT_IN();
+  const auto draw = [](RendererInterface& renderer, std::size_t filterNodes) {
+    renderer.beginFrame(RenderViewport{.size = Vector2d(64.0, 64.0), .devicePixelRatio = 1.0});
+    renderer.pushMask(std::nullopt, MaskType::Luminance);
+    renderer.setPaint(SolidFillPaint(css::RGBA(255, 255, 255, 255)));
+    renderer.drawRect(Box2d::FromXYWH(0.0, 0.0, 64.0, 64.0), StrokeParams{});
+    renderer.pushFilterLayer(IdentityFilterGraph(filterNodes),
+                             Box2d::FromXYWH(0.0, 0.0, 64.0, 64.0));
+    renderer.setPaint(SolidFillPaint(css::RGBA(0, 0, 0, 255)));
+    renderer.drawRect(Box2d::FromXYWH(32.0, 0.0, 32.0, 64.0), StrokeParams{});
+    renderer.popFilterLayer();
+    renderer.transitionMaskToContent();
+    renderer.setPaint(SolidFillPaint(css::RGBA(0, 128, 0, 255)));
+    renderer.drawRect(Box2d::FromXYWH(0.0, 0.0, 64.0, 64.0), StrokeParams{});
+    renderer.popMask();
+    // The refusal concerns the masked content only.
+    renderer.setPaint(SolidFillPaint(css::RGBA(0, 0, 255, 255)));
+    renderer.drawRect(Box2d::FromXYWH(0.0, 0.0, 64.0, 8.0), StrokeParams{});
+    renderer.endFrame();
+  };
+  for (const bool throughSnapshot : {false, true}) {
+    SCOPED_TRACE(testing::Message() << "throughSnapshot=" << throughSnapshot);
+    const RendererBitmap admitted = DrawDirectlyOrThroughSnapshot(
+        throughSnapshot, [&](RendererInterface& renderer) { draw(renderer, 1); });
+    ASSERT_THAT(PixelAt(admitted, 16, 32), testing::ElementsAre(0, 128, 0, 255));
+    ASSERT_THAT(PixelAt(admitted, 48, 32), testing::ElementsAre(0, 0, 0, 0));
+
+    const RendererBitmap refused =
+        DrawDirectlyOrThroughSnapshot(throughSnapshot, [&](RendererInterface& renderer) {
+          draw(renderer, components::kMaximumFilterGraphNodes + 1);
+        });
+    ExpectImageOf(refused, kBlueBar, "mask_with_a_refused_filter");
+  }
+}
+
+/// A mask layer whose shape has a filter that the renderer refuses must not show the content that
+/// the shape hides from the layer above it.
+TEST_F(RendererRegressionTests, MaskLayerWithARefusedFilterDoesNotShowWhatItHides) {
+  DONNER_SKIP_UNLESS_FILTERS_BUILT_IN();
+  const auto draw = [](RendererInterface& renderer, std::size_t filterNodes) {
+    renderer.beginFrame(RenderViewport{.size = Vector2d(64.0, 64.0), .devicePixelRatio = 1.0});
+    renderer.pushMask(std::nullopt, MaskType::Alpha);
+    renderer.setPaint(SolidFillPaint(css::RGBA(255, 255, 255, 255)));
+    renderer.pushMaskCompositeLayer(MaskComposite::Add);
+    renderer.pushFilterLayer(IdentityFilterGraph(filterNodes),
+                             Box2d::FromXYWH(0.0, 0.0, 64.0, 64.0));
+    renderer.drawRect(Box2d::FromXYWH(32.0, 0.0, 32.0, 64.0), StrokeParams{});
+    renderer.popFilterLayer();
+    renderer.popMaskCompositeLayer();
+    renderer.pushMaskCompositeLayer(MaskComposite::Subtract);
+    renderer.drawRect(Box2d::FromXYWH(0.0, 0.0, 64.0, 64.0), StrokeParams{});
+    renderer.popMaskCompositeLayer();
+    renderer.transitionMaskToContent();
+    renderer.setPaint(SolidFillPaint(css::RGBA(0, 128, 0, 255)));
+    renderer.drawRect(Box2d::FromXYWH(0.0, 0.0, 64.0, 64.0), StrokeParams{});
+    renderer.popMask();
+    renderer.endFrame();
+  };
+  for (const bool throughSnapshot : {false, true}) {
+    SCOPED_TRACE(testing::Message() << "throughSnapshot=" << throughSnapshot);
+    const RendererBitmap admitted = DrawDirectlyOrThroughSnapshot(
+        throughSnapshot, [&](RendererInterface& renderer) { draw(renderer, 1); });
+    ASSERT_THAT(PixelAt(admitted, 16, 32), testing::ElementsAre(0, 128, 0, 255));
+    ASSERT_THAT(PixelAt(admitted, 48, 32), testing::ElementsAre(0, 0, 0, 0));
+
+    const RendererBitmap refused =
+        DrawDirectlyOrThroughSnapshot(throughSnapshot, [&](RendererInterface& renderer) {
+          draw(renderer, components::kMaximumFilterGraphNodes + 1);
+        });
+    ExpectImageOf(refused, "", "mask_layer_with_a_refused_filter");
+  }
+}
+
+/// A green rectangle in a mask of \p maskContent.
+SVGDocument DocumentWithMask(std::string_view maskContent) {
+  return ParseSvg(
+      R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">
+        <mask id="m" maskUnits="userSpaceOnUse" x="0" y="0" width="64" height="64">)svg" +
+      std::string(maskContent) + R"svg(
+        </mask>
+        <rect width="64" height="64" fill="#008000" mask="url(#m)"/></svg>)svg");
+}
+
+/// Draws \p document three times with one renderer, and expects \p expected in the middle. The
+/// later frames draw from what the renderer kept of the first.
+void ExpectMiddlePixelInEachFrame(SVGDocument& document, const std::array<uint8_t, 4>& expected) {
+  const std::unique_ptr<RendererInterface> renderer =
+      CreateRendererInstance(ActiveRendererBackend());
+  for (int frame = 0; frame < 3; ++frame) {
+    SCOPED_TRACE(testing::Message() << "frame=" << frame);
+    renderer->draw(document);
+    EXPECT_THAT(PixelAt(renderer->takeSnapshot(), 32, 32), testing::ElementsAreArray(expected));
+  }
+}
+
+/// \ref ExpectMiddlePixelInEachFrame for \ref DocumentWithMask.
+void ExpectPixelBehindMaskInEachFrame(std::string_view maskContent,
+                                      const std::array<uint8_t, 4>& expected) {
+  SVGDocument document = DocumentWithMask(maskContent);
+  ExpectMiddlePixelInEachFrame(document, expected);
+}
+
+/// \ref ExpectPixelBehindMaskInEachFrame for a mask of a white rectangle and \p maskElement.
+void ExpectMaskedPixelInEachFrame(std::string_view maskElement,
+                                  const std::array<uint8_t, 4>& expected) {
+  ExpectPixelBehindMaskInEachFrame(
+      R"svg(<rect width="64" height="64" fill="white"/>)svg" + std::string(maskElement), expected);
+}
+
+/// Draws \p document three times with one renderer, and compares each whole image with
+/// \p expected.
+void ExpectImageInEachFrame(SVGDocument& document, const RendererBitmap& expected,
+                            std::string_view label) {
+  const std::unique_ptr<RendererInterface> renderer =
+      CreateRendererInstance(ActiveRendererBackend());
+  for (int frame = 0; frame < 3; ++frame) {
+    SCOPED_TRACE(testing::Message() << "frame=" << frame);
+    renderer->draw(document);
+    editor::tests::CompareBitmapToBitmap(renderer->takeSnapshot(), expected, label,
+                                         editor::tests::PixelmatchIdentityParams());
+  }
+}
+
+/// Expects that a mask of a white rectangle and \p maskElement shows all of its content, or, if
+/// not \p shown, none of it.
+void ExpectWholeMaskedImageInEachFrame(std::string_view maskElement, bool shown,
+                                       std::string_view label) {
+  SVGDocument document = DocumentWithMask(R"svg(<rect width="64" height="64" fill="white"/>)svg" +
+                                          std::string(maskElement));
+  ExpectImageInEachFrame(
+      document, ImageOf(shown ? R"svg(<rect width="64" height="64" fill="#008000"/>)svg" : ""),
+      label);
+}
+
+/// A `stroke-dasharray` of \p entries values, with dashes of no length and long gaps. It draws
+/// nothing, but a stroke that ignores it is solid.
+std::string DashListWithoutInk(int entries) {
+  std::string list;
+  for (int i = 0; i < entries; ++i) {
+    list += i % 2 == 0 ? "0 " : "1000 ";
+  }
+  return list;
+}
+
+/// A mask that lost a black shape because its geometry cannot be drawn must not show the content
+/// that the shape hides.
+TEST_F(RendererRegressionTests, MaskWithAShapeThatCannotBeDrawnDoesNotShowWhatItHides) {
+  struct ShapeCase {
+    std::string_view label;
+    std::string_view element;
+  };
+  constexpr ShapeCase kCases[] = {
+      {"dash_does_not_advance",
+       R"svg(<path d="M0 32H200" stroke="black" stroke-width="64" stroke-dasharray="100 1e-15"/>)svg"},
+      {"too_many_dashes",
+       R"svg(<path d="M0 32H3e6" stroke="black" stroke-width="64" stroke-dasharray="1 1e-9"/>)svg"},
+      {"stroke_width_past_float",
+       R"svg(<path d="M0 32H64" stroke="black" stroke-width="1e300"/>)svg"},
+      {"stroke_width_past_float_round_cap",
+       R"svg(<path d="M0 32H64" stroke="black" stroke-width="1e300" stroke-linecap="round"/>)svg"},
+      {"stroke_width_near_the_largest_float",
+       R"svg(<path d="M0 32H64" stroke="black" stroke-width="1e38"/>)svg"},
+      {"stroke_width_past_integers",
+       R"svg(<path d="M0 32H64" stroke="black" stroke-width="1e12"/>)svg"},
+      {"text_stroke_width_past_float",
+       R"svg(<text y="48" font-size="40" stroke="black" stroke-width="1e300">MM</text>)svg"},
+      {"fill_past_float", R"svg(<path d="M-1e300 -1e300H1e300V1e300H-1e300Z"/>)svg"},
+      {"fill_past_integers", R"svg(<path d="M-1e12 -1e12H1e12V1e12H-1e12Z"/>)svg"},
+      {"dashes_past_one_outline",
+       R"svg(<path d="M0 32H64" stroke="black" stroke-width="64" stroke-dasharray="1e-4 1e-6"/>)svg"},
+      {"hairline_past_integers",
+       R"svg(<path d="M-1e12 32.5H1e12" stroke="black" stroke-width="1"/>)svg"},
+      {"transform_past_float", R"svg(<path d="M-1 -1H1V1H-1Z" transform="scale(1e39)"/>)svg"},
+      {"text_past_float",
+       R"svg(<text x="-1" y="1" font-size="2" transform="scale(1e39)">M</text>)svg"},
+      {"rect_past_float", R"svg(<rect x="-1e300" y="-1e300" width="2e300" height="2e300"/>)svg"},
+      {"circle_past_integers", R"svg(<circle cx="32" cy="32" r="1e12"/>)svg"},
+      {"text_decoration_stroke_width_past_float",
+       R"svg(<text y="48" font-size="40" fill="white" stroke="black" stroke-width="1e300"
+              text-decoration="underline"><tspan stroke="none">MM</tspan></text>)svg"},
+      {"clip_path_past_integers",
+       R"svg(<clipPath id="c"><path d="M-1e12 -1e12H1e12V1e12H-1e12Z"/></clipPath>
+             <rect width="64" height="64" clip-path="url(#c)"/>)svg"},
+      {"pattern_content_past_integers",
+       R"svg(<pattern id="p" width="64" height="64" patternUnits="userSpaceOnUse">
+               <path d="M-1e12 -1e12H1e12V1e12H-1e12Z"/></pattern>
+             <rect width="64" height="64" fill="url(#p)"/>)svg"},
+      {"pattern_tile_past_the_exact_pixels",
+       R"svg(<pattern id="p" x="1e20" width="1e5" height="64" patternUnits="userSpaceOnUse">
+               <rect x="1e20" width="1e5" height="64"/></pattern>
+             <rect width="64" height="64" fill="url(#p)"/>)svg"},
+      {"pattern_tile_below_the_smallest_size",
+       R"svg(<pattern id="p" width="1e-17" height="1e-17" patternUnits="userSpaceOnUse"
+                      patternTransform="scale(6.4e18)">
+               <rect width="1e-17" height="1e-17"/></pattern>
+             <rect width="64" height="64" fill="url(#p)"/>)svg"},
+      {"pattern_tile_below_the_smallest_size_without_a_scale",
+       R"svg(<pattern id="p" width="1e-17" height="1e-17" patternUnits="userSpaceOnUse">
+               <rect width="1e-17" height="1e-17"/></pattern>
+             <rect width="64" height="64" fill="url(#p)"/>)svg"},
+      {"pattern_transform_with_a_determinant_past_double",
+       R"svg(<pattern id="p" width="64" height="64" patternUnits="userSpaceOnUse"
+                      patternTransform="scale(1e160)"><rect width="64" height="64"/></pattern>
+             <rect width="64" height="64" fill="url(#p)"/>)svg"},
+      {"pattern_transform_past_double",
+       R"svg(<pattern id="p" x="1e200" width="64" height="64" patternUnits="userSpaceOnUse"
+                      patternTransform="scale(1e200)">
+               <rect x="1e200" width="64" height="64"/></pattern>
+             <rect width="64" height="64" fill="url(#p)"/>)svg"},
+      {"stroke_past_float", R"svg(<path d="M-1e39 32H1e39" stroke="black" stroke-width="64"/>)svg"},
+      {"stroke_past_float_after_a_short_line",
+       R"svg(<path d="M0 -99H9M-1e39 32H1e39" stroke="black" stroke-width="64"/>)svg"},
+      {"stroke_longer_than_the_largest_float",
+       R"svg(<path d="M-3e38 32H3e38" stroke="black" stroke-width="64"/>)svg"},
+      {"curved_stroke_past_float",
+       R"svg(<path d="M-1e39 32C-1e38 32 1e38 32 1e39 32" fill="none" stroke="black"
+              stroke-width="64"/>)svg"},
+      {"stroke_width_just_past_float",
+       R"svg(<path d="M0 32H64" stroke="black" stroke-width="1e39"/>)svg"},
+      {"text_stroke_width_just_past_float",
+       R"svg(<text y="48" font-size="40" fill="none" stroke="black"
+              stroke-width="1e39">MM</text>)svg"},
+      {"fill_past_float_that_a_small_scale_brings_back",
+       R"svg(<path d="M-1e39 -1e39H1e39V1e39H-1e39Z" transform="scale(1e-37)"/>)svg"},
+      {"clip_path_past_float_that_a_small_scale_brings_back",
+       R"svg(<clipPath id="c"><path d="M-1e39 -1e39L1e39 -1e39V1e39L0 2e39L-1e39 1e39Z"
+                                    transform="scale(1e-37)"/></clipPath>
+             <rect width="64" height="64" clip-path="url(#c)"/>)svg"},
+      {"curve_past_float_between_ordinary_points",
+       R"svg(<path d="M0 64C0 -1e300 64 -2e300 64 64Z"/>)svg"},
+      {"clip_path_curve_past_float_between_ordinary_points",
+       R"svg(<clipPath id="c"><path d="M0 64C0 -1e300 64 -2e300 64 64Z"/></clipPath>
+             <rect width="64" height="64" clip-path="url(#c)"/>)svg"},
+      {"rect_stroke_past_float",
+       R"svg(<rect x="-1e39" width="2e39" height="64" fill="none" stroke="black"
+              stroke-width="80"/>)svg"},
+      {"clip_path_past_float",
+       R"svg(<clipPath id="c"><path d="M-1e39 -1e39H1e39V1e39H-1e39Z"/></clipPath>
+             <rect width="64" height="64" clip-path="url(#c)"/>)svg"},
+      {"text_decoration_past_float",
+       R"svg(<text x="-1" y="0" font-size="2" fill="black" text-decoration="underline"
+              style="text-decoration-thickness: 4px" transform="scale(1e39)"><tspan
+              fill="none">MMMM</tspan></text>)svg"},
+      {"text_stroke_past_float",
+       R"svg(<text x="-1" y="1" font-size="2" fill="none" stroke="black" stroke-width="2"
+              transform="scale(1e39)">MMMM</text>)svg"},
+  };
+  for (const ShapeCase& shapeCase : kCases) {
+    if (NeedsTextThatIsNotBuiltIn(shapeCase.element)) {
+      continue;
+    }
+    SCOPED_TRACE(shapeCase.label);
+    ExpectMaskedPixelInEachFrame(shapeCase.element, {0, 0, 0, 0});
+  }
+}
+
+/// A shape whose coordinates do not fit in floats is left out alone. The shapes after it are drawn.
+TEST_F(RendererRegressionTests, ShapePastFloatDoesNotEndTheFrame) {
+  struct ShapeCase {
+    std::string_view label;
+    std::string_view element;
+  };
+  constexpr ShapeCase kCases[] = {
+      {"fill", R"svg(<path d="M-1e39 -1e39H1e39V1e39H-1e39Z" fill="red"/>)svg"},
+      {"ellipse", R"svg(<ellipse cx="32" cy="32" rx="1e300" ry="1e300" fill="red"/>)svg"},
+      {"longer_than_the_largest_float", R"svg(<path d="M-3e38 0H3e38V64H-3e38Z" fill="red"/>)svg"},
+      {"long_stroke", R"svg(<path d="M-1e39 32H1e39" stroke="red" stroke-width="8"/>)svg"},
+      {"wide_stroke", R"svg(<path d="M0 32H64" stroke="red" stroke-width="1e39"/>)svg"},
+      {"clip_path",
+       R"svg(<clipPath id="c"><path d="M-1e39 -1e39H1e39V1e39H-1e39Z"/></clipPath>
+             <rect width="64" height="64" fill="red" clip-path="url(#c)"/>)svg"},
+      {"text_stroke",
+       R"svg(<text y="48" font-size="40" fill="none" stroke="red" stroke-width="1e39">MM</text>)svg"},
+  };
+  const auto draw = [](std::string_view element) {
+    return RenderReferenceContract(R"svg(<rect width="24" height="64" fill="blue"/>)svg" +
+                                   std::string(element) +
+                                   R"svg(<rect x="40" width="24" height="64" fill="green"/>)svg");
+  };
+  const RendererBitmap expected = draw("");
+  ExpectVisibleBitmap(expected, "shape_past_float_reference");
+  for (const ShapeCase& shapeCase : kCases) {
+    if (NeedsTextThatIsNotBuiltIn(shapeCase.element)) {
+      continue;
+    }
+    SCOPED_TRACE(shapeCase.label);
+    editor::tests::CompareBitmapToBitmap(draw(shapeCase.element), expected,
+                                         "shape_past_float_" + std::string(shapeCase.label),
+                                         editor::tests::PixelmatchIdentityParams());
+  }
+}
+
+/// A bitmap glyph that cannot be placed is lost from the mask like an outline glyph.
+TEST_F(RendererRegressionTests, MaskWithABitmapGlyphThatCannotBeDrawnDoesNotShowWhatItHides) {
+  DONNER_SKIP_UNLESS_FULL_TEXT_BUILT_IN();
+  SVGDocument document = DocumentWithMask(
+      R"svg(<rect width="64" height="64" fill="white"/>
+            <text x="-1" y="1" font-family="Noto Color Emoji" font-size="2"
+                  transform="scale(1e39)">&#x1F600;</text>)svg");
+  RegisterFontsFromDirectoryForTesting(document, ResvgResourceRoot() / "fonts");
+  ExpectMiddlePixelInEachFrame(document, {0, 0, 0, 0});
+}
+
+/// The same glyph is no loss in a span with no opacity.
+TEST_F(RendererRegressionTests, MaskWithAnInvisibleBitmapGlyphThatCannotBeDrawnShowsItsContent) {
+  DONNER_SKIP_UNLESS_FULL_TEXT_BUILT_IN();
+  SVGDocument document = DocumentWithMask(
+      R"svg(<rect width="64" height="64" fill="white"/>
+            <text x="-1" y="1" font-family="Noto Color Emoji" font-size="2"
+                  transform="scale(1e39)"><tspan opacity="0">&#x1F600;</tspan></text>)svg");
+  RegisterFontsFromDirectoryForTesting(document, ResvgResourceRoot() / "fonts");
+  ExpectMiddlePixelInEachFrame(document, {0, 128, 0, 255});
+}
+
+/// A white stroke whose dashes cannot be followed is drawn solid. A mask must not show the content
+/// in its gaps.
+TEST_F(RendererRegressionTests, MaskWithADashListThatCannotBeFollowedDoesNotShowTheGaps) {
+  struct DashCase {
+    std::string_view label;
+    std::string element;
+  };
+  const DashCase cases[] = {
+      {"more_than_256_entries",
+       R"svg(<path d="M0 32H64" stroke="white" stroke-width="64" stroke-dasharray=")svg" +
+           DashListWithoutInk(258) + R"svg("/>)svg"},
+      {"sum_past_double",
+       R"svg(<path d="M0 32H64" stroke="white" stroke-width="64"
+              stroke-dasharray="0 1e308 0 1e308"/>)svg"},
+      {"path_length_scales_the_sum_past_double",
+       R"svg(<path d="M0 32H64" stroke="white" stroke-width="64" stroke-dasharray="0 1e10"
+              pathLength="1e-300"/>)svg"},
+      {"path_length_scales_the_dashes_to_zero",
+       R"svg(<path d="M0 32H64" stroke="white" stroke-width="64" stroke-dasharray="0 1e-20"
+              pathLength="1e307"/>)svg"},
+      {"path_length_scales_the_offset_past_double",
+       R"svg(<path d="M0 32H64" stroke="white" stroke-width="64" stroke-dasharray="1e-9 1"
+              stroke-dashoffset="1e10" pathLength="1e-300"/>)svg"},
+      {"gap_past_float",
+       R"svg(<path d="M0 32H64" stroke="white" stroke-width="64" stroke-dasharray="0 1e39"/>)svg"},
+      {"offset_past_float",
+       R"svg(<path d="M0 32H64" stroke="white" stroke-width="64" stroke-dasharray="0 1000"
+              stroke-dashoffset="1e39"/>)svg"},
+      {"text_gap_past_float",
+       R"svg(<text y="48" font-size="40" fill="none" stroke="white" stroke-width="64"
+              stroke-dasharray="0 1e39">MM</text>)svg"},
+      {"text_more_than_256_entries",
+       R"svg(<text y="48" font-size="40" fill="none" stroke="white" stroke-width="64"
+              stroke-dasharray=")svg" +
+           DashListWithoutInk(258) + R"svg(">MM</text>)svg"},
+      {"text_span_gap_past_float",
+       R"svg(<text y="48" font-size="40" fill="none"><tspan stroke="white" stroke-width="64"
+              stroke-dasharray="0 1e39">MM</tspan></text>)svg"},
+  };
+  for (const DashCase& dashCase : cases) {
+    if (NeedsTextThatIsNotBuiltIn(dashCase.element)) {
+      continue;
+    }
+    SCOPED_TRACE(dashCase.label);
+    ExpectPixelBehindMaskInEachFrame(dashCase.element, {0, 0, 0, 0});
+  }
+}
+
+/// \ref ExpectMaskedPixelInEachFrame for \p maskElement, and again with each `rotate(0)` in it
+/// changed to `rotate(30)`. TinySkia inverts a small scale, but not a small transform with a
+/// rotation. Geode inverts neither.
+void ExpectMaskedPixelWithAndWithoutRotation(std::string maskElement,
+                                             const std::array<uint8_t, 4>& expected) {
+  constexpr std::string_view kNoRotation = "rotate(0)";
+  ExpectMaskedPixelInEachFrame(maskElement, expected);
+  std::size_t position = maskElement.find(kNoRotation);
+  if (position == std::string::npos) {
+    return;
+  }
+  SCOPED_TRACE("rotated");
+  for (; position != std::string::npos; position = maskElement.find(kNoRotation, position)) {
+    maskElement.replace(position, kNoRotation.size(), "rotate(30)");
+  }
+  ExpectMaskedPixelInEachFrame(maskElement, expected);
+}
+
+/// A black gradient that cannot be evaluated leaves its shape out of the mask, or paints it with
+/// the fallback color. A mask must not show the content that the gradient hides.
+TEST_F(RendererRegressionTests, MaskWithAGradientThatCannotBeEvaluatedDoesNotShowWhatItHides) {
+  struct GradientCase {
+    std::string_view label;
+    std::string_view gradient;
+    std::string_view element = R"svg(<rect width="64" height="64" fill="url(#g)"/>)svg";
+  };
+  constexpr std::string_view kSmallTransform =
+      R"svg(<linearGradient id="g" gradientUnits="userSpaceOnUse" x2="6.4e8"
+             gradientTransform="rotate(0) scale(1e-7)"><stop/>
+               <stop offset="1"/></linearGradient>)svg";
+  constexpr GradientCase kCases[] = {
+      {"linear_small_transform", kSmallTransform},
+      {"linear_small_transform_with_a_fallback", kSmallTransform,
+       R"svg(<rect width="64" height="64" fill="url(#g) white"/>)svg"},
+      {"linear_small_transform_on_a_stroke", kSmallTransform,
+       R"svg(<path d="M0 32H64" stroke="url(#g)" stroke-width="64"/>)svg"},
+      {"linear_small_transform_on_text", kSmallTransform,
+       R"svg(<text y="48" font-size="40" fill="none" stroke="url(#g)"
+              stroke-width="64">MM</text>)svg"},
+      {"linear_small_transform_on_a_text_span", kSmallTransform,
+       R"svg(<text y="48" font-size="40" fill="none"><tspan stroke="url(#g)"
+              stroke-width="64">MM</tspan></text>)svg"},
+      {"linear_small_transform_on_a_text_decoration", kSmallTransform,
+       R"svg(<text y="48" font-size="40" fill="white" stroke="url(#g)" stroke-width="64"
+              text-decoration="underline"><tspan fill="none" stroke="none">MM</tspan></text>)svg"},
+      {"radial_small_transform",
+       R"svg(<radialGradient id="g" gradientUnits="userSpaceOnUse" r="6.4e8"
+              gradientTransform="rotate(0) scale(1e-7)"><stop/>
+               <stop offset="1"/></radialGradient>)svg"},
+      {"linear_transform_past_float",
+       R"svg(<linearGradient id="g" gradientUnits="userSpaceOnUse" x2="1"
+              gradientTransform="rotate(0) scale(1e39)"><stop/>
+               <stop offset="1"/></linearGradient>)svg"},
+      {"linear_vector_past_float",
+       R"svg(<linearGradient id="g" gradientUnits="userSpaceOnUse" x1="1e39" x2="0">
+               <stop stop-color="white"/><stop offset="1"/></linearGradient>)svg"},
+      {"linear_vector_with_a_square_past_float",
+       R"svg(<linearGradient id="g" gradientUnits="userSpaceOnUse" x1="1e20" x2="0">
+               <stop stop-color="white"/><stop offset="1"/></linearGradient>)svg"},
+      {"radial_focus_with_a_square_past_float",
+       R"svg(<radialGradient id="g" gradientUnits="userSpaceOnUse" cx="0" cy="0" r="1e20"
+              fx="9e19" fy="0"><stop stop-color="white"/><stop offset="0.4"/>
+              <stop offset="1"/></radialGradient>)svg"},
+      {"radial_with_a_product_of_squares_past_float",
+       R"svg(<radialGradient id="g" gradientUnits="userSpaceOnUse" cx="1e10" cy="0" r="2e10">
+              <stop/><stop offset="1"/></radialGradient>)svg"},
+      {"shape_with_a_small_transform",
+       R"svg(<linearGradient id="g" gradientUnits="userSpaceOnUse" x2="6.4e8"><stop/>
+              <stop offset="1"/></linearGradient>)svg",
+       R"svg(<path d="M-2e9 -2e9H2e9V2e9H-2e9Z" transform="rotate(0) scale(1e-7)"
+                   fill="url(#g)"/>)svg"},
+  };
+  for (const GradientCase& gradientCase : kCases) {
+    if (NeedsTextThatIsNotBuiltIn(gradientCase.element)) {
+      continue;
+    }
+    SCOPED_TRACE(gradientCase.label);
+    ExpectMaskedPixelWithAndWithoutRotation(
+        std::string(gradientCase.gradient) + std::string(gradientCase.element), {0, 0, 0, 0});
+  }
+}
+
+/// The same loss for the paint inputs of a filter, whose result covers the white background.
+TEST_F(RendererRegressionTests, MaskWithAFilterPaintThatCannotBeEvaluatedDoesNotShowWhatItHides) {
+  if (!ActiveRendererSupportsFeature(RendererBackendFeature::FilterEffects)) {
+    GTEST_SKIP() << "Requires filter effects";
+  }
+  for (const std::string_view input : {"FillPaint", "StrokePaint"}) {
+    SCOPED_TRACE(input);
+    ExpectMaskedPixelWithAndWithoutRotation(
+        R"svg(<linearGradient id="g" gradientUnits="userSpaceOnUse" x2="6.4e8"
+               gradientTransform="rotate(0) scale(1e-7)"><stop/><stop offset="1"/></linearGradient>
+              <filter id="f" filterUnits="userSpaceOnUse" x="0" y="0" width="64" height="64">
+                <feOffset in=")svg" +
+            std::string(input) + R"svg("/></filter>
+              <rect width="8" height="8" fill="url(#g)" stroke="url(#g)" filter="url(#f)"/>)svg",
+        {0, 0, 0, 0});
+  }
+}
+
+/// A shape with nothing to draw in a mask loses nothing, so the content stays visible.
+TEST_F(RendererRegressionTests, MaskWithAShapeThatHasNothingToDrawShowsItsContent) {
+  struct ShapeCase {
+    std::string_view label;
+    std::string_view element;
+  };
+  constexpr ShapeCase kCases[] = {
+      {"outside_the_surface", R"svg(<path d="M1e12 1e12H2e12V2e12H1e12Z"/>)svg"},
+      {"outside_the_surface_past_float", R"svg(<path d="M1e39 1e39H2e39V2e39H1e39Z"/>)svg"},
+      {"no_area", R"svg(<path d="M-1e12 32H1e12"/>)svg"},
+      {"no_area_past_float", R"svg(<path d="M-1e39 32H1e39"/>)svg"},
+      {"zero_width_stroke", R"svg(<path d="M0 32H64" stroke="black" stroke-width="0"/>)svg"},
+      {"path_in_a_dash_gap",
+       R"svg(<path d="M0 32H64" stroke="black" stroke-width="64" stroke-dasharray="10 1000"
+              stroke-dashoffset="500"/>)svg"},
+      {"gradient_on_an_empty_bounding_box",
+       R"svg(<linearGradient id="g"><stop/><stop offset="1"/></linearGradient>
+             <path d="M0 32H64" stroke="url(#g)" stroke-width="64"/>)svg"},
+      {"gradient_with_a_singular_transform",
+       R"svg(<linearGradient id="g" gradientTransform="scale(0)"><stop/><stop offset="1"/>
+             </linearGradient><rect width="64" height="64" fill="url(#g)"/>)svg"},
+      {"gradient_of_two_equal_circles",
+       R"svg(<radialGradient id="g" gradientUnits="userSpaceOnUse" cx="32" cy="32" r="8" fr="8">
+             <stop/><stop offset="1"/></radialGradient>
+             <rect width="64" height="64" fill="url(#g)"/>)svg"},
+      {"small_gradient_of_two_equal_circles",
+       R"svg(<radialGradient id="g" gradientUnits="userSpaceOnUse" cx="3.2e8" cy="3.2e8" r="8e7"
+              fr="8e7" gradientTransform="rotate(30) scale(1e-7)"><stop/>
+               <stop offset="1"/></radialGradient>
+             <rect width="64" height="64" fill="url(#g)"/>)svg"},
+      {"small_gradient_on_a_shape_outside_the_surface",
+       R"svg(<linearGradient id="g" gradientUnits="userSpaceOnUse" x2="6.4e8"
+              gradientTransform="rotate(30) scale(1e-7)"><stop/><stop offset="1"/></linearGradient>
+             <rect x="100" width="64" height="64" fill="url(#g)"/>)svg"},
+      {"gradient_on_a_shape_too_small_to_see",
+       R"svg(<linearGradient id="g" gradientUnits="userSpaceOnUse" x2="64"><stop/>
+              <stop offset="1"/></linearGradient>
+             <rect width="64" height="64" transform="translate(32 32) rotate(30) scale(1e-7)"
+                   fill="url(#g)"/>)svg"},
+      {"gradient_on_a_line_scaled_to_a_point",
+       R"svg(<linearGradient id="g" gradientUnits="userSpaceOnUse" x2="64"><stop/>
+              <stop offset="1"/></linearGradient>
+             <path d="M0 32H64" transform="translate(32 32) scale(0)" stroke="url(#g)"/>)svg"},
+      {"gradient_on_text_scaled_to_a_point",
+       R"svg(<linearGradient id="g" gradientUnits="userSpaceOnUse" x2="64"><stop/>
+              <stop offset="1"/></linearGradient>
+             <text y="48" font-size="40" transform="translate(32 32) scale(0)" fill="url(#g)"
+                   stroke="url(#g)">MM</text>)svg"},
+      {"gradient_on_a_rect_scaled_to_a_line",
+       R"svg(<linearGradient id="g" gradientUnits="userSpaceOnUse" x2="64"><stop/>
+              <stop offset="1"/></linearGradient>
+             <rect width="64" height="64" transform="translate(0 8) scale(1 0)" fill="url(#g)"
+                   stroke="url(#g)"/>)svg"},
+      {"gradient_on_a_wide_stroke_scaled_to_a_slanted_line",
+       R"svg(<linearGradient id="g" gradientUnits="userSpaceOnUse" x2="64"><stop/>
+              <stop offset="1"/></linearGradient>
+             <path d="M0 32H64" transform="translate(0 16) rotate(45) scale(1 0)"
+                   stroke="url(#g)" stroke-width="16"/>)svg"},
+      {"dashes_on_a_line_without_a_length",
+       R"svg(<line x1="5" x2="5" y1="0" y2="0" pathLength="1" stroke="black" stroke-width="8"
+              stroke-dasharray="1"/>)svg"},
+      {"pattern_without_a_tile",
+       R"svg(<pattern id="p" width="0" height="64" patternUnits="userSpaceOnUse">
+               <rect width="64" height="64"/></pattern>
+             <rect width="64" height="64" fill="url(#p)"/>)svg"},
+      {"pattern_with_a_singular_transform",
+       R"svg(<pattern id="p" width="64" height="64" patternUnits="userSpaceOnUse"
+                      patternTransform="scale(0)"><rect width="64" height="64"/></pattern>
+             <rect width="64" height="64" fill="url(#p)"/>)svg"},
+  };
+  for (const ShapeCase& shapeCase : kCases) {
+    if (NeedsTextThatIsNotBuiltIn(shapeCase.element)) {
+      continue;
+    }
+    SCOPED_TRACE(shapeCase.label);
+    ExpectMaskedPixelInEachFrame(shapeCase.element, {0, 128, 0, 255});
+  }
+}
+
+/// Paint servers and other elements that cannot be drawn, for the masks that use them where nothing
+/// can be seen. `clear` is a gradient that cannot be evaluated, with transparent stops.
+constexpr std::string_view kDefinitionsThatCannotBeDrawn = R"svg(
+    <linearGradient id="lost" gradientUnits="userSpaceOnUse" x2="6.4e8"
+                    gradientTransform="rotate(30) scale(1e-7)"><stop/><stop offset="1"/>
+    </linearGradient>
+    <linearGradient id="clear" gradientUnits="userSpaceOnUse" x2="6.4e8"
+                    gradientTransform="rotate(30) scale(1e-7)"><stop stop-opacity="0"/>
+      <stop offset="1" stop-color="transparent"/></linearGradient>
+    <pattern id="tile" x="1e20" width="1e5" height="64" patternUnits="userSpaceOnUse">
+      <rect x="1e20" width="1e5" height="64"/></pattern>
+    <clipPath id="clip"><path d="M-1e39 -1e39H1e39V1e39H-1e39Z"/></clipPath>
+    <clipPath id="all"><rect width="64" height="64"/></clipPath>
+    <filter id="fill" filterUnits="userSpaceOnUse" x="0" y="0" width="64" height="64">
+      <feOffset in="FillPaint"/></filter>
+    <marker id="marker" markerWidth="8" markerHeight="8" overflow="visible">
+      <rect x="-1" y="-1" width="2" height="2" transform="scale(1e39)" fill-opacity="0"/>
+    </marker>)svg";
+
+/// What cannot be drawn is no loss where it would leave no mark, because its paint is absent or
+/// transparent, or because an element around it is.
+TEST_F(RendererRegressionTests, MaskWithSomethingInvisibleThatCannotBeDrawnShowsItsContent) {
+  struct InvisibleCase {
+    std::string_view label;
+    std::string_view element;
+  };
+  constexpr InvisibleCase kCases[] = {
+      {"fill_opacity_0",
+       R"svg(<rect x="-1" y="-1" width="2" height="2" transform="scale(1e39)" fill-opacity="0"/>)svg"},
+      {"fill_none",
+       R"svg(<rect x="-1" y="-1" width="2" height="2" transform="scale(1e39)" fill="none"/>)svg"},
+      {"fill_transparent",
+       R"svg(<rect x="-1" y="-1" width="2" height="2" transform="scale(1e39)"
+              fill="transparent"/>)svg"},
+      {"fill_current_color_transparent",
+       R"svg(<path d="M-1e12 -1e12H1e12V1e12H-1e12Z" color="transparent"
+              fill="currentColor"/>)svg"},
+      {"gradient_fill_opacity_0_past_integers",
+       R"svg(<path d="M-1e12 -1e12H1e12V1e12H-1e12Z" fill="url(#lost)" fill-opacity="0"/>)svg"},
+      {"gradient_with_transparent_stops",
+       R"svg(<rect width="64" height="64" fill="url(#clear)"/>)svg"},
+      {"gradient_with_transparent_stops_and_a_transparent_fallback",
+       R"svg(<rect width="64" height="64" fill="url(#clear) transparent"/>)svg"},
+      {"gradient_with_transparent_stops_on_a_stroke",
+       R"svg(<path d="M0 32H64" stroke="url(#clear)" stroke-width="64"/>)svg"},
+      {"gradient_with_transparent_stops_past_integers",
+       R"svg(<path d="M-1e12 -1e12H1e12V1e12H-1e12Z" fill="url(#clear)"/>)svg"},
+      {"stroke_opacity_0",
+       R"svg(<path d="M0 32H64" stroke="black" stroke-width="1e300" stroke-opacity="0"/>)svg"},
+      {"stroke_transparent",
+       R"svg(<path d="M0 32H64" stroke="transparent" stroke-width="1e12"/>)svg"},
+      {"stroke_past_float_opacity_0",
+       R"svg(<path d="M-1e39 32H1e39" stroke="black" stroke-width="64" stroke-opacity="0"/>)svg"},
+      {"gradient_with_transparent_stops_on_a_stroke_past_float",
+       R"svg(<path d="M0 32H64" stroke="url(#clear)" stroke-width="1e39"/>)svg"},
+      {"dashes_stroke_opacity_0",
+       R"svg(<path d="M0 32H64" stroke="black" stroke-width="64" stroke-dasharray="0 1e39"
+              stroke-opacity="0"/>)svg"},
+      {"element_opacity_0",
+       R"svg(<rect x="-1" y="-1" width="2" height="2" transform="scale(1e39)" opacity="0"/>)svg"},
+      {"group_opacity_0", R"svg(<g opacity="0"><path d="M-1e12 -1e12H1e12V1e12H-1e12Z"/></g>)svg"},
+      {"clip_path_in_a_group_with_opacity_0",
+       R"svg(<g opacity="0"><g opacity="0.5"><rect width="64" height="64" clip-path="url(#clip)"/>
+             </g></g>)svg"},
+      {"gradient_in_a_group_with_opacity_0",
+       R"svg(<g opacity="0"><rect width="64" height="64" fill="url(#lost)"/></g>)svg"},
+      {"pattern_in_a_group_with_opacity_0",
+       R"svg(<g opacity="0"><rect width="64" height="64" fill="url(#tile)"/></g>)svg"},
+      {"pattern_on_an_element_with_opacity_0",
+       R"svg(<rect width="64" height="64" fill="url(#tile)" opacity="0"/>)svg"},
+      {"pattern_fill_opacity_0",
+       R"svg(<rect width="64" height="64" fill="url(#tile)" fill-opacity="0"/>)svg"},
+      {"pattern_stroke_opacity_0",
+       R"svg(<path d="M0 32H64" stroke="url(#tile)" stroke-width="64" stroke-opacity="0"/>)svg"},
+      {"pattern_on_a_stroke_without_a_width",
+       R"svg(<path d="M0 32H64" stroke="url(#tile)" stroke-width="0"/>)svg"},
+      {"pattern_on_a_hidden_element",
+       R"svg(<rect width="64" height="64" fill="url(#tile)" visibility="hidden"/>)svg"},
+      {"pattern_on_an_element_outside_the_surface",
+       R"svg(<rect x="100" width="64" height="64" fill="url(#tile)"/>)svg"},
+      {"text_fill_opacity_0",
+       R"svg(<text x="-1" y="1" font-size="2" transform="scale(1e39)" fill-opacity="0">M</text>)svg"},
+      {"text_gradient_fill_opacity_0",
+       R"svg(<text x="-1" y="1" font-size="2" transform="scale(1e39)" fill="url(#lost)"
+              fill-opacity="0">M</text>)svg"},
+      {"text_gradient_with_transparent_stops",
+       R"svg(<text y="48" font-size="40" fill="url(#clear)">MM</text>)svg"},
+      {"text_span_gradient_with_transparent_stops",
+       R"svg(<text y="48" font-size="40" fill="none"><tspan fill="url(#clear)">MM</tspan></text>)svg"},
+      {"text_gradient_with_transparent_stops_on_a_stroke_past_float",
+       R"svg(<text y="48" font-size="40" fill="white" stroke="url(#clear)"
+              stroke-width="1e39">MM</text>)svg"},
+      {"text_stroke_opacity_0",
+       R"svg(<text y="48" font-size="40" fill="white" stroke="black" stroke-width="1e300"
+              stroke-opacity="0">MM</text>)svg"},
+      {"text_gradient_stroke_opacity_0",
+       R"svg(<text y="48" font-size="40" fill="white" stroke="url(#lost)" stroke-width="1e300"
+              stroke-opacity="0">MM</text>)svg"},
+      {"text_dashes_stroke_opacity_0",
+       R"svg(<text y="48" font-size="40" fill="white" stroke="black" stroke-width="64"
+              stroke-dasharray="0 1e39" stroke-opacity="0">MM</text>)svg"},
+      {"text_fill_that_no_span_uses",
+       R"svg(<text y="48" font-size="40" fill="url(#lost)"><tspan fill="white">MM</tspan></text>)svg"},
+      {"text_stroke_that_no_span_uses",
+       R"svg(<text y="48" font-size="40" fill="white" stroke="url(#lost)" stroke-width="4"><tspan
+              stroke="none">MM</tspan></text>)svg"},
+      {"text_dashes_that_no_span_uses",
+       R"svg(<text y="48" font-size="40" fill="white" stroke="black" stroke-width="4"
+              stroke-dasharray="0 1e39"><tspan stroke="none">MM</tspan></text>)svg"},
+      {"text_dashes_on_a_space",
+       R"svg(<text y="48" font-size="40" fill="white">M<tspan stroke="black" stroke-width="4"
+              stroke-dasharray="0 1e39"> </tspan>M</text>)svg"},
+      {"text_decoration_opacity_0",
+       R"svg(<text y="48" font-size="40" fill="white" stroke="black" stroke-width="1e300"
+              stroke-opacity="0" text-decoration="underline"><tspan
+              stroke="none">MM</tspan></text>)svg"},
+      {"text_decoration_gradient_with_transparent_stops",
+       R"svg(<text y="48" font-size="40" fill="url(#clear)" text-decoration="underline"><tspan
+              fill="white">MM</tspan></text>)svg"},
+      {"text_decoration_gradient_on_a_stroke_without_a_width",
+       R"svg(<text y="48" font-size="40" fill="white" stroke="url(#lost)" stroke-width="0"
+              text-decoration="underline"><tspan stroke="none">MM</tspan></text>)svg"},
+      {"marker_content", R"svg(<path d="M8 8H64" marker-start="url(#marker)"/>)svg"},
+  };
+  for (const InvisibleCase& invisibleCase : kCases) {
+    if (NeedsTextThatIsNotBuiltIn(invisibleCase.element)) {
+      continue;
+    }
+    SCOPED_TRACE(invisibleCase.label);
+    ExpectMaskedPixelInEachFrame(
+        std::string(kDefinitionsThatCannotBeDrawn) + std::string(invisibleCase.element),
+        {0, 128, 0, 255});
+  }
+}
+
+/// A text of \p characters with a `::first-line` style, which is copied when it is drawn. Each
+/// character takes at least 100 bytes, and a frame copies at most 32 MB.
+std::string TextThatIsCopied(std::size_t characters) {
+  return R"svg(<style>text::first-line { fill: black }</style>
+      <text x="2" y="60" font-size="8" style="inline-size: 60px">A<tspan font-size="0">)svg" +
+         std::string(characters, 'b') + "</tspan></text>";
+}
+
+/// The long text is over the limit for copies, so it is not drawn. It could have hidden something,
+/// so the mask hides everything, unless no one would have seen the text.
+TEST_F(RendererRegressionTests, MaskWithATextOverTheCopyLimitDoesNotShowWhatTheTextHides) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  const auto imageOf = [](const std::string& content) {
+    const std::string svg =
+        R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">)svg" + content +
+        "</svg>";
+    return R"svg(<image width="64" height="64" href="data:image/svg+xml;base64,)svg" +
+           EncodeBase64Data(std::vector<uint8_t>(svg.begin(), svg.end())) + R"svg("/>)svg";
+  };
+  const std::string shortText = TextThatIsCopied(4);
+  const std::string longText = TextThatIsCopied(400000);
+  constexpr std::array<uint8_t, 4> kShown = {0, 128, 0, 255};
+  constexpr std::array<uint8_t, 4> kHidden = {0, 0, 0, 0};
+  struct Case {
+    const char* label;
+    std::string content;
+    std::array<uint8_t, 4> expected;
+  };
+  for (const Case& c : {
+           Case{"short text", shortText, kShown},
+           Case{"long text", longText, kHidden},
+           Case{"long text that no one sees", R"svg(<g opacity="0">)svg" + longText + "</g>",
+                kShown},
+           Case{"short text in an image", imageOf(shortText), kShown},
+           Case{"long text in an image", imageOf(longText), kHidden},
+       }) {
+    SCOPED_TRACE(c.label);
+    ExpectMaskedPixelInEachFrame(c.content, c.expected);
+  }
+}
+
+/// The same for the paint input of a filter.
+TEST_F(RendererRegressionTests, MaskWithAnInvisibleFilterPaintShowsItsContent) {
+  if (!ActiveRendererSupportsFeature(RendererBackendFeature::FilterEffects)) {
+    GTEST_SKIP() << "Requires filter effects";
+  }
+  for (const std::string_view element : {
+           R"svg(<rect width="8" height="8" fill="url(#clear)" filter="url(#fill)"/>)svg",
+           R"svg(<rect width="8" height="8" fill="url(#lost)" fill-opacity="0"
+                       filter="url(#fill)"/>)svg",
+           R"svg(<rect width="8" height="8" fill="url(#tile)" fill-opacity="0"
+                       filter="url(#fill)"/>)svg",
+           R"svg(<g opacity="0"><rect width="8" height="8" fill="url(#lost)"
+                                      filter="url(#fill)"/></g>)svg",
+       }) {
+    SCOPED_TRACE(element);
+    ExpectMaskedPixelInEachFrame(std::string(kDefinitionsThatCannotBeDrawn) + std::string(element),
+                                 {0, 128, 0, 255});
+  }
+}
+
+/// A pattern is drawn where another element shows it than the one that names it: a decoration that
+/// a text declares, on a `<tspan>` with a clip, or the content of a `<use>`. The element between
+/// them makes its own use of the pattern invisible. The reference has the color of the pattern. The
+/// clip shows a part inside the underline, below the letters.
+TEST_F(RendererRegressionTests, PatternThatOnlyAnotherElementShowsIsDrawn) {
+  struct Case {
+    const char* label;
+    bool needsText;
+    std::string_view before;  ///< The element up to the paint.
+    std::string_view after;   ///< The element after the paint.
+  };
+  constexpr Case kCases[] = {
+      {"decoration fill", true, R"svg(<text y="40" font-size="32" fill=")svg",
+       R"svg(" style="text-decoration: underline; text-decoration-thickness: 16px"><tspan
+              clip-path="url(#line)" fill-opacity="0">MM</tspan></text>)svg"},
+      {"decoration stroke, no stroke width on the span", true,
+       R"svg(<text y="40" font-size="32" fill="white" stroke-width="40" stroke=")svg",
+       R"svg(" style="text-decoration: underline; text-decoration-thickness: 16px"><tspan
+              clip-path="url(#line)" stroke-width="0">MM</tspan></text>)svg"},
+      {"decoration stroke, transparent stroke on the span", true,
+       R"svg(<text y="40" font-size="32" fill="white" stroke-width="40" stroke=")svg",
+       R"svg(" style="text-decoration: underline; text-decoration-thickness: 16px"><tspan
+              clip-path="url(#line)" stroke-opacity="0">MM</tspan></text>)svg"},
+      {"content of a transparent use", false,
+       R"svg(<defs><rect id="r" width="64" height="32" fill-opacity="1"/></defs>
+             <use href="#r" fill-opacity="0" fill=")svg",
+       R"svg("/>)svg"},
+      {"content of a hidden use", false,
+       R"svg(<defs><rect id="r" width="64" height="32" visibility="visible"/></defs>
+             <use href="#r" visibility="hidden" fill=")svg",
+       R"svg("/>)svg"},
+      {"content of a use without a stroke width", false,
+       R"svg(<defs><path id="r" d="M0 32H64" fill="none" stroke-width="32"/></defs>
+             <use href="#r" stroke-width="0" stroke=")svg",
+       R"svg("/>)svg"},
+  };
+  const auto draw = [](const Case& c, std::string_view paint, bool masked) {
+    const std::string element = std::string(c.before) + std::string(paint) + std::string(c.after);
+    const std::string definitions = R"svg(
+        <clipPath id="line"><rect x="4" y="47" width="40" height="3"/></clipPath>
+        <pattern id="p" width="8" height="8" patternUnits="userSpaceOnUse">
+          <rect width="8" height="8"/></pattern>)svg";
+    return RenderReferenceContract(
+        definitions +
+        (masked ? R"svg(<mask id="m" maskUnits="userSpaceOnUse" x="0" y="0" width="64" height="64">
+                    <rect width="64" height="64" fill="white"/>)svg" +
+                      element +
+                      R"svg(</mask><rect width="64" height="64" fill="green" mask="url(#m)"/>)svg"
+                : element));
+  };
+  for (const Case& c : kCases) {
+    if (c.needsText && !ActiveRendererSupportsFeature(RendererBackendFeature::Text)) {
+      continue;
+    }
+    for (const bool masked : {false, true}) {
+      SCOPED_TRACE(testing::Message() << c.label << ", masked=" << masked);
+      const RendererBitmap expected = draw(c, "black", masked);
+      ExpectVisibleBitmap(expected, "pattern_that_another_element_shows_reference");
+      ExpectBitmapsDiffer(draw(c, "none", masked), expected, "pattern_is_visible");
+      editor::tests::CompareBitmapToBitmap(draw(c, "url(#p)", masked), expected,
+                                           "pattern_that_another_element_shows",
+                                           editor::tests::PixelmatchIdentityParams());
+    }
+  }
+}
+
+/// Something invisible that cannot be drawn does not hide the loss of something visible.
+TEST_F(RendererRegressionTests, MaskWithAVisibleLossNextToAnInvisibleOneDoesNotShowWhatItHides) {
+  struct MixedCase {
+    std::string_view label;
+    std::string_view element;
+  };
+  constexpr MixedCase kCases[] = {
+      {"transparent_fill_and_a_lost_stroke",
+       R"svg(<path d="M-1e39 32H1e39V33H-1e39Z" fill-opacity="0" stroke="black"
+              stroke-width="64"/>)svg"},
+      {"lost_fill_and_a_transparent_stroke",
+       R"svg(<path d="M-1e12 -1e12H1e12V1e12H-1e12Z" stroke="black" stroke-width="8"
+              stroke-opacity="0"/>)svg"},
+      {"lost_shape_before_an_invisible_one",
+       R"svg(<path d="M-1e12 -1e12H1e12V1e12H-1e12Z"/>
+             <path d="M-1e12 -1e12H1e12V1e12H-1e12Z" fill-opacity="0"/>)svg"},
+      {"lost_shape_after_an_invisible_group",
+       R"svg(<g opacity="0"><path d="M-1e12 -1e12H1e12V1e12H-1e12Z"/></g>
+             <path d="M-1e12 -1e12H1e12V1e12H-1e12Z"/>)svg"},
+      {"lost_shape_before_an_invisible_group",
+       R"svg(<path d="M-1e12 -1e12H1e12V1e12H-1e12Z"/>
+             <g opacity="0"><path d="M-1e12 -1e12H1e12V1e12H-1e12Z"/></g>)svg"},
+      {"gradient_with_one_visible_stop",
+       R"svg(<linearGradient id="g" gradientUnits="userSpaceOnUse" x2="6.4e8"
+              gradientTransform="rotate(30) scale(1e-7)"><stop stop-opacity="0"/><stop offset="1"/>
+             </linearGradient><rect width="64" height="64" fill="url(#g)"/>)svg"},
+      {"text_fill_that_one_run_uses",
+       R"svg(<text y="48" font-size="40" fill="url(#lost)"><tspan fill="white">M</tspan>M</text>)svg"},
+      {"pattern_that_one_span_shows",
+       R"svg(<text y="48" font-size="40" fill="url(#tile)" fill-opacity="0"><tspan
+              fill-opacity="1">MM</tspan></text>)svg"},
+      {"pattern_that_a_decoration_shows",
+       R"svg(<text y="40" font-size="32" fill="url(#tile)" style="text-decoration: underline;
+              text-decoration-thickness: 16px"><tspan clip-path="url(#all)"
+              fill-opacity="0">MM</tspan></text>)svg"},
+      {"pattern_that_the_content_of_a_use_shows",
+       R"svg(<defs><rect id="r" width="64" height="64" fill-opacity="1"/></defs>
+             <use href="#r" fill="url(#tile)" fill-opacity="0"/>)svg"},
+  };
+  for (const MixedCase& mixedCase : kCases) {
+    if (NeedsTextThatIsNotBuiltIn(mixedCase.element)) {
+      continue;
+    }
+    SCOPED_TRACE(mixedCase.label);
+    ExpectMaskedPixelInEachFrame(
+        std::string(kDefinitionsThatCannotBeDrawn) + std::string(mixedCase.element), {0, 0, 0, 0});
+  }
+}
+
+/// The content of a `<use>` in the document of an image shows the pattern of the `<use>`, so it is
+/// the content that loses the pattern, and only where it shows it.
+TEST_F(RendererRegressionTests, MaskWithAnImageThatLosesThePatternOfAUse) {
+  struct Case {
+    std::string_view label;
+    std::string_view shape;
+    std::string_view pattern;
+    std::array<uint8_t, 4> expected;
+  };
+  constexpr std::string_view kShape = R"svg(<rect width="64" height="64"/>)svg";
+  constexpr Case kCases[] = {
+      {"drawn_pattern", kShape, "url(#black)", {0, 0, 0, 0}},
+      {"lost_pattern", kShape, "url(#tile)", {0, 0, 0, 0}},
+      {"lost_pattern_that_nothing_shows",
+       R"svg(<rect width="64" height="64" fill="white"/>)svg",
+       "url(#tile)",
+       {0, 128, 0, 255}},
+      {"lost_pattern_on_a_transparent_shape",
+       R"svg(<rect width="64" height="64" fill-opacity="0"/>)svg",
+       "url(#tile)",
+       {0, 128, 0, 255}},
+  };
+  for (const Case& c : kCases) {
+    SCOPED_TRACE(c.label);
+    const std::string image =
+        R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"><defs>)svg" +
+        std::string(kDefinitionsThatCannotBeDrawn) +
+        R"svg(<pattern id="black" width="16" height="16" patternUnits="userSpaceOnUse">
+                <rect width="16" height="16"/></pattern><g id="s">)svg" +
+        std::string(c.shape) + R"svg(</g></defs><use href="#s" fill=")svg" +
+        std::string(c.pattern) + R"svg("/></svg>)svg";
+    ExpectMaskedPixelInEachFrame(
+        R"svg(<image width="64" height="64" href=")svg" + EncodePercentSvgDataUrl(image) + "\"/>",
+        c.expected);
+  }
+}
+
+/// A `<tspan>` with a clip path of its own has no tile for the pattern of a decoration around it,
+/// so the decoration is not painted. It could have hidden something, so a mask counts it as lost.
+/// Only the document of an image has such spans in a mask, because the content of the mask is a
+/// copy in which spans have no effects of their own. The middle of the image is above the
+/// underline.
+TEST_F(RendererRegressionTests, MaskWithAnImageOfADecorationWithoutATileHidesItsContent) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  struct Case {
+    std::string_view label;
+    std::string_view text;
+    std::string_view span;
+    std::array<uint8_t, 4> expected;
+  };
+  constexpr std::string_view kClip = R"svg(clip-path="url(#all)")svg";
+  constexpr Case kCases[] = {
+      {"fill_without_a_tile", R"svg(fill="url(#black)")svg", kClip, {0, 0, 0, 0}},
+      {"stroke_without_a_tile",
+       R"svg(fill="none" stroke="url(#black)" stroke-width="2")svg",
+       kClip,
+       {0, 0, 0, 0}},
+      {"fill_with_a_tile", R"svg(fill="url(#black)")svg", "", {0, 128, 0, 255}},
+      {"transparent_fill", R"svg(fill="url(#black)" fill-opacity="0")svg", kClip, {0, 128, 0, 255}},
+      {"solid_fill", R"svg(fill="black")svg", kClip, {0, 128, 0, 255}},
+  };
+  for (const Case& c : kCases) {
+    SCOPED_TRACE(c.label);
+    const std::string image =
+        R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">
+              <clipPath id="all"><rect width="64" height="64"/></clipPath>
+              <pattern id="black" width="16" height="16" patternUnits="userSpaceOnUse">
+                <rect width="16" height="16"/></pattern>
+              <text y="48" font-size="32" text-decoration="underline" )svg" +
+        std::string(c.text) + R"svg(><tspan fill="none" stroke="none" )svg" + std::string(c.span) +
+        ">MM</tspan></text></svg>";
+    ExpectMaskedPixelInEachFrame(
+        R"svg(<image width="64" height="64" href=")svg" + EncodePercentSvgDataUrl(image) + "\"/>",
+        c.expected);
+  }
+}
+
+/// White shapes that a renderer draws as specified show the content, however unusual they are.
+TEST_F(RendererRegressionTests, MaskWithAWhiteShapeThatIsDrawnShowsItsContent) {
+  struct WhiteCase {
+    std::string_view label;
+    std::string element;
+  };
+  const WhiteCase cases[] = {
+      {"large_background",
+       R"svg(<rect x="-1e9" y="-1e9" width="2e9" height="2e9" fill="white"/>)svg"},
+      {"dashes_of_no_length",
+       R"svg(<path d="M0 32H64" stroke="white" stroke-width="64" stroke-dasharray="0 0"/>)svg"},
+      {"256_dash_entries",
+       R"svg(<rect width="64" height="64" fill="white"/>
+             <path d="M0 32H64" stroke="black" stroke-width="64" stroke-dasharray=")svg" +
+           DashListWithoutInk(256) + R"svg("/>)svg"},
+      {"gradient_without_stops",
+       R"svg(<linearGradient id="g"/><rect width="64" height="64" fill="url(#g) white"/>)svg"},
+  };
+  for (const WhiteCase& whiteCase : cases) {
+    SCOPED_TRACE(whiteCase.label);
+    ExpectPixelBehindMaskInEachFrame(whiteCase.element, {0, 128, 0, 255});
+  }
+}
+
+/// A gradient with one stop, whose vector or transform is out of range in some cases.
+struct OneStopGradient {
+  std::string_view label;
+  std::string_view type;
+  std::string_view attributes;
+
+  /// The gradient with the id `g` and a stop of \p color.
+  std::string element(std::string_view color) const {
+    std::ostringstream svg;
+    svg << "<" << type << " id='g' " << attributes << "><stop stop-color='" << color << "'/></"
+        << type << ">";
+    return svg.str();
+  }
+};
+
+/// SVG 2, section 14.2.4 (Gradient stops): one stop paints its color as a solid fill, so the vector
+/// and its range do not matter.
+constexpr OneStopGradient kOneStopGradients[] = {
+    {"linear", "linearGradient", "gradientUnits='userSpaceOnUse' x2='64'"},
+    {"linear_vector_with_a_square_past_float", "linearGradient",
+     "gradientUnits='userSpaceOnUse' x1='0' x2='1e20'"},
+    {"linear_vector_past_float", "linearGradient", "gradientUnits='userSpaceOnUse' x2='1e300'"},
+    {"linear_small_determinant", "linearGradient",
+     "gradientUnits='userSpaceOnUse' x2='6.4e8' gradientTransform='rotate(30) scale(1e-7)'"},
+    {"linear_determinant_past_double", "linearGradient",
+     "gradientUnits='userSpaceOnUse' x2='64' gradientTransform='scale(1e160)'"},
+    {"linear_transform_past_double", "linearGradient", "gradientTransform='scale(1e307)'"},
+    {"radial", "radialGradient", "gradientUnits='userSpaceOnUse' cx='32' cy='32' r='32'"},
+    {"radial_focus_outside_the_circle", "radialGradient",
+     "gradientUnits='userSpaceOnUse' cx='16' cy='32' r='4' fx='48'"},
+    {"radial_circle_with_a_square_past_float", "radialGradient",
+     "gradientUnits='userSpaceOnUse' cx='32' cy='32' r='1e20'"},
+    {"radial_circle_past_float", "radialGradient",
+     "gradientUnits='userSpaceOnUse' cx='32' cy='32' r='1e300'"},
+    {"radial_small_determinant", "radialGradient",
+     "gradientUnits='userSpaceOnUse' r='6.4e8' gradientTransform='rotate(30) scale(1e-7)'"},
+    {"radial_transform_past_double", "radialGradient", "gradientTransform='scale(1e307)'"},
+};
+
+TEST_F(RendererRegressionTests, GradientWithOneStopIsASolidColor) {
+  const RendererBitmap solid = ImageOf(R"svg(<rect width="64" height="64" fill="#008000"/>)svg");
+  for (const OneStopGradient& gradient : kOneStopGradients) {
+    SCOPED_TRACE(gradient.label);
+    editor::tests::CompareBitmapToBitmap(
+        ImageOf(gradient.element("#008000") +
+                R"svg(<rect width="64" height="64" fill="url(#g) red"/>)svg"),
+        solid, "one_stop_" + std::string(gradient.label),
+        editor::tests::PixelmatchIdentityParams());
+  }
+}
+
+TEST_F(RendererRegressionTests, MaskWithAWhiteGradientOfOneStopShowsItsContent) {
+  for (const OneStopGradient& gradient : kOneStopGradients) {
+    SCOPED_TRACE(gradient.label);
+    SVGDocument document = DocumentWithMask(
+        gradient.element("white") + R"svg(<rect width="64" height="64" fill="url(#g)"/>)svg");
+    ExpectImageInEachFrame(document,
+                           ImageOf(R"svg(<rect width="64" height="64" fill="#008000"/>)svg"),
+                           "mask_one_stop_" + std::string(gradient.label));
+  }
+}
+
+/// A gradient that paints nothing with two stops paints nothing with one stop either.
+TEST_F(RendererRegressionTests, GradientWithOneStopThatPaintsNothingLeavesTheBackground) {
+  constexpr OneStopGradient kCases[] = {
+      {"negative_radius", "radialGradient", "r='-1'"},
+      {"negative_focal_radius", "radialGradient", "fr='-1'"},
+      {"equal_circles", "radialGradient",
+       "gradientUnits='userSpaceOnUse' cx='32' cy='32' r='8' fr='8'"},
+      {"equal_circles_past_float", "radialGradient",
+       "gradientUnits='userSpaceOnUse' cx='32' cy='32' r='1e300' fr='1e300'"},
+      {"equal_circles_with_a_small_determinant", "radialGradient",
+       "gradientUnits='userSpaceOnUse' cx='3.2e8' cy='3.2e8' r='8e7' fr='8e7' "
+       "gradientTransform='rotate(30) scale(1e-7)'"},
+      {"singular_transform", "linearGradient", "gradientTransform='scale(0)'"},
+      {"singular_transform_of_a_radial_gradient", "radialGradient",
+       "gradientTransform='scale(1 0)'"},
+  };
+  constexpr std::string_view kGreen = R"svg(<rect width="64" height="64" fill="#008000"/>)svg";
+  const RendererBitmap background = ImageOf(kGreen);
+  for (const OneStopGradient& gradient : kCases) {
+    SCOPED_TRACE(gradient.label);
+    const std::string black =
+        gradient.element("black") + R"svg(<rect width="64" height="64" fill="url(#g)"/>)svg";
+    editor::tests::CompareBitmapToBitmap(ImageOf(std::string(kGreen) + black), background,
+                                         "one_stop_nothing_" + std::string(gradient.label),
+                                         editor::tests::PixelmatchIdentityParams());
+    ExpectWholeMaskedImageInEachFrame(black, /*shown=*/true,
+                                      "mask_one_stop_nothing_" + std::string(gradient.label));
+  }
+}
+
+/// Clips that leave nothing visible. `left` and `right` do that only together.
+constexpr std::string_view kEmptyClips = R"svg(
+    <clipPath id="empty"/>
+    <clipPath id="outside"><path d="M100 0H164V64Z"/></clipPath>
+    <clipPath id="line"><path d="M0 32H64"/></clipPath>
+    <clipPath id="nested"><rect width="64" height="64" clip-path="url(#outside)"/></clipPath>
+    <clipPath id="group" clip-path="url(#outside)"><rect width="64" height="64"/></clipPath>
+    <clipPath id="left"><path d="M0 0H20V64Z"/></clipPath>
+    <clipPath id="right"><path d="M40 0H64V64Z"/></clipPath>)svg";
+
+/// Nothing under an empty clip can be seen, so a mask loses nothing if it cannot be drawn.
+TEST_F(RendererRegressionTests, MaskWithAnElementUnderAnEmptyClipThatCannotBeDrawnShowsItsContent) {
+  struct Case {
+    std::string_view label;
+    std::string_view element;
+  };
+  constexpr Case kCases[] = {
+      {"fill", R"svg(<path d="M-1e39 -1e39H1e39V1e39H-1e39Z" clip-path="url(#empty)"/>)svg"},
+      {"rect", R"svg(<rect x="-1e300" y="-1e300" width="2e300" height="2e300"
+                           clip-path="url(#empty)"/>)svg"},
+      {"stroke", R"svg(<path d="M0 32H64" stroke="black" stroke-width="1e300"
+                             clip-path="url(#empty)"/>)svg"},
+      {"dashes", R"svg(<path d="M0 32H200" stroke="black" stroke-width="64"
+                             stroke-dasharray="100 1e-15" clip-path="url(#empty)"/>)svg"},
+      {"gradient",
+       R"svg(<rect width="64" height="64" fill="url(#lost)" clip-path="url(#empty)"/>)svg"},
+      {"pattern",
+       R"svg(<rect width="64" height="64" fill="url(#tile)" clip-path="url(#empty)"/>)svg"},
+      {"image", R"svg(<image x="-1e39" y="-1e39" width="2e39" height="2e39"
+                             preserveAspectRatio="none" clip-path="url(#empty)"
+                             href="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAAC0lEQVR42mP4DwQACfsD/Wj6HMwAAAAASUVORK5CYII="/>)svg"},
+      {"group", R"svg(<g clip-path="url(#empty)"><g opacity="0.5">
+                        <path d="M-1e39 -1e39H1e39V1e39H-1e39Z"/></g></g>)svg"},
+      {"clip_outside_the_surface",
+       R"svg(<path d="M-1e39 -1e39H1e39V1e39H-1e39Z" clip-path="url(#outside)"/>)svg"},
+      {"clip_without_an_area",
+       R"svg(<path d="M-1e39 -1e39H1e39V1e39H-1e39Z" clip-path="url(#line)"/>)svg"},
+      {"clip_with_an_empty_clip_on_its_shape",
+       R"svg(<path d="M-1e39 -1e39H1e39V1e39H-1e39Z" clip-path="url(#nested)"/>)svg"},
+      {"clip_with_an_empty_clip",
+       R"svg(<path d="M-1e39 -1e39H1e39V1e39H-1e39Z" clip-path="url(#group)"/>)svg"},
+      {"clips_that_do_not_overlap",
+       R"svg(<g clip-path="url(#left)"><path d="M-1e39 -1e39H1e39V1e39H-1e39Z"
+                clip-path="url(#right)"/></g>)svg"},
+  };
+  for (const Case& c : kCases) {
+    SCOPED_TRACE(c.label);
+    ExpectWholeMaskedImageInEachFrame(std::string(kDefinitionsThatCannotBeDrawn) +
+                                          std::string(kEmptyClips) + std::string(c.element),
+                                      /*shown=*/true, "empty_clip_" + std::string(c.label));
+  }
+}
+
+TEST_F(RendererRegressionTests, MaskWithTextUnderAnEmptyClipThatCannotBeDrawnShowsItsContent) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  ExpectWholeMaskedImageInEachFrame(
+      std::string(kEmptyClips) + R"svg(<text x="-1" y="1" font-size="2" transform="scale(1e39)"
+                                             clip-path="url(#empty)">M</text>)svg",
+      /*shown=*/true, "empty_clip_text");
+}
+
+/// An empty clip drops only the losses under it.
+TEST_F(RendererRegressionTests, MaskWithALossOutsideAnEmptyClipDoesNotShowWhatItHides) {
+  struct Case {
+    std::string_view label;
+    std::string_view element;
+  };
+  constexpr Case kCases[] = {
+      {"loss_before_the_clip",
+       R"svg(<path d="M-1e39 -1e39H1e39V1e39H-1e39Z"/>
+             <path d="M-1e39 -1e39H1e39V1e39H-1e39Z" clip-path="url(#empty)"/>)svg"},
+      {"loss_after_the_clip",
+       R"svg(<path d="M-1e39 -1e39H1e39V1e39H-1e39Z" clip-path="url(#empty)"/>
+             <path d="M-1e39 -1e39H1e39V1e39H-1e39Z"/>)svg"},
+      {"loss_after_the_clip_in_a_visible_clip",
+       R"svg(<g clip-path="url(#left)"><path d="M-1e39 -1e39H1e39V1e39H-1e39Z"
+                clip-path="url(#right)"/><path d="M-1e39 -1e39H1e39V1e39H-1e39Z"/></g>)svg"},
+      {"clip_that_shows_a_part",
+       R"svg(<path d="M-1e39 -1e39H1e39V1e39H-1e39Z" clip-path="url(#left)"/>)svg"},
+      {"clip_that_cannot_be_drawn",
+       R"svg(<rect width="64" height="64" clip-path="url(#clip)"/>)svg"},
+  };
+  for (const Case& c : kCases) {
+    SCOPED_TRACE(c.label);
+    ExpectWholeMaskedImageInEachFrame(std::string(kDefinitionsThatCannotBeDrawn) +
+                                          std::string(kEmptyClips) + std::string(c.element),
+                                      /*shown=*/false, "loss_outside_" + std::string(c.label));
+  }
+}
+
+/// Draws \p document with a new renderer, directly or through a captured snapshot.
+RendererBitmap ImageOfDocument(SVGDocument& document, bool throughSnapshot) {
+  const std::unique_ptr<RendererInterface> renderer =
+      CreateRendererInstance(ActiveRendererBackend());
+  RendererDriver driver(*renderer);
+  if (throughSnapshot) {
+    const RenderSnapshot snapshot = driver.captureRenderSnapshot(document);
+    EXPECT_FALSE(snapshot.commandLimitExceeded());
+    EXPECT_FALSE(snapshot.fontPayloadLimitExceeded());
+    driver.draw(snapshot);
+  } else {
+    driver.draw(document);
+  }
+  return renderer->takeSnapshot();
+}
+
+/// Expects that a mask of a white rectangle and \p maskElement shows all of its content, or, if
+/// not \p shown, none of it, in a direct drawing and through a snapshot. \p before is drawn before
+/// the masked rectangle.
+void ExpectWholeMaskedImageWithAndWithoutSnapshot(std::string_view maskElement, bool shown,
+                                                  std::string_view label,
+                                                  std::string_view before = "") {
+  const RendererBitmap expected =
+      ImageOf(shown ? R"svg(<rect width="64" height="64" fill="#008000"/>)svg" : "");
+  for (const bool throughSnapshot : {false, true}) {
+    SCOPED_TRACE(testing::Message() << label << " throughSnapshot=" << throughSnapshot);
+    SVGDocument document = ParseSvg(
+        R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">)svg" +
+        std::string(before) +
+        R"svg(<mask id="m" maskUnits="userSpaceOnUse" x="0" y="0" width="64" height="64">
+                <rect width="64" height="64" fill="white"/>)svg" +
+        std::string(maskElement) +
+        R"svg(</mask><rect width="64" height="64" fill="#008000" mask="url(#m)"/></svg>)svg");
+    editor::tests::CompareBitmapToBitmap(
+        ImageOfDocument(document, throughSnapshot), expected,
+        std::string(label) + (throughSnapshot ? "_snapshot" : "_direct"),
+        editor::tests::PixelmatchIdentityParams());
+  }
+}
+
+struct LostPattern {
+  std::string_view label;
+  std::string_view definition;  ///< Defines the pattern `lost`.
+};
+
+/// Patterns that the driver cannot draw: the size of the tile is lost next to its position, the
+/// tile is too small, or no part of the pattern can be rasterized.
+constexpr LostPattern kLostPatterns[] = {
+    {"tile_without_a_size",
+     R"svg(<pattern id="lost" x="1e20" width="8" height="8" patternUnits="userSpaceOnUse">
+             <rect width="64" height="64"/></pattern>)svg"},
+    {"tiny_tile",
+     R"svg(<pattern id="lost" width="1e-17" height="1e-17" patternUnits="userSpaceOnUse">
+             <rect width="64" height="64"/></pattern>)svg"},
+    {"far_tile",
+     R"svg(<pattern id="lost" x="1e20" width="1e5" height="64" patternUnits="userSpaceOnUse">
+             <rect x="1e20" width="1e5" height="64"/></pattern>)svg"},
+};
+
+/// What the driver cannot draw is a loss for the mask that it is in, and only for that one. This
+/// does not depend on whether the renderer draws a snapshot.
+TEST_F(RendererRegressionTests, MaskShowsTheSameThroughASnapshotIfAPatternCannotBeDrawn) {
+  struct Case {
+    std::string_view label;
+    std::string_view before;
+    std::string_view element;
+    bool shown;
+  };
+  constexpr Case kCases[] = {
+      {"in_the_mask", "", R"svg(<rect width="64" height="64" fill="url(#lost)"/>)svg", false},
+      {"in_a_tile", "",
+       R"svg(<pattern id="outer" width="64" height="64" patternUnits="userSpaceOnUse">
+               <rect width="64" height="64" fill="url(#lost)"/></pattern>
+             <rect width="64" height="64" fill="url(#outer)"/>)svg",
+       false},
+      {"in_a_transparent_group", "",
+       R"svg(<g opacity="0"><rect width="64" height="64" fill="url(#lost)"/></g>)svg", true},
+      {"under_an_empty_clip", "",
+       R"svg(<clipPath id="empty"/>
+             <rect width="64" height="64" fill="url(#lost)" clip-path="url(#empty)"/>)svg",
+       true},
+      {"before_the_mask", R"svg(<rect width="64" height="64" fill="url(#lost)"/>)svg", "", true},
+      {"in_another_mask",
+       R"svg(<mask id="other" maskUnits="userSpaceOnUse" x="0" y="0" width="64" height="64">
+               <rect width="64" height="64" fill="white"/>
+               <rect width="64" height="64" fill="url(#lost)"/></mask>
+             <rect width="64" height="64" fill="red" mask="url(#other)"/>)svg",
+       "", true},
+  };
+  for (const Case& c : kCases) {
+    for (const LostPattern& pattern : kLostPatterns) {
+      ExpectWholeMaskedImageWithAndWithoutSnapshot(
+          c.element, c.shown, std::string(c.label) + "_" + std::string(pattern.label),
+          std::string(pattern.definition) + std::string(c.before));
+    }
+  }
+}
+
+TEST_F(RendererRegressionTests, MaskShowsTheSameThroughASnapshotIfATextIsNotCopied) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  const std::string longText = TextThatIsCopied(400000);
+  ExpectWholeMaskedImageWithAndWithoutSnapshot(longText, /*shown=*/false, "long_text");
+  ExpectWholeMaskedImageWithAndWithoutSnapshot(R"svg(<g opacity="0">)svg" + longText + "</g>",
+                                               /*shown=*/true, "long_text_in_a_transparent_group");
+}
+
+/// A `<text>` with \p text inside \p count nested spans, each with its own underline.
+std::string TextWithNestedUnderlines(std::size_t count, std::string_view fill,
+                                     std::string_view attributes = "",
+                                     std::string_view text = "MM") {
+  std::string result = R"svg(<text y="40" font-size="32" fill=")svg" + std::string(fill) + "\" " +
+                       std::string(attributes) + ">";
+  for (std::size_t i = 0; i < count; ++i) {
+    result += R"svg(<tspan text-decoration="underline">)svg";
+  }
+  result += text;
+  for (std::size_t i = 0; i < count; ++i) {
+    result += "</tspan>";
+  }
+  return result + "</text>";
+}
+
+/// A span with more decorations than it can keep loses some that could have hidden something.
+TEST_F(RendererRegressionTests, MaskWithTextThatLosesDecorationsDoesNotShowWhatTheyHide) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  constexpr std::size_t kMaximum = components::TextDecorationData::kMaximumOrigins;
+  const std::string tooMany = TextWithNestedUnderlines(kMaximum + 1, "black");
+  const auto expectNothing = [](std::string_view element, std::string_view label) {
+    ExpectWholeMaskedImageWithAndWithoutSnapshot(element, /*shown=*/false, label);
+  };
+  expectNothing(tooMany, "too_many_decorations");
+  expectNothing(R"svg(<defs><g id="t">)svg" + tooMany + R"svg(</g></defs><use href="#t"/>)svg",
+                "too_many_decorations_in_a_use");
+  expectNothing(R"svg(<clipPath id="all"><rect width="64" height="64"/></clipPath>)svg" +
+                    TextWithNestedUnderlines(kMaximum + 1, "black", "",
+                                             R"svg(<tspan clip-path="url(#all)">MM</tspan>)svg"),
+                "too_many_decorations_on_a_span_with_a_clip");
+  for (const std::string_view pseudoElement : {"first-line", "first-letter"}) {
+    expectNothing("<style>text::" + std::string(pseudoElement) +
+                      " { text-decoration: overline }</style>" +
+                      TextWithNestedUnderlines(kMaximum, "black"),
+                  "too_many_decorations_with_" + std::string(pseudoElement));
+  }
+}
+
+/// A span that keeps all of its decorations, or that no one sees, loses nothing.
+TEST_F(RendererRegressionTests, MaskWithTextThatLosesNoVisibleDecorationShowsItsContent) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  constexpr std::size_t kMaximum = components::TextDecorationData::kMaximumOrigins;
+  const auto expectAll = [](std::string_view element, std::string_view label) {
+    ExpectWholeMaskedImageWithAndWithoutSnapshot(element, /*shown=*/true, label);
+  };
+  expectAll(TextWithNestedUnderlines(kMaximum, "white"), "all_decorations");
+  expectAll(TextWithNestedUnderlines(kMaximum + 1, "black", R"svg(visibility="hidden")svg"),
+            "too_many_decorations_on_a_hidden_text");
+  expectAll(TextWithNestedUnderlines(kMaximum + 1, "black", "", ""),
+            "too_many_decorations_without_text");
+  expectAll(
+      TextWithNestedUnderlines(kMaximum + 1, "black", "", R"svg(<tspan opacity="0">MM</tspan>)svg"),
+      "too_many_decorations_on_a_transparent_span");
+}
+
+struct TextPatternCase {
+  std::string_view label;
+  std::string_view element;  ///< Uses the pattern `lost`.
+};
+
+/// Draws each of \p cases in a mask, with each of \ref kLostPatterns, and expects that the mask
+/// shows all of its content, or, if not \p shown, none of it.
+void ExpectMasksOfTextWithLostPatterns(std::span<const TextPatternCase> cases, bool shown) {
+  for (const TextPatternCase& c : cases) {
+    if (c.element.find("filter=") != std::string_view::npos &&
+        !ActiveRendererSupportsFeature(RendererBackendFeature::FilterEffects)) {
+      continue;
+    }
+    for (const LostPattern& pattern : kLostPatterns) {
+      ExpectWholeMaskedImageWithAndWithoutSnapshot(
+          c.element, shown, std::string(c.label) + "_" + std::string(pattern.label),
+          pattern.definition);
+    }
+  }
+}
+
+/// A pattern that cannot be drawn is no loss for a mask if no glyph or decoration shows it.
+TEST_F(RendererRegressionTests, MaskWithTextThatDoesNotShowALostPatternShowsItsContent) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  constexpr TextPatternCase kCases[] = {
+      {"fill_opacity_0",
+       R"svg(<text y="48" font-size="40" fill="url(#lost)" fill-opacity="0">M</text>)svg"},
+      {"stroke_opacity_0",
+       R"svg(<text y="48" font-size="40" fill="none" stroke="url(#lost)" stroke-width="4"
+              stroke-opacity="0">M</text>)svg"},
+      {"stroke_without_a_width",
+       R"svg(<text y="48" font-size="40" fill="none" stroke="url(#lost)"
+              stroke-width="0">M</text>)svg"},
+      {"fill_that_no_span_uses",
+       R"svg(<text y="48" font-size="40" fill="url(#lost)"><tspan fill="none">M</tspan></text>)svg"},
+      {"stroke_that_no_span_uses",
+       R"svg(<text y="48" font-size="40" fill="none" stroke="url(#lost)" stroke-width="4"><tspan
+              stroke="none">M</tspan></text>)svg"},
+      {"fill_opacity_0_next_to_a_visible_pattern",
+       R"svg(<pattern id="clear" width="8" height="8" patternUnits="userSpaceOnUse">
+               <rect width="8" height="8" fill="none"/></pattern>
+             <text y="48" font-size="40" fill="url(#lost)" fill-opacity="0">M<tspan
+              fill="url(#clear)" fill-opacity="1">M</tspan></text>)svg"},
+      {"span_fill_opacity_0",
+       R"svg(<text y="48" font-size="40" fill="none">M<tspan fill="url(#lost)"
+              fill-opacity="0">M</tspan></text>)svg"},
+      {"span_stroke_opacity_0",
+       R"svg(<text y="48" font-size="40" fill="none">M<tspan stroke="url(#lost)" stroke-width="4"
+              stroke-opacity="0">M</tspan></text>)svg"},
+      {"span_stroke_without_a_width",
+       R"svg(<text y="48" font-size="40" fill="none">M<tspan stroke="url(#lost)"
+              stroke-width="0">M</tspan></text>)svg"},
+      {"span_opacity_0",
+       R"svg(<text y="48" font-size="40" fill="none">M<tspan fill="url(#lost)"
+              opacity="0">M</tspan></text>)svg"},
+      {"hidden_span",
+       R"svg(<text y="48" font-size="40" fill="none">M<tspan fill="url(#lost)"
+              visibility="hidden">M</tspan></text>)svg"},
+      {"span_without_text",
+       R"svg(<text y="48" font-size="40" fill="none">M<tspan fill="url(#lost)"/></text>)svg"},
+      {"span_with_a_clip_and_fill_opacity_0",
+       R"svg(<clipPath id="all"><rect width="64" height="64"/></clipPath>
+             <text y="48" font-size="40" fill="none">M<tspan fill="url(#lost)" fill-opacity="0"
+              clip-path="url(#all)">M</tspan></text>)svg"},
+      {"decoration_fill_opacity_0",
+       R"svg(<text y="40" font-size="32" fill="url(#lost)" fill-opacity="0"
+              text-decoration="underline"><tspan fill="none">MM</tspan></text>)svg"},
+      {"decoration_stroke_without_a_width",
+       R"svg(<text y="40" font-size="32" fill="none" stroke="url(#lost)" stroke-width="0"
+              text-decoration="underline"><tspan stroke="none">MM</tspan></text>)svg"},
+      {"used_text_with_fill_opacity_0",
+       R"svg(<defs><text id="t" y="48" font-size="40" fill="url(#lost)"
+              fill-opacity="0">M</text></defs><use href="#t"/>)svg"},
+      {"filter_input_with_fill_opacity_0",
+       R"svg(<filter id="paint" filterUnits="userSpaceOnUse" x="0" y="0" width="64" height="64">
+               <feOffset in="FillPaint"/></filter>
+             <text y="48" font-size="40" fill="url(#lost)" fill-opacity="0"
+              filter="url(#paint)">M</text>)svg"},
+  };
+  ExpectMasksOfTextWithLostPatterns(kCases, /*shown=*/true);
+}
+
+/// A glyph or a decoration that shows the pattern could have hidden something.
+TEST_F(RendererRegressionTests, MaskWithTextThatShowsALostPatternDoesNotShowWhatItHides) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  constexpr TextPatternCase kCases[] = {
+      {"fill", R"svg(<text y="48" font-size="40" fill="url(#lost)">M</text>)svg"},
+      {"stroke",
+       R"svg(<text y="48" font-size="40" fill="none" stroke="url(#lost)"
+              stroke-width="4">M</text>)svg"},
+      {"inherited_fill",
+       R"svg(<text y="48" font-size="40" fill="url(#lost)"><tspan>M</tspan></text>)svg"},
+      {"fill_opacity_0_only_on_the_text",
+       R"svg(<text y="48" font-size="40" fill="url(#lost)" fill-opacity="0">M<tspan
+              fill-opacity="1">M</tspan></text>)svg"},
+      {"span_fill",
+       R"svg(<text y="48" font-size="40" fill="none">M<tspan fill="url(#lost)">M</tspan></text>)svg"},
+      {"span_stroke",
+       R"svg(<text y="48" font-size="40" fill="none">M<tspan stroke="url(#lost)"
+              stroke-width="4">M</tspan></text>)svg"},
+      {"span_with_a_clip",
+       R"svg(<clipPath id="all"><rect width="64" height="64"/></clipPath>
+             <text y="48" font-size="40" fill="none">M<tspan fill="url(#lost)"
+              clip-path="url(#all)">M</tspan></text>)svg"},
+      {"decoration_of_the_text",
+       R"svg(<text y="40" font-size="32" fill="url(#lost)" text-decoration="underline"><tspan
+              fill="none">MM</tspan></text>)svg"},
+      {"decoration_stroke_of_the_text",
+       R"svg(<text y="40" font-size="32" fill="none" stroke="url(#lost)" stroke-width="4"
+              text-decoration="underline"><tspan stroke="none">MM</tspan></text>)svg"},
+      {"decoration_of_the_text_on_a_span_with_a_clip",
+       R"svg(<clipPath id="all"><rect width="64" height="64"/></clipPath>
+             <text y="40" font-size="32" fill="url(#lost)" text-decoration="underline"><tspan
+              fill-opacity="0" clip-path="url(#all)">MM</tspan></text>)svg"},
+      {"decoration_on_a_span_without_a_fill_with_a_clip",
+       R"svg(<clipPath id="all"><rect width="64" height="64"/></clipPath>
+             <text y="40" font-size="32" fill="url(#lost)" text-decoration="underline"><tspan
+              fill="none" clip-path="url(#all)">MM</tspan></text>)svg"},
+      {"decoration_on_a_white_span_with_a_clip",
+       R"svg(<clipPath id="all"><rect width="64" height="64"/></clipPath>
+             <text y="40" font-size="32" fill="url(#lost)" text-decoration="underline"><tspan
+              fill="white" clip-path="url(#all)">MM</tspan></text>)svg"},
+      {"decoration_stroke_on_a_span_with_a_clip",
+       R"svg(<clipPath id="all"><rect width="64" height="64"/></clipPath>
+             <text y="40" font-size="32" fill="none" stroke="url(#lost)" stroke-width="4"
+              text-decoration="underline"><tspan stroke="none" clip-path="url(#all)">MM</tspan>
+              </text>)svg"},
+      {"decoration_on_a_span_with_a_mask",
+       R"svg(<mask id="all" maskUnits="userSpaceOnUse" x="0" y="0" width="64" height="64">
+               <rect width="64" height="64" fill="white"/></mask>
+             <text y="40" font-size="32" fill="url(#lost)" text-decoration="underline"><tspan
+              fill="none" mask="url(#all)">MM</tspan></text>)svg"},
+      {"decoration_on_a_span_with_a_filter",
+       R"svg(<filter id="same" filterUnits="userSpaceOnUse" x="0" y="0" width="64" height="64">
+               <feOffset/></filter>
+             <text y="40" font-size="32" fill="url(#lost)" text-decoration="underline"><tspan
+              fill="none" filter="url(#same)">MM</tspan></text>)svg"},
+      {"decoration_of_a_span_on_a_span_with_a_clip",
+       R"svg(<clipPath id="all"><rect width="64" height="64"/></clipPath>
+             <text y="40" font-size="32" fill="none"><tspan fill="url(#lost)"
+              text-decoration="underline"><tspan fill="none"
+              clip-path="url(#all)">MM</tspan></tspan></text>)svg"},
+      {"decoration_of_a_group_on_a_span_with_a_clip",
+       R"svg(<clipPath id="all"><rect width="64" height="64"/></clipPath>
+             <g text-decoration="underline"><text y="40" font-size="32" fill="url(#lost)"><tspan
+              fill="none" clip-path="url(#all)">MM</tspan></text></g>)svg"},
+      {"decoration_of_a_span",
+       R"svg(<text y="40" font-size="32" fill="none"><tspan fill="url(#lost)"
+              text-decoration="underline"><tspan fill="none">MM</tspan></tspan></text>)svg"},
+      {"used_text",
+       R"svg(<defs><text id="t" y="48" font-size="40" fill="url(#lost)">M</text></defs>
+             <use href="#t"/>)svg"},
+      {"filter_input",
+       R"svg(<filter id="paint" filterUnits="userSpaceOnUse" x="0" y="0" width="64" height="64">
+               <feOffset in="FillPaint"/></filter>
+             <text y="48" font-size="40" fill="url(#lost)" filter="url(#paint)"><tspan
+              fill="none">M</tspan></text>)svg"},
+  };
+  ExpectMasksOfTextWithLostPatterns(kCases, /*shown=*/false);
+}
+
+/// A drawing call that takes a box.
+struct BoxCase {
+  std::string_view label;
+  std::function<void(RendererInterface&, const Box2d&)> draw;
+};
+
+/// Distances from the origin to the edges of a box. With 1.3e14 and 5.2e14, the crossing of a pixel
+/// row with an ellipse rounds to a place just past the end of a curve.
+constexpr double kHugeExtents[] = {1e6,  1e7,  1e8,  1e9,  1e10, 1e11, 1e12,   1.3e14, 5.2e14,
+                                   1e17, 1e18, 1e19, 3e19, 1e20, 1e30, 1.0e37, 1e39,   1e300};
+
+/// Draws a green rectangle behind a mask of a white rectangle and \p boxCase, with boxes that are
+/// hard or impossible to draw, and expects \p expected in the middle.
+void ExpectPixelBehindMaskWithHugeBox(const BoxCase& boxCase,
+                                      const std::array<uint8_t, 4>& expected,
+                                      std::span<const double> extents = kHugeExtents) {
+  for (const double extent : extents) {
+    SCOPED_TRACE(testing::Message() << boxCase.label << " extent=" << extent);
+    const RendererBitmap masked =
+        DrawDirectlyOrThroughSnapshot(false, [&](RendererInterface& renderer) {
+          renderer.beginFrame(
+              RenderViewport{.size = Vector2d(64.0, 64.0), .devicePixelRatio = 1.0});
+          renderer.pushMask(std::nullopt, MaskType::Luminance);
+          renderer.setPaint(SolidFillPaint(css::RGBA(255, 255, 255, 255)));
+          renderer.drawRect(Box2d::FromXYWH(0.0, 0.0, 64.0, 64.0), StrokeParams{});
+          renderer.setPaint(SolidFillPaint(css::RGBA(0, 0, 0, 255)));
+          boxCase.draw(renderer, Box2d(Vector2d(-extent, -extent), Vector2d(extent, extent)));
+          renderer.transitionMaskToContent();
+          renderer.setPaint(SolidFillPaint(css::RGBA(0, 128, 0, 255)));
+          renderer.drawRect(Box2d::FromXYWH(0.0, 0.0, 64.0, 64.0), StrokeParams{});
+          renderer.popMask();
+          renderer.endFrame();
+        });
+    EXPECT_THAT(PixelAt(masked, 32, 32), testing::ElementsAreArray(expected));
+  }
+}
+
+/// The same loss as \ref MaskWithAShapeThatCannotBeDrawnDoesNotShowWhatItHides, for the drawing
+/// calls that take a box.
+TEST_F(RendererRegressionTests, MaskWithABoxThatCannotBeDrawnDoesNotShowWhatItHides) {
+  const BoxCase kCases[] = {
+      {"rect", [](RendererInterface& renderer,
+                  const Box2d& box) { renderer.drawRect(box, StrokeParams{}); }},
+      {"ellipse", [](RendererInterface& renderer,
+                     const Box2d& box) { renderer.drawEllipse(box, StrokeParams{}); }},
+      {"image",
+       [](RendererInterface& renderer, const Box2d& box) {
+         const ImageResource black{{0, 0, 0, 255}, 1, 1};
+         renderer.drawImage(black, ImageParams{.targetRect = box});
+       }},
+      {"clip_rect",
+       [](RendererInterface& renderer, const Box2d& box) {
+         ResolvedClip clip;
+         clip.clipRect = box;
+         renderer.pushClip(clip);
+         renderer.drawRect(Box2d::FromXYWH(0.0, 0.0, 64.0, 64.0), StrokeParams{});
+         renderer.popClip();
+       }},
+      {"clip_ellipse",
+       [](RendererInterface& renderer, const Box2d& box) {
+         ResolvedClip clip;
+         clip.clipPaths.push_back({.path = PathBuilder().addEllipse(box).build()});
+         renderer.pushClip(clip);
+         renderer.drawRect(Box2d::FromXYWH(0.0, 0.0, 64.0, 64.0), StrokeParams{});
+         renderer.popClip();
+       }},
+      {"four_quadratic_curves",
+       [](RendererInterface& renderer, const Box2d& box) {
+         const double reach = box.bottomRight.x;
+         const Path path = PathBuilder()
+                               .moveTo(Vector2d(0.0, -reach))
+                               .quadTo(Vector2d(reach, -reach), Vector2d(reach, 0.0))
+                               .quadTo(Vector2d(reach, reach), Vector2d(0.0, reach))
+                               .quadTo(Vector2d(-reach, reach), Vector2d(-reach, 0.0))
+                               .quadTo(Vector2d(-reach, -reach), Vector2d(0.0, -reach))
+                               .closePath()
+                               .build();
+         renderer.drawPath(PathShape{.path = &path}, StrokeParams{});
+       }},
+  };
+  for (const BoxCase& boxCase : kCases) {
+    ExpectPixelBehindMaskWithHugeBox(boxCase, {0, 0, 0, 0});
+  }
+
+  // The number of chords of a round join grows with the width, so few extents are enough.
+  constexpr double kJoinExtents[] = {1e6, 1e17, 1e18, 1e19, 3e19};
+  ExpectPixelBehindMaskWithHugeBox(
+      {"round_join",
+       [](RendererInterface& renderer, const Box2d& box) {
+         const double reach = box.bottomRight.x;
+         const Path path = PathBuilder()
+                               .moveTo(Vector2d(-reach, 0.0))
+                               .lineTo(Vector2d::Zero())
+                               .lineTo(Vector2d(0.0, -reach))
+                               .build();
+         PaintParams paint;
+         paint.fill = PaintServer::None{};
+         paint.stroke = PaintServer::Solid{css::Color(css::RGBA(0, 0, 0, 255))};
+         renderer.setPaint(paint);
+         renderer.drawPath(PathShape{.path = &path},
+                           StrokeParams{.strokeWidth = reach, .lineJoin = StrokeLinejoin::Round});
+       }},
+      {0, 0, 0, 0}, kJoinExtents);
+}
+
+/// Shapes that cover the whole surface, with a curve that ends 2.9e-6 before the center of a pixel
+/// row or column.
+struct CurveEndCase {
+  std::string_view label;
+  std::string_view path;
+  std::string_view cover;  ///< Covers the hole of \ref path, if it has one.
+};
+
+/// In the first two paths, the crossing of the curve with the pixel centers rounds to a place past
+/// the end of the curve. In the others, a hole has the end at its extremum, and both solutions for
+/// the crossing round to the end.
+constexpr CurveEndCase kCurveEndCases[] = {
+    {"row", "M100 67.2Q100 12.7 100 5.499997138977051V-10H-10V100H100Z", ""},
+    {"column", "M67.2 100Q12.7 100 5.499997138977051 100H-10V-10H100V100Z", ""},
+    {"row_extremum",
+     "M-10 -10H200V200H-10Z M50 100Q50 5.499997138977051 40 5.499997138977051"
+     "Q30 5.499997138977051 30 100Z",
+     "M28 0H52V64H28Z"},
+    {"column_extremum",
+     "M-10 -10V200H200V-10Z M100 50Q5.499997138977051 50 5.499997138977051 40"
+     "Q5.499997138977051 30 100 30Z",
+     "M0 28V52H64V28Z"},
+};
+
+/// The pixels inside a shape stay covered next to the end of a curve.
+TEST_F(RendererRegressionTests, CurveThatEndsJustBeforeAPixelCenterLeavesNoGap) {
+  struct UseCase {
+    std::string_view label;
+    std::string_view before;
+    std::string_view element;  ///< The start of an element, up to its path data.
+    std::string_view after;
+  };
+  constexpr UseCase kUses[] = {
+      {"solid_fill", "", R"svg(<path fill="green" d=")svg", ""},
+      {"gradient_fill",
+       R"svg(<linearGradient id="g" gradientUnits="userSpaceOnUse" x2="64" y2="64">
+               <stop stop-color="green"/><stop offset="1" stop-color="blue"/>
+             </linearGradient>)svg",
+       R"svg(<path fill="url(#g)" d=")svg", ""},
+      {"clip_path", R"svg(<clipPath id="c">)svg", R"svg(<path d=")svg",
+       R"svg(</clipPath><rect width="64" height="64" fill="green" clip-path="url(#c)"/>)svg"},
+  };
+  for (const UseCase& use : kUses) {
+    const auto draw = [&](std::string_view path, std::string_view cover) {
+      std::string body(use.before);
+      for (const std::string_view data : {path, cover}) {
+        body += std::string(use.element) + std::string(data) + R"svg("/>)svg";
+      }
+      return RenderReferenceContract(body + std::string(use.after));
+    };
+    const RendererBitmap expected = draw("M-10 -10H100V100H-10Z", "");
+    ExpectVisibleBitmap(expected, "curve_end_reference_" + std::string(use.label));
+    for (const CurveEndCase& curve : kCurveEndCases) {
+      SCOPED_TRACE(testing::Message() << use.label << " " << curve.label);
+      editor::tests::CompareBitmapToBitmap(
+          draw(curve.path, curve.cover), expected,
+          "curve_end_" + std::string(use.label) + "_" + std::string(curve.label),
+          editor::tests::PixelmatchIdentityParams());
+    }
+  }
+}
+
+/// A black shape in a mask hides everything next to the end of its curve too.
+TEST_F(RendererRegressionTests, MaskWithACurveThatEndsJustBeforeAPixelCenterHidesItsElement) {
+  for (const CurveEndCase& curve : kCurveEndCases) {
+    SCOPED_TRACE(curve.label);
+    ExpectWholeMaskedImageInEachFrame(
+        R"svg(<path d=")svg" + std::string(curve.path) + R"svg("/><path d=")svg" +
+            std::string(curve.cover) + R"svg("/>)svg",
+        /*shown=*/false, "mask_curve_end_" + std::string(curve.label));
+  }
+}
+
+/// A rotation about a corner of a shape at \ref corner, so that the shape covers the middle of a
+/// drawing of 64 by 64 pixels.
+struct CornerRotation {
+  double degrees;
+  Vector2d corner;
+};
+
+const CornerRotation kCornerRotations[] = {
+    {30.0, Vector2d(32.0, -100.0)},
+    {45.0, Vector2d(32.0, -100.0)},
+    {135.0, Vector2d(164.0, 32.0)},
+    {315.0, Vector2d(-100.0, 32.0)},
+};
+
+/// The corners of a rotated shape can be infinite in both directions, and one of them is then not a
+/// number. A mask that lost such a shape must not show what the shape hides.
+TEST_F(RendererRegressionTests, MaskWithARotatedBoxThatCannotBeDrawnDoesNotShowWhatItHides) {
+  struct SizeCase {
+    std::string_view label;
+    double size;
+    double scale;
+  };
+  constexpr SizeCase kSizes[] = {
+      {"huge_size", 1e300, 1e10},
+      {"huge_scale", 1e10, 1e300},
+      {"huge_size_that_a_small_scale_brings_back", 1e39, 1e-36},
+      {"scale_with_a_determinant_below_double", 1e200, 1e-170},
+  };
+  const BoxCase kBoxes[] = {
+      {"rect", [](RendererInterface& renderer,
+                  const Box2d& box) { renderer.drawRect(box, StrokeParams{}); }},
+      {"image",
+       [](RendererInterface& renderer, const Box2d& box) {
+         const ImageResource black{{0, 0, 0, 255}, 1, 1};
+         renderer.drawImage(black, ImageParams{.targetRect = box});
+       }},
+      {"clip_rect",
+       [](RendererInterface& renderer, const Box2d& box) {
+         ResolvedClip clip;
+         clip.clipRect = box;
+         renderer.pushClip(clip);
+         renderer.setTransform(Transform2d());
+         renderer.drawRect(Box2d::FromXYWH(0.0, 0.0, 64.0, 64.0), StrokeParams{});
+         renderer.popClip();
+       }},
+  };
+  const Box2d surface = Box2d::FromXYWH(0.0, 0.0, 64.0, 64.0);
+  for (const CornerRotation& rotation : kCornerRotations) {
+    for (const SizeCase& size : kSizes) {
+      for (const BoxCase& box : kBoxes) {
+        SCOPED_TRACE(testing::Message()
+                     << box.label << " " << size.label << " degrees=" << rotation.degrees);
+        const RendererBitmap masked =
+            DrawDirectlyOrThroughSnapshot(false, [&](RendererInterface& renderer) {
+              renderer.beginFrame(RenderViewport{.size = surface.size(), .devicePixelRatio = 1.0});
+              renderer.pushMask(std::nullopt, MaskType::Luminance);
+              renderer.setPaint(SolidFillPaint(css::RGBA(255, 255, 255, 255)));
+              renderer.drawRect(surface, StrokeParams{});
+              renderer.setPaint(SolidFillPaint(css::RGBA(0, 0, 0, 255)));
+              renderer.setTransform(
+                  Transform2d::Scale(size.scale) *
+                  Transform2d::Rotate(rotation.degrees * MathConstants<double>::kDegToRad) *
+                  Transform2d::Translate(rotation.corner));
+              box.draw(renderer, Box2d::FromXYWH(0.0, 0.0, size.size, size.size));
+              renderer.setTransform(Transform2d());
+              renderer.transitionMaskToContent();
+              renderer.setPaint(SolidFillPaint(css::RGBA(0, 128, 0, 255)));
+              renderer.drawRect(surface, StrokeParams{});
+              renderer.popMask();
+              renderer.endFrame();
+            });
+        EXPECT_THAT(PixelAt(masked, 32, 32), testing::ElementsAre(0, 0, 0, 0));
+      }
+    }
+  }
+}
+
+/// The same loss for a clip path and for the clip of a nested drawing.
+TEST_F(RendererRegressionTests, MaskWithARotatedClipThatCannotBeDrawnDoesNotShowWhatItHides) {
+  for (const CornerRotation& rotation : kCornerRotations) {
+    std::ostringstream transform;
+    transform << "translate(" << rotation.corner.x << " " << rotation.corner.y << ") rotate("
+              << rotation.degrees << ") ";
+    const auto clipPath = [&](std::string_view size, std::string_view scale) {
+      return R"svg(<clipPath id="c"><path d="M0 0H)svg" + std::string(size) + "V" +
+             std::string(size) + R"svg(H0Z" transform=")svg" + transform.str() + "scale(" +
+             std::string(scale) +
+             R"svg()"/></clipPath><rect width="64" height="64" clip-path="url(#c)"/>)svg";
+    };
+    const std::pair<std::string_view, std::string> cases[] = {
+        {"clip_path_of_huge_size", clipPath("1e300", "1e10")},
+        {"clip_path_of_huge_scale", clipPath("1e10", "1e300")},
+        {"nested_svg", R"svg(<g transform=")svg" + transform.str() +
+                           R"svg(scale(1e10)"><svg width="1e300" height="1e300">
+                             <rect width="1e-7" height="1e-7"/></svg></g>)svg"},
+    };
+    for (const auto& [label, element] : cases) {
+      SCOPED_TRACE(testing::Message() << label << " degrees=" << rotation.degrees);
+      ExpectMaskedPixelInEachFrame(element, {0, 0, 0, 0});
+    }
+  }
+}
+
+/// Drawings of a large shape that is turned about a corner and whose corners are not finite. The
+/// shape covers the middle of a drawing of 64 by 64 pixels.
+/// @param attributes Attributes for the shape.
+std::vector<std::pair<std::string, std::string>> RotatedShapesPastDouble(
+    std::string_view attributes) {
+  std::vector<std::pair<std::string, std::string>> result;
+  for (const CornerRotation& rotation : kCornerRotations) {
+    for (const auto& [size, scale] : {std::pair("1e300", "1e10"), std::pair("1e10", "1e300")}) {
+      std::ostringstream transform;
+      transform << R"svg( transform="translate()svg" << rotation.corner.x << " "
+                << rotation.corner.y << ") rotate(" << rotation.degrees << ") scale(" << scale
+                << R"svg()" )svg" << attributes << "/>";
+      const std::string label = std::to_string(static_cast<int>(rotation.degrees)) +
+                                "_degrees_size_" + size + "_scale_" + scale;
+      result.emplace_back("rect_" + label, std::string(R"svg(<rect width=")svg") + size +
+                                               R"svg(" height=")svg" + size + "\"" +
+                                               transform.str());
+      result.emplace_back("path_" + label, std::string(R"svg(<path d="M0 0H)svg") + size + "V" +
+                                               size + R"svg(H0Z")svg" + transform.str());
+    }
+  }
+  return result;
+}
+
+/// The same loss for the shapes of a document. The driver must not skip them as out of view.
+TEST_F(RendererRegressionTests, MaskWithARotatedShapePastDoubleDoesNotShowWhatItHides) {
+  for (const auto& [label, element] : RotatedShapesPastDouble(R"svg(fill="black")svg")) {
+    SCOPED_TRACE(label);
+    ExpectMaskedPixelInEachFrame(element, {0, 0, 0, 0});
+  }
+}
+
+/// Outside of a mask such a shape draws nothing, and the shapes around it are drawn as before.
+TEST_F(RendererRegressionTests, RotatedShapePastDoubleDoesNotChangeOtherShapes) {
+  const auto draw = [](std::string_view element) {
+    return RenderReferenceContract(R"svg(<rect width="24" height="64" fill="blue"/>)svg" +
+                                   std::string(element) +
+                                   R"svg(<rect x="40" width="24" height="64" fill="green"/>)svg");
+  };
+  const RendererBitmap expected = draw("");
+  ExpectVisibleBitmap(expected, "rotated_shape_past_double_reference");
+  for (const auto& [label, element] : RotatedShapesPastDouble(R"svg(fill="red")svg")) {
+    SCOPED_TRACE(label);
+    editor::tests::CompareBitmapToBitmap(draw(element), expected,
+                                         "rotated_shape_past_double_" + label,
+                                         editor::tests::PixelmatchIdentityParams());
+  }
+}
+
+/// The same boxes lose nothing without a paint that leaves a mark.
+TEST_F(RendererRegressionTests, MaskWithAnInvisibleBoxThatCannotBeDrawnShowsItsContent) {
+  const auto withPaint = [](components::ResolvedPaintServer fill,
+                            components::ResolvedPaintServer stroke) {
+    PaintParams paint;
+    paint.fill = std::move(fill);
+    paint.stroke = std::move(stroke);
+    return paint;
+  };
+  const PaintServer::Solid black(css::Color(css::RGBA(0, 0, 0, 255)));
+  const PaintServer::Solid clear(css::Color(css::RGBA(0, 0, 0, 0)));
+  PaintParams withoutOpacity = withPaint(black, black);
+  withoutOpacity.fillOpacity = 0.0;
+  withoutOpacity.strokeOpacity = 0.0;
+  const std::pair<std::string_view, PaintParams> paints[] = {
+      {"none", withPaint(PaintServer::None{}, PaintServer::None{})},
+      {"transparent", withPaint(clear, clear)},
+      {"opacity_0", withoutOpacity},
+  };
+  StrokeParams stroke;
+  stroke.strokeWidth = 1.0;
+  for (const auto& [label, paint] : paints) {
+    SCOPED_TRACE(label);
+    ExpectPixelBehindMaskWithHugeBox(
+        {"rect",
+         [&, &paint = paint](RendererInterface& renderer, const Box2d& box) {
+           renderer.setPaint(paint);
+           renderer.drawRect(box, stroke);
+         }},
+        {0, 128, 0, 255});
+    ExpectPixelBehindMaskWithHugeBox(
+        {"ellipse",
+         [&, &paint = paint](RendererInterface& renderer, const Box2d& box) {
+           renderer.setPaint(paint);
+           renderer.drawEllipse(box, stroke);
+         }},
+        {0, 128, 0, 255});
+  }
+  ExpectPixelBehindMaskWithHugeBox({"image",
+                                    [](RendererInterface& renderer, const Box2d& box) {
+                                      const ImageResource black{{0, 0, 0, 255}, 1, 1};
+                                      renderer.drawImage(
+                                          black, ImageParams{.targetRect = box, .opacity = 0.0});
+                                    }},
+                                   {0, 128, 0, 255});
+}
+
+/// Only the corners that the GPU gets are close to the target. What each pixel shows still comes
+/// from the whole shape.
+TEST_F(RendererRegressionTests, GeodeDrawsHugeShapesWithTheirOwnColors) {
+  if (ActiveRendererBackend() != RendererBackend::Geode) {
+    GTEST_SKIP() << "The software renderer does not draw such shapes";
+  }
+  const auto drawGradient = [](std::string_view shape) {
+    SVGDocument document = ParseSvg(
+        R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">
+          <linearGradient id="g" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="64" y2="0">
+            <stop stop-color="red"/><stop offset="1" stop-color="blue"/></linearGradient>)svg" +
+        std::string(shape) + "</svg>");
+    const std::unique_ptr<RendererInterface> renderer =
+        CreateRendererInstance(ActiveRendererBackend());
+    renderer->draw(document);
+    return renderer->takeSnapshot();
+  };
+  const RendererBitmap reference =
+      drawGradient(R"svg(<rect width="64" height="64" fill="url(#g)"/>)svg");
+  ASSERT_THAT(PixelAt(reference, 32, 32)[3], testing::Eq(255));
+  const std::string_view hugeShapes[] = {
+      R"svg(<rect x="-1e9" y="-1e9" width="2e9" height="2e9" fill="url(#g)"/>)svg",
+      R"svg(<rect x="-1e12" y="-1e12" width="2e12" height="2e12" fill="url(#g)"/>)svg",
+      R"svg(<rect x="-1e30" y="-1e30" width="2e30" height="2e30" fill="url(#g)"/>)svg",
+      R"svg(<path d="M0 -1e12L1e12 1e12H-1e12Z" fill="url(#g)"/>)svg",
+      R"svg(<path d="M32 -1e12V1e12" stroke="url(#g)" stroke-width="1e12"/>)svg",
+  };
+  for (const std::string_view shape : hugeShapes) {
+    SCOPED_TRACE(shape);
+    const RendererBitmap huge = drawGradient(shape);
+    for (const int x : {0, 20, 40, 63}) {
+      SCOPED_TRACE(testing::Message() << "x=" << x);
+      EXPECT_THAT(PixelAt(huge, x, 5), testing::ElementsAreArray(PixelAt(reference, x, 5)));
+      EXPECT_THAT(PixelAt(huge, x, 63), testing::ElementsAreArray(PixelAt(reference, x, 63)));
+    }
+  }
+
+  // The corner where the four texels meet is the top left corner of the target.
+  const ImageResource texels{
+      {255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 0, 255}, 2, 2};
+  for (const ImageRendering imageRendering :
+       {ImageRendering::CrispEdges, ImageRendering::Pixelated}) {
+    for (const double extent : {1e9, 1e12, 1e30}) {
+      SCOPED_TRACE(testing::Message()
+                   << "extent=" << extent << " mode=" << static_cast<int>(imageRendering));
+      const RendererBitmap image =
+          DrawDirectlyOrThroughSnapshot(false, [&](RendererInterface& renderer) {
+            renderer.beginFrame(
+                RenderViewport{.size = Vector2d(64.0, 64.0), .devicePixelRatio = 1.0});
+            renderer.drawImage(
+                texels, ImageParams{.targetRect = Box2d({-extent, -extent}, {extent, extent}),
+                                    .imageRendering = imageRendering});
+            renderer.endFrame();
+          });
+      EXPECT_THAT(PixelAt(image, 2, 2), testing::ElementsAre(255, 255, 0, 255));
+      EXPECT_THAT(PixelAt(image, 63, 32), testing::ElementsAre(255, 255, 0, 255));
+    }
+  }
+}
+
+/// Two draws in a row of one path in large units under a small scale, which Geode can draw as one
+/// batch. \p width is the width of the path in pixels.
+struct RepeatedShapeCase {
+  std::string_view label;
+  bool isClipped = false;     ///< Whether a circle clips the shapes. Geode then needs a clip mask.
+  bool isSecondHuge = false;  ///< Whether the second draw is a million times larger.
+
+  /// The drawing with \p attributes for its shapes, which are \p width pixels wide.
+  std::string drawing(int width, std::string_view attributes) const {
+    return R"svg(<defs><path id="a" transform="scale(3.2e-5)" d="M0 0H)svg" +
+           std::to_string(width * 31250) + R"svg(V2e6H0Z"/></defs>)svg" +
+           group(attributes,
+                 R"svg(<use href="#a"/><use href="#a")svg" +
+                     std::string(isSecondHuge ? R"svg( transform="scale(1e6)")svg" : "") + "/>");
+  }
+
+  /// The same picture from separate shapes with ordinary coordinates.
+  std::string reference(int width, std::string_view attributes) const {
+    const std::string shape =
+        R"svg(<path d="M0 0H)svg" + std::to_string(width) + R"svg(V64H0Z"/>)svg";
+    return group(attributes,
+                 shape + (isSecondHuge ? R"svg(<rect width="64" height="64"/>)svg" : shape));
+  }
+
+private:
+  std::string group(std::string_view attributes, const std::string& shapes) const {
+    return R"svg(<clipPath id="c"><circle cx="32" cy="32" r="30"/></clipPath><g )svg" +
+           std::string(attributes) + (isClipped ? R"svg( clip-path="url(#c)")svg" : "") + ">" +
+           shapes + "</g>";
+  }
+};
+
+constexpr RepeatedShapeCase kRepeatedShapeCases[] = {
+    {.label = "repeated"},
+    {.label = "repeated_in_a_clip", .isClipped = true},
+    {.label = "one_huge", .isSecondHuge = true},
+    {.label = "one_huge_in_a_clip", .isClipped = true, .isSecondHuge = true},
+};
+
+/// The size of a path in its own units does not tell whether it reaches far beyond the target.
+TEST_F(RendererRegressionTests, RepeatedShapeInLargeUnitsDrawsLikeOrdinaryShapes) {
+  // With half of the opacity, each pixel shows how many of the two shapes cover it.
+  constexpr std::string_view kPaint = R"svg(fill="#008000" fill-opacity="0.5")svg";
+  const auto draw = [](const std::string& content) {
+    SVGDocument document =
+        ParseSvg(R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">)svg" +
+                 content + "</svg>");
+    const std::unique_ptr<RendererInterface> renderer =
+        CreateRendererInstance(ActiveRendererBackend());
+    std::array<RendererBitmap, 2> frames;
+    for (RendererBitmap& frame : frames) {
+      renderer->draw(document);
+      frame = renderer->takeSnapshot();
+    }
+    return frames;
+  };
+  for (const RepeatedShapeCase& shapeCase : kRepeatedShapeCases) {
+    SCOPED_TRACE(shapeCase.label);
+    const RendererBitmap reference = draw(shapeCase.reference(32, kPaint))[0];
+    ASSERT_THAT(PixelAt(reference, 16, 32)[3], testing::Gt(128));
+    const std::array<RendererBitmap, 2> frames = draw(shapeCase.drawing(32, kPaint));
+    for (std::size_t frame = 0; frame < frames.size(); ++frame) {
+      for (const auto& [x, y] : {std::pair(16, 32), std::pair(48, 32), std::pair(16, 12),
+                                 std::pair(48, 52), std::pair(4, 4)}) {
+        SCOPED_TRACE(testing::Message() << "frame=" << frame << " x=" << x << " y=" << y);
+        EXPECT_THAT(PixelAt(frames[frame], x, y),
+                    testing::ElementsAreArray(PixelAt(reference, x, y)));
+      }
+    }
+  }
+}
+
+/// \ref RepeatedShapeInLargeUnitsDrawsLikeOrdinaryShapes for black shapes in a mask.
+TEST_F(RendererRegressionTests, MaskWithARepeatedShapeInLargeUnitsHidesTheContent) {
+  for (const RepeatedShapeCase& shapeCase : kRepeatedShapeCases) {
+    SCOPED_TRACE(shapeCase.label);
+    ExpectMaskedPixelInEachFrame(shapeCase.drawing(64, R"svg(fill="black")svg"), {0, 0, 0, 0});
+  }
+}
+
+/// The same loss for a texture that another frame drew.
+TEST_F(RendererRegressionTests, MaskWithATextureThatCannotBeDrawnDoesNotShowWhatItHides) {
+  const std::unique_ptr<RendererInterface> renderer =
+      CreateRendererInstance(ActiveRendererBackend());
+  const Box2d surface = Box2d::FromXYWH(0.0, 0.0, 64.0, 64.0);
+  const auto fillSurface = [&](const css::RGBA& color) {
+    renderer->setPaint(SolidFillPaint(color));
+    renderer->drawRect(surface, StrokeParams{});
+  };
+  const RenderViewport viewport{.size = surface.size(), .devicePixelRatio = 1.0};
+  renderer->beginFrame(viewport);
+  fillSurface(css::RGBA(0, 0, 0, 255));
+  renderer->endFrame();
+  const std::shared_ptr<const RendererTextureSnapshot> black = renderer->takeTextureSnapshot();
+  if (black == nullptr) {
+    GTEST_SKIP() << "Requires texture snapshots";
+  }
+
+  for (const double extent : {32.0, 1e6, 1e8, 1e10, 1e12, 1e20, 1e37, 1e39, 1e300}) {
+    SCOPED_TRACE(testing::Message() << "extent=" << extent);
+    renderer->beginFrame(viewport);
+    renderer->pushMask(std::nullopt, MaskType::Luminance);
+    fillSurface(css::RGBA(255, 255, 255, 255));
+    const Vector2d center(32.0, 32.0);
+    const Vector2d reach(extent, extent);
+    EXPECT_THAT(renderer->drawTextureSnapshot(*black, Box2d(center - reach, center + reach)),
+                testing::IsTrue());
+    renderer->transitionMaskToContent();
+    fillSurface(css::RGBA(0, 128, 0, 255));
+    renderer->popMask();
+    renderer->endFrame();
+    EXPECT_THAT(PixelAt(renderer->takeSnapshot(), 32, 32), testing::ElementsAre(0, 0, 0, 0));
+  }
+}
+
+/// A mask that lost a group to the surface limit must not show the content that the group hides.
+TEST_F(RendererRegressionTests, MaskWithAGroupPastTheSurfaceLimitHidesTheContent) {
+  const auto draw = [](RendererInterface& renderer) {
+    renderer.beginFrame(RenderViewport{.size = Vector2d(64.0, 64.0), .devicePixelRatio = 1.0});
+    renderer.pushMask(std::nullopt, MaskType::Luminance);
+    renderer.setPaint(SolidFillPaint(css::RGBA(255, 255, 255, 255)));
+    renderer.drawRect(Box2d::FromXYWH(0.0, 0.0, 64.0, 64.0), StrokeParams{});
+    renderer.pushIsolatedLayer(1.0, MixBlendMode::Normal);
+    renderer.setPaint(SolidFillPaint(css::RGBA(0, 0, 0, 255)));
+    renderer.drawRect(Box2d::FromXYWH(32.0, 0.0, 32.0, 64.0), StrokeParams{});
+    renderer.popIsolatedLayer();
+    renderer.transitionMaskToContent();
+    renderer.setPaint(SolidFillPaint(css::RGBA(0, 128, 0, 255)));
+    renderer.drawRect(Box2d::FromXYWH(0.0, 0.0, 64.0, 64.0), StrokeParams{});
+    renderer.popMask();
+    renderer.endFrame();
+  };
+  for (const bool throughSnapshot : {false, true}) {
+    SCOPED_TRACE(testing::Message() << "throughSnapshot=" << throughSnapshot);
+    const RendererBitmap admitted = DrawDirectlyOrThroughSnapshot(throughSnapshot, draw);
+    ASSERT_THAT(PixelAt(admitted, 16, 32), testing::ElementsAre(0, 128, 0, 255));
+    ASSERT_THAT(PixelAt(admitted, 48, 32), testing::ElementsAre(0, 0, 0, 0));
+
+    // The frame, the mask and its content take the three surfaces.
+    const RendererBitmap refused =
+        DrawDirectlyOrThroughSnapshot(throughSnapshot, draw, /*maximumSurfaces=*/3u);
+    ExpectImageOf(refused, "", "mask_with_a_group_past_the_surface_limit");
+  }
+}
+
+/// Draws a green rectangle behind a mask that \p drawMask adds to a white rectangle. \p refusals
+/// receives the number of losses before the frame ends.
+RendererBitmap DrawBehindMask(const std::function<void(RendererInterface&)>& drawMask,
+                              std::optional<std::size_t> maximumSurfaces, std::uint64_t& refusals) {
+  const Box2d surface = Box2d::FromXYWH(0.0, 0.0, 64.0, 64.0);
+  return DrawDirectlyOrThroughSnapshot(
+      false,
+      [&](RendererInterface& renderer) {
+        renderer.beginFrame(RenderViewport{.size = surface.size(), .devicePixelRatio = 1.0});
+        renderer.pushMask(std::nullopt, MaskType::Luminance);
+        renderer.setPaint(SolidFillPaint(css::RGBA(255, 255, 255, 255)));
+        renderer.drawRect(surface, StrokeParams{});
+        drawMask(renderer);
+        renderer.transitionMaskToContent();
+        renderer.setPaint(SolidFillPaint(css::RGBA(0, 128, 0, 255)));
+        renderer.drawRect(surface, StrokeParams{});
+        renderer.popMask();
+        refusals = renderer.cssMaskWorkBudget()->refusals;
+        renderer.endFrame();
+      },
+      maximumSurfaces);
+}
+
+/// Clips that follow each other in a mask are all drawn, whatever their number, so none of them
+/// counts as lost.
+TEST_F(RendererRegressionTests, MaskWithManyClipsInTurnLosesNothing) {
+  std::uint64_t refusals = 0;
+  const RendererBitmap actual = DrawBehindMask(
+      [](RendererInterface& renderer) {
+        renderer.setPaint(SolidFillPaint(css::RGBA(0, 0, 0, 255)));
+        for (std::size_t i = 0; i < 2u * RendererSurfaceBudget::kMaximumSurfaces; ++i) {
+          ResolvedClip clip;
+          clip.clipRect = Box2d::FromXYWH(32.0 + static_cast<double>(i % 32u), 0.0, 1.0, 64.0);
+          renderer.pushClip(clip);
+          renderer.drawRect(Box2d::FromXYWH(0.0, 0.0, 64.0, 64.0), StrokeParams{});
+          renderer.popClip();
+        }
+      },
+      /*maximumSurfaces=*/{}, refusals);
+  EXPECT_THAT(refusals, testing::Eq(0u));
+  ExpectImageOf(actual, R"svg(<rect width="32" height="64" fill="#008000"/>)svg",
+                "mask_with_many_clips_in_turn");
+}
+
+/// A clip that gets no surface counts as one loss, and the mask hides its content.
+TEST_F(RendererRegressionTests, MaskWithAClipPastTheSurfaceLimitCountsItOnce) {
+  std::uint64_t refusals = 0;
+  // The frame, the mask, its content and the first clip take the four surfaces.
+  const RendererBitmap actual = DrawBehindMask(
+      [](RendererInterface& renderer) {
+        ResolvedClip clip;
+        clip.clipRect = Box2d::FromXYWH(0.0, 0.0, 64.0, 64.0);
+        renderer.pushClip(clip);
+        renderer.pushClip(clip);
+        renderer.setPaint(SolidFillPaint(css::RGBA(0, 0, 0, 255)));
+        renderer.drawRect(Box2d::FromXYWH(0.0, 0.0, 64.0, 64.0), StrokeParams{});
+        renderer.popClip();
+        renderer.popClip();
+      },
+      /*maximumSurfaces=*/4u, refusals);
+  ExpectImageOf(actual, "", "mask_with_a_clip_past_the_surface_limit");
+  if (ActiveRendererBackend() == RendererBackend::TinySkia) {
+    EXPECT_THAT(refusals, testing::Eq(1u))
+        << "The GPU backend clips to rectangles without surfaces";
+  }
+}
+
+// A mask that lost a gradient to the frame's draw limits must not show an image that the gradient
+// hides. The white part of the mask is an image too.
+TEST_F(RendererRegressionTests, TinySkiaMaskWithARefusedGradientDoesNotShowAnImage) {
+  constexpr std::string_view kWhitePixel =
+      "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAAC0lEQVR42mP4DwQACfsD/"
+      "Wj6HMwAAAAASUVORK5CYII=";
+  const std::string source =
+      R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">
+        <defs>
+          <linearGradient id="black"><stop stop-color="black"/><stop offset="1"/></linearGradient>
+          <mask id="m" maskUnits="userSpaceOnUse" x="0" y="0" width="64" height="64">
+            <image width="64" height="64" href=")svg" +
+      std::string(kWhitePixel) + R"svg("/>
+            <rect x="32" width="32" height="64" fill="url(#black)"/>
+          </mask>
+        </defs>
+        <image width="64" height="64" mask="url(#m)" href=")svg" +
+      std::string(kWhitePixel) + R"svg("/></svg>)svg";
+
+  SVGDocument document = ParseSvg(source);
+  RendererTinySkia unlimited;
+  unlimited.draw(document);
+  const RendererBitmap masked = unlimited.takeSnapshot();
+  ASSERT_THAT(PixelAt(masked, 16, 32), testing::ElementsAre(255, 255, 255, 255))
+      << "Premise: the mask shows the left half";
+  ASSERT_THAT(PixelAt(masked, 48, 32), testing::ElementsAre(0, 0, 0, 0))
+      << "Premise: it hides the right half";
+
+  SVGDocument limitedDocument = ParseSvg(source);
+  RendererTinySkia limited;
+  limited.setGradientStopBudgetForTesting(1);
+  limited.draw(limitedDocument);
+  ASSERT_THAT(limited.resourceStats().drawBudgetRejected, testing::IsTrue())
+      << "Premise: the gradient was refused";
+  ExpectImageOf(limited.takeSnapshot(), "", "mask_with_a_refused_gradient");
+}
+
+/// A mask, and a mask inside a mask layer, that gets no surface hides its content instead of
+/// drawing it unmasked.
+TEST_F(RendererRegressionTests, MaskPastTheSurfaceLimitHidesItsContent) {
+  const auto drawHiddenMask = [](RendererInterface& renderer, const css::RGBA& content) {
+    renderer.pushMask(std::nullopt, MaskType::Luminance);
+    renderer.setPaint(SolidFillPaint(css::RGBA(0, 0, 0, 255)));
+    renderer.drawRect(Box2d::FromXYWH(0.0, 0.0, 64.0, 64.0), StrokeParams{});
+    renderer.transitionMaskToContent();
+    renderer.setPaint(SolidFillPaint(content));
+    renderer.drawRect(Box2d::FromXYWH(0.0, 0.0, 64.0, 64.0), StrokeParams{});
+    renderer.popMask();
+  };
+  const auto drawMask = [&](RendererInterface& renderer) {
+    renderer.beginFrame(RenderViewport{.size = Vector2d(64.0, 64.0), .devicePixelRatio = 1.0});
+    drawHiddenMask(renderer, css::RGBA(0, 128, 0, 255));
+    renderer.setPaint(SolidFillPaint(css::RGBA(0, 0, 255, 255)));
+    renderer.drawRect(Box2d::FromXYWH(0.0, 0.0, 64.0, 8.0), StrokeParams{});
+    renderer.endFrame();
+  };
+  const auto drawMaskInLayer = [&](RendererInterface& renderer) {
+    renderer.beginFrame(RenderViewport{.size = Vector2d(64.0, 64.0), .devicePixelRatio = 1.0});
+    renderer.pushMask(std::nullopt, MaskType::Alpha);
+    renderer.pushMaskCompositeLayer(MaskComposite::Add);
+    drawHiddenMask(renderer, css::RGBA(255, 255, 255, 255));
+    renderer.popMaskCompositeLayer();
+    renderer.transitionMaskToContent();
+    renderer.setPaint(SolidFillPaint(css::RGBA(0, 128, 0, 255)));
+    renderer.drawRect(Box2d::FromXYWH(0.0, 0.0, 64.0, 64.0), StrokeParams{});
+    renderer.popMask();
+    renderer.endFrame();
+  };
+  for (const bool throughSnapshot : {false, true}) {
+    SCOPED_TRACE(testing::Message() << "throughSnapshot=" << throughSnapshot);
+    // The frame and the mask take the two surfaces, so the content of the mask gets none.
+    const RendererBitmap mask =
+        DrawDirectlyOrThroughSnapshot(throughSnapshot, drawMask, /*maximumSurfaces=*/2u);
+    ExpectImageOf(mask, kBlueBar, "mask_past_the_surface_limit");
+
+    // The frame, the outer mask, its content and the layer take the four surfaces.
+    const RendererBitmap maskInLayer =
+        DrawDirectlyOrThroughSnapshot(throughSnapshot, drawMaskInLayer, /*maximumSurfaces=*/4u);
+    ExpectImageOf(maskInLayer, "", "mask_in_a_layer_past_the_surface_limit");
+  }
+}
+
 // Percentages of gradients, patterns and markers with userSpaceOnUse resolve against the viewport
 // around their definition, ignoring any enclosing <symbol> definition.
 TEST_F(RendererRegressionTests, DefinitionViewportPercentagesForGradientsPatternsAndMarkers) {
@@ -17665,6 +20759,7 @@ TEST_F(RendererRegressionTests, DynamicNestedViewportEditUpdatesUserSpaceGradien
 }
 
 TEST_F(RendererRegressionTests, FirstLetterColorAppliesToCurrentColorFillStrokeAndDecoration) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
   const RendererBitmap actual = RenderColorDocument(
       "",
       R"svg(<style>text::first-letter { color: red; text-decoration: underline; }</style>

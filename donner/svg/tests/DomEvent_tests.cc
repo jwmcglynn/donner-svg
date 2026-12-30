@@ -20,6 +20,7 @@
 #include "donner/base/tests/ParseResultTestUtils.h"
 #include "donner/svg/SVGDocument.h"
 #include "donner/svg/SVGElement.h"
+#include "donner/svg/SVGWriter.h"
 #include "donner/svg/parser/SVGParser.h"
 
 namespace donner::svg {
@@ -343,13 +344,13 @@ TEST_P(DomEventTest, CopiedElementHasNoListeners) {
   EXPECT_THAT(log, IsEmpty());
 }
 
-TEST_P(DomEventTest, ListenersDoNotChangeTheSource) {
-  const std::string before(document.source());
+TEST_P(DomEventTest, ListenersDoNotChangeTheDocument) {
+  const std::string before = WriteSvg(document).value();
   const auto revision = document.handle()->mutationSequence();
 
   element("r").addEventListener("click", record("r"));
 
-  EXPECT_THAT(std::string(document.source()), Eq(before));
+  EXPECT_THAT(WriteSvg(document).value(), Eq(before));
   EXPECT_THAT(document.handle()->mutationSequence(), Eq(revision));
 }
 

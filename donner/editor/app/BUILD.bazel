@@ -24,6 +24,7 @@ donner_cc_library(
     visibility = ["//donner/editor:__subpackages__"],
     deps = [
         "//donner/base",
+        "//donner/editor:editor_parse_options",
         "//donner/editor:requires_text_true_and_text_full_true",
         "//donner/editor:serial_renderer",
         "//donner/svg",

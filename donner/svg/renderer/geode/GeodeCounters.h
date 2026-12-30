@@ -53,6 +53,9 @@ struct GeodeCounters {
   /// Masks retired without a matching pop at a frame boundary.
   uint64_t unclosedMaskScopes = 0;
 
+  /// Mask composite layers retired without a matching pop at a frame boundary.
+  uint64_t unclosedMaskCompositeScopes = 0;
+
   /// `gpu::Device::submit` calls. Steady-state target with the frame's command
   /// buffers submitted together: one per renderer pass regardless of layer / filter /
   /// mask push depth. The owning frame includes each of its offscreen passes. A frame that
@@ -103,15 +106,13 @@ struct GeodeCounters {
   uint64_t pipelineSwitches = 0;
 
   /// Number of consecutive `drawPath` calls whose source entity
-  /// matches the immediately previous call's source entity - i.e.
-  /// the draw-call savings that would be unlocked by `<use>`
-  /// instancing. A run of N consecutive same-source draws
-  /// contributes `N - 1` here.
+  /// matches the immediately previous call's source entity. A run of
+  /// N consecutive same-source draws contributes `N - 1` here,
+  /// whether or not a batch draws them in one GPU draw.
   ///
   /// Zero on fixtures without `<use>` (Lion, Tiger). Non-zero on
   /// fixtures where `<use>` elements reference the same source in
-  /// adjacent draw order, which is what the future instancing pass
-  /// will collapse into one GPU draw call per group.
+  /// adjacent draw order.
   uint64_t sameSourceDrawPairs = 0;
 
   /// `gpu::Device::writeBuffer` calls. Together with `bufferWriteBytes`
@@ -195,7 +196,7 @@ struct GeodeCounters {
   /// Include the completed work of a nested renderer in its owning frame.
   /// @param other Counters from the nested frame, including any of its own nested work.
   void add(const GeodeCounters& other) {
-    static_assert(sizeof(GeodeCounters) == 28 * sizeof(uint64_t),
+    static_assert(sizeof(GeodeCounters) == 29 * sizeof(uint64_t),
                   "Include every counter in the frame total");
     bufferCreates += other.bufferCreates;
     bindgroupCreates += other.bindgroupCreates;
@@ -203,6 +204,7 @@ struct GeodeCounters {
     unclosedLayerScopes += other.unclosedLayerScopes;
     unclosedFilterScopes += other.unclosedFilterScopes;
     unclosedMaskScopes += other.unclosedMaskScopes;
+    unclosedMaskCompositeScopes += other.unclosedMaskCompositeScopes;
     submits += other.submits;
     commandBuffers += other.commandBuffers;
     pathEncodes += other.pathEncodes;
