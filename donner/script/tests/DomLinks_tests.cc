@@ -187,13 +187,27 @@ INSTANTIATE_TEST_SUITE_P(
             "http://h/#z"}),
     CaseName);
 
-/// The document has no URL, so there is nothing to resolve a relative link against.
+/// Without an absolute URL of the document, there is nothing to resolve a relative link against.
 TEST_F(DomBindingsTest, LinksInADocumentWithoutUrl) {
-  load("");
-  ASSERT_THAT(run(kFunctions), Eq(std::nullopt));
-  EXPECT_THAT(evaluate("newLink('http://h/a').pathname"), Eq("/a"));
-  EXPECT_THAT(evaluate("newLink('a').protocol"), Eq(":"));
-  EXPECT_THAT(evaluate("[newLink('#a').protocol, newLink('#a').hash]"), Eq("about:,#a"));
+  for (const char* const documentUrl : {"", "drawing.svg"}) {
+    SCOPED_TRACE(documentUrl);
+    svg::SVGDocument::Settings settings;
+    settings.documentUrl = documentUrl;
+    load("", TestOptions(), std::move(settings));
+    ASSERT_THAT(run(kFunctions), Eq(std::nullopt));
+    EXPECT_THAT(evaluate("((e) => { e.port = 1; return e.getAttribute('href'); })"
+                         "(newLink('http://h/a'))"),
+                Eq("http://h:1/a"));
+    EXPECT_THAT(evaluate("['a', '#a', ''].map(newLink).map((e) =>"
+                         "    ['origin', 'protocol', 'host', 'pathname', 'search', 'hash'].map("
+                         "        (name) => e[name]).join('|')).join()"),
+                Eq("|:||||,|:||||,|:||||"));
+    EXPECT_THAT(evaluate("['a', '#x'].map(newLink).map((e) => {"
+                         "    for (const name of ['protocol', 'username', 'password', 'host',"
+                         "        'hostname', 'port', 'pathname', 'search', 'hash']) e[name] = '1';"
+                         "    return e.getAttribute('href'); })"),
+                Eq("a,#x"));
+  }
 }
 
 /// Each change writes the whole URL.

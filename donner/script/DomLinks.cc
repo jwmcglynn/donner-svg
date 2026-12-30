@@ -61,18 +61,15 @@ public:
     return element ? std::make_optional<LinkUrl>(*element) : std::nullopt;
   }
 
-  // SPEC: https://svgwg.org/svg2-draft/linking.html#InterfaceSVGAElement, "set the url". A document
-  // without a URL has the URL `about:blank`, see https://dom.spec.whatwg.org/#concept-document-url.
+  // SPEC: https://svgwg.org/svg2-draft/linking.html#InterfaceSVGAElement, "set the url". In a
+  // document without an absolute URL there is no base, so only an absolute link has a URL.
   std::optional<parser::Url> read(DomCall& call) const {
     const std::optional<RcString> href = element_.getAttribute(attributeName(call));
     if (!href) {
       return std::nullopt;
     }
-    std::optional<parser::Url> base = parser::Url::Parse(call.document().documentUrl());
-    if (!base) {
-      base = parser::Url::Parse("about:blank");
-    }
-    return parser::Url::Parse(*href, &base.value());
+    const std::optional<parser::Url> base = parser::Url::Parse(call.document().documentUrl());
+    return parser::Url::Parse(*href, base ? &*base : nullptr);
   }
 
   JSValue write(DomCall& call, const parser::Url& url) {
