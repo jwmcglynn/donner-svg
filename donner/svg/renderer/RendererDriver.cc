@@ -4445,6 +4445,8 @@ css::MediaSettings ImageDocumentMediaSettings(
 
 namespace {
 
+#ifdef DONNER_TEXT_ENABLED
+
 struct ShadowGroup {
   const std::vector<components::ResolvedTextShadow>* shadows = nullptr;
   std::vector<std::size_t> spanIndices;
@@ -4636,6 +4638,15 @@ void DrawTextWithShadows(RendererInterface& renderer, Registry& registry,
   }
   renderer.drawText(registry, text, params);
 }
+
+#else
+
+void DrawTextWithShadows(RendererInterface& renderer, Registry& registry,
+                         const components::ComputedTextComponent& text, const TextParams& params) {
+  renderer.drawText(registry, text, params);
+}
+
+#endif  // DONNER_TEXT_ENABLED
 
 }  // namespace
 
