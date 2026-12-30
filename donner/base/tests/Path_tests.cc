@@ -4692,16 +4692,66 @@ TEST(Path, StrokeToFillDashBoundsCountNoOtherDash) {
       << "no dash is near the area";
 }
 
+/// A list that describes dashes, but is stroked solid because a limit or an overflow is in the way.
+TEST(Path, StrokeToFillReportsADashListThatItCannotFollow) {
+  struct Case {
+    std::string_view label;
+    StrokeStyle style;
+    bool leftOut = false;
+  };
+  constexpr double kMax = std::numeric_limits<double>::max();
+  const std::vector<double> mostEntries(StrokeStyle::kMaxDashEntries, 1.0);
+  const std::vector<double> tooManyEntries(StrokeStyle::kMaxDashEntries + 1, 1.0);
+  const std::vector<double> manyZeros(StrokeStyle::kMaxDashEntries + 1, 0.0);
+  const Case cases[] = {
+      {.label = "solid", .style = {}},
+      {.label = "dashed", .style = {.dashArray = {1.0, 2.0}}},
+      {.label = "most entries", .style = {.dashArray = mostEntries}},
+      {.label = "too many entries", .style = {.dashArray = tooManyEntries}, .leftOut = true},
+      {.label = "all zero", .style = {.dashArray = {0.0, 0.0}}},
+      {.label = "too many zeros", .style = {.dashArray = manyZeros}},
+      {.label = "negative", .style = {.dashArray = {5.0, -1.0}}},
+      {.label = "sum past double", .style = {.dashArray = {kMax, kMax}}, .leftOut = true},
+      {.label = "sum past double when an odd list is repeated",
+       .style = {.dashArray = {kMax}},
+       .leftOut = true},
+      {.label = "scaled past double",
+       .style = {.dashArray = {1e10, 1e10}, .pathLength = 1e-300},
+       .leftOut = true},
+      {.label = "scaled to zero",
+       .style = {.dashArray = {1e-20, 1e-20}, .pathLength = 1e307},
+       .leftOut = true},
+  };
+  const Path path = PathBuilder().moveTo({0, 0}).lineTo({10, 0}).build();
+  for (const Case& c : cases) {
+    SCOPED_TRACE(c.label);
+    StrokeRefusal refusal;
+    const Path outline = path.strokeToFill(c.style, kFlattenTolerance,
+                                           /*usedCoarserOutline=*/nullptr, &refusal);
+    EXPECT_THAT(outline.commands(), testing::Not(testing::IsEmpty()));
+    EXPECT_THAT(refusal.cause, testing::Eq(StrokeRefusal::Cause::None));
+    EXPECT_THAT(refusal.leftOutDashes, testing::Eq(c.leftOut));
+  }
+}
+
 TEST(Path, StrokeToFillDashBoundsKeepTheDashLimits) {
   // An area with too many dashes of its own is as limited as a whole path is.
   const Path path = PathBuilder().moveTo({-1000, 0}).lineTo({1000, 0}).build();
   const Box2d area({0, -10}, {500, 10});
-  const Path capped = path.strokeToFill({.width = 1.0, .dashArray = {0.001}}, kFlattenTolerance,
-                                        /*usedCoarserOutline=*/nullptr,
-                                        /*refusal=*/nullptr, area);
-  EXPECT_THAT(countSubpaths(capped), testing::Eq(Path::kMaximumDashesPerSubpath));
-
   StrokeRefusal refusal;
+  const Path capped = path.strokeToFill({.width = 1.0, .dashArray = {0.001}}, kFlattenTolerance,
+                                        /*usedCoarserOutline=*/nullptr, &refusal, area);
+  EXPECT_THAT(countSubpaths(capped), testing::Eq(Path::kMaximumDashesPerSubpath));
+  EXPECT_THAT(refusal, RefusedFor(StrokeRefusal::Cause::None, testing::Eq(0u)));
+  EXPECT_THAT(refusal.leftOutDashes, testing::IsTrue());
+
+  // This area has 5,000 dashes.
+  EXPECT_THAT(path.strokeToFill({.width = 1.0, .dashArray = {0.001}}, kFlattenTolerance,
+                                /*usedCoarserOutline=*/nullptr, &refusal, Box2d({0, -10}, {8, 10}))
+                  .empty(),
+              testing::IsFalse());
+  EXPECT_THAT(refusal.leftOutDashes, testing::IsFalse());
+
   const StrokeStyle subnormal{.width = 1.0,
                               .dashArray = {0.0, std::numeric_limits<double>::denorm_min()}};
   EXPECT_THAT(path.strokeToFill(subnormal, kFlattenTolerance, /*usedCoarserOutline=*/nullptr,
