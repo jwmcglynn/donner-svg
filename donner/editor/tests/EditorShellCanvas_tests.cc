@@ -730,7 +730,17 @@ INSTANTIATE_TEST_SUITE_P(
                     // Without the comment, the first two numbers would join into one.
                     SwapAuthoredColorCase{"CommentBetweenNumbers",
                                           R"svg(fill="rgb(255/**/0 0)" stroke="blue")svg",
-                                          "fill: blue", "stroke: #ff0000"}),
+                                          "fill: blue", "stroke: #ff0000"},
+                    // The computed color is plain, so the name comes from the declaration.
+                    SwapAuthoredColorCase{"SystemColor", R"svg(fill="CanvasText" stroke="blue")svg",
+                                          "fill: blue", "stroke: CanvasText"},
+                    SwapAuthoredColorCase{
+                        "SystemColorInADarkScheme",
+                        R"svg(fill="blue" style="color-scheme: dark; stroke: CanvasText")svg",
+                        "fill: CanvasText", "stroke: blue"},
+                    SwapAuthoredColorCase{"SystemColorAsFallback",
+                                          R"svg(fill="url(#missing) CanvasText" stroke="blue")svg",
+                                          "fill: blue", "stroke: url(#missing) CanvasText"}),
     [](const testing::TestParamInfo<SwapAuthoredColorCase>& info) { return info.param.name; });
 
 TEST(EditorShellTest, FillStrokeSwapAppearanceDoesNotTrackWorkerBusyState) {
