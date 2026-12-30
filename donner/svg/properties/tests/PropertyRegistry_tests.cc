@@ -292,7 +292,6 @@ TEST(PropertyRegistry, SupportedPropertyNamesAddTheNamesOfOtherSystems) {
   EXPECT_THAT(PropertyRegistry::supportedPropertyNames(), testing::ElementsAreArray(expected));
 }
 
-/// Scripts get one accessor for each name, so a name must not be in two of the lists.
 /// Names of the stored values that a property sets.
 std::set<std::string_view> ValuesSetBy(std::string_view name) {
   PropertyRegistry registry;
@@ -331,6 +330,7 @@ TEST(PropertyRegistry, LonghandsOfAShorthandSetItsValues) {
   }
 }
 
+/// Scripts get one accessor for each name, so a name must not be in two of the lists.
 TEST(PropertyRegistry, SupportedPropertyNamesAreUnique) {
   const auto names = PropertyRegistry::supportedPropertyNames();
   const auto duplicate = std::ranges::adjacent_find(names);
