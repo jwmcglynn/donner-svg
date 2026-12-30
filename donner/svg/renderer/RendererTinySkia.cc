@@ -4287,8 +4287,6 @@ std::optional<tiny_skia::Paint> RendererTinySkia::resolveSpanFillPaint(
   return textFillPaint;
 }
 
-#endif  // DONNER_TEXT_ENABLED
-
 namespace {
 
 bool IsRunMaskedOut(std::size_t runIndex, std::span<const std::uint8_t> mask) {
@@ -4403,6 +4401,8 @@ void DrawTinyTextEmphasis(const TextRun& run,
 }
 
 }  // namespace
+
+#endif  // DONNER_TEXT_ENABLED
 
 void RendererTinySkia::drawText(Registry& registry, const components::ComputedTextComponent& text,
                                 const TextParams& params) {
