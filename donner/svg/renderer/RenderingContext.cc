@@ -4585,6 +4585,13 @@ bool HasTextOfDescendants(EntityHandle textRoot) {
          });
 }
 
+/// Whether \p entity has the computed value `pointer-events: bounding-box`.
+bool UsesBoundingBoxForPointerEvents(Registry& registry, Entity entity) {
+  ParseWarningSink sink = ParseWarningSink::Disabled();
+  const auto& style = StyleSystem().computeStyle(EntityHandle(registry, entity), sink);
+  return style.properties()->pointerEvents.get().value() == PointerEvents::BoundingBox;
+}
+
 /// Whether text owned by \p entity can receive pointer events, if it has the paint for them.
 bool CanReceivePointerEvents(Registry& registry, Entity entity) {
   ParseWarningSink sink = ParseWarningSink::Disabled();
@@ -4594,6 +4601,20 @@ bool CanReceivePointerEvents(Registry& registry, Entity entity) {
          (pointerEvents == PointerEvents::BoundingBox ||
           !configFromPointerEvents(pointerEvents).requireVisible ||
           style.properties()->visibility.get().value() == Visibility::Visible);
+}
+
+/// Whether any element of the `<use>` instance of a text can receive pointer events.
+bool InstanceCanReceivePointerEvents(Registry& registry, const ComputedTextComponent& text,
+                                     const TextStyleContext& styles) {
+  return std::ranges::any_of(text.spans,
+                             [&](const auto& span) {
+                               const Entity content = styles.styleEntityFor(span.sourceEntity);
+                               return content != entt::null &&
+                                      CanReceivePointerEvents(registry, content);
+                             }) ||
+         std::ranges::any_of(styles.entities | std::views::values, [&](Entity element) {
+           return UsesBoundingBoxForPointerEvents(registry, element);
+         });
 }
 
 /// Whether text owned by \p entity receives pointer events under its own computed style.
@@ -4678,38 +4699,40 @@ bool TextBoundingBoxContains(Registry& registry, Entity entity, EntityHandle tex
                                         .transformPosition(point));
 }
 
-/// Get the element that \p textHit can hit, or `entt::null`. This is the element that owns the
-/// character. With `pointer-events="bounding-box"`, it can be an ancestor, because the spacing
-/// after the last character of an element is not in the bounding box of the element.
-/// @param registry Document registry. @param textHit Hit to look up.
+/// Get the first element that \p filter accepts, or `entt::null`.
+/// @param registry Document registry. @param filter Filter for the point.
+/// @param hits Characters at the point, topmost first.
+/// @param boxes Elements whose bounding box has the point, topmost first.
 /// @param instanceStyles Style mapping of a rendered `<use>` instance; null for authored text.
-Entity ElementOfTextHit(Registry& registry, const TextEngine::TextHit& textHit,
-                        const TextStyleContext* instanceStyles) {
+Entity FirstElementHit(Registry& registry, TextHitFilter& filter,
+                       std::span<const TextEngine::TextHit> hits, std::span<const Entity> boxes,
+                       const TextStyleContext* instanceStyles) {
   const auto rendered = [&](Entity source) {
-    return instanceStyles != nullptr && source != entt::null
-               ? instanceStyles->styleEntityFor(source)
-               : source;
+    return instanceStyles != nullptr ? instanceStyles->styleEntityFor(source) : source;
   };
-  const auto usesBoundingBox = [&](Entity element) {
-    ParseWarningSink sink = ParseWarningSink::Disabled();
-    return element != entt::null && StyleSystem()
-                                            .computeStyle(EntityHandle(registry, element), sink)
-                                            .properties()
-                                            ->pointerEvents.get()
-                                            .value() == PointerEvents::BoundingBox;
-  };
-  const Entity owner = rendered(textHit.source);
-  if (!usesBoundingBox(owner)) {
-    return owner;
+  for (const TextEngine::TextHit& hit : hits) {
+    const Entity content = rendered(hit.source);
+    if (filter.accepts(content, hit.pseudoStyle.get()) &&
+        !(hit.onlyInSpacing && UsesBoundingBoxForPointerEvents(registry, content))) {
+      return content;
+    }
   }
-  const Entity boundsOwner = rendered(textHit.boundsOwner);
-  return usesBoundingBox(boundsOwner) ? boundsOwner : Entity(entt::null);
+  // SPEC: SVG 2 section 15.6, The 'pointer-events' property: with `bounding-box`, an element is hit
+  // in its whole bounding box, so also between its characters.
+  for (const Entity source : boxes) {
+    const Entity element = rendered(source);
+    if (filter.accepts(element, nullptr) && UsesBoundingBoxForPointerEvents(registry, element)) {
+      return element;
+    }
+  }
+  return entt::null;
 }
 
-/// Find the topmost character cell at a point whose element receives pointer events there.
+/// Find the topmost element of a text that receives pointer events at a point: an element that owns
+/// a character there, or else one with `pointer-events: bounding-box` whose box has the point.
 /// @param registry Document registry. @param entity Rendered entity of the text.
 /// @param textRoot The authored `<text>`. @param point Point in document coordinates.
-/// @return The element that owns the character, in the tree of \p entity, or `entt::null`. Clips of
+/// @return The element, in the tree of \p entity, or `entt::null`. Clips of
 ///   \p entity and its ancestors are not tested.
 Entity FindTextContent(Registry& registry, Entity entity, EntityHandle textRoot,
                        const Vector2d& point) {
@@ -4723,10 +4746,7 @@ Entity FindTextContent(Registry& registry, Entity entity, EntityHandle textRoot,
     instanceStyles = BuildShadowTextStyleContext(registry, entity, *text);
     // INVARIANT: The text of a `<use>` instance is laid out for each hit test, so skip text that
     // cannot be hit anywhere.
-    if (!instanceStyles || std::ranges::none_of(text->spans, [&](const auto& span) {
-          const Entity content = instanceStyles->styleEntityFor(span.sourceEntity);
-          return content != entt::null && CanReceivePointerEvents(registry, content);
-        })) {
+    if (!instanceStyles || !InstanceCanReceivePointerEvents(registry, *text, *instanceStyles)) {
       return entt::null;
     }
   }
@@ -4736,27 +4756,17 @@ Entity FindTextContent(Registry& registry, Entity entity, EntityHandle textRoot,
   const Transform2d entityFromDocumentTransform =
       LayoutSystem().getEntityFromWorldTransform(EntityHandle(registry, entity)).inverse();
   TextHitFilter filter(registry, entity, point);
-  for (const TextEngine::TextHit& textHit : textEngine->textSourcesAtPosition(
-           textRoot, entityFromDocumentTransform.transformPosition(point),
-           instanceStyles ? &*instanceStyles : nullptr)) {
-    const Entity content =
-        ElementOfTextHit(registry, textHit, instanceStyles ? &*instanceStyles : nullptr);
-    if (filter.accepts(content, textHit.pseudoStyle.get())) {
-      return content;
-    }
-  }
-  return entt::null;
+  std::vector<Entity> boxes;
+  const std::vector<TextEngine::TextHit> hits = textEngine->textSourcesAtPosition(
+      textRoot, entityFromDocumentTransform.transformPosition(point),
+      instanceStyles ? &*instanceStyles : nullptr, TextEngine::kMaximumCellHitTestWork, &boxes);
+  return FirstElementHit(registry, filter, hits, boxes,
+                         instanceStyles ? &*instanceStyles : nullptr);
 }
 
 /// Whether the `<text>` rendered by \p entity is hit at \p point under the pointer-events rules.
 bool TextIsHit(Registry& registry, Entity entity, EntityHandle textRoot, const Vector2d& point,
                HitTestCache& cache) {
-  ParseWarningSink sink = ParseWarningSink::Disabled();
-  const PointerEvents pointerEvents = StyleSystem()
-                                          .computeStyle(EntityHandle(registry, entity), sink)
-                                          .properties()
-                                          ->pointerEvents.get()
-                                          .value();
   if (!CanReceivePointerEvents(registry, entity) && !HasTextOfDescendants(textRoot)) {
     return false;
   }
@@ -4768,7 +4778,7 @@ bool TextIsHit(Registry& registry, Entity entity, EntityHandle textRoot, const V
     return false;
   }
   return FindTextContent(registry, entity, textRoot, point) != entt::null ||
-         (pointerEvents == PointerEvents::BoundingBox &&
+         (UsesBoundingBoxForPointerEvents(registry, entity) &&
           TextBoundingBoxContains(registry, entity, textRoot, point));
 }
 

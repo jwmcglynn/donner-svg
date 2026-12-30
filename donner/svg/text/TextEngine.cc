@@ -15173,43 +15173,48 @@ bool IsInCharacterOfRun(const TextEngine& engine, const TextRun& run, const Vect
              });
 }
 
-/// Returns the nearest of \p source and its ancestors in the text that has \p point in its object
-/// bounding box, or `entt::null`.
-Entity NearestObjectBoundsAt(EntityHandle textRoot, Entity source,
-                             const components::ComputedTextGeometryComponent& geometry,
-                             const Vector2d& point) {
-  // WORKAROUND: Vertical text has no object bounding box (#3863), so all of its spacing counts.
-  // Remove this when that issue is fixed.
-  if (!geometry.objectBoundsByEntity.contains(source)) {
-    return source;
-  }
-  for (Entity current = source; current != entt::null;
-       current = textRoot.registry()->get<donner::components::TreeComponent>(current).parent()) {
-    const auto bounds = geometry.objectBoundsByEntity.find(current);
-    if (bounds != geometry.objectBoundsByEntity.end() && bounds->second.contains(point)) {
-      return current;
-    }
-    if (current == textRoot.entity()) {
-      break;
-    }
-  }
-  return entt::null;
-}
-
 /// Returns the hit at \p point for the text of the layout run \p owner.
-/// @param engine Engine that laid out the text. @param textRoot Root of the text.
-/// @param geometry Geometry of the text. @param owner Index of the run that owns the characters.
-/// @param run Run with their glyphs. @param point Point in text-local space.
-TextEngine::TextHit TextHitOfRun(const TextEngine& engine, EntityHandle textRoot,
+/// @param engine Engine that laid out the text. @param geometry Geometry of the text.
+/// @param owner Index of the run that owns the characters. @param run Run with their glyphs.
+/// @param point Point in text-local space.
+TextEngine::TextHit TextHitOfRun(const TextEngine& engine,
                                  const components::ComputedTextGeometryComponent& geometry,
                                  std::size_t owner, const TextRun& run, const Vector2d& point) {
   const Entity source = geometry.sourceEntityByRun[owner];
+  // WORKAROUND: Vertical text has no object bounding box (#3863), so its spacing counts as part of
+  // the characters. Remove this when that issue is fixed.
+  const bool hasBox = geometry.objectBoundsByEntity.contains(source);
   return {.source = source,
           .pseudoStyle =
               owner < geometry.pseudoStyleByRun.size() ? geometry.pseudoStyleByRun[owner] : nullptr,
-          .boundsOwner = IsInCharacterOfRun(engine, run, point)
-                             ? source
-                             : NearestObjectBoundsAt(textRoot, source, geometry, point)};
+          .onlyInSpacing = hasBox && !IsInCharacterOfRun(engine, run, point)};
+}
+
+/// Returns the elements of the text \p textRoot that have \p point in their object bounding box,
+/// topmost first. An element is above its ancestors and the siblings before it.
+std::vector<Entity> ObjectBoundsAt(EntityHandle textRoot,
+                                   const components::ComputedTextGeometryComponent& geometry,
+                                   const Vector2d& point) {
+  std::vector<Entity> result;
+  std::vector<Entity> pending{textRoot.entity()};
+  while (!pending.empty()) {
+    const Entity entity = pending.back();
+    pending.pop_back();
+    const auto bounds = geometry.objectBoundsByEntity.find(entity);
+    // INVARIANT: The box of an element contains the boxes of its descendants.
+    if (bounds == geometry.objectBoundsByEntity.end() || !bounds->second.contains(point)) {
+      continue;
+    }
+    result.push_back(entity);
+    const auto& registry = *textRoot.registry();
+    for (Entity child = registry.get<donner::components::TreeComponent>(entity).lastChild();
+         child != entt::null;
+         child = registry.get<donner::components::TreeComponent>(child).previousSibling()) {
+      pending.push_back(child);
+    }
+  }
+  std::ranges::reverse(result);
+  return result;
 }
 
 /// Returns the bounds of each cell of the layout run \p run if it is on a stretched path.
@@ -15220,13 +15225,55 @@ std::span<const std::optional<Box2d>> StretchedCellBoundsOfRun(
                                                    : std::span<const std::optional<Box2d>>();
 }
 
+/// Returns the hit for each run of a text that has a cell at a point, topmost first.
+/// @param engine Engine that laid out the text. @param geometry Geometry of the text.
+/// @param point Point in text-local space.
+/// @param maximumWork Limit on the path commands of the warped cells.
+/// @param[out] outComplete Whether every cell was examined.
+std::vector<TextEngine::TextHit> FindTextHits(
+    const TextEngine& engine, const components::ComputedTextGeometryComponent& geometry,
+    const Vector2d& point, std::size_t maximumWork, bool& outComplete) {
+  outComplete = true;
+  std::vector<TextEngine::TextHit> result;
+  if (!geometry.characterHitBounds || !geometry.characterHitBounds->contains(point)) {
+    return result;
+  }
+  // INVARIANT: Layout runs are in paint order. Scanning from the last one reports the topmost text
+  // first.
+  CharacterCellHitTester tester(engine, point, maximumWork);
+  for (std::size_t i = std::min(geometry.runs.size(), geometry.sourceEntityByRun.size());
+       i-- > 0;) {
+    const TextRun& run = geometry.runs[i];
+    std::size_t clusterEnd = std::numeric_limits<std::size_t>::max();
+    std::optional<std::size_t> sharedClusterOwner;
+    if (const std::span<const SharedClusterPart> parts = SharedClusterOfRun(geometry, i);
+        !parts.empty()) {
+      clusterEnd = parts.front().clusterStart;
+      sharedClusterOwner = SharedClusterOwnerAt(engine, run, parts, point);
+    }
+    if (sharedClusterOwner) {
+      result.push_back(TextHitOfRun(engine, geometry, *sharedClusterOwner, run, point));
+    }
+    if (sharedClusterOwner != i &&
+        tester.runContainsPoint(run, StretchedCellBoundsOfRun(geometry, i), clusterEnd)) {
+      result.push_back(TextHitOfRun(engine, geometry, i, run, point));
+    }
+    // INVARIANT: A cell that was not examined may cover the text below it, so an incomplete search
+    // reports nothing further.
+    if (tester.exhausted()) {
+      outComplete = false;
+      break;
+    }
+  }
+  return result;
+}
+
 }  // namespace
 
 std::vector<TextEngine::TextHit> TextEngine::textSourcesAtPosition(
     EntityHandle handle, const Vector2d& point, const TextStyleContext* styleContext,
-    std::size_t maximumWork) const {
+    std::size_t maximumWork, std::vector<Entity>* outBoxes) const {
   const EntityHandle textRoot(registry_, findTextRootEntity(handle));
-  std::vector<TextHit> result;
   components::ComputedTextGeometryComponent occurrence;
   if (styleContext != nullptr) {
     std::vector<TextRun> runs;
@@ -15236,34 +15283,10 @@ std::vector<TextEngine::TextHit> TextEngine::textSourcesAtPosition(
   }
   const components::ComputedTextGeometryComponent& geometry =
       styleContext != nullptr ? occurrence : ensureComputedTextGeometryComponent(handle);
-  if (!geometry.characterHitBounds || !geometry.characterHitBounds->contains(point)) {
-    return result;
-  }
-  // INVARIANT: Layout runs are in paint order. Scanning from the last one reports the topmost text
-  // first.
-  CharacterCellHitTester tester(*this, point, maximumWork);
-  for (std::size_t i = std::min(geometry.runs.size(), geometry.sourceEntityByRun.size());
-       i-- > 0;) {
-    const TextRun& run = geometry.runs[i];
-    std::size_t clusterEnd = std::numeric_limits<std::size_t>::max();
-    std::optional<std::size_t> sharedClusterOwner;
-    if (const std::span<const SharedClusterPart> parts = SharedClusterOfRun(geometry, i);
-        !parts.empty()) {
-      clusterEnd = parts.front().clusterStart;
-      sharedClusterOwner = SharedClusterOwnerAt(*this, run, parts, point);
-    }
-    if (sharedClusterOwner) {
-      result.push_back(TextHitOfRun(*this, textRoot, geometry, *sharedClusterOwner, run, point));
-    }
-    if (sharedClusterOwner != i &&
-        tester.runContainsPoint(run, StretchedCellBoundsOfRun(geometry, i), clusterEnd)) {
-      result.push_back(TextHitOfRun(*this, textRoot, geometry, i, run, point));
-    }
-    // INVARIANT: A cell that was not examined may cover the text below it, so an incomplete search
-    // reports nothing further.
-    if (tester.exhausted()) {
-      break;
-    }
+  bool complete = false;
+  std::vector<TextHit> result = FindTextHits(*this, geometry, point, maximumWork, complete);
+  if (outBoxes != nullptr) {
+    *outBoxes = complete ? ObjectBoundsAt(textRoot, geometry, point) : std::vector<Entity>();
   }
   return result;
 }

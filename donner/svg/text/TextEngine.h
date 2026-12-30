@@ -419,10 +419,9 @@ public:
     /// Style that a `::first-line` or `::first-letter` rule gives the characters, or null if they
     /// have the style of their element.
     std::shared_ptr<const PropertyRegistry> pseudoStyle;
-    /// The element to test for `pointer-events="bounding-box"`: \ref source if the point is in one
-    /// of its characters. In the spacing after one, it is the nearest of \ref source and its
-    /// ancestors with the point in its object bounding box, or null.
-    Entity boundsOwner = entt::null;
+    /// Whether the point is only in the spacing after a character, which is not always in the
+    /// object bounding box of \ref source. False if \ref source has no box.
+    bool onlyInSpacing = false;
   };
 
   /// Return the elements whose own text has a character cell at a point, topmost first. A cell
@@ -438,10 +437,14 @@ public:
   /// @param point Point in the text root's local coordinates.
   /// @param styleContext Style mapping of a rendered `<use>` instance; null for authored text.
   /// @param maximumWork Limit on the path commands of the warped cells.
+  /// @param[out] outBoxes If not null, receives the authored elements of the text, its root
+  ///   included, that have the point in their object bounding box, topmost first. Empty if the
+  ///   search reached its limit.
   /// @return One entry for each text span found at \p point.
-  std::vector<TextHit> textSourcesAtPosition(
-      EntityHandle handle, const Vector2d& point, const TextStyleContext* styleContext = nullptr,
-      std::size_t maximumWork = kMaximumCellHitTestWork) const;
+  std::vector<TextHit> textSourcesAtPosition(EntityHandle handle, const Vector2d& point,
+                                             const TextStyleContext* styleContext = nullptr,
+                                             std::size_t maximumWork = kMaximumCellHitTestWork,
+                                             std::vector<Entity>* outBoxes = nullptr) const;
 
   /// Default work limit of \ref textSourcesAtPosition.
   static constexpr std::size_t kMaximumCellHitTestWork = 4096;
