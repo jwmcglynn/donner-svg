@@ -708,6 +708,10 @@ private:
   /// Tells the renderer that a pattern cannot be placed, or that a text is not drawn, so a mask
   /// that lost it hides its content.
   void recordLostContent();
+
+  /// Calls \ref recordLostContent if a limit refused the content of a pattern, mask or marker.
+  /// @param refused Whether a limit refused it.
+  void recordRefusedContent(bool refused);
   /// Surface-space bounds that a paint of an element can reach in a full draw of the frame.
   struct PaintBounds {
     Box2d box;      ///< The bounds.

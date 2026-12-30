@@ -6256,9 +6256,7 @@ int RendererDriver::renderMask(RenderingInstanceView& view, Registry& registry,
                          instance.worldFromEntityTransform, mc->maskContentUnits);
     }
     PushMaskWithColorSpace(renderer_, maskBounds, maskType, colorInterpolation);
-    if (m->contentRefused) {
-      recordLostContent();
-    }
+    recordRefusedContent(m->contentRefused);
 
     const Transform2d savedSurfaceFromCanvas = surfaceFromCanvasTransform_;
     surfaceFromCanvasTransform_ = instance.worldFromEntityTransform * surfaceFromCanvasTransform_;
@@ -6364,6 +6362,12 @@ bool RendererDriver::admitPatternTile(const components::ComputedPatternComponent
   return !isEmpty;
 }
 
+void RendererDriver::recordRefusedContent(bool refused) {
+  if (refused) {
+    recordLostContent();
+  }
+}
+
 void RendererDriver::recordLostContent() {
   renderer_.recordLostContent();
 }
@@ -6451,9 +6455,7 @@ void RendererDriver::renderPattern(RenderingInstanceView& view, Registry& regist
                                    const components::PaintResolvedReference& refIn, bool forStroke,
                                    std::optional<std::uint64_t> spanSlot) {
   if (!refIn.subtreeInfo) {
-    if (refIn.contentRefused) {
-      recordLostContent();
-    }
+    recordRefusedContent(refIn.contentRefused);
     return;
   }
 
@@ -7094,8 +7096,8 @@ void RendererDriver::drawMarker(RenderingInstanceView& view, Registry& registry,
     traverseRange(view, registry, marker.subtreeInfo->firstRenderedEntity,
                   marker.subtreeInfo->lastRenderedEntity);
     view.restore(savedPosition);
-  } else if (marker.contentRefused) {
-    recordLostContent();
+  } else {
+    recordRefusedContent(marker.contentRefused);
   }
 
   if (needsClip) {
