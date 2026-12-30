@@ -229,7 +229,8 @@ public:
    * hold, such as U+0000. The DOM accepts such text.
    *
    * @param text Text content to append, not escaped.
-   * @return An error if the text cannot be appended. The element and the source are then unchanged.
+   * @return `OperationError` if the text cannot be appended. The element and the source are then
+   * unchanged.
    */
   Expected<void, DomError> appendText(std::string_view text);
 
