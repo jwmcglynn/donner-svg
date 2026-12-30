@@ -192,4 +192,29 @@ TEST_F(SandboxedFileResourceLoaderTests, RejectsResourceLargerThanConfiguredLimi
               testing::VariantWith<ResourceLoaderError>(ResourceLoaderError::TooLarge));
 }
 
+TEST_F(SandboxedFileResourceLoaderTests, LoadsLocalFileUrlAndRejectsUnsafeFileUrls) {
+  createTestFileUnder(root_, "my cursor.txt");
+  const auto prefixSibling = root_.parent_path() / "root-file-url";
+  std::filesystem::create_directories(prefixSibling);
+  createTestFileUnder(prefixSibling, "secret.txt");
+
+  SandboxedFileResourceLoader loader(root_, root_ / "doc.svg");
+  const std::string rootGeneric = std::filesystem::canonical(root_).generic_string();
+  const std::string prefix = rootGeneric.starts_with('/') ? "file://" : "file:///";
+  EXPECT_THAT(loader.fetchExternalResource(prefix + rootGeneric + "/my%20cursor.txt"),
+              testing::VariantWith<std::vector<uint8_t>>(testing::ElementsAreArray("test")));
+
+  for (const std::string& badUrl : {
+           "file://evil.example" + rootGeneric + "/my%20cursor.txt",
+           prefix + rootGeneric + "/%2e%2e/root-file-url/secret.txt",
+           prefix + rootGeneric + "/my%00cursor.txt",
+           prefix + rootGeneric + "/my%20cursor.txt?query=1",
+           prefix + rootGeneric + "/my%20cursor.txt#frag",
+       }) {
+    SCOPED_TRACE(badUrl);
+    EXPECT_THAT(loader.fetchExternalResource(badUrl),
+                testing::VariantWith<ResourceLoaderError>(ResourceLoaderError::SandboxViolation));
+  }
+}
+
 }  // namespace donner::svg

@@ -1,12 +1,16 @@
 #include "donner/svg/DonnerController.h"
 
+#include <string>
 #include <unordered_map>
 #include <unordered_set>
 
+#include "donner/base/encoding/UrlDecode.h"
 #include "donner/base/xml/components/TreeComponent.h"
 #include "donner/svg/components/NodeLifetimeComponent.h"
 #include "donner/svg/components/RenderingInstanceComponent.h"
+#include "donner/svg/components/SVGDocumentContext.h"
 #include "donner/svg/components/layout/LayoutSystem.h"
+#include "donner/svg/components/resources/ResourceManagerContext.h"
 #include "donner/svg/components/shadow/ComputedShadowTreeComponent.h"
 #include "donner/svg/components/shadow/ShadowEntityComponent.h"
 #include "donner/svg/components/shape/ComputedPathComponent.h"
@@ -14,6 +18,8 @@
 #include "donner/svg/components/style/StyleSystem.h"
 #include "donner/svg/components/text/ComputedTextComponent.h"
 #include "donner/svg/renderer/RenderingContext.h"
+#include "donner/svg/resources/NullResourceLoader.h"
+#include "donner/svg/resources/UrlReference.h"
 #include "donner/svg/text/TextEngine.h"
 
 namespace donner::svg {
@@ -266,6 +272,39 @@ std::vector<SVGGraphicsElement> DonnerController::findAllIntersecting(const Vect
   return results;
 }
 
+namespace {
+
+Cursor ResolveCursorUrls(Cursor cursor, const Registry& registry) {
+  const auto* docContext = registry.ctx().find<const components::SVGDocumentContext>();
+  if (docContext == nullptr || docContext->documentUrl.empty()) {
+    return cursor;
+  }
+  const std::string_view documentUrl(docContext->documentUrl);
+  const std::optional<std::string_view> base =
+      documentUrl.size() <= kMaximumDocumentUrlBytes && IsHierarchicalUrl(documentUrl)
+          ? std::optional<std::string_view>(documentUrl)
+          : std::nullopt;
+  const auto resolveOne = [base](const RcString& url) {
+    std::string storage;
+    const std::string_view stripped = StripUrlWhitespace(std::string_view(url), storage);
+    return stripped.empty() ? RcString()
+                            : RcString(ResolveUrlReference(base, stripped).value_or(""));
+  };
+  for (CursorImage& image : cursor.images) {
+    if (!image.url.empty()) {
+      image.url = resolveOne(image.url);
+    }
+    for (CursorImageSetOption& option : image.imageSet) {
+      if (!option.url.empty()) {
+        option.url = resolveOne(option.url);
+      }
+    }
+  }
+  return cursor;
+}
+
+}  // namespace
+
 std::optional<Cursor> DonnerController::cursorAt(const Vector2d& point) {
   DocumentWriteAccess access = document_.writeAccess();
   Registry& registry = access.registry();
@@ -277,7 +316,39 @@ std::optional<Cursor> DonnerController::cursorAt(const Vector2d& point) {
   ParseWarningSink disabledSink = ParseWarningSink::Disabled();
   const components::ComputedStyleComponent& style =
       components::StyleSystem().computeStyle(EntityHandle(registry, entity), disabledSink);
-  return style.properties()->cursor.get().value();
+  return ResolveCursorUrls(style.properties()->cursor.get().value(), registry);
+}
+
+std::optional<ResolvedCursor> DonnerController::resolveCursorAt(const Vector2d& point,
+                                                                CursorLoaderOptions options) {
+  std::optional<Cursor> cursor;
+  std::shared_ptr<ResourceLoaderInterface> loader;
+  {
+    DocumentWriteAccess access = document_.writeAccess();
+    Registry& registry = access.registry();
+    const Entity entity = components::RenderingContext(registry).findIntersecting(point);
+    if (entity == entt::null) {
+      return std::nullopt;
+    }
+
+    ParseWarningSink disabledSink = ParseWarningSink::Disabled();
+    const components::ComputedStyleComponent& style =
+        components::StyleSystem().computeStyle(EntityHandle(registry, entity), disabledSink);
+    cursor = ResolveCursorUrls(style.properties()->cursor.get().value(), registry);
+
+    if (const auto* resources = registry.ctx().find<components::ResourceManagerContext>()) {
+      const ProcessingMode mode = resources->processingMode();
+      if (mode == ProcessingMode::SecureStatic || mode == ProcessingMode::SecureAnimated) {
+        options.allowExternalResources = false;
+      }
+      loader = resources->loaderSnapshot();
+    }
+  }
+
+  NullResourceLoader nullLoader;
+  ResourceLoaderInterface& activeLoader =
+      loader ? *loader : static_cast<ResourceLoaderInterface&>(nullLoader);
+  return CursorLoader(activeLoader, std::move(options)).resolve(*cursor);
 }
 
 namespace {
