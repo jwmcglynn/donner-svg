@@ -39,6 +39,7 @@
 #include "donner/svg/SVGUseElement.h"
 #include "donner/svg/components/ComputedClipPathsComponent.h"
 #include "donner/svg/components/DirtyFlagsComponent.h"
+#include "donner/svg/components/DocumentResourceFamilyBudget.h"
 #include "donner/svg/components/ElementTypeComponent.h"
 #include "donner/svg/components/IdComponent.h"
 #include "donner/svg/components/RenderingInstanceComponent.h"
@@ -52,6 +53,7 @@
 #include "donner/svg/components/style/ComputedStyleComponent.h"
 #include "donner/svg/components/style/StyleCascadeMetrics.h"
 #include "donner/svg/components/style/StyleSystem.h"
+#include "donner/svg/components/text/ComputedTextGeometryComponent.h"
 #include "donner/svg/core/FontMetricsProvider.h"
 #include "donner/svg/graph/RecursionGuard.h"
 #include "donner/svg/parser/SVGParser.h"
@@ -4150,6 +4152,42 @@ TEST_F(RenderingContextTest, RenderTreeLimitsThePatternsOfLinesAroundSpansWithAn
     EXPECT_THAT(SpanPatternCounts(document), testing::ElementsAreArray(expected));
     context.invalidateRenderTree();
   }
+}
+
+/// The box of a text is measured once per render tree, however many spans have a pattern line that
+/// needs it.
+TEST_F(RenderingContextTest, PatternLinesOfManySpansMeasureTheTextOnce) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  const auto layoutCalls = [&](int spans) {
+    std::string svg = R"svg(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 200">
+      <clipPath id="all"><rect width="200" height="200"/></clipPath>
+      <path id="curve" d="M8 40C8 0 120 0 120 40" fill="none"/>
+      <pattern id="box" width="0.5" height="0.5"><rect width="2" height="2"/></pattern>
+      <text id="text" y="80" fill="url(#box)" text-decoration="underline"><textPath
+        href="#curve" method="stretch">A</textPath>)svg";
+    for (int i = 0; i < spans; ++i) {
+      svg += "<tspan clip-path='url(#all)' fill='green'>X</tspan>";
+    }
+    SVGDocument document = ParseSVG(svg + "</text></svg>");
+    Registry& registry = document.registry();
+    // Enough to measure one line segment, but not the curve.
+    DocumentResourceFamilyBudget::Limits limits;
+    limits.textPathMeasurementWorkUnits = 2;
+    registry.ctx().get<DocumentResourceFamilyContext>().budget =
+        std::make_shared<DocumentResourceFamilyBudget>(limits);
+    RenderingContext context(registry);
+    context.instantiateRenderTree(false, warningSink_);
+    const auto* geometry = document.querySelector("#text")
+                               ->unsafeEntityHandle()
+                               .try_get<ComputedTextGeometryComponent>();
+    EXPECT_THAT(geometry, testing::Pointee(testing::Field(
+                              &ComputedTextGeometryComponent::retryAfterTextPathWorkRejection,
+                              testing::IsTrue())));
+    return registry.ctx().get<TextEngine>().layoutCallCountForTesting();
+  };
+  const std::size_t few = layoutCalls(2);
+  EXPECT_THAT(few, Gt(0u));
+  EXPECT_THAT(layoutCalls(20), Eq(few));
 }
 
 /// Every public query that measures reused text has its own allowance for pseudo-element styles.
