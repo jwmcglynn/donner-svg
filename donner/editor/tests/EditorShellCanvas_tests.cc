@@ -365,15 +365,19 @@ TEST(EditorShellTest, FilterProgramsArePreparedOnlyWhenAsked) {
     ASSERT_TRUE(shell.valid());
     EXPECT_EQ(window.geodeDevice()->filterEngineIfBuilt(), nullptr)
         << "the worker rendered nothing yet";
-    EXPECT_EQ(window.geodeFramebufferDevice()->filterEngineIfBuilt() != nullptr, prepare);
+    EXPECT_EQ(window.geodeFramebufferDevice()->filterProgramsBuiltForTesting(), prepare);
 
     ASSERT_NO_FATAL_FAILURE(RunIdleFramesToQuiescence(window, shell, 3));
     for (const tests::HangGuard guard;
-         prepare && window.geodeDevice()->filterEngineIfBuilt() == nullptr && guard.active();) {
+         prepare && !window.geodeDevice()->filterProgramsBuiltForTesting() && guard.active();) {
       RunShellFrame(window, shell);
     }
-    EXPECT_EQ(window.geodeDevice()->filterEngineIfBuilt() != nullptr, prepare);
-    EXPECT_EQ(window.geodeFramebufferDevice()->filterEngineIfBuilt() != nullptr, prepare);
+    EXPECT_EQ(window.geodeDevice()->filterProgramsBuiltForTesting(), prepare);
+    EXPECT_EQ(window.geodeFramebufferDevice()->filterProgramsBuiltForTesting(), prepare);
+    if (!prepare) {
+      EXPECT_EQ(window.geodeDevice()->filterEngineIfBuilt(), nullptr);
+      EXPECT_EQ(window.geodeFramebufferDevice()->filterEngineIfBuilt(), nullptr);
+    }
   }
 }
 
@@ -410,8 +414,8 @@ TEST(EditorShellTest, ClosingWhileFilterProgramsAreBuiltIsClean) {
   EXPECT_FALSE(window.geodeDevice()->isDeviceLost());
 
   // The next shell on the window finds the context usable and completes what the first one left.
-  (void)window.geodeDevice()->filterEngine();
-  EXPECT_NE(window.geodeDevice()->filterEngineIfBuilt(), nullptr);
+  while (window.geodeDevice()->buildFilterEngineStep()) {}
+  EXPECT_TRUE(window.geodeDevice()->filterProgramsBuiltForTesting());
   EditorShell next(window, OptionsWithSource(kInitialSvg));
   EXPECT_TRUE(next.valid());
   ASSERT_NO_FATAL_FAILURE(RunIdleFramesToQuiescence(window, next, 1));
