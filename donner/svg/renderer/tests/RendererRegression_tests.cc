@@ -7092,6 +7092,48 @@ TEST_F(RendererRegressionTests, TextSpanOwnPatternPaintsInUseCopiesAndEffectSpan
                                        editor::tests::PixelmatchIdentityParams());
 }
 
+TEST_F(RendererRegressionTests, PatternLineOfASpanWithAClipPathIsTheSameOnEveryDrawPath) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  // The span draws all glyphs of the text, so its instance alone gives the whole picture.
+  const auto body = [](std::string_view spanAttributes) {
+    return SpanPatternDefinitions() +
+           R"svg(<text id="text" x="20" y="120" font-family="Noto Sans" font-size="60"
+                   fill="url(#paint)" stroke="url(#own)" stroke-width="2"
+                   text-decoration="underline"><tspan id="span" fill="green" stroke="none" )svg" +
+           std::string(spanAttributes) + ">Text</tspan></text>";
+  };
+  const std::string clipped = body(R"svg(clip-path="url(#everything)")svg");
+  const RendererBitmap expected = RenderSpanPatternDocument(body(""));
+  AssertVisibleFixture(expected, "span_line_pattern_visible");
+  const auto expectSame = [&](const RendererBitmap& actual, std::string_view label) {
+    editor::tests::CompareBitmapToBitmap(actual, expected, label,
+                                         editor::tests::PixelmatchIdentityParams());
+  };
+  expectSame(RenderSpanPatternDocument(clipped), "span_line_pattern_document");
+  expectSame(RenderSpanPatternDocumentThroughSnapshot(clipped), "span_line_pattern_snapshot");
+
+  SVGDocument document =
+      instantiateSubtree(clipped, parser::SVGParser::Options(), Vector2i(200, 200));
+  RegisterFontsFromDirectoryForTesting(document, ResvgResourceRoot() / "fonts");
+  const std::unique_ptr<RendererInterface> renderer = CreateActiveRendererInstance();
+  RendererDriver driver(*renderer);
+  driver.draw(document);
+  SVGElement text = document.querySelector("#text").value();
+  text.setAttribute("x", "40");
+  driver.draw(document);
+  text.setAttribute("x", "20");
+  driver.draw(document);
+  expectSame(renderer->takeSnapshot(), "span_line_pattern_redraw");
+
+  const Entity span = document.querySelector("#span")->unsafeEntityHandle().entity();
+  RenderViewport viewport;
+  viewport.size = Vector2d(200, 200);
+  const std::unique_ptr<RendererInterface> rangeRenderer = CreateActiveRendererInstance();
+  RendererDriver(*rangeRenderer)
+      .drawEntityRange(document.registry(), span, span, viewport, Transform2d());
+  expectSame(rangeRenderer->takeSnapshot(), "span_line_pattern_range");
+}
+
 TEST_F(RendererRegressionTests, AdjustedTextHasTheLineDistancesOfItsUsedFontSize) {
   DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
   // Noto Sans has an x-height of 0.536em, so `font-size-adjust: 1.072` doubles the font size. A
@@ -18114,12 +18156,12 @@ TEST_F(RendererRegressionTests, MaskWithAnImageThatLosesThePatternOfAUse) {
   }
 }
 
-/// A `<tspan>` with a clip path of its own has no tile for the pattern of a decoration around it,
-/// so the decoration is not painted. It could have hidden something, so a mask counts it as lost.
-/// Only the document of an image has such spans in a mask, because the content of the mask is a
-/// copy in which spans have no effects of their own. The middle of the image is above the
-/// underline.
-TEST_F(RendererRegressionTests, MaskWithAnImageOfADecorationWithoutATileHidesItsContent) {
+/// A `<tspan>` with a clip path of its own has a tile for the pattern of a decoration around it, so
+/// a mask loses nothing. A tile that cannot be drawn is still a loss, because the decoration could
+/// have hidden something. Only the document of an image has such spans in a mask, because the
+/// content of the mask is a copy in which spans have no effects of their own. The middle of the
+/// image is above the underline.
+TEST_F(RendererRegressionTests, MaskWithAnImageOfAPatternDecorationAroundASpanWithAClipPath) {
   DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
   struct Case {
     std::string_view label;
@@ -18129,12 +18171,17 @@ TEST_F(RendererRegressionTests, MaskWithAnImageOfADecorationWithoutATileHidesIts
   };
   constexpr std::string_view kClip = R"svg(clip-path="url(#all)")svg";
   constexpr Case kCases[] = {
-      {"fill_without_a_tile", R"svg(fill="url(#black)")svg", kClip, {0, 0, 0, 0}},
-      {"stroke_without_a_tile",
+      {"fill", R"svg(fill="url(#black)")svg", kClip, {0, 128, 0, 255}},
+      {"stroke",
        R"svg(fill="none" stroke="url(#black)" stroke-width="2")svg",
        kClip,
+       {0, 128, 0, 255}},
+      {"fill_that_cannot_be_drawn", R"svg(fill="url(#large)")svg", kClip, {0, 0, 0, 0}},
+      {"stroke_that_cannot_be_drawn",
+       R"svg(fill="none" stroke="url(#large)" stroke-width="2")svg",
+       kClip,
        {0, 0, 0, 0}},
-      {"fill_with_a_tile", R"svg(fill="url(#black)")svg", "", {0, 128, 0, 255}},
+      {"fill_without_a_clip_path", R"svg(fill="url(#black)")svg", "", {0, 128, 0, 255}},
       {"transparent_fill", R"svg(fill="url(#black)" fill-opacity="0")svg", kClip, {0, 128, 0, 255}},
       {"solid_fill", R"svg(fill="black")svg", kClip, {0, 128, 0, 255}},
   };
@@ -18145,6 +18192,8 @@ TEST_F(RendererRegressionTests, MaskWithAnImageOfADecorationWithoutATileHidesIts
               <clipPath id="all"><rect width="64" height="64"/></clipPath>
               <pattern id="black" width="16" height="16" patternUnits="userSpaceOnUse">
                 <rect width="16" height="16"/></pattern>
+              <pattern id="large" x="1e20" width="1e5" height="64" patternUnits="userSpaceOnUse">
+                <rect x="1e20" width="1e5" height="64"/></pattern>
               <text y="48" font-size="32" text-decoration="underline" )svg" +
         std::string(c.text) + R"svg(><tspan fill="none" stroke="none" )svg" + std::string(c.span) +
         ">MM</tspan></text></svg>";

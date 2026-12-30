@@ -3750,6 +3750,7 @@ donner_cc_test(
     deps = [
         ":decoration_test_scene",
         ":image_comparison_test_fixture",
+        ":renderer_test_backend",
         ":rgba_test_matchers",
         "//donner/editor/tests:bitmap_golden_compare",
         "@com_google_gtest//:gtest_main",
