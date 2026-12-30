@@ -293,6 +293,8 @@ private:
   PdfValue rootValue_;
   std::unordered_map<std::uint32_t, XrefEntry> xref_;
   mutable std::unordered_map<std::uint32_t, PdfObject> objectCache_;
+  mutable std::unordered_set<std::uint32_t> activeObjectLoads_;
+  mutable std::size_t objectLoadDepth_ = 0u;
   mutable std::unordered_set<std::uint32_t> activeObjStreams_;
   mutable std::unordered_set<std::uint32_t> loadedObjStreams_;
   mutable std::size_t loadedObjStreamObjects_ = 0u;

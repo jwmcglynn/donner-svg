@@ -2,6 +2,7 @@
 #include <gtest/gtest.h>
 #include <zlib.h>
 
+#include <cmath>
 #include <cstdint>
 #include <span>
 #include <sstream>
@@ -720,11 +721,100 @@ TEST(AiImportTest, UsesPaintTimeCtmForStrokeConvertsCalRgbAndResolvesIndirectPre
   auto res = ConvertAiToSvg(ToBytes(pdf));
   ASSERT_TRUE(res.has_value()) << res.error();
   EXPECT_THAT(res->svg, HasSubstr("d=\"M0 100 L10 100\" fill=\"none\" stroke=\"#000000\" "
-                                  "stroke-width=\"2\""));
-  EXPECT_THAT(res->svg, HasSubstr("d=\"M0 0 L5 0\" transform=\"matrix(2, 0, 0, -1, 0, 100)\""));
+                                  "stroke-miterlimit=\"10\" stroke-width=\"2\""));
+  EXPECT_THAT(res->svg, HasSubstr("d=\"M0 0 L5 0\" fill=\"none\" stroke=\"#000000\" "
+                                  "stroke-miterlimit=\"10\" stroke-width=\"1\" "
+                                  "transform=\"matrix(2, 0, 0, -1, 0, 100)\""));
   EXPECT_THAT(res->svg, HasSubstr("fill=\"#00ff00\""));
   EXPECT_THAT(res->svg, HasSubstr("fill=\"#ff0000\""));
   EXPECT_THAT(res->svg, HasSubstr("M0 100 L5 100 L5 95 L0 95 Z"));
+}
+
+TEST(AiImportTest, GuardsLengthCyclesNegType2DashBudgetNoneSeparationAndNullContents) {
+  // Cyclic indirect /Length across two objects must fail cleanly instead of recursing forever.
+  const std::string cyclicPdf = BuildClassicPdf({
+      "<< /Type /Catalog /Pages 2 0 R >>",
+      "<< /Type /Pages /Count 1 /Kids [3 0 R] >>",
+      "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Contents 4 0 R >>",
+      "<< /Length 5 0 R >>\nstream\n0 0 1 1 re f\nendstream",
+      "<< /Length 4 0 R >>\nstream\n0 0 1 1 re f\nendstream",
+  });
+  auto cyclicRes = ConvertAiToSvg(ToBytes(cyclicPdf));
+  ASSERT_FALSE(cyclicRes.has_value());
+
+  // Type 2 function allows negative domain inputs for integer exponents without clamping to 0.
+  const std::string type2Pdf = BuildClassicPdf({
+      "<< /Type /Catalog /Pages 2 0 R >>",
+      "<< /Type /Pages /Count 1 /Kids [3 0 R] >>",
+      "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 10 10] >>",
+      "<< /FunctionType 2 /Domain [-1 1] /C0 [0] /C1 [1] /N 2 >>",
+      "<< /FunctionType 2 /Domain [-1 1] /C0 [0] /C1 [1] /N 0.5 >>",
+  });
+  const auto type2Bytes = ToBytes(type2Pdf);
+  auto type2Doc = PdfDocument::Parse(type2Bytes);
+  ASSERT_TRUE(type2Doc.has_value()) << type2Doc.error();
+  auto sqFn = PdfFunction::Parse(*type2Doc, PdfValue{.data = PdfRef{.objNum = 4u, .gen = 0u}});
+  ASSERT_TRUE(sqFn.has_value()) << sqFn.error();
+  const double negIn[1] = {-0.5};
+  EXPECT_DOUBLE_EQ(sqFn->evaluate(negIn, type2Doc->limits())[0], 0.25);
+  auto rootFn = PdfFunction::Parse(*type2Doc, PdfValue{.data = PdfRef{.objNum = 5u, .gen = 0u}});
+  ASSERT_TRUE(rootFn.has_value()) << rootFn.error();
+  EXPECT_TRUE(std::isfinite(rootFn->evaluate(negIn, type2Doc->limits())[0]));
+
+  // /Separation /None suppresses fill and stroke regardless of alternate/tint transform.
+  const std::string noneContent =
+      "/NoInk cs 1 scn 0 0 10 10 re f\n"
+      "/NoInk CS 1 SCN 0 0 10 10 re S\n";
+  const std::string nonePdf = BuildClassicPdf({
+      "<< /Type /Catalog /Pages 2 0 R >>",
+      "<< /Type /Pages /Count 1 /Kids [3 0 R] >>",
+      "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] "
+      "/Resources << /ColorSpace << /NoInk 5 0 R >> >> /Contents 4 0 R >>",
+      MakeStreamObj("", noneContent),
+      "[/Separation /None /DeviceRGB << /FunctionType 2 /Domain [0 1] "
+      "/C0 [1 0 0] /C1 [1 0 0] /N 1 >>]",
+  });
+  auto noneRes = ConvertAiToSvg(ToBytes(nonePdf));
+  ASSERT_TRUE(noneRes.has_value()) << noneRes.error();
+  EXPECT_THAT(noneRes->svg, Not(HasSubstr("#ff0000")));
+  EXPECT_THAT(noneRes->svg, Not(HasSubstr("<path")));
+
+  // Explicit /Contents null (direct and indirect) represents an empty blank page.
+  const std::string nullDirect = BuildClassicPdf({
+      "<< /Type /Catalog /Pages 2 0 R >>",
+      "<< /Type /Pages /Count 1 /Kids [3 0 R] >>",
+      "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 50 50] /Contents null >>",
+  });
+  auto nullDirectRes = ConvertAiToSvg(ToBytes(nullDirect));
+  ASSERT_TRUE(nullDirectRes.has_value()) << nullDirectRes.error();
+  EXPECT_THAT(nullDirectRes->svg, Not(HasSubstr("<path")));
+
+  const std::string nullIndirect = BuildClassicPdf({
+      "<< /Type /Catalog /Pages 2 0 R >>",
+      "<< /Type /Pages /Count 1 /Kids [3 0 R] >>",
+      "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 50 50] /Contents 4 0 R >>",
+      "null",
+  });
+  auto nullIndirectRes = ConvertAiToSvg(ToBytes(nullIndirect));
+  ASSERT_TRUE(nullIndirectRes.has_value()) << nullIndirectRes.error();
+  EXPECT_THAT(nullIndirectRes->svg, Not(HasSubstr("<path")));
+
+  // Repeated dash array enforces maxSvgOutputBytes during emission.
+  std::string dashContent = "[1 2 3 4 5 6 7 8 9 10] 0 d\n";
+  for (int i = 0; i < 20; ++i) {
+    dashContent += "0 0 m 10 10 l S\n";
+  }
+  const std::string dashPdf = BuildClassicPdf({
+      "<< /Type /Catalog /Pages 2 0 R >>",
+      "<< /Type /Pages /Count 1 /Kids [3 0 R] >>",
+      "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Contents 4 0 R >>",
+      MakeStreamObj("", dashContent),
+  });
+  AiImportLimits tightSvg;
+  tightSvg.maxSvgOutputBytes = 400u;
+  auto dashRes = ConvertAiToSvg(ToBytes(dashPdf), tightSvg);
+  ASSERT_FALSE(dashRes.has_value());
+  EXPECT_EQ(dashRes.error().code, AiImportErrorCode::LimitExceeded);
 }
 
 }  // namespace

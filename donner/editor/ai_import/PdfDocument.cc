@@ -975,6 +975,49 @@ struct NodeGuard {
   }
 };
 
+struct ActiveLoadGuard {
+  std::unordered_set<std::uint32_t>* active = nullptr;
+  std::size_t* depth = nullptr;
+  std::uint32_t id = 0u;
+  ActiveLoadGuard() = default;
+  ActiveLoadGuard(const ActiveLoadGuard&) = delete;
+  ActiveLoadGuard& operator=(const ActiveLoadGuard&) = delete;
+  ActiveLoadGuard(ActiveLoadGuard&& other) noexcept
+      : active(other.active), depth(other.depth), id(other.id) {
+    other.active = nullptr;
+    other.depth = nullptr;
+    other.id = 0u;
+  }
+  ActiveLoadGuard& operator=(ActiveLoadGuard&&) = delete;
+  ~ActiveLoadGuard() {
+    if (depth != nullptr) {
+      --(*depth);
+    }
+    if (active != nullptr && id != 0u) {
+      active->erase(id);
+    }
+  }
+};
+
+Expected<ActiveLoadGuard, AiImportError> EnterActiveObjectLoad(
+    std::unordered_set<std::uint32_t>* active, std::size_t* depth, std::uint32_t objNum,
+    std::size_t maxDepth, std::size_t offset) {
+  if (*depth >= maxDepth) {
+    return Unexpected(AiImportError{AiImportErrorCode::LimitExceeded,
+                                    "Indirect object loading depth exceeds limit", offset});
+  }
+  if (objNum != 0u && !active->insert(objNum).second) {
+    return Unexpected(AiImportError{AiImportErrorCode::MalformedPdf,
+                                    "Cyclic indirect object dependency detected", offset});
+  }
+  ++(*depth);
+  ActiveLoadGuard guard;
+  guard.active = active;
+  guard.depth = depth;
+  guard.id = objNum;
+  return guard;
+}
+
 }  // namespace
 
 const PdfValue* PdfDict::find(std::string_view key) const UTILS_LIFETIME_BOUND {
@@ -1447,6 +1490,11 @@ Expected<const PdfObject*, AiImportError> PdfDocument::parseIndirectObjectAt(
   auto objNum = ReadIndirectObjectHeader(bytes_, &pos, expectedObjNum, offset, limits_);
   if (!objNum) {
     return Unexpected(objNum.error());
+  }
+  auto loadGuard = EnterActiveObjectLoad(&activeObjectLoads_, &objectLoadDepth_, *objNum,
+                                         limits_.maxIndirectRefDepth, offset);
+  if (!loadGuard) {
+    return Unexpected(loadGuard.error());
   }
   auto value = ParsePdfValueAt(bytes_, &pos, limits_);
   if (!value) {

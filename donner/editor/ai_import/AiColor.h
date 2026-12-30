@@ -126,6 +126,7 @@ struct AiColorSpace {
   std::vector<AiColorSpace> alternate;     //!< Base/alternate space (size 0 or 1).
   int hival = 0;                           //!< Max index for Indexed space.
   std::vector<uint8_t> lookup;             //!< Lookup table bytes for Indexed space.
+  bool isNoneSeparation = false;           //!< True for `/Separation /None`.
 };
 
 /// Resolve a PDF color-space specification (name, array, or indirect reference).

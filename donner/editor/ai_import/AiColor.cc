@@ -870,6 +870,11 @@ Expected<AiColorSpace, AiImportError> ParseCalColorSpace(const PdfDocument& doc,
   return cs;
 }
 
+bool IsNoneSeparationName(const PdfDocument& doc, const PdfValue& spec) {
+  auto nameVal = doc.resolve(spec);
+  return nameVal && nameVal->asName() != nullptr && *nameVal->asName() == "None";
+}
+
 Expected<AiColorSpace, AiImportError> ParseTintColorSpace(const PdfDocument& doc,
                                                           const PdfArray& arr,
                                                           const PdfDict& resources, bool isDeviceN,
@@ -879,6 +884,7 @@ Expected<AiColorSpace, AiImportError> ParseTintColorSpace(const PdfDocument& doc
         AiImportError{AiImportErrorCode::MalformedPdf, "Incomplete tint color space array", 0u});
   }
   std::size_t componentCount = 1u;
+  bool isNoneSeparation = false;
   if (isDeviceN) {
     auto names = doc.resolve(arr.items[1]);
     if (!names || names->asArray() == nullptr || names->asArray()->items.empty()) {
@@ -890,6 +896,8 @@ Expected<AiColorSpace, AiImportError> ParseTintColorSpace(const PdfDocument& doc
                                       "/DeviceN colorant count exceeds limit", 0u});
     }
     componentCount = names->asArray()->items.size();
+  } else {
+    isNoneSeparation = IsNoneSeparationName(doc, arr.items[1]);
   }
   auto alt = ParseColorSpace(doc, arr.items[2], resources, depth + 1u);
   if (!alt) {
@@ -904,6 +912,7 @@ Expected<AiColorSpace, AiImportError> ParseTintColorSpace(const PdfDocument& doc
   cs.componentCount = componentCount;
   cs.alternate.push_back(std::move(*alt));
   cs.tintTransform.push_back(std::move(*tintFn));
+  cs.isNoneSeparation = isNoneSeparation;
   return cs;
 }
 
@@ -1143,7 +1152,19 @@ std::vector<double> EvalSampledType0(const std::vector<double>& x,
 
 std::vector<double> EvalExponentialType2(double tInput, const std::vector<double>& c0,
                                          const std::vector<double>& c1, double exponent) {
-  const double t = std::pow(std::max(0.0, tInput), exponent);
+  // SPEC: PDF 32000-1 §7.10.3 allows negative inputs when /N is an integer; guard non-integer
+  // exponents and 0^<=0 against NaN/Inf.
+  double t = 0.0;
+  if (tInput < 0.0 && std::floor(exponent) != exponent) {
+    t = 0.0;
+  } else if (tInput == 0.0 && exponent <= 0.0) {
+    t = (exponent == 0.0) ? 1.0 : 0.0;
+  } else {
+    t = std::pow(tInput, exponent);
+    if (!std::isfinite(t)) {
+      t = 0.0;
+    }
+  }
   std::vector<double> result(c0.size(), 0.0);
   for (std::size_t i = 0u; i < c0.size(); ++i) {
     result[i] = c0[i] + t * (c1[i] - c0[i]);

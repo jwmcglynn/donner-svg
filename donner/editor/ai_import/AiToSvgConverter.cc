@@ -267,53 +267,100 @@ std::string BuildPathData(const std::vector<PathCmd>& path, const Transform2d& s
   return d;
 }
 
-void ApplyLineCapJoinMiter(XMLNode* node, const GraphicsState& state) {
-  if (state.lineCap == 1) {
-    node->setAttribute("stroke-linecap", "round");
-  } else if (state.lineCap == 2) {
-    node->setAttribute("stroke-linecap", "square");
+Expected<void, AiImportError> ChargeSvgBytes(std::size_t addBytes, std::size_t offset,
+                                             std::size_t* usedBytes, std::size_t maxBytes) {
+  if (addBytes > maxBytes || *usedBytes > maxBytes - addBytes) {
+    return Unexpected(AiImportError{AiImportErrorCode::LimitExceeded,
+                                    "Generated SVG output exceeds maximum size", offset});
   }
-  if (state.lineJoin == 1) {
-    node->setAttribute("stroke-linejoin", "round");
-  } else if (state.lineJoin == 2) {
-    node->setAttribute("stroke-linejoin", "bevel");
-  }
-  if (std::abs(state.miterLimit - 4.0) > kNearZero) {
-    node->setAttribute("stroke-miterlimit", FormatDouble(std::max(1.0, state.miterLimit)));
-  }
+  *usedBytes += addBytes;
+  return {};
 }
 
-void ApplyStrokeDashStyle(XMLNode* node, const GraphicsState& state, bool foldTransform,
-                          double uniformScale) {
+Expected<void, AiImportError> ApplyLineCapJoinMiter(XMLNode* node, const GraphicsState& state,
+                                                    std::size_t offset, std::size_t* usedBytes,
+                                                    std::size_t maxBytes) {
+  if (state.lineCap == 1 || state.lineCap == 2) {
+    const std::string_view cap = state.lineCap == 1 ? "round" : "square";
+    if (auto ok = ChargeSvgBytes(18u + cap.size(), offset, usedBytes, maxBytes); !ok) {
+      return ok;
+    }
+    node->setAttribute("stroke-linecap", cap);
+  }
+  if (state.lineJoin == 1 || state.lineJoin == 2) {
+    const std::string_view join = state.lineJoin == 1 ? "round" : "bevel";
+    if (auto ok = ChargeSvgBytes(19u + join.size(), offset, usedBytes, maxBytes); !ok) {
+      return ok;
+    }
+    node->setAttribute("stroke-linejoin", join);
+  }
+  if (std::abs(state.miterLimit - 4.0) > kNearZero) {
+    const std::string miter = FormatDouble(std::max(1.0, state.miterLimit));
+    if (auto ok = ChargeSvgBytes(21u + miter.size(), offset, usedBytes, maxBytes); !ok) {
+      return ok;
+    }
+    node->setAttribute("stroke-miterlimit", miter);
+  }
+  return {};
+}
+
+Expected<void, AiImportError> ApplyStrokeDashStyle(XMLNode* node, const GraphicsState& state,
+                                                   bool foldTransform, double uniformScale,
+                                                   std::size_t offset, std::size_t* usedBytes,
+                                                   std::size_t maxBytes) {
   if (state.dashArray.empty()) {
-    return;
+    return {};
+  }
+  if (auto ok = ChargeSvgBytes(20u, offset, usedBytes, maxBytes); !ok) {
+    return ok;
   }
   std::string dash;
   for (std::size_t i = 0u; i < state.dashArray.size(); ++i) {
+    const double v = foldTransform ? state.dashArray[i] * uniformScale : state.dashArray[i];
+    const std::string item = FormatDouble(std::max(0.0, v));
+    const std::size_t addBytes = (i > 0u ? 1u : 0u) + item.size();
+    if (auto ok = ChargeSvgBytes(addBytes, offset, usedBytes, maxBytes); !ok) {
+      return ok;
+    }
     if (i > 0u) {
       dash.push_back(' ');
     }
-    const double v = foldTransform ? state.dashArray[i] * uniformScale : state.dashArray[i];
-    AppendNumber(&dash, std::max(0.0, v));
+    dash.append(item);
   }
   node->setAttribute("stroke-dasharray", dash);
   if (std::abs(state.dashPhase) > kNearZero) {
-    node->setAttribute(
-        "stroke-dashoffset",
-        FormatDouble(foldTransform ? state.dashPhase * uniformScale : state.dashPhase));
+    const std::string dashOffset =
+        FormatDouble(foldTransform ? state.dashPhase * uniformScale : state.dashPhase);
+    if (auto ok = ChargeSvgBytes(21u + dashOffset.size(), offset, usedBytes, maxBytes); !ok) {
+      return ok;
+    }
+    node->setAttribute("stroke-dashoffset", dashOffset);
   }
+  return {};
 }
 
-void ApplyStrokeStyle(XMLNode* node, const GraphicsState& state, bool foldTransform,
-                      double uniformScale) {
-  node->setAttribute("stroke", state.strokeColor.toHexString());
+Expected<void, AiImportError> ApplyStrokeStyle(XMLNode* node, const GraphicsState& state,
+                                               bool foldTransform, double uniformScale,
+                                               std::size_t offset, std::size_t* usedBytes,
+                                               std::size_t maxBytes) {
+  const std::string strokeHex = state.strokeColor.toHexString();
   // SPEC: PDF line width 0 requests a visible device hairline; approximate with 0.5 user units.
   const double width = state.lineWidth <= 0.0
                            ? 0.5
                            : (foldTransform ? state.lineWidth * uniformScale : state.lineWidth);
-  node->setAttribute("stroke-width", FormatDouble(width));
-  ApplyLineCapJoinMiter(node, state);
-  ApplyStrokeDashStyle(node, state, foldTransform, uniformScale);
+  const std::string widthStr = FormatDouble(width);
+  if (auto ok =
+          ChargeSvgBytes(26u + strokeHex.size() + widthStr.size(), offset, usedBytes, maxBytes);
+      !ok) {
+    return ok;
+  }
+  node->setAttribute("stroke", strokeHex);
+  node->setAttribute("stroke-width", widthStr);
+  if (auto ok = ApplyLineCapJoinMiter(node, state, offset, usedBytes, maxBytes); !ok) {
+    return ok;
+  }
+  return ApplyStrokeDashStyle(node, state, foldTransform, uniformScale, offset, usedBytes,
+                              maxBytes);
 }
 
 Expected<void, AiImportError> PushOperand(std::vector<Operand>* operands, Operand operand,
@@ -797,6 +844,30 @@ private:
     return {};
   }
 
+  Expected<void, AiImportError> emitPaintedPath(std::string_view op, std::size_t offset,
+                                                const StreamCursorState& cursor) {
+    if (op == "n" || cursor.path.empty()) {
+      return {};
+    }
+    const bool wantFill = IsOneOf(op, {"f", "F", "f*", "B", "B*", "b", "b*"}) &&
+                          !cursor.state.fillColorSpace.isNoneSeparation;
+    const bool wantStroke = IsOneOf(op, {"S", "s", "B", "B*", "b", "b*"}) &&
+                            !cursor.state.strokeColorSpace.isNoneSeparation;
+    if (!wantFill && !wantStroke) {
+      return {};
+    }
+    if (elementCount_ >= limits_.maxElements) {
+      return Unexpected(AiImportError{AiImportErrorCode::LimitExceeded,
+                                      "Generated SVG element count exceeds limit", offset});
+    }
+    if (auto ok = emitPath(cursor, wantFill, wantStroke, IsOneOf(op, {"f*", "B*", "b*"}), offset);
+        !ok) {
+      return ok;
+    }
+    ++elementCount_;
+    return {};
+  }
+
   Expected<void, AiImportError> handlePaintOp(std::string_view op, std::size_t offset,
                                               StreamCursorState* cursor) {
     if (IsOneOf(op, {"s", "b", "b*"}) && cursor->hasCurrentPoint && !cursor->path.empty() &&
@@ -806,20 +877,12 @@ private:
       }
       cursor->path.push_back(PathCmd{.kind = PathCmd::Kind::Close});
     }
-    if (op != "n" && !cursor->path.empty()) {
-      if (elementCount_ >= limits_.maxElements) {
-        return Unexpected(AiImportError{AiImportErrorCode::LimitExceeded,
-                                        "Generated SVG element count exceeds limit", offset});
-      }
-      emitPath(*cursor, IsOneOf(op, {"f", "F", "f*", "B", "B*", "b", "b*"}),
-               IsOneOf(op, {"S", "s", "B", "B*", "b", "b*"}), IsOneOf(op, {"f*", "B*", "b*"}));
-      ++elementCount_;
-    }
+    auto res = emitPaintedPath(op, offset, *cursor);
     cursor->path.clear();
     cursor->hasCurrentPoint = false;
     cursor->hasPathCtm = false;
     cursor->pathHasUniformCtm = true;
-    return {};
+    return res;
   }
 
   Expected<void, AiImportError> reserveSegment(std::size_t offset) {
@@ -910,80 +973,119 @@ private:
     return res;
   }
 
-  static void EmitStoredPathInSvgRoot(XMLNode* node, const StreamCursorState& cursor) {
-    const Transform2d svgFromStored = cursor.pathHasUniformCtm ? cursor.pathCtm : Transform2d{};
-    node->setAttribute("d", BuildPathData(cursor.path, svgFromStored, cursor.pathHasUniformCtm));
+  Expected<void, AiImportError> setChargedAttr(XMLNode* node, std::string_view name,
+                                               std::string_view value, std::size_t offset) {
+    if (auto ok = ChargeSvgBytes(name.size() + value.size() + 4u, offset, &estimatedSvgBytes_,
+                                 limits_.maxSvgOutputBytes);
+        !ok) {
+      return ok;
+    }
+    node->setAttribute(name, value);
+    return {};
   }
 
-  static void EmitDirectPath(XMLNode* node, const StreamCursorState& cursor,
-                             const Transform2d& pathTransform, bool* foldTransformOut,
-                             double* uniformScaleOut) {
+  Expected<void, AiImportError> emitStoredPathInSvgRoot(XMLNode* node,
+                                                        const StreamCursorState& cursor,
+                                                        std::size_t offset) {
+    const Transform2d svgFromStored = cursor.pathHasUniformCtm ? cursor.pathCtm : Transform2d{};
+    const std::string d = BuildPathData(cursor.path, svgFromStored, cursor.pathHasUniformCtm);
+    return setChargedAttr(node, "d", d, offset);
+  }
+
+  Expected<void, AiImportError> emitDirectPath(XMLNode* node, const StreamCursorState& cursor,
+                                               const Transform2d& pathTransform,
+                                               bool* foldTransformOut, double* uniformScaleOut,
+                                               std::size_t offset) {
     const bool fold = IsAxisAlignedUniformScale(pathTransform, uniformScaleOut);
     *foldTransformOut = fold;
-    node->setAttribute("d", BuildPathData(cursor.path, pathTransform, fold));
-    if (!fold && !pathTransform.isIdentity()) {
-      node->setAttribute("transform", toSVGTransformString(pathTransform));
+    if (auto ok =
+            setChargedAttr(node, "d", BuildPathData(cursor.path, pathTransform, fold), offset);
+        !ok) {
+      return ok;
     }
+    if (!fold && !pathTransform.isIdentity()) {
+      return setChargedAttr(node, "transform", toSVGTransformString(pathTransform), offset);
+    }
+    return {};
   }
 
-  static void EmitTransformedStrokePath(XMLNode* node, const StreamCursorState& cursor) {
+  Expected<void, AiImportError> emitTransformedStrokePath(XMLNode* node,
+                                                          const StreamCursorState& cursor,
+                                                          std::size_t offset) {
     const Transform2d& paintSvgFromUser = cursor.state.svgFromUser;
     const Transform2d userFromSvg = paintSvgFromUser.inverse();
     if (!IsFiniteTransform(userFromSvg)) {
-      EmitStoredPathInSvgRoot(node, cursor);
-      return;
+      return emitStoredPathInSvgRoot(node, cursor, offset);
     }
     const Transform2d paintFromStored =
         cursor.pathHasUniformCtm ? (cursor.pathCtm * userFromSvg) : userFromSvg;
-    node->setAttribute("d", BuildPathData(cursor.path, paintFromStored, true));
-    if (!paintSvgFromUser.isIdentity()) {
-      node->setAttribute("transform", toSVGTransformString(paintSvgFromUser));
+    if (auto ok =
+            setChargedAttr(node, "d", BuildPathData(cursor.path, paintFromStored, true), offset);
+        !ok) {
+      return ok;
     }
+    if (!paintSvgFromUser.isIdentity()) {
+      return setChargedAttr(node, "transform", toSVGTransformString(paintSvgFromUser), offset);
+    }
+    return {};
   }
 
-  static void EmitPathGeometry(XMLNode* node, const StreamCursorState& cursor, bool doStroke,
-                               bool* foldTransformOut, double* uniformScaleOut) {
+  Expected<void, AiImportError> emitPathGeometry(XMLNode* node, const StreamCursorState& cursor,
+                                                 bool doStroke, bool* foldTransformOut,
+                                                 double* uniformScaleOut, std::size_t offset) {
     const GraphicsState& state = cursor.state;
     if (!doStroke) {
       if (cursor.pathHasUniformCtm) {
-        EmitDirectPath(node, cursor, cursor.pathCtm, foldTransformOut, uniformScaleOut);
-      } else {
-        *foldTransformOut = false;
-        EmitStoredPathInSvgRoot(node, cursor);
+        return emitDirectPath(node, cursor, cursor.pathCtm, foldTransformOut, uniformScaleOut,
+                              offset);
       }
-      return;
+      *foldTransformOut = false;
+      return emitStoredPathInSvgRoot(node, cursor, offset);
     }
     if (cursor.pathHasUniformCtm && TransformsEqual(cursor.pathCtm, state.svgFromUser)) {
-      EmitDirectPath(node, cursor, state.svgFromUser, foldTransformOut, uniformScaleOut);
-      return;
+      return emitDirectPath(node, cursor, state.svgFromUser, foldTransformOut, uniformScaleOut,
+                            offset);
     }
     const bool fold = IsAxisAlignedUniformScale(state.svgFromUser, uniformScaleOut);
     *foldTransformOut = fold;
-    if (fold) {
-      EmitStoredPathInSvgRoot(node, cursor);
-      return;
-    }
-    EmitTransformedStrokePath(node, cursor);
+    return fold ? emitStoredPathInSvgRoot(node, cursor, offset)
+                : emitTransformedStrokePath(node, cursor, offset);
   }
 
-  void emitPath(const StreamCursorState& cursor, bool doFill, bool doStroke, bool evenOdd) {
+  Expected<void, AiImportError> emitPath(const StreamCursorState& cursor, bool doFill,
+                                         bool doStroke, bool evenOdd, std::size_t offset) {
     const GraphicsState& state = cursor.state;
+    if (auto ok = ChargeSvgBytes(8u, offset, &estimatedSvgBytes_, limits_.maxSvgOutputBytes); !ok) {
+      return ok;
+    }
     XMLNode node = XMLNode::CreateElementNode(*xmlDoc_, "path");
     double uniformScale = 1.0;
     bool foldTransform = false;
-    EmitPathGeometry(&node, cursor, doStroke, &foldTransform, &uniformScale);
+    if (auto ok = emitPathGeometry(&node, cursor, doStroke, &foldTransform, &uniformScale, offset);
+        !ok) {
+      return ok;
+    }
     if (doFill) {
-      node.setAttribute("fill", state.fillColor.toHexString());
-      if (evenOdd) {
-        node.setAttribute("fill-rule", "evenodd");
+      if (auto ok = setChargedAttr(&node, "fill", state.fillColor.toHexString(), offset); !ok) {
+        return ok;
       }
-    } else {
-      node.setAttribute("fill", "none");
+      if (evenOdd) {
+        if (auto ok = setChargedAttr(&node, "fill-rule", "evenodd", offset); !ok) {
+          return ok;
+        }
+      }
+    } else if (auto ok = setChargedAttr(&node, "fill", "none", offset); !ok) {
+      return ok;
     }
     if (doStroke) {
-      ApplyStrokeStyle(&node, state, foldTransform, uniformScale);
+      if (auto ok = ApplyStrokeStyle(&node, state, foldTransform, uniformScale, offset,
+                                     &estimatedSvgBytes_, limits_.maxSvgOutputBytes);
+          !ok) {
+        return ok;
+      }
     }
     (void)svgRoot_->appendChild(node);
+    return {};
   }
 
   const PdfDocument& doc_;
@@ -996,7 +1098,8 @@ private:
   std::vector<uint8_t> lastTransientForm_;
   std::size_t operatorCount_ = 0u;
   std::size_t totalPathSegments_ = 0u;
-  std::size_t elementCount_ = 1u;  //!< Starts at 1 for the root `<svg>` element.
+  std::size_t elementCount_ = 1u;         //!< Starts at 1 for the root `<svg>` element.
+  std::size_t estimatedSvgBytes_ = 128u;  //!< Lower-bound budget including root `<svg>` header.
 };
 
 Expected<std::vector<uint8_t>, AiImportError> AppendContentStream(const PdfDocument& doc,
@@ -1041,7 +1144,13 @@ Expected<std::vector<uint8_t>, AiImportError> LoadPageContents(const PdfDocument
     return doc.decodeStream(**singleRes);
   }
   auto resolved = doc.resolve(*contentsVal);
-  if (!resolved || resolved->asArray() == nullptr) {
+  if (!resolved) {
+    return Unexpected(resolved.error());
+  }
+  if (resolved->isNull()) {
+    return std::vector<uint8_t>{};
+  }
+  if (resolved->asArray() == nullptr) {
     return Unexpected(AiImportError{AiImportErrorCode::MalformedPdf,
                                     "Page /Contents is not a stream or array", 0u});
   }
