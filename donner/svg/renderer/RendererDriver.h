@@ -1015,8 +1015,8 @@ private:
     ObjectStrokeBounds& result;  ///< Receives the bounds.
   };
   /**
-   * Geometry of the fragment an external `<use>` draws, in the `<use>` element's user space, or
-   * none when @p hostEntity is not an external fragment reference. Measured once per frame, and
+   * Geometry of the fragment or the whole file an external `<use>` draws, in the `<use>` element's
+   * user space, or none when @p hostEntity is not an external `<use>`. Measured once per frame, and
    * again for each @p stroke; its bounds in any effect owner's space follow from
    * \ref components::BoundGeometryPieces, which keeps them tight when the fragment's own transforms
    * and the owner's combine.

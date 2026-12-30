@@ -6727,8 +6727,14 @@ std::optional<RendererDriver::MaskLayerContext> RendererDriver::resolveMaskLayer
     if (stroke.isIncomplete) {
       return std::nullopt;
     }
-    context.fillBox = objectBoundingBox(registry, styleHandle.entity()).value_or(Box2d());
+    const std::optional<Box2d> fill = objectBoundingBox(registry, styleHandle.entity());
+    context.fillBox = fill.value_or(Box2d());
     context.strokeBox = stroke.bounds.value_or(context.fillBox);
+    if (fill) {
+      // INVARIANT: The stroke box contains the fill box, also if the stroke of a part has no box
+      // because its outline is over a limit.
+      context.strokeBox = Box2d::Union(context.strokeBox, *fill);
+    }
   } else {
     context.fillBox = RenderingObjectBoundingBox(registry, styleHandle).value_or(Box2d());
     context.strokeBox =
@@ -8072,6 +8078,13 @@ void SetSubDocumentMedia(SVGDocument& subDocument, const Registry& host, const V
   registry.clear<components::ComputedSizedElementComponent>();
 }
 
+/// The element of \p document that a `<use>` with \p fragment shows, or `entt::null`. Without a
+/// fragment, that is the root of the document.
+Entity ExternalUseRoot(Registry& document, std::string_view fragment) {
+  return fragment.empty() ? document.ctx().get<components::SVGDocumentContext>().rootEntity
+                          : components::FindAttachedEntityByFragment(document, RcString(fragment));
+}
+
 }  // namespace
 
 void RendererDriver::drawExternalUse(SVGDocument& subDocument, std::string_view fragment,
@@ -8089,9 +8102,7 @@ void RendererDriver::drawExternalUse(SVGDocument& subDocument, std::string_view 
                                                                             child);
   SetSubDocumentMedia(subDocument, hostRegistry,
                       components::DocumentMediaEnvironment(hostRegistry).viewportSize);
-  const Entity root = fragment.empty()
-                          ? child.ctx().get<components::SVGDocumentContext>().rootEntity
-                          : components::FindAttachedEntityByFragment(child, RcString(fragment));
+  const Entity root = ExternalUseRoot(child, fragment);
   if (root == entt::null || !style.properties()) {
     return;
   }
@@ -8525,7 +8536,7 @@ std::vector<components::BoundsGeometryPiece> RendererDriver::measureExternalUseG
   const auto& instance = hostRegistry.get<components::RenderingInstanceComponent>(hostEntity);
   const auto* externalUse =
       instance.dataHandle(hostRegistry).try_get<components::ExternalUseComponent>();
-  if (externalUse == nullptr || !externalUse->subDocument || externalUse->fragment.empty()) {
+  if (externalUse == nullptr || !externalUse->subDocument) {
     return {};
   }
   const auto& style = instance.styleHandle(hostRegistry).get<components::ComputedStyleComponent>();
@@ -8540,7 +8551,7 @@ std::vector<components::BoundsGeometryPiece> RendererDriver::measureExternalUseG
                                                                             child);
   SetSubDocumentMedia(subDocument, hostRegistry,
                       components::DocumentMediaEnvironment(hostRegistry).viewportSize);
-  const Entity root = components::FindAttachedEntityByFragment(child, externalUse->fragment);
+  const Entity root = ExternalUseRoot(child, externalUse->fragment);
   if (root == entt::null || !style.properties()) {
     return {};
   }
@@ -8557,7 +8568,11 @@ std::vector<components::BoundsGeometryPiece> RendererDriver::measureExternalUseG
     }
     return {};
   }
-  const ExternalUseInstanceScope instanceScope(child, root, EntityHandle(hostRegistry, hostEntity));
+  // INVARIANT: A document that is used as a whole keeps its own size, as it does when it is drawn.
+  std::optional<ExternalUseInstanceScope> instanceScope;
+  if (!externalUse->fragment.empty()) {
+    instanceScope.emplace(child, root, EntityHandle(hostRegistry, hostEntity));
+  }
   // INVARIANT: The render tree can hold the instance of another occurrence, so prepare it for this
   // one.
   components::ExternalUseStyleRetention::PrepareInstance(child);
