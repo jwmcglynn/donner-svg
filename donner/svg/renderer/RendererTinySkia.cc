@@ -4359,7 +4359,7 @@ void ApplyTinyShadowCoverageToDecoration(
           : std::nullopt;
 }
 
-void DrawTinyTextEmphasis(const TextRun& run,
+void DrawTinyTextEmphasis(std::span<const TextRun> runs,
                           std::span<const components::ComputedTextComponent::TextSpan> spans,
                           std::size_t runIndex, float spanFontSizePx, TextEngine& textEngine,
                           std::span<const RcString> fallbackFamilies,
@@ -4370,9 +4370,10 @@ void DrawTinyTextEmphasis(const TextRun& run,
                           tiny_skia::MutablePixmapView& pixmapView,
                           std::size_t& decorationWorkRemaining,
                           RendererTextMaterializationBudget& budget) {
-  if (runIndex >= spans.size()) {
+  if (runIndex >= runs.size() || runIndex >= spans.size()) {
     return;
   }
+  const TextRun& run = runs[runIndex];
   const auto& span = spans[runIndex];
   if (!span.emphasis.has_value() || run.glyphs.empty() || !run.font) {
     return;
@@ -4389,10 +4390,11 @@ void DrawTinyTextEmphasis(const TextRun& run,
     return;
   }
   const tiny_skia::Paint emphasisPaint = makeSolidPaint(emphasisRgba);
-  const std::string_view spanText =
-      span.start <= span.end && span.end <= span.text.size()
-          ? std::string_view(span.text.data() + span.start, span.end - span.start)
-          : std::string_view();
+  std::string emphasisTextBuffer;
+  std::vector<std::size_t> externalClusterBounds;
+  std::size_t clusterBaseOffset = 0;
+  const std::string_view spanText = ResolveCrossSpanEmphasisText(
+      runs, spans, runIndex, emphasisTextBuffer, externalClusterBounds, &clusterBaseOffset);
   const std::size_t workBefore = decorationWorkRemaining;
   EmitTextEmphasisPaths(
       run, emphasis, spanText, spanFontSizePx, textEngine, decorationWorkRemaining,
@@ -4401,7 +4403,8 @@ void DrawTinyTextEmphasis(const TextRun& run,
                                      tiny_skia::FillRule::Winding,
                                      toTinyTransform(deviceFromLocalTransform), mask);
       },
-      &span, fallbackFamilies, MakeTextOutlineBudget(budget));
+      &span, fallbackFamilies, MakeTextOutlineBudget(budget), externalClusterBounds,
+      clusterBaseOffset);
   budget.consumeDecorationWork(workBefore - decorationWorkRemaining);
 }
 
@@ -4710,7 +4713,7 @@ void RendererTinySkia::drawText(Registry& registry, const components::ComputedTe
 
     // SPEC: CSS Text Decoration 3 section 5.1 paints emphasis marks beneath line-throughs.
     DrawTinyTextEmphasis(
-        run, text.spans, runIndex, spanFontSizePx, textEngine,
+        runs, text.spans, runIndex, spanFontSizePx, textEngine,
         std::span<const RcString>(params.fontFamilies.data(), params.fontFamilies.size()),
         deviceFromLocalTransform_, mask, paint_.currentColor, params.drawAsShadowCoverage,
         makeSolidPaint, [](const Path& p) { return toTinyPath(p); }, pixmapView,

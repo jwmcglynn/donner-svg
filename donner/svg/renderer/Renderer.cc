@@ -8,6 +8,7 @@
 #include <map>
 #include <optional>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -901,6 +902,151 @@ bool PrepareTextBoundsInput(Registry& registry, Entity storageEntity,
   return true;
 }
 
+struct TextStyleBoundsKey {
+  Entity entity;
+  std::size_t runIndex;
+  bool operator==(const TextStyleBoundsKey&) const = default;
+};
+
+struct TextStyleBoundsKeyHash {
+  std::size_t operator()(const TextStyleBoundsKey& key) const {
+    const std::size_t h1 = std::hash<uint32_t>{}(static_cast<uint32_t>(key.entity));
+    const std::size_t h2 = std::hash<std::size_t>{}(key.runIndex);
+    return h1 ^ (h2 + 0x9e3779b9u + (h1 << 6u) + (h1 >> 2u));
+  }
+};
+
+double ComputeTextDecorationReachForBounds(const PropertyRegistry& props, const Box2d& viewBox,
+                                           const FontMetrics& metrics, double safeFontPx,
+                                           double strokePad) {
+  if (props.textDecoration.get().value() == TextDecoration::None) {
+    return 0.0;
+  }
+  const TextDecorationThickness thicknessProp = props.textDecorationThickness.get().value();
+  const double rawThickness = thicknessProp.kind == TextDecorationThickness::Kind::Length &&
+                                      std::isfinite(thicknessProp.value.value)
+                                  ? std::abs(thicknessProp.value.toPixels(viewBox, metrics))
+                                  : safeFontPx * 0.2;
+  const TextUnderlineOffset offsetProp = props.textUnderlineOffset.get().value();
+  const double offset =
+      offsetProp.kind == TextUnderlineOffset::Kind::Length && std::isfinite(offsetProp.value.value)
+          ? std::abs(offsetProp.value.toPixels(viewBox, metrics))
+          : 0.0;
+  const double underExtra =
+      hasFlag(props.textUnderlinePosition.get().value(), TextUnderlinePosition::Under)
+          ? safeFontPx * 0.3
+          : 0.0;
+  const TextDecorationStyle style = props.textDecorationStyle.get().value();
+  const double styleExtra =
+      style == TextDecorationStyle::Double || style == TextDecorationStyle::Wavy
+          ? rawThickness * 3.0
+          : rawThickness * 1.5;
+  return safeFontPx + offset + underExtra + styleExtra + strokePad;
+}
+
+double ComputeTextEffectPaddingForShadow(const PropertyRegistry& props, const Box2d& viewBox,
+                                         const FontMetrics& metrics, double safeFontPx,
+                                         double emphasisPad) {
+  const double rawStrokeWidth = props.strokeWidth.get().value().toPixels(viewBox, metrics);
+  const double strokePad = std::max(0.0, std::isfinite(rawStrokeWidth) ? rawStrokeWidth : 0.0);
+  const double decorationReach =
+      ComputeTextDecorationReachForBounds(props, viewBox, metrics, safeFontPx, strokePad);
+  return emphasisPad + (decorationReach > 0.0 ? decorationReach : strokePad);
+}
+
+bool ExpandBoundsForShadowList(const Box2d& baseBounds, const PropertyRegistry& props,
+                               const std::vector<TextShadow>& shadows, const Box2d& viewBox,
+                               const FontMetrics& metrics, double effectPad, Box2d& localBounds) {
+  const css::RGBA currentColor =
+      props.color.get().value().resolve(css::RGBA::RGB(0, 0, 0), /*opacity=*/1.0f);
+  for (const TextShadow& shadow : shadows) {
+    if (shadow.color && shadow.color->resolve(currentColor, /*opacity=*/1.0f).a == 0) {
+      continue;
+    }
+    const double ox = shadow.offsetX.toPixels(viewBox, metrics, Lengthd::Extent::X);
+    const double oy = shadow.offsetY.toPixels(viewBox, metrics, Lengthd::Extent::Y);
+    const double blurPx =
+        std::max(0.0, shadow.blurRadius.toPixels(viewBox, metrics, Lengthd::Extent::Mixed));
+    const double blurPad = 3.0 * (blurPx * 0.5) + effectPad;
+    const double left = baseBounds.topLeft.x + std::min(0.0, ox) - blurPad;
+    const double top = baseBounds.topLeft.y + std::min(0.0, oy) - blurPad;
+    const double right = baseBounds.bottomRight.x + std::max(0.0, ox) + blurPad;
+    const double bottom = baseBounds.bottomRight.y + std::max(0.0, oy) + blurPad;
+    if (!std::isfinite(left) || !std::isfinite(top) || !std::isfinite(right) ||
+        !std::isfinite(bottom)) {
+      return false;
+    }
+    localBounds.addBox(Box2d(Vector2d(left, top), Vector2d(right, bottom)));
+  }
+  return true;
+}
+
+bool ExpandBoundsForTextRunStyle(Registry& registry,
+                                 const components::ComputedTextGeometryComponent& geometry,
+                                 const TextBoundsContext& ctx, const Box2d& baseBounds,
+                                 Entity sourceEntity, std::size_t runIndex, double& maxEmphasisPad,
+                                 Box2d& localBounds) {
+  const TextRunStyleForBounds runStyle =
+      ResolveTextRunStyleForBounds(registry, ctx.styleContext, geometry, sourceEntity, runIndex);
+  if (runStyle.properties == nullptr) {
+    return true;
+  }
+  const PropertyRegistry& props = *runStyle.properties;
+  const bool hasUsedFontSize =
+      runIndex < geometry.runs.size() && geometry.runs[runIndex].usedFontSizePx > 0.0f;
+  const double runFontSize =
+      hasUsedFontSize ? static_cast<double>(geometry.runs[runIndex].usedFontSizePx) : 16.0;
+  const FontMetrics metrics = FontMetrics::DefaultsWithFontSize(runFontSize);
+  const double resolvedFontPx =
+      hasUsedFontSize ? runFontSize : props.fontSize.get().value().toPixels(ctx.viewBox, metrics);
+  const double safeFontPx = std::max(0.0, std::isfinite(resolvedFontPx) ? resolvedFontPx : 0.0);
+  const double emphasisPad =
+      props.textEmphasisStyle.get().value().kind != TextEmphasisStyle::Kind::None ? safeFontPx * 1.4
+                                                                                  : 0.0;
+  maxEmphasisPad = std::max(maxEmphasisPad, emphasisPad);
+  const auto* shadows = props.textShadow.getStoredValue();
+  if (!shadows || shadows->empty()) {
+    return true;
+  }
+  const double effectPad =
+      ComputeTextEffectPaddingForShadow(props, ctx.viewBox, metrics, safeFontPx, emphasisPad);
+  return ExpandBoundsForShadowList(baseBounds, props, *shadows, ctx.viewBox, metrics, effectPad,
+                                   localBounds);
+}
+
+bool ExpandBoundsForTextEffects(Registry& registry,
+                                const components::ComputedTextGeometryComponent& geometry,
+                                const TextEffectOwnerBoundsBucket& bucket,
+                                const TextBoundsContext& ctx, Box2d& localBounds) {
+  const Box2d baseBounds = localBounds;
+  double maxEmphasisPad = 0.0;
+  std::unordered_set<TextStyleBoundsKey, TextStyleBoundsKeyHash> seenStyles;
+  const auto visit = [&](Entity sourceEntity, std::size_t runIndex, double layerOpacity) {
+    if (ctx.instanceOpacity * layerOpacity <= 0.0 ||
+        !seenStyles.emplace(TextStyleBoundsKey{sourceEntity, runIndex}).second) {
+      return true;
+    }
+    return ExpandBoundsForTextRunStyle(registry, geometry, ctx, baseBounds, sourceEntity, runIndex,
+                                       maxEmphasisPad, localBounds);
+  };
+  for (const IndexedSpanItemForBounds& item : bucket.glyphs) {
+    const auto& glyph = geometry.glyphs[item.index];
+    if (!visit(glyph.sourceEntity, glyph.run, item.layerOpacity)) {
+      return false;
+    }
+  }
+  for (const IndexedSpanItemForBounds& item : bucket.intrinsicGlyphs) {
+    const auto& intrinsic = geometry.intrinsicGlyphs[item.index];
+    if (!visit(intrinsic.sourceEntity, intrinsic.run, item.layerOpacity)) {
+      return false;
+    }
+  }
+  if (maxEmphasisPad > 0.0) {
+    localBounds.addBox(baseBounds.inflatedBy(maxEmphasisPad));
+  }
+  return true;
+}
+
 bool AccumulateTextInstanceBounds(Registry& registry, Entity storageEntity,
                                   const components::RenderingInstanceComponent& instance,
                                   LightTextRootBoundsCache& lightCache,
@@ -922,6 +1068,11 @@ bool AccumulateTextInstanceBounds(Registry& registry, Entity storageEntity,
   }
   AccumulateTextIntrinsicStrokeBounds(registry, instance, *prepared.geometry, *prepared.bucket,
                                       prepared.context, localBounds, hasLocalBounds, visits);
+  if (hasLocalBounds && !localBounds.isEmpty() &&
+      !ExpandBoundsForTextEffects(registry, *prepared.geometry, *prepared.bucket, prepared.context,
+                                  localBounds)) {
+    return false;
+  }
   EnsureTextEngineForBounds(registry).recordElementBoundsVisits(visits);
   if (hasLocalBounds && !localBounds.isEmpty()) {
     AccumulateWorldBounds(worldBounds, instance.worldFromEntityTransform.transformBox(localBounds));

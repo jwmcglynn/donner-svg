@@ -4452,11 +4452,18 @@ struct ShadowGroup {
   std::vector<std::size_t> spanIndices;
 };
 
+constexpr std::size_t kMaximumTextShadowGroups = 64;
+constexpr std::size_t kMaximumTextShadowPasses = 64;
+constexpr std::size_t kMaximumTextShadowRunCopies = 16384;
+
 bool SpanHasActiveShadow(const components::ComputedTextComponent::TextSpan& span,
                          Entity spanEffectOwner) {
-  return span.effectOwner == spanEffectOwner && !span.hidden &&
-         span.visibility == Visibility::Visible && span.end > span.start && span.textShadows &&
-         !span.textShadows->empty();
+  if (span.effectOwner != spanEffectOwner || span.hidden ||
+      span.visibility != Visibility::Visible || span.end <= span.start || !span.textShadows) {
+    return false;
+  }
+  return std::ranges::any_of(*span.textShadows,
+                             [](const components::ResolvedTextShadow& s) { return s.color.a > 0; });
 }
 
 struct ShadowPadding {
@@ -4513,21 +4520,25 @@ void AccumulateSpanPadding(const components::ComputedTextComponent::TextSpan& sp
 }
 
 std::vector<ShadowGroup> GroupSpansByShadow(const components::ComputedTextComponent& text,
-                                            const TextParams& params, ShadowPadding& pad) {
+                                            const TextParams& params, ShadowPadding& pad,
+                                            bool& lostShadows) {
   std::vector<ShadowGroup> groups;
   for (std::size_t i = 0; i < text.spans.size(); ++i) {
     const auto& span = text.spans[i];
     if (!SpanHasActiveShadow(span, params.spanEffectOwner)) {
       continue;
     }
-    AccumulateSpanPadding(span, i, params, pad);
     const auto found = std::find_if(groups.begin(), groups.end(), [&](const ShadowGroup& group) {
       return *group.shadows == *span.textShadows;
     });
     if (found != groups.end()) {
+      AccumulateSpanPadding(span, i, params, pad);
       found->spanIndices.push_back(i);
-    } else {
+    } else if (groups.size() < kMaximumTextShadowGroups) {
+      AccumulateSpanPadding(span, i, params, pad);
       groups.push_back(ShadowGroup{span.textShadows.get(), {i}});
+    } else {
+      lostShadows = true;
     }
   }
   return groups;
@@ -4582,10 +4593,37 @@ std::optional<Box2d> ShadowFilterRegion(const std::optional<Box2d>& baseBounds,
   return Box2d(Vector2d(left, top), Vector2d(right, bottom));
 }
 
+std::size_t ComputeShadowGroupCopyCost(const TextParams& params,
+                                       std::span<const std::size_t> spanIndices) {
+  if (params.preparedTextDraw == nullptr || params.preparedTextDraw->runs.empty()) {
+    return std::max<std::size_t>(1, spanIndices.size());
+  }
+  const auto& runs = params.preparedTextDraw->runs;
+  std::size_t copied = 0;
+  std::size_t lastEnd = 0;
+  for (const std::size_t index : spanIndices) {
+    if (index >= runs.size() || index < lastEnd) {
+      continue;
+    }
+    std::size_t start = index;
+    while (start > lastEnd && runs[start].shapedWithPreviousRun) {
+      --start;
+    }
+    std::size_t end = index + 1;
+    while (end < runs.size() && runs[end].shapedWithPreviousRun) {
+      ++end;
+    }
+    copied += (end - start);
+    lastEnd = end;
+  }
+  return std::max<std::size_t>(1, copied);
+}
+
 void EmitShadowGroup(RendererInterface& renderer, Registry& registry,
                      const components::ComputedTextComponent& text, const TextParams& params,
                      const ShadowGroup& group, const std::optional<Box2d>& baseBounds,
-                     double basePad) {
+                     double basePad, std::size_t& remainingPasses, std::size_t& remainingRunCopies,
+                     bool& lostShadows) {
   std::vector<std::uint8_t> mask;
   TextParams shadowParams = params;
   // INVARIANT: Shadow passes must not claim or trim the foreground text root's persistent cache.
@@ -4599,12 +4637,19 @@ void EmitShadowGroup(RendererInterface& renderer, Registry& registry,
     }
     shadowParams.spanDrawMask = mask;
   }
+  const std::size_t passCost = ComputeShadowGroupCopyCost(params, group.spanIndices);
   const auto& shadows = *group.shadows;
   for (std::size_t s = shadows.size(); s > 0; --s) {
     const components::ResolvedTextShadow& shadow = shadows[s - 1];
     if (shadow.color.a == 0) {
       continue;
     }
+    if (remainingPasses == 0 || passCost > remainingRunCopies) {
+      lostShadows = true;
+      return;
+    }
+    --remainingPasses;
+    remainingRunCopies -= passCost;
     renderer.pushFilterLayer(BuildTextShadowFilterGraph(shadow),
                              ShadowFilterRegion(baseBounds, shadow, basePad));
     renderer.drawText(registry, text, shadowParams);
@@ -4627,14 +4672,25 @@ void DrawTextWithShadows(RendererInterface& renderer, Registry& registry,
   ShadowPadding pad;
   pad.maxFontSize = std::max(0.0, std::isfinite(fontPx) ? fontPx : 0.0);
   pad.maxStrokeWidth = std::max(0.0, params.strokeParams.strokeWidth);
-  const std::vector<ShadowGroup> groups = GroupSpansByShadow(text, params, pad);
+  bool lostShadows = false;
+  const std::vector<ShadowGroup> groups = GroupSpansByShadow(text, params, pad, lostShadows);
   if (renderer.supportsFilterLayers() && !groups.empty()) {
     const double basePad = pad.maxFontSize * (pad.hasEmphasis ? 1.4 : 0.75) + pad.maxStrokeWidth +
                            pad.maxDecorationReach;
     const std::optional<Box2d> baseBounds = PreparedTextBounds(params);
+    std::size_t remainingPasses = kMaximumTextShadowPasses;
+    std::size_t remainingRunCopies = kMaximumTextShadowRunCopies;
     for (const ShadowGroup& group : groups) {
-      EmitShadowGroup(renderer, registry, text, params, group, baseBounds, basePad);
+      if (remainingPasses == 0) {
+        lostShadows = true;
+        break;
+      }
+      EmitShadowGroup(renderer, registry, text, params, group, baseBounds, basePad, remainingPasses,
+                      remainingRunCopies, lostShadows);
     }
+  }
+  if (lostShadows) {
+    renderer.recordLostContent();
   }
   renderer.drawText(registry, text, params);
 }

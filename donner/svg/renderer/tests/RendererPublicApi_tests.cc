@@ -13844,6 +13844,61 @@ TEST(RendererPublicApiTest, RenderElementBoundsWorkIsLinearInEffectOwningTextSpa
   EXPECT_THAT(ElementBoundsVisitsForClippedSpans(128), testing::Eq(4 * visitsFor32));
 }
 
+TEST(RendererPublicApiTest, RenderElementBoundsIncludeTextShadow) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  DONNER_SKIP_UNLESS_FILTERS_BUILT_IN();
+
+  SVGDocument document = ParseDocument(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="160" height="80">
+      <text id="target" x="20" y="50" font-family="sans-serif" font-size="24" fill="red"
+            style="text-shadow: 40px 0 0 blue">X</text>
+    </svg>)svg");
+  const std::optional<SVGElement> target = document.querySelector("#target");
+  ASSERT_THAT(target.has_value(), testing::IsTrue());
+  Renderer renderer;
+  const RendererBitmap crop =
+      NormalizeSnapshot(renderer.renderElement(*target, Vector2i(160, 80)).bitmap());
+  ASSERT_THAT(crop.empty(), testing::IsFalse());
+  bool foundBlue = false;
+  for (int y = 0; y < crop.dimensions.y && !foundBlue; ++y) {
+    for (int x = 0; x < crop.dimensions.x; ++x) {
+      const std::array<uint8_t, 4> px = PixelAt(crop, x, y);
+      if (px[2] > 180 && px[0] < 80 && px[3] > 180) {
+        foundBlue = true;
+        break;
+      }
+    }
+  }
+  EXPECT_THAT(foundBlue, testing::IsTrue());
+}
+
+TEST(RendererPublicApiTest, RenderElementBoundsIncludeTextEmphasis) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+
+  SVGDocument document = ParseDocument(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="120" height="80">
+      <text id="target" x="20" y="50" font-family="sans-serif" font-size="24" fill="red"
+            style="text-emphasis: filled dot blue">X</text>
+    </svg>)svg");
+  const std::optional<SVGElement> target = document.querySelector("#target");
+  ASSERT_THAT(target.has_value(), testing::IsTrue());
+  Renderer renderer;
+  const RendererBitmap crop =
+      NormalizeSnapshot(renderer.renderElement(*target, Vector2i(120, 80)).bitmap());
+  ASSERT_THAT(crop.empty(), testing::IsFalse());
+  bool foundBlue = false;
+  for (int y = 0; y < crop.dimensions.y && !foundBlue; ++y) {
+    for (int x = 0; x < crop.dimensions.x; ++x) {
+      const std::array<uint8_t, 4> px = PixelAt(crop, x, y);
+      if (px[2] > 180 && px[0] < 80 && px[3] > 180) {
+        foundBlue = true;
+        break;
+      }
+    }
+  }
+  EXPECT_THAT(foundBlue, testing::IsTrue());
+}
+
 TEST(RendererPublicApiTest, SupportsFilterLayersMatchesBackendFilterExecution) {
   Renderer renderer;
   const bool expected = renderer.supportsFilterLayers();

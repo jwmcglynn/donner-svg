@@ -12873,15 +12873,17 @@ void ApplyGeodeShadowCoverageToDecoration(bool drawAsShadowCoverage, bool hasSpa
   }
 }
 
-void DrawGeodeEmphasis(const TextRun& run, const components::ComputedTextComponent& text,
+void DrawGeodeEmphasis(std::span<const TextRun> runs, const components::ComputedTextComponent& text,
                        std::size_t runIndex, float spanFontSizePx, TextEngine& textEngine,
                        std::span<const RcString> fallbackFamilies, css::RGBA currentColor,
                        bool drawAsShadowCoverage, std::size_t& decorationWorkRemaining,
                        RendererTextMaterializationBudget& budget,
                        const std::function<void(const Path&, css::RGBA)>& emit) {
-  if (!SpanHasGeodeEmphasis(text, runIndex) || run.glyphs.empty()) {
+  if (runIndex >= runs.size() || !SpanHasGeodeEmphasis(text, runIndex) ||
+      runs[runIndex].glyphs.empty()) {
     return;
   }
+  const TextRun& run = runs[runIndex];
   const auto& span = text.spans[runIndex];
   const auto& emphasis = *span.emphasis;
   if (budget.rejected() && emphasis.style.kind == TextEmphasisStyle::Kind::String) {
@@ -12894,11 +12896,16 @@ void DrawGeodeEmphasis(const TextRun& run, const components::ComputedTextCompone
   if (emphasisRgba.a == 0) {
     return;
   }
+  std::string emphasisTextBuffer;
+  std::vector<std::size_t> externalClusterBounds;
+  std::size_t clusterBaseOffset = 0;
+  const std::string_view spanText = ResolveCrossSpanEmphasisText(
+      runs, text.spans, runIndex, emphasisTextBuffer, externalClusterBounds, &clusterBaseOffset);
   const std::size_t workBefore = decorationWorkRemaining;
   EmitTextEmphasisPaths(
-      run, emphasis, SafeSpanText(span), spanFontSizePx, textEngine, decorationWorkRemaining,
+      run, emphasis, spanText, spanFontSizePx, textEngine, decorationWorkRemaining,
       [&](const Path& path) { emit(path, emphasisRgba); }, &span, fallbackFamilies,
-      MakeTextOutlineBudget(budget));
+      MakeTextOutlineBudget(budget), externalClusterBounds, clusterBaseOffset);
   budget.consumeDecorationWork(workBefore - decorationWorkRemaining);
 }
 
@@ -13408,7 +13415,7 @@ void RendererGeode::drawText(Registry& registry, const components::ComputedTextC
 
     // SPEC: CSS Text Decoration 3 section 5.1 paints emphasis marks beneath line-throughs.
     DrawGeodeEmphasis(
-        run, text, runIndex, spanFontSizePx, textEngine,
+        runs, text, runIndex, spanFontSizePx, textEngine,
         std::span<const RcString>(params.fontFamilies.data(), params.fontFamilies.size()),
         currentColor, params.drawAsShadowCoverage, decorationWorkRemaining,
         *impl_->textMaterializationBudget, [&](const Path& path, css::RGBA emphasisRgba) {

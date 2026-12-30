@@ -6,7 +6,9 @@
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
+#include <array>
 #include <cstdio>
+#include <memory>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -1225,6 +1227,133 @@ TEST(TextEmphasis, UnicodeCategoriesAndLigatureUnits) {
     const Box2d b = marks[0].bounds();
     EXPECT_THAT((b.topLeft.y + b.bottomRight.y) * 0.5, testing::DoubleNear(49.79, 0.5));
   }
+}
+
+TEST(TextEmphasis, CrossSpanEmphasisTextUsesCombinedSourceAndExternalBoundaries) {
+  auto doc = DecorationDocument("<text font-size='20'>X</text>");
+  auto& engine = doc.registry().ctx().get<TextEngine>();
+  const FontHandle font = doc.registry().ctx().get<FontManager>().defaultFont();
+  ASSERT_THAT(static_cast<bool>(font), testing::IsTrue());
+  components::ResolvedTextEmphasis emp;
+  emp.style.kind = TextEmphasisStyle::Kind::FilledDot;
+  emp.color = css::RGBA::RGB(0, 0, 255);
+  auto makeSpan = [](const char* text) {
+    components::ComputedTextComponent::TextSpan span;
+    span.text = RcString(text);
+    span.start = 0;
+    span.end = std::string_view(text).size();
+    span.emphasis = components::ResolvedTextEmphasis{};
+    return span;
+  };
+  const auto centerX = [](const Path& p) {
+    const Box2d b = p.bounds();
+    return (b.topLeft.x + b.bottomRight.x) * 0.5;
+  };
+
+  // Ligated cross-span pair ("f" + "i") merged into run 0 emits two marks from combined "fi".
+  std::vector<TextRun> ligatedRuns(2);
+  ligatedRuns[0].font = font;
+  ligatedRuns[0].glyphs = {
+      {.glyphIndex = 3, .xPosition = 0, .yPosition = 40, .xAdvance = 20, .cluster = 0}};
+  ligatedRuns[1].font = font;
+  ligatedRuns[1].shapedWithPreviousRun = true;
+  const std::vector<components::ComputedTextComponent::TextSpan> ligatedSpans = {makeSpan("f"),
+                                                                                 makeSpan("i")};
+  std::string buffer;
+  std::vector<std::size_t> external;
+  const std::string_view combinedFi =
+      ResolveCrossSpanEmphasisText(ligatedRuns, ligatedSpans, 0, buffer, external);
+  EXPECT_THAT(combinedFi, testing::Eq("fi"));
+  EXPECT_THAT(external, testing::IsEmpty());
+  std::vector<Path> marks;
+  std::size_t work = Path::kMaximumGeometryQueryWork;
+  EmitTextEmphasisPaths(
+      ligatedRuns[0], emp, combinedFi, 20.0f, engine, work,
+      [&](const Path& p) { marks.push_back(p); }, nullptr, {}, {}, external);
+  ASSERT_THAT(marks, testing::SizeIs(2));
+  EXPECT_THAT(centerX(marks[0]), testing::DoubleNear(5.0, 0.5));
+  EXPECT_THAT(centerX(marks[1]), testing::DoubleNear(15.0, 0.5));
+
+  // Unligated cross-span pair ("a" + "b") bounds run 0 via externalClusterBounds={1} (1 mark each).
+  std::vector<TextRun> splitRuns(2);
+  splitRuns[0].font = font;
+  splitRuns[0].glyphs = {
+      {.glyphIndex = 3, .xPosition = 0, .yPosition = 40, .xAdvance = 10, .cluster = 0}};
+  splitRuns[1].font = font;
+  splitRuns[1].shapedWithPreviousRun = true;
+  splitRuns[1].glyphs = {
+      {.glyphIndex = 4, .xPosition = 10, .yPosition = 40, .xAdvance = 10, .cluster = 0}};
+  const std::vector<components::ComputedTextComponent::TextSpan> splitSpans = {makeSpan("a"),
+                                                                               makeSpan("b")};
+  const std::string_view combinedAb =
+      ResolveCrossSpanEmphasisText(splitRuns, splitSpans, 0, buffer, external);
+  EXPECT_THAT(combinedAb, testing::Eq("ab"));
+  EXPECT_THAT(external, testing::ElementsAre(1u));
+  marks.clear();
+  work = Path::kMaximumGeometryQueryWork;
+  EmitTextEmphasisPaths(
+      splitRuns[0], emp, combinedAb, 20.0f, engine, work,
+      [&](const Path& p) { marks.push_back(p); }, nullptr, {}, {}, external);
+  ASSERT_THAT(marks, testing::SizeIs(1));
+  EXPECT_THAT(centerX(marks[0]), testing::DoubleNear(5.0, 0.5));
+
+  // Unligated combining mark split across spans ("a" + U+0301) emits zero duplicate marks on run 1.
+  const std::vector<components::ComputedTextComponent::TextSpan> combiningSpans = {
+      makeSpan("a"), makeSpan("\u0301")};
+  std::size_t baseOffset = 0;
+  const std::string_view combinedMark =
+      ResolveCrossSpanEmphasisText(splitRuns, combiningSpans, 1, buffer, external, &baseOffset);
+  EXPECT_THAT(combinedMark, testing::Eq("a\u0301"));
+  EXPECT_THAT(baseOffset, testing::Eq(1u));
+  EXPECT_THAT(external, testing::ElementsAre(0u));
+  marks.clear();
+  work = Path::kMaximumGeometryQueryWork;
+  EmitTextEmphasisPaths(
+      splitRuns[1], emp, combinedMark, 20.0f, engine, work,
+      [&](const Path& p) { marks.push_back(p); }, nullptr, {}, {}, external, baseOffset);
+  EXPECT_THAT(marks, testing::IsEmpty());
+}
+
+TEST(TextShadow, MaskedPrepareTextDrawGeometrySkipsUnlinkedRuns) {
+  auto doc = DecorationDocument("<text font-size='20'>X</text>");
+  auto& engine = doc.registry().ctx().get<TextEngine>();
+  const FontHandle font = doc.registry().ctx().get<FontManager>().defaultFont();
+  ASSERT_THAT(static_cast<bool>(font), testing::IsTrue());
+  components::ComputedTextComponent text;
+  auto makeSpan = [](const char* value) {
+    components::ComputedTextComponent::TextSpan span;
+    span.text = RcString(value);
+    span.start = 0;
+    span.end = std::string_view(value).size();
+    return span;
+  };
+  text.spans = {makeSpan("a"), makeSpan("b"), makeSpan("c")};
+  auto prepared = std::make_shared<PreparedTextDraw>();
+  prepared->runs.resize(3);
+  prepared->runs[0].font = font;
+  prepared->runs[0].glyphs = {{.glyphIndex = 3, .xAdvance = 10, .cluster = 0}};
+  prepared->runs[1].font = font;
+  prepared->runs[1].shapedWithPreviousRun = true;
+  prepared->runs[1].glyphs = {{.glyphIndex = 4, .xAdvance = 10, .cluster = 0}};
+  prepared->runs[2].font = font;
+  prepared->runs[2].glyphs = {{.glyphIndex = 5, .xAdvance = 10, .cluster = 0}};
+  const std::array<std::uint8_t, 3> mask = {1, 0, 0};
+  TextParams params;
+  params.preparedTextDraw = prepared;
+  params.spanDrawMask = mask;
+  const TextDrawGeometry geom = PrepareTextDrawGeometry(doc.registry(), text, params, engine);
+  ASSERT_THAT(geom.runs, testing::SizeIs(3));
+  EXPECT_THAT(geom.runs[0].glyphs, testing::SizeIs(1));
+  EXPECT_THAT(geom.runs[1].glyphs, testing::SizeIs(1));
+  EXPECT_THAT(geom.runs[2].glyphs, testing::IsEmpty());
+
+  const std::array<std::uint8_t, 3> middleMask = {0, 1, 0};
+  params.spanDrawMask = middleMask;
+  const TextDrawGeometry middleGeom = PrepareTextDrawGeometry(doc.registry(), text, params, engine);
+  ASSERT_THAT(middleGeom.runs, testing::SizeIs(3));
+  EXPECT_THAT(middleGeom.runs[0].glyphs, testing::SizeIs(1));
+  EXPECT_THAT(middleGeom.runs[1].glyphs, testing::SizeIs(1));
+  EXPECT_THAT(middleGeom.runs[2].glyphs, testing::IsEmpty());
 }
 
 TEST(TextEmphasis, PaintsBeneathLineThrough) {
