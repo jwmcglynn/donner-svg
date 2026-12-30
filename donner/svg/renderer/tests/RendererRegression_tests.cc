@@ -22834,6 +22834,106 @@ TEST_F(RendererRegressionTests, MaskLayersOfExternalUsesLookLikeThoseOfTheSameCo
   }
 }
 
+/// The boxes that place the layers of a mask also include an external file that is used as a whole.
+TEST_F(RendererRegressionTests, MaskLayersOfAnExternalFileLookLikeThoseOfTheSameContentInline) {
+  struct Case {
+    std::string_view label;
+    std::string_view external;  ///< Content that uses the file, with `{mask}` for the mask.
+    std::string_view inlined;   ///< The same with `{shapes}` for the content of the file.
+    std::string_view viewBox;   ///< The `viewBox` of the file.
+  };
+  constexpr Case kCases[] = {
+      {"use", R"svg(<use href="icon.svg" style="{mask}"/>)svg",
+       R"svg(<g style="{mask}">{shapes}</g>)svg", "0 0 64 64"},
+      {"group_with_a_shape_of_its_own",
+       R"svg(<g style="{mask}"><rect width="8" height="8" fill="green"/>
+               <use href="icon.svg" x="8"/></g>)svg",
+       R"svg(<g style="{mask}"><rect width="8" height="8" fill="green"/>
+               <g transform="translate(8)">{shapes}</g></g>)svg",
+       "0 0 64 64"},
+      {"view_box", R"svg(<use href="icon.svg" style="{mask}"/>)svg",
+       R"svg(<g style="{mask}"><g transform="scale(0.5)">{shapes}</g></g>)svg", "0 0 128 128"},
+  };
+  constexpr std::pair<std::string_view, std::string_view> kMasks[] = {
+      {"opaque", "mask-image: linear-gradient(white, white)"},
+      {"gradient", "mask-image: linear-gradient(to right, white, transparent)"},
+      {"subtract",
+       "mask: linear-gradient(white, white) view-box subtract, linear-gradient(white, white)"},
+  };
+  const auto fill = [](std::string text, std::string_view name, std::string_view value) {
+    const std::size_t at = text.find(name);
+    return at == std::string::npos ? text : text.replace(at, name.size(), value);
+  };
+  for (const Case& c : kCases) {
+    const std::string inlined = fill(std::string(c.inlined), "{shapes}", kMaskedShapes);
+    const std::string file =
+        R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox=")svg" +
+        std::string(c.viewBox) + "\">" + std::string(kMaskedShapes) + "</svg>";
+    const RendererBitmap plain = ImageOf(fill(inlined, "{mask}", ""));
+    ExpectVisibleBitmap(plain, "external_file_without_a_mask_" + std::string(c.label));
+    for (const auto& [maskLabel, mask] : kMasks) {
+      const std::string label = std::string(c.label) + "_" + std::string(maskLabel);
+      SCOPED_TRACE(label);
+      const RendererBitmap expected = ImageOf(fill(inlined, "{mask}", mask));
+      if (maskLabel == "opaque") {
+        editor::tests::CompareBitmapToBitmap(expected, plain, "inline_file_" + label,
+                                             editor::tests::PixelmatchIdentityParams());
+      } else {
+        ExpectBitmapsDiffer(expected, plain, "inline_file_" + label);
+      }
+      SVGDocument document = ParseSvgWithFiles(
+          IconFile(fill(std::string(c.external), "{mask}", mask)), {{"icon.svg", file}});
+      ExpectImageInEachFrame(document, expected, "external_file_" + label);
+    }
+  }
+}
+
+/// A clip and a mask in units of the bounding box cover an external file that is used as a whole.
+TEST_F(RendererRegressionTests, BoundingBoxUnitsCoverAnExternalFileThatIsUsedAsAWhole) {
+  constexpr std::string_view kDefs = R"svg(<defs>
+      <clipPath id="clip" clipPathUnits="objectBoundingBox"><rect width="0.5" height="1"/></clipPath>
+      <mask id="mask"><rect width="64" height="64" fill="white"/></mask></defs>)svg";
+  const RendererBitmap plain = ImageOf(kMaskedShapes);
+  for (const std::string_view effect :
+       {R"svg(clip-path="url(#clip)")svg", R"svg(mask="url(#mask)")svg"}) {
+    SCOPED_TRACE(effect);
+    const RendererBitmap expected = ImageOf(std::string(kDefs) + "<g " + std::string(effect) + ">" +
+                                            std::string(kMaskedShapes) + "</g>");
+    ExpectVisibleBitmap(expected, "inline_file_in_bounding_box_units");
+    ExpectBitmapsDiffer(expected, plain, "inline_file_in_bounding_box_units");
+    SVGDocument document =
+        ParseSvgWithFiles(IconFile(std::string(kDefs) + R"svg(<use href="icon.svg" )svg" +
+                                   std::string(effect) + "/>"),
+                          {{"icon.svg", IconFile(kMaskedShapes)}});
+    ExpectImageInEachFrame(document, expected, "external_file_in_bounding_box_units");
+  }
+}
+
+/// The stroke box of an element contains its fill box, also if an external part of it has a stroke
+/// whose outline cannot be represented. That stroke is not drawn.
+TEST_F(RendererRegressionTests, MaskLayersCoverTheFillOfExternalContentWithAnImpossibleStroke) {
+  const auto draw = [](std::string_view mask, std::string_view path) {
+    SVGDocument document = ParseSvgWithFiles(
+        IconFile(
+            R"svg(<g style=")svg" + std::string(mask) +
+            R"svg("><rect width="8" height="8" fill="green"/><use href="icon.svg#icon"/></g>)svg"),
+        {{"icon.svg",
+          IconFile(
+              R"svg(<g id="icon"><rect x="24" y="24" width="32" height="32" fill="blue"/>)svg" +
+              std::string(path) + "</g>")}});
+    return RenderDocumentWithBackend(document, ActiveRendererBackend());
+  };
+  constexpr std::string_view kPath =
+      R"svg(<path d="M30 10H40" stroke="red" stroke-width="1e300" stroke-linecap="round"/>)svg";
+  const RendererBitmap expected = draw("", "");
+  ExpectVisibleBitmap(expected, "external_use_without_the_stroke");
+  editor::tests::CompareBitmapToBitmap(draw("", kPath), expected, "external_use_unmasked",
+                                       editor::tests::PixelmatchIdentityParams());
+  editor::tests::CompareBitmapToBitmap(draw("mask-image: linear-gradient(white, white)", kPath),
+                                       expected, "external_use_with_an_impossible_stroke",
+                                       editor::tests::PixelmatchIdentityParams());
+}
+
 /// A masked element is hidden if the frame may not measure all of its external content, because
 /// its mask would have the wrong size. What is not masked is still drawn.
 TEST_F(RendererRegressionTests, MaskLayersHideExternalUsesThatCannotBeMeasured) {
