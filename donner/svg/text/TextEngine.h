@@ -177,11 +177,6 @@ public:
     variationWorkLimit_ = std::min(limit, fonts::kMaximumGlyphOutlineWork);
   }
 
-  /// Whether the last layout preserved legacy ordering for unsupported nested length owners.
-  [[nodiscard]] bool bidiNestedOwnersPreservedForTesting() const {
-    return bidiNestedOwnersPreserved_;
-  }
-
   /// Span bounding-box entries examined while building or answering object-box queries.
   [[nodiscard]] std::size_t objectBoundingBoxSpanVisitsForTesting() const {
     return objectBoundingBoxSpanVisits_;
@@ -476,6 +471,16 @@ public:
   }
 
 private:
+  /**
+   * Lays out all spans. Right-to-left text over the memory or work limits of bidi layout keeps its
+   * lines and positions, but its characters stay in logical order. Text of any direction with more
+   * than 1,000,000 characters is refused.
+   *
+   * @param text Text to lay out.
+   * @param params Layout parameters.
+   * @param[out] resourceRejected Whether another limit stopped the layout.
+   * @return Positioned glyph runs, or none if a limit stopped the layout.
+   */
   std::vector<TextRun> layoutWithResourceStatus(const components::ComputedTextComponent& text,
                                                 const TextLayoutParams& params,
                                                 bool& resourceRejected);
@@ -516,7 +521,6 @@ private:
   std::size_t bidiRunCandidates_ = 0;
   std::optional<std::size_t> bidiRunCandidateLimit_;
   std::size_t variationWorkLimit_ = fonts::kMaximumGlyphOutlineWork;
-  bool bidiNestedOwnersPreserved_ = false;
   mutable std::size_t objectBoundingBoxSpanVisits_ = 0;
   std::size_t elementBoundsVisits_ = 0;
   mutable Mutex faceUnitsCacheMutex_;

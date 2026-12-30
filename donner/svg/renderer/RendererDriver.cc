@@ -3046,7 +3046,9 @@ TextParams toTextParams(Registry& registry, const components::RenderingInstanceC
     params.lineHeightPx = params.fontMetrics.lhPx;
   }
   params.textAnchor = properties.textAnchor.get().value();
-  params.direction = properties.direction.get().value();
+  params.direction =
+      UsedDirection(properties.direction.get().value(), properties.writingMode.get().value(),
+                    properties.textOrientation.get().value());
   params.bidiOverride = OverridesBidi(properties.unicodeBidi.get().value());
   params.bidiPlaintext = properties.unicodeBidi.get().value() == UnicodeBidi::Plaintext;
   params.textDecoration = properties.textDecoration.get().value();
@@ -7153,10 +7155,13 @@ bool HasPattern(const components::RenderingInstanceComponent& instance) {
 
 /// Whether something can show the pattern in the fill or stroke of \p instance, which draws no
 /// text. A pattern that no one sees is not rendered, so a mask loses nothing if its tile cannot be
-/// drawn. Only shapes are checked: the content of a `<use>` can show the tile of the `<use>`, which
-/// does not show it itself.
+/// drawn. Besides shapes, only a `<use>` whose content has tiles of its own is known to show none:
+/// the content of another `<use>` can show the tile of the `<use>`.
 bool CanShowPattern(Registry& registry, const components::RenderingInstanceComponent& instance,
                     bool drawsElement, bool forStroke) {
+  if (instance.contentStagesPaint) {
+    return false;
+  }
   const EntityHandle styleHandle = instance.styleHandle(registry);
   if (!components::ShapeSystem::geometryHandle(styleHandle)
            .all_of<components::ComputedPathComponent>()) {

@@ -2657,6 +2657,10 @@ INSTANTIATE_TEST_SUITE_P(
                         "inline-size:100px'><tspan style='font-size:10px;font-size-adjust:none;"
                         "vertical-align:top'>several words that wrap onto a few lines</tspan>"
                         "</text>"},
+        PseudoColorCase{"RightToLeftTextInAdjustedFontSize",
+                        "<text id='t' x='200' y='50' style='font-size:20px;font-size-adjust:0.9;"
+                        "inline-size:100px;direction:rtl'>several words that wrap onto lines"
+                        "</text>"},
         PseudoColorCase{"PreservedLineFeeds",
                         "<text id='t' y='50' style='font-size:30px;white-space:pre'>"
                         "<tspan font-size='10'>one&#10;two&#10;three</tspan></text>"},

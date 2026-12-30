@@ -10,6 +10,7 @@
 #include <limits>
 #include <map>
 #include <memory>
+#include <numeric>
 #include <optional>
 #include <span>
 #include <string>
@@ -53,12 +54,15 @@
 #include "donner/svg/components/text/TextSystem.h"
 #include "donner/svg/core/DominantBaseline.h"
 #include "donner/svg/core/FontMetricsProvider.h"
+#include "donner/svg/text/AutoWrapPositions.h"
 #include "donner/svg/text/BidiParagraph.h"
 #include "donner/svg/text/BitmapGlyphSilhouette.h"
 #include "donner/svg/text/GraphemeBreak.h"
 #include "donner/svg/text/NonSpacing.h"
 #include "donner/svg/text/OpenTypeVariations.h"
+#include "donner/svg/text/SoftWrapOpportunities.h"
 #include "donner/svg/text/VerticalOrientation.h"
+#include "donner/svg/text/VisualTextLength.h"
 #ifdef DONNER_TEXT_ENABLED
 #include "donner/svg/text/ColrGlyph.h"
 #include "donner/svg/text/OpenTypeSvgGlyph.h"
@@ -404,7 +408,9 @@ TextLayoutParams buildTextLayoutParams(Registry& registry, EntityHandle handle,
   }
 
   params.textAnchor = properties.textAnchor.get().value();
-  params.direction = properties.direction.get().value();
+  params.direction =
+      UsedDirection(properties.direction.get().value(), properties.writingMode.get().value(),
+                    properties.textOrientation.get().value());
   params.bidiOverride = OverridesBidi(properties.unicodeBidi.get().value());
   params.bidiPlaintext = properties.unicodeBidi.get().value() == UnicodeBidi::Plaintext;
   params.writingMode = properties.writingMode.get().value();
@@ -951,10 +957,11 @@ void ResolveAnimatedTextPositions(Registry& registry, components::ComputedTextCo
   }
 }
 
-/// Whether a span progresses right to left on its line. Vertical lines and text on a path keep
-/// left-to-right progression: their right-to-left layout is not implemented.
-bool RightToLeftInline(Direction direction, WritingMode writingMode, bool onPath) {
-  return direction == Direction::Rtl && !isVertical(writingMode) && !onPath;
+/// Whether a span progresses right to left on its line, which in vertical text is bottom to top,
+/// or top to bottom under `sideways-lr`. On a path it progresses toward the start of the path.
+bool RightToLeftInline(const PropertyRegistry& properties) {
+  return UsedDirection(properties.direction.get().value(), properties.writingMode.get().value(),
+                       properties.textOrientation.get().value()) == Direction::Rtl;
 }
 
 /// The anchor edge, in left-to-right inline terms, that \p anchor names. `start` and `end` name
@@ -981,8 +988,7 @@ void ResolveBidiEmbeddings(Registry& registry, Entity styleEntity,
         style && style->properties()) {
       const UnicodeBidi value = style->properties()->unicodeBidi.get().value();
       if (value != UnicodeBidi::Normal) {
-        span.bidiEmbeddings.push_back(
-            {element, value, style->properties()->direction.get().value() == Direction::Rtl});
+        span.bidiEmbeddings.push_back({element, value, RightToLeftInline(*style->properties())});
       }
     }
     const auto* tree = registry.try_get<donner::components::TreeComponent>(element);
@@ -2337,9 +2343,7 @@ void ResolveSpanPositioningStyle(Registry& registry,
                                  components::ComputedTextComponent::TextSpan& span,
                                  Entity styleEntity, const PropertyRegistry& properties,
                                  const TextStyleContext* styleContext) {
-  span.rightToLeftInline =
-      RightToLeftInline(properties.direction.get().value(), properties.writingMode.get().value(),
-                        span.pathSpline.has_value());
+  span.rightToLeftInline = RightToLeftInline(properties);
   ResolveBidiEmbeddings(registry, styleEntity, styleContext, span);
   span.textAnchor = PhysicalTextAnchor(properties.textAnchor.get().value(), span.rightToLeftInline);
   span.textDecoration = properties.textDecoration.get().value();
@@ -2785,13 +2789,24 @@ struct TextPathStagingState {
   std::vector<TextPathCluster> clusters;
 };
 
+/// The measurement of one text path, which the layouts of a text in either order share.
+struct TextPathMeasurement {
+  /// Whether measuring the path has used work of the document, even if the path is not valid.
+  bool measured = false;
+  Path::MeasuredPath path;
+  /// Document memory of \ref path, or null if there is no valid measurement.
+  std::shared_ptr<TextPathMeasurementReservation> reservation;
+};
+
+/// Text path measurements by the index of the first run on the path. References stay valid.
+using TextPathMeasurements = std::map<size_t, TextPathMeasurement>;
+
 struct DeferredTextPath {
   size_t firstRun = 0;
   size_t endRun = 0;
-  Path::MeasuredPath measuredPath;
+  TextPathMeasurement& measurement;
   bool closed = false;
   std::vector<TextPathCluster> clusters;
-  std::shared_ptr<TextPathMeasurementReservation> measurementReservation;
 };
 
 constexpr size_t kMaximumDeferredTextPathBytes = Path::kMaximumMeasuredPathRetainedBytes;
@@ -2876,18 +2891,14 @@ TextPathMeasurementAdmission AdmitTextPathMeasurement(Registry& registry, const 
 
 bool FinalizeTextPathMeasurementAdmission(TextPathMeasurementAdmission& admission,
                                           const Path::MeasuredPath& measuredPath,
-                                          size_t mappingOverhead,
-                                          std::optional<size_t>& measuredBytes) {
-  if (!admission.reservation) {
-    return false;
-  }
+                                          size_t mappingOverhead) {
   const size_t consumedWork = measuredPath.measurementWorkUnits();
   admission.family->releaseUnusedTextPathMeasurementWork(
       consumedWork < admission.workUnits ? admission.workUnits - consumedWork : 0u);
   if (!measuredPath.valid() && consumedWork >= admission.workUnits) {
     admission.family->rejectTextPathMeasurementWork();
   }
-  measuredBytes = measuredPath.retainedBytes();
+  const std::optional<size_t> measuredBytes = measuredPath.retainedBytes();
   if (!measuredPath.valid() || !measuredBytes ||
       measuredPath.segmentCount() >
           (std::numeric_limits<size_t>::max() - mappingOverhead) / sizeof(double)) {
@@ -3146,17 +3157,17 @@ void placeTextPath(const components::ComputedTextComponent& text, const TextLayo
   ResetTextPathCoordinates(path.clusters);
   AnchorTextPathClusters(path.clusters);
   const auto& firstSpan = text.spans[path.firstRun];
-  PlaceTextPathClusters(path.measuredPath, firstSpan.pathStartOffset, path.closed, runs,
+  PlaceTextPathClusters(path.measurement.path, firstSpan.pathStartOffset, path.closed, runs,
                         path.clusters, firstSpan.textPathMethod, isVertical(params.writingMode));
   if (firstSpan.textPathMethod == components::TextPathMethod::Stretch) {
-    std::vector<double> segmentEnds = path.measuredPath.segmentEndDistances();
+    std::vector<double> segmentEnds = path.measurement.path.segmentEndDistances();
     // INVARIANT: Each end distance is kept once. The warper ignores repeats, but it would still
     // visit them, and then its work would not be proportional to the commands it emits.
     segmentEnds.erase(std::unique(segmentEnds.begin(), segmentEnds.end()), segmentEnds.end());
     auto mapping = std::make_shared<StretchedTextPath>(StretchedTextPath{
-        std::move(path.measuredPath), std::move(segmentEnds), firstSpan.pathStartOffset,
+        std::move(path.measurement.path), std::move(segmentEnds), firstSpan.pathStartOffset,
         path.closed, IsStraightTextPath(*firstSpan.pathSpline),
-        std::move(path.measurementReservation)});
+        std::move(path.measurement.reservation)});
     for (size_t runIndex = path.firstRun; runIndex < path.endRun; ++runIndex) {
       runs[runIndex].stretchedTextPath = mapping;
     }
@@ -3354,21 +3365,17 @@ struct OrdinaryLengthScope {
     double glyphOrigin = 0;
     double position = 0;
     size_t spacingIndex = 0;
-    std::optional<uint32_t> visualOrder;
   };
   Entity owner = entt::null;
+  size_t parent = 0;
   std::optional<Lengthd> authoredTarget;
   std::shared_ptr<const components::ContextualLengthRecipe> recipe;
   LengthAdjust adjust = LengthAdjust::Default;
   FontMetrics metrics;
   std::vector<Item> items;
-  std::optional<uint32_t> visualOrder;
   double start = 0;
   double end = 0;
   double length = 0;
-  double logicalLength = 0;
-  double minimum = 0;
-  double maximum = 0;
   double scale = 1;
   double spacing = 0;
   /// Advance that the text after this scope inherits past its end: a spacing scope's per-gap
@@ -3378,6 +3385,13 @@ struct OrdinaryLengthScope {
   double trailingAdvance = 0;
   double position = 0;
   bool absoluteReset = false;
+};
+
+/// A typographic character of reordered text and the scope that contains it.
+struct VisualLengthItem {
+  OrdinaryLengthScope::Item item;
+  size_t scope = 0;
+  uint32_t visualOrder = 0;
 };
 
 size_t LengthGroupEnd(const TextRun& run, size_t begin) {
@@ -3407,11 +3421,8 @@ std::pair<double, double> LengthGroupBounds(const TextRun& run, size_t begin, si
   return std::isfinite(left) ? std::pair(left, right) : std::pair(origin, origin);
 }
 
-bool AppendVisualLengthItems(OrdinaryLengthScope& scope, const TextRun& run, size_t runIndex,
-                             bool vertical) {
-  if (!run.glyphs.front().visualOrder) {
-    return false;
-  }
+void AppendVisualLengthItems(std::vector<VisualLengthItem>& items, size_t scope, const TextRun& run,
+                             size_t runIndex, bool vertical) {
   for (size_t begin = 0; begin < run.glyphs.size();) {
     const size_t end = LengthGroupEnd(run, begin);
     const auto [left, right] = LengthGroupBounds(run, begin, end, vertical);
@@ -3422,17 +3433,17 @@ bool AppendVisualLengthItems(OrdinaryLengthScope& scope, const TextRun& run, siz
                       })->visualOrder;
     const bool reset =
         std::any_of(first, last, [](const auto& glyph) { return glyph.absoluteInlinePosition; });
-    scope.items.push_back({.index = runIndex,
-                           .absoluteReset = reset,
-                           .glyphBegin = begin,
-                           .glyphEnd = end,
-                           .start = left,
-                           .end = right,
-                           .glyphOrigin = left,
-                           .visualOrder = rank});
+    items.push_back({.item = {.index = runIndex,
+                              .absoluteReset = reset,
+                              .glyphBegin = begin,
+                              .glyphEnd = end,
+                              .start = left,
+                              .end = right,
+                              .glyphOrigin = left},
+                     .scope = scope,
+                     .visualOrder = rank.value_or(0)});
     begin = end;
   }
-  return true;
 }
 
 size_t LengthCharacterIndex(const ByteIndexMappings& map, const TextGlyph& glyph) {
@@ -3461,9 +3472,6 @@ std::vector<size_t> LengthRunBoundaries(const TextRun& run,
 void AppendLengthRunItems(OrdinaryLengthScope& scope, const TextRun& run, size_t runIndex,
                           const components::ComputedTextComponent::TextSpan& span,
                           const RunPenExtent& extent, bool vertical) {
-  if (AppendVisualLengthItems(scope, run, runIndex, vertical)) {
-    return;
-  }
   const auto& positions = vertical ? span.yList : span.xList;
   const auto boundaries = LengthRunBoundaries(run, span, vertical);
   for (size_t segment = 0; segment + 1 < boundaries.size(); ++segment) {
@@ -3487,29 +3495,8 @@ void AppendLengthRunItems(OrdinaryLengthScope& scope, const TextRun& run, size_t
   }
 }
 
-void OrderVisualLengthItems(OrdinaryLengthScope& scope,
-                            const std::vector<OrdinaryLengthScope>& scopes) {
-  for (auto& item : scope.items) {
-    if (item.scope) {
-      item.visualOrder = scopes[item.index].visualOrder;
-    }
-  }
-  const bool visual = std::all_of(scope.items.begin(), scope.items.end(),
-                                  [](const auto& item) { return item.visualOrder.has_value(); });
-  if (!visual || scope.items.empty()) {
-    return;
-  }
-  std::stable_sort(scope.items.begin(), scope.items.end(),
-                   [](const auto& a, const auto& b) { return a.visualOrder < b.visualOrder; });
-  scope.visualOrder = scope.items.front().visualOrder;
-}
-
 size_t LengthSpacingUnits(const OrdinaryLengthScope::Item& item) {
-  return item.scope || item.path || item.visualOrder ? 1 : item.glyphEnd - item.glyphBegin;
-}
-
-size_t LengthInternalSpacingIndex(const OrdinaryLengthScope::Item& item, size_t glyph) {
-  return item.visualOrder ? 0 : glyph - item.glyphBegin;
+  return item.scope || item.path ? 1 : item.glyphEnd - item.glyphBegin;
 }
 
 /// Advance that the text after \p item inherits past the item's end. Only a child scope has one.
@@ -3578,33 +3565,29 @@ std::optional<Lengthd> SampleValidTextLengthRecipe(
   return sampled;
 }
 
-bool InitializeGlobalVisualLengthScope(OrdinaryLengthScope& scope, const TextLayoutParams& params,
-                                       const std::vector<TextRun>& runs) {
-  const bool visual = std::any_of(runs.begin(), runs.end(), [](const auto& run) {
-    return !run.glyphs.empty() && run.glyphs.front().visualOrder.has_value();
-  });
-  if (!visual || !params.textLength) {
-    return false;
-  }
-  scope.authoredTarget = params.textLength;
-  scope.adjust = params.lengthAdjust;
-  scope.metrics = params.fontMetrics;
-  return true;
+/// Whether bidi layout reordered the text, on a path or not.
+bool HasVisualOrder(const std::vector<TextRun>& runs, const std::vector<DeferredTextPath>& paths) {
+  return std::any_of(runs.begin(), runs.end(),
+                     [](const TextRun& run) {
+                       return !run.glyphs.empty() && run.glyphs.front().visualOrder.has_value();
+                     }) ||
+         std::any_of(paths.begin(), paths.end(), [](const DeferredTextPath& path) {
+           return !path.clusters.empty() && path.clusters.front().bidi.has_value();
+         });
 }
 
 using LengthAnchorIndex = std::vector<std::vector<size_t>>;
 
-LengthAnchorIndex IndexLengthAnchors(std::span<const ChunkBoundary> chunks, size_t runs) {
-  const bool visual = std::any_of(chunks.begin(), chunks.end(), [](const auto& chunk) {
-    return chunk.visualFirstGlyph.has_value();
-  });
-  if (!visual) {
-    return {};
-  }
+/// Finds the chunks of reordered text whose recorded origin moves with their first glyph. Nothing
+/// moves the origin of a first chunk without a position.
+LengthAnchorIndex IndexLengthAnchors(std::span<const ChunkBoundary> chunks, size_t runs,
+                                     bool vertical) {
   LengthAnchorIndex result(runs);
   for (size_t index = 0; index < chunks.size(); ++index) {
     const auto& chunk = chunks[index];
-    if (chunk.absoluteX || !chunk.absoluteY || !chunk.visualFirstGlyph) {
+    const bool absoluteInline = vertical ? chunk.absoluteY : chunk.absoluteX;
+    const bool absoluteBlock = vertical ? chunk.absoluteX : chunk.absoluteY;
+    if (absoluteInline || (index == 0 && !absoluteBlock) || !chunk.visualFirstGlyph) {
       continue;
     }
     result[chunk.visualFirstGlyph->first].push_back(index);
@@ -3619,9 +3602,6 @@ LengthAnchorIndex IndexLengthAnchors(std::span<const ChunkBoundary> chunks, size
 
 void MoveLengthAnchors(const OrdinaryLengthScope::Item& item, double position, double scale,
                        const LengthAnchorIndex& index, std::span<ChunkBoundary> chunks) {
-  if (index.empty()) {
-    return;
-  }
   const auto& candidates = index[item.index];
   auto first = std::lower_bound(candidates.begin(), candidates.end(), item.glyphBegin,
                                 [&](size_t candidate, size_t glyph) {
@@ -3640,8 +3620,9 @@ void MoveLengthAnchors(const OrdinaryLengthScope::Item& item, double position, d
 
 /**
  * Resolves textLength scopes from children to parents, then emits their glyph transformations.
- * A resolved child keeps its own geometry. Visual glyph groups determine measurement and spacing;
- * an authored parent target requires its resolved descendants to remain visually contiguous.
+ * A resolved child keeps its own geometry. Text in logical order measures and places each scope as
+ * a sequence of runs and child scopes. In reordered text the characters of a scope need not be next
+ * to each other, so \ref VisualTextLength adjusts them one by one.
  */
 class TextLengthOwnerPlan {
 public:
@@ -3649,7 +3630,7 @@ public:
                       const components::ComputedTextComponent& text,
                       const std::vector<RunPenExtent>& runExtents, const TextLayoutParams& params,
                       bool vertical, std::vector<DeferredTextPath>& paths,
-                      std::span<ChunkBoundary> anchors)
+                      std::span<ChunkBoundary> anchors, size_t& visualWork UTILS_LIFETIME_BOUND)
       : registry_(registry),
         runs_(runs),
         text_(text),
@@ -3658,21 +3639,29 @@ public:
         vertical_(vertical),
         paths_(paths),
         anchors_(anchors),
-        anchorIndex_(IndexLengthAnchors(anchors, runs.size())),
-        pathClustersByRun_(runs.size()) {}
+        visualWork_(visualWork),
+        visual_(HasVisualOrder(runs, paths)),
+        pathClustersByRun_(runs.size()),
+        runScopes_(runs.size()) {}
 
-  bool apply() {
-    collectPathClusters();
+  /// Returns whether the plan adjusted the text, or `std::nullopt` when the work limit is exceeded.
+  std::optional<bool> apply() {
+    if (!visual_) {
+      collectPathClusters();
+    }
     if (!collectScopes()) {
       return false;
     }
-    if (!hasSourceOwners_) {
-      hasManagedScope_ |= InitializeGlobalVisualLengthScope(scopes_.front(), params_, runs_);
+    if (visual_ && !hasSourceOwners_) {
+      initializeGlobalScope();
     }
     if (!hasManagedScope_) {
       return false;
     }
     const bool sampleRecipes = admitRecipeWork();
+    if (visual_) {
+      return applyVisual(sampleRecipes) ? std::optional(true) : std::nullopt;
+    }
     for (size_t index = scopes_.size(); index-- > 0;) {
       planScope(index, sampleRecipes);
     }
@@ -3699,9 +3688,18 @@ private:
     double previousEnd = 0;
     double previousTrailing = 0;
     size_t spacingUnits = 0;
-    double minimum = std::numeric_limits<double>::infinity();
-    double maximum = -std::numeric_limits<double>::infinity();
   };
+
+  void initializeGlobalScope() {
+    if (!params_.textLength) {
+      return;
+    }
+    OrdinaryLengthScope& scope = scopes_.front();
+    scope.authoredTarget = params_.textLength;
+    scope.adjust = params_.lengthAdjust;
+    scope.metrics = params_.fontMetrics;
+    hasManagedScope_ = true;
+  }
 
   void collectPathClusters() {
     for (size_t group = 0; group < paths_.size(); ++group) {
@@ -3762,6 +3760,7 @@ private:
 
   size_t appendScope(size_t parent, OrdinaryLengthScope candidate) {
     const size_t child = scopes_.size();
+    candidate.parent = parent;
     scopes_[parent].items.push_back({.index = child, .scope = true});
     scopes_.push_back(std::move(candidate));
     return child;
@@ -3845,9 +3844,137 @@ private:
       if (!owner) {
         return false;
       }
-      appendRunItems(*owner, run, span);
+      runScopes_[run] = *owner;
+      if (!visual_) {
+        appendRunItems(*owner, run, span);
+      }
     }
     return true;
+  }
+
+  /// Appends the clusters of a path in visual order. They take up the flat pen's inline axis where
+  /// the text before the path ends.
+  void appendVisualPathItems(std::vector<VisualLengthItem>& items, size_t group) const {
+    const auto& clusters = paths_[group].clusters;
+    if (clusters.empty()) {
+      return;
+    }
+    const double pathStart = clusters.front().pathOffset;
+    const double penStart = items.empty() ? pathStart : items.back().item.end;
+    for (size_t index = 0; index < clusters.size(); ++index) {
+      const double start = penStart + clusters[index].pathOffset - pathStart;
+      items.push_back({.item = {.index = index,
+                                .path = true,
+                                .group = group,
+                                .start = start,
+                                .end = start + clusters[index].advance},
+                       .scope = runScopes_[clusters[index].runIndex]});
+    }
+  }
+
+  /// Returns the characters of the whole text in visual order. A path separates the flat text
+  /// before it from the flat text after it.
+  std::vector<VisualLengthItem> visualItems() const {
+    std::vector<VisualLengthItem> items;
+    size_t flatBegin = 0;
+    size_t group = 0;
+    const auto startPathsBefore = [&](size_t run) {
+      for (; group < paths_.size() && paths_[group].firstRun < run; ++group) {
+        orderFlatItems(items, flatBegin);
+        appendVisualPathItems(items, group);
+        flatBegin = items.size();
+      }
+    };
+    for (size_t run = 0; run < runs_.size(); ++run) {
+      if (!runs_[run].onPath) {
+        startPathsBefore(run);
+        AppendVisualLengthItems(items, runScopes_[run], runs_[run], run, vertical_);
+      }
+    }
+    startPathsBefore(runs_.size());
+    orderFlatItems(items, flatBegin);
+    return items;
+  }
+
+  static void orderFlatItems(std::vector<VisualLengthItem>& items, size_t begin) {
+    std::stable_sort(items.begin() + static_cast<std::ptrdiff_t>(begin), items.end(),
+                     [](const auto& a, const auto& b) { return a.visualOrder < b.visualOrder; });
+  }
+
+  bool applyVisual(bool sampleRecipes) {
+    const std::vector<VisualLengthItem> items = visualItems();
+    std::vector<VisualLengthCell> cells;
+    cells.reserve(items.size());
+    std::vector<std::vector<size_t>> members(scopes_.size());
+    for (size_t index = 0; index < items.size(); ++index) {
+      const Item& item = items[index].item;
+      cells.push_back(
+          {.start = item.start, .length = item.end - item.start, .absolute = item.absoluteReset});
+      members[items[index].scope].push_back(index);
+    }
+    VisualTextLength lengths(cells, visualWork_);
+    // INVARIANT: A child scope has a larger index than its parent, so children come first.
+    for (size_t index = scopes_.size(); index-- > 0;) {
+      std::vector<size_t> own = std::move(members[index]);
+      if (own.empty()) {
+        continue;
+      }
+      donner::CompactSort(own.begin(), own.end());
+      if (!adjustVisualScope(scopes_[index], own, sampleRecipes, lengths)) {
+        return false;
+      }
+      if (index != 0) {
+        auto& parent = members[scopes_[index].parent];
+        parent.insert(parent.end(), own.begin(), own.end());
+      }
+    }
+    emitVisualItems(items, lengths.place());
+    return true;
+  }
+
+  bool adjustVisualScope(OrdinaryLengthScope& scope, std::span<const size_t> members,
+                         bool sampleRecipes, VisualTextLength& lengths) const {
+    if (!scope.authoredTarget && !scope.recipe) {
+      return true;
+    }
+    const std::optional<double> length = lengths.extent(members);
+    if (!length) {
+      return false;
+    }
+    scope.length = *length;
+    const std::optional<double> target = targetPixels(scope, sampleRecipes);
+    return !target || lengths.adjust(members, *target, scope.adjust);
+  }
+
+  void emitVisualItems(std::span<const VisualLengthItem> items,
+                       std::span<const VisualLengthCell> cells) {
+    const LengthAnchorIndex anchorIndex = IndexLengthAnchors(anchors_, runs_.size(), vertical_);
+    PathOutputOrigin origin;
+    for (size_t index = 0; index < items.size(); ++index) {
+      const Item& item = items[index].item;
+      const VisualLengthCell& cell = cells[index];
+      if (item.path) {
+        auto& cluster = paths_[item.group].clusters[item.index];
+        if (item.index == 0) {
+          origin = {cell.start, cluster.pathOffset};
+        }
+        cluster.pathOffset = origin.localOffset + cell.start - origin.output;
+        scalePathCluster(cluster, cell.scale);
+      } else {
+        emitVisualGlyphs(item, cell, anchorIndex);
+      }
+    }
+  }
+
+  void emitVisualGlyphs(const Item& item, const VisualLengthCell& cell,
+                        const LengthAnchorIndex& anchorIndex) {
+    MoveLengthAnchors(item, cell.start, cell.scale, anchorIndex, anchors_);
+    for (size_t index = item.glyphBegin; index < item.glyphEnd; ++index) {
+      auto& glyph = runs_[item.index].glyphs[index];
+      const double offset = InlinePenPosition(glyph, vertical_) - item.start;
+      PlaceStretchedGlyph(glyph, cell.start + offset * cell.scale, cell.scale, vertical_);
+      StretchGlyphAlongInlineAxis(glyph, cell.scale, vertical_);
+    }
   }
 
   bool admitRecipeWork() const {
@@ -3869,33 +3996,14 @@ private:
   }
 
   double itemLength(const Item& item) const {
-    return item.scope ? scopes_[item.index].logicalLength : item.end - item.start;
-  }
-
-  /// A child's visual envelope stays rigid while its logical endpoint carries subsequent text.
-  void includeVisualBounds(Measurement& state, const Item& item, double position,
-                           double scale) const {
-    const double left = item.scope ? scopes_[item.index].minimum : 0;
-    const double right = item.scope ? scopes_[item.index].maximum : (item.end - item.start) * scale;
-    state.minimum = std::min(state.minimum, position + left);
-    state.maximum = std::max(state.maximum, position + right);
-  }
-
-  void setScopeGeometry(OrdinaryLengthScope& scope, const Measurement& state,
-                        double logical) const {
-    scope.logicalLength = logical;
-    scope.minimum = scope.visualOrder ? state.minimum : 0;
-    scope.maximum = scope.visualOrder ? state.maximum : logical;
-    scope.length = scope.maximum - scope.minimum;
+    return item.scope ? scopes_[item.index].length : item.end - item.start;
   }
 
   void resetScope(OrdinaryLengthScope& scope) {
     std::erase_if(scope.items, [&](const Item& item) {
       return item.scope && scopes_[item.index].items.empty();
     });
-    OrderVisualLengthItems(scope, scopes_);
-    scope.start = scope.end = scope.length = scope.logicalLength = 0;
-    scope.minimum = scope.maximum = scope.spacing = scope.trailingAdvance = 0;
+    scope.start = scope.end = scope.length = scope.spacing = scope.trailingAdvance = 0;
     scope.scale = 1;
     scope.absoluteReset = false;
   }
@@ -3918,7 +4026,6 @@ private:
     item.position = state.cursor;
     item.spacingIndex = state.spacingUnits;
     const double length = itemLength(item);
-    includeVisualBounds(state, item, state.cursor, 1);
     state.cursor += length;
     state.fixedLength += item.scope ? scopes_[item.index].length : 0;
     state.spacingUnits += LengthSpacingUnits(item);
@@ -3932,7 +4039,7 @@ private:
       measureItem(scope, scope.items[index], index == 0, state);
     }
     scope.end = state.previousEnd;
-    setScopeGeometry(scope, state, state.cursor);
+    scope.length = state.cursor;
     return state;
   }
 
@@ -3956,21 +4063,26 @@ private:
     return target;
   }
 
-  void resolveAdjustment(OrdinaryLengthScope& scope, const Measurement& state,
-                         std::optional<Lengthd> target) const {
-    if (!target || scope.length <= 0) {
-      return;
+  std::optional<double> targetPixels(const OrdinaryLengthScope& scope, bool sampleRecipes) const {
+    const auto target = scopeTarget(scope, sampleRecipes);
+    if (!target) {
+      return std::nullopt;
     }
     const double pixels = target->toPixels(params_.viewBox, scope.metrics,
                                            vertical_ ? Lengthd::Extent::Y : Lengthd::Extent::X);
-    if (!std::isfinite(pixels) || pixels < 0) {
+    return std::isfinite(pixels) && pixels >= 0 ? std::optional(pixels) : std::nullopt;
+  }
+
+  void resolveAdjustment(OrdinaryLengthScope& scope, const Measurement& state,
+                         std::optional<double> pixels) const {
+    if (!pixels || scope.length <= 0) {
       return;
     }
     if (scope.adjust == LengthAdjust::Spacing && state.spacingUnits > 1) {
-      scope.spacing = (pixels - scope.length) / static_cast<double>(state.spacingUnits - 1);
+      scope.spacing = (*pixels - scope.length) / static_cast<double>(state.spacingUnits - 1);
       return;
     }
-    resolveGlyphScale(scope, state, pixels);
+    resolveGlyphScale(scope, state, *pixels);
   }
 
   void resolveGlyphScale(OrdinaryLengthScope& scope, const Measurement& state,
@@ -3986,7 +4098,7 @@ private:
   }
 
   double internalSpacing(const OrdinaryLengthScope& scope, const Item& item) const {
-    if (item.scope || item.path || item.visualOrder || item.glyphEnd - item.glyphBegin <= 1) {
+    if (item.scope || item.path || item.glyphEnd - item.glyphBegin <= 1) {
       return 0;
     }
     return scope.spacing * static_cast<double>(item.glyphEnd - item.glyphBegin - 1);
@@ -3996,7 +4108,6 @@ private:
     double cursor = 0;
     double previousEnd = scope.start;
     double previousTrailing = 0;
-    Measurement bounds;
     for (auto& item : scope.items) {
       if (item.absoluteReset) {
         cursor = item.start - scope.start;
@@ -4004,14 +4115,13 @@ private:
         cursor += (item.start - previousEnd) * scope.scale + previousTrailing;
       }
       item.position = cursor;
-      includeVisualBounds(bounds, item, cursor, scope.scale);
       const double length = itemLength(item);
       cursor += item.scope ? length : length * scope.scale;
       cursor += internalSpacing(scope, item) + scope.spacing;
       previousEnd = item.end;
       previousTrailing = TrailingAdvanceOf(scopes_, item);
     }
-    setScopeGeometry(scope, bounds, cursor - scope.spacing);
+    scope.length = cursor - scope.spacing;
     scope.trailingAdvance = scope.spacing + previousTrailing;
   }
 
@@ -4022,19 +4132,18 @@ private:
       return;
     }
     const auto state = measureScope(scope);
-    resolveAdjustment(scope, state, scopeTarget(scope, sampleRecipes));
+    resolveAdjustment(scope, state, targetPixels(scope, sampleRecipes));
     positionItems(scope);
   }
 
   void emitLeaf(const OrdinaryLengthScope& scope, const Item& item, double position) {
-    MoveLengthAnchors(item, position, scope.scale, anchorIndex_, anchors_);
     auto& run = runs_[item.index];
     const double glyphBase = position + item.glyphOrigin - item.start;
     for (size_t index = item.glyphBegin; index < item.glyphEnd; ++index) {
       auto& glyph = run.glyphs[index];
-      const double pen =
-          glyphBase + (InlinePenPosition(glyph, vertical_) - item.glyphOrigin) * scope.scale +
-          scope.spacing * static_cast<double>(LengthInternalSpacingIndex(item, index));
+      const double pen = glyphBase +
+                         (InlinePenPosition(glyph, vertical_) - item.glyphOrigin) * scope.scale +
+                         scope.spacing * static_cast<double>(index - item.glyphBegin);
       PlaceStretchedGlyph(glyph, pen, scope.scale, vertical_);
       StretchGlyphAlongInlineAxis(glyph, scope.scale, vertical_);
     }
@@ -4084,13 +4193,17 @@ private:
     const auto& origin = *origins[item.group];
     cluster.pathOffset =
         origin.localOffset + *pathOutputPositions_[item.group][item.index] - origin.output;
-    cluster.advance *= scope.scale;
+    scalePathCluster(cluster, scope.scale);
+  }
+
+  void scalePathCluster(TextPathCluster& cluster, double scale) {
+    cluster.advance *= scale;
     auto& run = runs_[cluster.runIndex];
     for (size_t index = cluster.glyphStart; index < cluster.glyphEnd; ++index) {
       auto& glyph = run.glyphs[index];
-      glyph.xPosition *= scope.scale;
-      glyph.xAdvance *= scope.scale;
-      StretchGlyphAlongInlineAxis(glyph, scope.scale, vertical_);
+      glyph.xPosition *= scale;
+      glyph.xAdvance *= scale;
+      StretchGlyphAlongInlineAxis(glyph, scale, vertical_);
     }
   }
 
@@ -4111,8 +4224,10 @@ private:
   bool vertical_;
   std::vector<DeferredTextPath>& paths_;
   std::span<ChunkBoundary> anchors_;
-  LengthAnchorIndex anchorIndex_;
+  size_t& visualWork_;
+  bool visual_;
   std::vector<std::optional<PathClusterRange>> pathClustersByRun_;
+  std::vector<size_t> runScopes_;
   std::vector<OrdinaryLengthScope> scopes_{1};
   std::unordered_map<Entity, size_t> ownerScopes_;
   bool hasManagedScope_ = false;
@@ -4125,13 +4240,15 @@ private:
   std::vector<std::vector<std::optional<double>>> pathOutputPositions_;
 };
 
-bool ApplyTextLengthOwnerPlan(Registry& registry, std::vector<TextRun>& runs,
-                              const components::ComputedTextComponent& text,
-                              const std::vector<RunPenExtent>& runExtents,
-                              const TextLayoutParams& params, bool vertical,
-                              std::vector<DeferredTextPath>& paths,
-                              std::span<ChunkBoundary> anchors) {
-  return TextLengthOwnerPlan(registry, runs, text, runExtents, params, vertical, paths, anchors)
+/// Returns whether the plan adjusted the text, or `std::nullopt` when it exceeds \p visualWork.
+std::optional<bool> ApplyTextLengthOwnerPlan(Registry& registry, std::vector<TextRun>& runs,
+                                             const components::ComputedTextComponent& text,
+                                             const std::vector<RunPenExtent>& runExtents,
+                                             const TextLayoutParams& params, bool vertical,
+                                             std::vector<DeferredTextPath>& paths,
+                                             std::span<ChunkBoundary> anchors, size_t& visualWork) {
+  return TextLengthOwnerPlan(registry, runs, text, runExtents, params, vertical, paths, anchors,
+                             visualWork)
       .apply();
 }
 
@@ -4429,7 +4546,8 @@ void MarkRejectedAnchorRange(const std::vector<TextRun>& runs, const TextAnchorR
 /// as one shape.
 void MarkTextChunkStarts(std::vector<TextRun>& runs, std::span<const ChunkBoundary> chunks) {
   for (const ChunkBoundary& chunk : chunks) {
-    if (chunk.runIndex < runs.size() && chunk.glyphIndex < runs[chunk.runIndex].glyphs.size()) {
+    if (!chunk.startsLine && chunk.runIndex < runs.size() &&
+        chunk.glyphIndex < runs[chunk.runIndex].glyphs.size()) {
       runs[chunk.runIndex].glyphs[chunk.glyphIndex].startsTextChunk = true;
     }
   }
@@ -4475,8 +4593,24 @@ double IndentAnchorAdjustment(double indent, TextAnchor anchor) {
   return anchor == TextAnchor::Middle ? -indent * 0.5 : anchor == TextAnchor::End ? -indent : 0.0;
 }
 
+/// The adjustment of a line that starts at its physically larger edge, such as a right-to-left
+/// line. Its indent moves the content toward smaller positions.
+double ReverseIndentAnchorAdjustment(double indent, TextAnchor anchor) {
+  return IndentAnchorAdjustment(-indent, PhysicalTextAnchor(anchor, /*rightToLeft=*/true));
+}
+
 double TextAreaIndent(const TextLayoutParams& params) {
   return params.inlineSizePx > 0.0 ? params.textIndentPx : 0.0;
+}
+
+/// Whether text is laid out in lines: it wraps, or it preserves a line feed or a tab.
+bool HasLineLayout(const components::ComputedTextComponent& text, const TextLayoutParams& params) {
+  return params.inlineSizePx > 0.0 ||
+         std::any_of(text.spans.begin(), text.spans.end(), [](const auto& span) {
+           return PreservesSegmentBreaks(span.whiteSpace) &&
+                  std::string_view(span.text.data() + span.start, span.end - span.start)
+                          .find_first_of("\n\t") != std::string_view::npos;
+         });
 }
 
 /// Bidi marks retain ink offsets without changing their base's typographic anchor extent.
@@ -4498,7 +4632,7 @@ bool ContributesToAnchorExtent(const TextGlyph& glyph, bool vertical) {
 /// recorded origin, less that chunk's authored shift, is trailing spacing, which the pen places on
 /// its side of travel. Between left-to-right chunks of a left-to-right paragraph the next origin
 /// keeps its recorded offset, moved by `correction`, the distance between actual and recorded
-/// origins accumulated since the last absolute x.
+/// origins accumulated since the last absolute x. Vertical text continues the same way along y.
 struct PenContinuation {
   bool paragraphRightToLeft = false;
   bool rightToLeft = false;  //!< Direction of the chunk that left this position.
@@ -4561,8 +4695,13 @@ bool AnchorTextRange(std::vector<TextRun>& runs, const TextAnchorRange& range, b
         continuation->originFor(recorded, range.begin.authoredShift, range.begin.rightToLeft,
                                 bounds.maximum - bounds.minimum, chunkParagraphRightToLeft);
   }
+  // INVARIANT: Only a bidi chunk records its origin, and only that origin puts the indent at the
+  // line start.
+  const bool reverseIndent = range.begin.anchorPosition && chunkParagraphRightToLeft;
   const double shift =
-      bounds.shift(range.begin.textAnchor) + IndentAnchorAdjustment(indent, range.begin.textAnchor);
+      bounds.shift(range.begin.textAnchor) +
+      (reverseIndent ? ReverseIndentAnchorAdjustment(indent, range.begin.textAnchor)
+                     : IndentAnchorAdjustment(indent, range.begin.textAnchor));
   finite &= std::isfinite(shift);
   ForEachAnchorGlyph(runs, range, [&](const TextGlyph& glyph, size_t) {
     auto translated = glyph;
@@ -4638,7 +4777,7 @@ void applyTextAnchor(std::vector<TextRun>& runs, std::vector<ChunkBoundary>& chu
         ci + 1 < chunkBoundaries.size() ? chunkBoundaries[ci + 1] : ChunkBoundary{runs.size(), 0};
     const TextAnchorRange range{chunkBoundaries[ci], end};
     const double indent = TakeFirstLineIndent(runs, range, pendingIndent);
-    const bool continues = !vertical && !range.begin.absoluteX;
+    const bool continues = !(vertical ? range.begin.absoluteY : range.begin.absoluteX);
     std::optional<PenContinuation> next;
     if (!AnchorTextRange(runs, range, vertical, exclusions, indent,
                          continues ? continuation : std::nullopt, &next, paragraphRightToLeft)) {
@@ -4743,6 +4882,10 @@ struct WrappingGlyph {
   bool forceBreakBefore = false;
 
   double x = 0;
+  /// Whether the text allows a line to start with this glyph. Never set for a backward glyph.
+  bool softBreakBefore = false;
+  /// Whether the glyph belongs to a sequence shaped against logical order.
+  bool backward = false;
 
   bool isSpace() const { return codepoint == ' ' || codepoint == '\t' || codepoint == 0x3000; }
   bool isBreak() const { return codepoint == '\n' && PreservesSegmentBreaks(mode); }
@@ -4810,8 +4953,33 @@ EmergencyGlyphFlags WrappingEmergencyFlags(const components::ComputedTextCompone
           enabled && glyph.emergencyLineStart, enabled && glyph.hangingBefore};
 }
 
+/// Whether glyph \p index belongs to a sequence shaped in backward order.
+bool IsBackwardGlyph(const std::vector<TextGlyph>& glyphs, size_t index) {
+  const uint32_t cluster = GetPositioningCluster(glyphs[index]);
+  return (index > 0 && GetPositioningCluster(glyphs[index - 1]) > cluster) ||
+         (index + 1 < glyphs.size() && GetPositioningCluster(glyphs[index + 1]) < cluster);
+}
+
+/// Whether glyph \p index is the first of its positioning group.
+bool StartsPositioningGroup(const std::vector<TextGlyph>& glyphs, size_t index) {
+  return index == 0 ||
+         GetPositioningCluster(glyphs[index - 1]) != GetPositioningCluster(glyphs[index]);
+}
+
+/// Records whether a line may start, or has to start, with the glyph of \p item in \p glyphs.
+void RecordLineStart(WrappingGlyph& item, const std::vector<TextGlyph>& glyphs,
+                     const components::ComputedTextComponent::TextSpan& span,
+                     const SoftWrapOpportunities& softWraps) {
+  item.backward = IsBackwardGlyph(glyphs, item.glyph);
+  item.softBreakBefore =
+      !item.backward && StartsPositioningGroup(glyphs, item.glyph) &&
+      softWraps.allowsBreakBefore(item.run, GetPositioningCluster(glyphs[item.glyph]));
+  item.forceBreakBefore = item.glyph == 0 && span.forceWrapBreakBefore;
+}
+
 std::vector<WrappingGlyph> CollectWrappingGlyphs(const std::vector<TextRun>& runs,
                                                  const components::ComputedTextComponent& text,
+                                                 const SoftWrapOpportunities& softWraps,
                                                  bool vertical, const TextBackend* backend,
                                                  std::span<const ChunkBoundary> chunks,
                                                  TextBackend::VariationWork& variationWork) {
@@ -4845,7 +5013,7 @@ std::vector<WrappingGlyph> CollectWrappingGlyphs(const std::vector<TextRun>& run
                                             : span.whiteSpace,
            halfCh, span.textAnchor, resetsInline, resetsBlock, flags.boundary, flags.lineStart,
            flags.hanging, chunk, 0, block});
-      flat.back().forceBreakBefore = gi == 0 && span.forceWrapBreakBefore;
+      RecordLineStart(flat.back(), runs[ri].glyphs, span, softWraps);
     }
   }
   return flat;
@@ -4942,11 +5110,18 @@ void TrimSoftBreakSpaces(std::vector<WrappingGlyph>& flat, size_t start, size_t 
   }
 }
 
+/// Whether a soft wrap may separate item \p index from the next one. Glyphs shaped in backward
+/// order wrap only after a sequence of spaces.
 bool IsSoftBreakAfter(const std::vector<WrappingGlyph>& flat, size_t index) {
   const auto& item = flat[index];
-  const bool endOfSpaces = index + 1 == flat.size() || !flat[index + 1].isSpace();
-  return item.isSpace() && !item.hangingBefore && AllowsSoftWrap(item.breakMode) &&
-         (item.mode == WhiteSpace::BreakSpaces || endOfSpaces);
+  if (item.hangingBefore || !AllowsSoftWrap(item.breakMode) || index + 1 == flat.size()) {
+    return false;
+  }
+  if (item.isSpace() && item.mode == WhiteSpace::BreakSpaces) {
+    return true;
+  }
+  const auto& following = flat[index + 1];
+  return following.backward ? item.isSpace() && !following.isSpace() : following.softBreakBefore;
 }
 
 bool AllowsEmergencyBoundary(const std::vector<WrappingGlyph>& flat, size_t index, size_t start) {
@@ -5377,8 +5552,10 @@ bool applyInlineSizeWrapWithFirstBreak(
     AnchorExclusions* exclusions, std::vector<std::vector<size_t>>* glyphLines,
     std::optional<FirstWrapBreak>* firstWrapBreak,
     const std::function<double(std::span<const size_t>)>& resolveFirstLineHeight = {}) {
-  auto flat = CollectWrappingGlyphs(runs, text, isVertical(params.writingMode), backend, chunks,
-                                    variationWork);
+  const SoftWrapOpportunities softWraps =
+      measurePx > 0.0 ? SoftWrapOpportunities(text) : SoftWrapOpportunities();
+  auto flat = CollectWrappingGlyphs(runs, text, softWraps, isVertical(params.writingMode), backend,
+                                    chunks, variationWork);
   if (flat.empty()) {
     return false;
   }
@@ -6939,235 +7116,12 @@ struct ClusterFallback {
   std::shared_ptr<const SmallVector<RcString, 1>> sharedFamilies;
 };
 
-struct LengthOwnerRange {
-  size_t begin;
-  size_t end;
-  bool spacingAndGlyphs = false;
-  bool backtracking = false;
-  size_t authoredDepth = 0;
-};
-
-struct OwnerVisualSummary {
-  size_t count = 0;
-  uint32_t minimum = UINT32_MAX;
-  uint32_t maximum = 0;
-};
-
-/// Indexes logical span intervals by their visual scalar ranks.
-class VisualOwnerIndex {
-public:
-  explicit VisualOwnerIndex(size_t spans) : spans_(spans), tree_(spans * 2) {}
-
-  void add(size_t span, uint32_t rank) { tree_[spans_ + span].push_back(rank); }
-
-  void finish() {
-    for (size_t index = spans_; index < tree_.size(); ++index) {
-      donner::CompactSort(tree_[index].begin(), tree_[index].end());
-    }
-    for (size_t index = spans_; index-- > 1;) {
-      const auto& left = tree_[index * 2];
-      const auto& right = tree_[index * 2 + 1];
-      auto& target = tree_[index];
-      target.resize(left.size() + right.size());
-      std::merge(left.begin(), left.end(), right.begin(), right.end(), target.begin());
-    }
-  }
-
-  OwnerVisualSummary summary(LengthOwnerRange range) const {
-    OwnerVisualSummary result;
-    visit(range, [&](const auto& values) {
-      if (values.empty()) {
-        return;
-      }
-      result.count += values.size();
-      result.minimum = std::min(result.minimum, values.front());
-      result.maximum = std::max(result.maximum, values.back());
-    });
-    return result;
-  }
-
-  size_t countWithin(LengthOwnerRange range, uint32_t minimum, uint32_t maximum) const {
-    size_t result = 0;
-    visit(range, [&](const auto& values) {
-      result += std::upper_bound(values.begin(), values.end(), maximum) -
-                std::lower_bound(values.begin(), values.end(), minimum);
-    });
-    return result;
-  }
-
-private:
-  template <typename Fn>
-  void visit(LengthOwnerRange range, const Fn& fn) const {
-    size_t begin = range.begin + spans_;
-    size_t end = range.end + spans_;
-    while (begin < end) {
-      if (begin % 2) {
-        fn(tree_[begin++]);
-      }
-      if (end % 2) {
-        fn(tree_[--end]);
-      }
-      begin /= 2;
-      end /= 2;
-    }
-  }
-
-  size_t spans_;
-  std::vector<std::vector<uint32_t>> tree_;
-};
-
-/// Prefix counts preserve addressable source identity across paint spans without per-owner scans.
-class AuthoredOwnerPositions {
-public:
-  template <typename Characters>
-  AuthoredOwnerPositions(const components::ComputedTextComponent& text,
-                         const Characters& characters) {
-    negative_.reserve(characters.size() + 1);
-    absolute_.reserve(characters.size() + 1);
-    addressable_.reserve(characters.size());
-    for (size_t index = 0; index < characters.size(); ++index) {
-      const auto& character = characters[index];
-      const bool visible = !BidiParagraph::IsControl(character.codepoint);
-      const auto& span = text.spans[character.span];
-      negative_.push_back(negative_.back() + (visible && negativeDx(span, character.position)));
-      absolute_.push_back(absolute_.back() + (visible && absoluteX(span, character.position)));
-      if (visible) {
-        addressable_.push_back(index);
-      }
-    }
-  }
-
-  /// Negative dx or an x reset after the descendant's first addressable source character can
-  /// invalidate a parent's additive decomposition into free geometry and a rigid child.
-  bool potentialBacktracking(size_t begin, size_t end) const {
-    const auto first = std::lower_bound(addressable_.begin(), addressable_.end(), begin);
-    if (first == addressable_.end() || *first >= end) {
-      return false;
-    }
-    return negative_[end] != negative_[begin] || absolute_[end] != absolute_[*first + 1];
-  }
-
-private:
-  static bool negativeDx(const components::ComputedTextComponent::TextSpan& span, size_t index) {
-    return index < span.dxList.size() && span.dxList[index] && span.dxList[index]->value < 0;
-  }
-
-  static bool absoluteX(const components::ComputedTextComponent::TextSpan& span, size_t index) {
-    return index < span.xList.size() && span.xList[index].has_value();
-  }
-
-  std::vector<size_t> negative_{0};
-  std::vector<size_t> absolute_{0};
-  std::vector<size_t> addressable_;
-};
-
-/// Memoizes the authored ancestry inside the text builder's complete collected-owner inventory.
-/// A node enters the cache once; a bounded pending path also rejects malformed parent cycles.
-class AuthoredOwnerDepths {
-public:
-  AuthoredOwnerDepths(Registry& registry, const components::ComputedTextComponent& text,
-                      BidiResourceBudget& budget)
-      : registry_(registry), text_(text), budget_(budget) {
-    depths_.reserve(text.ownerSpanRanges.size());
-    pending_.reserve(text.ownerSpanRanges.size());
-  }
-
-  std::optional<size_t> depth(Entity owner) {
-    if (const auto cached = depths_.find(owner); cached != depths_.end()) {
-      return cached->second;
-    }
-    pending_.clear();
-    Entity current = owner;
-    if (!trace(current)) {
-      return std::nullopt;
-    }
-    size_t next = descendantDepth(current);
-    for (auto it = pending_.rbegin(); it != pending_.rend(); ++it) {
-      depths_.emplace(*it, next++);
-    }
-    const auto result = depths_.find(owner);
-    return result == depths_.end() ? std::nullopt : std::optional(result->second);
-  }
-
-private:
-  bool trace(Entity& current) {
-    while (text_.ownerSpanRanges.contains(current) && !depths_.contains(current)) {
-      if (!appendAncestor(current)) {
-        return false;
-      }
-    }
-    return true;
-  }
-
-  bool appendAncestor(Entity& current) {
-    if (pending_.size() == text_.ownerSpanRanges.size() ||
-        !budget_.consume(budget_.remaining.ownerWork, 1)) {
-      budget_.rejected = true;
-      return false;
-    }
-    const auto* tree = registry_.try_get<donner::components::TreeComponent>(current);
-    if (!tree) {
-      budget_.rejected = true;
-      return false;
-    }
-    pending_.push_back(current);
-    current = tree->parent();
-    return true;
-  }
-
-  size_t descendantDepth(Entity parent) const {
-    const auto found = depths_.find(parent);
-    return found == depths_.end() ? 0 : found->second + 1;
-  }
-
-  Registry& registry_;
-  const components::ComputedTextComponent& text_;
-  BidiResourceBudget& budget_;
-  std::unordered_map<Entity, size_t> depths_;
-  std::vector<Entity> pending_;
-};
-
-void PruneLengthOwnerAncestors(const std::vector<LengthOwnerRange>& owners,
-                               const LengthOwnerRange& owner, std::vector<size_t>& ancestors,
-                               size_t& scalingAncestors) {
-  while (!ancestors.empty() && (owners[ancestors.back()].end < owner.end ||
-                                owner.begin >= owners[ancestors.back()].end)) {
-    scalingAncestors -= owners[ancestors.back()].spacingAndGlyphs;
-    ancestors.pop_back();
-  }
-}
-
-bool ContainsUnsupportedLengthOwner(std::vector<LengthOwnerRange> owners,
-                                    const VisualOwnerIndex& index) {
-  donner::CompactSort(owners.begin(), owners.end(), [](const auto& a, const auto& b) {
-    if (a.begin != b.begin) {
-      return a.begin < b.begin;
-    }
-    if (a.end != b.end) {
-      return a.end > b.end;
-    }
-    return a.authoredDepth < b.authoredDepth;
-  });
-  std::vector<size_t> ancestors;
-  ancestors.reserve(owners.size());
-  size_t scalingAncestors = 0;
-  for (size_t current = 0; current < owners.size(); ++current) {
-    const auto& owner = owners[current];
-    PruneLengthOwnerAncestors(owners, owner, ancestors, scalingAncestors);
-    if (owner.backtracking && scalingAncestors != 0) {
-      return true;
-    }
-    if (!ancestors.empty()) {
-      const auto child = index.summary(owner);
-      if (child.count != 0 &&
-          index.countWithin(owners[ancestors.back()], child.minimum, child.maximum) > child.count) {
-        return true;
-      }
-    }
-    ancestors.push_back(current);
-    scalingAncestors += owner.spacingAndGlyphs;
-  }
-  return false;
+/// The orientation that places a span's glyphs. It has no effect on horizontal lines, nor on a path
+/// in the vertical typographic modes.
+TextOrientation UsedSpanOrientation(const components::ComputedTextComponent::TextSpan& span,
+                                    WritingMode mode) {
+  const bool applies = isSidewaysWritingMode(mode) || (isVertical(mode) && !span.pathSpline);
+  return applies ? span.textOrientation : TextOrientation::Mixed;
 }
 
 /// Owns scalar, byte and span identities for one ordinary inline layout.
@@ -7187,6 +7141,12 @@ public:
     double dx = 0;
     double dy = 0;
     uint32_t positioningGroup = 0;
+    /// The preserved tab or line feed that \ref codepoint shapes as a space, or zero.
+    char32_t control = 0;
+    /// Line of a wrapped or multi-line layout, counted over the whole text.
+    uint32_t line = 0;
+    /// Distance from the line that holds the last absolute block position to this line.
+    double lineDistance = 0;
   };
   struct Span {
     size_t byte = 0;
@@ -7210,14 +7170,15 @@ public:
     bool hasAddressable = false;
     /// Whether the paragraph's resolved base direction is right to left.
     bool rightToLeft = false;
+#ifdef DONNER_TEXT_ENABLED
+    /// The resolved levels, kept while lines of the paragraph still need their order.
+    std::optional<BidiParagraph> resolved;
+#endif
   };
 
-  explicit NormalBidiPlan(Registry& registry, size_t* candidates, bool* preserved,
+  explicit NormalBidiPlan(Registry& registry, size_t* candidates,
                           std::optional<size_t> candidateLimit)
-      : registry_(registry),
-        family_(TextPathResourceFamily(registry)),
-        candidates_(candidates),
-        preserved_(preserved) {
+      : family_(TextPathResourceFamily(registry)), candidates_(candidates) {
     if (candidateLimit) {
       budget.remaining.runCandidates = *candidateLimit;
     }
@@ -7230,29 +7191,26 @@ public:
 
   bool prepare(const components::ComputedTextComponent& text, const TextLayoutParams& params) {
 #ifdef DONNER_TEXT_ENABLED
-    if (!ordinaryScope(text, params)) {
-      return true;
-    }
-    pathOnly_ = std::any_of(text.spans.begin(), text.spans.end(),
-                            [](const TextSpan& span) { return span.pathSpline.has_value(); });
     vertical_ = isVertical(params.writingMode);
+    writingMode_ = params.writingMode;
+    layoutLines = HasLineLayout(text, params);
     const auto input = scanInputs(text);
     if (!input) {
+      exceedsTextSize = true;
       return reject();
     }
     resolveParagraphDirection(params);
-    enabled |= hasBidiEmbeddings(text, params);
+    enabled |= hasBidiEmbeddings(text);
     if (!enabled) {
       return true;
     }
     if (!reserveInputs(*input, text.spans.size())) {
-      return reject();
+      return false;
     }
-    spans.reserve(text.spans.size());
-    characters.reserve(input->count);
-    source.reserve(input->bytes * 3u);
     for (size_t index = 0; index < text.spans.size(); ++index) {
-      appendSpan(text, index);
+      if (!appendSpan(text, index)) {
+        return false;
+      }
     }
     if (!characters.empty()) {
       paragraphs.back().end = characters.size();
@@ -7261,12 +7219,6 @@ public:
       if (!resolveParagraph(paragraph, text, isVertical(params.writingMode))) {
         return reject();
       }
-    }
-    if (!applyOwnerProfile(text, params)) {
-      return false;
-    }
-    if (!enabled) {
-      return true;
     }
     // INVARIANT: The allowance covers three-byte characters that are each shaped alone with two
     // faces, as vertical and then as rotated text, and kerned with their neighbors.
@@ -7282,14 +7234,28 @@ public:
 #endif
   }
 
+  /**
+   * Reserves document memory for storage that only bidi layout needs, before it is allocated.
+   *
+   * @param count Number of elements.
+   * @param bytesEach Storage of one element.
+   * @return False over the limit, which rejects the plan but no other text of the document.
+   */
+  bool admit(size_t count, size_t bytesEach) {
+    constexpr size_t kMaximumBytes = 64u * 1024u * 1024u;
+    if (count > (kMaximumBytes - admittedBytes_) / bytesEach ||
+        !family_->tryReserve(components::DocumentResourceFamilyBudget::Kind::Geometry,
+                             count * bytesEach)) {
+      return reject();
+    }
+    admittedBytes_ += count * bytesEach;
+    return true;
+  }
+
   /// Takes the paragraph level and override from the `<text>` element. A right-to-left base or an
   /// override reorders even text whose characters are all left-to-right, so either one needs the
-  /// paragraph plan. Vertical lines keep a left-to-right base: their right-to-left layout is not
-  /// implemented.
+  /// paragraph plan.
   void resolveParagraphDirection(const TextLayoutParams& params) {
-    if (isVertical(params.writingMode)) {
-      return;
-    }
     paragraphBase_ = params.bidiPlaintext ? 2 : (params.direction == Direction::Rtl ? 1 : 0);
     paragraphOverride_ = params.bidiOverride;
     enabled |= paragraphBase_ != 0 || paragraphOverride_;
@@ -7345,9 +7311,45 @@ public:
     return result;
   }
 
-  bool appliesToSpan(const TextSpan& span) const { return enabled && spanInScope(span); }
+  /// Whether any character of \p span, at index \p spanIndex, has an absolute x, and an absolute y.
+  std::pair<bool, bool> absoluteAxes(const TextSpan& span, size_t spanIndex) const {
+    std::pair<bool, bool> result;
+    for (size_t index = spans[spanIndex].first; index < spans[spanIndex].end; ++index) {
+      if (!BidiParagraph::IsControl(characters[index].codepoint)) {
+        result.first |= hasAbsoluteX(span, characters[index].position);
+        result.second |= hasAbsoluteY(span, characters[index].position);
+      }
+    }
+    return result;
+  }
 
-  bool appliesToFlatText() const { return enabled && !pathOnly_; }
+  /// Orders the characters of each line on their own, once every character has its line. Ranks keep
+  /// growing from one line of a paragraph to the next.
+  /// SPEC: UAX #9 section 3.4, reordering applies to one line at a time, after line breaking.
+  bool resolveLineOrder() {
+#ifdef DONNER_TEXT_ENABLED
+    for (const Paragraph& paragraph : paragraphs) {
+      uint32_t rank = 0;
+      for (size_t first = paragraph.first; first < paragraph.end;) {
+        size_t end = first + 1;
+        while (end < paragraph.end && characters[end].line == characters[first].line) {
+          ++end;
+        }
+        const auto runs =
+            paragraph.resolved->visualRuns(static_cast<uint32_t>(first - paragraph.first),
+                                           static_cast<uint32_t>(end - paragraph.first), budget);
+        if (!runs) {
+          return reject();
+        }
+        for (const auto& run : *runs) {
+          rank = rankRun(paragraph, run, rank);
+        }
+        first = end;
+      }
+    }
+#endif
+    return true;
+  }
 
   bool reject() {
     budget.rejected = true;
@@ -7356,8 +7358,12 @@ public:
   BidiResourceBudget budget;
   TextBackend::ShapingContext::WorkBudget work{0, 0};
   bool enabled = false;
-  /// Base level of every paragraph: 1 for an `rtl` horizontal `<text>`, or 2 to detect it from the
-  /// first strong character under `unicode-bidi: plaintext`.
+  /// Whether the text has more characters than any layout accepts, reordered or not.
+  bool exceedsTextSize = false;
+  /// Whether the text is laid out in lines, which are ordered after line breaking.
+  bool layoutLines = false;
+  /// Base level of every paragraph: 1 for an `rtl` `<text>`, or 2 to detect it from the first
+  /// strong character under `unicode-bidi: plaintext`.
   uint8_t paragraphBase_ = 0;
   /// Whether the `<text>` element overrides every character to the base level.
   bool paragraphOverride_ = false;
@@ -7367,50 +7373,28 @@ public:
   std::vector<Paragraph> paragraphs;
 
 private:
+  /// Analysis storage of one scalar: copies of the text, its levels, and at worst its own run.
+  static constexpr size_t kAnalysisBytes = 128u;
+  /// Storage of one paragraph, in a list that grows by doubling, with its analysis and item list.
+  static constexpr size_t kParagraphBytes = 2u * sizeof(Paragraph) + 512u;
+  /// Bytes that `text-transform: full-width` can make of one source byte.
+  static constexpr size_t kFullWidthExpansion = 3u;
+
   struct InputSize {
     size_t bytes = 0;
     size_t count = 0;
   };
 
-  /// Each path is a separate bidi scope. Flat spans keep their existing continuation pen.
-  bool pathOnly_ = false;
   bool vertical_ = false;
+  WritingMode writingMode_ = WritingMode::HorizontalTb;
 
-  bool spanInScope(const TextSpan& span) const { return !pathOnly_ || span.pathSpline.has_value(); }
-
-  bool visibleSpanInScope(const TextSpan& span) const {
-    return spanInScope(span) && !span.hidden && !span.textPathFailed;
+  bool setsUpright(const TextSpan& span) const {
+    return vertical_ && UsedSpanOrientation(span, writingMode_) == TextOrientation::Upright;
   }
+
+  static bool visibleSpan(const TextSpan& span) { return !span.hidden && !span.textPathFailed; }
 
 #ifdef DONNER_TEXT_ENABLED
-  bool ordinaryScope(const components::ComputedTextComponent& text,
-                     const TextLayoutParams& params) const {
-    const bool vertical = isVertical(params.writingMode);
-    if (vertical && hasVerticalLengthOwner(text, params)) {
-      return false;
-    }
-    return params.inlineSizePx <= 0 &&
-           std::none_of(text.spans.begin(), text.spans.end(), [&](const TextSpan& span) {
-             const std::string_view value(span.text.data() + span.start, span.end - span.start);
-             return (vertical && span.textOrientation == TextOrientation::Upright) ||
-                    (PreservesSegmentBreaks(span.whiteSpace) &&
-                     value.find_first_of("\n\t") != std::string_view::npos);
-           });
-  }
-
-  bool hasVerticalLengthOwner(const components::ComputedTextComponent& text,
-                              const TextLayoutParams& params) const {
-    if (params.textLength && params.textLength->value >= 0) {
-      return true;
-    }
-    return std::any_of(text.spans.begin(), text.spans.end(),
-                       [](const TextSpan& span) {
-                         return span.textLength && span.textLength->value >= 0;
-                       }) ||
-           std::any_of(text.ownerSpanRanges.begin(), text.ownerSpanRanges.end(),
-                       [&](const auto& owner) { return managedLengthOwner(owner.first); });
-  }
-
   std::optional<InputSize> scanInputs(const components::ComputedTextComponent& text) {
     InputSize result;
     for (const auto& span : text.spans) {
@@ -7419,7 +7403,7 @@ private:
         return std::nullopt;
       }
       result.bytes += value.size();
-      if (!visibleSpanInScope(span)) {
+      if (!visibleSpan(span)) {
         continue;
       }
       for (size_t byte = 0; byte < value.size();) {
@@ -7427,37 +7411,21 @@ private:
         if (++result.count > budget.remaining.codepoints) {
           return std::nullopt;
         }
-        enabled |= BidiParagraph::NeedsAnalysis(cp) || BidiParagraph::IsControl(cp);
+        enabled |= BidiParagraph::IsControl(cp) ||
+                   (BidiParagraph::NeedsAnalysis(cp) && !setsUpright(span));
       }
     }
     return result;
   }
 
   bool reserveInputs(const InputSize& input, size_t spanCount) {
-    constexpr size_t kMaximumBytes = 64u * 1024u * 1024u;
-    constexpr size_t kPerByte =
-        8u * (sizeof(TextGlyph) + sizeof(TextBackend::ShapedGlyph) + sizeof(FontHandle) + 128u);
-    struct SourceIndexAllowance {
-      size_t startByte;
-      size_t endByte;
-      size_t visualIndex;
-      std::optional<TextOrientation> orientation;
-    };
-    constexpr size_t kContextStorage =
-        sizeof(TextBackend::ShapingContext) + sizeof(SourceIndexAllowance);
-    static_assert(kContextStorage >=
-                  sizeof(Paragraph::Context) + sizeof(const Paragraph::Context*));
-    constexpr size_t kPerScalar = 256u + kContextStorage;
-    if (input.bytes > kMaximumBytes / kPerByte || input.count > kMaximumBytes / kPerScalar ||
-        spanCount > kMaximumBytes / 256u) {
+    if (!admit(input.count, sizeof(Character) + kAnalysisBytes) ||
+        !admit(input.bytes, kFullWidthExpansion) || !admit(spanCount, sizeof(Span))) {
       return false;
     }
-    const size_t bytes = input.bytes * kPerByte + input.count * kPerScalar + spanCount * 256u;
-    if (bytes > kMaximumBytes ||
-        !family_->reserve(components::DocumentResourceFamilyBudget::Kind::Geometry, bytes)) {
-      return false;
-    }
-    admittedBytes_ = bytes;
+    spans.reserve(spanCount);
+    characters.reserve(input.count);
+    source.reserve(input.bytes * kFullWidthExpansion);
     return true;
   }
 
@@ -7466,10 +7434,9 @@ private:
     std::vector<char32_t> codepoints;
     codepoints.reserve(paragraph.end - paragraph.first);
     for (size_t index = paragraph.first; index < paragraph.end; ++index) {
-      codepoints.push_back(characters[index].codepoint);
+      codepoints.push_back(analysisCodepoint(characters[index], text));
     }
-    const auto controls = vertical ? std::vector<BidiParagraph::InjectedControl>()
-                                   : embeddingControls(paragraph, text);
+    const auto controls = embeddingControls(paragraph, text);
     auto resolved = BidiParagraph::Analyze(std::move(codepoints), budget, paragraphBase_,
                                            /*forceAnalysis=*/false, paragraphOverride_, controls);
     if (!resolved) {
@@ -7481,15 +7448,29 @@ private:
     }
     paragraph.visual = std::move(*runs);
     paragraph.rightToLeft = resolved->paragraphLevelAt(0) % 2 != 0;
+    if (layoutLines) {
+      paragraph.resolved = std::move(resolved);
+    }
     return prepareRuns(paragraph, text, vertical);
   }
 
-  /// Whether a horizontal line has inline elements whose `unicode-bidi` adds controls. Vertical
-  /// lines keep a left-to-right base, as for `direction`.
-  static bool hasBidiEmbeddings(const components::ComputedTextComponent& text,
-                                const TextLayoutParams& params) {
-    return !isVertical(params.writingMode) &&
-           std::any_of(text.spans.begin(), text.spans.end(),
+  /// The scalar that stands for \p character in bidi analysis. Every character of an upright box
+  /// counts as strong left to right, which any left-to-right letter expresses. A preserved tab is a
+  /// segment separator.
+  /// SPEC: CSS Writing Modes 4 section 5.1, `text-orientation: upright`, and UAX #9 rule L1.
+  char32_t analysisCodepoint(const Character& character,
+                             const components::ComputedTextComponent& text) const {
+    if (character.control == U'\t') {
+      return character.control;
+    }
+    return setsUpright(text.spans[character.span]) && !BidiParagraph::IsControl(character.codepoint)
+               ? U'A'
+               : character.codepoint;
+  }
+
+  /// Whether an inline element's `unicode-bidi` adds controls.
+  static bool hasBidiEmbeddings(const components::ComputedTextComponent& text) {
+    return std::any_of(text.spans.begin(), text.spans.end(),
                        [](const TextSpan& span) { return !span.bidiEmbeddings.empty(); });
   }
 
@@ -7571,7 +7552,7 @@ private:
   std::pair<TextOrientation, bool> orientationKey(const components::ComputedTextComponent& text,
                                                   size_t index) const {
     const auto& character = characters[index];
-    const auto orientation = text.spans[character.span].textOrientation;
+    const auto orientation = UsedSpanOrientation(text.spans[character.span], writingMode_);
     // INVARIANT: `Tr` stays `Mixed`; only shaping knows whether `vert` supplies an upright glyph.
     const bool sideways =
         orientation == TextOrientation::Sideways ||
@@ -7593,9 +7574,13 @@ private:
           (IsNonSpacingCodepoint(characters[next].codepoint) || candidate.second == key.second);
       ++next;
     }
-    return {next, homogeneous ? std::optional(key.second ? TextOrientation::Sideways
-                                                         : TextOrientation::Mixed)
-                              : std::nullopt};
+    if (!homogeneous) {
+      return {next, std::nullopt};
+    }
+    if (key.first == TextOrientation::Upright) {
+      return {next, TextOrientation::Upright};
+    }
+    return {next, key.second ? TextOrientation::Sideways : TextOrientation::Mixed};
   }
 
   std::pair<size_t, std::optional<TextOrientation>> nextOrientationBoundary(
@@ -7668,20 +7653,30 @@ private:
   bool prepareRuns(Paragraph& paragraph, const components::ComputedTextComponent& text,
                    bool vertical) {
     const size_t capacity = vertical ? paragraph.end - paragraph.first : paragraph.visual.size();
+    if (!admit(capacity, sizeof(Paragraph::Context) + sizeof(const Paragraph::Context*))) {
+      return false;
+    }
     paragraph.contexts.reserve(capacity);
     paragraph.logical.reserve(capacity);
     uint32_t rank = 0;
     for (size_t runIndex = 0; runIndex < paragraph.visual.size(); ++runIndex) {
       const auto& run = paragraph.visual[runIndex];
       prepareRunContexts(paragraph, run, text, vertical);
-      for (size_t offset = run.start; offset < run.end; ++offset) {
-        const size_t index =
-            paragraph.first + (run.level % 2 ? run.end - 1 - (offset - run.start) : offset);
-        characters[index].rank = rank++;
-        characters[index].level = run.level;
-      }
+      rank = rankRun(paragraph, run, rank);
     }
     return indexLogicalContexts(paragraph);
+  }
+
+  /// Gives the characters of \p run their level, and visual ranks from \p rank on. Returns the next
+  /// free rank.
+  uint32_t rankRun(const Paragraph& paragraph, const BidiParagraph::Run& run, uint32_t rank) {
+    for (size_t offset = run.start; offset < run.end; ++offset) {
+      const size_t index =
+          paragraph.first + (run.level % 2 ? run.end - 1 - (offset - run.start) : offset);
+      characters[index].rank = rank++;
+      characters[index].level = run.level;
+    }
+    return rank;
   }
 #endif  // DONNER_TEXT_ENABLED
 
@@ -7711,16 +7706,23 @@ private:
     return first;
   }
 
+  static bool hasAbsoluteX(const TextSpan& span, size_t index) {
+    return index < span.xList.size() && span.xList[index].has_value();
+  }
+
+  /// A `y` on a horizontal path has no effect.
+  bool hasAbsoluteY(const TextSpan& span, size_t index) const {
+    return !(span.pathSpline && !vertical_) && index < span.yList.size() &&
+           span.yList[index].has_value();
+  }
+
   bool hasAbsolutePosition(const TextSpan& span, size_t index) const {
-    const bool x = index < span.xList.size() && span.xList[index].has_value();
-    const bool y = !(span.pathSpline && !vertical_) && index < span.yList.size() &&
-                   span.yList[index].has_value();
-    return x || y;
+    return hasAbsoluteX(span, index) || hasAbsoluteY(span, index);
   }
 
   bool startsParagraph(const TextSpan& span, size_t byte, size_t position, char32_t cp,
                        bool previousJoiner, bool pathBoundary) const {
-    if (paragraphs.empty() || pathBoundary) {
+    if (paragraphs.empty() || pathBoundary || characters.back().control == U'\n') {
       return true;
     }
     // INVARIANT: The first addressable character owns the leading controls, including those in
@@ -7733,11 +7735,16 @@ private:
     return !IsTypographicMiddle(cp, position, previousJoiner) && (absolute || spanOrigin);
   }
 
-  void appendCharacter(const TextSpan& span, size_t spanIndex, uint32_t position, size_t byte,
+  /// Appends a character, and starts a paragraph if it needs one. Returns false when the memory
+  /// limit refuses the paragraph.
+  bool appendCharacter(const TextSpan& span, size_t spanIndex, uint32_t position, size_t byte,
                        uint32_t sourceByte, char32_t cp, bool previousJoiner, bool pathBoundary) {
     if (startsParagraph(span, byte, position, cp, previousJoiner, pathBoundary)) {
       if (!paragraphs.empty()) {
         paragraphs.back().end = characters.size();
+      }
+      if (!admit(1, kParagraphBytes)) {
+        return false;
       }
       paragraphs.push_back({characters.size(), characters.size(), {}, {}, {}});
     }
@@ -7751,6 +7758,7 @@ private:
     characters.back().positioningGroup = group;
     paragraphs.back().hasAddressable |= !BidiParagraph::IsControl(cp);
     Utf8::Append(cp, std::back_inserter(source));
+    return true;
   }
 
   bool startsPathScope(const components::ComputedTextComponent& text, const TextSpan& span) const {
@@ -7762,12 +7770,22 @@ private:
     return path != previous || (path && *path == entt::null);
   }
 
-  void appendSpan(const components::ComputedTextComponent& text, size_t spanIndex) {
+  /// Marks the last character when it is a preserved tab or line feed of flat text.
+  void recordPreservedControl(const TextSpan& span, char32_t decoded) {
+    const bool preserved =
+        decoded == U'\t' || (decoded == U'\n' && PreservesSegmentBreaks(span.whiteSpace));
+    if (preserved && !span.pathSpline) {
+      characters.back().control = decoded;
+    }
+  }
+
+  /// Appends the characters of a span. Returns false when they exceed the memory limit.
+  bool appendSpan(const components::ComputedTextComponent& text, size_t spanIndex) {
     const TextSpan& span = text.spans[spanIndex];
     Span mapping{source.size(), source.size(), characters.size(), characters.size()};
-    if (!visibleSpanInScope(span)) {
+    if (!visibleSpan(span)) {
       spans.push_back(mapping);
-      return;
+      return true;
     }
     const bool pathBoundary = startsPathScope(text, span);
     const std::string_view original(span.text.data() + span.start, span.end - span.start);
@@ -7785,8 +7803,11 @@ private:
       const char32_t decoded = decodeUtf8(value, byte);
       const char32_t cp = IsBlankShapingControl(decoded) ? U' ' : decoded;
       const uint32_t sourceByte = transformed ? transformed->sourceByteOffsets[scalar] : start;
-      appendCharacter(span, spanIndex, position, start, sourceByte, cp, previousJoiner,
-                      pathBoundary && start == 0);
+      if (!appendCharacter(span, spanIndex, position, start, sourceByte, cp, previousJoiner,
+                           pathBoundary && start == 0)) {
+        return false;
+      }
+      recordPreservedControl(span, decoded);
       if (!BidiParagraph::IsControl(cp)) {
         previousJoiner = cp == 0x200d;
         ++position;
@@ -7795,147 +7816,7 @@ private:
     mapping.end = characters.size();
     mapping.endByte = source.size();
     spans.push_back(mapping);
-  }
-
-  bool applyOwnerProfile(const components::ComputedTextComponent& text,
-                         const TextLayoutParams& params) {
-    const auto supported = supportsLengthOwners(text, params);
-    if (!supported) {
-      return reject();
-    }
-    if (*supported) {
-      return true;
-    }
-    enabled = false;
-    if (preserved_) {
-      *preserved_ = true;
-    }
     return true;
-  }
-
-  bool managedLengthOwner(Entity owner) const {
-    const auto* component = registry_.try_get<components::TextComponent>(owner);
-    const bool authored = component && component->textLength && component->textLength->value >= 0;
-    return authored || components::ContextualLengthFor(registry_, owner, "textLength") != nullptr;
-  }
-
-  bool admitOwnerProfile(size_t owners) {
-    const size_t spanDepth = std::bit_width(spans.size()) + 1;
-    const size_t scalarDepth = std::bit_width(characters.size()) + 1;
-    constexpr size_t kMaximumBytes = 64u * 1024u * 1024u;
-    const size_t perScalar = sizeof(uint32_t) * (spanDepth + 2) + sizeof(size_t) * 3;
-    const size_t perSpan = sizeof(std::vector<uint32_t>) * 2;
-    // Covers owner ranges, ancestor indexes, cached depth nodes/buckets and the pending path.
-    constexpr size_t kPerOwner = 192;
-    if (owners > kMaximumBytes / kPerOwner || characters.size() > kMaximumBytes / perScalar ||
-        spans.size() > kMaximumBytes / perSpan) {
-      return false;
-    }
-    const size_t bytes =
-        owners * kPerOwner + characters.size() * perScalar + spans.size() * perSpan;
-    if (bytes > kMaximumBytes - admittedBytes_) {
-      return false;
-    }
-    if (!family_->reserve(components::DocumentResourceFamilyBudget::Kind::Geometry, bytes)) {
-      return false;
-    }
-    admittedBytes_ += bytes;
-    const size_t perOwnerWork = scalarDepth * spanDepth * 4 + std::bit_width(owners) + 4;
-    const size_t perScalarWork = scalarDepth + spanDepth * 2 + 4;
-    return consumeOwnerWork(owners, perOwnerWork) &&
-           consumeOwnerWork(characters.size(), perScalarWork);
-  }
-
-  bool consumeOwnerWork(size_t count, size_t perItem) {
-    if (count > budget.remaining.ownerWork / perItem) {
-      return reject();
-    }
-    return budget.consume(budget.remaining.ownerWork, count * perItem);
-  }
-
-  static bool syntheticScalingParent(const components::ComputedTextComponent& text,
-                                     const TextLayoutParams& params) {
-    if (!text.ownerSpanRanges.empty()) {
-      return false;
-    }
-    if (!params.textLength || params.textLength->value < 0 ||
-        params.lengthAdjust != LengthAdjust::SpacingAndGlyphs) {
-      return false;
-    }
-    return std::any_of(text.spans.begin(), text.spans.end(), [](const auto& span) {
-      return span.sourceEntity == entt::null && span.textLength && span.textLength->value >= 0;
-    });
-  }
-
-  bool supportsSyntheticLengthOwners(const components::ComputedTextComponent& text,
-                                     const AuthoredOwnerPositions& positions) const {
-    for (size_t index = 0; index < spans.size(); ++index) {
-      const auto& span = text.spans[index];
-      if (span.sourceEntity == entt::null && span.textLength && span.textLength->value >= 0 &&
-          positions.potentialBacktracking(spans[index].first, spans[index].end)) {
-        return false;
-      }
-    }
-    return true;
-  }
-
-  std::optional<std::vector<LengthOwnerRange>> lengthOwners(
-      const components::ComputedTextComponent& text, const AuthoredOwnerPositions& positions) {
-    AuthoredOwnerDepths depths(registry_, text, budget);
-    std::vector<LengthOwnerRange> owners;
-    owners.reserve(text.ownerSpanRanges.size());
-    for (const auto& [owner, range] : text.ownerSpanRanges) {
-      if (!managedLengthOwner(owner) || range.begin >= range.end) {
-        continue;
-      }
-      if (range.end > spans.size()) {
-        return std::nullopt;
-      }
-      const auto depth = depths.depth(owner);
-      if (!depth) {
-        return std::nullopt;
-      }
-      const bool scaling =
-          registry_.all_of<components::TextComponent>(owner) &&
-          components::PresentedLengthAdjust(registry_, owner) == LengthAdjust::SpacingAndGlyphs;
-      owners.push_back(
-          {range.begin, range.end, scaling,
-           positions.potentialBacktracking(spans[range.begin].first, spans[range.end - 1].end),
-           *depth});
-    }
-    return owners;
-  }
-
-  std::optional<bool> supportsLengthOwners(const components::ComputedTextComponent& text,
-                                           const TextLayoutParams& params) {
-    const bool synthetic = syntheticScalingParent(text, params);
-    if (text.ownerSpanRanges.size() < 2 && !synthetic) {
-      return true;
-    }
-    const size_t owners = text.ownerSpanRanges.size() + (synthetic ? spans.size() : 0);
-    if (!admitOwnerProfile(owners)) {
-      return std::nullopt;
-    }
-    const AuthoredOwnerPositions positions(text, characters);
-    if (synthetic && !supportsSyntheticLengthOwners(text, positions)) {
-      return false;
-    }
-    auto ranges = lengthOwners(text, positions);
-    if (!ranges) {
-      return std::nullopt;
-    }
-    if (ranges->size() < 2) {
-      return true;
-    }
-    VisualOwnerIndex index(spans.size());
-    for (const auto& character : characters) {
-      if (BidiParagraph::IsControl(character.codepoint)) {
-        continue;
-      }
-      index.add(character.span, paragraphs[character.paragraph].first + character.rank);
-    }
-    index.finish();
-    return !ContainsUnsupportedLengthOwner(std::move(*ranges), index);
   }
 
   void resolveShifts(const components::ComputedTextComponent& text,
@@ -7956,10 +7837,10 @@ private:
                    ? list[index]->toPixels(params.viewBox, metrics, extent)
                    : 0.0;
       };
-      if (index < span.xList.size() && span.xList[index]) {
+      if (hasAbsoluteX(span, index)) {
         dx = 0;
       }
-      if (index < span.yList.size() && span.yList[index]) {
+      if (hasAbsoluteY(span, index)) {
         dy = 0;
       }
       dx += value(span.dxList, Lengthd::Extent::X);
@@ -7969,11 +7850,9 @@ private:
     }
   }
 
-  Registry& registry_;
   std::shared_ptr<components::DocumentResourceFamilyBudget> family_;
   size_t admittedBytes_ = 0;
   size_t* candidates_ = nullptr;
-  bool* preserved_ = nullptr;
 };
 
 bool BackwardShapedGroups(const TextBackend::ShapedRun& shaped);
@@ -8454,6 +8333,8 @@ struct EmergencyWrapOptions {
   bool vertical = false;
   TextOrientation orientation = TextOrientation::Mixed;
   std::vector<uint32_t> boundaries;
+  /// Ascending offsets where an ordinary soft wrap may start a line.
+  std::vector<uint32_t> softBreaks;
   std::vector<uint32_t> blocked;
   std::vector<uint32_t> visualLineStarts;
   std::vector<uint32_t> trimmed;
@@ -8468,6 +8349,11 @@ struct EmergencyWrapOptions {
   /// First-line indentation of \ref incomingLine when it is the text's first line, else zero.
   double incomingLineIndent = 0.0;
   bool rejected = false;
+
+  /// Whether an ordinary soft wrap may start a line at \p byte.
+  bool allowsSoftBreakBefore(uint32_t byte) const {
+    return std::binary_search(softBreaks.begin(), softBreaks.end(), byte);
+  }
 };
 
 /// The glyphs of \p flat's final assigned line, rebased to a standalone planning block.
@@ -8491,7 +8377,8 @@ double IncomingWordExtent(const std::vector<WrappingGlyph>& line) {
     return 0.0;
   }
   size_t start = line.size() - 1;
-  while (start > 0 && !line[start - 1].isSpace() && !line[start - 1].isBreak()) {
+  while (start > 0 && !line[start].softBreakBefore && !line[start - 1].isSpace() &&
+         !line[start - 1].isBreak()) {
     --start;
   }
   return line.back().x + line.back().advance - line[start].x;
@@ -8651,21 +8538,28 @@ std::optional<uint32_t> EmergencyWordCut(std::span<const EmergencyCluster> word,
   return first == last ? std::nullopt : std::optional<uint32_t>(*(first + (last - first) / 2));
 }
 
+/// Whether the text at \p start continues the word that the incoming line ends with.
+bool ContinuesIncomingWord(uint32_t start, const EmergencyWrapOptions& options) {
+  return start == options.incomingByte && !options.incomingLine.empty() &&
+         !options.allowsSoftBreakBefore(start);
+}
+
 /// Extent a word starting at \p start inherits from the incoming line when it continues the word
 /// that line ends with, so a span boundary inside a word does not hide that word's overflow.
 double ContinuedWordLeading(uint32_t start, const EmergencyWrapOptions& options) {
-  return start == options.incomingByte ? IncomingWordExtent(options.incomingLine) : 0.0;
+  return ContinuesIncomingWord(start, options) ? IncomingWordExtent(options.incomingLine) : 0.0;
 }
 
 /// First-line indentation that bounds a word continuing the incoming line, when that word is the
 /// first on the line and so cannot move to an unindented line as a whole.
 double ContinuedWordIndent(uint32_t start, const EmergencyWrapOptions& options) {
-  if (start != options.incomingByte || options.incomingLine.empty()) {
+  if (!ContinuesIncomingWord(start, options)) {
     return 0.0;
   }
-  const bool wordStartsLine =
-      std::none_of(options.incomingLine.begin(), options.incomingLine.end(),
-                   [](const WrappingGlyph& item) { return item.isSpace() || item.isBreak(); });
+  const bool wordStartsLine = std::none_of(
+      options.incomingLine.begin(), options.incomingLine.end(), [](const WrappingGlyph& item) {
+        return item.isSpace() || item.isBreak() || item.softBreakBefore;
+      });
   return wordStartsLine ? options.incomingLineIndent : 0.0;
 }
 
@@ -8674,6 +8568,18 @@ double ContinuedWordIndent(uint32_t start, const EmergencyWrapOptions& options) 
 double EmergencyWordMeasure(uint32_t start, const EmergencyWrapOptions& options) {
   return options.measure - (start == 0 ? options.firstLineIndent : 0.0) -
          ContinuedWordIndent(start, options);
+}
+
+/// End of the word that starts at cluster \p start: the next space or ordinary soft wrap
+/// opportunity. Returns \p start when it is a space.
+size_t EmergencyWordEnd(std::span<const EmergencyCluster> clusters, size_t start,
+                        std::string_view text, const EmergencyWrapOptions& options) {
+  size_t end = start;
+  while (end < clusters.size() && !EmergencySpace(clusters[end], text) &&
+         (end == start || !options.allowsSoftBreakBefore(clusters[end].start))) {
+    ++end;
+  }
+  return end;
 }
 
 /// Bisection bounds retries without scanning every possible prefix of an overlong word.
@@ -8688,10 +8594,7 @@ std::vector<uint32_t> EmergencySplitPoints(const TextBackend::ShapedRun& shaped,
       ++start;
       continue;
     }
-    size_t end = start + 1;
-    while (end < clusters.size() && !EmergencySpace(clusters[end], text)) {
-      ++end;
-    }
+    const size_t end = EmergencyWordEnd(clusters, start, text, options);
     const auto word = std::span(clusters).subspan(start, end - start);
     const uint32_t byteEnd = end < clusters.size() ? clusters[end].start : range.byteEnd;
     if (EmergencyWordOverflows(word, EmergencyWordMeasure(word.front().start, options),
@@ -8840,17 +8743,14 @@ private:
   bool canOverflow(const TextBackend::ShapedRun& shaped) const {
     const auto clusters = EmergencyClusters(shaped, text_, options_);
     for (size_t start = 0; start < clusters.size();) {
-      size_t end = start;
-      while (end < clusters.size() && !EmergencySpace(clusters[end], text_)) {
-        ++end;
-      }
+      const size_t end = EmergencyWordEnd(clusters, start, text_, options_);
       if (end > start &&
           EmergencyWordOverflows(std::span(clusters).subspan(start, end - start),
                                  EmergencyWordMeasure(clusters[start].start, options_),
                                  ContinuedWordLeading(clusters[start].start, options_))) {
         return true;
       }
-      start = end + 1;
+      start = std::max(end, start + 1);
     }
     return false;
   }
@@ -9032,6 +8932,7 @@ private:
       item.emergencyBreakBefore =
           std::binary_search(boundaries_.begin(), boundaries_.end(), cluster.start);
       item.halfCh = options_.halfCh;
+      item.softBreakBefore = options_.allowsSoftBreakBefore(cluster.start);
       result.push_back(item);
       pen = item.originalX + item.advance;
     }
@@ -10049,14 +9950,38 @@ bool HasInitialTextPosition(const SmallVector<std::optional<Lengthd>, 1>& positi
   return !positions.empty() && positions.front().has_value();
 }
 
+/// Whether the font draws the text of \p pair with a required ligature, or with the forms that some
+/// fonts use instead of one. \p pair is a range of bidi span \p span.
+bool HasRequiredBidiLigature(const ChunkShaper& shaper, NormalBidiPlan& plan, size_t span,
+                             const ChunkRange& pair, TextOrientation orientation,
+                             TextBackend::ShapingContext::WorkBudget& work) {
+  const auto contexts = plan.items(span, pair);
+  if (contexts.size() != 1) {
+    return false;
+  }
+  TextBackend::ShapingContext context = contexts.front()->shaping;
+  context.work = &work;
+  const auto shape = [&] {
+    std::vector<FontHandle> faces;
+    const auto shaped = shaper.shapeFragment(pair, &context, faces,
+                                             contexts.front()->orientation.value_or(orientation));
+    return EmergencyAnalysisKeys(shaped, faces);
+  };
+  const auto original = shape();
+  context.suppressRligForAnalysis = true;
+  context.suppressOptionalSubstitutions = true;
+  const auto withoutLigatures = shape();
+  return work.rejected || original != withoutLigatures;
+}
+
 class TextLayoutInvocation {
 public:
   TextLayoutInvocation(Registry& registry, FontManager& fontManager, TextBackend& backend,
                        const components::ComputedTextComponent& text,
-                       const TextLayoutParams& params, bool* resourceRejected = nullptr,
+                       const TextLayoutParams& params, TextPathMeasurements& textPathMeasurements,
+                       bool* resourceRejected = nullptr,
                        std::size_t* fallbackCoverageEntries = nullptr,
                        std::size_t* bidiRunCandidates = nullptr,
-                       bool* bidiNestedOwnersPreserved = nullptr,
                        std::optional<size_t> bidiRunCandidateLimit = std::nullopt,
                        std::size_t* declaredFamilyListBuilds = nullptr,
                        std::size_t variationWorkLimit = fonts::kMaximumGlyphOutlineWork,
@@ -10068,26 +9993,26 @@ public:
         backend_(backend),
         text_(text),
         params_(params),
+        textPathMeasurements_(textPathMeasurements),
         resourceRejected_(resourceRejected),
         fallbackCoverageEntries_(fallbackCoverageEntries),
         declaredFamilyListBuilds_(declaredFamilyListBuilds),
         firstWrapBreak_(firstWrapBreak),
         engineCache_(engineCache),
         resolvedSpanFaceMisses_(resolvedSpanFaceMisses),
-        normalBidi_(registry, bidiRunCandidates, bidiNestedOwnersPreserved, bidiRunCandidateLimit) {
+        normalBidi_(registry, bidiRunCandidates, bidiRunCandidateLimit) {
     variationWork_.budget.glyphOutlineWork = variationWorkLimit;
   }
 
-  std::vector<TextRun> run() {
+  /// Lays the text out.
+  /// @param orderBidiText Whether to give right-to-left text its visual order. Otherwise the text
+  ///   stays in logical order, which takes no memory beyond that of left-to-right text.
+  std::vector<TextRun> run(bool orderBidiText) {
     resolveBaseFont();
-    if (!normalBidi_.prepare(text_, params_)) {
+    if (orderBidiText && !prepareBidi()) {
       return rejectLayout();
     }
-    prepareEmergency_ = params_.inlineSizePx > 0.0 &&
-                        std::any_of(text_.spans.begin(), text_.spans.end(), [](const auto& span) {
-                          return span.overflowWrap != OverflowWrap::Normal &&
-                                 AllowsSoftWrap(span.whiteSpace) && !span.pathSpline;
-                        });
+    prepareWrapping();
     for (const auto& span : text_.spans) {
       layoutSpan(span);
     }
@@ -10096,7 +10021,9 @@ public:
       return rejectLayout();
     }
     applyInlineWrap();
-    applyFinalAdjustments();
+    if (!applyFinalAdjustments()) {
+      return rejectLayout();
+    }
     ApplyPostTextPathTranslations(runs_, text_, postPathBoundaries_);
     if (params_.writingMode == WritingMode::SidewaysLr) {
       turnFlatGlyphsToSidewaysLr();
@@ -10108,8 +10035,35 @@ public:
     return std::move(runs_);
   }
 
+  /// Whether \ref run gave up because ordering the text exceeds a limit, and the text can still be
+  /// laid out in logical order.
+  bool exceedsBidiLimits() const {
+    return !normalBidi_.exceedsTextSize &&
+           (normalBidi_.budget.rejected || normalBidi_.work.rejected);
+  }
+
 private:
   using TextSpan = components::ComputedTextComponent::TextSpan;
+
+  bool prepareBidi() {
+    return normalBidi_.prepare(text_, params_) && admitBidiGlyphs(normalBidi_.characters.size());
+  }
+
+  static bool allowsEmergencyWrap(const TextSpan& span) {
+    return span.overflowWrap != OverflowWrap::Normal && AllowsSoftWrap(span.whiteSpace) &&
+           !span.pathSpline;
+  }
+
+  /// Finds the line break opportunities that shaping and bidi placement need.
+  void prepareWrapping() {
+    if (!(params_.inlineSizePx > 0.0)) {
+      return;
+    }
+    prepareEmergency_ = std::any_of(text_.spans.begin(), text_.spans.end(), allowsEmergencyWrap);
+    if (prepareEmergency_ || normalBidi_.enabled) {
+      softWraps_ = SoftWrapOpportunities(text_);
+    }
+  }
 
   /// Reports that the layout exceeded a work limit, and returns no runs.
   std::vector<TextRun> rejectLayout() {
@@ -10321,18 +10275,10 @@ private:
            baselineShift;
   }
 
-  /// The orientation that places a span's glyphs. It has no effect on horizontal lines, nor on a
-  /// path in the vertical typographic modes.
-  TextOrientation layoutOrientation(const TextSpan& span) const {
-    const bool applies =
-        usesCentralLineBaseline() ? !span.pathSpline.has_value() : isVertical(params_.writingMode);
-    return applies ? span.textOrientation : TextOrientation::Mixed;
-  }
-
   void prepareSpanPen(SpanState& state) {
     const TextSpan& span = *state.span;
     state.vertical = isVertical(params_.writingMode);
-    state.orientation = layoutOrientation(span);
+    state.orientation = UsedSpanOrientation(span, params_.writingMode);
     state.penX = haveCurrentPosition_ ? currentPenX_ : 0.0;
     const double baselineShift =
         computeSpanBaselineShiftPx(backend_, span, state.font, state.scale, params_);
@@ -10406,7 +10352,7 @@ private:
   }
 
   bool prepareFullWidthShapingText(SpanState& state) {
-    if (normalBidi_.appliesToSpan(*state.span)) {
+    if (normalBidi_.enabled) {
       state.text = normalBidi_.spanText(state.span - text_.spans.data());
       return true;
     }
@@ -10482,11 +10428,29 @@ private:
     return true;
   }
 
-  EmergencyWrapOptions* emergencyOptions(SpanState& state) {
+  /// Records where the line breaker and emergency wrapping may break the span.
+  void recordEmergencyBreaks(SpanState& state, size_t spanIndex) const {
+    for (size_t byte = 0; byte < state.text.size();) {
+      const size_t start = byte;
+      decodeUtf8(state.text, byte);
+      const size_t character = state.indexMappings.byteToCharIdx[start];
+      if (state.unitStarts[character]) {
+        state.emergency.boundaries.push_back(static_cast<uint32_t>(start));
+      }
+      const size_t sourceByte =
+          state.fullWidthText ? state.fullWidthText->sourceByteOffsets[character] : start;
+      if (softWraps_.allowsBreakBefore(spanIndex, sourceByte)) {
+        state.emergency.softBreaks.push_back(static_cast<uint32_t>(start));
+      }
+    }
+  }
+
+  EmergencyWrapOptions* emergencyOptions(SpanState& state, size_t spanIndex) {
     const TextSpan& span = *state.span;
     EmergencyWrapOptions* emergency = nullptr;
-    if (prepareEmergency_ && span.overflowWrap != OverflowWrap::Normal &&
-        AllowsSoftWrap(span.whiteSpace) && !span.pathSpline) {
+    // INVARIANT: Bidi text keeps the shapes of the unbroken text and breaks only between its
+    // clusters, so shaping gets no wrapping options for it.
+    if (prepareEmergency_ && !normalBidi_.enabled && allowsEmergencyWrap(span)) {
       state.emergency.measure = params_.inlineSizePx;
       state.emergency.firstLineIndent = firstFlatShaping_ ? TextAreaIndent(params_) : 0.0;
       state.emergency.letterSpacing = span.letterSpacingPx;
@@ -10508,13 +10472,7 @@ private:
       state.emergency.incomingLine = incomingWrapLine(state, state.emergency.incomingLineIndent);
       state.emergency.incomingByte =
           state.chunkRanges.empty() ? 0 : state.chunkRanges.front().byteStart;
-      for (size_t byte = 0; byte < state.text.size();) {
-        const size_t start = byte;
-        decodeUtf8(state.text, byte);
-        if (state.unitStarts[state.indexMappings.byteToCharIdx[start]]) {
-          state.emergency.boundaries.push_back(static_cast<uint32_t>(start));
-        }
-      }
+      recordEmergencyBreaks(state, spanIndex);
       emergency = &state.emergency;
     }
     return emergency;
@@ -10557,8 +10515,8 @@ private:
     if (startsFreshWrapLine(state) || exceedsIncomingLookback()) {
       return {};
     }
-    auto flat = CollectWrappingGlyphs(runs_, text_, isVertical(params_.writingMode), &backend_,
-                                      chunkBoundaries_, variationWork_);
+    auto flat = CollectWrappingGlyphs(runs_, text_, softWraps_, isVertical(params_.writingMode),
+                                      &backend_, chunkBoundaries_, variationWork_);
     if (flat.empty() || flat.back().isBreak()) {
       return {};
     }
@@ -10566,6 +10524,57 @@ private:
     AssignWrappingLines(flat, params_.inlineSizePx, TextAreaIndent(params_));
     indent = flat.back().line == 0 ? TextAreaIndent(params_) : 0.0;
     return LastWrappingLine(flat);
+  }
+
+  /// The bidi text of a span with its preserved line feeds, which otherwise shape as spaces. Empty
+  /// when the span has none.
+  std::string bidiTextWithLineFeeds(const SpanState& state) const {
+    std::string result;
+    if (!normalBidi_.enabled) {
+      return result;
+    }
+    const auto& range = normalBidi_.spans[state.span - text_.spans.data()];
+    for (size_t index = range.first; index < range.end; ++index) {
+      if (normalBidi_.characters[index].control != U'\n') {
+        continue;
+      }
+      if (result.empty()) {
+        result = std::string(state.text);
+      }
+      result[normalBidi_.characters[index].byte - range.byte] = '\n';
+    }
+    return result;
+  }
+
+  /// Blocks emergency breaks inside the lam-alef sequences for which the font has a required
+  /// ligature.
+  void blockBidiLigatureBreaks(SpanState& state, size_t spanIndex, const ChunkShaper& shaper) {
+    const TextSpan& span = *state.span;
+    if (!prepareEmergency_ || !normalBidi_.enabled || !allowsEmergencyWrap(span)) {
+      return;
+    }
+    TextBackend::ShapingContext::WorkBudget work{state.text.size() * 512 + 512,
+                                                 state.text.size() * 8 + 8};
+    for (const ChunkRange& range : state.chunkRanges) {
+      LamAlefCandidate candidate;
+      for (size_t byte = range.byteStart; byte < range.byteEnd;) {
+        const size_t start = byte;
+        if (candidate.consume(decodeUtf8(state.text, byte), start) &&
+            HasRequiredBidiLigature(shaper, normalBidi_, spanIndex, {candidate.start, byte},
+                                    state.orientation, work)) {
+          for (size_t inner = candidate.start + 1; inner < byte; ++inner) {
+            state.emergency.blocked.push_back(static_cast<uint32_t>(inner));
+          }
+        }
+      }
+    }
+  }
+
+  void prepareShapingRanges(SpanState& state) const {
+    const std::string lineFeedText = bidiTextWithLineFeeds(state);
+    const std::string_view text = lineFeedText.empty() ? state.text : lineFeedText;
+    state.chunkRanges = FindSpanShapingRanges(*state.span, text, state.xList, state.yList);
+    state.forcedSeparators = FindForcedShapingSeparators(*state.span, text, state.chunkRanges);
   }
 
   ClusterFallback makeClusterFallback(const TextSpan& span) {
@@ -10592,9 +10601,7 @@ private:
     if (!prepareEmergencyBoundaries(state)) {
       return false;
     }
-    state.chunkRanges = FindSpanShapingRanges(*state.span, state.text, state.xList, state.yList);
-    state.forcedSeparators =
-        FindForcedShapingSeparators(*state.span, state.text, state.chunkRanges);
+    prepareShapingRanges(state);
     prepareControlShapingText(state);
     state.runPenStartX = state.penX;
     state.runPenStartY = state.penY;
@@ -10606,9 +10613,10 @@ private:
     const ChunkShaper shaper(backend_, variationWork_, state.run, state.text, state.vertical,
                              state.orientation, span.fontVariant, span.fontSynthesisSmallCaps,
                              state.fontKerning, fallback,
-                             normalBidi_.appliesToSpan(*state.span) ? &normalBidi_ : nullptr,
-                             spanIndex, span.openTypeLanguageTags, span.letterSpacingPx != 0.0);
+                             normalBidi_.enabled ? &normalBidi_ : nullptr, spanIndex,
+                             span.openTypeLanguageTags, span.letterSpacingPx != 0.0);
     state.shaping = shapeSpanChunks(state, spanIndex, shaper, fallback, std::move(cachedHead));
+    blockBidiLigatureBreaks(state, spanIndex, shaper);
     state.run.shapedWithPreviousRun =
         !state.shaping.chunks.empty() && state.shaping.chunks.front().shapedWithPreviousSpan;
     state.run.joinedRightToLeft = state.run.shapedWithPreviousRun &&
@@ -11058,12 +11066,12 @@ private:
   void recordBidiPlacement(const SpanState& state, const PreparedSpanChunk& prepared,
                            size_t glyphIndex, uint32_t codepoint, uint32_t positioningCluster,
                            const TextGlyph& glyph) {
-    if (!normalBidi_.appliesToFlatText() || state.span->pathSpline) {
+    if (!normalBidi_.enabled || state.span->pathSpline) {
       return;
     }
     const size_t span = state.span - text_.spans.data();
     const auto character = normalBidi_.characterAt(span, positioningCluster);
-    if (!character || !normalBidi_.budget.consume(normalBidi_.budget.remaining.glyphs, 1)) {
+    if (!character || !admitNextBidiGlyph()) {
       normalBidi_.reject();
       return;
     }
@@ -11154,6 +11162,19 @@ private:
     }
   }
 
+  /// Records how a path span moves the flat pen. Must run before the pen advances past the span.
+  void recordBidiPathPen(const SpanState& state) {
+    if (!normalBidi_.enabled) {
+      return;
+    }
+    const Vector2d start = haveCurrentPosition_
+                               ? Vector2d(currentPenX_, currentPenY_ - previousDefaultY_)
+                               : Vector2d::Zero();
+    const Vector2d end(state.penX, state.penY - state.defaultY);
+    const auto [absoluteX, absoluteY] = normalBidi_.absoluteAxes(*state.span, runs_.size());
+    bidiPathPens_.push_back({runs_.size(), start, end, absoluteX, absoluteY});
+  }
+
   void stageTextPathSpan(SpanState& state) {
     if (!firstPathRun_) {
       firstPathRun_ = runs_.size();
@@ -11175,7 +11196,7 @@ private:
   /// Restore source byte indices only after shaping and path staging have consumed transformed
   /// text.
   void restoreSourceClusters(SpanState& state) const {
-    if (normalBidi_.appliesToSpan(*state.span)) {
+    if (normalBidi_.enabled) {
       const size_t span = state.span - text_.spans.data();
       for (auto& glyph : state.run.glyphs) {
         if (const auto index = normalBidi_.characterAt(span, glyph.cluster)) {
@@ -11231,6 +11252,17 @@ private:
     }
   }
 
+  /// Returns the text position of a line break before the glyph at \p index, which starts its
+  /// cluster. Backward glyphs without bidi layout break at the end of the cluster. Bidi text breaks
+  /// in logical order, so there it is always the start.
+  uint32_t emergencyBoundary(const SpanState& state, const std::vector<uint32_t>& clusters,
+                             size_t index) const {
+    const uint32_t cluster = GetPositioningCluster(state.run.glyphs[index]);
+    const bool backward = index != 0 && !normalBidi_.enabled &&
+                          GetPositioningCluster(state.run.glyphs[index - 1]) > cluster;
+    return backward ? *std::upper_bound(clusters.begin(), clusters.end(), cluster) : cluster;
+  }
+
   void recordEmergencyBoundaries(SpanState& state) const {
     if (state.unitStarts.empty() || state.span->pathSpline) {
       return;
@@ -11253,10 +11285,7 @@ private:
       if (!first) {
         continue;
       }
-      const uint32_t boundary =
-          index != 0 && GetPositioningCluster(state.run.glyphs[index - 1]) > cluster
-              ? *std::upper_bound(clusters.begin(), clusters.end(), cluster)
-              : cluster;
+      const uint32_t boundary = emergencyBoundary(state, clusters, index);
       if (boundary < mapping.size()) {
         glyph.emergencyBreakBefore = state.unitStarts[mapping[boundary]] &&
                                      !std::binary_search(state.emergency.blocked.begin(),
@@ -11273,6 +11302,9 @@ private:
       firstFlatShaping_ = false;
     }
     recordEmergencyBoundaries(state);
+    if (state.span->pathSpline) {
+      recordBidiPathPen(state);
+    }
     updateSpanPredecessor(state);
     updateCurrentPen(state);
     if (state.span->pathSpline) {
@@ -11297,12 +11329,10 @@ private:
            deferredTextPathBytes_ <= kMaximumDeferredTextPathBytes - *measuredBytes - clusterBytes;
   }
 
-  void retainTextPath(Path::MeasuredPath measuredPath, bool closed, size_t retainedBytes,
-                      std::shared_ptr<TextPathMeasurementReservation> measurementReservation) {
+  void retainTextPath(TextPathMeasurement& measurement, bool closed, size_t retainedBytes) {
     deferredTextPathBytes_ += retainedBytes;
-    deferredTextPaths_.push_back({*firstPathRun_, runs_.size(), std::move(measuredPath), closed,
-                                  std::move(pathStaging_.clusters),
-                                  std::move(measurementReservation)});
+    deferredTextPaths_.push_back(
+        {*firstPathRun_, runs_.size(), measurement, closed, std::move(pathStaging_.clusters)});
   }
 
   void discardTextPathRuns() {
@@ -11408,7 +11438,12 @@ private:
       const auto& logical = normalBidi_.characters[*origin];
       const auto& span = text_.spans[logical.span];
       cluster.absoluteAlong = TextPathAbsoluteAlong(span, logical.position, params_);
-      cluster.circuitAnchor = span.textAnchor;
+      cluster.circuitAnchor =
+          params_.bidiPlaintext
+              ? PhysicalTextAnchor(
+                    span.textAnchor,
+                    span.rightToLeftInline != normalBidi_.paragraphs[paragraph].rightToLeft)
+              : span.textAnchor;
       if (cluster.absoluteAlong) {
         return BidiPathOrigin{
             *origin, TextPathDisplacement(span.dxList, logical.position, params_,
@@ -11431,37 +11466,67 @@ private:
     if (!firstPathRun_) {
       return;
     }
+    if (exceedsBidiLimits()) {
+      // INVARIANT: Measure no path for a refused layout. It drops spans, so its first run on the
+      // path can differ from that of the layout in logical order, which would then measure the path
+      // again.
+      discardTextPathRuns();
+    } else {
+      measureTextPath();
+    }
+    resetTextPathState();
+  }
+
+  /// Returns the measurement of the current path. Measures the path unless a layout of this text in
+  /// another order has already used work for it.
+  /// @param availableBytes Memory that this layout has left for the measurement.
+  TextPathMeasurement& currentTextPathMeasurement(size_t availableBytes) {
+    TextPathMeasurement& result = textPathMeasurements_[*firstPathRun_];
+    if (result.measured) {
+      return result;
+    }
+    constexpr size_t kMappingOverhead = sizeof(StretchedTextPath) + 2u * sizeof(void*);
+    const Path& sourcePath = *text_.spans[*firstPathRun_].pathSpline;
+    TextPathMeasurementAdmission admission =
+        AdmitTextPathMeasurement(registry_, sourcePath, availableBytes, kMappingOverhead);
+    if (!admission.reservation) {
+      return result;
+    }
+    result.measured = true;
+    Path::MeasuredPath measuredPath = sourcePath.measure(admission.workUnits);
+    if (FinalizeTextPathMeasurementAdmission(admission, measuredPath, kMappingOverhead)) {
+      result.path = std::move(measuredPath);
+      result.reservation = std::move(admission.reservation);
+    }
+    return result;
+  }
+
+  /// Measures the current path and keeps it for the placement of its text, or drops the text if
+  /// the document has too little memory or work left.
+  void measureTextPath() {
     applyBidiPathOrder();
     const TextSpan& firstSpan = text_.spans[*firstPathRun_];
-    constexpr size_t kMappingOverhead = sizeof(StretchedTextPath) + 2u * sizeof(void*);
-    const Path& sourcePath = *firstSpan.pathSpline;
     const auto localCapacity = textPathLocalCapacity();
-    TextPathMeasurementAdmission admission = AdmitTextPathMeasurement(
-        registry_, sourcePath, localCapacity ? localCapacity->first : 0u, kMappingOverhead);
-    Path::MeasuredPath measuredPath =
-        admission.reservation ? sourcePath.measure(admission.workUnits) : Path::MeasuredPath();
-    std::optional<size_t> measuredBytes;
-    const bool measuredMappingFits = FinalizeTextPathMeasurementAdmission(
-        admission, measuredPath, kMappingOverhead, measuredBytes);
-    const bool closed = isClosedTextPath(measuredPath, firstSpan);
-    auto endpoint = TextPathContinuation(measuredPath, closed, firstSpan.pathStartOffset);
+    TextPathMeasurement& measurement =
+        currentTextPathMeasurement(localCapacity ? localCapacity->first : 0u);
+    const bool closed = isClosedTextPath(measurement.path, firstSpan);
+    auto endpoint = TextPathContinuation(measurement.path, closed, firstSpan.pathStartOffset);
     if (endpoint && params_.writingMode == WritingMode::SidewaysLr) {
       // INVARIANT: Flat glyphs hold positions a half turn from their final ones until layout ends.
       endpoint = -*endpoint;
     }
     postPathBoundaries_.push_back({runs_.size(), endpoint});
     const size_t clusterBytes = localCapacity ? localCapacity->second : 0u;
-    if (measuredMappingFits && localCapacity &&
+    const std::optional<size_t> measuredBytes = measurement.path.retainedBytes();
+    if (measurement.reservation && localCapacity &&
         canRetainTextPath(measuredBytes, true, clusterBytes)) {
-      retainTextPath(std::move(measuredPath), closed, *measuredBytes + clusterBytes,
-                     std::move(admission.reservation));
+      retainTextPath(measurement, closed, *measuredBytes + clusterBytes);
     } else {
       if (resourceRejected_) {
         *resourceRejected_ = true;
       }
       discardTextPathRuns();
     }
-    resetTextPathState();
   }
 
   std::vector<RunPenExtent> flatGlyphExtents() const {
@@ -11566,21 +11631,18 @@ private:
     return height;
   }
 
+  /// Distance between the lines of wrapped or multi-line text.
+  double lineLayoutHeight() const {
+    return params_.lineHeightPx.has_value() ? std::max(0.0, *params_.lineHeightPx)
+                                            : textNormalLineHeight();
+  }
+
   void applyInlineWrap() {
-    if (runs_.empty()) {
+    // INVARIANT: Placement of flat bidi text already breaks its lines.
+    if (runs_.empty() || normalBidi_.enabled || !HasLineLayout(text_, params_)) {
       return;
     }
-    if (!(params_.inlineSizePx > 0.0) &&
-        std::none_of(text_.spans.begin(), text_.spans.end(), [](const TextSpan& span) {
-          return PreservesSegmentBreaks(span.whiteSpace) &&
-                 std::string_view(span.text.data() + span.start, span.end - span.start)
-                         .find_first_of("\n\t") != std::string_view::npos;
-        })) {
-      return;
-    }
-    const double lineHeight = params_.lineHeightPx.has_value()
-                                  ? std::max(0.0, *params_.lineHeightPx)
-                                  : textNormalLineHeight();
+    const double lineHeight = lineLayoutHeight();
     const auto before = flatGlyphExtents();
     wrappedGlyphLines_.clear();
     wrapped_ = applyInlineSizeWrapWithFirstBreak(
@@ -11817,27 +11879,34 @@ private:
     });
   }
 
-  void applyFinalAdjustments() {
+  /// Applies `textLength`, line-relative shifts, paths and `text-anchor`. Returns false when
+  /// `textLength` exceeds its work limit.
+  bool applyFinalAdjustments() {
     if (runs_.empty()) {
-      return;
+      return true;
     }
     MarkTextChunkStarts(runs_, chunkBoundaries_);
-    if (wrapped_) {
-      applyLineRelativeBaselineShifts();
-      placeDeferredTextPaths();
-      return;
-    }
     const bool vertical = isVertical(params_.writingMode);
-    const bool ownerHandled =
-        ApplyTextLengthOwnerPlan(registry_, runs_, text_, runExtents_, params_, vertical,
-                                 deferredTextPaths_, chunkBoundaries_);
+    const std::optional<bool> ownerHandled =
+        wrapped_ ? true
+                 : ApplyTextLengthOwnerPlan(registry_, runs_, text_, runExtents_, params_, vertical,
+                                            deferredTextPaths_, chunkBoundaries_,
+                                            normalBidi_.budget.remaining.ownerWork);
     if (!ownerHandled) {
+      return normalBidi_.reject();
+    }
+    if (!*ownerHandled) {
       applyTextLength(runs_, text_, runExtents_, params_, vertical, currentPenX_, currentPenY_);
     }
     applyLineRelativeBaselineShifts();
     placeDeferredTextPaths();
+    // INVARIANT: Wrapping of text without bidi layout has already anchored every line.
+    if (wrapped_ && !normalBidi_.enabled) {
+      return true;
+    }
     applyTextAnchor(runs_, chunkBoundaries_, text_, vertical, anchorExclusions_,
-                    TextAreaIndent(params_), params_.direction == Direction::Rtl && !vertical);
+                    TextAreaIndent(params_), params_.direction == Direction::Rtl);
+    return true;
   }
 
   struct BidiPlacement {
@@ -11851,6 +11920,15 @@ private:
     double spacing;
     double baseline;
   };
+  /// The flat pen before and after one path span. Text on a path is placed on its path, but the
+  /// flat text after it continues from a pen that includes its advances and shifts.
+  struct BidiPathPen {
+    size_t run;
+    Vector2d start;
+    Vector2d end;
+    bool absoluteX;
+    bool absoluteY;
+  };
   struct BidiPen {
     double x = 0;
     double y = 0;
@@ -11858,8 +11936,41 @@ private:
     uint32_t visualOrder = 0;
     bool firstVisual = true;
     bool absoluteInline = false;
+    size_t nextPath = 0;  //!< First entry of `bidiPathPens_` the pen has not passed.
     std::vector<bool> haveExtent;
+    double lineOrigin = 0;         //!< Inline position where the next line starts.
+    double blockOrigin = 0;        //!< Cross position of the line with offset zero.
+    double indent = 0;             //!< First-line indent that no paragraph has taken yet.
+    std::optional<uint32_t> line;  //!< Line of the pen; unset at the start of a flow.
   };
+
+  /// Storage of one placed glyph, with the buffer that sorts it and its entry in a growing list.
+  static constexpr size_t kBidiOrderBytes = 2u * sizeof(BidiPlacement) + 3u * sizeof(size_t);
+  /// Storage of one glyph during line breaking, and while its run is sorted into lines.
+  static constexpr size_t kBidiLineBytes =
+      sizeof(WrappingGlyph) + sizeof(TextGlyph) + 6u * sizeof(size_t);
+  /// Storage of one glyph that `textLength` adjusts, after line breaking has released its own.
+  static constexpr size_t kBidiLengthBytes =
+      3u * sizeof(VisualLengthItem) + 4u * sizeof(VisualLengthCell) + 2u * sizeof(size_t);
+
+  /// Reserves memory for \p count more glyphs of bidi text.
+  bool admitBidiGlyphs(size_t count) {
+    if (!normalBidi_.admit(count, kBidiOrderBytes + std::max(kBidiLineBytes, kBidiLengthBytes))) {
+      return false;
+    }
+    admittedBidiGlyphs_ += count;
+    bidiPlacements_.reserve(admittedBidiGlyphs_);
+    return true;
+  }
+
+  /// Charges one glyph. Text can have more glyphs than characters, so this reserves memory for the
+  /// further ones in steps.
+  bool admitNextBidiGlyph() {
+    constexpr size_t kMinimumStep = 64;
+    return normalBidi_.budget.consume(normalBidi_.budget.remaining.glyphs, 1) &&
+           (bidiPlacements_.size() < admittedBidiGlyphs_ ||
+            admitBidiGlyphs(std::max(kMinimumStep, admittedBidiGlyphs_ / 2)));
+  }
 
   std::vector<std::vector<size_t>> bidiParagraphItems() const {
     std::vector<std::vector<size_t>> result(normalBidi_.paragraphs.size());
@@ -11888,42 +11999,389 @@ private:
                : std::nullopt;
   }
 
+  bool followsBidiLineFeed(size_t paragraph) const {
+    const size_t first = normalBidi_.paragraphs[paragraph].first;
+    return first > 0 && normalBidi_.characters[first - 1].control == U'\n';
+  }
+
   void beginBidiParagraph(std::vector<size_t>& order, const NormalBidiPlan::Character& initial,
                           BidiPen& pen) {
     const auto& span = text_.spans[initial.span];
     const FontMetrics& metrics = SpanFontMetrics(span, params_);
+    std::stable_sort(order.begin(), order.end(), [&](size_t a, size_t b) {
+      return bidiCharacter(a).rank < bidiCharacter(b).rank;
+    });
+    const bool newLine = !order.empty() && enterBidiLine(bidiCharacter(order.front()), pen);
     const auto x = bidiAuthoredPosition(initial, span.xList, metrics, Lengthd::Extent::X);
     const auto y = bidiAuthoredPosition(initial, span.yList, metrics, Lengthd::Extent::Y);
-    if (x) {
-      pen.x = *x;
-    }
-    if (y) {
-      pen.y = *y;
-    }
+    moveBidiPen(x, y, pen);
     pen.firstVisual = true;
     const bool vertical = isVertical(params_.writingMode);
     pen.absoluteInline = vertical ? y.has_value() : x.has_value();
     if (order.empty()) {
       return;
     }
-    const auto sourceFirst = *std::min_element(order.begin(), order.end(), [&](size_t a, size_t b) {
-      const auto& lhs = bidiPlacements_[a];
-      const auto& rhs = bidiPlacements_[b];
-      return std::pair(lhs.run, lhs.glyph) < std::pair(rhs.run, rhs.glyph);
-    });
-    const auto& begin = bidiPlacements_[sourceFirst];
-    chunkBoundaries_.push_back({begin.run, begin.glyph, span.textAnchor, x.has_value(),
-                                y.has_value(), vertical ? pen.y + initial.dy : pen.x + initial.dx});
-    std::stable_sort(order.begin(), order.end(), [&](size_t a, size_t b) {
-      return normalBidi_.characters[bidiPlacements_[a].character].rank <
-             normalBidi_.characters[bidiPlacements_[b].character].rank;
-    });
-    const auto& firstVisual = bidiPlacements_[order.front()];
+    const bool rightToLeft = normalBidi_.paragraphs[initial.paragraph].rightToLeft;
+    (vertical ? pen.y : pen.x) += (rightToLeft ? -1.0 : 1.0) * std::exchange(pen.indent, 0.0);
+    pushBidiChunk(order, initial, x.has_value(), y.has_value(), pen);
+    if (newLine) {
+      startChunkOnBidiLine(chunkBoundaries_.back());
+    }
+    chunkBoundaries_.back().startsLine = followsBidiLineFeed(initial.paragraph) && !x && !y &&
+                                         !(initial.sourceByte == 0 && span.startsNewChunk);
+  }
+
+  /// Records the chunk of \p glyphs, which are in visual order. \p initial is their first character
+  /// in logical order.
+  void pushBidiChunk(std::span<const size_t> glyphs, const NormalBidiPlan::Character& initial,
+                     bool absoluteX, bool absoluteY, const BidiPen& pen) {
+    const auto& begin = bidiPlacements_[*std::min_element(glyphs.begin(), glyphs.end())];
+    chunkBoundaries_.push_back(
+        {begin.run, begin.glyph, text_.spans[initial.span].textAnchor, absoluteX, absoluteY,
+         isVertical(params_.writingMode) ? pen.y + initial.dy : pen.x + initial.dx});
+    const auto& firstVisual = bidiPlacements_[glyphs.front()];
     chunkBoundaries_.back().visualFirstGlyph = std::pair(firstVisual.run, firstVisual.glyph);
-    chunkBoundaries_.back().authoredShift = vertical ? initial.dy : initial.dx;
-    if (params_.bidiPlaintext && !vertical) {
+    chunkBoundaries_.back().authoredShift = bidiOwnShift(initial);
+    if (params_.bidiPlaintext) {
       chunkBoundaries_.back().paragraphRightToLeft =
           normalBidi_.paragraphs[initial.paragraph].rightToLeft;
+    }
+  }
+
+  /// Anchors \p chunk at the start of its line instead of the end of the chunk before it.
+  void startChunkOnBidiLine(ChunkBoundary& chunk) const {
+    (isVertical(params_.writingMode) ? chunk.absoluteY : chunk.absoluteX) = true;
+  }
+
+  const NormalBidiPlan::Character& bidiCharacter(size_t placement) const UTILS_LIFETIME_BOUND {
+    return normalBidi_.characters[bidiPlacements_[placement].character];
+  }
+
+  /// Moves \p pen to authored positions, which later lines of the text start from too.
+  void moveBidiPen(std::optional<double> x, std::optional<double> y, BidiPen& pen) const {
+    const bool vertical = isVertical(params_.writingMode);
+    if (x) {
+      pen.x = *x;
+      (vertical ? pen.blockOrigin : pen.lineOrigin) = *x;
+    }
+    if (y) {
+      pen.y = *y;
+      (vertical ? pen.lineOrigin : pen.blockOrigin) = *y;
+    }
+  }
+
+  /// Moves \p pen to the line of \p character. Returns whether that line starts there. The first
+  /// line of a flow already has its position.
+  bool enterBidiLine(const NormalBidiPlan::Character& character, BidiPen& pen) const {
+    const bool startsFlow = !pen.line;
+    const bool newLine = pen.line != character.line;
+    pen.line = character.line;
+    if (startsFlow) {
+      return wrapped_;
+    }
+    if (newLine) {
+      const double distance = character.lineDistance;
+      const bool vertical = isVertical(params_.writingMode);
+      const bool leftward = vertical && params_.writingMode != WritingMode::VerticalLr;
+      const double cross = pen.blockOrigin + (leftward ? -distance : distance);
+      pen.x = vertical ? cross : pen.lineOrigin;
+      pen.y = vertical ? pen.lineOrigin : cross;
+    }
+    return newLine;
+  }
+
+  /// Starts the next line of a paragraph with \p glyphs, which are in visual order.
+  void continueBidiLine(std::span<const size_t> glyphs, BidiPen& pen) {
+    const auto first = *std::min_element(glyphs.begin(), glyphs.end(), [&](size_t a, size_t b) {
+      return bidiPlacements_[a].character < bidiPlacements_[b].character;
+    });
+    enterBidiLine(bidiCharacter(first), pen);
+    pushBidiChunk(glyphs, bidiCharacter(first), /*absoluteX=*/false, /*absoluteY=*/false, pen);
+    startChunkOnBidiLine(chunkBoundaries_.back());
+    chunkBoundaries_.back().startsLine = true;
+  }
+
+  /// One item per positioned character of flat bidi text, in logical order.
+  struct BidiCells {
+    /// Placement indices, grouped by character and in visual order within a character.
+    std::vector<size_t> glyphs;
+    std::vector<size_t> starts;  //!< First entry of `glyphs` of each cell, then the size.
+    std::vector<WrappingGlyph> items;
+
+    std::span<const size_t> cell(size_t index) const UTILS_LIFETIME_BOUND {
+      return std::span<const size_t>(glyphs).subspan(starts[index],
+                                                     starts[index + 1] - starts[index]);
+    }
+  };
+
+  /// Whether two glyphs next to each other are parts of one sequence that a line keeps together.
+  /// Spaces that UAX #9 rule L1 moves to the line end leave the sequence.
+  static bool sameBidiSequence(const NormalBidiPlan::Character& a,
+                               const NormalBidiPlan::Character& b) {
+    return a.paragraph == b.paragraph && a.level == b.level;
+  }
+
+  /// Kerning before the glyph of placement \p index, which follows \p previous on its line.
+  double bidiKernBefore(size_t index, std::optional<size_t> previous) const {
+    const auto& item = bidiPlacements_[index];
+    if (!normalBidi_.layoutLines) {
+      return item.kern + bidiCrossSpanKern(item, previous);
+    }
+    if (!previous || !sameBidiSequence(bidiCharacter(index), bidiCharacter(*previous))) {
+      return 0.0;
+    }
+    // INVARIANT: The shaped kerning of a glyph belongs to its neighbor in its own shaping context,
+    // which can be on another line.
+    const bool isShapedTogether =
+        bidiCharacter(index).shapingRun == bidiCharacter(*previous).shapingRun;
+    return (isShapedTogether ? item.kern : 0.0) + bidiCrossSpanKern(item, previous);
+  }
+
+  /// Distance between two cells that follow each other in logical order on one line.
+  double bidiCellGap(std::span<const size_t> previous, std::span<const size_t> current) const {
+    const auto& character = bidiCharacter(current.front());
+    if (sameBidiSequence(character, bidiCharacter(previous.front())) && character.level % 2 != 0) {
+      return bidiPlacements_[current.back()].spacing +
+             bidiKernBefore(previous.front(), current.back());
+    }
+    return bidiPlacements_[previous.back()].spacing +
+           bidiKernBefore(current.front(), previous.back());
+  }
+
+  /// The first of the bidi controls right before \p character, which move to its line with it.
+  size_t firstBidiLineCharacter(size_t character) const {
+    const auto& characters = normalBidi_.characters;
+    while (character > 0 && BidiParagraph::IsControl(characters[character - 1].codepoint) &&
+           characters[character - 1].paragraph == characters[character].paragraph) {
+      --character;
+    }
+    return character;
+  }
+
+  bool bidiSoftBreakBefore(size_t character) const {
+    for (size_t index = firstBidiLineCharacter(character); index <= character; ++index) {
+      const auto& source = normalBidi_.characters[index];
+      if (softWraps_.allowsBreakBefore(source.span, source.sourceByte)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  WrappingGlyph bidiWrappingItem(std::span<const size_t> glyphs) const {
+    const auto& front = bidiPlacements_[glyphs.front()];
+    const auto& source = normalBidi_.characters[front.character];
+    const TextSpan& span = text_.spans[source.span];
+    const TextRun& run = runs_[front.run];
+    WrappingGlyph item{};
+    item.run = front.run;
+    item.glyph = front.glyph;
+    item.advance = front.advance;
+    for (size_t index = 1; index < glyphs.size(); ++index) {
+      item.advance += bidiPlacements_[glyphs[index - 1]].spacing +
+                      bidiPlacements_[glyphs[index]].kern + bidiPlacements_[glyphs[index]].advance;
+    }
+    item.originalAdvance = item.advance;
+    item.codepoint = source.control != 0 ? source.control : source.codepoint;
+    item.mode = span.whiteSpace;
+    item.breakMode = span.whiteSpace;
+    const bool vertical = isVertical(params_.writingMode);
+    const bool absoluteX = source.position < span.xList.size() && span.xList[source.position];
+    const bool absoluteY = source.position < span.yList.size() && span.yList[source.position];
+    item.resetsInline = vertical ? absoluteY : absoluteX;
+    item.resetsBlock = vertical ? absoluteX : absoluteY;
+    item.emergencyBreakBefore = WrappingEmergencyFlags(span, run.glyphs[front.glyph]).boundary;
+    item.softBreakBefore = bidiSoftBreakBefore(front.character);
+    return item;
+  }
+
+  /// Measures the unit of tab stops in each span that has a preserved tab.
+  void measureBidiTabs(std::vector<WrappingGlyph>& items) const {
+    std::optional<size_t> measuredRun;
+    double halfCh = 0.0;
+    for (WrappingGlyph& item : items) {
+      if (item.codepoint != U'\t') {
+        continue;
+      }
+      if (measuredRun != item.run) {
+        measuredRun = item.run;
+        halfCh = HalfChAdvance(&backend_, runs_[item.run], isVertical(params_.writingMode),
+                               UsedSpanOrientation(text_.spans[item.run], params_.writingMode),
+                               variationWork_);
+      }
+      item.halfCh = halfCh;
+    }
+  }
+
+  BidiCells collectBidiCells() const {
+    BidiCells cells;
+    cells.glyphs.resize(bidiPlacements_.size());
+    std::iota(cells.glyphs.begin(), cells.glyphs.end(), size_t{0});
+    std::stable_sort(cells.glyphs.begin(), cells.glyphs.end(), [&](size_t a, size_t b) {
+      return bidiPlacements_[a].character < bidiPlacements_[b].character;
+    });
+    cells.starts.reserve(cells.glyphs.size() + 1);
+    for (size_t index = 0; index < cells.glyphs.size(); ++index) {
+      if (index == 0 || bidiPlacements_[cells.glyphs[index - 1]].character !=
+                            bidiPlacements_[cells.glyphs[index]].character) {
+        cells.starts.push_back(index);
+      }
+    }
+    cells.starts.push_back(cells.glyphs.size());
+    cells.items.reserve(cells.starts.size());
+    size_t nextPath = 0;
+    for (size_t index = 0; index + 1 < cells.starts.size(); ++index) {
+      WrappingGlyph item = bidiWrappingItem(cells.cell(index));
+      while (nextPath < bidiPathPens_.size() && bidiPathPens_[nextPath].run < item.run) {
+        ++nextPath;
+      }
+      item.block = nextPath;
+      if (index != 0) {
+        WrappingGlyph& previous = cells.items.back();
+        item.originalX = previous.originalX + previous.originalAdvance +
+                         bidiCellGap(cells.cell(index - 1), cells.cell(index));
+        if (previous.run != item.run) {
+          applyBoundaryWhiteSpace(previous);
+          item.forceBreakBefore = text_.spans[item.run].forceWrapBreakBefore;
+        }
+      }
+      cells.items.push_back(item);
+    }
+    applyBoundaryWhiteSpace(cells.items.back());
+    measureBidiTabs(cells.items);
+    return cells;
+  }
+
+  /// The white space of the common ancestor governs a break between the last item of a span and the
+  /// item after it.
+  void applyBoundaryWhiteSpace(WrappingGlyph& last) const {
+    last.breakMode = text_.spans[last.run].boundaryWhiteSpace.value_or(last.mode);
+  }
+
+  /// Writes the advances that line breaking gave tabs, line feeds and trimmed spaces.
+  void commitBidiCellAdvances(const BidiCells& cells) {
+    for (size_t cell = 0; cell < cells.items.size(); ++cell) {
+      const WrappingGlyph& item = cells.items[cell];
+      if (item.advance == item.originalAdvance) {
+        continue;
+      }
+      const auto glyphs = cells.cell(cell);
+      for (size_t index : glyphs) {
+        auto& placement = bidiPlacements_[index];
+        TextGlyph& glyph = runs_[placement.run].glyphs[placement.glyph];
+        const bool first = index == glyphs.front();
+        placement.advance = first ? item.advance : 0.0;
+        placement.kern = first ? placement.kern : 0.0;
+        if (item.advance == 0.0) {
+          placement.spacing = 0.0;
+        }
+        (isVertical(params_.writingMode) ? glyph.yAdvance : glyph.xAdvance) = placement.advance;
+      }
+    }
+  }
+
+  /// Gives every character the line of the cell it belongs to.
+  void assignBidiCharacterLines(const BidiCells& cells) {
+    auto& characters = normalBidi_.characters;
+    const auto lineBegin = [&](size_t cell) {
+      return firstBidiLineCharacter(bidiPlacements_[cells.cell(cell).front()].character);
+    };
+    const double lineHeight = lineLayoutHeight();
+    const double firstLineHeight =
+        resolveFirstLineHeight(lineHeight, FirstWrappedLineRuns(cells.items, runs_.size()));
+    for (size_t cell = 0; cell < cells.items.size(); ++cell) {
+      const size_t end = cell + 1 < cells.items.size() ? lineBegin(cell + 1) : characters.size();
+      for (size_t index = lineBegin(cell); index < end; ++index) {
+        characters[index].line = static_cast<uint32_t>(cells.items[cell].line);
+        characters[index].lineDistance =
+            WrappedLineOffset(cells.items[cell], lineHeight, firstLineHeight);
+      }
+    }
+  }
+
+  /// Stores the glyphs of each run line by line and in visual order within a line, so that a range
+  /// of glyphs covers each line.
+  void sortBidiGlyphsByLine() {
+    const auto key = [&](const BidiPlacement& item) {
+      const auto& character = normalBidi_.characters[item.character];
+      return std::tuple(item.run, character.line, character.paragraph, character.rank);
+    };
+    std::stable_sort(
+        bidiPlacements_.begin(), bidiPlacements_.end(),
+        [&](const BidiPlacement& a, const BidiPlacement& b) { return key(a) < key(b); });
+    wrappedGlyphLines_.assign(runs_.size(), {});
+    for (size_t first = 0; first < bidiPlacements_.size();) {
+      const size_t run = bidiPlacements_[first].run;
+      std::vector<TextGlyph> glyphs;
+      glyphs.reserve(runs_[run].glyphs.size());
+      for (; first < bidiPlacements_.size() && bidiPlacements_[first].run == run; ++first) {
+        auto& item = bidiPlacements_[first];
+        glyphs.push_back(runs_[run].glyphs[item.glyph]);
+        wrappedGlyphLines_[run].push_back(normalBidi_.characters[item.character].line);
+        item.glyph = glyphs.size() - 1;
+      }
+      runs_[run].glyphs = std::move(glyphs);
+    }
+  }
+
+  /// Breaks flat bidi text into lines in logical order, then orders each line on its own.
+  bool layoutBidiLines() {
+    if (!normalBidi_.layoutLines || bidiPlacements_.empty()) {
+      return true;
+    }
+    BidiCells cells = collectBidiCells();
+    const size_t lineCount =
+        AssignWrappingLines(cells.items, params_.inlineSizePx, TextAreaIndent(params_));
+    RecordFirstWrapBreak(runs_, cells.items, firstWrapBreak_);
+    RecordAnchorExclusions(runs_, text_, cells.items,
+                           ExcludedWrappingItems(cells.items, lineCount, params_.inlineSizePx),
+                           &anchorExclusions_);
+    commitBidiCellAdvances(cells);
+    wrapped_ = HasWrappingLines(cells.items);
+    if (!wrapped_) {
+      return true;
+    }
+    assignBidiCharacterLines(cells);
+    if (!normalBidi_.resolveLineOrder()) {
+      return false;
+    }
+    sortBidiGlyphsByLine();
+    return true;
+  }
+
+  /// The inline shift that \p initial adds to the shifts of the characters before it.
+  double bidiOwnShift(const NormalBidiPlan::Character& initial) const {
+    const bool vertical = isVertical(params_.writingMode);
+    const auto shift = [&](const NormalBidiPlan::Character& character) {
+      return vertical ? character.dy : character.dx;
+    };
+    const size_t index = static_cast<size_t>(&initial - normalBidi_.characters.data());
+    return index == 0 ? shift(initial) : shift(initial) - shift(normalBidi_.characters[index - 1]);
+  }
+
+  /// Moves \p pen past the text on a path of the runs before \p run.
+  void passBidiPathRuns(size_t run, BidiPen& pen) {
+    for (; pen.nextPath < bidiPathPens_.size() && bidiPathPens_[pen.nextPath].run < run;
+         ++pen.nextPath) {
+      const BidiPathPen& path = bidiPathPens_[pen.nextPath];
+      const auto& characters = normalBidi_.characters;
+      const size_t first = normalBidi_.spans[path.run].first;
+      const size_t end = normalBidi_.spans[path.run].end;
+      // INVARIANT: `BidiPen` leaves out the accumulated `dx` and `dy`, which each character
+      // carries.
+      const auto shift = [&](size_t index) {
+        return index == 0 ? Vector2d::Zero()
+                          : Vector2d(characters[index - 1].dx, characters[index - 1].dy);
+      };
+      const Vector2d advance = (path.end - path.start) - (shift(end) - shift(first));
+      const Vector2d absolute = path.end - shift(end);
+      pen.x = path.absoluteX ? absolute.x : pen.x + advance.x;
+      pen.y = path.absoluteY ? absolute.y : pen.y + advance.y;
+      // INVARIANT: Text after a path starts a new flow, whose lines start at its first position.
+      const bool vertical = isVertical(params_.writingMode);
+      pen.lineOrigin = vertical ? pen.y : pen.x;
+      pen.blockOrigin = vertical ? pen.x : pen.y;
+      pen.line.reset();
     }
   }
 
@@ -12175,12 +12633,7 @@ private:
     const FontMetrics& metrics = SpanFontMetrics(span, params_);
     const auto x = bidiAuthoredPosition(source, span.xList, metrics, Lengthd::Extent::X);
     const auto y = bidiAuthoredPosition(source, span.yList, metrics, Lengthd::Extent::Y);
-    if (x) {
-      pen.x = *x;
-    }
-    if (y) {
-      pen.y = *y;
-    }
+    moveBidiPen(x, y, pen);
     if (x || y) {
       chunkBoundaries_.push_back(
           {item.run, item.glyph, span.textAnchor, x.has_value(), y.has_value(),
@@ -12198,7 +12651,7 @@ private:
     auto& glyph = runs_[item.run].glyphs[item.glyph];
     const auto [absoluteX, absoluteY] = applyBidiGroupPosition(item, previous, pen);
     if (!absoluteX && !absoluteY) {
-      const double kern = item.kern + bidiCrossSpanKern(item, previous);
+      const double kern = bidiKernBefore(index, previous);
       if (isVertical(params_.writingMode)) {
         pen.y += kern;
       } else {
@@ -12237,32 +12690,67 @@ private:
     }
     pen.paragraphOrigin = *first;
     beginBidiParagraph(order, normalBidi_.characters[*first], pen);
+    for (size_t begin = 0; begin < order.size();) {
+      size_t end = begin + 1;
+      while (end < order.size() &&
+             bidiCharacter(order[end]).line == bidiCharacter(order[begin]).line) {
+        ++end;
+      }
+      const auto line = std::span<const size_t>(order).subspan(begin, end - begin);
+      if (begin != 0) {
+        continueBidiLine(line, pen);
+      }
+      if (!placeBidiLine(line, pen)) {
+        return false;
+      }
+      begin = end;
+    }
+    return true;
+  }
+
+  /// Places the glyphs that one paragraph has on one line, in visual order.
+  bool placeBidiLine(std::span<const size_t> glyphs, BidiPen& pen) {
     std::optional<size_t> previous;
-    for (size_t index : order) {
+    for (size_t index : glyphs) {
       if (!placeBidiGlyph(index, previous, pen)) {
         return false;
       }
       previous = index;
     }
-    return !isVertical(params_.writingMode) || rotateVerticalParagraphMarks(order);
+    return !isVertical(params_.writingMode) || rotateVerticalParagraphMarks(glyphs);
   }
 
   bool placeNormalBidi() {
     if (normalBidi_.budget.rejected || normalBidi_.work.rejected) {
       return normalBidi_.reject();
     }
-    if (!normalBidi_.appliesToFlatText()) {
+    if (!normalBidi_.enabled) {
       return true;
     }
+    if (!layoutBidiLines()) {
+      return normalBidi_.reject();
+    }
     auto paragraphs = bidiParagraphItems();
+    // INVARIANT: Flat placement replaces the chunks of flat text only.
+    std::erase_if(chunkBoundaries_, [&](const ChunkBoundary& chunk) {
+      return chunk.runIndex >= runs_.size() || !runs_[chunk.runIndex].onPath;
+    });
+    MarkTextChunkStarts(runs_, chunkBoundaries_);
     chunkBoundaries_.clear();
     BidiPen pen;
+    pen.indent = TextAreaIndent(params_);
     pen.haveExtent.resize(runs_.size(), false);
     for (size_t index = 0; index < paragraphs.size(); ++index) {
+      const size_t run = normalBidi_.characters[normalBidi_.paragraphs[index].first].span;
+      if (text_.spans[run].pathSpline) {
+        continue;
+      }
+      passBidiPathRuns(run, pen);
       if (!placeBidiParagraph(index, paragraphs[index], pen)) {
         return false;
       }
     }
+    passBidiPathRuns(runs_.size(), pen);
     if (!normalBidi_.characters.empty()) {
       const auto& last = normalBidi_.characters.back();
       currentPenX_ = pen.x + last.dx;
@@ -12298,7 +12786,7 @@ private:
   PreparedSpanShaping shapeSpanChunks(SpanState& state, size_t spanIndex, const ChunkShaper& shaper,
                                       const ClusterFallback& fallback,
                                       std::optional<PreparedSpanChunk> cachedHead) {
-    EmergencyWrapOptions* emergency = emergencyOptions(state);
+    EmergencyWrapOptions* emergency = emergencyOptions(state, spanIndex);
     std::optional<PreparedSpanChunk> crossSpanTail;
     if (!emergency && (!cachedHead || state.chunkRanges.size() > 1)) {
       crossSpanTail = shapeCrossSpanTail(state, spanIndex, fallback);
@@ -12325,8 +12813,8 @@ private:
 
   bool hasCrossSpanContinuationText(const SpanState& state, const TextSpan& nextSpan,
                                     std::string_view nextText) const {
-    if (nextSpan.hidden || nextSpan.textPathFailed || nextText.empty() ||
-        normalBidi_.appliesToSpan(nextSpan) || StartsNewKerningChunk(nextSpan, state.vertical)) {
+    if (nextSpan.hidden || nextSpan.textPathFailed || nextText.empty() || normalBidi_.enabled ||
+        StartsNewKerningChunk(nextSpan, state.vertical)) {
       return false;
     }
     const bool hasBreakingY = (!nextSpan.pathSpline || state.vertical) && nextSpan.hasExplicitY();
@@ -12354,8 +12842,9 @@ private:
                       s.openTypeLanguageTags, s.fontWeight, s.fontStyle, s.fontStretch,
                       s.fontOpticalSizing, s.fontVariationSettings, s.visibility, s.effectOwner);
     };
-    if (layoutOrientation(nextSpan) != state.orientation || nextKerning != state.fontKerning ||
-        styleTuple(nextSpan) != styleTuple(span) || !sameDeclaredFamilies(span, nextSpan)) {
+    if (UsedSpanOrientation(nextSpan, params_.writingMode) != state.orientation ||
+        nextKerning != state.fontKerning || styleTuple(nextSpan) != styleTuple(span) ||
+        !sameDeclaredFamilies(span, nextSpan)) {
       return false;
     }
     FontHandle nextFont = resolveSpanFaceCached(nextSpan);
@@ -12476,8 +12965,8 @@ private:
   }
 
   bool canStartCrossSpanShaping(const SpanState& state, size_t spanIndex) const {
-    if (!backend_.supportsComplexShaping() || params_.inlineSizePx > 0.0 ||
-        normalBidi_.appliesToSpan(*state.span) || prepareEmergency_) {
+    if (!backend_.supportsComplexShaping() || params_.inlineSizePx > 0.0 || normalBidi_.enabled ||
+        prepareEmergency_) {
       return false;
     }
     return !state.fullWidthText && state.controlShapingText.empty() && state.fontSizePx > 0.0f &&
@@ -12710,6 +13199,8 @@ private:
 
   bool firstFlatShaping_ = true;
   bool prepareEmergency_ = false;
+  /// Ordinary wrap opportunities, analyzed only for emergency breaks and for lines of bidi text.
+  SoftWrapOpportunities softWraps_;
   GraphemeBreaker graphemeUnits_;
   Registry& registry_;
   FontManager& fontManager_;
@@ -12737,6 +13228,7 @@ private:
   Entity previousTextPathSource_ = entt::null;
   std::optional<size_t> firstPathRun_;
   TextPathStagingState pathStaging_;
+  TextPathMeasurements& textPathMeasurements_;
   std::vector<DeferredTextPath> deferredTextPaths_;
   size_t deferredTextPathBytes_ = 0;
   std::vector<PostTextPathBoundary> postPathBoundaries_;
@@ -12814,7 +13306,9 @@ private:
   DeclaredFaceFamilies declaredFamilies_{fontManager_};
   mutable std::unordered_map<ResolvedFaceKey, FontHandle, ResolvedFaceKeyHash> resolvedSpanFaces_;
   NormalBidiPlan normalBidi_;
+  std::vector<BidiPathPen> bidiPathPens_;
   std::vector<BidiPlacement> bidiPlacements_;
+  size_t admittedBidiGlyphs_ = 0;
   std::vector<PreparedSpanChunk> crossSpanShapedChunks_;
   size_t crossSpanFirstSpan_ = 0;
   size_t crossSpanNextOffset_ = 0;
@@ -12857,24 +13351,67 @@ components::ComputedTextComponent MakeSidewaysLayoutText(
   return result;
 }
 
+/**
+ * Returns \p text as line layout reads it: without the positions that wrapped text ignores, and
+ * changed for the `sideways-*` writing modes.
+ *
+ * @param text Text to lay out.
+ * @param params Layout parameters.
+ * @param[out] storage Holds the changed copy, if the text needs one.
+ */
+const components::ComputedTextComponent& PrepareLayoutText(
+    const components::ComputedTextComponent& text UTILS_LIFETIME_BOUND,
+    const TextLayoutParams& params,
+    std::optional<components::ComputedTextComponent>& storage UTILS_LIFETIME_BOUND) {
+  if (params.inlineSizePx > 0.0) {
+    storage = WithoutIgnoredPositions(text);
+  }
+  if (isSidewaysWritingMode(params.writingMode)) {
+    storage = MakeSidewaysLayoutText(storage ? *storage : text, params);
+  }
+  return storage ? *storage : text;
+}
+
+/**
+ * Lays a text out with right-to-left text in its visual order, or in logical order if ordering it
+ * exceeds the limits of bidi layout.
+ *
+ * @param startLayout Returns a new \ref TextLayoutInvocation for the text.
+ * @param discardResults Clears what the refused attempt reported.
+ */
+template <typename StartLayout, typename DiscardResults>
+std::vector<TextRun> RunTextLayout(const StartLayout& startLayout,
+                                   const DiscardResults& discardResults) {
+  {
+    TextLayoutInvocation invocation = startLayout();
+    std::vector<TextRun> runs = invocation.run(/*orderBidiText=*/true);
+    if (!invocation.exceedsBidiLimits()) {
+      return runs;
+    }
+  }
+  discardResults();
+  return startLayout().run(/*orderBidiText=*/false);
+}
+
 std::optional<FirstWrapBreak> FindFirstWrappedLineBreak(
     Registry& registry, FontManager& fontManager, TextBackend& backend,
     const components::ComputedTextComponent& text, const TextLayoutParams& params,
     std::size_t variationWorkLimit, PseudoFontCache* engineCache) {
-  std::optional<components::ComputedTextComponent> sidewaysText;
-  if (isSidewaysWritingMode(params.writingMode)) {
-    sidewaysText = MakeSidewaysLayoutText(text, params);
-  }
+  std::optional<components::ComputedTextComponent> storage;
+  const components::ComputedTextComponent& layoutText = PrepareLayoutText(text, params, storage);
+  TextPathMeasurements textPathMeasurements;
   std::optional<FirstWrapBreak> firstBreak;
-  TextLayoutInvocation(registry, fontManager, backend, sidewaysText ? *sidewaysText : text, params,
-                       /*resourceRejected=*/nullptr,
-                       /*fallbackCoverageEntries=*/nullptr,
-                       /*bidiRunCandidates=*/nullptr,
-                       /*bidiNestedOwnersPreserved=*/nullptr,
-                       /*bidiRunCandidateLimit=*/std::nullopt,
-                       /*declaredFamilyListBuilds=*/nullptr, variationWorkLimit, &firstBreak,
-                       engineCache)
-      .run();
+  RunTextLayout(
+      [&] {
+        return TextLayoutInvocation(registry, fontManager, backend, layoutText, params,
+                                    textPathMeasurements, /*resourceRejected=*/nullptr,
+                                    /*fallbackCoverageEntries=*/nullptr,
+                                    /*bidiRunCandidates=*/nullptr,
+                                    /*bidiRunCandidateLimit=*/std::nullopt,
+                                    /*declaredFamilyListBuilds=*/nullptr, variationWorkLimit,
+                                    &firstBreak, engineCache);
+      },
+      [&] { firstBreak.reset(); });
   return firstBreak;
 }
 
@@ -12894,19 +13431,19 @@ std::vector<TextRun> TextEngine::layoutWithResourceStatus(
   declaredFamilyListBuilds_ = 0;
   resolvedSpanFaceMisses_ = 0;
   bidiRunCandidates_ = 0;
-  bidiNestedOwnersPreserved_ = false;
   syncPseudoFontCache();
-  std::optional<components::ComputedTextComponent> sidewaysText;
-  if (isSidewaysWritingMode(params.writingMode)) {
-    sidewaysText = MakeSidewaysLayoutText(text, params);
-  }
-  auto runs = TextLayoutInvocation(
-                  registry_, fontManager_, *backend_, sidewaysText ? *sidewaysText : text, params,
-                  &resourceRejected, &fallbackCoverageEntries_, &bidiRunCandidates_,
-                  &bidiNestedOwnersPreserved_, bidiRunCandidateLimit_, &declaredFamilyListBuilds_,
-                  variationWorkLimit_,
-                  /*firstWrapBreak=*/nullptr, pseudoFontCache_.get(), &resolvedSpanFaceMisses_)
-                  .run();
+  std::optional<components::ComputedTextComponent> storage;
+  const components::ComputedTextComponent& layoutText = PrepareLayoutText(text, params, storage);
+  TextPathMeasurements textPathMeasurements;
+  std::vector<TextRun> runs = RunTextLayout(
+      [&] {
+        return TextLayoutInvocation(
+            registry_, fontManager_, *backend_, layoutText, params, textPathMeasurements,
+            &resourceRejected, &fallbackCoverageEntries_, &bidiRunCandidates_,
+            bidiRunCandidateLimit_, &declaredFamilyListBuilds_, variationWorkLimit_,
+            /*firstWrapBreak=*/nullptr, pseudoFontCache_.get(), &resolvedSpanFaceMisses_);
+      },
+      [&] { resourceRejected = false; });
   for (size_t index = 0; index < runs.size() && index < text.spans.size(); ++index) {
     const auto& span = text.spans[index];
     const bool allow = span.fontSynthesisStyle == FontSynthesisStyle::Auto ||

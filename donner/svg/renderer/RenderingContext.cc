@@ -516,6 +516,12 @@ public:
     return !conditional || EvaluateConditionalProcessing(*conditional, conditionalContext());
   }
 
+  /// Returns the value of \ref RenderingInstanceComponent::contentStagesPaint for a `<use>` in the
+  /// tree being traversed. \p hasFilterEffect is true if the `<use>` has a filter.
+  bool contentStagesPaint(bool hasFilterEffect) const {
+    return !hasFilterEffect && offscreenRoot_ == entt::null && !feImageFragment_;
+  }
+
   std::optional<ResolvedFilterEffect> resolveElementFilter(
       EntityHandle dataHandle, bool hasFilterEffect,
       const std::vector<FilterEffect>& filterEffects) {
@@ -659,21 +665,23 @@ public:
     if (setsContextColors || (instance.visible && (geometryHandle.all_of<ComputedPathComponent>() ||
                                                    dataHandle.all_of<ComputedTextComponent>() ||
                                                    instance.textSpanRoot != entt::null))) {
+      const EntityHandle styleHandle(registry_, styleEntity);
       if (auto fill = properties.fill.get()) {
         instance.resolvedFill =
-            resolvePaint(ShadowBranchType::OffscreenFill, dataHandle, fill.value(),
+            resolvePaint(ShadowBranchType::OffscreenFill, styleHandle, fill.value(),
                          instance.worldFromEntityTransform, styleComponent.externalFill);
       }
 
       if (auto stroke = properties.stroke.get()) {
         instance.resolvedStroke =
-            resolvePaint(ShadowBranchType::OffscreenStroke, dataHandle, stroke.value(),
+            resolvePaint(ShadowBranchType::OffscreenStroke, styleHandle, stroke.value(),
                          instance.worldFromEntityTransform, styleComponent.externalStroke);
       }
 
       resolveSpanContextPaints(dataHandle, instance);
 
       if (setsContextColors) {
+        instance.contentStagesPaint = contentStagesPaint(hasFilterEffect);
         savedContextPaintServers = contextPaintServers_;
         contextPaintServers_.contextFill = instance.resolvedFill;
         contextPaintServers_.contextStroke = instance.resolvedStroke;
@@ -1200,14 +1208,12 @@ public:
   /// Resolves fill and stroke paint servers for filtered elements (such as `<g>`) whose own
   /// geometry did not trigger paint resolution in `prepareTraversalNode`, so `FillPaint` and
   /// `StrokePaint` filter inputs have their resolved paints and pattern subtrees ready.
-  void resolveFilterPaintInputsIfNeeded(Entity treeEntity, Entity styleEntity) {
+  void resolveFilterPaintInputsIfNeeded(Entity styleEntity) {
     const auto& initialInstance = registry_.get<RenderingInstanceComponent>(styleEntity);
     if (!initialInstance.resolvedFilter.has_value()) {
       return;
     }
-    const auto* shadowEntityComponent = registry_.try_get<ShadowEntityComponent>(treeEntity);
-    const EntityHandle dataHandle(
-        registry_, shadowEntityComponent ? shadowEntityComponent->lightEntity : treeEntity);
+    const EntityHandle styleHandle(registry_, styleEntity);
     const auto& styleComponent = registry_.get<ComputedStyleComponent>(styleEntity);
     const PropertyRegistry& properties = *styleComponent.properties();
     const Transform2d worldFromEntity = initialInstance.worldFromEntityTransform;
@@ -1215,8 +1221,8 @@ public:
     if (std::holds_alternative<PaintServer::None>(initialInstance.resolvedFill)) {
       if (auto fill = properties.fill.get()) {
         ResolvedPaintServer resolved =
-            resolvePaint(ShadowBranchType::OffscreenFill, dataHandle, fill.value(), worldFromEntity,
-                         styleComponent.externalFill);
+            resolvePaint(ShadowBranchType::OffscreenFill, styleHandle, fill.value(),
+                         worldFromEntity, styleComponent.externalFill);
         registry_.get<RenderingInstanceComponent>(styleEntity).resolvedFill = std::move(resolved);
       }
     }
@@ -1224,7 +1230,7 @@ public:
             registry_.get<RenderingInstanceComponent>(styleEntity).resolvedStroke)) {
       if (auto stroke = properties.stroke.get()) {
         ResolvedPaintServer resolved =
-            resolvePaint(ShadowBranchType::OffscreenStroke, dataHandle, stroke.value(),
+            resolvePaint(ShadowBranchType::OffscreenStroke, styleHandle, stroke.value(),
                          worldFromEntity, styleComponent.externalStroke);
         registry_.get<RenderingInstanceComponent>(styleEntity).resolvedStroke = std::move(resolved);
       }
@@ -1302,7 +1308,7 @@ public:
     if (!prepared.has_value() || isCancelled()) {
       return;
     }
-    resolveFilterPaintInputsIfNeeded(treeEntity, prepared->styleEntity);
+    resolveFilterPaintInputsIfNeeded(prepared->styleEntity);
 
     TraversalFrame frame{
         .treeEntity = treeEntity,
@@ -2153,7 +2159,25 @@ public:
                      PaintServer(PaintServer::ContextStroke()), instance.worldFromEntityTransform);
   }
 
-  ResolvedPaintServer resolvePatternReference(ShadowBranchType branchType, EntityHandle dataHandle,
+  /// The shadow tree of the pattern \p patternElement for the paint of \p styleHandle. An instance
+  /// shares the tree of the element it shows if that element refers to the same pattern. Otherwise,
+  /// for example if it inherits the paint from a `<use>`, it has a tree of its own.
+  std::optional<SubtreeInfo> instantiatePatternSubtree(EntityHandle styleHandle,
+                                                       ShadowBranchType branchType,
+                                                       Entity patternElement) {
+    if (const auto* shadow = styleHandle.try_get<ShadowEntityComponent>()) {
+      const EntityHandle dataHandle(registry_, shadow->lightEntity);
+      if (const auto* offscreen = dataHandle.try_get<OffscreenShadowTreeComponent>()) {
+        const auto target = offscreen->branchTargetEntity(registry_, branchType);
+        if (target && target->handle.entity() == patternElement) {
+          return instantiateOffscreenSubtree(dataHandle, branchType);
+        }
+      }
+    }
+    return instantiateOffscreenSubtree(styleHandle, branchType);
+  }
+
+  ResolvedPaintServer resolvePatternReference(ShadowBranchType branchType, EntityHandle styleHandle,
                                               const PaintServer::ElementReference& ref,
                                               const ResolvedReference& resolvedRef) {
     const Entity patternElement = resolvedRef.handle.entity();
@@ -2163,12 +2187,12 @@ public:
                           : ResolvedPaintServer(PaintServer::None());
     }
     activePatternElements_.insert(patternElement);
-    auto subtree = instantiateOffscreenSubtree(dataHandle, branchType);
+    auto subtree = instantiatePatternSubtree(styleHandle, branchType, patternElement);
     activePatternElements_.erase(patternElement);
     return PaintResolvedReference{resolvedRef, ref.fallback, std::move(subtree), std::nullopt};
   }
 
-  ResolvedPaintServer resolvePaint(ShadowBranchType branchType, EntityHandle dataHandle,
+  ResolvedPaintServer resolvePaint(ShadowBranchType branchType, EntityHandle styleHandle,
                                    const PaintServer& paint, const Transform2d& worldFromEntity,
                                    bool externalHost = false) {
     if (externalHost) {
@@ -2179,13 +2203,13 @@ public:
     }
     if (paint.is<PaintServer::ElementReference>()) {
       const PaintServer::ElementReference& ref = paint.get<PaintServer::ElementReference>();
-      if (auto resolvedRef = ref.reference.resolve(*dataHandle.registry());
+      if (auto resolvedRef = ref.reference.resolve(*styleHandle.registry());
           resolvedRef && IsValidPaintServer(resolvedRef->handle)) {
         if (resolvedRef->handle.all_of<ComputedPatternComponent>()) {
-          return resolvePatternReference(branchType, dataHandle, ref, resolvedRef.value());
+          return resolvePatternReference(branchType, styleHandle, ref, resolvedRef.value());
         }
         return PaintResolvedReference{resolvedRef.value(), ref.fallback,
-                                      instantiateOffscreenSubtree(dataHandle, branchType),
+                                      instantiateOffscreenSubtree(styleHandle, branchType),
                                       std::nullopt};
       }
       return ref.fallback ? ResolvedPaintServer(PaintServer::Solid(ref.fallback.value()))
