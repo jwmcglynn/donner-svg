@@ -145,6 +145,34 @@ bool DomCall::optionalElement(std::size_t index, std::optional<svg::SVGElement>&
   return result.has_value();
 }
 
+std::string DomCall::NamespaceOf(const svg::SVGElement& element, std::string_view prefix) {
+  return std::string(std::string_view(element.lookupNamespaceUri(prefix).value_or(RcString())));
+}
+
+std::optional<xml::XMLQualifiedName> DomCall::findAttribute(const svg::SVGElement& element,
+                                                            std::string_view uri,
+                                                            std::string_view localName) {
+  for (const xml::XMLQualifiedNameRef& name : element.attributes()) {
+    if (std::string_view(name.name) != localName) {
+      continue;
+    }
+    // INVARIANT: The time to look up a prefix grows with the number of declarations.
+    if (!objects_.engine().checkLimits()) {
+      break;
+    }
+    const std::string_view prefix(name.namespacePrefix);
+    // SPEC: Namespaces in XML 1.0, section 6.2: the default namespace does not apply to attributes.
+    // Section 3: `xmlns` itself is in the namespace of the declarations.
+    const std::string attributeUri = !prefix.empty()        ? NamespaceOf(element, prefix)
+                                     : localName == "xmlns" ? std::string(kXmlnsNamespaceUri)
+                                                            : std::string();
+    if (attributeUri == uri) {
+      return xml::XMLQualifiedName(name);
+    }
+  }
+  return std::nullopt;
+}
+
 JSValue DomCall::writeAttribute(svg::SVGElement& element, const xml::XMLQualifiedNameRef& name,
                                 std::string_view value) {
   if (!countWritten(name.namespacePrefix.size() + name.name.size() + value.size(),

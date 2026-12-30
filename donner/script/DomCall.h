@@ -19,6 +19,9 @@
 
 namespace donner::script {
 
+/// Namespace of the attributes that declare a namespace.
+inline constexpr std::string_view kXmlnsNamespaceUri = "http://www.w3.org/2000/xmlns/";
+
 /// Replace the parts of \p text that are not valid UTF-8 because the script used half of a
 /// surrogate pair, as WebIDL does for `USVString`.
 void ReplaceLoneSurrogates(std::string& text);
@@ -132,6 +135,15 @@ public:
     return objects_.engine().countWritten(bytes) &&
            objects_.reserveText(context_, document_, bytes, attributes);
   }
+
+  /// Get the namespace that \p prefix has on \p element, or an empty string if it is not declared.
+  static std::string NamespaceOf(const svg::SVGElement& element, std::string_view prefix);
+
+  /// Get the name of the attribute with a namespace and a local name. An empty namespace stands for
+  /// none. Finds nothing if the script reaches a limit.
+  std::optional<xml::XMLQualifiedName> findAttribute(const svg::SVGElement& element,
+                                                     std::string_view uri,
+                                                     std::string_view localName);
 
   /// Count and set an attribute. Returns the result of the function.
   JSValue writeAttribute(svg::SVGElement& element, const xml::XMLQualifiedNameRef& name,

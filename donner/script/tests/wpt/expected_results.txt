@@ -634,9 +634,9 @@ svg/linking/scripted/a.hreflang-setter-01.svg: OK
   PASS Test anchor's hreflang setter
 
 svg/linking/scripted/a.hyperlink-getter-01.svg: OK
-  FAIL Test anchor's protocol getter
-  FAIL Test anchor's hostname getter
-  FAIL Test anchor's port getter
+  PASS Test anchor's protocol getter
+  PASS Test anchor's hostname getter
+  PASS Test anchor's port getter
 
 svg/linking/scripted/a.rel-getter-01.svg: OK
   PASS a

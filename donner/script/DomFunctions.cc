@@ -31,7 +31,6 @@ using Elements = std::vector<SVGElement>;
 
 constexpr std::string_view kSvgNamespaceUri = "http://www.w3.org/2000/svg";
 constexpr std::string_view kXmlNamespaceUri = "http://www.w3.org/XML/1998/namespace";
-constexpr std::string_view kXmlnsNamespaceUri = "http://www.w3.org/2000/xmlns/";
 
 /// Split a qualified name at its colon. A name that is not valid stays whole, so that the DOM
 /// functions refuse it.
@@ -113,36 +112,6 @@ private:
   std::size_t nameCount_ = 0;
   bool stopped_ = false;
 };
-
-/// Get the namespace that \p prefix has on \p element, or an empty string if it is not declared.
-std::string NamespaceOf(const SVGElement& element, std::string_view prefix) {
-  return std::string(std::string_view(element.lookupNamespaceUri(prefix).value_or(RcString())));
-}
-
-/// Get the name of the attribute with a namespace and a local name. An empty namespace stands for
-/// none. Finds nothing if the script reaches a limit.
-std::optional<XMLQualifiedName> FindAttribute(DomCall& call, const SVGElement& element,
-                                              std::string_view uri, std::string_view localName) {
-  for (const XMLQualifiedNameRef& name : element.attributes()) {
-    if (std::string_view(name.name) != localName) {
-      continue;
-    }
-    // INVARIANT: The time to look up a prefix grows with the number of declarations.
-    if (!call.objects().engine().checkLimits()) {
-      break;
-    }
-    const std::string_view prefix(name.namespacePrefix);
-    // SPEC: Namespaces in XML 1.0, section 6.2: the default namespace does not apply to attributes.
-    // Section 3: `xmlns` itself is in the namespace of the declarations.
-    const std::string attributeUri = !prefix.empty()        ? NamespaceOf(element, prefix)
-                                     : localName == "xmlns" ? std::string(kXmlnsNamespaceUri)
-                                                            : std::string();
-    if (attributeUri == uri) {
-      return XMLQualifiedName(name);
-    }
-  }
-  return std::nullopt;
-}
 
 /// Get the elements below \p root in document order for which \p matches returns true. Stops early
 /// if the script reaches a limit.
@@ -457,7 +426,7 @@ std::optional<AttributeArguments> ReadAttributeArguments(DomCall& call) {
   if (!localName) {
     return std::nullopt;
   }
-  std::optional<XMLQualifiedName> name = FindAttribute(call, *element, *uri, *localName);
+  std::optional<XMLQualifiedName> name = call.findAttribute(*element, *uri, *localName);
   return AttributeArguments{*std::move(element), std::move(name)};
 }
 
@@ -510,7 +479,8 @@ JSValue AddAttributeNS(DomCall& call, SVGElement& element, std::string_view uri,
   // INVARIANT: Donner stores the prefix and not the namespace. So the element declares the prefix
   // itself if nothing else does. A prefix that already has another meaning stays as it is, because
   // the element and those below it can use it.
-  const std::string currentUri = prefix.empty() ? std::string() : NamespaceOf(element, prefix);
+  const std::string currentUri =
+      prefix.empty() ? std::string() : DomCall::NamespaceOf(element, prefix);
   if (!currentUri.empty() && currentUri != uri) {
     return call.fail(
         {DomErrorType::NotSupportedError, "The prefix already stands for another namespace"});
@@ -541,7 +511,7 @@ JSValue SetAttributeNS(DomCall& call) {
     return call.fail(*error);
   }
   if (const std::optional<XMLQualifiedName> existing =
-          FindAttribute(call, *element, *uri, std::string_view(name.name))) {
+          call.findAttribute(*element, *uri, std::string_view(name.name))) {
     return call.writeAttribute(*element, *existing, *value);
   }
   return AddAttributeNS(call, *element, *uri, name, *value);

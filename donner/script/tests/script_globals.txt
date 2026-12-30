@@ -82,7 +82,7 @@ global.MouseEvent.prototype: altKey button buttons clientX clientY constructor c
 global.PointerEvent.prototype: constructor isPrimary pointerId pointerType
 global.WheelEvent.prototype: constructor deltaMode deltaX deltaY
 global.FocusEvent.prototype: constructor relatedTarget
-global.SVGAElement.prototype: constructor hreflang rel relList type
+global.SVGAElement.prototype: constructor hash host hostname hreflang origin password pathname port protocol rel relList search type username
 generator.[[Prototype]].[[Prototype]]: Symbol(Symbol.toStringTag) constructor next return throw
 asyncGenerator.[[Prototype]].[[Prototype]]: Symbol(Symbol.toStringTag) constructor next return throw
 global.Iterator.zip.prototype: constructor

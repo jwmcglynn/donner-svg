@@ -119,6 +119,7 @@ donner_cc_library(
         "DomStyle.h",
         "DomTokenList.cc",
         "DomTokenList.h",
+        "DomUrlParts.h",
         "ScriptEvents.cc",
         "ScriptEvents.h",
         "ScriptTimers.cc",
@@ -128,6 +129,7 @@ donner_cc_library(
     implementation_deps = [
         ":inline_style",
         ":quickjs_symbols",
+        "//donner/base/parser:url",
         "//donner/base/xml",
         "@quickjs-ng//:quickjs",
     ],
