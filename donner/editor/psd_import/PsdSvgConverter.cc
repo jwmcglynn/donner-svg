@@ -580,7 +580,7 @@ private:
     for (const PsdGradientStop& stop : grad.stops) {
       def.append("      <stop offset=\"" + FormatDouble(stop.offset) + "\" stop-color=\"" +
                  FormatHexColor(stop.color) + "\"");
-      if (!opaqueClipBase_ && stop.color.a < 255) {
+      if ((!opaqueClipBase_ || preserveBasePaintAlpha_) && stop.color.a < 255) {
         def.append(" stop-opacity=\"" + FormatDouble(static_cast<double>(stop.color.a) / 255.0) +
                    "\"");
       }
@@ -932,6 +932,88 @@ private:
     return "<g" + groupAttrs + ">\n        " + first + "\n        " + second + "\n      </g>";
   }
 
+  static bool GradientHasTranslucentStop(const std::optional<PsdGradient>& grad) {
+    return grad && std::any_of(grad->stops.begin(), grad->stops.end(),
+                               [](const PsdGradientStop& stop) { return stop.color.a < 255; });
+  }
+
+  bool isNonBooleanShapeWithStroke(const PsdLayer& layer) const {
+    if (layer.rasterImage || (layer.textData && options_.importTextLayers)) {
+      return false;
+    }
+    if (!HasEnabledVector(layer) && !HasShapeStyle(layer)) {
+      return false;
+    }
+    if (layer.vectorMask && !layer.vectorMask->disabled &&
+        HasBooleanSubpathOps(*layer.vectorMask)) {
+      return false;
+    }
+    return layer.vectorStroke && layer.vectorStroke->strokeEnabled;
+  }
+
+  bool hasOverlappingTranslucentShapePaint(const PsdLayer& layer) const {
+    if (!isNonBooleanShapeWithStroke(layer)) {
+      return false;
+    }
+    const bool hasFill =
+        layer.vectorStroke->fillEnabled && (layer.solidColorFill || layer.gradientFill);
+    if (!hasFill) {
+      return false;
+    }
+    return layer.vectorStroke->opacity < 1.0 ||
+           GradientHasTranslucentStop(layer.vectorStroke->gradient) ||
+           GradientHasTranslucentStop(layer.gradientFill);
+  }
+
+  std::optional<std::string> emitClipCoverageNormalizeFilterDef() {
+    const std::string filterId = nextDefId("clipnorm");
+    const std::string def = "    <filter id=\"" + filterId +
+                            "\" filterUnits=\"userSpaceOnUse\" x=\"0\" y=\"0\" width=\"" +
+                            std::to_string(doc_.width) + "\" height=\"" +
+                            std::to_string(doc_.height) +
+                            "\" color-interpolation-filters=\"sRGB\">\n"
+                            "      <feComponentTransfer>\n"
+                            "        <feFuncA type=\"linear\" slope=\"255\" intercept=\"0\"/>\n"
+                            "      </feComponentTransfer>\n"
+                            "    </filter>\n";
+    return appendDef(def) ? std::make_optional(filterId) : std::nullopt;
+  }
+
+  std::optional<std::string> buildBooleanShapeBaseMaskBody(const PsdLayer& baseLayer,
+                                                           const LayerBounds& bounds,
+                                                           const std::string& groupAttrs) {
+    const auto boolMaskId = emitBooleanMaskDef(*baseLayer.vectorMask);
+    if (outputExceeded_ || !boolMaskId) {
+      return std::nullopt;
+    }
+    std::string fillAttrs;
+    if (!emitFillPaintAttribute(baseLayer, bounds, &fillAttrs)) {
+      return std::nullopt;
+    }
+    return "<g" + groupAttrs + "><rect" + fillAttrs + " mask=\"url(#" + *boolMaskId +
+           ")\" x=\"0\" y=\"0\" width=\"" + std::to_string(doc_.width) + "\" height=\"" +
+           std::to_string(doc_.height) + "\"/></g>";
+  }
+
+  std::optional<std::string> buildPaintedShapeBaseMaskBody(const PsdLayer& baseLayer,
+                                                           const LayerBounds& bounds,
+                                                           std::string* attrs) {
+    if (baseLayer.vectorMask && !baseLayer.vectorMask->disabled &&
+        HasBooleanSubpathOps(*baseLayer.vectorMask)) {
+      return buildBooleanShapeBaseMaskBody(baseLayer, bounds, *attrs);
+    }
+    if (UsesAlignedVectorStroke(baseLayer, HasEnabledVector(baseLayer))) {
+      return buildAlignedShapeBaseMaskBody(baseLayer, bounds, *attrs);
+    }
+    if (!emitPaintAttributes(baseLayer, bounds, attrs)) {
+      return std::nullopt;
+    }
+    return HasEnabledVector(baseLayer)
+               ? buildGeometryElement(baseLayer, *attrs, /*forClipPath=*/false)
+               : "<rect" + *attrs + " x=\"0\" y=\"0\" width=\"" + std::to_string(doc_.width) +
+                     "\" height=\"" + std::to_string(doc_.height) + "\"/>";
+  }
+
   std::optional<std::string> emitPaintedShapeBaseMask(const PsdLayer& baseLayer,
                                                       bool* outIsAlphaMask) {
     const LayerBounds bounds = ComputeLayerBounds(baseLayer, doc_.width, doc_.height);
@@ -943,23 +1025,8 @@ private:
     if (!appendUserMaskAttr(baseLayer, &attrs)) {
       return std::nullopt;
     }
-    std::string painted;
-    if (UsesAlignedVectorStroke(baseLayer, HasEnabledVector(baseLayer))) {
-      const auto body = buildAlignedShapeBaseMaskBody(baseLayer, bounds, attrs);
-      if (!body) {
-        return std::nullopt;
-      }
-      painted = *body;
-    } else {
-      if (!emitPaintAttributes(baseLayer, bounds, &attrs)) {
-        return std::nullopt;
-      }
-      painted = HasEnabledVector(baseLayer)
-                    ? buildGeometryElement(baseLayer, attrs, /*forClipPath=*/false)
-                    : "<rect" + attrs + " x=\"0\" y=\"0\" width=\"" + std::to_string(doc_.width) +
-                          "\" height=\"" + std::to_string(doc_.height) + "\"/>";
-    }
-    if (painted.empty()) {
+    const auto painted = buildPaintedShapeBaseMaskBody(baseLayer, bounds, &attrs);
+    if (!painted || painted->empty()) {
       return std::nullopt;
     }
     const std::string maskId = nextDefId("mask");
@@ -968,20 +1035,20 @@ private:
                "    <mask id=\"" + maskId +
                "\" mask-type=\"alpha\" maskUnits=\"userSpaceOnUse\" x=\"0\" y=\"0\" width=\"" +
                std::to_string(doc_.width) + "\" height=\"" + std::to_string(doc_.height) +
-               "\">\n      " + painted + "\n    </mask>\n")
+               "\">\n      " + *painted + "\n    </mask>\n")
                ? std::make_optional(maskId)
                : std::nullopt;
   }
 
   std::optional<std::string> emitShapeBaseClipOrMask(const PsdLayer& baseLayer,
                                                      bool* outIsAlphaMask) {
+    if (HasCustomClippingAlpha(baseLayer)) {
+      return emitPaintedShapeBaseMask(baseLayer, outIsAlphaMask);
+    }
     if (baseLayer.vectorMask && !baseLayer.vectorMask->disabled &&
         HasBooleanSubpathOps(*baseLayer.vectorMask)) {
       *outIsAlphaMask = true;
       return emitBooleanMaskDef(*baseLayer.vectorMask);
-    }
-    if (HasCustomClippingAlpha(baseLayer)) {
-      return emitPaintedShapeBaseMask(baseLayer, outIsAlphaMask);
     }
     std::string geom = HasEnabledVector(baseLayer)
                            ? buildGeometryElement(baseLayer, "", /*forClipPath=*/true)
@@ -1151,7 +1218,7 @@ private:
           (stroke.solidColor ? FormatHexColor(*stroke.solidColor) : std::string("#000000")) + "\"");
     }
     attrs->append(" stroke-width=\"" + FormatDouble(stroke.lineWidth * widthScale) + "\"");
-    if (!opaqueClipBase_ && stroke.opacity < 1.0) {
+    if ((!opaqueClipBase_ || preserveBasePaintAlpha_) && stroke.opacity < 1.0) {
       attrs->append(" stroke-opacity=\"" + FormatDouble(stroke.opacity) + "\"");
     }
     AppendStrokeCapAndJoin(stroke, attrs);
@@ -1179,6 +1246,29 @@ private:
     return true;
   }
 
+  bool emitNormalizedClipBaseNode(const LayerNode& base, bool wrapBase, size_t indent) {
+    const bool preservePaint =
+        base.layer != nullptr && hasOverlappingTranslucentShapePaint(*base.layer);
+    std::optional<std::string> normFilterId;
+    if (preservePaint) {
+      normFilterId = emitClipCoverageNormalizeFilterDef();
+      if (outputExceeded_ || !normFilterId) {
+        return !outputExceeded_;
+      }
+    }
+    const std::string pad(indent * 2, ' ');
+    if (normFilterId && !append(pad + "<g filter=\"url(#" + *normFilterId + ")\">\n")) {
+      return false;
+    }
+    // INVARIANT: Emit base at opaque coverage inside the alpha mask so coverage applies once.
+    opaqueClipBase_ = true;
+    preserveBasePaintAlpha_ = preservePaint;
+    const bool baseOk = emitNode(base, normFilterId ? indent + 1 : indent, wrapBase);
+    preserveBasePaintAlpha_ = false;
+    opaqueClipBase_ = false;
+    return baseOk && (!normFilterId || append(pad + "</g>\n"));
+  }
+
   bool emitAlphaMaskedClipRun(const std::vector<LayerNode>& children, size_t start, size_t clipEnd,
                               std::string_view maskId, bool wrapBase, size_t innerIndent) {
     const std::string maskPad(innerIndent * 2, ' ');
@@ -1189,11 +1279,8 @@ private:
     if (!append(maskPad + "<g mask=\"url(#" + std::string(maskId) + ")\"" + hiddenAttr + ">\n")) {
       return false;
     }
-    // INVARIANT: Emit base at opaque coverage inside the alpha mask so coverage applies once.
-    opaqueClipBase_ = true;
-    const bool baseOk = emitNode(children[start], innerIndent + 1, wrapBase);
-    opaqueClipBase_ = false;
-    return baseOk && emitNodeRange(children, start + 1, clipEnd, innerIndent + 1) &&
+    return emitNormalizedClipBaseNode(children[start], wrapBase, innerIndent + 1) &&
+           emitNodeRange(children, start + 1, clipEnd, innerIndent + 1) &&
            append(maskPad + "</g>\n");
   }
 
@@ -1649,6 +1736,7 @@ private:
   size_t totalRasterBytes_ = 0;
   bool rasterBudgetExhausted_ = false;
   bool opaqueClipBase_ = false;
+  bool preserveBasePaintAlpha_ = false;
   bool outputExceeded_ = false;
 };
 

@@ -2571,5 +2571,96 @@ TEST(PsdImportTest, PreservesMergedSubpathHolesAndInitialSubtractSubpath) {
   VerifySvgRoundTrips(res->svg);
 }
 
+TEST(PsdImportTest, PreservesBooleanMaskAlphaAndOverlappingTranslucentStrokeColors) {
+  auto writeRectSubpath = [](PsdBuilder* b, uint16_t op, double l, double t, double r, double bt) {
+    auto writeFixed = [](PsdBuilder* out, double v) {
+      out->i32(static_cast<int32_t>(std::llround(v * 16777216.0)));
+    };
+    b->u16(0);
+    b->u16(4);
+    b->u16(op);
+    for (int i = 0; i < 20; ++i) {
+      b->u8(0);
+    }
+    const std::array<std::pair<double, double>, 4> pts = {{{l, t}, {r, t}, {r, bt}, {l, bt}}};
+    for (const auto& [x, y] : pts) {
+      b->u16(2);
+      for (int k = 0; k < 3; ++k) {
+        writeFixed(b, y);
+        writeFixed(b, x);
+      }
+    }
+  };
+
+  auto makeStrokeInfo = [](double opacityPct) {
+    PsdBuilder vstk;
+    vstk.u32(16);
+    vstk.unicodeString("");
+    vstk.keyOrClass("null");
+    vstk.u32(5);
+    vstk.keyOrClass("strokeEnabled");
+    vstk.raw("bool");
+    vstk.u8(1);
+    vstk.keyOrClass("fillEnabled");
+    vstk.raw("bool");
+    vstk.u8(1);
+    vstk.keyOrClass("strokeStyleLineWidth");
+    vstk.unitFloat("#Pxl", 10.0);
+    vstk.keyOrClass("strokeStyleOpacity");
+    vstk.unitFloat("#Prc", opacityPct);
+    vstk.keyOrClass("strokeStyleContent");
+    vstk.raw("Objc");
+    vstk.unicodeString("");
+    vstk.keyOrClass("solidColorLayer");
+    vstk.u32(1);
+    vstk.keyOrClass("Clr ");
+    vstk.raw("Objc");
+    vstk.colorDescriptor(0.0, 0.0, 255.0);
+    return vstk.data();
+  };
+
+  // 1. Boolean shape with fillOpacity=0 and a hidden clipped sibling stays transparent in the mask.
+  PsdBuilder boolVmsk;
+  boolVmsk.u32(3);
+  boolVmsk.u32(0);
+  writeRectSubpath(&boolVmsk, 1, 0.1, 0.1, 0.5, 0.5);
+  writeRectSubpath(&boolVmsk, 1, 0.4, 0.4, 0.8, 0.8);
+  PsdBuilder boolInfo;
+  boolInfo.evenBlock("8BIM", "vmsk", boolVmsk.data());
+  boolInfo.evenBlock("8BIM", "iOpa", std::array<uint8_t, 1>{0});
+  boolInfo.rawBytes(MakeSolidColorBlock(255, 0, 0));
+
+  // 2. Red fill + 50% blue stroke + hidden clipped sibling normalizes base coverage via clipnorm.
+  PsdBuilder halfInfo;
+  halfInfo.rawBytes(MakeVectorMaskRectBlock(0.2, 0.2, 0.8, 0.8));
+  halfInfo.rawBytes(MakeSolidColorBlock(255, 0, 0));
+  halfInfo.evenBlock("8BIM", "vstk", makeStrokeInfo(50.0));
+
+  // 3. Red fill + 0% blue stroke + hidden clipped sibling keeps stroke-opacity="0".
+  PsdBuilder zeroInfo;
+  zeroInfo.rawBytes(MakeVectorMaskRectBlock(0.2, 0.2, 0.8, 0.8));
+  zeroInfo.rawBytes(MakeSolidColorBlock(255, 0, 0));
+  zeroInfo.evenBlock("8BIM", "vstk", makeStrokeInfo(0.0));
+
+  const auto psd =
+      BuildPsdWithLayers(100, 100, 3, 8, 3,
+                         {LayerSpec{.name = "BoolBase", .additionalInfo = boolInfo.data()},
+                          LayerSpec{.name = "BoolHiddenClip", .flags = 0x02, .clipping = 1},
+                          LayerSpec{.name = "HalfStrokeBase", .additionalInfo = halfInfo.data()},
+                          LayerSpec{.name = "HalfHiddenClip", .flags = 0x02, .clipping = 1},
+                          LayerSpec{.name = "ZeroStrokeBase", .additionalInfo = zeroInfo.data()},
+                          LayerSpec{.name = "ZeroHiddenClip", .flags = 0x02, .clipping = 1}});
+  auto res = ImportPsdToSvg(psd);
+  ASSERT_TRUE(res.has_value()) << res.error();
+  EXPECT_THAT(res->svg, HasSubstr("<g opacity=\"0\"><rect fill=\"#ff0000\" mask=\"url(#bool-"));
+  EXPECT_THAT(res->svg, HasSubstr("<filter id=\"clipnorm-"));
+  EXPECT_THAT(res->svg, HasSubstr("color-interpolation-filters=\"sRGB\""));
+  EXPECT_THAT(res->svg, HasSubstr("<feFuncA type=\"linear\" slope=\"255\" intercept=\"0\"/>"));
+  EXPECT_THAT(res->svg, HasSubstr("filter=\"url(#clipnorm-"));
+  EXPECT_THAT(res->svg, HasSubstr("stroke-opacity=\"0.5\""));
+  EXPECT_THAT(res->svg, HasSubstr("stroke-opacity=\"0\""));
+  VerifySvgRoundTrips(res->svg);
+}
+
 }  // namespace
 }  // namespace donner::editor::psd_import
