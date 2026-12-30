@@ -1085,5 +1085,116 @@ TEST(LottieAnimationTest, HandlesRound4FirstMaskRepeaterTrailingTrimAndOpacitySt
       });
 }
 
+TEST(LottieAnimationTest, HandlesRound5SubgroupTrailingTrimAndInvertedSubtractMask) {
+  constexpr std::string_view kGroupTrailingTrimZero = R"({
+    "v":"5.7.0","fr":30,"ip":0,"op":30,"w":64,"h":32,
+    "layers":[{
+      "ind":1,"ty":4,"ip":0,"op":30,"st":0,
+      "ks":{"a":{"a":0,"k":[0,0]},"p":{"a":0,"k":[0,0]},"s":{"a":0,"k":[100,100]},"r":{"a":0,"k":0},"o":{"a":0,"k":100}},
+      "shapes":[
+        {"ty":"gr","it":[
+          {"ty":"sh","ks":{"a":0,"k":{"c":false,"v":[[10,16],[50,16]],"i":[[0,0],[0,0]],"o":[[0,0],[0,0]]}}},
+          {"ty":"st","c":{"a":0,"k":[1,0,0,1]},"o":{"a":0,"k":100},"w":{"a":0,"k":4},"lc":1,"lj":1},
+          {"ty":"tr","a":{"a":0,"k":[0,0]},"p":{"a":0,"k":[0,0]},"s":{"a":0,"k":[100,100]},"r":{"a":0,"k":0},"o":{"a":0,"k":100}}
+        ]},
+        {"ty":"tm","s":{"a":0,"k":0},"e":{"a":0,"k":0},"o":{"a":0,"k":0},"m":1}
+      ]
+    }]
+  })";
+  ExpectMatchesOracle(Player(RequireAnimation(kGroupTrailingTrimZero)), 64, 32,
+                      "lottie_anim_r5_group_trim_zero",
+                      [](svg::RendererInterface&, const Box2d&) {});
+
+  constexpr std::string_view kGroupTrailingTrimHalf = R"({
+    "v":"5.7.0","fr":30,"ip":0,"op":30,"w":64,"h":32,
+    "layers":[{
+      "ind":1,"ty":4,"ip":0,"op":30,"st":0,
+      "ks":{"a":{"a":0,"k":[0,0]},"p":{"a":0,"k":[0,0]},"s":{"a":0,"k":[100,100]},"r":{"a":0,"k":0},"o":{"a":0,"k":100}},
+      "shapes":[
+        {"ty":"gr","it":[
+          {"ty":"sh","ks":{"a":0,"k":{"c":false,"v":[[10,16],[50,16]],"i":[[0,0],[0,0]],"o":[[0,0],[0,0]]}}},
+          {"ty":"st","c":{"a":0,"k":[1,0,0,1]},"o":{"a":0,"k":100},"w":{"a":0,"k":4},"lc":1,"lj":1},
+          {"ty":"tr","a":{"a":0,"k":[0,0]},"p":{"a":0,"k":[0,0]},"s":{"a":0,"k":[100,100]},"r":{"a":0,"k":0},"o":{"a":0,"k":100}}
+        ]},
+        {"ty":"tm","s":{"a":0,"k":0},"e":{"a":0,"k":50},"o":{"a":0,"k":0},"m":1}
+      ]
+    }]
+  })";
+  ExpectMatchesOracle(
+      Player(RequireAnimation(kGroupTrailingTrimHalf)), 64, 32, "lottie_anim_r5_group_trim_half",
+      [](svg::RendererInterface& r, const Box2d& box) {
+        svg::StrokeParams stroke;
+        stroke.strokeWidth = 4.0;
+        stroke.lineCap = svg::StrokeLinecap::Butt;
+        stroke.lineJoin = svg::StrokeLinejoin::Miter;
+        svg::PaintParams paint;
+        paint.viewBox = box;
+        paint.fill = svg::PaintServer::None{};
+        paint.stroke = svg::PaintServer::Solid(css::Color(css::RGBA(255, 0, 0, 255)));
+        r.setPaint(paint);
+        const Path line = PathBuilder().moveTo({10, 16}).lineTo({30, 16}).build();
+        r.drawPath(svg::PathShape{.path = &line}, stroke);
+      });
+
+  constexpr std::string_view kAddThenInvertedSubtractFull = R"({
+    "v":"5.7.0","fr":30,"ip":0,"op":30,"w":32,"h":32,
+    "layers":[{
+      "ind":1,"ty":1,"sw":32,"sh":32,"sc":"#ff0000","ip":0,"op":30,"st":0,
+      "ks":{"a":{"a":0,"k":[0,0]},"p":{"a":0,"k":[0,0]},"s":{"a":0,"k":[100,100]},"r":{"a":0,"k":0},"o":{"a":0,"k":100}},
+      "masksProperties":[
+        {"mode":"a","inv":false,"o":{"a":0,"k":100},
+         "pt":{"a":0,"k":{"c":true,"v":[[0,0],[32,0],[32,32],[0,32]],"i":[[0,0],[0,0],[0,0],[0,0]],"o":[[0,0],[0,0],[0,0],[0,0]]}}},
+        {"mode":"s","inv":true,"o":{"a":0,"k":100},
+         "pt":{"a":0,"k":{"c":true,"v":[[0,0],[16,0],[16,32],[0,32]],"i":[[0,0],[0,0],[0,0],[0,0]],"o":[[0,0],[0,0],[0,0],[0,0]]}}}
+      ]
+    }]
+  })";
+  ExpectMatchesOracle(Player(RequireAnimation(kAddThenInvertedSubtractFull)), 32, 32,
+                      "lottie_anim_r5_inverted_subtract_full",
+                      [](svg::RendererInterface& r, const Box2d& box) {
+                        r.setPaint(SolidFillPaint(box, css::RGBA(255, 0, 0, 255)));
+                        r.drawRect(Box2d({0, 0}, {16, 32}), svg::StrokeParams{});
+                      });
+
+  constexpr std::string_view kAddThenInvertedSubtractPartialOpacity = R"({
+    "v":"5.7.0","fr":30,"ip":0,"op":30,"w":32,"h":32,
+    "layers":[{
+      "ind":1,"ty":1,"sw":32,"sh":32,"sc":"#ff0000","ip":0,"op":30,"st":0,
+      "ks":{"a":{"a":0,"k":[0,0]},"p":{"a":0,"k":[0,0]},"s":{"a":0,"k":[100,100]},"r":{"a":0,"k":0},"o":{"a":0,"k":100}},
+      "masksProperties":[
+        {"mode":"a","inv":false,"o":{"a":0,"k":100},
+         "pt":{"a":0,"k":{"c":true,"v":[[0,0],[32,0],[32,32],[0,32]],"i":[[0,0],[0,0],[0,0],[0,0]],"o":[[0,0],[0,0],[0,0],[0,0]]}}},
+        {"mode":"s","inv":true,"o":{"a":0,"k":40},
+         "pt":{"a":0,"k":{"c":true,"v":[[0,0],[16,0],[16,32],[0,32]],"i":[[0,0],[0,0],[0,0],[0,0]],"o":[[0,0],[0,0],[0,0],[0,0]]}}}
+      ]
+    }]
+  })";
+  ExpectMatchesOracle(Player(RequireAnimation(kAddThenInvertedSubtractPartialOpacity)), 32, 32,
+                      "lottie_anim_r5_inverted_subtract_partial_opacity",
+                      [](svg::RendererInterface& r, const Box2d& box) {
+                        r.setPaint(SolidFillPaint(box, css::RGBA(255, 0, 0, 255)));
+                        r.drawRect(Box2d({0, 0}, {16, 32}), svg::StrokeParams{});
+                        r.setPaint(SolidFillPaint(box, css::RGBA(255, 0, 0, 153)));
+                        r.drawRect(Box2d({16, 0}, {32, 32}), svg::StrokeParams{});
+                      });
+
+  constexpr std::string_view kAddThenEmptyInvertedSubtract = R"({
+    "v":"5.7.0","fr":30,"ip":0,"op":30,"w":32,"h":32,
+    "layers":[{
+      "ind":1,"ty":1,"sw":32,"sh":32,"sc":"#ff0000","ip":0,"op":30,"st":0,
+      "ks":{"a":{"a":0,"k":[0,0]},"p":{"a":0,"k":[0,0]},"s":{"a":0,"k":[100,100]},"r":{"a":0,"k":0},"o":{"a":0,"k":100}},
+      "masksProperties":[
+        {"mode":"a","inv":false,"o":{"a":0,"k":100},
+         "pt":{"a":0,"k":{"c":true,"v":[[0,0],[32,0],[32,32],[0,32]],"i":[[0,0],[0,0],[0,0],[0,0]],"o":[[0,0],[0,0],[0,0],[0,0]]}}},
+        {"mode":"s","inv":true,"o":{"a":0,"k":100},
+         "pt":{"a":0,"k":{"c":true,"v":[],"i":[],"o":[]}}}
+      ]
+    }]
+  })";
+  ExpectMatchesOracle(Player(RequireAnimation(kAddThenEmptyInvertedSubtract)), 32, 32,
+                      "lottie_anim_r5_empty_inverted_subtract",
+                      [](svg::RendererInterface&, const Box2d&) {});
+}
+
 }  // namespace
 }  // namespace donner::lottie

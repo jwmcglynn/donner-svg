@@ -931,7 +931,9 @@ void EmitRenderEntries(RenderContext& ctx, std::span<const ShapeItem> items,
   for (auto it = entries.rbegin(); it != entries.rend() && !ctx.limitHit; ++it) {
     const ShapeItem& item = items[it->itemIndex];
     if (it->kind == RenderEntry::Kind::Group) {
-      RenderShapeGroup(ctx, *std::get<std::unique_ptr<ShapeGroup>>(item), frame, trailingTrims);
+      const std::vector<const ShapeTrimPath*> trims =
+          CollectTrailingTrims(items.subspan(it->itemIndex + 1u), trailingTrims);
+      RenderShapeGroup(ctx, *std::get<std::unique_ptr<ShapeGroup>>(item), frame, trims);
       continue;
     }
     if (it->kind == RenderEntry::Kind::Repeater) {
@@ -1218,14 +1220,27 @@ svg::MaskComposite ResolveMaskComposite(const LottieMask& mask, bool firstMask) 
   if (firstMask) {
     return svg::MaskComposite::Add;
   }
-  if (mask.mode == LottieMaskMode::Intersect ||
-      (mask.mode == LottieMaskMode::Subtract && mask.inverted)) {
+  if (mask.mode == LottieMaskMode::Intersect) {
     return svg::MaskComposite::Intersect;
   }
   if (mask.mode == LottieMaskMode::Difference) {
     return svg::MaskComposite::Exclude;
   }
   return svg::MaskComposite::Add;
+}
+
+void DrawInvertedMaskCoverage(RenderContext& ctx, const Path& path, double opacity) {
+  // INVARIANT: Complement the opaque contour before applying opacity so the result is
+  // `opacity * (1 - coverage)` rather than `1 - opacity * coverage`.
+  DrawMaskShape(ctx, path, 1.0);
+  ctx.renderer.pushMaskCompositeLayer(svg::MaskComposite::Subtract);
+  DrawSolidWhiteRect(ctx, ctx.compBounds);
+  ctx.renderer.popMaskCompositeLayer();
+  if (opacity < 1.0) {
+    ctx.renderer.pushMaskCompositeLayer(svg::MaskComposite::Intersect);
+    DrawOpacityWhiteRect(ctx, ctx.compBounds, opacity);
+    ctx.renderer.popMaskCompositeLayer();
+  }
 }
 
 void RenderEmptyMaskEntry(RenderContext& ctx, const LottieMask& mask, double opacity,
@@ -1253,20 +1268,8 @@ void RenderMaskLayerEntry(RenderContext& ctx, const LottieMask& mask,
     return;
   }
   ctx.renderer.pushMaskCompositeLayer(ResolveMaskComposite(mask, firstMask));
-  // INVARIANT: MaskComposite::Subtract computes `upper * (1 - lower)`, so draw the mask shape
-  // first and subtract from a full-bounds opaque white upper layer to produce `1 - S`.
   if (mask.inverted) {
-    // INVARIANT: Complement the opaque contour before applying opacity so the result is
-    // `opacity * (1 - coverage)` rather than `1 - opacity * coverage`.
-    DrawMaskShape(ctx, path, 1.0);
-    ctx.renderer.pushMaskCompositeLayer(svg::MaskComposite::Subtract);
-    DrawSolidWhiteRect(ctx, ctx.compBounds);
-    ctx.renderer.popMaskCompositeLayer();
-    if (opacity < 1.0) {
-      ctx.renderer.pushMaskCompositeLayer(svg::MaskComposite::Intersect);
-      DrawOpacityWhiteRect(ctx, ctx.compBounds, opacity);
-      ctx.renderer.popMaskCompositeLayer();
-    }
+    DrawInvertedMaskCoverage(ctx, path, opacity);
   } else {
     DrawMaskShape(ctx, path, opacity);
   }
@@ -1275,7 +1278,7 @@ void RenderMaskLayerEntry(RenderContext& ctx, const LottieMask& mask,
 }
 
 bool IsSubtractMask(const LottieMask& mask) {
-  return mask.mode == LottieMaskMode::Subtract && !mask.inverted;
+  return mask.mode == LottieMaskMode::Subtract;
 }
 
 std::vector<const LottieMask*> CollectActiveMasks(const std::vector<LottieMask>& masks) {
@@ -1295,16 +1298,26 @@ void PushSubtractMask(RenderContext& ctx, const LottieMask& sub, const Transform
       BuildBezierPathFromShape(EvaluateBezier(sub.path, frame), ctx.data.maxVerticesPerShape)
           .transformed(compFromLayer);
   ctx.renderer.pushMask(ctx.compBounds, svg::MaskType::Alpha);
-  if (!path.empty() && opacity > 0.0) {
-    // INVARIANT: MaskComposite::Subtract computes `upper * (1 - lower)`, yielding `1 - S`.
+  if (opacity <= 0.0 || (!sub.inverted && path.empty())) {
     ctx.renderer.pushMaskCompositeLayer(svg::MaskComposite::Add);
-    DrawMaskShape(ctx, path, opacity);
-    ctx.renderer.popMaskCompositeLayer();
-    ctx.renderer.pushMaskCompositeLayer(svg::MaskComposite::Subtract);
     DrawSolidWhiteRect(ctx, ctx.compBounds);
     ctx.renderer.popMaskCompositeLayer();
+  } else if (sub.inverted && path.empty()) {
+    if (opacity < 1.0) {
+      ctx.renderer.pushMaskCompositeLayer(svg::MaskComposite::Add);
+      DrawOpacityWhiteRect(ctx, ctx.compBounds, 1.0 - opacity);
+      ctx.renderer.popMaskCompositeLayer();
+    }
   } else {
+    // INVARIANT: MaskComposite::Subtract computes `upper * (1 - lower)`, yielding `1 - M`.
     ctx.renderer.pushMaskCompositeLayer(svg::MaskComposite::Add);
+    if (sub.inverted) {
+      DrawInvertedMaskCoverage(ctx, path, opacity);
+    } else {
+      DrawMaskShape(ctx, path, opacity);
+    }
+    ctx.renderer.popMaskCompositeLayer();
+    ctx.renderer.pushMaskCompositeLayer(svg::MaskComposite::Subtract);
     DrawSolidWhiteRect(ctx, ctx.compBounds);
     ctx.renderer.popMaskCompositeLayer();
   }
