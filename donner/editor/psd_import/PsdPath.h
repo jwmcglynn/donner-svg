@@ -55,6 +55,7 @@ struct PsdSubpath {
 struct PsdPath {
   bool invert = false;
   bool disabled = false;
+  bool initialFillAll = false;
   std::vector<PsdSubpath> subpaths;
 };
 

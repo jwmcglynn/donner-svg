@@ -2062,5 +2062,139 @@ TEST(PsdImportTest, HandlesTextClipBaseTextMaskOutsideTransformClipBlendAndEngin
   VerifySvgRoundTrips(res->svg);
 }
 
+TEST(PsdImportTest, HandlesInitialFillMaskCoincidentOpacityTruncatedFlatAndStrokeRes) {
+  // 1. Empty vector mask with selector 8 (Initial Fill Rule = 1) reveals full canvas.
+  PsdBuilder initVmsk;
+  initVmsk.u32(3);
+  initVmsk.u32(0);
+  initVmsk.u16(8);
+  initVmsk.u16(1);
+  for (int i = 0; i < 22; ++i) {
+    initVmsk.u8(0);
+  }
+  PsdBuilder initInfo;
+  initInfo.evenBlock("8BIM", "vmsk", initVmsk.data());
+  initInfo.rawBytes(MakeSolidColorBlock(12, 34, 56));
+  const auto initPsd = BuildPsdWithLayers(
+      64, 48, 3, 8, 3, {LayerSpec{.name = "RevealAll", .additionalInfo = initInfo.data()}});
+  auto initRes = ImportPsdToSvg(initPsd);
+  ASSERT_TRUE(initRes.has_value()) << initRes.error();
+  EXPECT_THAT(initRes->svg, HasSubstr("<rect"));
+  EXPECT_THAT(initRes->svg, HasSubstr("width=\"64\" height=\"48\""));
+  EXPECT_THAT(initRes->svg, HasSubstr("fill=\"#0c2238\""));
+  VerifySvgRoundTrips(initRes->svg);
+
+  // 2. Coincident transparency stops at a color-stop location preserve hard opacity steps.
+  PsdBuilder gradDesc;
+  gradDesc.u32(16);
+  gradDesc.unicodeString("");
+  gradDesc.keyOrClass("GrdL");
+  gradDesc.u32(2);
+  gradDesc.keyOrClass("Type");
+  gradDesc.raw("enum");
+  gradDesc.keyOrClass("GrdT");
+  gradDesc.keyOrClass("Lnr ");
+  gradDesc.keyOrClass("Grad");
+  gradDesc.raw("Objc");
+  gradDesc.unicodeString("");
+  gradDesc.keyOrClass("Grdn");
+  gradDesc.u32(2);
+  gradDesc.keyOrClass("Clrs");
+  gradDesc.raw("VlLs");
+  gradDesc.u32(3);
+  const std::array<int32_t, 3> colorLocs = {0, 2048, 4096};
+  for (size_t i = 0; i < colorLocs.size(); ++i) {
+    gradDesc.raw("Objc");
+    gradDesc.unicodeString("");
+    gradDesc.keyOrClass("Clrt");
+    gradDesc.u32(2);
+    gradDesc.keyOrClass("Lctn");
+    gradDesc.raw("long");
+    gradDesc.i32(colorLocs[i]);
+    gradDesc.keyOrClass("Clr ");
+    gradDesc.raw("Objc");
+    gradDesc.colorDescriptor(i == 0 ? 255.0 : 0.0, 0.0, i == 2 ? 255.0 : 0.0);
+  }
+  gradDesc.keyOrClass("Trns");
+  gradDesc.raw("VlLs");
+  gradDesc.u32(4);
+  const std::array<std::pair<int32_t, double>, 4> trnsStops = {
+      {{0, 100.0}, {2048, 100.0}, {2048, 0.0}, {4096, 0.0}}};
+  for (const auto& [loc, opct] : trnsStops) {
+    gradDesc.raw("Objc");
+    gradDesc.unicodeString("");
+    gradDesc.keyOrClass("TrnS");
+    gradDesc.u32(2);
+    gradDesc.keyOrClass("Lctn");
+    gradDesc.raw("long");
+    gradDesc.i32(loc);
+    gradDesc.keyOrClass("Opct");
+    gradDesc.unitFloat("#Prc", opct);
+  }
+  PsdBuilder gradInfo;
+  gradInfo.evenBlock("8BIM", "GdFl", gradDesc.data());
+  const auto gradPsd = BuildPsdWithLayers(
+      40, 20, 3, 8, 3, {LayerSpec{.name = "HardFade", .additionalInfo = gradInfo.data()}});
+  auto gradRes = ImportPsdToSvg(gradPsd);
+  ASSERT_TRUE(gradRes.has_value()) << gradRes.error();
+  const size_t firstHalfStop = gradRes->svg.find("offset=\"0.5\"");
+  ASSERT_NE(firstHalfStop, std::string::npos);
+  const size_t secondHalfStop = gradRes->svg.find("offset=\"0.5\"", firstHalfStop + 1);
+  ASSERT_NE(secondHalfStop, std::string::npos);
+  EXPECT_THAT(gradRes->svg.substr(firstHalfStop, secondHalfStop - firstHalfStop),
+              Not(HasSubstr("stop-opacity=\"0\"")));
+  EXPECT_THAT(gradRes->svg.substr(secondHalfStop), HasSubstr("stop-opacity=\"0\""));
+  VerifySvgRoundTrips(gradRes->svg);
+
+  // 3. Flattened PSD missing or truncating its Image Data header fails closed.
+  const auto flatMissing = BuildPsdWithLayers(2, 2, 3, 8, 3, {}, {}, {});
+  ExpectErrorCode(ImportPsdToSvg(flatMissing), PsdImportErrorCode::MalformedHeader);
+  const std::array<uint8_t, 1> oneByte = {0};
+  const auto flatOneByte = BuildPsdWithLayers(2, 2, 3, 8, 3, {}, {}, oneByte);
+  ExpectErrorCode(ImportPsdToSvg(flatOneByte), PsdImportErrorCode::MalformedHeader);
+
+  // 4. Point-based vstk stroke width uses strokeStyleResolution rather than document DPI.
+  PsdBuilder resInfo;
+  resInfo.u32(300u << 16);
+  resInfo.u16(1);
+  resInfo.u16(1);
+  resInfo.u32(300u << 16);
+  resInfo.u16(1);
+  resInfo.u16(1);
+  PsdBuilder resources;
+  resources.raw("8BIM");
+  resources.u16(1005);
+  resources.pascal("", 2);
+  resources.section(resInfo.data());
+
+  PsdBuilder vstk;
+  vstk.u32(16);
+  vstk.unicodeString("");
+  vstk.keyOrClass("strokeStyle");
+  vstk.u32(4);
+  vstk.keyOrClass("strokeEnabled");
+  vstk.raw("bool");
+  vstk.u8(1);
+  vstk.keyOrClass("fillEnabled");
+  vstk.raw("bool");
+  vstk.u8(1);
+  vstk.keyOrClass("strokeStyleLineWidth");
+  vstk.unitFloat("#Pnt", 6.0);
+  vstk.keyOrClass("strokeStyleResolution");
+  vstk.raw("doub");
+  vstk.f64(72.0);
+  PsdBuilder strokeInfo;
+  strokeInfo.rawBytes(MakeVectorMaskRectBlock(0.1, 0.1, 0.9, 0.9));
+  strokeInfo.rawBytes(MakeSolidColorBlock(20, 40, 60));
+  strokeInfo.evenBlock("8BIM", "vstk", vstk.data());
+  const auto strokePsd = BuildPsdWithLayers(
+      100, 100, 3, 8, 3, {LayerSpec{.name = "ResStroke", .additionalInfo = strokeInfo.data()}},
+      resources.data());
+  auto strokeRes = ImportPsdToSvg(strokePsd);
+  ASSERT_TRUE(strokeRes.has_value()) << strokeRes.error();
+  EXPECT_THAT(strokeRes->svg, HasSubstr("stroke-width=\"6\""));
+  VerifySvgRoundTrips(strokeRes->svg);
+}
+
 }  // namespace
 }  // namespace donner::editor::psd_import

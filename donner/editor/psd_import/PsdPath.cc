@@ -191,6 +191,10 @@ Expected<PsdPath, PsdImportError> ParsePsdPathRecords(std::span<const uint8_t> r
       status = ParseSubpathHeader(&*recOpt, *selector, limits, &state);
     } else if (IsKnotSelector(*selector)) {
       status = ParseBezierKnot(&*recOpt, *selector, limits, &state);
+    } else if (*selector == 8) {
+      if (const auto fillRule = recOpt->readU16BE(); fillRule) {
+        state.path.initialFillAll = (*fillRule != 0);
+      }
     }
     if (!status) {
       return Unexpected(std::move(status).error());

@@ -1379,7 +1379,11 @@ Expected<PsdDocument, PsdImportError> ParsePsdDocument(std::span<const uint8_t> 
       !lmiStatus) {
     return Unexpected(std::move(lmiStatus).error());
   }
-  if (doc->layers.empty() && !reader.eof()) {
+  if (doc->layers.empty()) {
+    if (reader.remaining() < 2) {
+      return Unexpected(LayerError(PsdImportErrorCode::MalformedHeader, reader.absoluteOffset(),
+                                   "Truncated or missing image data in flattened PSD"));
+    }
     if (auto mergedRes = ParseMergedImageData(&reader, options, &totalDecompressedBytes, &*doc);
         !mergedRes) {
       return Unexpected(std::move(mergedRes).error());

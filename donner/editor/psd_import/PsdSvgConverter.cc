@@ -623,6 +623,10 @@ private:
     }
     const std::string d = PsdPathToSvgD(*layer.vectorMask, doc_.width, doc_.height);
     if (d.empty()) {
+      if (layer.vectorMask->initialFillAll != layer.vectorMask->invert) {
+        return "<rect" + std::string(attrs) + " x=\"0\" y=\"0\" width=\"" +
+               std::to_string(doc_.width) + "\" height=\"" + std::to_string(doc_.height) + "\"/>";
+      }
       return "";
     }
     std::string fullD = d;

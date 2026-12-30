@@ -682,8 +682,9 @@ std::vector<RawColorStop> ExtractGradientColorStops(const PsdDescriptor& gradDes
                                    : PsdRgba8{0, 0, 0, 255};
     stops.push_back(RawColorStop{loc, color, ReadStopMidpoint(**ptr)});
   }
-  std::sort(stops.begin(), stops.end(),
-            [](const RawColorStop& a, const RawColorStop& b) { return a.offset < b.offset; });
+  std::stable_sort(stops.begin(), stops.end(), [](const RawColorStop& a, const RawColorStop& b) {
+    return a.offset < b.offset;
+  });
   return stops;
 }
 
@@ -707,8 +708,9 @@ std::vector<RawOpacityStop> ExtractGradientOpacityStops(const PsdDescriptor& gra
     const double op = std::clamp((*ptr)->findNumber("Opct").value_or(100.0) / 100.0, 0.0, 1.0);
     stops.push_back(RawOpacityStop{loc, ClampUnitToU8(op), ReadStopMidpoint(**ptr)});
   }
-  std::sort(stops.begin(), stops.end(),
-            [](const RawOpacityStop& a, const RawOpacityStop& b) { return a.offset < b.offset; });
+  std::stable_sort(
+      stops.begin(), stops.end(),
+      [](const RawOpacityStop& a, const RawOpacityStop& b) { return a.offset < b.offset; });
   return stops;
 }
 
@@ -781,21 +783,62 @@ void InsertMidpointSamples(std::span<const RawColorStop> colorStops,
   }
 }
 
-std::vector<PsdGradientStop> MergeGradientStops(std::span<const RawColorStop> colorStops,
-                                                std::span<const RawOpacityStop> opacityStops,
-                                                size_t maxStops, bool reverse) {
-  std::vector<PsdGradientStop> merged;
-  const size_t stopBudget = std::min<size_t>(std::max<size_t>(maxStops, 1) * 4, 256);
-  for (const auto& cs : colorStops) {
-    if (merged.size() >= stopBudget) {
-      break;
+std::pair<size_t, size_t> FindMatchingOpacityRange(std::span<const RawOpacityStop> opacityStops,
+                                                   double offset) {
+  size_t oStart = opacityStops.size();
+  size_t oEnd = 0;
+  for (size_t oi = 0; oi < opacityStops.size(); ++oi) {
+    if (std::abs(opacityStops[oi].offset - offset) < 1e-6) {
+      oStart = std::min(oStart, oi);
+      oEnd = oi + 1;
     }
-    PsdRgba8 color = cs.color;
-    color.a = SampleGradientOpacity(opacityStops, cs.offset);
-    merged.push_back(PsdGradientStop{cs.offset, color});
   }
+  return {oStart, oEnd};
+}
+
+void AppendOffsetGroupStops(std::span<const RawColorStop> colorStops, size_t cStart, size_t cEnd,
+                            std::span<const RawOpacityStop> opacityStops, size_t oStart,
+                            size_t oEnd, size_t stopBudget, std::vector<PsdGradientStop>* merged) {
+  const size_t cCount = cEnd - cStart;
+  const size_t oCount = oEnd - oStart;
+  const size_t emitCount = std::max(cCount, oCount);
+  for (size_t k = 0; k < emitCount && merged->size() < stopBudget; ++k) {
+    const auto& cs = colorStops[cStart + std::min(k, cCount - 1)];
+    PsdRgba8 color = cs.color;
+    color.a = opacityStops[oStart + std::min(k, oCount - 1)].alpha;
+    merged->push_back(PsdGradientStop{cs.offset, color});
+  }
+}
+
+void AppendColorStopGroups(std::span<const RawColorStop> colorStops,
+                           std::span<const RawOpacityStop> opacityStops, size_t stopBudget,
+                           std::vector<PsdGradientStop>* merged) {
+  size_t ci = 0;
+  while (ci < colorStops.size() && merged->size() < stopBudget) {
+    size_t cEnd = ci + 1;
+    while (cEnd < colorStops.size() &&
+           std::abs(colorStops[cEnd].offset - colorStops[ci].offset) < 1e-6) {
+      ++cEnd;
+    }
+    const auto [oStart, oEnd] = FindMatchingOpacityRange(opacityStops, colorStops[ci].offset);
+    if (oStart < oEnd) {
+      AppendOffsetGroupStops(colorStops, ci, cEnd, opacityStops, oStart, oEnd, stopBudget, merged);
+    } else {
+      for (size_t k = ci; k < cEnd && merged->size() < stopBudget; ++k) {
+        PsdRgba8 color = colorStops[k].color;
+        color.a = SampleGradientOpacity(opacityStops, colorStops[k].offset);
+        merged->push_back(PsdGradientStop{colorStops[k].offset, color});
+      }
+    }
+    ci = cEnd;
+  }
+}
+
+void AppendUnmatchedOpacityStops(std::span<const RawColorStop> colorStops,
+                                 std::span<const RawOpacityStop> opacityStops, size_t stopBudget,
+                                 std::vector<PsdGradientStop>* merged) {
   for (const auto& os : opacityStops) {
-    if (merged.size() >= stopBudget) {
+    if (merged->size() >= stopBudget) {
       break;
     }
     const bool matchesColor = std::any_of(
@@ -804,9 +847,18 @@ std::vector<PsdGradientStop> MergeGradientStops(std::span<const RawColorStop> co
     if (!matchesColor) {
       PsdRgba8 color = SampleGradientColorStop(colorStops, os.offset);
       color.a = os.alpha;
-      merged.push_back(PsdGradientStop{os.offset, color});
+      merged->push_back(PsdGradientStop{os.offset, color});
     }
   }
+}
+
+std::vector<PsdGradientStop> MergeGradientStops(std::span<const RawColorStop> colorStops,
+                                                std::span<const RawOpacityStop> opacityStops,
+                                                size_t maxStops, bool reverse) {
+  std::vector<PsdGradientStop> merged;
+  const size_t stopBudget = std::min<size_t>(std::max<size_t>(maxStops, 1) * 4, 256);
+  AppendColorStopGroups(colorStops, opacityStops, stopBudget, &merged);
+  AppendUnmatchedOpacityStops(colorStops, opacityStops, stopBudget, &merged);
   std::stable_sort(
       merged.begin(), merged.end(),
       [](const PsdGradientStop& a, const PsdGradientStop& b) { return a.offset < b.offset; });
@@ -824,9 +876,13 @@ std::vector<PsdGradientStop> MergeGradientStops(std::span<const RawColorStop> co
 }
 
 double ResolveStrokeLineWidth(const PsdDescriptor& desc, double dpiX) {
+  double strokeDpi = desc.findNumber("strokeStyleResolution").value_or(dpiX);
+  if (!std::isfinite(strokeDpi) || strokeDpi <= 0.0) {
+    strokeDpi = dpiX;
+  }
   if (const auto widthUf = desc.findUnitFloat("strokeStyleLineWidth")) {
     const double scaled =
-        (widthUf->unit == "#Pnt") ? widthUf->value * (dpiX / 72.0) : widthUf->value;
+        (widthUf->unit == "#Pnt") ? widthUf->value * (strokeDpi / 72.0) : widthUf->value;
     return std::max(0.0, scaled);
   }
   return std::max(0.0, desc.findNumber("strokeStyleLineWidth").value_or(1.0));
