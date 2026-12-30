@@ -17871,6 +17871,13 @@ TEST_F(RendererRegressionTests, MaskWithATextThatIsNotLaidOutDoesNotShowWhatTheT
     return "<text transform=\"translate(0 60)\" font-size=\"4\" " + std::string(attributes) + ">" +
            std::string(content) + "</text>";
   };
+  // The span has more characters than the layout can break into lines at any place. The rest of the
+  // text is laid out.
+  const auto wrapped = [&](std::string_view spanAttributes) {
+    return text(
+        "style=\"inline-size: 60px; overflow-wrap: anywhere\"",
+        "a<tspan " + std::string(spanAttributes) + ">" + std::string(700'000, 'a') + "</tspan>");
+  };
   constexpr std::array<uint8_t, 4> kShown = {0, 128, 0, 255};
   constexpr std::array<uint8_t, 4> kHidden = {0, 0, 0, 0};
   struct Case {
@@ -17897,6 +17904,8 @@ TEST_F(RendererRegressionTests, MaskWithATextThatIsNotLaidOutDoesNotShowWhatTheT
                 "<style>text::first-line { font-size: 0 }</style>" +
                     text("style=\"inline-size: 60px; letter-spacing: 1px\"", tooManyWords),
                 kHidden},
+           Case{"short text with a long hidden span", wrapped("visibility=\"hidden\""), kShown},
+           Case{"short text with a long span", wrapped(""), kHidden},
            Case{"long text in an image", ImageElementOf(text("", tooLong)), kHidden},
            Case{"hidden long text in an image",
                 ImageElementOf(text("visibility=\"hidden\"", tooLong)), kShown},
