@@ -1646,6 +1646,9 @@ EntityHandle SVGDocument::rootEntityHandle() const {
 }
 
 SVGSVGElement SVGDocument::svgElement() const {
+  // INVARIANT: Keep the access until the element holds the node, because its constructor reads the
+  // registry and another thread can change it.
+  DocumentReadAccess access = documentState_->read();
   return SVGSVGElement(rootEntityHandle());
 }
 
