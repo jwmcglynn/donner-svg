@@ -973,6 +973,7 @@ TEST(PsdImportTest, LowersCompatibleLayerEffectsToSvgFiltersAndWarnsOnUnsupporte
   auto res = ImportPsdToSvg(psd);
   ASSERT_TRUE(res.has_value()) << res.error();
   EXPECT_THAT(res->svg, HasSubstr("<filter id=\"filter-1\""));
+  EXPECT_THAT(res->svg, HasSubstr("color-interpolation-filters=\"sRGB\""));
   EXPECT_THAT(res->svg, HasSubstr("filter=\"url(#filter-1)\""));
   EXPECT_THAT(res->svg, HasSubstr("<feOffset in=\"SourceAlpha\" dx=\"5\" dy=\"8.6603\""));
   EXPECT_THAT(res->svg, HasSubstr("<feGaussianBlur "));
@@ -3159,10 +3160,11 @@ TEST(PsdImportTest, UsesUserSpaceFilterRegionLayerAlignedGradFillOpacityAndOuter
                                       {LayerSpec{.name = "TinyFx", .additionalInfo = info.data()}});
   auto res = ImportPsdToSvg(psd);
   ASSERT_TRUE(res.has_value()) << res.error();
-  // 10x10 at (50,50) with pad=34 => x=16, y=16, width=78, height=78.
+  // 10x10 at (50,50) with pad=34 => x=16, y=16; 0.30 rounds up in 8.24 fixed point, so ceil gives
+  // width=79, height=79.
   EXPECT_THAT(
       res->svg,
-      HasSubstr("filterUnits=\"userSpaceOnUse\" x=\"16\" y=\"16\" width=\"78\" height=\"78\""));
+      HasSubstr("filterUnits=\"userSpaceOnUse\" x=\"16\" y=\"16\" width=\"79\" height=\"79\""));
   EXPECT_THAT(res->svg, HasSubstr("values=\"1 0 0 0 0 0 1 0 0 0 0 0 1 0 0 0 0 0 0 0\""));
   EXPECT_THAT(res->svg, HasSubstr("x=\"50\" y=\"50\" width=\"10\" height=\"10\""));
   EXPECT_THAT(res->svg, HasSubstr("mode=\"multiply\""));

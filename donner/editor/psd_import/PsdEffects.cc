@@ -1012,8 +1012,8 @@ std::string EmitLayerEffectsFilterDef(std::string_view filterId, const PsdLayerE
   }
   return "    <filter id=\"" + std::string(filterId) + "\" filterUnits=\"userSpaceOnUse\" x=\"" +
          FormatNum(region.x) + "\" y=\"" + FormatNum(region.y) + "\" width=\"" +
-         FormatNum(region.width) + "\" height=\"" + FormatNum(region.height) + "\">\n" +
-         state.body + "    </filter>\n";
+         FormatNum(region.width) + "\" height=\"" + FormatNum(region.height) +
+         "\" color-interpolation-filters=\"sRGB\">\n" + state.body + "    </filter>\n";
 }
 
 }  // namespace donner::editor::psd_import
