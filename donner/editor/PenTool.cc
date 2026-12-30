@@ -224,7 +224,6 @@ void PenTool::beginEditingSelectedPath(EditorApp& editor, SelectedPath selected,
   // The point-edit session finalizes into one undoable command on mouse-up.
   beginPenSession(editor);
   activePath_ = selected.element;
-  sessionUndoAnchor_ = selected.element;
   sessionCreatedPath_ = false;
   editingExistingPath_ = true;
   draft_ = std::move(selected.path);
@@ -478,6 +477,7 @@ void PenTool::cancel(EditorApp& editor) {
   if (createdPath.has_value()) {
     editor.setSelection(std::nullopt);
     editor.applyMutation(EditorCommand::DeleteElementCommand(*createdPath));
+    editor.recordRestOfDividedUndoStep("Pen path", sessionStart_);
   }
 
   cancel();
@@ -509,8 +509,7 @@ void PenTool::cancel() {
   pendingResumeDraft_ = false;
   pendingConvertAnchor_ = false;
   pendingFinalizeOnRelease_ = false;
-  sessionBeforeSource_.reset();
-  sessionUndoAnchor_.reset();
+  sessionStart_.reset();
   sessionCreatedPath_ = false;
   sessionWrotePath_ = false;
   sessionStartAnchorCount_ = 0;
@@ -611,7 +610,6 @@ void PenTool::startNewPath(EditorApp& editor, const Vector2d& documentPoint) {
   startPoint_ = point;
   currentPoint_ = point;
   activePath_ = path;
-  sessionUndoAnchor_ = path;
   sessionCreatedPath_ = true;
   beginDragLastAnchor();
 
@@ -746,32 +744,13 @@ void PenTool::commitActivePathData(EditorApp& editor) {
     return;
   }
 
-  // Re-resolve the active path against the live document before writing.
-  //
-  // A reparse can replace the document mid-session: the source sync queues one
-  // when the source pane's text still differs from the document source after
-  // the pen's edits are mirrored into it (DocumentSyncController), and a
-  // source-pane edit does too. With a clean pane the mirrored edits leave the
-  // document in place, so this is not every mutation. Such a reparse swaps
-  // `document_` for a fresh one, which makes the entity handle cached in
-  // `activePath_` (and in `sessionUndoAnchor_`) stale: it names an element in
-  // the *previous* document, whose XML node has no source range in the new
-  // source store. Queueing `SetAttribute("d")` against that stale handle makes
-  // `setElementAttribute` fail to locate the element's source span and
-  // re-serialize the `<path>` at the end of the document -- AFTER the root
-  // `</svg>` -- so the shape never renders (the user-reported Pen bug).
-  //
-  // The editor keeps the *selection* fresh across that reparse (it re-resolves
-  // selection targets against the new document), and the pen keeps its active
-  // path as the sole selection. Adopt that fresh handle so the geometry write
-  // and undo anchor target a valid, source-backed element -- exactly the path
-  // that already works for the per-click commits.
+  // INVARIANT: Write to the path that is in the document now. A source edit that changes the name
+  // or namespace of an element puts another element in its place. The editor then selects the new
+  // one, and the pen keeps its path as the only selection, so the selected path is the one to write
+  // to.
   if (editor.selectedElements().size() == 1u) {
-    // §concurrent-dom: `isa`/`cast` resolve the element's EntityHandle (a raw ECS
-    // read). The live editor keeps the document in ThreadingMode::ConcurrentDom,
-    // which requires a read-access scope keyed to the element's own document
-    // state; scope the inspection off the selected element itself (the same
-    // idiom the rest of PenTool uses) so the access marker matches.
+    // INVARIANT: `isa` and `cast` read the document, which another thread can write to. Take the
+    // read access from the selected element, so that it is for the document of that element.
     const svg::SVGElement selected = editor.selectedElements().front();
     const std::optional<svg::SVGPathElement> freshPath = selected.withReadAccess(
         [&selected](svg::DocumentReadAccess&, EntityHandle) -> std::optional<svg::SVGPathElement> {
@@ -782,9 +761,6 @@ void PenTool::commitActivePathData(EditorApp& editor) {
         });
     if (freshPath.has_value()) {
       activePath_ = *freshPath;
-      if (sessionUndoAnchor_.has_value()) {
-        sessionUndoAnchor_ = *freshPath;
-      }
     }
   }
 
@@ -958,26 +934,19 @@ bool PenTool::commitOpenPath(EditorApp& editor) {
 }
 
 void PenTool::beginPenSession(EditorApp& editor) {
-  if (sessionBeforeSource_.has_value()) {
+  if (sessionStart_.has_value()) {
     return;  // Session already open - keep the original baseline.
   }
-  if (editor.document().hasDocument() && editor.document().document().hasSourceStore()) {
-    sessionBeforeSource_ = std::string(editor.document().document().source());
+  if (editor.document().hasSourceView()) {
+    sessionStart_ = editor.startUndoStep();
   }
 }
 
 void PenTool::finalize(EditorApp& editor) {
-  // Defer one DocumentSource undo entry spanning the whole pen session
-  // (baseline source -> finalized source) to the editor's next flushFrame().
-  // The just-committed `SetAttribute` geometry is still queued; recording the
-  // undo on the normal flush path keeps the source-sync writeback intact and
-  // lets the entire pen session collapse into a single undoable command. Undo
-  // therefore removes the whole pen path in one step, and redo restores it.
-  // A session that wrote nothing leaves the pending undo slot to any other edit using it.
-  if ((sessionCreatedPath_ || sessionWrotePath_) && sessionBeforeSource_.has_value() &&
-      sessionUndoAnchor_.has_value()) {
-    editor.recordDocumentSourceUndoOnNextFlush("Pen path", *sessionUndoAnchor_,
-                                               *sessionBeforeSource_);
+  // INVARIANT: Do not flush here. The geometry that was just committed is still queued, and the
+  // normal flush of the frame also writes it to the source pane. The step waits for that flush.
+  if ((sessionCreatedPath_ || sessionWrotePath_) && sessionStart_.has_value()) {
+    editor.recordUndoStep("Pen path", *sessionStart_);
   }
 
   // Clear local draft state without rolling back the document - the queued

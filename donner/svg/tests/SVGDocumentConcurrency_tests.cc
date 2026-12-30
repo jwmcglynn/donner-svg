@@ -72,6 +72,7 @@
 #include "donner/svg/core/TransformFunction.h"
 #include "donner/svg/parser/SVGParser.h"
 #include "donner/svg/resources/ResourceLoaderInterface.h"
+#include "donner/svg/source/SourceView.h"
 
 namespace donner::svg {
 namespace {
@@ -157,19 +158,19 @@ void AddWriterContextEntries(Registry& registry,
 /// worker, holding write access, prepares the same document and adds to its registry context.
 TEST(SVGDocumentConcurrencyTests, SourceReadsNeedNoAccessWhileAWriterReshapesTheRegistry) {
   ParseWarningSink warnings = ParseWarningSink::Disabled();
-  auto parsed = parser::SVGParser::ParseSVG(
+  auto opened = source::SourceView::Open(
       R"(<svg xmlns="http://www.w3.org/2000/svg"><rect width="4" height="4"/></svg>)", warnings);
-  ASSERT_FALSE(parsed.hasError()) << parsed.error().reason;
-  SVGDocument document = std::move(parsed.result());
+  ASSERT_FALSE(opened.hasError()) << opened.error().reason;
+  source::SourceView view = std::move(opened.result());
+  SVGDocument& document = view.document();
   document.setThreadingMode(ThreadingMode::ConcurrentDom);
-  const std::string expectedSource(document.source());
-  const std::uint64_t expectedVersion = document.sourceVersion();
-  ASSERT_TRUE(document.hasSourceStore());
+  const std::string expectedSource(view.sourceText());
+  const std::uint64_t expectedVersion = view.sourceVersion();
   ASSERT_FALSE(expectedSource.empty());
 
   std::atomic<bool> readerStarted = false;
   std::atomic<bool> writerDone = false;
-  std::thread writer([document, &readerStarted, &writerDone]() mutable {
+  std::thread writer([&document, &readerStarted, &writerDone]() {
     while (!readerStarted.load(std::memory_order_acquire)) {
       std::this_thread::yield();
     }
@@ -182,8 +183,7 @@ TEST(SVGDocumentConcurrencyTests, SourceReadsNeedNoAccessWhileAWriterReshapesThe
   int mismatches = 0;
   readerStarted.store(true, std::memory_order_release);
   do {
-    if (!document.hasSourceStore() || document.source() != expectedSource ||
-        document.sourceVersion() != expectedVersion) {
+    if (view.sourceText() != expectedSource || view.sourceVersion() != expectedVersion) {
       ++mismatches;
     }
   } while (!writerDone.load(std::memory_order_acquire));
@@ -1651,7 +1651,7 @@ TEST(SVGDocumentConcurrencyTests, ReaderNeverSeesAnInsertedXmlElementBeforeItIsB
   std::future<bool> isBuiltFuture = isBuilt.get_future();
   auto& context = document.unsafeRegistry().ctx().get<donner::components::TreeMutationContext>();
   context.directChange = [&, next = context.directChange](const std::function<void()>& change,
-                                                          const xml::XMLMutation& mutation) {
+                                                          EntityHandle insertedNode) {
     next(
         [&] {
           change();
@@ -1660,7 +1660,7 @@ TEST(SVGDocumentConcurrencyTests, ReaderNeverSeesAnInsertedXmlElementBeforeItIsB
           // Without the lock, the reader finishes here. With it, this wait always times out.
           (void)isBuiltFuture.wait_for(std::chrono::milliseconds(100));
         },
-        mutation);
+        insertedNode);
   };
   root.appendChild(rect);
   ASSERT_TRUE(reader.joinable());

@@ -25,7 +25,6 @@
 #include "donner/base/Box.h"
 #include "donner/base/Transform.h"
 #include "donner/base/Vector2.h"
-#include "donner/editor/AttributeWriteback.h"
 #include "donner/editor/PresentationRenderScheduler.h"
 #include "donner/editor/PresentedFrameComposer.h"
 #include "donner/editor/TransformSyntaxPreserving.h"
@@ -386,62 +385,18 @@ ToolCallResult EditorControlSession::sessionState(const json&) {
 }
 
 bool EditorControlSession::drainPendingWritebacks() {
-  std::vector<EditorApp::CompletedTransformWriteback> transformWritebacks;
-  if (auto completed = selectTool_->consumeCompletedDragWriteback(); completed.has_value()) {
-    transformWritebacks.push_back(EditorApp::CompletedTransformWriteback{
-        .target = std::move(completed->target),
-        .transform = completed->transform,
-        .sourceTransformAttributeValue = std::move(completed->sourceTransformAttributeValue),
-    });
-    for (auto& extra : completed->extras) {
-      transformWritebacks.push_back(EditorApp::CompletedTransformWriteback{
-          .target = std::move(extra.target),
-          .transform = extra.transform,
-          .sourceTransformAttributeValue = std::move(extra.sourceTransformAttributeValue),
-      });
-    }
+  const bool hadDragWriteback = selectTool_->consumeCompletedDragWriteback().has_value();
+  if (!app_.hasDocument()) {
+    return false;
   }
-  for (auto& completed : app_.consumeTransformWritebacks()) {
-    transformWritebacks.push_back(std::move(completed));
+  const auto unmirrored = app_.document().takeUnmirroredSourceDeltas();
+  const bool hadUnmirroredDeltas = !unmirrored.has_value() || !unmirrored->empty();
+  if (!hadDragWriteback && !hadUnmirroredDeltas) {
+    return false;
   }
-
-  bool changed = false;
-  if (app_.hasDocument() && app_.document().document().hasSourceStore()) {
-    svg::SVGDocument& document = app_.document().document();
-    for (const EditorApp::CompletedTransformWriteback& writeback : transformWritebacks) {
-      std::optional<svg::SVGElement> element =
-          resolveAttributeWritebackTarget(document, writeback.target);
-      if (!element.has_value()) {
-        continue;
-      }
-
-      if (writeback.restoreSourceTransformAttributeValue) {
-        if (writeback.sourceTransformAttributeValue.has_value()) {
-          (void)document.setElementAttribute(*element, "transform",
-                                             *writeback.sourceTransformAttributeValue);
-        } else {
-          (void)document.removeElementAttribute(*element, "transform");
-        }
-      } else {
-        const RcString serialized = serializeTransformForWriteback(
-            writeback.sourceTransformAttributeValue, writeback.transform);
-        if (std::string_view(serialized).empty()) {
-          (void)document.removeElementAttribute(*element, "transform");
-        } else {
-          (void)document.setElementAttribute(*element, "transform", serialized);
-        }
-      }
-      changed = true;
-    }
-  }
-
-  const std::vector<EditorApp::CompletedElementRemoveWriteback> elementRemoveWritebacks =
-      app_.consumeElementRemoveWritebacks();
-  changed = changed || !elementRemoveWritebacks.empty();
-  if (changed && app_.hasDocument()) {
-    syncSourceTextFromDocumentIfChanged();
-  }
-  return changed;
+  const std::string before = currentSourceText_;
+  syncSourceTextFromDocumentIfChanged();
+  return hadDragWriteback || hadUnmirroredDeltas || currentSourceText_ != before;
 }
 
 bool EditorControlSession::renderCurrentFrame(std::vector<CapturedRenderResult>* results,
@@ -468,7 +423,6 @@ bool EditorControlSession::renderCurrentFrame(std::vector<CapturedRenderResult>*
   request.selectedElements = app_.selectedElements();
   request.geometryRevision = app_.document().nonTransformRevision();
   request.fontResourceRevision = app_.document().fontResourceRevision();
-  request.structuralRemap = app_.document().consumePendingStructuralRemap();
 
   if (app_.selectedElement().has_value()) {
     request.selection = *app_.selectedElement();

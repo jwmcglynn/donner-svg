@@ -109,6 +109,7 @@ donner_cc_library(
         "//donner/base:base_test_utils",
         "//donner/svg",
         "//donner/svg/parser",
+        "//donner/svg/source:source_view",
         "@com_google_gtest//:gtest",
     ],
 )

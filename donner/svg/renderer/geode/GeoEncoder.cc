@@ -9,6 +9,7 @@
 #include <limits>
 #include <memory>
 #include <optional>
+#include <span>
 #include <string_view>
 #include <utility>
 #include <vector>
@@ -29,6 +30,7 @@
 #include "donner/svg/renderer/geode/GeodePathEncoder.h"
 #include "donner/svg/renderer/geode/GeodePipeline.h"
 #include "donner/svg/renderer/geode/GeodeResidentPathComponent.h"
+#include "donner/svg/renderer/geode/GeodeTargetClip.h"
 #include "donner/svg/renderer/geode/GeodeTextureEncoder.h"
 #include "donner/svg/resources/ImageResource.h"
 
@@ -274,8 +276,12 @@ uint32_t GradientBinding(std::string_view name) {
   return resource->binding;
 }
 
+/// Writes the enclosure of \p encoded for a draw whose instances share it under different
+/// transforms.
+/// @param uniforms Uniform block or instance record of the draw.
+/// @param encoded Path to draw.
 template <typename UniformT>
-void writeBoundingPolygonUniforms(UniformT& uniforms, const EncodedPath& encoded) {
+void writeSharedBoundingPolygon(UniformT& uniforms, const EncodedPath& encoded) {
   if (encoded.isAxisAlignedRect) {
     uniforms.fillRule |= 2u;
   }
@@ -284,6 +290,46 @@ void writeBoundingPolygonUniforms(UniformT& uniforms, const EncodedPath& encoded
     uniforms.boundingVertices[i * 2u] = encoded.boundingVertices[i].x;
     uniforms.boundingVertices[i * 2u + 1u] = encoded.boundingVertices[i].y;
   }
+}
+
+/// Writes the enclosure of \p encoded that the vertex stage rasterizes. It only chooses which
+/// pixels run, so a path that reaches far beyond the target gets a box around its part near the
+/// target.
+/// @param uniforms Uniform block or instance record of the draw.
+/// @param encoded Path to draw.
+/// @param targetFromPath Transform that takes the vertices to target pixels.
+/// @param targetSize Size of the target in pixels.
+template <typename UniformT>
+void writeBoundingPolygonUniforms(UniformT& uniforms, const EncodedPath& encoded,
+                                  const Transform2d& targetFromPath, const Vector2d& targetSize) {
+  const TargetClip clip = ClipBoxNearTarget(encoded.pathBounds, targetFromPath, targetSize);
+  if (clip.outcome != TargetClip::Outcome::Clipped) {
+    writeSharedBoundingPolygon(uniforms, encoded);
+    return;
+  }
+  if (encoded.isAxisAlignedRect) {
+    uniforms.fillRule |= 2u;
+  }
+  constexpr float kInfinity = std::numeric_limits<float>::infinity();
+  const float left = std::nextafter(static_cast<float>(clip.box.topLeft.x), -kInfinity);
+  const float top = std::nextafter(static_cast<float>(clip.box.topLeft.y), -kInfinity);
+  const float right = std::nextafter(static_cast<float>(clip.box.bottomRight.x), kInfinity);
+  const float bottom = std::nextafter(static_cast<float>(clip.box.bottomRight.y), kInfinity);
+  const std::array corners{left, top, right, top, right, bottom, left, bottom};
+  uniforms.boundingVertexCount = 4u;
+  std::ranges::copy(corners, uniforms.boundingVertices);
+}
+
+/// Reads one instance transform from its two packed vec4 rows.
+Transform2d unpackInstanceTransform(std::span<const float, 8> rows) {
+  Transform2d result;
+  result.data[0] = rows[0];
+  result.data[1] = rows[4];
+  result.data[2] = rows[1];
+  result.data[3] = rows[5];
+  result.data[4] = rows[2];
+  result.data[5] = rows[6];
+  return result;
 }
 
 /// Mirror a record's paint / geometry parameters into the draw-level
@@ -771,7 +817,8 @@ struct GeoEncoder::Impl : public GeodeTextureEncoder::UniformScratch {
   /// transform span does not carry exactly eight floats per instance, which leaves the caller on
   /// the shared identity record.
   ///
-  /// @param record Record shared by every instance, supplying everything but the transform.
+  /// @param record Record shared by every instance, supplying everything but the transform. Its
+  ///   enclosure is the path's own, not clipped to the target.
   /// @param instanceCount Number of instances in the draw.
   /// @param instanceTransforms Packed per-instance affines, eight floats each.
   Allocation packInstanceRecords(const InstanceRecord& record, uint32_t instanceCount,
@@ -783,13 +830,8 @@ struct GeoEncoder::Impl : public GeodeTextureEncoder::UniformScratch {
 
     std::vector<InstanceRecord> records(instanceCount, record);
     for (uint32_t i = 0; i < instanceCount; ++i) {
-      Transform2d t;
-      t.data[0] = instanceTransforms[i * 8u + 0u];
-      t.data[1] = instanceTransforms[i * 8u + 4u];
-      t.data[2] = instanceTransforms[i * 8u + 1u];
-      t.data[3] = instanceTransforms[i * 8u + 5u];
-      t.data[4] = instanceTransforms[i * 8u + 2u];
-      t.data[5] = instanceTransforms[i * 8u + 6u];
+      const Transform2d t =
+          unpackInstanceTransform(instanceTransforms.subspan(size_t{i} * 8u).first<8>());
       const Transform2d composed = composeOrthographicMvp(targetWidth, targetHeight, t);
       InstanceRecord& rec = records[i];
       writePixelMapping(rec, t);
@@ -844,7 +886,8 @@ struct GeoEncoder::Impl : public GeodeTextureEncoder::UniformScratch {
   Allocation resolveSceneBatchUniform(const SceneBatchBinding& binding, const FillDrawArgs& args);
 
   /// Populate the per-instance InstanceRecord from args + encoded +
-  /// transform. Same sharing contract as populateBatchUniform.
+  /// transform. Same sharing contract as populateBatchUniform. The caller
+  /// writes the enclosure, which depends on how the draw places its vertices.
   void populateInstanceRecord(InstanceRecord& r, const EncodedPath& encoded,
                               const FillDrawArgs& args, const Transform2d& transform,
                               const Transform2d* targetFromPath = nullptr);
@@ -1158,8 +1201,8 @@ struct GeoEncoder::Impl : public GeodeTextureEncoder::UniformScratch {
   /// by the linear and radial gradient paths. `u` is filled in by the
   /// caller except for the grid params, which this writes from `encoded`.
   void submitGradientDraw(GradientUniforms& u, const EncodedPath& encoded) {
-    // A gradient with more stops than the uniform carries binds its stop ramp; any other binds a
-    // placeholder the shader never reads.
+    // INVARIANT: The bind group always has a stop ramp. A gradient that fits into the uniform binds
+    // a placeholder that the shader does not read.
     std::shared_ptr<const GeodeGradientRamp> ramp;
     if (u.stopCount > kMaxGradientStops) {
       ramp = acquireDrawRamp();
@@ -1175,7 +1218,7 @@ struct GeoEncoder::Impl : public GeodeTextureEncoder::UniformScratch {
     u.gridXBase = encoded.xBase;
     u.gridVStride = encoded.vStride;
     u.gridVBandCount = encoded.vBandCount;
-    writeBoundingPolygonUniforms(u, encoded);
+    writeBoundingPolygonUniforms(u, encoded, transform, targetSize());
 
     const auto bandsAlloc = allocStorageOrDummy(bandArena, encoded.bands.data(),
                                                 encoded.bands.size() * sizeof(EncodedPath::Band));
@@ -1246,13 +1289,24 @@ struct GeoEncoder::Impl : public GeodeTextureEncoder::UniformScratch {
   gpu::CommandEncoder* commandEncoder = nullptr;
   uint32_t targetWidth;
   uint32_t targetHeight;
-  // Dummy texture / sampler resources are now owned by `GeodeDevice`
-  // and shared across every GeoEncoder - see
-  // `GeodeDevice::dummyPatternTexture()`. Access them via
-  // `*gpuContext->dummyPatternTextureView`, etc. The bind-group layout
-  // always includes the pattern + clip-mask slots so the pipeline can
-  // be shared between solid/pattern/gradient/masked draws; the device
-  // dummies fill the unused slots.
+
+  /// Size of the target in pixels.
+  [[nodiscard]] Vector2d targetSize() const { return Vector2d(targetWidth, targetHeight); }
+
+  /// Whether \p encoded reaches far beyond the target with one of the packed transforms, so that
+  /// its enclosure depends on the transform.
+  [[nodiscard]] bool anyInstanceIsHuge(const EncodedPath& encoded,
+                                       std::span<const float> instanceTransforms) const {
+    for (size_t offset = 0; offset < instanceTransforms.size(); offset += 8u) {
+      const Transform2d targetFromPath =
+          unpackInstanceTransform(instanceTransforms.subspan(offset).first<8>());
+      if (ClipBoxNearTarget(encoded.pathBounds, targetFromPath, targetSize()).outcome !=
+          TargetClip::Outcome::Unchanged) {
+        return true;
+      }
+    }
+    return false;
+  }
 
   // Currently-bound clip mask state. When
   // `activeClipMaskView` is non-null, `hasClipMask == 1` in the
@@ -1322,6 +1376,19 @@ struct GeoEncoder::Impl : public GeodeTextureEncoder::UniformScratch {
   std::size_t pendingSceneAdmissions = 0;
   std::size_t patternGpuPreparations = 0;
   std::optional<std::size_t> scenePreparationFailureCountdown;
+
+  /// Writes the enclosure of \p encoded into the record of a fill draw.
+  /// @param instanced Whether the draw places the path with instance transforms.
+  void writeFillBoundingPolygon(InstanceRecord& record, const EncodedPath& encoded,
+                                bool instanced) const {
+    if (instanced) {
+      // INVARIANT: The encoder's transform is not the one of the instances. `fillPathInstanced`
+      // sends only paths here that need no clip under any instance transform.
+      writeSharedBoundingPolygon(record, encoded);
+      return;
+    }
+    writeBoundingPolygonUniforms(record, encoded, transform, targetSize());
+  }
 
   bool admitGeometry(const EncodedPath& encoded, std::size_t logicalDraws) {
     if (geometryAdmission == nullptr) {
@@ -2058,7 +2125,7 @@ void GeoEncoder::Impl::buildMaskParams(gpu::shader::programs::SlugMaskParams& u,
   u.gridXBase = encoded.xBase;
   u.gridVStride = encoded.vStride;
   u.gridVBandCount = encoded.vBandCount;
-  writeBoundingPolygonUniforms(u, encoded);
+  writeBoundingPolygonUniforms(u, encoded, transform, targetSize());
 }
 
 namespace {
@@ -2479,11 +2546,8 @@ void GeoEncoder::Impl::populateInstanceRecord(InstanceRecord& r, const EncodedPa
   r.gridXBase = encoded.xBase;
   r.gridVStride = encoded.vStride;
   r.gridVBandCount = encoded.vBandCount;
-  writeBoundingPolygonUniforms(r, encoded);
-  // Geometry bases are element offsets relative to the bound buffer
-  // range's start. Single-draw bind groups bind each arena allocation at
-  // its own offset, so every base is zero; batched draws bind whole
-  // scene-class regions and fill the bases in per instance.
+  // INVARIANT: The bases are relative to the range that the bind group binds. A draw that binds
+  // whole regions must set them for each instance.
   r.bandBase = 0u;
   r.curveBase = 0u;
   r.vBandBase = 0u;
@@ -2492,10 +2556,8 @@ void GeoEncoder::Impl::populateInstanceRecord(InstanceRecord& r, const EncodedPa
   r.vGridBase = 0u;
   r.hRefsBase = 0u;
   r.vRefsBase = 0u;
-  // The clip rectangle is draw state, not geometry, so it is snapshotted
-  // here for every draw form. A solo draw is additionally scissored by the
-  // rasterizer and the two tests agree exactly; a batched draw runs with the
-  // scissor opened to the full target and relies on this value alone.
+  // INVARIANT: Every record has the clip rectangle. A batched draw opens the scissor to the full
+  // target and relies on this value alone.
   writeClipRect(r.clipRect, r.clipRectActive);
 }
 
@@ -2505,11 +2567,13 @@ void GeoEncoder::Impl::populateResidentRecord(InstanceRecord& r, const EncodedPa
                                               bool bakeTransform) {
   if (bakeTransform) {
     populateInstanceRecord(r, encoded, args, Transform2d());
+    writeBoundingPolygonUniforms(r, encoded, this->transform, targetSize());
     return;
   }
   populateInstanceRecord(r, encoded, args,
                          composeOrthographicMvp(targetWidth, targetHeight, recordTransform),
                          &recordTransform);
+  writeBoundingPolygonUniforms(r, encoded, recordTransform, targetSize());
 }
 
 void GeoEncoder::Impl::uploadResidentGeometry(GeodeResidentSlot& slot, const EncodedPath& encoded,
@@ -3101,9 +3165,8 @@ void GeoEncoder::fillPathInstanced(const EncodedPath& encoded, const css::RGBA& 
   if (encoded.empty() || instanceTransforms.empty()) {
     return;
   }
-  // Caller packs 8 floats per instance - two vec4f rows of a row-major
-  // affine. Malformed inputs drop silently rather than tripping a
-  // validation error mid-frame.
+  // INVARIANT: Each instance has eight floats. An incomplete one would be read past the end of the
+  // span.
   const size_t totalFloats = instanceTransforms.size();
   const uint32_t instanceCount = static_cast<uint32_t>(totalFloats / 8u);
   if (instanceCount == 0u || totalFloats != static_cast<size_t>(instanceCount) * 8u) {
@@ -3111,9 +3174,6 @@ void GeoEncoder::fillPathInstanced(const EncodedPath& encoded, const css::RGBA& 
   }
 
   FillDrawArgs args = {};
-  // `args.path` stays null - with a precomputed encode the submit path
-  // never re-encodes, so the raw Path isn't needed. Gradient/pattern
-  // variants aren't batchable in this PR; pure solid only.
   args.path = nullptr;
   args.rule = rule;
   args.precomputedEncoded = &encoded;
@@ -3129,9 +3189,19 @@ void GeoEncoder::fillPathInstanced(const EncodedPath& encoded, const css::RGBA& 
   args.tileSize = Vector2d(1.0, 1.0);
   args.patternFromPath = Transform2d();
 
-  // submitFillDraw builds the per-instance records itself: it copies the
-  // base record (shared color / rule / grid / bounding polygon / geometry
-  // bases) per instance and overwrites each copy's transform.
+  if (impl_->anyInstanceIsHuge(encoded, instanceTransforms)) {
+    // INVARIANT: The instances of one draw share one enclosure, but the enclosure of a huge path
+    // depends on its transform.
+    const Transform2d savedTransform = impl_->transform;
+    args.instanceCount = 1;
+    for (size_t offset = 0; offset < totalFloats; offset += 8u) {
+      impl_->transform = unpackInstanceTransform(instanceTransforms.subspan(offset).first<8>());
+      submitFillDraw(args, {});
+    }
+    impl_->transform = savedTransform;
+    return;
+  }
+
   args.instanceCount = instanceCount;
 
   submitFillDraw(args, instanceTransforms);
@@ -3451,22 +3521,11 @@ GeoEncoder::FillDrawArgs GeoEncoder::PatternFillArgs(const Path* path, const Enc
 
 void GeoEncoder::submitFillDraw(const FillDrawArgs& args, std::span<const float> instanceTransforms,
                                 bool requireAdmission) {
-  // Dummy resources are pre-created in the encoder constructor; no
-  // per-draw ensure call is needed.
   if (!impl_->ensurePassOpen()) {
     return;
   }
-  // `bindSolidPipeline` is the single source of truth for the current
-  // pipeline - it issues `setPipeline` only when the tracker reports a
-  // change (from image / gradient / None). Calling `setPipeline`
-  // unconditionally here used to defeat the tracker on every solid
-  // draw.
   impl_->bindSolidPipeline();
 
-  // 1. CPU encode the path into Slug band data - unless the caller
-  // already supplied a precomputed encode via the path-encode cache
-  // (`GeodePathCacheComponent`). Cache hits skip both the encode
-  // work and the `pathEncodes` counter bump.
   EncodedPath ownedEncoded;
   const EncodedPath* encodedPtr =
       impl_->resolveEncodedPath(args.path, args.rule, args.precomputedEncoded, ownedEncoded);
@@ -3475,12 +3534,9 @@ void GeoEncoder::submitFillDraw(const FillDrawArgs& args, std::span<const float>
   }
   const EncodedPath& encoded = *encodedPtr;
   if ((requireAdmission && !impl_->admitGeometry(encoded, args.instanceCount)) || encoded.empty()) {
-    return;  // Nothing to draw.
+    return;
   }
 
-  // 2. Allocate and upload GPU buffers via the per-encoder arenas. The analytic dual-ray fill
-  // generates one convex bounding fan from vertex_index and binds two band/curve
-  // SSBO sets (horizontal + vertical) plus the dense H/V band grids.
   const auto bandsAlloc = impl_->allocStorageOrDummy(
       impl_->bandArena, encoded.bands.data(), encoded.bands.size() * sizeof(EncodedPath::Band));
   const auto curvesAlloc = impl_->allocStorageOrDummy(impl_->curveArena, encoded.curves.data(),
@@ -3491,10 +3547,6 @@ void GeoEncoder::submitFillDraw(const FillDrawArgs& args, std::span<const float>
                                                        encoded.vCurves.size() * 6u * sizeof(float));
   const auto gridSpan = impl_->allocGridSpan(encoded);
 
-  // Batch-level uniform + per-instance record. The uniform is shared with
-  // the resident fill path so both produce byte-identical bytes; the record
-  // holds everything that varies per instance (transform, color, rule,
-  // grid parameters, bounding polygon, geometry bases).
   const uint32_t instanceCount = args.instanceCount;
   const bool instanced = instanceCount >= 1 && !instanceTransforms.empty() &&
                          instanceTransforms.size() == static_cast<size_t>(instanceCount) * 8u;
@@ -3502,30 +3554,21 @@ void GeoEncoder::submitFillDraw(const FillDrawArgs& args, std::span<const float>
   impl_->populateBatchUniform(u, args, impl_->transform, /*identityMvp=*/instanced);
   InstanceRecord record = {};
   impl_->populateInstanceRecord(record, encoded, args, Transform2d());
+  impl_->writeFillBoundingPolygon(record, encoded, instanced);
 
-  // The four grid classes live in one packed allocation; the record carries
-  // each class's element base within it.
   record.hGridBase = gridSpan.hGridBase;
   record.vGridBase = gridSpan.vGridBase;
   record.hRefsBase = gridSpan.hRefsBase;
   record.vRefsBase = gridSpan.vRefsBase;
 
-  // Every instance of this draw shares one paint and one encoded path, so
-  // the parameters ride in the uniform and the fragment stage reads no
-  // record at all.
   copyRecordParamsToUniform(u, record);
 
   const auto uniAlloc =
       impl_->allocInArena(impl_->uniformArena, &u, sizeof(Uniforms), kUniformOffsetAlignment);
 
-  // The instanced path copies the base record and overwrites each copy's
-  // transform so every instance still shares the geometry bases computed
-  // above. Instanced records carry the HOST-COMPOSED orthographic transform
-  // (double precision), and the uniform mvp becomes the identity matrix, so
-  // the vertex stage's float32 multiply is exact and rotated instances
-  // (markers) match the solo path's host-composed bake. A single draw needs
-  // no record of its own: its transform is baked into uniforms.mvp, so it
-  // binds the device's shared identity record and writes nothing.
+  // INVARIANT: Instance records contain the orthographic transform composed in double precision,
+  // and the mvp of the uniform is the identity. So the float32 product in the vertex stage is
+  // exact, and a rotated marker matches the same path drawn alone.
   gpu::BufferRef recordBuf;
   uint64_t recordOffset = 0;
   uint64_t recordSize = 0;
@@ -3535,16 +3578,14 @@ void GeoEncoder::submitFillDraw(const FillDrawArgs& args, std::span<const float>
     recordOffset = recordAlloc.offset;
     recordSize = recordAlloc.size;
   }
+  // INVARIANT: The uniform of a single draw already contains its transform, so the draw binds the
+  // shared identity record.
   if (!recordBuf.isValid()) {
     recordBuf = *impl_->gpuContext->identityInstanceRecordBuffer;
     recordOffset = 0;
     recordSize = sizeof(InstanceRecord);
   }
 
-  // 3. Bind group - twelve entries: uniforms, H bands SSBO, H curves SSBO,
-  // pattern texture, pattern sampler, clip-mask texture, clip-mask sampler,
-  // per-instance records SSBO, V bands SSBO, V curves SSBO, the combined
-  // dense grid storage, and the gradient paint blocks.
   gpu::Result<gpu::BindGroup> bindGroupResult =
       impl_->gpuContext->gpuDevice->createBindGroup(gpu::BindGroupDescriptor{
           "GeodeBindGroup",
@@ -3583,7 +3624,6 @@ void GeoEncoder::submitFillDraw(const FillDrawArgs& args, std::span<const float>
   const gpu::BindGroup& bindGroup =
       impl_->transientResources.retain(std::move(bindGroupResult).result());
 
-  // 4. Record the draw call - one convex fan per path.
   impl_->recordGeometryDebugDraw(encoded, instanceTransforms);
   (void)impl_->pass->setBindGroup(0, bindGroup);
   (void)impl_->pass->draw(encoded.boundingDrawVertexCount(), instanceCount, 0, 0);
@@ -3895,23 +3935,21 @@ void GeoEncoder::Impl::buildResidentGradientBindGroup(GeodeResidentGradientSlot&
 
 bool GeoEncoder::Impl::submitResidentGradientDraw(GeodeResidentGradientSlot& slot,
                                                   const EncodedPath& encoded, GradientUniforms& u) {
-  // The grid parameters and the bounding polygon are derived from the
-  // encode, not the paint; fill them exactly like the arena path so a
-  // draw that flips between the two stays byte-identical.
+  // INVARIANT: Fill these fields as the per-frame path does, so that a draw that changes between
+  // the two looks the same.
   u.gridYBase = encoded.yBase;
   u.gridHStride = encoded.hStride;
   u.gridHBandCount = encoded.hBandCount;
   u.gridXBase = encoded.xBase;
   u.gridVStride = encoded.vStride;
   u.gridVBandCount = encoded.vBandCount;
-  writeBoundingPolygonUniforms(u, encoded);
+  writeBoundingPolygonUniforms(u, encoded, transform, targetSize());
 
   if (!ensurePassOpen()) {
     return false;
   }
   bindGradientPipeline();
 
-  // Same residence / invalidation guards as `submitResidentFillDraw`.
   const uint64_t fingerprint = residentFingerprint(encoded);
   const bool needUpload = !slot.resident || !slot.buffer.isValid() || slot.encodedKey != &encoded ||
                           slot.encodedFingerprint != fingerprint ||
@@ -3922,8 +3960,6 @@ bool GeoEncoder::Impl::submitResidentGradientDraw(GeodeResidentGradientSlot& slo
     slot.encodedFingerprint = fingerprint;
   }
 
-  // Upload failure: report it so the caller routes the draw through the
-  // per-frame arena path.
   if (!slot.resident || !slot.buffer.isValid()) {
     return false;
   }
@@ -4206,23 +4242,23 @@ void GeoEncoder::blitFullTargetBlended(const gpu::Texture& layer, const gpu::Tex
 
 namespace {
 
-/// Returns whether an image draw has a valid destination and upload-safe RGBA payload.
+/// Returns whether an image has an upload-safe RGBA payload and a box to draw it in.
+bool HasImageContent(const svg::ImageResource& image, const Box2d& destRect) {
+  return !image.data.empty() && image.width > 0 && image.height > 0 && !destRect.isEmpty() &&
+         svg::HasExactRgbaPayload(image.data, image.width, image.height);
+}
+
+/// Returns whether an image that has content fits in a texture of \p device.
+bool FitsInTexture(const svg::ImageResource& image, const GeodeDevice& device) {
+  const uint32_t maxTextureDimension = device.maxTextureDimension2D();
+  return static_cast<uint32_t>(image.width) <= maxTextureDimension &&
+         static_cast<uint32_t>(image.height) <= maxTextureDimension;
+}
+
+/// Returns whether an image draw has a valid destination and a payload that \p device can hold.
 bool IsValidImageDraw(const svg::ImageResource& image, const Box2d& destRect,
                       const GeodeDevice& device) {
-  if (image.data.empty() || image.width <= 0 || image.height <= 0) {
-    return false;
-  }
-  if (destRect.isEmpty()) {
-    return false;
-  }
-
-  const uint32_t maxTextureDimension = device.maxTextureDimension2D();
-  if (static_cast<uint32_t>(image.width) > maxTextureDimension ||
-      static_cast<uint32_t>(image.height) > maxTextureDimension) {
-    return false;
-  }
-
-  return svg::HasExactRgbaPayload(image.data, image.width, image.height);
+  return HasImageContent(image, destRect) && FitsInTexture(image, device);
 }
 
 /// Maps a resampling kernel to the Geode sampler policy.
@@ -4354,33 +4390,38 @@ GeodeTextureEncoder::QuadParams MakeImageQuadParams(const Vector2i& imageSize,
 
 }  // namespace
 
-void GeoEncoder::drawImage(const svg::ImageResource& image, const Box2d& destRect, double opacity,
+bool GeoEncoder::drawImage(const svg::ImageResource& image, const Box2d& destRect, double opacity,
                            svg::ImageRendering imageRendering) {
   if (!IsValidImageDraw(image, destRect, *impl_->device)) {
-    return;
+    return !HasImageContent(image, destRect);
   }
 
-  // Interpolation happens in premultiplied space so transparent colored texels cannot fringe.
-  drawPremultipliedImage(
+  // INVARIANT: Interpolate premultiplied colors, or the color of a transparent texel would bleed
+  // into its neighbors.
+  return drawPremultipliedImage(
       svg::ImageResource{svg::PremultiplyRgba(image.data), image.width, image.height}, destRect,
       opacity, imageRendering);
 }
 
-void GeoEncoder::drawPremultipliedImage(const svg::ImageResource& image, const Box2d& destRect,
+bool GeoEncoder::drawPremultipliedImage(const svg::ImageResource& image, const Box2d& destRect,
                                         double opacity, svg::ImageRendering imageRendering) {
   if (!IsValidImageDraw(image, destRect, *impl_->device)) {
-    return;
+    return !HasImageContent(image, destRect);
   }
 
   if (!impl_->ensurePassOpen()) {
-    return;
+    return false;
   }
 
-  const gpu::Texture& texture =
-      impl_->transientResources.retain(GeodeTextureEncoder::uploadRgba8Texture(
-          *impl_->gpuContext, image.data.data(), static_cast<uint32_t>(image.width),
-          static_cast<uint32_t>(image.height)));
+  gpu::Texture uploaded = GeodeTextureEncoder::uploadRgba8Texture(
+      *impl_->gpuContext, image.data.data(), static_cast<uint32_t>(image.width),
+      static_cast<uint32_t>(image.height));
+  if (!uploaded.isValid()) {
+    return false;
+  }
+  const gpu::Texture& texture = impl_->transientResources.retain(std::move(uploaded));
   drawImageTexture(texture, Vector2i(image.width, image.height), destRect, opacity, imageRendering);
+  return true;
 }
 
 bool GeoEncoder::acceptsImage(const svg::ImageResource& image, const Box2d& destRect) const {

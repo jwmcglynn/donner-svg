@@ -17,46 +17,37 @@ symptom on `donner_splash.svg` at retina (`dpr=2`) was "filter shape jumps to
 a new position, as if the mouse move was done at the new zoom level" — the
 "2× translation multiplier" interpretation.
 
-The root cause was source sync, not compositor state preservation:
-editor-owned writebacks were routed back through the structured text
-classifier. That updated the live DOM redundantly but left the live
-`XMLNode` source ranges at their pre-patch byte offsets, so a second
-writeback against an unidentified sibling could resolve to the _next_
-sibling. The most visible artifact was the second `N` in "DONNER" shifting
-its neighbor.
+The cause was in source sync, not in the compositor. A writeback of the editor
+that is read again as an edit of the user changes the live DOM a second time
+and can work from old source positions. A second writeback to an element
+without an `id` could then reach the _next_ sibling. The most visible artifact
+was the second `N` in "DONNER" shifting its neighbor.
 
-The fix has two halves:
+Two rules prevent this:
 
-1. **`QueueSourceWritebackReparse` always queues a preserving reparse.** The
-   classifier hot path is gone for editor-originated writebacks; the
-   structured editor still handles user-authored source-pane edits.
-   `setDocumentMaybeStructural` still hands the compositor a structural
-   remap when the tree shape is stable, so cached layers survive.
-2. **`SVGElement::trySetPresentationAttribute` invalidates the layout cache
-   on `transform=` writes.** Replaces a bare
-   `markDirty(Transform | WorldTransform | RenderInstance)` with
-   `LayoutSystem().invalidate(handle_) + markDirty(RenderInstance)`. Without
-   it, the property's specificity check could no-op the write while
-   leaving `ComputedAbsoluteTransformComponent` cached at pre-change
-   values.
+1. **A writeback is never read again.** The change goes from the live DOM to
+   the source text through `svg::source::SourceView`, which computes positions
+   from the lengths of the nodes. `DocumentSyncController::applyPendingWritebacks`
+   copies the changed bytes to the source pane and does not dispatch them as an
+   edit. The document stays the same, so cached layers survive.
+2. **A change of the `transform` attribute drops the cached layout.** It calls
+   `LayoutSystem().invalidate`, so `ComputedAbsoluteTransformComponent` cannot
+   keep a value from before the change.
 
-A third surface — `setSkipMainComposeDuringSplit(activeDragRequest)` in
-`AsyncRenderer` — toggles the full-canvas snapshot skip per request rather
-than once at construction. Post-drag and selection-prewarm renders now
-refresh the snapshot; previously they could re-use the pre-drag baseline
-while the DOM and tile metadata had moved on.
+A third surface, `setSkipMainComposeDuringSplit` in `RenderWorker`, toggles the
+full-canvas snapshot skip for each request and not once at construction.
+Post-drag and selection-prewarm renders refresh the snapshot, so they do not
+show the baseline from before the drag.
 
 ## Goals
 
 1. **Pin the failure surface** with a deterministic `.rnr` replay test that
    reproduces the wrong-pixels output against a known-good ground-truth.
    ✅ landed and enabled.
-2. **Refresh source locations after editor-owned writebacks** without
-   treating the source-pane echo as a user edit. ✅ landed in
-   `QueueSourceWritebackReparse`.
-3. **Preserve the structural-remap optimization** so drag-end writebacks do
-   not tear down every cached layer. ✅ covered by async renderer and replay
-   tests.
+2. **Correct source positions after editor-owned writebacks** without
+   treating the source-pane echo as a user edit. ✅ `SourceView`.
+3. **Keep the cached layers** through the writeback at the end of a drag.
+   ✅ covered by render worker and replay tests.
 4. **Add broader drag+zoom stress coverage** for the related class of layer
    shift/scale bugs and editor hangs. ✅ landed in
    `EditorLayerStressTest.DragZoomWritebackStressKeepsCompositionAlignedAndDoesNotHang`.
@@ -66,25 +57,20 @@ while the DOM and tile metadata had moved on.
 - **Re-architecting promote/demote.** The hysteresis-demote design from
   0033 §M9 (`pendingDemotions_`) is a perf optimization for drag-release ⇄
   drag-again on the same entity. Out of scope.
-- **Disabling structured editing for user-authored source edits.** The
-  classifier still handles real source-pane edits. The fix only changes
-  editor-originated writebacks, which already mutated the DOM before the
-  source text was patched.
+- **Changing how edits of the user in the source pane are read.** The rules
+  here are for writebacks of the editor, whose change is already in the DOM.
 
 ## Implementation Plan
 
-- [x] **M1: Preserve structural remap across writeback reparses.**
-      `AsyncRenderer` remaps existing compositor state before falling back
-      to reset on document swaps that carry a structural remap.
+- [x] **M1: Keep the compositor state through a writeback.** The document is
+      not replaced, so `RenderWorker` does not reset the compositor.
 - [x] **M2: Refresh the full-canvas snapshot after drag settle.**
       `skipMainComposeDuringSplit` is enabled only for actual `ActiveDrag`
       requests, so post-release renders refresh the snapshot that can seed a
       full-canvas composited tile.
 - [x] **M3: Stop self-writebacks from using stale source offsets.**
-      `QueueSourceWritebackReparse` always queues a preserving reparse;
-      `trySetPresentationAttribute` calls `LayoutSystem().invalidate` so
-      the cached computed transforms don't drift when the property write
-      is a same-value no-op.
+      `SourceView` computes positions when they are needed, and a change of
+      `transform` invalidates the cached computed transforms.
 - [x] **M4: Stress editor drag+zoom composition.**
       `editor_layer_stress_tests` drives a layered SVG through repeated
       click/drag/zoom/writeback cycles and compares settled frames to
@@ -116,41 +102,20 @@ that the synthetic tests don't. That somewhere was source-sync.
 
 ## Root Cause
 
-`DocumentSyncController::applyPendingWritebacks` patches source text
-after a drag-end and called `QueueSourceWritebackReparse` with both the
-pre-patch and post-patch source. The old body:
+Two copies of the document state could disagree after a drag:
 
-```cpp
-if (app.structuredEditingEnabled() && app.hasDocument()) {
-  auto classified = classifyTextChange(app.document().document(),
-                                       previousSourcePrePatch, newSource);
-  if (classified.command.has_value()) {
-    app.applyMutation(std::move(*classified.command));
-    return;  // <-- live DOM only; XML source ranges left stale.
-  }
-}
-app.applyMutation(EditorCommand::ReplaceDocumentCommand(*previousSourceText,
-                                                        /*preserveUndoOnReparse=*/true));
-```
+- **Source positions.** The change of a single attribute was applied to the live
+  DOM without moving the stored positions of the nodes behind it. The live DOM
+  was correct, and the compositor never sees source positions. But the _next_
+  writeback computed its target from an old position and wrote into the wrong
+  span, which is the next sibling if neither has an `id`.
+- **Computed transforms.** Writing the same `transform` again marked the element
+  as dirty but kept `ComputedAbsoluteTransformComponent`, so the next render
+  used the value from before the write.
 
-Classified single-attribute insertions / modifications never re-parsed,
-which meant every `XMLNode::getNodeLocation()` returned the pre-patch
-byte range. The live DOM was correct; the compositor never sees the XML
-ranges directly. But the _next_ editor-owned writeback computed its
-target offset from the stale range and wrote into the wrong span —
-landing on the next sibling when neither sibling had an `id`.
-
-Compounding it: the classifier-emitted `SetAttributeCommand` hit
-`trySetPresentationAttribute`, observed that the during-drag
-`SetTransformCommand` already wrote `transform` at
-`Specificity::Override()`, and bailed out of the property write (lower
-specificity loses). But it still called
-`markDirty(Transform | WorldTransform | RenderInstance)` without
-clearing the cached `ComputedAbsoluteTransformComponent` — so the next
-render saw the dirty flag but the cached transform stuck at its
-pre-write value. The replacement
-`LayoutSystem().invalidate(handle_)` drops the computed cache as well
-as marking the dirty flags.
+Lengths instead of stored positions remove the first copy, see
+[0078](0078-document_editing_model.md#the-source-view). Dropping the computed
+cache together with the dirty flags removes the second.
 
 ## Tests
 
@@ -159,15 +124,13 @@ as marking the dirty flags.
 - `EditorSyncTest.StructuredSelfWritebackDoesNotRetargetRepeatedUnidentifiedSiblingDrag` —
   pins the source-sync root cause. Two adjacent un-id'd siblings; the
   second writeback to the first sibling must not retarget the second.
-- `SVGElementTests.TransformAttributeInvalidatesDescendantAbsoluteTransformCache` —
-  unit-level cache-invalidation guarantee for the
-  `trySetPresentationAttribute` change.
-- `AsyncRendererE2ETest.DragEndWritebackTakesStructuralRemapPath` —
-  preserving reparses still take the structural-remap path (the
-  optimization survives the fix).
+- `SVGElementTests.TransformAttributeInvalidatesDescendantAbsoluteTransformCache`:
+  unit-level cache-invalidation guarantee for a change of `transform`.
+- `RenderWorkerE2ETest.DragEndWritebackKeepsTheCompositorLayers`: the
+  writeback at the end of a drag does not reset the compositor.
 - `EditorLayerStressTest.DragZoomWritebackStressKeepsCompositionAlignedAndDoesNotHang` —
   click/prewarm, active drag, canvas-size zoom changes during drag,
-  source writeback reparses, async cancellation / repost pressure,
+  source writebacks, async cancellation / repost pressure,
   settled bitmap identity against a fresh full-render reference, and
   no async worker hang.
 - `RnrReplayTest.DeleteElementDoesNotResetPreviouslyMovedShapes` — pins
@@ -236,10 +199,9 @@ design doc:
 
 ## Alternatives Considered
 
-- **Always re-rasterize on drag-end** (revert to non-preserving path).
-  Correctness wins, perf loses. Rejected: this is the optimization 0033
-  §M9 + the structural-remap path were designed to preserve. Going back
-  means multi-second freezes on every drag-release of a complex document.
+- **Always re-rasterize on drag-end.** Correctness wins, perf loses.
+  Rejected: it means multi-second freezes on every drag-release of a complex
+  document.
 
 ## Notes on the Investigation
 
