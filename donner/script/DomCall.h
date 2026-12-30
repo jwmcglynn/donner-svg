@@ -23,6 +23,12 @@ namespace donner::script {
 /// surrogate pair, as WebIDL does for `USVString`.
 void ReplaceLoneSurrogates(std::string& text);
 
+/// Namespace of the attributes that declare namespaces.
+inline constexpr std::string_view kXmlnsNamespaceUri = "http://www.w3.org/2000/xmlns/";
+
+/// Get the namespace that \p prefix has on \p element, or an empty string if it is not declared.
+std::string NamespaceOf(const svg::SVGElement& element, std::string_view prefix);
+
 /**
  * One call of a function that is written in C++ by a script.
  *
@@ -82,6 +88,13 @@ public:
     return index < arguments_.size() ? arguments_[index] : JS_UNDEFINED;
   }
 
+  /// Get the second argument of a function that turns something on or off, if the script gave it.
+  std::optional<bool> forceArgument() const {
+    const JSValueConst value = argument(1);
+    return JS_IsUndefined(value) ? std::nullopt
+                                 : std::make_optional(JS_ToBool(context_, value) != 0);
+  }
+
   /// Get the element that the function was called on. If there is none, throws and returns nothing.
   std::optional<svg::SVGElement> thisElement();
 
@@ -101,6 +114,10 @@ public:
 
   /// Same as \ref text, but `null` becomes an empty string.
   std::optional<std::string> textOrEmptyForNull(std::size_t index);
+
+  /// Convert an argument to a number. If it is not finite, or too large for the type `float` of the
+  /// SVG interfaces, throws and returns nothing.
+  std::optional<double> number(std::size_t index);
 
   /// Get an argument that has to be an element. If it is not, throws and returns nothing.
   std::optional<svg::SVGElement> element(std::size_t index);
@@ -125,6 +142,22 @@ public:
     return objects_.engine().countWritten(bytes) &&
            objects_.reserveText(context_, document_, bytes, attributes);
   }
+
+  /**
+   * Get the name of the attribute with a namespace and a local name. Finds nothing if the script
+   * reaches a limit.
+   *
+   * @param element Element with the attribute.
+   * @param uri Namespace, or an empty string for none.
+   * @param localName Name without a prefix.
+   */
+  std::optional<xml::XMLQualifiedName> findAttribute(const svg::SVGElement& element,
+                                                     std::string_view uri,
+                                                     std::string_view localName) const;
+
+  /// Get the name of the attribute with the reference of \p element: `href`, or `xlink:href` with
+  /// any prefix if the element has only that.
+  xml::XMLQualifiedName hrefAttribute(const svg::SVGElement& element) const;
 
   /// Count and set an attribute. Returns the result of the function.
   JSValue writeAttribute(svg::SVGElement& element, const xml::XMLQualifiedNameRef& name,

@@ -1,6 +1,155 @@
-global: AggregateError Array AsyncDisposableStack BigInt Boolean CSSStyleDeclaration CustomEvent DOMException DOMTokenList Date DisposableStack Document Element Error EvalError Event EventTarget FocusEvent Function Infinity InternalError Iterator JSON Map Math MouseEvent NaN Node Number Object PointerEvent Promise RangeError ReferenceError Reflect RegExp SVGElement Set String SuppressedError Symbol Symbol(Symbol.toStringTag) SyntaxError TypeError UIEvent URIError WeakMap WeakSet WheelEvent cancelAnimationFrame clearInterval clearTimeout decodeURI decodeURIComponent document encodeURI encodeURIComponent escape eval globalThis isFinite isNaN parseFloat parseInt performance queueMicrotask requestAnimationFrame setInterval setTimeout undefined unescape
+global:
+  AggregateError
+  Array
+  AsyncDisposableStack
+  BigInt
+  Boolean
+  CSSStyleDeclaration
+  CustomEvent
+  DOMException
+  DOMTokenList
+  Date
+  DisposableStack
+  Document
+  Element
+  Error
+  EvalError
+  Event
+  EventTarget
+  FocusEvent
+  Function
+  Infinity
+  InternalError
+  Iterator
+  JSON
+  Map
+  Math
+  MouseEvent
+  NaN
+  Node
+  Number
+  Object
+  PointerEvent
+  Promise
+  RangeError
+  ReferenceError
+  Reflect
+  RegExp
+  SVGAElement
+  SVGAnimateElement
+  SVGAnimateMotionElement
+  SVGAnimateTransformElement
+  SVGAnimatedLength
+  SVGAnimatedNumber
+  SVGAnimatedRect
+  SVGAnimatedString
+  SVGAnimationElement
+  SVGCircleElement
+  SVGClipPathElement
+  SVGComponentTransferFunctionElement
+  SVGDefsElement
+  SVGDescElement
+  SVGElement
+  SVGEllipseElement
+  SVGFEBlendElement
+  SVGFEColorMatrixElement
+  SVGFEComponentTransferElement
+  SVGFECompositeElement
+  SVGFEConvolveMatrixElement
+  SVGFEDiffuseLightingElement
+  SVGFEDisplacementMapElement
+  SVGFEDistantLightElement
+  SVGFEDropShadowElement
+  SVGFEFloodElement
+  SVGFEFuncAElement
+  SVGFEFuncBElement
+  SVGFEFuncGElement
+  SVGFEFuncRElement
+  SVGFEGaussianBlurElement
+  SVGFEImageElement
+  SVGFEMergeElement
+  SVGFEMergeNodeElement
+  SVGFEMorphologyElement
+  SVGFEOffsetElement
+  SVGFEPointLightElement
+  SVGFESpecularLightingElement
+  SVGFESpotLightElement
+  SVGFETileElement
+  SVGFETurbulenceElement
+  SVGFilterElement
+  SVGForeignObjectElement
+  SVGGElement
+  SVGGeometryElement
+  SVGGradientElement
+  SVGGraphicsElement
+  SVGImageElement
+  SVGLength
+  SVGLineElement
+  SVGLinearGradientElement
+  SVGMPathElement
+  SVGMarkerElement
+  SVGMaskElement
+  SVGMetadataElement
+  SVGPathElement
+  SVGPatternElement
+  SVGPolygonElement
+  SVGPolylineElement
+  SVGRadialGradientElement
+  SVGRect
+  SVGRectElement
+  SVGSVGElement
+  SVGScriptElement
+  SVGSetElement
+  SVGStopElement
+  SVGStyleElement
+  SVGSwitchElement
+  SVGSymbolElement
+  SVGTSpanElement
+  SVGTextContentElement
+  SVGTextElement
+  SVGTextPathElement
+  SVGTextPositioningElement
+  SVGTitleElement
+  SVGUseElement
+  SVGViewElement
+  Set
+  String
+  SuppressedError
+  Symbol
+  Symbol(Symbol.toStringTag)
+  SyntaxError
+  TypeError
+  UIEvent
+  URIError
+  URL
+  WeakMap
+  WeakSet
+  WheelEvent
+  cancelAnimationFrame
+  clearInterval
+  clearTimeout
+  decodeURI
+  decodeURIComponent
+  document
+  encodeURI
+  encodeURIComponent
+  escape
+  eval
+  globalThis
+  isFinite
+  isNaN
+  parseFloat
+  parseInt
+  performance
+  queueMicrotask
+  requestAnimationFrame
+  setInterval
+  setTimeout
+  undefined
+  unescape
 element:
 classList:
+  0
 style:
 event:
 arrayIterator:
@@ -11,82 +160,1387 @@ regExpIterator:
 generator:
 asyncGenerator:
 callSite:
-global.Object: assign create defineProperties defineProperty entries freeze fromEntries getOwnPropertyDescriptor getOwnPropertyDescriptors getOwnPropertyNames getOwnPropertySymbols getPrototypeOf groupBy hasOwn is isExtensible isFrozen isSealed keys length name preventExtensions prototype seal setPrototypeOf values
-global.Error: captureStackTrace isError length name prepareStackTrace prototype stackTraceLimit
-global.Iterator: concat from length name prototype zip zipKeyed
-global.Array: Symbol(Symbol.species) from fromAsync isArray length name of prototype
-global.Number: EPSILON MAX_SAFE_INTEGER MAX_VALUE MIN_SAFE_INTEGER MIN_VALUE NEGATIVE_INFINITY NaN POSITIVE_INFINITY isFinite isInteger isNaN isSafeInteger length name parseFloat parseInt prototype
-global.String: fromCharCode fromCodePoint length name prototype raw
-global.Math: E LN10 LN2 LOG10E LOG2E PI SQRT1_2 SQRT2 Symbol(Symbol.toStringTag) abs acos acosh asin asinh atan atan2 atanh cbrt ceil clz32 cos cosh exp expm1 f16round floor fround hypot imul log log10 log1p log2 max min pow random round sign sin sinh sqrt sumPrecise tan tanh trunc
-global.Reflect: Symbol(Symbol.toStringTag) apply construct defineProperty deleteProperty get getOwnPropertyDescriptor getPrototypeOf has isExtensible ownKeys preventExtensions set setPrototypeOf
-global.Symbol: asyncDispose asyncIterator dispose for hasInstance isConcatSpreadable iterator keyFor length match matchAll name prototype replace search species split toPrimitive toStringTag unscopables
-global.BigInt: asIntN asUintN length name prototype
-global.Date: UTC length name now parse prototype
-global.RegExp: Symbol(Symbol.species) escape length name prototype
-global.JSON: Symbol(Symbol.toStringTag) isRawJSON parse rawJSON stringify
-global.Map: Symbol(Symbol.species) groupBy length name prototype
-global.Set: Symbol(Symbol.species) length name prototype
-global.Promise: Symbol(Symbol.species) all allSettled any length name prototype race reject resolve try withResolvers
-global.DOMException: ABORT_ERR DATA_CLONE_ERR DOMSTRING_SIZE_ERR HIERARCHY_REQUEST_ERR INDEX_SIZE_ERR INUSE_ATTRIBUTE_ERR INVALID_ACCESS_ERR INVALID_CHARACTER_ERR INVALID_MODIFICATION_ERR INVALID_NODE_TYPE_ERR INVALID_STATE_ERR NAMESPACE_ERR NETWORK_ERR NOT_FOUND_ERR NOT_SUPPORTED_ERR NO_DATA_ALLOWED_ERR NO_MODIFICATION_ALLOWED_ERR QUOTA_EXCEEDED_ERR SECURITY_ERR SYNTAX_ERR TIMEOUT_ERR TYPE_MISMATCH_ERR URL_MISMATCH_ERR VALIDATION_ERR WRONG_DOCUMENT_ERR length name prototype
+global.Object:
+  assign
+  create
+  defineProperties
+  defineProperty
+  entries
+  freeze
+  fromEntries
+  getOwnPropertyDescriptor
+  getOwnPropertyDescriptors
+  getOwnPropertyNames
+  getOwnPropertySymbols
+  getPrototypeOf
+  groupBy
+  hasOwn
+  is
+  isExtensible
+  isFrozen
+  isSealed
+  keys
+  length
+  name
+  preventExtensions
+  prototype
+  seal
+  setPrototypeOf
+  values
+global.Error:
+  captureStackTrace
+  isError
+  length
+  name
+  prepareStackTrace
+  prototype
+  stackTraceLimit
+global.Iterator:
+  concat
+  from
+  length
+  name
+  prototype
+  zip
+  zipKeyed
+global.Array:
+  Symbol(Symbol.species)
+  from
+  fromAsync
+  isArray
+  length
+  name
+  of
+  prototype
+global.Number:
+  EPSILON
+  MAX_SAFE_INTEGER
+  MAX_VALUE
+  MIN_SAFE_INTEGER
+  MIN_VALUE
+  NEGATIVE_INFINITY
+  NaN
+  POSITIVE_INFINITY
+  isFinite
+  isInteger
+  isNaN
+  isSafeInteger
+  length
+  name
+  parseFloat
+  parseInt
+  prototype
+global.String:
+  fromCharCode
+  fromCodePoint
+  length
+  name
+  prototype
+  raw
+global.Math:
+  E
+  LN10
+  LN2
+  LOG10E
+  LOG2E
+  PI
+  SQRT1_2
+  SQRT2
+  Symbol(Symbol.toStringTag)
+  abs
+  acos
+  acosh
+  asin
+  asinh
+  atan
+  atan2
+  atanh
+  cbrt
+  ceil
+  clz32
+  cos
+  cosh
+  exp
+  expm1
+  f16round
+  floor
+  fround
+  hypot
+  imul
+  log
+  log10
+  log1p
+  log2
+  max
+  min
+  pow
+  random
+  round
+  sign
+  sin
+  sinh
+  sqrt
+  sumPrecise
+  tan
+  tanh
+  trunc
+global.Reflect:
+  Symbol(Symbol.toStringTag)
+  apply
+  construct
+  defineProperty
+  deleteProperty
+  get
+  getOwnPropertyDescriptor
+  getPrototypeOf
+  has
+  isExtensible
+  ownKeys
+  preventExtensions
+  set
+  setPrototypeOf
+global.Symbol:
+  asyncDispose
+  asyncIterator
+  dispose
+  for
+  hasInstance
+  isConcatSpreadable
+  iterator
+  keyFor
+  length
+  match
+  matchAll
+  name
+  prototype
+  replace
+  search
+  species
+  split
+  toPrimitive
+  toStringTag
+  unscopables
+global.BigInt:
+  asIntN
+  asUintN
+  length
+  name
+  prototype
+global.Date:
+  UTC
+  length
+  name
+  now
+  parse
+  prototype
+global.RegExp:
+  Symbol(Symbol.species)
+  escape
+  length
+  name
+  prototype
+global.JSON:
+  Symbol(Symbol.toStringTag)
+  isRawJSON
+  parse
+  rawJSON
+  stringify
+global.Map:
+  Symbol(Symbol.species)
+  groupBy
+  length
+  name
+  prototype
+global.Set:
+  Symbol(Symbol.species)
+  length
+  name
+  prototype
+global.Promise:
+  Symbol(Symbol.species)
+  all
+  allSettled
+  any
+  length
+  name
+  prototype
+  race
+  reject
+  resolve
+  try
+  withResolvers
+global.DOMException:
+  ABORT_ERR
+  DATA_CLONE_ERR
+  DOMSTRING_SIZE_ERR
+  HIERARCHY_REQUEST_ERR
+  INDEX_SIZE_ERR
+  INUSE_ATTRIBUTE_ERR
+  INVALID_ACCESS_ERR
+  INVALID_CHARACTER_ERR
+  INVALID_MODIFICATION_ERR
+  INVALID_NODE_TYPE_ERR
+  INVALID_STATE_ERR
+  NAMESPACE_ERR
+  NETWORK_ERR
+  NOT_FOUND_ERR
+  NOT_SUPPORTED_ERR
+  NO_DATA_ALLOWED_ERR
+  NO_MODIFICATION_ALLOWED_ERR
+  QUOTA_EXCEEDED_ERR
+  SECURITY_ERR
+  SYNTAX_ERR
+  TIMEOUT_ERR
+  TYPE_MISMATCH_ERR
+  URL_MISMATCH_ERR
+  VALIDATION_ERR
+  WRONG_DOCUMENT_ERR
+  length
+  name
+  prototype
 global.document:
-global.performance: now
-global.[[Prototype]]: __defineGetter__ __defineSetter__ __lookupGetter__ __lookupSetter__ __proto__ constructor hasOwnProperty isPrototypeOf propertyIsEnumerable toLocaleString toString valueOf
-element.[[Prototype]]: constructor ownerSVGElement viewportElement
-classList.[[Prototype]]: add constructor contains item length remove toString toggle value
-style.[[Prototype]]: alignment-baseline alignmentBaseline background-color backgroundColor baseline-shift baselineShift clip-path clip-rule clipPath clipRule color color-interpolation color-interpolation-filters color-rendering colorInterpolation colorInterpolationFilters colorRendering constructor cssText cursor direction display dominant-baseline dominantBaseline fill fill-opacity fill-rule fillOpacity fillRule filter flood-color floodColor font font-family font-kerning font-optical-sizing font-size font-size-adjust font-stretch font-style font-synthesis-small-caps font-synthesis-style font-variant font-variation-settings font-weight fontFamily fontKerning fontOpticalSizing fontSize fontSizeAdjust fontStretch fontStyle fontSynthesisSmallCaps fontSynthesisStyle fontVariant fontVariationSettings fontWeight getPropertyPriority getPropertyValue glyph-orientation-vertical glyphOrientationVertical image-rendering imageRendering inline-size inlineSize isolation item length letter-spacing letterSpacing lighting-color lightingColor line-height lineHeight marker marker-end marker-mid marker-start markerEnd markerMid markerStart mask mask-clip mask-composite mask-image mask-mode mask-origin mask-position mask-repeat mask-size mask-type maskClip maskComposite maskImage maskMode maskOrigin maskPosition maskRepeat maskSize maskType mix-blend-mode mixBlendMode opacity overflow overflow-wrap overflowWrap paint-order paintOrder path-length pathLength pointer-events pointerEvents removeProperty setProperty shape-rendering shapeRendering stop-color stopColor stroke stroke-dasharray stroke-dashoffset stroke-linecap stroke-linejoin stroke-miterlimit stroke-opacity stroke-width strokeDasharray strokeDashoffset strokeLinecap strokeLinejoin strokeMiterlimit strokeOpacity strokeWidth text-anchor text-decoration text-decoration-color text-decoration-line text-decoration-style text-decoration-thickness text-indent text-orientation text-rendering text-transform textAnchor textDecoration textDecorationColor textDecorationLine textDecorationStyle textDecorationThickness textIndent textOrientation textRendering textTransform transform-box transform-origin transformBox transformOrigin unicode-bidi unicodeBidi vector-effect vectorEffect vertical-align verticalAlign visibility white-space whiteSpace word-spacing word-wrap wordSpacing wordWrap writing-mode writingMode
-event.[[Prototype]]: bubbles cancelable constructor currentTarget defaultPrevented eventPhase isTrusted preventDefault stopImmediatePropagation stopPropagation target type
-arrayIterator.[[Prototype]]: Symbol(Symbol.toStringTag) next
-mapIterator.[[Prototype]]: Symbol(Symbol.toStringTag) next
-setIterator.[[Prototype]]: Symbol(Symbol.toStringTag) next
-stringIterator.[[Prototype]]: Symbol(Symbol.toStringTag) next
-regExpIterator.[[Prototype]]: Symbol(Symbol.toStringTag) next
+global.performance:
+  now
+global.SVGLength:
+  SVG_LENGTHTYPE_CM
+  SVG_LENGTHTYPE_EMS
+  SVG_LENGTHTYPE_EXS
+  SVG_LENGTHTYPE_IN
+  SVG_LENGTHTYPE_MM
+  SVG_LENGTHTYPE_NUMBER
+  SVG_LENGTHTYPE_PC
+  SVG_LENGTHTYPE_PERCENTAGE
+  SVG_LENGTHTYPE_PT
+  SVG_LENGTHTYPE_PX
+  SVG_LENGTHTYPE_UNKNOWN
+  length
+  name
+  prototype
+global.URL:
+  canParse
+  length
+  name
+  parse
+  prototype
+global.[[Prototype]]:
+  __defineGetter__
+  __defineSetter__
+  __lookupGetter__
+  __lookupSetter__
+  __proto__
+  constructor
+  hasOwnProperty
+  isPrototypeOf
+  propertyIsEnumerable
+  toLocaleString
+  toString
+  valueOf
+element.[[Prototype]]:
+  constructor
+classList.[[Prototype]]:
+  add
+  constructor
+  contains
+  item
+  length
+  remove
+  replace
+  supports
+  toString
+  toggle
+  value
+style.[[Prototype]]:
+  alignment-baseline
+  alignmentBaseline
+  background-color
+  backgroundColor
+  baseline-shift
+  baselineShift
+  clip-path
+  clip-rule
+  clipPath
+  clipRule
+  color
+  color-interpolation
+  color-interpolation-filters
+  color-rendering
+  color-scheme
+  colorInterpolation
+  colorInterpolationFilters
+  colorRendering
+  colorScheme
+  constructor
+  cssText
+  cursor
+  direction
+  display
+  dominant-baseline
+  dominantBaseline
+  fill
+  fill-opacity
+  fill-rule
+  fillOpacity
+  fillRule
+  filter
+  flood-color
+  floodColor
+  font
+  font-family
+  font-kerning
+  font-optical-sizing
+  font-size
+  font-size-adjust
+  font-stretch
+  font-style
+  font-synthesis-small-caps
+  font-synthesis-style
+  font-variant
+  font-variation-settings
+  font-weight
+  fontFamily
+  fontKerning
+  fontOpticalSizing
+  fontSize
+  fontSizeAdjust
+  fontStretch
+  fontStyle
+  fontSynthesisSmallCaps
+  fontSynthesisStyle
+  fontVariant
+  fontVariationSettings
+  fontWeight
+  getPropertyPriority
+  getPropertyValue
+  glyph-orientation-vertical
+  glyphOrientationVertical
+  image-rendering
+  imageRendering
+  inline-size
+  inlineSize
+  isolation
+  item
+  length
+  letter-spacing
+  letterSpacing
+  lighting-color
+  lightingColor
+  line-height
+  lineHeight
+  marker
+  marker-end
+  marker-mid
+  marker-start
+  markerEnd
+  markerMid
+  markerStart
+  mask
+  mask-clip
+  mask-composite
+  mask-image
+  mask-mode
+  mask-origin
+  mask-position
+  mask-repeat
+  mask-size
+  mask-type
+  maskClip
+  maskComposite
+  maskImage
+  maskMode
+  maskOrigin
+  maskPosition
+  maskRepeat
+  maskSize
+  maskType
+  mix-blend-mode
+  mixBlendMode
+  opacity
+  overflow
+  overflow-wrap
+  overflowWrap
+  paint-order
+  paintOrder
+  path-length
+  pathLength
+  pointer-events
+  pointerEvents
+  removeProperty
+  setProperty
+  shape-rendering
+  shapeRendering
+  stop-color
+  stopColor
+  stroke
+  stroke-dasharray
+  stroke-dashoffset
+  stroke-linecap
+  stroke-linejoin
+  stroke-miterlimit
+  stroke-opacity
+  stroke-width
+  strokeDasharray
+  strokeDashoffset
+  strokeLinecap
+  strokeLinejoin
+  strokeMiterlimit
+  strokeOpacity
+  strokeWidth
+  text-anchor
+  text-decoration
+  text-decoration-color
+  text-decoration-line
+  text-decoration-style
+  text-decoration-thickness
+  text-indent
+  text-orientation
+  text-rendering
+  text-transform
+  textAnchor
+  textDecoration
+  textDecorationColor
+  textDecorationLine
+  textDecorationStyle
+  textDecorationThickness
+  textIndent
+  textOrientation
+  textRendering
+  textTransform
+  transform-box
+  transform-origin
+  transformBox
+  transformOrigin
+  unicode-bidi
+  unicodeBidi
+  vector-effect
+  vectorEffect
+  vertical-align
+  verticalAlign
+  visibility
+  white-space
+  whiteSpace
+  word-spacing
+  word-wrap
+  wordSpacing
+  wordWrap
+  writing-mode
+  writingMode
+event.[[Prototype]]:
+  bubbles
+  cancelable
+  constructor
+  currentTarget
+  defaultPrevented
+  eventPhase
+  isTrusted
+  preventDefault
+  stopImmediatePropagation
+  stopPropagation
+  target
+  type
+arrayIterator.[[Prototype]]:
+  Symbol(Symbol.toStringTag)
+  next
+mapIterator.[[Prototype]]:
+  Symbol(Symbol.toStringTag)
+  next
+setIterator.[[Prototype]]:
+  Symbol(Symbol.toStringTag)
+  next
+stringIterator.[[Prototype]]:
+  Symbol(Symbol.toStringTag)
+  next
+regExpIterator.[[Prototype]]:
+  Symbol(Symbol.toStringTag)
+  next
 generator.[[Prototype]]:
-asyncFunction.[[Prototype]]: Symbol(Symbol.toStringTag) constructor
+asyncFunction.[[Prototype]]:
+  Symbol(Symbol.toStringTag)
+  constructor
 asyncGenerator.[[Prototype]]:
-callSite.[[Prototype]]: Symbol(Symbol.toStringTag) getColumnNumber getFileName getFunction getFunctionName getLineNumber isConstructor isNative
-global.Object.[[Prototype]]: Symbol(Symbol.hasInstance) apply arguments bind call caller columnNumber constructor fileName length lineNumber name toString
-global.Error.prototype: constructor message name stack toString
-global.EvalError.prototype: constructor message name
-global.RangeError.prototype: constructor message name
-global.ReferenceError.prototype: constructor message name
-global.SyntaxError.prototype: constructor message name
-global.TypeError.prototype: constructor message name
-global.URIError.prototype: constructor message name
-global.InternalError.prototype: constructor message name
-global.AggregateError.prototype: constructor message name
-global.SuppressedError.prototype: constructor message name
-global.Iterator.prototype: Symbol(Symbol.dispose) Symbol(Symbol.iterator) Symbol(Symbol.toStringTag) chunks constructor drop every filter find flatMap forEach includes join map reduce some take toArray windows
-global.Array.prototype: Symbol(Symbol.iterator) Symbol(Symbol.unscopables) at concat constructor copyWithin entries every fill filter find findIndex findLast findLastIndex flat flatMap forEach includes indexOf join keys lastIndexOf length map pop push reduce reduceRight reverse shift slice some sort splice toLocaleString toReversed toSorted toSpliced toString unshift values with
-global.Number.prototype: constructor toExponential toFixed toLocaleString toPrecision toString valueOf
-global.Boolean.prototype: constructor toString valueOf
-global.String.prototype: Symbol(Symbol.iterator) anchor at big blink bold charAt charCodeAt codePointAt concat constructor endsWith fixed fontcolor fontsize includes indexOf isWellFormed italics lastIndexOf length link localeCompare match matchAll normalize padEnd padStart repeat replace replaceAll search slice small split startsWith strike sub substr substring sup toLocaleLowerCase toLocaleUpperCase toLowerCase toString toUpperCase toWellFormed trim trimEnd trimLeft trimRight trimStart valueOf
-global.Symbol.prototype: Symbol(Symbol.toPrimitive) Symbol(Symbol.toStringTag) constructor description toString valueOf
-global.DisposableStack.prototype: Symbol(Symbol.dispose) Symbol(Symbol.toStringTag) adopt constructor defer dispose disposed move use
-global.BigInt.prototype: Symbol(Symbol.toStringTag) constructor toString valueOf
-global.Date.prototype: Symbol(Symbol.toPrimitive) constructor getDate getDay getFullYear getHours getMilliseconds getMinutes getMonth getSeconds getTime getTimezoneOffset getUTCDate getUTCDay getUTCFullYear getUTCHours getUTCMilliseconds getUTCMinutes getUTCMonth getUTCSeconds getYear setDate setFullYear setHours setMilliseconds setMinutes setMonth setSeconds setTime setUTCDate setUTCFullYear setUTCHours setUTCMilliseconds setUTCMinutes setUTCMonth setUTCSeconds setYear toDateString toGMTString toISOString toJSON toLocaleDateString toLocaleString toLocaleTimeString toString toTimeString toUTCString valueOf
-global.RegExp.prototype: Symbol(Symbol.match) Symbol(Symbol.matchAll) Symbol(Symbol.replace) Symbol(Symbol.search) Symbol(Symbol.split) compile constructor dotAll exec flags global hasIndices ignoreCase multiline source sticky test toString unicode unicodeSets
-global.Map.prototype: Symbol(Symbol.iterator) Symbol(Symbol.toStringTag) clear constructor delete entries forEach get getOrInsert getOrInsertComputed has keys set size values
-global.Set.prototype: Symbol(Symbol.iterator) Symbol(Symbol.toStringTag) add clear constructor delete difference entries forEach has intersection isDisjointFrom isSubsetOf isSupersetOf keys size symmetricDifference union values
-global.WeakMap.prototype: Symbol(Symbol.toStringTag) constructor delete get getOrInsert getOrInsertComputed has set
-global.WeakSet.prototype: Symbol(Symbol.toStringTag) add constructor delete has
-global.Promise.prototype: Symbol(Symbol.toStringTag) catch constructor finally then
-global.AsyncDisposableStack.prototype: Symbol(Symbol.asyncDispose) Symbol(Symbol.toStringTag) adopt constructor defer disposeAsync disposed move use
-global.DOMException.prototype: ABORT_ERR DATA_CLONE_ERR DOMSTRING_SIZE_ERR HIERARCHY_REQUEST_ERR INDEX_SIZE_ERR INUSE_ATTRIBUTE_ERR INVALID_ACCESS_ERR INVALID_CHARACTER_ERR INVALID_MODIFICATION_ERR INVALID_NODE_TYPE_ERR INVALID_STATE_ERR NAMESPACE_ERR NETWORK_ERR NOT_FOUND_ERR NOT_SUPPORTED_ERR NO_DATA_ALLOWED_ERR NO_MODIFICATION_ALLOWED_ERR QUOTA_EXCEEDED_ERR SECURITY_ERR SYNTAX_ERR Symbol(Symbol.toStringTag) TIMEOUT_ERR TYPE_MISMATCH_ERR URL_MISMATCH_ERR VALIDATION_ERR WRONG_DOCUMENT_ERR code constructor message name
-global.EventTarget.prototype: addEventListener constructor dispatchEvent removeEventListener
-global.Node.prototype: constructor
-global.Element.prototype: appendChild children classList cloneNode closest constructor contains firstElementChild getAttribute getAttributeNS getAttributeNames getElementsByClassName getElementsByTagName getElementsByTagNameNS hasAttribute hasAttributeNS hasAttributes id insertBefore isConnected lastElementChild localName matches namespaceURI nextElementSibling nodeName nodeType ownerDocument parentElement parentNode prefix previousElementSibling querySelector querySelectorAll remove removeAttribute removeAttributeNS removeChild replaceChild setAttribute setAttributeNS style tagName textContent toggleAttribute
-global.Document.prototype: constructor createElementNS documentElement getElementById getElementsByClassName getElementsByTagName getElementsByTagNameNS nodeName nodeType querySelector querySelectorAll rootElement
-global.CustomEvent.prototype: constructor detail
-global.UIEvent.prototype: constructor detail
-global.MouseEvent.prototype: altKey button buttons clientX clientY constructor ctrlKey metaKey pageX pageY relatedTarget shiftKey x y
-global.PointerEvent.prototype: constructor isPrimary pointerId pointerType
-global.WheelEvent.prototype: constructor deltaMode deltaX deltaY
-global.FocusEvent.prototype: constructor relatedTarget
-generator.[[Prototype]].[[Prototype]]: Symbol(Symbol.toStringTag) constructor next return throw
-asyncGenerator.[[Prototype]].[[Prototype]]: Symbol(Symbol.toStringTag) constructor next return throw
-global.Iterator.zip.prototype: constructor
-global.Iterator.zipKeyed.prototype: constructor
-global.Array.prototype.Symbol(Symbol.unscopables): at copyWithin entries fill find findIndex findLast findLastIndex flat flatMap includes keys toReversed toSorted toSpliced values
-generator.[[Prototype]].[[Prototype]].constructor: Symbol(Symbol.toStringTag) constructor prototype
-asyncGenerator.[[Prototype]].[[Prototype]].constructor: Symbol(Symbol.toStringTag) constructor prototype
-asyncGenerator.[[Prototype]].[[Prototype]].[[Prototype]]: Symbol(Symbol.asyncDispose) Symbol(Symbol.asyncIterator)
+callSite.[[Prototype]]:
+  Symbol(Symbol.toStringTag)
+  getColumnNumber
+  getFileName
+  getFunction
+  getFunctionName
+  getLineNumber
+  isConstructor
+  isNative
+global.Object.[[Prototype]]:
+  Symbol(Symbol.hasInstance)
+  apply
+  arguments
+  bind
+  call
+  caller
+  columnNumber
+  constructor
+  fileName
+  length
+  lineNumber
+  name
+  toString
+global.Error.prototype:
+  constructor
+  message
+  name
+  stack
+  toString
+global.EvalError.prototype:
+  constructor
+  message
+  name
+global.RangeError.prototype:
+  constructor
+  message
+  name
+global.ReferenceError.prototype:
+  constructor
+  message
+  name
+global.SyntaxError.prototype:
+  constructor
+  message
+  name
+global.TypeError.prototype:
+  constructor
+  message
+  name
+global.URIError.prototype:
+  constructor
+  message
+  name
+global.InternalError.prototype:
+  constructor
+  message
+  name
+global.AggregateError.prototype:
+  constructor
+  message
+  name
+global.SuppressedError.prototype:
+  constructor
+  message
+  name
+global.Iterator.prototype:
+  Symbol(Symbol.dispose)
+  Symbol(Symbol.iterator)
+  Symbol(Symbol.toStringTag)
+  chunks
+  constructor
+  drop
+  every
+  filter
+  find
+  flatMap
+  forEach
+  includes
+  join
+  map
+  reduce
+  some
+  take
+  toArray
+  windows
+global.Array.prototype:
+  Symbol(Symbol.iterator)
+  Symbol(Symbol.unscopables)
+  at
+  concat
+  constructor
+  copyWithin
+  entries
+  every
+  fill
+  filter
+  find
+  findIndex
+  findLast
+  findLastIndex
+  flat
+  flatMap
+  forEach
+  includes
+  indexOf
+  join
+  keys
+  lastIndexOf
+  length
+  map
+  pop
+  push
+  reduce
+  reduceRight
+  reverse
+  shift
+  slice
+  some
+  sort
+  splice
+  toLocaleString
+  toReversed
+  toSorted
+  toSpliced
+  toString
+  unshift
+  values
+  with
+global.Number.prototype:
+  constructor
+  toExponential
+  toFixed
+  toLocaleString
+  toPrecision
+  toString
+  valueOf
+global.Boolean.prototype:
+  constructor
+  toString
+  valueOf
+global.String.prototype:
+  Symbol(Symbol.iterator)
+  anchor
+  at
+  big
+  blink
+  bold
+  charAt
+  charCodeAt
+  codePointAt
+  concat
+  constructor
+  endsWith
+  fixed
+  fontcolor
+  fontsize
+  includes
+  indexOf
+  isWellFormed
+  italics
+  lastIndexOf
+  length
+  link
+  localeCompare
+  match
+  matchAll
+  normalize
+  padEnd
+  padStart
+  repeat
+  replace
+  replaceAll
+  search
+  slice
+  small
+  split
+  startsWith
+  strike
+  sub
+  substr
+  substring
+  sup
+  toLocaleLowerCase
+  toLocaleUpperCase
+  toLowerCase
+  toString
+  toUpperCase
+  toWellFormed
+  trim
+  trimEnd
+  trimLeft
+  trimRight
+  trimStart
+  valueOf
+global.Symbol.prototype:
+  Symbol(Symbol.toPrimitive)
+  Symbol(Symbol.toStringTag)
+  constructor
+  description
+  toString
+  valueOf
+global.DisposableStack.prototype:
+  Symbol(Symbol.dispose)
+  Symbol(Symbol.toStringTag)
+  adopt
+  constructor
+  defer
+  dispose
+  disposed
+  move
+  use
+global.BigInt.prototype:
+  Symbol(Symbol.toStringTag)
+  constructor
+  toString
+  valueOf
+global.Date.prototype:
+  Symbol(Symbol.toPrimitive)
+  constructor
+  getDate
+  getDay
+  getFullYear
+  getHours
+  getMilliseconds
+  getMinutes
+  getMonth
+  getSeconds
+  getTime
+  getTimezoneOffset
+  getUTCDate
+  getUTCDay
+  getUTCFullYear
+  getUTCHours
+  getUTCMilliseconds
+  getUTCMinutes
+  getUTCMonth
+  getUTCSeconds
+  getYear
+  setDate
+  setFullYear
+  setHours
+  setMilliseconds
+  setMinutes
+  setMonth
+  setSeconds
+  setTime
+  setUTCDate
+  setUTCFullYear
+  setUTCHours
+  setUTCMilliseconds
+  setUTCMinutes
+  setUTCMonth
+  setUTCSeconds
+  setYear
+  toDateString
+  toGMTString
+  toISOString
+  toJSON
+  toLocaleDateString
+  toLocaleString
+  toLocaleTimeString
+  toString
+  toTimeString
+  toUTCString
+  valueOf
+global.RegExp.prototype:
+  Symbol(Symbol.match)
+  Symbol(Symbol.matchAll)
+  Symbol(Symbol.replace)
+  Symbol(Symbol.search)
+  Symbol(Symbol.split)
+  compile
+  constructor
+  dotAll
+  exec
+  flags
+  global
+  hasIndices
+  ignoreCase
+  multiline
+  source
+  sticky
+  test
+  toString
+  unicode
+  unicodeSets
+global.Map.prototype:
+  Symbol(Symbol.iterator)
+  Symbol(Symbol.toStringTag)
+  clear
+  constructor
+  delete
+  entries
+  forEach
+  get
+  getOrInsert
+  getOrInsertComputed
+  has
+  keys
+  set
+  size
+  values
+global.Set.prototype:
+  Symbol(Symbol.iterator)
+  Symbol(Symbol.toStringTag)
+  add
+  clear
+  constructor
+  delete
+  difference
+  entries
+  forEach
+  has
+  intersection
+  isDisjointFrom
+  isSubsetOf
+  isSupersetOf
+  keys
+  size
+  symmetricDifference
+  union
+  values
+global.WeakMap.prototype:
+  Symbol(Symbol.toStringTag)
+  constructor
+  delete
+  get
+  getOrInsert
+  getOrInsertComputed
+  has
+  set
+global.WeakSet.prototype:
+  Symbol(Symbol.toStringTag)
+  add
+  constructor
+  delete
+  has
+global.Promise.prototype:
+  Symbol(Symbol.toStringTag)
+  catch
+  constructor
+  finally
+  then
+global.AsyncDisposableStack.prototype:
+  Symbol(Symbol.asyncDispose)
+  Symbol(Symbol.toStringTag)
+  adopt
+  constructor
+  defer
+  disposeAsync
+  disposed
+  move
+  use
+global.DOMException.prototype:
+  ABORT_ERR
+  DATA_CLONE_ERR
+  DOMSTRING_SIZE_ERR
+  HIERARCHY_REQUEST_ERR
+  INDEX_SIZE_ERR
+  INUSE_ATTRIBUTE_ERR
+  INVALID_ACCESS_ERR
+  INVALID_CHARACTER_ERR
+  INVALID_MODIFICATION_ERR
+  INVALID_NODE_TYPE_ERR
+  INVALID_STATE_ERR
+  NAMESPACE_ERR
+  NETWORK_ERR
+  NOT_FOUND_ERR
+  NOT_SUPPORTED_ERR
+  NO_DATA_ALLOWED_ERR
+  NO_MODIFICATION_ALLOWED_ERR
+  QUOTA_EXCEEDED_ERR
+  SECURITY_ERR
+  SYNTAX_ERR
+  Symbol(Symbol.toStringTag)
+  TIMEOUT_ERR
+  TYPE_MISMATCH_ERR
+  URL_MISMATCH_ERR
+  VALIDATION_ERR
+  WRONG_DOCUMENT_ERR
+  code
+  constructor
+  message
+  name
+global.EventTarget.prototype:
+  addEventListener
+  constructor
+  dispatchEvent
+  removeEventListener
+global.Node.prototype:
+  constructor
+global.Element.prototype:
+  appendChild
+  children
+  classList
+  cloneNode
+  closest
+  constructor
+  contains
+  firstElementChild
+  getAttribute
+  getAttributeNS
+  getAttributeNames
+  getElementsByClassName
+  getElementsByTagName
+  getElementsByTagNameNS
+  hasAttribute
+  hasAttributeNS
+  hasAttributes
+  id
+  insertBefore
+  isConnected
+  lastElementChild
+  localName
+  matches
+  namespaceURI
+  nextElementSibling
+  nodeName
+  nodeType
+  ownerDocument
+  parentElement
+  parentNode
+  prefix
+  previousElementSibling
+  querySelector
+  querySelectorAll
+  remove
+  removeAttribute
+  removeAttributeNS
+  removeChild
+  replaceChild
+  setAttribute
+  setAttributeNS
+  style
+  tagName
+  textContent
+  toggleAttribute
+global.SVGElement.prototype:
+  className
+  constructor
+  ownerSVGElement
+  viewportElement
+global.Document.prototype:
+  constructor
+  createElementNS
+  documentElement
+  getElementById
+  getElementsByClassName
+  getElementsByTagName
+  getElementsByTagNameNS
+  nodeName
+  nodeType
+  querySelector
+  querySelectorAll
+  rootElement
+global.CustomEvent.prototype:
+  constructor
+  detail
+global.UIEvent.prototype:
+  constructor
+  detail
+global.MouseEvent.prototype:
+  altKey
+  button
+  buttons
+  clientX
+  clientY
+  constructor
+  ctrlKey
+  metaKey
+  pageX
+  pageY
+  relatedTarget
+  shiftKey
+  x
+  y
+global.PointerEvent.prototype:
+  constructor
+  isPrimary
+  pointerId
+  pointerType
+global.WheelEvent.prototype:
+  constructor
+  deltaMode
+  deltaX
+  deltaY
+global.FocusEvent.prototype:
+  constructor
+  relatedTarget
+global.SVGAnimatedString.prototype:
+  animVal
+  baseVal
+  constructor
+global.SVGAnimatedNumber.prototype:
+  animVal
+  baseVal
+  constructor
+global.SVGAnimatedRect.prototype:
+  animVal
+  baseVal
+  constructor
+global.SVGRect.prototype:
+  constructor
+  height
+  width
+  x
+  y
+global.SVGAnimatedLength.prototype:
+  animVal
+  baseVal
+  constructor
+global.SVGLength.prototype:
+  SVG_LENGTHTYPE_CM
+  SVG_LENGTHTYPE_EMS
+  SVG_LENGTHTYPE_EXS
+  SVG_LENGTHTYPE_IN
+  SVG_LENGTHTYPE_MM
+  SVG_LENGTHTYPE_NUMBER
+  SVG_LENGTHTYPE_PC
+  SVG_LENGTHTYPE_PERCENTAGE
+  SVG_LENGTHTYPE_PT
+  SVG_LENGTHTYPE_PX
+  SVG_LENGTHTYPE_UNKNOWN
+  constructor
+  convertToSpecifiedUnits
+  newValueSpecifiedUnits
+  unitType
+  value
+  valueAsString
+  valueInSpecifiedUnits
+global.SVGGraphicsElement.prototype:
+  constructor
+global.SVGGeometryElement.prototype:
+  constructor
+  pathLength
+global.SVGTextContentElement.prototype:
+  constructor
+  textLength
+global.SVGTextPositioningElement.prototype:
+  constructor
+global.SVGGradientElement.prototype:
+  constructor
+  href
+global.SVGAnimationElement.prototype:
+  constructor
+global.SVGComponentTransferFunctionElement.prototype:
+  constructor
+global.SVGAElement.prototype:
+  constructor
+  hash
+  host
+  hostname
+  href
+  hreflang
+  origin
+  password
+  pathname
+  port
+  protocol
+  rel
+  relList
+  search
+  target
+  type
+  username
+global.SVGAnimateElement.prototype:
+  constructor
+global.SVGAnimateMotionElement.prototype:
+  constructor
+global.SVGAnimateTransformElement.prototype:
+  constructor
+global.SVGCircleElement.prototype:
+  constructor
+  cx
+  cy
+  r
+global.SVGClipPathElement.prototype:
+  constructor
+global.SVGDefsElement.prototype:
+  constructor
+global.SVGDescElement.prototype:
+  constructor
+global.SVGEllipseElement.prototype:
+  constructor
+  cx
+  cy
+  rx
+  ry
+global.SVGFEBlendElement.prototype:
+  constructor
+  height
+  width
+  x
+  y
+global.SVGFEColorMatrixElement.prototype:
+  constructor
+  height
+  width
+  x
+  y
+global.SVGFEComponentTransferElement.prototype:
+  constructor
+  height
+  width
+  x
+  y
+global.SVGFECompositeElement.prototype:
+  constructor
+  height
+  width
+  x
+  y
+global.SVGFEConvolveMatrixElement.prototype:
+  constructor
+  height
+  width
+  x
+  y
+global.SVGFEDiffuseLightingElement.prototype:
+  constructor
+  height
+  width
+  x
+  y
+global.SVGFEDisplacementMapElement.prototype:
+  constructor
+  height
+  width
+  x
+  y
+global.SVGFEDistantLightElement.prototype:
+  constructor
+global.SVGFEDropShadowElement.prototype:
+  constructor
+  height
+  width
+  x
+  y
+global.SVGFEFloodElement.prototype:
+  constructor
+  height
+  width
+  x
+  y
+global.SVGFEFuncAElement.prototype:
+  constructor
+global.SVGFEFuncBElement.prototype:
+  constructor
+global.SVGFEFuncGElement.prototype:
+  constructor
+global.SVGFEFuncRElement.prototype:
+  constructor
+global.SVGFEGaussianBlurElement.prototype:
+  constructor
+  height
+  width
+  x
+  y
+global.SVGFEImageElement.prototype:
+  constructor
+  height
+  href
+  width
+  x
+  y
+global.SVGFEMergeElement.prototype:
+  constructor
+  height
+  width
+  x
+  y
+global.SVGFEMergeNodeElement.prototype:
+  constructor
+global.SVGFEMorphologyElement.prototype:
+  constructor
+  height
+  width
+  x
+  y
+global.SVGFEOffsetElement.prototype:
+  constructor
+  height
+  width
+  x
+  y
+global.SVGFEPointLightElement.prototype:
+  constructor
+global.SVGFESpecularLightingElement.prototype:
+  constructor
+  height
+  width
+  x
+  y
+global.SVGFESpotLightElement.prototype:
+  constructor
+global.SVGFETileElement.prototype:
+  constructor
+  height
+  width
+  x
+  y
+global.SVGFETurbulenceElement.prototype:
+  constructor
+  height
+  width
+  x
+  y
+global.SVGFilterElement.prototype:
+  constructor
+  height
+  href
+  width
+  x
+  y
+global.SVGForeignObjectElement.prototype:
+  constructor
+  height
+  width
+  x
+  y
+global.SVGGElement.prototype:
+  constructor
+global.SVGImageElement.prototype:
+  constructor
+  height
+  href
+  width
+  x
+  y
+global.SVGLineElement.prototype:
+  constructor
+  x1
+  x2
+  y1
+  y2
+global.SVGLinearGradientElement.prototype:
+  constructor
+  x1
+  x2
+  y1
+  y2
+global.SVGMPathElement.prototype:
+  constructor
+  href
+global.SVGMarkerElement.prototype:
+  constructor
+  markerHeight
+  markerWidth
+  refX
+  refY
+  viewBox
+global.SVGMaskElement.prototype:
+  constructor
+  height
+  width
+  x
+  y
+global.SVGMetadataElement.prototype:
+  constructor
+global.SVGPathElement.prototype:
+  constructor
+global.SVGPatternElement.prototype:
+  constructor
+  height
+  href
+  viewBox
+  width
+  x
+  y
+global.SVGPolygonElement.prototype:
+  constructor
+global.SVGPolylineElement.prototype:
+  constructor
+global.SVGRadialGradientElement.prototype:
+  constructor
+  cx
+  cy
+  fr
+  fx
+  fy
+  r
+global.SVGRectElement.prototype:
+  constructor
+  height
+  rx
+  ry
+  width
+  x
+  y
+global.SVGSVGElement.prototype:
+  constructor
+  height
+  viewBox
+  width
+  x
+  y
+global.SVGScriptElement.prototype:
+  constructor
+  href
+global.SVGSetElement.prototype:
+  constructor
+global.SVGStopElement.prototype:
+  constructor
+global.SVGStyleElement.prototype:
+  constructor
+global.SVGSwitchElement.prototype:
+  constructor
+global.SVGSymbolElement.prototype:
+  constructor
+  viewBox
+global.SVGTSpanElement.prototype:
+  constructor
+global.SVGTextPathElement.prototype:
+  constructor
+  href
+  startOffset
+global.SVGTitleElement.prototype:
+  constructor
+global.SVGUseElement.prototype:
+  constructor
+  height
+  href
+  width
+  x
+  y
+global.SVGViewElement.prototype:
+  constructor
+  viewBox
+global.URL.prototype:
+  constructor
+  hash
+  host
+  hostname
+  href
+  origin
+  password
+  pathname
+  port
+  protocol
+  search
+  toJSON
+  toString
+  username
+generator.[[Prototype]].[[Prototype]]:
+  Symbol(Symbol.toStringTag)
+  constructor
+  next
+  return
+  throw
+asyncGenerator.[[Prototype]].[[Prototype]]:
+  Symbol(Symbol.toStringTag)
+  constructor
+  next
+  return
+  throw
+global.Iterator.zip.prototype:
+  constructor
+global.Iterator.zipKeyed.prototype:
+  constructor
+global.Array.prototype.Symbol(Symbol.unscopables):
+  at
+  copyWithin
+  entries
+  fill
+  find
+  findIndex
+  findLast
+  findLastIndex
+  flat
+  flatMap
+  includes
+  keys
+  toReversed
+  toSorted
+  toSpliced
+  values
+generator.[[Prototype]].[[Prototype]].constructor:
+  Symbol(Symbol.toStringTag)
+  constructor
+  prototype
+asyncGenerator.[[Prototype]].[[Prototype]].constructor:
+  Symbol(Symbol.toStringTag)
+  constructor
+  prototype
+asyncGenerator.[[Prototype]].[[Prototype]].[[Prototype]]:
+  Symbol(Symbol.asyncDispose)
+  Symbol(Symbol.asyncIterator)

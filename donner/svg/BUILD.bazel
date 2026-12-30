@@ -42,6 +42,7 @@ _SVG_ELEMENT_FASTBUILD_COPTS = select({
 donner_cc_library(
     name = "svg_element_impl",
     srcs = [
+        "AttributeTokenList.cc",
         "ComponentCopy.h",
         "ComputedGeometryQuery.cc",
         "ComputedGeometryQuery.h",
@@ -119,6 +120,7 @@ donner_cc_library(
     ],
     hdrs = [
         "AllSVGElements.h",
+        "AttributeTokenList.h",
         "DocumentScriptHost.h",
         "DocumentState.h",
         "DomEvent.h",
@@ -251,6 +253,7 @@ donner_cc_library(
         "//donner/svg/renderer:pixel_format_utils",
         "//donner/svg/renderer:renderer_image",
         "//donner/svg/renderer:rendering_context_headers",
+        "//donner/svg/resources:cursor_loader",
         "//donner/svg/resources:font_catalog_types",
         "//donner/svg/resources:resource_loader_interface",
         "//donner/svg/resources:sandboxed_file_resource_loader",

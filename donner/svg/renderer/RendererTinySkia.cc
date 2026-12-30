@@ -2345,6 +2345,11 @@ void RendererTinySkia::endFrame() {
   if (!surfaceStack_.empty() && verbose_) {
     std::cerr << "RendererTinySkia: unbalanced surface stack at endFrame\n";
   }
+  if (skipsLaterDraws()) {
+    // INVARIANT: The frame of an offscreen instance that lost a draw counts as refused. A filter
+    // image outlives the frame that closed the limit.
+    cssMaskWorkBudget_->recordRefusal();
+  }
 
   surfaceStack_.clear();
   filterLayerStack_.clear();
@@ -3326,9 +3331,13 @@ void RendererTinySkia::popMask() {
   compositePixmap(frame.pixmap, 1.0);
 }
 
+bool RendererTinySkia::skipsLaterDraws() const {
+  return drawBudget_->rejected() || textMaterializationBudget_->rejected() ||
+         clipMaskAllocationRejected_;
+}
+
 bool RendererTinySkia::lostMaskCoverage(std::uint64_t refusalsBefore) const {
-  return cssMaskWorkBudget_->refusals != refusalsBefore || drawBudget_->rejected() ||
-         textMaterializationBudget_->rejected() || clipMaskAllocationRejected_;
+  return cssMaskWorkBudget_->refusals != refusalsBefore || skipsLaterDraws();
 }
 
 bool RendererTinySkia::reserveSurfaces(int width, int height, std::size_t surfaceCount) {
@@ -4268,6 +4277,7 @@ void RendererTinySkia::drawText(Registry& registry, const components::ComputedTe
   TextDrawGeometry drawGeometry = PrepareTextDrawGeometry(registry, text, params, textEngine);
   std::vector<TextRun>& runs = drawGeometry.runs;
   const Box2d& textBounds = drawGeometry.elementBounds;
+  RecordRefusedText(*this, drawGeometry, text, params.spanEffectOwner);
 
   (void)admitTextGlyphBatch(runs, TextMayStroke(text, paint_.stroke));
   if (currentPixmap().width() == 0 || currentPixmap().height() == 0) {
@@ -4461,6 +4471,7 @@ void RendererTinySkia::drawText(Registry& registry, const components::ComputedTe
       ++frameCounters_.textGlyphMaterializations;
       const GlyphFaceScale face = ResolveGlyphFace(textEngine, run, glyph, scale, isBitmapFont);
 
+      PaintLossScope colorGlyphLosses(*cssMaskWorkBudget_, spanOpacity > 0.0);
       const TinyColorGlyphResult colorResult = PrepareTinyColorGlyph(
           *this, registry, fontManager, textEngine, run, glyph, face, spanFontSizePx, glyphIndex,
           deviceFromLocalTransform_, svgGlyphContext, *textMaterializationBudget_, *drawBudget_,
@@ -4473,6 +4484,7 @@ void RendererTinySkia::drawText(Registry& registry, const components::ComputedTe
             return admitPlacedGlyph(hasComplexity, layerPath);
           },
           colorGlyphs);
+      colorGlyphLosses.end();
       if (colorResult == TinyColorGlyphResult::Aborted) {
         return;
       }

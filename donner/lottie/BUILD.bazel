@@ -1,0 +1,157 @@
+load("@bazel_skylib//rules:common_settings.bzl", "bool_flag")
+load("//build_defs:dep_audit.bzl", "configured_dependency_audit_test")
+load("//build_defs:rules.bzl", "donner_cc_fuzzer", "donner_cc_library", "donner_cc_test")
+load("//tools/rust_boundary:dependency_audit.bzl", "no_rust_dependency_audit_test")
+
+# Opt-in Lottie playback and parsing library. Default off so Donner Tiny and default builds keep
+# their binary-size budgets unchanged.
+bool_flag(
+    name = "lottie",
+    build_setting_default = False,
+    visibility = ["//visibility:public"],
+)
+
+config_setting(
+    name = "lottie_enabled",
+    flag_values = {":lottie": "true"},
+    visibility = ["//visibility:public"],
+)
+
+donner_cc_library(
+    name = "json_parser",
+    srcs = ["JsonParser.cc"],
+    hdrs = [
+        "JsonParser.h",
+        "JsonValue.h",
+    ],
+    implementation_deps = [
+        "//donner/base/parser",
+    ],
+    visibility = ["//donner/lottie:__subpackages__"],
+    deps = [
+        "//donner/base",
+    ],
+)
+
+donner_cc_library(
+    name = "dot_lottie",
+    srcs = ["DotLottie.cc"],
+    hdrs = ["DotLottie.h"],
+    implementation_deps = [
+        ":json_parser",
+        "@zlib",
+    ],
+    visibility = ["//donner/lottie:__subpackages__"],
+    deps = [
+        "//donner/base",
+    ],
+)
+
+donner_cc_library(
+    name = "lottie_core",
+    srcs = [
+        "LottieAnimation.cc",
+        "LottieParser.cc",
+        "LottieParser.h",
+        "LottiePlayer.cc",
+    ],
+    hdrs = [
+        "LottieAnimation.h",
+        "LottieError.h",
+        "LottieLimits.h",
+        "LottiePlayer.h",
+    ],
+    implementation_deps = [
+        ":dot_lottie",
+        ":json_parser",
+        ":lottie_internal",
+        "//donner/svg/renderer:renderer_interface",
+    ],
+    visibility = ["//visibility:public"],
+    deps = [
+        "//donner/base",
+    ],
+)
+
+donner_cc_library(
+    name = "lottie_internal",
+    hdrs = ["LottieTypes.h"],
+    visibility = ["//donner/lottie:__subpackages__"],
+    deps = [
+        "//donner/base",
+    ],
+)
+
+alias(
+    name = "lottie_lib",
+    actual = ":lottie_core",
+    visibility = ["//visibility:public"],
+)
+
+donner_cc_test(
+    name = "json_parser_tests",
+    srcs = ["tests/JsonParser_tests.cc"],
+    deps = [
+        ":json_parser",
+        "@com_google_gtest//:gtest_main",
+    ],
+)
+
+donner_cc_test(
+    name = "dot_lottie_tests",
+    srcs = ["tests/DotLottie_tests.cc"],
+    deps = [
+        ":dot_lottie",
+        "@com_google_gtest//:gtest_main",
+        "@zlib",
+    ],
+)
+
+donner_cc_test(
+    name = "lottie_tests",
+    srcs = ["tests/Lottie_tests.cc"],
+    opens_gpu_device = True,
+    variants = ["geode"],
+    deps = [
+        ":lottie_core",
+        "//donner/editor/tests:bitmap_golden_compare",
+        "//donner/svg/renderer:renderer_interface",
+        "//donner/svg/renderer/tests:renderer_test_backend",
+        "@com_google_gtest//:gtest_main",
+        "@zlib",
+    ],
+)
+
+donner_cc_fuzzer(
+    name = "lottie_structured_fuzzer",
+    srcs = ["tests/Lottie_structured_fuzzer.cc"],
+    corpus = "tests/lottie_structured_corpus",
+    deps = [
+        ":lottie_core",
+        "//donner/svg/renderer:renderer_interface",
+    ],
+)
+
+configured_dependency_audit_test(
+    name = "lottie_public_api_audit_test",
+    size = "small",
+    forbidden = [
+        "//donner/svg:svg",
+        "//donner/svg:svg_core",
+        "//donner/svg:svg_element_impl",
+    ],
+    forbidden_packages = ["//donner/script"],
+    required = [
+        "//donner/base",
+    ],
+    target = ":lottie_core",
+)
+
+no_rust_dependency_audit_test(
+    name = "lottie_no_rust_dependency_audit_test",
+    size = "small",
+    required = [
+        "//donner/base",
+    ],
+    target = ":lottie_core",
+)

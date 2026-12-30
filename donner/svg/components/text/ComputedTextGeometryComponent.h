@@ -37,6 +37,8 @@ struct ComputedTextGeometryComponent {
   uint64_t hostFontKey = 0;
   uint64_t bitmapGlyphDecodeRevision = 0;  ///< Observed bitmap decode outcomes used by geometry.
   bool retryAfterTextPathWorkRejection = false;  ///< Retry in a fresh preparation/query epoch.
+  /// Whether a limit removed the whole text. A removed part is noted in \ref TextRun::refused.
+  bool layoutRefused = false;
   /**
    * Outline geometry for a single rendered glyph.
    */
@@ -89,6 +91,9 @@ struct ComputedTextGeometryComponent {
   std::unordered_map<entt::entity, Box2d> objectBoundsByEntity;
   ///< Glyph-cell bounds by text content entity subtree, built once per text root.
 
+  /// Index of the first layout run in the subtree of each text content entity.
+  std::unordered_map<entt::entity, std::size_t> firstRunByEntity;
+
   /// Style of each layout run that a `::first-line` or `::first-letter` rule changed, or null for
   /// a run with the style of its source element. Empty if the text has no such rule.
   std::vector<std::shared_ptr<const PropertyRegistry>> pseudoStyleByRun;
@@ -123,6 +128,14 @@ struct ComputedTextGeometryComponent {
   /// Bounds of each character cell in runs on a path with `method="stretch"`, indexed by run and
   /// then by glyph. Other runs have no entries. A glyph without a cell on the path has no bounds.
   std::vector<std::vector<std::optional<Box2d>>> stretchedCellBounds;
+
+  /// Bounds of the areas in which the characters receive pointer events, or `std::nullopt` if there
+  /// are none. These are the character cells with their added `letter-spacing` and `word-spacing`.
+  std::optional<Box2d> characterHitBounds;
+
+  /// The part of \ref characterHitBounds that belongs to the glyphs of each run. Runs at the end
+  /// without text can be missing.
+  std::vector<std::optional<Box2d>> characterHitBoundsByRun;
 };
 
 }  // namespace donner::svg::components

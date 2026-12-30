@@ -255,6 +255,64 @@ TEST(SVGPathElementTests, CssPathDataCascadeOrderAndInvalidFallback) {
               ComputedSplineIsEmpty());
 }
 
+TEST(SVGPathElementTests, PathFunctionInCss) {
+  const auto line = [](Vector2d start, Vector2d end) {
+    return ComputedSplineIs(PointsAndCommandsAre(
+        ElementsAre(start, end),
+        ElementsAre(Command{CommandType::MoveTo, 0}, Command{CommandType::LineTo, 1})));
+  };
+  const auto fromStyle = line(Vector2d(7, 7), Vector2d(9, 9));
+  const auto fromAttribute = line(Vector2d(0, 0), Vector2d(5, 5));
+
+  for (const std::string_view style : {
+           R"(d: path('M 7 7 L 9 9'))",
+           R"(d: 'M 7 7 L 9 9')",
+           R"(d: path('M 7 7 L 9 9'); d: path('M 1 1 L 2 2 X'))",
+           R"(d: path('M 7 7 L 9 9'); d: path(evenodd, 'M 1 1 L 2 2'))",
+           R"(d: 'M 7 7 L 9 9'; d: path())",
+           R"(--p: path('M 7 7 L 9 9'); d: var(--p))",
+           R"(--p: 'M 7 7 L 9 9'; d: path(var(--p)))",
+       }) {
+    SCOPED_TRACE(style);
+    EXPECT_THAT(instantiateSubtreeElementAs<SVGPathElement>(R"(<path d="M 0 0 L 5 5" style=")" +
+                                                            std::string(style) + R"(" />)"),
+                fromStyle);
+  }
+  for (const std::string_view style : {
+           R"(d: path('M 1 1 L 2 2 X'))",
+           R"(d: path('X'))",
+           R"(d: path())",
+           R"(d: path('M 1 1 L 2 2', 'M 1 1'))",
+       }) {
+    SCOPED_TRACE(style);
+    EXPECT_THAT(instantiateSubtreeElementAs<SVGPathElement>(R"(<path d="M 0 0 L 5 5" style=")" +
+                                                            std::string(style) + R"(" />)"),
+                fromAttribute);
+  }
+  // A failed substitution does not bring the attribute back.
+  for (const std::string_view style : {
+           R"(d: path(''))",
+           R"(d: none)",
+           R"(--p: path('M 1 1 L 2 2 X'); d: var(--p))",
+           R"(--p: 'M 1 1 L 2 2 X'; d: path(var(--p)))",
+       }) {
+    SCOPED_TRACE(style);
+    EXPECT_THAT(instantiateSubtreeElementAs<SVGPathElement>(R"(<path d="M 0 0 L 5 5" style=")" +
+                                                            std::string(style) + R"(" />)"),
+                ComputedSplineIsEmpty());
+  }
+}
+
+// The attribute holds plain path data.
+TEST(SVGPathElementTests, PathFunctionInTheAttributeIsInvalid) {
+  EXPECT_THAT(
+      instantiateSubtreeElementAs<SVGPathElement>(R"svg(<path d="path('M 7 7 L 9 9')" />)svg"),
+      ComputedSplineIsEmpty());
+  EXPECT_THAT(instantiateSubtreeElementAs<SVGPathElement>(
+                  R"svg(<path style="--p: path('M 7 7 L 9 9')" d="var(--p)" />)svg"),
+              ComputedSplineIsEmpty());
+}
+
 TEST(SVGPathElementTests, PathSegmentAtLength) {
   auto path = instantiateSubtreeElementAs<SVGPathElement>(
       R"(<path d="M 0 0 h 100 v 100 Q 50 50 0 100" pathLength="1"/>)");

@@ -33,6 +33,7 @@ using css::Token;
 
 using testing::Contains;
 using testing::Eq;
+using testing::Ge;
 using testing::Ne;
 using testing::Optional;
 
@@ -1161,6 +1162,20 @@ TEST(PropertyRegistry, FontStyleObliqueAngleIsPartOfTheDeclarationKey) {
   EXPECT_THAT(second.localDeclarationKey(), Ne(first.localDeclarationKey()));
   EXPECT_THAT(first, Eq(parse("oblique 10deg")));
   EXPECT_THAT(first, Ne(second));
+}
+
+TEST(PropertyRegistry, LocalDeclarationKeyIncludesTheSystemColor) {
+  const auto parse = [](std::string_view style) {
+    PropertyRegistry registry;
+    registry.parseStyle(style);
+    return registry;
+  };
+  const PropertyRegistry keyword = parse("fill: canvastext");
+  const PropertyRegistry plain = parse("fill: black");
+  ASSERT_THAT(keyword.localDeclarationKey(), Optional(testing::_));
+  EXPECT_THAT(parse("fill: CanvasText").localDeclarationKey(), Eq(keyword.localDeclarationKey()));
+  EXPECT_THAT(plain.localDeclarationKey(), Ne(keyword.localDeclarationKey()));
+  EXPECT_THAT(plain, Ne(keyword));
 }
 
 TEST(PropertyRegistry, FontVariationSettingsParseCascadeAndCanonicalize) {
@@ -2854,6 +2869,57 @@ TEST(PropertyRegistry, ComplexPropertyBytesChargesCursorImages) {
             imageCapacity * sizeof(CursorImage) + optionCapacity * sizeof(CursorImageSetOption));
 }
 
+// CSS Shapes 1 section 3.1: data that does not follow the path grammar makes `path()` invalid.
+TEST(PropertyRegistry, PathDataPropertyGrammar) {
+  const auto supports = [](std::string_view value) {
+    return PropertyRegistry::supportsDeclaration(
+        css::CSS::ParseStyleAttribute("d: " + std::string(value)).at(0));
+  };
+  for (const std::string_view valid : {
+           R"(path("M1 2H3V4Z"))",
+           R"(PATH('M1 2H3V4Z'))",
+           R"(path( "m1,2 h3 v4 z" ))",
+           R"(path(/**/"M1 2H3V4Z"/**/))",
+           R"(path("M1 2H3V4Z")",
+           R"(path("M1 2"))",
+           R"(path(""))",
+           R"(path(" "))",
+           R"("M1 2H3V4Z")",
+           R"("M1 2H3V4Z X")",
+           "none",
+           "NONE",
+           "initial",
+       }) {
+    EXPECT_TRUE(supports(valid)) << valid;
+  }
+  for (const std::string_view invalid : {
+           "path()",
+           "path(M1 2H3V4Z)",
+           "path(none)",
+           R"(path(nonzero, "M1 2H3V4Z"))",
+           R"(path(evenodd, "M1 2H3V4Z"))",
+           R"(path(evenodd "M1 2H3V4Z"))",
+           R"(path("M1 2H3V4Z", "M0 0H9"))",
+           R"(path("M1 2H3V4Z" "M0 0H9"))",
+           R"(path("M1 2H3V4Z",))",
+           R"(path(url("M1 2H3V4Z")))",
+           R"(path("M1 2H3V4Z") none)",
+           R"(path("M1 2H3V4Z") path("M1 2H3V4Z"))",
+           R"(path("M1 2H3V4Z"), none)",
+           R"(path("M1 2H3V4Z X"))",
+           R"(path("M1 2H3V4Z L 5"))",
+           R"(path("M1 2H3V4Z M"))",
+           R"(path("M1 2H3V4Z,"))",
+           R"(path("M1 2A5 5 0 2 1 3 3"))",
+           R"(path("X"))",
+           R"(path("1 2"))",
+           R"(path("L1 2"))",
+           R"(shape("M1 2H3V4Z"))",
+       }) {
+    EXPECT_FALSE(supports(invalid)) << invalid;
+  }
+}
+
 TEST(PropertyRegistry, SupportsRenderingHintsWithValidValues) {
   const auto supports = [](std::string_view style) {
     return PropertyRegistry::supportsDeclaration(css::CSS::ParseStyleAttribute(style).at(0));
@@ -2865,6 +2931,88 @@ TEST(PropertyRegistry, SupportsRenderingHintsWithValidValues) {
   EXPECT_FALSE(supports("glyph-orientation-horizontal: 0deg")) << "accepted without being parsed";
 }
 
+TEST(PropertyRegistry, SupportsColorSchemeValues) {
+  const auto supports = [](std::string_view value) {
+    return PropertyRegistry::supportsDeclaration(
+        css::CSS::ParseStyleAttribute("color-scheme: " + std::string(value)).at(0));
+  };
+  for (const std::string_view value :
+       {"normal", "light", "dark", "light dark", "dark light", "DARK", "only light", "light only",
+        "only light dark", "light dark only", "sepia", "none", "--x", "light sepia dark",
+        "light light", "inherit", "initial", "unset", "var(--x)"}) {
+    EXPECT_TRUE(supports(value)) << value;
+  }
+  for (const std::string_view value : {"only",
+                                       "only only",
+                                       "only normal",
+                                       "normal only",
+                                       "normal dark",
+                                       "light normal",
+                                       "light only dark",
+                                       "only light only",
+                                       "light, dark",
+                                       "light default",
+                                       "default",
+                                       "light inherit",
+                                       "light initial",
+                                       "light unset",
+                                       "light revert",
+                                       "light revert-layer",
+                                       "5",
+                                       "\"dark\"",
+                                       "light 5",
+                                       "light / dark"}) {
+    EXPECT_FALSE(supports(value)) << value;
+  }
+  EXPECT_FALSE(PropertyRegistry::isPresentationAttributeName("color-scheme"));
+}
+
+TEST(PropertyRegistry, ColorSchemeKeepsItsNamesAndInherits) {
+  PropertyRegistry parent;
+  EXPECT_THAT(parent.colorScheme.get(), Optional(ToStringIs("normal")));
+  const std::pair<const char*, const char*> cases[] = {
+      {"dark light", "dark light"},
+      {"only Dark", "dark only"},
+      {"light sepia only", "light sepia only"},
+      {"NORMAL", "normal"},
+      {"dark", "dark"},
+  };
+  for (const auto& [value, expected] : cases) {
+    SCOPED_TRACE(value);
+    parent.parseStyle(std::string("color-scheme: ") + value);
+    EXPECT_THAT(parent.colorScheme.get(), Optional(ToStringIs(expected)));
+  }
+  parent.parseStyle("color-scheme: light only dark");
+  EXPECT_THAT(parent.colorScheme.get(), Optional(ToStringIs("dark"))) << "invalid, so ignored";
+
+  EXPECT_THAT(PropertyRegistry().inheritFrom(parent).colorScheme.get(),
+              Optional(ToStringIs("dark")));
+  PropertyRegistry child;
+  child.parseStyle("color-scheme: initial");
+  EXPECT_THAT(child.inheritFrom(parent).colorScheme.get(), Optional(ToStringIs("normal")));
+}
+
+TEST(PropertyRegistry, ColorSchemeIsPartOfTheStyleKeyAndSize) {
+  const auto parse = [](std::string_view style) {
+    PropertyRegistry registry;
+    registry.parseStyle(style);
+    return registry;
+  };
+  const PropertyRegistry light = parse("color-scheme: light");
+  ASSERT_THAT(light.localDeclarationKey(), Optional(testing::_));
+  EXPECT_THAT(parse("color-scheme: light").localDeclarationKey(), Eq(light.localDeclarationKey()));
+  for (const char* style : {"color-scheme: dark", "color-scheme: light only",
+                            "color-scheme: light sepia", "color-scheme: light contrast"}) {
+    SCOPED_TRACE(style);
+    EXPECT_THAT(parse(style).localDeclarationKey(), Ne(light.localDeclarationKey()));
+    EXPECT_THAT(parse(style), Ne(light));
+  }
+  EXPECT_THAT(parse("color-scheme: light sepia").localDeclarationKey(),
+              Ne(parse("color-scheme: light contrast").localDeclarationKey()));
+  EXPECT_THAT(light.complexPropertyBytes(), Eq(0u));
+  EXPECT_THAT(parse("color-scheme: light sepia").complexPropertyBytes(), Ge(2 * sizeof(RcString)));
+}
+
 TEST(PropertyRegistry, EmptyComponentDeclarationsReportPropertySpecificErrors) {
   const std::pair<const char*, const char*> cases[] = {
       {"display", "Invalid display value"},
@@ -2872,6 +3020,7 @@ TEST(PropertyRegistry, EmptyComponentDeclarationsReportPropertySpecificErrors) {
       {"isolation", "Invalid isolation value"},
       {"image-rendering", "Invalid image-rendering value"},
       {"color-rendering", "Invalid color-rendering value"},
+      {"color-scheme", "Invalid color-scheme value"},
       {"shape-rendering", "Invalid shape-rendering value"},
       {"text-rendering", "Invalid text-rendering value"},
       {"paint-order", "Invalid paint-order value"},
@@ -2905,6 +3054,7 @@ TEST(PropertyRegistry, NonIdentSingleTokenDeclarationsReportPropertySpecificErro
       {"isolation", "Invalid isolation value"},
       {"image-rendering", "Invalid image-rendering value"},
       {"color-rendering", "Invalid color-rendering value"},
+      {"color-scheme", "Invalid color-scheme value"},
       {"shape-rendering", "Invalid shape-rendering value"},
       {"text-rendering", "Invalid text-rendering value"},
       {"paint-order", "Invalid paint-order value"},
@@ -3132,56 +3282,82 @@ TEST(PropertyRegistry, MaskShorthandAndLonghandsParseAllLayers) {
   }
 }
 
-TEST(PropertyRegistry, MaskLayersAndGradientStopsEnforceUpperLimits) {
-  std::string tooManyLayers;
-  for (std::size_t i = 0; i < kMaxMaskLayers + 1; ++i) {
-    if (i > 0) {
-      tooManyLayers += ", ";
-    }
-    tooManyLayers += "url(#m)";
+/// \p count copies of \p item, separated by commas.
+std::string CommaList(std::string_view item, std::size_t count) {
+  std::string result;
+  for (std::size_t i = 0; i < count; ++i) {
+    result += (i > 0) ? ", " : "";
+    result += item;
   }
-  {
-    PropertyRegistry registry;
-    registry.parseStyle("mask-image: url(#ok)");
-    const css::Declaration overflowImage =
-        css::CSS::ParseStyleAttribute("mask-image: " + tooManyLayers).at(0);
-    EXPECT_THAT(registry.parseProperty(overflowImage, Specificity::Override()),
-                testing::Ne(std::nullopt));
-    EXPECT_THAT(registry.maskImage.get(),
-                Optional(testing::ElementsAre(MaskImageSource(Reference("#ok")))));
-  }
-  {
-    PropertyRegistry registry;
-    registry.parseStyle("mask: url(#ok)");
-    const css::Declaration overflowShorthand =
-        css::CSS::ParseStyleAttribute("mask: " + tooManyLayers).at(0);
-    EXPECT_THAT(registry.parseProperty(overflowShorthand, Specificity::Override()),
-                testing::Ne(std::nullopt));
-    EXPECT_THAT(registry.maskImage.get(),
-                Optional(testing::ElementsAre(MaskImageSource(Reference("#ok")))));
-  }
+  return result;
+}
 
-  std::string tooManyStops;
-  for (std::size_t i = 0; i < kMaxCssGradientStops + 1; ++i) {
-    if (i > 0) {
-      tooManyStops += ", ";
-    }
-    tooManyStops += (i % 2 == 0) ? "white" : "black";
-  }
-  {
+TEST(PropertyRegistry, MaskImagesOverTheLimitsStayValidAndAreMarked) {
+  const std::string tooManyLayers = CommaList("url(#m)", 1000);
+  const std::string tooManyStops = CommaList("white", 1000);
+  const std::string tooManyPairs = CommaList("white 0% 10%", kMaxCssGradientStops);
+  for (const std::string& declaration :
+       {"mask-image: " + tooManyLayers, "mask: " + tooManyLayers,
+        "mask-image: linear-gradient(" + tooManyStops + ")",
+        "mask-image: radial-gradient(" + tooManyStops + ")",
+        "mask-image: linear-gradient(" + tooManyPairs + ")",
+        "mask: linear-gradient(" + tooManyStops + ")",
+        // The layers that are kept must still show that the list paints something.
+        "mask-image: " + CommaList("none", 100) + ", url(#m)"}) {
+    SCOPED_TRACE(declaration.substr(0, 48));
     PropertyRegistry registry;
     registry.parseStyle("mask-image: url(#ok)");
-    const css::Declaration overflowLinear =
-        css::CSS::ParseStyleAttribute("mask-image: linear-gradient(" + tooManyStops + ")").at(0);
-    EXPECT_THAT(registry.parseProperty(overflowLinear, Specificity::Override()),
-                testing::Ne(std::nullopt));
-    const css::Declaration overflowRadial =
-        css::CSS::ParseStyleAttribute("mask-image: radial-gradient(" + tooManyStops + ")").at(0);
-    EXPECT_THAT(registry.parseProperty(overflowRadial, Specificity::Override()),
-                testing::Ne(std::nullopt));
+    registry.parseStyle(declaration);
+
+    const auto images = registry.maskImage.get();
+    ASSERT_THAT(images, testing::Ne(std::nullopt));
+    EXPECT_THAT(*images, testing::Not(testing::Contains(MaskImageSource(Reference("#ok")))));
+    EXPECT_THAT(images->size(), testing::Le(kMaxRetainedMaskLayers));
+    EXPECT_TRUE(MaskImagesExceedLimits(*images));
+    EXPECT_TRUE(registry.hasMaskLayers());
+    for (const MaskImageSource& image : *images) {
+      if (const auto* linear = std::get_if<CssLinearGradient>(&image.value)) {
+        EXPECT_THAT(linear->stops, testing::SizeIs(kMaxCssGradientStops + 1));
+      }
+    }
+  }
+}
+
+TEST(PropertyRegistry, MaskImagesAtTheLimitsAreNotMarked) {
+  PropertyRegistry registry;
+  registry.parseStyle("mask-image: " + CommaList("url(#m)", kMaxMaskLayers - 1) +
+                      ", linear-gradient(" + CommaList("white", kMaxCssGradientStops) + ")");
+  const auto images = registry.maskImage.get();
+  ASSERT_THAT(images, Optional(testing::SizeIs(kMaxMaskLayers)));
+  EXPECT_FALSE(MaskImagesExceedLimits(*images));
+}
+
+TEST(PropertyRegistry, InvalidMaskImagesOverTheLimitsAreStillInvalid) {
+  // The error comes after the limit, so the parser must read the values that it does not keep.
+  for (const std::string& declaration :
+       {"mask-image: " + CommaList("url(#m)", kMaxMaskLayers + 1) + ", 5px",
+        "mask: " + CommaList("url(#m)", kMaxMaskLayers + 1) + ", bogus",
+        "mask-image: linear-gradient(" + CommaList("white", kMaxCssGradientStops + 1) +
+            ", bogus)"}) {
+    SCOPED_TRACE(declaration.substr(0, 48));
+    PropertyRegistry registry;
+    registry.parseStyle("mask-image: url(#ok)");
+    registry.parseStyle(declaration);
     EXPECT_THAT(registry.maskImage.get(),
                 Optional(testing::ElementsAre(MaskImageSource(Reference("#ok")))));
   }
+}
+
+TEST(PropertyRegistry, LongMaskListsKeepTheValuesThatLayersCanUse) {
+  // Values past the last layer have no effect, so a long list must not make the property invalid.
+  PropertyRegistry registry;
+  registry.parseStyle("mask-composite: intersect, " + CommaList("subtract", 1000) +
+                      "; mask-mode: " + CommaList("luminance", 1000));
+  const auto composites = registry.maskComposite.get();
+  ASSERT_THAT(composites, Optional(testing::SizeIs(kMaxRetainedMaskLayers)));
+  EXPECT_THAT(composites->front(), Eq(MaskComposite::Intersect));
+  EXPECT_THAT(composites->back(), Eq(MaskComposite::Subtract));
+  EXPECT_THAT(registry.maskMode.get(), Optional(testing::Each(MaskMode::Luminance)));
 }
 
 TEST(PropertyRegistry, MaskPositionDefaultsAndNegativeNonNegativeRejection) {

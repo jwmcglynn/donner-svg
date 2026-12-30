@@ -7256,6 +7256,42 @@ TEST(RendererPublicApiTest, TextPathGeometryQueryRecoversAfterPriorWorkExhaustio
   EXPECT_FALSE(family->securityStats().textPathMeasurementWorkRejected);
 }
 
+/// A limit on the work for one path removes the text of that path and nothing else.
+TEST(RendererPublicApiTest, RefusedTextPathIsNotedOnItsOwnRuns) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  SVGDocument document = ParseDocument(
+      R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="128" height="64"
+        font-family="Public Sans" font-size="24">
+        <defs><path id="p" d="M8 40 C8 0 120 0 120 40"/></defs>
+        <text id="t">A<textPath href="#p" method="stretch">B<tspan>C</tspan></textPath>D</text>
+      </svg>)svg");
+  components::DocumentResourceFamilyBudget::Limits limits;
+  limits.textPathMeasurementWorkUnits = 2;
+  document.registry().ctx().get<components::DocumentResourceFamilyContext>().budget =
+      std::make_shared<components::DocumentResourceFamilyBudget>(limits);
+  ParseWarningSink warnings;
+  RendererUtils::prepareDocumentForRendering(document, false, warnings);
+  ASSERT_FALSE(warnings.hasWarnings());
+  const EntityHandle text = document.querySelector("#t")->unsafeEntityHandle();
+
+  const auto& geometry =
+      document.registry().ctx().get<TextEngine>().ensureComputedTextGeometryComponent(text);
+
+  EXPECT_THAT(geometry.layoutRefused, testing::IsFalse());
+  const auto& spans = text.get<components::ComputedTextComponent>().spans;
+  ASSERT_THAT(geometry.runs, testing::SizeIs(spans.size()));
+  std::vector<std::pair<std::string, bool>> refusedByText;
+  for (std::size_t i = 0; i < spans.size(); ++i) {
+    if (spans[i].end > spans[i].start) {
+      refusedByText.emplace_back(
+          std::string(spans[i].text.data() + spans[i].start, spans[i].end - spans[i].start),
+          geometry.runs[i].refused);
+    }
+  }
+  EXPECT_THAT(refusedByText, ElementsAre(testing::Pair("A", false), testing::Pair("B", true),
+                                         testing::Pair("C", true), testing::Pair("D", false)));
+}
+
 TEST(RendererPublicApiTest, GroupBoundsQuerySharesTextPathWorkAcrossRoots) {
   DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
   SVGDocument document = ParseDocument(
@@ -10352,6 +10388,40 @@ TEST(RendererPublicApiTest, MutationThenNoMutationUsesCache) {
 
 // --- Style invalidation tests ---
 
+TEST(RendererPublicApiTest, PathFunctionInStyleDrawsLikeTheAttribute) {
+  /// DATA stands for the attributes of the path.
+  constexpr std::string_view kContents[] = {
+      R"svg(<path DATA fill="green" stroke="blue" stroke-width="3"/>)svg",
+      R"svg(<clipPath id="c"><path DATA/></clipPath>
+        <rect width="64" height="64" fill="green" clip-path="url(#c)"/>)svg",
+      R"svg(<path id="t" DATA fill="none"/>
+        <text font-size="14"><textPath href="#t">Path</textPath></text>)svg",
+      R"svg(<marker id="m" markerWidth="6" markerHeight="6" refX="2" refY="2"><circle cx="2" cy="2"
+          r="2"/></marker><path DATA fill="none" stroke="green" marker-mid="url(#m)"/>)svg",
+  };
+  constexpr std::string_view kData = "M8 40 C16 8 40 8 56 40 L32 56";
+  const auto document = [](std::string_view content, const std::string& attributes) {
+    constexpr std::string_view kPlaceholder = "DATA";
+    std::string result(content);
+    result.replace(result.find(kPlaceholder), kPlaceholder.size(), attributes);
+    return R"(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">)" + result + "</svg>";
+  };
+  for (const std::string_view content : kContents) {
+    if (content.find("<text") != std::string_view::npos &&
+        !ActiveRendererSupportsFeature(RendererBackendFeature::Text)) {
+      continue;
+    }
+    SCOPED_TRACE(content);
+    const RendererBitmap expected =
+        RenderInlineDocument(document(content, "d='" + std::string(kData) + "'"));
+    EXPECT_THAT(expected.pixels, testing::Contains(testing::Ne(0)));
+    editor::tests::CompareBitmapToBitmap(
+        RenderInlineDocument(
+            document(content, "d='M0 0H4V4Z' style='d: path(\"" + std::string(kData) + "\")'")),
+        expected, "path_function", editor::tests::PixelmatchIdentityParams());
+  }
+}
+
 TEST(RendererPublicApiTest, SetStyleAttributeInvalidates) {
   SVGDocument document = ParseDocument(R"svg(
       <svg xmlns="http://www.w3.org/2000/svg" width="8" height="8" viewBox="0 0 8 8">
@@ -12174,6 +12244,37 @@ RendererBitmap RenderRotatedMaskContent(std::string_view maskContent) {
   Renderer renderer;
   renderer.draw(document);
   return NormalizeSnapshot(renderer.takeSnapshot());
+}
+
+TEST(RendererPublicApiTest, MultiLayerMaskCompositeWorksThroughRendererFacade) {
+  SVGDocument document = ParseDocument(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
+      <defs>
+        <mask id="left" maskUnits="userSpaceOnUse" x="0" y="0" width="64" height="64">
+          <rect x="0" y="0" width="44" height="64" fill="white"/>
+        </mask>
+        <mask id="right" maskUnits="userSpaceOnUse" x="0" y="0" width="64" height="64">
+          <rect x="20" y="0" width="44" height="64" fill="white"/>
+        </mask>
+      </defs>
+      <rect width="64" height="64" fill="#008000" style="mask: url(#left) exclude, url(#right)"/>
+    </svg>
+  )svg");
+
+  // Left-only [0, 20) and right-only [44, 64) are visible; overlap [20, 44) is excluded.
+  SVGDocument expectedDocument = ParseDocument(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
+      <path d="M0 0H20V64H0ZM44 0H64V64H44Z" fill="#008000"/>
+    </svg>
+  )svg");
+
+  Renderer renderer;
+  renderer.draw(document);
+  Renderer expected;
+  expected.draw(expectedDocument);
+  editor::tests::CompareBitmapToBitmap(renderer.takeSnapshot(), expected.takeSnapshot(),
+                                       "css_mask_layers_through_renderer",
+                                       editor::tests::PixelmatchIdentityParams());
 }
 
 }  // namespace

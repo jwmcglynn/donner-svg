@@ -31,6 +31,7 @@
 #include "donner/base/xml/XMLDocument.h"
 #include "donner/base/xml/XMLParser.h"
 #include "donner/editor/CommandQueue.h"
+#include "donner/svg/DonnerController.h"
 #include "donner/svg/SVGDocument.h"
 #include "donner/svg/source/SourceView.h"
 
@@ -160,6 +161,48 @@ public:
 
   /// True when the most recent \ref applySourceEdit call stored a draft.
   [[nodiscard]] bool lastSourceEditKeptAsDraft() const { return lastSourceEditKeptAsDraft_; }
+
+  /// The document that the canvas shows: the copy that \ref startPreview made, or \ref document.
+  [[nodiscard]] svg::SVGDocument& presentedDocument() UTILS_LIFETIME_BOUND {
+    return preview_ ? preview_->document : sourceView_->document();
+  }
+
+  /// \overload
+  [[nodiscard]] const svg::SVGDocument& presentedDocument() const UTILS_LIFETIME_BOUND {
+    return preview_ ? preview_->document : sourceView_->document();
+  }
+
+  /**
+   * Start to play the document. If it has scripts, and Donner was built with scripting, they run in
+   * a copy of the document until \ref endPreview. The functions for animations
+   * below then apply to the copy, so scripts never change the user's document. A document without
+   * scripts gets no copy.
+   *
+   * The copy counts as another document: \ref documentGeneration changes when it starts and ends,
+   * and its elements are not those of \ref document.
+   */
+  void startPreview();
+
+  /// End what \ref startPreview started, and throw the copy away.
+  void endPreview();
+
+  /// Whether \ref presentedDocument is a copy that runs scripts.
+  [[nodiscard]] bool isPreviewCopyPresented() const { return preview_.has_value(); }
+
+  /**
+   * Send the DOM events for an action of a pointer to the copy that runs scripts. This thread must
+   * not hold access to the copy.
+   *
+   * @pre \ref isPreviewCopyPresented
+   * @param action What the pointer did.
+   * @param point Position in document coordinates.
+   * @param input The pointer and its buttons.
+   * @param target What was at the position in the frame that the user saw.
+   */
+  svg::DonnerController::PointerEventResult dispatchPreviewPointer(
+      svg::DonnerController::PointerAction action, const Vector2d& point,
+      const svg::DonnerController::PointerInput& input,
+      const std::optional<svg::DonnerController::PointerTarget>& target);
 
   /// Push a command onto the per-frame queue. UI thread only.
   void applyMutation(EditorCommand command) { queue_.push(std::move(command)); }
@@ -429,7 +472,21 @@ private:
   ParseResult<svg::source::SourceView> openSourceText(std::string_view sourceText,
                                                       ParseWarningSink& sink) const;
 
+  /// Parse the text of \ref sourceView_ as a document that runs its scripts.
+  /// @pre \ref sourceView_ has a value.
+  ParseResult<svg::SVGDocument> parsePreviewCopy() const;
+
+  /// A copy of the document that runs its scripts.
+  struct ScriptPreview {
+    svg::SVGDocument document;
+    svg::DonnerController controller;
+  };
+
+  /// Record that the canvas shows another document.
+  void documentReplaced();
+
   std::optional<svg::source::SourceView> sourceView_;
+  std::optional<ScriptPreview> preview_;
   RcString documentUrl_;             //!< URL of the open document, or empty.
   bool documentUrlPending_ = false;  //!< \ref sourceView_ does not have \ref documentUrl_ yet.
   CommandQueue queue_;

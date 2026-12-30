@@ -62,6 +62,16 @@ svg::RendererBitmap RenderDocument(svg::SVGDocument& document) {
   return renderer.takeSnapshot();
 }
 
+/// \p ascii as a UTF-16 file with a byte order mark.
+std::string AsciiAsUtf16(std::string_view ascii) {
+  std::string file = "\xFF\xFE";
+  for (const char ch : ascii) {
+    file.push_back(ch);
+    file.push_back('\0');
+  }
+  return file;
+}
+
 MATCHER_P2(Vector2dNear, expected, tolerance, "") {
   return testing::ExplainMatchResult(
       testing::AllOf(Field("x", &Vector2d::x, DoubleNear(expected.x, tolerance)),
@@ -607,13 +617,9 @@ TEST(AsyncSVGDocumentTest, ReplaceDocumentSwapsTheTreeAndDropsPriorMutations) {
 
 TEST(AsyncSVGDocumentTest, ReplaceDocumentReadsTheDecodedTextOfAUtf16File) {
   const std::string declaration = "<?xml version=\"1.0\" encoding=\"UTF-16\"?>";
-  std::string file = "\xFF\xFE";
-  for (const char ch : declaration + std::string(kTrivialSvg)) {
-    file.push_back(ch);
-    file.push_back('\0');
-  }
   AsyncSVGDocument doc;
-  ASSERT_THAT(doc.loadFromString(file), testing::IsTrue());
+  ASSERT_THAT(doc.loadFromString(AsciiAsUtf16(declaration + std::string(kTrivialSvg))),
+              testing::IsTrue());
 
   doc.applyMutation(
       EditorCommand::ReplaceDocumentCommand(declaration + std::string(kReplacementSvg)));
@@ -876,6 +882,89 @@ TEST(AsyncSVGDocumentTest, FlushFrameBatchedDeleteSkipsLockedElements) {
   doc.applyMutation(EditorCommand::DeleteElementCommand(*sibling));
   ASSERT_TRUE(doc.flushFrame());
   EXPECT_THAT(doc.document().querySelector("#b"), ::testing::Eq(std::nullopt));
+}
+
+constexpr std::string_view kScriptedSource = R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="100" height="100">
+      <rect id="r" width="100" height="100" onclick="this.setAttribute('fill', 'blue')"/>
+      <script>
+        const rect = document.getElementById('r');
+        rect.setAttribute('x', '1');
+        setTimeout(() => rect.setAttribute('x', '2'), 500);
+      </script>
+    </svg>)svg";
+
+TEST(AsyncSVGDocumentTest, PreviewRunsScriptsInACopy) {
+  AsyncSVGDocument doc;
+  ASSERT_TRUE(doc.loadFromString(kScriptedSource));
+  const std::string source(doc.sourceText());
+  const std::uint64_t generation = doc.documentGeneration();
+  const auto presented = [&doc](std::string_view name) {
+    return doc.presentedDocument().querySelector("#r")->getAttribute(name);
+  };
+
+  doc.startPreview();
+  ASSERT_TRUE(doc.isPreviewCopyPresented());
+  EXPECT_NE(doc.documentGeneration(), generation);
+  EXPECT_THAT(presented("x"), testing::Optional(testing::Eq("1")));
+  EXPECT_THAT(doc.nextAnimationFrameSchedule().nextFrameTime, testing::Optional(0.5));
+
+  EXPECT_TRUE(doc.setAnimationTime(0.5));
+  EXPECT_THAT(presented("x"), testing::Optional(testing::Eq("2")));
+  EXPECT_THAT(doc.nextAnimationFrameSchedule().nextFrameTime, testing::Eq(std::nullopt));
+
+  using Action = svg::DonnerController::PointerAction;
+  const std::uint64_t version = doc.currentFrameVersion();
+  const svg::DonnerController::PointerTarget target{
+      .element = doc.presentedDocument().querySelector("#r")->cast<svg::SVGGraphicsElement>(),
+      .instancePath = {}};
+  doc.dispatchPreviewPointer(Action::Move, Vector2d(50, 50), {}, target);
+  EXPECT_EQ(doc.currentFrameVersion(), version) << "Nothing changed";
+  doc.dispatchPreviewPointer(Action::Down, Vector2d(50, 50), {}, target);
+  doc.dispatchPreviewPointer(Action::Up, Vector2d(50, 50), {}, target);
+  EXPECT_THAT(presented("fill"), testing::Optional(testing::Eq("blue")));
+  EXPECT_GT(doc.currentFrameVersion(), version);
+
+  const std::uint64_t previewGeneration = doc.documentGeneration();
+  doc.endPreview();
+  EXPECT_FALSE(doc.isPreviewCopyPresented());
+  EXPECT_NE(doc.documentGeneration(), previewGeneration);
+  EXPECT_THAT(presented("x"), testing::Eq(std::nullopt));
+  EXPECT_EQ(doc.sourceText(), source);
+}
+
+TEST(AsyncSVGDocumentTest, PreviewRunsTheScriptsOfAUtf16File) {
+  const std::string declaration = "<?xml version=\"1.0\" encoding=\"UTF-16\"?>";
+  const std::string element(kScriptedSource.substr(kScriptedSource.find('<')));
+  AsyncSVGDocument doc;
+  ASSERT_THAT(doc.loadFromString(AsciiAsUtf16(declaration + element)), testing::IsTrue());
+
+  doc.startPreview();
+
+  ASSERT_THAT(doc.isPreviewCopyPresented(), testing::IsTrue());
+  EXPECT_THAT(doc.presentedDocument().querySelector("#r")->getAttribute("x"),
+              testing::Optional(testing::Eq("1")));
+}
+
+TEST(AsyncSVGDocumentTest, PreviewWithoutScriptsKeepsTheDocument) {
+  AsyncSVGDocument doc;
+  doc.startPreview();
+  EXPECT_FALSE(doc.isPreviewCopyPresented());
+  ASSERT_TRUE(doc.loadFromString(kTrivialSvg));
+  const std::uint64_t generation = doc.documentGeneration();
+  doc.startPreview();
+  EXPECT_FALSE(doc.isPreviewCopyPresented());
+  doc.endPreview();
+  EXPECT_EQ(doc.documentGeneration(), generation);
+}
+
+TEST(AsyncSVGDocumentTest, ReplacingTheDocumentEndsThePreviewCopy) {
+  AsyncSVGDocument doc;
+  ASSERT_TRUE(doc.loadFromString(kScriptedSource));
+  doc.startPreview();
+  ASSERT_TRUE(doc.isPreviewCopyPresented());
+  ASSERT_TRUE(doc.loadFromString(kTrivialSvg));
+  EXPECT_FALSE(doc.isPreviewCopyPresented());
 }
 
 }  // namespace
