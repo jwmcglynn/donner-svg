@@ -1,5 +1,17 @@
 load("//build_defs:rules.bzl", "donner_cc_library")
 
+# Tests read and edit documents up to the source limits in fastbuild and sanitizer runs. Keep
+# explicit debug and release configurations unchanged.
+config_setting(
+    name = "source_fastbuild",
+    values = {"compilation_mode": "fastbuild"},
+)
+
+_SOURCE_FASTBUILD_COPTS = select({
+    ":source_fastbuild": ["-O1"],
+    "//conditions:default": [],
+})
+
 donner_cc_library(
     name = "source_view",
     srcs = [
@@ -22,6 +34,7 @@ donner_cc_library(
         "SourceDraft.h",
         "SourceView.h",
     ],
+    copts = _SOURCE_FASTBUILD_COPTS,
     visibility = ["//visibility:public"],
     deps = [
         "//donner/base",
