@@ -135,6 +135,14 @@ bool HandlePsBrace(std::string_view text, int* braceDepth, bool* sawOpen, bool* 
   return true;
 }
 
+bool IsSupportedPsKeyword(std::string_view tok) {
+  return IsOneOf(tok,
+                 {"true",    "false", "dup",   "pop",      "exch", "copy", "index", "roll", "add",
+                  "sub",     "mul",   "div",   "idiv",     "mod",  "min",  "max",   "neg",  "abs",
+                  "ceiling", "floor", "round", "truncate", "sqrt", "cvr",  "cvi",   "eq",   "ne",
+                  "gt",      "ge",    "lt",    "le",       "and",  "or",   "xor",   "not"});
+}
+
 bool AppendPsToken(PdfToken* tok, int* braceDepth, bool* sawOpen, bool* sawClose,
                    std::vector<std::string>* out) {
   if (tok->kind == PdfToken::Kind::Keyword && (tok->text == "{" || tok->text == "}")) {
@@ -149,6 +157,9 @@ bool AppendPsToken(PdfToken* tok, int* braceDepth, bool* sawOpen, bool* sawClose
     return true;
   }
   if (tok->kind == PdfToken::Kind::Keyword && *braceDepth == 1) {
+    if (!IsSupportedPsKeyword(tok->text)) {
+      return false;
+    }
     out->push_back(std::move(tok->text));
     return true;
   }
@@ -782,25 +793,56 @@ Expected<void, AiImportError> ParseType4Body(const PdfDocument& doc, const PdfVa
   return {};
 }
 
+Expected<AiColorSpace, AiImportError> ParseColorSpaceInternal(const PdfDocument& doc,
+                                                              const PdfValue& spec,
+                                                              const PdfDict& resources,
+                                                              std::size_t depth,
+                                                              bool allowDefaults);
+
+const PdfValue* FindColorSpaceResource(const PdfDocument& doc, const PdfDict& resources,
+                                       std::string_view name) {
+  const PdfValue* csDictVal = resources.find("ColorSpace");
+  if (csDictVal == nullptr) {
+    return nullptr;
+  }
+  auto csDict = doc.resolveDict(*csDictVal);
+  return (csDict && *csDict != nullptr) ? (*csDict)->find(name) : nullptr;
+}
+
+Expected<AiColorSpace, AiImportError> ResolveDeviceOrDefault(
+    const PdfDocument& doc, std::string_view defaultName, AiColorSpaceKind fallbackKind,
+    std::size_t expectedComponents, const PdfDict& resources, std::size_t depth,
+    bool allowDefaults) {
+  if (allowDefaults) {
+    if (const PdfValue* defSpec = FindColorSpaceResource(doc, resources, defaultName);
+        defSpec != nullptr) {
+      auto resolved = ParseColorSpaceInternal(doc, *defSpec, resources, depth + 1u, false);
+      if (resolved && resolved->componentCount == expectedComponents) {
+        return resolved;
+      }
+    }
+  }
+  return AiColorSpace{.kind = fallbackKind, .componentCount = expectedComponents};
+}
+
 Expected<AiColorSpace, AiImportError> ParseNamedColorSpace(const PdfDocument& doc,
                                                            std::string_view name,
                                                            const PdfDict& resources,
-                                                           std::size_t depth) {
+                                                           std::size_t depth, bool allowDefaults) {
   if (name == "DeviceGray" || name == "G") {
-    return AiColorSpace{.kind = AiColorSpaceKind::DeviceGray, .componentCount = 1u};
+    return ResolveDeviceOrDefault(doc, "DefaultGray", AiColorSpaceKind::DeviceGray, 1u, resources,
+                                  depth, allowDefaults);
   }
   if (name == "DeviceRGB" || name == "RGB") {
-    return AiColorSpace{.kind = AiColorSpaceKind::DeviceRGB, .componentCount = 3u};
+    return ResolveDeviceOrDefault(doc, "DefaultRGB", AiColorSpaceKind::DeviceRGB, 3u, resources,
+                                  depth, allowDefaults);
   }
   if (name == "DeviceCMYK" || name == "CMYK") {
-    return AiColorSpace{.kind = AiColorSpaceKind::DeviceCMYK, .componentCount = 4u};
+    return ResolveDeviceOrDefault(doc, "DefaultCMYK", AiColorSpaceKind::DeviceCMYK, 4u, resources,
+                                  depth, allowDefaults);
   }
-  if (const PdfValue* csDictVal = resources.find("ColorSpace"); csDictVal != nullptr) {
-    if (auto csDict = doc.resolveDict(*csDictVal); csDict && *csDict != nullptr) {
-      if (const PdfValue* named = (*csDict)->find(name); named != nullptr) {
-        return ParseColorSpace(doc, *named, resources, depth + 1u);
-      }
-    }
+  if (const PdfValue* named = FindColorSpaceResource(doc, resources, name); named != nullptr) {
+    return ParseColorSpaceInternal(doc, *named, resources, depth + 1u, allowDefaults);
   }
   return AiColorSpace{.kind = AiColorSpaceKind::DeviceGray, .componentCount = 1u};
 }
@@ -812,7 +854,7 @@ Expected<AiColorSpace, AiImportError> ParseIccBasedColorSpace(const PdfDocument&
   if (arr.items.size() >= 2u) {
     if (auto dictRes = doc.resolveDict(arr.items[1]); dictRes && *dictRes != nullptr) {
       if (const PdfValue* alt = (*dictRes)->find("Alternate"); alt != nullptr) {
-        return ParseColorSpace(doc, *alt, resources, depth + 1u);
+        return ParseColorSpaceInternal(doc, *alt, resources, depth + 1u, false);
       }
       if (auto nRes = ResolveRequiredInt(doc, **dictRes, "N", "Invalid ICC /N")) {
         if (*nRes == 3) {
@@ -908,7 +950,7 @@ Expected<AiColorSpace, AiImportError> ParseTintColorSpace(const PdfDocument& doc
   } else {
     isNoneSeparation = IsNoneSeparationName(doc, arr.items[1]);
   }
-  auto alt = ParseColorSpace(doc, arr.items[2], resources, depth + 1u);
+  auto alt = ParseColorSpaceInternal(doc, arr.items[2], resources, depth + 1u, false);
   if (!alt) {
     return alt;
   }
@@ -950,7 +992,7 @@ Expected<AiColorSpace, AiImportError> ParseIndexedColorSpace(const PdfDocument& 
     return Unexpected(
         AiImportError{AiImportErrorCode::MalformedPdf, "Incomplete /Indexed color space", 0u});
   }
-  auto base = ParseColorSpace(doc, arr.items[1], resources, depth + 1u);
+  auto base = ParseColorSpaceInternal(doc, arr.items[1], resources, depth + 1u, false);
   if (!base) {
     return base;
   }
@@ -978,7 +1020,7 @@ Expected<AiColorSpace, AiImportError> ParseIndexedColorSpace(const PdfDocument& 
 Expected<AiColorSpace, AiImportError> ParseArrayColorSpace(const PdfDocument& doc,
                                                            const PdfArray& arr,
                                                            const PdfDict& resources,
-                                                           std::size_t depth) {
+                                                           std::size_t depth, bool allowDefaults) {
   auto kindVal = doc.resolve(arr.items[0]);
   if (!kindVal || kindVal->asName() == nullptr) {
     return Unexpected(
@@ -986,13 +1028,16 @@ Expected<AiColorSpace, AiImportError> ParseArrayColorSpace(const PdfDocument& do
   }
   const std::string& kind = *kindVal->asName();
   if (kind == "DeviceGray") {
-    return AiColorSpace{.kind = AiColorSpaceKind::DeviceGray, .componentCount = 1u};
+    return ResolveDeviceOrDefault(doc, "DefaultGray", AiColorSpaceKind::DeviceGray, 1u, resources,
+                                  depth, allowDefaults);
   }
   if (kind == "DeviceRGB") {
-    return AiColorSpace{.kind = AiColorSpaceKind::DeviceRGB, .componentCount = 3u};
+    return ResolveDeviceOrDefault(doc, "DefaultRGB", AiColorSpaceKind::DeviceRGB, 3u, resources,
+                                  depth, allowDefaults);
   }
   if (kind == "DeviceCMYK") {
-    return AiColorSpace{.kind = AiColorSpaceKind::DeviceCMYK, .componentCount = 4u};
+    return ResolveDeviceOrDefault(doc, "DefaultCMYK", AiColorSpaceKind::DeviceCMYK, 4u, resources,
+                                  depth, allowDefaults);
   }
   if (IsOneOf(kind, {"CalGray", "CalRGB"})) {
     return ParseCalColorSpace(doc, arr, kind == "CalRGB");
@@ -1320,6 +1365,29 @@ RgbColor EvaluateCalRgb(const AiColorSpace& space, double a, double b, double c)
                    space.whitePoint);
 }
 
+Expected<AiColorSpace, AiImportError> ParseColorSpaceInternal(const PdfDocument& doc,
+                                                              const PdfValue& spec,
+                                                              const PdfDict& resources,
+                                                              std::size_t depth,
+                                                              bool allowDefaults) {
+  if (depth > doc.limits().maxNestingDepth) {
+    return Unexpected(AiImportError{AiImportErrorCode::LimitExceeded,
+                                    "PDF color space nesting exceeds limit", 0u});
+  }
+  auto resolved = doc.resolve(spec);
+  if (!resolved) {
+    return Unexpected(resolved.error());
+  }
+  if (const std::string* name = resolved->asName()) {
+    return ParseNamedColorSpace(doc, *name, resources, depth, allowDefaults);
+  }
+  const PdfArray* arr = resolved->asArray();
+  if (arr == nullptr || arr->items.empty()) {
+    return AiColorSpace{.kind = AiColorSpaceKind::DeviceGray, .componentCount = 1u};
+  }
+  return ParseArrayColorSpace(doc, *arr, resources, depth, allowDefaults);
+}
+
 }  // namespace
 
 Expected<PdfFunction, AiImportError> PdfFunction::Parse(const PdfDocument& doc,
@@ -1385,22 +1453,7 @@ std::vector<double> PdfFunction::evaluate(std::span<const double> inputs,
 
 Expected<AiColorSpace, AiImportError> ParseColorSpace(const PdfDocument& doc, const PdfValue& spec,
                                                       const PdfDict& resources, std::size_t depth) {
-  if (depth > doc.limits().maxNestingDepth) {
-    return Unexpected(AiImportError{AiImportErrorCode::LimitExceeded,
-                                    "PDF color space nesting exceeds limit", 0u});
-  }
-  auto resolved = doc.resolve(spec);
-  if (!resolved) {
-    return Unexpected(resolved.error());
-  }
-  if (const std::string* name = resolved->asName()) {
-    return ParseNamedColorSpace(doc, *name, resources, depth);
-  }
-  const PdfArray* arr = resolved->asArray();
-  if (arr == nullptr || arr->items.empty()) {
-    return AiColorSpace{.kind = AiColorSpaceKind::DeviceGray, .componentCount = 1u};
-  }
-  return ParseArrayColorSpace(doc, *arr, resources, depth);
+  return ParseColorSpaceInternal(doc, spec, resources, depth, true);
 }
 
 RgbColor EvaluateColor(const AiColorSpace& space, std::span<const double> components,

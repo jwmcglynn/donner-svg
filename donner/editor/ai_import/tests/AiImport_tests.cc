@@ -20,6 +20,8 @@
 namespace donner::editor::ai_import {
 namespace {
 
+using ::testing::ElementsAre;
+using ::testing::ElementsAreArray;
 using ::testing::HasSubstr;
 using ::testing::IsEmpty;
 using ::testing::Not;
@@ -323,21 +325,21 @@ TEST(AiImportTest, DecodesStreamFiltersChainsAndPredictors) {
 
   const auto a85Zero = DecodeAscii85(ToBytes("z~>"), 64u);
   ASSERT_TRUE(a85Zero.has_value()) << a85Zero.error();
-  EXPECT_EQ(*a85Zero, (std::vector<uint8_t>{0, 0, 0, 0}));
+  EXPECT_THAT(*a85Zero, ElementsAre(0, 0, 0, 0));
 
   const auto sample = ToBytes("ABCDABCDABCDABCD");
   const auto lzwEarly = DecodeLzw(LzwCompress9Bit(sample, true), 64u, 1);
   ASSERT_TRUE(lzwEarly.has_value()) << lzwEarly.error();
-  EXPECT_EQ(*lzwEarly, sample);
+  EXPECT_THAT(*lzwEarly, ElementsAreArray(sample));
 
   const auto lzwLate = DecodeLzw(LzwCompress9Bit(sample, false), 64u, 0);
   ASSERT_TRUE(lzwLate.has_value()) << lzwLate.error();
-  EXPECT_EQ(*lzwLate, sample);
+  EXPECT_THAT(*lzwLate, ElementsAreArray(sample));
 
   const auto compressed = ZlibCompress(sample);
   const auto flated = DecodeFlate(compressed, 64u, 100u);
   ASSERT_TRUE(flated.has_value()) << flated.error();
-  EXPECT_EQ(*flated, sample);
+  EXPECT_THAT(*flated, ElementsAreArray(sample));
 
   const std::string chainedStr = Ascii85Encode(compressed);
   std::size_t budget = 0u;
@@ -348,20 +350,20 @@ TEST(AiImportTest, DecodesStreamFiltersChainsAndPredictors) {
   const auto chained =
       DecodeStreamFilterChain(ToBytes(chainedStr), chain, AiImportLimits{}, &budget);
   ASSERT_TRUE(chained.has_value()) << chained.error();
-  EXPECT_EQ(*chained, sample);
+  EXPECT_THAT(*chained, ElementsAreArray(sample));
   EXPECT_EQ(budget, compressed.size() + sample.size());
 
   const std::vector<uint8_t> subRows = {1, 10, 5, 5, 2, 1, 2, 3, 3, 1, 1, 1, 4, 2, 2, 2};
   PredictorParams pngParams{.predictor = 15, .colors = 1, .bitsPerComponent = 8, .columns = 3};
   const auto pngOut = ApplyPdfPredictor(subRows, pngParams, 64u);
   ASSERT_TRUE(pngOut.has_value()) << pngOut.error();
-  EXPECT_EQ(*pngOut, (std::vector<uint8_t>{10, 15, 20, 11, 17, 23, 6, 12, 18, 8, 14, 20}));
+  EXPECT_THAT(*pngOut, ElementsAre(10, 15, 20, 11, 17, 23, 6, 12, 18, 8, 14, 20));
 
   PredictorParams tiff16{.predictor = 2, .colors = 1, .bitsPerComponent = 16, .columns = 2};
   const auto tiff16Out =
       ApplyPdfPredictor(std::vector<uint8_t>{0x01, 0x00, 0x00, 0x05}, tiff16, 64u);
   ASSERT_TRUE(tiff16Out.has_value()) << tiff16Out.error();
-  EXPECT_EQ(*tiff16Out, (std::vector<uint8_t>{0x01, 0x00, 0x01, 0x05}));
+  EXPECT_THAT(*tiff16Out, ElementsAre(0x01, 0x00, 0x01, 0x05));
 }
 
 TEST(AiImportTest, EnforcesDecompressionAndExpansionLimits) {
@@ -523,7 +525,7 @@ TEST(AiImportTest, RejectsUnsafeType4OperandsWithoutUB) {
   auto fn = PdfFunction::Parse(*doc, PdfValue{.data = PdfRef{.objNum = 4u, .gen = 0u}});
   ASSERT_TRUE(fn.has_value()) << fn.error();
   const double input[1] = {0.5};
-  EXPECT_EQ(fn->evaluate(input, doc->limits()), std::vector<double>{0.0});
+  EXPECT_THAT(fn->evaluate(input, doc->limits()), ElementsAre(0.0));
 
   const std::string sciPdf = BuildClassicPdf({
       "<< /Type /Catalog /Pages 2 0 R >>",
@@ -537,7 +539,7 @@ TEST(AiImportTest, RejectsUnsafeType4OperandsWithoutUB) {
   ASSERT_TRUE(sciDoc.has_value()) << sciDoc.error();
   auto sciFn = PdfFunction::Parse(*sciDoc, PdfValue{.data = PdfRef{.objNum = 4u, .gen = 0u}});
   ASSERT_TRUE(sciFn.has_value()) << sciFn.error();
-  EXPECT_EQ(sciFn->evaluate(input, sciDoc->limits()), std::vector<double>{1.0});
+  EXPECT_THAT(sciFn->evaluate(input, sciDoc->limits()), ElementsAre(1.0));
 }
 
 TEST(AiImportTest, PreservesTransformCompositionOrderFormCacheAndRotations) {
@@ -893,6 +895,55 @@ TEST(AiImportTest, Supports12And24And32BitSampledFunctionsAndPreservesPointUnits
   EXPECT_THAT(svgRes->svg, HasSubstr("width=\"72pt\""));
   EXPECT_THAT(svgRes->svg, HasSubstr("height=\"72pt\""));
   EXPECT_THAT(svgRes->svg, HasSubstr("viewBox=\"0 0 72 72\""));
+}
+
+TEST(AiImportTest, HonorsDefaultColorSpacesRejectsUnsupportedType4AndDecodesPackedTiff) {
+  // /DefaultRGB CalRGB with swapped red/green columns substitutes both /DeviceRGB cs and rg.
+  const std::string defPdf = BuildClassicPdf({
+      "<< /Type /Catalog /Pages 2 0 R >>",
+      "<< /Type /Pages /Count 1 /Kids [3 0 R] >>",
+      "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] "
+      "/Resources << /ColorSpace << /DefaultRGB 5 0 R >> >> /Contents 4 0 R >>",
+      MakeStreamObj("",
+                    "/DeviceRGB cs 1 0 0 sc 0 0 10 10 re f\n"
+                    "1 0 0 rg 10 0 10 10 re f\n"),
+      "[/CalRGB << /WhitePoint [0.95047 1.0 1.08883] /Gamma [2.2 2.2 2.2] "
+      "/Matrix [0.35758 0.71516 0.11919 0.41246 0.21267 0.01933 0.18048 0.07217 0.95030] >>]",
+  });
+  auto defRes = ConvertAiToSvg(ToBytes(defPdf));
+  ASSERT_TRUE(defRes.has_value()) << defRes.error();
+  EXPECT_THAT(defRes->svg, HasSubstr("fill=\"#00ff00\""));
+  EXPECT_THAT(defRes->svg, Not(HasSubstr("fill=\"#ff0000\"")));
+
+  // Unsupported Type 4 keyword (`exp`) fails parsing instead of silently evaluating to zeros.
+  const std::string badType4Pdf = BuildClassicPdf({
+      "<< /Type /Catalog /Pages 2 0 R >>",
+      "<< /Type /Pages /Count 1 /Kids [3 0 R] >>",
+      "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 10 10] >>",
+      MakeStreamObj("/FunctionType 4 /Domain [0 1] /Range [0 1]", "{ 2 exp }"),
+  });
+  const auto badBytes = ToBytes(badType4Pdf);
+  auto badDoc = PdfDocument::Parse(badBytes);
+  ASSERT_TRUE(badDoc.has_value()) << badDoc.error();
+  auto badFn = PdfFunction::Parse(*badDoc, PdfValue{.data = PdfRef{.objNum = 4u, .gen = 0u}});
+  ASSERT_FALSE(badFn.has_value());
+  EXPECT_EQ(badFn.error().code, AiImportErrorCode::MalformedPdf);
+
+  // Packed 1-, 2-, and 4-bit TIFF Predictor 2 decoding.
+  PredictorParams tiff1{.predictor = 2, .colors = 1, .bitsPerComponent = 1, .columns = 4};
+  const auto out1 = ApplyPdfPredictor(std::vector<uint8_t>{0xE0}, tiff1, 64u);
+  ASSERT_TRUE(out1.has_value()) << out1.error();
+  EXPECT_THAT(*out1, ElementsAre(0xB0));
+
+  PredictorParams tiff2{.predictor = 2, .colors = 1, .bitsPerComponent = 2, .columns = 4};
+  const auto out2 = ApplyPdfPredictor(std::vector<uint8_t>{0x66}, tiff2, 64u);
+  ASSERT_TRUE(out2.has_value()) << out2.error();
+  EXPECT_THAT(*out2, ElementsAre(0x72));
+
+  PredictorParams tiff4{.predictor = 2, .colors = 1, .bitsPerComponent = 4, .columns = 4};
+  const auto out4 = ApplyPdfPredictor(std::vector<uint8_t>{0x23, 0xFB}, tiff4, 64u);
+  ASSERT_TRUE(out4.has_value()) << out4.error();
+  EXPECT_THAT(*out4, ElementsAre(0x25, 0x4F));
 }
 
 }  // namespace

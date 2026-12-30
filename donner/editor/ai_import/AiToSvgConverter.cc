@@ -515,24 +515,49 @@ void SetDeviceColor(bool isFill, AiColorSpaceKind kind, std::size_t count, const
   }
 }
 
-void ApplyDeviceColorOp(std::string_view op, const std::vector<Operand>& operands,
+void SetResolvedDeviceColor(const PdfDocument& doc, const PdfDict& resources, bool isFill,
+                            std::string_view spaceName, std::span<const double> comps,
+                            const AiImportLimits& limits, GraphicsState* state) {
+  auto cs =
+      ParseColorSpace(doc, PdfValue{.data = PdfName{.value = std::string(spaceName)}}, resources);
+  if (!cs || cs->componentCount != comps.size()) {
+    const AiColorSpaceKind kind = comps.size() == 1u   ? AiColorSpaceKind::DeviceGray
+                                  : comps.size() == 3u ? AiColorSpaceKind::DeviceRGB
+                                                       : AiColorSpaceKind::DeviceCMYK;
+    const RgbColor color = comps.size() == 1u   ? GrayToRgb(comps[0])
+                           : comps.size() == 3u ? ClampRgb(comps[0], comps[1], comps[2])
+                                                : CmykToRgb(comps[0], comps[1], comps[2], comps[3]);
+    SetDeviceColor(isFill, kind, comps.size(), color, state);
+    return;
+  }
+  const RgbColor color = EvaluateColor(*cs, comps, limits);
+  if (isFill) {
+    state->fillColorSpace = std::move(*cs);
+    state->fillColor = color;
+  } else {
+    state->strokeColorSpace = std::move(*cs);
+    state->strokeColor = color;
+  }
+}
+
+void ApplyDeviceColorOp(const PdfDocument& doc, const PdfDict& resources, std::string_view op,
+                        const std::vector<Operand>& operands, const AiImportLimits& limits,
                         GraphicsState* state) {
   if (IsOneOf(op, {"g", "G"}) && !operands.empty() &&
       AllNumbers(operands, operands.size() - 1u, 1u)) {
-    SetDeviceColor(op == "g", AiColorSpaceKind::DeviceGray, 1u, GrayToRgb(operands.back().num),
-                   state);
+    const double vals[1] = {operands.back().num};
+    SetResolvedDeviceColor(doc, resources, op == "g", "DeviceGray", vals, limits, state);
   } else if (IsOneOf(op, {"rg", "RG"}) && operands.size() >= 3u &&
              AllNumbers(operands, operands.size() - 3u, 3u)) {
     const std::size_t b = operands.size() - 3u;
-    SetDeviceColor(op == "rg", AiColorSpaceKind::DeviceRGB, 3u,
-                   ClampRgb(operands[b].num, operands[b + 1u].num, operands[b + 2u].num), state);
+    const double vals[3] = {operands[b].num, operands[b + 1u].num, operands[b + 2u].num};
+    SetResolvedDeviceColor(doc, resources, op == "rg", "DeviceRGB", vals, limits, state);
   } else if (IsOneOf(op, {"k", "K"}) && operands.size() >= 4u &&
              AllNumbers(operands, operands.size() - 4u, 4u)) {
     const std::size_t b = operands.size() - 4u;
-    SetDeviceColor(op == "k", AiColorSpaceKind::DeviceCMYK, 4u,
-                   CmykToRgb(operands[b].num, operands[b + 1u].num, operands[b + 2u].num,
-                             operands[b + 3u].num),
-                   state);
+    const double vals[4] = {operands[b].num, operands[b + 1u].num, operands[b + 2u].num,
+                            operands[b + 3u].num};
+    SetResolvedDeviceColor(doc, resources, op == "k", "DeviceCMYK", vals, limits, state);
   }
 }
 
@@ -704,7 +729,7 @@ private:
     if (IsOneOf(op, {"w", "J", "j", "M", "d"})) {
       ApplyStrokeOperator(op, cursor->operands, &cursor->state);
     } else if (IsOneOf(op, {"g", "G", "rg", "RG", "k", "K"})) {
-      ApplyDeviceColorOp(op, cursor->operands, &cursor->state);
+      ApplyDeviceColorOp(doc_, resources, op, cursor->operands, limits_, &cursor->state);
     } else if (IsOneOf(op, {"cs", "CS", "sc", "SC", "scn", "SCN"})) {
       ApplySpaceOrGenericColorOp(doc_, resources, op, cursor->operands, limits_, &cursor->state,
                                  warnings_);

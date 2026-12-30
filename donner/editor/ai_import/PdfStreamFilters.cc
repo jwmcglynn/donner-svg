@@ -152,11 +152,53 @@ void ApplyTiffRow16(uint8_t* row, std::size_t rowLen, std::size_t colors) {
   }
 }
 
+uint8_t ReadPackedSample(const uint8_t* row, std::size_t sampleIdx, int bitsPerComponent) {
+  const std::size_t bitPos = sampleIdx * static_cast<std::size_t>(bitsPerComponent);
+  const std::size_t bytePos = bitPos / 8u;
+  const int shift = 8 - bitsPerComponent - static_cast<int>(bitPos % 8u);
+  const unsigned mask = (1u << bitsPerComponent) - 1u;
+  return static_cast<uint8_t>((row[bytePos] >> shift) & mask);
+}
+
+void WritePackedSample(uint8_t* row, std::size_t sampleIdx, int bitsPerComponent, uint8_t value) {
+  const std::size_t bitPos = sampleIdx * static_cast<std::size_t>(bitsPerComponent);
+  const std::size_t bytePos = bitPos / 8u;
+  const int shift = 8 - bitsPerComponent - static_cast<int>(bitPos % 8u);
+  const unsigned mask = ((1u << bitsPerComponent) - 1u) << shift;
+  row[bytePos] = static_cast<uint8_t>((row[bytePos] & ~mask) |
+                                      ((static_cast<unsigned>(value) << shift) & mask));
+}
+
+void ApplyTiffRowPacked(uint8_t* row, std::size_t rowLen, std::size_t colors, std::size_t columns,
+                        int bitsPerComponent) {
+  const std::size_t availableSamples = (rowLen * 8u) / static_cast<std::size_t>(bitsPerComponent);
+  const std::size_t expectedSamples = columns * colors;
+  const std::size_t sampleCount = std::min(availableSamples, expectedSamples);
+  const unsigned mask = (1u << bitsPerComponent) - 1u;
+  for (std::size_t s = colors; s < sampleCount; ++s) {
+    const unsigned cur = ReadPackedSample(row, s, bitsPerComponent);
+    const unsigned prev = ReadPackedSample(row, s - colors, bitsPerComponent);
+    WritePackedSample(row, s, bitsPerComponent, static_cast<uint8_t>((cur + prev) & mask));
+  }
+}
+
+void ApplyTiffRow(uint8_t* row, std::size_t rowLen, std::size_t colors, std::size_t columns,
+                  int bitsPerComponent) {
+  if (bitsPerComponent == 8) {
+    ApplyTiffRow8(row, rowLen, colors);
+  } else if (bitsPerComponent == 16) {
+    ApplyTiffRow16(row, rowLen, colors);
+  } else {
+    ApplyTiffRowPacked(row, rowLen, colors, columns, bitsPerComponent);
+  }
+}
+
 Expected<std::vector<uint8_t>, AiImportError> ApplyTiffPredictor(std::span<const uint8_t> input,
                                                                  const PredictorParams& params,
                                                                  std::size_t rowBytes,
                                                                  std::size_t maxOutputBytes) {
-  if (params.bitsPerComponent != 8 && params.bitsPerComponent != 16) {
+  const int bpc = params.bitsPerComponent;
+  if (bpc != 1 && bpc != 2 && bpc != 4 && bpc != 8 && bpc != 16) {
     return Unexpected(AiImportError{AiImportErrorCode::DecompressionFailed,
                                     "Unsupported TIFF predictor bit depth", 0u});
   }
@@ -166,16 +208,13 @@ Expected<std::vector<uint8_t>, AiImportError> ApplyTiffPredictor(std::span<const
   }
   std::vector<uint8_t> output(input.begin(), input.end());
   const std::size_t colors = static_cast<std::size_t>(params.colors);
+  const std::size_t columns = static_cast<std::size_t>(params.columns);
   const std::size_t rows =
       (output.size() / rowBytes) + ((output.size() % rowBytes != 0u) ? 1u : 0u);
   for (std::size_t r = 0u; r < rows; ++r) {
     const std::size_t rowStart = r * rowBytes;
     const std::size_t rowLen = std::min(rowBytes, output.size() - rowStart);
-    if (params.bitsPerComponent == 8) {
-      ApplyTiffRow8(output.data() + rowStart, rowLen, colors);
-    } else {
-      ApplyTiffRow16(output.data() + rowStart, rowLen, colors);
-    }
+    ApplyTiffRow(output.data() + rowStart, rowLen, colors, columns, bpc);
   }
   return output;
 }
