@@ -681,7 +681,7 @@ donner_cc_library(
         ":geode_runtime_device_source",
         "//donner/gpu",
         "//donner/gpu:recording_device",
-    ],
+    ] + wgsl_alternate_projections_for_tests(),  # The recording device consumes WGSL.
 )
 
 # Test support: shared headless GeodeDevice with timeout-derived stall/readback budgets,
