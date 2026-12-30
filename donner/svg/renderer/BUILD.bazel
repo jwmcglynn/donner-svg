@@ -512,7 +512,6 @@ donner_perf_sensitive_cc_library(
         "RenderedElements.cc",
         "RenderingContext.cc",
         "RetainedRenderTreeUpdate.cc",
-        "ScopedContextSwap.h",
     ] + select({
         ":filters_enabled": ["AnimationFilterAttributes.cc"],
         "//conditions:default": ["NoAnimationFilterAttributes.cc"],
@@ -523,6 +522,7 @@ donner_perf_sensitive_cc_library(
         "AnimationReferences.h",
         "AnimationSeparatedFields.h",
         "RetainedRenderTreeUpdate.h",
+        "ScopedContextSwap.h",
     ],
     implementation_deps = select({
         ":filters_enabled": [
