@@ -2750,6 +2750,44 @@ TEST(PropertyRegistry, SupportsRenderingHintsWithValidValues) {
   EXPECT_FALSE(supports("glyph-orientation-horizontal: 0deg")) << "accepted without being parsed";
 }
 
+TEST(PropertyRegistry, SupportsColorSchemeValues) {
+  const auto supports = [](std::string_view value) {
+    return PropertyRegistry::supportsDeclaration(
+        css::CSS::ParseStyleAttribute("color-scheme: " + std::string(value)).at(0));
+  };
+  for (const std::string_view value :
+       {"normal",  "light",      "dark",       "light dark",       "dark light",
+        "DARK",    "only light", "light only", "only light dark",  "light dark only",
+        "sepia",   "none",       "--x",        "light sepia dark", "light light",
+        "inherit", "initial",    "unset",      "revert",           "revert-layer",
+        "var(--x)"}) {
+    EXPECT_TRUE(supports(value)) << value;
+  }
+  for (const std::string_view value : {"only",
+                                       "only only",
+                                       "only normal",
+                                       "normal only",
+                                       "normal dark",
+                                       "light normal",
+                                       "light only dark",
+                                       "only light only",
+                                       "light, dark",
+                                       "light default",
+                                       "default",
+                                       "light inherit",
+                                       "light initial",
+                                       "light unset",
+                                       "light revert",
+                                       "light revert-layer",
+                                       "5",
+                                       "\"dark\"",
+                                       "light 5",
+                                       "light / dark"}) {
+    EXPECT_FALSE(supports(value)) << value;
+  }
+  EXPECT_FALSE(PropertyRegistry::isPresentationAttributeName("color-scheme"));
+}
+
 TEST(PropertyRegistry, EmptyComponentDeclarationsReportPropertySpecificErrors) {
   const std::pair<const char*, const char*> cases[] = {
       {"display", "Invalid display value"},
