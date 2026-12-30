@@ -66,7 +66,13 @@ class ScriptEngine::Impl {
 public:
   explicit Impl(ScriptOptions options)
       : options_(std::move(options)),
-        heap_(options_.limits.memoryBytes),
+        heap_(options_.limits.memoryBytes,
+              [this] {
+                // INVARIANT: The heap goes past its limit, so the engine has to check it soon.
+                if (runtime_ != nullptr) {
+                  JS_RequestInterrupt(runtime_);
+                }
+              }),
         randomState_(options_.randomSeed) {}
 
   Impl(const Impl&) = delete;

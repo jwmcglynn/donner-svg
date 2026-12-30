@@ -899,7 +899,6 @@ TEST(EditorShellTest, AnimationPreviewStaticDocumentStaysIdleAfterInitialPresent
   gui::EditorWindow& window = AcquireReusableHiddenWindow();
   ASSERT_TRUE(window.valid());
   EditorShell shell(window, OptionsWithSource(kInitialSvg));
-  EditorShellTestAccess::DropBackgroundFontPreviews(shell);
   auto& document = EditorShellTestAccess::App(shell).document();
   EditorShellTestAccess::SetAnimationPreview(shell, true);
   const tests::HangGuard guard;
@@ -926,7 +925,6 @@ TEST(EditorShellTest, AnimationPreviewRedrawsAnimatedGifOnlyAtReportedFrameBound
   // INVARIANT: This GIF's repeat count adds one play after the first, ending on frame 1 at 210 ms.
   const std::string gifSvg = MakeTwoFrameGifSvg(/*delayCentiseconds=*/7, /*loopCount=*/1);
   EditorShell shell(window, OptionsWithSource(gifSvg));
-  EditorShellTestAccess::DropBackgroundFontPreviews(shell);
   auto& app = EditorShellTestAccess::App(shell);
   auto& document = app.document();
 
@@ -990,7 +988,6 @@ TEST(EditorShellTest, AnimationPreviewRedrawsAnimatedGifOnlyAtReportedFrameBound
 
 TEST(EditorShellTest, AnimationPreviewSchedulesDiscreteContinuousAndClampedLargeWakes) {
   auto settlePreview = [](gui::EditorWindow& window, EditorShell& shell) {
-    EditorShellTestAccess::DropBackgroundFontPreviews(shell);
     EditorShellTestAccess::SetAnimationPreview(shell, true);
     const tests::HangGuard guard;
     while (!EditorShellTestAccess::PreviewInputReady(shell) && guard.active()) {
@@ -1806,7 +1803,6 @@ TEST(EditorShellTest, InputFramesLeaveActiveFontPreviewRunning) {
       window,
       OptionsWithSource(R"(<svg xmlns="http://www.w3.org/2000/svg" width="0" height="0"/>)"));
   ASSERT_TRUE(shell.valid());
-  EditorShellTestAccess::DropBackgroundFontPreviews(shell);
   RunShellFrame(window, shell);
   auto& worker = EditorShellTestAccess::Coordinator(shell).renderWorker();
   // The delay only holds the preview on the worker across the input frame; nothing asserts on it.
@@ -2014,8 +2010,6 @@ protected:
     shell_ = std::make_unique<EditorShell>(*window_, OptionsWithSource(source));
     ASSERT_TRUE(shell_->valid());
     RenderCoordinatorTestAccess::useFakeSchedulingClock(coordinator());
-    // INVARIANT: Only the document may use the render worker, so every counted render is its own.
-    EditorShellTestAccess::DropBackgroundFontPreviews(*shell_);
     EditorShellTestAccess::SetSourcePaneVisible(*shell_, true);
     settle();
   }
@@ -2451,9 +2445,6 @@ TEST(EditorShellTest, NothingToPresentRetriesPostFromIdleFrames) {
   RenderCoordinator& coordinator = EditorShellTestAccess::Coordinator(shell);
   RenderCoordinatorTestAccess::useFakeSchedulingClock(coordinator);
   coordinator.renderWorker().setWithholdCompositorTilesForTesting(true);
-  // INVARIANT: Remove startup font jobs so unrelated previews cannot consume the worker
-  // between this test's posted renders.
-  EditorShellTestAccess::DropBackgroundFontPreviews(shell);
   const std::size_t previewRequestsBefore =
       EditorShellTestAccess::RequestedAuxiliaryPreviewCount(shell);
 
@@ -2502,7 +2493,6 @@ TEST(EditorShellTest, DueNothingToPresentRetryWaitsForTheSamplePickerWithoutWaki
   RenderCoordinator& coordinator = EditorShellTestAccess::Coordinator(shell);
   RenderCoordinatorTestAccess::useFakeSchedulingClock(coordinator);
   coordinator.renderWorker().setWithholdCompositorTilesForTesting(true);
-  EditorShellTestAccess::DropBackgroundFontPreviews(shell);
   const auto runIdleFrames = [&](int frames) {
     RunIdleFramesToQuiescence(window, shell, frames);
     return coordinator.nothingToPresentResultTotalForDiagnostics();
@@ -2576,7 +2566,6 @@ TEST(EditorShellTest, DISABLED_ComparePreviewScreenshots) {
                                              1.0));
   ASSERT_TRUE(window.valid());
   EditorShell shell(window, OptionsWithSource(ReadTextFile(fixture)));
-  EditorShellTestAccess::DropBackgroundFontPreviews(shell);
   RunShellFrame(window, shell);
   EditorShellTestAccess::SetAnimationPreview(shell, true);
   // INVARIANT: Pause before waiting so animation does not replace the target frame during polling.

@@ -8,15 +8,27 @@
 /// `EditorWindowOptions::forceOffscreenRenderTarget` makes that arm reachable
 /// on every platform, so both the macOS and Linux lanes exercise it.
 
+#include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
 #include <array>
+#include <atomic>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <string>
+#include <thread>
 
 #include "donner/base/tests/EnvironmentCapabilityGate.h"
 #include "donner/editor/gui/EditorWindow.h"
+#include "donner/gpu/tests/GpuTestUtils.h"
+#include "donner/svg/renderer/geode/GeodeDevice.h"
+#include "donner/svg/renderer/geode/GeodeGpuWait.h"
+#if defined(__APPLE__)
+#include "donner/gpu/metal/MetalDevice.h"
+#include "donner/svg/renderer/geode/GeodeNativeRoot.h"
+#endif
 #include "donner/svg/renderer/tests/RgbaTestMatchers.h"
 
 namespace donner::editor::gui {
@@ -30,6 +42,18 @@ std::array<std::uint8_t, 4> PixelAt(const svg::RendererBitmap& bitmap, int x, in
       static_cast<std::size_t>(y) * bitmap.rowBytes + static_cast<std::size_t>(x) * 4u;
   return {bitmap.pixels[offset], bitmap.pixels[offset + 1], bitmap.pixels[offset + 2],
           bitmap.pixels[offset + 3]};
+}
+
+/// Options of a small hidden window whose frames read back.
+EditorWindowOptions ReadbackWindowOptions() {
+  return EditorWindowOptions{
+      .title = "Frame Readback Limit Test",
+      .initialWidth = 64,
+      .initialHeight = 48,
+      .visible = false,
+      .forceOffscreenRenderTarget = true,
+      .enableFramebufferReadback = true,
+  };
 }
 
 }  // namespace
@@ -175,5 +199,79 @@ TEST(EditorWindowOffscreenTargetTest, ForcedOffscreenTargetKeepsRenderingAcrossF
   EXPECT_THAT(PixelAt(second, second.dimensions.x - 1, second.dimensions.y - 1),
               Rgba(testing::Le(3), Near(255, 3), testing::Le(3), testing::Eq(255)));
 }
+
+// This target does not link the library that replaces wait limits, so its windows have the limit
+// that users get.
+TEST(EditorWindowOffscreenTargetTest, AFrameReadbackUsesTheLimitOfItsDevice) {
+  EditorWindow window(ReadbackWindowOptions());
+#if defined(__linux__)
+  ASSERT_TRUE(window.valid());
+#else
+  if (!window.valid()) {
+    GTEST_SKIP() << "WebGPU editor window is unavailable on this host";
+  }
+#endif
+  EXPECT_THAT(window.geodeFramebufferDevice()->defaultQueueIdleStallBound(),
+              testing::Eq(geode::kDefaultGpuWaitTimeout));
+
+  window.beginFrame();
+  static std::atomic<int> uses{0};
+  static std::atomic<std::chrono::milliseconds> productLimit{std::chrono::milliseconds(0)};
+  geode::GeodeDevice::SetWaitLimitForTesting([](std::chrono::milliseconds limit) {
+    ++uses;
+    productLimit = limit;
+    return 6 * limit;
+  });
+  const svg::RendererBitmap frame = window.endFrameAndReadPixels();
+  geode::GeodeDevice::SetWaitLimitForTesting(nullptr);
+
+  EXPECT_THAT(frame.empty(), testing::IsFalse());
+  EXPECT_THAT(uses.load(), testing::Ge(1)) << "the readback did not ask its device for a limit";
+  EXPECT_THAT(productLimit.load(), testing::Eq(geode::kDefaultGpuWaitTimeout));
+}
+
+#if defined(__APPLE__)
+/// A readback waits out slow work that the limit allows. Work that never completes ends it at the
+/// limit, and the window declares the device lost and says why.
+TEST(EditorWindowOffscreenTargetTest, AFrameReadbackWaitsForSlowWorkAndFailsAtItsLimit) {
+  const gpu::Result<geode::GpuBackendKind> backend = geode::ProcessDefaultGpuBackendKind();
+  ASSERT_THAT(backend, gpu::HasResult());
+  if (backend.result() != geode::GpuBackendKind::NativeMetal) {
+    GTEST_SKIP() << "This test holds the submitted work of a native Metal device";
+  }
+  EditorWindow window(ReadbackWindowOptions());
+  if (!window.valid()) {
+    GTEST_SKIP() << "WebGPU editor window is unavailable on this host";
+  }
+  geode::GeodeDevice& device = *window.geodeFramebufferDevice();
+  auto& metal = static_cast<gpu::metal::MetalDevice&>(device.runtimeDevice());
+  static constexpr std::chrono::milliseconds kShortLimit(100);
+
+  ASSERT_THAT(metal.pauseSubmissionsForTest(), gpu::IsOk());
+  device.setDefaultQueueIdleStallBoundForTesting(6 * geode::kDefaultGpuWaitTimeout);
+  std::thread releaser([&metal] {
+    std::this_thread::sleep_for(2 * kShortLimit);
+    metal.releasePausedCommandBuffersForTest(std::numeric_limits<uint64_t>::max());
+  });
+  window.beginFrame();
+  const svg::RendererBitmap slow = window.endFrameAndReadPixels();
+  releaser.join();
+  metal.resumeSubmissionsForTest();
+  EXPECT_THAT(slow.empty(), testing::IsFalse());
+  ASSERT_THAT(device.isDeviceLost(), testing::IsFalse());
+
+  ASSERT_THAT(metal.pauseSubmissionsForTest(), gpu::IsOk());
+  device.setDefaultQueueIdleStallBoundForTesting(kShortLimit);
+  testing::internal::CaptureStderr();
+  window.beginFrame();
+  const svg::RendererBitmap stuck = window.endFrameAndReadPixels();
+  const std::string log = testing::internal::GetCapturedStderr();
+  metal.resumeSubmissionsForTest();
+  EXPECT_THAT(stuck.empty(), testing::IsTrue());
+  EXPECT_THAT(device.isDeviceLost(), testing::IsTrue());
+  EXPECT_THAT(log,
+              testing::HasSubstr("editor surface readback map made no progress within the bound"));
+}
+#endif
 
 }  // namespace donner::editor::gui

@@ -1406,6 +1406,41 @@ TEST(EditorShellTest, HostPointerOverALayerRowOfAHiddenWindowNeitherHoversNorWak
   EXPECT_EQ(hostScrolled, nullptr);
 }
 
+TEST(EditorShellTest, TypingHoldsFontPreviewsUntilAPause) {
+  gui::EditorWindow window(TestWindowOptions({
+      .title = "Font previews while typing",
+      .initialWidth = 1600,
+      .initialHeight = 900,
+  }));
+  ASSERT_THAT(window.valid(), testing::IsTrue());
+  EditorShell shell(window, OptionsWithSource(kInitialSvg, "typing-font-previews.svg"));
+  ASSERT_THAT(shell.valid(), testing::IsTrue());
+  RunIdleFramesToQuiescence(window, shell, 10);
+  const std::size_t requestedBefore = EditorShellTestAccess::RequestedAuxiliaryPreviewCount(shell);
+  BeginTextSessionOnLabel(shell);
+  shell.queueDocumentSpaceReplayInputForTesting(
+      EditorShellDocumentReplayInput{.leftMouseReleased = true});
+
+  // The text field of the editing session and the key arrive in the same frame, so the first
+  // preview can only start after the key.
+  const std::string sourceBefore(EditorShellTestAccess::App(shell).document().sourceText());
+  const auto typedAt = std::chrono::steady_clock::now();
+  ImGui::GetIO().AddInputCharactersUTF8("S");
+  EditorShellTestAccess::PumpPickerPreviews(window, shell);
+  ASSERT_THAT(std::string(EditorShellTestAccess::App(shell).document().sourceText()),
+              testing::Ne(sourceBefore))
+      << "the key must reach the text";
+  const bool started = tests::WaitUntil([&] {
+    EditorShellTestAccess::PumpPickerPreviews(window, shell);
+    return EditorShellTestAccess::RequestedAuxiliaryPreviewCount(shell) > requestedBefore;
+  });
+  const auto startedAfter = std::chrono::duration_cast<std::chrono::milliseconds>(
+      std::chrono::steady_clock::now() - typedAt);
+  ASSERT_THAT(started, testing::IsTrue()) << "the previews must start once the typing pauses";
+  EXPECT_THAT(startedAfter.count(), testing::Ge(500))
+      << "a font preview went onto the GPU queue right after a key";
+}
+
 TEST(EditorShellTest, BackspaceInATextSessionWithTheLayersPanelFocusedOnlyEditsTheText) {
   gui::EditorWindow window(LayersPanelWindowOptions("Layers key owner: text session"));
   if (!window.valid()) {

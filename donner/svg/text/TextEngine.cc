@@ -5352,20 +5352,194 @@ std::vector<double> WrappingAnchorShifts(std::vector<WrappingGlyph>& flat,
   return shifts;
 }
 
-double WrappedLineOffset(const WrappingGlyph& item, double lineHeightPx, double firstLineHeightPx) {
-  if (item.lineOffset == 0) {
-    return 0.0;
+/// Per-line block-axis offsets derived from each line's tallest inline box.
+struct WrappedLineOffsets {
+  double baseLineHeightPx = 0.0;         //!< Text root's default line height.
+  std::vector<double> lineOffsets;       //!< Local offset from each block's reset line.
+  std::vector<size_t> offsetBlockLines;  //!< Block reset line that `lineOffsets[line]` sums from.
+  std::vector<size_t> customLineCounts;  //!< Custom line count in `[offsetBlockLines[line], line)`.
+  std::vector<double> lineHeights;       //!< Resolved height of each line (fallback summation).
+
+  /// Distance from the start of \p item's block to \p item's line.
+  double offsetFor(const WrappingGlyph& item) const {
+    if (item.lineOffset == 0) {
+      return 0.0;
+    }
+    const size_t blockLine = item.line - item.lineOffset;
+    if (item.line >= lineOffsets.size() || blockLine >= lineHeights.size()) {
+      return static_cast<double>(item.lineOffset) * baseLineHeightPx;
+    }
+    if (offsetBlockLines[item.line] == blockLine) {
+      if (customLineCounts[item.line] == 0) {
+        // INVARIANT: equal heights give an exact multiple of the line height, as for other blocks.
+        return static_cast<double>(item.lineOffset) * baseLineHeightPx;
+      }
+      return lineOffsets[item.line];
+    }
+    double offset = 0.0;
+    for (size_t line = blockLine; line < item.line; ++line) {
+      offset += lineHeights[line];
+    }
+    return offset;
   }
-  if (item.blockStartsAtFirstLine) {
-    // INVARIANT: equal heights give an exact multiple of the line height, as for the other blocks.
-    return static_cast<double>(item.lineOffset) * lineHeightPx + (firstLineHeightPx - lineHeightPx);
+};
+
+/// Build a \ref WrappedLineOffsets table with no per-line overrides.
+WrappedLineOffsets BuildUniformLineOffsets(double lineHeightPx) {
+  return {.baseLineHeightPx = lineHeightPx};
+}
+
+/// Deduplicate \p runsOnLine in place using \p seen, leaving \p seen cleared on return.
+void DeduplicateLineRuns(std::vector<size_t>& runsOnLine, std::vector<uint8_t>& seen) {
+  size_t uniqueCount = 0;
+  for (const size_t ri : runsOnLine) {
+    if (!seen[ri]) {
+      seen[ri] = 1;
+      runsOnLine[uniqueCount++] = ri;
+    }
   }
-  return static_cast<double>(item.lineOffset) * lineHeightPx;
+  runsOnLine.resize(uniqueCount);
+  for (const size_t ri : runsOnLine) {
+    seen[ri] = 0;
+  }
+}
+
+/// Compute the height of one line from its root box height and participating runs.
+double ResolveLineHeightFromRuns(
+    bool isFirstLine, std::span<const size_t> runsOnLine, double lineHeightPx,
+    const std::function<double(std::span<const size_t>)>& resolveFirstLineHeight,
+    const std::function<double(size_t)>& resolveSpanLineHeight) {
+  double height =
+      isFirstLine && resolveFirstLineHeight ? resolveFirstLineHeight(runsOnLine) : lineHeightPx;
+  if (!resolveSpanLineHeight) {
+    return height;
+  }
+  for (const size_t ri : runsOnLine) {
+    const double spanHeight = resolveSpanLineHeight(ri);
+    if (std::isfinite(spanHeight)) {
+      height = std::max(height, spanHeight);
+    }
+  }
+  return height;
+}
+
+/// Collect per-line first-line flags and participating run indices from \p flat.
+/// Forced line breaks only participate on otherwise empty lines so a break starting a new span or
+/// ending `::first-line` does not inflate the preceding line.
+void CollectLineMetadata(const std::vector<WrappingGlyph>& flat, size_t numLines, size_t runCount,
+                         std::vector<uint8_t>& isFirstLine, std::vector<uint8_t>& startsBlock,
+                         std::vector<std::vector<size_t>>& lineRuns) {
+  isFirstLine.assign(numLines, 0);
+  startsBlock.assign(numLines, 0);
+  lineRuns.assign(numLines, {});
+  std::vector<std::vector<size_t>> breakLineRuns(numLines);
+  for (const auto& item : flat) {
+    if (item.line >= numLines) {
+      continue;
+    }
+    if (item.lineOffset == 0) {
+      startsBlock[item.line] = 1;
+    }
+    if (item.blockStartsAtFirstLine && item.lineOffset == 0) {
+      isFirstLine[item.line] = 1;
+    }
+    if (item.run < runCount) {
+      if (item.isBreak()) {
+        breakLineRuns[item.line].push_back(item.run);
+      } else {
+        lineRuns[item.line].push_back(item.run);
+      }
+    }
+  }
+  for (size_t line = 0; line < numLines; ++line) {
+    if (lineRuns[line].empty()) {
+      lineRuns[line] = std::move(breakLineRuns[line]);
+    }
+  }
+}
+
+/// Pool deduplicated run indices across all lines belonging to the logical first line (including
+/// text before and after a `<textPath>` until the first line break).
+std::vector<size_t> CollectFirstLineRuns(std::span<const uint8_t> isFirstLine,
+                                         const std::vector<std::vector<size_t>>& lineRuns,
+                                         std::vector<uint8_t>& seen) {
+  std::vector<size_t> pooled;
+  for (size_t line = 0; line < lineRuns.size(); ++line) {
+    if (isFirstLine[line] == 0) {
+      continue;
+    }
+    for (const size_t ri : lineRuns[line]) {
+      if (!seen[ri]) {
+        seen[ri] = 1;
+        pooled.push_back(ri);
+      }
+    }
+  }
+  for (const size_t ri : pooled) {
+    seen[ri] = 0;
+  }
+  return pooled;
+}
+
+/// Accumulate block-local line offsets for \p flat across \p numLines lines.
+///
+/// SPEC: CSS Inline 3 section 5.1 / 5.3: each line starts at the root box height (using the
+/// `::first-line` root box on first lines) and grows to hold the tallest inline box present on it.
+WrappedLineOffsets BuildWrappedLineOffsets(
+    const std::vector<WrappingGlyph>& flat, size_t numLines, size_t runCount, double lineHeightPx,
+    const std::function<double(std::span<const size_t>)>& resolveFirstLineHeight,
+    const std::function<double(size_t)>& resolveSpanLineHeight) {
+  WrappedLineOffsets result;
+  result.baseLineHeightPx = lineHeightPx;
+  if (flat.empty() || numLines == 0 || (!resolveFirstLineHeight && !resolveSpanLineHeight)) {
+    return result;
+  }
+  std::vector<uint8_t> isFirstLine;
+  std::vector<uint8_t> startsBlock;
+  std::vector<std::vector<size_t>> lineRuns;
+  CollectLineMetadata(flat, numLines, runCount, isFirstLine, startsBlock, lineRuns);
+  std::vector<uint8_t> seen(runCount, 0);
+  const std::vector<size_t> firstLineRuns = CollectFirstLineRuns(isFirstLine, lineRuns, seen);
+  std::optional<double> pooledFirstLineHeight;
+  double runningOffset = 0.0;
+  size_t runningBlockLine = 0;
+  size_t runningCustomCount = 0;
+  result.lineOffsets.assign(numLines, 0.0);
+  result.offsetBlockLines.assign(numLines, 0);
+  result.customLineCounts.assign(numLines, 0);
+  result.lineHeights.assign(numLines, lineHeightPx);
+  for (size_t line = 0; line < numLines; ++line) {
+    result.lineOffsets[line] = runningOffset;
+    result.offsetBlockLines[line] = runningBlockLine;
+    result.customLineCounts[line] = runningCustomCount;
+    if (startsBlock[line] != 0) {
+      runningOffset = 0.0;
+      runningBlockLine = line;
+      runningCustomCount = 0;
+    }
+    const bool first = isFirstLine[line] != 0;
+    double height = lineHeightPx;
+    if (first) {
+      if (!pooledFirstLineHeight.has_value()) {
+        pooledFirstLineHeight = ResolveLineHeightFromRuns(
+            true, firstLineRuns, lineHeightPx, resolveFirstLineHeight, resolveSpanLineHeight);
+      }
+      height = *pooledFirstLineHeight;
+    } else {
+      DeduplicateLineRuns(lineRuns[line], seen);
+      height = ResolveLineHeightFromRuns(false, lineRuns[line], lineHeightPx,
+                                         resolveFirstLineHeight, resolveSpanLineHeight);
+    }
+    result.lineHeights[line] = height;
+    runningOffset += height;
+    runningCustomCount += static_cast<size_t>(height != lineHeightPx);
+  }
+  return result;
 }
 
 void PlaceWrappedGlyph(TextGlyph& glyph, const WrappingGlyph& item, const TextLayoutParams& params,
-                       double shift, double lineHeightPx, double firstLineHeightPx) {
-  const double lineOffset = WrappedLineOffset(item, lineHeightPx, firstLineHeightPx);
+                       double shift, const WrappedLineOffsets& lineOffsets) {
+  const double lineOffset = lineOffsets.offsetFor(item);
   if (isVertical(params.writingMode)) {
     glyph.yPosition = item.origin + item.x + shift +
                       glyph.verticalInlineOffset.value_or(glyph.verticalOriginOffset);
@@ -5382,13 +5556,12 @@ void PlaceWrappedGlyph(TextGlyph& glyph, const WrappingGlyph& item, const TextLa
 std::vector<bool> FiniteWrappingGroups(const std::vector<TextRun>& runs,
                                        const std::vector<WrappingGlyph>& flat,
                                        const TextLayoutParams& params,
-                                       const std::vector<double>& shifts, double lineHeightPx,
-                                       double firstLineHeightPx) {
+                                       const std::vector<double>& shifts,
+                                       const WrappedLineOffsets& lineOffsets) {
   std::vector<bool> finite(shifts.size(), true);
   for (const auto& item : flat) {
     auto translated = runs[item.run].glyphs[item.glyph];
-    PlaceWrappedGlyph(translated, item, params, shifts[item.anchorGroup], lineHeightPx,
-                      firstLineHeightPx);
+    PlaceWrappedGlyph(translated, item, params, shifts[item.anchorGroup], lineOffsets);
     finite[item.anchorGroup] = finite[item.anchorGroup] && HasFiniteFlatGlyphGeometry(translated);
   }
   return finite;
@@ -5468,15 +5641,14 @@ std::vector<std::vector<size_t>> BuildWrappedGlyphLines(const std::vector<TextRu
 /// Preflights anchored groups before committing positions and compacting rejected geometry.
 void ApplyWrappingPositions(std::vector<TextRun>& runs, const std::vector<WrappingGlyph>& flat,
                             const TextLayoutParams& params, const std::vector<double>& shifts,
-                            double lineHeightPx, double firstLineHeightPx, bool wrapped,
+                            const WrappedLineOffsets& lineOffsets, bool wrapped,
                             std::vector<std::vector<size_t>>* glyphLines) {
-  const auto finite =
-      wrapped ? FiniteWrappingGroups(runs, flat, params, shifts, lineHeightPx, firstLineHeightPx)
-              : std::vector<bool>(shifts.size(), true);
+  const auto finite = wrapped ? FiniteWrappingGroups(runs, flat, params, shifts, lineOffsets)
+                              : std::vector<bool>(shifts.size(), true);
   for (const auto& item : flat) {
     if (finite[item.anchorGroup]) {
       PlaceWrappedGlyph(runs[item.run].glyphs[item.glyph], item, params,
-                        wrapped ? shifts[item.anchorGroup] : 0.0, lineHeightPx, firstLineHeightPx);
+                        wrapped ? shifts[item.anchorGroup] : 0.0, lineOffsets);
     }
   }
   if (wrapped) {
@@ -5528,22 +5700,6 @@ void RecordFirstWrapBreak(const std::vector<TextRun>& runs, const std::vector<Wr
   }
 }
 
-/// The runs that have text on the first line outside a path.
-std::vector<size_t> FirstWrappedLineRuns(const std::vector<WrappingGlyph>& flat, size_t runCount) {
-  std::vector<size_t> result;
-  if (flat.empty() || runCount == 0) {
-    return result;
-  }
-  std::vector<uint8_t> seen(runCount, 0);
-  for (const auto& item : std::span(flat).first(FirstLineEnd(flat))) {
-    if (!item.isBreak() && item.run < runCount && !seen[item.run]) {
-      seen[item.run] = 1;
-      result.push_back(item.run);
-    }
-  }
-  return result;
-}
-
 bool applyInlineSizeWrapWithFirstBreak(
     std::vector<TextRun>& runs, const components::ComputedTextComponent& text,
     const TextLayoutParams& params, double measurePx, double lineHeightPx,
@@ -5551,7 +5707,8 @@ bool applyInlineSizeWrapWithFirstBreak(
     std::span<const ChunkBoundary> chunks, std::span<const InlineDisplacement> displacements,
     AnchorExclusions* exclusions, std::vector<std::vector<size_t>>* glyphLines,
     std::optional<FirstWrapBreak>* firstWrapBreak,
-    const std::function<double(std::span<const size_t>)>& resolveFirstLineHeight = {}) {
+    const std::function<double(std::span<const size_t>)>& resolveFirstLineHeight = {},
+    const std::function<double(size_t)>& resolveSpanLineHeight = {}) {
   const SoftWrapOpportunities softWraps =
       measurePx > 0.0 ? SoftWrapOpportunities(text) : SoftWrapOpportunities();
   auto flat = CollectWrappingGlyphs(runs, text, softWraps, isVertical(params.writingMode), backend,
@@ -5575,11 +5732,11 @@ bool applyInlineSizeWrapWithFirstBreak(
     return false;
   }
   const auto shifts = WrappingAnchorShifts(flat, excluded, indent);
-  const double effectiveFirstLineHeight =
-      resolveFirstLineHeight ? resolveFirstLineHeight(FirstWrappedLineRuns(flat, runs.size()))
-                             : lineHeightPx;
-  ApplyWrappingPositions(runs, flat, params, shifts, lineHeightPx, effectiveFirstLineHeight,
-                         wrapped, glyphLines);
+  const WrappedLineOffsets lineOffsets =
+      wrapped ? BuildWrappedLineOffsets(flat, numLines, runs.size(), lineHeightPx,
+                                        resolveFirstLineHeight, resolveSpanLineHeight)
+              : BuildUniformLineOffsets(lineHeightPx);
+  ApplyWrappingPositions(runs, flat, params, shifts, lineOffsets, wrapped, glyphLines);
   return wrapped;
 }
 
@@ -11608,13 +11765,14 @@ private:
   /// The height of the box of `::first-letter` in run \p ri.
   double firstLetterLineHeight(size_t ri) const {
     const std::optional<double>& explicitHeight = text_.spans[ri].pseudoLineHeightPx;
-    return explicitHeight ? *explicitHeight
+    return explicitHeight ? std::max(0.0, *explicitHeight)
                           : computeNormalLineHeight(runs_[ri].font ? runs_[ri].font : baseFont_,
                                                     runs_[ri].usedFontSizePx);
   }
 
-  /// The height of the first line, which has the runs \p firstLineRuns. A tspan does not count, as
-  /// on the other lines, but `::first-letter` does if its rule sets the height of its box.
+  /// Minimum height of the first line, combining the text root's first-line box with any
+  /// `::first-letter` run in \p firstLineRuns whose rule sets box height.
+  /// \ref BuildWrappedLineOffsets then takes the maximum with every participating span on the line.
   double resolveFirstLineHeight(double baseLineHeight,
                                 std::span<const size_t> firstLineRuns) const {
     double height = rootBoxFirstLineHeight(baseLineHeight);
@@ -11625,6 +11783,29 @@ private:
       }
     }
     return height;
+  }
+
+  /// Effective line height of run \p ri's inline box, honoring `::first-letter`, `::first-line`,
+  /// explicit `line-height`, and `normal` font metrics.
+  double resolveSpanLineHeight(size_t ri) const {
+    if (ri >= runs_.size() || ri >= text_.spans.size()) {
+      return 0.0;
+    }
+    const TextSpan& span = text_.spans[ri];
+    if (span.firstLetterSetsLineHeight) {
+      return firstLetterLineHeight(ri);
+    }
+    if (span.hasFirstLinePseudoStyle && span.pseudoStyle) {
+      return span.pseudoLineHeightPx
+                 ? std::max(0.0, *span.pseudoLineHeightPx)
+                 : computeNormalLineHeight(runs_[ri].font ? runs_[ri].font : baseFont_,
+                                           runs_[ri].usedFontSizePx);
+    }
+    if (span.lineHeightPx) {
+      return std::max(0.0, *span.lineHeightPx);
+    }
+    return computeNormalLineHeight(runs_[ri].font ? runs_[ri].font : baseFont_,
+                                   runs_[ri].usedFontSizePx);
   }
 
   /// Distance between the lines of wrapped or multi-line text.
@@ -11644,9 +11825,11 @@ private:
     wrapped_ = applyInlineSizeWrapWithFirstBreak(
         runs_, text_, params_, params_.inlineSizePx, lineHeight, variationWork_, &backend_,
         chunkBoundaries_, inlineDisplacements_, &anchorExclusions_, &wrappedGlyphLines_,
-        firstWrapBreak_, [this, lineHeight](std::span<const size_t> firstLineRuns) {
+        firstWrapBreak_,
+        [this, lineHeight](std::span<const size_t> firstLineRuns) {
           return resolveFirstLineHeight(lineHeight, firstLineRuns);
-        });
+        },
+        [this](size_t runIndex) { return resolveSpanLineHeight(runIndex); });
     if (!wrapped_) {
       updateControlOnlyExtents(before);
     }
@@ -12277,20 +12460,23 @@ private:
   }
 
   /// Gives every character the line of the cell it belongs to.
-  void assignBidiCharacterLines(const BidiCells& cells) {
+  void assignBidiCharacterLines(const BidiCells& cells, size_t lineCount) {
     auto& characters = normalBidi_.characters;
     const auto lineBegin = [&](size_t cell) {
       return firstBidiLineCharacter(bidiPlacements_[cells.cell(cell).front()].character);
     };
     const double lineHeight = lineLayoutHeight();
-    const double firstLineHeight =
-        resolveFirstLineHeight(lineHeight, FirstWrappedLineRuns(cells.items, runs_.size()));
+    const WrappedLineOffsets lineOffsets = BuildWrappedLineOffsets(
+        cells.items, lineCount, runs_.size(), lineHeight,
+        [this, lineHeight](std::span<const size_t> lineRuns) {
+          return resolveFirstLineHeight(lineHeight, lineRuns);
+        },
+        [this](size_t runIndex) { return resolveSpanLineHeight(runIndex); });
     for (size_t cell = 0; cell < cells.items.size(); ++cell) {
       const size_t end = cell + 1 < cells.items.size() ? lineBegin(cell + 1) : characters.size();
       for (size_t index = lineBegin(cell); index < end; ++index) {
         characters[index].line = static_cast<uint32_t>(cells.items[cell].line);
-        characters[index].lineDistance =
-            WrappedLineOffset(cells.items[cell], lineHeight, firstLineHeight);
+        characters[index].lineDistance = lineOffsets.offsetFor(cells.items[cell]);
       }
     }
   }
@@ -12337,7 +12523,7 @@ private:
     if (!wrapped_) {
       return true;
     }
-    assignBidiCharacterLines(cells);
+    assignBidiCharacterLines(cells, lineCount);
     if (!normalBidi_.resolveLineOrder()) {
       return false;
     }

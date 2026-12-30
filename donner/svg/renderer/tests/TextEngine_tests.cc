@@ -8908,14 +8908,15 @@ TEST(TextEngineTest, RefusedFirstLetterStyleOfAUseOccurrenceDoesNotSetTheLineHei
   EXPECT_THAT(styled[0], DoubleNear(24.0, 1e-3)) << "the rule applies without a refusal";
   EXPECT_THAT(styled[1], DoubleNear(12.0, 1e-3));
 
-  EXPECT_THAT(
-      OccurrenceLineDistances(kRules, kContent, NoStyleCopies()),
-      testing::AllOf(testing::SizeIs(testing::Ge(2u)), testing::Each(DoubleNear(12.0, 1e-3))))
-      << "the tspan's own size does not count";
-  EXPECT_THAT(
-      OccurrenceLineDistances(kRules, kContent, NoRuleApplications()),
-      testing::AllOf(testing::SizeIs(testing::Ge(2u)), testing::Each(DoubleNear(12.0, 1e-3))))
-      << "the tspan's own size does not count";
+  const auto expectRefused = [](const std::vector<double>& distances) {
+    ASSERT_THAT(distances, testing::SizeIs(testing::Ge(2u)));
+    EXPECT_THAT(distances.front(), DoubleNear(96.0, 1e-3))
+        << "refused ::first-letter keeps the 80px tspan with inherited line-height: 1.2";
+    EXPECT_THAT(std::span<const double>(distances).subspan(1),
+                testing::Each(DoubleNear(12.0, 1e-3)));
+  };
+  expectRefused(OccurrenceLineDistances(kRules, kContent, NoStyleCopies()));
+  expectRefused(OccurrenceLineDistances(kRules, kContent, NoRuleApplications()));
 }
 
 TEST(TextEngineTest, FirstLineOfAUseOccurrenceIsAtLeastAsTallAsTheTextElementsBoxOnIt) {
