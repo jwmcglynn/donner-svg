@@ -967,17 +967,9 @@ std::optional<XMLNode> XMLNode::nextSibling() const {
 namespace {
 
 bool IsSameOrAncestorEntity(EntityHandle maybeAncestor, EntityHandle node) {
-  if (maybeAncestor.entity() == node.entity()) {
-    return true;
-  }
-  const Registry& registry = *node.registry();
-  for (Entity cursor = node.get<TreeComponent>().parent(); cursor != entt::null;
-       cursor = registry.get<TreeComponent>(cursor).parent()) {
-    if (cursor == maybeAncestor.entity()) {
-      return true;
-    }
-  }
-  return false;
+  return donner::components::StepsUpToAncestor(*node.registry(), node.entity(),
+                                               maybeAncestor.entity())
+      .has_value();
 }
 
 Expected<void, DomError> CheckIsXmlChild(EntityHandle parent, EntityHandle node) {

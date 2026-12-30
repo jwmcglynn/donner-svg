@@ -492,6 +492,9 @@ def _multi_transition_impl(settings, attr):
     filters = settings["//donner/svg/renderer:filters"]
     if attr.filters != "inherit" and not disabled:
         filters = attr.filters == "true"
+    scripting = settings["//donner/script:scripting"]
+    if attr.scripting != "inherit" and not disabled:
+        scripting = attr.scripting == "true"
     text = settings["//donner/svg/renderer:text"]
     text_full = settings["//donner/svg/renderer:text_full"]
     if attr.full_text_only:
@@ -501,6 +504,7 @@ def _multi_transition_impl(settings, attr):
         text = attr.text == "true" or attr.text_full == "true"
         text_full = attr.text_full == "true"
     return {
+        "//donner/script:scripting": scripting,
         "//donner/svg/renderer:filters": filters,
         "//donner/svg/renderer:renderer_backend": backend,
         "//donner/svg/renderer:text": text,
@@ -512,6 +516,7 @@ _multi_transition = variant_transition(
     implementation = _multi_transition_impl,
     inputs = [
         "//build_defs:disable_backend_test_transition",
+        "//donner/script:scripting",
         "//donner/svg/renderer:filters",
         "//donner/svg/renderer:renderer_backend",
         "//donner/svg/renderer:text",
@@ -519,6 +524,7 @@ _multi_transition = variant_transition(
         "//donner/svg/renderer/geode:enable_geode",
     ],
     outputs = [
+        "//donner/script:scripting",
         "//donner/svg/renderer:filters",
         "//donner/svg/renderer:renderer_backend",
         "//donner/svg/renderer:text",
@@ -527,8 +533,8 @@ _multi_transition = variant_transition(
     ],
 )
 
-# Whether a variant builds filters, or keeps the setting of the caller.
-_FILTERS_ATTR = attr.string(default = "inherit", values = ["true", "false", "inherit"])
+# Whether a variant builds a feature, or keeps the setting of the caller.
+_FEATURE_ATTR = attr.string(default = "inherit", values = ["true", "false", "inherit"])
 
 _donner_multi_transitioned_test = rule(
     implementation = _donner_transitioned_executable_impl,
@@ -542,7 +548,8 @@ _donner_multi_transitioned_test = rule(
             executable = True,
             cfg = _multi_transition,
         ),
-        "filters": _FILTERS_ATTR,
+        "filters": _FEATURE_ATTR,
+        "scripting": _FEATURE_ATTR,
         "renderer_backend": attr.string(
             mandatory = True,
             values = ["tiny_skia", "geode", "inherit"],
@@ -571,7 +578,8 @@ variant_analysis_test = rule(
     test = True,
     attrs = {
         "dep": attr.label(mandatory = True, cfg = _multi_transition),
-        "filters": _FILTERS_ATTR,
+        "filters": _FEATURE_ATTR,
+        "scripting": _FEATURE_ATTR,
         "full_text_only": attr.bool(default = False),
         "renderer_backend": attr.string(default = "inherit", values = ["geode", "inherit"]),
         "text": attr.string(default = "true", values = ["true", "false"]),
@@ -914,7 +922,8 @@ _donner_multi_transitioned_binary = rule(
             executable = True,
             cfg = _multi_transition,
         ),
-        "filters": _FILTERS_ATTR,
+        "filters": _FEATURE_ATTR,
+        "scripting": _FEATURE_ATTR,
         "renderer_backend": attr.string(
             mandatory = True,
             values = ["tiny_skia", "geode", "inherit"],
@@ -1083,6 +1092,7 @@ _VARIANT_SPECS = {
     "tiny": {
         "backend": "tiny_skia",
         "filters": "false",
+        "scripting": "false",
         "text": "true",
         "text_full": "false",
     },
@@ -1090,6 +1100,13 @@ _VARIANT_SPECS = {
     "no_text": {
         "backend": "tiny_skia",
         "text": "false",
+        "text_full": "false",
+    },
+    # For tests of the scripts of a document.
+    "scripting": {
+        "backend": "tiny_skia",
+        "scripting": "true",
+        "text": "true",
         "text_full": "false",
     },
     "text_full": {
@@ -1246,6 +1263,7 @@ def donner_cc_test(
                 opens_gpu_device = opens_gpu_device,
                 remote_parallel_ci = remote_parallel_ci,
                 filters = spec.get("filters", "inherit"),
+                scripting = spec.get("scripting", "inherit"),
                 text = spec["text"],
                 text_full = spec["text_full"],
                 tags = tags + ["variant_" + variant_name],

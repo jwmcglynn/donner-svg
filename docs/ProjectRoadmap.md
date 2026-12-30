@@ -224,8 +224,8 @@ The editor's composited canvas shipped in v0.8. Remaining:
 
 ### Interactivity
 
-Donner answers hit-testing queries and accepts host-delivered events; it runs no event loop and
-executes no scripts. Available today:
+Donner answers hit-testing queries and accepts host-delivered events; it runs no event loop.
+Builds with the `scripting` setting run the scripts of a document. Available today:
 
 - `DonnerController::findIntersecting` and `findAllIntersecting` return the topmost or every
   painted element at a document-space point. `HitTestMode::SvgPointerEvents` (the default) honors

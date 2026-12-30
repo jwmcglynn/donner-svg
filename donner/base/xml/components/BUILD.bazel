@@ -1,5 +1,17 @@
 load("//build_defs:rules.bzl", "donner_cc_library", "donner_cc_test")
 
+# Tests build trees thousands of levels deep in fastbuild, and each insertion walks up to the root.
+# Keep explicit debug and release configurations unchanged.
+config_setting(
+    name = "components_fastbuild",
+    values = {"compilation_mode": "fastbuild"},
+)
+
+_COMPONENTS_FASTBUILD_COPTS = select({
+    ":components_fastbuild": ["-O1"],
+    "//conditions:default": [],
+})
+
 donner_cc_library(
     name = "components",
     srcs = [
@@ -17,6 +29,7 @@ donner_cc_library(
         "XMLNamespaceContext.h",
         "XMLValueComponent.h",
     ],
+    copts = _COMPONENTS_FASTBUILD_COPTS,
     visibility = [
         "//donner/base/xml:__subpackages__",
         "//donner/svg:__subpackages__",

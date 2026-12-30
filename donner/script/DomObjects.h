@@ -93,6 +93,12 @@ public:
    */
   void setDocumentObject(JSValue object) { documentObject_ = object; }
 
+  /// Set the constructor `Function`, which a script can replace later. Takes ownership.
+  void setFunctionConstructor(JSValue constructor) { functionConstructor_ = constructor; }
+
+  /// The constructor `Function`.
+  JSValueConst functionConstructor() const { return functionConstructor_; }
+
   /// Get the object of the document. The caller owns the result.
   JSValue documentObject(JSContext* context) const { return JS_DupValue(context, documentObject_); }
 
@@ -319,6 +325,7 @@ private:
   JSClassID elementClass_ = 0;
   std::array<JSClassID, kElementViewCount> viewClasses_ = {};
   JSValue documentObject_ = JS_UNDEFINED;
+  JSValue functionConstructor_ = JS_UNDEFINED;
   std::unordered_map<Entity, std::unique_ptr<Node>> nodes_;
   ScriptEvents events_;
   ScriptTimers timers_;
