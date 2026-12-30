@@ -6,6 +6,8 @@
 
 #include "donner/base/ParseWarningSink.h"
 #include "donner/base/Utils.h"
+#include "donner/base/xml/XMLNode.h"
+#include "donner/base/xml/components/TreeMutationContext.h"
 #include "donner/css/Stylesheet.h"
 #include "donner/css/parser/StylesheetParser.h"
 #include "donner/svg/components/ParsedPayloadResourceBudget.h"
@@ -89,14 +91,24 @@ std::optional<FileOffset> StylesheetSourceMap::mapOffset(const FileOffset& local
 
 std::optional<SourceRange> StylesheetSourceMap::mapToDocumentSource(
     const SourceRange& localRange) const {
-  std::optional<FileOffset> start = mapOffset(localRange.start);
-  std::optional<FileOffset> end = mapOffset(localRange.end);
-  if (!start.has_value() || !end.has_value() || !start->offset.has_value() ||
-      !end->offset.has_value() || *end->offset < *start->offset) {
+  if (!localRange.start.offset.has_value() || !localRange.end.offset.has_value() ||
+      *localRange.end.offset < *localRange.start.offset) {
     return std::nullopt;
   }
-
-  return SourceRange{.start = *start, .end = *end};
+  if (*localRange.start.offset == *localRange.end.offset) {
+    const std::optional<FileOffset> point = mapOffset(localRange.start);
+    return point.has_value() ? std::make_optional(SourceRange{.start = *point, .end = *point})
+                             : std::nullopt;
+  }
+  // INVARIANT: Where two segments meet, the offset has a place in both. The range is from its first
+  // byte to its last one.
+  const std::optional<FileOffset> first = mapPointToDocumentSource(localRange.start);
+  const std::optional<FileOffset> last =
+      mapPointToDocumentSource(FileOffset::Offset(*localRange.end.offset - 1));
+  if (!first.has_value() || !last.has_value() || *last->offset < *first->offset) {
+    return std::nullopt;
+  }
+  return SourceRange{.start = *first, .end = FileOffset::Offset(*last->offset + 1)};
 }
 
 std::optional<FileOffset> StylesheetSourceMap::mapPointToDocumentSource(
@@ -137,33 +149,38 @@ std::optional<std::size_t> StylesheetSourceMap::mapToLocalCssOffset(
   return std::nullopt;
 }
 
-void StylesheetSourceMap::shiftSourceOffsets(std::size_t offset, std::size_t removedLength,
-                                             std::size_t insertedLength) {
-  constexpr std::size_t kMax = std::numeric_limits<std::size_t>::max();
-  if (removedLength > kMax - offset) {
-    return;
-  }
-  const std::size_t removedEnd = offset + removedLength;
-  for (StylesheetSourceMapSegment& segment : segments_) {
-    if (!segment.documentStartOffset.offset.has_value()) {
+StylesheetSourceMap ReadStylesheetPositions(const xml::XMLNode& node) {
+  StylesheetSourceMap positions;
+  std::size_t cssOffset = 0;
+  for (std::optional<xml::XMLNode> child = node.firstChild(); child; child = child->nextSibling()) {
+    if (child->type() != xml::XMLNode::Type::Data && child->type() != xml::XMLNode::Type::CData) {
       continue;
     }
-    const std::size_t start = *segment.documentStartOffset.offset;
-    const std::size_t segLen = segment.cssEndOffset - segment.cssStartOffset;
-    if (start >= removedEnd) {
-      const std::size_t shiftedBase = start - removedLength;
-      if (insertedLength <= kMax - shiftedBase) {
-        segment.documentStartOffset = FileOffset::Offset(shiftedBase + insertedLength);
-      } else {
-        segment.documentStartOffset.offset.reset();
-        segment.documentStartOffset.lineInfo.reset();
-      }
-    } else if (removedEnd > start && (segLen > kMax - start || offset < start + segLen)) {
-      // Edit overlapped or fell inside this segment; drop stale mapping.
-      segment.documentStartOffset.offset.reset();
-      segment.documentStartOffset.lineInfo.reset();
+    const std::optional<RcString> value = child->value();
+    if (!value) {
+      continue;
     }
+    if (const std::optional<SourceRange> location = child->getLiteralValueLocation()) {
+      positions.addSegment(cssOffset, cssOffset + value->size(), location->start);
+    }
+    cssOffset += value->size();
   }
+  positions.setCssLength(cssOffset);
+  return positions;
+}
+
+StylesheetSourceMap FindStylesheetPositions(Registry& registry, Entity entity,
+                                            const StylesheetComponent& stylesheet) {
+  const auto* mutations = registry.ctx().find<donner::components::TreeMutationContext>();
+  if (mutations == nullptr || !mutations->hasObserver()) {
+    return stylesheet.sourceMap;
+  }
+  if (stylesheet.isUserAgentStylesheet || stylesheet.isDocumentLinkedStylesheet) {
+    return {};
+  }
+  const std::optional<xml::XMLNode> node = xml::XMLNode::TryCast(EntityHandle(registry, entity));
+  StylesheetSourceMap positions = node ? ReadStylesheetPositions(*node) : StylesheetSourceMap();
+  return positions.cssLength() == stylesheet.text.size() ? positions : StylesheetSourceMap();
 }
 
 void StylesheetComponent::parseStylesheet(const RcStringOrRef& str) {
@@ -188,10 +205,8 @@ void StylesheetComponent::parseStylesheet(const RcStringOrRef& str,
 }
 
 bool StylesheetComponent::applyTextEdit(const StylesheetComponent& previous,
-                                        std::string_view updatedText,
-                                        const StylesheetSourceMap& updatedSourceMap,
-                                        std::size_t offset, std::size_t removedLength,
-                                        std::size_t insertedLength,
+                                        std::string_view updatedText, std::size_t offset,
+                                        std::size_t removedLength, std::size_t insertedLength,
                                         css::EditedRuleWindow* changed) {
   const css::parser::StylesheetParser::TextEdit edit{offset, removedLength, insertedLength};
   auto updated = css::parser::StylesheetParser::TryReparseTextEdit(
@@ -199,7 +214,7 @@ bool StylesheetComponent::applyTextEdit(const StylesheetComponent& previous,
   if (!updated) {
     return false;
   }
-  installParsedStylesheet(RcStringOrRef(updatedText), updatedSourceMap, std::move(*updated));
+  installParsedStylesheet(RcStringOrRef(updatedText), StylesheetSourceMap(), std::move(*updated));
   return true;
 }
 

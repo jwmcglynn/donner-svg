@@ -174,7 +174,7 @@ void PublishWorkerTimingStats(const RenderResult& result, const EditorApp& app,
       static_cast<double>(result.documentGeneration),
       static_cast<double>(result.version),
       static_cast<double>(result.fontResourceRevision),
-      static_cast<double>(app.document().document().sourceVersion()),
+      static_cast<double>(app.document().sourceVersion()),
       static_cast<double>(app.undoTimeline().entryCount()),
       static_cast<double>(timing.fullCanvasTextureAllocationFailureCount),
       static_cast<double>(timing.nothingToPresent),
@@ -2399,13 +2399,6 @@ void RenderCoordinator::postScheduledRender(EditorApp& app, const ViewportState&
   configurePresentationRepair(req);
   configurePixelCaptureRequest(&req, requestOverviewInfill, input.activeDragPreview.has_value(),
                                input.currentRasterViewport);
-  // Drain any pending structural remap from a recent `setDocumentMaybe
-  // Structural` call. Non-empty remap lets the worker preserve the
-  // compositor's cached state across the document swap instead of
-  // falling into the full-reset path. Must be consumed on every render
-  // request - a second render without consumption would re-apply a
-  // stale remap against an already-remapped compositor.
-  req.structuralRemap = app.document().consumePendingStructuralRemap();
   req.selection = std::nullopt;
   // Carry the current renderable selection on every render so the compositor can keep the selected
   // entity promoted across drag → idle → drag transitions. A selected `display:none` element keeps

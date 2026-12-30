@@ -26,7 +26,7 @@
 #endif
 
 namespace donner::xml::components {
-struct XMLSourceStoreHolder;
+class XMLDocumentContext;
 }  // namespace donner::xml::components
 
 namespace donner::svg {
@@ -297,7 +297,8 @@ struct DetachedNodeState {
   std::uint64_t maxRetainedSnapshotOrObserverEpoch = 0;        ///< Max retaining epoch.
   bool isCollecting = false;                                   ///< Reentrancy guard for collection.
   std::uint64_t checkedRoots = 0;  ///< How often a pass looked at a detached root.
-  bool collectionPutOff = false;  ///< Whether a queued root could not be checked when it should be.
+  bool collectionPutOff = false;   ///< Whether a pass over all queued roots could not run.
+  DetachedRootSet putOffRoots;     ///< Roots that could not be checked when they should be.
 
   /**
    * Queue a detached root for collection.
@@ -365,33 +366,6 @@ public:
 
   /// Get the shared registry retained by this state.
   std::shared_ptr<Registry> sharedRegistry() const { return registry_; }
-
-  /**
-   * The holder of the XML source store of a document built on an XML tree, or null for one built
-   * without an XML tree. The holder's store is null while the document has no source text.
-   *
-   * The holder's own home is the registry context, but finding it there reads the context's map,
-   * which a thread holding the document's write access, a render worker preparing a frame, can
-   * be reshaping at the same moment. This copy lives outside the registry, so a thread that only
-   * reads the source can reach the store without document access. It is the holder rather than
-   * the store because \ref xml::XMLDocument::setSource replaces the store inside the holder.
-   */
-  const std::shared_ptr<xml::components::XMLSourceStoreHolder>& sourceStoreHolder() const
-      UTILS_LIFETIME_BOUND {
-    return sourceStoreHolder_;
-  }
-
-  /**
-   * Records the holder of the document's source store. Called once, while the document is being
-   * built and before any other thread can reach it. The holder itself is never replaced
-   * afterwards.
-   *
-   * @param sourceStoreHolder Holder from the document's XML context, or null.
-   */
-  void setSourceStoreHolder(
-      std::shared_ptr<xml::components::XMLSourceStoreHolder> sourceStoreHolder) {
-    sourceStoreHolder_ = std::move(sourceStoreHolder);
-  }
 
   /// Return the reader/writer lock guarding this document for Thread Safety Analysis annotations.
   const DocumentAccessLock& accessLock() const noexcept UTILS_LIFETIME_BOUND
@@ -487,6 +461,17 @@ public:
            activeWriteDocuments_.end();
   }
 
+  /// Returns true if this thread currently holds read access to this document.
+  bool currentThreadHasReadAccess() const {
+    for (const DocumentState* documentState : activeReadDocuments_) {
+      if (documentState == this) {
+        return true;
+      }
+    }
+
+    return false;
+  }
+
   /// Returns true if this thread currently holds read or write access to this document.
   bool currentThreadHasAccess() const {
     return currentThreadHasWriteAccess() || currentThreadHasReadAccess();
@@ -501,6 +486,15 @@ public:
 
     bumpMutationRevisionNow();
   }
+
+  /**
+   * Set the function that completes a change of the document. It runs with write access when an
+   * outermost \ref DocumentMutationBatch with changes ends, before the revision counts them, and it
+   * can change the document too.
+   *
+   * @param finishChange Function that gets the registry of the document.
+   */
+  void setFinishChange(void (*finishChange)(Registry&)) { finishChange_ = finishChange; }
 
   /// Returns true if this thread changed the document in a mutation batch that has not ended. The
   /// revision counts the changes of a batch when it ends.
@@ -580,6 +574,9 @@ private:
 
   void endMutationBatch() {
     assert(activeMutationBatchDocument_ == this && activeMutationBatchDepth_ > 0);
+    if (activeMutationBatchDepth_ == 1 && activeMutationBatchMutated_ && finishChange_ != nullptr) {
+      finishChange_(*registry_);
+    }
     --activeMutationBatchDepth_;
     if (activeMutationBatchDepth_ > 0) {
       return;
@@ -590,6 +587,12 @@ private:
     activeMutationBatchMutated_ = false;
     if (mutated) {
       bumpMutationRevisionNow();
+    }
+  }
+
+  void cancelOutermostMutationBatch() {
+    if (activeMutationBatchDocument_ == this && activeMutationBatchDepth_ == 1) {
+      activeMutationBatchMutated_ = false;
     }
   }
 
@@ -658,16 +661,6 @@ private:
     assert(previous > 0 && "Detached-node collection deferral underflow");
   }
 
-  bool currentThreadHasReadAccess() const {
-    for (const DocumentState* documentState : activeReadDocuments_) {
-      if (documentState == this) {
-        return true;
-      }
-    }
-
-    return false;
-  }
-
   void pushReadAccessMarker() { activeReadDocuments_.push_back(this); }
 
   void popReadAccessMarker() {
@@ -727,8 +720,8 @@ private:
   inline static thread_local bool activeMutationBatchMutated_ = false;
 
   std::shared_ptr<Registry> registry_;
-  /// See \ref sourceStoreHolder.
-  std::shared_ptr<xml::components::XMLSourceStoreHolder> sourceStoreHolder_;
+  void (*finishChange_)(Registry&) = nullptr;  ///< See \ref setFinishChange.
+
   std::atomic<std::uint64_t> revision_ = 0;
   std::atomic<std::uint64_t> readAccesses_ = 0;
   std::atomic<std::uint64_t> writeAccesses_ = 0;
@@ -983,7 +976,12 @@ public:
   const DocumentWriteAccess& access() const { return access_; }
 
   /// Cancel the automatic revision commit for this mutation scope.
-  void cancel() { commitOnScopeExit_ = false; }
+  void cancel() {
+    commitOnScopeExit_ = false;
+    if (documentState_ != nullptr && coalescesRevisions_) {
+      documentState_->cancelOutermostMutationBatch();
+    }
+  }
 
 private:
   DocumentWriteAccess access_;

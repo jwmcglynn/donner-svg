@@ -36,14 +36,12 @@
 #include "donner/base/Transform.h"
 #include "donner/base/Vector2.h"
 #include "donner/css/CSS.h"
-#include "donner/editor/AttributeWriteback.h"
 #include "donner/editor/EditorCommand.h"
 #include "donner/editor/LayersPanel.h"
 #include "donner/editor/PresentationRenderScheduler.h"
 #include "donner/editor/PresentedFrameComposer.h"
 #include "donner/editor/SelectionAabb.h"
 #include "donner/editor/SelectionTransformHandles.h"
-#include "donner/editor/TextPatch.h"
 #include "donner/editor/repro/GlRnrReplay.h"
 #include "donner/svg/SVGDocument.h"
 #include "donner/svg/SVGElement.h"
@@ -889,11 +887,11 @@ bool EditorControlSession::syncCanvasSize(const ViewportState& viewport) {
 }
 
 void EditorControlSession::syncSourceTextFromDocumentIfChanged() {
-  if (!app_.hasDocument() || !app_.document().document().hasSourceStore()) {
+  if (!app_.hasDocument() || !app_.document().hasSourceView()) {
     return;
   }
 
-  const std::string sourceAfter(app_.document().document().source());
+  const std::string sourceAfter = app_.document().paneText();
   if (sourceAfter == currentSourceText_) {
     return;
   }
@@ -1000,6 +998,9 @@ bool EditorControlSession::waitUntilIdle(std::string* error,
     *error = "timed out waiting for render worker to go idle";
     return false;
   }
+  // INVARIANT: Finish a change of the document URL that found the document in use. Nothing else in
+  // the session tries it again.
+  (void)app_.document().applyPendingDocumentUrl();
   return true;
 }
 

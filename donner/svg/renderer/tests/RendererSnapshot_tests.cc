@@ -1004,7 +1004,9 @@ TEST(RendererSnapshotTests, SnapshotImagePayloadBudgetFailsClosedWhenExceeded) {
   raster.height = 32;
   raster.data.assign(32u * 32u * 4u, 255u);
 
+  RendererCssMaskWorkBudget maskBudget;
   ::testing::NiceMock<MockRendererInterface> renderer;
+  ON_CALL(renderer, cssMaskWorkBudget()).WillByDefault(::testing::Return(&maskBudget));
 
   RenderSnapshot snapshot;
   {
@@ -1020,6 +1022,7 @@ TEST(RendererSnapshotTests, SnapshotImagePayloadBudgetFailsClosedWhenExceeded) {
 
   EXPECT_TRUE(snapshot.imagePayloadLimitExceeded());
   EXPECT_TRUE(snapshot.commandLimitExceeded());
+  EXPECT_TRUE(maskBudget.maskCompositeExhausted);
   EXPECT_EQ(snapshot.commandCount(), 0u);
   EXPECT_CALL(renderer, drawImage(_, _)).Times(0);
   snapshot.replay(renderer);
@@ -1041,7 +1044,9 @@ TEST(RendererSnapshotTests, SnapshotTextPayloadBudgetFailsClosedWhenExceeded) {
   prepared->runs.push_back(std::move(run));
   params.preparedTextDraw = std::move(prepared);
 
+  RendererCssMaskWorkBudget maskBudget;
   ::testing::NiceMock<MockRendererInterface> renderer;
+  ON_CALL(renderer, cssMaskWorkBudget()).WillByDefault(::testing::Return(&maskBudget));
 
   // Measure one draw's payload size, then cap at 2x so the 3rd draw exceeds the budget.
   RenderSnapshot probeSnapshot;
@@ -1063,6 +1068,7 @@ TEST(RendererSnapshotTests, SnapshotTextPayloadBudgetFailsClosedWhenExceeded) {
 
   EXPECT_TRUE(snapshot.textPayloadLimitExceeded());
   EXPECT_TRUE(snapshot.commandLimitExceeded());
+  EXPECT_TRUE(maskBudget.maskCompositeExhausted);
   EXPECT_EQ(snapshot.commandCount(), 0u);
   EXPECT_CALL(renderer, drawText(_, _, _)).Times(0);
   snapshot.replay(renderer);
@@ -1344,7 +1350,9 @@ TEST(RendererSnapshotTests, SnapshotFilterPayloadBudgetFailsClosedWhenExceeded) 
   node.primitive = std::move(convolve);
   filterGraph.nodes.push_back(std::move(node));
 
+  RendererCssMaskWorkBudget maskBudget;
   ::testing::NiceMock<MockRendererInterface> renderer;
+  ON_CALL(renderer, cssMaskWorkBudget()).WillByDefault(::testing::Return(&maskBudget));
 
   RenderSnapshot probeSnapshot;
   {
@@ -1366,6 +1374,7 @@ TEST(RendererSnapshotTests, SnapshotFilterPayloadBudgetFailsClosedWhenExceeded) 
 
   EXPECT_TRUE(snapshot.filterPayloadLimitExceeded());
   EXPECT_TRUE(snapshot.commandLimitExceeded());
+  EXPECT_TRUE(maskBudget.maskCompositeExhausted);
   EXPECT_EQ(snapshot.commandCount(), 0u);
   EXPECT_CALL(renderer, pushFilterLayer(_, _)).Times(0);
   snapshot.replay(renderer);
