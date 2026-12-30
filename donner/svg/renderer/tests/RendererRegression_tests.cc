@@ -17822,17 +17822,19 @@ std::string TextThatIsCopied(std::size_t characters) {
          std::string(characters, 'b') + "</tspan></text>";
 }
 
+/// An `<image>` of an SVG drawing of 64 by 64 pixels that holds \p content.
+std::string ImageElementOf(const std::string& content) {
+  const std::string svg =
+      R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">)svg" + content +
+      "</svg>";
+  return R"svg(<image width="64" height="64" href="data:image/svg+xml;base64,)svg" +
+         EncodeBase64Data(std::vector<uint8_t>(svg.begin(), svg.end())) + R"svg("/>)svg";
+}
+
 /// The long text is over the limit for copies, so it is not drawn. It could have hidden something,
 /// so the mask hides everything, unless no one would have seen the text.
 TEST_F(RendererRegressionTests, MaskWithATextOverTheCopyLimitDoesNotShowWhatTheTextHides) {
   DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
-  const auto imageOf = [](const std::string& content) {
-    const std::string svg =
-        R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">)svg" + content +
-        "</svg>";
-    return R"svg(<image width="64" height="64" href="data:image/svg+xml;base64,)svg" +
-           EncodeBase64Data(std::vector<uint8_t>(svg.begin(), svg.end())) + R"svg("/>)svg";
-  };
   const std::string shortText = TextThatIsCopied(4);
   const std::string longText = TextThatIsCopied(400000);
   constexpr std::array<uint8_t, 4> kShown = {0, 128, 0, 255};
@@ -17847,8 +17849,45 @@ TEST_F(RendererRegressionTests, MaskWithATextOverTheCopyLimitDoesNotShowWhatTheT
            Case{"long text", longText, kHidden},
            Case{"long text that no one sees", R"svg(<g opacity="0">)svg" + longText + "</g>",
                 kShown},
-           Case{"short text in an image", imageOf(shortText), kShown},
-           Case{"long text in an image", imageOf(longText), kHidden},
+           Case{"short text in an image", ImageElementOf(shortText), kShown},
+           Case{"long text in an image", ImageElementOf(longText), kHidden},
+       }) {
+    SCOPED_TRACE(c.label);
+    ExpectMaskedPixelInEachFrame(c.content, c.expected);
+  }
+}
+
+/// A text with too many characters is not laid out, so nothing of it is drawn. It has no `x` or
+/// `y`, because the copy of its positions would be refused before the layout. The text counts as
+/// lost without a fill too, because color glyphs do not need one.
+TEST_F(RendererRegressionTests, MaskWithATextThatIsNotLaidOutDoesNotShowWhatTheTextHides) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  const std::string tooLong(1'000'001, 'a');
+  const auto text = [](std::string_view attributes, std::string_view content) {
+    return "<text transform=\"translate(0 60)\" font-size=\"4\" " + std::string(attributes) + ">" +
+           std::string(content) + "</text>";
+  };
+  constexpr std::array<uint8_t, 4> kShown = {0, 128, 0, 255};
+  constexpr std::array<uint8_t, 4> kHidden = {0, 0, 0, 0};
+  struct Case {
+    std::string_view label;
+    std::string content;
+    std::array<uint8_t, 4> expected;
+  };
+  for (const Case& c : {
+           Case{"short text", text("", "a"), kShown},
+           Case{"long text", text("", tooLong), kHidden},
+           Case{"copy of a long text",
+                "<defs>" + text("id=\"t\"", tooLong) + "</defs><use href=\"#t\"/>", kHidden},
+           Case{"long text with a painted span",
+                text("fill=\"none\"", "<tspan fill=\"black\">" + tooLong + "</tspan>"), kHidden},
+           Case{"long text without fill", text("fill=\"none\"", tooLong), kHidden},
+           Case{"transparent long text", text("", "<tspan opacity=\"0\">" + tooLong + "</tspan>"),
+                kShown},
+           Case{"hidden long text", text("visibility=\"hidden\"", tooLong), kShown},
+           Case{"long text in an image", ImageElementOf(text("", tooLong)), kHidden},
+           Case{"hidden long text in an image",
+                ImageElementOf(text("visibility=\"hidden\"", tooLong)), kShown},
        }) {
     SCOPED_TRACE(c.label);
     ExpectMaskedPixelInEachFrame(c.content, c.expected);
