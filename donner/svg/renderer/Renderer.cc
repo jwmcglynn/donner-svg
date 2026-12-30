@@ -916,12 +916,9 @@ struct TextStyleBoundsKeyHash {
   }
 };
 
-double ComputeTextDecorationReachForBounds(const PropertyRegistry& props, const Box2d& viewBox,
-                                           const FontMetrics& metrics, double safeFontPx,
-                                           double strokePad) {
-  if (props.textDecoration.get().value() == TextDecoration::None) {
-    return 0.0;
-  }
+double ComputeSingleDecorationReach(const PropertyRegistry& props, const Box2d& viewBox,
+                                    const FontMetrics& metrics, double safeFontPx,
+                                    double strokePad) {
   const TextDecorationThickness thicknessProp = props.textDecorationThickness.get().value();
   const double rawThickness = thicknessProp.kind == TextDecorationThickness::Kind::Length &&
                                       std::isfinite(thicknessProp.value.value)
@@ -944,13 +941,43 @@ double ComputeTextDecorationReachForBounds(const PropertyRegistry& props, const 
   return safeFontPx + offset + underExtra + styleExtra + strokePad;
 }
 
-double ComputeTextEffectPaddingForShadow(const PropertyRegistry& props, const Box2d& viewBox,
+double ComputeTextDecorationReachForBounds(Registry& registry, Entity styleEntity,
+                                           const Box2d& viewBox, const FontMetrics& fallbackMetrics,
+                                           double fallbackFontPx) {
+  constexpr std::size_t kMaximumAncestorSteps = 64;
+  double maxReach = 0.0;
+  std::size_t origins = 0;
+  Entity walk = styleEntity;
+  for (std::size_t step = 0; step < kMaximumAncestorSteps && walk != entt::null; ++step) {
+    const auto* walkStyle = registry.try_get<components::ComputedStyleComponent>(walk);
+    if (walkStyle && walkStyle->properties() &&
+        hasDrawableDecoration(walkStyle->properties()->textDecoration.get().value())) {
+      const PropertyRegistry& wp = *walkStyle->properties();
+      const double rawSize = wp.fontSize.get().value().toPixels(viewBox, fallbackMetrics);
+      const double fontPx = std::isfinite(rawSize) && rawSize > 0.0 ? rawSize : fallbackFontPx;
+      const FontMetrics metrics = FontMetrics::DefaultsWithFontSize(fontPx);
+      const double rawStroke = wp.strokeWidth.get().value().toPixels(viewBox, metrics);
+      const double strokePad = std::max(0.0, std::isfinite(rawStroke) ? rawStroke : 0.0);
+      maxReach =
+          std::max(maxReach, ComputeSingleDecorationReach(wp, viewBox, metrics, fontPx, strokePad));
+      if (++origins >= components::TextDecorationData::kMaximumOrigins) {
+        break;
+      }
+    }
+    const auto* tree = registry.try_get<donner::components::TreeComponent>(walk);
+    walk = tree ? tree->parent() : entt::null;
+  }
+  return maxReach;
+}
+
+double ComputeTextEffectPaddingForShadow(Registry& registry, Entity styleEntity,
+                                         const PropertyRegistry& props, const Box2d& viewBox,
                                          const FontMetrics& metrics, double safeFontPx,
                                          double emphasisPad) {
   const double rawStrokeWidth = props.strokeWidth.get().value().toPixels(viewBox, metrics);
   const double strokePad = std::max(0.0, std::isfinite(rawStrokeWidth) ? rawStrokeWidth : 0.0);
   const double decorationReach =
-      ComputeTextDecorationReachForBounds(props, viewBox, metrics, safeFontPx, strokePad);
+      ComputeTextDecorationReachForBounds(registry, styleEntity, viewBox, metrics, safeFontPx);
   return emphasisPad + (decorationReach > 0.0 ? decorationReach : strokePad);
 }
 
@@ -1011,8 +1038,8 @@ bool ExpandBoundsForTextRunStyle(Registry& registry,
   if (!shadows || shadows->empty()) {
     return true;
   }
-  const double effectPad =
-      ComputeTextEffectPaddingForShadow(props, ctx.viewBox, metrics, safeFontPx, emphasisPad);
+  const double effectPad = ComputeTextEffectPaddingForShadow(
+      registry, runStyle.styleEntity, props, ctx.viewBox, metrics, safeFontPx, emphasisPad);
   return ExpandBoundsForShadowList(baseBounds, props, *shadows, ctx.viewBox, metrics, effectPad,
                                    localBounds);
 }

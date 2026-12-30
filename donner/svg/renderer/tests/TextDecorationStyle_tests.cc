@@ -1069,6 +1069,62 @@ TEST(TextEmphasis, CustomMarkBudgetPreventsShapingAndDecodeWhenExhausted) {
   EXPECT_THAT(marks, testing::IsEmpty());
 }
 
+TEST(TextEmphasis, CustomMarkRespectsFontSynthesisPermission) {
+  class SynthesisRecordingBackend final : public tests::DecorationBackend {
+  public:
+    mutable std::vector<bool> obliqueFlags;
+
+    Path glyphOutline(FontHandle, int, float) const override {
+      ADD_FAILURE() << "Expected explicit allowSyntheticOblique overload";
+      return Path();
+    }
+
+    Path glyphOutline(FontHandle, int, float, bool allowSyntheticOblique) const override {
+      obliqueFlags.push_back(allowSyntheticOblique);
+      return PathBuilder().addRect(Box2d::FromXYWH(0, -6, 6, 6)).build();
+    }
+
+    Path glyphOutlineWithVariations(FontHandle, int, float, bool allowSyntheticOblique,
+                                    const FontVariationSettings&) const override {
+      obliqueFlags.push_back(allowSyntheticOblique);
+      return PathBuilder().addRect(Box2d::FromXYWH(0, -6, 6, 6)).build();
+    }
+
+    ShapedRun shapeRun(FontHandle, float, std::string_view, size_t, size_t, bool, FontVariant,
+                       bool) const override {
+      ShapedRun run;
+      run.glyphs.push_back({.glyphIndex = 10, .xAdvance = 8, .cluster = 0});
+      return run;
+    }
+  };
+
+  SVGDocument doc = DecorationDocument("<text font-size='20'>X</text>");
+  auto& registry = doc.registry();
+  auto& fonts = registry.ctx().get<FontManager>();
+  auto backend = std::make_unique<SynthesisRecordingBackend>();
+  const SynthesisRecordingBackend* backendPtr = backend.get();
+  registry.ctx().erase<TextEngine>();
+  registry.ctx().emplace<TextEngine>(fonts, registry, std::move(backend));
+  auto& engine = registry.ctx().get<TextEngine>();
+
+  TextRun run;
+  run.font = fonts.defaultFont();
+  run.writingMode = WritingMode::HorizontalTb;
+  run.glyphs = {{.glyphIndex = 10, .xPosition = 0, .yPosition = 40, .xAdvance = 10, .cluster = 0}};
+  components::ComputedTextComponent::TextSpan span;
+  span.fontStyle.style = FontStyle::Italic;
+  span.fontSynthesisStyle = FontSynthesisStyle::None;
+  components::ResolvedTextEmphasis emp;
+  emp.style = {TextEmphasisStyle::Kind::String, RcString("A")};
+  emp.color = css::RGBA::RGB(0, 0, 255);
+  std::size_t work = Path::kMaximumGeometryQueryWork;
+  EmitTextEmphasisPaths(run, emp, "X", 20.0f, engine, work, [](const Path&) {}, &span);
+  span.fontSynthesisStyle = FontSynthesisStyle::Auto;
+  work = Path::kMaximumGeometryQueryWork;
+  EmitTextEmphasisPaths(run, emp, "X", 20.0f, engine, work, [](const Path&) {}, &span);
+  EXPECT_THAT(backendPtr->obliqueFlags, testing::ElementsAre(false, true));
+}
+
 TEST(TextUnderlineOffsetAndPosition, SidewaysLrUnderMapsToRightSide) {
   editor::tests::CompareBitmapToBitmap(
       RenderDecorationScene(

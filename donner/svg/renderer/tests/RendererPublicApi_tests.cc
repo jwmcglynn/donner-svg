@@ -13907,6 +13907,45 @@ TEST(RendererPublicApiTest, RenderElementBoundsIncludeTextEmphasis) {
       "render_element_text_emphasis", editor::tests::PixelmatchIdentityParams());
 }
 
+TEST(RendererPublicApiTest, RenderElementBoundsIncludePropagatedDecorationShadow) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  DONNER_SKIP_UNLESS_FILTERS_BUILT_IN();
+
+  static constexpr std::string_view kPropagatedSvg = R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="200" height="200" viewBox="0 0 200 200">
+      <defs><clipPath id="full"><rect width="200" height="200"/></clipPath></defs>
+      <text id="parentText" x="90" y="90" font-family="sans-serif" font-size="24" fill="red"
+            stroke="none" stroke-width="0"
+            style="text-decoration:underline;text-underline-offset:40px"><tspan
+            id="target" clip-path="url(#full)" style="text-shadow:4px 0 0 blue">X</tspan></text>
+    </svg>)svg";
+  const Vector2i kMaxSize(200, 200);
+  SVGDocument document = ParseDocument(kPropagatedSvg);
+  const std::optional<SVGElement> parentText = document.querySelector("#parentText");
+  const std::optional<SVGElement> target = document.querySelector("#target");
+  ASSERT_THAT(parentText.has_value(), testing::IsTrue());
+  ASSERT_THAT(target.has_value(), testing::IsTrue());
+  SVGTextElement typedText = parentText->cast<SVGTextElement>();
+  ASSERT_THAT(typedText.getNumberOfChars(), testing::Eq(1));
+  const Box2d charExtent = ValueOrTestFailure(typedText.getExtentOfChar(0));
+  const double expectedReach = 24.0 + 40.0 + (24.0 * 0.2 * 1.5);
+  const Box2d expectedCrop(Vector2d(std::max(0.0, charExtent.topLeft.x - expectedReach),
+                                    std::max(0.0, charExtent.topLeft.y - expectedReach)),
+                           Vector2d(std::min(200.0, charExtent.bottomRight.x + 4.0 + expectedReach),
+                                    std::min(200.0, charExtent.bottomRight.y + expectedReach)));
+  const Vector2i expectedSize = ComputeExpectedElementImageSize(expectedCrop, kMaxSize);
+
+  Renderer renderer;
+  const RendererBitmap crop = NormalizeSnapshot(renderer.renderElement(*target, kMaxSize).bitmap());
+  ASSERT_THAT(crop.empty(), testing::IsFalse());
+  EXPECT_THAT(crop.dimensions, testing::Eq(expectedSize));
+  ExpectNoFullDocumentInkOutsideCrop(kPropagatedSvg, expectedCrop,
+                                     "render_element_propagated_deco_shadow");
+  editor::tests::CompareBitmapToBitmap(
+      crop, RenderFullDocumentRegion(kPropagatedSvg, expectedCrop, expectedSize),
+      "render_element_propagated_deco_shadow", editor::tests::PixelmatchIdentityParams());
+}
+
 TEST(RendererPublicApiTest, SupportsFilterLayersMatchesBackendFilterExecution) {
   Renderer renderer;
   const bool expected = renderer.supportsFilterLayers();

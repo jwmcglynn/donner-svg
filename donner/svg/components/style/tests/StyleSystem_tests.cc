@@ -477,6 +477,50 @@ TEST_F(StyleSystemTest, AnimatedFontStyleStartsFromTheObliqueAngle) {
   }
 }
 
+TEST_F(StyleSystemTest, AnimatedEmphasisLonghandsUpdateComputedStyle) {
+  auto document = ParseSVG(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg">
+      <text id="t" style="text-emphasis: filled dot red">a
+        <animate attributeName="text-emphasis-color" from="red" to="blue" dur="10s" fill="freeze"/>
+        <set attributeName="text-emphasis-style" to="none" begin="5s"/>
+        <set attributeName="text-emphasis-position" to="under left" begin="5s"/>
+      </text>
+    </svg>)svg");
+  auto& registry = document.registry();
+  const auto target = document.querySelector("#t")->entityHandle();
+  ParseWarningSink warnings = ParseWarningSink::Disabled();
+  registry.ctx().emplace<AnimationStyleContext>().enabled = true;
+
+  AnimationSystem().advance(registry, 0.0, nullptr);
+  styleSystem.invalidateComputed(target);
+  const auto& atStart = *styleSystem.computeStyle(target, warnings).properties();
+  EXPECT_THAT(atStart.textEmphasisColor.get(),
+              testing::Optional(css::Color(css::RGBA(255, 0, 0, 255))));
+  EXPECT_THAT(atStart.textEmphasisStyle.get(),
+              testing::Optional(
+                  testing::Field(&TextEmphasisStyle::kind, TextEmphasisStyle::Kind::FilledDot)));
+  EXPECT_THAT(
+      atStart.textEmphasisPosition.get(),
+      testing::Optional(testing::AllOf(
+          testing::Field(&TextEmphasisPosition::horizontal, TextEmphasisPosition::Horizontal::Over),
+          testing::Field(&TextEmphasisPosition::vertical, TextEmphasisPosition::Vertical::Right))));
+
+  AnimationSystem().advance(registry, 10.0, nullptr);
+  styleSystem.invalidateComputed(target);
+  const auto& atEnd = *styleSystem.computeStyle(target, warnings).properties();
+  EXPECT_THAT(atEnd.textEmphasisColor.get(),
+              testing::Optional(css::Color(css::RGBA(0, 0, 255, 255))));
+  EXPECT_THAT(
+      atEnd.textEmphasisStyle.get(),
+      testing::Optional(testing::Field(&TextEmphasisStyle::kind, TextEmphasisStyle::Kind::None)));
+  EXPECT_THAT(
+      atEnd.textEmphasisPosition.get(),
+      testing::Optional(testing::AllOf(
+          testing::Field(&TextEmphasisPosition::horizontal,
+                         TextEmphasisPosition::Horizontal::Under),
+          testing::Field(&TextEmphasisPosition::vertical, TextEmphasisPosition::Vertical::Left))));
+}
+
 namespace {
 
 /// \p text with each `%` replaced by \p color.

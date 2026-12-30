@@ -13901,18 +13901,19 @@ bool AdmitDecodedGlyphOutline(bool hasComplexity, const Path& outline,
 }
 
 Path DecodeShapedGlyphOutline(const TextBackend& backend, FontHandle font, int glyphIndex,
-                              float glyphScale, const FontVariationSettings* variations) {
+                              float glyphScale, bool allowSyntheticOblique,
+                              const FontVariationSettings* variations) {
   if (variations != nullptr && !variations->empty()) {
-    return backend.glyphOutlineWithVariations(font, glyphIndex, glyphScale,
-                                              /*allowSyntheticOblique=*/false, *variations);
+    return backend.glyphOutlineWithVariations(font, glyphIndex, glyphScale, allowSyntheticOblique,
+                                              *variations);
   }
-  return backend.glyphOutline(font, glyphIndex, glyphScale);
+  return backend.glyphOutline(font, glyphIndex, glyphScale, allowSyntheticOblique);
 }
 
 bool AppendShapedGlyphOutline(const TextEngine& engine, const TextBackend& backend,
                               const FontManager& fontManager, FontHandle font, float baseScale,
                               const TextBackend::ShapedGlyph& glyph, double penX,
-                              const FontVariationSettings* variations,
+                              bool allowSyntheticOblique, const FontVariationSettings* variations,
                               const TextEngine::ShapedTextOutlineBudget& budget,
                               bool& budgetExhausted, PathBuilder& builder) {
   const float glyphScale = baseScale * glyph.fontSizeScale;
@@ -13924,8 +13925,8 @@ bool AppendShapedGlyphOutline(const TextEngine& engine, const TextBackend& backe
                                hasComplexity, budgetExhausted)) {
     return false;
   }
-  const Path outline =
-      DecodeShapedGlyphOutline(backend, font, glyph.glyphIndex, glyphScale, variations);
+  const Path outline = DecodeShapedGlyphOutline(backend, font, glyph.glyphIndex, glyphScale,
+                                                allowSyntheticOblique, variations);
   if (outline.empty() ||
       !AdmitDecodedGlyphOutline(hasComplexity, outline, budget, budgetExhausted)) {
     return false;
@@ -13983,6 +13984,7 @@ FontVariationSettings ResolveAppliedOutlineVariations(const TextEngine& engine, 
 Path BuildShapedRunOutline(const TextEngine& engine, const TextBackend& backend,
                            const FontManager& fontManager, FontHandle font, float scale,
                            std::span<const TextBackend::ShapedGlyph> glyphs,
+                           bool allowSyntheticOblique,
                            const FontVariationSettings* effectiveVariations,
                            const TextEngine::ShapedTextOutlineBudget& budget, bool& hasMissingGlyph,
                            bool& budgetExhausted) {
@@ -13997,7 +13999,8 @@ Path BuildShapedRunOutline(const TextEngine& engine, const TextBackend& backend,
     hasMissingGlyph = hasMissingGlyph || glyph.glyphIndex == 0;
     penX += (i != 0) ? glyph.xKern : 0.0;
     anyOutline = AppendShapedGlyphOutline(engine, backend, fontManager, font, scale, glyph, penX,
-                                          effectiveVariations, budget, budgetExhausted, builder) ||
+                                          allowSyntheticOblique, effectiveVariations, budget,
+                                          budgetExhausted, builder) ||
                  anyOutline;
     if (budgetExhausted) {
       return Path();
@@ -14009,7 +14012,8 @@ Path BuildShapedRunOutline(const TextEngine& engine, const TextBackend& backend,
 
 Path TryShapeOutline(const TextEngine& engine, const TextBackend& backend,
                      const FontManager& fontManager, FontHandle font, float pixelHeight,
-                     std::string_view utf8, const FontVariationSettings* variations,
+                     std::string_view utf8, bool allowSyntheticOblique,
+                     const FontVariationSettings* variations,
                      const TextEngine::ShapedTextOutlineBudget& budget, bool& hasMissingGlyph,
                      bool& budgetExhausted) {
   hasMissingGlyph = false;
@@ -14022,7 +14026,8 @@ Path TryShapeOutline(const TextEngine& engine, const TextBackend& backend,
     return Path();
   }
   return BuildShapedRunOutline(engine, backend, fontManager, font, scale, shaped->glyphs,
-                               effectiveVariations, budget, hasMissingGlyph, budgetExhausted);
+                               allowSyntheticOblique, effectiveVariations, budget, hasMissingGlyph,
+                               budgetExhausted);
 }
 
 void AppendDistinctFallbackFaces(FontManager& fontManager, FontHandle primaryFont,
@@ -14050,13 +14055,15 @@ void AppendDistinctFallbackFaces(FontManager& fontManager, FontHandle primaryFon
 TextEngine::ShapedTextOutlineResult SearchFallbackTextOutline(
     const TextEngine& engine, const TextBackend& backend, FontManager& fontManager,
     std::span<const FontHandle> candidates, float pixelHeight, std::string_view utf8,
-    const FontVariationSettings* variations, const TextEngine::ShapedTextOutlineBudget& budget,
-    Path firstNonEmpty, FontHandle firstNonEmptyFont) {
+    bool allowSyntheticOblique, const FontVariationSettings* variations,
+    const TextEngine::ShapedTextOutlineBudget& budget, Path firstNonEmpty,
+    FontHandle firstNonEmptyFont) {
   bool hasMissing = false;
   bool budgetExhausted = false;
   for (const FontHandle face : candidates) {
-    Path candidate = TryShapeOutline(engine, backend, fontManager, face, pixelHeight, utf8,
-                                     variations, budget, hasMissing, budgetExhausted);
+    Path candidate =
+        TryShapeOutline(engine, backend, fontManager, face, pixelHeight, utf8,
+                        allowSyntheticOblique, variations, budget, hasMissing, budgetExhausted);
     if (budgetExhausted) {
       return {};
     }
@@ -14090,14 +14097,16 @@ Path TextEngine::shapedTextOutlineWithFallback(FontHandle primaryFont, float pix
 TextEngine::ShapedTextOutlineResult TextEngine::shapedTextOutlineResultWithFallback(
     FontHandle primaryFont, float pixelHeight, std::string_view utf8,
     std::span<const RcString> families, int weight, int style, int stretch,
-    const ShapedTextOutlineBudget& budget, const FontVariationSettings* variations) const {
+    const ShapedTextOutlineBudget& budget, const FontVariationSettings* variations,
+    bool allowSyntheticOblique) const {
   if (!IsValidTextOutlineRequest(backend_.get(), primaryFont, pixelHeight, utf8)) {
     return {};
   }
   bool hasMissing = false;
   bool budgetExhausted = false;
-  Path firstNonEmpty = TryShapeOutline(*this, *backend_, fontManager_, primaryFont, pixelHeight,
-                                       utf8, variations, budget, hasMissing, budgetExhausted);
+  Path firstNonEmpty =
+      TryShapeOutline(*this, *backend_, fontManager_, primaryFont, pixelHeight, utf8,
+                      allowSyntheticOblique, variations, budget, hasMissing, budgetExhausted);
   FontHandle firstNonEmptyFont = firstNonEmpty.empty() ? FontHandle() : primaryFont;
   if (budgetExhausted) {
     return {};
@@ -14109,7 +14118,8 @@ TextEngine::ShapedTextOutlineResult TextEngine::shapedTextOutlineResultWithFallb
   AppendDistinctFallbackFaces(fontManager_, primaryFont, families, weight, style, stretch,
                               candidates);
   return SearchFallbackTextOutline(*this, *backend_, fontManager_, candidates, pixelHeight, utf8,
-                                   variations, budget, std::move(firstNonEmpty), firstNonEmptyFont);
+                                   allowSyntheticOblique, variations, budget,
+                                   std::move(firstNonEmpty), firstNonEmptyFont);
 }
 
 FontVariationSettings TextEngine::appliedFontVariations(

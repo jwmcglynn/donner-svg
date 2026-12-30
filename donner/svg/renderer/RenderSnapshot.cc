@@ -730,6 +730,12 @@ const FontVariationSettings* ResolveEmphasisVariations(
   return span.fontVariationSettings.empty() ? nullptr : &span.fontVariationSettings;
 }
 
+bool AllowsSyntheticOblique(const components::ComputedTextComponent::TextSpan& span) {
+  return span.fontSynthesisStyle == FontSynthesisStyle::Auto ||
+         (span.fontSynthesisStyle == FontSynthesisStyle::ObliqueOnly &&
+          span.fontStyle.style == FontStyle::Oblique);
+}
+
 /// Resolves and captures the winning fallback face for one span's custom `text-emphasis` mark.
 void CaptureSpanCustomEmphasisFont(const TextEngine& textEngine, const TextRun& run,
                                    const TextParams& params,
@@ -756,7 +762,7 @@ void CaptureSpanCustomEmphasisFont(const TextEngine& textEngine, const TextRun& 
       textEngine.shapedTextOutlineResultWithFallback(
           run.font, markSize, firstGrapheme, families, span.fontWeight,
           static_cast<int>(span.fontStyle.faceStyle()), static_cast<int>(span.fontStretch),
-          outlineBudget, ResolveEmphasisVariations(run, span));
+          outlineBudget, ResolveEmphasisVariations(run, span), AllowsSyntheticOblique(span));
   if (selected.font) {
     span.emphasis->snapshotCustomMarkFont = captureFont(selected.font);
   }

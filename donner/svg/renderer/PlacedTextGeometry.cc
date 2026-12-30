@@ -1521,6 +1521,7 @@ struct EmphasisOutlineQuery {
   int weight = 400;
   int style = 0;
   int stretch = 5;
+  bool allowSyntheticOblique = true;
 };
 
 EmphasisOutlineQuery ResolveEmphasisOutlineQuery(
@@ -1533,6 +1534,9 @@ EmphasisOutlineQuery ResolveEmphasisOutlineQuery(
   query.weight = span->fontWeight;
   query.style = static_cast<int>(span->fontStyle.faceStyle());
   query.stretch = static_cast<int>(span->fontStretch);
+  query.allowSyntheticOblique = span->fontSynthesisStyle == FontSynthesisStyle::Auto ||
+                                (span->fontSynthesisStyle == FontSynthesisStyle::ObliqueOnly &&
+                                 span->fontStyle.style == FontStyle::Oblique);
   if (span->emphasis && span->emphasis->customMarkFont) {
     query.font = span->emphasis->customMarkFont;
     query.families = {};
@@ -1558,11 +1562,12 @@ Path BuildEmphasisStringMark(const RcString& text, double markSize, FontHandle f
     return Path();
   }
   const EmphasisOutlineQuery query = ResolveEmphasisOutlineQuery(font, span, fallbackFamilies);
-  Path outline = engine
-                     .shapedTextOutlineResultWithFallback(
-                         query.font, static_cast<float>(markSize), firstGrapheme, query.families,
-                         query.weight, query.style, query.stretch, outlineBudget, variations)
-                     .outline;
+  Path outline =
+      engine
+          .shapedTextOutlineResultWithFallback(
+              query.font, static_cast<float>(markSize), firstGrapheme, query.families, query.weight,
+              query.style, query.stretch, outlineBudget, variations, query.allowSyntheticOblique)
+          .outline;
   if (outline.empty()) {
     return Path();
   }

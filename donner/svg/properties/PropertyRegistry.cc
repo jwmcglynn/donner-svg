@@ -5927,9 +5927,11 @@ ParseResult<bool> PropertyRegistry::parsePresentationAttribute(std::string_view 
 namespace {
 
 bool IsAnimatedCssProperty(std::string_view name) {
-  static constexpr std::array<std::string_view, 9> kAnimatedCssProperties = {
-      "mask-image",  "mask-mode", "mask-repeat",    "mask-position",         "mask-clip",
-      "mask-origin", "mask-size", "mask-composite", "text-underline-offset",
+  static constexpr std::array<std::string_view, 12> kAnimatedCssProperties = {
+      "mask-image",          "mask-mode",           "mask-repeat",
+      "mask-position",       "mask-clip",           "mask-origin",
+      "mask-size",           "mask-composite",      "text-underline-offset",
+      "text-emphasis-color", "text-emphasis-style", "text-emphasis-position",
   };
   return std::ranges::find(kAnimatedCssProperties, name) != kAnimatedCssProperties.end();
 }
