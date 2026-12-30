@@ -117,5 +117,42 @@ TEST_F(DonnerSvgToolScriptsTest, GifFramesRunScriptsOnceAndPrintTheirErrors) {
   EXPECT_THAT(printed, Not(HasSubstr("Error: frame 3")));
 }
 
+TEST_F(DonnerSvgToolScriptsTest, PreviewRunsUntilTheLastTimer) {
+  constexpr std::string_view kScript =
+      "<script>setTimeout(() => { throw new Error('timer') }, 20)</script>";
+  const std::string printed = run("red", kScript, {"--preview", "--end", "0.1"});
+  if (kScripting) {
+    EXPECT_THAT(printed, testing::HasSubstr("Error: timer"));
+  }
+}
+
+/// @test A timer that is due more often than `--fps` does not draw more frames.
+TEST_F(DonnerSvgToolScriptsTest, PreviewDrawsShortTimersAtTheFrameRate) {
+  const std::string printed = run("red", "<script>setInterval(() => {}, 1)</script>",
+                                  {"--preview", "--end", "0.35", "--fps", "10"});
+  int frames = 0;
+  constexpr std::string_view kStartOfFrame = "\x1b[?2026h";
+  for (std::size_t at = printed.find(kStartOfFrame); at != std::string::npos;
+       at = printed.find(kStartOfFrame, at + 1)) {
+    ++frames;
+  }
+  // At 0.1, 0.2 and 0.3 seconds, and just before the end.
+  EXPECT_THAT(frames, testing::Eq(kScripting ? 4 : 0));
+}
+
+TEST_F(DonnerSvgToolScriptsTest, PreviewRunsTimersBetweenTheLastFrameAndTheEnd) {
+  constexpr std::string_view kScript = R"svg(<script>
+    for (const time of [80, 95, 120]) {
+      setTimeout(() => { throw new Error('timer ' + time) }, time);
+    }
+  </script>)svg";
+  const std::string printed = run("red", kScript, {"--preview", "--end", "0.1"});
+  if (kScripting) {
+    EXPECT_THAT(printed, testing::HasSubstr("Error: timer 80"));
+    EXPECT_THAT(printed, testing::HasSubstr("Error: timer 95"));
+  }
+  EXPECT_THAT(printed, testing::Not(testing::HasSubstr("Error: timer 120")));
+}
+
 }  // namespace
 }  // namespace donner::svg

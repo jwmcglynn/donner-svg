@@ -1163,10 +1163,25 @@ int RenderAnimatedGif(const CliOptions& options, SVGDocument& document, Renderer
   return 0;
 }
 
-std::optional<double> NextPreviewFrameTime(SVGDocument& document) {
-  return document.withWriteAccess([](DocumentWriteAccess& access) {
+/// Delay a frame for \p time to \p earliest. If the preview ends in between, the frame comes just
+/// before the end instead, so that the last frame shows everything that happens until then.
+double DelayPreviewFrame(double time, double earliest, const std::optional<double>& end) {
+  const double delayed = std::max(time, earliest);
+  return end && time < *end && delayed >= *end ? std::nextafter(*end, 0.0) : delayed;
+}
+
+/// Get when the next frame differs. Timers ask for at most one frame in \ref CliOptions::fps.
+std::optional<double> NextPreviewFrameTime(SVGDocument& document, double currentTime,
+                                           const CliOptions& options) {
+  std::optional<double> result = document.withWriteAccess([](DocumentWriteAccess& access) {
     return components::AnimationSystem().nextAnimationFrameTime(access.registry());
   });
+  if (const std::optional<double> scriptTime = document.nextScriptTime()) {
+    const double frameTime =
+        DelayPreviewFrame(*scriptTime, currentTime + 1.0 / options.fps, options.endSeconds);
+    result = std::min(result.value_or(frameTime), frameTime);
+  }
+  return result;
 }
 
 class ScopedHiddenTerminalCursor {
@@ -1304,11 +1319,13 @@ std::optional<double> ComputeNextPreviewSampleTime(double currentTime,
   }
   double nextTime = *reportedNext;
   if (nextTime <= currentTime) {
-    const double step = 1.0 / options.fps;
-    nextTime = currentTime + step;
-    if (ttyMode) {
-      nextTime = std::max(nextTime, options.startSeconds + wallElapsedSeconds);
-    }
+    nextTime = currentTime + 1.0 / options.fps;
+  }
+  if (ttyMode) {
+    // INVARIANT: If drawing takes longer than the time between two frames, skip frames. The
+    // document must not play in slow motion.
+    nextTime =
+        DelayPreviewFrame(nextTime, options.startSeconds + wallElapsedSeconds, options.endSeconds);
   }
   if (options.endSeconds.has_value() && nextTime >= *options.endSeconds) {
     return std::nullopt;
@@ -1403,8 +1420,9 @@ void RunAnimatedPreview(const CliOptions& options, SVGDocument& document,
   while (true) {
     const double wallElapsed =
         std::chrono::duration<double>(std::chrono::steady_clock::now() - wallOrigin).count();
-    const auto nextTime = ComputeNextPreviewSampleTime(currentTime, NextPreviewFrameTime(document),
-                                                       wallElapsed, options, rawMode.enabled());
+    const auto nextTime = ComputeNextPreviewSampleTime(
+        currentTime, NextPreviewFrameTime(document, currentTime, options), wallElapsed, options,
+        rawMode.enabled());
     if (!nextTime.has_value() || (!rawMode.enabled() && renderedFrames >= kMaxGifFrames)) {
       break;
     }
@@ -1442,7 +1460,8 @@ void RunPreviewOutput(const CliOptions& options, SVGDocument& document, Renderer
   if (!options.preview) {
     return;
   }
-  if (NextPreviewFrameTime(document).has_value() || options.endSeconds.has_value()) {
+  if (NextPreviewFrameTime(document, options.startSeconds, options).has_value() ||
+      options.endSeconds.has_value()) {
     RunAnimatedPreview(options, document, renderer, snapshot, renderWarnings, out, err);
   } else {
     RenderPreview(snapshot, /*interactive=*/false, out, err);

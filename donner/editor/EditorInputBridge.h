@@ -2,6 +2,7 @@
 /// @file
 
 #include <optional>
+#include <string>
 #include <vector>
 
 #include "donner/editor/RenderPaneGesture.h"
@@ -35,6 +36,9 @@ public:
   /// Clears the queued render-pane scroll events.
   void clear();
 
+  /// Drain file paths dropped onto the host window since the previous call.
+  [[nodiscard]] std::vector<std::string> takeDroppedPaths();
+
   /// Publish the screen-pixel rect inside which the canvas owns raw scroll
   /// events (they are queued for the render pane and NOT forwarded to the
   /// ImGui backend, so scrolling the canvas never also scrolls the
@@ -47,12 +51,15 @@ public:
 private:
   struct PendingScrollEvents {
     GLFWscrollfun previousCallback = nullptr;
+    GLFWdropfun previousDropCallback = nullptr;
     std::vector<RenderPaneScrollEvent> events;
+    std::vector<std::string> droppedPaths;
     /// See `setCanvasScrollCaptureRect`.
     std::optional<Box2d> canvasScrollCaptureRect;
   };
 
   static void ScrollCallback(GLFWwindow* window, double xoffset, double yoffset);
+  static void DropCallback(GLFWwindow* window, int pathCount, const char* paths[]);
 
   gui::EditorWindow& window_;
   PendingScrollEvents pendingScrollEvents_;

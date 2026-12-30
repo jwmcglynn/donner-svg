@@ -20,6 +20,7 @@ py_library(
         # Read at runtime to discover git_repository versions that are
         # hidden behind the dev-only non_bcr_deps module extension.
         "//third_party:BUILD.libwebp",
+        "//third_party:BUILD.quickjs",
         "//third_party:bazel/non_bcr_deps.bzl",
     ],
     visibility = ["//visibility:private"],
@@ -34,6 +35,7 @@ py_test(
         "external_deps.json",
         "//:MODULE.bazel",
         "//third_party:BUILD.libwebp",
+        "//third_party:BUILD.quickjs",
         "//third_party:bazel/non_bcr_deps.bzl",
     ],
     # Needs the workspace root for MODULE.bazel discovery

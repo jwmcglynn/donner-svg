@@ -1125,6 +1125,51 @@ TEST_F(RenderingContextTest, NestedClipPathDagRetainsRecordsWithoutMultiplyingAc
   }
 }
 
+/// The transforms of `#inner` could overflow together, so its records are copied into `#outer`
+/// instead of shared. The copy still tells that a limit refused the basic shape in it.
+TEST_F(RenderingContextTest, CopiedNestedClipRecordsKeepARefusalOfTheirGeometry) {
+  constexpr std::size_t kSegments = 60000;
+  constexpr std::size_t kGroups = CircleClipGeometryBudget::kMaximumWork / (2 * kSegments) + 1;
+  // Each group measures the path for its basic shape.
+  std::string spendBasicShapeWork;
+  for (std::size_t i = 0; i < kGroups; ++i) {
+    spendBasicShapeWork += R"svg(<g style="clip-path: circle(1px)">)svg";
+  }
+  spendBasicShapeWork += "<path d=\"" + LongClipPathData(kSegments) + "\"/>";
+  for (std::size_t i = 0; i < kGroups; ++i) {
+    spendBasicShapeWork += "</g>";
+  }
+
+  for (const bool refused : {false, true}) {
+    SCOPED_TRACE(testing::Message() << "refused=" << refused);
+    auto document = ParseSVG(R"svg(
+      <svg xmlns="http://www.w3.org/2000/svg" width="32" height="32">
+        <defs>
+          <clipPath id="inner" transform="scale(1e150)">
+            <rect width="32" height="32" transform="scale(1e-150)"
+                  style="clip-path: circle(100px)"/>
+            <rect width="1" height="1" transform="scale(1e158)"/>
+          </clipPath>
+          <clipPath id="outer" clip-path="url(#inner)"><rect width="32" height="32"/></clipPath>
+        </defs>)svg" + (refused ? spendBasicShapeWork : std::string()) +
+                             R"svg(
+        <rect id="target" width="32" height="32" clip-path="url(#outer)"/>
+      </svg>)svg");
+    RenderingContext context(document.registry());
+    context.instantiateRenderTree(false, warningSink_);
+
+    const auto target = document.querySelector("#target");
+    ASSERT_TRUE(target.has_value());
+    const auto* clip = target->entityHandle().try_get<ComputedClipPathsComponent>();
+    ASSERT_THAT(clip, NotNull());
+    ASSERT_THAT(clip->sharedList, NotNull());
+    EXPECT_THAT(
+        clip->sharedList->entries,
+        testing::Each(testing::VariantWith<ComputedClipPathsComponent::ClipPath>(testing::_)));
+    EXPECT_THAT(clip->geometryRefused, testing::Eq(refused));
+  }
+}
+
 TEST_F(RenderingContextTest, SharedClipPathPreservesDepthBoundsRegardlessOfElementOrder) {
   const auto makeDocumentWithOrder = [](bool deepFirst) {
     constexpr std::size_t kTotalLevels = 65;
@@ -2745,6 +2790,29 @@ TEST_F(RenderingContextTest, HitTestRespectsClipPathOnText) {
               Eq(textHandle.entity()));
   EXPECT_THAT(ctx.findIntersecting(Vector2d(inkBounds.bottomRight.x - 2.0, midY)),
               Eq(Entity(entt::null)));
+}
+
+/// @test A hit test lays out the text of a `<use>` instance only if some of the text can be hit.
+TEST_F(RenderingContextTest, HitTestDoesNotLayOutInstancesOfInertText) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  const auto layoutsOfHitTest = [&](std::string_view attributes) {
+    auto document = ParseSVG(R"svg(
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 100">
+        <defs><text id="t" x="10" y="50" font-size="24" )svg" +
+                             std::string(attributes) + R"svg(>A<tspan>B</tspan></text></defs>
+        <use href="#t"/><use href="#t" x="50"/>
+      </svg>
+    )svg");
+    RenderingContext ctx(document.registry());
+    ctx.instantiateRenderTree(false, warningSink_);
+    const auto& engine = document.registry().ctx().get<TextEngine>();
+    const std::size_t before = engine.layoutCallCountForTesting();
+    EXPECT_THAT(ctx.findIntersecting(Vector2d(190, 90)), Eq(Entity(entt::null)));
+    return engine.layoutCallCountForTesting() - before;
+  };
+  EXPECT_THAT(layoutsOfHitTest(R"(pointer-events="none")"), Eq(0u));
+  EXPECT_THAT(layoutsOfHitTest(R"(visibility="hidden")"), Eq(0u));
+  EXPECT_THAT(layoutsOfHitTest(""), testing::Gt(0u)) << "The test must be able to see a layout";
 }
 
 namespace {

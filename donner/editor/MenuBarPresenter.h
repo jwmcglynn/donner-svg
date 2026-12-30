@@ -88,6 +88,8 @@ struct MenuBarActions {
   bool newFile = false;
   /// Request the file-open dialog.
   bool openFile = false;
+  /// Request opening the file picker to import a supported document.
+  bool importFile = false;
   /// Request the sample picker.
   bool openSamples = false;
   /// Request saving the current document.
@@ -178,6 +180,7 @@ enum class MenuBarCommand {
   OpenAbout,
   NewFile,
   OpenFile,
+  ImportFile,
   OpenSamples,
   SaveFile,
   SaveFileAs,
