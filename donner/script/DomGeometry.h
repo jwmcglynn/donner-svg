@@ -10,13 +10,18 @@
 namespace donner::script {
 
 /**
- * Add `DOMPoint`, `SVGPoint`, `DOMMatrix`, and `SVGMatrix` to the script environment.
+ * Add `DOMPoint`, `SVGPoint`, `DOMMatrix`, `SVGMatrix`, `DOMRect`, and `SVGRect` to the script
+ * environment.
  *
- * `SVGPoint` and `SVGMatrix` alias the exact same constructors as `DOMPoint` and `DOMMatrix`.
+ * `SVGPoint`, `SVGMatrix`, and `SVGRect` alias the exact same constructors as `DOMPoint`,
+ * `DOMMatrix`, and `DOMRect`.
  *
  * @param builder Class builder for the script context.
  */
 void AddGeometryFunctions(ClassBuilder& builder);
+
+/// Implement `SVGGraphicsElement.prototype.getBBox()`.
+JSValue GetBBox(DomCall& call);
 
 /// Implement `SVGGraphicsElement.prototype.getCTM()`.
 JSValue GetCtm(DomCall& call);
@@ -58,5 +63,31 @@ JSValue MakeDomMatrix(JSContext* context, const Transform2d& matrix);
  */
 bool ReadPointInit(JSContext* context, JSValueConst value, double& x, double& y, double& z,
                    double& w);
+
+/**
+ * Create a JavaScript `DOMRect` instance with writable `x`, `y`, `width`, and `height` properties.
+ *
+ * @param context Script context.
+ * @param x X coordinate.
+ * @param y Y coordinate.
+ * @param width Rectangle width.
+ * @param height Rectangle height.
+ * @return The new object, owned by the caller, or an exception.
+ */
+JSValue MakeDomRect(JSContext* context, double x, double y, double width, double height);
+
+/**
+ * Read a `DOMRectInit` dictionary (`x`, `y`, `width`, `height`, defaulting to `0`).
+ *
+ * @param context Script context.
+ * @param value Value to read. Must be an object (unless `undefined`/`null`).
+ * @param[out] x X coordinate.
+ * @param[out] y Y coordinate.
+ * @param[out] width Rectangle width.
+ * @param[out] height Rectangle height.
+ * @return False after throwing an exception on invalid input.
+ */
+bool ReadRectInit(JSContext* context, JSValueConst value, double& x, double& y, double& width,
+                  double& height);
 
 }  // namespace donner::script
