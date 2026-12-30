@@ -199,7 +199,52 @@ INSTANTIATE_TEST_SUITE_P(
                        "[1 in a.classList, 2 in a.classList, a.classList.hasOwnProperty(0)]",
                        "true,false,true"},
         ExpressionCase{"IndexCannotBeWritten", "(a.classList[0] = 'z', a.classList[0])", "x"},
-        ExpressionCase{"IndexOfInheritingObject", "Object.create(a.classList)[1]", "y"}),
+        ExpressionCase{"IndexOfInheritingObject", "Object.create(a.classList)[1]", "y"},
+        ExpressionCase{"MissingIndexCannotBeWritten",
+                       "((list) => { list[2] = 'z'; const exists = 2 in list; list.add('w');"
+                       "  return [exists, list[2]]; })(a.classList)",
+                       "false,w"},
+        ExpressionCase{
+            "WritingAnIndexInStrictMode",
+            "[0, 2].map((i) => nameOfError("
+            "    () => { 'use strict'; a.classList[i] = 'z'; })).concat(a.classList.value)",
+            "TypeError,TypeError,x y"},
+        ExpressionCase{"IndexCannotBeDefined",
+                       "[0, 2].map((i) => ["
+                       "    nameOfError(() => Object.defineProperty(a.classList, i, {value: 'z'})),"
+                       "    Reflect.defineProperty(a.classList, i, {get() { return 'z'; }}),"
+                       "    a.classList[i]])",
+                       "TypeError,false,x,TypeError,false,"},
+        ExpressionCase{"OtherNamesCanBeDefined",
+                       "(() => { 'use strict'; const list = a.classList;"
+                       "  list.p = 1; list.p = 2; list['01'] = 3; list[4294967295] = 4;"
+                       "  Object.defineProperty(list, 'q', {get() { return 5; }});"
+                       "  return [list.p, list['01'], list[4294967295], list.q, delete list.p,"
+                       "          'p' in list]; })()",
+                       "2,3,4,5,true,false"},
+        ExpressionCase{"PreventExtensions",
+                       "((list) => { Object.preventExtensions(list);"
+                       "  return [Reflect.defineProperty(list, 'p', {value: 1}), 'p' in list]; })"
+                       "(a.classList)",
+                       "false,false"},
+        ExpressionCase{"DeleteIndex",
+                       "[delete a.classList[0], delete a.classList[2], a.classList[0],"
+                       " nameOfError(() => { 'use strict'; delete a.classList[0]; }),"
+                       " nameOfError(() => { 'use strict'; delete a.classList[2]; })]",
+                       "false,true,x,TypeError,none"},
+        ExpressionCase{"ListIndexes",
+                       "[Object.keys(a.classList), Object.getOwnPropertyNames(a.classList),"
+                       " Object.entries(a.classList), Object.assign([], a.classList)].join('|')",
+                       "0,1|0,1|0,x,1,y|x,y"},
+        ExpressionCase{"ForInIndexes",
+                       "(() => { const names = [];"
+                       "  for (const name in a.classList) {"
+                       "    if (Object.hasOwn(a.classList, name)) names.push(name);"
+                       "  }"
+                       "  return names; })()",
+                       "0,1"},
+        ExpressionCase{"ListIndexesOfEmptyList",
+                       "(a.removeAttribute('class'), Reflect.ownKeys(a.classList).length)", "0"}),
     CaseName);
 
 INSTANTIATE_TEST_SUITE_P(

@@ -80,6 +80,11 @@ INSTANTIATE_TEST_SUITE_P(
                        "false,true,noopener x,y"},
         ExpressionCase{"Items", "[a.relList.length, a.relList[0], a.relList.item(1), a.relList[2]]",
                        "2,noopener,x,"},
+        ExpressionCase{
+            "IndexesAreReadOnly",
+            "(a.relList[0] = 'p', a.relList[2] = 'q', a.relList.add('r'),"
+            " [delete a.relList[1], Object.keys(a.relList), a.relList[0], a.relList[2]])",
+            "false,0,1,2,noopener,r"},
         ExpressionCase{"Change",
                        "(a.relList.add('p', 'q'), a.relList.remove('x'), a.relList.toggle('p'),"
                        " a.relList.replace('noopener', 'r'), [a.rel, a.getAttribute('class')])",

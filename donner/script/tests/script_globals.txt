@@ -1,6 +1,6 @@
 global: AggregateError Array AsyncDisposableStack BigInt Boolean CSSStyleDeclaration CustomEvent DOMException DOMTokenList Date DisposableStack Document Element Error EvalError Event EventTarget FocusEvent Function Infinity InternalError Iterator JSON Map Math MouseEvent NaN Node Number Object PointerEvent Promise RangeError ReferenceError Reflect RegExp SVGAElement SVGElement Set String SuppressedError Symbol Symbol(Symbol.toStringTag) SyntaxError TypeError UIEvent URIError URL WeakMap WeakSet WheelEvent cancelAnimationFrame clearInterval clearTimeout decodeURI decodeURIComponent document encodeURI encodeURIComponent escape eval globalThis isFinite isNaN parseFloat parseInt performance queueMicrotask requestAnimationFrame setInterval setTimeout undefined unescape
 element:
-classList:
+classList: 0
 style:
 event:
 arrayIterator:

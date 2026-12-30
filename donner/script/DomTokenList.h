@@ -15,7 +15,8 @@ namespace donner::script {
  */
 void AddTokenListFunctions(ClassBuilder& builder, JSValueConst element);
 
-/// Get the functions that give the objects of the class `DOMTokenList` a property for each index.
+/// Get the functions that give the objects of the class `DOMTokenList` a read-only property for
+/// each index.
 JSClassExoticMethods& TokenListIndexes();
 
 }  // namespace donner::script

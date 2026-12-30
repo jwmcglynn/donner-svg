@@ -27,7 +27,7 @@ constexpr std::string_view kDocument =
 
 /// Statements for the elements in the list `v`. `$a` and `$b` stand for variables of the script,
 /// `$t` for a text.
-constexpr std::array<std::string_view, 59> kStatements = {
+constexpr std::array<std::string_view, 61> kStatements = {
     "$a.appendChild($b)",
     "$a.insertBefore($b, $a.firstElementChild)",
     "$a.replaceChild($b, $a.lastElementChild)",
@@ -87,6 +87,8 @@ constexpr std::array<std::string_view, 59> kStatements = {
     "v.url = new URL($t, v.url ?? 'http://h/a')",
     "for (const name in v.url) v.url[name] = $t",
     "$a.href = v.url; $b.textContent = URL.parse($t, v.url)",
+    "$b.data[1] = $t; $b.data[$t] = $t; delete $b.data[0]",
+    "$a.textContent = Object.keys($b.data)",
 };
 
 constexpr std::array<std::string_view, 12> kTexts = {
