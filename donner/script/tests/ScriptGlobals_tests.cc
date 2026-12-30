@@ -1,4 +1,3 @@
-#include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
 #include <fstream>
@@ -6,7 +5,6 @@
 #include <sstream>
 #include <string>
 #include <string_view>
-#include <vector>
 
 #include "donner/base/tests/Runfiles.h"
 #include "donner/script/tests/DomBindingsTestUtils.h"
@@ -17,16 +15,9 @@ namespace {
 
 using ScriptGlobalsTest = DomBindingsTest;
 
-std::vector<std::string> Lines(std::istream& input) {
-  std::vector<std::string> result;
-  for (std::string line; std::getline(input, line);) {
-    result.push_back(line);
-  }
-  return result;
-}
-
-/// Writes the path of each object that can be reached through properties and prototypes, and the
-/// names of its properties, to the element `out`.
+/// Writes the path of each object that can be reached through properties and prototypes, and below
+/// it the names of its properties, to the element `out`. Each name has its own line, so that git
+/// can merge changes that add different names.
 constexpr std::string_view kWalk = R"(
   const roots = [['global', globalThis]];
   // Objects that no property of the global object leads to.
@@ -48,7 +39,7 @@ constexpr std::string_view kWalk = R"(
     if (seen.has(object)) continue;
     seen.add(object);
     const names = Reflect.ownKeys(object).filter(key => object !== globalThis || !own.has(key));
-    lines.push([path + ':', ...names.map(String).sort()].join(' '));
+    lines.push([path + ':', ...names.map(String).sort()].join('\n  '));
     const add = (name, value) => {
       if (value !== null && (typeof value === 'object' || typeof value === 'function')) {
         roots.push([path + '.' + name, value]);
@@ -63,7 +54,8 @@ constexpr std::string_view kWalk = R"(
     add('[[Prototype]]', Reflect.getPrototypeOf(object));
   }
   // The properties `length`, `name` and `prototype` of functions are not listed.
-  out.textContent = lines.filter(line => !/: length name( prototype)?$/.test(line)).join('\n');
+  out.textContent = lines.filter(line => !/:\n  length\n  name(\n  prototype)?$/.test(line))
+      .join('\n') + '\n';
 )";
 
 /// Any function that scripts get, for example with a new version of the engine, has to be added to
@@ -71,13 +63,13 @@ constexpr std::string_view kWalk = R"(
 TEST_F(ScriptGlobalsTest, ScriptsReachOnlyTheFunctionsInTheList) {
   load(R"(<text id="out" class="a" style="fill: red"/>)");
   EXPECT_EQ(run(kWalk), std::nullopt);
-  std::istringstream actual(std::string(document->getElementById("out")->textContent()));
-  std::ifstream expected(Runfiles::instance().Rlocation("donner/script/tests/script_globals.txt"));
-  ASSERT_TRUE(expected.is_open());
-  const std::vector<std::string> lines = Lines(actual);
-  EXPECT_THAT(lines, testing::ElementsAreArray(Lines(expected)))
-      << "The new contents of script_globals.txt:\n"
-      << document->getElementById("out")->textContent() << "\nEnd of the new contents";
+  const std::string actual(document->getElementById("out")->textContent());
+  std::ifstream file(Runfiles::instance().Rlocation("donner/script/tests/script_globals.txt"));
+  ASSERT_TRUE(file.is_open());
+  std::ostringstream expected;
+  expected << file.rdbuf();
+  EXPECT_EQ(actual, expected.str()) << "The new contents of script_globals.txt:\n"
+                                    << actual << "End of the new contents";
 }
 
 }  // namespace
