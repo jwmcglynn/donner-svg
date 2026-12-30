@@ -998,6 +998,18 @@ TEST_F(OutsideOfACreatedRootTest, CanBeEditedOnCanvas) {
   EXPECT_THAT(DifferencesInNodes(*view_), IsEmpty());
 }
 
+/// Only the first declaration declares entities, but both end at the same character for the parser
+/// and in the text. Otherwise the comment in the second one would be removed.
+TEST(OutsideRemove, FindsTheCommentBehindASecondDoctype) {
+  const std::string doctypes =
+      "<!DOCTYPE svg><!DOCTYPE svg [<!ENTITY e \"]>\"><!--in the declaration-->]>";
+  SourceView view = OpenView(doctypes + "<!--behind it-->" + InSvg("<g/>"));
+  xml::XMLDocument tree = view.document().xmlDocument();
+  EXPECT_THAT(tree.root().removeChild(ChildOfType(tree, xml::XMLNode::Type::Comment)), Succeeds());
+  EXPECT_THAT(view.sourceText(), Eq(doctypes + InSvg("<g/>")));
+  EXPECT_THAT(DifferencesInContent(view), IsEmpty());
+}
+
 /// Without the declarations, the references would mean something else.
 TEST(OutsideRemove, KeepsADoctypeWhoseEntitiesAreUsed) {
   SourceView view = OpenView(std::string(kDoctype) + InSvg("<g class=\"&e;\"/>"));
