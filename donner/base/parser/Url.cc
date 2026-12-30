@@ -827,8 +827,10 @@ bool Url::setPathname(std::string_view value) {
     return false;
   }
   changeWithinLimit(value, [value](Url& url) {
+    // INVARIANT: The value can be a part of the old path, so it is copied before the path changes.
+    const std::string text = RemoveTabsAndNewlines(value);
     url.path_.clear();
-    url.setPathAfterAuthority(RemoveTabsAndNewlines(value));
+    url.setPathAfterAuthority(text);
     if (url.path_.empty() && !url.host_) {
       // SPEC: https://url.spec.whatwg.org/#path-start-state: only a URL with a host can have an
       // empty path.
