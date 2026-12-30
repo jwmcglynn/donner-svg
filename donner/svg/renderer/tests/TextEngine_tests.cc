@@ -4722,6 +4722,73 @@ TEST(TextEngineTest, VerticalSidewaysCombiningMarkMatchesRotatedHorizontalGeomet
   EXPECT_THAT(verticalDelta.y, DoubleNear(horizontalDelta.x, 0.01));
 }
 
+// SVG 2, section 11.2.1: `rotate` is the "supplemental rotation, in degrees, about the current text
+// position that will be applied to all of the glyphs corresponding to each character", and section
+// 11.5: "repositioning is applied to typographic characters". A base and its mark are one
+// typographic character, so they turn together, which turns the offset between their origins by the
+// same angle.
+TEST(TextEngineTest, RotatesCombiningMarkOffsetsWithBaseGlyphInVerticalText) {
+  struct Case {
+    const char* name;
+    bool fullBackend;
+    TextOrientation orientation;
+  };
+  // The simple backend draws an upright mark at the origin of its base, so it has no offset to
+  // turn.
+  for (const Case& c : {Case{"full, sideways glyphs", true, TextOrientation::Mixed},
+                        Case{"full, upright glyphs", true, TextOrientation::Upright},
+                        Case{"simple, sideways glyphs", false, TextOrientation::Mixed}}) {
+    SCOPED_TRACE(c.name);
+    Registry registry;
+    FontManager fontManager(registry);
+    ASSERT_THAT(static_cast<bool>(LoadResvgFont(fontManager, "NotoSans-Regular.ttf", "Noto Sans")),
+                testing::IsTrue())
+        << "Premise: the font loads";
+    std::unique_ptr<TextBackend> backend;
+    if (c.fullBackend) {
+      backend = std::make_unique<TextBackendFull>(fontManager, registry);
+    } else {
+      backend = std::make_unique<TextBackendSimple>(fontManager, registry);
+    }
+    TextEngine engine(fontManager, registry, std::move(backend));
+
+    components::ComputedTextComponent text;
+    auto span = MakeSpan("x\xCC\x81\xCC\xA3");  // x, acute accent, dot below
+    span.textOrientation = c.orientation;
+    span.xList.push_back(Lengthd(100.0, Lengthd::Unit::None));
+    span.yList.push_back(Lengthd(100.0, Lengthd::Unit::None));
+    text.spans.push_back(std::move(span));
+    TextLayoutParams params = MakeTextParams(64.0);
+    params.fontFamilies = {RcString("Noto Sans")};
+    params.writingMode = WritingMode::VerticalRl;
+
+    const auto markOffset = [](const TextRun& run, size_t mark) {
+      return Vector2d(run.glyphs[mark].xPosition - run.glyphs[0].xPosition,
+                      run.glyphs[mark].yPosition - run.glyphs[0].yPosition);
+    };
+    const auto plain = engine.layout(text, params);
+    ASSERT_THAT(plain, ElementsAre(RunGlyphsAre(SizeIs(3))))
+        << "Premise: each mark has a glyph of its own";
+
+    text.spans[0].rotateList = {30.0};
+    const auto rotated = engine.layout(text, params);
+    ASSERT_THAT(rotated, ElementsAre(RunGlyphsAre(SizeIs(3))));
+    const double plainRotation = plain[0].glyphs[0].rotateDegrees;
+    EXPECT_THAT(rotated[0].glyphs,
+                Each(GlyphRotateDegreesIs(DoubleNear(plainRotation + 30.0, 1e-6))))
+        << "Premise: every glyph turns by the authored angle";
+
+    for (const size_t mark : {1u, 2u}) {
+      SCOPED_TRACE(mark);
+      const Vector2d plainOffset = markOffset(plain[0], mark);
+      ASSERT_THAT(plainOffset.length(), Gt(1.0)) << "Premise: the glyphs have different origins";
+      const Vector2d expected = Transform2d::Rotate(30.0 * MathConstants<double>::kDegToRad)
+                                    .transformPosition(plainOffset);
+      EXPECT_THAT(markOffset(rotated[0], mark), Vector2Near(expected.x, expected.y));
+    }
+  }
+}
+
 TEST(TextEngineTest, UprightLatinUsesVerticalShapingWithoutAdvancingCombiningMarks) {
   if (!IsFullTextBuiltIn()) {
     GTEST_SKIP() << "Vertical HarfBuzz shaping requires the full text backend.";
@@ -9277,14 +9344,15 @@ struct StretchedPathText {
   /// the start side of the line to the end side, placed on the path.
   std::optional<Vector2d> cellPoint(const TextRun& run, const TextGlyph& glyph, double along,
                                     double across) const {
+    const FontVMetrics metrics = engine.fontVMetrics(run.font);
+    const double scale = engine.scaleForPixelHeight(run.font, run.usedFontSizePx);
     Vector2d point;
     if (isVertical(run.writingMode) && !glyph.sideways) {
       const double originOffset = glyph.verticalInlineOffset.value_or(glyph.verticalOriginOffset);
-      point = Vector2d((across - 0.5) * run.usedFontSizePx - glyph.verticalCrossOffset,
-                       along * glyph.xAdvance - originOffset);
+      point = Vector2d(
+          (across - 0.5) * (metrics.ascent - metrics.descent) * scale - glyph.verticalCrossOffset,
+          along * glyph.xAdvance - originOffset);
     } else {
-      const FontVMetrics metrics = engine.fontVMetrics(run.font);
-      const double scale = engine.scaleForPixelHeight(run.font, run.usedFontSizePx);
       point = Vector2d(along * glyph.xAdvance,
                        (across * (metrics.ascent - metrics.descent) - metrics.ascent) * scale);
     }

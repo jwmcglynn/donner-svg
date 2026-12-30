@@ -1,6 +1,7 @@
 #pragma once
 /// @file
 
+#include <array>
 #include <string_view>
 
 #include "donner/base/Box.h"
@@ -34,6 +35,10 @@ public:
    * @return Parsed box, or an error.
    */
   static ParseResult<Box2d> Parse(std::string_view str);
+
+  /// Same as \ref Parse, but returns the x, y, width and height as they are in the text. The size
+  /// of the box can differ from them by a rounding error.
+  static ParseResult<std::array<double, 4>> ParseNumbers(std::string_view str);
 };
 
 }  // namespace donner::svg::parser

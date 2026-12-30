@@ -54,7 +54,7 @@ svg/extensibility/foreignObject/properties.svg: OK
   FAIL style rules override attributes
 
 svg/extensibility/interfaces/foreignObject-graphics.svg: OK
-  FAIL foreignObject-graphics
+  PASS foreignObject-graphics
 
 svg/geometry/inheritance.svg: OK
   FAIL Property cx has initial value 0px
@@ -1173,7 +1173,7 @@ svg/path/error-handling/bounding.svg: OK
   FAIL bounding
 
 svg/path/interfaces/SVGAnimatedPathData-removed.svg: OK
-  FAIL SVGAnimatedPathData-removed
+  PASS SVGAnimatedPathData-removed
 
 svg/path/interfaces/SVGPathSegment.svg: OK
   FAIL SVGPathSegment interface exists
@@ -1572,7 +1572,7 @@ svg/shapes/line-getPointAtLength.svg: OK
   FAIL line getPointAtLength ignores pathLength
 
 svg/shapes/line-pathLength.svg: OK
-  FAIL line supports pathLength attribute
+  PASS line supports pathLength attribute
 
 svg/shapes/rx-ry-not-inherited.svg: OK
   FAIL rx-ry-not-inherited
@@ -1819,7 +1819,7 @@ svg/types/elements/SVGGeometryElement-rect.svg: OK
   FAIL getTotalLength and getPointAtLength are not affected by zoom
 
 svg/types/scripted/SVGElement.className-01.svg: OK
-  FAIL SVGElement
+  PASS SVGElement
 
 svg/types/scripted/SVGGeometryElement.getPointAtLength-01.svg: OK
   FAIL undefined, less than zero (SVGLineElement).
@@ -1902,7 +1902,7 @@ svg/types/scripted/SVGGeometryElement.isPointInStroke-02.svg: OK
   FAIL SVGGeometryElement
 
 svg/types/scripted/SVGGraphicsElement-clone.svg: OK
-  FAIL check animVal equals baseVal by default
+  PASS check animVal equals baseVal by default
   FAIL check clone does not copy the animated value
 
 svg/types/scripted/SVGGraphicsElement-padding.svg: OK

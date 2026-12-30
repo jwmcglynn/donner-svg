@@ -512,23 +512,19 @@ TEST_F(MixedVerticalTextConvergence, AmiriPrimaryKeepsJoinedArabicInRotatedSourc
   const auto records = arabicRecords(actual, {{"#text", -8}});
   EXPECT_THAT(records, testing::Pointwise(VerticalRunRecordNear(), expectedArabicRecords()));
   const auto text = actual.querySelector("#text")->cast<SVGTextElement>();
-  const auto metrics = backend_.fontVMetrics(amiriFont_);
-  const double central =
-      (metrics.ascent + metrics.descent) * 0.5 * backend_.scaleForEmToPixels(amiriFont_, 20);
+  // The characters start and end on the central baseline, which goes through the text position.
   double pen = 30 + cjkAdvance_;
   for (const auto& glyph : shape(" Hi! ").glyphs) {
     pen += glyph.xAdvance;
   }
   for (const auto& glyph : joined_.glyphs) {
     const size_t character = 6 + glyph.cluster / 2;
-    const Vector2d origin(160 - central - glyph.yOffset, pen + glyph.xOffset);
-    EXPECT_THAT(
-        text.getStartPositionOfChar(character),
-        ::testing::Optional(Vector2Eq(testing::DoubleNear(origin.x, 1e-6),
-                                      testing::DoubleNear(origin.y + glyph.xAdvance, 1e-6))));
+    EXPECT_THAT(text.getStartPositionOfChar(character),
+                ::testing::Optional(Vector2Eq(testing::DoubleNear(160, 1e-6),
+                                              testing::DoubleNear(pen + glyph.xAdvance, 1e-6))));
     EXPECT_THAT(text.getEndPositionOfChar(character),
-                ::testing::Optional(Vector2Eq(testing::DoubleNear(origin.x, 1e-6),
-                                              testing::DoubleNear(origin.y, 1e-6))));
+                ::testing::Optional(
+                    Vector2Eq(testing::DoubleNear(160, 1e-6), testing::DoubleNear(pen, 1e-6))));
     pen += glyph.xAdvance;
   }
 }
