@@ -1,5 +1,7 @@
 #include "donner/svg/parser/ViewBoxParser.h"
 
+#include <array>
+#include <cstddef>
 #include <limits>
 
 #include "donner/base/StringUtils.h"
@@ -18,10 +20,10 @@ public:
       : CssNumberListParserBase(value, text) {}
 
   /// Parse the viewBox string.
-  ParseResult<Box2d> parse() {
+  ParseResult<std::array<double, 4>> parse() {
     skipWhitespace();
-    double numbers[4];
-    for (int i = 0; i < 4; ++i) {
+    std::array<double, 4> numbers{};
+    for (std::size_t i = 0; i < numbers.size(); ++i) {
       if (i != 0) {
         skipCommaWhitespace();
       }
@@ -46,16 +48,23 @@ public:
       return err;
     }
 
-    return Box2d({numbers[0], numbers[1]}, {numbers[0] + numbers[2], numbers[1] + numbers[3]});
+    return numbers;
   }
 };
 
 }  // namespace
 
-ParseResult<Box2d> ViewBoxParser::Parse(std::string_view str) {
+ParseResult<std::array<double, 4>> ViewBoxParser::ParseNumbers(std::string_view str) {
   const CssAttributeText css(str);
   ViewBoxParserImpl parser(str, css.text());
   return parser.parse();
+}
+
+ParseResult<Box2d> ViewBoxParser::Parse(std::string_view str) {
+  return ParseNumbers(str).map<Box2d>([](const std::array<double, 4>& numbers) {
+    const Vector2d topLeft(numbers[0], numbers[1]);
+    return Box2d(topLeft, topLeft + Vector2d(numbers[2], numbers[3]));
+  });
 }
 
 }  // namespace donner::svg::parser

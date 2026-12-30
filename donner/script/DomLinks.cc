@@ -105,11 +105,10 @@ constexpr std::array kLinkMembers = {
 
 }  // namespace
 
-void AddLinkFunctions(ClassBuilder& builder, JSValueConst svgElement) {
-  const JSValue link = builder.addClass("SVGAElement", svgElement);
+void AddLinkFunctions(ClassBuilder& builder) {
+  const JSValueConst link = DomObjects::Of(builder.context()).elementPrototype(svg::ElementType::A);
   builder.addMembers(link, kLinkMembers);
   builder.addMembers(link, kUrlPartMembers<LinkUrl>);
-  DomObjects::Of(builder.context()).setLinkPrototype(link);
 }
 
 }  // namespace donner::script

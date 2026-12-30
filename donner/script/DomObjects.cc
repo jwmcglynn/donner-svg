@@ -6,7 +6,6 @@
 
 #include "donner/base/VectorUtils.h"
 #include "donner/script/DomTokenList.h"
-#include "donner/svg/ElementType.h"
 
 namespace donner::script {
 
@@ -37,7 +36,9 @@ std::size_t MeasureText(const svg::SVGDocument& document) {
 DomObjects::DomObjects(const svg::SVGDocument& document)
     : document_(document.handle()),
       nodeQuota_(document, &MeasureNodes, ScriptErrorType::NodeLimit),
-      textQuota_(document, &MeasureText, ScriptErrorType::WriteLimit) {}
+      textQuota_(document, &MeasureText, ScriptErrorType::WriteLimit) {
+  elementPrototypes_.fill(JS_UNDEFINED);
+}
 
 DomObjects::~DomObjects() {
   *link_ = nullptr;
@@ -63,11 +64,17 @@ bool DomObjects::start(JSContext* context, ScriptEngine& engine) {
   };
   struct ViewClass {
     const char* name;
-    JSClassExoticMethods* properties;
+    JSClassExoticMethods* properties = nullptr;
   };
   const std::array<ViewClass, kElementViewCount> views = {{
       {"DOMTokenList", &TokenListIndexes()},
-      {"CSSStyleDeclaration", nullptr},
+      {"CSSStyleDeclaration"},
+      {"SVGAnimatedString"},
+      {"SVGAnimatedLength"},
+      {"SVGLength"},
+      {"SVGAnimatedNumber"},
+      {"SVGAnimatedRect"},
+      {"SVGRect"},
       {"DOMTokenList", &TokenListIndexes()},
   }};
   JS_NewClassID(runtime, &elementClass_);
@@ -98,18 +105,8 @@ std::optional<svg::SVGDocument> DomObjects::document() const {
   return svg::SVGDocument::CreateFromHandle(std::move(handle));
 }
 
-void DomObjects::setElementPrototype(JSContext* context, JSValue prototype) {
-  JS_SetClassProto(context, elementClass_, prototype);
-}
-
 void DomObjects::setViewPrototype(JSContext* context, ElementView view, JSValue prototype) {
   JS_SetClassProto(context, viewClasses_[static_cast<std::size_t>(view)], prototype);
-}
-
-JSValue DomObjects::createObject(JSContext* context, const svg::SVGElement& element) const {
-  return element.type() == svg::ElementType::A
-             ? JS_NewObjectProtoClass(context, linkPrototype_, elementClass_)
-             : JS_NewObjectClass(context, elementClass_);
 }
 
 JSValue DomObjects::wrap(JSContext* context, const svg::SVGElement& element) {
@@ -125,7 +122,8 @@ JSValue DomObjects::wrap(JSContext* context, const svg::SVGElement& element) {
     const std::size_t left = limit - std::min(used, limit);
     collectAtBytes_ = std::max(MinimumCollectBytes(limit), used + std::min(used, left / 2));
   }
-  const JSValue object = createObject(context, element);
+  const JSValue object = JS_NewObjectProtoClass(
+      context, elementPrototypes_[static_cast<std::size_t>(element.type())], elementClass_);
   if (JS_IsException(object)) {
     return object;
   }
@@ -136,21 +134,25 @@ JSValue DomObjects::wrap(JSContext* context, const svg::SVGElement& element) {
   return JS_DupValue(context, object);
 }
 
-JSValue DomObjects::view(JSContext* context, JSValueConst elementObject, ElementView view) {
-  const auto index = static_cast<std::size_t>(view);
+JSValue DomObjects::view(JSContext* context, JSValueConst elementObject, ElementView view,
+                         std::size_t attribute) {
   Node& node = *static_cast<Node*>(JS_GetOpaque(elementObject, elementClass_));
-  if (JS_IsUndefined(node.views[index])) {
-    const JSValue object = JS_NewObjectClass(context, viewClasses_[index]);
-    if (JS_IsException(object)) {
-      return object;
-    }
-    // INVARIANT: The view owns a reference to the object of the element, so the node exists as long
-    // as the view.
-    JS_DupValue(context, node.object);
-    JS_SetOpaque(object, &node);
-    node.views[index] = object;
+  const auto it = std::ranges::find_if(node.views, [&](const std::unique_ptr<View>& other) {
+    return other->kind == view && other->attribute == attribute;
+  });
+  if (it != node.views.end()) {
+    return JS_DupValue(context, (*it)->object);
   }
-  return JS_DupValue(context, node.views[index]);
+  const JSValue object = JS_NewObjectClass(context, viewClasses_[static_cast<std::size_t>(view)]);
+  if (JS_IsException(object)) {
+    return object;
+  }
+  // INVARIANT: The view owns a reference to the object of the element, so the node exists as long
+  // as the view.
+  JS_DupValue(context, node.object);
+  node.views.push_back(std::make_unique<View>(View{&node, view, attribute, object}));
+  JS_SetOpaque(object, node.views.back().get());
+  return JS_DupValue(context, object);
 }
 
 std::optional<svg::SVGElement> DomObjects::element(const svg::SVGDocument& document,
@@ -161,9 +163,14 @@ std::optional<svg::SVGElement> DomObjects::element(const svg::SVGDocument& docum
 
 std::optional<svg::SVGElement> DomObjects::viewElement(const svg::SVGDocument& document,
                                                        JSValueConst value, ElementView view) const {
-  const auto* node =
-      static_cast<const Node*>(JS_GetOpaque(value, viewClasses_[static_cast<std::size_t>(view)]));
-  return node != nullptr ? std::make_optional(node->element.get(document)) : std::nullopt;
+  const auto* shown =
+      static_cast<const View*>(JS_GetOpaque(value, viewClasses_[static_cast<std::size_t>(view)]));
+  return shown != nullptr ? std::make_optional(shown->node->element.get(document)) : std::nullopt;
+}
+
+std::size_t DomObjects::viewAttribute(JSValueConst value, ElementView view) const {
+  return static_cast<const View*>(JS_GetOpaque(value, viewClasses_[static_cast<std::size_t>(view)]))
+      ->attribute;
 }
 
 std::vector<ScriptListener>* DomObjects::listeners(JSContext* context, JSValueConst target) {
@@ -359,8 +366,8 @@ void DomObjects::FinalizeElement(JSRuntime* runtime, JSValueConst value) {
   JSClassID classId = 0;
   if (auto* node = static_cast<Node*>(JS_GetAnyOpaque(value, &classId))) {
     node->isAlive = false;
-    for (JSValue& view : node->views) {
-      JS_FreeValueRT(runtime, std::exchange(view, JS_UNDEFINED));
+    for (const std::unique_ptr<View>& view : node->views) {
+      JS_FreeValueRT(runtime, std::exchange(view->object, JS_UNDEFINED));
     }
     for (const ScriptListener& listener : node->listeners) {
       JS_FreeValueRT(runtime, listener.type);
@@ -373,8 +380,8 @@ void DomObjects::FinalizeElement(JSRuntime* runtime, JSValueConst value) {
 void DomObjects::MarkElement(JSRuntime* runtime, JSValueConst value, JS_MarkFunc* mark) {
   JSClassID classId = 0;
   if (const auto* node = static_cast<const Node*>(JS_GetAnyOpaque(value, &classId))) {
-    for (const JSValue& view : node->views) {
-      JS_MarkValue(runtime, view, mark);
+    for (const std::unique_ptr<View>& view : node->views) {
+      JS_MarkValue(runtime, view->object, mark);
     }
     for (const ScriptListener& listener : node->listeners) {
       JS_MarkValue(runtime, listener.type, mark);
@@ -386,15 +393,15 @@ void DomObjects::MarkElement(JSRuntime* runtime, JSValueConst value, JS_MarkFunc
 
 void DomObjects::FinalizeView(JSRuntime* runtime, JSValueConst value) {
   JSClassID classId = 0;
-  if (const auto* node = static_cast<const Node*>(JS_GetAnyOpaque(value, &classId))) {
-    JS_FreeValueRT(runtime, node->object);
+  if (const auto* view = static_cast<const View*>(JS_GetAnyOpaque(value, &classId))) {
+    JS_FreeValueRT(runtime, view->node->object);
   }
 }
 
 void DomObjects::MarkView(JSRuntime* runtime, JSValueConst value, JS_MarkFunc* mark) {
   JSClassID classId = 0;
-  if (const auto* node = static_cast<const Node*>(JS_GetAnyOpaque(value, &classId))) {
-    JS_MarkValue(runtime, node->object, mark);
+  if (const auto* view = static_cast<const View*>(JS_GetAnyOpaque(value, &classId))) {
+    JS_MarkValue(runtime, view->node->object, mark);
   }
 }
 

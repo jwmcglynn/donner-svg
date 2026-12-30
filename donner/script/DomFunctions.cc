@@ -11,7 +11,9 @@
 
 #include "donner/base/xml/XMLQualifiedName.h"
 #include "donner/script/ClassBuilder.h"
+#include "donner/script/DomAnimatedValues.h"
 #include "donner/script/DomCall.h"
+#include "donner/script/DomElementClasses.h"
 #include "donner/script/DomEvents.h"
 #include "donner/script/DomLinks.h"
 #include "donner/script/DomStyle.h"
@@ -480,8 +482,7 @@ JSValue AddAttributeNS(DomCall& call, SVGElement& element, std::string_view uri,
   // INVARIANT: Donner stores the prefix and not the namespace. So the element declares the prefix
   // itself if nothing else does. A prefix that already has another meaning stays as it is, because
   // the element and those below it can use it.
-  const std::string currentUri =
-      prefix.empty() ? std::string() : DomCall::NamespaceOf(element, prefix);
+  const std::string currentUri = prefix.empty() ? std::string() : NamespaceOf(element, prefix);
   if (!currentUri.empty() && currentUri != uri) {
     return call.fail(
         {DomErrorType::NotSupportedError, "The prefix already stands for another namespace"});
@@ -765,6 +766,7 @@ constexpr std::array kElementMembers = {
 constexpr std::array kSvgElementMembers = {
     Property<&GetFromElement<&OwnerSvgOf>>("ownerSVGElement"),
     Property<&GetFromElement<&ViewportOf>>("viewportElement"),
+    Property<&GetAnimatedString<StringAttribute::Class>>("className"),
 };
 
 constexpr std::array kDocumentMembers = {
@@ -802,9 +804,11 @@ bool AddDomFunctions(JSContext* context) {
   objects.setFunctionConstructor(JS_GetPropertyStr(context, global, "Function"));
   JS_FreeValue(context, global);
   AddTimerFunctions(builder);
-  AddLinkFunctions(builder, svgElement);
+  AddAnimatedValueClasses(builder);
+  AddElementClasses(builder, svgElement);
+  AddLinkFunctions(builder);
   AddUrlFunctions(builder);
-  objects.setElementPrototype(context, svgElement);
+  JS_FreeValue(context, svgElement);
   JS_FreeValue(context, document);
   JS_FreeValue(context, element);
   JS_FreeValue(context, node);

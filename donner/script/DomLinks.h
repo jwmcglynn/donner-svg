@@ -8,11 +8,11 @@
 namespace donner::script {
 
 /**
- * Create the class `SVGAElement` for `a` elements. Call \ref AddTokenListFunctions before.
+ * Add the properties of a link to `SVGAElement`. Call \ref AddTokenListFunctions and
+ * \ref AddElementClasses before.
  *
- * @param builder Creates the class.
- * @param svgElement Prototype of the other SVG elements.
+ * @param builder Adds the properties.
  */
-void AddLinkFunctions(ClassBuilder& builder, JSValueConst svgElement);
+void AddLinkFunctions(ClassBuilder& builder);
 
 }  // namespace donner::script

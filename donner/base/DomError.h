@@ -24,9 +24,11 @@ enum class DomErrorType : std::uint8_t {
   InvalidCharacterError,  ///< A string contains a character that is not allowed.
   NotFoundError,          ///< The object cannot be found here.
   NotSupportedError,      ///< The operation is not supported.
-  InvalidStateError,      ///< The object is in a state that does not allow the operation.
-  SyntaxError,            ///< A string does not match the expected syntax.
-  NamespaceError,         ///< The namespace does not allow this name.
+  /// The object is read-only.
+  NoModificationAllowedError,
+  InvalidStateError,  ///< The object is in a state that does not allow the operation.
+  SyntaxError,        ///< A string does not match the expected syntax.
+  NamespaceError,     ///< The namespace does not allow this name.
   /// Donner cannot do the operation, though the DOM has no rule against it. For example, a search
   /// reached its work limit.
   OperationError,
@@ -42,9 +44,18 @@ inline std::string_view DomErrorName(DomErrorType type) {
   // INVARIANT: The names are in the order of the enum, or errors get the wrong name. The assertion
   // below checks only their count.
   static constexpr std::string_view kNames[] = {
-      "IndexSizeError", "HierarchyRequestError", "WrongDocumentError", "InvalidCharacterError",
-      "NotFoundError",  "NotSupportedError",     "InvalidStateError",  "SyntaxError",
-      "NamespaceError", "OperationError",        "TypeError",
+      "IndexSizeError",
+      "HierarchyRequestError",
+      "WrongDocumentError",
+      "InvalidCharacterError",
+      "NotFoundError",
+      "NotSupportedError",
+      "NoModificationAllowedError",
+      "InvalidStateError",
+      "SyntaxError",
+      "NamespaceError",
+      "OperationError",
+      "TypeError",
   };
   static_assert(std::size(kNames) == static_cast<std::size_t>(DomErrorType::TypeError) + 1);
   return kNames[static_cast<std::size_t>(type)];

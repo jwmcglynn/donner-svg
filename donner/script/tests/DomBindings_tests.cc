@@ -71,7 +71,262 @@ INSTANTIATE_TEST_SUITE_P(
         ExpressionCase{"Classes",
                        "[a instanceof SVGElement, a instanceof Element, a instanceof Node,"
                        " a instanceof EventTarget, a instanceof Document]",
-                       "true,true,true,true,false"}),
+                       "true,true,true,true,false"},
+        ExpressionCase{"ClassOfRect",
+                       "[b instanceof SVGRectElement, b instanceof SVGGeometryElement,"
+                       " b instanceof SVGGraphicsElement, b instanceof SVGPathElement]",
+                       "true,true,true,false"},
+        ExpressionCase{"ClassOfText",
+                       "[c instanceof SVGTextElement, c instanceof SVGTextPositioningElement,"
+                       " c instanceof SVGTextContentElement, c instanceof SVGGeometryElement]",
+                       "true,true,true,false"},
+        ExpressionCase{"ClassOfRoot", "document.documentElement.constructor.name", "SVGSVGElement"},
+        ExpressionCase{"ClassOfUnknownElement",
+                       "document.createElementNS(svg, 'none').constructor.name", "SVGElement"},
+        ExpressionCase{"ClassOfCopy", "b.cloneNode().constructor.name", "SVGRectElement"},
+        ExpressionCase{
+            "PropertyOfClass",
+            "(() => { SVGRectElement.prototype.kind = 'rect'; return [b.kind, a.kind]; })()",
+            "rect,"}),
+    CaseName);
+
+INSTANTIATE_TEST_SUITE_P(
+    AnimatedStrings, DomExpressionTest,
+    testing::Values(
+        ExpressionCase{"ClassName", "[a.className.baseVal, a.className.animVal]", "x y,x y"},
+        ExpressionCase{"NoClassName", "'[' + b.className.baseVal + ']'", "[]"},
+        ExpressionCase{"SetClassName",
+                       "(() => { b.className.baseVal = 'one two';"
+                       " return [b.getAttribute('class'), b.classList.contains('two')]; })()",
+                       "one two,true"},
+        ExpressionCase{"SameObject", "[a.className === a.className, a.className === b.className]",
+                       "true,false"},
+        ExpressionCase{"Class", "a.className instanceof SVGAnimatedString", "true"},
+        ExpressionCase{"AnimatedValueCannotBeSet",
+                       "(() => { a.className.animVal = 'z'; return a.className.baseVal; })()",
+                       "x y"},
+        ExpressionCase{"NoHrefOnRect", "b.href", "undefined"},
+        ExpressionCase{
+            "HrefOfFilter",
+            "(() => { const filter = document.createElementNS(svg, 'filter');"
+            " filter.setAttribute('href', '#a'); const before = filter.href.baseVal;"
+            " filter.href.baseVal = '#b'; return [before, filter.getAttribute('href')]; })()",
+            "#a,#b"},
+        ExpressionCase{"NewHref",
+                       "(() => { const use = document.createElementNS(svg, 'use');"
+                       " use.href.baseVal = '#a'; return use.getAttribute('href'); })()",
+                       "#a"},
+        ExpressionCase{
+            "OldHref",
+            "(() => { const use = document.createElementNS(svg, 'use');"
+            " a.appendChild(use); use.setAttributeNS(xlink, 'xlink:href', '#b');"
+            " const before = use.href.baseVal; use.href.baseVal = '#c';"
+            " const result = [before, use.getAttribute('href'),"
+            "     use.getAttributeNS(xlink, 'href')];"
+            " use.setAttribute('href', '#d'); return [...result, use.href.baseVal]; })()",
+            "#b,,#c,#d"},
+        ExpressionCase{"Target",
+                       "(() => { const link = document.createElementNS(svg, 'a');"
+                       " const before = link.target.baseVal; link.target.baseVal = 'x';"
+                       " return [before, link.getAttribute('target')]; })()",
+                       "_self,x"},
+        ExpressionCase{"WrongObject",
+                       "nameOfError(() => Object.getOwnPropertyDescriptor("
+                       "    SVGAnimatedString.prototype, 'baseVal').get.call(a))",
+                       "TypeError"}),
+    CaseName);
+
+INSTANTIATE_TEST_SUITE_P(
+    Lengths, DomExpressionTest,
+    testing::Values(
+        ExpressionCase{"Value",
+                       "[b.width.baseVal.value, b.width.baseVal.valueAsString,"
+                       " b.width.baseVal.unitType, b.width.animVal.value]",
+                       "5,5,1,5"},
+        ExpressionCase{"SameObject",
+                       "[b.width === b.width, b.width.baseVal === b.width.baseVal,"
+                       " b.width.baseVal === b.width.animVal, b.width === b.height]",
+                       "true,true,false,false"},
+        ExpressionCase{
+            "Classes",
+            "[b.width instanceof SVGAnimatedLength, b.width.baseVal instanceof SVGLength]",
+            "true,true"},
+        ExpressionCase{"MissingAttribute", "[b.height.baseVal.value, b.hasAttribute('height')]",
+                       "0,false"},
+        ExpressionCase{"InitialValues",
+                       "[['mask', 'x'], ['mask', 'width'], ['linearGradient', 'x2'],"
+                       " ['radialGradient', 'cx'], ['marker', 'markerWidth'], ['feFlood', 'width'],"
+                       " ['svg', 'width'], ['line', 'x2']].map(([name, attribute]) =>"
+                       "    document.createElementNS(svg, name)[attribute].baseVal.valueAsString)",
+                       "-10%,120%,100%,50%,3,100%,100%,0"},
+        ExpressionCase{"FocalPointFollowsTheCenter",
+                       "(() => { const gradient = document.createElementNS(svg, 'radialGradient');"
+                       " const focus = () => [gradient.fx.baseVal.valueAsString,"
+                       "     gradient.fy.baseVal.valueAsString];"
+                       " const initial = focus(); gradient.setAttribute('cx', '20%');"
+                       " gradient.setAttribute('cy', '30%'); const center = focus();"
+                       " gradient.setAttribute('fx', 'invalid'); gradient.setAttribute('fy', '5');"
+                       " return [...initial, ...center, ...focus()]; })()",
+                       "50%,50%,20%,30%,20%,5"},
+        ExpressionCase{"FollowsTheAttribute",
+                       "(() => { const { baseVal } = b.width; b.setAttribute('width', '2in');"
+                       " return [baseVal.value, baseVal.valueInSpecifiedUnits, baseVal.unitType,"
+                       "     baseVal.valueAsString]; })()",
+                       "192,2,8,2in"},
+        ExpressionCase{"InvalidAttribute",
+                       "['x', '-1', '1 2', '5foo', ''].map((value) => {"
+                       "    b.setAttribute('width', value); return b.width.baseVal.value; })",
+                       "0,0,0,0,0"},
+        ExpressionCase{"NegativePosition",
+                       "(() => { b.setAttribute('x', '-3px'); return b.x.baseVal.value; })()",
+                       "-3"},
+        ExpressionCase{"OtherUnit",
+                       "(() => { b.setAttribute('width', '2rem'); return b.width.baseVal.unitType;"
+                       " })()",
+                       "0"},
+        ExpressionCase{"SetValue",
+                       "(() => { b.setAttribute('width', '2in'); b.width.baseVal.value = 7.5;"
+                       " return b.getAttribute('width'); })()",
+                       "7.5"},
+        ExpressionCase{"SetValueInUnits",
+                       "(() => { b.setAttribute('width', '2in');"
+                       " b.width.baseVal.valueInSpecifiedUnits = 3; return b.getAttribute('width');"
+                       " })()",
+                       "3in"},
+        ExpressionCase{"SetValueAsString",
+                       "(() => { b.width.baseVal.valueAsString = '4mm';"
+                       " return [b.getAttribute('width'), nameOfError(() => {"
+                       "     b.width.baseVal.valueAsString = '4 mm'; }), b.getAttribute('width')];"
+                       " })()",
+                       "4mm,SyntaxError,4mm"},
+        ExpressionCase{
+            "NewValue",
+            "(() => { b.width.baseVal.newValueSpecifiedUnits(SVGLength.SVG_LENGTHTYPE_PT,"
+            "     12); return [b.getAttribute('width'), b.width.baseVal.value]; })()",
+            "12pt,16"},
+        ExpressionCase{"Convert",
+                       "(() => { const { baseVal } = b.width; baseVal.value = 96;"
+                       " baseVal.convertToSpecifiedUnits(baseVal.SVG_LENGTHTYPE_IN);"
+                       " return b.getAttribute('width'); })()",
+                       "1in"},
+        ExpressionCase{"WrongUnits",
+                       "[0, 11, -1].map((unit) => nameOfError(() =>"
+                       "    b.width.baseVal.newValueSpecifiedUnits(unit, 1)))",
+                       "NotSupportedError,NotSupportedError,NotSupportedError"},
+        ExpressionCase{"NotFinite",
+                       "nameOfError(() => { b.width.baseVal.value = NaN; }) +"
+                       " b.getAttribute('width')",
+                       "TypeError5"},
+        ExpressionCase{
+            "AnimatedValueIsReadOnly",
+            "[(v) => { v.value = 1; }, (v) => { v.valueAsString = '1'; },"
+            " (v) => { v.valueInSpecifiedUnits = 1; },"
+            " (v) => v.newValueSpecifiedUnits(1, 1), (v) => v.convertToSpecifiedUnits(5)]"
+            "    .map((f) => nameOfError(() => f(b.width.animVal))).join('\\n')"
+            " + b.getAttribute('width')",
+            "NoModificationAllowedError\nNoModificationAllowedError\n"
+            "NoModificationAllowedError\nNoModificationAllowedError\n"
+            "NoModificationAllowedError5"},
+        ExpressionCase{"TextLength",
+                       "(() => { c.setAttribute('textLength', '40');"
+                       " return c.textLength.baseVal.value; })()",
+                       "40"},
+        ExpressionCase{"NumberTooLarge", "nameOfError(() => { b.width.baseVal.value = 1e300; })",
+                       "TypeError"},
+        ExpressionCase{"UnitsAreUnsignedShort",
+                       "(() => { b.width.baseVal.newValueSpecifiedUnits(65537, 2);"
+                       " return b.getAttribute('width'); })()",
+                       "2"},
+        ExpressionCase{"MathFunction",
+                       "(() => { b.setAttribute('width', 'calc(1px + 5%)');"
+                       " const { baseVal } = b.width;"
+                       " const before = [baseVal.unitType, baseVal.valueInSpecifiedUnits];"
+                       " baseVal.valueInSpecifiedUnits = 5;"
+                       " return [...before, b.getAttribute('width'), baseVal.unitType]; })()",
+                       "0,0,5,1"},
+        ExpressionCase{"Percentages",
+                       "(() => { document.documentElement.setAttribute('viewBox', '0 0 200 100');"
+                       " const circle = document.createElementNS(svg, 'circle');"
+                       " a.appendChild(circle);"
+                       " return [[b, 'width'], [b, 'height'], [b, 'x'], [b, 'y'], [circle, 'r'],"
+                       "     [c, 'textLength']].map(([element, name]) => {"
+                       "    element.setAttribute(name, '50%');"
+                       "    return Math.round(element[name].baseVal.value); }); })()",
+                       "100,50,100,50,79,100"},
+        ExpressionCase{"PercentageOfVerticalText",
+                       "(() => { document.documentElement.setAttribute('viewBox', '0 0 200 100');"
+                       " c.setAttribute('writing-mode', 'vertical-rl');"
+                       " c.setAttribute('textLength', '50%'); return c.textLength.baseVal.value;"
+                       " })()",
+                       "50"},
+        ExpressionCase{"PercentageOfSpanFollowsTheText",
+                       "(() => { document.documentElement.setAttribute('viewBox', '0 0 200 100');"
+                       " const span = c.firstElementChild;"
+                       " span.setAttribute('writing-mode', 'vertical-rl');"
+                       " span.setAttribute('textLength', '50%');"
+                       " return span.textLength.baseVal.value; })()",
+                       "100"},
+        ExpressionCase{"ConvertToPercentage",
+                       "(() => { document.documentElement.setAttribute('viewBox', '0 0 200 100');"
+                       " return ['width', 'height'].map((name) => {"
+                       "    b.setAttribute(name, '25'); b[name].baseVal.convertToSpecifiedUnits(2);"
+                       "    return b.getAttribute(name); }); })()",
+                       "12.5%,25%"},
+        ExpressionCase{"FontSize",
+                       "(() => { a.setAttribute('font-size', '20'); b.setAttribute('width', '2em');"
+                       " return b.width.baseVal.value; })()",
+                       "40"},
+        ExpressionCase{"PercentageWithoutDocument",
+                       "nameOfError(() =>"
+                       "    document.createElementNS(svg, 'linearGradient').x2.baseVal.value)",
+                       "NotSupportedError"},
+        ExpressionCase{"ObjectKeepsTheElement",
+                       "(() => { const { baseVal } = document.createElementNS(svg, 'rect').width;"
+                       " baseVal.value = 3; return baseVal.value; })()",
+                       "3"}),
+    CaseName);
+
+INSTANTIATE_TEST_SUITE_P(
+    NumbersAndRectangles, DomExpressionTest,
+    testing::Values(
+        ExpressionCase{"PathLength",
+                       "(() => { const { pathLength } = b; const before = pathLength.baseVal;"
+                       " pathLength.baseVal = 2.5; return [before, b.getAttribute('pathLength'),"
+                       "     pathLength.baseVal, pathLength.animVal, pathLength === b.pathLength];"
+                       " })()",
+                       "0,2.5,2.5,2.5,true"},
+        ExpressionCase{"PathLengthInvalid",
+                       "['x', '-1'].map((value) => { b.setAttribute('pathLength', value);"
+                       "    return b.pathLength.baseVal; })",
+                       "0,0"},
+        ExpressionCase{"NoPathLengthOnGroup", "a.pathLength", "undefined"},
+        ExpressionCase{"ViewBox",
+                       "(() => { const root = document.documentElement;"
+                       " root.setAttribute('viewBox', '1 2 3 4'); const { baseVal } = root.viewBox;"
+                       " const before = [baseVal.x, baseVal.y, baseVal.width, baseVal.height];"
+                       " baseVal.x = -5; baseVal.y = 6; baseVal.width = 7.5;"
+                       " root.viewBox.animVal.height = 8;"
+                       " return [...before, root.getAttribute('viewBox')]; })()",
+                       "1,2,3,4,-5 6 7.5 8"},
+        ExpressionCase{"ViewBoxMissing",
+                       "['marker', 'pattern', 'symbol', 'view'].map((name) => {"
+                       "    const { baseVal } = document.createElementNS(svg, name).viewBox;"
+                       "    return [baseVal.x, baseVal.y, baseVal.width, baseVal.height].join(' ');"
+                       " })",
+                       "0 0 0 0,0 0 0 0,0 0 0 0,0 0 0 0"},
+        ExpressionCase{"ViewBoxKeepsItsNumbers",
+                       "(() => { const root = document.documentElement;"
+                       " root.setAttribute('viewBox', '0.1 0 0.2 1');"
+                       " const { width } = root.viewBox.baseVal; root.viewBox.baseVal.y = 5;"
+                       " return [width, root.getAttribute('viewBox')]; })()",
+                       "0.2,0.1 5 0.2 1"},
+        ExpressionCase{"SameRectangle",
+                       "(() => { const { viewBox } = document.documentElement;"
+                       " return [viewBox === document.documentElement.viewBox,"
+                       "     viewBox.baseVal === viewBox.baseVal,"
+                       "     viewBox.baseVal === viewBox.animVal,"
+                       "     viewBox.baseVal instanceof SVGRect]; })()",
+                       "true,true,false,true"}),
     CaseName);
 
 INSTANTIATE_TEST_SUITE_P(
