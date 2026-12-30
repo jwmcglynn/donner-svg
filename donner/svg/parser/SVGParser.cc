@@ -1045,10 +1045,14 @@ void ForgetParsedIdEdits(Registry& registry) {
   }
 }
 
+/// Parses \p source, which can be compressed or in UTF-16. \p effectiveSource is then the UTF-8
+/// text that the offsets in the result refer to. It is part of \p source, \p decompressedData or
+/// \p utf8Source.
 ParseResult<xml::XMLDocument> ParseXmlDocument(std::string_view source,
                                                ParseWarningSink& warningSink,
                                                const SVGParser::Options& options,
                                                std::vector<uint8_t>& decompressedData,
+                                               std::string& utf8Source,
                                                std::string_view& effectiveSource) {
   xml::XMLParser::Options xmlOptions;
   xmlOptions.parseComments = true;
@@ -1073,6 +1077,21 @@ ParseResult<xml::XMLDocument> ParseXmlDocument(std::string_view source,
         std::string_view(reinterpret_cast<char*>(decompressedData.data()), decompressedData.size());
   }
 
+  // INVARIANT: Convert UTF-16 here and not in the XML parser. The offsets of the nodes refer to the
+  // UTF-8 text, and the caller counts the lines of warnings in it.
+  if (const xml::XMLSourceEncoding encoding = xml::XMLParser::DetectEncoding(effectiveSource);
+      encoding != xml::XMLSourceEncoding::Utf8) {
+    auto maybeUtf8 = xml::XMLParser::TranscodeToUtf8(effectiveSource, options.maximumInputSize);
+    if (maybeUtf8.hasError()) {
+      return std::move(maybeUtf8.error());
+    }
+    if (maybeUtf8.result().has_value()) {
+      utf8Source = std::move(*maybeUtf8.result());
+      effectiveSource = utf8Source;
+      xmlOptions.decodedFrom = encoding;
+    }
+  }
+
   auto maybeDocument = xml::XMLParser::Parse(effectiveSource, warningSink, xmlOptions);
   if (maybeDocument.hasError()) {
     return std::move(maybeDocument.error());
@@ -1094,9 +1113,10 @@ ParseResult<SVGDocument> SVGParser::ParseSVG(std::string_view source, ParseWarni
   const bool usesBuiltInImageParser = !settings.svgParseCallback;
   settings = PrepareDocumentSettings(options, std::move(settings));
   std::vector<uint8_t> decompressedData;
+  std::string utf8Source;
   std::string_view effectiveSource = source;
   auto maybeXmlDocument =
-      ParseXmlDocument(source, warningSink, options, decompressedData, effectiveSource);
+      ParseXmlDocument(source, warningSink, options, decompressedData, utf8Source, effectiveSource);
   if (maybeXmlDocument.hasError()) {
     return std::move(maybeXmlDocument.error());
   }
