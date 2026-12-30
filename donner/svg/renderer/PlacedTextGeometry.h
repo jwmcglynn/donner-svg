@@ -355,8 +355,7 @@ void EmitTextDecorationPaths(const TextRun& run, const components::TextDecoratio
 /// @param fallbackFamilies Element-level fallback families when \p span has none.
 void EmitTextEmphasisPaths(const TextRun& run, const components::ResolvedTextEmphasis& emphasis,
                            std::string_view spanText, float fontSize, const TextEngine& engine,
-                           std::size_t& remainingWork,
-                           const std::function<void(const Path&)>& emit,
+                           std::size_t& remainingWork, const std::function<void(const Path&)>& emit,
                            const components::ComputedTextComponent::TextSpan* span = nullptr,
                            std::span<const RcString> fallbackFamilies = {});
 

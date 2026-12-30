@@ -13863,7 +13863,7 @@ bool IsValidTextOutlineRequest(const TextBackend* backend, FontHandle font, floa
 }
 
 Path TryShapeOutline(const TextBackend& backend, FontHandle font, float pixelHeight,
-                    std::string_view utf8, bool& hasMissingGlyph) {
+                     std::string_view utf8, bool& hasMissingGlyph) {
   hasMissingGlyph = false;
   const auto shaped =
       backend.shapeRun(font, pixelHeight, utf8, 0, utf8.size(), false, FontVariant::Normal, false);

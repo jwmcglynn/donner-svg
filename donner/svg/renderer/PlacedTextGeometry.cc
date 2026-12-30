@@ -1862,8 +1862,7 @@ bool EmitEmphasisUnitsForGlyph(const TextGlyph& glyph, const EmphasisPlacementCo
 
 void EmitTextEmphasisPaths(const TextRun& run, const components::ResolvedTextEmphasis& emphasis,
                            std::string_view spanText, float fontSize, const TextEngine& engine,
-                           std::size_t& remainingWork,
-                           const std::function<void(const Path&)>& emit,
+                           std::size_t& remainingWork, const std::function<void(const Path&)>& emit,
                            const components::ComputedTextComponent::TextSpan* span,
                            std::span<const RcString> fallbackFamilies) {
   if (!CanEmitTextEmphasis(run, emphasis, fontSize)) {

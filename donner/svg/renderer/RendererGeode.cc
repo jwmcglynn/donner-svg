@@ -13407,8 +13407,7 @@ void RendererGeode::drawText(Registry& registry, const components::ComputedTextC
         run, text, runIndex, spanFontSizePx, textEngine,
         std::span<const RcString>(params.fontFamilies.data(), params.fontFamilies.size()),
         currentColor, params.drawAsShadowCoverage, decorationWorkRemaining,
-        *impl_->textMaterializationBudget,
-        [&](const Path& path, css::RGBA emphasisRgba) {
+        *impl_->textMaterializationBudget, [&](const Path& path, css::RGBA emphasisRgba) {
           const Impl::TextShape shape = impl_->textShape(textShapes, path);
           impl_->releaseGradientRamp(shape.gradientSlot);
           impl_->emitSolidFill(path, emphasisRgba, FillRule::NonZero, shape.encoded, shape.slot);
