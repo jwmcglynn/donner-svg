@@ -156,7 +156,9 @@ std::optional<ParseDiagnostic> Parse(const PropertyParseFnParams& params,
   return std::nullopt;
 }
 
-/// Parse a CSS path-data property using the renderer's string-or-none syntax.
+/// Parse the CSS property `d`: `none`, `path("...")` as in browsers, or a string as in SVG 2. This
+/// does not look into the path data. A declaration with invalid data in `path()` is refused when it
+/// enters the cascade.
 /// @param components Trimmed CSS component values.
 /// @return Path data, or a diagnostic for an unsupported value.
 ParseResult<RcString> ParsePathDataProperty(std::span<const css::ComponentValue> components);

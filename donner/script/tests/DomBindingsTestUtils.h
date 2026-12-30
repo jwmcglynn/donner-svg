@@ -29,13 +29,26 @@ inline void PrintTo(const ScriptError& error, std::ostream* os) {
   *os << error.type << " in line " << error.line.value_or(0) << ": " << error.message;
 }
 
+/// An expression, and its value as text.
+struct ExpressionCase {
+  std::string_view name;
+  std::string_view expression;
+  std::string_view expected;
+};
+
+/// Get the name of a test with an expression.
+inline std::string CaseName(const testing::TestParamInfo<ExpressionCase>& info) {
+  return std::string(info.param.name);
+}
+
 /// Parse a document with \p contents in its root element.
-inline svg::SVGDocument Parse(std::string_view contents) {
+inline svg::SVGDocument Parse(std::string_view contents, svg::SVGDocument::Settings settings = {}) {
   const std::string source =
       R"(<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink">)" +
       std::string(contents) + "</svg>";
   ParseWarningSink warnings;
-  ParseResult<svg::SVGDocument> result = svg::parser::SVGParser::ParseSVG(source, warnings);
+  ParseResult<svg::SVGDocument> result =
+      svg::parser::SVGParser::ParseSVG(source, warnings, {}, std::move(settings));
   EXPECT_THAT(result, NoParseError());
   return std::move(result).result();
 }
@@ -56,8 +69,9 @@ inline auto IsError(ScriptErrorType type) {
 /// Runs scripts with one document.
 class DomBindingsTest : public testing::Test {
 protected:
-  void load(std::string_view contents, ScriptOptions options = TestOptions()) {
-    document = Parse(contents);
+  void load(std::string_view contents, ScriptOptions options = TestOptions(),
+            svg::SVGDocument::Settings settings = {}) {
+    document = Parse(contents, std::move(settings));
     bindings = DomBindings::Create(*document, std::move(options));
     ASSERT_THAT(bindings, testing::NotNull());
   }

@@ -390,6 +390,7 @@ donner_cc_library(
     srcs = ["TextEngine.cc"],
     hdrs = [
         "TextEngineHelpers.h",
+        "TextGlyphCell.h",
         "TextPathWarp.h",
     ],
     # The full backend and the bidi algorithm are implementation details of TextEngine.cc; keeping

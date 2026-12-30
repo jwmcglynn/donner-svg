@@ -224,14 +224,14 @@ double TextWarpToleranceFor(const Transform2d& deviceFromLocal);
 /**
  * @brief Compute the text element's bounding box for `objectBoundingBox` paint.
  *
- * Encodes tiny-skia's computation: the union over rendered glyphs of em-box
- * cells - horizontally `[xPosition, xPosition + xAdvance]`, vertically
- * `[yPosition - ascent*scale, yPosition - descent*scale]` (font v-metrics, not
- * the raw font size), per the SVG spec for text `objectBoundingBox`. A `tspan`
- * has no bbox of its own, so gradient/pattern paint on a span maps through this
- * element-level box.
+ * This is the union of the cells of the painted glyphs, in every writing mode. The cells are the
+ * ones that `getBBox()` uses (\ref PlacedGlyphCellBounds): as long as the advance of the glyph, and
+ * across the line as large as the ascent and descent of the font, not its ink. A `tspan` has no
+ * bounding box of its own, so gradient and pattern paint on a span also maps through this box.
  *
- * Returns an empty (default) `Box2d` when there are no rendered glyphs.
+ * Glyphs without an area add nothing. Unlike in `getBBox()`, missing glyphs (`.notdef`) add nothing
+ * either, because the renderers do not draw them. Without any other glyph, the result is an empty
+ * (default) `Box2d`.
  *
  * @param textEngine Engine providing per-run scale + font v-metrics.
  * @param runs Positioned layout runs.

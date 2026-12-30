@@ -2146,6 +2146,14 @@ GLFWscrollfun EditorWindow::setScrollCallback(GLFWscrollfun callback) {
   return glfwSetScrollCallback(window_, callback);
 }
 
+GLFWdropfun EditorWindow::setDropCallback(GLFWdropfun callback) {
+  if (window_ == nullptr) {
+    return nullptr;
+  }
+
+  return glfwSetDropCallback(window_, callback);
+}
+
 std::shared_ptr<geode::GeodeDevice> EditorWindow::geodeDevice() const {
   return wgpuState_ != nullptr ? wgpuState_->geodeDevice : nullptr;
 }

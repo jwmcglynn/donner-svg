@@ -10358,6 +10358,40 @@ TEST(RendererPublicApiTest, MutationThenNoMutationUsesCache) {
 
 // --- Style invalidation tests ---
 
+TEST(RendererPublicApiTest, PathFunctionInStyleDrawsLikeTheAttribute) {
+  /// DATA stands for the attributes of the path.
+  constexpr std::string_view kContents[] = {
+      R"svg(<path DATA fill="green" stroke="blue" stroke-width="3"/>)svg",
+      R"svg(<clipPath id="c"><path DATA/></clipPath>
+        <rect width="64" height="64" fill="green" clip-path="url(#c)"/>)svg",
+      R"svg(<path id="t" DATA fill="none"/>
+        <text font-size="14"><textPath href="#t">Path</textPath></text>)svg",
+      R"svg(<marker id="m" markerWidth="6" markerHeight="6" refX="2" refY="2"><circle cx="2" cy="2"
+          r="2"/></marker><path DATA fill="none" stroke="green" marker-mid="url(#m)"/>)svg",
+  };
+  constexpr std::string_view kData = "M8 40 C16 8 40 8 56 40 L32 56";
+  const auto document = [](std::string_view content, const std::string& attributes) {
+    constexpr std::string_view kPlaceholder = "DATA";
+    std::string result(content);
+    result.replace(result.find(kPlaceholder), kPlaceholder.size(), attributes);
+    return R"(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">)" + result + "</svg>";
+  };
+  for (const std::string_view content : kContents) {
+    if (content.find("<text") != std::string_view::npos &&
+        !ActiveRendererSupportsFeature(RendererBackendFeature::Text)) {
+      continue;
+    }
+    SCOPED_TRACE(content);
+    const RendererBitmap expected =
+        RenderInlineDocument(document(content, "d='" + std::string(kData) + "'"));
+    EXPECT_THAT(expected.pixels, testing::Contains(testing::Ne(0)));
+    editor::tests::CompareBitmapToBitmap(
+        RenderInlineDocument(
+            document(content, "d='M0 0H4V4Z' style='d: path(\"" + std::string(kData) + "\")'")),
+        expected, "path_function", editor::tests::PixelmatchIdentityParams());
+  }
+}
+
 TEST(RendererPublicApiTest, SetStyleAttributeInvalidates) {
   SVGDocument document = ParseDocument(R"svg(
       <svg xmlns="http://www.w3.org/2000/svg" width="8" height="8" viewBox="0 0 8 8">
@@ -12180,6 +12214,37 @@ RendererBitmap RenderRotatedMaskContent(std::string_view maskContent) {
   Renderer renderer;
   renderer.draw(document);
   return NormalizeSnapshot(renderer.takeSnapshot());
+}
+
+TEST(RendererPublicApiTest, MultiLayerMaskCompositeWorksThroughRendererFacade) {
+  SVGDocument document = ParseDocument(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
+      <defs>
+        <mask id="left" maskUnits="userSpaceOnUse" x="0" y="0" width="64" height="64">
+          <rect x="0" y="0" width="44" height="64" fill="white"/>
+        </mask>
+        <mask id="right" maskUnits="userSpaceOnUse" x="0" y="0" width="64" height="64">
+          <rect x="20" y="0" width="44" height="64" fill="white"/>
+        </mask>
+      </defs>
+      <rect width="64" height="64" fill="#008000" style="mask: url(#left) exclude, url(#right)"/>
+    </svg>
+  )svg");
+
+  // Left-only [0, 20) and right-only [44, 64) are visible; overlap [20, 44) is excluded.
+  SVGDocument expectedDocument = ParseDocument(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
+      <path d="M0 0H20V64H0ZM44 0H64V64H44Z" fill="#008000"/>
+    </svg>
+  )svg");
+
+  Renderer renderer;
+  renderer.draw(document);
+  Renderer expected;
+  expected.draw(expectedDocument);
+  editor::tests::CompareBitmapToBitmap(renderer.takeSnapshot(), expected.takeSnapshot(),
+                                       "css_mask_layers_through_renderer",
+                                       editor::tests::PixelmatchIdentityParams());
 }
 
 }  // namespace

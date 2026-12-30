@@ -147,10 +147,14 @@ std::optional<Box2d> FirstCharacterExtent(const SVGTextElement& text) {
   return extent.has_value() ? std::optional<Box2d>(*extent) : std::nullopt;
 }
 
+/// An SFNT table to add to the font: the tag and the content.
+using ExtraTable = std::pair<std::string_view, std::vector<std::uint8_t>>;
+
 SceneRender RenderScene(std::string_view body, bool includeSbix = true,
                         std::string_view selector = {}, bool corruptSbixPng = false,
                         std::string_view svgGlyph = {}, bool trustedFont = true,
-                        bool captureConversions = false) {
+                        bool captureConversions = false,
+                        const std::vector<ExtraTable>& extraTables = {}) {
   ParseWarningSink warnings = ParseWarningSink::Disabled();
   const std::string source =
       R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="96" height="96")svg"
@@ -175,6 +179,9 @@ SceneRender RenderScene(std::string_view body, bool includeSbix = true,
   }
   if (!svgGlyph.empty()) {
     bytes = WithSfntTable(bytes, "SVG ", SvgGlyphTable(/*glyphIndex=*/2u, svgGlyph));
+  }
+  for (const auto& [tag, content] : extraTables) {
+    bytes = WithSfntTable(bytes, tag, content);
   }
   AddFontFace(manager, std::move(bytes), trustedFont);
 
@@ -288,6 +295,23 @@ TEST(BitmapGlyphPaintOrderTest, ScalableSbixGeometryIsStableAcrossFirstDraw) {
   EXPECT_THAT(actual.preAdmissionExtent, testing::Eq(actual.finalExtent));
   EXPECT_THAT(actual.preAdmissionGlyphPathBounds, testing::IsEmpty());
   EXPECT_THAT(actual.glyphPathBounds, testing::IsEmpty());
+}
+
+TEST(BitmapGlyphPaintOrderTest, ColrLayerIsDrawnInItsPaletteColor) {
+  // One palette with two colors, each as blue, green, red and alpha: green, then red.
+  const std::vector<std::uint8_t> cpal = {0,  0, 0, 2, 0,    1, 0,    2, 0, 0,    0,
+                                          14, 0, 0, 0, 0xff, 0, 0xff, 0, 0, 0xff, 0xff};
+  // Version 0: glyph 2, which is "A", has one layer. It is the outline of glyph 2 in color 1.
+  const std::vector<std::uint8_t> colr = {0, 0, 0, 1, 0, 0, 0, 14, 0, 0, 0, 20,
+                                          0, 1, 0, 2, 0, 0, 0, 1,  0, 2, 0, 1};
+  const SceneRender colored =
+      RenderScene(R"(<text x="16" y="80">A</text>)", /*includeSbix=*/false, /*selector=*/{},
+                  /*corruptSbixPng=*/false, /*svgGlyph=*/{}, /*trustedFont=*/true,
+                  /*captureConversions=*/false, {{"CPAL", cpal}, {"COLR", colr}});
+  const SceneRender reference =
+      RenderScene(R"(<text x="16" y="80" fill="red">A</text>)", /*includeSbix=*/false);
+  editor::tests::CompareBitmapToBitmap(colored.bitmap, reference.bitmap, "colr_layer_color",
+                                       editor::tests::PixelmatchIdentityParams());
 }
 
 TEST(BitmapGlyphPaintOrderTest, SyntheticSmallCapsUseTheReducedBitmapStrikeAndExtent) {

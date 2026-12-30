@@ -142,6 +142,7 @@ public:
 
   void runEventAttribute(svg::DomEvent& event, std::string_view code) override;
   void setTime(double seconds) override;
+  std::optional<double> nextTime() override;
   std::vector<ParseDiagnostic> takeDiagnostics() override;
 
   /// Run all `<script>` elements.
@@ -149,6 +150,9 @@ public:
                    const AddLineNumbers& addLineNumbers);
 
 private:
+  /// Return whether this thread can enter the engine. Adds a diagnostic if not.
+  bool canRun();
+
   /// Keep a diagnostic for \ref takeDiagnostics, unless there are too many.
   void addDiagnostic(ParseDiagnostic diagnostic);
 
@@ -199,12 +203,19 @@ void DocumentScripts::runEventAttribute(svg::DomEvent& event, std::string_view c
   bindings_->runEventAttribute(event, code);
 }
 
-void DocumentScripts::setTime(double seconds) {
+bool DocumentScripts::canRun() {
   const svg::SVGDocumentHandle document = document_.lock();
   // INVARIANT: Another thread can be in the engine and wait for the document.
   if (document && document->currentThreadHasAccess()) {
     addDiagnostic(ParseDiagnostic::Warning(
-        "Scripts cannot run while the thread holds access to the document", FileOffset::Offset(0)));
+        "Scripts cannot run while the thread holds access to the document", NoLocation()));
+    return false;
+  }
+  return true;
+}
+
+void DocumentScripts::setTime(double seconds) {
+  if (!canRun()) {
     return;
   }
   const std::optional<ScriptError> error =
@@ -212,6 +223,14 @@ void DocumentScripts::setTime(double seconds) {
   if (error && error->type != ScriptErrorType::Stopped) {
     addDiagnostic(ToDiagnostic(*error, NoLocation()));
   }
+}
+
+std::optional<double> DocumentScripts::nextTime() {
+  if (!canRun()) {
+    return std::nullopt;
+  }
+  const std::optional<std::chrono::duration<double>> time = bindings_->nextTime();
+  return time ? std::make_optional(time->count()) : std::nullopt;
 }
 
 std::vector<ParseDiagnostic> DocumentScripts::takeDiagnostics() {

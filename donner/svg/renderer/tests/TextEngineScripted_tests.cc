@@ -15,6 +15,7 @@
 #include <vector>
 
 #include "donner/base/Utf8.h"
+#include "donner/base/tests/BaseTestUtils.h"
 #include "donner/base/tests/OptionalTestUtils.h"
 #include "donner/base/tests/ParseResultTestUtils.h"
 #include "donner/base/xml/components/TreeComponent.h"
@@ -2508,6 +2509,14 @@ TEST(TextEngineScriptedTest, VerticalTextPathLengthScalesInlineOffsetsWithoutSca
                 GlyphRotateDegreesIs(DoubleNear(0.0, 1e-9))),
           AllOf(GlyphXPositionIs(DoubleNear(2.0, 1e-9)), GlyphYPositionIs(DoubleNear(34.0, 1e-9)),
                 GlyphRotateDegreesIs(DoubleNear(0.0, 1e-9)))))));
+  // The offsets that a glyph records from its pen are those of its placement.
+  EXPECT_THAT(
+      runs,
+      ElementsAre(RunGlyphsAre(testing::Each(AllOf(
+          Field("verticalInlineOffset", &TextGlyph::verticalInlineOffset,
+                ::testing::Optional(DoubleNear(6.0, 1e-9))),
+          Field("verticalOriginOffset", &TextGlyph::verticalOriginOffset, DoubleNear(6.0, 1e-9)),
+          Field("verticalCrossOffset", &TextGlyph::verticalCrossOffset, DoubleNear(2.0, 1e-9)))))));
 }
 
 TEST(TextEngineScriptedTest, TextPathLengthAdjustsAdvancesBeforeCurvedPlacement) {
@@ -2801,6 +2810,28 @@ public:
                                          float scale) const override {
     return BitmapOutlineBackend::bitmapGlyph(font, glyphIndex, scale);
   }
+};
+
+/// Backend whose bitmap for 'A' decodes to 4x4 transparent texels, or cannot be decoded.
+class InklessBitmapBackend : public BitmapOutlineBackend {
+public:
+  explicit InklessBitmapBackend(bool decodes) : decodes_(decodes) {}
+
+  std::optional<BitmapGlyph> bitmapGlyph(FontHandle font, int glyphIndex, float scale,
+                                         const BitmapGlyphMetrics& admitted,
+                                         std::size_t /*maximumRgbaBytes*/) const override {
+    auto bitmap = BitmapOutlineBackend::bitmapGlyph(font, glyphIndex, scale);
+    bitmap->rgbaPixels.assign(admitted.rgbaBytes, 0);
+    return decodes_ ? bitmap : std::nullopt;
+  }
+
+  std::optional<BitmapGlyph> bitmapGlyph(FontHandle font, int glyphIndex,
+                                         float scale) const override {
+    return BitmapOutlineBackend::bitmapGlyph(font, glyphIndex, scale);
+  }
+
+private:
+  bool decodes_;
 };
 
 class MixedBitmapOutlineBackend : public BitmapOutlineBackend {
@@ -3837,12 +3868,13 @@ TEST(TextEngineScriptedTest, VerticalTextPathCachedLengthUsesOneInlineAdvance) {
       const double advance = adjusted ? 24.0 : 12.0;
       EXPECT_THAT(engine.getComputedTextLength(handle), DoubleEq(advance));
       EXPECT_THAT(engine.getSubStringLength(handle, 0, 1), ::testing::Optional(DoubleEq(advance)));
-      if (method == components::TextPathMethod::Stretch) {
-        const Vector2d start = ValueOrTestFailure(engine.getStartPositionOfChar(handle, 0));
-        const Vector2d end = ValueOrTestFailure(engine.getEndPositionOfChar(handle, 0));
-        EXPECT_THAT(end, AllOf(Field("x", &Vector2d::x, DoubleEq(start.x)),
-                               Field("y", &Vector2d::y, DoubleEq(start.y + advance))));
-      }
+      EXPECT_THAT(engine.getStartPositionOfChar(handle, 0),
+                  ::testing::Optional(Vector2Near(0.0, 0.0)));
+      EXPECT_THAT(engine.getEndPositionOfChar(handle, 0),
+                  ::testing::Optional(Vector2Near(0.0, advance)));
+      EXPECT_THAT(engine.computedObjectBoundingBox(handle),
+                  BoxEq(Field("y", &Vector2d::y, DoubleNear(0.0, 1e-6)),
+                        Field("y", &Vector2d::y, DoubleNear(advance, 1e-6))));
       const auto& cached = registry.get<components::ComputedTextGeometryComponent>(root);
       ASSERT_THAT(cached.runs, SizeIs(1));
       EXPECT_THAT(cached.runs.front().glyphs, ElementsAre(AllOf(GlyphXAdvanceIs(DoubleEq(advance)),
@@ -4197,6 +4229,63 @@ TEST(TextEngineScriptedTest, ClipGlyphPathsLeaveOutBitmapsOverTheLimitOfTheDocum
   EXPECT_EQ(second.decodedBytesLeft, BitmapSilhouetteBudget().decodedBytesLeft);
   EXPECT_EQ(second.decodesLeft, BitmapSilhouetteBudget().decodesLeft);
   EXPECT_EQ(family->totalRetainedBytes(), 0u);
+}
+
+TEST(TextEngineScriptedTest, ClipGlyphPathsCountTheBitmapsThatALimitRefused) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  Registry registry;
+  FontManager manager(registry);
+  TextEngine engine(manager, registry, std::make_unique<OpaqueBitmapBackend>());
+  // 'A' takes 128 bytes to decode and four points for each copy. 'B' has no pixels.
+  const EntityHandle handle(registry, MakeTextRootWithSpan(registry, "AAB", MakeSpan("AAB")));
+  const auto refusalsWith = [&](BitmapSilhouetteBudget budget) {
+    // The second call finds the strike in the budget.
+    engine.computedClipGlyphPaths(handle, budget);
+    const std::size_t first = budget.refusals;
+    engine.computedClipGlyphPaths(handle, budget);
+    return std::vector<std::size_t>{first, budget.refusals - first};
+  };
+
+  EXPECT_THAT(refusalsWith({}), ElementsAre(0u, 0u));
+  EXPECT_THAT(refusalsWith({.decodedBytesLeft = 128, .decodesLeft = 1, .pointsLeft = 16}),
+              ElementsAre(0u, 0u));
+  EXPECT_THAT(refusalsWith({.pointsLeft = 15}), ElementsAre(0u, 1u));
+  EXPECT_THAT(refusalsWith({.pointsLeft = 7}), ElementsAre(1u, 2u));
+  EXPECT_THAT(refusalsWith({.pointsLeft = 3}), ElementsAre(2u, 2u));
+  EXPECT_THAT(refusalsWith({.decodesLeft = 0}), ElementsAre(2u, 2u));
+  EXPECT_THAT(refusalsWith({.decodedBytesLeft = 127}), ElementsAre(2u, 2u));
+
+  components::DocumentResourceFamilyBudget::Limits limits;
+  limits.clipBitmapDecodeBytes = 127;
+  registry.ctx().insert_or_assign(components::DocumentResourceFamilyContext{
+      std::make_shared<components::DocumentResourceFamilyBudget>(limits)});
+  EXPECT_THAT(refusalsWith({}), ElementsAre(2u, 2u));
+}
+
+TEST(TextEngineScriptedTest, ClipGlyphPathsDoNotCountBitmapsWithoutInkAsRefused) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  for (const bool decodes : {true, false}) {
+    SCOPED_TRACE(decodes ? "transparent bitmap" : "bitmap that cannot be decoded");
+    Registry registry;
+    FontManager manager(registry);
+    TextEngine engine(manager, registry, std::make_unique<InklessBitmapBackend>(decodes));
+    const EntityHandle handle(registry, MakeTextRootWithSpan(registry, "AA", MakeSpan("AA")));
+    BitmapSilhouetteBudget budget;
+    budget.pointsLeft = 0;
+
+    EXPECT_THAT(engine.computedClipGlyphPaths(handle, budget), IsEmpty());
+    EXPECT_THAT(budget.refusals, testing::Eq(0u));
+  }
+
+  // A glyph without pixels needs no decode, so it is not refused either.
+  Registry registry;
+  FontManager manager(registry);
+  TextEngine engine(manager, registry, std::make_unique<OpaqueBitmapBackend>());
+  const EntityHandle handle(registry, MakeTextRootWithSpan(registry, "B", MakeSpan("B")));
+  BitmapSilhouetteBudget noDecodes;
+  noDecodes.decodesLeft = 0;
+  EXPECT_THAT(engine.computedClipGlyphPaths(handle, noDecodes), IsEmpty());
+  EXPECT_THAT(noDecodes.refusals, testing::Eq(0u));
 }
 
 TEST(TextEngineScriptedTest, GeometryCacheTransformsQuadraticAndCubicOutlineSegments) {
