@@ -848,6 +848,10 @@ private:
                                  : " clip-path=\"url(#" + vmask->id + ")\"";
       }
     }
+    if (baseLayer.fillOpacity < 255) {
+      maskAttr.append(" opacity=\"" +
+                      FormatDouble(static_cast<double>(baseLayer.fillOpacity) / 255.0) + "\"");
+    }
     const std::string maskId = nextDefId("mask");
     *outIsAlphaMask = true;
     const PsdRasterImage& img = *baseLayer.rasterImage;
@@ -871,6 +875,34 @@ private:
            (layer.solidColorFill && layer.solidColorFill->a < 255) || strokeOrNoFill;
   }
 
+  std::optional<std::string> buildAlignedShapeBaseMaskBody(const PsdLayer& baseLayer,
+                                                           const LayerBounds& bounds,
+                                                           const std::string& groupAttrs) {
+    const bool inside =
+        baseLayer.vectorStroke->lineAlignment == PsdVectorStroke::LineAlignment::Inside;
+    const auto clipOrMaskId =
+        inside ? emitInsideStrokeClip(baseLayer) : emitOutsideStrokeCutout(baseLayer);
+    if (outputExceeded_ || !clipOrMaskId) {
+      return std::nullopt;
+    }
+    std::string fillAttrs;
+    if (!emitFillPaintAttribute(baseLayer, bounds, &fillAttrs)) {
+      return std::nullopt;
+    }
+    std::string strokeAttrs = inside ? " fill=\"none\" clip-path=\"url(#" + *clipOrMaskId + ")\""
+                                     : " fill=\"none\" mask=\"url(#" + *clipOrMaskId + ")\"";
+    if (!emitStrokePaintAttributes(*baseLayer.vectorStroke, bounds, &strokeAttrs,
+                                   /*widthScale=*/2.0)) {
+      return std::nullopt;
+    }
+    const std::string fillEl = buildGeometryElement(baseLayer, fillAttrs, /*forClipPath=*/false);
+    const std::string strokeEl =
+        buildGeometryElement(baseLayer, strokeAttrs, /*forClipPath=*/false);
+    const std::string first = inside ? fillEl : strokeEl;
+    const std::string second = inside ? strokeEl : fillEl;
+    return "<g" + groupAttrs + ">\n        " + first + "\n        " + second + "\n      </g>";
+  }
+
   std::optional<std::string> emitPaintedShapeBaseMask(const PsdLayer& baseLayer,
                                                       bool* outIsAlphaMask) {
     const LayerBounds bounds = ComputeLayerBounds(baseLayer, doc_.width, doc_.height);
@@ -879,14 +911,25 @@ private:
       attrs.append(" opacity=\"" +
                    FormatDouble(static_cast<double>(baseLayer.fillOpacity) / 255.0) + "\"");
     }
-    if (!appendUserMaskAttr(baseLayer, &attrs) || !emitPaintAttributes(baseLayer, bounds, &attrs)) {
+    if (!appendUserMaskAttr(baseLayer, &attrs)) {
       return std::nullopt;
     }
-    const std::string painted = HasEnabledVector(baseLayer)
-                                    ? buildGeometryElement(baseLayer, attrs, /*forClipPath=*/false)
-                                    : "<rect" + attrs + " x=\"0\" y=\"0\" width=\"" +
-                                          std::to_string(doc_.width) + "\" height=\"" +
-                                          std::to_string(doc_.height) + "\"/>";
+    std::string painted;
+    if (UsesAlignedVectorStroke(baseLayer, HasEnabledVector(baseLayer))) {
+      const auto body = buildAlignedShapeBaseMaskBody(baseLayer, bounds, attrs);
+      if (!body) {
+        return std::nullopt;
+      }
+      painted = *body;
+    } else {
+      if (!emitPaintAttributes(baseLayer, bounds, &attrs)) {
+        return std::nullopt;
+      }
+      painted = HasEnabledVector(baseLayer)
+                    ? buildGeometryElement(baseLayer, attrs, /*forClipPath=*/false)
+                    : "<rect" + attrs + " x=\"0\" y=\"0\" width=\"" + std::to_string(doc_.width) +
+                          "\" height=\"" + std::to_string(doc_.height) + "\"/>";
+    }
     if (painted.empty()) {
       return std::nullopt;
     }

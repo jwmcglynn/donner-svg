@@ -2457,5 +2457,62 @@ TEST(PsdImportTest, AppliesClipBaseCoverageOnceCoversUnmaskedFillAndIgnoresResDi
   VerifySvgRoundTrips(res->svg);
 }
 
+TEST(PsdImportTest, RetainsRasterFillOpacityAndAlignedStrokeInClippingBaseMasks) {
+  // 1. Raster clipping base with iOpa=0 carries opacity="0" in its outer alpha mask.
+  PsdBuilder zeroIopa;
+  zeroIopa.evenBlock("8BIM", "iOpa", std::array<uint8_t, 1>{0});
+  LayerSpec rasterBase{
+      .name = "ZeroFillBase",
+      .top = 0,
+      .left = 0,
+      .bottom = 1,
+      .right = 1,
+      .channels =
+          {
+              {0, MakeRawChannel(std::array<uint8_t, 1>{255})},
+              {1, MakeRawChannel(std::array<uint8_t, 1>{0})},
+              {2, MakeRawChannel(std::array<uint8_t, 1>{0})},
+              {-1, MakeRawChannel(std::array<uint8_t, 1>{255})},
+          },
+      .additionalInfo = zeroIopa.data(),
+  };
+  LayerSpec clippedRaster{
+      .name = "Clipped", .clipping = 1, .additionalInfo = MakeSolidColorBlock(0, 255, 0)};
+
+  // 2. Outside-aligned 10px stroke clipping base emits cutout mask + doubled stroke width 20.
+  PsdBuilder vstk;
+  vstk.u32(16);
+  vstk.unicodeString("");
+  vstk.keyOrClass("strokeStyle");
+  vstk.u32(4);
+  vstk.keyOrClass("strokeEnabled");
+  vstk.raw("bool");
+  vstk.u8(1);
+  vstk.keyOrClass("fillEnabled");
+  vstk.raw("bool");
+  vstk.u8(0);
+  vstk.keyOrClass("strokeStyleLineWidth");
+  vstk.unitFloat("#Pxl", 10.0);
+  vstk.keyOrClass("strokeStyleLineAlignment");
+  vstk.raw("enum");
+  vstk.keyOrClass("strokeStyleLineAlignment");
+  vstk.keyOrClass("strokeStyleAlignOutside");
+  PsdBuilder strokeInfo;
+  strokeInfo.rawBytes(MakeVectorMaskRectBlock(0.2, 0.2, 0.8, 0.8));
+  strokeInfo.evenBlock("8BIM", "vstk", vstk.data());
+  LayerSpec strokeBase{.name = "OutStrokeBase", .additionalInfo = strokeInfo.data()};
+  LayerSpec clippedStroke{
+      .name = "Clipped2", .clipping = 1, .additionalInfo = MakeSolidColorBlock(0, 0, 255)};
+
+  const auto psd =
+      BuildPsdWithLayers(100, 100, 3, 8, 3, {rasterBase, clippedRaster, strokeBase, clippedStroke});
+  auto res = ImportPsdToSvg(psd);
+  ASSERT_TRUE(res.has_value()) << res.error();
+  EXPECT_THAT(res->svg, HasSubstr("<image opacity=\"0\""));
+  EXPECT_THAT(res->svg, HasSubstr("<mask id=\"smask-"));
+  EXPECT_THAT(res->svg, HasSubstr("stroke-width=\"20\""));
+  VerifySvgRoundTrips(res->svg);
+}
+
 }  // namespace
 }  // namespace donner::editor::psd_import
