@@ -184,6 +184,27 @@ TEST_F(DocumentScriptsTest, OpeningASourceViewDoesNotRunScripts) {
   EXPECT_EQ(RootAttribute(view.result().document(), "ran"), std::nullopt);
 }
 
+/// A script would change the document while the view applies the edit.
+TEST_F(DocumentScriptsTest, ScriptsTypedIntoASourceViewDoNotRun) {
+  const std::string source = Source("<g/>");
+  svg::source::SourceView::Options options;
+  options.parseOptions = TestOptions();
+  ParseWarningSink sink;
+  ParseResult<svg::source::SourceView> parsed =
+      svg::source::SourceView::Open(source, sink, options);
+  ASSERT_THAT(parsed, NoParseError());
+  svg::source::SourceView& view = parsed.result();
+  const svg::source::SourceEditResult edit =
+      view.applyEdit({.start = source.find("<g/>"),
+                      .end = source.find("<g/>"),
+                      .replacement = std::string(kSetsAttribute),
+                      .expectedVersion = std::nullopt});
+  EXPECT_TRUE(edit.accepted) << edit.failureReason;
+  EXPECT_THAT(view.sourceText(), testing::HasSubstr(kSetsAttribute));
+  EXPECT_NE(view.document().querySelector("script"), std::nullopt);
+  EXPECT_EQ(RootAttribute(view.document(), "ran"), std::nullopt);
+}
+
 TEST_F(DocumentScriptsTest, ScriptsThatAreNotSupportedAreReported) {
   const SVGDocument document = parse(WithLog(R"svg(
     <script href="other.js">log('href')</script>
