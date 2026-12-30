@@ -137,6 +137,98 @@ INSTANTIATE_TEST_SUITE_P(
     CaseName);
 
 INSTANTIATE_TEST_SUITE_P(
+    Lengths, DomExpressionTest,
+    testing::Values(
+        ExpressionCase{"Value",
+                       "[b.width.baseVal.value, b.width.baseVal.valueAsString,"
+                       " b.width.baseVal.unitType, b.width.animVal.value]",
+                       "5,5,1,5"},
+        ExpressionCase{"SameObject",
+                       "[b.width === b.width, b.width.baseVal === b.width.baseVal,"
+                       " b.width.baseVal === b.width.animVal, b.width === b.height]",
+                       "true,true,false,false"},
+        ExpressionCase{
+            "Classes",
+            "[b.width instanceof SVGAnimatedLength, b.width.baseVal instanceof SVGLength]",
+            "true,true"},
+        ExpressionCase{"MissingAttribute", "[b.height.baseVal.value, b.hasAttribute('height')]",
+                       "0,false"},
+        ExpressionCase{"InitialValues",
+                       "[['mask', 'x'], ['mask', 'width'], ['linearGradient', 'x2'],"
+                       " ['radialGradient', 'cx'], ['marker', 'markerWidth'], ['feFlood', 'width'],"
+                       " ['svg', 'width'], ['line', 'x2']].map(([name, attribute]) =>"
+                       "    document.createElementNS(svg, name)[attribute].baseVal.valueAsString)",
+                       "-10%,120%,100%,50%,3,100%,100%,0"},
+        ExpressionCase{"FollowsTheAttribute",
+                       "(() => { const { baseVal } = b.width; b.setAttribute('width', '2in');"
+                       " return [baseVal.value, baseVal.valueInSpecifiedUnits, baseVal.unitType,"
+                       "     baseVal.valueAsString]; })()",
+                       "192,2,8,2in"},
+        ExpressionCase{"InvalidAttribute",
+                       "['x', '-1', '1 2', '5foo', ''].map((value) => {"
+                       "    b.setAttribute('width', value); return b.width.baseVal.value; })",
+                       "0,0,0,0,0"},
+        ExpressionCase{"NegativePosition",
+                       "(() => { b.setAttribute('x', '-3px'); return b.x.baseVal.value; })()",
+                       "-3"},
+        ExpressionCase{"OtherUnit",
+                       "(() => { b.setAttribute('width', '2rem'); return b.width.baseVal.unitType;"
+                       " })()",
+                       "0"},
+        ExpressionCase{"SetValue",
+                       "(() => { b.setAttribute('width', '2in'); b.width.baseVal.value = 7.5;"
+                       " return b.getAttribute('width'); })()",
+                       "7.5"},
+        ExpressionCase{"SetValueInUnits",
+                       "(() => { b.setAttribute('width', '2in');"
+                       " b.width.baseVal.valueInSpecifiedUnits = 3; return b.getAttribute('width');"
+                       " })()",
+                       "3in"},
+        ExpressionCase{"SetValueAsString",
+                       "(() => { b.width.baseVal.valueAsString = '4mm';"
+                       " return [b.getAttribute('width'), nameOfError(() => {"
+                       "     b.width.baseVal.valueAsString = '4 mm'; }), b.getAttribute('width')];"
+                       " })()",
+                       "4mm,SyntaxError,4mm"},
+        ExpressionCase{
+            "NewValue",
+            "(() => { b.width.baseVal.newValueSpecifiedUnits(SVGLength.SVG_LENGTHTYPE_PT,"
+            "     12); return [b.getAttribute('width'), b.width.baseVal.value]; })()",
+            "12pt,16"},
+        ExpressionCase{"Convert",
+                       "(() => { const { baseVal } = b.width; baseVal.value = 96;"
+                       " baseVal.convertToSpecifiedUnits(baseVal.SVG_LENGTHTYPE_IN);"
+                       " return b.getAttribute('width'); })()",
+                       "1in"},
+        ExpressionCase{"WrongUnits",
+                       "[0, 11, -1].map((unit) => nameOfError(() =>"
+                       "    b.width.baseVal.newValueSpecifiedUnits(unit, 1)))",
+                       "NotSupportedError,NotSupportedError,NotSupportedError"},
+        ExpressionCase{"NotFinite",
+                       "nameOfError(() => { b.width.baseVal.value = NaN; }) +"
+                       " b.getAttribute('width')",
+                       "TypeError5"},
+        ExpressionCase{
+            "AnimatedValueIsReadOnly",
+            "[(v) => { v.value = 1; }, (v) => { v.valueAsString = '1'; },"
+            " (v) => { v.valueInSpecifiedUnits = 1; },"
+            " (v) => v.newValueSpecifiedUnits(1, 1), (v) => v.convertToSpecifiedUnits(5)]"
+            "    .map((f) => nameOfError(() => f(b.width.animVal))).join('\\n')"
+            " + b.getAttribute('width')",
+            "NoModificationAllowedError\nNoModificationAllowedError\n"
+            "NoModificationAllowedError\nNoModificationAllowedError\n"
+            "NoModificationAllowedError5"},
+        ExpressionCase{"TextLength",
+                       "(() => { c.setAttribute('textLength', '40');"
+                       " return c.textLength.baseVal.value; })()",
+                       "40"},
+        ExpressionCase{"ObjectKeepsTheElement",
+                       "(() => { const { baseVal } = document.createElementNS(svg, 'rect').width;"
+                       " baseVal.value = 3; return baseVal.value; })()",
+                       "3"}),
+    CaseName);
+
+INSTANTIATE_TEST_SUITE_P(
     Search, DomExpressionTest,
     testing::Values(
         ExpressionCase{"QuerySelector", "document.querySelector('g > rect').id", "b"},

@@ -62,7 +62,7 @@ bool DomObjects::start(JSContext* context, ScriptEngine& engine) {
       .gc_mark = &DomObjects::MarkElement,
   };
   static constexpr std::array<const char*, kElementViewCount> kViewNames = {
-      "DOMTokenList", "CSSStyleDeclaration", "SVGAnimatedString"};
+      "DOMTokenList", "CSSStyleDeclaration", "SVGAnimatedString", "SVGAnimatedLength", "SVGLength"};
   JS_NewClassID(runtime, &elementClass_);
   if (!events_.start(context) || JS_NewClass(runtime, elementClass_, &kElementClass) != 0) {
     return false;

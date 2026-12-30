@@ -6,6 +6,7 @@
 #include <string_view>
 
 #include "donner/base/xml/XMLQualifiedName.h"
+#include "donner/script/DomLengths.h"
 
 namespace donner::script {
 
@@ -72,6 +73,7 @@ void AddAnimatedValueClasses(ClassBuilder& builder) {
   const JSValue animatedString = builder.addClass("SVGAnimatedString", JS_NULL);
   builder.addMembers(animatedString, kAnimatedStringMembers);
   objects.setViewPrototype(builder.context(), ElementView::AnimatedString, animatedString);
+  AddLengthClasses(builder);
 }
 
 }  // namespace donner::script

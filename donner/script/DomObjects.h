@@ -30,10 +30,12 @@ enum class ElementView : std::uint8_t {
   ClassList,       ///< `element.classList`.
   Style,           ///< `element.style`.
   AnimatedString,  ///< For example `element.className`.
+  AnimatedLength,  ///< For example `rect.width`.
+  Length,          ///< For example `rect.width.baseVal`.
 };
 
 /// Number of values of \ref ElementView.
-inline constexpr std::size_t kElementViewCount = 3;
+inline constexpr std::size_t kElementViewCount = 5;
 
 /// A function of a script that waits for an event.
 struct ScriptListener {

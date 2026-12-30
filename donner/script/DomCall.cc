@@ -1,5 +1,6 @@
 #include "donner/script/DomCall.h"
 
+#include <cmath>
 #include <utility>
 
 namespace donner::script {
@@ -129,6 +130,18 @@ std::optional<std::string> DomCall::textOrEmpty(std::size_t index) {
 
 std::optional<std::string> DomCall::textOrEmptyForNull(std::size_t index) {
   return JS_IsNull(argument(index)) ? std::string() : text(index);
+}
+
+std::optional<double> DomCall::number(std::size_t index) {
+  double result = 0.0;
+  if (JS_ToFloat64(context_, &result, argument(index)) != 0) {
+    return std::nullopt;
+  }
+  if (!std::isfinite(result)) {
+    JS_ThrowTypeError(context_, "Argument %d is not a finite number", static_cast<int>(index + 1));
+    return std::nullopt;
+  }
+  return result;
 }
 
 std::optional<svg::SVGElement> DomCall::element(std::size_t index) {

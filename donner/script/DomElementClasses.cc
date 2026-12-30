@@ -7,6 +7,7 @@
 #include <string_view>
 
 #include "donner/script/DomAnimatedValues.h"
+#include "donner/script/DomLengths.h"
 #include "donner/script/DomObjects.h"
 #include "donner/svg/ElementType.h"
 
@@ -25,6 +26,8 @@ struct ElementClass {
   std::span<const Member> members = {};     ///< Functions and properties of the class.
 };
 
+using Attribute = LengthAttribute;
+
 constexpr std::array kReferenceMembers = {
     Property<&GetAnimatedString<StringAttribute::Href>>("href"),
 };
@@ -34,12 +37,117 @@ constexpr std::array kLinkMembers = {
     Property<&GetAnimatedString<StringAttribute::Target>>("target"),
 };
 
+constexpr std::array kBoxMembers = {
+    Property<&GetAnimatedLength<Attribute::X>>("x"),
+    Property<&GetAnimatedLength<Attribute::Y>>("y"),
+    Property<&GetAnimatedLength<Attribute::Width>>("width"),
+    Property<&GetAnimatedLength<Attribute::Height>>("height"),
+};
+
+constexpr std::array kBoxWithReferenceMembers = {
+    Property<&GetAnimatedLength<Attribute::X>>("x"),
+    Property<&GetAnimatedLength<Attribute::Y>>("y"),
+    Property<&GetAnimatedLength<Attribute::Width>>("width"),
+    Property<&GetAnimatedLength<Attribute::Height>>("height"),
+    Property<&GetAnimatedString<StringAttribute::Href>>("href"),
+};
+
+constexpr std::array kRectMembers = {
+    Property<&GetAnimatedLength<Attribute::X>>("x"),
+    Property<&GetAnimatedLength<Attribute::Y>>("y"),
+    Property<&GetAnimatedLength<Attribute::Width>>("width"),
+    Property<&GetAnimatedLength<Attribute::Height>>("height"),
+    Property<&GetAnimatedLength<Attribute::Rx>>("rx"),
+    Property<&GetAnimatedLength<Attribute::Ry>>("ry"),
+};
+
+constexpr std::array kRootMembers = {
+    Property<&GetAnimatedLength<Attribute::X>>("x"),
+    Property<&GetAnimatedLength<Attribute::Y>>("y"),
+    Property<&GetAnimatedLength<Attribute::RootWidth>>("width"),
+    Property<&GetAnimatedLength<Attribute::RootHeight>>("height"),
+};
+
+constexpr std::array kRegionMembers = {
+    Property<&GetAnimatedLength<Attribute::RegionX>>("x"),
+    Property<&GetAnimatedLength<Attribute::RegionY>>("y"),
+    Property<&GetAnimatedLength<Attribute::RegionWidth>>("width"),
+    Property<&GetAnimatedLength<Attribute::RegionHeight>>("height"),
+};
+
+constexpr std::array kPrimitiveMembers = {
+    Property<&GetAnimatedLength<Attribute::PrimitiveX>>("x"),
+    Property<&GetAnimatedLength<Attribute::PrimitiveY>>("y"),
+    Property<&GetAnimatedLength<Attribute::PrimitiveWidth>>("width"),
+    Property<&GetAnimatedLength<Attribute::PrimitiveHeight>>("height"),
+};
+
+constexpr std::array kPrimitiveWithReferenceMembers = {
+    Property<&GetAnimatedLength<Attribute::PrimitiveX>>("x"),
+    Property<&GetAnimatedLength<Attribute::PrimitiveY>>("y"),
+    Property<&GetAnimatedLength<Attribute::PrimitiveWidth>>("width"),
+    Property<&GetAnimatedLength<Attribute::PrimitiveHeight>>("height"),
+    Property<&GetAnimatedString<StringAttribute::Href>>("href"),
+};
+
+constexpr std::array kCircleMembers = {
+    Property<&GetAnimatedLength<Attribute::Cx>>("cx"),
+    Property<&GetAnimatedLength<Attribute::Cy>>("cy"),
+    Property<&GetAnimatedLength<Attribute::R>>("r"),
+};
+
+constexpr std::array kEllipseMembers = {
+    Property<&GetAnimatedLength<Attribute::Cx>>("cx"),
+    Property<&GetAnimatedLength<Attribute::Cy>>("cy"),
+    Property<&GetAnimatedLength<Attribute::Rx>>("rx"),
+    Property<&GetAnimatedLength<Attribute::Ry>>("ry"),
+};
+
+constexpr std::array kLineMembers = {
+    Property<&GetAnimatedLength<Attribute::X1>>("x1"),
+    Property<&GetAnimatedLength<Attribute::Y1>>("y1"),
+    Property<&GetAnimatedLength<Attribute::X2>>("x2"),
+    Property<&GetAnimatedLength<Attribute::Y2>>("y2"),
+};
+
+constexpr std::array kLinearGradientMembers = {
+    Property<&GetAnimatedLength<Attribute::LinearX1>>("x1"),
+    Property<&GetAnimatedLength<Attribute::LinearY1>>("y1"),
+    Property<&GetAnimatedLength<Attribute::LinearX2>>("x2"),
+    Property<&GetAnimatedLength<Attribute::LinearY2>>("y2"),
+};
+
+constexpr std::array kRadialGradientMembers = {
+    Property<&GetAnimatedLength<Attribute::RadialCx>>("cx"),
+    Property<&GetAnimatedLength<Attribute::RadialCy>>("cy"),
+    Property<&GetAnimatedLength<Attribute::RadialR>>("r"),
+    Property<&GetAnimatedLength<Attribute::RadialFx>>("fx"),
+    Property<&GetAnimatedLength<Attribute::RadialFy>>("fy"),
+    Property<&GetAnimatedLength<Attribute::RadialFr>>("fr"),
+};
+
+constexpr std::array kMarkerMembers = {
+    Property<&GetAnimatedLength<Attribute::RefX>>("refX"),
+    Property<&GetAnimatedLength<Attribute::RefY>>("refY"),
+    Property<&GetAnimatedLength<Attribute::MarkerWidth>>("markerWidth"),
+    Property<&GetAnimatedLength<Attribute::MarkerHeight>>("markerHeight"),
+};
+
+constexpr std::array kTextMembers = {
+    Property<&GetAnimatedLength<Attribute::TextLength>>("textLength"),
+};
+
+constexpr std::array kTextPathMembers = {
+    Property<&GetAnimatedLength<Attribute::StartOffset>>("startOffset"),
+    Property<&GetAnimatedString<StringAttribute::Href>>("href"),
+};
+
 // SPEC: The IDL of SVG 2 (appendix IDL), SVG Animations, Filter Effects 1 and CSS Masking 1.
 // INVARIANT: A class is below its parent class.
 constexpr std::array kElementClasses = std::to_array<ElementClass>({
     {"SVGGraphicsElement", "SVGElement"},
     {"SVGGeometryElement", "SVGGraphicsElement"},
-    {"SVGTextContentElement", "SVGGraphicsElement"},
+    {"SVGTextContentElement", "SVGGraphicsElement", ElementType::Unknown, kTextMembers},
     {"SVGTextPositioningElement", "SVGTextContentElement"},
     {"SVGGradientElement", "SVGElement", ElementType::Unknown, kReferenceMembers},
     {"SVGAnimationElement", "SVGElement"},
@@ -48,53 +156,59 @@ constexpr std::array kElementClasses = std::to_array<ElementClass>({
     {"SVGAnimateElement", "SVGAnimationElement", ElementType::Animate},
     {"SVGAnimateMotionElement", "SVGAnimationElement", ElementType::AnimateMotion},
     {"SVGAnimateTransformElement", "SVGAnimationElement", ElementType::AnimateTransform},
-    {"SVGCircleElement", "SVGGeometryElement", ElementType::Circle},
+    {"SVGCircleElement", "SVGGeometryElement", ElementType::Circle, kCircleMembers},
     {"SVGClipPathElement", "SVGElement", ElementType::ClipPath},
     {"SVGDefsElement", "SVGGraphicsElement", ElementType::Defs},
     {"SVGDescElement", "SVGElement", ElementType::Desc},
-    {"SVGEllipseElement", "SVGGeometryElement", ElementType::Ellipse},
-    {"SVGFEBlendElement", "SVGElement", ElementType::FeBlend},
-    {"SVGFEColorMatrixElement", "SVGElement", ElementType::FeColorMatrix},
-    {"SVGFEComponentTransferElement", "SVGElement", ElementType::FeComponentTransfer},
-    {"SVGFECompositeElement", "SVGElement", ElementType::FeComposite},
-    {"SVGFEConvolveMatrixElement", "SVGElement", ElementType::FeConvolveMatrix},
-    {"SVGFEDiffuseLightingElement", "SVGElement", ElementType::FeDiffuseLighting},
-    {"SVGFEDisplacementMapElement", "SVGElement", ElementType::FeDisplacementMap},
+    {"SVGEllipseElement", "SVGGeometryElement", ElementType::Ellipse, kEllipseMembers},
+    {"SVGFEBlendElement", "SVGElement", ElementType::FeBlend, kPrimitiveMembers},
+    {"SVGFEColorMatrixElement", "SVGElement", ElementType::FeColorMatrix, kPrimitiveMembers},
+    {"SVGFEComponentTransferElement", "SVGElement", ElementType::FeComponentTransfer,
+     kPrimitiveMembers},
+    {"SVGFECompositeElement", "SVGElement", ElementType::FeComposite, kPrimitiveMembers},
+    {"SVGFEConvolveMatrixElement", "SVGElement", ElementType::FeConvolveMatrix, kPrimitiveMembers},
+    {"SVGFEDiffuseLightingElement", "SVGElement", ElementType::FeDiffuseLighting,
+     kPrimitiveMembers},
+    {"SVGFEDisplacementMapElement", "SVGElement", ElementType::FeDisplacementMap,
+     kPrimitiveMembers},
     {"SVGFEDistantLightElement", "SVGElement", ElementType::FeDistantLight},
-    {"SVGFEDropShadowElement", "SVGElement", ElementType::FeDropShadow},
-    {"SVGFEFloodElement", "SVGElement", ElementType::FeFlood},
+    {"SVGFEDropShadowElement", "SVGElement", ElementType::FeDropShadow, kPrimitiveMembers},
+    {"SVGFEFloodElement", "SVGElement", ElementType::FeFlood, kPrimitiveMembers},
     {"SVGFEFuncAElement", "SVGComponentTransferFunctionElement", ElementType::FeFuncA},
     {"SVGFEFuncBElement", "SVGComponentTransferFunctionElement", ElementType::FeFuncB},
     {"SVGFEFuncGElement", "SVGComponentTransferFunctionElement", ElementType::FeFuncG},
     {"SVGFEFuncRElement", "SVGComponentTransferFunctionElement", ElementType::FeFuncR},
-    {"SVGFEGaussianBlurElement", "SVGElement", ElementType::FeGaussianBlur},
-    {"SVGFEImageElement", "SVGElement", ElementType::FeImage, kReferenceMembers},
-    {"SVGFEMergeElement", "SVGElement", ElementType::FeMerge},
+    {"SVGFEGaussianBlurElement", "SVGElement", ElementType::FeGaussianBlur, kPrimitiveMembers},
+    {"SVGFEImageElement", "SVGElement", ElementType::FeImage, kPrimitiveWithReferenceMembers},
+    {"SVGFEMergeElement", "SVGElement", ElementType::FeMerge, kPrimitiveMembers},
     {"SVGFEMergeNodeElement", "SVGElement", ElementType::FeMergeNode},
-    {"SVGFEMorphologyElement", "SVGElement", ElementType::FeMorphology},
-    {"SVGFEOffsetElement", "SVGElement", ElementType::FeOffset},
+    {"SVGFEMorphologyElement", "SVGElement", ElementType::FeMorphology, kPrimitiveMembers},
+    {"SVGFEOffsetElement", "SVGElement", ElementType::FeOffset, kPrimitiveMembers},
     {"SVGFEPointLightElement", "SVGElement", ElementType::FePointLight},
-    {"SVGFESpecularLightingElement", "SVGElement", ElementType::FeSpecularLighting},
+    {"SVGFESpecularLightingElement", "SVGElement", ElementType::FeSpecularLighting,
+     kPrimitiveMembers},
     {"SVGFESpotLightElement", "SVGElement", ElementType::FeSpotLight},
-    {"SVGFETileElement", "SVGElement", ElementType::FeTile},
-    {"SVGFETurbulenceElement", "SVGElement", ElementType::FeTurbulence},
-    {"SVGFilterElement", "SVGElement", ElementType::Filter},
-    {"SVGForeignObjectElement", "SVGGraphicsElement", ElementType::ForeignObject},
+    {"SVGFETileElement", "SVGElement", ElementType::FeTile, kPrimitiveMembers},
+    {"SVGFETurbulenceElement", "SVGElement", ElementType::FeTurbulence, kPrimitiveMembers},
+    {"SVGFilterElement", "SVGElement", ElementType::Filter, kRegionMembers},
+    {"SVGForeignObjectElement", "SVGGraphicsElement", ElementType::ForeignObject, kBoxMembers},
     {"SVGGElement", "SVGGraphicsElement", ElementType::G},
-    {"SVGImageElement", "SVGGraphicsElement", ElementType::Image, kReferenceMembers},
-    {"SVGLineElement", "SVGGeometryElement", ElementType::Line},
-    {"SVGLinearGradientElement", "SVGGradientElement", ElementType::LinearGradient},
+    {"SVGImageElement", "SVGGraphicsElement", ElementType::Image, kBoxWithReferenceMembers},
+    {"SVGLineElement", "SVGGeometryElement", ElementType::Line, kLineMembers},
+    {"SVGLinearGradientElement", "SVGGradientElement", ElementType::LinearGradient,
+     kLinearGradientMembers},
     {"SVGMPathElement", "SVGElement", ElementType::MPath, kReferenceMembers},
-    {"SVGMarkerElement", "SVGElement", ElementType::Marker},
-    {"SVGMaskElement", "SVGElement", ElementType::Mask},
+    {"SVGMarkerElement", "SVGElement", ElementType::Marker, kMarkerMembers},
+    {"SVGMaskElement", "SVGElement", ElementType::Mask, kRegionMembers},
     {"SVGMetadataElement", "SVGElement", ElementType::Metadata},
     {"SVGPathElement", "SVGGeometryElement", ElementType::Path},
-    {"SVGPatternElement", "SVGElement", ElementType::Pattern, kReferenceMembers},
+    {"SVGPatternElement", "SVGElement", ElementType::Pattern, kBoxWithReferenceMembers},
     {"SVGPolygonElement", "SVGGeometryElement", ElementType::Polygon},
     {"SVGPolylineElement", "SVGGeometryElement", ElementType::Polyline},
-    {"SVGRadialGradientElement", "SVGGradientElement", ElementType::RadialGradient},
-    {"SVGRectElement", "SVGGeometryElement", ElementType::Rect},
-    {"SVGSVGElement", "SVGGraphicsElement", ElementType::SVG},
+    {"SVGRadialGradientElement", "SVGGradientElement", ElementType::RadialGradient,
+     kRadialGradientMembers},
+    {"SVGRectElement", "SVGGeometryElement", ElementType::Rect, kRectMembers},
+    {"SVGSVGElement", "SVGGraphicsElement", ElementType::SVG, kRootMembers},
     {"SVGScriptElement", "SVGElement", ElementType::Script, kReferenceMembers},
     {"SVGSetElement", "SVGAnimationElement", ElementType::Set},
     {"SVGStopElement", "SVGElement", ElementType::Stop},
@@ -103,9 +217,9 @@ constexpr std::array kElementClasses = std::to_array<ElementClass>({
     {"SVGSymbolElement", "SVGGraphicsElement", ElementType::Symbol},
     {"SVGTSpanElement", "SVGTextPositioningElement", ElementType::TSpan},
     {"SVGTextElement", "SVGTextPositioningElement", ElementType::Text},
-    {"SVGTextPathElement", "SVGTextContentElement", ElementType::TextPath, kReferenceMembers},
+    {"SVGTextPathElement", "SVGTextContentElement", ElementType::TextPath, kTextPathMembers},
     {"SVGTitleElement", "SVGElement", ElementType::Title},
-    {"SVGUseElement", "SVGGraphicsElement", ElementType::Use, kReferenceMembers},
+    {"SVGUseElement", "SVGGraphicsElement", ElementType::Use, kBoxWithReferenceMembers},
     {"SVGViewElement", "SVGElement", ElementType::View},
 });
 
