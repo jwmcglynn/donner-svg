@@ -3393,6 +3393,15 @@ donner_cc_test(
     for mode in ["native", "scalar"]
 ]
 
+donner_cc_test(
+    name = "tiny_skia_pixmap_tests",
+    srcs = ["TinySkiaPixmap_tests.cc"],
+    deps = [
+        "@com_google_gtest//:gtest_main",
+        "@tiny-skia-cpp//src:tiny_skia_lib",
+    ],
+)
+
 donner_cc_library(
     name = "test_font_directory",
     testonly = 1,
