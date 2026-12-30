@@ -3130,7 +3130,7 @@ using InstanceTextVisitor =
 
 #ifdef DONNER_TEXT_ENABLED
 /// The laid-out runs for @p textRootHandle: its cached geometry when that is current for the fonts
-/// lent now, otherwise a fresh layout. Sets @p refused to whether a limit removed text.
+/// lent now, otherwise a fresh layout. Sets @p refused to whether a limit removed the whole text.
 std::vector<TextRun> TextRootRuns(Registry& registry, TextEngine& textEngine,
                                   EntityHandle textRootHandle,
                                   const components::ComputedTextComponent& text,

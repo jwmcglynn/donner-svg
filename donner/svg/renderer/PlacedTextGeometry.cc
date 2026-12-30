@@ -73,7 +73,7 @@ bool HasFontSizeZero(const components::ComputedTextComponent::TextSpan& span) {
 
 /// Whether \p span could leave a mark if its text were laid out.
 bool SpanCanLeaveMark(const components::ComputedTextComponent::TextSpan& span) {
-  return span.end > span.start && !HasFontSizeZero(span) && !span.hidden &&
+  return span.end > span.start && !HasFontSizeZero(span) && !span.hidden && !span.textPathFailed &&
          span.visibility == Visibility::Visible && span.opacity > 0.0;
 }
 

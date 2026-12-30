@@ -17896,6 +17896,10 @@ TEST_F(RendererRegressionTests, MaskWithATextThatIsNotLaidOutDoesNotShowWhatTheT
            Case{"transparent long text", text("", "<tspan opacity=\"0\">" + tooLong + "</tspan>"),
                 kShown},
            Case{"hidden long text", text("visibility=\"hidden\"", tooLong), kShown},
+           Case{"hidden long text with a letter on a path that does not exist",
+                text("", "<textPath href=\"#none\">a</textPath><tspan visibility=\"hidden\">" +
+                             tooLong + "</tspan>"),
+                kShown},
            Case{"long text without a size", text("style=\"font-size: 0\"", tooLong), kShown},
            Case{"long text without a size that contains a letter with one",
                 text("style=\"font-size: 0\"", tooLong + "<tspan font-size=\"4\">a</tspan>"),
