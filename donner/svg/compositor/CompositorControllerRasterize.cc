@@ -1875,7 +1875,8 @@ void CompositorController::noteFlatFrameDrawn() {
 bool CompositorController::tryApplyDirectFirstImmediateSpan(size_t index, StaticSpanPlan& spanPlan,
                                                             bool offCanvas) {
   if (offCanvas || config_.promotionPolicy != PromotionPolicy::DirectFirst ||
-      !activeHints_.empty()) {
+      config_.preserveCompleteTileSet || !activeHints_.empty() ||
+      owningTilesDragTarget_ != entt::null) {
     return false;
   }
   if (!config_.immediateStaticSpans || !spanPlan.staticHeuristicImmediate ||

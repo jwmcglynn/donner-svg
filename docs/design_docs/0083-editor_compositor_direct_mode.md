@@ -147,7 +147,10 @@ All decisions use deterministic scene geometry, effect flags, canvas size, and
   (including the 120-rect background in `heavy_filter`) immediate at rest while keeping active
   drag splits complete and gradient-heavy filtered scenes consistent across selection clicks.
   Genuinely heavy vector backgrounds (2,000 paths in `heavy_vector` at 720p) cache during active
-  drags.
+  drags. Inside `RenderWorker`, `Auto` sets `preserveCompleteTileSet = true` so scenes with
+  mandatory `<filter>` layers retain complete tile sets for tile reuse rather than collapsing to
+  `full-canvas`, and provably empty/off-canvas direct-mode frames report `completeWithoutTiles`
+  via geometric bounds. Filter-free scenes still run in zero-byte direct mode.
 - **Working-set accounting and eviction:** `EffectiveCompositorWorkingSetBudget` caps retained
   compositor bytes at `min(EffectiveCompositorMemoryBudget() / 2, 128 MiB)` on native builds and
   `min(EffectiveCompositorHeapBitmapBudget(), 64 MiB)` on Emscripten. When `totalBitmapMemory()`
@@ -214,12 +217,13 @@ recorded tables below capture the earlier run before that synchronization was ad
 native GPU hardware remains open under Next Steps).
 
 Note: `3840x2160 heavy_filter drag` `auto` reflects immediate static-segment behavior for solid
-backgrounds when `activeHints_` is empty; active drags keep static-segment payloads populated so
-split drag frames present complete tile sets. On `Geode 5120x2880 simple idle`, `direct` and
+backgrounds when `activeHints_` is empty and `preserveCompleteTileSet` is false (the standalone
+`CompositorController` default); immediate redraw trades higher `llvmpipe` frame time (`16.82 ms`
+vs `8.25 ms` at 720p, `92.40 ms` vs `37.21 ms` at 4K) for `69%` less retained memory (`14.95 MB`
+vs `48.12 MB` at 4K). `RenderWorker` enables `preserveCompleteTileSet = true` so filtered scenes
+keep tile-level reuse and avoid that slower redraw. On `Geode 5120x2880 simple idle`, `direct` and
 `filter-only` medians reflect `llvmpipe` command-buffer batching (with `478.3 ms` max and
-`271.1 ms` p95 spikes), whereas `auto` records synchronous completion (`160.14 ms`). On
-`Geode 3840x2160 heavy_filter drag`, immediate redraw trades higher `llvmpipe` frame time
-(`92.40 ms` vs `37.21 ms` cached) for `69%` less retained memory (`14.95 MB` vs `48.12 MB`).
+`271.1 ms` p95 spikes), whereas `auto` records synchronous completion (`160.14 ms`).
 
 ### 1280x720 (`--iterations=10 --warmup=2`)
 

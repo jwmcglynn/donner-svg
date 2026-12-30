@@ -122,6 +122,7 @@ void SetIsolatedReplayClipboard(ImGuiContext*, const char* text) {
 namespace {
 
 std::atomic<int> gBrowserOverlayStateRequest{0};
+std::atomic<int> gBrowserCompositedRenderingModeRequest{0};
 std::atomic<bool> gBrowserOverlayControlEnabled{false};
 constexpr std::size_t kEyedropperTestFieldMaxBytes = 512u;
 
@@ -135,6 +136,14 @@ extern "C" EMSCRIPTEN_KEEPALIVE int donner_set_overlay_state(int key, int enable
 
   const int request = 1 + key * 2 + enabled;
   gBrowserOverlayStateRequest.store(request, std::memory_order_release);
+  return 1;
+}
+
+extern "C" EMSCRIPTEN_KEEPALIVE int donner_set_composited_rendering_mode(int mode) {
+  if (!gBrowserOverlayControlEnabled.load(std::memory_order_acquire) || mode < 0 || mode > 3) {
+    return 0;
+  }
+  gBrowserCompositedRenderingModeRequest.store(mode + 1, std::memory_order_release);
   return 1;
 }
 
@@ -1785,7 +1794,22 @@ void EditorShell::maybeLogFrameMissTelemetry(const FrameCostBreakdown& frameCost
 void EditorShell::applyBrowserOverlayStateRequest() {
   if (!gBrowserOverlayControlEnabled.load(std::memory_order_acquire)) {
     gBrowserOverlayStateRequest.store(0, std::memory_order_release);
+    gBrowserCompositedRenderingModeRequest.store(0, std::memory_order_release);
     return;
+  }
+  const int modeRequest =
+      gBrowserCompositedRenderingModeRequest.exchange(0, std::memory_order_acq_rel);
+  if (modeRequest >= 1 && modeRequest <= 4) {
+    const CompositedRenderingMode requestedMode =
+        static_cast<CompositedRenderingMode>(modeRequest - 1);
+    if (requestedMode != compositedRenderingMode_) {
+      compositedRenderingMode_ = requestedMode;
+      renderCoordinator_.renderWorker().setCompositedRenderingMode(compositedRenderingMode_);
+      textures_.resetComposited();
+      renderCoordinator_.requestPresentationRefresh();
+      requestRenderAtEndOfFrame_ = true;
+      window_.wakeEventLoop();
+    }
   }
   const int request = gBrowserOverlayStateRequest.exchange(0, std::memory_order_acq_rel);
   if (request == 0) {

@@ -427,6 +427,7 @@ void CompositorController::resetAllLayers(bool documentReplaced) {
   hintsScanned_ = false;
   firstFrameWarmupPending_ = false;
   directModeActive_ = false;
+  directModeEmpty_ = false;
   if (documentReplaced) {
     peakRetainedBytes_ = 0;
     evictionTotal_ = 0;

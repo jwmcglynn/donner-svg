@@ -364,6 +364,13 @@ struct CompositorConfig {
   /// `EffectiveCompositorWorkingSetBudget(renderer().supportsTextureSnapshotCompositing())`.
   std::optional<size_t> workingSetMemoryBudgetBytes;
 
+  /// When true, `PromotionPolicy::DirectFirst` keeps static-segment payloads populated whenever
+  /// mandatory or interaction layers exist (so callers that require complete tile sets, such as
+  /// `RenderWorker`, retain tile reuse instead of falling back to `full-canvas`) and detects
+  /// provably empty/off-canvas direct-mode frames via geometric bounds. Filter-free scenes still
+  /// run in zero-byte direct mode. Default false.
+  bool preserveCompleteTileSet = false;
+
   /// When true, a static segment that the deterministic cost heuristic would
   /// cache may additionally be promoted to an immediate (re-rasterized every
   /// frame) span when its *measured* rasterize time fits the per-frame
@@ -690,6 +697,10 @@ public:
   /// True when the most recent `renderFrame` used direct full-frame rendering under
   /// `PromotionPolicy::DirectFirst` with zero retained compositor tiles.
   [[nodiscard]] bool isDirectModeActive() const { return directModeActive_; }
+
+  /// True when the most recent direct-mode frame under `PromotionPolicy::DirectFirst` was provably
+  /// empty or wholly off-canvas (zero visible pixels to display).
+  [[nodiscard]] bool isDirectModeEmpty() const { return directModeEmpty_; }
 
   /// Split of \ref totalBitmapMemory by what holds the pixels. The four kinds
   /// are evicted by different rules, so a single total cannot say which rule is
@@ -2047,10 +2058,16 @@ private:
   bool shouldUseDirectMode(Registry& registry, const RenderViewport& viewport,
                            const Transform2d& surfaceFromCanvas) const;
   /// Handle `DirectFirst` preparation and direct-mode entry/exit; returns true when the frame
-  /// already finished (direct draw completed or preparation cancelled).
+  /// already finished (direct draw completed or preparation cancelled). Sets
+  /// `*documentNeedsPrepare` true when exiting direct mode so detectors run on the transition
+  /// frame.
   bool tryPrepareDirectFirstFrame(Registry& registry, const RenderViewport& viewport,
-                                  const Transform2d& surfaceFromCanvas, bool documentNeedsPrepare,
+                                  const Transform2d& surfaceFromCanvas, bool* documentNeedsPrepare,
                                   bool* preparedThisFrame);
+  /// True when the prepared document has no visible content on the canvas (always checks empty
+  /// scene counts; checks geometric bounds when `config_.preserveCompleteTileSet` is true).
+  bool isDocumentEmptyOrOffCanvas(Registry& registry, const RenderViewport& viewport,
+                                  const Transform2d& surfaceFromCanvas) const;
   /// Enter direct mode after first-frame preparation when eligible.
   bool shouldEnterDirectModeAfterFirstFrame(Registry& registry, const RenderViewport& viewport,
                                             const Transform2d& surfaceFromCanvas);
@@ -2089,6 +2106,7 @@ private:
   bool hasPayloadlessImmediateSlot() const;
 
   bool directModeActive_ = false;
+  bool directModeEmpty_ = false;
   size_t peakRetainedBytes_ = 0;
   uint64_t evictionTotal_ = 0;
 

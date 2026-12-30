@@ -1870,6 +1870,12 @@ bool CompositorController::tryPatchDirtyLayer(
   return rasterizeLayerDamage(layer, viewport, surfaceFromCanvas, *invalidation.damageBoundsCanvas);
 }
 
+namespace {
+bool ShouldWarmFirstFrameCaches(PromotionPolicy policy, bool hasLayers, bool hasOwningTilesDrag) {
+  return policy != PromotionPolicy::DirectFirst || hasLayers || hasOwningTilesDrag;
+}
+}  // namespace
+
 void CompositorController::renderWithoutPromotedLayers(const RenderViewport& viewport,
                                                        const Transform2d& surfaceFromCanvas,
                                                        const ResolveOptions& resolveOptions,
@@ -1915,6 +1921,7 @@ void CompositorController::renderWithoutPromotedLayers(const RenderViewport& vie
   if (shouldEnterDirectModeAfterFirstFrame(registry, viewport, surfaceFromCanvas)) {
     return;
   }
+  directModeEmpty_ = false;
 
   // INVARIANT: Scan detectors once RICs exist so mandatory layers promote before warming caches.
   const auto firstFramePlanningStart = std::chrono::steady_clock::now();
@@ -1946,7 +1953,8 @@ void CompositorController::renderWithoutPromotedLayers(const RenderViewport& vie
   if (config_.deferFirstFrameWarmup && needsLayerPlanning) {
     firstFrameWarmupPending_ = true;
   } else if (!config_.deferFirstFrameWarmup) {
-    if (config_.promotionPolicy != PromotionPolicy::DirectFirst || !layers_.empty()) {
+    if (ShouldWarmFirstFrameCaches(config_.promotionPolicy, !layers_.empty(),
+                                   owningTilesDragTarget_ != entt::null)) {
       const auto firstFrameWarmupStart = std::chrono::steady_clock::now();
       warmFirstFrameCaches(viewport, surfaceFromCanvas);
       lastRenderFrameStats_.firstFrameWarmupMs = elapsedMsSince(firstFrameWarmupStart);
@@ -2437,11 +2445,11 @@ void CompositorController::renderFrameImpl(const RenderViewport& viewport,
   }
   // INVARIANT: An edit can lower memory use or change bounds, so a cached refusal is cleared before
   // the early return below.
-  const bool documentNeedsPrepare = !documentPrepared_ || documentDirty || rootDirty_;
+  bool documentNeedsPrepare = !documentPrepared_ || documentDirty || rootDirty_;
   clearCachedRefusalIfDocumentChanged(documentNeedsPrepare);
 
   bool preparedThisFrame = false;
-  if (tryPrepareDirectFirstFrame(registry, viewport, surfaceFromCanvas, documentNeedsPrepare,
+  if (tryPrepareDirectFirstFrame(registry, viewport, surfaceFromCanvas, &documentNeedsPrepare,
                                  &preparedThisFrame)) {
     return;
   }
@@ -2773,7 +2781,7 @@ size_t EffectiveCompositorWorkingSetBudget(bool textureCompositing) {
 bool CompositorController::shouldUseDirectMode(Registry& registry, const RenderViewport& viewport,
                                                const Transform2d& surfaceFromCanvas) const {
   (void)surfaceFromCanvas;
-  if (!activeHints_.empty()) {
+  if (!activeHints_.empty() || owningTilesDragTarget_ != entt::null) {
     return false;
   }
   const Entity rootEntity = document().svgElement().unsafeEntityHandle().entity();
@@ -2782,6 +2790,45 @@ bool CompositorController::shouldUseDirectMode(Registry& registry, const RenderV
   const SceneDirectCostEstimate estimate =
       EstimateSceneDirectCost(registry, rootEntity, canvasSize, textureCompositing);
   return ShouldUseDirectFirstMode(estimate, canvasSize, textureCompositing);
+}
+
+bool CompositorController::isDocumentEmptyOrOffCanvas(Registry& registry,
+                                                      const RenderViewport& viewport,
+                                                      const Transform2d& surfaceFromCanvas) const {
+  RenderingInstanceView view(registry);
+  if (view.done()) {
+    return true;
+  }
+  const Entity rootEntity = document().svgElement().unsafeEntityHandle().entity();
+  const Vector2i canvasSize = BitmapDimensionsForViewport(viewport);
+  const SceneDirectCostEstimate estimate = EstimateSceneDirectCost(
+      registry, rootEntity, canvasSize, renderer().supportsTextureSnapshotCompositing());
+  if (estimate.drawOps == 0 && estimate.textCount == 0 && estimate.imageCount == 0) {
+    return true;
+  }
+  if (!config_.preserveCompleteTileSet) {
+    return false;
+  }
+  const Entity first = view.currentEntity();
+  Entity last = first;
+  while (!view.done()) {
+    last = view.currentEntity();
+    view.advance();
+  }
+  RendererDriver boundsDriver(renderer());
+  if (boundsDriver.computeEntityRangeBounds(registry, first, last, viewport, surfaceFromCanvas)
+          .has_value()) {
+    return false;
+  }
+  bool unclippedUnknown = false;
+  const std::optional<Box2d> unclipped = boundsDriver.computeEntityRangeBounds(
+      registry, first, last, viewport, surfaceFromCanvas,
+      RendererDriver::EntityRangeBoundsOptions{.clipToCanvas = false,
+                                               .outUnknown = &unclippedUnknown});
+  if (!unclipped.has_value()) {
+    return !unclippedUnknown;
+  }
+  return PaddedBoundsMissCanvas(*unclipped, /*paddingPx=*/1.0, viewport.size);
 }
 
 void CompositorController::releaseRetainedTilesForDirectMode(Registry& registry) {
@@ -2829,9 +2876,11 @@ void CompositorController::renderDirectModeFrame(const RenderViewport& viewport,
   if (!completed) {
     mainRendererHasCachedFrame_ = false;
     directModeActive_ = false;
+    directModeEmpty_ = false;
     return;
   }
   directModeActive_ = true;
+  directModeEmpty_ = isDocumentEmptyOrOffCanvas(document().registry(), viewport, surfaceFromCanvas);
   mainRendererHasCachedFrame_ = true;
   noteFlatFrameDrawn();
   if (markPrepared) {
@@ -2872,12 +2921,12 @@ void CompositorController::prepareDocumentIfNeeded(Registry& registry, bool prep
 bool CompositorController::tryPrepareDirectFirstFrame(Registry& registry,
                                                       const RenderViewport& viewport,
                                                       const Transform2d& surfaceFromCanvas,
-                                                      bool documentNeedsPrepare,
+                                                      bool* documentNeedsPrepare,
                                                       bool* preparedThisFrame) {
   if (config_.promotionPolicy != PromotionPolicy::DirectFirst) {
     return false;
   }
-  if (documentPrepared_ && documentNeedsPrepare) {
+  if (documentPrepared_ && *documentNeedsPrepare) {
     ZoneScopedN("Compositor::prepareDocumentForRendering");
     ParseWarningSink warningSink;
     const bool completed = RendererUtils::prepareDocumentForRenderingInterruptibly(
@@ -2904,8 +2953,12 @@ bool CompositorController::tryPrepareDirectFirstFrame(Registry& registry,
   }
   if (directModeActive_) {
     directModeActive_ = false;
+    directModeEmpty_ = false;
     hintsScanned_ = false;
     rootDirty_ = true;
+    // INVARIANT: Re-enter the prepare/detector block below so hintsScanned_ flips true on the
+    // transition frame instead of forcing the next drag-release frame off the fast path.
+    *documentNeedsPrepare = true;
   }
   return false;
 }
@@ -2915,11 +2968,13 @@ bool CompositorController::shouldEnterDirectModeAfterFirstFrame(
   if (config_.promotionPolicy == PromotionPolicy::DirectFirst &&
       shouldUseDirectMode(registry, viewport, surfaceFromCanvas)) {
     directModeActive_ = true;
+    directModeEmpty_ = isDocumentEmptyOrOffCanvas(registry, viewport, surfaceFromCanvas);
     lastRenderFrameStats_.directModeFrame = true;
     recordRetainedMemoryHighWater();
     return true;
   }
   directModeActive_ = false;
+  directModeEmpty_ = false;
   return false;
 }
 
