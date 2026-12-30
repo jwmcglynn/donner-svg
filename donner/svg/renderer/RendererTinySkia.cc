@@ -2465,10 +2465,13 @@ void RendererTinySkia::popClip() {
 
   if (clipRestoreStack_.back()) {
     if (currentClipMask_.has_value()) {
+      // INVARIANT: A refused clip inside this one leaves no current surface to test against, so its
+      // loss always counts.
       const PaintLossScope losses(
           *cssMaskWorkBudget_,
-          IsVisibleOnSurface(currentClipMask_->bounds, Transform2d(),
-                             Vector2d(currentPixmap().width(), currentPixmap().height())),
+          clipMaskAllocationRejected_ ||
+              IsVisibleOnSurface(currentClipMask_->bounds, Transform2d(),
+                                 Vector2d(currentPixmap().width(), currentPixmap().height())),
           currentClipMask_->refusalsBefore);
       if (currentClipMask_->reusablePixels) {
         ClearMaskPixels(currentClipMask_->coverage, *currentClipMask_->reusablePixels);
