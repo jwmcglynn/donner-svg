@@ -146,5 +146,102 @@ TEST(StylesheetImportLoader, ResolvingValuesHasATotalLimit) {
               Le(StylesheetImportBudget::kMaximumBytes + 20 * kReferences * kDocumentUrl.size()));
 }
 
+TEST(StylesheetImportLoader, RebasesCursorUrlsAndLeavesTypeStringsUntouched) {
+  const LoadResult result = LoadImportedSheet(
+      "css/theme.css",
+      R"(rect { cursor: url(hand.png), url("grab.png"), image-set("a.png" 1x type("image/png"), url("b.png") 2x), -webkit-image-set(url(c.png) 1x), pointer })");
+
+  ASSERT_THAT(result.sheets, SizeIs(1));
+  ASSERT_THAT(result.sheets[0].rules(), SizeIs(1));
+  ASSERT_THAT(result.sheets[0].rules()[0].declarations, SizeIs(1));
+
+  std::vector<std::string> resolvedUrls;
+  std::vector<std::string> typeStrings;
+  const auto collect = [&](const auto& self, const std::vector<css::ComponentValue>& values,
+                           bool insideImageSet, bool insideType) -> void {
+    for (const css::ComponentValue& value : values) {
+      if (const auto* url = value.tryGetToken<css::Token::Url>()) {
+        resolvedUrls.push_back(url->value.str());
+      } else if (const auto* str = value.tryGetToken<css::Token::String>()) {
+        if (insideType) {
+          typeStrings.push_back(str->value.str());
+        } else if (insideImageSet) {
+          resolvedUrls.push_back(str->value.str());
+        }
+      } else if (const auto* fn =
+                     value.is<css::Function>() ? &value.get<css::Function>() : nullptr) {
+        if (fn->name.equalsLowercase("url")) {
+          for (const css::ComponentValue& arg : fn->values) {
+            if (const auto* str = arg.tryGetToken<css::Token::String>()) {
+              resolvedUrls.push_back(str->value.str());
+            }
+          }
+        } else if (fn->name.equalsLowercase("type")) {
+          self(self, fn->values, false, true);
+        } else if (fn->name.equalsLowercase("image-set") ||
+                   fn->name.equalsLowercase("-webkit-image-set")) {
+          self(self, fn->values, true, false);
+        }
+      }
+    }
+  };
+  collect(collect, result.sheets[0].rules()[0].declarations[0].values, false, false);
+
+  EXPECT_THAT(resolvedUrls,
+              ElementsAre("css/hand.png", "css/grab.png", "css/a.png", "css/b.png", "css/c.png"));
+  EXPECT_THAT(typeStrings, ElementsAre("image/png"));
+}
+
+TEST(StylesheetImportLoader, ClearsRelativeCursorUrlsInDataStylesheet) {
+  const std::string dataSheetUrl = "data:text/css,";
+  const LoadResult result = LoadImportedSheet(
+      dataSheetUrl,
+      R"(rect { cursor: url(rel.png), image-set("rel-set.png" 1x, "https://cdn.example/abs.png" 2x), url(https://cdn.example/abs2.png), auto })");
+
+  ASSERT_THAT(result.sheets, SizeIs(1));
+  ASSERT_THAT(result.sheets[0].rules(), SizeIs(1));
+  ASSERT_THAT(result.sheets[0].rules()[0].declarations, SizeIs(1));
+  std::vector<std::string> urls;
+  const auto collect = [&](const auto& self, const std::vector<css::ComponentValue>& values,
+                           bool insideImageSet) -> void {
+    for (const css::ComponentValue& value : values) {
+      if (const auto* url = value.tryGetToken<css::Token::Url>()) {
+        urls.push_back(url->value.str());
+      } else if (insideImageSet && value.isToken<css::Token::String>()) {
+        urls.push_back(value.tryGetToken<css::Token::String>()->value.str());
+      } else if (const auto* fn =
+                     value.is<css::Function>() ? &value.get<css::Function>() : nullptr) {
+        self(self, fn->values, fn->name.equalsLowercase("image-set"));
+      }
+    }
+  };
+  collect(collect, result.sheets[0].rules()[0].declarations[0].values, false);
+  EXPECT_THAT(urls,
+              ElementsAre("", "", "https://cdn.example/abs.png", "https://cdn.example/abs2.png"));
+}
+
+TEST(StylesheetImportLoader, RebasesCursorUrlsInsideVarFallback) {
+  const LoadResult result =
+      LoadImportedSheet("css/theme.css", R"(rect { cursor: var(--cur, url(fallback.png)), auto })");
+
+  ASSERT_THAT(result.sheets, SizeIs(1));
+  ASSERT_THAT(result.sheets[0].rules(), SizeIs(1));
+  ASSERT_THAT(result.sheets[0].rules()[0].declarations, SizeIs(1));
+  std::vector<std::string> urls;
+  const auto collect = [&](const auto& self,
+                           const std::vector<css::ComponentValue>& values) -> void {
+    for (const css::ComponentValue& value : values) {
+      if (const auto* url = value.tryGetToken<css::Token::Url>()) {
+        urls.push_back(url->value.str());
+      } else if (const auto* fn =
+                     value.is<css::Function>() ? &value.get<css::Function>() : nullptr) {
+        self(self, fn->values);
+      }
+    }
+  };
+  collect(collect, result.sheets[0].rules()[0].declarations[0].values);
+  EXPECT_THAT(urls, ElementsAre("css/fallback.png"));
+}
+
 }  // namespace
 }  // namespace donner::svg::components

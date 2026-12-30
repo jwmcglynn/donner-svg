@@ -58,6 +58,7 @@ cc_library(
         "OverflowWrap.h",
         "PaintOrder.h",
         "Pattern.h",
+        "PlatformCursor.h",
         "PointerEvents.h",
         "PreserveAspectRatio.h",
         "ProcessingMode.h",

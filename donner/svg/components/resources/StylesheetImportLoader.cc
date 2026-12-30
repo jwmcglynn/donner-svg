@@ -9,6 +9,7 @@
 #include "donner/base/StringUtils.h"
 #include "donner/base/Utf8.h"
 #include "donner/base/Utils.h"
+#include "donner/base/encoding/UrlDecode.h"
 #include "donner/css/parser/StylesheetParser.h"
 #include "donner/svg/components/StylesheetComponent.h"
 #include "donner/svg/graph/Reference.h"
@@ -132,6 +133,92 @@ void RebaseUrlValues(std::vector<css::ComponentValue>& values,
   }
 }
 
+/// Apply \p rebase to `url()` and `image-set()` URLs inside a `cursor` declaration, leaving
+/// `type("...")` strings untouched.
+void RebaseCursorUrlValues(std::vector<css::ComponentValue>& values, bool insideImageSet,
+                           const std::function<RcString(const RcString&)>& rebase);
+
+void RebaseCursorUrlFunction(css::Function& function,
+                             const std::function<RcString(const RcString&)>& rebase) {
+  if (function.name.equalsLowercase("type")) {
+    return;
+  }
+  if (function.name.equalsLowercase("url")) {
+    for (css::ComponentValue& argument : function.values) {
+      if (const auto* string = argument.tryGetToken<css::Token::String>()) {
+        const css::Token& token = argument.get<css::Token>();
+        argument = css::ComponentValue(css::Token(css::Token::String(rebase(string->value)),
+                                                  token.offset().offset.value(),
+                                                  token.sourceByteLength()));
+      }
+    }
+    return;
+  }
+  const bool insideImageSet = function.name.equalsLowercase("image-set") ||
+                              function.name.equalsLowercase("-webkit-image-set");
+  RebaseCursorUrlValues(function.values, insideImageSet, rebase);
+}
+
+void RebaseCursorUrlValues(std::vector<css::ComponentValue>& values, bool insideImageSet,
+                           const std::function<RcString(const RcString&)>& rebase) {
+  for (css::ComponentValue& value : values) {
+    if (const auto* url = value.tryGetToken<css::Token::Url>()) {
+      const css::Token& token = value.get<css::Token>();
+      value = css::ComponentValue(
+          css::Token(css::Token::Url(rebase(url->value), url->payloadOffset, url->payloadLength),
+                     token.offset().offset.value(), token.sourceByteLength()));
+    } else if (insideImageSet && value.isToken<css::Token::String>()) {
+      const auto* string = value.tryGetToken<css::Token::String>();
+      const css::Token& token = value.get<css::Token>();
+      value =
+          css::ComponentValue(css::Token(css::Token::String(rebase(string->value)),
+                                         token.offset().offset.value(), token.sourceByteLength()));
+    } else if (value.is<css::SimpleBlock>()) {
+      RebaseCursorUrlValues(value.get<css::SimpleBlock>().values, insideImageSet, rebase);
+    } else if (value.is<css::Function>()) {
+      RebaseCursorUrlFunction(value.get<css::Function>(), rebase);
+    }
+  }
+}
+
+/// Resolve `cursor` declaration URLs in an imported sheet against the sheet's own URL, charging
+/// \p remainingBytes before resolving relative URLs. Unresolvable relative URLs become empty so
+/// they never resolve against the document by mistake.
+void RebaseCursorDeclarations(css::Stylesheet& sheet, std::optional<std::string_view> sheetUrl,
+                              std::size_t& remainingBytes) {
+  if (sheetUrl.has_value() && sheetUrl->size() > kMaximumDocumentUrlBytes) {
+    sheetUrl.reset();
+  }
+  sheet.editDeclarations([&](css::Declaration& declaration) {
+    if (!StringUtils::EqualsLowercase(std::string_view(declaration.name),
+                                      std::string_view("cursor"))) {
+      return;
+    }
+    RebaseCursorUrlValues(declaration.values, /*insideImageSet=*/false, [&](const RcString& url) {
+      std::string storage;
+      const std::string_view stripped = StripUrlWhitespace(std::string_view(url), storage);
+      if (stripped.empty()) {
+        return RcString();
+      }
+      // INVARIANT: Absolute and opaque URLs do not read `sheetUrl`, so return them without
+      // charging it.
+      if (std::optional<std::string> selfResolved = ResolveUrlReference(std::nullopt, stripped)) {
+        return RcString(*selfResolved);
+      }
+      if (!sheetUrl.has_value()) {
+        return RcString();
+      }
+      if (sheetUrl->size() > remainingBytes ||
+          stripped.size() > remainingBytes - sheetUrl->size()) {
+        remainingBytes = 0;
+        return RcString();
+      }
+      remainingBytes -= sheetUrl->size() + stripped.size();
+      return RcString(ResolveUrlReference(sheetUrl, stripped).value_or(""));
+    });
+  });
+}
+
 /// Depth-first loader for one root stylesheet; see \ref LoadStylesheetImports.
 class ImportLoader {
 public:
@@ -240,6 +327,10 @@ private:
     const DocumentUrlMatcher inSheet(documentUrl_, sheetUrl);
     const DocumentUrlMatcher inDocument(documentUrl_);
     sheet.editDeclarations([&](css::Declaration& declaration) {
+      if (StringUtils::EqualsLowercase(std::string_view(declaration.name),
+                                       std::string_view("cursor"))) {
+        return;
+      }
       RebaseUrlValues(declaration.values, [&](const RcString& url) {
         return RebaseUrl(url, sheetUrl, inSheet, inDocument, budget_.remainingBytes);
       });
@@ -291,6 +382,7 @@ private:
 
     const std::optional<std::string_view> sheetUrl = BaseForReferences(*resolved);
     RebaseFontFaceSources(sheet, sheetUrl);
+    RebaseCursorDeclarations(sheet, sheetUrl, budget_.remainingBytes);
     rebaseDeclarations(sheet, sheetUrl);
     path_.push_back(*resolved);
     const std::size_t firstChildEntry = result_.size();
