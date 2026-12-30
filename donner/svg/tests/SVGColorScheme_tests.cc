@@ -6,6 +6,7 @@
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
+#include <cstddef>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -80,6 +81,11 @@ auto FillIs(RGBA color) {
       Optional(Eq(PaintServer(PaintServer::Solid(Color(color))))));
 }
 
+/// Number of embedded documents that \p document has loaded.
+std::size_t LoadedDocuments(SVGDocument& document) {
+  return document.registry().ctx().get<components::SubDocumentCache>().securityStats().documents;
+}
+
 /// \p text with each `%` replaced by \p color.
 std::string WithColor(std::string_view text, std::string_view color) {
   std::string result;
@@ -123,89 +129,17 @@ std::string PlainDocumentUrl(ColorScheme scheme) {
               "'/><rect x='4' width='4' height='8' fill='" + (isDark ? "lime" : "red") + "'/>"));
 }
 
-/// Content that draws the document \p url through an element with the id \p id and \p style.
-using EmbedFunction = std::string (*)(std::string_view id, std::string_view url,
-                                      std::string_view style);
-
+/// Content that draws the document \p url through an `<image>` with the id \p id and \p style.
 std::string EmbedWithImage(std::string_view id, std::string_view url, std::string_view style) {
   return "<image width='8' height='8' id='" + std::string(id) + "' style='" + std::string(style) +
          "' href='" + std::string(url) + "'/>";
 }
 
-/// Expects that the document embedded by \p embed prefers the color scheme of the element, if that
-/// has one, and otherwise the scheme that the outer document prefers.
-/// @param embed Embeds the document.
-/// @param label Name of the images of a failure.
-void ExpectElementSchemeIsThePreference(EmbedFunction embed, std::string_view label) {
-  struct Case {
-    std::string_view style;
-    ColorScheme preferLight;
-    ColorScheme preferDark;
-  };
-  const Case cases[] = {
-      {"", ColorScheme::Light, ColorScheme::Dark},
-      {"color-scheme: normal", ColorScheme::Light, ColorScheme::Dark},
-      {"color-scheme: sepia", ColorScheme::Light, ColorScheme::Dark},
-      {"color-scheme: light dark", ColorScheme::Light, ColorScheme::Dark},
-      {"color-scheme: light", ColorScheme::Light, ColorScheme::Light},
-      {"color-scheme: dark", ColorScheme::Dark, ColorScheme::Dark},
-  };
-  const std::string themed = ThemedDocumentUrl();
-  const std::string nested = DataUrl(Svg("", embed("e", themed, "")));
-  for (const Case& testCase : cases) {
-    const std::pair<std::string_view, std::string> sources[] = {
-        {"on the element", Svg("", embed("e", themed, testCase.style))},
-        {"inherited", Svg(testCase.style, embed("e", themed, ""))},
-        {"through a document in between", Svg("", embed("e", nested, testCase.style))},
-    };
-    for (const auto& [description, source] : sources) {
-      for (const auto& [preferred, expected] :
-           {std::pair(ColorScheme::Light, testCase.preferLight),
-            std::pair(ColorScheme::Dark, testCase.preferDark)}) {
-        SCOPED_TRACE(testing::Message()
-                     << "'" << testCase.style << "' " << description << ", the outer document is "
-                     << (preferred == ColorScheme::Dark ? "dark" : "light"));
-        SVGDocument document = Parse(source, preferred);
-        SVGDocument plain = Parse(Svg("", embed("e", PlainDocumentUrl(expected), "")));
-        editor::tests::CompareBitmapToBitmap(Render(document), Render(plain), label,
-                                             editor::tests::PixelmatchIdentityParams());
-      }
-    }
-  }
-}
-
-/// Expects that a document embedded by \p embed in a light and in a dark place looks right in both,
-/// although it is loaded once.
-/// @param embed Embeds the document.
-/// @param label Name of the images of a failure.
-void ExpectPlacesWithDifferentSchemes(EmbedFunction embed, std::string_view label) {
-  const auto twoPlaces = [embed](std::string_view left, std::string_view leftStyle,
-                                 std::string_view right, std::string_view rightStyle) {
-    return Svg("", embed("a", left, leftStyle) + "<g transform='translate(4 0)'>" +
-                       embed("b", right, rightStyle) + "</g>");
-  };
-  const std::string themed = ThemedDocumentUrl();
-  SVGDocument document =
-      Parse(twoPlaces(themed, "color-scheme: light", themed, "color-scheme: dark"));
-  Renderer renderer;
-  const auto expectDrawn = [&](ColorScheme left, ColorScheme right) {
-    SVGDocument plain = Parse(twoPlaces(PlainDocumentUrl(left), "", PlainDocumentUrl(right), ""));
-    const RendererBitmap expected = Render(plain);
-    for (const std::string_view draw : {"first draw", "second draw"}) {
-      SCOPED_TRACE(draw);
-      renderer.draw(document);
-      editor::tests::CompareBitmapToBitmap(renderer.takeSnapshot(), expected, label,
-                                           editor::tests::PixelmatchIdentityParams());
-    }
-  };
-  expectDrawn(ColorScheme::Light, ColorScheme::Dark);
-  EXPECT_THAT(
-      document.registry().ctx().get<components::SubDocumentCache>().securityStats().documents,
-      Eq(1u));
-
-  (void)document.querySelector("#a").value().setAttribute("style", "color-scheme: dark");
-  (void)document.querySelector("#b").value().setAttribute("style", "color-scheme: light");
-  expectDrawn(ColorScheme::Dark, ColorScheme::Light);
+/// Content that draws the document \p url through an `<feImage>` with \p style.
+std::string EmbedWithFeImage(std::string_view url, std::string_view style) {
+  return "<filter id='f' x='0' y='0' width='1' height='1'><feImage style='" + std::string(style) +
+         "' href='" + std::string(url) +
+         "'/></filter><rect width='8' height='8' filter='url(#f)'/>";
 }
 
 TEST(SVGColorSchemeTests, UsedSchemeSelectsTheSystemColor) {
@@ -448,11 +382,97 @@ TEST(SVGColorSchemeTests, PreferenceReachesAnImageWithoutAStylesheet) {
 }
 
 TEST(SVGColorSchemeTests, ImagePassesItsSchemeToItsDocument) {
-  ExpectElementSchemeIsThePreference(EmbedWithImage, "color_scheme_image");
+  struct Case {
+    std::string_view style;
+    ColorScheme preferLight;
+    ColorScheme preferDark;
+  };
+  const Case cases[] = {
+      {"", ColorScheme::Light, ColorScheme::Dark},
+      {"color-scheme: normal", ColorScheme::Light, ColorScheme::Dark},
+      {"color-scheme: sepia", ColorScheme::Light, ColorScheme::Dark},
+      {"color-scheme: light dark", ColorScheme::Light, ColorScheme::Dark},
+      {"color-scheme: light", ColorScheme::Light, ColorScheme::Light},
+      {"color-scheme: dark", ColorScheme::Dark, ColorScheme::Dark},
+  };
+  const std::string themed = ThemedDocumentUrl();
+  const std::string nested = DataUrl(Svg("", EmbedWithImage("e", themed, "")));
+  for (const Case& testCase : cases) {
+    const std::pair<std::string_view, std::string> sources[] = {
+        {"on the element", Svg("", EmbedWithImage("e", themed, testCase.style))},
+        {"inherited", Svg(testCase.style, EmbedWithImage("e", themed, ""))},
+        {"through a document in between", Svg("", EmbedWithImage("e", nested, testCase.style))},
+    };
+    for (const auto& [description, source] : sources) {
+      for (const auto& [preferred, expected] :
+           {std::pair(ColorScheme::Light, testCase.preferLight),
+            std::pair(ColorScheme::Dark, testCase.preferDark)}) {
+        SCOPED_TRACE(testing::Message()
+                     << "'" << testCase.style << "' " << description << ", the outer document is "
+                     << (preferred == ColorScheme::Dark ? "dark" : "light"));
+        SVGDocument document = Parse(source, preferred);
+        SVGDocument plain = Parse(Svg("", EmbedWithImage("e", PlainDocumentUrl(expected), "")));
+        editor::tests::CompareBitmapToBitmap(Render(document), Render(plain), "color_scheme_image",
+                                             editor::tests::PixelmatchIdentityParams());
+      }
+    }
+  }
 }
 
 TEST(SVGColorSchemeTests, ImagesOfOneFileHaveDifferentSchemes) {
-  ExpectPlacesWithDifferentSchemes(EmbedWithImage, "color_scheme_image_places");
+  const auto twoPlaces = [](std::string_view left, std::string_view leftStyle,
+                            std::string_view right, std::string_view rightStyle) {
+    return Svg("", EmbedWithImage("a", left, leftStyle) + "<g transform='translate(4 0)'>" +
+                       EmbedWithImage("b", right, rightStyle) + "</g>");
+  };
+  const std::string themed = ThemedDocumentUrl();
+  SVGDocument document =
+      Parse(twoPlaces(themed, "color-scheme: light", themed, "color-scheme: dark"));
+  Renderer renderer;
+  const auto expectDrawn = [&](ColorScheme left, ColorScheme right) {
+    SVGDocument plain = Parse(twoPlaces(PlainDocumentUrl(left), "", PlainDocumentUrl(right), ""));
+    const RendererBitmap expected = Render(plain);
+    for (const std::string_view draw : {"first draw", "second draw"}) {
+      SCOPED_TRACE(draw);
+      renderer.draw(document);
+      editor::tests::CompareBitmapToBitmap(renderer.takeSnapshot(), expected,
+                                           "color_scheme_image_places",
+                                           editor::tests::PixelmatchIdentityParams());
+    }
+  };
+  expectDrawn(ColorScheme::Light, ColorScheme::Dark);
+  EXPECT_THAT(LoadedDocuments(document), Eq(1u));
+
+  (void)document.querySelector("#a").value().setAttribute("style", "color-scheme: dark");
+  (void)document.querySelector("#b").value().setAttribute("style", "color-scheme: light");
+  expectDrawn(ColorScheme::Dark, ColorScheme::Light);
+
+  SVGDocument withoutSchemes = Parse(twoPlaces(themed, "", themed, ""));
+  (void)Render(withoutSchemes);
+  EXPECT_THAT(LoadedDocuments(withoutSchemes), Eq(1u));
+}
+
+// No browser passes the scheme of an <feImage> to its document, and the specification does not ask
+// for it.
+TEST(SVGColorSchemeTests, FeImageKeepsThePreferenceOfTheOuterDocument) {
+  if (!ActiveRendererSupportsFeature(RendererBackendFeature::FilterEffects)) {
+    GTEST_SKIP() << "the renderer has no filter effects";
+  }
+  const std::string themed = ThemedDocumentUrl();
+  for (const std::string_view style : {"color-scheme: light", "color-scheme: dark"}) {
+    for (const ColorScheme preferred : {ColorScheme::Light, ColorScheme::Dark}) {
+      SCOPED_TRACE(testing::Message() << style << ", the outer document is "
+                                      << (preferred == ColorScheme::Dark ? "dark" : "light"));
+      SVGDocument plain = Parse(Svg("", EmbedWithFeImage(PlainDocumentUrl(preferred), "")));
+      const RendererBitmap expected = Render(plain);
+      for (const std::string& source :
+           {Svg("", EmbedWithFeImage(themed, style)), Svg(style, EmbedWithFeImage(themed, ""))}) {
+        SVGDocument document = Parse(source, preferred);
+        editor::tests::CompareBitmapToBitmap(Render(document), expected, "color_scheme_fe_image",
+                                             editor::tests::PixelmatchIdentityParams());
+      }
+    }
+  }
 }
 
 }  // namespace

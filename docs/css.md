@@ -225,6 +225,12 @@ color, also if their own color scheme is different. A custom property keeps the 
 so `var()` uses the color scheme of the element that contains it. The initial value of `color` is
 `CanvasText`. The initial value of `fill` is always black.
 
+An SVG document in an `<image>` element prefers the used color scheme of that element, both for
+`color-scheme` and for `prefers-color-scheme`. If the `color-scheme` of the element contains neither
+`light` nor `dark`, the document has the same preference as the document that draws it. A document in
+an `<feImage>` element always has the preference of the document that draws it, as in browsers. The
+content of a `<use>` element inherits `color-scheme` like any other property.
+
 Donner does not paint a background for a dark color scheme. `light-dark()` is not supported.
 
 ## Conditional Rules
@@ -251,7 +257,8 @@ The size of the root `<svg>` element is never used, since a stylesheet can chang
 an image, by `<image>` or `<feImage>`, has the size of the image in user units as its viewport,
 whatever the resolution it is drawn at. This is the size of the box before `preserveAspectRatio`
 applies. An external document that a `<use>` element refers to has the viewport of the document that
-refers to it. Both use the media settings of the document that draws them.
+refers to it. Both use the media settings of the document that draws them, except that `color-scheme`
+on the `<image>` element can select the preferred color scheme.
 
 A query with an unknown part does not match, even inside `not`, and is reported with a warning.
 Math functions such as `calc()` are understood in lengths, integers and ratios, but not in
