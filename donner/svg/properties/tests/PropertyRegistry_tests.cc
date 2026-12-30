@@ -5232,11 +5232,11 @@ TEST(PropertyRegistry, ClipPropertyGrammar) {
   EXPECT_THAT(properties.clip.get()->left, Optional(LengthValueIs(8, Lengthd::Unit::Px)));
 
   const auto valid = properties.clip.get();
-  for (const char* invalid : {"none", "rect(1px, 2px, 3px)", "rect(1px, 2px, 3px, 4px, 5px)",
-                              "rect(1px, 2px 3px, 4px)", "rect(1px 2px, 3px, 4px)",
-                              "rect(1%, 2px, 3px, 4px)", "rect(1, 2px, 3px, 4px)",
-                              "rect(calc(1px + 2deg), 2px, 3px, 4px)", "inset(1px)", "auto extra",
-                              "rect(1px, 2px, 3px, 4px,)"}) {
+  for (const char* invalid :
+       {"none", "rect(1px, 2px, 3px)", "rect(1px, 2px, 3px, 4px, 5px)", "rect(1px, 2px 3px, 4px)",
+        "rect(1px 2px, 3px, 4px)", "rect(1%, 2px, 3px, 4px)", "rect(1, 2px, 3px, 4px)",
+        "rect(calc(1px + 2deg), 2px, 3px, 4px)", "inset(1px)", "auto extra",
+        "rect(1px, 2px, 3px, 4px,)"}) {
     SCOPED_TRACE(invalid);
     properties.parseStyle(std::string("clip: ") + invalid);
     EXPECT_EQ(properties.clip.get(), valid);

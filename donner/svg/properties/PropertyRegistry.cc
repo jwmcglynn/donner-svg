@@ -3248,11 +3248,8 @@ ParseResult<ClipRect> ParseClipRectFunction(const css::Function& fn) {
   if (!remaining.empty()) {
     return InvalidClip();
   }
-  return ClipRect{.isAuto = false,
-                  .top = sides[0],
-                  .right = sides[1],
-                  .bottom = sides[2],
-                  .left = sides[3]};
+  return ClipRect{
+      .isAuto = false, .top = sides[0], .right = sides[1], .bottom = sides[2], .left = sides[3]};
 }
 
 ParseResult<ClipRect> ParseClipRect(std::span<const css::ComponentValue> components) {
@@ -3263,11 +3260,14 @@ ParseResult<ClipRect> ParseClipRect(std::span<const css::ComponentValue> compone
     return ident->value.equalsLowercase("auto") ? ParseResult<ClipRect>(ClipRect{})
                                                 : ParseResult<ClipRect>(InvalidClip());
   }
-  const auto* fn = components.front().tryGet<css::Function>();
-  if (!fn || !fn->name.equalsLowercase("rect")) {
+  if (!components.front().is<css::Function>()) {
     return InvalidClip();
   }
-  return ParseClipRectFunction(*fn);
+  const css::Function& fn = components.front().get<css::Function>();
+  if (!fn.name.equalsLowercase("rect")) {
+    return InvalidClip();
+  }
+  return ParseClipRectFunction(fn);
 }
 
 std::optional<ParseDiagnostic> ApplyWhiteSpace(PropertyRegistry& registry,
