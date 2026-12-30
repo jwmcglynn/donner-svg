@@ -200,8 +200,32 @@ bazel run -c opt //donner/benchmarks:css_cascade_perf_bench -- --mode=style-edit
 The cascade does not implement `env()`, typed `attr()`, dynamic variable names such as
 `var(var(...))`, SMIL animation of custom properties, or the `revert-layer` keyword.
 
-System colors such as `CanvasText` always have the values of a light color scheme, also with a dark
-`prefers-color-scheme`. The `color-scheme` property is not supported.
+## Color Schemes
+
+System colors such as `Canvas` and `CanvasText` have a light and a dark value. The inherited
+`color-scheme` property selects between them. It is a CSS property only, not an attribute:
+
+| `color-scheme` | Used color scheme |
+| --- | --- |
+| `normal`, the initial value | Light |
+| `light dark`, in any order | The preferred one |
+| `light` or `dark` alone | That one |
+| Any other name | The name is kept and has no effect. A list without `light` and `dark` is light |
+
+`only` is accepted and has no effect. The preferred color scheme is the one that the
+`prefers-color-scheme` media feature matches, see \ref donner::svg::SVGDocument::setMediaSettings.
+So a document draws dark system colors only if it asks for them:
+
+```css
+:root { color-scheme: light dark; fill: CanvasText; }
+```
+
+A system color becomes a plain color on the element that declares it, and children inherit that
+color, also if their own color scheme is different. A custom property keeps the name of the color,
+so `var()` uses the color scheme of the element that contains it. The initial value of `color` is
+`CanvasText`. The initial value of `fill` is always black.
+
+Donner does not paint a background for a dark color scheme. `light-dark()` is not supported.
 
 ## Conditional Rules
 
