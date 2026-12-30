@@ -9173,6 +9173,47 @@ TEST_F(RendererRegressionTests, VectorEffectNonScalingStrokeChangesOutput) {
       << "vector-effect: non-scaling-stroke had no effect on the rendered output";
 }
 
+// The at-risk SVG 2 CR `vector-effect` values are deliberately excluded from rendering and pinned
+// to render identically to `none` under scale, rotation, and translation. A `non-scaling-stroke`
+// control on the same scene confirms that `vector-effect` is active on the tested element.
+TEST_F(RendererRegressionTests, VectorEffectAtRiskValuesRenderIdenticallyToNone) {
+  const auto renderWithEffect = [this](std::string_view effect) {
+    SVGDocument document = ParseSvg(
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"120\" height=\"80\">"
+        "<g transform=\"translate(60, 40) rotate(25) scale(2, 1.2)\">"
+        "<rect x=\"-15\" y=\"-10\" width=\"30\" height=\"20\" fill=\"#3366cc\" "
+        "stroke=\"#112233\" stroke-width=\"4\" vector-effect=\"" +
+        std::string(effect) +
+        "\"/>"
+        "</g></svg>");
+    return RenderDocumentWithActiveBackend(document);
+  };
+
+  const RendererBitmap baseline = renderWithEffect("none");
+  ASSERT_FALSE(baseline.empty());
+
+  const RendererBitmap nonScalingStroke = renderWithEffect("non-scaling-stroke");
+  ASSERT_FALSE(nonScalingStroke.empty());
+  const editor::tests::BitmapGoldenCompareParams countChanged{
+      .threshold = 0.0f,
+      .maxMismatchedPixels = std::numeric_limits<int>::max(),
+      .includeAntiAliasing = true,
+  };
+  int changedPixels = 0;
+  editor::tests::CompareBitmapToBitmap(nonScalingStroke, baseline, "vector_effect_at_risk_control",
+                                       countChanged, &changedPixels);
+  EXPECT_THAT(changedPixels, testing::Gt(0));
+
+  for (const std::string_view effect : {"non-scaling-size", "non-rotation", "fixed-position"}) {
+    SCOPED_TRACE(effect);
+    const RendererBitmap actual = renderWithEffect(effect);
+    ASSERT_FALSE(actual.empty());
+    editor::tests::CompareBitmapToBitmap(actual, baseline,
+                                         "vector_effect_fallback_" + std::string(effect),
+                                         editor::tests::PixelmatchIdentityParams());
+  }
+}
+
 // `vector-effect: non-scaling-stroke` must hold the authored width under a non-uniform CTM.
 // `scale(2, 1)` doubles a vertical stroke's device x extent while leaving a horizontal stroke's y
 // extent unchanged; a single area-average scale factor cannot satisfy both. Both strokes must

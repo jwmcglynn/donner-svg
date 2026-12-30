@@ -1792,9 +1792,9 @@ painting_properties	val:paint-order/markers stroke fill	conformant-untested	low	
 painting_properties	val:paint-order/invalid-or-duplicate	conformant	-	-	yes
 painting_properties	val:vector-effect/none	conformant	-	-	yes
 painting_properties	val:vector-effect/non-scaling-stroke	partial	low	M	yes
-painting_properties	val:vector-effect/non-scaling-size	missing	low	M	yes
-painting_properties	val:vector-effect/non-rotation	missing	low	M	yes
-painting_properties	val:vector-effect/fixed-position	missing	low	M	yes
+painting_properties	val:vector-effect/non-scaling-size	not-applicable	-	-	yes
+painting_properties	val:vector-effect/non-rotation	not-applicable	-	-	yes
+painting_properties	val:vector-effect/fixed-position	not-applicable	-	-	yes
 painting_properties	val:vector-effect/viewport-and-screen-modifiers	not-applicable	-	-	no
 painting_properties	val:vector-effect/multiple-values	spec-ambiguity	low	-	yes
 painting_properties	val:shape-rendering/auto	conformant	-	-	yes
@@ -3848,9 +3848,9 @@ transforms_coordinates	feat:svg2/coords-context-marker-markerUnits	not-applicabl
 transforms_coordinates	prop:vector-effect	partial	low	M	yes
 transforms_coordinates	val:vector-effect/none	conformant	-	-	yes
 transforms_coordinates	val:vector-effect/non-scaling-stroke	conformant	-	-	yes
-transforms_coordinates	val:vector-effect/non-scaling-size	partial	low	M	yes
-transforms_coordinates	val:vector-effect/non-rotation	partial	low	M	yes
-transforms_coordinates	val:vector-effect/fixed-position	partial	low	M	yes
+transforms_coordinates	val:vector-effect/non-scaling-size	not-applicable	-	-	yes
+transforms_coordinates	val:vector-effect/non-rotation	not-applicable	-	-	yes
+transforms_coordinates	val:vector-effect/fixed-position	not-applicable	-	-	yes
 transforms_coordinates	feat:svg2/coords-vector-effect-combinations	spec-ambiguity	low	-	no
 transforms_coordinates	feat:svg2/coords-vector-effect-host-space	conformant	-	-	yes
 transforms_coordinates	feat:svg2/coords-vector-effect-nested-viewport-keywords	spec-ambiguity	low	-	no
