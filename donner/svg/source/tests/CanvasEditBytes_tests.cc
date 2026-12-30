@@ -21,6 +21,7 @@
 #include "donner/base/xml/XMLNode.h"
 #include "donner/svg/SVGDocument.h"
 #include "donner/svg/SVGElement.h"
+#include "donner/svg/SVGTextElement.h"
 #include "donner/svg/source/SourceView.h"
 #include "donner/svg/source/tests/SourceViewTestUtils.h"
 
@@ -474,6 +475,11 @@ INSTANTIATE_TEST_SUITE_P(
                                 [](SVGDocument& document) {
                                   return Find(document, "text").setTextContent("bad\x01");
                                 }},
+                    RefusedCase{
+                        "AppendedText",
+                        [](SVGDocument& document) {
+                          return Find(document, "text").cast<SVGTextElement>().appendText("a\vb");
+                        }},
                     RefusedCase{"InsertedText",
                                 [](SVGDocument& document) {
                                   SVGElement text = NewElement(document, "text");
