@@ -5008,7 +5008,7 @@ bool StepFirstLetterCandidateAfterLetter(char32_t cp, FirstLetterCandidateState&
 
 bool StepFirstLetterCandidateCodepoint(char32_t cp, bool preservesNewlines,
                                        FirstLetterCandidateState& state) {
-  if (preservesNewlines && (cp == U'\n' || cp == U'\r')) {
+  if (ForcedBreakControl(cp) != 0 || (preservesNewlines && (cp == U'\n' || cp == U'\r'))) {
     state.done = true;
     return false;
   }
