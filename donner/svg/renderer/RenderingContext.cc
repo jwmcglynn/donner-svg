@@ -3474,15 +3474,14 @@ bool ClipFillContainsPoint(const Path& path, FillRule fillRule, const Vector2d& 
   }
   // INVARIANT: On an edge, HasFillAtPoint compares the segments of the path in pairs, up to a limit
   // of about 4 million for each path. A curve can have several segments, so assume 16 for each
-  // command. The search for the intersections of curves does about 100,000 steps at most, however
-  // few there are.
+  // command. Even two curves can have up to 2048 intersections, which it compares with each other.
   constexpr std::size_t kMaximumSegments = 2048;
-  constexpr std::size_t kCurveSearchSteps = 128 * 1024;
+  constexpr std::size_t kCurveIntersectionWork = 512 * 1024;
   const std::size_t segments = std::min(16 * path.commands().size(), kMaximumSegments);
   const bool hasCurves = std::ranges::any_of(path.commands(), [](const Path::Command& command) {
     return command.verb == Path::Verb::QuadTo || command.verb == Path::Verb::CurveTo;
   });
-  const std::size_t work = std::max(segments * segments, hasCurves ? kCurveSearchSteps : 0);
+  const std::size_t work = std::max(segments * segments, hasCurves ? kCurveIntersectionWork : 0);
   return budget.spend(budget.segmentPairs, work) && HasFillAtPoint(path, fillRule, point);
 }
 
