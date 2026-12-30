@@ -438,6 +438,17 @@ TEST(ExternalPaintServerTests, FollowsTheMediaSettingsOfTheHost) {
   }
 }
 
+/// The system colors of a gradient follow the preference without a media query in its file.
+TEST(ExternalPaintServerTests, SystemColorsFollowThePreferenceOfTheHost) {
+  const std::string file =
+      "<g style=\"color-scheme: light dark\">" + Linear("canvas", "canvas") + "</g>";
+  const std::string rect = "<rect width=\"32\" height=\"32\" fill=\"";
+  SVGDocument document = Parse(Host(rect + PaintUrl(file) + "\"/>"));
+  ExpectDraws(document, Linear("#ffffff", "#ffffff") + rect + "url(#g)\"/>", "light");
+  document.setMediaSettings(css::MediaSettings{.colorScheme = css::ColorScheme::Dark});
+  ExpectDraws(document, Linear("#121212", "#121212") + rect + "url(#g)\"/>", "dark");
+}
+
 /// An image of the same URL evaluates its media queries for its own size.
 TEST(ExternalPaintServerTests, IsIndependentOfAnImageOfTheSameUrl) {
   const std::string url =
