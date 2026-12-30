@@ -1325,6 +1325,10 @@ void Renderer::popFilterLayer() {
   impl_->popFilterLayer();
 }
 
+bool Renderer::supportsFilterLayers() const {
+  return impl_->supportsFilterLayers();
+}
+
 void Renderer::pushMask(const std::optional<Box2d>& maskBounds) {
   impl_->pushMask(maskBounds);
 }

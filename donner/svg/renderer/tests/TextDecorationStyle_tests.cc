@@ -734,6 +734,20 @@ TEST(TextUnderlineOffsetAndPosition, VerticalRightSwapsOverlineToOppositeSide) {
       "vertical_right_swaps_overline", editor::tests::PixelmatchIdentityParams());
 }
 
+TEST(TextUnderlineOffsetAndPosition, VerticalRightDoubleUnderlineExpandsOutward) {
+  editor::tests::CompareBitmapToBitmap(
+      RenderDecorationScene(
+          "<text x='50' y='20' font-size='20' fill='red' "
+          "style='writing-mode:sideways-rl;text-decoration:underline double;"
+          "text-decoration-thickness:2px;text-underline-position:right'>XX</text>"),
+      RenderDecorationScene("<g transform='matrix(0 1 -1 0 50 20)'>"
+                            "<rect x='0' y='-18' width='20' height='2' fill='red'/>"
+                            "<rect x='0' y='-22' width='20' height='2' fill='red'/>"
+                            "<rect x='0' y='-2' width='1' height='2' fill='red'/>"
+                            "<rect x='10' y='-2' width='1' height='2' fill='red'/></g>"),
+      "vertical_right_double_underline", editor::tests::PixelmatchIdentityParams());
+}
+
 TEST(TextEmphasis, UnicodeCategoriesAndLigatureUnits) {
   auto doc = DecorationDocument("<text font-size='20'>X</text>");
   auto& engine = doc.registry().ctx().get<TextEngine>();
@@ -787,6 +801,22 @@ TEST(TextEmphasis, UnicodeCategoriesAndLigatureUnits) {
                         [&](const Path& p) { marks.push_back(p); });
   ASSERT_THAT(marks, testing::SizeIs(1));
   EXPECT_THAT(centerX(marks[0]), testing::DoubleNear(10.0, 0.5));
+
+  // Multi-glyph single grapheme (Devanagari U+0915 U+093F) emits one centered mark in either order.
+  for (const bool reversed : {false, true}) {
+    marks.clear();
+    work = Path::kMaximumGeometryQueryWork;
+    const TextGlyph first{
+        .glyphIndex = 3, .xPosition = 0, .yPosition = 40, .xAdvance = 6, .cluster = 0};
+    const TextGlyph second{
+        .glyphIndex = 3, .xPosition = 6, .yPosition = 40, .xAdvance = 8, .cluster = 0};
+    run.glyphs =
+        reversed ? std::vector<TextGlyph>{second, first} : std::vector<TextGlyph>{first, second};
+    EmitTextEmphasisPaths(run, emp, "\xE0\xA4\x95\xE0\xA4\xBF", 20.0f, engine, work,
+                          [&](const Path& p) { marks.push_back(p); });
+    ASSERT_THAT(marks, testing::SizeIs(1));
+    EXPECT_THAT(centerX(marks[0]), testing::DoubleNear(7.0, 0.5));
+  }
 }
 
 TEST(TextEmphasis, PaintsBeneathLineThrough) {
@@ -837,6 +867,21 @@ TEST(TextShadow, SupportsViewportAndChUnits) {
       RenderDecorationScene("<text x='10' y='20' font-size='20' fill='red' "
                             "style='text-shadow:calc(1ch) 0 0 blue'>XX</text>"),
       "text_shadow_ch_matches_calc", editor::tests::PixelmatchIdentityParams());
+}
+
+TEST(TextShadow, AncestorLargeDecorationDoesNotClipShadow) {
+  editor::tests::CompareBitmapToBitmap(
+      RenderDecorationScene(
+          "<text x='10' y='20' font-size='10' fill='red'>"
+          "<tspan font-size='200' style='text-decoration:underline;text-decoration-thickness:2px'>"
+          "<tspan font-size='10' style='text-shadow:4px 5px 0 blue'>XX</tspan></tspan></text>"),
+      RenderDecorationScene("<rect x='14' y='44' width='20' height='2' fill='blue'/>"
+                            "<rect x='14' y='23' width='1' height='2' fill='blue'/>"
+                            "<rect x='24' y='23' width='1' height='2' fill='blue'/>"
+                            "<rect x='10' y='39' width='20' height='2' fill='red'/>"
+                            "<rect x='10' y='18' width='1' height='2' fill='red'/>"
+                            "<rect x='20' y='18' width='1' height='2' fill='red'/>"),
+      "text_shadow_large_ancestor_decoration", editor::tests::PixelmatchIdentityParams());
 }
 
 }  // namespace

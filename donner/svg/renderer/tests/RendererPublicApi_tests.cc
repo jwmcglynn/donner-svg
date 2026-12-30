@@ -13829,5 +13829,18 @@ TEST(RendererPublicApiTest, RenderElementBoundsWorkIsLinearInEffectOwningTextSpa
   EXPECT_THAT(ElementBoundsVisitsForClippedSpans(128), testing::Eq(4 * visitsFor32));
 }
 
+TEST(RendererPublicApiTest, SupportsFilterLayersMatchesBackendFilterExecution) {
+  Renderer renderer;
+  const bool expected = renderer.supportsFilterLayers();
+  SVGDocument document = ParseDocument(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="4" height="4">
+      <defs><filter id="f"><feFlood flood-color="red"/></filter></defs>
+      <rect width="4" height="4" fill="transparent" filter="url(#f)"/>
+    </svg>)svg");
+  renderer.draw(document);
+  const std::array<uint8_t, 4> pixel = PixelAt(NormalizeSnapshot(renderer.takeSnapshot()), 2, 2);
+  EXPECT_EQ(pixel == (std::array<uint8_t, 4>{255, 0, 0, 255}), expected);
+}
+
 }  // namespace
 }  // namespace donner::svg

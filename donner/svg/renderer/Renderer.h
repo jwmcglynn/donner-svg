@@ -279,6 +279,9 @@ public:
   /// Pops the most recent filter layer.
   void popFilterLayer() override;
 
+  /// Returns true when \ref pushFilterLayer executes filter graphs rather than acting as a no-op.
+  [[nodiscard]] bool supportsFilterLayers() const override;
+
   /**
    * Begins mask rendering.
    *

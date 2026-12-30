@@ -4447,27 +4447,36 @@ struct ShadowPadding {
   bool hasEmphasis = false;
 };
 
+double DecorationOriginReach(const components::TextDecorationOrigin& origin, double spanFontSize) {
+  const double originFontSize =
+      origin.font ? std::max(0.0, static_cast<double>(origin.font->usedSizePx)) : spanFontSize;
+  const double strokeExtra =
+      std::max(0.0, std::isfinite(origin.strokeWidth) ? origin.strokeWidth : 0.0);
+  const double thickness = origin.thickness.kind == TextDecorationThickness::Kind::Length &&
+                                   std::isfinite(origin.thickness.value.value)
+                               ? std::abs(origin.thickness.value.value)
+                               : originFontSize * 0.2;
+  const double offset = origin.underlineOffset.kind == TextUnderlineOffset::Kind::Length &&
+                                std::isfinite(origin.underlineOffset.value.value)
+                            ? std::abs(origin.underlineOffset.value.value)
+                            : 0.0;
+  const double underExtra =
+      hasFlag(origin.underlinePosition, TextUnderlinePosition::Under) ? originFontSize * 0.3 : 0.0;
+  const double styleExtra =
+      origin.style == TextDecorationStyle::Double || origin.style == TextDecorationStyle::Wavy
+          ? thickness * 3.0
+          : thickness * 1.5;
+  return originFontSize + offset + underExtra + styleExtra + strokeExtra;
+}
+
 void AccumulateDecorationReach(const components::ComputedTextComponent::TextSpan& span,
                                double spanFontSize, ShadowPadding& pad) {
   if (!span.decorations) {
     return;
   }
   for (const components::TextDecorationOrigin& origin : span.decorations->origins()) {
-    const double thickness = origin.thickness.kind == TextDecorationThickness::Kind::Length &&
-                                     std::isfinite(origin.thickness.value.value)
-                                 ? std::abs(origin.thickness.value.value)
-                                 : spanFontSize * 0.2;
-    const double offset = origin.underlineOffset.kind == TextUnderlineOffset::Kind::Length &&
-                                  std::isfinite(origin.underlineOffset.value.value)
-                              ? std::abs(origin.underlineOffset.value.value)
-                              : 0.0;
-    const double underExtra =
-        hasFlag(origin.underlinePosition, TextUnderlinePosition::Under) ? spanFontSize * 0.3 : 0.0;
-    const double styleExtra =
-        origin.style == TextDecorationStyle::Double || origin.style == TextDecorationStyle::Wavy
-            ? thickness * 3.0
-            : thickness * 1.5;
-    pad.maxDecorationReach = std::max(pad.maxDecorationReach, offset + underExtra + styleExtra);
+    pad.maxDecorationReach =
+        std::max(pad.maxDecorationReach, DecorationOriginReach(origin, spanFontSize));
   }
 }
 

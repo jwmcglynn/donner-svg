@@ -487,15 +487,13 @@ bool ChargeDecorationWork(std::size_t points, std::size_t& remainingWork) {
   return true;
 }
 
-/// Two bands of thickness `width` with a gap of `width`: the second lies away from the text, and a
-/// line-through straddles its solid position.
+/// Two bands of thickness `width` with a gap of `width`: the second lies along
+/// `outwardSign` away from the text, and a line-through straddles its solid position.
 bool AppendDoubleDecoration(PathBuilder& builder, TextDecoration line, double left, double top,
-                            double right, double width) {
+                            double right, double width, double outwardSign) {
   double first = top;
-  double second = top + 2 * width;
-  if (line == TextDecoration::Overline) {
-    second = top - 2 * width;
-  } else if (line == TextDecoration::LineThrough) {
+  double second = top + outwardSign * 2 * width;
+  if (line == TextDecoration::LineThrough) {
     first = top - width;
     second = top + width;
   }
@@ -558,7 +556,8 @@ bool AppendWavyDecoration(PathBuilder& builder, double left, double top, double 
  * \ref TextDecorationStyle.
  */
 bool AppendStyledDecoration(PathBuilder& builder, TextDecorationStyle style, TextDecoration line,
-                            double left, double top, double right, double width) {
+                            double left, double top, double right, double width,
+                            double doubleOutwardSign) {
   const std::array<double, 4> extents = {left, right, top - 2 * width, top + 3 * width};
   if (StyledDecorationPoints(style, right - left, width) == 0 ||
       !std::all_of(extents.begin(), extents.end(), ValidDecorationCoordinate)) {
@@ -569,7 +568,7 @@ bool AppendStyledDecoration(PathBuilder& builder, TextDecorationStyle style, Tex
     case TextDecorationStyle::Solid:
       return AppendDecorationRect(builder, left, top, right, top + width);
     case TextDecorationStyle::Double:
-      return AppendDoubleDecoration(builder, line, left, top, right, width);
+      return AppendDoubleDecoration(builder, line, left, top, right, width, doubleOutwardSign);
     case TextDecorationStyle::Dashed:
       return AppendDashedDecoration(builder, left, top, right, width, count);
     case TextDecorationStyle::Dotted:
@@ -687,6 +686,21 @@ double ResolveOverlineOffset(const DecorationBand& band, double width) {
   return ResolveVerticalBandSide(!underlinePositiveSide, band.ascent, band.descent, width, 0.0);
 }
 
+double ResolveDoubleOutwardSign(const DecorationBand& band) {
+  if (band.line == TextDecoration::LineThrough) {
+    return 0.0;
+  }
+  if (!isVertical(band.writingMode) || !hasFlag(band.underlinePosition, kVerticalUnderlineFlags)) {
+    return band.line == TextDecoration::Overline ? -1.0 : 1.0;
+  }
+  const bool sideLeft = VerticalUnderlineSideLeft(band.underlinePosition, band.writingMode);
+  const bool underlinePositiveSide =
+      band.writingMode == WritingMode::SidewaysLr ? !sideLeft : sideLeft;
+  const bool bandPositiveSide =
+      band.line == TextDecoration::Underline ? underlinePositiveSide : !underlinePositiveSide;
+  return bandPositiveSide ? 1.0 : -1.0;
+}
+
 std::pair<double, double> ResolveDecorationBand(const DecorationBand& band,
                                                 const Transform2d& deviceFromSegment) {
   const double baselineLength = std::hypot(deviceFromSegment.data[0], deviceFromSegment.data[1]);
@@ -743,7 +757,8 @@ void EmitVerticalPathDecoration(const TextRun& run, const DecorationBand& band, 
       return;
     }
     PathBuilder builder(points);
-    if (!AppendStyledDecoration(builder, band.style, band.line, 0, top, length, width)) {
+    if (!AppendStyledDecoration(builder, band.style, band.line, 0, top, length, width,
+                                ResolveDoubleOutwardSign(band))) {
       continue;
     }
     const Path path = builder.build().transformed(localFromSegment);
@@ -779,7 +794,8 @@ void EmitRotatedDecoration(const TextRun& run, const DecorationBand& band,
       return;
     }
     PathBuilder builder(points);
-    if (!AppendStyledDecoration(builder, band.style, band.line, 0, top, length, width)) {
+    if (!AppendStyledDecoration(builder, band.style, band.line, 0, top, length, width,
+                                ResolveDoubleOutwardSign(band))) {
       continue;
     }
     const Path path = builder.build().transformed(localFromSegment);
@@ -942,7 +958,8 @@ void EmitVerticalSegment(const DecorationBand& band, WritingMode mode, double le
     return;
   }
   PathBuilder builder(points);
-  if (!AppendStyledDecoration(builder, band.style, band.line, 0, top, length, width)) {
+  if (!AppendStyledDecoration(builder, band.style, band.line, 0, top, length, width,
+                              ResolveDoubleOutwardSign(band))) {
     return;
   }
   const Path path = builder.build().transformed(localFromBand);
@@ -1041,8 +1058,8 @@ void EmitStraightDecoration(const TextRun& run, const DecorationBand& band, doub
   }
   PathBuilder builder(budget.points());
   ForEachStraightSegment(run, *visual, [&](double left, double baseline, double right) {
-    (void)AppendStyledDecoration(builder, band.style, band.line, left, baseline + top, right,
-                                 width);
+    (void)AppendStyledDecoration(builder, band.style, band.line, left, baseline + top, right, width,
+                                 ResolveDoubleOutwardSign(band));
   });
   if (!builder.empty()) {
     emit(builder.build());
@@ -1503,9 +1520,111 @@ Path BuildEmphasisMarkPath(const TextEmphasisStyle& style, bool vertical, double
 struct ClusterSpanInfo {
   uint32_t cluster = 0;
   std::size_t glyphCount = 0;
+  bool singleGrapheme = false;
+  char32_t firstCodepoint = U'x';
+  bool hasCombined = false;
+  bool emitted = false;
+  double minStart = 0.0;
+  double maxEnd = 0.0;
+  TextGlyph combinedGlyph;
 };
 
-std::vector<ClusterSpanInfo> CollectSortedClusterInfo(const TextRun& run, std::size_t textSize) {
+bool IsEmphasisGlyphVisible(const TextGlyph& glyph, bool vertical, bool onPath) {
+  return vertical && !onPath ? (glyph.glyphIndex != 0 && glyph.yAdvance != 0.0)
+                             : DecorationGlyphVisible(glyph);
+}
+
+std::optional<std::size_t> FindClusterSpanIndex(uint32_t cluster,
+                                                std::span<const ClusterSpanInfo> clusterInfo) {
+  const auto cur = std::lower_bound(
+      clusterInfo.begin(), clusterInfo.end(), cluster,
+      [](const ClusterSpanInfo& entry, uint32_t value) { return entry.cluster < value; });
+  if (cur == clusterInfo.end() || cur->cluster != cluster) {
+    return std::nullopt;
+  }
+  return static_cast<std::size_t>(cur - clusterInfo.begin());
+}
+
+std::vector<char32_t> SegmentGraphemeStarts(std::string_view slice) {
+  std::vector<char32_t> units;
+  GraphemeBreaker breaker;
+  while (!slice.empty()) {
+    const auto [codepoint, byteCount] = Utf8::NextCodepoint(slice);
+    if (byteCount <= 0) {
+      break;
+    }
+    slice.remove_prefix(static_cast<std::size_t>(byteCount));
+    if (breaker.breakBefore(codepoint)) {
+      units.push_back(codepoint);
+    }
+  }
+  return units;
+}
+
+void MergeGlyphIntoCluster(ClusterSpanInfo& entry, const TextGlyph& glyph, bool vertical,
+                           bool onPath) {
+  if (!entry.hasCombined) {
+    entry.hasCombined = true;
+    entry.combinedGlyph = glyph;
+    if (vertical && !onPath) {
+      const double inlineOffset = glyph.verticalInlineOffset.value_or(glyph.verticalOriginOffset);
+      entry.minStart = glyph.yPosition - inlineOffset;
+      entry.maxEnd = entry.minStart + glyph.yAdvance;
+    } else if (!vertical) {
+      entry.minStart = glyph.xPosition;
+      entry.maxEnd = glyph.xPosition + glyph.xAdvance;
+    }
+    return;
+  }
+  if (vertical && !onPath) {
+    const double inlineOffset = glyph.verticalInlineOffset.value_or(glyph.verticalOriginOffset);
+    const double start = glyph.yPosition - inlineOffset;
+    entry.minStart = std::min(entry.minStart, start);
+    entry.maxEnd = std::max(entry.maxEnd, start + glyph.yAdvance);
+    const double baseOffset =
+        entry.combinedGlyph.verticalInlineOffset.value_or(entry.combinedGlyph.verticalOriginOffset);
+    entry.combinedGlyph.yPosition = entry.minStart + baseOffset;
+    entry.combinedGlyph.yAdvance = entry.maxEnd - entry.minStart;
+  } else if (vertical) {
+    entry.combinedGlyph.xAdvance += glyph.xAdvance;
+  } else {
+    entry.minStart = std::min(entry.minStart, glyph.xPosition);
+    entry.maxEnd = std::max(entry.maxEnd, glyph.xPosition + glyph.xAdvance);
+    entry.combinedGlyph.xPosition = entry.minStart;
+    entry.combinedGlyph.xAdvance = entry.maxEnd - entry.minStart;
+  }
+}
+
+void PopulateClusterAggregates(const TextRun& run, std::string_view spanText,
+                               std::vector<ClusterSpanInfo>& info) {
+  const bool vertical = isVertical(run.writingMode);
+  for (std::size_t i = 0; i + 1 < info.size(); ++i) {
+    ClusterSpanInfo& entry = info[i];
+    if (entry.glyphCount <= 1) {
+      continue;
+    }
+    const std::size_t endOffset = std::min<std::size_t>(info[i + 1].cluster, spanText.size());
+    const std::vector<char32_t> units =
+        SegmentGraphemeStarts(spanText.substr(entry.cluster, endOffset - entry.cluster));
+    if (units.size() == 1) {
+      entry.singleGrapheme = true;
+      entry.firstCodepoint = units.front();
+    }
+  }
+  for (const TextGlyph& glyph : run.glyphs) {
+    if (!IsEmphasisGlyphVisible(glyph, vertical, run.onPath)) {
+      continue;
+    }
+    const auto idx = FindClusterSpanIndex(glyph.cluster, info);
+    if (idx && info[*idx].singleGrapheme) {
+      MergeGlyphIntoCluster(info[*idx], glyph, vertical, run.onPath);
+    }
+  }
+}
+
+std::vector<ClusterSpanInfo> CollectSortedClusterInfo(const TextRun& run,
+                                                      std::string_view spanText) {
+  const std::size_t textSize = spanText.size();
   std::vector<uint32_t> clusters;
   clusters.reserve(run.glyphs.size());
   for (const TextGlyph& glyph : run.glyphs) {
@@ -1520,25 +1639,25 @@ std::vector<ClusterSpanInfo> CollectSortedClusterInfo(const TextRun& run, std::s
     if (!info.empty() && info.back().cluster == cluster) {
       ++info.back().glyphCount;
     } else {
-      info.push_back({cluster, 1});
+      info.push_back({.cluster = cluster, .glyphCount = 1});
     }
   }
-  info.push_back({static_cast<uint32_t>(textSize), 0});
+  info.push_back({.cluster = static_cast<uint32_t>(textSize), .glyphCount = 0});
+  PopulateClusterAggregates(run, spanText, info);
   return info;
 }
 
 std::pair<std::size_t, std::size_t> FindClusterSpanRange(
     uint32_t cluster, std::size_t textSize, std::span<const ClusterSpanInfo> clusterInfo) {
-  const auto cur = std::lower_bound(
-      clusterInfo.begin(), clusterInfo.end(), cluster,
-      [](const ClusterSpanInfo& entry, uint32_t value) { return entry.cluster < value; });
-  if (cur == clusterInfo.end() || cur->cluster != cluster) {
+  const auto idx = FindClusterSpanIndex(cluster, clusterInfo);
+  if (!idx) {
     return {textSize, 1};
   }
-  const auto next = cur + 1;
-  const std::size_t endOffset =
-      next != clusterInfo.end() ? std::min<std::size_t>(next->cluster, textSize) : textSize;
-  return {endOffset, cur->glyphCount};
+  const auto& cur = clusterInfo[*idx];
+  const std::size_t endOffset = *idx + 1 < clusterInfo.size()
+                                    ? std::min<std::size_t>(clusterInfo[*idx + 1].cluster, textSize)
+                                    : textSize;
+  return {endOffset, cur.glyphCount};
 }
 
 std::vector<char32_t> EmphasisUnitsForGlyph(const TextGlyph& glyph, std::string_view spanText,
@@ -1548,19 +1667,8 @@ std::vector<char32_t> EmphasisUnitsForGlyph(const TextGlyph& glyph, std::string_
   }
   const auto [endOffset, glyphCount] =
       FindClusterSpanRange(glyph.cluster, spanText.size(), clusterInfo);
-  std::vector<char32_t> units;
-  GraphemeBreaker breaker;
-  std::string_view slice = spanText.substr(glyph.cluster, endOffset - glyph.cluster);
-  while (!slice.empty()) {
-    const auto [codepoint, byteCount] = Utf8::NextCodepoint(slice);
-    if (byteCount <= 0) {
-      break;
-    }
-    slice.remove_prefix(static_cast<std::size_t>(byteCount));
-    if (breaker.breakBefore(codepoint)) {
-      units.push_back(codepoint);
-    }
-  }
+  std::vector<char32_t> units =
+      SegmentGraphemeStarts(spanText.substr(glyph.cluster, endOffset - glyph.cluster));
   // INVARIANT: Keep 1 mark per glyph when shaping splits one source character into multiple glyphs.
   if (units.size() > 1 && glyphCount > 1) {
     units.resize(1);
@@ -1627,13 +1735,8 @@ struct EmphasisPlacementContext {
   double halfEm = 0.0;
   double markSize = 0.0;
   std::string_view spanText;
-  std::span<const ClusterSpanInfo> clusterInfo;
+  std::span<ClusterSpanInfo> clusterInfo;
 };
-
-bool IsEmphasisGlyphVisible(const TextGlyph& glyph, bool vertical, bool onPath) {
-  return vertical && !onPath ? (glyph.glyphIndex != 0 && glyph.yAdvance != 0.0)
-                             : DecorationGlyphVisible(glyph);
-}
 
 void EmitValidEmphasisMark(const Path& mark, const Transform2d& localFromMark,
                            const std::function<void(const Path&)>& emit) {
@@ -1645,13 +1748,9 @@ void EmitValidEmphasisMark(const Path& mark, const Transform2d& localFromMark,
   }
 }
 
-bool EmitEmphasisUnitsForGlyph(const TextGlyph& glyph, const EmphasisPlacementContext& ctx,
-                               std::size_t& remainingWork,
-                               const std::function<void(const Path&)>& emit) {
-  if (!IsEmphasisGlyphVisible(glyph, ctx.vertical, ctx.onPath)) {
-    return true;
-  }
-  const std::vector<char32_t> units = EmphasisUnitsForGlyph(glyph, ctx.spanText, ctx.clusterInfo);
+bool EmitUnitMarkList(const TextGlyph& glyph, std::span<const char32_t> units,
+                      const EmphasisPlacementContext& ctx, std::size_t& remainingWork,
+                      const std::function<void(const Path&)>& emit) {
   for (std::size_t unitIndex = 0; unitIndex < units.size(); ++unitIndex) {
     if (!ctx.spanText.empty() && ShouldSkipEmphasisCodepoint(units[unitIndex])) {
       continue;
@@ -1674,6 +1773,28 @@ bool EmitEmphasisUnitsForGlyph(const TextGlyph& glyph, const EmphasisPlacementCo
   return true;
 }
 
+bool EmitEmphasisUnitsForGlyph(const TextGlyph& glyph, const EmphasisPlacementContext& ctx,
+                               std::size_t& remainingWork,
+                               const std::function<void(const Path&)>& emit) {
+  if (!IsEmphasisGlyphVisible(glyph, ctx.vertical, ctx.onPath)) {
+    return true;
+  }
+  if (!ctx.spanText.empty()) {
+    if (const auto idx = FindClusterSpanIndex(glyph.cluster, ctx.clusterInfo);
+        idx && ctx.clusterInfo[*idx].singleGrapheme) {
+      ClusterSpanInfo& entry = ctx.clusterInfo[*idx];
+      if (entry.emitted) {
+        return true;
+      }
+      entry.emitted = true;
+      const std::array<char32_t, 1> singleUnit{entry.firstCodepoint};
+      return EmitUnitMarkList(entry.combinedGlyph, singleUnit, ctx, remainingWork, emit);
+    }
+  }
+  const std::vector<char32_t> units = EmphasisUnitsForGlyph(glyph, ctx.spanText, ctx.clusterInfo);
+  return EmitUnitMarkList(glyph, units, ctx, remainingWork, emit);
+}
+
 }  // namespace
 
 void EmitTextEmphasisPaths(const TextRun& run, const components::ResolvedTextEmphasis& emphasis,
@@ -1693,9 +1814,8 @@ void EmitTextEmphasisPaths(const TextRun& run, const components::ResolvedTextEmp
   const auto vMetrics = engine.fontVMetrics(run.font);
   const double ascent = static_cast<double>(vMetrics.ascent) * scale;
   const double descent = static_cast<double>(vMetrics.descent) * scale;
-  const std::vector<ClusterSpanInfo> clusterInfo =
-      spanText.empty() ? std::vector<ClusterSpanInfo>{}
-                       : CollectSortedClusterInfo(run, spanText.size());
+  std::vector<ClusterSpanInfo> clusterInfo =
+      spanText.empty() ? std::vector<ClusterSpanInfo>{} : CollectSortedClusterInfo(run, spanText);
   const EmphasisPlacementContext ctx{
       .mark = &mark,
       .markPoints = std::max<std::size_t>(1, mark.points().size()),
