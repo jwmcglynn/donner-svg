@@ -18549,6 +18549,15 @@ TEST_F(RendererRegressionTests, MaskWithARotatedBoxThatCannotBeDrawnDoesNotShowW
          const ImageResource black{{0, 0, 0, 255}, 1, 1};
          renderer.drawImage(black, ImageParams{.targetRect = box});
        }},
+      {"clip_rect",
+       [](RendererInterface& renderer, const Box2d& box) {
+         ResolvedClip clip;
+         clip.clipRect = box;
+         renderer.pushClip(clip);
+         renderer.setTransform(Transform2d());
+         renderer.drawRect(Box2d::FromXYWH(0.0, 0.0, 64.0, 64.0), StrokeParams{});
+         renderer.popClip();
+       }},
   };
   const Box2d surface = Box2d::FromXYWH(0.0, 0.0, 64.0, 64.0);
   for (const CornerRotation& rotation : kCornerRotations) {
