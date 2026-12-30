@@ -376,31 +376,37 @@ void PaintSystem::initializeComputedPattern(EntityHandle handle,
 
   Registry& registry = *handle.registry();
 
-  //
-  // 1. Inherit attributes following the `href` attribute inheritance chain.
-  //
   const std::vector<Entity> inheritanceChain = getInheritanceChain(handle, warningSink);
   for (auto it = inheritanceChain.rbegin(); it != inheritanceChain.rend(); ++it) {
     ApplyPatternAttributes(EntityHandle(registry, *it), computedPattern);
   }
   InheritPaintTransform(handle, inheritanceChain);
 
-  //
-  // 2. Resolve the pattern size attributes
-  //
   const auto& style = handle.get<ComputedStyleComponent>();
 
-  // If patternUnits are objectBoundingBox, we want to evaluate percentages to [0, 1]. Otherwise
-  // evaluate to userUnits.
+  // SPEC: SVG 2 section 14.3.1 (Attributes of pattern): with `objectBoundingBox`, the lengths and
+  // percentages are fractions of the bounding box.
   const Box2d tileViewBox = (computedPattern.patternUnits == PatternUnits::ObjectBoundingBox)
                                 ? Box2d(Vector2d(), Vector2d(1.0, 1.0))
                                 : LayoutSystem().getViewBoxAround(handle);
 
   const FontMetrics patternFontMetrics =
       LayoutSystem::resolveFontMetrics(registry, handle.entity(), tileViewBox);
-  computedPattern.tileRect = LayoutSystem().computeSizeProperties(
-      handle, computedPattern.sizeProperties, style.properties()->unparsedProperties, tileViewBox,
-      patternFontMetrics, warningSink);
+  const auto computeTile = [&](const SizedElementProperties& sizeProperties,
+                               ParseWarningSink& sink) {
+    return LayoutSystem().computeSizeProperties(handle, sizeProperties,
+                                                style.properties()->unparsedProperties, tileViewBox,
+                                                patternFontMetrics, sink);
+  };
+  const auto hasArea = [](const Box2d& box) { return box.width() > 0.0 && box.height() > 0.0; };
+  computedPattern.tileRect = computeTile(computedPattern.sizeProperties, warningSink);
+  if (!hasArea(computedPattern.tileRect)) {
+    SizedElementProperties sizeAtOrigin = computedPattern.sizeProperties;
+    sizeAtOrigin.x = SizedElementProperties().x;
+    sizeAtOrigin.y = SizedElementProperties().y;
+    ParseWarningSink disabledSink = ParseWarningSink::Disabled();
+    computedPattern.isTileSizeLost = hasArea(computeTile(sizeAtOrigin, disabledSink));
+  }
 }
 
 std::vector<Entity> PaintSystem::getInheritanceChain(EntityHandle handle,

@@ -19,7 +19,6 @@
 #include "donner/base/RelativeLengthMetrics.h"
 #include "donner/base/Transform.h"
 #include "donner/base/Vector2.h"
-#include "donner/editor/AttributeWriteback.h"
 #include "donner/editor/EditorApp.h"
 #include "donner/editor/EmbeddedSvgIcon.h"
 #include "donner/editor/ImGuiIncludes.h"
@@ -447,8 +446,9 @@ private:
     bool lastTextRejected = false;  ///< The field's text was rejected on its last typing frame.
     bool restoringStart = false;    ///< The edit was cancelled; apply `startTransform` exactly.
 
-    /// Stable locator so undo / source writeback survive document identity changes.
-    std::optional<AttributeWritebackTarget> writebackTarget;
+    /// Pane opening-tag offset and bytes captured at activation for byte-delta undo.
+    std::optional<std::size_t> paneOpeningOffset;
+    std::string openingTagBytes;
     /// Verbatim `transform=` source bytes at activation, restored on undo.
     std::optional<RcString> sourceTransformAttributeValue;
     /// True when `transform` comes from a CSS rule or inline `style`.
@@ -609,10 +609,8 @@ private:
   bool prepareStrokeScalarEdit(EditorApp* app, StrokeScalarField field,
                                StrokeLengthEditStart* nextLength);
   bool deferStrokeFieldTransition();
-  std::optional<std::string> restoreStrokeLengthForTransition(EditorApp& app,
-                                                              StrokeLengthEditStart* nextLength);
-  void startStrokeScalarEdit(EditorApp& app, StrokeScalarField field,
-                             std::optional<std::string> beforeSource = std::nullopt);
+  void restoreStrokeLengthForTransition(EditorApp& app, StrokeLengthEditStart* nextLength);
+  void startStrokeScalarEdit(EditorApp& app, StrokeScalarField field);
   /// Put back the selection's styles from before typing; returns whether mutations were queued.
   bool restoreStrokeStyles(EditorApp& liveApp, const StrokeLengthEditStart& start);
   /// Unit for a bare number typed into \p field: the unit before typing began, else \p shown.
@@ -763,7 +761,7 @@ private:
     StrokeEditOwner owner;
     StrokeScalarField field;
     std::vector<svg::SVGElement> selection;
-    std::string beforeSource;
+    UndoStart undoStart;
     bool changed = false;
     bool pendingCommit = false;
   };

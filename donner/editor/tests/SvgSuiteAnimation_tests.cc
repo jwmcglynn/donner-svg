@@ -13,6 +13,7 @@
 #include "donner/editor/tests/FramePresentationTestAccess.h"
 #include "donner/svg/SVGGraphicsElement.h"
 #include "donner/svg/SVGRectElement.h"
+#include "donner/svg/SVGWriter.h"
 #include "donner/svg/parser/SVGParser.h"
 #include "donner/svg/renderer/Renderer.h"
 
@@ -46,7 +47,9 @@ protected:
         svg::parser::SVGParser::ParseSVG(file.contents, warnings, options, std::move(settings));
     ASSERT_THAT(parsed, NoParseError());
     document_ = std::move(parsed.result());
-    source_ = document_->source();
+    const auto written = svg::WriteSvg(*document_);
+    ASSERT_TRUE(written.has_value());
+    source_ = written.value();
   }
 
   void compare(std::string_view reference) {
@@ -59,7 +62,7 @@ protected:
     renderer.draw(*document_);
     const auto bitmap = renderer.takeSnapshot();
     tests::CompareBitmapToGolden(bitmap, golden.path, reference, tests::PixelmatchIdentityParams());
-    EXPECT_EQ(document_->source(), source_);
+    EXPECT_EQ(svg::WriteSvg(*document_).value_or(std::string()), source_);
   }
 
   void compareReference(std::string_view reference) {
@@ -78,7 +81,7 @@ protected:
     expectedRenderer.draw(parsed.result());
     const auto expected = expectedRenderer.takeSnapshot();
     tests::CompareBitmapToBitmap(actual, expected, reference, tests::PixelmatchIdentityParams());
-    EXPECT_EQ(document_->source(), source_);
+    EXPECT_EQ(svg::WriteSvg(*document_).value_or(std::string()), source_);
   }
 
   void sample(double time, std::string_view reference) {

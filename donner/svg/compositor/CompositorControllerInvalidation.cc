@@ -9,7 +9,6 @@
 #include <optional>
 #include <span>
 #include <string>
-#include <unordered_map>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -847,16 +846,15 @@ CompositorController::MaskedChildOutcome CompositorController::applyMaskedChildD
   }
   auto& instance = registry.get<components::RenderingInstanceComponent>(resolution->target);
   const Transform2d worldFromPreviousWorld =
-      resolution->newWorldFromEntity * instance.worldFromEntityTransform.inverse();
+      instance.worldFromEntityTransform.inverse() * resolution->newWorldFromEntity;
   instance.worldFromEntityTransform = resolution->newWorldFromEntity;
   propagateFastPathDeltaToSubtree(registry, resolution->target, worldFromPreviousWorld);
   if (composeMaskedOwnerFromPieces(*resolution->owner, resolution->targetOffsetPx, viewport,
                                    surfaceFromCanvas)) {
     return MaskedChildOutcome::Composed;
   }
-  // The instances are current, so the owner's normal raster later in this frame draws the child
-  // at its new position. The rest of this drag keeps that full render rather than rebuilding
-  // pieces that cannot be composed.
+  // INVARIANT: The instances above are already current, because the owner's raster later in this
+  // frame draws the child from them without a new preparation.
   maskedChildDragRefused_ = resolution->target;
   maskedChildDragPieces_.reset();
   resolution->owner->markDirty();
@@ -915,21 +913,6 @@ void CompositorController::endOwningTilesDragOf(Entity entity) {
   }
 }
 
-void CompositorController::remapMaskedChildDrag(const std::unordered_map<Entity, Entity>& remap) {
-  // A masked owner last rebuilt from drag pieces renders from the replaced source; the pieces and
-  // the drag target belong to the old entity space.
-  if (maskedChildDragPieces_.has_value() && maskedChildDragPieces_->composed) {
-    if (const auto it = remap.find(maskedChildDragPieces_->owner); it != remap.end()) {
-      if (CompositorLayer* owner = findLayer(it->second); owner != nullptr) {
-        owner->markDirty();
-      }
-    }
-  }
-  maskedChildDragPieces_.reset();
-  owningTilesDragTarget_ = entt::null;
-  maskedChildDragRefused_ = entt::null;
-}
-
 size_t CompositorController::maskedChildDragPieceBytes() const {
   if (!maskedChildDragPieces_.has_value()) {
     return 0;
@@ -960,21 +943,12 @@ void CompositorController::propagateFastPathDeltaToSubtree(
     stack.pop_back();
 
     if (auto* instance = registry.try_get<components::RenderingInstanceComponent>(descendant)) {
-      // `worldFromEntity` maps entity-local points to world space. Since
-      // only the root's local transform changed - by a world-space delta
-      // (translation or affine) - every descendant's world transform
-      // pre-multiplies by that same delta (root-from-descendant is
-      // unchanged, world-from-root changes by the delta, so
-      // world-from-descendant changes by it too).
+      // INVARIANT: The delta is in world space, so it applies after the descendant's previous world
+      // transform. `A * B` applies A first.
       instance->worldFromEntityTransform =
-          worldFromPreviousWorld * instance->worldFromEntityTransform;
-      // Invalidate the cached absolute-transform so any later
-      // `LayoutSystem::getAbsoluteTransformComponent` query recomputes
-      // from the authoritative DOM instead of returning the pre-drag
-      // cache. Without this, a subsequent fast-path frame rooted at a
-      // descendant (e.g. user clicks inside the dragged group after
-      // dropping it) would compute a delta against the stale cached
-      // transform and pick the wrong branch.
+          instance->worldFromEntityTransform * worldFromPreviousWorld;
+      // INVARIANT: No cached absolute transform outlives the move of an ancestor. A later drag of
+      // this descendant would otherwise start from its place before the move.
       registry.remove<components::ComputedAbsoluteTransformComponent>(descendant);
     }
 

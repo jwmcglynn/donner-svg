@@ -172,7 +172,7 @@ public:
   std::optional<SourceRange> getAttributeLocation(
       const SVGElement& element, const xml::XMLQualifiedNameRef& attributeName) const {
     // Convert the SVGElement into an XMLNode.
-    if (auto maybeNode = xml::XMLNode::TryCast(EntityHandle(element.entityHandle()))) {
+    if (auto maybeNode = xml::XMLNode::TryCast(EntityHandle(element.unsafeEntityHandle()))) {
       xml::XMLNode node = maybeNode.value();
       return addLineInfo(node.getAttributeLocation(input_, attributeName));
     }
