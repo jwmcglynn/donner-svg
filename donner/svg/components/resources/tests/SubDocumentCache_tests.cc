@@ -913,26 +913,43 @@ void LoadWithPendingFiles(ResourceManagerContext& resourceManager,
   }
 }
 
-TEST(ResourceManagerContextAggregateBudgetTest, ChargesAFileForAUseElementAndForAnImage) {
+TEST(ResourceManagerContextAggregateBudgetTest, ChargesAUseElementAndAnImageAsWithoutThreads) {
   const std::string file = "<svg xmlns='http://www.w3.org/2000/svg'/>";
-  Registry registry;
-  auto& resourceManager =
-      registry.ctx().emplace<ResourceManagerContext>(registry, 2 * file.size() + 1);
-  auto loader = std::make_unique<TestResourceLoader>();
-  loader->addFile("a.svg", {file.begin(), file.end()});
-  loader->addFile("fits.svg", {'<'});
-  loader->addFile("too_much.svg", {'<'});
-  resourceManager.setResourceLoader(std::move(loader));
-  resourceManager.setSvgParseCallback(MakeDocumentCallback(1));
-  const Entity image = registry.create();
-  registry.emplace<ImageComponent>(image, ImageComponent{RcString("a.svg")});
+  struct Case {
+    std::string_view href;
+    std::size_t charges;  ///< How many times the size of the file is charged.
+  };
+  // An image of the whole file uses the document of the `<use>` element. A view needs its own.
+  for (const Case& testCase : {Case{"a.svg", 1}, Case{"a.svg#svgView(viewBox(0,0,1,1))", 2}}) {
+    for (const bool parsesLater : {false, true}) {
+      SCOPED_TRACE(testing::Message() << testCase.href << " parses later: " << parsesLater);
+      Registry registry;
+      auto& resourceManager = registry.ctx().emplace<ResourceManagerContext>(
+          registry, testCase.charges * file.size() + 1);
+      auto loader = std::make_unique<TestResourceLoader>();
+      loader->addFile("a.svg", {file.begin(), file.end()});
+      loader->addFile("fits.svg", {'<'});
+      loader->addFile("too_much.svg", {'<'});
+      resourceManager.setResourceLoader(std::move(loader));
+      resourceManager.setSvgParseCallback(MakeDocumentCallback(1));
+      const Entity image = registry.create();
+      registry.emplace<ImageComponent>(image, ImageComponent{RcString(testCase.href)});
 
-  LoadWithPendingFiles(resourceManager, std::array{std::string_view("a.svg")});
-  EXPECT_THAT(registry.all_of<LoadedSVGImageComponent>(image), testing::Eq(true));
+      ParseWarningSink warnings;
+      if (parsesLater) {
+        LoadWithPendingFiles(resourceManager, std::array{std::string_view("a.svg")});
+      } else {
+        EXPECT_THAT(resourceManager.loadExternalSVG("a.svg", warnings), testing::Ne(std::nullopt));
+        resourceManager.loadResources(warnings, AcceptAnyFont);
+      }
+      EXPECT_THAT(registry.all_of<LoadedSVGImageComponent>(image), testing::Eq(true));
 
-  ParseWarningSink warnings;
-  EXPECT_THAT(resourceManager.loadExternalSVG("fits.svg", warnings), testing::Ne(std::nullopt));
-  EXPECT_THAT(resourceManager.loadExternalSVG("too_much.svg", warnings), testing::Eq(std::nullopt));
+      // One byte of the budget is left.
+      EXPECT_THAT(resourceManager.loadExternalSVG("fits.svg", warnings), testing::Ne(std::nullopt));
+      EXPECT_THAT(resourceManager.loadExternalSVG("too_much.svg", warnings),
+                  testing::Eq(std::nullopt));
+    }
+  }
 }
 
 TEST(ResourceManagerContextAggregateBudgetTest, ChargesAFileOnceWhileItIsParsedLater) {

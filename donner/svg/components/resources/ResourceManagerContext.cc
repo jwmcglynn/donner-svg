@@ -1580,7 +1580,7 @@ void ResourceManagerContext::commitSvgFile(PendingSvgFile file, ParseWarningSink
                                                                        std::move(file.document));
   if (!file.externalUseUrl.empty()) {
     // INVARIANT: The file is not loaded for a `<use>` element again. If the charge stayed, an image
-    // with the same URL would cost nothing.
+    // of a view in the same file would cost nothing.
     prechargedExternalBytes_.erase(file.externalUseUrl);
   }
   if (document && (file.viewSpec.has_value() || !file.viewId.empty())) {
