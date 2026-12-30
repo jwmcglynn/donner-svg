@@ -1,0 +1,11 @@
+{
+  "bazel_version": "9.4.0",
+  "doxygen_version": "1.15.0 (7cca38ba5185457e6d9495bf963d4cdeacebc25a)",
+  "generated_lock_sha256": "a60c61995d7670ae0bbb05661bab23a171f5693d5953fa67e9b010d03a037cfe",
+  "graphviz_version": "dot - graphviz version 14.1.2 (0)",
+  "pages_archive_sha256": "722affa52311d1437dc2983989005ba8103ef71f3cca23033a1fbcb21f99f716",
+  "producer_attempt": 1,
+  "producer_run_id": 52804857845,
+  "schema": 1,
+  "source_commit": "233bc9aa9c52942507d759ac72d01c282be8df37"
+}
