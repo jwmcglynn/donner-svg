@@ -631,10 +631,11 @@ donner_cc_test(
     # `size = "small"` limit, so the target is sharded. Shards are uneven: under ASan the geode
     # variant's slowest shard measured 20 to 26 s on most nights and 47.7 s on 2026-11-22, close to
     # the gtest_timeout_main deadline of 55 s that a 60 s timeout gives. Raise only the time limit,
-    # keeping the resource class; the variants inherit size, timeout and shard count.
+    # keeping the resource class; the variants inherit size, timeout and shard count. With four
+    # shards, the slowest geode shard took 115 s without a sanitizer, so there are eight.
     size = "small",
     timeout = "moderate",
-    shard_count = 4,
+    shard_count = 8,
     variants = [
         "text_full",
         "geode",
