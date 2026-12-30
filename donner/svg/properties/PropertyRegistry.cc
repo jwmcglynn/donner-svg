@@ -4449,6 +4449,13 @@ void InspectPropertyMathBytes(std::size_t& result, const PropT& p) {
     AddLengthMathBytes(result, stored->y);
   } else if constexpr (std::is_same_v<ValueType, TextDecorationThickness>) {
     AddLengthMathBytes(result, stored->value);
+  } else if constexpr (std::is_same_v<ValueType, ClipRect>) {
+    for (const std::optional<Lengthd>* side :
+         {&stored->top, &stored->right, &stored->bottom, &stored->left}) {
+      if (*side) {
+        AddLengthMathBytes(result, **side);
+      }
+    }
   }
 }
 
