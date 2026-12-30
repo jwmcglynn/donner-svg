@@ -8,6 +8,7 @@
 
 #include "donner/base/tests/BaseTestUtils.h"
 #include "donner/svg/core/Cursor.h"
+#include "donner/svg/core/PlatformCursor.h"
 
 namespace donner::svg {
 
@@ -70,6 +71,73 @@ TEST(CursorTest, OstreamOutputForImageSet) {
   EXPECT_THAT(
       cursor,
       ToStringIs("image-set(url(a.png), url(b.png) 2.5dppx type(\"image/png\")) 1.5 2, auto"));
+}
+
+TEST(PlatformCursorTest, OstreamOutput) {
+  EXPECT_THAT(PlatformCursor::Arrow, ToStringIs("arrow"));
+  EXPECT_THAT(PlatformCursor::Hidden, ToStringIs("hidden"));
+  EXPECT_THAT(PlatformCursor::PointingHand, ToStringIs("pointing-hand"));
+  EXPECT_THAT(PlatformCursor::Crosshair, ToStringIs("crosshair"));
+  EXPECT_THAT(PlatformCursor::IBeam, ToStringIs("i-beam"));
+  EXPECT_THAT(PlatformCursor::VerticalIBeam, ToStringIs("vertical-i-beam"));
+  EXPECT_THAT(PlatformCursor::OpenHand, ToStringIs("open-hand"));
+  EXPECT_THAT(PlatformCursor::ClosedHand, ToStringIs("closed-hand"));
+  EXPECT_THAT(PlatformCursor::NotAllowed, ToStringIs("not-allowed"));
+  EXPECT_THAT(PlatformCursor::ResizeAll, ToStringIs("resize-all"));
+  EXPECT_THAT(PlatformCursor::ResizeEW, ToStringIs("resize-ew"));
+  EXPECT_THAT(PlatformCursor::ResizeNS, ToStringIs("resize-ns"));
+  EXPECT_THAT(PlatformCursor::ResizeNESW, ToStringIs("resize-nesw"));
+  EXPECT_THAT(PlatformCursor::ResizeNWSE, ToStringIs("resize-nwse"));
+  EXPECT_THAT(PlatformCursor::Help, ToStringIs("help"));
+  EXPECT_THAT(PlatformCursor::Wait, ToStringIs("wait"));
+  EXPECT_THAT(PlatformCursor::Progress, ToStringIs("progress"));
+  EXPECT_THAT(PlatformCursor::ContextMenu, ToStringIs("context-menu"));
+  EXPECT_THAT(PlatformCursor::Alias, ToStringIs("alias"));
+  EXPECT_THAT(PlatformCursor::Copy, ToStringIs("copy"));
+  EXPECT_THAT(PlatformCursor::ZoomIn, ToStringIs("zoom-in"));
+  EXPECT_THAT(PlatformCursor::ZoomOut, ToStringIs("zoom-out"));
+}
+
+TEST(PlatformCursorTest, MapsEveryCursorType) {
+  EXPECT_EQ(MapCursorTypeToPlatform(CursorType::Auto, /*overSelectableText=*/false),
+            PlatformCursor::Arrow);
+  EXPECT_EQ(MapCursorTypeToPlatform(CursorType::Auto, /*overSelectableText=*/true),
+            PlatformCursor::IBeam);
+  EXPECT_EQ(MapCursorTypeToPlatform(CursorType::Default), PlatformCursor::Arrow);
+  EXPECT_EQ(MapCursorTypeToPlatform(CursorType::None), PlatformCursor::Hidden);
+  EXPECT_EQ(MapCursorTypeToPlatform(CursorType::Pointer), PlatformCursor::PointingHand);
+  EXPECT_EQ(MapCursorTypeToPlatform(CursorType::Crosshair), PlatformCursor::Crosshair);
+  EXPECT_EQ(MapCursorTypeToPlatform(CursorType::Cell), PlatformCursor::Crosshair);
+  EXPECT_EQ(MapCursorTypeToPlatform(CursorType::Move), PlatformCursor::ResizeAll);
+  EXPECT_EQ(MapCursorTypeToPlatform(CursorType::AllScroll), PlatformCursor::ResizeAll);
+  EXPECT_EQ(MapCursorTypeToPlatform(CursorType::Text), PlatformCursor::IBeam);
+  EXPECT_EQ(MapCursorTypeToPlatform(CursorType::VerticalText), PlatformCursor::VerticalIBeam);
+  EXPECT_EQ(MapCursorTypeToPlatform(CursorType::Wait), PlatformCursor::Wait);
+  EXPECT_EQ(MapCursorTypeToPlatform(CursorType::Progress), PlatformCursor::Progress);
+  EXPECT_EQ(MapCursorTypeToPlatform(CursorType::Help), PlatformCursor::Help);
+  EXPECT_EQ(MapCursorTypeToPlatform(CursorType::NotAllowed), PlatformCursor::NotAllowed);
+  EXPECT_EQ(MapCursorTypeToPlatform(CursorType::NoDrop), PlatformCursor::NotAllowed);
+  EXPECT_EQ(MapCursorTypeToPlatform(CursorType::Grab), PlatformCursor::OpenHand);
+  EXPECT_EQ(MapCursorTypeToPlatform(CursorType::Grabbing), PlatformCursor::ClosedHand);
+  EXPECT_EQ(MapCursorTypeToPlatform(CursorType::EResize), PlatformCursor::ResizeEW);
+  EXPECT_EQ(MapCursorTypeToPlatform(CursorType::WResize), PlatformCursor::ResizeEW);
+  EXPECT_EQ(MapCursorTypeToPlatform(CursorType::EWResize), PlatformCursor::ResizeEW);
+  EXPECT_EQ(MapCursorTypeToPlatform(CursorType::ColResize), PlatformCursor::ResizeEW);
+  EXPECT_EQ(MapCursorTypeToPlatform(CursorType::NResize), PlatformCursor::ResizeNS);
+  EXPECT_EQ(MapCursorTypeToPlatform(CursorType::SResize), PlatformCursor::ResizeNS);
+  EXPECT_EQ(MapCursorTypeToPlatform(CursorType::NSResize), PlatformCursor::ResizeNS);
+  EXPECT_EQ(MapCursorTypeToPlatform(CursorType::RowResize), PlatformCursor::ResizeNS);
+  EXPECT_EQ(MapCursorTypeToPlatform(CursorType::NEResize), PlatformCursor::ResizeNESW);
+  EXPECT_EQ(MapCursorTypeToPlatform(CursorType::SWResize), PlatformCursor::ResizeNESW);
+  EXPECT_EQ(MapCursorTypeToPlatform(CursorType::NESWResize), PlatformCursor::ResizeNESW);
+  EXPECT_EQ(MapCursorTypeToPlatform(CursorType::NWResize), PlatformCursor::ResizeNWSE);
+  EXPECT_EQ(MapCursorTypeToPlatform(CursorType::SEResize), PlatformCursor::ResizeNWSE);
+  EXPECT_EQ(MapCursorTypeToPlatform(CursorType::NWSEResize), PlatformCursor::ResizeNWSE);
+  EXPECT_EQ(MapCursorTypeToPlatform(CursorType::ZoomIn), PlatformCursor::ZoomIn);
+  EXPECT_EQ(MapCursorTypeToPlatform(CursorType::ZoomOut), PlatformCursor::ZoomOut);
+  EXPECT_EQ(MapCursorTypeToPlatform(CursorType::ContextMenu), PlatformCursor::ContextMenu);
+  EXPECT_EQ(MapCursorTypeToPlatform(CursorType::Alias), PlatformCursor::Alias);
+  EXPECT_EQ(MapCursorTypeToPlatform(CursorType::Copy), PlatformCursor::Copy);
 }
 
 }  // namespace donner::svg

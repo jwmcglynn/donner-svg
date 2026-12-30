@@ -366,9 +366,11 @@ style.[[Prototype]]:
   color-interpolation
   color-interpolation-filters
   color-rendering
+  color-scheme
   colorInterpolation
   colorInterpolationFilters
   colorRendering
+  colorScheme
   constructor
   cssText
   cursor

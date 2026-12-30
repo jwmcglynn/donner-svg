@@ -7,10 +7,12 @@
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <barrier>
 #include <chrono>
+#include <concepts>
 #include <cstdint>
 #include <initializer_list>
 #include <memory>
@@ -22,6 +24,7 @@
 #include <string_view>
 #include <thread>
 #include <tuple>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -61,6 +64,7 @@
 #include "donner/svg/components/style/tests/StyleSystemTest.h"
 #include "donner/svg/core/FontMetricsProvider.h"
 #include "donner/svg/parser/SVGParser.h"
+#include "donner/svg/properties/PropertyRegistry.h"
 #include "donner/svg/source/SourceView.h"
 
 using testing::NotNull;
@@ -471,6 +475,148 @@ TEST_F(StyleSystemTest, AnimatedFontStyleStartsFromTheObliqueAngle) {
     const auto& properties = *styleSystem.computeStyle(target, warnings).properties();
     EXPECT_THAT(properties.fontStyle.get(), testing::Optional(ToStringIs(expected)));
   }
+}
+
+namespace {
+
+/// \p text with each `%` replaced by \p color.
+std::string WithColor(std::string_view text, std::string_view color) {
+  std::string result;
+  for (const char c : text) {
+    result += c == '%' ? std::string(color) : std::string(1, c);
+  }
+  return result;
+}
+
+template <typename T>
+bool SameValue(const T& lhs, const T& rhs) {
+  if constexpr (std::is_same_v<T, TransformOrigin>) {
+    return lhs.x == rhs.x && lhs.y == rhs.y;
+  } else if constexpr (std::equality_comparable<T>) {
+    return lhs == rhs;
+  } else {
+    return std::ranges::equal(lhs, rhs);
+  }
+}
+
+/// Names of the registry properties whose stored values in \p lhs and \p rhs are not equal.
+std::vector<std::string_view> DifferentProperties(const PropertyRegistry& lhs,
+                                                  const PropertyRegistry& rhs) {
+  std::vector<std::string_view> names;
+  const auto lhsProperties = lhs.allProperties();
+  const auto rhsProperties = rhs.allProperties();
+  PropertyRegistry::forEachProperty<0, PropertyRegistry::numProperties()>([&](auto i) {
+    const auto& lhsProperty = std::get<i.value>(lhsProperties);
+    const auto& rhsProperty = std::get<i.value>(rhsProperties);
+    const bool same =
+        lhsProperty.value.has_value() == rhsProperty.value.has_value() &&
+        (!lhsProperty.value.has_value() || SameValue(*lhsProperty.value, *rhsProperty.value));
+    if (!same) {
+      names.push_back(lhsProperty.name);
+    }
+  });
+  return names;
+}
+
+/// A declaration that takes a color, with `%` in place of the color.
+struct ColorDeclaration {
+  std::string_view property;
+  std::string_view value;
+};
+
+/// Finds the properties that take a color by trying every name of the registry with each form that
+/// a CSS color value can have. A name such as the font family `canvas` is not a color, since two
+/// hex colors in its place give no different values.
+std::vector<ColorDeclaration> ColorDeclarationsOfTheRegistry() {
+  constexpr std::array<std::string_view, 7> kForms = {
+      "%",         "url(#none) %", "drop-shadow(1px 1px %)", "linear-gradient(%, %)", "underline %",
+      "1px 1px %", "1px solid %"};
+  const auto parse = [](std::string_view property, std::string_view value) {
+    PropertyRegistry registry;
+    std::ignore = registry.parseStyle(std::string(property) + ": " + std::string(value));
+    ParseWarningSink warnings = ParseWarningSink::Disabled();
+    registry.resolveElementColors(warnings);
+    return registry;
+  };
+  std::vector<ColorDeclaration> declarations;
+  for (const std::string_view property : PropertyRegistry::propertyNames()) {
+    for (const std::string_view form : kForms) {
+      if (!DifferentProperties(parse(property, WithColor(form, "#121212")),
+                               parse(property, WithColor(form, "#ffffff")))
+               .empty()) {
+        declarations.push_back({property, form});
+      }
+    }
+  }
+  return declarations;
+}
+
+}  // namespace
+
+// A property that can hold a color and is not resolved in the cascade would silently show the light
+// value of a system color, so this test takes the properties from the registry.
+TEST_F(StyleSystemTest, EveryColorOfAComputedStyleIsResolvedInItsColorScheme) {
+  struct Source {
+    std::string_view description;
+    std::string_view content;  //!< Uses `$P` for the property and `$V` for the value.
+    std::string_view color;    //!< How the value names the color.
+  };
+  constexpr std::string_view kAnimated = "animated";
+  const std::array<Source, 4> sources = {{
+      {"declared", "<rect id='r' style='$P: $V'/>", "%"},
+      {"custom property", "<g style='--c: %'><rect id='r' style='$P: $V'/></g>", "var(--c)"},
+      {"inherited", "<g style='$P: $V'><rect id='r' style='$P: inherit'/></g>", "%"},
+      {kAnimated, "<rect id='r'><set attributeName='$P' to='$V'/></rect>", "%"},
+  }};
+  const auto computedStyle = [this](const Source& source, const ColorDeclaration& declaration,
+                                    std::string_view color) {
+    std::string content(source.content);
+    for (const auto& [placeholder, text] :
+         {std::pair<std::string_view, std::string>("$P", declaration.property),
+          std::pair<std::string_view, std::string>("$V",
+                                                   WithColor(declaration.value, source.color))}) {
+      for (std::size_t at = content.find(placeholder); at != std::string::npos;
+           at = content.find(placeholder, at + text.size())) {
+        content.replace(at, placeholder.size(), text);
+      }
+    }
+    SVGDocument document =
+        ParseSVG("<svg xmlns='http://www.w3.org/2000/svg' style='color-scheme: dark'>" +
+                 WithColor(content, color) + "</svg>");
+    AnimationSystem().advance(document.registry(), 1);
+    document.registry().ctx().emplace<AnimationStyleContext>().enabled = true;
+    ParseWarningSink warnings = ParseWarningSink::Disabled();
+    return *styleSystem.computeStyle(document.querySelector("#r")->entityHandle(), warnings)
+                .properties();
+  };
+
+  std::set<std::string_view> colorProperties;
+  std::set<std::string_view> animatedProperties;
+  for (const ColorDeclaration& declaration : ColorDeclarationsOfTheRegistry()) {
+    colorProperties.insert(declaration.property);
+    for (const Source& source : sources) {
+      SCOPED_TRACE(testing::Message() << source.description << " " << declaration.property << ": "
+                                      << declaration.value);
+      const PropertyRegistry dark = computedStyle(source, declaration, "#121212");
+      EXPECT_THAT(DifferentProperties(computedStyle(source, declaration, "canvas"), dark),
+                  testing::IsEmpty())
+          << "not the dark value of canvas, or still its name";
+      const bool hasEffect =
+          !DifferentProperties(dark, computedStyle(source, declaration, "#ffffff")).empty();
+      if (source.description != kAnimated) {
+        EXPECT_THAT(hasEffect, testing::IsTrue());
+      } else if (hasEffect) {
+        animatedProperties.insert(declaration.property);
+      }
+    }
+  }
+  EXPECT_THAT(colorProperties,
+              testing::IsSupersetOf({"background-color", "color", "fill", "filter", "flood-color",
+                                     "lighting-color", "mask-image", "stop-color", "stroke",
+                                     "text-decoration-color"}));
+  EXPECT_THAT(animatedProperties,
+              testing::IsSupersetOf(
+                  {"color", "fill", "flood-color", "lighting-color", "stop-color", "stroke"}));
 }
 
 TEST_F(StyleSystemTest, ComputeAllStylesCreatesComponents) {

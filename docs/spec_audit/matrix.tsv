@@ -540,11 +540,11 @@ text_layout	feat:svg2/text-xml-space-index-after-processing	conformant	-	-	yes
 text_layout	feat:svg2/text-whitespace-glyph-blank	conformant	-	-	yes
 text_layout	feat:svg2/text-decoration-paint	conformant	-	-	yes
 text_layout	feat:svg2/text-decoration-paint-order	conformant	-	-	yes
-text_layout	feat:svg2/text-bbox-glyph-cells	partial	medium	S	yes
+text_layout	feat:svg2/text-bbox-glyph-cells	partial	low	S	yes
 text_layout	feat:svg2/text-selection	not-applicable	-	-	yes
 text_layout	feat:svg2/text-hit-char-at-position	conformant	-	-	yes
 text_layout	feat:svg2/text-dom-lengths-and-counts	conformant	-	-	yes
-text_layout	feat:svg2/text-dom-positions-extents-rotation	conformant	-	-	yes
+text_layout	feat:svg2/text-dom-positions-extents-rotation	partial	low	S	yes
 text_layout	feat:svg2/text-dom-index-errors	conformant	-	-	yes
 text_layout	feat:svg2/text-font-fallback	partial	medium	M	yes
 text_layout	feat:svg2/text-missing-glyph	partial	low	S	no
@@ -1611,7 +1611,7 @@ interactivity_accessibility	val:cursor/row-resize	conformant	-	-	yes
 interactivity_accessibility	val:cursor/all-scroll	conformant	-	-	yes
 interactivity_accessibility	val:cursor/zoom-in	conformant	-	-	yes
 interactivity_accessibility	val:cursor/zoom-out	conformant	-	-	yes
-interactivity_accessibility	val:cursor/<url>	partial	low	M	yes
+interactivity_accessibility	val:cursor/<url>	conformant	-	-	yes
 interactivity_accessibility	val:cursor/<url-set>	partial	low	S	yes
 interactivity_accessibility	val:cursor/<number>{2}	conformant	-	-	yes
 interactivity_accessibility	prop:touch-action	not-applicable	-	-	no
