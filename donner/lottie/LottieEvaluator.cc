@@ -61,6 +61,7 @@ struct SegmentLookup {
   const Keyframe<T>* from = nullptr;
   const Keyframe<T>* to = nullptr;
   const T* value = nullptr;
+  double rawT = 0.0;
   double easedT = 0.0;
 };
 
@@ -102,6 +103,7 @@ SegmentLookup<T> LookupKeyframeSegment(const Property<T>& prop, double frame) {
   return {
       .from = &from,
       .to = &to,
+      .rawT = rawT,
       .easedT = SolveCubicBezierEase(rawT, from.easeOut, from.easeIn),
   };
 }
@@ -213,7 +215,12 @@ Vector2d EvaluateVector2(const Property<Vector2d>& prop, double frame) {
   if (outTan.lengthSquared() > 1e-12 || inTan.lengthSquared() > 1e-12) {
     return InterpolateSpatial(start, end, outTan, inTan, seg.easedT);
   }
-  return LerpVector2(start, end, seg.easedT);
+  double tY = seg.easedT;
+  if (seg.from->easeOutY.has_value() || seg.from->easeInY.has_value()) {
+    tY = SolveCubicBezierEase(seg.rawT, seg.from->easeOutY.value_or(seg.from->easeOut),
+                              seg.from->easeInY.value_or(seg.from->easeIn));
+  }
+  return Vector2d(LerpDouble(start.x, end.x, seg.easedT), LerpDouble(start.y, end.y, tY));
 }
 
 Color4d EvaluateColor(const Property<Color4d>& prop, double frame) {

@@ -40,8 +40,10 @@ struct Keyframe {
   T startValue{};                      //!< Start value (`s`).
   std::optional<T> endValue;           //!< Optional legacy end value (`e`).
   bool hold = false;                   //!< Step interpolation when `h == 1`.
-  Vector2d easeOut{0.0, 0.0};          //!< Cubic easing out handle (`o`).
-  Vector2d easeIn{1.0, 1.0};           //!< Cubic easing in handle (`i`).
+  Vector2d easeOut{0.0, 0.0};          //!< Cubic easing out handle (`o`), component 0 / X.
+  Vector2d easeIn{1.0, 1.0};           //!< Cubic easing in handle (`i`), component 0 / X.
+  std::optional<Vector2d> easeOutY;    //!< Optional Y-component easing out handle for 2D vectors.
+  std::optional<Vector2d> easeInY;     //!< Optional Y-component easing in handle for 2D vectors.
   std::optional<Vector2d> spatialOut;  //!< Optional relative outgoing tangent (`to`).
   std::optional<Vector2d> spatialIn;   //!< Optional relative incoming tangent (`ti`).
 };

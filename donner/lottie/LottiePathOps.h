@@ -40,4 +40,27 @@ namespace donner::lottie {
                                           double endPercent, double offsetDeg, bool individually,
                                           std::size_t maxOutputPoints);
 
+/// Trimmed path paired with the source shape item index it originated from.
+struct IndexedTrimmedPath {
+  Path path;
+  std::size_t itemIndex = 0;
+};
+
+/**
+ * Trim indexed paths either simultaneously or individually while preserving each surviving piece's
+ * originating \p itemIndices entry in non-decreasing order.
+ *
+ * @param paths Input paths.
+ * @param itemIndices Source item index for each path (must match `paths.size()`).
+ * @param startPercent Start percentage.
+ * @param endPercent End percentage.
+ * @param offsetDeg Phase offset in degrees.
+ * @param individually True for Lottie mode 2 (trim each contour independently).
+ * @param maxOutputPoints Safety ceiling on emitted path points across all outputs.
+ * @return Trimmed paths paired with their source item indices.
+ */
+[[nodiscard]] std::vector<IndexedTrimmedPath> TrimIndexedPaths(
+    std::span<const Path> paths, std::span<const std::size_t> itemIndices, double startPercent,
+    double endPercent, double offsetDeg, bool individually, std::size_t maxOutputPoints);
+
 }  // namespace donner::lottie

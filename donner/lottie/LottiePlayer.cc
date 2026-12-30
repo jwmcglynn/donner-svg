@@ -362,80 +362,139 @@ void AppendStrokeDashes(const std::vector<DashItem>& dashes, double frame,
   }
 }
 
-double SampleOpacityTrack(const std::vector<double>& raw, std::size_t alphaStart, double offset) {
-  const std::size_t pairCount = (raw.size() - alphaStart) / 2u;
-  if (pairCount == 0) {
-    return 1.0;
+struct ColorStopEntry {
+  double offset = 0.0;
+  Color4d color;
+};
+
+struct AlphaStopEntry {
+  double offset = 0.0;
+  double alpha = 1.0;
+};
+
+std::vector<ColorStopEntry> ExtractColorStops(const std::vector<double>& raw,
+                                              std::size_t colorCount) {
+  std::vector<ColorStopEntry> stops;
+  stops.reserve(colorCount);
+  for (std::size_t i = 0; i < colorCount; ++i) {
+    const double rawOff = raw[i * 4u];
+    const double off = std::isfinite(rawOff) ? std::clamp(rawOff, 0.0, 1.0) : 0.0;
+    stops.push_back({off, Color4d{raw[i * 4u + 1u], raw[i * 4u + 2u], raw[i * 4u + 3u], 1.0}});
   }
-  if (offset <= raw[alphaStart]) {
-    return std::clamp(raw[alphaStart + 1u], 0.0, 1.0);
-  }
-  for (std::size_t i = 1; i < pairCount; ++i) {
-    const double prevO = raw[alphaStart + (i - 1u) * 2u];
-    const double prevA = raw[alphaStart + (i - 1u) * 2u + 1u];
-    const double curO = raw[alphaStart + i * 2u];
-    const double curA = raw[alphaStart + i * 2u + 1u];
-    if (offset <= curO) {
-      const double span = curO - prevO;
-      const double t = span > 1e-9 ? (offset - prevO) / span : 1.0;
-      return std::clamp(prevA + (curA - prevA) * t, 0.0, 1.0);
-    }
-  }
-  return std::clamp(raw[alphaStart + (pairCount - 1u) * 2u + 1u], 0.0, 1.0);
+  std::stable_sort(stops.begin(), stops.end(),
+                   [](const auto& a, const auto& b) { return a.offset < b.offset; });
+  return stops;
 }
 
-Color4d SampleColorTrack(const std::vector<double>& raw, std::size_t colorCount, double offset) {
-  if (colorCount == 0 || raw.size() < colorCount * 4u) {
+std::vector<AlphaStopEntry> ExtractAlphaStops(const std::vector<double>& raw,
+                                              std::size_t alphaStart) {
+  std::vector<AlphaStopEntry> stops;
+  if (raw.size() <= alphaStart) {
+    return stops;
+  }
+  const std::size_t pairCount = (raw.size() - alphaStart) / 2u;
+  stops.reserve(pairCount);
+  for (std::size_t i = 0; i < pairCount; ++i) {
+    const double rawOff = raw[alphaStart + i * 2u];
+    const double off = std::isfinite(rawOff) ? std::clamp(rawOff, 0.0, 1.0) : 0.0;
+    const double rawA = raw[alphaStart + i * 2u + 1u];
+    const double alpha = std::isfinite(rawA) ? std::clamp(rawA, 0.0, 1.0) : 1.0;
+    stops.push_back({off, alpha});
+  }
+  std::stable_sort(stops.begin(), stops.end(),
+                   [](const auto& a, const auto& b) { return a.offset < b.offset; });
+  return stops;
+}
+
+Color4d InterpolateColorStops(const std::vector<ColorStopEntry>& stops, double offset) {
+  if (stops.empty()) {
     return Color4d{};
   }
-  if (offset <= raw[0]) {
-    return Color4d{raw[1], raw[2], raw[3], 1.0};
+  if (offset <= stops.front().offset) {
+    return stops.front().color;
   }
-  for (std::size_t i = 1; i < colorCount; ++i) {
-    const double prevO = raw[(i - 1u) * 4u];
-    const double curO = raw[i * 4u];
-    if (offset <= curO) {
-      const double span = curO - prevO;
-      const double t = span > 1e-9 ? (offset - prevO) / span : 1.0;
-      const std::size_t p = (i - 1u) * 4u;
-      const std::size_t c = i * 4u;
-      return Color4d{
-          raw[p + 1u] + (raw[c + 1u] - raw[p + 1u]) * t,
-          raw[p + 2u] + (raw[c + 2u] - raw[p + 2u]) * t,
-          raw[p + 3u] + (raw[c + 3u] - raw[p + 3u]) * t,
-          1.0,
-      };
+  for (std::size_t i = 1; i < stops.size(); ++i) {
+    if (offset <= stops[i].offset) {
+      const double span = stops[i].offset - stops[i - 1u].offset;
+      const double t = span > 1e-9 ? (offset - stops[i - 1u].offset) / span : 1.0;
+      const Color4d& p = stops[i - 1u].color;
+      const Color4d& c = stops[i].color;
+      return Color4d{p.r + (c.r - p.r) * t, p.g + (c.g - p.g) * t, p.b + (c.b - p.b) * t, 1.0};
     }
   }
-  const std::size_t last = (colorCount - 1u) * 4u;
-  return Color4d{raw[last + 1u], raw[last + 2u], raw[last + 3u], 1.0};
+  return stops.back().color;
 }
 
-std::vector<double> CollectGradientOffsets(const std::vector<double>& raw, std::size_t colorCount,
-                                           std::size_t alphaStart, std::size_t maxTotalStops) {
-  std::vector<double> offsets;
-  offsets.reserve(colorCount);
-  for (std::size_t i = 0; i < colorCount; ++i) {
-    offsets.push_back(std::clamp(raw[i * 4u], 0.0, 1.0));
+double InterpolateAlphaStops(const std::vector<AlphaStopEntry>& stops, double offset) {
+  if (stops.empty()) {
+    return 1.0;
   }
-  if (raw.size() > alphaStart) {
-    const std::size_t pairCount = (raw.size() - alphaStart) / 2u;
-    for (std::size_t i = 0; i < pairCount; ++i) {
-      offsets.push_back(std::clamp(raw[alphaStart + i * 2u], 0.0, 1.0));
+  if (offset <= stops.front().offset) {
+    return stops.front().alpha;
+  }
+  for (std::size_t i = 1; i < stops.size(); ++i) {
+    if (offset <= stops[i].offset) {
+      const double span = stops[i].offset - stops[i - 1u].offset;
+      const double t = span > 1e-9 ? (offset - stops[i - 1u].offset) / span : 1.0;
+      return std::clamp(stops[i - 1u].alpha + (stops[i].alpha - stops[i - 1u].alpha) * t, 0.0, 1.0);
     }
   }
-  std::sort(offsets.begin(), offsets.end());
-  std::vector<double> unique;
-  unique.reserve(std::min(offsets.size(), maxTotalStops));
-  for (double off : offsets) {
-    if (unique.empty() || std::abs(off - unique.back()) > 1e-9) {
-      unique.push_back(off);
-      if (unique.size() >= maxTotalStops) {
-        break;
-      }
+  return stops.back().alpha;
+}
+
+template <typename StopT>
+std::pair<std::size_t, std::size_t> AdvanceStopCluster(const std::vector<StopT>& stops,
+                                                       std::size_t& cursor, double targetOffset) {
+  const std::size_t start = cursor;
+  while (cursor < stops.size() && std::abs(stops[cursor].offset - targetOffset) <= 1e-9) {
+    ++cursor;
+  }
+  return {start, cursor};
+}
+
+double NextMergedOffset(const std::vector<ColorStopEntry>& colors, std::size_t ci,
+                        const std::vector<AlphaStopEntry>& alphas, std::size_t ai) {
+  if (ci >= colors.size()) {
+    return alphas[ai].offset;
+  }
+  if (ai >= alphas.size()) {
+    return colors[ci].offset;
+  }
+  return std::min(colors[ci].offset, alphas[ai].offset);
+}
+
+std::vector<svg::GradientStop> BuildMergedGradientStops(const std::vector<double>& raw,
+                                                        std::size_t colorCount,
+                                                        std::size_t alphaStart, double opacity,
+                                                        std::size_t maxTotalStops) {
+  const std::vector<ColorStopEntry> colors = ExtractColorStops(raw, colorCount);
+  const std::vector<AlphaStopEntry> alphas = ExtractAlphaStops(raw, alphaStart);
+  std::vector<svg::GradientStop> merged;
+  merged.reserve(std::min(colors.size() + alphas.size(), maxTotalStops));
+  std::size_t ci = 0;
+  std::size_t ai = 0;
+  while ((ci < colors.size() || ai < alphas.size()) && merged.size() < maxTotalStops) {
+    const double off = NextMergedOffset(colors, ci, alphas, ai);
+    const auto [c0, c1] = AdvanceStopCluster(colors, ci, off);
+    const auto [a0, a1] = AdvanceStopCluster(alphas, ai, off);
+    Color4d firstColor = (c0 < c1) ? colors[c0].color : InterpolateColorStops(colors, off);
+    firstColor.a = (a0 < a1) ? alphas[a0].alpha : InterpolateAlphaStops(alphas, off);
+    merged.push_back(svg::GradientStop{
+        .offset = static_cast<float>(off),
+        .color = css::Color(ToRgba(firstColor, opacity)),
+        .opacity = 1.0f,
+    });
+    if (((c1 - c0) > 1u || (a1 - a0) > 1u) && merged.size() < maxTotalStops) {
+      Color4d lastColor = (c0 < c1) ? colors[c1 - 1u].color : firstColor;
+      lastColor.a = (a0 < a1) ? alphas[a1 - 1u].alpha : firstColor.a;
+      merged.push_back(svg::GradientStop{
+          .offset = static_cast<float>(off),
+          .color = css::Color(ToRgba(lastColor, opacity)),
+          .opacity = 1.0f,
+      });
     }
   }
-  return unique;
+  return merged;
 }
 
 std::shared_ptr<const svg::InlineGradient> BuildInlineGradient(
@@ -475,18 +534,7 @@ std::shared_ptr<const svg::InlineGradient> BuildInlineGradient(
   const std::size_t alphaStart = colorCount * 4u;
   const std::size_t maxTotalStops =
       maxStops <= std::numeric_limits<std::size_t>::max() / 2u ? maxStops * 2u : maxStops;
-  const std::vector<double> offsets =
-      CollectGradientOffsets(raw, colorCount, alphaStart, maxTotalStops);
-  gradient->stops.reserve(offsets.size());
-  for (double off : offsets) {
-    Color4d color = SampleColorTrack(raw, colorCount, off);
-    color.a = SampleOpacityTrack(raw, alphaStart, off);
-    gradient->stops.push_back(svg::GradientStop{
-        .offset = static_cast<float>(off),
-        .color = css::Color(ToRgba(color, opacity)),
-        .opacity = 1.0f,
-    });
-  }
+  gradient->stops = BuildMergedGradientStops(raw, colorCount, alphaStart, opacity, maxTotalStops);
   return gradient;
 }
 
@@ -619,7 +667,6 @@ struct RenderEntry {
   Kind kind = Kind::Fill;
   std::size_t itemIndex = 0;
   std::size_t scopeCount = 0;
-  std::optional<std::size_t> frozenScopesIndex;
 };
 
 void RenderShapeItems(RenderContext& ctx, std::span<const ShapeItem> items, double frame);
@@ -680,6 +727,43 @@ bool TryCollectGeometry(RenderContext& ctx, const ShapeItem& item, double frame,
   return true;
 }
 
+void ApplyTrimToCollector(RenderContext& ctx, const ShapeTrimPath& trim, double frame,
+                          ScopeCollector& collector);
+void CollectRepeatedPrefixGeometry(RenderContext& ctx,
+                                   const std::vector<CollectedScope>& baseScopes,
+                                   const ShapeRepeater& rep, double frame,
+                                   ScopeCollector& outCollector);
+void CollectGroupGeometry(RenderContext& ctx, const ShapeGroup& group, double frame,
+                          const Transform2d& enclosingFromParent, double enclosingOpacity,
+                          std::size_t enclosingScopeId, ScopeCollector& collector);
+
+void CollectShapeItemsInto(RenderContext& ctx, std::span<const ShapeItem> items, double frame,
+                           ScopeCollector& outCollector) {
+  const Transform2d identity;
+  for (std::size_t i = 0; i < items.size() && !ctx.limitHit; ++i) {
+    outCollector.currentItemIndex = i;
+    const ShapeItem& item = items[i];
+    if (TryCollectGeometry(ctx, item, frame, identity, 1.0, 0u, outCollector)) {
+      continue;
+    }
+    if (const auto* trim = std::get_if<ShapeTrimPath>(&item)) {
+      ApplyTrimToCollector(ctx, *trim, frame, outCollector);
+      continue;
+    }
+    if (const auto* rep = std::get_if<ShapeRepeater>(&item); rep != nullptr && !rep->hidden) {
+      ScopeCollector repeated;
+      repeated.currentItemIndex = i;
+      CollectRepeatedPrefixGeometry(ctx, outCollector.scopes, *rep, frame, repeated);
+      outCollector = std::move(repeated);
+      continue;
+    }
+    if (const auto* subGroup = std::get_if<std::unique_ptr<ShapeGroup>>(&item);
+        subGroup != nullptr && *subGroup != nullptr) {
+      CollectGroupGeometry(ctx, **subGroup, frame, identity, 1.0, 0u, outCollector);
+    }
+  }
+}
+
 void CollectGroupGeometry(RenderContext& ctx, const ShapeGroup& group, double frame,
                           const Transform2d& enclosingFromParent, double enclosingOpacity,
                           std::size_t enclosingScopeId, ScopeCollector& collector) {
@@ -693,20 +777,18 @@ void CollectGroupGeometry(RenderContext& ctx, const ShapeGroup& group, double fr
   if (!IsFiniteTransform(enclosingFromGroup)) {
     return;
   }
+  // Collect in group-local coordinates so subgroup trim/repeater modifiers transform identically.
+  ScopeCollector localCollector;
+  CollectShapeItemsInto(ctx, group.items, frame, localCollector);
   const std::size_t groupScopeId =
       (localOpacity < 1.0) ? ++collector.nextScopeId : enclosingScopeId;
-  for (const ShapeItem& child : group.items) {
-    if (ctx.limitHit) {
-      return;
-    }
-    if (TryCollectGeometry(ctx, child, frame, enclosingFromGroup, groupOpacity, groupScopeId,
-                           collector)) {
-      continue;
-    }
-    if (const auto* subGroup = std::get_if<std::unique_ptr<ShapeGroup>>(&child);
-        subGroup != nullptr && *subGroup != nullptr) {
-      CollectGroupGeometry(ctx, **subGroup, frame, enclosingFromGroup, groupOpacity, groupScopeId,
-                           collector);
+  for (CollectedScope& localScope : localCollector.scopes) {
+    const double mergedOpacity = groupOpacity * localScope.opacity;
+    const std::size_t mergedScopeId =
+        (localScope.opacity < 1.0) ? ++collector.nextScopeId : groupScopeId;
+    for (Path& path : localScope.paths) {
+      AppendCollectedPath(ctx, std::move(path), enclosingFromGroup, mergedOpacity, mergedScopeId,
+                          collector);
     }
   }
 }
@@ -805,15 +887,13 @@ void EmitPaintEntry(RenderContext& ctx, const RenderEntry& entry, const ShapeIte
 
 void EmitScopesForEntry(RenderContext& ctx, const RenderEntry& entry, const ShapeItem& item,
                         const std::vector<CollectedScope>& scopes, double frame,
-                        std::unordered_map<std::uint64_t, Path>& compoundCache,
-                        std::uint64_t cacheSalt) {
+                        std::unordered_map<std::uint64_t, Path>& compoundCache) {
   for (std::size_t s = entry.scopeCount; s-- > 0 && !ctx.limitHit;) {
     const CollectedScope& scope = scopes[s];
     const auto endIt =
         std::lower_bound(scope.itemIndices.begin(), scope.itemIndices.end(), entry.itemIndex);
     const std::size_t count = static_cast<std::size_t>(endIt - scope.itemIndices.begin());
-    const Path* compound =
-        GetOrBuildCompound(ctx, scope.paths, s + cacheSalt, count, compoundCache);
+    const Path* compound = GetOrBuildCompound(ctx, scope.paths, s, count, compoundCache);
     if (compound != nullptr) {
       EmitPaintEntry(ctx, entry, item, *compound, scope.opacity, frame);
     }
@@ -825,7 +905,6 @@ void RenderWithRepeater(RenderContext& ctx, std::span<const ShapeItem> prefix,
 
 void EmitRenderEntries(RenderContext& ctx, std::span<const ShapeItem> items,
                        const std::vector<CollectedScope>& scopes,
-                       const std::vector<std::vector<CollectedScope>>& frozenScopes,
                        const std::vector<RenderEntry>& entries, double frame) {
   std::unordered_map<std::uint64_t, Path> compoundCache;
   // SPEC: Lottie Animation Format (Shapes): items render back-to-front (index 0 is frontmost).
@@ -843,82 +922,19 @@ void EmitRenderEntries(RenderContext& ctx, std::span<const ShapeItem> items,
     if (!IsVisiblePaintEntry(*it, item, frame)) {
       continue;
     }
-    const std::vector<CollectedScope>& activeScopes =
-        it->frozenScopesIndex.has_value() ? frozenScopes[*it->frozenScopesIndex] : scopes;
-    const std::uint64_t cacheSalt =
-        it->frozenScopesIndex.has_value()
-            ? (static_cast<std::uint64_t>(*it->frozenScopesIndex + 1u) << 16u)
-            : 0u;
-    EmitScopesForEntry(ctx, *it, item, activeScopes, frame, compoundCache, cacheSalt);
+    EmitScopesForEntry(ctx, *it, item, scopes, frame, compoundCache);
   }
 }
 
-bool IsPaintEntryKind(RenderEntry::Kind kind) {
-  return kind == RenderEntry::Kind::Fill || kind == RenderEntry::Kind::Stroke ||
-         kind == RenderEntry::Kind::GradientFill || kind == RenderEntry::Kind::GradientStroke;
-}
-
-void FreezePrecedingPaintEntries(RenderContext& ctx, const ScopeCollector& collector,
-                                 std::vector<std::vector<CollectedScope>>& frozenScopes,
-                                 std::vector<RenderEntry>& entries) {
-  bool needsSnapshot = false;
-  for (const RenderEntry& entry : entries) {
-    if (IsPaintEntryKind(entry.kind) && !entry.frozenScopesIndex.has_value()) {
-      needsSnapshot = true;
-      break;
-    }
-  }
-  if (!needsSnapshot) {
-    return;
-  }
-  std::size_t points = 0;
-  for (const CollectedScope& scope : collector.scopes) {
-    for (const Path& p : scope.paths) {
-      points += p.points().size();
-    }
-  }
-  if (!ctx.consumeCollectedPoints(points)) {
-    return;
-  }
-  const std::size_t snapshotIndex = frozenScopes.size();
-  frozenScopes.push_back(collector.scopes);
-  for (RenderEntry& entry : entries) {
-    if (IsPaintEntryKind(entry.kind) && !entry.frozenScopesIndex.has_value()) {
-      entry.frozenScopesIndex = snapshotIndex;
-    }
-  }
-}
-
-void TrimSingleScopeIndividually(CollectedScope& scope, double startPct, double endPct,
-                                 double offsetDeg, std::size_t remainingBudget) {
-  std::vector<Path> trimmedPaths;
-  std::vector<std::size_t> trimmedIndices;
-  std::size_t usedBudget = remainingBudget;
-  for (std::size_t i = 0; i < scope.paths.size(); ++i) {
-    const std::span<const Path> single(&scope.paths[i], 1u);
-    std::vector<Path> piece = TrimPaths(single, startPct, endPct, offsetDeg, true, usedBudget);
-    for (Path& p : piece) {
-      const std::size_t pts = p.points().size();
-      usedBudget = pts <= usedBudget ? (usedBudget - pts) : 0u;
-      trimmedPaths.push_back(std::move(p));
-      trimmedIndices.push_back(scope.itemIndices[i]);
-    }
-  }
-  scope.paths = std::move(trimmedPaths);
-  scope.itemIndices = std::move(trimmedIndices);
-}
-
-void ApplyTrimModifier(RenderContext& ctx, const ShapeTrimPath& trim, double frame,
-                       ScopeCollector& collector,
-                       std::vector<std::vector<CollectedScope>>& frozenScopes,
-                       std::vector<RenderEntry>& entries) {
+void ApplyTrimToCollector(RenderContext& ctx, const ShapeTrimPath& trim, double frame,
+                          ScopeCollector& collector) {
   if (trim.hidden || collector.scopes.empty() || ctx.limitHit) {
     return;
   }
-  FreezePrecedingPaintEntries(ctx, collector, frozenScopes, entries);
   const double startPct = EvaluateScalar(trim.startPercent, frame);
   const double endPct = EvaluateScalar(trim.endPercent, frame);
   const double offsetDeg = EvaluateScalar(trim.offsetDeg, frame);
+  const bool individually = (trim.mode == LottieTrimMode::Individually);
   for (CollectedScope& scope : collector.scopes) {
     if (scope.paths.empty() || ctx.limitHit) {
       continue;
@@ -940,12 +956,15 @@ void ApplyTrimModifier(RenderContext& ctx, const ShapeTrimPath& trim, double fra
       return;
     }
     const std::size_t remainingBudget = ctx.maxEmittedPathPoints - ctx.emittedPathPoints;
-    if (trim.mode == LottieTrimMode::Individually) {
-      TrimSingleScopeIndividually(scope, startPct, endPct, offsetDeg, remainingBudget);
-    } else {
-      const std::size_t lastItemIndex = scope.itemIndices.back();
-      scope.paths = TrimPaths(scope.paths, startPct, endPct, offsetDeg, false, remainingBudget);
-      scope.itemIndices.assign(scope.paths.size(), lastItemIndex);
+    std::vector<IndexedTrimmedPath> trimmed = TrimIndexedPaths(
+        scope.paths, scope.itemIndices, startPct, endPct, offsetDeg, individually, remainingBudget);
+    scope.paths.clear();
+    scope.itemIndices.clear();
+    scope.paths.reserve(trimmed.size());
+    scope.itemIndices.reserve(trimmed.size());
+    for (IndexedTrimmedPath& entry : trimmed) {
+      scope.paths.push_back(std::move(entry.path));
+      scope.itemIndices.push_back(entry.itemIndex);
     }
   }
 }
@@ -1080,23 +1099,22 @@ void RenderWithRepeater(RenderContext& ctx, std::span<const ShapeItem> prefix,
 void RecordShapeEntry(const ShapeItem& item, std::size_t index, std::size_t scopeCount,
                       std::vector<RenderEntry>& entries) {
   if (std::holds_alternative<ShapeFill>(item)) {
-    entries.push_back({RenderEntry::Kind::Fill, index, scopeCount, std::nullopt});
+    entries.push_back({RenderEntry::Kind::Fill, index, scopeCount});
   } else if (std::holds_alternative<ShapeStroke>(item)) {
-    entries.push_back({RenderEntry::Kind::Stroke, index, scopeCount, std::nullopt});
+    entries.push_back({RenderEntry::Kind::Stroke, index, scopeCount});
   } else if (std::holds_alternative<ShapeGradientFill>(item)) {
-    entries.push_back({RenderEntry::Kind::GradientFill, index, scopeCount, std::nullopt});
+    entries.push_back({RenderEntry::Kind::GradientFill, index, scopeCount});
   } else if (std::holds_alternative<ShapeGradientStroke>(item)) {
-    entries.push_back({RenderEntry::Kind::GradientStroke, index, scopeCount, std::nullopt});
+    entries.push_back({RenderEntry::Kind::GradientStroke, index, scopeCount});
   } else if (const auto* groupPtr = std::get_if<std::unique_ptr<ShapeGroup>>(&item);
              groupPtr != nullptr && *groupPtr != nullptr) {
-    entries.push_back({RenderEntry::Kind::Group, index, 0u, std::nullopt});
+    entries.push_back({RenderEntry::Kind::Group, index, 0u});
   }
 }
 
 void RenderShapeItems(RenderContext& ctx, std::span<const ShapeItem> items, double frame) {
   // SPEC: Lottie Animation Format (Shapes): paints apply to preceding shapes including subgroups.
   ScopeCollector collector;
-  std::vector<std::vector<CollectedScope>> frozenScopes;
   std::vector<RenderEntry> entries;
   const Transform2d identity;
   for (std::size_t i = 0; i < items.size() && !ctx.limitHit; ++i) {
@@ -1106,7 +1124,7 @@ void RenderShapeItems(RenderContext& ctx, std::span<const ShapeItem> items, doub
       continue;
     }
     if (const auto* trim = std::get_if<ShapeTrimPath>(&item)) {
-      ApplyTrimModifier(ctx, *trim, frame, collector, frozenScopes, entries);
+      ApplyTrimToCollector(ctx, *trim, frame, collector);
       continue;
     }
     if (const auto* rep = std::get_if<ShapeRepeater>(&item); rep != nullptr && !rep->hidden) {
@@ -1116,9 +1134,8 @@ void RenderShapeItems(RenderContext& ctx, std::span<const ShapeItem> items, doub
         CollectRepeatedPrefixGeometry(ctx, collector.scopes, *rep, frame, repeated);
       }
       entries.clear();
-      frozenScopes.clear();
       if (PrefixHasPaintOrGroup(items.subspan(0, i))) {
-        entries.push_back({RenderEntry::Kind::Repeater, i, 0u, std::nullopt});
+        entries.push_back({RenderEntry::Kind::Repeater, i, 0u});
       }
       collector = std::move(repeated);
       continue;
@@ -1129,7 +1146,7 @@ void RenderShapeItems(RenderContext& ctx, std::span<const ShapeItem> items, doub
       CollectGroupGeometry(ctx, **groupPtr, frame, identity, 1.0, 0u, collector);
     }
   }
-  EmitRenderEntries(ctx, items, collector.scopes, frozenScopes, entries, frame);
+  EmitRenderEntries(ctx, items, collector.scopes, entries, frame);
 }
 
 Transform2d ComputeCompFromLayerTransform(const std::vector<Layer>& layers,
@@ -1168,6 +1185,20 @@ void DrawMaskShape(RenderContext& ctx, const Path& maskPath, double opacity) {
   ctx.renderer.drawPath(shape, svg::StrokeParams{});
 }
 
+svg::MaskComposite ResolveMaskComposite(const LottieMask& mask, bool firstMask) {
+  if (firstMask) {
+    return svg::MaskComposite::Add;
+  }
+  if (mask.mode == LottieMaskMode::Intersect ||
+      (mask.mode == LottieMaskMode::Subtract && mask.inverted)) {
+    return svg::MaskComposite::Intersect;
+  }
+  if (mask.mode == LottieMaskMode::Difference) {
+    return svg::MaskComposite::Exclude;
+  }
+  return svg::MaskComposite::Add;
+}
+
 void RenderMaskLayerEntry(RenderContext& ctx, const LottieMask& mask,
                           const Transform2d& compFromLayer, double frame, bool& firstMask) {
   const double opacity = std::clamp(EvaluateScalar(mask.opacityPercent, frame) / 100.0, 0.0, 1.0);
@@ -1175,16 +1206,13 @@ void RenderMaskLayerEntry(RenderContext& ctx, const LottieMask& mask,
       BuildBezierPathFromShape(EvaluateBezier(mask.path, frame), ctx.data.maxVerticesPerShape)
           .transformed(compFromLayer);
   if (path.empty() || opacity <= 0.0) {
+    if (!firstMask && mask.mode == LottieMaskMode::Intersect && !mask.inverted) {
+      ctx.renderer.pushMaskCompositeLayer(svg::MaskComposite::Intersect);
+      ctx.renderer.popMaskCompositeLayer();
+    }
     return;
   }
-  svg::MaskComposite composite = svg::MaskComposite::Add;
-  if (!firstMask && (mask.mode == LottieMaskMode::Intersect ||
-                     (mask.mode == LottieMaskMode::Subtract && mask.inverted))) {
-    composite = svg::MaskComposite::Intersect;
-  } else if (!firstMask && mask.mode == LottieMaskMode::Difference) {
-    composite = svg::MaskComposite::Exclude;
-  }
-  ctx.renderer.pushMaskCompositeLayer(composite);
+  ctx.renderer.pushMaskCompositeLayer(ResolveMaskComposite(mask, firstMask));
   // INVARIANT: MaskComposite::Subtract computes `upper * (1 - lower)`, so draw the mask shape
   // first and subtract from a full-bounds opaque white upper layer to produce `1 - S`.
   if (mask.inverted) {
@@ -1316,6 +1344,23 @@ void RenderImageLayer(RenderContext& ctx, const Layer& layer) {
   ctx.renderer.drawImage(image, params);
 }
 
+double ResolvePrecompChildFrame(const Layer& layer, const Asset& asset, double frame,
+                                double frameRate) {
+  if (!layer.hasTimeRemap) {
+    return (frame - layer.startTime) / layer.timeStretch;
+  }
+  double precompOut = 0.0;
+  for (const Layer& child : asset.layers) {
+    precompOut = std::max(precompOut, child.outPoint);
+  }
+  const double childFrame = EvaluateScalar(layer.timeRemap, frame) * frameRate;
+  // SPEC: Retain the final visible frame when time remapping lands on the exclusive out-point.
+  if (precompOut > 0.0 && childFrame >= precompOut && childFrame <= precompOut + 1e-6) {
+    return std::nextafter(precompOut, 0.0);
+  }
+  return childFrame;
+}
+
 void RenderPrecompLayer(RenderContext& ctx, const Layer& layer, double frame) {
   if (ctx.precompDepth >= ctx.data.maxPrecompDepth) {
     ctx.limitHit = true;
@@ -1331,9 +1376,7 @@ void RenderPrecompLayer(RenderContext& ctx, const Layer& layer, double frame) {
   }
   const double clipW = layer.precompWidth > 0.0 ? layer.precompWidth : asset.width;
   const double clipH = layer.precompHeight > 0.0 ? layer.precompHeight : asset.height;
-  const double childFrame = layer.hasTimeRemap
-                                ? EvaluateScalar(layer.timeRemap, frame) * ctx.data.frameRate
-                                : (frame - layer.startTime) / layer.timeStretch;
+  const double childFrame = ResolvePrecompChildFrame(layer, asset, frame, ctx.data.frameRate);
   ++ctx.precompDepth;
   if (clipW > 0.0 && clipH > 0.0) {
     svg::ResolvedClip clip;
@@ -1407,7 +1450,6 @@ std::optional<std::size_t> FindMatteSlot(const std::vector<Layer>& layers,
 void DrawInvertedLumaMatte(RenderContext& ctx, const std::vector<Layer>& layers,
                            const std::unordered_map<int, std::size_t>& indexToSlot,
                            const Layer& matteLayer, double frame) {
-  ctx.renderer.pushInvertRgbFilterLayer(ctx.compBounds);
   svg::PaintParams bgPaint;
   bgPaint.viewBox = ctx.compBounds;
   bgPaint.fill = svg::PaintServer::Solid(css::Color(css::RGBA(0, 0, 0, 255)));
@@ -1415,7 +1457,10 @@ void DrawInvertedLumaMatte(RenderContext& ctx, const std::vector<Layer>& layers,
   ctx.renderer.setPaint(bgPaint);
   ctx.renderer.drawRect(ctx.compBounds, svg::StrokeParams{});
   RenderLayerBody(ctx, layers, indexToSlot, matteLayer, frame);
-  ctx.renderer.popFilterLayer();
+  // INVARIANT: Difference against opaque white computes `1 - RGB` without optional SVG filters.
+  ctx.renderer.pushIsolatedLayer(1.0, svg::MixBlendMode::Difference);
+  DrawSolidWhiteRect(ctx, ctx.compBounds);
+  ctx.renderer.popIsolatedLayer();
 }
 
 void RenderLayerWithMatte(RenderContext& ctx, const std::vector<Layer>& layers,

@@ -175,15 +175,45 @@ std::optional<Color4d> DecodeColor(const JsonValue& value) {
   return Color4d{*r, *g, *b, *a};
 }
 
-Vector2d DecodeEaseHandle(const JsonValue* value, Vector2d fallback) {
+std::optional<double> DecodeScalarAt(const JsonValue& value, std::size_t index) {
+  if (const double* num = value.asNumber()) {
+    return std::isfinite(*num) ? std::optional(*num) : std::nullopt;
+  }
+  const JsonValue::Array* arr = value.asArray();
+  if (arr == nullptr || arr->empty()) {
+    return std::nullopt;
+  }
+  const std::size_t clamped = index < arr->size() ? index : 0u;
+  return ReadFiniteNumber(&(*arr)[clamped]);
+}
+
+bool HasSecondEaseComponent(const JsonValue* value) {
   if (value == nullptr) {
-    return fallback;
+    return false;
   }
   const JsonValue* xVal = value->find("x");
   const JsonValue* yVal = value->find("y");
-  const auto x = xVal != nullptr ? DecodeScalar(*xVal) : std::nullopt;
-  const auto y = yVal != nullptr ? DecodeScalar(*yVal) : std::nullopt;
-  return (x && y) ? Vector2d(*x, *y) : fallback;
+  const auto* xArr = xVal != nullptr ? xVal->asArray() : nullptr;
+  const auto* yArr = yVal != nullptr ? yVal->asArray() : nullptr;
+  return (xArr != nullptr && xArr->size() >= 2u) || (yArr != nullptr && yArr->size() >= 2u);
+}
+
+std::pair<Vector2d, std::optional<Vector2d>> DecodeEaseHandles(const JsonValue* value,
+                                                               Vector2d fallback) {
+  if (value == nullptr) {
+    return {fallback, std::nullopt};
+  }
+  const JsonValue* xVal = value->find("x");
+  const JsonValue* yVal = value->find("y");
+  const auto x0 = xVal != nullptr ? DecodeScalarAt(*xVal, 0u) : std::nullopt;
+  const auto y0 = yVal != nullptr ? DecodeScalarAt(*yVal, 0u) : std::nullopt;
+  const Vector2d primary = (x0 && y0) ? Vector2d(*x0, *y0) : fallback;
+  if (!HasSecondEaseComponent(value)) {
+    return {primary, std::nullopt};
+  }
+  const auto x1 = xVal != nullptr ? DecodeScalarAt(*xVal, 1u) : std::nullopt;
+  const auto y1 = yVal != nullptr ? DecodeScalarAt(*yVal, 1u) : std::nullopt;
+  return {primary, (x1 && y1) ? std::optional<Vector2d>(Vector2d(*x1, *y1)) : std::nullopt};
 }
 
 std::optional<std::vector<Vector2d>> DecodePointArray(const JsonValue* value,
@@ -261,8 +291,12 @@ ParsedKeyframeEntry<T> ParseKeyframe(const JsonValue& item, const T& defaultValu
   Keyframe<T>& kf = entry.keyframe;
   kf.timeFrame = ReadFiniteNumberOr(item.find("t"), 0.0);
   kf.hold = ReadBoolOr(item.find("h"), false);
-  kf.easeOut = DecodeEaseHandle(item.find("o"), {0.0, 0.0});
-  kf.easeIn = DecodeEaseHandle(item.find("i"), {1.0, 1.0});
+  const auto [easeOutPrimary, easeOutSecondary] = DecodeEaseHandles(item.find("o"), {0.0, 0.0});
+  const auto [easeInPrimary, easeInSecondary] = DecodeEaseHandles(item.find("i"), {1.0, 1.0});
+  kf.easeOut = easeOutPrimary;
+  kf.easeIn = easeInPrimary;
+  kf.easeOutY = easeOutSecondary;
+  kf.easeInY = easeInSecondary;
   const JsonValue* startVal = item.find("s");
   entry.hasStartValue = (startVal != nullptr);
   kf.startValue = startVal ? decode(*startVal).value_or(defaultValue) : defaultValue;
