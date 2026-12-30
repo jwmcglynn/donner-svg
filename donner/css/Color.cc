@@ -2,6 +2,7 @@
 
 #include <array>
 #include <cmath>
+#include <cstddef>
 
 #include "donner/base/CompileTimeMap.h"
 #include "donner/base/MathUtils.h"
@@ -167,69 +168,96 @@ static DONNER_CONSTEXPR_MAP auto kColors =
         {"currentcolor"sv, Color(Color::CurrentColor())},
     }));
 
-/// System colors that deprecated names also map to.
-/// @{
-constexpr Color kButtonBorder = RgbHex(0x000000);
-constexpr Color kButtonFace = RgbHex(0xEFEFEF);
-constexpr Color kCanvas = RgbHex(0xFFFFFF);
-constexpr Color kCanvasText = RgbHex(0x000000);
-constexpr Color kGrayText = RgbHex(0x6D6D6D);
-/// @}
+/// Name and values of a \ref SystemColor.
+struct SystemColorEntry {
+  std::string_view name;  ///< Name in lowercase.
+  RGBA light;             ///< Value in a light color scheme.
+  RGBA dark;              ///< Value in a dark color scheme.
+};
 
 /**
- * Values of the system colors, for a light color scheme.
+ * The system colors, in the order of \ref SystemColor.
  *
- * Chromium and Firefox agree on most of them. Where they differ, this is the value of Chromium,
- * unless only the value of Firefox has a contrast of at least 4.5:1 with the color that it is used
- * with: `AccentColor`, `ActiveText` and `GrayText`. `Highlight` is opaque, as in Firefox.
+ * Chromium and Firefox agree on most of the light values. Where they differ, and for the dark
+ * values, this is the value of Chromium, unless only the value of Firefox has a contrast of at
+ * least 4.5:1 with the color that it is used with: `AccentColor`, and the light `ActiveText` and
+ * `GrayText`. The dark `GrayText` is the value of neither: the `#808080` of Chromium has a contrast
+ * of 2.84:1 with the dark `Field`, and CSS Color 4 expects the color to be readable. `Highlight` is
+ * opaque, as in Firefox, and does not depend on the color scheme, as in Chromium.
  */
-static DONNER_CONSTEXPR_MAP auto kSystemColors =
-    makeCompileTimeMap(std::to_array<std::pair<std::string_view, Color>>({
-        {"accentcolor"sv, RgbHex(0x0060DF)},
-        {"accentcolortext"sv, RgbHex(0xFFFFFF)},
-        {"activetext"sv, RgbHex(0xEE0000)},
-        {"buttonborder"sv, kButtonBorder},
-        {"buttonface"sv, kButtonFace},
-        {"buttontext"sv, RgbHex(0x000000)},
-        {"canvas"sv, kCanvas},
-        {"canvastext"sv, kCanvasText},
-        {"field"sv, RgbHex(0xFFFFFF)},
-        {"fieldtext"sv, RgbHex(0x000000)},
-        {"graytext"sv, kGrayText},
-        {"highlight"sv, RgbHex(0x1967D2)},
-        {"highlighttext"sv, RgbHex(0xFFFFFF)},
-        {"linktext"sv, RgbHex(0x0000EE)},
-        {"mark"sv, RgbHex(0xFFFF00)},
-        {"marktext"sv, RgbHex(0x000000)},
-        {"selecteditem"sv, RgbHex(0x1967D2)},
-        {"selecteditemtext"sv, RgbHex(0xFFFFFF)},
-        {"visitedtext"sv, RgbHex(0x551A8B)},
+constexpr std::array<SystemColorEntry, 19> kSystemColors = {{
+    {"accentcolor"sv, RGBA::RGB(0x00, 0x60, 0xDF), RGBA::RGB(0x00, 0x60, 0xDF)},
+    {"accentcolortext"sv, RGBA::RGB(0xFF, 0xFF, 0xFF), RGBA::RGB(0xFF, 0xFF, 0xFF)},
+    {"activetext"sv, RGBA::RGB(0xEE, 0x00, 0x00), RGBA::RGB(0xFF, 0x00, 0x00)},
+    {"buttonborder"sv, RGBA::RGB(0x00, 0x00, 0x00), RGBA::RGB(0xFF, 0xFF, 0xFF)},
+    {"buttonface"sv, RGBA::RGB(0xEF, 0xEF, 0xEF), RGBA::RGB(0x6B, 0x6B, 0x6B)},
+    {"buttontext"sv, RGBA::RGB(0x00, 0x00, 0x00), RGBA::RGB(0xFF, 0xFF, 0xFF)},
+    {"canvas"sv, RGBA::RGB(0xFF, 0xFF, 0xFF), RGBA::RGB(0x12, 0x12, 0x12)},
+    {"canvastext"sv, RGBA::RGB(0x00, 0x00, 0x00), RGBA::RGB(0xFF, 0xFF, 0xFF)},
+    {"field"sv, RGBA::RGB(0xFF, 0xFF, 0xFF), RGBA::RGB(0x3B, 0x3B, 0x3B)},
+    {"fieldtext"sv, RGBA::RGB(0x00, 0x00, 0x00), RGBA::RGB(0xFF, 0xFF, 0xFF)},
+    {"graytext"sv, RGBA::RGB(0x6D, 0x6D, 0x6D), RGBA::RGB(0xB0, 0xB0, 0xB0)},
+    {"highlight"sv, RGBA::RGB(0x19, 0x67, 0xD2), RGBA::RGB(0x19, 0x67, 0xD2)},
+    {"highlighttext"sv, RGBA::RGB(0xFF, 0xFF, 0xFF), RGBA::RGB(0xFF, 0xFF, 0xFF)},
+    {"linktext"sv, RGBA::RGB(0x00, 0x00, 0xEE), RGBA::RGB(0x9E, 0x9E, 0xFF)},
+    {"mark"sv, RGBA::RGB(0xFF, 0xFF, 0x00), RGBA::RGB(0xFF, 0xFF, 0x00)},
+    {"marktext"sv, RGBA::RGB(0x00, 0x00, 0x00), RGBA::RGB(0x00, 0x00, 0x00)},
+    {"selecteditem"sv, RGBA::RGB(0x19, 0x67, 0xD2), RGBA::RGB(0x99, 0xC8, 0xFF)},
+    {"selecteditemtext"sv, RGBA::RGB(0xFF, 0xFF, 0xFF), RGBA::RGB(0x3B, 0x3B, 0x3B)},
+    {"visitedtext"sv, RGBA::RGB(0x55, 0x1A, 0x8B), RGBA::RGB(0xD0, 0xAD, 0xF0)},
+}};
+
+const SystemColorEntry& EntryOf(SystemColor color) {
+  return kSystemColors[static_cast<std::size_t>(color)];
+}
+
+static DONNER_CONSTEXPR_MAP auto kSystemColorNames =
+    makeCompileTimeMap(std::to_array<std::pair<std::string_view, SystemColor>>({
+        {"accentcolor"sv, SystemColor::AccentColor},
+        {"accentcolortext"sv, SystemColor::AccentColorText},
+        {"activetext"sv, SystemColor::ActiveText},
+        {"buttonborder"sv, SystemColor::ButtonBorder},
+        {"buttonface"sv, SystemColor::ButtonFace},
+        {"buttontext"sv, SystemColor::ButtonText},
+        {"canvas"sv, SystemColor::Canvas},
+        {"canvastext"sv, SystemColor::CanvasText},
+        {"field"sv, SystemColor::Field},
+        {"fieldtext"sv, SystemColor::FieldText},
+        {"graytext"sv, SystemColor::GrayText},
+        {"highlight"sv, SystemColor::Highlight},
+        {"highlighttext"sv, SystemColor::HighlightText},
+        {"linktext"sv, SystemColor::LinkText},
+        {"mark"sv, SystemColor::Mark},
+        {"marktext"sv, SystemColor::MarkText},
+        {"selecteditem"sv, SystemColor::SelectedItem},
+        {"selecteditemtext"sv, SystemColor::SelectedItemText},
+        {"visitedtext"sv, SystemColor::VisitedText},
 
         // SPEC: CSS Color 4, appendix A: each deprecated name has the color of the system color
         // that the appendix lists for it.
-        {"activeborder"sv, kButtonBorder},
-        {"activecaption"sv, kCanvas},
-        {"appworkspace"sv, kCanvas},
-        {"background"sv, kCanvas},
-        {"buttonhighlight"sv, kButtonFace},
-        {"buttonshadow"sv, kButtonFace},
-        {"captiontext"sv, kCanvasText},
-        {"inactiveborder"sv, kButtonBorder},
-        {"inactivecaption"sv, kCanvas},
-        {"inactivecaptiontext"sv, kGrayText},
-        {"infobackground"sv, kCanvas},
-        {"infotext"sv, kCanvasText},
-        {"menu"sv, kCanvas},
-        {"menutext"sv, kCanvasText},
-        {"scrollbar"sv, kCanvas},
-        {"threeddarkshadow"sv, kButtonBorder},
-        {"threedface"sv, kButtonFace},
-        {"threedhighlight"sv, kButtonBorder},
-        {"threedlightshadow"sv, kButtonBorder},
-        {"threedshadow"sv, kButtonBorder},
-        {"window"sv, kCanvas},
-        {"windowframe"sv, kButtonBorder},
-        {"windowtext"sv, kCanvasText},
+        {"activeborder"sv, SystemColor::ButtonBorder},
+        {"activecaption"sv, SystemColor::Canvas},
+        {"appworkspace"sv, SystemColor::Canvas},
+        {"background"sv, SystemColor::Canvas},
+        {"buttonhighlight"sv, SystemColor::ButtonFace},
+        {"buttonshadow"sv, SystemColor::ButtonFace},
+        {"captiontext"sv, SystemColor::CanvasText},
+        {"inactiveborder"sv, SystemColor::ButtonBorder},
+        {"inactivecaption"sv, SystemColor::Canvas},
+        {"inactivecaptiontext"sv, SystemColor::GrayText},
+        {"infobackground"sv, SystemColor::Canvas},
+        {"infotext"sv, SystemColor::CanvasText},
+        {"menu"sv, SystemColor::Canvas},
+        {"menutext"sv, SystemColor::CanvasText},
+        {"scrollbar"sv, SystemColor::Canvas},
+        {"threeddarkshadow"sv, SystemColor::ButtonBorder},
+        {"threedface"sv, SystemColor::ButtonFace},
+        {"threedhighlight"sv, SystemColor::ButtonBorder},
+        {"threedlightshadow"sv, SystemColor::ButtonBorder},
+        {"threedshadow"sv, SystemColor::ButtonBorder},
+        {"window"sv, SystemColor::Canvas},
+        {"windowframe"sv, SystemColor::ButtonBorder},
+        {"windowtext"sv, SystemColor::CanvasText},
     }));
 
 template <typename... Ts>
@@ -312,14 +340,30 @@ std::string RGBA::toHexString() const {
   return result;
 }
 
+RGBA SystemColorValue(SystemColor color, ColorScheme scheme) {
+  const SystemColorEntry& entry = EntryOf(color);
+  return scheme == ColorScheme::Dark ? entry.dark : entry.light;
+}
+
+std::ostream& operator<<(std::ostream& os, SystemColor color) {
+  return os << EntryOf(color).name;
+}
+
+Color::Color(SystemColor color)
+    : value(SystemColorValue(color, ColorScheme::Light)), systemColor(color) {}
+
 std::optional<Color> Color::ByName(std::string_view name) {
   if (const Color* const color = kColors.find(name)) {
     return *color;
   }
-  if (const Color* const color = kSystemColors.find(name)) {
-    return *color;
+  if (const SystemColor* const color = kSystemColorNames.find(name)) {
+    return Color(*color);
   }
   return std::nullopt;
+}
+
+Color Color::resolveSystemColor(ColorScheme scheme) const {
+  return systemColor ? Color(SystemColorValue(*systemColor, scheme)) : *this;
 }
 
 RGBA Color::asRGBA() const {
@@ -344,6 +388,9 @@ RGBA Color::resolve(RGBA currentColor, float opacity) const {
 }
 
 std::ostream& operator<<(std::ostream& os, const Color& color) {
+  if (color.systemColor) {
+    return os << *color.systemColor;
+  }
   std::visit([&os](auto&& element) { os << element; }, color.value);
   return os;
 }
