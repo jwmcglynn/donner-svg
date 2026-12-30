@@ -4,9 +4,14 @@
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
+#include <atomic>
+#include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
+#include <thread>
+#include <tuple>
+#include <utility>
 #include <vector>
 
 #include "donner/base/ParseWarningSink.h"
@@ -755,6 +760,52 @@ TEST_P(DonnerControllerEventsTest, FocusEventsBelongToTheInputThatMovesTheFocus)
   ASSERT_THAT(inputs, testing::SizeIs(9));
   EXPECT_THAT(std::vector(inputs.begin() + 5, inputs.end()), testing::Each(inputs.back()));
   EXPECT_THAT(inputs.back(), testing::Ne(inputs.front()));
+}
+
+TEST_P(DonnerControllerEventsTest, ElementTakesAndLosesTheFocusOfTheDocument) {
+  EXPECT_THAT(document.activeElement(), Eq(element("root")));
+  record({"focus", "focusin", "blur", "focusout"});
+
+  element("c").focus();
+  EXPECT_THAT(takeLog(), ElementsAre("focus c", "focusin c"));
+  EXPECT_THAT(document.activeElement(), Eq(element("c")));
+  EXPECT_THAT(controller.focusedElement(), Optional(element("c")));
+
+  element("a").focus();
+  element("link").blur();
+  element("c").focus();
+  EXPECT_THAT(takeLog(), IsEmpty());
+  EXPECT_THAT(document.activeElement(), Eq(element("c")));
+
+  element("c").blur();
+  EXPECT_THAT(takeLog(), ElementsAre("blur c", "focusout c"));
+  EXPECT_THAT(document.activeElement(), Eq(element("root")));
+  EXPECT_THAT(controller.focusedElement(), Eq(std::nullopt));
+}
+
+TEST_P(DonnerControllerEventsTest, ElementOutsideOfTheDocumentCannotTakeTheFocus) {
+  record({"focus", "focusin", "blur", "focusout"});
+  SVGElement c = element("c");
+  c.remove();
+  c.focus();
+  EXPECT_THAT(document.activeElement(), Eq(element("root")));
+  EXPECT_THAT(takeLog(), IsEmpty());
+}
+
+/// The listener releases the handle that the call was made on.
+TEST_P(DonnerControllerEventsTest, HandleCanGoAwayWhileTheElementTakesTheFocus) {
+  record({"focus", "focusin", "blur", "focusout"});
+  std::optional<SVGElement> c = element("c");
+  c->addEventListener("focus", [&c](DomEvent&) { c.reset(); }, {.once = true});
+  c->focus();
+  EXPECT_THAT(c, Eq(std::nullopt));
+  EXPECT_THAT(takeLog(), ElementsAre("focus c", "focusin c"));
+
+  c = element("c");
+  c->addEventListener("blur", [&c](DomEvent&) { c.reset(); });
+  c->blur();
+  EXPECT_THAT(c, Eq(std::nullopt));
+  EXPECT_THAT(takeLog(), ElementsAre("blur c", "focusout c"));
 }
 
 TEST_P(DonnerControllerEventsTest, ListenerForFocusCanRemoveTheElement) {
@@ -1508,6 +1559,54 @@ TEST_P(DonnerControllerNestedUseEventsTest, MoveBetweenAnElementAndItsInstance) 
                           "mouseover at copy: copy, dot", "mouseover at dots: copy, dot",
                           "mouseenter at copy: copy, dot", "mouseenter at dot: dot, dot"));
 }
+
+#if DONNER_THREADING_ENABLED
+/// Two threads move the focus, and one of them also removes and inserts an element that has it.
+TEST(DonnerControllerConcurrencyTest, ThreadsMoveTheFocusAtTheSameTime) {
+  SVGDocument document = ParseDocument(kDocument);
+  document.setThreadingMode(ThreadingMode::ConcurrentDom);
+  const auto focused = std::make_shared<std::atomic<int>>(0);
+  const auto blurred = std::make_shared<std::atomic<int>>(0);
+  document.addEventListener("focus", [focused](DomEvent&) { ++*focused; }, {.capture = true});
+  document.addEventListener("blur", [blurred](DomEvent&) { ++*blurred; }, {.capture = true});
+
+  constexpr int kRounds = 100;
+  const auto work = [&](std::string_view id) {
+    for (int i = 0; i < kRounds; ++i) {
+      SVGElement element = document.getElementById(id).value();
+      element.focus();
+      std::ignore = document.activeElement();
+      element.blur();
+    }
+  };
+  std::thread first(work, "link");
+  std::thread second(work, "c");
+  first.join();
+  second.join();
+
+  // Each element that got the focus lost it once.
+  EXPECT_THAT(focused->load(), testing::Gt(0));
+  EXPECT_THAT(blurred->load(), Eq(focused->load()));
+  EXPECT_THAT(document.activeElement(), Eq(document.svgElement()));
+
+  std::thread mover([&] {
+    for (int i = 0; i < kRounds; ++i) {
+      SVGElement g = document.getElementById("g").value();
+      g.remove();
+      EXPECT_THAT(document.svgElement().appendChild(g).has_value(), Eq(true));
+    }
+  });
+  const SVGElement c = document.getElementById("c").value();
+  for (int i = 0; i < kRounds; ++i) {
+    if (const std::optional<SVGElement> inGroup = document.getElementById("link")) {
+      inGroup->focus();
+    }
+    c.focus();
+  }
+  mover.join();
+  EXPECT_THAT(document.activeElement(), Eq(c));
+}
+#endif
 
 INSTANTIATE_TEST_SUITE_P(ThreadingModes, DonnerControllerEventsTest, kThreadingModes);
 INSTANTIATE_TEST_SUITE_P(ThreadingModes, DonnerControllerTextEventsTest, kThreadingModes);

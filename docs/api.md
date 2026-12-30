@@ -451,6 +451,10 @@ Keep one controller for as long as the document is shown, because it remembers w
 A listener can change the document. \ref donner::svg::SVGElement::dispatchEvent sends an event of
 the application's own.
 
+The document has the focus. Links and elements with a `tabindex` can take it, from a press or from
+\ref donner::svg::SVGElement::focus, and \ref donner::svg::SVGDocument::activeElement returns the
+element that has it.
+
 ### Accessibility
 
 \ref donner::svg::ComputeAccessibilityTree "ComputeAccessibilityTree()" describes a document to

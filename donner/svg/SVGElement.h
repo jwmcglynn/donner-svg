@@ -862,6 +862,29 @@ public:
   Expected<bool, DomError> dispatchEvent(DomEvent& event) const;
 
   /**
+   * Give the focus of the document to this element, and send `blur` and `focusout` to the element
+   * that had it and `focus` and `focusin` to this one. A listener can move the focus on; see
+   * \ref SVGDocument::activeElement for the result.
+   *
+   * Does nothing if this element already has the focus or cannot take it. It can if it is in the
+   * document, is rendered, and is the root element, a link, or has a `tabindex`. The
+   * \ref ProcessingMode of the document has to be \ref ProcessingMode::DynamicInteractive.
+   *
+   * @pre In \ref donner::svg::ThreadingMode::ConcurrentDom, this thread does not hold access to the
+   * document.
+   */
+  void focus() const;
+
+  /**
+   * Take the focus from this element, and send `blur` and `focusout` to it. Does nothing if it does
+   * not have the focus.
+   *
+   * @pre In \ref donner::svg::ThreadingMode::ConcurrentDom, this thread does not hold access to the
+   * document.
+   */
+  void blur() const;
+
+  /**
    * Get the text of this element and all its descendants in document order, as the DOM's
    * `textContent` does. CDATA sections count, comments and processing instructions do not.
    *
