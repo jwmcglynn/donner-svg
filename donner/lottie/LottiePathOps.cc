@@ -264,25 +264,25 @@ NormalizedRange NormalizeTrimRange(double startPercent, double endPercent, doubl
   return {.start = shiftedStart, .end = shiftedEnd, .empty = false, .full = false, .wraps = false};
 }
 
-Segment TransformSegment(const Segment& seg, const Transform2d& xform) {
+Segment TransformSegment(const Segment& seg, const Transform2d& measureFromLocal) {
   Segment out = seg;
-  out.p0 = xform.transformPosition(seg.p0);
-  out.c1 = xform.transformPosition(seg.c1);
-  out.c2 = xform.transformPosition(seg.c2);
-  out.p1 = xform.transformPosition(seg.p1);
+  out.p0 = measureFromLocal.transformPosition(seg.p0);
+  out.c1 = measureFromLocal.transformPosition(seg.c1);
+  out.c2 = measureFromLocal.transformPosition(seg.c2);
+  out.p1 = measureFromLocal.transformPosition(seg.p1);
   out.length = MeasureSegment(out);
   return out;
 }
 
 std::vector<Segment> TransformSegments(const std::vector<Segment>& local,
-                                       const Transform2d& xform) {
-  if (xform.isIdentity()) {
+                                       const Transform2d& measureFromLocal) {
+  if (measureFromLocal.isIdentity()) {
     return local;
   }
   std::vector<Segment> out;
   out.reserve(local.size());
   for (const Segment& seg : local) {
-    out.push_back(TransformSegment(seg, xform));
+    out.push_back(TransformSegment(seg, measureFromLocal));
   }
   return out;
 }

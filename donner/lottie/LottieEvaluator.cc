@@ -100,8 +100,10 @@ SegmentLookup<T> LookupKeyframeSegment(const Property<T>& prop, double frame) {
 }
 
 template <typename T>
-const T& SegmentEndValue(const Keyframe<T>& from, const Keyframe<T>& to) {
-  return from.endValue.has_value() ? *from.endValue : to.startValue;
+const T& SegmentEndValue(const Keyframe<T>& /*from*/, const Keyframe<T>& to) {
+  // SPEC: Explicit next keyframe `s` takes precedence over deprecated `e` (already inherited in
+  // FinalizeKeyframes when `s` was omitted).
+  return to.startValue;
 }
 
 Vector2d EvalSpatialCubic(const Vector2d& p0, const Vector2d& c1, const Vector2d& c2,

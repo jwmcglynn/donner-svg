@@ -214,9 +214,9 @@ TEST(LottieEvaluatorTest, EvaluatesLinearHoldEaseSpatialAndSplitProperties) {
   split.splitPosition = true;
   split.positionX.staticValue = 12.0;
   split.positionY.staticValue = 34.0;
-  const Transform2d xform = EvaluateTransform(split, 0.0);
-  EXPECT_NEAR(xform.data[4], 12.0, 1e-6);
-  EXPECT_NEAR(xform.data[5], 34.0, 1e-6);
+  const Transform2d parentFromLocal = EvaluateTransform(split, 0.0);
+  EXPECT_NEAR(parentFromLocal.data[4], 12.0, 1e-6);
+  EXPECT_NEAR(parentFromLocal.data[5], 34.0, 1e-6);
 }
 
 TEST(LottiePathOpsTest, TrimsPathsSimultaneouslyIndividuallyAndWithWrapOffset) {
@@ -781,7 +781,7 @@ TEST(LottieAnimationTest, HandlesTrimBeforeStrokeSubgroupModifiersEmptyIntersect
       {"ind":1,"ty":1,"sw":32,"sh":32,"sc":"#00ff00","ip":0,"op":30,"st":0,
        "ks":{"a":{"a":0,"k":[0,0]},"p":{"a":0,"k":[0,0]},"s":{"a":0,"k":[100,100]},"r":{"a":0,"k":0},"o":{"a":0,"k":100}}}
     ]}],
-    "layers":[{"ind":1,"ty":0,"refId":"pre","w":32,"h":32,"ip":0,"op":60,"st":0,
+    "layers":[{"ind":1,"ty":0,"refId":"pre","w":32,"h":32,"ip":0,"op":30,"st":0,
       "tm":{"a":0,"k":1.0},
       "ks":{"a":{"a":0,"k":[0,0]},"p":{"a":0,"k":[0,0]},"s":{"a":0,"k":[100,100]},"r":{"a":0,"k":0},"o":{"a":0,"k":100}}}]
   })";
@@ -2286,6 +2286,88 @@ TEST(LottieAnimationTest, HandlesRound16LightenMaskRejectionAndSkewAxisSigns) {
   const Vector2d skewed = EvaluateTransform(skewProps, 0.0).transformPosition(Vector2d(1.0, 0.0));
   EXPECT_NEAR(skewed.x, 0.5, 1e-9);
   EXPECT_NEAR(skewed.y, 0.5, 1e-9);
+}
+
+TEST(LottieAnimationTest, HandlesRound17RepeaterOffsetKeyframeEndPrecompTailAndLumaMatteIsolation) {
+  constexpr std::string_view kLargeRepeaterOffset = R"({
+    "v":"5.7.0","fr":30,"ip":0,"op":30,"w":220,"h":16,
+    "layers":[{
+      "ind":1,"ty":4,"ip":0,"op":30,"st":0,
+      "ks":{"a":{"a":0,"k":[0,0]},"p":{"a":0,"k":[0,0]},"s":{"a":0,"k":[100,100]},"r":{"a":0,"k":0},"o":{"a":0,"k":100}},
+      "shapes":[
+        {"ty":"rc","p":{"a":0,"k":[4,8]},"s":{"a":0,"k":[8,8]},"r":{"a":0,"k":0}},
+        {"ty":"fl","c":{"a":0,"k":[1,0,0,1]},"o":{"a":0,"k":100}},
+        {"ty":"rp","c":{"a":0,"k":1},"o":{"a":0,"k":200},"m":2,
+         "tr":{"a":{"a":0,"k":[0,0]},"p":{"a":0,"k":[1,0]},"s":{"a":0,"k":[100,100]},"r":{"a":0,"k":0},"so":{"a":0,"k":100},"eo":{"a":0,"k":100}}}
+      ]
+    }]
+  })";
+  ExpectMatchesOracle(
+      Player(RequireAnimation(kLargeRepeaterOffset)), 220, 16,
+      "lottie_anim_r17_large_repeater_offset", [](svg::RendererInterface& r, const Box2d& box) {
+        svg::PaintParams paint;
+        paint.viewBox = box;
+        paint.fill = svg::PaintServer::Solid(css::Color(css::RGBA(255, 0, 0, 255)));
+        paint.stroke = svg::PaintServer::None{};
+        r.setPaint(paint);
+        r.drawRect(Box2d(Vector2d(200.0, 4.0), Vector2d(208.0, 12.0)), svg::StrokeParams{});
+      });
+
+  constexpr std::string_view kNextStartBeatsLegacyEnd = R"({
+    "v":"5.7.0","fr":30,"ip":0,"op":10,"w":220,"h":16,
+    "layers":[{
+      "ind":1,"ty":4,"ip":0,"op":10,"st":0,
+      "ks":{"a":{"a":0,"k":[0,0]},
+            "p":{"a":1,"k":[
+              {"t":0,"s":[0,8],"e":[100,8]},
+              {"t":10,"s":[200,8]}
+            ]},
+            "s":{"a":0,"k":[100,100]},"r":{"a":0,"k":0},"o":{"a":0,"k":100}},
+      "shapes":[
+        {"ty":"rc","p":{"a":0,"k":[4,0]},"s":{"a":0,"k":[8,8]},"r":{"a":0,"k":0}},
+        {"ty":"fl","c":{"a":0,"k":[1,0,0,1]},"o":{"a":0,"k":100}}
+      ]
+    }]
+  })";
+  Player nextStartPlayer(RequireAnimation(kNextStartBeatsLegacyEnd));
+  nextStartPlayer.setFrame(5.0);
+  ExpectMatchesOracle(nextStartPlayer, 220, 16, "lottie_anim_r17_next_start_precedence",
+                      [](svg::RendererInterface& r, const Box2d& box) {
+                        svg::PaintParams paint;
+                        paint.viewBox = box;
+                        paint.fill = svg::PaintServer::Solid(css::Color(css::RGBA(255, 0, 0, 255)));
+                        paint.stroke = svg::PaintServer::None{};
+                        r.setPaint(paint);
+                        r.drawRect(Box2d(Vector2d(100.0, 4.0), Vector2d(108.0, 12.0)),
+                                   svg::StrokeParams{});
+                      });
+
+  constexpr std::string_view kPrecompBlankTail = R"({
+    "v":"5.7.0","fr":30,"ip":0,"op":90,"w":32,"h":32,
+    "assets":[{"id":"pre","w":32,"h":32,"layers":[
+      {"ind":1,"ty":1,"sw":32,"sh":32,"sc":"#00ff00","ip":0,"op":30,"st":0,
+       "ks":{"a":{"a":0,"k":[0,0]},"p":{"a":0,"k":[0,0]},"s":{"a":0,"k":[100,100]},"r":{"a":0,"k":0},"o":{"a":0,"k":100}}}
+    ]}],
+    "layers":[{"ind":1,"ty":0,"refId":"pre","w":32,"h":32,"ip":0,"op":90,"st":0,
+      "tm":{"a":0,"k":1.0},
+      "ks":{"a":{"a":0,"k":[0,0]},"p":{"a":0,"k":[0,0]},"s":{"a":0,"k":[100,100]},"r":{"a":0,"k":0},"o":{"a":0,"k":100}}}]
+  })";
+  ExpectMatchesOracle(Player(RequireAnimation(kPrecompBlankTail)), 32, 32,
+                      "lottie_anim_r17_precomp_blank_tail",
+                      [](svg::RendererInterface&, const Box2d&) {});
+
+  constexpr std::string_view kMultiplyInvertedLumaMatte = R"({
+    "v":"5.7.0","fr":30,"ip":0,"op":30,"w":32,"h":32,
+    "layers":[
+      {"ind":2,"ty":1,"sw":32,"sh":32,"sc":"#ffffff","bm":1,"td":1,"ip":0,"op":30,"st":0,
+       "ks":{"a":{"a":0,"k":[0,0]},"p":{"a":0,"k":[0,0]},"s":{"a":0,"k":[100,100]},"r":{"a":0,"k":0},"o":{"a":0,"k":100}}},
+      {"ind":1,"ty":1,"sw":32,"sh":32,"sc":"#ff0000","tt":4,"tp":2,"ip":0,"op":30,"st":0,
+       "ks":{"a":{"a":0,"k":[0,0]},"p":{"a":0,"k":[0,0]},"s":{"a":0,"k":[100,100]},"r":{"a":0,"k":0},"o":{"a":0,"k":100}}}
+    ]
+  })";
+  ExpectMatchesOracle(Player(RequireAnimation(kMultiplyInvertedLumaMatte)), 32, 32,
+                      "lottie_anim_r17_multiply_inverted_luma_matte",
+                      [](svg::RendererInterface&, const Box2d&) {});
 }
 
 }  // namespace

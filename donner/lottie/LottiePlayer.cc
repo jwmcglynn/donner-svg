@@ -1278,11 +1278,11 @@ void RenderRepeaterCopy(RenderContext& ctx, std::span<const ShapeItem> prefix, d
 
 std::vector<Transform2d> BuildRepeaterMatrices(const TransformProps& transform, double frame,
                                                std::size_t copyCount, double offset) {
-  const double clampedOffset = std::isfinite(offset) ? std::clamp(offset, -128.0, 128.0) : 0.0;
+  const double safeOffset = std::isfinite(offset) ? offset : 0.0;
   std::vector<Transform2d> parentFromCopyTransforms(copyCount);
   for (std::size_t i = 0; i < copyCount; ++i) {
     parentFromCopyTransforms[i] =
-        EvaluateRepeaterCopyTransform(transform, frame, clampedOffset, static_cast<double>(i));
+        EvaluateRepeaterCopyTransform(transform, frame, safeOffset, static_cast<double>(i));
   }
   return parentFromCopyTransforms;
 }
@@ -1964,19 +1964,14 @@ void RenderImageLayer(RenderContext& ctx, const Layer& layer) {
   ctx.renderer.drawImage(image, params);
 }
 
-double ResolvePrecompChildFrame(const Layer& layer, const Asset& asset, double frame,
-                                double frameRate) {
+double ResolvePrecompChildFrame(const Layer& layer, double frame, double frameRate) {
   if (!layer.hasTimeRemap) {
     return (frame - layer.startTime) / layer.timeStretch;
   }
-  double precompOut = 0.0;
-  for (const Layer& child : asset.layers) {
-    precompOut = std::max(precompOut, child.outPoint);
-  }
   const double childFrame = EvaluateScalar(layer.timeRemap, frame) * frameRate;
-  // SPEC: Retain the final visible frame when time remapping lands on the exclusive out-point.
-  if (precompOut > 0.0 && childFrame >= precompOut && childFrame <= precompOut + 1e-6) {
-    return std::nextafter(precompOut, 0.0);
+  // SPEC: Adjust endpoint against the precomp layer out-point, preserving blank child tails.
+  if (layer.outPoint > 0.0 && childFrame >= layer.outPoint && childFrame <= layer.outPoint + 1e-6) {
+    return std::nextafter(layer.outPoint, 0.0);
   }
   return childFrame;
 }
@@ -1996,7 +1991,7 @@ void RenderPrecompLayer(RenderContext& ctx, const Layer& layer, double frame) {
   }
   const double clipW = layer.precompWidth > 0.0 ? layer.precompWidth : asset.width;
   const double clipH = layer.precompHeight > 0.0 ? layer.precompHeight : asset.height;
-  const double childFrame = ResolvePrecompChildFrame(layer, asset, frame, ctx.data.frameRate);
+  const double childFrame = ResolvePrecompChildFrame(layer, frame, ctx.data.frameRate);
   ++ctx.precompDepth;
   const Box2d savedBounds = ctx.compBounds;
   if (clipW > 0.0 && clipH > 0.0) {
@@ -2095,7 +2090,10 @@ void DrawInvertedLumaMatte(RenderContext& ctx, const std::vector<Layer>& layers,
   bgPaint.stroke = svg::PaintServer::None{};
   ctx.renderer.setPaint(bgPaint);
   ctx.renderer.drawRect(ctx.compBounds, svg::StrokeParams{});
+  // INVARIANT: Isolate the matte source so its blend mode cannot observe the synthetic black base.
+  ctx.renderer.pushIsolatedLayer(1.0, svg::MixBlendMode::Normal);
   RenderLayerOrMatte(ctx, layers, indexToSlot, matteSlot, frame, visitingMattes);
+  ctx.renderer.popIsolatedLayer();
   // INVARIANT: Difference against opaque white computes `1 - RGB` without optional SVG filters.
   ctx.renderer.pushIsolatedLayer(1.0, svg::MixBlendMode::Difference);
   DrawSolidWhiteRect(ctx, ctx.compBounds);
@@ -2108,7 +2106,11 @@ void RenderMatteSource(RenderContext& ctx, const std::vector<Layer>& layers,
                        std::vector<std::size_t>& visitingMattes) {
   if (layer.matteType == LottieMatteType::AlphaInverted) {
     ctx.renderer.pushMaskCompositeLayer(svg::MaskComposite::Add);
+    // INVARIANT: Isolate the matte source so its blend mode cannot observe the synthetic black
+    // base.
+    ctx.renderer.pushIsolatedLayer(1.0, svg::MixBlendMode::Normal);
     RenderLayerOrMatte(ctx, layers, indexToSlot, matteSlot, frame, visitingMattes);
+    ctx.renderer.popIsolatedLayer();
     ctx.renderer.popMaskCompositeLayer();
     ctx.renderer.pushMaskCompositeLayer(svg::MaskComposite::Subtract);
     DrawSolidWhiteRect(ctx, ctx.compBounds);
@@ -2116,7 +2118,11 @@ void RenderMatteSource(RenderContext& ctx, const std::vector<Layer>& layers,
   } else if (layer.matteType == LottieMatteType::LumaInverted) {
     DrawInvertedLumaMatte(ctx, layers, indexToSlot, matteSlot, frame, visitingMattes);
   } else {
+    // INVARIANT: Isolate the matte source so its blend mode cannot observe the synthetic black
+    // base.
+    ctx.renderer.pushIsolatedLayer(1.0, svg::MixBlendMode::Normal);
     RenderLayerOrMatte(ctx, layers, indexToSlot, matteSlot, frame, visitingMattes);
+    ctx.renderer.popIsolatedLayer();
   }
 }
 
