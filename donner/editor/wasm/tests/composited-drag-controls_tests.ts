@@ -807,6 +807,19 @@ describe("old read-backs", () => {
     });
   }
 
+  /** Sample `index` shows a frame of which the GPU had only drawn the checkerboard. */
+  function readUnfinished(drag: Drag, index: number): void {
+    const { meanAlpha } = drag.samples[index];
+    readBlank(drag, index);
+    Object.assign(drag.samples[index], {
+      meanAlpha,
+      coloredMinX: -1,
+      coloredMinY: -1,
+      coloredWidth: 0,
+      coloredHeight: 0,
+    });
+  }
+
   const violationsOf = (samples: readonly CompositedSample[], drag: Drag) =>
     dragRegressions(samples, drag.trace, 1.0, 2.0, 150).map(({ sampleIndex }) => sampleIndex);
 
@@ -871,6 +884,28 @@ describe("old read-backs", () => {
     });
     expect(judge((drag) => drag.samples[30].drawOk = false).oldReadbacks).toMatchObject([
       { sampleIndex: 30, frame: null },
+    ]);
+  });
+
+  test("an unfinished picture counts as a blank read, with the same limits", () => {
+    const unfinishedAt = (...indices: number[]) =>
+      judge((drag) => indices.forEach((index) => readUnfinished(drag, index)));
+    expect(unfinishedAt(30)).toEqual({
+      ...kClean,
+      oldReadbacks: [{ sampleIndex: 30, frame: null, newestFrame: 69, ageMs: null }],
+    });
+    expect(judge((drag) => drag.samples[30].pictureFrame = null).oldReadbacks).toMatchObject([
+      { sampleIndex: 30, frame: null },
+    ]);
+    expect(unfinishedAt(30, 36).problems).toEqual([]);
+    expect(unfinishedAt(30, 35).problems).toEqual([
+      expect.stringMatching(/sample 35 shows nothing only 4 current samples/),
+    ]);
+    expect(unfinishedAt(30, 50, 70).problems).toEqual([
+      "3 old or blank read-backs; this drag can have at most 2",
+    ]);
+    expect(unfinishedAt(30, 31, 32, 33).problems).toEqual([
+      "more than 3 blank reads end at sample 33",
     ]);
   });
 
@@ -1054,9 +1089,23 @@ describe("old read-backs", () => {
       problems: [/sample 0 does not show the shape where the editor drew it in frame 40/],
     },
     {
-      name: "a picture has no readable number",
-      change: (drag) => drag.samples[30].pictureFrame = null,
-      problems: [/sample 30 has no readable frame number/],
+      name: "the first picture has no readable number",
+      change: (drag) => readUnfinished(drag, 0),
+      problems: [/sample 0, the first picture, has no readable frame number/],
+    },
+    {
+      name: "the drag ends with an unfinished picture",
+      change: (drag) => readUnfinished(drag, kSampleCount - 1),
+      problems: [/the last sample shows nothing instead of frame 178 or later/],
+    },
+    {
+      name: "a picture with a number does not show the shape",
+      change: (drag) => {
+        const { pictureFrame } = drag.samples[41];
+        readUnfinished(drag, 41);
+        drag.samples[41].pictureFrame = pictureFrame;
+      },
+      problems: [/sample 41 does not show the shape where the editor drew it in frame 81/],
     },
     {
       name: "one picture shows a new number and an old position",
@@ -1120,6 +1169,14 @@ describe("old read-backs", () => {
       name: "the record ends before the last picture",
       change: (drag) => drag.drawnDragPositions!.pop(),
       problems: [/record has no frame 179, which sample 139 shows/],
+    },
+    {
+      name: "the editor gives up a frame after it cleared the canvas",
+      change: (drag) => {
+        readUnfinished(drag, 41);
+        drag.drawnDragPositions![41].presented = false;
+      },
+      problems: [/editor did not present all of frame 81/],
     },
     {
       name: "a frame inside the drag has no position",

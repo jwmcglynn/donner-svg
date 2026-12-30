@@ -118,7 +118,7 @@ export interface ReadbackEvidence {
 /** One sample that shows an older frame than a sample before it, or no picture. */
 export interface OldReadback {
   sampleIndex: number;
-  /** The frame that it shows, or null for a blank read. */
+  /** The frame that it shows, or null for a read without a finished picture. */
   frame: number | null;
   /** The newest frame that a sample showed before. */
   newestFrame: number;
@@ -140,11 +140,13 @@ export interface ReadbackVerdict {
 const isBlank = (sample: CompositedSample): boolean => !sample.drawOk || sample.meanAlpha < 40;
 
 /**
- * The whole number of the frame that a sample shows, or null if it cannot be read. The picture has
- * only the low 12 bits; the frame lies near the one that the editor completed last.
+ * The whole number of the frame that a sample shows, or null if it shows none: the read is blank,
+ * or the GPU was still drawing the frame. The picture has only the low 12 bits; the frame lies near
+ * the one that the editor completed last.
  */
-function shownFrame({ pictureFrame, presentedFrame }: CompositedSample): number | null {
-  if (pictureFrame == null) return null;
+function shownFrame(sample: CompositedSample): number | null {
+  const { pictureFrame, presentedFrame } = sample;
+  if (pictureFrame == null || isBlank(sample)) return null;
   const near = presentedFrame?.frameId ?? pictureFrame;
   const ahead = (pictureFrame - near % 4096 + 4096 + 2048) % 4096 - 2048;
   return near + ahead;
@@ -152,7 +154,7 @@ function shownFrame({ pictureFrame, presentedFrame }: CompositedSample): number 
 
 /**
  * Old and blank reads from sample `first` on, and what they do not excuse. One old read or one run
- * of blank reads is one event.
+ * of blank reads is one event. A picture without a readable number counts as a blank read.
  */
 function findOldReadbacks(samples: readonly CompositedSample[], first: number) {
   const oldReadbacks: OldReadback[] = [];
@@ -166,11 +168,7 @@ function findOldReadbacks(samples: readonly CompositedSample[], first: number) {
   let blankRun = 0;
   for (let sampleIndex = first; sampleIndex < samples.length; ++sampleIndex) {
     const sample = samples[sampleIndex];
-    const frame = isBlank(sample) ? null : shownFrame(sample);
-    if (frame === null && !isBlank(sample)) {
-      problems.push(`sample ${sampleIndex} has no readable frame number`);
-      continue;
-    }
+    const frame = shownFrame(sample);
     if (frame !== null && frame >= newestFrame) {
       newestFrame = frame;
       current.push({ frame, t: sample.t });
@@ -217,7 +215,7 @@ function findOldReadbacks(samples: readonly CompositedSample[], first: number) {
   const last = samples[samples.length - 1];
   const settled = samples[Math.max(first, samples.length - 1 - kMinimumCurrentSamples)];
   const due = Math.max(newestFrame, settled.presentedFrame?.frameId ?? 0);
-  const lastFrame = isBlank(last) ? null : shownFrame(last);
+  const lastFrame = shownFrame(last);
   if (lastFrame === null || lastFrame < due) {
     problems.push(
       `the last sample shows ${lastFrame ?? "nothing"} instead of frame ${due} or later`,
@@ -287,7 +285,9 @@ function readEditorRecord(
   const end = record.findLastIndex(({ x }) => x !== null);
 
   const problems: string[] = [];
-  record.forEach(({ frameId, x, admissionSequence }, index) => {
+  record.forEach(({ frameId, x, presented, admissionSequence }, index) => {
+    // A sample can miss the document in such a frame, and that alone counts only as a blank read.
+    if (!presented) problems.push(`the editor did not present all of frame ${frameId}`);
     if (index > 0 && admissionSequence !== record[index - 1].admissionSequence + 1) {
       problems.push(`the editor record misses frames before ${frameId}`);
     }
@@ -338,7 +338,7 @@ function findMisplacedPictures(
   const offsets: Array<{ sampleIndex: number; frame: DrawnFrame; x: number; y: number }> = [];
   for (let sampleIndex = first; sampleIndex < samples.length; ++sampleIndex) {
     const sample = samples[sampleIndex];
-    const frameId = isBlank(sample) ? null : shownFrame(sample);
+    const frameId = shownFrame(sample);
     // The record is read from the first sample's frame on; an older frame can only be an old read.
     if (frameId === null || frameId < firstFrame) continue;
     const frame = positions.get(frameId);
@@ -379,15 +379,18 @@ function findMisplacedPictures(
  *
  * `drawImage` from the editor's canvas in Firefox sometimes returns a picture from a few hundred
  * milliseconds earlier, or none, for one read, although the editor drew newer frames. An older
- * picture carries the number of the older frame that it shows. Such a read is left out of the
- * returned samples' position check; the samples around it are still compared. These fail:
+ * picture carries the number of the older frame that it shows. On a busy machine the picture can
+ * also be of a frame that the GPU is still drawing, for example with only the checkerboard, and
+ * without the number. Such a read is left out of the returned samples' position check; the samples
+ * around it are still compared. These fail:
  *
  *  - two such reads with fewer than `kMinimumCurrentSamples` current ones between them, except a
  *    run of up to `kFirefoxMaximumBlankRun` blank ones, and more of them than `kMaximumOldShare`;
  *  - a last sample that is older than what was shown or completed shortly before;
- *  - a picture without a readable number, or without the shape where the editor drew it in that
- *    frame;
- *  - a frame that the editor drew out of order, whether or not a sample saw it.
+ *  - a first picture without a readable number;
+ *  - a picture with a number, but without the shape where the editor drew it in that frame;
+ *  - a frame that the editor drew out of order or did not present completely, whether or not a
+ *    sample saw it.
  */
 export function judgeReadbacks(evidence: ReadbackEvidence): ReadbackVerdict {
   const samples = [...evidence.samples];
@@ -400,6 +403,9 @@ export function judgeReadbacks(evidence: ReadbackEvidence): ReadbackVerdict {
 
   const { oldReadbacks, problems, summary } = findOldReadbacks(samples, first);
   const firstFrame = shownFrame(samples[first]) ?? 0;
+  if (samples[first].pictureFrame == null) {
+    problems.push(`sample ${first}, the first picture, has no readable frame number`);
+  }
   const record = readEditorRecord(evidence, firstFrame);
   problems.push(...record.problems);
   if (record.frames !== null) {
