@@ -246,7 +246,7 @@ Remaining:
       intersecting a rectangle and for an element's world bounds.
 - [x] `pointer-events` hit testing for text, images, and clipped content
       ([#1233](https://github.com/jwmcglynn/donner/issues/1233)).
-- [ ] `cursor` base URL resolution, loading, and platform mapping
+- [x] `cursor` base URL resolution, loading, and platform mapping
       ([#1234](https://github.com/jwmcglynn/donner/issues/1234)).
 - [ ] `<use>` instance interaction in the editor
       ([#1942](https://github.com/jwmcglynn/donner/issues/1942)).

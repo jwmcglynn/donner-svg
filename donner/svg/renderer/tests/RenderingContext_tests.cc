@@ -30,6 +30,7 @@
 #include "donner/base/tests/BaseTestUtils.h"
 #include "donner/base/tests/ParseResultTestUtils.h"
 #include "donner/base/xml/components/TreeComponent.h"
+#include "donner/css/MediaEnvironment.h"
 #include "donner/svg/DonnerController.h"
 #include "donner/svg/SVGAccessibilityQuery.h"
 #include "donner/svg/SVGGraphicsElement.h"
@@ -4386,6 +4387,33 @@ TEST_F(RenderingContextTest, BBoxOverManyUsesHasOnePseudoStyleAllowance) {
   const double limitedWidth = rowWidth();
   EXPECT_THAT(limitedWidth, Lt(fullWidth));
   EXPECT_THAT(rowWidth(), Eq(limitedWidth)) << "The next query starts with a new allowance.";
+}
+
+TEST_F(RenderingContextTest, PreferredColorSchemeRestylesOnlyDocumentsThatDependOnIt) {
+  struct Case {
+    std::string_view description;
+    std::string_view content;
+    bool restyles;
+  };
+  const std::array<Case, 6> cases = {{
+      {"no color scheme", "<rect fill='canvas'/>", false},
+      {"normal", "<rect fill='canvas' style='color-scheme: normal'/>", false},
+      {"one scheme", "<rect fill='canvas' style='color-scheme: dark'/>", false},
+      {"both schemes", "<rect fill='canvas' style='color-scheme: light dark'/>", true},
+      {"both schemes on an ancestor",
+       "<g style='color-scheme: dark light'><rect fill='canvas'/></g>", true},
+      {"media query", "<style>@media (prefers-color-scheme: dark) { rect { fill: red } }</style>",
+       true},
+  }};
+  for (const Case& testCase : cases) {
+    SCOPED_TRACE(testCase.description);
+    SVGDocument document = ParseSVG("<svg xmlns='http://www.w3.org/2000/svg'>" +
+                                    std::string(testCase.content) + "</svg>");
+    RenderingContext context(document.registry());
+    context.instantiateRenderTree(false, warningSink_);
+    EXPECT_THAT(context.setMedia({.colorScheme = css::ColorScheme::Dark}, std::nullopt),
+                Eq(testCase.restyles));
+  }
 }
 
 }  // namespace donner::svg::components
