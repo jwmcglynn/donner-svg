@@ -208,7 +208,10 @@ software Vulkan (`llvmpipe` via `VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_ic
 `llvmpipe` executes Vulkan shaders on CPU rather than a discrete/integrated GPU, absolute Geode
 frame times reflect CPU-emulated rasterization; memory counts and relative direct-vs-cached ratios
 reflect the compositor policy directly. Every row recorded `readback_count=0` and
-`shared_tail_bytes=0`.
+`shared_tail_bytes=0`. `CompositorModeBench` calls `GeodeDevice::waitForQueueIdle()` after warmup
+and each timed Geode frame to drain submitted GPU work without introducing timed readbacks; the
+recorded tables below capture the earlier run before that synchronization was added (re-capture on
+native GPU hardware remains open under Next Steps).
 
 Note: `3840x2160 heavy_filter drag` `auto` reflects immediate static-segment behavior for solid
 backgrounds when `activeHints_` is empty; active drags keep static-segment payloads populated so

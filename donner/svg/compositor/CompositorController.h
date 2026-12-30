@@ -2046,16 +2046,45 @@ private:
   /// the main frame target without allocating backing tiles.
   bool shouldUseDirectMode(Registry& registry, const RenderViewport& viewport,
                            const Transform2d& surfaceFromCanvas) const;
+  /// Handle `DirectFirst` preparation and direct-mode entry/exit; returns true when the frame
+  /// already finished (direct draw completed or preparation cancelled).
+  bool tryPrepareDirectFirstFrame(Registry& registry, const RenderViewport& viewport,
+                                  const Transform2d& surfaceFromCanvas, bool documentNeedsPrepare,
+                                  bool* preparedThisFrame);
+  /// Enter direct mode after first-frame preparation when eligible.
+  bool shouldEnterDirectModeAfterFirstFrame(Registry& registry, const RenderViewport& viewport,
+                                            const Transform2d& surfaceFromCanvas);
+  /// True when any retained layer, segment, plan, texture, hint, or pending demotion exists.
+  bool hasAnyRetainedDirectModeState() const;
+  /// Prepare the document for rendering unless already prepared during this frame.
+  void prepareDocumentIfNeeded(Registry& registry, bool preparedThisFrame);
   /// Release all retained layers, hints, and static segments when transitioning into direct mode.
   void releaseRetainedTilesForDirectMode(Registry& registry);
   /// Execute a direct-mode full-frame draw and update direct-mode stats.
   void renderDirectModeFrame(const RenderViewport& viewport, const Transform2d& surfaceFromCanvas,
                              bool markPrepared);
+  /// Record high-water marks and run working-set eviction after `DirectFirst` warmup.
+  void finishDirectFirstWarmup();
   /// Update `peakRetainedBytes_` and `lastRenderFrameStats_.peakRetainedBytes`.
   void recordRetainedMemoryHighWater();
   /// Evict low-priority retained tiles/layers when `PromotionPolicy::DirectFirst` exceeds
   /// `workingSetMemoryBudgetBytes()`.
   void evictForWorkingSetBudget(Registry& registry);
+  bool evictLayerToDirect(CompositorLayer& layer);
+  void evictBucketOnlyLayers(Registry& registry, size_t budget);
+  void evictFilterFreeLayers(Registry& registry, size_t budget);
+  size_t findLargestEvictableStaticSegment() const;
+  void evictStaticSegment(size_t index);
+  /// Mark clean payloadless immediate static spans dirty when interaction hints become active;
+  /// returns true when at least one span was marked dirty.
+  bool rehydratePayloadlessSpansForInteraction();
+  /// Resync segments to the current layer set and rehydrate payloadless spans for active hints.
+  bool resyncAndRehydrateSegments(const Vector2i& currentCanvasSize,
+                                  const Transform2d& surfaceFromCanvas);
+  /// Try to fulfill a dirty static span without offscreen allocation under `DirectFirst`.
+  bool tryApplyDirectFirstImmediateSpan(size_t index, StaticSpanPlan& spanPlan, bool offCanvas);
+  /// True when `DirectFirst` allows the main composed frame to stand in for tiles.
+  bool directFirstFrameStandsInForTiles() const;
   /// True when any layer or static segment is immediate with no retained payload.
   bool hasPayloadlessImmediateSlot() const;
 

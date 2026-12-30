@@ -565,6 +565,59 @@ double DirectFirstFrameBudgetMs() {
   return 4.5;
 }
 
+namespace {
+
+void AccumulateSceneInstanceEffects(const components::RenderingInstanceComponent& instance,
+                                    const components::ComputedStyleComponent& style,
+                                    SceneDirectCostEstimate& estimate) {
+  if (instance.resolvedFilter.has_value()) {
+    ++estimate.filterCount;
+  }
+  if (instance.mask.has_value() && instance.mask->valid()) {
+    ++estimate.maskCount;
+  }
+  if (instance.isolatedLayer) {
+    ++estimate.isolatedGroupCount;
+  }
+  if (style.properties()->mixBlendMode.get().value() != MixBlendMode::Normal) {
+    ++estimate.blendModeCount;
+  }
+  if (PaintIsAreaCostly(instance.resolvedFill) || PaintIsAreaCostly(instance.resolvedStroke)) {
+    ++estimate.gradientOps;
+  }
+  if (InstancePaintUsesExpensiveResource(instance)) {
+    ++estimate.patternCount;
+  }
+}
+
+void AccumulateSceneInstanceGeometry(Registry& registry,
+                                     const components::RenderingInstanceComponent& instance,
+                                     SceneDirectCostEstimate& estimate) {
+  const EntityHandle dataHandle = instance.dataHandle(registry);
+  if (const auto* path = dataHandle.try_get<components::ComputedPathComponent>()) {
+    ++estimate.drawOps;
+    const uint64_t verbs = static_cast<uint64_t>(path->spline.verbCount());
+    estimate.pathVerbs = (std::numeric_limits<uint64_t>::max() - estimate.pathVerbs < verbs)
+                             ? std::numeric_limits<uint64_t>::max()
+                             : estimate.pathVerbs + verbs;
+  } else if (dataHandle.try_get<components::ComputedTextComponent>()) {
+    ++estimate.textCount;
+  } else if (dataHandle.try_get<components::LoadedImageComponent>() ||
+             dataHandle.try_get<components::LoadedSVGImageComponent>()) {
+    ++estimate.imageCount;
+  } else if (dataHandle.try_get<components::ExternalUseComponent>()) {
+    estimate.hasExternalUse = true;
+  }
+}
+
+bool InstanceIsVisibleForDirectCost(const components::RenderingInstanceComponent& instance,
+                                    const components::ComputedStyleComponent* style) {
+  return style != nullptr && style->properties() != nullptr && instance.visible &&
+         style->properties()->display.get().value() != Display::None;
+}
+
+}  // namespace
+
 SceneDirectCostEstimate EstimateSceneDirectCost(Registry& registry, Entity rootEntity,
                                                 const Vector2i& canvasSize,
                                                 bool textureCompositing) {
@@ -577,46 +630,11 @@ SceneDirectCostEstimate EstimateSceneDirectCost(Registry& registry, Entity rootE
     view.advance();
     const auto* style =
         instance.styleHandle(registry).try_get<components::ComputedStyleComponent>();
-    if (style == nullptr || !style->properties() || !instance.visible ||
-        style->properties()->display.get().value() == Display::None) {
+    if (!InstanceIsVisibleForDirectCost(instance, style)) {
       continue;
     }
-    if (instance.resolvedFilter.has_value()) {
-      ++estimate.filterCount;
-    }
-    if (instance.mask.has_value() && instance.mask->valid()) {
-      ++estimate.maskCount;
-    }
-    if (instance.isolatedLayer) {
-      ++estimate.isolatedGroupCount;
-    }
-    if (style->properties()->mixBlendMode.get().value() != MixBlendMode::Normal) {
-      ++estimate.blendModeCount;
-    }
-    if (PaintIsAreaCostly(instance.resolvedFill) || PaintIsAreaCostly(instance.resolvedStroke)) {
-      ++estimate.gradientOps;
-    }
-    if (InstancePaintUsesExpensiveResource(instance)) {
-      ++estimate.patternCount;
-    }
-
-    const EntityHandle dataHandle = instance.dataHandle(registry);
-    if (const auto* path = dataHandle.try_get<components::ComputedPathComponent>()) {
-      ++estimate.drawOps;
-      const uint64_t verbs = static_cast<uint64_t>(path->spline.verbCount());
-      if (std::numeric_limits<uint64_t>::max() - estimate.pathVerbs < verbs) {
-        estimate.pathVerbs = std::numeric_limits<uint64_t>::max();
-      } else {
-        estimate.pathVerbs += verbs;
-      }
-    } else if (dataHandle.try_get<components::ComputedTextComponent>()) {
-      ++estimate.textCount;
-    } else if (dataHandle.try_get<components::LoadedImageComponent>() ||
-               dataHandle.try_get<components::LoadedSVGImageComponent>()) {
-      ++estimate.imageCount;
-    } else if (dataHandle.try_get<components::ExternalUseComponent>()) {
-      estimate.hasExternalUse = true;
-    }
+    AccumulateSceneInstanceEffects(instance, *style, estimate);
+    AccumulateSceneInstanceGeometry(registry, instance, estimate);
   }
 
   estimate.estimatedDirectFrameMs =

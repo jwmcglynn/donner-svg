@@ -4406,4 +4406,84 @@ TEST_F(CompositorControllerTest, DirectFirstUsesZeroReadbacksOnFilteredTextureCo
   EXPECT_EQ(gpuRenderer.bitmapUploads, 0);
 }
 
+TEST_F(CompositorControllerTest, DirectFirstRehydratesPayloadlessBackgroundWhenFilterSelected) {
+  constexpr Vector2i kCanvasSize(64, 64);
+  SVGDocument document = makeDocument(R"svg(
+    <defs>
+      <filter id="blur"><feGaussianBlur stdDeviation="1" /></filter>
+    </defs>
+    <rect id="cheap" x="2" y="2" width="12" height="12" fill="green" />
+    <rect id="filtered" x="24" y="24" width="20" height="20" fill="red" filter="url(#blur)" />
+  )svg",
+                                      kCanvasSize);
+
+  configureMockForCaching();
+  CompositorConfig config;
+  config.promotionPolicy = PromotionPolicy::DirectFirst;
+  config.mandatoryHintScope = MandatoryHintScope::FilterOnly;
+  config.autoPromoteAnimations = false;
+  config.complexityBucketing = true;
+  CompositorController compositor(document, renderer_, config);
+
+  compositor.renderFrame(RenderViewport{kCanvasSize});
+  const auto idlePlans = compositor.snapshotStaticSpanPlansForTesting();
+  ASSERT_FALSE(idlePlans.empty());
+  EXPECT_THAT(idlePlans[0],
+              ::testing::Field("mode", &StaticSpanPlan::mode, StaticSpanMode::Immediate));
+  EXPECT_FALSE(compositor.hasCompleteTileSetForPresentation());
+
+  auto filtered = document.querySelector("#filtered");
+  ASSERT_TRUE(filtered.has_value());
+  ASSERT_EQ(compositor.promoteEntity(filtered->unsafeEntityHandle().entity(),
+                                     InteractionHint::ActiveDrag),
+            CompositorController::PromoteResult::PromotedLayer);
+  compositor.renderFrame(RenderViewport{kCanvasSize});
+  EXPECT_TRUE(compositor.hasCompleteTileSetForPresentation())
+      << "Selecting an already-promoted filtered layer must rehydrate payloadless spans";
+}
+
+TEST_F(CompositorControllerTest, DirectFirstRecordsPeakBeforeLaterFrameEviction) {
+  constexpr Vector2i kCanvasSize(64, 64);
+  SVGDocument document = makeDocument(R"svg(
+    <defs>
+      <filter id="blur"><feGaussianBlur stdDeviation="1" /></filter>
+    </defs>
+    <rect id="cheap" x="2" y="2" width="12" height="12" fill="green" />
+    <rect id="filtered" x="24" y="24" width="20" height="20" fill="red" filter="url(#blur)" />
+    <rect id="plain" x="4" y="36" width="18" height="18" fill="blue" />
+  )svg",
+                                      kCanvasSize);
+
+  configureMockForCaching();
+  CompositorConfig config;
+  config.promotionPolicy = PromotionPolicy::DirectFirst;
+  config.mandatoryHintScope = MandatoryHintScope::FilterOnly;
+  config.autoPromoteAnimations = false;
+  config.complexityBucketing = true;
+  config.workingSetMemoryBudgetBytes = 5u;
+  CompositorController compositor(document, renderer_, config);
+
+  compositor.renderFrame(RenderViewport{kCanvasSize});
+  const size_t initialPeak = compositor.peakRetainedMemoryBytes();
+  EXPECT_GT(initialPeak, 0u);
+  EXPECT_LE(initialPeak, 5u);
+  EXPECT_EQ(compositor.totalEvictionCount(), 0u);
+
+  auto plain = document.querySelector("#plain");
+  ASSERT_TRUE(plain.has_value());
+  ASSERT_EQ(
+      compositor.promoteEntity(plain->unsafeEntityHandle().entity(), InteractionHint::Selection),
+      CompositorController::PromoteResult::PromotedLayer);
+  compositor.renderFrame(RenderViewport{kCanvasSize});
+  compositor.demoteEntity(plain->unsafeEntityHandle().entity());
+  for (int i = 0; i < 32 && compositor.totalEvictionCount() == 0u; ++i) {
+    compositor.renderFrame(RenderViewport{kCanvasSize});
+  }
+  const size_t preEvictionPeak = compositor.peakRetainedMemoryBytes();
+  EXPECT_GT(compositor.totalEvictionCount(), 0u);
+  EXPECT_GT(preEvictionPeak, 5u)
+      << "High-water mark must capture allocations before working-set eviction releases them";
+  EXPECT_GE(preEvictionPeak, compositor.totalBitmapMemory());
+}
+
 }  // namespace donner::svg::compositor

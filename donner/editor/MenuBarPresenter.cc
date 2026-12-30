@@ -8,9 +8,57 @@
 
 namespace donner::editor {
 
+namespace {
+
+bool ApplyPerfOverlayCommand(MenuBarCommand command, MenuBarActions* actions) {
+  switch (command) {
+    case MenuBarCommand::SetPerfOverlayOff:
+      actions->setPerfOverlayMode = true;
+      actions->perfOverlayMode = PerfOverlayMode::Off;
+      return true;
+    case MenuBarCommand::SetPerfOverlayFpsPill:
+      actions->setPerfOverlayMode = true;
+      actions->perfOverlayMode = PerfOverlayMode::FpsPill;
+      return true;
+    case MenuBarCommand::SetPerfOverlayFullGraph:
+      actions->setPerfOverlayMode = true;
+      actions->perfOverlayMode = PerfOverlayMode::FullGraph;
+      return true;
+    default: return false;
+  }
+}
+
+bool ApplyCompositedRenderingCommand(MenuBarCommand command, MenuBarActions* actions) {
+  switch (command) {
+    case MenuBarCommand::SetCompositedRenderingAuto:
+      actions->setCompositedRenderingMode = true;
+      actions->compositedRenderingMode = CompositedRenderingMode::Auto;
+      return true;
+    case MenuBarCommand::SetCompositedRenderingDirect:
+      actions->setCompositedRenderingMode = true;
+      actions->compositedRenderingMode = CompositedRenderingMode::Direct;
+      return true;
+    case MenuBarCommand::SetCompositedRenderingFilterOnly:
+      actions->setCompositedRenderingMode = true;
+      actions->compositedRenderingMode = CompositedRenderingMode::FilterOnly;
+      return true;
+    case MenuBarCommand::SetCompositedRenderingAll:
+      actions->setCompositedRenderingMode = true;
+      actions->compositedRenderingMode = CompositedRenderingMode::All;
+      return true;
+    default: return false;
+  }
+}
+
+}  // namespace
+
 void ApplyMenuBarCommand(bool activated, MenuBarCommand command, const MenuBarState& state,
                          MenuBarActions* actions) {
   if (!activated || actions == nullptr) {
+    return;
+  }
+  if (ApplyPerfOverlayCommand(command, actions) ||
+      ApplyCompositedRenderingCommand(command, actions)) {
     return;
   }
 
@@ -61,34 +109,6 @@ void ApplyMenuBarCommand(bool activated, MenuBarCommand command, const MenuBarSt
       return;
     case MenuBarCommand::ToggleGeometryDebugOverlay:
       actions->toggleGeometryDebugOverlay = true;
-      return;
-    case MenuBarCommand::SetPerfOverlayOff:
-      actions->setPerfOverlayMode = true;
-      actions->perfOverlayMode = PerfOverlayMode::Off;
-      return;
-    case MenuBarCommand::SetPerfOverlayFpsPill:
-      actions->setPerfOverlayMode = true;
-      actions->perfOverlayMode = PerfOverlayMode::FpsPill;
-      return;
-    case MenuBarCommand::SetPerfOverlayFullGraph:
-      actions->setPerfOverlayMode = true;
-      actions->perfOverlayMode = PerfOverlayMode::FullGraph;
-      return;
-    case MenuBarCommand::SetCompositedRenderingAuto:
-      actions->setCompositedRenderingMode = true;
-      actions->compositedRenderingMode = CompositedRenderingMode::Auto;
-      return;
-    case MenuBarCommand::SetCompositedRenderingDirect:
-      actions->setCompositedRenderingMode = true;
-      actions->compositedRenderingMode = CompositedRenderingMode::Direct;
-      return;
-    case MenuBarCommand::SetCompositedRenderingFilterOnly:
-      actions->setCompositedRenderingMode = true;
-      actions->compositedRenderingMode = CompositedRenderingMode::FilterOnly;
-      return;
-    case MenuBarCommand::SetCompositedRenderingAll:
-      actions->setCompositedRenderingMode = true;
-      actions->compositedRenderingMode = CompositedRenderingMode::All;
       return;
     case MenuBarCommand::ToggleLayoutLock: actions->toggleLayoutLock = true; return;
     case MenuBarCommand::ResetLayout: actions->resetLayout = true; return;

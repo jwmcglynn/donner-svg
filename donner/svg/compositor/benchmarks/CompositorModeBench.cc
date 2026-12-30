@@ -315,108 +315,94 @@ std::unique_ptr<RendererInterface> CreateRenderer(
   return std::make_unique<RendererTinySkia>(/*verbose=*/false);
 }
 
-bool RunCase(const BenchConfig& config, std::string_view backend, std::string_view sceneName,
-             const BenchSize& size, std::string_view mode, std::string_view workload,
-             const std::shared_ptr<donner::geode::GeodeDevice>& device) {
-  const std::string source = LoadScene(sceneName, size.width, size.height);
-  if (source.empty()) {
-    std::fprintf(stderr, "empty scene: %.*s\n", static_cast<int>(sceneName.size()),
-                 sceneName.data());
-    return false;
+struct BenchTargets {
+  std::optional<donner::svg::SVGElement> pan;
+  std::optional<donner::svg::SVGElement> drag;
+  std::optional<donner::svg::SVGElement> anim;
+};
+
+BenchTargets SelectBenchTargets(SVGDocument& document) {
+  BenchTargets targets;
+  targets.pan = document.querySelector("#panRoot");
+  targets.drag = document.querySelector("#dragTarget");
+  if (!targets.drag.has_value()) {
+    targets.drag = document.querySelector("path");
   }
-
-  SVGDocument document;
-  if (!ParseDocument(source, document, size.width, size.height)) {
-    return false;
+  targets.anim = document.querySelector("#animGroup");
+  if (!targets.anim.has_value()) {
+    targets.anim = targets.drag;
   }
-  std::unique_ptr<RendererInterface> renderer = CreateRenderer(backend, device);
-  const std::optional<CompositorConfig> compositorConfig = MakeCompositorConfig(mode);
-  std::unique_ptr<CompositorController> compositor;
-  if (compositorConfig.has_value()) {
-    compositor = std::make_unique<CompositorController>(document, *renderer, *compositorConfig);
-  }
+  return targets;
+}
 
-  RenderViewport viewport;
-  viewport.size = Vector2d(size.width, size.height);
-  viewport.devicePixelRatio = 1.0;
-
-  auto panTarget = document.querySelector("#panRoot");
-  auto dragTarget = document.querySelector("#dragTarget");
-  if (!dragTarget.has_value()) {
-    dragTarget = document.querySelector("path");
-  }
-  auto animTarget = document.querySelector("#animGroup");
-  if (!animTarget.has_value()) {
-    animTarget = dragTarget;
-  }
-
-  const auto renderOnce = [&](const Transform2d& surfaceFromCanvas) {
-    if (compositor != nullptr) {
-      compositor->renderFrame(viewport, surfaceFromCanvas);
-    } else {
-      RendererDriver driver(*renderer);
-      driver.draw(document, viewport, surfaceFromCanvas);
-    }
-  };
-
-  (void)renderer->consumeReadbackStats();
-  const auto firstStart = Clock::now();
-  renderOnce(Transform2d());
-  const double firstMs = ToMs(Clock::now() - firstStart);
-
-  if (compositor != nullptr && workload == "drag" && dragTarget.has_value()) {
-    static_cast<void>(compositor->promoteEntity(dragTarget->unsafeEntityHandle().entity(),
-                                                InteractionHint::ActiveDrag));
-    renderOnce(Transform2d());
-  }
-
-  const auto applyStep = [&](int step) -> Transform2d {
-    if (workload == "drag" && dragTarget.has_value()) {
-      dragTarget->cast<SVGGraphicsElement>().setTransform(
-          Transform2d::Translate((step % 25) * 4.0, (step % 17) * 3.0));
-      return Transform2d();
-    }
-    if (workload == "pan" && panTarget.has_value()) {
-      panTarget->cast<SVGGraphicsElement>().setTransform(
-          Transform2d::Translate((step % 25) * 5.0, (step % 15) * 3.0));
-      return Transform2d();
-    }
-    if (workload == "zoom") {
-      const double scale = 0.75 + 0.08 * static_cast<double>(step % 10);
-      return Transform2d::Scale(scale, scale);
-    }
-    if (workload == "anim" && animTarget.has_value()) {
-      animTarget->cast<SVGGraphicsElement>().setTransform(
-          Transform2d::Translate(std::sin(step * 0.4) * 30.0, std::cos(step * 0.4) * 20.0));
-      animTarget->setAttribute("opacity",
-                               std::to_string(0.4 + 0.5 * std::abs(std::sin(step * 0.3))));
-      return Transform2d();
-    }
+Transform2d ApplyWorkloadStep(std::string_view workload, BenchTargets& targets, int step) {
+  if (workload == "drag" && targets.drag.has_value()) {
+    targets.drag->cast<SVGGraphicsElement>().setTransform(
+        Transform2d::Translate((step % 25) * 4.0, (step % 17) * 3.0));
     return Transform2d();
-  };
-
-  for (int i = 0; i < config.warmup; ++i) {
-    renderOnce(applyStep(i));
   }
-
-  std::vector<double> samplesMs;
-  samplesMs.reserve(static_cast<std::size_t>(config.iterations));
-  size_t peakRetainedBytes = compositor != nullptr ? compositor->totalBitmapMemory() : 0u;
-  uint64_t peakSurfaceBytes = renderer->resourceStats().surfacePeakBytes;
-  for (int i = 0; i < config.iterations; ++i) {
-    const Transform2d surfaceFromCanvas = applyStep(config.warmup + i);
-    const auto start = Clock::now();
-    renderOnce(surfaceFromCanvas);
-    const double ms = ToMs(Clock::now() - start);
-    samplesMs.push_back(ms);
-    if (compositor != nullptr) {
-      peakRetainedBytes = std::max(peakRetainedBytes, compositor->totalBitmapMemory());
-    }
-    peakSurfaceBytes = std::max(peakSurfaceBytes, renderer->resourceStats().surfacePeakBytes);
+  if (workload == "pan" && targets.pan.has_value()) {
+    targets.pan->cast<SVGGraphicsElement>().setTransform(
+        Transform2d::Translate((step % 25) * 5.0, (step % 15) * 3.0));
+    return Transform2d();
   }
+  if (workload == "zoom") {
+    const double scale = 0.75 + 0.08 * static_cast<double>(step % 10);
+    return Transform2d::Scale(scale, scale);
+  }
+  if (workload == "anim" && targets.anim.has_value()) {
+    targets.anim->cast<SVGGraphicsElement>().setTransform(
+        Transform2d::Translate(std::sin(step * 0.4) * 30.0, std::cos(step * 0.4) * 20.0));
+    targets.anim->setAttribute("opacity",
+                               std::to_string(0.4 + 0.5 * std::abs(std::sin(step * 0.3))));
+  }
+  return Transform2d();
+}
 
-  const RendererResourceStats stats = renderer->resourceStats();
-  const RendererReadbackStats readbacks = renderer->consumeReadbackStats();
+bool WaitForGpuIdle(const std::shared_ptr<donner::geode::GeodeDevice>& device) {
+  if (device == nullptr) {
+    return true;
+  }
+  const donner::geode::GpuWaitResult result = device->waitForQueueIdle();
+  if (result != donner::geode::GpuWaitResult::Complete) {
+    std::fprintf(stderr, "GeodeDevice::waitForQueueIdle failed (result=%d)\n",
+                 static_cast<int>(result));
+    return false;
+  }
+  return true;
+}
+
+bool RenderBenchFrame(CompositorController* compositor, RendererInterface& renderer,
+                      SVGDocument& document, const RenderViewport& viewport,
+                      const Transform2d& surfaceFromCanvas,
+                      const std::shared_ptr<donner::geode::GeodeDevice>& device) {
+  if (compositor != nullptr) {
+    compositor->renderFrame(viewport, surfaceFromCanvas);
+  } else {
+    RendererDriver driver(renderer);
+    driver.draw(document, viewport, surfaceFromCanvas);
+  }
+  return WaitForGpuIdle(device);
+}
+
+uint64_t CaptureIdlePixelHash(RendererInterface& renderer, const BenchSize& size,
+                              std::string_view workload) {
+  // INVARIANT: Hash outside the timed window so readback never perturbs frame times or ordinary
+  // stats.
+  if (size.width > 1280 || workload != "idle") {
+    return 0;
+  }
+  const RendererBitmap snapshot = renderer.takeSnapshot();
+  return snapshot.empty() ? 0 : HashBitmap(snapshot);
+}
+
+void PrintBenchRow(std::string_view backend, std::string_view sceneName, const BenchSize& size,
+                   std::string_view mode, std::string_view workload, const BenchConfig& config,
+                   double firstMs, const std::vector<double>& samplesMs, size_t peakRetainedBytes,
+                   uint64_t peakSurfaceBytes, RendererInterface& renderer,
+                   const CompositorController* compositor) {
+  const RendererResourceStats stats = renderer.resourceStats();
+  const RendererReadbackStats readbacks = renderer.consumeReadbackStats();
   const CompositorController::BitmapMemoryBreakdown mem =
       compositor != nullptr ? compositor->bitmapMemoryBreakdown()
                             : CompositorController::BitmapMemoryBreakdown{};
@@ -424,17 +410,8 @@ bool RunCase(const BenchConfig& config, std::string_view backend, std::string_vi
                                mem.layerBitmapBytes + mem.layerTextureBytes;
   const int overBudget = static_cast<int>(
       std::count_if(samplesMs.begin(), samplesMs.end(), [](double ms) { return ms > 8.33; }));
-
-  // INVARIANT: Hash outside the timed window so readback never perturbs frame times or ordinary
-  // stats.
-  uint64_t pixelsHash = 0;
-  if (size.width <= 1280 && workload == "idle") {
-    const RendererBitmap snapshot = renderer->takeSnapshot();
-    if (!snapshot.empty()) {
-      pixelsHash = HashBitmap(snapshot);
-    }
-  }
-
+  const uint64_t pixelsHash = CaptureIdlePixelHash(renderer, size, workload);
+  const size_t layers = compositor != nullptr ? compositor->layerCount() : 0u;
   std::printf(
       "BENCH backend=%.*s scene=%.*s size=%s mode=%.*s workload=%.*s "
       "first_ms=%.3f p50_ms=%.3f p95_ms=%.3f p99_ms=%.3f max_ms=%.3f over_8_33=%d/%d "
@@ -448,9 +425,132 @@ bool RunCase(const BenchConfig& config, std::string_view backend, std::string_vi
       overBudget, config.iterations, retainedBytes,
       mem.segmentBitmapBytes + mem.segmentTextureBytes,
       mem.layerBitmapBytes + mem.layerTextureBytes, peakRetainedBytes,
-      mem.segmentCount + mem.layerCount, compositor != nullptr ? compositor->layerCount() : 0u,
-      stats.surfaceBytes, peakSurfaceBytes, readbacks.count, readbacks.sharedTextureTailBytes,
-      pixelsHash);
+      mem.segmentCount + mem.layerCount, layers, stats.surfaceBytes, peakSurfaceBytes,
+      readbacks.count, readbacks.sharedTextureTailBytes, pixelsHash);
+}
+
+std::optional<double> WarmupBenchCase(const BenchConfig& config, std::string_view workload,
+                                      BenchTargets& targets, CompositorController* compositor,
+                                      RendererInterface& renderer, SVGDocument& document,
+                                      const RenderViewport& viewport,
+                                      const std::shared_ptr<donner::geode::GeodeDevice>& device) {
+  (void)renderer.consumeReadbackStats();
+  const auto firstStart = Clock::now();
+  if (!RenderBenchFrame(compositor, renderer, document, viewport, Transform2d(), device)) {
+    return std::nullopt;
+  }
+  const double firstMs = ToMs(Clock::now() - firstStart);
+  if (compositor != nullptr && workload == "drag" && targets.drag.has_value()) {
+    static_cast<void>(compositor->promoteEntity(targets.drag->unsafeEntityHandle().entity(),
+                                                InteractionHint::ActiveDrag));
+    if (!RenderBenchFrame(compositor, renderer, document, viewport, Transform2d(), device)) {
+      return std::nullopt;
+    }
+  }
+  for (int i = 0; i < config.warmup; ++i) {
+    if (!RenderBenchFrame(compositor, renderer, document, viewport,
+                          ApplyWorkloadStep(workload, targets, i), device)) {
+      return std::nullopt;
+    }
+  }
+  return firstMs;
+}
+
+bool RunCase(const BenchConfig& config, std::string_view backend, std::string_view sceneName,
+             const BenchSize& size, std::string_view mode, std::string_view workload,
+             const std::shared_ptr<donner::geode::GeodeDevice>& device) {
+  const std::string source = LoadScene(sceneName, size.width, size.height);
+  if (source.empty()) {
+    std::fprintf(stderr, "empty scene: %.*s\n", static_cast<int>(sceneName.size()),
+                 sceneName.data());
+    return false;
+  }
+  SVGDocument document;
+  if (!ParseDocument(source, document, size.width, size.height)) {
+    return false;
+  }
+  std::unique_ptr<RendererInterface> renderer = CreateRenderer(backend, device);
+  const std::optional<CompositorConfig> compositorConfig = MakeCompositorConfig(mode);
+  std::unique_ptr<CompositorController> compositor =
+      compositorConfig.has_value()
+          ? std::make_unique<CompositorController>(document, *renderer, *compositorConfig)
+          : nullptr;
+  const RenderViewport viewport{.size = Vector2d(size.width, size.height), .devicePixelRatio = 1.0};
+  BenchTargets targets = SelectBenchTargets(document);
+  const std::optional<double> firstMs = WarmupBenchCase(config, workload, targets, compositor.get(),
+                                                        *renderer, document, viewport, device);
+  if (!firstMs.has_value()) {
+    return false;
+  }
+
+  std::vector<double> samplesMs;
+  samplesMs.reserve(static_cast<std::size_t>(config.iterations));
+  size_t peakRetainedBytes = compositor != nullptr ? compositor->totalBitmapMemory() : 0u;
+  uint64_t peakSurfaceBytes = renderer->resourceStats().surfacePeakBytes;
+  for (int i = 0; i < config.iterations; ++i) {
+    const Transform2d surfaceFromCanvas = ApplyWorkloadStep(workload, targets, config.warmup + i);
+    const auto start = Clock::now();
+    if (!RenderBenchFrame(compositor.get(), *renderer, document, viewport, surfaceFromCanvas,
+                          device)) {
+      return false;
+    }
+    samplesMs.push_back(ToMs(Clock::now() - start));
+    peakRetainedBytes =
+        std::max(peakRetainedBytes, compositor != nullptr ? compositor->totalBitmapMemory() : 0u);
+    peakSurfaceBytes = std::max(peakSurfaceBytes, renderer->resourceStats().surfacePeakBytes);
+  }
+
+  PrintBenchRow(backend, sceneName, size, mode, workload, config, *firstMs, samplesMs,
+                peakRetainedBytes, peakSurfaceBytes, *renderer, compositor.get());
+  return true;
+}
+
+bool RunBenchModesAndWorkloads(const BenchConfig& config, std::string_view backend,
+                               std::string_view scene, const BenchSize& size,
+                               const std::shared_ptr<donner::geode::GeodeDevice>& device) {
+  const std::vector<std::string_view> modes = {"direct", "auto", "filter-only", "all"};
+  const std::vector<std::string_view> workloads = {"idle", "drag", "pan", "zoom", "anim"};
+  for (const std::string_view mode : modes) {
+    if (!MatchesFilter(config.mode, mode)) {
+      continue;
+    }
+    for (const std::string_view workload : workloads) {
+      if (MatchesFilter(config.workload, workload) &&
+          !RunCase(config, backend, scene, size, mode, workload, device)) {
+        return false;
+      }
+    }
+  }
+  return true;
+}
+
+bool RunBenchMatrix(const BenchConfig& config,
+                    const std::shared_ptr<donner::geode::GeodeDevice>& device) {
+  const std::vector<std::string_view> backends = {"geode", "tiny-skia"};
+  const std::vector<std::string_view> scenes = {"simple", "medium", "heavy_vector", "heavy_filter",
+                                                "splash"};
+  const std::vector<BenchSize> sizes = {
+      {"1280x720", 1280, 720},
+      {"3840x2160", 3840, 2160},
+      {"5120x2880", 5120, 2880},
+  };
+  for (const std::string_view backend : backends) {
+    if (!MatchesFilter(config.backend, backend)) {
+      continue;
+    }
+    const auto backendDevice = backend == "geode" ? device : nullptr;
+    for (const std::string_view scene : scenes) {
+      if (!MatchesFilter(config.scene, scene)) {
+        continue;
+      }
+      for (const BenchSize& size : sizes) {
+        if (MatchesFilter(config.size, size.name) &&
+            !RunBenchModesAndWorkloads(config, backend, scene, size, backendDevice)) {
+          return false;
+        }
+      }
+    }
+  }
   return true;
 }
 
@@ -481,17 +581,6 @@ BenchConfig ParseArgs(int argc, char* argv[]) {
 
 int main(int argc, char* argv[]) {
   const BenchConfig config = ParseArgs(argc, argv);
-  const std::vector<std::string_view> backends = {"geode", "tiny-skia"};
-  const std::vector<std::string_view> scenes = {"simple", "medium", "heavy_vector", "heavy_filter",
-                                                "splash"};
-  const std::vector<BenchSize> sizes = {
-      {"1280x720", 1280, 720},
-      {"3840x2160", 3840, 2160},
-      {"5120x2880", 5120, 2880},
-  };
-  const std::vector<std::string_view> modes = {"direct", "auto", "filter-only", "all"};
-  const std::vector<std::string_view> workloads = {"idle", "drag", "pan", "zoom", "anim"};
-
   std::shared_ptr<donner::geode::GeodeDevice> device;
   if (MatchesFilter(config.backend, "geode")) {
     device = donner::geode::GeodeDevice::CreateHeadless();
@@ -500,34 +589,5 @@ int main(int argc, char* argv[]) {
       return 1;
     }
   }
-
-  for (const std::string_view backend : backends) {
-    if (!MatchesFilter(config.backend, backend)) {
-      continue;
-    }
-    for (const std::string_view scene : scenes) {
-      if (!MatchesFilter(config.scene, scene)) {
-        continue;
-      }
-      for (const BenchSize& size : sizes) {
-        if (!MatchesFilter(config.size, size.name)) {
-          continue;
-        }
-        for (const std::string_view mode : modes) {
-          if (!MatchesFilter(config.mode, mode)) {
-            continue;
-          }
-          for (const std::string_view workload : workloads) {
-            if (!MatchesFilter(config.workload, workload)) {
-              continue;
-            }
-            if (!RunCase(config, backend, scene, size, mode, workload, device)) {
-              return 1;
-            }
-          }
-        }
-      }
-    }
-  }
-  return 0;
+  return RunBenchMatrix(config, device) ? 0 : 1;
 }

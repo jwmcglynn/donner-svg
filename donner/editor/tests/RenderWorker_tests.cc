@@ -624,8 +624,8 @@ TEST_P(RenderWorkerModeTest, CompositedRenderingModesProduceIdenticalPixels) {
   EXPECT_EQ(renderWorker.compositorReconstructCountForTesting(), 2u)
       << "A mode change between composited modes must reconstruct the controller";
   ASSERT_EQ(autoPixels.dimensions, onPixels.dimensions);
-  EXPECT_TRUE(autoPixels.pixels == onPixels.pixels)
-      << "Auto must render pixel-identically to full compositing";
+  tests::CompareBitmapToBitmap(autoPixels, onPixels, "composited_mode_auto_matches_all",
+                               tests::PixelmatchIdentityParams());
 
   renderWorker.setCompositedRenderingMode(CompositedRenderingMode::FilterOnly);
   const std::optional<RenderResult> filterOnlyResult = renderAndCapture();

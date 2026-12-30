@@ -1289,6 +1289,21 @@ std::vector<std::pair<size_t, size_t>> ComputeStaticSegmentPaintRanges(
   return ranges;
 }
 
+void PopulateSpanPresentationCost(CompositorController::StaticSpanPlan& spanPlan,
+                                  const StaticSpanCostEstimate& cost,
+                                  const Box2d& tightBoundsSnapped, bool immediateStaticSpans,
+                                  bool directFirstPolicy, bool textureCompositing) {
+  spanPlan.boundsCanvas = tightBoundsSnapped;
+  const StaticSpanPresentationCost presentationCost = EstimateStaticSpanPresentationCost(
+      cost, tightBoundsSnapped, directFirstPolicy, textureCompositing);
+  spanPlan.estimatedRetainedBytes = presentationCost.retainedBytes;
+  spanPlan.estimatedRedrawCost = presentationCost.redrawCost;
+  spanPlan.estimatedCacheOverheadCost = presentationCost.cacheOverheadCost;
+  spanPlan.staticHeuristicImmediate =
+      immediateStaticSpans && IsStaticSpanImmediateSafe(spanPlan) &&
+      presentationCost.redrawCost <= presentationCost.cacheOverheadCost;
+}
+
 }  // namespace
 
 void CompositorController::holdEmptySegment(size_t slotIndex) {
@@ -1407,41 +1422,17 @@ void CompositorController::rasterizeDirtyStaticSegments(const RenderViewport& vi
       spanPlan.hasExpensiveEffect = cost.hasExpensiveEffect;
       spanPlan.visible = visibleInViewport;
       if (visibleInViewport) {
-        spanPlan.boundsCanvas = tightBoundsSnapped;
-        const StaticSpanPresentationCost presentationCost = EstimateStaticSpanPresentationCost(
-            cost, tightBoundsSnapped, config_.promotionPolicy == PromotionPolicy::DirectFirst,
-            renderer().supportsTextureSnapshotCompositing());
-        spanPlan.estimatedRetainedBytes = presentationCost.retainedBytes;
-        spanPlan.estimatedRedrawCost = presentationCost.redrawCost;
-        spanPlan.estimatedCacheOverheadCost = presentationCost.cacheOverheadCost;
-        spanPlan.staticHeuristicImmediate =
-            config_.immediateStaticSpans && IsStaticSpanImmediateSafe(spanPlan) &&
-            presentationCost.redrawCost <= presentationCost.cacheOverheadCost;
+        PopulateSpanPresentationCost(spanPlan, cost, tightBoundsSnapped,
+                                     config_.immediateStaticSpans,
+                                     config_.promotionPolicy == PromotionPolicy::DirectFirst,
+                                     renderer().supportsTextureSnapshotCompositing());
       }
 
       const Vector2i canvasSize = BitmapDimensionsForViewport(viewport);
       if (!offCanvas && adoptBudgetImmediateSpan(i, previousSpanPlan, spanPlan, canvasSize)) {
         continue;
       }
-      if (!offCanvas && config_.promotionPolicy == PromotionPolicy::DirectFirst &&
-          activeHints_.empty() && config_.immediateStaticSpans &&
-          spanPlan.staticHeuristicImmediate && !spanPlan.estimatedUsesAreaCostlyPaint) {
-        const double estimatedRasterizeMs = EstimateStaticSpanRasterizeMs(
-            spanPlan.estimatedDrawOps, spanPlan.estimatedPathVerbs,
-            spanPlan.estimatedUsesAreaCostlyPaint,
-            static_cast<double>(spanPlan.estimatedRetainedBytes) / 4.0, /*directFirstPolicy=*/true,
-            renderer().supportsTextureSnapshotCompositing());
-        spanPlan.mode = StaticSpanMode::Immediate;
-        spanPlan.estimatedRasterizeMs = estimatedRasterizeMs;
-        spanPlan.immediateBudgetMs = ImmediateStaticSpanBudgetMs();
-        spanPlan.immediateBudgetChargeMs = ImmediateStaticSpanBudgetChargeMs(estimatedRasterizeMs);
-        staticSegments_[i] = RendererBitmap{};
-        staticSegmentTextures_[i].reset();
-        staticSegmentStyleWorkIncomplete_[i] = false;
-        staticSegmentOffsets_[i] = Vector2d::Zero();
-        staticSpanPlans_[i] = spanPlan;
-        staticSegmentDirty_[i] = false;
-        ++lastRenderFrameStats_.immediateTileCount;
+      if (tryApplyDirectFirstImmediateSpan(i, spanPlan, offCanvas)) {
         continue;
       }
       if (offCanvas) {
@@ -1881,6 +1872,39 @@ void CompositorController::noteFlatFrameDrawn() {
   flatFrameDrawnThisFrame_ = !targetRefused;
 }
 
+bool CompositorController::tryApplyDirectFirstImmediateSpan(size_t index, StaticSpanPlan& spanPlan,
+                                                            bool offCanvas) {
+  if (offCanvas || config_.promotionPolicy != PromotionPolicy::DirectFirst ||
+      !activeHints_.empty()) {
+    return false;
+  }
+  if (!config_.immediateStaticSpans || !spanPlan.staticHeuristicImmediate ||
+      spanPlan.estimatedUsesAreaCostlyPaint) {
+    return false;
+  }
+  const double estimatedRasterizeMs = EstimateStaticSpanRasterizeMs(
+      spanPlan.estimatedDrawOps, spanPlan.estimatedPathVerbs, spanPlan.estimatedUsesAreaCostlyPaint,
+      static_cast<double>(spanPlan.estimatedRetainedBytes) / 4.0, /*directFirstPolicy=*/true,
+      renderer().supportsTextureSnapshotCompositing());
+  spanPlan.mode = StaticSpanMode::Immediate;
+  spanPlan.estimatedRasterizeMs = estimatedRasterizeMs;
+  spanPlan.immediateBudgetMs = ImmediateStaticSpanBudgetMs();
+  spanPlan.immediateBudgetChargeMs = ImmediateStaticSpanBudgetChargeMs(estimatedRasterizeMs);
+  staticSegments_[index] = RendererBitmap{};
+  staticSegmentTextures_[index].reset();
+  staticSegmentStyleWorkIncomplete_[index] = false;
+  staticSegmentOffsets_[index] = Vector2d::Zero();
+  staticSpanPlans_[index] = spanPlan;
+  staticSegmentDirty_[index] = false;
+  ++lastRenderFrameStats_.immediateTileCount;
+  return true;
+}
+
+bool CompositorController::directFirstFrameStandsInForTiles() const {
+  return config_.promotionPolicy == PromotionPolicy::DirectFirst &&
+         (directModeActive_ || hasPayloadlessImmediateSlot());
+}
+
 bool CompositorController::composedFrameStandsInForTiles() const {
   if (hasCompleteTileSetForPresentation()) {
     return false;
@@ -1895,9 +1919,7 @@ bool CompositorController::composedFrameStandsInForTiles() const {
     return false;
   }
   const Vector2i canvasSize = BitmapDimensionsForViewport(lastViewport_);
-  return (hasBudgetDirectSlot(canvasSize) ||
-          (config_.promotionPolicy == PromotionPolicy::DirectFirst &&
-           (directModeActive_ || hasPayloadlessImmediateSlot()))) &&
+  return (hasBudgetDirectSlot(canvasSize) || directFirstFrameStandsInForTiles()) &&
          layersHavePayloadOrDrawDirectly(canvasSize) && spansHavePayloadOrDrawDirectly(canvasSize);
 }
 
