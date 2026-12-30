@@ -2,11 +2,16 @@
 
 #include <array>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 
+#include "donner/base/Box.h"
+#include "donner/base/FormatNumber.h"
 #include "donner/base/xml/XMLQualifiedName.h"
 #include "donner/script/DomLengths.h"
+#include "donner/svg/SVGGeometryElement.h"
+#include "donner/svg/parser/ViewBoxParser.h"
 
 namespace donner::script {
 
@@ -42,9 +47,12 @@ JSValue GetString(DomCall& call) {
   if (!element) {
     return JS_EXCEPTION;
   }
+  const StringAttribute attribute = ThisStringAttribute(call);
   const std::optional<RcString> value =
-      element->getAttribute(ShownAttribute(call, *element, ThisStringAttribute(call)));
-  return call.result(std::string_view(value.value_or(RcString())));
+      element->getAttribute(ShownAttribute(call, *element, attribute));
+  // SPEC: SVG 2, section 16.2: the initial value of `target` is `_self`.
+  return call.result(value ? std::string_view(*value)
+                           : std::string_view(attribute == StringAttribute::Target ? "_self" : ""));
 }
 
 JSValue SetString(DomCall& call) {
@@ -53,6 +61,94 @@ JSValue SetString(DomCall& call) {
   return value ? call.writeAttribute(
                      *element, ShownAttribute(call, *element, ThisStringAttribute(call)), *value)
                : JS_EXCEPTION;
+}
+
+JSValue GetNumber(DomCall& call) {
+  const std::optional<SVGElement> element = call.thisView(ElementView::AnimatedNumber);
+  if (!element) {
+    return JS_EXCEPTION;
+  }
+  const auto geometry = element->tryCast<svg::SVGGeometryElement>();
+  return JS_NewFloat64(call.context(), geometry ? geometry->pathLength().value_or(0.0) : 0.0);
+}
+
+JSValue SetNumber(DomCall& call) {
+  std::optional<SVGElement> element = call.thisView(ElementView::AnimatedNumber);
+  const std::optional<double> value = element ? call.number(0) : std::nullopt;
+  return value ? call.writeAttribute(*element, "pathLength", detail::FormatNumberForSVG(*value))
+               : JS_EXCEPTION;
+}
+
+/// The numbers of a `viewBox`: x, y, width and height.
+using RectNumbers = std::array<double, 4>;
+
+/// Get the `viewBox` of \p element, or zeros if it is missing or invalid.
+RectNumbers ViewBoxOf(const SVGElement& element) {
+  const std::optional<RcString> text = element.getAttribute("viewBox");
+  if (!text) {
+    return {};
+  }
+  const ParseResult<Box2d> box = svg::parser::ViewBoxParser::Parse(*text);
+  if (!box.hasResult()) {
+    return {};
+  }
+  const Vector2d size = box.result().size();
+  return {box.result().topLeft.x, box.result().topLeft.y, size.x, size.y};
+}
+
+/// Getter of one of the two rectangles of a `viewBox`.
+template <std::size_t kIndex>
+JSValue GetRect(DomCall& call) {
+  return GetPartOfView(call, ElementView::AnimatedRect, ElementView::Rect,
+                       [](std::size_t) { return kIndex; });
+}
+
+template <std::size_t kIndex>
+JSValue GetRectNumber(DomCall& call) {
+  const std::optional<SVGElement> element = call.thisView(ElementView::Rect);
+  return element ? JS_NewFloat64(call.context(), ViewBoxOf(*element)[kIndex]) : JS_EXCEPTION;
+}
+
+template <std::size_t kIndex>
+JSValue SetRectNumber(DomCall& call) {
+  std::optional<SVGElement> element = call.thisView(ElementView::Rect);
+  const std::optional<double> value = element ? call.number(0) : std::nullopt;
+  if (!value) {
+    return JS_EXCEPTION;
+  }
+  RectNumbers numbers = ViewBoxOf(*element);
+  numbers[kIndex] = *value;
+  std::string text;
+  for (const double number : numbers) {
+    text += (text.empty() ? "" : " ") + detail::FormatNumberForSVG(number);
+  }
+  return call.writeAttribute(*element, "viewBox", text);
+}
+
+constexpr std::array kAnimatedNumberMembers = {
+    Property<&GetNumber>("animVal"),
+    WritableProperty<&GetNumber, &SetNumber>("baseVal"),
+};
+
+constexpr std::array kAnimatedRectMembers = {
+    Property<&GetRect<1>>("animVal"),
+    Property<&GetRect<0>>("baseVal"),
+};
+
+// SPEC: SVG 2, section 4.6.8: a change of `baseVal` or `animVal` writes the attribute.
+constexpr std::array kRectMembers = {
+    WritableProperty<&GetRectNumber<0>, &SetRectNumber<0>>("x"),
+    WritableProperty<&GetRectNumber<1>, &SetRectNumber<1>>("y"),
+    WritableProperty<&GetRectNumber<2>, &SetRectNumber<2>>("width"),
+    WritableProperty<&GetRectNumber<3>, &SetRectNumber<3>>("height"),
+};
+
+/// Create the class of a view.
+void AddViewClass(ClassBuilder& builder, ElementView view, const char* name,
+                  std::span<const Member> members) {
+  const JSValue prototype = builder.addClass(name, JS_NULL);
+  builder.addMembers(prototype, members);
+  DomObjects::Of(builder.context()).setViewPrototype(builder.context(), view, prototype);
 }
 
 constexpr std::array kAnimatedStringMembers = {
@@ -68,11 +164,36 @@ JSValue GetAttributeObject(DomCall& call, ElementView view, std::size_t attribut
                             : JS_EXCEPTION;
 }
 
+JSValue GetPartOfView(DomCall& call, ElementView view, ElementView part,
+                      std::size_t (*partOf)(std::size_t)) {
+  const std::optional<SVGElement> element = call.thisView(view);
+  if (!element) {
+    return JS_EXCEPTION;
+  }
+  DomObjects& objects = call.objects();
+  const JSValue elementObject = objects.wrap(call.context(), *element);
+  if (JS_IsException(elementObject)) {
+    return elementObject;
+  }
+  const JSValue result = objects.view(call.context(), elementObject, part,
+                                      partOf(objects.viewAttribute(call.self(), view)));
+  JS_FreeValue(call.context(), elementObject);
+  return result;
+}
+
+JSValue GetPathLength(DomCall& call) {
+  return GetAttributeObject(call, ElementView::AnimatedNumber, 0);
+}
+
+JSValue GetViewBox(DomCall& call) {
+  return GetAttributeObject(call, ElementView::AnimatedRect, 0);
+}
+
 void AddAnimatedValueClasses(ClassBuilder& builder) {
-  DomObjects& objects = DomObjects::Of(builder.context());
-  const JSValue animatedString = builder.addClass("SVGAnimatedString", JS_NULL);
-  builder.addMembers(animatedString, kAnimatedStringMembers);
-  objects.setViewPrototype(builder.context(), ElementView::AnimatedString, animatedString);
+  AddViewClass(builder, ElementView::AnimatedString, "SVGAnimatedString", kAnimatedStringMembers);
+  AddViewClass(builder, ElementView::AnimatedNumber, "SVGAnimatedNumber", kAnimatedNumberMembers);
+  AddViewClass(builder, ElementView::AnimatedRect, "SVGAnimatedRect", kAnimatedRectMembers);
+  AddViewClass(builder, ElementView::Rect, "SVGRect", kRectMembers);
   AddLengthClasses(builder);
 }
 

@@ -66,6 +66,7 @@ constexpr std::array kRootMembers = {
     Property<&GetAnimatedLength<Attribute::Y>>("y"),
     Property<&GetAnimatedLength<Attribute::RootWidth>>("width"),
     Property<&GetAnimatedLength<Attribute::RootHeight>>("height"),
+    Property<&GetViewBox>("viewBox"),
 };
 
 constexpr std::array kRegionMembers = {
@@ -131,6 +132,7 @@ constexpr std::array kMarkerMembers = {
     Property<&GetAnimatedLength<Attribute::RefY>>("refY"),
     Property<&GetAnimatedLength<Attribute::MarkerWidth>>("markerWidth"),
     Property<&GetAnimatedLength<Attribute::MarkerHeight>>("markerHeight"),
+    Property<&GetViewBox>("viewBox"),
 };
 
 constexpr std::array kTextMembers = {
@@ -142,11 +144,29 @@ constexpr std::array kTextPathMembers = {
     Property<&GetAnimatedString<StringAttribute::Href>>("href"),
 };
 
+constexpr std::array kPatternMembers = {
+    Property<&GetAnimatedLength<Attribute::X>>("x"),
+    Property<&GetAnimatedLength<Attribute::Y>>("y"),
+    Property<&GetAnimatedLength<Attribute::Width>>("width"),
+    Property<&GetAnimatedLength<Attribute::Height>>("height"),
+    Property<&GetAnimatedString<StringAttribute::Href>>("href"),
+    Property<&GetViewBox>("viewBox"),
+};
+
+constexpr std::array kViewBoxMembers = {
+    Property<&GetViewBox>("viewBox"),
+};
+
+constexpr std::array kGeometryMembers = {
+    Property<&GetPathLength>("pathLength"),
+};
+
 // SPEC: The IDL of SVG 2 (appendix IDL), SVG Animations, Filter Effects 1 and CSS Masking 1.
+// `filter` has no `href`, because Donner does not support that attribute on it.
 // INVARIANT: A class is below its parent class.
 constexpr std::array kElementClasses = std::to_array<ElementClass>({
     {"SVGGraphicsElement", "SVGElement"},
-    {"SVGGeometryElement", "SVGGraphicsElement"},
+    {"SVGGeometryElement", "SVGGraphicsElement", ElementType::Unknown, kGeometryMembers},
     {"SVGTextContentElement", "SVGGraphicsElement", ElementType::Unknown, kTextMembers},
     {"SVGTextPositioningElement", "SVGTextContentElement"},
     {"SVGGradientElement", "SVGElement", ElementType::Unknown, kReferenceMembers},
@@ -202,7 +222,7 @@ constexpr std::array kElementClasses = std::to_array<ElementClass>({
     {"SVGMaskElement", "SVGElement", ElementType::Mask, kRegionMembers},
     {"SVGMetadataElement", "SVGElement", ElementType::Metadata},
     {"SVGPathElement", "SVGGeometryElement", ElementType::Path},
-    {"SVGPatternElement", "SVGElement", ElementType::Pattern, kBoxWithReferenceMembers},
+    {"SVGPatternElement", "SVGElement", ElementType::Pattern, kPatternMembers},
     {"SVGPolygonElement", "SVGGeometryElement", ElementType::Polygon},
     {"SVGPolylineElement", "SVGGeometryElement", ElementType::Polyline},
     {"SVGRadialGradientElement", "SVGGradientElement", ElementType::RadialGradient,
@@ -214,13 +234,13 @@ constexpr std::array kElementClasses = std::to_array<ElementClass>({
     {"SVGStopElement", "SVGElement", ElementType::Stop},
     {"SVGStyleElement", "SVGElement", ElementType::Style},
     {"SVGSwitchElement", "SVGGraphicsElement", ElementType::Switch},
-    {"SVGSymbolElement", "SVGGraphicsElement", ElementType::Symbol},
+    {"SVGSymbolElement", "SVGGraphicsElement", ElementType::Symbol, kViewBoxMembers},
     {"SVGTSpanElement", "SVGTextPositioningElement", ElementType::TSpan},
     {"SVGTextElement", "SVGTextPositioningElement", ElementType::Text},
     {"SVGTextPathElement", "SVGTextContentElement", ElementType::TextPath, kTextPathMembers},
     {"SVGTitleElement", "SVGElement", ElementType::Title},
     {"SVGUseElement", "SVGGraphicsElement", ElementType::Use, kBoxWithReferenceMembers},
-    {"SVGViewElement", "SVGElement", ElementType::View},
+    {"SVGViewElement", "SVGElement", ElementType::View, kViewBoxMembers},
 });
 
 /// Get the class of an element type, or null if it has none.

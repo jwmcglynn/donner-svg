@@ -10,7 +10,9 @@
 #include "donner/base/Length.h"
 #include "donner/svg/SVGLength.h"
 #include "donner/svg/SVGTextContentElement.h"
+#include "donner/svg/core/WritingMode.h"
 #include "donner/svg/parser/CssAttributeValue.h"
+#include "donner/svg/properties/PropertyRegistry.h"
 
 namespace donner::script {
 
@@ -24,7 +26,7 @@ using Extent = Lengthd::Extent;
 struct LengthInfo {
   LengthAttribute attribute;
   const char* name;
-  Extent extent;    ///< What a percentage refers to.
+  Extent extent;    ///< See \ref ExtentOf.
   Lengthd initial;  ///< Value of a missing or invalid attribute.
   bool canBeNegative = true;
 };
@@ -50,7 +52,7 @@ const LengthInfo& InfoOf(LengthAttribute attribute) {
       {MarkerWidth, "markerWidth", Extent::X, Lengthd(3), false},
       {MarkerHeight, "markerHeight", Extent::Y, Lengthd(3), false},
       {StartOffset, "startOffset", Extent::Mixed, Lengthd(0)},
-      {TextLength, "textLength", Extent::Mixed, Lengthd(0), false},
+      {TextLength, "textLength", Extent::X, Lengthd(0), false},
       {RootWidth, "width", Extent::X, Lengthd(100, Unit::Percent), false},
       {RootHeight, "height", Extent::Y, Lengthd(100, Unit::Percent), false},
       {RegionX, "x", Extent::X, Lengthd(-10, Unit::Percent)},
@@ -156,26 +158,23 @@ Lengthd ValueOf(const ThisLength& length) {
   return length.info.initial;
 }
 
+/// Get what a percentage of \p length refers to.
+Extent ExtentOf(const ThisLength& length) {
+  if (length.info.attribute != LengthAttribute::TextLength) {
+    return length.info.extent;
+  }
+  const std::optional<svg::WritingMode> mode = length.element.getComputedStyle().writingMode.get();
+  return svg::isVertical(mode.value_or(svg::WritingMode::HorizontalTb)) ? Extent::Y : Extent::X;
+}
+
 JSValue Write(DomCall& call, ThisLength& length, const Lengthd& value) {
   return call.writeAttribute(length.element, length.info.name, value.toRcString());
 }
 
 template <bool kReadOnly>
 JSValue GetLength(DomCall& call) {
-  const std::optional<SVGElement> element = call.thisView(ElementView::AnimatedLength);
-  if (!element) {
-    return JS_EXCEPTION;
-  }
-  DomObjects& objects = call.objects();
-  const std::size_t attribute = objects.viewAttribute(call.self(), ElementView::AnimatedLength);
-  const JSValue elementObject = objects.wrap(call.context(), *element);
-  if (JS_IsException(elementObject)) {
-    return elementObject;
-  }
-  const JSValue result = objects.view(call.context(), elementObject, ElementView::Length,
-                                      LengthIndex(attribute, kReadOnly));
-  JS_FreeValue(call.context(), elementObject);
-  return result;
+  return GetPartOfView(call, ElementView::AnimatedLength, ElementView::Length,
+                       [](std::size_t attribute) { return LengthIndex(attribute, kReadOnly); });
 }
 
 JSValue GetUnitType(DomCall& call) {
@@ -198,7 +197,7 @@ JSValue GetValue(DomCall& call) {
     return JS_EXCEPTION;
   }
   const Expected<double, DomError> value =
-      svg::LengthToUserUnits(length->element, ValueOf(*length), length->info.extent);
+      svg::LengthToUserUnits(length->element, ValueOf(*length), ExtentOf(*length));
   return value.has_value() ? JS_NewFloat64(call.context(), value.value())
                            : call.fail(value.error());
 }
@@ -217,7 +216,12 @@ JSValue GetValueInUnits(DomCall& call) {
 JSValue SetValueInUnits(DomCall& call) {
   std::optional<ThisLength> length = GetThisWritableLength(call);
   const std::optional<double> value = length ? call.number(0) : std::nullopt;
-  return value ? Write(call, *length, Lengthd(*value, ValueOf(*length).unit)) : JS_EXCEPTION;
+  if (!value) {
+    return JS_EXCEPTION;
+  }
+  // SPEC: SVG 2, section 4.5.2, valueInSpecifiedUnits: a value such as `calc()` becomes a number.
+  const Lengthd current = ValueOf(*length);
+  return Write(call, *length, Lengthd(*value, current.hasMathExpr() ? Unit::None : current.unit));
 }
 
 JSValue GetValueAsString(DomCall& call) {
@@ -242,6 +246,8 @@ std::optional<Unit> UnitArgument(DomCall& call) {
   if (JS_ToUint32(call.context(), &index, call.argument(0)) < 0) {
     return std::nullopt;
   }
+  // SPEC: Web IDL, section 3.2.4: the type of the argument is `unsigned short`.
+  index &= std::numeric_limits<std::uint16_t>::max();
   if (index == kUnknownUnit || index >= kUnits.size()) {
     call.fail({DomErrorType::NotSupportedError, "There is no such unit"});
     return std::nullopt;
@@ -263,7 +269,7 @@ JSValue ConvertToSpecifiedUnits(DomCall& call) {
     return JS_EXCEPTION;
   }
   const Expected<Lengthd, DomError> value =
-      svg::ConvertLengthToUnit(length->element, ValueOf(*length), *unit, length->info.extent);
+      svg::ConvertLengthToUnit(length->element, ValueOf(*length), *unit, ExtentOf(*length));
   return value.has_value() ? Write(call, *length, value.value()) : call.fail(value.error());
 }
 

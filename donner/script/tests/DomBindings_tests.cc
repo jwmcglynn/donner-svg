@@ -130,6 +130,11 @@ INSTANTIATE_TEST_SUITE_P(
             "     use.getAttributeNS(xlink, 'href')];"
             " use.setAttribute('href', '#d'); return [...result, use.href.baseVal]; })()",
             "#b,,#c,#d"},
+        ExpressionCase{"Target",
+                       "(() => { const link = document.createElementNS(svg, 'a');"
+                       " const before = link.target.baseVal; link.target.baseVal = 'x';"
+                       " return [before, link.getAttribute('target')]; })()",
+                       "_self,x"},
         ExpressionCase{"WrongObject",
                        "nameOfError(() => Object.getOwnPropertyDescriptor("
                        "    SVGAnimatedString.prototype, 'baseVal').get.call(a))",
@@ -222,10 +227,89 @@ INSTANTIATE_TEST_SUITE_P(
                        "(() => { c.setAttribute('textLength', '40');"
                        " return c.textLength.baseVal.value; })()",
                        "40"},
+        ExpressionCase{"NumberTooLarge", "nameOfError(() => { b.width.baseVal.value = 1e300; })",
+                       "TypeError"},
+        ExpressionCase{"UnitsAreUnsignedShort",
+                       "(() => { b.width.baseVal.newValueSpecifiedUnits(65537, 2);"
+                       " return b.getAttribute('width'); })()",
+                       "2"},
+        ExpressionCase{"MathFunction",
+                       "(() => { b.setAttribute('width', 'calc(1px + 5%)');"
+                       " const { baseVal } = b.width;"
+                       " const before = [baseVal.unitType, baseVal.valueInSpecifiedUnits];"
+                       " baseVal.valueInSpecifiedUnits = 5;"
+                       " return [...before, b.getAttribute('width'), baseVal.unitType]; })()",
+                       "0,0,5,1"},
+        ExpressionCase{"Percentages",
+                       "(() => { document.documentElement.setAttribute('viewBox', '0 0 200 100');"
+                       " const circle = document.createElementNS(svg, 'circle');"
+                       " a.appendChild(circle);"
+                       " return [[b, 'width'], [b, 'height'], [b, 'x'], [b, 'y'], [circle, 'r'],"
+                       "     [c, 'textLength']].map(([element, name]) => {"
+                       "    element.setAttribute(name, '50%');"
+                       "    return Math.round(element[name].baseVal.value); }); })()",
+                       "100,50,100,50,79,100"},
+        ExpressionCase{"PercentageOfVerticalText",
+                       "(() => { document.documentElement.setAttribute('viewBox', '0 0 200 100');"
+                       " c.setAttribute('writing-mode', 'vertical-rl');"
+                       " c.setAttribute('textLength', '50%'); return c.textLength.baseVal.value;"
+                       " })()",
+                       "50"},
+        ExpressionCase{"ConvertToPercentage",
+                       "(() => { document.documentElement.setAttribute('viewBox', '0 0 200 100');"
+                       " return ['width', 'height'].map((name) => {"
+                       "    b.setAttribute(name, '25'); b[name].baseVal.convertToSpecifiedUnits(2);"
+                       "    return b.getAttribute(name); }); })()",
+                       "12.5%,25%"},
+        ExpressionCase{"FontSize",
+                       "(() => { a.setAttribute('font-size', '20'); b.setAttribute('width', '2em');"
+                       " return b.width.baseVal.value; })()",
+                       "40"},
+        ExpressionCase{"PercentageWithoutDocument",
+                       "nameOfError(() =>"
+                       "    document.createElementNS(svg, 'linearGradient').x2.baseVal.value)",
+                       "NotSupportedError"},
         ExpressionCase{"ObjectKeepsTheElement",
                        "(() => { const { baseVal } = document.createElementNS(svg, 'rect').width;"
                        " baseVal.value = 3; return baseVal.value; })()",
                        "3"}),
+    CaseName);
+
+INSTANTIATE_TEST_SUITE_P(
+    NumbersAndRectangles, DomExpressionTest,
+    testing::Values(
+        ExpressionCase{"PathLength",
+                       "(() => { const { pathLength } = b; const before = pathLength.baseVal;"
+                       " pathLength.baseVal = 2.5; return [before, b.getAttribute('pathLength'),"
+                       "     pathLength.baseVal, pathLength.animVal, pathLength === b.pathLength];"
+                       " })()",
+                       "0,2.5,2.5,2.5,true"},
+        ExpressionCase{"PathLengthInvalid",
+                       "['x', '-1'].map((value) => { b.setAttribute('pathLength', value);"
+                       "    return b.pathLength.baseVal; })",
+                       "0,0"},
+        ExpressionCase{"NoPathLengthOnGroup", "a.pathLength", "undefined"},
+        ExpressionCase{"ViewBox",
+                       "(() => { const root = document.documentElement;"
+                       " root.setAttribute('viewBox', '1 2 3 4'); const { baseVal } = root.viewBox;"
+                       " const before = [baseVal.x, baseVal.y, baseVal.width, baseVal.height];"
+                       " baseVal.x = -5; baseVal.y = 6; baseVal.width = 7.5;"
+                       " root.viewBox.animVal.height = 8;"
+                       " return [...before, root.getAttribute('viewBox')]; })()",
+                       "1,2,3,4,-5 6 7.5 8"},
+        ExpressionCase{"ViewBoxMissing",
+                       "['marker', 'pattern', 'symbol', 'view'].map((name) => {"
+                       "    const { baseVal } = document.createElementNS(svg, name).viewBox;"
+                       "    return [baseVal.x, baseVal.y, baseVal.width, baseVal.height].join(' ');"
+                       " })",
+                       "0 0 0 0,0 0 0 0,0 0 0 0,0 0 0 0"},
+        ExpressionCase{"SameRectangle",
+                       "(() => { const { viewBox } = document.documentElement;"
+                       " return [viewBox === document.documentElement.viewBox,"
+                       "     viewBox.baseVal === viewBox.baseVal,"
+                       "     viewBox.baseVal === viewBox.animVal,"
+                       "     viewBox.baseVal instanceof SVGRect]; })()",
+                       "true,true,false,true"}),
     CaseName);
 
 INSTANTIATE_TEST_SUITE_P(

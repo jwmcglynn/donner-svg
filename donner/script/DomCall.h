@@ -108,7 +108,8 @@ public:
   /// Same as \ref text, but `null` becomes an empty string.
   std::optional<std::string> textOrEmptyForNull(std::size_t index);
 
-  /// Convert an argument to a number. If it is not finite, throws and returns nothing.
+  /// Convert an argument to a number. If it is not finite, or too large for the type `float` of the
+  /// SVG interfaces, throws and returns nothing.
   std::optional<double> number(std::size_t index);
 
   /// Get an argument that has to be an element. If it is not, throws and returns nothing.

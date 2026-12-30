@@ -290,10 +290,12 @@ with the shared classes above it, such as `SVGGeometryElement`. An element that 
 is an `SVGElement`. `DomElementClasses.cc` has the table; it does not compile if an element type has
 no class.
 
-`className`, `href` and lengths such as `rect.width` are objects that show an attribute. They store
-the element and the name of the attribute, but no value. Reading parses the attribute, and writing
-sets it, so the objects always match the document. As SVG 2 says, `animVal` shows the same value as
-`baseVal` and is read-only.
+`className`, `href`, `pathLength`, `viewBox` and lengths such as `rect.width` are objects that show
+an attribute. They store the element and the name of the attribute, but no value. Reading parses the
+attribute, and writing sets it, so the objects always match the document. As SVG 2 says, `animVal`
+shows the same value as `baseVal`. It is read-only, except for the rectangle of `viewBox`. A
+percentage in `startOffset` refers to the viewport there, as for all lengths, and not to the path as
+in the layout.
 
 Every change goes through the public DOM (`setAttribute`, `insertBefore` and so on), exactly as if a
 C++ program had made it. Style, layout and source updates follow from that. A `DomError` becomes a
@@ -564,7 +566,7 @@ Turning the setting off is also the way back if scripting causes problems: no ot
 - [ ] Scripts from `href` and `xlink:href`, loaded through the application's resource loader
 - [ ] `<script>` elements that are added after parsing
 - [ ] Pointer capture
-- [ ] More typed attribute objects, such as `SVGAnimatedNumber`, `SVGTransformList` and `SVGPoint`
+- [ ] More typed attribute objects, such as `SVGAnimatedEnumeration`, `SVGTransformList` and `SVGPoint`
 - [ ] Events for the start, end and repeat of animations
 - [ ] `MutationObserver`
 - [ ] The engine in a separate process

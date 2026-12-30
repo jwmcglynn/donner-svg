@@ -1,6 +1,7 @@
 #include "donner/script/DomCall.h"
 
 #include <cmath>
+#include <limits>
 #include <utility>
 
 namespace donner::script {
@@ -137,7 +138,8 @@ std::optional<double> DomCall::number(std::size_t index) {
   if (JS_ToFloat64(context_, &result, argument(index)) != 0) {
     return std::nullopt;
   }
-  if (!std::isfinite(result)) {
+  // SPEC: Web IDL, section 3.2.7, float: a number that is not finite as a `float` is an error.
+  if (!(std::abs(result) <= std::numeric_limits<float>::max())) {
     JS_ThrowTypeError(context_, "Argument %d is not a finite number", static_cast<int>(index + 1));
     return std::nullopt;
   }
