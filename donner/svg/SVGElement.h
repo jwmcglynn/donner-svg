@@ -270,6 +270,7 @@ private:
 class SVGElement {
   friend class donner::editor::AsyncSVGDocument;
   friend class donner::editor::CapturedPresentation;
+  friend class DocumentFocus;
   friend class DomEvent;
   friend class DonnerController;
   friend class SVGUseElement;

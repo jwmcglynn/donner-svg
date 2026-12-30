@@ -380,8 +380,10 @@ public:
    * Move the focus to an element, and send `blur` and `focusout` to the element that had it and
    * `focus` and `focusin` to the new one. Does nothing if the element already has the focus.
    *
-   * An element that is hidden while it has the focus keeps it until a press or a call moves the
-   * focus.
+   * The document has the focus, not the controller: all controllers of a document share it, also
+   * with \ref donner::svg::SVGElement::focus and with scripts. An element that is hidden while it
+   * has the focus keeps it until a press or a call moves the focus. An element that is removed or
+   * moved loses it without events, and does not get it back.
    *
    * @param element Element of the document that is the root element, a link, or has a `tabindex`.
    *   It has to be rendered, but not to be visible.
@@ -392,7 +394,8 @@ public:
   /// Take the focus from the element that has it, if any, and send `blur` and `focusout` to it.
   void blur();
 
-  /// Element that has the focus. Empty if there is none, or while it is not in the document.
+  /// Element of the document that has the focus, if any. Another controller or a script can have
+  /// moved it there.
   std::optional<SVGElement> focusedElement() const;
 
   /// Find the shadow hit path for one particular instance, ignoring other canvas objects.
@@ -574,20 +577,10 @@ private:
   /// Read again where a link goes. Empty if it is no longer a link.
   std::optional<LinkHit> updateLink(std::optional<LinkHit> link) const;
 
-  /// Move the focus to \p next, or take it away if empty, and send the events for it.
-  void moveFocus(const std::optional<SVGElement>& next);
-
-  /// Return whether the document takes input, which depends on its \ref ProcessingMode.
-  bool acceptsInput() const;
-
-  /// Return whether \ref focus can give the focus to an element now.
-  bool canFocus(const SVGElement& element) const;
-
   class InputScope;
 
   SVGDocument document_;
   std::map<int, PointerState> pointers_;  ///< By \ref PointerInput::pointerId.
-  std::optional<SVGElement> focused_;     ///< Can be an element that is no longer in the document.
   DomEvent::EndFlag input_;               ///< Exists while events for one input are sent.
 };
 
