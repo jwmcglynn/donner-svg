@@ -586,37 +586,119 @@ private:
     return buildVectorPathElement(layer, attrs, forClipPath);
   }
 
+  std::optional<std::string> emitUserMaskDef(const PsdLayer& layer) {
+    if (!layer.userMask) {
+      return std::nullopt;
+    }
+    const PsdUserMask& mask = *layer.userMask;
+    const std::string bgHex =
+        FormatHexColor(PsdRgba8{mask.defaultColor, mask.defaultColor, mask.defaultColor, 255});
+    std::string inner = "      <rect x=\"0\" y=\"0\" width=\"" + std::to_string(doc_.width) +
+                        "\" height=\"" + std::to_string(doc_.height) + "\" fill=\"" + bgHex +
+                        "\"/>\n";
+    if (mask.image.width > 0 && mask.image.height > 0) {
+      const auto dataUri = getOrEncodePngDataUri(&mask.image);
+      if (outputExceeded_) {
+        return std::nullopt;
+      }
+      if (dataUri) {
+        inner.append("      <image x=\"" + std::to_string(mask.image.left) + "\" y=\"" +
+                     std::to_string(mask.image.top) + "\" width=\"" +
+                     std::to_string(mask.image.width) + "\" height=\"" +
+                     std::to_string(mask.image.height) + "\" href=\"" + *dataUri + "\"/>\n");
+      }
+    }
+    const std::string maskId = nextDefId("umask");
+    return appendDef("    <mask id=\"" + maskId +
+                     "\" maskUnits=\"userSpaceOnUse\" x=\"0\" y=\"0\" width=\"" +
+                     std::to_string(doc_.width) + "\" height=\"" + std::to_string(doc_.height) +
+                     "\">\n" + inner + "    </mask>\n")
+               ? std::make_optional(maskId)
+               : std::nullopt;
+  }
+
+  bool appendUserMaskAttr(const PsdLayer& layer, std::string* attrs) {
+    const auto maskId = emitUserMaskDef(layer);
+    if (outputExceeded_) {
+      return false;
+    }
+    if (maskId) {
+      attrs->append(" mask=\"url(#" + *maskId + ")\"");
+    }
+    return true;
+  }
+
+  std::optional<std::string> emitRasterBaseMask(const PsdLayer& baseLayer, bool hasVector,
+                                                bool* outIsAlphaMask) {
+    const auto dataUri = getOrEncodePngDataUri(&*baseLayer.rasterImage);
+    if (!dataUri) {
+      return std::nullopt;
+    }
+    std::string clipAttr;
+    if (hasVector) {
+      const auto clipId = emitVectorMaskClip(baseLayer);
+      if (outputExceeded_) {
+        return std::nullopt;
+      }
+      if (clipId) {
+        clipAttr = " clip-path=\"url(#" + *clipId + ")\"";
+      }
+    }
+    const std::string maskId = nextDefId("mask");
+    *outIsAlphaMask = true;
+    const PsdRasterImage& img = *baseLayer.rasterImage;
+    return appendDef(
+               "    <mask id=\"" + maskId +
+               "\" mask-type=\"alpha\" maskUnits=\"userSpaceOnUse\" x=\"0\" y=\"0\" width=\"" +
+               std::to_string(doc_.width) + "\" height=\"" + std::to_string(doc_.height) +
+               "\">\n      <image" + clipAttr + " x=\"" + std::to_string(img.left) + "\" y=\"" +
+               std::to_string(img.top) + "\" width=\"" + std::to_string(img.width) +
+               "\" height=\"" + std::to_string(img.height) + "\" href=\"" + *dataUri +
+               "\"/>\n    </mask>\n")
+               ? std::make_optional(maskId)
+               : std::nullopt;
+  }
+
+  std::optional<std::string> emitShapeBaseClipOrMask(const PsdLayer& baseLayer,
+                                                     bool* outIsAlphaMask) {
+    const std::string geom = buildGeometryElement(baseLayer, "", /*forClipPath=*/true);
+    if (geom.empty()) {
+      return std::nullopt;
+    }
+    if (baseLayer.userMask) {
+      const auto userMaskId = emitUserMaskDef(baseLayer);
+      if (outputExceeded_) {
+        return std::nullopt;
+      }
+      if (userMaskId) {
+        const std::string maskId = nextDefId("mask");
+        *outIsAlphaMask = true;
+        return appendDef(
+                   "    <mask id=\"" + maskId +
+                   "\" mask-type=\"alpha\" maskUnits=\"userSpaceOnUse\" x=\"0\" y=\"0\" width=\"" +
+                   std::to_string(doc_.width) + "\" height=\"" + std::to_string(doc_.height) +
+                   "\">\n      <g mask=\"url(#" + *userMaskId + ")\">" + geom +
+                   "</g>\n    </mask>\n")
+                   ? std::make_optional(maskId)
+                   : std::nullopt;
+      }
+    }
+    const std::string clipId = nextDefId("clip");
+    return appendDef("    <clipPath id=\"" + clipId + "\">\n      " + geom + "\n    </clipPath>\n")
+               ? std::make_optional(clipId)
+               : std::nullopt;
+  }
+
   std::optional<std::string> emitClipOrMaskForBase(const PsdLayer& baseLayer,
                                                    bool* outIsAlphaMask) {
     *outIsAlphaMask = false;
     const bool isShapeBase = (baseLayer.vectorMask && !baseLayer.vectorMask->disabled) ||
                              (baseLayer.originShape && !baseLayer.originShape->invalidated);
-    if (isShapeBase) {
-      const std::string geom = buildGeometryElement(baseLayer, "", /*forClipPath=*/true);
-      if (!geom.empty()) {
-        const std::string clipId = nextDefId("clip");
-        return appendDef("    <clipPath id=\"" + clipId + "\">\n      " + geom +
-                         "\n    </clipPath>\n")
-                   ? std::make_optional(clipId)
-                   : std::nullopt;
-      }
-    }
     if (baseLayer.rasterImage) {
-      if (const auto dataUri = getOrEncodePngDataUri(&*baseLayer.rasterImage)) {
-        const std::string maskId = nextDefId("mask");
-        *outIsAlphaMask = true;
-        const PsdRasterImage& img = *baseLayer.rasterImage;
-        return appendDef(
-                   "    <mask id=\"" + maskId +
-                   "\" mask-type=\"alpha\" maskUnits=\"userSpaceOnUse\" x=\"0\" y=\"0\" width=\"" +
-                   std::to_string(doc_.width) + "\" height=\"" + std::to_string(doc_.height) +
-                   "\">\n      <image x=\"" + std::to_string(img.left) + "\" y=\"" +
-                   std::to_string(img.top) + "\" width=\"" + std::to_string(img.width) +
-                   "\" height=\"" + std::to_string(img.height) + "\" href=\"" + *dataUri +
-                   "\"/>\n    </mask>\n")
-                   ? std::make_optional(maskId)
-                   : std::nullopt;
-      }
+      return emitRasterBaseMask(baseLayer, isShapeBase, outIsAlphaMask);
+    }
+    if (isShapeBase) {
+      return emitShapeBaseClipOrMask(baseLayer, outIsAlphaMask);
     }
     return std::nullopt;
   }
@@ -651,7 +733,8 @@ private:
     return true;
   }
 
-  bool emitStrokePaintAttributes(const PsdVectorStroke& stroke, std::string* attrs) {
+  bool emitStrokePaintAttributes(const PsdVectorStroke& stroke, std::string* attrs,
+                                 double widthScale = 1.0) {
     if (stroke.gradient) {
       const auto gradId = emitGradientDef(*stroke.gradient);
       if (outputExceeded_) {
@@ -665,7 +748,7 @@ private:
           " stroke=\"" +
           (stroke.solidColor ? FormatHexColor(*stroke.solidColor) : std::string("#000000")) + "\"");
     }
-    attrs->append(" stroke-width=\"" + FormatDouble(stroke.lineWidth) + "\"");
+    attrs->append(" stroke-width=\"" + FormatDouble(stroke.lineWidth * widthScale) + "\"");
     if (stroke.opacity < 1.0) {
       attrs->append(" stroke-opacity=\"" + FormatDouble(stroke.opacity) + "\"");
     }
@@ -789,6 +872,8 @@ private:
       attrs->append(" font-family=\"" + EscapeAttr(*text.fontName, &warnings_, options_.limits) +
                     "\"");
     }
+    // SPEC: Preserve authored consecutive and leading spaces under Donner's default normal mode.
+    attrs->append(" xml:space=\"preserve\"");
   }
 
   bool emitTextLayer(const PsdLayer& layer, size_t indent, bool omitOpacity) {
@@ -799,6 +884,9 @@ private:
     std::string attrs;
     double fontSizePx = 16.0;
     appendTextStyleAttrs(layer, text, omitOpacity, &fontSizePx, &attrs);
+    if (!appendUserMaskAttr(layer, &attrs)) {
+      return false;
+    }
     AddWarning(&warnings_, options_.limits, "approximate_text_layout",
                "Text layer \"" + layer.name + "\" imported with approximate font metrics");
     if (text.hadInvalidChars) {
@@ -813,24 +901,27 @@ private:
                     EscapeText(single, text.hadInvalidChars, &warnings_, options_.limits) +
                     "</text>\n");
     }
-    if (!append(pad + "<text" + attrs + ">\n")) {
+    if (!append(pad + "<text" + attrs + ">")) {
       return false;
     }
     for (size_t i = 0; i < lines.size(); ++i) {
       const std::string dy = (i == 0) ? "0" : FormatDouble(fontSizePx * 1.2);
-      if (!append(pad + "  <tspan x=\"0\" dy=\"" + dy + "\">" +
+      if (!append("<tspan x=\"0\" dy=\"" + dy + "\">" +
                   EscapeText(lines[i], text.hadInvalidChars, &warnings_, options_.limits) +
-                  "</tspan>\n")) {
+                  "</tspan>")) {
         return false;
       }
     }
-    return append(pad + "</text>\n");
+    return append("</text>\n");
   }
 
   bool emitGroupNode(const LayerNode& node, size_t indent, bool omitOpacity) {
     std::string attrs;
     appendCommonAttrs(*node.layer, CommonAttrsOptions{.isGroup = true, .omitOpacity = omitOpacity},
                       &attrs);
+    if (!appendUserMaskAttr(*node.layer, &attrs)) {
+      return false;
+    }
     const auto clipId = emitVectorMaskClip(*node.layer);
     if (outputExceeded_) {
       return false;
@@ -843,11 +934,80 @@ private:
            emitChildrenWithClipping(node.children, indent + 1) && append(pad + "</g>\n");
   }
 
+  std::optional<std::string> emitInsideStrokeClip(const PsdLayer& layer) {
+    const std::string geom = buildGeometryElement(layer, "", /*forClipPath=*/true);
+    if (geom.empty()) {
+      return std::nullopt;
+    }
+    const std::string id = nextDefId("sclip");
+    return appendDef("    <clipPath id=\"" + id + "\">\n      " + geom + "\n    </clipPath>\n")
+               ? std::make_optional(id)
+               : std::nullopt;
+  }
+
+  std::optional<std::string> emitOutsideStrokeCutout(const PsdLayer& layer) {
+    const std::string geom =
+        buildGeometryElement(layer, " fill=\"#000000\"", /*forClipPath=*/false);
+    if (geom.empty()) {
+      return std::nullopt;
+    }
+    const std::string id = nextDefId("smask");
+    return appendDef("    <mask id=\"" + id +
+                     "\" maskUnits=\"userSpaceOnUse\" x=\"0\" y=\"0\" width=\"" +
+                     std::to_string(doc_.width) + "\" height=\"" + std::to_string(doc_.height) +
+                     "\">\n      <rect x=\"0\" y=\"0\" width=\"" + std::to_string(doc_.width) +
+                     "\" height=\"" + std::to_string(doc_.height) +
+                     "\" fill=\"#ffffff\"/>\n      " + geom + "\n    </mask>\n")
+               ? std::make_optional(id)
+               : std::nullopt;
+  }
+
+  bool emitAlignedShapeNode(const PsdLayer& layer, size_t indent, bool omitOpacity) {
+    const bool inside = layer.vectorStroke->lineAlignment == PsdVectorStroke::LineAlignment::Inside;
+    const auto clipOrMaskId = inside ? emitInsideStrokeClip(layer) : emitOutsideStrokeCutout(layer);
+    if (outputExceeded_ || !clipOrMaskId) {
+      return !outputExceeded_;
+    }
+    std::string groupAttrs;
+    appendCommonAttrs(layer, CommonAttrsOptions{.omitOpacity = omitOpacity}, &groupAttrs);
+    if (!appendUserMaskAttr(layer, &groupAttrs)) {
+      return false;
+    }
+    std::string fillAttrs;
+    if (!emitFillPaintAttribute(layer, &fillAttrs)) {
+      return false;
+    }
+    if (layer.fillOpacity < 255) {
+      fillAttrs.append(" fill-opacity=\"" +
+                       FormatDouble(static_cast<double>(layer.fillOpacity) / 255.0) + "\"");
+    }
+    std::string strokeAttrs = inside ? " fill=\"none\" clip-path=\"url(#" + *clipOrMaskId + ")\""
+                                     : " fill=\"none\" mask=\"url(#" + *clipOrMaskId + ")\"";
+    if (!emitStrokePaintAttributes(*layer.vectorStroke, &strokeAttrs, /*widthScale=*/2.0)) {
+      return false;
+    }
+    const std::string fillEl = buildGeometryElement(layer, fillAttrs, /*forClipPath=*/false);
+    const std::string strokeEl = buildGeometryElement(layer, strokeAttrs, /*forClipPath=*/false);
+    const std::string pad(indent * 2, ' ');
+    const std::string first = inside ? fillEl : strokeEl;
+    const std::string second = inside ? strokeEl : fillEl;
+    return append(pad + "<g" + groupAttrs + ">\n" + pad + "  " + first + "\n" + pad + "  " +
+                  second + "\n" + pad + "</g>\n");
+  }
+
+  static bool UsesAlignedVectorStroke(const PsdLayer& layer, bool hasVector) {
+    return hasVector && layer.vectorStroke && layer.vectorStroke->strokeEnabled &&
+           layer.vectorStroke->lineAlignment != PsdVectorStroke::LineAlignment::Center;
+  }
+
   bool emitShapeNode(const PsdLayer& layer, bool hasVector, size_t indent, bool omitOpacity) {
+    if (UsesAlignedVectorStroke(layer, hasVector)) {
+      return emitAlignedShapeNode(layer, indent, omitOpacity);
+    }
     std::string attrs;
     appendCommonAttrs(
         layer, CommonAttrsOptions{.includeFillOpacity = true, .omitOpacity = omitOpacity}, &attrs);
-    if (!emitPaintAttributes(layer, &attrs)) {
+    if (!appendUserMaskAttr(layer, &attrs) || !emitPaintAttributes(layer, &attrs)) {
       return false;
     }
     const std::string pad(indent * 2, ' ');

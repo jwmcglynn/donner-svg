@@ -139,12 +139,14 @@ inline std::ostream& operator<<(std::ostream& os, PsdGradient::Type type) {
 struct PsdVectorStroke {
   enum class LineCap : uint8_t { Butt, Round, Square };
   enum class LineJoin : uint8_t { Miter, Round, Bevel };
+  enum class LineAlignment : uint8_t { Inside, Center, Outside };
 
   bool strokeEnabled = false;
   bool fillEnabled = true;
   double lineWidth = 1.0;
   LineCap lineCap = LineCap::Butt;
   LineJoin lineJoin = LineJoin::Miter;
+  LineAlignment lineAlignment = LineAlignment::Center;
   double miterLimit = 100.0;
   std::vector<double> dashArray;
   double dashOffset = 0.0;
@@ -169,6 +171,16 @@ inline std::ostream& operator<<(std::ostream& os, PsdVectorStroke::LineJoin join
     case PsdVectorStroke::LineJoin::Miter: return os << "Miter";
     case PsdVectorStroke::LineJoin::Round: return os << "Round";
     case PsdVectorStroke::LineJoin::Bevel: return os << "Bevel";
+  }
+  return os << "Unknown";
+}
+
+/// Writes a human-readable name for \p align.
+inline std::ostream& operator<<(std::ostream& os, PsdVectorStroke::LineAlignment align) {
+  switch (align) {
+    case PsdVectorStroke::LineAlignment::Inside: return os << "Inside";
+    case PsdVectorStroke::LineAlignment::Center: return os << "Center";
+    case PsdVectorStroke::LineAlignment::Outside: return os << "Outside";
   }
   return os << "Unknown";
 }

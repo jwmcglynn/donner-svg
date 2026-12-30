@@ -1064,12 +1064,27 @@ std::optional<PsdGradient> ParseGradientDescriptor(const PsdDescriptor& desc, si
   return gradient;
 }
 
+PsdVectorStroke::LineAlignment ParseStrokeAlignment(const PsdDescriptor& desc) {
+  const auto* align = desc.findEnum("strokeStyleLineAlignment");
+  if (align == nullptr) {
+    return PsdVectorStroke::LineAlignment::Center;
+  }
+  if (align->valueId == "strokeStyleAlignInside") {
+    return PsdVectorStroke::LineAlignment::Inside;
+  }
+  if (align->valueId == "strokeStyleAlignOutside") {
+    return PsdVectorStroke::LineAlignment::Outside;
+  }
+  return PsdVectorStroke::LineAlignment::Center;
+}
+
 PsdVectorStroke ParseVectorStrokeDescriptor(const PsdDescriptor& desc, size_t maxStops,
                                             double dpiX) {
   PsdVectorStroke stroke;
   stroke.strokeEnabled = desc.findBool("strokeEnabled").value_or(false);
   stroke.fillEnabled = desc.findBool("fillEnabled").value_or(true);
   stroke.lineWidth = ResolveStrokeLineWidth(desc, dpiX);
+  stroke.lineAlignment = ParseStrokeAlignment(desc);
   stroke.miterLimit =
       std::clamp(desc.findNumber("strokeStyleMiterLimit").value_or(100.0), 1.0, 1000.0);
   stroke.opacity =

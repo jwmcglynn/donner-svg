@@ -46,6 +46,12 @@ struct PsdRasterImage {
   std::vector<uint8_t> rgba;
 };
 
+/// Decoded raster user mask (channel `-2`) stored as opaque luminance RGBA8 pixels.
+struct PsdUserMask {
+  PsdRasterImage image;
+  uint8_t defaultColor = 255;  //!< Effective value outside \ref image bounds (after inversion).
+};
+
 /// Metadata and decoded payload for one layer record in a `.psd` file.
 struct PsdLayer {
   std::string name;
@@ -68,6 +74,7 @@ struct PsdLayer {
   std::optional<PsdOriginShape> originShape;
   std::optional<PsdTextData> textData;
   std::optional<PsdRasterImage> rasterImage;
+  std::optional<PsdUserMask> userMask;
   bool hasLayerEffects = false;
   bool hasAdjustmentLayer = false;
   bool hasPatternFill = false;

@@ -277,7 +277,7 @@ Expected<void, PsdImportError> ParseGradientFillBlock(std::span<const uint8_t> p
                                                       std::vector<PsdImportWarning>* warnings) {
   auto desc = ReadDescriptorBlock(payload, blockOffset, limits, budget, warnings, "malformed_gdfl",
                                   "Skipped malformed gradient fill descriptor");
-  if (!desc) {
+  if (!desc.has_value()) {
     return Unexpected(std::move(desc).error());
   }
   if (!*desc) {
@@ -301,7 +301,7 @@ Expected<void, PsdImportError> ParseVectorStrokeBlock(std::span<const uint8_t> p
                                                       std::vector<PsdImportWarning>* warnings) {
   auto desc = ReadDescriptorBlock(payload, blockOffset, limits, budget, warnings, "malformed_vstk",
                                   "Skipped malformed vector stroke descriptor");
-  if (!desc) {
+  if (!desc.has_value()) {
     return Unexpected(std::move(desc).error());
   }
   if (!*desc) {
@@ -326,7 +326,7 @@ Expected<void, PsdImportError> ParseSoCoBlock(std::span<const uint8_t> payload, 
                                               std::vector<PsdImportWarning>* warnings) {
   auto desc = ReadDescriptorBlock(payload, blockOffset, limits, budget, warnings, "malformed_soco",
                                   "Skipped malformed solid color fill descriptor");
-  if (!desc) {
+  if (!desc.has_value()) {
     return Unexpected(std::move(desc).error());
   }
   if (*desc) {
@@ -348,7 +348,7 @@ Expected<void, PsdImportError> ParseVogkBlock(std::span<const uint8_t> payload, 
   }
   auto desc =
       ReadDescriptorBlock(payload.subspan(4), blockOffset + 4, limits, budget, warnings, "", "");
-  if (!desc) {
+  if (!desc.has_value()) {
     return Unexpected(std::move(desc).error());
   }
   if (*desc) {
@@ -394,6 +394,39 @@ void DispatchUnsupportedInfoBlock(FourCC key, const PsdImportLimits& limits, Psd
   }
 }
 
+Expected<void, PsdImportError> ParseVscgBlock(std::span<const uint8_t> payload, size_t blockOffset,
+                                              const PsdImportLimits& limits,
+                                              PsdDescriptorBudget* budget, PsdLayer* layer,
+                                              std::vector<PsdImportWarning>* warnings) {
+  if (payload.size() < 4) {
+    AddWarning(warnings, limits, "malformed_vscg", "Skipped truncated vector shape content block");
+    return {};
+  }
+  const FourCC contentKey{{static_cast<char>(payload[0]), static_cast<char>(payload[1]),
+                           static_cast<char>(payload[2]), static_cast<char>(payload[3])}};
+  const auto rest = payload.subspan(4);
+  if (contentKey == "SoCo") {
+    auto status = ParseSoCoBlock(rest, blockOffset + 4, limits, budget, layer, warnings);
+    if (status && layer->solidColorFill) {
+      layer->gradientFill.reset();
+    }
+    return status;
+  }
+  if (contentKey == "GdFl") {
+    auto status = ParseGradientFillBlock(rest, blockOffset + 4, limits, budget, layer, warnings);
+    if (status && layer->gradientFill) {
+      layer->solidColorFill.reset();
+    }
+    return status;
+  }
+  if (contentKey == "PtFl") {
+    layer->hasPatternFill = true;
+    AddWarning(warnings, limits, "unsupported_pattern_fill",
+               "Pattern fill layer \"" + layer->name + "\" is not supported");
+  }
+  return {};
+}
+
 Expected<void, PsdImportError> DispatchShapeInfoBlock(FourCC key, std::span<const uint8_t> payload,
                                                       size_t blockOffset,
                                                       const PsdImportLimits& limits, double dpiX,
@@ -412,6 +445,9 @@ Expected<void, PsdImportError> DispatchShapeInfoBlock(FourCC key, std::span<cons
   }
   if (key == "GdFl") {
     return ParseGradientFillBlock(payload, blockOffset, limits, budget, layer, warnings);
+  }
+  if (key == "vscg") {
+    return ParseVscgBlock(payload, blockOffset, limits, budget, layer, warnings);
   }
   if (key == "vstk") {
     return ParseVectorStrokeBlock(payload, blockOffset, dpiX, limits, budget, layer, warnings);
@@ -704,10 +740,14 @@ std::optional<LayerChannelTarget> ResolveChannelTarget(int16_t channelId, size_t
   return std::nullopt;
 }
 
+bool ShouldDecodeChannel(int16_t channelId, bool canEmbed, bool canEmbedMask) {
+  return (channelId == -2) ? canEmbedMask : canEmbed;
+}
+
 Expected<void, PsdImportError> DecodeSingleLayerChannel(
     ByteReader* reader, const RawChannelRef& chRef, const PsdDocument& doc,
-    const PsdImportOptions& options, bool canEmbed, uint32_t layerW, uint32_t layerH,
-    uint32_t maskW, uint32_t maskH, bool hasMask, size_t* totalDecompressedBytes,
+    const PsdImportOptions& options, bool canEmbed, bool canEmbedMask, uint32_t layerW,
+    uint32_t layerH, uint32_t maskW, uint32_t maskH, bool hasMask, size_t* totalDecompressedBytes,
     DecodedLayerPlanes* planes) {
   const size_t chOffset = reader->absoluteOffset();
   auto chReaderOpt = reader->readSlice(chRef.dataLength);
@@ -715,7 +755,7 @@ Expected<void, PsdImportError> DecodeSingleLayerChannel(
     return Unexpected(LayerError(PsdImportErrorCode::MalformedLayerSection, chOffset,
                                  "Layer channel data extends beyond layer section"));
   }
-  if (!canEmbed) {
+  if (!ShouldDecodeChannel(chRef.id, canEmbed, canEmbedMask)) {
     return {};
   }
   const auto compression = chReaderOpt->readU16BE();
@@ -778,6 +818,85 @@ void FinalizeLayerRaster(const PsdDocument& doc, uint32_t layerW, uint32_t layer
       PsdRasterImage{raw->layer.left, raw->layer.top, layerW, layerH, std::move(rgba)};
 }
 
+bool FitsInInt32(int64_t x, int64_t y) {
+  return x >= std::numeric_limits<int32_t>::min() && x <= std::numeric_limits<int32_t>::max() &&
+         y >= std::numeric_limits<int32_t>::min() && y <= std::numeric_limits<int32_t>::max();
+}
+
+std::optional<PsdRasterImage> BuildUserMaskImage(const RawLayerRecord& raw, uint32_t maskW,
+                                                 uint32_t maskH, std::span<const uint8_t> maskPlane,
+                                                 bool inverted) {
+  if (maskPlane.size() != static_cast<size_t>(maskW) * maskH || maskW == 0 || maskH == 0) {
+    return std::nullopt;
+  }
+  const bool relative = (raw.maskMeta.flags & 0x01U) != 0;
+  const int64_t baseX = relative ? static_cast<int64_t>(raw.layer.left) + raw.maskMeta.left
+                                 : static_cast<int64_t>(raw.maskMeta.left);
+  const int64_t baseY = relative ? static_cast<int64_t>(raw.layer.top) + raw.maskMeta.top
+                                 : static_cast<int64_t>(raw.maskMeta.top);
+  if (!FitsInInt32(baseX, baseY)) {
+    return std::nullopt;
+  }
+  std::vector<uint8_t> rgba(maskPlane.size() * 4);
+  for (size_t i = 0; i < maskPlane.size(); ++i) {
+    const uint8_t lum = inverted ? static_cast<uint8_t>(255 - maskPlane[i]) : maskPlane[i];
+    rgba[i * 4 + 0] = lum;
+    rgba[i * 4 + 1] = lum;
+    rgba[i * 4 + 2] = lum;
+    rgba[i * 4 + 3] = 255;
+  }
+  return PsdRasterImage{static_cast<int32_t>(baseX), static_cast<int32_t>(baseY), maskW, maskH,
+                        std::move(rgba)};
+}
+
+void FinalizeStandaloneUserMask(const RawLayerRecord& raw, uint32_t maskW, uint32_t maskH,
+                                std::span<const uint8_t> maskPlane, PsdLayer* layer) {
+  const bool inverted = (raw.maskMeta.flags & 0x04U) != 0;
+  const uint8_t defaultColor =
+      inverted ? static_cast<uint8_t>(255 - raw.maskMeta.defaultColor) : raw.maskMeta.defaultColor;
+  PsdUserMask userMask{.defaultColor = defaultColor};
+  if (auto img = BuildUserMaskImage(raw, maskW, maskH, maskPlane, inverted)) {
+    userMask.image = std::move(*img);
+  }
+  layer->userMask = std::move(userMask);
+}
+
+struct LayerEmbedPlan {
+  bool canEmbedRaster = false;
+  bool canEmbedMask = false;
+};
+
+bool CheckEmbedBudget(bool wanted, uint64_t pixels, const RawLayerRecord& raw,
+                      const PsdImportOptions& options, const char* warningCode,
+                      const char* messagePrefix, std::vector<PsdImportWarning>* warnings) {
+  if (!wanted) {
+    return false;
+  }
+  if (pixels <= options.limits.maxRasterEmbedPixels) {
+    return true;
+  }
+  AddWarning(warnings, options.limits, warningCode,
+             std::string(messagePrefix) + raw.layer.name + "\" exceeding pixel budget");
+  return false;
+}
+
+LayerEmbedPlan ComputeLayerEmbedPlan(const RawLayerRecord& raw, const PsdImportOptions& options,
+                                     uint32_t layerW, uint32_t layerH, uint32_t maskW,
+                                     uint32_t maskH, std::vector<PsdImportWarning>* warnings) {
+  const uint64_t layerPixels = static_cast<uint64_t>(layerW) * static_cast<uint64_t>(layerH);
+  const bool wantRaster = options.embedRasterLayers && ShouldDecodeLayerRaster(raw.layer);
+  const bool wantMask =
+      options.embedRasterLayers && raw.maskMeta.present && (raw.maskMeta.flags & 0x02U) == 0;
+  const uint64_t maskPixels = static_cast<uint64_t>(maskW) * static_cast<uint64_t>(maskH);
+  return LayerEmbedPlan{
+      .canEmbedRaster =
+          CheckEmbedBudget(wantRaster, layerPixels, raw, options, "raster_layer_too_large",
+                           "Omitted raster layer \"", warnings) &&
+          layerW > 0 && layerH > 0,
+      .canEmbedMask = CheckEmbedBudget(wantMask, maskPixels, raw, options, "user_mask_too_large",
+                                       "Omitted user mask on layer \"", warnings)};
+}
+
 Expected<void, PsdImportError> DecodeLayerChannels(ByteReader* reader, const PsdDocument& doc,
                                                    const PsdImportOptions& options,
                                                    size_t* totalDecompressedBytes,
@@ -791,26 +910,23 @@ Expected<void, PsdImportError> DecodeLayerChannels(ByteReader* reader, const Psd
     return Unexpected(LayerError(PsdImportErrorCode::LimitExceeded, reader->absoluteOffset(),
                                  "Layer or mask dimensions exceed configured limits"));
   }
-  const uint64_t layerPixels = static_cast<uint64_t>(layerW) * static_cast<uint64_t>(layerH);
-  const bool wantRaster = options.embedRasterLayers && ShouldDecodeLayerRaster(raw->layer);
-  const bool canEmbed =
-      wantRaster && layerW > 0 && layerH > 0 && layerPixels <= options.limits.maxRasterEmbedPixels;
-  if (wantRaster && layerPixels > options.limits.maxRasterEmbedPixels) {
-    AddWarning(warnings, options.limits, "raster_layer_too_large",
-               "Omitted raster layer \"" + raw->layer.name + "\" exceeding pixel budget");
-  }
+  const LayerEmbedPlan plan =
+      ComputeLayerEmbedPlan(*raw, options, layerW, layerH, maskW, maskH, warnings);
   DecodedLayerPlanes planes;
   planes.color.resize(RequiredColorChannels(doc.colorMode));
   for (const RawChannelRef& chRef : raw->channels) {
-    if (auto status =
-            DecodeSingleLayerChannel(reader, chRef, doc, options, canEmbed, layerW, layerH, maskW,
-                                     maskH, raw->maskMeta.present, totalDecompressedBytes, &planes);
+    if (auto status = DecodeSingleLayerChannel(
+            reader, chRef, doc, options, plan.canEmbedRaster, plan.canEmbedMask, layerW, layerH,
+            maskW, maskH, raw->maskMeta.present, totalDecompressedBytes, &planes);
         !status) {
       return status;
     }
   }
-  if (canEmbed) {
+  if (plan.canEmbedRaster) {
     FinalizeLayerRaster(doc, layerW, layerH, maskW, maskH, planes, raw);
+  }
+  if (!raw->layer.rasterImage && plan.canEmbedMask) {
+    FinalizeStandaloneUserMask(*raw, maskW, maskH, planes.mask, &raw->layer);
   }
   return {};
 }
@@ -945,6 +1061,26 @@ Expected<void, PsdImportError> ParseMergedImageData(ByteReader* reader,
   }
   if (allPlanes->size() >= totalBytes64) {
     StoreMergedImage(*allPlanes, static_cast<size_t>(planeBytes64), pixelCount, doc);
+  }
+  return {};
+}
+
+Expected<void, PsdImportError> ValidateHeaderDimensions(uint16_t channels, uint32_t width,
+                                                        uint32_t height,
+                                                        const PsdImportLimits& limits) {
+  if (channels < kMinSpecChannels || channels > kMaxSpecChannels) {
+    return Unexpected(LayerError(PsdImportErrorCode::MalformedHeader, 12,
+                                 "Channel count out of PSD specification range"));
+  }
+  if (width == 0 || height == 0 || width > kMaxSpecPsdDimension || height > kMaxSpecPsdDimension) {
+    return Unexpected(LayerError(PsdImportErrorCode::MalformedHeader, 14,
+                                 "Canvas dimensions out of PSD specification range"));
+  }
+  uint64_t canvasPixels = 0;
+  if (width > limits.maxWidth || height > limits.maxHeight ||
+      !CheckedMultiply(width, height, &canvasPixels) || canvasPixels > limits.maxPixels) {
+    return Unexpected(LayerError(PsdImportErrorCode::LimitExceeded, 14,
+                                 "Canvas dimensions exceed configured resource limits"));
   }
   return {};
 }

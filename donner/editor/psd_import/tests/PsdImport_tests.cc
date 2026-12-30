@@ -277,10 +277,10 @@ std::vector<uint8_t> ZlibCompress(std::span<const uint8_t> input) {
   return out;
 }
 
-std::vector<uint8_t> MakeLayerExtra(std::string_view pascalName,
-                                    std::span<const uint8_t> extraInfo) {
+std::vector<uint8_t> MakeLayerExtra(std::string_view pascalName, std::span<const uint8_t> extraInfo,
+                                    std::span<const uint8_t> maskData = {}) {
   PsdBuilder b;
-  b.u32(0);
+  b.section(maskData);
   b.u32(0);
   b.pascal(pascalName, 4);
   b.rawBytes(extraInfo);
@@ -297,6 +297,7 @@ struct LayerSpec {
   uint8_t opacity = 255;
   uint8_t clipping = 0;
   uint8_t flags = 0;
+  std::vector<uint8_t> maskData;
   std::vector<std::pair<int16_t, std::vector<uint8_t>>> channels;
   std::vector<uint8_t> additionalInfo;
 };
@@ -332,7 +333,7 @@ std::vector<uint8_t> BuildPsdWithLayers(uint32_t width, uint32_t height, uint16_
       layerInfo.u8(layer.clipping);
       layerInfo.u8(layer.flags);
       layerInfo.u8(0);
-      const auto extra = MakeLayerExtra(layer.name, layer.additionalInfo);
+      const auto extra = MakeLayerExtra(layer.name, layer.additionalInfo, layer.maskData);
       layerInfo.section(extra);
     }
     for (const LayerSpec& layer : layers) {
@@ -1557,6 +1558,142 @@ TEST(PsdImportTest, RejectsTransformedLivePrimitiveAndUsesCanvasAlignedGradient)
   EXPECT_THAT(res->svg, HasSubstr("<path id=\"RotatedRect\""));
   EXPECT_THAT(res->svg, HasSubstr("gradientUnits=\"userSpaceOnUse\""));
   EXPECT_THAT(res->svg, HasSubstr("x1=\"0\" y1=\"50\" x2=\"200\" y2=\"50\""));
+  VerifySvgRoundTrips(res->svg);
+}
+
+std::vector<uint8_t> MakeUserMaskMeta(int32_t top, int32_t left, int32_t bottom, int32_t right,
+                                      uint8_t defaultColor, uint8_t flags = 0) {
+  PsdBuilder b;
+  b.i32(top);
+  b.i32(left);
+  b.i32(bottom);
+  b.i32(right);
+  b.u8(defaultColor);
+  b.u8(flags);
+  b.u16(0);
+  return b.data();
+}
+
+std::vector<uint8_t> MakeVscgSolidBlock(double r, double g, double bl) {
+  PsdBuilder body;
+  body.raw("SoCo");
+  body.u32(16);
+  body.unicodeString("");
+  body.keyOrClass("null");
+  body.u32(1);
+  body.keyOrClass("Clr ");
+  body.raw("Objc");
+  body.colorDescriptor(r, g, bl);
+  PsdBuilder block;
+  block.evenBlock("8BIM", "vscg", body.data());
+  return block.data();
+}
+
+std::vector<uint8_t> MakeAlignedStrokeBlock(std::string_view alignEnum, double widthPx) {
+  PsdBuilder vstk;
+  vstk.u32(16);
+  vstk.unicodeString("");
+  vstk.keyOrClass("strokeStyle");
+  vstk.u32(4);
+  vstk.keyOrClass("strokeEnabled");
+  vstk.raw("bool");
+  vstk.u8(1);
+  vstk.keyOrClass("fillEnabled");
+  vstk.raw("bool");
+  vstk.u8(1);
+  vstk.keyOrClass("strokeStyleLineWidth");
+  vstk.unitFloat("#Pxl", widthPx);
+  vstk.keyOrClass("strokeStyleLineAlignment");
+  vstk.raw("enum");
+  vstk.keyOrClass("strokeStyleLineAlignment");
+  vstk.keyOrClass(alignEnum);
+  PsdBuilder block;
+  block.evenBlock("8BIM", "vstk", vstk.data());
+  return block.data();
+}
+
+std::vector<uint8_t> MakePreservedTextBlock(std::string_view text) {
+  PsdBuilder td;
+  td.u32(16);
+  td.unicodeString("");
+  td.keyOrClass("TxLr");
+  td.u32(1);
+  td.keyOrClass("Txt ");
+  td.raw("TEXT");
+  td.unicodeString(text);
+  PsdBuilder tysh;
+  tysh.u16(1);
+  tysh.f64(1.0);
+  tysh.f64(0.0);
+  tysh.f64(0.0);
+  tysh.f64(1.0);
+  tysh.f64(0.0);
+  tysh.f64(0.0);
+  tysh.u16(50);
+  tysh.rawBytes(td.data());
+  PsdBuilder block;
+  block.evenBlock("8BIM", "TySh", tysh.data());
+  return block.data();
+}
+
+TEST(PsdImportTest, HandlesVscgUserMasksRasterVectorClipTextWhitespaceAndStrokeAlignment) {
+  // 1. Shape layer with vscg fill, inside stroke, and standalone black-default user mask.
+  PsdBuilder insideInfo;
+  insideInfo.rawBytes(MakeVectorMaskRectBlock(0.1, 0.1, 0.5, 0.5));
+  insideInfo.rawBytes(MakeVscgSolidBlock(0, 128, 255));
+  insideInfo.rawBytes(MakeAlignedStrokeBlock("strokeStyleAlignInside", 5.0));
+  LayerSpec insideShape{.name = "InsideVscg",
+                        .maskData = MakeUserMaskMeta(0, 0, 2, 2, 0),
+                        .channels = {{-2, MakeRawChannel(std::array<uint8_t, 4>{0, 0, 255, 255})}},
+                        .additionalInfo = insideInfo.data()};
+
+  // 2. Shape layer with outside stroke.
+  PsdBuilder outsideInfo;
+  outsideInfo.rawBytes(MakeVectorMaskRectBlock(0.2, 0.2, 0.6, 0.6));
+  outsideInfo.rawBytes(MakeVscgSolidBlock(255, 0, 0));
+  outsideInfo.rawBytes(MakeAlignedStrokeBlock("strokeStyleAlignOutside", 4.0));
+  LayerSpec outsideShape{.name = "OutsideShape", .additionalInfo = outsideInfo.data()};
+
+  // 3. Raster clipping base that also carries a vector mask -> alpha mask intersects both.
+  PsdBuilder baseInfo;
+  baseInfo.rawBytes(MakeVectorMaskRectBlock(0.0, 0.0, 0.5, 0.5));
+  LayerSpec rasterBase{
+      .name = "MaskedBase",
+      .top = 0,
+      .left = 0,
+      .bottom = 1,
+      .right = 1,
+      .channels =
+          {
+              {0, MakeRawChannel(std::array<uint8_t, 1>{255})},
+              {1, MakeRawChannel(std::array<uint8_t, 1>{0})},
+              {2, MakeRawChannel(std::array<uint8_t, 1>{0})},
+              {-1, MakeRawChannel(std::array<uint8_t, 1>{255})},
+          },
+      .additionalInfo = baseInfo.data(),
+  };
+  PsdBuilder clipInfo;
+  clipInfo.rawBytes(MakeVectorMaskRectBlock(0.0, 0.0, 1.0, 1.0));
+  clipInfo.rawBytes(MakeSolidColorBlock(0, 255, 0));
+  LayerSpec clipped{.name = "Clipped", .clipping = 1, .additionalInfo = clipInfo.data()};
+
+  // 4. Multiline text with consecutive spaces.
+  LayerSpec textLayer{.name = "SpacedText",
+                      .additionalInfo = MakePreservedTextBlock("  A  B\rLine2")};
+
+  const auto psd = BuildPsdWithLayers(100, 100, 3, 8, 3,
+                                      {insideShape, outsideShape, rasterBase, clipped, textLayer});
+  auto res = ImportPsdToSvg(psd);
+  ASSERT_TRUE(res.has_value()) << res.error();
+  EXPECT_THAT(res->svg, HasSubstr("<mask id=\"umask-"));
+  EXPECT_THAT(res->svg, HasSubstr("fill=\"#0080ff\""));
+  EXPECT_THAT(res->svg, HasSubstr("<clipPath id=\"sclip-"));
+  EXPECT_THAT(res->svg, HasSubstr("stroke-width=\"10\""));
+  EXPECT_THAT(res->svg, HasSubstr("<mask id=\"smask-"));
+  EXPECT_THAT(res->svg, HasSubstr("stroke-width=\"8\""));
+  EXPECT_THAT(res->svg, HasSubstr("<image clip-path=\"url(#vmask-"));
+  EXPECT_THAT(res->svg, HasSubstr("xml:space=\"preserve\"><tspan x=\"0\" dy=\"0\">  A  "
+                                  "B</tspan><tspan x=\"0\" dy=\""));
   VerifySvgRoundTrips(res->svg);
 }
 
