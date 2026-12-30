@@ -657,7 +657,8 @@ TEST(AiImportTest, FixesType0InterpolationPsRoundMidPathCtmTextStateCsResetAndHa
   EXPECT_DOUBLE_EQ(roundFn->evaluate(qIn, interpDoc->limits())[0], 1.0);
 
   const std::string content =
-      "0 0 m 10 0 l 1 0 0 1 20 0 cm 10 10 l 0 w S\n"
+      "q 0 0 m 10 0 l 1 0 0 1 20 0 cm 10 10 l 0 w S Q\n"
+      "q 0 0 m 10 0 l 1 0 0 1 20 0 cm 5 5 10 10 v S Q\n"
       "1 0 0 rg /DeviceGray cs 0 0 10 10 re f\n"
       "BT 0 1 0 rg ET 10 0 10 10 re f\n";
   const std::string pdf = BuildClassicPdf({
@@ -669,6 +670,7 @@ TEST(AiImportTest, FixesType0InterpolationPsRoundMidPathCtmTextStateCsResetAndHa
   auto res = ConvertAiToSvg(ToBytes(pdf));
   ASSERT_TRUE(res.has_value()) << res.error();
   EXPECT_THAT(res->svg, HasSubstr("M0 100 L10 100 L30 90"));
+  EXPECT_THAT(res->svg, HasSubstr("C10 100 25 95 30 90"));
   EXPECT_THAT(res->svg, HasSubstr("stroke-width=\"0.5\""));
   EXPECT_THAT(res->svg, HasSubstr("fill=\"#000000\""));
   EXPECT_THAT(res->svg, HasSubstr("fill=\"#00ff00\""));

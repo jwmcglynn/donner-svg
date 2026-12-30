@@ -1054,7 +1054,7 @@ std::optional<SampleGridCoords> ComputeSampleGridCoords(std::span<const double> 
     grid.frac[i] = grid.lo[i] == grid.hi[i] ? 0.0 : (clamped - base);
     grid.strides[i] = stride;
     const std::size_t dim = static_cast<std::size_t>(sizes[i]);
-    if (i + 1u < m && dim > std::numeric_limits<std::size_t>::max() / stride) {
+    if (dim > std::numeric_limits<std::size_t>::max() / stride) {
       return std::nullopt;
     }
     stride *= dim;

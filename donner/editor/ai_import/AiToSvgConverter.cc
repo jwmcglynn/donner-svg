@@ -713,10 +713,6 @@ private:
       return ok;
     }
     const std::size_t b = cursor->operands.size() - count;
-    const Vector2d p1 =
-        implicitFirst
-            ? cursor->currentPoint
-            : ToPathSpace(Vector2d(cursor->operands[b].num, cursor->operands[b + 1u].num), cursor);
     const std::size_t mid = implicitFirst ? b : b + 2u;
     const bool duplicateEnd = (count == 4u && !implicitFirst);
     const Vector2d rawP2 =
@@ -725,8 +721,14 @@ private:
     const Vector2d rawP3 =
         duplicateEnd ? rawP2
                      : Vector2d(cursor->operands[mid + 2u].num, cursor->operands[mid + 3u].num);
+    // INVARIANT: Transform rawP2/rawP3 before reading `cursor->currentPoint` so a mid-path `cm`
+    // freezes `currentPoint` into SVG root space first when `implicitFirst` is true (`v`).
     const Vector2d p2 = ToPathSpace(rawP2, cursor);
     const Vector2d p3 = ToPathSpace(rawP3, cursor);
+    const Vector2d p1 =
+        implicitFirst
+            ? cursor->currentPoint
+            : ToPathSpace(Vector2d(cursor->operands[b].num, cursor->operands[b + 1u].num), cursor);
     cursor->path.push_back(PathCmd{.kind = PathCmd::Kind::CubicTo, .p1 = p1, .p2 = p2, .p3 = p3});
     cursor->currentPoint = p3;
     return {};
