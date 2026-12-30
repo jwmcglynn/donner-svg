@@ -40,6 +40,8 @@ global:
   SVGAnimateMotionElement
   SVGAnimateTransformElement
   SVGAnimatedLength
+  SVGAnimatedNumber
+  SVGAnimatedRect
   SVGAnimatedString
   SVGAnimationElement
   SVGCircleElement
@@ -93,6 +95,7 @@ global:
   SVGPolygonElement
   SVGPolylineElement
   SVGRadialGradientElement
+  SVGRect
   SVGRectElement
   SVGSVGElement
   SVGScriptElement
@@ -1135,6 +1138,20 @@ global.SVGAnimatedString.prototype:
   animVal
   baseVal
   constructor
+global.SVGAnimatedNumber.prototype:
+  animVal
+  baseVal
+  constructor
+global.SVGAnimatedRect.prototype:
+  animVal
+  baseVal
+  constructor
+global.SVGRect.prototype:
+  constructor
+  height
+  width
+  x
+  y
 global.SVGAnimatedLength.prototype:
   animVal
   baseVal
@@ -1162,6 +1179,7 @@ global.SVGGraphicsElement.prototype:
   constructor
 global.SVGGeometryElement.prototype:
   constructor
+  pathLength
 global.SVGTextContentElement.prototype:
   constructor
   textLength
@@ -1362,6 +1380,7 @@ global.SVGMarkerElement.prototype:
   markerWidth
   refX
   refY
+  viewBox
 global.SVGMaskElement.prototype:
   constructor
   height
@@ -1376,6 +1395,7 @@ global.SVGPatternElement.prototype:
   constructor
   height
   href
+  viewBox
   width
   x
   y
@@ -1402,6 +1422,7 @@ global.SVGRectElement.prototype:
 global.SVGSVGElement.prototype:
   constructor
   height
+  viewBox
   width
   x
   y
@@ -1418,6 +1439,7 @@ global.SVGSwitchElement.prototype:
   constructor
 global.SVGSymbolElement.prototype:
   constructor
+  viewBox
 global.SVGTSpanElement.prototype:
   constructor
 global.SVGTextPathElement.prototype:
@@ -1435,6 +1457,7 @@ global.SVGUseElement.prototype:
   y
 global.SVGViewElement.prototype:
   constructor
+  viewBox
 generator.[[Prototype]].[[Prototype]]:
   Symbol(Symbol.toStringTag)
   constructor
