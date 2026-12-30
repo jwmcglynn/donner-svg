@@ -332,8 +332,8 @@ public:
   /// position drifted) and reuse it via a compose-offset delta.
   ///
   /// Bumps `generation_` so the editor can tell a fresh rasterization
-  /// from a preserved-across-remap cache via `CompositorTile::
-  /// generation` and skip redundant GL texture uploads.
+  /// from a kept one via `CompositorTile::generation` and skip redundant
+  /// texture uploads.
   ///
   /// `raster` is the raster the bitmap was drawn under, recorded with it
   /// so a later frame can tell whether the payload is still valid.
@@ -431,19 +431,6 @@ public:
   void setEntityRange(Entity firstEntity, Entity lastEntity) {
     firstEntity_ = firstEntity;
     lastEntity_ = lastEntity;
-  }
-
-  /// Remap the layer's entity ids (`entity_`, `firstEntity_`, `lastEntity_`)
-  /// from old to new - used by `CompositorController::remapAfterStructural
-  /// Replace` when a structurally-identical document swap gives every
-  /// element a new entity id but leaves the rasterized pixels valid. The
-  /// cached `bitmap_`, `canvasFromBitmap_`, `bitmapEntityFromWorld
-  /// Transform_`, and `fallbackReasons_` survive unchanged - they're
-  /// keyed on position-in-paint-order, not entity id.
-  void remapEntities(Entity newEntity, Entity newFirstEntity, Entity newLastEntity) {
-    entity_ = newEntity;
-    firstEntity_ = newFirstEntity;
-    lastEntity_ = newLastEntity;
   }
 
   /// Reassign the layer's numeric id. Used by `CompositorController::reconcileLayers()`

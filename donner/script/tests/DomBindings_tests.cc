@@ -422,15 +422,16 @@ INSTANTIATE_TEST_SUITE_P(
         TabIndexCase{"NoDigitBeforePoint", ".5", "-1", false}),
     [](const testing::TestParamInfo<TabIndexCase>& info) { return std::string(info.param.name); });
 
-/// Changes by scripts are in the source text, as those by C++ code.
+/// Changes by scripts are in the text of a view, as those by C++ code.
 TEST_F(DomBindingsTest, ChangesAreWrittenToTheSource) {
   load(R"(<rect id="a"/>)");
+  const svg::source::SourceView view = openView();
   EXPECT_THAT(run("const a = document.getElementById('a');"
                   "a.setAttribute('fill', 'red');"
                   "const g = document.createElementNS(a.namespaceURI, 'g');"
                   "a.parentNode.insertBefore(g, a); g.appendChild(a);"),
               Eq(std::nullopt));
-  EXPECT_THAT(document->source(), HasSubstr(R"(<g><rect id="a" fill="red"/></g>)"));
+  EXPECT_THAT(view.sourceText(), HasSubstr(R"(<g><rect id="a" fill="red"/></g>)"));
 }
 
 TEST_F(DomBindingsTest, ReadingOneStyleValueMakesNoOtherText) {
@@ -466,10 +467,11 @@ TEST_F(DomBindingsTest, ReplacingATextNeedsNoNewNode) {
   ScriptOptions options = TestOptions();
   options.limits.nodes = 0;
   load("<text>old</text><desc/>", std::move(options));
+  const svg::source::SourceView view = openView();
   EXPECT_THAT(run("const text = document.querySelector('text');"
                   "text.textContent = 'old'; text.textContent = 'new';"),
               Eq(std::nullopt));
-  EXPECT_THAT(document->source(), HasSubstr("<text>new</text>"));
+  EXPECT_THAT(view.sourceText(), HasSubstr("<text>new</text>"));
   EXPECT_THAT(run("document.querySelector('desc').textContent = 'more'"),
               IsError(ScriptErrorType::NodeLimit));
 }
@@ -757,7 +759,8 @@ TEST_F(DomBindingsTest, SmallMemoryLimitWithManyRemovedElements) {
 
 TEST_F(DomBindingsTest, InvalidAttributeNamesChangeNothing) {
   load(R"(<rect id="a"/>)");
-  const std::string source(document->source());
+  const svg::source::SourceView view = openView();
+  const std::string source(view.sourceText());
   EXPECT_THAT(run("const a = document.getElementById('a');"
                   "function nameOfError(f) { try { f(); } catch (e) { return e.name; } }"),
               Eq(std::nullopt));
@@ -766,7 +769,7 @@ TEST_F(DomBindingsTest, InvalidAttributeNamesChangeNothing) {
                        " nameOfError(() => a.toggleAttribute('a b', false)),"
                        " a.getAttributeNames().join(' ')].join()"),
               Eq("InvalidCharacterError,InvalidCharacterError,InvalidCharacterError,id"));
-  EXPECT_THAT(document->source(), Eq(source));
+  EXPECT_THAT(view.sourceText(), Eq(source));
 }
 
 TEST_F(DomBindingsTest, TooLittleMemory) {

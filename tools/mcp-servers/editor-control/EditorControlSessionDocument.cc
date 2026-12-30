@@ -12,10 +12,8 @@
 #include <vector>
 
 #include "donner/base/Box.h"
-#include "donner/editor/AttributeWriteback.h"
 #include "donner/editor/SourceEditIntent.h"
 #include "donner/editor/SourceSync.h"
-#include "donner/editor/TextPatch.h"
 #include "donner/editor/ViewportState.h"
 #include "donner/svg/SVGDocument.h"
 #include "donner/svg/resources/FontManager.h"
@@ -325,9 +323,10 @@ std::optional<std::string> EditorControlSession::sourcePaneDispatchError(
   if (!edits) {
     return "dispatch 'source_pane' requires edits";
   }
-  // Keystrokes continue from the document's source bytes, which a failed keystroke still updates.
-  if (!app_.hasDocument() || !app_.document().document().hasSourceStore() ||
-      app_.document().document().source() != currentSourceText_) {
+  // INVARIANT: The edit offsets are positions in the pane text of the document, which also has the
+  // keystrokes that the document did not accept.
+  if (!app_.hasDocument() || !app_.document().hasSourceView() ||
+      app_.document().paneText() != currentSourceText_) {
     return "dispatch 'source_pane' requires a document whose source matches the draft";
   }
   return std::nullopt;
@@ -391,10 +390,11 @@ ToolCallResult EditorControlSession::dispatchSourcePaneEdits(
   ++sourceRevision_;
   applyCanvasOptions(options);
 
-  svg::SVGDocument& document = app_.document().document();
   const bool documentMatchesDraft =
-      document.hasSourceStore() && document.source() == currentSourceText_;
-  const std::optional<ParseDiagnostic> sourceDiagnostic = document.xmlDocument().sourceDiagnostic();
+      app_.document().hasSourceView() && app_.document().paneText() == currentSourceText_;
+  const std::optional<ParseDiagnostic> sourceDiagnostic =
+      app_.document().hasSourceView() ? app_.document().sourceView().latestDiagnostic()
+                                      : std::nullopt;
   const std::optional<ParseDiagnostic> parseDiagnostic = app_.document().lastParseError();
   recordSourcePanePreviewState(documentMatchesDraft, sourceDiagnostic, parseDiagnostic);
   ToolCallResult out;
@@ -616,10 +616,15 @@ ToolCallResult EditorControlSession::documentTool(const json& arguments) {
   if (op != "save") {
     return MakeErrorResult("unknown document op: " + op);
   }
+  return saveDocument(arguments);
+}
+
+ToolCallResult EditorControlSession::saveDocument(const json& arguments) {
   if (!options_.allowFilesystemIo) {
     return MakeErrorResult("filesystem I/O is disabled in this session");
   }
-  if (!ensureDocumentLoaded(&error)) {
+  std::string error;
+  if (!ensureDocumentLoaded(&error) || !waitUntilIdle(&error)) {
     return MakeErrorResult(error);
   }
   (void)drainPendingWritebacks();

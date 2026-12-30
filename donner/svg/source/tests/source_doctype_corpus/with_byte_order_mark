@@ -1,0 +1,2 @@
+﻿<!DOCTYPE svg [<!ENTITY paint "red"><!ENTITY word "Hi">]>
+<svg xmlns="http://www.w3.org/2000/svg"><g fill="&paint;"><rect fill="&paint;" width="1"/><text>&word; you</text></g></svg>
