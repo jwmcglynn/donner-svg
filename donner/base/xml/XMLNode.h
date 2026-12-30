@@ -21,7 +21,6 @@
 namespace donner::xml {
 
 class XMLDocument;
-class XMLSourceStore;
 namespace internal {
 XMLDocument EnsureXMLDocumentFromRegistry(std::shared_ptr<Registry> registry);
 }  // namespace internal
@@ -249,10 +248,9 @@ public:
    * Get the value of this node, which depends on the node type. For nodes without a value, this
    * will return \c std::nullopt.
    *
-   * The parser and source edits set the value of an element to the text of one of its text nodes,
-   * usually the last one. It is emptied when the last text node is removed or moved to another
-   * element. A source edit that adds text to an element whose text was removed can store that text
-   * only in the value, without a text node.
+   * The parser sets the value of an element to the text of one of its text nodes, usually the last
+   * one. Later changes of the text do not always update it, so read the text of an element from its
+   * text nodes.
    */
   std::optional<RcString> value() const;
 
@@ -322,12 +320,22 @@ public:
    * Get this node's value source location.
    *
    * For a data node this is the raw PCDATA span. For comments, CDATA, doctype, and processing
-   * instructions this excludes the XML delimiters. For an element it is the text that its value
-   * comes from, without child nodes that were inserted next to it.
+   * instructions this excludes the XML delimiters. For an element of a document with a source view
+   * it is everything between its tags, and otherwise the text that its value comes from, without
+   * child nodes that were inserted next to it.
    *
    * @return Resolved source range, or \c std::nullopt if unavailable.
    */
   std::optional<SourceRange> getValueLocation() const;
+
+  /**
+   * Get where the source has exactly the bytes of the \ref value of this text or CDATA node, so
+   * that each part of the value has a position too.
+   *
+   * @return Resolved source range, or \c std::nullopt if the position is not known, or if the
+   * source writes the value in another way, such as with an entity reference.
+   */
+  std::optional<SourceRange> getLiteralValueLocation() const;
 
   /**
    * Get the location of an attribute in the input string.
@@ -437,10 +445,12 @@ public:
   /**
    * Set the value of an XML attribute, adding the attribute if it does not exist.
    *
-   * This API only stores the name and value strings, and does not parse them. To parse
-   * presentation attributes, use the upper-layer API: \ref donner::svg::SVGElement::setAttribute.
+   * When this node belongs to a higher-level document model (such as \ref donner::svg::SVGDocument)
+   * with model hooks installed, changing the attribute also updates the document's derived state
+   * (such as styles, selectors, and geometry). In a plain \ref XMLDocument, only the name and value
+   * strings are stored.
    *
-   * @param name Name of the attribute to set.
+   * @param name Name of the attribute to set. Nothing changes if it is not a valid XML name.
    * @param value New value to set.
    */
   void setAttribute(const XMLQualifiedNameRef& name, std::string_view value);
@@ -663,6 +673,14 @@ public:
    */
   void setValueLocation(SourceRange range);
 
+  /**
+   * Store the value source location of a text or CDATA node.
+   *
+   * @param range Value source range.
+   * @param source Text of the source at \p range, to find out if the value is the same.
+   */
+  void setTextLocation(SourceRange range, std::string_view source);
+
   /// Clear this node's value source location.
   void clearValueLocation();
 
@@ -720,8 +738,6 @@ protected:
   /// The underlying ECS Entity for this element, which holds all data.
   std::optional<XMLDecodedTextSourceMap> attachedDecodedTextSourceMap(
       std::string_view source, std::string_view decodedText) const;
-  std::optional<XMLDecodedTextSourceMap> projectedDecodedTextSourceMap(
-      const XMLSourceStore& store, std::string_view decodedText) const;
 
   EntityHandle handle_;
 };

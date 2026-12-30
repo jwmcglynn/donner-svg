@@ -2,7 +2,6 @@
 
 #include <algorithm>
 #include <array>
-#include <limits>
 #include <optional>
 #include <string_view>
 
@@ -14,7 +13,6 @@
 #include "donner/svg/SVGElement.h"
 #include "donner/svg/components/DirtyFlagsComponent.h"
 #include "donner/svg/components/ElementTypeComponent.h"
-#include "donner/svg/components/ParsedPayloadResourceBudget.h"
 #include "donner/svg/components/PreserveAspectRatioComponent.h"
 #include "donner/svg/components/animation/AnimatedValuesComponent.h"
 #include "donner/svg/components/filter/FilterSupport.h"
@@ -74,8 +72,8 @@ bool IsLineCoordinate(const SVGElement& element, const XMLQualifiedNameRef& name
 
 bool IsHrefAttribute(const SVGElement& element, const XMLQualifiedNameRef& name) {
   return name == XMLQualifiedNameRef("href") ||
-         xml::components::IsXLinkAttribute(*element.entityHandle().registry(),
-                                           element.entityHandle().entity(), name, "href");
+         xml::components::IsXLinkAttribute(*element.unsafeEntityHandle().registry(),
+                                           element.unsafeEntityHandle().entity(), name, "href");
 }
 
 bool IsSeparatedViewBoxElementType(ElementType type) {
@@ -151,7 +149,7 @@ bool UsesSeparatedAnimationGeometry(const SVGElement& element, const XMLQualifie
   if (!name.namespacePrefix.empty()) {
     return false;
   }
-  const EntityHandle handle = element.entityHandle();
+  const EntityHandle handle = element.unsafeEntityHandle();
   return IsSeparatedViewportOrGeometryAttribute(element.type(), handle, name.name) ||
          IsSeparatedGradientOrPaintAttribute(handle, name.name) ||
          IsSeparatedContainerOrMarkerAttribute(handle, name.name) ||
@@ -174,7 +172,8 @@ bool HasTypedStateToReapply(const SVGElement& element, const XMLQualifiedNameRef
       IsTextPathGeometryAttribute(element, name)) {
     return true;
   }
-  const auto* animated = element.entityHandle().try_get<components::AnimatedValuesComponent>();
+  const auto* animated =
+      element.unsafeEntityHandle().try_get<components::AnimatedValuesComponent>();
   return animated == nullptr || !animated->overrides.contains(name.toString());
 }
 
@@ -190,9 +189,10 @@ void ReapplyRemainingLink(AttributeParseContext& context, SVGElement& element,
   std::optional<xml::XMLQualifiedName> xlinkName;
   std::optional<RcString> xlinkValue;
   if (const auto* attributes =
-          element.entityHandle().try_get<donner::components::AttributesComponent>()) {
-    xlinkName = xml::components::FindXLinkAttributeName(
-        *element.entityHandle().registry(), element.entityHandle().entity(), *attributes, "href");
+          element.unsafeEntityHandle().try_get<donner::components::AttributesComponent>()) {
+    xlinkName = xml::components::FindXLinkAttributeName(*element.unsafeEntityHandle().registry(),
+                                                        element.unsafeEntityHandle().entity(),
+                                                        *attributes, "href");
     if (xlinkName) {
       xlinkValue = attributes->getAttribute(*xlinkName);
     }
@@ -351,8 +351,8 @@ void InvalidateEditedElement(EntityHandle handle, ElementType type,
 void ClearRemovedAndReapplyLink(AttributeParseContext& context, SVGElement& element,
                                 const XMLQualifiedNameRef& name, bool removed) {
   if (removed) {
-    ClearRemovedPaintServerAttribute(element.entityHandle(), name);
-    ClearRemovedViewAttribute(element.entityHandle(), name);
+    ClearRemovedPaintServerAttribute(element.unsafeEntityHandle(), name);
+    ClearRemovedViewAttribute(element.unsafeEntityHandle(), name);
   }
   if (IsHrefAttribute(element, name)) {
     ReapplyRemainingLink(context, element, name);
@@ -367,7 +367,7 @@ std::optional<ParseDiagnostic> ApplyEditedTypedAttribute(const SVGElement& eleme
     return std::nullopt;
   }
 
-  const EntityHandle handle = element.entityHandle();
+  const EntityHandle handle = element.unsafeEntityHandle();
   const ElementType type = element.type();
   const std::optional<RcString> editedValue = element.getAttribute(name);
   if (IsRemovedUseSizeAttribute(element, name, editedValue)) {
@@ -404,76 +404,6 @@ std::optional<ParseDiagnostic> ApplyEditedTypedAttribute(const SVGElement& eleme
   }
   return EditDiagnostic(warnings, editedValue, std::move(diagnostic), warningsBefore,
                         editedWarningsEnd);
-}
-
-namespace {
-
-bool IsHrefDataUrl(EntityHandle handle, const xml::XMLQualifiedNameRef& name,
-                   std::string_view value) {
-  if (name.name != "href") {
-    return false;
-  }
-  if (!name.namespacePrefix.empty() &&
-      !xml::components::IsXLinkAttribute(*handle.registry(), handle.entity(), name, "href")) {
-    return false;
-  }
-  return components::ParsedPayloadResourceBudget::isDataUrlValue(value);
-}
-
-bool AddPayloadBytes(std::size_t& sourceBytes, std::size_t& opaqueDataBytes,
-                     std::size_t& attributeCount, EntityHandle handle,
-                     const xml::XMLQualifiedNameRef& name, std::string_view value) {
-  if (name.namespacePrefix.size() > std::numeric_limits<std::size_t>::max() - sourceBytes) {
-    return false;
-  }
-  sourceBytes += name.namespacePrefix.size();
-  if (name.name.size() > std::numeric_limits<std::size_t>::max() - sourceBytes) {
-    return false;
-  }
-  sourceBytes += name.name.size();
-  std::size_t& target = IsHrefDataUrl(handle, name, value) ? opaqueDataBytes : sourceBytes;
-  if (value.size() > std::numeric_limits<std::size_t>::max() - target) {
-    return false;
-  }
-  target += value.size();
-  ++attributeCount;
-  return true;
-}
-
-}  // namespace
-
-std::optional<std::size_t> ProspectiveAttributePayloadBytes(
-    const SVGElement& element, const xml::XMLQualifiedNameRef& editedName,
-    std::optional<std::string_view> newValue) {
-  const EntityHandle handle = element.entityHandle();
-  std::size_t sourceBytes = 0;
-  std::size_t opaqueDataBytes = 0;
-  std::size_t attributeCount = 0;
-  bool sawEdited = false;
-  for (const xml::XMLQualifiedNameRef& attr : element.attributes()) {
-    std::optional<RcString> existingValue;
-    std::optional<std::string_view> effectiveValue = newValue;
-    if (attr == editedName) {
-      sawEdited = true;
-    } else {
-      existingValue = element.getAttribute(attr);
-      if (!existingValue.has_value()) {
-        return std::nullopt;
-      }
-      effectiveValue = *existingValue;
-    }
-    if (effectiveValue.has_value() && !AddPayloadBytes(sourceBytes, opaqueDataBytes, attributeCount,
-                                                       handle, attr, *effectiveValue)) {
-      return std::nullopt;
-    }
-  }
-  if (!sawEdited && newValue.has_value() &&
-      !AddPayloadBytes(sourceBytes, opaqueDataBytes, attributeCount, handle, editedName,
-                       *newValue)) {
-    return std::nullopt;
-  }
-  return components::ParsedPayloadResourceBudget::estimateAttributeBytes(
-      sourceBytes, opaqueDataBytes, attributeCount);
 }
 
 }  // namespace donner::svg

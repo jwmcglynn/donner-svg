@@ -95,7 +95,7 @@ std::vector<Entity> CollectSubtreeEntities(const SVGElement& root) {
   while (!pending.empty()) {
     const SVGElement element = std::move(pending.back());
     pending.pop_back();
-    entities.push_back(element.entityHandle().entity());
+    entities.push_back(element.unsafeEntityHandle().entity());
     for (std::optional<SVGElement> child = element.firstChild(); child.has_value();
          child = child->nextSibling()) {
       pending.push_back(*child);

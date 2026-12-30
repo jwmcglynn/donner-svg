@@ -318,6 +318,7 @@ donner_cc_test(
         "//donner/svg/components/shadow:shadow_tree_system",
         "//donner/svg/components/shape:components",
         "//donner/svg/parser",
+        "//donner/svg/source:source_view",
         "@com_google_gtest//:gtest_main",
     ],
 )

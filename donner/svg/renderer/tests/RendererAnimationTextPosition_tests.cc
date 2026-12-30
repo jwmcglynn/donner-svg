@@ -21,12 +21,10 @@ SVGDocument ParseTextPosition(std::string_view source) {
 
 void CompareTextPosition(SVGDocument& document, std::string_view expectedSource,
                          const std::string& checkpoint) {
-  const std::string source(document.source());
   auto expected = ParseTextPosition(expectedSource);
   editor::tests::CompareBitmapToBitmap(RenderDocumentWithActiveBackend(document),
                                        RenderDocumentWithActiveBackend(expected), checkpoint,
                                        editor::tests::PixelmatchIdentityParams());
-  EXPECT_EQ(document.source(), source);
 }
 
 TEST(RendererAnimationTextPosition, LocalListAnimationRetainsAncestorFallback) {
