@@ -597,6 +597,12 @@ INSTANTIATE_TEST_SUITE_P(
                        "(a.style.colorScheme = 'light dark', a.style.colorScheme = 'only',"
                        " [a.style.colorScheme, a.getAttribute('style')])",
                        "light dark,color-scheme: light dark;"},
+        ExpressionCase{"ClipAndWhiteSpaceCollapse",
+                       "(a.style.clip = 'RECT(0 1PX auto 2px)',"
+                       " a.style.whiteSpaceCollapse = 'Preserve-Breaks',"
+                       " [a.style.clip, a.style.whiteSpaceCollapse, a.style.cssText].join('|'))",
+                       "rect(0px, 1px, auto, 2px)|preserve-breaks|clip: rect(0px, 1px, auto, 2px);"
+                       " white-space-collapse: preserve-breaks;"},
         ExpressionCase{"RemoveWithEmptyText",
                        "(a.style.fill = 'red', a.style.fill = '', a.getAttribute('style'))", ""},
         ExpressionCase{"RemoveWithNull",
