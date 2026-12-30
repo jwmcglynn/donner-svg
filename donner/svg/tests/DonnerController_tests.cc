@@ -16,6 +16,7 @@
 #include "donner/base/MathUtils.h"
 #include "donner/base/ParseWarningSink.h"
 #include "donner/base/tests/BaseTestUtils.h"
+#include "donner/base/tests/OptionalTestUtils.h"
 #include "donner/base/tests/ParseResultTestUtils.h"
 #include "donner/svg/SVGTextContentElement.h"
 #include "donner/svg/components/style/StyleSystem.h"
@@ -984,10 +985,17 @@ TEST_F(DonnerControllerTest, InlineLinkInVerticalText) {
                                     R"svg(">HHH<a id="link" href="#x">HHH</a>HHH</text>
       </svg>)svg");
     DonnerController controller(document);
-    EXPECT_THAT(LinkIdAt(controller, CharacterPoint(document, "#link", 0)), Optional(Eq("link")));
-    EXPECT_THAT(LinkIdAt(controller, CharacterPoint(document, "#link", 2)), Optional(Eq("link")));
-    EXPECT_THAT(LinkIdAt(controller, CharacterPoint(document, "#t", 1)), Eq(std::nullopt));
-    EXPECT_THAT(LinkIdAt(controller, CharacterPoint(document, "#t", 7)), Eq(std::nullopt));
+    // The line passes through every cell, so the middle of a character's advance is in its cell.
+    const auto characterCenter = [&document](std::string_view selector, std::size_t charnum) {
+      const auto text = document.querySelector(selector)->cast<SVGTextContentElement>();
+      return (ValueOrTestFailure(text.getStartPositionOfChar(charnum)) +
+              ValueOrTestFailure(text.getEndPositionOfChar(charnum))) *
+             0.5;
+    };
+    EXPECT_THAT(LinkIdAt(controller, characterCenter("#link", 0)), Optional(Eq("link")));
+    EXPECT_THAT(LinkIdAt(controller, characterCenter("#link", 2)), Optional(Eq("link")));
+    EXPECT_THAT(LinkIdAt(controller, characterCenter("#t", 1)), Eq(std::nullopt));
+    EXPECT_THAT(LinkIdAt(controller, characterCenter("#t", 7)), Eq(std::nullopt));
   }
 }
 
