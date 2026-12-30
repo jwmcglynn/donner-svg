@@ -24,6 +24,12 @@ using Shader = std::variant<Color, LinearGradient, SweepGradient, RadialGradient
                                     pipeline::RasterPipelineBuilder& p);
 
 /// @internal
+/// Donner addition: whether \ref pushShaderStages fails because the transform of \p shader has no
+/// inverse in floats, although it does not map the plane to a line or a point. Nothing is visible
+/// under a transform that does.
+[[nodiscard]] bool losesShaderTransform(const Shader& shader);
+
+/// @internal
 void transformShader(Shader& shader, const Transform& ts);
 
 /// @internal

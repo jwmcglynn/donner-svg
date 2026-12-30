@@ -9,6 +9,7 @@
 
 #include "tiny_skia/Blitter.h"
 #include "tiny_skia/Geom.h"
+#include "tiny_skia/LinearPathBudget.h"
 #include "tiny_skia/Mask.h"
 #include "tiny_skia/Paint.h"
 #include "tiny_skia/Path.h"
@@ -80,6 +81,41 @@ class DrawTiler {
 /// @internal
 /// Returns true if the path's bounds are too large for fixed-point math.
 [[nodiscard]] bool isTooBigForMath(const Path& path);
+
+/// @internal
+/// How a path is drawn, for \ref recordPathIfLost.
+enum class PathDraw : std::uint8_t {
+  Fill,      ///< The area inside the path.
+  Hairline,  ///< A line of at most one pixel along the path.
+};
+
+/// @internal
+/// Donner addition: counts \p path in \p budget if it covers part of a destination of \p size, but
+/// the scan converters draw nothing of it. That happens when, after \p transform, its coordinates
+/// are not finite, are too large for the curve math, or span more pixels than fit in 32-bit
+/// integers. A path without an area to fill, or outside the destination, loses nothing. A
+/// coordinate that is not a number counts as lost, because it has no position. Does nothing
+/// without a budget.
+void recordPathIfLost(LinearPathBudget* budget, const Path& path, const Transform& transform,
+                      IntSize size, PathDraw draw);
+
+/// @internal
+/// Donner addition: counts \p path in \p budget if a pixel of a destination of \p size shows it,
+/// but \p paint has a shader whose transform cannot be inverted, so nothing is drawn. Both are in
+/// the space of the destination. A paint that keeps the destination as it is loses nothing, and
+/// neither does one that is mapped to a line or a point. Does nothing without a budget.
+/// @param hairlineCoverage Result of \ref treatAsHairline if a hairline is drawn along the path, or
+///   `std::nullopt` if the path is filled.
+void recordPathIfShaderIsLost(LinearPathBudget* budget, const Path& path, const Paint& paint,
+                              IntSize size, std::optional<float> hairlineCoverage = std::nullopt);
+
+/// @internal
+/// Donner addition: counts \p path in \p budget if its stroke can reach a destination of \p size,
+/// but the coordinates before \p transform are not finite or too large to compute the outline. The
+/// stroker leaves out such a part without a trace, or returns no outline. Does nothing without a
+/// budget.
+void recordStrokeIfLost(LinearPathBudget* budget, const Path& path, const Stroke& stroke,
+                        const Transform& transform, IntSize size);
 
 /// @internal
 /// Determines if a stroke should be treated as a hairline.

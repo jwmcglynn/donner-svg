@@ -1,5 +1,6 @@
 /// @file
-/// When the filter engine builds its programs, and what happens when the runtime refuses them.
+/// When the filter engine builds its programs, what happens when the runtime refuses them, and an
+/// image whose texture the runtime refuses.
 
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
@@ -37,6 +38,10 @@ struct DeviceLog {
   size_t refusedComputePipelines = 0;
   /// Labels of the compute pipelines the device created, in order.
   std::vector<std::string> createdComputePipelines;
+  /// Whether the device refuses the textures of images.
+  bool refuseImageTextures = false;
+  /// Whether the device refuses to write pixels to a texture.
+  bool refuseTextureWrites = false;
   /// Command kinds of every submitted command buffer, in order.
   std::vector<std::vector<size_t>> submitted;
 };
@@ -44,8 +49,8 @@ struct DeviceLog {
 /// Whether a \ref FakeComputeDevice creates the compute pipelines it is asked for.
 enum class ComputePipelines { Refused, Created };
 
-/// Accepts every operation, except creating a compute pipeline when told to refuse it, and
-/// completes work at once.
+/// Accepts every operation, except creating a compute pipeline when told to refuse it and what its
+/// log refuses, and completes work at once.
 class FakeComputeDevice final : public gpu::Device {
 public:
   FakeComputeDevice(std::shared_ptr<DeviceLog> log, ComputePipelines computePipelines)
@@ -61,7 +66,10 @@ protected:
   gpu::Status onCreateBuffer(uint32_t, const gpu::BufferDescriptor&) override {
     return gpu::OkStatus();
   }
-  gpu::Status onCreateTexture(uint32_t, const gpu::TextureDescriptor&) override {
+  gpu::Status onCreateTexture(uint32_t, const gpu::TextureDescriptor& descriptor) override {
+    if (log_->refuseImageTextures && descriptor.label == "GeodeUploadedImage") {
+      return gpu::GpuError{gpu::GpuErrorType::InvalidState, "injected image texture refusal"};
+    }
     return gpu::OkStatus();
   }
   gpu::Status onCreateTextureView(uint32_t, uint32_t, const gpu::TextureViewDescriptor&) override {
@@ -97,6 +105,9 @@ protected:
   }
   gpu::Status onWriteTexture(uint32_t, std::span<const uint8_t>, const gpu::TexelCopyBufferLayout&,
                              const gpu::Extent2d&, const gpu::Origin2d&) override {
+    if (log_->refuseTextureWrites) {
+      return gpu::GpuError{gpu::GpuErrorType::InvalidState, "injected texture write refusal"};
+    }
     return gpu::OkStatus();
   }
   gpu::Status onSubmit(uint64_t, std::span<const gpu::SubmittedCommandBuffer> buffers) override {
@@ -279,6 +290,36 @@ TEST(GeodeFilterEnginePrograms, AFilterBuildsOnlyTheProgramsItRuns) {
 
   drawFilterFrame();
   EXPECT_THAT(log->createdComputePipelines, testing::ElementsAreArray(first));
+}
+
+/// A mask must know that it lost an image, so an image that the device cannot hold counts as
+/// refused work of the frame.
+TEST(GeodeFilterEngineFailure, RefusedImageUploadCountsAsRefusedWork) {
+  svg::ImageResource image;
+  image.data = {0, 0, 0, 255};
+  image.width = 1;
+  image.height = 1;
+  struct Case {
+    std::string_view label;
+    bool refuseImageTextures;
+    bool refuseTextureWrites;
+    uint64_t refusals;
+  };
+  for (const Case& c : {Case{"accepted", false, false, 0}, Case{"texture refused", true, false, 1},
+                        Case{"write refused", false, true, 1}}) {
+    SCOPED_TRACE(c.label);
+    const auto log = std::make_shared<DeviceLog>();
+    const std::shared_ptr<GeodeDevice> device =
+        CreateFakeComputeContext(log, ComputePipelines::Refused);
+    ASSERT_THAT(device, testing::NotNull());
+    svg::RendererGeode renderer(device);
+    renderer.beginFrame(svg::RenderViewport{.size = Vector2d(64, 64), .devicePixelRatio = 1.0});
+    log->refuseImageTextures = c.refuseImageTextures;
+    log->refuseTextureWrites = c.refuseTextureWrites;
+    renderer.drawImage(image, svg::ImageParams{.targetRect = Box2d({0, 0}, {64, 64})});
+    EXPECT_THAT(renderer.cssMaskWorkBudget()->refusals, testing::Eq(c.refusals));
+    renderer.endFrame();
+  }
 }
 
 }  // namespace
