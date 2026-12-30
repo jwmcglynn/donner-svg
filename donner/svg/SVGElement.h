@@ -42,6 +42,10 @@ class CapturedPresentation;
 
 }  // namespace donner::editor
 
+namespace donner::svg::source {
+class SourceView;
+}  // namespace donner::svg::source
+
 namespace donner::svg {
 
 class SVGDocument;
@@ -270,6 +274,7 @@ class SVGElement {
   friend class DonnerController;
   friend class SVGUseElement;
   friend class SVGDocument;
+  friend class source::SourceView;
   friend class SVGElementRef;
   friend std::optional<ParseDiagnostic> ApplyLoadedCommonAttribute(
       SVGElement& element, const xml::XMLQualifiedNameRef& name, std::string_view value,
@@ -319,8 +324,8 @@ public:
    * Names follow the XML rules, so that the element can be written to a file. The DOM also accepts
    * some names that XML does not, such as `a=b`.
    *
-   * In a document that was parsed from source, the element also stays in the SVG namespace when it
-   * is inserted at a place where its prefix, or a name without a prefix, has another meaning. Its
+   * In a document that was parsed, the element also stays in the SVG namespace when it is inserted
+   * at a place where its prefix, or a name without a prefix, has another meaning. Its
    * \ref tagName then gets a prefix that means the SVG namespace there. If there is none, it gets
    * no prefix, and the element gets an `xmlns` attribute.
    *
@@ -413,10 +418,7 @@ public:
 
   /// Get the underlying \ref donner::EntityHandle, for advanced use-cases that require direct
   /// access to the ECS.
-  EntityHandle entityHandle() const {
-    handle_.assertScopedEntityHandleAccessAllowed();
-    return unsafeEntityHandle();
-  }
+  EntityHandle entityHandle() const;
 
   /**
    * Run a callback with scoped read access to this element's document and resolved entity handle.
@@ -634,6 +636,10 @@ public:
    *
    * If this is a presentation attribute, the presentation attribute's value will be removed
    * (internally by setting the value to 'initial').
+   *
+   * Without the declaration of its namespace, the root element is in no namespace, and neither are
+   * the elements that use its prefix. This is also true if the document was created without a
+   * source text and the declaration was added by \ref setAttribute.
    *
    * @param name Name of the attribute to remove.
    */
@@ -1265,7 +1271,7 @@ protected:
                                  const std::vector<TransformFunction>& functions);
 
 private:
-  using PresentationAttributeStore = void (*)(const ElementAnchor&, DocumentWriteAccess&,
+  using PresentationAttributeStore = bool (*)(const ElementAnchor&, DocumentWriteAccess&,
                                               std::string_view, std::string_view);
   /// Which value a presentation attribute contributes to the cascade.
   enum class PresentationValue {

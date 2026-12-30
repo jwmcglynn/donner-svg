@@ -581,9 +581,42 @@ TEST(EditorControlSessionTest, GestureReleaseWaitsForAHeldDocument) {
   EXPECT_TRUE(writerWaited) << "the release waited for the reader";
   EXPECT_TRUE(releasedInCall) << "nothing would retry a release left pending";
   EXPECT_THAT(
-      std::string(document.source()),
+      std::string(app.document().sourceText()),
       testing::AllOf(testing::HasSubstr(R"( width="30")"), testing::HasSubstr(R"( height="20")")));
   EXPECT_EQ(app.undoTimeline().entryCount(), 1u);
+}
+
+// A save gives the document a new URL. If another thread reads the document then, the next
+// operation that waits until the session is idle has to finish it.
+TEST(EditorControlSessionTest, SavedNameThatHadToWaitIsAppliedWhenTheSessionIsIdle) {
+  EditorControlSession session;
+  const ToolCallResult load = session.handleToolCall(
+      "load_svg",
+      json{{"svg_source", R"svg(<svg xmlns="http://www.w3.org/2000/svg"><rect id="r"/></svg>)svg"},
+           {"render_after_load", false}});
+  ASSERT_FALSE(load.isError) << load.body.dump(2);
+  svg::SVGDocument& document = EditorControlSessionTestAccess::app(session).document().document();
+  document.setThreadingMode(svg::ThreadingMode::ConcurrentDom);
+  std::promise<void> held;
+  std::promise<void> release;
+  std::thread reader([&] {
+    const svg::DocumentReadAccess access = document.readAccess();
+    held.set_value();
+    release.get_future().wait();
+  });
+  held.get_future().wait();
+  const std::filesystem::path path = TestScratchDir() / "saved_while_held.svg";
+  const ToolCallResult save =
+      session.handleToolCall("document", json{{"op", "save"}, {"path", path.string()}});
+  release.set_value();
+  reader.join();
+  ASSERT_FALSE(save.isError) << save.body.dump(2);
+  EXPECT_FALSE(document.resolveFragment("saved_while_held.svg#r").has_value());
+
+  const ToolCallResult next =
+      session.handleToolCall("document", json{{"op", "undo"}, {"render_after", false}});
+  ASSERT_FALSE(next.isError) << next.body.dump(2);
+  EXPECT_TRUE(document.resolveFragment("saved_while_held.svg#r").has_value());
 }
 
 // Shift let go in the release frame ends a replayed shape drag without it: the release frame's
@@ -606,14 +639,14 @@ TEST(EditorControlSessionTest, ReplayedShapeReleaseUsesTheReleaseFrameModifiers)
                                                   MouseModifiers{.shift = true});
   (void)app.flushFrame();
   ASSERT_THAT(
-      std::string(app.document().document().source()),
+      std::string(app.document().sourceText()),
       testing::AllOf(testing::HasSubstr(R"( width="30")"), testing::HasSubstr(R"( height="30")")))
       << "Shift held during the drag draws a square";
   EditorControlSessionTestAccess::replayMouseUp(session, Vector2d(40, 30), MouseModifiers{});
   (void)app.flushFrame();
 
   EXPECT_THAT(
-      std::string(app.document().document().source()),
+      std::string(app.document().sourceText()),
       testing::AllOf(testing::HasSubstr(R"( width="30")"), testing::HasSubstr(R"( height="20")")))
       << "the release frame has no Shift, so the drag ends as a 30 by 20 rectangle";
   EXPECT_THAT(app.undoTimeline().entryCount(), testing::Eq(1u));
@@ -3215,7 +3248,7 @@ TEST(EditorControlSessionTest, GroupedUndoDrainsAllTransformWritebacksAndPreserv
       session.handleToolCall("history", json{{"action", "undo"}, {"render_after", false}});
   ASSERT_FALSE(undo.isError) << undo.body.dump(2);
   EXPECT_TRUE(undo.body.value("applied", false)) << undo.body.dump(2);
-  EXPECT_THAT(app.consumeTransformWritebacks(), ::testing::IsEmpty());
+  EXPECT_FALSE(app.document().hasPendingMutations());
 
   const json afterUndo = ReadSourceText(&session);
   EXPECT_EQ(afterUndo["source"], undo.body["source"]);
@@ -3233,7 +3266,7 @@ TEST(EditorControlSessionTest, GroupedUndoDrainsAllTransformWritebacksAndPreserv
       session.handleToolCall("history", json{{"action", "redo"}, {"render_after", false}});
   ASSERT_FALSE(redo.isError) << redo.body.dump(2);
   EXPECT_TRUE(redo.body.value("applied", false)) << redo.body.dump(2);
-  EXPECT_THAT(app.consumeTransformWritebacks(), ::testing::IsEmpty());
+  EXPECT_FALSE(app.document().hasPendingMutations());
 
   const json afterRedo = ReadSourceText(&session);
   EXPECT_EQ(afterRedo["source"], redo.body["source"]);
@@ -3346,7 +3379,7 @@ TEST(EditorControlSessionTest, ShellFrameLoopReplayPreservesStyleEditAcrossDragW
 
   // INVARIANT: A successful replay leaves no drag writebacks for the next tool call.
   EditorApp& app = EditorControlSessionTestAccess::app(session);
-  EXPECT_THAT(app.consumeTransformWritebacks(), ::testing::IsEmpty());
+  EXPECT_FALSE(app.document().hasPendingMutations());
 
   const json afterReplay = ReadSourceText(&session);
   const std::string targetTag = ElementStartTag(afterReplay.value("text", ""), "target");

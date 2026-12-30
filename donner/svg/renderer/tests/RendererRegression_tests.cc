@@ -6115,30 +6115,37 @@ TEST_F(RendererRegressionTests, FontShorthandMatchesExpandedLonghands) {
 }
 
 TEST_F(RendererRegressionTests, VerticalAlignMatchesItsLonghands) {
-  const auto render = [](std::string_view style) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  const auto render = [](std::string_view fontSize, std::string_view style) {
     SVGDocument document = instantiateSubtree(
-        R"svg(<text x="10" y="80" font-family="Noto Sans" font-size="60">A<tspan style=")svg" +
-            std::string(style) + R"svg(">x</tspan></text>)svg",
+        R"svg(<text x="10" y="80" font-family="Noto Sans" font-size="60">A<tspan font-size=")svg" +
+            std::string(fontSize) + R"svg(" style=")svg" + std::string(style) +
+            R"svg(">x</tspan></text>)svg",
         {}, Vector2i(120, 120));
     RegisterFontsFromDirectoryForTesting(document, ResvgResourceRoot() / "fonts");
     return RenderDocumentWithBackend(document, ActiveRendererBackend());
   };
-  const RendererBitmap unaligned = render("");
-  for (const auto& [name, shorthand, longhands] :
-       {std::tuple{"super", "super", "baseline-shift: super"},
-        std::tuple{"sub", "sub", "baseline-shift: sub"},
-        std::tuple{"length", "-12px", "baseline-shift: -12px"},
-        std::tuple{"text_top", "text-top", "alignment-baseline: text-top"},
-        std::tuple{"text_top_super", "text-top super",
-                   "alignment-baseline: text-top; baseline-shift: super"}}) {
+  // A box as tall as its line does not move under `top`, `center` or `bottom`, so these cases use a
+  // smaller font.
+  for (const auto& [name, fontSize, shorthand, longhands] :
+       {std::tuple{"super", "60", "super", "baseline-shift: super"},
+        std::tuple{"sub", "60", "sub", "baseline-shift: sub"},
+        std::tuple{"length", "60", "-12px", "baseline-shift: -12px"},
+        std::tuple{"text_top", "60", "text-top", "alignment-baseline: text-top"},
+        std::tuple{"text_top_super", "60", "text-top super",
+                   "alignment-baseline: text-top; baseline-shift: super"},
+        std::tuple{"top", "24", "top", "baseline-shift: top"},
+        std::tuple{"center", "24", "center", "baseline-shift: center"},
+        std::tuple{"bottom", "24", "bottom", "baseline-shift: bottom"}}) {
     SCOPED_TRACE(shorthand);
-    const RendererBitmap expected = render(longhands);
+    const RendererBitmap unaligned = render(fontSize, "");
+    const RendererBitmap expected = render(fontSize, longhands);
     EXPECT_THAT(editor::tests::IdentityMismatchCount(expected, unaligned,
                                                      std::string("vertical_align_control_") + name),
                 testing::Gt(0));
-    editor::tests::CompareBitmapToBitmap(render(std::string("vertical-align: ") + shorthand),
-                                         expected, std::string("vertical_align_") + name,
-                                         editor::tests::PixelmatchIdentityParams());
+    editor::tests::CompareBitmapToBitmap(
+        render(fontSize, std::string("vertical-align: ") + shorthand), expected,
+        std::string("vertical_align_") + name, editor::tests::PixelmatchIdentityParams());
   }
 }
 
@@ -7239,6 +7246,76 @@ TEST_F(RendererRegressionTests, NormalLineHeightUsesTheFallbackThatDrawsADocumen
   }
 }
 
+/// Where the characters of a small tspan start that \p alignment aligns to each of its three lines.
+/// The text has the style \p textStyle, and its first line \p firstLineStyle.
+std::vector<Vector2d> AlignedCharacterStarts(const std::string& faces, std::string_view textStyle,
+                                             std::string_view firstLineStyle,
+                                             std::string_view alignment, bool trusted) {
+  SVGDocument document = instantiateSubtree(
+      "<style>" + faces + "text{white-space:pre;font-size:40px;" + std::string(textStyle) +
+          "}text::first-line{" + std::string(firstLineStyle) +
+          "}tspan{font-size:10px;vertical-align:" + std::string(alignment) +
+          "}</style><text x='20' y='50'><tspan>Ab&#10;Cd&#10;Ef</tspan></text>",
+      parser::SVGParser::Options(), Vector2i(200, 200));
+  if (trusted) {
+    TrustDocumentFontFacesForTesting(document);
+  }
+  const SVGTextElement text = document.querySelector("text")->cast<SVGTextElement>();
+  std::vector<Vector2d> starts;
+  for (long i = 0; i < text.getNumberOfChars(); ++i) {
+    const auto position = text.getStartPositionOfChar(i);
+    EXPECT_THAT(position.has_value(), testing::IsTrue()) << i;
+    starts.push_back(position.has_value() ? *position : Vector2d());
+  }
+  return starts;
+}
+
+MATCHER(StartsAtTheSamePlace, "") {
+  const auto& [actual, expected] = arg;
+  return testing::ExplainMatchResult(Vector2Near(expected.x, expected.y), actual, result_listener);
+}
+
+TEST_F(RendererRegressionTests, LineAlignedTextUsesTheFaceThatTheFontPropertiesSelect) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  constexpr std::string_view kShortFile = "NotoMono-Regular.ttf";
+  constexpr std::string_view kTallFile = "SedgwickAveDisplay-Regular.ttf";
+  const std::string tall = EmbeddedFaceRule("Tall", kTallFile);
+  for (const std::string property :
+       {"font-weight:700", "font-style:italic", "font-stretch:condensed"}) {
+    const std::string pair =
+        EmbeddedFaceRule("Pair", kShortFile) + EmbeddedFaceRule("Pair", kTallFile, property);
+    for (const std::string_view alignment : {"top", "center", "bottom"}) {
+      const std::vector<Vector2d> expected =
+          AlignedCharacterStarts(tall, "font-family:Tall", "", alignment, /*trusted=*/true);
+      for (const std::string_view firstLineStyle : {"", "fill:red"}) {
+        SCOPED_TRACE(property + ", " + std::string(alignment) + ", " + std::string(firstLineStyle));
+        EXPECT_THAT(AlignedCharacterStarts(pair, "font-family:Pair;" + property, firstLineStyle,
+                                           alignment, /*trusted=*/true),
+                    testing::Pointwise(StartsAtTheSamePlace(), expected));
+      }
+    }
+  }
+}
+
+TEST_F(RendererRegressionTests, LineAlignedTextUsesTheFallbackThatDrawsADocumentFont) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  if (IsFullTextBuiltIn()) {
+    GTEST_SKIP() << "Only the basic text backend draws a document's font with the fallback face";
+  }
+  const std::string face = EmbeddedFaceRule("Document", "SedgwickAveDisplay-Regular.ttf");
+  for (const std::string_view alignment : {"top", "center", "bottom"}) {
+    // An unknown family is drawn with the fallback face too.
+    const std::vector<Vector2d> expected =
+        AlignedCharacterStarts(face, "font-family:Missing", "", alignment, /*trusted=*/false);
+    for (const std::string_view firstLineStyle : {"", "fill:red"}) {
+      SCOPED_TRACE(std::string(alignment) + ", " + std::string(firstLineStyle));
+      EXPECT_THAT(AlignedCharacterStarts(face, "font-family:Document", firstLineStyle, alignment,
+                                         /*trusted=*/false),
+                  testing::Pointwise(StartsAtTheSamePlace(), expected));
+    }
+  }
+}
+
 TEST_F(RendererRegressionTests, TextSpanOwnPatternCycleInsideThePatternPaintsNothing) {
   DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
   // A pattern whose content holds text with a span painted by the same pattern: inside the tile the
@@ -7418,6 +7495,7 @@ TEST_F(RendererRegressionTests, DashedTextStrokeIsChargedToTheFrameDashBudget) {
 }
 
 TEST_F(RendererRegressionTests, TextStrokePastALimitEndsTheFrameAndAnOverflowingOneDoesNot) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
   // A text stroke with too many dashes ends the frame, so nothing after it is drawn. A text stroke
   // whose outline cannot be represented reaches no limit. It is skipped alone, and the shape after
   // it is drawn. A `<path>` stroke does the same.
@@ -13434,6 +13512,190 @@ TEST_F(RendererRegressionTests, UseInsideResourceContentKeepsItsSize) {
   }
 }
 
+/// The patterns of the cases below, \p target as a definition, and \p content.
+std::string UsePatternMarkup(std::string_view target, std::string_view content) {
+  constexpr std::string_view kDefinitions = R"svg(
+    <pattern id="p" patternUnits="userSpaceOnUse" width="8" height="8">
+      <rect width="4" height="8" fill="white"/>
+    </pattern>
+    <pattern id="b" width="0.5" height="1"><rect width="4" height="64" fill="white"/></pattern>
+    <filter id="paint" filterUnits="userSpaceOnUse" x="0" y="0" width="32" height="32">
+      <feOffset in="FillPaint"/>
+    </filter>
+  )svg";
+  return "<defs>" + std::string(kDefinitions) + std::string(target) + "</defs>" +
+         std::string(content);
+}
+
+RendererBitmap RenderUsePattern(std::string_view target, std::string_view content) {
+  return RenderReferenceContract(UsePatternMarkup(target, content));
+}
+
+/// A `<use>` with a pattern as its fill or stroke, and the same picture without a `<use>`.
+/// All views refer to string literals.
+struct UsePatternCase {
+  std::string_view label;
+  std::string_view target;
+  std::string_view use;
+  std::string_view expected;
+};
+constexpr UsePatternCase kUsePatternCases[] = {
+    {"shape", R"svg(<rect id="s" width="24" height="32"/>)svg",
+     R"svg(<use href="#s" fill="url(#p)"/>)svg",
+     R"svg(<rect width="24" height="32" fill="url(#p)"/>)svg"},
+    {"user_space_of_a_moved_shape", R"svg(<rect id="s" width="24" height="32"/>)svg",
+     R"svg(<use href="#s" x="4" fill="url(#p)"/>)svg",
+     R"svg(<rect width="24" height="32" transform="translate(4)" fill="url(#p)"/>)svg"},
+    {"box_of_a_transformed_shape",
+     R"svg(<rect id="s" width="12" height="16" transform="scale(2)"/>)svg",
+     R"svg(<use href="#s" fill="url(#b)"/>)svg",
+     R"svg(<rect width="12" height="16" transform="scale(2)" fill="url(#b)"/>)svg"},
+    {"group", R"svg(<g id="s"><rect width="24" height="32"/></g>)svg",
+     R"svg(<use href="#s" fill="url(#p)"/>)svg",
+     R"svg(<rect width="24" height="32" fill="url(#p)"/>)svg"},
+    {"symbol", R"svg(<symbol id="s"><rect width="24" height="32"/></symbol>)svg",
+     R"svg(<use href="#s" fill="url(#p)"/>)svg",
+     R"svg(<rect width="24" height="32" fill="url(#p)"/>)svg"},
+    {"svg", R"svg(<svg id="s"><rect width="24" height="32"/></svg>)svg",
+     R"svg(<use href="#s" fill="url(#p)"/>)svg",
+     R"svg(<rect width="24" height="32" fill="url(#p)"/>)svg"},
+    {"stroke",
+     R"svg(<symbol id="s"><path d="M0 16H48" fill="none" stroke-width="16"/></symbol>)svg",
+     R"svg(<use href="#s" stroke="url(#p)"/>)svg",
+     R"svg(<path d="M0 16H48" fill="none" stroke-width="16" stroke="url(#p)"/>)svg"},
+    {"box_of_each_shape",
+     R"svg(<g id="s"><rect width="16" height="32"/><rect x="24" width="32" height="32"/></g>)svg",
+     R"svg(<use href="#s" fill="url(#b)"/>)svg",
+     R"svg(<rect width="16" height="32" fill="url(#b)"/>
+             <rect x="24" width="32" height="32" fill="url(#b)"/>)svg"},
+    {"user_space_of_the_symbol",
+     R"svg(<symbol id="s" viewBox="0 0 16 16"><rect width="16" height="16"/></symbol>)svg",
+     R"svg(<use href="#s" x="8" width="32" height="32" fill="url(#p)"/>)svg",
+     R"svg(<rect width="16" height="16" transform="translate(8) scale(2)"
+                  fill="url(#p)"/>)svg"},
+    {"two_patterns", R"svg(<g id="s"><rect width="24" height="32"/></g>)svg",
+     R"svg(<use href="#s" fill="url(#p)"/><use href="#s" x="32" fill="url(#b)"/>)svg",
+     R"svg(<rect width="24" height="32" fill="url(#p)"/>
+             <rect width="24" height="32" transform="translate(32)" fill="url(#b)"/>)svg"},
+    {"own_pattern_of_a_shape",
+     R"svg(<g id="s"><rect width="16" height="32" fill="url(#b)"/>
+             <rect x="24" width="24" height="32"/></g>)svg",
+     R"svg(<use href="#s" fill="url(#p)"/>)svg",
+     R"svg(<rect width="16" height="32" fill="url(#b)"/>
+             <rect x="24" width="24" height="32" fill="url(#p)"/>)svg"},
+    {"filter_input_of_a_group",
+     R"svg(<g id="s"><g filter="url(#paint)"><rect width="24" height="32"/></g></g>)svg",
+     R"svg(<use href="#s" fill="url(#p)"/>)svg",
+     R"svg(<g filter="url(#paint)" fill="url(#p)"><rect width="24" height="32"/></g>)svg"},
+    {"filter_input_of_the_use", R"svg(<g id="s"><rect width="24" height="32"/></g>)svg",
+     R"svg(<use href="#s" fill="url(#p)" filter="url(#paint)"/>)svg",
+     R"svg(<g filter="url(#paint)" fill="url(#p)"><rect width="24" height="32"/></g>)svg"},
+    {"text", R"svg(<text id="s" y="40" font-size="48">H</text>)svg",
+     R"svg(<use href="#s" fill="url(#p)"/>)svg",
+     R"svg(<text y="40" font-size="48" fill="url(#p)">H</text>)svg"},
+    {"through_two_uses",
+     R"svg(<g id="r"><rect width="24" height="32"/></g><g id="s"><use href="#r"/></g>)svg",
+     R"svg(<use href="#s" fill="url(#p)"/>)svg",
+     R"svg(<rect width="24" height="32" fill="url(#p)"/>)svg"},
+};
+
+// SVG 2 section 5.5: the content of a `<use>` inherits styles from the `<use>`. Its shapes are
+// painted with an inherited pattern like shapes that refer to the pattern themselves:
+// `objectBoundingBox` is the box of each shape and `userSpaceOnUse` its user space.
+TEST_F(RendererRegressionTests, UseContentInheritsAPatternFromTheUse) {
+  for (const UsePatternCase& testCase : kUsePatternCases) {
+    if (testCase.label == "text" && !IsTextBuiltIn()) {
+      continue;
+    }
+    const std::string label = "use_pattern_" + std::string(testCase.label);
+    const RendererBitmap expected = RenderUsePattern(testCase.target, testCase.expected);
+    ExpectVisibleBitmap(expected, label);
+    editor::tests::CompareBitmapToBitmap(RenderUsePattern(testCase.target, testCase.use), expected,
+                                         label, editor::tests::PixelmatchIdentityParams());
+  }
+}
+
+// SVG 2 section 13.2: for `context-fill` and `context-stroke` in the content of a `<use>`, the
+// `<use>` is the context element. Its pattern keeps the user space and the box of the `<use>`,
+// while an inherited pattern has those of each shape.
+TEST_F(RendererRegressionTests, UseContentPaintsWithTheContextPatternOfTheUse) {
+  constexpr UsePatternCase kCases[] = {
+      {"shape", R"svg(<rect id="s" width="24" height="32" fill="context-fill"/>)svg",
+       R"svg(<use href="#s" fill="url(#p)"/>)svg",
+       R"svg(<rect width="24" height="32" fill="url(#p)"/>)svg"},
+      {"user_space_of_the_use",
+       R"svg(<g id="s"><rect width="12" height="16" transform="translate(4) scale(2)"
+                             fill="context-fill"/></g>)svg",
+       R"svg(<use href="#s" x="4" fill="url(#p)"/>)svg",
+       R"svg(<rect x="4" width="24" height="32" transform="translate(4)" fill="url(#p)"/>)svg"},
+      {"box_of_the_use",
+       R"svg(<g id="s" fill="context-fill"><rect width="16" height="32"/>
+               <rect x="24" width="32" height="32"/></g>)svg",
+       R"svg(<use href="#s" fill="url(#b)"/>)svg",
+       R"svg(<path d="M0 0H16V32H0ZM24 0H56V32H24Z" fill="url(#b)"/>)svg"},
+      {"next_to_an_inherited_pattern",
+       R"svg(<g id="s"><rect width="24" height="32" transform="translate(4)"/>
+               <rect x="28" width="24" height="32" transform="translate(4)"
+                     fill="context-fill"/></g>)svg",
+       R"svg(<use href="#s" fill="url(#p)"/>)svg",
+       R"svg(<rect width="24" height="32" transform="translate(4)" fill="url(#p)"/>
+               <rect x="32" width="24" height="32" fill="url(#p)"/>)svg"},
+      {"context_fill_as_stroke",
+       R"svg(<g id="s"><path d="M0 16H48" fill="none" stroke-width="16"
+                             stroke="context-fill"/></g>)svg",
+       R"svg(<use href="#s" fill="url(#p)"/>)svg",
+       R"svg(<path d="M0 16H48" fill="none" stroke-width="16" stroke="url(#p)"/>)svg"},
+      {"context_stroke",
+       R"svg(<g id="s"><path d="M0 16H48" fill="none" stroke-width="16"
+                             stroke="context-stroke"/></g>)svg",
+       R"svg(<use href="#s" stroke="url(#p)"/>)svg",
+       R"svg(<path d="M0 16H48" fill="none" stroke-width="16" stroke="url(#p)"/>)svg"},
+  };
+  for (const UsePatternCase& testCase : kCases) {
+    const std::string label = "use_context_pattern_" + std::string(testCase.label);
+    const RendererBitmap expected = RenderUsePattern(testCase.target, testCase.expected);
+    ExpectVisibleBitmap(expected, label);
+    editor::tests::CompareBitmapToBitmap(RenderUsePattern(testCase.target, testCase.use), expected,
+                                         label, editor::tests::PixelmatchIdentityParams());
+  }
+}
+
+// The instances of a pattern follow an edit of the `<use>`, of the pattern's content and of the
+// referenced element after the first draw.
+TEST_F(RendererRegressionTests, UseContentFollowsEditsOfItsPattern) {
+  constexpr std::string_view kTargets = R"svg(
+    <g id="s"><rect width="24" height="32"/></g>
+    <symbol id="t"><rect x="8" width="48" height="16"/></symbol>)svg";
+  SVGDocument document = instantiateSubtree(
+      UsePatternMarkup(kTargets, R"svg(<use id="u" href="#s" fill="url(#p)"/>)svg"), {},
+      Vector2i(64, 64));
+  const auto expectPicture = [&](std::string_view expectedContent, const std::string& label) {
+    const RendererBitmap expected = RenderUsePattern(kTargets, expectedContent);
+    ExpectVisibleBitmap(expected, label);
+    editor::tests::CompareBitmapToBitmap(
+        RenderDocumentWithBackend(document, ActiveRendererBackend()), expected, label,
+        editor::tests::PixelmatchIdentityParams());
+  };
+  const auto edit = [&](std::string_view selector, std::string_view name, std::string_view value) {
+    std::optional<SVGElement> element = document.querySelector(selector);
+    ASSERT_THAT(element, testing::Ne(std::nullopt)) << selector;
+    element->setAttribute(name, value);
+  };
+
+  expectPicture(R"svg(<rect width="24" height="32" fill="url(#p)"/>)svg", "use_edit_before");
+  edit("#u", "fill", "url(#b)");
+  expectPicture(R"svg(<rect width="24" height="32" fill="url(#b)"/>)svg", "use_edit_fill");
+  edit("#u", "href", "#t");
+  expectPicture(R"svg(<rect x="8" width="48" height="16" fill="url(#b)"/>)svg", "use_edit_href");
+  edit("#u", "fill", "url(#p)");
+  edit("#p rect", "height", "4");
+  expectPicture(R"svg(<pattern id="edited" patternUnits="userSpaceOnUse" width="8" height="8">
+                        <rect width="4" height="4" fill="white"/>
+                      </pattern>
+                      <rect x="8" width="48" height="16" fill="url(#edited)"/>)svg",
+                "use_edit_content");
+}
+
 // The size and position of an instance can depend on its styles: CSS `x` and `y` of an `<svg>`,
 // font-relative lengths and `var()`.
 TEST_F(RendererRegressionTests, StyledUseInsideResourceContentKeepsItsPlaceAndSize) {
@@ -15892,6 +16154,117 @@ TEST_F(RendererRegressionTests, NestedViewportsClipInsideTurnedMarkers) {
   EXPECT_THAT(PixelAt(slanted, 38, 30), test::RgbaEq(0, 0, 0, 0)) << "right of the viewport";
 }
 
+/// One path with 300 vertices, 20 to a row, and a 2x2 marker at each. A blue square follows it.
+/// @param markerAttributes Attributes of the marker besides its size.
+/// @param markerContent Content of the marker, in a viewport of 2x2.
+std::string DocumentWith300Markers(std::string_view markerAttributes,
+                                   std::string_view markerContent) {
+  std::string document =
+      "<svg xmlns='http://www.w3.org/2000/svg' width='64' height='64'>"
+      "<marker id='m' markerUnits='userSpaceOnUse' markerWidth='2' markerHeight='2' ";
+  document += std::string(markerAttributes) + ">" + std::string(markerContent) + "</marker>";
+  document +=
+      "<path fill='none' marker-start='url(#m)' marker-mid='url(#m)' "
+      "marker-end='url(#m)' d='";
+  for (int i = 0; i < 300; ++i) {
+    document += (i == 0 ? "M" : "L") + std::to_string(i % 20 * 3 + 2) + " " +
+                std::to_string(i / 20 * 3 + 2);
+  }
+  return document + "'/><rect x='56' y='56' width='8' height='8' fill='blue'/></svg>";
+}
+
+/// Each marker clips its content to its viewport, and a clip that has ended does not count
+/// against the clips after it.
+TEST_F(RendererRegressionTests, EveryClippedMarkerOfALongPathIsDrawn) {
+  // The content fits the viewport, so clipping it changes nothing.
+  constexpr std::string_view kFits = "<rect width='2' height='2' fill='red'/>";
+  const RendererBitmap unclipped =
+      RenderFullSvgDocument64(DocumentWith300Markers("overflow='visible'", kFits));
+  EXPECT_THAT(PixelAt(unclipped, 2, 2), test::RgbaEq(255, 0, 0, 255)) << "first marker";
+  EXPECT_THAT(PixelAt(unclipped, 59, 44), test::RgbaEq(255, 0, 0, 255)) << "last marker";
+  EXPECT_THAT(PixelAt(unclipped, 60, 60), test::RgbaEq(0, 0, 255, 255)) << "after the path";
+
+  editor::tests::CompareBitmapToBitmap(RenderFullSvgDocument64(DocumentWith300Markers("", kFits)),
+                                       unclipped, "clipped_markers_that_fit",
+                                       editor::tests::PixelmatchIdentityParams());
+
+  // The content is larger than the viewport, so each clip has to cut it, and only there.
+  constexpr std::string_view kLarger = "<rect x='-8' y='-8' width='32' height='32' fill='red'/>";
+  editor::tests::CompareBitmapToBitmap(RenderFullSvgDocument64(DocumentWith300Markers("", kLarger)),
+                                       unclipped, "clipped_markers_that_are_cut",
+                                       editor::tests::PixelmatchIdentityParams());
+}
+
+/// The clip of a turned marker is not aligned with the pixels.
+TEST_F(RendererRegressionTests, EveryClippedMarkerOfALongPathIsDrawnWhenTurned) {
+  const RendererBitmap turned = RenderFullSvgDocument64(DocumentWith300Markers(
+      "orient='30' refX='1' refY='1'", "<rect x='-8' y='-8' width='32' height='32' fill='red'/>"));
+  for (int i = 0; i < 300; ++i) {
+    // The vertex is a pixel corner in the middle of the marker.
+    const int x = i % 20 * 3 + 2;
+    const int y = i / 20 * 3 + 2;
+    EXPECT_THAT(PixelAt(turned, x, y)[3], testing::Gt(128)) << "marker " << i;
+  }
+  EXPECT_THAT(PixelAt(turned, 60, 60), test::RgbaEq(0, 0, 255, 255)) << "after the path";
+}
+
+/// The same holds for the viewports of nested `<svg>` elements.
+TEST_F(RendererRegressionTests, EveryNestedViewportOfManyIsDrawn) {
+  std::string nested = "<svg xmlns='http://www.w3.org/2000/svg' width='64' height='64'>";
+  std::string plain = nested;
+  for (int i = 0; i < 300; ++i) {
+    const std::string place = " x='" + std::to_string(i % 20 * 3) + "' y='" +
+                              std::to_string(i / 20 * 3) + "' width='2' height='2'";
+    nested += "<svg" + place + "><rect width='9' height='9' fill='red'/></svg>";
+    plain += "<rect" + place + " fill='red'/>";
+  }
+  const RendererBitmap expected = RenderFullSvgDocument64(plain + "</svg>");
+  EXPECT_THAT(PixelAt(expected, 57, 42), test::RgbaEq(255, 0, 0, 255)) << "last viewport";
+  editor::tests::CompareBitmapToBitmap(RenderFullSvgDocument64(nested + "</svg>"), expected,
+                                       "many_nested_viewports",
+                                       editor::tests::PixelmatchIdentityParams());
+}
+
+/// A small viewport after a large one shows its content only inside itself. The content is a
+/// circle, since a rectangle can be cut without the coverage of the clip.
+TEST_F(RendererRegressionTests, ASmallViewportAfterALargeOneClipsToItself) {
+  constexpr std::string_view kRoot =
+      "<svg xmlns='http://www.w3.org/2000/svg' width='64' height='64'>";
+  const RendererBitmap actual = RenderFullSvgDocument64(
+      std::string(kRoot) +
+      "<svg width='40' height='40'><circle r='200' fill='red'/></svg>"
+      "<svg x='48' y='48' width='8' height='8'><circle r='200' fill='blue'/></svg></svg>");
+  EXPECT_THAT(PixelAt(actual, 20, 20), test::RgbaEq(255, 0, 0, 255)) << "large viewport";
+  EXPECT_THAT(PixelAt(actual, 52, 52), test::RgbaEq(0, 0, 255, 255)) << "small viewport";
+  EXPECT_THAT(PixelAt(actual, 44, 44), test::RgbaEq(0, 0, 0, 0)) << "between the viewports";
+
+  const RendererBitmap expected =
+      RenderFullSvgDocument64(std::string(kRoot) +
+                              "<rect width='40' height='40' fill='red'/>"
+                              "<rect x='48' y='48' width='8' height='8' fill='blue'/></svg>");
+  editor::tests::CompareBitmapToBitmap(actual, expected, "small_viewport_after_large_one",
+                                       editor::tests::PixelmatchIdentityParams());
+}
+
+/// The same inside a turned viewport, which also cuts both of them.
+TEST_F(RendererRegressionTests, ASmallViewportAfterALargeOneClipsToItselfWhenTurned) {
+  // The outer viewport is a diamond around the center. The large viewport is its upper left part,
+  // the small one a strip near its lower right edge. Both are longer than the outer one.
+  const RendererBitmap turned = RenderFullSvgDocument64(
+      "<svg xmlns='http://www.w3.org/2000/svg' width='64' height='64'>"
+      "<g transform='rotate(45 32 32)'><svg x='12' y='12' width='40' height='40'>"
+      "<svg x='-10' y='-10' width='34' height='60'><circle r='200' fill='red'/></svg>"
+      "<svg x='30' y='16' width='20' height='8'><circle r='200' fill='blue'/></svg>"
+      "</svg></g></svg>");
+  EXPECT_THAT(PixelAt(turned, 26, 26), test::RgbaEq(255, 0, 0, 255)) << "large viewport";
+  EXPECT_THAT(PixelAt(turned, 38, 18), test::RgbaEq(255, 0, 0, 255)) << "its upper right part";
+  EXPECT_THAT(PixelAt(turned, 18, 38), test::RgbaEq(255, 0, 0, 255)) << "its lower left part";
+  EXPECT_THAT(PixelAt(turned, 41, 41), test::RgbaEq(0, 0, 255, 255)) << "small viewport";
+  EXPECT_THAT(PixelAt(turned, 36, 36), test::RgbaEq(0, 0, 0, 0)) << "between the viewports";
+  EXPECT_THAT(PixelAt(turned, 14, 14), test::RgbaEq(0, 0, 0, 0)) << "large one, outside the outer";
+  EXPECT_THAT(PixelAt(turned, 49, 49), test::RgbaEq(0, 0, 0, 0)) << "small one, outside the outer";
+}
+
 /// The viewport clips the content and the filter applies to the clipped result, so a blur reaches
 /// outside the viewport. The other effects apply after the filter.
 TEST_F(RendererRegressionTests, FiltersReachOutsideTheirNestedViewport) {
@@ -17476,6 +17849,7 @@ TEST_F(RendererRegressionTests, DynamicNestedViewportEditUpdatesUserSpaceGradien
 }
 
 TEST_F(RendererRegressionTests, FirstLetterColorAppliesToCurrentColorFillStrokeAndDecoration) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
   const RendererBitmap actual = RenderColorDocument(
       "",
       R"svg(<style>text::first-letter { color: red; text-decoration: underline; }</style>
@@ -17588,6 +17962,77 @@ TEST_F(RendererRegressionTests, ClipPathViewBoxOnViewportElementKeepsTheViewport
         RenderFullSvgDocument64(size + R"(viewBox="0 0 64 64">)" +
                                 std::string(testCase.expectedShape) + "</svg>"),
         "clip_path_view_box_on_" + std::string(testCase.name),
+        editor::tests::PixelmatchIdentityParams());
+  }
+}
+
+// A marker in strokeWidth units follows the painted width of a non-scaling stroke, in any chain of
+// transforms and viewports between the shape and the canvas.
+TEST_F(RendererRegressionTests, NonScalingStrokeKeepsStrokeWidthMarkersUnscaled) {
+  struct MarkerCase {
+    std::string_view name;
+    std::string_view content;
+    std::string_view expectedShape = R"svg(<rect x="8" y="20" width="24" height="24"
+                                             fill="green"/>)svg";
+    std::string_view viewBox = "0 0 64 64";
+  };
+  constexpr std::string_view kMarkers = R"svg(
+      <marker id="m" refY="3" markerWidth="6" markerHeight="6" overflow="visible">
+        <rect width="6" height="6" fill="green"/>
+      </marker>
+      <marker id="userSpace" refY="3" markerWidth="6" markerHeight="6"
+              markerUnits="userSpaceOnUse" overflow="visible">
+        <rect width="6" height="6" fill="green"/>
+      </marker>
+      <marker id="tall" refY="4" markerWidth="2" markerHeight="8" overflow="visible">
+        <rect width="2" height="8" fill="green"/>
+      </marker>
+      <defs>
+        <line id="line" x1="2" y1="8" x2="6" y2="8" vector-effect="non-scaling-stroke"
+              stroke="red" stroke-width="4" marker-start="url(#m)"/>
+      </defs>)svg";
+
+  for (const MarkerCase& testCase : {
+           MarkerCase{.name = "scaled_up",
+                      .content = R"svg(<use href="#line" transform="scale(4)"/>)svg"},
+           MarkerCase{.name = "scaled_down",
+                      .content = R"svg(<line x1="32" y1="128" x2="96" y2="128"
+                          vector-effect="non-scaling-stroke" stroke="red" stroke-width="4"
+                          marker-start="url(#m)" transform="scale(0.25)"/>)svg"},
+           MarkerCase{.name = "turned",
+                      .content = R"svg(<use href="#line" transform="matrix(0 4 -4 0 64 0)"/>)svg",
+                      .expectedShape = R"svg(<rect x="20" y="8" width="24" height="24"
+                                               fill="green"/>)svg"},
+           MarkerCase{.name = "root_view_box",
+                      .content = R"svg(<use href="#line"/>)svg",
+                      .viewBox = "0 0 16 16"},
+           MarkerCase{.name = "nested_svg",
+                      .content = R"svg(<svg width="32" height="32" viewBox="0 0 16 16">
+                          <use href="#line"/></svg>)svg",
+                      .viewBox = "0 0 32 32"},
+           // The axis scales 7 and 1 average to their root mean square, 5, so the marker is 4 by 16
+           // user units.
+           MarkerCase{.name = "uneven",
+                      .content = R"svg(<line x1="1" y1="32" x2="4" y2="32"
+                          vector-effect="non-scaling-stroke" stroke="red" stroke-width="10"
+                          marker-start="url(#tall)" transform="scale(7 1)"/>)svg",
+                      .expectedShape = R"svg(<rect x="7" y="24" width="28" height="16"
+                                               fill="green"/>)svg"},
+           // Marker units in user space do not depend on the stroke.
+           MarkerCase{.name = "user_space_on_use",
+                      .content = R"svg(<line x1="2" y1="8" x2="6" y2="8"
+                          vector-effect="non-scaling-stroke" stroke="red" stroke-width="4"
+                          marker-start="url(#userSpace)" transform="scale(4)"/>)svg"},
+       }) {
+    SCOPED_TRACE(testCase.name);
+    const std::string root =
+        R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64")svg";
+    editor::tests::CompareBitmapToBitmap(
+        RenderFullSvgDocument64(root + " viewBox=\"" + std::string(testCase.viewBox) + "\">" +
+                                std::string(kMarkers) + std::string(testCase.content) + "</svg>"),
+        RenderFullSvgDocument64(root + " viewBox=\"0 0 64 64\">" +
+                                std::string(testCase.expectedShape) + "</svg>"),
+        "non_scaling_stroke_marker_" + std::string(testCase.name),
         editor::tests::PixelmatchIdentityParams());
   }
 }

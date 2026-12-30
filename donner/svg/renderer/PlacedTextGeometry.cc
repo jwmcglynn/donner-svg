@@ -341,6 +341,7 @@ namespace {
 struct DecorationMetrics {
   double ascent = 0;
   double descent = 0;
+  double central = 0;  ///< Height of the line's baseline above the alphabetic baseline.
   double underlinePosition = 0;
   double underlineWidth = 0;
   double strikePosition = 0;
@@ -358,6 +359,10 @@ DecorationMetrics GetDecorationMetrics(const TextRun& run,
   DecorationMetrics result;
   result.ascent = static_cast<double>(metrics.ascent) * scale;
   result.descent = static_cast<double>(metrics.descent) * scale;
+  // INVARIANT: `sideways-*` layout sets glyphs on the alphabetic baseline, not the central one.
+  result.central = isSidewaysWritingMode(run.writingMode) ? 0.0
+                   : metrics.centralBaseline              ? *metrics.centralBaseline * scale
+                                                          : (result.ascent + result.descent) * 0.5;
   if (const auto underline = engine.underlineMetrics(font.font)) {
     result.underlinePosition = -underline->position * emScale;
     result.underlineWidth = underline->thickness * emScale;
@@ -765,7 +770,10 @@ struct StraightDecorationSegment {
 };
 
 /// Resolve decoration extents in a horizontal frame whose quarter turn restores vertical layout.
-TextGlyph VerticalDecorationGlyph(const TextGlyph& glyph, double central) {
+TextGlyph VerticalDecorationGlyph(WritingMode mode, TextGlyph glyph, double central) {
+  if (mode == WritingMode::SidewaysLr) {
+    TurnGlyphHalfway(glyph, 180.0);
+  }
   TextGlyph result = glyph;
   result.xPosition =
       glyph.yPosition - glyph.verticalInlineOffset.value_or(glyph.verticalOriginOffset);
@@ -784,7 +792,7 @@ void ForEachVerticalSegment(const TextRun& run, std::span<const TextGlyph* const
     segment(left, baseline, right, current.rotation);
   };
   const auto add = [&](const TextGlyph& source) {
-    const TextGlyph glyph = VerticalDecorationGlyph(source, central);
+    const TextGlyph glyph = VerticalDecorationGlyph(run.writingMode, source, central);
     if (!visual.empty()) {
       current.advance(glyph, withRotation);
     } else if (DecorationGlyphVisible(glyph)) {
@@ -806,20 +814,24 @@ void ForEachVerticalSegment(const TextRun& run, std::span<const TextGlyph* const
   current.flush(withRotation);
 }
 
-Transform2d VerticalLocalFromBand(double left, double baseline, double rotation) {
+/// Maps a decoration segment laid along x to vertical text. Segments of `sideways-lr` runs are
+/// measured a half turn from their final position, like the `sideways-rl` layout.
+Transform2d VerticalLocalFromBand(WritingMode mode, double left, double baseline, double rotation) {
   Transform2d localFromHorizontal;
   localFromHorizontal.data[0] = 0;
   localFromHorizontal.data[1] = 1;
   localFromHorizontal.data[2] = -1;
   localFromHorizontal.data[3] = 0;
+  const double turn = mode == WritingMode::SidewaysLr ? -1.0 : 1.0;
   return Transform2d::Rotate(rotation * MathConstants<double>::kDegToRad) *
-         Transform2d::Translate(left, baseline) * localFromHorizontal;
+         Transform2d::Translate(left, baseline) * localFromHorizontal *
+         Transform2d::Scale(turn, turn);
 }
 
-void EmitVerticalSegment(const DecorationBand& band, double left, double baseline, double right,
-                         double rotation, const Transform2d& deviceFromLocal,
+void EmitVerticalSegment(const DecorationBand& band, WritingMode mode, double left, double baseline,
+                         double right, double rotation, const Transform2d& deviceFromLocal,
                          const std::function<void(const Path&)>& emit) {
-  const Transform2d localFromBand = VerticalLocalFromBand(left, baseline, rotation);
+  const Transform2d localFromBand = VerticalLocalFromBand(mode, left, baseline, rotation);
   const auto [top, width] = ResolveDecorationBand(band, localFromBand * deviceFromLocal);
   const double length = right - left;
   const std::size_t points = StyledDecorationPoints(band.style, length, width);
@@ -848,7 +860,8 @@ void EmitVerticalDecoration(const TextRun& run, const DecorationBand& band, doub
   detail::DecorationWorkBudget<std::size_t> budget(remainingWork);
   ForEachVerticalSegment(
       run, *visual, central, [&](double left, double baseline, double right, double rotation) {
-        const Transform2d localFromBand = VerticalLocalFromBand(left, baseline, rotation);
+        const Transform2d localFromBand =
+            VerticalLocalFromBand(run.writingMode, left, baseline, rotation);
         const auto [top, width] = ResolveDecorationBand(band, localFromBand * deviceFromLocal);
         (void)top;
         budget.add(StyledDecorationPoints(band.style, right - left, width));
@@ -857,10 +870,11 @@ void EmitVerticalDecoration(const TextRun& run, const DecorationBand& band, doub
   if (budget.exceeded() || budget.points() == 0) {
     return;
   }
-  ForEachVerticalSegment(
-      run, *visual, central, [&](double left, double baseline, double right, double rotation) {
-        EmitVerticalSegment(band, left, baseline, right, rotation, deviceFromLocal, emit);
-      });
+  ForEachVerticalSegment(run, *visual, central,
+                         [&](double left, double baseline, double right, double rotation) {
+                           EmitVerticalSegment(band, run.writingMode, left, baseline, right,
+                                               rotation, deviceFromLocal, emit);
+                         });
 }
 
 /// Global visual adjacency proves that a source span's segment contains no other span's glyphs.
@@ -947,8 +961,8 @@ void EmitTextDecorationPaths(const TextRun& run, const components::TextDecoratio
   if (lineCount == 0) {
     return;
   }
-  // Charge 4 work units per glyph and emitted line, so the beneath and above passes together
-  // charge an origin once for each of its lines.
+  // INVARIANT: Each glyph costs 4 work units for each emitted line, so the passes beneath and above
+  // the text together charge an origin once for each of its lines.
   if (run.glyphs.size() > remainingWork / (4 * lineCount)) {
     remainingWork = 0;
     return;
@@ -969,11 +983,11 @@ void EmitTextDecorationPaths(const TextRun& run, const components::TextDecoratio
         line,        origin.style, origin.lines,           origin.thickness,
         originCount, automatic,    metrics.underlineWidth, DecorationOffset(line, metrics)};
     if (isVertical(run.writingMode)) {
-      const double central = (metrics.ascent + metrics.descent) * 0.5;
       if (run.onPath) {
-        EmitVerticalPathDecoration(run, band, central, deviceFromLocal, remainingWork, emit);
+        EmitVerticalPathDecoration(run, band, metrics.central, deviceFromLocal, remainingWork,
+                                   emit);
       } else {
-        EmitVerticalDecoration(run, band, central, deviceFromLocal, remainingWork, emit);
+        EmitVerticalDecoration(run, band, metrics.central, deviceFromLocal, remainingWork, emit);
       }
     } else if (rotated) {
       EmitRotatedDecoration(run, band, deviceFromLocal, remainingWork, emit);

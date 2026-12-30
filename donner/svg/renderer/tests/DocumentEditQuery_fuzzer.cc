@@ -34,6 +34,7 @@
 #include "donner/svg/DonnerController.h"
 #include "donner/svg/SVG.h"
 #include "donner/svg/renderer/RendererUtils.h"
+#include "donner/svg/source/SourceView.h"
 
 namespace donner::svg {
 namespace {
@@ -255,15 +256,20 @@ SVGElement CreateElement(SVGDocument& document, Choices& choices) {
 
 /// Replace the source of \p element by \p replacement. Releases \p element first, so that the edit
 /// can destroy it.
-void EditSource(SVGDocument& document, std::optional<SVGElement>& element,
+void EditSource(source::SourceView& view, std::optional<SVGElement>& element,
                 std::string_view replacement) {
   std::optional<SourceRange> range;
   if (const std::optional<xml::XMLNode> node = xml::XMLNode::TryCast(element->entityHandle())) {
     range = node->getNodeLocation();
   }
   element = std::nullopt;
-  if (range) {
-    (void)document.applySourceEdit({*range, replacement, document.sourceVersion()});
+  if (range && range->start.offset.has_value() && range->end.offset.has_value()) {
+    (void)view.applyEdit(source::SourceEdit{
+        .start = *range->start.offset,
+        .end = *range->end.offset,
+        .replacement = std::string(replacement),
+        .expectedVersion = view.sourceVersion(),
+    });
   }
 }
 
@@ -304,8 +310,8 @@ constexpr std::array<Query<SVGTextElement>, 5> kTextQueries = {
 /// A document under test and an element that may outlive its place in it.
 class EditSequence {
 public:
-  EditSequence(SVGDocument document, Choices& choices)
-      : document_(std::move(document)), choices_(choices) {}
+  EditSequence(source::SourceView view, Choices& choices)
+      : view_(std::move(view)), document_(view_.document()), choices_(choices) {}
 
   void step() {
     switch (choices_.below(8)) {
@@ -393,10 +399,10 @@ private:
     (void)document_.removeElement(*element);
   }
 
-  void deleteSource(std::optional<SVGElement>& element) { EditSource(document_, element, ""); }
+  void deleteSource(std::optional<SVGElement>& element) { EditSource(view_, element, ""); }
 
   void replaceSource(std::optional<SVGElement>& element) {
-    EditSource(document_, element, GenerateElement(choices_));
+    EditSource(view_, element, GenerateElement(choices_));
   }
 
   void move(std::optional<SVGElement>& element) { insert(*element); }
@@ -492,7 +498,8 @@ private:
     }
   }
 
-  SVGDocument document_;
+  source::SourceView view_;
+  SVGDocument& document_;
   Choices& choices_;
   std::optional<SVGElement> kept_;
 };
@@ -507,15 +514,15 @@ extern "C" int LLVMFuzzerInitialize(int* /*argc*/, char*** argv) {
 extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size) {
   Choices choices(std::span<const std::uint8_t>(data, size));
   ParseWarningSink warnings = ParseWarningSink::Disabled();
-  auto parsed = parser::SVGParser::ParseSVG(GenerateDocument(choices), warnings);
+  auto parsed = source::SourceView::Open(GenerateDocument(choices), warnings);
   if (parsed.hasError()) {
     std::abort();
   }
-  SVGDocument document = std::move(parsed.result());
-  document.setCanvasSize(20, 20);
-  PrepareFrame(document);
+  source::SourceView view = std::move(parsed.result());
+  view.document().setCanvasSize(20, 20);
+  PrepareFrame(view.document());
 
-  EditSequence sequence(std::move(document), choices);
+  EditSequence sequence(std::move(view), choices);
   for (std::size_t steps = 4 + choices.below(12); steps > 0; --steps) {
     sequence.step();
   }

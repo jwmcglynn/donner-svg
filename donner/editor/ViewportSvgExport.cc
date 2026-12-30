@@ -641,92 +641,44 @@ std::string SerializeOverlaySnapshotToSvg(const SelectionChromeSnapshot& snapsho
   return out;
 }
 
-Result<std::string, std::string> ExportViewportAsSvg(
-    const svg::SVGDocument& doc, const ViewportState& viewport, const Recti& renderPaneRect,
-    const ViewportExportOptions& options, const SelectionChromeSnapshot* overlaySnapshot) {
-  using ResultType = Result<std::string, std::string>;
+struct ExportGeometry {
+  Box2d exportBox;
+  std::string outputWidthText;
+  std::string outputHeightText;
+  std::string viewBoxWidthText;
+  std::string viewBoxHeightText;
+  std::string viewBoxValue;
+};
 
-  if (!doc.hasSourceStore()) {
-    return ResultType::Err("Viewport export requires a document with an XML source store.");
+std::optional<std::string> ValidateViewportExportSource(const svg::source::SourceView& view,
+                                                        const xml::XMLDocument& xmlDocument) {
+  if (const std::optional<ParseDiagnostic> stale = view.latestDiagnostic()) {
+    return "Viewport export requires a document whose source parses cleanly: " +
+           stale->reason.str() + ".";
   }
-
-  // Everything below derives from the parsed tree, so refuse while the tree is stale
-  // relative to the source rather than slicing current bytes with old ranges.
-  const xml::XMLDocument xmlDocument = doc.xmlDocument();
-  if (const std::optional<ParseDiagnostic> stale = xmlDocument.sourceDiagnostic()) {
-    return ResultType::Err("Viewport export requires a document whose source parses cleanly: " +
-                           stale->reason.str() + ".");
-  }
-
   // The parser expands entity references and does not keep the DOCTYPE declarations, so a body
   // carrying `&name;` would export with nothing to resolve it against. Refuse from what the
   // parser resolved rather than inspecting the prolog bytes.
   if (xmlDocument.declaresDoctypeInternalSubset()) {
-    return ResultType::Err(
-        "Viewport export cannot reproduce a DOCTYPE internal subset: the parser expands and drops "
-        "the declarations, so an exported body could reference an undeclared entity. Inline the "
-        "entity values and try again.");
+    return "Viewport export cannot reproduce a DOCTYPE internal subset: the parser expands and "
+           "drops the declarations, so an exported body could reference an undeclared entity. "
+           "Inline the entity values and try again.";
   }
-
-  const std::string_view source = doc.source();
-
   // Refuse `href`-suffixed attributes (`href`, `xlink:href`, `data-href`) whose decoded value
   // targets http://, https://, or file://. This is the whole check: CSS `url()` references in
   // `style` attributes or `<style>` elements are not inspected.
   const std::string externalReference = FindExternalReference(xmlDocument.root());
   if (!externalReference.empty()) {
-    return ResultType::Err(
-        "Viewport export cannot embed the external href reference: " + externalReference +
-        ". Inline or remove http://, https://, and file:// href/xlink:href references and try "
-        "again.");
+    return "Viewport export cannot embed the external href reference: " + externalReference +
+           ". Inline or remove http://, https://, and file:// href/xlink:href references and try "
+           "again.";
   }
+  return std::nullopt;
+}
 
-  const std::optional<xml::XMLNode> rootNode = FindRootSvgElement(xmlDocument);
-  if (!rootNode.has_value()) {
-    return ResultType::Err("Viewport export could not find the root <svg> element in the source.");
-  }
-  RootTag rootTag = DeriveRootTagFromTree(source, *rootNode);
-  if (!rootTag.locationsResolved) {
-    return ResultType::Err(
-        "Viewport export could not resolve the source locations of the root <svg> element.");
-  }
-  const std::string& injectedPrefix = rootTag.injectedPrefix;
-
-  // Id for the injected clip path and overlay group, uniquified in a single pass
-  // against ids already declared in the source so injected definitions never collide.
-  std::unordered_set<std::string> declaredIds = CollectDeclaredIds(xmlDocument.root());
-  const std::string clipPathId = UniqueInjectedId(declaredIds, kClipPathId);
-  const std::string overlayGroupId = UniqueInjectedId(declaredIds, kOverlayGroupId);
-
-  // Compute the document-space viewport rect from the screen-space pane rect.
-  // `ViewportState` is the single source of truth for crop and scale.
-  const Box2d paneScreenBox(Vector2d(static_cast<double>(renderPaneRect.topLeft.x),
-                                     static_cast<double>(renderPaneRect.topLeft.y)),
-                            Vector2d(static_cast<double>(renderPaneRect.bottomRight.x),
-                                     static_cast<double>(renderPaneRect.bottomRight.y)));
-  const Box2d documentViewportBox = viewport.screenToDocument(paneScreenBox);
-
-  svg::internal::PresentedRootSizeResult rootSize;
-  std::optional<Box2d> rootViewBox;
-  svg::PreserveAspectRatio rootAspectRatio = svg::PreserveAspectRatio::Default();
-  {
-    [[maybe_unused]] svg::DocumentReadAccess access = doc.readAccess();
-    const svg::SVGSVGElement root = doc.svgElement();
-    // The pane shows the presented viewport, so crop and scale against an animated one.
-    rootSize = svg::internal::PresentedRootSize(doc);
-    rootViewBox = svg::internal::PresentedRootViewBox(doc);
-    rootAspectRatio = svg::internal::PresentedRootPreserveAspectRatio(doc);
-    ReplaceAnimatedAspectRatio(rootTag.attributes, root.preserveAspectRatio(), rootAspectRatio);
-  }
-  // A `viewBox` with a zero size disables rendering, so the canvas has nothing to export.
-  if (HasZeroSize(rootViewBox)) {
-    return ResultType::Err(
-        "The SVG document shows nothing because the width or height of its viewBox is zero.");
-  }
-  const std::optional<Vector2d>& intrinsicSize = rootSize.sizePx;
-  const Box2d originalBounds =
-      OriginalBounds(rootViewBox, intrinsicSize, viewport.documentViewBox, documentViewportBox);
-
+Result<Box2d, std::string> IntersectExportBox(const Box2d& originalBounds,
+                                              const Box2d& documentViewportBox) {
+  using BoxResult = Result<Box2d, std::string>;
   Box2d exportBox = documentViewportBox;
   if (HasUsableBounds(originalBounds) && HasUsableBounds(documentViewportBox)) {
     exportBox.topLeft.x = std::max(originalBounds.topLeft.x, documentViewportBox.topLeft.x);
@@ -736,78 +688,82 @@ Result<std::string, std::string> ExportViewportAsSvg(
     exportBox.bottomRight.y =
         std::min(originalBounds.bottomRight.y, documentViewportBox.bottomRight.y);
     if (exportBox.width() <= 0.0 || exportBox.height() <= 0.0) {
-      return ResultType::Err("The visible viewport does not overlap the SVG document.");
+      return BoxResult::Err("The visible viewport does not overlap the SVG document.");
     }
   }
+  return BoxResult::Ok(exportBox);
+}
 
-  const double viewBoxMinX = exportBox.topLeft.x;
-  const double viewBoxMinY = exportBox.topLeft.y;
-  const double viewBoxWidth = exportBox.width();
-  const double viewBoxHeight = exportBox.height();
+Vector2d ComputeViewportExportScale(const std::optional<Vector2d>& intrinsicSize,
+                                    const Box2d& originalBounds,
+                                    const std::optional<Box2d>& rootViewBox,
+                                    const svg::PreserveAspectRatio& rootAspectRatio) {
+  if (!intrinsicSize || !HasUsableBounds(originalBounds)) {
+    return Vector2d(1.0, 1.0);
+  }
+  Vector2d outputScale = *intrinsicSize / originalBounds.size();
+  if (rootViewBox && rootAspectRatio.align != svg::PreserveAspectRatio::Align::None) {
+    const double uniformScale =
+        rootAspectRatio.meetOrSlice == svg::PreserveAspectRatio::MeetOrSlice::Meet
+            ? std::min(outputScale.x, outputScale.y)
+            : std::max(outputScale.x, outputScale.y);
+    return Vector2d(uniformScale, uniformScale);
+  }
+  return outputScale;
+}
 
-  // A cropped root must keep the source root's viewBox-to-viewport scale. Otherwise retaining
-  // preserveAspectRatio can introduce a new letterbox or slice offset around the smaller viewBox.
-  Vector2d outputScale(1.0, 1.0);
-  if (intrinsicSize && HasUsableBounds(originalBounds)) {
-    outputScale = *intrinsicSize / originalBounds.size();
-    if (rootViewBox && rootAspectRatio.align != svg::PreserveAspectRatio::Align::None) {
-      const double uniformScale =
-          rootAspectRatio.meetOrSlice == svg::PreserveAspectRatio::MeetOrSlice::Meet
-              ? std::min(outputScale.x, outputScale.y)
-              : std::max(outputScale.x, outputScale.y);
-      outputScale = Vector2d(uniformScale, uniformScale);
-    }
+bool IsPositiveFinitePair(double x, double y) {
+  return std::isfinite(x) && std::isfinite(y) && x > 0.0 && y > 0.0;
+}
+
+Result<ExportGeometry, std::string> ComputeViewportExportGeometry(
+    const Box2d& documentViewportBox, const Box2d& originalBounds,
+    const std::optional<Box2d>& rootViewBox, const std::optional<Vector2d>& intrinsicSize,
+    const svg::PreserveAspectRatio& rootAspectRatio) {
+  using GeomResult = Result<ExportGeometry, std::string>;
+  auto exportBoxResult = IntersectExportBox(originalBounds, documentViewportBox);
+  if (!exportBoxResult.isOk) {
+    return GeomResult::Err(std::move(exportBoxResult.error));
   }
-  if (!std::isfinite(outputScale.x) || !std::isfinite(outputScale.y) || outputScale.x <= 0.0 ||
-      outputScale.y <= 0.0) {
-    return ResultType::Err("The SVG dimensions cannot be represented for viewport export.");
+  const Box2d exportBox = exportBoxResult.value;
+  const Vector2d outputScale =
+      ComputeViewportExportScale(intrinsicSize, originalBounds, rootViewBox, rootAspectRatio);
+  if (!IsPositiveFinitePair(outputScale.x, outputScale.y)) {
+    return GeomResult::Err("The SVG dimensions cannot be represented for viewport export.");
   }
-  const bool entireDocumentVisible = exportBox.topLeft == originalBounds.topLeft &&
-                                     exportBox.bottomRight == originalBounds.bottomRight;
+  const bool useIntrinsicSize = intrinsicSize.has_value() &&
+                                exportBox.topLeft == originalBounds.topLeft &&
+                                exportBox.bottomRight == originalBounds.bottomRight;
   const double outputWidth =
-      entireDocumentVisible && intrinsicSize ? intrinsicSize->x : viewBoxWidth * outputScale.x;
+      useIntrinsicSize ? intrinsicSize->x : exportBox.width() * outputScale.x;
   const double outputHeight =
-      entireDocumentVisible && intrinsicSize ? intrinsicSize->y : viewBoxHeight * outputScale.y;
-  if (!std::isfinite(outputWidth) || !std::isfinite(outputHeight) || outputWidth <= 0.0 ||
-      outputHeight <= 0.0) {
-    return ResultType::Err("The viewport export dimensions are not finite and positive.");
+      useIntrinsicSize ? intrinsicSize->y : exportBox.height() * outputScale.y;
+  if (!IsPositiveFinitePair(outputWidth, outputHeight)) {
+    return GeomResult::Err("The viewport export dimensions are not finite and positive.");
   }
-  const std::string outputWidthText = FormatDimension(outputWidth);
-  const std::string outputHeightText = FormatDimension(outputHeight);
-  const std::string viewBoxWidthText = FormatDimension(viewBoxWidth);
-  const std::string viewBoxHeightText = FormatDimension(viewBoxHeight);
+  ExportGeometry geom;
+  geom.exportBox = exportBox;
+  geom.outputWidthText = FormatDimension(outputWidth);
+  geom.outputHeightText = FormatDimension(outputHeight);
+  geom.viewBoxWidthText = FormatDimension(exportBox.width());
+  geom.viewBoxHeightText = FormatDimension(exportBox.height());
+  geom.viewBoxValue = FormatNumber(exportBox.topLeft.x) + " " + FormatNumber(exportBox.topLeft.y) +
+                      " " + geom.viewBoxWidthText + " " + geom.viewBoxHeightText;
+  return GeomResult::Ok(std::move(geom));
+}
 
-  OverrideStylesheetRootSize(rootTag.attributes, rootSize, outputWidthText, outputHeightText);
-
-  const std::string viewBoxValue = FormatNumber(viewBoxMinX) + " " + FormatNumber(viewBoxMinY) +
-                                   " " + viewBoxWidthText + " " + viewBoxHeightText;
-
-  // Source document name for provenance metadata (no absolute local paths).
-  std::string sourceName = "untitled";
-  {
-    // The provenance metadata only needs a source document name. We do not
-    // have a filename here (export takes the document, not a path), so use the
-    // root element id when present, else "untitled". This keeps metadata free
-    // of absolute local paths.
-    for (const Attribute& attribute : rootTag.attributes) {
-      if (attribute.name == "id" && !attribute.value.empty()) {
-        sourceName = attribute.value;
-        break;
-      }
+std::string FindRootSourceName(const std::vector<Attribute>& attributes) {
+  for (const Attribute& attribute : attributes) {
+    if (attribute.name == "id" && !attribute.value.empty()) {
+      return attribute.value;
     }
   }
+  return "untitled";
+}
 
-  std::string output;
-  output.reserve(source.size() + 1024);
-
-  output += "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n";
-  output += "<!-- Generated by Donner SVG Editor & Engine; source: ";
-  output += EscapeXmlComment(sourceName);
-  output += "; viewBox: ";
-  output += EscapeXmlComment(viewBoxValue);
-  output += " -->\n";
-
-  // Root open tag: carry source root attributes, replacing viewBox/width/height.
+void AppendExportRootOpenTag(std::string& output, const RootTag& rootTag,
+                             std::string_view outputWidthText, std::string_view outputHeightText,
+                             std::string_view viewBoxValue) {
   output += "<" + rootTag.qualifiedName;
   bool wroteViewBox = false;
   bool wroteWidth = false;
@@ -817,52 +773,53 @@ Result<std::string, std::string> ExportViewportAsSvg(
       output += " viewBox=\"" + EscapeXmlAttributeValue(viewBoxValue) + "\"";
       wroteViewBox = true;
     } else if (attribute.name == "width") {
-      output += " width=\"" + outputWidthText + "\"";
+      output += " width=\"" + std::string(outputWidthText) + "\"";
       wroteWidth = true;
     } else if (attribute.name == "height") {
-      output += " height=\"" + outputHeightText + "\"";
+      output += " height=\"" + std::string(outputHeightText) + "\"";
       wroteHeight = true;
     } else {
       output += " " + attribute.name + "=\"" + EscapeXmlAttributeValue(attribute.value) + "\"";
     }
   }
   if (!wroteWidth) {
-    output += " width=\"" + outputWidthText + "\"";
+    output += " width=\"" + std::string(outputWidthText) + "\"";
   }
   if (!wroteHeight) {
-    output += " height=\"" + outputHeightText + "\"";
+    output += " height=\"" + std::string(outputHeightText) + "\"";
   }
   if (!wroteViewBox) {
     output += " viewBox=\"" + EscapeXmlAttributeValue(viewBoxValue) + "\"";
   }
   output += ">\n";
+}
 
-  // Defs: clip path covering the document-space viewport rect.
+void AppendExportBodyAndOverlays(std::string& output, std::string_view source,
+                                 const RootTag& rootTag, const ExportGeometry& geom,
+                                 std::string_view clipPathId, std::string_view overlayGroupId,
+                                 const ViewportExportOptions& options,
+                                 const SelectionChromeSnapshot* overlaySnapshot) {
+  const std::string& injectedPrefix = rootTag.injectedPrefix;
   output += "  <" + injectedPrefix + "defs><" + injectedPrefix + "clipPath id=\"";
   output += clipPathId;
-  output += "\"><" + injectedPrefix + "rect x=\"" + FormatNumber(viewBoxMinX) + "\" y=\"" +
-            FormatNumber(viewBoxMinY) + "\" width=\"" + viewBoxWidthText + "\" height=\"" +
-            viewBoxHeightText + "\"/></" + injectedPrefix + "clipPath></" + injectedPrefix +
-            "defs>\n";
+  output += "\"><" + injectedPrefix + "rect x=\"" + FormatNumber(geom.exportBox.topLeft.x) +
+            "\" y=\"" + FormatNumber(geom.exportBox.topLeft.y) + "\" width=\"" +
+            geom.viewBoxWidthText + "\" height=\"" + geom.viewBoxHeightText + "\"/></" +
+            injectedPrefix + "clipPath></" + injectedPrefix + "defs>\n";
 
-  // Optional covering background rect (non-transparent export).
   if (!options.transparentBackground) {
-    output += "  <" + injectedPrefix + "rect x=\"" + FormatNumber(viewBoxMinX) + "\" y=\"" +
-              FormatNumber(viewBoxMinY) + "\" width=\"" + viewBoxWidthText + "\" height=\"" +
-              viewBoxHeightText + "\" fill=\"#ffffff\"/>\n";
+    output += "  <" + injectedPrefix + "rect x=\"" + FormatNumber(geom.exportBox.topLeft.x) +
+              "\" y=\"" + FormatNumber(geom.exportBox.topLeft.y) + "\" width=\"" +
+              geom.viewBoxWidthText + "\" height=\"" + geom.viewBoxHeightText +
+              "\" fill=\"#ffffff\"/>\n";
   }
 
-  // Source stylesheets remain active in the exported SVG. Define the editor
-  // chrome rules before the imported content so Donner's stylesheet traversal
-  // applies them last, while the scoped selector and !important declarations
-  // also give them the intended precedence in standards-compliant browsers.
   if (options.includeSelectionOverlay && overlaySnapshot != nullptr) {
     output += "  ";
-    output += OverlayStylesheet(injectedPrefix, overlayGroupId);
+    output += OverlayStylesheet(injectedPrefix, std::string(overlayGroupId));
     output += "\n";
   }
 
-  // Document content: source children verbatim, wrapped in a clipped group.
   output += "  <" + injectedPrefix + "g clip-path=\"url(#";
   output += clipPathId;
   output += ")\">";
@@ -871,10 +828,6 @@ Result<std::string, std::string> ExportViewportAsSvg(
   }
   output += "</" + injectedPrefix + "g>\n";
 
-  // Optional editor overlay group. Populated from the captured selection-chrome
-  // snapshot when one is supplied; otherwise emitted empty (back-compat).
-  // Clipped to the same document-space viewport rect as the content so overlay
-  // chrome never spills outside the exported crop.
   if (options.includeSelectionOverlay) {
     output += "  <" + injectedPrefix + "g id=\"";
     output += overlayGroupId;
@@ -887,7 +840,80 @@ Result<std::string, std::string> ExportViewportAsSvg(
     }
     output += "</" + injectedPrefix + "g>\n";
   }
+}
 
+Result<std::string, std::string> ExportViewportAsSvg(
+    const svg::source::SourceView& view, const ViewportState& viewport, const Recti& renderPaneRect,
+    const ViewportExportOptions& options, const SelectionChromeSnapshot* overlaySnapshot) {
+  using ResultType = Result<std::string, std::string>;
+
+  const svg::SVGDocument& doc = view.document();
+  const xml::XMLDocument xmlDocument = doc.xmlDocument();
+  if (std::optional<std::string> validationError = ValidateViewportExportSource(view, xmlDocument);
+      validationError.has_value()) {
+    return ResultType::Err(std::move(*validationError));
+  }
+
+  const std::string_view source = view.sourceText();
+  const std::optional<xml::XMLNode> rootNode = FindRootSvgElement(xmlDocument);
+  if (!rootNode.has_value()) {
+    return ResultType::Err("Viewport export could not find the root <svg> element in the source.");
+  }
+  RootTag rootTag = DeriveRootTagFromTree(source, *rootNode);
+  if (!rootTag.locationsResolved) {
+    return ResultType::Err(
+        "Viewport export could not resolve the source locations of the root <svg> element.");
+  }
+
+  std::unordered_set<std::string> declaredIds = CollectDeclaredIds(xmlDocument.root());
+  const std::string clipPathId = UniqueInjectedId(declaredIds, kClipPathId);
+  const std::string overlayGroupId = UniqueInjectedId(declaredIds, kOverlayGroupId);
+
+  const Box2d paneScreenBox(Vector2d(static_cast<double>(renderPaneRect.topLeft.x),
+                                     static_cast<double>(renderPaneRect.topLeft.y)),
+                            Vector2d(static_cast<double>(renderPaneRect.bottomRight.x),
+                                     static_cast<double>(renderPaneRect.bottomRight.y)));
+  const Box2d documentViewportBox = viewport.screenToDocument(paneScreenBox);
+
+  svg::internal::PresentedRootSizeResult rootSize;
+  std::optional<Box2d> rootViewBox;
+  svg::PreserveAspectRatio rootAspectRatio = svg::PreserveAspectRatio::Default();
+  {
+    [[maybe_unused]] svg::DocumentReadAccess access = doc.readAccess();
+    const svg::SVGSVGElement root = doc.svgElement();
+    rootSize = svg::internal::PresentedRootSize(doc);
+    rootViewBox = svg::internal::PresentedRootViewBox(doc);
+    rootAspectRatio = svg::internal::PresentedRootPreserveAspectRatio(doc);
+    ReplaceAnimatedAspectRatio(rootTag.attributes, root.preserveAspectRatio(), rootAspectRatio);
+  }
+  if (HasZeroSize(rootViewBox)) {
+    return ResultType::Err(
+        "The SVG document shows nothing because the width or height of its viewBox is zero.");
+  }
+
+  const Box2d originalBounds =
+      OriginalBounds(rootViewBox, rootSize.sizePx, viewport.documentViewBox, documentViewportBox);
+  auto geomResult = ComputeViewportExportGeometry(documentViewportBox, originalBounds, rootViewBox,
+                                                  rootSize.sizePx, rootAspectRatio);
+  if (!geomResult.isOk) {
+    return ResultType::Err(std::move(geomResult.error));
+  }
+  const ExportGeometry& geom = geomResult.value;
+  OverrideStylesheetRootSize(rootTag.attributes, rootSize, geom.outputWidthText,
+                             geom.outputHeightText);
+
+  std::string output;
+  output.reserve(source.size() + 1024);
+  output += "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n";
+  output += "<!-- Generated by Donner SVG Editor & Engine; source: ";
+  output += EscapeXmlComment(FindRootSourceName(rootTag.attributes));
+  output += "; viewBox: ";
+  output += EscapeXmlComment(geom.viewBoxValue);
+  output += " -->\n";
+  AppendExportRootOpenTag(output, rootTag, geom.outputWidthText, geom.outputHeightText,
+                          geom.viewBoxValue);
+  AppendExportBodyAndOverlays(output, source, rootTag, geom, clipPathId, overlayGroupId, options,
+                              overlaySnapshot);
   output += "</" + rootTag.qualifiedName + ">\n";
 
   return ResultType::Ok(std::move(output));
