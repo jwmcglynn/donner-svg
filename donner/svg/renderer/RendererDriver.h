@@ -589,6 +589,9 @@ private:
   /// value means that it has no filter, or that preparing its filter failed and it must not be
   /// drawn.
   std::optional<std::size_t> preparedFilterStageCount(Entity entity) const;
+  /// \ref preparedFilterStageCount for an element that is about to be drawn. Calls
+  /// \ref recordLostContent if a limit refused its filter.
+  std::optional<std::size_t> filterStageCountToDraw(Entity entity);
   /// Extend \p bounds by the regions that the filters prepared for \p entity can fill with its
   /// paint.
   void addPreparedFilterRegions(Entity entity, const Transform2d& surfaceFromEntity,
@@ -715,6 +718,15 @@ private:
   /// Tells the renderer that a pattern cannot be placed, or that a text is not drawn, so a mask
   /// that lost it hides its content.
   void recordLostContent();
+
+  /// Calls \ref recordLostContent if a limit refused the content of a pattern, mask or marker, or
+  /// a filter.
+  /// @param refused Whether a limit refused it.
+  void recordRefusedContent(bool refused);
+  /// \ref recordRefusedContent for the pattern \p ref of \p instance, if the element would show it.
+  void recordRefusedPattern(Registry& registry,
+                            const components::RenderingInstanceComponent& instance,
+                            const components::PaintResolvedReference& ref);
   /// Surface-space bounds that a paint of an element can reach in a full draw of the frame.
   struct PaintBounds {
     Box2d box;      ///< The bounds.
