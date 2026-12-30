@@ -69,6 +69,7 @@ constexpr std::array kRootMembers = {
     Property<&GetAnimatedLength<Attribute::RootWidth>>("width"),
     Property<&GetAnimatedLength<Attribute::RootHeight>>("height"),
     Property<&GetViewBox>("viewBox"),
+    Method<&CreateSvgPoint, 0>("createSVGPoint"),
 };
 
 constexpr std::array kRegionMembers = {
@@ -169,6 +170,10 @@ constexpr std::array kViewBoxMembers = {
 
 constexpr std::array kGeometryMembers = {
     Property<&GetPathLength>("pathLength"),
+    Method<&GetPointAtLength, 1>("getPointAtLength"),
+    Method<&GetTotalLength, 0>("getTotalLength"),
+    Method<&IsPointInFill, 0>("isPointInFill"),
+    Method<&IsPointInStroke, 0>("isPointInStroke"),
 };
 
 constexpr std::array kGraphicsMembers = {

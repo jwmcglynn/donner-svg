@@ -8,9 +8,14 @@
 #include <optional>
 
 #include "donner/base/Box.h"
+#include "donner/base/DomError.h"
+#include "donner/base/Expected.h"
+#include "donner/base/Vector2.h"
 #include "donner/script/DomCall.h"
 #include "donner/script/DomObjects.h"
+#include "donner/svg/SVGGeometryElement.h"
 #include "donner/svg/SVGGraphicsElement.h"
+#include "donner/svg/SVGSVGElement.h"
 
 namespace donner::script {
 
@@ -437,6 +442,33 @@ JSValue GetRectEdge(DomCall& call) {
   return JS_NewFloat64(call.context(), kMin ? MinEdge(start, end) : MaxEdge(start, end));
 }
 
+std::optional<svg::SVGGeometryElement> ThisGeometryElement(DomCall& call) {
+  const std::optional<svg::SVGElement> element = call.thisElement();
+  const std::optional<svg::SVGGeometryElement> geometry =
+      element ? element->tryCast<svg::SVGGeometryElement>() : std::nullopt;
+  if (!geometry && element) {
+    JS_ThrowTypeError(call.context(), "Illegal invocation");
+  }
+  return geometry;
+}
+
+template <bool kStroke>
+JSValue IsPointInGeometry(DomCall& call) {
+  const std::optional<svg::SVGGeometryElement> geometry = ThisGeometryElement(call);
+  if (!geometry) {
+    return JS_EXCEPTION;
+  }
+  double x = 0.0;
+  double y = 0.0;
+  double z = 0.0;
+  double w = 1.0;
+  if (!ReadPointInit(call.context(), call.argument(0), x, y, z, w)) {
+    return JS_EXCEPTION;
+  }
+  const Vector2d point(x, y);
+  return call.result(kStroke ? geometry->isPointInStroke(point) : geometry->isPointInFill(point));
+}
+
 constexpr std::array kRectMembers = {
     Property<&GetRectEdge<RectEdge::Bottom>>("bottom"),
     Property<&GetRectEdge<RectEdge::Left>>("left"),
@@ -459,6 +491,48 @@ JSValue GetBBox(DomCall& call) {
   }
   const Box2d box = graphics->getBBox(options);
   return MakeDomRect(call.context(), box.topLeft.x, box.topLeft.y, box.size().x, box.size().y);
+}
+
+JSValue GetTotalLength(DomCall& call) {
+  const std::optional<svg::SVGGeometryElement> geometry = ThisGeometryElement(call);
+  if (!geometry) {
+    return JS_EXCEPTION;
+  }
+  return JS_NewFloat64(call.context(), geometry->computedPathLength());
+}
+
+JSValue GetPointAtLength(DomCall& call) {
+  const std::optional<svg::SVGGeometryElement> geometry = ThisGeometryElement(call);
+  if (!geometry) {
+    return JS_EXCEPTION;
+  }
+  double distance = 0.0;
+  if (JS_ToFloat64(call.context(), &distance, call.argument(0)) < 0) {
+    return JS_EXCEPTION;
+  }
+  const Expected<Vector2d, DomError> point = geometry->getPointAtLength(distance);
+  if (!point.has_value()) {
+    return call.fail(point.error());
+  }
+  return MakeDomPoint(call.context(), point->x, point->y);
+}
+
+JSValue IsPointInFill(DomCall& call) {
+  return IsPointInGeometry<false>(call);
+}
+
+JSValue IsPointInStroke(DomCall& call) {
+  return IsPointInGeometry<true>(call);
+}
+
+JSValue CreateSvgPoint(DomCall& call) {
+  const std::optional<svg::SVGElement> element = call.thisElement();
+  const std::optional<svg::SVGSVGElement> svg =
+      element ? element->tryCast<svg::SVGSVGElement>() : std::nullopt;
+  if (!svg) {
+    return element ? JS_ThrowTypeError(call.context(), "Illegal invocation") : JS_EXCEPTION;
+  }
+  return MakeDomPoint(call.context(), 0.0, 0.0);
 }
 
 void AddGeometryFunctions(ClassBuilder& builder) {

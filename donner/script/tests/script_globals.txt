@@ -1250,6 +1250,10 @@ global.SVGGraphicsElement.prototype:
   getScreenCTM
 global.SVGGeometryElement.prototype:
   constructor
+  getPointAtLength
+  getTotalLength
+  isPointInFill
+  isPointInStroke
   pathLength
 global.SVGTextContentElement.prototype:
   constructor
@@ -1507,6 +1511,7 @@ global.SVGRectElement.prototype:
   y
 global.SVGSVGElement.prototype:
   constructor
+  createSVGPoint
   height
   viewBox
   width
