@@ -3,10 +3,12 @@
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <array>
 #include <initializer_list>
 #include <limits>
 #include <map>
+#include <optional>
 #include <set>
 #include <sstream>
 #include <string>
@@ -15,6 +17,7 @@
 #include <utility>
 #include <vector>
 
+#include "donner/base/StringUtils.h"
 #include "donner/base/tests/BaseTestUtils.h"
 #include "donner/base/tests/ParseResultTestUtils.h"
 #include "donner/css/CSS.h"
@@ -4696,6 +4699,93 @@ TEST(PropertyRegistry, FilterParsing) {
     css::Declaration declaration = css::CSS::ParseStyleAttribute("filter: drop-shadow(1px)").at(0);
     EXPECT_THAT(registry.parseProperty(declaration, Specificity()),
                 ParseErrorIs("Expected offset-y for drop-shadow"));
+  }
+}
+
+TEST(PropertyRegistry, SystemColorsInColorProperties) {
+  // Every system color of CSS Color 4 and every deprecated one, in the spelling of the spec.
+  for (const std::string_view name : {"AccentColor",
+                                      "AccentColorText",
+                                      "ActiveText",
+                                      "ButtonBorder",
+                                      "ButtonFace",
+                                      "ButtonText",
+                                      "Canvas",
+                                      "CanvasText",
+                                      "Field",
+                                      "FieldText",
+                                      "GrayText",
+                                      "Highlight",
+                                      "HighlightText",
+                                      "LinkText",
+                                      "Mark",
+                                      "MarkText",
+                                      "SelectedItem",
+                                      "SelectedItemText",
+                                      "VisitedText",
+                                      "ActiveBorder",
+                                      "ActiveCaption",
+                                      "AppWorkspace",
+                                      "Background",
+                                      "ButtonHighlight",
+                                      "ButtonShadow",
+                                      "CaptionText",
+                                      "InactiveBorder",
+                                      "InactiveCaption",
+                                      "InactiveCaptionText",
+                                      "InfoBackground",
+                                      "InfoText",
+                                      "Menu",
+                                      "MenuText",
+                                      "Scrollbar",
+                                      "ThreeDDarkShadow",
+                                      "ThreeDFace",
+                                      "ThreeDHighlight",
+                                      "ThreeDLightShadow",
+                                      "ThreeDShadow",
+                                      "Window",
+                                      "WindowFrame",
+                                      "WindowText"}) {
+    const std::string lower = StringUtils::ToLowerAscii(name);
+    std::string upper(name);
+    std::transform(upper.begin(), upper.end(), upper.begin(), [](char ch) {
+      return ch >= 'a' && ch <= 'z' ? static_cast<char>(ch - 32) : ch;
+    });
+    const std::optional<Color> color = Color::ByName(lower);
+    if (!color) {
+      ADD_FAILURE() << name << " is not a color";
+      continue;
+    }
+
+    for (const std::string& spelling : {std::string(name), lower, upper}) {
+      SCOPED_TRACE(spelling);
+      PropertyRegistry style;
+      style.parseStyle("fill: " + spelling + "; stroke: " + spelling + "; stop-color: " + spelling +
+                       "; flood-color: " + spelling + "; filter: drop-shadow(1px 2px 3px " +
+                       spelling + ")");
+      PropertyRegistry attributes;
+      for (const std::string_view property : {"fill", "stroke", "stop-color", "flood-color"}) {
+        EXPECT_THAT(attributes.parsePresentationAttribute(property, spelling), ParseResultIs(true))
+            << property;
+      }
+      EXPECT_THAT(attributes.parsePresentationAttribute(
+                      "filter", "drop-shadow(1px 2px 3px " + spelling + ")"),
+                  ParseResultIs(true));
+
+      for (const PropertyRegistry* registry : {&style, &attributes}) {
+        SCOPED_TRACE(registry == &style ? "style" : "presentation attributes");
+        const auto isSolidColor = Optional(PaintServer(PaintServer::Solid(*color)));
+        EXPECT_THAT(registry->fill.get(), isSolidColor);
+        EXPECT_THAT(registry->stroke.get(), isSolidColor);
+        EXPECT_THAT(registry->stopColor.get(), Optional(*color));
+        EXPECT_THAT(registry->floodColor.get(), Optional(*color));
+        ASSERT_TRUE(registry->filter.isSpecified());
+        EXPECT_THAT(*registry->filter.getStoredValue(),
+                    testing::ElementsAre(FilterDropShadowIs(
+                        Lengthd(1, Lengthd::Unit::Px), Lengthd(2, Lengthd::Unit::Px),
+                        Lengthd(3, Lengthd::Unit::Px), *color)));
+      }
+    }
   }
 }
 

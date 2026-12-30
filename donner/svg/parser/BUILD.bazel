@@ -26,6 +26,7 @@ donner_cc_library(
         "//donner/base:threading_config",
         "//donner/base/encoding:decompress",
         "//donner/base/xml",
+        "//donner/script:document_scripts",
         "//donner/svg:svg_core",
         "//donner/svg/components/resources:resource_manager_context",
         "//donner/svg/components/text:text_content_projection",
@@ -53,6 +54,7 @@ donner_cc_library(
     hdrs = ["SVGParser.h"],
     deps = [
         "//donner/base/parser",
+        "//donner/script:script_limits",
         "//donner/svg:svg_core",
     ],
 )

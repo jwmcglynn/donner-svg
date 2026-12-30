@@ -380,6 +380,23 @@ inline const components::FilterNode* FilterFirstInputNode(const components::Filt
   return &graph.nodes[index - 1];
 }
 
+/// Whether the node at \p index is an feConvolveMatrix that can repeat an edge pixel of its input
+/// at any distance: `edgeMode="duplicate"` with an own primitive subregion, over a result that an
+/// earlier subregion bounds. Without an own subregion the output ends where the input ends, so the
+/// repeated pixel lies within the reach of the kernel. Without an earlier subregion the input
+/// covers the filter region, and the output with it.
+/// @param graph Filter graph. @param index Position of the node in the graph.
+inline bool ConvolveRepeatsADistantEdge(const components::FilterGraph& graph, size_t index) {
+  using ConvolveMatrix = components::filter_primitive::ConvolveMatrix;
+  const auto hasOwnRegion = [](const components::FilterNode& node) {
+    return node.hasExplicitRegion() || node.hasAnimatedRegion();
+  };
+  const auto* convolve = std::get_if<ConvolveMatrix>(&graph.nodes[index].primitive);
+  return convolve != nullptr && convolve->edgeMode == ConvolveMatrix::EdgeMode::Duplicate &&
+         hasOwnRegion(graph.nodes[index]) && FilterFirstInputNode(graph, index) != nullptr &&
+         std::any_of(graph.nodes.begin(), graph.nodes.begin() + index, hasOwnRegion);
+}
+
 /// Device pixels per filter user unit along each axis.
 /// @param deviceFromFilter Filter user space to device pixels.
 inline Vector2d FilterDeviceAxisScale(const Transform2d& deviceFromFilter) {
@@ -799,6 +816,9 @@ inline FilterInputMargin ComputeFilterSamplingReach(const components::FilterGrap
     if (std::holds_alternative<components::filter_primitive::Tile>(graph.nodes[index].primitive)) {
       builder.addTile(FilterFirstInputNode(graph, index));
       continue;
+    }
+    if (ConvolveRepeatsADistantEdge(graph, index)) {
+      builder.margin.wholeRegion = true;
     }
     std::visit([&](const auto& primitive) { builder.add(primitive); },
                graph.nodes[index].primitive);

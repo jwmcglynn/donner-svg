@@ -60,8 +60,11 @@ Reducing the raw totals is useful, but correctness and classification are the ac
   Obsolete writing-mode values and `glyph-orientation-vertical` receive only compatibility aliasing
   explicitly required by SVG 2 and CSS Writing Modes, not independent legacy behavior.
 - Implementing the at-risk `vector-effect` values `non-scaling-size`, `non-rotation`, or
-  `fixed-position`. They parse as typed values but currently render with `none` behavior; a separate
-  interoperability case is required before implementing their rendering semantics.
+  `fixed-position`. They parse as typed values and are pinned to render identically to `none` by
+  `RendererRegressionTests.VectorEffectAtRiskValuesRenderIdenticallyToNone` in
+  `//donner/svg/renderer/tests:renderer_regression_tests` (default TinySkia, `_text_full`, and
+  `_geode` variants); a separate interoperability case is required before implementing their
+  rendering semantics.
 - Promising exact pixels for advisory rendering hints where the specification intentionally allows
   implementation choice. The selected policies and their testable effects will be documented.
 - Adding unrestricted network access for any resource.

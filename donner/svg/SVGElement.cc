@@ -923,15 +923,9 @@ bool IsSameOrDescendant(EntityHandle candidate, EntityHandle maybeAncestor) {
   if (candidate.entity() == maybeAncestor.entity()) {
     return true;
   }
-  const Registry& registry = *candidate.registry();
-  for (Entity cursor = candidate.get<donner::components::TreeComponent>().parent();
-       cursor != entt::null;
-       cursor = registry.get<donner::components::TreeComponent>(cursor).parent()) {
-    if (cursor == maybeAncestor.entity()) {
-      return true;
-    }
-  }
-  return false;
+  return maybeAncestor.get<donner::components::TreeComponent>().firstChild() != entt::null &&
+         donner::components::StepsUpToAncestor(*candidate.registry(), candidate.entity(),
+                                               maybeAncestor.entity());
 }
 
 std::optional<DomError> ValidateChildReference(const SVGElement& parent,
