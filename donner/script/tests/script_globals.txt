@@ -35,7 +35,83 @@ global:
   ReferenceError
   Reflect
   RegExp
+  SVGAElement
+  SVGAnimateElement
+  SVGAnimateMotionElement
+  SVGAnimateTransformElement
+  SVGAnimatedLength
+  SVGAnimatedNumber
+  SVGAnimatedRect
+  SVGAnimatedString
+  SVGAnimationElement
+  SVGCircleElement
+  SVGClipPathElement
+  SVGComponentTransferFunctionElement
+  SVGDefsElement
+  SVGDescElement
   SVGElement
+  SVGEllipseElement
+  SVGFEBlendElement
+  SVGFEColorMatrixElement
+  SVGFEComponentTransferElement
+  SVGFECompositeElement
+  SVGFEConvolveMatrixElement
+  SVGFEDiffuseLightingElement
+  SVGFEDisplacementMapElement
+  SVGFEDistantLightElement
+  SVGFEDropShadowElement
+  SVGFEFloodElement
+  SVGFEFuncAElement
+  SVGFEFuncBElement
+  SVGFEFuncGElement
+  SVGFEFuncRElement
+  SVGFEGaussianBlurElement
+  SVGFEImageElement
+  SVGFEMergeElement
+  SVGFEMergeNodeElement
+  SVGFEMorphologyElement
+  SVGFEOffsetElement
+  SVGFEPointLightElement
+  SVGFESpecularLightingElement
+  SVGFESpotLightElement
+  SVGFETileElement
+  SVGFETurbulenceElement
+  SVGFilterElement
+  SVGForeignObjectElement
+  SVGGElement
+  SVGGeometryElement
+  SVGGradientElement
+  SVGGraphicsElement
+  SVGImageElement
+  SVGLength
+  SVGLineElement
+  SVGLinearGradientElement
+  SVGMPathElement
+  SVGMarkerElement
+  SVGMaskElement
+  SVGMetadataElement
+  SVGPathElement
+  SVGPatternElement
+  SVGPolygonElement
+  SVGPolylineElement
+  SVGRadialGradientElement
+  SVGRect
+  SVGRectElement
+  SVGSVGElement
+  SVGScriptElement
+  SVGSetElement
+  SVGStopElement
+  SVGStyleElement
+  SVGSwitchElement
+  SVGSymbolElement
+  SVGTSpanElement
+  SVGTextContentElement
+  SVGTextElement
+  SVGTextPathElement
+  SVGTextPositioningElement
+  SVGTitleElement
+  SVGUseElement
+  SVGViewElement
   Set
   String
   SuppressedError
@@ -323,6 +399,21 @@ global.DOMException:
 global.document:
 global.performance:
   now
+global.SVGLength:
+  SVG_LENGTHTYPE_CM
+  SVG_LENGTHTYPE_EMS
+  SVG_LENGTHTYPE_EXS
+  SVG_LENGTHTYPE_IN
+  SVG_LENGTHTYPE_MM
+  SVG_LENGTHTYPE_NUMBER
+  SVG_LENGTHTYPE_PC
+  SVG_LENGTHTYPE_PERCENTAGE
+  SVG_LENGTHTYPE_PT
+  SVG_LENGTHTYPE_PX
+  SVG_LENGTHTYPE_UNKNOWN
+  length
+  name
+  prototype
 global.[[Prototype]]:
   __defineGetter__
   __defineSetter__
@@ -338,8 +429,6 @@ global.[[Prototype]]:
   valueOf
 element.[[Prototype]]:
   constructor
-  ownerSVGElement
-  viewportElement
 classList.[[Prototype]]:
   add
   constructor
@@ -995,6 +1084,11 @@ global.Element.prototype:
   tagName
   textContent
   toggleAttribute
+global.SVGElement.prototype:
+  className
+  constructor
+  ownerSVGElement
+  viewportElement
 global.Document.prototype:
   constructor
   createElementNS
@@ -1042,6 +1136,331 @@ global.WheelEvent.prototype:
 global.FocusEvent.prototype:
   constructor
   relatedTarget
+global.SVGAnimatedString.prototype:
+  animVal
+  baseVal
+  constructor
+global.SVGAnimatedNumber.prototype:
+  animVal
+  baseVal
+  constructor
+global.SVGAnimatedRect.prototype:
+  animVal
+  baseVal
+  constructor
+global.SVGRect.prototype:
+  constructor
+  height
+  width
+  x
+  y
+global.SVGAnimatedLength.prototype:
+  animVal
+  baseVal
+  constructor
+global.SVGLength.prototype:
+  SVG_LENGTHTYPE_CM
+  SVG_LENGTHTYPE_EMS
+  SVG_LENGTHTYPE_EXS
+  SVG_LENGTHTYPE_IN
+  SVG_LENGTHTYPE_MM
+  SVG_LENGTHTYPE_NUMBER
+  SVG_LENGTHTYPE_PC
+  SVG_LENGTHTYPE_PERCENTAGE
+  SVG_LENGTHTYPE_PT
+  SVG_LENGTHTYPE_PX
+  SVG_LENGTHTYPE_UNKNOWN
+  constructor
+  convertToSpecifiedUnits
+  newValueSpecifiedUnits
+  unitType
+  value
+  valueAsString
+  valueInSpecifiedUnits
+global.SVGGraphicsElement.prototype:
+  constructor
+global.SVGGeometryElement.prototype:
+  constructor
+  pathLength
+global.SVGTextContentElement.prototype:
+  constructor
+  textLength
+global.SVGTextPositioningElement.prototype:
+  constructor
+global.SVGGradientElement.prototype:
+  constructor
+  href
+global.SVGAnimationElement.prototype:
+  constructor
+global.SVGComponentTransferFunctionElement.prototype:
+  constructor
+global.SVGAElement.prototype:
+  constructor
+  href
+  target
+global.SVGAnimateElement.prototype:
+  constructor
+global.SVGAnimateMotionElement.prototype:
+  constructor
+global.SVGAnimateTransformElement.prototype:
+  constructor
+global.SVGCircleElement.prototype:
+  constructor
+  cx
+  cy
+  r
+global.SVGClipPathElement.prototype:
+  constructor
+global.SVGDefsElement.prototype:
+  constructor
+global.SVGDescElement.prototype:
+  constructor
+global.SVGEllipseElement.prototype:
+  constructor
+  cx
+  cy
+  rx
+  ry
+global.SVGFEBlendElement.prototype:
+  constructor
+  height
+  width
+  x
+  y
+global.SVGFEColorMatrixElement.prototype:
+  constructor
+  height
+  width
+  x
+  y
+global.SVGFEComponentTransferElement.prototype:
+  constructor
+  height
+  width
+  x
+  y
+global.SVGFECompositeElement.prototype:
+  constructor
+  height
+  width
+  x
+  y
+global.SVGFEConvolveMatrixElement.prototype:
+  constructor
+  height
+  width
+  x
+  y
+global.SVGFEDiffuseLightingElement.prototype:
+  constructor
+  height
+  width
+  x
+  y
+global.SVGFEDisplacementMapElement.prototype:
+  constructor
+  height
+  width
+  x
+  y
+global.SVGFEDistantLightElement.prototype:
+  constructor
+global.SVGFEDropShadowElement.prototype:
+  constructor
+  height
+  width
+  x
+  y
+global.SVGFEFloodElement.prototype:
+  constructor
+  height
+  width
+  x
+  y
+global.SVGFEFuncAElement.prototype:
+  constructor
+global.SVGFEFuncBElement.prototype:
+  constructor
+global.SVGFEFuncGElement.prototype:
+  constructor
+global.SVGFEFuncRElement.prototype:
+  constructor
+global.SVGFEGaussianBlurElement.prototype:
+  constructor
+  height
+  width
+  x
+  y
+global.SVGFEImageElement.prototype:
+  constructor
+  height
+  href
+  width
+  x
+  y
+global.SVGFEMergeElement.prototype:
+  constructor
+  height
+  width
+  x
+  y
+global.SVGFEMergeNodeElement.prototype:
+  constructor
+global.SVGFEMorphologyElement.prototype:
+  constructor
+  height
+  width
+  x
+  y
+global.SVGFEOffsetElement.prototype:
+  constructor
+  height
+  width
+  x
+  y
+global.SVGFEPointLightElement.prototype:
+  constructor
+global.SVGFESpecularLightingElement.prototype:
+  constructor
+  height
+  width
+  x
+  y
+global.SVGFESpotLightElement.prototype:
+  constructor
+global.SVGFETileElement.prototype:
+  constructor
+  height
+  width
+  x
+  y
+global.SVGFETurbulenceElement.prototype:
+  constructor
+  height
+  width
+  x
+  y
+global.SVGFilterElement.prototype:
+  constructor
+  height
+  href
+  width
+  x
+  y
+global.SVGForeignObjectElement.prototype:
+  constructor
+  height
+  width
+  x
+  y
+global.SVGGElement.prototype:
+  constructor
+global.SVGImageElement.prototype:
+  constructor
+  height
+  href
+  width
+  x
+  y
+global.SVGLineElement.prototype:
+  constructor
+  x1
+  x2
+  y1
+  y2
+global.SVGLinearGradientElement.prototype:
+  constructor
+  x1
+  x2
+  y1
+  y2
+global.SVGMPathElement.prototype:
+  constructor
+  href
+global.SVGMarkerElement.prototype:
+  constructor
+  markerHeight
+  markerWidth
+  refX
+  refY
+  viewBox
+global.SVGMaskElement.prototype:
+  constructor
+  height
+  width
+  x
+  y
+global.SVGMetadataElement.prototype:
+  constructor
+global.SVGPathElement.prototype:
+  constructor
+global.SVGPatternElement.prototype:
+  constructor
+  height
+  href
+  viewBox
+  width
+  x
+  y
+global.SVGPolygonElement.prototype:
+  constructor
+global.SVGPolylineElement.prototype:
+  constructor
+global.SVGRadialGradientElement.prototype:
+  constructor
+  cx
+  cy
+  fr
+  fx
+  fy
+  r
+global.SVGRectElement.prototype:
+  constructor
+  height
+  rx
+  ry
+  width
+  x
+  y
+global.SVGSVGElement.prototype:
+  constructor
+  height
+  viewBox
+  width
+  x
+  y
+global.SVGScriptElement.prototype:
+  constructor
+  href
+global.SVGSetElement.prototype:
+  constructor
+global.SVGStopElement.prototype:
+  constructor
+global.SVGStyleElement.prototype:
+  constructor
+global.SVGSwitchElement.prototype:
+  constructor
+global.SVGSymbolElement.prototype:
+  constructor
+  viewBox
+global.SVGTSpanElement.prototype:
+  constructor
+global.SVGTextPathElement.prototype:
+  constructor
+  href
+  startOffset
+global.SVGTitleElement.prototype:
+  constructor
+global.SVGUseElement.prototype:
+  constructor
+  height
+  href
+  width
+  x
+  y
+global.SVGViewElement.prototype:
+  constructor
+  viewBox
 generator.[[Prototype]].[[Prototype]]:
   Symbol(Symbol.toStringTag)
   constructor
