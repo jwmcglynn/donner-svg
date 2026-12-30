@@ -1284,7 +1284,7 @@ TEST(GeodeAdoptedRuntimeDeviceSource, EditorWarmupSeedsCanvasAndHeadlessPipeline
   const std::string afterWarmup = recording.serialize();
   EXPECT_THAT(afterWarmup, testing::HasSubstr("createComputePipeline "))
       << "editor warmup must precompile filter compute pipelines ahead of use";
-  (void)context->filterEngine();
+  EXPECT_THAT(context->filterEngine().hasAllProgramsForTesting(), IsTrue());
   EXPECT_THAT(recording.serialize(), Eq(afterWarmup))
       << "first filterEngine() access after editor warmup must reuse the precompiled engine";
   context->buildOnDemandPipelinesAheadOfUse();
@@ -1436,7 +1436,7 @@ TEST(GeodeAdoptedRuntimeDeviceSource, ContradictoryVulkanFlagNormalizesFailClose
   EXPECT_THAT(device->requiresChunkBoundaryFilterSync(), IsTrue());
 }
 
-TEST(GeodeAdoptedRuntimeDeviceSource, FilterEngineIsBuiltLazilyOnFirstAccess) {
+TEST(GeodeAdoptedRuntimeDeviceSource, FilterProgramsAreBuiltLazilyAndOnce) {
   auto source = std::make_shared<RecordingDeviceSource>();
   auto context = CreateRecordedWarmupContext(source, gpu::TextureFormat::RGBA8Unorm);
   ASSERT_THAT(context, NotNull());
@@ -1446,14 +1446,20 @@ TEST(GeodeAdoptedRuntimeDeviceSource, FilterEngineIsBuiltLazilyOnFirstAccess) {
       << "context creation must not eagerly compile filter compute pipelines";
 
   GeodeFilterEngine& first = context->filterEngine();
-  const std::string afterFirst = recording.serialize();
-  EXPECT_THAT(afterFirst, testing::HasSubstr("createComputePipeline "))
-      << "first filterEngine() call must compile filter compute pipelines";
+  EXPECT_THAT(recording.serialize(), testing::Not(testing::HasSubstr("createComputePipeline ")))
+      << "the engine must not compile a program before something needs it";
+  EXPECT_THAT(first.hasAllProgramsForTesting(), IsFalse());
+
+  first.buildAllPrograms();
+  EXPECT_THAT(first.hasAllProgramsForTesting(), IsTrue());
+  const std::string afterBuild = recording.serialize();
+  EXPECT_THAT(afterBuild, testing::HasSubstr("createComputePipeline "));
 
   GeodeFilterEngine& second = context->filterEngine();
   EXPECT_EQ(&second, &first);
-  EXPECT_THAT(recording.serialize(), Eq(afterFirst))
-      << "subsequent filterEngine() calls must reuse the cached instance";
+  second.buildAllPrograms();
+  EXPECT_THAT(context->buildFilterEngineStep(), IsFalse());
+  EXPECT_THAT(recording.serialize(), Eq(afterBuild)) << "no program may be built twice";
 }
 
 /// The complete engine has the program of every filter shader family a production library links. A
@@ -1472,7 +1478,7 @@ TEST(GeodeAdoptedRuntimeDeviceSource, FilterEngineHasAProgramForEveryFilterShade
   auto context = CreateRecordedWarmupContext(std::make_shared<RecordingDeviceSource>(),
                                              gpu::TextureFormat::RGBA8Unorm);
   ASSERT_THAT(context, NotNull());
-  (void)context->filterEngine();
+  context->filterEngine().buildAllPrograms();
 
   // The runtime creates a pipeline last, once the rest of its program is valid, and a program that
   // is dropped destroys its pipeline.
@@ -1506,8 +1512,9 @@ TEST(GeodeAdoptedRuntimeDeviceSource, FilterEngineIfBuiltNeverBuildsTheEngine) {
   EXPECT_EQ(context->filterEngineIfBuilt(), &engine);
 }
 
-/// Threads that race for the first access get one complete engine, while another thread keeps
-/// asking for it the way a texture release does. ThreadSanitizer checks the publication.
+/// Threads that race for the first access get one engine and build each program once, while another
+/// thread keeps asking for the engine the way a texture release does. ThreadSanitizer checks the
+/// publication.
 TEST(GeodeAdoptedRuntimeDeviceSource, RacingFirstAccessesBuildOneFilterEngine) {
   constexpr int kBuilders = 4;
   auto context = CreateRecordedWarmupContext(std::make_shared<RecordingDeviceSource>(),
@@ -1516,7 +1523,7 @@ TEST(GeodeAdoptedRuntimeDeviceSource, RacingFirstAccessesBuildOneFilterEngine) {
                                                gpu::TextureFormat::RGBA8Unorm);
   ASSERT_THAT(context, NotNull());
   ASSERT_THAT(reference, NotNull());
-  (void)reference->filterEngine();
+  reference->filterEngine().buildAllPrograms();
 
   std::latch start(kBuilders + 1);
   std::array<GeodeFilterEngine*, kBuilders> built = {};
@@ -1526,6 +1533,7 @@ TEST(GeodeAdoptedRuntimeDeviceSource, RacingFirstAccessesBuildOneFilterEngine) {
     threads.emplace_back([&, i] {
       start.arrive_and_wait();
       built[i] = &context->filterEngine();
+      built[i]->buildAllPrograms();
     });
   }
   threads.emplace_back([&] {

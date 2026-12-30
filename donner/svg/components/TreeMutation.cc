@@ -48,18 +48,6 @@ Entity ParentOf(EntityHandle handle) {
   return handle.get<donner::components::TreeComponent>().parent();
 }
 
-bool IsAncestorOf(EntityHandle ancestor, EntityHandle node) {
-  Registry& registry = *ancestor.registry();
-  for (Entity cursor = ParentOf(node); cursor != entt::null;
-       cursor = registry.get<donner::components::TreeComponent>(cursor).parent()) {
-    if (cursor == ancestor.entity()) {
-      return true;
-    }
-  }
-
-  return false;
-}
-
 void CheckCanInsert(EntityHandle parent, EntityHandle newNode) {
   CheckValid(parent, "parent is invalid");
   CheckValid(newNode, "newNode is invalid");
@@ -67,7 +55,8 @@ void CheckCanInsert(EntityHandle parent, EntityHandle newNode) {
   UTILS_RELEASE_ASSERT_MSG(parent.entity() != newNode.entity(),
                            "Cannot insert an entity as a child of itself");
   if (newNode.get<donner::components::TreeComponent>().firstChild() != entt::null) {
-    UTILS_RELEASE_ASSERT_MSG(!IsAncestorOf(newNode, parent),
+    UTILS_RELEASE_ASSERT_MSG(!donner::components::StepsUpToAncestor(
+                                 *parent.registry(), parent.entity(), newNode.entity()),
                              "Cannot insert an ancestor as a child of its descendant");
   }
 }

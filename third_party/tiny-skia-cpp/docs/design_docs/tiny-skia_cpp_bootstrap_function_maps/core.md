@@ -274,7 +274,7 @@ Legend: `☐` Not started, `🧩` Stub only, `🟡` Implemented/tested (Rust com
 | `PixmapRef::pixels` | `PixmapRef::pixels` | 🟢 | Line-by-line audited: immutable pixel reinterpret view |
 | `PixmapMut` APIs | `PixmapMut` APIs | 🟢 | Line-by-line audited: mutable borrowed view shape mapped for Rust parity |
 | `SubPixmapMut` struct | `SubPixmapMut` struct | 🟢 | Line-by-line audited: stride + data pointer scaffold mapped for pipeline integration. C++ additionally aligns the view (`MutableSubPixmapView`) and `PixmapView` to 32 bytes for the pipeline stages. Covered by `tiny_skia_pipeline_state_tests` |
-| `Pixmap::fill` | `Pixmap::fill` | 🟢 | Line-by-line audited: premultiply once and broadcast fill across full pixmap storage |
+| `Pixmap::fill` | `Pixmap::fill` | 🟢 | Line-by-line audited: premultiply once and broadcast fill across full pixmap storage. An empty pixmap stays empty, and no null pointer is passed to a memory function (`//donner/svg/renderer/tests:tiny_skia_pixmap_tests` in Donner, also with `--config=ubsan`) |
 | `Pixmap::take_demultiplied` | `Pixmap::takeDemultiplied` | 🟢 | Line-by-line audited: per-pixel demultiply conversion before ownership move-out |
 | `Pixmap::clone_rect` | `Pixmap::cloneRect` | 🟢 | Line-by-line audited: contained-rect check + row-wise copy into new pixmap |
 | `PixmapRef::clone_rect` | `PixmapRef::cloneRect` | 🟢 | Line-by-line audited: borrowed-view rect clone path mirrors Rust ownership semantics |
