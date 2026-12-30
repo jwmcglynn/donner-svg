@@ -46,7 +46,7 @@ public:
    *
    * @param pressed Innermost element that was pressed, if any.
    */
-  std::optional<SVGElement> targetOfPress(std::optional<SVGElement> pressed) const;
+  std::optional<SVGElement> targetOfPress(const std::optional<SVGElement>& pressed) const;
 
   /**
    * Give the focus to an element, as \ref moveTo does. Does nothing if it cannot take the focus.

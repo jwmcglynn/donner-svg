@@ -842,7 +842,8 @@ TEST_P(DonnerControllerEventsTest, ListenerForFocusCanRemoveTheElement) {
   EXPECT_THAT(takeLog(), ElementsAre("focus c"));
 }
 
-/// The IDs say whether the element is rendered. An element that is only invisible is.
+/// The IDs say whether the element is rendered. An element that is only invisible, has no size or
+/// has no path for its text is.
 constexpr std::string_view kDocumentWithHiddenElements = R"(
   <svg xmlns="http://www.w3.org/2000/svg" id="root" viewBox="0 0 100 100">
     <rect id="first" width="10" height="10" tabindex="0"/>
@@ -858,8 +859,14 @@ constexpr std::string_view kDocumentWithHiddenElements = R"(
     <text>
       <textPath id="text-path" tabindex="0" href="#path">e<a id="link-on-path" href="#">f</a></textPath>
       <textPath id="without-path" tabindex="0" href="#none">g<a id="link-without-path" href="#"/></textPath>
+      <tspan><textPath id="path-in-span" tabindex="0" href="#path">h</textPath></tspan>
+      <g id="group-in-text" tabindex="0"/>
     </text>
     <svg id="nested" tabindex="0"/>
+    <svg width="0" height="0"><rect id="in-empty" tabindex="0"/></svg>
+    <svg viewBox="0 0 0 0"><rect id="in-empty-view-box" tabindex="0"/></svg>
+    <foreignObject id="foreign" tabindex="0"><g id="in-foreign" tabindex="0"/></foreignObject>
+    <rect><a id="in-shape" href="#"/></rect>
     <use id="use" tabindex="0" href="#in-defs"/>
     <rect id="no-display" tabindex="0" display="none"/>
     <g display="none">
@@ -883,7 +890,8 @@ TEST_P(DonnerControllerEventsTest, OnlyRenderedElementsCanTakeTheFocus) {
 
   for (const std::string_view id :
        {"invisible", "empty-group", "link-around-nothing", "selected", "text", "span",
-        "link-in-span", "text-path", "link-on-path", "nested", "use", "root"}) {
+        "link-in-span", "text-path", "link-on-path", "without-path", "link-without-path", "nested",
+        "in-empty", "in-empty-view-box", "foreign", "use", "root"}) {
     EXPECT_THAT(controller.focus(element(id)), Eq(true)) << id;
     EXPECT_THAT(controller.focusedElement(), Optional(element(id)));
   }
@@ -892,8 +900,8 @@ TEST_P(DonnerControllerEventsTest, OnlyRenderedElementsCanTakeTheFocus) {
   record({"focus", "focusin", "blur", "focusout"});
   for (const std::string_view id :
        {"no-display", "in-hidden-group", "in-hidden-text", "hidden-span", "in-hidden-span",
-        "without-path", "link-without-path", "not-selected", "defs", "in-defs", "symbol",
-        "in-symbol", "pattern", "other-extension", "span-outside-text"}) {
+        "path-in-span", "group-in-text", "in-foreign", "in-shape", "not-selected", "defs",
+        "in-defs", "symbol", "in-symbol", "pattern", "other-extension", "span-outside-text"}) {
     EXPECT_THAT(controller.focus(element(id)), Eq(false)) << id;
     EXPECT_THAT(controller.focusedElement(), Optional(element("first"))) << id;
   }

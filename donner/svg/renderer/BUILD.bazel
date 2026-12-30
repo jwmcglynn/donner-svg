@@ -486,6 +486,7 @@ donner_cc_library(
         "AnimationPresentation.h",
         "BoundingBoxQuery.h",
         "ExternalUseStyleRetention.h",
+        "RenderedElements.h",
         "RenderingContext.h",
     ],
     visibility = [
@@ -508,8 +509,10 @@ donner_perf_sensitive_cc_library(
         "AnimationReferences.cc",
         "BoundingBoxQuery.cc",
         "ExternalUseStyleRetention.cc",
+        "RenderedElements.cc",
         "RenderingContext.cc",
         "RetainedRenderTreeUpdate.cc",
+        "ScopedContextSwap.h",
     ] + select({
         ":filters_enabled": ["AnimationFilterAttributes.cc"],
         "//conditions:default": ["NoAnimationFilterAttributes.cc"],

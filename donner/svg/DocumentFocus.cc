@@ -8,7 +8,7 @@
 #include "donner/svg/components/accessibility/AccessibilitySystem.h"
 #include "donner/svg/components/events/FocusContext.h"
 #include "donner/svg/components/resources/ResourceManagerContext.h"
-#include "donner/svg/renderer/RenderingContext.h"
+#include "donner/svg/renderer/RenderedElements.h"
 
 namespace donner::svg {
 
@@ -16,10 +16,6 @@ namespace {
 
 bool IsFocusable(EntityHandle element) {
   return components::AccessibilitySystem().isFocusable(element);
-}
-
-bool IsRendered(EntityHandle element) {
-  return components::RenderingContext(*element.registry()).isRendered(element.entity());
 }
 
 }  // namespace
@@ -42,13 +38,22 @@ std::optional<SVGElement> DocumentFocus::element() const {
              : std::nullopt;
 }
 
-std::optional<SVGElement> DocumentFocus::targetOfPress(std::optional<SVGElement> pressed) const {
-  const DocumentWriteAccess access = document_.writeAccess();
-  while (pressed && !(IsFocusable(pressed->unsafeEntityHandle()) &&
-                      IsRendered(pressed->unsafeEntityHandle()))) {
-    pressed = pressed->parentElement();
+std::optional<SVGElement> DocumentFocus::targetOfPress(
+    const std::optional<SVGElement>& pressed) const {
+  if (!pressed) {
+    return std::nullopt;
   }
-  return pressed;
+  const DocumentWriteAccess access = document_.writeAccess();
+  // INVARIANT: All ancestors of a rendered element are rendered.
+  const Entity rendered = components::FindInnermostRendered(pressed->unsafeEntityHandle());
+  std::optional<SVGElement> target =
+      rendered != entt::null
+          ? std::make_optional(SVGElement(EntityHandle(access.registry(), rendered)))
+          : std::nullopt;
+  while (target && !IsFocusable(target->unsafeEntityHandle())) {
+    target = target->parentElement();
+  }
+  return target;
 }
 
 bool DocumentFocus::give(const SVGElement& next) {
@@ -107,7 +112,8 @@ bool DocumentFocus::canTake(const SVGElement& element) const {
   const EntityHandle handle = element.unsafeEntityHandle();
   // SPEC: SVG 2, section 15.7 (Focus): a non-rendered element can never receive focus.
   return components::IsEntityAttachedToDocument(access.registry(), handle.entity()) &&
-         (IsFocusable(handle) || element == document_.svgElement()) && IsRendered(handle);
+         (IsFocusable(handle) || element == document_.svgElement()) &&
+         components::FindInnermostRendered(handle) == handle.entity();
 }
 
 void DocumentFocus::send(std::string_view type, const SVGElement& element, bool bubbles,

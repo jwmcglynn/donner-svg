@@ -50,7 +50,9 @@
 #include "donner/svg/graph/Reference.h"
 #include "donner/svg/properties/ClipPath.h"
 #include "donner/svg/properties/PropertyRegistry.h"
+#include "donner/svg/renderer/RenderedElements.h"
 #include "donner/svg/renderer/RenderingContext.h"
+#include "donner/svg/renderer/ScopedContextSwap.h"
 #include "donner/svg/text/TextEngine.h"
 
 namespace donner::svg::components {
@@ -123,40 +125,6 @@ ElementType TypeOf(EntityHandle data) {
 struct ClipRegion {
   bool applies = false;
   OptionalBox bounds;
-};
-
-/// Exchanges a registry context object with a held one, and exchanges them back at the end of the
-/// scope. Either may be missing.
-template <typename T>
-class ScopedContextSwap {
-public:
-  ScopedContextSwap(Registry& registry, std::optional<T>& held) : registry_(registry), held_(held) {
-    swap();
-  }
-
-  ~ScopedContextSwap() { swap(); }
-
-  ScopedContextSwap(const ScopedContextSwap&) = delete;
-  ScopedContextSwap& operator=(const ScopedContextSwap&) = delete;
-
-private:
-  void swap() {
-    std::optional<T> installed;
-    if (T* existing = registry_.ctx().template find<T>()) {
-      installed.emplace(std::move(*existing));
-      registry_.ctx().template erase<T>();
-    }
-    if (held_) {
-      registry_.ctx().template emplace<T>(std::move(*held_));
-      held_.reset();
-    }
-    if (installed) {
-      held_.emplace(std::move(*installed));
-    }
-  }
-
-  Registry& registry_;
-  std::optional<T>& held_;
 };
 
 /**
@@ -466,23 +434,14 @@ private:
   /// Whether a descendant renders, and so contributes to its ancestors' boxes.
   bool isRendered(EntityHandle child) {
     const EntityHandle data = LightElement(child);
-    const ElementType type = TypeOf(data);
-    if (type == ElementType::Unknown || IsFilterElementFamily(type)) {
+    if (!CanBeRendered(data, conditionalContext())) {
       return false;
     }
-    if (const auto* conditional = data.try_get<ConditionalProcessingComponent>();
-        conditional && !EvaluateConditionalProcessing(*conditional, conditionalContext())) {
+    // A `symbol` renders only as the root of a `use` instance.
+    if (const auto* behavior = data.try_get<RenderingBehaviorComponent>();
+        behavior && behavior->behavior == RenderingBehavior::ShadowOnlyChildren &&
+        !isInstanceRoot(child.entity())) {
       return false;
-    }
-    if (const auto* behavior = data.try_get<RenderingBehaviorComponent>()) {
-      if (behavior->behavior == RenderingBehavior::Nonrenderable) {
-        return false;
-      }
-      // A `symbol` renders only as the root of a `use` instance.
-      if (behavior->behavior == RenderingBehavior::ShadowOnlyChildren &&
-          !isInstanceRoot(child.entity())) {
-        return false;
-      }
     }
     if (style(child).display.get().value() == Display::None) {
       return false;
