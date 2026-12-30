@@ -1693,13 +1693,15 @@ Path ShapeSystem::strokeOutlineInWorld(EntityHandle handle, const Path& path,
   return outline ? outline->path.transformed(outline->worldFromOutline) : Path();
 }
 
-std::optional<Box2d> ShapeSystem::getStrokeBounds(EntityHandle handle) {
+std::optional<Box2d> ShapeSystem::getStrokeBounds(EntityHandle handle,
+                                                  const Transform2d& targetFromEntity) {
   const auto& absoluteTransform = LayoutSystem().getAbsoluteTransformComponent(handle);
   if (!absoluteTransform.valid) {
     return std::nullopt;
   }
-  const Transform2d outerEntityFromWorld = absoluteTransform.worldFromEntity.inverse();
-  return getTransformedShapeBounds(handle, outerEntityFromWorld, true);
+  const Transform2d targetFromWorld =
+      absoluteTransform.worldFromEntity.inverse() * targetFromEntity;
+  return getTransformedShapeBounds(handle, targetFromWorld, /*includeStroke=*/true);
 }
 
 Path ShapeSystem::circleClipPath(EntityHandle handle, const CircleClipPath& circle,

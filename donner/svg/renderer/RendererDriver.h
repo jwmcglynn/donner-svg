@@ -724,9 +724,13 @@ private:
                       const components::RenderingInstanceComponent& instance,
                       std::span<const components::ResolvedMaskLayer> layers,
                       const MaskLayerContext& context);
-  /// Measures \p instance for its mask layers.
-  MaskLayerContext resolveMaskLayerContext(
-      Registry& registry, const components::RenderingInstanceComponent& instance) const;
+  /// Measures \p instance for its mask \p layers. If one of them is a CSS image, which these boxes
+  /// place and size, they include the content of external `<use>` elements.
+  /// @return No value if the frame may not measure all of that content. The element must be hidden
+  ///   then.
+  std::optional<MaskLayerContext> resolveMaskLayerContext(
+      Registry& registry, const components::RenderingInstanceComponent& instance,
+      std::span<const components::ResolvedMaskLayer> layers);
   /// Draws a mask that is not a single `<mask>` element.
   /// @return Number of masks pushed onto the renderer.
   int renderMaskLayers(RenderingInstanceView& view, Registry& registry,
@@ -994,23 +998,53 @@ private:
   [[nodiscard]] ResolvedClip resolveElementClip(
       const components::RenderingInstanceComponent& instance,
       const components::ComputedStyleComponent& style, Registry& registry);
+  /// Stroke bounds of an element with the content of external `<use>` elements.
+  struct ObjectStrokeBounds {
+    std::optional<Box2d> bounds;  ///< Bounds in one target space, if there is any geometry.
+    bool isIncomplete = false;    ///< Whether the frame may not measure all external content.
+
+    /// Extends the bounds by \p box, if it has a value.
+    void add(const std::optional<Box2d>& box) {
+      if (box.has_value()) {
+        bounds = bounds.has_value() ? Box2d::Union(*bounds, *box) : *box;
+      }
+    }
+  };
+  /// Where \ref externalUseGeometry adds the stroke bounds of the content that it measures.
+  struct ExternalStrokeTarget {
+    Transform2d targetFromUse;   ///< From the user space of the `<use>` to the space of the bounds.
+    ObjectStrokeBounds& result;  ///< Receives the bounds.
+  };
   /**
    * Geometry of the fragment an external `<use>` draws, in the `<use>` element's user space, or
-   * none when @p hostEntity is not an external fragment reference. Measured once per frame; its
-   * bounds in any effect owner's space follow from \ref components::BoundGeometryPieces, which
-   * keeps them tight when the fragment's own transforms and the owner's combine.
+   * none when @p hostEntity is not an external fragment reference. Measured once per frame, and
+   * again for each @p stroke; its bounds in any effect owner's space follow from
+   * \ref components::BoundGeometryPieces, which keeps them tight when the fragment's own transforms
+   * and the owner's combine.
    *
    * @param hostRegistry Registry holding the `<use>`.
    * @param hostEntity The `<use>` element's rendering instance.
+   * @param stroke If set, receives the stroke bounds of the same content.
    */
-  const std::vector<components::BoundsGeometryPiece>& externalUseGeometry(Registry& hostRegistry,
-                                                                          Entity hostEntity);
+  const std::vector<components::BoundsGeometryPiece>& externalUseGeometry(
+      Registry& hostRegistry, Entity hostEntity, const ExternalStrokeTarget* stroke = nullptr);
   /// A collector of external `<use>` geometry into @p pieces, sharing this frame's path copies.
   components::BoundsGeometryCollector geometryCollector(
       std::vector<components::BoundsGeometryPiece>& pieces);
   /// Measure \ref externalUseGeometry without the frame cache.
-  std::vector<components::BoundsGeometryPiece> measureExternalUseGeometry(Registry& hostRegistry,
-                                                                          Entity hostEntity);
+  std::vector<components::BoundsGeometryPiece> measureExternalUseGeometry(
+      Registry& hostRegistry, Entity hostEntity, const ExternalStrokeTarget* stroke);
+  /// Measure the content of the external `<use>` that is prepared in \p child for one occurrence.
+  /// \p root is the element that the `<use>` references.
+  std::vector<components::BoundsGeometryPiece> measurePreparedExternalUse(
+      Registry& child, Entity root, const ExternalStrokeTarget* stroke);
+  /// Stroke bounds of @p entity in its user space, with the content of external `<use>` elements,
+  /// measured once per frame.
+  const ObjectStrokeBounds& objectStrokeBounds(Registry& registry, Entity entity);
+  /// Adds the stroke bounds of @p entity and of the external `<use>` elements in it to @p result,
+  /// whose space is given by @p targetFromEntity.
+  void addObjectStrokeBounds(Registry& registry, Entity entity, const Transform2d& targetFromEntity,
+                             ObjectStrokeBounds& result);
   bool beginSubDocumentFontTraversal(const SVGDocumentHandle& child, Registry& hostRegistry,
                                      Entity hostEntity);
   void materializeSvgFeImage(SVGDocument& subDocument, components::filter_primitive::Image& image,
@@ -1261,6 +1295,9 @@ private:
   /// Per-registry object bounding boxes measured this frame; see \ref objectBoundingBox.
   std::unordered_map<const Registry*, std::unordered_map<Entity, std::optional<Box2d>>>
       objectBoundsCache_;
+  /// Per-registry stroke bounds measured this frame; see \ref objectStrokeBounds.
+  std::unordered_map<const Registry*, std::unordered_map<Entity, ObjectStrokeBounds>>
+      objectStrokeBoundsCache_;
   /// Per-registry external `<use>` content geometry measured this frame; see
   /// \ref externalUseGeometry.
   std::unordered_map<const Registry*,

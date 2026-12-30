@@ -6724,13 +6724,26 @@ bool RendererDriver::drawMaskLayer(RenderingInstanceView& replayView, Registry& 
   return drawn;
 }
 
-RendererDriver::MaskLayerContext RendererDriver::resolveMaskLayerContext(
-    Registry& registry, const components::RenderingInstanceComponent& instance) const {
+std::optional<RendererDriver::MaskLayerContext> RendererDriver::resolveMaskLayerContext(
+    Registry& registry, const components::RenderingInstanceComponent& instance,
+    std::span<const components::ResolvedMaskLayer> layers) {
   const EntityHandle styleHandle = instance.styleHandle(registry);
   MaskLayerContext context;
-  context.fillBox = RenderingObjectBoundingBox(registry, styleHandle).value_or(Box2d());
-  context.strokeBox =
-      components::ShapeSystem().getStrokeBounds(styleHandle).value_or(context.fillBox);
+  if (std::any_of(layers.begin(), layers.end(),
+                  [](const components::ResolvedMaskLayer& layer) { return layer.isCssImage(); })) {
+    // INVARIANT: Measure the stroke first. That also measures the fill of the external content, for
+    // the object bounding box.
+    const ObjectStrokeBounds& stroke = objectStrokeBounds(registry, styleHandle.entity());
+    if (stroke.isIncomplete) {
+      return std::nullopt;
+    }
+    context.fillBox = objectBoundingBox(registry, styleHandle.entity()).value_or(Box2d());
+    context.strokeBox = stroke.bounds.value_or(context.fillBox);
+  } else {
+    context.fillBox = RenderingObjectBoundingBox(registry, styleHandle).value_or(Box2d());
+    context.strokeBox =
+        components::ShapeSystem().getStrokeBounds(styleHandle).value_or(context.fillBox);
+  }
   context.viewBox = components::LayoutSystem().getViewBoxReferenceBox(styleHandle);
   context.surfaceFromEntity = instance.worldFromEntityTransform * surfaceFromCanvasTransform_;
   context.coverBox =
@@ -6748,20 +6761,19 @@ int RendererDriver::renderMaskLayers(RenderingInstanceView& view, Registry& regi
                   [](const components::ResolvedMaskLayer& layer) { return layer.isNone; });
   // INVARIANT: Once the frame has used up its mask work, later elements with mask layers are hidden
   // without a surface or a pass. An attempt for each of them would be work without a limit.
-  const bool overLimit =
-      mask.isRejected() ||
-      (!paintsNothing && (cssMaskWorkBudget_->anyRejected() ||
-                          !ReserveMaskGradientStops(layers, *cssMaskWorkBudget_)));
-  if (overLimit) {
-    recordRefusedMaskWork();
+  std::optional<MaskLayerContext> context;
+  if (!paintsNothing && !mask.isRejected() && !cssMaskWorkBudget_->anyRejected() &&
+      ReserveMaskGradientStops(layers, *cssMaskWorkBudget_)) {
+    context = resolveMaskLayerContext(registry, instance, layers);
   }
-  if (paintsNothing || overLimit) {
+  if (!context) {
+    if (!paintsNothing || mask.isRejected()) {
+      recordRefusedMaskWork();
+    }
     skipAheadMaskSubtrees(view, registry, instance, mask);
     suppressMaskedInstance(registry, instance);
     return 0;
   }
-
-  const MaskLayerContext context = resolveMaskLayerContext(registry, instance);
 
   // INVARIANT: Layers replay from a view of every instance. Mask content that an earlier element
   // shares is not in the view of a range, and the layer would lose its coverage.
@@ -6774,11 +6786,11 @@ int RendererDriver::renderMaskLayers(RenderingInstanceView& view, Registry& regi
   const std::uint64_t savedRefusals =
       std::exchange(maskRefusalsBefore_, cssMaskWorkBudget_->refusals);
   PushMaskWithColorSpace(renderer_, std::nullopt, MaskType::Alpha, ColorInterpolation::SRGB);
-  drawMaskLayers(replayView, registry, instance, layers, context);
+  drawMaskLayers(replayView, registry, instance, layers, *context);
   maskRefusalsBefore_ = savedRefusals;
   renderer_.transitionMaskToContent();
   skipAheadMaskSubtrees(view, registry, instance, mask);
-  renderer_.setTransform(context.surfaceFromEntity);
+  renderer_.setTransform(context->surfaceFromEntity);
   return 1;
 }
 
@@ -8408,12 +8420,14 @@ const std::vector<std::pair<int, Entity>>& RendererDriver::externalUseInstances(
 
 void RendererDriver::forgetEffectBounds(const Registry& registry) {
   objectBoundsCache_.erase(&registry);
+  objectStrokeBoundsCache_.erase(&registry);
   externalUseGeometryCache_.erase(&registry);
   externalUseInstances_.erase(&registry);
 }
 
 void RendererDriver::forgetAllEffectBounds() {
   objectBoundsCache_.clear();
+  objectStrokeBoundsCache_.clear();
   externalUseGeometryCache_.clear();
   externalUseGeometryPaths_.clear();
   externalUseInstances_.clear();
@@ -8472,19 +8486,52 @@ components::BoundsGeometryCollector RendererDriver::geometryCollector(
 }
 
 const std::vector<components::BoundsGeometryPiece>& RendererDriver::externalUseGeometry(
-    Registry& hostRegistry, Entity hostEntity) {
+    Registry& hostRegistry, Entity hostEntity, const ExternalStrokeTarget* stroke) {
   if (const auto cached = externalUseGeometryCache_[&hostRegistry].find(hostEntity);
-      cached != externalUseGeometryCache_[&hostRegistry].end()) {
+      stroke == nullptr && cached != externalUseGeometryCache_[&hostRegistry].end()) {
     return cached->second;
   }
   std::vector<components::BoundsGeometryPiece> geometry =
-      measureExternalUseGeometry(hostRegistry, hostEntity);
+      measureExternalUseGeometry(hostRegistry, hostEntity, stroke);
   // INVARIANT: Measuring can add entries for other registries, so do not reuse an earlier lookup.
-  return externalUseGeometryCache_[&hostRegistry][hostEntity] = std::move(geometry);
+  // Keep geometry from an earlier measurement, because this one can be over the allowance.
+  return externalUseGeometryCache_[&hostRegistry]
+      .try_emplace(hostEntity, std::move(geometry))
+      .first->second;
+}
+
+const RendererDriver::ObjectStrokeBounds& RendererDriver::objectStrokeBounds(Registry& registry,
+                                                                             Entity entity) {
+  if (const auto cached = objectStrokeBoundsCache_[&registry].find(entity);
+      cached != objectStrokeBoundsCache_[&registry].end()) {
+    return cached->second;
+  }
+  ObjectStrokeBounds result;
+  addObjectStrokeBounds(registry, entity, Transform2d(), result);
+  return objectStrokeBoundsCache_[&registry][entity] = result;
+}
+
+void RendererDriver::addObjectStrokeBounds(Registry& registry, Entity entity,
+                                           const Transform2d& targetFromEntity,
+                                           ObjectStrokeBounds& result) {
+  const auto& instance = registry.get<components::RenderingInstanceComponent>(entity);
+  result.add(
+      components::ShapeSystem().getStrokeBounds(instance.styleHandle(registry), targetFromEntity));
+  const Transform2d targetFromWorld =
+      instance.worldFromEntityTransform.inverse() * targetFromEntity;
+  for (const auto& [drawOrder, use] : externalUsesInSubtree(registry, instance)) {
+    if (result.isIncomplete) {
+      return;
+    }
+    const auto& useInstance = registry.get<components::RenderingInstanceComponent>(use);
+    const ExternalStrokeTarget stroke{useInstance.worldFromEntityTransform * targetFromWorld,
+                                      result};
+    (void)externalUseGeometry(registry, use, &stroke);
+  }
 }
 
 std::vector<components::BoundsGeometryPiece> RendererDriver::measureExternalUseGeometry(
-    Registry& hostRegistry, Entity hostEntity) {
+    Registry& hostRegistry, Entity hostEntity, const ExternalStrokeTarget* stroke) {
   const auto& instance = hostRegistry.get<components::RenderingInstanceComponent>(hostEntity);
   const auto* externalUse =
       instance.dataHandle(hostRegistry).try_get<components::ExternalUseComponent>();
@@ -8515,6 +8562,9 @@ std::vector<components::BoundsGeometryPiece> RendererDriver::measureExternalUseG
       externalUseStyleWork_, warningSink_, verbose_,
       [&] { return hostFontOverlay(hostRegistry, child); }, ExternalWorkCharge::Measure);
   if (!scope.installed()) {
+    if (stroke != nullptr) {
+      stroke->result.isIncomplete = true;
+    }
     return {};
   }
   const ExternalUseInstanceScope instanceScope(child, root, EntityHandle(hostRegistry, hostEntity));
@@ -8525,19 +8575,35 @@ std::vector<components::BoundsGeometryPiece> RendererDriver::measureExternalUseG
   // INVARIANT: Bounds measured in this registry belong to the layout of one occurrence, so forget
   // them before and after.
   forgetEffectBounds(child);
+  std::vector<components::BoundsGeometryPiece> geometry =
+      measurePreparedExternalUse(child, root, stroke);
+  forgetEffectBounds(child);
+  return geometry;
+}
+
+std::vector<components::BoundsGeometryPiece> RendererDriver::measurePreparedExternalUse(
+    Registry& child, Entity root, const ExternalStrokeTarget* stroke) {
   const EntityHandle target(child, root);
   std::vector<components::BoundsGeometryPiece> geometry;
   if (const auto* rootInstance = child.try_get<components::RenderingInstanceComponent>(root)) {
     // INVARIANT: Use the instance transform, which includes the viewBox transform of a document
     // root. The layout helper leaves that out.
     const Transform2d useFromRoot = rootInstance->worldFromEntityTransform;
+    // INVARIANT: Measure the stroke first. That also measures the geometry of nested external uses,
+    // which the geometry of the root then takes from the cache.
+    if (stroke != nullptr) {
+      addObjectStrokeBounds(child, root, useFromRoot * stroke->targetFromUse, stroke->result);
+    }
     collectObjectGeometry(child, root, useFromRoot, geometry);
   } else {
     const Transform2d useFromRoot = components::LayoutSystem().getEntityFromWorldTransform(target);
+    if (stroke != nullptr) {
+      stroke->result.add(
+          components::ShapeSystem().getStrokeBounds(target, useFromRoot * stroke->targetFromUse));
+    }
     (void)components::ShapeSystem().collectShapeGeometry(target, useFromRoot,
                                                          geometryCollector(geometry));
   }
-  forgetEffectBounds(child);
   return geometry;
 }
 
