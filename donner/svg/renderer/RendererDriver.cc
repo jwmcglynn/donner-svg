@@ -3723,9 +3723,11 @@ void RendererDriver::resetOwnedSecurityBudgets() {
 
 namespace {
 
-/// Whether \p snapshot has no commands, or not all fonts, because its document is over a limit.
+/// Whether \p snapshot has no commands, or not all fonts or text decorations, because its document
+/// is over a limit.
 bool IsIncomplete(const RenderSnapshot& snapshot) {
-  return snapshot.commandLimitExceeded() || snapshot.fontPayloadLimitExceeded();
+  return snapshot.commandLimitExceeded() || snapshot.fontPayloadLimitExceeded() ||
+         snapshot.decorationPayloadLimitExceeded();
 }
 
 }  // namespace
@@ -3923,7 +3925,9 @@ void RendererDriver::draw(SVGDocument& document, const RenderViewport& viewport,
       prepareDocument(document);
 
       snapshot.setSourceRevision(document.handle()->revision());
-      RenderSnapshotRecorder recorder(snapshot, renderer_);
+      RenderSnapshotRecorder recorder(snapshot, renderer_,
+                                      RenderSnapshot::kMaximumCapturedFontBytes,
+                                      maximumSnapshotDecorationBytes_);
       recorder.setMaximumCommandCount(maximumSnapshotCommands_);
       RendererDriver snapshotDriver(recorder, verbose_, nullptr, externalUseStyleWork_,
                                     warningSink_);
@@ -4029,7 +4033,8 @@ RenderSnapshot RendererDriver::captureRenderSnapshot(SVGDocument& document) {
 
   snapshot.setSourceRevision(document.handle()->revision());
 
-  RenderSnapshotRecorder recorder(snapshot, renderer_);
+  RenderSnapshotRecorder recorder(snapshot, renderer_, RenderSnapshot::kMaximumCapturedFontBytes,
+                                  maximumSnapshotDecorationBytes_);
   recorder.setMaximumCommandCount(maximumSnapshotCommands_);
   RendererDriver snapshotDriver(recorder, verbose_, nullptr, externalUseStyleWork_, warningSink_);
   shareFilterObservations(snapshotDriver);
