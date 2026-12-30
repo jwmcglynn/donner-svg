@@ -14771,21 +14771,19 @@ std::string maskedColumns(int layers, std::string_view composite) {
   return svg + "</svg>";
 }
 
-/// Checks that \p actual shows the first \p visible columns of maskedColumns() and nothing else.
-void expectVisibleColumns(const RendererBitmap& actual, std::uint64_t visible,
-                          std::string_view label) {
-  RendererBitmap expected;
-  expected.dimensions = Vector2i(64, 64);
-  expected.rowBytes = 64 * 4;
-  expected.alphaType = AlphaType::Unpremultiplied;
+/// The image of maskedColumns() if only the first \p visible columns are shown.
+RendererBitmap visibleColumnsImage(std::uint64_t visible) {
+  RendererBitmap image;
+  image.dimensions = Vector2i(64, 64);
+  image.rowBytes = 64 * 4;
+  image.alphaType = AlphaType::Unpremultiplied;
   constexpr std::array<uint8_t, 4> kGreen = {0, 128, 0, 255};
   constexpr std::array<uint8_t, 4> kHidden = {0, 0, 0, 0};
   for (std::uint64_t pixel = 0; pixel < 64 * 64; ++pixel) {
     const std::array<uint8_t, 4>& color = pixel % 64 < visible ? kGreen : kHidden;
-    expected.pixels.insert(expected.pixels.end(), color.begin(), color.end());
+    image.pixels.insert(image.pixels.end(), color.begin(), color.end());
   }
-  editor::tests::CompareBitmapToBitmap(actual, expected, label,
-                                       editor::tests::PixelmatchIdentityParams());
+  return image;
 }
 
 TEST_F(RendererGeodeTest, MultiLayerMaskExcludeChargesFilterBudgetAndStopsAtThePassLimit) {
@@ -14832,9 +14830,10 @@ TEST_F(RendererGeodeTest, MultiLayerMaskExcludeChargesFilterBudgetAndStopsAtTheP
     EXPECT_THAT(renderer.cssMaskWorkBudget()->refusals, testing::Gt(0u));
     EXPECT_LE(renderer.resourceStats().filterExecutions,
               components::FilterExecutionBudget::kMaximumExecutions);
-    expectVisibleColumns(renderer.takeSnapshot(),
-                         RendererCssMaskWorkBudget::kMaxMaskCompositePassesPerFrame / kLayers,
-                         "mask_exclude_layers_past_the_pass_limit");
+    editor::tests::CompareBitmapToBitmap(
+        renderer.takeSnapshot(),
+        visibleColumnsImage(RendererCssMaskWorkBudget::kMaxMaskCompositePassesPerFrame / kLayers),
+        "mask_exclude_layers_past_the_pass_limit", editor::tests::PixelmatchIdentityParams());
   }
 }
 
@@ -14864,7 +14863,9 @@ TEST_F(RendererGeodeTest, MultiLayerMaskNoneSkippedAndAddModeTakesCompositePasse
     EXPECT_EQ(stats.filterExecutions, 0u);
     EXPECT_EQ(renderer.cssMaskWorkBudget()->remainingMaskCompositePasses,
               RendererCssMaskWorkBudget::kMaxMaskCompositePassesPerFrame - 1);
-    expectVisibleColumns(renderer.takeSnapshot(), 64, "mask_add_with_none_layers");
+    editor::tests::CompareBitmapToBitmap(renderer.takeSnapshot(), visibleColumnsImage(64),
+                                         "mask_add_with_none_layers",
+                                         editor::tests::PixelmatchIdentityParams());
   }
 
   // Many elements with `add` layers use up the composite passes of the frame. The element that runs
@@ -14875,9 +14876,10 @@ TEST_F(RendererGeodeTest, MultiLayerMaskNoneSkippedAndAddModeTakesCompositePasse
     SVGDocument document = ParseDocumentOrFail(maskedColumns(kLayers, "add"));
     renderer.draw(document);
     EXPECT_TRUE(renderer.cssMaskWorkBudget()->maskCompositeExhausted);
-    expectVisibleColumns(renderer.takeSnapshot(),
-                         RendererCssMaskWorkBudget::kMaxMaskCompositePassesPerFrame / kLayers,
-                         "mask_add_layers_past_the_pass_limit");
+    editor::tests::CompareBitmapToBitmap(
+        renderer.takeSnapshot(),
+        visibleColumnsImage(RendererCssMaskWorkBudget::kMaxMaskCompositePassesPerFrame / kLayers),
+        "mask_add_layers_past_the_pass_limit", editor::tests::PixelmatchIdentityParams());
   }
 }
 
@@ -18492,25 +18494,16 @@ TEST_F(RendererGeodeTest, EmptyFractionalFilterPrimitiveSubregionDrawsZeroPixels
   }
 }
 
-/// Expects \p left and \p right in the halves of a drawing of 64 by 64 pixels. If they are the same
-/// color, the whole image is compared. If not, one pixel of each half is, because the pixels at the
-/// edge between them depend on how the renderer samples an image.
-void expectHalves(const RendererBitmap& actual, const std::array<uint8_t, 4>& left,
-                  const std::array<uint8_t, 4>& right, std::string_view label) {
-  if (left != right) {
-    EXPECT_THAT(PixelAt(actual, 16, 32), testing::ElementsAreArray(left));
-    EXPECT_THAT(PixelAt(actual, 48, 32), testing::ElementsAreArray(right));
-    return;
-  }
-  RendererBitmap expected;
-  expected.dimensions = Vector2i(64, 64);
-  expected.rowBytes = 64 * 4;
-  expected.alphaType = AlphaType::Unpremultiplied;
+/// An image of 64 by 64 pixels that all have \p color.
+RendererBitmap solidImage(const std::array<uint8_t, 4>& color) {
+  RendererBitmap image;
+  image.dimensions = Vector2i(64, 64);
+  image.rowBytes = 64 * 4;
+  image.alphaType = AlphaType::Unpremultiplied;
   for (int pixel = 0; pixel < 64 * 64; ++pixel) {
-    expected.pixels.insert(expected.pixels.end(), left.begin(), left.end());
+    image.pixels.insert(image.pixels.end(), color.begin(), color.end());
   }
-  editor::tests::CompareBitmapToBitmap(actual, expected, label,
-                                       editor::tests::PixelmatchIdentityParams());
+  return image;
 }
 
 /// A mask hides an image when the frame's gradient limit refuses an `exclude` layer. Images still
@@ -18537,7 +18530,9 @@ TEST_F(RendererGeodeTest, MaskWithARefusedGradientLayerHidesAnImage) {
   limited.draw(limitedDocument);
   ASSERT_TRUE(limited.resourceStats().drawBudgetRejected);
   constexpr std::array<uint8_t, 4> kHidden = {0, 0, 0, 0};
-  expectHalves(limited.takeSnapshot(), kHidden, kHidden, "mask_with_a_refused_gradient_layer");
+  editor::tests::CompareBitmapToBitmap(limited.takeSnapshot(), solidImage(kHidden),
+                                       "mask_with_a_refused_gradient_layer",
+                                       editor::tests::PixelmatchIdentityParams());
 }
 
 // A mask that lost a draw to the frame's limits must not show content that the draw would hide. An
@@ -18574,7 +18569,9 @@ TEST_F(RendererGeodeTest, MaskWithARefusedBlackShapeDoesNotShowWhatItHides) {
   limited.draw(limitedDocument);
   ASSERT_TRUE(limited.resourceStats().drawBudgetRejected) << "Premise: the gradient was refused";
   constexpr std::array<uint8_t, 4> kHidden = {0, 0, 0, 0};
-  expectHalves(limited.takeSnapshot(), kHidden, kHidden, "mask_with_a_refused_black_shape");
+  editor::tests::CompareBitmapToBitmap(limited.takeSnapshot(), solidImage(kHidden),
+                                       "mask_with_a_refused_black_shape",
+                                       editor::tests::PixelmatchIdentityParams());
 }
 
 // An feImage lost a gradient to the frame's draw limits. The image must not be kept: in the next
@@ -18608,7 +18605,9 @@ TEST_F(RendererGeodeTest, MaskWithAnIncompleteFilterImageStaysHidden) {
       SCOPED_TRACE(testing::Message() << "frame " << frame);
       limited.draw(document);
       constexpr std::array<uint8_t, 4> kHidden = {0, 0, 0, 0};
-      expectHalves(limited.takeSnapshot(), kHidden, kHidden, "mask_with_an_incomplete_image");
+      editor::tests::CompareBitmapToBitmap(limited.takeSnapshot(), solidImage(kHidden),
+                                           "mask_with_an_incomplete_image",
+                                           editor::tests::PixelmatchIdentityParams());
     }
   }
 }
@@ -18690,8 +18689,15 @@ TEST_F(RendererGeodeTest, MaskWithAnImageOverTheTextureLimitDoesNotShowWhatItHid
         } else {
           drawThroughMaskWithImage(renderer, c.image, c.box, layered);
         }
-        expectHalves(renderer.takeSnapshot(), c.left, c.right,
-                     "mask_with_an_image_over_the_texture_limit");
+        const RendererBitmap actual = renderer.takeSnapshot();
+        EXPECT_THAT(PixelAt(actual, 16, 32), testing::ElementsAreArray(c.left));
+        EXPECT_THAT(PixelAt(actual, 48, 32), testing::ElementsAreArray(c.right));
+        // The pixels at an edge between two colors depend on how the renderer samples the image.
+        if (c.left == c.right) {
+          editor::tests::CompareBitmapToBitmap(actual, solidImage(c.left),
+                                               "mask_with_an_image_over_the_texture_limit",
+                                               editor::tests::PixelmatchIdentityParams());
+        }
       }
     }
   }
@@ -18752,8 +18758,16 @@ TEST_F(RendererGeodeTest, FilterImageOverTheTextureLimitCountsAsRefused) {
     EXPECT_THAT(renderer.cssMaskWorkBudget()->refusals, testing::Eq(c.refusals));
     constexpr std::array<uint8_t, 4> kWhite = {255, 255, 255, 255};
     constexpr std::array<uint8_t, 4> kRed = {255, 0, 0, 255};
-    expectHalves(renderer.takeSnapshot(), kWhite, c.drawn ? kRed : kWhite,
-                 "filter_image_over_the_texture_limit");
+    const RendererBitmap actual = renderer.takeSnapshot();
+    const std::array<uint8_t, 4>& right = c.drawn ? kRed : kWhite;
+    EXPECT_THAT(PixelAt(actual, 16, 32), testing::ElementsAreArray(kWhite));
+    EXPECT_THAT(PixelAt(actual, 48, 32), testing::ElementsAreArray(right));
+    // The pixels at an edge between two colors depend on how the renderer samples the image.
+    if (kWhite == right) {
+      editor::tests::CompareBitmapToBitmap(actual, solidImage(kWhite),
+                                           "filter_image_over_the_texture_limit",
+                                           editor::tests::PixelmatchIdentityParams());
+    }
   }
 }
 
@@ -18796,8 +18810,15 @@ TEST_F(RendererGeodeTest, MaskWithAFilterImageOverTheTextureLimitHidesItsContent
     renderer.popMask();
     renderer.endFrame();
 
-    expectHalves(renderer.takeSnapshot(), c.left, c.right,
-                 "mask_with_a_filter_image_over_the_texture_limit");
+    const RendererBitmap actual = renderer.takeSnapshot();
+    EXPECT_THAT(PixelAt(actual, 16, 32), testing::ElementsAreArray(c.left));
+    EXPECT_THAT(PixelAt(actual, 48, 32), testing::ElementsAreArray(c.right));
+    // The pixels at an edge between two colors depend on how the renderer samples the image.
+    if (c.left == c.right) {
+      editor::tests::CompareBitmapToBitmap(actual, solidImage(c.left),
+                                           "mask_with_a_filter_image_over_the_texture_limit",
+                                           editor::tests::PixelmatchIdentityParams());
+    }
   }
 }
 
