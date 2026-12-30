@@ -10,9 +10,11 @@
 #include <utility>
 
 #include "donner/base/Length.h"
+#include "donner/svg/components/layout/TransformComponent.h"
 #include "donner/svg/components/paint/GradientComponent.h"
 #include "donner/svg/components/paint/LinearGradientComponent.h"
 #include "donner/svg/components/paint/RadialGradientComponent.h"
+#include "donner/svg/core/CssTransform.h"
 #include "donner/svg/properties/MaskLayers.h"
 #include "donner/svg/properties/PaintServer.h"
 #include "donner/svg/renderer/PaintLoss.h"
@@ -48,8 +50,8 @@ bool IsFinite(const Vector2d& vector) {
 
 /// Whether both coordinates of \p point are small enough to draw at.
 bool IsDrawable(const Vector2d& point) {
-  // INVARIANT: Boxes measured from \p point fit in a float, also after the transform of the most
-  // stretched ellipse. A renderer may refuse the rest of the frame after a box that does not.
+  // INVARIANT: Boxes measured from \p point fit in a float. A renderer may refuse the rest of the
+  // frame after a box that does not.
   constexpr double kMaxCoordinate = 1e30;
   return std::abs(point.x) <= kMaxCoordinate && std::abs(point.y) <= kMaxCoordinate;
 }
@@ -377,10 +379,17 @@ struct RadialGeometry {
 
   /// Device pixels that \ref unitRadii covers along each axis of the tile.
   Vector2d deviceRadii() const { return unitRadii * deviceScale; }
-  /// Radius of the circle that is drawn for the ellipse of \ref unitRadii. A unit is a device pixel
-  /// along the x-axis of the tile, so that the renderers get no very small or large numbers from a
-  /// `viewBox` with such a scale.
-  double circleRadius() const { return deviceRadii().x; }
+  /// Radius of the circle that is drawn for the ellipse of \ref unitRadii.
+  double circleRadius() const {
+    // INVARIANT: The transforms from the circle to the tile and to the device have a determinant of
+    // at least 1e-10, however long the ellipse is. The renderers have no gradient for a transform
+    // with one near zero. A unit of the circle is about a device pixel, unless a user unit covers
+    // very many of them.
+    constexpr double kMaxDeviceScale = 1e5;
+    const Vector2d radii = deviceRadii();
+    return std::sqrt(radii.x * radii.y) *
+           std::min(1.0, kMaxDeviceScale / std::sqrt(deviceScale.x * deviceScale.y));
+  }
   /// Maps that circle around the origin to the ellipse around \p center.
   Transform2d tileFromCircle(const Vector2d& center) const {
     return Transform2d::Scale(unitRadii / circleRadius()) * Transform2d::Translate(center);
@@ -454,9 +463,29 @@ double RadialStopUnit(double radiusX, const Vector2d& deviceScale) {
   return radiusX * deviceScale.x >= kMinDeviceRadius ? radiusX : 1.0 / deviceScale.x;
 }
 
+/// Largest distance along each axis from \p point to a point of \p box.
+Vector2d FarthestDistance(const Vector2d& point, const Box2d& box) {
+  return Vector2d(
+      std::max(std::abs(box.topLeft.x - point.x), std::abs(box.bottomRight.x - point.x)),
+      std::max(std::abs(box.topLeft.y - point.y), std::abs(box.bottomRight.y - point.y)));
+}
+
+/// How many times as long as its other radius the radius of an ellipse is drawn at most, if it is
+/// seen up to \p farthest device pixels away from its center along that radius.
+double MaxDeviceRatio(double farthest) {
+  // INVARIANT: A radius is only shortened if that moves no edge in the picture by more than
+  // kMaxShift device pixels. At the distance d along a radius r, an edge moves by at most d / r
+  // times the other radius. A shorter one could otherwise show what the gradient hides.
+  constexpr double kMaxShift = 1e-3;
+  constexpr double kAlwaysExact = 1e6;
+  return std::max(kAlwaysExact, farthest / kMaxShift);
+}
+
 /// The geometry to draw for an ending shape of \p radii, whose stops are measured in \p unit.
+/// \p farthest is the largest distance along each axis from its center to a drawn point.
 RadialGeometry ResolveRadialGeometry(const Vector2d& radii, CssRadialGradient::Shape shape,
-                                     double unit, const Vector2d& deviceScale) {
+                                     double unit, const Vector2d& farthest,
+                                     const Vector2d& deviceScale) {
   // SPEC: CSS Images 3, section 3.2.3: a circle without a radius is drawn as a very small circle,
   // and an ellipse without a width as a very narrow and very tall one. Percentages are then at the
   // center, but stops at absolute positions stay visible.
@@ -467,21 +496,18 @@ RadialGeometry ResolveRadialGeometry(const Vector2d& radii, CssRadialGradient::S
     unitRadii = Vector2d(
         unit, radii.x > 0.0 ? unit * (radii.y / radii.x) : std::numeric_limits<double>::infinity());
   }
-  // INVARIANT: The transform of the ellipse to the device is well-conditioned. At the largest ratio
-  // of its sides there, the long ones look like straight lines at any raster size.
-  constexpr double kMaxDeviceRatio = 1e5;
-  const double heightToWidth = kMaxDeviceRatio * deviceScale.x / deviceScale.y;
-  const double widthToHeight = kMaxDeviceRatio * deviceScale.y / deviceScale.x;
-  unitRadii.y = std::min(unitRadii.y, unitRadii.x * heightToWidth);
-  if (unitRadii.y > 0.0) {
-    unitRadii.x = std::min(unitRadii.x, unitRadii.y * widthToHeight);
-  }
+  const double heightToWidth = deviceScale.x / deviceScale.y;
+  unitRadii.y = std::min(unitRadii.y,
+                         unitRadii.x * heightToWidth * MaxDeviceRatio(farthest.y * deviceScale.y));
+  unitRadii.x = std::min(unitRadii.x,
+                         unitRadii.y / heightToWidth * MaxDeviceRatio(farthest.x * deviceScale.x));
   return RadialGeometry{.unitRadii = unitRadii, .deviceScale = deviceScale};
 }
 
 CssMaskGradient ResolveRadial(const CssRadialGradient& gradient, MaskMode mode,
-                              const Vector2d& tileSize, const Transform2d& deviceFromTile,
-                              const FontMetrics& fontMetrics, css::RGBA currentColor) {
+                              const Vector2d& tileSize, const Box2d& drawnBox,
+                              const Transform2d& deviceFromTile, const FontMetrics& fontMetrics,
+                              css::RGBA currentColor) {
   const Box2d tileBox = Box2d::WithSize(tileSize);
   const Vector2d center(
       CenterCoordinate(gradient.center.x, tileSize.x, tileBox, fontMetrics, Lengthd::Extent::X),
@@ -501,7 +527,8 @@ CssMaskGradient ResolveRadial(const CssRadialGradient& gradient, MaskMode mode,
   if (HasOneCoverage(stops)) {
     return UniformGradient(stops.front().coverage);
   }
-  const RadialGeometry shape = ResolveRadialGeometry(radii, gradient.shape, unit, deviceScale);
+  const RadialGeometry shape = ResolveRadialGeometry(
+      radii, gradient.shape, unit, FarthestDistance(center, drawnBox), deviceScale);
   return gradient.repeating ? ResolveRadialRepeat(stops, shape, center, deviceFromTile)
                             : ResolveRadialPad(std::move(stops), shape, center);
 }
@@ -619,6 +646,9 @@ PaintParams GradientPaint(Registry& registry, const CssMaskGradient& gradient) {
     component.cy = pixels(0.0);
     component.r = pixels(radial->outerRadius);
     component.fr = pixels(radial->innerRadius);
+    auto& transform = server.emplace<components::ComputedLocalTransformComponent>();
+    transform.parentFromEntity = radial->tileFromCircle;
+    transform.rawCssTransform = CssTransform(radial->tileFromCircle);
   }
 
   PaintParams paint;
@@ -629,26 +659,37 @@ PaintParams GradientPaint(Registry& registry, const CssMaskGradient& gradient) {
   return paint;
 }
 
-/// Whether the extent from \p start to \p end is about as long between the nearest floats.
-bool KeepsSizeInFloat(double start, double end) {
-  // INVARIANT: Renderers draw boxes with float coordinates. Far from the origin, both edges of a
-  // box round to one coordinate, and the box draws nothing. A smaller error only moves an edge.
+/// Whether the extent from \p start to \p end is about as long between the nearest floats. A unit
+/// covers \p deviceScale device pixels.
+bool KeepsSizeInFloat(double start, double end, double deviceScale) {
+  // INVARIANT: Renderers draw boxes and evaluate gradients with float coordinates. Far from the
+  // origin, both edges of a box round to one coordinate, and the box draws nothing. A smaller error
+  // only moves an edge.
   constexpr double kMaxRelativeError = 0.01;
-  constexpr double kMaxError = 0.01;
+  constexpr double kMaxDeviceError = 0.01;
   constexpr double kMaxFloat = std::numeric_limits<float>::max();
   if (!(std::max(std::abs(start), std::abs(end)) <= kMaxFloat)) {
     return false;
   }
   const double floatSize = static_cast<double>(static_cast<float>(end)) - static_cast<float>(start);
   const double size = end - start;
-  return std::abs(floatSize - size) <= std::max(size * kMaxRelativeError, kMaxError);
+  return std::abs(floatSize - size) <=
+         std::max(size * kMaxRelativeError, kMaxDeviceError / deviceScale);
+}
+
+/// \ref KeepsSizeInFloat for both axes of \p box.
+bool KeepsSizeInFloat(const Box2d& box, const Transform2d& deviceFromBox) {
+  const Vector2d deviceScale = DeviceScale(deviceFromBox);
+  return KeepsSizeInFloat(box.topLeft.x, box.bottomRight.x, deviceScale.x) &&
+         KeepsSizeInFloat(box.topLeft.y, box.bottomRight.y, deviceScale.y);
 }
 
 /// Draws one gradient over boxes of tile space.
 class GradientPainter {
 public:
-  GradientPainter(RendererInterface& renderer, Registry& registry, const CssMaskGradient& gradient)
-      : renderer_(renderer) {
+  GradientPainter(RendererInterface& renderer, Registry& registry, const CssMaskGradient& gradient,
+                  const Transform2d& deviceFromTile)
+      : renderer_(renderer), deviceFromTile_(deviceFromTile) {
     if (const auto* uniform = std::get_if<CssMaskGradient::Uniform>(&gradient.geometry)) {
       paint_ = WhitePaint(uniform->coverage);
       return;
@@ -660,22 +701,23 @@ public:
   }
 
   /// Draws the gradient of the tile that \p targetFromTile places over \p tileSpaceBox. Returns
-  /// false when the box is too far from the origin of the gradient to draw.
+  /// false when the box is too far from the origin of the tile or of the gradient to draw.
   [[nodiscard]] bool draw(const Box2d& tileSpaceBox, const Transform2d& targetFromTile) {
-    const Box2d box = tileFromGradient_.inverse().transformBox(tileSpaceBox);
-    if (!KeepsSizeInFloat(box.topLeft.x, box.bottomRight.x) ||
-        !KeepsSizeInFloat(box.topLeft.y, box.bottomRight.y)) {
+    const Box2d gradientSpaceBox = tileFromGradient_.inverse().transformBox(tileSpaceBox);
+    if (!KeepsSizeInFloat(tileSpaceBox, deviceFromTile_) ||
+        !KeepsSizeInFloat(gradientSpaceBox, tileFromGradient_ * deviceFromTile_)) {
       return false;
     }
-    renderer_.setTransform(tileFromGradient_ * targetFromTile);
+    renderer_.setTransform(targetFromTile);
     renderer_.setPaint(paint_);
-    renderer_.drawRect(box, StrokeParams{});
+    renderer_.drawRect(tileSpaceBox, StrokeParams{});
     return true;
   }
 
 private:
   RendererInterface& renderer_;
   PaintParams paint_;
+  Transform2d deviceFromTile_;
   Transform2d tileFromGradient_;
 };
 
@@ -848,13 +890,15 @@ std::optional<CssMaskTiling> ResolveCssMaskTiling(const components::ResolvedMask
 }
 
 CssMaskGradient ResolveCssMaskGradient(const components::ResolvedMaskLayer& layer,
-                                       const Vector2d& tileSize, const Transform2d& deviceFromTile,
+                                       const Vector2d& tileSize, const Box2d& drawnBox,
+                                       const Transform2d& deviceFromTile,
                                        const FontMetrics& fontMetrics, css::RGBA currentColor) {
   if (const auto* linear = std::get_if<const CssLinearGradient*>(&layer.cssImage)) {
     return ResolveLinear(**linear, layer.mode, tileSize, deviceFromTile, fontMetrics, currentColor);
   }
   if (const auto* radial = std::get_if<const CssRadialGradient*>(&layer.cssImage)) {
-    return ResolveRadial(**radial, layer.mode, tileSize, deviceFromTile, fontMetrics, currentColor);
+    return ResolveRadial(**radial, layer.mode, tileSize, drawnBox, deviceFromTile, fontMetrics,
+                         currentColor);
   }
   return UniformGradient(0.0);
 }
@@ -891,20 +935,21 @@ bool DrawCssMaskLayer(RendererInterface& renderer, Registry& gradientRegistry,
   const Transform2d deviceFromTile = Transform2d::Translate(tiling->tile.topLeft) *
                                      placement.surfaceFromEntity *
                                      Transform2d::Scale(placement.rasterFromSurfaceScale);
-  const CssMaskGradient gradient = ResolveCssMaskGradient(
-      layer, tiling->tile.size(), deviceFromTile, placement.fontMetrics, placement.currentColor);
+  const std::optional<Vector2d> tileOrigin = SingleTileOrigin(*tiling, paintBox);
+  const Box2d drawnBox = tileOrigin ? paintBox + -*tileOrigin : CellTileBox(*tiling);
+  const CssMaskGradient gradient =
+      ResolveCssMaskGradient(layer, tiling->tile.size(), drawnBox, deviceFromTile,
+                             placement.fontMetrics, placement.currentColor);
   if (std::holds_alternative<CssMaskGradient::Undrawable>(gradient.geometry)) {
     return false;
   }
-  GradientPainter painter(renderer, gradientRegistry, gradient);
-
-  const std::optional<Vector2d> tileOrigin = SingleTileOrigin(*tiling, paintBox);
+  GradientPainter painter(renderer, gradientRegistry, gradient, deviceFromTile);
   if (std::holds_alternative<CssMaskGradient::Uniform>(gradient.geometry) &&
       (tileOrigin || HasNoGaps(*tiling))) {
     return painter.draw(paintBox, placement.surfaceFromEntity);
   }
   if (tileOrigin) {
-    return painter.draw(paintBox + -*tileOrigin,
+    return painter.draw(drawnBox,
                         Transform2d::Translate(*tileOrigin) * placement.surfaceFromEntity);
   }
   return DrawRepeated(renderer, painter, *tiling, paintBox, placement);

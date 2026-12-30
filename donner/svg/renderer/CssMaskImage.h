@@ -81,12 +81,14 @@ struct CssMaskGradient {
  *
  * @param layer Mask layer with a CSS gradient image.
  * @param tileSize Size of one tile in user units.
+ * @param drawnBox Part of tile space that is drawn.
  * @param deviceFromTile Transform from tile space to device pixels.
  * @param fontMetrics Font metrics for font-relative lengths.
  * @param currentColor Used value of `currentcolor` on the masked element.
  */
 CssMaskGradient ResolveCssMaskGradient(const components::ResolvedMaskLayer& layer,
-                                       const Vector2d& tileSize, const Transform2d& deviceFromTile,
+                                       const Vector2d& tileSize, const Box2d& drawnBox,
+                                       const Transform2d& deviceFromTile,
                                        const FontMetrics& fontMetrics, css::RGBA currentColor);
 
 /// Upper bound of the gradient stops that drawing \p layer creates, for the frame's work budget.

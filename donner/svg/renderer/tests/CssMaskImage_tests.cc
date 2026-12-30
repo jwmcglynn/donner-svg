@@ -126,8 +126,19 @@ CssMaskGradient Resolve(const Gradient& gradient, const Vector2d& tileSize = Vec
   ResolvedMaskLayer layer;
   layer.cssImage = &gradient;
   layer.mode = mode;
-  return ResolveCssMaskGradient(layer, tileSize, deviceFromTile, FontMetrics(),
-                                css::RGBA(0, 0, 0, 255));
+  return ResolveCssMaskGradient(layer, tileSize, Box2d::WithSize(tileSize), deviceFromTile,
+                                FontMetrics(), css::RGBA(0, 0, 0, 255));
+}
+
+/// Position of \p point on the gradient line of the radial gradient \p resolved, where 1 is the
+/// last stop.
+double RadialOffsetAt(const CssMaskGradient& resolved, const Vector2d& point) {
+  const auto* radial = std::get_if<CssMaskGradient::Radial>(&resolved.geometry);
+  if (!radial) {
+    ADD_FAILURE() << "The gradient is not radial";
+    return 0.0;
+  }
+  return radial->tileFromCircle.inverse().transformPosition(point).length() / radial->outerRadius;
 }
 
 RadialClipPath::Position PositionPx(double offset) {
@@ -350,20 +361,18 @@ TEST(CssMaskImageGradient, RadialGradientMapsACircleToTheEllipse) {
   gradient.extent = CssRadialGradient::Extent::ClosestSide;
   gradient.stops = {Stop(255), Stop(0)};
   const CssMaskGradient resolved = Resolve(gradient, Vector2d(200, 100));
-  EXPECT_THAT(resolved, AllOf(IsRadial(0, 100), StopsAre(ElementsAre(StopIs(0, 1), StopIs(1, 0)))));
-
-  const auto* radial = std::get_if<CssMaskGradient::Radial>(&resolved.geometry);
-  ASSERT_NE(radial, nullptr);
-  EXPECT_THAT(radial->tileFromCircle.transformPosition(Vector2d(0, 100)),
-              Vector2Eq(Near(100), Near(100)));
-  EXPECT_THAT(radial->tileFromCircle.transformPosition(Vector2d(100, 0)),
-              Vector2Eq(Near(200), Near(50)));
+  EXPECT_THAT(resolved, StopsAre(ElementsAre(StopIs(0, 1), StopIs(1, 0))));
+  EXPECT_THAT(RadialOffsetAt(resolved, Vector2d(100, 50)), Near(0));
+  EXPECT_THAT(RadialOffsetAt(resolved, Vector2d(100, 100)), Near(1));
+  EXPECT_THAT(RadialOffsetAt(resolved, Vector2d(200, 50)), Near(1));
 }
 
 TEST(CssMaskImageGradient, CornerExtentsUseTheCornerDistance) {
   CssRadialGradient gradient;
   gradient.stops = {Stop(255), Stop(0)};
-  EXPECT_THAT(Resolve(gradient, Vector2d(200, 100)), IsRadial(0, 100 * std::numbers::sqrt2));
+  const CssMaskGradient ellipse = Resolve(gradient, Vector2d(200, 100));
+  EXPECT_THAT(RadialOffsetAt(ellipse, Vector2d(200, 100)), Near(1));
+  EXPECT_THAT(RadialOffsetAt(ellipse, Vector2d(200, 50)), Near(1 / std::numbers::sqrt2));
   gradient.shape = CssRadialGradient::Shape::Circle;
   EXPECT_THAT(Resolve(gradient, Vector2d(200, 100)), IsRadial(0, std::hypot(100, 50)));
 }
@@ -413,16 +422,15 @@ TEST(CssMaskImageGradient, EllipseWithoutWidthIsAMirroredHorizontalGradient) {
        {Ellipse(0, 0, closestSide.stops), Ellipse(0, 40, closestSide.stops),
         Ellipse(1e-12, 40, closestSide.stops), closestSide}) {
     const CssMaskGradient resolved = Resolve(gradient);
-    ASSERT_THAT(resolved,
-                AllOf(IsRadial(0, 10), StopsAre(ElementsAre(StopIs(0, 1), StopIs(1, 0.2)))));
+    EXPECT_THAT(resolved, StopsAre(ElementsAre(StopIs(0, 1), StopIs(1, 0.2))));
 
     // The gradient depends on the horizontal distance from the center only.
-    const auto& radial = std::get<CssMaskGradient::Radial>(resolved.geometry);
-    const double centerX = radial.tileFromCircle.transformPosition(Vector2d()).x;
-    const Transform2d circleFromTile = radial.tileFromCircle.inverse();
+    const auto* radial = std::get_if<CssMaskGradient::Radial>(&resolved.geometry);
+    ASSERT_NE(radial, nullptr);
+    EXPECT_THAT(radial->innerRadius, Eq(0));
+    const double centerX = radial->tileFromCircle.transformPosition(Vector2d()).x;
     for (const Vector2d& offset : {Vector2d(10, 0), Vector2d(10, 100), Vector2d(-10, 100)}) {
-      EXPECT_THAT(circleFromTile.transformPosition(Vector2d(centerX, 0) + offset).length(),
-                  DoubleNear(10, 1e-6))
+      EXPECT_THAT(RadialOffsetAt(resolved, Vector2d(centerX, 0) + offset), DoubleNear(1, 1e-6))
           << "offset " << offset;
     }
   }
@@ -431,7 +439,13 @@ TEST(CssMaskImageGradient, EllipseWithoutWidthIsAMirroredHorizontalGradient) {
 TEST(CssMaskImageGradient, RepeatingEllipseWithoutWidthRepeatsAbsolutePositions) {
   CssRadialGradient gradient = Ellipse(0, 40, {Stop(255, Px(5)), Stop(0, Px(15))});
   gradient.repeating = true;
-  EXPECT_THAT(Resolve(gradient), AllOf(IsRadial(5, 15), HasSpread(GradientSpreadMethod::Repeat)));
+  const CssMaskGradient resolved = Resolve(gradient);
+  EXPECT_THAT(resolved, HasSpread(GradientSpreadMethod::Repeat));
+  // The center is at 50.
+  EXPECT_THAT(RadialOffsetAt(resolved, Vector2d(65, 50)), Near(1));
+  const auto* radial = std::get_if<CssMaskGradient::Radial>(&resolved.geometry);
+  ASSERT_NE(radial, nullptr);
+  EXPECT_THAT(radial->innerRadius / radial->outerRadius, Near(1.0 / 3.0));
 }
 
 TEST(CssMaskImageGradient, EllipseWithoutWidthPutsPercentagesAtTheCenter) {
@@ -484,17 +498,6 @@ TEST(CssMaskImageGradient, EllipseWithoutAVisibleHeightIsUniform) {
                       Transform2d::Scale(1.0, 1e6))
                   .stops,
               ElementsAre(StopIs(0, 1), StopIs(1, 0.2)));
-}
-
-/// Position of \p point on the gradient line of the radial gradient \p resolved, where 1 is the
-/// last stop.
-double RadialOffsetAt(const CssMaskGradient& resolved, const Vector2d& point) {
-  const auto* radial = std::get_if<CssMaskGradient::Radial>(&resolved.geometry);
-  if (!radial) {
-    ADD_FAILURE() << "The gradient is not radial";
-    return 0.0;
-  }
-  return radial->tileFromCircle.inverse().transformPosition(point).length() / radial->outerRadius;
 }
 
 TEST(CssMaskImageGradient, LongEllipseWithAFarCenterKeepsItsShape) {
