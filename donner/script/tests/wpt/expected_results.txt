@@ -628,10 +628,10 @@ svg/linking/scripted/a-download-click.svg: OK
 
 svg/linking/scripted/a.hreflang-getter-01.svg: OK
   PASS a
-  FAIL Test anchor's hreflang getter
+  PASS Test anchor's hreflang getter
 
 svg/linking/scripted/a.hreflang-setter-01.svg: OK
-  FAIL Test anchor's hreflang setter
+  PASS Test anchor's hreflang setter
 
 svg/linking/scripted/a.hyperlink-getter-01.svg: OK
   FAIL Test anchor's protocol getter
@@ -640,7 +640,7 @@ svg/linking/scripted/a.hyperlink-getter-01.svg: OK
 
 svg/linking/scripted/a.rel-getter-01.svg: OK
   PASS a
-  FAIL Test anchor's rel getter
+  PASS Test anchor's rel getter
 
 svg/linking/scripted/a.rel-setter-01.svg: OK
   PASS a
@@ -648,17 +648,17 @@ svg/linking/scripted/a.rel-setter-01.svg: OK
 
 svg/linking/scripted/a.type-getter-01.svg: OK
   PASS a
-  FAIL Test anchor's type getter when type attribute missing
+  PASS Test anchor's type getter when type attribute missing
 
 svg/linking/scripted/a.type-getter-02.svg: OK
   PASS a
-  FAIL Test anchor's type getter
+  PASS Test anchor's type getter
 
 svg/linking/scripted/a.type-setter-01.svg: OK
-  FAIL Test anchor's type setter
+  PASS Test anchor's type setter
 
 svg/linking/scripted/rellist-feature-detection.svg: OK
-  FAIL Make sure that relList based feature detection is working
+  PASS Make sure that relList based feature detection is working
 
 svg/painting/inheritance.svg: OK
   FAIL Property fill has initial value rgb(0, 0, 0)

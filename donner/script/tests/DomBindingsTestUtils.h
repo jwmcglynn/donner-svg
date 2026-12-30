@@ -29,6 +29,18 @@ inline void PrintTo(const ScriptError& error, std::ostream* os) {
   *os << error.type << " in line " << error.line.value_or(0) << ": " << error.message;
 }
 
+/// An expression, and its value as text.
+struct ExpressionCase {
+  std::string_view name;
+  std::string_view expression;
+  std::string_view expected;
+};
+
+/// Get the name of a test with an expression.
+inline std::string CaseName(const testing::TestParamInfo<ExpressionCase>& info) {
+  return std::string(info.param.name);
+}
+
 /// Parse a document with \p contents in its root element.
 inline svg::SVGDocument Parse(std::string_view contents) {
   const std::string source =

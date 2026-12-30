@@ -5,6 +5,8 @@
 #include <vector>
 
 #include "donner/base/VectorUtils.h"
+#include "donner/script/DomTokenList.h"
+#include "donner/svg/ElementType.h"
 
 namespace donner::script {
 
@@ -59,17 +61,25 @@ bool DomObjects::start(JSContext* context, ScriptEngine& engine) {
       .finalizer = &DomObjects::FinalizeElement,
       .gc_mark = &DomObjects::MarkElement,
   };
-  static constexpr std::array<const char*, kElementViewCount> kViewNames = {"DOMTokenList",
-                                                                            "CSSStyleDeclaration"};
+  struct ViewClass {
+    const char* name;
+    JSClassExoticMethods* properties;
+  };
+  const std::array<ViewClass, kElementViewCount> views = {{
+      {"DOMTokenList", &TokenListIndexes()},
+      {"CSSStyleDeclaration", nullptr},
+      {"DOMTokenList", &TokenListIndexes()},
+  }};
   JS_NewClassID(runtime, &elementClass_);
   if (!events_.start(context) || JS_NewClass(runtime, elementClass_, &kElementClass) != 0) {
     return false;
   }
   for (std::size_t i = 0; i < kElementViewCount; ++i) {
     const JSClassDef viewClass = {
-        .class_name = kViewNames[i],
+        .class_name = views[i].name,
         .finalizer = &DomObjects::FinalizeView,
         .gc_mark = &DomObjects::MarkView,
+        .exotic = views[i].properties,
     };
     JS_NewClassID(runtime, &viewClasses_[i]);
     if (JS_NewClass(runtime, viewClasses_[i], &viewClass) != 0) {
@@ -95,6 +105,12 @@ void DomObjects::setViewPrototype(JSContext* context, ElementView view, JSValue 
   JS_SetClassProto(context, viewClasses_[static_cast<std::size_t>(view)], prototype);
 }
 
+JSValue DomObjects::createObject(JSContext* context, const svg::SVGElement& element) const {
+  return element.type() == svg::ElementType::A
+             ? JS_NewObjectProtoClass(context, linkPrototype_, elementClass_)
+             : JS_NewObjectClass(context, elementClass_);
+}
+
 JSValue DomObjects::wrap(JSContext* context, const svg::SVGElement& element) {
   if (const auto it = nodes_.find(element.entity()); it != nodes_.end()) {
     return JS_DupValue(context, it->second->object);
@@ -108,7 +124,7 @@ JSValue DomObjects::wrap(JSContext* context, const svg::SVGElement& element) {
     const std::size_t left = limit - std::min(used, limit);
     collectAtBytes_ = std::max(MinimumCollectBytes(limit), used + std::min(used, left / 2));
   }
-  const JSValue object = JS_NewObjectClass(context, elementClass_);
+  const JSValue object = createObject(context, element);
   if (JS_IsException(object)) {
     return object;
   }

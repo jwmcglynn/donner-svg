@@ -82,6 +82,13 @@ public:
     return index < arguments_.size() ? arguments_[index] : JS_UNDEFINED;
   }
 
+  /// Get the second argument of a function that turns something on or off, if the script gave it.
+  std::optional<bool> forceArgument() const {
+    const JSValueConst value = argument(1);
+    return JS_IsUndefined(value) ? std::nullopt
+                                 : std::make_optional(JS_ToBool(context_, value) != 0);
+  }
+
   /// Get the element that the function was called on. If there is none, throws and returns nothing.
   std::optional<svg::SVGElement> thisElement();
 

@@ -27,10 +27,11 @@ namespace donner::script {
 enum class ElementView : std::uint8_t {
   ClassList,  ///< `element.classList`.
   Style,      ///< `element.style`.
+  RelList,    ///< `element.relList` of a link.
 };
 
 /// Number of values of \ref ElementView.
-inline constexpr std::size_t kElementViewCount = 2;
+inline constexpr std::size_t kElementViewCount = 3;
 
 /// A function of a script that waits for an event.
 struct ScriptListener {
@@ -82,6 +83,9 @@ public:
 
   /// Set the prototype of the objects for elements. Takes ownership of \p prototype.
   void setElementPrototype(JSContext* context, JSValue prototype);
+
+  /// Set the prototype of the objects for `a` elements. Takes ownership of \p prototype.
+  void setLinkPrototype(JSValue prototype) { linkPrototype_ = prototype; }
 
   /// Set the prototype of the objects for a view. Takes ownership of \p prototype.
   void setViewPrototype(JSContext* context, ElementView view, JSValue prototype);
@@ -266,7 +270,7 @@ private:
     JSValue object = JS_UNDEFINED;  ///< The object. \ref nodes_ owns a reference, except while
                                     ///< \ref collect runs.
     /// The views that a script used, by \ref ElementView. Owned.
-    std::array<JSValue, kElementViewCount> views = {JS_UNDEFINED, JS_UNDEFINED};
+    std::array<JSValue, kElementViewCount> views = {JS_UNDEFINED, JS_UNDEFINED, JS_UNDEFINED};
     JSValue next = JS_UNDEFINED;            ///< Next object in a removed tree. Owned. Only for
                                             ///< \ref collect.
     std::vector<ScriptListener> listeners;  ///< In the order in which they were added.
@@ -285,6 +289,9 @@ private:
 
   /// Undo \ref OfferToEngine, if the engine did not free the objects.
   static void TakeBack(JSContext* context, std::span<Node* const> tree);
+
+  /// Create an object for \p element, which does not refer to it yet.
+  JSValue createObject(JSContext* context, const svg::SVGElement& element) const;
 
   /// Remove the nodes whose objects do not exist any more, and return their elements.
   std::vector<svg::SVGElementRef> takeDeadNodes();
@@ -326,6 +333,7 @@ private:
   std::array<JSClassID, kElementViewCount> viewClasses_ = {};
   JSValue documentObject_ = JS_UNDEFINED;
   JSValue functionConstructor_ = JS_UNDEFINED;
+  JSValue linkPrototype_ = JS_UNDEFINED;
   std::unordered_map<Entity, std::unique_ptr<Node>> nodes_;
   ScriptEvents events_;
   ScriptTimers timers_;
