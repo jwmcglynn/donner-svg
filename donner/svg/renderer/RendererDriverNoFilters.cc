@@ -2,6 +2,7 @@
 /// The filter functions of \ref donner::svg::RendererDriver for a build without filters. The render
 /// tree of such a build has no instance with a filter, so there is nothing to prepare or push.
 #include <cstddef>
+#include <cstdint>
 #include <memory>
 #include <optional>
 #include <span>
@@ -43,15 +44,20 @@ std::optional<std::size_t> RendererDriver::preparedFilterStageCount(Entity /*ent
   return std::nullopt;
 }
 
-std::optional<std::size_t> RendererDriver::filterStageCountToDraw(Entity /*entity*/) {
-  return std::nullopt;
-}
-
 void RendererDriver::addPreparedFilterRegions(Entity /*entity*/,
                                               const Transform2d& /*surfaceFromEntity*/,
                                               Box2d& /*bounds*/) const {}
 
-void RendererDriver::pushFilterStages(Entity /*entity*/, std::uint32_t /*elementLayers*/) {}
+bool RendererDriver::preparedFilterLostContent(Entity /*entity*/) const {
+  return false;
+}
+
+std::uint64_t RendererDriver::preparedFilterReplayWork(Entity /*entity*/) const {
+  return 0;
+}
+
+void RendererDriver::pushFilterStages(Entity /*entity*/, const Transform2d& /*surfaceFromEntity*/,
+                                      std::uint32_t /*elementLayers*/) {}
 
 void RendererDriver::popFilterStages(std::size_t /*count*/) {}
 
