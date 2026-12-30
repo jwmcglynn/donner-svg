@@ -738,8 +738,8 @@ TEST_P(DonnerControllerEventsTest, ControllersOfOneDocumentShareTheFocus) {
   EXPECT_THAT(other.focusedElement(), Eq(std::nullopt));
 }
 
-/// All events that one call sends belong to the same input, and a call from a listener belongs to
-/// the input that called the listener.
+/// All events that one call of the controller sends belong to the same input. A call of the
+/// controller from a listener belongs to the input that called the listener.
 TEST_P(DonnerControllerEventsTest, FocusEventsBelongToTheInputThatMovesTheFocus) {
   controller.focus(element("c"));
   std::vector<DomEvent::EndFlag> inputs;
@@ -760,6 +760,32 @@ TEST_P(DonnerControllerEventsTest, FocusEventsBelongToTheInputThatMovesTheFocus)
   ASSERT_THAT(inputs, testing::SizeIs(9));
   EXPECT_THAT(std::vector(inputs.begin() + 5, inputs.end()), testing::Each(inputs.back()));
   EXPECT_THAT(inputs.back(), testing::Ne(inputs.front()));
+}
+
+/// An element does not know which input called the listener.
+TEST_P(DonnerControllerEventsTest, FocusOfAnElementFromAListenerIsANewInput) {
+  std::vector<std::pair<std::string, DomEvent::EndFlag>> inputs;
+  for (const std::string_view type : {"mousedown", "focus", "focusin", "blur", "focusout"}) {
+    document.addEventListener(type,
+                              [&](DomEvent& event) {
+                                EXPECT_THAT(event.input()->load(), Eq(false));
+                                inputs.emplace_back(std::string(event.type()), event.input());
+                              },
+                              {.capture = true});
+  }
+  element("a").addEventListener("mousedown", [this, &inputs](DomEvent&) {
+    element("c").focus();
+    EXPECT_THAT(inputs.back().second->load(), Eq(true));
+  });
+  controller.dispatchPointerEvent(Action::Down, kInA);
+
+  ASSERT_THAT(inputs,
+              ElementsAre(testing::Key("mousedown"), testing::Key("focus"), testing::Key("focusin"),
+                          testing::Key("blur"), testing::Key("focusout")));
+  EXPECT_THAT(inputs[1].second, testing::Ne(inputs[0].second));
+  EXPECT_THAT(inputs[2].second, Eq(inputs[1].second));
+  EXPECT_THAT(inputs[3].second, Eq(inputs[0].second));
+  EXPECT_THAT(inputs[4].second, Eq(inputs[0].second));
 }
 
 TEST_P(DonnerControllerEventsTest, ElementTakesAndLosesTheFocusOfTheDocument) {

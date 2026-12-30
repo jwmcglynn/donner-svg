@@ -870,6 +870,9 @@ public:
    * document, is rendered, and is the root element, a link, or has a `tabindex`. The
    * \ref ProcessingMode of the document has to be \ref ProcessingMode::DynamicInteractive.
    *
+   * The events of one call are an input of their own for \ref DomEvent::input, also if a listener
+   * makes the call. Those of \ref DonnerController::focus belong to the input of the controller.
+   *
    * @pre In \ref donner::svg::ThreadingMode::ConcurrentDom, this thread does not hold access to the
    * document.
    */
@@ -877,7 +880,7 @@ public:
 
   /**
    * Take the focus from this element, and send `blur` and `focusout` to it. Does nothing if it does
-   * not have the focus.
+   * not have the focus. The events are an input of their own, as for \ref focus.
    *
    * @pre In \ref donner::svg::ThreadingMode::ConcurrentDom, this thread does not hold access to the
    * document.
