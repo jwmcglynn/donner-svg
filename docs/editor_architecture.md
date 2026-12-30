@@ -31,8 +31,8 @@ Guarantees callers can rely on:
 
 - **Two guarded write seams.** Canvas, tool, and application commands enter through
   `EditorApp::applyMutation(EditorCommand)` and its command queue. Incremental source-pane edits
-  enter through `AsyncSVGDocument::applySourceEdit()` so the XML source store and live SVG
-  projection change together. Tools may configure detached elements while constructing a command,
+  enter through `AsyncSVGDocument::applySourceEdit()` so the source text and the live document
+  change together. Tools may configure detached elements while constructing a command,
   but never mutate an element already attached to the live document.
 - **Edits cannot race the renderer.** Queued commands are flushed only while the render worker
   reports `!isBusy()`, except that an in-canvas text session flushes its own edits immediately.
@@ -135,11 +135,10 @@ flowchart TB
   commandSeam["EditorApp::applyMutation<br/>canvas and application command seam"]
   queue["CommandQueue<br/>coalesce and preserve order"]
   sourceSeam["AsyncSVGDocument::applySourceEdit<br/>incremental source seam"]
-  document["AsyncSVGDocument<br/>live DOM, source store, versions"]
+  document["AsyncSVGDocument<br/>live DOM, source text, versions"]
 
   input -->|"canvas and tool commands"| commandSeam
   sourceSync -->|"incremental source edit"| sourceSeam
-  sourceSync -.->|"fallback ReplaceDocument<br/>and writeback reparse"| commandSeam
   commandSeam --> queue
   queue -->|"idle-frame flush"| document
   sourceSeam -->|"immediate update under<br/>document write guard"| document
@@ -195,7 +194,7 @@ sequenceDiagram
 
   User->>Host: pointer, keyboard, or source edit
   Host->>Shell: wake and runFrame
-  alt canvas/tool command or source fallback
+  alt canvas/tool command
     Shell->>Model: applyMutation(command)
     Model-->>Shell: command queued, document dirty
   else incremental source edit
@@ -274,12 +273,14 @@ Attached live-DOM writes enter through two explicit, guarded paths:
   immediately. Tools can build and configure detached elements as command payloads, but do not call
   mutation methods on attached live elements.
 - **Incremental source-pane edits** flow from `DocumentSyncController` through the source-sync
-  helpers to `AsyncSVGDocument::applySourceEdit()`. That path updates XML source bytes and the SVG
-  semantic projection together under `SVGDocument`'s concurrent-DOM write guard, then advances the
-  frame version. Because source dispatch is immediate rather than queued, it can block the UI thread
-  while an in-flight render holds the document guard. If an edit cannot be handled incrementally,
-  source sync falls back to a queued `ReplaceDocument` command through
-  `EditorApp::applyMutation()`.
+  helpers to `AsyncSVGDocument::applySourceEdit()`. That path updates the source text and the
+  live document together through `svg::source::SourceView`, under `SVGDocument`'s concurrent-DOM
+  write guard, then advances the frame version. Because source dispatch is immediate rather than
+  queued, it can block the UI thread
+  while an in-flight render holds the document guard. Text that the document cannot accept yet stays
+  a draft in the `SourceView`. An edit that only the whole text can explain, such as one in the
+  doctype, waits for a pause in typing, and then changes the same document. Source sync queues a
+  `ReplaceDocument` command only for text that is typed while no document is open.
 
 - **`AsyncSVGDocument`** (`donner/editor/AsyncSVGDocument.h`) wraps `svg::SVGDocument`, queues
   command-based writes in a UI-thread-only per-frame `CommandQueue`, and exposes the guarded
@@ -287,24 +288,24 @@ Attached live-DOM writes enter through two explicit, guarded paths:
   also after idle-gated inspector and tool actions, and immediately during an in-canvas text
   session (including before a save), and bumps a `frameVersion` counter; full document
   replacements bump a separate `documentGeneration`. Both are atomics the render worker can
-  poll. `applySourceEdit()` routes incremental XML-source edits
-  through `donner/base/xml` for structured editing. `setDocumentUrl()` holds the URL of the open
-  file, which `EditorApp::setCurrentFilePath()` derives, and every parse gets it, so a reference
+  poll. `applySourceEdit()` routes incremental source edits
+  through `svg::source::SourceView`. `setDocumentUrl()` holds the URL of the open file, which
+  `EditorApp::setCurrentFilePath()` derives. A new URL, for example after "Save As", changes the
+  open document without a new parse, and every later parse of a file gets it, so a reference
   through the file name (`drawing.svg#a`) names an element of the document. Editor code that asks
   what a reference names uses the `Reference` functions that take the document's `Registry`.
 - **`CommandQueue`** (`donner/editor/CommandQueue.h`) is UI-thread-only and
-  coalesces on flush: `ReplaceDocument` is exclusive and drops earlier commands, and
-  `PasteShapes` is exclusive the same way; repeated `SetTransform` on the
-  same entity collapse to the latest (a 60 fps drag flushes as a single `setTransform`);
-  repeated `SetAttribute` on the same element and attribute collapses to the latest value until
-  a `RemoveAttribute` of that attribute; structural `Insert`/`Delete` never coalesce; commands
-  are never reordered across entities. When a command is built, `pendingStyleAttribute()` lets a
-  new style edit start from the latest queued style for that element, so consecutive edits
-  compose.
-- **`setDocumentMaybeStructural`** builds an entity remap against the current
-  document; when the new tree matches by tag + id, the replacement is tagged
-  `Structural` and the remap rides the next render request so the compositor
-  preserves cached layer bitmaps instead of resetting them.
+  coalesces on flush: `ReplaceDocument` is exclusive and drops earlier commands; repeated
+  `SetTransform` on the same entity collapse to the latest (a 60 fps drag flushes as a single
+  `setTransform`); repeated `SetAttribute` on the same element and attribute collapses to the
+  latest value until a `RemoveAttribute` of that attribute; structural `Insert`/`Delete` never
+  coalesce; commands are never reordered across entities. When a command is built,
+  `pendingStyleAttribute()` lets a new style edit start from the latest queued style for that
+  element, so consecutive edits compose.
+- **An edit never replaces the document.** `AsyncSVGDocument::setDocument` installs a new document
+  when a file is opened or reverted to its saved state, and only then `documentGeneration` changes
+  and the compositor starts without cached layers.
+  `//donner/editor/tests:source_pane_keeps_document_tests` checks this for edits in the source pane.
 - **Undo/redo** goes through `UndoTimeline`; restored transforms are re-applied as
   commands. Canvas-to-source writebacks (transform, element removal) are queued on
   `EditorApp` and drained each frame by `DocumentSyncController`.
@@ -422,9 +423,9 @@ describes the editor's consumption of it.
   \ref StructuredSourceEditing.
 - **Source style annotations** are computed from an immutable source copy on a
   separate worker. The worker owns an isolated parsed document and returns cascade
-  metadata plus deduplicated `AttributeWritebackTarget` locators, never live
+  metadata plus the deduplicated opening-tag offsets of the matched elements, never live
   `SVGElement` handles. `EditorShell` applies a result only when both document
-  generation and source version still match, then resolves all locators in one
+  generation and source version still match, then resolves all offsets in one
   read-guarded document traversal.
 - **Source reveal layout** preserves the document point under the render-pane center.
   `ViewportState` selects a pane-bounded raster only when its pixel area is smaller
@@ -496,7 +497,7 @@ The editor is an application, not a reusable library API, but the load-bearing
 entry points are:
 
 - `EditorApp::applyMutation(EditorCommand)` - queued canvas, tool, and application commands.
-- `AsyncSVGDocument::applySourceEdit(XMLEditIntent)` - guarded incremental source-pane edits.
+- `AsyncSVGDocument::applySourceEdit(SourceEdit)` - guarded incremental source-pane edits.
 - `EditorApp::loadFromString(std::string_view)` / `AsyncSVGDocument::flushFrame()`
   / `currentFrameVersion()` - document lifecycle used by the frame loop.
 - `EditorShell::runFrame()` / `nextIdleWakeSeconds()` - the per-frame tick.
@@ -515,7 +516,8 @@ entry points are:
 - **Save-path invariants** (`donner/editor/DocumentSave.h`): existing destinations
   are opened `O_NOFOLLOW` (no symlink following), missing ones created
   `O_CREAT | O_EXCL`, with no pre-`stat` (avoiding a TOCTOU window). Save writes the
-  XML source-store bytes verbatim and only after `hasSourceStore()` passes.
+  text of the source pane verbatim, in the encoding of the opened file, and refuses text that the
+  document left out because of a resource limit.
 - **Concurrent DOM access** is guarded: the worker holds `DocumentWriteAccess` for
   the render; UI-thread reads take a read-access guard. Unguarded or invalid access in
   `ConcurrentDom` mode trips release assertions, which abort in every build type.

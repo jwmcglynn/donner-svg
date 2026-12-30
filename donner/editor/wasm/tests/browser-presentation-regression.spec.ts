@@ -132,7 +132,15 @@ declare global {
       eyedropperUnavailable: boolean;
       renderRequestPending?: boolean;
       viewportSettlePending?: boolean;
+      popupOpen?: boolean;
     };
+    __donnerCrownPointerEvents?: {
+      type: string;
+      x: number;
+      y: number;
+      eventMs: number;
+      handledMs: number;
+    }[];
     __donnerEyedropperTestState?: {
       activeFill: string;
       activeStroke: string;
@@ -2771,13 +2779,35 @@ test("Geode crown face paints at each held pointer position before release", asy
     message: "Geode crown drag start",
     timeoutMs: scaledMs(4_000),
   });
+  // For the failure output: `eventMs` is when the browser received the input and `handledMs` when
+  // the page got it. A press that is held still for 350 ms opens a popup instead of a drag.
+  await page.evaluate(() => {
+    const events: NonNullable<Window["__donnerCrownPointerEvents"]> = [];
+    window.__donnerCrownPointerEvents = events;
+    for (const type of ["mousedown", "mousemove", "mouseup"] as const) {
+      window.addEventListener(type, (event) => {
+        if (events.length < 64) {
+          events.push({
+            type,
+            x: event.clientX,
+            y: event.clientY,
+            eventMs: event.timeStamp,
+            handledMs: performance.now(),
+          });
+        }
+      }, { capture: true, passive: true });
+    }
+  });
+  const readDocumentProgress = () =>
+    page.evaluate(() => ({
+      completedResults: window.__donnerWorkerStats?.completedResults ?? 0,
+      version: window.__donnerOverlayStats?.currentDocVersion ?? -1,
+    }));
+  // Read this before the press, so that the first move follows the press at once.
+  let before = await readDocumentProgress();
   await page.mouse.down();
   try {
     for (const delta of [24, 36]) {
-      const before = await page.evaluate(() => ({
-        completedResults: window.__donnerWorkerStats?.completedResults ?? 0,
-        version: window.__donnerOverlayStats?.currentDocVersion ?? -1,
-      }));
       const target = { x: press.x + delta, y: press.y };
       await page.mouse.move(target.x, target.y);
       await waitForAppliedPointer(page, target, {
@@ -2785,7 +2815,7 @@ test("Geode crown face paints at each held pointer position before release", asy
         timeoutMs: scaledMs(4_000),
       });
       let readyState: unknown;
-      await expect.poll(async () => {
+      const ready = expect.poll(async () => {
         const state = await page.evaluate(({ before, target }) => {
           const worker = window.__donnerWorkerStats;
           const interaction = window.__donnerInteractionStats;
@@ -2804,7 +2834,17 @@ test("Geode crown face paints at each held pointer position before release", asy
             && queue.captureId === overlay?.captureId
             && Math.abs((queue.pointerX ?? Number.POSITIVE_INFINITY) - target.x) <= 0.5
             && Math.abs((queue.pointerY ?? Number.POSITIVE_INFINITY) - target.y) <= 0.5;
-          return { ready, before, target, worker, interaction, overlay, queue };
+          return {
+            ready,
+            before,
+            target,
+            worker,
+            interaction,
+            overlay,
+            queue,
+            pointerEvents: window.__donnerCrownPointerEvents,
+            readAtMs: performance.now(),
+          };
         }, { before, target });
         readyState = state;
         return state.ready;
@@ -2813,11 +2853,15 @@ test("Geode crown face paints at each held pointer position before release", asy
         timeout: scaledMs(5_000),
         intervals: [16, 25, 50, 100],
       }).toBe(true);
-      await attachEvidenceFile(
-        `geode-crown-held-${delta}-ready`,
-        Buffer.from(JSON.stringify(readyState, null, 2)),
-        "application/json",
-      );
+      try {
+        await ready;
+      } finally {
+        await attachEvidenceFile(
+          `geode-crown-held-${delta}-state`,
+          Buffer.from(JSON.stringify(readyState, null, 2)),
+          "application/json",
+        );
+      }
       await waitForBrowserComposite(page);
       const held = await page.screenshot({ clip: crop });
       await attachEvidenceFile(`geode-crown-held-${delta}`, held, "image/png");
@@ -2868,6 +2912,7 @@ test("Geode crown face paints at each held pointer position before release", asy
         "a blank or stale screenshot cannot count as a moved crown face: "
           + JSON.stringify({ baseline: baselineState.overlay, held: heldState.overlay }),
       ).toBe(true);
+      before = await readDocumentProgress();
     }
   } finally {
     await page.mouse.up();
@@ -4625,6 +4670,7 @@ async function readPastedSourceStats(page: Page) {
     source: window.__donnerEyedropperTestState,
     worker: window.__donnerWorkerStats,
     interaction: window.__donnerInteractionStats,
+    overlay: window.__donnerOverlayStats,
   }));
 }
 
@@ -4638,6 +4684,9 @@ function pastedSourcePresentation(stats: PastedSourceStats) {
     presentedAtMs: stats.worker?.presentedAtMs ?? -1,
     hasPresentedAtMs: stats.worker?.presentedAtMs !== undefined,
     sourceVersion: stats.worker?.sourceVersion ?? -1,
+    documentVersion: stats.overlay?.currentDocVersion ?? Number.POSITIVE_INFINITY,
+    renderedVersion: stats.worker?.frameVersion ?? -1,
+    displayedVersion: stats.overlay?.displayedDocVersion ?? -1,
     width: stats.viewport?.documentWidth ?? 0,
     height: stats.viewport?.documentHeight ?? 0,
     busy: stats.interaction?.workerBusy ?? true,
@@ -4664,11 +4713,14 @@ async function readPastedSourceSnapshot(page: Page) {
   };
 }
 
+// A paste changes the open document, so its generation stays and its source version grows.
 function pastedSourceReady(
   snapshot: Awaited<ReturnType<typeof readPastedSourceSnapshot>>,
-  beforeDocumentGeneration: number,
+  beforeSourceVersion: number,
 ): boolean {
-  return snapshot.documentGeneration > beforeDocumentGeneration
+  return snapshot.sourceVersion > beforeSourceVersion
+    && snapshot.renderedVersion >= snapshot.documentVersion
+    && snapshot.displayedVersion >= snapshot.documentVersion
     && snapshot.width > 0 && snapshot.height > 0
     && Math.abs(snapshot.width - snapshot.height) < 1 && !snapshot.busy
     && snapshot.workerGeneration === snapshot.documentGeneration
@@ -4801,10 +4853,8 @@ test("WebGPU eyedropper copies translucent document alpha, not checkerboard alph
     message: "the source pane reveal must move the render pane before source editing",
     timeout: scaledMs(4_000),
   }).toBeGreaterThan(500);
-  const beforeDocumentGeneration = await page.evaluate(
-    () => window.__donnerEyedropperTestState?.documentGeneration ?? -1,
-  );
-  expect(beforeDocumentGeneration).toBeGreaterThanOrEqual(0);
+  const { sourceVersion: beforeSourceVersion } = await readPastedSourceSnapshot(page);
+  expect(beforeSourceVersion).toBeGreaterThanOrEqual(0);
   const fixture = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"128\" height=\"128\" "
     + "viewBox=\"0 0 128 128\"><rect width=\"128\" height=\"128\" fill=\"#ff000080\"/></svg>";
   console.log("[alpha-source-focus-start]", performance.now() - bodyStartedAtMs);
@@ -4924,7 +4974,7 @@ test("WebGPU eyedropper copies translucent document alpha, not checkerboard alph
     const snapshot = await readPastedSourceSnapshot(page);
     return {
       ...snapshot,
-      ready: pastedSourceReady(snapshot, beforeDocumentGeneration),
+      ready: pastedSourceReady(snapshot, beforeSourceVersion),
     };
   }, {
     message: "the pasted translucent SVG must become a settled square document",

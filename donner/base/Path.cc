@@ -5,6 +5,7 @@
 #include <initializer_list>
 #include <limits>
 #include <numbers>
+#include <numeric>
 #include <optional>
 #include <span>
 #include <utility>
@@ -3121,9 +3122,16 @@ public:
   /// Whether \ref consume has refused work.
   [[nodiscard]] bool exhausted() const { return exhausted_; }
 
+  /// Records that a subpath has more dashes than its limit.
+  void leaveOutDashes() { leftOutDashes_ = true; }
+
+  /// Whether \ref leaveOutDashes was called.
+  [[nodiscard]] bool leftOutDashes() const { return leftOutDashes_; }
+
 private:
   std::size_t iterations_ = 0;
   bool exhausted_ = false;
+  bool leftOutDashes_ = false;
 };
 
 /// Part of a line or a subpath, from \ref start to \ref end.
@@ -3492,6 +3500,9 @@ DashedStrokeResult strokeDashedSubpath(const DashStrokeTarget& target,
       return DashedStrokeResult::Rejected;
     }
     if (const std::optional<DashedStrokeResult> result = walk.advance(totalArc)) {
+      if (*result == DashedStrokeResult::Emitted) {
+        workBudget.leaveOutDashes();
+      }
       return *result;
     }
   }
@@ -3612,6 +3623,18 @@ void PopulateZeroLengthSubpathTangents(std::span<FlatSubpath> subpaths) {
   }
 }
 
+/// Whether the outline of a stroke in \p style has fewer dashes than the style describes.
+/// @param workBudget Work of the finished outline.
+/// @param dashPattern Dashes that the outline follows, or nullopt for a solid outline.
+bool LeavesOutDashes(const DashPatternWorkBudget& workBudget,
+                     const std::optional<ResolvedDashPattern>& dashPattern,
+                     const StrokeStyle& style) {
+  const bool followsDashes = dashPattern.has_value()
+                                 ? std::isfinite(dashPattern->startPhase)
+                                 : !StrokeStyle::DescribesDashes(style.dashArray);
+  return workBudget.leftOutDashes() || !followsDashes;
+}
+
 Path BuildStrokeOutline(const Path& originalPath, std::vector<FlatSubpath>& subpaths,
                         std::size_t maximumOutputPoints, const StrokeStyle& style,
                         double flattenTolerance, const std::optional<Box2d>& dashBounds,
@@ -3648,6 +3671,7 @@ Path BuildStrokeOutline(const Path& originalPath, std::vector<FlatSubpath>& subp
       return refuse();
     }
   }
+  refusal.leftOutDashes = LeavesOutDashes(dashWorkBudget, dashPattern, style);
   return builder.build();
 }
 
@@ -3867,14 +3891,13 @@ std::optional<ArcCubicSegment> ComputeArcCubicSegment(const ArcParameters& arc, 
 }  // namespace
 
 bool StrokeStyle::isDashed() const {
-  double sum = 0.0;
-  for (double v : dashArray) {
-    if (v < 0.0) {
-      return false;
-    }
-    sum += v;
-  }
-  return sum > 0.0 && std::isfinite(sum) && dashArray.size() <= kMaxDashEntries;
+  return DescribesDashes(dashArray) && dashArray.size() <= kMaxDashEntries &&
+         std::isfinite(std::accumulate(dashArray.begin(), dashArray.end(), 0.0));
+}
+
+bool StrokeStyle::DescribesDashes(std::span<const double> dashArray) {
+  return std::ranges::none_of(dashArray, [](double value) { return value < 0.0; }) &&
+         std::ranges::any_of(dashArray, [](double value) { return value != 0.0; });
 }
 
 bool Path::hasCurveShorterThan(double length) const {
@@ -3930,8 +3953,9 @@ Path Path::strokeToFill(const StrokeStyle& style, double flattenTolerance, bool*
     outline = strokeFlattened(style, flattenTolerance, /*curveHalfWidth=*/0.0, dashBounds, result);
     SetOptionalFlag(usedCoarserOutline, !outline.empty());
   }
-  if (refusal != nullptr && outline.empty()) {
+  if (refusal != nullptr) {
     *refusal = result;
+    refusal->points = outline.empty() ? result.points : 0;
   }
   return outline;
 }

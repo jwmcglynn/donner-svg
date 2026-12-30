@@ -37,6 +37,7 @@
 #include "donner/svg/renderer/FilterRegionContext.h"
 #endif
 #include "donner/svg/renderer/ImageSampling.h"
+#include "donner/svg/renderer/PaintLoss.h"
 #include "donner/svg/renderer/PatternTile.h"
 #include "donner/svg/renderer/PixelFormatUtils.h"
 #include "donner/svg/renderer/RendererDriver.h"
@@ -211,6 +212,13 @@ std::optional<tiny_skia::StrokeDash> ToTinyStrokeDash(const StrokeParams& stroke
   return ToTinyStrokeDash(stroke.dashArray, stroke.dashOffset, onlyZeroLengthGaps);
 }
 
+/// Whether \p lengths stand for dashes, but \p dash has none because a value does not fit in
+/// floats. The stroke is solid then.
+bool LosesDashes(const std::optional<tiny_skia::StrokeDash>& dash,
+                 std::span<const double> lengths) {
+  return !dash.has_value() && StrokeStyle::DescribesDashes(lengths);
+}
+
 bool HasOpenDashSeam(const std::optional<tiny_skia::StrokeDash>& dash,
                      bool dashHasOnlyZeroLengthGaps) {
   return dash.has_value() && dashHasOnlyZeroLengthGaps;
@@ -355,9 +363,6 @@ void DrawTinyColrLayers(tiny_skia::MutablePixmapView& pixmap, std::span<const Ti
                         const tiny_skia::Transform& fillTransform, const tiny_skia::Mask* mask,
                         const RendererDrawBudget& drawBudget, double opacity,
                         MakeSolidPaint&& makeSolidPaint, ConvertPath&& convertPath) {
-  if (opacity <= 0.0) {
-    return;
-  }
   for (const TinyColrLayer& layer : layers) {
     const tiny_skia::Path tinyLayerPath = convertPath(layer.path);
     const std::span<const tiny_skia::Path> onePath(&tinyLayerPath, 1);
@@ -365,9 +370,12 @@ void DrawTinyColrLayers(tiny_skia::MutablePixmapView& pixmap, std::span<const Ti
       css::RGBA rgba = *layer.color;
       rgba.a = static_cast<uint8_t>(
           std::lround(static_cast<double>(rgba.a) * std::clamp(opacity, 0.0, 1.0)));
+      if (rgba.a == 0) {
+        continue;
+      }
       const tiny_skia::Paint layerPaint = makeSolidPaint(rgba);
       FillTinyTextRun(pixmap, onePath, layerPaint, fillTransform, mask, drawBudget);
-    } else if (fillPaint) {
+    } else if (fillPaint && layer.foregroundAlpha > 0.0) {
       tiny_skia::Paint layerPaint = *fillPaint;
       tiny_skia::applyShaderOpacity(layerPaint.shader,
                                     NarrowToFloat(std::clamp(layer.foregroundAlpha, 0.0, 1.0)));
@@ -441,15 +449,13 @@ void PaintTinyTextRunWithColorGlyphs(
   const auto drawResources = [&](std::size_t first, std::size_t end) {
     for (std::size_t glyphIndex = first; glyphIndex < end; ++glyphIndex) {
       std::optional<TinyColorGlyphOccurrence>& color = colorGlyphs[glyphIndex];
-      if (!color) {
+      if (!color || opacity <= 0.0) {
         continue;
       }
       const TextGlyph& glyph = glyphs[glyphIndex];
       if (color->svg) {
-        if (opacity > 0.0) {
-          (void)DrawPreparedOpenTypeSvgGlyph(renderer, *color->svg,
-                                             OpenTypeSvgGlyphPlacementTransform(glyph), opacity);
-        }
+        (void)DrawPreparedOpenTypeSvgGlyph(renderer, *color->svg,
+                                           OpenTypeSvgGlyphPlacementTransform(glyph), opacity);
         continue;
       }
       if (!color->colrLayers.empty()) {
@@ -719,6 +725,13 @@ std::optional<tiny_skia::Paint> UnstagedReferencePaint(
   return inherited;
 }
 
+/// \p paint, or nothing if it cannot leave a mark, see \ref CanLeaveMark. Text that is drawn with
+/// it then loses nothing.
+std::optional<tiny_skia::Paint> PaintIfVisible(std::optional<tiny_skia::Paint> paint,
+                                               bool canLeaveMark) {
+  return canLeaveMark ? std::move(paint) : std::nullopt;
+}
+
 /// The text's fill re-applied to a span that has no resolved fill of its own, with the span's
 /// \p spanOpacity. A solid text fill is resolved from its color with the product of the text's
 /// `fill-opacity` and \p spanOpacity, quantized once; any other keeps \p resolvedTextFill, the
@@ -748,14 +761,31 @@ std::optional<tiny_skia::Rect> toTinyRect(const Box2d& box) {
                                    NarrowToFloat(box.bottomRight.y));
 }
 
-std::optional<tiny_skia::Rect> AdmittedEllipseRect(RendererDrawBudget& drawBudget,
-                                                   const tiny_skia::Pixmap& pixmap,
-                                                   const Box2d& bounds) {
-  (void)drawBudget.reserve({.drawCalls = 1, .pathCommands = 6});
-  if (pixmap.width() == 0 || pixmap.height() == 0) {
-    return std::nullopt;
+/// Whether \p box, drawn with \p deviceFromBox and \p outset past its edges, can cover part of a
+/// surface of \p size pixels, see \ref CanReachSurface.
+bool CoversSurface(const Box2d& box, double outset, const Transform2d& deviceFromBox,
+                   const tiny_skia::IntSize& size) {
+  if (box.topLeft.x > box.bottomRight.x || box.topLeft.y > box.bottomRight.y) {
+    return false;
   }
-  return toTinyRect(bounds);
+  return CanReachSurface(box.inflatedBy(outset), deviceFromBox,
+                         Vector2d(size.width(), size.height()));
+}
+
+/// Converts \p box to draw it on a surface of \p size pixels. A box that covers part of the surface
+/// but does not fit in floats is counted in \p polygonBudget as a lost path.
+///
+/// @param outset Distance that the drawing goes past the edges of the box, in units of the box.
+std::optional<tiny_skia::Rect> ToDrawnRect(const Box2d& box, double outset,
+                                           const Transform2d& deviceFromBox,
+                                           const tiny_skia::IntSize& size,
+                                           tiny_skia::LinearPathBudget* polygonBudget) {
+  const std::optional<tiny_skia::Rect> rect = toTinyRect(box);
+  if (!rect.has_value() && polygonBudget != nullptr &&
+      CoversSurface(box, outset, deviceFromBox, size)) {
+    polygonBudget->recordLostPath();
+  }
+  return rect;
 }
 
 tiny_skia::FillRule toTinyFillRule(FillRule fillRule) {
@@ -1278,20 +1308,18 @@ std::optional<Transform2d> resolveGradientTransform(
   return pivotedParentFromEntity;
 }
 
+/// Whether \p bounds has no size on an axis, so that objectBoundingBox units do not exist in it.
+bool HasNoObjectBoundingBox(const Box2d& bounds) {
+  constexpr double kDegenerateBBoxTolerance = 1e-6;
+  return NearZero(bounds.width(), kDegenerateBBoxTolerance) ||
+         NearZero(bounds.height(), kDegenerateBBoxTolerance);
+}
+
+/// Resolves the transform from gradient units to the path.
+/// @return The transform, or nullopt if it is not finite.
 std::optional<Transform2d> resolveGradientPathTransform(
     EntityHandle handle, const components::PaintResolvedReference& ref, bool objectBoundingBox,
-    const Box2d& pathBounds, const Box2d& viewBox, const FontMetrics& fontMetrics) {
-  // Paints inherited through `context-fill` / `context-stroke` are evaluated in the context
-  // element's space: objectBoundingBox units resolve against the context element's bounding box,
-  // and the gradient is remapped from the context element's user space into path-local space.
-  const Box2d& referenceBounds = ref.contextRemap ? ref.contextRemap->contextBounds : pathBounds;
-
-  constexpr double kDegenerateBBoxTolerance = 1e-6;
-  if (objectBoundingBox && (NearZero(referenceBounds.width(), kDegenerateBBoxTolerance) ||
-                            NearZero(referenceBounds.height(), kDegenerateBBoxTolerance))) {
-    return std::nullopt;
-  }
-
+    const Box2d& referenceBounds, const Box2d& viewBox, const FontMetrics& fontMetrics) {
   Transform2d pathFromGradientUnits;
   if (objectBoundingBox) {
     const std::optional<Transform2d> maybeUnitBoxFromGradientUnits =
@@ -1314,7 +1342,6 @@ std::optional<Transform2d> resolveGradientPathTransform(
   }
 
   if (ref.contextRemap) {
-    // Gradient units -> context element user space, then context -> path local space.
     pathFromGradientUnits = pathFromGradientUnits * ref.contextRemap->entityFromContextTransform;
   }
   if (!std::all_of(std::begin(pathFromGradientUnits.data), std::end(pathFromGradientUnits.data),
@@ -1337,11 +1364,16 @@ tiny_skia::Shader finishGradientShader(std::variant<tiny_skia::Color, GradientT>
   return tiny_skia::Shader(std::get<tiny_skia::Color>(shader));
 }
 
+/// @param[out] lost Set if the gradient cannot be evaluated in floats. One stop is a solid fill, so
+///   it can be.
 std::optional<tiny_skia::Shader> instantiateLinearGradientShader(
     const components::ComputedLinearGradientComponent& linear,
     const components::ComputedGradientComponent& computedGradient, const Box2d& bounds,
     bool numbersArePercent, std::vector<tiny_skia::GradientStop> stops,
-    const tiny_skia::Transform& shaderTransform) {
+    const tiny_skia::Transform& shaderTransform, bool& lost) {
+  if (stops.size() == 1) {
+    return tiny_skia::Shader(stops.front().color);
+  }
   const Vector2d start = resolveGradientCoords(linear.x1, linear.y1, bounds, numbersArePercent,
                                                computedGradient.fontMetrics);
   const Vector2d end = resolveGradientCoords(linear.x2, linear.y2, bounds, numbersArePercent,
@@ -1350,6 +1382,7 @@ std::optional<tiny_skia::Shader> instantiateLinearGradientShader(
   const tiny_skia::Point tinyEnd = toTinyPoint(end);
   const float length = (tinyEnd - tinyStart).length();
   if (!std::isfinite(length)) {
+    lost = true;
     return std::nullopt;
   }
   if (length <= tiny_skia::kDegenerateThreshold) {
@@ -1362,17 +1395,21 @@ std::optional<tiny_skia::Shader> instantiateLinearGradientShader(
                                                   toTinySpreadMode(computedGradient.spreadMethod),
                                                   shaderTransform);
   if (!shader.has_value()) {
+    lost = true;
     return std::nullopt;
   }
 
   return finishGradientShader(std::move(*shader), computedGradient.colorInterpolation);
 }
 
+/// @param[out] lost Set if the gradient cannot be evaluated in floats. A radius past them still
+///   gives a shader, which does not have the right colors. One stop is a solid fill, so it can be
+///   evaluated.
 std::optional<tiny_skia::Shader> instantiateRadialGradientShader(
     const components::ComputedRadialGradientComponent& radial,
     const components::ComputedGradientComponent& computedGradient, const Box2d& bounds,
     bool numbersArePercent, std::vector<tiny_skia::GradientStop> stops,
-    const tiny_skia::Transform& shaderTransform) {
+    const tiny_skia::Transform& shaderTransform, bool& lost) {
   const double radius =
       resolveGradientCoord(radial.r, bounds, numbersArePercent, computedGradient.fontMetrics);
   const Vector2d center = resolveGradientCoords(radial.cx, radial.cy, bounds, numbersArePercent,
@@ -1389,15 +1426,22 @@ std::optional<tiny_skia::Shader> instantiateRadialGradientShader(
 
   // SPEC: SVG 2, section 14.2.3.2 (Notes on radial gradients): a start circle that fully overlaps
   // with the end circle draws nothing. Only identical circles do that. One that contains the end
-  // circle still paints the whole plane.
+  // circle still paints the whole plane. The text does not say if that also holds for one stop,
+  // which section 14.2.4.3 paints as a solid fill. Here it does, so the number of stops does not
+  // matter.
   if (radialCirclesCoincide(center, radius, focalCenter, focalRadius)) {
     return std::nullopt;
+  }
+  if (stops.size() == 1) {
+    return tiny_skia::Shader(stops.front().color);
   }
 
   auto shader = tiny_skia::RadialGradient::create(
       toTinyPoint(focalCenter), NarrowToFloat(focalRadius), toTinyPoint(center),
       NarrowToFloat(radius), std::move(stops), toTinySpreadMode(computedGradient.spreadMethod),
       shaderTransform);
+  lost = !shader.has_value() || !std::isfinite(NarrowToFloat(radius)) ||
+         !std::isfinite(NarrowToFloat(focalRadius));
   if (!shader.has_value()) {
     return std::nullopt;
   }
@@ -1405,9 +1449,61 @@ std::optional<tiny_skia::Shader> instantiateRadialGradientShader(
   return finishGradientShader(std::move(*shader), computedGradient.colorInterpolation);
 }
 
+/// Whether \p gradient has nothing to paint for a shape with \p referenceBounds: it has no stops, a
+/// negative radius, or objectBoundingBox units without a bounding box.
+bool GradientPaintsNothing(EntityHandle handle,
+                           const components::ComputedGradientComponent& gradient,
+                           const Box2d& referenceBounds) {
+  if (gradient.stops.empty() || (gradient.gradientUnits == GradientUnits::ObjectBoundingBox &&
+                                 HasNoObjectBoundingBox(referenceBounds))) {
+    return true;
+  }
+  // INVARIANT: Check the radii here, or a gradient with an invalid radius would paint a solid color
+  // if it has one stop or a radius near zero. Every length unit keeps the sign.
+  const auto* radial = handle.try_get<components::ComputedRadialGradientComponent>();
+  return radial != nullptr && (radial->r.value < 0.0 || radial->fr.value < 0.0);
+}
+
+/// Makes the shader of the linear or radial gradient \p handle from its converted \p stops. One
+/// stop with a singular transform gives none.
+///
+/// @param userSpaceViewBox View box that the lengths of a `userSpaceOnUse` gradient refer to.
+/// @param[out] lost Set if the shader cannot be made although \p pathFromGradientUnits is not
+///   singular.
+std::optional<tiny_skia::Shader> MakeLinearOrRadialShader(
+    EntityHandle handle, const components::ComputedGradientComponent& gradient,
+    const Box2d& userSpaceViewBox, const Transform2d& pathFromGradientUnits,
+    std::vector<tiny_skia::GradientStop> stops, bool& lost) {
+  const bool singular = IsSingular(pathFromGradientUnits);
+  if (singular && stops.size() == 1) {
+    return std::nullopt;
+  }
+  const bool objectBoundingBox = gradient.gradientUnits == GradientUnits::ObjectBoundingBox;
+  const Box2d& bounds = objectBoundingBox ? kUnitPathBounds : userSpaceViewBox;
+  const tiny_skia::Transform shaderTransform = toTinyTransform(pathFromGradientUnits);
+
+  std::optional<tiny_skia::Shader> shader;
+  if (const auto* linear = handle.try_get<components::ComputedLinearGradientComponent>()) {
+    shader = instantiateLinearGradientShader(*linear, gradient, bounds, objectBoundingBox,
+                                             std::move(stops), shaderTransform, lost);
+  } else if (const auto* radial = handle.try_get<components::ComputedRadialGradientComponent>()) {
+    shader = instantiateRadialGradientShader(*radial, gradient, bounds, objectBoundingBox,
+                                             std::move(stops), shaderTransform, lost);
+  }
+  lost = lost && !singular;
+  return shader;
+}
+
+/// Makes the shader of the gradient that \p ref names.
+///
+/// @param[out] lost Set if the gradient has something to paint, but its numbers cannot be used. A
+///   singular transform or two equal circles paint nothing. A budget counts what it refuses itself.
+/// @return The shader, or nullopt for a paint server that is not a gradient or paints nothing here.
 std::optional<tiny_skia::Shader> instantiateGradientShader(
     RendererDrawBudget& drawBudget, const components::PaintResolvedReference& ref,
-    const Box2d& pathBounds, const Box2d& viewBox, const css::RGBA& currentColor, float opacity) {
+    const Box2d& pathBounds, const Box2d& viewBox, const css::RGBA& currentColor, float opacity,
+    bool& lost) {
+  lost = false;
   const EntityHandle handle = ref.reference.handle;
   const auto* computedGradient =
       handle ? handle.try_get<components::ComputedGradientComponent>() : nullptr;
@@ -1415,24 +1511,25 @@ std::optional<tiny_skia::Shader> instantiateGradientShader(
     return std::nullopt;
   }
 
+  // INVARIANT: A paint from `context-fill` or `context-stroke` is evaluated in the space of the
+  // context element, so `objectBoundingBox` refers to the box of that element and not of the path.
+  const Box2d& referenceBounds = ref.contextRemap ? ref.contextRemap->contextBounds : pathBounds;
+  if (GradientPaintsNothing(handle, *computedGradient, referenceBounds)) {
+    return std::nullopt;
+  }
+
   const bool objectBoundingBox =
       computedGradient->gradientUnits == GradientUnits::ObjectBoundingBox;
   const Box2d& userSpaceViewBox = computedGradient->userSpaceViewBox.value_or(viewBox);
-  const std::optional<Transform2d> pathFromGradientUnits = resolveGradientPathTransform(
-      handle, ref, objectBoundingBox, pathBounds, userSpaceViewBox, computedGradient->fontMetrics);
-  if (!pathFromGradientUnits.has_value()) {
+  const std::optional<Transform2d> pathFromGradientUnits =
+      resolveGradientPathTransform(handle, ref, objectBoundingBox, referenceBounds,
+                                   userSpaceViewBox, computedGradient->fontMetrics);
+  if (!pathFromGradientUnits.has_value() && computedGradient->stops.size() != 1) {
+    lost = true;
     return std::nullopt;
   }
 
-  // Invalid radial radii must not reach the single-stop or near-zero solid-color shortcuts.
-  // All supported length units preserve the sign, so validate the computed lengths directly.
-  if (const auto* radial = handle.try_get<components::ComputedRadialGradientComponent>();
-      radial && (radial->r.value < 0.0 || radial->fr.value < 0.0)) {
-    return std::nullopt;
-  }
-
-  if (computedGradient->stops.empty() ||
-      !drawBudget.reserve({.gradientStops = computedGradient->stops.size()})) {
+  if (!drawBudget.reserve({.gradientStops = computedGradient->stops.size()})) {
     return std::nullopt;
   }
   std::vector<tiny_skia::GradientStop> stops;
@@ -1442,22 +1539,24 @@ std::optional<tiny_skia::Shader> instantiateGradientShader(
         stop.offset, toTinyColor(stop.color.resolve(currentColor, stop.opacity * opacity))));
   }
 
-  if (stops.size() == 1) {
-    return tiny_skia::Shader(stops.front().color);
-  }
+  return MakeLinearOrRadialShader(handle, *computedGradient, userSpaceViewBox,
+                                  pathFromGradientUnits.value_or(Transform2d()), std::move(stops),
+                                  lost);
+}
 
-  const Box2d& bounds = objectBoundingBox ? kUnitPathBounds : userSpaceViewBox;
-  const tiny_skia::Transform shaderTransform = toTinyTransform(*pathFromGradientUnits);
+/// Bounds of \p path, or an empty box if \p paint has no reference to a paint server, which is all
+/// that needs them. A path does not cache its bounds.
+Box2d PaintServerBounds(const Path& path, const PaintParams& paint) {
+  const bool forFill = paint.drawFillComponent &&
+                       std::holds_alternative<components::PaintResolvedReference>(paint.fill);
+  const bool forStroke = paint.drawStrokeComponent &&
+                         std::holds_alternative<components::PaintResolvedReference>(paint.stroke);
+  return forFill || forStroke ? path.bounds() : Box2d();
+}
 
-  if (const auto* linear = handle.try_get<components::ComputedLinearGradientComponent>()) {
-    return instantiateLinearGradientShader(*linear, *computedGradient, bounds, objectBoundingBox,
-                                           std::move(stops), shaderTransform);
-  }
-  if (const auto* radial = handle.try_get<components::ComputedRadialGradientComponent>()) {
-    return instantiateRadialGradientShader(*radial, *computedGradient, bounds, objectBoundingBox,
-                                           std::move(stops), shaderTransform);
-  }
-  return std::nullopt;
+/// Furthest box that a stroke of \p bounds can reach.
+Box2d StrokeBounds(const Box2d& bounds, const StrokeParams& stroke) {
+  return bounds.inflatedBy(stroke.strokeWidth * std::max(1.0, stroke.miterLimit));
 }
 
 tiny_skia::Paint makeBasePaint(bool antialias) {
@@ -1495,11 +1594,12 @@ bool paintBorrowsPattern(const tiny_skia::Paint& paint) {
 /// @param drawFresh Performs the ordinary draw.
 /// @param drawCapturing Performs the same draw through a capture, returning false when the
 ///   draw could not be recorded. The pixels are painted either way.
+/// @param work Counts the shapes that cannot be drawn. A pass that loses one is not recorded.
 template <typename DrawFresh, typename DrawCapturing>
 void drawRetainablePass(RetainedSpanSlot* slot, const RetainedSpanKey& key,
                         tiny_skia::MutablePixmapView& pixmap, const tiny_skia::Mask* mask,
-                        RetainedSpanStats& stats, DrawFresh&& drawFresh,
-                        DrawCapturing&& drawCapturing) {
+                        RetainedSpanStats& stats, const RendererCssMaskWorkBudget& work,
+                        DrawFresh&& drawFresh, DrawCapturing&& drawCapturing) {
   if (slot == nullptr) {
     ++stats.bypassedDraws;
     drawFresh();
@@ -1513,9 +1613,8 @@ void drawRetainablePass(RetainedSpanSlot* slot, const RetainedSpanKey& key,
       return;
     }
 
-    // The recording was refused, which the surface-size guard does for runs that were recorded
-    // against a differently sized surface. Falling through to a real draw is what keeps a
-    // refusal from turning into a missing shape.
+    // INVARIANT: A recording made against a surface of another size is refused. Draw the shape
+    // again, or it would be missing.
     ++stats.refusedReplays;
     slot->invalidate();
   }
@@ -1525,14 +1624,17 @@ void drawRetainablePass(RetainedSpanSlot* slot, const RetainedSpanKey& key,
     slot->invalidate();
   }
 
-  const bool recorded = drawCapturing(slot->capture);
+  // INVARIANT: A pass that lost a shape is not recorded, because a replay counts no refusal. This
+  // is only a precaution: a draw into a mask is never retained, so no replay reaches one.
+  const std::uint64_t refusalsBefore = work.refusals;
+  const bool recorded = drawCapturing(slot->capture) && work.refusals == refusalsBefore;
   if (recorded) {
     slot->valid = true;
     slot->key = key;
     ++stats.capturedDraws;
   } else {
-    // Nothing to replay, and the draw will be just as unrecordable next frame, so give the
-    // storage back rather than charge the document for it.
+    // INVARIANT: A pass that cannot be recorded gives its storage back, or the document would be
+    // charged for it.
     slot->capture.release();
     ++stats.unrecordableDraws;
   }
@@ -1542,16 +1644,30 @@ std::optional<tiny_skia::Mask> createMaskForSize(std::uint32_t width, std::uint3
   return tiny_skia::Mask::fromSize(width, height);
 }
 
-void intersectMaskInPlace(tiny_skia::Mask& dst, const tiny_skia::Mask& src) {
+/// Lowers the coverage of \p dst to that of \p src, only at \p pixels.
+/// @param dst Mask to change. @param src Mask of the same size; another size changes nothing.
+/// @param pixels Whole pixels inside both masks.
+void intersectMaskPixels(tiny_skia::Mask& dst, const tiny_skia::Mask& src, const Box2d& pixels) {
   if (dst.size() != src.size()) {
     return;
   }
 
   std::span<std::uint8_t> dstData = dst.data();
   std::span<const std::uint8_t> srcData = src.data();
-  for (std::size_t i = 0; i < dstData.size(); ++i) {
-    dstData[i] = std::min(dstData[i], srcData[i]);
+  const auto left = static_cast<std::size_t>(pixels.topLeft.x);
+  const auto right = static_cast<std::size_t>(pixels.bottomRight.x);
+  for (auto y = static_cast<std::size_t>(pixels.topLeft.y);
+       y < static_cast<std::size_t>(pixels.bottomRight.y); ++y) {
+    for (std::size_t i = y * dst.width() + left; i < y * dst.width() + right; ++i) {
+      dstData[i] = std::min(dstData[i], srcData[i]);
+    }
   }
+}
+
+void intersectMaskInPlace(tiny_skia::Mask& dst, const tiny_skia::Mask& src) {
+  intersectMaskPixels(
+      dst, src,
+      Box2d({0.0, 0.0}, {static_cast<double>(dst.width()), static_cast<double>(dst.height())}));
 }
 
 const tiny_skia::Mask* mergeMaskBoundsWithOuterClip(tiny_skia::Mask& maskAlpha,
@@ -1608,16 +1724,98 @@ Transform2d scaleTransformOutput(const Transform2d& transform, const Vector2d& s
   return result;
 }
 
+/// All pixels of \p mask.
+Box2d WholeMask(const tiny_skia::Mask& mask) {
+  return Box2d({0.0, 0.0}, {static_cast<double>(mask.width()), static_cast<double>(mask.height())});
+}
+
+/// The whole pixels of \p mask that filling \p rect can cover, or all pixels when that is not
+/// known.
+///
+/// The corners are used only below 2^20, where a float is exact to 1/8 pixel or better.
+/// Antialiasing reaches less than one pixel beyond the shape. The margin of two pixels covers both.
+///
+/// Moving the rectangle by the top left of the result is exact: the result starts at zero, or left
+/// of and above every corner, so no coordinate gets larger.
+/// @param mask Mask that is drawn into. @param rect Rectangle in its own coordinates.
+/// @param deviceFromRect Transform from the rectangle to the pixels of the mask.
+Box2d MaskPixelsOfRect(const tiny_skia::Mask& mask, const Box2d& rect,
+                       const Transform2d& deviceFromRect) {
+  const Box2d whole = WholeMask(mask);
+  const std::optional<tiny_skia::Rect> tinyRect = toTinyRect(rect);
+  if (!tinyRect.has_value()) {
+    return whole;
+  }
+  std::array<tiny_skia::Point, 4> corners{{{tinyRect->left(), tinyRect->top()},
+                                           {tinyRect->right(), tinyRect->top()},
+                                           {tinyRect->right(), tinyRect->bottom()},
+                                           {tinyRect->left(), tinyRect->bottom()}}};
+  toTinyTransform(deviceFromRect).mapPoints(corners);
+
+  constexpr float kMaximumCoordinate = 1u << 20;
+  Box2d pixels = Box2d::CreateEmpty(Vector2d(corners[0].x, corners[0].y));
+  for (const tiny_skia::Point& corner : corners) {
+    if (!(std::abs(corner.x) < kMaximumCoordinate) || !(std::abs(corner.y) < kMaximumCoordinate)) {
+      return whole;
+    }
+    pixels.addPoint(Vector2d(corner.x, corner.y));
+  }
+  const auto clampTo = [&](double x, double y) {
+    return Vector2d(std::clamp(x, 0.0, whole.width()), std::clamp(y, 0.0, whole.height()));
+  };
+  constexpr double kMargin = 2.0;
+  return Box2d(
+      clampTo(std::floor(pixels.topLeft.x) - kMargin, std::floor(pixels.topLeft.y) - kMargin),
+      clampTo(std::ceil(pixels.bottomRight.x) + kMargin,
+              std::ceil(pixels.bottomRight.y) + kMargin));
+}
+
+/// The coverage of one row of \p pixels in \p mask.
+/// @param mask Mask to read or change. @param pixels Whole pixels inside the mask.
+/// @param row Row, counted from the top of \p pixels.
+std::span<std::uint8_t> MaskRow(tiny_skia::Mask& mask, const Box2d& pixels, std::size_t row) {
+  const std::size_t begin = (static_cast<std::size_t>(pixels.topLeft.y) + row) * mask.width() +
+                            static_cast<std::size_t>(pixels.topLeft.x);
+  return mask.data().subspan(begin, static_cast<std::size_t>(pixels.width()));
+}
+
+/// Sets the coverage of \p mask to zero at \p pixels, which are whole pixels inside the mask.
+void ClearMaskPixels(tiny_skia::Mask& mask, const Box2d& pixels) {
+  for (std::size_t row = 0; row < static_cast<std::size_t>(pixels.height()); ++row) {
+    std::ranges::fill(MaskRow(mask, pixels, row), 0);
+  }
+}
+
+// INVARIANT: The mask is zero everywhere before the call.
 void drawRectIntoMask(tiny_skia::Mask& mask, const Box2d& rect, const Transform2d& deviceFromRect,
                       bool antialias, tiny_skia::LinearPathBudget& polygonBudget) {
-  const std::optional<tiny_skia::Rect> tinyRect = toTinyRect(rect);
+  const std::optional<tiny_skia::Rect> tinyRect =
+      ToDrawnRect(rect, /*outset=*/0.0, deviceFromRect, mask.size(), &polygonBudget);
   if (!tinyRect.has_value()) {
     return;
   }
 
-  const tiny_skia::Path path = tiny_skia::Path::fromRect(*tinyRect);
-  mask.fillPath(path, tiny_skia::FillRule::Winding, antialias, toTinyTransform(deviceFromRect),
-                &polygonBudget);
+  const Box2d pixels = MaskPixelsOfRect(mask, rect, deviceFromRect);
+  std::optional<tiny_skia::Mask> drawn = tiny_skia::Mask::fromSize(
+      static_cast<std::uint32_t>(pixels.width()), static_cast<std::uint32_t>(pixels.height()));
+  const tiny_skia::Path localPath = tiny_skia::Path::fromRect(*tinyRect);
+  const std::optional<tiny_skia::Path> path = localPath.transform(toTinyTransform(deviceFromRect));
+  if (!path.has_value()) {
+    // INVARIANT: The corners are not finite, so this draws nothing. It counts the lost path.
+    mask.fillPath(localPath, tiny_skia::FillRule::Winding, antialias,
+                  toTinyTransform(deviceFromRect), &polygonBudget);
+    return;
+  }
+  if (!drawn.has_value()) {
+    return;
+  }
+  drawn->fillPath(*path, tiny_skia::FillRule::Winding, antialias,
+                  tiny_skia::Transform::fromTranslate(NarrowToFloat(-pixels.topLeft.x),
+                                                      NarrowToFloat(-pixels.topLeft.y)),
+                  &polygonBudget);
+  for (std::size_t row = 0; row < drawn->height(); ++row) {
+    std::ranges::copy(MaskRow(*drawn, WholeMask(*drawn), row), MaskRow(mask, pixels, row).begin());
+  }
 }
 
 // Exact rectangle recognition is limited to one simple contour and its actual segment order.
@@ -1974,7 +2172,9 @@ struct RendererTinySkia::DashedPathWorkBudget {
 };
 
 RendererTinySkia::RendererTinySkia(bool verbose)
-    : verbose_(verbose), dashedPathWorkBudget_(std::make_shared<DashedPathWorkBudget>()) {}
+    : verbose_(verbose), dashedPathWorkBudget_(std::make_shared<DashedPathWorkBudget>()) {
+  polygonBudget_->countLostPathsIn(&cssMaskWorkBudget_->refusals);
+}
 
 RendererTinySkia::RendererTinySkia(const RendererOptions& options)
     : RendererTinySkia(options.verbose) {
@@ -2056,6 +2256,9 @@ void RendererTinySkia::resetOwnedFrameBudgets() {
   if (ownsFilterPreparationBudget_) {
     filterPreparationBudget_->reset();
   }
+  if (ownsCssMaskWorkBudget_) {
+    cssMaskWorkBudget_->reset();
+  }
 }
 
 void RendererTinySkia::beginFrameResourceScope() {
@@ -2095,13 +2298,9 @@ void RendererTinySkia::beginFrame(const RenderViewport& viewport) {
 
   prepareRetainedClipEpochBudget(pixelWidth, pixelHeight);
 
-  // Keep the frame buffer's allocation across frames. A renderer that draws the
-  // same viewport repeatedly (editor, compositor, animation loop) otherwise
-  // releases and re-acquires the whole buffer every frame, which costs a
-  // malloc/free pair plus a first-touch page fault for every page of a
-  // multi-megabyte buffer. The clear is not an optimization target: the buffer
-  // must start transparent, so a retained buffer is explicitly zeroed and the
-  // output is identical either way.
+  // INVARIANT: A frame starts transparent, also when it keeps the buffer of the previous frame. The
+  // buffer is kept for an unchanged size, because a new one costs an allocation and a page fault
+  // for each of its pages.
   const bool frameSizeUnchanged = pixelWidth > 0 && pixelHeight > 0 &&
                                   frame_.width() == static_cast<std::uint32_t>(pixelWidth) &&
                                   frame_.height() == static_cast<std::uint32_t>(pixelHeight);
@@ -2115,6 +2314,7 @@ void RendererTinySkia::beginFrame(const RenderViewport& viewport) {
   currentClipMask_.reset();
   clipStack_.clear();
   clipRestoreStack_.clear();
+  reusableClipMasks_.clear();
   clipMaskAllocationRejected_ = false;
   surfaceStack_.clear();
   filterLayerStack_.clear();
@@ -2124,9 +2324,8 @@ void RendererTinySkia::beginFrame(const RenderViewport& viewport) {
   patternStrokePaint_.reset();
   spanPatternTiles_ = SpanPatternTiles();
   frameCounters_ = RendererTinySkiaFrameCounters();
-  // Both the counters and the listener-wiring memo describe one frame only. Dropping the memo
-  // here is what bounds its lifetime to a frame, which is the property that makes comparing
-  // registry addresses safe; see `EnsureCacheInvalidationWired`.
+  // INVARIANT: The memo of the checked registry lives for one frame only. It compares registry
+  // addresses, which is safe only for that long. See `EnsureCacheInvalidationWired`.
   cacheWiringCheckedRegistry_ = nullptr;
 
   ++frameIndex_;
@@ -2134,9 +2333,9 @@ void RendererTinySkia::beginFrame(const RenderViewport& viewport) {
   clipEpoch_ = 0;
   clipEpochStack_.clear();
   if (frame_.size() != previousFrameSize_) {
-    // The remembered clip masks are sized for the surface they were built against, so they can
-    // never match again once it changes. Dropping them here is what keeps a resizing viewport
-    // from holding one full-surface mask per depth per size.
+    // INVARIANT: The remembered clip masks have the size of the surface, so none of them can match
+    // after a change of size. If they stayed, a viewport that changes its size would hold masks of
+    // every size.
     clipEpochSlots_.clear();
     previousFrameSize_ = frame_.size();
   }
@@ -2156,6 +2355,7 @@ void RendererTinySkia::endFrame() {
   currentClipMask_.reset();
   clipStack_.clear();
   clipRestoreStack_.clear();
+  reusableClipMasks_.clear();
   clipMaskAllocationRejected_ = false;
   cacheWiringCheckedRegistry_ = nullptr;
 }
@@ -2189,6 +2389,26 @@ void RendererTinySkia::popTransform() {
   deviceFromLocalTransformStack_.pop_back();
 }
 
+std::optional<Box2d> RendererTinySkia::limitToOuterClip(const ResolvedClip& clip,
+                                                        tiny_skia::Mask& clipMask,
+                                                        const Box2d& pixels) {
+  std::optional<Box2d> deviceRect = RectangularClipInDevice(clip, deviceFromLocalTransform_);
+  if (const auto& outer = clipStack_.back()) {
+    if (deviceRect && outer->deviceRect) {
+      deviceRect = IntersectClipRects(*deviceRect, *outer->deviceRect);
+    } else {
+      intersectMaskPixels(clipMask, outer->coverage, pixels);
+      deviceRect.reset();
+    }
+  }
+  if (deviceRect && ((clip.clipRect.has_value() && !clip.clipPaths.empty()) || clipStack_.back())) {
+    ClearMaskPixels(clipMask, pixels);
+    drawRectIntoMask(clipMask, *deviceRect, Transform2d(), antialias_, *polygonBudget_);
+  }
+
+  return deviceRect;
+}
+
 void RendererTinySkia::pushClip(const ResolvedClip& clip) {
   clipEpochStack_.push_back(clipEpoch_);
   if (clip.empty()) {
@@ -2208,26 +2428,31 @@ void RendererTinySkia::pushClip(const ResolvedClip& clip) {
   std::optional<tiny_skia::Mask> clipMask = buildClipMask(clip);
   if (!clipMask.has_value()) {
     clipMaskAllocationRejected_ = true;
+    cssMaskWorkBudget_->recordRefusal();
     return;
   }
 
-  std::optional<Box2d> deviceRect = RectangularClipInDevice(clip, deviceFromLocalTransform_);
-  if (const auto& outer = clipStack_.back()) {
-    if (deviceRect && outer->deviceRect) {
-      deviceRect = IntersectClipRects(*deviceRect, *outer->deviceRect);
-    } else {
-      intersectMaskInPlace(*clipMask, outer->coverage);
-      deviceRect.reset();
-    }
+  std::optional<Box2d> reusablePixels;
+  if (clip.clipRect.has_value() && clip.clipPaths.empty()) {
+    reusablePixels = MaskPixelsOfRect(*clipMask, *clip.clipRect, deviceFromLocalTransform_);
   }
-  if (deviceRect && (clip.clipRect.has_value() && !clip.clipPaths.empty() || clipStack_.back())) {
-    std::fill(clipMask->data().begin(), clipMask->data().end(), 0);
-    drawRectIntoMask(*clipMask, *deviceRect, Transform2d(), antialias_, *polygonBudget_);
-  }
+  const Box2d pixels = reusablePixels.value_or(WholeMask(*clipMask));
 
-  currentClipMask_ = ClipMask{std::move(*clipMask), deviceRect};
-  // `clipEpochStack_` already holds the epoch this clip replaced, so the clip's own depth is
-  // one below the stack's size, and the outermost clip is depth zero.
+  Box2d bounds = ClipBounds(clip, deviceFromLocalTransform_);
+  if (const auto& outer = clipStack_.back()) {
+    bounds = IntersectClipRects(bounds, outer->bounds);
+  }
+  const std::optional<Box2d> deviceRect = limitToOuterClip(clip, *clipMask, pixels);
+  if (reusablePixels && deviceRect) {
+    // INVARIANT: `popClip()` clears these pixels for the next clip, so they include every pixel
+    // that `limitToOuterClip()` can draw. Its coordinates are not rounded in the same way as the
+    // first.
+    reusablePixels->addBox(MaskPixelsOfRect(*clipMask, *deviceRect, Transform2d()));
+  }
+  currentClipMask_ = ClipMask{std::move(*clipMask), deviceRect, bounds,
+                              cssMaskWorkBudget_->refusals, reusablePixels};
+  // INVARIANT: `clipEpochStack_` already holds the epoch that this clip replaced, so the clip's
+  // depth is one less than the size of the stack.
   clipEpoch_ = assignClipEpoch(clipEpochStack_.size() - 1);
 }
 
@@ -2239,6 +2464,20 @@ void RendererTinySkia::popClip() {
   }
 
   if (clipRestoreStack_.back()) {
+    if (currentClipMask_.has_value()) {
+      // INVARIANT: A refused clip inside this one leaves no current surface to test against, so its
+      // loss always counts.
+      const PaintLossScope losses(
+          *cssMaskWorkBudget_,
+          clipMaskAllocationRejected_ ||
+              IsVisibleOnSurface(currentClipMask_->bounds, Transform2d(),
+                                 Vector2d(currentPixmap().width(), currentPixmap().height())),
+          currentClipMask_->refusalsBefore);
+      if (currentClipMask_->reusablePixels) {
+        ClearMaskPixels(currentClipMask_->coverage, *currentClipMask_->reusablePixels);
+        reusableClipMasks_.push_back(std::move(currentClipMask_->coverage));
+      }
+    }
     currentClipMask_ = std::move(clipStack_.back());
   }
   clipStack_.pop_back();
@@ -2340,6 +2579,7 @@ void RendererTinySkia::pushIsolatedLayer(double opacity, MixBlendMode blendMode)
   layerBackdropDepths_.push_back(surfaceStack_.size());
   SurfaceFrame frame;
   frame.kind = SurfaceKind::IsolatedLayer;
+  frame.refusalsBefore = cssMaskWorkBudget_->refusals;
   frame.opacity = opacity;
   frame.blendMode = blendMode;
   if (rejectedFilterDepth_ != 0) {
@@ -2349,7 +2589,7 @@ void RendererTinySkia::pushIsolatedLayer(double opacity, MixBlendMode blendMode)
   }
   const int width = static_cast<int>(currentPixmap().width());
   const int height = static_cast<int>(currentPixmap().height());
-  if (!surfaceBudget_->reserve(width, height, /*surfaceCount=*/1u)) {
+  if (!reserveSurfaces(width, height, /*surfaceCount=*/1u)) {
     surfaceStack_.push_back(std::move(frame));
     return;
   }
@@ -2367,6 +2607,7 @@ void RendererTinySkia::popIsolatedLayer() {
 
   SurfaceFrame frame = std::move(surfaceStack_.back());
   surfaceStack_.pop_back();
+  const PaintLossScope losses(*cssMaskWorkBudget_, frame.opacity > 0.0, frame.refusalsBefore);
   if (frame.allocationRejected) {
     return;
   }
@@ -2553,7 +2794,8 @@ tiny_skia::Pixmap RendererTinySkia::captureFilterBackdrop(
 void RendererTinySkia::pushFilterLayer(const components::FilterGraph& filterGraph,
                                        const std::optional<Box2d>& filterRegion) {
 #ifdef DONNER_FILTERS_ENABLED
-  // Recorded before this layer's frame exists, so it names the target the layer composites onto.
+  // INVARIANT: Taken before the frame of this layer exists, so that it names the target that the
+  // layer composites onto.
   const std::size_t backdropDepthBeforePush = surfaceStack_.size();
   layerBackdropDepths_.push_back(backdropDepthBeforePush);
   if (rejectedFilterDepth_ != 0) {
@@ -2573,6 +2815,7 @@ void RendererTinySkia::pushFilterLayer(const components::FilterGraph& filterGrap
   std::optional<FilterAdmission> admission = admitFilterLayer(
       filterGraph, filterRegion, frame.deviceFromFilter, viewportWidth, viewportHeight);
   if (!admission.has_value()) {
+    cssMaskWorkBudget_->recordRefusal();
     filterLayerStack_.push_back(false);
     ++rejectedFilterDepth_;
     return;
@@ -2607,17 +2850,15 @@ void RendererTinySkia::pushFilterLayer(const components::FilterGraph& filterGrap
   }
   populateFilterPaintInputs(frame, *admission);
   if (admission->readsBackdrop) {
-    // The backdrop is copied while the frame is not yet on the stack, so the copy sees only the
-    // targets beneath this layer.
+    // INVARIANT: Copy the backdrop before the frame is on the stack, so that it has only the
+    // targets below this layer.
     layerBackdropDepths_.pop_back();
     frame.backdropPixmap = captureFilterBackdrop(filterGraph, *admission);
     layerBackdropDepths_.push_back(backdropDepthBeforePush);
   }
 
-  // Per SVG spec, the rendering order is: paint → filter → clip-path → mask → opacity.
-  // The SourceGraphic for the filter should be the element's unclipped content. Save and clear
-  // the current clip mask so that content renders unclipped into the filter's offscreen buffer.
-  // The clip mask is restored in popFilterLayer and applied when compositing the filter output.
+  // SPEC: Filter Effects 1, section 2 (Module interactions): the filter comes before clipping,
+  // masking and opacity, so the content is captured without the clip.
   frame.savedClipMask = std::move(currentClipMask_);
   frame.savedClipStack = std::move(clipStack_);
   frame.savedClipRestoreStack = std::move(clipRestoreStack_);
@@ -2631,8 +2872,8 @@ void RendererTinySkia::pushFilterLayer(const components::FilterGraph& filterGrap
 
   surfaceStack_.push_back(std::move(frame));
 
-  // setTransform ran before this capture opened. Later calls compose all the containing capture
-  // transforms, including this one.
+  // INVARIANT: setTransform ran before this capture opened, so the capture transform is added here.
+  // Later calls include it.
   const auto& pushedFrame = surfaceStack_.back();
   deviceFromLocalTransform_ = deviceFromLocalTransform_ * pushedFrame.captureFromParent;
 #else
@@ -2670,7 +2911,7 @@ bool RendererTinySkia::assembleTransformedShadow(
   if (shadowReady) {
     auto paint = makePixmapPaint(deviceShadow, tiny_skia::FilterQuality::Bilinear);
     paint.blendMode = tiny_skia::BlendMode::Source;
-    auto output = deviceShadow.mutableView();
+    auto output = deviceShadow.mutableView(polygonBudget_.get());
     tiny_skia::Painter::drawPixmap(output, 0, 0, localPixmap.view(), paint,
                                    toTinyTransform(deviceFromLocal * bufferFromDevice));
     merged =
@@ -2712,8 +2953,8 @@ bool CanUseTransformedFilter(bool localRasterReserved, bool capturedLocally, boo
 }  // namespace
 
 bool RendererTinySkia::compositeTransformedFilter(SurfaceFrame& frame) {
-  // Admission planned and budgeted the local raster only when it fits; otherwise the filter runs
-  // on the device raster it reserved, as it does on Geode.
+  // INVARIANT: The local raster is used only if the admission has reserved it. Otherwise the filter
+  // runs on the device raster that was reserved.
   if (!CanUseTransformedFilter(frame.localRasterReserved, frame.capturedLocally,
                                frame.fillPaintPixmap.has_value(),
                                frame.strokePaintPixmap.has_value())) {
@@ -2744,9 +2985,9 @@ bool RendererTinySkia::compositeTransformedFilter(SurfaceFrame& frame) {
         makePixmapPaint(localPixmap, tiny_skia::FilterQuality::Bilinear);
     resamplePaint.opacity = 1.0f;
     resamplePaint.blendMode = tiny_skia::BlendMode::Source;
-    auto localView = localPixmap.mutableView();
-    // The capture's pixel (0, 0) is device (-offsetX, -offsetY) when the input buffer extends past
-    // the viewport's top-left corner.
+    auto localView = localPixmap.mutableView(polygonBudget_.get());
+    // INVARIANT: The pixel (0, 0) of the capture is device (-offsetX, -offsetY) if the input buffer
+    // extends past the top left corner of the viewport.
     const Transform2d localFromBuffer =
         Transform2d::Translate(-frame.filterBufferOffsetX, -frame.filterBufferOffsetY) *
         localFromDevice;
@@ -2866,6 +3107,11 @@ std::optional<Box2d> ResolveFilterPaintRegion(const std::optional<Box2d>& filter
   return captureFromLocal.inverse().transformBox(captureBounds);
 }
 
+/// Whether a filter uses a fill or a stroke that can leave a mark.
+bool UsesVisiblePaint(bool usesFill, bool fillLeavesMark, bool usesStroke, bool strokeLeavesMark) {
+  return (usesFill && fillLeavesMark) || (usesStroke && strokeLeavesMark);
+}
+
 }  // namespace
 
 void RendererTinySkia::populateFilterPaintInputs(SurfaceFrame& frame,
@@ -2873,13 +3119,23 @@ void RendererTinySkia::populateFilterPaintInputs(SurfaceFrame& frame,
   if (!admission.usesFillPaint && !admission.usesStrokePaint) {
     return;
   }
+  const bool fillLeavesMark = CanLeaveMark(paint_.fill, paint_.currentColor, paint_.fillOpacity);
+  const bool strokeLeavesMark =
+      CanLeaveMark(paint_.stroke, paint_.currentColor, paint_.strokeOpacity);
+  const PaintLossScope losses(*cssMaskWorkBudget_,
+                              UsesVisiblePaint(admission.usesFillPaint, fillLeavesMark,
+                                               admission.usesStrokePaint, strokeLeavesMark));
   const Transform2d captureFromLocal = frame.deviceFromFilter * frame.captureFromParent;
   const std::optional<Box2d> paintRegion = ResolveFilterPaintRegion(
       frame.filterRegion, captureFromLocal, admission.width, admission.height);
   if (!paintRegion.has_value()) {
     return;
   }
-  const std::optional<tiny_skia::Rect> tinyRegion = toTinyRect(*paintRegion);
+  const std::optional<tiny_skia::Rect> tinyRegion =
+      ToDrawnRect(*paintRegion, /*outset=*/0.0, captureFromLocal,
+                  tiny_skia::IntSize(static_cast<std::uint32_t>(admission.width),
+                                     static_cast<std::uint32_t>(admission.height)),
+                  polygonBudget_.get());
   if (!tinyRegion.has_value()) {
     return;
   }
@@ -2887,15 +3143,18 @@ void RendererTinySkia::populateFilterPaintInputs(SurfaceFrame& frame,
       frame.filterGraph.elementBoundingBox.value_or(Box2d()));
   const tiny_skia::Transform transform = toTinyTransform(captureFromLocal);
   if (admission.usesFillPaint && frame.fillPaintPixmap.has_value()) {
-    if (std::optional<tiny_skia::Paint> fillPaint = makeFillPaint(objectBounds)) {
+    const PaintLossScope fillLosses(*cssMaskWorkBudget_, fillLeavesMark);
+    if (std::optional<tiny_skia::Paint> fillPaint = makeFillPaint(objectBounds, std::nullopt)) {
       auto fillView = frame.fillPaintPixmap->mutableView(polygonBudget_.get());
       tiny_skia::Painter::fillRect(fillView, *tinyRegion, *fillPaint, transform, nullptr);
     }
   }
   if (admission.usesStrokePaint && frame.strokePaintPixmap.has_value()) {
+    const PaintLossScope strokeLosses(*cssMaskWorkBudget_, strokeLeavesMark);
     StrokeParams paintStroke;
     paintStroke.strokeWidth = 1.0;
-    if (std::optional<tiny_skia::Paint> strokePaint = makeStrokePaint(objectBounds, paintStroke)) {
+    if (std::optional<tiny_skia::Paint> strokePaint =
+            makeStrokePaint(objectBounds, paintStroke, std::nullopt)) {
       auto strokeView = frame.strokePaintPixmap->mutableView(polygonBudget_.get());
       tiny_skia::Painter::fillRect(strokeView, *tinyRegion, *strokePaint, transform, nullptr);
     }
@@ -2927,9 +3186,8 @@ void RendererTinySkia::popFilterLayer() {
   SurfaceFrame frame = std::move(surfaceStack_.back());
   surfaceStack_.pop_back();
 
-  // Restore the clip mask that was saved in pushFilterLayer. This allows the clip to be applied
-  // to the filter output during compositing, implementing the SVG rendering order:
-  // paint → filter → clip-path → mask → opacity.
+  // INVARIANT: Restore the clip before the output of the filter is composited, because it applies
+  // to the output.
   currentClipMask_ = std::move(frame.savedClipMask);
   clipStack_ = std::move(frame.savedClipStack);
   clipRestoreStack_ = std::move(frame.savedClipRestoreStack);
@@ -2945,10 +3203,10 @@ void RendererTinySkia::popFilterLayer() {
     return;
   }
   if (frame.localRasterRequiredForBudget || frame.capturedLocally) {
-    // There is no usable device capture when the graph required or already captured its local
-    // raster. Failing to execute there is a renderer failure, not a graph too large for the frame's
-    // remaining work.
+    // INVARIANT: There is no device capture to fall back to if the filter needed or captured a
+    // local raster.
     filterExecutionBudget_->reject();
+    cssMaskWorkBudget_->recordRefusal();
     filterExecutionBudget_->release(frame.filterReservation);
     return;
   }
@@ -2970,6 +3228,7 @@ void RendererTinySkia::pushMask(const std::optional<Box2d>& maskBounds, MaskType
   frame.maskBoundsTransform = deviceFromLocalTransform_;
   frame.maskType = maskType;
   frame.maskColorInterpolation = colorInterpolation;
+  frame.refusalsBefore = cssMaskWorkBudget_->refusals;
   if (rejectedFilterDepth_ != 0) {
     frame.allocationRejected = true;
     surfaceStack_.push_back(std::move(frame));
@@ -2978,13 +3237,14 @@ void RendererTinySkia::pushMask(const std::optional<Box2d>& maskBounds, MaskType
   const int width = static_cast<int>(currentPixmap().width());
   const int height = static_cast<int>(currentPixmap().height());
   const std::size_t surfaceCount = 2u + (maskBounds.has_value() ? 1u : 0u);
-  if (!surfaceBudget_->reserve(width, height, surfaceCount)) {
+  if (!reserveSurfaces(width, height, surfaceCount)) {
     frame.allocationRejected = true;
     surfaceStack_.push_back(std::move(frame));
     return;
   }
   frame.pixmap = createTransparentPixmap(width, height);
-  // Parent coverage belongs to the completed masked subtree, not to both captures.
+  // INVARIANT: The clip of the parent applies to the masked result, not to the mask and the
+  // content.
   frame.savedClipMask = std::move(currentClipMask_);
   frame.savedClipStack = std::move(clipStack_);
   frame.savedClipRestoreStack = std::move(clipRestoreStack_);
@@ -3007,6 +3267,9 @@ void RendererTinySkia::transitionMaskToContent() {
   if (frame.allocationRejected) {
     frame.kind = SurfaceKind::MaskContent;
     return;
+  }
+  if (lostMaskCoverage(frame.refusalsBefore)) {
+    frame.pixmap.fill(tiny_skia::Color::transparent);
   }
   frame.maskAlpha = MakeMaskCoverage(frame.pixmap, frame.maskType, frame.maskColorInterpolation);
 
@@ -3063,6 +3326,90 @@ void RendererTinySkia::popMask() {
   compositePixmap(frame.pixmap, 1.0);
 }
 
+bool RendererTinySkia::lostMaskCoverage(std::uint64_t refusalsBefore) const {
+  return cssMaskWorkBudget_->refusals != refusalsBefore || drawBudget_->rejected() ||
+         textMaterializationBudget_->rejected() || clipMaskAllocationRejected_;
+}
+
+bool RendererTinySkia::reserveSurfaces(int width, int height, std::size_t surfaceCount) {
+  if (surfaceBudget_->reserve(width, height, surfaceCount)) {
+    return true;
+  }
+  cssMaskWorkBudget_->recordRefusal();
+  return false;
+}
+
+namespace {
+
+float CompositeMaskChannelAlpha(float sa, float da, MaskComposite mode) {
+  switch (mode) {
+    case MaskComposite::Add: return std::clamp(sa + da * (1.0f - sa), 0.0f, 1.0f);
+    case MaskComposite::Subtract: return std::clamp(sa * (1.0f - da), 0.0f, 1.0f);
+    case MaskComposite::Intersect: return std::clamp(sa * da, 0.0f, 1.0f);
+    case MaskComposite::Exclude: return std::clamp(sa * (1.0f - da) + da * (1.0f - sa), 0.0f, 1.0f);
+  }
+  return sa;
+}
+
+}  // namespace
+
+void RendererTinySkia::pushMaskCompositeLayer(MaskComposite mode) {
+  layerBackdropDepths_.push_back(surfaceStack_.size());
+  SurfaceFrame frame;
+  frame.kind = SurfaceKind::MaskCompositeLayer;
+  frame.maskCompositeMode = mode;
+  frame.refusalsBefore = cssMaskWorkBudget_->refusals;
+  frame.clipDepth = clipStack_.size();
+  const int width = static_cast<int>(currentPixmap().width());
+  const int height = static_cast<int>(currentPixmap().height());
+  if (!clipStack_.empty()) {
+    // INVARIANT: No clip is active when a layer opens. An operator replaces the whole mask, and a
+    // clip around it could leave coverage that reveals content the operator hides.
+    cssMaskWorkBudget_->recordRefusal();
+  } else if (rejectedFilterDepth_ == 0 && reserveSurfaces(width, height)) {
+    frame.pixmap = createTransparentPixmap(width, height);
+  }
+  surfaceStack_.push_back(std::move(frame));
+}
+
+void RendererTinySkia::popMaskCompositeLayer() {
+  if (!layerBackdropDepths_.empty()) {
+    layerBackdropDepths_.pop_back();
+  }
+  if (surfaceStack_.empty() || surfaceStack_.back().kind != SurfaceKind::MaskCompositeLayer) {
+    return;
+  }
+  SurfaceFrame frame = std::move(surfaceStack_.back());
+  surfaceStack_.pop_back();
+  while (clipStack_.size() > frame.clipDepth) {
+    popClip();
+  }
+  if (lostMaskCoverage(frame.refusalsBefore)) {
+    // INVARIANT: A layer that lost coverage clears the mask. Keeping the coverage below it reveals
+    // content that `subtract`, `intersect` or `exclude` hides.
+    currentPixmap().fill(tiny_skia::Color::transparent);
+    return;
+  }
+  if (frame.maskCompositeMode == MaskComposite::Add) {
+    compositePixmap(frame.pixmap, 1.0);
+    return;
+  }
+  tiny_skia::Pixmap& dst = currentPixmap();
+  const auto srcData = frame.pixmap.data();
+  auto dstData = dst.data();
+  const std::size_t pixelCount = std::min(srcData.size(), dstData.size()) / 4u;
+  for (std::size_t i = 0; i < pixelCount; ++i) {
+    const float sa = static_cast<float>(srcData[i * 4 + 3]) / 255.0f;
+    const float da = static_cast<float>(dstData[i * 4 + 3]) / 255.0f;
+    const auto out = static_cast<std::uint8_t>(
+        std::lround(CompositeMaskChannelAlpha(sa, da, frame.maskCompositeMode) * 255.0f));
+    dstData[i * 4 + 0] = out;
+    dstData[i * 4 + 1] = out;
+    dstData[i * 4 + 2] = out;
+    dstData[i * 4 + 3] = out;
+  }
+}
+
 bool RendererTinySkia::beginPatternTile(const Box2d& tileRect,
                                         const Transform2d& targetFromPattern) {
   return beginPatternRaster(tileRect, targetFromPattern, std::nullopt);
@@ -3088,13 +3435,16 @@ bool RendererTinySkia::beginPatternRaster(const Box2d& tileRect,
   const std::optional<PatternTileRasterMetrics> rasterMetrics =
       ComputePatternTileRasterMetrics(tileRect, deviceFromPattern, rasterSize);
   if (!rasterMetrics.has_value()) {
+    if (PatternTileIsLost(tileRect, deviceFromPattern)) {
+      cssMaskWorkBudget_->recordRefusal();
+    }
     return false;
   }
 
   frame.patternRasterFromTile = Transform2d::Scale(rasterMetrics->rasterFromPatternScale);
   frame.targetFromPattern =
       TargetFromPatternRaster(targetFromPattern, rasterMetrics->rasterFromPatternScale);
-  if (!surfaceBudget_->reserve(rasterMetrics->pixelWidth, rasterMetrics->pixelHeight)) {
+  if (!reserveSurfaces(rasterMetrics->pixelWidth, rasterMetrics->pixelHeight)) {
     return false;
   }
   frame.pixmap = createTransparentPixmap(rasterMetrics->pixelWidth, rasterMetrics->pixelHeight);
@@ -3102,12 +3452,8 @@ bool RendererTinySkia::beginPatternRaster(const Box2d& tileRect,
     return false;
   }
 
-  // Hand the live clip and transform state to the frame by move. Every entry of
-  // `clipStack_` owns a surface-sized alpha mask, so copying the stack here
-  // duplicated one buffer per nesting level for every pattern tile the document
-  // draws, only to clear the originals three lines later. The moves are placed
-  // after the last early return, so a rejected tile still leaves the renderer's
-  // state exactly as it found it.
+  // INVARIANT: Move the clip stack, because each entry owns a mask of the size of the surface. Do
+  // it after the last early return, so that a refused tile leaves the state as it was.
   frame.savedTransformStack = std::move(deviceFromLocalTransformStack_);
   frame.savedClipMask = std::move(currentClipMask_);
   frame.savedClipStack = std::move(clipStack_);
@@ -3115,8 +3461,8 @@ bool RendererTinySkia::beginPatternRaster(const Box2d& tileRect,
   frame.savedClipEpoch = clipEpoch_;
   frame.savedClipEpochStack = std::move(clipEpochStack_);
 
-  // Tile-content draws must not consume the outer element's pending pattern shaders (a shape
-  // inside the tile would otherwise pick them up as its own fill/stroke and reset them).
+  // INVARIANT: The shapes in the tile must not take the pending pattern paints of the outer
+  // element.
   frame.savedPatternFillPaint = std::move(patternFillPaint_);
   frame.savedPatternStrokePaint = std::move(patternStrokePaint_);
   frame.savedSpanPatternTiles = std::move(spanPatternTiles_);
@@ -3192,6 +3538,23 @@ void RendererTinySkia::setPaint(const PaintParams& paint) {
   paint_ = paint;
 }
 
+std::optional<tiny_skia::StrokeDash> RendererTinySkia::makePathStrokeDash(
+    const StrokeParams& stroke, const StrokeParams& adjustedStroke, bool& onlyZeroLengthGaps) {
+  std::optional<tiny_skia::StrokeDash> dash = ToTinyStrokeDash(adjustedStroke, onlyZeroLengthGaps);
+  if (stroke.leftOutDashes ||
+      (!adjustedStroke.dashArray.empty() && LosesDashes(dash, stroke.dashArray))) {
+    cssMaskWorkBudget_->recordRefusal();
+  }
+  return dash;
+}
+
+void RendererTinySkia::recordLostDashes(const std::optional<tiny_skia::StrokeDash>& dash,
+                                        std::span<const double> lengths, std::size_t outlines) {
+  if (outlines > 0 && LosesDashes(dash, lengths)) {
+    cssMaskWorkBudget_->recordRefusal();
+  }
+}
+
 bool RendererTinySkia::applyPathLengthAdjustment(const Path& path, StrokeParams& stroke) {
   if (stroke.dashArray.empty() || stroke.pathLength <= 0.0 || NearZero(stroke.pathLength)) {
     return true;
@@ -3208,6 +3571,12 @@ bool RendererTinySkia::applyPathLengthAdjustment(const Path& path, StrokeParams&
     return false;
   }
 
+  if (measured.pathLength() == 0.0) {
+    // INVARIANT: Dashes scaled by zero give a solid stroke, like no dashes. The stroke loses none.
+    stroke.dashArray.clear();
+    return true;
+  }
+
   const double dashUnitsScale = measured.pathLength() / stroke.pathLength;
   for (double& dash : stroke.dashArray) {
     dash *= dashUnitsScale;
@@ -3216,12 +3585,13 @@ bool RendererTinySkia::applyPathLengthAdjustment(const Path& path, StrokeParams&
   return true;
 }
 
-void RendererTinySkia::drawPathFill(const PathShape& path,
+void RendererTinySkia::drawPathFill(const PathShape& path, const Box2d& pathBounds,
                                     const std::function<const tiny_skia::Path&()>& tinyPath,
                                     const RetainedTarget& retained) {
+  const PaintLossScope losses(*cssMaskWorkBudget_, FillCanLeaveMark(paint_));
   const bool usedPatternFill = patternFillPaint_.has_value();
   std::optional<tiny_skia::Paint> fillPaint =
-      paint_.drawFillComponent ? makeFillPaint(path.pathOrEmpty().bounds()) : std::nullopt;
+      paint_.drawFillComponent ? makeFillPaint(pathBounds, pathBounds) : std::nullopt;
   if (fillPaint) {
     fillPaint->antiAlias = shapeAntialias();
     const auto deviceClip = rectangularAaClip(*fillPaint);
@@ -3240,7 +3610,7 @@ void RendererTinySkia::drawPathFill(const PathShape& path,
                                  ? &retained.entry->fill
                                  : nullptr;
     drawRetainablePass(
-        slot, key, pixmapView, fillMask, retainedSpanStats_,
+        slot, key, pixmapView, fillMask, retainedSpanStats_, *cssMaskWorkBudget_,
         [&] {
           tiny_skia::Painter::fillPath(
               pixmapView, tinyPath(), *fillPaint, toTinyFillRule(path.fillRule),
@@ -3282,8 +3652,11 @@ void RendererTinySkia::drawPath(const PathShape& path, const StrokeParams& strok
 
   const RetainedTarget retained = retainedTargetFor(path.sourceEntity);
 
-  drawPathFill(path, tinyPath, retained);
+  const Box2d pathBounds = PaintServerBounds(pathGeometry, paint_);
+  drawPathFill(path, pathBounds, tinyPath, retained);
 
+  const PaintLossScope strokeLosses(*cssMaskWorkBudget_,
+                                    StrokeCanLeaveMark(paint_, stroke.strokeWidth));
   StrokeParams adjustedStroke = stroke;
   if (!applyPathLengthAdjustment(pathGeometry, adjustedStroke)) {
     return;
@@ -3291,8 +3664,9 @@ void RendererTinySkia::drawPath(const PathShape& path, const StrokeParams& strok
 
   const bool usedPatternStroke = patternStrokePaint_.has_value();
   std::optional<tiny_skia::Paint> strokePaint =
-      paint_.drawStrokeComponent ? makeStrokePaint(pathGeometry.bounds(), adjustedStroke)
-                                 : std::nullopt;
+      paint_.drawStrokeComponent
+          ? makeStrokePaint(pathBounds, adjustedStroke, StrokeBounds(pathBounds, adjustedStroke))
+          : std::nullopt;
   if (strokePaint) {
     strokePaint->antiAlias = shapeAntialias();
     tiny_skia::Stroke tinyStroke;
@@ -3302,7 +3676,7 @@ void RendererTinySkia::drawPath(const PathShape& path, const StrokeParams& strok
     tinyStroke.lineJoin = toTinyLineJoin(adjustedStroke.lineJoin);
 
     bool dashHasOnlyZeroLengthGaps = false;
-    tinyStroke.dash = ToTinyStrokeDash(adjustedStroke, dashHasOnlyZeroLengthGaps);
+    tinyStroke.dash = makePathStrokeDash(stroke, adjustedStroke, dashHasOnlyZeroLengthGaps);
 
     // INVARIANT: A gap of zero length still ends one dash and starts the next. TinySkia joins the
     // two across ClosePath, so such a stroke closes its contours with lines and gets its caps
@@ -3339,7 +3713,7 @@ void RendererTinySkia::drawPath(const PathShape& path, const StrokeParams& strok
     RetainedSpanSlot* slot =
         (retained && !paintBorrowsPattern(*strokePaint)) ? &retained.entry->stroke : nullptr;
     drawRetainablePass(
-        slot, key, pixmapView, mask, retainedSpanStats_,
+        slot, key, pixmapView, mask, retainedSpanStats_, *cssMaskWorkBudget_,
         [&] { strokeIntoWithinLimits(pixmapView, strokePath(), *strokePaint, tinyStroke, mask); },
         [&](tiny_skia::SpanCapture& capture) {
           return captureStrokeWithinLimits(capture, pixmapView, strokePath(), *strokePaint,
@@ -3370,16 +3744,20 @@ void RendererTinySkia::drawPath(const PathShape& path, const StrokeParams& strok
 }
 
 void RendererTinySkia::drawRectFill(const Box2d& rect, const tiny_skia::Rect& tinyRect) {
+  const PaintLossScope losses(*cssMaskWorkBudget_, FillCanLeaveMark(paint_));
   const bool usedPatternFill = patternFillPaint_.has_value();
   std::optional<tiny_skia::Paint> fillPaint =
-      paint_.drawFillComponent ? makeFillPaint(rect) : std::nullopt;
+      paint_.drawFillComponent ? makeFillPaint(rect, rect) : std::nullopt;
   if (fillPaint) {
     fillPaint->antiAlias = shapeAntialias();
     // INVARIANT: The intersection has one kind of edge, so a crisp rectangle under an antialiased
     // clip keeps the clip's coverage mask.
     const auto intersection =
         fillPaint->antiAlias == antialias_ ? intersectRectangularFill(rect) : std::nullopt;
-    const auto fillRect = intersection ? toTinyRect(*intersection) : std::optional(tinyRect);
+    const auto fillRect =
+        intersection ? ToDrawnRect(*intersection, /*outset=*/0.0, deviceFromLocalTransform_,
+                                   currentPixmap().size(), polygonBudget_.get())
+                     : std::optional(tinyRect);
     if (fillRect) {
       const tiny_skia::Mask* fillMask = intersection ? nullptr : currentClipCoverage();
       auto pixmapView = currentPixmapView();
@@ -3398,17 +3776,23 @@ void RendererTinySkia::drawRect(const Box2d& rect, const StrokeParams& stroke) {
     return;
   }
 
+  const PaintLossScope losses(*cssMaskWorkBudget_, ShapeCanLeaveMark(paint_, stroke.strokeWidth));
   const tiny_skia::Mask* mask = currentClipCoverage();
-  const std::optional<tiny_skia::Rect> tinyRect = toTinyRect(rect);
+  const std::optional<tiny_skia::Rect> tinyRect =
+      ToDrawnRect(rect, stroke.strokeWidth, deviceFromLocalTransform_, currentPixmap().size(),
+                  polygonBudget_.get());
   if (!tinyRect.has_value()) {
     return;
   }
 
   drawRectFill(rect, *tinyRect);
 
+  const PaintLossScope strokeLosses(*cssMaskWorkBudget_,
+                                    StrokeCanLeaveMark(paint_, stroke.strokeWidth));
   const bool usedPatternStroke = patternStrokePaint_.has_value();
   std::optional<tiny_skia::Paint> strokePaint =
-      paint_.drawStrokeComponent ? makeStrokePaint(rect, stroke) : std::nullopt;
+      paint_.drawStrokeComponent ? makeStrokePaint(rect, stroke, StrokeBounds(rect, stroke))
+                                 : std::nullopt;
   if (strokePaint) {
     strokePaint->antiAlias = shapeAntialias();
     const tiny_skia::Path path = tiny_skia::Path::fromRect(*tinyRect);
@@ -3426,8 +3810,14 @@ void RendererTinySkia::drawRect(const Box2d& rect, const StrokeParams& stroke) {
 }
 
 void RendererTinySkia::drawEllipse(const Box2d& bounds, const StrokeParams& stroke) {
+  (void)drawBudget_->reserve({.drawCalls = 1, .pathCommands = 6});
+  if (currentPixmap().width() == 0 || currentPixmap().height() == 0) {
+    return;
+  }
+  const PaintLossScope losses(*cssMaskWorkBudget_, ShapeCanLeaveMark(paint_, stroke.strokeWidth));
   const std::optional<tiny_skia::Rect> oval =
-      AdmittedEllipseRect(*drawBudget_, currentPixmap(), bounds);
+      ToDrawnRect(bounds, stroke.strokeWidth, deviceFromLocalTransform_, currentPixmap().size(),
+                  polygonBudget_.get());
   if (!oval.has_value()) {
     return;
   }
@@ -3441,9 +3831,10 @@ void RendererTinySkia::drawEllipse(const Box2d& bounds, const StrokeParams& stro
 
   const tiny_skia::Mask* mask = currentClipCoverage();
 
+  PaintLossScope fillLosses(*cssMaskWorkBudget_, FillCanLeaveMark(paint_));
   const bool usedPatternFill = patternFillPaint_.has_value();
   std::optional<tiny_skia::Paint> fillPaint =
-      paint_.drawFillComponent ? makeFillPaint(bounds) : std::nullopt;
+      paint_.drawFillComponent ? makeFillPaint(bounds, bounds) : std::nullopt;
   if (fillPaint) {
     fillPaint->antiAlias = shapeAntialias();
     auto pixmapView = currentPixmapView();
@@ -3453,10 +3844,14 @@ void RendererTinySkia::drawEllipse(const Box2d& bounds, const StrokeParams& stro
       patternFillPaint_.reset();
     }
   }
+  fillLosses.end();
 
+  const PaintLossScope strokeLosses(*cssMaskWorkBudget_,
+                                    StrokeCanLeaveMark(paint_, stroke.strokeWidth));
   const bool usedPatternStroke = patternStrokePaint_.has_value();
   std::optional<tiny_skia::Paint> strokePaint =
-      paint_.drawStrokeComponent ? makeStrokePaint(bounds, stroke) : std::nullopt;
+      paint_.drawStrokeComponent ? makeStrokePaint(bounds, stroke, StrokeBounds(bounds, stroke))
+                                 : std::nullopt;
   if (strokePaint) {
     strokePaint->antiAlias = shapeAntialias();
     tiny_skia::Stroke tinyStroke;
@@ -3506,9 +3901,8 @@ bool TryDrawFractionalImageRect(tiny_skia::MutablePixmapView& pixmapView,
     clippedRect = IntersectClipRects(clippedRect, *clipDeviceRect);
     fillMask = nullptr;
   }
-  const std::optional<tiny_skia::Rect> tinyDeviceRect = tiny_skia::Rect::fromLTRB(
-      NarrowToFloat(clippedRect.topLeft.x), NarrowToFloat(clippedRect.topLeft.y),
-      NarrowToFloat(clippedRect.bottomRight.x), NarrowToFloat(clippedRect.bottomRight.y));
+  const std::optional<tiny_skia::Rect> tinyDeviceRect = ToDrawnRect(
+      clippedRect, /*outset=*/0.0, Transform2d(), pixmapView.size(), pixmapView.polygonBudget());
   if (!tinyDeviceRect.has_value()) {
     return true;
   }
@@ -3535,8 +3929,13 @@ bool TryDrawFractionalImageRect(tiny_skia::MutablePixmapView& pixmapView,
 
 void RendererTinySkia::drawImagePixmap(const tiny_skia::PixmapView& source, int sourceWidth,
                                        int sourceHeight, const ImageParams& params) {
-  const std::optional<tiny_skia::Rect> targetRect = toTinyRect(params.targetRect);
-  if (!targetRect.has_value() || sourceWidth <= 0 || sourceHeight <= 0) {
+  if (sourceWidth <= 0 || sourceHeight <= 0 || params.opacity <= 0.0) {
+    return;
+  }
+  const std::optional<tiny_skia::Rect> targetRect =
+      ToDrawnRect(params.targetRect, /*outset=*/0.0, deviceFromLocalTransform_,
+                  currentPixmap().size(), polygonBudget_.get());
+  if (!targetRect.has_value()) {
     return;
   }
 
@@ -3616,10 +4015,10 @@ void RendererTinySkia::drawImage(const ImageResource& image, const ImageParams& 
 }
 
 void RendererTinySkia::drawBitmap(const RendererBitmap& bitmap, const ImageParams& params) {
-  if (rejectedFilterDepth_ != 0) {
+  if (rejectedFilterDepth_ != 0 || params.opacity <= 0.0) {
     return;
   }
-  // A surface the frame's budget refused is empty; there is nothing to draw into.
+  // INVARIANT: The current surface is empty if the budget of the frame refused it.
   if (bitmap.empty() || currentPixmap().size().isEmpty()) {
     return;
   }
@@ -3628,25 +4027,18 @@ void RendererTinySkia::drawBitmap(const RendererBitmap& bitmap, const ImageParam
     return;
   }
 
-  const std::optional<tiny_skia::Rect> targetRect = toTinyRect(params.targetRect);
+  const std::optional<tiny_skia::Rect> targetRect =
+      ToDrawnRect(params.targetRect, /*outset=*/0.0, deviceFromLocalTransform_,
+                  currentPixmap().size(), polygonBudget_.get());
   if (!targetRect.has_value()) {
     return;
   }
 
   const std::size_t tightRowBytes = static_cast<std::size_t>(bitmap.dimensions.x) * 4u;
 
-  // Premultiplied tightly-packed payloads draw through a borrowed view: no
-  // conversion, no copy. Padded rows must be packed because tiny-skia's view
-  // indexes rows by width, not by caller-supplied stride. Unpremultiplied
-  // payloads premultiply directly into the draw scratch while packing rows.
-  // All cases beat the ImageResource contract, which costs an extra
-  // full-buffer copy and, for premultiplied payloads, an extra unpremultiply.
-  //
-  // The two converting cases stage through `pixelScratch_` rather than a local
-  // buffer, so a caller that composes the same layer every frame reuses one
-  // allocation instead of acquiring and releasing a payload-sized buffer per
-  // draw. The scratch is only ever read back through the view built from it
-  // below, and no draw nests inside another, so one buffer serves all of them.
+  // INVARIANT: A view of tiny-skia has rows without padding, so padded rows are packed first.
+  // `pixelScratch_` holds the converted pixels until the view of this draw is used. No draw nests
+  // in another, so one buffer is enough for all of them.
   std::optional<tiny_skia::PixmapView> sourceView;
   if (bitmap.alphaType == AlphaType::Premultiplied) {
     if (bitmap.rowBytes == tightRowBytes) {
@@ -3781,6 +4173,10 @@ std::optional<tiny_skia::Paint> RendererTinySkia::resolveTextDecorationPaint(
   const double paintOpacity = forStroke ? decoration.strokeOpacity : decoration.fillOpacity;
   const css::RGBA spanCurrentColor = paint_.currentColor;
   const float combinedOpacity = NarrowToFloat(paintOpacity * spanOpacity);
+  if ((forStroke && !(decoration.strokeWidth > 0.0)) ||
+      !CanLeaveMark(server, spanCurrentColor, combinedOpacity)) {
+    return std::nullopt;
+  }
   const auto solidPaint = [&](const css::RGBA& rgba) {
     tiny_skia::Paint paint = makeBasePaint(antialias_);
     paint.shader = toTinyColor(rgba);
@@ -3793,8 +4189,7 @@ std::optional<tiny_skia::Paint> RendererTinySkia::resolveTextDecorationPaint(
   if (!ref) {
     return std::nullopt;
   }
-  if (auto shader = instantiateGradientShader(*drawBudget_, *ref, textBounds, paint_.viewBox,
-                                              spanCurrentColor, combinedOpacity)) {
+  if (auto shader = makeGradientShader(*ref, textBounds, combinedOpacity, std::nullopt)) {
     tiny_skia::Paint paint = makeBasePaint(antialias_);
     paint.shader = std::move(*shader);
     return paint;
@@ -3822,7 +4217,7 @@ std::optional<tiny_skia::Paint> RendererTinySkia::resolveSpanFillPaint(
     const std::optional<tiny_skia::Paint>& textFillPaint, const Box2d& textBounds,
     const css::Color& textFillColor) {
   const css::RGBA currentColor = paint_.currentColor;
-  // The span's `opacity` and `fill-opacity` reach the alpha as one product, quantized once.
+  // INVARIANT: `opacity` and `fill-opacity` are one product, so that the alpha is quantized once.
   const float opacity = NarrowToFloat(span.fillOpacity * span.opacity);
   const auto solidPaint = [&](const css::RGBA& rgba) {
     tiny_skia::Paint paint = makeBasePaint(antialias_);
@@ -3834,10 +4229,8 @@ std::optional<tiny_skia::Paint> RendererTinySkia::resolveSpanFillPaint(
     return solidPaint(solid->color.resolve(currentColor, opacity));
   }
   if (const auto* ref = std::get_if<components::PaintResolvedReference>(&span.resolvedFill)) {
-    // A span's gradient maps objectBoundingBox units against the text element's bbox: a tspan has
-    // no bbox of its own.
-    if (auto shader = instantiateGradientShader(*drawBudget_, *ref, textBounds, paint_.viewBox,
-                                                currentColor, opacity)) {
+    // INVARIANT: A tspan has no bounding box, so its gradient uses that of the text element.
+    if (auto shader = makeGradientShader(*ref, textBounds, opacity, std::nullopt)) {
       tiny_skia::Paint paint = makeBasePaint(antialias_);
       paint.shader = std::move(*shader);
       return paint;
@@ -3851,11 +4244,9 @@ std::optional<tiny_skia::Paint> RendererTinySkia::resolveSpanFillPaint(
     return UnstagedReferencePaint(*ref, textFillPaint);
   }
   if (span.ownsFill()) {
-    // The span's computed fill is none.
     return std::nullopt;
   }
   if (span.opacity < 1.0 && textFillPaint.has_value()) {
-    // No resolved span fill but a per-span opacity: re-apply the text's fill with it.
     return solidPaint(ReappliedTextFill(paint_, textFillColor, span.opacity));
   }
   return textFillPaint;
@@ -3877,6 +4268,7 @@ void RendererTinySkia::drawText(Registry& registry, const components::ComputedTe
   TextDrawGeometry drawGeometry = PrepareTextDrawGeometry(registry, text, params, textEngine);
   std::vector<TextRun>& runs = drawGeometry.runs;
   const Box2d& textBounds = drawGeometry.elementBounds;
+  RecordRefusedText(*this, drawGeometry, text, params.spanEffectOwner);
 
   (void)admitTextGlyphBatch(runs, TextMayStroke(text, paint_.stroke));
   if (currentPixmap().width() == 0 || currentPixmap().height() == 0) {
@@ -3886,7 +4278,9 @@ void RendererTinySkia::drawText(Registry& registry, const components::ComputedTe
   float scale = 0.0f;
   const tiny_skia::Mask* mask = currentClipCoverage();
 
-  std::optional<tiny_skia::Paint> fillPaint = makeFillPaint(textBounds);
+  PaintLossScope elementFillLosses(*cssMaskWorkBudget_, TextElementFillIsUsed(text, runs.size()));
+  std::optional<tiny_skia::Paint> fillPaint = makeFillPaint(textBounds, std::nullopt);
+  elementFillLosses.end();
   // INVARIANT: The layer of the text element applies its `opacity`, so glyph alpha never contains
   // `paint_.opacity`. A span's opacity and its fill or stroke opacity are multiplied before
   // `Color::resolve` quantizes once, so text gets the same alpha as a path.
@@ -3904,7 +4298,9 @@ void RendererTinySkia::drawText(Registry& registry, const components::ComputedTe
   tiny_skia::Stroke tinyStroke;
   bool dashHasOnlyZeroLengthGaps = false;
   if (hasStroke) {
-    strokePaint = makeStrokePaint(textBounds, params.strokeParams);
+    const PaintLossScope elementStrokeLosses(*cssMaskWorkBudget_,
+                                             TextElementStrokeIsUsed(text, runs.size()));
+    strokePaint = makeStrokePaint(textBounds, params.strokeParams, std::nullopt);
     tinyStroke.width = NarrowToFloat(params.strokeParams.strokeWidth);
     tinyStroke.miterLimit = NarrowToFloat(params.strokeParams.miterLimit);
     tinyStroke.lineCap = toTinyLineCap(params.strokeParams.lineCap);
@@ -3932,6 +4328,7 @@ void RendererTinySkia::drawText(Registry& registry, const components::ComputedTe
     std::optional<tiny_skia::Paint> spanFillPaint = fillPaint;
     std::optional<tiny_skia::Paint> spanStrokePaint = strokePaint;
     tiny_skia::Stroke spanTinyStroke = tinyStroke;
+    std::span<const double> spanDashLengths = params.strokeParams.dashArray;
     PaintOrder spanPaintOrder;
     double spanOpacity = 1.0;
     const OpenTypeSvgGlyphContextPaint svgGlyphContext = TextRunSvgGlyphContextPaint(
@@ -3942,6 +4339,9 @@ void RendererTinySkia::drawText(Registry& registry, const components::ComputedTe
     TinyRunGlyphPaths runGlyphPaths(
         HasOpenDashSeam(spanTinyStroke.dash, dashHasOnlyZeroLengthGaps));
     TextChunkRanges runChunks;
+    // INVARIANT: A run without glyphs paints nothing, so its paints are no loss for a mask. The
+    // text element itself has such a run if all of its text is in spans.
+    PaintLossScope runPaintLosses(*cssMaskWorkBudget_, !run.glyphs.empty());
     if (runIndex < text.spans.size()) {
       const auto& span = text.spans[runIndex];
       spanPaintOrder = span.paintOrder;
@@ -3956,8 +4356,9 @@ void RendererTinySkia::drawText(Registry& registry, const components::ComputedTe
       spanTinyStroke.lineCap = toTinyLineCap(span.strokeLinecap);
       spanTinyStroke.lineJoin = toTinyLineJoin(span.strokeLinejoin);
       bool spanDashHasOnlyZeroLengthGaps = false;
-      spanTinyStroke.dash = ToTinyStrokeDash(span.strokeDashLengths(), span.strokeDashOffset,
-                                             spanDashHasOnlyZeroLengthGaps);
+      spanDashLengths = span.strokeDashLengths();
+      spanTinyStroke.dash =
+          ToTinyStrokeDash(spanDashLengths, span.strokeDashOffset, spanDashHasOnlyZeroLengthGaps);
       runGlyphPaths.setOpenDashSeam(
           HasOpenDashSeam(spanTinyStroke.dash, spanDashHasOnlyZeroLengthGaps));
 
@@ -3967,9 +4368,7 @@ void RendererTinySkia::drawText(Registry& registry, const components::ComputedTe
               makeSolidPaint(solid->color.resolve(spanCurrentColor, spanStrokeOpacity));
         } else if (const auto* ref =
                        std::get_if<components::PaintResolvedReference>(&span.resolvedStroke)) {
-          if (auto shader =
-                  instantiateGradientShader(*drawBudget_, *ref, textBounds, paint_.viewBox,
-                                            spanCurrentColor, spanStrokeOpacity)) {
+          if (auto shader = makeGradientShader(*ref, textBounds, spanStrokeOpacity, std::nullopt)) {
             tiny_skia::Paint paint = makeBasePaint(antialias_);
             paint.shader = std::move(*shader);
             spanStrokePaint = paint;
@@ -3988,6 +4387,11 @@ void RendererTinySkia::drawText(Registry& registry, const components::ComputedTe
         spanStrokePaint.reset();
       }
     }
+    spanFillPaint =
+        PaintIfVisible(std::move(spanFillPaint), TextRunFillCanLeaveMark(paint_, text, runIndex));
+    spanStrokePaint = PaintIfVisible(std::move(spanStrokePaint),
+                                     TextRunStrokeCanLeaveMark(paint_, text, runIndex));
+    runPaintLosses.end();
 
     // SPEC: CSS Text Decoration 3 sections 2 and 5.1 (Painting Order of Text Decorations), adopted
     // by SVG 2 section 11.11: underlines and overlines are painted beneath the text and
@@ -4026,7 +4430,7 @@ void RendererTinySkia::drawText(Registry& registry, const components::ComputedTe
                 }
               };
               const auto strokeDecoration = [&]() {
-                if (decoStrokePaint && decoration.strokeWidth > 0.0) {
+                if (decoStrokePaint) {
                   tiny_skia::Stroke stroke;
                   stroke.width = NarrowToFloat(decoration.strokeWidth);
                   strokeIntoWithinLimits(pixmapView, tinyPath, *decoStrokePaint, stroke, mask);
@@ -4058,6 +4462,7 @@ void RendererTinySkia::drawText(Registry& registry, const components::ComputedTe
       ++frameCounters_.textGlyphMaterializations;
       const GlyphFaceScale face = ResolveGlyphFace(textEngine, run, glyph, scale, isBitmapFont);
 
+      PaintLossScope colorGlyphLosses(*cssMaskWorkBudget_, spanOpacity > 0.0);
       const TinyColorGlyphResult colorResult = PrepareTinyColorGlyph(
           *this, registry, fontManager, textEngine, run, glyph, face, spanFontSizePx, glyphIndex,
           deviceFromLocalTransform_, svgGlyphContext, *textMaterializationBudget_, *drawBudget_,
@@ -4070,6 +4475,7 @@ void RendererTinySkia::drawText(Registry& registry, const components::ComputedTe
             return admitPlacedGlyph(hasComplexity, layerPath);
           },
           colorGlyphs);
+      colorGlyphLosses.end();
       if (colorResult == TinyColorGlyphResult::Aborted) {
         return;
       }
@@ -4122,6 +4528,7 @@ void RendererTinySkia::drawText(Registry& registry, const components::ComputedTe
       if (!spanStrokePaint) {
         return;
       }
+      recordLostDashes(spanTinyStroke.dash, spanDashLengths, runGlyphPaths.size());
       // INVARIANT: The glyph strokes of one text chunk are one path, so an overlap of adjacent
       // glyphs is covered once. A dashed run charges the frame's dash work before any of it is
       // stroked, so a refused run draws no part of its stroke.
@@ -4205,6 +4612,8 @@ std::unique_ptr<RendererInterface> RendererTinySkia::createOffscreenInstance() c
   renderer->ownsFilterExecutionBudget_ = false;
   renderer->filterPreparationBudget_ = filterPreparationBudget_;
   renderer->ownsFilterPreparationBudget_ = false;
+  renderer->cssMaskWorkBudget_ = cssMaskWorkBudget_;
+  renderer->ownsCssMaskWorkBudget_ = false;
   renderer->drawBudget_ = drawBudget_;
   renderer->ownsDrawBudget_ = false;
   renderer->surfaceBudget_ = surfaceBudget_;
@@ -4223,6 +4632,10 @@ RendererSurfaceBudget* RendererTinySkia::surfaceBudget() {
 
 RendererFilterPreparationBudget* RendererTinySkia::filterPreparationBudget() {
   return filterPreparationBudget_.get();
+}
+
+RendererCssMaskWorkBudget* RendererTinySkia::cssMaskWorkBudget() {
+  return cssMaskWorkBudget_.get();
 }
 
 void RendererTinySkia::strokeWithinLimits(const tiny_skia::Path& path,
@@ -4276,6 +4689,9 @@ bool RendererTinySkia::chargeStroke(const tiny_skia::StrokeLimits& limits) {
       !drawBudget_->reserveStrokeOutputPoints(limits.outlinePoints)) {
     drawBudget_->reject();
     return false;
+  }
+  if (limits.lost) {
+    cssMaskWorkBudget_->recordRefusal();
   }
   return true;
 }
@@ -4423,6 +4839,19 @@ std::optional<Box2d> RendererTinySkia::intersectRectangularFill(const Box2d& bou
   return IntersectClipRects(bounds, localClip);
 }
 
+std::optional<tiny_skia::Mask> RendererTinySkia::takeReusableClipMask(std::uint32_t width,
+                                                                      std::uint32_t height) {
+  const auto found = std::ranges::find_if(reusableClipMasks_, [&](const tiny_skia::Mask& mask) {
+    return mask.width() == width && mask.height() == height;
+  });
+  if (found == reusableClipMasks_.end()) {
+    return std::nullopt;
+  }
+  tiny_skia::Mask mask = std::move(*found);
+  reusableClipMasks_.erase(found);
+  return mask;
+}
+
 std::optional<tiny_skia::Mask> RendererTinySkia::buildClipMask(const ResolvedClip& clip) {
   if (clip.empty()) {
     return std::nullopt;
@@ -4434,6 +4863,14 @@ std::optional<tiny_skia::Mask> RendererTinySkia::buildClipMask(const ResolvedCli
 
   const int maskWidth = static_cast<int>(currentPixmap().width());
   const int maskHeight = static_cast<int>(currentPixmap().height());
+  if (clip.clipRect.has_value() && clip.clipPaths.empty()) {
+    if (std::optional<tiny_skia::Mask> mask = takeReusableClipMask(
+            static_cast<std::uint32_t>(maskWidth), static_cast<std::uint32_t>(maskHeight))) {
+      drawRectIntoMask(*mask, *clip.clipRect, deviceFromLocalTransform_, antialias_,
+                       *polygonBudget_);
+      return mask;
+    }
+  }
   ClipMaskBuilder builder(*surfaceBudget_, *polygonBudget_, maskWidth, maskHeight,
                           clip.clipPathUnitsTransform, deviceFromLocalTransform_, antialias_,
                           verbose_);
@@ -4452,7 +4889,23 @@ std::optional<tiny_skia::Mask> RendererTinySkia::buildClipMask(const ResolvedCli
   return result;
 }
 
-std::optional<tiny_skia::Paint> RendererTinySkia::makeFillPaint(const Box2d& bounds) {
+std::optional<tiny_skia::Shader> RendererTinySkia::makeGradientShader(
+    const components::PaintResolvedReference& ref, const Box2d& bounds, float opacity,
+    const std::optional<Box2d>& paintedBounds) {
+  bool lost = false;
+  std::optional<tiny_skia::Shader> shader = instantiateGradientShader(
+      *drawBudget_, ref, bounds, paint_.viewBox, paint_.currentColor, opacity, lost);
+  if (lost && CanLeaveMark(ref, paint_.currentColor, opacity) &&
+      (!paintedBounds.has_value() ||
+       IsVisibleOnSurface(*paintedBounds, deviceFromLocalTransform_,
+                          Vector2d(currentPixmap().width(), currentPixmap().height())))) {
+    cssMaskWorkBudget_->recordRefusal();
+  }
+  return shader;
+}
+
+std::optional<tiny_skia::Paint> RendererTinySkia::makeFillPaint(
+    const Box2d& bounds, const std::optional<Box2d>& paintedBounds) {
   if (std::holds_alternative<PaintServer::None>(paint_.fill)) {
     return std::nullopt;
   }
@@ -4476,8 +4929,8 @@ std::optional<tiny_skia::Paint> RendererTinySkia::makeFillPaint(const Box2d& bou
   }
 
   if (const auto* ref = std::get_if<components::PaintResolvedReference>(&paint_.fill)) {
-    if (std::optional<tiny_skia::Shader> shader = instantiateGradientShader(
-            *drawBudget_, *ref, bounds, paint_.viewBox, currentColor, fillOpacity)) {
+    if (std::optional<tiny_skia::Shader> shader =
+            makeGradientShader(*ref, bounds, fillOpacity, paintedBounds)) {
       paint.shader = std::move(*shader);
       return paint;
     }
@@ -4491,8 +4944,8 @@ std::optional<tiny_skia::Paint> RendererTinySkia::makeFillPaint(const Box2d& bou
   return std::nullopt;
 }
 
-std::optional<tiny_skia::Paint> RendererTinySkia::makeStrokePaint(const Box2d& bounds,
-                                                                  const StrokeParams& stroke) {
+std::optional<tiny_skia::Paint> RendererTinySkia::makeStrokePaint(
+    const Box2d& bounds, const StrokeParams& stroke, const std::optional<Box2d>& paintedBounds) {
   if (std::holds_alternative<PaintServer::None>(paint_.stroke) || stroke.strokeWidth <= 0.0) {
     return std::nullopt;
   }
@@ -4516,8 +4969,8 @@ std::optional<tiny_skia::Paint> RendererTinySkia::makeStrokePaint(const Box2d& b
   }
 
   if (const auto* ref = std::get_if<components::PaintResolvedReference>(&paint_.stroke)) {
-    if (std::optional<tiny_skia::Shader> shader = instantiateGradientShader(
-            *drawBudget_, *ref, bounds, paint_.viewBox, currentColor, strokeOpacity)) {
+    if (std::optional<tiny_skia::Shader> shader =
+            makeGradientShader(*ref, bounds, strokeOpacity, paintedBounds)) {
       paint.shader = std::move(*shader);
       return paint;
     }
@@ -4536,17 +4989,12 @@ tiny_skia::Pixmap RendererTinySkia::createTransparentPixmap(int width, int heigh
     return tiny_skia::Pixmap();
   }
 
-  // `Pixmap::fromSize` hands back a zero-filled buffer, which is already the
-  // transparent-black bit pattern this function promises. An explicit
-  // `fill(transparent)` on top of that memsets every byte a second time, so it
-  // is dropped: the result is byte-identical and each surface (frame buffer,
-  // isolated layer, filter buffer plus its fill/stroke paint buffers, mask
-  // capture and content, pattern tile) pays one full-buffer write instead of
-  // two. Reusing a surface across frames is the one case that still needs an
-  // explicit clear; see `beginFrame`.
+  // INVARIANT: Pixmap::fromSize returns zeroed pixels, so another clear would only write each
+  // surface twice.
   auto maybePixmap = tiny_skia::Pixmap::fromSize(static_cast<std::uint32_t>(width),
                                                  static_cast<std::uint32_t>(height));
   if (!maybePixmap.has_value()) {
+    cssMaskWorkBudget_->recordRefusal();
     return tiny_skia::Pixmap();
   }
 

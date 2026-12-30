@@ -23,6 +23,7 @@
 #include "donner/svg/core/HitTestMode.h"
 #include "donner/svg/core/Stroke.h"
 #include "donner/svg/core/VectorEffect.h"
+#include "donner/svg/resources/CursorLoader.h"
 
 namespace donner::svg {
 
@@ -42,7 +43,8 @@ namespace donner::svg {
  */
 class DonnerController {
 public:
-  /// Character geometry resolved for one rendered text occurrence inside a `<use>`.
+  /// Character geometry resolved for one rendered text occurrence inside a `<use>`, in the user
+  /// space of the text.
   struct TextOccurrenceGeometry {
     struct Character {
       Vector2d startPosition;
@@ -73,7 +75,10 @@ public:
     double strokeMiterlimit = 4.0;
   };
   struct OccurrenceGeometry {
+    /// Path in the element's own user space.
     Path pathLocal;
+    /// Maps \ref pathLocal to document coordinates, without the root `viewBox` and the other
+    /// transforms from the document to the canvas.
     Transform2d worldFromGeometry;
     OccurrenceComputedStyle style;
   };
@@ -202,15 +207,34 @@ public:
       double strokeTolerance = 0.0);
 
   /**
-   * Returns the inherited CSS cursor value for the topmost interactive element at a point. Cursor
-   * image URLs are returned as authored, without resolving them against a base URL. An
-   * `image-set()` is returned with all its options, without choosing one.
+   * Returns the inherited CSS cursor value for the topmost interactive element at a point.
+   * Relative cursor URLs (in `url()` and `image-set()`) are resolved against the declaring
+   * imported stylesheet URL and, when \ref SVGDocument::Settings::documentUrl is set, against the
+   * document base URL. An `image-set()` is returned with all its options, without choosing one.
    *
    * @param point Position in document coordinates, as for \ref findIntersecting.
    * @return Ordered image candidates and keyword fallback, or `std::nullopt` when no element is
    * hit.
    */
   std::optional<Cursor> cursorAt(const Vector2d& point);
+
+  /**
+   * Resolves the cursor at \p point by fetching and decoding candidate images with \ref
+   * CursorLoader (strict decoded-frame byte and dimension caps) and mapping the fallback keyword to
+   * a \ref PlatformCursor.
+   *
+   * Document access is released before invoking the document's resource loader. In secure
+   * processing modes (`SecureStatic` / `SecureAnimated`), external URLs are never fetched while
+   * `data:` URLs remain allowed.
+   *
+   * @param point Position in document coordinates, as for \ref findIntersecting.
+   * @param options Scale factor, optional MIME/SVG hooks, and caps clamped to \ref CursorLoader
+   *   ceilings.
+   * @return Resolved cursor image (if any candidate succeeded) plus fallback keyword and platform
+   *   cursor, or `std::nullopt` when no element is hit.
+   */
+  std::optional<ResolvedCursor> resolveCursorAt(const Vector2d& point,
+                                                CursorLoaderOptions options = {});
 
   /**
    * Finds the hyperlink (\ref xml_a) at the given point, if any, resolving the enclosing-`<a>`
@@ -424,14 +448,15 @@ public:
   std::vector<std::optional<OccurrenceComputedStyle>> occurrenceComputedStyles(
       const SVGGraphicsElement& use, std::span<const SVGElement> elements);
 
-  /// Per-element geometry instantiated for one rendered `<use>` occurrence.
+  /// Per-element geometry instantiated for one rendered `<use>` occurrence, placed in document
+  /// coordinates.
   std::vector<std::vector<OccurrenceGeometry>> occurrenceGeometries(
       const SVGGraphicsElement& use, std::span<const SVGElement> elements);
 
-  /// World bounds of authored elements as instantiated inside one rendered `<use>`.
+  /// Document-space bounds of authored elements as instantiated inside one rendered `<use>`.
   std::vector<std::optional<Box2d>> occurrenceWorldBounds(const SVGGraphicsElement& use,
                                                           std::span<const SVGElement> elements);
-  /// Requested content bounds in active-then-shared occurrence order.
+  /// Requested content bounds in document coordinates, in active-then-shared occurrence order.
   std::vector<std::optional<Box2d>> sharedOccurrenceWorldBounds(
       const SVGGraphicsElement& use, std::span<const SVGElement> elements);
 

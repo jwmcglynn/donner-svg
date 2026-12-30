@@ -155,8 +155,8 @@ struct EditorShellOptions {
   /// Have the filter programs ready before the first filter needs them. The window's GPU context,
   /// which draws layer thumbnails on the UI thread, builds them while the shell is constructed. The
   /// render worker's context builds them one at a time while the worker is idle after its first
-  /// render. A build without threads has no idle worker and never prepares that context, so its
-  /// first filter waits for the programs. When false, the first filter on each context builds them.
+  /// render. A build without threads has no idle worker and never prepares that context, so a
+  /// filter there waits for the programs it runs. When false, that is so on every context.
   /// Native Geode builds only; the browser editor builds its pipelines at startup.
   bool prepareFilterPrograms = false;
 
@@ -543,8 +543,7 @@ private:
   void copySelectedShapesToClipboard();
   /// Copy the canvas selection, then delete it as one undo step.
   void cutSelectedShapesToClipboard();
-  /// Paste through a single PasteShapes reparse, so it is one undo step and the source pane stays
-  /// coherent.
+  /// Paste with a single `PasteShapes` command, so it is one undo step.
   void pasteShapesFromClipboard(bool inFront);
   /// Convert Text to Outlines. Runs
   /// when the selection is exactly one or more `<text>` elements. Builds the
@@ -571,6 +570,8 @@ private:
   void consumeBrowserFileResult(BrowserFileDialog::Result result);
   void finishBrowserSave(const BrowserFileDialog::Result& result);
   void servicePendingBrowserSave();
+  /// Keep the text that the browser writes now, for \ref finishBrowserSave.
+  void rememberBrowserSavedText();
   std::optional<std::string> prepareBrowserSaveSource(std::string* error, bool* retry);
   void requestBrowserSave(bool saveAs);
   std::optional<std::string> prepareViewportExportSource(std::string* error, bool* retryWhenReady);
@@ -615,6 +616,10 @@ private:
   void renderPasteError();
   /// Asks for a frame at once when the message for a refused paste can be shown but is not yet.
   [[nodiscard]] std::optional<float> nextPasteErrorWake() const;
+  /// Shows \ref EditorApp::fileWarning until the user confirms it.
+  void renderFileWarning();
+  /// Asks for a frame at once when that message can be shown but is not yet.
+  [[nodiscard]] std::optional<float> nextFileWarningWake() const;
   void renderSessionRecordingToolbar(float menuBottom);
   void renderSessionRecordingControls();
   void advanceSessionCountdown();
@@ -637,6 +642,9 @@ private:
   void serviceNativeSaveRequest();
   void updateWindowTitle();
   void requestHistoryAction(HistoryAction action);
+  /// Whether Undo has something to do: take back a step of the history or typed text that waits, or
+  /// end the draft of a tool. The draft of a tool can be without changes, and then it only ends.
+  [[nodiscard]] bool undoAvailable() const;
   void applyPendingHistoryActions();
   void applyMenuActions(const MenuBarActions& menuActions);
   void applyWorkspacePanelActions(const MenuBarActions& menuActions);
@@ -772,7 +780,7 @@ private:
   /// Whether a canvas drag of any tool (a selection move, an anchor or text-frame drag, or a tool
   /// drag) is in progress, which pauses sidebar refreshes and paint authoring.
   [[nodiscard]] bool canvasInteractionActive() const;
-  /// Whether a tool draft (a shape drag or a pen path) is in progress.
+  /// Whether a tool draft (a shape drag, a pen path or a text session) is in progress.
   [[nodiscard]] bool toolDraftLive() const;
   /// Live-pointer drag and release for \ref dragTool, every frame of its drag. A frame that finds
   /// the button up releases the drag, even without a release event, unless replayed input drives
@@ -855,6 +863,11 @@ private:
   bool xraySceneMatches() const;
   void refreshXrayCandidates(const Vector2d& point, bool sameScene);
   void updateXrayHover(bool eligible, const Vector2d& point);
+  /// Counts this frame for the left mouse press. More calls in one frame have no effect.
+  void advancePressHold();
+  /// Whether the left mouse press is held long enough to open a list. If not, plans a frame that
+  /// checks again.
+  bool pressHeldOrWake();
   bool handleXrayPress(bool eligible, const Vector2d& currentPoint, double pixelsPerDocUnit);
   void renderXrayMenu();
   [[nodiscard]] bool xrayPresentationMatches(const PresentationIdentity& identity) const;
@@ -1279,6 +1292,10 @@ private:
   void suspendAuxiliaryPreviewGeneration();
   void installCatalogFonts();
   void initializeFontPreviewCache();
+  /// Queue a preview of every catalog family that has none, once per document. Call this while the
+  /// font field is on screen: a preview is GPU work and a readback ahead of the canvas, so nothing
+  /// draws one before the user can open the font list. \ref requestFontPreviews puts the rows of an
+  /// open list first.
   void queueBackgroundFontPreviews();
   void configureSourceAutocomplete();
   void configureEditorFonts();
@@ -1305,6 +1322,11 @@ private:
   void cancelSampleThumbnailGeneration();
   void requestFontPreviews(const std::vector<std::string>& families);
   void advanceFontPreviewGeneration();
+  /// Whether the user is doing something on the canvas that a font preview could delay. Queued
+  /// previews then stay queued.
+  [[nodiscard]] bool fontPreviewsHeldByInput() const;
+  /// Seconds until font previews may go on after typing, or no value if none waits for that.
+  [[nodiscard]] std::optional<float> nextFontPreviewWakeSeconds() const;
   [[nodiscard]] Vector2i sampleThumbnailDimensions(std::size_t index) const;
   [[nodiscard]] SamplePickerThumbnail sampleThumbnailForCard(std::size_t index);
   [[nodiscard]] SamplePickerThumbnail sampleThumbnailForCard(std::size_t index,
@@ -1373,6 +1395,20 @@ private:
   bool refreshSourceFocusAfterDocumentEdit(bool preserveSourceEditCursor);
   /// True while text typed in the source pane has not reached the document source yet.
   [[nodiscard]] bool sourcePaneTextAheadOfDocument() const;
+  /// True while the source pane shows exactly the document's text, together with the text that the
+  /// document has not accepted. Only then can positions of the two be converted.
+  [[nodiscard]] bool sourcePaneShowsDocument() const;
+  /// Range of the source pane that shows \p element, with the text that is not accepted inside it.
+  [[nodiscard]] std::optional<SourceByteRange> elementPaneRange(
+      const svg::SVGElement& element) const;
+  /// Range of the source pane that shows the document's \p documentRange, or `std::nullopt` while
+  /// the pane does not show the document.
+  [[nodiscard]] std::optional<SourceByteRange> paneRangeOf(SourceByteRange documentRange) const;
+  /// CSS rule or declaration at a position of the source pane, with its ranges in the document's
+  /// text. Text that is not accepted has none.
+  [[nodiscard]] std::optional<StructuredCssTarget> cssTargetAtPaneOffset(std::size_t paneOffset);
+  /// Element at a caret or pointer position of the source pane. Text that is not accepted has none.
+  [[nodiscard]] std::optional<svg::SVGElement> elementAtPaneOffset(std::size_t paneOffset) const;
   /// First source-pane line of the primary selected element, if it has a source location.
   [[nodiscard]] std::optional<int> selectedElementSourceLine() const;
   [[nodiscard]] std::vector<svg::SVGElement> sourceHoverElements() const;
@@ -1380,9 +1416,14 @@ private:
       const std::vector<svg::SVGElement>& elements) const;
   [[nodiscard]] std::vector<svg::SVGElement> referenceHighlightElements() const;
   [[nodiscard]] std::vector<svg::SVGElement> combinedSourcePreviewElements() const;
-  void beginSourceStructuralDrag(std::string_view source, int startedLine);
-  void evaluateXmlSourceStructuralDragTarget(std::string_view source, const Coordinates& target);
-  void updateCssSourceStructuralDrag(std::string_view source);
+  void beginSourceStructuralDrag(std::string_view paneText, int startedLine);
+  /// Choose the CSS item or element that starts at \p startedLine of the pane as the dragged item.
+  /// @return False when nothing there can be moved.
+  [[nodiscard]] bool pickSourceStructuralDragItem(std::string_view paneText, int startedLine);
+  void evaluateXmlSourceStructuralDragTarget(std::string_view paneText, const Coordinates& target);
+  void updateCssSourceStructuralDrag(std::string_view paneText);
+  /// End the drag of a CSS item. Move it next to \p target if \p valid.
+  void dropDraggedCssItem(const std::optional<StructuredCssTarget>& target, bool after, bool valid);
   void updateSourceStructuralDrag();
   void clearSourceStructuralDrag();
   void updateSourceHoverPreview();
@@ -1442,10 +1483,13 @@ private:
   [[nodiscard]] double pointerHitTestScale() const;
   void renderRenderPaneContextMenu();
   [[nodiscard]] bool beginRenderPaneContextMenu();
-  [[nodiscard]] std::optional<StyleFocus> styleFocusAtSourceOffset(std::size_t sourceOffset) const;
+  /// Focus of the style rule at a byte offset of the source pane. Its partition has lines of the
+  /// document, as \ref applySourcePartition expects.
+  [[nodiscard]] std::optional<StyleFocus> styleFocusAtSourceOffset(std::size_t paneOffset) const;
   [[nodiscard]] std::optional<StyleFocus> styleFocusAtSourceCursor();
   void applyStyleFocus(StyleFocus styleFocus);
   void syncSelectionFromSourceCursorIfNeeded();
+  /// Show \p partition, given in lines of the document, at the lines of the source pane.
   void applySourcePartition(FocusPartition partition);
   void updateSourceFocusView(bool scrollToSelection = false);
   /// True while document edits have not reached the source pane: queued mutations or flushed source
@@ -1463,6 +1507,7 @@ private:
   void setSourceFocusMode(bool enabled);
   void toggleSourceFocusMode();
   void setSourcePaneVisible(bool visible);
+  /// Open the source pane at \p byteRange, a range of the pane's text.
   void revealSourceRange(SourceByteRange byteRange);
 
   gui::EditorWindow& window_;
@@ -1517,6 +1562,9 @@ private:
   XraySnapshot xray_;
   std::size_t xrayEmphasis_ = 0;
   bool xrayAdditive_ = false;
+  double pressHeldSeconds_ = 0.0;
+  bool pressHeldAtLastFrame_ = false;  //!< Whether the held time was reached at the frame before.
+  int pressHeldFrame_ = -1;            //!< ImGui frame that last changed \ref pressHeldSeconds_.
   ToolId previousEyedropperTool_ = ToolId::Select;
   PaintTarget activePaintTarget_ = PaintTarget::Fill;
   PaintTarget eyedropperTarget_ = PaintTarget::Fill;
@@ -1534,9 +1582,6 @@ private:
   /// Backing store for shape Cut/Copy/Paste. Holds the headered
   /// `# donner-shape-clipboard v1` payload (see `ShapeClipboardPayload`).
   std::unique_ptr<ClipboardInterface> shapeClipboard_;
-  /// Ids of just-pasted elements to select once the PasteShapes reparse lands.
-  /// Resolved against the new document in the next `flushFrame()` and cleared.
-  std::vector<std::string> pendingPasteSelectionIds_;
   /// Most recent "Convert Text to Outlines" failure reason, surfaced to the user
   /// (the command reports the blocking element rather than partially mutating).
   std::string lastConvertTextError_;
@@ -1592,7 +1637,11 @@ private:
 #endif
   std::deque<std::string> fontPreviewOrder_;
   std::deque<std::string> pendingFontPreviews_;
-  std::vector<std::string> backgroundFontPreviewFamilies_;
+  /// Whether the font field already queued every family for this document.
+  bool backgroundFontPreviewsQueued_ = false;
+  /// Font previews wait until this time after a key typed into a text. The first frame after that
+  /// time resets it.
+  std::optional<std::chrono::steady_clock::time_point> fontPreviewTypingPauseEnd_;
   std::optional<std::string> fontPreviewInFlight_;
   /// Pending attempts survive their temporary preview document and FontManager.
   struct PendingPreviewFonts {
@@ -1678,6 +1727,8 @@ private:
   std::string sessionRecordingNotice_;
   /// True in the first frame of the paste message, which ImGui uses only to measure it.
   bool pasteErrorAppearing_ = false;
+  /// True in the first frame of the save warning message, which ImGui uses only to measure it.
+  bool fileWarningAppearing_ = false;
   /// Chosen native save path awaiting a render/font readiness retry.
   std::optional<std::string> pendingNativeSavePath_;
   /// The document selected in the native panel; a later document must not inherit its path.
@@ -1809,6 +1860,8 @@ private:
   std::uint64_t browserSavedFrameVersion_ = 0;
   std::chrono::steady_clock::time_point browserSaveDeadline_;
   std::optional<std::string> browserSavedSource_;
+  /// Edits that remove the drafts from \ref browserSavedSource_.
+  std::vector<svg::source::SourceEdit> browserSavedEditsToSourceText_;
   /// Owns where this frame's document pixels land. Constructed once for the
   /// session's presentation target, so the per-frame path carries no platform
   /// fork. Never null after construction.

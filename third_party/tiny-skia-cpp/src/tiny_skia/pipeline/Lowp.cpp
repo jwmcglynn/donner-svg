@@ -1609,12 +1609,13 @@ void fusedBilinearPattern(Pipeline& pipeline) {
         aLo = vmovl_u8(vget_low_u8(rgba.val[3]));
         aHi = vmovl_u8(vget_high_u8(rgba.val[3]));
       } else {
-        // Wrapping — copy two runs into a contiguous buffer, then deinterleave.
-        alignas(16) std::uint8_t pixBuf[64]; // 16 pixels × 4 bytes
-        const std::uint32_t count1 = w - startX;
-        const std::uint32_t count2 = 16 - count1;
-        std::memcpy(pixBuf, row + startX * 4, count1 * 4);
-        std::memcpy(pixBuf + count1 * 4, row, count2 * 4);
+        // Wrapping: copy the runs into a contiguous buffer, then deinterleave.
+        alignas(16) std::uint8_t pixBuf[64];
+        for (std::uint32_t done = 0, from = startX; done < 16; from = 0) {
+          const std::uint32_t count = std::min(16 - done, w - from);
+          std::memcpy(pixBuf + done * 4, row + from * 4, count * 4);
+          done += count;
+        }
         const uint8x16x4_t rgba = vld4q_u8(pixBuf);
         rLo = vmovl_u8(vget_low_u8(rgba.val[0]));
         rHi = vmovl_u8(vget_high_u8(rgba.val[0]));

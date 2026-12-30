@@ -58,6 +58,7 @@ donner_cc_test(
         "//donner/svg/renderer:renderer_utils",
         "//donner/svg/resources:font_catalog",
         "//donner/svg/resources:font_manager",
+        "//donner/svg/source:source_view",
         "//donner/svg/text:text_engine",
         "@com_google_gtest//:gtest_main",
     ],
@@ -283,6 +284,7 @@ donner_cc_library(
         "//donner/svg/renderer:filters_enabled": ["DONNER_FILTERS_ENABLED"],
         "//conditions:default": [],
     }),
+    visibility = ["//donner/script:__pkg__"],
     implementation_deps = [
         "//donner/svg/renderer",
         # The tiny-skia renderer is linked in every build (pure CPU, no wgpu).
@@ -362,6 +364,7 @@ donner_cc_library(
     }),
     visibility = [
         "//donner/editor/tests:__pkg__",
+        "//donner/script:__pkg__",
         "//donner/svg:__subpackages__",
     ],
     deps = [
@@ -489,6 +492,19 @@ donner_cc_test(
     deps = [
         "//donner/base",
         "//donner/svg/renderer:dash_work",
+        "@com_google_gtest//:gtest_main",
+    ],
+)
+
+donner_cc_test(
+    name = "paint_loss_tests",
+    srcs = ["PaintLoss_tests.cc"],
+    deps = [
+        "//donner/base",
+        "//donner/css:core",
+        "//donner/svg/components",
+        "//donner/svg/renderer:paint_loss",
+        "//donner/svg/renderer:renderer_interface",
         "@com_google_gtest//:gtest_main",
     ],
 )
@@ -845,6 +861,7 @@ donner_cc_test(
         "//donner/svg/renderer",
         "//donner/svg/renderer:render_snapshot",
         "//donner/svg/renderer:renderer_driver",
+        "//donner/svg/source:source_view",
         "@com_google_gtest//:gtest_main",
     ] + select({
         "//donner/svg/renderer:renderer_backend_geode": [
@@ -900,6 +917,7 @@ donner_cc_test(
         "//donner/svg",
         "//donner/svg/components",
         "//donner/svg/renderer",
+        "//donner/svg/source:source_view",
         "@com_google_gtest//:gtest_main",
     ],
 )
@@ -922,6 +940,7 @@ donner_cc_test(
         "//donner/svg/components",
         "//donner/svg/components/animation:animation_system",
         "//donner/svg/renderer",
+        "//donner/svg/source:source_view",
         "//donner/svg/renderer:gif_encoder",
         "//donner/svg/renderer:renderer_utils",
         "@com_google_gtest//:gtest_main",
@@ -1137,8 +1156,10 @@ donner_cc_test(
         "//donner/svg/renderer:renderer_driver",
         "//donner/svg/renderer:renderer_tiny_skia",
         "//donner/svg/renderer:renderer_utils",
+        "//donner/svg/renderer/geode:test_gpu_wait_limit",
         "//donner/svg/renderer/tests:rgba_test_matchers",
         "//donner/svg/resources:font_manager",
+        "//donner/svg/source:source_view",
         "//donner/svg/tests:parser_test_utils",
         "//donner/svg/text:text_engine",
         "//donner/svg/text:text_tier_test_utils",
@@ -1350,6 +1371,7 @@ donner_cc_test(
         "//donner/svg/components",
         "//donner/svg/parser",
         "//donner/svg/renderer:renderer_interface",
+        "//donner/svg/source:source_view",
         "@com_google_gtest//:gtest_main",
     ],
 )
@@ -1415,6 +1437,7 @@ donner_cc_test(
         "//donner/svg",
         "//donner/svg/components",
         "//donner/svg/components:reference_invalidation",
+        "//donner/svg/source:source_view",
         "//donner/svg/tests:parser_test_utils",
         "@com_google_gtest//:gtest_main",
     ],
@@ -1481,6 +1504,7 @@ donner_cc_test(
         "//donner/svg/renderer:renderer_driver",
         "//donner/svg/renderer:renderer_tiny_skia",
         "//donner/svg/resources:font_manager",
+        "//donner/svg/source:source_view",
         "//donner/svg/text:text_tier",
         "//donner/svg/text:text_tier_test_utils",
         "@com_google_gtest//:gtest_main",
@@ -1511,6 +1535,7 @@ donner_cc_test(
         "//donner/svg",
         "//donner/svg/components/animation:components",
         "//donner/svg/renderer:rendering_context",
+        "//donner/svg/source:source_view",
         "//donner/svg/tests:parser_test_utils",
         "//donner/svg/text:text_tier",
         "@com_google_gtest//:gtest_main",
@@ -1615,6 +1640,7 @@ donner_cc_test(
         "//donner/svg/parser",
         "//donner/svg/renderer:placed_text_geometry",
         "//donner/svg/resources:font_manager",
+        "//donner/svg/source:source_view",
         "//donner/svg/text:text_engine",
         "//donner/svg/text:text_tier_test_utils",
         "@com_google_gtest//:gtest_main",
@@ -1660,6 +1686,9 @@ donner_cc_test(
     }),
     # Compatible only in the full text tier, where it runs both text backends.
     variant_neutral = "text_full",
+    # About 60 s in total: most cases run once with each text backend and lay out several texts. The
+    # variant inherits the shard count.
+    shard_count = 4,
     variants = ["text_full"],
     deps = [
         "//donner/base:base_test_utils",
@@ -1889,6 +1918,7 @@ donner_cc_test(
     ],
     deps = [
         "//donner/editor/tests:bitmap_golden_compare",
+        "//donner/svg/source:source_view",
         "//donner/svg",
         "//donner/svg/renderer",
         "@com_google_gtest//:gtest_main",
@@ -2397,6 +2427,7 @@ donner_cc_test(
         "//donner/svg/renderer/geode:geode_resident_image_component",
         "//donner/svg/renderer/geode:geode_test_contexts",
         "//donner/svg/renderer/geode:shared_geode_test_device",
+        "//donner/svg/renderer/geode:test_gpu_wait_limit",
         "//donner/svg/renderer/tests:rgba_test_matchers",
         "//donner/svg/resources:image_resource",
         "@tiny-skia-cpp//src:tiny_skia_lib",
@@ -2660,6 +2691,7 @@ donner_cc_library(
     deps = [
         "//donner/base",
         "//donner/base/xml:xml_node_type",
+        "//donner/base/xml/components",
         "//donner/svg",
         "//donner/svg/components",
     ],
@@ -2730,6 +2762,7 @@ donner_cc_test(
         "//donner/svg/parser",
         "//donner/svg/renderer",
         "//donner/svg/renderer:rendering_context",
+        "//donner/svg/source:source_view",
         "@com_google_gtest//:gtest_main",
     ],
 )
@@ -2858,6 +2891,7 @@ donner_cc_test(
         "//donner/svg/renderer:rendering_context",
         "//donner/svg/resources:resource_loader_interface",
         "//donner/svg/resources:url_loader",
+        "//donner/svg/source:source_view",
         "@com_google_gtest//:gtest_main",
     ],
 )
@@ -3176,6 +3210,7 @@ donner_cc_fuzzer(
         "//donner/svg",
         "//donner/svg/renderer",
         "//donner/svg/renderer:renderer_utils",
+        "//donner/svg/source:source_view",
     ],
 )
 
@@ -3347,6 +3382,28 @@ donner_cc_test(
     ],
 )
 
+# The library has its own Bazel workspace, so //... does not contain its tests.
+[
+    donner_cc_test(
+        name = "tiny_skia_painter_%s_tests" % mode,
+        srcs = ["@tiny-skia-cpp//src/tiny_skia/tests:PainterTest.cpp"],
+        deps = [
+            "@com_google_gtest//:gtest_main",
+            "@tiny-skia-cpp//src:tiny_skia_lib_%s" % mode,
+        ],
+    )
+    for mode in ["native", "scalar"]
+]
+
+donner_cc_test(
+    name = "tiny_skia_pixmap_tests",
+    srcs = ["TinySkiaPixmap_tests.cc"],
+    deps = [
+        "@com_google_gtest//:gtest_main",
+        "@tiny-skia-cpp//src:tiny_skia_lib",
+    ],
+)
+
 donner_cc_library(
     name = "test_font_directory",
     testonly = 1,
@@ -3454,6 +3511,7 @@ donner_cc_test(
         "//donner/editor/tests:bitmap_golden_compare",
         "//donner/svg",
         "//donner/svg/parser",
+        "//donner/svg/renderer/geode:test_gpu_wait_limit",
         "@com_google_gtest//:gtest_main",
     ] + select({
         "//donner/svg/renderer:renderer_backend_geode": [
@@ -3482,8 +3540,10 @@ donner_cc_test(
         "//donner/base:optional_test_utils",
         "//donner/editor/tests:bitmap_golden_compare",
         "//donner/svg",
+        "//donner/svg/components",
         "//donner/svg/components/text:text_content_projection",
         "//donner/svg/parser",
+        "//donner/svg/source:source_view",
         "@com_google_gtest//:gtest_main",
     ],
 )
@@ -3813,6 +3873,7 @@ donner_cc_test(
         "//donner/svg/components/style:style_system",
         "//donner/svg/parser",
         "//donner/svg/renderer:rendering_context",
+        "//donner/svg/source:source_view",
         "@com_google_gtest//:gtest_main",
     ],
 )
@@ -3836,6 +3897,7 @@ donner_cc_test(
         "//donner/svg/compositor",
         "//donner/svg/parser",
         "//donner/svg/renderer",
+        "//donner/svg/source:source_view",
         "//donner/svg/text:text_tier_test_utils",
         "@com_google_gtest//:gtest_main",
     ],
@@ -3934,6 +3996,7 @@ donner_cc_test(
         "//donner/svg/renderer",
         "//donner/svg/renderer:renderer_driver",
         "//donner/svg/renderer:renderer_tiny_skia",
+        "//donner/svg/renderer/geode:test_gpu_wait_limit",
         "//donner/svg/text:text_tier_test_utils",
         "@com_google_gtest//:gtest_main",
     ],
@@ -3957,6 +4020,7 @@ donner_cc_test(
         "//donner/svg/components",
         "//donner/svg/parser",
         "//donner/svg/renderer",
+        "//donner/svg/source:source_view",
         "@com_google_gtest//:gtest_main",
     ],
 )
@@ -3991,8 +4055,8 @@ donner_perf_cc_test(
 )
 
 # Animated external-use sprite: the correctness half counts sprite-sheet restyles on the PR gate;
-# the wall-clock half compares bitmap and vector sprite frame times in the manual perf lane (run
-# it with `--config=geode` for the GPU backend).
+# the wall-clock half compares bitmap and vector sprite frame times, and reports those of a page
+# with external icons, in the manual perf lane (run it with `--config=geode` for the GPU backend).
 donner_perf_cc_test(
     name = "external_use_sprite_tests",
     # gtest deals the cases out to the shards in order, so a new case moves the ones after it. Two of
@@ -4010,6 +4074,7 @@ donner_perf_cc_test(
         "//donner/svg/components",
         "//donner/svg/parser",
         "//donner/svg/renderer",
+        "//donner/svg/renderer:renderer_driver",
         "//donner/svg/renderer:rendering_context",
         "@com_google_gtest//:gtest_main",
     ],

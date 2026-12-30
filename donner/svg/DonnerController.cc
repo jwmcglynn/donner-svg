@@ -1,11 +1,16 @@
 #include "donner/svg/DonnerController.h"
 
+#include <string>
 #include <unordered_map>
 #include <unordered_set>
 
+#include "donner/base/encoding/UrlDecode.h"
 #include "donner/base/xml/components/TreeComponent.h"
 #include "donner/svg/components/NodeLifetimeComponent.h"
 #include "donner/svg/components/RenderingInstanceComponent.h"
+#include "donner/svg/components/SVGDocumentContext.h"
+#include "donner/svg/components/layout/LayoutSystem.h"
+#include "donner/svg/components/resources/ResourceManagerContext.h"
 #include "donner/svg/components/shadow/ComputedShadowTreeComponent.h"
 #include "donner/svg/components/shadow/ShadowEntityComponent.h"
 #include "donner/svg/components/shape/ComputedPathComponent.h"
@@ -13,6 +18,8 @@
 #include "donner/svg/components/style/StyleSystem.h"
 #include "donner/svg/components/text/ComputedTextComponent.h"
 #include "donner/svg/renderer/RenderingContext.h"
+#include "donner/svg/resources/NullResourceLoader.h"
+#include "donner/svg/resources/UrlReference.h"
 #include "donner/svg/text/TextEngine.h"
 
 namespace donner::svg {
@@ -96,10 +103,14 @@ std::vector<UseOccurrenceGeometry> CollectUseOccurrenceGeometries(Registry& regi
     const auto* computed = components::ShapeSystem::geometryHandle(EntityHandle(registry, entity))
                                .try_get<components::ComputedPathComponent>();
     if (computed != nullptr && !computed->spline.empty()) {
+      // INVARIANT: Take the transform from layout, which ends in document space. The transform of
+      // the rendering instance goes on to the canvas, through the root viewBox.
+      const Transform2d worldFromGeometry =
+          components::LayoutSystem().getEntityFromWorldTransform(EntityHandle(registry, entity));
       result.push_back(UseOccurrenceGeometry{
           instance.dataEntity, components::RenderingContext::ShadowEventPath(registry, entity),
           DonnerController::OccurrenceGeometry{
-              computed->spline, instance.worldFromEntityTransform,
+              computed->spline, worldFromGeometry,
               ReadOccurrenceStrokeStyle(instance.styleHandle(registry))}});
     }
   }
@@ -254,12 +265,45 @@ std::vector<SVGGraphicsElement> DonnerController::findAllIntersecting(const Vect
   std::unordered_set<Entity> reported;
   for (const Entity entity : entities) {
     std::optional<SVGGraphicsElement> target = HitTarget(registry, entity);
-    if (target && reported.insert(target->entityHandle().entity()).second) {
+    if (target && reported.insert(target->unsafeEntityHandle().entity()).second) {
       results.push_back(std::move(*target));
     }
   }
   return results;
 }
+
+namespace {
+
+Cursor ResolveCursorUrls(Cursor cursor, const Registry& registry) {
+  const auto* docContext = registry.ctx().find<const components::SVGDocumentContext>();
+  if (docContext == nullptr || docContext->documentUrl.empty()) {
+    return cursor;
+  }
+  const std::string_view documentUrl(docContext->documentUrl);
+  const std::optional<std::string_view> base =
+      documentUrl.size() <= kMaximumDocumentUrlBytes && IsHierarchicalUrl(documentUrl)
+          ? std::optional<std::string_view>(documentUrl)
+          : std::nullopt;
+  const auto resolveOne = [base](const RcString& url) {
+    std::string storage;
+    const std::string_view stripped = StripUrlWhitespace(std::string_view(url), storage);
+    return stripped.empty() ? RcString()
+                            : RcString(ResolveUrlReference(base, stripped).value_or(""));
+  };
+  for (CursorImage& image : cursor.images) {
+    if (!image.url.empty()) {
+      image.url = resolveOne(image.url);
+    }
+    for (CursorImageSetOption& option : image.imageSet) {
+      if (!option.url.empty()) {
+        option.url = resolveOne(option.url);
+      }
+    }
+  }
+  return cursor;
+}
+
+}  // namespace
 
 std::optional<Cursor> DonnerController::cursorAt(const Vector2d& point) {
   DocumentWriteAccess access = document_.writeAccess();
@@ -272,7 +316,39 @@ std::optional<Cursor> DonnerController::cursorAt(const Vector2d& point) {
   ParseWarningSink disabledSink = ParseWarningSink::Disabled();
   const components::ComputedStyleComponent& style =
       components::StyleSystem().computeStyle(EntityHandle(registry, entity), disabledSink);
-  return style.properties()->cursor.get().value();
+  return ResolveCursorUrls(style.properties()->cursor.get().value(), registry);
+}
+
+std::optional<ResolvedCursor> DonnerController::resolveCursorAt(const Vector2d& point,
+                                                                CursorLoaderOptions options) {
+  std::optional<Cursor> cursor;
+  std::shared_ptr<ResourceLoaderInterface> loader;
+  {
+    DocumentWriteAccess access = document_.writeAccess();
+    Registry& registry = access.registry();
+    const Entity entity = components::RenderingContext(registry).findIntersecting(point);
+    if (entity == entt::null) {
+      return std::nullopt;
+    }
+
+    ParseWarningSink disabledSink = ParseWarningSink::Disabled();
+    const components::ComputedStyleComponent& style =
+        components::StyleSystem().computeStyle(EntityHandle(registry, entity), disabledSink);
+    cursor = ResolveCursorUrls(style.properties()->cursor.get().value(), registry);
+
+    if (const auto* resources = registry.ctx().find<components::ResourceManagerContext>()) {
+      const ProcessingMode mode = resources->processingMode();
+      if (mode == ProcessingMode::SecureStatic || mode == ProcessingMode::SecureAnimated) {
+        options.allowExternalResources = false;
+      }
+      loader = resources->loaderSnapshot();
+    }
+  }
+
+  NullResourceLoader nullLoader;
+  ResourceLoaderInterface& activeLoader =
+      loader ? *loader : static_cast<ResourceLoaderInterface&>(nullLoader);
+  return CursorLoader(activeLoader, std::move(options)).resolve(*cursor);
 }
 
 namespace {
@@ -313,7 +389,7 @@ std::vector<SVGGraphicsElement> DonnerController::hitTestUseContentRect(
   Registry& registry = access.registry();
   return ScopedInstanceTargets(registry,
                                components::RenderingContext(registry).findUseIntersections(
-                                   use.entityHandle().entity(), rect),
+                                   use.unsafeEntityHandle().entity(), rect),
                                scope);
 }
 
@@ -337,7 +413,7 @@ std::vector<SVGGraphicsElement> DonnerController::ScopedInstanceTargets(
     for (const auto& light : AttachedInstancePath(registry, hit)) {
       if (const auto target = light.tryCast<SVGGraphicsElement>();
           target && IsWithinScope(*target, scope)) {
-        if (seen.insert(light.entityHandle().entity()).second) {
+        if (seen.insert(light.unsafeEntityHandle().entity()).second) {
           result.push_back(*target);
         }
         break;
@@ -352,18 +428,18 @@ std::optional<DonnerController::TextOccurrenceGeometry> DonnerController::textOc
   const auto access = document_.writeAccess();
   Registry& registry = access.registry();
   components::RenderingContext context(registry);
-  if (!context.useReference(use.entityHandle().entity()) ||
+  if (!context.useReference(use.unsafeEntityHandle().entity()) ||
       !registry.ctx().contains<TextEngine>()) {
     return std::nullopt;
   }
   const components::StyleResourceBudget::ScopedOccurrenceWork queryStyleWork(registry);
-  const Entity source = text.entityHandle().entity();
+  const Entity source = text.unsafeEntityHandle().entity();
   std::optional<Entity> occurrenceEntity;
   for (const Entity entity : registry.view<const components::RenderingInstanceComponent>()) {
     const auto& instance = registry.get<const components::RenderingInstanceComponent>(entity);
     if ((instance.dataEntity != source && instance.textSpanRoot != source) ||
         components::RenderingContext::EventTargetEntity(registry, entity) !=
-            use.entityHandle().entity()) {
+            use.unsafeEntityHandle().entity()) {
       continue;
     }
     occurrenceEntity = entity;
@@ -405,15 +481,15 @@ DonnerController::occurrenceComputedStyles(const SVGGraphicsElement& use,
   const auto access = document_.writeAccess();
   Registry& registry = access.registry();
   std::vector<std::optional<OccurrenceComputedStyle>> result(elements.size());
-  if (use.entityHandle().registry() != &registry ||
-      !components::RenderingContext(registry).useReference(use.entityHandle().entity())) {
+  if (use.unsafeEntityHandle().registry() != &registry ||
+      !components::RenderingContext(registry).useReference(use.unsafeEntityHandle().entity())) {
     return result;
   }
   std::unordered_map<Entity, std::size_t> requested;
   requested.reserve(elements.size());
   for (std::size_t i = 0; i < elements.size(); ++i) {
-    if (elements[i].entityHandle().registry() == &registry) {
-      requested.emplace(elements[i].entityHandle().entity(), i);
+    if (elements[i].unsafeEntityHandle().registry() == &registry) {
+      requested.emplace(elements[i].unsafeEntityHandle().entity(), i);
     }
   }
   for (const Entity entity : registry.view<const components::RenderingInstanceComponent>()) {
@@ -421,7 +497,7 @@ DonnerController::occurrenceComputedStyles(const SVGGraphicsElement& use,
     const auto found = requested.find(instance.dataEntity);
     if (found == requested.end() || result[found->second].has_value() ||
         components::RenderingContext::EventTargetEntity(registry, entity) !=
-            use.entityHandle().entity()) {
+            use.unsafeEntityHandle().entity()) {
       continue;
     }
     result[found->second] = ReadOccurrenceStrokeStyle(instance.styleHandle(registry));
@@ -435,24 +511,26 @@ DonnerController::occurrenceGeometries(const SVGGraphicsElement& use,
   const auto access = document_.writeAccess();
   Registry& registry = access.registry();
   std::vector<std::vector<OccurrenceGeometry>> result(elements.size());
-  if (use.entityHandle().registry() != &registry) {
+  if (use.unsafeEntityHandle().registry() != &registry) {
     return result;
   }
   const auto reference =
-      components::RenderingContext(registry).useReference(use.entityHandle().entity());
+      components::RenderingContext(registry).useReference(use.unsafeEntityHandle().entity());
   if (!reference) {
     return result;
   }
   const auto* tree =
-      registry.try_get<components::ComputedShadowTreeComponent>(use.entityHandle().entity());
+      registry.try_get<components::ComputedShadowTreeComponent>(use.unsafeEntityHandle().entity());
   if (tree == nullptr || !tree->mainBranch || tree->mainBranch->shadowRoot() == entt::null) {
     return result;
   }
 
+  const components::StyleResourceBudget::ScopedOccurrenceWork queryStyleWork(registry);
   const auto occurrences = CollectUseOccurrenceGeometries(registry, tree->mainBranch->shadowRoot());
   for (std::size_t i = 0; i < elements.size(); ++i) {
-    if (elements[i].entityHandle().registry() == &registry) {
-      result[i] = SelectOccurrenceGeometries(occurrences, elements[i].entityHandle().entity());
+    if (elements[i].unsafeEntityHandle().registry() == &registry) {
+      result[i] =
+          SelectOccurrenceGeometries(occurrences, elements[i].unsafeEntityHandle().entity());
     }
   }
   return result;
@@ -462,36 +540,36 @@ std::vector<std::optional<Box2d>> DonnerController::occurrenceWorldBounds(
     const SVGGraphicsElement& use, std::span<const SVGElement> elements) {
   const auto access = document_.writeAccess();
   Registry& registry = access.registry();
-  if (use.entityHandle().registry() != &registry) {
+  if (use.unsafeEntityHandle().registry() != &registry) {
     return std::vector<std::optional<Box2d>>(elements.size());
   }
   std::vector<Entity> lightEntities;
   lightEntities.reserve(elements.size());
   for (const SVGElement& element : elements) {
-    lightEntities.push_back(element.entityHandle().registry() == &registry
-                                ? element.entityHandle().entity()
+    lightEntities.push_back(element.unsafeEntityHandle().registry() == &registry
+                                ? element.unsafeEntityHandle().entity()
                                 : Entity(entt::null));
   }
-  return components::RenderingContext(registry).useContentWorldBounds(use.entityHandle().entity(),
-                                                                      lightEntities);
+  return components::RenderingContext(registry).useContentWorldBounds(
+      use.unsafeEntityHandle().entity(), lightEntities);
 }
 
 std::vector<std::optional<Box2d>> DonnerController::sharedOccurrenceWorldBounds(
     const SVGGraphicsElement& use, std::span<const SVGElement> elements) {
   const auto access = document_.writeAccess();
   Registry& registry = access.registry();
-  if (use.entityHandle().registry() != &registry) {
+  if (use.unsafeEntityHandle().registry() != &registry) {
     return {};
   }
   std::vector<Entity> lightEntities;
   lightEntities.reserve(elements.size());
   for (const SVGElement& element : elements) {
-    lightEntities.push_back(element.entityHandle().registry() == &registry
-                                ? element.entityHandle().entity()
+    lightEntities.push_back(element.unsafeEntityHandle().registry() == &registry
+                                ? element.unsafeEntityHandle().entity()
                                 : Entity(entt::null));
   }
   return components::RenderingContext(registry).sharedUseContentWorldBounds(
-      use.entityHandle().entity(), lightEntities);
+      use.unsafeEntityHandle().entity(), lightEntities);
 }
 
 std::optional<DonnerController::LinkHit> DonnerController::hitTestLink(const Vector2d& point) {

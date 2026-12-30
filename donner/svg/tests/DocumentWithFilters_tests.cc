@@ -4,6 +4,7 @@
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
+#include <cstddef>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -18,6 +19,7 @@
 #include "donner/svg/SVGWriter.h"
 #include "donner/svg/parser/SVGParser.h"
 #include "donner/svg/renderer/Renderer.h"
+#include "donner/svg/source/SourceView.h"
 #include "donner/svg/tests/ParserTestUtils.h"
 
 namespace donner::svg {
@@ -55,6 +57,13 @@ SVGDocument Parse(std::string_view source, const parser::SVGParser::Options& opt
   auto document = parser::SVGParser::ParseSVG(source, warnings, options);
   EXPECT_THAT(document, NoParseError());
   return std::move(document).result();
+}
+
+source::SourceView OpenView(std::string_view source) {
+  ParseWarningSink warnings = ParseWarningSink::Disabled();
+  auto view = source::SourceView::Open(source, warnings);
+  EXPECT_FALSE(view.hasError()) << view.error();
+  return std::move(view).result();
 }
 
 SVGElement Find(SVGDocument& document, std::string_view selector) {
@@ -104,7 +113,6 @@ TEST(DocumentWithFilters, ElementsKeepTheirTreeAndAttributes) {
 
 TEST(DocumentWithFilters, SavingKeepsTheFilters) {
   const SVGDocument document = Parse(Source());
-  EXPECT_EQ(document.source(), Source());
   const std::string written = Written(document);
   EXPECT_THAT(written, HasSubstr(kFilters));
   EXPECT_THAT(written, HasSubstr(kFilteredRect));
@@ -143,13 +151,27 @@ TEST(DocumentWithFilters, EditsReachTheSavedDocument) {
                 R"(<feOffset dx="3"/></filter>)"));
 }
 
-TEST(DocumentWithFilters, SourceEditsReachTheElements) {
-  SVGDocument document = Parse(Source());
-  const SVGElement flood = Find(document, "#flood");
-  const auto result = document.setElementAttribute(flood, "result", "green");
+TEST(DocumentWithFilters, EditsOfTheDocumentReachTheSource) {
+  source::SourceView view = OpenView(Source());
+  EXPECT_EQ(view.sourceText(), Source());
+  const SVGElement flood = Find(view.document(), "#flood");
+  const auto result = view.document().setElementAttribute(flood, "result", "green");
   EXPECT_TRUE(result.applied);
   EXPECT_THAT(flood.getAttribute("result"), Optional(RcString("green")));
-  EXPECT_THAT(document.source(), HasSubstr(R"(id="flood" result="green"/>)"));
+  EXPECT_THAT(std::string(view.sourceText()), HasSubstr(R"(id="flood" result="green"/>)"));
+}
+
+TEST(DocumentWithFilters, SourceEditsReachTheElements) {
+  source::SourceView view = OpenView(Source());
+  const SVGElement flood = Find(view.document(), "#flood");
+  constexpr std::string_view kResult = R"(result="red")";
+  const std::size_t start = view.sourceText().find(kResult);
+  ASSERT_NE(start, std::string_view::npos);
+  const source::SourceEditResult result = view.applyEdit(source::SourceEdit{
+      .start = start, .end = start + kResult.size(), .replacement = R"(result="green")"});
+  EXPECT_TRUE(result.accepted);
+  EXPECT_EQ(Find(view.document(), "#flood"), flood);
+  EXPECT_THAT(flood.getAttribute("result"), Optional(RcString("green")));
 }
 
 TEST(DocumentWithFilters, ClonesKeepTheFilters) {

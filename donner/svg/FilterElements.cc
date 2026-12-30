@@ -4,6 +4,7 @@
 #include <array>
 #include <cstddef>
 #include <entt/entity/fwd.hpp>
+#include <utility>
 
 #include "donner/svg/AllSVGElements.h"
 #include "donner/svg/ComponentCopy.h"
@@ -120,16 +121,20 @@ bool IsSeparatedFilterAttribute(EntityHandle handle, std::string_view name) {
          IsSeparatedLightingFilterParameter(handle, name);
 }
 
-void ReconcileFilterElementHref(EntityHandle handle, const std::optional<RcString>& href) {
+bool ReconcileFilterElementHref(EntityHandle handle, const std::optional<RcString>& href) {
+  bool changed = false;
   if (auto* filter = handle.try_get<components::FilterComponent>()) {
-    filter->href =
+    const std::optional<Reference> reference =
         href && !href->empty() ? std::optional<Reference>(Reference(*href)) : std::nullopt;
+    changed = std::exchange(filter->href, reference) != reference;
   } else if (auto* image = handle.try_get<components::FEImageComponent>()) {
-    image->href = href.value_or(RcString());
-  } else {
-    return;
+    const RcString imageHref = href.value_or(RcString());
+    changed = std::exchange(image->href, imageHref) != imageHref;
   }
-  InvalidateComputedFilters(ElementAnchor(handle));
+  if (changed) {
+    InvalidateComputedFilters(ElementAnchor(handle));
+  }
+  return changed;
 }
 
 bool ResetRemovedFilterAttribute(EntityHandle handle, const xml::XMLQualifiedNameRef& name) {

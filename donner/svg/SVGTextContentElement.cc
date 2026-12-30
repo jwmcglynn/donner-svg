@@ -6,10 +6,13 @@
 #include "donner/base/ParseWarningSink.h"
 #include "donner/base/Vector2.h"
 #include "donner/base/xml/XMLNode.h"
+#include "donner/base/xml/components/TreeMutationContext.h"
 #include "donner/base/xml/internal/XMLDocumentRegistry.h"
+#include "donner/svg/ElementText.h"
 #include "donner/svg/NumericSetterGuards.h"
 #include "donner/svg/SVGDocument.h"
 #include "donner/svg/components/DirtyFlagsComponent.h"
+#include "donner/svg/components/ParsedPayloadResourceBudget.h"
 #include "donner/svg/components/SVGDocumentContext.h"
 #include "donner/svg/components/TreeMutation.h"
 #include "donner/svg/components/layout/LayoutSystem.h"
@@ -297,29 +300,48 @@ Expected<void, DomError> SVGTextContentElement::selectSubString(std::size_t char
   return {};
 }
 
-void SVGTextContentElement::appendText(std::string_view text) {
+Expected<void, DomError> SVGTextContentElement::appendText(std::string_view text) {
   DocumentMutationBatch mutation = handle_.mutationBatch();
   DocumentWriteAccess& access = mutation.access();
   const EntityHandle selectorHandle = unsafeEntityHandle();
   const bool wasEmpty =
       components::IsSelectorEmpty(*selectorHandle.registry(), selectorHandle.entity(), nullptr);
-  auto& textComponent = handle_.get_or_emplace<components::TextComponent>(access);
-
-  if (textComponent.text.empty()) {
-    textComponent.text = text;
-  } else {
-    textComponent.text = textComponent.text + text;
-  }
-
-  if (textComponent.textChunks.empty()) {
-    components::PlaceTextBeforeChildren(selectorHandle);
-  }
-  textComponent.appendToLastChunk(text);
+  bool projectedByTreeMutation = false;
   if (!text.empty()) {
-    xml::XMLDocument xmlDoc = xml::internal::EnsureXMLDocumentFromRegistry(
-        selectorHandle.registry()->ctx().get<components::SVGDocumentContext>().sharedRegistry());
-    xml::XMLNode data = xml::XMLNode::CreateDataNode(xmlDoc, text);
-    components::TreeMutation::AppendChild(selectorHandle, data.entityHandle());
+    if (const auto* treeCtx =
+            selectorHandle.registry()->ctx().find<donner::components::TreeMutationContext>();
+        treeCtx != nullptr && treeCtx->hasObserver()) {
+      Expected<void, DomError> result =
+          details::ExecuteChangesAndAppendText(selectorHandle, {}, RcString(text));
+      if (!result) {
+        mutation.cancel();
+        return result;
+      }
+      projectedByTreeMutation = true;
+    } else {
+      xml::XMLDocument xmlDoc = xml::internal::EnsureXMLDocumentFromRegistry(
+          selectorHandle.registry()->ctx().get<components::SVGDocumentContext>().sharedRegistry());
+      xml::XMLNode data = xml::XMLNode::CreateDataNode(xmlDoc, text);
+      const bool parentHasXmlNode = xml::XMLNode::TryCast(selectorHandle).has_value();
+      components::TreeMutation::AppendChild(selectorHandle, data.entityHandle());
+      const auto& budget =
+          selectorHandle.registry()->ctx().get<components::ParsedPayloadResourceBudget>();
+      projectedByTreeMutation = parentHasXmlNode ||
+                                budget.refusedContents().contains(selectorHandle.entity()) ||
+                                selectorHandle.all_of<components::TextPartsOverLimitComponent>();
+    }
+  }
+  if (!projectedByTreeMutation) {
+    auto& textComponent = handle_.get_or_emplace<components::TextComponent>(access);
+    if (textComponent.text.empty()) {
+      textComponent.text = text;
+    } else {
+      textComponent.text = textComponent.text + text;
+    }
+    if (textComponent.textChunks.empty()) {
+      components::PlaceTextBeforeChildren(selectorHandle);
+    }
+    textComponent.appendToLastChunk(text);
   }
 
   invalidateTextGeometry();
@@ -327,6 +349,7 @@ void SVGTextContentElement::appendText(std::string_view text) {
       components::IsSelectorEmpty(*selectorHandle.registry(), selectorHandle.entity(), nullptr)) {
     components::TreeMutation::InvalidateTextContentStyles(selectorHandle);
   }
+  return {};
 }
 
 void SVGTextContentElement::advanceTextChunk() {

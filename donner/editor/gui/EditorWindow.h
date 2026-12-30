@@ -34,6 +34,7 @@
 
 #include "donner/base/PackagedResource.h"
 #include "donner/base/Vector2.h"
+#include "donner/editor/gui/ImGuiFrameStarter.h"
 #include "donner/gpu/Descriptors.h"
 #include "donner/gpu/DeviceLost.h"
 #include "donner/gpu/Handles.h"
@@ -1193,16 +1194,6 @@ public:
   /// Drives the same timeout declaration and immediate diagnostic observation as production.
   void declarePresentationTimeoutLossForTesting(std::chrono::milliseconds age);
 
-  /**
-   * Test seam: bounds how long \ref donner::editor::gui::EditorWindow::endFrameAndReadPixels
-   * "endFrameAndReadPixels" waits for its readback map while the device makes no progress, in
-   * place of the editor's readback bound, so a case can reach the bound without spending it. A map
-   * whose work stops progressing for the bound declares the framebuffer device lost either way.
-   *
-   * @param budget Longest the map may wait without progress. Clamped to the editor's bound; zero
-   *   or less restores it.
-   */
-  void setFramebufferReadbackBudgetForTesting(std::chrono::milliseconds budget);
 #if defined(__linux__) && !defined(__EMSCRIPTEN__)
   /// Make the next native window-surface acquire report loss, for lifecycle regression tests.
   void forcePresentationSurfaceLossForTesting();
@@ -1309,6 +1300,7 @@ private:
   WgpuDirectRenderCallback wgpuDirectRenderCallback_;
   UiScaleConfig uiScaleConfig_;
   EditorWindowFonts editorFonts_;
+  ImGuiFrameStarter frameStarter_;
   double lastBeginFrameMs_ = 0.0;
   float lastWallClockDeltaSeconds_ = 1.0f / 60.0f;
   bool inputEventsConsumedThisFrame_ = false;  ///< Whether this frame began with queued input.

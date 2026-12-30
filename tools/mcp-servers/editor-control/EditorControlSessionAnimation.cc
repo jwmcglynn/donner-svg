@@ -346,8 +346,7 @@ ToolCallResult HandleAnimateSetKeyframe(AnimateContext& ctx, const json& argumen
     keys.try_emplace(0, MotionPose{});
     keys.try_emplace(kMotionLastFrame, keys.rbegin()->second);
   }
-  ctx.app.recordDocumentSourceUndoOnNextFlush("Set keyframe", *target, ctx.currentSourceText,
-                                              false);
+  ctx.app.recordUndoStep("Set keyframe", ctx.app.startUndoStep());
   WriteMotionTrackKeys(ctx.app, layer, keys);
   ctx.app.flushFrame();
   ctx.syncSource();

@@ -317,6 +317,11 @@ struct RenderingInstanceComponent {
    */
   ResolvedPaintServer resolvedStroke = PaintServer::None();
 
+  /// True for a `<use>` that needs no pattern tiles for its own \ref resolvedFill and
+  /// \ref resolvedStroke. It paints nothing itself, no filter reads its paint, and each shape in
+  /// its content has a tile of its own.
+  bool contentStagesPaint = false;
+
   /**
    * For an instance that paints text, the paints a text span whose own fill or stroke is
    * `context-fill` or `context-stroke` takes: the context element's fill and stroke, resolved as

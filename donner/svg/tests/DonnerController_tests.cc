@@ -16,15 +16,19 @@
 #include "donner/base/MathUtils.h"
 #include "donner/base/ParseWarningSink.h"
 #include "donner/base/tests/BaseTestUtils.h"
+#include "donner/base/tests/OptionalTestUtils.h"
 #include "donner/base/tests/ParseResultTestUtils.h"
 #include "donner/svg/SVGTextContentElement.h"
 #include "donner/svg/components/style/StyleSystem.h"
 #include "donner/svg/parser/SVGParser.h"
 #include "donner/svg/renderer/Renderer.h"
+#include "donner/svg/resources/ResourceLoaderInterface.h"
 #include "donner/svg/text/tests/TextTierTestUtils.h"
 
 using testing::ElementsAre;
 using testing::Eq;
+using testing::IsFalse;
+using testing::IsTrue;
 using testing::Optional;
 
 namespace donner::svg {
@@ -342,6 +346,134 @@ TEST_F(DonnerControllerTest, CursorAtReturnsImageSetOptions) {
                                {.url = RcString("large.png"), .resolution = 2.0}}}},
       .fallback = CursorType::Copy};
   EXPECT_THAT(controller.cursorAt(Vector2d(50, 50)), Optional(expected));
+}
+
+TEST_F(DonnerControllerTest, CursorAtResolvesRelativeUrlsAgainstDocumentAndStylesheet) {
+  class StylesheetLoader final : public ResourceLoaderInterface {
+  public:
+    std::variant<std::vector<uint8_t>, ResourceLoaderError> fetchExternalResource(
+        std::string_view url) override {
+      if (url == "css/theme.css") {
+        const std::string_view css =
+            "rect.sheet { cursor: url(hand.cur) 2 3, image-set(\"hi.png\" 2x), pointer; }"
+            "rect.var { --cur: url(var-hand.cur); cursor: var(--cur), pointer; }";
+        return std::vector<uint8_t>(css.begin(), css.end());
+      }
+      return ResourceLoaderError::NotFound;
+    }
+  };
+
+  SVGDocument::Settings settings;
+  settings.documentUrl = "https://example.test/app/drawing.svg";
+  settings.resourceLoader = std::make_unique<StylesheetLoader>();
+  ParseWarningSink warnings = ParseWarningSink::Disabled();
+  auto parsed = parser::SVGParser::ParseSVG(
+      R"svg(
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 150 100">
+          <style>@import "css/theme.css";</style>
+          <rect x="0" y="0" width="40" height="40" style="cursor: url(local.cur), crosshair"/>
+          <rect class="sheet" x="50" y="0" width="40" height="40"/>
+          <rect class="var" x="100" y="0" width="40" height="40"/>
+        </svg>
+      )svg",
+      warnings, parser::SVGParser::Options(), std::move(settings));
+  ASSERT_THAT(parsed, NoParseError());
+  SVGDocument document = std::move(parsed).result();
+  Renderer renderer;
+  renderer.draw(document);
+
+  DonnerController controller(document);
+  const std::optional<Cursor> local = controller.cursorAt(Vector2d(20, 20));
+  ASSERT_THAT(local.has_value(), IsTrue());
+  EXPECT_THAT(local->images,
+              ElementsAre(CursorImage{RcString("https://example.test/app/local.cur")}));
+
+  const std::optional<Cursor> sheet = controller.cursorAt(Vector2d(70, 20));
+  ASSERT_THAT(sheet.has_value(), IsTrue());
+  EXPECT_THAT(
+      sheet->images,
+      ElementsAre(CursorImage{.url = RcString("https://example.test/app/css/hand.cur"),
+                              .hotspot = Vector2d(2.0, 3.0)},
+                  CursorImage{.imageSet = {{.url = RcString("https://example.test/app/css/hi.png"),
+                                            .resolution = 2.0}}}));
+
+  EXPECT_THAT(
+      controller.cursorAt(Vector2d(120, 20)),
+      Optional(testing::Field(
+          "images", &Cursor::images,
+          ElementsAre(CursorImage{RcString("https://example.test/app/css/var-hand.cur")}))));
+}
+
+TEST_F(DonnerControllerTest, CursorAtClearsRelativeUrlsForNonHierarchicalDocumentUrl) {
+  SVGDocument::Settings settings;
+  settings.documentUrl = "data:image/svg+xml,<svg/>";
+  ParseWarningSink warnings = ParseWarningSink::Disabled();
+  auto parsed = parser::SVGParser::ParseSVG(
+      R"svg(
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
+          <rect x="0" y="0" width="100" height="100"
+                style="cursor: url(rel.cur), url(https://cdn.example/abs.cur), move"/>
+        </svg>
+      )svg",
+      warnings, parser::SVGParser::Options(), std::move(settings));
+  ASSERT_THAT(parsed, NoParseError());
+  SVGDocument document = std::move(parsed).result();
+  DonnerController controller(document);
+  const std::optional<Cursor> cursor = controller.cursorAt(Vector2d(50, 50));
+  ASSERT_THAT(cursor.has_value(), IsTrue());
+  EXPECT_THAT(cursor->images,
+              ElementsAre(CursorImage{.url = RcString("")},
+                          CursorImage{.url = RcString("https://cdn.example/abs.cur")}));
+}
+
+TEST_F(DonnerControllerTest, ResolveCursorAtEnforcesSecureModeAndLoadsDataUrl) {
+  static constexpr std::string_view kOneByOneGifDataUrl =
+      "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7";
+
+  class CountingLoader final : public ResourceLoaderInterface {
+  public:
+    explicit CountingLoader(int* calls) : calls_(calls) {}
+    std::variant<std::vector<uint8_t>, ResourceLoaderError> fetchExternalResource(
+        std::string_view) override {
+      ++(*calls_);
+      return ResourceLoaderError::NotFound;
+    }
+
+  private:
+    int* calls_;
+  };
+
+  int loaderCalls = 0;
+  SVGDocument::Settings settings;
+  settings.documentUrl = "https://example.test/doc.svg";
+  settings.processingMode = ProcessingMode::SecureStatic;
+  settings.resourceLoader = std::make_unique<CountingLoader>(&loaderCalls);
+  ParseWarningSink warnings = ParseWarningSink::Disabled();
+  auto parsed = parser::SVGParser::ParseSVG(
+      std::string(R"svg(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">)svg") +
+          R"svg(<rect x="0" y="0" width="100" height="100" style="cursor: url(ext.gif), url()svg" +
+          std::string(kOneByOneGifDataUrl) + R"svg() 5 6, pointer"/></svg>)svg",
+      warnings, parser::SVGParser::Options(), std::move(settings));
+  ASSERT_THAT(parsed, NoParseError());
+  SVGDocument document = std::move(parsed).result();
+  DonnerController controller(document);
+
+  EXPECT_THAT(
+      controller.resolveCursorAt(Vector2d(50, 50)),
+      Optional(testing::AllOf(
+          testing::Field(
+              "image", &ResolvedCursor::image,
+              Optional(testing::AllOf(
+                  testing::Field(
+                      "pixels", &ResolvedCursorImage::pixels,
+                      testing::AllOf(testing::Field("width", &ImageResource::width, 1),
+                                     testing::Field("height", &ImageResource::height, 1))),
+                  testing::Field("hotspot", &ResolvedCursorImage::hotspot, Vector2d(0.0, 0.0))))),
+          testing::Field("fallback", &ResolvedCursor::fallback, CursorType::Pointer),
+          testing::Field("platformCursor", &ResolvedCursor::platformCursor,
+                         PlatformCursor::PointingHand))));
+  EXPECT_EQ(loaderCalls, 0);
+  EXPECT_THAT(controller.resolveCursorAt(Vector2d(150, 150)), testing::Eq(std::nullopt));
 }
 
 // --- Hover affordances: the app drives the same query on pointer-move ---
@@ -984,10 +1116,17 @@ TEST_F(DonnerControllerTest, InlineLinkInVerticalText) {
                                     R"svg(">HHH<a id="link" href="#x">HHH</a>HHH</text>
       </svg>)svg");
     DonnerController controller(document);
-    EXPECT_THAT(LinkIdAt(controller, CharacterPoint(document, "#link", 0)), Optional(Eq("link")));
-    EXPECT_THAT(LinkIdAt(controller, CharacterPoint(document, "#link", 2)), Optional(Eq("link")));
-    EXPECT_THAT(LinkIdAt(controller, CharacterPoint(document, "#t", 1)), Eq(std::nullopt));
-    EXPECT_THAT(LinkIdAt(controller, CharacterPoint(document, "#t", 7)), Eq(std::nullopt));
+    // The line passes through every cell, so the middle of a character's advance is in its cell.
+    const auto characterCenter = [&document](std::string_view selector, std::size_t charnum) {
+      const auto text = document.querySelector(selector)->cast<SVGTextContentElement>();
+      return (ValueOrTestFailure(text.getStartPositionOfChar(charnum)) +
+              ValueOrTestFailure(text.getEndPositionOfChar(charnum))) *
+             0.5;
+    };
+    EXPECT_THAT(LinkIdAt(controller, characterCenter("#link", 0)), Optional(Eq("link")));
+    EXPECT_THAT(LinkIdAt(controller, characterCenter("#link", 2)), Optional(Eq("link")));
+    EXPECT_THAT(LinkIdAt(controller, characterCenter("#t", 1)), Eq(std::nullopt));
+    EXPECT_THAT(LinkIdAt(controller, characterCenter("#t", 7)), Eq(std::nullopt));
   }
 }
 
@@ -1329,6 +1468,36 @@ TEST_F(DonnerControllerTest, OverlappingSpansFollowTheirOwnClips) {
   DonnerController controller(document);
   EXPECT_THAT(LinkIdAt(controller, CharacterPoint(document, "#above", 0)), Optional(Eq("above")));
   EXPECT_THAT(LinkIdAt(controller, CharacterPoint(document, "#above", 1)), Optional(Eq("below")));
+}
+
+// --- Geometry of a <use> occurrence ---
+
+/// @test The geometry of an occurrence is placed in document coordinates, like its bounds. The root
+/// `viewBox` and the root `transform` are not part of it.
+TEST_F(DonnerControllerTest, OccurrenceGeometryIsInDocumentCoordinates) {
+  SVGDocument document = ParseSVG(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" width="200" height="200" viewBox="0 0 100 100"
+         transform="translate(7 9)">
+      <defs><rect id="r" x="10" y="10" width="20" height="10"/></defs>
+      <use id="u" href="#r" x="5" y="3" transform="scale(2)"/>
+    </svg>)svg");
+  const std::optional<SVGElement> rect = document.querySelector("#r");
+  const std::optional<SVGElement> use = document.querySelector("#u");
+  ASSERT_THAT(rect, testing::Ne(std::nullopt));
+  ASSERT_THAT(use, testing::Ne(std::nullopt));
+  const std::vector<SVGElement> elements = {*rect};
+  DonnerController controller(document);
+
+  const auto geometries =
+      controller.occurrenceGeometries(use->cast<SVGGraphicsElement>(), elements);
+  ASSERT_THAT(geometries, ElementsAre(testing::SizeIs(1u)));
+  const DonnerController::OccurrenceGeometry& geometry = geometries[0][0];
+  EXPECT_THAT(geometry.worldFromGeometry, TransformIs(2.0, 0.0, 0.0, 2.0, 10.0, 6.0));
+
+  const auto bounds = controller.occurrenceWorldBounds(use->cast<SVGGraphicsElement>(), elements);
+  const auto expectedBounds = BoxEq(Vector2d(30, 26), Vector2d(70, 46));
+  EXPECT_THAT(bounds, ElementsAre(Optional(expectedBounds)));
+  EXPECT_THAT(geometry.pathLocal.transformedBounds(geometry.worldFromGeometry), expectedBounds);
 }
 
 }  // namespace donner::svg

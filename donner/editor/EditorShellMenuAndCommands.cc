@@ -46,7 +46,6 @@
 #include "donner/css/CSS.h"
 #include "donner/css/parser/ColorParser.h"
 #include "donner/css/parser/ValueParser.h"
-#include "donner/editor/AttributeWriteback.h"
 #include "donner/editor/CssSourceSyntax.h"
 #include "donner/editor/DisclosureChevron.h"
 #include "donner/editor/DocumentSave.h"
@@ -521,8 +520,15 @@ std::optional<css::Color> LiteralPaintColor(const svg::PaintServer& paint) {
   return color && !color->isCurrentColor() ? color : std::nullopt;
 }
 
-/// Returns the text of the color at the end of \p values if it is \p color. A paint is either a
-/// color or a reference followed by its fallback color.
+/// Whether \p specified can compute to \p computed. A system color computes to a plain color that
+/// depends on the color scheme.
+bool CanComputeTo(const css::Color& specified, const css::Color& computed) {
+  return specified.resolveSystemColor(css::ColorScheme::Light) == computed ||
+         specified.resolveSystemColor(css::ColorScheme::Dark) == computed;
+}
+
+/// Returns the text of the color at the end of \p values if it can compute to \p color. A paint is
+/// either a color or a reference followed by its fallback color.
 std::optional<std::string> TrailingColorText(std::span<const css::ComponentValue> values,
                                              const css::Color& color) {
   while (!values.empty() && values.back().isToken<css::Token::Whitespace>()) {
@@ -535,7 +541,7 @@ std::optional<std::string> TrailingColorText(std::span<const css::ComponentValue
   // without comments, which can join two numbers into one.
   std::string text = values.back().toCssText();
   const auto parsed = css::parser::ColorParser::ParseString(text);
-  if (!parsed.hasResult() || parsed.result() != color) {
+  if (!parsed.hasResult() || !CanComputeTo(parsed.result(), color)) {
     return std::nullopt;
   }
   return text;
@@ -986,7 +992,7 @@ void EditorShell::copySelectedShapesToClipboard() {
     return;
   }
   std::optional<ShapeClipboardPayload> payload =
-      copySelectionToPayload(app_.document().document(), app_.selectedElements());
+      copySelectionToPayload(app_.document().sourceView(), app_.selectedElements());
   if (!payload.has_value()) {
     return;
   }
@@ -1005,7 +1011,7 @@ void EditorShell::cutSelectedShapesToClipboard() {
   }
   // INVARIANT: Delete only after serialization succeeds. A failed Cut must preserve the artwork.
   std::optional<ShapeClipboardPayload> payload =
-      copySelectionToPayload(app_.document().document(), app_.selectedElements());
+      copySelectionToPayload(app_.document().sourceView(), app_.selectedElements());
   if (!payload.has_value()) {
     return;
   }
@@ -1023,8 +1029,7 @@ void EditorShell::pasteShapesFromClipboard(bool inFront) {
     return;
   }
 
-  svg::SVGDocument& document = app_.document().document();
-  if (!document.hasSourceStore()) {
+  if (!app_.document().hasSourceView()) {
     return;
   }
 
@@ -1037,8 +1042,7 @@ void EditorShell::pasteShapesFromClipboard(bool inFront) {
     }
   }
 
-  const std::string sourceBefore(document.source());
-  app_.recordDocumentSourceUndoOnNextFlush("Paste shapes", document.svgElement(), sourceBefore);
+  app_.recordUndoStep("Paste shapes", app_.startUndoStep());
   app_.applyMutation(
       EditorCommand::PasteShapesCommand(std::move(*payload), inFront, std::move(selectedGroup)));
 }
