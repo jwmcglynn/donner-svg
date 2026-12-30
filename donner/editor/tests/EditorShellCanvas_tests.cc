@@ -1610,6 +1610,90 @@ TEST(EditorShellTest, RenderPaneTextToolDoubleClickCreatesTextSession) {
   EXPECT_TRUE(EditorShellTestAccess::ActiveToolIsText(shell));
 }
 
+/// An editor with an empty document, the text tool and the pointer over the canvas. Clicks reach it
+/// through the input queue of ImGui, as they do from a platform.
+class TextToolClickTest : public testing::Test {
+protected:
+  void SetUp() override {
+    ASSERT_TRUE(window_.valid());
+    ASSERT_TRUE(shell_.valid());
+    ASSERT_TRUE(OpenAndLatchInitialView(window_, shell_));
+    ImGui::GetIO().AddKeyEvent(ImGuiKey_T, true);
+    ImGui::GetIO().AddKeyEvent(ImGuiKey_T, false);
+    ASSERT_NO_FATAL_FAILURE(runFramesUntilInputIsHandled());
+    ASSERT_EQ(EditorShellTestAccess::ActiveTool(shell_), ToolId::Text);
+    const Vector2d center = shell_.viewportForReadback().documentToScreen(Vector2d(150, 110));
+    ImGui::GetIO().AddMousePosEvent(static_cast<float>(center.x), static_cast<float>(center.y));
+    ASSERT_NO_FATAL_FAILURE(runFramesUntilInputIsHandled());
+  }
+
+  /// Queues one press and one release of the left button at the pointer.
+  static void QueueClick() {
+    ImGui::GetIO().AddMouseButtonEvent(ImGuiMouseButton_Left, true);
+    ImGui::GetIO().AddMouseButtonEvent(ImGuiMouseButton_Left, false);
+  }
+
+  /// Runs frames until the editor has handled all queued input. Records the click count that ImGui
+  /// gives each press.
+  /// @param wait Time to wait before each frame.
+  void runFramesUntilInputIsHandled(std::chrono::milliseconds wait = std::chrono::milliseconds(0)) {
+    const tests::HangGuard guard;
+    while (window_.hasQueuedInputEvents() || EditorShellTestAccess::HasPendingClick(shell_)) {
+      ASSERT_TRUE(guard.active()) << "the editor did not handle the queued input";
+      ASSERT_TRUE(tests::WaitForNoRenderInFlight(shell_.renderWorkerForReplay()));
+      std::this_thread::sleep_for(wait);
+      RunShellFrame(window_, shell_);
+      if (const int count = ImGui::GetMouseClickedCount(ImGuiMouseButton_Left); count > 0) {
+        clickCounts_.push_back(count);
+      }
+    }
+  }
+
+  gui::EditorWindow window_{TestWindowOptions({
+      .title = "Text tool clicks",
+      .initialWidth = 1050,
+      .initialHeight = 740,
+      .forceOffscreenRenderTarget = true,
+  })};
+  EditorShell shell_{
+      window_,
+      OptionsWithSource(R"(<svg xmlns="http://www.w3.org/2000/svg" width="300" height="220"/>)")};
+  std::vector<int> clickCounts_;
+};
+
+TEST_F(TextToolClickTest, TwoClicksThatArriveTogetherStartText) {
+  // The frames of a loaded host can be slow. Allow them any time, so that this case only checks the
+  // way from the clicks to the text.
+  ImGui::GetIO().MouseDoubleClickTime = 60.0f;
+  QueueClick();
+  QueueClick();
+  ASSERT_NO_FATAL_FAILURE(runFramesUntilInputIsHandled());
+  EXPECT_THAT(clickCounts_, testing::ElementsAre(1, 2));
+  EXPECT_TRUE(EditorShellTestAccess::TextToolIsEditing(shell_));
+}
+
+TEST_F(TextToolClickTest, TwoClicksThatArriveTogetherStartTextWhenFramesAreSlow) {
+  QueueClick();
+  QueueClick();
+  ASSERT_NO_FATAL_FAILURE(runFramesUntilInputIsHandled(std::chrono::milliseconds(200)));
+  EXPECT_TRUE(EditorShellTestAccess::TextToolIsEditing(shell_))
+      << "click counts: " << testing::PrintToString(clickCounts_);
+}
+
+TEST_F(TextToolClickTest, TwoClicksFarApartInTimeStartNoText) {
+  QueueClick();
+  ASSERT_NO_FATAL_FAILURE(runFramesUntilInputIsHandled());
+  const double secondClick = ImGui::GetTime() + 2.0 * ImGui::GetIO().MouseDoubleClickTime;
+  while (ImGui::GetTime() < secondClick) {
+    ASSERT_TRUE(tests::WaitForNoRenderInFlight(shell_.renderWorkerForReplay()));
+    RunShellFrame(window_, shell_);
+  }
+  QueueClick();
+  ASSERT_NO_FATAL_FAILURE(runFramesUntilInputIsHandled());
+  EXPECT_THAT(clickCounts_, testing::ElementsAre(1, 1));
+  EXPECT_FALSE(EditorShellTestAccess::TextToolIsEditing(shell_));
+}
+
 TEST(EditorShellTest, RenderPanePenToolClickDragAndCommitOpenPath) {
   gui::EditorWindow& window = AcquireReusableHiddenWindow();
   if (!window.valid()) {
