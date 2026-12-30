@@ -334,7 +334,7 @@ Path TrimSegmentsBySubRanges(const std::vector<Segment>& segments, double partSt
     }
   };
   if (range.wraps) {
-    // Emit in ascending distance order within this path so contours stay well-ordered.
+    // INVARIANT: Emit in ascending distance order within this path so contours stay ordered.
     emitClipped(0.0, range.end * totalLen);
     emitClipped(range.start * totalLen, totalLen);
   } else {

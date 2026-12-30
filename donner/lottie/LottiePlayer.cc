@@ -4,6 +4,7 @@
 #include <array>
 #include <cmath>
 #include <cstddef>
+#include <functional>
 #include <limits>
 #include <memory>
 #include <optional>
@@ -777,7 +778,7 @@ void CollectGroupGeometry(RenderContext& ctx, const ShapeGroup& group, double fr
   if (!IsFiniteTransform(enclosingFromGroup)) {
     return;
   }
-  // Collect in group-local coordinates so subgroup trim/repeater modifiers transform identically.
+  // INVARIANT: Collect in group-local coordinates so subgroup modifiers transform identically.
   ScopeCollector localCollector;
   CollectShapeItemsInto(ctx, group.items, frame, localCollector);
   const std::size_t groupScopeId =
@@ -787,6 +788,9 @@ void CollectGroupGeometry(RenderContext& ctx, const ShapeGroup& group, double fr
     const std::size_t mergedScopeId =
         (localScope.opacity < 1.0) ? ++collector.nextScopeId : groupScopeId;
     for (Path& path : localScope.paths) {
+      if (ctx.limitHit) {
+        return;
+      }
       AppendCollectedPath(ctx, std::move(path), enclosingFromGroup, mergedOpacity, mergedScopeId,
                           collector);
     }
@@ -1264,9 +1268,9 @@ void PushSubtractMask(RenderContext& ctx, const LottieMask& sub, const Transform
   ctx.renderer.transitionMaskToContent();
 }
 
-template <typename DrawContentFn>
 void ApplyMaskChain(RenderContext& ctx, std::span<const LottieMask* const> active,
-                    const Transform2d& compFromLayer, double frame, DrawContentFn&& drawContent) {
+                    const Transform2d& compFromLayer, double frame,
+                    const std::function<void()>& drawContent) {
   if (active.empty()) {
     drawContent();
     return;
@@ -1301,11 +1305,10 @@ void ApplyMaskChain(RenderContext& ctx, std::span<const LottieMask* const> activ
   ctx.renderer.popMask();
 }
 
-template <typename DrawContentFn>
 void WithLayerMasks(RenderContext& ctx, const Layer& layer, const Transform2d& compFromLayer,
-                    double frame, DrawContentFn&& drawContent) {
+                    double frame, const std::function<void()>& drawContent) {
   const std::vector<const LottieMask*> active = CollectActiveMasks(layer.masks);
-  ApplyMaskChain(ctx, active, compFromLayer, frame, std::forward<DrawContentFn>(drawContent));
+  ApplyMaskChain(ctx, active, compFromLayer, frame, drawContent);
 }
 
 void RenderLayerList(RenderContext& ctx, const std::vector<Layer>& layers,
