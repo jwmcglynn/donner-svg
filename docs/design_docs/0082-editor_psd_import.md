@@ -7,7 +7,7 @@
 
 ## Summary
 
-Adds an editor-only Adobe Photoshop (`.psd`) importer under `//donner/editor/psd_import` that converts untrusted `.psd` byte streams directly into editable Donner SVG documents. The core parser and converter preserve vector masks, shape layers, gradients, strokes, layer groups, clipping masks, blend modes, opacities, and basic text as standard SVG DOM constructs, and embed raster pixel layers cleanly as bounded PNG data URIs. Lowering compatible layer effects (`lfx2`/`lmfx`) to SVG `<filter>` primitives and editor UI integration are tracked under Milestone 2 below (currently `lfx2`/`lmfx` emit non-fatal warnings). Core engine packages (`//donner/base`, `//donner/svg`) and Donner Tiny builds remain untouched. Tracked in issue #4008.
+Adds an editor-only Adobe Photoshop (`.psd`) importer under `//donner/editor/psd_import` that converts untrusted `.psd` byte streams directly into editable Donner SVG documents. The importer preserves vector masks, shape layers, gradients, strokes, layer groups, clipping masks, blend modes, opacities, basic text, and compatible layer effects (`lfx2`/`lmfx` lowered to SVG `<filter>` primitives), and embeds raster pixel layers cleanly as bounded PNG data URIs. Native Editor File -> Open / Import and drag-and-drop route through `EditorImportDispatch`; browser binary picker transport remains a follow-up. Core engine packages (`//donner/base`, `//donner/svg`) and Donner Tiny builds remain untouched. Tracked in issue #4008.
 
 ## Goals
 
@@ -37,20 +37,21 @@ Adds an editor-only Adobe Photoshop (`.psd`) importer under `//donner/editor/psd
 
 ## Implementation Plan
 
-- [ ] Milestone 1: Bounded `.psd` parser, core SVG converter, tests, and fuzzer
-  - [ ] Add `//donner/editor/psd_import` package with `PsdImporter.h` public API and strict `PsdImportLimits`.
-  - [ ] Implement bounds-checked big-endian reader (`PsdReader`) with UTF-16BE to UTF-8 decoding and XML-safe escaping.
-  - [ ] Implement bounded Action Descriptor parser (`PsdDescriptor`) for `SoCo`, `GdFl`, `vstk`, `vogk`, color descriptors, and basic `TySh` text extraction.
-  - [ ] Implement 8BIM path / `vmsk` / `vsms` Bezier parser (`PsdPath`) and SVG `<path>` emitter.
-  - [ ] Implement Raw, PackBits RLE, ZIP, and ZIP-prediction channel decoders, RGB/Grayscale/CMYK (8/16-bit) to sRGB conversion, and minimal zlib-backed RGBA8 PNG encoder (`PsdCompression`).
-  - [ ] Implement PSD document parser (`PsdParser`) covering header, Color Mode Data, Image Resources, Layer and Mask Information, and flattened fallback Image Data.
-  - [ ] Implement SVG emitter (`PsdSvgConverter`) reconstructing groups, clipping masks, vector masks, shapes, gradients, strokes, raster layers, basic text, and non-fatal diagnostics.
-  - [ ] Add synthetic unit tests and structured libFuzzer target (`psd_import_fuzzer`) with seed corpus.
+- [x] Milestone 1: Bounded `.psd` parser, core SVG converter, tests, and fuzzer
+  - [x] Add `//donner/editor/psd_import` package with `PsdImporter.h` public API and strict `PsdImportLimits`.
+  - [x] Implement bounds-checked big-endian reader (`PsdReader`) with UTF-16BE to UTF-8 decoding and XML-safe escaping.
+  - [x] Implement bounded Action Descriptor parser (`PsdDescriptor`) for `SoCo`, `GdFl`, `vstk`, `vogk`, color descriptors, and basic `TySh` text extraction.
+  - [x] Implement 8BIM path / `vmsk` / `vsms` Bezier parser (`PsdPath`) and SVG `<path>` emitter.
+  - [x] Implement Raw, PackBits RLE, ZIP, and ZIP-prediction channel decoders, RGB/Grayscale/CMYK (8/16-bit) to sRGB conversion, and minimal zlib-backed RGBA8 PNG encoder (`PsdCompression`).
+  - [x] Implement PSD document parser (`PsdParser`) covering header, Color Mode Data, Image Resources, Layer and Mask Information, and flattened fallback Image Data.
+  - [x] Implement SVG emitter (`PsdSvgConverter`) reconstructing groups, clipping masks, vector masks, shapes, gradients, strokes, raster layers, basic text, and non-fatal diagnostics.
+  - [x] Add synthetic unit tests and structured libFuzzer target (`psd_import_fuzzer`) with seed corpus.
 - [ ] Milestone 2: Compatible layer effects, raster/text polish, and editor UI integration
-  - [ ] Parse `lfx2` and `lmfx` layer effects descriptors with strict depth/item caps.
-  - [ ] Lower `DrSh`, `OrGl`, `IrSh`, `IrGl`, `SoFi`, `GrFl`, and `FrFX` to Donner-compatible SVG `<filter>` primitives.
-  - [ ] Emit explicit non-fatal warnings for unsupported Photoshop-only effects while preserving layer geometry.
-  - [ ] Wire File -> Open / Import and drag-and-drop in the native and browser editor via a shared extension + magic-byte dispatch helper coordinated with #4005 and #4006, using binary `arrayBuffer()` without adopting the source save handle.
+  - [x] Parse `lfx2` and `lmfx` layer effects descriptors with strict depth/item/effect caps (`PsdEffects`).
+  - [x] Lower `DrSh`, `OrGl`, `IrSh`, `IrGl`, `SoFi`, `GrFl`, and `FrFX` to Donner-compatible SVG `<filter>` primitives.
+  - [x] Emit explicit non-fatal warnings for unsupported Photoshop-only effects while preserving layer geometry.
+  - [x] Wire native File -> Open / Import and drag-and-drop via `EditorImportDispatch` (shared extension + magic-byte dispatch coordinated with #4005 and #4006) without adopting the source `.psd` path as the Save target.
+  - [ ] Wire browser binary `arrayBuffer()` picker transport for `.psd` without adopting the source file handle.
 
 ## Proposed Architecture
 
@@ -107,12 +108,12 @@ The API takes raw bytes and returns either an `Expected` SVG string with dimensi
 
 ## Error Handling
 
-All structural, bounds, version, color-mode, bit-depth, compression, protection, and resource-limit failures return `Unexpected<PsdImportError>` cleanly without crashing or partially returning truncated SVG. Recoverable feature gaps (unsupported blend modes, adjustment layers, deferred layer effects, ICC profiles, approximate text metrics, unbalanced section dividers, invalid XML control characters sanitized with replacement) record structured `PsdImportWarning` entries bounded by `limits.maxWarnings`.
+All structural, bounds, version, color-mode, bit-depth, compression, protection, and resource-limit failures return `Unexpected<PsdImportError>` cleanly without crashing or partially returning truncated SVG. Recoverable feature gaps (unsupported blend modes, adjustment layers, unsupported layer effects, ICC profiles, approximate text metrics, unbalanced section dividers, invalid XML control characters sanitized with replacement) record structured `PsdImportWarning` entries bounded by `limits.maxWarnings`.
 
 ## Security / Privacy
 
 - **Trust boundary:** Every byte of the `.psd` input is untrusted and hostile. Input is processed purely in memory with no file I/O, network fetches, shell execution, or dynamic code loading.
-- **Resource limits:** `PsdImportLimits` caps input size (64 MiB), canvas and layer dimensions (8192 px per side, 16M pixels), layer count (512), channels per layer (16), group nesting depth (32), Color Mode Data (1 MiB), Image Resources (16 MiB, 1024 blocks), Layer and Mask section (64 MiB), Additional Layer Info blocks (64 per layer, 128 global), Action Descriptor nesting depth (16), item counts (1024 per descriptor, 8192 total), raw descriptor blobs (256 KiB per field, 1 MiB total), string length (64 KiB), path records/subpaths/knots (4096/512/4096), gradient stops (64), decompressed channel bytes (64 MiB) and aggregate decompressed bytes (128 MiB), compression expansion ratio (128x with small-stream slack), embedded raster pixels/bytes (4M pixels per layer, 32 MiB encoded total), output SVG bytes (48 MiB), and warning count (256).
+- **Resource limits:** `PsdImportLimits` caps input size (64 MiB), canvas and layer dimensions (8192 px per side, 16M pixels), layer count (512), channels per layer (16), group nesting depth (32), Color Mode Data (1 MiB), Image Resources (16 MiB, 1024 blocks), Layer and Mask section (64 MiB), Additional Layer Info blocks (64 per layer, 128 global), Action Descriptor nesting depth (16), item counts (1024 per descriptor, 8192 total), raw descriptor blobs (256 KiB per field, 1 MiB total), string length (64 KiB), path records/subpaths/knots (4096/512/4096), gradient stops (64), layer effects per layer (32), filter primitives per layer (256), decompressed channel bytes (64 MiB) and aggregate decompressed bytes (128 MiB), compression expansion ratio (128x with small-stream slack), embedded raster pixels/bytes (4M pixels per layer, 32 MiB encoded total), output SVG bytes (48 MiB), and warning count (256).
 - **Integer overflow and UB safety:** Every multi-byte read uses explicit big-endian shifts; dimension products, rectangle extents, relative mask origins, offsets, and buffer reservations use overflow-checked or 64-bit arithmetic before allocation; SVG and path numbers format through `donner::detail::FormatNumberForSVG` and EngineData numbers parse through `donner::parser::NumberParser` (locale-independent, no fixed `snprintf` stack buffers).
 - **XML injection prevention:** All strings placed in SVG attributes or text nodes pass through `donner::xml::EscapeAttributeValue` or `donner::xml::EscapeTextContent`; identifiers are restricted to safe ASCII XML ID characters. No hand-rolled XML scanning exists in the importer.
 - **Dependency and language invariants:** Enforced by `tools/ci/lint_lane.sh` (banned patterns, formatting, no-Rust verifier, fuzzer coverage) and `//donner/editor/psd_import:psd_import_tests`.

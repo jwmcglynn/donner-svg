@@ -741,7 +741,7 @@ TEST(PsdImportTest, ImportsRasterLayerAndValidatesEmbeddedPngAndCmyk) {
   EXPECT_THAT(scanline, ElementsAre(0, 0, 255, 255, 255, 255, 0, 0, 255));
 }
 
-TEST(PsdImportTest, ImportsClippingMaskGlobalPathsBasicTextAndLayerEffectWarning) {
+TEST(PsdImportTest, ImportsClippingMaskGlobalPathsBasicTextAndEmptyEffects) {
   LayerSpec base;
   base.name = "Base";
   base.additionalInfo = MakeVectorMaskRectBlock(0.0, 0.0, 0.5, 1.0);
@@ -827,9 +827,283 @@ TEST(PsdImportTest, ImportsClippingMaskGlobalPathsBasicTextAndLayerEffectWarning
   // Combined fill-opacity = (128/255) * (128/255) = 0.252 emitted once.
   EXPECT_THAT(res->svg, HasSubstr("fill-opacity=\"0.252\""));
   EXPECT_THAT(res->svg, HasSubstr("<g id=\"psd-paths\" display=\"none\">"));
-  EXPECT_THAT(res->warnings,
-              Contains(Field(&PsdImportWarning::code, Eq("unsupported_layer_effect"))));
   VerifySvgRoundTrips(res->svg);
+}
+
+TEST(PsdImportTest, LowersCompatibleLayerEffectsToSvgFiltersAndWarnsOnUnsupported) {
+  auto writeEffectHeader = [](PsdBuilder* b, std::string_view key, std::string_view classId,
+                              uint32_t itemCount) {
+    b->keyOrClass(key);
+    b->raw("Objc");
+    b->unicodeString("");
+    b->keyOrClass(classId);
+    b->u32(itemCount);
+  };
+  auto writeCommon = [](PsdBuilder* b, bool enabled, double opacity, double angle, double dist,
+                        double blur, double r, double g, double bl) {
+    b->keyOrClass("enab");
+    b->raw("bool");
+    b->u8(enabled ? 1 : 0);
+    b->keyOrClass("Opct");
+    b->unitFloat("#Prc", opacity);
+    b->keyOrClass("lagl");
+    b->unitFloat("#Ang", angle);
+    b->keyOrClass("Dstn");
+    b->unitFloat("#Pxl", dist);
+    b->keyOrClass("blur");
+    b->unitFloat("#Pxl", blur);
+    b->keyOrClass("Clr ");
+    b->raw("Objc");
+    b->colorDescriptor(r, g, bl);
+  };
+
+  PsdBuilder lfx;
+  lfx.u32(0);   // lfx2 version.
+  lfx.u32(16);  // descriptor version.
+  lfx.unicodeString("");
+  lfx.keyOrClass("Lefx");
+  lfx.u32(11);
+  lfx.keyOrClass("masterFXSwitch");
+  lfx.raw("bool");
+  lfx.u8(1);
+
+  // DrSh (Drop Shadow)
+  writeEffectHeader(&lfx, "DrSh", "DrSh", 6);
+  writeCommon(&lfx, true, 50.0, 120.0, 10.0, 8.0, 0.0, 0.0, 0.0);
+
+  // OrGl (Outer Glow)
+  writeEffectHeader(&lfx, "OrGl", "OrGl", 6);
+  writeCommon(&lfx, true, 75.0, 0.0, 0.0, 6.0, 255.0, 255.0, 0.0);
+
+  // IrSh (Inner Shadow)
+  writeEffectHeader(&lfx, "IrSh", "IrSh", 6);
+  writeCommon(&lfx, true, 40.0, 120.0, 4.0, 4.0, 0.0, 0.0, 0.0);
+
+  // IrGl (Inner Glow, from center)
+  writeEffectHeader(&lfx, "IrGl", "IrGl", 7);
+  writeCommon(&lfx, true, 60.0, 0.0, 0.0, 4.0, 255.0, 255.0, 255.0);
+  lfx.keyOrClass("glwS");
+  lfx.raw("enum");
+  lfx.keyOrClass("IGSr");
+  lfx.keyOrClass("SrcC");
+
+  // SoFi (Color Overlay with Multiply blend mode)
+  writeEffectHeader(&lfx, "SoFi", "SoFi", 4);
+  lfx.keyOrClass("enab");
+  lfx.raw("bool");
+  lfx.u8(1);
+  lfx.keyOrClass("Opct");
+  lfx.unitFloat("#Prc", 50.0);
+  lfx.keyOrClass("Md  ");
+  lfx.raw("enum");
+  lfx.keyOrClass("BlnM");
+  lfx.keyOrClass("Mltp");
+  lfx.keyOrClass("Clr ");
+  lfx.raw("Objc");
+  lfx.colorDescriptor(255.0, 0.0, 0.0);
+
+  // GrFl (Gradient Overlay)
+  writeEffectHeader(&lfx, "GrFl", "GrFl", 5);
+  lfx.keyOrClass("enab");
+  lfx.raw("bool");
+  lfx.u8(1);
+  lfx.keyOrClass("Opct");
+  lfx.unitFloat("#Prc", 80.0);
+  lfx.keyOrClass("Type");
+  lfx.raw("enum");
+  lfx.keyOrClass("GrdT");
+  lfx.keyOrClass("Lnr ");
+  lfx.keyOrClass("Angl");
+  lfx.unitFloat("#Ang", 90.0);
+  lfx.keyOrClass("Grad");
+  lfx.raw("Objc");
+  lfx.unicodeString("");
+  lfx.keyOrClass("Grdn");
+  lfx.u32(1);
+  lfx.keyOrClass("Clrs");
+  lfx.raw("VlLs");
+  lfx.u32(2);
+  for (auto [loc, r, g, bl] : {std::tuple{0, 255.0, 0.0, 0.0}, std::tuple{4096, 0.0, 0.0, 255.0}}) {
+    lfx.raw("Objc");
+    lfx.unicodeString("");
+    lfx.keyOrClass("Clrt");
+    lfx.u32(2);
+    lfx.keyOrClass("Lctn");
+    lfx.raw("long");
+    lfx.i32(loc);
+    lfx.keyOrClass("Clr ");
+    lfx.raw("Objc");
+    lfx.colorDescriptor(r, g, bl);
+  }
+
+  // FrFX (Stroke, Outside)
+  writeEffectHeader(&lfx, "FrFX", "FrFX", 5);
+  lfx.keyOrClass("enab");
+  lfx.raw("bool");
+  lfx.u8(1);
+  lfx.keyOrClass("Opct");
+  lfx.unitFloat("#Prc", 100.0);
+  lfx.keyOrClass("Sz  ");
+  lfx.unitFloat("#Pxl", 3.0);
+  lfx.keyOrClass("Styl");
+  lfx.raw("enum");
+  lfx.keyOrClass("FStl");
+  lfx.keyOrClass("OutF");
+  lfx.keyOrClass("Clr ");
+  lfx.raw("Objc");
+  lfx.colorDescriptor(0.0, 255.0, 0.0);
+
+  // Unsupported Photoshop-only effects emit warnings.
+  for (std::string_view key : {"ebbl", "ChFX", "patternFill"}) {
+    writeEffectHeader(&lfx, key, key, 1);
+    lfx.keyOrClass("enab");
+    lfx.raw("bool");
+    lfx.u8(1);
+  }
+
+  PsdBuilder info;
+  info.evenBlock("8BIM", "lfx2", lfx.data());
+  const auto vmsk = MakeVectorMaskRectBlock(0.2, 0.2, 0.8, 0.8);
+  const auto soco = MakeSolidColorBlock(32, 64, 128);
+  info.rawBytes(vmsk);
+  info.rawBytes(soco);
+
+  LayerSpec layer{.name = "Styled", .additionalInfo = info.data()};
+  const auto psd = BuildPsdWithLayers(100, 100, 3, 8, 3, {layer});
+  auto res = ImportPsdToSvg(psd);
+  ASSERT_TRUE(res.has_value()) << res.error();
+  EXPECT_THAT(res->svg, HasSubstr("<filter id=\"filter-1\""));
+  EXPECT_THAT(res->svg, HasSubstr("filter=\"url(#filter-1)\""));
+  EXPECT_THAT(res->svg, HasSubstr("<feOffset in=\"SourceAlpha\" dx=\"5\" dy=\"8.6603\""));
+  EXPECT_THAT(res->svg, HasSubstr("<feGaussianBlur "));
+  EXPECT_THAT(res->svg, HasSubstr("result=\"fx_drsh_"));
+  EXPECT_THAT(res->svg, HasSubstr("result=\"fx_orgl_"));
+  EXPECT_THAT(res->svg, HasSubstr("result=\"fx_irsh_"));
+  EXPECT_THAT(res->svg, HasSubstr("result=\"fx_irgl_"));
+  EXPECT_THAT(res->svg,
+              HasSubstr("operator=\"arithmetic\" k1=\"0.5\" k2=\"0\" k3=\"0.5\" k4=\"0\""));
+  EXPECT_THAT(res->svg, HasSubstr("operator=\"atop\" result=\"fx_ovcomp_"));
+  EXPECT_THAT(res->svg, HasSubstr("<feImage href=\"data:image/png;base64,"));
+  EXPECT_THAT(res->svg,
+              HasSubstr("<feMorphology in=\"SourceAlpha\" operator=\"dilate\" radius=\"3\""));
+  EXPECT_THAT(res->svg, HasSubstr("result=\"fx_frfx_"));
+  EXPECT_THAT(res->svg, HasSubstr("<feFlood flood-color=\"#000000\" flood-opacity=\"1\""));
+  EXPECT_THAT(res->warnings,
+              Contains(Field(&PsdImportWarning::code, Eq("unsupported_layer_effect_type"))));
+  VerifySvgRoundTrips(res->svg);
+
+  // Disabled masterFXSwitch emits no filter and no warnings.
+  PsdBuilder off;
+  off.u32(0);
+  off.u32(16);
+  off.unicodeString("");
+  off.keyOrClass("Lefx");
+  off.u32(2);
+  off.keyOrClass("masterFXSwitch");
+  off.raw("bool");
+  off.u8(0);
+  writeEffectHeader(&off, "ebbl", "ebbl", 1);
+  off.keyOrClass("enab");
+  off.raw("bool");
+  off.u8(1);
+  PsdBuilder offInfo;
+  offInfo.evenBlock("8BIM", "lmfx", off.data());
+  offInfo.rawBytes(vmsk);
+  offInfo.rawBytes(soco);
+  LayerSpec offLayer{.name = "Unstyled", .additionalInfo = offInfo.data()};
+  const auto offPsd = BuildPsdWithLayers(100, 100, 3, 8, 3, {offLayer});
+  auto offRes = ImportPsdToSvg(offPsd);
+  ASSERT_TRUE(offRes.has_value()) << offRes.error();
+  EXPECT_THAT(offRes->svg, Not(HasSubstr("<filter ")));
+  EXPECT_THAT(offRes->warnings, testing::IsEmpty());
+  VerifySvgRoundTrips(offRes->svg);
+
+  // Exercise Inside/Centered FrFX, pattern FrFX warning, and noise GrFl warning.
+  PsdBuilder extraFx;
+  extraFx.u32(16);  // Start directly at descriptor version 16.
+  extraFx.unicodeString("");
+  extraFx.keyOrClass("Lefx");
+  extraFx.u32(3);
+  extraFx.keyOrClass("frameFXMulti");
+  extraFx.raw("VlLs");
+  extraFx.u32(3);
+  for (std::string_view styl : {"InsF", "CtrF", "OutF"}) {
+    extraFx.raw("Objc");
+    extraFx.unicodeString("");
+    extraFx.keyOrClass("FrFX");
+    extraFx.u32(styl == "OutF" ? 5 : 4);
+    extraFx.keyOrClass("enab");
+    extraFx.raw("bool");
+    extraFx.u8(1);
+    extraFx.keyOrClass("Opct");
+    extraFx.unitFloat("#Prc", 100.0);
+    extraFx.keyOrClass("Sz  ");
+    extraFx.unitFloat("#Pxl", 2.0);
+    extraFx.keyOrClass("Styl");
+    extraFx.raw("enum");
+    extraFx.keyOrClass("FStl");
+    extraFx.keyOrClass(styl);
+    if (styl == "OutF") {
+      extraFx.keyOrClass("PntT");
+      extraFx.raw("enum");
+      extraFx.keyOrClass("FrFl");
+      extraFx.keyOrClass("Ptrn");
+    }
+  }
+  writeEffectHeader(&extraFx, "GrFl", "GrFl", 2);
+  extraFx.keyOrClass("enab");
+  extraFx.raw("bool");
+  extraFx.u8(1);
+  extraFx.keyOrClass("Grad");
+  extraFx.raw("Objc");
+  extraFx.unicodeString("");
+  extraFx.keyOrClass("Grdn");
+  extraFx.u32(1);
+  extraFx.keyOrClass("GrdF");
+  extraFx.raw("enum");
+  extraFx.keyOrClass("GrdF");
+  extraFx.keyOrClass("ClNs");
+  writeEffectHeader(&extraFx, "OrGl", "OrGl", 3);
+  extraFx.keyOrClass("enab");
+  extraFx.raw("bool");
+  extraFx.u8(1);
+  extraFx.keyOrClass("blur");
+  extraFx.unitFloat("#Pxl", 4.0);
+  extraFx.keyOrClass("Grad");
+  extraFx.raw("Objc");
+  extraFx.unicodeString("");
+  extraFx.keyOrClass("Grdn");
+  extraFx.u32(1);
+  extraFx.keyOrClass("Clrs");
+  extraFx.raw("VlLs");
+  extraFx.u32(1);
+  extraFx.raw("Objc");
+  extraFx.unicodeString("");
+  extraFx.keyOrClass("Clrt");
+  extraFx.u32(2);
+  extraFx.keyOrClass("Lctn");
+  extraFx.raw("long");
+  extraFx.i32(0);
+  extraFx.keyOrClass("Clr ");
+  extraFx.raw("Objc");
+  extraFx.colorDescriptor(255.0, 128.0, 0.0);
+
+  PsdBuilder extraFxInfo;
+  extraFxInfo.evenBlock("8BIM", "lmfx", extraFx.data());
+  extraFxInfo.rawBytes(vmsk);
+  extraFxInfo.rawBytes(soco);
+  LayerSpec extraFxLayer{.name = "ExtraFx", .additionalInfo = extraFxInfo.data()};
+  const auto extraFxPsd = BuildPsdWithLayers(100, 100, 3, 8, 3, {extraFxLayer});
+  auto extraFxRes = ImportPsdToSvg(extraFxPsd);
+  ASSERT_TRUE(extraFxRes.has_value()) << extraFxRes.error();
+  EXPECT_THAT(extraFxRes->svg, HasSubstr("operator=\"erode\""));
+  EXPECT_THAT(extraFxRes->svg, HasSubstr("operator=\"dilate\""));
+  EXPECT_THAT(extraFxRes->svg, HasSubstr("flood-color=\"#ff8000\""));
+  EXPECT_THAT(extraFxRes->warnings,
+              Contains(Field(&PsdImportWarning::code, Eq("approximated_effect_gradient"))));
+  EXPECT_THAT(extraFxRes->warnings,
+              Contains(Field(&PsdImportWarning::code, Eq("unsupported_layer_effect_type"))));
+  VerifySvgRoundTrips(extraFxRes->svg);
 }
 
 TEST(PsdImportTest, Normalizes16BitGrayscaleAndHandlesCubicCurves) {
@@ -2659,6 +2933,664 @@ TEST(PsdImportTest, PreservesBooleanMaskAlphaAndOverlappingTranslucentStrokeColo
   EXPECT_THAT(res->svg, HasSubstr("filter=\"url(#clipnorm-"));
   EXPECT_THAT(res->svg, HasSubstr("stroke-opacity=\"0.5\""));
   EXPECT_THAT(res->svg, HasSubstr("stroke-opacity=\"0\""));
+  VerifySvgRoundTrips(res->svg);
+}
+
+TEST(PsdImportTest, EnforcesLayerEffectsLimitsClampsValuesAndWrapsFilteredMaskedRaster) {
+  auto writeEffectHeader = [](PsdBuilder* b, std::string_view key, std::string_view classId,
+                              uint32_t itemCount) {
+    b->keyOrClass(key);
+    b->raw("Objc");
+    b->unicodeString("");
+    b->keyOrClass(classId);
+    b->u32(itemCount);
+  };
+  auto buildLfxBlock = [&](const PsdBuilder& body) {
+    PsdBuilder lfx;
+    lfx.u32(0);
+    lfx.u32(16);
+    lfx.unicodeString("");
+    lfx.keyOrClass("Lefx");
+    lfx.rawBytes(body.data());
+    PsdBuilder info;
+    info.evenBlock("8BIM", "lfx2", lfx.data());
+    return info.data();
+  };
+
+  PsdBuilder badVersion;
+  badVersion.u32(99);
+  badVersion.u32(16);
+  PsdBuilder badInfo;
+  badInfo.evenBlock("8BIM", "lfx2", badVersion.data());
+  const auto badPsd = BuildPsdWithLayers(
+      32, 32, 3, 8, 3, {LayerSpec{.name = "BadVer", .additionalInfo = badInfo.data()}});
+  auto badRes = ImportPsdToSvg(badPsd);
+  ASSERT_TRUE(badRes.has_value()) << badRes.error();
+  EXPECT_THAT(badRes->warnings,
+              Contains(Field(&PsdImportWarning::code, Eq("malformed_layer_effects"))));
+
+  // Hostile blur/distance/stroke, unknown blend mode (Dslv), edge-based InnerGlow, and 2 DrSh.
+  PsdBuilder hostile;
+  hostile.u32(4);
+  writeEffectHeader(&hostile, "DrSh", "DrSh", 5);
+  hostile.keyOrClass("enab");
+  hostile.raw("bool");
+  hostile.u8(1);
+  hostile.keyOrClass("Dstn");
+  hostile.unitFloat("#Pxl", 1e300);
+  hostile.keyOrClass("blur");
+  hostile.unitFloat("#Pxl", 5e307);
+  hostile.keyOrClass("lagl");
+  hostile.unitFloat("#Ang", 180.0);
+  hostile.keyOrClass("Clr ");
+  hostile.raw("Objc");
+  hostile.colorDescriptor(10.0, 20.0, 30.0);
+
+  writeEffectHeader(&hostile, "IrGl", "IrGl", 5);
+  hostile.keyOrClass("enab");
+  hostile.raw("bool");
+  hostile.u8(1);
+  hostile.keyOrClass("blur");
+  hostile.unitFloat("#Pxl", 4.0);
+  hostile.keyOrClass("glwS");
+  hostile.raw("enum");
+  hostile.keyOrClass("IGSr");
+  hostile.keyOrClass("SrcE");
+  hostile.keyOrClass("Md  ");
+  hostile.raw("enum");
+  hostile.keyOrClass("BlnM");
+  hostile.keyOrClass("Dslv");
+  hostile.keyOrClass("Clr ");
+  hostile.raw("Objc");
+  hostile.colorDescriptor(255.0, 255.0, 0.0);
+
+  writeEffectHeader(&hostile, "FrFX", "FrFX", 3);
+  hostile.keyOrClass("enab");
+  hostile.raw("bool");
+  hostile.u8(1);
+  hostile.keyOrClass("Sz  ");
+  hostile.unitFloat("#Pxl", 9e307);
+  hostile.keyOrClass("Styl");
+  hostile.raw("enum");
+  hostile.keyOrClass("FStl");
+  hostile.keyOrClass("OutF");
+
+  writeEffectHeader(&hostile, "SoFi", "SoFi", 3);
+  hostile.keyOrClass("enab");
+  hostile.raw("bool");
+  hostile.u8(1);
+  hostile.keyOrClass("Opct");
+  hostile.unitFloat("#Prc", 50.0);
+  hostile.keyOrClass("Md  ");
+  hostile.raw("enum");
+  hostile.keyOrClass("BlnM");
+  hostile.keyOrClass("Nrml");
+
+  const auto vmsk = MakeVectorMaskRectBlock(0.0, 0.0, 1.0, 1.0);
+  PsdBuilder rasterInfo;
+  rasterInfo.rawBytes(buildLfxBlock(hostile));
+  rasterInfo.rawBytes(vmsk);
+  LayerSpec rasterFx{
+      .name = "MaskedFxRaster",
+      .top = 0,
+      .left = 0,
+      .bottom = 1,
+      .right = 1,
+      .channels =
+          {
+              {0, MakeRawChannel(std::array<uint8_t, 1>{10})},
+              {1, MakeRawChannel(std::array<uint8_t, 1>{20})},
+              {2, MakeRawChannel(std::array<uint8_t, 1>{30})},
+              {-1, MakeRawChannel(std::array<uint8_t, 1>{255})},
+          },
+      .additionalInfo = rasterInfo.data(),
+  };
+  const auto hostilePsd = BuildPsdWithLayers(32, 32, 3, 8, 3, {rasterFx});
+  auto hostileRes = ImportPsdToSvg(hostilePsd);
+  ASSERT_TRUE(hostileRes.has_value()) << hostileRes.error();
+  EXPECT_THAT(hostileRes->svg, HasSubstr("dx=\"30000\""));
+  EXPECT_THAT(hostileRes->svg, HasSubstr("stdDeviation=\"125\""));
+  EXPECT_THAT(hostileRes->svg, HasSubstr("radius=\"250\""));
+  EXPECT_THAT(hostileRes->svg, HasSubstr("<g id=\"MaskedFxRaster\" data-name=\"MaskedFxRaster\" "
+                                         "filter=\"url(#filter-1)\">\n    <image clip-path="));
+  EXPECT_THAT(hostileRes->warnings,
+              Contains(Field(&PsdImportWarning::code, Eq("unsupported_effect_blend_mode"))));
+  VerifySvgRoundTrips(hostileRes->svg);
+
+  PsdImportOptions capEffectOpts;
+  capEffectOpts.limits.maxEffectsPerLayer = 1;
+  auto capEffectRes = ImportPsdToSvg(hostilePsd, capEffectOpts);
+  ASSERT_TRUE(capEffectRes.has_value()) << capEffectRes.error();
+  EXPECT_THAT(capEffectRes->warnings,
+              Contains(Field(&PsdImportWarning::code, Eq("effect_limit_reached"))));
+
+  PsdImportOptions capPrimOpts;
+  capPrimOpts.limits.maxFilterPrimitives = 6;
+  auto capPrimRes = ImportPsdToSvg(hostilePsd, capPrimOpts);
+  ASSERT_TRUE(capPrimRes.has_value()) << capPrimRes.error();
+  EXPECT_THAT(capPrimRes->warnings,
+              Contains(Field(&PsdImportWarning::code, Eq("filter_primitive_limit_reached"))));
+  EXPECT_THAT(capPrimRes->svg, Not(HasSubstr("fx_irgl")));
+}
+
+TEST(PsdImportTest, UsesUserSpaceFilterRegionLayerAlignedGradFillOpacityAndOuterBlendModes) {
+  auto writeEffectHeader = [](PsdBuilder* b, std::string_view key, std::string_view classId,
+                              uint32_t itemCount) {
+    b->keyOrClass(key);
+    b->raw("Objc");
+    b->unicodeString("");
+    b->keyOrClass(classId);
+    b->u32(itemCount);
+  };
+  PsdBuilder body;
+  body.u32(3);
+  writeEffectHeader(&body, "DrSh", "DrSh", 5);
+  body.keyOrClass("enab");
+  body.raw("bool");
+  body.u8(1);
+  body.keyOrClass("Dstn");
+  body.unitFloat("#Pxl", 30.0);
+  body.keyOrClass("blur");
+  body.unitFloat("#Pxl", 0.0);
+  body.keyOrClass("lagl");
+  body.unitFloat("#Ang", 180.0);
+  body.keyOrClass("Md  ");
+  body.raw("enum");
+  body.keyOrClass("BlnM");
+  body.keyOrClass("Dslv");
+
+  writeEffectHeader(&body, "OrGl", "OrGl", 3);
+  body.keyOrClass("enab");
+  body.raw("bool");
+  body.u8(1);
+  body.keyOrClass("blur");
+  body.unitFloat("#Pxl", 0.0);
+  body.keyOrClass("Md  ");
+  body.raw("enum");
+  body.keyOrClass("BlnM");
+  body.keyOrClass("Mltp");
+
+  writeEffectHeader(&body, "GrFl", "GrFl", 4);
+  body.keyOrClass("enab");
+  body.raw("bool");
+  body.u8(1);
+  body.keyOrClass("Algn");
+  body.raw("bool");
+  body.u8(1);
+  body.keyOrClass("Type");
+  body.raw("enum");
+  body.keyOrClass("GrdT");
+  body.keyOrClass("Lnr ");
+  body.keyOrClass("Grad");
+  body.raw("Objc");
+  body.unicodeString("");
+  body.keyOrClass("Grdn");
+  body.u32(1);
+  body.keyOrClass("Clrs");
+  body.raw("VlLs");
+  body.u32(2);
+  for (int i = 0; i < 2; ++i) {
+    body.raw("Objc");
+    body.unicodeString("");
+    body.keyOrClass("Clrt");
+    body.u32(2);
+    body.keyOrClass("Lctn");
+    body.raw("long");
+    body.i32(i == 0 ? 0 : 4096);
+    body.keyOrClass("Clr ");
+    body.raw("Objc");
+    body.colorDescriptor(i == 0 ? 255.0 : 0.0, 0.0, i == 0 ? 0.0 : 255.0);
+  }
+
+  PsdBuilder lfx;
+  lfx.u32(0);
+  lfx.u32(16);
+  lfx.unicodeString("");
+  lfx.keyOrClass("Lefx");
+  lfx.rawBytes(body.data());
+
+  // Small 10x10 shape at (50, 50) in a 200x200 document with iOpa = 0.
+  PsdBuilder info;
+  info.evenBlock("8BIM", "lfx2", lfx.data());
+  info.evenBlock("8BIM", "iOpa", std::array<uint8_t, 1>{0});
+  info.rawBytes(MakeVectorMaskRectBlock(0.25, 0.25, 0.30, 0.30));
+  info.rawBytes(MakeSolidColorBlock(255, 0, 0));
+  const auto psd = BuildPsdWithLayers(200, 200, 3, 8, 3,
+                                      {LayerSpec{.name = "TinyFx", .additionalInfo = info.data()}});
+  auto res = ImportPsdToSvg(psd);
+  ASSERT_TRUE(res.has_value()) << res.error();
+  // 10x10 at (50,50) with pad=34 => x=16, y=16, width=78, height=78.
+  EXPECT_THAT(
+      res->svg,
+      HasSubstr("filterUnits=\"userSpaceOnUse\" x=\"16\" y=\"16\" width=\"78\" height=\"78\""));
+  EXPECT_THAT(res->svg, HasSubstr("values=\"1 0 0 0 0 0 1 0 0 0 0 0 1 0 0 0 0 0 0 0\""));
+  EXPECT_THAT(res->svg, HasSubstr("x=\"50\" y=\"50\" width=\"10\" height=\"10\""));
+  EXPECT_THAT(res->svg, HasSubstr("mode=\"multiply\""));
+  EXPECT_THAT(res->svg, Not(HasSubstr("fill-opacity=\"0\"")));
+  EXPECT_THAT(res->warnings,
+              Contains(Field(&PsdImportWarning::code, Eq("unsupported_effect_blend_mode"))));
+  VerifySvgRoundTrips(res->svg);
+}
+
+TEST(PsdImportTest, OrdersOverlaysPreservesAlphaAndClampsFilterGraphTo32Nodes) {
+  auto writeEffectHeader = [](PsdBuilder* b, std::string_view key, std::string_view classId,
+                              uint32_t itemCount) {
+    b->keyOrClass(key);
+    b->raw("Objc");
+    b->unicodeString("");
+    b->keyOrClass(classId);
+    b->u32(itemCount);
+  };
+  auto buildLfxBlock = [](const PsdBuilder& body) {
+    PsdBuilder lfx;
+    lfx.u32(0);
+    lfx.u32(16);
+    lfx.unicodeString("");
+    lfx.keyOrClass("Lefx");
+    lfx.rawBytes(body.data());
+    PsdBuilder info;
+    info.evenBlock("8BIM", "lfx2", lfx.data());
+    return info.data();
+  };
+
+  PsdBuilder stackBody;
+  stackBody.u32(3);
+  writeEffectHeader(&stackBody, "IrSh", "IrSh", 2);
+  stackBody.keyOrClass("enab");
+  stackBody.raw("bool");
+  stackBody.u8(1);
+  stackBody.keyOrClass("Dstn");
+  stackBody.unitFloat("#Pxl", 4.0);
+
+  writeEffectHeader(&stackBody, "SoFi", "SoFi", 3);
+  stackBody.keyOrClass("enab");
+  stackBody.raw("bool");
+  stackBody.u8(1);
+  stackBody.keyOrClass("Opct");
+  stackBody.unitFloat("#Prc", 100.0);
+  stackBody.keyOrClass("Clr ");
+  stackBody.raw("Objc");
+  stackBody.colorDescriptor(0.0, 0.0, 255.0);
+
+  writeEffectHeader(&stackBody, "FrFX", "FrFX", 3);
+  stackBody.keyOrClass("enab");
+  stackBody.raw("bool");
+  stackBody.u8(1);
+  stackBody.keyOrClass("Sz  ");
+  stackBody.unitFloat("#Pxl", 2.0);
+  stackBody.keyOrClass("Styl");
+  stackBody.raw("enum");
+  stackBody.keyOrClass("FStl");
+  stackBody.keyOrClass("InsF");
+
+  PsdBuilder stackInfo;
+  stackInfo.rawBytes(buildLfxBlock(stackBody));
+  stackInfo.rawBytes(MakeVectorMaskRectBlock(0.0, 0.0, 1.0, 1.0));
+  stackInfo.rawBytes(MakeSolidColorBlock(255, 0, 0));
+  const auto stackPsd = BuildPsdWithLayers(
+      32, 32, 3, 8, 3, {LayerSpec{.name = "Stacked", .additionalInfo = stackInfo.data()}});
+  auto stackRes = ImportPsdToSvg(stackPsd);
+  ASSERT_TRUE(stackRes.has_value()) << stackRes.error();
+  const size_t overlayPos = stackRes->svg.find("operator=\"atop\"");
+  const size_t innerShadowPos = stackRes->svg.find("fx_irsh");
+  const size_t insideStrokePos = stackRes->svg.find("fx_frfx");
+  ASSERT_NE(overlayPos, std::string::npos);
+  ASSERT_NE(innerShadowPos, std::string::npos);
+  ASSERT_NE(insideStrokePos, std::string::npos);
+  EXPECT_LT(overlayPos, innerShadowPos);
+  EXPECT_LT(innerShadowPos, insideStrokePos);
+  VerifySvgRoundTrips(stackRes->svg);
+
+  PsdBuilder mulBody;
+  mulBody.u32(1);
+  writeEffectHeader(&mulBody, "SoFi", "SoFi", 4);
+  mulBody.keyOrClass("enab");
+  mulBody.raw("bool");
+  mulBody.u8(1);
+  mulBody.keyOrClass("Opct");
+  mulBody.unitFloat("#Prc", 50.0);
+  mulBody.keyOrClass("Md  ");
+  mulBody.raw("enum");
+  mulBody.keyOrClass("BlnM");
+  mulBody.keyOrClass("Mltp");
+  mulBody.keyOrClass("Clr ");
+  mulBody.raw("Objc");
+  mulBody.colorDescriptor(0.0, 0.0, 255.0);
+  PsdBuilder mulInfo;
+  mulInfo.rawBytes(buildLfxBlock(mulBody));
+  mulInfo.rawBytes(MakeVectorMaskRectBlock(0.0, 0.0, 1.0, 1.0));
+  mulInfo.rawBytes(MakeSolidColorBlock(255, 0, 0));
+  const auto mulPsd = BuildPsdWithLayers(
+      32, 32, 3, 8, 3, {LayerSpec{.name = "MulOverlay", .additionalInfo = mulInfo.data()}});
+  auto mulRes = ImportPsdToSvg(mulPsd);
+  ASSERT_TRUE(mulRes.has_value()) << mulRes.error();
+  EXPECT_THAT(mulRes->svg,
+              HasSubstr("operator=\"arithmetic\" k1=\"0.5\" k2=\"0\" k3=\"0.5\" k4=\"0\""));
+  VerifySvgRoundTrips(mulRes->svg);
+
+  PsdBuilder manyBody;
+  manyBody.u32(1);
+  manyBody.keyOrClass("dropShadowMulti");
+  manyBody.raw("VlLs");
+  manyBody.u32(8);
+  for (int i = 0; i < 8; ++i) {
+    manyBody.raw("Objc");
+    manyBody.unicodeString("");
+    manyBody.keyOrClass("DrSh");
+    manyBody.u32(4);
+    manyBody.keyOrClass("enab");
+    manyBody.raw("bool");
+    manyBody.u8(1);
+    manyBody.keyOrClass("Dstn");
+    manyBody.unitFloat("#Pxl", 4.0);
+    manyBody.keyOrClass("Ckmt");
+    manyBody.unitFloat("#Prc", 10.0);
+    manyBody.keyOrClass("blur");
+    manyBody.unitFloat("#Pxl", 4.0);
+  }
+  PsdBuilder manyInfo;
+  manyInfo.rawBytes(buildLfxBlock(manyBody));
+  manyInfo.rawBytes(MakeVectorMaskRectBlock(0.0, 0.0, 1.0, 1.0));
+  manyInfo.rawBytes(MakeSolidColorBlock(255, 0, 0));
+  const auto manyPsd = BuildPsdWithLayers(
+      32, 32, 3, 8, 3, {LayerSpec{.name = "ManyFx", .additionalInfo = manyInfo.data()}});
+  PsdImportOptions generousOpts;
+  generousOpts.limits.maxFilterPrimitives = 256;
+  auto manyRes = ImportPsdToSvg(manyPsd, generousOpts);
+  ASSERT_TRUE(manyRes.has_value()) << manyRes.error();
+  EXPECT_THAT(manyRes->warnings,
+              Contains(Field(&PsdImportWarning::code, Eq("filter_primitive_limit_reached"))));
+  size_t primCount = 0;
+  for (const std::string_view tag :
+       {"<feOffset ", "<feMorphology ", "<feGaussianBlur ", "<feFlood ", "<feComposite ",
+        "<feBlend ", "<feMerge ", "<feColorMatrix ", "<feImage "}) {
+    size_t pos = 0;
+    while ((pos = manyRes->svg.find(tag, pos)) != std::string::npos) {
+      ++primCount;
+      pos += tag.size();
+    }
+  }
+  EXPECT_LE(primCount, 32u);
+  VerifySvgRoundTrips(manyRes->svg);
+}
+
+TEST(PsdImportTest, FiltersTextInDocumentSpaceExtendsStrokeGradientAndAppliesInnerChoke) {
+  auto writeEffectHeader = [](PsdBuilder* b, std::string_view key, std::string_view classId,
+                              uint32_t itemCount) {
+    b->keyOrClass(key);
+    b->raw("Objc");
+    b->unicodeString("");
+    b->keyOrClass(classId);
+    b->u32(itemCount);
+  };
+  auto buildLfxBlock = [](const PsdBuilder& body) {
+    PsdBuilder lfx;
+    lfx.u32(0);
+    lfx.u32(16);
+    lfx.unicodeString("");
+    lfx.keyOrClass("Lefx");
+    lfx.rawBytes(body.data());
+    PsdBuilder info;
+    info.evenBlock("8BIM", "lfx2", lfx.data());
+    return info.data();
+  };
+
+  // 1. Transformed text with Color Overlay wraps <text> in document-space <g filter=...>.
+  PsdBuilder textBody;
+  textBody.u32(1);
+  writeEffectHeader(&textBody, "SoFi", "SoFi", 2);
+  textBody.keyOrClass("enab");
+  textBody.raw("bool");
+  textBody.u8(1);
+  textBody.keyOrClass("Clr ");
+  textBody.raw("Objc");
+  textBody.colorDescriptor(255.0, 0.0, 0.0);
+
+  PsdBuilder textTd;
+  textTd.u32(16);
+  textTd.unicodeString("");
+  textTd.keyOrClass("TxLr");
+  textTd.u32(1);
+  textTd.keyOrClass("Txt ");
+  textTd.raw("TEXT");
+  textTd.unicodeString("Hi");
+  PsdBuilder tysh;
+  tysh.u16(1);
+  tysh.f64(1.0);
+  tysh.f64(0.0);
+  tysh.f64(0.0);
+  tysh.f64(1.0);
+  tysh.f64(10.0);
+  tysh.f64(40.0);
+  tysh.u16(50);
+  tysh.rawBytes(textTd.data());
+  PsdBuilder textInfo;
+  textInfo.rawBytes(buildLfxBlock(textBody));
+  textInfo.evenBlock("8BIM", "TySh", tysh.data());
+  const auto textPsd = BuildPsdWithLayers(
+      100, 100, 3, 8, 3, {LayerSpec{.name = "StyledText", .additionalInfo = textInfo.data()}});
+  auto textRes = ImportPsdToSvg(textPsd);
+  ASSERT_TRUE(textRes.has_value()) << textRes.error();
+  EXPECT_THAT(textRes->svg, HasSubstr("<g filter=\"url(#filter-1)\"><text"));
+  VerifySvgRoundTrips(textRes->svg);
+
+  // 2. Layer-aligned outside gradient stroke expands paint rect beyond [40, 40, 20, 20].
+  PsdBuilder strokeBody;
+  strokeBody.u32(3);
+  writeEffectHeader(&strokeBody, "FrFX", "FrFX", 6);
+  strokeBody.keyOrClass("enab");
+  strokeBody.raw("bool");
+  strokeBody.u8(1);
+  strokeBody.keyOrClass("Sz  ");
+  strokeBody.unitFloat("#Pxl", 6.0);
+  strokeBody.keyOrClass("Styl");
+  strokeBody.raw("enum");
+  strokeBody.keyOrClass("FStl");
+  strokeBody.keyOrClass("OutF");
+  strokeBody.keyOrClass("PntT");
+  strokeBody.raw("enum");
+  strokeBody.keyOrClass("FrFl");
+  strokeBody.keyOrClass("GrFl");
+  strokeBody.keyOrClass("Algn");
+  strokeBody.raw("bool");
+  strokeBody.u8(1);
+  strokeBody.keyOrClass("Grad");
+  strokeBody.raw("Objc");
+  strokeBody.unicodeString("");
+  strokeBody.keyOrClass("Grdn");
+  strokeBody.u32(1);
+  strokeBody.keyOrClass("Clrs");
+  strokeBody.raw("VlLs");
+  strokeBody.u32(2);
+  for (int i = 0; i < 2; ++i) {
+    strokeBody.raw("Objc");
+    strokeBody.unicodeString("");
+    strokeBody.keyOrClass("Clrt");
+    strokeBody.u32(2);
+    strokeBody.keyOrClass("Lctn");
+    strokeBody.raw("long");
+    strokeBody.i32(i == 0 ? 0 : 4096);
+    strokeBody.keyOrClass("Clr ");
+    strokeBody.raw("Objc");
+    strokeBody.colorDescriptor(i == 0 ? 255.0 : 0.0, 0.0, i == 0 ? 0.0 : 255.0);
+  }
+
+  // 3. Inner Shadow and edge-based Inner Glow honor Ckmt (choke).
+  writeEffectHeader(&strokeBody, "IrSh", "IrSh", 4);
+  strokeBody.keyOrClass("enab");
+  strokeBody.raw("bool");
+  strokeBody.u8(1);
+  strokeBody.keyOrClass("Dstn");
+  strokeBody.unitFloat("#Pxl", 0.0);
+  strokeBody.keyOrClass("blur");
+  strokeBody.unitFloat("#Pxl", 8.0);
+  strokeBody.keyOrClass("Ckmt");
+  strokeBody.unitFloat("#Prc", 50.0);
+
+  writeEffectHeader(&strokeBody, "IrGl", "IrGl", 4);
+  strokeBody.keyOrClass("enab");
+  strokeBody.raw("bool");
+  strokeBody.u8(1);
+  strokeBody.keyOrClass("blur");
+  strokeBody.unitFloat("#Pxl", 6.0);
+  strokeBody.keyOrClass("Ckmt");
+  strokeBody.unitFloat("#Prc", 100.0);
+  strokeBody.keyOrClass("glwS");
+  strokeBody.raw("enum");
+  strokeBody.keyOrClass("IGSr");
+  strokeBody.keyOrClass("SrcE");
+
+  PsdBuilder shapeInfo;
+  shapeInfo.rawBytes(buildLfxBlock(strokeBody));
+  shapeInfo.rawBytes(MakeVectorMaskRectBlock(0.4, 0.4, 0.6, 0.6));
+  shapeInfo.rawBytes(MakeSolidColorBlock(20, 40, 60));
+  const auto shapePsd = BuildPsdWithLayers(
+      100, 100, 3, 8, 3,
+      {LayerSpec{.name = "GradStrokeChoke", .additionalInfo = shapeInfo.data()}});
+  auto shapeRes = ImportPsdToSvg(shapePsd);
+  ASSERT_TRUE(shapeRes.has_value()) << shapeRes.error();
+  EXPECT_THAT(shapeRes->svg, HasSubstr("x=\"34\" y=\"34\" width=\"32\" height=\"32\""));
+  EXPECT_THAT(shapeRes->svg, HasSubstr("operator=\"dilate\" radius=\"2\""));
+  EXPECT_THAT(shapeRes->svg, HasSubstr("operator=\"dilate\" radius=\"3\""));
+  VerifySvgRoundTrips(shapeRes->svg);
+}
+
+TEST(PsdImportTest, MovesTextCompositingOutsideEffectsAndFiltersMaskedGroupsAfterMasking) {
+  auto writeEffectHeader = [](PsdBuilder* b, std::string_view key, std::string_view classId,
+                              uint32_t itemCount) {
+    b->keyOrClass(key);
+    b->raw("Objc");
+    b->unicodeString("");
+    b->keyOrClass(classId);
+    b->u32(itemCount);
+  };
+  auto buildLfxBlock = [](const PsdBuilder& body) {
+    PsdBuilder lfx;
+    lfx.u32(0);
+    lfx.u32(16);
+    lfx.unicodeString("");
+    lfx.keyOrClass("Lefx");
+    lfx.rawBytes(body.data());
+    PsdBuilder info;
+    info.evenBlock("8BIM", "lfx2", lfx.data());
+    return info.data();
+  };
+
+  // 1. Half-opaque multiply text with outside Stroke keeps opacity/blend on the outer <g>.
+  PsdBuilder textBody;
+  textBody.u32(1);
+  writeEffectHeader(&textBody, "FrFX", "FrFX", 3);
+  textBody.keyOrClass("enab");
+  textBody.raw("bool");
+  textBody.u8(1);
+  textBody.keyOrClass("Sz  ");
+  textBody.unitFloat("#Pxl", 3.0);
+  textBody.keyOrClass("Styl");
+  textBody.raw("enum");
+  textBody.keyOrClass("FStl");
+  textBody.keyOrClass("OutF");
+  PsdBuilder textTd;
+  textTd.u32(16);
+  textTd.unicodeString("");
+  textTd.keyOrClass("TxLr");
+  textTd.u32(1);
+  textTd.keyOrClass("Txt ");
+  textTd.raw("TEXT");
+  textTd.unicodeString("Fx");
+  PsdBuilder tysh;
+  tysh.u16(1);
+  tysh.f64(1.0);
+  tysh.f64(0.0);
+  tysh.f64(0.0);
+  tysh.f64(1.0);
+  tysh.f64(10.0);
+  tysh.f64(40.0);
+  tysh.u16(50);
+  tysh.rawBytes(textTd.data());
+  PsdBuilder textInfo;
+  textInfo.rawBytes(buildLfxBlock(textBody));
+  textInfo.evenBlock("8BIM", "TySh", tysh.data());
+  LayerSpec styledText{
+      .name = "BlendFxText",
+      .blendMode = "mul ",
+      .opacity = 128,
+      .additionalInfo = textInfo.data(),
+  };
+
+  // 2. Masked groups (clip-path and Boolean) wrap the mask in a separate outer filtered <g>.
+  PsdBuilder dropBody;
+  dropBody.u32(1);
+  writeEffectHeader(&dropBody, "DrSh", "DrSh", 2);
+  dropBody.keyOrClass("enab");
+  dropBody.raw("bool");
+  dropBody.u8(1);
+  dropBody.keyOrClass("Dstn");
+  dropBody.unitFloat("#Pxl", 6.0);
+  const auto dropLfx = buildLfxBlock(dropBody);
+  const auto divStart = MakeSectionDividerBlock(1);
+  const auto divEnd = MakeSectionDividerBlock(3);
+
+  LayerSpec clipGroupEnd{.name = "</Layer group>", .additionalInfo = divEnd};
+  LayerSpec clipGroupChild{.name = "Child1", .additionalInfo = MakeSolidColorBlock(255, 0, 0)};
+  LayerSpec clipGroupStart{.name = "ClipFxGroup"};
+  clipGroupStart.additionalInfo.insert(clipGroupStart.additionalInfo.end(), divStart.begin(),
+                                       divStart.end());
+  clipGroupStart.additionalInfo.insert(clipGroupStart.additionalInfo.end(), dropLfx.begin(),
+                                       dropLfx.end());
+  const auto rectVmsk = MakeVectorMaskRectBlock(0.1, 0.1, 0.5, 0.5);
+  clipGroupStart.additionalInfo.insert(clipGroupStart.additionalInfo.end(), rectVmsk.begin(),
+                                       rectVmsk.end());
+
+  auto writeRectSubpath = [](PsdBuilder* b, uint16_t op, double l, double t, double r, double bt) {
+    auto writeFixed = [](PsdBuilder* out, double v) {
+      out->i32(static_cast<int32_t>(std::llround(v * 16777216.0)));
+    };
+    b->u16(0);
+    b->u16(4);
+    b->u16(op);
+    for (int i = 0; i < 20; ++i) {
+      b->u8(0);
+    }
+    const std::array<std::pair<double, double>, 4> pts = {{{l, t}, {r, t}, {r, bt}, {l, bt}}};
+    for (const auto& [x, y] : pts) {
+      b->u16(2);
+      for (int k = 0; k < 3; ++k) {
+        writeFixed(b, y);
+        writeFixed(b, x);
+      }
+    }
+  };
+  PsdBuilder boolVmsk;
+  boolVmsk.u32(3);
+  boolVmsk.u32(0);
+  writeRectSubpath(&boolVmsk, 1, 0.1, 0.1, 0.6, 0.6);
+  writeRectSubpath(&boolVmsk, 1, 0.3, 0.3, 0.8, 0.8);
+  PsdBuilder boolInfo;
+  boolInfo.evenBlock("8BIM", "vmsk", boolVmsk.data());
+
+  LayerSpec boolGroupEnd{.name = "</Layer group>", .additionalInfo = divEnd};
+  LayerSpec boolGroupChild{.name = "Child2", .additionalInfo = MakeSolidColorBlock(0, 0, 255)};
+  LayerSpec boolGroupStart{.name = "BoolFxGroup"};
+  boolGroupStart.additionalInfo.insert(boolGroupStart.additionalInfo.end(), divStart.begin(),
+                                       divStart.end());
+  boolGroupStart.additionalInfo.insert(boolGroupStart.additionalInfo.end(), dropLfx.begin(),
+                                       dropLfx.end());
+  boolGroupStart.additionalInfo.insert(boolGroupStart.additionalInfo.end(), boolInfo.data().begin(),
+                                       boolInfo.data().end());
+
+  const auto psd = BuildPsdWithLayers(100, 100, 3, 8, 3,
+                                      {styledText, clipGroupEnd, clipGroupChild, clipGroupStart,
+                                       boolGroupEnd, boolGroupChild, boolGroupStart});
+  auto res = ImportPsdToSvg(psd);
+  ASSERT_TRUE(res.has_value()) << res.error();
+  EXPECT_THAT(res->svg, HasSubstr("<g opacity=\"0.502\" style=\"mix-blend-mode: multiply\" "
+                                  "filter=\"url(#filter-1)\"><text"));
+  EXPECT_THAT(res->svg,
+              HasSubstr("id=\"ClipFxGroup\" data-name=\"ClipFxGroup\" style=\"isolation: isolate\" "
+                        "filter=\"url(#filter-2)\">\n    <g clip-path=\"url(#vmask-"));
+  EXPECT_THAT(res->svg,
+              HasSubstr("id=\"BoolFxGroup\" data-name=\"BoolFxGroup\" style=\"isolation: isolate\" "
+                        "filter=\"url(#filter-4)\">\n    <g mask=\"url(#bool-"));
   VerifySvgRoundTrips(res->svg);
 }
 

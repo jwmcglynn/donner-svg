@@ -47,6 +47,7 @@
 #include "donner/editor/DragCoalesce.h"
 #include "donner/editor/EditorDockLayout.h"
 #include "donner/editor/EditorFrameScheduling.h"
+#include "donner/editor/EditorImportDispatch.h"
 #include "donner/editor/EditorParseOptions.h"
 #include "donner/editor/EditorSampleCatalog.h"
 #include "donner/editor/EditorShellInternal.h"
@@ -983,8 +984,16 @@ EditorShell::EditorShell(gui::EditorWindow& window, EditorShellOptions options)
   installCatalogFonts();
   initializeFontPreviewCache();
   std::optional<std::string> initialSource = options_.initialSource;
+  bool initialAdoptsSaveTarget = true;
+  std::vector<std::string> initialImportWarnings;
   if (!initialSource.has_value() && !options_.svgPath.empty()) {
-    initialSource = LoadFile(options_.svgPath);
+    if (auto bytes = LoadBinaryFile(options_.svgPath, EditorImportDispatch::kMaxImportInputBytes)) {
+      if (auto imported = DefaultEditorImportDispatch().importBytes(*bytes, options_.svgPath)) {
+        initialSource = std::move(imported->svg);
+        initialAdoptsSaveTarget = imported->adoptsSaveTarget;
+        initialImportWarnings = std::move(imported->warnings);
+      }
+    }
   }
   if (!initialSource.has_value()) {
     return;
@@ -1007,7 +1016,12 @@ EditorShell::EditorShell(gui::EditorWindow& window, EditorShellOptions options)
   shapeClipboard_ = std::make_unique<ImGuiClipboard>();
   configureSourceAutocomplete();
   configureEditorFonts();
-  assignInitialFilePathIfAllowed();
+  if (initialAdoptsSaveTarget) {
+    assignInitialFilePathIfAllowed();
+  }
+  if (!initialImportWarnings.empty()) {
+    app_.setFileWarning(FormatImportWarningsSummary(initialImportWarnings));
+  }
   app_.setCleanSourceText(textEditor_.getText());
   renderCoordinator_.refreshSelectionBoundsCache(app_);
   if (app_.hasDocument()) {
@@ -2631,6 +2645,14 @@ void EditorShell::renderSamplePicker(const ImVec2& paneOrigin, const ImVec2& con
   }
 }
 
+namespace {
+
+bool RequestedOpenOrImport(const MenuBarActions& actions) {
+  return actions.openFile || actions.importFile;
+}
+
+}  // namespace
+
 void EditorShell::applyMenuActions(const MenuBarActions& menuActions) {
   const bool sourcePaneFocused =
       !adaptiveUiLayout_.compactTouch() && sourcePaneVisible_ && textEditor_.isFocused();
@@ -2642,7 +2664,8 @@ void EditorShell::applyMenuActions(const MenuBarActions& menuActions) {
     cancelPendingSampleLoad();
     requestNewDocument();
   }
-  if (ShouldRequestFileAction(options_.allowFileSystemActions, menuActions.openFile)) {
+  if (ShouldRequestFileAction(options_.allowFileSystemActions,
+                              RequestedOpenOrImport(menuActions))) {
     cancelSampleThumbnailGeneration();
     cancelPendingSampleLoad();
     dialogPresenter_.requestOpenFile(app_.currentFilePath());
@@ -3827,6 +3850,11 @@ void EditorShell::renderMenuBarAndDialogs(bool compactUi) {
   }
   applyMenuActions(menuActions);
 
+  if (std::vector<std::string> droppedPaths = inputBridge_.takeDroppedPaths();
+      options_.allowFileSystemActions && !droppedPaths.empty()) {
+    openChosenFileUnlessUnsaved(
+        {.name = std::move(droppedPaths.front()), .browserSource = std::nullopt});
+  }
   serviceNativeDialogs();
   dialogPresenter_.render(
       [this](std::string_view path, std::string* error) {

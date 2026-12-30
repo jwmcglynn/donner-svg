@@ -49,6 +49,7 @@
 #include "donner/editor/DragCoalesce.h"
 #include "donner/editor/EditorDockLayout.h"
 #include "donner/editor/EditorFrameScheduling.h"
+#include "donner/editor/EditorImportDispatch.h"
 #include "donner/editor/EditorParseOptions.h"
 #include "donner/editor/EditorSampleCatalog.h"
 #include "donner/editor/EditorShellInternal.h"
@@ -300,12 +301,30 @@ bool EditorShell::tryOpenPath(std::string_view path, std::string* error) {
     return false;
   }
   cancelPendingSampleLoad();
-  auto contents = LoadFile(std::string(path));
+  bool tooLarge = false;
+  auto contents =
+      LoadBinaryFile(std::string(path), EditorImportDispatch::kMaxImportInputBytes, &tooLarge);
   if (!contents.has_value()) {
-    *error = "Could not open file.";
+    *error = tooLarge ? "File exceeds the 64 MiB limit." : "Could not open file.";
     return false;
   }
-  return tryLoadSource(*contents, std::string(path), error);
+  auto imported = DefaultEditorImportDispatch().importBytes(*contents, path);
+  if (!imported.has_value()) {
+    *error = imported.error().message;
+    return false;
+  }
+  std::optional<std::string> saveTarget =
+      imported->adoptsSaveTarget ? std::make_optional(std::string(path)) : std::nullopt;
+  if (!tryLoadSource(imported->svg, std::move(saveTarget), error)) {
+    return false;
+  }
+  if (!imported->adoptsSaveTarget) {
+    activeSampleId_.clear();
+  }
+  if (!imported->warnings.empty()) {
+    app_.setFileWarning(FormatImportWarningsSummary(imported->warnings));
+  }
+  return true;
 }
 
 bool EditorShell::tryLoadSource(std::string_view source, std::optional<std::string> path,
@@ -314,6 +333,7 @@ bool EditorShell::tryLoadSource(std::string_view source, std::optional<std::stri
     *error = "Failed to parse SVG.";
     return false;
   }
+  app_.clearFileWarning();
 
   stopSessionRecording(std::chrono::steady_clock::now());
   ++documentSessionId_;

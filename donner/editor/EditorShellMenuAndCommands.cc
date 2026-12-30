@@ -779,6 +779,39 @@ std::optional<std::string> LoadFile(const std::string& filename) {
   return result;
 }
 
+std::optional<std::vector<uint8_t>> LoadBinaryFile(const std::string& filename, size_t maxBytes,
+                                                   bool* tooLarge) {
+  if (tooLarge != nullptr) {
+    *tooLarge = false;
+  }
+  std::ifstream file(filename, std::ios::binary);
+  if (!file) {
+    return std::nullopt;
+  }
+
+  file.seekg(0, std::ios::end);
+  const std::streamsize length = file.tellg();
+  if (length < 0) {
+    return std::nullopt;
+  }
+  if (static_cast<uint64_t>(length) > maxBytes) {
+    if (tooLarge != nullptr) {
+      *tooLarge = true;
+    }
+    return std::nullopt;
+  }
+
+  std::vector<uint8_t> result(static_cast<size_t>(length));
+  if (length > 0) {
+    file.seekg(0, std::ios::beg);
+    file.read(reinterpret_cast<char*>(result.data()), length);
+    if (file.bad() || file.gcount() != length) {
+      return std::nullopt;
+    }
+  }
+  return result;
+}
+
 std::size_t FirstSourceContentOffset(std::string_view source, std::size_t lineStart) {
   std::size_t offset = std::min(lineStart, source.size());
   while (offset < source.size() && source[offset] != '\n' && source[offset] != '\r' &&
