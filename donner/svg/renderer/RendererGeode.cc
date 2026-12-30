@@ -10269,9 +10269,55 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
     }
   }
 
+  geode::LinearGradientParams buildInlineLinearGradient(
+      const InlineGradient& gradient, const std::vector<geode::LinearGradientParams::Stop>& stops,
+      bool linearLight) {
+    geode::LinearGradientParams params;
+    params.startGrad = gradient.start;
+    params.endGrad = gradient.end;
+    params.gradientFromPath = Transform2d();
+    params.spreadMode = toGeoSpreadMode(gradient.spreadMethod);
+    params.linearLight = linearLight;
+    params.stops = std::span<const geode::LinearGradientParams::Stop>(stops);
+    UseFiniteVectorForOneStop(params);
+    return params;
+  }
+
+  std::optional<ResolvedRadialGradient> buildInlineRadialGradient(
+      const InlineGradient& gradient, float opacity,
+      const std::vector<geode::LinearGradientParams::Stop>& stops, bool linearLight) {
+    if (!std::isfinite(gradient.radius) || !std::isfinite(gradient.focalRadius) ||
+        gradient.radius < 0.0 || gradient.focalRadius < 0.0) {
+      return std::nullopt;
+    }
+    if (radialCirclesCoincide(gradient.start, gradient.radius, gradient.focal,
+                              gradient.focalRadius)) {
+      return std::nullopt;
+    }
+    ResolvedRadialGradient radial;
+    if (gradient.radius <= 1e-9) {
+      const GradientStop& last = gradient.stops.back();
+      radial.solidFallback = last.color.resolve(paint.currentColor, last.opacity * opacity);
+      return radial;
+    }
+    geode::RadialGradientParams params;
+    params.center = gradient.start;
+    params.focalCenter = gradient.focal;
+    params.radius = gradient.radius;
+    params.focalRadius = gradient.focalRadius;
+    params.gradientFromPath = Transform2d();
+    params.spreadMode = toGeoSpreadMode(gradient.spreadMethod);
+    params.linearLight = linearLight;
+    params.stops = std::span<const geode::RadialGradientParams::Stop>(stops);
+    UseFiniteVectorForOneStop(params);
+    radial.gradient = params;
+    return radial;
+  }
+
   void resolveInlineGradient(const InlineGradient& gradient, const Path& drawPath, float opacity,
                              std::vector<geode::LinearGradientParams::Stop>& stops,
                              GradientStopCharge& charge, ResolvedGradientPaint& out) {
+    (void)drawPath;
     out = ResolvedGradientPaint{};
     out.resolved = true;
     if (drawBudget->rejected() || geometryBudget->rejected()) {
@@ -10286,45 +10332,10 @@ struct RendererGeode::Impl : public geode::GeometryDebugSink,
                                opacity, stops, charge);
     const bool linearLight = gradient.colorInterpolation == ColorInterpolation::LinearRGB;
     if (gradient.type == InlineGradient::Type::Linear) {
-      geode::LinearGradientParams params;
-      params.startGrad = gradient.start;
-      params.endGrad = gradient.end;
-      params.gradientFromPath = Transform2d();
-      params.spreadMode = toGeoSpreadMode(gradient.spreadMethod);
-      params.linearLight = linearLight;
-      params.stops = std::span<const geode::LinearGradientParams::Stop>(stops);
-      UseFiniteVectorForOneStop(params);
-      out.linear = params;
+      out.linear = buildInlineLinearGradient(gradient, stops, linearLight);
       return;
     }
-    if (!std::isfinite(gradient.radius) || !std::isfinite(gradient.focalRadius) ||
-        gradient.radius < 0.0 || gradient.focalRadius < 0.0) {
-      return;
-    }
-    if (radialCirclesCoincide(gradient.start, gradient.radius, gradient.focal,
-                              gradient.focalRadius)) {
-      return;
-    }
-    ResolvedRadialGradient radial;
-    if (gradient.radius <= 1e-9) {
-      const GradientStop& last = gradient.stops.back();
-      radial.solidFallback = last.color.resolve(paint.currentColor, last.opacity * opacity);
-      out.radial = radial;
-      return;
-    }
-    geode::RadialGradientParams params;
-    params.center = gradient.start;
-    params.focalCenter = gradient.focal;
-    params.radius = gradient.radius;
-    params.focalRadius = gradient.focalRadius;
-    params.gradientFromPath = Transform2d();
-    params.spreadMode = toGeoSpreadMode(gradient.spreadMethod);
-    params.linearLight = linearLight;
-    params.stops = std::span<const geode::RadialGradientParams::Stop>(stops);
-    UseFiniteVectorForOneStop(params);
-    radial.gradient = params;
-    out.radial = radial;
-    (void)drawPath;
+    out.radial = buildInlineRadialGradient(gradient, opacity, stops, linearLight);
   }
 
   /// Resolves the fill batch's gradient into \p out, charging its stops, so the batch can carry it
