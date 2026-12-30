@@ -1,8 +1,11 @@
 #include "donner/editor/SourceSync.h"
 
 #include <algorithm>
+#include <cstddef>
+#include <cstdint>
 #include <limits>
 #include <optional>
+#include <ranges>
 #include <string>
 #include <utility>
 #include <vector>
@@ -11,10 +14,10 @@
 #include "donner/base/ParseResult.h"
 #include "donner/base/ParseWarningSink.h"
 #include "donner/base/xml/XMLParser.h"
-#include "donner/editor/AttributeWriteback.h"
 #include "donner/editor/EditorCommand.h"
 #include "donner/editor/EditorParseOptions.h"
 #include "donner/svg/parser/SVGParser.h"
+#include "donner/svg/source/SourceView.h"
 
 namespace donner::editor {
 
@@ -26,32 +29,38 @@ struct SourceTextEdit {
   std::string_view replacement;
 };
 
-struct StructuredApplyResult {
-  bool applied = false;
-  bool refusedAtLimit = false;
-  bool needsDocumentReplace = false;
-  bool recoveryBlocked = false;
-  bool preserveUndoOnRecovery = false;
+/// What the document did with an edit of the source pane.
+enum class PaneEditOutcome {
+  Taken,           ///< The pane text of the document has the edit, maybe as a draft.
+  RefusedAtLimit,  ///< A limit of the document refused the edit.
+  Locked,          ///< This thread reads the document, so it cannot change now.
 };
 
 struct SelectionRemapTarget {
   svg::SVGElement element;
-  AttributeWritebackTarget writebackTarget;
+  std::optional<std::size_t> paneOpeningOffset;
+  std::optional<std::string> elementId;
+  xml::XMLQualifiedName tagName;
 };
 
 std::vector<SelectionRemapTarget> CaptureSelectionRemapTargets(const EditorApp& app) {
   std::vector<SelectionRemapTarget> targets;
+  if (!app.hasDocument() || !app.document().hasSourceView()) {
+    return targets;
+  }
+  const svg::source::SourceView& view = app.document().sourceView();
   targets.reserve(app.selectedElements().size());
   for (const svg::SVGElement& element : app.selectedElements()) {
-    if (std::optional<AttributeWritebackTarget> target = captureAttributeWritebackTarget(element);
-        target.has_value()) {
-      targets.push_back(SelectionRemapTarget{
-          .element = element,
-          .writebackTarget = std::move(*target),
-      });
+    SelectionRemapTarget target{.element = element, .tagName = element.tagName()};
+    if (const RcString id = element.id(); !id.empty()) {
+      target.elementId = std::string(id.str());
     }
+    if (const std::optional<SourceRange> open = view.openingTagRange(element);
+        open.has_value() && open->start.offset.has_value()) {
+      target.paneOpeningOffset = view.documentToPaneOffset(*open->start.offset);
+    }
+    targets.push_back(std::move(target));
   }
-
   return targets;
 }
 
@@ -77,20 +86,19 @@ bool DocumentContainsElement(svg::SVGDocument& document, const svg::SVGElement& 
 }
 
 std::optional<svg::SVGElement> ResolveSelectionTargetById(svg::SVGDocument& document,
-                                                          const AttributeWritebackTarget& target) {
+                                                          const SelectionRemapTarget& target) {
   return document.withReadAccess(
       [&document, &target](svg::DocumentReadAccess&) -> std::optional<svg::SVGElement> {
-        if (!target.elementId.has_value() || target.elementPath.empty()) {
+        if (!target.elementId.has_value()) {
           return std::nullopt;
         }
 
-        const auto targetTagName = target.elementPath.back().qualifiedName;
         std::vector<svg::SVGElement> stack;
         stack.push_back(document.svgElement());
         while (!stack.empty()) {
           svg::SVGElement current = stack.back();
           stack.pop_back();
-          if (current.tagName() == targetTagName && current.id() == *target.elementId) {
+          if (current.tagName() == target.tagName && current.id() == *target.elementId) {
             return current;
           }
 
@@ -120,10 +128,10 @@ void RemapSelectionAfterStructuredSourceEdit(EditorApp& app,
     }
 
     std::optional<svg::SVGElement> element;
-    if (target.writebackTarget.elementId.has_value()) {
-      element = ResolveSelectionTargetById(document, target.writebackTarget);
-    } else {
-      element = resolveAttributeWritebackTarget(document, target.writebackTarget);
+    if (target.elementId.has_value()) {
+      element = ResolveSelectionTargetById(document, target);
+    } else if (target.paneOpeningOffset.has_value() && app.document().hasSourceView()) {
+      element = app.document().sourceView().elementAtPaneOpeningOffset(*target.paneOpeningOffset);
     }
 
     if (element.has_value()) {
@@ -161,191 +169,75 @@ std::optional<SourceTextEdit> BuildSingleSourceTextEdit(std::string_view oldSour
   };
 }
 
-std::optional<std::string> ApplySourceTextEdit(std::string_view source,
-                                               const SourceEditIntent& intent) {
-  if (intent.offset > source.size() || intent.removedLength > source.size() - intent.offset) {
-    return std::nullopt;
-  }
-
-  std::string result(source);
-  result.replace(intent.offset, intent.removedLength, intent.replacement);
-  return result;
-}
-
-/// Default editor recovery must not broaden a source document's recorded parser policy or limits.
-bool CanRecoverWithEditorParser(const std::optional<xml::XMLParser::Options>& sourceOptions) {
-  const auto editorOptions = EditorParseOptions();
-  xml::XMLParser::Options expected;
-  expected.parseComments = true;
-  expected.parseCustomEntities = true;
-  expected.parseProcessingInstructions = true;
-  expected.maximumInputSize = editorOptions.maximumInputSize;
-  expected.maxElements = editorOptions.maximumTreeNodes;
-  expected.maxNestingDepth = static_cast<int>(std::min(
-      editorOptions.maximumTreeDepth, static_cast<std::size_t>(std::numeric_limits<int>::max())));
-  return sourceOptions == expected;
-}
-
-/// Record document recovery only when the editor can preserve the admitted source policy.
-StructuredApplyResult SourceEditRecoveryResult(svg::SVGDocument& document,
-                                               xml::ReparseScope scope) {
-  if (scope != xml::ReparseScope::Document) {
-    return StructuredApplyResult{.applied = true};
-  }
-  return document.withReadAccess([&](svg::DocumentReadAccess&) {
-    const auto sourceOptions = xml::XMLParser::SourceOptions(document.xmlDocument());
-    return StructuredApplyResult{.applied = true,
-                                 .needsDocumentReplace = true,
-                                 .recoveryBlocked = !CanRecoverWithEditorParser(sourceOptions),
-                                 .preserveUndoOnRecovery = true};
-  });
-}
-
-/// Keep the last valid projection when a default editor parse would broaden the original policy.
-bool QueueEditorSourceRecovery(EditorApp& app, std::string_view source, bool preserveUndo = true) {
-  if (app.hasDocument() && !app.document().usesEditorParserForSourceRecovery()) {
-    return false;
-  }
-  if (app.hasDocument() && !app.document().document().withReadAccess([&](svg::DocumentReadAccess&) {
-        return CanRecoverWithEditorParser(
-            xml::XMLParser::SourceOptions(app.document().document().xmlDocument()));
-      })) {
-    return false;
-  }
-  auto command = EditorCommand::ReplaceDocumentCommand(std::string(source), preserveUndo);
-  if (app.hasDocument()) {
-    command.sourceRecoveryState = app.document().sourceRecoveryState();
-    if (!command.sourceRecoveryState) {
-      return false;
-    }
-  }
-  app.applyMutation(std::move(command));
-  return true;
-}
-
-StructuredApplyResult TryApplyStructuredSourceEdit(EditorApp& app, std::string_view previousSource,
-                                                   const SourceTextEdit& edit) {
-  if (!app.structuredEditingEnabled() || !app.hasDocument()) {
-    return {};
-  }
-
+/// Make one edit of the pane text in the document.
+///
+/// @param app Active editor document owner.
+/// @param edit Edit of the pane text of the document.
+/// @param whileTyping Whether other drafts and a read of the whole text wait for a pause.
+PaneEditOutcome ApplyPaneEdit(EditorApp& app, const SourceTextEdit& edit, bool whileTyping) {
   const std::vector<SelectionRemapTarget> selectionTargets = CaptureSelectionRemapTargets(app);
-
-  svg::SVGDocument& document = app.document().document();
-  if (!document.hasSourceStore() || document.source() != previousSource) {
-    return {};
-  }
-
-  xml::ApplySourceEditResult result = app.document().applySourceEdit(xml::XMLEditIntent{
-      .range = SourceRange{FileOffset::Offset(edit.offset),
-                           FileOffset::Offset(edit.offset + edit.removedLength)},
-      .replacement = edit.replacement,
-      .sourceVersion = document.sourceVersion(),
+  const std::uint64_t versionBefore = app.document().sourceVersion();
+  const xml::ApplySourceEditResult result = app.document().applySourceEdit(svg::source::SourceEdit{
+      .start = edit.offset,
+      .end = edit.offset + edit.removedLength,
+      .replacement = std::string(edit.replacement),
+      .deferDraftRetry = whileTyping,
   });
-
-  if (!result.applied) {
-    return StructuredApplyResult{.refusedAtLimit = result.limitExceeded};
-  }
-
-  if (!result.diagnostic.has_value()) {
+  // INVARIANT: Look at the version too. An edit that stays a draft can let the document accept
+  // another draft, which can replace the selected elements.
+  if (result.applied || app.document().sourceVersion() != versionBefore) {
     RemapSelectionAfterStructuredSourceEdit(app, selectionTargets);
   }
-
-  return SourceEditRecoveryResult(document, result.scope);
+  if (result.applied) {
+    return PaneEditOutcome::Taken;
+  }
+  if (result.limitExceeded) {
+    return PaneEditOutcome::RefusedAtLimit;
+  }
+  return app.document().lastSourceEditKeptAsDraft() ? PaneEditOutcome::Taken
+                                                    : PaneEditOutcome::Locked;
 }
 
-/// Append a structural fingerprint of \p element to \p out: a pre-order
-/// `tag#id(children)` string. It is intentionally robust to formatting,
-/// whitespace, and attribute *values* but sensitive to element
-/// insert/delete/reorder/rename - exactly the desync an ambiguous whole-text
-/// diff can introduce when it misclassifies a structural change as an attribute
-/// edit.
-void AppendStructuralFingerprint(const svg::SVGElement& element, std::string* out) {
-  out->append(std::string(std::string_view(element.tagName().name)));
-  out->push_back('#');
-  if (std::optional<RcString> id = element.getAttribute(xml::XMLQualifiedNameRef("id"));
-      id.has_value()) {
-    out->append(id->str());
+/// Change the pane text of the document to \p newSource with one edit. Without a document, open
+/// the text.
+PaneEditOutcome ApplyPaneText(EditorApp& app, std::string_view newSource, bool whileTyping) {
+  if (!app.hasDocument() || !app.document().hasSourceView()) {
+    app.applyMutation(EditorCommand::ReplaceDocumentCommand(std::string(newSource)));
+    return PaneEditOutcome::Taken;
   }
-  out->push_back('(');
-  for (std::optional<svg::SVGElement> child = element.firstChild(); child.has_value();
-       child = child->nextSibling()) {
-    AppendStructuralFingerprint(*child, out);
+  if (app.document().sourceView().hasLimitError()) {
+    app.document().discardRefusedEditDiagnostic();
   }
-  out->push_back(')');
-}
-
-std::string StructuralFingerprint(const svg::SVGElement& root) {
-  std::string fingerprint;
-  AppendStructuralFingerprint(root, &fingerprint);
-  return fingerprint;
-}
-
-/// Validate ambiguous whole-text changes only under the admitted editor parser policy.
-/// Well-formed bytes may still leave stale tree shape or an unreconciled source span.
-void ReconcileWholeTextSource(EditorApp& app, std::string_view newSource) {
-  if (!app.document().usesEditorParserForSourceRecovery()) {
-    return;
-  }
-  if (!app.document().document().withReadAccess([&](svg::DocumentReadAccess&) {
-        return CanRecoverWithEditorParser(
-            xml::XMLParser::SourceOptions(app.document().document().xmlDocument()));
-      })) {
-    return;
-  }
-  ParseWarningSink warningSink;
-  ParseResult<svg::SVGDocument> freshParse =
-      svg::parser::SVGParser::ParseSVG(newSource, warningSink, EditorParseOptions());
-  if (freshParse.hasResult()) {
-    const bool treeStale = app.document().document().xmlDocument().sourceDiagnostic().has_value() ||
-                           StructuralFingerprint(app.document().document().svgElement()) !=
-                               StructuralFingerprint(freshParse.result().svgElement());
-    if (treeStale) {
-      // A remount here is reconciliation for an ordinary keystroke, not a document load, so it
-      // keeps the undo timeline the same way the writeback reparse below does.
-      (void)QueueEditorSourceRecovery(app, newSource, /*preserveUndo=*/true);
-    }
-  }
-}
-
-/// Apply a whole-text change as one edit. The caller handles a result that is not applied.
-StructuredApplyResult TryApplyStructuredSourceChange(EditorApp& app,
-                                                     std::string_view previousSource,
-                                                     std::string_view newSource) {
-  std::optional<SourceTextEdit> edit = BuildSingleSourceTextEdit(previousSource, newSource);
-  if (!edit.has_value()) {
-    return {};
-  }
-
-  const StructuredApplyResult result = TryApplyStructuredSourceEdit(app, previousSource, *edit);
-  if (!result.applied || result.recoveryBlocked ||
-      (result.needsDocumentReplace && !app.document().usesEditorParserForSourceRecovery())) {
-    return result;
-  }
-  if (result.needsDocumentReplace || app.document().document().source() != newSource) {
-    (void)QueueEditorSourceRecovery(app, newSource, result.preserveUndoOnRecovery);
-    return result;
-  }
-
-  ReconcileWholeTextSource(app, newSource);
-  return result;
+  const std::string pane = app.document().paneText();
+  const std::optional<SourceTextEdit> edit = BuildSingleSourceTextEdit(pane, newSource);
+  return edit.has_value() ? ApplyPaneEdit(app, *edit, whileTyping) : PaneEditOutcome::Taken;
 }
 
 }  // namespace
 
-void QueueSourceWritebackReparse(EditorApp& app, std::string_view newSource,
-                                 std::string* previousSourceText,
-                                 std::optional<std::string>* lastWritebackSourceText) {
+void ApplySourceWriteback(EditorApp& app, std::string_view newSource,
+                          std::string* previousSourceText,
+                          std::optional<std::string>* lastWritebackSourceText) {
   *previousSourceText = std::string(newSource);
   *lastWritebackSourceText = *previousSourceText;
+  (void)ApplyPaneText(app, newSource, /*whileTyping=*/false);
+}
 
-  app.applyMutation(
-      EditorCommand::ReplaceDocumentCommand(*previousSourceText, /*preserveUndoOnReparse=*/true));
+bool RetryDeferredDrafts(EditorApp& app) {
+  if (!app.hasDocument() || !app.document().hasSourceView() ||
+      !app.document().sourceView().hasDeferredDraftRetry()) {
+    return false;
+  }
+  const std::vector<SelectionRemapTarget> selectionTargets = CaptureSelectionRemapTargets(app);
+  if (app.document().retryDrafts()) {
+    RemapSelectionAfterStructuredSourceEdit(app, selectionTargets);
+  }
+  return true;
 }
 
 DispatchSourceTextChangeResult DispatchSourceTextChange(
     EditorApp& app, std::string_view newSource, std::string* previousSourceText,
-    std::optional<std::string>* lastWritebackSourceText) {
+    std::optional<std::string>* lastWritebackSourceText, bool whileTyping) {
   if (lastWritebackSourceText->has_value() && newSource == **lastWritebackSourceText) {
     *previousSourceText = std::string(newSource);
     lastWritebackSourceText->reset();
@@ -360,14 +252,12 @@ DispatchSourceTextChangeResult DispatchSourceTextChange(
   }
 
   lastWritebackSourceText->reset();
-  const StructuredApplyResult result =
-      TryApplyStructuredSourceChange(app, *previousSourceText, newSource);
-  if (result.refusedAtLimit) {
-    return DispatchSourceTextChangeResult{.refusedAtLimit = true};
-  }
-
-  if (!result.applied) {
-    (void)QueueEditorSourceRecovery(app, newSource);
+  const PaneEditOutcome outcome = ApplyPaneText(app, newSource, whileTyping);
+  if (outcome != PaneEditOutcome::Taken) {
+    // INVARIANT: Keep the old baseline. The next change then differs from it and brings this text
+    // too.
+    return DispatchSourceTextChangeResult{.refusedAtLimit =
+                                              outcome == PaneEditOutcome::RefusedAtLimit};
   }
 
   *previousSourceText = std::string(newSource);
@@ -377,78 +267,57 @@ DispatchSourceTextChangeResult DispatchSourceTextChange(
   };
 }
 
-/// Apply all of a batch as one edit after a limit refused one of its edits. The result of the batch
-/// can fit although a step of it does not.
+namespace {
+
+/// Apply the edit intents to the document one by one, and then what is left of the change to
+/// \p newSource as one edit.
 ///
 /// @param app Active editor document owner.
-/// @param newSource Source text after the batch.
-/// @param workingSource Source of the document. Set to \p newSource unless the edit is refused.
-/// @return False if a limit refuses this edit too.
-bool ApplyRefusedBatchAsOneEdit(EditorApp& app, std::string_view newSource,
-                                std::string* workingSource) {
-  const std::optional<SourceTextEdit> edit = BuildSingleSourceTextEdit(*workingSource, newSource);
-  if (!edit.has_value()) {
-    app.document().discardRefusedEditDiagnostic();
-    return true;
+/// @param intents Edits of the pane text, each of the text after the ones before.
+/// @param newSource Pane text after the batch.
+/// @param whileTyping Whether other drafts and a read of the whole text wait for a pause.
+/// @param workingSource Pane text of the document. Gets the edits that it took.
+PaneEditOutcome ApplySourceIntentBatch(EditorApp& app, std::span<const SourceEditIntent> intents,
+                                       std::string_view newSource, bool whileTyping,
+                                       std::string* workingSource) {
+  if (!app.document().hasSourceView() || app.document().paneText() != *workingSource) {
+    return ApplyPaneText(app, newSource, whileTyping);
   }
-  const StructuredApplyResult result = TryApplyStructuredSourceEdit(app, *workingSource, *edit);
-  if (result.refusedAtLimit) {
-    return false;
-  }
-  if (!result.recoveryBlocked && (!result.applied || result.needsDocumentReplace)) {
-    (void)QueueEditorSourceRecovery(app, newSource, result.preserveUndoOnRecovery);
-  }
-  *workingSource = std::string(newSource);
-  return true;
-}
-
-/// Each source batch requests at most one full recovery; a blocked policy keeps its raw edits.
-///
-/// @return False if a limit refused the batch. \p workingSource is then the source of the document.
-bool ApplySourceIntentBatch(EditorApp& app, const std::vector<SourceEditIntent>& intents,
-                            std::string_view newSource, std::string* workingSource) {
+  // INVARIANT: The edits of a batch reach the document together. Only the text after the last one
+  // counts, so nothing reads the whole text for one in between.
+  const bool isBatch = intents.size() > 1;
   for (const SourceEditIntent& intent : intents) {
-    std::optional<std::string> nextSource = ApplySourceTextEdit(*workingSource, intent);
-    if (!nextSource.has_value()) {
-      (void)QueueEditorSourceRecovery(app, newSource);
-      *workingSource = std::string(newSource);
-      return true;
+    if (intent.offset > workingSource->size() ||
+        intent.removedLength > workingSource->size() - intent.offset) {
+      break;
     }
-
     const SourceTextEdit edit{
         .offset = intent.offset,
         .removedLength = intent.removedLength,
         .replacement = intent.replacement,
     };
-    const StructuredApplyResult result = TryApplyStructuredSourceEdit(app, *workingSource, edit);
-    if (result.refusedAtLimit) {
-      return intents.size() > 1 && ApplyRefusedBatchAsOneEdit(app, newSource, workingSource);
+    const PaneEditOutcome outcome = ApplyPaneEdit(app, edit, whileTyping || isBatch);
+    if (outcome == PaneEditOutcome::RefusedAtLimit && isBatch) {
+      break;
     }
-    if (result.recoveryBlocked ||
-        (result.needsDocumentReplace && !app.document().usesEditorParserForSourceRecovery())) {
-      *workingSource = std::move(*nextSource);
-      continue;
+    if (outcome != PaneEditOutcome::Taken) {
+      return outcome;
     }
-    if (!result.applied || result.needsDocumentReplace) {
-      (void)QueueEditorSourceRecovery(app, newSource, result.preserveUndoOnRecovery);
-      *workingSource = std::string(newSource);
-      return true;
-    }
-
-    if (app.document().document().source() != *nextSource) {
-      (void)QueueEditorSourceRecovery(app, newSource);
-      *workingSource = std::string(newSource);
-      return true;
-    }
-
-    *workingSource = std::move(*nextSource);
+    workingSource->replace(intent.offset, intent.removedLength, intent.replacement);
   }
-  return true;
+  const PaneEditOutcome outcome = ApplyPaneText(app, newSource, whileTyping);
+  if (!whileTyping) {
+    (void)RetryDeferredDrafts(app);
+  }
+  return outcome;
 }
+
+}  // namespace
 
 DispatchSourceTextChangeResult DispatchSourceEditIntents(
     EditorApp& app, const std::vector<SourceEditIntent>& intents, std::string_view newSource,
-    std::string* previousSourceText, std::optional<std::string>* lastWritebackSourceText) {
+    std::string* previousSourceText, std::optional<std::string>* lastWritebackSourceText,
+    bool whileTyping) {
   if (lastWritebackSourceText->has_value() && newSource == **lastWritebackSourceText) {
     *previousSourceText = std::string(newSource);
     lastWritebackSourceText->reset();
@@ -463,22 +332,21 @@ DispatchSourceTextChangeResult DispatchSourceEditIntents(
   }
 
   if (intents.empty()) {
-    return DispatchSourceTextChange(app, newSource, previousSourceText, lastWritebackSourceText);
+    return DispatchSourceTextChange(app, newSource, previousSourceText, lastWritebackSourceText,
+                                    whileTyping);
   }
 
   std::string workingSource = *previousSourceText;
   lastWritebackSourceText->reset();
-  if (!ApplySourceIntentBatch(app, intents, newSource, &workingSource)) {
+  const PaneEditOutcome outcome =
+      ApplySourceIntentBatch(app, intents, newSource, whileTyping, &workingSource);
+  if (outcome != PaneEditOutcome::Taken) {
     const bool appliedEarlierIntents = workingSource != *previousSourceText;
     *previousSourceText = std::move(workingSource);
     return DispatchSourceTextChangeResult{
         .dispatchedMutation = appliedEarlierIntents,
-        .refusedAtLimit = true,
+        .refusedAtLimit = outcome == PaneEditOutcome::RefusedAtLimit,
     };
-  }
-
-  if (workingSource != newSource) {
-    (void)QueueEditorSourceRecovery(app, newSource);
   }
 
   *previousSourceText = std::string(newSource);
@@ -490,32 +358,27 @@ DispatchSourceTextChangeResult DispatchSourceEditIntents(
 
 namespace {
 
+/// Whether the document can take \p edit, whose range is in the pane's text.
 bool CanCommitDocumentSourceEdit(EditorApp& app, const SourceEditIntent& edit) {
-  if (!app.structuredEditingEnabled() || !app.hasDocument() ||
-      app.document().hasPendingMutations() || app.document().lastParseError()) {
+  if (!app.structuredEditingEnabled() || !app.hasDocument() || !app.document().hasSourceView() ||
+      app.document().hasPendingMutations()) {
     return false;
   }
-  if (!app.document().usesEditorParserForSourceRecovery()) {
+  const svg::source::SourceView& view = app.document().sourceView();
+  const std::size_t size = view.paneSize();
+  if (edit.offset > size || edit.removedLength > size - edit.offset || view.hasLimitError()) {
     return false;
   }
-  auto& document = app.document().document();
-  return document.withReadAccess([&](svg::DocumentReadAccess&) {
-    const auto size = document.source().size();
-    return edit.offset <= size && edit.removedLength <= size - edit.offset &&
-           CanRecoverWithEditorParser(xml::XMLParser::SourceOptions(document.xmlDocument()));
-  });
+  // INVARIANT: Refuse an edit of text that is not accepted. The document would keep the edit as
+  // unaccepted text too, instead of applying it.
+  const std::size_t start = view.paneToDocumentOffset(edit.offset);
+  const std::size_t end = view.paneToDocumentOffset(edit.offset + edit.removedLength);
+  return view.documentToPaneOffset(start) == edit.offset && end - start == edit.removedLength &&
+         !view.drafts().overlaps(start, end);
 }
 
 bool ProjectCommittedSource(EditorApp& app, const xml::ApplySourceEditResult& result,
                             const std::vector<SelectionRemapTarget>& beforeSelection) {
-  if (result.scope == xml::ReparseScope::Document) {
-    const auto source = std::string(app.document().document().source());
-    if (!QueueEditorSourceRecovery(app, source)) {
-      return false;
-    }
-    std::ignore = app.flushFrame();
-    return !app.document().hasPendingMutations() && !app.document().lastParseError();
-  }
   if (result.diagnostic) {
     return false;
   }
@@ -538,87 +401,105 @@ bool ValidateStructuredSourceEdits(EditorApp& app, std::span<const SourceEditInt
   return true;
 }
 
-void RollbackCommittedSource(EditorApp& app, std::string_view before) {
-  if (QueueEditorSourceRecovery(app, before)) {
-    std::ignore = app.flushFrame();
-  }
-}
-
 struct CommittedSourceStepResult {
   bool ok = false;
-  bool needsRollback = false;
-  xml::XMLSourceDelta delta;
+  /// Whether the pane text has the edit, also if the document did not accept it.
+  bool changedText = false;
+  svg::source::SourceByteDelta delta;
 };
+
+std::size_t ShiftedOffset(const SourceEditIntent& edit, std::ptrdiff_t offsetShift) {
+  return static_cast<std::size_t>(static_cast<std::ptrdiff_t>(edit.offset) + offsetShift);
+}
 
 CommittedSourceStepResult ApplyCommittedSourceEditStep(
     EditorApp& app, const SourceEditIntent& edit, std::ptrdiff_t offsetShift,
-    std::uint64_t expectedVersion, bool multiEdit, bool hasAppliedDeltas,
-    const std::vector<SelectionRemapTarget>& selection) {
-  const std::size_t shiftedOffset =
-      static_cast<std::size_t>(static_cast<std::ptrdiff_t>(edit.offset) + offsetShift);
-  auto result = app.document().applySourceEdit(xml::XMLEditIntent{
-      .range = {FileOffset::Offset(shiftedOffset),
-                FileOffset::Offset(shiftedOffset + edit.removedLength)},
-      .replacement = edit.replacement,
-      .sourceVersion = expectedVersion,
+    std::uint64_t expectedVersion, const std::vector<SelectionRemapTarget>& selection) {
+  const std::size_t shiftedOffset = ShiftedOffset(edit, offsetShift);
+  const std::string before = app.document().paneText();
+  auto result = app.document().applySourceEdit(svg::source::SourceEdit{
+      .start = shiftedOffset,
+      .end = shiftedOffset + edit.removedLength,
+      .replacement = std::string(edit.replacement),
+      .expectedVersion = expectedVersion,
   });
   if (!result.applied || result.sourceDeltas.size() != 1) {
     return CommittedSourceStepResult{
         .ok = false,
-        .needsRollback = hasAppliedDeltas || result.applied,
+        .changedText = result.applied || app.document().lastSourceEditKeptAsDraft(),
     };
   }
-  if (multiEdit && result.scope == xml::ReparseScope::Document) {
-    return CommittedSourceStepResult{.ok = false, .needsRollback = true};
-  }
   if (!ProjectCommittedSource(app, result, selection)) {
-    return CommittedSourceStepResult{.ok = false, .needsRollback = true};
+    return CommittedSourceStepResult{.ok = false, .changedText = true};
   }
+  const xml::XMLSourceDelta& delta = result.sourceDeltas.front();
   return CommittedSourceStepResult{
       .ok = true,
-      .needsRollback = false,
-      .delta = result.sourceDeltas.front(),
+      .changedText = true,
+      .delta =
+          {
+              .start = app.document().sourceView().paneToDocumentOffset(delta.offset),
+              .paneStart = delta.offset,
+              .oldLength = delta.removedLength,
+              .newText = app.document().paneText().substr(delta.offset, delta.insertedLength),
+              .oldText = before.substr(delta.offset, delta.removedLength),
+          },
   };
 }
 
 }  // namespace
 
-std::optional<std::vector<xml::XMLSourceDelta>> CommitStructuredSourceEdits(
+std::optional<std::vector<svg::source::SourceByteDelta>> CommitStructuredSourceEdits(
     EditorApp& app, std::span<const SourceEditIntent> edits, std::uint64_t sourceVersion) {
   if (!ValidateStructuredSourceEdits(app, edits)) {
     return std::nullopt;
   }
 
-  const std::string before(app.document().document().source());
+  const std::string before = app.document().paneText();
   const auto selection = CaptureSelectionRemapTargets(app);
-  std::vector<xml::XMLSourceDelta> deltas;
+  std::vector<svg::source::SourceByteDelta> deltas;
   deltas.reserve(edits.size());
+
+  // INVARIANT: Each edit is taken back alone. One edit over all of them would contain the broken
+  // text between them, and then the document could not accept it.
+  std::vector<svg::source::SourceEdit> reverts;
+  reverts.reserve(edits.size());
 
   std::ptrdiff_t offsetShift = 0;
   std::uint64_t expectedVersion = sourceVersion;
-  const bool multiEdit = edits.size() > 1;
   for (const SourceEditIntent& edit : edits) {
-    const CommittedSourceStepResult step = ApplyCommittedSourceEditStep(
-        app, edit, offsetShift, expectedVersion, multiEdit, !deltas.empty(), selection);
+    const CommittedSourceStepResult step =
+        ApplyCommittedSourceEditStep(app, edit, offsetShift, expectedVersion, selection);
+    if (step.changedText) {
+      const std::size_t start = ShiftedOffset(edit, offsetShift);
+      reverts.push_back({.start = start,
+                         .end = start + edit.replacement.size(),
+                         .replacement = before.substr(edit.offset, edit.removedLength)});
+    }
     if (!step.ok) {
-      if (step.needsRollback) {
-        RollbackCommittedSource(app, before);
+      for (const svg::source::SourceEdit& revert : reverts | std::views::reverse) {
+        (void)app.document().applySourceEdit(revert);
+      }
+      if (!reverts.empty()) {
+        app.document().discardRefusedEditDiagnostic();
+        // INVARIANT: Look for the selected elements again. Taking an edit back can let the document
+        // accept other drafts, which can replace them.
+        RemapSelectionAfterStructuredSourceEdit(app, selection);
       }
       return std::nullopt;
     }
-    offsetShift += static_cast<std::ptrdiff_t>(step.delta.insertedLength) -
-                   static_cast<std::ptrdiff_t>(step.delta.removedLength);
-    expectedVersion = app.document().document().sourceVersion();
+    offsetShift += static_cast<std::ptrdiff_t>(step.delta.newText.size()) -
+                   static_cast<std::ptrdiff_t>(step.delta.oldLength);
+    expectedVersion = app.document().sourceView().sourceVersion();
     deltas.push_back(step.delta);
   }
   return deltas;
 }
 
-std::optional<xml::XMLSourceDelta> CommitStructuredSourceEdit(EditorApp& app,
-                                                              const SourceEditIntent& edit,
-                                                              std::uint64_t sourceVersion) {
+std::optional<svg::source::SourceByteDelta> CommitStructuredSourceEdit(
+    EditorApp& app, const SourceEditIntent& edit, std::uint64_t sourceVersion) {
   const SourceEditIntent single[1] = {edit};
-  std::optional<std::vector<xml::XMLSourceDelta>> deltas =
+  std::optional<std::vector<svg::source::SourceByteDelta>> deltas =
       CommitStructuredSourceEdits(app, single, sourceVersion);
   if (!deltas.has_value() || deltas->size() != 1) {
     return std::nullopt;

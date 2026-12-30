@@ -20,7 +20,9 @@ bool IsSeparatedFilterAttribute(EntityHandle /*handle*/, std::string_view /*name
   return false;
 }
 
-void ReconcileFilterElementHref(EntityHandle /*handle*/, const std::optional<RcString>& /*href*/) {}
+bool ReconcileFilterElementHref(EntityHandle /*handle*/, const std::optional<RcString>& /*href*/) {
+  return false;
+}
 
 bool ResetRemovedFilterAttribute(EntityHandle /*handle*/,
                                  const xml::XMLQualifiedNameRef& /*name*/) {

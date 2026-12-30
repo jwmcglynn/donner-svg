@@ -1531,6 +1531,96 @@ TEST_F(RendererDriverTest, TextStagesATileOnlyForASpansOwnPattern) {
   }
 }
 
+TEST_F(RendererDriverTest, UseContentStagesOneTileForEachShape) {
+  // A `<use>` paints nothing itself, so each shape in it stages the inherited pattern once. Only a
+  // filter on the `<use>` can read its paint.
+  struct Case {
+    std::string_view label;
+    std::string_view content;
+    int tiles;
+  };
+  const std::array<Case, 6> cases = {{
+      {"no_use", R"svg(<rect width="8" height="8" fill="url(#pat)"/>)svg", 1},
+      {"shape", R"svg(<use href="#shape" fill="url(#pat)"/>)svg", 1},
+      {"group", R"svg(<use href="#group" fill="url(#pat)"/>)svg", 2},
+      {"nested", R"svg(<use href="#nested" fill="url(#pat)"/>)svg", 1},
+      {"fill_and_stroke", R"svg(<use href="#shape" fill="url(#pat)" stroke="url(#pat)"/>)svg", 2},
+      {"filter", R"svg(<use href="#shape" fill="url(#pat)" filter="url(#f)"/>)svg", 2},
+  }};
+  for (const Case& testCase : cases) {
+    SCOPED_TRACE(testCase.label);
+    SVGDocument document = makeDocument(std::string(R"svg(<defs>
+          <pattern id="pat" width="4" height="4" patternUnits="userSpaceOnUse">
+            <rect width="2" height="2" fill="red"/></pattern>
+          <filter id="f"><feOffset in="FillPaint"/></filter>
+          <rect id="shape" width="8" height="8"/>
+          <g id="group"><rect width="4" height="8"/><rect x="4" width="4" height="8"/></g>
+          <g id="nested"><use href="#shape"/></g>
+        </defs>)svg") + std::string(testCase.content),
+                                        Vector2i(8, 8));
+    int begun = 0;
+    int ended = 0;
+    EXPECT_CALL(renderer, beginPatternTile(_, _))
+        .WillRepeatedly([&](const Box2d&, const Transform2d&) {
+          ++begun;
+          return true;
+        });
+    EXPECT_CALL(renderer, endPatternTile(_, _))
+        .WillRepeatedly([&](bool, std::optional<std::uint64_t>) { ++ended; });
+
+    driver.draw(document);
+
+    EXPECT_EQ(begun, testCase.tiles);
+    EXPECT_EQ(ended, testCase.tiles);
+    ::testing::Mock::VerifyAndClearExpectations(&renderer);
+  }
+}
+
+TEST_F(RendererDriverTest, UseContentCountsALostPatternOnceForEachShapeThatShowsIt) {
+  // The tile is too small to draw. A `<use>` loses nothing itself, unless a filter reads its paint.
+  struct Case {
+    std::string_view label;
+    std::string_view content;
+    std::uint64_t losses;
+  };
+  constexpr Case kCases[] = {
+      {"no_use", R"svg(<rect width="8" height="8" fill="url(#lost)"/>)svg", 1},
+      {"shape", R"svg(<use href="#shape" fill="url(#lost)"/>)svg", 1},
+      {"group", R"svg(<use href="#group" fill="url(#lost)"/>)svg", 2},
+      {"nested", R"svg(<use href="#nested" fill="url(#lost)"/>)svg", 1},
+      {"fill_and_stroke", R"svg(<use href="#shape" fill="url(#lost)" stroke="url(#lost)"/>)svg", 2},
+      {"opaque_shape_in_a_transparent_use",
+       R"svg(<use href="#opaque" fill="url(#lost)" fill-opacity="0"/>)svg", 1},
+      {"filter", R"svg(<use href="#shape" fill="url(#lost)" filter="url(#f)"/>)svg", 2},
+      {"shape_with_its_own_paint", R"svg(<use href="#white" fill="url(#lost)"/>)svg", 0},
+      {"transparent_shape", R"svg(<use href="#transparent" fill="url(#lost)"/>)svg", 0},
+      {"hidden_shape", R"svg(<use href="#hidden" fill="url(#lost)"/>)svg", 0},
+  };
+  for (const Case& testCase : kCases) {
+    SCOPED_TRACE(testCase.label);
+    SVGDocument document = makeDocument(std::string(R"svg(<defs>
+          <pattern id="lost" width="1e-17" height="1e-17" patternUnits="userSpaceOnUse">
+            <rect width="8" height="8"/></pattern>
+          <filter id="f"><feOffset in="FillPaint"/></filter>
+          <rect id="shape" width="8" height="8"/>
+          <g id="group"><rect width="4" height="8"/><rect x="4" width="4" height="8"/></g>
+          <g id="nested"><use href="#shape"/></g>
+          <rect id="opaque" width="8" height="8" fill-opacity="1"/>
+          <rect id="white" width="8" height="8" fill="white"/>
+          <rect id="transparent" width="8" height="8" fill-opacity="0"/>
+          <rect id="hidden" width="8" height="8" visibility="hidden"/>
+        </defs>)svg") + std::string(testCase.content),
+                                        Vector2i(8, 8));
+    RendererCssMaskWorkBudget budget;
+    EXPECT_CALL(renderer, cssMaskWorkBudget()).WillRepeatedly(::testing::Return(&budget));
+
+    driver.draw(document);
+
+    EXPECT_THAT(budget.refusals, testing::Eq(testCase.losses));
+    ::testing::Mock::VerifyAndClearExpectations(&renderer);
+  }
+}
+
 TEST_F(RendererDriverTest, RejectedPatternTileSkipsContentAndEndCommand) {
   SVGDocument document = makeDocument(R"svg(
     <defs>
@@ -1739,6 +1829,46 @@ TEST_F(RendererDriverTest, SurfaceTransformCullUsesEntityThenSurfaceOrder) {
   EXPECT_EQ(drawPathCount, 1)
       << "The translated rect lands inside the bounded output only if culling applies the entity "
          "transform before the canvas-to-surface transform.";
+}
+
+/// Culling skips a shape outside the picture, but not one whose corners are not finite, because its
+/// box does not tell where it is.
+TEST_F(RendererDriverTest, CullsAShapeOnlyIfItsPlaceIsKnown) {
+  struct Case {
+    std::string_view label;
+    std::string_view shape;
+    int draws;
+  };
+  constexpr Case kCases[] = {
+      {"inside", R"svg(<rect width="4" height="4"/>)svg", 1},
+      {"outside", R"svg(<rect x="100" width="4" height="4"/>)svg", 0},
+      {"huge and outside", R"svg(<rect x="100" width="1e300" height="1e300"/>)svg", 0},
+      {"turned past double",
+       R"svg(<rect width="1e300" height="1e300"
+                   transform="translate(10 -30) rotate(45) scale(1e10)"/>)svg",
+       1},
+      {"turned the other way past double",
+       R"svg(<rect width="1e300" height="1e300"
+                   transform="translate(-30 10) rotate(315) scale(1e10)"/>)svg",
+       1},
+  };
+  for (const Case& c : kCases) {
+    SCOPED_TRACE(c.label);
+    SVGDocument document = makeDocument(c.shape, Vector2i(20, 20));
+    int draws = 0;
+    EXPECT_CALL(renderer, beginFrame(_)).Times(1);
+    EXPECT_CALL(renderer, endFrame()).Times(1);
+    EXPECT_CALL(renderer, setPaint(_)).Times(AtLeast(1));
+    EXPECT_CALL(renderer, setTransform(_)).Times(AtLeast(1));
+    EXPECT_CALL(renderer, drawPath(_, _))
+        .WillRepeatedly([&](const PathShape&, const StrokeParams&) { ++draws; });
+
+    driver.draw(document, RenderViewport{.size = Vector2d(20, 20), .devicePixelRatio = 1.0},
+                Transform2d());
+
+    EXPECT_THAT(draws, testing::Eq(c.draws));
+    testing::Mock::VerifyAndClearExpectations(&renderer);
+  }
 }
 
 TEST_F(RendererDriverTest, CullingUsesNonScalingStrokeAdjustedWidth) {

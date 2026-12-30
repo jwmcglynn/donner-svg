@@ -10,16 +10,20 @@
 #include <utility>
 #include <vector>
 
+#include "donner/base/FileOffset.h"
 #include "donner/base/ParseWarningSink.h"
 #include "donner/base/tests/DomErrorTestUtils.h"
 #include "donner/base/xml/XMLDocument.h"
 #include "donner/base/xml/XMLNode.h"
 #include "donner/svg/SVGDocument.h"
+#include "donner/svg/SVGRectElement.h"
 #include "donner/svg/SVGTitleElement.h"
+#include "donner/svg/components/AttributePayload.h"
 #include "donner/svg/components/ParsedPayloadResourceBudget.h"
 #include "donner/svg/components/StylesheetComponent.h"
 #include "donner/svg/parser/SVGParser.h"
 #include "donner/svg/properties/PropertyRegistry.h"
+#include "donner/svg/source/SourceView.h"
 
 namespace donner::svg {
 namespace {
@@ -34,6 +38,22 @@ std::string MakeManyRulesStylesheet(std::size_t ruleCount, std::string_view fina
   }
   css.append(finalRule);
   return css;
+}
+
+/// The text of \p source at the position that \p positions has for each rule of \p sheet, or
+/// "none" for a rule without a position.
+std::vector<std::string> RuleTexts(std::string_view source,
+                                   const components::StylesheetComponent& sheet,
+                                   const components::StylesheetSourceMap& positions) {
+  std::vector<std::string> texts;
+  for (const css::SelectorRule& rule : sheet.stylesheet.rules()) {
+    const std::optional<SourceRange> range = positions.mapToDocumentSource(rule.ruleSourceRange);
+    texts.push_back(range.has_value() ? std::string(source.substr(range->start.offset.value(),
+                                                                  range->end.offset.value() -
+                                                                      range->start.offset.value()))
+                                      : "none");
+  }
+  return texts;
 }
 
 TEST(SVGStyleElementTests, ContentsAreOnlyTheStylesheet) {
@@ -295,11 +315,12 @@ TEST(SVGStyleElementTests, EnablingCssTypeEnforcesParsedPayloadBudget) {
   ASSERT_THAT(styleElement, testing::Ne(std::nullopt));
   SVGStyleElement style = styleElement->cast<SVGStyleElement>();
 
+  // The attributes of the document need 3008 bytes, and parsing the CSS more than 200 KiB.
   style.setType("text/plain");
   auto& registry = document.registry();
   registry.ctx().erase<components::ParsedPayloadResourceBudget>();
   auto& budget = registry.ctx().emplace<components::ParsedPayloadResourceBudget>(
-      components::ParsedPayloadResourceBudget::Limits{.maximumRetainedBytes = 1024});
+      components::ParsedPayloadResourceBudget::Limits{.maximumRetainedBytes = 4096});
 
   const xml::ApplySourceEditResult result = document.setElementAttribute(style, "type", "text/css");
   ASSERT_THAT(result.diagnostic, testing::Ne(std::nullopt));
@@ -309,6 +330,35 @@ TEST(SVGStyleElementTests, EnablingCssTypeEnforcesParsedPayloadBudget) {
   const auto* component = style.entityHandle().try_get<components::StylesheetComponent>();
   ASSERT_NE(component, nullptr);
   EXPECT_TRUE(component->stylesheet.rules().empty());
+}
+
+/// A style sheet without room is not in use, also if it had room as text of another type.
+TEST(SVGStyleElementTests, UsesTheRulesOfANewCssTypeOnceThereIsRoom) {
+  SVGDocument document;
+  auto& context = document.registry().ctx();
+  context.erase<components::ParsedPayloadResourceBudget>();
+  // An attribute needs 128 bytes, and 64 for each byte. Reading the CSS needs 3142 bytes.
+  const auto& budget = context.emplace<components::ParsedPayloadResourceBudget>(
+      components::ParsedPayloadResourceBudget::Limits{.maximumRetainedBytes = 6144});
+  SVGStyleElement style = SVGStyleElement::Create(document);
+  style.setContents("a{x:1}");
+  style.setType("text/plain");
+  EXPECT_THAT(document.svgElement().appendChild(style), Succeeds());
+  {
+    SVGRectElement rect = SVGRectElement::Create(document);
+    EXPECT_THAT(rect.setAttribute("x", std::string(61, '1')), Succeeds());
+    // The first elements get the budget.
+    EXPECT_THAT(document.svgElement().insertBefore(rect, style), Succeeds());
+
+    style.setType("text/css");
+    EXPECT_THAT(style.contents(), testing::Eq(""));
+    EXPECT_THAT(budget.securityStats().stylesheetBytes, testing::Eq(0u));
+    rect.remove();
+  }
+  document.setTime(1);
+  EXPECT_THAT(style.contents(), testing::Eq("a{x:1}"));
+  EXPECT_THAT(style.entityHandle().get<components::StylesheetComponent>().stylesheet.rules(),
+              testing::SizeIs(1));
 }
 
 TEST(SVGStyleElementTests, NonCssSetContentsEnforcesParsedPayloadBudget) {
@@ -369,30 +419,38 @@ TEST(SVGStyleElementTests, NonCssSourceEditEnforcesParsedPayloadBudget) {
   constexpr std::string_view kSource =
       R"(<svg xmlns="http://www.w3.org/2000/svg"><style id="s" type="text/plain">initial</style></svg>)";
   ParseWarningSink warnings = ParseWarningSink::Disabled();
-  auto parsed = parser::SVGParser::ParseSVG(kSource, warnings);
-  ASSERT_FALSE(parsed.hasError());
-  SVGDocument document = std::move(parsed).result();
+  auto opened = source::SourceView::Open(kSource, warnings);
+  ASSERT_FALSE(opened.hasError());
+  source::SourceView view = std::move(opened).result();
+  SVGDocument& document = view.document();
   auto style = document.querySelector("#s")->cast<SVGStyleElement>();
   const std::optional<std::size_t> initialExpected =
       components::ParsedPayloadResourceBudget::estimateProjectedContentBytes(7, 1);
   ASSERT_THAT(initialExpected, testing::Ne(std::nullopt));
 
+  // The new budget has the attributes and the contents of the document, and room for 64 bytes more.
   auto& registry = document.registry();
+  const std::size_t attributeBytes =
+      registry.ctx().get<components::ParsedPayloadResourceBudget>().securityStats().attributeBytes;
   registry.ctx().erase<components::ParsedPayloadResourceBudget>();
   auto& budget = registry.ctx().emplace<components::ParsedPayloadResourceBudget>(
       components::ParsedPayloadResourceBudget::Limits{.maximumRetainedBytes =
-                                                          *initialExpected + 64});
+                                                          attributeBytes + *initialExpected + 64});
+  ASSERT_TRUE(components::ReserveAttributes(document.svgElement().entityHandle()));
+  ASSERT_TRUE(components::ReserveAttributes(style.entityHandle()));
+  ASSERT_EQ(budget.securityStats().attributeBytes, attributeBytes);
   ASSERT_TRUE(budget.reserve(style.entityHandle().entity(), *initialExpected,
                              components::ParsedPayloadResourceBudget::Category::Stylesheet));
 
   const std::size_t start = kSource.find("initial");
   ASSERT_NE(start, std::string_view::npos);
-  const auto accepted = document.applySourceEdit(xml::XMLEditIntent{
-      .range = {FileOffset::Offset(start), FileOffset::Offset(start + 7)},
+  const auto accepted = view.applyEdit(source::SourceEdit{
+      .start = start,
+      .end = start + 7,
       .replacement = "updated!",
-      .sourceVersion = document.sourceVersion(),
+      .expectedVersion = view.sourceVersion(),
   });
-  EXPECT_TRUE(accepted.applied);
+  EXPECT_TRUE(accepted.accepted);
   EXPECT_THAT(accepted.diagnostic, testing::Eq(std::nullopt));
   const std::optional<std::size_t> updatedExpected =
       components::ParsedPayloadResourceBudget::estimateProjectedContentBytes(8, 1);
@@ -401,15 +459,54 @@ TEST(SVGStyleElementTests, NonCssSourceEditEnforcesParsedPayloadBudget) {
   EXPECT_EQ(style.entityHandle().get<components::StylesheetComponent>().text, RcString("updated!"));
 
   const std::string oversized(256, 'x');
-  const auto rejected = document.applySourceEdit(xml::XMLEditIntent{
-      .range = {FileOffset::Offset(start), FileOffset::Offset(start + 8)},
+  const auto rejected = view.applyEdit(source::SourceEdit{
+      .start = start,
+      .end = start + 8,
       .replacement = oversized,
-      .sourceVersion = document.sourceVersion(),
+      .expectedVersion = view.sourceVersion(),
   });
   EXPECT_THAT(rejected.diagnostic, testing::Ne(std::nullopt));
   EXPECT_TRUE(budget.securityStats().rejected);
   EXPECT_EQ(budget.securityStats().stylesheetBytes, *updatedExpected);
   EXPECT_EQ(style.entityHandle().get<components::StylesheetComponent>().text, RcString("updated!"));
+}
+
+/// The text of another type than CSS is kept as one string, so the number of its nodes does not
+/// count.
+TEST(SVGStyleElementTests, NonCssTextOfSeveralNodesReservesTheBytesOfOneText) {
+  constexpr std::string_view kSource =
+      R"(<svg xmlns="http://www.w3.org/2000/svg"><style id="s" type="text/plain">a <![CDATA[<b>]]> c</style></svg>)";
+  ParseWarningSink warnings = ParseWarningSink::Disabled();
+  auto opened = source::SourceView::Open(kSource, warnings);
+  ASSERT_FALSE(opened.hasError());
+  source::SourceView view = std::move(opened).result();
+  SVGDocument& document = view.document();
+  const SVGElement style = document.querySelector("#s").value();
+  const auto& budget = document.registry().ctx().get<components::ParsedPayloadResourceBudget>();
+  const auto bytesOfOneText = [](std::string_view text) {
+    return components::ParsedPayloadResourceBudget::estimateProjectedContentBytes(text.size(), 1)
+        .value();
+  };
+
+  const std::size_t start = kSource.find("c</style>");
+  ASSERT_NE(start, std::string_view::npos);
+  const auto edited = view.applyEdit(source::SourceEdit{
+      .start = start,
+      .end = start + 1,
+      .replacement = "d",
+      .expectedVersion = view.sourceVersion(),
+  });
+  EXPECT_TRUE(edited.accepted);
+  EXPECT_THAT(style.entityHandle().get<components::StylesheetComponent>().text,
+              testing::Eq("a <b> d"));
+  EXPECT_THAT(budget.securityStats().stylesheetBytes, testing::Eq(bytesOfOneText("a <b> d")));
+
+  xml::XMLDocument xmlDocument = document.xmlDocument();
+  xml::XMLNode::TryCast(style.entityHandle())
+      ->appendChild(xml::XMLNode::CreateCDataNode(xmlDocument, "<e>"));
+  EXPECT_THAT(style.entityHandle().get<components::StylesheetComponent>().text,
+              testing::Eq("a <b> d<e>"));
+  EXPECT_THAT(budget.securityStats().stylesheetBytes, testing::Eq(bytesOfOneText("a <b> d<e>")));
 }
 
 TEST(SVGStyleElementTests, NonCssXmlNodeMutationsAndTypeTransitionEnforceBudget) {
@@ -451,23 +548,26 @@ TEST(SVGStyleElementTests, NonCssXmlNodeMutationsAndTypeTransitionEnforceBudget)
   // Small setContents followed by an unrelated source edit keeps its reservation intact.
   constexpr std::string_view kSourceSvg =
       R"(<svg xmlns="http://www.w3.org/2000/svg"><style id="s" type="text/plain"></style><rect id="r"/></svg>)";
-  auto parsed = parser::SVGParser::ParseSVG(kSourceSvg, warnings);
-  ASSERT_FALSE(parsed.hasError());
-  SVGDocument sourceDoc = std::move(parsed).result();
+  auto openedSource = source::SourceView::Open(kSourceSvg, warnings);
+  ASSERT_FALSE(openedSource.hasError());
+  source::SourceView sourceView = std::move(openedSource).result();
+  SVGDocument& sourceDoc = sourceView.document();
   auto sourceStyle = sourceDoc.querySelector("#s")->cast<SVGStyleElement>();
   sourceStyle.setContents("keep");
   auto& sourceBudget = sourceDoc.registry().ctx().get<components::ParsedPayloadResourceBudget>();
   const std::size_t expectedKeep =
       *components::ParsedPayloadResourceBudget::estimateProjectedContentBytes(4, 1);
   EXPECT_EQ(sourceBudget.securityStats().stylesheetBytes, expectedKeep);
-  const std::size_t rectPos = kSourceSvg.find("/>", kSourceSvg.find("id=\"r\""));
+  const std::size_t rectPos =
+      sourceView.sourceText().find("/>", sourceView.sourceText().find("id=\"r\""));
   ASSERT_NE(rectPos, std::string_view::npos);
-  const auto unrelated = sourceDoc.applySourceEdit(xml::XMLEditIntent{
-      .range = {FileOffset::Offset(rectPos), FileOffset::Offset(rectPos)},
+  const auto unrelated = sourceView.applyEdit(source::SourceEdit{
+      .start = rectPos,
+      .end = rectPos,
       .replacement = " width=\"5\"",
-      .sourceVersion = sourceDoc.sourceVersion(),
+      .expectedVersion = sourceView.sourceVersion(),
   });
-  EXPECT_TRUE(unrelated.applied);
+  EXPECT_TRUE(unrelated.accepted);
   EXPECT_THAT(unrelated.diagnostic, testing::Eq(std::nullopt));
   EXPECT_EQ(sourceBudget.securityStats().stylesheetBytes, expectedKeep);
   EXPECT_EQ(sourceStyle.entityHandle().get<components::StylesheetComponent>().text,
@@ -536,48 +636,80 @@ TEST(SVGStyleElementTests,
     EXPECT_EQ(style.contents(), RcString("rect { fill: lime; }"));
   }
 
-  // Incremental source edit on a multi-rule stylesheet keeps its source map and updates cleanly.
+  // Incremental source edit on a multi-rule stylesheet keeps its positions in the source and
+  // updates cleanly.
   constexpr std::string_view kMultiRuleSvg =
       R"(<svg xmlns="http://www.w3.org/2000/svg"><style id="s">rect { fill: red; } circle { fill: green; }</style><rect id="r"/></svg>)";
-  auto parsed = parser::SVGParser::ParseSVG(kMultiRuleSvg, warnings);
-  ASSERT_FALSE(parsed.hasError());
-  SVGDocument doc = std::move(parsed).result();
+  auto opened = source::SourceView::Open(kMultiRuleSvg, warnings);
+  ASSERT_FALSE(opened.hasError());
+  source::SourceView view = std::move(opened).result();
+  SVGDocument& doc = view.document();
   auto style = doc.querySelector("#s")->cast<SVGStyleElement>();
   const std::size_t redPos = kMultiRuleSvg.find("red");
   ASSERT_NE(redPos, std::string_view::npos);
-  const auto edit = doc.applySourceEdit(xml::XMLEditIntent{
-      .range = {FileOffset::Offset(redPos), FileOffset::Offset(redPos + 3)},
+  const auto edit = view.applyEdit(source::SourceEdit{
+      .start = redPos,
+      .end = redPos + 3,
       .replacement = "blue",
-      .sourceVersion = doc.sourceVersion(),
+      .expectedVersion = view.sourceVersion(),
   });
-  EXPECT_TRUE(edit.applied);
+  EXPECT_TRUE(edit.accepted);
   EXPECT_THAT(edit.diagnostic, testing::Eq(std::nullopt));
   const auto& sheet = style.entityHandle().get<components::StylesheetComponent>();
   EXPECT_EQ(sheet.stylesheet.rules().size(), 2u);
-  EXPECT_FALSE(sheet.sourceMap.empty());
+  EXPECT_THAT(RuleTexts(view.sourceText(), sheet,
+                        components::FindStylesheetPositions(*style.entityHandle().registry(),
+                                                            style.entityHandle().entity(), sheet)),
+              testing::ElementsAre("rect { fill: blue; }", "circle { fill: green; }"));
   EXPECT_EQ(doc.querySelector("#r")->getComputedStyle().fill.get(),
             PaintServer(PaintServer::Solid(css::Color(css::RGBA(0, 0, 0xFF, 0xFF)))));
 }
 
+/// The text has as many bytes as its value, but one reference is longer than what it stands for,
+/// and the other one is shorter.
+TEST(SVGStyleElementTests, RuleInTextWithReferencesHasNoPosition) {
+  constexpr std::string_view kSource =
+      R"(<!DOCTYPE svg [<!ENTITY e "purple">]><svg xmlns="http://www.w3.org/2000/svg">)"
+      R"(<style>rect{fill:&e;}/*&lt;*/</style><rect/></svg>)";
+  const auto ruleTexts = [&](SVGDocument& document) {
+    const SVGElement style = document.querySelector("style").value();
+    const auto& sheet = style.entityHandle().get<components::StylesheetComponent>();
+    EXPECT_THAT(sheet.text, testing::Eq("rect{fill:purple}/*<*/"));
+    return RuleTexts(kSource, sheet,
+                     components::FindStylesheetPositions(*style.entityHandle().registry(),
+                                                         style.entityHandle().entity(), sheet));
+  };
+  ParseWarningSink warnings;
+  auto parsed = parser::SVGParser::ParseSVG(kSource, warnings);
+  ASSERT_FALSE(parsed.hasError());
+  EXPECT_THAT(ruleTexts(parsed.result()), testing::ElementsAre("none"));
+
+  auto opened = source::SourceView::Open(kSource, warnings);
+  ASSERT_FALSE(opened.hasError());
+  EXPECT_THAT(ruleTexts(opened.result().document()), testing::ElementsAre("none"));
+}
+
 TEST(SVGStyleElementTests, CloneOverStylesheetBudgetOmitsChildNodesAndSource) {
+  // INVARIANT: Parsing CSS needs room for 512 times its size. The attributes of the document need
+  // about 3 KiB and each of the style sheets 6 KiB, so there is room for the first one only.
+  source::SourceView::Options options;
+  options.parseOptions.maximumParsedPayloadSize = 9100;
   for (const std::string_view styleBody : {".a{fill:red}", "<![CDATA[.a{fill:red}]]>"}) {
     SCOPED_TRACE(styleBody);
     const std::string svg = R"(<svg xmlns="http://www.w3.org/2000/svg"><g id="q"><style id="x">)" +
                             std::string(styleBody) + R"(</style></g><g id="t"/></svg>)";
     ParseWarningSink warnings;
-    auto parsed = parser::SVGParser::ParseSVG(svg, warnings);
-    ASSERT_FALSE(parsed.hasError());
-    SVGDocument document = std::move(parsed.result());
-
-    auto& registry = document.registry();
-    registry.ctx().erase<components::ParsedPayloadResourceBudget>();
-    registry.ctx().emplace<components::ParsedPayloadResourceBudget>(
-        components::ParsedPayloadResourceBudget::Limits{.maximumRetainedBytes = 16});
+    auto opened = source::SourceView::Open(svg, warnings, options);
+    ASSERT_FALSE(opened.hasError());
+    source::SourceView view = std::move(opened.result());
+    SVGDocument& document = view.document();
 
     auto original = document.querySelector("#x")->cast<SVGStyleElement>();
+    ASSERT_EQ(original.contents(), RcString(".a{fill:red}"));
+    SVGElement target = document.querySelector("#t").value();
     SVGElement clone = original.cloneNode(true);
     ASSERT_THAT(clone.setAttribute("id", "y"), Succeeds());
-    ASSERT_THAT(document.querySelector("#t")->appendChild(clone), Succeeds());
+    ASSERT_THAT(target.appendChild(clone), Succeeds());
 
     const auto cloneXml = xml::XMLNode::TryCast(clone.entityHandle());
     ASSERT_THAT(cloneXml, testing::Ne(std::nullopt));
@@ -586,18 +718,19 @@ TEST(SVGStyleElementTests, CloneOverStylesheetBudgetOmitsChildNodesAndSource) {
     EXPECT_EQ(clone.cast<SVGStyleElement>().contents(), RcString());
     EXPECT_THAT(clone.entityHandle().get<components::StylesheetComponent>().stylesheet.rules(),
                 testing::IsEmpty());
-    EXPECT_THAT(document.source(), testing::HasSubstr(R"(<style id="y"/>)"));
+    EXPECT_THAT(view.sourceText(), testing::HasSubstr(R"(<style id="y"/>)"));
     EXPECT_EQ(original.contents(), RcString(".a{fill:red}"));
   }
 
   // Control at the default limit: child node, one rule, and source are kept.
   {
     ParseWarningSink warnings;
-    auto parsed = parser::SVGParser::ParseSVG(
+    auto opened = source::SourceView::Open(
         R"(<svg xmlns="http://www.w3.org/2000/svg"><g id="q"><style id="x">.a{fill:red}</style></g><g id="t"/></svg>)",
         warnings);
-    ASSERT_FALSE(parsed.hasError());
-    SVGDocument document = std::move(parsed.result());
+    ASSERT_FALSE(opened.hasError());
+    source::SourceView view = std::move(opened.result());
+    SVGDocument& document = view.document();
     SVGElement clone = document.querySelector("#x")->cloneNode(true);
     ASSERT_THAT(clone.setAttribute("id", "y"), Succeeds());
     ASSERT_THAT(document.querySelector("#t")->appendChild(clone), Succeeds());
@@ -607,17 +740,18 @@ TEST(SVGStyleElementTests, CloneOverStylesheetBudgetOmitsChildNodesAndSource) {
     EXPECT_THAT(cloneXml->firstChild(), testing::Ne(std::nullopt));
     EXPECT_EQ(clone.entityHandle().get<components::StylesheetComponent>().stylesheet.rules().size(),
               1u);
-    EXPECT_THAT(document.source(), testing::HasSubstr(R"(<style id="y">.a{fill:red}</style>)"));
+    EXPECT_THAT(view.sourceText(), testing::HasSubstr(R"(<style id="y">.a{fill:red}</style>)"));
   }
 
   // Control for non-CSS type="text/x": node and source are kept.
   {
     ParseWarningSink warnings;
-    auto parsed = parser::SVGParser::ParseSVG(
+    auto opened = source::SourceView::Open(
         R"(<svg xmlns="http://www.w3.org/2000/svg"><g id="q"><style id="x" type="text/x">.a{fill:red}</style></g><g id="t"/></svg>)",
         warnings);
-    ASSERT_FALSE(parsed.hasError());
-    SVGDocument document = std::move(parsed.result());
+    ASSERT_FALSE(opened.hasError());
+    source::SourceView view = std::move(opened.result());
+    SVGDocument& document = view.document();
     SVGElement clone = document.querySelector("#x")->cloneNode(true);
     ASSERT_THAT(clone.setAttribute("id", "y"), Succeeds());
     ASSERT_THAT(document.querySelector("#t")->appendChild(clone), Succeeds());
@@ -625,7 +759,7 @@ TEST(SVGStyleElementTests, CloneOverStylesheetBudgetOmitsChildNodesAndSource) {
     const auto cloneXml = xml::XMLNode::TryCast(clone.entityHandle());
     ASSERT_THAT(cloneXml, testing::Ne(std::nullopt));
     EXPECT_THAT(cloneXml->firstChild(), testing::Ne(std::nullopt));
-    EXPECT_THAT(document.source(),
+    EXPECT_THAT(view.sourceText(),
                 testing::HasSubstr(R"(<style id="y" type="text/x">.a{fill:red}</style>)"));
   }
 }

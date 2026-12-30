@@ -17,6 +17,7 @@
 #include "donner/editor/SessionShapeTimeline.h"
 #include "donner/editor/ViewportState.h"
 #include "donner/svg/SVGDocument.h"
+#include "donner/svg/source/SourceView.h"
 
 namespace donner::editor {
 
@@ -26,7 +27,7 @@ public:
   SessionArtworkCapture();
   ~SessionArtworkCapture();
   void clear();
-  std::string capture(const svg::SVGDocument& document, const Box2d& bounds,
+  std::string capture(const svg::source::SourceView& view, const Box2d& bounds,
                       std::span<const PresentationPose> poses,
                       const SelectionChromeSnapshot::LivePathPreview* livePath,
                       std::uint64_t geometryRevision);
@@ -43,7 +44,7 @@ private:
 /// @param poses Absolute element poses from the presented frame.
 /// @param livePath Temporary pen geometry in document coordinates, if the frame displays it.
 /// @return Standalone SVG artwork.
-std::string SerializeSessionArtwork(const svg::SVGDocument& document, const Box2d& bounds,
+std::string SerializeSessionArtwork(const svg::source::SourceView& view, const Box2d& bounds,
                                     std::span<const PresentationPose> poses,
                                     const SelectionChromeSnapshot::LivePathPreview* livePath);
 
