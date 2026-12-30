@@ -168,16 +168,24 @@ std::optional<std::vector<uint8_t>> ExpandIndexedPixels(const AiColorSpace& cs,
   return rgb;
 }
 
+bool Base64DataUriFits(std::size_t prefixLen, std::size_t payloadLen, std::size_t maxBytes) {
+  if (maxBytes < prefixLen || payloadLen > std::numeric_limits<std::size_t>::max() - 2u) {
+    return false;
+  }
+  return (payloadLen + 2u) / 3u <= (maxBytes - prefixLen) / 4u;
+}
+
 Expected<std::optional<std::string>, AiImportError> WrapPngDataUri(
     Expected<std::vector<uint8_t>, AiImportError> png, std::size_t maxBytes) {
   if (!png) {
     return Unexpected(png.error());
   }
-  std::string uri = std::string("data:image/png;base64,") + EncodeBase64Data(*png);
-  if (uri.size() > maxBytes) {
+  constexpr std::string_view kPrefix = "data:image/png;base64,";
+  if (!Base64DataUriFits(kPrefix.size(), png->size(), maxBytes)) {
     return Unexpected(AiImportError{AiImportErrorCode::LimitExceeded,
                                     "Encoded PNG data URI exceeds size limit", 0u});
   }
+  std::string uri = std::string(kPrefix) + EncodeBase64Data(*png);
   return std::optional<std::string>{std::move(uri)};
 }
 
@@ -228,11 +236,12 @@ Expected<std::optional<std::string>, AiImportError> WrapJpegDataUri(
     warnings->push_back(AiImportWarning{"Skipped malformed JPEG image XObject."});
     return std::optional<std::string>{std::nullopt};
   }
-  std::string uri = std::string("data:image/jpeg;base64,") + EncodeBase64Data(bytes);
-  if (uri.size() > maxBytes) {
+  constexpr std::string_view kPrefix = "data:image/jpeg;base64,";
+  if (!Base64DataUriFits(kPrefix.size(), bytes.size(), maxBytes)) {
     return Unexpected(AiImportError{AiImportErrorCode::LimitExceeded,
                                     "Encoded JPEG data URI exceeds size limit", 0u});
   }
+  std::string uri = std::string(kPrefix) + EncodeBase64Data(bytes);
   return std::optional<std::string>{std::move(uri)};
 }
 

@@ -60,7 +60,7 @@ private:
 
   const PdfDocument& doc_;
   const AiImportLimits& limits_;
-  std::unordered_map<std::uint32_t, PdfFontInfo> byObjNum_;
+  std::unordered_map<std::uint64_t, PdfFontInfo> byRefKey_;
   PdfFontInfo inlineFont_;
 };
 

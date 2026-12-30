@@ -1,6 +1,7 @@
 #include "donner/editor/ai_import/AiToSvgConverter.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -206,7 +207,11 @@ struct StreamCursorState {
   Transform2d textMatrix;
   Transform2d textLineMatrix;
   std::vector<Operand> operands;
-  std::vector<bool> markedContentOpenedLayer;
+  struct MarkedContentEntry {
+    bool openedLayer = false;
+    std::size_t layerSaveDepth = 0u;
+  };
+  std::vector<MarkedContentEntry> markedContentOpenedLayer;
 };
 
 bool TransformsEqual(const Transform2d& a, const Transform2d& b) {
@@ -331,13 +336,28 @@ Expected<void, AiImportError> ChargeSvgAttr(std::size_t offset, SvgOutputBudget*
   return {};
 }
 
+std::size_t EstimatedXmlEscapedBytes(std::string_view text) {
+  std::size_t total = text.size();
+  for (char ch : text) {
+    if (ch == '&') {
+      total += 4u;
+    } else if (ch == '<' || ch == '>') {
+      total += 3u;
+    } else if (ch == '"' || ch == '\'') {
+      total += 5u;
+    }
+  }
+  return total;
+}
+
 Expected<void, AiImportError> SetChargedAttr(XMLNode* node, std::string_view name,
                                              std::string_view value, std::size_t offset,
                                              SvgOutputBudget* budget) {
   if (auto ok = ChargeSvgAttr(offset, budget); !ok) {
     return ok;
   }
-  if (auto ok = ChargeSvgBytes(name.size() + value.size() + 4u, offset, budget); !ok) {
+  if (auto ok = ChargeSvgBytes(name.size() + EstimatedXmlEscapedBytes(value) + 4u, offset, budget);
+      !ok) {
     return ok;
   }
   node->setAttribute(name, value);
@@ -1084,7 +1104,8 @@ private:
     containerStack_.push_back(Container{.kind = ContainerKind::Layer,
                                         .node = std::move(g),
                                         .saveDepth = cursor->stateStack.size()});
-    cursor->markedContentOpenedLayer.push_back(true);
+    cursor->markedContentOpenedLayer.push_back(StreamCursorState::MarkedContentEntry{
+        .openedLayer = true, .layerSaveDepth = cursor->stateStack.size()});
     return {};
   }
 
@@ -1108,7 +1129,7 @@ private:
         return openOptionalContentLayer(layer->name, layer->visible, offset, cursor);
       }
     }
-    cursor->markedContentOpenedLayer.push_back(false);
+    cursor->markedContentOpenedLayer.push_back(StreamCursorState::MarkedContentEntry{});
     return {};
   }
 
@@ -1116,12 +1137,13 @@ private:
     if (cursor->markedContentOpenedLayer.empty()) {
       return;
     }
-    const bool openedLayer = cursor->markedContentOpenedLayer.back();
+    const StreamCursorState::MarkedContentEntry entry = cursor->markedContentOpenedLayer.back();
     cursor->markedContentOpenedLayer.pop_back();
-    if (!openedLayer) {
+    if (!entry.openedLayer) {
       return;
     }
-    while (containerStack_.size() > 1u) {
+    while (containerStack_.size() > 1u &&
+           containerStack_.back().saveDepth >= entry.layerSaveDepth) {
       const ContainerKind popped = containerStack_.back().kind;
       containerStack_.pop_back();
       if (popped == ContainerKind::Layer) {
@@ -1408,7 +1430,8 @@ private:
       return Unexpected(AiImportError{AiImportErrorCode::LimitExceeded,
                                       "Generated SVG element count exceeds limit", offset});
     }
-    if (auto ok = ChargeSvgBytes(16u + utf8.size(), offset, &outputBudget_); !ok) {
+    if (auto ok = ChargeSvgBytes(16u + EstimatedXmlEscapedBytes(utf8), offset, &outputBudget_);
+        !ok) {
       return ok;
     }
     const PdfFontInfo* font = fontCache_.getFont(cursor->state.fontName, resources);

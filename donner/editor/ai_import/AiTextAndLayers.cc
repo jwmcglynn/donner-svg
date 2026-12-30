@@ -270,6 +270,7 @@ void AddBfRangeScalar(std::uint32_t startCode, std::uint32_t endCode, std::strin
                       const AiImportLimits& limits, std::size_t* entriesProcessed,
                       PdfFontInfo* info) {
   if (destBytes.empty() || destBytes.size() > 4u) {
+    ++(*entriesProcessed);
     return;
   }
   std::uint32_t baseCp = ReadBigEndianCode(destBytes);
@@ -296,14 +297,12 @@ void ParseBfRangeArray(std::span<const uint8_t> data, std::size_t* pos, std::uin
     if (!elem || elem->kind == PdfToken::Kind::Eof || elem->kind == PdfToken::Kind::ArrayEnd) {
       return;
     }
-    if (elem->kind == PdfToken::Kind::String) {
-      if (++(*entriesProcessed) > limits.maxCmapEntries) {
-        return;
-      }
-      if (code <= endCode) {
-        info->toUnicode.insert_or_assign(code, DecodeCMapTargetUtf16(elem->text));
-        ++code;
-      }
+    if (++(*entriesProcessed) > limits.maxCmapEntries) {
+      return;
+    }
+    if (elem->kind == PdfToken::Kind::String && code <= endCode) {
+      info->toUnicode.insert_or_assign(code, DecodeCMapTargetUtf16(elem->text));
+      ++code;
     }
   }
 }
@@ -317,6 +316,7 @@ bool ApplyBfRangeEntry(std::span<const uint8_t> data, std::size_t* pos, const Pd
   }
   if (startTok.text.empty() || startTok.text.size() > 4u || endTok.text.empty() ||
       endTok.text.size() > 4u) {
+    ++(*entriesProcessed);
     return true;
   }
   if (startTok.text.size() == 2u) {
@@ -328,6 +328,8 @@ bool ApplyBfRangeEntry(std::span<const uint8_t> data, std::size_t* pos, const Pd
     AddBfRangeScalar(startCode, endCode, destTok.text, limits, entriesProcessed, info);
   } else if (destTok.kind == PdfToken::Kind::ArrayStart) {
     ParseBfRangeArray(data, pos, startCode, endCode, limits, entriesProcessed, info);
+  } else {
+    ++(*entriesProcessed);
   }
   return true;
 }
@@ -469,6 +471,23 @@ std::string ReadOptionalPdfNameString(const PdfDocument& doc, const PdfDict& dic
                                                        : std::string{};
 }
 
+void ParseCMapTokens(std::span<const uint8_t> decoded, const AiImportLimits& limits,
+                     PdfFontInfo* info) {
+  std::size_t pos = 0u;
+  std::size_t entriesProcessed = 0u;
+  while (pos < decoded.size() && entriesProcessed <= limits.maxCmapEntries) {
+    auto tok = ReadNextPdfToken(decoded, &pos, limits);
+    if (!tok || tok->kind == PdfToken::Kind::Eof) {
+      return;
+    }
+    if (tok->kind == PdfToken::Kind::Keyword && tok->text == "beginbfchar") {
+      ParseBfCharSection(decoded, &pos, limits, &entriesProcessed, info);
+    } else if (tok->kind == PdfToken::Kind::Keyword && tok->text == "beginbfrange") {
+      ParseBfRangeSection(decoded, &pos, limits, &entriesProcessed, info);
+    }
+  }
+}
+
 }  // namespace
 
 std::string DecodePdfTextString(std::string_view raw) {
@@ -507,23 +526,6 @@ std::string SanitizeSvgLayerId(std::string_view name, std::unordered_set<std::st
 PdfFontCache::PdfFontCache(const PdfDocument& doc, const AiImportLimits& limits)
     : doc_(doc), limits_(limits) {}
 
-void ParseCMapTokens(std::span<const uint8_t> decoded, const AiImportLimits& limits,
-                     PdfFontInfo* info) {
-  std::size_t pos = 0u;
-  std::size_t entriesProcessed = 0u;
-  while (pos < decoded.size() && entriesProcessed <= limits.maxCmapEntries) {
-    auto tok = ReadNextPdfToken(decoded, &pos, limits);
-    if (!tok || tok->kind == PdfToken::Kind::Eof) {
-      return;
-    }
-    if (tok->kind == PdfToken::Kind::Keyword && tok->text == "beginbfchar") {
-      ParseBfCharSection(decoded, &pos, limits, &entriesProcessed, info);
-    } else if (tok->kind == PdfToken::Kind::Keyword && tok->text == "beginbfrange") {
-      ParseBfRangeSection(decoded, &pos, limits, &entriesProcessed, info);
-    }
-  }
-}
-
 void PdfFontCache::parseToUnicodeCMap(const PdfValue& cMapRef, PdfFontInfo* info) {
   auto stm = doc_.resolveStream(cMapRef);
   if (!stm || *stm == nullptr) {
@@ -559,14 +561,16 @@ const PdfFontInfo* PdfFontCache::getFont(const std::string& resourceName,
     return nullptr;
   }
   if (const PdfRef* ref = fontEntry->asRef()) {
-    if (auto it = byObjNum_.find(ref->objNum); it != byObjNum_.end()) {
+    const std::uint64_t key =
+        (static_cast<std::uint64_t>(ref->objNum) << 16u) | static_cast<std::uint64_t>(ref->gen);
+    if (auto it = byRefKey_.find(key); it != byRefKey_.end()) {
       return &it->second;
     }
     auto resolved = doc_.resolveDict(*fontEntry);
     if (!resolved || *resolved == nullptr) {
       return nullptr;
     }
-    auto [it, _] = byObjNum_.emplace(ref->objNum, parseFontDict(**resolved));
+    auto [it, _] = byRefKey_.emplace(key, parseFontDict(**resolved));
     return &it->second;
   }
   auto resolved = doc_.resolveDict(*fontEntry);

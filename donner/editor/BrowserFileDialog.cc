@@ -51,7 +51,7 @@ void DispatchBrowserRequest(unsigned int id, unsigned int generation, int operat
           HEAPU8.set(bytes, pointer);
           HEAPU8[pointer + bytes.length] = 0;
         }
-        _donner_browser_file_result(id, generation, result.status, pointers[0],
+        _donner_browser_file_result(id, generation, result.status ?? 2, pointers[0],
                                    pointers[1], payloads[1].length, pointers[2]);
       } catch (_) {
         _donner_browser_file_result(id, generation, 2, 0, 0, 0, 0);

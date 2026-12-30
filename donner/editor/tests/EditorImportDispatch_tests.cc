@@ -157,7 +157,7 @@ TEST(EditorImportDispatchTest, DefaultDispatchRejectsLegacyPsAndEncryptedAiWitho
   const auto encResult = DefaultEditorImportDispatch().importBytes(encrypted, "locked.ai");
   ASSERT_FALSE(encResult.has_value());
   EXPECT_EQ(encResult.error().format, EditorImportFormat::Ai);
-  EXPECT_THAT(encResult.error().message, HasSubstr("encrypted"));
+  EXPECT_THAT(encResult.error().message, HasSubstr("Encrypted"));
 }
 
 TEST(EditorImportDispatchTest, DefaultDispatchImportsPsdWithoutAdoptingSaveTarget) {

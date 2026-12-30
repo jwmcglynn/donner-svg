@@ -231,16 +231,18 @@ test("opening binary .ai preserves embedded nulls and never replaces the SVG han
   const result = await api.run(1, 0, "", "", false);
   assert.equal(result.status, 0);
   assert.equal(result.name, "artwork.AI");
-  assert.deepEqual(result.sourceBytes, raw);
+  assert.deepEqual(Array.from(result.sourceBytes), Array.from(raw));
   assert.equal(result.source, undefined);
-  assert.deepEqual(pickerOptions.types[0].accept, {
+  assert.deepEqual(JSON.parse(JSON.stringify(pickerOptions.types[0].accept)), {
     "image/svg+xml": [".svg"],
     "application/postscript": [".ai"],
   });
   api.acceptOpen(1, true);
   assert.equal(api.sessions.get(1).handle, old);
   await api.run(1, 1, "copy.svg", "", true);
-  assert.deepEqual(saveOptions.types[0].accept, { "image/svg+xml": [".svg"] });
+  assert.deepEqual(JSON.parse(JSON.stringify(saveOptions.types[0].accept)), {
+    "image/svg+xml": [".svg"],
+  });
 });
 
 test("oversized .ai files are rejected before reading arrayBuffer", async () => {
