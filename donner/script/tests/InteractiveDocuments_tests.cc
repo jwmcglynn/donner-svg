@@ -13,10 +13,10 @@
 #include "donner/base/ParseWarningSink.h"
 #include "donner/base/Vector2.h"
 #include "donner/base/tests/ParseResultTestUtils.h"
+#include "donner/editor/tests/BitmapGoldenCompare.h"
 #include "donner/svg/DonnerController.h"
 #include "donner/svg/SVGDocument.h"
 #include "donner/svg/parser/SVGParser.h"
-#include "donner/svg/renderer/tests/ImageComparisonTestFixture.h"
 #include "donner/svg/renderer/tests/RendererTestBackend.h"
 
 namespace donner::script {
@@ -43,8 +43,9 @@ SVGDocument Load(std::string_view contents) {
 void ExpectLooksLike(SVGDocument& document, std::string_view expected, std::string_view label) {
   EXPECT_THAT(document.takeScriptDiagnostics(), testing::IsEmpty());
   SVGDocument reference = Load(expected);
-  svg::ExpectBitmapsIdentical(svg::RenderDocumentWithActiveBackend(document),
-                              svg::RenderDocumentWithActiveBackend(reference), label);
+  editor::tests::CompareBitmapToBitmap(svg::RenderDocumentWithActiveBackend(document),
+                                       svg::RenderDocumentWithActiveBackend(reference), label,
+                                       editor::tests::PixelmatchIdentityParams());
 }
 
 TEST(InteractiveDocuments, ChartFromAScript) {

@@ -246,9 +246,9 @@ donner_cc_test(
     deps = [
         "//donner/base",
         "//donner/base:base_test_utils",
+        "//donner/editor/tests:bitmap_golden_compare",
         "//donner/svg",
         "//donner/svg/parser",
-        "//donner/svg/renderer/tests:image_comparison_test_fixture",
         "//donner/svg/renderer/tests:renderer_test_backend",
         "@com_google_gtest//:gtest_main",
     ],
