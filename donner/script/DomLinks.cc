@@ -7,7 +7,6 @@
 
 #include "donner/base/RcString.h"
 #include "donner/base/parser/Url.h"
-#include "donner/base/xml/XMLQualifiedName.h"
 #include "donner/script/DomCall.h"
 #include "donner/script/DomUrlParts.h"
 #include "donner/svg/ElementType.h"
@@ -18,7 +17,6 @@ namespace donner::script {
 namespace {
 
 using svg::SVGElement;
-using xml::XMLQualifiedName;
 
 constexpr char kHrefLang[] = "hreflang";
 constexpr char kRel[] = "rel";
@@ -64,7 +62,7 @@ public:
   // SPEC: https://svgwg.org/svg2-draft/linking.html#InterfaceSVGAElement, "set the url". In a
   // document without an absolute URL there is no base, so only an absolute link has a URL.
   std::optional<parser::Url> read(DomCall& call) const {
-    const std::optional<RcString> href = element_.getAttribute(attributeName(call));
+    const std::optional<RcString> href = element_.getAttribute(call.hrefAttribute(element_));
     if (!href) {
       return std::nullopt;
     }
@@ -73,19 +71,10 @@ public:
   }
 
   JSValue write(DomCall& call, const parser::Url& url) {
-    return call.writeAttribute(element_, attributeName(call), url.href());
+    return call.writeAttribute(element_, call.hrefAttribute(element_), url.href());
   }
 
 private:
-  /// Get the name of the attribute with the URL. A prefix for XLink can have any name.
-  XMLQualifiedName attributeName(DomCall& call) const {
-    XMLQualifiedName href("href");
-    return element_.hasAttribute(href)
-               ? href
-               : call.findAttribute(element_, "http://www.w3.org/1999/xlink", "href")
-                     .value_or(href);
-  }
-
   SVGElement element_;
 };
 

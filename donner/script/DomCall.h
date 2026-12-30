@@ -155,6 +155,10 @@ public:
                                                      std::string_view uri,
                                                      std::string_view localName) const;
 
+  /// Get the name of the attribute with the reference of \p element: `href`, or `xlink:href` with
+  /// any prefix if the element has only that.
+  xml::XMLQualifiedName hrefAttribute(const svg::SVGElement& element) const;
+
   /// Count and set an attribute. Returns the result of the function.
   JSValue writeAttribute(svg::SVGElement& element, const xml::XMLQualifiedNameRef& name,
                          std::string_view value);

@@ -86,7 +86,7 @@ constexpr std::array<std::string_view, 61> kStatements = {
     "$a.host = $t; $a.pathname = $t; $a.hash = $t",
     "v.url = new URL($t, v.url ?? 'http://h/a')",
     "for (const name in v.url) v.url[name] = $t",
-    "$a.href = v.url; $b.textContent = URL.parse($t, v.url)",
+    "if ($a.href) $a.href.baseVal = v.url; $b.textContent = URL.parse($t, v.url)",
     "$b.data[1] = $t; $b.data[$t] = $t; delete $b.data[0]",
     "$a.textContent = Object.keys($b.data)",
 };

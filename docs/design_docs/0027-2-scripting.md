@@ -323,8 +323,8 @@ Scripts see some differences from a browser:
   after other properties.
 - `URL` has no `searchParams` and no object URLs. A URL whose host name is not ASCII is not valid,
   because Donner has no tables for IDNA. The same applies to the links in `a` elements.
-- A relative link in a document without a URL, or with a relative one, is not valid. Its parts are
-  empty, also the `hash` of `#name`.
+- A relative link in a document without a URL, or with a relative one, is not valid. Its
+  `protocol` is `:` and its other parts are empty, also the `hash` of `#name`.
 - After a script sets `protocol` to `file` on a URL or link with the host `localhost`, `host` is
   empty. Donner keeps only the text of the URL, and the parser removes this host from `file:` URLs.
 - An element that was removed or copied uses the namespace prefixes of the root element, if it does not
