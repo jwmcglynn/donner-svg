@@ -296,12 +296,14 @@ void ParseBfRangeArray(std::span<const uint8_t> data, std::size_t* pos, std::uin
     if (!elem || elem->kind == PdfToken::Kind::Eof || elem->kind == PdfToken::Kind::ArrayEnd) {
       return;
     }
-    if (elem->kind == PdfToken::Kind::String && code <= endCode) {
+    if (elem->kind == PdfToken::Kind::String) {
       if (++(*entriesProcessed) > limits.maxCmapEntries) {
         return;
       }
-      info->toUnicode.insert_or_assign(code, DecodeCMapTargetUtf16(elem->text));
-      ++code;
+      if (code <= endCode) {
+        info->toUnicode.insert_or_assign(code, DecodeCMapTargetUtf16(elem->text));
+        ++code;
+      }
     }
   }
 }

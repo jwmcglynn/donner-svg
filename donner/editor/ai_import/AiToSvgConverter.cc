@@ -203,7 +203,6 @@ struct StreamCursorState {
   Vector2d subpathStart{0.0, 0.0};
   bool hasCurrentPoint = false;
   ClipRule pendingClipRule = ClipRule::None;
-  bool inTextBlock = false;
   Transform2d textMatrix;
   Transform2d textLineMatrix;
   std::vector<Operand> operands;
@@ -313,19 +312,6 @@ struct SvgOutputBudget {
       static_cast<std::size_t>(xml::XMLParser::Options::kDefaultMaximumTotalAttributes);
 };
 
-void ApplyBlendModeAndOpacity(XMLNode* node, const GraphicsState& state, bool includeFill,
-                              bool includeStroke) {
-  if (includeFill && state.fillOpacity < 1.0 - kNearZero) {
-    node->setAttribute("fill-opacity", FormatDouble(std::clamp(state.fillOpacity, 0.0, 1.0)));
-  }
-  if (includeStroke && state.strokeOpacity < 1.0 - kNearZero) {
-    node->setAttribute("stroke-opacity", FormatDouble(std::clamp(state.strokeOpacity, 0.0, 1.0)));
-  }
-  if (!state.blendMode.empty()) {
-    node->setAttribute("style", "mix-blend-mode: " + state.blendMode);
-  }
-}
-
 Expected<void, AiImportError> ChargeSvgBytes(std::size_t addBytes, std::size_t offset,
                                              SvgOutputBudget* budget) {
   if (addBytes > budget->maxBytes || budget->usedBytes > budget->maxBytes - addBytes) {
@@ -355,6 +341,43 @@ Expected<void, AiImportError> SetChargedAttr(XMLNode* node, std::string_view nam
     return ok;
   }
   node->setAttribute(name, value);
+  return {};
+}
+
+Expected<void, AiImportError> SetChargedAttrs(
+    XMLNode* node, std::initializer_list<std::pair<std::string_view, std::string_view>> attrs,
+    std::size_t offset, SvgOutputBudget* budget) {
+  for (const auto& [name, value] : attrs) {
+    if (auto ok = SetChargedAttr(node, name, value, offset, budget); !ok) {
+      return ok;
+    }
+  }
+  return {};
+}
+
+Expected<void, AiImportError> ApplyBlendModeAndOpacity(XMLNode* node, const GraphicsState& state,
+                                                       bool includeFill, bool includeStroke,
+                                                       std::size_t offset,
+                                                       SvgOutputBudget* budget) {
+  if (includeFill && state.fillOpacity < 1.0 - kNearZero) {
+    if (auto ok =
+            SetChargedAttr(node, "fill-opacity",
+                           FormatDouble(std::clamp(state.fillOpacity, 0.0, 1.0)), offset, budget);
+        !ok) {
+      return ok;
+    }
+  }
+  if (includeStroke && state.strokeOpacity < 1.0 - kNearZero) {
+    if (auto ok =
+            SetChargedAttr(node, "stroke-opacity",
+                           FormatDouble(std::clamp(state.strokeOpacity, 0.0, 1.0)), offset, budget);
+        !ok) {
+      return ok;
+    }
+  }
+  if (!state.blendMode.empty()) {
+    return SetChargedAttr(node, "style", "mix-blend-mode: " + state.blendMode, offset, budget);
+  }
   return {};
 }
 
@@ -1037,6 +1060,34 @@ private:
     return {};
   }
 
+  Expected<void, AiImportError> openOptionalContentLayer(std::string_view name, bool visible,
+                                                         std::size_t offset,
+                                                         StreamCursorState* cursor) {
+    if (elementCount_ >= limits_.maxElements) {
+      return Unexpected(AiImportError{AiImportErrorCode::LimitExceeded,
+                                      "Generated SVG element count exceeds limit", offset});
+    }
+    if (auto ok = ChargeSvgBytes(8u, offset, &outputBudget_); !ok) {
+      return ok;
+    }
+    XMLNode g = XMLNode::CreateElementNode(*xmlDoc_, "g");
+    if (auto ok = setChargedAttr(&g, "id", SanitizeSvgLayerId(name, &usedIds_), offset); !ok) {
+      return ok;
+    }
+    if (!visible) {
+      if (auto ok = setChargedAttr(&g, "display", "none", offset); !ok) {
+        return ok;
+      }
+    }
+    (void)currentParent()->appendChild(g);
+    ++elementCount_;
+    containerStack_.push_back(Container{.kind = ContainerKind::Layer,
+                                        .node = std::move(g),
+                                        .saveDepth = cursor->stateStack.size()});
+    cursor->markedContentOpenedLayer.push_back(true);
+    return {};
+  }
+
   Expected<void, AiImportError> handleMarkedContentOp(std::string_view op, std::size_t offset,
                                                       const PdfDict& resources,
                                                       StreamCursorState* cursor) {
@@ -1054,22 +1105,7 @@ private:
         cursor->operands.back().kind == Operand::Kind::Name) {
       auto layer = ocState_.resolveLayer(doc_, cursor->operands.back().text, resources);
       if (layer.has_value()) {
-        if (elementCount_ >= limits_.maxElements) {
-          return Unexpected(AiImportError{AiImportErrorCode::LimitExceeded,
-                                          "Generated SVG element count exceeds limit", offset});
-        }
-        XMLNode g = XMLNode::CreateElementNode(*xmlDoc_, "g");
-        g.setAttribute("id", SanitizeSvgLayerId(layer->name, &usedIds_));
-        if (!layer->visible) {
-          g.setAttribute("display", "none");
-        }
-        (void)currentParent()->appendChild(g);
-        ++elementCount_;
-        containerStack_.push_back(Container{.kind = ContainerKind::Layer,
-                                            .node = std::move(g),
-                                            .saveDepth = cursor->stateStack.size()});
-        cursor->markedContentOpenedLayer.push_back(true);
-        return {};
+        return openOptionalContentLayer(layer->name, layer->visible, offset, cursor);
       }
     }
     cursor->markedContentOpenedLayer.push_back(false);
@@ -1270,21 +1306,36 @@ private:
     return {};
   }
 
-  static void PopulateClipPathNode(XMLNode* pathNode, const StreamCursorState& cursor) {
+  static Expected<void, AiImportError> PopulateClipPathNode(XMLNode* pathNode,
+                                                            const StreamCursorState& cursor,
+                                                            std::size_t offset,
+                                                            SvgOutputBudget* budget) {
     const Transform2d pathTransform = cursor.hasPathCtm ? cursor.pathCtm : cursor.state.svgFromUser;
     double uniformScale = 1.0;
     const bool foldTransform = IsAxisAlignedUniformScale(pathTransform, &uniformScale);
     if (cursor.pathHasUniformCtm) {
-      pathNode->setAttribute("d", BuildPathData(cursor.path, pathTransform, foldTransform));
-      if (!foldTransform && !pathTransform.isIdentity()) {
-        pathNode->setAttribute("transform", toSVGTransformString(pathTransform));
+      if (auto ok = SetChargedAttr(pathNode, "d",
+                                   BuildPathData(cursor.path, pathTransform, foldTransform), offset,
+                                   budget);
+          !ok) {
+        return ok;
       }
-    } else {
-      pathNode->setAttribute("d", BuildPathData(cursor.path, Transform2d{}, false));
+      if (!foldTransform && !pathTransform.isIdentity()) {
+        if (auto ok = SetChargedAttr(pathNode, "transform", toSVGTransformString(pathTransform),
+                                     offset, budget);
+            !ok) {
+          return ok;
+        }
+      }
+    } else if (auto ok = SetChargedAttr(
+                   pathNode, "d", BuildPathData(cursor.path, Transform2d{}, false), offset, budget);
+               !ok) {
+      return ok;
     }
     if (cursor.pendingClipRule == ClipRule::EvenOdd) {
-      pathNode->setAttribute("clip-rule", "evenodd");
+      return SetChargedAttr(pathNode, "clip-rule", "evenodd", offset, budget);
     }
+    return {};
   }
 
   Expected<void, AiImportError> pushPendingClip(std::size_t offset, StreamCursorState* cursor) {
@@ -1300,15 +1351,24 @@ private:
       return Unexpected(AiImportError{AiImportErrorCode::LimitExceeded,
                                       "Generated SVG element count exceeds limit", offset});
     }
+    if (auto ok = ChargeSvgBytes(32u, offset, &outputBudget_); !ok) {
+      return ok;
+    }
     const std::string clipId = allocateUniqueId("clip", &clipCounter_);
     XMLNode clipNode = XMLNode::CreateElementNode(*xmlDoc_, "clipPath");
-    clipNode.setAttribute("id", clipId);
+    if (auto ok = setChargedAttr(&clipNode, "id", clipId, offset); !ok) {
+      return ok;
+    }
     XMLNode pathNode = XMLNode::CreateElementNode(*xmlDoc_, "path");
-    PopulateClipPathNode(&pathNode, *cursor);
+    if (auto ok = PopulateClipPathNode(&pathNode, *cursor, offset, &outputBudget_); !ok) {
+      return ok;
+    }
     (void)clipNode.appendChild(pathNode);
     (void)ensureDefs()->appendChild(clipNode);
     XMLNode clipGroup = XMLNode::CreateElementNode(*xmlDoc_, "g");
-    clipGroup.setAttribute("clip-path", "url(#" + clipId + ")");
+    if (auto ok = setChargedAttr(&clipGroup, "clip-path", "url(#" + clipId + ")", offset); !ok) {
+      return ok;
+    }
     (void)currentParent()->appendChild(clipGroup);
     containerStack_.push_back(Container{.kind = ContainerKind::Clip,
                                         .node = std::move(clipGroup),
@@ -1348,16 +1408,30 @@ private:
       return Unexpected(AiImportError{AiImportErrorCode::LimitExceeded,
                                       "Generated SVG element count exceeds limit", offset});
     }
+    if (auto ok = ChargeSvgBytes(16u + utf8.size(), offset, &outputBudget_); !ok) {
+      return ok;
+    }
     const PdfFontInfo* font = fontCache_.getFont(cursor->state.fontName, resources);
     const Transform2d uprightFlip = MakeTransform(1.0, 0.0, 0.0, -1.0, 0.0, 0.0);
     const Transform2d svgFromText = uprightFlip * cursor->textMatrix * cursor->state.svgFromUser;
+    const std::string fontSize = FormatDouble(std::abs(cursor->state.fontSize));
     XMLNode textNode = XMLNode::CreateElementNode(*xmlDoc_, "text");
-    textNode.setAttribute("x", "0");
-    textNode.setAttribute("y", "0");
-    textNode.setAttribute("font-family", font != nullptr ? font->familyName : "sans-serif");
-    textNode.setAttribute("font-size", FormatDouble(std::abs(cursor->state.fontSize)));
+    if (auto ok =
+            SetChargedAttrs(&textNode,
+                            {{"x", "0"},
+                             {"y", "0"},
+                             {"font-family", font != nullptr ? font->familyName : "sans-serif"},
+                             {"font-size", fontSize}},
+                            offset, &outputBudget_);
+        !ok) {
+      return ok;
+    }
     if (IsFiniteTransform(svgFromText) && !svgFromText.isIdentity()) {
-      textNode.setAttribute("transform", toSVGTransformString(svgFromText));
+      if (auto ok =
+              setChargedAttr(&textNode, "transform", toSVGTransformString(svgFromText), offset);
+          !ok) {
+        return ok;
+      }
     }
     if (auto ok = applyTextPaint(&textNode, cursor->state, offset); !ok) {
       return ok;
@@ -1372,14 +1446,17 @@ private:
                                                std::size_t offset) {
     const bool doFill = state.textRenderMode == 0 || state.textRenderMode == 2;
     const bool doStroke = state.textRenderMode == 1 || state.textRenderMode == 2;
-    textNode->setAttribute("fill", doFill ? state.fillColor.toHexString() : "none");
+    if (auto ok = setChargedAttr(textNode, "fill", doFill ? state.fillColor.toHexString() : "none",
+                                 offset);
+        !ok) {
+      return ok;
+    }
     if (doStroke) {
       if (auto ok = ApplyStrokeStyle(textNode, state, false, 1.0, offset, &outputBudget_); !ok) {
         return ok;
       }
     }
-    ApplyBlendModeAndOpacity(textNode, state, doFill, doStroke);
-    return {};
+    return ApplyBlendModeAndOpacity(textNode, state, doFill, doStroke, offset, &outputBudget_);
   }
 
   Expected<void, AiImportError> emitTextOperator(std::string_view op, std::size_t offset,
@@ -1407,13 +1484,11 @@ private:
   Expected<void, AiImportError> handleTextOp(std::string_view op, std::size_t offset,
                                              const PdfDict& resources, StreamCursorState* cursor) {
     if (op == "BT") {
-      cursor->inTextBlock = true;
       cursor->textMatrix = Transform2d{};
       cursor->textLineMatrix = Transform2d{};
       return {};
     }
     if (op == "ET") {
-      cursor->inTextBlock = false;
       return {};
     }
     if (IsOneOf(op, {"Tf", "TL", "Tr"})) {
@@ -1440,9 +1515,16 @@ private:
       const double t = d0 + frac * (d1 - d0);
       const std::vector<double> comps = fn.evaluate(std::span<const double>(&t, 1u), limits_);
       const RgbColor color = EvaluateColor(cs, comps, limits_);
+      if (auto ok = ChargeSvgBytes(8u, offset, &outputBudget_); !ok) {
+        return ok;
+      }
       XMLNode stop = XMLNode::CreateElementNode(*xmlDoc_, "stop");
-      stop.setAttribute("offset", FormatDouble(frac));
-      stop.setAttribute("stop-color", color.toHexString());
+      if (auto ok = SetChargedAttrs(
+              &stop, {{"offset", FormatDouble(frac)}, {"stop-color", color.toHexString()}}, offset,
+              &outputBudget_);
+          !ok) {
+        return ok;
+      }
       (void)gradNode->appendChild(stop);
       ++elementCount_;
     }
@@ -1463,31 +1545,89 @@ private:
     return (shDict && *shDict != nullptr) ? *shDict : nullptr;
   }
 
-  static void PopulateGradientGeometry(XMLNode* gradNode, bool isAxial,
-                                       const std::vector<double>& coords,
-                                       const Transform2d& svgFromUser) {
+  static Expected<void, AiImportError> PopulateGradientGeometry(XMLNode* gradNode, bool isAxial,
+                                                                const std::vector<double>& coords,
+                                                                const Transform2d& svgFromUser,
+                                                                std::size_t offset,
+                                                                SvgOutputBudget* budget) {
     if (IsFiniteTransform(svgFromUser) && !svgFromUser.isIdentity()) {
-      gradNode->setAttribute("gradientTransform", toSVGTransformString(svgFromUser));
+      if (auto ok = SetChargedAttr(gradNode, "gradientTransform", toSVGTransformString(svgFromUser),
+                                   offset, budget);
+          !ok) {
+        return ok;
+      }
     }
     if (isAxial) {
-      gradNode->setAttribute("x1", FormatDouble(coords[0]));
-      gradNode->setAttribute("y1", FormatDouble(coords[1]));
-      gradNode->setAttribute("x2", FormatDouble(coords[2]));
-      gradNode->setAttribute("y2", FormatDouble(coords[3]));
-      return;
+      return SetChargedAttrs(gradNode,
+                             {{"x1", FormatDouble(coords[0])},
+                              {"y1", FormatDouble(coords[1])},
+                              {"x2", FormatDouble(coords[2])},
+                              {"y2", FormatDouble(coords[3])}},
+                             offset, budget);
     }
-    gradNode->setAttribute("fx", FormatDouble(coords[0]));
-    gradNode->setAttribute("fy", FormatDouble(coords[1]));
     if (coords[2] > kNearZero) {
-      gradNode->setAttribute("fr", FormatDouble(coords[2]));
+      if (auto ok = SetChargedAttr(gradNode, "fr", FormatDouble(coords[2]), offset, budget); !ok) {
+        return ok;
+      }
     }
-    gradNode->setAttribute("cx", FormatDouble(coords[3]));
-    gradNode->setAttribute("cy", FormatDouble(coords[4]));
-    gradNode->setAttribute("r", FormatDouble(std::max(0.0, coords[5])));
+    return SetChargedAttrs(gradNode,
+                           {{"fx", FormatDouble(coords[0])},
+                            {"fy", FormatDouble(coords[1])},
+                            {"cx", FormatDouble(coords[3])},
+                            {"cy", FormatDouble(coords[4])},
+                            {"r", FormatDouble(std::max(0.0, coords[5]))}},
+                           offset, budget);
   }
 
   bool reserveElements(std::size_t count) const {
     return limits_.maxElements >= count && elementCount_ <= limits_.maxElements - count;
+  }
+
+  Expected<void, AiImportError> emitGradientRectNode(const std::string& gradId,
+                                                     const GraphicsState& state,
+                                                     std::size_t offset) {
+    XMLNode rect = XMLNode::CreateElementNode(*xmlDoc_, "rect");
+    if (auto ok = SetChargedAttrs(&rect,
+                                  {{"x", "0"},
+                                   {"y", "0"},
+                                   {"width", FormatDouble(pageWidth_)},
+                                   {"height", FormatDouble(pageHeight_)},
+                                   {"fill", "url(#" + gradId + ")"}},
+                                  offset, &outputBudget_);
+        !ok) {
+      return ok;
+    }
+    if (auto ok = ApplyBlendModeAndOpacity(&rect, state, true, false, offset, &outputBudget_);
+        !ok) {
+      return ok;
+    }
+    (void)currentParent()->appendChild(rect);
+    elementCount_ += 2u;
+    return {};
+  }
+
+  Expected<void, AiImportError> buildGradientNode(XMLNode* gradNode, const PdfDict& shDict,
+                                                  bool isAxial, const std::vector<double>& coords,
+                                                  const std::string& gradId, const AiColorSpace& cs,
+                                                  const PdfFunction& fn, const GraphicsState& state,
+                                                  std::size_t offset) {
+    const std::vector<double> domain = ReadPdfDoubleArray(doc_, shDict.find("Domain"));
+    const double d0 = domain.size() == 2u ? domain[0] : 0.0;
+    const double d1 = domain.size() == 2u ? domain[1] : 1.0;
+    if (auto ok = ChargeSvgBytes(48u, offset, &outputBudget_); !ok) {
+      return ok;
+    }
+    if (auto ok = SetChargedAttrs(gradNode, {{"id", gradId}, {"gradientUnits", "userSpaceOnUse"}},
+                                  offset, &outputBudget_);
+        !ok) {
+      return ok;
+    }
+    if (auto ok = PopulateGradientGeometry(gradNode, isAxial, coords, state.svgFromUser, offset,
+                                           &outputBudget_);
+        !ok) {
+      return ok;
+    }
+    return emitShadingStops(gradNode, fn, cs, d0, d1, offset);
   }
 
   Expected<void, AiImportError> appendGradientRect(const PdfDict& shDict, bool isAxial,
@@ -1505,16 +1645,12 @@ private:
       warnings_->push_back(AiImportWarning{"Skipped invalid PDF shading color or function."});
       return {};
     }
-    const std::vector<double> domain = ReadPdfDoubleArray(doc_, shDict.find("Domain"));
-    const double d0 = domain.size() == 2u ? domain[0] : 0.0;
-    const double d1 = domain.size() == 2u ? domain[1] : 1.0;
     const std::string gradId = allocateUniqueId("grad", &gradCounter_);
     XMLNode gradNode =
         XMLNode::CreateElementNode(*xmlDoc_, isAxial ? "linearGradient" : "radialGradient");
-    gradNode.setAttribute("id", gradId);
-    gradNode.setAttribute("gradientUnits", "userSpaceOnUse");
-    PopulateGradientGeometry(&gradNode, isAxial, coords, state.svgFromUser);
-    if (auto ok = emitShadingStops(&gradNode, *fn, *cs, d0, d1, offset); !ok) {
+    if (auto ok =
+            buildGradientNode(&gradNode, shDict, isAxial, coords, gradId, *cs, *fn, state, offset);
+        !ok) {
       return ok;
     }
     if (!reserveElements(defsNode_.has_value() ? 2u : 3u)) {
@@ -1522,16 +1658,7 @@ private:
                                       "Generated SVG element count exceeds limit", offset});
     }
     (void)ensureDefs()->appendChild(gradNode);
-    XMLNode rect = XMLNode::CreateElementNode(*xmlDoc_, "rect");
-    rect.setAttribute("x", "0");
-    rect.setAttribute("y", "0");
-    rect.setAttribute("width", FormatDouble(pageWidth_));
-    rect.setAttribute("height", FormatDouble(pageHeight_));
-    rect.setAttribute("fill", "url(#" + gradId + ")");
-    ApplyBlendModeAndOpacity(&rect, state, true, false);
-    (void)currentParent()->appendChild(rect);
-    elementCount_ += 2u;
-    return {};
+    return emitGradientRectNode(gradId, state, offset);
   }
 
   Expected<void, AiImportError> emitShading(const std::string& name, std::size_t offset,
@@ -1624,17 +1751,30 @@ private:
       return Unexpected(AiImportError{AiImportErrorCode::LimitExceeded,
                                       "Generated SVG element count exceeds limit", offset});
     }
+    if (auto ok = ChargeSvgBytes(12u, offset, &outputBudget_); !ok) {
+      return ok;
+    }
     const Transform2d unitFlip = MakeTransform(1.0, 0.0, 0.0, -1.0, 0.0, 1.0);
     const Transform2d svgFromImage = unitFlip * state.svgFromUser;
     XMLNode img = XMLNode::CreateElementNode(*xmlDoc_, "image");
-    img.setAttribute("width", "1");
-    img.setAttribute("height", "1");
-    img.setAttribute("preserveAspectRatio", "none");
-    if (IsFiniteTransform(svgFromImage) && !svgFromImage.isIdentity()) {
-      img.setAttribute("transform", toSVGTransformString(svgFromImage));
+    if (auto ok = SetChargedAttrs(
+            &img, {{"width", "1"}, {"height", "1"}, {"preserveAspectRatio", "none"}}, offset,
+            &outputBudget_);
+        !ok) {
+      return ok;
     }
-    img.setAttribute("href", **uri);
-    ApplyBlendModeAndOpacity(&img, state, true, false);
+    if (IsFiniteTransform(svgFromImage) && !svgFromImage.isIdentity()) {
+      if (auto ok = setChargedAttr(&img, "transform", toSVGTransformString(svgFromImage), offset);
+          !ok) {
+        return ok;
+      }
+    }
+    if (auto ok = setChargedAttr(&img, "href", **uri, offset); !ok) {
+      return ok;
+    }
+    if (auto ok = ApplyBlendModeAndOpacity(&img, state, true, false, offset, &outputBudget_); !ok) {
+      return ok;
+    }
     (void)currentParent()->appendChild(img);
     ++elementCount_;
     return {};
@@ -1789,7 +1929,10 @@ private:
         return ok;
       }
     }
-    ApplyBlendModeAndOpacity(&node, state, doFill, doStroke);
+    if (auto ok = ApplyBlendModeAndOpacity(&node, state, doFill, doStroke, offset, &outputBudget_);
+        !ok) {
+      return ok;
+    }
     (void)currentParent()->appendChild(node);
     return {};
   }
