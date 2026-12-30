@@ -555,6 +555,9 @@ TEST(ExternalPaintServerTests, PreparesAnUnchangedDocumentOnce) {
 
 /// The walk over the document can be long, so neither more URLs nor more IDs may repeat it.
 TEST(ExternalPaintServerTests, ChecksTheLimitsOnceInAFrameForAnyNumberOfUrls) {
+  if (!ActiveRendererSupportsFeature(RendererBackendFeature::FilterEffects)) {
+    GTEST_SKIP() << "Without filters the walk has nothing to visit";
+  }
   constexpr size_t kFilters = 200;
   std::string filters;
   for (size_t i = 0; i < kFilters; ++i) {
