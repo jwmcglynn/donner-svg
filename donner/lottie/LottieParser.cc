@@ -618,16 +618,19 @@ std::optional<LottieError> ParseGradientStops(const JsonValue* gJson, GradientSt
     return std::nullopt;
   }
   const int rawCount = ReadCheckedIntOr(gJson->find("p"), 0);
-  if (rawCount < 0 || static_cast<std::size_t>(rawCount) > ctx.limits.maxGradientStops) {
+  const std::size_t maxStops = ctx.limits.maxGradientStops;
+  if (rawCount < 0 || static_cast<std::size_t>(rawCount) > maxStops) {
     return LottieError{LottieError::Code::LimitExceeded,
                        "Gradient stop count exceeds configured limit"};
   }
   out.colorCount = static_cast<std::size_t>(rawCount);
-  if (out.colorCount > std::numeric_limits<std::size_t>::max() / 6u) {
+  if (out.colorCount > std::numeric_limits<std::size_t>::max() / 4u ||
+      maxStops > (std::numeric_limits<std::size_t>::max() - out.colorCount * 4u) / 2u) {
     return LottieError{LottieError::Code::LimitExceeded,
                        "Gradient stop count overflows maximum buffer size"};
   }
-  const std::size_t maxStopDoubles = out.colorCount * 6u;
+  // SPEC: `g.p` counts RGB stops only; opacity stops form a separate track bounded by the limit.
+  const std::size_t maxStopDoubles = out.colorCount * 4u + maxStops * 2u;
   auto decodeStops = [maxStopDoubles](const JsonValue& v) {
     return DecodeDoubleArray(v, maxStopDoubles);
   };

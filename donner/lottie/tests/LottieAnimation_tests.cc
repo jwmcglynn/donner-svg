@@ -984,5 +984,106 @@ TEST(LottieAnimationTest, HandlesRound3TrimRepeaterInvertedMaskPrecompAndBlendOr
                       });
 }
 
+TEST(LottieAnimationTest, HandlesRound4FirstMaskRepeaterTrailingTrimAndOpacityStopCount) {
+  constexpr std::string_view kFirstZeroOpacityAddThenIntersect = R"({
+    "v":"5.7.0","fr":30,"ip":0,"op":30,"w":32,"h":32,
+    "layers":[{
+      "ind":1,"ty":1,"sw":32,"sh":32,"sc":"#ff0000","ip":0,"op":30,"st":0,
+      "ks":{"a":{"a":0,"k":[0,0]},"p":{"a":0,"k":[0,0]},"s":{"a":0,"k":[100,100]},"r":{"a":0,"k":0},"o":{"a":0,"k":100}},
+      "masksProperties":[
+        {"mode":"a","inv":false,"o":{"a":0,"k":0},
+         "pt":{"a":0,"k":{"c":true,"v":[[0,0],[32,0],[32,32],[0,32]],"i":[[0,0],[0,0],[0,0],[0,0]],"o":[[0,0],[0,0],[0,0],[0,0]]}}},
+        {"mode":"i","inv":false,"o":{"a":0,"k":100},
+         "pt":{"a":0,"k":{"c":true,"v":[[0,0],[32,0],[32,32],[0,32]],"i":[[0,0],[0,0],[0,0],[0,0]],"o":[[0,0],[0,0],[0,0],[0,0]]}}}
+      ]
+    }]
+  })";
+  ExpectMatchesOracle(Player(RequireAnimation(kFirstZeroOpacityAddThenIntersect)), 32, 32,
+                      "lottie_anim_r4_first_zero_mask_intersect",
+                      [](svg::RendererInterface&, const Box2d&) {});
+
+  constexpr std::string_view kStrokeRepeaterTrailingTrimZero = R"({
+    "v":"5.7.0","fr":30,"ip":0,"op":30,"w":64,"h":32,
+    "layers":[{
+      "ind":1,"ty":4,"ip":0,"op":30,"st":0,
+      "ks":{"a":{"a":0,"k":[0,0]},"p":{"a":0,"k":[0,0]},"s":{"a":0,"k":[100,100]},"r":{"a":0,"k":0},"o":{"a":0,"k":100}},
+      "shapes":[
+        {"ty":"sh","ks":{"a":0,"k":{"c":false,"v":[[10,8],[50,8]],"i":[[0,0],[0,0]],"o":[[0,0],[0,0]]}}},
+        {"ty":"st","c":{"a":0,"k":[1,0,0,1]},"o":{"a":0,"k":100},"w":{"a":0,"k":4},"lc":1,"lj":1},
+        {"ty":"rp","c":{"a":0,"k":2},"o":{"a":0,"k":0},"m":1,
+         "tr":{"a":{"a":0,"k":[0,0]},"p":{"a":0,"k":[0,14]},"s":{"a":0,"k":[100,100]},"r":{"a":0,"k":0},"so":{"a":0,"k":100},"eo":{"a":0,"k":100}}},
+        {"ty":"tm","s":{"a":0,"k":0},"e":{"a":0,"k":0},"o":{"a":0,"k":0},"m":1}
+      ]
+    }]
+  })";
+  ExpectMatchesOracle(Player(RequireAnimation(kStrokeRepeaterTrailingTrimZero)), 64, 32,
+                      "lottie_anim_r4_stroke_repeater_trim_zero",
+                      [](svg::RendererInterface&, const Box2d&) {});
+
+  constexpr std::string_view kStrokeRepeaterTrailingTrimHalf = R"({
+    "v":"5.7.0","fr":30,"ip":0,"op":30,"w":64,"h":32,
+    "layers":[{
+      "ind":1,"ty":4,"ip":0,"op":30,"st":0,
+      "ks":{"a":{"a":0,"k":[0,0]},"p":{"a":0,"k":[0,0]},"s":{"a":0,"k":[100,100]},"r":{"a":0,"k":0},"o":{"a":0,"k":100}},
+      "shapes":[
+        {"ty":"sh","ks":{"a":0,"k":{"c":false,"v":[[10,8],[50,8]],"i":[[0,0],[0,0]],"o":[[0,0],[0,0]]}}},
+        {"ty":"st","c":{"a":0,"k":[1,0,0,1]},"o":{"a":0,"k":100},"w":{"a":0,"k":4},"lc":1,"lj":1},
+        {"ty":"rp","c":{"a":0,"k":2},"o":{"a":0,"k":0},"m":1,
+         "tr":{"a":{"a":0,"k":[0,0]},"p":{"a":0,"k":[0,14]},"s":{"a":0,"k":[100,100]},"r":{"a":0,"k":0},"so":{"a":0,"k":100},"eo":{"a":0,"k":100}}},
+        {"ty":"tm","s":{"a":0,"k":0},"e":{"a":0,"k":50},"o":{"a":0,"k":0},"m":1}
+      ]
+    }]
+  })";
+  ExpectMatchesOracle(
+      Player(RequireAnimation(kStrokeRepeaterTrailingTrimHalf)), 64, 32,
+      "lottie_anim_r4_stroke_repeater_trim_half", [](svg::RendererInterface& r, const Box2d& box) {
+        svg::StrokeParams stroke;
+        stroke.strokeWidth = 4.0;
+        stroke.lineCap = svg::StrokeLinecap::Butt;
+        stroke.lineJoin = svg::StrokeLinejoin::Miter;
+        svg::PaintParams paint;
+        paint.viewBox = box;
+        paint.fill = svg::PaintServer::None{};
+        paint.stroke = svg::PaintServer::Solid(css::Color(css::RGBA(255, 0, 0, 255)));
+        r.setPaint(paint);
+        const Path l1 = PathBuilder().moveTo({10, 8}).lineTo({30, 8}).build();
+        const Path l2 = PathBuilder().moveTo({10, 22}).lineTo({30, 22}).build();
+        r.drawPath(svg::PathShape{.path = &l1}, stroke);
+        r.drawPath(svg::PathShape{.path = &l2}, stroke);
+      });
+
+  constexpr std::string_view kExtraOpacityStopsGradient = R"({
+    "v":"5.7.0","fr":30,"ip":0,"op":30,"w":64,"h":32,
+    "layers":[{
+      "ind":1,"ty":4,"ip":0,"op":30,"st":0,
+      "ks":{"a":{"a":0,"k":[0,0]},"p":{"a":0,"k":[0,0]},"s":{"a":0,"k":[100,100]},"r":{"a":0,"k":0},"o":{"a":0,"k":100}},
+      "shapes":[
+        {"ty":"rc","p":{"a":0,"k":[32,16]},"s":{"a":0,"k":[64,32]}},
+        {"ty":"gf","t":1,"o":{"a":0,"k":100},"s":{"a":0,"k":[0,16]},"e":{"a":0,"k":[64,16]},
+         "g":{"p":2,"k":{"a":0,"k":[0,1,0,0,1,1,0,0,0,1,0.5,0.5,1,1]}}}
+      ]
+    }]
+  })";
+  ExpectMatchesOracle(
+      Player(RequireAnimation(kExtraOpacityStopsGradient)), 64, 32,
+      "lottie_anim_r4_extra_opacity_stops_gradient",
+      [](svg::RendererInterface& r, const Box2d& box) {
+        auto gradient = std::make_shared<svg::InlineGradient>();
+        gradient->start = Vector2d(0, 16);
+        gradient->end = Vector2d(64, 16);
+        gradient->stops = {
+            {.offset = 0.0f, .color = css::Color(css::RGBA(255, 0, 0, 255)), .opacity = 1.0f},
+            {.offset = 0.5f, .color = css::Color(css::RGBA(255, 0, 0, 255)), .opacity = 0.5f},
+            {.offset = 1.0f, .color = css::Color(css::RGBA(255, 0, 0, 255)), .opacity = 1.0f},
+        };
+        svg::PaintParams paint;
+        paint.viewBox = box;
+        paint.fill = gradient;
+        paint.stroke = svg::PaintServer::None{};
+        r.setPaint(paint);
+        r.drawRect(box, svg::StrokeParams{});
+      });
+}
+
 }  // namespace
 }  // namespace donner::lottie

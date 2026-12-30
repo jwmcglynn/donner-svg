@@ -670,9 +670,11 @@ struct RenderEntry {
   std::size_t scopeCount = 0;
 };
 
-void RenderShapeItems(RenderContext& ctx, std::span<const ShapeItem> items, double frame);
+void RenderShapeItems(RenderContext& ctx, std::span<const ShapeItem> items, double frame,
+                      std::span<const ShapeTrimPath* const> trailingTrims = {});
 
-void RenderShapeGroup(RenderContext& ctx, const ShapeGroup& group, double frame) {
+void RenderShapeGroup(RenderContext& ctx, const ShapeGroup& group, double frame,
+                      std::span<const ShapeTrimPath* const> trailingTrims = {}) {
   const double groupOpacity = EvaluateOpacity(group.transform, frame);
   if (group.hidden || groupOpacity <= 0.0) {
     return;
@@ -683,7 +685,7 @@ void RenderShapeGroup(RenderContext& ctx, const ShapeGroup& group, double frame)
   if (isolate) {
     ctx.renderer.pushIsolatedLayer(groupOpacity, blend);
   }
-  RenderShapeItems(ctx, group.items, frame);
+  RenderShapeItems(ctx, group.items, frame, trailingTrims);
   if (isolate) {
     ctx.renderer.popIsolatedLayer();
   }
@@ -904,23 +906,39 @@ void EmitScopesForEntry(RenderContext& ctx, const RenderEntry& entry, const Shap
   }
 }
 
+std::vector<const ShapeTrimPath*> CollectTrailingTrims(
+    std::span<const ShapeItem> after, std::span<const ShapeTrimPath* const> outerTrims) {
+  std::vector<const ShapeTrimPath*> trims;
+  for (const ShapeItem& item : after) {
+    if (const auto* trim = std::get_if<ShapeTrimPath>(&item); trim != nullptr && !trim->hidden) {
+      trims.push_back(trim);
+    }
+  }
+  trims.insert(trims.end(), outerTrims.begin(), outerTrims.end());
+  return trims;
+}
+
 void RenderWithRepeater(RenderContext& ctx, std::span<const ShapeItem> prefix,
-                        const ShapeRepeater& rep, double frame);
+                        const ShapeRepeater& rep, double frame,
+                        std::span<const ShapeTrimPath* const> trailingTrims);
 
 void EmitRenderEntries(RenderContext& ctx, std::span<const ShapeItem> items,
                        const std::vector<CollectedScope>& scopes,
-                       const std::vector<RenderEntry>& entries, double frame) {
+                       const std::vector<RenderEntry>& entries, double frame,
+                       std::span<const ShapeTrimPath* const> trailingTrims) {
   std::unordered_map<std::uint64_t, Path> compoundCache;
   // SPEC: Lottie Animation Format (Shapes): items render back-to-front (index 0 is frontmost).
   for (auto it = entries.rbegin(); it != entries.rend() && !ctx.limitHit; ++it) {
     const ShapeItem& item = items[it->itemIndex];
     if (it->kind == RenderEntry::Kind::Group) {
-      RenderShapeGroup(ctx, *std::get<std::unique_ptr<ShapeGroup>>(item), frame);
+      RenderShapeGroup(ctx, *std::get<std::unique_ptr<ShapeGroup>>(item), frame, trailingTrims);
       continue;
     }
     if (it->kind == RenderEntry::Kind::Repeater) {
-      RenderWithRepeater(ctx, items.subspan(0, it->itemIndex), std::get<ShapeRepeater>(item),
-                         frame);
+      const std::vector<const ShapeTrimPath*> trims =
+          CollectTrailingTrims(items.subspan(it->itemIndex + 1u), trailingTrims);
+      RenderWithRepeater(ctx, items.subspan(0, it->itemIndex), std::get<ShapeRepeater>(item), frame,
+                         trims);
       continue;
     }
     if (!IsVisiblePaintEntry(*it, item, frame)) {
@@ -975,7 +993,8 @@ void ApplyTrimToCollector(RenderContext& ctx, const ShapeTrimPath& trim, double 
 }
 
 void RenderRepeaterCopy(RenderContext& ctx, std::span<const ShapeItem> prefix, double frame,
-                        const Transform2d& parentFromCopy, double opacity) {
+                        const Transform2d& parentFromCopy, double opacity,
+                        std::span<const ShapeTrimPath* const> trailingTrims) {
   if (opacity <= 0.0 || ctx.limitHit) {
     return;
   }
@@ -983,7 +1002,7 @@ void RenderRepeaterCopy(RenderContext& ctx, std::span<const ShapeItem> prefix, d
   if (opacity < 1.0) {
     ctx.renderer.pushIsolatedLayer(opacity, svg::MixBlendMode::Normal);
   }
-  RenderShapeItems(ctx, prefix, frame);
+  RenderShapeItems(ctx, prefix, frame, trailingTrims);
   if (opacity < 1.0) {
     ctx.renderer.popIsolatedLayer();
   }
@@ -1058,7 +1077,8 @@ void CollectRepeatedPrefixGeometry(RenderContext& ctx,
 }
 
 void RenderWithRepeater(RenderContext& ctx, std::span<const ShapeItem> prefix,
-                        const ShapeRepeater& rep, double frame) {
+                        const ShapeRepeater& rep, double frame,
+                        std::span<const ShapeTrimPath* const> trailingTrims) {
   if (!PrefixHasPaintOrGroup(prefix)) {
     return;
   }
@@ -1083,7 +1103,7 @@ void RenderWithRepeater(RenderContext& ctx, std::span<const ShapeItem> prefix,
         rep.order == LottieRepeaterOrder::Below ? (copyCount - 1u - stepIdx) : stepIdx;
     const double t = copyCount > 1u ? static_cast<double>(copyIdx) / (copyCount - 1u) : 0.0;
     RenderRepeaterCopy(ctx, prefix, frame, parentFromCopyTransforms[copyIdx],
-                       startOp + (endOp - startOp) * t);
+                       startOp + (endOp - startOp) * t, trailingTrims);
   }
 }
 
@@ -1103,7 +1123,15 @@ void RecordShapeEntry(const ShapeItem& item, std::size_t index, std::size_t scop
   }
 }
 
-void RenderShapeItems(RenderContext& ctx, std::span<const ShapeItem> items, double frame) {
+void ApplyTrailingTrims(RenderContext& ctx, std::span<const ShapeTrimPath* const> trailingTrims,
+                        double frame, ScopeCollector& collector) {
+  for (const ShapeTrimPath* trim : trailingTrims) {
+    ApplyTrimToCollector(ctx, *trim, frame, collector);
+  }
+}
+
+void RenderShapeItems(RenderContext& ctx, std::span<const ShapeItem> items, double frame,
+                      std::span<const ShapeTrimPath* const> trailingTrims) {
   // SPEC: Lottie Animation Format (Shapes): paints apply to preceding shapes including subgroups.
   ScopeCollector collector;
   std::vector<RenderEntry> entries;
@@ -1137,7 +1165,8 @@ void RenderShapeItems(RenderContext& ctx, std::span<const ShapeItem> items, doub
       CollectGroupGeometry(ctx, **groupPtr, frame, identity, 1.0, 0u, collector);
     }
   }
-  EmitRenderEntries(ctx, items, collector.scopes, entries, frame);
+  ApplyTrailingTrims(ctx, trailingTrims, frame, collector);
+  EmitRenderEntries(ctx, items, collector.scopes, entries, frame, trailingTrims);
 }
 
 Transform2d ComputeCompFromLayerTransform(const std::vector<Layer>& layers,
@@ -1199,6 +1228,20 @@ svg::MaskComposite ResolveMaskComposite(const LottieMask& mask, bool firstMask) 
   return svg::MaskComposite::Add;
 }
 
+void RenderEmptyMaskEntry(RenderContext& ctx, const LottieMask& mask, double opacity,
+                          bool& firstMask) {
+  if (mask.inverted && opacity > 0.0) {
+    ctx.renderer.pushMaskCompositeLayer(ResolveMaskComposite(mask, firstMask));
+    DrawOpacityWhiteRect(ctx, ctx.compBounds, opacity);
+    ctx.renderer.popMaskCompositeLayer();
+  } else if (!firstMask && mask.mode == LottieMaskMode::Intersect && !mask.inverted) {
+    ctx.renderer.pushMaskCompositeLayer(svg::MaskComposite::Intersect);
+    ctx.renderer.popMaskCompositeLayer();
+  }
+  // INVARIANT: Record that the first mask was processed so later Intersect masks stay Intersect.
+  firstMask = false;
+}
+
 void RenderMaskLayerEntry(RenderContext& ctx, const LottieMask& mask,
                           const Transform2d& compFromLayer, double frame, bool& firstMask) {
   const double opacity = std::clamp(EvaluateScalar(mask.opacityPercent, frame) / 100.0, 0.0, 1.0);
@@ -1206,10 +1249,7 @@ void RenderMaskLayerEntry(RenderContext& ctx, const LottieMask& mask,
       BuildBezierPathFromShape(EvaluateBezier(mask.path, frame), ctx.data.maxVerticesPerShape)
           .transformed(compFromLayer);
   if (path.empty() || opacity <= 0.0) {
-    if (!firstMask && mask.mode == LottieMaskMode::Intersect && !mask.inverted) {
-      ctx.renderer.pushMaskCompositeLayer(svg::MaskComposite::Intersect);
-      ctx.renderer.popMaskCompositeLayer();
-    }
+    RenderEmptyMaskEntry(ctx, mask, opacity, firstMask);
     return;
   }
   ctx.renderer.pushMaskCompositeLayer(ResolveMaskComposite(mask, firstMask));
