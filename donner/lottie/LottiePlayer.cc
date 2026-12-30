@@ -785,7 +785,8 @@ void CollectRepeatedPrefixGeometry(RenderContext& ctx,
                                    ScopeCollector& outCollector);
 void CollectGroupGeometry(RenderContext& ctx, const ShapeGroup& group, double frame,
                           const Transform2d& enclosingFromParent, double enclosingOpacity,
-                          std::size_t enclosingScopeId, ScopeCollector& collector);
+                          std::size_t enclosingScopeId, ScopeCollector& collector,
+                          double* outScaleRatio = nullptr);
 
 void CollectShapeItemsInto(RenderContext& ctx, std::span<const ShapeItem> items, double frame,
                            ScopeCollector& outCollector) {
@@ -814,9 +815,35 @@ void CollectShapeItemsInto(RenderContext& ctx, std::span<const ShapeItem> items,
   }
 }
 
+std::size_t ResolveMergedGroupScopeId(std::size_t scopeIndex, double localScopeOpacity,
+                                      std::size_t groupScopeId, ScopeCollector& collector,
+                                      std::unordered_map<std::size_t, std::size_t>& mergedIds) {
+  if (localScopeOpacity >= 1.0) {
+    return groupScopeId;
+  }
+  auto [it, inserted] = mergedIds.emplace(scopeIndex, 0u);
+  if (inserted) {
+    it->second = ++collector.nextScopeId;
+  }
+  return it->second;
+}
+
+void WriteScaleRatio(double* outScaleRatio, double localLength, double outerLength) {
+  if (outScaleRatio != nullptr && localLength > 1e-9 && outerLength > 1e-9) {
+    *outScaleRatio = outerLength / localLength;
+  }
+}
+
+void AccumulateTransformedLength(const Path& path, const Transform2d& enclosingFromGroup,
+                                 double& localLength, double& outerLength) {
+  localLength += MeasurePathLength(path);
+  outerLength += MeasurePathLength(path.transformed(enclosingFromGroup));
+}
+
 void CollectGroupGeometry(RenderContext& ctx, const ShapeGroup& group, double frame,
                           const Transform2d& enclosingFromParent, double enclosingOpacity,
-                          std::size_t enclosingScopeId, ScopeCollector& collector) {
+                          std::size_t enclosingScopeId, ScopeCollector& collector,
+                          double* outScaleRatio) {
   const double localOpacity = EvaluateOpacity(group.transform, frame);
   const double groupOpacity = enclosingOpacity * localOpacity;
   if (group.hidden || groupOpacity <= 0.0 || ctx.limitHit) {
@@ -833,23 +860,22 @@ void CollectGroupGeometry(RenderContext& ctx, const ShapeGroup& group, double fr
   const std::size_t groupScopeId =
       (localOpacity < 1.0) ? ++collector.nextScopeId : enclosingScopeId;
   std::unordered_map<std::size_t, std::size_t> mergedScopeIds;
+  double localLength = 0.0;
+  double outerLength = 0.0;
   for (OrderedPath& entry : FlattenCollectorInOrder(localCollector)) {
     if (ctx.limitHit) {
       return;
     }
-    const CollectedScope& localScope = localCollector.scopes[entry.scopeIndex];
-    const double mergedOpacity = groupOpacity * localScope.opacity;
-    std::size_t mergedScopeId = groupScopeId;
-    if (localScope.opacity < 1.0) {
-      auto [it, inserted] = mergedScopeIds.emplace(entry.scopeIndex, 0u);
-      if (inserted) {
-        it->second = ++collector.nextScopeId;
-      }
-      mergedScopeId = it->second;
+    if (outScaleRatio != nullptr) {
+      AccumulateTransformedLength(entry.path, enclosingFromGroup, localLength, outerLength);
     }
-    AppendCollectedPath(ctx, std::move(entry.path), enclosingFromGroup, mergedOpacity,
-                        mergedScopeId, collector);
+    const double localScopeOpacity = localCollector.scopes[entry.scopeIndex].opacity;
+    const std::size_t mergedScopeId = ResolveMergedGroupScopeId(
+        entry.scopeIndex, localScopeOpacity, groupScopeId, collector, mergedScopeIds);
+    AppendCollectedPath(ctx, std::move(entry.path), enclosingFromGroup,
+                        groupOpacity * localScopeOpacity, mergedScopeId, collector);
   }
+  WriteScaleRatio(outScaleRatio, localLength, outerLength);
 }
 
 std::uint64_t ScopeCacheKey(std::size_t scopeIndex, std::size_t pathCount) {
@@ -1016,19 +1042,20 @@ void RecordTrimSnapshot(const ScopeCollector& collector, std::size_t itemCount,
 }
 
 std::vector<TrailingTrim> TrimsFromSnapshots(std::span<const TrimSnapshot> snapshots,
-                                             std::size_t groupIndex) {
+                                             std::size_t targetIndex, double scaleRatio) {
   std::vector<TrailingTrim> trims;
+  const double invScale = scaleRatio > 1e-9 ? (1.0 / scaleRatio) : 1.0;
   for (const TrimSnapshot& snap : snapshots) {
-    if (snap.appliesAfterItem <= groupIndex) {
+    if (snap.appliesAfterItem <= targetIndex) {
       continue;
     }
     if (snap.hasGlobalWindow) {
       const double partOffset =
-          groupIndex < snap.prefixLengths.size() ? snap.prefixLengths[groupIndex] : 0.0;
+          targetIndex < snap.prefixLengths.size() ? snap.prefixLengths[targetIndex] : 0.0;
       trims.push_back(TrailingTrim{
           .trim = snap.trim,
-          .partOffset = snap.outerPartOffset + partOffset,
-          .totalLength = snap.totalLength,
+          .partOffset = (snap.outerPartOffset + partOffset) * invScale,
+          .totalLength = snap.totalLength * invScale,
           .hasGlobalWindow = true,
       });
     } else {
@@ -1045,20 +1072,22 @@ void RenderWithRepeater(RenderContext& ctx, std::span<const ShapeItem> prefix,
 void EmitRenderEntries(RenderContext& ctx, std::span<const ShapeItem> items,
                        const std::vector<CollectedScope>& scopes,
                        const std::vector<RenderEntry>& entries,
-                       std::span<const TrimSnapshot> snapshots, double frame,
-                       std::span<const TrailingTrim> trailingTrims) {
+                       std::span<const TrimSnapshot> snapshots,
+                       std::span<const double> groupScaleRatios, double frame) {
   std::unordered_map<std::uint64_t, Path> compoundCache;
   // SPEC: Lottie Animation Format (Shapes): items render back-to-front (index 0 is frontmost).
   for (auto it = entries.rbegin(); it != entries.rend() && !ctx.limitHit; ++it) {
     const ShapeItem& item = items[it->itemIndex];
     if (it->kind == RenderEntry::Kind::Group) {
-      const std::vector<TrailingTrim> trims = TrimsFromSnapshots(snapshots, it->itemIndex);
+      const double scaleRatio =
+          it->itemIndex < groupScaleRatios.size() ? groupScaleRatios[it->itemIndex] : 1.0;
+      const std::vector<TrailingTrim> trims =
+          TrimsFromSnapshots(snapshots, it->itemIndex, scaleRatio);
       RenderShapeGroup(ctx, *std::get<std::unique_ptr<ShapeGroup>>(item), frame, trims);
       continue;
     }
     if (it->kind == RenderEntry::Kind::Repeater) {
-      const std::vector<TrailingTrim> trims =
-          CollectTrailingTrims(items.subspan(it->itemIndex + 1u), trailingTrims);
+      const std::vector<TrailingTrim> trims = TrimsFromSnapshots(snapshots, it->itemIndex, 1.0);
       RenderWithRepeater(ctx, items.subspan(0, it->itemIndex), std::get<ShapeRepeater>(item), frame,
                          trims);
       continue;
@@ -1533,12 +1562,15 @@ void ApplyTrimItemInShapeLoop(RenderContext& ctx, const ShapeTrimPath& trim, std
   ApplyTrimToCollector(ctx, trim, frame, collector);
 }
 
-void RecordGroupIfPresent(RenderContext& ctx, const ShapeItem& item, double frame,
-                          ScopeCollector& collector, bool& hasGroupEntry) {
+void RecordGroupIfPresent(RenderContext& ctx, const ShapeItem& item, std::size_t itemIndex,
+                          double frame, ScopeCollector& collector, bool& hasDeferredEntry,
+                          std::vector<double>& groupScaleRatios) {
   if (const auto* groupPtr = std::get_if<std::unique_ptr<ShapeGroup>>(&item);
       groupPtr != nullptr && *groupPtr != nullptr) {
-    hasGroupEntry = true;
-    CollectGroupGeometry(ctx, **groupPtr, frame, Transform2d(), 1.0, 0u, collector);
+    hasDeferredEntry = true;
+    double scaleRatio = 1.0;
+    CollectGroupGeometry(ctx, **groupPtr, frame, Transform2d(), 1.0, 0u, collector, &scaleRatio);
+    groupScaleRatios[itemIndex] = scaleRatio;
   }
 }
 
@@ -1548,7 +1580,8 @@ void RenderShapeItems(RenderContext& ctx, std::span<const ShapeItem> items, doub
   ScopeCollector collector;
   std::vector<RenderEntry> entries;
   std::vector<TrimSnapshot> snapshots;
-  bool hasGroupEntry = false;
+  std::vector<double> groupScaleRatios(items.size(), 1.0);
+  bool hasDeferredEntry = false;
   const Transform2d identity;
   for (std::size_t i = 0; i < items.size() && !ctx.limitHit; ++i) {
     collector.currentItemIndex = i;
@@ -1557,7 +1590,7 @@ void RenderShapeItems(RenderContext& ctx, std::span<const ShapeItem> items, doub
       continue;
     }
     if (const auto* trim = std::get_if<ShapeTrimPath>(&item)) {
-      ApplyTrimItemInShapeLoop(ctx, *trim, items.size(), i, frame, hasGroupEntry, collector,
+      ApplyTrimItemInShapeLoop(ctx, *trim, items.size(), i, frame, hasDeferredEntry, collector,
                                snapshots);
       continue;
     }
@@ -1569,19 +1602,20 @@ void RenderShapeItems(RenderContext& ctx, std::span<const ShapeItem> items, doub
       }
       entries.clear();
       snapshots.clear();
-      hasGroupEntry = false;
+      hasDeferredEntry = false;
       if (PrefixHasPaintOrGroup(items.subspan(0, i))) {
         entries.push_back({RenderEntry::Kind::Repeater, i, 0u});
+        hasDeferredEntry = true;
       }
       collector = std::move(repeated);
       continue;
     }
     RecordShapeEntry(item, i, collector.scopes.size(), entries);
-    RecordGroupIfPresent(ctx, item, frame, collector, hasGroupEntry);
+    RecordGroupIfPresent(ctx, item, i, frame, collector, hasDeferredEntry, groupScaleRatios);
   }
   ApplyTrailingTrims(ctx, trailingTrims, items.size(), frame, collector,
-                     hasGroupEntry ? &snapshots : nullptr);
-  EmitRenderEntries(ctx, items, collector.scopes, entries, snapshots, frame, trailingTrims);
+                     hasDeferredEntry ? &snapshots : nullptr);
+  EmitRenderEntries(ctx, items, collector.scopes, entries, snapshots, groupScaleRatios, frame);
 }
 
 Transform2d ComputeCompFromLayerTransform(const std::vector<Layer>& layers,
@@ -1602,6 +1636,9 @@ Transform2d ComputeCompFromLayerTransform(const std::vector<Layer>& layers,
 }
 
 void DrawSolidWhiteRect(RenderContext& ctx, const Box2d& rect) {
+  if (!ctx.consumeDrawCall()) {
+    return;
+  }
   svg::PaintParams paint;
   paint.viewBox = ctx.compBounds;
   paint.fill = svg::PaintServer::Solid(css::Color(css::RGBA(255, 255, 255, 255)));
@@ -1611,6 +1648,9 @@ void DrawSolidWhiteRect(RenderContext& ctx, const Box2d& rect) {
 }
 
 void DrawMaskShape(RenderContext& ctx, const Path& maskPath, double opacity) {
+  if (!ctx.consumeDrawCall()) {
+    return;
+  }
   svg::PaintParams paint;
   paint.viewBox = ctx.compBounds;
   paint.fill = svg::PaintServer::Solid(css::Color(ToRgba(Color4d{1.0, 1.0, 1.0, 1.0}, opacity)));
@@ -1621,6 +1661,9 @@ void DrawMaskShape(RenderContext& ctx, const Path& maskPath, double opacity) {
 }
 
 void DrawOpacityWhiteRect(RenderContext& ctx, const Box2d& rect, double opacity) {
+  if (!ctx.consumeDrawCall()) {
+    return;
+  }
   svg::PaintParams paint;
   paint.viewBox = rect;
   paint.fill = svg::PaintServer::Solid(css::Color(ToRgba(Color4d{1.0, 1.0, 1.0, 1.0}, opacity)));

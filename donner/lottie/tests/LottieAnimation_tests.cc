@@ -1461,5 +1461,113 @@ TEST(LottieAnimationTest, HandlesRound7SharedTrimGroupsOrderAndClosedContour) {
       });
 }
 
+TEST(LottieAnimationTest, HandlesRound8ScaledGroupRepeaterSiblingsMaskBudgetAndFractionalScale) {
+  constexpr std::string_view kScaledGroupSharedTrim = R"({
+    "v":"5.7.0","fr":30,"ip":0,"op":30,"w":64,"h":32,
+    "layers":[{
+      "ind":1,"ty":4,"ip":0,"op":30,"st":0,
+      "ks":{"a":{"a":0,"k":[0,0]},"p":{"a":0,"k":[0,0]},"s":{"a":0,"k":[100,100]},"r":{"a":0,"k":0},"o":{"a":0,"k":100}},
+      "shapes":[
+        {"ty":"gr","it":[
+          {"ty":"sh","ks":{"a":0,"k":{"c":false,"v":[[0,8],[25,8]],"i":[[0,0],[0,0]],"o":[[0,0],[0,0]]}}},
+          {"ty":"st","c":{"a":0,"k":[1,0,0,1]},"o":{"a":0,"k":100},"w":{"a":0,"k":2},"lc":1,"lj":1},
+          {"ty":"tr","a":{"a":0,"k":[0,0]},"p":{"a":0,"k":[0,0]},"s":{"a":0,"k":[200,200]},"r":{"a":0,"k":0},"o":{"a":0,"k":100}}
+        ]},
+        {"ty":"tm","s":{"a":0,"k":0},"e":{"a":0,"k":50},"o":{"a":0,"k":0},"m":2}
+      ]
+    }]
+  })";
+  ExpectMatchesOracle(
+      Player(RequireAnimation(kScaledGroupSharedTrim)), 64, 32,
+      "lottie_anim_r8_scaled_group_shared_trim", [](svg::RendererInterface& r, const Box2d& box) {
+        svg::StrokeParams stroke;
+        stroke.strokeWidth = 4.0;
+        stroke.lineCap = svg::StrokeLinecap::Butt;
+        stroke.lineJoin = svg::StrokeLinejoin::Miter;
+        svg::PaintParams paint;
+        paint.viewBox = box;
+        paint.fill = svg::PaintServer::None{};
+        paint.stroke = svg::PaintServer::Solid(css::Color(css::RGBA(255, 0, 0, 255)));
+        r.setPaint(paint);
+        const Path line = PathBuilder().moveTo({0, 16}).lineTo({25, 16}).build();
+        r.drawPath(svg::PathShape{.path = &line}, stroke);
+      });
+
+  constexpr std::string_view kRepeaterWithSiblingGroupSharedTrim = R"({
+    "v":"5.7.0","fr":30,"ip":0,"op":30,"w":64,"h":40,
+    "layers":[{
+      "ind":1,"ty":4,"ip":0,"op":30,"st":0,
+      "ks":{"a":{"a":0,"k":[0,0]},"p":{"a":0,"k":[0,0]},"s":{"a":0,"k":[100,100]},"r":{"a":0,"k":0},"o":{"a":0,"k":100}},
+      "shapes":[
+        {"ty":"sh","ks":{"a":0,"k":{"c":false,"v":[[8,8],[48,8]],"i":[[0,0],[0,0]],"o":[[0,0],[0,0]]}}},
+        {"ty":"st","c":{"a":0,"k":[1,0,0,1]},"o":{"a":0,"k":100},"w":{"a":0,"k":4},"lc":1,"lj":1},
+        {"ty":"rp","c":{"a":0,"k":2},"o":{"a":0,"k":0},"m":1,
+         "tr":{"a":{"a":0,"k":[0,0]},"p":{"a":0,"k":[0,12]},"s":{"a":0,"k":[100,100]},"r":{"a":0,"k":0},"so":{"a":0,"k":100},"eo":{"a":0,"k":100}}},
+        {"ty":"gr","it":[
+          {"ty":"sh","ks":{"a":0,"k":{"c":false,"v":[[8,32],[48,32]],"i":[[0,0],[0,0]],"o":[[0,0],[0,0]]}}},
+          {"ty":"st","c":{"a":0,"k":[0,0,1,1]},"o":{"a":0,"k":100},"w":{"a":0,"k":4},"lc":1,"lj":1},
+          {"ty":"tr","a":{"a":0,"k":[0,0]},"p":{"a":0,"k":[0,0]},"s":{"a":0,"k":[100,100]},"r":{"a":0,"k":0},"o":{"a":0,"k":100}}
+        ]},
+        {"ty":"tm","s":{"a":0,"k":0},"e":{"a":0,"k":50},"o":{"a":0,"k":0},"m":2}
+      ]
+    }]
+  })";
+  ExpectMatchesOracle(Player(RequireAnimation(kRepeaterWithSiblingGroupSharedTrim)), 64, 40,
+                      "lottie_anim_r8_repeater_sibling_shared_trim",
+                      [](svg::RendererInterface& r, const Box2d& box) {
+                        svg::StrokeParams stroke;
+                        stroke.strokeWidth = 4.0;
+                        stroke.lineCap = svg::StrokeLinecap::Butt;
+                        stroke.lineJoin = svg::StrokeLinejoin::Miter;
+                        svg::PaintParams paint;
+                        paint.viewBox = box;
+                        paint.fill = svg::PaintServer::None{};
+                        paint.stroke =
+                            svg::PaintServer::Solid(css::Color(css::RGBA(255, 0, 0, 255)));
+                        r.setPaint(paint);
+                        const Path copy0 = PathBuilder().moveTo({8, 8}).lineTo({48, 8}).build();
+                        const Path copy1 = PathBuilder().moveTo({8, 20}).lineTo({28, 20}).build();
+                        r.drawPath(svg::PathShape{.path = &copy0}, stroke);
+                        r.drawPath(svg::PathShape{.path = &copy1}, stroke);
+                      });
+
+  constexpr std::string_view kMaskBudget = R"({
+    "v":"5.7.0","fr":30,"ip":0,"op":30,"w":32,"h":32,
+    "layers":[{
+      "ind":1,"ty":1,"sw":32,"sh":32,"sc":"#ff0000","ip":0,"op":30,"st":0,
+      "ks":{"a":{"a":0,"k":[0,0]},"p":{"a":0,"k":[0,0]},"s":{"a":0,"k":[100,100]},"r":{"a":0,"k":0},"o":{"a":0,"k":100}},
+      "masksProperties":[
+        {"mode":"a","inv":false,"o":{"a":0,"k":100},
+         "pt":{"a":0,"k":{"c":true,"v":[[0,0],[32,0],[32,32],[0,32]],"i":[[0,0],[0,0],[0,0],[0,0]],"o":[[0,0],[0,0],[0,0],[0,0]]}}},
+        {"mode":"a","inv":false,"o":{"a":0,"k":100},
+         "pt":{"a":0,"k":{"c":true,"v":[[0,0],[32,0],[32,32],[0,32]],"i":[[0,0],[0,0],[0,0],[0,0]],"o":[[0,0],[0,0],[0,0],[0,0]]}}}
+      ]
+    }]
+  })";
+  LottieLimits limits;
+  limits.maxDrawCallsPerFrame = 1u;
+  Player budgetPlayer(RequireAnimation(kMaskBudget, limits));
+  std::unique_ptr<svg::RendererInterface> renderer = svg::CreateActiveRendererInstance();
+  ASSERT_THAT(renderer, NotNull());
+  renderer->beginFrame({.size = Vector2d(32.0, 32.0), .devicePixelRatio = 1.0});
+  EXPECT_FALSE(budgetPlayer.render(*renderer, Box2d::WithSize(Vector2d(32.0, 32.0))));
+  renderer->endFrame();
+
+  TransformProps repTransform;
+  repTransform.scale.staticValue = Vector2d(200.0, 200.0);
+  const Vector2d posHalf =
+      EvaluateRepeaterCopyTransform(repTransform, 0.0, 0.5).transformPosition(Vector2d(1.0, 0.0));
+  EXPECT_NEAR(posHalf.x, 1.5, 1e-9);
+  const Vector2d negHalf =
+      EvaluateRepeaterCopyTransform(repTransform, 0.0, -0.5).transformPosition(Vector2d(1.0, 0.0));
+  EXPECT_NEAR(negHalf.x, 1.0 / 1.5, 1e-9);
+  const Vector2d posOneAndHalf =
+      EvaluateRepeaterCopyTransform(repTransform, 0.0, 1.5).transformPosition(Vector2d(1.0, 0.0));
+  EXPECT_NEAR(posOneAndHalf.x, 3.0, 1e-9);
+  const Vector2d negOneAndHalf =
+      EvaluateRepeaterCopyTransform(repTransform, 0.0, -1.5).transformPosition(Vector2d(1.0, 0.0));
+  EXPECT_NEAR(negOneAndHalf.x, 1.0 / 3.0, 1e-9);
+}
+
 }  // namespace
 }  // namespace donner::lottie

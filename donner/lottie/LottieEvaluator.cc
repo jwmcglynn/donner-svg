@@ -291,25 +291,37 @@ Transform2d ApplySkew(Transform2d parentFromLocal, double skewRad, double skewAx
   return parentFromLocal;
 }
 
-double PowSignedScale(double scale, double exponent) {
+double ApplyFractionalScaleStep(double value, double scale, double frac) {
+  if (std::abs(frac) <= 1e-12) {
+    return value;
+  }
+  const double step = 1.0 + (scale - 1.0) * std::abs(frac);
+  if (frac > 0.0) {
+    return value * step;
+  }
+  return std::abs(step) > 1e-12 ? (value / step) : 0.0;
+}
+
+double RepeaterScaleFactor(double scale, double exponent) {
   if (!std::isfinite(scale) || !std::isfinite(exponent)) {
     return 1.0;
   }
-  if (std::abs(scale) <= 1e-12) {
-    return std::abs(exponent) <= 1e-12 ? 1.0 : 0.0;
-  }
-  if (scale > 0.0) {
-    const double result = std::pow(scale, exponent);
-    return std::isfinite(result) ? result : 1.0;
-  }
-  const double mag = std::pow(-scale, exponent);
-  if (!std::isfinite(mag)) {
+  if (std::abs(exponent) <= 1e-12) {
     return 1.0;
   }
-  const double rounded = std::round(exponent);
-  const bool isOddInt =
-      std::abs(exponent - rounded) <= 1e-9 && std::abs(std::fmod(rounded, 2.0)) > 0.5;
-  return isOddInt ? -mag : mag;
+  const double whole = std::trunc(exponent);
+  double result = 1.0;
+  if (std::abs(whole) > 0.0) {
+    if (std::abs(scale) <= 1e-12) {
+      return 0.0;
+    }
+    result = std::pow(scale, whole);
+    if (!std::isfinite(result)) {
+      return 1.0;
+    }
+  }
+  result = ApplyFractionalScaleStep(result, scale, exponent - whole);
+  return std::isfinite(result) ? result : 1.0;
 }
 
 }  // namespace
@@ -336,8 +348,8 @@ Transform2d EvaluateRepeaterCopyTransform(const TransformProps& props, double fr
   const Vector2d anchor = EvaluateVector2(props.anchor, frame);
   const Vector2d position = EvaluatePosition(props, frame) * copyFactor;
   const Vector2d scalePercent = EvaluateVector2(props.scale, frame);
-  const double scaleX = PowSignedScale(scalePercent.x / 100.0, copyFactor);
-  const double scaleY = PowSignedScale(scalePercent.y / 100.0, copyFactor);
+  const double scaleX = RepeaterScaleFactor(scalePercent.x / 100.0, copyFactor);
+  const double scaleY = RepeaterScaleFactor(scalePercent.y / 100.0, copyFactor);
   const double rotationRad =
       DegreesToRadians(EvaluateScalar(props.rotationDeg, frame) * copyFactor);
   const double skewDeg = std::clamp(EvaluateScalar(props.skewDeg, frame) * copyFactor, -89.0, 89.0);
