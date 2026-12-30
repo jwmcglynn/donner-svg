@@ -9291,11 +9291,10 @@ struct StretchedPathText {
   }
 
   /// Returns the ids of the links around the text at \p point, topmost first.
-  std::vector<std::string> linksAt(const Vector2d& point,
-                                   std::size_t maximumWork = TextEngine::kMaximumCellHitTestWork) {
+  std::vector<std::string> linksAt(const Vector2d& point, TextEngine::CellHitBudget budget = {}) {
     std::vector<std::string> result;
     for (const TextEngine::TextHit& hit :
-         engine.textSourcesAtPosition(root, point, nullptr, maximumWork)) {
+         engine.textSourcesAtPosition(root, point, nullptr, &budget)) {
       for (const std::string_view id : {"stretched", "below", "above"}) {
         const auto link = document.querySelector("#" + std::string(id));
         if (link && isInside(hit.source, link->unsafeEntityHandle().entity())) {
@@ -9494,8 +9493,25 @@ TEST(TextEngineTest, StretchedPathHitTestStopsAtItsWorkLimit) {
   const auto point = text.cellPoint(*run, run->glyphs[2], 0.5, 0.5);
   ASSERT_THAT(point, testing::Optional(_));
   EXPECT_THAT(text.engine.textSourcesAtPosition(text.root, *point), SizeIs(1));
-  EXPECT_THAT(text.engine.textSourcesAtPosition(text.root, *point, nullptr, /*maximumWork=*/1),
-              IsEmpty());
+  TextEngine::CellHitBudget budget{.warpCommands = 1};
+  EXPECT_THAT(text.engine.textSourcesAtPosition(text.root, *point, nullptr, &budget), IsEmpty());
+  EXPECT_THAT(budget.glyphs, Eq(0u)) << "the texts below are searched";
+}
+
+/// @test A layout run is searched only if the budget covers all of its glyphs.
+TEST(TextEngineTest, HitTestChargesTheGlyphsOfEachRun) {
+  const StretchedPathText text("d='M200 300A60 60 0 0 1 320 300'", "", "", "MMMMM");
+  const TextRun* run = text.stretchedRun();
+  ASSERT_THAT(run, testing::NotNull()) << "no run has glyphs on the stretched path";
+  ASSERT_THAT(run->glyphs, SizeIs(5));
+  const auto point = text.cellPoint(*run, run->glyphs[2], 0.5, 0.5);
+  ASSERT_THAT(point, testing::Optional(_));
+
+  TextEngine::CellHitBudget enough{.glyphs = run->glyphs.size()};
+  EXPECT_THAT(text.engine.textSourcesAtPosition(text.root, *point, nullptr, &enough), SizeIs(1));
+  EXPECT_THAT(enough.glyphs, Eq(0u));
+  TextEngine::CellHitBudget tooSmall{.glyphs = run->glyphs.size() - 1};
+  EXPECT_THAT(text.engine.textSourcesAtPosition(text.root, *point, nullptr, &tooSmall), IsEmpty());
 }
 
 /// @test A search that reaches its work limit keeps the text above the unfinished cells and does
@@ -9526,7 +9542,7 @@ TEST(TextEngineTest, StretchedPathHitTestDoesNotLookBelowUnfinishedCells) {
     const auto point = text.cellPoint(*run, run->glyphs[2], 0.5, 0.5);
     ASSERT_THAT(point, testing::Optional(_));
     EXPECT_THAT(text.linksAt(*point), testing::ElementsAreArray(testCase.allLinks)) << *point;
-    EXPECT_THAT(text.linksAt(*point, /*maximumWork=*/1),
+    EXPECT_THAT(text.linksAt(*point, {.warpCommands = 1}),
                 testing::ElementsAreArray(testCase.linksWithinLimit))
         << *point;
   }

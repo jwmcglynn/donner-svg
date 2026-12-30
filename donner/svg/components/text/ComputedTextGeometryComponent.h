@@ -127,6 +127,10 @@ struct ComputedTextGeometryComponent {
   /// Bounds of the areas in which the characters receive pointer events, or `std::nullopt` if there
   /// are none. These are the character cells with their added `letter-spacing` and `word-spacing`.
   std::optional<Box2d> characterHitBounds;
+
+  /// The part of \ref characterHitBounds that belongs to the glyphs of each run. Runs at the end
+  /// without text can be missing.
+  std::vector<std::optional<Box2d>> characterHitBoundsByRun;
 };
 
 }  // namespace donner::svg::components

@@ -14018,15 +14018,14 @@ Transform2d TextRootFromReferenceGlyph(const TextGlyph& glyph) {
          Transform2d::Translate(glyph.xPosition, glyph.yPosition);
 }
 
-/// Adds the areas of \p run that receive pointer events to \p bounds.
+/// Returns the bounds of the areas of \p run that receive pointer events, or `std::nullopt` if
+/// there are none.
 /// @param run Run to add. @param emTop Ascent of its cells. @param emBottom Descent of its cells.
 /// @param stretchedCellBounds Bounds of the cells of a run on a stretched path.
-/// @param[in,out] bounds Bounds to extend.
-void AddCharacterHitBounds(const TextRun& run, double emTop, double emBottom,
-                           std::span<const std::optional<Box2d>> stretchedCellBounds,
-                           std::optional<Box2d>& bounds) {
-  bool initialized = bounds.has_value();
-  Box2d result = bounds.value_or(Box2d());
+std::optional<Box2d> CharacterHitBounds(const TextRun& run, double emTop, double emBottom,
+                                        std::span<const std::optional<Box2d>> stretchedCellBounds) {
+  bool initialized = false;
+  Box2d result;
   for (const std::optional<Box2d>& cell : stretchedCellBounds) {
     if (cell) {
       addBox(result, initialized, *cell);
@@ -14039,9 +14038,7 @@ void AddCharacterHitBounds(const TextRun& run, double emTop, double emBottom,
       }
     }
   }
-  if (initialized) {
-    bounds = result;
-  }
+  return initialized ? std::optional(result) : std::nullopt;
 }
 
 Path PlaceCachedGlyphOutline(Path outline, const TextRun& run, const TextGlyph& glyph) {
@@ -14481,8 +14478,13 @@ void PopulateCachedTextRun(TextEngine& engine, Registry& registry, FontManager& 
     ++objectBoundingBoxSpanVisits;
     AddTextObjectBounds(cache, span.sourceEntity, *runEmBounds);
   }
-  AddCharacterHitBounds(run, emTop, emBottom, cache.stretchedCellBounds[runIndex],
-                        cache.characterHitBounds);
+  cache.characterHitBoundsByRun.resize(runIndex + 1);
+  if (const auto hitBounds =
+          CharacterHitBounds(run, emTop, emBottom, cache.stretchedCellBounds[runIndex])) {
+    cache.characterHitBoundsByRun[runIndex] = hitBounds;
+    cache.characterHitBounds =
+        Box2d::Union(cache.characterHitBounds.value_or(*hitBounds), *hitBounds);
+  }
   const bool hasPaintedGlyphs = HasPaintedTextGlyphs(span, run);
   CachedRunOutlineTagger tagger(runIndex);
   // INVARIANT: The cached outlines are the ones the renderers draw: every glyph of the run but
@@ -15278,15 +15280,27 @@ std::span<const SharedClusterPart> SharedClusterOfRun(
   return {parts.begin(), parts.end()};
 }
 
-/// Finds the character cells that contain one point, within a limit on the work for cells that must
-/// be warped along a path.
+/// Finds the character cells that contain one point, within a limit on the work.
 class CharacterCellHitTester {
 public:
   /// @param engine Engine that laid out the runs.
   /// @param point Point in text-local space.
-  /// @param maximumWork Limit on the path commands of the warped cells that are examined.
-  CharacterCellHitTester(const TextEngine& engine, const Vector2d& point, std::size_t maximumWork)
-      : engine_(engine), point_(point), remainingWork_(maximumWork) {}
+  /// @param budget Work left for the hit test. It must outlive this object.
+  CharacterCellHitTester(const TextEngine& engine, const Vector2d& point,
+                         TextEngine::CellHitBudget& budget UTILS_LIFETIME_BOUND)
+      : engine_(engine), point_(point), budget_(budget) {}
+
+  /// Charges the glyphs of \p run, which the search looks at a fixed number of times. Returns
+  /// false, and sets \ref exhausted, if they are more than what is left. The run must then not be
+  /// searched.
+  bool chargeRun(const TextRun& run) {
+    if (run.glyphs.size() > budget_.glyphs) {
+      stop();
+      return false;
+    }
+    budget_.glyphs -= run.glyphs.size();
+    return true;
+  }
 
   /// Returns whether a character cell of \p run contains the point. If this returns false and
   /// \ref exhausted is true, not every cell was examined.
@@ -15320,10 +15334,17 @@ public:
   bool exhausted() const { return exhausted_; }
 
 private:
+  /// Ends the search here and in the texts below, because a cell that was not examined may cover
+  /// them.
+  void stop() {
+    exhausted_ = true;
+    budget_ = {.glyphs = 0, .warpCommands = 0};
+  }
+
   bool stretchedCellContainsPoint(const TextRun& run, const TextGlyph& glyph, double emTop,
                                   double emBottom) {
-    if (remainingWork_ == 0) {
-      exhausted_ = true;
+    if (budget_.warpCommands == 0) {
+      stop();
       return false;
     }
     const Path cell = PlaceStretchedCharacterCell(run, glyph, emTop, emBottom);
@@ -15331,17 +15352,17 @@ private:
     // INVARIANT: The warper emits at most kMaximumTextPathWarpExpansion (256) lines for each of the
     // rectangle's 4 points, plus a move and a close. The one cell that is warped before this check
     // therefore exceeds the limit by fewer than 1,026 commands.
-    if (work > remainingWork_) {
-      exhausted_ = true;
+    if (work > budget_.warpCommands) {
+      stop();
       return false;
     }
-    remainingWork_ -= work;
+    budget_.warpCommands -= work;
     return cell.isInside(point_, FillRule::NonZero, /*boundaryTolerance=*/0.0);
   }
 
   const TextEngine& engine_;
   Vector2d point_;
-  std::size_t remainingWork_;
+  TextEngine::CellHitBudget& budget_;
   bool exhausted_ = false;
 };
 
@@ -15411,25 +15432,37 @@ std::span<const std::optional<Box2d>> StretchedCellBoundsOfRun(
                                                    : std::span<const std::optional<Box2d>>();
 }
 
+/// Returns whether \p bounds exist and contain \p point.
+bool Contains(const std::optional<Box2d>& bounds, const Vector2d& point) {
+  return bounds && bounds->contains(point);
+}
+
 /// Returns the hit for each run of a text that has a cell at a point, topmost first.
 /// @param engine Engine that laid out the text. @param geometry Geometry of the text.
 /// @param point Point in text-local space.
-/// @param maximumWork Limit on the path commands of the warped cells.
+/// @param budget Work left for the hit test.
 /// @param[out] outComplete Whether every cell was examined.
 std::vector<TextEngine::TextHit> FindTextHits(
     const TextEngine& engine, const components::ComputedTextGeometryComponent& geometry,
-    const Vector2d& point, std::size_t maximumWork, bool& outComplete) {
+    const Vector2d& point, TextEngine::CellHitBudget& budget, bool& outComplete) {
   outComplete = true;
   std::vector<TextEngine::TextHit> result;
-  if (!geometry.characterHitBounds || !geometry.characterHitBounds->contains(point)) {
+  if (!Contains(geometry.characterHitBounds, point)) {
     return result;
   }
   // INVARIANT: Layout runs are in paint order. Scanning from the last one reports the topmost text
   // first.
-  CharacterCellHitTester tester(engine, point, maximumWork);
-  for (std::size_t i = std::min(geometry.runs.size(), geometry.sourceEntityByRun.size());
+  CharacterCellHitTester tester(engine, point, budget);
+  for (std::size_t i = std::min(geometry.runs.size(), geometry.characterHitBoundsByRun.size());
        i-- > 0;) {
+    if (!Contains(geometry.characterHitBoundsByRun[i], point)) {
+      continue;
+    }
     const TextRun& run = geometry.runs[i];
+    if (!tester.chargeRun(run)) {
+      outComplete = false;
+      break;
+    }
     std::size_t clusterEnd = std::numeric_limits<std::size_t>::max();
     std::optional<std::size_t> sharedClusterOwner;
     if (const std::span<const SharedClusterPart> parts = SharedClusterOfRun(geometry, i);
@@ -15458,7 +15491,13 @@ std::vector<TextEngine::TextHit> FindTextHits(
 
 std::vector<TextEngine::TextHit> TextEngine::textSourcesAtPosition(
     EntityHandle handle, const Vector2d& point, const TextStyleContext* styleContext,
-    std::size_t maximumWork, std::vector<Entity>* outBoxes) const {
+    CellHitBudget* budget, std::vector<Entity>* outBoxes) const {
+  if (budget != nullptr && budget->glyphs == 0) {
+    if (outBoxes != nullptr) {
+      outBoxes->clear();
+    }
+    return {};
+  }
   const EntityHandle textRoot(registry_, findTextRootEntity(handle));
   components::ComputedTextGeometryComponent occurrence;
   if (styleContext != nullptr) {
@@ -15470,7 +15509,9 @@ std::vector<TextEngine::TextHit> TextEngine::textSourcesAtPosition(
   const components::ComputedTextGeometryComponent& geometry =
       styleContext != nullptr ? occurrence : ensureComputedTextGeometryComponent(handle);
   bool complete = false;
-  std::vector<TextHit> result = FindTextHits(*this, geometry, point, maximumWork, complete);
+  CellHitBudget ownBudget;
+  std::vector<TextHit> result =
+      FindTextHits(*this, geometry, point, budget != nullptr ? *budget : ownBudget, complete);
   if (outBoxes != nullptr) {
     *outBoxes = complete ? ObjectBoundsAt(textRoot, geometry, point) : std::vector<Entity>();
   }

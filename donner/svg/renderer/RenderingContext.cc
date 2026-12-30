@@ -4361,11 +4361,14 @@ bool HitGeometryMatchesRect(EntityHandle child, const RenderingContext::HitGeome
                                                 rectFromDocument, match, budget);
 }
 
-/// What one hit test already knows about the elements that it looked at. Create one for each hit
-/// test, because it does not follow changes of the document.
+/// What one hit test already knows about the elements that it looked at, and the work that it has
+/// left for text. Create one for each hit test, because it does not follow changes of the document.
 struct HitTestCache {
   HitClipChainCache clips;
   ShapeWorldBoundsCache bounds;
+#ifdef DONNER_TEXT_ENABLED
+  TextEngine::CellHitBudget textBudget;
+#endif
 };
 
 /// Which elements to prepare for a hit test.
@@ -4733,10 +4736,11 @@ Entity FirstElementHit(Registry& registry, TextHitFilter& filter,
 /// a character there, or else one with `pointer-events: bounding-box` whose box has the point.
 /// @param registry Document registry. @param entity Rendered entity of the text.
 /// @param textRoot The authored `<text>`. @param point Point in document coordinates.
+/// @param budget Work left for the hit test.
 /// @return The element, in the tree of \p entity, or `entt::null`. Clips of
 ///   \p entity and its ancestors are not tested.
 Entity FindTextContent(Registry& registry, Entity entity, EntityHandle textRoot,
-                       const Vector2d& point) {
+                       const Vector2d& point, TextEngine::CellHitBudget& budget) {
   const auto* textEngine = registry.ctx().find<TextEngine>();
   const auto* text = textRoot.try_get<ComputedTextComponent>();
   if (textEngine == nullptr || text == nullptr) {
@@ -4760,7 +4764,7 @@ Entity FindTextContent(Registry& registry, Entity entity, EntityHandle textRoot,
   std::vector<Entity> boxes;
   const std::vector<TextEngine::TextHit> hits = textEngine->textSourcesAtPosition(
       textRoot, entityFromDocumentTransform.transformPosition(point),
-      instanceStyles ? &*instanceStyles : nullptr, TextEngine::kMaximumCellHitTestWork, &boxes);
+      instanceStyles ? &*instanceStyles : nullptr, &budget, &boxes);
   return FirstElementHit(registry, filter, hits, boxes,
                          instanceStyles ? &*instanceStyles : nullptr);
 }
@@ -4778,7 +4782,7 @@ bool TextIsHit(Registry& registry, Entity entity, EntityHandle textRoot, const V
       !ClipsContainPoint(clips.get(), point)) {
     return false;
   }
-  return FindTextContent(registry, entity, textRoot, point) != entt::null ||
+  return FindTextContent(registry, entity, textRoot, point, cache.textBudget) != entt::null ||
          (UsesBoundingBoxForPointerEvents(registry, entity) &&
           TextBoundingBoxContains(registry, entity, textRoot, point));
 }
@@ -4793,7 +4797,9 @@ Entity RenderingContext::textContentAt(Entity hit, [[maybe_unused]] const Vector
     return hit;
   }
   const StyleResourceBudget::ScopedOccurrenceWork queryStyleWork(registry_);
-  const Entity content = FindTextContent(registry_, hit, instance->dataHandle(registry_), point);
+  TextEngine::CellHitBudget budget;
+  const Entity content =
+      FindTextContent(registry_, hit, instance->dataHandle(registry_), point, budget);
   return content != entt::null ? content : hit;
 #else
   return hit;

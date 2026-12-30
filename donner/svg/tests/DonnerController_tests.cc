@@ -1583,6 +1583,28 @@ TEST_F(DonnerControllerTest, HitTestLimitsTheCharactersOfAllTexts) {
   EXPECT_THAT(hits.front(), ElementIdEq("t69"));
 }
 
+/// @test Only the lines at the point count, so a text with more characters than a hit test looks at
+/// is hit on each line.
+TEST_F(DonnerControllerTest, EveryLineOfALongTextIsHit) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  constexpr int kLines = 1000;
+  constexpr int kCharactersPerLine = 80;
+  std::string source = R"svg(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 100">
+      <text id="t" font-size="10">)svg";
+  for (int i = 0; i < kLines; ++i) {
+    source += "<tspan x='20' y='" + std::to_string(20 * (i + 1)) + "'>" +
+              std::string(kCharactersPerLine, 'H') + "</tspan>";
+  }
+  source += "</text></svg>";
+  SVGDocument document = ParseSVG(source);
+  DonnerController controller(document);
+  for (const int line : {0, kLines / 2, kLines - 1}) {
+    EXPECT_THAT(controller.findIntersecting(Vector2d(24, 20 * (line + 1) - 3)),
+                Optional(ElementIdEq("t")))
+        << "line " << line;
+  }
+}
+
 /// @test With `pointer-events="bounding-box"`, vertical text is hit in its whole bounding box too.
 TEST_F(DonnerControllerTest, BoundingBoxOfVerticalTextIsHitBetweenItsCharacters) {
   DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
