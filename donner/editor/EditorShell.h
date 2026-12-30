@@ -646,6 +646,8 @@ private:
   /// end the draft of a tool. The draft of a tool can be without changes, and then it only ends.
   [[nodiscard]] bool undoAvailable() const;
   void applyPendingHistoryActions();
+  /// Apply the undo and redo actions that wait, even if this must wait for the renderer.
+  void runPendingHistoryActions();
   void applyMenuActions(const MenuBarActions& menuActions);
   void applyWorkspacePanelActions(const MenuBarActions& menuActions);
   /// Apply canvas zoom and source font size commands from menus or keyboard shortcuts.
@@ -775,6 +777,8 @@ private:
   /// (one whose end waits for the renderer), then apply source-pane text that the typing throttle
   /// still holds back.
   void settleDocumentBeforeDrawing();
+  /// Apply the edits that still wait in the source pane or for the renderer.
+  void applyWaitingEdits();
   /// \ref flashRefusedInsertion for a pen press made with \p modifiers.
   void flashRefusedPenInsertion(const MouseModifiers& modifiers);
   /// Whether a canvas drag of any tool (a selection move, an anchor or text-frame drag, or a tool
@@ -863,10 +867,11 @@ private:
   bool xraySceneMatches() const;
   void refreshXrayCandidates(const Vector2d& point, bool sameScene);
   void updateXrayHover(bool eligible, const Vector2d& point);
-  /// Whether the X-ray press is held long enough to open the list. If not, plans a frame that
+  /// Counts this frame for the left mouse press. More calls in one frame have no effect.
+  void advancePressHold();
+  /// Whether the left mouse press is held long enough to open a list. If not, plans a frame that
   /// checks again.
-  /// @param heldAtLastFrame Whether the held time was already reached at the frame before.
-  bool xrayHeldOrWake(bool heldAtLastFrame);
+  bool pressHeldOrWake();
   bool handleXrayPress(bool eligible, const Vector2d& currentPoint, double pixelsPerDocUnit);
   void renderXrayMenu();
   [[nodiscard]] bool xrayPresentationMatches(const PresentationIdentity& identity) const;
@@ -1062,6 +1067,10 @@ private:
   void publishEyedropperTestStateIfEnabled();
 #endif
   void renderCompactTopBar();
+  /// Whether no other action of the user is in progress that Preview would interrupt.
+  [[nodiscard]] bool canStartAnimationPreview() const;
+  /// Apply everything that the user did before Preview and that still waits.
+  void finishActionsBeforePreview();
   void setAnimationPreview(bool enabled);
   void advanceAnimationPreview(double nowSeconds,
                                EditorFrameKind frameKind = EditorFrameKind::Scheduled);
@@ -1171,13 +1180,15 @@ private:
   [[nodiscard]] Box2d animationPreviewControlScreenRect() const;
 
   struct PreviewPointerInput {
-    std::optional<Vector2d> point;
+    std::optional<Vector2d> point;          ///< Position on the screen.
+    std::optional<Vector2d> documentPoint;  ///< The same position in the frame that was shown.
     std::optional<svg::SVGElement> target;
     std::vector<svg::SVGElement> instancePath;
     std::uint64_t documentGeneration = 0;
     bool pressed = false;
     bool released = false;
     bool doubleClick = false;
+    svg::DonnerController::PointerInput keys;  ///< The keys that are held, and nothing else.
   };
   struct PreviewMouseDispatch {
     svg::EventType type;
@@ -1190,6 +1201,16 @@ private:
   [[nodiscard]] bool canApplyPreviewPointerInput() const;
   [[nodiscard]] bool hasPreviewPointerChanges() const;
   void applyPreviewPointerInput(double nowSeconds);
+  /// Send the queued pointer input to the copy of the document that runs scripts.
+  void applyScriptPreviewPointerInput(double seconds);
+  /// Store where the pointer is. Returns whether it moved, or its target changed.
+  bool rememberPreviewPointer(const PreviewPointerInput& input);
+  /// Send the events for one pointer input to that copy.
+  void sendScriptPreviewPointer(const PreviewPointerInput& input);
+  /// Tell the scripts in Preview that the pointer is outside the canvas.
+  void leavePreviewCanvas(const PreviewPointerInput& input, bool changed);
+  /// Show the copy of the document that runs scripts, or the document again.
+  void presentPreviewCopy(bool enabled);
   void followPreviewLink(const RcString& href);
   void dispatchPreviewMouseEvent(const PreviewMouseDispatch& event);
   std::optional<std::vector<PreviewMouseDispatch>> collectQueuedPreviewPointerEvents();
@@ -1212,6 +1233,8 @@ private:
   std::vector<svg::SVGElement> previewPressedInstancePath_;
   std::optional<Vector2d> previewPreviousPointerPosition_;
   bool previewPressedDoubleClick_ = false;
+  /// Last position in the document while a button is down that a script's document saw pressed.
+  std::optional<Vector2d> previewPressedPoint_;
   bool previewPointerOverflow_ = false;
 
   Box2d animationPreviewControlRect_;
@@ -1276,6 +1299,8 @@ private:
   double animationPreviewLastTime_ = -1.0;
   std::uint64_t animationPreviewDocumentGeneration_ = 0;
 
+  /// The document that the Layers panel may change, or null while the panel only shows it.
+  [[nodiscard]] EditorApp* liveAppForLayers(bool rendererBusy);
   void renderSidebars();
   /// Poll every auxiliary result through one lifetime/generation-aware handler.
   void pollAuxiliaryPreviewResult();
@@ -1302,6 +1327,8 @@ private:
   void retryPendingFontPreviews();
   void updateVisiblePreviewTasks();
   void adoptCatalogFontResources();
+  /// Request the fonts that the document, the selection and the copy in Preview still need.
+  void requestDocumentFonts();
   void requestCatalogFonts(std::span<const svg::FontFaceDependency> dependencies, int priority,
                            bool explicitRetry = false);
   bool requireCatalogFontsForSelection();
@@ -1561,7 +1588,9 @@ private:
   XraySnapshot xray_;
   std::size_t xrayEmphasis_ = 0;
   bool xrayAdditive_ = false;
-  double xrayHeldSeconds_ = 0.0;
+  double pressHeldSeconds_ = 0.0;
+  bool pressHeldAtLastFrame_ = false;  //!< Whether the held time was reached at the frame before.
+  int pressHeldFrame_ = -1;            //!< ImGui frame that last changed \ref pressHeldSeconds_.
   ToolId previousEyedropperTool_ = ToolId::Select;
   PaintTarget activePaintTarget_ = PaintTarget::Fill;
   PaintTarget eyedropperTarget_ = PaintTarget::Fill;
@@ -1729,7 +1758,7 @@ private:
   /// Chosen native save path awaiting a render/font readiness retry.
   std::optional<std::string> pendingNativeSavePath_;
   /// The document selected in the native panel; a later document must not inherit its path.
-  std::uint64_t pendingNativeSaveDocumentGeneration_ = 0;
+  std::uint64_t pendingNativeSaveSessionId_ = 0;
   /// A stalled renderer or font load must eventually end the native save with an actionable error.
   std::chrono::steady_clock::time_point pendingNativeSaveDeadline_;
 #ifdef __EMSCRIPTEN__

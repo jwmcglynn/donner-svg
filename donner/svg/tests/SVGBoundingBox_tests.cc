@@ -811,6 +811,52 @@ TEST(SVGBoundingBoxTests, TextUsesObjectBoundingBox) {
   EXPECT_NEAR(span.height(), expectedText.height(), 1e-6);
 }
 
+// SVG 2, section 8.10: "For vertical text that is typeset sideways, the full glyph cell must have
+// width equal to the EM box and height equal to the horizontal advance. For other vertical text,
+// the full glyph cell must have width equal to the EM box and height equal to the vertical
+// advance". The same section makes the EM box the height of the cells of horizontal text, and says
+// that such a cell "extends vertically to the full ascent and descent values for the font".
+TEST(SVGBoundingBoxTests, VerticalTextUsesVerticalGlyphCells) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  SVGDocument document = ParseDocument(R"svg(
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 400">
+      <text id="horizontal" x="100" y="50" font-size="40">HH</text>
+      <text id="sideways" x="100" y="50" font-size="40" writing-mode="vertical-rl"
+            style="text-orientation: sideways">HH</text>
+      <text id="mixed" x="100" y="50" font-size="40" writing-mode="vertical-rl">HH</text>
+      <text id="upright" x="100" y="50" font-size="40" writing-mode="vertical-rl"
+            style="text-orientation: upright">HH</text>
+      <text id="sideways-rl" x="100" y="50" font-size="40" writing-mode="sideways-rl">HH</text>
+      <text id="sideways-lr" x="100" y="50" font-size="40" writing-mode="sideways-lr">HH</text>
+    </svg>
+  )svg");
+  const Box2d horizontal = Graphics(document, "#horizontal").getBBox();
+  ASSERT_THAT(horizontal, IsNonEmptyBox()) << "Premise: horizontal text has glyph cells";
+  const double verticalAdvance =
+      Graphics(document, "#upright").cast<SVGTextElement>().getComputedTextLength();
+  ASSERT_THAT(verticalAdvance, testing::Gt(0.0)) << "Premise: upright text advances";
+
+  struct Case {
+    std::string_view selector;
+    double height;
+    double top = 50.0;
+  };
+  const double length = horizontal.width();
+  // Lines of `sideways-lr` text go up from the text position.
+  for (const Case& c :
+       {Case{"#sideways", length}, Case{"#mixed", length}, Case{"#upright", verticalAdvance},
+        Case{"#sideways-rl", length}, Case{"#sideways-lr", length, 50.0 - length}}) {
+    SCOPED_TRACE(c.selector);
+    const Box2d box = Graphics(document, c.selector).getBBox();
+    EXPECT_THAT(box.width(), testing::DoubleNear(horizontal.height(), 1e-3));
+    EXPECT_THAT(box.height(), testing::DoubleNear(c.height, 1e-3));
+    // The first cell starts at the text position, and the vertical line passes through the cells.
+    EXPECT_THAT(box.topLeft.y, testing::DoubleNear(c.top, 1e-3));
+    EXPECT_THAT(box.topLeft.x, testing::Lt(100.0));
+    EXPECT_THAT(box.bottomRight.x, testing::Gt(100.0));
+  }
+}
+
 // A text content element with `display: none` is not laid out, so it has no glyph cells to measure.
 // This is a documented limitation: other elements are measured as if they were rendered.
 TEST(SVGBoundingBoxTests, HiddenTextReportsAnEmptyBox) {

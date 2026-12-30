@@ -78,6 +78,15 @@ void ClassBuilder::addProperty(JSValueConst prototype, const char* name, JSValue
   JS_FreeAtom(context_, atom);
 }
 
+void ClassBuilder::addConstant(JSValueConst prototype, const char* name, int value) {
+  const JSValue constructor = JS_GetPropertyStr(context_, prototype, "constructor");
+  for (const JSValueConst object : {prototype, static_cast<JSValueConst>(constructor)}) {
+    check(JS_DefinePropertyValueStr(context_, object, name, JS_NewInt32(context_, value),
+                                    JS_PROP_ENUMERABLE));
+  }
+  JS_FreeValue(context_, constructor);
+}
+
 void ClassBuilder::addGlobal(const char* name, JSValue value) {
   check(JS_DefinePropertyValueStr(context_, global_, name, value, JS_PROP_ENUMERABLE));
 }

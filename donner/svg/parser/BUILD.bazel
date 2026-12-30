@@ -111,6 +111,7 @@ donner_cc_library(
     ],
     visibility = [
         "//donner/editor:__pkg__",
+        "//donner/script:__pkg__",
         "//donner/svg:__subpackages__",
     ],
     deps = [

@@ -399,8 +399,10 @@ donner_cc_test(
     name = "svg_core_render_tests",
     size = "small",
     srcs = [
+        "AttributeTokenList_tests.cc",
         "CssConditionalRules_tests.cc",
         "DonnerController_tests.cc",
+        "SVGColorScheme_tests.cc",
         "SVGDefsElement_tests.cc",
         "SVGDescElement_tests.cc",
         "SVGDocument_tests.cc",
@@ -430,6 +432,7 @@ donner_cc_test(
     deps = [
         ":parser_test_utils",
         "//donner/base:base_test_utils",
+        "//donner/base:optional_test_utils",
         "//donner/base:threading_config",
         "//donner/base/encoding:base64",
         "//donner/base/xml:xml_writer",

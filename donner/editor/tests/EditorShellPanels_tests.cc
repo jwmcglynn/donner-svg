@@ -1525,6 +1525,36 @@ TEST(EditorShellTest, DeleteWithTheLayersPanelFocusedSkipsTheCanvasDeleteShortcu
       << "the canvas Delete shortcut must stand down while the Layers panel has focus";
 }
 
+/// The canvas can show a copy during Preview, which would hide the change.
+TEST(EditorShellTest, DeleteInTheLayersPanelDoesNothingDuringPreview) {
+  gui::EditorWindow window(LayersPanelWindowOptions("Layers key owner: Preview"));
+  if (!window.valid()) {
+    GTEST_SKIP() << "GL-backed hidden editor window is unavailable on this host";
+  }
+  EditorShell shell(window, OptionsWithSource(kInitialSvg, "layers-preview-delete.svg"));
+  ASSERT_TRUE(shell.valid());
+  RunIdleFramesToQuiescence(window, shell, 4);
+  EditorApp& app = EditorShellTestAccess::App(shell);
+  const std::optional<svg::SVGElement> label = app.document().document().querySelector("#label");
+  ASSERT_TRUE(label.has_value());
+  app.setSelection(*label);
+  RunIdleFramesToQuiescence(window, shell, 2);
+  EditorShellTestAccess::SetAnimationPreview(shell, true);
+  RunIdleFramesToQuiescence(window, shell, 2);
+
+  EXPECT_TRUE(PressKeyWithLayersPanelFocused(window, shell, ImGuiKey_Delete))
+      << "the scenario needs the Layers panel to hold keyboard focus";
+  RunIdleFramesToQuiescence(window, shell, 2);
+  EXPECT_TRUE(app.document().document().querySelector("#label").has_value());
+
+  EditorShellTestAccess::SetAnimationPreview(shell, false);
+  RunIdleFramesToQuiescence(window, shell, 2);
+  EXPECT_TRUE(PressKeyWithLayersPanelFocused(window, shell, ImGuiKey_Delete));
+  RunIdleFramesToQuiescence(window, shell, 2);
+  EXPECT_FALSE(app.document().document().querySelector("#label").has_value())
+      << "the key must work again after Preview";
+}
+
 // INVARIANT: Drive the shared footer and row-delete entry point with session hooks installed.
 // A live session defers deletion until after the Layers draw.
 TEST(EditorShellTest, LayersDeleteDuringATextSessionCommitsTheSessionBeforeDeleting) {
@@ -2691,6 +2721,75 @@ TEST(EditorShellTest, SelectionFlyoutSwitchesBetweenBothArrows) {
   ASSERT_THAT(first, testing::Ne(std::nullopt));
   click(*first);
   EXPECT_TRUE(EditorShellTestAccess::ActiveToolIsSelect(shell));
+}
+
+/// Presses a tool slot for \p shortFrames frames of 50 ms, lets one long frame gap follow and
+/// expects that a release after the gap selects the tool.
+void ExpectToolSlotClickAfterLongFrameGap(int shortFrames) {
+  gui::EditorWindow& window = AcquireReusableHiddenWindow();
+  if (!window.valid()) {
+    GTEST_SKIP() << "GL-backed hidden editor window is unavailable on this host";
+  }
+  EditorShell shell(window, OptionsWithSource(kInitialSvg));
+  ASSERT_TRUE(shell.valid());
+  const ImVec2 origin(0, 0);
+  const ImVec2 region(640, 480);
+  const ImVec2 shapes = ToolbarSlotCenter(shell, origin, region, ToolbarSlot::Shape);
+  const auto frame = [&](bool down, double deltaSeconds) {
+    RenderToolPaletteFrame(window, shell, origin, region, shapes, down, nullptr, deltaSeconds);
+  };
+  const auto openPopups = [] { return ImGui::GetCurrentContext()->OpenPopupStack.Size; };
+  constexpr double kFrameSeconds = 1.0 / 60.0;
+  frame(false, kFrameSeconds);
+  ASSERT_EQ(EditorShellTestAccess::ActiveTool(shell), ToolId::Select);
+
+  frame(true, kFrameSeconds);
+  for (int i = 0; i < shortFrames; ++i) {
+    frame(true, 0.05);
+  }
+  ASSERT_EQ(openPopups(), 0) << "the press is still too short";
+  // The frame after the gap starts before the release of that time arrives.
+  frame(true, 0.7);
+  EXPECT_EQ(openPopups(), 0) << "one long frame must not count as a held press";
+  frame(false, kFrameSeconds);
+  EXPECT_EQ(openPopups(), 0);
+  EXPECT_EQ(EditorShellTestAccess::ActiveTool(shell), ToolId::Rectangle);
+}
+
+TEST(EditorShellTest, ToolSlotClickSelectsTheToolWhenItsReleaseArrivesAfterALongFrameGap) {
+  ExpectToolSlotClickAfterLongFrameGap(/*shortFrames=*/0);
+}
+
+TEST(EditorShellTest, ToolSlotClickSelectsTheToolWhenALongFrameGapComesShortlyBeforeTheListOpens) {
+  ExpectToolSlotClickAfterLongFrameGap(/*shortFrames=*/6);
+}
+
+TEST(EditorShellTest, HoldingAToolSlotOpensItsFlyoutAndKeepsTheTool) {
+  gui::EditorWindow& window = AcquireReusableHiddenWindow();
+  if (!window.valid()) {
+    GTEST_SKIP() << "GL-backed hidden editor window is unavailable on this host";
+  }
+  EditorShell shell(window, OptionsWithSource(kInitialSvg));
+  ASSERT_TRUE(shell.valid());
+  const ImVec2 origin(0, 0);
+  const ImVec2 region(640, 480);
+  const ImVec2 shapes = ToolbarSlotCenter(shell, origin, region, ToolbarSlot::Shape);
+  const auto frame = [&](bool down, double deltaSeconds) {
+    RenderToolPaletteFrame(window, shell, origin, region, shapes, down, nullptr, deltaSeconds);
+  };
+  const auto openPopups = [] { return ImGui::GetCurrentContext()->OpenPopupStack.Size; };
+  frame(false, 1.0 / 60.0);
+  frame(true, 1.0 / 60.0);
+  for (int i = 0; i < 3; ++i) {
+    frame(true, 0.1);
+  }
+  EXPECT_EQ(openPopups(), 0) << "300 ms are too short";
+  frame(true, 0.1);
+  frame(true, 0.1);
+  EXPECT_EQ(openPopups(), 1);
+  frame(false, 1.0 / 60.0);
+  EXPECT_EQ(openPopups(), 1);
+  EXPECT_EQ(EditorShellTestAccess::ActiveTool(shell), ToolId::Select);
 }
 
 TEST(EditorShellTest, ShapeToolShortcutsActivateEachShapeTool) {

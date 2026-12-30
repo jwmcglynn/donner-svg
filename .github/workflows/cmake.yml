@@ -176,7 +176,7 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: build/_deps
-          key: cmake-deps-macos-tiny_skia-${{ env.DONNER_CI_XCODE_IDENTITY }}-${{ hashFiles('tools/cmake/gen_cmakelists.py', 'tools/cmake/external_deps.json', 'MODULE.bazel', 'MODULE.bazel.lock', 'third_party/bazel/non_bcr_deps.bzl') }}
+          key: cmake-deps-macos-tiny_skia-${{ env.DONNER_CI_XCODE_IDENTITY }}-${{ hashFiles('tools/cmake/gen_cmakelists.py', 'tools/cmake/external_deps.json', 'MODULE.bazel', 'MODULE.bazel.lock', 'third_party/bazel/non_bcr_deps.bzl', 'third_party/woff2_bounded_decode.patch', 'third_party/patches/quickjs-*.patch', 'tools/cmake/apply_patch.cmake') }}
 
       - name: Restore compiler outputs
         id: ccache

@@ -93,12 +93,17 @@ struct ComputedClipPathsComponent {
     std::size_t flattenedCount = 0;
     /// True when any descendant entry resets to root clip space.
     bool hasRootSpaceReset = false;
+    /// True when a limit refused geometry of an entry or of a nested list.
+    bool geometryRefused = false;
   };
 
   /// Direct CSS basic-shape clip on the element itself, when set.
   std::optional<ClipPath> basicShape;
   /// Shared `<clipPath>` record DAG when `clip-path: url(#...)` resolves to a valid `<clipPath>`.
   std::shared_ptr<const ClipPathList> sharedList;
+  /// True when a limit refused geometry of the clip, which then hides more than the document asks
+  /// for.
+  bool geometryRefused = false;
 
   /// Faces whose accepted glyph/shape paths formed this consumer's clip, including nested clips.
   std::vector<FontFaceDependency> fontDependencies;
@@ -231,6 +236,8 @@ private:
 struct SharedClipGeometryComponent {
   /// Shared paths in source order, built when the first clip record is created from this entity.
   std::vector<std::shared_ptr<const Path>> paths;
+  /// True when a limit refused some of the geometry, so that \ref paths is not complete.
+  bool geometryRefused = false;
   /// Faces consulted while building \ref paths. Every element whose clip reuses the paths depends
   /// on them too.
   std::vector<FontFaceDependency> fontDependencies;

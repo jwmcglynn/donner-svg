@@ -188,7 +188,7 @@ _RULES: List[_Rule] = [
     ),
     _Rule(
         pattern=re.compile(
-            r"\bSVGParser::Parse(?:SVG|XMLDocument)\s*\((?![^;]*\bEditorParseOptions\(\))"
+            r"\bSVGParser::Parse(?:SVG|XMLDocument)\s*\((?![^;]*\b(?:Editor|PreviewCopy)ParseOptions\(\))"
         ),
         description="SVG parsed in the editor without EditorParseOptions()",
         remediation=(
