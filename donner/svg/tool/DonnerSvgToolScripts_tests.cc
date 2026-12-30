@@ -4,13 +4,18 @@
 #include <chrono>
 #include <filesystem>
 #include <fstream>
-#include <iterator>
+#include <optional>
 #include <sstream>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
+#include "donner/base/Vector2.h"
+#include "donner/editor/tests/BitmapGoldenCompare.h"
 #include "donner/script/ScriptLimits.h"
+#include "donner/svg/renderer/RendererImage.h"
+#include "donner/svg/renderer/tests/RendererImageTestUtils.h"
 #include "donner/svg/tool/DonnerSvgTool.h"
 
 namespace donner::svg {
@@ -51,14 +56,24 @@ protected:
     return out.str();
   }
 
-  /// Get the PNG file that the tool makes of a rectangle and \p contents.
-  std::string render(std::string_view fill, std::string_view contents,
-                     std::vector<std::string> options = {}) {
+  /// Get the image that the tool makes of a rectangle and \p contents. It is empty after an error.
+  RendererBitmap render(std::string_view fill, std::string_view contents,
+                        std::vector<std::string> options = {}) {
     const std::string output = file("output.png");
     options.insert(options.end(), {"--output", output});
     run(fill, contents, options);
-    std::ifstream stream(output, std::ios::binary);
-    return std::string(std::istreambuf_iterator<char>(stream), {});
+    std::optional<Image> image = RendererImageTestUtils::readRgbaImageFromPngFile(output.c_str());
+    EXPECT_TRUE(image.has_value());
+    // INVARIANT: Without this, the next image of the test could be an old file.
+    std::filesystem::remove(output);
+    RendererBitmap bitmap;
+    if (image) {
+      bitmap.dimensions = Vector2i(image->width, image->height);
+      bitmap.rowBytes = image->strideInPixels * 4;
+      bitmap.pixels = std::move(image->data);
+      bitmap.alphaType = AlphaType::Unpremultiplied;
+    }
+    return bitmap;
   }
 
   /// Get the path of a file in the directory of the test.
@@ -72,13 +87,15 @@ private:
 TEST_F(DonnerSvgToolScriptsTest, NoScriptsTurnsScriptsOff) {
   constexpr std::string_view kScript =
       "<script>document.getElementById('r').setAttribute('fill', 'lime')</script>";
-  const std::string red = render("red", "");
-  const std::string lime = render("lime", "");
-  ASSERT_FALSE(red.empty());
-  ASSERT_TRUE(red != lime);
+  const RendererBitmap red = render("red", "");
+  const RendererBitmap lime = render("lime", "");
+  ASSERT_THAT(editor::tests::IdentityMismatchCount(red, lime, "red_and_lime"), testing::Gt(0));
 
-  EXPECT_TRUE(render("red", kScript) == (kScripting ? lime : red));
-  EXPECT_TRUE(render("red", kScript, {"--no-scripts"}) == red);
+  const auto identity = editor::tests::PixelmatchIdentityParams();
+  editor::tests::CompareBitmapToBitmap(render("red", kScript), kScripting ? lime : red,
+                                       "tool_with_script", identity);
+  editor::tests::CompareBitmapToBitmap(render("red", kScript, {"--no-scripts"}), red,
+                                       "tool_with_no_scripts", identity);
 }
 
 TEST_F(DonnerSvgToolScriptsTest, GifFramesRunScriptsOnceAndPrintTheirErrors) {

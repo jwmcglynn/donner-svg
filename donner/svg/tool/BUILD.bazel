@@ -146,7 +146,11 @@ donner_cc_test(
     variants = ["scripting"],
     deps = [
         ":donner_svg_tool_lib",
+        "//donner/base",
+        "//donner/editor/tests:bitmap_golden_compare",
         "//donner/script:script_limits",
+        "//donner/svg/renderer:renderer_image",
+        "//donner/svg/renderer/tests:renderer_image_test_utils",
         "@com_google_gtest//:gtest_main",
     ],
 )
