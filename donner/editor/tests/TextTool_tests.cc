@@ -1982,6 +1982,168 @@ TEST_F(TextToolMultiByteTextTest, EditingExistingMultiByteTextDecodesUtf8) {
   EXPECT_EQ(tool.sessionContent(), U"AZ\u00E9\u2713B");
 }
 
+/// The layout starts a new line after U+0085, U+2028 and U+2029, whatever `white-space` says. An
+/// opened document can contain them, so the caret and the selection must count those lines.
+class TextToolForcedBreakTest : public TextToolTest,
+                                public testing::WithParamInterface<std::string_view> {
+protected:
+  /// Opens a session on `<text>` content of two lines, with a click on its first character.
+  void openLines(std::string_view first, std::string_view second,
+                 std::string_view attributes = "") {
+    ASSERT_TRUE(app.loadFromString(
+        std::string(R"(<svg xmlns="http://www.w3.org/2000/svg" width="400" height="400">)") +
+        R"(<text x="50" y="80" font-size="20" font-family="sans-serif" )" +
+        std::string(attributes) + ">" + std::string(first) + std::string(GetParam()) +
+        std::string(second) + "</text></svg>"));
+    ASSERT_LT(startOfChar(0).y, startOfChar(first.size() + 1).y)
+        << "Premise: the layout has two lines";
+    clickAt(leftHalfOfChar(0));
+    ASSERT_TRUE(tool.isEditing());
+    ASSERT_EQ(tool.caretIndex(), 0u);
+  }
+
+  Vector2d startOfChar(std::size_t index) {
+    svg::SVGTextElement element = text();
+    return element.withWriteAccess([&](svg::DocumentWriteAccess&, EntityHandle) {
+      return ValueOrTestFailure(element.getStartPositionOfChar(index));
+    });
+  }
+
+  /// A point above the baseline in the first quarter of a character's advance.
+  Vector2d leftHalfOfChar(std::size_t index) {
+    const Vector2d start = startOfChar(index);
+    return start + Vector2d((endOfChar(index).x - start.x) * 0.25, -5.0);
+  }
+
+  Vector2d endOfChar(std::size_t index) {
+    svg::SVGTextElement element = text();
+    return element.withWriteAccess([&](svg::DocumentWriteAccess&, EntityHandle) {
+      return ValueOrTestFailure(element.getEndPositionOfChar(index));
+    });
+  }
+};
+
+TEST_P(TextToolForcedBreakTest, CaretMovesByLaidOutLines) {
+  ASSERT_NO_FATAL_FAILURE(openLines("ab", "cd"));
+
+  tool.moveCaret(app, TextTool::CaretMove::LineEnd);
+  EXPECT_EQ(tool.caretIndex(), 2u) << "The first line ends before the break";
+  tool.moveCaret(app, TextTool::CaretMove::Down);
+  EXPECT_EQ(tool.caretIndex(), 5u) << "The second line has two characters too";
+  tool.moveCaret(app, TextTool::CaretMove::LineStart);
+  EXPECT_EQ(tool.caretIndex(), 3u) << "The second line starts after the break";
+  tool.moveCaret(app, TextTool::CaretMove::Up);
+  EXPECT_EQ(tool.caretIndex(), 0u);
+}
+
+TEST_P(TextToolForcedBreakTest, ClickOnTheSecondLinePlacesTheCaretInThatLine) {
+  ASSERT_NO_FATAL_FAILURE(openLines("ab", "cdefgh"));
+
+  clickAt(leftHalfOfChar(5));
+
+  EXPECT_EQ(tool.caretIndex(), 5u);
+  tool.moveCaret(app, TextTool::CaretMove::LineStart);
+  EXPECT_EQ(tool.caretIndex(), 3u);
+}
+
+TEST_P(TextToolForcedBreakTest, SelectionHasOneQuadForEachLine) {
+  ASSERT_NO_FATAL_FAILURE(openLines("ab", "cd"));
+
+  tool.selectAll();
+
+  const std::optional<TextTool::EditingChrome> chrome = tool.editingChrome(app);
+  ASSERT_TRUE(chrome.has_value());
+  ASSERT_EQ(chrome->selectionQuadsDoc.size(), 2u);
+  EXPECT_NEAR(chrome->selectionQuadsDoc[0][1].x, endOfChar(1).x, 1e-6);
+  EXPECT_NEAR(chrome->selectionQuadsDoc[1][0].x, startOfChar(3).x, 1e-6);
+  EXPECT_NEAR(chrome->selectionQuadsDoc[1][1].x, endOfChar(4).x, 1e-6);
+  EXPECT_NEAR(chrome->selectionQuadsDoc[1][0].y - chrome->selectionQuadsDoc[0][0].y,
+              startOfChar(3).y - startOfChar(0).y, 1e-6);
+}
+
+/// The character counts as one in the DOM, so it also has a place in the measured widths.
+TEST_P(TextToolForcedBreakTest, CaretInATextBoxStandsAfterItsCharacter) {
+  ASSERT_NO_FATAL_FAILURE(openLines(
+      "ab", "Wi", R"(data-donner-text-box-width="300" data-donner-text-box-height="100")"));
+
+  tool.moveCaret(app, TextTool::CaretMove::Down);
+  tool.moveCaret(app, TextTool::CaretMove::Right);
+
+  ASSERT_EQ(tool.caretIndex(), 4u);
+  const std::optional<TextTool::EditingChrome> chrome = tool.editingChrome(app);
+  ASSERT_TRUE(chrome.has_value());
+  EXPECT_NEAR(chrome->caretTopDoc.x, endOfChar(3).x, 1e-6);
+}
+
+/// An edit writes each line as a `<tspan>`. The character must not break the line a second time.
+TEST_P(TextToolForcedBreakTest, EditingKeepsTheLines) {
+  ASSERT_NO_FATAL_FAILURE(openLines("ab", "cd"));
+
+  tool.moveCaret(app, TextTool::CaretMove::Down);
+  type("X");
+
+  EXPECT_EQ(tool.sessionContent(), U"ab\nXcd");
+  EXPECT_EQ(tool.caretIndex(), 4u);
+  EXPECT_EQ(tspanCount(), 2);
+  ASSERT_EQ(text().getNumberOfChars(), 5);
+  EXPECT_NEAR(startOfChar(2).x, startOfChar(0).x, 1e-6);
+  EXPECT_NEAR(startOfChar(2).y - startOfChar(0).y, 20.0 * TextTool::kLineHeightFactor, 1e-6);
+}
+
+/// The edit replaces the character with a second `<tspan>`. Undo must bring the character back, and
+/// not only the lines.
+TEST_P(TextToolForcedBreakTest, UndoRestoresTheCharacterAndRedoTheEditedLines) {
+  ASSERT_NO_FATAL_FAILURE(openLines("ab", "cd"));
+  const std::string sourceBefore(app.document().sourceText());
+  const std::string textBefore(text().textContent());
+  ASSERT_THAT(sourceBefore, testing::HasSubstr(GetParam()));
+
+  tool.moveCaret(app, TextTool::CaretMove::Down);
+  type("X");
+  ASSERT_TRUE(tool.commit(app));
+  app.flushFrame();
+  const std::string sourceAfter(app.document().sourceText());
+  ASSERT_THAT(text().textContent(), Eq("abXcd")) << "The edit replaces the character by lines";
+  ASSERT_TRUE(app.canUndo());
+
+  app.undo();
+  app.flushFrame();
+  EXPECT_THAT(app.document().sourceText(), Eq(sourceBefore));
+  EXPECT_THAT(text().textContent(), Eq(textBefore));
+  EXPECT_THAT(tspanCount(), Eq(0));
+  ASSERT_THAT(text().getNumberOfChars(), Eq(5)) << "The character counts as one";
+  EXPECT_THAT(startOfChar(3).y, testing::Gt(startOfChar(0).y)) << "It starts a line again";
+  EXPECT_FALSE(app.canUndo()) << "The session is one undo step";
+
+  app.redo();
+  app.flushFrame();
+  EXPECT_THAT(app.document().sourceText(), Eq(sourceAfter));
+  EXPECT_THAT(text().textContent(), Eq("abXcd"));
+  EXPECT_THAT(tspanCount(), Eq(2));
+  ASSERT_THAT(text().getNumberOfChars(), Eq(5));
+  EXPECT_NEAR(startOfChar(2).x, startOfChar(0).x, 1e-6);
+  EXPECT_NEAR(startOfChar(2).y - startOfChar(0).y, 20.0 * TextTool::kLineHeightFactor, 1e-6);
+}
+
+INSTANTIATE_TEST_SUITE_P(Characters, TextToolForcedBreakTest,
+                         testing::Values("&#x85;", "&#x2028;", "&#x2029;"),
+                         [](const testing::TestParamInfo<std::string_view>& info) {
+                           return "Case" + std::to_string(info.index);
+                         });
+
+/// Enter starts a new line, as it does for a typed line feed. A character that breaks lines would
+/// start one that the session does not know.
+TEST_F(TextToolTest, TypedForcedBreakCharactersAreNotInserted) {
+  doubleClickAt(Vector2d(20.0, 30.0));
+  type("ab");
+
+  for (const char32_t codepoint : {U'\x85', U'\u2028', U'\u2029'}) {
+    tool.insertCodepoint(app, codepoint);
+  }
+
+  EXPECT_EQ(tool.sessionContent(), U"ab");
+}
+
 TEST_F(TextToolTest, VerticalCaretMovesClampAtFirstAndLastLine) {
   doubleClickAt(Vector2d(20.0, 30.0));
   type("Hello");

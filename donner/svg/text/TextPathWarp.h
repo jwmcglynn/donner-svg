@@ -648,16 +648,4 @@ inline Path PlaceStretchedTextPathOutline(Path outline, const TextRun& run, cons
   return WarpTextPathOutline(outline, *run.stretchedTextPath, glyph, tolerance);
 }
 
-/// Build and place the full-font glyph cell for a stretched horizontal run.
-inline Path PlaceStretchedTextPathCell(const TextRun& run, const TextGlyph& glyph, double emTop,
-                                       double emBottom,
-                                       double tolerance = kDefaultTextPathWarpTolerance) {
-  const double geometricScaleY = glyph.stretchScaleY;
-  Path cell = PathBuilder()
-                  .addRect(Box2d::FromXYWH(0.0, -emTop * geometricScaleY, glyph.xAdvance,
-                                           (emTop + emBottom) * geometricScaleY))
-                  .build();
-  return PlaceStretchedTextPathOutline(std::move(cell), run, glyph, tolerance);
-}
-
 }  // namespace donner::svg
