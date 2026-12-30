@@ -7,6 +7,7 @@
 #include <fstream>
 #include <iterator>
 #include <optional>
+#include <sstream>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -246,10 +247,29 @@ TEST(OpenTypeSvgGlyphTest, SelectorResolvesEachGlyphOnceAndOnlyForTrustedDocumen
   EXPECT_THAT(selector.select(registry, manager, trusted, 2), testing::NotNull());
   EXPECT_THAT(selector.select(registry, manager, trusted, 2), testing::NotNull());
   EXPECT_THAT(gResolverCalls, testing::Eq(1));
-  EXPECT_THAT(selector.select(registry, manager, trusted, 5), testing::IsNull())
-      << "glyph 5 has no document";
-  EXPECT_THAT(selector.select(registry, manager, untrusted, 2), testing::IsNull());
+  const OpenTypeSvgGlyphSelector::SelectionResult missing =
+      selector.selectWithStatus(registry, manager, trusted, 5);
+  EXPECT_THAT(missing.resolution, testing::IsNull()) << "glyph 5 has no document";
+  EXPECT_THAT(missing.status, testing::Eq(OpenTypeSvgGlyphSelector::SelectionStatus::Unavailable));
+  const OpenTypeSvgGlyphSelector::SelectionResult untrustedResult =
+      selector.selectWithStatus(registry, manager, untrusted, 2);
+  EXPECT_THAT(untrustedResult.resolution, testing::IsNull());
+  EXPECT_THAT(untrustedResult.status,
+              testing::Eq(OpenTypeSvgGlyphSelector::SelectionStatus::Unavailable));
   EXPECT_THAT(gResolverCalls, testing::Eq(1));
+}
+
+TEST(OpenTypeSvgGlyphTest, SelectionStatusFormatsReadableNames) {
+  const auto format = [](OpenTypeSvgGlyphSelector::SelectionStatus status) {
+    std::ostringstream os;
+    os << status;
+    return os.str();
+  };
+  EXPECT_THAT(format(OpenTypeSvgGlyphSelector::SelectionStatus::Unavailable),
+              testing::Eq("Unavailable"));
+  EXPECT_THAT(format(OpenTypeSvgGlyphSelector::SelectionStatus::Selected), testing::Eq("Selected"));
+  EXPECT_THAT(format(OpenTypeSvgGlyphSelector::SelectionStatus::RefusedByLimit),
+              testing::Eq("RefusedByLimit"));
 }
 
 TEST(OpenTypeSvgGlyphTest, SelectorWithoutAResolverSelectsNothing) {
@@ -277,10 +297,26 @@ TEST(OpenTypeSvgGlyphTest, SelectorStopsAtTheDistinctGlyphBound) {
   for (int glyph = 1; glyph <= bound; ++glyph) {
     ASSERT_THAT(selector.select(registry, manager, font, glyph), testing::NotNull()) << glyph;
   }
-  EXPECT_THAT(selector.select(registry, manager, font, bound + 1), testing::IsNull());
+  const OpenTypeSvgGlyphSelector::SelectionResult refused =
+      selector.selectWithStatus(registry, manager, font, bound + 1);
+  EXPECT_THAT(refused.resolution, testing::IsNull());
+  EXPECT_THAT(refused.status,
+              testing::Eq(OpenTypeSvgGlyphSelector::SelectionStatus::RefusedByLimit));
+  const OpenTypeSvgGlyphSelector::SelectionResult refusedAgain =
+      selector.selectWithStatus(registry, manager, font, bound + 1);
+  EXPECT_THAT(refusedAgain.resolution, testing::IsNull());
+  EXPECT_THAT(refusedAgain.status,
+              testing::Eq(OpenTypeSvgGlyphSelector::SelectionStatus::RefusedByLimit));
+  const OpenTypeSvgGlyphSelector::SelectionResult absent =
+      selector.selectWithStatus(registry, manager, font, bound + 2);
+  EXPECT_THAT(absent.resolution, testing::IsNull());
+  EXPECT_THAT(absent.status, testing::Eq(OpenTypeSvgGlyphSelector::SelectionStatus::Unavailable));
   EXPECT_THAT(gResolverCalls, testing::Eq(bound));
-  EXPECT_THAT(selector.select(registry, manager, font, 1), testing::NotNull())
+  const OpenTypeSvgGlyphSelector::SelectionResult kept =
+      selector.selectWithStatus(registry, manager, font, 1);
+  EXPECT_THAT(kept.resolution, testing::NotNull())
       << "a glyph selected before the bound stays selected";
+  EXPECT_THAT(kept.status, testing::Eq(OpenTypeSvgGlyphSelector::SelectionStatus::Selected));
   EXPECT_THAT(gResolverCalls, testing::Eq(bound));
 }
 
@@ -300,7 +336,20 @@ TEST(OpenTypeSvgGlyphTest, SelectorStopsAtTheWorkByteBound) {
   for (int glyph = 1; glyph <= documents; ++glyph) {
     ASSERT_THAT(selector.select(registry, manager, font, glyph), testing::NotNull()) << glyph;
   }
-  EXPECT_THAT(selector.select(registry, manager, font, documents + 1), testing::IsNull());
+  const OpenTypeSvgGlyphSelector::SelectionResult refused =
+      selector.selectWithStatus(registry, manager, font, documents + 1);
+  EXPECT_THAT(refused.resolution, testing::IsNull());
+  EXPECT_THAT(refused.status,
+              testing::Eq(OpenTypeSvgGlyphSelector::SelectionStatus::RefusedByLimit));
+  const OpenTypeSvgGlyphSelector::SelectionResult refusedAgain =
+      selector.selectWithStatus(registry, manager, font, documents + 1);
+  EXPECT_THAT(refusedAgain.resolution, testing::IsNull());
+  EXPECT_THAT(refusedAgain.status,
+              testing::Eq(OpenTypeSvgGlyphSelector::SelectionStatus::RefusedByLimit));
+  const OpenTypeSvgGlyphSelector::SelectionResult absent =
+      selector.selectWithStatus(registry, manager, font, documents + 2);
+  EXPECT_THAT(absent.resolution, testing::IsNull());
+  EXPECT_THAT(absent.status, testing::Eq(OpenTypeSvgGlyphSelector::SelectionStatus::Unavailable));
   EXPECT_THAT(gResolverCalls, testing::Eq(documents));
 }
 
