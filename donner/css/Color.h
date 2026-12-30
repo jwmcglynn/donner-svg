@@ -181,7 +181,9 @@ std::ostream& operator<<(std::ostream& os, SystemColor color);
  *
  * A system color such as `CanvasText` depends on the used color scheme of the element that declares
  * it. \ref systemColor keeps it until \ref resolveSystemColor replaces it, and \ref value is its
- * value in a light color scheme until then.
+ * value in a light color scheme until then. The cascade resolves every color of a computed style,
+ * so only code that reads specified colors, such as \ref donner::css::parser::ColorParser results,
+ * gets the light value from \ref rgba, \ref asRGBA and \ref resolve.
  */
 struct Color {
   /// Represents the `currentColor` keyword.
@@ -260,7 +262,8 @@ struct Color {
   bool hasRGBA() const { return std::holds_alternative<RGBA>(value); }
 
   /**
-   * Returns the RGBA color value, if this object stores an RGBA color.
+   * Returns the RGBA color value, if this object stores an RGBA color. For a \ref systemColor this
+   * is the light value.
    *
    * @pre `hasRGBA()` returns true.
    */
@@ -285,13 +288,14 @@ struct Color {
 
   /**
    * Returns the color as RGBA. Note that \ref isCurrentColor() colors cannot be converted to RGBA
-   * and will assert if called.
+   * and will assert if called. For a \ref systemColor this is the light value; outside the cascade,
+   * call \ref resolveSystemColor first to get the value in another color scheme.
    */
   RGBA asRGBA() const;
 
   /**
    * Resolves the current value of this color to RGBA, by using the current rendering state, such as
-   * the \p currentColor and \p opacity.
+   * the \p currentColor and \p opacity. A \ref systemColor gives its light value.
    *
    * @param currentColor The current color, used if this color is `currentcolor`.
    * @param opacity The current opacity, used to multiply the alpha channel.

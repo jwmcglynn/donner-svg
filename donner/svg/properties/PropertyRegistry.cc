@@ -5480,8 +5480,10 @@ public:
 
   template <typename T, PropertyCascade kCascade>
   void operator()(Property<T, kCascade>& property) const {
-    if (property.value) {
-      resolve(*property.value);
+    if constexpr (requires { resolve(*property.value); }) {
+      if (property.value) {
+        resolve(*property.value);
+      }
     }
   }
 
@@ -5527,17 +5529,9 @@ private:
 }  // namespace
 
 void PropertyRegistry::resolveSystemColors(css::ColorScheme scheme) {
-  const SystemColorResolver resolve(scheme);
-  resolve(color);
-  resolve(backgroundColor);
-  resolve(floodColor);
-  resolve(stopColor);
-  resolve(lightingColor);
-  resolve(textDecorationColor);
-  resolve(fill);
-  resolve(stroke);
-  resolve(filter);
-  resolve(maskImage);
+  const SystemColorResolver resolver(scheme);
+  std::apply([&resolver](auto&... properties) { (resolver(properties), ...); },
+             allPropertiesMutable());
 }
 
 bool PropertyRegistry::isPresentationAttributeInherited(std::string_view name) {
