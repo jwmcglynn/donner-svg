@@ -4560,7 +4560,7 @@ bool RendererDriver::drawPreparedEntityRange(Registry& registry, Entity firstEnt
     // (TightBoundsRotatedEllipseWithRotatingGradient).
     renderer_.setTransform(instance.worldFromEntityTransform * surfaceFromCanvasTransform_);
 
-    const std::optional<std::size_t> filterStages = preparedFilterStageCount(entity);
+    const std::optional<std::size_t> filterStages = filterStageCountToDraw(entity);
     const std::size_t filterLayerCount = filterStages.value_or(0);
     const bool filterHidesElement = instance.resolvedFilter.has_value() && !filterStages;
     const bool hasIsolatedLayer = pushRangeEntityIsolatedLayer(entity, style, filterHidesElement);
@@ -5483,7 +5483,7 @@ void RendererDriver::traverse(RenderingInstanceView& view, Registry& registry) {
     }
     renderer_.setTransform(instance.worldFromEntityTransform * surfaceFromCanvasTransform_);
 
-    const std::optional<std::size_t> filterStages = preparedFilterStageCount(entity);
+    const std::optional<std::size_t> filterStages = filterStageCountToDraw(entity);
     const std::size_t filterLayerCount = filterStages.value_or(0);
     const bool hasFilterLayer = filterLayerCount != 0;
     const bool filterHidesElement = instance.resolvedFilter.has_value() && !filterStages;
@@ -5635,7 +5635,7 @@ void RendererDriver::traverseRange(RenderingInstanceView& view, Registry& regist
     }
     renderer_.setTransform(instance.worldFromEntityTransform * surfaceFromCanvasTransform_);
 
-    const std::optional<std::size_t> filterStages = preparedFilterStageCount(entity);
+    const std::optional<std::size_t> filterStages = filterStageCountToDraw(entity);
     const std::size_t filterLayerCount = filterStages.value_or(0);
     const bool hasFilterLayer = filterLayerCount != 0;
     const bool filterHidesElement = instance.resolvedFilter.has_value() && !filterStages;
@@ -6368,6 +6368,18 @@ void RendererDriver::recordRefusedContent(bool refused) {
   }
 }
 
+void RendererDriver::recordRefusedPattern(Registry& registry,
+                                          const components::RenderingInstanceComponent& instance,
+                                          const components::PaintResolvedReference& ref) {
+  // INVARIANT: The referenced document of an external use draws the paint, not the use itself.
+  if (!ref.contentRefused ||
+      instance.dataHandle(registry).all_of<components::ExternalUseComponent>()) {
+    return;
+  }
+  const auto* pattern = ref.reference.handle.try_get<components::ComputedPatternComponent>();
+  recordRefusedContent(pattern != nullptr && admitPatternTile(*pattern));
+}
+
 void RendererDriver::recordLostContent() {
   renderer_.recordLostContent();
 }
@@ -6455,7 +6467,7 @@ void RendererDriver::renderPattern(RenderingInstanceView& view, Registry& regist
                                    const components::PaintResolvedReference& refIn, bool forStroke,
                                    std::optional<std::uint64_t> spanSlot) {
   if (!refIn.subtreeInfo) {
-    recordRefusedContent(refIn.contentRefused);
+    recordRefusedPattern(registry, instance, refIn);
     return;
   }
 

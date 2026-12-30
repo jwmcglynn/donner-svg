@@ -10,6 +10,7 @@
 #include <optional>
 #include <span>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -1328,6 +1329,9 @@ struct RendererDriver::FilterState {
   /// traversal never mutates \ref components::RenderingInstanceComponent storage mid-iteration.
   std::unordered_map<Entity, std::vector<components::FilterGraph>> graphs;
 
+  /// Entities whose filter a limit refused, so that they are hidden or drawn without it.
+  std::unordered_set<Entity> refused;
+
   /// Recursion guard for feImage fragment rendering. Tracks entity IDs currently being rendered
   /// as feImage fragments to prevent infinite recursion. Shared across nested RendererDriver
   /// instances via pointer.
@@ -1371,6 +1375,7 @@ bool RendererDriver::resetOwnedFilterBudget() {
 
 void RendererDriver::clearPreparedFilters() {
   filters_->graphs.clear();
+  filters_->refused.clear();
 }
 
 void RendererDriver::shareFilterObservations(RendererDriver& nested) const {
@@ -1382,9 +1387,11 @@ std::shared_ptr<void> RendererDriver::suspendFilters() {
     explicit Suspended(FilterState& state)
         : state(state),
           graphs(std::exchange(state.graphs, {})),
+          refused(std::exchange(state.refused, {})),
           fragmentGuard(std::exchange(state.fragmentGuard, nullptr)) {}
     ~Suspended() {
       state.graphs = std::move(graphs);
+      state.refused = std::move(refused);
       state.fragmentGuard = fragmentGuard;
     }
 
@@ -1393,6 +1400,7 @@ std::shared_ptr<void> RendererDriver::suspendFilters() {
 
     FilterState& state;
     std::unordered_map<Entity, std::vector<components::FilterGraph>> graphs;
+    std::unordered_set<Entity> refused;
     std::vector<entt::id_type>* fragmentGuard;
   };
   return std::make_shared<Suspended>(*filters_);
@@ -1415,6 +1423,11 @@ void RendererDriver::syncFilterPreparationStats() {
 std::optional<std::size_t> RendererDriver::preparedFilterStageCount(Entity entity) const {
   const auto it = filters_->graphs.find(entity);
   return it != filters_->graphs.end() ? std::optional(it->second.size()) : std::nullopt;
+}
+
+std::optional<std::size_t> RendererDriver::filterStageCountToDraw(Entity entity) {
+  recordRefusedContent(filters_->refused.contains(entity));
+  return preparedFilterStageCount(entity);
 }
 
 void RendererDriver::addPreparedFilterRegions(Entity entity, const Transform2d& surfaceFromEntity,
@@ -1701,6 +1714,7 @@ const components::RenderingInstanceComponent* RendererDriver::beginPreparingFilt
     return nullptr;
   }
   if (!filters_->budget->beginGraph()) {
+    filters_->refused.insert(entity);
     syncFilterPreparationStats();
     return nullptr;
   }
@@ -1981,6 +1995,7 @@ void RendererDriver::prepareFilterGraphs(Registry& registry, std::span<const Ent
             ParseDiagnostic::Warning("Filter primitive limit exceeded", FileOffset::Offset(0)));
       }
       filters_->graphs[entity] = {};
+      filters_->refused.insert(entity);
       continue;
     }
     if (result.status != FilterStageStatus::Resolved) {
@@ -1989,6 +2004,8 @@ void RendererDriver::prepareFilterGraphs(Registry& registry, std::span<const Ent
     if (configureFilterStages(result.stages, filterViewBox, elementBounds) &&
         materializeFilterStages(result.stages, registry, entity)) {
       filters_->graphs[entity] = std::move(result.stages);
+    } else {
+      filters_->refused.insert(entity);
     }
   }
   MarkViewportAlignedFilterCaptures(registry, filters_->graphs);
@@ -2023,6 +2040,7 @@ void RendererDriver::materializeSvgFeImage(SVGDocument& subDocument,
     if (verbose_) {
       std::cerr << "[preRenderSvgFeImages] Backend does not support offscreen rendering\n";
     }
+    image.contentRefused = true;
     return;
   }
 
@@ -2255,7 +2273,6 @@ void RendererDriver::renderFeImageFragmentNode(
                             AffordableFeImageBytes(filterGraph, *filters_->budget)});
   const std::optional<std::uint64_t> imageBytes = reservePreparedFilterImage(window.rasterSize);
   if (!imageBytes.has_value()) {
-    imageNode.contentRefused = true;
     imageNode.fragmentId = RcString();
     return;
   }
