@@ -1448,45 +1448,82 @@ TextEmphasisStyle::Kind ResolveConcreteEmphasisKind(TextEmphasisStyle::Kind kind
   return kind;
 }
 
-std::string_view FirstGraphemeSlice(std::string_view text) {
-  GraphemeBreaker breaker;
-  std::size_t offset = 0;
-  bool started = false;
-  while (offset < text.size()) {
-    const auto [codepoint, byteCount] = Utf8::NextCodepoint(text.substr(offset));
-    if (byteCount <= 0) {
-      break;
-    }
-    if (breaker.breakBefore(codepoint) && started) {
-      break;
-    }
-    started = true;
-    offset += static_cast<std::size_t>(byteCount);
+constexpr std::size_t kMaximumEmphasisMarkUtf8Bytes = 64;
+constexpr std::size_t kMaximumEmphasisMarkCodepoints = 16;
+
+std::optional<RendererTextMaterializationBudget::Cost> TextOutlinePredecodeCost(
+    const FontManager::GlyphOutlineComplexity& complexity) {
+  constexpr std::size_t kCommandCopiesPerVertex = 6u;
+  constexpr std::size_t kPointCopiesPerVertex = 9u;
+  if (complexity.maximumVertices >
+      std::numeric_limits<std::size_t>::max() / kPointCopiesPerVertex) {
+    return std::nullopt;
   }
-  return text.substr(0, offset);
+  const std::size_t commands = complexity.maximumVertices * kCommandCopiesPerVertex;
+  const std::size_t points = complexity.maximumVertices * kPointCopiesPerVertex;
+  if (commands > std::numeric_limits<std::size_t>::max() / sizeof(Path::Command) ||
+      points > std::numeric_limits<std::size_t>::max() / sizeof(Vector2d)) {
+    return std::nullopt;
+  }
+  const std::size_t commandBytes = commands * sizeof(Path::Command);
+  const std::size_t pointBytes = points * sizeof(Vector2d);
+  if (pointBytes > std::numeric_limits<std::size_t>::max() - commandBytes) {
+    return std::nullopt;
+  }
+  return RendererTextMaterializationBudget::Cost{.uniqueOutlines = 1,
+                                                 .commands = commands,
+                                                 .points = points,
+                                                 .bytes = commandBytes + pointBytes,
+                                                 .decodeWork = complexity.work};
+}
+
+struct EmphasisOutlineQuery {
+  FontHandle font;
+  std::span<const RcString> families;
+  int weight = 400;
+  int style = 0;
+  int stretch = 5;
+};
+
+EmphasisOutlineQuery ResolveEmphasisOutlineQuery(
+    FontHandle fallbackFont, const components::ComputedTextComponent::TextSpan* span,
+    std::span<const RcString> fallbackFamilies) {
+  EmphasisOutlineQuery query{.font = fallbackFont, .families = fallbackFamilies};
+  if (span == nullptr) {
+    return query;
+  }
+  query.weight = span->fontWeight;
+  query.style = static_cast<int>(span->fontStyle.faceStyle());
+  query.stretch = static_cast<int>(span->fontStretch);
+  if (span->emphasis && span->emphasis->customMarkFont) {
+    query.font = span->emphasis->customMarkFont;
+    query.families = {};
+    return query;
+  }
+  if (!span->fontFamilyList().empty()) {
+    query.families = span->fontFamilyList();
+  }
+  return query;
 }
 
 Path BuildEmphasisStringMark(const RcString& text, double markSize, FontHandle font,
                              const TextEngine& engine,
                              const components::ComputedTextComponent::TextSpan* span,
-                             std::span<const RcString> fallbackFamilies) {
+                             std::span<const RcString> fallbackFamilies,
+                             const TextEngine::ShapedTextOutlineBudget& outlineBudget) {
   if (text.empty() || !font) {
     return Path();
   }
-  const std::string_view firstGrapheme = FirstGraphemeSlice(text);
+  const std::string_view firstGrapheme = FirstEmphasisGraphemeSlice(text);
   if (firstGrapheme.empty()) {
     return Path();
   }
-  Path outline;
-  if (span != nullptr) {
-    const std::span<const RcString> families =
-        span->fontFamilyList().empty() ? fallbackFamilies : span->fontFamilyList();
-    outline = engine.shapedTextOutlineWithFallback(
-        font, static_cast<float>(markSize), firstGrapheme, families, span->fontWeight,
-        static_cast<int>(span->fontStyle.faceStyle()), static_cast<int>(span->fontStretch));
-  } else {
-    outline = engine.shapedTextOutline(font, static_cast<float>(markSize), firstGrapheme);
-  }
+  const EmphasisOutlineQuery query = ResolveEmphasisOutlineQuery(font, span, fallbackFamilies);
+  Path outline = engine
+                     .shapedTextOutlineResultWithFallback(
+                         query.font, static_cast<float>(markSize), firstGrapheme, query.families,
+                         query.weight, query.style, query.stretch, outlineBudget)
+                     .outline;
   if (outline.empty()) {
     return Path();
   }
@@ -1559,10 +1596,12 @@ void AppendPolygonEmphasisMark(PathBuilder& builder, TextEmphasisStyle::Kind kin
 Path BuildEmphasisMarkPath(const TextEmphasisStyle& style, bool vertical, double markSize,
                            FontHandle font, const TextEngine& engine,
                            const components::ComputedTextComponent::TextSpan* span,
-                           std::span<const RcString> fallbackFamilies) {
+                           std::span<const RcString> fallbackFamilies,
+                           const TextEngine::ShapedTextOutlineBudget& outlineBudget) {
   const TextEmphasisStyle::Kind kind = ResolveConcreteEmphasisKind(style.kind, vertical);
   if (kind == TextEmphasisStyle::Kind::String) {
-    return BuildEmphasisStringMark(style.text, markSize, font, engine, span, fallbackFamilies);
+    return BuildEmphasisStringMark(style.text, markSize, font, engine, span, fallbackFamilies,
+                                   outlineBudget);
   }
   if (kind == TextEmphasisStyle::Kind::None) {
     return Path();
@@ -1860,18 +1899,87 @@ bool EmitEmphasisUnitsForGlyph(const TextGlyph& glyph, const EmphasisPlacementCo
 
 }  // namespace
 
+std::string_view FirstEmphasisGraphemeSlice(std::string_view text) {
+  GraphemeBreaker breaker;
+  std::size_t offset = 0;
+  std::size_t codepoints = 0;
+  bool started = false;
+  while (offset < text.size()) {
+    const auto [codepoint, byteCount] = Utf8::NextCodepoint(text.substr(offset));
+    if (byteCount <= 0) {
+      break;
+    }
+    if (breaker.breakBefore(codepoint) && started) {
+      break;
+    }
+    const auto nextSize = static_cast<std::size_t>(byteCount);
+    if (codepoints >= kMaximumEmphasisMarkCodepoints ||
+        nextSize > kMaximumEmphasisMarkUtf8Bytes - offset) {
+      return {};
+    }
+    started = true;
+    ++codepoints;
+    offset += nextSize;
+  }
+  return text.substr(0, offset);
+}
+
+TextEngine::ShapedTextOutlineBudget MakeTextOutlineBudget(
+    RendererTextMaterializationBudget& budget) {
+  return TextEngine::ShapedTextOutlineBudget{
+      .admitGlyph =
+          [&budget](FontHandle, int,
+                    const std::optional<FontManager::GlyphOutlineComplexity>& complexity,
+                    bool isTrustedFont) {
+            if (budget.rejected()) {
+              return false;
+            }
+            if (complexity.has_value()) {
+              const auto cost = TextOutlinePredecodeCost(*complexity);
+              return cost.has_value() && budget.reserve(*cost);
+            }
+            if (!isTrustedFont) {
+              budget.reject();
+              return false;
+            }
+            return true;
+          },
+      .admitOutline =
+          [&budget](const Path& path) {
+            if (path.empty()) {
+              return true;
+            }
+            const std::optional<std::size_t> retainedBytes = path.retainedBytes();
+            if (!retainedBytes.has_value() ||
+                path.commands().size() > std::numeric_limits<std::size_t>::max() / 2u ||
+                path.points().size() > std::numeric_limits<std::size_t>::max() / 2u ||
+                *retainedBytes > std::numeric_limits<std::size_t>::max() / 2u) {
+              budget.reject();
+              return false;
+            }
+            return budget.reserve({.uniqueOutlines = 1,
+                                   .commands = path.commands().size() * 2u,
+                                   .points = path.points().size() * 2u,
+                                   .bytes = *retainedBytes * 2u});
+          },
+  };
+}
+
 void EmitTextEmphasisPaths(const TextRun& run, const components::ResolvedTextEmphasis& emphasis,
                            std::string_view spanText, float fontSize, const TextEngine& engine,
                            std::size_t& remainingWork, const std::function<void(const Path&)>& emit,
                            const components::ComputedTextComponent::TextSpan* span,
-                           std::span<const RcString> fallbackFamilies) {
-  if (!CanEmitTextEmphasis(run, emphasis, fontSize)) {
+                           std::span<const RcString> fallbackFamilies,
+                           const TextEngine::ShapedTextOutlineBudget& outlineBudget) {
+  if (!CanEmitTextEmphasis(run, emphasis, fontSize) || remainingWork == 0) {
     return;
   }
+  TextEngine::ShapedTextOutlineBudget effectiveBudget = outlineBudget;
+  effectiveBudget.remainingWork = &remainingWork;
   const bool vertical = isVertical(run.writingMode);
   const double markSize = static_cast<double>(fontSize) * 0.5;
   const Path mark = BuildEmphasisMarkPath(emphasis.style, vertical, markSize, run.font, engine,
-                                          span, fallbackFamilies);
+                                          span, fallbackFamilies, effectiveBudget);
   if (mark.empty()) {
     return;
   }

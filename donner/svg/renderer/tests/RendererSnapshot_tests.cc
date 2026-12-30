@@ -1,6 +1,7 @@
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <chrono>
@@ -1470,6 +1471,120 @@ TEST(RendererSnapshotTests, SupportsFilterLayersMatchesFilterRecording) {
   recorder.pushFilterLayer(filterGraph, std::nullopt);
   recorder.popFilterLayer();
   EXPECT_EQ(recorder.supportsFilterLayers(), snapshot.commandCount() == 2u);
+}
+
+TEST(RendererSnapshotTests, CustomEmphasisFallbackFontSurvivesSnapshotReplay) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  class FallbackEmphasisBackend final : public TextBackend {
+  public:
+    FontHandle primary;
+    FontHandle fallback;
+
+    FontVMetrics fontVMetrics(FontHandle) const override {
+      return {.ascent = 800,
+              .descent = -200,
+              .lineGap = 0,
+              .xHeight = 500,
+              .capHeight = 714,
+              .unitsPerEm = 1000};
+    }
+    float scaleForPixelHeight(FontHandle, float size) const override { return size / 1000.0f; }
+    float scaleForEmToPixels(FontHandle, float size) const override { return size / 1000.0f; }
+    std::optional<UnderlineMetrics> underlineMetrics(FontHandle) const override {
+      return UnderlineMetrics{.position = -100, .thickness = 50};
+    }
+    std::optional<UnderlineMetrics> strikeoutMetrics(FontHandle) const override {
+      return UnderlineMetrics{.position = 300, .thickness = 40};
+    }
+    std::optional<SubSuperMetrics> subSuperMetrics(FontHandle) const override {
+      return std::nullopt;
+    }
+    Path glyphOutline(FontHandle font, int glyphIndex, float) const override {
+      if (font == primary && glyphIndex == 10) {
+        return PathBuilder().addRect(Box2d::FromXYWH(0, -8, 8, 8)).build();
+      }
+      if (font == fallback && glyphIndex == 11) {
+        return PathBuilder().addRect(Box2d::FromXYWH(0, -6, 6, 6)).build();
+      }
+      return Path();
+    }
+    bool isBitmapOnly(FontHandle) const override { return false; }
+    bool isCursive(uint32_t) const override { return false; }
+    bool hasSmallCapsFeature(FontHandle) const override { return false; }
+    std::optional<BitmapGlyph> bitmapGlyph(FontHandle, int, float) const override {
+      return std::nullopt;
+    }
+    ShapedRun shapeRun(FontHandle font, float, std::string_view text, size_t begin, size_t length,
+                       bool, FontVariant, bool) const override {
+      ShapedRun run;
+      const std::string_view slice = text.substr(begin, std::min(length, text.size() - begin));
+      if (slice == "\xE2\x80\xBB") {
+        run.glyphs.push_back(
+            {.glyphIndex = font == fallback ? 11 : 0, .xAdvance = 10, .cluster = 0});
+      } else {
+        run.glyphs.push_back({.glyphIndex = 10, .xAdvance = 10, .cluster = 0});
+      }
+      return run;
+    }
+    double crossSpanKern(FontHandle, float, FontHandle, float, uint32_t, uint32_t,
+                         bool) const override {
+      return 0.0;
+    }
+  };
+
+  ::testing::NiceMock<MockRendererInterface> renderer;
+  RendererDriver driver(renderer);
+  RenderSnapshot snapshot;
+  {
+    SVGDocument document = MakeDocument(R"svg(
+      <text x="10" y="60" font-family="Primary, Fallback" font-size="32"
+            style="text-emphasis-style:'※'">A</text>
+    )svg");
+    auto& registry = document.registry();
+    auto& fonts = registry.ctx().emplace<FontManager>(registry);
+    const auto addDataFont = [&](std::span<const uint8_t> bytes, std::string_view family) {
+      auto data = std::make_shared<std::vector<uint8_t>>(bytes.begin(), bytes.end());
+      css::FontFaceSource source;
+      source.kind = css::FontFaceSource::Kind::Data;
+      source.payload = std::move(data);
+      source.trusted = true;
+      css::FontFace face;
+      face.familyName = RcString(family);
+      face.sources.push_back(std::move(source));
+      fonts.addFontFace(face);
+      return fonts.findFont(RcString(family));
+    };
+    const FontHandle primary = addDataFont(embedded::kPublicSansMediumOtf, "Primary");
+    const FontHandle fallback = addDataFont(embedded::kRobotoRegularTtf, "Fallback");
+    ASSERT_TRUE(static_cast<bool>(primary));
+    ASSERT_TRUE(static_cast<bool>(fallback));
+    auto backend = std::make_unique<FallbackEmphasisBackend>();
+    backend->primary = primary;
+    backend->fallback = fallback;
+    registry.ctx().emplace<TextEngine>(fonts, registry, std::move(backend));
+
+    snapshot = driver.captureRenderSnapshot(document);
+    EXPECT_EQ(snapshot.liveRegistryReferenceCountForTesting(registry), 0u);
+  }
+
+  bool sawFallbackFont = false;
+  EXPECT_CALL(renderer, drawText(_, _, _))
+      .WillRepeatedly([&](Registry& registry, const components::ComputedTextComponent& text,
+                          const TextParams& params) {
+        ASSERT_THAT(params.preparedTextDraw, testing::NotNull());
+        const auto& fonts = registry.ctx().get<FontManager>();
+        for (const auto& span : text.spans) {
+          if (span.emphasis && span.emphasis->style.kind == TextEmphasisStyle::Kind::String) {
+            ASSERT_TRUE(static_cast<bool>(span.emphasis->customMarkFont));
+            EXPECT_THAT(fonts.fontData(span.emphasis->customMarkFont),
+                        testing::ElementsAreArray(embedded::kRobotoRegularTtf));
+            sawFallbackFont = true;
+          }
+        }
+      });
+
+  driver.draw(snapshot);
+  EXPECT_TRUE(sawFallbackFont);
 }
 
 }  // namespace

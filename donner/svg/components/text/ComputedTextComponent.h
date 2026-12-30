@@ -171,6 +171,10 @@ struct ResolvedTextEmphasis {
   TextEmphasisStyle style;        ///< Emphasis mark style (never `None`).
   css::RGBA color;                ///< Resolved emphasis mark color.
   TextEmphasisPosition position;  ///< Side on which marks are placed.
+  /// Replay-loaded fallback face for `String` marks (cleared during snapshot recording).
+  FontHandle customMarkFont;
+  /// Snapshot-owned bytes for \ref customMarkFont.
+  std::shared_ptr<const SnapshotFontPayload> snapshotCustomMarkFont;
   bool operator==(const ResolvedTextEmphasis&) const = default;
 };
 

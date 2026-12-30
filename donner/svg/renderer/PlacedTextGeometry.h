@@ -343,6 +343,15 @@ void EmitTextDecorationPaths(const TextRun& run, const components::TextDecoratio
                              std::size_t& remainingWork,
                              const std::function<void(const Path&)>& emit);
 
+/// Return the first extended grapheme cluster of \p text when it fits within the emphasis-mark
+/// byte and codepoint bounds, or an empty view otherwise.
+std::string_view FirstEmphasisGraphemeSlice(std::string_view text);
+
+/// Build a \ref TextEngine::ShapedTextOutlineBudget wired to \p budget.
+/// @param budget Frame text materialization budget enforcing pre-decode and post-decode limits.
+TextEngine::ShapedTextOutlineBudget MakeTextOutlineBudget(
+    RendererTextMaterializationBudget& budget);
+
 /// Emit bounded CSS `text-emphasis` mark paths for one laid-out text run.
 /// @param run Laid-out glyph run.
 /// @param emphasis Resolved emphasis mark style, color, and side.
@@ -353,10 +362,12 @@ void EmitTextDecorationPaths(const TextRun& run, const components::TextDecoratio
 /// @param emit Paint callback for each generated mark path.
 /// @param span Optional owning span providing font-family fallback metadata for custom marks.
 /// @param fallbackFamilies Element-level fallback families when \p span has none.
+/// @param outlineBudget Optional admission callbacks for custom string-mark shaping and decoding.
 void EmitTextEmphasisPaths(const TextRun& run, const components::ResolvedTextEmphasis& emphasis,
                            std::string_view spanText, float fontSize, const TextEngine& engine,
                            std::size_t& remainingWork, const std::function<void(const Path&)>& emit,
                            const components::ComputedTextComponent::TextSpan* span = nullptr,
-                           std::span<const RcString> fallbackFamilies = {});
+                           std::span<const RcString> fallbackFamilies = {},
+                           const TextEngine::ShapedTextOutlineBudget& outlineBudget = {});
 
 }  // namespace donner::svg

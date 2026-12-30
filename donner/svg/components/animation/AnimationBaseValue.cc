@@ -294,6 +294,13 @@ std::optional<std::string> SerializeMaskSizeList(const std::vector<MaskSize>& va
   });
 }
 
+std::string SerializeTextUnderlineOffset(const TextUnderlineOffset& value) {
+  if (value.kind == TextUnderlineOffset::Kind::Auto) {
+    return "auto";
+  }
+  return std::string(std::string_view(value.value.toRcString()));
+}
+
 template <typename T>
 std::optional<std::string> SerializeValue(const T& value, const AnimationValueContext& context,
                                           AnimationResourceBudget* budget = nullptr) {
@@ -305,6 +312,8 @@ std::optional<std::string> SerializeValue(const T& value, const AnimationValueCo
     }
   } else if constexpr (std::is_same_v<T, Lengthd>) {
     return std::string(std::string_view(value.toRcString()));
+  } else if constexpr (std::is_same_v<T, TextUnderlineOffset>) {
+    return SerializeTextUnderlineOffset(value);
   } else if constexpr (std::is_enum_v<T> || std::is_same_v<T, FontStyleValue>) {
     return StreamValueToString(
         [](std::ostream& out, const void* ptr) { out << *static_cast<const T*>(ptr); }, &value);

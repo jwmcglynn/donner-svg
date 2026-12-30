@@ -4378,6 +4378,9 @@ void DrawTinyTextEmphasis(const TextRun& run,
     return;
   }
   const auto& emphasis = *span.emphasis;
+  if (budget.rejected() && emphasis.style.kind == TextEmphasisStyle::Kind::String) {
+    return;
+  }
   const css::RGBA emphasisRgba =
       drawAsShadowCoverage
           ? css::Color(css::RGBA::RGB(0, 0, 0)).resolve(currentColor, NarrowToFloat(span.opacity))
@@ -4398,7 +4401,7 @@ void DrawTinyTextEmphasis(const TextRun& run,
                                      tiny_skia::FillRule::Winding,
                                      toTinyTransform(deviceFromLocalTransform), mask);
       },
-      &span, fallbackFamilies);
+      &span, fallbackFamilies, MakeTextOutlineBudget(budget));
   budget.consumeDecorationWork(workBefore - decorationWorkRemaining);
 }
 

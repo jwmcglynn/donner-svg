@@ -983,6 +983,90 @@ TEST(TextEmphasis, CustomMarkPreservesCompleteFirstGrapheme) {
   EXPECT_EQ(moveCount, 2);
 }
 
+TEST(TextEmphasis, CustomMarkBudgetPreventsShapingAndDecodeWhenExhausted) {
+  class CountingDecorationBackend final : public tests::DecorationBackend {
+  public:
+    mutable int shapeCalls = 0;
+    mutable int outlineCalls = 0;
+    mutable bool manyGlyphs = false;
+
+    Path glyphOutline(FontHandle, int, float) const override {
+      ++outlineCalls;
+      return PathBuilder().addRect(Box2d::FromXYWH(0, -6, 6, 6)).build();
+    }
+
+    ShapedRun shapeRun(FontHandle, float, std::string_view, size_t, size_t, bool, FontVariant,
+                       bool) const override {
+      ++shapeCalls;
+      ShapedRun run;
+      const int count = manyGlyphs ? 17 : 2;
+      for (int i = 0; i < count; ++i) {
+        run.glyphs.push_back(
+            {.glyphIndex = 10, .xAdvance = 8, .cluster = static_cast<uint32_t>(i)});
+      }
+      return run;
+    }
+  };
+
+  SVGDocument doc = DecorationDocument("<text font-size='20'>X</text>");
+  auto& registry = doc.registry();
+  auto& fonts = registry.ctx().get<FontManager>();
+  auto backend = std::make_unique<CountingDecorationBackend>();
+  const CountingDecorationBackend* backendPtr = backend.get();
+  registry.ctx().erase<TextEngine>();
+  registry.ctx().emplace<TextEngine>(fonts, registry, std::move(backend));
+  auto& engine = registry.ctx().get<TextEngine>();
+
+  TextRun run;
+  run.font = fonts.defaultFont();
+  run.writingMode = WritingMode::HorizontalTb;
+  run.glyphs = {{.glyphIndex = 10, .xPosition = 0, .yPosition = 40, .xAdvance = 10, .cluster = 0}};
+  components::ResolvedTextEmphasis emp;
+  emp.style = {TextEmphasisStyle::Kind::String, RcString("e\xCC\x81")};
+  emp.color = css::RGBA::RGB(0, 0, 255);
+  std::vector<Path> marks;
+
+  // Already exhausted work skips shaping and outline decoding entirely.
+  std::size_t work = 0;
+  EmitTextEmphasisPaths(run, emp, "A", 20.0f, engine, work,
+                        [&](const Path& p) { marks.push_back(p); });
+  EXPECT_EQ(backendPtr->shapeCalls, 0);
+  EXPECT_EQ(backendPtr->outlineCalls, 0);
+  EXPECT_THAT(marks, testing::IsEmpty());
+
+  // Oversized combining sequence fails closed before shaping.
+  std::string longGrapheme = "e";
+  for (int i = 0; i < 20; ++i) {
+    longGrapheme += "\xCC\x81";
+  }
+  components::ResolvedTextEmphasis longEmp = emp;
+  longEmp.style.text = RcString(longGrapheme);
+  work = Path::kMaximumGeometryQueryWork;
+  EmitTextEmphasisPaths(run, longEmp, "A", 20.0f, engine, work,
+                        [&](const Path& p) { marks.push_back(p); });
+  EXPECT_EQ(backendPtr->shapeCalls, 0);
+  EXPECT_EQ(backendPtr->outlineCalls, 0);
+  EXPECT_THAT(marks, testing::IsEmpty());
+
+  // Work smaller than the shaping input byte count rejects before shaping.
+  work = 1;
+  EmitTextEmphasisPaths(run, emp, "A", 20.0f, engine, work,
+                        [&](const Path& p) { marks.push_back(p); });
+  EXPECT_EQ(work, 0u);
+  EXPECT_EQ(backendPtr->shapeCalls, 0);
+  EXPECT_EQ(backendPtr->outlineCalls, 0);
+  EXPECT_THAT(marks, testing::IsEmpty());
+
+  // Shaping expanding past the glyph cap stops before decoding any glyph outline.
+  backendPtr->manyGlyphs = true;
+  work = Path::kMaximumGeometryQueryWork;
+  EmitTextEmphasisPaths(run, emp, "A", 20.0f, engine, work,
+                        [&](const Path& p) { marks.push_back(p); });
+  EXPECT_EQ(backendPtr->shapeCalls, 1);
+  EXPECT_EQ(backendPtr->outlineCalls, 0);
+  EXPECT_THAT(marks, testing::IsEmpty());
+}
+
 TEST(TextUnderlineOffsetAndPosition, SidewaysLrUnderMapsToRightSide) {
   editor::tests::CompareBitmapToBitmap(
       RenderDecorationScene(

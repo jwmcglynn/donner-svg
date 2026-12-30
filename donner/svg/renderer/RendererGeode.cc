@@ -12884,6 +12884,9 @@ void DrawGeodeEmphasis(const TextRun& run, const components::ComputedTextCompone
   }
   const auto& span = text.spans[runIndex];
   const auto& emphasis = *span.emphasis;
+  if (budget.rejected() && emphasis.style.kind == TextEmphasisStyle::Kind::String) {
+    return;
+  }
   const css::RGBA emphasisRgba =
       drawAsShadowCoverage
           ? css::Color(css::RGBA::RGB(0, 0, 0)).resolve(currentColor, NarrowToFloat(span.opacity))
@@ -12894,7 +12897,8 @@ void DrawGeodeEmphasis(const TextRun& run, const components::ComputedTextCompone
   const std::size_t workBefore = decorationWorkRemaining;
   EmitTextEmphasisPaths(
       run, emphasis, SafeSpanText(span), spanFontSizePx, textEngine, decorationWorkRemaining,
-      [&](const Path& path) { emit(path, emphasisRgba); }, &span, fallbackFamilies);
+      [&](const Path& path) { emit(path, emphasisRgba); }, &span, fallbackFamilies,
+      MakeTextOutlineBudget(budget));
   budget.consumeDecorationWork(workBefore - decorationWorkRemaining);
 }
 
