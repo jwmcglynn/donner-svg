@@ -142,12 +142,13 @@ std::optional<SVGDocumentHandle> SubDocumentCache::getOrParse(
   loading_.insert(resolvedUrl);
 
   ++securityStats_.parseAttempts;
+  limitInParse_ = false;
   auto maybeDocument = parseCallback(svgContent, warningSink);
 
   loading_.erase(resolvedUrl);
 
   if (!HasDocument(maybeDocument)) {
-    rememberFailure(resolvedUrl);
+    rememberFailedParse(resolvedUrl);
     return std::nullopt;
   }
 
@@ -188,6 +189,14 @@ void SubDocumentCache::rememberRefusal(const RcString& resolvedUrl) {
   rememberFailure(resolvedUrl);
   if (rejected_.contains(resolvedUrl)) {
     refusedByLimit_.insert(resolvedUrl);
+  }
+}
+
+void SubDocumentCache::rememberFailedParse(const RcString& resolvedUrl) {
+  if (limitInParse_) {
+    rememberRefusal(resolvedUrl);
+  } else {
+    rememberFailure(resolvedUrl);
   }
 }
 

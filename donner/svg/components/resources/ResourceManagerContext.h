@@ -281,13 +281,10 @@ public:
                                                            ParseWarningSink& warningSink);
 
   /// Whether a limit is the reason that \ref loadExternalSVG gave no document for \p url. A missing
-  /// file, a parse error and a processing mode without external files are not limits.
+  /// file, a parse error and a processing mode without external files are not limits. Ask directly
+  /// after the request.
   /// @param url URL whose last request failed.
   bool isExternalSVGRefused(std::string_view url) const;
-
-  /// Whether a limit is the reason that the image element \p entity has no image.
-  /// @param entity Entity with an \ref ImageComponent whose image was not loaded.
-  bool isImageRefused(Entity entity) const;
 
   /// Start a new admission pass for \ref loadAdmittedExternalSVG: every URL is admitted again.
   /// Call this at the start of each full render-tree rebuild.

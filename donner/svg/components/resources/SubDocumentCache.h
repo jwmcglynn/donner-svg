@@ -106,6 +106,10 @@ public:
   /// The same for a URL that a limit refused.
   void rememberRefusal(const RcString& resolvedUrl);
 
+  /// Tell the cache that a limit stopped the parse callback that runs now. If it returns no
+  /// document, the URL counts as refused by a limit.
+  void noteLimitInParse() { limitInParse_ = true; }
+
   /// Whether a limit is the reason that the last request for a URL gave no document. A file that
   /// does not exist or cannot be parsed is not refused. A cached document is only withheld by a
   /// limit.
@@ -146,6 +150,9 @@ public:
   size_t cachedDocumentAdmissions() const { return cachedDocumentAdmissions_; }
 
 private:
+  /// Record why the parse callback returned no document for \p resolvedUrl.
+  void rememberFailedParse(const RcString& resolvedUrl);
+
   friend class SubDocumentAdmission;
   std::shared_ptr<SubDocumentAdmission> admission_;
   bool familyBound_ = false;
@@ -164,6 +171,9 @@ private:
 
   /// URLs whose fetch or parse failed.
   std::unordered_set<RcString> rejected_;
+
+  /// Whether a limit stopped the latest parse, see \ref noteLimitInParse.
+  bool limitInParse_ = false;
 
   /// The \ref rejected_ URLs that a limit refused.
   std::unordered_set<RcString> refusedByLimit_;

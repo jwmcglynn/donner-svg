@@ -176,6 +176,13 @@ void SetSubDocumentUrl(const Registry& parent, const RcString& url,
       RcString(ResolveDocumentUrl(parentUrl, url));
 }
 
+/// Tell the cache of \p registry that a limit stopped the parse that runs now.
+void NoteLimitInParse(Registry& registry) {
+  if (auto* cache = registry.ctx().find<SubDocumentCache>()) {
+    cache->noteLimitInParse();
+  }
+}
+
 /// Wrap \p callback, which parses the file at \p url, with the checks that every caller needs.
 SubDocumentCache::ParseCallback GuardSvgParseCallback(
     Registry& registry, const RcString& url, const SubDocumentCache::ParseCallback& callback,
@@ -209,7 +216,9 @@ SubDocumentCache::ParseCallback GuardSvgParseCallback(
           svgContent.size());
       auto maybeExpandedSvg = Decompress::Gzip(compressedSvg, expandedLimit);
       if (maybeExpandedSvg.hasError()) {
+        // INVARIANT: A file that does not expand uses up the budget, so it counts as a limit too.
         remainingResourceBytes = 0;
+        NoteLimitInParse(registry);
         warningSink.add(std::move(maybeExpandedSvg).error());
         return std::nullopt;
       }
@@ -422,6 +431,11 @@ void WarnAboutUnescapedHash(const ImageTarget& target, ParseWarningSink& warning
   }
 }
 
+/// Note that the image element \p entity has no image, and if a limit is the reason.
+void AttachNoImage(Registry& registry, Entity entity, bool isRefused) {
+  registry.emplace<LoadedImageComponent>(entity).refusedByLimit = isRefused;
+}
+
 void LoadSvgImage(Registry& registry, Entity entity, const ImageTarget& target,
                   SvgImageContent& svgContent,
                   const SubDocumentCache::ParseCallback& svgParseCallback,
@@ -431,7 +445,7 @@ void LoadSvgImage(Registry& registry, Entity entity, const ImageTarget& target,
     warningSink.add(ParseDiagnostic::Error("SVG image references require an SVG parse callback",
                                            FileOffset::Offset(0)));
     failures.remember(target.url, /*isRefused=*/false);
-    registry.emplace<LoadedImageComponent>(entity);
+    AttachNoImage(registry, entity, /*isRefused=*/false);
     return;
   }
 
@@ -448,8 +462,16 @@ void LoadSvgImage(Registry& registry, Entity entity, const ImageTarget& target,
     WarnAboutUnescapedHash(target, warningSink);
   }
   const RcString key = FailureKey(registry, target);
-  failures.remember(key, cache.isRefusedByLimit(key));
-  registry.emplace<LoadedImageComponent>(entity);
+  const bool isRefused = cache.isRefusedByLimit(key);
+  failures.remember(key, isRefused);
+  AttachNoImage(registry, entity, isRefused);
+}
+
+/// Whether \p result is the error for a file over a size limit.
+template <typename Result>
+bool IsOverSizeLimit(const Result& result) {
+  const auto* error = std::get_if<UrlLoaderError>(&result);
+  return error != nullptr && *error == UrlLoaderError::ResourceTooLarge;
 }
 
 struct BudgetedImageLoadResult {
@@ -577,17 +599,19 @@ void HandleImageLoadError(Registry& registry, Entity entity, const ImageComponen
   if (deferredBytes) {
     registry.emplace_or_replace<DeferredDecodedImageComponent>(
         entity, DeferredDecodedImageComponent{image.href, *deferredBytes});
-    registry.emplace<LoadedImageComponent>(entity);
+    AttachNoImage(registry, entity, /*isRefused=*/true);
     return;
   }
-  if (error != UrlLoaderError::ResourceTooLarge) {
+  const bool isRefused = error == UrlLoaderError::ResourceTooLarge;
+  if (!isRefused) {
     WarnAboutUnescapedHash(target, warningSink);
   }
-  failures.remember(FailureKey(registry, target), error == UrlLoaderError::ResourceTooLarge);
-  registry.emplace<LoadedImageComponent>(entity);
+  failures.remember(FailureKey(registry, target), isRefused);
+  AttachNoImage(registry, entity, isRefused);
 }
 
-/// True if the file of \p target, or that view of it, is known not to load.
+/// True if the file of \p target, or that view of it, is known not to load. With only the URLs that
+/// a limit refused as \p failedUrls, true if a limit is the reason.
 bool HasFailed(const Registry& registry, const ImageTarget& target,
                const VectorSet<RcString>& failedUrls) {
   return failedUrls.contains(target.url) || failedUrls.contains(target.viewKey()) ||
@@ -642,13 +666,16 @@ void LoadImageEntity(Registry& registry, Entity entity, ResourceLoaderInterface&
     return;
   }
   // Documents that are already loaded stay usable when another view of the file fails.
-  if (DeferredImageStillBlocked(registry, entity, image.href) ||
-      AttachCachedSubDocument(registry, entity, target)) {
+  if (DeferredImageStillBlocked(registry, entity, image.href)) {
+    AttachNoImage(registry, entity, /*isRefused=*/true);
+    return;
+  }
+  if (AttachCachedSubDocument(registry, entity, target)) {
     return;
   }
   if (HasFailed(registry, target, failures.urls)) {
     ++securityStats.cacheHits;
-    registry.emplace<LoadedImageComponent>(entity);
+    AttachNoImage(registry, entity, HasFailed(registry, target, failures.refusedUrls));
     return;
   }
 
@@ -945,28 +972,16 @@ void ResourceManagerContext::setResourceLoader(std::unique_ptr<ResourceLoaderInt
 }
 
 bool ResourceManagerContext::isExternalSVGRefused(std::string_view url) const {
-  const auto* cache = registry_.ctx().find<SubDocumentCache>();
-  return cache != nullptr && loader_ != nullptr &&
-         processingMode_ != ProcessingMode::SecureStatic &&
-         processingMode_ != ProcessingMode::SecureAnimated &&
-         !UrlLoader::validateExternalUriRepresentation(url) && !hasDeferredInFlightFetch(url) &&
-         cache->isRefusedByLimit(RcString(url));
-}
-
-bool ResourceManagerContext::isImageRefused(Entity entity) const {
-  if (registry_.all_of<DeferredDecodedImageComponent>(entity)) {
-    return true;
-  }
-  const auto* image = registry_.try_get<ImageComponent>(entity);
-  if (image == nullptr) {
+  if (loader_ == nullptr || processingMode_ == ProcessingMode::SecureStatic ||
+      processingMode_ == ProcessingMode::SecureAnimated) {
     return false;
   }
-  const ImageTarget target{Reference(StripUrlWhitespace(image->href))};
-  // INVARIANT: Without room to remember a failure, its reason is unknown and counts as a limit.
-  const bool isForgotten = failedImageUrls_.size() >= kMaximumResourceFetchAttempts &&
-                           !HasFailed(registry_, target, failedImageUrls_);
-  return isForgotten || refusedImageUrls_.contains(target.url) ||
-         refusedImageUrls_.contains(target.viewKey()) || IsRefusedView(registry_, target);
+  if (const auto error = UrlLoader::validateExternalUriRepresentation(url)) {
+    return *error == UrlLoaderError::ResourceTooLarge;
+  }
+  const auto* cache = registry_.ctx().find<SubDocumentCache>();
+  return cache != nullptr && !hasDeferredInFlightFetch(url) &&
+         cache->isRefusedByLimit(RcString(url));
 }
 
 void ResourceManagerContext::loadResources(ParseWarningSink& warningSink,
@@ -1831,9 +1846,8 @@ const LoadedImageComponent* ResourceManagerContext::getLoadedImageComponent(Enti
     return nullptr;
   }
 
-  const auto* error = std::get_if<UrlLoaderError>(&imageResult);
-  ImageFailures{failedImageUrls_, refusedImageUrls_}.remember(
-      target.url, error != nullptr && *error == UrlLoaderError::ResourceTooLarge);
+  ImageFailures{failedImageUrls_, refusedImageUrls_}.remember(target.url,
+                                                              IsOverSizeLimit(imageResult));
 
   // TODO(jwm): Plumb loading error out, and handle SvgImageContent once sub-document
   // rendering is implemented.
