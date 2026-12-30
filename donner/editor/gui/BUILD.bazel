@@ -80,6 +80,7 @@ donner_cc_library(
     # Compiles with Geode headers and devices.
     variant_neutral = False,
     deps = [
+        ":imgui_frame_starter",
         ":imgui_runtime_renderer",
         ":ui_texture_registration",
         ":ui_texture_registry",
@@ -109,6 +110,16 @@ donner_cc_library(
             "@vulkan_headers",
         ],
     }),
+)
+
+donner_cc_library(
+    name = "imgui_frame_starter",
+    srcs = ["ImGuiFrameStarter.cc"],
+    hdrs = ["ImGuiFrameStarter.h"],
+    deps = [
+        "//donner/editor:imgui_headers",
+        "@imgui",
+    ],
 )
 
 donner_cc_library(

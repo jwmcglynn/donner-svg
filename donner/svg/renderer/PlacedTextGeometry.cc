@@ -46,19 +46,50 @@ TextDrawGeometry PrepareTextDrawGeometry(Registry& registry,
   TextDrawGeometry geometry;
   if (params.preparedTextDraw) {
     geometry.runs = params.preparedTextDraw->runs;
+    geometry.layoutRefused = params.preparedTextDraw->layoutRefused;
   } else if (params.textRootEntity != entt::null) {
     if (const auto* cached =
             registry.try_get<components::ComputedTextGeometryComponent>(params.textRootEntity)) {
       geometry.runs = cached->runs;
+      geometry.layoutRefused = cached->layoutRefused;
     }
   }
   if (geometry.runs.empty() && !params.preparedTextDraw) {
-    geometry.runs = textEngine.layout(text, ToTextLayoutParams(params));
+    geometry.runs = textEngine.layout(text, ToTextLayoutParams(params), &geometry.layoutRefused);
   }
   geometry.elementBounds = params.preparedTextDraw ? params.preparedTextDraw->elementBounds
                                                    : ComputeTextBounds(textEngine, geometry.runs);
   ClearUnpaintedSpanGlyphs(text, params.spanEffectOwner, geometry.runs);
   return geometry;
+}
+
+namespace {
+
+/// Whether \p span has the font size zero, so that nothing of it is drawn. A size that is not
+/// resolved yet can be larger.
+bool HasFontSizeZero(const components::ComputedTextComponent::TextSpan& span) {
+  return span.hasResolvedFontSize && !span.fontSize.hasMathExpr() && span.fontSize.value <= 0.0;
+}
+
+/// Whether \p span could leave a mark if its text were laid out.
+bool SpanCanLeaveMark(const components::ComputedTextComponent::TextSpan& span) {
+  return span.end > span.start && !HasFontSizeZero(span) && !span.hidden && !span.textPathFailed &&
+         span.visibility == Visibility::Visible && span.opacity > 0.0;
+}
+
+}  // namespace
+
+void RecordRefusedText(RendererInterface& renderer, const TextDrawGeometry& geometry,
+                       const components::ComputedTextComponent& text, Entity spanEffectOwner) {
+  for (std::size_t i = 0; i < text.spans.size(); ++i) {
+    const bool refused =
+        geometry.layoutRefused || (i < geometry.runs.size() && geometry.runs[i].refused);
+    if (refused && text.spans[i].effectOwner == spanEffectOwner &&
+        SpanCanLeaveMark(text.spans[i])) {
+      renderer.recordLostContent();
+      return;
+    }
+  }
 }
 
 Path TransformPath(const Path& path, const Transform2d& destinationFromSource) {
