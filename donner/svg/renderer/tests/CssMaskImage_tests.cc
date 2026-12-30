@@ -335,9 +335,15 @@ TEST(CssMaskImageGradient, TransitionHintOnAStopMakesAHardEdge) {
 TEST(CssMaskImageGradient, RepeatingLinearGradientSpansOneRepetition) {
   CssLinearGradient gradient = ToRight({Stop(255, Px(10)), Stop(0, Px(30))});
   gradient.repeating = true;
-  EXPECT_THAT(Resolve(gradient), AllOf(IsLinear(Vector2d(10, 50), Vector2d(30, 50)),
+  EXPECT_THAT(Resolve(gradient), AllOf(IsLinear(Vector2d(10, 0), Vector2d(30, 0)),
                                        StopsAre(ElementsAre(StopIs(0, 1), StopIs(1, 0))),
                                        HasSpread(GradientSpreadMethod::Repeat)));
+}
+
+TEST(CssMaskImageGradient, RepeatingLinearGradientStartsNearTheOrigin) {
+  CssLinearGradient gradient = ToRight({Stop(255, Px(1e6 + 25)), Stop(0, Px(1e6 + 75))});
+  gradient.repeating = true;
+  EXPECT_THAT(Resolve(gradient), IsLinear(Vector2d(25, 0), Vector2d(75, 0)));
 }
 
 TEST(CssMaskImageGradient, InvisibleRepetitionIsItsAverage) {
@@ -347,7 +353,7 @@ TEST(CssMaskImageGradient, InvisibleRepetitionIsItsAverage) {
   EXPECT_THAT(Resolve(gradient), IsUniform(0.95));
   // The same repetition is visible when it covers five device pixels.
   EXPECT_THAT(Resolve(gradient, Vector2d(100, 100), MaskMode::Alpha, Transform2d::Scale(10.0)),
-              IsLinear(Vector2d(0, 50), Vector2d(0.5, 50)));
+              IsLinear(Vector2d(0, 0), Vector2d(0.5, 0)));
 }
 
 TEST(CssMaskImageGradient, RepetitionWithoutLengthWeighsItsStopsEqually) {
@@ -515,8 +521,8 @@ TEST(CssMaskImageGradient, LongEllipseWithAFarCenterKeepsItsShape) {
 
 TEST(CssMaskImageGradient, ExtremePositionsStayFinite) {
   const CssMaskGradient resolved =
-      Resolve(ToRight({Stop(255, Px(-1e308)), Stop(0, Px(5)), Stop(255, Px(1e308))}));
-  EXPECT_THAT(resolved.stops, SizeIs(3));
+      Resolve(Circle(10, {Stop(255, Px(1)), Stop(0, Px(5)), Stop(255, Px(1e308))}));
+  EXPECT_THAT(resolved.stops, SizeIs(testing::Ge(3)));
   EXPECT_THAT(resolved.stops, Each(Field(&CssMaskGradient::Stop::offset,
                                          AllOf(testing::Ge(0.0), testing::Le(1.0)))));
 }
@@ -532,6 +538,12 @@ TEST(CssMaskImageGradient, GeometryOutOfRangeCannotBeDrawn) {
   repeating.repeating = true;
   EXPECT_THAT(Resolve(repeating), isUndrawable);
   EXPECT_THAT(Resolve(ToRight({Stop(255), Stop(0)}), Vector2d(1e30, 1e30)), isUndrawable);
+  EXPECT_THAT(Resolve(ToRight({Stop(255, Px(-1e308)), Stop(0, Px(5)), Stop(255, Px(1e308))})),
+              isUndrawable);
+
+  // Stops that are too close together for a renderer.
+  EXPECT_THAT(Resolve(ToRight({Stop(0, Px(1)), Stop(255, Px(1.00002))})), isUndrawable);
+  EXPECT_THAT(Resolve(ToRight({Stop(0, Px(1)), Stop(255, Px(1.001))})), testing::Not(isUndrawable));
 
   // One coverage needs no geometry.
   EXPECT_THAT(Resolve(Circle(1e39, {Stop(255), Stop(255)})), IsUniform(1));

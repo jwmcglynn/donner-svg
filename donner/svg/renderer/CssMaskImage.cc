@@ -249,6 +249,63 @@ bool IsRepetitionVisible(const Vector2d& normal, double distance,
   return std::isfinite(spacing) && spacing >= 1.0;
 }
 
+/// Device pixels that a user unit along each axis of the tile covers, or 1 for both if
+/// \p deviceFromTile shows nothing.
+Vector2d DeviceScale(const Transform2d& deviceFromTile) {
+  const Vector2d scale(deviceFromTile.transformVector(Vector2d(1.0, 0.0)).length(),
+                       deviceFromTile.transformVector(Vector2d(0.0, 1.0)).length());
+  return IsFinite(scale) && scale.x > 0.0 && scale.y > 0.0 ? scale : Vector2d(1.0, 1.0);
+}
+
+/// Largest distance along each axis from \p point to a point of \p box.
+Vector2d FarthestDistance(const Vector2d& point, const Box2d& box) {
+  return Vector2d(
+      std::max(std::abs(box.topLeft.x - point.x), std::abs(box.bottomRight.x - point.x)),
+      std::max(std::abs(box.topLeft.y - point.y), std::abs(box.bottomRight.y - point.y)));
+}
+
+/// Largest error of a place in a gradient, in device pixels, that rounding to floats may cause.
+constexpr double kMaxGradientError = 2.0;
+
+/// Whether floats are exact enough for details of a gradient at \p farthest, which holds the
+/// largest distance along each axis from the origin of its coordinates.
+bool IsPlacedInFloat(const Vector2d& farthest, const Vector2d& deviceScale) {
+  // INVARIANT: The renderers evaluate gradients with float coordinates. Farther away than this, a
+  // mask could show more than a few pixels of the content that it hides at an edge.
+  const Vector2d error = farthest * deviceScale * (std::numeric_limits<float>::epsilon() * 0.5);
+  return std::max(error.x, error.y) <= kMaxGradientError;
+}
+
+/// Whether the repetitions of a gradient can be counted from its first stop, which is \p distance
+/// user units away from the origin of the gradient.
+bool CanCountRepetitions(double distance, const Vector2d& deviceScale) {
+  // INVARIANT: The rounding error of the period grows with every repetition between the first stop
+  // and the picture. Up to this distance, it stays below a tenth of a device pixel in a double.
+  constexpr double kMaxDeviceDistance = 2e7;
+  return std::abs(distance) * std::max(deviceScale.x, deviceScale.y) <= kMaxDeviceDistance;
+}
+
+/// Whether floats nearly keep the place, the length and the direction of the gradient line that
+/// goes from \p start to \p end.
+///
+/// @param reach Distance from \p start over which a repeating line is repeated, otherwise 0. The
+///   error in the length and the direction grows with it.
+bool IsLineKeptInFloat(const Vector2d& start, const Vector2d& end, double reach,
+                       const Vector2d& deviceScale) {
+  // INVARIANT: tiny-skia shows only the last color for a line that is not longer than this.
+  constexpr double kMinLength = 1.0 / (1 << 15);
+  constexpr double kMaxRelativeError = 0.01;
+  const Vector2d line = end - start;
+  const Vector2d farthest(line.x == 0.0 ? 0.0 : std::max(std::abs(start.x), std::abs(end.x)),
+                          line.y == 0.0 ? 0.0 : std::max(std::abs(start.y), std::abs(end.y)));
+  const double error =
+      std::max(farthest.x, farthest.y) * (std::numeric_limits<float>::epsilon() * 0.5);
+  const double relativeError = error / line.length();
+  return line.length() > kMinLength && relativeError <= kMaxRelativeError &&
+         relativeError * reach * std::max(deviceScale.x, deviceScale.y) <= kMaxGradientError &&
+         IsPlacedInFloat(farthest, deviceScale);
+}
+
 Vector2d LineDirection(const CssLinearGradient& gradient, const Vector2d& tileSize) {
   if (gradient.directionKind == CssLinearGradient::DirectionKind::ToSideOrCorner) {
     // SPEC: CSS Images 3, section 3.1.1: toward a corner, the 50% line passes through the two
@@ -281,6 +338,9 @@ CssMaskGradient ResolveLinear(const CssLinearGradient& gradient, MaskMode mode,
   double first = stops.front().position;
   double last = stops.back().position;
   if (gradient.repeating) {
+    if (!CanCountRepetitions(first * lineLength, DeviceScale(deviceFromTile))) {
+      return CssMaskGradient{.geometry = CssMaskGradient::Undrawable{}, .stops = {}};
+    }
     if (!IsRepetitionVisible(direction, (last - first) * lineLength, deviceFromTile)) {
       return UniformGradient(AverageCoverage(stops));
     }
@@ -296,8 +356,22 @@ CssMaskGradient ResolveLinear(const CssLinearGradient& gradient, MaskMode mode,
   }
 
   const Vector2d lineStart = tileSize * 0.5 - direction * (lineLength * 0.5);
-  const Vector2d start = lineStart + direction * (first * lineLength);
-  const Vector2d end = lineStart + direction * (last * lineLength);
+  Vector2d start = lineStart + direction * (first * lineLength);
+  Vector2d end = lineStart + direction * (last * lineLength);
+  double reach = 0.0;
+  if (gradient.repeating) {
+    // INVARIANT: The line of a repeating gradient starts within one period of the origin, because
+    // the error of floats there grows with every repetition. Whole periods and shifts to the side
+    // do not change the picture.
+    const double period = (last - first) * lineLength;
+    const double phase = std::fmod(start.dot(direction), period);
+    start = direction * phase;
+    end = direction * (phase + period);
+    reach = tileSize.length();
+  }
+  if (!IsLineKeptInFloat(start, end, reach, DeviceScale(deviceFromTile))) {
+    return CssMaskGradient{.geometry = CssMaskGradient::Undrawable{}, .stops = {}};
+  }
   return DrawableOrNot(
       CssMaskGradient{
           .geometry = CssMaskGradient::Linear{.start = start, .end = end},
@@ -430,6 +504,10 @@ CssMaskGradient ResolveRadialRepeat(const std::vector<LineStop>& stops, const Ra
                                     const Vector2d& center, const Transform2d& deviceFromTile) {
   const double first = stops.front().position;
   const double length = stops.back().position - first;
+  if (!CanCountRepetitions(first * std::max(shape.unitRadii.x, shape.unitRadii.y),
+                           shape.deviceScale)) {
+    return CssMaskGradient{.geometry = CssMaskGradient::Undrawable{}, .stops = {}};
+  }
   if (!IsRepetitionVisible(Vector2d(1.0, 0.0), length * shape.unitRadii.x, deviceFromTile) ||
       !IsRepetitionVisible(Vector2d(0.0, 1.0), length * shape.unitRadii.y, deviceFromTile)) {
     return UniformGradient(AverageCoverage(stops));
@@ -447,27 +525,12 @@ CssMaskGradient ResolveRadialRepeat(const std::vector<LineStop>& stops, const Ra
       {Vector2d(outerRadius, 0.0), center});
 }
 
-/// Device pixels that a user unit along each axis of the tile covers, or 1 for both if
-/// \p deviceFromTile shows nothing.
-Vector2d DeviceScale(const Transform2d& deviceFromTile) {
-  const Vector2d scale(deviceFromTile.transformVector(Vector2d(1.0, 0.0)).length(),
-                       deviceFromTile.transformVector(Vector2d(0.0, 1.0)).length());
-  return IsFinite(scale) && scale.x > 0.0 && scale.y > 0.0 ? scale : Vector2d(1.0, 1.0);
-}
-
 /// The length of the stop position 1, in user units, for an ending shape that is \p radiusX wide.
 double RadialStopUnit(double radiusX, const Vector2d& deviceScale) {
   // INVARIANT: A shape that is too narrow to see still has stops at absolute positions, so their
   // positions are then measured in device pixels and not in radii.
   constexpr double kMinDeviceRadius = 1e-3;
   return radiusX * deviceScale.x >= kMinDeviceRadius ? radiusX : 1.0 / deviceScale.x;
-}
-
-/// Largest distance along each axis from \p point to a point of \p box.
-Vector2d FarthestDistance(const Vector2d& point, const Box2d& box) {
-  return Vector2d(
-      std::max(std::abs(box.topLeft.x - point.x), std::abs(box.bottomRight.x - point.x)),
-      std::max(std::abs(box.topLeft.y - point.y), std::abs(box.bottomRight.y - point.y)));
 }
 
 /// How many times as long as its other radius the radius of an ellipse is drawn at most, if it is
@@ -700,9 +763,8 @@ public:
       : renderer_(renderer), tileSpaceBox_(tileSpaceBox) {
     // INVARIANT: The box of a uniform or radial gradient is drawn from an origin near its details,
     // which a transform in doubles places. Renderers use floats, and a detail far from the origin
-    // would move at a high zoom. A linear gradient keeps the origin of the tile, because its
-    // details can be far from every point of the box. The check below then hides a box that is too
-    // far from there.
+    // would move at a high zoom. A linear gradient keeps the origin of the tile, where
+    // IsLineKeptInFloat() has checked it.
     Transform2d tileFromGradient;
     if (const auto* uniform = std::get_if<CssMaskGradient::Uniform>(&gradient.geometry)) {
       origin_ = NearestPoint(tileSpaceBox, Vector2d());
@@ -712,11 +774,14 @@ public:
       if (const auto* radial = std::get_if<CssMaskGradient::Radial>(&gradient.geometry)) {
         tileFromGradient = radial->tileFromCircle;
         origin_ = NearestPoint(tileSpaceBox, tileFromGradient.transformPosition(Vector2d()));
+        drawable_ = IsPlacedInFloat(
+            FarthestDistance(tileFromGradient.transformPosition(Vector2d()), tileSpaceBox),
+            DeviceScale(deviceFromTile));
       }
       paint_ = GradientPaint(registry, gradient, origin_);
     }
-    drawable_ = KeepsSizeInFloat(tileFromGradient.inverse().transformBox(tileSpaceBox),
-                                 tileFromGradient * deviceFromTile);
+    drawable_ = drawable_ && KeepsSizeInFloat(tileFromGradient.inverse().transformBox(tileSpaceBox),
+                                              tileFromGradient * deviceFromTile);
   }
 
   /// Draws the gradient of the tile that \p targetFromTile places. Returns false when the box is
@@ -735,8 +800,8 @@ private:
   RendererInterface& renderer_;
   PaintParams paint_;
   Box2d tileSpaceBox_;
-  Vector2d origin_;        ///< Point of the tile where the coordinates of the paint start.
-  bool drawable_ = false;  ///< Whether floats are exact enough for the box and the gradient.
+  Vector2d origin_;       ///< Point of the tile where the coordinates of the paint start.
+  bool drawable_ = true;  ///< Whether floats are exact enough for the box and the gradient.
 };
 
 Box2d Intersection(const Box2d& a, const Box2d& b) {
