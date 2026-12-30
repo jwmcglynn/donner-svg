@@ -563,6 +563,43 @@ config_setting(
     visibility = ["//donner/gpu/metal/tests:__pkg__"],
 )
 
+# Which function names a C++ test program linked for macOS keeps. The names are about half of such a
+# program, and CI links and transfers more than a thousand of them. Libraries, tools and release
+# programs do not read this.
+#
+#   used:     removes unused functions (`-Wl,-dead_strip`) and keeps every name of the others.
+#             Fuzzer corpus tests keep their unused functions.
+#   exported: keeps only exported names (`-Wl,-x`), about half the size. The macOS CI configs in
+#             .bazelrc set it. Stack traces are not accurate: a local or hidden function shows the
+#             name of another function.
+#   all:      adds no option. The code is at the same offsets as with `exported`, so an offset in a
+#             stack trace from CI can be looked up in this program.
+#
+# See "Names in macOS stack traces" in docs/building.md.
+string_flag(
+    name = "macos_test_symbols",
+    build_setting_default = "used",
+    values = [
+        "all",
+        "exported",
+        "used",
+    ],
+    visibility = ["//visibility:public"],
+)
+
+[
+    config_setting(
+        name = "macos_test_symbols_" + symbols,
+        constraint_values = ["@platforms//os:macos"],
+        flag_values = {":macos_test_symbols": symbols},
+        visibility = ["//visibility:public"],
+    )
+    for symbols in [
+        "exported",
+        "used",
+    ]
+]
+
 banned_deps_test(
     name = "check_banned_deps_test",
     size = "small",
