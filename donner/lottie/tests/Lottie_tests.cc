@@ -539,5 +539,60 @@ TEST(LottieTest, HonorsOppositeShapeDirectionAndPolystarRoundness) {
                                        editor::tests::PixelmatchIdentityParams());
 }
 
+TEST(LottieTest, CompositesEnclosingPaintScopesBackToFrontAndPreservesHoles) {
+  const Box2d target = Box2d::WithSize(Vector2d(64.0, 64.0));
+  const svg::RenderViewport viewport{.size = Vector2d(64.0, 64.0), .devicePixelRatio = 1.0};
+
+  constexpr std::string_view kScene = R"({
+    "v":"5.7.0","fr":30,"ip":0,"op":30,"w":64,"h":64,
+    "layers":[{
+      "ind":1,"ty":4,"ip":0,"op":30,"st":0,
+      "ks":{"a":{"a":0,"k":[0,0]},"p":{"a":0,"k":[0,0]},"s":{"a":0,"k":[100,100]},"r":{"a":0,"k":0},"o":{"a":0,"k":100}},
+      "shapes":[
+        {"ty":"rc","p":{"a":0,"k":[22,22]},"s":{"a":0,"k":[32,32]}},
+        {"ty":"gr","it":[
+          {"ty":"rc","p":{"a":0,"k":[44,44]},"s":{"a":0,"k":[24,24]}},
+          {"ty":"tr","a":{"a":0,"k":[0,0]},"p":{"a":0,"k":[0,0]},"s":{"a":0,"k":[100,100]},"r":{"a":0,"k":0},"o":{"a":0,"k":50}}
+        ]},
+        {"ty":"rc","p":{"a":0,"k":[22,22]},"s":{"a":0,"k":[14,14]}},
+        {"ty":"fl","r":2,"c":{"a":0,"k":[0,0,1,1]},"o":{"a":0,"k":100}}
+      ]
+    }]
+  })";
+  std::unique_ptr<svg::RendererInterface> lottieRenderer = svg::CreateActiveRendererInstance();
+  ASSERT_THAT(lottieRenderer, NotNull());
+  static_cast<void>(lottieRenderer->consumeReadbackStats());
+  lottieRenderer->beginFrame(viewport);
+  EXPECT_TRUE(Player(RequireAnimation(kScene)).render(*lottieRenderer, target));
+  lottieRenderer->endFrame();
+  EXPECT_EQ(lottieRenderer->consumeReadbackStats().count, 0);
+  const svg::RendererBitmap actual = svg::SnapshotActiveFrame(*lottieRenderer);
+  static_cast<void>(lottieRenderer->consumeReadbackStats());
+
+  std::unique_ptr<svg::RendererInterface> oracleRenderer = svg::CreateActiveRendererInstance();
+  ASSERT_THAT(oracleRenderer, NotNull());
+  oracleRenderer->beginFrame(viewport);
+  svg::PaintParams bluePaint;
+  bluePaint.viewBox = target;
+  bluePaint.fill = svg::PaintServer::Solid(css::Color(css::RGBA(0, 0, 255, 255)));
+  oracleRenderer->pushIsolatedLayer(0.5, svg::MixBlendMode::Normal);
+  oracleRenderer->setPaint(bluePaint);
+  oracleRenderer->drawRect(Box2d(Vector2d(32.0, 32.0), Vector2d(56.0, 56.0)), svg::StrokeParams{});
+  oracleRenderer->popIsolatedLayer();
+  oracleRenderer->setPaint(bluePaint);
+  const Path ringPath = PathBuilder()
+                            .addRect(Box2d(Vector2d(6.0, 6.0), Vector2d(38.0, 38.0)))
+                            .addRect(Box2d(Vector2d(15.0, 15.0), Vector2d(29.0, 29.0)))
+                            .build();
+  svg::PathShape ringShape{.path = &ringPath, .fillRule = FillRule::EvenOdd};
+  oracleRenderer->drawPath(ringShape, svg::StrokeParams{});
+  oracleRenderer->endFrame();
+  const svg::RendererBitmap expected = svg::SnapshotActiveFrame(*oracleRenderer);
+  static_cast<void>(oracleRenderer->consumeReadbackStats());
+
+  editor::tests::CompareBitmapToBitmap(actual, expected, "lottie_scope_zorder_and_hole",
+                                       editor::tests::PixelmatchIdentityParams());
+}
+
 }  // namespace
 }  // namespace donner::lottie
