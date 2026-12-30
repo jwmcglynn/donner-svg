@@ -19808,6 +19808,8 @@ std::string DocumentWithCopies(std::string_view content, bool refusesCopies) {
         <rect width="24" height="64"/></marker>
       <mask id="all" maskUnits="userSpaceOnUse" x="0" y="0" width="64" height="64">
         <rect width="64" height="64" fill="white"/></mask>
+      <mask id="more" maskUnits="userSpaceOnUse" x="0" y="0" width="64" height="64">
+        <rect width="64" height="64" fill="white"/></mask>
       <rect id="box" x="40" width="24" height="64"/>
       <filter id="image" filterUnits="userSpaceOnUse" x="0" y="0" width="64" height="64">
         <feImage href="#box"/></filter>)svg";
@@ -19946,7 +19948,7 @@ TEST_F(RendererRegressionTests, MaskWithAnInvisibleRefusedCopyShowsItsContent) {
 /// hides.
 TEST_F(RendererRegressionTests, ElementWithARefusedMaskIsHidden) {
   for (const std::string_view mask :
-       {"url(#all)", "url(#all), linear-gradient(white, white)", "url(#all), url(#box), none"}) {
+       {"url(#all)", "url(#all), linear-gradient(white, white)", "url(#all), url(#more)"}) {
     for (const bool refusesCopies : {false, true}) {
       SCOPED_TRACE(testing::Message() << mask << ", refusesCopies=" << refusesCopies);
       SVGDocument document =

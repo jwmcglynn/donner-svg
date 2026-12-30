@@ -5916,8 +5916,8 @@ void PopulateOffscreenPaintTrees(Registry& registry, ParseWarningSink& warningSi
       }
     }
     for (const Reference& extraRef : offscreenTree.extraMaskBranches()) {
-      // INVARIANT: One refused mask hides the element. Stop there, because elements can share a
-      // long list of masks, and because an admitted mask would clear the refusal.
+      // INVARIANT: One refused mask hides the element, so stop there. Many elements can share a
+      // long list of masks.
       const auto* trees = registry.try_get<ComputedShadowTreeComponent>(entity);
       if (trees && trees->isRefused(ShadowBranchType::OffscreenMask)) {
         break;
