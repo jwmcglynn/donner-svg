@@ -31,10 +31,10 @@
 #include "donner/base/Utils.h"
 #include "donner/base/Vector2.h"
 #include "donner/editor/AsyncSVGDocument.h"
-#include "donner/editor/AttributeWriteback.h"
 #include "donner/editor/EditorCommand.h"
 #include "donner/editor/ElementDependents.h"
 #include "donner/editor/LockState.h"
+#include "donner/editor/UndoStepRecorder.h"
 #include "donner/editor/UndoTimeline.h"
 #include "donner/svg/DonnerController.h"
 #include "donner/svg/SVGElement.h"
@@ -153,8 +153,14 @@ public:
   /// Record the current source text as the "clean" baseline. Used after
   /// loading or saving a document so later source edits can determine
   /// whether the in-memory text has diverged from the last persisted bytes.
-  void setCleanSourceText(std::string_view sourceText) {
+  ///
+  /// @param sourceText Text of the source pane.
+  /// @param editsToSourceText If \p sourceText has drafts, what
+  ///   \ref AsyncSVGDocument::editsToSourceText returns for it, so that a revert restores them.
+  void setCleanSourceText(std::string_view sourceText,
+                          std::vector<svg::source::SourceEdit> editsToSourceText = {}) {
     cleanSourceText_.assign(sourceText);
+    cleanEditsToSourceText_ = std::move(editsToSourceText);
     isDirty_ = false;
   }
 
@@ -163,8 +169,10 @@ public:
     return cleanSourceText_;
   }
 
-  /// Reload the last clean source baseline and clear transient document state.
-  [[nodiscard]] bool revertToCleanSource();
+  /// Reload the last clean source baseline, with its drafts, and clear transient document state.
+  ///
+  /// @param error If not null, set to the reason of a failure. Then nothing changes.
+  [[nodiscard]] bool revertToCleanSource(std::string* error = nullptr);
 
   /// Recompute the dirty flag from the current source text. This allows the
   /// editor to clear the dirty indicator when the user undoes or edits back
@@ -235,8 +243,9 @@ public:
   /// Remove @p element and its descendants from the selection, as locking a layer does.
   void deselectElementAndDescendants(svg::SVGElement element);
 
-  /// Restore these selection targets after the next source-backed document replacement.
-  void restoreSelectionAfterNextDocumentReplace(std::vector<AttributeWritebackTarget> targets);
+  /// Restore these pane opening-tag selection offsets after the next source-backed document
+  /// replacement.
+  void restoreSelectionAfterNextDocumentReplace(std::vector<std::size_t> openingOffsets);
 
   /// Drain and apply any pending mutations. Called once per frame at the
   /// start of the main loop. Returns true if any commands were applied.
@@ -248,6 +257,16 @@ public:
 
   /// Forget the refused paste once the user has seen its reason.
   void clearPasteError() { pasteError_.clear(); }
+
+  /// Message about the last save or revert, for example that malformed SVG drafts were saved as
+  /// they are, or why a revert was not possible. Empty when there is none.
+  [[nodiscard]] const std::string& fileWarning() const UTILS_LIFETIME_BOUND { return fileWarning_; }
+
+  /// Show a message about a save or a revert.
+  void setFileWarning(std::string warning) { fileWarning_ = std::move(warning); }
+
+  /// Clear the message once the user has dismissed it.
+  void clearFileWarning() { fileWarning_.clear(); }
 
   /**
    * Delete the current selection and record one source-level undo entry. Undo restores the
@@ -694,30 +713,37 @@ public:
   [[nodiscard]] const UndoTimeline& undoTimeline() const { return undoTimeline_; }
 
   /**
-   * Defer a single document-source undo entry to the next `flushFrame()`.
-   *
-   * The "before" source is captured now (by the caller, while the document is
-   * still in sync); the "after" source is captured during the next
-   * `flushFrame()` once queued geometry has been applied, and one undo entry is
-   * recorded only if the source actually changed. This lets a multi-step
-   * authoring gesture (e.g. a whole Pen-tool session) collapse into one
-   * undoable command without the tool having to flush the frame itself, so the
-   * normal per-frame source-sync path stays intact.
-   *
-   * @param label Human-readable undo label.
-   * @param anchorElement Element used to anchor the source snapshot.
-   * @param beforeSource Document source captured before the gesture began.
-   * @param preserveSelection Restore the current selection on both undo and redo.
+   * Mark the place where the edit of an undo step starts: behind all edits that are applied or
+   * queued now. Take it before the edit queues its first command, and keep it until
+   * \ref recordUndoStep, which can be many frames later, as for a whole pen session.
    */
-  void recordDocumentSourceUndoOnNextFlush(std::string label, svg::SVGElement anchorElement,
-                                           std::string beforeSource,
-                                           bool preserveSelection = false);
+  [[nodiscard]] UndoStart startUndoStep() { return undoSteps_.start(); }
 
   /**
-   * Start an undo gesture: every document-source undo entry that would be recorded until
-   * \ref endUndoGesture merges into one entry named \p label, so a drag that edits the document on
-   * each frame undoes in one step. The document source and the selection are captured now, so call
-   * this with no edits waiting to be applied. A gesture that is already open is kept.
+   * Record the edit from \p start until now as one undo step. This neither waits for the document
+   * nor applies queued commands: the step is recorded when a \ref flushFrame has applied them, and
+   * only if they changed the text. Steps that wait keep their own changes, however many are
+   * recorded before the next flush.
+   *
+   * @param label Human-readable undo label.
+   * @param start Where the edit starts, from \ref startUndoStep. Use it for one step only.
+   * @param preserveSelection Restore the current selection on both undo and redo.
+   */
+  void recordUndoStep(std::string label, const UndoStart& start, bool preserveSelection = false);
+
+  /// Record the end of an edit that took back all it did, such as a text session that leaves no
+  /// text. That needs no undo step, unless another edit came in between and the history has the
+  /// first part of the edit already.
+  void recordRestOfDividedUndoStep(std::string label, const std::optional<UndoStart>& start) {
+    if (start.has_value() && start->partRecorded()) {
+      recordUndoStep(std::move(label), *start);
+    }
+  }
+
+  /**
+   * Start an undo gesture: every undo step that would be recorded until \ref endUndoGesture merges
+   * into one step named \p label, so a drag that edits the document on each frame undoes in one
+   * step. It starts behind the edits that are queued now. A gesture that is already open is kept.
    *
    * @param label Undo label of the merged entry.
    */
@@ -731,8 +757,8 @@ public:
    * Cancel the open undo gesture: drop its queued edits, and queue the restore of the document
    * source and selection from \ref beginUndoGesture if any of its edits were applied. The restore
    * takes effect on the next `flushFrame()`. The undo and redo history is unchanged, and so is
-   * \ref isDirty, which the gesture's edits may have set. Everything still queued is dropped, so
-   * the gesture must have begun with no edits waiting to be applied. No-op when no gesture is open.
+   * \ref isDirty, which the gesture's edits may have set. Edits that were queued before the gesture
+   * stay queued. No-op when no gesture is open.
    */
   void cancelUndoGesture();
 
@@ -748,21 +774,29 @@ public:
    *
    * @param label New undo label.
    */
-  void relabelUndoGesture(std::string label) {
-    if (undoGesture_.has_value()) {
-      undoGesture_->label = std::move(label);
-    }
-  }
+  void relabelUndoGesture(std::string label) { undoSteps_.relabelGesture(std::move(label)); }
 
   /// Whether an undo gesture is open.
-  [[nodiscard]] bool undoGestureOpen() const { return undoGesture_.has_value(); }
+  [[nodiscard]] bool undoGestureOpen() const { return undoSteps_.gestureOpen(); }
 
   /// Identity of the open undo gesture, or 0 when none is open. Each gesture gets a new identity,
   /// so a caller can tell whether the gesture it opened was ended elsewhere, for example by undo,
   /// redo or a document load.
   [[nodiscard]] std::uint64_t undoGestureId() const {
-    return undoGesture_.has_value() ? undoGestureId_ : 0u;
+    return undoSteps_.gestureOpen() ? undoGestureId_ : 0u;
   }
+
+  /// Note an edit of the pane that did not go through the command queue, such as typed text, before
+  /// it is recorded in \ref undoTimeline. An edit that is still going on gets a step of its own for
+  /// what it changed until then, so that no later step takes back \p edit as well.
+  ///
+  /// @param edit Changes that the pane has already.
+  void divideOpenUndoSteps(std::span<const UndoTextChange> edit) {
+    undoSteps_.divideAtOtherEdit(edit);
+  }
+
+  /// Whether an undo step waits for the next `flushFrame()`.
+  [[nodiscard]] bool hasWaitingUndoSteps() const { return undoSteps_.hasWaitingSteps(); }
 
   /// Whether there is an entry to undo.
   [[nodiscard]] bool canUndo() const { return undoTimeline_.canUndo(); }
@@ -770,15 +804,16 @@ public:
   /// Whether the most recently undone entry can be redone.
   [[nodiscard]] bool canRedo() const { return undoTimeline_.canRedo(); }
 
-  /// Undo the most recent entry. An open undo gesture is ended and recorded first, so its edits
-  /// are what is undone. Pops the timeline's next entry and
-  /// pushes the restored transform onto the command queue as a
+  /// Undo the most recent entry. An open undo gesture is ended and recorded first, and so is what
+  /// an edit that is still going on changed, so these edits are what is undone. Pops the timeline's
+  /// next entry and pushes the restored transform onto the command queue as a
   /// `SetTransformCommand` - the actual DOM mutation happens on the
   /// next `flushFrame()`, keeping every DOM write on the same path.
   /// No-op if there is nothing to undo.
   void undo();
 
-  /// Redo the most recently undone entry. An open undo gesture is ended and recorded first.
+  /// Redo the most recently undone entry. An open undo gesture is ended and recorded first, and so
+  /// is what an edit that is still going on changed. Either leaves nothing to redo.
   ///
   /// Like `undo()`, the restored transform is routed through the command
   /// queue so the mutation seam is preserved. No-op unless the most recent
@@ -786,8 +821,8 @@ public:
   void redo();
 
   /**
-   * Undo or redo as the user asked, with a tool draft (a shape drag or a pen path) possibly in
-   * progress. The one rule for every caller that applies history actions:
+   * Undo or redo as the user asked, with a tool draft (a shape drag, a pen path or a text session)
+   * possibly in progress. The one rule for every caller that applies history actions:
    * - Redo does nothing while a draft is live: finishing it would record an undo step, which
    *   clears the redo history the press asked for.
    * - Undo first ends the draft through its normal finish, so it undoes the finished element. When
@@ -801,83 +836,25 @@ public:
    */
   bool applyHistoryAction(bool undo, bool draftLive, const std::function<void()>& finishDrafts);
 
-  /// Enable or disable the structured-editing incremental path.
-  /// When enabled, text edits that land inside a known attribute value
-  /// dispatch to `SetAttributeCommand` instead of `ReplaceDocumentCommand`,
-  /// preserving tree identity. Defaults to `true`; the flag remains as a
-  /// runtime escape hatch while the structured-editing rollout settles.
+  /// Enable or disable edits of the source text by editor controls, such as a value of a style
+  /// rule. Text that the user types reaches the document either way. Defaults to `true`.
   void setStructuredEditingEnabled(bool enabled) { structuredEditingEnabled_ = enabled; }
 
-  /// Whether the structured-editing incremental path is active.
+  /// Whether editor controls may edit the source text, see \ref setStructuredEditingEnabled.
   [[nodiscard]] bool structuredEditingEnabled() const { return structuredEditingEnabled_; }
 
-  /// Payload describing a completed DOM-side transform mutation that needs
-  /// to be spliced into the source text. `target` is a stable path-based
-  /// reference captured while the source was still in sync with the DOM;
-  /// `transform` is the local (parent-space) transform that should appear
-  /// in the element's `transform=` attribute.
-  struct CompletedTransformWriteback {
-    AttributeWritebackTarget target;
-    Transform2d transform;
-    std::optional<RcString> sourceTransformAttributeValue;
-    bool restoreSourceTransformAttributeValue = false;
-    bool writesToInlineStyle = false;
-    bool writesImportantInlineStyle = false;
-    std::optional<RcString> sourceStyleAttributeValue;
-    bool restoreSourceStyleAttributeValue = false;
-  };
-
-  /// Source writeback information retained after an element removal completes.
-  struct CompletedElementRemoveWriteback {
-    AttributeWritebackTarget target;
-  };
-
-  /// Queue a transform writeback that `main.cc` will splice into the
-  /// source on its next `applyPendingTransformWriteback()` call. SelectTool
-  /// calls this when a drag completes; `undo()` / `redo()` call it so
-  /// undoing a canvas drag restores both the DOM transform *and* the
-  /// source text in lock-step. Multiple entries are preserved so grouped
-  /// multi-selection undo/redo updates every participant.
-  void enqueueTransformWriteback(CompletedTransformWriteback writeback) {
-    pendingTransformWritebacks_.push_back(std::move(writeback));
-  }
-
-  /// Drain the oldest queued transform writeback, if any.
-  [[nodiscard]] std::optional<CompletedTransformWriteback> consumeTransformWriteback() {
-    if (pendingTransformWritebacks_.empty()) {
-      return std::nullopt;
-    }
-    auto result = std::move(pendingTransformWritebacks_.front());
-    pendingTransformWritebacks_.erase(pendingTransformWritebacks_.begin());
-    return result;
-  }
-
-  /// Drain all queued transform writebacks. Called once per frame by
-  /// `DocumentSyncController`.
-  [[nodiscard]] std::vector<CompletedTransformWriteback> consumeTransformWritebacks() {
-    auto result = std::move(pendingTransformWritebacks_);
-    pendingTransformWritebacks_.clear();
-    return result;
-  }
-
-  /// Queue an element-removal writeback that `main.cc` will splice into the
-  /// source on its next drain.
-  void enqueueElementRemoveWriteback(CompletedElementRemoveWriteback writeback) {
-    pendingElementRemoveWritebacks_.push_back(std::move(writeback));
-  }
-
-  /// Drain any queued element-removal writebacks.
-  [[nodiscard]] std::vector<CompletedElementRemoveWriteback> consumeElementRemoveWritebacks() {
-    auto result = std::move(pendingElementRemoveWritebacks_);
-    pendingElementRemoveWritebacks_.clear();
-    return result;
-  }
-
 private:
+  /// Clear the state that belongs to the document before a load.
+  void resetForLoadedDocument();
+
   /// Remap selection and undo state when a flush replaces the document.
-  bool reconcileDocumentReplacement(const std::optional<svg::SVGDocument>& documentBeforeFlush,
-                                    const std::vector<AttributeWritebackTarget>& selectionTargets,
-                                    const AsyncSVGDocument::FlushResult& documentFlush);
+  bool reconcileDocumentReplacement(
+      const std::optional<svg::SVGDocument>& documentBeforeFlush,
+      const std::vector<std::pair<std::string, std::optional<std::size_t>>>& selectionHints,
+      const AsyncSVGDocument::FlushResult& documentFlush);
+
+  /// Record all edits that have no entry in the history yet, applying queued ones first.
+  void recordEditsBeforeHistoryAction();
 
   /// The undo part of \ref applyHistoryAction while a draft is live: finish the drafts, and return
   /// false when that only discarded a draft, which consumes the undo.
@@ -895,28 +872,6 @@ private:
   /// mutation path.
   void refreshFirstSelectionCache();
 
-  /// Records the entry deferred by \ref recordDocumentSourceUndoOnNextFlush
-  /// (when the source actually changed) and clears it. Called on every
-  /// `flushFrame()`, including no-op flushes with nothing queued.
-  void consumePendingDocumentSourceUndo();
-
-  /// End an open undo gesture and record its entry now, so undo and redo act on the edits it made
-  /// instead of leaving it open over the restored document.
-  void recordOpenUndoGesture();
-
-  /**
-   * Record one undo entry for a Layers-panel attribute toggle, restoring the attribute's current
-   * value on undo and \p valueAfter on redo. Records nothing when the value would not change.
-   *
-   * @param label Undo label, such as "Hide layer".
-   * @param element Element whose attribute the toggle writes.
-   * @param attributeName Attribute the toggle writes.
-   * @param valueAfter Value the toggle writes, or `std::nullopt` when it removes the attribute.
-   */
-  void recordAttributeToggleUndo(std::string_view label, const svg::SVGElement& element,
-                                 std::string_view attributeName,
-                                 std::optional<std::string> valueAfter);
-
   /// Drop cached hidden-element display entries whose element is no longer
   /// attached to the live document: deleted (with or without an ancestor) via
   /// the command queue or a structured source edit, or left behind by a
@@ -932,10 +887,10 @@ private:
                         std::optional<svg::SVGElement> referenceElement,
                         std::string_view undoLabel);
 
-  struct PendingDocumentSourceUndo {
-    std::string label;
-    UndoSnapshot before;
-  };
+  /// Record the edit that is queued next as an undo step.
+  /// @param label Label of the step.
+  /// @param selected Elements that undo selects. Redo selects what the edit left selected.
+  void recordUndoStepFromHere(std::string_view label, std::span<const svg::SVGElement> selected);
 
   AsyncSVGDocument document_;
   std::vector<svg::SVGElement> selection_;
@@ -956,8 +911,6 @@ private:
 
   bool structuredEditingEnabled_ = true;
 
-  std::vector<CompletedTransformWriteback> pendingTransformWritebacks_;
-  std::vector<CompletedElementRemoveWriteback> pendingElementRemoveWritebacks_;
   /// Per-session memory of the author `display` value an element carried
   /// immediately before `setElementVisible` hid it, so the matching Show
   /// restores that value instead of clobbering it with `display="inline"`.
@@ -972,22 +925,23 @@ private:
   /// runs the attachment walk once per frame-version change rather than
   /// unconditionally on every frame.
   std::uint64_t hiddenElementDisplayPrunedVersion_ = 0;
-  std::optional<PendingDocumentSourceUndo> pendingDocumentSourceUndo_;
-  /// Entry of the open undo gesture, which absorbs every entry recorded until it ends.
-  std::optional<PendingDocumentSourceUndo> undoGesture_;
+  /// Selection that the next flush sets, once the queued commands are applied.
+  std::optional<std::vector<svg::SVGElement>> pendingSelectionAfterFlush_;
+  /// Undo steps that wait for their commands, and the open undo gesture.
+  UndoStepRecorder undoSteps_{document_, undoTimeline_, selection_, pendingSelectionAfterFlush_};
   /// Identity of the last gesture opened; see \ref undoGestureId.
   std::uint64_t undoGestureId_ = 0;
-  /// Document frame version when the open gesture began; a later version means edits were applied.
-  std::uint64_t undoGestureFrameVersion_ = 0;
-  std::optional<std::vector<svg::SVGElement>> pendingSelectionAfterFlush_;
   std::optional<std::vector<std::pair<svg::SVGElement, svg::SVGElement>>>
       pendingReplacementSelectionAfterFlush_;
-  std::optional<std::vector<AttributeWritebackTarget>> pendingSelectionRestoreTargets_;
+  std::optional<std::vector<std::size_t>> pendingSelectionRestoreOffsets_;
 
   std::optional<std::string> currentFilePath_;
   std::string cleanSourceText_;
+  /// Edits that remove the drafts from \ref cleanSourceText_.
+  std::vector<svg::source::SourceEdit> cleanEditsToSourceText_;
   bool isDirty_ = false;
   std::string pasteError_;
+  std::string fileWarning_;
   ActivePaintStyle activePaintStyle_;
 };
 

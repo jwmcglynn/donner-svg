@@ -20,6 +20,7 @@
 #include "donner/svg/SVGSVGElement.h"
 #include "donner/svg/parser/SVGParser.h"
 #include "donner/svg/renderer/Renderer.h"
+#include "donner/svg/source/SourceView.h"
 
 namespace donner::script {
 namespace {
@@ -156,7 +157,7 @@ TEST_F(DocumentScriptsTest, OptionsAndModesTurnScriptsOff) {
   options.runScripts = false;
   const SVGDocument withoutScripts = parse(source, options);
   EXPECT_EQ(withoutScripts.handle()->scriptHost(), nullptr);
-  EXPECT_EQ(withoutScripts.source(), source);
+  EXPECT_EQ(RootAttribute(withoutScripts, "ran"), std::nullopt);
 
   ParseWarningSink sink;
   xml::XMLDocument xmlDocument = xml::XMLParser::Parse(source).result();
@@ -169,6 +170,18 @@ TEST_F(DocumentScriptsTest, OptionsAndModesTurnScriptsOff) {
     settings.processingMode = mode;
     EXPECT_EQ(parse(source, TestOptions(), std::move(settings)).handle()->scriptHost(), nullptr);
   }
+}
+
+/// A view shows the text of the file, so nothing can change the document before the view exists.
+TEST_F(DocumentScriptsTest, OpeningASourceViewDoesNotRunScripts) {
+  const std::string source = Source(kSetsAttribute);
+  svg::source::SourceView::Options options;
+  options.parseOptions = TestOptions();
+  ParseWarningSink sink;
+  ParseResult<svg::source::SourceView> view = svg::source::SourceView::Open(source, sink, options);
+  ASSERT_THAT(view, NoParseError());
+  EXPECT_EQ(view.result().document().handle()->scriptHost(), nullptr);
+  EXPECT_EQ(RootAttribute(view.result().document(), "ran"), std::nullopt);
 }
 
 TEST_F(DocumentScriptsTest, ScriptsThatAreNotSupportedAreReported) {

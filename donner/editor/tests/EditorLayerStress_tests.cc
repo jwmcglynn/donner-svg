@@ -11,13 +11,11 @@
 
 #include "donner/base/RcString.h"
 #include "donner/base/Transform.h"
-#include "donner/editor/AttributeWriteback.h"
 #include "donner/editor/EditorApp.h"
 #include "donner/editor/EditorCommand.h"
 #include "donner/editor/RenderWorker.h"
 #include "donner/editor/SelectTool.h"
 #include "donner/editor/SelectionAabb.h"
-#include "donner/editor/TextPatch.h"
 #include "donner/editor/ViewportState.h"
 #include "donner/editor/tests/BitmapGoldenCompare.h"
 #include "donner/svg/SVGGraphicsElement.h"
@@ -85,72 +83,15 @@ Box2d TileScreenRect(const RenderResult::CompositedTile& tile, const ViewportSta
   return Box2d(topLeft, topLeft + size);
 }
 
-std::optional<TextPatch> BuildTransformPatch(std::string_view source,
-                                             const AttributeWritebackTarget& target,
-                                             const Transform2d& elementFromParent) {
-  const RcString serialized = toSVGTransformString(elementFromParent);
-  if (std::string_view(serialized).empty()) {
-    return buildAttributeRemoveWriteback(source, target, "transform");
-  }
-
-  return buildAttributeWriteback(source, target, "transform", std::string_view(serialized));
-}
-
-bool DrainDragWritebackAndQueueReparse(EditorApp& app, SelectTool& selectTool,
-                                       std::string* source) {
+bool DrainDragWriteback(EditorApp& app, SelectTool& selectTool, std::string* source) {
   auto completed = selectTool.consumeCompletedDragWriteback();
   if (!completed.has_value()) {
     return false;
   }
-
-  std::vector<TextPatch> patches;
-  patches.reserve(1u + completed->extras.size());
-  if (auto patch = BuildTransformPatch(*source, completed->target, completed->transform);
-      patch.has_value()) {
-    patches.push_back(*std::move(patch));
+  if (app.document().hasPendingMutations()) {
+    (void)app.flushFrame();
   }
-  for (const auto& extra : completed->extras) {
-    if (auto patch = BuildTransformPatch(*source, extra.target, extra.transform);
-        patch.has_value()) {
-      patches.push_back(*std::move(patch));
-    }
-  }
-  if (patches.empty()) {
-    return false;
-  }
-
-  const auto result = applyPatches(*source, patches);
-  if (result.applied != patches.size()) {
-    return false;
-  }
-
-  app.applyMutation(EditorCommand::ReplaceDocumentCommand(*source, /*preserveUndoOnReparse=*/true));
-  return true;
-}
-
-bool DrainElementRemoveWritebacksAndQueueReparse(EditorApp& app, std::string* source) {
-  auto completed = app.consumeElementRemoveWritebacks();
-  if (completed.empty()) {
-    return false;
-  }
-
-  std::vector<TextPatch> patches;
-  patches.reserve(completed.size());
-  for (const auto& writeback : completed) {
-    if (auto patch = buildElementRemoveWriteback(*source, writeback.target); patch.has_value()) {
-      patches.push_back(*std::move(patch));
-    }
-  }
-  if (patches.empty()) {
-    return false;
-  }
-
-  const auto result = applyPatches(*source, patches);
-  if (result.applied != patches.size()) {
-    return false;
-  }
-
-  app.applyMutation(EditorCommand::ReplaceDocumentCommand(*source, /*preserveUndoOnReparse=*/true));
+  *source = std::string(app.document().sourceText());
   return true;
 }
 
@@ -164,7 +105,6 @@ std::optional<RenderResult> RequestRenderAndWait(RenderWorker& renderWorker,
     request.captureCpuSnapshot = true;
     request.version = version;
     request.documentGeneration = app.document().documentGeneration();
-    request.structuralRemap = app.document().consumePendingStructuralRemap();
     request.selectedEntity = SelectedGraphicsEntity(app);
     if (auto preview = selectTool.activeDragPreview(); preview.has_value()) {
       request.dragPreview = RenderRequest::DragPreview{
@@ -313,7 +253,6 @@ protected:
     request.captureCpuSnapshot = true;
     request.version = version;
     request.documentGeneration = app_.document().documentGeneration();
-    request.structuralRemap = app_.document().consumePendingStructuralRemap();
     request.selectedEntity = SelectedGraphicsEntity(app_);
     if (auto preview = selectTool_.activeDragPreview(); preview.has_value()) {
       request.dragPreview = RenderRequest::DragPreview{
@@ -377,9 +316,8 @@ protected:
   void ReleaseWritebackAndPostSettlingRender(std::string_view phase,
                                              const Vector2d& documentPoint) {
     selectTool_.onMouseUp(app_, documentPoint);
-    ASSERT_TRUE(DrainDragWritebackAndQueueReparse(app_, selectTool_, &source_))
+    ASSERT_TRUE(DrainDragWriteback(app_, selectTool_, &source_))
         << phase << ": missing drag writeback";
-    ASSERT_TRUE(app_.flushFrame()) << phase << ": writeback reparse did not flush";
     SetCanvasSize(canvasSize_);
     renderWorker_.requestRender(BuildRenderRequest(++version_));
     ASSERT_TRUE(renderWorker_.isBusy()) << phase << ": settling render did not start";
@@ -391,18 +329,11 @@ protected:
 
     app_.setSelection(std::nullopt);
     for (const svg::SVGElement& element : selected) {
-      if (auto target = captureAttributeWritebackTarget(element); target.has_value()) {
-        app_.enqueueElementRemoveWriteback(EditorApp::CompletedElementRemoveWriteback{
-            .target = *target,
-        });
-      }
       app_.applyMutation(EditorCommand::DeleteElementCommand(element));
     }
     ASSERT_TRUE(app_.flushFrame()) << phase << ": delete mutation did not flush";
 
-    ASSERT_TRUE(DrainElementRemoveWritebacksAndQueueReparse(app_, &source_))
-        << phase << ": delete source writeback failed";
-    ASSERT_TRUE(app_.flushFrame()) << phase << ": delete writeback reparse did not flush";
+    source_ = std::string(app_.document().sourceText());
     SetCanvasSize(canvasSize_);
 
     renderWorker_.requestRender(BuildRenderRequest(++version_));
@@ -538,9 +469,8 @@ protected:
 
   void ReleaseAndWriteback(std::string_view phase, const Vector2d& documentPoint) {
     selectTool_.onMouseUp(app_, documentPoint);
-    ASSERT_TRUE(DrainDragWritebackAndQueueReparse(app_, selectTool_, &source_))
+    ASSERT_TRUE(DrainDragWriteback(app_, selectTool_, &source_))
         << phase << ": missing drag writeback";
-    ASSERT_TRUE(app_.flushFrame()) << phase << ": writeback reparse did not flush";
     SetCanvasSize(canvasSize_);
     ExpectSettledMatchesReference(phase);
   }
@@ -588,7 +518,7 @@ TEST_F(EditorLayerStressTest, DragZoomWritebackStressKeepsCompositionAlignedAndD
   ExpectSettledMatchesReference("final zoomed settle");
 
   EXPECT_EQ(renderWorker_.compositorResetCountForTesting(), 0u)
-      << "structurally-equivalent drag writebacks should remap, not reset the compositor";
+      << "drag writebacks must not reset the compositor";
   EXPECT_EQ(renderWorker_.compositorReconstructCountForTesting(), 1u)
       << "stress sequence rebuilt the compositor; cached layers should survive";
 }

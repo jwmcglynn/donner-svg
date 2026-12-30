@@ -824,7 +824,6 @@ _TEST_PATH_RE = re.compile(
 # Preexisting sites, capped per file. The cap must equal the file's current count: growth fails, and
 # so does a stale cap after a site is removed, so the list only ratchets down.
 _XML_SCAN_ALLOWLIST: Dict[str, int] = {
-    "donner/base/xml/XMLDocument.cc": 1,
     "donner/benchmarks/StructuredEditingPerfBench.cpp": 1,
     "donner/editor/DocumentSyncController.cc": 2,
     "donner/editor/FocusView.cc": 2,

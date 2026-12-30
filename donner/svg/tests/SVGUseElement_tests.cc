@@ -3,6 +3,8 @@
 #include <gmock/gmock.h>
 #include <gtest/gtest.h>
 
+#include <cstddef>
+#include <iterator>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -11,6 +13,7 @@
 #include "donner/base/tests/BaseTestUtils.h"
 #include "donner/base/tests/DomErrorTestUtils.h"
 #include "donner/base/tests/ParseResultTestUtils.h"
+#include "donner/base/xml/XMLNode.h"
 #include "donner/editor/tests/BitmapGoldenCompare.h"
 #include "donner/svg/DonnerController.h"
 #include "donner/svg/SVGAElement.h"
@@ -22,12 +25,18 @@
 #include "donner/svg/SVGStyleElement.h"
 #include "donner/svg/SVGSymbolElement.h"
 #include "donner/svg/SVGTextPathElement.h"
+#include "donner/svg/components/animation/AnimateMotionComponent.h"
+#include "donner/svg/components/filter/FilterComponent.h"
+#include "donner/svg/components/filter/FilterPrimitiveComponent.h"
+#include "donner/svg/components/resources/ImageComponent.h"
+#include "donner/svg/components/shadow/ComputedShadowTreeComponent.h"
 #include "donner/svg/components/shadow/ShadowEntityComponent.h"
 #include "donner/svg/components/shadow/ShadowTreeComponent.h"
 #include "donner/svg/parser/SVGParser.h"
 #include "donner/svg/renderer/Renderer.h"
 #include "donner/svg/renderer/RendererUtils.h"
 #include "donner/svg/renderer/tests/RendererTestUtils.h"
+#include "donner/svg/source/SourceView.h"
 #include "donner/svg/tests/ParserTestUtils.h"
 
 using testing::AllOf;
@@ -228,47 +237,59 @@ TEST(SVGUseElementTests, SetEmptyHrefOverridesXlinkHref) {
   EXPECT_THAT(use.entityHandle().all_of<components::ShadowTreeComponent>(), testing::IsFalse());
 }
 
+/// Open a `SourceView` whose only `<use>` element carries \p useAttributes.
+source::SourceView OpenUseView(std::string_view useAttributes) {
+  ParseWarningSink warnings = ParseWarningSink::Disabled();
+  const std::string svg =
+      std::string(
+          R"(<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink">)") +
+      std::string(kTwoTargets) + "<use " + std::string(useAttributes) + "/></svg>";
+  auto parsed = source::SourceView::Open(svg, warnings);
+  EXPECT_THAT(parsed, NoParseError());
+  return std::move(parsed.result());
+}
+
 /// Like the other typed setters, `setHref` updates the attribute and the source text.
 TEST(SVGUseElementTests, SetHrefUpdatesSourceText) {
-  SVGDocument document;
-  SVGUseElement use = ParseUse(document, R"(href="#a")");
+  source::SourceView view = OpenUseView(R"(href="#a")");
+  SVGUseElement use = view.document().querySelector("use")->cast<SVGUseElement>();
   use.setHref(RcString("#b"));
   EXPECT_THAT(use, HrefEq(RcString("#b")));
-  EXPECT_THAT(document.source(), testing::HasSubstr(R"(href="#b")"));
+  EXPECT_THAT(view.sourceText(), testing::HasSubstr(R"(href="#b")"));
 }
 
 /// An attribute that `setHref` added to the DOM can then be edited through the attribute API, which
 /// brings the source text back in step.
 TEST(SVGUseElementTests, SetAttributeReplacesHrefFromSetHref) {
-  SVGDocument document;
-  SVGUseElement use = ParseUse(document, "");
+  source::SourceView view = OpenUseView("");
+  SVGUseElement use = view.document().querySelector("use")->cast<SVGUseElement>();
   use.setHref(RcString("#a"));
   use.setAttribute("href", "#b");
   EXPECT_THAT(use, HrefEq(RcString("#b")));
   EXPECT_THAT(use.getAttribute("href"), Optional(RcString("#b")));
-  EXPECT_THAT(document.source(), testing::HasSubstr("href=\"#b\""));
+  EXPECT_THAT(view.sourceText(), testing::HasSubstr("href=\"#b\""));
 }
 
 TEST(SVGUseElementTests, RemoveAttributeRemovesHrefFromSetHref) {
-  SVGDocument document;
-  SVGUseElement use = ParseUse(document, R"(xlink:href="#b")");
-  const std::string source(document.source());
+  source::SourceView view = OpenUseView(R"(xlink:href="#b")");
+  SVGUseElement use = view.document().querySelector("use")->cast<SVGUseElement>();
+  const std::string source(view.sourceText());
   use.setHref(RcString("#a"));
   use.removeAttribute("href");
   EXPECT_THAT(use, HrefEq(RcString("#b")));
   EXPECT_THAT(use.getAttribute("href"), Eq(std::nullopt));
-  EXPECT_EQ(document.source(), source);
+  EXPECT_EQ(view.sourceText(), source);
 }
 
 /// `xlink:href` is a different attribute from the `href` that `setHref` writes.
 TEST(SVGUseElementTests, SetXlinkHrefAfterSetHref) {
-  SVGDocument document;
-  SVGUseElement use = ParseUse(document, "");
+  source::SourceView view = OpenUseView("");
+  SVGUseElement use = view.document().querySelector("use")->cast<SVGUseElement>();
   use.setHref(RcString("#a"));
   const xml::XMLQualifiedNameRef xlinkHref("xlink", "href");
   use.setAttribute(xlinkHref, "#b");
   EXPECT_THAT(use, HrefEq(RcString("#a")));
-  EXPECT_THAT(document.source(), testing::HasSubstr("xlink:href=\"#b\""));
+  EXPECT_THAT(view.sourceText(), testing::HasSubstr("xlink:href=\"#b\""));
   use.removeAttribute("href");
   EXPECT_THAT(use, HrefEq(RcString("#b")));
 }
@@ -1123,6 +1144,130 @@ TEST(SVGUseElementTests, OtherElementsFollowHrefWithAnotherXLinkPrefix) {
     element.removeAttribute(name);
     EXPECT_THAT(testCase.href(element), Eq(std::nullopt));
   }
+}
+
+namespace {
+
+using MoveChild = void (*)(SVGElement parent, const SVGElement& child);
+
+constexpr MoveChild kMoves[] = {
+    [](SVGElement parent, const SVGElement& child) {
+      ASSERT_THAT(parent.appendChild(child), Succeeds());
+    },
+    [](SVGElement parent, const SVGElement& child) {
+      ASSERT_TRUE(parent.ownerDocument().insertElement(parent, child).applied);
+    },
+    [](SVGElement parent, const SVGElement& child) {
+      xml::XMLNode::TryCast(parent.entityHandle())
+          ->appendChild(xml::XMLNode::TryCast(child.entityHandle()).value());
+    },
+    [](SVGElement parent, const SVGElement& child) {
+      SVGElement(child).remove();
+      ASSERT_THAT(parent.appendChild(child), Succeeds());
+    },
+};
+
+/// Two groups in which the prefix `l` has another namespace. It means XLink in the first one.
+SVGDocument GroupsWithPrefix(std::string_view first, std::string_view second) {
+  return instantiateSubtree(R"(<defs><rect id="a" width="4" height="4" fill="red"/></defs>)"
+                            R"(<g id="xlink" xmlns:l="http://www.w3.org/1999/xlink">)" +
+                            std::string(first) + R"(</g><g id="other" xmlns:l="urn:other">)" +
+                            std::string(second) + "</g>");
+}
+
+}  // namespace
+
+TEST(SVGUseElementTests, MovedReferenceHasTheNamespaceOfItsNewPlace) {
+  struct Case {
+    std::string_view markup;
+    std::optional<RcString> (*href)(const SVGElement&);
+    bool isFilterElement = false;
+  };
+  constexpr Case kCases[] = {
+      {R"(<a id="e" l:href="#a"/>)",
+       [](const SVGElement& e) { return e.cast<SVGAElement>().href(); }},
+      {R"(<filter id="e" l:href="#a"/>)",
+       [](const SVGElement& e) -> std::optional<RcString> {
+         const auto& reference = e.entityHandle().get<components::FilterComponent>().href;
+         return reference ? std::make_optional(reference->href) : std::nullopt;
+       },
+       /*isFilterElement=*/true},
+      {R"(<linearGradient id="e" l:href="#a"/>)",
+       [](const SVGElement& e) { return e.cast<SVGLinearGradientElement>().href(); }},
+      {R"(<pattern id="e" l:href="#a"/>)",
+       [](const SVGElement& e) { return e.cast<SVGPatternElement>().href(); }},
+      {R"(<image id="e" l:href="#a"/>)",
+       [](const SVGElement& e) -> std::optional<RcString> {
+         const auto* image = e.entityHandle().try_get<components::ImageComponent>();
+         return image == nullptr || image->href.empty() ? std::nullopt
+                                                        : std::make_optional(image->href);
+       }},
+      {R"(<use id="e" l:href="#a"/>)",
+       [](const SVGElement& e) -> std::optional<RcString> {
+         const auto* shadowTree = e.entityHandle().try_get<components::ShadowTreeComponent>();
+         return shadowTree == nullptr ? std::nullopt : shadowTree->mainHref();
+       }},
+      {R"(<textPath id="e" l:href="#a"/>)",
+       [](const SVGElement& e) { return e.cast<SVGTextPathElement>().href(); }},
+      {R"(<feImage id="e" l:href="#a"/>)",
+       [](const SVGElement& e) -> std::optional<RcString> {
+         const RcString& href = e.entityHandle().get<components::FEImageComponent>().href;
+         return href.empty() ? std::nullopt : std::make_optional(href);
+       },
+       /*isFilterElement=*/true},
+      {R"(<mpath id="e" l:href="#a"/>)",
+       [](const SVGElement& e) -> std::optional<RcString> {
+         const std::string& href = e.entityHandle().get<components::MPathComponent>().href;
+         return href.empty() ? std::nullopt : std::make_optional(RcString(href));
+       }},
+  };
+  const auto expectMovesToWork = [](const Case& testCase, MoveChild move, bool startsValid) {
+    SCOPED_TRACE(startsValid ? "starts valid" : "was never valid");
+    SVGDocument document =
+        startsValid ? GroupsWithPrefix(testCase.markup, "") : GroupsWithPrefix("", testCase.markup);
+    const SVGElement element = document.querySelector("#e").value();
+    const std::optional<RcString> valid = RcString("#a");
+    EXPECT_THAT(testCase.href(element), Eq(startsValid ? valid : std::nullopt));
+    for (const bool isValid : {!startsValid, startsValid}) {
+      move(document.querySelector(isValid ? "#xlink" : "#other").value(), element);
+      EXPECT_THAT(testCase.href(element), Eq(isValid ? valid : std::nullopt));
+    }
+  };
+  for (const Case& testCase : kCases) {
+    if (testCase.isFilterElement && !BuildHasFilters()) {
+      continue;
+    }
+    for (std::size_t i = 0; i < std::size(kMoves); ++i) {
+      SCOPED_TRACE(testing::Message() << testCase.markup << ", move " << i);
+      expectMovesToWork(testCase, kMoves[i], /*startsValid=*/true);
+      expectMovesToWork(testCase, kMoves[i], /*startsValid=*/false);
+    }
+  }
+}
+
+TEST(SVGUseElementTests, ReferenceRemovedOutsideOfTheDocumentIsNotDrawn) {
+  SVGDocument document = instantiateSubtree(
+      R"(<defs><rect id="a" width="4" height="4"/></defs><use id="e" xlink:href="#a"/>)");
+  SVGElement use = document.querySelector("#e").value();
+  ParseWarningSink warnings = ParseWarningSink::Disabled();
+  RendererUtils::prepareDocumentForRendering(document, /*verbose=*/false, warnings);
+  EXPECT_TRUE(use.entityHandle().all_of<components::ComputedShadowTreeComponent>());
+
+  use.remove();
+  use.removeAttribute({"xlink", "href"});
+  ASSERT_THAT(document.svgElement().appendChild(use), Succeeds());
+  RendererUtils::prepareDocumentForRendering(document, /*verbose=*/false, warnings);
+  EXPECT_FALSE(use.entityHandle().all_of<components::ComputedShadowTreeComponent>());
+}
+
+TEST(SVGUseElementTests, MovedImageWithTheSameReferenceIsNotLoadedAgain) {
+  SVGDocument document =
+      instantiateSubtree(R"(<g><image id="e" xlink:href="a.png"/></g>)"
+                         R"(<g id="to" xmlns:xlink="http://www.w3.org/1999/xlink"/>)");
+  const SVGElement image = document.querySelector("#e").value();
+  image.entityHandle().emplace<components::LoadedImageComponent>();
+  ASSERT_THAT(document.querySelector("#to")->appendChild(image), Succeeds());
+  EXPECT_TRUE(image.entityHandle().all_of<components::LoadedImageComponent>());
 }
 
 }  // namespace donner::svg

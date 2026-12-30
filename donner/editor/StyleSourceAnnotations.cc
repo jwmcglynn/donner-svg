@@ -20,20 +20,22 @@
 #include "donner/base/StringUtils.h"
 #include "donner/base/VectorMap.h"
 #include "donner/base/xml/XMLNode.h"
+#include "donner/base/xml/XMLParser.h"
 #include "donner/base/xml/XMLQualifiedName.h"
+#include "donner/base/xml/XMLTokenizer.h"
 #include "donner/css/CSS.h"
 #include "donner/css/Declaration.h"
 #include "donner/css/Specificity.h"
 #include "donner/css/parser/ValueParser.h"
 #include "donner/editor/AnimatedHrefReference.h"
 #include "donner/editor/CssSourceReference.h"
-#include "donner/editor/EditorParseOptions.h"
 #include "donner/editor/ReferenceFanout.h"
 #include "donner/svg/ElementType.h"
 #include "donner/svg/SVGStyleQuery.h"
 #include "donner/svg/graph/Reference.h"
 #include "donner/svg/parser/SVGParser.h"
 #include "donner/svg/properties/PropertyRegistry.h"
+#include "donner/svg/source/SourceView.h"
 
 namespace donner::editor {
 namespace {
@@ -600,6 +602,72 @@ void AddReferenceResourceContributions(std::string_view source,
   }
 }
 
+std::optional<xml::XMLAttributeSourceLocation> ExtractAttributeValueFromToken(
+    std::string_view source, const SourceRange& fullRange, std::size_t attrStart,
+    const xml::XMLToken& token) {
+  if (token.type != xml::XMLTokenType::AttributeValue || !token.range.start.offset.has_value() ||
+      !token.range.end.offset.has_value()) {
+    return std::nullopt;
+  }
+  const std::size_t tokStart = *token.range.start.offset;
+  const std::size_t tokEnd = *token.range.end.offset;
+  if (tokStart < 3 || tokEnd < tokStart + 2) {
+    return std::nullopt;
+  }
+  const std::size_t vStart = attrStart + (tokStart - 3);
+  const std::size_t vEnd = attrStart + (tokEnd - 3);
+  if (vEnd > source.size()) {
+    return std::nullopt;
+  }
+  return xml::XMLAttributeSourceLocation{
+      .fullRange = fullRange,
+      .valueRange = SourceRange{FileOffset::Offset(vStart + 1), FileOffset::Offset(vEnd - 1)},
+      .quote = source[vStart],
+  };
+}
+
+std::optional<xml::XMLAttributeSourceLocation> ParseAttributeValueLocation(
+    std::string_view source, const SourceRange& fullRange) {
+  if (!fullRange.start.offset.has_value() || !fullRange.end.offset.has_value() ||
+      *fullRange.end.offset > source.size() || *fullRange.end.offset <= *fullRange.start.offset) {
+    return std::nullopt;
+  }
+  const std::size_t attrStart = *fullRange.start.offset;
+  const std::string_view attrText = source.substr(attrStart, *fullRange.end.offset - attrStart);
+  std::string wrapped;
+  wrapped.reserve(attrText.size() + 4);
+  wrapped.append("<e ");
+  wrapped.append(attrText);
+  wrapped.push_back('>');
+  std::optional<xml::XMLAttributeSourceLocation> result;
+  xml::detail::XMLTokenizerImpl attrTokenizer(wrapped);
+  attrTokenizer.run([&](const xml::XMLToken& token) {
+    if (!result.has_value()) {
+      result = ExtractAttributeValueFromToken(source, fullRange, attrStart, token);
+    }
+  });
+  return result;
+}
+
+std::optional<xml::XMLAttributeSourceLocation> ResolveAttributeSourceLocation(
+    const xml::XMLNode& xmlNode, const xml::XMLQualifiedNameRef& attrName,
+    std::string_view source) {
+  if (std::optional<xml::XMLAttributeSourceLocation> loc =
+          xmlNode.getAttributeSourceLocation(attrName)) {
+    return loc;
+  }
+  const std::optional<SourceRange> openTag = xmlNode.getOpeningTagLocation();
+  if (!openTag.has_value() || !openTag->start.offset.has_value()) {
+    return std::nullopt;
+  }
+  const std::optional<SourceRange> fullRange =
+      xml::XMLParser::GetAttributeLocation(source, openTag->start, attrName);
+  if (!fullRange.has_value()) {
+    return std::nullopt;
+  }
+  return ParseAttributeValueLocation(source, *fullRange);
+}
+
 void AddPresentationAttributeContributions(const svg::SVGElement& element,
                                            const xml::XMLNode& xmlNode, std::string_view source,
                                            StyleSourceAnnotations* annotations,
@@ -613,7 +681,7 @@ void AddPresentationAttributeContributions(const svg::SVGElement& element,
 
     std::optional<RcString> attrValue = xmlNode.getAttribute(attrName);
     std::optional<xml::XMLAttributeSourceLocation> location =
-        xmlNode.getAttributeSourceLocation(attrName);
+        ResolveAttributeSourceLocation(xmlNode, attrName, source);
     if (!attrValue.has_value() || !location.has_value()) {
       continue;
     }
@@ -650,7 +718,7 @@ void AddInlineStyleContributions(const svg::SVGElement& element, const xml::XMLN
                                  FanoutBudget* budget) {
   std::optional<RcString> styleValue = xmlNode.getAttribute(xml::XMLQualifiedNameRef("style"));
   std::optional<xml::XMLAttributeSourceLocation> styleLocation =
-      xmlNode.getAttributeSourceLocation(xml::XMLQualifiedNameRef("style"));
+      ResolveAttributeSourceLocation(xmlNode, xml::XMLQualifiedNameRef("style"), source);
   if (!styleValue.has_value() || !styleLocation.has_value()) {
     return;
   }
@@ -987,14 +1055,13 @@ DetachedStyleSourceAnnotations ComputeDetachedStyleSourceAnnotations(std::string
   ParseWarningSink warnings;
   svg::SVGDocument::Settings settings;
   settings.documentUrl = documentUrl;
-  auto parseResult =
-      svg::parser::SVGParser::ParseSVG(source, warnings, EditorParseOptions(), std::move(settings));
+  auto parseResult = svg::source::SourceView::Open(source, warnings, {}, std::move(settings));
   if (parseResult.hasError()) {
     return {};
   }
 
-  svg::SVGDocument document = std::move(parseResult).result();
-  StyleSourceAnnotations annotations = ComputeStyleSourceAnnotations(document, source);
+  svg::source::SourceView view = std::move(parseResult).result();
+  StyleSourceAnnotations annotations = ComputeStyleSourceAnnotations(view.document(), source);
 
   DetachedStyleSourceAnnotations detached;
   detached.valid = true;
@@ -1011,10 +1078,10 @@ DetachedStyleSourceAnnotations ComputeDetachedStyleSourceAnnotations(std::string
         detachedContribution.matchedElementTargetIndices.push_back(existing->second);
         continue;
       }
-      if (std::optional<AttributeWritebackTarget> target =
-              captureAttributeWritebackTarget(element)) {
-        const std::size_t index = detached.elementTargets.size();
-        detached.elementTargets.push_back(std::move(*target));
+      if (const std::optional<SourceRange> open = view.openingTagRange(element);
+          open.has_value() && open->start.offset.has_value()) {
+        const std::size_t index = detached.elementOpeningOffsets.size();
+        detached.elementOpeningOffsets.push_back(*open->start.offset);
         targetIndexByEntity.emplace(entity, index);
         detachedContribution.matchedElementTargetIndices.push_back(index);
       }

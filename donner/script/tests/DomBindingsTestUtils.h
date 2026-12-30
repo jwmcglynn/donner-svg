@@ -12,12 +12,15 @@
 #include <string_view>
 #include <utility>
 
+#include "donner/base/DomError.h"
+#include "donner/base/Expected.h"
 #include "donner/base/ParseWarningSink.h"
 #include "donner/base/tests/ParseResultTestUtils.h"
 #include "donner/script/DomBindings.h"
 #include "donner/svg/SVGDocument.h"
 #include "donner/svg/SVGSVGElement.h"
 #include "donner/svg/parser/SVGParser.h"
+#include "donner/svg/source/SourceView.h"
 
 namespace donner::script {
 
@@ -61,6 +64,13 @@ protected:
 
   std::optional<ScriptError> run(std::string_view code) {
     return bindings->engine().run({.code = code});
+  }
+
+  /// Open a view of the source of \ref document.
+  svg::source::SourceView openView() {
+    Expected<svg::source::SourceView, DomError> view = svg::source::SourceView::Attach(*document);
+    EXPECT_TRUE(view.has_value()) << view.error().message;
+    return std::move(*view);
   }
 
   /// Get the value of an expression as text, or the message of its exception.

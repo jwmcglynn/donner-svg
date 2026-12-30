@@ -154,6 +154,7 @@ public:
 private:
   friend struct EditorControlSessionTestAccess;
   ToolCallResult documentTool(const nlohmann::json& arguments);
+  ToolCallResult saveDocument(const nlohmann::json& arguments);
   ToolCallResult inspectTool(const nlohmann::json& arguments);
   ToolCallResult mutateTool(const nlohmann::json& arguments);
   ToolCallResult animateTool(const nlohmann::json& arguments);

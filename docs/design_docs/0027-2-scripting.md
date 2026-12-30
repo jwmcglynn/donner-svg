@@ -310,8 +310,8 @@ Scripts see some differences from a browser:
   declare its own. `setAttributeNS` can add an `xmlns:` attribute, and refuses a prefix that already
   stands for another namespace.
 
-Scripts change `SVGDocument::source()` as well. An application that saves the user's file has to parse
-it with `runScripts = false`, or it saves what the scripts made of it.
+Scripts change the text of a `source::SourceView` of the document as well. An application that saves
+the user's file has to parse it with `runScripts = false`, or it saves what the scripts made of it.
 
 ### Editor
 
