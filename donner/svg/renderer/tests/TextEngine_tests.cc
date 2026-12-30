@@ -2032,6 +2032,42 @@ TEST(TextEngineTest, IncompatibleAdjacentTspansDoNotLigateAcrossBoundary) {
     const auto& geom = docEngine.ensureComputedTextGeometryComponent(textHandle);
     EXPECT_THAT(geom.runs, ElementsAre(RunGlyphsAre(SizeIs(1)), RunGlyphsAre(SizeIs(1))));
   }
+  {
+    ParseWarningSink warnings;
+    const std::string svg =
+        R"svg(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 100"><text id="t" x="20" y="60" font-family="Amiri" font-size="32" style="text-emphasis:filled dot blue">f<tspan>i</tspan></text></svg>)svg";
+    auto parsed = parser::SVGParser::ParseSVG(svg, warnings);
+    ASSERT_THAT(parsed, NoParseError());
+    auto doc = std::move(parsed).result();
+    Registry& docRegistry = doc.registry();
+    FontManager docFonts(docRegistry);
+    ASSERT_THAT(static_cast<bool>(LoadResvgFont(docFonts, "Amiri-Regular.ttf", "Amiri")),
+                testing::IsTrue());
+    TextEngine docEngine(docFonts, docRegistry,
+                         std::make_unique<TextBackendFull>(docFonts, docRegistry));
+    const auto textEl = doc.querySelector("#t");
+    ASSERT_THAT(textEl, testing::Optional(_));
+    const EntityHandle textHandle = textEl->unsafeEntityHandle();
+    docEngine.prepareForElement(textHandle, warnings);
+    const auto& geom = docEngine.ensureComputedTextGeometryComponent(textHandle);
+    EXPECT_THAT(geom.runs, ElementsAre(RunGlyphsAre(SizeIs(1)), RunGlyphsAre(SizeIs(1))));
+  }
+}
+
+TEST(TextEngineTest, ShapedTextOutlineFallsBackAcrossFontFamilies) {
+  Registry registry;
+  FontManager fonts(registry);
+  const FontHandle primary = LoadResvgFont(fonts, "Amiri-Regular.ttf", "Amiri");
+  ASSERT_TRUE(static_cast<bool>(primary));
+  ASSERT_TRUE(static_cast<bool>(LoadResvgFont(fonts, "MPLUS1p-Regular.ttf", "Mplus 1p")));
+  TextEngine engine(fonts, registry, std::make_unique<TextBackendFull>(fonts, registry));
+  constexpr std::string_view kReferenceMark = "\xE2\x80\xBB";  // U+203B
+  ASSERT_TRUE(engine.shapedTextOutline(primary, 20.0f, kReferenceMark).empty());
+  const std::array<RcString, 2> families{RcString("Amiri"), RcString("Mplus 1p")};
+  const Path outline = engine.shapedTextOutlineWithFallback(
+      primary, 20.0f, kReferenceMark, families, 400, static_cast<int>(FontStyle::Normal),
+      static_cast<int>(FontStretch::Normal));
+  EXPECT_FALSE(outline.empty());
 }
 
 TEST(TextEngineTest, DifferentScriptAdjacentTspansDoNotDegradeTrailingConjunct) {

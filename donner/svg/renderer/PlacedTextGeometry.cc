@@ -1467,7 +1467,9 @@ std::string_view FirstGraphemeSlice(std::string_view text) {
 }
 
 Path BuildEmphasisStringMark(const RcString& text, double markSize, FontHandle font,
-                             const TextEngine& engine) {
+                             const TextEngine& engine,
+                             const components::ComputedTextComponent::TextSpan* span,
+                             std::span<const RcString> fallbackFamilies) {
   if (text.empty() || !font) {
     return Path();
   }
@@ -1475,7 +1477,16 @@ Path BuildEmphasisStringMark(const RcString& text, double markSize, FontHandle f
   if (firstGrapheme.empty()) {
     return Path();
   }
-  Path outline = engine.shapedTextOutline(font, static_cast<float>(markSize), firstGrapheme);
+  Path outline;
+  if (span != nullptr) {
+    const std::span<const RcString> families =
+        span->fontFamilyList().empty() ? fallbackFamilies : span->fontFamilyList();
+    outline = engine.shapedTextOutlineWithFallback(
+        font, static_cast<float>(markSize), firstGrapheme, families, span->fontWeight,
+        static_cast<int>(span->fontStyle.faceStyle()), static_cast<int>(span->fontStretch));
+  } else {
+    outline = engine.shapedTextOutline(font, static_cast<float>(markSize), firstGrapheme);
+  }
   if (outline.empty()) {
     return Path();
   }
@@ -1546,10 +1557,12 @@ void AppendPolygonEmphasisMark(PathBuilder& builder, TextEmphasisStyle::Kind kin
 }
 
 Path BuildEmphasisMarkPath(const TextEmphasisStyle& style, bool vertical, double markSize,
-                           FontHandle font, const TextEngine& engine) {
+                           FontHandle font, const TextEngine& engine,
+                           const components::ComputedTextComponent::TextSpan* span,
+                           std::span<const RcString> fallbackFamilies) {
   const TextEmphasisStyle::Kind kind = ResolveConcreteEmphasisKind(style.kind, vertical);
   if (kind == TextEmphasisStyle::Kind::String) {
-    return BuildEmphasisStringMark(style.text, markSize, font, engine);
+    return BuildEmphasisStringMark(style.text, markSize, font, engine, span, fallbackFamilies);
   }
   if (kind == TextEmphasisStyle::Kind::None) {
     return Path();
@@ -1850,13 +1863,16 @@ bool EmitEmphasisUnitsForGlyph(const TextGlyph& glyph, const EmphasisPlacementCo
 void EmitTextEmphasisPaths(const TextRun& run, const components::ResolvedTextEmphasis& emphasis,
                            std::string_view spanText, float fontSize, const TextEngine& engine,
                            std::size_t& remainingWork,
-                           const std::function<void(const Path&)>& emit) {
+                           const std::function<void(const Path&)>& emit,
+                           const components::ComputedTextComponent::TextSpan* span,
+                           std::span<const RcString> fallbackFamilies) {
   if (!CanEmitTextEmphasis(run, emphasis, fontSize)) {
     return;
   }
   const bool vertical = isVertical(run.writingMode);
   const double markSize = static_cast<double>(fontSize) * 0.5;
-  const Path mark = BuildEmphasisMarkPath(emphasis.style, vertical, markSize, run.font, engine);
+  const Path mark = BuildEmphasisMarkPath(emphasis.style, vertical, markSize, run.font, engine,
+                                          span, fallbackFamilies);
   if (mark.empty()) {
     return;
   }

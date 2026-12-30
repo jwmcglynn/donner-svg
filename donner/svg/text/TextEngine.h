@@ -246,6 +246,11 @@ public:
   /// combined outline of its shaped glyphs at \p pixelHeight pixels, or an empty path when
   /// unavailable.
   Path shapedTextOutline(FontHandle font, float pixelHeight, std::string_view utf8) const;
+  /// Shape a short UTF-8 string using \p primaryFont first and falling back through \p families
+  /// (at \p weight, \p style, and \p stretch) when \p primaryFont lacks glyphs for it.
+  Path shapedTextOutlineWithFallback(FontHandle primaryFont, float pixelHeight,
+                                     std::string_view utf8, std::span<const RcString> families,
+                                     int weight, int style, int stretch) const;
   /// Return the requested coordinates that \p font can apply, clamped to its axis ranges. Static
   /// faces return an empty list, so caches can share their glyphs between requests.
   FontVariationSettings appliedFontVariations(FontHandle font,

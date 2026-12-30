@@ -12875,8 +12875,8 @@ void ApplyGeodeShadowCoverageToDecoration(bool drawAsShadowCoverage, bool hasSpa
 
 void DrawGeodeEmphasis(const TextRun& run, const components::ComputedTextComponent& text,
                        std::size_t runIndex, float spanFontSizePx, TextEngine& textEngine,
-                       css::RGBA currentColor, bool drawAsShadowCoverage,
-                       std::size_t& decorationWorkRemaining,
+                       std::span<const RcString> fallbackFamilies, css::RGBA currentColor,
+                       bool drawAsShadowCoverage, std::size_t& decorationWorkRemaining,
                        RendererTextMaterializationBudget& budget,
                        const std::function<void(const Path&, css::RGBA)>& emit) {
   if (!SpanHasGeodeEmphasis(text, runIndex) || run.glyphs.empty()) {
@@ -12892,9 +12892,9 @@ void DrawGeodeEmphasis(const TextRun& run, const components::ComputedTextCompone
     return;
   }
   const std::size_t workBefore = decorationWorkRemaining;
-  EmitTextEmphasisPaths(run, emphasis, SafeSpanText(span), spanFontSizePx, textEngine,
-                        decorationWorkRemaining,
-                        [&](const Path& path) { emit(path, emphasisRgba); });
+  EmitTextEmphasisPaths(
+      run, emphasis, SafeSpanText(span), spanFontSizePx, textEngine, decorationWorkRemaining,
+      [&](const Path& path) { emit(path, emphasisRgba); }, &span, fallbackFamilies);
   budget.consumeDecorationWork(workBefore - decorationWorkRemaining);
 }
 
@@ -13404,8 +13404,10 @@ void RendererGeode::drawText(Registry& registry, const components::ComputedTextC
 
     // SPEC: CSS Text Decoration 3 section 5.1 paints emphasis marks beneath line-throughs.
     DrawGeodeEmphasis(
-        run, text, runIndex, spanFontSizePx, textEngine, currentColor, params.drawAsShadowCoverage,
-        decorationWorkRemaining, *impl_->textMaterializationBudget,
+        run, text, runIndex, spanFontSizePx, textEngine,
+        std::span<const RcString>(params.fontFamilies.data(), params.fontFamilies.size()),
+        currentColor, params.drawAsShadowCoverage, decorationWorkRemaining,
+        *impl_->textMaterializationBudget,
         [&](const Path& path, css::RGBA emphasisRgba) {
           const Impl::TextShape shape = impl_->textShape(textShapes, path);
           impl_->releaseGradientRamp(shape.gradientSlot);

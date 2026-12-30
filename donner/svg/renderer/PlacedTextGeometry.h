@@ -351,9 +351,13 @@ void EmitTextDecorationPaths(const TextRun& run, const components::TextDecoratio
 /// @param engine Font metrics and glyph outline provider (used for string marks).
 /// @param remainingWork Shared per-draw geometry work allowance.
 /// @param emit Paint callback for each generated mark path.
+/// @param span Optional owning span providing font-family fallback metadata for custom marks.
+/// @param fallbackFamilies Element-level fallback families when \p span has none.
 void EmitTextEmphasisPaths(const TextRun& run, const components::ResolvedTextEmphasis& emphasis,
                            std::string_view spanText, float fontSize, const TextEngine& engine,
                            std::size_t& remainingWork,
-                           const std::function<void(const Path&)>& emit);
+                           const std::function<void(const Path&)>& emit,
+                           const components::ComputedTextComponent::TextSpan* span = nullptr,
+                           std::span<const RcString> fallbackFamilies = {});
 
 }  // namespace donner::svg

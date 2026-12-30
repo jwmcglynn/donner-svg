@@ -13249,7 +13249,8 @@ private:
     };
     const auto dashA = span.strokeDashLengths();
     const auto dashB = nextSpan.strokeDashLengths();
-    return sameResolvedPaint(span.resolvedFill, nextSpan.resolvedFill) &&
+    return !span.emphasis.has_value() && !nextSpan.emphasis.has_value() &&
+           sameResolvedPaint(span.resolvedFill, nextSpan.resolvedFill) &&
            sameResolvedPaint(span.resolvedStroke, nextSpan.resolvedStroke) &&
            sameDecorations(span.decorations, nextSpan.decorations) &&
            sameTextShadows(span.textShadows, nextSpan.textShadows) &&
@@ -13861,16 +13862,12 @@ bool IsValidTextOutlineRequest(const TextBackend* backend, FontHandle font, floa
          std::isfinite(pixelHeight);
 }
 
-}  // namespace
-
-Path TextEngine::shapedTextOutline(FontHandle font, float pixelHeight,
-                                   std::string_view utf8) const {
-  if (!IsValidTextOutlineRequest(backend_.get(), font, pixelHeight, utf8)) {
-    return Path();
-  }
-  const auto shaped = backend_->shapeRun(font, pixelHeight, utf8, 0, utf8.size(), false,
-                                         FontVariant::Normal, false);
-  const float scale = backend_->scaleForPixelHeight(font, pixelHeight);
+Path TryShapeOutline(const TextBackend& backend, FontHandle font, float pixelHeight,
+                    std::string_view utf8, bool& hasMissingGlyph) {
+  hasMissingGlyph = false;
+  const auto shaped =
+      backend.shapeRun(font, pixelHeight, utf8, 0, utf8.size(), false, FontVariant::Normal, false);
+  const float scale = backend.scaleForPixelHeight(font, pixelHeight);
   if (!(scale > 0.0f) || !std::isfinite(scale)) {
     return Path();
   }
@@ -13882,14 +13879,70 @@ Path TextEngine::shapedTextOutline(FontHandle font, float pixelHeight,
     if (!IsFiniteShapedGlyph(glyph)) {
       return Path();
     }
+    if (glyph.glyphIndex == 0) {
+      hasMissingGlyph = true;
+    }
     if (i != 0) {
       penX += glyph.xKern;
     }
-    anyOutline =
-        AppendShapedGlyphOutline(*backend_, font, scale, glyph, penX, builder) || anyOutline;
+    anyOutline = AppendShapedGlyphOutline(backend, font, scale, glyph, penX, builder) || anyOutline;
     penX += glyph.xAdvance;
   }
   return anyOutline ? builder.build() : Path();
+}
+
+void AppendDistinctFallbackFaces(FontManager& fontManager, FontHandle primaryFont,
+                                 std::span<const RcString> families, int weight, int style,
+                                 int stretch, std::vector<FontHandle>& out) {
+  for (const RcString& family : families) {
+    if (!fontManager.hasFamily(family)) {
+      continue;
+    }
+    for (const FontHandle face : fontManager.findFonts(family, weight, style, stretch)) {
+      if (!face || face == primaryFont || std::ranges::find(out, face) != out.end()) {
+        continue;
+      }
+      out.push_back(face);
+    }
+  }
+}
+
+}  // namespace
+
+Path TextEngine::shapedTextOutline(FontHandle font, float pixelHeight,
+                                   std::string_view utf8) const {
+  if (!IsValidTextOutlineRequest(backend_.get(), font, pixelHeight, utf8)) {
+    return Path();
+  }
+  bool hasMissing = false;
+  return TryShapeOutline(*backend_, font, pixelHeight, utf8, hasMissing);
+}
+
+Path TextEngine::shapedTextOutlineWithFallback(FontHandle primaryFont, float pixelHeight,
+                                               std::string_view utf8,
+                                               std::span<const RcString> families, int weight,
+                                               int style, int stretch) const {
+  if (!IsValidTextOutlineRequest(backend_.get(), primaryFont, pixelHeight, utf8)) {
+    return Path();
+  }
+  bool hasMissing = false;
+  Path firstNonEmpty = TryShapeOutline(*backend_, primaryFont, pixelHeight, utf8, hasMissing);
+  if (!firstNonEmpty.empty() && !hasMissing) {
+    return firstNonEmpty;
+  }
+  std::vector<FontHandle> candidates;
+  AppendDistinctFallbackFaces(fontManager_, primaryFont, families, weight, style, stretch,
+                              candidates);
+  for (const FontHandle face : candidates) {
+    Path candidate = TryShapeOutline(*backend_, face, pixelHeight, utf8, hasMissing);
+    if (!candidate.empty() && !hasMissing) {
+      return candidate;
+    }
+    if (firstNonEmpty.empty() && !candidate.empty()) {
+      firstNonEmpty = std::move(candidate);
+    }
+  }
+  return firstNonEmpty;
 }
 
 FontVariationSettings TextEngine::appliedFontVariations(
