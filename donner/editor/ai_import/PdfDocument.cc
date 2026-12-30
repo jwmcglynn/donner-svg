@@ -567,50 +567,6 @@ PdfRect IntersectRects(const PdfRect& a, const PdfRect& b) {
   return PdfRect{.llx = llx, .lly = lly, .urx = urx, .ury = ury};
 }
 
-void MergeDictEntries(PdfDict* dst, const PdfDict& overlay) {
-  dst->entries.reserve(dst->entries.size() + overlay.entries.size());
-  std::unordered_map<std::string_view, std::size_t> indexByKey;
-  indexByKey.reserve(dst->entries.size() + overlay.entries.size());
-  for (std::size_t i = 0u; i < dst->entries.size(); ++i) {
-    indexByKey[dst->entries[i].first] = i;
-  }
-  for (const auto& [key, val] : overlay.entries) {
-    if (auto it = indexByKey.find(key); it != indexByKey.end()) {
-      dst->entries[it->second].second = val;
-    } else {
-      indexByKey[key] = dst->entries.size();
-      dst->entries.emplace_back(key, val);
-    }
-  }
-}
-
-void MergeResources(const PdfDocument& doc, PdfDict* dst, const PdfDict& overlay) {
-  dst->entries.reserve(dst->entries.size() + overlay.entries.size());
-  std::unordered_map<std::string_view, std::size_t> indexByKey;
-  indexByKey.reserve(dst->entries.size() + overlay.entries.size());
-  for (std::size_t i = 0u; i < dst->entries.size(); ++i) {
-    indexByKey[dst->entries[i].first] = i;
-  }
-  for (const auto& [key, val] : overlay.entries) {
-    auto it = indexByKey.find(key);
-    if (it == indexByKey.end()) {
-      indexByKey[key] = dst->entries.size();
-      dst->entries.emplace_back(key, val);
-      continue;
-    }
-    auto resolvedOverlay = doc.resolveDict(val);
-    auto resolvedExisting = doc.resolveDict(dst->entries[it->second].second);
-    if (resolvedOverlay && *resolvedOverlay != nullptr && resolvedExisting &&
-        *resolvedExisting != nullptr) {
-      PdfDict merged = **resolvedExisting;
-      MergeDictEntries(&merged, **resolvedOverlay);
-      dst->entries[it->second].second = PdfValue{.data = std::move(merged)};
-    } else {
-      dst->entries[it->second].second = val;
-    }
-  }
-}
-
 int NormalizeRotate(std::int64_t deg) {
   std::int64_t norm = deg % 360;
   if (norm < 0) {
@@ -1755,7 +1711,7 @@ void InheritPageResourcesAndRotate(const PdfDocument& doc, const PdfDict& dict, 
                                    int* rotate) {
   if (const PdfValue* resVal = dict.find("Resources"); resVal != nullptr) {
     if (auto resDict = doc.resolveDict(*resVal); resDict && *resDict != nullptr) {
-      MergeResources(doc, resources, **resDict);
+      *resources = **resDict;
     }
   }
   if (const PdfValue* rotVal = dict.find("Rotate"); rotVal != nullptr) {

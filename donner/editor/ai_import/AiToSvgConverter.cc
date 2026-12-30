@@ -956,8 +956,10 @@ private:
       return nullptr;
     }
     auto xobjDictRes = doc_.resolveDict(*xobjDictVal);
-    const PdfValue* targetVal =
-        (xobjDictRes && *xobjDictRes != nullptr) ? (*xobjDictRes)->find(name) : nullptr;
+    if (!xobjDictRes) {
+      return Unexpected(xobjDictRes.error());
+    }
+    const PdfValue* targetVal = *xobjDictRes != nullptr ? (*xobjDictRes)->find(name) : nullptr;
     if (targetVal == nullptr) {
       return nullptr;
     }
@@ -967,7 +969,10 @@ private:
           AiImportError{AiImportErrorCode::MalformedPdf, "Recursive Form XObject detected", 0u});
     }
     auto stmRes = doc_.resolveStream(*targetVal);
-    return (stmRes && *stmRes != nullptr && IsFormStream(**stmRes)) ? *stmRes : nullptr;
+    if (!stmRes) {
+      return Unexpected(stmRes.error());
+    }
+    return (*stmRes != nullptr && IsFormStream(**stmRes)) ? *stmRes : nullptr;
   }
 
   Expected<void, AiImportError> executeXObject(const std::string& name, const PdfDict& resources,
@@ -984,7 +989,11 @@ private:
     (void)TryApplyFormMatrix(doc_, **formRes, &formState);
     PdfDict formResources = resources;
     if (const PdfValue* formResVal = (*formRes)->dict.find("Resources"); formResVal != nullptr) {
-      if (auto d = doc_.resolveDict(*formResVal); d && *d != nullptr) {
+      auto d = doc_.resolveDict(*formResVal);
+      if (!d) {
+        return Unexpected(d.error());
+      }
+      if (*d != nullptr) {
         formResources = **d;
       }
     }

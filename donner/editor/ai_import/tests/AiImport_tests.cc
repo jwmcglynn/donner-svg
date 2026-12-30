@@ -946,5 +946,53 @@ TEST(AiImportTest, HonorsDefaultColorSpacesRejectsUnsupportedType4AndDecodesPack
   EXPECT_THAT(*out4, ElementsAre(0x25, 0x4F));
 }
 
+TEST(AiImportTest, ReplacesInheritedResourcesParsesPsSciNotationAndPropagatesFormErrors) {
+  // Explicit page /Resources << >> replaces ancestor /DefaultRGB rather than merging it.
+  const std::string inheritPdf = BuildClassicPdf({
+      "<< /Type /Catalog /Pages 2 0 R >>",
+      "<< /Type /Pages /Count 1 /Kids [3 0 R] "
+      "/Resources << /ColorSpace << /DefaultRGB 5 0 R >> >> >>",
+      "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Resources << >> /Contents 4 0 R >>",
+      MakeStreamObj("", "1 0 0 rg 0 0 10 10 re f\n"),
+      "[/CalRGB << /WhitePoint [0.95047 1.0 1.08883] /Gamma [2.2 2.2 2.2] "
+      "/Matrix [0.35758 0.71516 0.11919 0.41246 0.21267 0.01933 0.18048 0.07217 0.95030] >>]",
+  });
+  auto inheritRes = ConvertAiToSvg(ToBytes(inheritPdf));
+  ASSERT_TRUE(inheritRes.has_value()) << inheritRes.error();
+  EXPECT_THAT(inheritRes->svg, HasSubstr("fill=\"#ff0000\""));
+  EXPECT_THAT(inheritRes->svg, Not(HasSubstr("fill=\"#00ff00\"")));
+
+  // Type 4 scientific-notation literal `{ pop 1e-3 }` parses and evaluates cleanly.
+  const std::string sciPsPdf = BuildClassicPdf({
+      "<< /Type /Catalog /Pages 2 0 R >>",
+      "<< /Type /Pages /Count 1 /Kids [3 0 R] >>",
+      "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 10 10] >>",
+      MakeStreamObj("/FunctionType 4 /Domain [0 1] /Range [0 1]", "{ pop 1e-3 }"),
+  });
+  const auto sciPsBytes = ToBytes(sciPsPdf);
+  auto sciPsDoc = PdfDocument::Parse(sciPsBytes);
+  ASSERT_TRUE(sciPsDoc.has_value()) << sciPsDoc.error();
+  auto sciPsFn = PdfFunction::Parse(*sciPsDoc, PdfValue{.data = PdfRef{.objNum = 4u, .gen = 0u}});
+  ASSERT_TRUE(sciPsFn.has_value()) << sciPsFn.error();
+  const double in[1] = {0.5};
+  EXPECT_NEAR(sciPsFn->evaluate(in, sciPsDoc->limits())[0], 0.001, 1e-9);
+
+  // Oversized referenced Form XObject propagates LimitExceeded instead of silently disappearing.
+  const std::string longForm(96u, ' ');
+  const std::string formPdf = BuildClassicPdf({
+      "<< /Type /Catalog /Pages 2 0 R >>",
+      "<< /Type /Pages /Count 1 /Kids [3 0 R] >>",
+      "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] "
+      "/Resources << /XObject << /F1 5 0 R >> >> /Contents 4 0 R >>",
+      MakeStreamObj("", "/F1 Do\n"),
+      MakeStreamObj("/Type /XObject /Subtype /Form /BBox [0 0 10 10]", longForm),
+  });
+  AiImportLimits smallStream;
+  smallStream.maxStreamCompressedBytes = 64u;
+  auto formRes = ConvertAiToSvg(ToBytes(formPdf), smallStream);
+  ASSERT_FALSE(formRes.has_value());
+  EXPECT_EQ(formRes.error().code, AiImportErrorCode::LimitExceeded);
+}
+
 }  // namespace
 }  // namespace donner::editor::ai_import

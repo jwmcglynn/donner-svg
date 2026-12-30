@@ -143,6 +143,8 @@ bool IsSupportedPsKeyword(std::string_view tok) {
                   "gt",      "ge",    "lt",    "le",       "and",  "or",   "xor",   "not"});
 }
 
+bool TryParsePsNumber(std::string_view token, double* out);
+
 bool AppendPsToken(PdfToken* tok, int* braceDepth, bool* sawOpen, bool* sawClose,
                    std::vector<std::string>* out) {
   if (tok->kind == PdfToken::Kind::Keyword && (tok->text == "{" || tok->text == "}")) {
@@ -157,6 +159,11 @@ bool AppendPsToken(PdfToken* tok, int* braceDepth, bool* sawOpen, bool* sawClose
     return true;
   }
   if (tok->kind == PdfToken::Kind::Keyword && *braceDepth == 1) {
+    double numVal = 0.0;
+    if (TryParsePsNumber(tok->text, &numVal)) {
+      out->push_back(FormatExactDouble(numVal));
+      return true;
+    }
     if (!IsSupportedPsKeyword(tok->text)) {
       return false;
     }
