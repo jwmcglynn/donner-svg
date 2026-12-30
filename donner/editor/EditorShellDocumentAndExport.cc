@@ -2155,6 +2155,10 @@ bool EditorShell::auxiliaryPreviewWorkPaused() const {
 }
 
 void EditorShell::advanceVisiblePreviews() {
+  if (fontPreviewTypingPauseEnd_.has_value() &&
+      std::chrono::steady_clock::now() >= *fontPreviewTypingPauseEnd_) {
+    fontPreviewTypingPauseEnd_.reset();
+  }
   if (auxiliaryPreviewWorkPaused()) {
     return;
   }
@@ -2379,7 +2383,17 @@ void EditorShell::requestFontPreviews(const std::vector<std::string>& families) 
 }
 
 bool EditorShell::fontPreviewsHeldByInput() const {
-  return canvasInteractionActive() || textTool_.isSelectingText();
+  return canvasInteractionActive() || textTool_.isSelectingText() ||
+         fontPreviewTypingPauseEnd_.has_value();
+}
+
+std::optional<float> EditorShell::nextFontPreviewWakeSeconds() const {
+  if (!fontPreviewTypingPauseEnd_.has_value() || pendingFontPreviews_.empty()) {
+    return std::nullopt;
+  }
+  return std::chrono::duration<float>(*fontPreviewTypingPauseEnd_ -
+                                      std::chrono::steady_clock::now())
+      .count();
 }
 
 void EditorShell::advanceFontPreviewGeneration() {
@@ -2421,7 +2435,8 @@ void EditorShell::advanceFontPreviewGeneration() {
   }
 #endif
   if (fontPreviewsHeldByInput()) {
-    // INVARIANT: No wake is needed here. The release is an input event and brings its own frame.
+    // INVARIANT: No wake is needed here. The release is an input event and brings its own frame,
+    // and nextFontPreviewWakeSeconds covers the pause after typing.
     sampleThumbnailRetryPending_ = false;
     return;
   }

@@ -1203,6 +1203,7 @@ std::optional<float> EditorShell::nextIdleWakeSeconds() {
     includeWake(textTool_.nextPointFrameFadeWakeSeconds());
   }
   includeWake(nextKeyRepeatWakeSeconds());
+  includeWake(nextFontPreviewWakeSeconds());
   return result;
 }
 

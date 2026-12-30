@@ -810,6 +810,8 @@ void EditorShell::updateToolLivePreviewTarget() {
 }
 
 void EditorShell::refreshAfterTextTypingFlush() {
+  constexpr std::chrono::milliseconds kFontPreviewTypingPause(500);
+  fontPreviewTypingPauseEnd_ = std::chrono::steady_clock::now() + kFontPreviewTypingPause;
   // INVARIANT: TextTool has already flushed the mutation. Local editing state supplies immediate
   // chrome while the next frame consumes its source deltas and new selection bounds.
   renderCoordinator_.invalidatePresentationAfterDocumentFlush(app_,
