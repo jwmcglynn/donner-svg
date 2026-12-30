@@ -196,6 +196,9 @@ public:
   struct Limits {
     std::size_t maximumConvertedCommands = 1u << 20;
     std::size_t maximumEncodedGeometryItems = 1u << 20;
+    /// Maximum curve references permitted in any single horizontal or vertical band. Bounds
+    /// per-pixel shader traversal on dense paths (such as ultra-fine dash strokes).
+    std::size_t maximumCurvesPerBand = 8192u;
   };
 
   /**
