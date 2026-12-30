@@ -12777,7 +12777,7 @@ bool SpanHasGeodeEmphasis(const components::ComputedTextComponent& text, std::si
 void DrawGeodeEmphasis(const TextRun& run, const components::ComputedTextComponent& text,
                        std::size_t runIndex, float spanFontSizePx, TextEngine& textEngine,
                        css::RGBA currentColor, std::size_t& decorationWorkRemaining,
-                       TextMaterializationBudget& budget,
+                       RendererTextMaterializationBudget& budget,
                        const std::function<void(const Path&, css::RGBA)>& emit) {
   if (!SpanHasGeodeEmphasis(text, runIndex) || run.glyphs.empty()) {
     return;

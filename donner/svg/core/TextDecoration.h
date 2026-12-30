@@ -10,6 +10,7 @@
 #include <cstdint>
 #include <limits>
 #include <ostream>
+#include <vector>
 
 #include "donner/base/Length.h"
 #include "donner/base/RcString.h"
@@ -253,6 +254,18 @@ inline std::ostream& operator<<(std::ostream& os, const TextShadow& shadow) {
     os << ' ' << *shadow.color;
   }
   return os;
+}
+
+/// Print a list of CSS `text-shadow` entries.
+inline std::ostream& operator<<(std::ostream& os, const std::vector<TextShadow>& shadows) {
+  os << '[';
+  for (std::size_t i = 0; i < shadows.size(); ++i) {
+    if (i > 0) {
+      os << ", ";
+    }
+    os << shadows[i];
+  }
+  return os << ']';
 }
 
 /// CSS `text-emphasis-style`: `none | [ [ filled | open ] || <shape> ] | <string>`.

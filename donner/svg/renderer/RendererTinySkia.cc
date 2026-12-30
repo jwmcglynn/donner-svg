@@ -4288,8 +4288,9 @@ void DrawTinyTextEmphasis(const TextRun& run,
                           css::RGBA currentColor,
                           const std::function<tiny_skia::Paint(const css::RGBA&)>& makeSolidPaint,
                           const std::function<tiny_skia::Path(const Path&)>& toTinyPath,
-                          tiny_skia::PixmapMut& pixmapView, std::size_t& decorationWorkRemaining,
-                          TextMaterializationBudget& budget) {
+                          tiny_skia::MutablePixmapView& pixmapView,
+                          std::size_t& decorationWorkRemaining,
+                          RendererTextMaterializationBudget& budget) {
   if (runIndex >= spans.size()) {
     return;
   }

@@ -16,6 +16,7 @@
 #include "donner/svg/renderer/PlacedTextGeometry.h"
 #include "donner/svg/renderer/tests/DecorationTestScene.h"
 #include "donner/svg/renderer/tests/ImageComparisonTestFixture.h"
+#include "donner/svg/resources/FontManager.h"
 #include "donner/svg/text/TextEngine.h"
 
 namespace donner::svg {
@@ -520,9 +521,9 @@ TEST(TextShadow, BlurredShadowMatchesFilterDropShadow) {
 
 TEST(TextEmphasis, GeometrySkipsSpacesAndPunctuationAndResolvesAutoShape) {
   auto doc = DecorationDocument("<text font-size='20'>X</text>");
-  auto& engine = doc.registry().get<TextEngine>();
+  auto& engine = doc.registry().ctx().get<TextEngine>();
   TextRun run;
-  run.font = doc.registry().get<FontManager>().defaultFont();
+  run.font = doc.registry().ctx().get<FontManager>().defaultFont();
   run.writingMode = WritingMode::HorizontalTb;
   run.glyphs = {
       {.glyphIndex = 3, .xPosition = 0, .yPosition = 40, .xAdvance = 10, .cluster = 0},
@@ -540,8 +541,8 @@ TEST(TextEmphasis, GeometrySkipsSpacesAndPunctuationAndResolvesAutoShape) {
   ASSERT_THAT(marks, testing::SizeIs(2));
   EXPECT_LT(marks[0].bounds().bottomRight.y, 24.0);
   EXPECT_LT(marks[1].bounds().bottomRight.y, 24.0);
-  EXPECT_LT(marks[0].bounds().center().x, 10.0);
-  EXPECT_GT(marks[1].bounds().center().x, 30.0);
+  EXPECT_LT((marks[0].bounds().topLeft.x + marks[0].bounds().bottomRight.x) * 0.5, 10.0);
+  EXPECT_GT((marks[1].bounds().topLeft.x + marks[1].bounds().bottomRight.x) * 0.5, 30.0);
 
   marks.clear();
   emp.style = {TextEmphasisStyle::Kind::OpenCircle, {}};
@@ -553,7 +554,7 @@ TEST(TextEmphasis, GeometrySkipsSpacesAndPunctuationAndResolvesAutoShape) {
   const auto closeCount = [](const Path& path) {
     return std::count_if(
         path.commands().begin(), path.commands().end(),
-        [](const Path::Command& cmd) { return cmd.type == Path::Verb::ClosePath; });
+        [](const Path::Command& cmd) { return cmd.verb == Path::Verb::ClosePath; });
   };
   EXPECT_EQ(closeCount(marks[0]), 2);
 
@@ -574,7 +575,7 @@ TEST(TextEmphasis, GeometrySkipsSpacesAndPunctuationAndResolvesAutoShape) {
   ASSERT_THAT(marks, testing::SizeIs(1));
   // Vertical `filled` resolves to sesame (polygon with 4 edges), placed to the right of x=50.
   EXPECT_EQ(closeCount(marks[0]), 1);
-  EXPECT_GT(marks[0].bounds().center().x, 50.0);
+  EXPECT_GT((marks[0].bounds().topLeft.x + marks[0].bounds().bottomRight.x) * 0.5, 50.0);
   EXPECT_THAT(marks[0].commands(), testing::SizeIs(5));
 }
 
@@ -638,9 +639,9 @@ TEST(TextShadow, IncludesLargeSpanAndUnderlineOffsetWithoutClipping) {
 
 TEST(TextEmphasis, KeepsSymbolsAndAuthorPunctuationMarkString) {
   auto doc = DecorationDocument("<text font-size='20'>X</text>");
-  auto& engine = doc.registry().get<TextEngine>();
+  auto& engine = doc.registry().ctx().get<TextEngine>();
   TextRun run;
-  run.font = doc.registry().get<FontManager>().defaultFont();
+  run.font = doc.registry().ctx().get<FontManager>().defaultFont();
   run.writingMode = WritingMode::HorizontalTb;
   run.glyphs = {
       {.glyphIndex = 3, .xPosition = 0, .yPosition = 40, .xAdvance = 10, .cluster = 0},

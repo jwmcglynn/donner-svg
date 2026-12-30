@@ -1147,7 +1147,8 @@ Path BuildEmphasisStringMark(const RcString& text, double markSize, FontHandle f
   if (outline.empty()) {
     return Path();
   }
-  const Vector2d center = outline.bounds().center();
+  const Box2d bounds = outline.bounds();
+  const Vector2d center = (bounds.topLeft + bounds.bottomRight) * 0.5;
   return outline.transformed(Transform2d::Translate(-center.x, -center.y));
 }
 

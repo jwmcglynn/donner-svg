@@ -3734,6 +3734,7 @@ donner_cc_test(
         "//donner/editor/tests:bitmap_golden_compare",
         "//donner/svg/components/text:components",
         "//donner/svg/renderer:placed_text_geometry",
+        "//donner/svg/resources:font_manager",
         "//donner/svg/text:text_engine",
         "@com_google_gtest//:gtest_main",
     ],
