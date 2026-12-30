@@ -4268,6 +4268,9 @@ void RendererTinySkia::drawText(Registry& registry, const components::ComputedTe
   TextDrawGeometry drawGeometry = PrepareTextDrawGeometry(registry, text, params, textEngine);
   std::vector<TextRun>& runs = drawGeometry.runs;
   const Box2d& textBounds = drawGeometry.elementBounds;
+  if (drawGeometry.layoutRefused && RefusedTextCanLeaveMark(text, params.spanEffectOwner)) {
+    recordLostContent();
+  }
 
   (void)admitTextGlyphBatch(runs, TextMayStroke(text, paint_.stroke));
   if (currentPixmap().width() == 0 || currentPixmap().height() == 0) {
@@ -4461,6 +4464,7 @@ void RendererTinySkia::drawText(Registry& registry, const components::ComputedTe
       ++frameCounters_.textGlyphMaterializations;
       const GlyphFaceScale face = ResolveGlyphFace(textEngine, run, glyph, scale, isBitmapFont);
 
+      PaintLossScope colorGlyphLosses(*cssMaskWorkBudget_, spanOpacity > 0.0);
       const TinyColorGlyphResult colorResult = PrepareTinyColorGlyph(
           *this, registry, fontManager, textEngine, run, glyph, face, spanFontSizePx, glyphIndex,
           deviceFromLocalTransform_, svgGlyphContext, *textMaterializationBudget_, *drawBudget_,
@@ -4473,6 +4477,7 @@ void RendererTinySkia::drawText(Registry& registry, const components::ComputedTe
             return admitPlacedGlyph(hasComplexity, layerPath);
           },
           colorGlyphs);
+      colorGlyphLosses.end();
       if (colorResult == TinyColorGlyphResult::Aborted) {
         return;
       }

@@ -46,14 +46,16 @@ TextDrawGeometry PrepareTextDrawGeometry(Registry& registry,
   TextDrawGeometry geometry;
   if (params.preparedTextDraw) {
     geometry.runs = params.preparedTextDraw->runs;
+    geometry.layoutRefused = params.preparedTextDraw->layoutRefused;
   } else if (params.textRootEntity != entt::null) {
     if (const auto* cached =
             registry.try_get<components::ComputedTextGeometryComponent>(params.textRootEntity)) {
       geometry.runs = cached->runs;
+      geometry.layoutRefused = cached->layoutRefused;
     }
   }
   if (geometry.runs.empty() && !params.preparedTextDraw) {
-    geometry.runs = textEngine.layout(text, ToTextLayoutParams(params));
+    geometry.runs = textEngine.layout(text, ToTextLayoutParams(params), &geometry.layoutRefused);
   }
   geometry.elementBounds = params.preparedTextDraw ? params.preparedTextDraw->elementBounds
                                                    : ComputeTextBounds(textEngine, geometry.runs);

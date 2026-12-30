@@ -37,6 +37,7 @@ struct ComputedTextGeometryComponent {
   uint64_t hostFontKey = 0;
   uint64_t bitmapGlyphDecodeRevision = 0;  ///< Observed bitmap decode outcomes used by geometry.
   bool retryAfterTextPathWorkRejection = false;  ///< Retry in a fresh preparation/query epoch.
+  bool layoutRefused = false;  ///< Whether a limit removed the text or a part of it.
   /**
    * Outline geometry for a single rendered glyph.
    */

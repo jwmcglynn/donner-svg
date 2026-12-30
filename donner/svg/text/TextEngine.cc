@@ -13414,9 +13414,13 @@ std::optional<FirstWrapBreak> FindFirstWrappedLineBreak(
 }  // namespace
 
 std::vector<TextRun> TextEngine::layout(const components::ComputedTextComponent& text,
-                                        const TextLayoutParams& params) {
+                                        const TextLayoutParams& params, bool* refused) {
   bool resourceRejected = false;
-  return layoutWithResourceStatus(text, params, resourceRejected);
+  std::vector<TextRun> runs = layoutWithResourceStatus(text, params, resourceRejected);
+  if (refused != nullptr) {
+    *refused = resourceRejected;
+  }
+  return runs;
 }
 
 std::vector<TextRun> TextEngine::layoutWithResourceStatus(
@@ -14609,7 +14613,7 @@ const components::ComputedTextGeometryComponent& TextEngine::ensureComputedTextG
   std::vector<TextRun> runs;
   {
     const auto capture = fontManager_.captureDependencies(cache.fontDependencies);
-    runs = const_cast<TextEngine*>(this)->layout(styledText, params);
+    runs = const_cast<TextEngine*>(this)->layout(styledText, params, &cache.layoutRefused);
   }
   cache.fontResourceRevision = fontManager_.fontResourceRevision();
   cache.hostFontKey = fontManager_.hostFontKey();

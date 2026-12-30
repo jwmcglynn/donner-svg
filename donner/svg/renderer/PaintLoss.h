@@ -54,6 +54,13 @@ bool TextRunFillCanLeaveMark(const PaintParams& paint,
 bool TextRunStrokeCanLeaveMark(const PaintParams& paint,
                                const components::ComputedTextComponent& text, std::size_t runIndex);
 
+/// Whether \p text could have left a mark if a limit had not refused its layout. The paint does not
+/// matter: the fonts are not known without a layout, and a color glyph needs no fill.
+/// @param text Text whose layout was refused.
+/// @param spanEffectOwner Only spans with this `effectOwner` are drawn.
+bool RefusedTextCanLeaveMark(const components::ComputedTextComponent& text,
+                             entt::entity spanEffectOwner);
+
 /// Whether one of the \p runCount runs of \p text is filled with the paint of the text element,
 /// because it has no span with a fill of its own.
 bool TextElementFillIsUsed(const components::ComputedTextComponent& text, std::size_t runCount);

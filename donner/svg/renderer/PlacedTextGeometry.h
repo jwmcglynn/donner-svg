@@ -34,12 +34,14 @@ struct TextParams;
 struct PreparedTextDraw {
   std::vector<TextRun> runs;
   Box2d elementBounds;
+  bool layoutRefused = false;  ///< Whether a limit removed the text or a part of it.
 };
 
 /// Mutable per-call run copy after effect ownership and visibility filtering.
 struct TextDrawGeometry {
   std::vector<TextRun> runs;
   Box2d elementBounds;
+  bool layoutRefused = false;  ///< Whether a limit removed the text or a part of it.
 };
 
 /// Convert renderer-facing text parameters to the shared layout engine's input.
