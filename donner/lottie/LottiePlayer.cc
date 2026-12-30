@@ -285,6 +285,7 @@ struct RenderContext {
   std::size_t maxVerticesPerShape = 8192u;
   std::size_t drawCallsUsed = 0;
   std::size_t maxDrawCalls = 8192u;
+  std::size_t collectedPathPoints = 0;
   std::size_t emittedPathPoints = 0;
   std::size_t maxEmittedPathPoints = 1024u * 1024u;
   bool limitHit = false;
@@ -295,6 +296,15 @@ struct RenderContext {
       return false;
     }
     ++drawCallsUsed;
+    return true;
+  }
+
+  bool consumeCollectedPoints(std::size_t points) {
+    if (points > maxEmittedPathPoints || collectedPathPoints > maxEmittedPathPoints - points) {
+      limitHit = true;
+      return false;
+    }
+    collectedPathPoints += points;
     return true;
   }
 
@@ -397,11 +407,18 @@ void DrawStroke(RenderContext& ctx, const Path& compound, const ShapeStroke& str
   ctx.renderer.drawPath(shape, strokeParams);
 }
 
+struct CollectedScope {
+  std::vector<Path> paths;
+  double opacity = 1.0;
+  std::size_t scopeId = 0;
+};
+
 struct RenderEntry {
   enum class Kind : std::uint8_t { Fill, Stroke, Group };
   Kind kind = Kind::Fill;
   std::size_t itemIndex = 0;
-  std::size_t pathCount = 0;
+  std::size_t scopeCount = 0;
+  std::size_t lastScopePathCount = 0;
 };
 
 void RenderShapeItems(RenderContext& ctx, const std::vector<ShapeItem>& items);
@@ -422,35 +439,54 @@ void RenderShapeGroup(RenderContext& ctx, const ShapeGroup& group) {
   ctx.renderer.popTransform();
 }
 
-bool TryCollectGeometry(const ShapeItem& item, std::size_t maxVertices,
-                        const Transform2d& enclosingFromLocal, std::vector<Path>& collectedPaths) {
+void AppendCollectedPath(RenderContext& ctx, Path built, const Transform2d& enclosingFromLocal,
+                         double opacity, std::size_t scopeId, std::vector<CollectedScope>& scopes) {
+  if (built.empty() || opacity <= 0.0) {
+    return;
+  }
+  Path transformed = built.transformed(enclosingFromLocal);
+  const bool finite =
+      std::all_of(transformed.points().begin(), transformed.points().end(), IsFinitePoint);
+  if (!finite) {
+    return;
+  }
+  // INVARIANT: Charge collected points before retaining paths so paintless layers stay bounded.
+  if (!ctx.consumeCollectedPoints(transformed.points().size())) {
+    return;
+  }
+  if (scopes.empty() || scopes.back().scopeId != scopeId ||
+      std::abs(scopes.back().opacity - opacity) > 1e-9) {
+    scopes.push_back(CollectedScope{.opacity = opacity, .scopeId = scopeId});
+  }
+  scopes.back().paths.push_back(std::move(transformed));
+}
+
+bool TryCollectGeometry(RenderContext& ctx, const ShapeItem& item,
+                        const Transform2d& enclosingFromLocal, double opacity, std::size_t scopeId,
+                        std::vector<CollectedScope>& scopes) {
   Path built;
   if (const auto* rect = std::get_if<ShapeRect>(&item)) {
     built = BuildRectPath(*rect);
   } else if (const auto* ellipse = std::get_if<ShapeEllipse>(&item)) {
     built = BuildEllipsePath(*ellipse);
   } else if (const auto* star = std::get_if<ShapePolyStar>(&item)) {
-    built = BuildPolyStarPath(*star, maxVertices);
+    built = BuildPolyStarPath(*star, ctx.maxVerticesPerShape);
   } else if (const auto* path = std::get_if<ShapePath>(&item)) {
-    built = BuildBezierPath(*path, maxVertices);
+    built = BuildBezierPath(*path, ctx.maxVerticesPerShape);
   } else {
     return false;
   }
-  if (!built.empty()) {
-    Path transformed = built.transformed(enclosingFromLocal);
-    const bool finite =
-        std::all_of(transformed.points().begin(), transformed.points().end(), IsFinitePoint);
-    if (finite) {
-      collectedPaths.push_back(std::move(transformed));
-    }
-  }
+  AppendCollectedPath(ctx, std::move(built), enclosingFromLocal, opacity, scopeId, scopes);
   return true;
 }
 
 void CollectGroupGeometry(RenderContext& ctx, const ShapeGroup& group,
-                          const Transform2d& enclosingFromParent,
-                          std::vector<Path>& collectedPaths) {
-  if (group.hidden || ctx.limitHit) {
+                          const Transform2d& enclosingFromParent, double enclosingOpacity,
+                          std::size_t enclosingScopeId, std::size_t& nextScopeId,
+                          std::vector<CollectedScope>& scopes) {
+  const double localOpacity = NormalizedOpacity(group.transform);
+  const double groupOpacity = enclosingOpacity * localOpacity;
+  if (group.hidden || groupOpacity <= 0.0 || ctx.limitHit) {
     return;
   }
   const Transform2d enclosingFromGroup =
@@ -458,34 +494,40 @@ void CollectGroupGeometry(RenderContext& ctx, const ShapeGroup& group,
   if (!IsFiniteTransform(enclosingFromGroup)) {
     return;
   }
+  const std::size_t groupScopeId = (localOpacity < 1.0) ? ++nextScopeId : enclosingScopeId;
   for (const ShapeItem& child : group.items) {
-    if (collectedPaths.size() >= ctx.maxEmittedPathPoints) {
-      ctx.limitHit = true;
+    if (ctx.limitHit) {
       return;
     }
-    if (TryCollectGeometry(child, ctx.maxVerticesPerShape, enclosingFromGroup, collectedPaths)) {
+    if (TryCollectGeometry(ctx, child, enclosingFromGroup, groupOpacity, groupScopeId, scopes)) {
       continue;
     }
     if (const auto* subGroup = std::get_if<std::unique_ptr<ShapeGroup>>(&child);
         subGroup != nullptr && *subGroup != nullptr) {
-      CollectGroupGeometry(ctx, **subGroup, enclosingFromGroup, collectedPaths);
+      CollectGroupGeometry(ctx, **subGroup, enclosingFromGroup, groupOpacity, groupScopeId,
+                           nextScopeId, scopes);
     }
   }
 }
 
-const Path* GetOrBuildCompound(RenderContext& ctx, const std::vector<Path>& collectedPaths,
-                               std::size_t pathCount,
-                               std::unordered_map<std::size_t, Path>& cache) {
+std::uint64_t ScopeCacheKey(std::size_t scopeIndex, std::size_t pathCount) {
+  return (static_cast<std::uint64_t>(scopeIndex) << 32u) | static_cast<std::uint64_t>(pathCount);
+}
+
+const Path* GetOrBuildCompound(RenderContext& ctx, const std::vector<Path>& scopePaths,
+                               std::size_t scopeIndex, std::size_t pathCount,
+                               std::unordered_map<std::uint64_t, Path>& cache) {
   if (pathCount == 0) {
     return nullptr;
   }
-  const auto it = cache.find(pathCount);
+  const std::uint64_t key = ScopeCacheKey(scopeIndex, pathCount);
+  const auto it = cache.find(key);
   if (it != cache.end()) {
     return &it->second;
   }
   std::size_t pointsNeeded = 0;
   for (std::size_t i = 0; i < pathCount; ++i) {
-    const std::size_t pathPoints = collectedPaths[i].points().size();
+    const std::size_t pathPoints = scopePaths[i].points().size();
     if (pathPoints > ctx.maxEmittedPathPoints - pointsNeeded) {
       ctx.limitHit = true;
       return nullptr;
@@ -495,16 +537,31 @@ const Path* GetOrBuildCompound(RenderContext& ctx, const std::vector<Path>& coll
   if (!ctx.consumePathPoints(pointsNeeded)) {
     return nullptr;
   }
-  auto [inserted, ok] = cache.emplace(
-      pathCount, BuildCompoundPath(std::span<const Path>(collectedPaths.data(), pathCount)));
+  auto [inserted, ok] =
+      cache.emplace(key, BuildCompoundPath(std::span<const Path>(scopePaths.data(), pathCount)));
   (void)ok;
   return &inserted->second;
 }
 
+void DrawEntryForScope(RenderContext& ctx, const RenderEntry& entry, const ShapeItem& item,
+                       const Path& compound, double scopeOpacity) {
+  if (scopeOpacity < 1.0) {
+    ctx.renderer.pushIsolatedLayer(scopeOpacity, svg::MixBlendMode::Normal);
+  }
+  if (entry.kind == RenderEntry::Kind::Fill) {
+    DrawFill(ctx, compound, std::get<ShapeFill>(item));
+  } else {
+    DrawStroke(ctx, compound, std::get<ShapeStroke>(item));
+  }
+  if (scopeOpacity < 1.0) {
+    ctx.renderer.popIsolatedLayer();
+  }
+}
+
 void EmitRenderEntries(RenderContext& ctx, const std::vector<ShapeItem>& items,
-                       const std::vector<Path>& collectedPaths,
+                       const std::vector<CollectedScope>& scopes,
                        const std::vector<RenderEntry>& entries) {
-  std::unordered_map<std::size_t, Path> compoundCache;
+  std::unordered_map<std::uint64_t, Path> compoundCache;
   // SPEC: Lottie Animation Format (Shapes): items render back-to-front (index 0 is frontmost).
   for (auto it = entries.rbegin(); it != entries.rend() && !ctx.limitHit; ++it) {
     const ShapeItem& item = items[it->itemIndex];
@@ -512,39 +569,40 @@ void EmitRenderEntries(RenderContext& ctx, const std::vector<ShapeItem>& items,
       RenderShapeGroup(ctx, *std::get<std::unique_ptr<ShapeGroup>>(item));
       continue;
     }
-    const Path* compound = GetOrBuildCompound(ctx, collectedPaths, it->pathCount, compoundCache);
-    if (compound == nullptr) {
-      continue;
-    }
-    if (it->kind == RenderEntry::Kind::Fill) {
-      DrawFill(ctx, *compound, std::get<ShapeFill>(item));
-    } else {
-      DrawStroke(ctx, *compound, std::get<ShapeStroke>(item));
+    for (std::size_t s = 0; s < it->scopeCount && !ctx.limitHit; ++s) {
+      const std::size_t count =
+          (s + 1u == it->scopeCount) ? it->lastScopePathCount : scopes[s].paths.size();
+      const Path* compound = GetOrBuildCompound(ctx, scopes[s].paths, s, count, compoundCache);
+      if (compound != nullptr) {
+        DrawEntryForScope(ctx, *it, item, *compound, scopes[s].opacity);
+      }
     }
   }
 }
 
 void RenderShapeItems(RenderContext& ctx, const std::vector<ShapeItem>& items) {
   // SPEC: Lottie Animation Format (Shapes): paints apply to preceding shapes including subgroups.
-  std::vector<Path> collectedPaths;
+  std::vector<CollectedScope> scopes;
   std::vector<RenderEntry> entries;
+  std::size_t nextScopeId = 0;
   const Transform2d identity;
   for (std::size_t i = 0; i < items.size() && !ctx.limitHit; ++i) {
     const ShapeItem& item = items[i];
-    if (TryCollectGeometry(item, ctx.maxVerticesPerShape, identity, collectedPaths)) {
+    if (TryCollectGeometry(ctx, item, identity, 1.0, 0u, scopes)) {
       continue;
     }
+    const std::size_t lastCount = scopes.empty() ? 0u : scopes.back().paths.size();
     if (std::holds_alternative<ShapeFill>(item)) {
-      entries.push_back(RenderEntry{RenderEntry::Kind::Fill, i, collectedPaths.size()});
+      entries.push_back(RenderEntry{RenderEntry::Kind::Fill, i, scopes.size(), lastCount});
     } else if (std::holds_alternative<ShapeStroke>(item)) {
-      entries.push_back(RenderEntry{RenderEntry::Kind::Stroke, i, collectedPaths.size()});
+      entries.push_back(RenderEntry{RenderEntry::Kind::Stroke, i, scopes.size(), lastCount});
     } else if (const auto* groupPtr = std::get_if<std::unique_ptr<ShapeGroup>>(&item);
                groupPtr != nullptr && *groupPtr != nullptr) {
-      entries.push_back(RenderEntry{RenderEntry::Kind::Group, i, 0u});
-      CollectGroupGeometry(ctx, **groupPtr, identity, collectedPaths);
+      entries.push_back(RenderEntry{RenderEntry::Kind::Group, i, 0u, 0u});
+      CollectGroupGeometry(ctx, **groupPtr, identity, 1.0, 0u, nextScopeId, scopes);
     }
   }
-  EmitRenderEntries(ctx, items, collectedPaths, entries);
+  EmitRenderEntries(ctx, items, scopes, entries);
 }
 
 Transform2d ComputeCompFromLayerTransform(const AnimationData& data, const Layer& layer) {

@@ -489,6 +489,29 @@ bool IsMatchingManifestId(const JsonValue& item, std::string_view requestedId,
   return true;
 }
 
+std::optional<std::string> ExtractInitialAnimationId(const JsonValue* root,
+                                                     std::size_t maxPathBytes) {
+  const JsonValue* initial = root != nullptr ? root->find("initial") : nullptr;
+  const JsonValue* anim = initial != nullptr ? initial->find("animation") : nullptr;
+  const std::string* idStr = anim != nullptr ? anim->asString() : nullptr;
+  if (idStr == nullptr || !IsSafeEntryPath(*idStr, maxPathBytes) ||
+      idStr->find('/') != std::string::npos) {
+    return std::nullopt;
+  }
+  return *idStr;
+}
+
+std::optional<std::string> FindMatchingId(const JsonValue::Array& list,
+                                          std::string_view requestedId, std::size_t maxPathBytes) {
+  std::string matchedId;
+  for (const JsonValue& item : list) {
+    if (IsMatchingManifestId(item, requestedId, maxPathBytes, matchedId)) {
+      return matchedId;
+    }
+  }
+  return std::nullopt;
+}
+
 std::optional<std::string> SelectAnimationIdFromManifest(
     std::span<const std::uint8_t> manifestBytes, std::string_view requestedId,
     const DotLottieLimits& limits) {
@@ -506,13 +529,17 @@ std::optional<std::string> SelectAnimationIdFromManifest(
   if (list == nullptr) {
     return std::nullopt;
   }
-  std::string matchedId;
-  for (const JsonValue& item : *list) {
-    if (IsMatchingManifestId(item, requestedId, limits.maxPathBytes, matchedId)) {
-      return matchedId;
+  if (!requestedId.empty()) {
+    return FindMatchingId(*list, requestedId, limits.maxPathBytes);
+  }
+  // SPEC: dotLottie v2 manifest `initial.animation` selects the default animation when present.
+  if (const std::optional<std::string> initialId =
+          ExtractInitialAnimationId(root, limits.maxPathBytes)) {
+    if (auto matched = FindMatchingId(*list, *initialId, limits.maxPathBytes)) {
+      return matched;
     }
   }
-  return std::nullopt;
+  return FindMatchingId(*list, {}, limits.maxPathBytes);
 }
 
 }  // namespace

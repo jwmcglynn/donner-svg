@@ -2,6 +2,8 @@
 #include <gtest/gtest.h>
 #include <zlib.h>
 
+#include <array>
+#include <cmath>
 #include <cstdint>
 #include <limits>
 #include <memory>
@@ -388,31 +390,59 @@ TEST(LottieTest, AppliesEnclosingPaintsToChildGroupsSkipsHiddenAndRetainsFinalFr
           {"ty":"rc","hd":true,"p":{"a":0,"k":[48,48]},"s":{"a":0,"k":[20,20]}},
           {"ty":"tr","a":{"a":0,"k":[0,0]},"p":{"a":0,"k":[0,0]},"s":{"a":0,"k":[100,100]},"r":{"a":0,"k":0},"o":{"a":0,"k":100}}
         ]},
+        {"ty":"gr","it":[
+          {"ty":"rc","p":{"a":0,"k":[48,16]},"s":{"a":0,"k":[20,20]}},
+          {"ty":"tr","a":{"a":0,"k":[0,0]},"p":{"a":0,"k":[0,0]},"s":{"a":0,"k":[100,100]},"r":{"a":0,"k":0},"o":{"a":0,"k":0}}
+        ]},
+        {"ty":"gr","it":[
+          {"ty":"rc","p":{"a":0,"k":[16,48]},"s":{"a":0,"k":[20,20]}},
+          {"ty":"tr","a":{"a":0,"k":[0,0]},"p":{"a":0,"k":[0,0]},"s":{"a":0,"k":[100,100]},"r":{"a":0,"k":0},"o":{"a":0,"k":50}}
+        ]},
         {"ty":"fl","c":{"a":0,"k":[1,0,0,1]},"o":{"a":0,"k":100}}
       ]
     }]
   })";
+  const Box2d target = Box2d::WithSize(Vector2d(64.0, 64.0));
+  const svg::RenderViewport viewport{.size = Vector2d(64.0, 64.0), .devicePixelRatio = 1.0};
   Player player(RequireAnimation(kGroupPaintAndHidden));
   player.setLoop(false);
   player.setTimeSeconds(1.0);
   EXPECT_TRUE(player.isFinishedAt(1.0));
 
-  std::unique_ptr<svg::RendererInterface> renderer = svg::CreateActiveRendererInstance();
-  ASSERT_THAT(renderer, NotNull());
-  static_cast<void>(renderer->consumeReadbackStats());
-  renderer->beginFrame({.size = Vector2d(64.0, 64.0), .devicePixelRatio = 1.0});
-  EXPECT_TRUE(player.render(*renderer, Box2d::WithSize(Vector2d(64.0, 64.0))));
-  renderer->endFrame();
-  EXPECT_EQ(renderer->consumeReadbackStats().count, 0);
-  const svg::RendererBitmap bmp = svg::SnapshotActiveFrame(*renderer);
-  static_cast<void>(renderer->consumeReadbackStats());
-  const std::size_t insideIdx = (16u * 64u + 16u) * 4u;
-  const std::size_t hiddenIdx = (48u * 64u + 48u) * 4u;
-  EXPECT_GT(bmp.pixels[insideIdx], 220);
-  EXPECT_EQ(bmp.pixels[hiddenIdx + 3u], 0);
+  std::unique_ptr<svg::RendererInterface> lottieRenderer = svg::CreateActiveRendererInstance();
+  ASSERT_THAT(lottieRenderer, NotNull());
+  static_cast<void>(lottieRenderer->consumeReadbackStats());
+  lottieRenderer->beginFrame(viewport);
+  EXPECT_TRUE(player.render(*lottieRenderer, target));
+  lottieRenderer->endFrame();
+  EXPECT_EQ(lottieRenderer->consumeReadbackStats().count, 0);
+  const svg::RendererBitmap actual = svg::SnapshotActiveFrame(*lottieRenderer);
+  static_cast<void>(lottieRenderer->consumeReadbackStats());
+
+  std::unique_ptr<svg::RendererInterface> oracleRenderer = svg::CreateActiveRendererInstance();
+  ASSERT_THAT(oracleRenderer, NotNull());
+  oracleRenderer->beginFrame(viewport);
+  svg::PaintParams solidRed;
+  solidRed.viewBox = target;
+  solidRed.fill = svg::PaintServer::Solid(css::Color(css::RGBA(255, 0, 0, 255)));
+  oracleRenderer->setPaint(solidRed);
+  oracleRenderer->drawRect(Box2d(Vector2d(6.0, 6.0), Vector2d(26.0, 26.0)), svg::StrokeParams{});
+  oracleRenderer->pushIsolatedLayer(0.5, svg::MixBlendMode::Normal);
+  oracleRenderer->setPaint(solidRed);
+  oracleRenderer->drawRect(Box2d(Vector2d(6.0, 38.0), Vector2d(26.0, 58.0)), svg::StrokeParams{});
+  oracleRenderer->popIsolatedLayer();
+  oracleRenderer->endFrame();
+  const svg::RendererBitmap expected = svg::SnapshotActiveFrame(*oracleRenderer);
+  static_cast<void>(oracleRenderer->consumeReadbackStats());
+
+  editor::tests::CompareBitmapToBitmap(actual, expected, "lottie_group_paint_hidden_opacity_final",
+                                       editor::tests::PixelmatchIdentityParams());
 }
 
 TEST(LottieTest, HonorsOppositeShapeDirectionAndPolystarRoundness) {
+  const Box2d target = Box2d::WithSize(Vector2d(64.0, 64.0));
+  const svg::RenderViewport viewport{.size = Vector2d(64.0, 64.0), .devicePixelRatio = 1.0};
+
   constexpr std::string_view kNonZeroHole = R"({
     "v":"5.7.0","fr":30,"ip":0,"op":30,"w":64,"h":64,
     "layers":[{
@@ -425,20 +455,36 @@ TEST(LottieTest, HonorsOppositeShapeDirectionAndPolystarRoundness) {
       ]
     }]
   })";
-  std::unique_ptr<svg::RendererInterface> renderer = svg::CreateActiveRendererInstance();
-  ASSERT_THAT(renderer, NotNull());
-  static_cast<void>(renderer->consumeReadbackStats());
-  renderer->beginFrame({.size = Vector2d(64.0, 64.0), .devicePixelRatio = 1.0});
-  EXPECT_TRUE(Player(RequireAnimation(kNonZeroHole))
-                  .render(*renderer, Box2d::WithSize(Vector2d(64.0, 64.0))));
-  renderer->endFrame();
-  EXPECT_EQ(renderer->consumeReadbackStats().count, 0);
-  const svg::RendererBitmap holeBmp = svg::SnapshotActiveFrame(*renderer);
-  static_cast<void>(renderer->consumeReadbackStats());
-  const std::size_t ringIdx = (12u * 64u + 32u) * 4u;
-  const std::size_t holeIdx = (32u * 64u + 32u) * 4u;
-  EXPECT_GT(holeBmp.pixels[ringIdx + 1u], 220);
-  EXPECT_EQ(holeBmp.pixels[holeIdx + 3u], 0);
+  std::unique_ptr<svg::RendererInterface> lottieRenderer = svg::CreateActiveRendererInstance();
+  ASSERT_THAT(lottieRenderer, NotNull());
+  static_cast<void>(lottieRenderer->consumeReadbackStats());
+  lottieRenderer->beginFrame(viewport);
+  EXPECT_TRUE(Player(RequireAnimation(kNonZeroHole)).render(*lottieRenderer, target));
+  lottieRenderer->endFrame();
+  EXPECT_EQ(lottieRenderer->consumeReadbackStats().count, 0);
+  const svg::RendererBitmap holeActual = svg::SnapshotActiveFrame(*lottieRenderer);
+  static_cast<void>(lottieRenderer->consumeReadbackStats());
+
+  std::unique_ptr<svg::RendererInterface> oracleRenderer = svg::CreateActiveRendererInstance();
+  ASSERT_THAT(oracleRenderer, NotNull());
+  oracleRenderer->beginFrame(viewport);
+  svg::PaintParams greenPaint;
+  greenPaint.viewBox = target;
+  greenPaint.fill = svg::PaintServer::Solid(css::Color(css::RGBA(0, 255, 0, 255)));
+  oracleRenderer->setPaint(greenPaint);
+  const Path innerReversed =
+      PathBuilder().addRect(Box2d(Vector2d(20.0, 20.0), Vector2d(44.0, 44.0))).build().reversed();
+  const Path holePath = PathBuilder()
+                            .addRect(Box2d(Vector2d(8.0, 8.0), Vector2d(56.0, 56.0)))
+                            .addPath(innerReversed)
+                            .build();
+  svg::PathShape holeShape{.path = &holePath, .fillRule = FillRule::NonZero};
+  oracleRenderer->drawPath(holeShape, svg::StrokeParams{});
+  oracleRenderer->endFrame();
+  const svg::RendererBitmap holeExpected = svg::SnapshotActiveFrame(*oracleRenderer);
+  static_cast<void>(oracleRenderer->consumeReadbackStats());
+  editor::tests::CompareBitmapToBitmap(holeActual, holeExpected, "lottie_nonzero_direction_hole",
+                                       editor::tests::PixelmatchIdentityParams());
 
   constexpr std::string_view kRoundedStar = R"({
     "v":"5.7.0","fr":30,"ip":0,"op":30,"w":64,"h":64,
@@ -451,30 +497,46 @@ TEST(LottieTest, HonorsOppositeShapeDirectionAndPolystarRoundness) {
       ]
     }]
   })";
-  constexpr std::string_view kSharpStar = R"({
-    "v":"5.7.0","fr":30,"ip":0,"op":30,"w":64,"h":64,
-    "layers":[{
-      "ind":1,"ty":4,"ip":0,"op":30,"st":0,
-      "ks":{"a":{"a":0,"k":[0,0]},"p":{"a":0,"k":[32,32]},"s":{"a":0,"k":[100,100]},"r":{"a":0,"k":0},"o":{"a":0,"k":100}},
-      "shapes":[
-        {"ty":"sr","sy":1,"pt":{"a":0,"k":5},"p":{"a":0,"k":[0,0]},"ir":{"a":0,"k":10},"or":{"a":0,"k":24}},
-        {"ty":"fl","c":{"a":0,"k":[1,0,0,1]},"o":{"a":0,"k":100}}
-      ]
-    }]
-  })";
-  renderer->beginFrame({.size = Vector2d(64.0, 64.0), .devicePixelRatio = 1.0});
-  EXPECT_TRUE(Player(RequireAnimation(kRoundedStar))
-                  .render(*renderer, Box2d::WithSize(Vector2d(64.0, 64.0))));
-  renderer->endFrame();
-  const svg::RendererBitmap roundedBmp = svg::SnapshotActiveFrame(*renderer);
-  static_cast<void>(renderer->consumeReadbackStats());
-  renderer->beginFrame({.size = Vector2d(64.0, 64.0), .devicePixelRatio = 1.0});
-  EXPECT_TRUE(Player(RequireAnimation(kSharpStar))
-                  .render(*renderer, Box2d::WithSize(Vector2d(64.0, 64.0))));
-  renderer->endFrame();
-  const svg::RendererBitmap sharpBmp = svg::SnapshotActiveFrame(*renderer);
-  static_cast<void>(renderer->consumeReadbackStats());
-  EXPECT_NE(roundedBmp.pixels, sharpBmp.pixels);
+  lottieRenderer->beginFrame(viewport);
+  EXPECT_TRUE(Player(RequireAnimation(kRoundedStar)).render(*lottieRenderer, target));
+  lottieRenderer->endFrame();
+  EXPECT_EQ(lottieRenderer->consumeReadbackStats().count, 0);
+  const svg::RendererBitmap starActual = svg::SnapshotActiveFrame(*lottieRenderer);
+  static_cast<void>(lottieRenderer->consumeReadbackStats());
+
+  constexpr double kPi = 3.14159265358979323846;
+  constexpr std::size_t kVertices = 10u;
+  std::array<Vector2d, kVertices> pts{};
+  std::array<Vector2d, kVertices> tans{};
+  std::array<double, kVertices> lens{};
+  for (std::size_t i = 0; i < kVertices; ++i) {
+    const double a = -kPi * 0.5 + (2.0 * kPi * static_cast<double>(i)) / 10.0;
+    const double r = (i % 2u == 1u) ? 10.0 : 24.0;
+    pts[i] = Vector2d(32.0 + std::cos(a) * r, 32.0 + std::sin(a) * r);
+    tans[i] = Vector2d(-std::sin(a), std::cos(a));
+    lens[i] = (2.0 * kPi * r * 0.5 * 0.47829039) / 10.0;
+  }
+  PathBuilder starBuilder;
+  starBuilder.moveTo(pts[0]);
+  for (std::size_t i = 1; i <= kVertices; ++i) {
+    const std::size_t p = i - 1u;
+    const std::size_t c = i % kVertices;
+    starBuilder.curveTo(pts[p] + tans[p] * lens[p], pts[c] - tans[c] * lens[c], pts[c]);
+  }
+  starBuilder.closePath();
+  const Path starPath = starBuilder.build();
+  oracleRenderer->beginFrame(viewport);
+  svg::PaintParams redPaint;
+  redPaint.viewBox = target;
+  redPaint.fill = svg::PaintServer::Solid(css::Color(css::RGBA(255, 0, 0, 255)));
+  oracleRenderer->setPaint(redPaint);
+  svg::PathShape starShape{.path = &starPath};
+  oracleRenderer->drawPath(starShape, svg::StrokeParams{});
+  oracleRenderer->endFrame();
+  const svg::RendererBitmap starExpected = svg::SnapshotActiveFrame(*oracleRenderer);
+  static_cast<void>(oracleRenderer->consumeReadbackStats());
+  editor::tests::CompareBitmapToBitmap(starActual, starExpected, "lottie_rounded_polystar",
+                                       editor::tests::PixelmatchIdentityParams());
 }
 
 }  // namespace

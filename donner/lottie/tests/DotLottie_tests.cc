@@ -247,5 +247,23 @@ TEST(DotLottieTest, RejectsEncryptedMissingManifestAndLimits) {
                        DotLottieError::Code::TotalSizeExceeded, {}, totalLimit);
 }
 
+TEST(DotLottieTest, HonorsManifestInitialAnimationWhenNoIdRequested) {
+  const std::vector<std::uint8_t> archive = BuildZip({
+      {.path = "manifest.json",
+       .data =
+           R"({"version":"2","initial":{"animation":"second"},"animations":[{"id":"first"},{"id":"second"}]})"},
+      {.path = "animations/first.json", .data = R"({"nm":"first"})"},
+      {.path = "animations/second.json", .data = R"({"nm":"second"})"},
+  });
+
+  const auto defaultResult = ExtractDotLottieAnimation(archive);
+  ASSERT_TRUE(std::holds_alternative<DotLottieContent>(defaultResult));
+  EXPECT_EQ(std::get<DotLottieContent>(defaultResult).animationId, "second");
+
+  const auto explicitResult = ExtractDotLottieAnimation(archive, "first");
+  ASSERT_TRUE(std::holds_alternative<DotLottieContent>(explicitResult));
+  EXPECT_EQ(std::get<DotLottieContent>(explicitResult).animationId, "first");
+}
+
 }  // namespace
 }  // namespace donner::lottie
