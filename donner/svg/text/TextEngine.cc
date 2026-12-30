@@ -5413,11 +5413,14 @@ double ResolveLineHeightFromRuns(
 }
 
 /// Collect per-line first-line flags and participating run indices from \p flat.
+/// Forced line breaks only participate on otherwise empty lines so a break starting a new span or
+/// ending `::first-line` does not inflate the preceding line.
 void CollectLineMetadata(const std::vector<WrappingGlyph>& flat, size_t numLines, size_t runCount,
                          std::vector<uint8_t>& isFirstLine,
                          std::vector<std::vector<size_t>>& lineRuns) {
   isFirstLine.assign(numLines, 0);
   lineRuns.assign(numLines, {});
+  std::vector<std::vector<size_t>> breakLineRuns(numLines);
   for (const auto& item : flat) {
     if (item.line >= numLines) {
       continue;
@@ -5426,7 +5429,16 @@ void CollectLineMetadata(const std::vector<WrappingGlyph>& flat, size_t numLines
       isFirstLine[item.line] = 1;
     }
     if (item.run < runCount) {
-      lineRuns[item.line].push_back(item.run);
+      if (item.isBreak()) {
+        breakLineRuns[item.line].push_back(item.run);
+      } else {
+        lineRuns[item.line].push_back(item.run);
+      }
+    }
+  }
+  for (size_t line = 0; line < numLines; ++line) {
+    if (lineRuns[line].empty()) {
+      lineRuns[line] = std::move(breakLineRuns[line]);
     }
   }
 }
