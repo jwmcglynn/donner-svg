@@ -28,11 +28,7 @@ double SVGGeometryElement::computedPathLength() const {
   ParseWarningSink disabledSink = ParseWarningSink::Disabled();
   std::ignore = components::StyleSystem().computeStyle(handle_, disabledSink);
   if (const components::ComputedPathComponent* path =
-          components::ShapeSystem().createComputedPathIfShape(
-              handle_,
-              components::LayoutSystem::resolveFontMetrics(*handle_.registry(), handle_.entity(),
-                                                           Box2d()),
-              disabledSink)) {
+          components::ShapeSystem().createComputedPathIfShape(handle_, disabledSink)) {
     return path->spline.pathLength();
   } else {
     return 0.0;
@@ -68,11 +64,7 @@ std::optional<Path> SVGGeometryElement::computedSpline() const {
   ParseWarningSink disabledSink = ParseWarningSink::Disabled();
   std::ignore = components::StyleSystem().computeStyle(handle_, disabledSink);
   if (const components::ComputedPathComponent* computedPath =
-          components::ShapeSystem().createComputedPathIfShape(
-              handle_,
-              components::LayoutSystem::resolveFontMetrics(*handle_.registry(), handle_.entity(),
-                                                           Box2d()),
-              disabledSink)) {
+          components::ShapeSystem().createComputedPathIfShape(handle_, disabledSink)) {
     return computedPath->spline;
   } else {
     return std::nullopt;
@@ -107,9 +99,7 @@ GeometryQueryInputs PrepareGeometryQuery(EntityHandle handle) {
   ParseWarningSink disabledSink = ParseWarningSink::Disabled();
   std::ignore = components::StyleSystem().computeStyle(handle, disabledSink);
   GeometryQueryInputs inputs;
-  inputs.path = components::ShapeSystem().createComputedPathIfShape(
-      handle, components::LayoutSystem::resolveFontMetrics(registry, handle.entity(), Box2d()),
-      disabledSink);
+  inputs.path = components::ShapeSystem().createComputedPathIfShape(handle, disabledSink);
   if (const auto* style = handle.try_get<components::ComputedStyleComponent>()) {
     inputs.properties = style->properties();
   }
