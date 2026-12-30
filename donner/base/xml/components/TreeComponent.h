@@ -2,6 +2,7 @@
 /// @file
 
 #include <cassert>
+#include <optional>
 #include <string_view>
 
 #include "donner/base/EcsRegistry.h"
@@ -193,6 +194,17 @@ void ForAllChildrenRecursive(EntityHandle handle, const Func& func) {
     return true;
   });
 }
+
+/**
+ * Count the steps from \p node up to \p ancestor. Takes time that grows with the depth of \p node.
+ *
+ * @param registry Entity registry.
+ * @param node Node to start at. It and all its ancestors must have a \ref TreeComponent.
+ * @param ancestor Node to look for.
+ * @return 0 if both are the same node, 1 if \p ancestor is the parent of \p node and so on, or
+ *   `std::nullopt` if \p node is not inside \p ancestor.
+ */
+std::optional<int> StepsUpToAncestor(const Registry& registry, Entity node, Entity ancestor);
 
 /**
  * Iterate over all direct children of the given entity and call the given functor for each child.

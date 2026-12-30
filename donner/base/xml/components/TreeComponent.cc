@@ -154,6 +154,18 @@ void TreeComponent::remove(Registry& registry) {
   }
 }
 
+std::optional<int> StepsUpToAncestor(const Registry& registry, Entity node, Entity ancestor) {
+  const auto* trees = registry.storage<TreeComponent>();
+  int steps = 0;
+  for (Entity current = node; current != entt::null; current = trees->get(current).parent()) {
+    if (current == ancestor) {
+      return steps;
+    }
+    ++steps;
+  }
+  return std::nullopt;
+}
+
 }  // namespace donner::components
 
 DONNER_INSTANTIATE_ECS_STORAGE(::donner::components::TreeComponent)
