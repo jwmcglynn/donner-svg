@@ -103,6 +103,11 @@ inline constexpr std::uint64_t kMaximumFilterWorkUnits = 256ULL * 1024 * 1024;
 /// that bounded workload while rejecting a fourth full-envelope blur and large repeated graphs.
 inline constexpr std::uint64_t kMaximumFilterFrameWorkUnits = 512ULL * 1024 * 1024;
 
+/// Maximum pixel operations in one rendered frame on pixels that a filter function reads outside
+/// the surface. They do not count against \ref kMaximumFilterFrameWorkUnits, so content at an edge
+/// leaves as much for the rest of the frame as content in the middle.
+inline constexpr std::uint64_t kMaximumFilterMarginWorkUnits = kMaximumFilterFrameWorkUnits / 4;
+
 /// Maximum estimated bytes retained by filter intermediates during one execution.
 ///
 /// This keeps ordinary production-sized filters available while preventing one graph from
@@ -735,6 +740,11 @@ struct FilterGraph {
 
   /// The filter region in user-space coordinates.
   std::optional<Box2d> filterRegion;
+
+  /// Bounds of the input of a filter without a \ref filterRegion, such as a CSS filter function, in
+  /// user-space coordinates. They are infinite if they are unknown. Without a value, the input is
+  /// only what lies on the surface. Set by the renderer driver.
+  std::optional<Box2d> contentBounds;
 
   /// Referencing SVG viewport in user coordinates, independent of filter raster allocation.
   std::optional<Box2d> primitiveViewport;
@@ -1466,6 +1476,8 @@ public:
     std::uint64_t gpuBytes = 0;
     /// Forecast surface count of a GPU reservation.
     std::size_t gpuSurfaces = 0;
+    /// Surface share of the layer around this one, which \ref release restores.
+    double outerSurfaceShare = 1.0;
   };
 
   /// Reset all per-frame accounting.
@@ -1476,6 +1488,8 @@ public:
     priorRefusalReason_ = RejectionReason::None;
     memoryRefusalLatched_ = false;
     workUnits_ = 0;
+    marginWorkUnits_ = 0;
+    surfaceShare_ = 1.0;
     intermediateBytes_ = 0;
     reservedGpuSurfaces_ = 0;
     persistentGpuBytes_ = 0;
@@ -1525,6 +1539,12 @@ public:
    * closed, as does reaching \ref kMaximumExecutions admitted and refused attempts together. CPU
    * capture bytes are released at pop; GPU capture and intermediate textures remain charged until
    * frame reset because command buffers retain them.
+   *
+   * \p surfaceShare is the part of the raster that is as large as the surface under the layer. The
+   * work on the rest counts against \ref kMaximumFilterMarginWorkUnits, and the graph is refused
+   * if that is used up. The same share applies to the layers inside this one until it is released,
+   * since they open on its raster. They are not refused for it: what does not fit counts as
+   * ordinary work.
    */
   std::optional<Reservation> reserve(const FilterGraph& graph, std::uint64_t pixelCount,
                                      FilterMemoryModel memoryModel, std::uint64_t captureBytes,
@@ -1532,13 +1552,14 @@ public:
                                      std::uint64_t memoryPixels = UINT64_MAX,
                                      std::uint64_t executions = 1, std::size_t gpuSurfaces = 0,
                                      std::optional<Vector2d> pixelScale = std::nullopt,
-                                     std::optional<Vector2i> workDimensions = std::nullopt) {
+                                     std::optional<Vector2i> workDimensions = std::nullopt,
+                                     double surfaceShare = 1.0) {
     if (rejected_) {
       return std::nullopt;
     }
     const Admission admission =
         evaluate(graph, pixelCount, memoryModel, captureBytes, retainedGpuBufferBytes, memoryPixels,
-                 executions, gpuSurfaces, pixelScale, workDimensions);
+                 executions, gpuSurfaces, pixelScale, workDimensions, surfaceShare);
     if (admission.failure != RejectionReason::None) {
       refuse(admission.failure);
       return std::nullopt;
@@ -1546,6 +1567,8 @@ public:
 
     ++executions_;
     workUnits_ += admission.workUnits;
+    marginWorkUnits_ += admission.marginWorkUnits;
+    const double outerSurfaceShare = std::exchange(surfaceShare_, surfaceShare_ * surfaceShare);
     captureBytesReserved_ += captureBytes;
     if (memoryModel == FilterMemoryModel::GpuAllNodes) {
       persistentGpuBytes_ = admission.persistentBytes;
@@ -1555,10 +1578,10 @@ public:
       ++activeGpuReservations_;
       activeGpuBytes_ += gpuBytes;
       activeGpuSurfaces_ += gpuSurfaces;
-      return Reservation{captureBytes, memoryModel, true, gpuBytes, gpuSurfaces};
+      return Reservation{captureBytes, memoryModel, true, gpuBytes, gpuSurfaces, outerSurfaceShare};
     }
     liveCpuCaptureBytes_ += captureBytes;
-    return Reservation{captureBytes, memoryModel, true};
+    return Reservation{captureBytes, memoryModel, true, 0, 0, outerSurfaceShare};
   }
 
   /// Whether \ref reserve would succeed with the same arguments, without reserving anything or
@@ -1569,10 +1592,11 @@ public:
                                 std::uint64_t memoryPixels = UINT64_MAX,
                                 std::uint64_t executions = 1, std::size_t gpuSurfaces = 0,
                                 std::optional<Vector2d> pixelScale = std::nullopt,
-                                std::optional<Vector2i> workDimensions = std::nullopt) const {
+                                std::optional<Vector2i> workDimensions = std::nullopt,
+                                double surfaceShare = 1.0) const {
     return !rejected_ &&
            evaluate(graph, pixelCount, memoryModel, captureBytes, retainedGpuBufferBytes,
-                    memoryPixels, executions, gpuSurfaces, pixelScale, workDimensions)
+                    memoryPixels, executions, gpuSurfaces, pixelScale, workDimensions, surfaceShare)
                    .failure == RejectionReason::None;
   }
 
@@ -1584,12 +1608,12 @@ public:
       std::uint64_t captureBytes, std::uint64_t retainedGpuBufferBytes = 0,
       std::uint64_t memoryPixels = UINT64_MAX, std::uint64_t executions = 1,
       std::size_t gpuSurfaces = 0, std::optional<Vector2d> pixelScale = std::nullopt,
-      std::optional<Vector2i> workDimensions = std::nullopt) const {
+      std::optional<Vector2i> workDimensions = std::nullopt, double surfaceShare = 1.0) const {
     if (rejected_) {
       return rejectionReason_;
     }
     return evaluate(graph, pixelCount, memoryModel, captureBytes, retainedGpuBufferBytes,
-                    memoryPixels, executions, gpuSurfaces, pixelScale, workDimensions)
+                    memoryPixels, executions, gpuSurfaces, pixelScale, workDimensions, surfaceShare)
         .failure;
   }
 
@@ -1605,6 +1629,7 @@ public:
       activeGpuBytes_ -= reservation.gpuBytes;
       activeGpuSurfaces_ -= reservation.gpuSurfaces;
     }
+    surfaceShare_ = reservation.outerSurfaceShare;
     reservation.active = false;
   }
 
@@ -1652,6 +1677,8 @@ public:
   [[nodiscard]] RejectionReason lastRefusalReason() const { return lastRefusalReason_; }
   /// Estimated pixel-work units admitted during the current frame.
   [[nodiscard]] std::uint64_t workUnits() const { return workUnits_; }
+  /// Estimated pixel-work units admitted during the current frame for pixels outside the surface.
+  [[nodiscard]] std::uint64_t marginWorkUnits() const { return marginWorkUnits_; }
   /// Total intermediate, persistent GPU, and live CPU capture bytes accounted for this frame.
   [[nodiscard]] std::uint64_t retainedBytes() const {
     return intermediateBytes_ + persistentGpuBytes_ + liveCpuCaptureBytes_;
@@ -1704,7 +1731,8 @@ private:
   /// Outcome of checking one reservation against the frame's remaining capacity.
   struct Admission {
     RejectionReason failure = RejectionReason::None;  ///< First limit the reservation exceeds.
-    std::uint64_t workUnits = 0;                      ///< Estimated pixel work of the graph.
+    std::uint64_t workUnits = 0;          ///< Estimated pixel work of the graph on the surface.
+    std::uint64_t marginWorkUnits = 0;    ///< Estimated pixel work of the graph outside it.
     std::uint64_t intermediateBytes = 0;  ///< Estimated intermediate bytes of the graph.
     std::uint64_t persistentBytes = 0;    ///< Persistent GPU bytes after the reservation.
   };
@@ -1714,13 +1742,17 @@ private:
                      FilterMemoryModel memoryModel, std::uint64_t captureBytes,
                      std::uint64_t retainedGpuBufferBytes, std::uint64_t memoryPixels,
                      std::uint64_t executions, std::size_t gpuSurfaces,
-                     std::optional<Vector2d> pixelScale,
-                     std::optional<Vector2i> workDimensions) const {
+                     std::optional<Vector2d> pixelScale, std::optional<Vector2i> workDimensions,
+                     double surfaceShare) const {
     Admission admission;
     if (!FilterGraphExecutionCost(graph, pixelCount, memoryModel, admission.workUnits,
                                   admission.intermediateBytes, memoryPixels, executions, pixelScale,
                                   workDimensions)) {
       admission.failure = RejectionReason::InvalidGraph;
+      return admission;
+    }
+    if (!splitMarginWork(admission, surfaceShare)) {
+      admission.failure = RejectionReason::WorkLimit;
       return admission;
     }
     const bool gpu = memoryModel == FilterMemoryModel::GpuAllNodes;
@@ -1733,6 +1765,21 @@ private:
       admission.failure = frameLimitFailure(admission, retainedBeforeExecution, captureBytes);
     }
     return admission;
+  }
+
+  /// Moves the work outside the surface to \ref Admission::marginWorkUnits. Returns whether it fits
+  /// for a layer that has such pixels of its own; for others, the rest stays ordinary work.
+  bool splitMarginWork(Admission& admission, double surfaceShare) const {
+    const auto surfaceWork = static_cast<std::uint64_t>(
+        std::llround(static_cast<double>(admission.workUnits) * surfaceShare * surfaceShare_));
+    const std::uint64_t margin = admission.workUnits - std::min(surfaceWork, admission.workUnits);
+    const std::uint64_t available = kMaximumFilterMarginWorkUnits - marginWorkUnits_;
+    if (surfaceShare < 1.0 && margin > available) {
+      return false;
+    }
+    admission.marginWorkUnits = std::min(margin, available);
+    admission.workUnits -= admission.marginWorkUnits;
+    return true;
   }
 
   /// The GPU persistent-memory or surface-count limit a reservation exceeds, if any.
@@ -1772,6 +1819,9 @@ private:
   /// Whether the refusal that latched the frame was a memory refusal a chunk can withdraw.
   bool memoryRefusalLatched_ = false;
   std::uint64_t workUnits_ = 0;
+  std::uint64_t marginWorkUnits_ = 0;
+  /// Part of the pixels of the innermost open layer that it would have without any margin.
+  double surfaceShare_ = 1.0;
   std::uint64_t intermediateBytes_ = 0;
   std::uint64_t persistentGpuBytes_ = 0;
   std::size_t reservedGpuSurfaces_ = 0;

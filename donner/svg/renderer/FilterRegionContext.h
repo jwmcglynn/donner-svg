@@ -802,8 +802,10 @@ inline Vector2d FinishFilterReach(Vector2d reach) {
 /// produce output only over the raster, so a later blur or tile still needs the raster to extend
 /// past the viewport. Reaches add up, since chained primitives compound.
 /// @param graph Filter graph. @param deviceFromFilter Filter user space to raster pixels.
-inline FilterInputMargin ComputeFilterSamplingReach(const components::FilterGraph& graph,
-                                                    const Transform2d& deviceFromFilter) {
+/// @param nodeCount Measure only this many primitives from the start of the graph.
+inline FilterInputMargin ComputeFilterSamplingReach(
+    const components::FilterGraph& graph, const Transform2d& deviceFromFilter,
+    size_t nodeCount = std::numeric_limits<size_t>::max()) {
   const bool objectBounds = graph.primitiveUnits == PrimitiveUnits::ObjectBoundingBox &&
                             graph.elementBoundingBox.has_value();
   const double scaleX = FilterDeviceScaleX(deviceFromFilter);
@@ -812,7 +814,7 @@ inline FilterInputMargin ComputeFilterSamplingReach(const components::FilterGrap
       deviceFromFilter, Vector2d(scaleX, FilterDeviceScaleY(deviceFromFilter, scaleX)),
       localScale,       objectBounds ? graph.elementBoundingBox->size() : Vector2d(1.0, 1.0),
       objectBounds,     {}};
-  for (size_t index = 0; index < graph.nodes.size(); ++index) {
+  for (size_t index = 0; index < std::min(graph.nodes.size(), nodeCount); ++index) {
     if (std::holds_alternative<components::filter_primitive::Tile>(graph.nodes[index].primitive)) {
       builder.addTile(FilterFirstInputNode(graph, index));
       continue;
@@ -951,6 +953,17 @@ inline bool FilterGraphReadsRasterEdges(const components::FilterGraph& graph) {
   });
 }
 
+/// Rounds the extent of \p axis up to \p granularity if it is larger than \p viewport, within the
+/// surface dimension limit.
+inline FilterInputAxis RoundFilterInputAxis(FilterInputAxis axis, int viewport, int granularity) {
+  if (axis.extent > viewport && granularity > 1) {
+    const int rounded = (axis.extent + granularity - 1) / granularity * granularity;
+    axis.extent =
+        std::max(axis.extent, std::min(rounded, components::kMaximumFilterSurfaceDimension));
+  }
+  return axis;
+}
+
 /// Whether every coordinate of \p box is finite.
 inline bool IsFiniteBox(const Box2d& box) {
   return std::isfinite(box.topLeft.x) && std::isfinite(box.topLeft.y) &&
@@ -1021,6 +1034,72 @@ inline std::optional<FilterInputBuffer> PixelAlignedFilterRaster(
 }
 
 /**
+ * Lay out the input raster for a filter layer without a filter region, such as a CSS filter
+ * function. It is the viewport, and past each edge as much of \ref
+ * components::FilterGraph::contentBounds as the graph can move into view. Content that stays inside
+ * the viewport, or that cannot reach it, needs nothing more than the viewport. The viewport is also
+ * the layout if the larger raster is past the pixel limit.
+ *
+ * @param graph Filter graph. @param deviceFromFilter Filter user space to surface pixels.
+ * @param viewportWidth Surface width. @param viewportHeight Surface height.
+ * @param granularity Multiple that a larger raster rounds up to.
+ */
+inline FilterInputBuffer ComputeUnboundedFilterInputBuffer(const components::FilterGraph& graph,
+                                                           const Transform2d& deviceFromFilter,
+                                                           int viewportWidth, int viewportHeight,
+                                                           int granularity) {
+  const FilterInputBuffer viewport{viewportWidth, viewportHeight, 0, 0};
+  if (!graph.contentBounds || graph.nodes.empty() || graph.keepsViewportAlignedCapture ||
+      viewportWidth <= 0 || viewportHeight <= 0) {
+    return viewport;
+  }
+  const Vector2d reach = ComputeFilterInputMargin(graph, deviceFromFilter).pixels;
+  constexpr double kInfinity = std::numeric_limits<double>::infinity();
+  Box2d moved(Vector2d(-kInfinity, -kInfinity), Vector2d(kInfinity, kInfinity));
+  if (const Box2d content = deviceFromFilter.transformBox(*graph.contentBounds);
+      IsFiniteBox(content)) {
+    const Box2d output(content.topLeft - reach, content.bottomRight + reach);
+    if (content.isEmpty() ||
+        !IntersectFilterBoxes(output,
+                              Box2d(Vector2d::Zero(), Vector2d(viewportWidth, viewportHeight)))) {
+      return viewport;
+    }
+    // INVARIANT: A primitive can move content out of the viewport and the next one back into it, so
+    // the results of all primitives but the last must fit too.
+    const Vector2d before =
+        ComputeFilterSamplingReach(graph, deviceFromFilter, graph.nodes.size() - 1).pixels;
+    moved = Box2d(content.topLeft - before, content.bottomRight + before);
+  }
+  const FilterInputAxis x =
+      RoundFilterInputAxis(LayoutFilterInputAxis({moved.topLeft.x, moved.bottomRight.x}, reach.x,
+                                                 std::nullopt, viewportWidth),
+                           viewportWidth, granularity);
+  const FilterInputAxis y =
+      RoundFilterInputAxis(LayoutFilterInputAxis({moved.topLeft.y, moved.bottomRight.y}, reach.y,
+                                                 std::nullopt, viewportHeight),
+                           viewportHeight, granularity);
+  const std::uint64_t pixels =
+      static_cast<std::uint64_t>(x.extent) * static_cast<std::uint64_t>(y.extent);
+  return pixels > components::kMaximumFilterSurfacePixels
+             ? viewport
+             : FilterInputBuffer{x.extent, y.extent, x.before, y.before};
+}
+
+/// The part of the pixels of \p buffer that a filter without a region would have without its
+/// margin, or 1 for a filter with a region. The filter budget counts the margin on its own.
+/// @param filterRegion Filter region, if any. @param buffer Input raster.
+/// @param viewportWidth Surface width. @param viewportHeight Surface height.
+inline double FilterSurfaceShare(const std::optional<Box2d>& filterRegion,
+                                 const FilterInputBuffer& buffer, int viewportWidth,
+                                 int viewportHeight) {
+  if (filterRegion || !buffer.exceedsViewport(viewportWidth, viewportHeight)) {
+    return 1.0;
+  }
+  return static_cast<double>(viewportWidth) * viewportHeight /
+         (static_cast<double>(buffer.width) * buffer.height);
+}
+
+/**
  * Lay out the input raster for a filter layer over only the part of its filter region that can
  * affect what a \p viewportWidth by \p viewportHeight surface shows.
  *
@@ -1032,19 +1111,24 @@ inline std::optional<FilterInputBuffer> PixelAlignedFilterRaster(
  * reads the raster edge (\ref FilterGraphReadsRasterEdges). A region that shows nothing gets a
  * single-pixel raster.
  *
- * Graphs whose capture must stay aligned with the viewport (such as feTurbulence), a missing
- * region, and a layout past the surface limits use \ref ComputeFilterInputBuffer instead.
+ * Graphs whose capture must stay aligned with the viewport (such as feTurbulence) and a layout past
+ * the surface limits use \ref ComputeFilterInputBuffer instead, and a missing region uses \ref
+ * ComputeUnboundedFilterInputBuffer.
  */
 inline FilterInputBuffer ComputeRegionFilterInputBuffer(
     const components::FilterGraph& graph, const std::optional<Box2d>& filterRegion,
     const Transform2d& deviceFromFilter, int viewportWidth, int viewportHeight,
     int granularity = kFilterInputBufferGranularity) {
+  if (!filterRegion.has_value()) {
+    return ComputeUnboundedFilterInputBuffer(graph, deviceFromFilter, viewportWidth, viewportHeight,
+                                             granularity);
+  }
   const auto viewportLayout = [&] {
     return ComputeFilterInputBuffer(graph, filterRegion, deviceFromFilter, viewportWidth,
                                     viewportHeight);
   };
-  if (!filterRegion.has_value() || graph.keepsViewportAlignedCapture ||
-      components::FilterGraphHasTurbulence(graph) || viewportWidth <= 0 || viewportHeight <= 0) {
+  if (graph.keepsViewportAlignedCapture || components::FilterGraphHasTurbulence(graph) ||
+      viewportWidth <= 0 || viewportHeight <= 0) {
     return viewportLayout();
   }
   const Box2d region = deviceFromFilter.transformBox(*filterRegion);

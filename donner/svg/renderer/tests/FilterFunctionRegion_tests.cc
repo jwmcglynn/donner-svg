@@ -132,6 +132,8 @@ constexpr Scene kScenes[] = {
      R"svg(<g $F><rect x="40" y="40" width="16" height="16" fill="seagreen"/>
              <rect x="-20" y="8" width="16" height="16" fill="orange"/></g>)svg",
      "drop-shadow(24px 0 0 blue)", kShadowToTheRight},
+    {"TextOutside", R"svg(<text x="-22" y="40" font-size="24" fill="seagreen" $F>O</text>)svg",
+     "drop-shadow(24px 0 0 blue)", kShadowToTheRight},
     {"MarkerOutside",
      R"svg(<marker id="m" markerUnits="userSpaceOnUse" markerWidth="16" markerHeight="16">
              <rect width="16" height="16" fill="orange"/></marker>
@@ -170,6 +172,21 @@ TEST_P(FilterFunctionRegion, MatchesAFilterElementWithALargeRegion) {
   const RendererBitmap actual = Render(
       scene.content, "style=\"filter: " + std::string(scene.functions) + "\"", scene.viewBox);
   ExpectBitmapsIdentical(actual, expected, "filter_function_region_" + std::string(scene.name));
+}
+
+/// One element for each row of the canvas, all outside it, with their shadows inside.
+TEST(FilterFunctionRegionMany, EveryShadowFromOutsideIsDrawn) {
+  constexpr int kRows = 60;
+  std::string content;
+  std::string expectedContent;
+  for (int row = 0; row < kRows; ++row) {
+    const std::string position = "y=\"" + std::to_string(row) + "\" width=\"16\" height=\"1\"";
+    content += "<rect x=\"-20\" fill=\"seagreen\" " + position + " $F/>";
+    expectedContent += "<rect x=\"4\" fill=\"blue\" " + position + "/>";
+  }
+  const RendererBitmap expected = Render(expectedContent, "", {});
+  const RendererBitmap actual = Render(content, "style=\"filter: drop-shadow(24px 0 0 blue)\"", {});
+  ExpectBitmapsIdentical(actual, expected, "filter_function_region_many");
 }
 
 INSTANTIATE_TEST_SUITE_P(Scenes, FilterFunctionRegion, testing::ValuesIn(kScenes), SceneName);

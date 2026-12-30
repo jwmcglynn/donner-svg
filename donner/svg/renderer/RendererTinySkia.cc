@@ -2684,11 +2684,15 @@ std::optional<RendererTinySkia::FilterAdmission> RendererTinySkia::admitFilterLa
       /*granularity=*/1);
   std::optional<TinySkiaFilterPlan> plan =
       PlanTinySkiaFilter(filterGraph, filterRegion, deviceFromFilter, expanded, surfaceCount);
+  const auto surfaceShare = [&](const FilterInputBuffer& buffer) {
+    return FilterSurfaceShare(filterRegion, buffer, viewportWidth, viewportHeight);
+  };
   const auto fits = [&](const std::optional<TinySkiaFilterPlan>& candidate) {
     return candidate.has_value() &&
-           filterExecutionBudget_->canReserve(filterGraph, candidate->executionPixelCount,
-                                              components::FilterMemoryModel::CpuFloatNamedResults,
-                                              candidate->captureBytes);
+           filterExecutionBudget_->canReserve(
+               filterGraph, candidate->executionPixelCount,
+               components::FilterMemoryModel::CpuFloatNamedResults, candidate->captureBytes, 0,
+               UINT64_MAX, 1, 0, std::nullopt, std::nullopt, surfaceShare(candidate->buffer));
   };
   const bool largerThanViewport = static_cast<std::uint64_t>(std::max(expanded.width, 0)) *
                                       static_cast<std::uint64_t>(std::max(expanded.height, 0)) >
@@ -2705,7 +2709,8 @@ std::optional<RendererTinySkia::FilterAdmission> RendererTinySkia::admitFilterLa
 
   auto reservation = filterExecutionBudget_->reserve(
       filterGraph, plan->executionPixelCount, components::FilterMemoryModel::CpuFloatNamedResults,
-      plan->captureBytes);
+      plan->captureBytes, 0, UINT64_MAX, 1, 0, std::nullopt, std::nullopt,
+      surfaceShare(plan->buffer));
   if (!reservation.has_value()) {
     return std::nullopt;
   }

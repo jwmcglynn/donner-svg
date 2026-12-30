@@ -8,6 +8,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
+#include <initializer_list>
 #include <limits>
 #include <optional>
 #include <ostream>
@@ -3348,6 +3349,214 @@ TEST(FilterInputMarginTest, RegionBufferKeepsViewportLayoutsWhereRequired) {
       ComputeRegionFilterInputBuffer(SinglePrimitiveGraph(wrap), Box2d::FromXYWH(-50, 10, 100, 20),
                                      Transform2d(), 64, 64),
       FieldsAre(100, 20, 50, -10));
+}
+
+/// A chain of drop shadows without blur, one for each offset, as `drop-shadow()` functions make it.
+components::FilterGraph ShadowFunctions(std::initializer_list<Vector2d> offsets,
+                                        const std::optional<Box2d>& contentBounds) {
+  components::FilterGraph graph;
+  for (const Vector2d& offset : offsets) {
+    components::FilterNode node;
+    node.primitive = components::filter_primitive::DropShadow{
+        .dx = offset.x, .dy = offset.y, .stdDeviationX = 0.0, .stdDeviationY = 0.0};
+    graph.nodes.push_back(std::move(node));
+  }
+  graph.contentBounds = contentBounds;
+  return graph;
+}
+
+/// Bounds of content that nothing is known about.
+Box2d Everywhere() {
+  constexpr double kInfinity = std::numeric_limits<double>::infinity();
+  return Box2d(Vector2d(-kInfinity, -kInfinity), Vector2d(kInfinity, kInfinity));
+}
+
+/// Layout of a filter function on a 64 by 64 surface, without rounding.
+FilterInputBuffer FunctionLayout(const components::FilterGraph& graph,
+                                 const Transform2d& deviceFromFilter = Transform2d()) {
+  return ComputeRegionFilterInputBuffer(graph, std::nullopt, deviceFromFilter, 64, 64,
+                                        /*granularity=*/1);
+}
+
+TEST(FilterFunctionLayoutTest, ContentInsideTheSurfaceNeedsNoLargerRaster) {
+  const Box2d middle = Box2d::FromXYWH(24, 24, 16, 16);
+  EXPECT_THAT(FunctionLayout(ShadowFunctions({{24, 24}}, middle)),
+              testing::FieldsAre(64, 64, 0, 0));
+}
+
+TEST(FilterFunctionLayoutTest, RasterGrowsOnlyWhereContentComesIn) {
+  using testing::FieldsAre;
+  const auto layout = [](const Vector2d& offset, const Box2d& content) {
+    return FunctionLayout(ShadowFunctions({offset}, content));
+  };
+  EXPECT_THAT(layout({24, 0}, Box2d::FromXYWH(-20, 24, 16, 16)), FieldsAre(84, 64, 20, 0));
+  EXPECT_THAT(layout({-24, 0}, Box2d::FromXYWH(68, 24, 16, 16)), FieldsAre(84, 64, 0, 0));
+  EXPECT_THAT(layout({0, 24}, Box2d::FromXYWH(24, -20, 16, 16)), FieldsAre(64, 84, 0, 20));
+  EXPECT_THAT(layout({0, -24}, Box2d::FromXYWH(24, 68, 16, 16)), FieldsAre(64, 84, 0, 0));
+}
+
+TEST(FilterFunctionLayoutTest, RasterGrowsByTheReachAtMost) {
+  // The offset and a rounding pixel, although the content starts 200 pixels outside.
+  EXPECT_THAT(FunctionLayout(ShadowFunctions({{24, 0}}, Box2d::FromXYWH(-200, 24, 220, 16))),
+              testing::FieldsAre(89, 64, 25, 0));
+}
+
+TEST(FilterFunctionLayoutTest, UnknownContentGetsTheReachOnEverySide) {
+  EXPECT_THAT(FunctionLayout(ShadowFunctions({{24, 0}}, Everywhere())),
+              testing::FieldsAre(114, 66, 25, 1));
+}
+
+TEST(FilterFunctionLayoutTest, ContentThatCannotReachTheSurfaceNeedsNoLargerRaster) {
+  using testing::FieldsAre;
+  EXPECT_THAT(FunctionLayout(ShadowFunctions({{24, 0}}, Box2d::FromXYWH(-100, 24, 16, 16))),
+              FieldsAre(64, 64, 0, 0));
+  EXPECT_THAT(FunctionLayout(ShadowFunctions({{24, 0}}, Box2d())), FieldsAre(64, 64, 0, 0));
+}
+
+TEST(FilterFunctionLayoutTest, PointwiseFunctionsAndUnmeasuredContentKeepTheSurface) {
+  using testing::FieldsAre;
+  components::FilterGraph color = SinglePrimitiveGraph(components::filter_primitive::ColorMatrix{});
+  color.contentBounds = Everywhere();
+  EXPECT_THAT(FunctionLayout(color), FieldsAre(64, 64, 0, 0));
+  EXPECT_THAT(FunctionLayout(ShadowFunctions({{24, 0}}, std::nullopt)), FieldsAre(64, 64, 0, 0));
+}
+
+TEST(FilterFunctionLayoutTest, CaptureAlignedWithTheViewportKeepsTheSurface) {
+  components::FilterGraph graph = ShadowFunctions({{24, 0}}, Everywhere());
+  graph.keepsViewportAlignedCapture = true;
+  EXPECT_THAT(FunctionLayout(graph), testing::FieldsAre(64, 64, 0, 0));
+}
+
+TEST(FilterFunctionLayoutTest, ResultThatLeavesAndComesBackStaysOnTheRaster) {
+  // The first shadow of the content at 10..26 lies at -30..-14. The second one brings it back.
+  EXPECT_THAT(FunctionLayout(ShadowFunctions({{-40, 0}, {40, 0}}, Box2d::FromXYWH(10, 24, 16, 16))),
+              testing::FieldsAre(98, 64, 31, 0));
+}
+
+TEST(FilterFunctionLayoutTest, ScaleAppliesToContentAndOffset) {
+  EXPECT_THAT(FunctionLayout(ShadowFunctions({{48, 0}}, Box2d::FromXYWH(-40, 48, 32, 32)),
+                             Transform2d::Scale(0.5)),
+              testing::FieldsAre(84, 64, 20, 0));
+}
+
+TEST(FilterFunctionLayoutTest, HugeOffsetsStayWithinTheSurfaceLimits) {
+  using testing::FieldsAre;
+  constexpr double kFar = 1e6;
+  EXPECT_THAT(
+      FunctionLayout(ShadowFunctions({{kFar, 0}}, Box2d::FromXYWH(-kFar, 24, kFar + 16, 16))),
+      FieldsAre(components::kMaximumFilterSurfaceDimension, 64,
+                components::kMaximumFilterSurfaceDimension - 64, 0));
+  // The largest size on both axes is past the pixel limit.
+  EXPECT_THAT(FunctionLayout(ShadowFunctions({{kFar, kFar}}, Everywhere())),
+              FieldsAre(64, 64, 0, 0));
+}
+
+TEST(FilterFunctionLayoutTest, LargerRasterRoundsUpOnlyOnTheAxisThatGrows) {
+  EXPECT_THAT(
+      ComputeRegionFilterInputBuffer(ShadowFunctions({{24, 0}}, Box2d::FromXYWH(-20, 24, 16, 16)),
+                                     std::nullopt, Transform2d(), 64, 64),
+      testing::FieldsAre(128, 64, 20, 0));
+}
+
+TEST(FilterFunctionLayoutTest, SurfaceShareCountsOnlyTheMarginOfFunctions) {
+  const FilterInputBuffer larger{128, 64, 20, 0};
+  EXPECT_THAT(FilterSurfaceShare(std::nullopt, larger, 64, 64), testing::DoubleEq(0.5));
+  EXPECT_THAT(FilterSurfaceShare(std::nullopt, FilterInputBuffer{64, 64, 0, 0}, 64, 64),
+              testing::DoubleEq(1.0));
+  EXPECT_THAT(FilterSurfaceShare(Box2d::FromXYWH(-20, 0, 128, 64), larger, 64, 64),
+              testing::DoubleEq(1.0));
+}
+
+/// Admits and releases filters of \p pixels pixels one after the other until the frame has no room
+/// left, and returns how many it admitted. A filter with a margin opens without it when the margin
+/// does not fit.
+int AdmitUntilFull(components::FilterExecutionBudget& budget, std::uint64_t pixels,
+                   double surfaceShare) {
+  using components::FilterMemoryModel;
+  const components::FilterGraph graph =
+      SinglePrimitiveGraph(components::filter_primitive::GaussianBlur{2.0, 2.0});
+  const auto admit = [&](double share) {
+    const auto rasterPixels =
+        static_cast<std::uint64_t>(std::llround(static_cast<double>(pixels) / share));
+    if (!budget.canReserve(graph, rasterPixels, FilterMemoryModel::CpuFloatNamedResults, 0, 0,
+                           UINT64_MAX, 1, 0, std::nullopt, std::nullopt, share)) {
+      return false;
+    }
+    auto reservation = budget.reserve(graph, rasterPixels, FilterMemoryModel::CpuFloatNamedResults,
+                                      0, 0, UINT64_MAX, 1, 0, std::nullopt, std::nullopt, share);
+    EXPECT_THAT(reservation, testing::Optional(testing::_));
+    if (reservation) {
+      budget.release(*reservation);
+    }
+    return reservation.has_value();
+  };
+  int admitted = 0;
+  while (admit(surfaceShare) || (surfaceShare < 1.0 && admit(1.0))) {
+    ++admitted;
+  }
+  return admitted;
+}
+
+TEST(FilterMarginBudgetTest, MarginsLeaveTheSameRoomForLaterFilters) {
+  using namespace components;
+  constexpr std::uint64_t kPixels = 512 * 512;
+  FilterExecutionBudget inside;
+  const int count = AdmitUntilFull(inside, kPixels, 1.0);
+  EXPECT_THAT(count, testing::Gt(10));
+  EXPECT_THAT(inside.marginWorkUnits(), testing::Eq(0u));
+
+  FilterExecutionBudget atTheEdge;
+  EXPECT_THAT(AdmitUntilFull(atTheEdge, kPixels, 0.5), testing::Eq(count));
+  EXPECT_THAT(atTheEdge.workUnits(), testing::Eq(inside.workUnits()));
+  EXPECT_THAT(atTheEdge.marginWorkUnits(),
+              testing::AllOf(testing::Gt(0u), testing::Le(kMaximumFilterMarginWorkUnits)));
+}
+
+TEST(FilterMarginBudgetTest, LayersInsideALargerRasterCountAsOnTheSurface) {
+  using namespace components;
+  constexpr std::uint64_t kPixels = 512 * 512;
+  constexpr FilterMemoryModel kModel = FilterMemoryModel::CpuFloatNamedResults;
+  const FilterGraph graph = SinglePrimitiveGraph(filter_primitive::GaussianBlur{2.0, 2.0});
+  FilterExecutionBudget reference;
+  ASSERT_THAT(reference.reserve(graph, kPixels, kModel, 0), testing::Optional(testing::_));
+  const std::uint64_t surfaceWork = reference.workUnits();
+
+  FilterExecutionBudget budget;
+  auto outer = budget.reserve(graph, 2 * kPixels, kModel, 0, 0, UINT64_MAX, 1, 0, std::nullopt,
+                              std::nullopt, /*surfaceShare=*/0.5);
+  ASSERT_THAT(outer, testing::Optional(testing::_));
+  auto inner = budget.reserve(graph, 2 * kPixels, kModel, 0);
+  ASSERT_THAT(inner, testing::Optional(testing::_));
+  EXPECT_THAT(budget.workUnits(), testing::Eq(2 * surfaceWork));
+  EXPECT_THAT(budget.marginWorkUnits(), testing::Eq(2 * surfaceWork));
+
+  budget.release(*inner);
+  budget.release(*outer);
+  ASSERT_THAT(budget.reserve(graph, kPixels, kModel, 0), testing::Optional(testing::_));
+  EXPECT_THAT(budget.workUnits(), testing::Eq(3 * surfaceWork))
+      << "a layer after the larger one counts in full";
+  EXPECT_THAT(budget.marginWorkUnits(), testing::Eq(2 * surfaceWork));
+
+  budget.reset();
+  EXPECT_THAT(budget.marginWorkUnits(), testing::Eq(0u));
+}
+
+TEST(FilterMarginBudgetTest, LayersInsideALargerRasterOutliveTheMarginAllowance) {
+  using namespace components;
+  constexpr std::uint64_t kPixels = 512 * 512;
+  constexpr FilterMemoryModel kModel = FilterMemoryModel::CpuFloatNamedResults;
+  const FilterGraph graph = SinglePrimitiveGraph(filter_primitive::GaussianBlur{2.0, 2.0});
+  FilterExecutionBudget budget;
+  auto outer = budget.reserve(graph, 2 * kPixels, kModel, 0, 0, UINT64_MAX, 1, 0, std::nullopt,
+                              std::nullopt, /*surfaceShare=*/0.5);
+  ASSERT_THAT(outer, testing::Optional(testing::_));
+  const auto perLayer = static_cast<int>(kMaximumFilterMarginWorkUnits / budget.marginWorkUnits());
+  for (int i = 0; i <= perLayer; ++i) {
+    auto inner = budget.reserve(graph, 2 * kPixels, kModel, 0);
+    ASSERT_THAT(inner, testing::Optional(testing::_)) << "layer " << i;
+    budget.release(*inner);
+  }
+  EXPECT_THAT(budget.marginWorkUnits(), testing::Eq(kMaximumFilterMarginWorkUnits));
 }
 
 }  // namespace

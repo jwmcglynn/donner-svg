@@ -5071,9 +5071,17 @@ private:
 
 class ScaleInvariantBoundsScanner {
 public:
+  /// @param registry Registry with the prepared render tree. @param entities Instances to draw.
+  /// @param securityStats Optional diagnostics destination.
+  /// @param filterObjectBounds Object bounding boxes for filter regions. With it, the scan also
+  /// bounds filters that have a region, text and images.
   ScaleInvariantBoundsScanner(Registry& registry, std::span<const Entity> entities,
-                              RendererDriver::SecurityStats* securityStats)
-      : registry_(registry), entities_(entities), budget_(securityStats) {
+                              RendererDriver::SecurityStats* securityStats,
+                              renderer_detail::FilterObjectBoundsSource filterObjectBounds = {})
+      : registry_(registry),
+        entities_(entities),
+        budget_(securityStats),
+        filterObjectBounds_(std::move(filterObjectBounds)) {
     indexByEntity_.reserve(entities.size());
     for (std::size_t i = 0; i < entities.size(); ++i) {
       indexByEntity_.emplace(entities[i], i);
@@ -5092,6 +5100,37 @@ public:
       return {.bounds = std::nullopt, .unknown = true};
     }
     return scanned;
+  }
+
+  /// Bound what \p entity passes to its own filter, in the space of the entity.
+  ScannedRangeBounds scanFilterInput(Entity entity) {
+    const auto found = indexByEntity_.find(entity);
+    if (found == indexByEntity_.end() || !budget_.reserveInstance()) {
+      return {.bounds = std::nullopt, .unknown = true};
+    }
+    const auto& instance = registry_.get<components::RenderingInstanceComponent>(entity);
+    const auto& style = instance.styleHandle(registry_).get<components::ComputedStyleComponent>();
+    const Transform2d entityFromCanvas = instance.worldFromEntityTransform.inverse();
+    ScannedRangeBounds result =
+        boundOwnVisibleContent(entity, instance, style, entityFromCanvas, Transform2d());
+    if (const Entity last = SubtreeLastOrSelf(entity, instance);
+        !result.unknown && last != entity) {
+      std::size_t cursor = found->second + 1;
+      skipOwnOffscreenContent(cursor, instance);
+      const ScannedRangeBounds children =
+          scanSubtreeRange(cursor, last, entityFromCanvas, /*depth=*/1);
+      MergeOptionalRangeBound(result.bounds, children.bounds);
+      result.unknown = children.unknown;
+    }
+    if (result.unknown || budget_.rejected()) {
+      return {.bounds = std::nullopt, .unknown = true};
+    }
+    if (instance.clipRect.has_value()) {
+      result.bounds = IntersectRangeBoxes(result.bounds, instance.clipRect);
+    }
+    result.bounds = WithRootBackgroundBounds(registry_, entity, entityFromCanvas, result.bounds,
+                                             /*unknown=*/false);
+    return result;
   }
 
 private:
@@ -5223,6 +5262,12 @@ private:
           registry_, entity, instance, style, surfaceFromCanvas, *path, /*scaleInvariant=*/true);
       return {.bounds = pathBound.bounds, .unknown = pathBound.unknown};
     }
+    if (filterObjectBounds_) {
+      if (const std::optional<ScannedRangeBounds> bound = boundTextOrImage(
+              entity, instance, style, data, surfaceFromCanvas, surfaceFromEntity)) {
+        return *bound;
+      }
+    }
     if (const char* reason = UnmodeledContentKind(registry_, instance, data)) {
       TraceBoundReason(entity, reason);
       return {.bounds = std::nullopt, .unknown = true};
@@ -5232,6 +5277,48 @@ private:
       return {.bounds = targetBound.bounds, .unknown = targetBound.unknown};
     }
     return {};
+  }
+
+  /// Bound text by its box and glyph reach, and an image by the viewport that clips it. Returns
+  /// nothing for other content.
+  std::optional<ScannedRangeBounds> boundTextOrImage(
+      Entity entity, const components::RenderingInstanceComponent& instance,
+      const components::ComputedStyleComponent& style, const EntityHandle& data,
+      const Transform2d& surfaceFromCanvas, const Transform2d& surfaceFromEntity) const {
+    if (InstanceTextRootEntity(registry_, instance) != entt::null) {
+      const NonScalingStrokeMode strokeMode = ShapeNonScalingStrokeMode(instance, style);
+      const std::optional<Box2d> box =
+          strokeMode == NonScalingStrokeMode::Scaling
+              ? FillAndStrokeBounds(registry_, instance, style, strokeMode, surfaceFromCanvas)
+              : std::nullopt;
+      return ScannedRangeBounds{.bounds = box, .unknown = !box.has_value()};
+    }
+    if (data.any_of<components::LoadedSVGImageComponent, components::LoadedImageComponent>()) {
+      const RangeBoundContribution image = BoundRenderTarget(entity, data, surfaceFromEntity);
+      return ScannedRangeBounds{.bounds = image.bounds, .unknown = image.unknown};
+    }
+    return std::nullopt;
+  }
+
+  /// Bound a filtered instance by its filter region. The result is unknown without one, or without
+  /// a source of object bounding boxes.
+  ScannedRangeBounds boundFilterOutput(Entity entity,
+                                       const components::RenderingInstanceComponent& instance,
+                                       const Transform2d& surfaceFromEntity) const {
+    if (!filterObjectBounds_) {
+      TraceBoundReason(entity, "filter (no object bounds source)");
+      return {.bounds = std::nullopt, .unknown = true};
+    }
+    const renderer_detail::FilterOutputBounds output =
+        renderer_detail::BoundFilterOutput(registry_, entity, instance, filterObjectBounds_);
+    if (output.unknownReason != nullptr) {
+      TraceBoundReason(entity, output.unknownReason);
+      return {.bounds = std::nullopt, .unknown = true};
+    }
+    if (!output.region.has_value()) {
+      return {};
+    }
+    return {.bounds = surfaceFromEntity.transformBox(*output.region), .unknown = false};
   }
 
   ScannedRangeBounds applyInstanceClipsAndMask(
@@ -5306,12 +5393,15 @@ private:
       }
       return {};
     }
+    const Transform2d surfaceFromEntity = instance.worldFromEntityTransform * surfaceFromCanvas;
     if (instance.resolvedFilter) {
-      TraceBoundReason(entity, "filter (no object bounds source)");
-      return {.bounds = std::nullopt, .unknown = true};
+      const ScannedRangeBounds output = boundFilterOutput(entity, instance, surfaceFromEntity);
+      if (!output.unknown && descendantLast != entt::null) {
+        skipSubtreeThroughEntity(cursor, descendantLast);
+      }
+      return output;
     }
 
-    const Transform2d surfaceFromEntity = instance.worldFromEntityTransform * surfaceFromCanvas;
     ScannedRangeBounds result =
         boundOwnVisibleContent(entity, instance, style, surfaceFromCanvas, surfaceFromEntity);
     if (result.unknown) {
@@ -5365,10 +5455,29 @@ private:
   Registry& registry_;
   std::span<const Entity> entities_;
   RangeBoundsScanBudget budget_;
+  renderer_detail::FilterObjectBoundsSource filterObjectBounds_;
   std::unordered_map<Entity, std::size_t> indexByEntity_;
 };
 
 }  // namespace
+
+std::vector<Box2d> renderer_detail::MeasureFilterInputs(
+    Registry& registry, std::span<const Entity> entities, std::span<const Entity> filtered,
+    const FilterObjectBoundsSource& objectBounds) {
+  constexpr double kInfinity = std::numeric_limits<double>::infinity();
+  const Box2d everywhere(Vector2d(-kInfinity, -kInfinity), Vector2d(kInfinity, kInfinity));
+  std::vector<Box2d> result;
+  if (filtered.empty()) {
+    return result;
+  }
+  ScaleInvariantBoundsScanner scanner(registry, entities, /*securityStats=*/nullptr, objectBounds);
+  result.reserve(filtered.size());
+  for (const Entity entity : filtered) {
+    const ScannedRangeBounds input = scanner.scanFilterInput(entity);
+    result.push_back(input.unknown ? everywhere : input.bounds.value_or(Box2d()));
+  }
+  return result;
+}
 
 std::optional<Box2d> RendererDriver::computeEntityRangeBounds(
     Registry& registry, Entity firstEntity, Entity lastEntity, const RenderViewport& viewport,

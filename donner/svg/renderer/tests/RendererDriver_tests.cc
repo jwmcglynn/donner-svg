@@ -17,6 +17,7 @@
 #include <vector>
 
 #include "donner/base/ThreadingConfig.h"
+#include "donner/base/tests/BaseTestUtils.h"
 #include "donner/base/xml/components/TreeComponent.h"
 #include "donner/css/Specificity.h"
 #include "donner/svg/SVGForeignObjectElement.h"
@@ -53,8 +54,10 @@
 using ::testing::_;
 using ::testing::AllOf;
 using ::testing::AtLeast;
+using ::testing::ElementsAre;
 using ::testing::Eq;
 using ::testing::Field;
+using ::testing::Optional;
 using ::testing::SizeIs;
 
 namespace donner::svg {
@@ -6019,6 +6022,107 @@ TEST_F(RendererDriverTest, PropagatesRenderingHintsToPaintAndTextParams) {
   EXPECT_THAT(textParams[1],
               AllOf(Field(&TextParams::textRendering, TextRendering::OptimizeSpeed),
                     Field(&TextParams::colorRendering, ColorRendering::OptimizeQuality)));
+}
+
+/// Matches the bounds of content that nothing is known about.
+testing::Matcher<const Box2d&> IsUnbounded() {
+  constexpr double kInfinity = std::numeric_limits<double>::infinity();
+  return BoxEq(Vector2d(-kInfinity, -kInfinity), Vector2d(kInfinity, kInfinity));
+}
+
+class RendererDriverFilterInputTest : public RendererDriverTest {
+protected:
+  /// The content bounds of each filter layer that drawing \p content opens, in order. `$F` in
+  /// \p content stands for a style with \p functions.
+  std::vector<std::optional<Box2d>> contentBounds(
+      std::string content, std::string_view functions = "drop-shadow(24px 0 0 blue)") {
+    const std::string style = "style=\"filter: " + std::string(functions) + "\"";
+    for (std::size_t at = content.find("$F"); at != std::string::npos; at = content.find("$F")) {
+      content.replace(at, 2, style);
+    }
+    SVGDocument document = makeDocument(content, Vector2i(64, 64));
+    std::vector<std::optional<Box2d>> result;
+    ON_CALL(renderer, pushFilterLayer(_, _))
+        .WillByDefault([&](const components::FilterGraph& graph, const std::optional<Box2d>&) {
+          result.push_back(graph.contentBounds);
+        });
+    driver.draw(document);
+    return result;
+  }
+};
+
+TEST_F(RendererDriverFilterInputTest, ShapeInItsOwnUserSpace) {
+  DONNER_SKIP_UNLESS_FILTERS_BUILT_IN();
+  EXPECT_THAT(contentBounds(R"svg(<g transform="translate(-50 0)">
+                <rect x="30" y="24" width="16" height="16" $F/></g>)svg"),
+              ElementsAre(Optional(BoxEq(Vector2d(30, 24), Vector2d(46, 40)))));
+}
+
+TEST_F(RendererDriverFilterInputTest, GroupHoldsItsChildrenWithTheirClips) {
+  DONNER_SKIP_UNLESS_FILTERS_BUILT_IN();
+  EXPECT_THAT(contentBounds(R"svg(
+                <clipPath id="c"><rect x="-30" width="40" height="10"/></clipPath>
+                <g $F><rect x="-200" width="400" height="400" clip-path="url(#c)"/>
+                  <rect x="20" y="20" width="10" height="10"/></g>)svg"),
+              ElementsAre(Optional(BoxEq(Vector2d(-30, 0), Vector2d(30, 30)))));
+}
+
+TEST_F(RendererDriverFilterInputTest, OwnClipPathAppliesAfterTheFilter) {
+  DONNER_SKIP_UNLESS_FILTERS_BUILT_IN();
+  EXPECT_THAT(contentBounds(R"svg(
+                <clipPath id="c"><rect width="64" height="64"/></clipPath>
+                <rect x="-20" y="24" width="16" height="16" clip-path="url(#c)" $F/>)svg"),
+              ElementsAre(Optional(BoxEq(Vector2d(-20, 24), Vector2d(-4, 40)))));
+}
+
+TEST_F(RendererDriverFilterInputTest, GroupThatDrawsNothing) {
+  DONNER_SKIP_UNLESS_FILTERS_BUILT_IN();
+  EXPECT_THAT(contentBounds(R"svg(<g $F><rect x="-20" width="16" height="16"
+                                             visibility="hidden"/></g>)svg"),
+              ElementsAre(Optional(BoxEq(Vector2d(), Vector2d()))));
+}
+
+TEST_F(RendererDriverFilterInputTest, FilterRegionBoundsADescendant) {
+  DONNER_SKIP_UNLESS_FILTERS_BUILT_IN();
+  EXPECT_THAT(contentBounds(R"svg(
+                <filter id="f" filterUnits="userSpaceOnUse" x="-50" y="0" width="60" height="20">
+                  <feFlood flood-color="red"/></filter>
+                <g $F><rect width="1" height="1" filter="url(#f)"/></g>)svg"),
+              ElementsAre(Optional(BoxEq(Vector2d(-50, 0), Vector2d(10, 20))), Eq(std::nullopt)));
+}
+
+TEST_F(RendererDriverFilterInputTest, FunctionOnADescendantHasNoBounds) {
+  DONNER_SKIP_UNLESS_FILTERS_BUILT_IN();
+  EXPECT_THAT(
+      contentBounds(R"svg(<g $F><rect x="-20" y="24" width="16" height="16" $F/></g>)svg"),
+      ElementsAre(Optional(IsUnbounded()), Optional(BoxEq(Vector2d(-20, 24), Vector2d(-4, 40)))));
+}
+
+TEST_F(RendererDriverFilterInputTest, MarkersHaveNoBounds) {
+  DONNER_SKIP_UNLESS_FILTERS_BUILT_IN();
+  EXPECT_THAT(contentBounds(R"svg(
+                <marker id="m" markerWidth="16" markerHeight="16"><rect width="9" height="9"/></marker>
+                <path d="M10 10 H20" marker-start="url(#m)" $F/>)svg"),
+              ElementsAre(Optional(IsUnbounded())));
+}
+
+TEST_F(RendererDriverFilterInputTest, ReferenceBetweenFunctionsBoundsTheLaterOnes) {
+  DONNER_SKIP_UNLESS_FILTERS_BUILT_IN();
+  // The layer of the last function opens first.
+  EXPECT_THAT(contentBounds(R"svg(
+                <filter id="f" filterUnits="userSpaceOnUse" x="-90" y="0" width="100" height="50">
+                  <feOffset dy="4"/></filter>
+                <rect x="-36" y="20" width="16" height="16" $F/>)svg",
+                            "drop-shadow(20px 0 0 blue) url(#f) blur(2px)"),
+              ElementsAre(Optional(BoxEq(Vector2d(-90, 0), Vector2d(10, 50))), Eq(std::nullopt),
+                          Optional(BoxEq(Vector2d(-36, 20), Vector2d(-20, 36)))));
+}
+
+TEST_F(RendererDriverFilterInputTest, ColorFunctionsAreNotMeasured) {
+  DONNER_SKIP_UNLESS_FILTERS_BUILT_IN();
+  EXPECT_THAT(contentBounds(R"svg(<rect x="-20" y="24" width="16" height="16" $F/>)svg",
+                            "grayscale(1) opacity(0.5)"),
+              ElementsAre(Eq(std::nullopt)));
 }
 
 }  // namespace

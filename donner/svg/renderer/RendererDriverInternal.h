@@ -198,4 +198,20 @@ FilterOutputBounds BoundFilterOutput(Registry& registry, Entity entity,
                                      const components::RenderingInstanceComponent& instance,
                                      const FilterObjectBoundsSource& objectBounds);
 
+/**
+ * Bounds of what each instance of \p filtered passes to its own filter: its subtree without its
+ * clip path, mask and filter, in the space of the instance. The box is infinite for content that
+ * has no known bounds, such as markers or a CSS filter function on a descendant, and once the scan
+ * reaches its work limit. It is empty for an instance that draws nothing.
+ *
+ * @param registry Registry with the prepared render tree.
+ * @param entities Instances to draw, in draw order.
+ * @param filtered Instances of \p entities to measure.
+ * @param objectBounds Source of the object bounding box for filters on descendants.
+ * @return One box for each instance of \p filtered.
+ */
+std::vector<Box2d> MeasureFilterInputs(Registry& registry, std::span<const Entity> entities,
+                                       std::span<const Entity> filtered,
+                                       const FilterObjectBoundsSource& objectBounds);
+
 }  // namespace donner::svg::renderer_detail

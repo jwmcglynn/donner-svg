@@ -1759,6 +1759,7 @@ struct GeodeFilterBuffer {
   int height = 0;
   int offsetX = 0;
   int offsetY = 0;
+  double surfaceShare = 1.0;  ///< See \ref FilterSurfaceShare.
 };
 
 /// The region of a filter that has none, such as a CSS filter function: the user space that the
@@ -1771,15 +1772,17 @@ Box2d UnboundedFilterRegion(const FilterInputBuffer& layout, const Transform2d& 
   return filterFromDevice ? filterFromDevice->transformBox(raster) : raster;
 }
 
-std::optional<GeodeFilterBuffer> MakeGeodeFilterBuffer(const std::optional<Box2d>& filterRegion,
-                                                       const FilterInputBuffer& layout,
-                                                       const Transform2d& deviceFromFilter) {
-  if (layout.width <= 0 || layout.height <= 0) {
-    return std::nullopt;
-  }
+GeodeFilterBuffer MakeGeodeFilterBuffer(const std::optional<Box2d>& filterRegion,
+                                        const FilterInputBuffer& layout,
+                                        const Transform2d& deviceFromFilter,
+                                        double surfaceShare = 1.0) {
   return GeodeFilterBuffer{
-      filterRegion ? *filterRegion : UnboundedFilterRegion(layout, deviceFromFilter), layout.width,
-      layout.height, layout.offsetX, layout.offsetY};
+      filterRegion ? *filterRegion : UnboundedFilterRegion(layout, deviceFromFilter),
+      layout.width,
+      layout.height,
+      layout.offsetX,
+      layout.offsetY,
+      surfaceShare};
 }
 
 struct GeodeLocalRasterGeometry {
@@ -2005,10 +2008,11 @@ bool GeodeFilterPlanFits(const components::FilterGraph& filterGraph, const Geode
                          const RendererSurfaceBudget& surfaceBudget,
                          const geode::GeodeFilterEngine& engine) {
   return GeodeFilterSurfacesFit(plan, budget, surfaceBudget, engine) &&
-         budget.canReserve(
-             filterGraph, plan.bounds.workPixels, components::FilterMemoryModel::GpuAllNodes,
-             plan.captureBytes, engine.retainedBufferBytes(), plan.bounds.memoryPixels,
-             plan.bounds.executions, plan.surfaces, plan.pixelScale, plan.bounds.workDimensions());
+         budget.canReserve(filterGraph, plan.bounds.workPixels,
+                           components::FilterMemoryModel::GpuAllNodes, plan.captureBytes,
+                           engine.retainedBufferBytes(), plan.bounds.memoryPixels,
+                           plan.bounds.executions, plan.surfaces, plan.pixelScale,
+                           plan.bounds.workDimensions(), plan.buffer.surfaceShare);
 }
 
 /// Coarsest reduced filter raster: one raster pixel per 16 x 16 device pixels.
@@ -2022,10 +2026,11 @@ components::FilterExecutionBudget::RejectionReason GeodeFilterPlanRefusal(
   if (!GeodeFilterSurfacesFit(plan, budget, surfaceBudget, engine)) {
     return components::FilterExecutionBudget::RejectionReason::MemoryLimit;
   }
-  return budget.refusalReason(
-      filterGraph, plan.bounds.workPixels, components::FilterMemoryModel::GpuAllNodes,
-      plan.captureBytes, engine.retainedBufferBytes(), plan.bounds.memoryPixels,
-      plan.bounds.executions, plan.surfaces, plan.pixelScale, plan.bounds.workDimensions());
+  return budget.refusalReason(filterGraph, plan.bounds.workPixels,
+                              components::FilterMemoryModel::GpuAllNodes, plan.captureBytes,
+                              engine.retainedBufferBytes(), plan.bounds.memoryPixels,
+                              plan.bounds.executions, plan.surfaces, plan.pixelScale,
+                              plan.bounds.workDimensions(), plan.buffer.surfaceShare);
 }
 
 /// Whether \p filterGraph can run on a reduced raster and still be the picture a canvas reduced by
@@ -2076,8 +2081,8 @@ std::optional<GeodeFilterAdmission> AdmitReducedGeodeFilter(
     const double scale = 1.0 / reduction;
     const Transform2d rasterFromDevice =
         Transform2d::Translate(-left, -top) * Transform2d::Scale(scale, scale);
-    const GeodeFilterBuffer reduced{buffer.region, (right - left) / step, (bottom - top) / step, 0,
-                                    0};
+    const GeodeFilterBuffer reduced{
+        buffer.region, (right - left) / step, (bottom - top) / step, 0, 0, buffer.surfaceShare};
     const GeodeFilterPlan plan =
         PlanGeodeFilter(filterGraph, filterRegion, deviceFromFilter * rasterFromDevice, reduced,
                         engine, /*allowLocalPlan=*/false);
@@ -2086,10 +2091,11 @@ std::optional<GeodeFilterAdmission> AdmitReducedGeodeFilter(
             components::FilterExecutionBudget::RejectionReason::None) {
       continue;
     }
-    auto reservation = budget.reserve(
-        filterGraph, plan.bounds.workPixels, components::FilterMemoryModel::GpuAllNodes,
-        plan.captureBytes, engine.retainedBufferBytes(), plan.bounds.memoryPixels,
-        plan.bounds.executions, plan.surfaces, plan.pixelScale, plan.bounds.workDimensions());
+    auto reservation = budget.reserve(filterGraph, plan.bounds.workPixels,
+                                      components::FilterMemoryModel::GpuAllNodes, plan.captureBytes,
+                                      engine.retainedBufferBytes(), plan.bounds.memoryPixels,
+                                      plan.bounds.executions, plan.surfaces, plan.pixelScale,
+                                      plan.bounds.workDimensions(), plan.buffer.surfaceShare);
     if (!reservation.has_value()) {
       return std::nullopt;
     }
@@ -2162,10 +2168,11 @@ std::optional<GeodeFilterAdmission> ReserveGeodeFilter(const components::FilterG
                                                        const GeodeFilterPlan& plan,
                                                        components::FilterExecutionBudget& budget,
                                                        const geode::GeodeFilterEngine& engine) {
-  auto reservation = budget.reserve(
-      filterGraph, plan.bounds.workPixels, components::FilterMemoryModel::GpuAllNodes,
-      plan.captureBytes, engine.retainedBufferBytes(), plan.bounds.memoryPixels,
-      plan.bounds.executions, plan.surfaces, plan.pixelScale, plan.bounds.workDimensions());
+  auto reservation = budget.reserve(filterGraph, plan.bounds.workPixels,
+                                    components::FilterMemoryModel::GpuAllNodes, plan.captureBytes,
+                                    engine.retainedBufferBytes(), plan.bounds.memoryPixels,
+                                    plan.bounds.executions, plan.surfaces, plan.pixelScale,
+                                    plan.bounds.workDimensions(), plan.buffer.surfaceShare);
   if (!reservation.has_value()) {
     return std::nullopt;
   }
@@ -2220,6 +2227,54 @@ bool ReducedRasterMayAdmit(components::FilterExecutionBudget::RejectionReason re
   return false;
 }
 
+/// The layout that a filter layer gets at full resolution, and what remains to be tried if the
+/// frame's limits refuse it.
+struct GeodeFilterCandidate {
+  GeodeFilterPlan plan;             ///< Plan at full resolution.
+  GeodeFilterBuffer buffer;         ///< Preferred layout.
+  GeodeFilterBuffer viewport;       ///< Layout over the viewport only.
+  bool largerThanViewport = false;  ///< Whether \ref buffer has more pixels than \ref viewport.
+};
+
+/// Prefers a raster over the part of the filter region the viewport can show, with the graph's
+/// input margin, but never lets the margin turn an admissible filter into a frame-wide rejection:
+/// falls back to the viewport layout when that raster would not fit. Returns nothing for an empty
+/// viewport.
+std::optional<GeodeFilterCandidate> ChooseGeodeFilterLayout(
+    const components::FilterGraph& filterGraph, const std::optional<Box2d>& filterRegion,
+    const Transform2d& deviceFromFilter, int viewportWidth, int viewportHeight,
+    const components::FilterExecutionBudget& budget, const RendererSurfaceBudget& surfaceBudget,
+    const geode::GeodeFilterEngine& engine) {
+  const FilterInputBuffer expanded = ComputeRegionFilterInputBuffer(
+      filterGraph, filterRegion, deviceFromFilter, viewportWidth, viewportHeight);
+  if (expanded.width <= 0 || expanded.height <= 0) {
+    return std::nullopt;
+  }
+  const GeodeFilterBuffer buffer = MakeGeodeFilterBuffer(
+      filterRegion, expanded, deviceFromFilter,
+      FilterSurfaceShare(filterRegion, expanded, viewportWidth, viewportHeight));
+  GeodeFilterCandidate result{
+      PlanGeodeFilter(filterGraph, filterRegion, deviceFromFilter, buffer, engine), buffer,
+      MakeGeodeFilterBuffer(filterRegion, FilterInputBuffer{viewportWidth, viewportHeight, 0, 0},
+                            deviceFromFilter),
+      std::uint64_t{static_cast<uint32_t>(expanded.width)} *
+              static_cast<uint32_t>(expanded.height) >
+          std::uint64_t{static_cast<uint32_t>(viewportWidth)} *
+              static_cast<uint32_t>(viewportHeight)};
+  if (result.largerThanViewport &&
+      !GeodeFilterPlanFits(filterGraph, result.plan, budget, surfaceBudget, engine)) {
+    result.plan =
+        PlanGeodeFilter(filterGraph, filterRegion, deviceFromFilter, result.viewport, engine);
+    if (!filterRegion) {
+      // INVARIANT: The margin of a filter function must not make its picture coarser, so do not
+      // try the larger raster at a reduced resolution.
+      result.buffer = result.viewport;
+      result.largerThanViewport = false;
+    }
+  }
+  return result;
+}
+
 /// Admits \p filterGraph at full resolution when it fits the frame's limits. A graph that does not
 /// fit runs in tiles or on a reduced-resolution raster instead (\ref AdmitPastTheFullPlan), except
 /// while
@@ -2231,41 +2286,28 @@ std::optional<GeodeFilterAdmission> AdmitGeodeFilter(
     components::FilterExecutionBudget& budget, const RendererSurfaceBudget& surfaceBudget,
     const geode::GeodeFilterEngine& engine, bool mayRequestChunk,
     std::uint64_t releasableSurfaceBytes = 0, std::size_t releasableSurfaceCount = 0) {
-  // Prefer a raster over the part of the filter region the viewport can show, with the graph's
-  // input margin, but never let the margin turn an admissible filter into a frame-wide rejection:
-  // fall back to the viewport layout when that raster would not fit.
-  const FilterInputBuffer expanded = ComputeRegionFilterInputBuffer(
-      filterGraph, filterRegion, deviceFromFilter, viewportWidth, viewportHeight);
-  const std::optional<GeodeFilterBuffer> buffer =
-      MakeGeodeFilterBuffer(filterRegion, expanded, deviceFromFilter);
-  if (!buffer.has_value()) {
+  const std::optional<GeodeFilterCandidate> candidate =
+      ChooseGeodeFilterLayout(filterGraph, filterRegion, deviceFromFilter, viewportWidth,
+                              viewportHeight, budget, surfaceBudget, engine);
+  if (!candidate) {
     budget.refuseOversizedGraph();
     return std::nullopt;
   }
-  GeodeFilterPlan plan =
-      PlanGeodeFilter(filterGraph, filterRegion, deviceFromFilter, *buffer, engine);
-  const bool largerThanViewport =
-      std::uint64_t{static_cast<uint32_t>(expanded.width)} *
-          static_cast<uint32_t>(expanded.height) >
-      std::uint64_t{static_cast<uint32_t>(viewportWidth)} * static_cast<uint32_t>(viewportHeight);
-  const GeodeFilterBuffer viewport{buffer->region, viewportWidth, viewportHeight, 0, 0};
-  if (largerThanViewport &&
-      !GeodeFilterPlanFits(filterGraph, plan, budget, surfaceBudget, engine)) {
-    plan = PlanGeodeFilter(filterGraph, filterRegion, deviceFromFilter, viewport, engine);
-  }
+  const GeodeFilterPlan& plan = candidate->plan;
   if (ReducedRasterMayAdmit(
           GeodeFilterPlanRefusal(filterGraph, plan, budget, surfaceBudget, engine),
           mayRequestChunk &&
               FitsAfterFilterChunk(plan, budget, surfaceBudget, engine, releasableSurfaceBytes,
                                    releasableSurfaceCount))) {
-    if (std::optional<GeodeFilterAdmission> admitted = AdmitPastTheFullPlan(
-            filterGraph, filterRegion, deviceFromFilter, *buffer, budget, surfaceBudget, engine)) {
+    if (std::optional<GeodeFilterAdmission> admitted =
+            AdmitPastTheFullPlan(filterGraph, filterRegion, deviceFromFilter, candidate->buffer,
+                                 budget, surfaceBudget, engine)) {
       return admitted;
     }
-    if (largerThanViewport) {
+    if (candidate->largerThanViewport) {
       if (std::optional<GeodeFilterAdmission> admitted =
-              AdmitPastTheFullPlan(filterGraph, filterRegion, deviceFromFilter, viewport, budget,
-                                   surfaceBudget, engine)) {
+              AdmitPastTheFullPlan(filterGraph, filterRegion, deviceFromFilter, candidate->viewport,
+                                   budget, surfaceBudget, engine)) {
         return admitted;
       }
     }
