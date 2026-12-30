@@ -3442,9 +3442,54 @@ bool IsInvertibleHitTransform(const Transform2d& transform) {
   return IsFiniteHitTransform(transform) && std::isnormal(transform.determinant());
 }
 
+/// Work that one hit test may still do to find out which clips contain the point. The step that
+/// reaches a limit is completed. If a hit test needs more, it cannot know the topmost element, so
+/// nothing further is hit.
+struct ClipHitBudget {
+  /// Shapes of clips plus the commands of their paths.
+  std::size_t commands = 512 * 1024;
+  /// Pairs of segments to compare in paths that have the point on their edge.
+  std::size_t segmentPairs = 64 * 1024 * 1024;
+  /// Whether a hit test needed more than one of the limits.
+  bool exceeded = false;
+
+  /// Takes \p amount from \p limit, one of the limits above.
+  /// @return False if a limit is exceeded, so that the work must not be done.
+  bool spend(std::size_t& limit, std::size_t amount) {
+    exceeded = exceeded || limit == 0;
+    limit -= std::min(limit, amount);
+    return !exceeded;
+  }
+};
+
+/// Same as \ref HasFillAtPoint for a shape of a clip, within the limits of \p budget.
+bool ClipFillContainsPoint(const Path& path, FillRule fillRule, const Vector2d& point,
+                           ClipHitBudget& budget) {
+  if (!budget.spend(budget.commands, path.commands().size()) ||
+      !IsPointInFillArea(path, fillRule, point)) {
+    return false;
+  }
+  if (!path.isOnPath(point, FillBoundaryTolerance(path.bounds()))) {
+    return true;
+  }
+  // INVARIANT: On an edge, HasFillAtPoint compares the segments of the path in pairs, up to a limit
+  // of about 4 million for each path. A curve can have several segments, so assume 16 for each
+  // command. The search for the intersections of curves does about 100,000 steps at most, however
+  // few there are.
+  constexpr std::size_t kMaximumSegments = 2048;
+  constexpr std::size_t kCurveSearchSteps = 128 * 1024;
+  const std::size_t segments = std::min(16 * path.commands().size(), kMaximumSegments);
+  const bool hasCurves = std::ranges::any_of(path.commands(), [](const Path::Command& command) {
+    return command.verb == Path::Verb::QuadTo || command.verb == Path::Verb::CurveTo;
+  });
+  const std::size_t work = std::max(segments * segments, hasCurves ? kCurveSearchSteps : 0);
+  return budget.spend(budget.segmentPairs, work) && HasFillAtPoint(path, fillRule, point);
+}
+
 bool HitClipShapeContainsPoint(const ComputedClipPathsComponent::ClipPath& shape,
                                const Transform2d& userFromObjectBox,
-                               const Transform2d& userFromClipPath, const Vector2d& ownerPoint) {
+                               const Transform2d& userFromClipPath, const Vector2d& ownerPoint,
+                               ClipHitBudget& budget) {
   if (!shape.path || shape.path->empty()) {
     return false;
   }
@@ -3457,7 +3502,7 @@ bool HitClipShapeContainsPoint(const ComputedClipPathsComponent::ClipPath& shape
   const Vector2d shapePoint = ownerFromShape.inverse().transformPosition(ownerPoint);
   const FillRule fillRule =
       shape.clipRule == ClipRule::EvenOdd ? FillRule::EvenOdd : FillRule::NonZero;
-  return HasFillAtPoint(*shape.path, fillRule, shapePoint);
+  return ClipFillContainsPoint(*shape.path, fillRule, shapePoint, budget);
 }
 
 /// Evaluates flattened clip shapes in reverse order using the same layer and group-marker rules
@@ -3467,6 +3512,7 @@ struct HitClipLayerEvaluator {
   const Transform2d& userFromObjectBox;
   const Transform2d& userFromClipPath;
   Vector2d ownerPoint;
+  ClipHitBudget& budget;
   std::ptrdiff_t index = 0;
   bool valid = true;
 
@@ -3481,7 +3527,8 @@ struct HitClipLayerEvaluator {
   bool evaluateShape(const ComputedClipPathsComponent::ClipPath& shape, std::ptrdiff_t lowerBound,
                      int depth) {
     if (shape.groupPathCount == 0) {
-      return HitClipShapeContainsPoint(shape, userFromObjectBox, userFromClipPath, ownerPoint);
+      return HitClipShapeContainsPoint(shape, userFromObjectBox, userFromClipPath, ownerPoint,
+                                       budget);
     }
     if (index < lowerBound ||
         shape.groupPathCount > static_cast<std::size_t>(index - lowerBound + 1) ||
@@ -3517,12 +3564,13 @@ struct HitClipLayerEvaluator {
   }
 };
 
-bool HitClipListContainsPoint(const RenderingContext::HitClip& clip, const Vector2d& ownerPoint) {
+bool HitClipListContainsPoint(const RenderingContext::HitClip& clip, const Vector2d& ownerPoint,
+                              ClipHitBudget& budget) {
   if (!clip.clipPathList) {
     return true;
   }
   const std::size_t count = clip.clipPathList->flattenedCount;
-  if (count == 0 || count > kMaximumHitClipShapes) {
+  if (count == 0 || count > kMaximumHitClipShapes || !budget.spend(budget.commands, count)) {
     return false;
   }
   std::vector<ComputedClipPathsComponent::ClipPath> shapes;
@@ -3545,13 +3593,15 @@ bool HitClipListContainsPoint(const RenderingContext::HitClip& clip, const Vecto
       .userFromObjectBox = clip.userFromObjectBox,
       .userFromClipPath = clip.userFromClipPath,
       .ownerPoint = ownerPoint,
+      .budget = budget,
       .index = static_cast<std::ptrdiff_t>(shapes.size()) - 1,
   };
   const bool hit = evaluator.evaluateLayer(shapes.back().layer, 0, 0);
   return evaluator.valid && evaluator.index == -1 && hit;
 }
 
-bool HitClipContainsPoint(const RenderingContext::HitClip& clip, const Vector2d& documentPoint) {
+bool HitClipContainsPoint(const RenderingContext::HitClip& clip, const Vector2d& documentPoint,
+                          ClipHitBudget& budget) {
   if (clip.emptyClip || !IsFiniteHitTransform(clip.ownerFromDocument)) {
     return false;
   }
@@ -3563,16 +3613,18 @@ bool HitClipContainsPoint(const RenderingContext::HitClip& clip, const Vector2d&
     return false;
   }
   if (clip.basicShape) {
-    return HitClipShapeContainsPoint(*clip.basicShape, Transform2d(), Transform2d(), ownerPoint);
+    return HitClipShapeContainsPoint(*clip.basicShape, Transform2d(), Transform2d(), ownerPoint,
+                                     budget);
   }
-  return HitClipListContainsPoint(clip, ownerPoint);
+  return HitClipListContainsPoint(clip, ownerPoint, budget);
 }
 
 bool ClipsContainPoint(const RenderingContext::HitClipNode* clipChain,
                        const Vector2d& documentPoint) {
+  ClipHitBudget budget;
   for (const RenderingContext::HitClipNode* node = clipChain; node != nullptr;
        node = node->parent.get()) {
-    if (!HitClipContainsPoint(node->clip, documentPoint)) {
+    if (!HitClipContainsPoint(node->clip, documentPoint, budget)) {
       return false;
     }
   }
@@ -4362,13 +4414,30 @@ bool HitGeometryMatchesRect(EntityHandle child, const RenderingContext::HitGeome
 }
 
 /// What one hit test already knows about the elements that it looked at, and the work that it has
-/// left for text. Create one for each hit test, because it does not follow changes of the document.
+/// left. Create one for each hit test, because it does not follow changes of the document.
 struct HitTestCache {
   HitClipChainCache clips;
   ShapeWorldBoundsCache bounds;
+  ClipHitBudget clipBudget;
+  /// Whether the point is inside each clip that was tested. \ref clips owns the nodes.
+  std::unordered_map<const RenderingContext::HitClipNode*, bool> clipResults;
 #ifdef DONNER_TEXT_ENABLED
   TextEngine::CellHitBudget textBudget;
 #endif
+
+  /// Whether \p point, which is the same for the whole hit test, is inside all clips of \p chain.
+  bool clipsContain(const RenderingContext::HitClipNode* chain, const Vector2d& point) {
+    for (const auto* node = chain; node != nullptr; node = node->parent.get()) {
+      const auto [known, isNew] = clipResults.try_emplace(node, false);
+      if (isNew) {
+        known->second = HitClipContainsPoint(node->clip, point, clipBudget);
+      }
+      if (!known->second) {
+        return false;
+      }
+    }
+    return true;
+  }
 };
 
 /// Which elements to prepare for a hit test.
@@ -4644,14 +4713,16 @@ bool TextReceivesPointerEvents(Registry& registry, Entity entity,
 class TextHitFilter {
 public:
   /// Creates a filter for \p point, in document coordinates, in the text rendered by \p textRoot.
-  TextHitFilter(Registry& registry, Entity textRoot, const Vector2d& point)
-      : registry_(registry), textRoot_(textRoot), point_(point) {}
+  /// \p clipBudget is the work left for clips.
+  TextHitFilter(Registry& registry, Entity textRoot, const Vector2d& point,
+                ClipHitBudget& clipBudget)
+      : registry_(registry), textRoot_(textRoot), point_(point), clipBudget_(clipBudget) {}
 
   /// Whether text owned by \p content receives pointer events and is not clipped away.
   /// \p pseudoStyle is the pseudo-element style that paints the text, or null if it has none.
   bool accepts(Entity content, const PropertyRegistry* pseudoStyle) {
-    return content != entt::null && TextReceivesPointerEvents(registry_, content, pseudoStyle) &&
-           isInsideClips(content);
+    return !clipBudget_.exceeded && content != entt::null &&
+           TextReceivesPointerEvents(registry_, content, pseudoStyle) && isInsideClips(content);
   }
 
 private:
@@ -4677,12 +4748,13 @@ private:
 
   bool isInsideOwnClip(Entity entity) const {
     const std::optional<RenderingContext::HitClip> clip = BuildHitClipForEntity(registry_, entity);
-    return !clip || HitClipContainsPoint(*clip, point_);
+    return !clip || HitClipContainsPoint(*clip, point_, clipBudget_);
   }
 
   Registry& registry_;
   Entity textRoot_;
   Vector2d point_;
+  ClipHitBudget& clipBudget_;
   /// INVARIANT: Holds the result for every element visited so far, its ancestors' clips included,
   /// so that one query tests each clip at most once.
   std::unordered_map<Entity, bool> insideClips_;
@@ -4720,7 +4792,8 @@ Entity FirstElementHit(Registry& registry, TextHitFilter& filter,
   const auto acceptedBox = [&](std::span<const TextEngine::BoxHit> candidates) -> Entity {
     for (const TextEngine::BoxHit& box : candidates) {
       const Entity element = rendered(box.element);
-      if (filter.accepts(element, nullptr) && UsesBoundingBoxForPointerEvents(registry, element)) {
+      if (element != entt::null && UsesBoundingBoxForPointerEvents(registry, element) &&
+          filter.accepts(element, nullptr)) {
         return element;
       }
     }
@@ -4747,11 +4820,11 @@ Entity FirstElementHit(Registry& registry, TextHitFilter& filter,
 /// a character there, or one with `pointer-events: bounding-box` whose box has the point.
 /// @param registry Document registry. @param entity Rendered entity of the text.
 /// @param textRoot The authored `<text>`. @param point Point in document coordinates.
-/// @param budget Work left for the hit test.
+/// @param cache Cache of this hit test.
 /// @return The element, in the tree of \p entity, or `entt::null`. Clips of
 ///   \p entity and its ancestors are not tested.
 Entity FindTextContent(Registry& registry, Entity entity, EntityHandle textRoot,
-                       const Vector2d& point, TextEngine::CellHitBudget& budget) {
+                       const Vector2d& point, HitTestCache& cache) {
   const auto* textEngine = registry.ctx().find<TextEngine>();
   const auto* text = textRoot.try_get<ComputedTextComponent>();
   if (textEngine == nullptr || text == nullptr) {
@@ -4771,11 +4844,11 @@ Entity FindTextContent(Registry& registry, Entity entity, EntityHandle textRoot,
   // basis, and each text content element's own value decides whether its cells receive events.
   const Transform2d entityFromDocumentTransform =
       LayoutSystem().getEntityFromWorldTransform(EntityHandle(registry, entity)).inverse();
-  TextHitFilter filter(registry, entity, point);
+  TextHitFilter filter(registry, entity, point, cache.clipBudget);
   std::vector<TextEngine::BoxHit> boxes;
   const std::vector<TextEngine::TextHit> hits = textEngine->textSourcesAtPosition(
       textRoot, entityFromDocumentTransform.transformPosition(point),
-      instanceStyles ? &*instanceStyles : nullptr, &budget, &boxes);
+      instanceStyles ? &*instanceStyles : nullptr, &cache.textBudget, &boxes);
   return FirstElementHit(registry, filter, hits, boxes,
                          instanceStyles ? &*instanceStyles : nullptr);
 }
@@ -4786,16 +4859,20 @@ bool TextIsHit(Registry& registry, Entity entity, EntityHandle textRoot, const V
   if (!CanReceivePointerEvents(registry, entity) && !HasTextOfDescendants(textRoot)) {
     return false;
   }
-  // INVARIANT: Test the clips first: they are cached for the whole hit test, while the text of a
-  // `<use>` instance is laid out for each one.
   std::shared_ptr<const RenderingContext::HitClipNode> clips;
-  if (!CollectHitClips(registry, entity, clips, cache.clips) ||
-      !ClipsContainPoint(clips.get(), point)) {
+  if (!CollectHitClips(registry, entity, clips, cache.clips)) {
     return false;
   }
-  return FindTextContent(registry, entity, textRoot, point, cache.textBudget) != entt::null ||
-         (UsesBoundingBoxForPointerEvents(registry, entity) &&
-          TextBoundingBoxContains(registry, entity, textRoot, point));
+  // INVARIANT: The text of a `<use>` instance is laid out for each hit test, so its clips are
+  // tested first. Other text is looked at first, so that clips of text elsewhere cost nothing.
+  const bool isInstance = registry.all_of<ShadowEntityComponent>(entity);
+  if (isInstance && !cache.clipsContain(clips.get(), point)) {
+    return false;
+  }
+  return (FindTextContent(registry, entity, textRoot, point, cache) != entt::null ||
+          (UsesBoundingBoxForPointerEvents(registry, entity) &&
+           TextBoundingBoxContains(registry, entity, textRoot, point))) &&
+         cache.clipsContain(clips.get(), point);
 }
 
 }  // namespace
@@ -4808,9 +4885,9 @@ Entity RenderingContext::textContentAt(Entity hit, [[maybe_unused]] const Vector
     return hit;
   }
   const StyleResourceBudget::ScopedOccurrenceWork queryStyleWork(registry_);
-  TextEngine::CellHitBudget budget;
+  HitTestCache cache;
   const Entity content =
-      FindTextContent(registry_, hit, instance->dataHandle(registry_), point, budget);
+      FindTextContent(registry_, hit, instance->dataHandle(registry_), point, cache);
   return content != entt::null ? content : hit;
 #else
   return hit;
@@ -4917,9 +4994,10 @@ std::optional<std::vector<RenderingContext::HitRecord>> RenderingContext::captur
 
 namespace {
 
-/// Whether \p entity is hit at \p point, in document coordinates.
-bool InstanceIsHit(Registry& registry, Entity entity, const Vector2d& point, HitTestMode mode,
-                   double strokeTolerance, HitTestCache& cache, StrokeHitBudget& budget) {
+/// Whether \p entity is hit at \p point, in document coordinates, if no limit is exceeded.
+bool InstanceContainsPoint(Registry& registry, Entity entity, const Vector2d& point,
+                           HitTestMode mode, double strokeTolerance, HitTestCache& cache,
+                           StrokeHitBudget& budget) {
 #ifdef DONNER_TEXT_ENABLED
   if (mode == HitTestMode::SvgPointerEvents) {
     const auto* instance = registry.try_get<RenderingInstanceComponent>(entity);
@@ -4934,8 +5012,20 @@ bool InstanceIsHit(Registry& registry, Entity entity, const Vector2d& point, Hit
 #endif
   RenderingContext::HitGeometry geometry;
   const Path* path = nullptr;
-  return PrepareHitGeometry(registry, entity, geometry, path, mode, cache) &&
-         geometry.contains(point, path, strokeTolerance, budget);
+  if (!PrepareHitGeometry(registry, entity, geometry, path, mode, cache)) {
+    return false;
+  }
+  const auto clips = std::exchange(geometry.clipChain, nullptr);
+  return geometry.contains(point, path, strokeTolerance, budget) &&
+         cache.clipsContain(clips.get(), point);
+}
+
+/// Whether \p entity is hit at \p point, in document coordinates.
+bool InstanceIsHit(Registry& registry, Entity entity, const Vector2d& point, HitTestMode mode,
+                   double strokeTolerance, HitTestCache& cache, StrokeHitBudget& budget) {
+  return !cache.clipBudget.exceeded &&
+         InstanceContainsPoint(registry, entity, point, mode, strokeTolerance, cache, budget) &&
+         !cache.clipBudget.exceeded;
 }
 
 }  // namespace
