@@ -1173,22 +1173,23 @@ inline bool FilterMarginIsAllowed(const components::FilterGraph& graph,
   const auto work = [&](const FilterInputBuffer& buffer) -> std::optional<std::uint64_t> {
     std::uint64_t units = 0;
     std::uint64_t bytes = 0;
-    // INVARIANT: These are the arguments that the renderers plan a filter in one piece with. The
-    // scale and the dimensions change the cost of a blur on the GPU only.
+    // INVARIANT: The scale and the dimensions change the cost of a blur on the GPU only. A single
+    // pixel of memory keeps the limit for one piece out of the rule there, because a filter past
+    // that limit runs in tiles.
     return components::FilterGraphExecutionCost(
-               graph, pixels(buffer), memoryModel, units, bytes, UINT64_MAX, /*executions=*/1,
-               FilterDeviceScale(deviceFromFilter), Vector2i(buffer.width, buffer.height))
+               graph, pixels(buffer), memoryModel, units, bytes, /*memoryPixels=*/1,
+               /*executions=*/1, FilterDeviceScale(deviceFromFilter),
+               Vector2i(buffer.width, buffer.height))
                ? std::optional(units)
                : std::nullopt;
-  };
-  const auto within = [](std::uint64_t value, std::uint64_t base, std::uint64_t small) {
-    return value <= base + std::max(base / components::kFilterMarginWorkDivisor, small);
   };
   const std::optional<std::uint64_t> countedWork = work(counted);
   const std::optional<std::uint64_t> rasterWork = work(raster);
   return countedWork && rasterWork &&
-         within(*rasterWork, *countedWork, components::kSmallFilterMarginWorkUnits) &&
-         within(pixels(raster), pixels(counted), components::kSmallFilterMarginPixels);
+         components::IsWithinFilterMargin(*rasterWork, *countedWork,
+                                          components::kSmallFilterMarginWorkUnits) &&
+         components::IsWithinFilterMargin(pixels(raster), pixels(counted),
+                                          components::kSmallFilterMarginPixels);
 }
 
 /// The raster over the part of a target that counts.

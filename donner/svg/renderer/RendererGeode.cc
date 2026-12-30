@@ -2239,22 +2239,18 @@ std::optional<GeodeFilterPlan> PlanEnlargedGeodeFilter(const components::FilterG
                                                        const FilterLayerLayout& layout,
                                                        const GeodeFilterPlan& counted,
                                                        const geode::GeodeFilterEngine& engine) {
-  const auto runsInOnePiece = [](const GeodeFilterPlan& plan) {
-    return plan.costKnown && plan.fullExecutionFits && plan.bounds.executions == 1 &&
-           !plan.localPlan;
-  };
-  if (!layout.enlarged() || !runsInOnePiece(counted)) {
+  if (!layout.enlarged() || !counted.costKnown || !counted.fullExecutionFits || counted.localPlan) {
     return std::nullopt;
   }
-  const GeodeFilterPlan enlarged =
-      PlanGeodeFilter(filterGraph, filterRegion, deviceFromFilter,
-                      MakeGeodeFilterBuffer(filterRegion, layout.raster, deviceFromFilter), engine);
-  if (!runsInOnePiece(enlarged)) {
+  const std::optional<geode::FilterTilePlan> grown =
+      engine.growPlan(filterGraph, counted.plan, static_cast<uint32_t>(layout.raster.width),
+                      static_cast<uint32_t>(layout.raster.height), deviceFromFilter);
+  if (!grown) {
     return std::nullopt;
   }
   GeodeFilterPlan result = counted;
-  result.buffer = enlarged.buffer;
-  result.plan = enlarged.plan;
+  result.buffer = MakeGeodeFilterBuffer(filterRegion, layout.raster, deviceFromFilter);
+  result.plan = *grown;
   return result;
 }
 

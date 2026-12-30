@@ -121,6 +121,14 @@ inline constexpr std::uint64_t kSmallFilterMarginWorkUnits =
 /// shadow without blur, the cheapest function that needs such pixels, does 12 units for each.
 inline constexpr std::uint64_t kSmallFilterMarginPixels = kSmallFilterMarginWorkUnits / 12;
 
+/// Whether a filter that counts for \p counted units may have \p value of them.
+/// @param value Work or pixels with content outside the surface. @param counted Those that count.
+/// @param small Amount that every filter may add.
+inline constexpr bool IsWithinFilterMargin(std::uint64_t value, std::uint64_t counted,
+                                           std::uint64_t small) {
+  return value <= counted + std::max(counted / kFilterMarginWorkDivisor, small);
+}
+
 /// Maximum estimated bytes retained by filter intermediates during one execution.
 ///
 /// This keeps ordinary production-sized filters available while preventing one graph from

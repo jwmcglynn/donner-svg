@@ -469,6 +469,19 @@ public:
                                const FilterTilePlan& plan,
                                const Transform2d& deviceFromFilter) const;
 
+  /// Stretches \p plan to a source with content outside the surface. The result has no more tiles
+  /// than \p plan, each with the same halo and a larger core, so its work grows about as much as
+  /// the pixels. A new plan could need one more row of tiles for a few more pixels. Returns nothing
+  /// if the result does not fit, or its work is past \ref
+  /// svg::components::kFilterMarginWorkDivisor.
+  /// @param graph Graph to execute. @param plan Plan from \ref executionPlan for \p graph.
+  /// @param width New source width. @param height New source height.
+  /// @param deviceFromFilter Original filter-to-device transform.
+  std::optional<FilterTilePlan> growPlan(const svg::components::FilterGraph& graph,
+                                         const FilterTilePlan& plan, uint32_t width,
+                                         uint32_t height,
+                                         const Transform2d& deviceFromFilter) const;
+
   /// Lower the working extent for deterministic tile-boundary tests, or pass 0 to restore default
   /// adaptive tiling.
   /// @param extent Maximum dimension, between 16 and 512 pixels, or 0 to reset to defaults.
