@@ -1,0 +1,362 @@
+#include "donner/editor/psd_import/PsdCompression.h"
+
+#include <zlib.h>
+
+#include <algorithm>
+#include <array>
+#include <limits>
+#include <string_view>
+
+#include "donner/base/encoding/Decompress.h"
+#include "donner/editor/psd_import/PsdDescriptor.h"
+#include "donner/editor/psd_import/PsdReader.h"
+
+namespace donner::editor::psd_import {
+
+namespace {
+
+constexpr size_t kMinExpansionSlackBytes = 1024;
+
+bool CheckExpansionBudget(size_t encodedSize, size_t expectedSize, const PsdImportLimits& limits,
+                          size_t* totalDecompressedBytes, size_t offset, PsdImportError* outError) {
+  if (expectedSize > limits.maxDecompressedChannelBytes) {
+    *outError = PsdImportError{PsdImportErrorCode::LimitExceeded, offset,
+                               "Decompressed channel exceeds per-channel limit"};
+    return false;
+  }
+  uint64_t nextTotal = 0;
+  if (!CheckedAdd(*totalDecompressedBytes, expectedSize, &nextTotal) ||
+      nextTotal > limits.maxTotalDecompressedBytes) {
+    *outError = PsdImportError{PsdImportErrorCode::LimitExceeded, offset,
+                               "Decompressed channel exceeds total decompression budget"};
+    return false;
+  }
+  uint64_t maxFromRatio = 0;
+  if (!CheckedMultiply(encodedSize, limits.maxExpansionRatio, &maxFromRatio) ||
+      !CheckedAdd(maxFromRatio, kMinExpansionSlackBytes, &maxFromRatio)) {
+    maxFromRatio = std::numeric_limits<uint64_t>::max();
+  }
+  if (expectedSize > maxFromRatio) {
+    *outError = PsdImportError{PsdImportErrorCode::LimitExceeded, offset,
+                               "Channel compression expansion ratio exceeds limit"};
+    return false;
+  }
+  *totalDecompressedBytes = static_cast<size_t>(nextTotal);
+  return true;
+}
+
+void UndoHorizontalPrediction(std::vector<uint8_t>* data, uint32_t width, uint32_t height,
+                              uint16_t bitDepth) {
+  const size_t bytesPerSample = bitDepth / 8;
+  const size_t rowWidthBytes = static_cast<size_t>(width) * bytesPerSample;
+  if (bytesPerSample == 1) {
+    for (uint32_t y = 0; y < height; ++y) {
+      uint8_t* row = data->data() + static_cast<size_t>(y) * rowWidthBytes;
+      for (uint32_t x = 1; x < width; ++x) {
+        row[x] = static_cast<uint8_t>(row[x] + row[x - 1]);
+      }
+    }
+  } else if (bytesPerSample == 2) {
+    for (uint32_t y = 0; y < height; ++y) {
+      uint8_t* row = data->data() + static_cast<size_t>(y) * rowWidthBytes;
+      for (uint32_t x = 1; x < width; ++x) {
+        const size_t prevIdx = static_cast<size_t>(x - 1) * 2;
+        const size_t curIdx = static_cast<size_t>(x) * 2;
+        const uint16_t prev =
+            static_cast<uint16_t>((static_cast<uint16_t>(row[prevIdx]) << 8) | row[prevIdx + 1]);
+        const uint16_t cur =
+            static_cast<uint16_t>((static_cast<uint16_t>(row[curIdx]) << 8) | row[curIdx + 1]);
+        const uint16_t sum = static_cast<uint16_t>(prev + cur);
+        row[curIdx] = static_cast<uint8_t>(sum >> 8);
+        row[curIdx + 1] = static_cast<uint8_t>(sum & 0xFFU);
+      }
+    }
+  }
+}
+
+void AppendU32BE(uint32_t value, std::vector<uint8_t>* out) {
+  out->push_back(static_cast<uint8_t>((value >> 24) & 0xFFU));
+  out->push_back(static_cast<uint8_t>((value >> 16) & 0xFFU));
+  out->push_back(static_cast<uint8_t>((value >> 8) & 0xFFU));
+  out->push_back(static_cast<uint8_t>(value & 0xFFU));
+}
+
+void AppendPngChunk(std::string_view type, std::span<const uint8_t> data,
+                    std::vector<uint8_t>* out) {
+  AppendU32BE(static_cast<uint32_t>(data.size()), out);
+  const size_t typeStart = out->size();
+  for (char ch : type) {
+    out->push_back(static_cast<uint8_t>(ch));
+  }
+  out->insert(out->end(), data.begin(), data.end());
+  uLong crc = crc32(0L, Z_NULL, 0);
+  crc = crc32(crc, out->data() + typeStart, static_cast<uInt>(type.size() + data.size()));
+  AppendU32BE(static_cast<uint32_t>(crc), out);
+}
+
+}  // namespace
+
+Expected<std::vector<uint8_t>, PsdImportError> DecodePackBitsScanlines(
+    std::span<const uint8_t> encoded, std::span<const uint16_t> rowByteCounts, size_t rowWidthBytes,
+    size_t offset) {
+  uint64_t totalOutputBytes = 0;
+  if (!CheckedMultiply(rowByteCounts.size(), rowWidthBytes, &totalOutputBytes)) {
+    return Unexpected(
+        PsdImportError{PsdImportErrorCode::LimitExceeded, offset, "PackBits output size overflow"});
+  }
+
+  std::vector<uint8_t> out(static_cast<size_t>(totalOutputBytes));
+  size_t srcPos = 0;
+
+  for (size_t row = 0; row < rowByteCounts.size(); ++row) {
+    const size_t rowLen = rowByteCounts[row];
+    if (rowLen > encoded.size() - srcPos) {
+      return Unexpected(PsdImportError{PsdImportErrorCode::DecompressionFailed, offset + srcPos,
+                                       "PackBits scanline exceeds encoded buffer"});
+    }
+    const std::span<const uint8_t> rowSrc = encoded.subspan(srcPos, rowLen);
+    srcPos += rowLen;
+    uint8_t* dst = out.data() + row * rowWidthBytes;
+    size_t inIdx = 0;
+    size_t outCol = 0;
+
+    while (inIdx < rowSrc.size()) {
+      const int8_t n = static_cast<int8_t>(rowSrc[inIdx++]);
+      if (n >= 0) {
+        const size_t count = static_cast<size_t>(n) + 1;
+        if (count > rowSrc.size() - inIdx || count > rowWidthBytes - outCol) {
+          return Unexpected(PsdImportError{PsdImportErrorCode::DecompressionFailed, offset + srcPos,
+                                           "PackBits literal run exceeds row bounds"});
+        }
+        std::copy_n(rowSrc.data() + inIdx, count, dst + outCol);
+        inIdx += count;
+        outCol += count;
+      } else if (n > -128) {
+        const size_t count = static_cast<size_t>(1 - static_cast<int>(n));
+        if (inIdx >= rowSrc.size() || count > rowWidthBytes - outCol) {
+          return Unexpected(PsdImportError{PsdImportErrorCode::DecompressionFailed, offset + srcPos,
+                                           "PackBits repeat run exceeds row bounds"});
+        }
+        const uint8_t val = rowSrc[inIdx++];
+        std::fill_n(dst + outCol, count, val);
+        outCol += count;
+      }
+    }
+
+    if (outCol != rowWidthBytes) {
+      return Unexpected(PsdImportError{PsdImportErrorCode::DecompressionFailed, offset + srcPos,
+                                       "PackBits scanline decoded to unexpected width"});
+    }
+  }
+
+  return out;
+}
+
+Expected<std::vector<uint8_t>, PsdImportError> DecodePsdChannel(
+    uint16_t compression, std::span<const uint8_t> encoded, uint32_t width, uint32_t height,
+    uint16_t bitDepth, const PsdImportLimits& limits, size_t* totalDecompressedBytes,
+    size_t offset) {
+  if (bitDepth != 8 && bitDepth != 16) {
+    return Unexpected(PsdImportError{PsdImportErrorCode::UnsupportedBitDepth, offset,
+                                     "Unsupported channel bit depth"});
+  }
+  const size_t bytesPerSample = bitDepth / 8;
+  uint64_t rowWidthBytes64 = 0;
+  uint64_t expectedBytes64 = 0;
+  if (!CheckedMultiply(width, bytesPerSample, &rowWidthBytes64) ||
+      !CheckedMultiply(rowWidthBytes64, height, &expectedBytes64)) {
+    return Unexpected(
+        PsdImportError{PsdImportErrorCode::LimitExceeded, offset, "Channel byte count overflow"});
+  }
+  const size_t rowWidthBytes = static_cast<size_t>(rowWidthBytes64);
+  const size_t expectedBytes = static_cast<size_t>(expectedBytes64);
+
+  if (expectedBytes == 0) {
+    return std::vector<uint8_t>{};
+  }
+
+  if (compression == static_cast<uint16_t>(PsdCompression::Raw)) {
+    if (encoded.size() < expectedBytes) {
+      return Unexpected(PsdImportError{PsdImportErrorCode::DecompressionFailed, offset,
+                                       "Truncated raw channel data"});
+    }
+    PsdImportError budgetError;
+    if (!CheckExpansionBudget(encoded.size(), expectedBytes, limits, totalDecompressedBytes, offset,
+                              &budgetError)) {
+      return Unexpected(budgetError);
+    }
+    return std::vector<uint8_t>(encoded.begin(),
+                                encoded.begin() + static_cast<ptrdiff_t>(expectedBytes));
+  }
+
+  PsdImportError budgetError;
+  if (!CheckExpansionBudget(encoded.size(), expectedBytes, limits, totalDecompressedBytes, offset,
+                            &budgetError)) {
+    return Unexpected(budgetError);
+  }
+
+  if (compression == static_cast<uint16_t>(PsdCompression::PackBitsRle)) {
+    uint64_t tableBytes = 0;
+    if (!CheckedMultiply(height, 2, &tableBytes) || tableBytes > encoded.size()) {
+      return Unexpected(PsdImportError{PsdImportErrorCode::DecompressionFailed, offset,
+                                       "Truncated PackBits row byte-count table"});
+    }
+    ByteReader tableReader(encoded.subspan(0, static_cast<size_t>(tableBytes)), offset);
+    std::vector<uint16_t> rowCounts;
+    rowCounts.reserve(height);
+    for (uint32_t y = 0; y < height; ++y) {
+      const auto count = tableReader.readU16BE();
+      if (!count) {
+        return Unexpected(PsdImportError{PsdImportErrorCode::DecompressionFailed, offset,
+                                         "Truncated PackBits row byte count"});
+      }
+      rowCounts.push_back(*count);
+    }
+    return DecodePackBitsScanlines(encoded.subspan(static_cast<size_t>(tableBytes)), rowCounts,
+                                   rowWidthBytes, offset + static_cast<size_t>(tableBytes));
+  }
+
+  if (compression == static_cast<uint16_t>(PsdCompression::Zip) ||
+      compression == static_cast<uint16_t>(PsdCompression::ZipWithPrediction)) {
+    const std::string_view compressedView(reinterpret_cast<const char*>(encoded.data()),
+                                          encoded.size());
+    auto inflated = Decompress::Zlib(compressedView, expectedBytes);
+    if (!inflated.hasResult()) {
+      return Unexpected(PsdImportError{PsdImportErrorCode::DecompressionFailed, offset,
+                                       "ZIP channel decompression failed"});
+    }
+    std::vector<uint8_t> decoded = std::move(inflated.result());
+    if (compression == static_cast<uint16_t>(PsdCompression::ZipWithPrediction)) {
+      UndoHorizontalPrediction(&decoded, width, height, bitDepth);
+    }
+    return decoded;
+  }
+
+  return Unexpected(PsdImportError{PsdImportErrorCode::UnsupportedCompression, offset,
+                                   "Unsupported PSD channel compression code"});
+}
+
+std::vector<uint8_t> NormalizeChannelTo8Bit(std::span<const uint8_t> raw, uint16_t bitDepth) {
+  if (bitDepth == 8) {
+    return std::vector<uint8_t>(raw.begin(), raw.end());
+  }
+  const size_t sampleCount = raw.size() / 2;
+  std::vector<uint8_t> out(sampleCount);
+  for (size_t i = 0; i < sampleCount; ++i) {
+    const uint16_t sample =
+        static_cast<uint16_t>((static_cast<uint16_t>(raw[i * 2]) << 8) | raw[i * 2 + 1]);
+    // SPEC: Adobe PSD file format stores 16-bit channel samples in [0, 65535].
+    out[i] = static_cast<uint8_t>((static_cast<uint32_t>(sample) * 255U + 32767U) / 65535U);
+  }
+  return out;
+}
+
+std::vector<uint8_t> ConvertPlanesToRgba8(PsdColorMode colorMode,
+                                          std::span<const std::span<const uint8_t>> colorPlanes,
+                                          std::span<const uint8_t> alphaPlane, size_t pixelCount) {
+  std::vector<uint8_t> rgba(pixelCount * 4, 255);
+  const bool hasAlpha = (alphaPlane.size() == pixelCount);
+
+  for (size_t i = 0; i < pixelCount; ++i) {
+    const uint8_t a = hasAlpha ? alphaPlane[i] : 255;
+    uint8_t r = 0;
+    uint8_t g = 0;
+    uint8_t b = 0;
+
+    if (colorMode == PsdColorMode::Grayscale && !colorPlanes.empty() &&
+        colorPlanes[0].size() == pixelCount) {
+      r = g = b = colorPlanes[0][i];
+    } else if (colorMode == PsdColorMode::Rgb && colorPlanes.size() >= 3 &&
+               colorPlanes[0].size() == pixelCount && colorPlanes[1].size() == pixelCount &&
+               colorPlanes[2].size() == pixelCount) {
+      r = colorPlanes[0][i];
+      g = colorPlanes[1][i];
+      b = colorPlanes[2][i];
+    } else if (colorMode == PsdColorMode::Cmyk && colorPlanes.size() >= 4 &&
+               colorPlanes[0].size() == pixelCount && colorPlanes[1].size() == pixelCount &&
+               colorPlanes[2].size() == pixelCount && colorPlanes[3].size() == pixelCount) {
+      // SPEC: Adobe PSD CMYK samples are inverted ink values (0 = 100% ink, 255 = 0% ink).
+      const double c = 1.0 - static_cast<double>(colorPlanes[0][i]) / 255.0;
+      const double m = 1.0 - static_cast<double>(colorPlanes[1][i]) / 255.0;
+      const double y = 1.0 - static_cast<double>(colorPlanes[2][i]) / 255.0;
+      const double k = 1.0 - static_cast<double>(colorPlanes[3][i]) / 255.0;
+      const PsdRgba8 converted = CmykToSrgb(c, m, y, k, a);
+      r = converted.r;
+      g = converted.g;
+      b = converted.b;
+    }
+
+    rgba[i * 4 + 0] = r;
+    rgba[i * 4 + 1] = g;
+    rgba[i * 4 + 2] = b;
+    rgba[i * 4 + 3] = a;
+  }
+  return rgba;
+}
+
+Expected<std::vector<uint8_t>, PsdImportError> EncodeRgba8Png(uint32_t width, uint32_t height,
+                                                              std::span<const uint8_t> rgba,
+                                                              size_t maxOutputBytes) {
+  uint64_t expectedPixels = 0;
+  uint64_t expectedRgba = 0;
+  if (width == 0 || height == 0 || !CheckedMultiply(width, height, &expectedPixels) ||
+      !CheckedMultiply(expectedPixels, 4, &expectedRgba) || rgba.size() != expectedRgba) {
+    return Unexpected(PsdImportError{PsdImportErrorCode::MalformedLayerSection, 0,
+                                     "Invalid RGBA buffer dimensions for PNG encoding"});
+  }
+
+  const size_t rowBytes = static_cast<size_t>(width) * 4;
+  uint64_t rawSize = 0;
+  if (!CheckedMultiply(height, rowBytes + 1, &rawSize) ||
+      rawSize > std::numeric_limits<uLong>::max()) {
+    return Unexpected(
+        PsdImportError{PsdImportErrorCode::LimitExceeded, 0, "PNG scanline buffer exceeds limits"});
+  }
+
+  std::vector<uint8_t> scanlines(static_cast<size_t>(rawSize));
+  for (uint32_t y = 0; y < height; ++y) {
+    const size_t dstOff = static_cast<size_t>(y) * (rowBytes + 1);
+    const size_t srcOff = static_cast<size_t>(y) * rowBytes;
+    scanlines[dstOff] = 0;
+    std::copy_n(rgba.data() + srcOff, rowBytes, scanlines.data() + dstOff + 1);
+  }
+
+  uLongf compressedCap = compressBound(static_cast<uLong>(scanlines.size()));
+  std::vector<uint8_t> compressed(compressedCap);
+  const int ret = compress2(compressed.data(), &compressedCap, scanlines.data(),
+                            static_cast<uLong>(scanlines.size()), Z_DEFAULT_COMPRESSION);
+  if (ret != Z_OK) {
+    return Unexpected(PsdImportError{PsdImportErrorCode::DecompressionFailed, 0,
+                                     "Failed to compress PNG image data"});
+  }
+  compressed.resize(compressedCap);
+
+  // INVARIANT: PNG layout is 8-byte signature + 25-byte IHDR + (12 + IDAT) + 12-byte IEND.
+  uint64_t totalPngBytes = 0;
+  if (!CheckedAdd(8 + 25 + 12 + 12, compressed.size(), &totalPngBytes) ||
+      totalPngBytes > maxOutputBytes) {
+    return Unexpected(PsdImportError{PsdImportErrorCode::LimitExceeded, 0,
+                                     "Encoded PNG exceeds embedded raster budget"});
+  }
+
+  std::vector<uint8_t> png;
+  png.reserve(static_cast<size_t>(totalPngBytes));
+  static constexpr std::array<uint8_t, 8> kPngSignature = {137, 80, 78, 71, 13, 10, 26, 10};
+  png.insert(png.end(), kPngSignature.begin(), kPngSignature.end());
+
+  std::vector<uint8_t> ihdr;
+  ihdr.reserve(13);
+  AppendU32BE(width, &ihdr);
+  AppendU32BE(height, &ihdr);
+  ihdr.push_back(8);
+  ihdr.push_back(6);
+  ihdr.push_back(0);
+  ihdr.push_back(0);
+  ihdr.push_back(0);
+  AppendPngChunk("IHDR", ihdr, &png);
+  AppendPngChunk("IDAT", compressed, &png);
+  AppendPngChunk("IEND", {}, &png);
+  return png;
+}
+
+}  // namespace donner::editor::psd_import

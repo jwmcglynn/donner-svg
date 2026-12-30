@@ -1,0 +1,1378 @@
+#include <gmock/gmock.h>
+#include <gtest/gtest.h>
+#include <zlib.h>
+
+#include <array>
+#include <bit>
+#include <cmath>
+#include <cstdint>
+#include <limits>
+#include <span>
+#include <string>
+#include <string_view>
+#include <tuple>
+#include <vector>
+
+#include "donner/base/ParseWarningSink.h"
+#include "donner/base/encoding/Base64.h"
+#include "donner/base/encoding/Decompress.h"
+#include "donner/base/xml/XMLParser.h"
+#include "donner/editor/psd_import/PsdCompression.h"
+#include "donner/editor/psd_import/PsdImporter.h"
+#include "donner/editor/psd_import/PsdPath.h"
+#include "donner/svg/parser/SVGParser.h"
+
+namespace donner::editor::psd_import {
+namespace {
+
+using testing::Contains;
+using testing::ElementsAre;
+using testing::Eq;
+using testing::Field;
+using testing::HasSubstr;
+using testing::Not;
+
+template <typename T>
+void ExpectErrorCode(const Expected<T, PsdImportError>& result, PsdImportErrorCode expected) {
+  ASSERT_FALSE(result.has_value()) << "Expected error " << expected << " but succeeded";
+  EXPECT_EQ(result.error().code, expected) << "Full error: " << result.error();
+}
+
+uint32_t ReadU32BEAt(std::span<const uint8_t> bytes, size_t offset) {
+  return (static_cast<uint32_t>(bytes[offset]) << 24) |
+         (static_cast<uint32_t>(bytes[offset + 1]) << 16) |
+         (static_cast<uint32_t>(bytes[offset + 2]) << 8) | static_cast<uint32_t>(bytes[offset + 3]);
+}
+
+std::vector<uint8_t> ExtractAndVerifyPngScanline(std::string_view svg, uint32_t expectedWidth,
+                                                 uint32_t expectedHeight) {
+  const std::string_view marker = "href=\"data:image/png;base64,";
+  const size_t start = svg.find(marker);
+  if (start == std::string_view::npos) {
+    ADD_FAILURE() << "Missing embedded PNG data URI in SVG:\n" << svg;
+    return {};
+  }
+  const size_t b64Start = start + marker.size();
+  const size_t b64End = svg.find('"', b64Start);
+  if (b64End == std::string_view::npos) {
+    ADD_FAILURE() << "Unterminated PNG data URI attribute";
+    return {};
+  }
+  auto decoded = DecodeBase64Data(svg.substr(b64Start, b64End - b64Start));
+  if (!decoded.hasResult()) {
+    ADD_FAILURE() << "Base64 decode failed: " << decoded.error().reason;
+    return {};
+  }
+  const std::vector<uint8_t>& png = decoded.result();
+  if (png.size() < 8) {
+    ADD_FAILURE() << "PNG shorter than 8-byte signature";
+    return {};
+  }
+  EXPECT_THAT(std::span<const uint8_t>(png.data(), 8),
+              ElementsAre(137, 'P', 'N', 'G', 13, 10, 26, 10));
+
+  size_t pos = 8;
+  bool sawIhdr = false;
+  bool sawIdat = false;
+  bool sawIend = false;
+  std::vector<uint8_t> idatBytes;
+  while (pos + 12 <= png.size()) {
+    const uint32_t chunkLen = ReadU32BEAt(png, pos);
+    if (pos + 12 + chunkLen > png.size()) {
+      ADD_FAILURE() << "Truncated PNG chunk at offset " << pos;
+      return {};
+    }
+    const std::string_view type(reinterpret_cast<const char*>(png.data() + pos + 4), 4);
+    const std::span<const uint8_t> payload(png.data() + pos + 8, chunkLen);
+    const uint32_t actualCrc = ReadU32BEAt(png, pos + 8 + chunkLen);
+    uLong expectedCrc = crc32(0L, Z_NULL, 0);
+    expectedCrc = crc32(expectedCrc, png.data() + pos + 4, 4 + chunkLen);
+    EXPECT_EQ(actualCrc, static_cast<uint32_t>(expectedCrc)) << "CRC mismatch on chunk " << type;
+
+    if (type == "IHDR") {
+      sawIhdr = true;
+      EXPECT_EQ(chunkLen, 13u);
+      if (chunkLen == 13) {
+        EXPECT_EQ(ReadU32BEAt(payload, 0), expectedWidth);
+        EXPECT_EQ(ReadU32BEAt(payload, 4), expectedHeight);
+        EXPECT_EQ(payload[8], 8);
+        EXPECT_EQ(payload[9], 6);
+      }
+    } else if (type == "IDAT") {
+      sawIdat = true;
+      idatBytes.insert(idatBytes.end(), payload.begin(), payload.end());
+    } else if (type == "IEND") {
+      sawIend = true;
+      EXPECT_EQ(chunkLen, 0u);
+    }
+    pos += 12 + chunkLen;
+  }
+  EXPECT_EQ(pos, png.size());
+  EXPECT_THAT((std::array<bool, 3>{sawIhdr, sawIdat, sawIend}), ElementsAre(true, true, true));
+  if (!sawIdat) {
+    return {};
+  }
+  const size_t expectedScanlineBytes =
+      static_cast<size_t>(expectedHeight) * (1 + static_cast<size_t>(expectedWidth) * 4);
+  auto scanline = Decompress::Zlib(
+      std::string_view(reinterpret_cast<const char*>(idatBytes.data()), idatBytes.size()),
+      expectedScanlineBytes);
+  if (!scanline.hasResult()) {
+    ADD_FAILURE() << "PNG IDAT zlib inflate failed: " << scanline.error().reason;
+    return {};
+  }
+  return scanline.result();
+}
+
+class PsdBuilder {
+public:
+  void u8(uint8_t v) { bytes_.push_back(v); }
+  void i16(int16_t v) { u16(static_cast<uint16_t>(v)); }
+  void u16(uint16_t v) {
+    bytes_.push_back(static_cast<uint8_t>((v >> 8) & 0xFFU));
+    bytes_.push_back(static_cast<uint8_t>(v & 0xFFU));
+  }
+  void i32(int32_t v) { u32(static_cast<uint32_t>(v)); }
+  void u32(uint32_t v) {
+    bytes_.push_back(static_cast<uint8_t>((v >> 24) & 0xFFU));
+    bytes_.push_back(static_cast<uint8_t>((v >> 16) & 0xFFU));
+    bytes_.push_back(static_cast<uint8_t>((v >> 8) & 0xFFU));
+    bytes_.push_back(static_cast<uint8_t>(v & 0xFFU));
+  }
+  void u64(uint64_t v) {
+    for (int shift = 56; shift >= 0; shift -= 8) {
+      bytes_.push_back(static_cast<uint8_t>((v >> shift) & 0xFFU));
+    }
+  }
+  void f64(double v) { u64(std::bit_cast<uint64_t>(v)); }
+  void raw(std::string_view sv) { bytes_.insert(bytes_.end(), sv.begin(), sv.end()); }
+  void rawBytes(std::span<const uint8_t> data) {
+    bytes_.insert(bytes_.end(), data.begin(), data.end());
+  }
+  void pascal(std::string_view sv, size_t padMultiple) {
+    u8(static_cast<uint8_t>(sv.size()));
+    raw(sv);
+    const size_t consumed = 1 + sv.size();
+    const size_t rem = consumed % padMultiple;
+    if (rem != 0) {
+      for (size_t i = 0; i < padMultiple - rem; ++i) {
+        u8(0);
+      }
+    }
+  }
+  void unicodeString(std::string_view ascii) {
+    u32(static_cast<uint32_t>(ascii.size()));
+    for (char ch : ascii) {
+      u8(0);
+      u8(static_cast<uint8_t>(ch));
+    }
+  }
+  void utf16Units(std::span<const uint16_t> units) {
+    u32(static_cast<uint32_t>(units.size()));
+    for (uint16_t unit : units) {
+      u16(unit);
+    }
+  }
+  void keyOrClass(std::string_view id) {
+    if (id.size() == 4) {
+      u32(0);
+      raw(id);
+    } else {
+      u32(static_cast<uint32_t>(id.size()));
+      raw(id);
+    }
+  }
+  void unitFloat(std::string_view unit, double value) {
+    raw("UntF");
+    raw(unit);
+    f64(value);
+  }
+  void section(std::span<const uint8_t> payload) {
+    u32(static_cast<uint32_t>(payload.size()));
+    rawBytes(payload);
+  }
+  void evenBlock(std::string_view sig, std::string_view key, std::span<const uint8_t> payload) {
+    raw(sig);
+    raw(key);
+    u32(static_cast<uint32_t>(payload.size()));
+    rawBytes(payload);
+    if ((payload.size() & 1U) != 0) {
+      u8(0);
+    }
+  }
+  void header(uint16_t version, uint16_t channels, uint32_t height, uint32_t width,
+              uint16_t bitDepth, uint16_t colorMode) {
+    raw("8BPS");
+    u16(version);
+    for (int i = 0; i < 6; ++i) {
+      u8(0);
+    }
+    u16(channels);
+    u32(height);
+    u32(width);
+    u16(bitDepth);
+    u16(colorMode);
+  }
+  void pathKnot(int16_t selector, double px, double py, double ax, double ay, double lx,
+                double ly) {
+    auto toFixed = [](double v) -> int32_t {
+      return static_cast<int32_t>(std::lround(v * 16777216.0));
+    };
+    i16(selector);
+    i32(toFixed(py));
+    i32(toFixed(px));
+    i32(toFixed(ay));
+    i32(toFixed(ax));
+    i32(toFixed(ly));
+    i32(toFixed(lx));
+  }
+  void pathLength(int16_t selector, uint16_t count) {
+    i16(selector);
+    u16(count);
+    for (int i = 0; i < 22; ++i) {
+      u8(0);
+    }
+  }
+  void colorDescriptor(double r, double g, double b) {
+    unicodeString("");
+    keyOrClass("RGBC");
+    u32(3);
+    keyOrClass("Rd  ");
+    raw("doub");
+    f64(r);
+    keyOrClass("Grn ");
+    raw("doub");
+    f64(g);
+    keyOrClass("Bl  ");
+    raw("doub");
+    f64(b);
+  }
+
+  const std::vector<uint8_t>& data() const { return bytes_; }
+
+private:
+  std::vector<uint8_t> bytes_;
+};
+
+std::vector<uint8_t> ZlibCompress(std::span<const uint8_t> input) {
+  uLongf cap = compressBound(static_cast<uLong>(input.size()));
+  std::vector<uint8_t> out(cap);
+  const int ret = compress2(out.data(), &cap, input.data(), static_cast<uLong>(input.size()),
+                            Z_DEFAULT_COMPRESSION);
+  EXPECT_EQ(ret, Z_OK);
+  out.resize(cap);
+  return out;
+}
+
+std::vector<uint8_t> MakeLayerExtra(std::string_view pascalName,
+                                    std::span<const uint8_t> extraInfo) {
+  PsdBuilder b;
+  b.u32(0);
+  b.u32(0);
+  b.pascal(pascalName, 4);
+  b.rawBytes(extraInfo);
+  return b.data();
+}
+
+struct LayerSpec {
+  std::string name;
+  int32_t top = 0;
+  int32_t left = 0;
+  int32_t bottom = 0;
+  int32_t right = 0;
+  std::string blendMode = "norm";
+  uint8_t opacity = 255;
+  uint8_t clipping = 0;
+  uint8_t flags = 0;
+  std::vector<std::pair<int16_t, std::vector<uint8_t>>> channels;
+  std::vector<uint8_t> additionalInfo;
+};
+
+std::vector<uint8_t> BuildPsdWithLayers(uint32_t width, uint32_t height, uint16_t headerChannels,
+                                        uint16_t depth, uint16_t colorMode,
+                                        const std::vector<LayerSpec>& layers,
+                                        std::span<const uint8_t> imageResources = {},
+                                        std::span<const uint8_t> mergedImageData = {}) {
+  PsdBuilder psd;
+  psd.header(1, headerChannels, height, width, depth, colorMode);
+  psd.u32(0);
+  psd.section(imageResources);
+
+  if (layers.empty()) {
+    psd.u32(0);
+  } else {
+    PsdBuilder layerInfo;
+    layerInfo.i16(static_cast<int16_t>(layers.size()));
+    for (const LayerSpec& layer : layers) {
+      layerInfo.i32(layer.top);
+      layerInfo.i32(layer.left);
+      layerInfo.i32(layer.bottom);
+      layerInfo.i32(layer.right);
+      layerInfo.u16(static_cast<uint16_t>(layer.channels.size()));
+      for (const auto& [chId, chData] : layer.channels) {
+        layerInfo.i16(chId);
+        layerInfo.u32(static_cast<uint32_t>(chData.size()));
+      }
+      layerInfo.raw("8BIM");
+      layerInfo.raw(layer.blendMode);
+      layerInfo.u8(layer.opacity);
+      layerInfo.u8(layer.clipping);
+      layerInfo.u8(layer.flags);
+      layerInfo.u8(0);
+      const auto extra = MakeLayerExtra(layer.name, layer.additionalInfo);
+      layerInfo.section(extra);
+    }
+    for (const LayerSpec& layer : layers) {
+      for (const auto& [chId, chData] : layer.channels) {
+        (void)chId;
+        layerInfo.rawBytes(chData);
+      }
+    }
+
+    PsdBuilder lmi;
+    lmi.section(layerInfo.data());
+    lmi.u32(0);
+    psd.section(lmi.data());
+  }
+
+  psd.rawBytes(mergedImageData);
+  return psd.data();
+}
+
+std::vector<uint8_t> MakeRawChannel(std::span<const uint8_t> payload) {
+  PsdBuilder b;
+  b.u16(0);
+  b.rawBytes(payload);
+  return b.data();
+}
+
+std::vector<uint8_t> MakeSolidColorBlock(double r, double g, double b) {
+  PsdBuilder desc;
+  desc.u32(16);
+  desc.unicodeString("");
+  desc.keyOrClass("null");
+  desc.u32(1);
+  desc.keyOrClass("Clr ");
+  desc.raw("Objc");
+  desc.colorDescriptor(r, g, b);
+  PsdBuilder out;
+  out.evenBlock("8BIM", "SoCo", desc.data());
+  return out.data();
+}
+
+std::vector<uint8_t> MakeVectorMaskRectBlock(double x0, double y0, double x1, double y1,
+                                             uint32_t flags = 0) {
+  PsdBuilder body;
+  body.u32(3);
+  body.u32(flags);
+  body.pathLength(0, 4);
+  body.pathKnot(1, x0, y0, x0, y0, x0, y0);
+  body.pathKnot(1, x1, y0, x1, y0, x1, y0);
+  body.pathKnot(1, x1, y1, x1, y1, x1, y1);
+  body.pathKnot(1, x0, y1, x0, y1, x0, y1);
+  PsdBuilder out;
+  out.evenBlock("8BIM", "vmsk", body.data());
+  return out.data();
+}
+
+std::vector<uint8_t> MakeSectionDividerBlock(uint32_t type) {
+  PsdBuilder body;
+  body.u32(type);
+  PsdBuilder out;
+  out.evenBlock("8BIM", "lsct", body.data());
+  return out.data();
+}
+
+std::vector<uint8_t> MakeUnicodeNameBlock(std::string_view ascii) {
+  PsdBuilder body;
+  body.unicodeString(ascii);
+  PsdBuilder out;
+  out.evenBlock("8BIM", "luni", body.data());
+  return out.data();
+}
+
+void VerifySvgRoundTrips(std::string_view svg) {
+  auto xmlDoc = xml::XMLParser::Parse(svg);
+  ASSERT_TRUE(xmlDoc.hasResult()) << "XML parse failed: " << xmlDoc.error().reason << "\n" << svg;
+  ParseWarningSink warnings;
+  svg::parser::SVGParser::Options opts;
+  auto svgDoc = svg::parser::SVGParser::ParseSVG(svg, warnings, opts);
+  ASSERT_TRUE(svgDoc.hasResult()) << "SVG parse failed: " << svgDoc.error().reason << "\n" << svg;
+}
+
+TEST(PsdImportTest, RejectsInvalidAndUnsupportedHeaders) {
+  ExpectErrorCode(ImportPsdToSvg({}), PsdImportErrorCode::EmptyInput);
+
+  PsdBuilder badSig;
+  badSig.raw("NOPE");
+  badSig.u16(1);
+  for (int i = 0; i < 20; ++i) {
+    badSig.u8(0);
+  }
+  EXPECT_FALSE(IsPsdData(badSig.data()));
+  ExpectErrorCode(ImportPsdToSvg(badSig.data()), PsdImportErrorCode::InvalidSignature);
+
+  PsdBuilder psb;
+  psb.header(2, 3, 4, 4, 8, 3);
+  EXPECT_FALSE(IsPsdData(psb.data()));
+  ExpectErrorCode(ImportPsdToSvg(psb.data()), PsdImportErrorCode::UnsupportedVersion);
+
+  PsdBuilder lab;
+  lab.header(1, 3, 4, 4, 8, 9);
+  ExpectErrorCode(ImportPsdToSvg(lab.data()), PsdImportErrorCode::UnsupportedColorMode);
+
+  PsdBuilder bit32;
+  bit32.header(1, 3, 4, 4, 32, 3);
+  ExpectErrorCode(ImportPsdToSvg(bit32.data()), PsdImportErrorCode::UnsupportedBitDepth);
+}
+
+TEST(PsdImportTest, EnforcesResourceLimits) {
+  PsdBuilder wide;
+  wide.header(1, 3, 10, 200, 8, 3);
+  wide.u32(0);
+  wide.u32(0);
+  wide.u32(0);
+  PsdImportOptions opts;
+  opts.limits.maxWidth = 100;
+  ExpectErrorCode(ImportPsdToSvg(wide.data(), opts), PsdImportErrorCode::LimitExceeded);
+
+  PsdBuilder nested;
+  nested.u32(16);
+  for (int d = 0; d < 4; ++d) {
+    nested.unicodeString("");
+    nested.keyOrClass("null");
+    nested.u32(1);
+    nested.keyOrClass("sub ");
+    nested.raw("Objc");
+  }
+  nested.unicodeString("");
+  nested.keyOrClass("null");
+  nested.u32(0);
+  PsdBuilder info;
+  info.evenBlock("8BIM", "SoCo", nested.data());
+  LayerSpec layer{.name = "deep", .additionalInfo = info.data()};
+  const auto psd = BuildPsdWithLayers(10, 10, 3, 8, 3, {layer});
+  PsdImportOptions depthOpts;
+  depthOpts.limits.maxDescriptorDepth = 3;
+  ExpectErrorCode(ImportPsdToSvg(psd, depthOpts), PsdImportErrorCode::LimitExceeded);
+
+  LayerSpec shape;
+  shape.name = "Box";
+  shape.additionalInfo = MakeVectorMaskRectBlock(0.1, 0.1, 0.9, 0.9);
+  const auto soco = MakeSolidColorBlock(255, 0, 0);
+  shape.additionalInfo.insert(shape.additionalInfo.end(), soco.begin(), soco.end());
+  const auto shapePsd = BuildPsdWithLayers(100, 100, 3, 8, 3, {shape});
+  PsdImportOptions smallOut;
+  smallOut.limits.maxOutputSvgBytes = 16;
+  ExpectErrorCode(ImportPsdToSvg(shapePsd, smallOut), PsdImportErrorCode::OutputTooLarge);
+
+  // Oversized luni name must fail closed with LimitExceeded instead of silently falling back.
+  LayerSpec longLuni{.name = "short", .additionalInfo = MakeUnicodeNameBlock("ABCDEFGHIJ")};
+  const auto luniPsd = BuildPsdWithLayers(10, 10, 3, 8, 3, {longLuni});
+  PsdImportOptions smallStr;
+  smallStr.limits.maxStringBytes = 4;
+  ExpectErrorCode(ImportPsdToSvg(luniPsd, smallStr), PsdImportErrorCode::LimitExceeded);
+
+  // Oversized tdta raw blob must honor maxRawDescriptorBytes.
+  PsdBuilder tdtaDesc;
+  tdtaDesc.u32(16);
+  tdtaDesc.unicodeString("");
+  tdtaDesc.keyOrClass("null");
+  tdtaDesc.u32(1);
+  tdtaDesc.keyOrClass("data");
+  tdtaDesc.raw("tdta");
+  tdtaDesc.u32(128);
+  for (int i = 0; i < 128; ++i) {
+    tdtaDesc.u8(0x41);
+  }
+  PsdBuilder tdtaInfo;
+  tdtaInfo.evenBlock("8BIM", "SoCo", tdtaDesc.data());
+  LayerSpec tdtaLayer{.name = "raw", .additionalInfo = tdtaInfo.data()};
+  const auto tdtaPsd = BuildPsdWithLayers(10, 10, 3, 8, 3, {tdtaLayer});
+  PsdImportOptions smallRaw;
+  smallRaw.limits.maxRawDescriptorBytes = 32;
+  ExpectErrorCode(ImportPsdToSvg(tdtaPsd, smallRaw), PsdImportErrorCode::LimitExceeded);
+}
+
+TEST(PsdImportTest, ImportsGroupsShapeLayersBlendModesAndEscapesNames) {
+  LayerSpec groupEnd;
+  groupEnd.name = "</Layer group>";
+  groupEnd.additionalInfo = MakeSectionDividerBlock(3);
+
+  LayerSpec shape;
+  shape.name = "orig";
+  shape.opacity = 128;
+  shape.blendMode = "mul ";
+  shape.additionalInfo = MakeUnicodeNameBlock("Card <A> & \"B\"");
+  PsdBuilder iopa;
+  iopa.evenBlock("8BIM", "iOpa", std::array<uint8_t, 1>{128});
+  const auto vmsk = MakeVectorMaskRectBlock(0.1, 0.2, 0.6, 0.8);
+  const auto soco = MakeSolidColorBlock(255, 128, 0);
+  shape.additionalInfo.insert(shape.additionalInfo.end(), iopa.data().begin(), iopa.data().end());
+  shape.additionalInfo.insert(shape.additionalInfo.end(), vmsk.begin(), vmsk.end());
+  shape.additionalInfo.insert(shape.additionalInfo.end(), soco.begin(), soco.end());
+
+  LayerSpec groupStart;
+  groupStart.name = "UI Group";
+  groupStart.flags = 0x02;
+  groupStart.additionalInfo = MakeSectionDividerBlock(1);
+
+  const auto psd = BuildPsdWithLayers(200, 100, 4, 8, 3, {groupEnd, shape, groupStart});
+  ASSERT_TRUE(IsPsdData(psd));
+
+  auto res = ImportPsdToSvg(psd);
+  ASSERT_TRUE(res.has_value()) << res.error();
+  EXPECT_EQ(res->width, 200u);
+  EXPECT_EQ(res->height, 100u);
+  EXPECT_THAT(res->svg, HasSubstr("<g id=\"UI-Group\" data-name=\"UI Group\" display=\"none\">"));
+  EXPECT_THAT(res->svg, HasSubstr("data-name=\"Card &lt;A&gt; &amp; &quot;B&quot;\""));
+  EXPECT_THAT(res->svg, HasSubstr("style=\"mix-blend-mode: multiply\""));
+  EXPECT_THAT(res->svg, HasSubstr("fill=\"#ff8000\""));
+  EXPECT_THAT(res->svg, HasSubstr("M20 20 L120 20 L120 80 L20 80 L20 20 Z"));
+  VerifySvgRoundTrips(res->svg);
+}
+
+TEST(PsdImportTest, ImportsGradientVogkRoundedRectAndVectorStroke) {
+  PsdBuilder gdfl;
+  gdfl.u32(16);
+  gdfl.unicodeString("");
+  gdfl.keyOrClass("null");
+  gdfl.u32(4);
+  gdfl.keyOrClass("Type");
+  gdfl.raw("enum");
+  gdfl.keyOrClass("GrdT");
+  gdfl.keyOrClass("Lnr ");
+  gdfl.keyOrClass("Angl");
+  gdfl.unitFloat("#Ang", 0.0);
+  gdfl.keyOrClass("Scl ");
+  gdfl.unitFloat("#Prc", 100.0);
+  gdfl.keyOrClass("Grad");
+  gdfl.raw("Objc");
+  gdfl.unicodeString("");
+  gdfl.keyOrClass("Grdn");
+  gdfl.u32(2);
+  gdfl.keyOrClass("Clrs");
+  gdfl.raw("VlLs");
+  gdfl.u32(2);
+  for (auto [loc, r, g, b] : {std::tuple{0, 255.0, 0.0, 0.0}, std::tuple{4096, 0.0, 0.0, 255.0}}) {
+    gdfl.raw("Objc");
+    gdfl.unicodeString("");
+    gdfl.keyOrClass("Clrt");
+    gdfl.u32(2);
+    gdfl.keyOrClass("Lctn");
+    gdfl.raw("long");
+    gdfl.i32(loc);
+    gdfl.keyOrClass("Clr ");
+    gdfl.raw("Objc");
+    gdfl.colorDescriptor(r, g, b);
+  }
+  gdfl.keyOrClass("Trns");
+  gdfl.raw("VlLs");
+  gdfl.u32(3);
+  for (auto [loc, op] : {std::tuple{0, 0.0}, std::tuple{2048, 100.0}, std::tuple{4096, 0.0}}) {
+    gdfl.raw("Objc");
+    gdfl.unicodeString("");
+    gdfl.keyOrClass("TrnS");
+    gdfl.u32(2);
+    gdfl.keyOrClass("Lctn");
+    gdfl.raw("long");
+    gdfl.i32(loc);
+    gdfl.keyOrClass("Opct");
+    gdfl.unitFloat("#Prc", op);
+  }
+
+  PsdBuilder vstk;
+  vstk.u32(16);
+  vstk.unicodeString("");
+  vstk.keyOrClass("null");
+  vstk.u32(7);
+  vstk.keyOrClass("strokeEnabled");
+  vstk.raw("bool");
+  vstk.u8(1);
+  vstk.keyOrClass("fillEnabled");
+  vstk.raw("bool");
+  vstk.u8(1);
+  vstk.keyOrClass("strokeStyleLineWidth");
+  vstk.unitFloat("#Pxl", 3.0);
+  vstk.keyOrClass("strokeStyleLineCapType");
+  vstk.raw("enum");
+  vstk.keyOrClass("strokeStyleLineCapType");
+  vstk.keyOrClass("strokeStyleRoundCap");
+  vstk.keyOrClass("strokeStyleLineJoinType");
+  vstk.raw("enum");
+  vstk.keyOrClass("strokeStyleLineJoinType");
+  vstk.keyOrClass("strokeStyleBevelJoin");
+  vstk.keyOrClass("strokeStyleLineDashSet");
+  vstk.raw("VlLs");
+  vstk.u32(2);
+  // #Nne dash values are multiples of strokeStyleLineWidth (3px -> 15, 6).
+  vstk.unitFloat("#Nne", 5.0);
+  vstk.unitFloat("#Nne", 2.0);
+  vstk.keyOrClass("strokeStyleContent");
+  vstk.raw("Objc");
+  vstk.unicodeString("");
+  vstk.keyOrClass("solidColorLayer");
+  vstk.u32(1);
+  vstk.keyOrClass("Clr ");
+  vstk.raw("Objc");
+  vstk.colorDescriptor(0.0, 255.0, 0.0);
+
+  PsdBuilder vogk;
+  vogk.u32(1);
+  vogk.u32(16);
+  vogk.unicodeString("");
+  vogk.keyOrClass("null");
+  vogk.u32(1);
+  vogk.keyOrClass("keyDescriptorList");
+  vogk.raw("VlLs");
+  vogk.u32(1);
+  vogk.raw("Objc");
+  vogk.unicodeString("");
+  vogk.keyOrClass("shapeStyle");
+  vogk.u32(4);
+  vogk.keyOrClass("keyShapeInvalidated");
+  vogk.raw("bool");
+  vogk.u8(0);
+  vogk.keyOrClass("keyOriginType");
+  vogk.raw("long");
+  vogk.i32(2);
+  vogk.keyOrClass("keyOriginShapeBBox");
+  vogk.raw("Objc");
+  vogk.unicodeString("");
+  vogk.keyOrClass("classFloatRect");
+  vogk.u32(4);
+  vogk.keyOrClass("Top ");
+  vogk.unitFloat("#Pxl", 10.0);
+  vogk.keyOrClass("Left");
+  vogk.unitFloat("#Pxl", 20.0);
+  vogk.keyOrClass("Btom");
+  vogk.unitFloat("#Pxl", 70.0);
+  vogk.keyOrClass("Rght");
+  vogk.unitFloat("#Pxl", 120.0);
+  vogk.keyOrClass("keyOriginRRectRadii");
+  vogk.raw("Objc");
+  vogk.unicodeString("");
+  vogk.keyOrClass("radii");
+  vogk.u32(4);
+  for (std::string_view corner : {"topLeft", "topRight", "bottomRight", "bottomLeft"}) {
+    vogk.keyOrClass(corner);
+    vogk.unitFloat("#Pxl", 8.0);
+  }
+
+  PsdBuilder extras;
+  extras.evenBlock("8BIM", "GdFl", gdfl.data());
+  extras.evenBlock("8BIM", "vstk", vstk.data());
+  extras.evenBlock("8BIM", "vogk", vogk.data());
+
+  LayerSpec layer{.name = "Badge", .additionalInfo = extras.data()};
+  const auto psd = BuildPsdWithLayers(160, 100, 3, 8, 3, {layer});
+  auto res = ImportPsdToSvg(psd);
+  ASSERT_TRUE(res.has_value()) << res.error();
+  EXPECT_THAT(res->svg, HasSubstr("<linearGradient id=\"grad-1\""));
+  EXPECT_THAT(res->svg, HasSubstr("stop-color=\"#ff0000\""));
+  EXPECT_THAT(res->svg, HasSubstr("offset=\"0.5\""));
+  EXPECT_THAT(res->svg, HasSubstr("stop-color=\"#0000ff\""));
+  EXPECT_THAT(res->svg, HasSubstr("<rect "));
+  EXPECT_THAT(res->svg, HasSubstr("rx=\"8\" ry=\"8\""));
+  EXPECT_THAT(res->svg, HasSubstr("stroke=\"#00ff00\""));
+  EXPECT_THAT(res->svg, HasSubstr("stroke-linecap=\"round\""));
+  EXPECT_THAT(res->svg, HasSubstr("stroke-linejoin=\"bevel\""));
+  EXPECT_THAT(res->svg, HasSubstr("stroke-dasharray=\"15 6\""));
+  VerifySvgRoundTrips(res->svg);
+}
+
+TEST(PsdImportTest, DecodesPackBitsZipAndZipPredictionChannels) {
+  const std::vector<uint8_t> expected = {10, 10, 10, 10, 10, 20, 30, 40};
+  size_t totalDecomp = 0;
+  PsdImportLimits limits;
+
+  const std::vector<uint8_t> rleEncoded = {0x00, 0x02, 0x00, 0x05, static_cast<uint8_t>(-3), 10, 3,
+                                           10,   20,   30,   40};
+  auto rleRes = DecodePsdChannel(1, rleEncoded, 4, 2, 8, limits, &totalDecomp, 0);
+  ASSERT_TRUE(rleRes.has_value()) << rleRes.error();
+  EXPECT_THAT(*rleRes, Eq(expected));
+
+  const auto zipEncoded = ZlibCompress(expected);
+  auto zipRes = DecodePsdChannel(2, zipEncoded, 4, 2, 8, limits, &totalDecomp, 0);
+  ASSERT_TRUE(zipRes.has_value()) << zipRes.error();
+  EXPECT_THAT(*zipRes, Eq(expected));
+
+  const std::vector<uint8_t> delta = {10, 0, 0, 0, 10, 10, 10, 10};
+  const auto zipPredEncoded = ZlibCompress(delta);
+  auto zipPredRes = DecodePsdChannel(3, zipPredEncoded, 4, 2, 8, limits, &totalDecomp, 0);
+  ASSERT_TRUE(zipPredRes.has_value()) << zipPredRes.error();
+  EXPECT_THAT(*zipPredRes, Eq(expected));
+
+  const std::vector<uint8_t> badRle = {0x00, 0x01, 0x00, 0x01, 0x00};
+  ExpectErrorCode(DecodePsdChannel(1, badRle, 4, 2, 8, limits, &totalDecomp, 0),
+                  PsdImportErrorCode::DecompressionFailed);
+}
+
+TEST(PsdImportTest, ImportsRasterLayerAndValidatesEmbeddedPngAndCmyk) {
+  const std::vector<uint8_t> merged = {
+      0x00, 0x00,  // Raw compression.
+      0,    255,   // C plane (inverted).
+      255,  0,     // M plane (inverted).
+      255,  0,     // Y plane (inverted).
+      255,  255,   // K plane (inverted).
+  };
+  const auto psd = BuildPsdWithLayers(2, 1, 4, 8, 4, {}, {}, merged);
+  auto res = ImportPsdToSvg(psd);
+  ASSERT_TRUE(res.has_value()) << res.error();
+  VerifySvgRoundTrips(res->svg);
+
+  const auto scanline = ExtractAndVerifyPngScanline(res->svg, 2, 1);
+  EXPECT_THAT(scanline, ElementsAre(0, 0, 255, 255, 255, 255, 0, 0, 255));
+}
+
+TEST(PsdImportTest, ImportsClippingMaskGlobalPathsBasicTextAndLayerEffectWarning) {
+  LayerSpec base;
+  base.name = "Base";
+  base.additionalInfo = MakeVectorMaskRectBlock(0.0, 0.0, 0.5, 1.0);
+  const auto baseColor = MakeSolidColorBlock(20, 40, 60);
+  base.additionalInfo.insert(base.additionalInfo.end(), baseColor.begin(), baseColor.end());
+
+  LayerSpec clipped;
+  clipped.name = "Clipped";
+  clipped.top = 0;
+  clipped.left = 0;
+  clipped.bottom = 1;
+  clipped.right = 1;
+  clipped.clipping = 1;
+  clipped.channels = {
+      {0, MakeRawChannel(std::array<uint8_t, 1>{200})},
+      {1, MakeRawChannel(std::array<uint8_t, 1>{100})},
+      {2, MakeRawChannel(std::array<uint8_t, 1>{50})},
+      {-1, MakeRawChannel(std::array<uint8_t, 1>{255})},
+  };
+  PsdBuilder lfxPayload;
+  lfxPayload.u32(0);
+  lfxPayload.u32(16);
+  lfxPayload.unicodeString("");
+  lfxPayload.keyOrClass("Lefx");
+  lfxPayload.u32(0);
+  PsdBuilder lfxBlock;
+  lfxBlock.evenBlock("8BIM", "lfx2", lfxPayload.data());
+  clipped.additionalInfo = lfxBlock.data();
+
+  PsdBuilder tyshBody;
+  tyshBody.u16(1);
+  tyshBody.f64(1.0);
+  tyshBody.f64(0.0);
+  tyshBody.f64(0.0);
+  tyshBody.f64(1.0);
+  tyshBody.f64(12.0);
+  tyshBody.f64(34.0);
+  tyshBody.u16(50);
+  tyshBody.u32(16);
+  tyshBody.unicodeString("");
+  tyshBody.keyOrClass("TxLr");
+  tyshBody.u32(2);
+  tyshBody.keyOrClass("Txt ");
+  tyshBody.raw("TEXT");
+  tyshBody.unicodeString("Hi <SVG>");
+  const std::string_view engine =
+      "<< /StyleSheetSet [ << /StyleSheetData << /FontSize 24 /FillColor << /Values [ 0.5 1 0 0 ] "
+      ">> >> >> ] >>";
+  tyshBody.keyOrClass("EngineData");
+  tyshBody.raw("tdta");
+  tyshBody.u32(static_cast<uint32_t>(engine.size()));
+  tyshBody.raw(engine);
+  PsdBuilder tyshBlock;
+  tyshBlock.evenBlock("8BIM", "TySh", tyshBody.data());
+  PsdBuilder iopa;
+  iopa.evenBlock("8BIM", "iOpa", std::array<uint8_t, 1>{128});
+  LayerSpec textLayer{.name = "Title", .additionalInfo = tyshBlock.data()};
+  textLayer.additionalInfo.insert(textLayer.additionalInfo.end(), iopa.data().begin(),
+                                  iopa.data().end());
+
+  PsdBuilder pathRecs;
+  pathRecs.pathLength(0, 2);
+  pathRecs.pathKnot(1, 0.0, 0.0, 0.2, 0.0, 0.2, 0.5);
+  pathRecs.pathKnot(1, 1.0, 1.0, 0.8, 0.5, 0.8, 1.0);
+  PsdBuilder resources;
+  resources.raw("8BIM");
+  resources.u16(2000);
+  resources.pascal("Work Path", 2);
+  resources.section(pathRecs.data());
+
+  const auto psd =
+      BuildPsdWithLayers(100, 50, 4, 8, 3, {base, clipped, textLayer}, resources.data());
+  PsdImportOptions opts;
+  opts.importGlobalPathsAsHidden = true;
+  auto res = ImportPsdToSvg(psd, opts);
+  ASSERT_TRUE(res.has_value()) << res.error();
+  EXPECT_THAT(res->svg, HasSubstr("<clipPath id=\"clip-1\">"));
+  EXPECT_THAT(res->svg, HasSubstr("<g clip-path=\"url(#clip-1)\">"));
+  EXPECT_THAT(res->svg, HasSubstr("<text "));
+  EXPECT_THAT(res->svg, HasSubstr("Hi &lt;SVG&gt;"));
+  EXPECT_THAT(res->svg, HasSubstr("font-size=\"24\""));
+  EXPECT_THAT(res->svg, HasSubstr("fill=\"#ff0000\""));
+  // Combined fill-opacity = (128/255) * (128/255) = 0.252 emitted once.
+  EXPECT_THAT(res->svg, HasSubstr("fill-opacity=\"0.252\""));
+  EXPECT_THAT(res->svg, HasSubstr("<g id=\"psd-paths\" display=\"none\">"));
+  EXPECT_THAT(res->warnings,
+              Contains(Field(&PsdImportWarning::code, Eq("unsupported_layer_effect"))));
+  VerifySvgRoundTrips(res->svg);
+}
+
+TEST(PsdImportTest, Normalizes16BitGrayscaleAndHandlesCubicCurves) {
+  const std::vector<uint8_t> merged = {
+      0x00, 0x00, 0x00, 0x00, 0xFF, 0xFF,
+  };
+  const auto psd = BuildPsdWithLayers(2, 1, 1, 16, 1, {}, {}, merged);
+  auto res = ImportPsdToSvg(psd);
+  ASSERT_TRUE(res.has_value()) << res.error();
+  VerifySvgRoundTrips(res->svg);
+  const auto scanline = ExtractAndVerifyPngScanline(res->svg, 2, 1);
+  EXPECT_THAT(scanline, ElementsAre(0, 0, 0, 0, 255, 255, 255, 255, 255));
+
+  PsdBuilder vmsk;
+  vmsk.u32(3);
+  vmsk.u32(0);
+  vmsk.pathLength(3, 2);
+  vmsk.pathKnot(4, 0.0, 0.0, 0.0, 0.0, 0.25, 0.5);
+  vmsk.pathKnot(4, 0.75, 0.5, 1.0, 1.0, 1.0, 1.0);
+  PsdBuilder info;
+  info.evenBlock("8BIM", "vmsk", vmsk.data());
+  const auto soco = MakeSolidColorBlock(0, 0, 255);
+  info.rawBytes(soco);
+  LayerSpec curveLayer{.name = "Curve", .additionalInfo = info.data()};
+  const auto curvePsd = BuildPsdWithLayers(100, 100, 3, 8, 3, {curveLayer});
+  auto curveRes = ImportPsdToSvg(curvePsd);
+  ASSERT_TRUE(curveRes.has_value()) << curveRes.error();
+  EXPECT_THAT(curveRes->svg, HasSubstr("M0 0 C25 50 75 50 100 100"));
+  EXPECT_THAT(curveRes->svg, Not(HasSubstr(" Z\"")));
+  VerifySvgRoundTrips(curveRes->svg);
+}
+
+TEST(PsdImportTest, ImportsRasterUserMaskAndAlphaClippingMaskAndVectorMaskOnRaster) {
+  PsdBuilder extraBase;
+  extraBase.u32(20);
+  extraBase.i32(0);
+  extraBase.i32(0);
+  extraBase.i32(1);
+  extraBase.i32(2);
+  extraBase.u8(255);
+  extraBase.u8(0);
+  extraBase.u16(0);
+  extraBase.u32(0);
+  extraBase.pascal("MaskedBase", 4);
+
+  PsdBuilder baseLayerInfo;
+  baseLayerInfo.i16(2);
+  baseLayerInfo.i32(0);
+  baseLayerInfo.i32(0);
+  baseLayerInfo.i32(1);
+  baseLayerInfo.i32(2);
+  baseLayerInfo.u16(5);
+  const std::vector<std::pair<int16_t, std::vector<uint8_t>>> baseCh = {
+      {0, MakeRawChannel(std::array<uint8_t, 2>{255, 255})},
+      {1, MakeRawChannel(std::array<uint8_t, 2>{0, 0})},
+      {2, MakeRawChannel(std::array<uint8_t, 2>{0, 0})},
+      {-1, MakeRawChannel(std::array<uint8_t, 2>{255, 255})},
+      {-2, MakeRawChannel(std::array<uint8_t, 2>{0, 255})},
+  };
+  for (const auto& [id, data] : baseCh) {
+    baseLayerInfo.i16(id);
+    baseLayerInfo.u32(static_cast<uint32_t>(data.size()));
+  }
+  baseLayerInfo.raw("8BIMnorm");
+  baseLayerInfo.u8(255);
+  baseLayerInfo.u8(0);
+  baseLayerInfo.u8(0);
+  baseLayerInfo.u8(0);
+  baseLayerInfo.section(extraBase.data());
+
+  const auto vmsk = MakeVectorMaskRectBlock(0.0, 0.0, 1.0, 1.0);
+  const auto extraClip = MakeLayerExtra("ClippedRaster", vmsk);
+  const std::vector<std::pair<int16_t, std::vector<uint8_t>>> clipCh = {
+      {0, MakeRawChannel(std::array<uint8_t, 1>{0})},
+      {1, MakeRawChannel(std::array<uint8_t, 1>{255})},
+      {2, MakeRawChannel(std::array<uint8_t, 1>{0})},
+      {-1, MakeRawChannel(std::array<uint8_t, 1>{255})},
+  };
+  baseLayerInfo.i32(0);
+  baseLayerInfo.i32(0);
+  baseLayerInfo.i32(1);
+  baseLayerInfo.i32(1);
+  baseLayerInfo.u16(4);
+  for (const auto& [id, data] : clipCh) {
+    baseLayerInfo.i16(id);
+    baseLayerInfo.u32(static_cast<uint32_t>(data.size()));
+  }
+  baseLayerInfo.raw("8BIMnorm");
+  baseLayerInfo.u8(255);
+  baseLayerInfo.u8(1);
+  baseLayerInfo.u8(0);
+  baseLayerInfo.u8(0);
+  baseLayerInfo.section(extraClip);
+
+  for (const auto& [id, data] : baseCh) {
+    (void)id;
+    baseLayerInfo.rawBytes(data);
+  }
+  for (const auto& [id, data] : clipCh) {
+    (void)id;
+    baseLayerInfo.rawBytes(data);
+  }
+
+  PsdBuilder lmi;
+  lmi.section(baseLayerInfo.data());
+  lmi.u32(0);
+  PsdBuilder psd;
+  psd.header(1, 4, 1, 2, 8, 3);
+  psd.u32(0);
+  psd.u32(0);
+  psd.section(lmi.data());
+
+  auto res = ImportPsdToSvg(psd.data());
+  ASSERT_TRUE(res.has_value()) << res.error();
+  EXPECT_THAT(res->svg, HasSubstr("<mask id=\"mask-1\" mask-type=\"alpha\""));
+  EXPECT_THAT(res->svg, HasSubstr("<g mask=\"url(#mask-1)\">"));
+  EXPECT_THAT(res->svg, HasSubstr("<clipPath id=\"vmask-2\">"));
+  EXPECT_THAT(res->svg, HasSubstr("clip-path=\"url(#vmask-2)\""));
+  VerifySvgRoundTrips(res->svg);
+  const auto scanline = ExtractAndVerifyPngScanline(res->svg, 2, 1);
+  EXPECT_THAT(scanline, ElementsAre(0, 255, 0, 0, 0, 255, 0, 0, 255));
+}
+
+TEST(PsdImportTest, ImportsRadialReversedGradientStrokeWithoutFillAndWarnings) {
+  PsdBuilder gdfl;
+  gdfl.u32(16);
+  gdfl.unicodeString("");
+  gdfl.keyOrClass("null");
+  gdfl.u32(4);
+  gdfl.keyOrClass("Type");
+  gdfl.raw("enum");
+  gdfl.keyOrClass("GrdT");
+  gdfl.keyOrClass("Rdl ");
+  gdfl.keyOrClass("Rvrs");
+  gdfl.raw("bool");
+  gdfl.u8(1);
+  gdfl.keyOrClass("Scl ");
+  gdfl.unitFloat("#Prc", 150.0);
+  gdfl.keyOrClass("Grad");
+  gdfl.raw("Objc");
+  gdfl.unicodeString("");
+  gdfl.keyOrClass("Grdn");
+  gdfl.u32(2);
+  gdfl.keyOrClass("Clrs");
+  gdfl.raw("VlLs");
+  gdfl.u32(2);
+  for (auto [loc, r, g, b] :
+       {std::tuple{0, 255.0, 255.0, 255.0}, std::tuple{4096, 0.0, 0.0, 0.0}}) {
+    gdfl.raw("Objc");
+    gdfl.unicodeString("");
+    gdfl.keyOrClass("Clrt");
+    gdfl.u32(2);
+    gdfl.keyOrClass("Lctn");
+    gdfl.raw("long");
+    gdfl.i32(loc);
+    gdfl.keyOrClass("Clr ");
+    gdfl.raw("Objc");
+    gdfl.colorDescriptor(r, g, b);
+  }
+  gdfl.keyOrClass("Trns");
+  gdfl.raw("VlLs");
+  gdfl.u32(2);
+  for (auto [loc, op] : {std::tuple{0, 50.0}, std::tuple{4096, 100.0}}) {
+    gdfl.raw("Objc");
+    gdfl.unicodeString("");
+    gdfl.keyOrClass("TrnS");
+    gdfl.u32(2);
+    gdfl.keyOrClass("Lctn");
+    gdfl.raw("long");
+    gdfl.i32(loc);
+    gdfl.keyOrClass("Opct");
+    gdfl.unitFloat("#Prc", op);
+  }
+
+  PsdBuilder vstk;
+  vstk.u32(16);
+  vstk.unicodeString("");
+  vstk.keyOrClass("null");
+  vstk.u32(3);
+  vstk.keyOrClass("strokeEnabled");
+  vstk.raw("bool");
+  vstk.u8(1);
+  vstk.keyOrClass("fillEnabled");
+  vstk.raw("bool");
+  vstk.u8(0);
+  vstk.keyOrClass("strokeStyleLineWidth");
+  vstk.unitFloat("#Pxl", 2.0);
+
+  PsdBuilder gradInfo;
+  gradInfo.evenBlock("8BIM", "GdFl", gdfl.data());
+  gradInfo.evenBlock("8BIM", "vstk", vstk.data());
+  const auto vmsk = MakeVectorMaskRectBlock(0.2, 0.2, 0.8, 0.8);
+  gradInfo.rawBytes(vmsk);
+
+  LayerSpec gradLayer{.name = "RadialNoFill", .additionalInfo = gradInfo.data()};
+  LayerSpec adjLayer{.name = "Levels", .blendMode = "diss"};
+  PsdBuilder adjInfo;
+  adjInfo.evenBlock("8BIM", "levl", std::array<uint8_t, 4>{0, 0, 0, 0});
+  adjInfo.evenBlock("8BIM", "PtFl", std::array<uint8_t, 4>{0, 0, 0, 0});
+  adjLayer.additionalInfo = adjInfo.data();
+
+  PsdBuilder resources;
+  resources.raw("8BIM");
+  resources.u16(1039);
+  resources.pascal("ICC", 2);
+  resources.section(std::array<uint8_t, 4>{1, 2, 3, 4});
+
+  const auto psd = BuildPsdWithLayers(100, 100, 3, 8, 3, {gradLayer, adjLayer}, resources.data());
+  auto res = ImportPsdToSvg(psd);
+  ASSERT_TRUE(res.has_value()) << res.error();
+  EXPECT_THAT(res->svg, HasSubstr("fill=\"none\""));
+  EXPECT_THAT(res->svg, HasSubstr("stroke=\"#000000\""));
+  EXPECT_THAT(res->warnings, Contains(Field(&PsdImportWarning::code, Eq("icc_profile_ignored"))));
+  EXPECT_THAT(res->warnings,
+              Contains(Field(&PsdImportWarning::code, Eq("unsupported_blend_mode"))));
+  EXPECT_THAT(res->warnings,
+              Contains(Field(&PsdImportWarning::code, Eq("unsupported_adjustment_layer"))));
+  EXPECT_THAT(res->warnings,
+              Contains(Field(&PsdImportWarning::code, Eq("unsupported_pattern_fill"))));
+  VerifySvgRoundTrips(res->svg);
+
+  PsdBuilder fillOnlyInfo;
+  fillOnlyInfo.evenBlock("8BIM", "GdFl", gdfl.data());
+  fillOnlyInfo.rawBytes(vmsk);
+  LayerSpec fillGradLayer{.name = "RadialFill", .additionalInfo = fillOnlyInfo.data()};
+  const auto psd2 = BuildPsdWithLayers(100, 100, 3, 8, 3, {fillGradLayer});
+  auto res2 = ImportPsdToSvg(psd2);
+  ASSERT_TRUE(res2.has_value()) << res2.error();
+  EXPECT_THAT(res2->svg, HasSubstr("<radialGradient id=\"grad-1\""));
+  EXPECT_THAT(res2->svg, HasSubstr("stop-opacity=\"0.502\""));
+  VerifySvgRoundTrips(res2->svg);
+}
+
+TEST(PsdImportTest, EnforcesExpansionRatioGroupDepthAndRejects8B64) {
+  PsdImportLimits limits;
+  limits.maxExpansionRatio = 1;
+  size_t totalDecomp = 0;
+  const std::vector<uint8_t> tiny = {0x78};
+  ExpectErrorCode(DecodePsdChannel(2, tiny, 64, 32, 8, limits, &totalDecomp, 0),
+                  PsdImportErrorCode::LimitExceeded);
+
+  // Merged image PackBits expansion ratio must fail closed.
+  PsdBuilder mergedRle;
+  mergedRle.u16(1);
+  for (int row = 0; row < 32 * 3; ++row) {
+    mergedRle.u16(2);
+  }
+  for (int row = 0; row < 32 * 3; ++row) {
+    mergedRle.u8(static_cast<uint8_t>(-63));
+    mergedRle.u8(0xAA);
+  }
+  const auto rlePsd = BuildPsdWithLayers(64, 32, 3, 8, 3, {}, {}, mergedRle.data());
+  PsdImportOptions mergedRatioOpts;
+  mergedRatioOpts.limits.maxExpansionRatio = 2;
+  ExpectErrorCode(ImportPsdToSvg(rlePsd, mergedRatioOpts), PsdImportErrorCode::LimitExceeded);
+
+  LayerSpec open1{.name = "d1", .additionalInfo = MakeSectionDividerBlock(3)};
+  LayerSpec open2{.name = "d2", .additionalInfo = MakeSectionDividerBlock(3)};
+  const auto deepPsd = BuildPsdWithLayers(10, 10, 3, 8, 3, {open1, open2});
+  PsdImportOptions depthOpts;
+  depthOpts.limits.maxGroupDepth = 1;
+  ExpectErrorCode(ImportPsdToSvg(deepPsd, depthOpts), PsdImportErrorCode::LimitExceeded);
+
+  PsdBuilder badInfo;
+  badInfo.evenBlock("8B64", "luni", std::array<uint8_t, 4>{0, 0, 0, 0});
+  LayerSpec badLayer{.name = "b64", .additionalInfo = badInfo.data()};
+  const auto badPsd = BuildPsdWithLayers(10, 10, 3, 8, 3, {badLayer});
+  ExpectErrorCode(ImportPsdToSvg(badPsd), PsdImportErrorCode::MalformedLayerSection);
+}
+
+TEST(PsdImportTest, HandlesExtremeNumbersRelativeMaskOverflowAndResolutionPxCm) {
+  // Extreme finite transform values must not overflow a stack formatting buffer.
+  PsdBuilder tyshBody;
+  tyshBody.u16(1);
+  tyshBody.f64(1e100);
+  tyshBody.f64(0.0);
+  tyshBody.f64(0.0);
+  tyshBody.f64(-1e308);
+  tyshBody.f64(5.0);
+  tyshBody.f64(20.0);
+  tyshBody.u16(50);
+  tyshBody.u32(16);
+  tyshBody.unicodeString("");
+  tyshBody.keyOrClass("TxLr");
+  tyshBody.u32(1);
+  tyshBody.keyOrClass("Txt ");
+  tyshBody.raw("TEXT");
+  tyshBody.unicodeString("Big");
+  PsdBuilder tyshBlock;
+  tyshBlock.evenBlock("8BIM", "TySh", tyshBody.data());
+
+  // ResolutionInfo 10 px/cm = 25.4 dpi.
+  PsdBuilder resInfo;
+  resInfo.u32(10u << 16);
+  resInfo.u16(2);  // px/cm
+  resInfo.u16(1);
+  resInfo.u32(10u << 16);
+  resInfo.u16(2);
+  resInfo.u16(1);
+  PsdBuilder resources;
+  resources.raw("8BIM");
+  resources.u16(1005);
+  resources.pascal("", 2);
+  resources.section(resInfo.data());
+
+  LayerSpec textLayer{.name = "Extreme", .additionalInfo = tyshBlock.data()};
+  const auto psd = BuildPsdWithLayers(100, 50, 3, 8, 3, {textLayer}, resources.data());
+  auto out = ImportPsdToSvg(psd);
+  ASSERT_TRUE(out.has_value()) << out.error();
+  EXPECT_THAT(out->svg, HasSubstr("font-size=\"5.6444\""));
+  VerifySvgRoundTrips(out->svg);
+
+  // Relative raster mask near INT32_MAX must not trigger signed overflow.
+  PsdBuilder extraRel;
+  extraRel.u32(20);
+  extraRel.i32(0);
+  extraRel.i32(10);
+  extraRel.i32(1);
+  extraRel.i32(11);
+  extraRel.u8(255);
+  extraRel.u8(0x01);  // relative to layer
+  extraRel.u16(0);
+  extraRel.u32(0);
+  extraRel.pascal("RelMask", 4);
+
+  PsdBuilder li;
+  li.i16(1);
+  li.i32(0);
+  li.i32(2147483640);
+  li.i32(1);
+  li.i32(2147483641);
+  li.u16(3);
+  const std::vector<std::pair<int16_t, std::vector<uint8_t>>> ch = {
+      {0, MakeRawChannel(std::array<uint8_t, 1>{10})},
+      {1, MakeRawChannel(std::array<uint8_t, 1>{20})},
+      {2, MakeRawChannel(std::array<uint8_t, 1>{30})},
+  };
+  for (const auto& [id, d] : ch) {
+    li.i16(id);
+    li.u32(static_cast<uint32_t>(d.size()));
+  }
+  li.raw("8BIMnorm");
+  li.u8(255);
+  li.u8(0);
+  li.u8(0);
+  li.u8(0);
+  li.section(extraRel.data());
+  for (const auto& [id, d] : ch) {
+    (void)id;
+    li.rawBytes(d);
+  }
+  PsdBuilder lmi;
+  lmi.section(li.data());
+  lmi.u32(0);
+  PsdBuilder relPsd;
+  relPsd.header(1, 3, 1, 1, 8, 3);
+  relPsd.u32(0);
+  relPsd.u32(0);
+  relPsd.section(lmi.data());
+  auto relRes = ImportPsdToSvg(relPsd.data());
+  ASSERT_TRUE(relRes.has_value()) << relRes.error();
+  VerifySvgRoundTrips(relRes->svg);
+}
+
+TEST(PsdImportTest, Handles16BitZipPredictionMultilineTextSurrogatesAndInvertedMask) {
+  const std::vector<uint8_t> delta = {0x01, 0x00, 0x02, 0x00};
+  const auto encoded = ZlibCompress(delta);
+  size_t totalDecomp = 0;
+  PsdImportLimits limits;
+  auto res = DecodePsdChannel(3, encoded, 2, 1, 16, limits, &totalDecomp, 0);
+  ASSERT_TRUE(res.has_value()) << res.error();
+  EXPECT_THAT(*res, ElementsAre(0x01, 0x00, 0x03, 0x00));
+
+  PsdBuilder tyshBody;
+  tyshBody.u16(1);
+  tyshBody.f64(1.0);
+  tyshBody.f64(0.0);
+  tyshBody.f64(0.0);
+  tyshBody.f64(1.0);
+  tyshBody.f64(5.0);
+  tyshBody.f64(20.0);
+  tyshBody.u16(50);
+  tyshBody.u32(16);
+  tyshBody.unicodeString("");
+  tyshBody.keyOrClass("TxLr");
+  tyshBody.u32(1);
+  tyshBody.keyOrClass("Txt ");
+  tyshBody.raw("TEXT");
+  const std::string lineWithCtrl = std::string("Line1\rLine2") + static_cast<char>(0x01);
+  tyshBody.unicodeString(lineWithCtrl);
+  PsdBuilder tyshBlock;
+  tyshBlock.evenBlock("8BIM", "TySh", tyshBody.data());
+
+  // Inverted vector mask shape + hidden clipping base layer.
+  LayerSpec invShape;
+  invShape.name = "background";  // Collides with reserved ID if unguarded.
+  invShape.flags = 0x02;         // Hidden base.
+  invShape.additionalInfo = MakeVectorMaskRectBlock(0.25, 0.25, 0.75, 0.75, /*flags=*/1);
+  const auto soco = MakeSolidColorBlock(255, 0, 0);
+  invShape.additionalInfo.insert(invShape.additionalInfo.end(), soco.begin(), soco.end());
+
+  LayerSpec clipped;
+  clipped.name = "Top";
+  clipped.clipping = 1;
+  clipped.additionalInfo = MakeVectorMaskRectBlock(0.0, 0.0, 1.0, 1.0);
+  const auto c2 = MakeSolidColorBlock(0, 0, 255);
+  clipped.additionalInfo.insert(clipped.additionalInfo.end(), c2.begin(), c2.end());
+
+  // UTF-16BE surrogate pair (U+1F600) + lone high surrogate (0xD800 -> U+FFFD).
+  PsdBuilder luniBody;
+  luniBody.utf16Units(std::array<uint16_t, 3>{0xD83D, 0xDE00, 0xD800});
+  PsdBuilder luniInfo;
+  luniInfo.evenBlock("8BIM", "luni", luniBody.data());
+  LayerSpec textLayer{.name = "Multi", .additionalInfo = tyshBlock.data()};
+  textLayer.additionalInfo.insert(textLayer.additionalInfo.end(), luniInfo.data().begin(),
+                                  luniInfo.data().end());
+
+  const auto psd = BuildPsdWithLayers(100, 50, 3, 8, 3, {invShape, clipped, textLayer});
+  auto out = ImportPsdToSvg(psd);
+  ASSERT_TRUE(out.has_value()) << out.error();
+  EXPECT_THAT(out->svg, HasSubstr("<tspan x=\"0\" dy=\"0\">Line1</tspan>"));
+  EXPECT_THAT(out->svg, HasSubstr("<tspan x=\"0\" dy=\"19.2\">Line2"));
+  EXPECT_THAT(out->svg, HasSubstr("M0 0 H100 V50 H0 Z M25 12.5"));
+  EXPECT_THAT(out->svg, HasSubstr("fill-rule=\"evenodd\""));
+  EXPECT_THAT(out->svg, HasSubstr("clip-rule=\"evenodd\""));
+  EXPECT_THAT(out->svg, HasSubstr("display=\"none\""));
+  EXPECT_THAT(out->svg, HasSubstr("id=\"background-2\""));
+  EXPECT_THAT(out->warnings, Contains(Field(&PsdImportWarning::code, Eq("xml_char_sanitized"))));
+  EXPECT_THAT(out->warnings,
+              Contains(Field(&PsdImportWarning::code, Eq("invalid_layer_name_char"))));
+  VerifySvgRoundTrips(out->svg);
+}
+
+TEST(PsdImportTest, FallsBackFromAsymmetricVogkToVectorMask) {
+  PsdBuilder vogk;
+  vogk.u32(1);
+  vogk.u32(16);
+  vogk.unicodeString("");
+  vogk.keyOrClass("null");
+  vogk.u32(1);
+  vogk.keyOrClass("keyDescriptorList");
+  vogk.raw("VlLs");
+  vogk.u32(1);
+  vogk.raw("Objc");
+  vogk.unicodeString("");
+  vogk.keyOrClass("shapeStyle");
+  vogk.u32(4);
+  vogk.keyOrClass("keyShapeInvalidated");
+  vogk.raw("bool");
+  vogk.u8(0);
+  vogk.keyOrClass("keyOriginType");
+  vogk.raw("long");
+  vogk.i32(2);
+  vogk.keyOrClass("keyOriginShapeBBox");
+  vogk.raw("Objc");
+  vogk.unicodeString("");
+  vogk.keyOrClass("classFloatRect");
+  vogk.u32(4);
+  vogk.keyOrClass("Top ");
+  vogk.unitFloat("#Pxl", 0.0);
+  vogk.keyOrClass("Left");
+  vogk.unitFloat("#Pxl", 0.0);
+  vogk.keyOrClass("Btom");
+  vogk.unitFloat("#Pxl", 50.0);
+  vogk.keyOrClass("Rght");
+  vogk.unitFloat("#Pxl", 50.0);
+  vogk.keyOrClass("keyOriginRRectRadii");
+  vogk.raw("Objc");
+  vogk.unicodeString("");
+  vogk.keyOrClass("radii");
+  vogk.u32(4);
+  vogk.keyOrClass("topLeft");
+  vogk.unitFloat("#Pxl", 10.0);
+  vogk.keyOrClass("topRight");
+  vogk.unitFloat("#Pxl", 0.0);
+  vogk.keyOrClass("bottomRight");
+  vogk.unitFloat("#Pxl", 0.0);
+  vogk.keyOrClass("bottomLeft");
+  vogk.unitFloat("#Pxl", 0.0);
+
+  PsdBuilder info;
+  info.evenBlock("8BIM", "vogk", vogk.data());
+  const auto vmsk = MakeVectorMaskRectBlock(0.1, 0.1, 0.9, 0.9);
+  const auto soco = MakeSolidColorBlock(10, 20, 30);
+  info.rawBytes(vmsk);
+  info.rawBytes(soco);
+  LayerSpec layer{.name = "Asym", .additionalInfo = info.data()};
+  const auto psd = BuildPsdWithLayers(100, 100, 3, 8, 3, {layer});
+  auto res = ImportPsdToSvg(psd);
+  ASSERT_TRUE(res.has_value()) << res.error();
+  EXPECT_THAT(res->svg, HasSubstr("<path "));
+  EXPECT_THAT(res->svg, Not(HasSubstr("<rect ")));
+  VerifySvgRoundTrips(res->svg);
+}
+
+TEST(PsdImportTest, ConvertsCmykGrayscaleAndHsbColorDescriptors) {
+  auto makeDescColor = [](std::string_view classId, std::string_view k1, double v1,
+                          std::string_view k2, double v2, std::string_view k3, double v3,
+                          std::string_view k4 = "", double v4 = 0.0) {
+    PsdBuilder desc;
+    desc.u32(16);
+    desc.unicodeString("");
+    desc.keyOrClass("null");
+    desc.u32(1);
+    desc.keyOrClass("Clr ");
+    desc.raw("Objc");
+    desc.unicodeString("");
+    desc.keyOrClass(classId);
+    desc.u32(k4.empty() ? (k2.empty() ? 1 : 3) : 4);
+    desc.keyOrClass(k1);
+    desc.raw("doub");
+    desc.f64(v1);
+    if (!k2.empty()) {
+      desc.keyOrClass(k2);
+      desc.raw("doub");
+      desc.f64(v2);
+      desc.keyOrClass(k3);
+      desc.raw("doub");
+      desc.f64(v3);
+    }
+    if (!k4.empty()) {
+      desc.keyOrClass(k4);
+      desc.raw("doub");
+      desc.f64(v4);
+    }
+    PsdBuilder out;
+    out.evenBlock("8BIM", "SoCo", desc.data());
+    return out.data();
+  };
+
+  LayerSpec cmykLayer{.name = "Cmyk",
+                      .additionalInfo = makeDescColor("CMYC", "Cyn ", 0.0, "Mgnt", 100.0, "Ylw ",
+                                                      100.0, "Blck", 0.0)};
+  LayerSpec grayLayer{.name = "Gray",
+                      .additionalInfo = makeDescColor("Grsc", "Gry ", 100.0, "", 0.0, "", 0.0)};
+  LayerSpec hsbLayer{
+      .name = "Hsb",
+      .additionalInfo = makeDescColor("HSBC", "H   ", 120.0, "Strt", 100.0, "Brgh", 100.0)};
+  const auto psd = BuildPsdWithLayers(10, 10, 3, 8, 3, {cmykLayer, grayLayer, hsbLayer});
+  auto res = ImportPsdToSvg(psd);
+  ASSERT_TRUE(res.has_value()) << res.error();
+  EXPECT_THAT(res->svg, HasSubstr("id=\"Cmyk\" data-name=\"Cmyk\" fill=\"#ff0000\""));
+  EXPECT_THAT(res->svg, HasSubstr("id=\"Gray\" data-name=\"Gray\" fill=\"#000000\""));
+  EXPECT_THAT(res->svg, HasSubstr("id=\"Hsb\" data-name=\"Hsb\" fill=\"#00ff00\""));
+  VerifySvgRoundTrips(res->svg);
+}
+
+TEST(PsdImportTest, ImportsEmptyCanvasAndReportsUnbalancedDividers) {
+  LayerSpec strayClose{.name = "Stray", .additionalInfo = MakeSectionDividerBlock(1)};
+  LayerSpec strayOpen{.name = "Unclosed", .additionalInfo = MakeSectionDividerBlock(3)};
+  const auto psd = BuildPsdWithLayers(32, 16, 3, 8, 3, {strayClose, strayOpen});
+  auto res = ImportPsdToSvg(psd);
+  ASSERT_TRUE(res.has_value()) << res.error();
+  EXPECT_THAT(res->warnings,
+              Contains(Field(&PsdImportWarning::code, Eq("unmatched_group_divider"))));
+  EXPECT_THAT(res->warnings,
+              Contains(Field(&PsdImportWarning::code, Eq("unclosed_group_divider"))));
+  VerifySvgRoundTrips(res->svg);
+}
+
+}  // namespace
+}  // namespace donner::editor::psd_import
