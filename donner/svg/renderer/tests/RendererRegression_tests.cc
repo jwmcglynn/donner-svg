@@ -16,6 +16,7 @@
 #include <iterator>
 #include <limits>
 #include <memory>
+#include <numbers>
 #include <optional>
 #include <set>
 #include <source_location>
@@ -18003,6 +18004,125 @@ TEST_F(RendererRegressionTests, CssMaskRadialGradientShapeIsJudgedOnTheScreen) {
         std::string(c.maskImage) + R"svg("/></svg>)svg");
     editor::tests::CompareBitmapToBitmap(actual, expected,
                                          "css_mask_radial_gradient_" + std::string(c.label),
+                                         editor::tests::PixelmatchIdentityParams());
+  }
+}
+
+/// Draws a green picture of 64 by 64 pixels from the pixels whose center is \p shown.
+RendererBitmap RenderGreenPixels(const std::function<bool(const Vector2d&)>& shown) {
+  std::string rects;
+  for (int y = 0; y < 64; ++y) {
+    int start = 0;
+    for (int x = 0; x <= 64; ++x) {
+      if (x < 64 && shown(Vector2d(x + 0.5, y + 0.5))) {
+        continue;
+      }
+      if (x > start) {
+        rects += "<rect height=\"1\" fill=\"green\" x=\"" + std::to_string(start) + "\" y=\"" +
+                 std::to_string(y) + "\" width=\"" + std::to_string(x - start) + "\"/>";
+      }
+      start = x + 1;
+    }
+  }
+  return RenderReferenceContract(rects);
+}
+
+/// An ellipse that is very long keeps its shape if its center is far away. Making it shorter would
+/// move its ends into the picture and show what the gradient hides.
+TEST_F(RendererRegressionTests, CssMaskLongEllipseWithAFarCenterKeepsItsShape) {
+  struct Case {
+    std::string_view label;
+    std::string_view size;  ///< Width and height attributes of the masked rectangle.
+    std::string_view maskImage;
+    Vector2d radii;
+    Vector2d center;
+    /// Whether the mask shows a point at a distance from the center, where the ellipse is at 1.
+    std::function<bool(double)> shown;
+  };
+  constexpr double kCorner = 32.0 * std::numbers::sqrt2;
+  constexpr double kHalf = std::numbers::sqrt2 / 2.0;
+  constexpr std::string_view kToCorner = "radial-gradient(transparent 90%, white 90%)";
+  const auto after90 = [](double t) { return t > 0.9; };
+  const auto after75 = [](double t) { return t > 0.75; };
+  const auto rings60 = [](double t) { return std::fmod(t, 0.6) < 0.3; };
+  const Case cases[] = {
+      {"wide_1e7", R"(width="10000000" height="64")", kToCorner, Vector2d(1e7 * kHalf, kCorner),
+       Vector2d(5e6, 32), after90},
+      {"wide_2e7", R"(width="20000000" height="64")", kToCorner, Vector2d(2e7 * kHalf, kCorner),
+       Vector2d(1e7, 32), after90},
+      {"wide_5e7", R"(width="50000000" height="64")", kToCorner, Vector2d(5e7 * kHalf, kCorner),
+       Vector2d(2.5e7, 32), after90},
+      {"wide_outside", R"(width="64" height="64")",
+       "radial-gradient(ellipse 10000000px 32px at -5000000px 50%, transparent 75%, white 75%)",
+       Vector2d(1e7, 32), Vector2d(-5e6, 32), after75},
+      {"wide_repeats", R"(width="64" height="64")",
+       "repeating-radial-gradient(ellipse 10000000px 32px at -4400000px 50%, white 0%, white 30%, "
+       "transparent 30%, transparent 60%)",
+       Vector2d(1e7, 32), Vector2d(-4.4e6, 32), rings60},
+      {"tall_2e7", R"(width="64" height="20000000")", kToCorner, Vector2d(kCorner, 2e7 * kHalf),
+       Vector2d(32, 1e7), after90},
+      {"tall_outside", R"(width="64" height="64")",
+       "radial-gradient(ellipse 32px 10000000px at 50% -5000000px, transparent 75%, white 75%)",
+       Vector2d(32, 1e7), Vector2d(32, -5e6), after75},
+      {"tall_repeats", R"(width="64" height="64")",
+       "repeating-radial-gradient(ellipse 32px 10000000px at 50% -4400000px, white 0%, white 30%, "
+       "transparent 30%, transparent 60%)",
+       Vector2d(32, 1e7), Vector2d(32, -4.4e6), rings60},
+      // An ellipse without a width is infinitely tall.
+      {"without_a_width", R"(width="64" height="64")",
+       "radial-gradient(ellipse 0px 10px at 50% -1000000px, transparent 16px, white 16px)",
+       Vector2d(16, std::numeric_limits<double>::infinity()), Vector2d(32, -1e6),
+       [](double t) { return t > 1.0; }},
+  };
+  for (const Case& c : cases) {
+    SCOPED_TRACE(c.label);
+    const RendererBitmap expected = RenderGreenPixels(
+        [&c](const Vector2d& point) { return c.shown(((point - c.center) / c.radii).length()); });
+    ExpectVisibleBitmap(expected, c.label);
+    const RendererBitmap actual = RenderFullSvgDocument64(
+        R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"><rect fill="green" )svg" +
+        std::string(c.size) + R"svg( style="mask-image: )svg" + std::string(c.maskImage) +
+        R"svg("/></svg>)svg");
+    editor::tests::CompareBitmapToBitmap(actual, expected,
+                                         "css_mask_long_ellipse_" + std::string(c.label),
+                                         editor::tests::PixelmatchIdentityParams());
+  }
+}
+
+/// A gradient box that is so far from the origin of its gradient that its edges round to one float
+/// draws nothing. The mask must not show what the layer would hide.
+TEST_F(RendererRegressionTests, CssMaskLayerThatRoundsToNothingHidesItsContent) {
+  struct Case {
+    std::string_view label;
+    std::string_view size;  ///< Width and height, also of the `viewBox`.
+    std::string_view style;
+  };
+  constexpr Case kCases[] = {
+      {"exclude_tall_ellipse", "64",
+       "mask-composite: exclude; mask-image: radial-gradient(ellipse 1px 100000px at 50% "
+       "2000000000px, transparent, transparent 50%, white), linear-gradient(white, white)"},
+      {"subtract_tall_ellipse", "64",
+       "mask-composite: subtract; mask-image: linear-gradient(white, white), "
+       "radial-gradient(ellipse 1px 100000px at 50% 2000000000px, transparent, transparent 50%, "
+       "white)"},
+      {"exclude_linear_in_a_small_view_box", "0.001",
+       "mask-composite: exclude; mask-repeat: no-repeat; mask-size: 200000px 200000px, auto; "
+       "mask-position: -100000px -100000px, 0px 0px; mask-image: linear-gradient(to right, "
+       "transparent 10%, white 10%), linear-gradient(white, white)"},
+  };
+  for (const Case& c : kCases) {
+    SCOPED_TRACE(c.label);
+    const auto render = [&c](std::string_view style) {
+      const std::string size(c.size);
+      return RenderFullSvgDocument64(
+          R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 )svg" +
+          size + " " + size + R"svg("><rect fill="green" width=")svg" + size +
+          R"svg(" height=")svg" + size + R"svg(" style=")svg" + std::string(style) +
+          R"svg("/></svg>)svg");
+    };
+    ExpectVisibleBitmap(render("mask-image: linear-gradient(white, white)"), c.label);
+    editor::tests::CompareBitmapToBitmap(render(c.style), RenderReferenceContract(""),
+                                         "css_mask_rounds_to_nothing_" + std::string(c.label),
                                          editor::tests::PixelmatchIdentityParams());
   }
 }

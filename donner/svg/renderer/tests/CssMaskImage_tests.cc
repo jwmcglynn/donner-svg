@@ -486,6 +486,30 @@ TEST(CssMaskImageGradient, EllipseWithoutAVisibleHeightIsUniform) {
               ElementsAre(StopIs(0, 1), StopIs(1, 0.2)));
 }
 
+/// Position of \p point on the gradient line of the radial gradient \p resolved, where 1 is the
+/// last stop.
+double RadialOffsetAt(const CssMaskGradient& resolved, const Vector2d& point) {
+  const auto* radial = std::get_if<CssMaskGradient::Radial>(&resolved.geometry);
+  if (!radial) {
+    ADD_FAILURE() << "The gradient is not radial";
+    return 0.0;
+  }
+  return radial->tileFromCircle.inverse().transformPosition(point).length() / radial->outerRadius;
+}
+
+TEST(CssMaskImageGradient, LongEllipseWithAFarCenterKeepsItsShape) {
+  CssRadialGradient wide = Ellipse(1e7, 32, {Stop(255), Stop(0)});
+  wide.center.x.offset = Px(-5e6);
+  EXPECT_THAT(RadialOffsetAt(Resolve(wide), Vector2d(0, 50)), Near(0.5));
+  CssRadialGradient tall = Ellipse(32, 1e7, {Stop(255), Stop(0)});
+  tall.center.y.offset = Px(-5e6);
+  EXPECT_THAT(RadialOffsetAt(Resolve(tall), Vector2d(50, 0)), Near(0.5));
+  // An ellipse without a width is infinitely tall.
+  CssRadialGradient narrow = Ellipse(0, 10, {Stop(255), Stop(0, Px(16))});
+  narrow.center.y.offset = Px(-1e6);
+  EXPECT_THAT(RadialOffsetAt(Resolve(narrow), Vector2d(50 + 16, 0)), DoubleNear(1.0, 1e-4));
+}
+
 TEST(CssMaskImageGradient, ExtremePositionsStayFinite) {
   const CssMaskGradient resolved =
       Resolve(ToRight({Stop(255, Px(-1e308)), Stop(0, Px(5)), Stop(255, Px(1e308))}));
