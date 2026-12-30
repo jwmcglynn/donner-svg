@@ -349,6 +349,25 @@ RendererBitmap RenderReferenceContract(std::string_view body) {
   return RenderDocumentWithBackend(document, ActiveRendererBackend());
 }
 
+/// Draws a green picture of 64 by 64 pixels from the pixels whose center is \p shown.
+RendererBitmap RenderGreenPixels(const std::function<bool(const Vector2d&)>& shown) {
+  std::string rects;
+  for (int y = 0; y < 64; ++y) {
+    int start = 0;
+    for (int x = 0; x <= 64; ++x) {
+      if (x < 64 && shown(Vector2d(x + 0.5, y + 0.5))) {
+        continue;
+      }
+      if (x > start) {
+        rects += "<rect height=\"1\" fill=\"green\" x=\"" + std::to_string(start) + "\" y=\"" +
+                 std::to_string(y) + "\" width=\"" + std::to_string(x - start) + "\"/>";
+      }
+      start = x + 1;
+    }
+  }
+  return RenderReferenceContract(rects);
+}
+
 /// A sample of a stroke's fully painted pixels is hit at the pixel centers, and of the unpainted
 /// ones is not.
 TEST_F(RendererRegressionTests, StrokeHitAreaMatchesThePaintedStroke) {
@@ -1238,22 +1257,12 @@ TEST_F(RendererRegressionTests, CssMaskLinearAndRadialGradients) {
                     style="mask-image: radial-gradient(circle, white 35.45%, transparent 35.45%)"/>)svg",
         {}, Vector2i(64, 64));
     // The gradient reaches the corners, so it changes at 35.45% of 32 * sqrt(2). No pixel center is
-    // closer than 0.08 pixels to that circle, so each row of the picture is a run of whole pixels.
-    const double radius = 0.3545 * 32.0 * std::sqrt(2.0);
-    std::string rows;
-    for (int y = 0; y < 64; ++y) {
-      int halfWidth = 0;
-      while (std::hypot(halfWidth + 0.5, y + 0.5 - 32.0) < radius) {
-        ++halfWidth;
-      }
-      if (halfWidth > 0) {
-        rows += "<rect height=\"1\" fill=\"#008000\" x=\"" + std::to_string(32 - halfWidth) +
-                "\" y=\"" + std::to_string(y) + "\" width=\"" + std::to_string(2 * halfWidth) +
-                "\"/>";
-      }
-    }
+    // closer than 0.08 pixels to that circle.
+    constexpr double kRadius = 0.3545 * 32.0 * std::numbers::sqrt2;
+    const RendererBitmap expected = RenderGreenPixels(
+        [](const Vector2d& point) { return (point - Vector2d(32, 32)).length() < kRadius; });
     editor::tests::CompareBitmapToBitmap(RenderDocumentWithBackend(doc, ActiveRendererBackend()),
-                                         RenderReferenceContract(rows), "css_mask_radial_circle",
+                                         expected, "css_mask_radial_circle",
                                          editor::tests::PixelmatchIdentityParams());
   }
   {
@@ -18008,23 +18017,46 @@ TEST_F(RendererRegressionTests, CssMaskRadialGradientShapeIsJudgedOnTheScreen) {
   }
 }
 
-/// Draws a green picture of 64 by 64 pixels from the pixels whose center is \p shown.
-RendererBitmap RenderGreenPixels(const std::function<bool(const Vector2d&)>& shown) {
-  std::string rects;
-  for (int y = 0; y < 64; ++y) {
-    int start = 0;
-    for (int x = 0; x <= 64; ++x) {
-      if (x < 64 && shown(Vector2d(x + 0.5, y + 0.5))) {
-        continue;
-      }
-      if (x > start) {
-        rects += "<rect height=\"1\" fill=\"green\" x=\"" + std::to_string(start) + "\" y=\"" +
-                 std::to_string(y) + "\" width=\"" + std::to_string(x - start) + "\"/>";
-      }
-      start = x + 1;
-    }
+/// The radii on the screen decide also if the ellipse is rotated or skewed. The two ellipses are 32
+/// by 16 pixels there, and four million times as wide as high in their own units.
+TEST_F(RendererRegressionTests, CssMaskRotatedAndSkewedEllipsesAreJudgedOnTheScreen) {
+  const double cosine = std::sqrt(3.0) / 2.0;
+  const double tangent = 1.0 / std::sqrt(3.0);
+  struct Case {
+    std::string_view label;
+    std::string_view transform;
+    std::string_view stops;
+    std::function<bool(const Vector2d&)> shown;  ///< Whether a point next to the center is shown.
+  };
+  // No pixel center is closer than 0.03 pixels to the edge of an ellipse.
+  const Case cases[] = {
+      {"rotated", "rotate(30)", "white 53%, transparent 53%",
+       [=](const Vector2d& point) {
+         const Vector2d local(cosine * point.x + 0.5 * point.y, cosine * point.y - 0.5 * point.x);
+         return (local / Vector2d(32, 16)).length() < 0.53;
+       }},
+      {"skewed", "skewX(30)", "white 51%, transparent 51%",
+       [=](const Vector2d& point) {
+         const Vector2d local(point.x - tangent * point.y, point.y);
+         return (local / Vector2d(32, 16)).length() < 0.51;
+       }},
+  };
+  for (const Case& c : cases) {
+    SCOPED_TRACE(c.label);
+    const RendererBitmap expected = RenderGreenPixels(
+        [&c](const Vector2d& point) { return c.shown(point - Vector2d(32, 32)); });
+    ExpectVisibleBitmap(expected, c.label);
+    const RendererBitmap actual = RenderFullSvgDocument64(
+        R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">
+                <rect x="-6000000" y="-3" width="12000000" height="6" fill="green"
+                      transform="translate(32 32) )svg" +
+        std::string(c.transform) + R"svg( scale(0.000016 32)"
+                      style="mask-image: radial-gradient(ellipse 2000000px 0.5px, )svg" +
+        std::string(c.stops) + R"svg()"/></svg>)svg");
+    editor::tests::CompareBitmapToBitmap(actual, expected,
+                                         "css_mask_ellipse_" + std::string(c.label),
+                                         editor::tests::PixelmatchIdentityParams());
   }
-  return RenderReferenceContract(rects);
 }
 
 /// An ellipse that is very long keeps its shape if its center is far away. Making it shorter would
@@ -18068,6 +18100,10 @@ TEST_F(RendererRegressionTests, CssMaskLongEllipseWithAFarCenterKeepsItsShape) {
        "repeating-radial-gradient(ellipse 32px 10000000px at 50% -4400000px, white 0%, white 30%, "
        "transparent 30%, transparent 60%)",
        Vector2d(32, 1e7), Vector2d(32, -4.4e6), rings60},
+      {"rings", R"(width="64" height="64")",
+       "repeating-radial-gradient(ellipse 32px 16px, white 0px, white 19.4px, transparent 19.4px, "
+       "transparent 38.8px)",
+       Vector2d(38.8, 19.4), Vector2d(32, 32), [](double t) { return std::fmod(t, 1.0) < 0.5; }},
       // An ellipse without a width is infinitely tall.
       {"without_a_width", R"(width="64" height="64")",
        "radial-gradient(ellipse 0px 10px at 50% -1000000px, transparent 16px, white 16px)",
