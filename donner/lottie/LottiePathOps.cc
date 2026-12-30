@@ -283,7 +283,7 @@ Path TrimPath(const Path& source, double startPercent, double endPercent, double
 }
 
 std::vector<Path> TrimPaths(std::span<const Path> paths, double startPercent, double endPercent,
-                            double offsetDeg, bool individually, std::size_t maxOutputPoints) {
+                            double offsetDeg, bool useSharedLength, std::size_t maxOutputPoints) {
   const NormalizedRange range = NormalizeTrimRange(startPercent, endPercent, offsetDeg);
   if (range.empty || paths.empty()) {
     return {};
@@ -293,7 +293,7 @@ std::vector<Path> TrimPaths(std::span<const Path> paths, double startPercent, do
   }
   std::vector<Path> out;
   std::size_t remaining = maxOutputPoints;
-  if (individually) {
+  if (!useSharedLength) {
     out.reserve(paths.size());
     for (const Path& p : paths) {
       Path trimmed = TrimPath(p, startPercent, endPercent, offsetDeg, remaining);
@@ -343,10 +343,10 @@ Path TrimSegmentsBySubRanges(const std::vector<Segment>& segments, double partSt
   return builder.exceededMaximumPoints() ? Path() : builder.build();
 }
 
-std::vector<IndexedTrimmedPath> TrimIndexedSimultaneous(std::span<const Path> paths,
-                                                        std::span<const std::size_t> itemIndices,
-                                                        const NormalizedRange& range,
-                                                        std::size_t maxOutputPoints) {
+std::vector<IndexedTrimmedPath> TrimIndexedCombined(std::span<const Path> paths,
+                                                    std::span<const std::size_t> itemIndices,
+                                                    const NormalizedRange& range,
+                                                    std::size_t maxOutputPoints) {
   std::vector<std::vector<Segment>> parts(paths.size());
   std::vector<double> starts(paths.size(), 0.0);
   std::vector<double> ends(paths.size(), 0.0);
@@ -372,11 +372,10 @@ std::vector<IndexedTrimmedPath> TrimIndexedSimultaneous(std::span<const Path> pa
   return out;
 }
 
-std::vector<IndexedTrimmedPath> TrimIndexedIndividually(std::span<const Path> paths,
-                                                        std::span<const std::size_t> itemIndices,
-                                                        double startPercent, double endPercent,
-                                                        double offsetDeg,
-                                                        std::size_t maxOutputPoints) {
+std::vector<IndexedTrimmedPath> TrimIndexedEachPath(std::span<const Path> paths,
+                                                    std::span<const std::size_t> itemIndices,
+                                                    double startPercent, double endPercent,
+                                                    double offsetDeg, std::size_t maxOutputPoints) {
   std::vector<IndexedTrimmedPath> out;
   out.reserve(paths.size());
   std::size_t remaining = maxOutputPoints;
@@ -396,7 +395,7 @@ std::vector<IndexedTrimmedPath> TrimIndexedIndividually(std::span<const Path> pa
 std::vector<IndexedTrimmedPath> TrimIndexedPaths(std::span<const Path> paths,
                                                  std::span<const std::size_t> itemIndices,
                                                  double startPercent, double endPercent,
-                                                 double offsetDeg, bool individually,
+                                                 double offsetDeg, bool useSharedLength,
                                                  std::size_t maxOutputPoints) {
   const NormalizedRange range = NormalizeTrimRange(startPercent, endPercent, offsetDeg);
   if (range.empty || paths.empty() || paths.size() != itemIndices.size()) {
@@ -410,11 +409,11 @@ std::vector<IndexedTrimmedPath> TrimIndexedPaths(std::span<const Path> paths,
     }
     return full;
   }
-  if (individually) {
-    return TrimIndexedIndividually(paths, itemIndices, startPercent, endPercent, offsetDeg,
-                                   maxOutputPoints);
+  if (useSharedLength) {
+    return TrimIndexedCombined(paths, itemIndices, range, maxOutputPoints);
   }
-  return TrimIndexedSimultaneous(paths, itemIndices, range, maxOutputPoints);
+  return TrimIndexedEachPath(paths, itemIndices, startPercent, endPercent, offsetDeg,
+                             maxOutputPoints);
 }
 
 }  // namespace donner::lottie

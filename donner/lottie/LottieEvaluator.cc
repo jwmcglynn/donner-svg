@@ -275,26 +275,81 @@ std::vector<double> EvaluateDoubles(const Property<std::vector<double>>& prop, d
   return out;
 }
 
-Transform2d EvaluateTransform(const TransformProps& props, double frame) {
-  const Vector2d anchor = EvaluateVector2(props.anchor, frame);
-  const Vector2d position = props.splitPosition ? Vector2d(EvaluateScalar(props.positionX, frame),
-                                                           EvaluateScalar(props.positionY, frame))
-                                                : EvaluateVector2(props.position, frame);
-  const Vector2d scalePercent = EvaluateVector2(props.scale, frame);
-  const double rotationRad = DegreesToRadians(EvaluateScalar(props.rotationDeg, frame));
-  const double skewDeg = std::clamp(EvaluateScalar(props.skewDeg, frame), -89.0, 89.0);
-  const double skewRad = DegreesToRadians(skewDeg);
-  const double skewAxisRad = DegreesToRadians(EvaluateScalar(props.skewAxisDeg, frame));
+namespace {
 
-  Transform2d parentFromLocal = Transform2d::Translate(-anchor.x, -anchor.y) *
-                                Transform2d::Scale(scalePercent.x / 100.0, scalePercent.y / 100.0);
+Vector2d EvaluatePosition(const TransformProps& props, double frame) {
+  return props.splitPosition ? Vector2d(EvaluateScalar(props.positionX, frame),
+                                        EvaluateScalar(props.positionY, frame))
+                             : EvaluateVector2(props.position, frame);
+}
+
+Transform2d ApplySkew(Transform2d parentFromLocal, double skewRad, double skewAxisRad) {
   if (std::abs(skewRad) > 1e-9) {
     parentFromLocal = parentFromLocal * Transform2d::Rotate(-skewAxisRad) *
                       Transform2d::SkewX(-skewRad) * Transform2d::Rotate(skewAxisRad);
   }
-  parentFromLocal = parentFromLocal * Transform2d::Rotate(rotationRad) *
+  return parentFromLocal;
+}
+
+double PowSignedScale(double scale, double exponent) {
+  if (!std::isfinite(scale) || !std::isfinite(exponent)) {
+    return 1.0;
+  }
+  if (std::abs(scale) <= 1e-12) {
+    return std::abs(exponent) <= 1e-12 ? 1.0 : 0.0;
+  }
+  if (scale > 0.0) {
+    const double result = std::pow(scale, exponent);
+    return std::isfinite(result) ? result : 1.0;
+  }
+  const double mag = std::pow(-scale, exponent);
+  if (!std::isfinite(mag)) {
+    return 1.0;
+  }
+  const double rounded = std::round(exponent);
+  const bool isOddInt =
+      std::abs(exponent - rounded) <= 1e-9 && std::abs(std::fmod(rounded, 2.0)) > 0.5;
+  return isOddInt ? -mag : mag;
+}
+
+}  // namespace
+
+Transform2d EvaluateTransform(const TransformProps& props, double frame) {
+  const Vector2d anchor = EvaluateVector2(props.anchor, frame);
+  const Vector2d position = EvaluatePosition(props, frame);
+  const Vector2d scalePercent = EvaluateVector2(props.scale, frame);
+  const double rotationRad = DegreesToRadians(EvaluateScalar(props.rotationDeg, frame));
+  const double skewRad =
+      DegreesToRadians(std::clamp(EvaluateScalar(props.skewDeg, frame), -89.0, 89.0));
+  const double skewAxisRad = DegreesToRadians(EvaluateScalar(props.skewAxisDeg, frame));
+
+  Transform2d parentFromLocal = Transform2d::Translate(-anchor.x, -anchor.y) *
+                                Transform2d::Scale(scalePercent.x / 100.0, scalePercent.y / 100.0);
+  parentFromLocal = ApplySkew(parentFromLocal, skewRad, skewAxisRad) *
+                    Transform2d::Rotate(rotationRad) *
                     Transform2d::Translate(position.x, position.y);
   return IsFiniteTransform(parentFromLocal) ? parentFromLocal : Transform2d();
+}
+
+Transform2d EvaluateRepeaterCopyTransform(const TransformProps& props, double frame,
+                                          double copyFactor) {
+  const Vector2d anchor = EvaluateVector2(props.anchor, frame);
+  const Vector2d position = EvaluatePosition(props, frame) * copyFactor;
+  const Vector2d scalePercent = EvaluateVector2(props.scale, frame);
+  const double scaleX = PowSignedScale(scalePercent.x / 100.0, copyFactor);
+  const double scaleY = PowSignedScale(scalePercent.y / 100.0, copyFactor);
+  const double rotationRad =
+      DegreesToRadians(EvaluateScalar(props.rotationDeg, frame) * copyFactor);
+  const double skewDeg = std::clamp(EvaluateScalar(props.skewDeg, frame) * copyFactor, -89.0, 89.0);
+  const double skewAxisRad = DegreesToRadians(EvaluateScalar(props.skewAxisDeg, frame));
+
+  // SPEC: Repeater anchor is a local pivot restored before applying the copy position offset.
+  Transform2d parentFromCopy =
+      Transform2d::Translate(-anchor.x, -anchor.y) * Transform2d::Scale(scaleX, scaleY);
+  parentFromCopy = ApplySkew(parentFromCopy, DegreesToRadians(skewDeg), skewAxisRad) *
+                   Transform2d::Rotate(rotationRad) * Transform2d::Translate(anchor.x, anchor.y) *
+                   Transform2d::Translate(position.x, position.y);
+  return IsFiniteTransform(parentFromCopy) ? parentFromCopy : Transform2d();
 }
 
 double EvaluateOpacity(const TransformProps& props, double frame) {

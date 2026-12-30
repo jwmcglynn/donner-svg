@@ -938,7 +938,7 @@ void ApplyTrimToCollector(RenderContext& ctx, const ShapeTrimPath& trim, double 
   const double startPct = EvaluateScalar(trim.startPercent, frame);
   const double endPct = EvaluateScalar(trim.endPercent, frame);
   const double offsetDeg = EvaluateScalar(trim.offsetDeg, frame);
-  const bool individually = (trim.mode == LottieTrimMode::Individually);
+  const bool useSharedLength = (trim.mode == LottieTrimMode::Individually);
   for (CollectedScope& scope : collector.scopes) {
     if (scope.paths.empty() || ctx.limitHit) {
       continue;
@@ -960,8 +960,9 @@ void ApplyTrimToCollector(RenderContext& ctx, const ShapeTrimPath& trim, double 
       return;
     }
     const std::size_t remainingBudget = ctx.maxEmittedPathPoints - ctx.emittedPathPoints;
-    std::vector<IndexedTrimmedPath> trimmed = TrimIndexedPaths(
-        scope.paths, scope.itemIndices, startPct, endPct, offsetDeg, individually, remainingBudget);
+    std::vector<IndexedTrimmedPath> trimmed =
+        TrimIndexedPaths(scope.paths, scope.itemIndices, startPct, endPct, offsetDeg,
+                         useSharedLength, remainingBudget);
     scope.paths.clear();
     scope.itemIndices.clear();
     scope.paths.reserve(trimmed.size());
@@ -989,27 +990,13 @@ void RenderRepeaterCopy(RenderContext& ctx, std::span<const ShapeItem> prefix, d
   ctx.renderer.popTransform();
 }
 
-std::vector<Transform2d> BuildRepeaterMatrices(const Transform2d& parentFromStep,
+std::vector<Transform2d> BuildRepeaterMatrices(const TransformProps& transform, double frame,
                                                std::size_t copyCount, double offset) {
-  const int wholeOffset =
-      std::isfinite(offset) ? static_cast<int>(std::clamp(std::trunc(offset), -128.0, 128.0)) : 0;
-  Transform2d parentFromBase;
-  const int absOff = std::abs(wholeOffset);
-  for (int i = 0; i < absOff; ++i) {
-    parentFromBase = parentFromBase * parentFromStep;
-  }
-  if (wholeOffset < 0) {
-    parentFromBase = parentFromBase.inverse();
-  }
+  const double clampedOffset = std::isfinite(offset) ? std::clamp(offset, -128.0, 128.0) : 0.0;
   std::vector<Transform2d> parentFromCopyTransforms(copyCount);
-  Transform2d parentFromCurrent =
-      IsFiniteTransform(parentFromBase) ? parentFromBase : Transform2d();
   for (std::size_t i = 0; i < copyCount; ++i) {
-    parentFromCopyTransforms[i] = parentFromCurrent;
-    parentFromCurrent = parentFromCurrent * parentFromStep;
-    if (!IsFiniteTransform(parentFromCurrent)) {
-      parentFromCurrent = Transform2d();
-    }
+    parentFromCopyTransforms[i] =
+        EvaluateRepeaterCopyTransform(transform, frame, clampedOffset + static_cast<double>(i));
   }
   return parentFromCopyTransforms;
 }
@@ -1051,8 +1038,8 @@ void CollectRepeatedPrefixGeometry(RenderContext& ctx,
   }
   const std::size_t copyCount = std::min(
       static_cast<std::size_t>(std::ceil(std::min(rawCopies, 1e6))), ctx.data.maxRepeaterCopies);
-  const std::vector<Transform2d> parentFromCopyTransforms = BuildRepeaterMatrices(
-      EvaluateTransform(rep.transform, frame), copyCount, EvaluateScalar(rep.offset, frame));
+  const std::vector<Transform2d> parentFromCopyTransforms =
+      BuildRepeaterMatrices(rep.transform, frame, copyCount, EvaluateScalar(rep.offset, frame));
   const double startOp =
       std::clamp(EvaluateScalar(rep.startOpacityPercent, frame) / 100.0, 0.0, 1.0);
   const double endOp = std::clamp(EvaluateScalar(rep.endOpacityPercent, frame) / 100.0, 0.0, 1.0);
@@ -1081,8 +1068,8 @@ void RenderWithRepeater(RenderContext& ctx, std::span<const ShapeItem> prefix,
   }
   const std::size_t copyCount = std::min(
       static_cast<std::size_t>(std::ceil(std::min(rawCopies, 1e6))), ctx.data.maxRepeaterCopies);
-  const std::vector<Transform2d> parentFromCopyTransforms = BuildRepeaterMatrices(
-      EvaluateTransform(rep.transform, frame), copyCount, EvaluateScalar(rep.offset, frame));
+  const std::vector<Transform2d> parentFromCopyTransforms =
+      BuildRepeaterMatrices(rep.transform, frame, copyCount, EvaluateScalar(rep.offset, frame));
   const double startOp =
       std::clamp(EvaluateScalar(rep.startOpacityPercent, frame) / 100.0, 0.0, 1.0);
   const double endOp = std::clamp(EvaluateScalar(rep.endOpacityPercent, frame) / 100.0, 0.0, 1.0);
@@ -1189,6 +1176,15 @@ void DrawMaskShape(RenderContext& ctx, const Path& maskPath, double opacity) {
   ctx.renderer.drawPath(shape, svg::StrokeParams{});
 }
 
+void DrawOpacityWhiteRect(RenderContext& ctx, const Box2d& rect, double opacity) {
+  svg::PaintParams paint;
+  paint.viewBox = rect;
+  paint.fill = svg::PaintServer::Solid(css::Color(ToRgba(Color4d{1.0, 1.0, 1.0, 1.0}, opacity)));
+  paint.stroke = svg::PaintServer::None{};
+  ctx.renderer.setPaint(paint);
+  ctx.renderer.drawRect(rect, svg::StrokeParams{});
+}
+
 svg::MaskComposite ResolveMaskComposite(const LottieMask& mask, bool firstMask) {
   if (firstMask) {
     return svg::MaskComposite::Add;
@@ -1220,10 +1216,17 @@ void RenderMaskLayerEntry(RenderContext& ctx, const LottieMask& mask,
   // INVARIANT: MaskComposite::Subtract computes `upper * (1 - lower)`, so draw the mask shape
   // first and subtract from a full-bounds opaque white upper layer to produce `1 - S`.
   if (mask.inverted) {
-    DrawMaskShape(ctx, path, opacity);
+    // INVARIANT: Complement the opaque contour before applying opacity so the result is
+    // `opacity * (1 - coverage)` rather than `1 - opacity * coverage`.
+    DrawMaskShape(ctx, path, 1.0);
     ctx.renderer.pushMaskCompositeLayer(svg::MaskComposite::Subtract);
     DrawSolidWhiteRect(ctx, ctx.compBounds);
     ctx.renderer.popMaskCompositeLayer();
+    if (opacity < 1.0) {
+      ctx.renderer.pushMaskCompositeLayer(svg::MaskComposite::Intersect);
+      DrawOpacityWhiteRect(ctx, ctx.compBounds, opacity);
+      ctx.renderer.popMaskCompositeLayer();
+    }
   } else {
     DrawMaskShape(ctx, path, opacity);
   }
@@ -1381,12 +1384,16 @@ void RenderPrecompLayer(RenderContext& ctx, const Layer& layer, double frame) {
   const double clipH = layer.precompHeight > 0.0 ? layer.precompHeight : asset.height;
   const double childFrame = ResolvePrecompChildFrame(layer, asset, frame, ctx.data.frameRate);
   ++ctx.precompDepth;
+  const Box2d savedBounds = ctx.compBounds;
   if (clipW > 0.0 && clipH > 0.0) {
+    const Box2d precompBounds = Box2d::WithSize(Vector2d(clipW, clipH));
+    ctx.compBounds = precompBounds;
     svg::ResolvedClip clip;
-    clip.clipRect = Box2d::WithSize(Vector2d(clipW, clipH));
+    clip.clipRect = precompBounds;
     ctx.renderer.pushClip(clip);
     RenderLayerList(ctx, asset.layers, asset.layerIndexToSlot, childFrame);
     ctx.renderer.popClip();
+    ctx.compBounds = savedBounds;
   } else {
     RenderLayerList(ctx, asset.layers, asset.layerIndexToSlot, childFrame);
   }
@@ -1410,7 +1417,7 @@ bool IsRenderableLayer(LayerType type) {
 
 void RenderLayerBody(RenderContext& ctx, const std::vector<Layer>& layers,
                      const std::unordered_map<int, std::size_t>& indexToSlot, const Layer& layer,
-                     double frame) {
+                     double frame, bool applyComposite = true) {
   const double opacity = EvaluateOpacity(layer.transform, frame);
   if (!IsRenderableLayer(layer.type) || opacity <= 0.0) {
     return;
@@ -1418,18 +1425,19 @@ void RenderLayerBody(RenderContext& ctx, const std::vector<Layer>& layers,
   const Transform2d compFromLayer =
       ComputeCompFromLayerTransform(layers, indexToSlot, layer, frame);
   const svg::MixBlendMode blend = ConvertBlendMode(layer.blendMode);
-  const bool isolate = (opacity < 1.0 || blend != svg::MixBlendMode::Normal);
+  const bool isolate = applyComposite && (opacity < 1.0 || blend != svg::MixBlendMode::Normal);
+  // INVARIANT: Isolate blend/opacity outside mask capture so blending sees the backdrop.
+  if (isolate) {
+    ctx.renderer.pushIsolatedLayer(opacity, blend);
+  }
   WithLayerMasks(ctx, layer, compFromLayer, frame, [&]() {
     ctx.renderer.pushTransform(compFromLayer);
-    if (isolate) {
-      ctx.renderer.pushIsolatedLayer(opacity, blend);
-    }
     DispatchLayerContent(ctx, layer, frame);
-    if (isolate) {
-      ctx.renderer.popIsolatedLayer();
-    }
     ctx.renderer.popTransform();
   });
+  if (isolate) {
+    ctx.renderer.popIsolatedLayer();
+  }
 }
 
 std::optional<std::size_t> FindMatteSlot(const std::vector<Layer>& layers,
@@ -1466,24 +1474,9 @@ void DrawInvertedLumaMatte(RenderContext& ctx, const std::vector<Layer>& layers,
   ctx.renderer.popIsolatedLayer();
 }
 
-void RenderLayerWithMatte(RenderContext& ctx, const std::vector<Layer>& layers,
-                          const std::unordered_map<int, std::size_t>& indexToSlot,
-                          std::size_t layerSlot, std::size_t matteSlot, double frame) {
-  const Layer& layer = layers[layerSlot];
-  const Layer& matte = layers[matteSlot];
-  const bool matteVisible = !matte.hidden && frame >= matte.inPoint && frame < matte.outPoint;
-  const bool isInverted = layer.matteType == LottieMatteType::AlphaInverted ||
-                          layer.matteType == LottieMatteType::LumaInverted;
-  if (!matteVisible) {
-    if (isInverted) {
-      RenderLayerBody(ctx, layers, indexToSlot, layer, frame);
-    }
-    return;
-  }
-  const bool isLuma =
-      layer.matteType == LottieMatteType::Luma || layer.matteType == LottieMatteType::LumaInverted;
-  const svg::MaskType maskType = isLuma ? svg::MaskType::Luminance : svg::MaskType::Alpha;
-  ctx.renderer.pushMask(ctx.compBounds, maskType);
+void RenderMatteSource(RenderContext& ctx, const std::vector<Layer>& layers,
+                       const std::unordered_map<int, std::size_t>& indexToSlot, const Layer& layer,
+                       const Layer& matte, double frame) {
   if (layer.matteType == LottieMatteType::AlphaInverted) {
     ctx.renderer.pushMaskCompositeLayer(svg::MaskComposite::Add);
     RenderLayerBody(ctx, layers, indexToSlot, matte, frame);
@@ -1496,9 +1489,50 @@ void RenderLayerWithMatte(RenderContext& ctx, const std::vector<Layer>& layers,
   } else {
     RenderLayerBody(ctx, layers, indexToSlot, matte, frame);
   }
+}
+
+bool IsMatteLayerVisible(const Layer& matte, double frame) {
+  return !matte.hidden && frame >= matte.inPoint && frame < matte.outPoint;
+}
+
+bool IsInvertedMatte(LottieMatteType matteType) {
+  return matteType == LottieMatteType::AlphaInverted || matteType == LottieMatteType::LumaInverted;
+}
+
+svg::MaskType MatteMaskType(LottieMatteType matteType) {
+  const bool isLuma =
+      matteType == LottieMatteType::Luma || matteType == LottieMatteType::LumaInverted;
+  return isLuma ? svg::MaskType::Luminance : svg::MaskType::Alpha;
+}
+
+void RenderLayerWithMatte(RenderContext& ctx, const std::vector<Layer>& layers,
+                          const std::unordered_map<int, std::size_t>& indexToSlot,
+                          std::size_t layerSlot, std::size_t matteSlot, double frame) {
+  const Layer& layer = layers[layerSlot];
+  const double opacity = EvaluateOpacity(layer.transform, frame);
+  if (!IsRenderableLayer(layer.type) || opacity <= 0.0) {
+    return;
+  }
+  const Layer& matte = layers[matteSlot];
+  if (!IsMatteLayerVisible(matte, frame)) {
+    if (IsInvertedMatte(layer.matteType)) {
+      RenderLayerBody(ctx, layers, indexToSlot, layer, frame);
+    }
+    return;
+  }
+  const svg::MixBlendMode blend = ConvertBlendMode(layer.blendMode);
+  const bool isolate = (opacity < 1.0 || blend != svg::MixBlendMode::Normal);
+  if (isolate) {
+    ctx.renderer.pushIsolatedLayer(opacity, blend);
+  }
+  ctx.renderer.pushMask(ctx.compBounds, MatteMaskType(layer.matteType));
+  RenderMatteSource(ctx, layers, indexToSlot, layer, matte, frame);
   ctx.renderer.transitionMaskToContent();
-  RenderLayerBody(ctx, layers, indexToSlot, layer, frame);
+  RenderLayerBody(ctx, layers, indexToSlot, layer, frame, /*applyComposite=*/false);
   ctx.renderer.popMask();
+  if (isolate) {
+    ctx.renderer.popIsolatedLayer();
+  }
 }
 
 void RenderLayerList(RenderContext& ctx, const std::vector<Layer>& layers,

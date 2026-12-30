@@ -26,18 +26,19 @@ namespace donner::lottie {
                             double offsetDeg, std::size_t maxOutputPoints);
 
 /**
- * Trim a collection of paths either simultaneously (concatenated arc length) or individually.
+ * Trim a collection of paths either simultaneously (each contour by its own length, Lottie `m: 1`)
+ * or individually/sequentially (concatenated shared arc length, Lottie `m: 2`).
  *
  * @param paths Input paths.
  * @param startPercent Start percentage.
  * @param endPercent End percentage.
  * @param offsetDeg Phase offset in degrees.
- * @param individually True for Lottie mode 2 (trim each contour independently).
+ * @param useSharedLength True for Lottie `m: 2` (shared total length across all contours).
  * @param maxOutputPoints Safety ceiling on emitted path points across all outputs.
  * @return Trimmed path list.
  */
 [[nodiscard]] std::vector<Path> TrimPaths(std::span<const Path> paths, double startPercent,
-                                          double endPercent, double offsetDeg, bool individually,
+                                          double endPercent, double offsetDeg, bool useSharedLength,
                                           std::size_t maxOutputPoints);
 
 /// Trimmed path paired with the source shape item index it originated from.
@@ -47,20 +48,21 @@ struct IndexedTrimmedPath {
 };
 
 /**
- * Trim indexed paths either simultaneously or individually while preserving each surviving piece's
- * originating \p itemIndices entry in non-decreasing order.
+ * Trim indexed paths either by each path's own length (Lottie `m: 1`) or by shared concatenated
+ * arc length (Lottie `m: 2`), preserving each surviving piece's originating \p itemIndices entry
+ * in non-decreasing order.
  *
  * @param paths Input paths.
  * @param itemIndices Source item index for each path (must match `paths.size()`).
  * @param startPercent Start percentage.
  * @param endPercent End percentage.
  * @param offsetDeg Phase offset in degrees.
- * @param individually True for Lottie mode 2 (trim each contour independently).
+ * @param useSharedLength True for Lottie `m: 2` (shared total length across all contours).
  * @param maxOutputPoints Safety ceiling on emitted path points across all outputs.
  * @return Trimmed paths paired with their source item indices.
  */
 [[nodiscard]] std::vector<IndexedTrimmedPath> TrimIndexedPaths(
     std::span<const Path> paths, std::span<const std::size_t> itemIndices, double startPercent,
-    double endPercent, double offsetDeg, bool individually, std::size_t maxOutputPoints);
+    double endPercent, double offsetDeg, bool useSharedLength, std::size_t maxOutputPoints);
 
 }  // namespace donner::lottie
