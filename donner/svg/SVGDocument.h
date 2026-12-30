@@ -454,6 +454,9 @@ public:
    * Get the element that has the focus, or the root element if none has it, as the DOM's
    * `activeElement` does. To tell the two apart, use
    * \ref donner::svg::DonnerController::focusedElement.
+   *
+   * An element keeps the focus if it is hidden later, or loses its `tabindex` or `href`. Browsers
+   * take the focus away at the next draw.
    */
   SVGElement activeElement() const;
 

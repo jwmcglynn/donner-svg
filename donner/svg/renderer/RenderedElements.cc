@@ -1,6 +1,7 @@
 #include "donner/svg/renderer/RenderedElements.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cstddef>
 #include <iterator>
 #include <optional>
@@ -19,6 +20,7 @@
 #include "donner/svg/components/style/MatchedPropertiesCache.h"
 #include "donner/svg/components/style/StyleSystem.h"
 #include "donner/svg/core/Display.h"
+#include "donner/svg/core/FontMetricsProvider.h"
 #include "donner/svg/properties/PropertyRegistry.h"
 #include "donner/svg/renderer/ScopedContextSwap.h"
 
@@ -86,6 +88,20 @@ std::size_t CountRenderedWithoutStyles(Registry& registry, std::span<const Entit
   return path.size();
 }
 
+/// Puts the value of a flag back at the end of the scope.
+class ScopedFlagRestore {
+public:
+  explicit ScopedFlagRestore(std::atomic<bool>& flag) : flag_(flag), earlier_(flag.load()) {}
+  ~ScopedFlagRestore() { flag_.store(earlier_); }
+
+  ScopedFlagRestore(const ScopedFlagRestore&) = delete;
+  ScopedFlagRestore& operator=(const ScopedFlagRestore&) = delete;
+
+private:
+  std::atomic<bool>& flag_;
+  bool earlier_;
+};
+
 /**
  * Computes the styles of a path from the root, and puts the earlier ones back at the end of the
  * scope. The next draw then computes missing styles itself, and reports their warnings. The work is
@@ -113,6 +129,13 @@ public:
     const ScopedContextSwap budgetSwap(registry, budget);
     const ScopedContextSwap cacheSwap(registry, cache);
     const ScopedContextSwap animationBudgetSwap(registry, animationBudget);
+    // INVARIANT: These flags describe the styles in the registry, and make the next draw compute
+    // all of them again.
+    const auto& viewportFontSizes = registry.ctx().emplace<ViewportFontSizeState>();
+    const auto& metricFontSizes = registry.ctx().emplace<FontMetricFontSizeState>();
+    const ScopedFlagRestore viewportPresent(viewportFontSizes.present);
+    const ScopedFlagRestore viewportReplay(viewportFontSizes.needsOwnerReplay);
+    const ScopedFlagRestore metricPresent(metricFontSizes.present);
     ParseWarningSink disabledSink = ParseWarningSink::Disabled();
     StyleSystem().computeStylesFor(registry, path, disabledSink);
   }

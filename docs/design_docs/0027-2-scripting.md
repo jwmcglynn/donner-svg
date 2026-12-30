@@ -320,6 +320,7 @@ Scripts see some differences from a browser:
 - Promise callbacks of a listener run after the listener. `preventDefault` has no effect there on an
   event from the application.
 - Events have no `timeStamp`, `composedPath` or constants such as `Event.AT_TARGET`.
+- `document.activeElement` stays the same when its element is hidden or loses its `tabindex` or `href`.
 - `classList` has no `replace`, `forEach`, index or iterator.
 - An element that was removed or copied uses the namespace prefixes of the root element, if it does not
   declare its own. `setAttributeNS` can add an `xmlns:` attribute, and refuses a prefix that already

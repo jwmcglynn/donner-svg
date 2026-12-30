@@ -4424,6 +4424,26 @@ TEST_F(RenderingContextTest, FindInnermostRenderedLeavesNothingBehind) {
   EXPECT_THAT(target.all_of<RenderingInstanceComponent>(), Eq(false));
 }
 
+/// These flags make the next draw compute all styles again.
+TEST_F(RenderingContextTest, FindInnermostRenderedKeepsTheFlagsOfFontSizes) {
+  SVGDocument document = ParseSVG(R"(<svg xmlns="http://www.w3.org/2000/svg">
+      <g style="font-size: 2vw"><rect id="target" style="font-size: 2ex"/></g></svg>)");
+  Registry& registry = document.registry();
+  const auto& viewportFontSizes = registry.ctx().emplace<ViewportFontSizeState>();
+  const auto& metricFontSizes = registry.ctx().emplace<FontMetricFontSizeState>();
+  const EntityHandle target = document.querySelector("#target")->entityHandle();
+  for (const bool value : {false, true}) {
+    SCOPED_TRACE(value);
+    viewportFontSizes.present = value;
+    viewportFontSizes.needsOwnerReplay = value;
+    metricFontSizes.present = value;
+    EXPECT_THAT(FindInnermostRendered(target), Eq(target.entity()));
+    EXPECT_THAT(viewportFontSizes.present.load(), Eq(value));
+    EXPECT_THAT(viewportFontSizes.needsOwnerReplay.load(), Eq(value));
+    EXPECT_THAT(metricFontSizes.present.load(), Eq(value));
+  }
+}
+
 /// A script can ask again and again between two draws.
 TEST_F(RenderingContextTest, FindInnermostRenderedDoesNotUseUpTheStyleBudget) {
   SVGDocument document = ParseSVG(SourceWithManySiblings());
