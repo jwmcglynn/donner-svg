@@ -18144,17 +18144,19 @@ std::string TextThatIsCopied(std::size_t characters) {
          std::string(characters, 'b') + "</tspan></text>";
 }
 
+/// An `<image>` of an SVG drawing of 64 by 64 pixels that holds \p content.
+std::string ImageElementOf(const std::string& content) {
+  const std::string svg =
+      R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">)svg" + content +
+      "</svg>";
+  return R"svg(<image width="64" height="64" href="data:image/svg+xml;base64,)svg" +
+         EncodeBase64Data(std::vector<uint8_t>(svg.begin(), svg.end())) + R"svg("/>)svg";
+}
+
 /// The long text is over the limit for copies, so it is not drawn. It could have hidden something,
 /// so the mask hides everything, unless no one would have seen the text.
 TEST_F(RendererRegressionTests, MaskWithATextOverTheCopyLimitDoesNotShowWhatTheTextHides) {
   DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
-  const auto imageOf = [](const std::string& content) {
-    const std::string svg =
-        R"svg(<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">)svg" + content +
-        "</svg>";
-    return R"svg(<image width="64" height="64" href="data:image/svg+xml;base64,)svg" +
-           EncodeBase64Data(std::vector<uint8_t>(svg.begin(), svg.end())) + R"svg("/>)svg";
-  };
   const std::string shortText = TextThatIsCopied(4);
   const std::string longText = TextThatIsCopied(400000);
   constexpr std::array<uint8_t, 4> kShown = {0, 128, 0, 255};
@@ -18169,12 +18171,106 @@ TEST_F(RendererRegressionTests, MaskWithATextOverTheCopyLimitDoesNotShowWhatTheT
            Case{"long text", longText, kHidden},
            Case{"long text that no one sees", R"svg(<g opacity="0">)svg" + longText + "</g>",
                 kShown},
-           Case{"short text in an image", imageOf(shortText), kShown},
-           Case{"long text in an image", imageOf(longText), kHidden},
+           Case{"short text in an image", ImageElementOf(shortText), kShown},
+           Case{"long text in an image", ImageElementOf(longText), kHidden},
        }) {
     SCOPED_TRACE(c.label);
     ExpectMaskedPixelInEachFrame(c.content, c.expected);
   }
+}
+
+/// More characters than the layout takes. The text has no `x` or `y` in the tests below, because
+/// the copy of its positions would be refused before the layout.
+std::string TextThatIsNotLaidOut() {
+  return std::string(1'000'001, 'a');
+}
+
+/// A text element in the middle of a \ref DocumentWithMask.
+std::string TextElementInAMask(std::string_view attributes, std::string_view content) {
+  return "<text transform=\"translate(0 60)\" font-size=\"4\" " + std::string(attributes) + ">" +
+         std::string(content) + "</text>";
+}
+
+struct MaskedTextCase {
+  std::string_view label;
+  std::string content;
+};
+
+void ExpectMaskedPixelForEachText(std::initializer_list<MaskedTextCase> cases,
+                                  const std::array<uint8_t, 4>& expected) {
+  for (const MaskedTextCase& c : cases) {
+    SCOPED_TRACE(c.label);
+    ExpectMaskedPixelInEachFrame(c.content, expected);
+  }
+}
+
+/// A text with too many characters is not laid out, so nothing of it is drawn. The text counts as
+/// lost without a fill too, because color glyphs do not need one.
+TEST_F(RendererRegressionTests, MaskWithATextThatIsNotLaidOutDoesNotShowWhatTheTextHides) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  const std::string tooLong = TextThatIsNotLaidOut();
+  std::string tooManyWords;
+  while (tooManyWords.size() < tooLong.size()) {
+    tooManyWords += "aaa ";
+  }
+  ExpectMaskedPixelForEachText(
+      {
+          {"long text", TextElementInAMask("", tooLong)},
+          {"copy of a long text",
+           "<defs>" + TextElementInAMask("id=\"t\"", tooLong) + "</defs><use href=\"#t\"/>"},
+          {"long text with a painted span",
+           TextElementInAMask("fill=\"none\"", "<tspan fill=\"black\">" + tooLong + "</tspan>")},
+          {"long text without fill", TextElementInAMask("fill=\"none\"", tooLong)},
+          {"long text without a size that contains a letter with one",
+           TextElementInAMask("style=\"font-size: 0\"",
+                              tooLong + "<tspan font-size=\"4\">a</tspan>")},
+          {"long text whose first line has no size",
+           "<style>text::first-line { font-size: 0 }</style>" +
+               TextElementInAMask("style=\"inline-size: 60px; letter-spacing: 1px\"",
+                                  tooManyWords)},
+          {"long text in an image", ImageElementOf(TextElementInAMask("", tooLong))},
+      },
+      {0, 0, 0, 0});
+}
+
+/// Text that would leave no mark is no loss.
+TEST_F(RendererRegressionTests, MaskWithAnInvisibleTextThatIsNotLaidOutShowsItsContent) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  const std::string tooLong = TextThatIsNotLaidOut();
+  ExpectMaskedPixelForEachText(
+      {
+          {"short text", TextElementInAMask("", "a")},
+          {"transparent long text",
+           TextElementInAMask("", "<tspan opacity=\"0\">" + tooLong + "</tspan>")},
+          {"hidden long text", TextElementInAMask("visibility=\"hidden\"", tooLong)},
+          {"hidden long text with a letter on a path that does not exist",
+           TextElementInAMask("",
+                              "<textPath href=\"#none\">a</textPath><tspan "
+                              "visibility=\"hidden\">" +
+                                  tooLong + "</tspan>")},
+          {"long text without a size", TextElementInAMask("style=\"font-size: 0\"", tooLong)},
+          {"hidden long text in an image",
+           ImageElementOf(TextElementInAMask("visibility=\"hidden\"", tooLong))},
+      },
+      {0, 128, 0, 255});
+}
+
+/// The span has more bytes than the layout can break into lines at any place, but not too many
+/// characters for the text. Only the span is not laid out.
+TEST_F(RendererRegressionTests, MaskWithASpanThatIsNotLaidOutHidesItsContentIfTheSpanIsVisible) {
+  DONNER_SKIP_UNLESS_TEXT_BUILT_IN();
+  constexpr std::string_view kFourByteLetter = "\U00010400";
+  std::string longSpan;
+  while (longSpan.size() < 700'000) {
+    longSpan += kFourByteLetter;
+  }
+  const auto text = [&](std::string_view spanAttributes) {
+    return TextElementInAMask(
+        "style=\"inline-size: 60px; overflow-wrap: anywhere\"",
+        "a<tspan " + std::string(spanAttributes) + ">" + longSpan + "</tspan>");
+  };
+  ExpectMaskedPixelForEachText({{"hidden span", text("visibility=\"hidden\"")}}, {0, 128, 0, 255});
+  ExpectMaskedPixelForEachText({{"visible span", text("")}}, {0, 0, 0, 0});
 }
 
 /// The same for the paint input of a filter.
