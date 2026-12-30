@@ -2737,7 +2737,7 @@ ParseResult<SupportedColorSchemes> ParseColorScheme(
   error.range.start =
       !components.empty() ? components.front().sourceOffset() : FileOffset::Offset(0);
 
-  SupportedColorSchemes result;
+  std::vector<RcString> names;
   for (const css::ComponentValue& component : components) {
     if (component.isToken<css::Token::Whitespace>()) {
       continue;
@@ -2746,20 +2746,20 @@ ParseResult<SupportedColorSchemes> ParseColorScheme(
     if (!ident) {
       return error;
     }
-    result.names.push_back(ident->value);
+    names.push_back(ident->value);
   }
-  if (result.names.size() == 1 && result.names.front().equalsLowercase("normal")) {
+  if (names.size() == 1 && names.front().equalsLowercase("normal")) {
     return SupportedColorSchemes();
   }
 
-  result.only = TakeOnlyKeyword(result.names);
+  const bool only = TakeOnlyKeyword(names);
   const auto isReserved = [](const RcString& name) {
     return IsOnlyKeyword(name) || name.equalsLowercase("normal") || IsReservedIdentifier(name);
   };
-  if (result.names.empty() || std::ranges::any_of(result.names, isReserved)) {
+  if (names.empty() || std::ranges::any_of(names, isReserved)) {
     return error;
   }
-  return result;
+  return SupportedColorSchemes::FromNames(std::move(names), only);
 }
 
 /// Joins the identifier words in one unquoted family name.
@@ -4486,8 +4486,8 @@ void AddCursorBytes(std::size_t& result, const Cursor* cursor) {
 
 /// Adds the names of a `color-scheme`. Their text is shared with the declaration, as for a cursor.
 void AddColorSchemeBytes(std::size_t& result, const SupportedColorSchemes* schemes) {
-  if (schemes) {
-    SaturatingAddArrayBytes(result, schemes->names.capacity(), sizeof(RcString));
+  if (schemes && schemes->names) {
+    SaturatingAddArrayBytes(result, schemes->names->capacity(), sizeof(RcString));
   }
 }
 

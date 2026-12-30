@@ -2921,6 +2921,8 @@ bool HasBoundedStagedValue(const std::optional<T>& value) {
     return !value->value.hasMathExpr();
   } else if constexpr (std::is_same_v<T, StrokeDasharray>) {
     return std::ranges::none_of(*value, [](const Lengthd& item) { return item.hasMathExpr(); });
+  } else if constexpr (std::is_same_v<T, SupportedColorSchemes>) {
+    return value->names == nullptr;
   } else {
     return std::is_trivially_copyable_v<T>;
   }

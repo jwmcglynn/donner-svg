@@ -33,6 +33,7 @@ using css::Token;
 
 using testing::Contains;
 using testing::Eq;
+using testing::Ge;
 using testing::Ne;
 using testing::Optional;
 
@@ -2791,7 +2792,7 @@ TEST(PropertyRegistry, ColorSchemeKeepsItsNamesAndInherits) {
   EXPECT_THAT(parent.colorScheme.get(), Optional(ToStringIs("normal")));
   const std::pair<const char*, const char*> cases[] = {
       {"dark light", "dark light"},
-      {"only Dark", "Dark only"},
+      {"only Dark", "dark only"},
       {"light sepia only", "light sepia only"},
       {"NORMAL", "normal"},
       {"dark", "dark"},
@@ -2820,13 +2821,16 @@ TEST(PropertyRegistry, ColorSchemeIsPartOfTheStyleKeyAndSize) {
   const PropertyRegistry light = parse("color-scheme: light");
   ASSERT_THAT(light.localDeclarationKey(), Optional(testing::_));
   EXPECT_THAT(parse("color-scheme: light").localDeclarationKey(), Eq(light.localDeclarationKey()));
-  for (const char* style : {"color-scheme: dark", "color-scheme: light only"}) {
+  for (const char* style : {"color-scheme: dark", "color-scheme: light only",
+                            "color-scheme: light sepia", "color-scheme: light contrast"}) {
     SCOPED_TRACE(style);
     EXPECT_THAT(parse(style).localDeclarationKey(), Ne(light.localDeclarationKey()));
     EXPECT_THAT(parse(style), Ne(light));
   }
-  EXPECT_THAT(light.complexPropertyBytes(),
-              Eq(light.colorScheme.getStoredValue()->names.capacity() * sizeof(RcString)));
+  EXPECT_THAT(parse("color-scheme: light sepia").localDeclarationKey(),
+              Ne(parse("color-scheme: light contrast").localDeclarationKey()));
+  EXPECT_THAT(light.complexPropertyBytes(), Eq(0u));
+  EXPECT_THAT(parse("color-scheme: light sepia").complexPropertyBytes(), Ge(2 * sizeof(RcString)));
 }
 
 TEST(PropertyRegistry, EmptyComponentDeclarationsReportPropertySpecificErrors) {
