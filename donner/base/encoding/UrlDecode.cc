@@ -2,6 +2,8 @@
 
 #include <algorithm>
 
+#include "donner/base/StringUtils.h"
+
 namespace donner {
 
 namespace {
@@ -20,6 +22,10 @@ uint8_t HexValue(char c) {
   } else {
     return static_cast<uint8_t>(c - 'a' + 10);
   }
+}
+
+bool IsSchemeChar(char ch) {
+  return StringUtils::IsAsciiAlnum(ch) || ch == '+' || ch == '-' || ch == '.';
 }
 
 }  // namespace
@@ -52,8 +58,41 @@ std::vector<uint8_t> UrlDecode(std::string_view urlEncodedString) {
   return decodedData;
 }
 
+void AppendPercentEncoded(std::string& result, std::string_view text, std::string_view encodeSet) {
+  for (const char c : text) {
+    if (IsPercentEncoded(c, encodeSet)) {
+      const std::array<char, 3> escape = PercentEncode(c);
+      result.append(escape.data(), escape.size());
+    } else {
+      result += c;
+    }
+  }
+}
+
+std::optional<std::string_view> SplitUrlScheme(std::string_view& rest) {
+  const size_t colon = rest.find(':');
+  if (colon == std::string_view::npos || colon == 0) {
+    return std::nullopt;
+  }
+  const std::string_view scheme = rest.substr(0, colon);
+  if (!StringUtils::IsAsciiAlpha(scheme.front()) || !std::ranges::all_of(scheme, IsSchemeChar)) {
+    return std::nullopt;
+  }
+  rest.remove_prefix(colon + 1);
+  return scheme;
+}
+
+std::optional<std::string_view> SplitUrlAt(std::string_view& rest, char delimiter) {
+  const size_t position = rest.find(delimiter);
+  if (position == std::string_view::npos) {
+    return std::nullopt;
+  }
+  const std::string_view component = rest.substr(position + 1);
+  rest = rest.substr(0, position);
+  return component;
+}
+
 std::string EncodeUrlFragment(std::string_view text) {
-  constexpr std::string_view kHexDigits = "0123456789ABCDEF";
   std::string result;
   result.reserve(text.size());
   for (size_t i = 0; i < text.size(); ++i) {
@@ -62,7 +101,8 @@ std::string EncodeUrlFragment(std::string_view text) {
         byte == '%' && i + 2 < text.size() && IsHexDigit(text[i + 1]) && IsHexDigit(text[i + 2]);
     const bool isDropped = byte < 0x20 || (byte == ' ' && i + 1 == text.size());
     if (startsEscape || isDropped) {
-      result += {'%', kHexDigits[byte >> 4], kHexDigits[byte & 0xF]};
+      const std::array<char, 3> escape = PercentEncode(text[i]);
+      result.append(escape.data(), escape.size());
     } else {
       result += text[i];
     }

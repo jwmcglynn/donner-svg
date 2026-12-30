@@ -88,6 +88,13 @@ public:
     return index < arguments_.size() ? arguments_[index] : JS_UNDEFINED;
   }
 
+  /// Get the second argument of a function that turns something on or off, if the script gave it.
+  std::optional<bool> forceArgument() const {
+    const JSValueConst value = argument(1);
+    return JS_IsUndefined(value) ? std::nullopt
+                                 : std::make_optional(JS_ToBool(context_, value) != 0);
+  }
+
   /// Get the element that the function was called on. If there is none, throws and returns nothing.
   std::optional<svg::SVGElement> thisElement();
 
@@ -147,6 +154,10 @@ public:
   std::optional<xml::XMLQualifiedName> findAttribute(const svg::SVGElement& element,
                                                      std::string_view uri,
                                                      std::string_view localName) const;
+
+  /// Get the name of the attribute with the reference of \p element: `href`, or `xlink:href` with
+  /// any prefix if the element has only that.
+  xml::XMLQualifiedName hrefAttribute(const svg::SVGElement& element) const;
 
   /// Count and set an attribute. Returns the result of the function.
   JSValue writeAttribute(svg::SVGElement& element, const xml::XMLQualifiedNameRef& name,

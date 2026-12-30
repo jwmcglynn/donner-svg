@@ -275,8 +275,9 @@ one:
 - **A limit counts only what is still in use.** Before a limit on elements, texts or listeners counts as
   reached, the bindings collect garbage. A script that creates and removes elements in one long loop
   therefore stays within the limits.
-- **`classList`, `style` and `className` belong to the object of their element.** So do lengths such as
-  `rect.width`. They keep it alive, and it keeps them, so they stay the same objects as well.
+- **`classList`, `relList`, `style` and `className` belong to the object of their element.** So do
+  lengths such as `rect.width`. They keep it alive, and it keeps them, so they stay the same objects
+  as well.
 - **Order of destruction.** The document destroys its `DocumentScripts` first, then the `Registry`.
   Sending an event and `setTime` hold a handle to the document, so a script that causes the
   application to release the last one does not destroy the engine that it runs in.
@@ -319,7 +320,15 @@ Scripts see some differences from a browser:
 - Promise callbacks of a listener run after the listener. `preventDefault` has no effect there on an
   event from the application.
 - Events have no `timeStamp`, `composedPath` or constants such as `Event.AT_TARGET`.
-- `classList` has no `replace`, `forEach`, index or iterator.
+- `classList` and `relList` have no `forEach` and no iterator.
+- `Object.preventExtensions()` accepts `classList` and `relList`, and `Object.keys()` lists their indexes
+  after other properties.
+- `URL` has no `searchParams` and no object URLs. A URL whose host name is not ASCII is not valid,
+  because Donner has no tables for IDNA. The same applies to the links in `a` elements.
+- A relative link in a document without a URL, or with a relative one, is not valid. Its
+  `protocol` is `:` and its other parts are empty, also the `hash` of `#name`.
+- After a script sets `protocol` to `file` on a URL or link with the host `localhost`, `host` is
+  empty. Donner keeps only the text of the URL, and the parser removes this host from `file:` URLs.
 - An element that was removed or copied uses the namespace prefixes of the root element, if it does not
   declare its own. `setAttributeNS` can add an `xmlns:` attribute, and refuses a prefix that already
   stands for another namespace.
