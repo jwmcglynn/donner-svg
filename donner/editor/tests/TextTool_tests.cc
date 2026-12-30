@@ -2103,7 +2103,7 @@ TEST_P(TextToolForcedBreakTest, UndoRestoresTheCharacterAndRedoTheEditedLines) {
   ASSERT_TRUE(tool.commit(app));
   app.flushFrame();
   const std::string sourceAfter(app.document().sourceText());
-  ASSERT_THAT(sourceAfter, testing::Not(testing::HasSubstr(GetParam())));
+  ASSERT_THAT(text().textContent(), Eq("abXcd")) << "The edit replaces the character by lines";
   ASSERT_TRUE(app.canUndo());
 
   app.undo();
