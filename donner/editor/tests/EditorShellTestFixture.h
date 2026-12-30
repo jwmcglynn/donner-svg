@@ -328,13 +328,6 @@ public:
     RequestFontPreviews(shell, {std::move(family)});
   }
 
-  /// Drops the startup queue of background font previews, so no preview work shares the render
-  /// worker with a test's foreground renders.
-  static void DropBackgroundFontPreviews(EditorShell& shell) {
-    shell.pendingFontPreviews_.clear();
-    shell.backgroundFontPreviewFamilies_.clear();
-  }
-
   static std::size_t PendingFontPreviewCount(const EditorShell& shell) {
     return shell.pendingFontPreviews_.size();
   }

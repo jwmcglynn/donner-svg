@@ -796,12 +796,23 @@ void EditorShell::initializeFontPreviewCache() {
 }
 
 void EditorShell::queueBackgroundFontPreviews() {
-  for (const auto& family : fontCatalog_.families()) {
-    backgroundFontPreviewFamilies_.push_back(family.family);
-    pendingFontPreviews_.push_back(family.family);
+  if (std::exchange(backgroundFontPreviewsQueued_, true)) {
+    return;
   }
-  if (!pendingFontPreviews_.empty()) {
+  bool queued = false;
+  for (const svg::FontFamilyInfo& info : fontCatalog_.families()) {
+    const std::string& family = info.family;
+    if (fontPreviewBitmaps_.contains(family) || waitingFontPreviews_.contains(family) ||
+        fontPreviewInFlight_ == family ||
+        std::ranges::find(pendingFontPreviews_, family) != pendingFontPreviews_.end()) {
+      continue;
+    }
+    pendingFontPreviews_.push_back(family);
+    queued = true;
+  }
+  if (queued) {
     window_.wakeEventLoop();
+    publishSampleThumbnailStats();
   }
 }
 
@@ -1080,8 +1091,6 @@ EditorShell::EditorShell(gui::EditorWindow& window, EditorShellOptions options)
      nonNegativeBytes(heapAtStartup.arena) + nonNegativeBytes(heapAtStartup.hblkhd));
   // clang-format on
 #endif
-  // INVARIANT: Foreground renders take priority and background jobs share one worker lane.
-  queueBackgroundFontPreviews();
 }
 
 std::optional<float> EditorShell::nextViewportRenderWakeSeconds() {
@@ -2025,6 +2034,7 @@ void EditorShell::renderRenderPanePresentation(
       applyFormatBarActions(formatBarState, actions);
       visibleFontPreviewFamilies_.insert(actions.visibleFontFamilies.begin(),
                                          actions.visibleFontFamilies.end());
+      queueBackgroundFontPreviews();
       requestFontPreviews(actions.requestFontPreviews);
     }
     renderCanvasZoomControl();

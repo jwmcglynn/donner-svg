@@ -2352,11 +2352,7 @@ void EditorShell::cancelSampleThumbnailGeneration() {
   waitingSamplePreviews_.clear();
   visibleFontPreviewFamilies_.clear();
   visibleSamplePreviewIndices_.clear();
-  for (const auto& family : backgroundFontPreviewFamilies_) {
-    if (!fontPreviewBitmaps_.contains(family)) {
-      pendingFontPreviews_.push_back(family);
-    }
-  }
+  backgroundFontPreviewsQueued_ = false;
   publishSampleThumbnailStats();
 }
 

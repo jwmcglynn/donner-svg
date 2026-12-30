@@ -1279,6 +1279,10 @@ private:
   void suspendAuxiliaryPreviewGeneration();
   void installCatalogFonts();
   void initializeFontPreviewCache();
+  /// Queue a preview of every catalog family that has none, once per document. Call this while the
+  /// font field is on screen: a preview is GPU work and a readback ahead of the canvas, so nothing
+  /// draws one before the user can open the font list. \ref requestFontPreviews puts the rows of an
+  /// open list first.
   void queueBackgroundFontPreviews();
   void configureSourceAutocomplete();
   void configureEditorFonts();
@@ -1592,7 +1596,8 @@ private:
 #endif
   std::deque<std::string> fontPreviewOrder_;
   std::deque<std::string> pendingFontPreviews_;
-  std::vector<std::string> backgroundFontPreviewFamilies_;
+  /// Whether the font field already queued every family for this document.
+  bool backgroundFontPreviewsQueued_ = false;
   std::optional<std::string> fontPreviewInFlight_;
   /// Pending attempts survive their temporary preview document and FontManager.
   struct PendingPreviewFonts {
