@@ -1,7 +1,11 @@
-// File handles stay on the browser thread; only bounded SVG text crosses into the editor.
+// File handles stay on the browser thread; only bounded SVG text or .ai bytes cross into the editor.
 (function(host) {
   const maximumBytes = 8 * 1024 * 1024;
-  const types = [{ description: "SVG image", accept: { "image/svg+xml": [".svg"] } }];
+  const openTypes = [{
+    description: "SVG and Adobe Illustrator files",
+    accept: { "image/svg+xml": [".svg"], "application/postscript": [".ai"] },
+  }];
+  const saveTypes = [{ description: "SVG image", accept: { "image/svg+xml": [".svg"] } }];
 
   class BrowserFileDialogs {
     constructor(environment) {
@@ -23,7 +27,7 @@
     async pickInputFile() {
       const input = this.host.document.createElement("input");
       input.type = "file";
-      input.accept = ".svg,image/svg+xml";
+      input.accept = ".svg,.ai,image/svg+xml";
       input.hidden = true;
       this.host.document.body.append(input);
       try {
@@ -45,12 +49,25 @@
       let handle = null;
       let file;
       if (typeof this.host.showOpenFilePicker === "function") {
-        [handle] = await this.host.showOpenFilePicker({ multiple: false, types });
+        [handle] = await this.host.showOpenFilePicker({ multiple: false, types: openTypes });
         file = await handle.getFile();
       } else {
         file = await this.pickInputFile();
       }
       if (!file) return { status: 1 };
+      const isAi = typeof file.name === "string" && file.name.toLowerCase().endsWith(".ai");
+      if (isAi) {
+        if (file.size > maximumBytes) {
+          throw new Error("Adobe Illustrator files must be no larger than 8 MiB.");
+        }
+        const sourceBytes = new Uint8Array(await file.arrayBuffer());
+        if (sourceBytes.length > maximumBytes) {
+          throw new Error("Adobe Illustrator files must be no larger than 8 MiB.");
+        }
+        session.pendingOpen = { handle: null };
+        session.target = null;
+        return { status: 0, name: file.name, sourceBytes };
+      }
       if (file.size > maximumBytes) throw new Error("SVG files must be no larger than 8 MiB.");
       const source = await file.text();
       this.validateSource(source);
@@ -68,7 +85,7 @@
       if (!handle && typeof this.host.showSaveFilePicker === "function") {
         handle = await this.host.showSaveFilePicker({
           suggestedName: name || "untitled.svg",
-          types,
+          types: saveTypes,
         });
       }
       session.target = { handle, name: handle?.name || name || "untitled.svg", replaceBacking };

@@ -199,3 +199,64 @@ test("download fallback labels unsanitized SVG blob as generic data", async () =
     ["revoke", "blob:download-only"],
   ]);
 });
+
+test("opening binary .ai preserves embedded nulls and never replaces the SVG handle", async () => {
+  const old = {};
+  const raw = new Uint8Array([0x25, 0x50, 0x44, 0x46, 0x2d, 0x31, 0x2e, 0x36, 0x00, 0xff]);
+  let pickerOptions = null;
+  let saveOptions = null;
+  const api = fixture({
+    showOpenFilePicker: async (opts) => {
+      pickerOptions = opts;
+      return [{
+        getFile: async () => ({
+          name: "artwork.AI",
+          size: raw.length,
+          arrayBuffer: async () => raw.buffer,
+          text: async () => {
+            assert.fail(".ai must not be decoded as UTF-8 text");
+          },
+        }),
+      }];
+    },
+    showSaveFilePicker: async (opts) => {
+      saveOptions = opts;
+      return {
+        name: "copy.svg",
+        createWritable: async () => ({ write: async () => {}, close: async () => {} }),
+      };
+    },
+  });
+  api.sessions.set(1, { handle: old });
+  const result = await api.run(1, 0, "", "", false);
+  assert.equal(result.status, 0);
+  assert.equal(result.name, "artwork.AI");
+  assert.deepEqual(result.sourceBytes, raw);
+  assert.equal(result.source, undefined);
+  assert.deepEqual(pickerOptions.types[0].accept, {
+    "image/svg+xml": [".svg"],
+    "application/postscript": [".ai"],
+  });
+  api.acceptOpen(1, true);
+  assert.equal(api.sessions.get(1).handle, old);
+  await api.run(1, 1, "copy.svg", "", true);
+  assert.deepEqual(saveOptions.types[0].accept, { "image/svg+xml": [".svg"] });
+});
+
+test("oversized .ai files are rejected before reading arrayBuffer", async () => {
+  let read = false;
+  const api = fixture({
+    showOpenFilePicker: async () => [{
+      getFile: async () => ({
+        name: "huge.ai",
+        size: 8 * 1024 * 1024 + 1,
+        arrayBuffer: async () => {
+          read = true;
+          return new ArrayBuffer(0);
+        },
+      }),
+    }],
+  });
+  assert.equal((await api.run(1, 0, "", "", false)).status, 2);
+  assert.equal(read, false);
+});

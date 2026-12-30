@@ -72,14 +72,14 @@ Tracked by [#4005](https://github.com/jwmcglynn/donner/issues/4005).
         (`//donner/editor/ai_import:ai_import_tests`,
         `//donner/editor/ai_import:ai_import_structured_fuzzer`, and
         `//donner/editor/ai_import:ai_import_structured_fuzzer_soak`)
-- [ ] Milestone 2: Rich constructs and editor UI wiring
-  - [ ] Optional Content Groups (`/OC`) mapped to named `<g>` layers
-  - [ ] Axial and radial shadings (`/Shading` Types 2 and 3) mapped to SVG gradients
-  - [ ] Clipping paths (`W`, `W*`) mapped to `<clipPath>`
-  - [ ] Opacity and blend modes (`/ExtGState` `/ca`, `/CA`, `/BM`)
-  - [ ] Basic text extraction with standard encodings and `ToUnicode` CMap decoding
-  - [ ] Embedded raster XObjects (`/Subtype /Image`) as bounded data URIs
-  - [ ] Editor UI wiring (`File -> Open / Import .ai`, browser picker, and drag-and-drop)
+- [x] Milestone 2: Rich constructs and editor UI wiring
+  - [x] Optional Content Groups (`/OC`) mapped to named `<g>` layers
+  - [x] Axial and radial shadings (`/Shading` Types 2 and 3) mapped to SVG gradients
+  - [x] Clipping paths (`W`, `W*`) mapped to `<clipPath>`
+  - [x] Opacity and blend modes (`/ExtGState` `/ca`, `/CA`, `/BM`)
+  - [x] Basic text extraction with standard encodings and `ToUnicode` CMap decoding
+  - [x] Embedded raster XObjects (`/Subtype /Image`) as bounded data URIs
+  - [x] Editor UI wiring (`File -> Open / Import .ai`, browser picker, and drag-and-drop)
 
 ## Proposed Architecture
 
