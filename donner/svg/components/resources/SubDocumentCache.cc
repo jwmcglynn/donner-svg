@@ -119,7 +119,7 @@ std::optional<SVGDocumentHandle> SubDocumentCache::getOrParse(
 
   if (!admissionAvailable()) {
     securityStats_.rejected = true;
-    rememberFailure(resolvedUrl);
+    rememberRefusal(resolvedUrl);
     return std::nullopt;
   }
 
@@ -134,7 +134,7 @@ std::optional<SVGDocumentHandle> SubDocumentCache::getOrParse(
   auto familyParse = BeginFamilyParse(familyBound_, admission_);
   if (!familyParse.allowed) {
     securityStats_.rejected = true;
-    rememberFailure(resolvedUrl);
+    rememberRefusal(resolvedUrl);
     return std::nullopt;
   }
 
@@ -154,13 +154,13 @@ std::optional<SVGDocumentHandle> SubDocumentCache::getOrParse(
   const auto footprint = MeasureDocument(*maybeDocument);
   if (!candidateFits(footprint.entities, footprint.payloadBytes)) {
     securityStats_.rejected = true;
-    rememberFailure(resolvedUrl);
+    rememberRefusal(resolvedUrl);
     return std::nullopt;
   }
 
   if (!FamilyAdmissionMatches(familyParse, familyBound_, admission_, *maybeDocument)) {
     securityStats_.rejected = true;
-    rememberFailure(resolvedUrl);
+    rememberRefusal(resolvedUrl);
     return std::nullopt;
   }
 
@@ -184,12 +184,24 @@ void SubDocumentCache::rememberFailure(const RcString& resolvedUrl) {
   rejected_.insert(resolvedUrl);
 }
 
+void SubDocumentCache::rememberRefusal(const RcString& resolvedUrl) {
+  rememberFailure(resolvedUrl);
+  if (rejected_.contains(resolvedUrl)) {
+    refusedByLimit_.insert(resolvedUrl);
+  }
+}
+
+bool SubDocumentCache::isRefusedByLimit(const RcString& resolvedUrl) const {
+  return rejectAll_ || refusedByLimit_.contains(resolvedUrl) || cache_.contains(resolvedUrl);
+}
+
 bool SubDocumentCache::isRejected(const RcString& resolvedUrl) const {
   return rejectAll_ || rejected_.contains(resolvedUrl);
 }
 
 void SubDocumentCache::clearFailures() {
   rejected_.clear();
+  refusedByLimit_.clear();
   rejectAll_ = false;
 }
 

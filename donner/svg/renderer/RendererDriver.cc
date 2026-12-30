@@ -3416,6 +3416,42 @@ const components::ComputedSizedElementComponent* ResolveInstanceSizedElement(
   return instance.dataHandle(registry).try_get<components::ComputedSizedElementComponent>();
 }
 
+/// Whether \p data is a `<use>` of another file that a limit refused.
+bool IsRefusedExternalUse(EntityHandle data) {
+  const auto* use = data.try_get<components::ShadowTreeComponent>();
+  const auto* resources = data.registry()->ctx().find<components::ResourceManagerContext>();
+  if (use == nullptr || resources == nullptr || !use->mainHref() ||
+      data.all_of<components::ExternalUseComponent>()) {
+    return false;
+  }
+  const Reference reference(*use->mainHref());
+  return reference.isExternal(*data.registry()) &&
+         resources->isExternalSVGRefused(reference.documentUrl());
+}
+
+/// Whether a limit refused the content of a `<use>` with the data \p data, a copy or another file.
+/// @param style Entity with the copies of this occurrence of the element.
+/// @param data Entity with the attributes of the element.
+bool IsRefusedUse(EntityHandle style, EntityHandle data) {
+  const auto* trees = style.try_get<components::ComputedShadowTreeComponent>();
+  return (trees != nullptr && trees->isRefused(components::ShadowBranchType::Main)) ||
+         IsRefusedExternalUse(data);
+}
+
+/// Whether \p length is a size of zero that the document gives.
+bool IsZeroSize(const std::optional<Lengthd>& length) {
+  return length.has_value() && !length->hasMathExpr() && length->value == 0.0;
+}
+
+/// Whether \p data is an image element that could show something, but whose image a limit refused.
+bool IsRefusedImage(EntityHandle data) {
+  const auto* resources = data.registry()->ctx().find<components::ResourceManagerContext>();
+  const auto* size = data.try_get<components::SizedElementComponent>();
+  const bool isEmpty = size != nullptr && (IsZeroSize(size->properties.width.get()) ||
+                                           IsZeroSize(size->properties.height.get()));
+  return !isEmpty && resources != nullptr && resources->isImageRefused(data.entity());
+}
+
 std::optional<ImageParams> toImageParams(const components::RenderingInstanceComponent& instance,
                                          Entity entity,
                                          const components::ComputedStyleComponent& style,
@@ -4376,9 +4412,7 @@ void RendererDriver::drawElementContent(RenderingInstanceView& view, Registry& r
     if (textFrameCache_->lostText) {
       recordLostContent();
     }
-  } else if (const auto* trees =
-                 instance.styleHandle(registry).try_get<components::ComputedShadowTreeComponent>();
-             trees && trees->isRefused(components::ShadowBranchType::Main)) {
+  } else if (IsRefusedUse(instance.styleHandle(registry), data)) {
     recordLostContent();
   } else if (const auto* svgImage = data.try_get<components::LoadedSVGImageComponent>()) {
     drawElementSvgImage(registry, instance, entity, *svgImage);
@@ -4423,12 +4457,13 @@ void RendererDriver::drawElementImage(Registry& registry,
                                       Entity entity,
                                       const components::ComputedStyleComponent& style,
                                       const components::LoadedImageComponent& image) {
+  const EntityHandle data = instance.dataHandle(registry);
   const std::optional<ImageParams> imageParams =
       toImageParams(instance, entity, style, image, registry);
   if (!imageParams.has_value()) {
+    recordRefusedContent(!image.image.has_value() && IsRefusedImage(data));
     return;
   }
-  const EntityHandle data = instance.dataHandle(registry);
   const auto* sizedElement = ResolveInstanceSizedElement(registry, entity, instance);
   if (sizedElement == nullptr) {
     renderer_.drawImage(*image.image, *imageParams);
